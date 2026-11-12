@@ -13,9 +13,9 @@ QEMU      ?= qemu-system-x86_64
 BUILD     := build/$(TOOLCHAIN)
 
 # boot.S first: its .multiboot section must land in the first 8 KiB.
-SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c \
+SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c \
         main.c kprintf.c lib/string.c mm/pmm.c mm/vm.c mm/kmalloc.c mm/uvm.c \
-        fs/ramfs.c fs/file.c fs/initramfs.c elf.c proc.c syscall.c
+        fs/ramfs.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c elf.c proc.c signal.c syscall.c
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 HDRS := $(wildcard *.h lib/*.h arch/x86_64/*.h)
 

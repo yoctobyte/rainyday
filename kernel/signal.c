@@ -1,0 +1,303 @@
+/* Gibux: signals. Linux x86-64 delivery: a struct rt_sigframe on the user
+   stack (return address = the program's sa_restorer, a ucontext with the
+   interrupted registers and signal mask, a siginfo) and the x87/SSE state
+   (FXSAVE) below it; rt_sigreturn puts it all back. */
+#include <stdint.h>
+#include "proc.h"
+#include "errno.h"
+#include "kprintf.h"
+#include "lib/string.h"
+#include "arch/x86_64/trap.h"
+#include "arch/x86_64/layout.h"
+#include "arch/x86_64/x86.h"
+
+extern uint8_t fx_clean[512];
+
+#define UNBLOCKABLE (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
+
+struct sigcontext_k {
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags;
+    uint16_t cs, gs, fs, ss;
+    uint64_t err, trapno, oldmask, cr2;
+    uint64_t fpstate;
+    uint64_t reserved[8];
+};
+
+struct ucontext_k {
+    uint64_t uc_flags, uc_link;
+    uint64_t ss_sp;
+    int32_t ss_flags, pad;
+    uint64_t ss_size;
+    struct sigcontext_k mc;
+    uint64_t sigmask;
+};
+
+struct siginfo_k {
+    int32_t si_signo, si_errno, si_code, pad;
+    int32_t si_pid, si_uid;
+    uint8_t rest[104];
+};
+
+struct rt_sigframe {
+    uint64_t pretcode;
+    struct ucontext_k uc;
+    struct siginfo_k info;
+};
+
+_Static_assert(sizeof(struct sigcontext_k) == 256, "sigcontext");
+_Static_assert(sizeof(struct ucontext_k) == 304, "ucontext");
+_Static_assert(sizeof(struct siginfo_k) == 128, "siginfo");
+
+static int default_ignored(int sig)
+{
+    return sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH || sig == SIGCONT ||
+           /* stopping: no job control yet, so the stop signals do nothing */
+           sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU;
+}
+
+int signal_send(struct proc *p, int sig)
+{
+    if (sig < 1 || sig > NSIG)
+        return -EINVAL;
+    if (!p || p->state == P_UNUSED || p->state == P_EMBRYO || p->state == P_ZOMBIE)
+        return -ESRCH;
+    uint64_t h = p->sigact[sig].handler;
+    if (sig != SIGKILL && (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
+        return 0;
+    p->sig_pending |= SIGBIT(sig);
+    if (p->state == P_SLEEPING && (SIGBIT(sig) & (~p->sig_blocked | UNBLOCKABLE)))
+        p->state = P_RUNNABLE;          /* interrupted: the sleep returns -EINTR */
+    return 0;
+}
+
+int signal_send_group(int pgid, int sig)
+{
+    int found = 0;
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE &&
+            procs[i].state != P_EMBRYO && procs[i].pgid == pgid) {
+            found = 1;
+            signal_send(&procs[i], sig);
+        }
+    return found ? 0 : -ESRCH;
+}
+
+int signal_pending(struct proc *p)
+{
+    return (p->sig_pending & (~p->sig_blocked | UNBLOCKABLE)) != 0;
+}
+
+long sys_kill(int pid, int sig)
+{
+    if (sig < 0 || sig > NSIG)
+        return -EINVAL;
+    if (pid > 0) {
+        struct proc *p = proc_find(pid);
+        if (!p || p->state == P_ZOMBIE)
+            return -ESRCH;
+        return sig ? signal_send(p, sig) : 0;
+    }
+    if (pid == 0)
+        pid = -current->pgid;
+    if (pid == -1) {
+        for (int i = 0; i < NPROC; i++)
+            if (procs[i].state != P_UNUSED && procs[i].state != P_EMBRYO &&
+                procs[i].state != P_ZOMBIE && procs[i].pid != 1 && sig)
+                signal_send(&procs[i], sig);
+        return 0;
+    }
+    if (!sig) {
+        for (int i = 0; i < NPROC; i++)
+            if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE &&
+                procs[i].pgid == -pid)
+                return 0;
+        return -ESRCH;
+    }
+    return signal_send_group(-pid, sig);
+}
+
+static int lowest(uint64_t set)
+{
+    for (int s = 1; s <= NSIG; s++)
+        if (set & SIGBIT(s))
+            return s;
+    return 0;
+}
+
+/* syscalls the SA_RESTART flag restarts after the handler */
+static int restartable(long nr)
+{
+    switch (nr) {
+    case 0: case 1: case 17: case 18: case 19: case 20:    /* read write pread pwrite readv writev */
+    case 61:                                                 /* wait4 */
+        return 1;
+    }
+    return 0;
+}
+
+void signal_deliver(struct trapframe *tf)
+{
+    struct proc *p = current;
+    for (;;) {
+        uint64_t ready = p->sig_pending & (~p->sig_blocked | UNBLOCKABLE);
+        if (!ready) {
+            if (p->has_saved_mask) {
+                p->sig_blocked = p->saved_mask;
+                p->has_saved_mask = 0;
+            }
+            return;
+        }
+        int sig = lowest(ready);
+        p->sig_pending &= ~SIGBIT(sig);
+        struct k_sigaction *a = &p->sigact[sig];
+        if (sig == SIGKILL || a->handler == SIG_DFL) {
+            if (sig != SIGKILL && default_ignored(sig))
+                continue;
+            proc_kill_self(sig);
+        }
+        if (a->handler == SIG_IGN)
+            continue;
+        if (!(a->flags & SA_RESTORER)) {
+            kprintf("gibux: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
+            proc_kill_self(sig);
+        }
+
+        /* a syscall interrupted by this signal: restart it, or report EINTR */
+        if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR &&
+            (a->flags & SA_RESTART) && restartable(p->sys_nr)) {
+            tf->rax = (uint64_t)p->sys_nr;
+            tf->rip -= 2;               /* the syscall instruction again */
+        }
+
+        uint64_t sp = tf->rsp - 128;            /* the red zone */
+        sp = (sp - 512) & ~63UL;
+        uint64_t fp = sp;
+        sp -= sizeof(struct rt_sigframe);
+        sp = (sp & ~15UL) - 8;          /* as if called: rsp + 8 is 16-aligned */
+        if (!uvm_range_ok(p, sp, tf->rsp - sp)) {
+            kprintf("gibux: pid %d: no stack for signal %d\n", p->pid, sig);
+            proc_kill_self(SIGSEGV);
+        }
+        fxsave((void *)fp);
+
+        struct rt_sigframe *f = (struct rt_sigframe *)sp;
+        memset(f, 0, sizeof *f);
+        f->pretcode = a->restorer;
+        struct sigcontext_k *mc = &f->uc.mc;
+        mc->r8 = tf->r8;   mc->r9 = tf->r9;   mc->r10 = tf->r10; mc->r11 = tf->r11;
+        mc->r12 = tf->r12; mc->r13 = tf->r13; mc->r14 = tf->r14; mc->r15 = tf->r15;
+        mc->rdi = tf->rdi; mc->rsi = tf->rsi; mc->rbp = tf->rbp; mc->rbx = tf->rbx;
+        mc->rdx = tf->rdx; mc->rax = tf->rax; mc->rcx = tf->rcx; mc->rsp = tf->rsp;
+        mc->rip = tf->rip; mc->eflags = tf->rflags;
+        mc->cs = USER_CS;
+        mc->ss = USER_DS;
+        mc->trapno = tf->vector < 32 ? tf->vector : 0;
+        mc->err = tf->vector < 32 ? tf->error : 0;
+        /* after sigsuspend, the mask to go back to is the one it replaced */
+        uint64_t back = p->has_saved_mask ? p->saved_mask : p->sig_blocked;
+        p->has_saved_mask = 0;
+        mc->oldmask = back;
+        mc->fpstate = fp;
+        f->uc.sigmask = back;
+        f->info.si_signo = sig;
+        f->info.si_code = 0;            /* SI_USER */
+
+        uint64_t handler = a->handler;
+        p->sig_blocked |= a->mask;
+        if (!(a->flags & SA_NODEFER))
+            p->sig_blocked |= SIGBIT(sig);
+        p->sig_blocked &= ~UNBLOCKABLE;
+        if (a->flags & SA_RESETHAND)
+            memset(a, 0, sizeof *a);
+
+        tf->rdi = (uint64_t)sig;
+        tf->rsi = (uint64_t)&f->info;
+        tf->rdx = (uint64_t)&f->uc;
+        tf->rax = 0;
+        tf->rip = handler;
+        tf->rsp = sp;
+        tf->rflags &= ~(uint64_t)(0x400 | 0x100);   /* DF, TF */
+        tf->vector = 0;                 /* not a syscall return any more */
+        fxrstor(fx_clean);              /* the handler starts with clean x87/SSE */
+        return;                         /* one at a time; the rest after sigreturn */
+    }
+}
+
+long sys_rt_sigreturn(struct trapframe *tf)
+{
+    struct proc *p = current;
+    uint64_t ucva = tf->rsp;            /* the handler's ret popped pretcode */
+    if (!uvm_range_ok(p, ucva, sizeof(struct ucontext_k)))
+        proc_kill_self(SIGSEGV);
+    struct ucontext_k *uc = (struct ucontext_k *)ucva;
+    struct sigcontext_k *mc = &uc->mc;
+    tf->r8 = mc->r8;   tf->r9 = mc->r9;   tf->r10 = mc->r10; tf->r11 = mc->r11;
+    tf->r12 = mc->r12; tf->r13 = mc->r13; tf->r14 = mc->r14; tf->r15 = mc->r15;
+    tf->rdi = mc->rdi; tf->rsi = mc->rsi; tf->rbp = mc->rbp; tf->rbx = mc->rbx;
+    tf->rdx = mc->rdx; tf->rax = mc->rax; tf->rcx = mc->rcx; tf->rsp = mc->rsp;
+    tf->rip = mc->rip;
+    tf->rflags = (mc->eflags & 0x40DD5) | 0x202;   /* arithmetic flags, TF, DF, AC; IF on */
+    tf->cs = USER_CS;
+    tf->ss = USER_DS;
+    p->sig_blocked = uc->sigmask & ~UNBLOCKABLE;
+    if (mc->fpstate) {
+        if (!uvm_range_ok(p, mc->fpstate, 512) || (mc->fpstate & 15))
+            proc_kill_self(SIGSEGV);
+        uint8_t fx[512] __attribute__((aligned(16)));
+        memcpy(fx, (void *)mc->fpstate, 512);
+        uint32_t mxcsr;
+        memcpy(&mxcsr, fx + 24, 4);
+        mxcsr &= 0xFFBF;                /* reserved bits would fault in fxrstor */
+        memcpy(fx + 24, &mxcsr, 4);
+        fxrstor(fx);
+    }
+    tf->vector = 0;
+    return (long)tf->rax;               /* entry.S stores this into rax: unchanged */
+}
+
+long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size)
+{
+    struct proc *p = current;
+    if (sig < 1 || sig > NSIG || size != 8)
+        return -EINVAL;
+    if (act && (sig == SIGKILL || sig == SIGSTOP))
+        return -EINVAL;
+    if ((act && !uvm_range_ok(p, act, sizeof(struct k_sigaction))) ||
+        (oact && !uvm_range_ok(p, oact, sizeof(struct k_sigaction))))
+        return -EFAULT;
+    struct k_sigaction old = p->sigact[sig];
+    if (act) {
+        memcpy(&p->sigact[sig], (void *)act, sizeof(struct k_sigaction));
+        p->sigact[sig].mask &= ~UNBLOCKABLE;
+        uint64_t h = p->sigact[sig].handler;
+        if (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig)))
+            p->sig_pending &= ~SIGBIT(sig);
+    }
+    if (oact)
+        memcpy((void *)oact, &old, sizeof old);
+    return 0;
+}
+
+long sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t size)
+{
+    struct proc *p = current;
+    if (size != 8)
+        return -EINVAL;
+    if ((set && !uvm_range_ok(p, set, 8)) || (oset && !uvm_range_ok(p, oset, 8)))
+        return -EFAULT;
+    uint64_t old = p->sig_blocked;
+    if (set) {
+        uint64_t s = *(uint64_t *)set;
+        switch (how) {
+        case 0: p->sig_blocked |= s; break;     /* SIG_BLOCK */
+        case 1: p->sig_blocked &= ~s; break;    /* SIG_UNBLOCK */
+        case 2: p->sig_blocked = s; break;      /* SIG_SETMASK */
+        default: return -EINVAL;
+        }
+        p->sig_blocked &= ~UNBLOCKABLE;
+    }
+    if (oset)
+        *(uint64_t *)oset = old;
+    return 0;
+}

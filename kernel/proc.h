@@ -1,4 +1,4 @@
-/* Gibux: processes. */
+/* Gibux: processes, the scheduler, signals. */
 #ifndef GIBUX_PROC_H
 #define GIBUX_PROC_H
 
@@ -7,6 +7,8 @@
 
 #define KSTACK_SIZE (16 * 1024)
 #define NFILE       64
+#define NPROC       128
+#define NSIG        64
 
 #define PROT_READ   1
 #define PROT_WRITE  2
@@ -20,20 +22,106 @@ struct vma {
 
 struct file;
 struct inode;
+struct trapframe;
+
+enum proc_state { P_UNUSED, P_EMBRYO, P_RUNNABLE, P_RUNNING, P_SLEEPING, P_ZOMBIE };
+
+/* struct sigaction as the kernel sees it (rt_sigaction) */
+struct k_sigaction {
+    uint64_t handler;
+    uint64_t flags;
+    uint64_t restorer;
+    uint64_t mask;
+};
+
+#define SIG_DFL 0
+#define SIG_IGN 1
+
+#define SIGHUP   1
+#define SIGINT   2
+#define SIGQUIT  3
+#define SIGILL   4
+#define SIGTRAP  5
+#define SIGABRT  6
+#define SIGBUS   7
+#define SIGFPE   8
+#define SIGKILL  9
+#define SIGUSR1  10
+#define SIGSEGV  11
+#define SIGUSR2  12
+#define SIGPIPE  13
+#define SIGALRM  14
+#define SIGTERM  15
+#define SIGCHLD  17
+#define SIGCONT  18
+#define SIGSTOP  19
+#define SIGTSTP  20
+#define SIGTTIN  21
+#define SIGTTOU  22
+#define SIGURG   23
+#define SIGWINCH 28
+
+#define SA_NOCLDSTOP 0x00000001
+#define SA_SIGINFO   0x00000004
+#define SA_RESTORER  0x04000000
+#define SA_ONSTACK   0x08000000
+#define SA_RESTART   0x10000000
+#define SA_NODEFER   0x40000000
+#define SA_RESETHAND 0x80000000
+
+#define SIGBIT(s) (1UL << ((s) - 1))
 
 struct proc {
     int pid;
+    int pgid, sid;
+    enum proc_state state;
+    struct proc *parent;
+    char name[16];
+
+    /* kernel side */
+    uint8_t *kstack;            /* KSTACK_SIZE bytes, kmalloc'd */
+    uint64_t kstack_top;
+    uint64_t ctx;               /* saved kernel rsp while switched out (swtch) */
+    struct trapframe *tf;       /* the user frame at the top of the kernel stack */
+    uint8_t *fx;                /* 512-byte FXSAVE area (16-aligned), in the kstack block */
+    uint64_t fs_base, gs_base;
+    void *chan;                 /* what a sleeping process waits for */
+    uint64_t wake_tick;         /* timed sleep: wake at this tick (0: no timeout) */
+    long sys_nr;                /* the syscall being run, for restarts */
+
+    /* memory */
     uint64_t pml4;              /* physical */
-    uint64_t kstack_top;        /* kernel virtual */
     struct vma *vmas;
     struct vma *heap;           /* the brk region, grown by brk() */
     uint64_t brk;
     uint64_t mmap_next;         /* anonymous mmaps are placed below this (top-down) */
+
+    /* files */
     struct file *files[NFILE];
+    uint8_t cloexec[NFILE];
     struct inode *cwd;
+    uint32_t umask;
+
+    /* signals */
+    uint64_t sig_pending, sig_blocked;
+    uint64_t saved_mask;        /* rt_sigsuspend: the mask to restore */
+    int has_saved_mask;
+    struct k_sigaction sigact[NSIG + 1];
+
+    int exit_status;            /* wait(2) encoding, valid when P_ZOMBIE */
+
+    /* for /proc */
+    char cmdline[256];          /* argv, NUL-separated (truncated) */
+    int cmdline_len;
+    char exe[128];
+    uint64_t utime, stime;      /* ticks spent in user mode / in the kernel */
+    uint64_t start_tick;
 };
 
 extern struct proc *current;
+extern struct proc procs[NPROC];
+extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
+#define HZ 100
 
 /* user memory (mm/uvm.c) */
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /* may be empty */
@@ -44,19 +132,40 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
 int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max);
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
 void uvm_free_all(struct proc *p);
+int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages */
 
 /* Load the static ELF64 executable ip into p's (empty) address space and
    build the initial stack. Fills in the entry point and the stack pointer. */
 int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const envp[],
              uint64_t *entry, uint64_t *user_rsp);
 
-/* Create the first process running path (cwd is its working directory). */
-void proc_start_init(const char *path, char *const argv[], const char *cwd)
-    __attribute__((noreturn));
+/* processes (proc.c) */
+void proc_start_init(const char *path, char *const argv[], const char *cwd);
+void scheduler(void) __attribute__((noreturn));
+void sched(void);                       /* give up the CPU (state already set) */
+void yield(void);
+int sleep_on(void *chan);               /* -EINTR when a signal is pending */
+int sleep_until(void *chan, uint64_t tick);
+void wakeup(void *chan);
+void timer_tick(int from_user);
+struct proc *proc_find(int pid);
+void proc_exit(int status) __attribute__((noreturn));     /* exit(status) */
+void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
+long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t tls);
+long proc_execve(const char *path, char *const argv[], char *const envp[]);
+long proc_wait4(int pid, uint64_t status_va, int options);
 
-void proc_exit(int status) __attribute__((noreturn));
+/* signals (signal.c) */
+int signal_send(struct proc *p, int sig);
+int signal_send_group(int pgid, int sig);
+int signal_pending(struct proc *p);     /* an unblocked signal waits */
+void signal_deliver(struct trapframe *tf);   /* on the way back to user mode */
+long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size);
+long sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t size);
+long sys_rt_sigreturn(struct trapframe *tf);
+long sys_kill(int pid, int sig);
 
-/* Called with the exit status when the last process is gone. */
+/* Called with the exit status when init is gone. */
 void kernel_shutdown(int status) __attribute__((noreturn));
 
 #endif

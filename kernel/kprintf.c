@@ -1,8 +1,24 @@
+/* Gibux: printf for the kernel, to the console or into a buffer. */
 #include <stdint.h>
+#include <stddef.h>
 #include "kprintf.h"
 #include "console.h"
 
-static void put_unsigned(uint64_t v, unsigned base, int width, char pad)
+struct sink {
+    char *buf;                  /* NULL: the console */
+    size_t cap, len;
+};
+
+static void put(struct sink *s, char c)
+{
+    if (!s->buf)
+        console_putc(c);
+    else if (s->len + 1 < s->cap)
+        s->buf[s->len] = c;
+    s->len++;
+}
+
+static void put_unsigned(struct sink *s, uint64_t v, unsigned base, int width, char pad)
 {
     char buf[24];
     int n = 0;
@@ -12,21 +28,22 @@ static void put_unsigned(uint64_t v, unsigned base, int width, char pad)
         v /= base;
     } while (v);
     while (width-- > n)
-        console_putc(pad);
+        put(s, pad);
     while (n)
-        console_putc(buf[--n]);
+        put(s, buf[--n]);
 }
 
-void kvprintf(const char *fmt, va_list ap)
+static void format(struct sink *s, const char *fmt, va_list ap)
 {
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
-            console_putc(*fmt);
+            put(s, *fmt);
             continue;
         }
         fmt++;
-        int alt = 0, width = 0, longs = 0;
+        int alt = 0, width = 0, longs = 0, left = 0;
         char pad = ' ';
+        if (*fmt == '-') { left = 1; fmt++; }
         if (*fmt == '#') { alt = 1; fmt++; }
         if (*fmt == '0') { pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9')
@@ -35,46 +52,65 @@ void kvprintf(const char *fmt, va_list ap)
 
         switch (*fmt) {
         case 'c':
-            console_putc((char)va_arg(ap, int));
+            put(s, (char)va_arg(ap, int));
             break;
         case 's': {
-            const char *s = va_arg(ap, const char *);
-            console_write(s ? s : "(null)");
+            const char *str = va_arg(ap, const char *);
+            if (!str)
+                str = "(null)";
+            int n = 0;
+            while (str[n])
+                n++;
+            if (!left)
+                for (int i = n; i < width; i++)
+                    put(s, ' ');
+            for (int i = 0; i < n; i++)
+                put(s, str[i]);
+            if (left)
+                for (int i = n; i < width; i++)
+                    put(s, ' ');
             break;
         }
         case 'd':
         case 'i': {
             int64_t v = longs ? va_arg(ap, int64_t) : va_arg(ap, int);
             if (v < 0) {
-                console_putc('-');
-                put_unsigned((uint64_t)-v, 10, width ? width - 1 : 0, pad);
+                put(s, '-');
+                put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad);
             } else {
-                put_unsigned((uint64_t)v, 10, width, pad);
+                put_unsigned(s, (uint64_t)v, 10, width, pad);
             }
             break;
         }
         case 'u':
-            put_unsigned(longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad);
+            put_unsigned(s, longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad);
             break;
         case 'x':
         case 'p': {
             uint64_t v = (*fmt == 'p' || longs) ? va_arg(ap, uint64_t) : va_arg(ap, unsigned);
             if (alt || *fmt == 'p') {
-                console_write("0x");
+                put(s, '0');
+                put(s, 'x');
                 width = width > 2 ? width - 2 : 0;
             }
-            put_unsigned(v, 16, width, pad);
+            put_unsigned(s, v, 16, width, pad);
             break;
         }
         case '%':
-            console_putc('%');
+            put(s, '%');
             break;
         default:
-            console_putc('%');
-            console_putc(*fmt);
+            put(s, '%');
+            put(s, *fmt);
             break;
         }
     }
+}
+
+void kvprintf(const char *fmt, va_list ap)
+{
+    struct sink s = { 0, 0, 0 };
+    format(&s, fmt, ap);
 }
 
 void kprintf(const char *fmt, ...)
@@ -83,4 +119,16 @@ void kprintf(const char *fmt, ...)
     va_start(ap, fmt);
     kvprintf(fmt, ap);
     va_end(ap);
+}
+
+int ksnprintf(char *buf, size_t n, const char *fmt, ...)
+{
+    struct sink s = { buf, n, 0 };
+    va_list ap;
+    va_start(ap, fmt);
+    format(&s, fmt, ap);
+    va_end(ap);
+    if (n)
+        buf[s.len < n ? s.len : n - 1] = 0;
+    return (int)s.len;
 }

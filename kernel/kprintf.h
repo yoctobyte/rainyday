@@ -1,11 +1,14 @@
 /* Gibux: kernel printf to the console. %c %s %d %i %u %x %p %%, with the
-   l/ll length, '#' (0x prefix), '0' padding and a field width. */
+   l/ll length, '-' (left, for %s), '#' (0x prefix), '0' padding and a field width. */
 #ifndef GIBUX_KPRINTF_H
 #define GIBUX_KPRINTF_H
 
 #include <stdarg.h>
+#include <stddef.h>
 
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void kvprintf(const char *fmt, va_list ap);
+/* into buf (always NUL-terminated); returns the length it wanted */
+int ksnprintf(char *buf, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 
 #endif

@@ -1,0 +1,287 @@
+/* Gibux: /proc. Ordinary ramfs directories whose files are generated when
+   read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
+   process from creation to reaping. What busybox's ps, top, free, uptime,
+   df and mount read. */
+#include "../fs.h"
+#include "../proc.h"
+#include "../mm.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+
+extern uint64_t boot_epoch;
+extern int tty_fg_pgrp(void);
+
+#define APPEND(...) do { \
+        if (len < (long)n) \
+            len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
+    } while (0)
+
+static void mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
+{
+    struct inode *ip;
+    if (fs_create(fs_root(), path, mode, &ip) < 0 && !ip)
+        return;
+    ip->gen = gen;
+    ip->arg = arg;
+}
+
+/* ---- system-wide ---- */
+
+static long gen_meminfo(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    uint64_t total = frames_total() * 4, free_kb = frames_free() * 4;
+    APPEND("MemTotal:       %8lu kB\n", total);
+    APPEND("MemFree:        %8lu kB\n", free_kb);
+    APPEND("MemAvailable:   %8lu kB\n", free_kb);
+    APPEND("Buffers:        %8lu kB\n", 0UL);
+    APPEND("Cached:         %8lu kB\n", 0UL);
+    APPEND("SwapCached:     %8lu kB\n", 0UL);
+    APPEND("Shmem:          %8lu kB\n", 0UL);
+    APPEND("SwapTotal:      %8lu kB\n", 0UL);
+    APPEND("SwapFree:       %8lu kB\n", 0UL);
+    return len;
+}
+
+static long gen_uptime(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    uint64_t t = ticks;
+    APPEND("%lu.%02lu %lu.%02lu\n", t / HZ, t % HZ, t / HZ, t % HZ);
+    return len;
+}
+
+static int count_procs(int *running, int *last)
+{
+    int n = 0;
+    *running = 0;
+    *last = 0;
+    for (int i = 0; i < NPROC; i++) {
+        if (procs[i].state == P_UNUSED || procs[i].state == P_EMBRYO)
+            continue;
+        n++;
+        if (procs[i].state == P_RUNNING || procs[i].state == P_RUNNABLE)
+            (*running)++;
+        if (procs[i].pid > *last)
+            *last = procs[i].pid;
+    }
+    return n;
+}
+
+static long gen_loadavg(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    int running, last, all = count_procs(&running, &last);
+    APPEND("0.00 0.00 0.00 %d/%d %d\n", running, all, last);
+    return len;
+}
+
+static long gen_version(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("Linux version 6.0.0-gibux (gibux@gibux) (pxx and gcc) #1 Gibux\n");
+    return len;
+}
+
+static long gen_mounts(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("rootfs / rootfs rw 0 0\n");
+    APPEND("proc /proc proc rw 0 0\n");
+    return len;
+}
+
+static long gen_filesystems(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("nodev\trootfs\nnodev\tramfs\nnodev\tproc\n");
+    return len;
+}
+
+static long gen_cpuinfo(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("processor\t: 0\nvendor_id\t: Gibux\nmodel name\t: x86-64 (QEMU)\n");
+    APPEND("cpu MHz\t\t: 1000.000\nflags\t\t: fpu sse sse2 lm\n\n");
+    return len;
+}
+
+static long gen_stat(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    uint64_t user = 0, sys = 0;
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED) {
+            user += procs[i].utime;
+            sys += procs[i].stime;
+        }
+    uint64_t idle = ticks > user + sys ? ticks - user - sys : 0;
+    int running, last, all = count_procs(&running, &last);
+    APPEND("cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
+    APPEND("cpu0 %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
+    APPEND("intr 0\nctxt 0\nbtime %lu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
+           boot_epoch, last, running);
+    (void)all;
+    return len;
+}
+
+static long gen_self(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "/proc/%d", current ? current->pid : 1);
+}
+
+/* ---- per process ---- */
+
+static char state_char(struct proc *p)
+{
+    switch (p->state) {
+    case P_RUNNING:
+    case P_RUNNABLE: return 'R';
+    case P_SLEEPING: return 'S';
+    case P_ZOMBIE:   return 'Z';
+    default:         return 'X';
+    }
+}
+
+static void mem_usage(struct proc *p, uint64_t *vsize, uint64_t *rss)
+{
+    *vsize = 0;
+    *rss = 0;
+    if (!p->pml4)
+        return;
+    for (struct vma *v = p->vmas; v; v = v->next) {
+        *vsize += v->end - v->start;
+        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
+            if (vm_lookup(p->pml4, va))
+                (*rss)++;
+    }
+}
+
+static long gen_pid_stat(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return 0;
+    long len = 0;
+    uint64_t vsize, rss;
+    mem_usage(p, &vsize, &rss);
+    APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 20 0 1 0 %lu %lu %lu",
+           p->pid, p->name, state_char(p), p->parent ? p->parent->pid : 0, p->pgid, p->sid,
+           (4 << 8) | 64, tty_fg_pgrp(), p->utime, p->stime, p->start_tick, vsize, rss);
+    APPEND(" 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+    return len;
+}
+
+static long gen_pid_statm(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return 0;
+    uint64_t vsize, rss;
+    mem_usage(p, &vsize, &rss);
+    return ksnprintf(buf, n, "%lu %lu 0 0 0 0 0\n", vsize / PAGE_SIZE, rss);
+}
+
+static long gen_pid_status(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return 0;
+    long len = 0;
+    uint64_t vsize, rss;
+    mem_usage(p, &vsize, &rss);
+    static const char *const names[] = { "X (dead)", "X (dead)", "R (running)", "R (running)",
+                                         "S (sleeping)", "Z (zombie)" };
+    APPEND("Name:\t%s\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\n", p->name,
+           names[p->state], p->pid, p->pid, p->parent ? p->parent->pid : 0);
+    APPEND("Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n");
+    APPEND("VmSize:\t%8lu kB\nVmRSS:\t%8lu kB\nThreads:\t1\n", vsize >> 10, rss * 4);
+    APPEND("SigPnd:\t%016lx\nSigBlk:\t%016lx\n", p->sig_pending, p->sig_blocked);
+    return len;
+}
+
+static long gen_pid_cmdline(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p || p->state == P_ZOMBIE)
+        return 0;
+    size_t len = (size_t)p->cmdline_len < n ? (size_t)p->cmdline_len : n;
+    memcpy(buf, p->cmdline, len);
+    return (long)len;
+}
+
+static long gen_pid_comm(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    return p ? ksnprintf(buf, n, "%s\n", p->name) : 0;
+}
+
+static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    return ksnprintf(buf, n, "%s", p ? p->exe : "");
+}
+
+static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p || !p->cwd)
+        return ksnprintf(buf, n, "/");
+    fs_path(p->cwd, buf, n);
+    return (long)strlen(buf);
+}
+
+void procfs_init(void)
+{
+    struct inode *ip;
+    fs_create(fs_root(), "/proc", S_IFDIR | 0555, &ip);
+    mkgen("/proc/meminfo", S_IFREG | 0444, gen_meminfo, 0);
+    mkgen("/proc/uptime", S_IFREG | 0444, gen_uptime, 0);
+    mkgen("/proc/loadavg", S_IFREG | 0444, gen_loadavg, 0);
+    mkgen("/proc/version", S_IFREG | 0444, gen_version, 0);
+    mkgen("/proc/mounts", S_IFREG | 0444, gen_mounts, 0);
+    mkgen("/proc/filesystems", S_IFREG | 0444, gen_filesystems, 0);
+    mkgen("/proc/cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
+    mkgen("/proc/stat", S_IFREG | 0444, gen_stat, 0);
+    mkgen("/proc/self", S_IFLNK | 0777, gen_self, 0);
+    fs_symlink(fs_root(), "/etc/mtab", "/proc/mounts");
+}
+
+static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "exe", "cwd" };
+
+void procfs_add(struct proc *p)
+{
+    char path[48];
+    struct inode *ip;
+    ksnprintf(path, sizeof path, "/proc/%d", p->pid);
+    if (fs_create(fs_root(), path, S_IFDIR | 0555, &ip) < 0)
+        return;
+    long (*gens[])(struct inode *, char *, size_t) = {
+        gen_pid_stat, gen_pid_statm, gen_pid_status, gen_pid_cmdline, gen_pid_comm,
+        gen_pid_exe, gen_pid_cwd,
+    };
+    for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
+        ksnprintf(path, sizeof path, "/proc/%d/%s", p->pid, pid_files[i]);
+        mkgen(path, (i >= 5 ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
+    }
+}
+
+void procfs_remove(int pid)
+{
+    char path[48];
+    for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
+        ksnprintf(path, sizeof path, "/proc/%d/%s", pid, pid_files[i]);
+        fs_unlink(fs_root(), path);
+    }
+    ksnprintf(path, sizeof path, "/proc/%d", pid);
+    fs_rmdir(fs_root(), path);
+}

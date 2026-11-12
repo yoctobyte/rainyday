@@ -42,4 +42,26 @@ static inline void write_cr3(uint64_t v)
     __asm__ volatile ("movq %0, %%cr3" : : "r"(v) : "memory");
 }
 
+static inline void fxsave(void *area)        /* 512 bytes, 16-aligned */
+{
+    __asm__ volatile ("fxsave64 (%0)" : : "r"(area) : "memory");
+}
+
+static inline void fxrstor(const void *area)
+{
+    __asm__ volatile ("fxrstor64 (%0)" : : "r"(area) : "memory");
+}
+
+/* the x87/SSE state a fresh program starts with */
+static inline void fpu_reset(void)
+{
+    uint32_t mxcsr = 0x1F80;
+    __asm__ volatile ("fninit\n\tldmxcsr %0" : : "m"(mxcsr));
+}
+
+static inline void irq_enable_and_halt(void)  /* wait for an interrupt, then mask again */
+{
+    __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");
+}
+
 #endif

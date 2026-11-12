@@ -96,6 +96,23 @@ isr\n:
         ISR_ERR   29
         ISR_ERR   30
         ISR_NOERR 31
+        /* the 16 legacy IRQs, remapped by irq.c to vectors 32..47 */
+        ISR_NOERR 32
+        ISR_NOERR 33
+        ISR_NOERR 34
+        ISR_NOERR 35
+        ISR_NOERR 36
+        ISR_NOERR 37
+        ISR_NOERR 38
+        ISR_NOERR 39
+        ISR_NOERR 40
+        ISR_NOERR 41
+        ISR_NOERR 42
+        ISR_NOERR 43
+        ISR_NOERR 44
+        ISR_NOERR 45
+        ISR_NOERR 46
+        ISR_NOERR 47
 
         /* isr_table[n] = isrN, for cpu.c to fill the IDT */
         .section .rodata
@@ -106,6 +123,8 @@ isr_table:
         .quad isr8, isr9, isr10, isr11, isr12, isr13, isr14, isr15
         .quad isr16, isr17, isr18, isr19, isr20, isr21, isr22, isr23
         .quad isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31
+        .quad isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39
+        .quad isr40, isr41, isr42, isr43, isr44, isr45, isr46, isr47
 
         .text
 trap_common:
@@ -137,6 +156,8 @@ syscall_entry:
         movq %rsp, %rdi
         call syscall_dispatch
         movq %rax, 14 * 8(%rsp)         /* the frame's rax: the result */
+        movq %rsp, %rdi
+        call user_return                /* preemption, signals */
         jmp trap_exit
 
         .globl trap_return
@@ -146,6 +167,34 @@ trap_exit:
         POP_REGS
         addq $16, %rsp                  /* vector, error */
         iretq
+
+/*
+ * swtch(uint64_t *save, uint64_t load): save the callee-saved registers on
+ * this kernel stack, store its rsp in *save, continue on the stack whose rsp
+ * is load. A new process's stack is made to "return" into fork_trampoline,
+ * with its trapframe right above.
+ */
+        .globl swtch
+swtch:
+        pushq %rbp
+        pushq %rbx
+        pushq %r12
+        pushq %r13
+        pushq %r14
+        pushq %r15
+        movq %rsp, (%rdi)
+        movq %rsi, %rsp
+        popq %r15
+        popq %r14
+        popq %r13
+        popq %r12
+        popq %rbx
+        popq %rbp
+        ret
+
+        .globl fork_trampoline
+fork_trampoline:
+        jmp trap_exit
 
         .data
         .balign 8

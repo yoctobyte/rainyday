@@ -18,6 +18,11 @@ void cpu_init(void);
 void cpu_set_kernel_stack(uint64_t top);
 void trap(struct trapframe *tf);
 long syscall_dispatch(struct trapframe *tf);
+void user_return(struct trapframe *tf);  /* last stop before user mode */
+
+/* entry.S: kernel context switch */
+void swtch(uint64_t *save, uint64_t load);
+extern char fork_trampoline[];
 
 /* entry.S: leave the kernel through tf (iretq), never returns */
 void trap_return(struct trapframe *tf) __attribute__((noreturn));

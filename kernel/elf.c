@@ -7,6 +7,7 @@
 #include "errno.h"
 #include "kprintf.h"
 #include "lib/string.h"
+#include "kmalloc.h"
 
 #define EI_NIDENT 16
 #define ET_EXEC   2
@@ -140,25 +141,30 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
         argc++;
     while (envp && envp[envc])
         envc++;
-    if (argc > 64 || envc > 64)
-        return -E2BIG;
+    uint64_t *vec = kmalloc(((size_t)argc + (size_t)envc + 2) * 8);
+    if (!vec)
+        return -ENOMEM;
+    uint64_t *argv_va = vec, *envp_va = vec + argc + 1;
     uint64_t sp = USER_STACK_TOP;
-    uint64_t argv_va[64], envp_va[64];
-    for (int i = envc - 1; i >= 0; i--) {
+    int r = 0;
+    for (int i = envc - 1; i >= 0 && r == 0; i--) {
         size_t n = strlen(envp[i]) + 1;
         sp -= n;
-        copy_out(p, sp, envp[i], n);
+        r = copy_out(p, sp, envp[i], n);
         envp_va[i] = sp;
     }
-    for (int i = argc - 1; i >= 0; i--) {
+    for (int i = argc - 1; i >= 0 && r == 0; i--) {
         size_t n = strlen(argv[i]) + 1;
         sp -= n;
-        copy_out(p, sp, argv[i], n);
+        r = copy_out(p, sp, argv[i], n);
         argv_va[i] = sp;
     }
-    static const char random_bytes[] = "gibux-not-random";   /* no entropy source yet */
+    argv_va[argc] = 0;
+    envp_va[envc] = 0;
+    static const char random_bytes[16] = "gibux-not-rando";   /* no entropy source yet */
     sp -= 16;
-    copy_out(p, sp, random_bytes, 16);
+    if (r == 0)
+        r = copy_out(p, sp, random_bytes, 16);
     uint64_t random_va = sp;
 
     uint64_t auxv[] = {
@@ -171,17 +177,18 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + sizeof auxv / 8;
     sp = (sp - words * 8) & ~15UL;      /* argc ends up 16-byte aligned */
 
-    uint64_t w = sp;
     uint64_t v = (uint64_t)argc;
-    copy_out(p, w, &v, 8); w += 8;
-    for (int i = 0; i < argc; i++, w += 8)
-        copy_out(p, w, &argv_va[i], 8);
-    v = 0;
-    copy_out(p, w, &v, 8); w += 8;
-    for (int i = 0; i < envc; i++, w += 8)
-        copy_out(p, w, &envp_va[i], 8);
-    copy_out(p, w, &v, 8); w += 8;
-    copy_out(p, w, auxv, sizeof auxv);
+    if (r == 0)
+        r = copy_out(p, sp, &v, 8);
+    if (r == 0)
+        r = copy_out(p, sp + 8, argv_va, ((size_t)argc + 1) * 8);
+    if (r == 0)
+        r = copy_out(p, sp + 8 + ((size_t)argc + 1) * 8, envp_va, ((size_t)envc + 1) * 8);
+    if (r == 0)
+        r = copy_out(p, sp + 8 + ((size_t)argc + envc + 2) * 8, auxv, sizeof auxv);
+    kfree(vec);
+    if (r < 0)
+        return -E2BIG;
 
     *entry = eh.e_entry;
     *user_rsp = sp;

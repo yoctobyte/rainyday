@@ -1,6 +1,7 @@
 /* Gibux x86-64: 16550 UART on COM1, polled. */
 #include "io.h"
 #include "../../console.h"
+#include "../../fs.h"
 
 #define COM1 0x3F8
 #define COM2 0x2F8
@@ -50,4 +51,21 @@ void console_write(const char *s)
 {
     while (*s)
         console_putc(*s++);
+}
+
+void console_putraw(char c)
+{
+    uart_putc(COM1, (uint8_t)c);
+}
+
+void console_irq_enable(void)
+{
+    outb(COM1 + 4, 0x0B);   /* DTR, RTS, OUT2 (OUT2 gates the IRQ line) */
+    outb(COM1 + 1, 0x01);   /* interrupt on received data */
+}
+
+void console_irq(void)
+{
+    while (inb(COM1 + 5) & 0x01)
+        tty_input((char)inb(COM1));
 }

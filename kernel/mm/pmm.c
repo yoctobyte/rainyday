@@ -10,6 +10,7 @@ struct free_frame {
 
 static struct free_frame *free_list;
 static uint64_t free_count;
+static uint64_t total_count;
 
 void frame_free(uint64_t pa)
 {
@@ -35,6 +36,21 @@ uint64_t frames_free(void)
     return free_count;
 }
 
+uint64_t frames_total(void)
+{
+    return total_count;
+}
+
+void pmm_release(uint64_t lo, uint64_t hi)
+{
+    lo = PAGE_ROUND_UP(lo);
+    hi = PAGE_ROUND_DOWN(hi);
+    for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE) {
+        frame_free(pa - PAGE_SIZE);
+        total_count++;
+    }
+}
+
 void pmm_init(struct multiboot_info *mbi, uint64_t first_free)
 {
     char *p = P2V(mbi->mmap_addr);
@@ -56,4 +72,5 @@ void pmm_init(struct multiboot_info *mbi, uint64_t first_free)
         }
         p += e->size + 4;
     }
+    total_count = free_count;
 }

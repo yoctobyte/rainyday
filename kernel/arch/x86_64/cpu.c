@@ -7,6 +7,7 @@
 #include "../../kprintf.h"
 #include "../../panic.h"
 #include "../../proc.h"
+#include "irq.h"
 
 struct tss {
     uint32_t reserved0;
@@ -37,7 +38,7 @@ static struct tss tss;
 static uint64_t gdt[7];
 static struct idt_gate idt[256];
 
-extern uint64_t isr_table[32];
+extern uint64_t isr_table[48];
 extern uint64_t syscall_kernel_rsp;
 extern void syscall_entry(void);
 
@@ -88,7 +89,7 @@ static void set_gate(int n, uint64_t handler)
 
 static void load_idt(void)
 {
-    for (int i = 0; i < 32; i++)
+    for (int i = 0; i < 48; i++)
         set_gate(i, isr_table[i]);
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));
@@ -131,20 +132,20 @@ static const char *const exception_names[32] = {
 
 #define PF_WRITE 2
 
-void trap(struct trapframe *tf)
+/* the signal a fault in user mode raises */
+static int fault_signal(uint64_t vector)
 {
-    if (tf->vector == 14) {
-        uint64_t va = read_cr2();
-        /* a user address the process may touch: map its page and go on (the
-           kernel takes these too, when a syscall uses a user buffer) */
-        if (current && va < USER_TOP && uvm_fault(current, va, (tf->error & PF_WRITE) != 0) == 0)
-            return;
-        if (current && ((tf->cs & 3) || va < USER_TOP)) {
-            kprintf("gibux: pid %d: segmentation fault at %#lx (rip %#lx, error %#lx)\n",
-                    current->pid, va, tf->rip, tf->error);
-            proc_exit(128 + 11);
-        }
+    switch (vector) {
+    case 0: case 16: case 19: return SIGFPE;
+    case 1: case 3: return SIGTRAP;
+    case 6: return SIGILL;
+    case 17: return SIGBUS;
     }
+    return SIGSEGV;
+}
+
+static void dump(struct trapframe *tf)
+{
     const char *name = tf->vector < 32 ? exception_names[tf->vector] : "interrupt";
     kprintf("\ntrap %lu (%s) error %#lx in %s mode\n", tf->vector, name, tf->error,
             (tf->cs & 3) ? "user" : "kernel");
@@ -153,5 +154,34 @@ void trap(struct trapframe *tf)
         kprintf("  cr2 %#018lx\n", read_cr2());
     kprintf("  rax %#lx rbx %#lx rcx %#lx rdx %#lx\n", tf->rax, tf->rbx, tf->rcx, tf->rdx);
     kprintf("  rsi %#lx rdi %#lx rbp %#lx\n", tf->rsi, tf->rdi, tf->rbp);
-    panic("unhandled trap");
+}
+
+void trap(struct trapframe *tf)
+{
+    int user = (tf->cs & 3) != 0;
+    if (tf->vector >= 32 && tf->vector < 48) {
+        irq_handle((int)tf->vector - 32, user);
+    } else if (tf->vector == 14 && current && read_cr2() < USER_TOP &&
+               uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
+        /* a user page the process may touch, now mapped (the kernel takes
+           these too, when a syscall uses a user buffer) */
+    } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
+        int sig = fault_signal(tf->vector);
+        struct k_sigaction *a = &current->sigact[sig];
+        if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
+            kprintf("gibux: pid %d (%s): %s at rip %#lx", current->pid, current->name,
+                    sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
+                    tf->rip);
+            if (tf->vector == 14)
+                kprintf(", address %#lx", read_cr2());
+            kprintf("\n");
+            proc_kill_self(sig);
+        }
+        signal_send(current, sig);      /* its handler runs on the way out */
+    } else {
+        dump(tf);
+        panic("unhandled trap");
+    }
+    if (user)
+        user_return(tf);
 }

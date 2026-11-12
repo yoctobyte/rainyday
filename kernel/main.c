@@ -10,6 +10,9 @@
 #include "lib/string.h"
 #include "arch/x86_64/io.h"
 #include "arch/x86_64/trap.h"
+#include "arch/x86_64/irq.h"
+
+extern uint64_t boot_epoch;            /* syscall.c */
 
 extern char _end[];                     /* the linker: end of the kernel's .bss */
 
@@ -28,13 +31,6 @@ void panic(const char *msg)
 {
     kprintf("\ngibux: panic: %s\n", msg);
     machine_halt(0x7F);
-}
-
-/* The legacy 8259 PICs: mask every line until there are interrupt handlers. */
-static void pic_disable(void)
-{
-    outb(0x21, 0xFF);
-    outb(0xA1, 0xFF);
 }
 
 /* The kernel command line (QEMU: -append):
@@ -101,6 +97,25 @@ static void export_file(const char *path)
     kprintf("gibux: exported %s (%lu bytes)\n", path, ip->size);
 }
 
+/* /dev, whatever the initramfs brought */
+static void make_dev(void)
+{
+    static const struct { const char *name; uint32_t mode, rdev; } nodes[] = {
+        { "/dev/console", S_IFCHR | 0600, DEV_CONSOLE },
+        { "/dev/tty",     S_IFCHR | 0666, DEV_TTY },
+        { "/dev/ttyS0",   S_IFCHR | 0660, DEV_TTYS0 },
+        { "/dev/null",    S_IFCHR | 0666, DEV_NULL },
+        { "/dev/zero",    S_IFCHR | 0666, DEV_ZERO },
+        { "/dev/random",  S_IFCHR | 0666, DEV_RANDOM },
+        { "/dev/urandom", S_IFCHR | 0666, DEV_URANDOM },
+    };
+    struct inode *ip;
+    fs_create(fs_root(), "/dev", S_IFDIR | 0755, &ip);
+    fs_create(fs_root(), "/tmp", S_IFDIR | 01777, &ip);
+    for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
+        fs_mknod(fs_root(), nodes[i].name, nodes[i].mode, nodes[i].rdev);
+}
+
 /* QEMU exits with 33 when the first program exits 0, 35 otherwise. */
 void kernel_shutdown(int status)
 {
@@ -118,7 +133,6 @@ void kmain(uint64_t mbi_phys)
     if (!(mbi->flags & MBI_FLAG_MMAP))
         panic("the loader gave no memory map");
 
-    pic_disable();
     cpu_init();
 
     /* free memory starts past the kernel image and the modules */
@@ -147,6 +161,14 @@ void kmain(uint64_t mbi_phys)
         kprintf("gibux: the initramfs is damaged (error %d)\n", -r);
         machine_halt(0x11);
     }
+    for (uint32_t i = 0; i < mbi->mods_count; i++)
+        pmm_release(mods[i].mod_start, mods[i].mod_end);
+    make_dev();
+    procfs_init();
     kprintf("gibux: %lu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
+
+    boot_epoch = rtc_epoch();
+    irq_init();
     proc_start_init(init_argv[0], init_argv, opt_cwd);
+    scheduler();
 }

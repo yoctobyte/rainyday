@@ -111,7 +111,13 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
             /* follow: resolve the target relative to the directory holding it */
             if (depth >= SYMLINK_DEPTH)
                 return -ELOOP;
-            int r = walk(ip, next->link, 0, depth + 1, &next, 0, 0);
+            char gbuf[256];
+            const char *target = next->link;
+            if (next->gen) {
+                next->gen(next, gbuf, sizeof gbuf);
+                target = gbuf;
+            }
+            int r = walk(ip, target, 0, depth + 1, &next, 0, 0);
             if (r < 0)
                 return r;
         }
@@ -187,8 +193,25 @@ int fs_unlink(struct inode *cwd, const char *path)
     return -ENOENT;
 }
 
+#define GEN_MAX 32768
+
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
+    if (ip->gen) {
+        char *g = kmalloc(GEN_MAX);
+        if (!g)
+            return -ENOMEM;
+        long len = ip->gen(ip, g, GEN_MAX);
+        if (len > GEN_MAX - 1)
+            len = GEN_MAX - 1;
+        long r = 0;
+        if ((uint64_t)len > off) {
+            r = (long)((uint64_t)len - off < n ? (uint64_t)len - off : n);
+            memcpy(buf, g + off, (size_t)r);
+        }
+        kfree(g);
+        return r;
+    }
     if (off >= ip->size)
         return 0;
     if (n > ip->size - off)
@@ -305,4 +328,165 @@ int fs_path(struct inode *dir, char *buf, size_t n)
     }
     buf[pos++] = 0;
     return (int)pos;
+}
+
+/* Look a path up without following a symlink in its last component. */
+int fs_lookup_nofollow(struct inode *cwd, const char *path, struct inode **out)
+{
+    struct inode *dir;
+    const char *name;
+    size_t len;
+    int r = walk(cwd, path, 1, 0, &dir, &name, &len);
+    if (r == -EISDIR)                   /* "/" or "dir/": nothing to not-follow */
+        return fs_lookup(cwd, path, out);
+    if (r < 0)
+        return r;
+    if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.'))
+        return fs_lookup(cwd, path, out);
+    struct dentry *d = dir_find(dir, name, len);
+    if (!d)
+        return -ENOENT;
+    *out = d->inode;
+    return 0;
+}
+
+static struct dentry **dir_slot(struct inode *dir, const char *name, size_t len)
+{
+    for (struct dentry **link = &dir->children; *link; link = &(*link)->next)
+        if (strlen((*link)->name) == len && memcmp((*link)->name, name, len) == 0)
+            return link;
+    return 0;
+}
+
+int fs_rmdir(struct inode *cwd, const char *path)
+{
+    struct inode *dir;
+    const char *name;
+    size_t len;
+    int r = walk(cwd, path, 1, 0, &dir, &name, &len);
+    if (r < 0)
+        return r;
+    if (len == 1 && name[0] == '.')
+        return -EINVAL;
+    if (len == 2 && name[0] == '.' && name[1] == '.')
+        return -ENOTEMPTY;
+    struct dentry **link = dir_slot(dir, name, len);
+    if (!link)
+        return -ENOENT;
+    struct dentry *d = *link;
+    if ((d->inode->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    if (d->inode->children)
+        return -ENOTEMPTY;
+    *link = d->next;
+    dir->nlink--;
+    d->inode->nlink = 0;                /* open descriptors keep the inode */
+    kfree(d->name);
+    kfree(d);
+    return 0;
+}
+
+int fs_link(struct inode *cwd, const char *oldpath, const char *newpath)
+{
+    struct inode *ip, *dir;
+    const char *name;
+    size_t len;
+    int r = fs_lookup_nofollow(cwd, oldpath, &ip);
+    if (r < 0)
+        return r;
+    if ((ip->mode & S_IFMT) == S_IFDIR)
+        return -EPERM;
+    r = walk(cwd, newpath, 1, 0, &dir, &name, &len);
+    if (r < 0)
+        return r;
+    if (dir_find(dir, name, len))
+        return -EEXIST;
+    r = dir_add(dir, name, len, ip);
+    if (r == 0)
+        ip->nlink++;
+    return r;
+}
+
+static int is_ancestor(struct inode *a, struct inode *b)   /* a is b or above it */
+{
+    for (;;) {
+        if (a == b)
+            return 1;
+        if (b == root)
+            return 0;
+        b = b->parent;
+    }
+}
+
+int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
+{
+    struct inode *odir, *ndir;
+    const char *oname, *nname;
+    size_t olen, nlen;
+    int r = walk(cwd, oldpath, 1, 0, &odir, &oname, &olen);
+    if (r < 0)
+        return r;
+    r = walk(cwd, newpath, 1, 0, &ndir, &nname, &nlen);
+    if (r < 0)
+        return r;
+    struct dentry **olink = dir_slot(odir, oname, olen);
+    if (!olink)
+        return -ENOENT;
+    struct dentry *d = *olink;
+    struct inode *ip = d->inode;
+    int isdir = (ip->mode & S_IFMT) == S_IFDIR;
+    if (isdir && is_ancestor(ip, ndir))
+        return -EINVAL;
+    struct dentry **nlink_ = dir_slot(ndir, nname, nlen);
+    if (nlink_) {
+        struct dentry *t = *nlink_;
+        if (t == d)
+            return 0;
+        int tdir = (t->inode->mode & S_IFMT) == S_IFDIR;
+        if (isdir && !tdir)
+            return -ENOTDIR;
+        if (!isdir && tdir)
+            return -EISDIR;
+        if (tdir && t->inode->children)
+            return -ENOTEMPTY;
+        /* drop the target */
+        *nlink_ = t->next;
+        if (tdir) {
+            ndir->nlink--;
+            t->inode->nlink = 0;
+        } else if (--t->inode->nlink == 0) {
+            fs_truncate(t->inode, 0);
+        }
+        kfree(t->name);
+        kfree(t);
+        olink = dir_slot(odir, oname, olen);   /* the list may have changed */
+        d = *olink;
+    }
+    /* move the entry: new name, new directory */
+    char *copy = kmalloc(nlen + 1);
+    if (!copy)
+        return -ENOMEM;
+    memcpy(copy, nname, nlen);
+    copy[nlen] = 0;
+    *olink = d->next;
+    kfree(d->name);
+    d->name = copy;
+    d->next = ndir->children;
+    ndir->children = d;
+    if (isdir && odir != ndir) {
+        odir->nlink--;
+        ndir->nlink++;
+        ip->parent = ndir;
+    }
+    return 0;
+}
+
+int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev)
+{
+    struct inode *ip;
+    int r = fs_create(cwd, path, mode, &ip);
+    if (r < 0)
+        return r;
+    ip->rdev = rdev;
+    return 0;
 }

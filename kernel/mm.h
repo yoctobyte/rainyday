@@ -28,6 +28,8 @@ void pmm_init(struct multiboot_info *mbi, uint64_t first_free);
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
 void frame_free(uint64_t pa);
 uint64_t frames_free(void);
+uint64_t frames_total(void);
+void pmm_release(uint64_t lo, uint64_t hi);   /* hand [lo, hi) to the allocator (the initramfs, once unpacked) */
 
 /* Address spaces: a PML4 (physical). The kernel half (entries 256..511) is
    shared by every address space. */

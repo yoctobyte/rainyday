@@ -8,6 +8,7 @@
 #include "../proc.h"
 #include "../mm.h"
 #include "../kmalloc.h"
+#include "../lib/string.h"
 
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
 {
@@ -136,4 +137,36 @@ void uvm_free_all(struct proc *p)
         p->vmas = v->next;
         kfree(v);
     }
+}
+
+/* fork: the same regions, and a private copy of every page mapped so far */
+int uvm_copy(struct proc *dst, struct proc *src)
+{
+    struct vma **tail = &dst->vmas;
+    for (struct vma *v = src->vmas; v; v = v->next) {
+        struct vma *n = kmalloc(sizeof *n);
+        if (!n)
+            return -1;
+        *n = *v;
+        n->next = 0;
+        *tail = n;
+        tail = &n->next;
+        if (v == src->heap)
+            dst->heap = n;
+        uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
+            uint64_t pa = vm_lookup(src->pml4, va);
+            if (!pa)
+                continue;
+            uint64_t npa = frame_alloc();
+            if (!npa)
+                return -1;
+            memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
+            if (vm_map(dst->pml4, va, npa, flags) < 0) {
+                frame_free(npa);
+                return -1;
+            }
+        }
+    }
+    return 0;
 }

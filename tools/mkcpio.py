@@ -65,7 +65,13 @@ def main():
         for spec in sys.argv[2:]:
             if "=" in spec:
                 dest, src = spec.split("=", 1)
-                a.add(dest.strip("/"), src.rstrip("/") if src != "/" else src)
+                dest = dest.strip("/")
+                src = src.rstrip("/") if src != "/" else src
+                if dest == "" and os.path.isdir(src):     # "=DIR/": the tree at the root
+                    for n in sorted(os.listdir(src)):
+                        a.add(n, os.path.join(src, n))
+                else:
+                    a.add(dest, src)
             else:
                 a.mkdirs(spec.strip("/"))
         a.close()
