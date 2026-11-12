@@ -12,8 +12,10 @@
 #include "errno.h"
 #include "kmalloc.h"
 #include "kprintf.h"
+extern const char *trace_name;     /* syscall.c */
 #include "panic.h"
 #include "lib/string.h"
+#include "tty.h"
 #include "net/net.h"
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/layout.h"
@@ -227,12 +229,22 @@ static void do_exit(int wstatus)
         kprintf("gibux: pid 1 exited with status %d\n", code);
         kernel_shutdown(code);
     }
+    if (trace_name && (strcmp(trace_name, "all") == 0 || strcmp(trace_name, p->name) == 0))
+        kprintf("trace: %d %s: exit %s %d\n", p->pid, p->name,
+                (wstatus & 0x7F) ? "signal" : "status",
+                (wstatus & 0x7F) ? (wstatus & 0x7F) : (wstatus >> 8) & 0xFF);
     for (int i = 0; i < NFILE; i++)
         if (p->files[i]) {
             file_close(p->files[i]);
             p->files[i] = 0;
         }
     p->cwd = 0;
+    /* the controlling process of a terminal hangs it up */
+    if (p->ctty && p->sid == p->pid && p->ctty->sid == p->sid) {
+        signal_send_group(p->ctty->fg_pgrp, SIGHUP);
+        p->ctty->sid = 0;
+    }
+    p->ctty = 0;
     /* free the user half from the kernel's own page tables */
     vm_switch(vm_kernel_pml4());
     vm_destroy(p->pml4);
@@ -245,6 +257,12 @@ static void do_exit(int wstatus)
             procs[i].parent = initproc;
             if (procs[i].state == P_ZOMBIE)
                 orphan_zombie = 1;
+            /* a stopped job nobody can continue any more: hang it up
+               (a simplification of POSIX's orphaned process groups) */
+            if (procs[i].state == P_STOPPED) {
+                signal_send_group(procs[i].pgid, SIGHUP);
+                signal_send_group(procs[i].pgid, SIGCONT);
+            }
         }
     if (orphan_zombie)
         wakeup(initproc);
@@ -269,7 +287,9 @@ void proc_kill_self(int sig)
     do_exit(sig & 0x7F);
 }
 
-#define WNOHANG 1
+#define WNOHANG    1
+#define WUNTRACED  2
+#define WCONTINUED 8
 
 static int wait_match(struct proc *q, int pid, struct proc *p)
 {
@@ -301,6 +321,18 @@ long proc_wait4(int pid, uint64_t status_va, int options)
                     *(int32_t *)status_va = q->exit_status;
                 proc_free(q);
                 return id;
+            }
+            if (q->job_report == JOB_STOPPED && q->state == P_STOPPED && (options & WUNTRACED)) {
+                q->job_report = 0;
+                if (status_va)
+                    *(int32_t *)status_va = (q->stop_sig << 8) | 0x7F;
+                return q->pid;
+            }
+            if (q->job_report == JOB_CONTINUED && (options & WCONTINUED)) {
+                q->job_report = 0;
+                if (status_va)
+                    *(int32_t *)status_va = 0xFFFF;
+                return q->pid;
             }
         }
         if (!have)
@@ -344,6 +376,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t tls)
         }
     c->cwd = p->cwd;
     c->umask = p->umask;
+    c->ctty = p->ctty;
     c->pgid = p->pgid;
     c->sid = p->sid;
     c->parent = p;
@@ -600,7 +633,9 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     p->files[0] = file_console();
     p->files[1] = file_console();
     p->files[2] = file_console();
-    tty_set_pgrp(p->pgid);
+    p->ctty = &console_tty;
+    console_tty.fg_pgrp = p->pgid;
+    console_tty.sid = p->sid;
     current = p;                        /* do_exec works on the current process */
     long r = do_exec(p, path, argv, init_envp);
     current = 0;

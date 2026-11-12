@@ -19,7 +19,7 @@ accel=()
 timeout 180 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18768-:22 -device virtio-net-pci,netdev=n0 \
-  -initrd "$work/root.cpio" < /dev/null > "$work/console" 2>&1 &
+  -initrd "$work/root.cpio" ${APPEND:+-append "$APPEND"} < /dev/null > "$work/console" 2>&1 &
 qemu=$!
 for i in $(seq 1 60); do grep -q SSHD-STARTED "$work/console" 2>/dev/null && break; sleep 1; done
 sleep 2
@@ -28,6 +28,19 @@ SSH=(ssh -T -i "$work/key" -p 18768 -o StrictHostKeyChecking=no -o UserKnownHost
 "${SSH[@]}" 'echo "ssh: logged in to $(hostname) running $(uname -sr)"; ls / | wc -l; echo hello | sha256sum' \
   > "$work/ssh1.out" 2>&1
 echo "first session: rc=$?"; cat "$work/ssh1.out"
+# an interactive session: a pty, a shell reading typed lines
+SSHT=(ssh -tt -i "$work/key" -p 18768 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+      -o ConnectTimeout=20 -o LogLevel=ERROR root@127.0.0.1)
+( sleep 2; printf 'tty; echo "TERM=$TERM"\r'; sleep 1; printf 'stty rows 30 cols 100; stty size\r'; sleep 1; printf 'ps | grep -c sh\r'; sleep 1
+  # job control: stop, list, continue in the background, a background read stops, ^C
+  printf 'sleep 30\r'; sleep 1; printf '\032'; sleep 1; printf 'jobs\r'; sleep 1
+  printf 'bg\r'; sleep 1; printf 'kill %%1; sleep 1; jobs\r'; sleep 2
+  printf 'cat &\r'; sleep 1; printf 'sleep 0; jobs\r'; sleep 1; printf 'fg\r'; sleep 1
+  printf 'typed to cat\r'; sleep 1; printf '\004'; sleep 1
+  printf 'sleep 30\r'; sleep 1; printf '\003'; sleep 1; printf 'echo "after ^C: $?"\r'; sleep 1
+  printf 'exit\r'; sleep 1 ) \
+  | timeout 60 "${SSHT[@]}" > "$work/ssh-pty.out" 2>&1
+echo "pty session: rc=$?"; tr -d '\r' < "$work/ssh-pty.out" | tail -40
 "${SSH[@]}" 'poweroff -f' > "$work/ssh2.out" 2>&1
 wait $qemu
 echo "qemu status $?"

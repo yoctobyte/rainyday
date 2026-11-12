@@ -49,11 +49,29 @@ _Static_assert(sizeof(struct sigcontext_k) == 256, "sigcontext");
 _Static_assert(sizeof(struct ucontext_k) == 304, "ucontext");
 _Static_assert(sizeof(struct siginfo_k) == 128, "siginfo");
 
+#define STOPSIGS (SIGBIT(SIGSTOP) | SIGBIT(SIGTSTP) | SIGBIT(SIGTTIN) | SIGBIT(SIGTTOU))
+
 static int default_ignored(int sig)
 {
-    return sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH || sig == SIGCONT ||
-           /* stopping: no job control yet, so the stop signals do nothing */
-           sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU;
+    return sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH || sig == SIGCONT;
+}
+
+/* tell the parent a child stopped or continued */
+static void job_notify(struct proc *p, int report)
+{
+    p->job_report = report;
+    struct proc *q = p->parent;
+    if (!q)
+        return;
+    if (!(q->sigact[SIGCHLD].flags & SA_NOCLDSTOP))
+        signal_send(q, SIGCHLD);
+    wakeup(q);
+}
+
+int signal_wanted(struct proc *p, int sig)
+{
+    uint64_t h = p->sigact[sig].handler;
+    return h != SIG_IGN && !(p->sig_blocked & SIGBIT(sig));
 }
 
 int signal_send(struct proc *p, int sig)
@@ -62,6 +80,19 @@ int signal_send(struct proc *p, int sig)
         return -EINVAL;
     if (!p || p->state == P_UNUSED || p->state == P_EMBRYO || p->state == P_ZOMBIE)
         return -ESRCH;
+    /* SIGCONT continues whatever it is sent to, even when ignored; a stop
+       and a continue cancel each other's pending signal */
+    if (sig == SIGCONT) {
+        p->sig_pending &= ~STOPSIGS;
+        if (p->state == P_STOPPED) {
+            p->state = P_RUNNABLE;
+            job_notify(p, JOB_CONTINUED);
+        }
+    }
+    if (SIGBIT(sig) & STOPSIGS)
+        p->sig_pending &= ~SIGBIT(SIGCONT);
+    if (sig == SIGKILL && p->state == P_STOPPED)
+        p->state = P_RUNNABLE;
     uint64_t h = p->sigact[sig].handler;
     if (sig != SIGKILL && (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
@@ -154,6 +185,19 @@ void signal_deliver(struct trapframe *tf)
         if (sig == SIGKILL || a->handler == SIG_DFL) {
             if (sig != SIGKILL && default_ignored(sig))
                 continue;
+            if (sig != SIGKILL && (SIGBIT(sig) & STOPSIGS)) {
+                /* stop here; a syscall the stop interrupted runs again on
+                   SIGCONT, as if nothing happened */
+                if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR) {
+                    tf->rax = (uint64_t)p->sys_nr;
+                    tf->rip -= 2;
+                }
+                p->stop_sig = sig;
+                p->state = P_STOPPED;
+                job_notify(p, JOB_STOPPED);
+                sched();                /* until SIGCONT or SIGKILL */
+                continue;
+            }
             proc_kill_self(sig);
         }
         if (a->handler == SIG_IGN)

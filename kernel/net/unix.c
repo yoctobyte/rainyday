@@ -1,0 +1,502 @@
+/* Gibux: AF_UNIX sockets. Stream sockets carry bytes through a ring in the
+   receiving socket; datagram and seqpacket sockets carry whole messages
+   through its datagram queue. Names live in the filesystem (a socket
+   inode) or, starting with a NUL byte, in the abstract namespace. */
+#include <stdint.h>
+#include "socket.h"
+#include "../fs.h"
+#include "../proc.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../lib/string.h"
+
+#define URING     65536
+#define UQ_MAX    64
+#define UNIX_PATH 108
+
+struct sockaddr_un_k {
+    uint16_t family;
+    char path[UNIX_PATH];
+};
+
+static struct socket *unix_socks;   /* every AF_UNIX socket, to find names */
+
+static void poke(struct socket *s)
+{
+    wakeup(s);
+    wakeup(&poll_chan);
+}
+
+static int is_stream(struct socket *s)
+{
+    return s->type == SOCK_STREAM;
+}
+
+struct socket *unix_new(int type)
+{
+    struct socket *s = kzalloc(sizeof *s);
+    if (!s)
+        return 0;
+    s->domain = AF_UNIX;
+    s->type = type;
+    if (type == SOCK_STREAM) {
+        s->ring = kmalloc(URING);
+        if (!s->ring) {
+            kfree(s);
+            return 0;
+        }
+    }
+    s->unext = unix_socks;
+    unix_socks = s;
+    return s;
+}
+
+static void drop_queue(struct socket *s)
+{
+    while (s->rq_head) {
+        struct dgram *d = s->rq_head;
+        s->rq_head = d->next;
+        kfree(d);
+    }
+    s->rq_tail = 0;
+    s->rq_count = 0;
+}
+
+void unix_close(struct socket *s)
+{
+    /* connections nobody accepted */
+    while (s->acc_head) {
+        struct socket *c = s->acc_head;
+        s->acc_head = c->acc_next;
+        if (c->peer) {
+            c->peer->peer = 0;
+            c->peer->peer_gone = 1;
+            poke(c->peer);
+        }
+        c->peer = 0;
+        unix_close(c);
+    }
+    if (s->peer) {
+        struct socket *p = s->peer;
+        if (p->peer == s) {
+            p->peer = 0;
+            p->peer_gone = 1;
+        }
+        poke(p);
+    }
+    /* datagram sockets connected to this one forget it */
+    for (struct socket *o = unix_socks; o; o = o->unext)
+        if (o->peer == s) {
+            o->peer = 0;
+            o->peer_gone = 1;
+            poke(o);
+        }
+    for (struct socket **pp = &unix_socks; *pp; pp = &(*pp)->unext)
+        if (*pp == s) {
+            *pp = s->unext;
+            break;
+        }
+    poke(s);
+    drop_queue(s);
+    kfree(s->ring);
+    kfree(s);
+}
+
+/* ---- names ---- */
+
+/* sockaddr_un from user memory: the name bytes (a path, or an abstract
+   name starting with NUL) */
+static int get_name(uint64_t addr, uint64_t len, char *name, uint32_t *nlen)
+{
+    if (len < 2 || len > sizeof(struct sockaddr_un_k) || !uvm_range_ok(current, addr, len))
+        return -EINVAL;
+    const struct sockaddr_un_k *sa = (const struct sockaddr_un_k *)addr;
+    if (sa->family != AF_UNIX)
+        return -EAFNOSUPPORT;
+    uint32_t n = (uint32_t)len - 2;
+    if (n == 0)
+        return -EINVAL;
+    if (sa->path[0]) {                  /* a path: up to its NUL */
+        uint32_t k = 0;
+        while (k < n && sa->path[k])
+            k++;
+        n = k;
+    }
+    memcpy(name, sa->path, n);
+    name[n] = 0;
+    *nlen = n;
+    return 0;
+}
+
+static int put_name(uint64_t addr, uint64_t lenp, const char *name, uint32_t nlen)
+{
+    if (!addr)
+        return 0;
+    if (!uvm_range_ok(current, lenp, 4))
+        return -EFAULT;
+    uint32_t len = *(uint32_t *)lenp;
+    struct sockaddr_un_k sa;
+    memset(&sa, 0, sizeof sa);
+    sa.family = AF_UNIX;
+    memcpy(sa.path, name, nlen);
+    uint32_t full = 2 + nlen + (nlen && name[0] ? 1 : 0);
+    uint32_t k = len < full ? len : full;
+    if (!uvm_range_ok(current, addr, k))
+        return -EFAULT;
+    memcpy((void *)addr, &sa, k);
+    *(uint32_t *)lenp = full;
+    return 0;
+}
+
+static struct socket *find_name(const char *name, uint32_t nlen, int *err)
+{
+    *err = -ECONNREFUSED;
+    if (name[0] == 0) {
+        for (struct socket *o = unix_socks; o; o = o->unext)
+            if (o->unamelen == nlen && memcmp(o->uname, name, nlen) == 0)
+                return o;
+        return 0;
+    }
+    struct inode *ip;
+    int r = fs_lookup(current->cwd, name, &ip);
+    if (r < 0) {
+        *err = r;
+        return 0;
+    }
+    if ((ip->mode & S_IFMT) != S_IFSOCK)
+        return 0;
+    for (struct socket *o = unix_socks; o; o = o->unext)
+        if (o->uinode == ip)
+            return o;
+    return 0;
+}
+
+long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
+{
+    char name[UNIX_PATH + 1];
+    uint32_t nlen;
+    int r = get_name(addr, len, name, &nlen);
+    if (r < 0)
+        return r;
+    if (s->unamelen)
+        return -EINVAL;
+    if (name[0] == 0) {
+        int err;
+        if (find_name(name, nlen, &err))
+            return -EADDRINUSE;
+    } else {
+        r = fs_mknod(current->cwd, name, S_IFSOCK | (0777 & ~current->umask), 0);
+        if (r == -EEXIST)
+            return -EADDRINUSE;
+        if (r < 0)
+            return r;
+        if (fs_lookup(current->cwd, name, &s->uinode) < 0)
+            return -ENOENT;
+    }
+    memcpy(s->uname, name, nlen);
+    s->unamelen = nlen;
+    return 0;
+}
+
+long unix_listen(struct socket *s, int backlog)
+{
+    if (s->type == SOCK_DGRAM)
+        return -EOPNOTSUPP;
+    s->listening = 1;
+    s->owner_pid = current->pid;
+    s->backlog = backlog < 1 ? 1 : backlog > 128 ? 128 : backlog;
+    return 0;
+}
+
+static void pair_up(struct socket *a, struct socket *b)
+{
+    a->peer = b;
+    b->peer = a;
+    a->peer_pid = current->pid;
+    b->peer_pid = current->pid;
+    a->connected = b->connected = 1;
+}
+
+long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
+{
+    char name[UNIX_PATH + 1];
+    uint32_t nlen;
+    int r = get_name(addr, len, name, &nlen);
+    if (r < 0)
+        return r;
+    int err;
+    struct socket *t = find_name(name, nlen, &err);
+    if (!t || t->type != s->type)
+        return t ? -EPROTOTYPE : err;
+    if (s->type == SOCK_DGRAM) {
+        s->peer = t;
+        s->connected = 1;
+        return 0;
+    }
+    if (s->connected)
+        return -EISCONN;
+    if (!t->listening)
+        return -ECONNREFUSED;
+    if (t->nq >= t->backlog)
+        return -EAGAIN;
+    /* the server's end, waiting in the listener's queue for accept */
+    struct socket *c = unix_new(s->type);
+    if (!c)
+        return -ENOMEM;
+    pair_up(s, c);
+    s->peer_pid = t->owner_pid;
+    memcpy(c->uname, t->uname, t->unamelen);
+    c->unamelen = t->unamelen;
+    if (t->acc_tail)
+        t->acc_tail->acc_next = c;
+    else
+        t->acc_head = c;
+    t->acc_tail = c;
+    t->nq++;
+    poke(t);
+    return 0;
+}
+
+struct socket *unix_accept(struct socket *s, int nonblock, int *err)
+{
+    *err = 0;
+    if (!s->listening) {
+        *err = -EINVAL;
+        return 0;
+    }
+    while (!s->acc_head) {
+        if (nonblock) {
+            *err = -EAGAIN;
+            return 0;
+        }
+        if (sleep_on(s) < 0) {
+            *err = -EINTR;
+            return 0;
+        }
+    }
+    struct socket *c = s->acc_head;
+    s->acc_head = c->acc_next;
+    if (!s->acc_head)
+        s->acc_tail = 0;
+    c->acc_next = 0;
+    s->nq--;
+    return c;
+}
+
+long unix_socketpair(int type, struct socket **a, struct socket **b)
+{
+    if (type != SOCK_STREAM && type != SOCK_DGRAM && type != SOCK_SEQPACKET)
+        return -EINVAL;
+    *a = unix_new(type);
+    *b = *a ? unix_new(type) : 0;
+    if (!*b) {
+        if (*a)
+            unix_close(*a);
+        return -ENOMEM;
+    }
+    pair_up(*a, *b);
+    return 0;
+}
+
+long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer)
+{
+    if (peer) {
+        if (!s->peer)
+            return -ENOTCONN;
+        return put_name(addr, lenp, s->peer->uname, s->peer->unamelen);
+    }
+    return put_name(addr, lenp, s->uname, s->unamelen);
+}
+
+/* ---- data ---- */
+
+static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
+{
+    uint64_t done = 0;
+    while (done < n) {
+        struct socket *p = s->peer;
+        if (!p || s->shut_wr || p->shut_rd) {
+            if (done)
+                break;
+            signal_send(current, SIGPIPE);
+            return -EPIPE;
+        }
+        uint64_t room = URING - (p->rtail - p->rhead);
+        if (room == 0) {
+            if (done || nonblock)
+                break;
+            if (sleep_on(p) < 0)
+                return -EINTR;
+            continue;
+        }
+        uint64_t k = n - done < room ? n - done : room;
+        for (uint64_t i = 0; i < k; i++)
+            p->ring[(p->rtail + i) % URING] = buf[done + i];
+        p->rtail += k;
+        done += k;
+        poke(p);
+    }
+    if (done == 0 && n)
+        return -EAGAIN;
+    return (long)done;
+}
+
+static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+{
+    while (s->rhead == s->rtail) {
+        if (s->peer_gone || s->shut_rd || !s->peer)
+            return 0;
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_on(s) < 0)
+            return -EINTR;
+    }
+    uint64_t avail = s->rtail - s->rhead;
+    uint64_t k = n < avail ? n : avail;
+    for (uint64_t i = 0; i < k; i++)
+        buf[i] = s->ring[(s->rhead + i) % URING];
+    if (!peek) {
+        s->rhead += k;
+        poke(s);                        /* room for the writer, who sleeps on us */
+    }
+    return (long)k;
+}
+
+static long msg_send(struct socket *s, struct socket *to, const char *buf, uint64_t n,
+                     int nonblock)
+{
+    if (n > 65536)
+        return -EMSGSIZE;
+    for (;;) {
+        if (!to) {
+            if (s->type == SOCK_DGRAM && !s->peer_gone)
+                return -ENOTCONN;
+            signal_send(current, SIGPIPE);
+            return -EPIPE;
+        }
+        if (to->shut_rd)
+            return s->type == SOCK_DGRAM ? -ECONNREFUSED : -EPIPE;
+        if (to->rq_count < UQ_MAX)
+            break;
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_on(to) < 0)
+            return -EINTR;
+        if (s->type != SOCK_DGRAM || to == s->peer)
+            to = s->peer;               /* it may have gone while we slept */
+    }
+    struct dgram *d = kmalloc(sizeof *d + n);
+    if (!d)
+        return -ENOMEM;
+    d->next = 0;
+    d->src = 0;
+    d->sport = 0;
+    d->len = (uint16_t)(n > 0xFFFF ? 0xFFFF : n);
+    d->from = s;
+    memcpy(d->data, buf, d->len);
+    if (to->rq_tail)
+        to->rq_tail->next = d;
+    else
+        to->rq_head = d;
+    to->rq_tail = d;
+    to->rq_count++;
+    poke(to);
+    return (long)n;
+}
+
+static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+{
+    while (!s->rq_head) {
+        if (s->shut_rd || (s->type != SOCK_DGRAM && (s->peer_gone || !s->peer)))
+            return 0;
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_on(s) < 0)
+            return -EINTR;
+    }
+    struct dgram *d = s->rq_head;
+    uint64_t k = n < d->len ? n : d->len;
+    memcpy(buf, d->data, k);
+    if (!peek) {
+        s->rq_head = d->next;
+        if (!s->rq_head)
+            s->rq_tail = 0;
+        s->rq_count--;
+        kfree(d);
+        poke(s);
+    }
+    return (long)k;
+}
+
+/* send to the connected peer, or (datagrams) to the named socket */
+long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
+               uint64_t alen)
+{
+    if (is_stream(s)) {
+        if (!s->connected)
+            return -ENOTCONN;
+        return stream_send(s, buf, n, nonblock);
+    }
+    struct socket *to = s->peer;
+    if (addr && s->type == SOCK_DGRAM) {
+        char name[UNIX_PATH + 1];
+        uint32_t nlen;
+        int r = get_name(addr, alen, name, &nlen);
+        if (r < 0)
+            return r;
+        int err;
+        to = find_name(name, nlen, &err);
+        if (!to)
+            return err;
+        if (to->type != SOCK_DGRAM)
+            return -EPROTOTYPE;
+    } else if (!s->connected) {
+        return s->type == SOCK_DGRAM ? -EDESTADDRREQ : -ENOTCONN;
+    }
+    return msg_send(s, to, buf, n, nonblock);
+}
+
+long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+{
+    if (is_stream(s))
+        return stream_recv(s, buf, n, nonblock, peek);
+    return msg_recv(s, buf, n, nonblock, peek);
+}
+
+int unix_poll(struct socket *s)
+{
+    int ev = 0;
+    if (s->listening)
+        return s->acc_head ? POLLIN : 0;
+    if (is_stream(s)) {
+        if (s->rhead != s->rtail)
+            ev |= POLLIN;
+        if (s->peer && URING - (s->peer->rtail - s->peer->rhead) > 0 && !s->shut_wr)
+            ev |= POLLOUT;
+    } else {
+        if (s->rq_head)
+            ev |= POLLIN;
+        struct socket *to = s->peer;
+        if (!to || to->rq_count < UQ_MAX)
+            ev |= POLLOUT;
+    }
+    if (s->connected && (s->peer_gone || !s->peer) && s->type != SOCK_DGRAM)
+        ev |= POLLIN | POLLHUP;
+    if (s->shut_rd)
+        ev |= POLLIN;
+    return ev;
+}
+
+void unix_shutdown(struct socket *s, int how)
+{
+    if (how != 1)
+        s->shut_rd = 1;
+    if (how != 0) {
+        s->shut_wr = 1;
+        if (s->peer)
+            s->peer->peer_gone = 1;     /* the peer reads to the end, then EOF */
+    }
+    poke(s);
+    if (s->peer)
+        poke(s->peer);
+}

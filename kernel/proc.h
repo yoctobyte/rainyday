@@ -24,7 +24,10 @@ struct file;
 struct inode;
 struct trapframe;
 
-enum proc_state { P_UNUSED, P_EMBRYO, P_RUNNABLE, P_RUNNING, P_SLEEPING, P_ZOMBIE };
+#define JOB_STOPPED   1
+#define JOB_CONTINUED 2
+
+enum proc_state { P_UNUSED, P_EMBRYO, P_RUNNABLE, P_RUNNING, P_SLEEPING, P_ZOMBIE, P_STOPPED };
 
 /* struct sigaction as the kernel sees it (rt_sigaction) */
 struct k_sigaction {
@@ -101,6 +104,7 @@ struct proc {
     uint8_t cloexec[NFILE];
     struct inode *cwd;
     uint32_t umask;
+    struct tty *ctty;           /* the controlling terminal */
 
     /* signals */
     uint64_t sig_pending, sig_blocked;
@@ -109,6 +113,9 @@ struct proc {
     struct k_sigaction sigact[NSIG + 1];
 
     int exit_status;            /* wait(2) encoding, valid when P_ZOMBIE */
+    /* job control: a stop or continue the parent has not collected */
+    int stop_sig;
+    int job_report;             /* JOB_STOPPED, JOB_CONTINUED or 0 */
 
     /* for /proc */
     char cmdline[256];          /* argv, NUL-separated (truncated) */
@@ -158,7 +165,8 @@ long proc_wait4(int pid, uint64_t status_va, int options);
 /* signals (signal.c) */
 int signal_send(struct proc *p, int sig);
 int signal_send_group(int pgid, int sig);
-int signal_pending(struct proc *p);     /* an unblocked signal waits */
+int signal_pending(struct proc *p);
+int signal_wanted(struct proc *p, int sig);   /* not ignored, not blocked */     /* an unblocked signal waits */
 void signal_deliver(struct trapframe *tf);   /* on the way back to user mode */
 long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size);
 long sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t size);

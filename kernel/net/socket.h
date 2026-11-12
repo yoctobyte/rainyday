@@ -11,6 +11,7 @@
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
 #define SOCK_RAW      3
+#define SOCK_SEQPACKET 5
 #define SOCK_NONBLOCK 04000
 #define SOCK_CLOEXEC  02000000
 
@@ -26,12 +27,16 @@ struct dgram {
     uint32_t src;               /* host order */
     uint16_t sport;
     uint16_t len;
+    struct socket *from;        /* AF_UNIX: the sender */
     uint8_t data[];
 };
 
 struct tcb;
 
+struct inode;
+
 struct socket {
+    int domain;                 /* AF_INET or AF_UNIX */
     int type, proto;
     uint32_t lip, rip;          /* host order; lip 0: any */
     uint16_t lport, rport;      /* host order */
@@ -46,6 +51,17 @@ struct socket {
     int listening, backlog, nq;
     struct tcb *acceptq;        /* established, not yet accepted */
     struct socket *next;        /* all sockets */
+    /* AF_UNIX (unix.c) */
+    struct socket *peer;        /* the other end; for datagrams, where send goes */
+    int peer_gone;              /* the peer closed or stopped writing */
+    int peer_pid, owner_pid;    /* SO_PEERCRED; who listens */
+    char *ring;                 /* stream: bytes for us to read */
+    uint64_t rhead, rtail;
+    struct socket *acc_head, *acc_tail, *acc_next;  /* connections to accept */
+    struct inode *uinode;       /* bound to this socket file */
+    char uname[109];            /* the bound name (abstract: starts with NUL) */
+    uint32_t unamelen;
+    struct socket *unext;       /* all AF_UNIX sockets */
 };
 
 /* sockets (socket.c) */
@@ -70,7 +86,23 @@ int tcp_error(struct socket *s);    /* the pending error, cleared */
 void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip, uint16_t *rport);
 uint16_t ephemeral_port(int type);
 
+/* AF_UNIX (unix.c) */
+struct socket *unix_new(int type);
+void unix_close(struct socket *s);
+long unix_bind(struct socket *s, uint64_t addr, uint64_t len);
+long unix_listen(struct socket *s, int backlog);
+long unix_connect(struct socket *s, uint64_t addr, uint64_t len);
+struct socket *unix_accept(struct socket *s, int nonblock, int *err);
+long unix_socketpair(int type, struct socket **a, struct socket **b);
+long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer);
+long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
+               uint64_t alen);
+long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
+int unix_poll(struct socket *s);
+void unix_shutdown(struct socket *s, int how);
+
 /* the socket syscalls */
+long sys_socketpair(int domain, int type, int proto, uint64_t sv);
 long sys_socket(int domain, int type, int proto);
 long sys_bind(long fd, uint64_t addr, uint64_t len);
 long sys_listen(long fd, int backlog);

@@ -1,19 +1,18 @@
-/* Gibux: the terminal on the serial console. A small line discipline:
-   canonical mode (line editing: erase, kill, word erase, end of file) or raw,
-   echo, CR/NL mapping, and the signal keys for the foreground process group. */
+/* Gibux: terminals. A small line discipline shared by the serial console
+   and by pseudo-terminals: canonical mode (erase, kill, word erase, end of
+   file) or raw, echo, CR/NL mapping, the signal keys for the foreground
+   process group, and output processing (ONLCR). A pty pair is a master file
+   (/dev/ptmx) whose writes are the slave's input and whose reads are the
+   slave's output; the slave is /dev/pts/N. */
 #include <stdint.h>
+#include "tty.h"
 #include "fs.h"
 #include "proc.h"
 #include "errno.h"
 #include "console.h"
+#include "kmalloc.h"
+#include "kprintf.h"
 #include "lib/string.h"
-
-/* struct termios as the kernel's TCGETS sees it (36 bytes) */
-struct ktermios {
-    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
-    uint8_t c_line;
-    uint8_t c_cc[19];
-};
 
 #define VINTR 0
 #define VQUIT 1
@@ -44,16 +43,21 @@ struct ktermios {
 #define TCSETS     0x5402
 #define TCSETSW    0x5403
 #define TCSETSF    0x5404
+#define TCFLSH     0x540B
 #define TIOCSCTTY  0x540E
 #define TIOCGPGRP  0x540F
 #define TIOCSPGRP  0x5410
+#define TIOCOUTQ   0x5411
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
 #define FIONREAD   0x541B
 #define TIOCNOTTY  0x5422
 #define TIOCGSID   0x5429
+#define TIOCGPTN   0x80045430
+#define TIOCSPTLCK 0x40045431
+#define TIOCGPTPEER 0x5441
 
-static struct ktermios tio = {
+static const struct ktermios default_tio = {
     .c_iflag = ICRNL | 0002000,                 /* ICRNL IXON */
     .c_oflag = OPOST | ONLCR,
     .c_cflag = 0000277,                         /* B38400 CS8 CREAD */
@@ -61,290 +65,461 @@ static struct ktermios tio = {
     .c_cc = { 3, 034, 0177, 025, 4, 0, 1, 0, 021, 023, 032, 0, 022, 017, 027, 026, 0 },
 };
 
-static uint16_t winsize[4] = { 24, 80, 0, 0 };
-static int fg_pgrp = 1;
+struct tty console_tty;
+static struct tty *ptys[NPTY];
 
-/* bytes ready for read(); EOF_MARK is a ^D that ends a canonical read */
-#define RING 4096
-#define EOF_MARK 0x100
-static uint16_t ring[RING];
-static uint64_t rhead, rtail;           /* rtail - rhead bytes ready */
-static int lines;                       /* complete lines (or EOF marks) in the ring */
-
-/* the line being edited (canonical mode) */
-static char edit[1024];
-static int elen;
-
-static void ring_put(uint16_t c)
+static void console_out(struct tty *t, char c)
 {
-    if (rtail - rhead < RING)
-        ring[rtail++ % RING] = c;
-}
-
-static void out(char c)
-{
-    if ((tio.c_oflag & OPOST) && (tio.c_oflag & ONLCR) && c == '\n')
-        console_putraw('\r');
+    (void)t;
     console_putraw(c);
 }
 
-static void echo_char(char c)
+void tty_init(void)
 {
-    if (!(tio.c_lflag & ECHO))
+    memset(&console_tty, 0, sizeof console_tty);
+    console_tty.tio = default_tio;
+    console_tty.winsize[0] = 24;
+    console_tty.winsize[1] = 80;
+    console_tty.fg_pgrp = 1;
+    console_tty.sid = 1;
+    console_tty.index = -1;
+    console_tty.out = console_out;
+    console_tty.rdev = DEV_TTYS0;
+}
+
+static void ring_put(struct tty *t, uint16_t c)
+{
+    if (t->rtail - t->rhead < TTY_RING)
+        t->ring[t->rtail++ % TTY_RING] = c;
+}
+
+static void out(struct tty *t, char c)
+{
+    if ((t->tio.c_oflag & OPOST) && (t->tio.c_oflag & ONLCR) && c == '\n')
+        t->out(t, '\r');
+    t->out(t, c);
+}
+
+static void echo_char(struct tty *t, char c)
+{
+    if (!(t->tio.c_lflag & ECHO))
         return;
     unsigned char u = (unsigned char)c;
-    if ((tio.c_lflag & ECHOCTL) && (u < 32 || u == 127) && c != '\n' && c != '\t') {
-        out('^');
-        out(u == 127 ? '?' : (char)(u + 64));
+    if ((t->tio.c_lflag & ECHOCTL) && (u < 32 || u == 127) && c != '\n' && c != '\t') {
+        out(t, '^');
+        out(t, u == 127 ? '?' : (char)(u + 64));
     } else {
-        out(c);
+        out(t, c);
     }
 }
 
-static void erase_one(void)
+static void erase_one(struct tty *t)
 {
-    if (!elen)
+    if (!t->elen)
         return;
-    unsigned char u = (unsigned char)edit[--elen];
-    if (tio.c_lflag & ECHO) {
-        int w = (u < 32 || u == 127) && (tio.c_lflag & ECHOCTL) ? 2 : 1;
+    unsigned char u = (unsigned char)t->edit[--t->elen];
+    if (t->tio.c_lflag & ECHO) {
+        int w = (u < 32 || u == 127) && (t->tio.c_lflag & ECHOCTL) ? 2 : 1;
         while (w--) {
-            out('\b');
-            out(' ');
-            out('\b');
+            out(t, '\b');
+            out(t, ' ');
+            out(t, '\b');
         }
     }
 }
 
-static void line_done(int eof)
+static void line_done(struct tty *t, int eof)
 {
-    for (int i = 0; i < elen; i++)
-        ring_put((unsigned char)edit[i]);
+    for (int i = 0; i < t->elen; i++)
+        ring_put(t, (unsigned char)t->edit[i]);
     if (eof)
-        ring_put(EOF_MARK);
-    elen = 0;
-    lines++;
+        ring_put(t, TTY_EOF);
+    t->elen = 0;
+    t->lines++;
 }
 
-void tty_input(char c)
+static void wake_tty(struct tty *t)
 {
-    unsigned char u = (unsigned char)c;
-    if (u == '\r' && (tio.c_iflag & IGNCR))
-        return;
-    if (u == '\r' && (tio.c_iflag & ICRNL))
-        c = '\n', u = '\n';
-    else if (u == '\n' && (tio.c_iflag & INLCR))
-        c = '\r', u = '\r';
-
-    if (tio.c_lflag & ISIG) {
-        int sig = 0;
-        if (u == tio.c_cc[VINTR])
-            sig = SIGINT;
-        else if (u == tio.c_cc[VQUIT])
-            sig = SIGQUIT;
-        else if (u == tio.c_cc[VSUSP])
-            sig = SIGTSTP;
-        if (sig) {
-            echo_char(c);
-            elen = 0;
-            rhead = rtail;
-            lines = 0;
-            signal_send_group(fg_pgrp, sig);
-            goto wake;
-        }
-    }
-
-    if (tio.c_lflag & ICANON) {
-        if (u == tio.c_cc[VERASE] || u == '\b') {
-            erase_one();
-            return;
-        }
-        if (u == tio.c_cc[VWERASE] && (tio.c_lflag & IEXTEN)) {
-            while (elen && edit[elen - 1] == ' ')
-                erase_one();
-            while (elen && edit[elen - 1] != ' ')
-                erase_one();
-            return;
-        }
-        if (u == tio.c_cc[VKILL]) {
-            while (elen)
-                erase_one();
-            return;
-        }
-        if (u == tio.c_cc[VEOF]) {
-            line_done(1);
-            goto wake;
-        }
-        if (u == '\n') {
-            if (elen < (int)sizeof edit)
-                edit[elen++] = c;
-            if ((tio.c_lflag & ECHO) || (tio.c_lflag & ECHONL))
-                out('\n');
-            line_done(0);
-            goto wake;
-        }
-        if (elen < (int)sizeof edit - 1) {
-            edit[elen++] = c;
-            echo_char(c);
-        }
-        return;
-    }
-
-    ring_put(u);
-    echo_char(c);
-wake:
-    wakeup(&tio);
+    wakeup(t);
     wakeup(&poll_chan);
 }
 
-static int ready(void)
+void tty_input(struct tty *t, char c)
 {
-    if (tio.c_lflag & ICANON)
-        return lines > 0;
-    return rtail != rhead;
+    unsigned char u = (unsigned char)c;
+    struct ktermios *tio = &t->tio;
+    if (u == '\r' && (tio->c_iflag & IGNCR))
+        return;
+    if (u == '\r' && (tio->c_iflag & ICRNL))
+        c = '\n', u = '\n';
+    else if (u == '\n' && (tio->c_iflag & INLCR))
+        c = '\r', u = '\r';
+
+    if (tio->c_lflag & ISIG) {
+        int sig = 0;
+        if (u == tio->c_cc[VINTR])
+            sig = SIGINT;
+        else if (u == tio->c_cc[VQUIT])
+            sig = SIGQUIT;
+        else if (u == tio->c_cc[VSUSP])
+            sig = SIGTSTP;
+        if (sig && u) {
+            echo_char(t, c);
+            t->elen = 0;
+            t->rhead = t->rtail;
+            t->lines = 0;
+            signal_send_group(t->fg_pgrp, sig);
+            wake_tty(t);
+            return;
+        }
+    }
+
+    if (tio->c_lflag & ICANON) {
+        if (u == tio->c_cc[VERASE] || u == '\b') {
+            erase_one(t);
+            return;
+        }
+        if (u == tio->c_cc[VWERASE] && (tio->c_lflag & IEXTEN)) {
+            while (t->elen && t->edit[t->elen - 1] == ' ')
+                erase_one(t);
+            while (t->elen && t->edit[t->elen - 1] != ' ')
+                erase_one(t);
+            return;
+        }
+        if (u == tio->c_cc[VKILL]) {
+            while (t->elen)
+                erase_one(t);
+            return;
+        }
+        if (u == tio->c_cc[VEOF]) {
+            line_done(t, 1);
+            wake_tty(t);
+            return;
+        }
+        if (u == '\n') {
+            if (t->elen < (int)sizeof t->edit)
+                t->edit[t->elen++] = c;
+            if ((tio->c_lflag & ECHO) || (tio->c_lflag & ECHONL))
+                out(t, '\n');
+            line_done(t, 0);
+            wake_tty(t);
+            return;
+        }
+        if (t->elen < (int)sizeof t->edit - 1) {
+            t->edit[t->elen++] = c;
+            echo_char(t, c);
+        }
+        return;
+    }
+
+    ring_put(t, u);
+    echo_char(t, c);
+    wake_tty(t);
 }
 
-int tty_poll(void)
+static int ready(struct tty *t)
 {
-    return (ready() ? POLLIN : 0) | POLLOUT;
+    if (t->tio.c_lflag & ICANON)
+        return t->lines > 0;
+    return t->rtail != t->rhead;
 }
 
-long tty_read(char *buf, uint64_t n, int nonblock)
+static int hung_up(struct tty *t)
+{
+    return t->index >= 0 && t->master_closed;
+}
+
+int tty_poll(struct tty *t)
+{
+    if (hung_up(t))
+        return POLLIN | POLLHUP | POLLOUT;
+    return (ready(t) ? POLLIN : 0) | POLLOUT;
+}
+
+long tty_read(struct tty *t, char *buf, uint64_t n, int nonblock)
 {
     if (n == 0)
         return 0;
-    while (!ready()) {
-        if (!(tio.c_lflag & ICANON) && tio.c_cc[VMIN] == 0)
+    /* a background job reading its terminal stops (SIGTTIN) */
+    struct proc *p = current;
+    if (p && p->ctty == t && t->fg_pgrp && p->pgid != t->fg_pgrp) {
+        if (!signal_wanted(p, SIGTTIN))
+            return -EIO;
+        signal_send_group(p->pgid, SIGTTIN);
+        return -EINTR;
+    }
+    while (!ready(t)) {
+        if (hung_up(t))
+            return 0;
+        if (!(t->tio.c_lflag & ICANON) && t->tio.c_cc[VMIN] == 0)
             return 0;
         if (nonblock)
             return -EAGAIN;
-        if (sleep_on(&tio) < 0)
+        if (sleep_on(t) < 0)
             return -EINTR;
     }
     uint64_t done = 0;
-    if (tio.c_lflag & ICANON) {
-        while (done < n && rhead != rtail) {
-            uint16_t c = ring[rhead % RING];
-            if (c == EOF_MARK) {
+    if (t->tio.c_lflag & ICANON) {
+        while (done < n && t->rhead != t->rtail) {
+            uint16_t c = t->ring[t->rhead % TTY_RING];
+            if (c == TTY_EOF) {
                 if (done == 0) {        /* the ^D on its own: end of file */
-                    rhead++;
-                    lines--;
+                    t->rhead++;
+                    t->lines--;
                 }
                 break;                  /* else stop before it: next read gets it */
             }
-            rhead++;
+            t->rhead++;
             buf[done++] = (char)c;
             if (c == '\n') {
-                lines--;
+                t->lines--;
                 break;
             }
         }
         /* a ^D after text ends that line too */
-        if (done && rhead != rtail && ring[rhead % RING] == EOF_MARK &&
+        if (done && t->rhead != t->rtail && t->ring[t->rhead % TTY_RING] == TTY_EOF &&
             buf[done - 1] != '\n') {
-            rhead++;
-            lines--;
+            t->rhead++;
+            t->lines--;
         }
     } else {
-        while (done < n && rhead != rtail) {
-            uint16_t c = ring[rhead++ % RING];
-            if (c != EOF_MARK)
+        while (done < n && t->rhead != t->rtail) {
+            uint16_t c = t->ring[t->rhead++ % TTY_RING];
+            if (c != TTY_EOF)
                 buf[done++] = (char)c;
         }
     }
     return (long)done;
 }
 
-long tty_write(const char *buf, uint64_t n)
+long tty_write(struct tty *t, const char *buf, uint64_t n)
 {
+    if (hung_up(t))
+        return -EIO;
     for (uint64_t i = 0; i < n; i++)
-        out(buf[i]);
+        out(t, buf[i]);
     return (long)n;
 }
 
-int tty_fg_pgrp(void)
+/* ---- pseudo-terminals ---- */
+
+static void pty_slave_out(struct tty *t, char c)
 {
-    return fg_pgrp;
+    if (t->mtail - t->mhead < TTY_RING)
+        t->mring[t->mtail++ % TTY_RING] = c;
+    wake_tty(t);
 }
 
-void tty_set_pgrp(int pgid)
+struct tty *pty_open_master(void)
 {
-    fg_pgrp = pgid;
+    for (int i = 0; i < NPTY; i++) {
+        if (ptys[i])
+            continue;
+        struct tty *t = kzalloc(sizeof *t);
+        if (!t)
+            return 0;
+        t->tio = default_tio;
+        t->winsize[0] = 24;
+        t->winsize[1] = 80;
+        t->index = i;
+        t->out = pty_slave_out;
+        t->rdev = DEV(136, i);
+        t->locked = 1;
+        t->master_open = 1;
+        ptys[i] = t;
+        char path[32];
+        ksnprintf(path, sizeof path, "/dev/pts/%d", i);
+        fs_mknod(fs_root(), path, S_IFCHR | 0620, t->rdev);
+        return t;
+    }
+    return 0;
 }
 
-long tty_ioctl(uint64_t req, uint64_t arg)
+struct tty *pty_slave(int index)
+{
+    if (index < 0 || index >= NPTY || !ptys[index] || ptys[index]->master_closed ||
+        ptys[index]->locked)
+        return 0;
+    return ptys[index];
+}
+
+static void pty_maybe_free(struct tty *t)
+{
+    if (!t->master_closed || t->slave_refs > 0)
+        return;
+    char path[32];
+    ksnprintf(path, sizeof path, "/dev/pts/%d", t->index);
+    fs_unlink(fs_root(), path);
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].ctty == t)
+            procs[i].ctty = 0;
+    ptys[t->index] = 0;
+    kfree(t);
+}
+
+void pty_close_master(struct tty *t)
+{
+    t->master_closed = 1;
+    if (t->sid)
+        signal_send_group(t->fg_pgrp, SIGHUP);
+    wake_tty(t);
+    pty_maybe_free(t);
+}
+
+void tty_slave_ref(struct tty *t, int delta)
+{
+    if (t->index < 0)
+        return;
+    t->slave_refs += delta;
+    if (delta < 0)
+        pty_maybe_free(t);
+}
+
+long pty_master_read(struct tty *t, char *buf, uint64_t n, int nonblock)
+{
+    while (t->mhead == t->mtail) {
+        if (t->slave_ever && t->slave_refs == 0)
+            return -EIO;                /* no slave left: like Linux */
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_on(t) < 0)
+            return -EINTR;
+    }
+    uint64_t done = 0;
+    while (done < n && t->mhead != t->mtail)
+        buf[done++] = t->mring[t->mhead++ % TTY_RING];
+    return (long)done;
+}
+
+long pty_master_write(struct tty *t, const char *buf, uint64_t n)
+{
+    for (uint64_t i = 0; i < n; i++)
+        tty_input(t, buf[i]);
+    return (long)n;
+}
+
+int pty_master_poll(struct tty *t)
+{
+    int ev = POLLOUT;
+    if (t->mhead != t->mtail)
+        ev |= POLLIN;
+    if (t->slave_ever && t->slave_refs == 0)
+        ev |= POLLHUP;
+    return ev;
+}
+
+/* ---- ioctls ---- */
+
+long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
 {
     struct proc *p = current;
     switch (req) {
     case TCGETS:
-        if (!uvm_range_ok(p, arg, sizeof tio))
+        if (!uvm_range_ok(p, arg, sizeof t->tio))
             return -EFAULT;
-        memcpy((void *)arg, &tio, sizeof tio);
+        memcpy((void *)arg, &t->tio, sizeof t->tio);
         return 0;
     case TCSETS:
     case TCSETSW:
     case TCSETSF: {
-        if (!uvm_range_ok(p, arg, sizeof tio))
+        if (!uvm_range_ok(p, arg, sizeof t->tio))
             return -EFAULT;
-        int was_canon = tio.c_lflag & ICANON;
-        memcpy(&tio, (void *)arg, sizeof tio);
+        int was_canon = t->tio.c_lflag & ICANON;
+        memcpy(&t->tio, (void *)arg, sizeof t->tio);
         if (req == TCSETSF) {
-            rhead = rtail;
-            lines = 0;
-            elen = 0;
-        } else if (was_canon && !(tio.c_lflag & ICANON)) {
+            t->rhead = t->rtail;
+            t->lines = 0;
+            t->elen = 0;
+        } else if (was_canon && !(t->tio.c_lflag & ICANON)) {
             /* leaving canonical mode: what was typed becomes readable */
-            for (int i = 0; i < elen; i++)
-                ring_put((unsigned char)edit[i]);
-            elen = 0;
-            lines = 0;
-        } else if (!was_canon && (tio.c_lflag & ICANON)) {
-            lines = 0;
-            for (uint64_t i = rhead; i < rtail; i++)
-                if (ring[i % RING] == '\n' || ring[i % RING] == EOF_MARK)
-                    lines++;
+            for (int i = 0; i < t->elen; i++)
+                ring_put(t, (unsigned char)t->edit[i]);
+            t->elen = 0;
+            t->lines = 0;
+        } else if (!was_canon && (t->tio.c_lflag & ICANON)) {
+            t->lines = 0;
+            for (uint64_t i = t->rhead; i < t->rtail; i++)
+                if (t->ring[i % TTY_RING] == '\n' || t->ring[i % TTY_RING] == TTY_EOF)
+                    t->lines++;
         }
-        wakeup(&tio);
+        wake_tty(t);
         return 0;
     }
+    case TCFLSH:
+        if (arg == 0 || arg == 2) {
+            t->rhead = t->rtail;
+            t->lines = 0;
+            t->elen = 0;
+        }
+        return 0;
     case TIOCGWINSZ:
-        if (!uvm_range_ok(p, arg, sizeof winsize))
+        if (!uvm_range_ok(p, arg, sizeof t->winsize))
             return -EFAULT;
-        memcpy((void *)arg, winsize, sizeof winsize);
+        memcpy((void *)arg, t->winsize, sizeof t->winsize);
         return 0;
     case TIOCSWINSZ:
-        if (!uvm_range_ok(p, arg, sizeof winsize))
+        if (!uvm_range_ok(p, arg, sizeof t->winsize))
             return -EFAULT;
-        memcpy(winsize, (void *)arg, sizeof winsize);
+        memcpy(t->winsize, (void *)arg, sizeof t->winsize);
+        signal_send_group(t->fg_pgrp, SIGWINCH);
         return 0;
     case TIOCGPGRP:
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        *(int32_t *)arg = fg_pgrp;
+        *(int32_t *)arg = t->fg_pgrp;
         return 0;
     case TIOCSPGRP:
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        fg_pgrp = *(int32_t *)arg;
+        t->fg_pgrp = *(int32_t *)arg;
         return 0;
     case TIOCGSID:
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        *(int32_t *)arg = 1;
+        if (!t->sid)
+            return -ENOTTY;
+        *(int32_t *)arg = t->sid;
         return 0;
-    case FIONREAD: {
+    case FIONREAD:
+    case TIOCOUTQ: {
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
         int32_t n = 0;
-        if (ready())
-            for (uint64_t i = rhead; i < rtail; i++)
-                if (ring[i % RING] != EOF_MARK)
+        if (req == FIONREAD && master) {
+            n = (int32_t)(t->mtail - t->mhead);
+        } else if (req == FIONREAD && ready(t)) {
+            for (uint64_t i = t->rhead; i < t->rtail; i++)
+                if (t->ring[i % TTY_RING] != TTY_EOF)
                     n++;
+        }
         *(int32_t *)arg = n;
         return 0;
     }
     case TIOCSCTTY:
+        /* a session leader takes this terminal as its controlling one */
+        if (p->sid != p->pid && !(p->ctty == t))
+            return -EPERM;
+        p->ctty = t;
+        t->sid = p->sid;
+        t->fg_pgrp = p->pgid;
+        return 0;
     case TIOCNOTTY:
+        if (p->ctty == t)
+            p->ctty = 0;
+        return 0;
+    case TIOCGPTN:
+        if (!master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 4))
+            return -EFAULT;
+        *(int32_t *)arg = t->index;
+        return 0;
+    case TIOCSPTLCK:
+        if (!master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 4))
+            return -EFAULT;
+        t->locked = *(int32_t *)arg != 0;
         return 0;
     }
     return -EINVAL;

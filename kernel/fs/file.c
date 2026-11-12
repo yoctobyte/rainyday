@@ -1,38 +1,111 @@
 /* Gibux: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
+#include "../proc.h"
+#include "../tty.h"
+#include "../errno.h"
 #include "../kmalloc.h"
 #include "../net/socket.h"
 
-static struct file console_file = { .kind = FILE_CONSOLE, .refs = 1, .flags = 2 };   /* O_RDWR, never freed */
+#define O_NOCTTY 0400
+
+static struct file console_file = { .kind = FILE_CONSOLE, .refs = 1, .flags = 2, .tty = &console_tty };
+
+static struct file *file_new(int kind, int flags)
+{
+    struct file *f = kzalloc(sizeof *f);
+    if (f) {
+        f->kind = kind;
+        f->refs = 1;
+        f->flags = flags;
+    }
+    return f;
+}
+
+/* a terminal's slave side; a session leader without one makes it its own */
+static struct file *open_tty(struct tty *t, int flags, int *err, struct inode *ip)
+{
+    struct proc *p = current;
+    if (p && p->sid == p->pid && !p->ctty && !(flags & O_NOCTTY) && !t->sid) {
+        p->ctty = t;
+        t->sid = p->sid;
+        t->fg_pgrp = p->pgid;
+    }
+    if (t == &console_tty)
+        return file_console();
+    struct file *f = file_new(FILE_CONSOLE, flags);
+    if (!f) {
+        *err = -ENOMEM;
+        return 0;
+    }
+    f->tty = t;
+    f->inode = ip;
+    t->slave_ever = 1;
+    tty_slave_ref(t, 1);
+    return f;
+}
+
+struct file *file_open_dev(struct inode *ip, int flags, int *err)
+{
+    *err = 0;
+    uint32_t rdev = ip->rdev;
+    if (rdev == DEV_CONSOLE || rdev == DEV_TTYS0)
+        return open_tty(&console_tty, flags, err, ip);
+    if (rdev == DEV_TTY) {
+        if (!current || !current->ctty) {
+            *err = -ENXIO;
+            return 0;
+        }
+        return open_tty(current->ctty, flags | O_NOCTTY, err, ip);
+    }
+    if (rdev == DEV_PTMX) {
+        struct tty *t = pty_open_master();
+        struct file *f = t ? file_new(FILE_PTM, flags) : 0;
+        if (!f) {
+            if (t)
+                pty_close_master(t);
+            *err = t ? -ENOMEM : -ENOSPC;
+            return 0;
+        }
+        f->tty = t;
+        f->inode = ip;
+        return f;
+    }
+    if ((rdev >> 8) == PTS_MAJOR) {
+        struct tty *t = pty_slave((int)(rdev & 0xFF));
+        if (!t) {
+            *err = -EIO;
+            return 0;
+        }
+        return open_tty(t, flags, err, ip);
+    }
+    int kind;
+    switch (rdev) {
+    case DEV_NULL:    kind = FILE_NULL; break;
+    case DEV_ZERO:    kind = FILE_ZERO; break;
+    case DEV_RANDOM:
+    case DEV_URANDOM: kind = FILE_RANDOM; break;
+    default:
+        *err = -ENXIO;
+        return 0;
+    }
+    struct file *f = file_new(kind, flags);
+    if (!f) {
+        *err = -ENOMEM;
+        return 0;
+    }
+    f->inode = ip;
+    return f;
+}
 
 struct file *file_open_inode(struct inode *ip, int flags)
 {
     if ((ip->mode & S_IFMT) == S_IFCHR) {
-        switch (ip->rdev) {
-        case DEV_TTY:
-        case DEV_CONSOLE:
-        case DEV_TTYS0:
-            return file_console();
-        }
+        int err;
+        return file_open_dev(ip, flags, &err);
     }
-    struct file *f = kzalloc(sizeof *f);
-    if (!f)
-        return 0;
-    f->kind = FILE_INODE;
-    f->refs = 1;
-    f->flags = flags;
-    f->inode = ip;
-    if ((ip->mode & S_IFMT) == S_IFCHR) {
-        switch (ip->rdev) {
-        case DEV_NULL:    f->kind = FILE_NULL; break;
-        case DEV_ZERO:    f->kind = FILE_ZERO; break;
-        case DEV_RANDOM:
-        case DEV_URANDOM: f->kind = FILE_RANDOM; break;
-        default:
-            kfree(f);
-            return 0;
-        }
-    }
+    struct file *f = file_new(FILE_INODE, flags);
+    if (f)
+        f->inode = ip;
     return f;
 }
 
@@ -56,5 +129,9 @@ void file_close(struct file *f)
         pipe_close(f->pipe, f->pipe_write);
     if (f->kind == FILE_SOCKET)
         sock_close(f->sock);
+    if (f->kind == FILE_CONSOLE)
+        tty_slave_ref(f->tty, -1);
+    if (f->kind == FILE_PTM)
+        pty_close_master(f->tty);
     kfree(f);
 }

@@ -11,6 +11,8 @@
 #define S_IFREG  0100000
 #define S_IFCHR  0020000
 #define S_IFLNK  0120000
+#define S_IFSOCK 0140000
+#define S_IFIFO  0010000
 
 struct dentry;
 
@@ -27,11 +29,17 @@ struct inode {
     struct dentry *children;
     struct inode *parent;
     char *link;                 /* symlink target */
+    struct pipe *fifo;          /* a named pipe while it is open */
     uint32_t rdev;              /* device node: (major << 8) | minor */
     /* a generated file (procfs): its contents, or a symlink's target, come
        from gen(ip, buf, size) at read time; arg says whose (a pid) */
     long (*gen)(struct inode *ip, char *buf, size_t n);
     int arg;
+    /* a generated directory: entries come from these, not from children */
+    int (*dyn_lookup)(struct inode *dir, const char *name, size_t len, struct inode **out);
+    int (*dyn_list)(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
+                    uint32_t *mode);    /* 0: an entry, -1: no more */
+    struct inode *dparent;      /* the directory of its last link (to name its path) */
 };
 
 struct dentry {
@@ -47,9 +55,11 @@ struct dentry {
 #define FILE_ZERO    5             /* /dev/zero */
 #define FILE_RANDOM  6             /* /dev/urandom, /dev/random */
 #define FILE_SOCKET  7             /* net/socket.c */
+#define FILE_PTM     8             /* a pty master (/dev/ptmx); FILE_CONSOLE is any tty */
 
 struct pipe;
 struct socket;
+struct tty;
 
 struct file {
     int kind;
@@ -60,6 +70,7 @@ struct file {
     struct pipe *pipe;
     int pipe_write;             /* which end */
     struct socket *sock;
+    struct tty *tty;            /* FILE_CONSOLE, FILE_PTM */
 };
 
 /* device numbers */
@@ -71,6 +82,8 @@ struct file {
 #define DEV_TTY     DEV(5, 0)
 #define DEV_CONSOLE DEV(5, 1)
 #define DEV_TTYS0   DEV(4, 64)
+#define DEV_PTMX    DEV(5, 2)
+#define PTS_MAJOR   136
 
 /* ramfs */
 void fs_init(void);
@@ -83,6 +96,7 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
 int fs_truncate(struct inode *ip, uint64_t size);
 int fs_path(struct inode *dir, char *buf, size_t n);   /* the absolute path of a directory */
+int fs_name(struct inode *ip, char *buf, size_t n);    /* any inode's path, if it has one */
 int fs_lookup_nofollow(struct inode *cwd, const char *path, struct inode **out);
 int fs_rmdir(struct inode *cwd, const char *path);
 int fs_link(struct inode *cwd, const char *oldpath, const char *newpath);
@@ -93,7 +107,8 @@ int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev);
 int initramfs_load(const void *archive, uint64_t size);
 
 /* open files */
-struct file *file_open_inode(struct inode *ip, int flags);   /* also device nodes */
+struct file *file_open_inode(struct inode *ip, int flags);   /* also device nodes; NULL + *err */
+struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);
 struct file *file_dup(struct file *f);
 void file_close(struct file *f);
@@ -108,14 +123,8 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);
 void pipe_close(struct pipe *pp, int write_end);
 int pipe_poll(struct pipe *pp, int write_end);  /* POLL* bits */
+struct file *fifo_open(struct inode *ip, int flags, int *err);
 
-/* the terminal (tty.c), on the serial console */
-void tty_input(char c);                         /* from the receive interrupt */
-long tty_read(char *buf, uint64_t n, int nonblock);
-long tty_write(const char *buf, uint64_t n);
-long tty_ioctl(uint64_t req, uint64_t arg);
-int tty_poll(void);
-void tty_set_pgrp(int pgid);
 
 #define POLLIN   0x001
 #define POLLPRI  0x002

@@ -5,7 +5,12 @@ A small Unix-like kernel and userland, **built entirely by
 which compiles itself on the running system. One source tree aims at two very
 different machines: an x86-64 PC and an ESP32.
 
-Status: **design stage, private.** Nothing here boots yet.
+Status: **private, booting.** With gcc as the reference build, under QEMU:
+pxx compiles itself on Gibux byte-identical to the host build; Alpine's
+dynamic musl userland runs; dropbear serves ssh, including interactive
+sessions on a pty with job control; TCP/UDP/AF_UNIX sockets. The pxx
+build of the kernel waits on pxx features (pxx ticket
+feature-gibux-kernel-builds-with-pxx).
 
 ## How we got here
 
@@ -31,8 +36,20 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | rung 1: multiboot boot to long mode, serial hello (`make TOOLCHAIN=gcc test` passes; pxx build waits on pxx features) |
-| `user/` | (to come) building the userland with pxx |
+| `kernel/` | the kernel: x86-64, higher half, processes, signals, ttys and ptys, ramfs + /proc, virtio-net, TCP/IP, AF_UNIX |
+| `user/` | test programs (`hello.pas`, `nettest.c`) |
+| `tests/` | init scripts the test runs boot with |
+| `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
+
+## Testing
+
+In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
+
+    tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX NETTEST
+    tools/sshtest.sh kernel/build/gcc/gibux.elf     # Alpine + dropbear, ~/gibix/payload-hi
+
+`trace=NAME` (or `trace=all`) on the kernel command line logs failing
+syscalls, with paths, and how programs exit.
 
 ## Name
 

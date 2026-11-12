@@ -1,6 +1,7 @@
 /* Gibux network check: an HTTP GET to a host server, a ping-less UDP echo
    through loopback, and a TCP server the host connects to.
-   usage: nettest get IP PORT PATH | serve PORT | loop */
+   usage: nettest get IP PORT PATH | serve PORT | loop | unix */
+#define _GNU_SOURCE             /* struct ucred, in glibc */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,10 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <errno.h>
 
 static int dial(const char *ip, int port)
 {
@@ -115,6 +120,71 @@ static int loop(void)
     return 0;
 }
 
+/* AF_UNIX: socketpair, a stream server on a path and on an abstract name,
+   peer credentials, end of file, and EPIPE once the peer is gone */
+static int unix_check(void)
+{
+    int sv[2], fails = 0;
+    char buf[64];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+    write(sv[0], "pair", 4);
+    int n = read(sv[1], buf, sizeof buf);
+    if (n != 4 || memcmp(buf, "pair", 4)) { printf("unix: socketpair FAIL\n"); fails++; }
+    close(sv[0]);
+    if (read(sv[1], buf, sizeof buf) != 0) { printf("unix: no EOF FAIL\n"); fails++; }
+    signal(SIGPIPE, SIG_IGN);
+    if (write(sv[1], "x", 1) != -1 || errno != EPIPE) { printf("unix: no EPIPE FAIL\n"); fails++; }
+    close(sv[1]);
+
+    for (int abstract = 0; abstract < 2; abstract++) {
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        socklen_t alen;
+        if (abstract) {
+            memcpy(a.sun_path, "\0gibux-test", 11);
+            alen = sizeof a.sun_family + 11;
+        } else {
+            strcpy(a.sun_path, "/tmp/nettest.sock");
+            unlink(a.sun_path);
+            alen = sizeof a;
+        }
+        int l = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (bind(l, (struct sockaddr *)&a, alen) < 0 || listen(l, 4) < 0) {
+            perror("unix bind/listen");
+            return 1;
+        }
+        int pid = fork();
+        if (pid == 0) {
+            int c = accept(l, 0, 0);
+            struct ucred cr;
+            socklen_t cl = sizeof cr;
+            getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl);
+            int k = read(c, buf, sizeof buf);
+            char out[96];
+            int m = snprintf(out, sizeof out, "%.*s from pid %d", k, buf, (int)cr.pid);
+            write(c, out, m);
+            close(c);
+            _exit(0);
+        }
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (connect(s, (struct sockaddr *)&a, alen) < 0) { perror("unix connect"); return 1; }
+        write(s, "hi", 2);
+        n = read(s, buf, sizeof buf - 1);
+        buf[n > 0 ? n : 0] = 0;
+        char want[64];
+        snprintf(want, sizeof want, "hi from pid %d", (int)getpid());
+        printf("unix: %s stream got '%s'%s\n", abstract ? "abstract" : "path", buf,
+               strcmp(buf, want) ? " FAIL" : "");
+        fails += strcmp(buf, want) != 0;
+        close(s);
+        close(l);
+        waitpid(pid, 0, 0);
+    }
+    printf("unix: %s\n", fails ? "FAIL" : "ok");
+    return fails != 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 5 && !strcmp(argv[1], "get"))
@@ -123,6 +193,8 @@ int main(int argc, char **argv)
         return serve(atoi(argv[2]));
     if (argc >= 2 && !strcmp(argv[1], "loop"))
         return loop();
+    if (argc >= 2 && !strcmp(argv[1], "unix"))
+        return unix_check();
     fprintf(stderr, "usage: nettest get IP PORT PATH | serve PORT | loop\n");
     return 2;
 }

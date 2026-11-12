@@ -8,12 +8,14 @@
 #include "proc.h"
 #include "fs.h"
 #include "lib/string.h"
+#include "tty.h"
 #include "net/net.h"
 #include "arch/x86_64/io.h"
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/irq.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
+extern const char *trace_name;         /* syscall.c */
 
 extern char _end[];                     /* the linker: end of the kernel's .bss */
 
@@ -73,6 +75,8 @@ static void parse_cmdline(char *s)
             opt_cwd = w + 4;
         else if (memcmp(w, "export=", 7) == 0)
             opt_export = w + 7;
+        else if (memcmp(w, "trace=", 6) == 0)
+            trace_name = w + 6;
         else
             kprintf("gibux: ignoring '%s' on the command line\n", w);
     }
@@ -109,12 +113,16 @@ static void make_dev(void)
         { "/dev/zero",    S_IFCHR | 0666, DEV_ZERO },
         { "/dev/random",  S_IFCHR | 0666, DEV_RANDOM },
         { "/dev/urandom", S_IFCHR | 0666, DEV_URANDOM },
+        { "/dev/ptmx",    S_IFCHR | 0666, DEV_PTMX },
     };
     struct inode *ip;
     fs_create(fs_root(), "/dev", S_IFDIR | 0755, &ip);
     fs_create(fs_root(), "/tmp", S_IFDIR | 01777, &ip);
+    fs_create(fs_root(), "/dev/pts", S_IFDIR | 0755, &ip);
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
         fs_mknod(fs_root(), nodes[i].name, nodes[i].mode, nodes[i].rdev);
+    if (fs_lookup(fs_root(), "/dev/console", &ip) == 0)
+        file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
 }
 
 /* QEMU exits with 33 when the first program exits 0, 35 otherwise. */
@@ -128,6 +136,7 @@ void kernel_shutdown(int status)
 void kmain(uint64_t mbi_phys)
 {
     console_init();
+    tty_init();
     kprintf("Hello from Gibux.\n");
 
     struct multiboot_info *mbi = P2V(mbi_phys);

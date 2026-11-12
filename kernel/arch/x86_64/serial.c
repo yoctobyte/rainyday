@@ -2,6 +2,7 @@
 #include "io.h"
 #include "../../console.h"
 #include "../../fs.h"
+#include "../../tty.h"
 
 #define COM1 0x3F8
 #define COM2 0x2F8
@@ -67,5 +68,5 @@ void console_irq_enable(void)
 void console_irq(void)
 {
     while (inb(COM1 + 5) & 0x01)
-        tty_input((char)inb(COM1));
+        tty_input(&console_tty, (char)inb(COM1));
 }

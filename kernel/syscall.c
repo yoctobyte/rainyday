@@ -11,6 +11,7 @@
 #include "errno.h"
 #include "kmalloc.h"
 #include "console.h"
+#include "tty.h"
 #include "net/socket.h"
 #include "net/net.h"
 #include "kprintf.h"
@@ -268,9 +269,24 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         return -EISDIR;
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0)
         fs_truncate(ip, 0);
-    struct file *f = file_open_inode(ip, flags & ~O_CLOEXEC);
-    if (!f)
-        return (ip->mode & S_IFMT) == S_IFCHR ? -ENXIO : -ENOMEM;
+    struct file *f;
+    if ((ip->mode & S_IFMT) == S_IFCHR) {
+        int err;
+        f = file_open_dev(ip, flags & ~O_CLOEXEC, &err);
+        if (!f)
+            return err;
+    } else if ((ip->mode & S_IFMT) == S_IFIFO) {
+        int err;
+        f = fifo_open(ip, flags & ~O_CLOEXEC, &err);
+        if (!f)
+            return err;
+    } else if ((ip->mode & S_IFMT) == S_IFSOCK) {
+        return -ENXIO;
+    } else {
+        f = file_open_inode(ip, flags & ~O_CLOEXEC);
+        if (!f)
+            return -ENOMEM;
+    }
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_close(f);
@@ -306,7 +322,8 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
         return -EBADF;
     int nonblock = (f->flags & O_NONBLOCK) != 0;
     switch (f->kind) {
-    case FILE_CONSOLE: return tty_read((char *)buf, n, nonblock);
+    case FILE_CONSOLE: return tty_read(f->tty, (char *)buf, n, nonblock);
+    case FILE_PTM:     return pty_master_read(f->tty, (char *)buf, n, nonblock);
     case FILE_PIPE:    return pipe_read(f->pipe, (char *)buf, n, nonblock);
     case FILE_SOCKET:  return sock_read(f->sock, (char *)buf, n, nonblock);
     case FILE_NULL:    return 0;
@@ -326,7 +343,8 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     if ((f->flags & O_ACCMODE) == 0)
         return -EBADF;
     switch (f->kind) {
-    case FILE_CONSOLE: return tty_write((const char *)buf, n);
+    case FILE_CONSOLE: return tty_write(f->tty, (const char *)buf, n);
+    case FILE_PTM:     return pty_master_write(f->tty, (const char *)buf, n);
     case FILE_PIPE:    return pipe_write(f->pipe, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_SOCKET:  return sock_write(f->sock, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_NULL:
@@ -389,16 +407,16 @@ static long sys_sendfile(long out_fd, long in_fd, uint64_t offp, uint64_t count)
                 done = r;
             break;
         }
-        uint64_t woff = out->off;
         long w = file_write(out, (uint64_t)buf, (uint64_t)r, &out->off);
-        (void)woff;
         if (w < 0) {
             if (!done)
                 done = w;
             break;
         }
         done += w;
-        if (w < r)
+        /* from a stream (tty, pipe, socket), what one read brought: reading
+           on would block, or swallow an end of file the caller should see */
+        if (w < r || in->kind != FILE_INODE)
             break;
     }
     kfree(buf);
@@ -499,8 +517,12 @@ static long sys_fstat(long fd, uint64_t out)
         return -EBADF;
     if (!user_ok(out, sizeof(struct linux_stat)))
         return -EFAULT;
-    if (f->kind == FILE_CONSOLE)
+    if (f->inode)
+        fill_stat(f->inode, (struct linux_stat *)out);
+    else if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM) {
+        console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
         fill_stat(&console_inode, (struct linux_stat *)out);
+    }
     else if (f->kind == FILE_PIPE)
         fill_stat(&pipe_inode, (struct linux_stat *)out);
     else if (f->kind == FILE_SOCKET)
@@ -543,7 +565,10 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
         struct file *f = fd_get(dirfd);
         if (!f)
             return -EBADF;
-        ip = f->kind == FILE_CONSOLE ? &console_inode : f->kind == FILE_PIPE ? &pipe_inode : f->inode;
+        if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM)
+            console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
+        ip = (f->kind == FILE_CONSOLE || f->kind == FILE_PTM) ? &console_inode :
+             f->kind == FILE_PIPE ? &pipe_inode : f->kind == FILE_SOCKET ? &sock_inode : f->inode;
     } else {
         struct inode *dir;
         int r = at_dir(dirfd, path, &dir);
@@ -599,8 +624,44 @@ static uint8_t dirent_type(uint32_t mode)
     case S_IFREG: return 8;
     case S_IFLNK: return 10;
     case S_IFCHR: return 2;
+    case S_IFSOCK: return 12;
+    case S_IFIFO: return 1;
     }
     return 0;
+}
+
+static long getdents_dyn(struct file *f, uint64_t buf, uint64_t n)
+{
+    struct inode *dir = f->inode;
+    uint64_t pos = 0;
+    for (;;) {
+        char name[64];
+        uint64_t ino;
+        uint32_t mode;
+        if (f->off == 0) {
+            name[0] = '.', name[1] = 0, ino = dir->ino, mode = S_IFDIR;
+        } else if (f->off == 1) {
+            name[0] = name[1] = '.', name[2] = 0, ino = dir->parent->ino, mode = S_IFDIR;
+        } else if (dir->dyn_list(dir, f->off - 2, name, sizeof name, &ino, &mode) < 0) {
+            break;
+        }
+        size_t len = strlen(name);
+        uint64_t reclen = (sizeof(struct linux_dirent64) + len + 1 + 7) & ~7UL;
+        if (pos + reclen > n) {
+            if (pos == 0)
+                return -EINVAL;
+            break;
+        }
+        struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
+        e->d_ino = ino;
+        e->d_off = (int64_t)f->off + 1;
+        e->d_reclen = (uint16_t)reclen;
+        e->d_type = dirent_type(mode);
+        memcpy(e->d_name, name, len + 1);
+        pos += reclen;
+        f->off++;
+    }
+    return (long)pos;
 }
 
 /* f->off counts entries: 0 is ".", 1 is "..", then the children in order */
@@ -614,6 +675,8 @@ static long sys_getdents64(long fd, uint64_t buf, uint64_t n)
     if (!user_ok(buf, n))
         return -EFAULT;
     struct inode *dir = f->inode;
+    if (dir->dyn_list)
+        return getdents_dyn(f, buf, n);
     struct dentry *d = dir->children;
     for (uint64_t i = 2; d && i < f->off; i++)
         d = d->next;
@@ -662,7 +725,17 @@ static long sys_mkdirat(long dirfd, uint64_t path, uint32_t mode)
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
-    return fs_create(dir, (const char *)path, S_IFDIR | (mode & 07777 & ~current->umask), &ip);
+    /* "dir/": the trailing slashes name the same directory */
+    char name[PATH_MAX];
+    size_t n = strlen((const char *)path);
+    if (n >= sizeof name)
+        return -ENAMETOOLONG;
+    memcpy(name, (const char *)path, n + 1);
+    while (n > 1 && name[n - 1] == '/')
+        name[--n] = 0;
+    if (n == 1 && name[0] == '/')
+        return -EEXIST;
+    return fs_create(dir, name, S_IFDIR | (mode & 07777 & ~current->umask), &ip);
 }
 
 static long sys_unlinkat(long dirfd, uint64_t path, int flags)
@@ -794,9 +867,9 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
             f->flags = *(int32_t *)arg ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
         return 0;
     }
-    if (f->kind != FILE_CONSOLE)
+    if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
         return -ENOTTY;
-    return tty_ioctl(req, arg);
+    return tty_ioctl(f->tty, f->kind == FILE_PTM, req, arg);
 }
 
 /* ---- memory --------------------------------------------------------- */
@@ -1131,6 +1204,7 @@ static long sys_setsid(void)
     if (p->pgid == p->pid)
         return -EPERM;
     p->sid = p->pgid = p->pid;
+    p->ctty = 0;
     return p->sid;
 }
 
@@ -1211,7 +1285,8 @@ static int fd_poll(long fd)
     if (!f)
         return POLLNVAL;
     switch (f->kind) {
-    case FILE_CONSOLE: return tty_poll();
+    case FILE_CONSOLE: return tty_poll(f->tty);
+    case FILE_PTM:     return pty_master_poll(f->tty);
     case FILE_PIPE:    return pipe_poll(f->pipe, f->pipe_write);
     case FILE_SOCKET:  return sock_poll(f->sock);
     }
@@ -1423,8 +1498,8 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
     uint32_t type = mode & S_IFMT;
     if (type == 0)
         type = S_IFREG;
-    if (type != S_IFREG && type != S_IFCHR)
-        return -EPERM;                  /* no fifos or block devices yet */
+    if (type != S_IFREG && type != S_IFCHR && type != S_IFIFO && type != S_IFSOCK)
+        return -EPERM;                  /* no block devices yet */
     /* the new encoding: major in bits 8..19, minor in 0..7 and 20..31 */
     uint32_t major = (uint32_t)((dev >> 8) & 0xFFF), minor = (uint32_t)((dev & 0xFF) | ((dev >> 12) & 0xFFF00));
     return fs_mknod(dir, (const char *)path, type | (mode & 07777 & ~current->umask),
@@ -1537,7 +1612,37 @@ static long sys_getrandom(uint64_t buf, uint64_t n)
     return random_fill(buf, n);
 }
 
+/* trace=NAME on the kernel command line: log the failing syscalls of
+   programs called NAME ("all" for every program). */
+const char *trace_name;
+
+static long dispatch(struct trapframe *tf);
+
 long syscall_dispatch(struct trapframe *tf)
+{
+    uint64_t nr = tf->rax, a0 = tf->rdi, a1 = tf->rsi, a2 = tf->rdx;
+    long r = dispatch(tf);
+    if (trace_name && r < 0 && r > -4096 && current &&
+        (strcmp(trace_name, "all") == 0 || strcmp(trace_name, current->name) == 0))
+    {
+        /* the path, for the calls that take one */
+        uint64_t pa = 0;
+        if (nr == 2 || nr == 4 || nr == 6 || nr == 21 || nr == 59 || nr == 80 || nr == 83 ||
+            nr == 87 || nr == 89 || nr == 90 || nr == 92)
+            pa = a0;
+        else if (nr == 257 || nr == 262 || nr == 267 || nr == 268 || nr == 269 || nr == 332)
+            pa = a1;
+        if (pa && user_path(pa))
+            kprintf("trace: %d %s: syscall %lu \"%s\" (%#lx, %#lx) = %ld\n", current->pid,
+                    current->name, nr, (const char *)pa, a1, a2, r);
+        else
+            kprintf("trace: %d %s: syscall %lu (%#lx, %#lx, %#lx) = %ld\n", current->pid,
+                    current->name, nr, a0, a1, a2, r);
+    }
+    return r;
+}
+
+static long dispatch(struct trapframe *tf)
 {
     uint64_t a0 = tf->rdi, a1 = tf->rsi, a2 = tf->rdx, a3 = tf->r10, a4 = tf->r8, a5 = tf->r9;
     current->sys_nr = (long)tf->rax;
@@ -1556,7 +1661,7 @@ long syscall_dispatch(struct trapframe *tf)
     case 50:                 return sys_listen((long)a0, (int)a1);
     case 51:                 return sys_getname((long)a0, a1, a2, 0);
     case 52:                 return sys_getname((long)a0, a1, a2, 1);
-    case 53:                 return -EAFNOSUPPORT;     /* socketpair: AF_UNIX, not yet */
+    case 53:                 return sys_socketpair((int)a0, (int)a1, (int)a2, a3);
     case 54:                 return 0;                 /* setsockopt: accepted */
     case 55:                 return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case SYS_fork:
@@ -1684,7 +1789,7 @@ long syscall_dispatch(struct trapframe *tf)
     case SYS_dup:            return sys_fcntl((long)a0, F_DUPFD, 0);
     case SYS_dup2:           return sys_dup2((long)a0, (long)a1);
     case SYS_fcntl:          return sys_fcntl((long)a0, (int)a1, a2);
-    case SYS_ioctl:          return sys_ioctl((long)a0, a1, a2);
+    case SYS_ioctl:          return sys_ioctl((long)a0, (uint32_t)a1, a2);   /* an unsigned int */
     case SYS_umask: {
         uint32_t old = current->umask;
         current->umask = (uint32_t)a0 & 0777;

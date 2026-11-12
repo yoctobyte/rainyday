@@ -1,6 +1,7 @@
 #!/bin/ash
 # Gibux networking: loopback, a download from the host, a server the host dials.
 /bin/nettest loop
+/bin/nettest unix
 /bin/nettest get 10.0.2.2 18766 /pascal26
 /bin/nettest serve 8080
 echo NET-DONE

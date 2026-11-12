@@ -59,6 +59,7 @@ static int dir_add(struct inode *dir, const char *name, size_t len, struct inode
     dir->children = d;
     if ((ip->mode & S_IFMT) == S_IFDIR)
         ip->parent = dir;
+    ip->dparent = dir;
     return 0;
 }
 
@@ -103,10 +104,17 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
             ip = ip->parent;
             continue;
         }
-        struct dentry *d = dir_find(ip, name, len);
-        if (!d)
-            return -ENOENT;
-        struct inode *next = d->inode;
+        struct inode *next;
+        if (ip->dyn_lookup) {
+            int r = ip->dyn_lookup(ip, name, len, &next);
+            if (r < 0)
+                return r;
+        } else {
+            struct dentry *d = dir_find(ip, name, len);
+            if (!d)
+                return -ENOENT;
+            next = d->inode;
+        }
         if ((next->mode & S_IFMT) == S_IFLNK && (*rest || !want_parent)) {
             /* follow: resolve the target relative to the directory holding it */
             if (depth >= SYMLINK_DEPTH)
@@ -343,10 +351,37 @@ int fs_lookup_nofollow(struct inode *cwd, const char *path, struct inode **out)
         return r;
     if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.'))
         return fs_lookup(cwd, path, out);
+    if (dir->dyn_lookup)
+        return dir->dyn_lookup(dir, name, len, out);
     struct dentry *d = dir_find(dir, name, len);
     if (!d)
         return -ENOENT;
     *out = d->inode;
+    return 0;
+}
+
+int fs_name(struct inode *ip, char *buf, size_t n)
+{
+    if ((ip->mode & S_IFMT) == S_IFDIR)
+        return fs_path(ip, buf, n);
+    struct inode *dir = ip->dparent;
+    if (!dir)
+        return -ENOENT;
+    const char *name = 0;
+    for (struct dentry *d = dir->children; d; d = d->next)
+        if (d->inode == ip)
+            name = d->name;
+    if (!name)
+        return -ENOENT;                 /* unlinked */
+    int r = fs_path(dir, buf, n);
+    if (r < 0)
+        return r;
+    size_t len = strlen(buf), nl = strlen(name);
+    if (len + 1 + nl + 1 > n)
+        return -ERANGE;
+    if (len > 1)
+        buf[len++] = '/';
+    memcpy(buf + len, name, nl + 1);
     return 0;
 }
 

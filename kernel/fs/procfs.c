@@ -9,7 +9,8 @@
 #include "../lib/string.h"
 
 extern uint64_t boot_epoch;
-extern int tty_fg_pgrp(void);
+#include "../tty.h"
+#include "../errno.h"
 
 #define APPEND(...) do { \
         if (len < (long)n) \
@@ -148,6 +149,7 @@ static char state_char(struct proc *p)
     case P_RUNNABLE: return 'R';
     case P_SLEEPING: return 'S';
     case P_ZOMBIE:   return 'Z';
+    case P_STOPPED:  return 'T';
     default:         return 'X';
     }
 }
@@ -176,7 +178,7 @@ static long gen_pid_stat(struct inode *ip, char *buf, size_t n)
     mem_usage(p, &vsize, &rss);
     APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 20 0 1 0 %lu %lu %lu",
            p->pid, p->name, state_char(p), p->parent ? p->parent->pid : 0, p->pgid, p->sid,
-           (4 << 8) | 64, tty_fg_pgrp(), p->utime, p->stime, p->start_tick, vsize, rss);
+           p->ctty ? (int)p->ctty->rdev : 0, p->ctty ? p->ctty->fg_pgrp : -1, p->utime, p->stime, p->start_tick, vsize, rss);
     APPEND(" 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
     return len;
 }
@@ -240,6 +242,81 @@ static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
     return (long)strlen(buf);
 }
 
+/* /proc/<pid>/fd: a symlink per open descriptor, made up on lookup from a
+   small pool (they are only ever used briefly: readlink, stat) */
+#define FDLINKS 16
+static struct inode fdlink_pool[FDLINKS];
+static unsigned fdlink_next;
+
+static long gen_fdlink(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg >> 8);
+    int fd = ip->arg & 0xFF;
+    struct file *f = p && fd < NFILE ? p->files[fd] : 0;
+    if (!f)
+        return ksnprintf(buf, n, "(closed)");
+    if ((f->kind == FILE_CONSOLE || f->kind == FILE_PTM || f->kind == FILE_PIPE) && f->inode &&
+        fs_name(f->inode, buf, n) == 0)
+        return (long)strlen(buf);
+    switch (f->kind) {
+    case FILE_CONSOLE:
+        if (f->tty->index >= 0)
+            return ksnprintf(buf, n, "/dev/pts/%d", f->tty->index);
+        return ksnprintf(buf, n, "/dev/console");
+    case FILE_PTM:    return ksnprintf(buf, n, "/dev/ptmx");
+    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%lu]", (uint64_t)f->pipe & 0xFFFFFF);
+    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%lu]", (uint64_t)f->sock & 0xFFFFFF);
+    }
+    if (f->inode && fs_name(f->inode, buf, n) == 0)
+        return (long)strlen(buf);
+    return ksnprintf(buf, n, "/dev/null");
+}
+
+static int fd_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    int fd = 0;
+    if (len == 0 || len > 3)
+        return -ENOENT;
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] < '0' || name[i] > '9')
+            return -ENOENT;
+        fd = fd * 10 + (name[i] - '0');
+    }
+    struct proc *p = proc_find(dir->arg);
+    if (!p || fd >= NFILE || !p->files[fd])
+        return -ENOENT;
+    struct inode *ip = &fdlink_pool[fdlink_next++ % FDLINKS];
+    memset(ip, 0, sizeof *ip);
+    ip->ino = 0x10000000 + (uint64_t)(dir->arg << 8) + (uint64_t)fd;
+    ip->mode = S_IFLNK | 0700;
+    ip->nlink = 1;
+    ip->gen = gen_fdlink;
+    ip->arg = (dir->arg << 8) | fd;
+    ip->dparent = dir;
+    *out = ip;
+    return 0;
+}
+
+static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
+                   uint32_t *mode)
+{
+    struct proc *p = proc_find(dir->arg);
+    if (!p)
+        return -1;
+    uint64_t seen = 0;
+    for (int fd = 0; fd < NFILE; fd++) {
+        if (!p->files[fd])
+            continue;
+        if (seen++ == index) {
+            ksnprintf(name, n, "%d", fd);
+            *ino = 0x10000000 + (uint64_t)(dir->arg << 8) + (uint64_t)fd;
+            *mode = S_IFLNK;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 void procfs_init(void)
 {
     struct inode *ip;
@@ -273,6 +350,12 @@ void procfs_add(struct proc *p)
         ksnprintf(path, sizeof path, "/proc/%d/%s", p->pid, pid_files[i]);
         mkgen(path, (i >= 5 ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
     }
+    ksnprintf(path, sizeof path, "/proc/%d/fd", p->pid);
+    if (fs_create(fs_root(), path, S_IFDIR | 0500, &ip) == 0) {
+        ip->dyn_lookup = fd_lookup;
+        ip->dyn_list = fd_list;
+        ip->arg = p->pid;
+    }
 }
 
 void procfs_remove(int pid)
@@ -282,6 +365,8 @@ void procfs_remove(int pid)
         ksnprintf(path, sizeof path, "/proc/%d/%s", pid, pid_files[i]);
         fs_unlink(fs_root(), path);
     }
+    ksnprintf(path, sizeof path, "/proc/%d/fd", pid);
+    fs_rmdir(fs_root(), path);
     ksnprintf(path, sizeof path, "/proc/%d", pid);
     fs_rmdir(fs_root(), path);
 }
