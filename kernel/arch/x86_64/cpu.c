@@ -6,6 +6,7 @@
 #include "x86.h"
 #include "../../kprintf.h"
 #include "../../panic.h"
+#include "../../proc.h"
 
 struct tss {
     uint32_t reserved0;
@@ -128,8 +129,22 @@ static const char *const exception_names[32] = {
     "VMM communication", "security", "reserved",
 };
 
+#define PF_WRITE 2
+
 void trap(struct trapframe *tf)
 {
+    if (tf->vector == 14) {
+        uint64_t va = read_cr2();
+        /* a user address the process may touch: map its page and go on (the
+           kernel takes these too, when a syscall uses a user buffer) */
+        if (current && va < USER_TOP && uvm_fault(current, va, (tf->error & PF_WRITE) != 0) == 0)
+            return;
+        if (current && ((tf->cs & 3) || va < USER_TOP)) {
+            kprintf("gibux: pid %d: segmentation fault at %#lx (rip %#lx, error %#lx)\n",
+                    current->pid, va, tf->rip, tf->error);
+            proc_exit(128 + 11);
+        }
+    }
     const char *name = tf->vector < 32 ? exception_names[tf->vector] : "interrupt";
     kprintf("\ntrap %lu (%s) error %#lx in %s mode\n", tf->vector, name, tf->error,
             (tf->cs & 3) ? "user" : "kernel");

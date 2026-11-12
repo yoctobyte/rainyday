@@ -7,6 +7,7 @@
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002
 
+#define MBI_FLAG_CMDLINE (1 << 2)
 #define MBI_FLAG_MODS   (1 << 3)
 #define MBI_FLAG_MMAP   (1 << 6)
 

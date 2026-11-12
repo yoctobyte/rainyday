@@ -2,8 +2,9 @@
 #   make                 with pxx (the goal: no gcc, no as, no ld)
 #   make TOOLCHAIN=gcc   with the GNU toolchain (the reference)
 #   make run             boot build/<toolchain>/gibux.elf in QEMU, serial console
-#   make test            boot it with a pxx-built hello as the first program and
-#                        expect its output and QEMU exit status 33 (exit 0)
+#   make test            boot it with a pxx-built hello as /init and expect its
+#                        output and QEMU exit status 33 (exit 0)
+#   make selfhost        boot pxx's source tree and have pxx compile itself
 
 TOOLCHAIN ?= pxx
 PXX       ?= pascal26
@@ -13,7 +14,8 @@ BUILD     := build/$(TOOLCHAIN)
 
 # boot.S first: its .multiboot section must land in the first 8 KiB.
 SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c \
-        main.c kprintf.c lib/string.c mm/pmm.c mm/vm.c elf.c proc.c syscall.c
+        main.c kprintf.c lib/string.c mm/pmm.c mm/vm.c mm/kmalloc.c mm/uvm.c \
+        fs/ramfs.c fs/file.c fs/initramfs.c elf.c proc.c syscall.c
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 HDRS := $(wildcard *.h lib/*.h arch/x86_64/*.h)
 
@@ -52,20 +54,29 @@ $(USER_BUILD)/hello: ../user/hello.pas
 	@mkdir -p $(dir $@)
 	$(PXX) $< $@ > /dev/null
 
+# A root filesystem is a newc cpio archive, handed over as the -initrd module.
+# The hello root holds the program as /init.
+$(USER_BUILD)/hello.cpio: $(USER_BUILD)/hello ../tools/mkcpio.py
+	../tools/mkcpio.py $@ init=$< tmp/
+
 QEMU_FLAGS = -kernel $(BUILD)/gibux.elf -m 1G -serial stdio -display none -no-reboot \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
-run: $(BUILD)/gibux.elf $(USER_BUILD)/hello
-	$(QEMU) $(QEMU_FLAGS) -initrd "$(USER_BUILD)/hello"
+run: $(BUILD)/gibux.elf $(USER_BUILD)/hello.cpio
+	$(QEMU) $(QEMU_FLAGS) -initrd $(USER_BUILD)/hello.cpio
 
-test: $(BUILD)/gibux.elf $(USER_BUILD)/hello
-	@out=$$(timeout 60 $(QEMU) $(QEMU_FLAGS) -initrd "$(USER_BUILD)/hello"); rc=$$?; \
+test: $(BUILD)/gibux.elf $(USER_BUILD)/hello.cpio
+	@out=$$(timeout 60 $(QEMU) $(QEMU_FLAGS) -initrd $(USER_BUILD)/hello.cpio); rc=$$?; \
 	 printf '%s\n' "$$out"; \
 	 if echo "$$out" | grep -q 'Hello from user space' && [ $$rc -eq 33 ]; \
 	 then echo 'gibux: PASS ($(TOOLCHAIN))'; \
 	 else echo "gibux: FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
 
+# pxx compiles itself on Gibux; see ../tools/selfhost.sh.
+selfhost: $(BUILD)/gibux.elf
+	../tools/selfhost.sh $(BUILD)/gibux.elf
+
 clean:
 	rm -rf build
 
-.PHONY: all run test clean
+.PHONY: all run test selfhost clean

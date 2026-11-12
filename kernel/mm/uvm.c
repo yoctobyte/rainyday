@@ -1,0 +1,139 @@
+/* Gibux: a process's user memory. Every valid user address lies in a region
+ * (struct vma): the ELF segments, the heap, the stack, and each mmap. Pages
+ * are filled in on first touch by the page-fault handler (uvm_fault), except
+ * where the ELF loader copies file bytes in up front. A user pointer handed
+ * to a syscall is valid when its whole range lies in regions (uvm_range_ok);
+ * the kernel then dereferences it directly and takes the same faults.
+ */
+#include "../proc.h"
+#include "../mm.h"
+#include "../kmalloc.h"
+
+struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
+{
+    start = PAGE_ROUND_DOWN(start);
+    end = PAGE_ROUND_UP(end);
+    if (start > end || end > USER_TOP)
+        return 0;
+    struct vma *v = kmalloc(sizeof *v);
+    if (!v)
+        return 0;
+    v->start = start;
+    v->end = end;
+    v->prot = prot;
+    v->next = p->vmas;
+    p->vmas = v;
+    return v;
+}
+
+int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
+{
+    return start < end && uvm_new(p, start, end, prot) ? 0 : -1;
+}
+
+struct vma *uvm_find(struct proc *p, uint64_t va)
+{
+    for (struct vma *v = p->vmas; v; v = v->next)
+        if (va >= v->start && va < v->end)
+            return v;
+    return 0;
+}
+
+/* Map a zeroed page at va if a region allows the access. */
+int uvm_fault(struct proc *p, uint64_t va, int write)
+{
+    struct vma *v = uvm_find(p, va);
+    if (!v || (write && !(v->prot & PROT_WRITE)))
+        return -1;
+    va = PAGE_ROUND_DOWN(va);
+    if (vm_lookup(p->pml4, va))
+        return write ? -1 : 0;          /* present: a real protection fault */
+    uint64_t pa = frame_alloc();
+    if (!pa)
+        return -1;
+    uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+    if (vm_map(p->pml4, va, pa, flags) < 0) {
+        frame_free(pa);
+        return -1;
+    }
+    return 0;
+}
+
+int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
+{
+    if (va >= USER_TOP || n > USER_TOP - va)
+        return 0;
+    uint64_t end = va + n;
+    while (va < end) {
+        struct vma *v = uvm_find(p, va);
+        if (!v)
+            return 0;
+        va = v->end;
+    }
+    return 1;
+}
+
+/* A NUL-terminated user string of at most max bytes (terminator included). */
+int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max)
+{
+    for (uint64_t i = 0; i < max; i++) {
+        if (((va + i) & (PAGE_SIZE - 1)) == 0 || i == 0)
+            if (!uvm_range_ok(p, va + i, 1))
+                return 0;
+        if (*(const char *)(va + i) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Remove [lo, hi) from the regions, freeing its pages; splits a region that
+   straddles the range. */
+int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    lo = PAGE_ROUND_DOWN(lo);
+    hi = PAGE_ROUND_UP(hi);
+    struct vma **link = &p->vmas;
+    while (*link) {
+        struct vma *v = *link;
+        if (v->end <= lo || v->start >= hi || v->start == v->end) {   /* the empty heap stays */
+            link = &v->next;
+            continue;
+        }
+        if (v->start < lo && v->end > hi) {         /* split in two */
+            struct vma *tail = kmalloc(sizeof *tail);
+            if (!tail)
+                return -1;
+            tail->start = hi;
+            tail->end = v->end;
+            tail->prot = v->prot;
+            tail->next = v->next;
+            v->end = lo;
+            v->next = tail;
+            link = &tail->next;
+        } else if (v->start < lo) {
+            v->end = lo;
+            link = &v->next;
+        } else if (v->end > hi) {
+            v->start = hi;
+            link = &v->next;
+        } else {
+            *link = v->next;
+            kfree(v);
+        }
+    }
+    for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
+        uint64_t pa = vm_unmap(p->pml4, va);
+        if (pa)
+            frame_free(pa);
+    }
+    return 0;
+}
+
+void uvm_free_all(struct proc *p)
+{
+    while (p->vmas) {
+        struct vma *v = p->vmas;
+        p->vmas = v->next;
+        kfree(v);
+    }
+}

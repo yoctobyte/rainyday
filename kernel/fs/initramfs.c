@@ -1,0 +1,90 @@
+/* Gibux: unpack a cpio archive in the "newc" format (what Linux's initramfs
+   uses; `cpio -o -H newc` writes it) into the RAM filesystem. */
+#include "../fs.h"
+#include "../kprintf.h"
+#include "../errno.h"
+#include "../lib/string.h"
+
+struct newc_header {
+    char magic[6];              /* "070701" */
+    char ino[8], mode[8], uid[8], gid[8], nlink[8], mtime[8], filesize[8];
+    char devmajor[8], devminor[8], rdevmajor[8], rdevminor[8], namesize[8], check[8];
+};
+
+static uint64_t hex8(const char *s)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        char c = s[i];
+        v = (v << 4) | (uint64_t)(c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0');
+    }
+    return v;
+}
+
+static uint64_t align4(uint64_t v)
+{
+    return (v + 3) & ~3UL;
+}
+
+int initramfs_load(const void *archive, uint64_t size)
+{
+    const char *base = archive;
+    uint64_t off = 0, files = 0, bytes = 0;
+    while (off + sizeof(struct newc_header) <= size) {
+        const struct newc_header *h = (const struct newc_header *)(base + off);
+        if (memcmp(h->magic, "070701", 6) != 0) {
+            kprintf("initramfs: bad header at offset %lu\n", off);
+            return -EINVAL;
+        }
+        uint64_t mode = hex8(h->mode), fsize = hex8(h->filesize), nsize = hex8(h->namesize);
+        uint64_t mtime = hex8(h->mtime);
+        const char *name = base + off + sizeof *h;
+        uint64_t data = align4(off + sizeof *h + nsize);
+        if (data + fsize > size)
+            return -EINVAL;
+        off = align4(data + fsize);
+        if (strcmp(name, "TRAILER!!!") == 0)
+            break;
+        while (name[0] == '.' && name[1] == '/')
+            name += 2;
+        if (strcmp(name, ".") == 0 || !*name)
+            continue;
+
+        struct inode *ip;
+        int r;
+        switch (mode & S_IFMT) {
+        case S_IFDIR:
+            r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+            if (r == -EEXIST)
+                r = 0;
+            break;
+        case S_IFREG:
+            r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+            if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
+                r = -ENOMEM;
+            if (r == 0) {
+                ip->mtime = mtime;
+                files++;
+                bytes += fsize;
+            }
+            break;
+        case S_IFLNK: {
+            char target[256];
+            if (fsize >= sizeof target)
+                return -ENAMETOOLONG;
+            memcpy(target, base + data, fsize);
+            target[fsize] = 0;
+            r = fs_symlink(fs_root(), name, target);
+            break;
+        }
+        default:
+            r = 0;                      /* device nodes etc.: not yet */
+        }
+        if (r < 0) {
+            kprintf("initramfs: %s: error %d\n", name, -r);
+            return r;
+        }
+    }
+    kprintf("gibux: initramfs: %lu files, %lu KiB\n", files, bytes >> 10);
+    return 0;
+}

@@ -2,6 +2,7 @@
 #include "../mm.h"
 #include "../lib/string.h"
 #include "../arch/x86_64/x86.h"
+#include "../panic.h"
 
 extern uint64_t boot_pml4[512];         /* boot.S, in the kernel image */
 
@@ -12,9 +13,20 @@ uint64_t vm_kernel_pml4(void)
     return KERNEL_IMAGE_TO_PHYS(boot_pml4);
 }
 
+static inline void invlpg(uint64_t va)
+{
+    __asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+}
+
 void vm_init(void)
 {
     boot_pml4[0] = 0;                   /* the identity map was for boot.S only */
+    /* the vmalloc slot's PDPT exists before any address space copies the
+       kernel half, so mappings made there later are seen by all of them */
+    uint64_t pdpt = frame_alloc();
+    if (!pdpt)
+        panic("vm_init: out of memory");
+    boot_pml4[(VMALLOC_BASE >> 39) & 511] = pdpt | PTE_P | PTE_W;
     write_cr3(vm_kernel_pml4());
 }
 
@@ -61,6 +73,41 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
         return -1;
     *e = pa | flags | PTE_P;
     return 0;
+}
+
+uint64_t vm_unmap(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0);
+    if (!e || !(*e & PTE_P))
+        return 0;
+    uint64_t pa = PTE_ADDR(*e);
+    *e = 0;
+    invlpg(va);
+    return pa;
+}
+
+/* Free every page and table of the user half (PML4 entries 0..255). */
+static void free_table(uint64_t table, int level)
+{
+    uint64_t *t = P2V(table);
+    for (int i = 0; i < 512; i++) {
+        if (!(t[i] & PTE_P))
+            continue;
+        if (level > 1)
+            free_table(PTE_ADDR(t[i]), level - 1);
+        else
+            frame_free(PTE_ADDR(t[i]));
+    }
+    frame_free(table);
+}
+
+void vm_destroy(uint64_t pml4)
+{
+    uint64_t *t = P2V(pml4);
+    for (int i = 0; i < 256; i++)
+        if (t[i] & PTE_P)
+            free_table(PTE_ADDR(t[i]), 3);
+    frame_free(pml4);
 }
 
 uint64_t vm_lookup(uint64_t pml4, uint64_t va)

@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include "proc.h"
 #include "mm.h"
+#include "fs.h"
+#include "errno.h"
 #include "kprintf.h"
 #include "lib/string.h"
 
@@ -13,6 +15,8 @@
 #define PT_INTERP 3
 #define PF_X 1
 #define PF_W 2
+#define PF_R 4
+#define MAX_PHDRS 16
 
 typedef struct {
     unsigned char e_ident[EI_NIDENT];
@@ -42,14 +46,17 @@ typedef struct {
 #define AT_RANDOM 25
 #define AT_EXECFN 31
 
-/* Copy n bytes to user address va in address space pml4 (already mapped). */
-static int copy_out(uint64_t pml4, uint64_t va, const void *src, size_t n)
+/* Copy n bytes to user address va of p, faulting pages in as needed. */
+static int copy_out(struct proc *p, uint64_t va, const void *src, size_t n)
 {
     const char *s = src;
     while (n) {
-        uint64_t pa = vm_lookup(pml4, va);
-        if (!pa)
-            return -1;
+        uint64_t pa = vm_lookup(p->pml4, va);
+        if (!pa) {
+            if (uvm_fault(p, va, 1) < 0 && uvm_fault(p, va, 0) < 0)
+                return -EFAULT;
+            pa = vm_lookup(p->pml4, va);
+        }
         size_t off = va & (PAGE_SIZE - 1);
         size_t chunk = PAGE_SIZE - off;
         if (chunk > n)
@@ -62,63 +69,70 @@ static int copy_out(uint64_t pml4, uint64_t va, const void *src, size_t n)
     return 0;
 }
 
-/* Map fresh zeroed pages over [lo, hi), keeping pages already mapped (two
-   segments may share a page). */
-static int map_range(uint64_t pml4, uint64_t lo, uint64_t hi, uint64_t flags)
+/* Copy file bytes [off, off+n) to user address va of p. */
+static int load_bytes(struct proc *p, struct inode *ip, uint64_t off, uint64_t va, uint64_t n)
 {
-    for (uint64_t va = PAGE_ROUND_DOWN(lo); va < hi; va += PAGE_SIZE) {
-        if (vm_lookup(pml4, va))
-            continue;
-        uint64_t pa = frame_alloc();
-        if (!pa || vm_map(pml4, va, pa, flags) < 0)
-            return -1;
+    char buf[512];
+    while (n) {
+        uint64_t chunk = n < sizeof buf ? n : sizeof buf;
+        if (fs_read(ip, off, buf, chunk) != (long)chunk || copy_out(p, va, buf, chunk) < 0)
+            return -EIO;
+        off += chunk;
+        va += chunk;
+        n -= chunk;
     }
     return 0;
 }
 
-int elf_exec(struct proc *p, const void *image, size_t size,
-             char *const argv[], char *const envp[],
+int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const envp[],
              uint64_t *entry, uint64_t *user_rsp)
 {
-    const Elf64_Ehdr *eh = image;
-    if (size < sizeof *eh || memcmp(eh->e_ident, "\177ELF", 4) != 0 ||
-        eh->e_ident[4] != 2 || eh->e_type != ET_EXEC || eh->e_machine != EM_X86_64) {
-        kprintf("exec: not a static x86-64 ELF executable\n");
-        return -1;
-    }
-    if (eh->e_phoff + (uint64_t)eh->e_phnum * sizeof(Elf64_Phdr) > size)
-        return -1;
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph[MAX_PHDRS];
+    if (fs_read(ip, 0, &eh, sizeof eh) != (long)sizeof eh ||
+        memcmp(eh.e_ident, "\177ELF", 4) != 0 || eh.e_ident[4] != 2 ||
+        eh.e_machine != EM_X86_64)
+        return -ENOEXEC;
+    if (eh.e_type != ET_EXEC || eh.e_phnum > MAX_PHDRS ||
+        eh.e_phentsize != sizeof(Elf64_Phdr))
+        return -ENOEXEC;
+    long phbytes = (long)(eh.e_phnum * sizeof(Elf64_Phdr));
+    if (fs_read(ip, eh.e_phoff, ph, (uint64_t)phbytes) != phbytes)
+        return -ENOEXEC;
 
-    const Elf64_Phdr *ph = (const Elf64_Phdr *)((const char *)image + eh->e_phoff);
     uint64_t phdr_va = 0, end = 0;
-    for (int i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_INTERP) {
-            kprintf("exec: dynamically linked programs are not supported yet\n");
-            return -1;
-        }
+    for (int i = 0; i < eh.e_phnum; i++) {
+        if (ph[i].p_type == PT_INTERP)
+            return -ENOEXEC;            /* dynamic linking: not yet */
         if (ph[i].p_type != PT_LOAD)
             continue;
-        if (ph[i].p_offset + ph[i].p_filesz > size || ph[i].p_filesz > ph[i].p_memsz ||
-            ph[i].p_vaddr + ph[i].p_memsz >= USER_TOP)
-            return -1;
-        uint64_t flags = PTE_U | ((ph[i].p_flags & PF_W) ? PTE_W : 0);
-        if (map_range(p->pml4, ph[i].p_vaddr, ph[i].p_vaddr + ph[i].p_memsz, flags) < 0)
-            return -1;
-        if (copy_out(p->pml4, ph[i].p_vaddr, (const char *)image + ph[i].p_offset,
-                     ph[i].p_filesz) < 0)
-            return -1;
-        /* the program headers, if this segment carries them */
-        if (eh->e_phoff >= ph[i].p_offset && eh->e_phoff < ph[i].p_offset + ph[i].p_filesz)
-            phdr_va = ph[i].p_vaddr + (eh->e_phoff - ph[i].p_offset);
+        if (ph[i].p_filesz > ph[i].p_memsz || ph[i].p_offset + ph[i].p_filesz > ip->size ||
+            ph[i].p_vaddr >= USER_TOP || ph[i].p_memsz > USER_TOP - ph[i].p_vaddr)
+            return -ENOEXEC;
+        int prot = ((ph[i].p_flags & PF_R) ? PROT_READ : 0) |
+                   ((ph[i].p_flags & PF_W) ? PROT_WRITE : 0) |
+                   ((ph[i].p_flags & PF_X) ? PROT_EXEC : 0);
+        /* the region is writable while we fill it; pages are mapped writable
+           (no read-only enforcement for program text yet) */
+        if (uvm_add(p, ph[i].p_vaddr, ph[i].p_vaddr + ph[i].p_memsz, prot | PROT_WRITE) < 0)
+            return -ENOMEM;
+        if (load_bytes(p, ip, ph[i].p_offset, ph[i].p_vaddr, ph[i].p_filesz) < 0)
+            return -EIO;
+        if (eh.e_phoff >= ph[i].p_offset && eh.e_phoff < ph[i].p_offset + ph[i].p_filesz)
+            phdr_va = ph[i].p_vaddr + (eh.e_phoff - ph[i].p_offset);
         if (ph[i].p_vaddr + ph[i].p_memsz > end)
             end = ph[i].p_vaddr + ph[i].p_memsz;
     }
-    p->brk_start = p->brk = PAGE_ROUND_UP(end);
 
-    /* the stack, mapped whole for now */
-    uint64_t stack_lo = USER_STACK_TOP - USER_STACK_SIZE;
-    if (map_range(p->pml4, stack_lo, USER_STACK_TOP, PTE_U | PTE_W) < 0)
-        return -1;
+    /* the heap starts empty right after the image; brk() grows the region */
+    p->brk = PAGE_ROUND_UP(end);
+    p->heap = uvm_new(p, p->brk, p->brk, PROT_READ | PROT_WRITE);   /* empty until brk() */
+    if (!p->heap)
+        return -ENOMEM;
+    p->mmap_next = USER_STACK_TOP - USER_STACK_SIZE - PAGE_SIZE;
+
+    if (uvm_add(p, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_TOP, PROT_READ | PROT_WRITE) < 0)
+        return -ENOMEM;
 
     /* strings at the top: envp, argv, then 16 bytes for AT_RANDOM */
     int argc = 0, envc = 0;
@@ -127,29 +141,29 @@ int elf_exec(struct proc *p, const void *image, size_t size,
     while (envp && envp[envc])
         envc++;
     if (argc > 64 || envc > 64)
-        return -1;
+        return -E2BIG;
     uint64_t sp = USER_STACK_TOP;
     uint64_t argv_va[64], envp_va[64];
     for (int i = envc - 1; i >= 0; i--) {
         size_t n = strlen(envp[i]) + 1;
         sp -= n;
-        copy_out(p->pml4, sp, envp[i], n);
+        copy_out(p, sp, envp[i], n);
         envp_va[i] = sp;
     }
     for (int i = argc - 1; i >= 0; i--) {
         size_t n = strlen(argv[i]) + 1;
         sp -= n;
-        copy_out(p->pml4, sp, argv[i], n);
+        copy_out(p, sp, argv[i], n);
         argv_va[i] = sp;
     }
     static const char random_bytes[] = "gibux-not-random";   /* no entropy source yet */
     sp -= 16;
-    copy_out(p->pml4, sp, random_bytes, 16);
+    copy_out(p, sp, random_bytes, 16);
     uint64_t random_va = sp;
 
     uint64_t auxv[] = {
-        AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, eh->e_phnum,
-        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh->e_entry,
+        AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, eh.e_phnum,
+        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh.e_entry,
         AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0,
         AT_RANDOM, random_va, AT_EXECFN, argc ? argv_va[0] : 0,
         AT_NULL, 0,
@@ -159,17 +173,17 @@ int elf_exec(struct proc *p, const void *image, size_t size,
 
     uint64_t w = sp;
     uint64_t v = (uint64_t)argc;
-    copy_out(p->pml4, w, &v, 8); w += 8;
+    copy_out(p, w, &v, 8); w += 8;
     for (int i = 0; i < argc; i++, w += 8)
-        copy_out(p->pml4, w, &argv_va[i], 8);
+        copy_out(p, w, &argv_va[i], 8);
     v = 0;
-    copy_out(p->pml4, w, &v, 8); w += 8;
+    copy_out(p, w, &v, 8); w += 8;
     for (int i = 0; i < envc; i++, w += 8)
-        copy_out(p->pml4, w, &envp_va[i], 8);
-    copy_out(p->pml4, w, &v, 8); w += 8;
-    copy_out(p->pml4, w, auxv, sizeof auxv);
+        copy_out(p, w, &envp_va[i], 8);
+    copy_out(p, w, &v, 8); w += 8;
+    copy_out(p, w, auxv, sizeof auxv);
 
-    *entry = eh->e_entry;
+    *entry = eh.e_entry;
     *user_rsp = sp;
     return 0;
 }

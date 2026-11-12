@@ -6,6 +6,8 @@
 #include "mm.h"
 #include "multiboot.h"
 #include "proc.h"
+#include "fs.h"
+#include "lib/string.h"
 #include "arch/x86_64/io.h"
 #include "arch/x86_64/trap.h"
 
@@ -35,21 +37,76 @@ static void pic_disable(void)
     outb(0xA1, 0xFF);
 }
 
-/* The module's command line, split on spaces, is the program's argv. */
-static int split_args(char *s, char *argv[], int max)
+/* The kernel command line (QEMU: -append):
+     [cwd=DIR] [export=FILE] -- PROGRAM ARG...
+   Words before "--" are settings; the rest is the first program's argv, its
+   path looked up from DIR (default /). Without "--" the program is /init.
+   export=FILE: at shutdown, send FILE's bytes out of the second serial line. */
+static char *opt_cwd = "/";
+static char *opt_export;
+static char *init_argv[32] = { "/init", 0 };
+
+static char *next_word(char **s)
 {
-    int n = 0;
-    while (*s && n < max - 1) {
-        while (*s == ' ')
-            *s++ = 0;
-        if (!*s)
-            break;
-        argv[n++] = s;
-        while (*s && *s != ' ')
-            s++;
+    while (**s == ' ')
+        *(*s)++ = 0;
+    if (!**s)
+        return 0;
+    char *w = *s;
+    while (**s && **s != ' ')
+        (*s)++;
+    if (**s)
+        *(*s)++ = 0;
+    return w;
+}
+
+static void parse_cmdline(char *s)
+{
+    char *w = next_word(&s);            /* the loader puts the kernel's own path first */
+    while ((w = next_word(&s))) {
+        if (strcmp(w, "--") == 0) {
+            int n = 0;
+            while (n < 31 && (w = next_word(&s)))
+                init_argv[n++] = w;
+            if (n)
+                init_argv[n] = 0;
+            return;
+        }
+        if (memcmp(w, "cwd=", 4) == 0)
+            opt_cwd = w + 4;
+        else if (memcmp(w, "export=", 7) == 0)
+            opt_export = w + 7;
+        else
+            kprintf("gibux: ignoring '%s' on the command line\n", w);
     }
-    argv[n] = 0;
-    return n;
+}
+
+static void export_file(const char *path)
+{
+    struct inode *dir, *ip;
+    if (fs_lookup(fs_root(), opt_cwd, &dir) < 0 || fs_lookup(dir, path, &ip) < 0 ||
+        (ip->mode & S_IFMT) != S_IFREG) {
+        kprintf("gibux: export: %s: no such file\n", path);
+        return;
+    }
+    export_init();
+    char buf[512];
+    for (uint64_t off = 0; off < ip->size; ) {
+        long n = fs_read(ip, off, buf, sizeof buf);
+        if (n <= 0)
+            break;
+        export_write(buf, (unsigned long)n);
+        off += (uint64_t)n;
+    }
+    kprintf("gibux: exported %s (%lu bytes)\n", path, ip->size);
+}
+
+/* QEMU exits with 33 when the first program exits 0, 35 otherwise. */
+void kernel_shutdown(int status)
+{
+    if (opt_export)
+        export_file(opt_export);
+    machine_halt(status == 0 ? 0x10 : 0x11);
 }
 
 void kmain(uint64_t mbi_phys)
@@ -77,14 +134,19 @@ void kmain(uint64_t mbi_phys)
     vm_init();
     kprintf("gibux: %lu MiB free\n", frames_free() * PAGE_SIZE >> 20);
 
+    if ((mbi->flags & MBI_FLAG_CMDLINE) && mbi->cmdline)
+        parse_cmdline(P2V(mbi->cmdline));
+
+    fs_init();
     if (!mods) {
-        kprintf("gibux: no program to run (give one with -initrd)\n");
-        machine_halt(0x10);
+        kprintf("gibux: no initramfs (give one with -initrd)\n");
+        machine_halt(0x11);
     }
-    static char *argv[16];
-    char *cmdline = mods[0].string ? P2V(mods[0].string) : "init";
-    split_args(cmdline, argv, 16);
-    if (!argv[0])
-        argv[0] = "init";
-    proc_start_init(P2V(mods[0].mod_start), mods[0].mod_end - mods[0].mod_start, argv);
+    int r = initramfs_load(P2V(mods[0].mod_start), mods[0].mod_end - mods[0].mod_start);
+    if (r < 0) {
+        kprintf("gibux: the initramfs is damaged (error %d)\n", -r);
+        machine_halt(0x11);
+    }
+    kprintf("gibux: %lu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
+    proc_start_init(init_argv[0], init_argv, opt_cwd);
 }

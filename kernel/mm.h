@@ -32,10 +32,12 @@ uint64_t frames_free(void);
 /* Address spaces: a PML4 (physical). The kernel half (entries 256..511) is
    shared by every address space. */
 uint64_t vm_kernel_pml4(void);
-void vm_init(void);                     /* drop the boot identity map */
+void vm_init(void);                     /* drop the boot identity map, set up vmalloc */
 uint64_t vm_create(void);               /* a new address space, kernel half only */
 int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
 uint64_t vm_lookup(uint64_t pml4, uint64_t va);   /* the frame mapped at va, or 0 */
+uint64_t vm_unmap(uint64_t pml4, uint64_t va);    /* unmap va; returns its frame, or 0 */
+void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
 void vm_switch(uint64_t pml4);
 
 #endif
