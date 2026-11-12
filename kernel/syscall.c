@@ -852,8 +852,9 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
     case F_GETFL:
         return f->flags;
     case F_SETFL:
-        if (f->kind != FILE_CONSOLE)    /* the console file is shared by all */
-            f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK)) | ((int)arg & (O_APPEND | O_NONBLOCK));
+        /* the boot console is one open file shared by init's descendants,
+           as on Linux, so this reaches all of them */
+        f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK)) | ((int)arg & (O_APPEND | O_NONBLOCK));
         return 0;
     }
     return -EINVAL;
@@ -870,8 +871,7 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
     case FIONBIO:
         if (!user_ok(arg, 4))
             return -EFAULT;
-        if (f->kind != FILE_CONSOLE)
-            f->flags = *(int32_t *)arg ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
+        f->flags = *(int32_t *)arg ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
         return 0;
     }
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
@@ -1010,6 +1010,20 @@ static void field(char *dst, const char *s)
     memcpy(dst, s, n + 1);
 }
 
+static char hostname[65] = "gibux", domainname[65] = "(none)";
+
+/* sethostname, setdomainname: name, len (no terminator needed) */
+static long set_name65(char *dst, uint64_t name, uint64_t len)
+{
+    if (len > 64)
+        return -EINVAL;
+    if (len && !user_ok(name, len))
+        return -EFAULT;
+    memcpy(dst, (const void *)name, len);
+    dst[len] = 0;
+    return 0;
+}
+
 static long sys_uname(uint64_t out)
 {
     if (!user_ok(out, 6 * 65))
@@ -1017,10 +1031,11 @@ static long sys_uname(uint64_t out)
     char *u = (char *)out;
     memset(u, 0, 6 * 65);
     field(u + 0 * 65, "Linux");         /* what programs test for */
-    field(u + 1 * 65, "gibux");
+    field(u + 1 * 65, hostname);
     field(u + 2 * 65, "6.0.0-gibux");
-    field(u + 3 * 65, "Gibux rung 3");
+    field(u + 3 * 65, "#1 Gibux");
     field(u + 4 * 65, "x86_64");
+    field(u + 5 * 65, domainname);
     return 0;
 }
 
@@ -1086,6 +1101,62 @@ static uint64_t ticks_for(int64_t sec, int64_t nsec)
 }
 
 static int sleeper;                     /* a channel nothing wakes: timed sleeps */
+
+/* ITIMER_REAL, kept by the process (its first thread) */
+static void tv_from_ticks(int64_t *tv, uint64_t t)
+{
+    tv[0] = (int64_t)(t / HZ);
+    tv[1] = (int64_t)(t % HZ) * (1000000 / HZ);
+}
+
+static uint64_t ticks_from_tv(const int64_t *tv)
+{
+    if (tv[0] == 0 && tv[1] == 0)
+        return 0;
+    return ticks_for(tv[0], tv[1] * 1000);
+}
+
+static long sys_getitimer(int which, uint64_t cur)
+{
+    if (which != 0)
+        return -EINVAL;                 /* ITIMER_VIRTUAL, ITIMER_PROF: not kept */
+    if (!user_ok(cur, 32))
+        return -EFAULT;
+    struct proc *l = proc_leader(current);
+    int64_t *v = (int64_t *)cur;
+    tv_from_ticks(v, l->alarm_interval);
+    tv_from_ticks(v + 2, l->alarm_tick > ticks ? l->alarm_tick - ticks : 0);
+    return 0;
+}
+
+static long sys_setitimer(int which, uint64_t new, uint64_t old)
+{
+    if (which != 0)
+        return -EINVAL;
+    if ((new && !user_ok(new, 32)) || (old && !user_ok(old, 32)))
+        return -EFAULT;
+    int64_t want[4] = { 0, 0, 0, 0 };
+    if (new)
+        memcpy(want, (void *)new, sizeof want);
+    if (want[1] < 0 || want[1] >= 1000000 || want[3] < 0 || want[3] >= 1000000)
+        return -EINVAL;
+    if (old)
+        sys_getitimer(0, old);
+    struct proc *l = proc_leader(current);
+    uint64_t value = ticks_from_tv(want + 2);
+    l->alarm_interval = value ? ticks_from_tv(want) : 0;
+    l->alarm_tick = value ? ticks + value : 0;
+    return 0;
+}
+
+static long sys_alarm(uint64_t sec)
+{
+    struct proc *l = proc_leader(current);
+    uint64_t left = l->alarm_tick > ticks ? l->alarm_tick - ticks : 0;
+    l->alarm_interval = 0;
+    l->alarm_tick = sec ? ticks + sec * HZ : 0;
+    return (long)((left + HZ - 1) / HZ);
+}
 
 static long sleep_ticks(uint64_t deadline, uint64_t rem)
 {
@@ -1303,6 +1374,42 @@ static long sys_rt_sigsuspend(uint64_t set, uint64_t size)
     while (sleep_on(&sleeper) == 0)
         ;
     return -EINTR;
+}
+
+static int64_t timespec_ticks(uint64_t tsp);
+
+/* take a pending signal of set, waiting for one up to the timeout */
+static long sys_rt_sigtimedwait(uint64_t set, uint64_t info, uint64_t tsp, uint64_t size)
+{
+    struct proc *p = current;
+    if (size != 8)
+        return -EINVAL;
+    if (!user_ok(set, 8) || (info && !user_ok(info, 128)) || (tsp && !user_ok(tsp, 16)))
+        return -EFAULT;
+    uint64_t want = *(uint64_t *)set & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
+    int64_t t = timespec_ticks(tsp);
+    uint64_t deadline = t < 0 ? 0 : ticks + (uint64_t)t;
+    for (;;) {
+        uint64_t ready = p->sig_pending & want;
+        if (ready) {
+            int sig = 1;
+            while (!(ready & SIGBIT(sig)))
+                sig++;
+            p->sig_pending &= ~SIGBIT(sig);
+            if (info) {
+                memset((void *)info, 0, 128);
+                *(int32_t *)info = sig;         /* si_signo; si_code SI_USER */
+            }
+            return sig;
+        }
+        if (t == 0 || (t > 0 && ticks >= deadline))
+            return -EAGAIN;
+        p->sig_waiting = want;
+        int r = sleep_until(&sleeper, t > 0 ? deadline : 0);
+        p->sig_waiting = 0;
+        if (r < 0 && !(p->sig_pending & want))
+            return -EINTR;              /* another signal, to be handled */
+    }
 }
 
 static long sys_rt_sigpending(uint64_t set, uint64_t size)
@@ -1755,6 +1862,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_rt_sigprocmask: return sys_rt_sigprocmask((int)a0, a1, a2, a3);
     case SYS_rt_sigreturn:   return sys_rt_sigreturn(tf);
     case SYS_rt_sigsuspend:  return sys_rt_sigsuspend(a0, a1);
+    case 128:                return sys_rt_sigtimedwait(a0, a1, a2, a3);   /* rt_sigtimedwait */
     case SYS_rt_sigpending:  return sys_rt_sigpending(a0, a1);
     case SYS_pause:          return sys_pause();
     case SYS_sched_yield:    yield(); return 0;
@@ -1853,7 +1961,9 @@ static long dispatch(struct trapframe *tf)
     case SYS_getresuid:
     case SYS_getresgid:      return sys_getresid(a0, a1, a2);
     case SYS_getpriority:    return 20;
-    case SYS_alarm:          return 0;
+    case SYS_alarm:          return sys_alarm(a0);
+    case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
+    case 38:                 return sys_setitimer((int)a0, a1, a2);     /* setitimer */
     case SYS_sched_getaffinity: return sys_sched_getaffinity(a1, a2);
     case SYS_read:           return sys_read((long)a0, a1, a2);
     case SYS_write:          return sys_write((long)a0, a1, a2);
@@ -1905,6 +2015,8 @@ static long dispatch(struct trapframe *tf)
     case SYS_prlimit64:      return a2 ? -EPERM : (a3 ? sys_getrlimit((int)a1, a3) : 0);
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
     case SYS_uname:          return sys_uname(a0);
+    case 170:                return set_name65(hostname, a0, a1);      /* sethostname */
+    case 171:                return set_name65(domainname, a0, a1);    /* setdomainname */
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);
     case SYS_getrandom:      return sys_getrandom(a0, a1);

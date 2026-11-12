@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Boot Alpine from disk the ordinary way: root=/dev/vda, busybox init reads
+# /etc/inittab, a sysinit script mounts things, getty and login on the
+# serial console. The host types at the login prompt, runs a few commands,
+# and powers off through init.
+#   tools/alpineboot.sh KERNEL.elf [ALPINE_ROOT]
+set -uo pipefail
+kernel=$1
+src=${2:-$HOME/gibix/alpine-mini/root}
+work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-alpine.XXXXXX")
+tree=$work/tree
+cp -a "$src" "$tree"
+cat > "$tree/etc/inittab" <<'EOF'
+::sysinit:/etc/rc.gibux
+ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+EOF
+cat > "$tree/etc/rc.gibux" <<'EOF'
+#!/bin/sh
+mount -t proc proc /proc
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+hostname -F /etc/hostname
+echo "rc: $(grep -c . /proc/mounts) mounts, up"
+EOF
+chmod 755 "$tree/etc/rc.gibux"
+echo alpine-on-gibux > "$tree/etc/hostname"
+sed -i 's/^root:[^:]*:/root::/' "$tree/etc/shadow"       # no password, for the test
+echo ttyS0 >> "$tree/etc/securetty"
+size=$(( $(du -sm "$tree" | cut -f1) + 64 ))
+mke2fs -q -t ext2 -O ^dir_index -d "$tree" "$work/disk.img" "${size}M"
+accel=()
+[[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
+mkfifo "$work/in"
+timeout 120 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
+  -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda" \
+  < "$work/in" > "$work/console" 2>&1 &
+qemu=$!
+exec 3> "$work/in"
+wait_for() {   # text, seconds
+  for _ in $(seq 1 "$2"); do grep -q "$1" "$work/console" 2>/dev/null && return 0; sleep 1; done
+  echo "timed out waiting for '$1'"; return 1
+}
+wait_for "login:" 30 && {
+  printf 'root\r' >&3
+  wait_for "alpine-on-gibux:~#" 15 && {
+    printf 'tty; cat /etc/alpine-release; uname -a; ps | wc -l; mount | wc -l; echo DONE-$((6*7))\r' >&3
+    wait_for "DONE-42" 15
+    printf 'poweroff\r' >&3
+  }
+}
+wait "$qemu"
+echo "qemu status $?"
+tr -d '\r' < "$work/console" | sed -n '/root is/,$p' | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g'
+echo "--- e2fsck -fn:"
+e2fsck -fn "$work/disk.img" 2>&1 | tail -1
+echo "work dir $work"

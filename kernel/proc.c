@@ -304,9 +304,18 @@ void timer_tick(int from_user)
         else
             current->stime++;
     }
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state == P_SLEEPING && procs[i].wake_tick && ticks >= procs[i].wake_tick)
-            procs[i].state = P_RUNNABLE;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
+            p->state = P_RUNNABLE;
+        if (p->alarm_tick && ticks >= p->alarm_tick) {
+            p->alarm_tick = p->alarm_interval ? ticks + p->alarm_interval : 0;
+            if (live(p))
+                signal_send_process(p, SIGALRM);
+            else
+                p->alarm_tick = 0;
+        }
+    }
     need_resched = 1;
     net_timer();
 }

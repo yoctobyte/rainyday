@@ -30,8 +30,10 @@ static struct file *open_tty(struct tty *t, int flags, int *err, struct inode *i
         t->sid = p->sid;
         t->fg_pgrp = p->pgid;
     }
-    if (t == &console_tty)
+    if (t == &console_tty && !ip)
         return file_console();
+    /* an open file of its own: its flags, and the name it was opened by
+       (/dev/ttyS0 or /dev/console), for ttyname */
     struct file *f = file_new(FILE_CONSOLE, flags);
     if (!f) {
         *err = -ENOMEM;

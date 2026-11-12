@@ -94,11 +94,15 @@ int signal_send(struct proc *p, int sig)
         p->sig_pending &= ~SIGBIT(SIGCONT);
     if (sig == SIGKILL && p->state == P_STOPPED)
         p->state = P_RUNNABLE;
+    /* an ignored signal is dropped, unless blocked: then it waits, for
+       sigtimedwait or sigpending, as on Linux */
     uint64_t h = p->sighand->act[sig].handler;
-    if (sig != SIGKILL && (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
+    if (sig != SIGKILL && !(p->sig_blocked & SIGBIT(sig)) &&
+        (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
     p->sig_pending |= SIGBIT(sig);
-    if (p->state == P_SLEEPING && (SIGBIT(sig) & (~p->sig_blocked | UNBLOCKABLE)))
+    if (p->state == P_SLEEPING &&
+        (SIGBIT(sig) & (~p->sig_blocked | UNBLOCKABLE | p->sig_waiting)))
         p->state = P_RUNNABLE;          /* interrupted: the sleep returns -EINTR */
     return 0;
 }

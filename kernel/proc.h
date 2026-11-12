@@ -128,6 +128,9 @@ struct proc {
     /* signals */
     uint64_t sig_pending, sig_blocked;
     uint64_t saved_mask;        /* rt_sigsuspend: the mask to restore */
+    uint64_t sig_waiting;       /* rt_sigtimedwait: signals that end the wait */
+    uint64_t alarm_tick;        /* ITIMER_REAL (process leader): SIGALRM at this tick */
+    uint64_t alarm_interval;    /* and again every this many ticks (0: once) */
     int has_saved_mask;
     struct sighand *sighand;    /* signal actions, shared by threads */
 

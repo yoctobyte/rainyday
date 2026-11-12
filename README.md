@@ -9,7 +9,8 @@ Status: **private, booting.** With gcc as the reference build, under QEMU:
 pxx compiles itself on Gibux byte-identical to the host build; Alpine's
 dynamic musl userland runs; dropbear serves ssh, including interactive
 sessions on a pty with job control; TCP/UDP/AF_UNIX sockets; threads;
-ext2 on a virtio disk, which can also be the root filesystem. The pxx
+ext2 on a virtio disk, which can also be the root filesystem: Alpine boots
+from it through busybox init to a login prompt on the serial line. The pxx
 build of the kernel waits on pxx features (pxx ticket
 feature-gibux-kernel-builds-with-pxx).
 
@@ -53,6 +54,8 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
     # then boot thr.cpio as the initrd: "threads: ok"
     tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
     tools/roottest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox     # root=/dev/vda and switch_root
+    tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
+    gcc -O2 -static -o sigtest user/sigtest.c        # alarm, setitimer, sigtimedwait: "sigtest: ok"
 
 Boot options (before `--`): `root=/dev/vda [ro]` mounts the disk's ext2 as
 `/` with no initramfs (devtmpfs moves onto its /dev; init is /sbin/init,
