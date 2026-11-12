@@ -1,38 +1,42 @@
 /*
- * Gibux x86-64 boot: multiboot (v1) entry, 32-bit protected mode -> long mode.
+ * Gibux x86-64 boot: multiboot (v1) entry, 32-bit protected mode -> long mode,
+ * then into the higher-half kernel.
  *
- * QEMU's `-kernel` and GRUB load a multiboot image and jump to start32 in
- * 32-bit protected mode, paging off, EAX = 0x2BADB002, EBX = multiboot info.
- * We identity-map the first 1 GiB with 2 MiB pages, load a 64-bit GDT, enable
- * PAE + long mode + paging, and far-jump into 64-bit code, which calls kmain.
+ * The loader (QEMU -kernel, GRUB) puts the image at physical 1 MiB and jumps
+ * to start32 in 32-bit protected mode, paging off, EAX = 0x2BADB002, EBX =
+ * the multiboot info (physical). The kernel is linked at KERNEL_VMA + 1 MiB,
+ * so until paging is on every address here is V2P(symbol).
  *
- * The image is linked at 1 MiB. The multiboot address fields (flag bit 16)
- * tell the loader where the file goes, so it need not understand ELF64. They
- * use the symbols GNU ld's default script defines, which pxx --link defines
- * too: __executable_start (image start), _edata (end of the loaded bytes) and
- * _end (end of .bss; the loader zeroes from _edata to _end).
+ * Boot page tables (2 MiB pages):
+ *   0x0000000000000000 -> phys 0..1 GiB   identity, only to survive the switch
+ *   0xFFFF800000000000 -> phys 0..4 GiB   the direct map (P2V/V2P)
+ *   0xFFFFFFFF80000000 -> phys 0..1 GiB   the kernel image (-mcmodel=kernel)
+ * kmain drops the identity map once it runs high.
  *
- * GAS syntax, so the GNU toolchain (the reference) and pxx build the same file.
+ * GAS syntax: the GNU toolchain (the reference) and pxx build this same file.
  */
 
-#define MB_MAGIC    0x1BADB002
-#define MB_FLAGS    0x00010000          /* bit 16: the address fields are valid */
+#include "layout.h"
 
-#define KERNEL_CS   0x08
-#define KERNEL_DS   0x10
+#define MB_MAGIC    0x1BADB002
+#define MB_FLAGS    0x00010003          /* page-aligned modules, memory map, address fields */
 
 #define CR0_PE      (1 << 0)
 #define CR0_MP      (1 << 1)
 #define CR0_EM      (1 << 2)
+#define CR0_WP      (1 << 16)
 #define CR0_PG      (1 << 31)
 #define CR4_PAE     (1 << 5)
 #define CR4_OSFXSR  (1 << 9)
 #define CR4_OSXMMEXCPT (1 << 10)
 #define MSR_EFER    0xC0000080
+#define EFER_SCE    (1 << 0)
 #define EFER_LME    (1 << 8)
 #define PTE_P       (1 << 0)
 #define PTE_W       (1 << 1)
 #define PTE_PS      (1 << 7)
+
+#define V2P(x)      ((x) - KERNEL_VMA)
 
         .section .multiboot, "a"        /* placed first: within the first 8 KiB */
         .balign 4
@@ -40,56 +44,82 @@ mb_header:
         .long MB_MAGIC
         .long MB_FLAGS
         .long -(MB_MAGIC + MB_FLAGS)    /* checksum */
-        .long mb_header                 /* header_addr */
-        .long __executable_start        /* load_addr */
-        .long _edata                    /* load_end_addr */
-        .long _end                      /* bss_end_addr */
-        .long start32                   /* entry_addr */
+        .long V2P(mb_header)            /* header_addr */
+        .long V2P(__executable_start)   /* load_addr */
+        .long V2P(_edata)               /* load_end_addr */
+        .long V2P(_end)                 /* bss_end_addr: the loader zeroes the bss */
+        .long V2P(start32)              /* entry_addr */
 
         .text
         .code32
         .globl start32
 start32:
         cli
-        movl $boot_stack_top, %esp
+        movl %ebx, %esi                 /* multiboot info: kmain's argument */
+        movl $V2P(boot_stack_top), %esp
 
-        /* PML4[0] -> PDPT, PDPT[0] -> PD, PD[i] = i * 2 MiB (huge pages) */
-        movl $pdpt, %eax
-        orl $(PTE_P | PTE_W), %eax
-        movl %eax, pml4
-        movl $pd, %eax
-        orl $(PTE_P | PTE_W), %eax
-        movl %eax, pdpt
-        movl $pd, %edi
+        /* four PDs, 2048 x 2 MiB = phys 0..4 GiB */
+        movl $V2P(boot_pd), %edi
         movl $(PTE_P | PTE_W | PTE_PS), %eax
-        movl $512, %ecx
+        movl $2048, %ecx
 1:      movl %eax, (%edi)
         addl $0x200000, %eax
         addl $8, %edi
         loop 1b
 
-        lgdt gdt_ptr
+        /* direct map: PDPT[0..3] -> the four PDs */
+        movl $V2P(boot_pdpt_direct), %edi
+        movl $V2P(boot_pd), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movl $4, %ecx
+2:      movl %eax, (%edi)
+        addl $4096, %eax
+        addl $8, %edi
+        loop 2b
+
+        /* identity and kernel image: one PDPT entry each -> the first PD */
+        movl $V2P(boot_pd), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movl %eax, V2P(boot_pdpt_low)
+        movl %eax, V2P(boot_pdpt_high) + 510 * 8
+
+        movl $V2P(boot_pdpt_low), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movl %eax, V2P(boot_pml4)
+        movl $V2P(boot_pdpt_direct), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movl %eax, V2P(boot_pml4) + 256 * 8
+        movl $V2P(boot_pdpt_high), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movl %eax, V2P(boot_pml4) + 511 * 8
+
+        lgdt V2P(boot_gdt_ptr32)
 
         movl %cr4, %eax
         orl $(CR4_PAE | CR4_OSFXSR | CR4_OSXMMEXCPT), %eax
         movl %eax, %cr4
-        movl $pml4, %eax
+        movl $V2P(boot_pml4), %eax
         movl %eax, %cr3
 
         movl $MSR_EFER, %ecx
         rdmsr
-        orl $EFER_LME, %eax
+        orl $(EFER_LME | EFER_SCE), %eax
         wrmsr
 
         movl %cr0, %eax
         andl $~CR0_EM, %eax
-        orl $(CR0_PG | CR0_MP | CR0_PE), %eax
+        orl $(CR0_PG | CR0_WP | CR0_MP | CR0_PE), %eax
         movl %eax, %cr0
 
-        ljmp $KERNEL_CS, $start64
+        ljmp $KERNEL_CS, $V2P(start64_low)
 
         .code64
-start64:
+start64_low:                            /* 64-bit, still at the physical address */
+        movabsq $start64, %rax
+        jmp *%rax
+
+start64:                                /* the higher half */
+        lgdt boot_gdt_ptr64
         movw $KERNEL_DS, %ax
         movw %ax, %ds
         movw %ax, %es
@@ -98,27 +128,34 @@ start64:
         movw %ax, %fs
         movw %ax, %gs
         movq $boot_stack_top, %rsp
+        movl %esi, %edi                 /* zero-extends: the physical mbi */
         call kmain
-2:      cli
+3:      cli
         hlt
-        jmp 2b
+        jmp 3b
 
         .data
         .balign 8
-gdt:
+boot_gdt:
         .quad 0                         /* null */
-        .quad 0x00AF9A000000FFFF        /* 0x08: 64-bit code, ring 0 */
-        .quad 0x00CF92000000FFFF        /* 0x10: data, ring 0 */
-gdt_end:
-gdt_ptr:
-        .word gdt_end - gdt - 1
-        .quad gdt
+        .quad 0x00AF9A000000FFFF        /* KERNEL_CS: 64-bit code, ring 0 */
+        .quad 0x00CF92000000FFFF        /* KERNEL_DS: data, ring 0 */
+boot_gdt_end:
+boot_gdt_ptr32:
+        .word boot_gdt_end - boot_gdt - 1
+        .long V2P(boot_gdt)
+boot_gdt_ptr64:
+        .word boot_gdt_end - boot_gdt - 1
+        .quad boot_gdt
 
         .bss
         .balign 4096
-pml4:   .skip 4096
-pdpt:   .skip 4096
-pd:     .skip 4096
-boot_stack:
-        .skip 16384
+        .globl boot_pml4
+boot_pml4:          .skip 4096
+boot_pdpt_low:      .skip 4096
+boot_pdpt_direct:   .skip 4096
+boot_pdpt_high:     .skip 4096
+boot_pd:            .skip 4 * 4096
+boot_stack:         .skip 16384
+        .globl boot_stack_top
 boot_stack_top:

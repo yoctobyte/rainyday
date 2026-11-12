@@ -1,0 +1,142 @@
+/* Gibux x86-64: GDT with user segments and a TSS, IDT for the exceptions,
+   SYSCALL/SYSRET setup, and the exception handler. */
+#include <stdint.h>
+#include "layout.h"
+#include "trap.h"
+#include "x86.h"
+#include "../../kprintf.h"
+#include "../../panic.h"
+
+struct tss {
+    uint32_t reserved0;
+    uint64_t rsp0, rsp1, rsp2;
+    uint64_t reserved1;
+    uint64_t ist[7];
+    uint64_t reserved2;
+    uint16_t reserved3;
+    uint16_t iomap_base;
+} __attribute__((packed));
+
+struct idt_gate {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t  ist;
+    uint8_t  type_attr;
+    uint16_t offset_mid;
+    uint32_t offset_high;
+    uint32_t zero;
+} __attribute__((packed));
+
+struct table_ptr {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
+static struct tss tss;
+static uint64_t gdt[7];
+static struct idt_gate idt[256];
+
+extern uint64_t isr_table[32];
+extern uint64_t syscall_kernel_rsp;
+extern void syscall_entry(void);
+
+static void load_gdt(void)
+{
+    uint64_t base = (uint64_t)&tss;
+    uint64_t limit = sizeof tss - 1;
+
+    gdt[0] = 0;
+    gdt[1] = 0x00AF9A000000FFFF;    /* KERNEL_CS: 64-bit code, DPL 0 */
+    gdt[2] = 0x00CF92000000FFFF;    /* KERNEL_DS: data, DPL 0 */
+    gdt[3] = 0x00CFF2000000FFFF;    /* USER_DS:   data, DPL 3 */
+    gdt[4] = 0x00AFFA000000FFFF;    /* USER_CS:   64-bit code, DPL 3 */
+    /* TSS_SEL: a 16-byte system descriptor, type 9 (available 64-bit TSS) */
+    gdt[5] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
+           | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
+    gdt[6] = base >> 32;
+
+    struct table_ptr ptr = { sizeof gdt - 1, (uint64_t)gdt };
+    __asm__ volatile ("lgdt %0" : : "m"(ptr));
+    /* reload CS through a far return, then the data segments and TR */
+    __asm__ volatile (
+        "pushq %[cs]\n\t"
+        "leaq 1f(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n"
+        "1:\n\t"
+        "movw %[ds], %%ax\n\t"
+        "movw %%ax, %%ds\n\t"
+        "movw %%ax, %%es\n\t"
+        "movw %%ax, %%ss\n\t"
+        "movw %[tss], %%ax\n\t"
+        "ltr %%ax"
+        : : [cs] "i"(KERNEL_CS), [ds] "i"(KERNEL_DS), [tss] "i"(TSS_SEL)
+        : "rax", "memory");
+}
+
+static void set_gate(int n, uint64_t handler)
+{
+    idt[n].offset_low  = handler & 0xFFFF;
+    idt[n].selector    = KERNEL_CS;
+    idt[n].ist         = 0;
+    idt[n].type_attr   = 0x8E;      /* present, DPL 0, 64-bit interrupt gate */
+    idt[n].offset_mid  = (handler >> 16) & 0xFFFF;
+    idt[n].offset_high = handler >> 32;
+    idt[n].zero        = 0;
+}
+
+static void load_idt(void)
+{
+    for (int i = 0; i < 32; i++)
+        set_gate(i, isr_table[i]);
+    struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
+    __asm__ volatile ("lidt %0" : : "m"(ptr));
+}
+
+static void init_syscall(void)
+{
+    wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);  /* SCE (boot.S sets it too) */
+    wrmsr(MSR_STAR, ((uint64_t)KERNEL_DS << 48) | ((uint64_t)KERNEL_CS << 32));
+    wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
+    /* clear on entry: IF, TF, DF, AC */
+    wrmsr(MSR_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
+}
+
+void cpu_init(void)
+{
+    tss.iomap_base = sizeof tss;     /* no I/O permission bitmap */
+    load_gdt();
+    load_idt();
+    init_syscall();
+}
+
+/* The stack the CPU switches to on a trap from user mode (TSS.rsp0) and the
+   one syscall_entry switches to: the current process's kernel stack. */
+void cpu_set_kernel_stack(uint64_t top)
+{
+    tss.rsp0 = top;
+    syscall_kernel_rsp = top;
+}
+
+static const char *const exception_names[32] = {
+    "divide error", "debug", "NMI", "breakpoint", "overflow", "bound range",
+    "invalid opcode", "device not available", "double fault", "coprocessor overrun",
+    "invalid TSS", "segment not present", "stack fault", "general protection",
+    "page fault", "reserved", "x87 error", "alignment check", "machine check",
+    "SIMD error", "virtualization", "control protection", "reserved", "reserved",
+    "reserved", "reserved", "reserved", "reserved", "hypervisor injection",
+    "VMM communication", "security", "reserved",
+};
+
+void trap(struct trapframe *tf)
+{
+    const char *name = tf->vector < 32 ? exception_names[tf->vector] : "interrupt";
+    kprintf("\ntrap %lu (%s) error %#lx in %s mode\n", tf->vector, name, tf->error,
+            (tf->cs & 3) ? "user" : "kernel");
+    kprintf("  rip %#018lx  rsp %#018lx  rflags %#lx\n", tf->rip, tf->rsp, tf->rflags);
+    if (tf->vector == 14)
+        kprintf("  cr2 %#018lx\n", read_cr2());
+    kprintf("  rax %#lx rbx %#lx rcx %#lx rdx %#lx\n", tf->rax, tf->rbx, tf->rcx, tf->rdx);
+    kprintf("  rsi %#lx rdi %#lx rbp %#lx\n", tf->rsi, tf->rdi, tf->rbp);
+    panic("unhandled trap");
+}

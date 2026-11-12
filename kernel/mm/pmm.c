@@ -1,0 +1,59 @@
+/* Gibux: physical frame allocator. A free list threaded through the free
+   frames themselves, reached through the direct map. */
+#include "../mm.h"
+#include "../multiboot.h"
+#include "../lib/string.h"
+
+struct free_frame {
+    struct free_frame *next;
+};
+
+static struct free_frame *free_list;
+static uint64_t free_count;
+
+void frame_free(uint64_t pa)
+{
+    struct free_frame *f = P2V(pa);
+    f->next = free_list;
+    free_list = f;
+    free_count++;
+}
+
+uint64_t frame_alloc(void)
+{
+    struct free_frame *f = free_list;
+    if (!f)
+        return 0;
+    free_list = f->next;
+    free_count--;
+    memset(f, 0, PAGE_SIZE);
+    return V2P(f);
+}
+
+uint64_t frames_free(void)
+{
+    return free_count;
+}
+
+void pmm_init(struct multiboot_info *mbi, uint64_t first_free)
+{
+    char *p = P2V(mbi->mmap_addr);
+    char *end = p + mbi->mmap_length;
+    first_free = PAGE_ROUND_UP(first_free);
+
+    while (p < end) {
+        struct multiboot_mmap_entry *e = (struct multiboot_mmap_entry *)p;
+        if (e->type == 1) {
+            uint64_t lo = PAGE_ROUND_UP(e->addr);
+            uint64_t hi = PAGE_ROUND_DOWN(e->addr + e->len);
+            if (lo < first_free)
+                lo = first_free;
+            if (hi > DIRECT_MAP_SIZE)
+                hi = DIRECT_MAP_SIZE;
+            /* push high to low, so allocation hands out low frames first */
+            for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
+                frame_free(pa - PAGE_SIZE);
+        }
+        p += e->size + 4;
+    }
+}
