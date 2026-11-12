@@ -17,6 +17,9 @@
 struct vma {
     uint64_t start, end;        /* page-aligned, end exclusive */
     int prot;
+    int shared;                 /* MAP_SHARED: writes reach the file, fork shares */
+    struct inode *ip;           /* a mapped file (held), or 0 */
+    uint64_t off;               /* the file offset at start */
     struct vma *next;
 };
 
@@ -170,6 +173,8 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
 int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max);
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
 void uvm_free_all(struct proc *p);
+void uvm_free_list(struct vma *v);
+void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi);
 int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages */
 int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
 struct mm *mm_new(void);

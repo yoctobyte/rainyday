@@ -327,12 +327,17 @@ long sys_chroot(uint64_t path)
 
 long sys_sync(void)
 {
+    /* what shared mappings changed, then every dirty block */
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED && procs[i].mm)
+            uvm_writeback(procs[i].mm, 0, USER_TOP);
     return bsync();
 }
 
 /* at power off: write everything and mark the filesystem clean */
 void mount_shutdown(void)
 {
+    sys_sync();
     for (int i = 0; i < NMOUNT; i++)
         if (mounts[i].used && types[mounts[i].type].kind == K_EXT2) {
             ext2_umount(1);

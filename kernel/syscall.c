@@ -919,8 +919,9 @@ static long sys_brk(uint64_t addr)
 #define MAP_SHARED          0x01
 #define MAP_FIXED_NOREPLACE 0x100000
 
-/* Anonymous memory, or a file's contents copied in (private or shared alike:
-   a shared mapping's writes do not reach the file yet). */
+/* Anonymous memory, or a file's pages from the page cache, filled in on
+   first touch. MAP_SHARED: the pages are the file's (writes reach it) and
+   fork shares them; MAP_PRIVATE: a write copies the page. */
 static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
 {
     struct inode *ip = 0;
@@ -936,6 +937,9 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             ip = f->inode;
         if (off & (PAGE_SIZE - 1))
             return -EINVAL;
+        if (ip && ((f->flags & O_ACCMODE) == O_WRONLY ||
+                   ((flags & MAP_SHARED) && (prot & PROT_WRITE) && (f->flags & O_ACCMODE) != O_RDWR)))
+            return -EACCES;
     }
     if (len == 0 || len > USER_TOP)
         return -EINVAL;
@@ -960,14 +964,14 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         p->mm->mmap_next = va;
     }
     int vprot = (prot & 7) ? (prot & 7) : PROT_READ;   /* PROT_NONE: still reserved */
-    if (ip)
-        vprot |= PROT_WRITE;            /* the kernel writes the file's bytes in */
-    if (!uvm_new(p, va, va + len, vprot))
+    struct vma *v = uvm_new(p, va, va + len, vprot);
+    if (!v)
         return -ENOMEM;
-    if (ip && off < ip->size) {
-        uint64_t n = ip->size - off < len ? ip->size - off : len;
-        if (fs_read(ip, off, (void *)va, n) < 0)
-            return -EIO;
+    v->shared = (flags & MAP_SHARED) != 0;
+    if (ip) {
+        v->ip = ip;
+        v->off = off;
+        inode_hold(ip);
     }
     return (long)va;
 }
@@ -988,13 +992,16 @@ static int range_mapped(struct proc *p, uint64_t addr, uint64_t len)
     return 1;
 }
 
-/* msync: a shared file mapping's writes do not reach the file yet, so
-   there is nothing to write; the range must be mapped */
+/* msync: the shared file mappings in the range go to the disk */
 static long sys_msync(uint64_t addr, uint64_t len, int flags)
 {
     if ((addr & (PAGE_SIZE - 1)) || (flags & ~7) || ((flags & 1) && (flags & 4)))
         return -EINVAL;
-    return range_mapped(current, addr, PAGE_ROUND_UP(len)) ? 0 : -ENOMEM;
+    len = PAGE_ROUND_UP(len);
+    if (!range_mapped(current, addr, len))
+        return -ENOMEM;
+    uvm_writeback(current->mm, addr, addr + len);
+    return 0;
 }
 
 /* mincore: a byte per page, 1 if it is in memory */
@@ -1066,8 +1073,14 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
         to = p->mm->mmap_next - new_size;
         p->mm->mmap_next = to;
     }
-    if (!uvm_new(p, to, to + new_size, v->prot))
+    struct vma *n = uvm_new(p, to, to + new_size, v->prot);
+    if (!n)
         return -ENOMEM;
+    n->shared = v->shared;
+    n->ip = v->ip;
+    n->off = v->off + (old - v->start);
+    if (n->ip)
+        inode_hold(n->ip);
     uint64_t keep = old_size < new_size ? old_size : new_size;
     for (uint64_t off = 0; off < keep; off += PAGE_SIZE) {
         uint64_t e = vm_entry(p->mm->pml4, old + off);

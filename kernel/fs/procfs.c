@@ -231,6 +231,37 @@ static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%s", p ? p->exe : "");
 }
 
+/* the regions, lowest first: range, rwxp/s, file offset, dev, inode, name */
+static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p || !p->mm)
+        return 0;
+    long len = 0;
+    for (uint64_t after = 0;;) {
+        struct vma *v = 0;
+        for (struct vma *w = p->mm->vmas; w; w = w->next)
+            if (w->start < w->end && w->start >= after && (!v || w->start < v->start))
+                v = w;
+        if (!v)
+            break;
+        after = v->end;
+        char name[128] = "";
+        if (v->ip && fs_name(v->ip, name, sizeof name) < 0)
+            ksnprintf(name, sizeof name, "(deleted)");
+        else if (v == p->mm->heap)
+            ksnprintf(name, sizeof name, "[heap]");
+        else if (v->end == USER_STACK_TOP)
+            ksnprintf(name, sizeof name, "[stack]");
+        uint32_t dev = v->ip ? (v->ip->dev ? v->ip->dev : 1) : 0;
+        APPEND("%012lx-%012lx %c%c%c%c %08lx %02x:%02x %lu%s%s\n", v->start, v->end,
+               (v->prot & PROT_READ) ? 'r' : '-', (v->prot & PROT_WRITE) ? 'w' : '-',
+               (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip ? v->off : 0,
+               dev >> 8, dev & 0xFF, v->ip ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
+    }
+    return len;
+}
+
 static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
@@ -331,7 +362,8 @@ void procfs_init(void)
         fs_symlink(fs_rootfs(), "etc/mtab", "/proc/mounts");
 }
 
-static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "exe", "cwd" };
+static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
+                                         "exe", "cwd" };
 
 void procfs_add(struct proc *p)
 {
@@ -342,11 +374,11 @@ void procfs_add(struct proc *p)
         return;
     long (*gens[])(struct inode *, char *, size_t) = {
         gen_pid_stat, gen_pid_statm, gen_pid_status, gen_pid_cmdline, gen_pid_comm,
-        gen_pid_exe, gen_pid_cwd,
+        gen_pid_maps, gen_pid_exe, gen_pid_cwd,
     };
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
         ksnprintf(path, sizeof path, "%d/%s", p->pid, pid_files[i]);
-        mkgen(path, (i >= 5 ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
+        mkgen(path, (i >= 6 ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
     }
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
     if (fs_create(mount_procroot(), path, S_IFDIR | 0500, &ip) == 0) {

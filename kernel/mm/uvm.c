@@ -9,6 +9,48 @@
 #include "../mm.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#include "../fs.h"
+
+/* a copy of v's description (not its pages): the file is held again */
+static struct vma *vma_clone(struct vma *v)
+{
+    struct vma *n = kmalloc(sizeof *n);
+    if (!n)
+        return 0;
+    *n = *v;
+    if (n->ip)
+        inode_hold(n->ip);
+    return n;
+}
+
+/* a region goes: what a shared writable mapping changed goes to the disk */
+static void vma_free(struct vma *v)
+{
+    if (v->ip) {
+        if (v->shared && (v->prot & PROT_WRITE))
+            fs_writeback(v->ip);
+        inode_drop(v->ip);
+    }
+    kfree(v);
+}
+
+void uvm_free_list(struct vma *v)
+{
+    while (v) {
+        struct vma *next = v->next;
+        vma_free(v);
+        v = next;
+    }
+}
+
+/* sync, msync: write back the shared writable file mappings of mm (all of
+   them, or those meeting [lo, hi)) */
+void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi)
+{
+    for (struct vma *v = m->vmas; v; v = v->next)
+        if (v->ip && v->shared && (v->prot & PROT_WRITE) && v->start < hi && v->end > lo)
+            fs_writeback(v->ip);
+}
 
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
 {
@@ -22,6 +64,9 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->start = start;
     v->end = end;
     v->prot = prot;
+    v->shared = 0;
+    v->ip = 0;
+    v->off = 0;
     v->next = p->mm->vmas;
     p->mm->vmas = v;
     return v;
@@ -51,6 +96,10 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
     if (e & PTE_P) {
         if (!write || (e & PTE_W))
             return 0;                   /* already fine (another thread got here first) */
+        if (v->shared) {                /* shared memory is written in place */
+            vm_protect(p->mm->pml4, va, PTE_U | PTE_W);
+            return 0;
+        }
         /* copy on write: a page fork left shared, in a writable region */
         uint64_t old = PTE_ADDR(e);
         if (frame_refs(old) == 1) {
@@ -69,10 +118,36 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
         }
         return 0;
     }
+    uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+    if (v->ip) {
+        /* a file's page, from the page cache: a shared mapping uses it
+           itself; a private one reads it, and copies it on a write */
+        uint64_t index = (va - v->start + v->off) / PAGE_SIZE, fpa = 0;
+        if (index * PAGE_SIZE < v->ip->size &&
+            fs_page(v->ip, index, &fpa, v->shared && (v->prot & PROT_WRITE)) < 0)
+            return -1;
+        if (fpa && (v->shared || !write)) {
+            if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : PTE_U) < 0)
+                return -1;
+            frame_ref(fpa);
+            return 0;
+        }
+        if (fpa) {
+            uint64_t npa = frame_alloc();
+            if (!npa)
+                return -1;
+            memcpy(P2V(npa), P2V(fpa), PAGE_SIZE);
+            if (vm_map(p->mm->pml4, va, npa, flags) < 0) {
+                frame_free(npa);
+                return -1;
+            }
+            return 0;
+        }
+        /* past the end of the file, or a hole: zeros */
+    }
     uint64_t pa = frame_alloc();
     if (!pa)
         return -1;
-    uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
     if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
         frame_free(pa);
         return -1;
@@ -121,13 +196,11 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             continue;
         }
         if (v->start < lo && v->end > hi) {         /* split in two */
-            struct vma *tail = kmalloc(sizeof *tail);
+            struct vma *tail = vma_clone(v);
             if (!tail)
                 return -1;
             tail->start = hi;
-            tail->end = v->end;
-            tail->prot = v->prot;
-            tail->next = v->next;
+            tail->off = v->off + (hi - v->start);
             v->end = lo;
             v->next = tail;
             link = &tail->next;
@@ -135,11 +208,12 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             v->end = lo;
             link = &v->next;
         } else if (v->end > hi) {
+            v->off += hi - v->start;
             v->start = hi;
             link = &v->next;
         } else {
             *link = v->next;
-            kfree(v);
+            vma_free(v);
         }
     }
     for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
@@ -156,13 +230,11 @@ static int split_at(struct proc *p, uint64_t va)
     struct vma *v = uvm_find(p, va);
     if (!v || v->start == va)
         return 0;
-    struct vma *tail = kmalloc(sizeof *tail);
+    struct vma *tail = vma_clone(v);
     if (!tail)
         return -1;
     tail->start = va;
-    tail->end = v->end;
-    tail->prot = v->prot;
-    tail->next = v->next;
+    tail->off = v->off + (va - v->start);
     v->end = va;
     v->next = tail;
     return 0;
@@ -193,7 +265,8 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
             v->prot = prot;
     for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
         uint64_t pa = vm_lookup(p->mm->pml4, va);
-        if (pa && (prot & PROT_WRITE) && frame_refs(pa) > 1) {
+        struct vma *v = uvm_find(p, va);
+        if (pa && (prot & PROT_WRITE) && frame_refs(pa) > 1 && !v->shared) {
             /* shared (a file's page, or the other side of a fork): copy it first */
             uint64_t npa = frame_alloc();
             if (!npa)
@@ -214,35 +287,32 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
 
 void uvm_free_all(struct proc *p)
 {
-    while (p->mm->vmas) {
-        struct vma *v = p->mm->vmas;
-        p->mm->vmas = v->next;
-        kfree(v);
-    }
+    uvm_free_list(p->mm->vmas);
+    p->mm->vmas = 0;
 }
 
 /* fork: the same regions and the same pages. Read-only pages are simply
    shared; writable ones too, but write-protected on both sides, so the
-   first write to one copies it (uvm_fault). */
+   first write to one copies it (uvm_fault); MAP_SHARED ones stay shared. */
 int uvm_copy(struct proc *dst, struct proc *src)
 {
     struct vma **tail = &dst->mm->vmas;
     for (struct vma *v = src->mm->vmas; v; v = v->next) {
-        struct vma *n = kmalloc(sizeof *n);
+        struct vma *n = vma_clone(v);
         if (!n)
             return -1;
-        *n = *v;
         n->next = 0;
         *tail = n;
         tail = &n->next;
         if (v == src->mm->heap)
             dst->mm->heap = n;
-        uint64_t flags = pte_flags(v->prot) & ~PTE_W;
+        /* shared memory stays writable on both sides */
+        uint64_t flags = v->shared ? pte_flags(v->prot) : pte_flags(v->prot) & ~PTE_W;
         for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
             uint64_t pa = vm_lookup(src->mm->pml4, va);
             if (!pa)
                 continue;
-            if (v->prot & PROT_WRITE)
+            if ((v->prot & PROT_WRITE) && !v->shared)
                 vm_protect(src->mm->pml4, va, flags);
             if (vm_map(dst->mm->pml4, va, pa, flags) < 0)
                 return -1;

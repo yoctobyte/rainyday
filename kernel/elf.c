@@ -109,7 +109,7 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
                 break;
             }
             uint64_t pa;
-            if (fs_page(ip, fpage, &pa) < 0)
+            if (fs_page(ip, fpage, &pa, 0) < 0)
                 return -EIO;
             if (pa) {
                 if (vm_map(p->mm->pml4, pva, pa, flags) < 0)

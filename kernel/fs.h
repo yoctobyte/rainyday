@@ -34,6 +34,8 @@ struct fs_ops {
     void (*released)(struct inode *ip); /* the last open file closed */
     /* the frame holding page index of the file (cached; 0 past the end) */
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
+    /* write the cached pages back (shared writable mappings change them) */
+    int (*writeback)(struct inode *ip);
 };
 
 struct inode {
@@ -139,7 +141,9 @@ int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath);
 int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev);
 void fs_changed(struct inode *ip);              /* after a change to mode or times */
 int fs_ensure_pages(struct inode *ip, uint64_t npages);    /* room in ip->pages */
-int fs_page(struct inode *ip, uint64_t index, uint64_t *pa);  /* a file page's frame, 0: hole */
+/* a file page's frame (0: a hole); create: give a RAM file's hole a page */
+int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create);
+int fs_writeback(struct inode *ip);             /* mapped changes to the disk */
 int fs_mount(struct inode *where, struct inode *root);
 int fs_umount(struct inode *root);
 
@@ -166,6 +170,8 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);
 struct file *file_dup(struct file *f);
 void file_close(struct file *f);
+void inode_hold(struct inode *ip);              /* an open file or a mapping uses it */
+void inode_drop(struct inode *ip);              /* the last one gone: an unlinked file goes */
 
 /* descriptors of the current process (syscall.c) */
 struct file *fd_get(long fd);

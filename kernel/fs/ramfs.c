@@ -326,12 +326,22 @@ int fs_ensure_pages(struct inode *ip, uint64_t npages)
     return 0;
 }
 
-int fs_page(struct inode *ip, uint64_t index, uint64_t *pa)
+int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create)
 {
     if (ip->ops)
         return ip->ops->getpage ? ip->ops->getpage(ip, index, pa) : -EINVAL;
     *pa = index < ip->npages ? ip->pages[index] : 0;
+    if (*pa || !create || index * PAGE_SIZE >= ip->size)
+        return 0;
+    if (fs_ensure_pages(ip, index + 1) < 0 || !(ip->pages[index] = frame_alloc()))
+        return -ENOMEM;
+    *pa = ip->pages[index];
     return 0;
+}
+
+int fs_writeback(struct inode *ip)
+{
+    return ip->ops && ip->ops->writeback ? ip->ops->writeback(ip) : 0;
 }
 
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)

@@ -539,6 +539,12 @@ static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
         uint64_t chunk = fs->bsize - in;
         if (chunk > n - done)
             chunk = n - done;
+        uint64_t pg = pos / PAGE_SIZE;  /* a cached page is newer (mapped writes) */
+        if (pg < ip->npages && ip->pages[pg]) {
+            memcpy((char *)buf + done, (char *)P2V(ip->pages[pg]) + pos % PAGE_SIZE, chunk);
+            done += chunk;
+            continue;
+        }
         uint32_t pb = bmap(ip, lb, 0);
         if (pb) {
             struct buf *b = bread(pb);
@@ -596,7 +602,33 @@ static void touch(struct inode *ip)
     ip->mtime = boot_epoch + ticks / HZ;
 }
 
+static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
+                        int to_cache);
+
 static long ext2_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
+{
+    return write_range(ip, off, buf, n, 1);
+}
+
+/* shared writable mappings changed cached pages: put them on the disk */
+static int ext2_writeback(struct inode *ip)
+{
+    if (!fs || fs->readonly || ip->sb != fs)
+        return 0;
+    for (uint64_t i = 0; i < ip->npages && i * PAGE_SIZE < ip->size; i++) {
+        if (!ip->pages[i])
+            continue;
+        uint64_t n = ip->size - i * PAGE_SIZE < PAGE_SIZE ? ip->size - i * PAGE_SIZE : PAGE_SIZE;
+        long r = write_range(ip, i * PAGE_SIZE, P2V(ip->pages[i]), n, 0);
+        if (r < 0)
+            return (int)r;
+    }
+    return 0;
+}
+
+/* write file bytes to their blocks; to_cache: and to a cached page */
+static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
+                        int to_cache)
 {
     if (fs->readonly)
         return -EROFS;
@@ -624,7 +656,7 @@ static long ext2_write(struct inode *ip, uint64_t off, const void *buf, uint64_t
         bdirty(b);
         brelse(b);
         uint64_t pg = pos / PAGE_SIZE;  /* a block lies within one page */
-        if (pg < ip->npages && ip->pages[pg])
+        if (to_cache && pg < ip->npages && ip->pages[pg])
             memcpy((char *)P2V(ip->pages[pg]) + pos % PAGE_SIZE, (const char *)buf + done, chunk);
         done += chunk;
     }
@@ -1174,6 +1206,7 @@ static struct fs_ops ext2_ops = {
     .changed = ext2_changed,
     .released = ext2_released,
     .getpage = ext2_getpage,
+    .writeback = ext2_writeback,
 };
 
 /* ---- mounting ---- */

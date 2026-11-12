@@ -1,10 +1,16 @@
-/* Gibux: mremap. Shrink, grow in place, move (the data comes along), a fixed
-   destination, and the old range gone afterwards. Prints "memtest: ok". */
+/* Gibux: memory mappings. mremap (shrink, grow in place, move with the data,
+   a fixed destination); file mappings in DIR (default /tmp): a shared one's
+   writes reach the file and read() sees them, a private one's do not, a
+   mapping outlives the file's name; anonymous shared memory across fork.
+   Prints "memtest: ok".   memtest [DIR] */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int fail(const char *what)
@@ -21,7 +27,78 @@ static int filled(const char *p, size_t n, char c)
     return 1;
 }
 
-int main(void)
+static int file_maps(const char *dir)
+{
+    char path[256];
+    snprintf(path, sizeof path, "%s/memtest.map", dir);
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return fail("open");
+    char buf[3 * 4096];
+    memset(buf, 'f', sizeof buf);
+    if (write(fd, buf, sizeof buf) != (ssize_t)sizeof buf)
+        return fail("write");
+
+    char *sh = mmap(0, sizeof buf, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *pv = mmap(0, sizeof buf, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 4096);
+    if (sh == MAP_FAILED || pv == MAP_FAILED)
+        return fail("mmap file");
+    if (!filled(sh, sizeof buf, 'f') || !filled(pv, 2 * 4096, 'f'))
+        return fail("mapped contents");
+    memcpy(sh + 100, "SHARED", 6);              /* reaches the file */
+    memcpy(pv + 200, "PRIVATE", 7);             /* does not (offset 4096+200) */
+    char got[8] = {0};
+    if (pread(fd, got, 6, 100) != 6 || memcmp(got, "SHARED", 6) != 0)
+        return fail("read after a shared write");
+    if (pread(fd, got, 7, 4096 + 200) != 7 || memcmp(got, "fffffff", 7) != 0)
+        return fail("a private write reached the file");
+    if (sh[4096 + 200] != 'f')
+        return fail("a private write reached a shared mapping");
+    if (pwrite(fd, "W", 1, 300) != 1 || sh[300] != 'W')
+        return fail("write() not seen through the mapping");
+    if (msync(sh, sizeof buf, MS_SYNC) < 0)
+        return fail("msync");
+
+    /* a mapping keeps the file after its name and descriptor are gone */
+    close(fd);
+    unlink(path);
+    if (sh[100] != 'S' || !filled(sh + 4096, 4096, 'f'))
+        return fail("mapping after unlink");
+    munmap(sh, sizeof buf);
+    munmap(pv, sizeof buf);
+
+    /* the page cache across processes: a child's shared write, seen here */
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || ftruncate(fd, 4096) < 0)
+        return fail("ftruncate");
+    char *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *c = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        memcpy(c, "child", 5);
+        _exit(0);
+    }
+    waitpid(pid, 0, 0);
+    if (memcmp(m, "child", 5) != 0)
+        return fail("another process's shared write");
+    munmap(m, 4096);
+    close(fd);
+    unlink(path);
+
+    /* left behind for the caller: text written only through a mapping */
+    snprintf(path, sizeof path, "%s/memtest.keep", dir);
+    static const char text[] = "written through a mapping\n";
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || ftruncate(fd, sizeof text - 1) < 0)
+        return fail("keep file");
+    m = mmap(0, sizeof text - 1, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    memcpy(m, text, sizeof text - 1);
+    munmap(m, sizeof text - 1);
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     size_t pg = 4096;
     char *a = mmap(0, 8 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -65,6 +142,20 @@ int main(void)
     if (mremap(d, 2 * pg, 3 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, where + pg) != where + pg ||
         !filled(where + pg, 2 * pg, 'd'))
         return fail("fixed");
+    /* anonymous shared memory stays shared across fork */
+    int *counter = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    *counter = 1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        *counter = 42;
+        _exit(0);
+    }
+    waitpid(pid, 0, 0);
+    if (*counter != 42)
+        return fail("MAP_SHARED|MAP_ANONYMOUS across fork");
+
+    if (file_maps(argc > 1 ? argv[1] : "/tmp"))
+        return 1;
     printf("memtest: ok\n");
     return 0;
 }

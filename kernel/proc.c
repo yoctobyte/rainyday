@@ -79,15 +79,6 @@ static struct proc *proc_alloc(void)
 
 /* ---- the shared parts ---- */
 
-static void free_vma_list(struct vma *v)
-{
-    while (v) {
-        struct vma *next = v->next;
-        kfree(v);
-        v = next;
-    }
-}
-
 struct mm *mm_new(void)
 {
     struct mm *m = kzalloc(sizeof *m);
@@ -108,7 +99,7 @@ static void mm_put(struct mm *m)
     if (!m || --m->refs > 0)
         return;
     vm_destroy(m->pml4);
-    free_vma_list(m->vmas);
+    uvm_free_list(m->vmas);
     kfree(m);
 }
 

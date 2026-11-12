@@ -33,6 +33,8 @@ cat <&3
 exec 3<&-
 echo "kept" > /mnt/new.txt
 cd /mnt/newdir && pwd && cd /
+command -v memtest > /dev/null && memtest /mnt     # file mappings on ext2
 umount /mnt && echo "DISK: unmounted"
 mount -t ext2 /dev/vda /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
+mount -t ext2 /dev/vda /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
 echo DISK-DONE
