@@ -14,6 +14,7 @@
 #include "kprintf.h"
 #include "panic.h"
 #include "lib/string.h"
+#include "net/net.h"
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/layout.h"
 #include "arch/x86_64/x86.h"
@@ -177,6 +178,7 @@ void timer_tick(int from_user)
         if (procs[i].state == P_SLEEPING && procs[i].wake_tick && ticks >= procs[i].wake_tick)
             procs[i].state = P_RUNNABLE;
     need_resched = 1;
+    net_timer();
 }
 
 /* On every way back to user mode: let others run, then deliver signals. */

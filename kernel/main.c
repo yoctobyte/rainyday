@@ -8,6 +8,7 @@
 #include "proc.h"
 #include "fs.h"
 #include "lib/string.h"
+#include "net/net.h"
 #include "arch/x86_64/io.h"
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/irq.h"
@@ -169,6 +170,7 @@ void kmain(uint64_t mbi_phys)
 
     boot_epoch = rtc_epoch();
     irq_init();
+    net_init();
     proc_start_init(init_argv[0], init_argv, opt_cwd);
     scheduler();
 }

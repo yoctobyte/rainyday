@@ -43,6 +43,26 @@ void irq_init(void)
     console_irq_enable();
 }
 
+static void (*handlers[16])(void);
+
+void irq_unmask(int irq)
+{
+    if (irq < 8) {
+        outb(PIC1_DATA, inb(PIC1_DATA) & (uint8_t)~(1 << irq));
+    } else {
+        outb(PIC2_DATA, inb(PIC2_DATA) & (uint8_t)~(1 << (irq - 8)));
+        outb(PIC1_DATA, inb(PIC1_DATA) & (uint8_t)~(1 << IRQ_CASCADE));
+    }
+}
+
+void irq_register(int irq, void (*fn)(void))
+{
+    if (irq >= 0 && irq < 16) {
+        handlers[irq] = fn;
+        irq_unmask(irq);
+    }
+}
+
 static int spurious(int irq)
 {
     /* IRQ 7 / 15 without the in-service bit set: no EOI (for 15, the
@@ -66,6 +86,10 @@ void irq_handle(int irq, int from_user)
         break;
     case IRQ_COM1:
         console_irq();
+        break;
+    default:
+        if (handlers[irq])
+            handlers[irq]();
         break;
     }
     if (irq >= 8)

@@ -1,0 +1,73 @@
+/* Gibux x86-64: PCI configuration space (mechanism #1, ports 0xCF8/0xCFC). */
+#include "pci.h"
+#include "io.h"
+
+static inline void outl(uint16_t port, uint32_t v)
+{
+    __asm__ volatile ("outl %0, %1" : : "a"(v), "Nd"(port));
+}
+
+static inline uint32_t inl(uint16_t port)
+{
+    uint32_t v;
+    __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port));
+    return v;
+}
+
+static uint32_t addr(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
+{
+    return 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) |
+           ((uint32_t)fn << 8) | (off & 0xFC);
+}
+
+static uint32_t cfg_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
+{
+    outl(0xCF8, addr(bus, dev, fn, off));
+    return inl(0xCFC);
+}
+
+uint32_t pci_read32(const struct pci_dev *d, uint8_t off)
+{
+    return cfg_read(d->bus, d->dev, d->fn, off);
+}
+
+void pci_write32(const struct pci_dev *d, uint8_t off, uint32_t v)
+{
+    outl(0xCF8, addr(d->bus, d->dev, d->fn, off));
+    outl(0xCFC, v);
+}
+
+int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
+{
+    for (int bus = 0; bus < 256; bus++)
+        for (int dev = 0; dev < 32; dev++)
+            for (int fn = 0; fn < 8; fn++) {
+                uint32_t id = cfg_read((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
+                if ((id & 0xFFFF) == 0xFFFF) {
+                    if (fn == 0)
+                        break;          /* no device: no functions */
+                    continue;
+                }
+                if ((id & 0xFFFF) == vendor && (id >> 16) == device) {
+                    out->bus = (uint8_t)bus;
+                    out->dev = (uint8_t)dev;
+                    out->fn = (uint8_t)fn;
+                    out->vendor = vendor;
+                    out->device = device;
+                    out->irq = (uint8_t)(cfg_read((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x3C) & 0xFF);
+                    return 0;
+                }
+            }
+    return -1;
+}
+
+void pci_enable_io_and_dma(const struct pci_dev *d)
+{
+    uint32_t cmd = pci_read32(d, 0x04);
+    pci_write32(d, 0x04, (cmd & 0xFFFF0000u) | (cmd & 0xFFFF) | 0x05);   /* I/O space, bus master */
+}
+
+uint32_t pci_bar(const struct pci_dev *d, int n)
+{
+    return pci_read32(d, (uint8_t)(0x10 + 4 * n));
+}

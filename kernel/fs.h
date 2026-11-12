@@ -46,8 +46,10 @@ struct dentry {
 #define FILE_NULL    4             /* /dev/null */
 #define FILE_ZERO    5             /* /dev/zero */
 #define FILE_RANDOM  6             /* /dev/urandom, /dev/random */
+#define FILE_SOCKET  7             /* net/socket.c */
 
 struct pipe;
+struct socket;
 
 struct file {
     int kind;
@@ -57,6 +59,7 @@ struct file {
     struct inode *inode;        /* also for device nodes, for fstat */
     struct pipe *pipe;
     int pipe_write;             /* which end */
+    struct socket *sock;
 };
 
 /* device numbers */
@@ -94,6 +97,10 @@ struct file *file_open_inode(struct inode *ip, int flags);   /* also device node
 struct file *file_console(void);
 struct file *file_dup(struct file *f);
 void file_close(struct file *f);
+
+/* descriptors of the current process (syscall.c) */
+struct file *fd_get(long fd);
+int fd_install(struct file *f, int lowest, int cloexec);
 
 /* pipes (pipe.c) */
 int pipe_create(struct file **rd, struct file **wr);

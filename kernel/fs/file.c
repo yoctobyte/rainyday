@@ -1,8 +1,9 @@
 /* Gibux: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
 #include "../kmalloc.h"
+#include "../net/socket.h"
 
-static struct file console_file = { FILE_CONSOLE, 1, 2, 0, 0, 0, 0 };   /* O_RDWR, never freed */
+static struct file console_file = { .kind = FILE_CONSOLE, .refs = 1, .flags = 2 };   /* O_RDWR, never freed */
 
 struct file *file_open_inode(struct inode *ip, int flags)
 {
@@ -53,5 +54,7 @@ void file_close(struct file *f)
         return;
     if (f->kind == FILE_PIPE)
         pipe_close(f->pipe, f->pipe_write);
+    if (f->kind == FILE_SOCKET)
+        sock_close(f->sock);
     kfree(f);
 }

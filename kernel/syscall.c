@@ -10,6 +10,8 @@
 #include "fs.h"
 #include "errno.h"
 #include "console.h"
+#include "net/socket.h"
+#include "net/net.h"
 #include "kprintf.h"
 #include "lib/string.h"
 #include "arch/x86_64/trap.h"
@@ -201,14 +203,14 @@ static int user_path(uint64_t va)
 
 /* ---- descriptors ---------------------------------------------------- */
 
-static struct file *fd_get(long fd)
+struct file *fd_get(long fd)
 {
     if (fd < 0 || fd >= NFILE)
         return 0;
     return current->files[fd];
 }
 
-static int fd_install(struct file *f, int lowest, int cloexec)
+int fd_install(struct file *f, int lowest, int cloexec)
 {
     for (int fd = lowest; fd < NFILE; fd++)
         if (!current->files[fd]) {
@@ -305,6 +307,7 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     switch (f->kind) {
     case FILE_CONSOLE: return tty_read((char *)buf, n, nonblock);
     case FILE_PIPE:    return pipe_read(f->pipe, (char *)buf, n, nonblock);
+    case FILE_SOCKET:  return sock_read(f->sock, (char *)buf, n, nonblock);
     case FILE_NULL:    return 0;
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
@@ -324,6 +327,7 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     switch (f->kind) {
     case FILE_CONSOLE: return tty_write((const char *)buf, n);
     case FILE_PIPE:    return pipe_write(f->pipe, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
+    case FILE_SOCKET:  return sock_write(f->sock, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_NULL:
     case FILE_ZERO:
     case FILE_RANDOM:  return (long)n;
@@ -439,6 +443,7 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
 static struct inode console_inode = { .ino = 0, .mode = S_IFCHR | 0620, .nlink = 1,
                                       .rdev = DEV_CONSOLE };
 static struct inode pipe_inode = { .ino = 0, .mode = 0010600, .nlink = 1 };   /* S_IFIFO */
+static struct inode sock_inode = { .ino = 0, .mode = 0140777, .nlink = 1 };   /* S_IFSOCK */
 
 static long sys_fstat(long fd, uint64_t out)
 {
@@ -451,6 +456,8 @@ static long sys_fstat(long fd, uint64_t out)
         fill_stat(&console_inode, (struct linux_stat *)out);
     else if (f->kind == FILE_PIPE)
         fill_stat(&pipe_inode, (struct linux_stat *)out);
+    else if (f->kind == FILE_SOCKET)
+        fill_stat(&sock_inode, (struct linux_stat *)out);
     else
         fill_stat(f->inode, (struct linux_stat *)out);
     return 0;
@@ -1130,6 +1137,7 @@ static int fd_poll(long fd)
     switch (f->kind) {
     case FILE_CONSOLE: return tty_poll();
     case FILE_PIPE:    return pipe_poll(f->pipe, f->pipe_write);
+    case FILE_SOCKET:  return sock_poll(f->sock);
     }
     return POLLIN | POLLOUT;
 }
@@ -1459,6 +1467,22 @@ long syscall_dispatch(struct trapframe *tf)
     current->sys_nr = (long)tf->rax;
 
     switch (tf->rax) {
+    case 41:                 return sys_socket((int)a0, (int)a1, (int)a2);
+    case 42:                 return sys_connect((long)a0, a1, a2);
+    case 43:                 return sys_accept4((long)a0, a1, a2, 0);
+    case 288:                return sys_accept4((long)a0, a1, a2, (int)a3);
+    case 44:                 return sys_sendto((long)a0, a1, a2, (int)a3, a4, a5);
+    case 45:                 return sys_recvfrom((long)a0, a1, a2, (int)a3, a4, a5);
+    case 46:                 return sys_msg((long)a0, a1, (int)a2, 0);
+    case 47:                 return sys_msg((long)a0, a1, (int)a2, 1);
+    case 48:                 return sys_shutdown((long)a0, (int)a1);
+    case 49:                 return sys_bind((long)a0, a1, a2);
+    case 50:                 return sys_listen((long)a0, (int)a1);
+    case 51:                 return sys_getname((long)a0, a1, a2, 0);
+    case 52:                 return sys_getname((long)a0, a1, a2, 1);
+    case 53:                 return -EAFNOSUPPORT;     /* socketpair: AF_UNIX, not yet */
+    case 54:                 return 0;                 /* setsockopt: accepted */
+    case 55:                 return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case SYS_fork:
     case SYS_vfork:          return proc_fork(0, 0, 0);
     case SYS_clone:          return proc_fork(a0, a1, a4);

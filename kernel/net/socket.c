@@ -1,0 +1,632 @@
+/* Gibux: sockets. AF_INET stream (TCP), datagram (UDP) and ICMP echo
+   sockets (SOCK_DGRAM or SOCK_RAW with IPPROTO_ICMP, for ping), and the
+   socket syscalls. */
+#include <stdint.h>
+#include "net.h"
+#include "socket.h"
+#include "../fs.h"
+#include "../proc.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+
+#define RQ_MAX 64
+
+static struct socket *sockets;
+
+struct socket *sock_new(int type, int proto)
+{
+    struct socket *s = kzalloc(sizeof *s);
+    if (!s)
+        return 0;
+    s->type = type;
+    s->proto = proto;
+    s->next = sockets;
+    sockets = s;
+    return s;
+}
+
+void sock_close(struct socket *s)
+{
+    if (s->type == SOCK_STREAM)
+        tcp_close(s);
+    while (s->rq_head) {
+        struct dgram *d = s->rq_head;
+        s->rq_head = d->next;
+        kfree(d);
+    }
+    for (struct socket **pp = &sockets; *pp; pp = &(*pp)->next)
+        if (*pp == s) {
+            *pp = s->next;
+            break;
+        }
+    kfree(s);
+}
+
+/* ---- datagrams ---- */
+
+void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len)
+{
+    if (s->rq_count >= RQ_MAX || s->shut_rd)
+        return;
+    struct dgram *d = kmalloc(sizeof *d + len);
+    if (!d)
+        return;
+    d->next = 0;
+    d->src = src;
+    d->sport = sport;
+    d->len = (uint16_t)len;
+    memcpy(d->data, data, len);
+    if (s->rq_tail)
+        s->rq_tail->next = d;
+    else
+        s->rq_head = d;
+    s->rq_tail = d;
+    s->rq_count++;
+    wakeup(s);
+    wakeup(&poll_chan);
+}
+
+struct udp_hdr {
+    uint16_t sport, dport, len, sum;
+} __attribute__((packed));
+
+void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
+{
+    if (len < sizeof(struct udp_hdr))
+        return;
+    const struct udp_hdr *h = (const struct udp_hdr *)seg;
+    size_t ulen = ntohs(h->len);
+    if (ulen < sizeof *h || ulen > len)
+        return;
+    if (h->sum && inet_checksum(seg, ulen, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)ulen)) != 0)
+        return;
+    uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP || s->lport != dport)
+            continue;
+        if (s->lip && s->lip != dst)
+            continue;
+        if (s->connected && (s->rip != src || s->rport != sport))
+            continue;
+        udp_deliver(s, src, sport, seg + sizeof *h, ulen - sizeof *h);
+        return;
+    }
+}
+
+static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char *buf, uint64_t n)
+{
+    if (n > ETH_MTU - 20 - sizeof(struct udp_hdr))
+        return -EMSGSIZE;
+    if (!s->lport)
+        s->lport = ephemeral_port(SOCK_DGRAM);
+    uint8_t seg[ETH_MTU];
+    struct udp_hdr *h = (struct udp_hdr *)seg;
+    h->sport = htons(s->lport);
+    h->dport = htons(dport);
+    h->len = htons((uint16_t)(sizeof *h + n));
+    h->sum = 0;
+    memcpy(seg + sizeof *h, buf, n);
+    uint32_t src = s->lip ? s->lip : ((dst >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip);
+    uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
+    h->sum = sum ? sum : 0xFFFF;
+    if (ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n) < 0)
+        return -ENETUNREACH;
+    return (long)n;
+}
+
+/* ICMP echo sockets: the program writes an echo request (type 8), the
+   kernel stamps its identifier and checksum; replies with that identifier
+   come back (SOCK_RAW: behind a 20-byte IP header, as Linux gives them). */
+void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len)
+{
+    uint16_t id = (uint16_t)(msg[4] << 8 | msg[5]);
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->proto != IPPROTO_ICMP)
+            continue;
+        if (s->type == SOCK_DGRAM && s->lport != id)
+            continue;
+        if (s->type == SOCK_RAW) {
+            uint8_t pkt[ETH_MTU + 20];
+            if (len > ETH_MTU)
+                continue;
+            memset(pkt, 0, 20);
+            pkt[0] = 0x45;
+            pkt[2] = (uint8_t)((len + 20) >> 8);
+            pkt[3] = (uint8_t)(len + 20);
+            pkt[8] = 64;
+            pkt[9] = IPPROTO_ICMP;
+            pkt[12] = (uint8_t)(src >> 24); pkt[13] = (uint8_t)(src >> 16);
+            pkt[14] = (uint8_t)(src >> 8);  pkt[15] = (uint8_t)src;
+            uint32_t me = netif.ip;
+            pkt[16] = (uint8_t)(me >> 24); pkt[17] = (uint8_t)(me >> 16);
+            pkt[18] = (uint8_t)(me >> 8);  pkt[19] = (uint8_t)me;
+            memcpy(pkt + 20, msg, len);
+            udp_deliver(s, src, 0, pkt, len + 20);
+        } else {
+            udp_deliver(s, src, 0, msg, len);
+        }
+    }
+}
+
+static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n)
+{
+    if (n < 8 || n > ETH_MTU - 20)
+        return -EINVAL;
+    uint8_t msg[ETH_MTU];
+    memcpy(msg, buf, n);
+    if (s->type == SOCK_DGRAM) {
+        if (!s->lport)
+            s->lport = ephemeral_port(SOCK_DGRAM);
+        msg[4] = (uint8_t)(s->lport >> 8);
+        msg[5] = (uint8_t)s->lport;
+    }
+    msg[2] = msg[3] = 0;
+    uint16_t sum = inet_checksum(msg, n, 0);
+    memcpy(msg + 2, &sum, 2);
+    if (ip_send(0, dst, IPPROTO_ICMP, msg, n) < 0)
+        return -ENETUNREACH;
+    return (long)n;
+}
+
+static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
+                       uint32_t *src, uint16_t *sport)
+{
+    while (!s->rq_head) {
+        if (s->shut_rd)
+            return 0;
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_on(s) < 0)
+            return -EINTR;
+    }
+    struct dgram *d = s->rq_head;
+    uint64_t k = n < d->len ? n : d->len;
+    memcpy(buf, d->data, k);
+    if (src)
+        *src = d->src;
+    if (sport)
+        *sport = d->sport;
+    if (!peek) {
+        s->rq_head = d->next;
+        if (!s->rq_head)
+            s->rq_tail = 0;
+        s->rq_count--;
+        kfree(d);
+    }
+    return (long)k;
+}
+
+/* ---- read, write, poll ---- */
+
+long sock_read(struct socket *s, char *buf, uint64_t n, int nonblock)
+{
+    if (s->type == SOCK_STREAM)
+        return tcp_recv(s, buf, n, nonblock, 0);
+    return dgram_recv(s, buf, n, nonblock, 0, 0, 0);
+}
+
+static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
+                    int has_dst, uint32_t dst, uint16_t dport)
+{
+    if (s->type == SOCK_STREAM)
+        return tcp_send(s, buf, n, nonblock);
+    if (!has_dst) {
+        if (!s->connected)
+            return -EDESTADDRREQ;
+        dst = s->rip;
+        dport = s->rport;
+    }
+    if (s->proto == IPPROTO_ICMP)
+        return icmp_send(s, dst, buf, n);
+    return udp_send(s, dst, dport, buf, n);
+}
+
+long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock)
+{
+    return send_to(s, buf, n, nonblock, 0, 0, 0);
+}
+
+int sock_poll(struct socket *s)
+{
+    if (s->type == SOCK_STREAM)
+        return tcp_poll(s);
+    return (s->rq_head ? POLLIN : 0) | POLLOUT;
+}
+
+/* ---- syscalls ---- */
+
+static struct socket *fd_sock(long fd, int *err)
+{
+    *err = 0;
+    struct file *f = fd_get(fd);
+    if (!f) {
+        *err = -EBADF;
+        return 0;
+    }
+    if (f->kind != FILE_SOCKET) {
+        *err = -ENOTSOCK;
+        return 0;
+    }
+    return f->sock;
+}
+
+static int nonblocking(long fd)
+{
+    struct file *f = fd_get(fd);
+    return f && (f->flags & 04000);
+}
+
+static long install_socket(struct socket *s, int flags)
+{
+    struct file *f = kzalloc(sizeof *f);
+    if (!f) {
+        sock_close(s);
+        return -ENOMEM;
+    }
+    f->kind = FILE_SOCKET;
+    f->refs = 1;
+    f->flags = 2 | (flags & SOCK_NONBLOCK);      /* O_RDWR */
+    f->sock = s;
+    int fd = fd_install(f, 0, flags & SOCK_CLOEXEC);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+long sys_socket(int domain, int type, int proto)
+{
+    int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
+    type &= 0xF;
+    if (domain != AF_INET)
+        return -EAFNOSUPPORT;
+    if (type == SOCK_STREAM) {
+        if (proto && proto != IPPROTO_TCP)
+            return -EPROTONOSUPPORT;
+        proto = IPPROTO_TCP;
+    } else if (type == SOCK_DGRAM) {
+        if (proto == 0)
+            proto = IPPROTO_UDP;
+        if (proto != IPPROTO_UDP && proto != IPPROTO_ICMP)
+            return -EPROTONOSUPPORT;
+    } else if (type == SOCK_RAW) {
+        if (proto != IPPROTO_ICMP)
+            return -EPROTONOSUPPORT;
+    } else {
+        return -EINVAL;
+    }
+    struct socket *s = sock_new(type, proto);
+    if (!s)
+        return -ENOMEM;
+    return install_socket(s, flags);
+}
+
+static int get_addr(uint64_t addr, uint64_t len, uint32_t *ip, uint16_t *port)
+{
+    if (len < sizeof(struct sockaddr_in_k) - 8 || !uvm_range_ok(current, addr, 8))
+        return -EINVAL;
+    const struct sockaddr_in_k *sa = (const struct sockaddr_in_k *)addr;
+    if (sa->family != AF_INET)
+        return -EAFNOSUPPORT;
+    *ip = ntohl(sa->addr);
+    *port = ntohs(sa->port);
+    return 0;
+}
+
+static int put_addr(uint64_t addr, uint64_t lenp, uint32_t ip, uint16_t port)
+{
+    if (!addr)
+        return 0;
+    if (!uvm_range_ok(current, lenp, 4))
+        return -EFAULT;
+    uint32_t len = *(uint32_t *)lenp;
+    struct sockaddr_in_k sa;
+    memset(&sa, 0, sizeof sa);
+    sa.family = AF_INET;
+    sa.port = htons(port);
+    sa.addr = htonl(ip);
+    uint32_t k = len < sizeof sa ? len : (uint32_t)sizeof sa;
+    if (!uvm_range_ok(current, addr, k))
+        return -EFAULT;
+    memcpy((void *)addr, &sa, k);
+    *(uint32_t *)lenp = sizeof sa;
+    return 0;
+}
+
+long sys_bind(long fd, uint64_t addr, uint64_t len)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    uint32_t ip;
+    uint16_t port;
+    int r = get_addr(addr, len, &ip, &port);
+    if (r < 0)
+        return r;
+    if (ip && ip != netif.ip && (ip >> 24) != 127)
+        return -EADDRNOTAVAIL;
+    if (s->lport)
+        return -EINVAL;
+    if (port) {
+        for (struct socket *o = sockets; o; o = o->next)
+            if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port &&
+                (!o->lip || !ip || o->lip == ip) && (s->type != SOCK_STREAM || o->listening))
+                return -EADDRINUSE;
+    } else {
+        port = ephemeral_port(s->type);
+    }
+    s->lip = ip;
+    s->lport = port;
+    return 0;
+}
+
+long sys_listen(long fd, int backlog)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (s->type != SOCK_STREAM)
+        return -EOPNOTSUPP;
+    return tcp_listen(s, backlog);
+}
+
+long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (s->type != SOCK_STREAM)
+        return -EOPNOTSUPP;
+    if (addr && !uvm_range_ok(current, lenp, 4))
+        return -EFAULT;
+    struct tcb *t = tcp_accept(s, nonblocking(fd), &err);
+    if (!t)
+        return -err;
+    struct socket *ns = sock_new(SOCK_STREAM, IPPROTO_TCP);
+    if (!ns)
+        return -ENOMEM;
+    tcp_attach(t, ns);
+    long nfd = install_socket(ns, flags);
+    if (nfd >= 0)
+        put_addr(addr, lenp, ns->rip, ns->rport);
+    return nfd;
+}
+
+long sys_connect(long fd, uint64_t addr, uint64_t len)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    uint32_t ip;
+    uint16_t port;
+    int r = get_addr(addr, len, &ip, &port);
+    if (r < 0)
+        return r;
+    if (ip == 0)
+        ip = IP4(127, 0, 0, 1);
+    if (s->type == SOCK_STREAM)
+        return tcp_connect(s, ip, port, nonblocking(fd));
+    s->rip = ip;
+    s->rport = port;
+    s->connected = 1;
+    if (!s->lport && s->proto == IPPROTO_UDP)
+        s->lport = ephemeral_port(SOCK_DGRAM);
+    return 0;
+}
+
+long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (peer) {
+        if (!s->connected && !(s->tcb && s->rport))
+            return -ENOTCONN;
+        return put_addr(addr, lenp, s->rip, s->rport);
+    }
+    uint32_t lip = s->lip;
+    if (!lip && s->connected)
+        lip = (s->rip >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip;
+    return put_addr(addr, lenp, lip, s->lport);
+}
+
+#define MSG_PEEK     0x02
+#define MSG_DONTWAIT 0x40
+
+long sys_sendto(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (!uvm_range_ok(current, buf, n) && n)
+        return -EFAULT;
+    int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
+    if (addr && s->type != SOCK_STREAM) {
+        uint32_t ip;
+        uint16_t port;
+        int r = get_addr(addr, alen, &ip, &port);
+        if (r < 0)
+            return r;
+        return send_to(s, (const char *)buf, n, nb, 1, ip, port);
+    }
+    return send_to(s, (const char *)buf, n, nb, 0, 0, 0);
+}
+
+long sys_recvfrom(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uint64_t lenp)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (!uvm_range_ok(current, buf, n) && n)
+        return -EFAULT;
+    int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
+    if (s->type == SOCK_STREAM) {
+        long r = tcp_recv(s, (char *)buf, n, nb, flags & MSG_PEEK);
+        if (r >= 0 && addr)
+            put_addr(addr, lenp, s->rip, s->rport);
+        return r;
+    }
+    uint32_t src;
+    uint16_t sport;
+    long r = dgram_recv(s, (char *)buf, n, nb, flags & MSG_PEEK, &src, &sport);
+    if (r >= 0 && addr)
+        put_addr(addr, lenp, src, sport);
+    return r;
+}
+
+struct msghdr_k {
+    uint64_t name;
+    uint32_t namelen, pad;
+    uint64_t iov;
+    uint64_t iovlen;
+    uint64_t control, controllen;
+    int32_t flags, pad2;
+};
+
+/* sendmsg/recvmsg: one datagram from or into the gathered iovecs */
+long sys_msg(long fd, uint64_t msg, int flags, int recv)
+{
+    if (!uvm_range_ok(current, msg, sizeof(struct msghdr_k)))
+        return -EFAULT;
+    struct msghdr_k *m = (struct msghdr_k *)msg;
+    if (m->iovlen > 64 || !uvm_range_ok(current, m->iov, m->iovlen * 16))
+        return -EFAULT;
+    const uint64_t *iov = (const uint64_t *)m->iov;
+    uint64_t total = 0;
+    for (uint64_t i = 0; i < m->iovlen; i++)
+        total += iov[i * 2 + 1];
+    if (total > 65536)
+        total = 65536;
+    char *tmp = kmalloc(total ? total : 1);
+    if (!tmp)
+        return -ENOMEM;
+    long r;
+    if (recv) {
+        int err;
+        struct socket *s = fd_sock(fd, &err);
+        if (!s) {
+            kfree(tmp);
+            return err;
+        }
+        int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
+        uint32_t src = s->rip;
+        uint16_t sport = s->rport;
+        r = s->type == SOCK_STREAM ? tcp_recv(s, tmp, total, nb, flags & MSG_PEEK)
+                                   : dgram_recv(s, tmp, total, nb, flags & MSG_PEEK, &src, &sport);
+        uint64_t off = 0;
+        for (uint64_t i = 0; r > 0 && i < m->iovlen && off < (uint64_t)r; i++) {
+            uint64_t k = iov[i * 2 + 1];
+            if (k > (uint64_t)r - off)
+                k = (uint64_t)r - off;
+            if (!uvm_range_ok(current, iov[i * 2], k)) {
+                r = -EFAULT;
+                break;
+            }
+            memcpy((void *)iov[i * 2], tmp + off, k);
+            off += k;
+        }
+        if (r >= 0 && m->name) {
+            uint32_t len = m->namelen;
+            struct sockaddr_in_k sa;
+            memset(&sa, 0, sizeof sa);
+            sa.family = AF_INET;
+            sa.port = htons(sport);
+            sa.addr = htonl(src);
+            uint32_t k = len < sizeof sa ? len : (uint32_t)sizeof sa;
+            if (uvm_range_ok(current, m->name, k))
+                memcpy((void *)m->name, &sa, k);
+            m->namelen = sizeof sa;
+        }
+        m->controllen = 0;
+        m->flags = 0;
+    } else {
+        uint64_t off = 0;
+        for (uint64_t i = 0; i < m->iovlen && off < total; i++) {
+            uint64_t k = iov[i * 2 + 1];
+            if (k > total - off)
+                k = total - off;
+            if (!uvm_range_ok(current, iov[i * 2], k)) {
+                kfree(tmp);
+                return -EFAULT;
+            }
+            memcpy(tmp + off, (void *)iov[i * 2], k);
+            off += k;
+        }
+        /* sys_sendto takes user pointers; tmp is kernel memory, so go direct */
+        int err;
+        struct socket *s = fd_sock(fd, &err);
+        if (!s) {
+            kfree(tmp);
+            return err;
+        }
+        int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
+        if (m->name && s->type != SOCK_STREAM) {
+            uint32_t ip;
+            uint16_t port;
+            r = get_addr(m->name, m->namelen, &ip, &port);
+            if (r == 0)
+                r = send_to(s, tmp, total, nb, 1, ip, port);
+        } else {
+            r = send_to(s, tmp, total, nb, 0, 0, 0);
+        }
+    }
+    kfree(tmp);
+    return r;
+}
+
+long sys_shutdown(long fd, int how)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (how < 0 || how > 2)
+        return -EINVAL;
+    if (s->type == SOCK_STREAM) {
+        tcp_shutdown(s, how);
+    } else {
+        if (how != 1)
+            s->shut_rd = 1;
+        wakeup(s);
+    }
+    return 0;
+}
+
+#define SOL_SOCKET 1
+#define SO_TYPE    3
+#define SO_ERROR   4
+#define SO_RCVBUF  8
+#define SO_SNDBUF  7
+
+long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    if (!uvm_range_ok(current, lenp, 4) || !uvm_range_ok(current, val, 4))
+        return -EFAULT;
+    int32_t v = 0;
+    if (level == SOL_SOCKET) {
+        switch (opt) {
+        case SO_TYPE:  v = s->type; break;
+        case SO_ERROR:
+            v = s->err ? s->err : (s->type == SOCK_STREAM ? tcp_error(s) : 0);
+            s->err = 0;
+            break;
+        case SO_RCVBUF:
+        case SO_SNDBUF: v = 65536; break;
+        }
+    }
+    *(int32_t *)val = v;
+    *(uint32_t *)lenp = 4;
+    return 0;
+}

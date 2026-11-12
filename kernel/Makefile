@@ -15,9 +15,10 @@ BUILD     := build/$(TOOLCHAIN)
 # boot.S first: its .multiboot section must land in the first 8 KiB.
 SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c \
         main.c kprintf.c lib/string.c mm/pmm.c mm/vm.c mm/kmalloc.c mm/uvm.c \
-        fs/ramfs.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c elf.c proc.c signal.c syscall.c
+        fs/ramfs.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c \
+        arch/x86_64/pci.c net/virtio_net.c net/net.c net/tcp.c net/socket.c elf.c proc.c signal.c syscall.c
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
-HDRS := $(wildcard *.h lib/*.h arch/x86_64/*.h)
+HDRS := $(wildcard *.h lib/*.h arch/x86_64/*.h net/*.h)
 
 ifeq ($(TOOLCHAIN),gcc)
 CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-stack-protector \
@@ -72,6 +73,19 @@ test: $(BUILD)/gibux.elf $(USER_BUILD)/hello.cpio
 	 then echo 'gibux: PASS ($(TOOLCHAIN))'; \
 	 else echo "gibux: FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
 
+# busybox ash runs tests/sh-basics.sh as init (BUSYBOX: a static pxx-built one)
+BUSYBOX ?= $(HOME)/gibux-payload/busybox
+$(USER_BUILD)/sh.cpio: $(BUSYBOX) ../tests/sh-basics.sh ../tools/mkroot-busybox.sh
+	@mkdir -p $(dir $@)
+	../tools/mkroot-busybox.sh $@ $(BUSYBOX) ../tests/sh-basics.sh
+
+test-sh: $(BUILD)/gibux.elf $(USER_BUILD)/sh.cpio
+	@out=$$(timeout 60 $(QEMU) $(QEMU_FLAGS) -initrd $(USER_BUILD)/sh.cpio < /dev/null); rc=$$?; \
+	 printf '%s\n' "$$out"; \
+	 if echo "$$out" | grep -q 'SH-BASICS-DONE' && [ $$rc -eq 33 ]; \
+	 then echo 'gibux: sh PASS ($(TOOLCHAIN))'; \
+	 else echo "gibux: sh FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
+
 # pxx compiles itself on Gibux; see ../tools/selfhost.sh.
 selfhost: $(BUILD)/gibux.elf
 	../tools/selfhost.sh $(BUILD)/gibux.elf
@@ -79,4 +93,4 @@ selfhost: $(BUILD)/gibux.elf
 clean:
 	rm -rf build
 
-.PHONY: all run test selfhost clean
+.PHONY: all run test test-sh selfhost clean
