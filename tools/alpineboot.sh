@@ -4,6 +4,7 @@
 # serial console. The host types at the login prompt, runs a few commands,
 # and powers off through init.
 #   tools/alpineboot.sh KERNEL.elf [ALPINE_ROOT]
+# CMDS: what to run once logged in (WAIT: seconds to allow for it).
 set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
@@ -37,6 +38,7 @@ mkfifo "$work/in"
 timeout 120 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda" \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!
 exec 3> "$work/in"
@@ -47,8 +49,8 @@ wait_for() {   # text, seconds
 wait_for "login:" 30 && {
   printf 'root\r' >&3
   wait_for "alpine-on-gibux:~#" 15 && {
-    printf 'tty; cat /etc/alpine-release; uname -a; ps | wc -l; mount | wc -l; echo DONE-$((6*7))\r' >&3
-    wait_for "DONE-42" 15
+    printf '%s; echo DONE-$((6*7))\r' "${CMDS:-tty; cat /etc/alpine-release; uname -a; ps | wc -l; mount | wc -l}" >&3
+    wait_for "DONE-42" "${WAIT:-15}"
     printf 'poweroff\r' >&3
   }
 }

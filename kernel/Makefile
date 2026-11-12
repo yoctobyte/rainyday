@@ -33,7 +33,7 @@ else
 # The kernel must not touch SSE registers (user state lives there) and lives
 # in the top 2 GiB (-mcmodel=kernel); pxx's equivalents are still to come.
 COMPILE  = $(PXX) --emit-obj --freestanding $< $@
-LINK     = $(PXX) --link --freestanding --image-base=0xFFFFFFFF80100000 -o $@ $(OBJS)
+LINK     = $(PXX) --link --freestanding --image-base=0xFFFFFFFF80100000 -e start32 -o $@ $(OBJS)
 endif
 
 all: $(BUILD)/gibux.elf

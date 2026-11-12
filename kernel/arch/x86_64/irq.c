@@ -4,6 +4,7 @@
 #include "irq.h"
 #include "../../console.h"
 #include "../../proc.h"
+#include "../../panic.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -43,7 +44,10 @@ void irq_init(void)
     console_irq_enable();
 }
 
-static void (*handlers[16])(void);
+/* PCI interrupt lines are shared: every handler on a line runs, and each
+   asks its own device whether it was the one */
+#define PER_IRQ 4
+static void (*handlers[16][PER_IRQ])(void);
 
 void irq_unmask(int irq)
 {
@@ -57,10 +61,15 @@ void irq_unmask(int irq)
 
 void irq_register(int irq, void (*fn)(void))
 {
-    if (irq >= 0 && irq < 16) {
-        handlers[irq] = fn;
-        irq_unmask(irq);
-    }
+    if (irq < 0 || irq >= 16)
+        return;
+    for (int i = 0; i < PER_IRQ; i++)
+        if (!handlers[irq][i] || handlers[irq][i] == fn) {
+            handlers[irq][i] = fn;
+            irq_unmask(irq);
+            return;
+        }
+    panic("irq_register: too many handlers on one line");
 }
 
 static int spurious(int irq)
@@ -88,8 +97,8 @@ void irq_handle(int irq, int from_user)
         console_irq();
         break;
     default:
-        if (handlers[irq])
-            handlers[irq]();
+        for (int i = 0; i < PER_IRQ && handlers[irq][i]; i++)
+            handlers[irq][i]();
         break;
     }
     if (irq >= 8)
