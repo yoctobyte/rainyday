@@ -60,6 +60,10 @@ int initramfs_load(const void *archive, uint64_t size)
             break;
         case S_IFREG:
             r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+            if (r == -EEXIST) {         /* a later entry replaces an earlier one */
+                fs_unlink(fs_root(), name);
+                r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+            }
             if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
                 r = -ENOMEM;
             if (r == 0) {
@@ -75,6 +79,10 @@ int initramfs_load(const void *archive, uint64_t size)
             memcpy(target, base + data, fsize);
             target[fsize] = 0;
             r = fs_symlink(fs_root(), name, target);
+            if (r == -EEXIST) {
+                fs_unlink(fs_root(), name);
+                r = fs_symlink(fs_root(), name, target);
+            }
             break;
         }
         default:

@@ -85,8 +85,19 @@ static int load_bytes(struct proc *p, struct inode *ip, uint64_t off, uint64_t v
     return 0;
 }
 
-int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const envp[],
-             uint64_t *entry, uint64_t *user_rsp)
+#define ET_DYN      3
+#define PT_PHDR     6
+#define PIE_BASE    0x0000555555554000UL   /* where a position-independent program goes */
+#define INTERP_BASE 0x00007F0000000000UL   /* and its interpreter (the dynamic linker) */
+#define AT_BASE     7
+
+struct loaded {
+    uint64_t entry, phdr, phnum, bias, end;
+    char interp[128];
+};
+
+/* Map the PT_LOAD segments of ip into p at bias (ET_DYN) or as linked. */
+static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struct loaded *out)
 {
     Elf64_Ehdr eh;
     Elf64_Phdr ph[MAX_PHDRS];
@@ -94,36 +105,81 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
         memcmp(eh.e_ident, "\177ELF", 4) != 0 || eh.e_ident[4] != 2 ||
         eh.e_machine != EM_X86_64)
         return -ENOEXEC;
-    if (eh.e_type != ET_EXEC || eh.e_phnum > MAX_PHDRS ||
+    if ((eh.e_type != ET_EXEC && eh.e_type != ET_DYN) || eh.e_phnum > MAX_PHDRS ||
         eh.e_phentsize != sizeof(Elf64_Phdr))
         return -ENOEXEC;
     long phbytes = (long)(eh.e_phnum * sizeof(Elf64_Phdr));
     if (fs_read(ip, eh.e_phoff, ph, (uint64_t)phbytes) != phbytes)
         return -ENOEXEC;
 
-    uint64_t phdr_va = 0, end = 0;
+    uint64_t bias = eh.e_type == ET_DYN ? dyn_base : 0;
+    out->interp[0] = 0;
+    out->phdr = 0;
+    out->end = 0;
     for (int i = 0; i < eh.e_phnum; i++) {
-        if (ph[i].p_type == PT_INTERP)
-            return -ENOEXEC;            /* dynamic linking: not yet */
+        if (ph[i].p_type == PT_INTERP) {
+            if (ph[i].p_filesz == 0 || ph[i].p_filesz >= sizeof out->interp ||
+                fs_read(ip, ph[i].p_offset, out->interp, ph[i].p_filesz) != (long)ph[i].p_filesz)
+                return -ENOEXEC;
+            out->interp[ph[i].p_filesz] = 0;
+        } else if (ph[i].p_type == PT_PHDR) {
+            out->phdr = ph[i].p_vaddr + bias;
+        }
+    }
+    for (int i = 0; i < eh.e_phnum; i++) {
         if (ph[i].p_type != PT_LOAD)
             continue;
+        uint64_t va = ph[i].p_vaddr + bias;
         if (ph[i].p_filesz > ph[i].p_memsz || ph[i].p_offset + ph[i].p_filesz > ip->size ||
-            ph[i].p_vaddr >= USER_TOP || ph[i].p_memsz > USER_TOP - ph[i].p_vaddr)
+            va >= USER_TOP || ph[i].p_memsz > USER_TOP - va)
             return -ENOEXEC;
         int prot = ((ph[i].p_flags & PF_R) ? PROT_READ : 0) |
                    ((ph[i].p_flags & PF_W) ? PROT_WRITE : 0) |
                    ((ph[i].p_flags & PF_X) ? PROT_EXEC : 0);
         /* the region is writable while we fill it; pages are mapped writable
-           (no read-only enforcement for program text yet) */
-        if (uvm_add(p, ph[i].p_vaddr, ph[i].p_vaddr + ph[i].p_memsz, prot | PROT_WRITE) < 0)
+           (no read-only enforcement for program text yet). Segments may
+           share a page at their ends; the later one covers the rest. */
+        uint64_t lo = PAGE_ROUND_DOWN(va), hi = PAGE_ROUND_UP(va + ph[i].p_memsz);
+        struct vma *have = uvm_find(p, lo);
+        if (have && have->end > lo)
+            lo = have->end;
+        if (lo < hi && uvm_add(p, lo, hi, prot | PROT_WRITE) < 0)
             return -ENOMEM;
-        if (load_bytes(p, ip, ph[i].p_offset, ph[i].p_vaddr, ph[i].p_filesz) < 0)
+        if (load_bytes(p, ip, ph[i].p_offset, va, ph[i].p_filesz) < 0)
             return -EIO;
-        if (eh.e_phoff >= ph[i].p_offset && eh.e_phoff < ph[i].p_offset + ph[i].p_filesz)
-            phdr_va = ph[i].p_vaddr + (eh.e_phoff - ph[i].p_offset);
-        if (ph[i].p_vaddr + ph[i].p_memsz > end)
-            end = ph[i].p_vaddr + ph[i].p_memsz;
+        if (!out->phdr && eh.e_phoff >= ph[i].p_offset && eh.e_phoff < ph[i].p_offset + ph[i].p_filesz)
+            out->phdr = va + (eh.e_phoff - ph[i].p_offset);
+        if (va + ph[i].p_memsz > out->end)
+            out->end = va + ph[i].p_memsz;
     }
+    out->entry = eh.e_entry + bias;
+    out->phnum = eh.e_phnum;
+    out->bias = bias;
+    return 0;
+}
+
+int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const envp[],
+             uint64_t *entry, uint64_t *user_rsp)
+{
+    struct loaded prog, interp;
+    int r = load_image(p, ip, PIE_BASE, &prog);
+    if (r < 0)
+        return r;
+    uint64_t start = prog.entry, interp_base = 0;
+    if (prog.interp[0]) {
+        struct inode *iip;
+        if (fs_lookup(fs_root(), prog.interp, &iip) < 0)
+            return -ENOENT;
+        r = load_image(p, iip, INTERP_BASE, &interp);
+        if (r < 0)
+            return r;
+        if (interp.interp[0])
+            return -ELIBBAD;
+        start = interp.entry;
+        interp_base = interp.bias;
+    }
+    uint64_t phdr_va = prog.phdr, end = prog.end;
+    struct { uint16_t e_phnum; uint64_t e_entry; } eh = { (uint16_t)prog.phnum, prog.entry };
 
     /* the heap starts empty right after the image; brk() grows the region */
     p->brk = PAGE_ROUND_UP(end);
@@ -146,7 +202,7 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
         return -ENOMEM;
     uint64_t *argv_va = vec, *envp_va = vec + argc + 1;
     uint64_t sp = USER_STACK_TOP;
-    int r = 0;
+    r = 0;
     for (int i = envc - 1; i >= 0 && r == 0; i--) {
         size_t n = strlen(envp[i]) + 1;
         sp -= n;
@@ -169,7 +225,7 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
 
     uint64_t auxv[] = {
         AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, eh.e_phnum,
-        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh.e_entry,
+        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh.e_entry, AT_BASE, interp_base,
         AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0,
         AT_RANDOM, random_va, AT_EXECFN, argc ? argv_va[0] : 0,
         AT_NULL, 0,
@@ -190,7 +246,7 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     if (r < 0)
         return -E2BIG;
 
-    *entry = eh.e_entry;
+    *entry = start;
     *user_rsp = sp;
     return 0;
 }

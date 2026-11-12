@@ -9,6 +9,7 @@
 #include "mm.h"
 #include "fs.h"
 #include "errno.h"
+#include "kmalloc.h"
 #include "console.h"
 #include "net/socket.h"
 #include "net/net.h"
@@ -358,6 +359,52 @@ static long sys_write(long fd, uint64_t buf, uint64_t n)
     if (!user_ok(buf, n))
         return -EFAULT;
     return file_write(f, buf, n, &f->off);
+}
+
+static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off);
+static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off);
+
+/* sendfile: through a kernel buffer (the file paths accept kernel memory) */
+static long sys_sendfile(long out_fd, long in_fd, uint64_t offp, uint64_t count)
+{
+    struct file *in = fd_get(in_fd), *out = fd_get(out_fd);
+    if (!in || !out)
+        return -EBADF;
+    uint64_t off = 0, *offv = &in->off;
+    if (offp) {
+        if (!user_ok(offp, 8))
+            return -EFAULT;
+        off = *(uint64_t *)offp;
+        offv = &off;
+    }
+    char *buf = kmalloc(16384);
+    if (!buf)
+        return -ENOMEM;
+    long done = 0;
+    while ((uint64_t)done < count) {
+        uint64_t want = count - (uint64_t)done < 16384 ? count - (uint64_t)done : 16384;
+        long r = file_read(in, (uint64_t)buf, want, offv);
+        if (r <= 0) {
+            if (r < 0 && !done)
+                done = r;
+            break;
+        }
+        uint64_t woff = out->off;
+        long w = file_write(out, (uint64_t)buf, (uint64_t)r, &out->off);
+        (void)woff;
+        if (w < 0) {
+            if (!done)
+                done = w;
+            break;
+        }
+        done += w;
+        if (w < r)
+            break;
+    }
+    kfree(buf);
+    if (offp && done >= 0)
+        *(uint64_t *)offp = off;
+    return done;
 }
 
 static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write)
@@ -778,21 +825,43 @@ static long sys_brk(uint64_t addr)
     return (long)addr;
 }
 
+#define MAP_SHARED          0x01
+#define MAP_FIXED_NOREPLACE 0x100000
+
+/* Anonymous memory, or a file's contents copied in (private or shared alike:
+   a shared mapping's writes do not reach the file yet). */
 static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
 {
-    (void)off;
-    if (!(flags & MAP_ANONYMOUS) || (int)fd != -1)
-        return -ENODEV;                 /* file mappings: not yet */
+    struct inode *ip = 0;
+    if (!(flags & MAP_ANONYMOUS)) {
+        struct file *f = fd_get(fd);
+        if (!f)
+            return -EBADF;
+        if (f->kind == FILE_ZERO)
+            flags |= MAP_ANONYMOUS;
+        else if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFREG)
+            return -ENODEV;
+        else
+            ip = f->inode;
+        if (off & (PAGE_SIZE - 1))
+            return -EINVAL;
+    }
     if (len == 0 || len > USER_TOP)
         return -EINVAL;
     len = PAGE_ROUND_UP(len);
     struct proc *p = current;
     uint64_t va;
-    if (flags & MAP_FIXED) {
+    if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
         if ((addr & (PAGE_SIZE - 1)) || addr >= USER_TOP || len > USER_TOP - addr)
             return -EINVAL;
         va = addr;
-        uvm_remove(p, va, va + len);
+        if (flags & MAP_FIXED_NOREPLACE) {
+            for (uint64_t a = va; a < va + len; a += PAGE_SIZE)
+                if (uvm_find(p, a))
+                    return -EEXIST;
+        } else {
+            uvm_remove(p, va, va + len);
+        }
     } else {
         if (len > p->mmap_next || p->mmap_next - len < p->heap->end)
             return -ENOMEM;
@@ -800,8 +869,15 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         p->mmap_next = va;
     }
     int vprot = (prot & 7) ? (prot & 7) : PROT_READ;   /* PROT_NONE: still reserved */
+    if (ip)
+        vprot |= PROT_WRITE;            /* the kernel writes the file's bytes in */
     if (!uvm_new(p, va, va + len, vprot))
         return -ENOMEM;
+    if (ip && off < ip->size) {
+        uint64_t n = ip->size - off < len ? ip->size - off : len;
+        if (fs_read(ip, off, (void *)va, n) < 0)
+            return -EIO;
+    }
     return (long)va;
 }
 
@@ -1538,6 +1614,14 @@ long syscall_dispatch(struct trapframe *tf)
     case SYS_mknod:          return sys_mknodat(AT_FDCWD, a0, (uint32_t)a1, a2);
     case SYS_mknodat:        return sys_mknodat((long)(int)a0, a1, (uint32_t)a2, a3);
     case SYS_fchmodat:       return sys_fchmodat((long)(int)a0, a1, (uint32_t)a2);
+    case 40:                 return sys_sendfile((long)a0, (long)a1, a2, a3);
+    case 169:                                         /* reboot */
+        if ((uint32_t)a0 != 0xfee1dead)
+            return -EINVAL;
+        if ((uint32_t)a2 == 0 || (uint32_t)a2 == 0x89abcdef)   /* CAD on/off */
+            return 0;
+        kprintf("gibux: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "restart: halting instead");
+        kernel_shutdown(0);
     case SYS_statx:          return sys_statx((long)(int)a0, a1, (int)a2, a4);
     case SYS_faccessat2:     return sys_faccessat((long)(int)a0, a1);
     case SYS_truncate:       return sys_truncate(a0, (int64_t)a1);
