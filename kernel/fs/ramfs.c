@@ -387,7 +387,7 @@ int fs_truncate(struct inode *ip, uint64_t size)
     if (keep < ip->npages)
         ip->npages = keep;
     /* zero the tail of the last kept page, so a later extension reads zeros */
-    if (size % PAGE_SIZE && keep && ip->pages[keep - 1])
+    if (size % PAGE_SIZE && keep && keep <= ip->npages && ip->pages[keep - 1])
         memset((char *)P2V(ip->pages[keep - 1]) + size % PAGE_SIZE, 0,
                PAGE_SIZE - size % PAGE_SIZE);
     ip->size = size;

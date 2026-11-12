@@ -30,12 +30,12 @@ chmod 755 "$tree/etc/rc.gibux"
 echo alpine-on-gibux > "$tree/etc/hostname"
 sed -i 's/^root:[^:]*:/root::/' "$tree/etc/shadow"       # no password, for the test
 echo ttyS0 >> "$tree/etc/securetty"
-size=$(( $(du -sm "$tree" | cut -f1) + 64 ))
+size=$(( $(du -sm "$tree" | cut -f1) + ${SPACE:-64} ))
 mke2fs -q -t ext2 -O ^dir_index -d "$tree" "$work/disk.img" "${size}M"
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 mkfifo "$work/in"
-timeout 120 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
+timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda" \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \

@@ -1,13 +1,16 @@
 /* Gibux: timers and synchronous signal waits.
    alarm, setitimer (one-shot and periodic), getitimer, sigtimedwait with a
    timeout and on a blocked, default-ignored signal (SIGCHLD, as busybox
-   init uses it). Prints "sigtest: ok" when all hold. */
+   init uses it); CPU time accounting (times, getrusage, wait4's rusage).
+   Prints "sigtest: ok" when all hold. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/time.h>
+#include <sys/times.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -72,6 +75,35 @@ int main(void)
     int st;
     if (waitpid(pid, &st, 0) != pid || WEXITSTATUS(st) != 7)
         return fail("waitpid");
+    /* a child that computes for about 0.3 s: its parent is told */
+    sigprocmask(SIG_UNBLOCK, &set, 0);
+    pid = fork();
+    if (pid == 0) {
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        volatile unsigned long x = 0;
+        do {
+            for (int i = 0; i < 100000; i++)
+                x += (unsigned long)i;
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+        } while ((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 < 300);
+        _exit(0);
+    }
+    struct rusage ru;
+    if (wait4(pid, &st, 0, &ru) != pid)
+        return fail("wait4");
+    long cpu_ms = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000 +
+                  ru.ru_stime.tv_sec * 1000 + ru.ru_stime.tv_usec / 1000;
+    struct tms tm;
+    times(&tm);
+    struct rusage children;
+    getrusage(RUSAGE_CHILDREN, &children);
+    if (cpu_ms < 200 || tm.tms_cutime + tm.tms_cstime < 20 ||
+        children.ru_utime.tv_sec * 1000 + children.ru_utime.tv_usec / 1000 < 100) {
+        printf("sigtest: child cpu %ld ms, cutime %ld, children utime %ld.%06ld\n", cpu_ms,
+               (long)tm.tms_cutime, (long)children.ru_utime.tv_sec, (long)children.ru_utime.tv_usec);
+        return fail("cpu time accounting");
+    }
     printf("sigtest: ok\n");
     return 0;
 }

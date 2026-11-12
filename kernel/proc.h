@@ -156,6 +156,8 @@ struct proc {
     int cmdline_len;
     char exe[128];
     uint64_t utime, stime;      /* ticks spent in user mode / in the kernel */
+    uint64_t gone_utime, gone_stime;    /* (leader) its threads that have exited */
+    uint64_t cutime, cstime;    /* (leader) children waited for, and theirs */
     uint64_t start_tick;
 };
 
@@ -205,7 +207,9 @@ void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
 long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls);
 long proc_execve(const char *path, char *const argv[], char *const envp[]);
-long proc_wait4(int pid, uint64_t status_va, int options);
+long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va);
+void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ticks */
+void rusage_fill(void *ru, uint64_t utime, uint64_t stime);
 
 /* signals (signal.c) */
 int signal_send(struct proc *p, int sig);

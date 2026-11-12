@@ -599,7 +599,8 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
     *(int64_t *)(b + 112) = (int64_t)st.mtime;
     *(uint32_t *)(b + 128) = st.rdev >> 8;
     *(uint32_t *)(b + 132) = st.rdev & 0xFF;
-    *(uint32_t *)(b + 140) = 1;                      /* dev minor */
+    *(uint32_t *)(b + 136) = (uint32_t)(st.dev >> 8);  /* the filesystem's device */
+    *(uint32_t *)(b + 140) = (uint32_t)(st.dev & 0xFF);
     return 0;
 }
 
@@ -1401,14 +1402,37 @@ static long sys_clock_nanosleep(int clock, int flags, uint64_t req, uint64_t rem
     return sleep_ticks(ticks + ticks_for(ts[0], ts[1]), rem);
 }
 
+/* times: in ticks, which are already USER_HZ (100) */
 static long sys_times(uint64_t out)
 {
     if (out) {
         if (!user_ok(out, 32))
             return -EFAULT;
-        memset((void *)out, 0, 32);
+        struct proc *l = proc_leader(current);
+        uint64_t *t = (uint64_t *)out;
+        proc_times(l, &t[0], &t[1]);
+        t[2] = l->cutime;
+        t[3] = l->cstime;
     }
     return (long)ticks;
+}
+
+static long sys_getrusage(int who, uint64_t ru)
+{
+    if (!user_ok(ru, 144))
+        return -EFAULT;
+    struct proc *l = proc_leader(current);
+    uint64_t u, s;
+    if (who == 0)                       /* RUSAGE_SELF */
+        proc_times(l, &u, &s);
+    else if (who == -1)                 /* RUSAGE_CHILDREN */
+        u = l->cutime, s = l->cstime;
+    else if (who == 1)                  /* RUSAGE_THREAD */
+        u = current->utime, s = current->stime;
+    else
+        return -EINVAL;
+    rusage_fill((void *)ru, u, s);
+    return 0;
 }
 
 struct sysinfo_k {
@@ -1982,7 +2006,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_vfork:          return proc_fork(0, 0, 0, 0, 0);
     case SYS_clone:          return proc_fork(a0, a1, a2, a3, a4);
     case SYS_execve:         return sys_execve(a0, a1, a2);
-    case SYS_wait4:          return proc_wait4((int)a0, a1, (int)a2);
+    case SYS_wait4:          return proc_wait4((int)a0, a1, (int)a2, a3);
     case SYS_kill:           return sys_kill((int)a0, (int)a1);
     case SYS_tkill:          return sys_tkill(-1, (int)a0, (int)a1);
     case SYS_tgkill:         return sys_tkill((int)a0, (int)a1, (int)a2);
@@ -2017,10 +2041,7 @@ static long dispatch(struct trapframe *tf)
         return 0;
     case SYS_times:          return sys_times(a0);
     case SYS_sysinfo:        return sys_sysinfo(a0);
-    case SYS_getrusage:
-        if (!user_ok(a1, 144)) return -EFAULT;
-        memset((void *)a1, 0, 144);
-        return 0;
+    case SYS_getrusage:      return sys_getrusage((int)a0, a1);
     case SYS_rename:         return sys_renameat(AT_FDCWD, a0, AT_FDCWD, a1);
     case SYS_renameat:
     case SYS_renameat2:      return sys_renameat((long)(int)a0, a1, (long)(int)a2, a3);

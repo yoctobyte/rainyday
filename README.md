@@ -54,9 +54,9 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
     tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
     # then boot thr.cpio as the initrd: "threads: ok"
     tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
-    tools/roottest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox     # root=/dev/vda and switch_root
+    tools/roottest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
     tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
-    gcc -O2 -static -o sigtest user/sigtest.c        # alarm, setitimer, sigtimedwait: "sigtest: ok"
+    gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times: "sigtest: ok"
     gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings: "memtest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf

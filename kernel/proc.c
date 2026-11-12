@@ -392,6 +392,10 @@ static void do_exit(int wstatus, int group)
     mm_put(p->mm);
     p->mm = 0;
 
+    if (p != l) {                       /* a thread's time stays the process's */
+        l->gone_utime += p->utime;
+        l->gone_stime += p->stime;
+    }
     p->exit_status = wstatus;
     p->state = P_ZOMBIE;
     if (p != l || !p->parent)
@@ -456,10 +460,36 @@ static int wait_match(struct proc *q, int pid, struct proc *p)
     return q->pgid == -pid;
 }
 
-long proc_wait4(int pid, uint64_t status_va, int options)
+void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime)
+{
+    *utime = l->utime + l->gone_utime;
+    *stime = l->stime + l->gone_stime;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q != l && q->tgid == l->tgid && q->state != P_UNUSED && q->state != P_ZOMBIE &&
+            q->state != P_EMBRYO) {
+            *utime += q->utime;
+            *stime += q->stime;
+        }
+    }
+}
+
+/* struct rusage: user and system time; the rest stays 0 */
+void rusage_fill(void *ru, uint64_t utime, uint64_t stime)
+{
+    int64_t *r = ru;
+    memset(ru, 0, 144);
+    r[0] = (int64_t)(utime / HZ);
+    r[1] = (int64_t)(utime % HZ) * (1000000 / HZ);
+    r[2] = (int64_t)(stime / HZ);
+    r[3] = (int64_t)(stime % HZ) * (1000000 / HZ);
+}
+
+long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
 {
     struct proc *me = current, *p = proc_leader(current);
-    if (status_va && !uvm_range_ok(me, status_va, 4))
+    if ((status_va && !uvm_range_ok(me, status_va, 4)) ||
+        (rusage_va && !uvm_range_ok(me, rusage_va, 144)))
         return -EFAULT;
     for (;;) {
         int have = 0;
@@ -473,6 +503,12 @@ long proc_wait4(int pid, uint64_t status_va, int options)
                 int id = q->pid;
                 if (status_va)
                     *(int32_t *)status_va = q->exit_status;
+                uint64_t u, s;
+                proc_times(q, &u, &s);
+                p->cutime += u + q->cutime;
+                p->cstime += s + q->cstime;
+                if (rusage_va)
+                    rusage_fill((void *)rusage_va, u + q->cutime, s + q->cstime);
                 proc_free(q);
                 return id;
             }
