@@ -815,6 +815,17 @@ static long sys_chdir(uint64_t path)
     return 0;
 }
 
+static long sys_fchdir(long fd)
+{
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind != FILE_INODE || !f->inode || (f->inode->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    current->cwd = f->inode;
+    return 0;
+}
+
 static long sys_dup2(long oldfd, long newfd)
 {
     struct file *f = fd_get(oldfd);
@@ -966,6 +977,110 @@ static long sys_munmap(uint64_t addr, uint64_t len)
     if ((addr & (PAGE_SIZE - 1)) || len == 0 || addr >= USER_TOP)
         return -EINVAL;
     return uvm_remove(current, addr, addr + len) < 0 ? -ENOMEM : 0;
+}
+
+/* every page of [addr, addr+len) in a region (msync, mincore: else ENOMEM) */
+static int range_mapped(struct proc *p, uint64_t addr, uint64_t len)
+{
+    for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE)
+        if (!uvm_find(p, va))
+            return 0;
+    return 1;
+}
+
+/* msync: a shared file mapping's writes do not reach the file yet, so
+   there is nothing to write; the range must be mapped */
+static long sys_msync(uint64_t addr, uint64_t len, int flags)
+{
+    if ((addr & (PAGE_SIZE - 1)) || (flags & ~7) || ((flags & 1) && (flags & 4)))
+        return -EINVAL;
+    return range_mapped(current, addr, PAGE_ROUND_UP(len)) ? 0 : -ENOMEM;
+}
+
+/* mincore: a byte per page, 1 if it is in memory */
+static long sys_mincore(uint64_t addr, uint64_t len, uint64_t vec)
+{
+    struct proc *p = current;
+    if (addr & (PAGE_SIZE - 1))
+        return -EINVAL;
+    len = PAGE_ROUND_UP(len);
+    if (!user_ok(vec, len / PAGE_SIZE))
+        return -EFAULT;
+    if (!range_mapped(p, addr, len))
+        return -ENOMEM;
+    for (uint64_t i = 0; i < len / PAGE_SIZE; i++)
+        ((uint8_t *)vec)[i] = (vm_entry(p->mm->pml4, addr + i * PAGE_SIZE) & PTE_P) ? 1 : 0;
+    return 0;
+}
+
+#define MREMAP_MAYMOVE   1
+#define MREMAP_FIXED     2
+
+/* is [lo, hi) free of regions? */
+static int range_free(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->start < hi && v->end > lo && v->start != v->end)
+            return 0;
+    return lo < hi && hi <= USER_TOP;
+}
+
+/* mremap: shrink, grow in place, or move: the pages themselves move to the
+   new place (their frames are relinked, not copied) */
+static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int flags,
+                       uint64_t new_addr)
+{
+    struct proc *p = current;
+    if ((old & (PAGE_SIZE - 1)) || (flags & ~(MREMAP_MAYMOVE | MREMAP_FIXED)) ||
+        ((flags & MREMAP_FIXED) && !(flags & MREMAP_MAYMOVE)) || new_size == 0 ||
+        new_size > USER_TOP)
+        return -EINVAL;
+    old_size = PAGE_ROUND_UP(old_size);
+    new_size = PAGE_ROUND_UP(new_size);
+    struct vma *v = uvm_find(p, old);
+    if (!v || old_size == 0 || old + old_size > v->end || v == p->mm->heap)
+        return -EFAULT;
+    if (!(flags & MREMAP_FIXED)) {
+        if (new_size <= old_size) {
+            if (new_size < old_size)
+                uvm_remove(p, old + new_size, old + old_size);
+            return (long)old;
+        }
+        if (v->end == old + old_size && range_free(p, v->end, old + new_size)) {
+            v->end = old + new_size;    /* grow in place */
+            return (long)old;
+        }
+        if (!(flags & MREMAP_MAYMOVE))
+            return -ENOMEM;
+    }
+    uint64_t to;
+    if (flags & MREMAP_FIXED) {
+        to = new_addr;
+        if ((to & (PAGE_SIZE - 1)) || to >= USER_TOP || new_size > USER_TOP - to ||
+            (to < old + old_size && to + new_size > old))
+            return -EINVAL;
+        uvm_remove(p, to, to + new_size);
+    } else {
+        if (new_size > p->mm->mmap_next || p->mm->mmap_next - new_size < p->mm->heap->end)
+            return -ENOMEM;
+        to = p->mm->mmap_next - new_size;
+        p->mm->mmap_next = to;
+    }
+    if (!uvm_new(p, to, to + new_size, v->prot))
+        return -ENOMEM;
+    uint64_t keep = old_size < new_size ? old_size : new_size;
+    for (uint64_t off = 0; off < keep; off += PAGE_SIZE) {
+        uint64_t e = vm_entry(p->mm->pml4, old + off);
+        if (!(e & PTE_P))
+            continue;
+        uint64_t pa = vm_unmap(p->mm->pml4, old + off);
+        if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX)) < 0) {
+            frame_free(pa);
+            return -ENOMEM;
+        }
+    }
+    uvm_remove(p, old, old + old_size); /* the region; its pages have moved */
+    return (long)to;
 }
 
 /* ---- the rest --------------------------------------------------------- */
@@ -1991,6 +2106,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_ftruncate:      return sys_ftruncate((long)a0, (int64_t)a1);
     case SYS_getcwd:         return sys_getcwd(a0, a1);
     case SYS_chdir:          return sys_chdir(a0);
+    case 81:                 return sys_fchdir((long)a0);              /* fchdir */
     case SYS_dup:            return sys_fcntl((long)a0, F_DUPFD, 0);
     case SYS_dup2:           return sys_dup2((long)a0, (long)a1);
     case SYS_fcntl:          return sys_fcntl((long)a0, (int)a1, a2);
@@ -2003,6 +2119,9 @@ static long dispatch(struct trapframe *tf)
     case SYS_brk:            return sys_brk(a0);
     case SYS_mmap:           return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
     case SYS_munmap:         return sys_munmap(a0, a1);
+    case 25:                 return sys_mremap(a0, a1, a2, (int)a3, a4);   /* mremap */
+    case 26:                 return sys_msync(a0, a1, (int)a2);            /* msync */
+    case 27:                 return sys_mincore(a0, a1, a2);               /* mincore */
     case SYS_mprotect: {
         if (a0 & (PAGE_SIZE - 1))
             return -EINVAL;
