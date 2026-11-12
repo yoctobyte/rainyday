@@ -26,7 +26,9 @@
 struct multiboot_info;
 void pmm_init(struct multiboot_info *mbi, uint64_t first_free);
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
-void frame_free(uint64_t pa);
+void frame_free(uint64_t pa);           /* drop one user; freed with the last */
+void frame_ref(uint64_t pa);            /* one more user */
+int frame_refs(uint64_t pa);
 uint64_t frames_free(void);
 uint64_t frames_total(void);
 void pmm_release(uint64_t lo, uint64_t hi);   /* hand [lo, hi) to the allocator (the initramfs, once unpacked) */
@@ -39,6 +41,8 @@ uint64_t vm_create(void);               /* a new address space, kernel half only
 int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
 uint64_t vm_lookup(uint64_t pml4, uint64_t va);   /* the frame mapped at va, or 0 */
 uint64_t vm_unmap(uint64_t pml4, uint64_t va);    /* unmap va; returns its frame, or 0 */
+int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags);   /* a present page's new flags */
+uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
 void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
 void vm_switch(uint64_t pml4);
 

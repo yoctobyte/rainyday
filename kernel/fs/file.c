@@ -104,8 +104,10 @@ struct file *file_open_inode(struct inode *ip, int flags)
         return file_open_dev(ip, flags, &err);
     }
     struct file *f = file_new(FILE_INODE, flags);
-    if (f)
+    if (f) {
         f->inode = ip;
+        ip->opens++;
+    }
     return f;
 }
 
@@ -133,5 +135,12 @@ void file_close(struct file *f)
         tty_slave_ref(f->tty, -1);
     if (f->kind == FILE_PTM)
         pty_close_master(f->tty);
+    if (f->kind == FILE_INODE && f->inode && --f->inode->opens == 0) {
+        struct inode *ip = f->inode;    /* an unlinked file goes now */
+        if (ip->ops && ip->ops->released)
+            ip->ops->released(ip);
+        else if (!ip->ops && ip->nlink == 0 && (ip->mode & S_IFMT) == S_IFREG)
+            fs_truncate(ip, 0);
+    }
     kfree(f);
 }

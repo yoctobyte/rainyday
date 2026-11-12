@@ -5,14 +5,16 @@
 #include "../kmalloc.h"
 #include "../errno.h"
 #include "../lib/string.h"
+#include "../proc.h"
 
 #define NAME_MAX 255
 #define SYMLINK_DEPTH 8
 
-static struct inode *root;
+static struct inode *root;            /* the first RAM filesystem: rootfs */
 static uint64_t next_ino = 1;
+static uint32_t next_dev = 1;           /* each RAM filesystem has its own st_dev */
 
-static struct inode *inode_new(uint32_t mode)
+static struct inode *inode_new(uint32_t mode, uint32_t dev)
 {
     struct inode *ip = kzalloc(sizeof *ip);
     if (!ip)
@@ -20,18 +22,42 @@ static struct inode *inode_new(uint32_t mode)
     ip->ino = next_ino++;
     ip->mode = mode;
     ip->nlink = 1;
+    ip->dev = dev;
+    return ip;
+}
+
+/* a new, empty RAM filesystem: its root directory, mounted nowhere yet */
+struct inode *fs_instance(void)
+{
+    struct inode *ip = inode_new(S_IFDIR | 0755, next_dev++);
+    if (ip)
+        ip->parent = ip;
     return ip;
 }
 
 void fs_init(void)
 {
-    root = inode_new(S_IFDIR | 0755);
-    root->parent = root;
+    root = fs_instance();
 }
 
-struct inode *fs_root(void)
+/* the RAM filesystem the kernel started with, under whatever covers it */
+struct inode *fs_rootfs(void)
 {
     return root;
+}
+
+static struct inode *top(struct inode *ip)
+{
+    while (ip->mounted)
+        ip = ip->mounted;
+    return ip;
+}
+
+/* "/" for the current process: its chroot, or the system root, through
+   anything mounted on it */
+struct inode *fs_root(void)
+{
+    return top(current && current->root ? current->root : root);
 }
 
 static struct dentry *dir_find(struct inode *dir, const char *name, size_t len)
@@ -39,6 +65,18 @@ static struct dentry *dir_find(struct inode *dir, const char *name, size_t len)
     for (struct dentry *d = dir->children; d; d = d->next)
         if (strlen(d->name) == len && memcmp(d->name, name, len) == 0)
             return d;
+    return 0;
+}
+
+/* name in dir, without following anything */
+static int dir_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    if (dir->dyn_lookup)
+        return dir->dyn_lookup(dir, name, len, out);
+    struct dentry *d = dir_find(dir, name, len);
+    if (!d)
+        return -ENOENT;
+    *out = d->inode;
     return 0;
 }
 
@@ -70,7 +108,8 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
 {
     if (!*path)
         return -ENOENT;
-    struct inode *ip = (*path == '/') ? root : cwd;
+    struct inode *proot = fs_root();
+    struct inode *ip = (*path == '/') ? proot : cwd;
     const char *p = path;
     for (;;) {
         while (*p == '/')
@@ -101,7 +140,11 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
         if (len == 1 && name[0] == '.')
             continue;
         if (len == 2 && name[0] == '.' && name[1] == '.') {
-            ip = ip->parent;
+            if (ip == proot)
+                continue;               /* no way up out of the root */
+            while (ip->covers)
+                ip = ip->covers;        /* up out of a mounted filesystem */
+            ip = top(ip->parent);
             continue;
         }
         struct inode *next;
@@ -129,7 +172,7 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
             if (r < 0)
                 return r;
         }
-        ip = next;
+        ip = top(next);
     }
 }
 
@@ -148,12 +191,16 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
         return r;
     if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.'))
         return -EEXIST;
-    struct dentry *d = dir_find(dir, name, len);
-    if (d) {
-        *out = d->inode;
+    struct inode *found;
+    if (dir_lookup(dir, name, len, &found) == 0) {
+        *out = found;
         return -EEXIST;
     }
-    struct inode *ip = inode_new(mode);
+    if (dir->ops)
+        return dir->ops->create(dir, name, len, mode, 0, 0, out);
+    if (dir->dyn_lookup)
+        return -EACCES;                 /* /proc */
+    struct inode *ip = inode_new(mode, dir->dev);
     if (!ip)
         return -ENOMEM;
     r = dir_add(dir, name, len, ip);
@@ -167,7 +214,17 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
 
 int fs_symlink(struct inode *cwd, const char *path, const char *target)
 {
-    struct inode *ip;
+    struct inode *ip, *dir;
+    const char *name;
+    size_t len;
+    int w = walk(cwd, path, 1, 0, &dir, &name, &len);
+    if (w < 0)
+        return w;
+    if (dir->ops) {
+        if (dir_lookup(dir, name, len, &ip) == 0)
+            return -EEXIST;
+        return dir->ops->create(dir, name, len, S_IFLNK | 0777, 0, target, &ip);
+    }
     int r = fs_create(cwd, path, S_IFLNK | 0777, &ip);
     if (r < 0)
         return r;
@@ -184,6 +241,14 @@ int fs_unlink(struct inode *cwd, const char *path)
     int r = walk(cwd, path, 1, 0, &dir, &name, &len);
     if (r < 0)
         return r;
+    if (dir->ops) {
+        struct inode *ip;
+        if ((r = dir_lookup(dir, name, len, &ip)) < 0)
+            return r;
+        if ((ip->mode & S_IFMT) == S_IFDIR)
+            return -EISDIR;
+        return dir->ops->unlink(dir, name, len, 0);
+    }
     struct dentry **link = &dir->children;
     for (; *link; link = &(*link)->next) {
         struct dentry *d = *link;
@@ -192,8 +257,8 @@ int fs_unlink(struct inode *cwd, const char *path)
         if ((d->inode->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
         *link = d->next;
-        if (--d->inode->nlink == 0)
-            fs_truncate(d->inode, 0);   /* open files keep the inode itself */
+        if (--d->inode->nlink == 0 && !d->inode->opens)
+            fs_truncate(d->inode, 0);   /* else at the last close */
         kfree(d->name);
         kfree(d);
         return 0;
@@ -205,6 +270,8 @@ int fs_unlink(struct inode *cwd, const char *path)
 
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
+    if (ip->ops)
+        return ip->ops->read(ip, off, buf, n);
     if (ip->gen) {
         char *g = kmalloc(GEN_MAX);
         if (!g)
@@ -241,7 +308,7 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
     return (long)n;
 }
 
-static int ensure_pages(struct inode *ip, uint64_t npages)
+int fs_ensure_pages(struct inode *ip, uint64_t npages)
 {
     if (npages > ip->cap) {
         uint64_t cap = ip->cap ? ip->cap : 4;
@@ -259,11 +326,21 @@ static int ensure_pages(struct inode *ip, uint64_t npages)
     return 0;
 }
 
+int fs_page(struct inode *ip, uint64_t index, uint64_t *pa)
+{
+    if (ip->ops)
+        return ip->ops->getpage ? ip->ops->getpage(ip, index, pa) : -EINVAL;
+    *pa = index < ip->npages ? ip->pages[index] : 0;
+    return 0;
+}
+
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
 {
+    if (ip->ops)
+        return ip->ops->write(ip, off, buf, n);
     if (n == 0)
         return 0;
-    if (ensure_pages(ip, PAGE_ROUND_UP(off + n) / PAGE_SIZE) < 0)
+    if (fs_ensure_pages(ip, PAGE_ROUND_UP(off + n) / PAGE_SIZE) < 0)
         return -ENOMEM;
     const char *src = buf;
     uint64_t done = 0;
@@ -288,6 +365,8 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
 
 int fs_truncate(struct inode *ip, uint64_t size)
 {
+    if (ip->ops)
+        return ip->ops->truncate(ip, size);
     uint64_t keep = PAGE_ROUND_UP(size) / PAGE_SIZE;
     for (uint64_t i = keep; i < ip->npages; i++) {
         if (ip->pages[i]) {
@@ -310,9 +389,18 @@ int fs_path(struct inode *dir, char *buf, size_t n)
     /* collect names from dir up to the root, then write them in order */
     const char *names[64];
     int depth = 0;
-    for (struct inode *ip = dir; ip != root && depth < 64; ip = ip->parent) {
+    struct inode *proot = fs_root();
+    for (struct inode *ip = dir; depth < 64; ip = ip->parent) {
+        if (ip == proot)
+            break;
+        while (ip->covers)
+            ip = ip->covers;            /* a mounted root is named by its mount point */
+        if (ip == root || ip == proot || ip->parent == ip)
+            break;
         struct inode *parent = ip->parent;
-        const char *name = "?";
+        if (!parent)
+            break;
+        const char *name = ip->dname ? ip->dname : "?";
         for (struct dentry *d = parent->children; d; d = d->next)
             if (d->inode == ip)
                 name = d->name;
@@ -351,13 +439,10 @@ int fs_lookup_nofollow(struct inode *cwd, const char *path, struct inode **out)
         return r;
     if ((len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.'))
         return fs_lookup(cwd, path, out);
-    if (dir->dyn_lookup)
-        return dir->dyn_lookup(dir, name, len, out);
-    struct dentry *d = dir_find(dir, name, len);
-    if (!d)
-        return -ENOENT;
-    *out = d->inode;
-    return 0;
+    int r2 = dir_lookup(dir, name, len, out);
+    if (r2 == 0)
+        *out = top(*out);
+    return r2;
 }
 
 int fs_name(struct inode *ip, char *buf, size_t n)
@@ -367,7 +452,7 @@ int fs_name(struct inode *ip, char *buf, size_t n)
     struct inode *dir = ip->dparent;
     if (!dir)
         return -ENOENT;
-    const char *name = 0;
+    const char *name = dir->ops ? ip->dname : 0;
     for (struct dentry *d = dir->children; d; d = d->next)
         if (d->inode == ip)
             name = d->name;
@@ -405,6 +490,16 @@ int fs_rmdir(struct inode *cwd, const char *path)
         return -EINVAL;
     if (len == 2 && name[0] == '.' && name[1] == '.')
         return -ENOTEMPTY;
+    if (dir->ops) {
+        struct inode *ip;
+        if ((r = dir_lookup(dir, name, len, &ip)) < 0)
+            return r;
+        if ((ip->mode & S_IFMT) != S_IFDIR)
+            return -ENOTDIR;
+        if (ip->mounted)
+            return -EBUSY;
+        return dir->ops->unlink(dir, name, len, 1);
+    }
     struct dentry **link = dir_slot(dir, name, len);
     if (!link)
         return -ENOENT;
@@ -413,6 +508,8 @@ int fs_rmdir(struct inode *cwd, const char *path)
         return -ENOTDIR;
     if (d->inode->children)
         return -ENOTEMPTY;
+    if (d->inode->mounted)
+        return -EBUSY;
     *link = d->next;
     dir->nlink--;
     d->inode->nlink = 0;                /* open descriptors keep the inode */
@@ -434,23 +531,35 @@ int fs_link(struct inode *cwd, const char *oldpath, const char *newpath)
     r = walk(cwd, newpath, 1, 0, &dir, &name, &len);
     if (r < 0)
         return r;
-    if (dir_find(dir, name, len))
+    struct inode *found;
+    if (dir_lookup(dir, name, len, &found) == 0)
         return -EEXIST;
+    if (dir->sb != ip->sb || dir->dev != ip->dev)
+        return -EXDEV;
+    if (dir->ops)
+        return dir->ops->link(dir, name, len, ip);
     r = dir_add(dir, name, len, ip);
     if (r == 0)
         ip->nlink++;
     return r;
 }
 
-static int is_ancestor(struct inode *a, struct inode *b)   /* a is b or above it */
+/* directory a is b or above it, mount points crossed */
+int fs_is_ancestor(struct inode *a, struct inode *b)
 {
-    for (;;) {
+    for (int n = 0; n < 4096; n++) {
         if (a == b)
             return 1;
-        if (b == root)
+        while (b->covers) {
+            b = b->covers;
+            if (a == b)
+                return 1;
+        }
+        if (!b->parent || b->parent == b)
             return 0;
         b = b->parent;
     }
+    return 0;
 }
 
 int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
@@ -464,13 +573,25 @@ int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
     r = walk(cwd, newpath, 1, 0, &ndir, &nname, &nlen);
     if (r < 0)
         return r;
+    if (odir->sb != ndir->sb || odir->dev != ndir->dev)
+        return -EXDEV;
+    if (odir->ops) {
+        struct inode *ip, *t;
+        if ((r = dir_lookup(odir, oname, olen, &ip)) < 0)
+            return r;
+        if ((ip->mode & S_IFMT) == S_IFDIR && fs_is_ancestor(ip, ndir))
+            return -EINVAL;
+        if (dir_lookup(ndir, nname, nlen, &t) == 0 && t->mounted)
+            return -EBUSY;
+        return odir->ops->rename(odir, oname, olen, ndir, nname, nlen);
+    }
     struct dentry **olink = dir_slot(odir, oname, olen);
     if (!olink)
         return -ENOENT;
     struct dentry *d = *olink;
     struct inode *ip = d->inode;
     int isdir = (ip->mode & S_IFMT) == S_IFDIR;
-    if (isdir && is_ancestor(ip, ndir))
+    if (isdir && fs_is_ancestor(ip, ndir))
         return -EINVAL;
     struct dentry **nlink_ = dir_slot(ndir, nname, nlen);
     if (nlink_) {
@@ -489,7 +610,7 @@ int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
         if (tdir) {
             ndir->nlink--;
             t->inode->nlink = 0;
-        } else if (--t->inode->nlink == 0) {
+        } else if (--t->inode->nlink == 0 && !t->inode->opens) {
             fs_truncate(t->inode, 0);
         }
         kfree(t->name);
@@ -518,10 +639,50 @@ int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
 
 int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev)
 {
-    struct inode *ip;
+    struct inode *ip, *dir;
+    const char *name;
+    size_t len;
+    int w = walk(cwd, path, 1, 0, &dir, &name, &len);
+    if (w < 0)
+        return w;
+    if (dir->ops) {
+        if (dir_lookup(dir, name, len, &ip) == 0)
+            return -EEXIST;
+        return dir->ops->create(dir, name, len, mode, rdev, 0, &ip);
+    }
     int r = fs_create(cwd, path, mode, &ip);
     if (r < 0)
         return r;
     ip->rdev = rdev;
+    return 0;
+}
+
+void fs_changed(struct inode *ip)
+{
+    if (ip->ops && ip->ops->changed)
+        ip->ops->changed(ip);
+}
+
+/* mount: root covers where (a directory); umount undoes it */
+int fs_mount(struct inode *where, struct inode *mroot)
+{
+    if ((where->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    if (where->mounted || mroot->covers)
+        return -EBUSY;
+    where->mounted = mroot;
+    mroot->covers = where;
+    mroot->parent = where->parent;
+    return 0;
+}
+
+int fs_umount(struct inode *mroot)
+{
+    struct inode *where = mroot->covers;
+    if (!where)
+        return -EINVAL;
+    where->mounted = 0;
+    mroot->covers = 0;
+    mroot->parent = mroot->dparent ? mroot->dparent : mroot;
     return 0;
 }

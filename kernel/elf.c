@@ -52,11 +52,11 @@ static int copy_out(struct proc *p, uint64_t va, const void *src, size_t n)
 {
     const char *s = src;
     while (n) {
-        uint64_t pa = vm_lookup(p->pml4, va);
+        uint64_t pa = vm_lookup(p->mm->pml4, va);
         if (!pa) {
             if (uvm_fault(p, va, 1) < 0 && uvm_fault(p, va, 0) < 0)
                 return -EFAULT;
-            pa = vm_lookup(p->pml4, va);
+            pa = vm_lookup(p->mm->pml4, va);
         }
         size_t off = va & (PAGE_SIZE - 1);
         size_t chunk = PAGE_SIZE - off;
@@ -82,6 +82,45 @@ static int load_bytes(struct proc *p, struct inode *ip, uint64_t off, uint64_t v
         va += chunk;
         n -= chunk;
     }
+    return 0;
+}
+
+/* A segment's file bytes into place. A read-only segment of a file in
+   RAM maps the file's own frames (shared, counted); anything else is
+   copied into fresh pages. */
+static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, uint64_t va)
+{
+    uint64_t lo = PAGE_ROUND_DOWN(va);
+    uint64_t file_lo = ph->p_offset - (va - lo);
+    int share = !(ph->p_flags & PF_W) && !ip->gen && (ip->ops ? ip->ops->getpage != 0 : ip->pages != 0) &&
+                (ph->p_offset & (PAGE_SIZE - 1)) == (va & (PAGE_SIZE - 1));
+    if (share) {
+        uint64_t end = va + ph->p_filesz;           /* file bytes end here */
+        uint64_t full_end = va + ph->p_memsz;
+        uint64_t flags = PTE_U;                      /* read (and run) only */
+        for (uint64_t pva = lo; pva < end; pva += PAGE_SIZE) {
+            uint64_t fpage = (file_lo + (pva - lo)) / PAGE_SIZE;
+            int last = pva + PAGE_SIZE >= end;
+            /* a last page that must end in zeros (bss) is copied */
+            if (last && full_end > end) {
+                uint64_t from = pva > va ? pva : va;
+                if (load_bytes(p, ip, ph->p_offset + (from - va), from, end - from) < 0)
+                    return -EIO;
+                break;
+            }
+            uint64_t pa;
+            if (fs_page(ip, fpage, &pa) < 0)
+                return -EIO;
+            if (pa) {
+                if (vm_map(p->mm->pml4, pva, pa, flags) < 0)
+                    return -ENOMEM;
+                frame_ref(pa);
+            }                           /* else a hole: zeros on first touch */
+        }
+        return 0;
+    }
+    if (load_bytes(p, ip, ph->p_offset, va, ph->p_filesz) < 0)
+        return -EIO;
     return 0;
 }
 
@@ -136,17 +175,16 @@ static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struc
         int prot = ((ph[i].p_flags & PF_R) ? PROT_READ : 0) |
                    ((ph[i].p_flags & PF_W) ? PROT_WRITE : 0) |
                    ((ph[i].p_flags & PF_X) ? PROT_EXEC : 0);
-        /* the region is writable while we fill it; pages are mapped writable
-           (no read-only enforcement for program text yet). Segments may
-           share a page at their ends; the later one covers the rest. */
+        /* Segments may share a page at their ends: as with mmap, the later
+           one replaces the earlier's pages there (its file bytes are the
+           same ones). */
         uint64_t lo = PAGE_ROUND_DOWN(va), hi = PAGE_ROUND_UP(va + ph[i].p_memsz);
-        struct vma *have = uvm_find(p, lo);
-        if (have && have->end > lo)
-            lo = have->end;
-        if (lo < hi && uvm_add(p, lo, hi, prot | PROT_WRITE) < 0)
+        uvm_remove(p, lo, hi);
+        if (lo < hi && uvm_add(p, lo, hi, prot) < 0)
             return -ENOMEM;
-        if (load_bytes(p, ip, ph[i].p_offset, va, ph[i].p_filesz) < 0)
-            return -EIO;
+        int r = load_segment(p, ip, &ph[i], va);
+        if (r < 0)
+            return r;
         if (!out->phdr && eh.e_phoff >= ph[i].p_offset && eh.e_phoff < ph[i].p_offset + ph[i].p_filesz)
             out->phdr = va + (eh.e_phoff - ph[i].p_offset);
         if (va + ph[i].p_memsz > out->end)
@@ -182,11 +220,11 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     struct { uint16_t e_phnum; uint64_t e_entry; } eh = { (uint16_t)prog.phnum, prog.entry };
 
     /* the heap starts empty right after the image; brk() grows the region */
-    p->brk = PAGE_ROUND_UP(end);
-    p->heap = uvm_new(p, p->brk, p->brk, PROT_READ | PROT_WRITE);   /* empty until brk() */
-    if (!p->heap)
+    p->mm->brk = PAGE_ROUND_UP(end);
+    p->mm->heap = uvm_new(p, p->mm->brk, p->mm->brk, PROT_READ | PROT_WRITE);   /* empty until brk() */
+    if (!p->mm->heap)
         return -ENOMEM;
-    p->mmap_next = USER_STACK_TOP - USER_STACK_SIZE - PAGE_SIZE;
+    p->mm->mmap_next = USER_STACK_TOP - USER_STACK_SIZE - PAGE_SIZE;
 
     if (uvm_add(p, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_TOP, PROT_READ | PROT_WRITE) < 0)
         return -ENOMEM;

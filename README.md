@@ -8,7 +8,8 @@ different machines: an x86-64 PC and an ESP32.
 Status: **private, booting.** With gcc as the reference build, under QEMU:
 pxx compiles itself on Gibux byte-identical to the host build; Alpine's
 dynamic musl userland runs; dropbear serves ssh, including interactive
-sessions on a pty with job control; TCP/UDP/AF_UNIX sockets. The pxx
+sessions on a pty with job control; TCP/UDP/AF_UNIX sockets; threads;
+ext2 on a virtio disk, which can also be the root filesystem. The pxx
 build of the kernel waits on pxx features (pxx ticket
 feature-gibux-kernel-builds-with-pxx).
 
@@ -36,7 +37,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes, signals, ttys and ptys, ramfs + /proc, virtio-net, TCP/IP, AF_UNIX |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2 (a mount table; root on disk), virtio-net and virtio-blk, TCP/IP, AF_UNIX |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -47,6 +48,16 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
 
     tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX NETTEST
     tools/sshtest.sh kernel/build/gcc/gibux.elf     # Alpine + dropbear, ~/gibix/payload-hi
+    gcc -O2 -static -pthread -o threads user/threads.c
+    tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
+    # then boot thr.cpio as the initrd: "threads: ok"
+    tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
+    tools/roottest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox     # root=/dev/vda and switch_root
+
+Boot options (before `--`): `root=/dev/vda [ro]` mounts the disk's ext2 as
+`/` with no initramfs (devtmpfs moves onto its /dev; init is /sbin/init,
+/etc/init, /bin/init or /bin/sh, or `init=PATH`). An initramfs can instead
+mount the disk, `mount --move` /dev and /proc onto it, and `switch_root`.
 
 `trace=NAME` (or `trace=all`) on the kernel command line logs failing
 syscalls, with paths, and how programs exit.

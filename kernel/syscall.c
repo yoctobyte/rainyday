@@ -67,6 +67,8 @@
 #define SYS_set_tid_address 218
 #define SYS_clock_gettime   228
 #define SYS_exit_group      231
+#define SYS_futex           202
+#define SYS_set_robust_list 273
 #define SYS_openat          257
 #define SYS_mkdirat         258
 #define SYS_newfstatat      262
@@ -129,6 +131,9 @@
 #define SYS_setpriority     141
 #define SYS_prctl           157
 #define SYS_sync            162
+#define SYS_chroot          161
+#define SYS_mount           165
+#define SYS_umount2         166
 #define SYS_tkill           200
 #define SYS_sched_getaffinity 204
 #define SYS_clock_getres    229
@@ -209,15 +214,15 @@ struct file *fd_get(long fd)
 {
     if (fd < 0 || fd >= NFILE)
         return 0;
-    return current->files[fd];
+    return current->fdt->files[fd];
 }
 
 int fd_install(struct file *f, int lowest, int cloexec)
 {
     for (int fd = lowest; fd < NFILE; fd++)
-        if (!current->files[fd]) {
-            current->files[fd] = f;
-            current->cloexec[fd] = (uint8_t)(cloexec != 0);
+        if (!current->fdt->files[fd]) {
+            current->fdt->files[fd] = f;
+            current->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
             return fd;
         }
     return -EMFILE;
@@ -298,8 +303,8 @@ static long sys_close(long fd)
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    current->files[fd] = 0;
-    current->cloexec[fd] = 0;
+    current->fdt->files[fd] = 0;
+    current->fdt->cloexec[fd] = 0;
     file_close(f);
     return 0;
 }
@@ -494,13 +499,13 @@ struct linux_stat {
 static void fill_stat(struct inode *ip, struct linux_stat *st)
 {
     memset(st, 0, sizeof *st);
-    st->dev = 1;
+    st->dev = ip->dev ? ip->dev : 1;
     st->ino = ip->ino;
     st->nlink = ip->nlink;
     st->mode = ip->mode;
     st->size = (int64_t)ip->size;
     st->blksize = PAGE_SIZE;
-    st->blocks = (int64_t)(ip->npages * (PAGE_SIZE / 512));
+    st->blocks = (int64_t)(ip->sb ? ip->blocks : ip->npages * (PAGE_SIZE / 512));
     st->atime = st->mtime = st->ctime = ip->mtime;
     st->rdev = ip->rdev;
 }
@@ -760,6 +765,7 @@ static long sys_chmod(uint64_t path, uint32_t mode)
     if (r < 0)
         return r;
     ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
+    fs_changed(ip);
     return 0;
 }
 
@@ -771,6 +777,7 @@ static long sys_fchmod(long fd, uint32_t mode)
     if (f->kind != FILE_INODE)
         return -EPERM;
     f->inode->mode = (f->inode->mode & S_IFMT) | (mode & 07777);
+    fs_changed(f->inode);
     return 0;
 }
 
@@ -815,10 +822,10 @@ static long sys_dup2(long oldfd, long newfd)
         return -EBADF;
     if (oldfd == newfd)
         return newfd;
-    if (current->files[newfd])
-        file_close(current->files[newfd]);
-    current->files[newfd] = file_dup(f);
-    current->cloexec[newfd] = 0;
+    if (current->fdt->files[newfd])
+        file_close(current->fdt->files[newfd]);
+    current->fdt->files[newfd] = file_dup(f);
+    current->fdt->cloexec[newfd] = 0;
     return newfd;
 }
 
@@ -838,9 +845,9 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
         return nfd;
     }
     case F_GETFD:
-        return current->cloexec[fd];
+        return current->fdt->cloexec[fd];
     case F_SETFD:
-        current->cloexec[fd] = (uint8_t)(arg & 1);
+        current->fdt->cloexec[fd] = (uint8_t)(arg & 1);
         return 0;
     case F_GETFL:
         return f->flags;
@@ -858,8 +865,8 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
     if (!f)
         return -EBADF;
     switch (req) {
-    case FIOCLEX:  current->cloexec[fd] = 1; return 0;
-    case FIONCLEX: current->cloexec[fd] = 0; return 0;
+    case FIOCLEX:  current->fdt->cloexec[fd] = 1; return 0;
+    case FIONCLEX: current->fdt->cloexec[fd] = 0; return 0;
     case FIONBIO:
         if (!user_ok(arg, 4))
             return -EFAULT;
@@ -877,24 +884,24 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
 static long sys_brk(uint64_t addr)
 {
     struct proc *p = current;
-    struct vma *h = p->heap;
+    struct vma *h = p->mm->heap;
     if (addr < h->start)
-        return (long)p->brk;
+        return (long)p->mm->brk;
     uint64_t end = PAGE_ROUND_UP(addr);
     if (end > h->end) {
         /* the new part must not run into another region */
-        for (struct vma *v = p->vmas; v; v = v->next)
+        for (struct vma *v = p->mm->vmas; v; v = v->next)
             if (v != h && v->start < end && v->end > h->end)
-                return (long)p->brk;
+                return (long)p->mm->brk;
     } else {
         for (uint64_t va = end; va < h->end; va += PAGE_SIZE) {
-            uint64_t pa = vm_unmap(p->pml4, va);
+            uint64_t pa = vm_unmap(p->mm->pml4, va);
             if (pa)
                 frame_free(pa);
         }
     }
     h->end = end;
-    p->brk = addr;
+    p->mm->brk = addr;
     return (long)addr;
 }
 
@@ -936,10 +943,10 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             uvm_remove(p, va, va + len);
         }
     } else {
-        if (len > p->mmap_next || p->mmap_next - len < p->heap->end)
+        if (len > p->mm->mmap_next || p->mm->mmap_next - len < p->mm->heap->end)
             return -ENOMEM;
-        va = p->mmap_next - len;
-        p->mmap_next = va;
+        va = p->mm->mmap_next - len;
+        p->mm->mmap_next = va;
     }
     int vprot = (prot & 7) ? (prot & 7) : PROT_READ;   /* PROT_NONE: still reserved */
     if (ip)
@@ -1093,6 +1100,74 @@ static long sleep_ticks(uint64_t deadline, uint64_t rem)
         }
     }
     return 0;
+}
+
+/* a signal for one thread */
+static long sys_tkill(int tgid, int tid, int sig)
+{
+    if (sig < 0 || sig > NSIG)
+        return -EINVAL;
+    struct proc *t = proc_find(tid);
+    if (!t || t->state == P_ZOMBIE || (tgid > 0 && t->tgid != tgid))
+        return -ESRCH;
+    return sig ? signal_send(t, sig) : 0;
+}
+
+#define FUTEX_WAIT           0
+#define FUTEX_WAKE           1
+#define FUTEX_REQUEUE        3
+#define FUTEX_CMP_REQUEUE    4
+#define FUTEX_WAIT_BITSET    9
+#define FUTEX_WAKE_BITSET    10
+#define FUTEX_PRIVATE_FLAG   128
+#define FUTEX_CLOCK_REALTIME 256
+
+static long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2,
+                      uint32_t val3)
+{
+    int cmd = op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
+    switch (cmd) {
+    case FUTEX_WAIT:
+    case FUTEX_WAIT_BITSET: {
+        uint64_t tick = 0;
+        if (a3) {
+            if (!user_ok(a3, 16))
+                return -EFAULT;
+            const int64_t *ts = (const int64_t *)a3;
+            if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
+                return -EINVAL;
+            int64_t s = ts[0], ns = ts[1];
+            if (cmd == FUTEX_WAIT_BITSET) {     /* absolute */
+                struct timespec_k t;
+                now((op & FUTEX_CLOCK_REALTIME) ? 0 : 1, &t);
+                s -= t.sec;
+                ns -= t.nsec;
+                if (ns < 0) {
+                    ns += 1000000000;
+                    s--;
+                }
+                if (s < 0)
+                    return -ETIMEDOUT;
+            }
+            tick = ticks + ticks_for(s, ns);
+            if (tick == 0)
+                tick = 1;
+        }
+        return futex_wait(uaddr, val, tick, cmd == FUTEX_WAIT ? 0xFFFFFFFF : val3);
+    }
+    case FUTEX_WAKE:
+    case FUTEX_WAKE_BITSET:
+        return futex_wake(current->mm, uaddr, (int)val, cmd == FUTEX_WAKE ? 0xFFFFFFFF : val3);
+    case FUTEX_CMP_REQUEUE:
+        if ((uaddr & 3) || !uvm_range_ok(current, uaddr, 4))
+            return -EFAULT;
+        if (*(volatile uint32_t *)uaddr != val3)
+            return -EAGAIN;
+        /* fall through */
+    case FUTEX_REQUEUE:
+        return futex_requeue(uaddr, (int)val, uaddr2, (int)a3);
+    }
+    return -ENOSYS;
 }
 
 static long sys_nanosleep(uint64_t req, uint64_t rem)
@@ -1273,7 +1348,7 @@ static long sys_dup3(long oldfd, long newfd, int flags)
         return -EINVAL;
     long r = sys_dup2(oldfd, newfd);
     if (r >= 0)
-        current->cloexec[newfd] = (flags & O_CLOEXEC) != 0;
+        current->fdt->cloexec[newfd] = (flags & O_CLOEXEC) != 0;
     return r;
 }
 
@@ -1518,6 +1593,7 @@ static long sys_fchmodat(long dirfd, uint64_t path, uint32_t mode)
     if (r < 0)
         return r;
     ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
+    fs_changed(ip);
     return 0;
 }
 
@@ -1564,6 +1640,7 @@ static long sys_utimensat(long dirfd, uint64_t path, uint64_t times)
     } else {
         ip->mtime = (uint64_t)ts.sec;
     }
+    fs_changed(ip);
     return 0;
 }
 
@@ -1574,10 +1651,12 @@ struct statfs_k {
     int64_t f_namelen, f_frsize, f_flags, f_spare[4];
 };
 
-static long sys_statfs(uint64_t out)
+static long sys_statfs(struct inode *ip, uint64_t out)
 {
     if (!user_ok(out, sizeof(struct statfs_k)))
         return -EFAULT;
+    if (ip && mount_statfs(ip, (void *)out))
+        return 0;
     struct statfs_k *st = (struct statfs_k *)out;
     memset(st, 0, sizeof *st);
     st->f_type = 0x858458f6;            /* RAMFS_MAGIC */
@@ -1665,13 +1744,13 @@ static long dispatch(struct trapframe *tf)
     case 54:                 return 0;                 /* setsockopt: accepted */
     case 55:                 return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case SYS_fork:
-    case SYS_vfork:          return proc_fork(0, 0, 0);
-    case SYS_clone:          return proc_fork(a0, a1, a4);
+    case SYS_vfork:          return proc_fork(0, 0, 0, 0, 0);
+    case SYS_clone:          return proc_fork(a0, a1, a2, a3, a4);
     case SYS_execve:         return sys_execve(a0, a1, a2);
     case SYS_wait4:          return proc_wait4((int)a0, a1, (int)a2);
     case SYS_kill:           return sys_kill((int)a0, (int)a1);
-    case SYS_tkill:          return sys_kill((int)a0, (int)a1);
-    case SYS_tgkill:         return sys_kill((int)a1, (int)a2);
+    case SYS_tkill:          return sys_tkill(-1, (int)a0, (int)a1);
+    case SYS_tgkill:         return sys_tkill((int)a0, (int)a1, (int)a2);
     case SYS_rt_sigaction:   return sys_rt_sigaction((int)a0, a1, a2, a3);
     case SYS_rt_sigprocmask: return sys_rt_sigprocmask((int)a0, a1, a2, a3);
     case SYS_rt_sigreturn:   return sys_rt_sigreturn(tf);
@@ -1733,17 +1812,33 @@ static long dispatch(struct trapframe *tf)
     case SYS_utimensat:      return sys_utimensat((long)(int)a0, a1, a2);
     case SYS_utimes:
     case SYS_futimesat:      return 0;
-    case SYS_statfs:         return sys_statfs(a1);
-    case SYS_fstatfs:        return sys_statfs(a1);
+    case SYS_statfs: {
+        struct inode *ip = 0;
+        if (!user_path(a0))
+            return -EFAULT;
+        int r = fs_lookup(current->cwd, (const char *)a0, &ip);
+        if (r < 0)
+            return r;
+        return sys_statfs(ip, a1);
+    }
+    case SYS_fstatfs: {
+        struct file *f = fd_get((long)a0);
+        if (!f)
+            return -EBADF;
+        return sys_statfs(f->inode, a1);
+    }
+    case SYS_chroot:         return sys_chroot(a0);
+    case SYS_mount:          return sys_mount(a0, a1, a2, a3, a4);
+    case SYS_umount2:        return sys_umount(a0, (int)a1);
+    case SYS_sync:
+    case SYS_syncfs:
+    case SYS_fsync:
+    case SYS_fdatasync:      return sys_sync();
     case SYS_chown:
     case SYS_fchown:
     case SYS_lchown:
     case SYS_fchownat:
     case SYS_flock:
-    case SYS_fsync:
-    case SYS_fdatasync:
-    case SYS_sync:
-    case SYS_syncfs:
     case SYS_madvise:
     case SYS_prctl:
     case SYS_setpriority:
@@ -1798,7 +1893,14 @@ static long dispatch(struct trapframe *tf)
     case SYS_brk:            return sys_brk(a0);
     case SYS_mmap:           return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
     case SYS_munmap:         return sys_munmap(a0, a1);
-    case SYS_mprotect:       return 0;  /* pages stay as mapped */
+    case SYS_mprotect: {
+        if (a0 & (PAGE_SIZE - 1))
+            return -EINVAL;
+        if (a1 == 0)
+            return 0;
+        int r = uvm_protect(current, a0, a0 + a1, (int)a2 & 7);
+        return r == -1 ? -ENOMEM : r < 0 ? -ENOMEM : 0;
+    }
     case SYS_getrlimit:      return sys_getrlimit((int)a0, a1);
     case SYS_prlimit64:      return a2 ? -EPERM : (a3 ? sys_getrlimit((int)a1, a3) : 0);
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
@@ -1808,15 +1910,24 @@ static long dispatch(struct trapframe *tf)
     case SYS_getrandom:      return sys_getrandom(a0, a1);
     case SYS_sigaltstack:    return 0;  /* handlers run on the normal stack */
     case SYS_set_tid_address:
-    case SYS_getpid:
+        current->clear_child_tid = a0;
+        return current->pid;
+    case SYS_getpid:         return current->tgid;
     case SYS_gettid:         return current->pid;
-    case SYS_getppid:        return current->parent ? current->parent->pid : 0;
+    case SYS_getppid: {
+        struct proc *l = proc_leader(current);
+        return l->parent ? l->parent->tgid : 0;
+    }
+    case SYS_futex:          return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
+    case SYS_set_robust_list: return 0;   /* robust futexes: not kept */
+    case 334:                                   /* rseq */
+    case 435:                return -ENOSYS;    /* clone3: libcs fall back to clone */
     case SYS_getuid:
     case SYS_getgid:
     case SYS_geteuid:
     case SYS_getegid:        return 0;
-    case SYS_exit:
-    case SYS_exit_group:     proc_exit((int)a0);
+    case SYS_exit:           proc_exit((int)a0);
+    case SYS_exit_group:     proc_exit_group((int)a0);
     }
     kprintf("gibux: pid %d (%s): unsupported syscall %lu (%#lx, %#lx, %#lx)\n",
             current->pid, current->name, tf->rax, a0, a1, a2);

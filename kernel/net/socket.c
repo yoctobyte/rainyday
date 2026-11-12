@@ -345,7 +345,7 @@ long sys_socketpair(int domain, int type, int proto, uint64_t sv)
     long fb = install_socket(b, flags);
     if (fb < 0) {
         struct file *f = fd_get(fa);
-        current->files[fa] = 0;
+        current->fdt->files[fa] = 0;
         file_close(f);
         return fb;
     }

@@ -74,8 +74,31 @@ struct k_sigaction {
 
 #define SIGBIT(s) (1UL << ((s) - 1))
 
+/* the parts of a process its threads share (CLONE_VM, CLONE_FILES, CLONE_SIGHAND) */
+struct mm {
+    int refs;
+    uint64_t pml4;              /* physical */
+    struct vma *vmas;
+    struct vma *heap;           /* the brk region, grown by brk() */
+    uint64_t brk;
+    uint64_t mmap_next;         /* anonymous mmaps are placed below this (top-down) */
+};
+
+struct fdtable {
+    int refs;
+    struct file *files[NFILE];
+    uint8_t cloexec[NFILE];
+};
+
+struct sighand {
+    int refs;
+    struct k_sigaction act[NSIG + 1];
+};
+
 struct proc {
-    int pid;
+    int pid;                    /* the thread id */
+    int tgid;                   /* the process id: the first thread's pid */
+    uint64_t clear_child_tid;   /* zeroed and futex-woken when the thread exits */
     int pgid, sid;
     enum proc_state state;
     struct proc *parent;
@@ -93,16 +116,12 @@ struct proc {
     long sys_nr;                /* the syscall being run, for restarts */
 
     /* memory */
-    uint64_t pml4;              /* physical */
-    struct vma *vmas;
-    struct vma *heap;           /* the brk region, grown by brk() */
-    uint64_t brk;
-    uint64_t mmap_next;         /* anonymous mmaps are placed below this (top-down) */
+    struct mm *mm;              /* the address space, shared by threads */
 
     /* files */
-    struct file *files[NFILE];
-    uint8_t cloexec[NFILE];
+    struct fdtable *fdt;        /* descriptors, shared by threads */
     struct inode *cwd;
+    struct inode *root;         /* chroot; 0: the system root */
     uint32_t umask;
     struct tty *ctty;           /* the controlling terminal */
 
@@ -110,9 +129,18 @@ struct proc {
     uint64_t sig_pending, sig_blocked;
     uint64_t saved_mask;        /* rt_sigsuspend: the mask to restore */
     int has_saved_mask;
-    struct k_sigaction sigact[NSIG + 1];
+    struct sighand *sighand;    /* signal actions, shared by threads */
 
     int exit_status;            /* wait(2) encoding, valid when P_ZOMBIE */
+    int group_exit, group_status;   /* the first thread: exit_group or a fatal signal ran */
+    int reap_self;              /* a zombie nobody waits for (a thread): freed at once */
+    struct proc *vfork_parent;  /* CLONE_VFORK: wake it on exec or exit */
+    int vfork_done;
+    /* futex wait */
+    struct mm *futex_mm;
+    uint64_t futex_addr;
+    uint32_t futex_bitset;
+    int futex_woken;
     /* job control: a stop or continue the parent has not collected */
     int stop_sig;
     int job_report;             /* JOB_STOPPED, JOB_CONTINUED or 0 */
@@ -140,6 +168,13 @@ int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max);
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
 void uvm_free_all(struct proc *p);
 int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages */
+int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
+struct mm *mm_new(void);
+long futex_wait(uint64_t uaddr, uint32_t val, uint64_t tick, uint32_t bitset);
+long futex_wake(struct mm *mm, uint64_t uaddr, int n, uint32_t bitset);
+long futex_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2);
+struct proc *proc_leader(struct proc *p);       /* the first thread of p's process */
+int signal_send_process(struct proc *p, int sig);   /* to some thread of p's process */
 
 /* Load the static ELF64 executable ip into p's (empty) address space and
    build the initial stack. Fills in the entry point and the stack pointer. */
@@ -152,13 +187,15 @@ void scheduler(void) __attribute__((noreturn));
 void sched(void);                       /* give up the CPU (state already set) */
 void yield(void);
 int sleep_on(void *chan);               /* -EINTR when a signal is pending */
+void sleep_nointr(void *chan);                 /* until a wakeup (or any signal); loop */
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
 void timer_tick(int from_user);
 struct proc *proc_find(int pid);
-void proc_exit(int status) __attribute__((noreturn));     /* exit(status) */
+void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
+void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
-long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t tls);
+long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls);
 long proc_execve(const char *path, char *const argv[], char *const envp[]);
 long proc_wait4(int pid, uint64_t status_va, int options);
 

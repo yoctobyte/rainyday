@@ -72,14 +72,130 @@ static struct proc *proc_alloc(void)
     p->pid = next_pid++;
     p->umask = 022;
     p->start_tick = ticks;
+    p->tgid = p->pid;
     p->state = P_EMBRYO;
-    procfs_add(p);
     return p;
+}
+
+/* ---- the shared parts ---- */
+
+static void free_vma_list(struct vma *v)
+{
+    while (v) {
+        struct vma *next = v->next;
+        kfree(v);
+        v = next;
+    }
+}
+
+struct mm *mm_new(void)
+{
+    struct mm *m = kzalloc(sizeof *m);
+    if (!m)
+        return 0;
+    m->refs = 1;
+    m->pml4 = vm_create();
+    if (!m->pml4) {
+        kfree(m);
+        return 0;
+    }
+    return m;
+}
+
+/* the caller is not running on m's page tables */
+static void mm_put(struct mm *m)
+{
+    if (!m || --m->refs > 0)
+        return;
+    vm_destroy(m->pml4);
+    free_vma_list(m->vmas);
+    kfree(m);
+}
+
+static struct fdtable *fdt_copy(struct fdtable *src)
+{
+    struct fdtable *t = kzalloc(sizeof *t);
+    if (!t)
+        return 0;
+    t->refs = 1;
+    if (src)
+        for (int i = 0; i < NFILE; i++)
+            if (src->files[i]) {
+                t->files[i] = file_dup(src->files[i]);
+                t->cloexec[i] = src->cloexec[i];
+            }
+    return t;
+}
+
+static void fdt_put(struct fdtable *t)
+{
+    if (!t || --t->refs > 0)
+        return;
+    for (int i = 0; i < NFILE; i++)
+        if (t->files[i])
+            file_close(t->files[i]);
+    kfree(t);
+}
+
+static struct sighand *sighand_copy(struct sighand *src)
+{
+    struct sighand *h = kzalloc(sizeof *h);
+    if (!h)
+        return 0;
+    h->refs = 1;
+    if (src)
+        memcpy(h->act, src->act, sizeof h->act);
+    return h;
+}
+
+static void sighand_put(struct sighand *h)
+{
+    if (h && --h->refs == 0)
+        kfree(h);
+}
+
+struct proc *proc_leader(struct proc *p)
+{
+    if (p->tgid == p->pid)
+        return p;
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED && procs[i].pid == p->tgid)
+            return &procs[i];
+    return p;
+}
+
+static int live(struct proc *q)
+{
+    return q->state != P_UNUSED && q->state != P_EMBRYO && q->state != P_ZOMBIE;
+}
+
+/* threads of process tgid still running, other than except */
+static int group_alive(int tgid, struct proc *except)
+{
+    int n = 0;
+    for (int i = 0; i < NPROC; i++)
+        if (&procs[i] != except && procs[i].tgid == tgid && live(&procs[i]))
+            n++;
+    return n;
+}
+
+static void vfork_release(struct proc *p)
+{
+    if (p->vfork_parent) {
+        p->vfork_parent->vfork_done = 1;
+        wakeup(&p->vfork_parent->vfork_done);
+        p->vfork_parent = 0;
+    }
 }
 
 static void proc_free(struct proc *p)
 {
-    procfs_remove(p->pid);
+    if (p->pid == p->tgid)
+        procfs_remove(p->pid);
+    fdt_put(p->fdt);
+    p->fdt = 0;
+    sighand_put(p->sighand);
+    p->sighand = 0;
     kfree(p->kstack);
     p->kstack = 0;
     p->state = P_UNUSED;
@@ -116,13 +232,15 @@ void scheduler(void)
         p->state = P_RUNNING;
         current = p;
         need_resched = 0;
-        vm_switch(p->pml4);
+        vm_switch(p->mm->pml4);
         cpu_set_kernel_stack(p->kstack_top);
         fxrstor(p->fx);
         wrmsr(MSR_FS_BASE, p->fs_base);
         wrmsr(MSR_GS_BASE, p->gs_base);
         swtch(&scheduler_ctx, p->ctx);
         current = 0;
+        if (p->state == P_ZOMBIE && p->reap_self)
+            proc_free(p);               /* off its stack now */
     }
 }
 
@@ -153,6 +271,16 @@ int sleep_until(void *chan, uint64_t tick)
     p->chan = 0;
     p->wake_tick = 0;
     return signal_pending(p) ? -EINTR : 0;
+}
+
+/* a sleep signals do not end (the caller loops on its condition) */
+void sleep_nointr(void *chan)
+{
+    struct proc *p = current;
+    p->chan = chan;
+    p->state = P_SLEEPING;
+    sched();
+    p->chan = 0;
 }
 
 int sleep_on(void *chan)
@@ -211,19 +339,24 @@ static void start_user(struct proc *p, uint64_t entry, uint64_t user_rsp)
 
 /* ---- exit and wait ------------------------------------------------- */
 
-static void free_vma_list(struct vma *v)
-{
-    while (v) {
-        struct vma *next = v->next;
-        kfree(v);
-        v = next;
-    }
-}
-
-static void do_exit(int wstatus) __attribute__((noreturn));
-static void do_exit(int wstatus)
+static void do_exit(int wstatus, int group) __attribute__((noreturn));
+static void do_exit(int wstatus, int group)
 {
     struct proc *p = current;
+    struct proc *l = proc_leader(p);
+    if (group) {
+        /* the whole process goes: the other threads get SIGKILL */
+        if (!l->group_exit) {
+            l->group_exit = 1;
+            l->group_status = wstatus;
+        }
+        for (int i = 0; i < NPROC; i++)
+            if (&procs[i] != p && procs[i].tgid == p->tgid && live(&procs[i]))
+                signal_send(&procs[i], SIGKILL);
+    }
+    if (l->group_exit)
+        wstatus = l->group_status;
+    int last = group_alive(p->tgid, p) == 0;
     if (p == initproc) {
         int code = (wstatus & 0x7F) ? 128 + (wstatus & 0x7F) : (wstatus >> 8) & 0xFF;
         kprintf("gibux: pid 1 exited with status %d\n", code);
@@ -233,27 +366,45 @@ static void do_exit(int wstatus)
         kprintf("trace: %d %s: exit %s %d\n", p->pid, p->name,
                 (wstatus & 0x7F) ? "signal" : "status",
                 (wstatus & 0x7F) ? (wstatus & 0x7F) : (wstatus >> 8) & 0xFF);
-    for (int i = 0; i < NFILE; i++)
-        if (p->files[i]) {
-            file_close(p->files[i]);
-            p->files[i] = 0;
-        }
-    p->cwd = 0;
-    /* the controlling process of a terminal hangs it up */
-    if (p->ctty && p->sid == p->pid && p->ctty->sid == p->sid) {
-        signal_send_group(p->ctty->fg_pgrp, SIGHUP);
-        p->ctty->sid = 0;
+    /* a thread's exit wakes whoever joins it */
+    if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
+        *(int32_t *)p->clear_child_tid = 0;
+        futex_wake(p->mm, p->clear_child_tid, 1, 0xFFFFFFFF);
     }
-    p->ctty = 0;
+    vfork_release(p);
+    fdt_put(p->fdt);
+    p->fdt = 0;
+    sighand_put(p->sighand);
+    p->sighand = 0;
+    p->cwd = 0;
+    p->root = 0;
+    /* the controlling process of a terminal hangs it up */
+    if (last && l->ctty && l->sid == l->pid && l->ctty->sid == l->sid) {
+        signal_send_group(l->ctty->fg_pgrp, SIGHUP);
+        l->ctty->sid = 0;
+    }
+    if (last) {
+        l->ctty = 0;
+        p->ctty = 0;
+    }
     /* free the user half from the kernel's own page tables */
     vm_switch(vm_kernel_pml4());
-    vm_destroy(p->pml4);
-    p->pml4 = 0;
-    uvm_free_all(p);
+    mm_put(p->mm);
+    p->mm = 0;
+
+    p->exit_status = wstatus;
+    p->state = P_ZOMBIE;
+    if (p != l || !p->parent)
+        p->reap_self = 1;               /* a thread: nobody waits for it */
+    if (!last) {
+        sched();
+        panic("a zombie ran");
+    }
+    l->exit_status = wstatus;
 
     int orphan_zombie = 0;
     for (int i = 0; i < NPROC; i++)
-        if (procs[i].state != P_UNUSED && procs[i].parent == p) {
+        if (procs[i].state != P_UNUSED && procs[i].parent == l) {
             procs[i].parent = initproc;
             if (procs[i].state == P_ZOMBIE)
                 orphan_zombie = 1;
@@ -267,11 +418,9 @@ static void do_exit(int wstatus)
     if (orphan_zombie)
         wakeup(initproc);
 
-    p->exit_status = wstatus;
-    p->state = P_ZOMBIE;
-    if (p->parent) {
-        signal_send(p->parent, SIGCHLD);
-        wakeup(p->parent);
+    if (l->parent) {
+        signal_send_process(l->parent, SIGCHLD);
+        wakeup(l->parent);
     }
     sched();
     panic("a zombie ran");
@@ -279,12 +428,17 @@ static void do_exit(int wstatus)
 
 void proc_exit(int status)
 {
-    do_exit((status & 0xFF) << 8);
+    do_exit((status & 0xFF) << 8, 0);
+}
+
+void proc_exit_group(int status)
+{
+    do_exit((status & 0xFF) << 8, 1);
 }
 
 void proc_kill_self(int sig)
 {
-    do_exit(sig & 0x7F);
+    do_exit(sig & 0x7F, 1);
 }
 
 #define WNOHANG    1
@@ -304,8 +458,8 @@ static int wait_match(struct proc *q, int pid, struct proc *p)
 
 long proc_wait4(int pid, uint64_t status_va, int options)
 {
-    struct proc *p = current;
-    if (status_va && !uvm_range_ok(p, status_va, 4))
+    struct proc *me = current, *p = proc_leader(current);
+    if (status_va && !uvm_range_ok(me, status_va, 4))
         return -EFAULT;
     for (;;) {
         int have = 0;
@@ -315,7 +469,7 @@ long proc_wait4(int pid, uint64_t status_va, int options)
                 !wait_match(q, pid, p))
                 continue;
             have = 1;
-            if (q->state == P_ZOMBIE) {
+            if (q->state == P_ZOMBIE && !group_alive(q->tgid, q)) {
                 int id = q->pid;
                 if (status_va)
                     *(int32_t *)status_va = q->exit_status;
@@ -341,47 +495,88 @@ long proc_wait4(int pid, uint64_t status_va, int options)
             return 0;
         if (sleep_on(p) < 0)
             return -EINTR;
+        if (me != p && signal_pending(me))
+            return -EINTR;
     }
 }
 
 /* ---- fork ---------------------------------------------------------- */
 
-#define CLONE_VM      0x00000100
-#define CLONE_VFORK   0x00004000
-#define CLONE_THREAD  0x00010000
-#define CLONE_SETTLS  0x00080000
+#define CLONE_VM             0x00000100
+#define CLONE_FS             0x00000200
+#define CLONE_FILES          0x00000400
+#define CLONE_SIGHAND        0x00000800
+#define CLONE_PARENT         0x00008000
+#define CLONE_VFORK          0x00004000
+#define CLONE_THREAD         0x00010000
+#define CLONE_SETTLS         0x00080000
+#define CLONE_PARENT_SETTID  0x00100000
+#define CLONE_CHILD_CLEARTID 0x00200000
+#define CLONE_CHILD_SETTID   0x01000000
 
-long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t tls)
+/* fork, vfork and clone: a new process, or a new thread of this one */
+long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls)
 {
-    struct proc *p = current;
-    if ((flags & CLONE_THREAD) || ((flags & CLONE_VM) && !(flags & CLONE_VFORK)))
-        return -ENOSYS;                 /* threads: not yet */
+    struct proc *p = current, *l = proc_leader(current);
+    if ((flags & CLONE_THREAD) && !(flags & CLONE_SIGHAND))
+        return -EINVAL;
+    if ((flags & CLONE_SIGHAND) && !(flags & CLONE_VM))
+        return -EINVAL;
+    if ((flags & CLONE_PARENT_SETTID) && !uvm_range_ok(p, ptid, 4))
+        return -EFAULT;
     struct proc *c = proc_alloc();
     if (!c)
         return -EAGAIN;
-    c->pml4 = vm_create();
-    if (!c->pml4 || uvm_copy(c, p) < 0) {
-        if (c->pml4)
-            vm_destroy(c->pml4);
-        uvm_free_all(c);
+    if (flags & CLONE_VM) {
+        c->mm = p->mm;
+        c->mm->refs++;
+    } else {
+        c->mm = mm_new();
+        if (!c->mm || uvm_copy(c, p) < 0) {
+            if (c->mm)
+                mm_put(c->mm);
+            c->mm = 0;
+            proc_free(c);
+            return -ENOMEM;
+        }
+        c->mm->brk = p->mm->brk;
+        c->mm->mmap_next = p->mm->mmap_next;
+    }
+    if (flags & CLONE_FILES) {
+        c->fdt = p->fdt;
+        c->fdt->refs++;
+    } else {
+        c->fdt = fdt_copy(p->fdt);
+    }
+    if (flags & CLONE_SIGHAND) {
+        c->sighand = p->sighand;
+        c->sighand->refs++;
+    } else {
+        c->sighand = sighand_copy(p->sighand);
+    }
+    if (!c->fdt || !c->sighand) {
+        vm_switch(p->mm->pml4);
+        mm_put(c->mm);
         proc_free(c);
         return -ENOMEM;
     }
-    c->brk = p->brk;
-    c->mmap_next = p->mmap_next;
-    for (int i = 0; i < NFILE; i++)
-        if (p->files[i]) {
-            c->files[i] = file_dup(p->files[i]);
-            c->cloexec[i] = p->cloexec[i];
-        }
+    if (flags & CLONE_THREAD) {
+        c->tgid = p->tgid;
+        c->parent = 0;                  /* threads are not waited for */
+    } else {
+        c->parent = (flags & CLONE_PARENT) ? l->parent : l;
+        procfs_add(c);
+    }
     c->cwd = p->cwd;
+    c->root = p->root;
     c->umask = p->umask;
-    c->ctty = p->ctty;
+    c->ctty = l->ctty;
     c->pgid = p->pgid;
     c->sid = p->sid;
-    c->parent = p;
     memcpy(c->name, p->name, sizeof c->name);
-    memcpy(c->sigact, p->sigact, sizeof c->sigact);
+    memcpy(c->cmdline, p->cmdline, sizeof c->cmdline);
+    c->cmdline_len = p->cmdline_len;
+    memcpy(c->exe, p->exe, sizeof c->exe);
     c->sig_blocked = p->sig_blocked;
 
     fxsave(p->fx);
@@ -392,8 +587,25 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t tls)
     c->tf->rax = 0;
     if (child_stack)
         c->tf->rsp = child_stack;
+    if (flags & CLONE_PARENT_SETTID)
+        *(int32_t *)ptid = c->pid;
+    if ((flags & CLONE_CHILD_SETTID) && (flags & CLONE_VM) && uvm_range_ok(p, ctid, 4))
+        *(int32_t *)ctid = c->pid;
+    if (flags & CLONE_CHILD_CLEARTID)
+        c->clear_child_tid = ctid;
+    int pid = c->pid;
+    if (flags & CLONE_VFORK) {
+        c->vfork_parent = p;
+        p->vfork_done = 0;
+    }
     c->state = P_RUNNABLE;
-    return c->pid;
+    if (flags & CLONE_VFORK) {
+        /* the parent waits until the child has exec'd or exited */
+        while (!p->vfork_done)
+            if (sleep_on(&p->vfork_done) < 0)
+                break;
+    }
+    return pid;
 }
 
 /* ---- execve -------------------------------------------------------- */
@@ -524,38 +736,53 @@ static long do_exec(struct proc *p, const char *path, char *const argv[], char *
 
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
-    uint64_t old_pml4 = p->pml4;
-    struct vma *old_vmas = p->vmas, *old_heap = p->heap;
-    uint64_t old_brk = p->brk, old_mmap = p->mmap_next;
-    p->pml4 = vm_create();
-    p->vmas = 0;
-    p->heap = 0;
+    struct mm *old = p->mm;
+    p->mm = mm_new();
     uint64_t entry, user_rsp;
-    r = p->pml4 ? elf_exec(p, ip, run_argv, envp, &entry, &user_rsp) : -ENOMEM;
+    r = p->mm ? elf_exec(p, ip, run_argv, envp, &entry, &user_rsp) : -ENOMEM;
     if (r < 0) {
-        if (p->pml4)
-            vm_destroy(p->pml4);
-        uvm_free_all(p);
-        p->pml4 = old_pml4;
-        p->vmas = old_vmas;
-        p->heap = old_heap;
-        p->brk = old_brk;
-        p->mmap_next = old_mmap;
+        mm_put(p->mm);
+        p->mm = old;
         goto out;
     }
-    vm_switch(p->pml4);
-    vm_destroy(old_pml4);
-    free_vma_list(old_vmas);
+    vm_switch(p->mm->pml4);
+    if (old) {
+        /* the other threads go; their process is now this image */
+        for (int i = 0; i < NPROC; i++) {
+            struct proc *q = &procs[i];
+            if (q != p && q->tgid == p->tgid && live(q)) {
+                q->tgid = q->pid;
+                q->parent = 0;
+                signal_send(q, SIGKILL);
+            }
+        }
+        mm_put(old);
+    }
+    vfork_release(p);
+    if (p->fdt->refs > 1) {
+        struct fdtable *t = fdt_copy(p->fdt);
+        if (t) {
+            fdt_put(p->fdt);
+            p->fdt = t;
+        }
+    }
+    if (p->sighand->refs > 1) {
+        struct sighand *h = sighand_copy(p->sighand);
+        if (h) {
+            sighand_put(p->sighand);
+            p->sighand = h;
+        }
+    }
 
     for (int i = 0; i < NFILE; i++)
-        if (p->files[i] && p->cloexec[i]) {
-            file_close(p->files[i]);
-            p->files[i] = 0;
-            p->cloexec[i] = 0;
+        if (p->fdt->files[i] && p->fdt->cloexec[i]) {
+            file_close(p->fdt->files[i]);
+            p->fdt->files[i] = 0;
+            p->fdt->cloexec[i] = 0;
         }
     for (int s = 1; s <= NSIG; s++)
-        if (p->sigact[s].handler != SIG_IGN)
-            memset(&p->sigact[s], 0, sizeof p->sigact[s]);
+        if (p->sighand->act[s].handler != SIG_IGN)
+            memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     set_name(p, path);
     {
         size_t k = 0;
@@ -567,6 +794,10 @@ static long do_exec(struct proc *p, const char *path, char *const argv[], char *
             k += len;
         }
         p->cmdline_len = (int)k;
+    }
+    /* /proc/<pid>/exe: the program loaded (a script's interpreter), by the
+       name it has; else the path as given, made absolute */
+    if (fs_name(ip, p->exe, sizeof p->exe) < 0) {
         size_t plen = strlen(path);
         if (path[0] == '/' || fs_path(p->cwd, p->exe, sizeof p->exe) < 0) {
             p->exe[0] = 0;
@@ -624,15 +855,17 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
         panic("init: out of memory");
     initproc = p;
     p->pgid = p->sid = p->pid;
-    p->pml4 = vm_create();
-    if (!p->pml4)
+    p->fdt = fdt_copy(0);
+    p->sighand = sighand_copy(0);
+    if (!p->fdt || !p->sighand)
         panic("init: out of memory");
+    procfs_add(p);
     p->cwd = fs_root();
     if (cwd && fs_lookup(fs_root(), cwd, &p->cwd) < 0)
         panic("init: no such working directory");
-    p->files[0] = file_console();
-    p->files[1] = file_console();
-    p->files[2] = file_console();
+    p->fdt->files[0] = file_console();
+    p->fdt->files[1] = file_console();
+    p->fdt->files[2] = file_console();
     p->ctty = &console_tty;
     console_tty.fg_pgrp = p->pgid;
     console_tty.sid = p->sid;
@@ -647,3 +880,61 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     kprintf("gibux: starting %s (pid 1)\n", path);
 }
 
+
+/* ---- futexes ------------------------------------------------------- */
+
+/* Sleep while *uaddr == val, until a wake on (mm, uaddr), a signal or the
+   tick (0: no timeout). */
+long futex_wait(uint64_t uaddr, uint32_t val, uint64_t tick, uint32_t bitset)
+{
+    struct proc *p = current;
+    if ((uaddr & 3) || !uvm_range_ok(p, uaddr, 4))
+        return -EFAULT;
+    if (*(volatile uint32_t *)uaddr != val)
+        return -EAGAIN;
+    if (bitset == 0)
+        return -EINVAL;
+    p->futex_mm = p->mm;
+    p->futex_addr = uaddr;
+    p->futex_bitset = bitset;
+    p->futex_woken = 0;
+    int r = sleep_until(&p->futex_woken, tick);
+    p->futex_mm = 0;
+    if (p->futex_woken)
+        return 0;
+    if (r < 0)
+        return -EINTR;
+    return -ETIMEDOUT;
+}
+
+long futex_wake(struct mm *mm, uint64_t uaddr, int n, uint32_t bitset)
+{
+    int woken = 0;
+    for (int i = 0; i < NPROC && woken < n; i++) {
+        struct proc *q = &procs[i];
+        if (q->state == P_SLEEPING && q->futex_mm == mm && q->futex_addr == uaddr &&
+            (q->futex_bitset & bitset)) {
+            q->futex_woken = 1;
+            q->futex_mm = 0;
+            q->state = P_RUNNABLE;
+            woken++;
+        }
+    }
+    return woken;
+}
+
+/* wake n waiters on uaddr; move up to n2 of the rest to uaddr2 */
+long futex_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2)
+{
+    struct mm *mm = current->mm;
+    long woken = futex_wake(mm, uaddr, n, 0xFFFFFFFF);
+    int moved = 0;
+    for (int i = 0; i < NPROC && moved < n2; i++) {
+        struct proc *q = &procs[i];
+        if (q->state == P_SLEEPING && q->futex_mm == mm && q->futex_addr == uaddr) {
+            q->futex_addr = uaddr2;
+            moved++;
+        }
+    }
+    return woken + moved;
+}

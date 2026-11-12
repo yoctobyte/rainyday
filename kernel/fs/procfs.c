@@ -20,7 +20,7 @@ extern uint64_t boot_epoch;
 static void mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip;
-    if (fs_create(fs_root(), path, mode, &ip) < 0 && !ip)
+    if (fs_create(mount_procroot(), path, mode, &ip) < 0 && !ip)
         return;
     ip->gen = gen;
     ip->arg = arg;
@@ -91,17 +91,15 @@ static long gen_version(struct inode *ip, char *buf, size_t n)
 static long gen_mounts(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
-    long len = 0;
-    APPEND("rootfs / rootfs rw 0 0\n");
-    APPEND("proc /proc proc rw 0 0\n");
-    return len;
+    return mount_describe(buf, n);
 }
 
 static long gen_filesystems(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    APPEND("nodev\trootfs\nnodev\tramfs\nnodev\tproc\n");
+    APPEND("nodev\trootfs\nnodev\tramfs\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tproc\n"
+           "nodev\tdevpts\n\text2\n\text3\n\text4\n");
     return len;
 }
 
@@ -137,7 +135,7 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
 static long gen_self(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
-    return ksnprintf(buf, n, "/proc/%d", current ? current->pid : 1);
+    return ksnprintf(buf, n, "%d", current ? current->pid : 1);
 }
 
 /* ---- per process ---- */
@@ -158,12 +156,12 @@ static void mem_usage(struct proc *p, uint64_t *vsize, uint64_t *rss)
 {
     *vsize = 0;
     *rss = 0;
-    if (!p->pml4)
+    if (!p->mm)
         return;
-    for (struct vma *v = p->vmas; v; v = v->next) {
+    for (struct vma *v = p->mm->vmas; v; v = v->next) {
         *vsize += v->end - v->start;
         for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
-            if (vm_lookup(p->pml4, va))
+            if (vm_lookup(p->mm->pml4, va))
                 (*rss)++;
     }
 }
@@ -252,7 +250,7 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg >> 8);
     int fd = ip->arg & 0xFF;
-    struct file *f = p && fd < NFILE ? p->files[fd] : 0;
+    struct file *f = p && p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
     if (!f)
         return ksnprintf(buf, n, "(closed)");
     if ((f->kind == FILE_CONSOLE || f->kind == FILE_PTM || f->kind == FILE_PIPE) && f->inode &&
@@ -283,7 +281,7 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
         fd = fd * 10 + (name[i] - '0');
     }
     struct proc *p = proc_find(dir->arg);
-    if (!p || fd >= NFILE || !p->files[fd])
+    if (!p || !p->fdt || fd >= NFILE || !p->fdt->files[fd])
         return -ENOENT;
     struct inode *ip = &fdlink_pool[fdlink_next++ % FDLINKS];
     memset(ip, 0, sizeof *ip);
@@ -301,11 +299,11 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
                    uint32_t *mode)
 {
     struct proc *p = proc_find(dir->arg);
-    if (!p)
+    if (!p || !p->fdt)
         return -1;
     uint64_t seen = 0;
     for (int fd = 0; fd < NFILE; fd++) {
-        if (!p->files[fd])
+        if (!p->fdt->files[fd])
             continue;
         if (seen++ == index) {
             ksnprintf(name, n, "%d", fd);
@@ -320,17 +318,17 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
 void procfs_init(void)
 {
     struct inode *ip;
-    fs_create(fs_root(), "/proc", S_IFDIR | 0555, &ip);
-    mkgen("/proc/meminfo", S_IFREG | 0444, gen_meminfo, 0);
-    mkgen("/proc/uptime", S_IFREG | 0444, gen_uptime, 0);
-    mkgen("/proc/loadavg", S_IFREG | 0444, gen_loadavg, 0);
-    mkgen("/proc/version", S_IFREG | 0444, gen_version, 0);
-    mkgen("/proc/mounts", S_IFREG | 0444, gen_mounts, 0);
-    mkgen("/proc/filesystems", S_IFREG | 0444, gen_filesystems, 0);
-    mkgen("/proc/cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
-    mkgen("/proc/stat", S_IFREG | 0444, gen_stat, 0);
-    mkgen("/proc/self", S_IFLNK | 0777, gen_self, 0);
-    fs_symlink(fs_root(), "/etc/mtab", "/proc/mounts");
+    mkgen("meminfo", S_IFREG | 0444, gen_meminfo, 0);
+    mkgen("uptime", S_IFREG | 0444, gen_uptime, 0);
+    mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
+    mkgen("version", S_IFREG | 0444, gen_version, 0);
+    mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
+    mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
+    mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
+    mkgen("stat", S_IFREG | 0444, gen_stat, 0);
+    mkgen("self", S_IFLNK | 0777, gen_self, 0);
+    if (fs_lookup(fs_rootfs(), "etc", &ip) == 0)
+        fs_symlink(fs_rootfs(), "etc/mtab", "/proc/mounts");
 }
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "exe", "cwd" };
@@ -339,19 +337,19 @@ void procfs_add(struct proc *p)
 {
     char path[48];
     struct inode *ip;
-    ksnprintf(path, sizeof path, "/proc/%d", p->pid);
-    if (fs_create(fs_root(), path, S_IFDIR | 0555, &ip) < 0)
+    ksnprintf(path, sizeof path, "%d", p->pid);
+    if (fs_create(mount_procroot(), path, S_IFDIR | 0555, &ip) < 0)
         return;
     long (*gens[])(struct inode *, char *, size_t) = {
         gen_pid_stat, gen_pid_statm, gen_pid_status, gen_pid_cmdline, gen_pid_comm,
         gen_pid_exe, gen_pid_cwd,
     };
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
-        ksnprintf(path, sizeof path, "/proc/%d/%s", p->pid, pid_files[i]);
+        ksnprintf(path, sizeof path, "%d/%s", p->pid, pid_files[i]);
         mkgen(path, (i >= 5 ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
     }
-    ksnprintf(path, sizeof path, "/proc/%d/fd", p->pid);
-    if (fs_create(fs_root(), path, S_IFDIR | 0500, &ip) == 0) {
+    ksnprintf(path, sizeof path, "%d/fd", p->pid);
+    if (fs_create(mount_procroot(), path, S_IFDIR | 0500, &ip) == 0) {
         ip->dyn_lookup = fd_lookup;
         ip->dyn_list = fd_list;
         ip->arg = p->pid;
@@ -362,11 +360,11 @@ void procfs_remove(int pid)
 {
     char path[48];
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
-        ksnprintf(path, sizeof path, "/proc/%d/%s", pid, pid_files[i]);
-        fs_unlink(fs_root(), path);
+        ksnprintf(path, sizeof path, "%d/%s", pid, pid_files[i]);
+        fs_unlink(mount_procroot(), path);
     }
-    ksnprintf(path, sizeof path, "/proc/%d/fd", pid);
-    fs_rmdir(fs_root(), path);
-    ksnprintf(path, sizeof path, "/proc/%d", pid);
-    fs_rmdir(fs_root(), path);
+    ksnprintf(path, sizeof path, "%d/fd", pid);
+    fs_rmdir(mount_procroot(), path);
+    ksnprintf(path, sizeof path, "%d", pid);
+    fs_rmdir(mount_procroot(), path);
 }

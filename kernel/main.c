@@ -7,6 +7,7 @@
 #include "multiboot.h"
 #include "proc.h"
 #include "fs.h"
+#include "dev/blk.h"
 #include "lib/string.h"
 #include "tty.h"
 #include "net/net.h"
@@ -37,13 +38,18 @@ void panic(const char *msg)
 }
 
 /* The kernel command line (QEMU: -append):
-     [cwd=DIR] [export=FILE] -- PROGRAM ARG...
+     [cwd=DIR] [export=FILE] [root=/dev/vda [ro|rw]] [init=PATH] -- PROGRAM ARG...
    Words before "--" are settings; the rest is the first program's argv, its
-   path looked up from DIR (default /). Without "--" the program is /init.
+   path looked up from DIR (default /). Without "--" or init= the program is
+   /init, or with root= the first of /sbin/init, /etc/init, /bin/init, /bin/sh.
+   root=: mount the disk's ext2 filesystem as "/" (no initramfs needed).
    export=FILE: at shutdown, send FILE's bytes out of the second serial line. */
 static char *opt_cwd = "/";
 static char *opt_export;
+static char *opt_root;
+static int opt_ro;
 static char *init_argv[32] = { "/init", 0 };
+static int init_given;
 
 static char *next_word(char **s)
 {
@@ -67,8 +73,10 @@ static void parse_cmdline(char *s)
             int n = 0;
             while (n < 31 && (w = next_word(&s)))
                 init_argv[n++] = w;
-            if (n)
+            if (n) {
                 init_argv[n] = 0;
+                init_given = 1;
+            }
             return;
         }
         if (memcmp(w, "cwd=", 4) == 0)
@@ -77,6 +85,17 @@ static void parse_cmdline(char *s)
             opt_export = w + 7;
         else if (memcmp(w, "trace=", 6) == 0)
             trace_name = w + 6;
+        else if (memcmp(w, "root=", 5) == 0)
+            opt_root = w + 5;
+        else if (strcmp(w, "ro") == 0)
+            opt_ro = 1;
+        else if (strcmp(w, "rw") == 0)
+            opt_ro = 0;
+        else if (memcmp(w, "init=", 5) == 0) {
+            init_argv[0] = w + 5;
+            init_given = 1;
+        } else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
+            ;
         else
             kprintf("gibux: ignoring '%s' on the command line\n", w);
     }
@@ -102,32 +121,42 @@ static void export_file(const char *path)
     kprintf("gibux: exported %s (%lu bytes)\n", path, ip->size);
 }
 
-/* /dev, whatever the initramfs brought */
+/* the device nodes, in devtmpfs */
 static void make_dev(void)
 {
     static const struct { const char *name; uint32_t mode, rdev; } nodes[] = {
-        { "/dev/console", S_IFCHR | 0600, DEV_CONSOLE },
-        { "/dev/tty",     S_IFCHR | 0666, DEV_TTY },
-        { "/dev/ttyS0",   S_IFCHR | 0660, DEV_TTYS0 },
-        { "/dev/null",    S_IFCHR | 0666, DEV_NULL },
-        { "/dev/zero",    S_IFCHR | 0666, DEV_ZERO },
-        { "/dev/random",  S_IFCHR | 0666, DEV_RANDOM },
-        { "/dev/urandom", S_IFCHR | 0666, DEV_URANDOM },
-        { "/dev/ptmx",    S_IFCHR | 0666, DEV_PTMX },
+        { "console", S_IFCHR | 0600, DEV_CONSOLE },
+        { "tty",     S_IFCHR | 0666, DEV_TTY },
+        { "ttyS0",   S_IFCHR | 0660, DEV_TTYS0 },
+        { "null",    S_IFCHR | 0666, DEV_NULL },
+        { "zero",    S_IFCHR | 0666, DEV_ZERO },
+        { "random",  S_IFCHR | 0666, DEV_RANDOM },
+        { "urandom", S_IFCHR | 0666, DEV_URANDOM },
+        { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
+        { "vda",     S_IFBLK | 0660, DEV_VDA },
     };
-    struct inode *ip;
-    fs_create(fs_root(), "/dev", S_IFDIR | 0755, &ip);
-    fs_create(fs_root(), "/tmp", S_IFDIR | 01777, &ip);
-    fs_create(fs_root(), "/dev/pts", S_IFDIR | 0755, &ip);
+    struct inode *ip, *dev = mount_devroot();
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
-        fs_mknod(fs_root(), nodes[i].name, nodes[i].mode, nodes[i].rdev);
-    if (fs_lookup(fs_root(), "/dev/console", &ip) == 0)
+        fs_mknod(dev, nodes[i].name, nodes[i].mode, nodes[i].rdev);
+    if (fs_lookup(dev, "console", &ip) == 0)
         file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
+}
+
+/* root=: the first of Linux's init candidates the disk has */
+static char *first_init(void)
+{
+    static char *const candidates[] = { "/sbin/init", "/etc/init", "/bin/init", "/bin/sh" };
+    struct inode *ip;
+    for (unsigned i = 0; i < sizeof candidates / sizeof candidates[0]; i++)
+        if (fs_lookup(fs_root(), candidates[i], &ip) == 0 && (ip->mode & S_IFMT) == S_IFREG)
+            return candidates[i];
+    return candidates[0];
 }
 
 /* QEMU exits with 33 when the first program exits 0, 35 otherwise. */
 void kernel_shutdown(int status)
 {
+    mount_shutdown();
     if (opt_export)
         export_file(opt_export);
     machine_halt(status == 0 ? 0x10 : 0x11);
@@ -145,6 +174,17 @@ void kmain(uint64_t mbi_phys)
 
     cpu_init();
 
+    /* the command line, before free memory (where the loader may have put
+       it) is handed out */
+    static char cmdline[1024];
+    if ((mbi->flags & MBI_FLAG_CMDLINE) && mbi->cmdline) {
+        const char *c = P2V(mbi->cmdline);
+        size_t i = 0;
+        for (; c[i] && i < sizeof cmdline - 1; i++)
+            cmdline[i] = c[i];
+        cmdline[i] = 0;
+    }
+
     /* free memory starts past the kernel image and the modules */
     uint64_t first_free = (uint64_t)_end - KERNEL_VMA;
     struct multiboot_module *mods = 0;
@@ -158,28 +198,36 @@ void kmain(uint64_t mbi_phys)
     vm_init();
     kprintf("gibux: %lu MiB free\n", frames_free() * PAGE_SIZE >> 20);
 
-    if ((mbi->flags & MBI_FLAG_CMDLINE) && mbi->cmdline)
-        parse_cmdline(P2V(mbi->cmdline));
+    if (cmdline[0])
+        parse_cmdline(cmdline);
 
     fs_init();
-    if (!mods) {
+    if (!mods && !opt_root) {
         kprintf("gibux: no initramfs (give one with -initrd)\n");
         machine_halt(0x11);
     }
-    int r = initramfs_load(P2V(mods[0].mod_start), mods[0].mod_end - mods[0].mod_start);
-    if (r < 0) {
-        kprintf("gibux: the initramfs is damaged (error %d)\n", -r);
-        machine_halt(0x11);
+    if (mods) {
+        int r = initramfs_load(P2V(mods[0].mod_start), mods[0].mod_end - mods[0].mod_start);
+        if (r < 0) {
+            kprintf("gibux: the initramfs is damaged (error %d)\n", -r);
+            machine_halt(0x11);
+        }
+        for (uint32_t i = 0; i < mbi->mods_count; i++)
+            pmm_release(mods[i].mod_start, mods[i].mod_end);
     }
-    for (uint32_t i = 0; i < mbi->mods_count; i++)
-        pmm_release(mods[i].mod_start, mods[i].mod_end);
+    mount_init();
     make_dev();
     procfs_init();
     kprintf("gibux: %lu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
 
     boot_epoch = rtc_epoch();
     irq_init();
+    blk_init();
+    if (opt_root && mount_root(opt_root, opt_ro) < 0)
+        panic("cannot mount the root filesystem");
     net_init();
+    if (opt_root && !init_given)
+        init_argv[0] = first_init();
     proc_start_init(init_argv[0], init_argv, opt_cwd);
     scheduler();
 }

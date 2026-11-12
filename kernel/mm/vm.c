@@ -86,6 +86,24 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
     return pa;
 }
 
+/* The page table entry for va (0: none). */
+uint64_t vm_entry(uint64_t pml4, uint64_t va)
+{
+    uint64_t *e = walk(pml4, va, 0);
+    return e ? *e : 0;
+}
+
+/* Change the flags of a present page; 0 when there is none. */
+int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
+{
+    uint64_t *e = walk(pml4, va, 0);
+    if (!e || !(*e & PTE_P))
+        return 0;
+    *e = PTE_ADDR(*e) | flags | PTE_P;
+    invlpg(va);
+    return 1;
+}
+
 /* Free every page and table of the user half (PML4 entries 0..255). */
 static void free_table(uint64_t table, int level)
 {

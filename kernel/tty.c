@@ -328,8 +328,8 @@ struct tty *pty_open_master(void)
         t->master_open = 1;
         ptys[i] = t;
         char path[32];
-        ksnprintf(path, sizeof path, "/dev/pts/%d", i);
-        fs_mknod(fs_root(), path, S_IFCHR | 0620, t->rdev);
+        ksnprintf(path, sizeof path, "%d", i);
+        fs_mknod(mount_ptsroot(), path, S_IFCHR | 0620, t->rdev);
         return t;
     }
     return 0;
@@ -348,8 +348,8 @@ static void pty_maybe_free(struct tty *t)
     if (!t->master_closed || t->slave_refs > 0)
         return;
     char path[32];
-    ksnprintf(path, sizeof path, "/dev/pts/%d", t->index);
-    fs_unlink(fs_root(), path);
+    ksnprintf(path, sizeof path, "%d", t->index);
+    fs_unlink(mount_ptsroot(), path);
     for (int i = 0; i < NPROC; i++)
         if (procs[i].ctty == t)
             procs[i].ctty = 0;

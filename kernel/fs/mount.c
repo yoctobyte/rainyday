@@ -1,0 +1,403 @@
+/* Gibux: the mount table; mount, umount, chroot, sync, statfs.
+   The kernel starts on a RAM filesystem (rootfs) with devtmpfs on /dev,
+   devpts on /dev/pts and proc on /proc, each a RAM filesystem of its own.
+   tmpfs makes a new one; ext2 mounts the one disk. Any of them can be moved
+   (MS_MOVE), also onto "/", which is how an initramfs hands over to a disk
+   (switch_root) and how root= boots from one. */
+#include <stdint.h>
+#include "../fs.h"
+#include "../proc.h"
+#include "../errno.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../dev/blk.h"
+#include "../mm.h"
+#include "../panic.h"
+
+#define MS_RDONLY  1
+#define MS_REMOUNT 32
+#define MS_BIND    4096
+#define MS_MOVE    8192
+#define MNT_FORCE  1
+#define MNT_DETACH 2
+
+int ext2_mount(int readonly, struct inode **root);
+int ext2_umount(int force);
+int ext2_statfs(uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
+                uint64_t *ffree);
+
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS };
+
+static const struct {
+    const char *name;
+    int kind;
+    int64_t magic;
+} types[] = {
+    { "ext2", K_EXT2, 0xEF53 }, { "ext3", K_EXT2, 0xEF53 }, { "ext4", K_EXT2, 0xEF53 },
+    { "proc", K_PROC, 0x9FA0 }, { "devtmpfs", K_DEVTMPFS, 0x01021994 },
+    { "devpts", K_DEVPTS, 0x1CD1 }, { "tmpfs", K_TMPFS, 0x01021994 },
+    { "ramfs", K_TMPFS, 0x858458F6 },
+};
+#define NTYPES (sizeof types / sizeof types[0])
+
+#define NMOUNT 32
+static struct mount {
+    int used;
+    uint64_t seq;                       /* mount order, for /proc/mounts */
+    int type;                           /* index into types[] */
+    int ro;
+    char src[64];
+    struct inode *root;                 /* covers its mount point while mounted */
+} mounts[NMOUNT];
+
+/* the kernel's own filesystems: they exist from boot, mounted or not */
+static struct inode *devroot, *ptsroot, *procroot;
+
+struct inode *mount_devroot(void)  { return devroot; }
+struct inode *mount_ptsroot(void)  { return ptsroot; }
+struct inode *mount_procroot(void) { return procroot; }
+
+static uint64_t next_seq = 1;
+
+static int type_of(const char *name)
+{
+    for (unsigned i = 0; i < NTYPES; i++)
+        if (strcmp(types[i].name, name) == 0)
+            return (int)i;
+    return -1;
+}
+
+static struct mount *mount_of_root(struct inode *root)
+{
+    for (int i = 0; i < NMOUNT; i++)
+        if (mounts[i].used && mounts[i].root == root)
+            return &mounts[i];
+    return 0;
+}
+
+/* the mount a file is on: same superblock and device number as its root */
+static struct mount *mount_of(struct inode *ip)
+{
+    for (int i = 0; i < NMOUNT; i++)
+        if (mounts[i].used && mounts[i].root->sb == ip->sb && mounts[i].root->dev == ip->dev)
+            return &mounts[i];
+    return 0;
+}
+
+static int attach(struct inode *where, struct inode *root, int type, const char *src, int ro)
+{
+    struct mount *m = 0;
+    for (int i = 0; i < NMOUNT && !m; i++)
+        if (!mounts[i].used)
+            m = &mounts[i];
+    if (!m)
+        return -ENOMEM;
+    int r = fs_mount(where, root);
+    if (r < 0)
+        return r;
+    m->used = 1;
+    m->seq = next_seq++;
+    m->type = type;
+    m->ro = ro;
+    m->root = root;
+    ksnprintf(m->src, sizeof m->src, "%s", src);
+    return 0;
+}
+
+/* boot: dev, proc and tmp on the RAM root, with the kernel's filesystems */
+void mount_init(void)
+{
+    struct inode *rootfs = fs_rootfs(), *ip;
+    fs_create(rootfs, "dev", S_IFDIR | 0755, &ip);
+    fs_create(rootfs, "proc", S_IFDIR | 0555, &ip);
+    fs_create(rootfs, "tmp", S_IFDIR | 01777, &ip);
+    devroot = fs_instance();
+    ptsroot = fs_instance();
+    procroot = fs_instance();
+    if (!devroot || !ptsroot || !procroot)
+        panic("mount: out of memory");
+    procroot->mode = S_IFDIR | 0555;
+    fs_create(devroot, "pts", S_IFDIR | 0755, &ip);
+    if (fs_lookup(rootfs, "dev", &ip) < 0 || attach(ip, devroot, type_of("devtmpfs"), "devtmpfs", 0) < 0 ||
+        fs_lookup(devroot, "pts", &ip) < 0 || attach(ip, ptsroot, type_of("devpts"), "devpts", 0) < 0 ||
+        fs_lookup(rootfs, "proc", &ip) < 0 || attach(ip, procroot, type_of("proc"), "proc", 0) < 0)
+        panic("mount: cannot mount /dev, /dev/pts and /proc");
+}
+
+static void detach(struct mount *m)
+{
+    fs_umount(m->root);
+    m->used = 0;
+}
+
+static int move(struct mount *m, struct inode *where)
+{
+    if (fs_is_ancestor(m->root, where))
+        return -EINVAL;                 /* into itself */
+    struct inode *old = m->root->covers;
+    fs_umount(m->root);
+    int r = fs_mount(where, m->root);
+    if (r < 0) {
+        fs_mount(old, m->root);
+        return r;
+    }
+    /* listed in its new place: after what is there, before what is on it */
+    m->seq = next_seq++;
+    uint64_t base = m->seq;
+    for (uint64_t after = 0;;) {
+        struct mount *n = 0;
+        for (int i = 0; i < NMOUNT; i++)
+            if (mounts[i].used && &mounts[i] != m && mounts[i].root->covers &&
+                mounts[i].seq > after && mounts[i].seq <= base &&
+                fs_is_ancestor(m->root, mounts[i].root->covers) && (!n || mounts[i].seq < n->seq))
+                n = &mounts[i];
+        if (!n)
+            break;
+        after = n->seq;
+        n->seq = next_seq++;
+    }
+    return 0;
+}
+
+/* root=: the disk's ext2 filesystem becomes "/", devtmpfs moves onto its /dev
+   (as Linux does with DEVTMPFS_MOUNT); init mounts proc and the rest. */
+int mount_root(const char *src, int ro)
+{
+    if (strcmp(src, "/dev/vda") != 0 || !blk_present()) {
+        kprintf("gibux: root=%s: no such disk\n", src);
+        return -ENXIO;
+    }
+    struct inode *root;
+    int r = ext2_mount(ro, &root);
+    if (r < 0) {
+        kprintf("gibux: root=%s: cannot mount (error %d)\n", src, -r);
+        return r;
+    }
+    r = attach(fs_rootfs(), root, type_of("ext2"), src, ro);
+    if (r < 0) {
+        ext2_umount(1);
+        return r;
+    }
+    struct inode *ip;
+    detach(mount_of_root(procroot));
+    struct mount *dev = mount_of_root(devroot);
+    if (fs_lookup(root, "dev", &ip) == 0 && (ip->mode & S_IFMT) == S_IFDIR)
+        move(dev, ip);
+    else
+        detach(mount_of_root(ptsroot)), detach(dev);
+    kprintf("gibux: root is %s (ext2%s)\n", src, ro ? ", read-only" : "");
+    return 0;
+}
+
+static int ustr(uint64_t va, size_t max)
+{
+    return va && uvm_string_ok(current, va, max);
+}
+
+/* something under root in use: a working directory, a root, an open file,
+   or another mount */
+static int busy(struct inode *root)
+{
+    for (int i = 0; i < NMOUNT; i++)
+        if (mounts[i].used && mounts[i].root != root && mounts[i].root->covers &&
+            fs_is_ancestor(root, mounts[i].root->covers))
+            return 1;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_UNUSED)
+            continue;
+        if ((p->cwd && fs_is_ancestor(root, p->cwd)) || (p->root && fs_is_ancestor(root, p->root)))
+            return 1;
+        if (!p->fdt)
+            continue;
+        for (int fd = 0; fd < NFILE; fd++) {
+            struct file *f = p->fdt->files[fd];
+            struct inode *ip = f ? f->inode : 0;
+            if (!ip || ip->sb != root->sb || ip->dev != root->dev)
+                continue;
+            if ((ip->mode & S_IFMT) == S_IFDIR ? fs_is_ancestor(root, ip) : 1)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data)
+{
+    (void)data;
+    if (!ustr(target, 4096))
+        return -EFAULT;
+    struct inode *where;
+    int r = fs_lookup(current->cwd, (const char *)target, &where);
+    if (r < 0)
+        return r;
+    if ((where->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    if (flags & MS_REMOUNT) {
+        struct mount *m = mount_of_root(where);
+        if (!m)
+            return -EINVAL;
+        return 0;                       /* options stay as they were */
+    }
+    if (!ustr(src, 4096))
+        return -EFAULT;
+    if (flags & MS_MOVE) {
+        struct inode *from;
+        if ((r = fs_lookup(current->cwd, (const char *)src, &from)) < 0)
+            return r;
+        struct mount *m = mount_of_root(from);
+        if (!m)
+            return -EINVAL;
+        return move(m, where);
+    }
+    if (flags & MS_BIND)
+        return -EINVAL;                 /* a directory is mounted in one place only */
+    if (!ustr(type, 64))
+        return -EFAULT;
+    int t = type_of((const char *)type);
+    if (t < 0)
+        return -ENODEV;
+    int ro = (flags & MS_RDONLY) != 0;
+    struct inode *root;
+    switch (types[t].kind) {
+    case K_EXT2: {
+        struct inode *dev;
+        if ((r = fs_lookup(current->cwd, (const char *)src, &dev)) < 0)
+            return r;
+        if ((dev->mode & S_IFMT) != S_IFBLK)
+            return -ENOTBLK;
+        if (dev->rdev != DEV_VDA || !blk_present())
+            return -ENXIO;
+        if ((r = ext2_mount(ro, &root)) < 0)
+            return r;
+        if ((r = attach(where, root, t, (const char *)src, ro)) < 0)
+            ext2_umount(1);
+        return r;
+    }
+    case K_TMPFS:
+        root = fs_instance();
+        if (!root)
+            return -ENOMEM;
+        root->mode = S_IFDIR | 01777;
+        return attach(where, root, t, (const char *)src, ro);
+    default:
+        root = types[t].kind == K_PROC ? procroot : types[t].kind == K_DEVPTS ? ptsroot : devroot;
+        if (where == root)
+            return 0;                   /* already there */
+        if (root->covers)
+            return -EBUSY;              /* mounted elsewhere: move it instead */
+        return attach(where, root, t, (const char *)src, ro);
+    }
+}
+
+long sys_umount(uint64_t target, int flags)
+{
+    if (!ustr(target, 4096))
+        return -EFAULT;
+    struct inode *ip;
+    int r = fs_lookup(current->cwd, (const char *)target, &ip);
+    if (r < 0)
+        return r;
+    struct mount *m = mount_of_root(ip);
+    if (!m || !ip->covers)
+        return -EINVAL;
+    int force = flags & (MNT_FORCE | MNT_DETACH);
+    if (!force && busy(ip))
+        return -EBUSY;
+    if (types[m->type].kind == K_EXT2 && (r = ext2_umount(force)) < 0)
+        return r;
+    detach(m);
+    /* a tmpfs's contents go with it; open files keep their inodes */
+    return 0;
+}
+
+long sys_chroot(uint64_t path)
+{
+    if (!ustr(path, 4096))
+        return -EFAULT;
+    struct inode *ip;
+    int r = fs_lookup(current->cwd, (const char *)path, &ip);
+    if (r < 0)
+        return r;
+    if ((ip->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    current->root = ip;
+    return 0;
+}
+
+long sys_sync(void)
+{
+    return bsync();
+}
+
+/* at power off: write everything and mark the filesystem clean */
+void mount_shutdown(void)
+{
+    for (int i = 0; i < NMOUNT; i++)
+        if (mounts[i].used && types[mounts[i].type].kind == K_EXT2) {
+            ext2_umount(1);
+            mounts[i].used = 0;
+        }
+}
+
+/* /proc/mounts: what is mounted where, as the reader sees it */
+int mount_describe(char *buf, size_t n)
+{
+    if (n == 0)
+        return 0;
+    int len = ksnprintf(buf, n, "rootfs / rootfs rw 0 0\n");
+    for (uint64_t after = 0; len < (int)n; ) {
+        struct mount *m = 0;            /* the next in mount order */
+        for (int i = 0; i < NMOUNT; i++)
+            if (mounts[i].used && mounts[i].root->covers && mounts[i].seq > after &&
+                (!m || mounts[i].seq < m->seq))
+                m = &mounts[i];
+        if (!m)
+            break;
+        after = m->seq;
+        char dir[256];
+        if (fs_path(m->root, dir, sizeof dir) < 0)
+            ksnprintf(dir, sizeof dir, "?");
+        len += ksnprintf(buf + len, n - (size_t)len, "%s %s %s %s 0 0\n", m->src, dir,
+                         types[m->type].name, m->ro ? "ro" : "rw");
+    }
+    return len < (int)n ? len : (int)n - 1;
+}
+
+struct statfs_k {
+    int64_t f_type, f_bsize;
+    uint64_t f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    int32_t f_fsid[2];
+    int64_t f_namelen, f_frsize, f_flags, f_spare[4];
+};
+
+/* statfs for a file on a mounted filesystem; 0 for the RAM root's */
+int mount_statfs(struct inode *ip, void *out)
+{
+    struct mount *m = mount_of(ip);
+    if (!m)
+        return 0;
+    struct statfs_k *st = out;
+    memset(st, 0, sizeof *st);
+    st->f_type = types[m->type].magic;
+    st->f_namelen = 255;
+    st->f_flags = m->ro ? 1 : 0;
+    st->f_fsid[0] = (int32_t)ip->dev;
+    if (types[m->type].kind == K_EXT2) {
+        uint64_t bsize, blocks, bfree, files, ffree;
+        if (ext2_statfs(&bsize, &blocks, &bfree, &files, &ffree) < 0)
+            return 0;
+        st->f_bsize = st->f_frsize = (int64_t)bsize;
+        st->f_blocks = blocks;
+        st->f_bfree = st->f_bavail = bfree;
+        st->f_files = files;
+        st->f_ffree = ffree;
+    } else {
+        st->f_bsize = st->f_frsize = PAGE_SIZE;
+        if (types[m->type].kind == K_TMPFS || types[m->type].kind == K_DEVTMPFS) {
+            st->f_blocks = frames_total();
+            st->f_bfree = st->f_bavail = frames_free();
+        }
+    }
+    return 1;
+}

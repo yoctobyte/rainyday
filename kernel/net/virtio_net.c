@@ -66,30 +66,6 @@ static uint64_t image_phys(const void *p)
     return (uint64_t)p - KERNEL_VMA;
 }
 
-static inline void outw(uint16_t port, uint16_t v)
-{
-    __asm__ volatile ("outw %0, %1" : : "a"(v), "Nd"(port));
-}
-
-static inline uint16_t inw(uint16_t port)
-{
-    uint16_t v;
-    __asm__ volatile ("inw %1, %0" : "=a"(v) : "Nd"(port));
-    return v;
-}
-
-static inline void outl32(uint16_t port, uint32_t v)
-{
-    __asm__ volatile ("outl %0, %1" : : "a"(v), "Nd"(port));
-}
-
-static inline uint32_t inl32(uint16_t port)
-{
-    uint32_t v;
-    __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port));
-    return v;
-}
-
 static inline void barrier(void)
 {
     __asm__ volatile ("" : : : "memory");
@@ -108,7 +84,7 @@ static int vq_setup(int index, struct vq *q, uint8_t *mem)
     uint64_t used_off = (16 * size + 6 + 2 * size + 4095) & ~4095UL;
     q->used = mem + used_off;
     q->last_used = 0;
-    outl32(iobase + REG_QUEUE_PFN, (uint32_t)(image_phys(mem) >> 12));
+    outl(iobase + REG_QUEUE_PFN, (uint32_t)(image_phys(mem) >> 12));
     return 0;
 }
 
@@ -204,8 +180,8 @@ int virtio_net_init(void)
     outb(iobase + REG_STATUS, 0);       /* reset */
     outb(iobase + REG_STATUS, STATUS_ACK);
     outb(iobase + REG_STATUS, STATUS_ACK | STATUS_DRIVER);
-    uint32_t features = inl32(iobase + REG_HOST_FEATURES);
-    outl32(iobase + REG_GUEST_FEATURES, features & (F_MAC | F_ANY_LAYOUT));
+    uint32_t features = inl(iobase + REG_HOST_FEATURES);
+    outl(iobase + REG_GUEST_FEATURES, features & (F_MAC | F_ANY_LAYOUT));
     if (vq_setup(0, &rxq, qmem[0]) < 0 || vq_setup(1, &txq, qmem[1]) < 0) {
         kprintf("virtio-net: bad queue size\n");
         iobase = 0;

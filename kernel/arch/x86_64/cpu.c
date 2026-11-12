@@ -167,7 +167,7 @@ void trap(struct trapframe *tf)
            these too, when a syscall uses a user buffer) */
     } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
         int sig = fault_signal(tf->vector);
-        struct k_sigaction *a = &current->sigact[sig];
+        struct k_sigaction *a = &current->sighand->act[sig];
         if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
             kprintf("gibux: pid %d (%s): %s at rip %#lx", current->pid, current->name,
                     sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],

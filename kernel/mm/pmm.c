@@ -12,8 +12,29 @@ static struct free_frame *free_list;
 static uint64_t free_count;
 static uint64_t total_count;
 
+/* users of each frame: a frame shared between a file and the programs
+   running it (or parent and child) goes back to the free list with its
+   last user */
+static uint16_t refs[DIRECT_MAP_SIZE / PAGE_SIZE];
+
+void frame_ref(uint64_t pa)
+{
+    refs[pa / PAGE_SIZE]++;
+}
+
+int frame_refs(uint64_t pa)
+{
+    return refs[pa / PAGE_SIZE];
+}
+
 void frame_free(uint64_t pa)
 {
+    uint16_t *r = &refs[pa / PAGE_SIZE];
+    if (*r > 1) {
+        (*r)--;
+        return;
+    }
+    *r = 0;
     struct free_frame *f = P2V(pa);
     f->next = free_list;
     free_list = f;
@@ -28,6 +49,7 @@ uint64_t frame_alloc(void)
     free_list = f->next;
     free_count--;
     memset(f, 0, PAGE_SIZE);
+    refs[V2P(f) / PAGE_SIZE] = 1;
     return V2P(f);
 }
 

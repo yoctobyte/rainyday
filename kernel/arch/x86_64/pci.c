@@ -2,18 +2,6 @@
 #include "pci.h"
 #include "io.h"
 
-static inline void outl(uint16_t port, uint32_t v)
-{
-    __asm__ volatile ("outl %0, %1" : : "a"(v), "Nd"(port));
-}
-
-static inline uint32_t inl(uint16_t port)
-{
-    uint32_t v;
-    __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port));
-    return v;
-}
-
 static uint32_t addr(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
     return 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) |

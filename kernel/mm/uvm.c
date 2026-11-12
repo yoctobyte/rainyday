@@ -22,8 +22,8 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->start = start;
     v->end = end;
     v->prot = prot;
-    v->next = p->vmas;
-    p->vmas = v;
+    v->next = p->mm->vmas;
+    p->mm->vmas = v;
     return v;
 }
 
@@ -34,7 +34,7 @@ int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
 
 struct vma *uvm_find(struct proc *p, uint64_t va)
 {
-    for (struct vma *v = p->vmas; v; v = v->next)
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
         if (va >= v->start && va < v->end)
             return v;
     return 0;
@@ -44,16 +44,36 @@ struct vma *uvm_find(struct proc *p, uint64_t va)
 int uvm_fault(struct proc *p, uint64_t va, int write)
 {
     struct vma *v = uvm_find(p, va);
-    if (!v || (write && !(v->prot & PROT_WRITE)))
+    if (!v || v->prot == 0 || (write && !(v->prot & PROT_WRITE)))
         return -1;
     va = PAGE_ROUND_DOWN(va);
-    if (vm_lookup(p->pml4, va))
-        return write ? -1 : 0;          /* present: a real protection fault */
+    uint64_t e = vm_entry(p->mm->pml4, va);
+    if (e & PTE_P) {
+        if (!write || (e & PTE_W))
+            return 0;                   /* already fine (another thread got here first) */
+        /* copy on write: a page fork left shared, in a writable region */
+        uint64_t old = PTE_ADDR(e);
+        if (frame_refs(old) == 1) {
+            vm_protect(p->mm->pml4, va, PTE_U | PTE_W);     /* the last sharer keeps it */
+            return 0;
+        }
+        uint64_t npa = frame_alloc();
+        if (!npa)
+            return -1;
+        memcpy(P2V(npa), P2V(old), PAGE_SIZE);
+        vm_unmap(p->mm->pml4, va);
+        frame_free(old);
+        if (vm_map(p->mm->pml4, va, npa, PTE_U | PTE_W) < 0) {
+            frame_free(npa);
+            return -1;
+        }
+        return 0;
+    }
     uint64_t pa = frame_alloc();
     if (!pa)
         return -1;
     uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
-    if (vm_map(p->pml4, va, pa, flags) < 0) {
+    if (vm_map(p->mm->pml4, va, pa, flags) < 0) {
         frame_free(pa);
         return -1;
     }
@@ -67,7 +87,7 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
     uint64_t end = va + n;
     while (va < end) {
         struct vma *v = uvm_find(p, va);
-        if (!v)
+        if (!v || v->prot == 0)
             return 0;
         va = v->end;
     }
@@ -93,7 +113,7 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
 {
     lo = PAGE_ROUND_DOWN(lo);
     hi = PAGE_ROUND_UP(hi);
-    struct vma **link = &p->vmas;
+    struct vma **link = &p->mm->vmas;
     while (*link) {
         struct vma *v = *link;
         if (v->end <= lo || v->start >= hi || v->start == v->end) {   /* the empty heap stays */
@@ -123,27 +143,91 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
         }
     }
     for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
-        uint64_t pa = vm_unmap(p->pml4, va);
+        uint64_t pa = vm_unmap(p->mm->pml4, va);
         if (pa)
             frame_free(pa);
     }
     return 0;
 }
 
+/* split the region containing va (strictly inside it) in two at va */
+static int split_at(struct proc *p, uint64_t va)
+{
+    struct vma *v = uvm_find(p, va);
+    if (!v || v->start == va)
+        return 0;
+    struct vma *tail = kmalloc(sizeof *tail);
+    if (!tail)
+        return -1;
+    tail->start = va;
+    tail->end = v->end;
+    tail->prot = v->prot;
+    tail->next = v->next;
+    v->end = va;
+    v->next = tail;
+    return 0;
+}
+
+static uint64_t pte_flags(int prot)
+{
+    if (prot == 0)
+        return 0;                       /* present, but not for user mode */
+    return PTE_U | ((prot & PROT_WRITE) ? PTE_W : 0);
+}
+
+/* mprotect: [lo, hi) must lie in regions; they get prot, pages and all */
+int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
+{
+    lo = PAGE_ROUND_DOWN(lo);
+    hi = PAGE_ROUND_UP(hi);
+    for (uint64_t va = lo; va < hi;) {
+        struct vma *v = uvm_find(p, va);
+        if (!v)
+            return -1;
+        va = v->end;
+    }
+    if (split_at(p, lo) < 0 || split_at(p, hi) < 0)
+        return -2;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->start >= lo && v->end <= hi && v->start < v->end)
+            v->prot = prot;
+    for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
+        uint64_t pa = vm_lookup(p->mm->pml4, va);
+        if (pa && (prot & PROT_WRITE) && frame_refs(pa) > 1) {
+            /* shared (a file's page, or the other side of a fork): copy it first */
+            uint64_t npa = frame_alloc();
+            if (!npa)
+                return -2;
+            memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
+            vm_unmap(p->mm->pml4, va);
+            frame_free(pa);
+            if (vm_map(p->mm->pml4, va, npa, pte_flags(prot)) < 0) {
+                frame_free(npa);
+                return -2;
+            }
+            continue;
+        }
+        vm_protect(p->mm->pml4, va, pte_flags(prot));
+    }
+    return 0;
+}
+
 void uvm_free_all(struct proc *p)
 {
-    while (p->vmas) {
-        struct vma *v = p->vmas;
-        p->vmas = v->next;
+    while (p->mm->vmas) {
+        struct vma *v = p->mm->vmas;
+        p->mm->vmas = v->next;
         kfree(v);
     }
 }
 
-/* fork: the same regions, and a private copy of every page mapped so far */
+/* fork: the same regions and the same pages. Read-only pages are simply
+   shared; writable ones too, but write-protected on both sides, so the
+   first write to one copies it (uvm_fault). */
 int uvm_copy(struct proc *dst, struct proc *src)
 {
-    struct vma **tail = &dst->vmas;
-    for (struct vma *v = src->vmas; v; v = v->next) {
+    struct vma **tail = &dst->mm->vmas;
+    for (struct vma *v = src->mm->vmas; v; v = v->next) {
         struct vma *n = kmalloc(sizeof *n);
         if (!n)
             return -1;
@@ -151,21 +235,18 @@ int uvm_copy(struct proc *dst, struct proc *src)
         n->next = 0;
         *tail = n;
         tail = &n->next;
-        if (v == src->heap)
-            dst->heap = n;
-        uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+        if (v == src->mm->heap)
+            dst->mm->heap = n;
+        uint64_t flags = pte_flags(v->prot) & ~PTE_W;
         for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
-            uint64_t pa = vm_lookup(src->pml4, va);
+            uint64_t pa = vm_lookup(src->mm->pml4, va);
             if (!pa)
                 continue;
-            uint64_t npa = frame_alloc();
-            if (!npa)
+            if (v->prot & PROT_WRITE)
+                vm_protect(src->mm->pml4, va, flags);
+            if (vm_map(dst->mm->pml4, va, pa, flags) < 0)
                 return -1;
-            memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
-            if (vm_map(dst->pml4, va, npa, flags) < 0) {
-                frame_free(npa);
-                return -1;
-            }
+            frame_ref(pa);
         }
     }
     return 0;

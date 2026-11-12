@@ -13,8 +13,28 @@
 #define S_IFLNK  0120000
 #define S_IFSOCK 0140000
 #define S_IFIFO  0010000
+#define S_IFBLK  0060000
 
 struct dentry;
+struct inode;
+
+/* a disk filesystem's operations (ext2.c); ramfs inodes have none */
+struct fs_ops {
+    /* make name in dir: a file, directory, node (rdev) or symlink (link) */
+    int (*create)(struct inode *dir, const char *name, size_t len, uint32_t mode, uint32_t rdev,
+                  const char *link, struct inode **out);
+    int (*unlink)(struct inode *dir, const char *name, size_t len, int isdir);
+    int (*link)(struct inode *dir, const char *name, size_t len, struct inode *ip);
+    int (*rename)(struct inode *odir, const char *oname, size_t olen, struct inode *ndir,
+                  const char *nname, size_t nlen);
+    long (*read)(struct inode *ip, uint64_t off, void *buf, uint64_t n);
+    long (*write)(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
+    int (*truncate)(struct inode *ip, uint64_t size);
+    void (*changed)(struct inode *ip);  /* mode or times changed: write it back */
+    void (*released)(struct inode *ip); /* the last open file closed */
+    /* the frame holding page index of the file (cached; 0 past the end) */
+    int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
+};
 
 struct inode {
     uint64_t ino;
@@ -22,7 +42,8 @@ struct inode {
     uint32_t nlink;
     uint64_t size;
     uint64_t mtime;
-    /* regular file: data in whole pages (physical frames), grown on write */
+    /* regular file: data in whole pages (physical frames), grown on write;
+       on a disk filesystem, the pages read so far (the page cache) */
     uint64_t *pages;
     uint64_t npages, cap;
     /* directory: its entries; parent for ".." */
@@ -40,6 +61,16 @@ struct inode {
     int (*dyn_list)(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
                     uint32_t *mode);    /* 0: an entry, -1: no more */
     struct inode *dparent;      /* the directory of its last link (to name its path) */
+    /* a disk filesystem's inode */
+    struct fs_ops *ops;
+    void *sb;                   /* its filesystem (0: ramfs) */
+    void *fsdata;
+    char *dname;                /* the name it was last found under */
+    uint64_t blocks;            /* 512-byte units, for stat */
+    uint32_t dev;               /* st_dev */
+    int opens;                  /* open files */
+    struct inode *mounted;      /* a mount point: the mounted root */
+    struct inode *covers;       /* a mounted root: its mount point */
 };
 
 struct dentry {
@@ -83,11 +114,15 @@ struct file {
 #define DEV_CONSOLE DEV(5, 1)
 #define DEV_TTYS0   DEV(4, 64)
 #define DEV_PTMX    DEV(5, 2)
+#define DEV_VDA     DEV(254, 0)
 #define PTS_MAJOR   136
 
 /* ramfs */
 void fs_init(void);
-struct inode *fs_root(void);
+struct inode *fs_root(void);                    /* "/" for the current process */
+struct inode *fs_rootfs(void);                  /* the RAM filesystem the kernel started on */
+struct inode *fs_instance(void);                /* a new RAM filesystem's root */
+int fs_is_ancestor(struct inode *a, struct inode *b);   /* directory a is b or above it */
 int fs_lookup(struct inode *cwd, const char *path, struct inode **out);
 int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode **out);
 int fs_unlink(struct inode *cwd, const char *path);
@@ -102,6 +137,25 @@ int fs_rmdir(struct inode *cwd, const char *path);
 int fs_link(struct inode *cwd, const char *oldpath, const char *newpath);
 int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath);
 int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev);
+void fs_changed(struct inode *ip);              /* after a change to mode or times */
+int fs_ensure_pages(struct inode *ip, uint64_t npages);    /* room in ip->pages */
+int fs_page(struct inode *ip, uint64_t index, uint64_t *pa);  /* a file page's frame, 0: hole */
+int fs_mount(struct inode *where, struct inode *root);
+int fs_umount(struct inode *root);
+
+/* mount.c */
+long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data);
+long sys_umount(uint64_t target, int flags);
+long sys_sync(void);
+long sys_chroot(uint64_t path);
+void mount_init(void);
+int mount_root(const char *src, int ro);
+struct inode *mount_devroot(void);
+struct inode *mount_ptsroot(void);
+struct inode *mount_procroot(void);
+void mount_shutdown(void);
+int mount_describe(char *buf, size_t n);
+int mount_statfs(struct inode *ip, void *out);  /* 1: filled in (a mounted filesystem) */
 
 /* initramfs: a cpio archive in the newc format */
 int initramfs_load(const void *archive, uint64_t size);

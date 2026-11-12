@@ -63,14 +63,14 @@ static void job_notify(struct proc *p, int report)
     struct proc *q = p->parent;
     if (!q)
         return;
-    if (!(q->sigact[SIGCHLD].flags & SA_NOCLDSTOP))
-        signal_send(q, SIGCHLD);
+    if (q->sighand && !(q->sighand->act[SIGCHLD].flags & SA_NOCLDSTOP))
+        signal_send_process(q, SIGCHLD);
     wakeup(q);
 }
 
 int signal_wanted(struct proc *p, int sig)
 {
-    uint64_t h = p->sigact[sig].handler;
+    uint64_t h = p->sighand->act[sig].handler;
     return h != SIG_IGN && !(p->sig_blocked & SIGBIT(sig));
 }
 
@@ -78,7 +78,8 @@ int signal_send(struct proc *p, int sig)
 {
     if (sig < 1 || sig > NSIG)
         return -EINVAL;
-    if (!p || p->state == P_UNUSED || p->state == P_EMBRYO || p->state == P_ZOMBIE)
+    if (!p || p->state == P_UNUSED || p->state == P_EMBRYO || p->state == P_ZOMBIE ||
+        !p->sighand)                    /* exiting */
         return -ESRCH;
     /* SIGCONT continues whatever it is sent to, even when ignored; a stop
        and a continue cancel each other's pending signal */
@@ -93,7 +94,7 @@ int signal_send(struct proc *p, int sig)
         p->sig_pending &= ~SIGBIT(SIGCONT);
     if (sig == SIGKILL && p->state == P_STOPPED)
         p->state = P_RUNNABLE;
-    uint64_t h = p->sigact[sig].handler;
+    uint64_t h = p->sighand->act[sig].handler;
     if (sig != SIGKILL && (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
     p->sig_pending |= SIGBIT(sig);
@@ -102,14 +103,36 @@ int signal_send(struct proc *p, int sig)
     return 0;
 }
 
+/* a signal for a whole process goes to one of its threads: the first
+   one that does not block it, else any */
+int signal_send_process(struct proc *p, int sig)
+{
+    struct proc *any = 0;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q->tgid != p->tgid || q->state == P_UNUSED || q->state == P_EMBRYO ||
+            q->state == P_ZOMBIE)
+            continue;
+        if (!(q->sig_blocked & SIGBIT(sig)))
+            return signal_send(q, sig);
+        if (!any)
+            any = q;
+    }
+    return any ? signal_send(any, sig) : -ESRCH;
+}
+
+static int is_leader(struct proc *q)
+{
+    return q->pid == q->tgid && q->state != P_UNUSED && q->state != P_EMBRYO;
+}
+
 int signal_send_group(int pgid, int sig)
 {
     int found = 0;
     for (int i = 0; i < NPROC; i++)
-        if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE &&
-            procs[i].state != P_EMBRYO && procs[i].pgid == pgid) {
+        if (is_leader(&procs[i]) && procs[i].pgid == pgid) {
             found = 1;
-            signal_send(&procs[i], sig);
+            signal_send_process(&procs[i], sig);
         }
     return found ? 0 : -ESRCH;
 }
@@ -125,17 +148,20 @@ long sys_kill(int pid, int sig)
         return -EINVAL;
     if (pid > 0) {
         struct proc *p = proc_find(pid);
-        if (!p || p->state == P_ZOMBIE)
+        if (!p)
             return -ESRCH;
-        return sig ? signal_send(p, sig) : 0;
+        p = proc_leader(p);
+        if (p->state == P_ZOMBIE && !sig)
+            return 0;
+        return sig ? signal_send_process(p, sig) : 0;
     }
     if (pid == 0)
         pid = -current->pgid;
     if (pid == -1) {
         for (int i = 0; i < NPROC; i++)
-            if (procs[i].state != P_UNUSED && procs[i].state != P_EMBRYO &&
-                procs[i].state != P_ZOMBIE && procs[i].pid != 1 && sig)
-                signal_send(&procs[i], sig);
+            if (is_leader(&procs[i]) && procs[i].state != P_ZOMBIE && procs[i].pid != 1 &&
+                procs[i].tgid != current->tgid && sig)
+                signal_send_process(&procs[i], sig);
         return 0;
     }
     if (!sig) {
@@ -181,7 +207,7 @@ void signal_deliver(struct trapframe *tf)
         }
         int sig = lowest(ready);
         p->sig_pending &= ~SIGBIT(sig);
-        struct k_sigaction *a = &p->sigact[sig];
+        struct k_sigaction *a = &p->sighand->act[sig];
         if (sig == SIGKILL || a->handler == SIG_DFL) {
             if (sig != SIGKILL && default_ignored(sig))
                 continue;
@@ -310,11 +336,11 @@ long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size)
     if ((act && !uvm_range_ok(p, act, sizeof(struct k_sigaction))) ||
         (oact && !uvm_range_ok(p, oact, sizeof(struct k_sigaction))))
         return -EFAULT;
-    struct k_sigaction old = p->sigact[sig];
+    struct k_sigaction old = p->sighand->act[sig];
     if (act) {
-        memcpy(&p->sigact[sig], (void *)act, sizeof(struct k_sigaction));
-        p->sigact[sig].mask &= ~UNBLOCKABLE;
-        uint64_t h = p->sigact[sig].handler;
+        memcpy(&p->sighand->act[sig], (void *)act, sizeof(struct k_sigaction));
+        p->sighand->act[sig].mask &= ~UNBLOCKABLE;
+        uint64_t h = p->sighand->act[sig].handler;
         if (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig)))
             p->sig_pending &= ~SIGBIT(sig);
     }
