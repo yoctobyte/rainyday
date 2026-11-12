@@ -31,7 +31,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | (to come) portable core + `arch/x86_64`, later `arch/esp32` |
+| `kernel/` | rung 1: multiboot boot to long mode, serial hello (`make TOOLCHAIN=gcc test` passes; pxx build waits on pxx features) |
 | `user/` | (to come) building the userland with pxx |
 
 ## Name
