@@ -1,0 +1,5 @@
+# payloads, logs and scratch from runs
+*.tgz
+*.log
+tmp/
+payload*/
