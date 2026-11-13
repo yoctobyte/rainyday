@@ -119,6 +119,8 @@ struct proc {
     int pid;                    /* the thread id */
     int tgid;                   /* the process id: the first thread's pid */
     uint64_t clear_child_tid;   /* zeroed and futex-woken when the thread exits */
+    uint64_t robust_head;       /* set_robust_list: its futexes, told when it dies */
+    uint64_t set_child_tid;     /* CLONE_CHILD_SETTID: written by the child, first thing */
     int pgid, sid;
     enum proc_state state;
     struct proc *parent;

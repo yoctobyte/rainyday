@@ -198,6 +198,10 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);
 void pipe_close(struct pipe *pp, int write_end);
 int pipe_poll(struct pipe *pp, int write_end);  /* POLL* bits */
+long pipe_wait_data(struct pipe *pp, int nonblock);
+long pipe_wait_room(struct pipe *pp, int nonblock);
+uint64_t pipe_peek(struct pipe *pp, char *buf, uint64_t n);
+long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock);
 struct file *fifo_open(struct inode *ip, int flags, int *err);
 
 

@@ -2906,6 +2906,457 @@ static long sys_prwv(long fd, uint64_t iov, long count, int64_t off, int flags, 
     return total;
 }
 
+/* splice: between a pipe and a file, socket or pipe, through a kernel
+   buffer. From a pipe, only what was written onward leaves the pipe. */
+#define SPLICE_F_NONBLOCK 2
+
+static long sys_splice(long fd_in, uint64_t off_in, long fd_out, uint64_t off_out, uint64_t len,
+                       unsigned flags)
+{
+    if (flags & ~0xFu)                  /* MOVE, NONBLOCK, MORE, GIFT */
+        return -EINVAL;
+    struct file *in = fd_get(fd_in), *out = fd_get(fd_out);
+    if (!in || !out)
+        return -EBADF;
+    if ((in->flags & O_ACCMODE) == O_WRONLY || (out->flags & O_ACCMODE) == 0)
+        return -EBADF;
+    int pin = in->kind == FILE_PIPE, pout = out->kind == FILE_PIPE;
+    if (!pin && !pout)
+        return -EINVAL;
+    if ((pin && off_in) || (pout && off_out))
+        return -ESPIPE;
+    if (pin && pout && in->pipe == out->pipe)
+        return -EINVAL;
+    if ((off_in && in->kind != FILE_INODE && in->kind != FILE_BLOCK) ||
+        (off_out && out->kind != FILE_INODE && out->kind != FILE_BLOCK))
+        return -ESPIPE;
+    if (off_out && (out->flags & O_APPEND))
+        return -EINVAL;
+    if ((off_in && !user_ok(off_in, 8)) || (off_out && !user_ok(off_out, 8)))
+        return -EFAULT;
+    uint64_t pos_in = off_in ? *(uint64_t *)off_in : 0, pos_out = off_out ? *(uint64_t *)off_out : 0;
+    if ((off_in && (int64_t)pos_in < 0) || (off_out && (int64_t)pos_out < 0))
+        return -EINVAL;
+    uint64_t *pin_pos = off_in ? &pos_in : &in->off, *pout_pos = off_out ? &pos_out : &out->off;
+    if (len == 0)
+        return 0;
+    int nb = (flags & SPLICE_F_NONBLOCK) != 0;
+    uint64_t chunk = len < 65536 ? len : 65536;
+    char *buf = kmalloc(chunk);
+    if (!buf)
+        return -ENOMEM;
+    long r;
+    if (pin) {
+        r = pipe_wait_data(in->pipe, nb || (in->flags & O_NONBLOCK));
+        if (r > 0) {
+            uint64_t n = pipe_peek(in->pipe, buf, chunk);
+            if (pout) {
+                long room = pipe_wait_room(out->pipe, nb || (out->flags & O_NONBLOCK));
+                r = room < 0 ? room : pipe_write(out->pipe, buf, n < (uint64_t)room ? n : (uint64_t)room, 1);
+            } else {
+                r = file_write(out, (uint64_t)buf, n, pout_pos);
+            }
+            if (r > 0)
+                pipe_read(in->pipe, buf, (uint64_t)r, 1);      /* now it has gone */
+        }
+    } else {
+        long room = pipe_wait_room(out->pipe, nb || (out->flags & O_NONBLOCK));
+        r = room;
+        if (room > 0) {
+            r = file_read(in, (uint64_t)buf, chunk < (uint64_t)room ? chunk : (uint64_t)room, pin_pos);
+            if (r > 0)
+                r = pipe_write(out->pipe, buf, (uint64_t)r, 0);
+        }
+    }
+    kfree(buf);
+    if (off_in)
+        *(uint64_t *)off_in = pos_in;
+    if (off_out)
+        *(uint64_t *)off_out = pos_out;
+    return r;
+}
+
+/* tee: one pipe's contents into another, the first keeping them */
+static long sys_tee(long fd_in, long fd_out, uint64_t len, unsigned flags)
+{
+    if (flags & ~0xFu)
+        return -EINVAL;
+    struct file *in = fd_get(fd_in), *out = fd_get(fd_out);
+    if (!in || !out)
+        return -EBADF;
+    if (in->kind != FILE_PIPE || out->kind != FILE_PIPE || in->pipe == out->pipe ||
+        (in->flags & O_ACCMODE) == O_WRONLY || (out->flags & O_ACCMODE) == 0)
+        return -EINVAL;
+    if (len == 0)
+        return 0;
+    return pipe_tee(in->pipe, out->pipe, len, (flags & SPLICE_F_NONBLOCK) != 0);
+}
+
+/* vmsplice: user memory into a pipe (its write end), or out of it */
+static long sys_vmsplice(long fd, uint64_t iov, uint64_t count, unsigned flags)
+{
+    if (flags & ~0xFu)
+        return -EINVAL;
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind != FILE_PIPE)
+        return -EBADF;
+    return sys_rwv(fd, iov, (long)count, (f->flags & O_ACCMODE) != 0);
+}
+
+/* get_robust_list: one's own, or another's one could trace */
+static long sys_get_robust_list(int pid, uint64_t head, uint64_t len)
+{
+    struct proc *p = pid ? proc_find(pid) : current;
+    if (!p || p->state == P_UNUSED)
+        return -ESRCH;
+    if (p != current && !capable() && p->uid != current->euid)
+        return -EPERM;
+    if (!user_ok(head, 8) || !user_ok(len, 8))
+        return -EFAULT;
+    *(uint64_t *)head = p->robust_head;
+    *(uint64_t *)len = 24;
+    return 0;
+}
+
+/* close_range: close (or mark close-on-exec) first..last */
+static long sys_close_range(unsigned first, unsigned last, unsigned flags)
+{
+    if (flags & ~6u)                    /* CLOSE_RANGE_UNSHARE 2, CLOEXEC 4 */
+        return -EINVAL;
+    if (first > last)
+        return -EINVAL;
+    if (flags & 2) {
+        long r = proc_unshare(0x400);   /* CLONE_FILES */
+        if (r < 0)
+            return r;
+    }
+    for (unsigned fd = first; fd <= last && fd < NFILE; fd++) {
+        if (!current->fdt->files[fd])
+            continue;
+        if (flags & 4)
+            current->fdt->cloexec[fd] = 1;
+        else
+            sys_close(fd);
+    }
+    return 0;
+}
+
+/* openat2's resolve flags, checked on each prefix of the path: no symlink
+   (RESOLVE_NO_SYMLINKS), no /proc magic link (NO_MAGICLINKS), no other
+   filesystem (NO_XDEV) */
+#define RESOLVE_NO_XDEV       0x01
+#define RESOLVE_NO_MAGICLINKS 0x02
+#define RESOLVE_NO_SYMLINKS   0x04
+#define RESOLVE_BENEATH       0x08
+#define RESOLVE_IN_ROOT       0x10
+#define RESOLVE_CACHED        0x20
+
+static int resolve_check(struct inode *dir, const char *path, uint64_t resolve)
+{
+    char pre[PATH_MAX];
+    size_t n = strlen(path);
+    if (n >= sizeof pre)
+        return -ENAMETOOLONG;
+    uint32_t dev = dir->dev;
+    for (size_t i = 0; i <= n; i++) {
+        if (i < n && path[i] != '/')
+            continue;
+        if (i == 0 || path[i - 1] == '/')
+            continue;                   /* "//" or a leading "/" */
+        memcpy(pre, path, i);
+        pre[i] = 0;
+        struct inode *ip;
+        if (fs_lookup_nofollow(dir, pre, &ip) < 0)
+            return 0;                   /* the open says what is missing */
+        if ((ip->mode & S_IFMT) == S_IFLNK) {
+            if (resolve & RESOLVE_NO_SYMLINKS)
+                return -ELOOP;
+            if ((resolve & RESOLVE_NO_MAGICLINKS) && ip->gen)
+                return -ELOOP;          /* /proc's generated links */
+        }
+        if ((resolve & RESOLVE_NO_XDEV) && ip->dev != dev)
+            return -EXDEV;
+    }
+    return 0;
+}
+
+/* openat2: openat's flags and mode in a structure, with resolve flags.
+   RESOLVE_IN_ROOT is chroot for the lookup (the start directory is the
+   root for it, ".." and absolute links included); RESOLVE_BENEATH is the
+   same lookup, with absolute paths and ".." above the start refused. */
+static long sys_openat2(long dirfd, uint64_t path, uint64_t how, uint64_t size)
+{
+    if (size < 24 || size > 4096)
+        return size > 4096 ? -E2BIG : -EINVAL;
+    if (!user_ok(how, size))
+        return -EFAULT;
+    for (uint64_t i = 24; i < size; i++)
+        if (((const uint8_t *)how)[i])
+            return -E2BIG;
+    const uint64_t *h = (const uint64_t *)how;
+    uint64_t flags = h[0], mode = h[1], resolve = h[2];
+    if ((flags >> 32) || (flags & ~(uint64_t)037777777))
+        return -EINVAL;
+    if (mode & ~(uint64_t)07777)
+        return -EINVAL;
+    if (mode && !(flags & 0100))        /* a mode only with O_CREAT */
+        return -EINVAL;
+    if (resolve & ~(uint64_t)0x3F)
+        return -EINVAL;
+    if ((resolve & RESOLVE_BENEATH) && (resolve & RESOLVE_IN_ROOT))
+        return -EINVAL;
+    if ((resolve & RESOLVE_CACHED) && (flags & (0100 | 01000 | 020000000)))
+        return -EAGAIN;                 /* O_CREAT, O_TRUNC, O_TMPFILE: never from the cache */
+    if (!user_path(path))
+        return -EFAULT;
+    const char *p = (const char *)path;
+    struct inode *dir;
+    int r = at_dir(dirfd, (*p == '/' && (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))) ?
+                          (uint64_t)"." : path, &dir);
+    if (r < 0)
+        return r;
+    if (resolve & RESOLVE_BENEATH) {
+        if (*p == '/')
+            return -EXDEV;
+        int depth = 0;                  /* ".." above the start, literally */
+        for (const char *c = p; *c;) {
+            const char *e = c;
+            while (*e && *e != '/')
+                e++;
+            if (e - c == 2 && c[0] == '.' && c[1] == '.') {
+                if (--depth < 0)
+                    return -EXDEV;
+            } else if (e - c > 0 && !(e - c == 1 && c[0] == '.')) {
+                depth++;
+            }
+            c = *e ? e + 1 : e;
+        }
+    }
+    struct inode *saved = current->root;
+    if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))
+        current->root = dir;
+    r = resolve_check(dir, p, resolve);
+    long fd = r < 0 ? r : sys_openat(dirfd, path, (int)flags, (uint32_t)mode);
+    current->root = saved;
+    return fd;
+}
+
+/* fchmodat2: fchmodat with flags (a symlink's own mode cannot change) */
+static long sys_fchmodat2(long dirfd, uint64_t path, uint32_t mode, int flags)
+{
+    if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return -EINVAL;
+    if (!user_path(path))
+        return -EFAULT;
+    struct inode *ip;
+    if (!*(const char *)path) {
+        if (!(flags & AT_EMPTY_PATH))
+            return -ENOENT;
+        struct file *f = fd_get(dirfd);
+        if (!f)
+            return -EBADF;
+        if (!f->inode)
+            return -EBADF;
+        ip = f->inode;
+    } else {
+        struct inode *dir;
+        int r = at_dir(dirfd, path, &dir);
+        if (r < 0)
+            return r;
+        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
+                                          : fs_lookup(dir, (const char *)path, &ip);
+        if (r < 0)
+            return r;
+    }
+    if ((ip->mode & S_IFMT) == S_IFLNK)
+        return -EOPNOTSUPP;
+    return do_chmod(ip, mode);
+}
+
+/* utime: the modification time (the access time is not kept) */
+static long sys_utime(uint64_t path, uint64_t times)
+{
+    if (!user_path(path))
+        return -EFAULT;
+    struct inode *ip;
+    int r = fs_lookup(current->cwd, (const char *)path, &ip);
+    if (r < 0)
+        return r;
+    if (times) {
+        if (!user_ok(times, 16))
+            return -EFAULT;
+        if (!owner_or_root(ip))
+            return -EPERM;
+        ip->mtime = (uint64_t)((const int64_t *)times)[1];
+    } else {
+        if (!owner_or_root(ip) && may(ip, 2) < 0)
+            return -EACCES;
+        struct timespec_k ts;
+        now(0, &ts);
+        ip->mtime = (uint64_t)ts.sec;
+    }
+    fs_changed(ip);
+    return 0;
+}
+
+/* getdents: the old record, made in place from getdents64's (the same
+   size: d_type moves from before the name to the record's last byte) */
+static long sys_getdents_old(long fd, uint64_t buf, uint64_t n)
+{
+    long r = sys_getdents64(fd, buf, n);
+    if (r <= 0)
+        return r;
+    for (uint64_t pos = 0; pos < (uint64_t)r;) {
+        uint8_t *e = (uint8_t *)(buf + pos);
+        uint64_t ino = *(uint64_t *)e, off = *(uint64_t *)(e + 8);
+        uint16_t reclen = *(uint16_t *)(e + 16);
+        uint8_t type = e[18];
+        size_t len = strlen((const char *)e + 19);
+        memmove(e + 18, e + 19, len + 1);
+        *(uint64_t *)e = ino;
+        *(uint64_t *)(e + 8) = off;
+        *(uint16_t *)(e + 16) = reclen;
+        e[reclen - 1] = type;
+        pos += reclen;
+    }
+    return r;
+}
+
+/* readahead (advice -1) and fadvise64: hints, checked and taken */
+static long sys_advise(long fd, int64_t off, int64_t len, int advice)
+{
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (advice < 0) {                   /* readahead */
+        if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFREG ||
+            (f->flags & O_ACCMODE) == O_WRONLY)
+            return -EINVAL;
+        return 0;
+    }
+    if (f->kind == FILE_PIPE)
+        return -ESPIPE;
+    if (advice > 5 || len < 0)
+        return -EINVAL;
+    (void)off;
+    return 0;
+}
+
+/* sync_file_range: the file's cached pages go to the disk */
+static long sys_sync_file_range(long fd, int64_t off, int64_t n, unsigned flags)
+{
+    if (flags & ~7u)
+        return -EINVAL;
+    if (off < 0 || n < 0)
+        return -EINVAL;
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind == FILE_PIPE || f->kind == FILE_SOCKET)
+        return -ESPIPE;
+    if (f->kind != FILE_INODE || ((f->inode->mode & S_IFMT) != S_IFREG &&
+                                  (f->inode->mode & S_IFMT) != S_IFDIR))
+        return -EINVAL;
+    if (flags & 2)                      /* SYNC_FILE_RANGE_WRITE */
+        fs_writeback(f->inode);
+    return 0;
+}
+
+/* sendmmsg, recvmmsg: sendmsg or recvmsg over a vector of struct mmsghdr
+   (a msghdr, then msg_len); a later failure ends the count, a first one
+   is the result. recvmmsg's timeout is looked at after each datagram. */
+static long sys_mmsg(long fd, uint64_t vec, unsigned vlen, int flags, uint64_t timeout, int recv)
+{
+    if (vlen > 1024)
+        vlen = 1024;
+    if (!user_ok(vec, (uint64_t)vlen * 64))
+        return -EFAULT;
+    uint64_t deadline = 0;
+    if (recv && timeout) {
+        if (!user_ok(timeout, 16))
+            return -EFAULT;
+        const int64_t *t = (const int64_t *)timeout;
+        if (t[0] < 0 || t[1] < 0 || t[1] >= 1000000000)
+            return -EINVAL;
+        deadline = ticks + ticks_for(t[0], t[1]);
+    }
+    unsigned i;
+    for (i = 0; i < vlen; i++) {
+        int fl = flags & ~0x10000;      /* MSG_WAITFORONE */
+        if (recv && i > 0 && (flags & 0x10000))
+            fl |= 0x40;                 /* MSG_DONTWAIT */
+        long r = sys_msg(fd, vec + (uint64_t)i * 64, fl, recv);
+        if (r < 0) {
+            if (i == 0)
+                return r;
+            break;
+        }
+        *(uint32_t *)(vec + (uint64_t)i * 64 + 56) = (uint32_t)r;
+        if (deadline && ticks >= deadline) {
+            i++;
+            break;
+        }
+    }
+    return i;
+}
+
+/* vhangup: the controlling terminal hangs up (root): its session leader
+   and foreground group get SIGHUP and SIGCONT, and its session loses it */
+static long sys_vhangup(void)
+{
+    if (!capable())
+        return -EPERM;
+    struct tty *t = proc_leader(current)->ctty;
+    if (!t)
+        return 0;
+    int fg = t->fg_pgrp, sid = t->sid;
+    if (fg > 0) {
+        signal_send_group(fg, SIGHUP);
+        signal_send_group(fg, SIGCONT);
+    }
+    struct proc *s = sid > 0 ? proc_find(sid) : 0;
+    if (s && s->state != P_ZOMBIE && s->pgid != fg) {
+        signal_send_process(s, SIGHUP);
+        signal_send_process(s, SIGCONT);
+    }
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED && procs[i].ctty == t)
+            procs[i].ctty = 0;
+    t->sid = 0;
+    t->fg_pgrp = 0;
+    return 0;
+}
+
+/* kcmp: do two processes share a resource: 0 yes, 1 or 2 an order, 3 not */
+static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
+{
+    struct proc *a = proc_find(pid1), *b = proc_find(pid2);
+    if (!a || !b || a->state == P_UNUSED || b->state == P_UNUSED ||
+        a->state == P_ZOMBIE || b->state == P_ZOMBIE)
+        return -ESRCH;
+    if (!capable() && (a->uid != current->euid || b->uid != current->euid))
+        return -EPERM;
+    const void *x, *y;
+    switch (type) {
+    case 0:                             /* KCMP_FILE */
+        if (idx1 >= NFILE || idx2 >= NFILE || !a->fdt->files[idx1] || !b->fdt->files[idx2])
+            return -EBADF;
+        x = a->fdt->files[idx1];
+        y = b->fdt->files[idx2];
+        break;
+    case 1: x = a->mm; y = b->mm; break;            /* KCMP_VM */
+    case 2: x = a->fdt; y = b->fdt; break;          /* KCMP_FILES */
+    case 4: x = a->sighand; y = b->sighand; break;  /* KCMP_SIGHAND */
+    case 3:                             /* KCMP_FS, KCMP_IO: never shared here */
+    case 5: x = a; y = b; break;
+    case 6: x = (const void *)(uint64_t)a->tgid; y = (const void *)(uint64_t)b->tgid; break;
+    default: return -EINVAL;
+    }
+    return x == y ? 0 : x < y ? 1 : 2;
+}
+
 /* copy_file_range: between two regular files, through a kernel buffer */
 static long sys_copy_file_range(long in_fd, uint64_t in_offp, long out_fd, uint64_t out_offp,
                                 uint64_t len, unsigned flags)
@@ -3149,6 +3600,9 @@ static long dispatch(struct trapframe *tf)
             *(uint32_t *)a1 = 0;
         return 0;
     case 324:                return sys_membarrier((int)a0, (unsigned)a1);
+    case 275:                return sys_splice((long)(int)a0, a1, (long)(int)a2, a3, a4, (unsigned)a5);
+    case 276:                return sys_tee((long)(int)a0, (long)(int)a1, a2, (unsigned)a3);
+    case 278:                return sys_vmsplice((long)(int)a0, a1, a2, (unsigned)a3);
     case 295:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 0);    /* preadv */
     case 296:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 1);    /* pwritev */
     case 327:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 0);
@@ -3387,7 +3841,26 @@ static long dispatch(struct trapframe *tf)
         return l->parent ? l->parent->tgid : 0;
     }
     case SYS_futex:          return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
-    case SYS_set_robust_list: return 0;   /* robust futexes: not kept */
+    case SYS_set_robust_list:
+        if (a1 != 24)
+            return -EINVAL;
+        current->robust_head = a0;
+        return 0;
+    case 274:                return sys_get_robust_list((int)a0, a1, a2);
+    case 436:                return sys_close_range((unsigned)a0, (unsigned)a1, (unsigned)a2);
+    case 437:                return sys_openat2((long)(int)a0, a1, a2, a3);
+    case 452:                return sys_fchmodat2((long)(int)a0, a1, (uint32_t)a2, (int)a3);
+    case 85:                 return sys_openat(AT_FDCWD, a0, 0101 | 01000, (uint32_t)a1);   /* creat */
+    case 132:                return sys_utime(a0, a1);
+    case 78:                 return sys_getdents_old((long)a0, a1, a2);
+    case 187:                return sys_advise((long)a0, 0, 0, -1);      /* readahead */
+    case 221:                return sys_advise((long)a0, (int64_t)a1, (int64_t)a2, (int)a3);  /* fadvise64 */
+    case 277:                return sys_sync_file_range((long)a0, (int64_t)a1, (int64_t)a2, (unsigned)a3);
+    case 219:                return -EINTR;                              /* restart_syscall */
+    case 307:                return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, 0, 0);    /* sendmmsg */
+    case 299:                return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, a4, 1);   /* recvmmsg */
+    case 153:                return sys_vhangup();
+    case 312:                return sys_kcmp((int)a0, (int)a1, (int)a2, a3, a4);
     case 334:                                   /* rseq */
     case SYS_getuid:         return current->uid;
     case SYS_getgid:         return current->gid;

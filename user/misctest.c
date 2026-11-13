@@ -1,0 +1,232 @@
+/* Gibux: the smaller file and process calls. close_range, openat2 and its
+   resolve flags, fchmodat2, creat, utime, the old getdents, readahead,
+   fadvise, sync_file_range, sendmmsg/recvmmsg, kcmp, get_robust_list and
+   robust mutexes whose owner dies (a thread, and a process sharing one).
+   Prints "misctest: ok".   misctest [DIR] (default /tmp) */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/kcmp.h>
+#include <linux/openat2.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <utime.h>
+
+static int bad;
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("misctest: FAIL %s (errno %d)\n", what, errno);
+        bad = 1;
+    }
+}
+
+static int openat2_(int dirfd, const char *path, uint64_t flags, uint64_t mode, uint64_t resolve)
+{
+    struct open_how how = { flags, mode, resolve };
+    return (int)syscall(SYS_openat2, dirfd, path, &how, sizeof how);
+}
+
+static pthread_mutex_t robust;
+
+static void *die_holding(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&robust);
+    return 0;                           /* and the thread ends, holding it */
+}
+
+int main(int argc, char **argv)
+{
+    const char *base = argc > 1 ? argv[1] : "/tmp";
+    char dir[256], path[300], link[300], sub[300];
+    snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());
+    snprintf(path, sizeof path, "%s/f", dir);
+    snprintf(link, sizeof link, "%s/l", dir);
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    check("mkdir", mkdir(dir, 0755) == 0 && mkdir(sub, 0755) == 0);
+
+    /* creat, utime */
+    int fd = creat(path, 0644);
+    check("creat", fd >= 0 && write(fd, "data", 4) == 4);
+    close(fd);
+    struct utimbuf ut = { 1000000, 2000000 };
+    struct stat st;
+    check("utime", utime(path, &ut) == 0 && stat(path, &st) == 0 && st.st_mtime == 2000000);
+    check("utime now", utime(path, 0) == 0 && stat(path, &st) == 0 && st.st_mtime > 2000000);
+    check("symlink", symlink("f", link) == 0);
+
+    /* close_range */
+    int a = open(path, O_RDONLY), b = dup(a), c = dup(a);
+    check("close_range cloexec", syscall(SYS_close_range, b, c, 4) == 0 &&
+                                 (fcntl(b, F_GETFD) & FD_CLOEXEC) && (fcntl(c, F_GETFD) & FD_CLOEXEC) &&
+                                 !(fcntl(a, F_GETFD) & FD_CLOEXEC));
+    check("close_range", syscall(SYS_close_range, b, ~0U, 0) == 0 && fcntl(b, F_GETFD) == -1 &&
+                         fcntl(c, F_GETFD) == -1 && fcntl(a, F_GETFD) == 0);
+    check("close_range bad", syscall(SYS_close_range, 5, 4, 0) == -1 && errno == EINVAL);
+    close(a);
+
+    /* openat2 */
+    int d = open(dir, O_RDONLY | O_DIRECTORY);
+    fd = openat2_(d, "f", O_RDONLY, 0, 0);
+    check("openat2", fd >= 0);
+    close(fd);
+    check("openat2 mode", openat2_(d, "f", O_RDONLY, 0644, 0) == -1 && errno == EINVAL);
+    struct { struct open_how h; uint64_t extra; } big = { { O_RDONLY, 0, 0 }, 1 };
+    check("openat2 E2BIG", syscall(SYS_openat2, d, "f", &big, sizeof big) == -1 && errno == E2BIG);
+    big.extra = 0;
+    fd = (int)syscall(SYS_openat2, d, "f", &big, sizeof big);
+    check("openat2 bigger zero", fd >= 0);
+    close(fd);
+    check("no symlinks", openat2_(d, "l", O_RDONLY, 0, RESOLVE_NO_SYMLINKS) == -1 && errno == ELOOP);
+    fd = openat2_(d, "l", O_RDONLY, 0, 0);
+    check("symlink ok", fd >= 0);
+    close(fd);
+    check("beneath ..", openat2_(d, "../x", O_RDONLY, 0, RESOLVE_BENEATH) == -1 && errno == EXDEV);
+    check("beneath abs", openat2_(d, "/etc", O_RDONLY, 0, RESOLVE_BENEATH) == -1 && errno == EXDEV);
+    fd = openat2_(d, "sub/../f", O_RDONLY, 0, RESOLVE_BENEATH);
+    check("beneath within", fd >= 0);
+    close(fd);
+    fd = openat2_(d, "/f", O_RDONLY, 0, RESOLVE_IN_ROOT);
+    check("in root", fd >= 0);
+    close(fd);
+    fd = openat2_(d, "../../f", O_RDONLY, 0, RESOLVE_IN_ROOT);
+    check("in root ..", fd >= 0);
+    close(fd);
+    check("in root abs elsewhere", openat2_(d, "/etc/passwd", O_RDONLY, 0, RESOLVE_IN_ROOT) == -1 &&
+                                   errno == ENOENT);
+    int root = open("/", O_RDONLY | O_DIRECTORY);
+    check("no xdev", openat2_(root, "proc/self/status", O_RDONLY, 0, RESOLVE_NO_XDEV) == -1 &&
+                     errno == EXDEV);
+    check("no magic links", openat2_(root, "proc/self/fd/0", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS) == -1 &&
+                            errno == ELOOP);
+    check("cached creat", openat2_(d, "new", O_CREAT | O_WRONLY, 0600, RESOLVE_CACHED) == -1 &&
+                          errno == EAGAIN);
+    close(root);
+
+    /* fchmodat2 */
+    check("fchmodat2", syscall(SYS_fchmodat2, d, "f", 0600, 0) == 0 && stat(path, &st) == 0 &&
+                       (st.st_mode & 0777) == 0600);
+    check("fchmodat2 nofollow", syscall(SYS_fchmodat2, d, "l", 0600, AT_SYMLINK_NOFOLLOW) == -1 &&
+                                errno == EOPNOTSUPP);
+    fd = open(path, O_RDONLY);
+    check("fchmodat2 empty", syscall(SYS_fchmodat2, fd, "", 0640, AT_EMPTY_PATH) == 0 &&
+                             stat(path, &st) == 0 && (st.st_mode & 0777) == 0640);
+
+    /* hints */
+    check("readahead", readahead(fd, 0, 4096) == 0);
+    check("fadvise", posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL) == 0);
+    check("fadvise bad", posix_fadvise(fd, 0, 0, 99) == EINVAL);
+    check("sync_file_range", sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE) == 0);
+    check("sync_file_range bad", sync_file_range(fd, 0, 0, 8) == -1 && errno == EINVAL);
+    close(fd);
+
+    /* the old getdents */
+    char buf[1024] __attribute__((aligned(8)));
+    long n = syscall(SYS_getdents, d, buf, sizeof buf);
+    int seen_f = 0, seen_sub = 0, seen_dot = 0;
+    for (long pos = 0; pos < n;) {
+        unsigned short reclen = *(unsigned short *)(buf + pos + 16);
+        const char *name = buf + pos + 18;
+        unsigned char type = buf[pos + reclen - 1];
+        if (strcmp(name, "f") == 0 && type == DT_REG)
+            seen_f = 1;
+        if (strcmp(name, "sub") == 0 && type == DT_DIR)
+            seen_sub = 1;
+        if (strcmp(name, ".") == 0)
+            seen_dot = 1;
+        pos += reclen;
+    }
+    check("getdents", n > 0 && seen_f && seen_sub && seen_dot);
+    close(d);
+
+    /* sendmmsg, recvmmsg */
+    int sv[2];
+    check("socketpair", socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0);
+    struct mmsghdr out[3], in[4];
+    struct iovec ov[3], iv[4];
+    char ob[3][8] = { "one", "two", "three" }, ib[4][8];
+    memset(out, 0, sizeof out);
+    memset(in, 0, sizeof in);
+    for (int i = 0; i < 3; i++) {
+        ov[i].iov_base = ob[i];
+        ov[i].iov_len = strlen(ob[i]) + 1;
+        out[i].msg_hdr.msg_iov = &ov[i];
+        out[i].msg_hdr.msg_iovlen = 1;
+    }
+    for (int i = 0; i < 4; i++) {
+        iv[i].iov_base = ib[i];
+        iv[i].iov_len = sizeof ib[i];
+        in[i].msg_hdr.msg_iov = &iv[i];
+        in[i].msg_hdr.msg_iovlen = 1;
+    }
+    check("sendmmsg", sendmmsg(sv[0], out, 3, 0) == 3 && out[0].msg_len == 4 && out[2].msg_len == 6);
+    check("recvmmsg", recvmmsg(sv[1], in, 4, MSG_WAITFORONE, 0) == 3 && in[1].msg_len == 4 &&
+                      strcmp(ib[2], "three") == 0);
+    check("recvmmsg empty", recvmmsg(sv[1], in, 4, MSG_DONTWAIT, 0) == -1 && errno == EAGAIN);
+
+    /* kcmp */
+    pid_t me = getpid();
+    int dupd = dup(sv[0]);
+    check("kcmp same file", syscall(SYS_kcmp, me, me, KCMP_FILE, sv[0], dupd) == 0);
+    check("kcmp other file", syscall(SYS_kcmp, me, me, KCMP_FILE, sv[0], sv[1]) > 0);
+    pid_t ch = fork();
+    if (ch == 0) {
+        pause();
+        _exit(0);
+    }
+    check("kcmp vm", syscall(SYS_kcmp, me, ch, KCMP_VM, 0, 0) > 0 &&
+                     syscall(SYS_kcmp, me, me, KCMP_VM, 0, 0) == 0);
+    check("kcmp inherited file", syscall(SYS_kcmp, me, ch, KCMP_FILE, sv[0], sv[0]) == 0);
+    kill(ch, SIGKILL);
+    waitpid(ch, 0, 0);
+    close(dupd);
+
+    /* robust futexes: get_robust_list, and owners that die */
+    struct robust_list_head *head;
+    size_t len;
+    check("get_robust_list", syscall(SYS_get_robust_list, 0, &head, &len) == 0 && head && len == 24);
+    pthread_mutexattr_t ma;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_setrobust(&ma, PTHREAD_MUTEX_ROBUST);
+    pthread_mutex_init(&robust, &ma);
+    pthread_t th;
+    pthread_create(&th, 0, die_holding, 0);
+    pthread_join(th, 0);
+    int r = pthread_mutex_lock(&robust);
+    check("owner died (thread)", r == EOWNERDEAD);
+    if (r == EOWNERDEAD) {
+        pthread_mutex_consistent(&robust);
+        pthread_mutex_unlock(&robust);
+    }
+    pthread_mutex_t *shared = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED);
+    pthread_mutex_init(shared, &ma);
+    ch = fork();
+    if (ch == 0) {
+        pthread_mutex_lock(shared);
+        _exit(0);
+    }
+    waitpid(ch, 0, 0);
+    r = pthread_mutex_lock(shared);
+    check("owner died (process)", r == EOWNERDEAD);
+
+    unlink(link);
+    unlink(path);
+    rmdir(sub);
+    rmdir(dir);
+    if (!bad)
+        printf("misctest: ok\n");
+    return bad;
+}

@@ -360,6 +360,12 @@ void timer_tick(int from_user)
 /* On every way back to user mode: let others run, then deliver signals. */
 void user_return(struct trapframe *tf)
 {
+    struct proc *p = current;
+    if (p->set_child_tid) {             /* in its own memory: copy-on-write is resolved here */
+        if (uvm_range_ok(p, p->set_child_tid, 4))
+            *(int32_t *)p->set_child_tid = p->pid;
+        p->set_child_tid = 0;
+    }
     if (need_resched) {
         need_resched = 0;
         yield();
@@ -384,6 +390,44 @@ static void start_user(struct proc *p, uint64_t entry, uint64_t user_rsp)
 }
 
 /* ---- exit and wait ------------------------------------------------- */
+
+/* a robust futex the dying thread holds: FUTEX_OWNER_DIED, and a waiter woken */
+static void owner_died(struct proc *p, uint64_t uaddr)
+{
+    if ((uaddr & 3) || !uvm_range_ok(p, uaddr, 4))
+        return;
+    uint32_t *w = (uint32_t *)uaddr;
+    uint32_t v = *w;
+    if ((v & 0x3FFFFFFF) != (uint32_t)p->pid)
+        return;
+    *w = (v & 0x80000000) | 0x40000000;
+    if (v & 0x80000000)                 /* FUTEX_WAITERS */
+        futex_wake(p->mm, uaddr, 1, 0xFFFFFFFF);
+}
+
+/* the robust list: struct robust_list_head { next, futex_offset,
+   list_op_pending }, each entry's futex at entry + offset (bit 0: PI) */
+static void robust_exit(struct proc *p)
+{
+    uint64_t head = p->robust_head;
+    if (!head || !p->mm || !uvm_range_ok(p, head, 24))
+        return;
+    const uint64_t *h = (const uint64_t *)head;
+    int64_t off = (int64_t)h[1];
+    uint64_t pending = h[2] & ~1UL;
+    uint64_t e = h[0] & ~1UL;
+    for (int n = 0; e && e != head && n < 2048; n++) {
+        if (!uvm_range_ok(p, e, 8))
+            break;
+        uint64_t next = *(const uint64_t *)e & ~1UL;
+        if (e != pending)
+            owner_died(p, e + (uint64_t)off);
+        e = next;
+    }
+    if (pending)
+        owner_died(p, pending + (uint64_t)off);
+    p->robust_head = 0;
+}
 
 static void do_exit(int wstatus, int group) __attribute__((noreturn));
 static void do_exit(int wstatus, int group)
@@ -412,6 +456,7 @@ static void do_exit(int wstatus, int group)
         kprintf("trace: %d %s: exit %s %d\n", p->pid, p->name,
                 (wstatus & 0x7F) ? "signal" : "status",
                 (wstatus & 0x7F) ? (wstatus & 0x7F) : (wstatus >> 8) & 0xFF);
+    robust_exit(p);
     /* a thread's exit wakes whoever joins it */
     if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
         *(int32_t *)p->clear_child_tid = 0;
@@ -800,7 +845,9 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     if (flags & CLONE_PARENT_SETTID)
         *(int32_t *)ptid = c->pid;
     if ((flags & CLONE_CHILD_SETTID) && (flags & CLONE_VM) && uvm_range_ok(p, ctid, 4))
-        *(int32_t *)ctid = c->pid;
+        *(int32_t *)ctid = c->pid;      /* (shared memory: at once, as well) */
+    if (flags & CLONE_CHILD_SETTID)
+        c->set_child_tid = ctid;
     if (flags & CLONE_CHILD_CLEARTID)
         c->clear_child_tid = ctid;
     int pid = c->pid;
@@ -996,6 +1043,17 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
         mm_put(p->mm);
         p->mm = old;
         goto out;
+    }
+    if (old) {                          /* the old image's robust futexes and joiners, as at exit */
+        struct mm *nm = p->mm;
+        p->mm = old;
+        robust_exit(p);
+        if (p->clear_child_tid && old->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
+            *(int32_t *)p->clear_child_tid = 0;
+            futex_wake(old, p->clear_child_tid, 1, 0xFFFFFFFF);
+        }
+        p->clear_child_tid = 0;
+        p->mm = nm;
     }
     vm_switch(p->mm->pml4);
     if (old) {

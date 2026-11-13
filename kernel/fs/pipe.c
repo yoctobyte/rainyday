@@ -86,6 +86,75 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
     return (long)done;
 }
 
+/* ---- for splice and tee ---- */
+
+/* data there (1), or no writers and none (0), or -EAGAIN, -EINTR */
+long pipe_wait_data(struct pipe *pp, int nonblock)
+{
+    while (pp->w == pp->r) {
+        if (pp->writers == 0)
+            return 0;
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_on(pp) < 0)
+            return -EINTR;
+    }
+    return 1;
+}
+
+/* room there: how much; or -EPIPE (and SIGPIPE), -EAGAIN, -EINTR */
+long pipe_wait_room(struct pipe *pp, int nonblock)
+{
+    for (;;) {
+        if (pp->readers == 0) {
+            signal_send(current, SIGPIPE);
+            return -EPIPE;
+        }
+        if (pp->w - pp->r < PIPE_SIZE)
+            return (long)(PIPE_SIZE - (pp->w - pp->r));
+        if (nonblock)
+            return -EAGAIN;
+        wakeup(pp);
+        if (sleep_on(pp) < 0)
+            return -EINTR;
+    }
+}
+
+/* up to n bytes from the front, left there */
+uint64_t pipe_peek(struct pipe *pp, char *buf, uint64_t n)
+{
+    uint64_t k = 0;
+    for (; k < n && pp->r + k < pp->w; k++)
+        buf[k] = pp->buf[(pp->r + k) % PIPE_SIZE];
+    return k;
+}
+
+/* tee: what in holds, copied into out, up to len; in keeps it */
+long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock)
+{
+    for (;;) {
+        long r = pipe_wait_data(in, nonblock);
+        if (r <= 0)
+            return r;
+        long room = pipe_wait_room(out, nonblock);
+        if (room < 0)
+            return room;
+        uint64_t n = in->w - in->r;
+        if (n > len)
+            n = len;
+        if (n > (uint64_t)room)
+            n = (uint64_t)room;
+        if (!n)
+            continue;                   /* taken while this waited for room */
+        for (uint64_t k = 0; k < n; k++)
+            out->buf[(out->w + k) % PIPE_SIZE] = in->buf[(in->r + k) % PIPE_SIZE];
+        out->w += n;
+        wakeup(out);
+        wakeup(&poll_chan);
+        return (long)n;
+    }
+}
+
 /* write_end: 0 the read end, 1 the write end, 2 both (a FIFO opened O_RDWR) */
 void pipe_close(struct pipe *pp, int write_end)
 {

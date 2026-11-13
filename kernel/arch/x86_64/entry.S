@@ -193,7 +193,9 @@ swtch:
         ret
 
         .globl fork_trampoline
-fork_trampoline:
+fork_trampoline:                        /* a new process's first way out */
+        movq %rsp, %rdi
+        call user_return                /* its tid (CLONE_CHILD_SETTID), signals */
         jmp trap_exit
 
         .data
