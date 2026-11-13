@@ -1,0 +1,272 @@
+/* Gibux: Intel's gigabit cards as the hypervisors present them, written
+   from Intel's manuals (the PCI/PCI-X family developer's manual for the
+   8254x, the 82574 datasheet): e1000 (82540EM, QEMU's default and
+   VirtualBox's; 82545EM, VMware's; 82543GC and 82544, older VirtualBox
+   choices) and e1000e (82574L: QEMU's e1000e, VMware's). Both families
+   take the same legacy descriptors, which is all this uses: a ring of 64
+   receive buffers and one of 64 to send from, in the kernel image
+   (physically contiguous), registers memory mapped (BAR 0). */
+#include <stdint.h>
+#include "net.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../arch/x86_64/pci.h"
+#include "../arch/x86_64/tsc.h"
+#include "../mm.h"
+
+#define INTEL 0x8086
+static const uint16_t models[] = {
+    0x100E,                             /* 82540EM */
+    0x100F, 0x1011,                     /* 82545EM copper, fibre */
+    0x1004,                             /* 82543GC copper */
+    0x1008, 0x100C,                     /* 82544EI, 82544GC */
+    0x1026,                             /* 82545GM */
+    0x10D3,                             /* 82574L (e1000e) */
+};
+
+#define CTRL   0x0000
+#define STATUS 0x0008
+#define EERD   0x0014
+#define ICR    0x00C0                   /* interrupt causes (read: and clear) */
+#define IMS    0x00D0                   /* ... to raise an interrupt for */
+#define IMC    0x00D8
+#define RCTL   0x0100
+#define TCTL   0x0400
+#define TIPG   0x0410
+#define RDBAL  0x2800
+#define RDBAH  0x2804
+#define RDLEN  0x2808
+#define RDH    0x2810
+#define RDT    0x2818
+#define TDBAL  0x3800
+#define TDBAH  0x3804
+#define TDLEN  0x3808
+#define TDH    0x3810
+#define TDT    0x3818
+#define MTA    0x5200                   /* the multicast table: 128 words */
+#define RAL0   0x5400
+#define RAH0   0x5404
+
+#define CTRL_ASDE   (1u << 5)           /* speed: detect it */
+#define CTRL_SLU    (1u << 6)           /* set link up */
+#define CTRL_RST    (1u << 26)
+#define STATUS_LU   (1u << 1)
+#define RCTL_EN     (1u << 1)
+#define RCTL_BAM    (1u << 15)          /* broadcasts too */
+#define RCTL_SECRC  (1u << 26)          /* strip the CRC */
+#define TCTL_EN     (1u << 1)
+#define TCTL_PSP    (1u << 3)           /* pad short packets */
+#define INT_TXDW    (1u << 0)
+#define INT_LSC     (1u << 2)           /* the link changed */
+#define INT_RXDMT0  (1u << 4)
+#define INT_RXO     (1u << 6)
+#define INT_RXT0    (1u << 7)
+#define TX_EOP      0x01
+#define TX_IFCS     0x02                /* the card adds the CRC */
+#define TX_RS       0x08                /* report when sent */
+#define DD          0x01                /* (both rings) the card is done with it */
+
+#define NRX   64
+#define NTX   64
+#define BUFSZ 2048
+
+struct rx_desc {
+    uint64_t addr;
+    uint16_t length, checksum;
+    volatile uint8_t status;
+    uint8_t errors;
+    uint16_t special;
+};
+
+struct tx_desc {
+    uint64_t addr;
+    uint16_t length;
+    uint8_t cso, cmd;
+    volatile uint8_t status;
+    uint8_t css;
+    uint16_t special;
+};
+
+static struct rx_desc rx[NRX] __attribute__((aligned(128)));
+static struct tx_desc tx[NTX] __attribute__((aligned(128)));
+static uint8_t rxbuf[NRX][BUFSZ] __attribute__((aligned(16)));
+static uint8_t txbuf[NTX][BUFSZ] __attribute__((aligned(16)));
+static volatile uint8_t *regs;
+static unsigned rx_next, tx_tail;
+static int e1000e;
+
+static uint32_t rd(int off)
+{
+    return *(volatile uint32_t *)(regs + off);
+}
+
+static void wr(int off, uint32_t v)
+{
+    *(volatile uint32_t *)(regs + off) = v;
+}
+
+static inline void barrier(void)
+{
+    __asm__ volatile ("" : : : "memory");
+}
+
+static void delay_us(uint64_t us)
+{
+    uint64_t until = clock_ns() + us * 1000;
+    while (clock_ns() < until)
+        __asm__ volatile ("pause");
+}
+
+/* a word of the EEPROM (where the MAC address is kept) */
+static int eeprom(int addr, uint16_t *out)
+{
+    /* the 8254x: start bit 0, done bit 4, address from bit 8; the 82574:
+       done bit 1, address from bit 2 */
+    uint32_t done = e1000e ? 2 : 0x10;
+    wr(EERD, e1000e ? (uint32_t)addr << 2 | 1 : (uint32_t)addr << 8 | 1);
+    for (int i = 0; i < 10000; i++) {
+        uint32_t v = rd(EERD);
+        if (v & done) {
+            *out = (uint16_t)(v >> 16);
+            return 0;
+        }
+        delay_us(1);
+    }
+    return -1;
+}
+
+static void rx_frames(void)
+{
+    while (rx[rx_next].status & DD) {
+        struct rx_desc *d = &rx[rx_next];
+        uint16_t len = d->length;
+        if ((d->status & 0x02) && !d->errors && len) {     /* (EOP: a whole frame) */
+            netif.rx_packets++;
+            netif.rx_bytes += len;
+            net_rx(rxbuf[rx_next], len);
+        }
+        d->status = 0;
+        barrier();
+        wr(RDT, rx_next);               /* the card may fill it again */
+        rx_next = (rx_next + 1) % NRX;
+    }
+}
+
+static void e1000_irq(void)
+{
+    uint32_t cause = rd(ICR);           /* (reading acknowledges) */
+    if (cause & INT_LSC)
+        netif.up = (rd(STATUS) & STATUS_LU) != 0;
+    rx_frames();
+}
+
+static int e1000_send(const void *frame, size_t len)
+{
+    if (len > BUFSZ)
+        return -1;
+    struct tx_desc *d = &tx[tx_tail];
+    if (d->cmd && !(d->status & DD))
+        return -1;                      /* the ring is full */
+    memcpy(txbuf[tx_tail], frame, len);
+    d->addr = image_phys(txbuf[tx_tail]);
+    d->length = (uint16_t)len;
+    d->cso = d->css = 0;
+    d->special = 0;
+    d->status = 0;
+    d->cmd = TX_EOP | TX_IFCS | TX_RS;
+    barrier();
+    tx_tail = (tx_tail + 1) % NTX;
+    wr(TDT, tx_tail);
+    netif.tx_packets++;
+    netif.tx_bytes += len;
+    return 0;
+}
+
+static int card(struct pci_dev *d)
+{
+    uint32_t bar0 = pci_bar(d, 0);
+    if (bar0 & 1)
+        return -1;
+    uint64_t base = bar0 & ~0xFu;
+    if ((bar0 & 6) == 4)
+        base |= (uint64_t)pci_bar(d, 1) << 32;
+    if (!base || base >= DIRECT_MAP_SIZE)
+        return -1;
+    e1000e = d->device == 0x10D3;
+    pci_enable_mem_and_dma(d);
+    regs = P2V(base);
+
+    wr(IMC, 0xFFFFFFFFu);
+    wr(CTRL, rd(CTRL) | CTRL_RST);
+    delay_us(2000);
+    for (int i = 0; i < 1000 && (rd(CTRL) & CTRL_RST); i++)
+        delay_us(10);
+    wr(IMC, 0xFFFFFFFFu);
+    rd(ICR);
+    /* the link: up, speed found by itself (clear LRST, PHY reset, ILOS, VME) */
+    wr(CTRL, (rd(CTRL) | CTRL_SLU | CTRL_ASDE) & ~((1u << 3) | (1u << 31) | (1u << 7) | (1u << 30)));
+
+    /* the address: in RAR0 if loaded there (Address Valid), else the EEPROM */
+    uint32_t ral = rd(RAL0), rah = rd(RAH0);
+    if (rah & (1u << 31)) {
+        for (int i = 0; i < 4; i++)
+            netif.mac[i] = (uint8_t)(ral >> (8 * i));
+        netif.mac[4] = (uint8_t)rah;
+        netif.mac[5] = (uint8_t)(rah >> 8);
+    } else {
+        for (int i = 0; i < 3; i++) {
+            uint16_t w;
+            if (eeprom(i, &w) < 0)
+                return -1;
+            netif.mac[2 * i] = (uint8_t)w;
+            netif.mac[2 * i + 1] = (uint8_t)(w >> 8);
+        }
+        wr(RAL0, netif.mac[0] | netif.mac[1] << 8 | netif.mac[2] << 16 | (uint32_t)netif.mac[3] << 24);
+        wr(RAH0, netif.mac[4] | netif.mac[5] << 8 | (1u << 31));
+    }
+    for (int i = 0; i < 128; i++)
+        wr(MTA + 4 * i, 0);
+
+    memset(rx, 0, sizeof rx);
+    for (int i = 0; i < NRX; i++)
+        rx[i].addr = image_phys(rxbuf[i]);
+    uint64_t pa = image_phys(rx);
+    wr(RDBAL, (uint32_t)pa);
+    wr(RDBAH, (uint32_t)(pa >> 32));
+    wr(RDLEN, sizeof rx);
+    wr(RDH, 0);
+    wr(RDT, NRX - 1);
+    rx_next = 0;
+    wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);         /* (buffers of 2048: size code 0) */
+
+    memset(tx, 0, sizeof tx);
+    pa = image_phys(tx);
+    wr(TDBAL, (uint32_t)pa);
+    wr(TDBAH, (uint32_t)(pa >> 32));
+    wr(TDLEN, sizeof tx);
+    wr(TDH, 0);
+    wr(TDT, 0);
+    tx_tail = 0;
+    wr(TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);   /* collision threshold, distance */
+    wr(TIPG, 10 | 8u << 10 | 6u << 20);                        /* the gaps, for copper */
+
+    int msi = pci_irq(d, e1000_irq);
+    wr(IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
+    rd(ICR);
+    netif.send = e1000_send;
+    kprintf("gibux: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n",
+            e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line",
+            netif.mac[0], netif.mac[1], netif.mac[2], netif.mac[3], netif.mac[4], netif.mac[5],
+            rd(STATUS) & STATUS_LU ? "up" : "down");
+    return 0;
+}
+
+/* the first such card */
+int e1000_init(void)
+{
+    struct pci_dev d;
+    for (unsigned i = 0; i < sizeof models / sizeof models[0]; i++)
+        if (pci_find(INTEL, models[i], &d) == 0 && card(&d) == 0)
+            return 0;
+    return -1;
+}

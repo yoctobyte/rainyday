@@ -57,10 +57,24 @@ debugfs -w -f "$work/chown.dbg" "$work/disk.img" > /dev/null 2>&1
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 mkfifo "$work/in"
+# the devices: NIC=e1000 or e1000e (default virtio-net-pci); DISK=ahci for
+# a SATA root (sda) instead of virtio (with -machine q35 in QEMU_EXTRA, on
+# its built-in controller)
+nic=${NIC:-virtio-net-pci}
+drive=(-drive file="$work/disk.img",format=raw,if=virtio)
+rootdev=/dev/vda
+if [[ ${DISK:-} == ahci ]]; then
+  rootdev=/dev/sda
+  if [[ ${QEMU_EXTRA:-} == *q35* ]]; then
+    drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device ide-hd,drive=d0,bus=ide.0)
+  else
+    drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device ahci,id=sata -device ide-hd,drive=d0,bus=sata.0)
+  fi
+fi
 timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-  -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda ${KARGS:-}" \
-  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+  "${drive[@]}" -append "root=$rootdev ${KARGS:-}" \
+  -netdev user,id=n0 -device "$nic",netdev=n0 \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!
 exec 3> "$work/in"

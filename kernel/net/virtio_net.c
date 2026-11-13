@@ -134,7 +134,7 @@ static void net_irq(void)
     tx_reclaim();
 }
 
-int netdev_send(const void *frame, size_t len)
+static int virtio_send(const void *frame, size_t len)
 {
     if (!iobase || len > BUFSZ - HDRLEN)
         return -1;
@@ -191,6 +191,7 @@ int virtio_net_init(void)
     for (uint16_t i = 0; i < rxq.size; i++)
         rx_post(i);
     irq_register(d.irq, net_irq);
+    netif.send = virtio_send;
     outb(iobase + REG_STATUS, STATUS_ACK | STATUS_DRIVER | STATUS_DRIVER_OK);
     outw(iobase + REG_QUEUE_NOTIFY, 0);
     kprintf("gibux: virtio-net at %d:%d.%d irq %d, mac %02x:%02x:%02x:%02x:%02x:%02x\n",

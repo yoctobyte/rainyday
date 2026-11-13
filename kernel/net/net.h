@@ -37,13 +37,14 @@ struct netif {
        up; up, it gets 127.0.0.1/8 unless it has an address */
     int lo_up, lo_addr;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
+    int (*send)(const void *frame, size_t len);    /* the card's driver */
 };
 
 extern struct netif netif;
 
-/* the driver (virtio_net.c) */
+/* the drivers: each fills in netif (mac, send) for the card it found */
 int virtio_net_init(void);
-int netdev_send(const void *frame, size_t len);
+int e1000_init(void);
 
 /* the stack (net.c) */
 void net_init(void);

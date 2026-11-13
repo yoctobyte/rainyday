@@ -37,7 +37,7 @@ uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len)
 /* every frame sent goes through here: ETH_P_ALL packet sockets see it */
 int eth_output(const uint8_t *frame, size_t len)
 {
-    int r = netdev_send(frame, len);
+    int r = netif.send ? netif.send(frame, len) : -1;
     if (r >= 0)
         packet_rx(frame, len, 1);
     return r;
@@ -379,7 +379,7 @@ void net_timer(void)
 
 void net_init(void)
 {
-    if (virtio_net_init() < 0)
+    if (virtio_net_init() < 0 && e1000_init() < 0)
         return;
     /* QEMU's user-mode network: we are 10.0.2.15, the host is 10.0.2.2 */
     netif.ip = IP4(10, 0, 2, 15);
