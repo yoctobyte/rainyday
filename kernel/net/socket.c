@@ -832,8 +832,8 @@ long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp)
             return -ENOTCONN;
         int32_t *cred = (int32_t *)val;
         cred[0] = s->peer_pid;
-        cred[1] = 0;                    /* uid, gid: everyone is root */
-        cred[2] = 0;
+        cred[1] = (int32_t)s->peer_uid;
+        cred[2] = (int32_t)s->peer_gid;
         *(uint32_t *)lenp = 12;
         return 0;
     }

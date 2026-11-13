@@ -229,7 +229,9 @@ long unix_listen(struct socket *s, int backlog)
     if (s->type == SOCK_DGRAM)
         return -EOPNOTSUPP;
     s->listening = 1;
-    s->owner_pid = current->pid;
+    s->owner_pid = current->tgid;
+    s->owner_uid = current->euid;
+    s->owner_gid = current->egid;
     s->backlog = backlog < 1 ? 1 : backlog > 128 ? 128 : backlog;
     return 0;
 }
@@ -238,8 +240,10 @@ static void pair_up(struct socket *a, struct socket *b)
 {
     a->peer = b;
     b->peer = a;
-    a->peer_pid = current->pid;
-    b->peer_pid = current->pid;
+    a->peer_pid = current->tgid;
+    b->peer_pid = current->tgid;
+    a->peer_uid = b->peer_uid = current->euid;
+    a->peer_gid = b->peer_gid = current->egid;
     a->connected = b->connected = 1;
 }
 
@@ -270,7 +274,12 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
     if (!c)
         return -ENOMEM;
     pair_up(s, c);
-    s->peer_pid = t->owner_pid;
+    s->peer_pid = t->owner_pid;     /* the client learns the server's ids, */
+    s->peer_uid = t->owner_uid;
+    s->peer_gid = t->owner_gid;
+    c->peer_pid = current->tgid;     /* and the server's end the client's */
+    c->peer_uid = current->euid;
+    c->peer_gid = current->egid;
     memcpy(c->uname, t->uname, t->unamelen);
     c->unamelen = t->unamelen;
     if (t->acc_tail)

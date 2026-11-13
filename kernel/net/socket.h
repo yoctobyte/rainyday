@@ -56,6 +56,7 @@ struct socket {
     struct socket *peer;        /* the other end; for datagrams, where send goes */
     int peer_gone;              /* the peer closed or stopped writing */
     int peer_pid, owner_pid;    /* SO_PEERCRED; who listens */
+    uint32_t peer_uid, peer_gid, owner_uid, owner_gid;
     char *ring;                 /* stream: bytes for us to read */
     uint64_t rhead, rtail;
     struct socket *acc_head, *acc_tail, *acc_next;  /* connections to accept */

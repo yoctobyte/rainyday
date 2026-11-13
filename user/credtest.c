@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
@@ -77,6 +78,14 @@ static int as_user(void)
     expect("access W on a 0644 root file", access(at("public"), W_OK), EACCES);
     expect("access R on it", access(at("public"), R_OK), 0);
     expect("signal init", kill(1, SIGTERM), EPERM);
+    /* a socket's peer credentials carry the ids */
+    int sv[2];
+    struct ucred uc;
+    socklen_t ul = sizeof uc;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0 ||
+        getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &uc, &ul) < 0 || uc.uid != 1000 ||
+        uc.gid != 1000 || uc.pid != getpid())
+        printf("credtest: FAIL SO_PEERCRED\n"), bad = 1;
     expect("mount", mount("none", base, "tmpfs", 0, 0), EPERM);
     expect("mknod a device", mknod(at("sticky/dev"), S_IFCHR | 0600, makedev(1, 3)), EPERM);
 
