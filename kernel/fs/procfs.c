@@ -53,8 +53,8 @@ static long gen_uptime(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    uint64_t t = ticks;
-    APPEND("%lu.%02lu %lu.%02lu\n", t / HZ, t % HZ, t / HZ, t % HZ);
+    uint64_t t = ticks, i = cpu_idle_ticks;
+    APPEND("%lu.%02lu %lu.%02lu\n", t / HZ, t % HZ * 100 / HZ, i / HZ, i % HZ * 100 / HZ);
     return len;
 }
 
@@ -166,23 +166,14 @@ static long gen_partitions(struct inode *ip, char *buf, size_t n)
 static long gen_cpuinfo(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
-    long len = 0;
-    APPEND("processor\t: 0\nvendor_id\t: Gibux\nmodel name\t: x86-64 (QEMU)\n");
-    APPEND("cpu MHz\t\t: 1000.000\nflags\t\t: fpu sse sse2 lm\n\n");
-    return len;
+    return arch_cpuinfo(buf, n);
 }
 
 static long gen_stat(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    uint64_t user = 0, sys = 0;
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state != P_UNUSED) {
-            user += procs[i].utime;
-            sys += procs[i].stime;
-        }
-    uint64_t idle = ticks > user + sys ? ticks - user - sys : 0;
+    uint64_t user = cpu_user_ticks, sys = cpu_sys_ticks, idle = cpu_idle_ticks;
     int running, last, all = count_procs(&running, &last);
     APPEND("cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
     APPEND("cpu0 %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);

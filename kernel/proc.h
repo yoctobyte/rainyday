@@ -245,6 +245,7 @@ struct proc {
 extern struct proc *current;
 extern struct proc procs[NPROC];
 extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
+extern uint64_t cpu_user_ticks, cpu_sys_ticks, cpu_idle_ticks;
 #define HZ 100
 
 /* user memory (mm/uvm.c) */
@@ -267,6 +268,7 @@ long sys_madvise(uint64_t start, uint64_t len, int advice);
 long sys_process_madvise(int pidfd, uint64_t uiov, uint64_t n, int advice, unsigned flags);
 long sys_process_mrelease(int pidfd, unsigned flags);
 long sys_mseal(uint64_t start, uint64_t len, uint64_t flags);
+long arch_cpuinfo(char *buf, size_t n);  /* /proc/cpuinfo */
 long sys_set_mempolicy(int mode, uint64_t umask, uint64_t maxnode);
 long sys_get_mempolicy(uint64_t upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
                        uint64_t flags);

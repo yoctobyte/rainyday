@@ -59,6 +59,25 @@ static inline void fpu_reset(void)
     __asm__ volatile ("fninit\n\tldmxcsr %0" : : "m"(mxcsr));
 }
 
+static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])  /* eax, ebx, ecx, edx */
+{
+    __asm__ volatile ("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
+}
+
+static inline uint64_t read_cr4(void)
+{
+    uint64_t v;
+    __asm__ volatile ("movq %%cr4, %0" : "=r"(v));
+    return v;
+}
+
+static inline uint64_t xgetbv(uint32_t which)  /* only with CR4.OSXSAVE */
+{
+    uint32_t lo, hi;
+    __asm__ volatile ("xgetbv" : "=a"(lo), "=d"(hi) : "c"(which));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 static inline void irq_enable_and_halt(void)  /* wait for an interrupt, then mask again */
 {
     __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");

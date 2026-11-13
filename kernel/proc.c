@@ -328,14 +328,23 @@ void wakeup(void *chan)
             procs[i].state = P_RUNNABLE;
 }
 
+/* the CPU's time since boot, in ticks, as /proc/stat and /proc/uptime
+   give it */
+uint64_t cpu_user_ticks, cpu_sys_ticks, cpu_idle_ticks;
+
 void timer_tick(int from_user)
 {
     ticks++;
     if (current) {
-        if (from_user)
+        if (from_user) {
             current->utime++;
-        else
+            cpu_user_ticks++;
+        } else {
             current->stime++;
+            cpu_sys_ticks++;
+        }
+    } else {
+        cpu_idle_ticks++;
     }
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];

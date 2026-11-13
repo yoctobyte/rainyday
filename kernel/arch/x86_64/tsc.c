@@ -69,3 +69,8 @@ int clock_fine(void)
 {
     return tsc_hz != 0;
 }
+
+uint64_t tsc_rate(void)
+{
+    return tsc_hz;
+}
