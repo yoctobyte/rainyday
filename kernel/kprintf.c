@@ -185,6 +185,15 @@ void kprintf(const char *fmt, ...)
     va_end(ap);
 }
 
+int kvsnprintf(char *buf, size_t n, const char *fmt, va_list ap)
+{
+    struct sink s = { buf, n, 0 };
+    format(&s, fmt, ap);
+    if (n)
+        buf[s.len < n ? s.len : n - 1] = 0;
+    return (int)s.len;
+}
+
 int ksnprintf(char *buf, size_t n, const char *fmt, ...)
 {
     struct sink s = { buf, n, 0 };

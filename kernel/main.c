@@ -228,6 +228,7 @@ void kmain(uint64_t mbi_phys)
     if (opt_root && mount_root(opt_root, opt_ro) < 0)
         panic("cannot mount the root filesystem");
     net_init();
+    sysfs_init();                       /* after the devices are found */
     if (opt_root && !init_given)
         init_argv[0] = first_init();
     proc_start_init(init_argv[0], init_argv, opt_cwd);

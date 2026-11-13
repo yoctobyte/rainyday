@@ -108,7 +108,7 @@ static long gen_filesystems(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     APPEND("nodev\trootfs\nnodev\tramfs\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tproc\n"
-           "nodev\tdevpts\n\text2\n\text3\n\text4\n");
+           "nodev\tdevpts\nnodev\tsysfs\n\text2\n\text3\n\text4\n");
     return len;
 }
 

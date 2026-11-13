@@ -29,7 +29,7 @@ int ext2_readonly(void);
 int ext2_statfs(uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
-enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS };
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS };
 
 static const struct {
     const char *name;
@@ -39,7 +39,7 @@ static const struct {
     { "ext2", K_EXT2, 0xEF53 }, { "ext3", K_EXT2, 0xEF53 }, { "ext4", K_EXT2, 0xEF53 },
     { "proc", K_PROC, 0x9FA0 }, { "devtmpfs", K_DEVTMPFS, 0x01021994 },
     { "devpts", K_DEVPTS, 0x1CD1 }, { "tmpfs", K_TMPFS, 0x01021994 },
-    { "ramfs", K_TMPFS, 0x858458F6 },
+    { "ramfs", K_TMPFS, 0x858458F6 }, { "sysfs", K_SYSFS, 0x62656572 },
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
@@ -54,11 +54,12 @@ static struct mount {
 } mounts[NMOUNT];
 
 /* the kernel's own filesystems: they exist from boot, mounted or not */
-static struct inode *devroot, *ptsroot, *procroot;
+static struct inode *devroot, *ptsroot, *procroot, *sysroot;
 
 struct inode *mount_devroot(void)  { return devroot; }
 struct inode *mount_ptsroot(void)  { return ptsroot; }
 struct inode *mount_procroot(void) { return procroot; }
+struct inode *mount_sysroot(void)  { return sysroot; }
 
 static uint64_t next_seq = 1;
 
@@ -117,9 +118,11 @@ void mount_init(void)
     devroot = fs_instance();
     ptsroot = fs_instance();
     procroot = fs_instance();
-    if (!devroot || !ptsroot || !procroot)
+    sysroot = fs_instance();            /* mounted by init, as on Linux */
+    if (!devroot || !ptsroot || !procroot || !sysroot)
         panic("mount: out of memory");
     procroot->mode = S_IFDIR | 0555;
+    sysroot->mode = S_IFDIR | 0555;
     fs_create(devroot, "pts", S_IFDIR | 0755, &ip);
     if (fs_lookup(rootfs, "dev", &ip) < 0 || attach(ip, devroot, type_of("devtmpfs"), "devtmpfs", 0) < 0 ||
         fs_lookup(devroot, "pts", &ip) < 0 || attach(ip, ptsroot, type_of("devpts"), "devpts", 0) < 0 ||
@@ -287,7 +290,8 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
         root->mode = S_IFDIR | 01777;
         return attach(where, root, t, (const char *)src, ro);
     default:
-        root = types[t].kind == K_PROC ? procroot : types[t].kind == K_DEVPTS ? ptsroot : devroot;
+        root = types[t].kind == K_PROC ? procroot : types[t].kind == K_DEVPTS ? ptsroot :
+               types[t].kind == K_SYSFS ? sysroot : devroot;
         if (where == root)
             return 0;                   /* already there */
         if (root->covers)

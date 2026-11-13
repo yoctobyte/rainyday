@@ -2008,9 +2008,10 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
     uint32_t type = mode & S_IFMT;
     if (type == 0)
         type = S_IFREG;
-    if (type != S_IFREG && type != S_IFCHR && type != S_IFIFO && type != S_IFSOCK)
-        return -EPERM;                  /* no block devices yet */
-    if (type == S_IFCHR && !capable())
+    if (type != S_IFREG && type != S_IFCHR && type != S_IFBLK && type != S_IFIFO &&
+        type != S_IFSOCK)
+        return -EINVAL;
+    if ((type == S_IFCHR || type == S_IFBLK) && !capable())
         return -EPERM;                  /* device nodes are root's to make */
     /* the new encoding: major in bits 8..19, minor in 0..7 and 20..31 */
     uint32_t major = (uint32_t)((dev >> 8) & 0xFFF), minor = (uint32_t)((dev & 0xFF) | ((dev >> 12) & 0xFFF00));

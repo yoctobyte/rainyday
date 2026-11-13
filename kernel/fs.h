@@ -161,6 +161,8 @@ int mount_root(const char *src, int ro);
 struct inode *mount_devroot(void);
 struct inode *mount_ptsroot(void);
 struct inode *mount_procroot(void);
+struct inode *mount_sysroot(void);
+void sysfs_init(void);
 void mount_shutdown(void);
 int mount_describe(char *buf, size_t n);
 int mount_statfs(struct inode *ip, void *out);  /* 1: filled in (a mounted filesystem) */
