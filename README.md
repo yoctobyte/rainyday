@@ -50,7 +50,9 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. Plain `make` builds
 with pxx alone (C, `.S` and the link; pxx 5fece59595 or later, `PXX=` its
 `compiler/pascal26` in its own tree so it finds its headers). The pxx-built
 kernel passes the same tests as the gcc-built one, selfhost and ext4
-included.
+included. `make TOOLCHAIN=gcc CC=clang` builds it with clang (clang 21: the unit
+tests and Alpine pass there too). tcc 0.9.27 compiles the C but not the
+kernel's inline and `.S` assembly.
 From the top:
 
     tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
@@ -123,3 +125,11 @@ syscalls, with paths, and how programs exit.
 Working name, private. Before anything goes public: trademark and domain
 check. (`github.com/gibix` is an unrelated, active user, which is why the
 prototype's name was not kept.)
+
+## Licence
+
+Apache-2.0 (`LICENSE`), with credit to Ginux as a reference in `NOTICE`.
+`PROVENANCE.md` says where the code comes from and the rules that keep it
+clean; `CONTRIBUTING.md` asks contributors for a DCO sign-off and a
+relicensing grant (a later move to MIT stays possible). Third-party
+programs Gibux runs are not in this repository and keep their own licences.

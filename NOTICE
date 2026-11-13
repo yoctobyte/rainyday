@@ -1,7 +1,18 @@
 Gibux
 Copyright 2026 the Gibux authors
 
-The prototype/ directory documents experiments on Ginux
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Gibux was written with the Ginux kernel as a reference
 (https://github.com/gmkurtzer/ginux, tag bootable-kernel-final),
-Copyright 2026 Ginux contributors, Apache License 2.0. Any code or tables
-later derived from Ginux will be marked as such and carry its notice.
+Copyright 2026 Ginux contributors, Apache License 2.0. Gibux is an
+independent implementation in C, not a translation of Ginux's Rust code,
+but it was not written clean-room: see PROVENANCE.md. Any code or tables
+derived from Ginux will be marked as such where they appear.
+
+The prototype/ directory documents experiments on Ginux (the Gibix
+prototype). Its scripts and notes are the Gibux authors' own.
+
+Third-party software that Gibux runs (BusyBox, Alpine Linux and its
+packages, and the like) is not part of this repository; it is fetched or
+built separately and stays under its own licence.

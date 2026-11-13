@@ -1,6 +1,7 @@
 # Gibux kernel, x86-64. Two toolchains build the same sources:
 #   make                 with pxx (the goal: no gcc, no as, no ld)
 #   make TOOLCHAIN=gcc   with the GNU toolchain (the reference)
+#   make TOOLCHAIN=gcc CC=clang   with clang and the GNU linker (also tested)
 #   make run             boot build/<toolchain>/gibux.elf in QEMU, serial console
 #   make test            boot it with a pxx-built hello as /init and expect its
 #                        output and QEMU exit status 33 (exit 0)
