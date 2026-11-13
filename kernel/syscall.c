@@ -2558,9 +2558,7 @@ static long sys_renameat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
-    if (od.ip != nd.ip && *(const char *)oldp != '/' && *(const char *)newp != '/')
-        return -EXDEV;                  /* fs_rename takes one base directory */
-    return fs_rename(*(const char *)oldp == '/' ? nd : od, (const char *)oldp, (const char *)newp);
+    return fs_rename(od, (const char *)oldp, nd, (const char *)newp);
 }
 
 static long sys_linkat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
@@ -2574,9 +2572,7 @@ static long sys_linkat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
-    if (od.ip != nd.ip && *(const char *)oldp != '/' && *(const char *)newp != '/')
-        return -EXDEV;
-    return fs_link(*(const char *)oldp == '/' ? nd : od, (const char *)oldp, (const char *)newp);
+    return fs_link(od, (const char *)oldp, nd, (const char *)newp);
 }
 
 static long sys_symlinkat(uint64_t target, long dirfd, uint64_t path)

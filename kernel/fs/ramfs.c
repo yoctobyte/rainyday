@@ -759,20 +759,21 @@ int fs_rmdir(struct path cwd, const char *path)
     return 0;
 }
 
-int fs_link(struct path cwd, const char *oldpath, const char *newpath)
+/* oldpath from odir, newpath from ndir (each: unless absolute) */
+int fs_link(struct path odir, const char *oldpath, struct path ndir, const char *newpath)
 {
     struct inode *ip, *dir;
     struct mount *m;
     const char *name;
     size_t len;
     struct path old;
-    int r = fs_lookup_path_nofollow(cwd, oldpath, &old);
+    int r = fs_lookup_path_nofollow(odir, oldpath, &old);
     if (r < 0)
         return r;
     ip = old.ip;
     if ((ip->mode & S_IFMT) == S_IFDIR)
         return -EPERM;
-    r = walk_parent(cwd, newpath, &dir, &name, &len, &m);
+    r = walk_parent(ndir, newpath, &dir, &name, &len, &m);
     if (r < 0)
         return r;
     struct inode *found;
@@ -806,21 +807,21 @@ int fs_is_ancestor(struct inode *a, struct inode *b)
     return 0;
 }
 
-static int do_rename(struct path cwd, const char *oldpath, const char *newpath);
+static int do_rename(struct path obase, const char *oldpath, struct path nbase, const char *newpath);
 
-int fs_rename(struct path cwd, const char *oldpath, const char *newpath)
+int fs_rename(struct path obase, const char *oldpath, struct path nbase, const char *newpath)
 {
     struct inode *odir, *ndir, *src = 0, *dst = 0;
     const char *oname, *nname;
     size_t olen, nlen;
     /* who is where before, for the events after */
-    if (walk_parent(cwd, oldpath, &odir, &oname, &olen, 0) < 0 ||
-        walk_parent(cwd, newpath, &ndir, &nname, &nlen, 0) < 0 ||
+    if (walk_parent(obase, oldpath, &odir, &oname, &olen, 0) < 0 ||
+        walk_parent(nbase, newpath, &ndir, &nname, &nlen, 0) < 0 ||
         dir_lookup(odir, oname, olen, &src) < 0)
-        return do_rename(cwd, oldpath, newpath);
+        return do_rename(obase, oldpath, nbase, newpath);
     if (dir_lookup(ndir, nname, nlen, &dst) < 0)
         dst = 0;
-    int r = do_rename(cwd, oldpath, newpath);
+    int r = do_rename(obase, oldpath, nbase, newpath);
     if (r < 0 || src == dst)
         return r;
     uint32_t cookie = fsn_cookie();
@@ -846,16 +847,16 @@ int fs_rename(struct path cwd, const char *oldpath, const char *newpath)
     return r;
 }
 
-static int do_rename(struct path cwd, const char *oldpath, const char *newpath)
+static int do_rename(struct path obase, const char *oldpath, struct path nbase, const char *newpath)
 {
     struct inode *odir, *ndir;
     struct mount *om, *nm;
     const char *oname, *nname;
     size_t olen, nlen;
-    int r = walk_parent(cwd, oldpath, &odir, &oname, &olen, &om);
+    int r = walk_parent(obase, oldpath, &odir, &oname, &olen, &om);
     if (r < 0)
         return r;
-    r = walk_parent(cwd, newpath, &ndir, &nname, &nlen, &nm);
+    r = walk_parent(nbase, newpath, &ndir, &nname, &nlen, &nm);
     if (r < 0)
         return r;
     if (odir->sb != ndir->sb || odir->dev != ndir->dev || om != nm)

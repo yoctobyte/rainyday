@@ -1,7 +1,8 @@
 /* Gibux: the smaller file and process calls. close_range, openat2 and its
    resolve flags, fchmodat2, creat, utime, the old getdents, readahead,
    fadvise, sync_file_range, sendmmsg/recvmmsg, kcmp, get_robust_list and
-   robust mutexes whose owner dies (a thread, and a process sharing one).
+   robust mutexes whose owner dies (a thread, and a process sharing one),
+   renameat and linkat between two directory descriptors.
    Prints "misctest: ok".   misctest [DIR] (default /tmp) */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -221,6 +222,17 @@ int main(int argc, char **argv)
     waitpid(ch, 0, 0);
     r = pthread_mutex_lock(shared);
     check("owner died (process)", r == EOWNERDEAD);
+
+    /* renameat, linkat: each path from its own directory descriptor */
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY), sfd = open(sub, O_RDONLY | O_DIRECTORY);
+    char moved[320];
+    snprintf(moved, sizeof moved, "%s/g", sub);
+    check("renameat two dirs", dfd >= 0 && sfd >= 0 && renameat(dfd, "f", sfd, "g") == 0 &&
+                               access(moved, F_OK) == 0 && access(path, F_OK) == -1);
+    check("linkat two dirs", linkat(sfd, "g", dfd, "f", 0) == 0 && stat(path, &st) == 0 && st.st_nlink == 2);
+    check("renameat back", unlinkat(sfd, "g", 0) == 0);
+    close(dfd);
+    close(sfd);
 
     unlink(link);
     unlink(path);
