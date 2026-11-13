@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gibux ext2/ext4 check: build an image with known contents, boot Gibux
-# with it as a virtio disk running tests/disk.sh, then check the image on
+# with it as a disk (virtio, or SATA: DISK=ahci) running tests/disk.sh, then check the image on
 # the host (e2fsck, and debugfs for what the guest wrote).
 #   tools/disktest.sh KERNEL.elf BUSYBOX [BLOCKSIZE]
 # MEMTEST=path/to/memtest also runs it on the mounted disk; so does each of
@@ -8,6 +8,8 @@
 # FSTYPE=ext4 (or ext3) makes the image with mke2fs's defaults for it
 # (ext4: extents, 64-bit descriptors, flex_bg, metadata checksums, a hashed
 # directory index); the default is ext2 without the index.
+# DISK=ahci attaches it as a SATA disk (sda) on an AHCI controller instead;
+# MACHINE=q35 uses that machine (and with DISK=ahci, its built-in ICH9 one).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 bs=${3:-1024}
@@ -34,19 +36,31 @@ opts=()
 mke2fs -q -t "$fstype" -b "$bs" "${opts[@]}" -d "$work/tree" "$work/disk.img" 32M
 [[ $fstype == ext2 ]] || e2fsck -fyD "$work/disk.img" > /dev/null 2>&1   # index the big directory
 echo "$fstype" > "$work/fstype"
+drive=(-drive file="$work/disk.img",format=raw,if=virtio)
+echo vda > "$work/diskdev"
+if [[ ${DISK:-} == ahci ]]; then
+  echo sda > "$work/diskdev"
+  if [[ ${MACHINE:-} == q35 ]]; then
+    drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device ide-hd,drive=d0,bus=ide.0)
+  else
+    drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device ahci,id=sata -device ide-hd,drive=d0,bus=sata.0)
+  fi
+fi
+machine=()
+[[ -n ${MACHINE:-} ]] && machine=(-machine "$MACHINE")
 # the sparse files tests/disk.sh writes, made here the same way
 for i in $(seq 0 399); do printf "%04d" "$i" | dd of="$work/sparse" bs=1024 seek=$((i * 2)) conv=notrunc 2> /dev/null; done
 for i in $(seq 399 -1 0); do printf "%04d" "$i" | dd of="$work/sparse2" bs=1024 seek=$((i * 3)) conv=notrunc 2> /dev/null; done
 truncate -s $((401 * 1024)) "$work/sparse"
-extra=("etc/fstype=$work/fstype")
+extra=("etc/fstype=$work/fstype" "etc/diskdev=$work/diskdev")
 [[ -n ${MEMTEST:-} ]] && extra+=("bin/memtest=$MEMTEST")     # a built user/memtest.c
 for u in ${UNITS:-}; do extra+=("units/$(basename "$u")=$u"); done
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/disk.sh" "${extra[@]}" > /dev/null
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
-timeout 180 nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m "${MEM:-1G}" -serial stdio \
+timeout 180 nice qemu-system-x86_64 "${accel[@]}" "${machine[@]}" -kernel "$kernel" -m "${MEM:-1G}" -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-  -drive file="$work/disk.img",format=raw,if=virtio -initrd "$work/root.cpio" \
+  "${drive[@]}" -initrd "$work/root.cpio" \
   < /dev/null > "$work/console" 2>&1
 echo "qemu status $?"
 tr -d '\r' < "$work/console" | sed -n '/starting/,$p'

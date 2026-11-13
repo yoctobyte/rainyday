@@ -227,6 +227,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     fpu_init();                         /* (the other CPUs copy its settings) */
     smp_start();                        /* the other CPUs: idle until there is work */
     virtio_blk_init();
+    ahci_init();
     loop_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */
     if (opt_root && mount_root(opt_root, opt_ro) < 0)

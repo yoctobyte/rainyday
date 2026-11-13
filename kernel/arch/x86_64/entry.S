@@ -130,6 +130,23 @@ isr\n:
         ISR_NOERR 61
         ISR_NOERR 62
         ISR_NOERR 63
+        /* message-signalled interrupts (MSI) of PCI devices: 64..79 */
+        ISR_NOERR 64
+        ISR_NOERR 65
+        ISR_NOERR 66
+        ISR_NOERR 67
+        ISR_NOERR 68
+        ISR_NOERR 69
+        ISR_NOERR 70
+        ISR_NOERR 71
+        ISR_NOERR 72
+        ISR_NOERR 73
+        ISR_NOERR 74
+        ISR_NOERR 75
+        ISR_NOERR 76
+        ISR_NOERR 77
+        ISR_NOERR 78
+        ISR_NOERR 79
 
         /* isr_table[n] = isrN, for cpu.c to fill the IDT */
         .section .rodata
@@ -144,6 +161,8 @@ isr_table:
         .quad isr40, isr41, isr42, isr43, isr44, isr45, isr46, isr47
         .quad isr48, isr49, isr50, isr51, isr52, isr53, isr54, isr55
         .quad isr56, isr57, isr58, isr59, isr60, isr61, isr62, isr63
+        .quad isr64, isr65, isr66, isr67, isr68, isr69, isr70, isr71
+        .quad isr72, isr73, isr74, isr75, isr76, isr77, isr78, isr79
 
         .text
 trap_common:

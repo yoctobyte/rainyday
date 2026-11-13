@@ -11,6 +11,12 @@
 
 #define P2V(pa) ((void *)((uint64_t)(pa) + DIRECT_MAP))
 #define V2P(va) ((uint64_t)(va) - DIRECT_MAP)
+/* the physical address of something in the kernel image (its data and
+   bss: physically contiguous, for devices' DMA) */
+static inline uint64_t image_phys(const void *p)
+{
+    return (uint64_t)p - KERNEL_VMA;
+}
 
 /* page-table entry bits */
 #define PTE_P   (1UL << 0)

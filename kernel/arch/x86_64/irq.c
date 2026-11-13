@@ -81,6 +81,27 @@ void irq_register(int irq, void (*fn)(void))
     panic("irq_register: too many handlers on one line");
 }
 
+/* ---- message-signalled interrupts: a vector per device ---- */
+
+static void (*msi_fn[NMSI])(void);
+static int nmsi;
+
+int msi_alloc(void (*fn)(void))
+{
+    if (!apic_active() || nmsi == NMSI)
+        return -1;
+    msi_fn[nmsi] = fn;
+    return VEC_MSI0 + nmsi++;
+}
+
+void msi_handle(int n)
+{
+    random_add_interrupt(16 + n);
+    if (n < nmsi)
+        msi_fn[n]();
+    apic_eoi();
+}
+
 static int spurious(int irq)
 {
     /* IRQ 7 / 15 without the in-service bit set: no EOI (for 15, the

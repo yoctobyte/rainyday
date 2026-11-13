@@ -1,6 +1,8 @@
 /* Gibux x86-64: PCI configuration space (mechanism #1, ports 0xCF8/0xCFC). */
 #include "pci.h"
 #include "io.h"
+#include "irq.h"
+#include "apic.h"
 
 static uint32_t addr(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
@@ -30,6 +32,37 @@ int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
     return pci_find_nth(vendor, device, 0, out);
 }
 
+static void fill(struct pci_dev *out, int bus, int dev, int fn, uint32_t id)
+{
+    out->bus = (uint8_t)bus;
+    out->dev = (uint8_t)dev;
+    out->fn = (uint8_t)fn;
+    out->vendor = (uint16_t)id;
+    out->device = (uint16_t)(id >> 16);
+    out->irq = (uint8_t)(cfg_read((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x3C) & 0xFF);
+}
+
+/* the nth (from 0) device of a class (0x010601: SATA, AHCI), in bus order */
+int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out)
+{
+    for (int bus = 0; bus < 256; bus++)
+        for (int dev = 0; dev < 32; dev++)
+            for (int fn = 0; fn < 8; fn++) {
+                uint32_t id = cfg_read((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
+                if ((id & 0xFFFF) == 0xFFFF) {
+                    if (fn == 0)
+                        break;
+                    continue;
+                }
+                uint32_t cls = cfg_read((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
+                if (cls == class_code && nth-- == 0) {
+                    fill(out, bus, dev, fn, id);
+                    return 0;
+                }
+            }
+    return -1;
+}
+
 /* the nth (from 0) such device, in bus order */
 int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
 {
@@ -53,6 +86,52 @@ int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
                 }
             }
     return -1;
+}
+
+void pci_enable_mem_and_dma(const struct pci_dev *d)
+{
+    uint32_t cmd = pci_read32(d, 0x04);
+    pci_write32(d, 0x04, (cmd & 0xFFFF0000u) | (cmd & 0xFFFF) | 0x06);   /* memory space, bus master */
+}
+
+int pci_cap(const struct pci_dev *d, uint8_t id)
+{
+    if (!(pci_read32(d, 0x04) >> 16 & 0x10))   /* (status: no capability list) */
+        return 0;
+    int off = pci_read32(d, 0x34) & 0xFC;
+    for (int n = 0; off && n < 48; n++) {
+        uint32_t v = pci_read32(d, (uint8_t)off);
+        if ((v & 0xFF) == id)
+            return off;
+        off = (v >> 8) & 0xFC;
+    }
+    return 0;
+}
+
+/* its interrupt: a message (MSI, to this CPU: the boot one) when it can send one, as
+   that needs no routing tables; else its legacy line */
+int pci_irq(const struct pci_dev *d, void (*fn)(void))
+{
+    int cap = pci_cap(d, 0x05);
+    int vec = cap ? msi_alloc(fn) : -1;
+    if (vec < 0) {
+        irq_register(d->irq, fn);
+        return 0;
+    }
+    uint32_t ctl = pci_read32(d, (uint8_t)cap);
+    int is64 = (ctl >> 16) & 0x80;
+    pci_write32(d, (uint8_t)(cap + 4), 0xFEE00000u | apic_id() << 12);
+    if (is64) {
+        pci_write32(d, (uint8_t)(cap + 8), 0);
+        pci_write32(d, (uint8_t)(cap + 12), (uint32_t)vec);     /* fixed, edge */
+    } else {
+        pci_write32(d, (uint8_t)(cap + 8), (uint32_t)vec);
+    }
+    /* enabled, one message (bits 6:4 = 0) */
+    pci_write32(d, (uint8_t)cap, (ctl & ~(0x70u << 16)) | (1u << 16));
+    uint32_t cmd = pci_read32(d, 0x04);
+    pci_write32(d, 0x04, (cmd & 0xFFFF) | (1u << 10));       /* its line: off */
+    return 1;
 }
 
 void pci_enable_io_and_dma(const struct pci_dev *d)

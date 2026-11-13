@@ -11,6 +11,7 @@
 #include "../arch/x86_64/pci.h"
 #include "../arch/x86_64/irq.h"
 #include "../arch/x86_64/layout.h"
+#include "../mm.h"
 
 #define VIRTIO_VENDOR      0x1AF4
 #define VIRTIO_NET_LEGACY  0x1000
@@ -61,10 +62,6 @@ static uint8_t txbuf[QMAX][BUFSZ] __attribute__((aligned(16)));
 static struct vq rxq, txq;
 static uint16_t iobase;
 
-static uint64_t image_phys(const void *p)
-{
-    return (uint64_t)p - KERNEL_VMA;
-}
 
 static inline void barrier(void)
 {

@@ -14,6 +14,7 @@
 #include "../arch/x86_64/pci.h"
 #include "../arch/x86_64/irq.h"
 #include "../arch/x86_64/layout.h"
+#include "../mm.h"
 #include "../fs.h"
 
 #define VIRTIO_VENDOR      0x1AF4
@@ -74,10 +75,6 @@ struct vd {
 static struct vd vds[NVD] __attribute__((aligned(4096)));
 static int nvd;
 
-static uint64_t image_phys(const void *p)
-{
-    return (uint64_t)p - KERNEL_VMA;
-}
 
 static inline void barrier(void)
 {

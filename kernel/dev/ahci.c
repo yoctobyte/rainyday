@@ -1,0 +1,322 @@
+/* Gibux: SATA disks behind an AHCI controller (the disk VirtualBox and
+   VMware give a machine, and QEMU's q35 has one built in), written from
+   the AHCI 1.3.1 and ATA8-ACS specifications. The controller's registers
+   are memory mapped (BAR 5); each port has a list of 32 command slots, of
+   which slot 0 is used: one request at a time per disk, as virtio_blk does,
+   through a bounce buffer in the kernel image (physically contiguous).
+   The disks are sda, sdb, ... (major 8, 16 minors each). ATAPI drives (a
+   CD) are seen and left alone: the live image is loaded by the boot loader. */
+#include <stdint.h>
+#include "blk.h"
+#include "../proc.h"
+#include "../errno.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../arch/x86_64/pci.h"
+#include "../arch/x86_64/irq.h"
+#include "../arch/x86_64/layout.h"
+#include "../mm.h"
+#include "../fs.h"
+#include "../arch/x86_64/tsc.h"
+
+#define SD_MAJOR   8
+#define SD_MINORS  16
+#define NSD        8
+
+/* the controller (HBA) */
+#define CAP        0x00
+#define GHC        0x04                 /* 31 AHCI enable, 1 interrupts, 0 reset */
+#define HBA_IS     0x08                 /* a bit per port with an interrupt */
+#define PI         0x0C                 /* the ports implemented */
+#define CAP2       0x24
+#define BOHC       0x28                 /* BIOS/OS handoff */
+#define GHC_AE     (1u << 31)
+#define GHC_IE     (1u << 1)
+#define GHC_HR     (1u << 0)
+#define CAP_S64A   (1u << 31)
+
+/* a port's registers, at 0x100 + 0x80 * port */
+#define P_CLB      0x00                 /* the command list (1 KiB aligned) */
+#define P_CLBU     0x04
+#define P_FB       0x08                 /* the received FISes (256 aligned) */
+#define P_FBU      0x0C
+#define P_IS       0x10
+#define P_IE       0x14
+#define P_CMD      0x18
+#define P_TFD      0x20                 /* the task file: status, error */
+#define P_SIG      0x24
+#define P_SSTS     0x28                 /* SATA status: is a device there */
+#define P_SERR     0x30
+#define P_CI       0x38                 /* commands issued */
+#define CMD_ST     (1u << 0)
+#define CMD_SUD    (1u << 1)
+#define CMD_POD    (1u << 2)
+#define CMD_FRE    (1u << 4)
+#define CMD_FR     (1u << 14)
+#define CMD_CR     (1u << 15)
+#define TFD_ERR    0x01
+#define TFD_DRQ    0x08
+#define TFD_BSY    0x80
+#define IS_DHRS    (1u << 0)            /* a device-to-host register FIS came */
+#define IS_ERRORS  0x7DC00050u          /* task file, bus and interface errors */
+#define SIG_ATA    0x00000101u
+#define SIG_ATAPI  0xEB140101u
+
+/* ATA commands */
+#define ATA_IDENTIFY     0xEC
+#define ATA_READ_DMA_EXT 0x25
+#define ATA_WRITE_DMA_EXT 0x35
+#define ATA_FLUSH_EXT    0xEA
+
+struct cmd_header {                     /* one of the 32 in the command list */
+    uint16_t flags;                     /* 4:0 the FIS's length in dwords, 6 write */
+    uint16_t prdtl;                     /* entries in the table's region list */
+    volatile uint32_t prdbc;            /* bytes moved */
+    uint32_t ctba, ctbau;               /* the command table (128 aligned) */
+    uint32_t reserved[4];
+};
+
+struct prd {                            /* a region of memory */
+    uint32_t dba, dbau, reserved;
+    uint32_t dbc;                       /* 21:0 bytes - 1; 31 interrupt when done */
+};
+
+struct cmd_table {
+    uint8_t cfis[64];                   /* the command, as a register FIS */
+    uint8_t acmd[16];
+    uint8_t reserved[48];
+    struct prd prd[1];
+};
+
+struct sd {
+    volatile uint8_t *hba, *port;       /* its controller's registers, its port's */
+    int irq;                            /* its interrupt is installed: requests sleep */
+    int busy, done_chan;
+    uint64_t sectors;
+    /* what the controller reads and writes (in the kernel image: contiguous) */
+    struct cmd_header list[32] __attribute__((aligned(1024)));
+    uint8_t fis[256] __attribute__((aligned(256)));
+    struct cmd_table table __attribute__((aligned(128)));
+    uint8_t bounce[BLK_MAX_SECTORS * 512] __attribute__((aligned(4096)));
+};
+
+static struct sd sds[NSD];
+static int nsd;
+
+static inline void barrier(void)
+{
+    __asm__ volatile ("" : : : "memory");
+}
+
+static uint32_t rd(volatile uint8_t *base, int off)
+{
+    return *(volatile uint32_t *)(base + off);
+}
+
+static void wr(volatile uint8_t *base, int off, uint32_t v)
+{
+    *(volatile uint32_t *)(base + off) = v;
+}
+
+/* wait until (reg & mask) == want, up to about ms milliseconds */
+static int wait_reg(volatile uint8_t *base, int off, uint32_t mask, uint32_t want, uint64_t ms)
+{
+    for (uint64_t until = clock_ns() + ms * 1000000; ; ) {
+        if ((rd(base, off) & mask) == want)
+            return 0;
+        if (clock_ns() > until)
+            return -1;
+        __asm__ volatile ("pause");
+    }
+}
+
+/* (one handler for every controller: each disk looks at its port) */
+static void ahci_irq(void)
+{
+    for (int i = 0; i < nsd; i++) {
+        uint32_t pis = rd(sds[i].port, P_IS);
+        if (pis) {
+            wr(sds[i].port, P_IS, pis & ~IS_ERRORS);   /* (errors stay for the waiter) */
+            wakeup(&sds[i].done_chan);
+        }
+        wr(sds[i].hba, HBA_IS, rd(sds[i].hba, HBA_IS));
+    }
+}
+
+/* one ATA command in slot 0: count sectors (or bytes, for IDENTIFY) to
+   or from the bounce buffer */
+static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write)
+{
+    struct cmd_header *h = &s->list[0];
+    struct cmd_table *t = &s->table;
+    memset(t, 0, sizeof *t);
+    uint8_t *f = t->cfis;
+    f[0] = 0x27;                        /* host to device, a register FIS */
+    f[1] = 0x80;                        /* (a command, not the control register) */
+    f[2] = cmd;
+    f[4] = (uint8_t)lba;
+    f[5] = (uint8_t)(lba >> 8);
+    f[6] = (uint8_t)(lba >> 16);
+    f[7] = 0x40;                        /* LBA addressing */
+    f[8] = (uint8_t)(lba >> 24);
+    f[9] = (uint8_t)(lba >> 32);
+    f[10] = (uint8_t)(lba >> 40);
+    f[12] = (uint8_t)count;
+    f[13] = (uint8_t)(count >> 8);
+    uint64_t pa = image_phys(s->bounce);
+    if (bytes) {
+        t->prd[0].dba = (uint32_t)pa;
+        t->prd[0].dbau = (uint32_t)(pa >> 32);
+        t->prd[0].dbc = (bytes - 1) | (1u << 31);
+    }
+    uint64_t ta = image_phys(t);
+    h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0));     /* a 20-byte FIS */
+    h->prdtl = bytes ? 1 : 0;
+    h->prdbc = 0;
+    h->ctba = (uint32_t)ta;
+    h->ctbau = (uint32_t)(ta >> 32);
+    barrier();
+    if (wait_reg(s->port, P_TFD, TFD_BSY | TFD_DRQ, 0, 1000) < 0)
+        return -EIO;
+    wr(s->port, P_IS, 0xFFFFFFFFu);
+    wr(s->port, P_CI, 1);
+    for (;;) {
+        uint32_t is = rd(s->port, P_IS);
+        if (is & IS_ERRORS)
+            break;
+        if (!(rd(s->port, P_CI) & 1))
+            break;
+        if (current && current->state == P_RUNNING && s->irq)
+            sleep_nointr(&s->done_chan);        /* the interrupt wakes us */
+        else
+            __asm__ volatile ("pause");
+    }
+    uint32_t is = rd(s->port, P_IS), tfd = rd(s->port, P_TFD);
+    if ((is & IS_ERRORS) || (tfd & TFD_ERR)) {
+        kprintf("gibux: ahci: command %#x at %lu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
+        return -EIO;
+    }
+    return 0;
+}
+
+static int sd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+{
+    struct sd *s = d->priv;
+    while (s->busy)
+        sleep_nointr(&s->busy);
+    s->busy = 1;
+    if (write)
+        memcpy(s->bounce, buf, nsect * 512);
+    int r = command(s, write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT, sector, nsect, nsect * 512, write);
+    if (r == 0 && !write)
+        memcpy(buf, s->bounce, nsect * 512);
+    s->busy = 0;
+    wakeup(&s->busy);
+    return r;
+}
+
+/* stop the port's engines, give it its memory, start them */
+static int port_start(struct sd *s)
+{
+    volatile uint8_t *p = s->port;
+    wr(p, P_CMD, rd(p, P_CMD) & ~CMD_ST);
+    if (wait_reg(p, P_CMD, CMD_CR, 0, 500) < 0)
+        return -1;
+    wr(p, P_CMD, rd(p, P_CMD) & ~CMD_FRE);
+    if (wait_reg(p, P_CMD, CMD_FR, 0, 500) < 0)
+        return -1;
+    memset(s->list, 0, sizeof s->list);
+    memset(s->fis, 0, sizeof s->fis);
+    uint64_t cl = image_phys(s->list), fb = image_phys(s->fis);
+    wr(p, P_CLB, (uint32_t)cl);
+    wr(p, P_CLBU, (uint32_t)(cl >> 32));
+    wr(p, P_FB, (uint32_t)fb);
+    wr(p, P_FBU, (uint32_t)(fb >> 32));
+    wr(p, P_SERR, 0xFFFFFFFFu);
+    wr(p, P_IS, 0xFFFFFFFFu);
+    wr(p, P_CMD, rd(p, P_CMD) | CMD_FRE | CMD_SUD | CMD_POD);
+    if (wait_reg(p, P_TFD, TFD_BSY | TFD_DRQ, 0, 1000) < 0)
+        return -1;
+    wr(p, P_IE, IS_DHRS | IS_ERRORS);
+    wr(p, P_CMD, rd(p, P_CMD) | CMD_ST);
+    return 0;
+}
+
+/* IDENTIFY: the size, and whether it takes 48-bit addresses */
+static int identify(struct sd *s)
+{
+    if (command(s, ATA_IDENTIFY, 0, 0, 512, 0) < 0)
+        return -1;
+    const uint16_t *w = (const uint16_t *)s->bounce;
+    if (!(w[83] & (1u << 10)))          /* (no LBA48: not a disk of this century) */
+        return -1;
+    s->sectors = (uint64_t)w[100] | (uint64_t)w[101] << 16 | (uint64_t)w[102] << 32 |
+                 (uint64_t)w[103] << 48;
+    return s->sectors ? 0 : -1;
+}
+
+static void controller(struct pci_dev *d)
+{
+    uint32_t bar5 = pci_bar(d, 5);
+    if (bar5 & 1)
+        return;                         /* (I/O space: not AHCI) */
+    uint64_t abar = bar5 & ~0xFu;
+    if ((bar5 & 6) == 4)
+        abar |= (uint64_t)pci_bar(d, 6) << 32;
+    if (abar >= DIRECT_MAP_SIZE)
+        return;
+    pci_enable_mem_and_dma(d);
+    volatile uint8_t *hba = P2V(abar);
+    if ((rd(hba, CAP2) & 1) && (rd(hba, BOHC) & 1)) {  /* the firmware owns it: ask */
+        wr(hba, BOHC, rd(hba, BOHC) | 2);
+        wait_reg(hba, BOHC, 1, 0, 1000);
+    }
+    wr(hba, GHC, rd(hba, GHC) | GHC_AE);
+    uint32_t pi = rd(hba, PI);
+    int first = nsd;
+    for (int i = 0; i < 32 && nsd < NSD; i++) {
+        if (!(pi & (1u << i)))
+            continue;
+        volatile uint8_t *p = hba + 0x100 + 0x80 * i;
+        uint32_t ssts = rd(p, P_SSTS);
+        if ((ssts & 0xF) != 3 || ((ssts >> 8) & 0xF) != 1)
+            continue;                   /* nothing there, or asleep */
+        uint32_t sig = rd(p, P_SIG);
+        if (sig == SIG_ATAPI) {
+            kprintf("gibux: ahci port %d: an ATAPI drive (left alone)\n", i);
+            continue;
+        }
+        if (sig != SIG_ATA)
+            continue;
+        struct sd *s = &sds[nsd];
+        s->hba = hba;
+        s->port = p;
+        if (port_start(s) < 0 || identify(s) < 0) {
+            kprintf("gibux: ahci port %d: no answer\n", i);
+            continue;
+        }
+        char name[8];
+        ksnprintf(name, sizeof name, "sd%c", 'a' + nsd);
+        if (!blk_add(name, DEV(SD_MAJOR, nsd * SD_MINORS), s->sectors, 0, sd_rw, s))
+            continue;
+        kprintf("gibux: ahci %s at %d:%d.%d port %d, %lu MiB\n", name, d->bus, d->dev, d->fn, i,
+                s->sectors / 2048);
+        nsd++;
+    }
+    if (nsd == first)
+        return;
+    int msi = pci_irq(d, ahci_irq);
+    wr(hba, GHC, rd(hba, GHC) | GHC_IE);
+    for (int i = first; i < nsd; i++)
+        sds[i].irq = 1;
+    kprintf("gibux: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
+}
+
+/* every AHCI controller (class 01, subclass 06, interface 01) */
+int ahci_init(void)
+{
+    struct pci_dev d;
+    for (int i = 0; pci_find_class(0x010601, i, &d) == 0; i++)
+        controller(&d);
+    return nsd;
+}

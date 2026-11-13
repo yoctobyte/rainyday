@@ -12,6 +12,8 @@ void rtc_get(int t[6]);                 /* year, month, day, hour, minute, secon
 void rtc_set(const int t[6]);
 int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d);
 void irq_register(int irq, void (*fn)(void));   /* and unmask it */
+int msi_alloc(void (*fn)(void));                 /* a vector of its own; -1: none left */
+void msi_handle(int n);
 void irq_unmask(int irq);       /* seconds since 1970 from the CMOS clock */
 
 #endif

@@ -35,6 +35,7 @@ struct blkdev *blk_named(const char *name);     /* "vda" or "/dev/vda"; 0: none 
 struct blkdev *blk_nth(int i);                  /* in the order added; 0 past the last */
 int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write);
 int virtio_blk_init(void);                      /* the disks found: vda, vdb, ... */
+int ahci_init(void);                            /* the SATA disks found: sda, sdb, ... */
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */

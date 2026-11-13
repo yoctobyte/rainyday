@@ -3,8 +3,9 @@
 # host put there, change things, unmount. The host then checks the image.
 mkdir -p /mnt
 t=$(cat /etc/fstype 2> /dev/null || echo ext2)
-mount -t $t /dev/vda /mnt || { echo "DISK: mount failed"; exit 1; }
-grep vda /proc/mounts
+d=$(cat /etc/diskdev 2> /dev/null || echo vda)
+mount -t $t /dev/$d /mnt || { echo "DISK: mount failed"; exit 1; }
+grep $d /proc/mounts
 cat /mnt/hello.txt
 sha256sum /mnt/big.bin | cut -c1-16
 ls /mnt/sub
@@ -48,9 +49,9 @@ ls /mnt/bigdir | wc -l
 command -v memtest > /dev/null && memtest /mnt     # file mappings on ext2
 for u in /units/*; do [ -x "$u" ] && "$u" /mnt; done
 umount /mnt && echo "DISK: unmounted"
-mount -t $t /dev/vda /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
-mount -t $t /dev/vda /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
+mount -t $t /dev/$d /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
+mount -t $t /dev/$d /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
 # the disk itself: its size, and the superblock's magic read raw
-blockdev --getsize64 /dev/vda
-dd if=/dev/vda bs=1 skip=1080 count=2 2> /dev/null | od -An -tx1
+blockdev --getsize64 /dev/$d
+dd if=/dev/$d bs=1 skip=1080 count=2 2> /dev/null | od -An -tx1
 echo DISK-DONE
