@@ -220,9 +220,17 @@ struct file *fd_get(long fd)
     return current->fdt->files[fd];
 }
 
+/* the lowest descriptor the process may not use (RLIMIT_NOFILE) */
+static int fd_limit(void)
+{
+    uint64_t n = current->rlim[7].cur;
+    return n < NFILE ? (int)n : NFILE;
+}
+
 int fd_install(struct file *f, int lowest, int cloexec)
 {
-    for (int fd = lowest; fd < NFILE; fd++)
+    int limit = fd_limit();
+    for (int fd = lowest; fd < limit; fd++)
         if (!current->fdt->files[fd]) {
             current->fdt->files[fd] = f;
             current->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
@@ -922,7 +930,7 @@ static long sys_fchdir(long fd)
 static long sys_dup2(long oldfd, long newfd)
 {
     struct file *f = fd_get(oldfd);
-    if (!f || newfd < 0 || newfd >= NFILE)
+    if (!f || newfd < 0 || newfd >= fd_limit())
         return -EBADF;
     if (oldfd == newfd)
         return newfd;
@@ -941,7 +949,7 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
     switch (cmd) {
     case F_DUPFD:
     case F_DUPFD_CLOEXEC: {
-        if (arg >= NFILE)
+        if (arg >= (uint64_t)fd_limit())
             return -EINVAL;
         int nfd = fd_install(f, (int)arg, cmd == F_DUPFD_CLOEXEC);
         if (nfd >= 0)
@@ -1204,16 +1212,110 @@ struct rlimit {
     uint64_t cur, max;
 };
 
+/* prlimit64: read and/or set a resource limit of pid (0: the caller).
+   Anyone may lower a limit; raising the hard one is root's. Another
+   process's limits: root, or a process with all the same user ids. */
+static long sys_prlimit(int pid, int resource, uint64_t new, uint64_t old)
+{
+    if (resource < 0 || resource >= NRLIMIT)
+        return -EINVAL;
+    struct proc *p = pid ? proc_find(pid) : current;
+    if (!p)
+        return -ESRCH;
+    p = proc_leader(p);
+    if (p != proc_leader(current) && !capable() &&
+        (p->uid != current->uid || p->euid != current->uid || p->suid != current->uid))
+        return -EPERM;
+    struct rlimit want;
+    if (new) {
+        if (!user_ok(new, sizeof want))
+            return -EFAULT;
+        want = *(struct rlimit *)new;
+        if (want.cur > want.max)
+            return -EINVAL;
+        if (want.max > p->rlim[resource].max && !capable())
+            return -EPERM;
+        if (resource == 7 && want.max > NFILE)
+            return -EPERM;              /* the descriptor table's size */
+    }
+    if (old) {
+        if (!user_ok(old, sizeof(struct rlimit)))
+            return -EFAULT;
+        ((struct rlimit *)old)->cur = p->rlim[resource].cur;
+        ((struct rlimit *)old)->max = p->rlim[resource].max;
+    }
+    if (new) {
+        /* every thread of the process */
+        for (int i = 0; i < NPROC; i++)
+            if (procs[i].state != P_UNUSED && proc_leader(&procs[i]) == p) {
+                procs[i].rlim[resource].cur = want.cur;
+                procs[i].rlim[resource].max = want.max;
+            }
+    }
+    return 0;
+}
+
 static long sys_getrlimit(int resource, uint64_t out)
 {
-    if (!user_ok(out, sizeof(struct rlimit)))
-        return -EFAULT;
-    struct rlimit *r = (struct rlimit *)out;
-    r->cur = r->max = ~0UL;             /* RLIM_INFINITY */
-    if (resource == 3)                  /* RLIMIT_STACK */
-        r->cur = USER_STACK_SIZE;
-    else if (resource == 7)             /* RLIMIT_NOFILE */
-        r->cur = r->max = NFILE;
+    return sys_prlimit(0, resource, 0, out);
+}
+
+/* getpriority/setpriority: which 0 a process, 1 a process group, 2 a
+   user (who 0: the caller's). The call returns 20 - nice. */
+static long sys_priority(int which, int who, int set, int value)
+{
+    if (which < 0 || which > 2)
+        return -EINVAL;
+    if (who == 0)
+        who = which == 0 ? current->tgid : which == 1 ? current->pgid : (int)current->uid;
+    if (value < -20)
+        value = -20;
+    if (value > 19)
+        value = 19;
+    int found = 0, best = 40, err = 0;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q->state == P_UNUSED || q->state == P_ZOMBIE)
+            continue;
+        int match = which == 0 ? q->tgid == who : which == 1 ? q->pgid == who
+                                                              : (int)q->uid == who;
+        if (!match)
+            continue;
+        found = 1;
+        if (!set) {
+            if (20 - q->nice < best || best == 40)
+                best = 20 - q->nice;
+            continue;
+        }
+        if (!capable() && current->euid != q->uid && current->euid != q->euid) {
+            err = -EPERM;
+            continue;
+        }
+        if (value < q->nice && !capable()) {
+            err = -EACCES;              /* only root lowers a nice value */
+            continue;
+        }
+        q->nice = value;
+    }
+    if (!found)
+        return -ESRCH;
+    return set ? err : best;
+}
+
+/* ioprio_get/ioprio_set: kept per process, for ionice; the disk has one
+   queue, so it orders nothing */
+static long sys_ioprio(int which, int who, int set, int value)
+{
+    if (which != 1)                     /* IOPRIO_WHO_PROCESS */
+        return set ? 0 : 0;
+    struct proc *p = who ? proc_find(who) : current;
+    if (!p)
+        return -ESRCH;
+    if (!set)
+        return p->ioprio;
+    if (!capable() && current->euid != p->uid)
+        return -EPERM;
+    p->ioprio = value;
     return 0;
 }
 
@@ -2279,8 +2381,8 @@ static long dispatch(struct trapframe *tf)
         return f ? lock_flock(f, (int)a1) : -EBADF;
     }
     case SYS_madvise:
-    case SYS_prctl:
-    case SYS_setpriority:    return 0;
+    case SYS_prctl:          return 0;
+    case SYS_setpriority:    return sys_priority((int)a0, (int)a1, 1, (int)a2);
     case SYS_setuid:         return sys_setuid((uint32_t)a0);
     case SYS_setgid:         return sys_setgid((uint32_t)a0);
     case SYS_setreuid:       return sys_setreuid((uint32_t)a0, (uint32_t)a1);
@@ -2293,7 +2395,10 @@ static long dispatch(struct trapframe *tf)
     case SYS_getgroups:      return sys_getgroups((int)a0, a1);
     case SYS_getresuid:      return sys_getresid(0, a0, a1, a2);
     case SYS_getresgid:      return sys_getresid(1, a0, a1, a2);
-    case SYS_getpriority:    return 20;
+    case SYS_getpriority:    return sys_priority((int)a0, (int)a1, 0, 0);
+    case 160:                return sys_prlimit(0, (int)a0, a1, 0);     /* setrlimit */
+    case 251:                return sys_ioprio((int)a0, (int)a1, 1, (int)a2);
+    case 252:                return sys_ioprio((int)a0, (int)a1, 0, 0);
     case SYS_alarm:          return sys_alarm(a0);
     case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
     case 38:                 return sys_setitimer((int)a0, a1, a2);     /* setitimer */
@@ -2349,7 +2454,7 @@ static long dispatch(struct trapframe *tf)
         return r == -1 ? -ENOMEM : r < 0 ? -ENOMEM : 0;
     }
     case SYS_getrlimit:      return sys_getrlimit((int)a0, a1);
-    case SYS_prlimit64:      return a2 ? -EPERM : (a3 ? sys_getrlimit((int)a1, a3) : 0);
+    case SYS_prlimit64:      return sys_prlimit((int)a0, (int)a1, a2, a3);
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
     case SYS_uname:          return sys_uname(a0);
     case 170:                return capable() ? set_name65(hostname, a0, a1) : -EPERM;   /* sethostname */

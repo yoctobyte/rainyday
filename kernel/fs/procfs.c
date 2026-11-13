@@ -233,10 +233,44 @@ static long gen_pid_stat(struct inode *ip, char *buf, size_t n)
     long len = 0;
     uint64_t vsize, rss;
     mem_usage(p, &vsize, &rss);
-    APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 20 0 1 0 %lu %lu %lu",
+    APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 %d %d 1 0 %lu %lu %lu",
            p->pid, p->name, state_char(p), p->parent ? p->parent->pid : 0, p->pgid, p->sid,
-           p->ctty ? (int)p->ctty->rdev : 0, p->ctty ? p->ctty->fg_pgrp : -1, p->utime, p->stime, p->start_tick, vsize, rss);
+           p->ctty ? (int)p->ctty->rdev : 0, p->ctty ? p->ctty->fg_pgrp : -1, p->utime, p->stime,
+           20 + p->nice, p->nice, p->start_tick, vsize, rss);
     APPEND(" 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+    return len;
+}
+
+/* /proc/<pid>/limits, as Linux words it */
+static long gen_pid_limits(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return 0;
+    static const char *const names[NRLIMIT] = {
+        "Max cpu time", "Max file size", "Max data size", "Max stack size",
+        "Max core file size", "Max resident set", "Max processes", "Max open files",
+        "Max locked memory", "Max address space", "Max file locks", "Max pending signals",
+        "Max msgqueue size", "Max nice priority", "Max realtime priority", "Max realtime timeout",
+    };
+    static const char *const units[NRLIMIT] = {
+        "seconds", "bytes", "bytes", "bytes", "bytes", "bytes", "processes", "files", "bytes",
+        "bytes", "locks", "signals", "bytes", "", "", "us",
+    };
+    long len = 0;
+    APPEND("%-25s %-20s %-20s %-10s\n", "Limit", "Soft Limit", "Hard Limit", "Units");
+    for (int r = 0; r < NRLIMIT; r++) {
+        char soft[24], hard[24];
+        if (p->rlim[r].cur == ~0UL)
+            ksnprintf(soft, sizeof soft, "unlimited");
+        else
+            ksnprintf(soft, sizeof soft, "%lu", p->rlim[r].cur);
+        if (p->rlim[r].max == ~0UL)
+            ksnprintf(hard, sizeof hard, "unlimited");
+        else
+            ksnprintf(hard, sizeof hard, "%lu", p->rlim[r].max);
+        APPEND("%-25s %-20s %-20s %-10s\n", names[r], soft, hard, units[r]);
+    }
     return len;
 }
 
@@ -437,7 +471,8 @@ void procfs_init(void)
 }
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
-                                         "exe", "cwd" };
+                                         "limits", "exe", "cwd" };
+#define FIRST_LINK 7                    /* exe and cwd are symlinks */
 
 void procfs_add(struct proc *p)
 {
@@ -476,11 +511,11 @@ static void add_entries(struct proc *p)
         return;
     long (*gens[])(struct inode *, char *, size_t) = {
         gen_pid_stat, gen_pid_statm, gen_pid_status, gen_pid_cmdline, gen_pid_comm,
-        gen_pid_maps, gen_pid_exe, gen_pid_cwd,
+        gen_pid_maps, gen_pid_limits, gen_pid_exe, gen_pid_cwd,
     };
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
         ksnprintf(path, sizeof path, "%d/%s", p->pid, pid_files[i]);
-        mkgen(path, (i >= 6 ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
+        mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
     }
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
     if (fs_create(mount_procroot(), path, S_IFDIR | 0500, &ip) == 0) {

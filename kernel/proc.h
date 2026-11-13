@@ -6,7 +6,8 @@
 #include <stddef.h>
 
 #define KSTACK_SIZE (16 * 1024)
-#define NFILE       64
+#define NFILE       1024        /* descriptors per table: RLIMIT_NOFILE's ceiling */
+#define NRLIMIT     16
 #define NPROC       128
 #define NSIG        64
 
@@ -123,6 +124,11 @@ struct proc {
 
     /* files */
     struct fdtable *fdt;        /* descriptors, shared by threads */
+    struct { uint64_t cur, max; } rlim[NRLIMIT];    /* getrlimit/setrlimit */
+    int nice;                   /* -20 (favoured) .. 19 */
+    int ioprio;                 /* ioprio_set's value, kept and reported */
+    int sched_skip;             /* turns given up so far (a positive nice) */
+    int slice_left;             /* ticks left in this turn (a negative nice) */
     struct inode *cwd;
     struct inode *root;         /* chroot; 0: the system root */
     /* credentials (cred.c): real, effective, saved, filesystem */

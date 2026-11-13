@@ -61,6 +61,7 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
     gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings: "memtest: ok"
     gcc -O2 -static -o credtest user/credtest.c      # users, permissions, set-uid exec (as root): "credtest: ok"
     gcc -O2 -static -o locktest user/locktest.c      # fcntl, OFD and flock locks: "locktest: ok"
+    gcc -O2 -static -o limtest user/limtest.c        # rlimits, nice and the scheduler (as root): "limtest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf
 

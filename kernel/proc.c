@@ -72,6 +72,16 @@ static struct proc *proc_alloc(void)
     p->ctx = (uint64_t)sp;
     p->pid = next_pid++;
     p->umask = 022;
+    /* Linux's defaults: what fork does not copy over, init starts with */
+    for (int r = 0; r < NRLIMIT; r++)
+        p->rlim[r].cur = p->rlim[r].max = ~0UL;     /* RLIM_INFINITY */
+    p->rlim[3].cur = 8 << 20;                       /* RLIMIT_STACK: 8 MiB */
+    p->rlim[4].cur = 0;                             /* RLIMIT_CORE */
+    p->rlim[7].cur = 1024;                          /* RLIMIT_NOFILE */
+    p->rlim[7].max = NFILE;
+    p->rlim[8].cur = p->rlim[8].max = 8 << 20;      /* RLIMIT_MEMLOCK */
+    p->rlim[12].cur = p->rlim[12].max = 819200;     /* RLIMIT_MSGQUEUE */
+    p->rlim[14].cur = p->rlim[14].max = 0;          /* RLIMIT_RTPRIO */
     p->start_tick = ticks;
     p->tgid = p->pid;
     p->state = P_EMBRYO;
@@ -208,14 +218,31 @@ void scheduler(void)
     int last = 0;
     current = 0;
     for (;;) {
-        struct proc *p = 0;
+        /* round robin; a process with a positive nice passes up to
+           nice / 5 turns (nice 19: it runs one turn in five) while
+           another can run */
+        struct proc *p = 0, *first = 0;
+        int first_at = 0;
         for (int i = 1; i <= NPROC; i++) {
             struct proc *q = &procs[(last + i) % NPROC];
-            if (q->state == P_RUNNABLE) {
-                p = q;
-                last = (last + i) % NPROC;
-                break;
+            if (q->state != P_RUNNABLE)
+                continue;
+            if (!first) {
+                first = q;
+                first_at = (last + i) % NPROC;
             }
+            if (q->nice > 0 && q->sched_skip < q->nice / 5 + 1) {
+                q->sched_skip++;
+                continue;
+            }
+            q->sched_skip = 0;
+            p = q;
+            last = (last + i) % NPROC;
+            break;
+        }
+        if (!p && first) {
+            p = first;
+            last = first_at;
         }
         if (!p) {
             irq_enable_and_halt();
@@ -224,6 +251,7 @@ void scheduler(void)
         p->state = P_RUNNING;
         current = p;
         need_resched = 0;
+        p->slice_left = p->nice < 0 ? 1 + (-p->nice) / 4 : 1;    /* -20: 6 ticks */
         vm_switch(p->mm->pml4);
         cpu_set_kernel_stack(p->kstack_top);
         fxrstor(p->fx);
@@ -308,7 +336,8 @@ void timer_tick(int from_user)
                 p->alarm_tick = 0;
         }
     }
-    need_resched = 1;
+    if (!current || --current->slice_left <= 0)
+        need_resched = 1;
     net_timer();
 }
 
@@ -611,6 +640,9 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->gid = p->gid, c->egid = p->egid, c->sgid = p->sgid, c->fsgid = p->fsgid;
     c->ngroups = p->ngroups;
     memcpy(c->groups, p->groups, sizeof c->groups);
+    memcpy(c->rlim, p->rlim, sizeof c->rlim);
+    c->nice = p->nice;
+    c->ioprio = p->ioprio;
     c->ctty = l->ctty;
     c->pgid = p->pgid;
     c->sid = p->sid;
