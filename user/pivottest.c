@@ -1,0 +1,91 @@
+/* Gibux: pivot_root. In a child chrooted into a tmpfs mount: a second
+   tmpfs, mounted under it, becomes the root; the first appears at put_old
+   and can be unmounted. The refusals: either on the root's own mount
+   (EBUSY), new_root not a mount, put_old outside it. On Linux it runs in
+   its own mount namespace. Run as root. Prints "pivottest: ok". */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int bad;
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("pivottest: FAIL %s (errno %d)\n", what, errno);
+        fflush(stdout);
+        bad = 1;
+    }
+}
+
+static int pivot(const char *n, const char *o)
+{
+    return (int)syscall(SYS_pivot_root, n, o);
+}
+
+static void touch(const char *p)
+{
+    int fd = open(p, O_CREAT | O_WRONLY, 0644);
+    close(fd);
+}
+
+int main(void)
+{
+    char r1[64];
+    snprintf(r1, sizeof r1, "/tmp/pivot.%d", getpid());
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* Linux: a mount namespace of our own, nothing shared out */
+        if (unshare(CLONE_NEWNS) == 0)
+            mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
+        mkdir(r1, 0755);
+        check("mount r1", mount("tmpfs", r1, "tmpfs", 0, 0) == 0);
+        char p[128];
+        snprintf(p, sizeof p, "%s/n", r1);
+        mkdir(p, 0755);
+        snprintf(p, sizeof p, "%s/plain", r1);
+        mkdir(p, 0755);
+        snprintf(p, sizeof p, "%s/marker_r1", r1);
+        touch(p);
+        snprintf(p, sizeof p, "%s/n", r1);
+        check("mount n", mount("tmpfs", p, "tmpfs", 0, 0) == 0);
+        snprintf(p, sizeof p, "%s/n/old", r1);
+        mkdir(p, 0755);
+        snprintf(p, sizeof p, "%s/n/marker_n", r1);
+        touch(p);
+        check("chroot", chroot(r1) == 0 && chdir("/") == 0);
+
+        /* anything on the root's own mount: EBUSY; then EINVAL */
+        check("put_old on root", pivot("/n", "/plain") == -1 && errno == EBUSY);
+        check("new on root", pivot("/plain", "/n/old") == -1 && errno == EBUSY);
+        check("same mount", pivot("/", "/plain") == -1 && errno == EBUSY);
+        mkdir("/n/sub", 0755);
+        mkdir("/n/sub/x", 0755);
+        check("not a mount", pivot("/n/sub", "/n/sub/x") == -1 && errno == EINVAL);
+        check("put_old outside", pivot("/n/old", "/n/sub") == -1 && errno == EINVAL);
+        check("pivot", pivot("/n", "/n/old") == 0);
+        check("new root", access("/marker_n", F_OK) == 0);
+        check("old root kept", access("/old/marker_r1", F_OK) == 0);
+        char cwd[64] = "";
+        check("cwd", getcwd(cwd, sizeof cwd) && strcmp(cwd, "/") == 0);
+        check("umount old", umount2("/old", MNT_DETACH) == 0 && access("/old/marker_r1", F_OK) == -1);
+        _exit(bad);
+    }
+    int st;
+    check("child", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    /* (on Gibux, with no namespaces, the new root shows where r1 was) */
+    umount2(r1, MNT_DETACH);
+    rmdir(r1);
+    if (!bad)
+        printf("pivottest: ok\n");
+    return bad;
+}

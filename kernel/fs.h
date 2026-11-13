@@ -172,6 +172,7 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
 long sys_umount(uint64_t target, int flags);
 long sys_sync(void);
 long sys_chroot(uint64_t path);
+long sys_pivot_root(uint64_t unew, uint64_t uold);
 void mount_init(void);
 int mount_root(const char *src, int ro);
 struct inode *mount_devroot(void);

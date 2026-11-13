@@ -132,6 +132,8 @@ void mount_init(void)
         panic("mount: cannot mount /dev, /dev/pts and /proc");
 }
 
+static void resequence(struct mount *m);
+
 static void detach(struct mount *m)
 {
     fs_umount(m->root);
@@ -149,7 +151,13 @@ static int move(struct mount *m, struct inode *where)
         fs_mount(old, m->root);
         return r;
     }
-    /* listed in its new place: after what is there, before what is on it */
+    resequence(m);
+    return 0;
+}
+
+/* m listed anew: after what is there, before what is on it */
+static void resequence(struct mount *m)
+{
     m->seq = next_seq++;
     uint64_t base = m->seq;
     for (uint64_t after = 0;;) {
@@ -164,7 +172,6 @@ static int move(struct mount *m, struct inode *where)
         after = n->seq;
         n->seq = next_seq++;
     }
-    return 0;
 }
 
 /* root=: the disk's ext2 filesystem becomes "/", devtmpfs moves onto its /dev
@@ -322,6 +329,59 @@ long sys_umount(uint64_t target, int flags)
         return r;
     detach(m);
     /* a tmpfs's contents go with it; open files keep their inodes */
+    return 0;
+}
+
+/* pivot_root: the mount at new_root becomes the caller's root, where the
+   root's mount was; that one moves to put_old, at or under new_root.
+   Processes whose root or working directory was the old root follow.
+   As on Linux, the initial RAM root is not a mount and cannot be
+   pivoted (switch_root is for that). */
+long sys_pivot_root(uint64_t unew, uint64_t uold)
+{
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (!ustr(unew, 4096) || !ustr(uold, 4096))
+        return -EFAULT;
+    struct inode *nroot, *put_old;
+    int r;
+    if ((r = fs_lookup(current->cwd, (const char *)unew, &nroot)) < 0 ||
+        (r = fs_lookup(current->cwd, (const char *)uold, &put_old)) < 0)
+        return r;
+    if ((nroot->mode & S_IFMT) != S_IFDIR || (put_old->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    struct inode *root = current->root ? current->root : fs_rootfs();
+    while (root->mounted)
+        root = root->mounted;
+    /* Linux's checks, in its order: nothing on the root's own mount */
+    struct mount *old = mount_of_root(root), *nm = mount_of_root(nroot);
+    struct mount *on_new = mount_of(nroot), *on_old = mount_of(put_old);
+    if (old && (on_new == old || on_old == old))
+        return -EBUSY;
+    if (!old || !root->covers)
+        return -EINVAL;                 /* the root is not a mount */
+    if (!nm || !nroot->covers)
+        return -EINVAL;                 /* nor is new_root */
+    if (put_old->mounted || !fs_is_ancestor(nroot, put_old))
+        return -EINVAL;                 /* put_old: under new_root */
+    if (!fs_is_ancestor(root, nroot))
+        return -EINVAL;                 /* new_root: reachable from the root */
+    struct inode *where = root->covers;
+    fs_umount(nroot);
+    fs_umount(root);
+    if ((r = fs_mount(where, nroot)) < 0 || (r = fs_mount(put_old, root)) < 0)
+        return r;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_UNUSED)
+            continue;
+        if (p->root == root)
+            p->root = nroot;
+        if (p->cwd == root)
+            p->cwd = nroot;
+    }
+    nm->seq = old->seq;                 /* first, where the root was */
+    resequence(old);
     return 0;
 }
 

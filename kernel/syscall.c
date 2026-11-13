@@ -1452,6 +1452,22 @@ static long now(int clock, struct timespec_k *ts)
     return 0;
 }
 
+/* the realtime clock moves by ns (adjtimex): the boot time it counts from */
+void realtime_shift(int64_t ns)
+{
+    int64_t e = (int64_t)boot_epoch * 1000000000 + (int64_t)boot_epoch_ns + ns;
+    boot_epoch = (uint64_t)(e / 1000000000);
+    boot_epoch_ns = (uint64_t)(e % 1000000000);
+}
+
+void realtime_now(int64_t *sec, int64_t *nsec)
+{
+    struct timespec_k ts;
+    now(CLOCK_REALTIME, &ts);
+    *sec = ts.sec;
+    *nsec = ts.nsec;
+}
+
 uint64_t realtime_deadline(int64_t sec, int64_t nsec)
 {
     struct timespec_k now_ts;
@@ -3765,6 +3781,9 @@ static long dispatch(struct trapframe *tf)
     case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
     case 125:                return sys_capget(a0, a1);
     case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
+    case 159:                return sys_adjtimex(a0);
+    case 155:                return sys_pivot_root(a0, a1);
+    case 305:                return sys_clock_adjtime((int)a0, a1);
     case 240:                return sys_mq_open(a0, (int)a1, (uint32_t)a2, a3);
     case 241:                return sys_mq_unlink(a0);
     case 242:                return sys_mq_timedsend((int)a0, a1, a2, (uint32_t)a3, a4);

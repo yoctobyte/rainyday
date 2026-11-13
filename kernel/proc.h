@@ -326,6 +326,12 @@ long mqueue_name(struct file *f, char *buf, size_t n);
 long mqueue_sysctl(int which, char *buf, size_t n);
 /* syscall.c: the tick an absolute CLOCK_REALTIME time comes at (now, if past) */
 uint64_t realtime_deadline(int64_t sec, int64_t nsec);
+/* timex.c, and the realtime clock it disciplines (syscall.c) */
+void timex_tick(void);
+long sys_adjtimex(uint64_t ut);
+long sys_clock_adjtime(int clock, uint64_t ut);
+void realtime_shift(int64_t ns);
+void realtime_now(int64_t *sec, int64_t *nsec);
 /* prctl.c */
 long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 /* ipc.c: System V IPC; pointers are kernel-checked by the callers */

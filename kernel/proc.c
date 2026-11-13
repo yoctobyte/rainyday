@@ -354,6 +354,7 @@ void timer_tick(int from_user)
     net_timer();
     event_tick();
     ptimer_tick();
+    timex_tick();
 }
 
 /* On every way back to user mode: let others run, then deliver signals. */
