@@ -8,6 +8,7 @@
 #include "../../panic.h"
 #include "../../proc.h"
 #include "irq.h"
+#include "apic.h"
 
 struct tss {
     uint32_t reserved0;
@@ -38,7 +39,7 @@ static struct tss tss;
 static uint64_t gdt[10];
 static struct idt_gate idt[256];
 
-extern uint64_t isr_table[48];
+extern uint64_t isr_table[64];
 extern uint64_t syscall_kernel_rsp;
 extern void syscall_entry(void);
 
@@ -92,7 +93,7 @@ static void set_gate(int n, uint64_t handler)
 
 static void load_idt(void)
 {
-    for (int i = 0; i < 48; i++)
+    for (int i = 0; i < 64; i++)
         set_gate(i, isr_table[i]);
     idt[3].type_attr = 0xEE;            /* int3 and into: user mode may raise them */
     idt[4].type_attr = 0xEE;
@@ -170,6 +171,9 @@ void trap(struct trapframe *tf)
     }
     if (tf->vector >= 32 && tf->vector < 48) {
         irq_handle((int)tf->vector - 32, user);
+    } else if (tf->vector >= 48 && tf->vector < 64) {
+        if (tf->vector != VEC_SPURIOUS)  /* (a spurious one is not acknowledged) */
+            apic_eoi();
     } else if (tf->vector == 14 && current && read_cr2() < USER_TOP &&
                uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
         /* a user page the process may touch, now mapped (the kernel takes

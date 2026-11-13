@@ -1,0 +1,198 @@
+/* Gibux x86-64: the local APIC of each CPU (its timer, the end of an
+   interrupt, messages between CPUs) and the I/O APIC (the ISA and PCI
+   interrupt lines, sent to the boot CPU). Used when ACPI describes them;
+   the 8259 PICs are then masked and the local APIC timer ticks instead of
+   the 8254. */
+#include <stdint.h>
+#include "apic.h"
+#include "io.h"
+#include "tsc.h"
+#include "../../mm.h"
+#include "../../proc.h"
+#include "../../kprintf.h"
+
+#define LAPIC_ID       0x020
+#define LAPIC_TPR      0x080
+#define LAPIC_EOI      0x0B0
+#define LAPIC_SVR      0x0F0
+#define LAPIC_ESR      0x280
+#define LAPIC_ICR_LO   0x300
+#define LAPIC_ICR_HI   0x310
+#define LAPIC_TIMER    0x320
+#define LAPIC_TINIT    0x380
+#define LAPIC_TCUR     0x390
+#define LAPIC_TDIV     0x3E0
+#define TIMER_PERIODIC (1u << 17)
+#define LVT_MASKED     (1u << 16)
+
+static volatile uint32_t *lapic;
+static volatile uint32_t *ioapic;
+static int active;
+static uint32_t ticks_per_hz;           /* the timer's count for one tick (divider 16) */
+static uint32_t boot_apic_id;
+
+static uint32_t lapic_read(uint32_t reg)
+{
+    return lapic[reg / 4];
+}
+
+static void lapic_write(uint32_t reg, uint32_t v)
+{
+    lapic[reg / 4] = v;
+    (void)lapic[LAPIC_ID / 4];          /* (the write lands before what follows) */
+}
+
+static uint32_t ioapic_read(uint32_t reg)
+{
+    ioapic[0] = reg;
+    return ioapic[4];
+}
+
+static void ioapic_write(uint32_t reg, uint32_t v)
+{
+    ioapic[0] = reg;
+    ioapic[4] = v;
+}
+
+int apic_active(void)
+{
+    return active;
+}
+
+uint32_t apic_id(void)
+{
+    return active ? lapic_read(LAPIC_ID) >> 24 : 0;
+}
+
+void apic_eoi(void)
+{
+    lapic_write(LAPIC_EOI, 0);
+}
+
+static void spin_ns(uint64_t ns)
+{
+    uint64_t end = clock_ns() + ns;
+    while (clock_ns() < end)
+        __asm__ volatile ("pause");
+}
+
+/* this CPU's local APIC on, its timer ticking at HZ */
+static void local_on(void)
+{
+    lapic_write(LAPIC_TPR, 0);
+    lapic_write(LAPIC_SVR, 0x100 | VEC_SPURIOUS);
+    lapic_write(LAPIC_ESR, 0);
+    lapic_write(LAPIC_ESR, 0);
+    lapic_write(LAPIC_TDIV, 0x3);       /* divide by 16 */
+    lapic_write(LAPIC_TIMER, VEC_IRQ0 | TIMER_PERIODIC);
+    lapic_write(LAPIC_TINIT, ticks_per_hz);
+}
+
+/* the timer's count in 10 ms, against the cycle counter */
+static uint32_t measure(void)
+{
+    lapic_write(LAPIC_TDIV, 0x3);
+    lapic_write(LAPIC_TIMER, LVT_MASKED);
+    lapic_write(LAPIC_TINIT, 0xFFFFFFFF);
+    uint64_t t0 = clock_ns();
+    while (clock_ns() < t0 + 10000000)
+        __asm__ volatile ("pause");
+    uint32_t done = 0xFFFFFFFF - lapic_read(LAPIC_TCUR);
+    uint64_t t1 = clock_ns();
+    lapic_write(LAPIC_TINIT, 0);
+    return (uint32_t)((uint64_t)done * 10000000 / (t1 - t0));
+}
+
+/* the median of three (a virtual CPU may be held up during one) */
+static void calibrate(void)
+{
+    uint32_t m[3];
+    for (int i = 0; i < 3; i++)
+        m[i] = measure();
+    uint32_t lo = m[0] < m[1] ? m[0] : m[1], hi = m[0] < m[1] ? m[1] : m[0];
+    uint32_t med = m[2] < lo ? lo : m[2] > hi ? hi : m[2];
+    ticks_per_hz = (uint32_t)((uint64_t)med * 100 / HZ);
+    if (ticks_per_hz < 1000)
+        ticks_per_hz = 1000;
+}
+
+int apic_init(void)
+{
+    if (acpi_init() < 0 || !acpi.ioapic_phys)
+        return -1;
+    lapic = P2V(acpi.lapic_phys);
+    ioapic = P2V(acpi.ioapic_phys);
+    /* the PICs: every line masked (they stay programmed at 32..47, so a
+       stray one is still a known vector) */
+    outb(0x21, 0xFF);
+    outb(0xA1, 0xFF);
+    /* every I/O APIC input masked until a driver asks for it */
+    uint32_t pins = ((ioapic_read(1) >> 16) & 0xFF) + 1;
+    for (uint32_t i = 0; i < pins; i++) {
+        ioapic_write(0x10 + 2 * i, LVT_MASKED);
+        ioapic_write(0x11 + 2 * i, 0);
+    }
+    boot_apic_id = lapic_read(LAPIC_ID) >> 24;
+    calibrate();
+    local_on();
+    active = 1;
+    kprintf("gibux: APIC: %d CPU%s, I/O APIC at %#lx, timer %u per tick\n", acpi.ncpu,
+            acpi.ncpu == 1 ? "" : "s", acpi.ioapic_phys, ticks_per_hz);
+    return 0;
+}
+
+void apic_ap_init(void)
+{
+    local_on();
+}
+
+/* line irq (an ISA number; PCI lines are given as such too) to the boot
+   CPU, at vector 32 + irq, as the MADT's override says it signals */
+void apic_unmask(int irq)
+{
+    if (!active || irq < 0 || irq >= 16 || irq == 0)
+        return;                         /* (0: the 8254; the local timer ticks instead) */
+    uint32_t pin = acpi.gsi[irq] - acpi.ioapic_gsi;
+    uint16_t f = acpi.flags[irq];
+    uint32_t lo = (uint32_t)(VEC_IRQ0 + irq);
+    if ((f & 3) == 3)
+        lo |= 1u << 13;                 /* active low */
+    if (((f >> 2) & 3) == 3)
+        lo |= 1u << 15;                 /* level triggered */
+    ioapic_write(0x11 + 2 * pin, boot_apic_id << 24);
+    ioapic_write(0x10 + 2 * pin, lo);
+}
+
+static void icr(uint32_t dest, uint32_t lo)
+{
+    lapic_write(LAPIC_ICR_HI, dest << 24);
+    lapic_write(LAPIC_ICR_LO, lo);
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LO) & (1u << 12)); i++)
+        __asm__ volatile ("pause");
+}
+
+void apic_send_ipi(uint32_t dest, int vector)
+{
+    if (active)
+        icr(dest, (uint32_t)vector);
+}
+
+void apic_send_ipi_others(int vector)
+{
+    if (active)
+        icr(0, (uint32_t)vector | (3u << 18));      /* all excluding self */
+}
+
+/* INIT, then two STARTUPs at the trampoline's page */
+int apic_start_cpu(uint32_t dest, uint32_t trampoline_phys)
+{
+    if (!active || (trampoline_phys & 0xFFF) || trampoline_phys >= 0x100000)
+        return -1;
+    icr(dest, 0x4500);                  /* INIT, level assert */
+    spin_ns(10000000);
+    for (int i = 0; i < 2; i++) {
+        icr(dest, 0x4600 | (trampoline_phys >> 12));
+        spin_ns(200000);
+    }
+    return 0;
+}

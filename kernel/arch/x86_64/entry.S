@@ -113,6 +113,23 @@ isr\n:
         ISR_NOERR 45
         ISR_NOERR 46
         ISR_NOERR 47
+        /* the CPUs' messages to each other (48..62) and the APIC's spurious vector */
+        ISR_NOERR 48
+        ISR_NOERR 49
+        ISR_NOERR 50
+        ISR_NOERR 51
+        ISR_NOERR 52
+        ISR_NOERR 53
+        ISR_NOERR 54
+        ISR_NOERR 55
+        ISR_NOERR 56
+        ISR_NOERR 57
+        ISR_NOERR 58
+        ISR_NOERR 59
+        ISR_NOERR 60
+        ISR_NOERR 61
+        ISR_NOERR 62
+        ISR_NOERR 63
 
         /* isr_table[n] = isrN, for cpu.c to fill the IDT */
         .section .rodata
@@ -125,6 +142,8 @@ isr_table:
         .quad isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31
         .quad isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39
         .quad isr40, isr41, isr42, isr43, isr44, isr45, isr46, isr47
+        .quad isr48, isr49, isr50, isr51, isr52, isr53, isr54, isr55
+        .quad isr56, isr57, isr58, isr59, isr60, isr61, isr62, isr63
 
         .text
 trap_common:

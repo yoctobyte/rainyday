@@ -3,6 +3,7 @@
 #include "../../random.h"
 #include "io.h"
 #include "irq.h"
+#include "apic.h"
 #include "../../console.h"
 #include "../../proc.h"
 #include "../../panic.h"
@@ -32,6 +33,11 @@ void irq_init(void)
     outb(PIC2_DATA, 2);
     outb(PIC1_DATA, 0x01);
     outb(PIC2_DATA, 0x01);
+    if (apic_init() == 0) {             /* the APICs: the PICs stay masked */
+        console_irq_enable();
+        apic_unmask(IRQ_COM1);
+        return;
+    }
     /* unmask the timer, the cascade and COM1 */
     outb(PIC1_DATA, (uint8_t)~((1 << IRQ_TIMER) | (1 << IRQ_CASCADE) | (1 << IRQ_COM1)));
     outb(PIC2_DATA, 0xFF);
@@ -52,7 +58,9 @@ static void (*handlers[16][PER_IRQ])(void);
 
 void irq_unmask(int irq)
 {
-    if (irq < 8) {
+    if (apic_active()) {
+        apic_unmask(irq);
+    } else if (irq < 8) {
         outb(PIC1_DATA, inb(PIC1_DATA) & (uint8_t)~(1 << irq));
     } else {
         outb(PIC2_DATA, inb(PIC2_DATA) & (uint8_t)~(1 << (irq - 8)));
@@ -89,7 +97,7 @@ static int spurious(int irq)
 void irq_handle(int irq, int from_user)
 {
     random_add_interrupt(irq);
-    if ((irq == 7 || irq == 15) && spurious(irq))
+    if (!apic_active() && (irq == 7 || irq == 15) && spurious(irq))
         return;
     switch (irq) {
     case IRQ_TIMER:
@@ -102,6 +110,10 @@ void irq_handle(int irq, int from_user)
         for (int i = 0; i < PER_IRQ && handlers[irq][i]; i++)
             handlers[irq][i]();
         break;
+    }
+    if (apic_active()) {
+        apic_eoi();
+        return;
     }
     if (irq >= 8)
         outb(PIC2_CMD, PIC_EOI);
