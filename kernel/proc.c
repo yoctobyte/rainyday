@@ -870,6 +870,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
             return -ENOMEM;
         }
         c->mm->brk = p->mm->brk;
+        memcpy(c->mm->auxv, p->mm->auxv, sizeof c->mm->auxv);
+        c->mm->auxv_words = p->mm->auxv_words;
         c->mm->mmap_next = p->mm->mmap_next;
     }
     if (flags & CLONE_FILES) {
@@ -913,6 +915,11 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->dumpable = p->dumpable;
     c->timerslack = p->timerslack;
     c->mpol = p->mpol;
+    if ((flags & (CLONE_VM | CLONE_VFORK)) != CLONE_VM) {   /* a new thread starts without one */
+        c->ss_sp = p->ss_sp;
+        c->ss_size = p->ss_size;
+        c->ss_flags = p->ss_flags;
+    }
     c->mpol_nodes = p->mpol_nodes;
     c->thp_disable = p->thp_disable;
     memcpy(c->rlim, p->rlim, sizeof c->rlim);
@@ -1202,7 +1209,9 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
         if (p->sighand->act[s].handler != SIG_IGN)
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
-    cred_exec(p, ip);                   /* set-user-id and set-group-id programs */
+    elf_auxv_creds(p, cred_exec(p, ip));   /* set-user-id and set-group-id programs */
+    p->ss_sp = p->ss_size = 0;          /* no alternate signal stack */
+    p->ss_flags = 0;
     set_name(p, path);
     {
         size_t k = 0;

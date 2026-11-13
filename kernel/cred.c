@@ -347,7 +347,7 @@ long sys_getresid(int group, uint64_t a, uint64_t b, uint64_t c)
    program run as root (real or effective) gets the bounding set, and has
    it effective if root is the effective user; anyone else keeps only the
    ambient ones. */
-void cred_exec(struct proc *p, struct inode *ip)
+int cred_exec(struct proc *p, struct inode *ip)
 {
     /* traced by someone without the power, or no new privileges: the
        program runs as the caller, with nothing gained */
@@ -377,6 +377,9 @@ void cred_exec(struct proc *p, struct inode *ip)
     p->suid = p->euid;
     p->sgid = p->egid;
     fs_follow(p);
+    /* secure, as Linux judges it: the ids changed, or a process whose real
+       user is not root gained capabilities */
+    return privileged || (p->uid != 0 && (p->cap_perm & ~old_perm) != 0);
 }
 
 /* ---- capget, capset, and prctl's capability options ---- */

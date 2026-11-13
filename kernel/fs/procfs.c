@@ -330,6 +330,20 @@ static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%s", p ? p->exe : "");
 }
 
+/* /proc/<pid>/auxv: the auxiliary vector its program was started with,
+   for those who may trace it */
+static long gen_pid_auxv(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p || !p->mm || !ptrace_may_access(p))
+        return 0;
+    size_t k = (size_t)p->mm->auxv_words * 8;
+    if (k > n)
+        k = n;
+    memcpy(buf, p->mm->auxv, k);
+    return (long)k;
+}
+
 /* the regions, lowest first: range, rwxp/s, file offset, dev, inode, name */
 static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
 {
@@ -617,8 +631,9 @@ void procfs_init(void)
 }
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
-                                         "limits", "exe", "cwd", "mem" };
+                                         "limits", "exe", "cwd", "mem", "auxv" };
 #define MEM_FILE 9
+#define AUXV_FILE 10
 
 /* /proc/<pid>/mem: the process's memory, at the offset that is its address,
    for those who may trace it; writes go through as a debugger's do (to
@@ -703,6 +718,10 @@ static void add_entries(struct proc *p)
                 ip->rw = pid_mem;
                 ip->arg = p->pid;
             }
+            continue;
+        }
+        if (i == AUXV_FILE) {
+            mkgen(path, S_IFREG | 0400, gen_pid_auxv, p->pid);
             continue;
         }
         mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);

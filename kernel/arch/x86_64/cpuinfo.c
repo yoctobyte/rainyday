@@ -144,3 +144,11 @@ long arch_cpuinfo(char *buf, size_t n)
            addr_virt);
     return len < (long)n ? len : (long)n;
 }
+
+/* AT_HWCAP: CPUID 1's EDX, as Linux gives it on x86 */
+uint64_t arch_hwcap(void)
+{
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    return r[3];
+}

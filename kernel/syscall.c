@@ -3907,7 +3907,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);
     case SYS_getrandom:      return sys_getrandom(a0, a1, (unsigned)a2);
-    case SYS_sigaltstack:    return 0;  /* handlers run on the normal stack */
+    case SYS_sigaltstack:    return sys_sigaltstack(a0, a1);
     case SYS_set_tid_address:
         current->clear_child_tid = a0;
         return current->pid;

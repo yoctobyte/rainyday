@@ -47,6 +47,13 @@ typedef struct {
 #define AT_EGID   14
 #define AT_RANDOM 25
 #define AT_EXECFN 31
+#define AT_FLAGS  8
+#define AT_PLATFORM 15
+#define AT_HWCAP  16
+#define AT_CLKTCK 17
+#define AT_SECURE 23
+#define AT_HWCAP2 26
+#define AT_MINSIGSTKSZ 51
 
 /* Copy n bytes to user address va of p, faulting pages in as needed. */
 static int copy_out(struct proc *p, uint64_t va, const void *src, size_t n)
@@ -269,11 +276,18 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     if (r == 0)
         r = copy_out(p, sp, seed, 16);
     uint64_t random_va = sp;
+    sp -= 8;
+    if (r == 0)
+        r = copy_out(p, sp, "x86_64", 7);
+    uint64_t platform_va = sp;
 
     uint64_t auxv[] = {
         AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, eh.e_phnum,
         AT_PAGESZ, PAGE_SIZE, AT_ENTRY, eh.e_entry, AT_BASE, interp_base,
-        AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0,
+        AT_FLAGS, 0, AT_HWCAP, arch_hwcap(), AT_HWCAP2, 0, AT_CLKTCK, HZ,
+        AT_PLATFORM, platform_va, AT_MINSIGSTKSZ, signal_frame_size(),
+        /* the ids and AT_SECURE: filled in once exec has settled them */
+        AT_UID, p->uid, AT_EUID, p->euid, AT_GID, p->gid, AT_EGID, p->egid, AT_SECURE, 0,
         AT_RANDOM, random_va, AT_EXECFN, argc ? argv_va[0] : 0,
         AT_NULL, 0,
     };
@@ -287,8 +301,12 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
         r = copy_out(p, sp + 8, argv_va, ((size_t)argc + 1) * 8);
     if (r == 0)
         r = copy_out(p, sp + 8 + ((size_t)argc + 1) * 8, envp_va, ((size_t)envc + 1) * 8);
+    p->auxv_va = sp + 8 + ((size_t)argc + envc + 2) * 8;
+    _Static_assert(sizeof auxv <= sizeof p->mm->auxv, "saved auxv");
+    memcpy(p->mm->auxv, auxv, sizeof auxv);
+    p->mm->auxv_words = (int)(sizeof auxv / 8);
     if (r == 0)
-        r = copy_out(p, sp + 8 + ((size_t)argc + envc + 2) * 8, auxv, sizeof auxv);
+        r = copy_out(p, p->auxv_va, auxv, sizeof auxv);
     kfree(vec);
     if (r < 0)
         return -E2BIG;
@@ -296,4 +314,32 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     *entry = start;
     *user_rsp = sp;
     return 0;
+}
+
+/* exec has settled the credentials (set-user-id, capabilities): the new
+   image's auxiliary vector says so */
+void elf_auxv_creds(struct proc *p, int secure)
+{
+    if (!p->auxv_va || !uvm_range_ok(p, p->auxv_va, 16))
+        return;
+    for (uint64_t *a = (uint64_t *)p->auxv_va; uvm_range_ok(p, (uint64_t)a, 16) && a[0] != AT_NULL; a += 2) {
+        switch (a[0]) {
+        case AT_UID:    a[1] = p->uid; break;
+        case AT_EUID:   a[1] = p->euid; break;
+        case AT_GID:    a[1] = p->gid; break;
+        case AT_EGID:   a[1] = p->egid; break;
+        case AT_SECURE: a[1] = (uint64_t)secure; break;
+        }
+    }
+    for (int i = 0; i + 1 < p->mm->auxv_words; i += 2) {
+        uint64_t *a = &p->mm->auxv[i];
+        switch (a[0]) {
+        case AT_UID:    a[1] = p->uid; break;
+        case AT_EUID:   a[1] = p->euid; break;
+        case AT_GID:    a[1] = p->gid; break;
+        case AT_EGID:   a[1] = p->egid; break;
+        case AT_SECURE: a[1] = (uint64_t)secure; break;
+        }
+    }
+    p->auxv_va = 0;
 }

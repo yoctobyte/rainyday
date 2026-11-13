@@ -41,6 +41,17 @@ struct siginfo_k {
     uint8_t rest[104];
 };
 
+static uint32_t altstack_flags(struct proc *p, uint64_t sp);
+static long set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp);
+#define SS_ONSTACK    1
+#define SS_DISABLE    2
+#define SS_AUTODISARM (1u << 31)
+#define MINSIGSTKSZ   2048
+
+#define UC_FP_XSTATE         1
+#define UC_SIGCONTEXT_SS     2
+#define UC_STRICT_RESTORE_SS 4
+
 struct rt_sigframe {
     uint64_t pretcode;
     struct ucontext_k uc;
@@ -358,12 +369,25 @@ void signal_deliver(struct trapframe *tf)
             tf->rip -= 2;               /* the syscall instruction again */
         }
 
+        /* the alternate stack, if the handler wants it and the thread is
+           not on it already; what uc_stack shows is the setting before
+           SS_AUTODISARM takes it away */
         uint64_t sp = tf->rsp - 128;            /* the red zone */
+        uint64_t uss_sp = p->ss_sp, uss_size = p->ss_size;
+        int32_t uss_flags = (int32_t)(altstack_flags(p, tf->rsp) | p->ss_flags);
+        if ((a->flags & SA_ONSTACK) && altstack_flags(p, tf->rsp) == 0) {
+            sp = p->ss_sp + p->ss_size;
+            if (p->ss_flags & SS_AUTODISARM) {
+                p->ss_sp = p->ss_size = 0;      /* until sigreturn puts it back */
+                p->ss_flags = 0;
+            }
+        }
+        uint64_t top = sp;              /* the frame goes below this */
         sp = (sp - 512) & ~63UL;
         uint64_t fp = sp;
         sp -= sizeof(struct rt_sigframe);
         sp = (sp & ~15UL) - 8;          /* as if called: rsp + 8 is 16-aligned */
-        if (!uvm_range_ok(p, sp, tf->rsp - sp)) {
+        if (!uvm_range_ok(p, sp, top - sp)) {
             kprintf("gibux: pid %d: no stack for signal %d\n", p->pid, sig);
             proc_kill_self(SIGSEGV);
         }
@@ -387,6 +411,10 @@ void signal_deliver(struct trapframe *tf)
         p->has_saved_mask = 0;
         mc->oldmask = back;
         mc->fpstate = fp;
+        f->uc.uc_flags = UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS;
+        f->uc.ss_sp = uss_sp;
+        f->uc.ss_size = uss_size;
+        f->uc.ss_flags = uss_flags;
         f->uc.sigmask = back;
         siginfo_out(sig, &p->siginfo[sig], &f->info);
 
@@ -411,6 +439,71 @@ void signal_deliver(struct trapframe *tf)
     }
 }
 
+/* ---- sigaltstack ---- */
+
+/* SS_ONSTACK when sp is on the alternate stack, SS_DISABLE when there is
+   none (or it is disarmed), else 0 */
+static uint32_t altstack_flags(struct proc *p, uint64_t sp)
+{
+    if (!p->ss_size)
+        return SS_DISABLE;
+    return sp > p->ss_sp && sp - p->ss_sp <= p->ss_size ? SS_ONSTACK : 0;
+}
+
+static long set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp)
+{
+    if (altstack_flags(p, sp) == SS_ONSTACK)
+        return -EPERM;
+    uint32_t mode = flags & ~SS_AUTODISARM;
+    if (mode != SS_DISABLE && mode != SS_ONSTACK && mode != 0)
+        return -EINVAL;
+    if (mode == SS_DISABLE) {
+        ss_sp = 0;
+        size = 0;
+    } else if (size < MINSIGSTKSZ) {
+        return -ENOMEM;
+    }
+    p->ss_sp = ss_sp;
+    p->ss_size = size;
+    p->ss_flags = flags & SS_AUTODISARM;
+    return 0;
+}
+
+struct stack_k {
+    uint64_t sp;
+    int32_t flags, pad;
+    uint64_t size;
+};
+
+long sys_sigaltstack(uint64_t uss, uint64_t uoss)
+{
+    struct proc *p = current;
+    uint64_t sp = p->tf->rsp;
+    struct stack_k old = { p->ss_sp, (int32_t)(altstack_flags(p, sp) | p->ss_flags), 0, p->ss_size };
+    if (uss) {
+        if (!uvm_range_ok(p, uss, sizeof(struct stack_k)))
+            return -EFAULT;
+        struct stack_k ss;
+        memcpy(&ss, (const void *)uss, sizeof ss);
+        long r = set_altstack(p, ss.sp, ss.size, (uint32_t)ss.flags, sp);
+        if (r < 0)
+            return r;
+    }
+    if (uoss) {
+        if (!uvm_range_ok(p, uoss, sizeof(struct stack_k)))
+            return -EFAULT;
+        memcpy((void *)uoss, &old, sizeof old);
+    }
+    return 0;
+}
+
+/* the most a signal's frame takes (AT_MINSIGSTKSZ): the red zone, the
+   x87/SSE state and its alignment, the frame, the call's alignment */
+uint64_t signal_frame_size(void)
+{
+    return 128 + 512 + 64 + sizeof(struct rt_sigframe) + 16;
+}
+
 long sys_rt_sigreturn(struct trapframe *tf)
 {
     struct proc *p = current;
@@ -428,6 +521,7 @@ long sys_rt_sigreturn(struct trapframe *tf)
     tf->cs = USER_CS;
     tf->ss = USER_DS;
     p->sig_blocked = uc->sigmask & ~UNBLOCKABLE;
+    set_altstack(p, uc->ss_sp, uc->ss_size, (uint32_t)uc->ss_flags, tf->rsp);   /* errors ignored */
     if (mc->fpstate) {
         if (!uvm_range_ok(p, mc->fpstate, 512) || (mc->fpstate & 15))
             proc_kill_self(SIGSEGV);

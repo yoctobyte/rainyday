@@ -55,7 +55,7 @@ int may(struct inode *ip, int mask);    /* 4 read, 2 write, 1 search/execute */
 int owner_or_root(struct inode *ip);
 int may_delete(struct inode *dir, struct inode *victim);
 void cred_new_inode(struct inode *dir, struct inode *ip);
-void cred_exec(struct proc *p, struct inode *ip);
+int cred_exec(struct proc *p, struct inode *ip);   /* 1: a secure exec (AT_SECURE) */
 int may_signal(struct proc *q, int sig);
 
 long sys_setuid(uint32_t id);

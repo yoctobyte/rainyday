@@ -97,6 +97,8 @@ struct k_sigaction {
 /* the parts of a process its threads share (CLONE_VM, CLONE_FILES, CLONE_SIGHAND) */
 struct mm {
     int refs;
+    uint64_t auxv[48];          /* the auxiliary vector exec gave it (/proc/PID/auxv) */
+    int auxv_words;
     uint64_t pml4;              /* physical */
     struct vma *vmas;
     struct vma *heap;           /* the brk region, grown by brk() */
@@ -196,6 +198,9 @@ struct proc {
     int no_new_privs;           /* exec grants nothing (set-uid, capabilities) */
     int dumpable;
     int mpol;                   /* set_mempolicy's memory policy (numa.c) */
+    uint64_t ss_sp, ss_size;    /* sigaltstack: the alternate stack (size 0: none) */
+    uint32_t ss_flags;          /* SS_AUTODISARM, or 0 */
+    uint64_t auxv_va;           /* the new image's auxiliary vector, during exec */
     uint64_t mpol_nodes;        /* and its mask as given (nodes 0..63) */
     uint64_t timerslack;
     int thp_disable;
@@ -269,6 +274,10 @@ long sys_process_madvise(int pidfd, uint64_t uiov, uint64_t n, int advice, unsig
 long sys_process_mrelease(int pidfd, unsigned flags);
 long sys_mseal(uint64_t start, uint64_t len, uint64_t flags);
 long arch_cpuinfo(char *buf, size_t n);  /* /proc/cpuinfo */
+uint64_t arch_hwcap(void);               /* AT_HWCAP */
+long sys_sigaltstack(uint64_t uss, uint64_t uoss);
+uint64_t signal_frame_size(void);        /* AT_MINSIGSTKSZ */
+void elf_auxv_creds(struct proc *p, int secure);   /* after cred_exec */
 long sys_set_mempolicy(int mode, uint64_t umask, uint64_t maxnode);
 long sys_get_mempolicy(uint64_t upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
                        uint64_t flags);
