@@ -684,9 +684,10 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
             return -EBADF;
         if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM)
             console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
-        ip = (f->kind == FILE_CONSOLE || f->kind == FILE_PTM) ? &console_inode :
+        ip = f->inode ? f->inode :
+             (f->kind == FILE_CONSOLE || f->kind == FILE_PTM) ? &console_inode :
              f->kind == FILE_PIPE ? &pipe_inode : f->kind == FILE_SOCKET ? &sock_inode :
-             f->inode ? f->inode : &anon_inode;
+             &anon_inode;
     } else {
         struct path dir;
         int r = at_dir(dirfd, path, &dir);

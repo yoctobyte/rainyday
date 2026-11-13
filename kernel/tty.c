@@ -45,6 +45,14 @@
 #define TCSETS     0x5402
 #define TCSETSW    0x5403
 #define TCSETSF    0x5404
+#define TCGETS2    0x802C542A           /* termios2: struct ktermios and two speeds */
+#define TCSETS2    0x402C542B
+#define TCSETSW2   0x402C542C
+#define TCSETSF2   0x402C542D
+#define CBAUD      0010017
+#define CBAUDEX    0010000
+#define BOTHER     0010000
+#define CIBAUD     (CBAUD << 16)
 #define TCFLSH     0x540B
 #define TIOCSCTTY  0x540E
 #define TIOCGPGRP  0x540F
@@ -421,6 +429,51 @@ int pty_master_poll(struct tty *t)
 
 /* ---- ioctls ---- */
 
+/* a speed code of c_cflag (B0..B4000000) in bits per second */
+static uint32_t baud(uint32_t code)
+{
+    static const uint32_t low[16] = {0, 50, 75, 110, 134, 150, 200, 300, 600, 1200,
+                                     1800, 2400, 4800, 9600, 19200, 38400};
+    static const uint32_t high[15] = {0, 57600, 115200, 230400, 460800, 500000, 576000,
+                                      921600, 1000000, 1152000, 1500000, 2000000,
+                                      2500000, 3000000, 3500000};
+    if (!(code & CBAUDEX))
+        return low[code & 15];
+    code &= 15;
+    return code == 15 ? 4000000 : high[code];
+}
+
+/* TCSETS and TCSETS2 (with the speeds when the code is BOTHER) */
+static long set_termios(struct tty *t, uint64_t req, uint64_t arg, int two)
+{
+    if (!uvm_range_ok(current, arg, sizeof t->tio + (two ? 8 : 0)))
+        return -EFAULT;
+    int was_canon = t->tio.c_lflag & ICANON;
+    memcpy(&t->tio, (void *)arg, sizeof t->tio);
+    if (two && (t->tio.c_cflag & CBAUD) == BOTHER) {
+        t->ispeed = *(uint32_t *)(arg + sizeof t->tio);
+        t->ospeed = *(uint32_t *)(arg + sizeof t->tio + 4);
+    }
+    if (req == TCSETSF || req == TCSETSF2) {
+        t->rhead = t->rtail;
+        t->lines = 0;
+        t->elen = 0;
+    } else if (was_canon && !(t->tio.c_lflag & ICANON)) {
+        /* leaving canonical mode: what was typed becomes readable */
+        for (int i = 0; i < t->elen; i++)
+            ring_put(t, (unsigned char)t->edit[i]);
+        t->elen = 0;
+        t->lines = 0;
+    } else if (!was_canon && (t->tio.c_lflag & ICANON)) {
+        t->lines = 0;
+        for (uint64_t i = t->rhead; i < t->rtail; i++)
+            if (t->ring[i % TTY_RING] == '\n' || t->ring[i % TTY_RING] == TTY_EOF)
+                t->lines++;
+    }
+    wake_tty(t);
+    return 0;
+}
+
 long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
 {
     struct proc *p = current;
@@ -432,28 +485,22 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
         return 0;
     case TCSETS:
     case TCSETSW:
-    case TCSETSF: {
-        if (!uvm_range_ok(p, arg, sizeof t->tio))
+    case TCSETSF:
+        return set_termios(t, req, arg, 0);
+    case TCSETS2:
+    case TCSETSW2:
+    case TCSETSF2:
+        return set_termios(t, req, arg, 1);
+    case TCGETS2: {
+        if (!uvm_range_ok(p, arg, sizeof t->tio + 8))
             return -EFAULT;
-        int was_canon = t->tio.c_lflag & ICANON;
-        memcpy(&t->tio, (void *)arg, sizeof t->tio);
-        if (req == TCSETSF) {
-            t->rhead = t->rtail;
-            t->lines = 0;
-            t->elen = 0;
-        } else if (was_canon && !(t->tio.c_lflag & ICANON)) {
-            /* leaving canonical mode: what was typed becomes readable */
-            for (int i = 0; i < t->elen; i++)
-                ring_put(t, (unsigned char)t->edit[i]);
-            t->elen = 0;
-            t->lines = 0;
-        } else if (!was_canon && (t->tio.c_lflag & ICANON)) {
-            t->lines = 0;
-            for (uint64_t i = t->rhead; i < t->rtail; i++)
-                if (t->ring[i % TTY_RING] == '\n' || t->ring[i % TTY_RING] == TTY_EOF)
-                    t->lines++;
-        }
-        wake_tty(t);
+        memcpy((void *)arg, &t->tio, sizeof t->tio);
+        uint32_t code = t->tio.c_cflag & CBAUD;
+        uint32_t icode = (t->tio.c_cflag & CIBAUD) >> 16;
+        uint32_t o = code == BOTHER ? t->ospeed : baud(code);
+        uint32_t i = !icode ? o : icode == BOTHER ? t->ispeed : baud(icode);
+        *(uint32_t *)(arg + sizeof t->tio) = i;
+        *(uint32_t *)(arg + sizeof t->tio + 4) = o;
         return 0;
     }
     case TCFLSH:
@@ -537,5 +584,5 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
         t->locked = *(int32_t *)arg != 0;
         return 0;
     }
-    return -EINVAL;
+    return -ENOTTY;                     /* (as Linux: not a terminal request) */
 }

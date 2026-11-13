@@ -17,6 +17,7 @@ struct ktermios {
 
 struct tty {
     struct ktermios tio;
+    uint32_t ispeed, ospeed;            /* when c_cflag says BOTHER (termios2) */
     uint16_t winsize[4];
     int fg_pgrp, sid;                   /* foreground group; session (0: none) */
     int index;                          /* pty number, -1 for the console */
