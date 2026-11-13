@@ -177,7 +177,15 @@ void trap(struct trapframe *tf)
             kprintf("\n");
             proc_kill_self(sig);
         }
-        signal_send(current, sig);      /* its handler runs on the way out */
+        struct ksiginfo k = { 0, 0, 0, 0, 0, 0 };
+        k.code = sig == SIGSEGV ? 1 : sig == SIGFPE ? 1 : sig == SIGILL ? 2 : SI_KERNEL;
+        if (tf->vector == 14) {         /* SEGV_ACCERR for a page that is there */
+            k.code = (tf->error & 1) ? 2 : 1;
+            k.addr = read_cr2();
+        } else {
+            k.addr = tf->rip;
+        }
+        signal_send_info(current, sig, &k);     /* its handler runs on the way out */
     } else {
         dump(tf);
         panic("unhandled trap");

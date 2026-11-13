@@ -65,8 +65,11 @@ static void job_notify(struct proc *p, int report)
     struct proc *q = p->parent;
     if (!q)
         return;
-    if (q->sighand && !(q->sighand->act[SIGCHLD].flags & SA_NOCLDSTOP))
-        signal_send_process(q, SIGCHLD);
+    if (q->sighand && !(q->sighand->act[SIGCHLD].flags & SA_NOCLDSTOP)) {
+        struct ksiginfo k = { report == JOB_STOPPED ? 5 : 6, p->tgid, (int32_t)p->uid,
+                              report == JOB_STOPPED ? p->stop_sig : SIGCONT, 0, 0 };
+        signal_send_process_info(q, SIGCHLD, &k);   /* CLD_STOPPED, CLD_CONTINUED */
+    }
     wakeup(q);
 }
 
@@ -76,7 +79,60 @@ int signal_wanted(struct proc *p, int sig)
     return h != SIG_IGN && !(p->sig_blocked & SIGBIT(sig));
 }
 
+/* siginfo_t as Linux lays it out for x86-64: signo, errno, code, then a
+   union at 16 whose shape the signal and code choose */
+void siginfo_out(int sig, const struct ksiginfo *k, void *out)
+{
+    uint8_t *b = out;
+    memset(b, 0, 128);
+    *(int32_t *)b = sig;
+    *(int32_t *)(b + 8) = k->code;
+    int fault = (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE ||
+                 sig == SIGTRAP) && k->code > 0 && k->code < SI_KERNEL;
+    if (fault) {
+        *(uint64_t *)(b + 16) = k->addr;
+        return;
+    }
+    *(int32_t *)(b + 16) = k->pid;      /* si_pid, or si_tid for a timer */
+    *(int32_t *)(b + 20) = k->uid;      /* si_uid, or si_overrun */
+    if (sig == SIGCHLD && k->code > 0 && k->code < SI_KERNEL)
+        *(int32_t *)(b + 24) = k->status;
+    else
+        *(uint64_t *)(b + 24) = k->value;
+}
+
+/* take the lowest pending signal of set, with its facts */
+int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info)
+{
+    uint64_t ready = p->sig_pending & set;
+    if (!ready)
+        return 0;
+    int sig = 1;
+    while (!(ready & SIGBIT(sig)))
+        sig++;
+    p->sig_pending &= ~SIGBIT(sig);
+    if (info)
+        *info = p->siginfo[sig];
+    return sig;
+}
+
+void siginfo_user(struct ksiginfo *k, int code)
+{
+    memset(k, 0, sizeof *k);
+    k->code = code;
+    k->pid = current ? current->tgid : 0;
+    k->uid = current ? (int32_t)current->uid : 0;
+}
+
 int signal_send(struct proc *p, int sig)
+{
+    struct ksiginfo k;
+    memset(&k, 0, sizeof k);
+    k.code = SI_KERNEL;
+    return signal_send_info(p, sig, &k);
+}
+
+int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
 {
     if (sig < 1 || sig > NSIG)
         return -EINVAL;
@@ -102,6 +158,11 @@ int signal_send(struct proc *p, int sig)
     if (sig != SIGKILL && !(p->sig_blocked & SIGBIT(sig)) &&
         (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
+    if (!(p->sig_pending & SIGBIT(sig)))
+        p->siginfo[sig] = *info;        /* one of each pending: the first's facts */
+    else if (info->code == SI_TIMER && p->siginfo[sig].code == SI_TIMER &&
+             p->siginfo[sig].pid == info->pid)
+        p->siginfo[sig].uid++;          /* the same timer again: an overrun */
     p->sig_pending |= SIGBIT(sig);
     wakeup(&poll_chan);                 /* a signalfd becomes readable */
     if (p->state == P_SLEEPING &&
@@ -114,6 +175,14 @@ int signal_send(struct proc *p, int sig)
    one that does not block it, else any */
 int signal_send_process(struct proc *p, int sig)
 {
+    struct ksiginfo k;
+    memset(&k, 0, sizeof k);
+    k.code = SI_KERNEL;
+    return signal_send_process_info(p, sig, &k);
+}
+
+int signal_send_process_info(struct proc *p, int sig, const struct ksiginfo *info)
+{
     struct proc *any = 0;
     for (int i = 0; i < NPROC; i++) {
         struct proc *q = &procs[i];
@@ -121,11 +190,11 @@ int signal_send_process(struct proc *p, int sig)
             q->state == P_ZOMBIE)
             continue;
         if (!(q->sig_blocked & SIGBIT(sig)))
-            return signal_send(q, sig);
+            return signal_send_info(q, sig, info);
         if (!any)
             any = q;
     }
-    return any ? signal_send(any, sig) : -ESRCH;
+    return any ? signal_send_info(any, sig, info) : -ESRCH;
 }
 
 static int is_leader(struct proc *q)
@@ -162,7 +231,9 @@ long sys_kill(int pid, int sig)
             return 0;
         if (!may_signal(p, sig))
             return -EPERM;
-        return sig ? signal_send_process(p, sig) : 0;
+        struct ksiginfo k;
+        siginfo_user(&k, SI_USER);
+        return sig ? signal_send_process_info(p, sig, &k) : 0;
     }
     if (pid == 0)
         pid = -current->pgid;
@@ -177,8 +248,10 @@ long sys_kill(int pid, int sig)
         if (!may_signal(q, sig))
             continue;
         sent = 1;
+        struct ksiginfo k;
+        siginfo_user(&k, SI_USER);
         if (sig)
-            signal_send_process(q, sig);
+            signal_send_process_info(q, sig, &k);
     }
     if (pid == -1)
         return 0;
@@ -281,8 +354,7 @@ void signal_deliver(struct trapframe *tf)
         mc->oldmask = back;
         mc->fpstate = fp;
         f->uc.sigmask = back;
-        f->info.si_signo = sig;
-        f->info.si_code = 0;            /* SI_USER */
+        siginfo_out(sig, &p->siginfo[sig], &f->info);
 
         uint64_t handler = a->handler;
         p->sig_blocked |= a->mask;

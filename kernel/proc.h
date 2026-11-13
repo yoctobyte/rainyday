@@ -99,6 +99,22 @@ struct sighand {
     struct k_sigaction act[NSIG + 1];
 };
 
+/* what a pending signal carries (siginfo_t's fields, as the code reads them) */
+struct ksiginfo {
+    int32_t code;               /* SI_USER 0, SI_KERNEL 0x80, SI_QUEUE -1, SI_TIMER -2, SI_TKILL -6, CLD_* .. */
+    int32_t pid;                /* sender (or child); for SI_TIMER the timer id */
+    int32_t uid;                /* sender's real uid; for SI_TIMER the overrun */
+    int32_t status;             /* SIGCHLD: exit code or signal */
+    uint64_t value;             /* sigqueue, timers: sigval */
+    uint64_t addr;              /* faults: the address */
+};
+
+#define SI_USER   0
+#define SI_KERNEL 0x80
+#define SI_QUEUE  (-1)
+#define SI_TIMER  (-2)
+#define SI_TKILL  (-6)
+
 struct proc {
     int pid;                    /* the thread id */
     int tgid;                   /* the process id: the first thread's pid */
@@ -145,6 +161,7 @@ struct proc {
 
     /* signals */
     uint64_t sig_pending, sig_blocked;
+    struct ksiginfo siginfo[NSIG + 1];  /* with each pending signal */
     uint64_t saved_mask;        /* rt_sigsuspend: the mask to restore */
     uint64_t sig_waiting;       /* rt_sigtimedwait: signals that end the wait */
     uint64_t alarm_tick;        /* ITIMER_REAL (process leader): SIGALRM at this tick */
@@ -216,6 +233,15 @@ void sleep_nointr(void *chan);                 /* until a wakeup (or any signal)
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
 void timer_tick(int from_user);
+long ptimer_create(int clock, const uint8_t *sev, int *idp);    /* ptimer.c */
+long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old);
+long ptimer_gettime(int id, int64_t *its);
+long ptimer_getoverrun(int id);
+long ptimer_delete(int id);
+void ptimer_drop(int tgid);
+void ptimer_tick(void);
+int cpu_clock_of(int clock, struct proc **who, int *thread);   /* 1, 0 (not one), -EINVAL */
+uint64_t cpu_clock_ticks(struct proc *who, int thread);
 struct proc *proc_find(int pid);
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
 void proc_exit_group(int status) __attribute__((noreturn));
@@ -228,7 +254,12 @@ void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process
 void rusage_fill(void *ru, uint64_t utime, uint64_t stime);
 
 /* signals (signal.c) */
-int signal_send(struct proc *p, int sig);
+int signal_send(struct proc *p, int sig);         /* from the kernel: SI_KERNEL */
+int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info);
+int signal_send_process_info(struct proc *p, int sig, const struct ksiginfo *info);
+void siginfo_user(struct ksiginfo *k, int code);   /* code, and the caller's pid and uid */
+void siginfo_out(int sig, const struct ksiginfo *k, void *out);  /* a 128-byte siginfo_t */
+int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info);  /* the lowest; 0: none */
 int signal_send_group(int pgid, int sig);
 int signal_pending(struct proc *p);
 int signal_wanted(struct proc *p, int sig);   /* not ignored, not blocked */     /* an unblocked signal waits */

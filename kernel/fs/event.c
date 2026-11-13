@@ -389,14 +389,25 @@ long event_read(struct file *f, void *buf, uint64_t n)
             return r;
         long got = 0;
         while (n - (uint64_t)got >= sizeof(struct signalfd_siginfo_k)) {
-            uint64_t ready = current->sig_pending & s->mask;
-            if (!ready)
+            struct ksiginfo k;
+            int sig = signal_take(current, s->mask, &k);
+            if (!sig)
                 break;
-            int sig = __builtin_ctzll(ready) + 1;
-            current->sig_pending &= ~SIGBIT(sig);
             struct signalfd_siginfo_k si;
             memset(&si, 0, sizeof si);
             si.signo = (uint32_t)sig;
+            si.code = k.code;
+            if (k.code == SI_TIMER) {
+                si.tid = (uint32_t)k.pid;
+                si.overrun = (uint32_t)k.uid;
+            } else {
+                si.pid = (uint32_t)k.pid;
+                si.uid = (uint32_t)k.uid;
+            }
+            si.status = k.status;
+            si.ptr = k.value;
+            si.value = (int32_t)k.value;
+            si.addr = k.addr;
             memcpy((char *)buf + got, &si, sizeof si);
             got += (long)sizeof si;
         }

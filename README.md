@@ -69,6 +69,7 @@ From the top:
     gcc -O2 -static -o limtest user/limtest.c        # rlimits, nice and the scheduler (as root): "limtest: ok"
     gcc -O2 -static -o evtest user/evtest.c          # eventfd, timerfd, signalfd, epoll, ppoll's mask: "evtest: ok"
     gcc -O2 -static -o rawtest user/rawtest.c        # packet and raw sockets, BPF, lo (root, with eth0): "rawtest: ok"
+    gcc -O2 -static -pthread -o timertest user/timertest.c   # POSIX timers, CPU clocks, siginfo (kill, sigqueue, SIGCHLD, faults): "timertest: ok"
     gcc -O2 -static -o systest user/systest.c        # sched_* (FIFO honoured), mlock, membarrier, preadv, copy_file_range, fallocate: "systest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf

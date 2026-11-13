@@ -1396,18 +1396,18 @@ struct timespec_k {
 
 /* the clocks: since boot (MONOTONIC, BOOTTIME, RAW), since 1970 (REALTIME,
    TAI, the alarm variants), or the CPU time used (in ticks) */
-static void now(int clock, struct timespec_k *ts)
+static long now(int clock, struct timespec_k *ts)
 {
     uint64_t ns;
-    if (clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID) {
-        uint64_t u, s;
-        if (clock == CLOCK_THREAD_CPUTIME_ID) {
-            u = current->utime;
-            s = current->stime;
-        } else {
-            proc_times(proc_leader(current), &u, &s);
-        }
-        ns = (u + s) * (1000000000 / HZ);
+    struct proc *who;
+    int thread;
+    int cpu = cpu_clock_of(clock, &who, &thread);
+    if (cpu < 0 || (!cpu && (clock > 11 || clock == 10))) {
+        ts->sec = ts->nsec = 0;
+        return -EINVAL;
+    }
+    if (cpu) {
+        ns = cpu_clock_ticks(who, thread) * (1000000000 / HZ);
     } else if (clock == CLOCK_REALTIME_COARSE || clock == CLOCK_MONOTONIC_COARSE) {
         ns = ticks * (1000000000 / HZ);
     } else {
@@ -1419,6 +1419,7 @@ static void now(int clock, struct timespec_k *ts)
     ts->nsec = (int64_t)(ns % 1000000000);
     if (clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE || clock == 8 || clock == 11)
         ts->sec += (int64_t)boot_epoch;
+    return 0;
 }
 
 /* setting the time of day (root): the boot time moves */
@@ -1464,8 +1465,11 @@ static long sys_clock_gettime(int clock, uint64_t out)
 {
     if (!user_ok(out, 16))
         return -EFAULT;
-    now(clock, (struct timespec_k *)out);
-    return 0;
+    struct timespec_k ts;
+    long r = now(clock, &ts);
+    if (r == 0)
+        *(struct timespec_k *)out = ts;
+    return r;
 }
 
 static long sys_gettimeofday(uint64_t tv, uint64_t tz)
@@ -1561,6 +1565,28 @@ static long sys_setitimer(int which, uint64_t new, uint64_t old)
     return 0;
 }
 
+/* POSIX timers: ptimer.c, behind the checks of user memory */
+static long sys_timer_create(int clock, uint64_t sev, uint64_t idp)
+{
+    if ((sev && !user_ok(sev, 64)) || !user_ok(idp, 4))
+        return -EFAULT;
+    return ptimer_create(clock, (const uint8_t *)sev, (int *)idp);
+}
+
+static long sys_timer_settime(int id, int flags, uint64_t its, uint64_t old)
+{
+    if (!user_ok(its, 32) || (old && !user_ok(old, 32)))
+        return -EFAULT;
+    return ptimer_settime(id, flags, (const int64_t *)its, (int64_t *)old);
+}
+
+static long sys_timer_gettime(int id, uint64_t its)
+{
+    if (!user_ok(its, 32))
+        return -EFAULT;
+    return ptimer_gettime(id, (int64_t *)its);
+}
+
 static long sys_alarm(uint64_t sec)
 {
     struct proc *l = proc_leader(current);
@@ -1595,7 +1621,34 @@ static long sys_tkill(int tgid, int tid, int sig)
         return -ESRCH;
     if (!may_signal(t, sig))
         return -EPERM;
-    return sig ? signal_send(t, sig) : 0;
+    struct ksiginfo k;
+    siginfo_user(&k, SI_USER);          /* as Linux 7 says it, not SI_TKILL */
+    return sig ? signal_send_info(t, sig, &k) : 0;
+}
+
+/* rt_sigqueueinfo, rt_tgsigqueueinfo: a signal with the sender's siginfo;
+   one that pretends to come from the kernel only to oneself */
+static long sys_sigqueueinfo(int tgid, int tid, int sig, uint64_t uinfo)
+{
+    if (sig < 1 || sig > NSIG)
+        return -EINVAL;
+    if (!user_ok(uinfo, 128))
+        return -EFAULT;
+    const int32_t *u = (const int32_t *)uinfo;
+    struct proc *t = proc_find(tid > 0 ? tid : tgid);
+    if (!t || t->state == P_ZOMBIE || (tid > 0 && t->tgid != tgid))
+        return -ESRCH;
+    if ((u[2] >= 0 || u[2] == SI_TKILL) && t->tgid != current->tgid)
+        return -EPERM;
+    if (!may_signal(t, sig))
+        return -EPERM;
+    struct ksiginfo k;
+    memset(&k, 0, sizeof k);
+    k.code = u[2];
+    k.pid = u[4];
+    k.uid = u[5];
+    k.value = *(const uint64_t *)(uinfo + 24);
+    return tid > 0 ? signal_send_info(t, sig, &k) : signal_send_process_info(proc_leader(t), sig, &k);
 }
 
 #define FUTEX_WAIT           0
@@ -1868,16 +1921,11 @@ static long sys_rt_sigtimedwait(uint64_t set, uint64_t info, uint64_t tsp, uint6
     int64_t t = timespec_ticks(tsp);
     uint64_t deadline = t < 0 ? 0 : ticks + (uint64_t)t;
     for (;;) {
-        uint64_t ready = p->sig_pending & want;
-        if (ready) {
-            int sig = 1;
-            while (!(ready & SIGBIT(sig)))
-                sig++;
-            p->sig_pending &= ~SIGBIT(sig);
-            if (info) {
-                memset((void *)info, 0, 128);
-                *(int32_t *)info = sig;         /* si_signo; si_code SI_USER */
-            }
+        struct ksiginfo k;
+        int sig = signal_take(p, want, &k);
+        if (sig) {
+            if (info)
+                siginfo_out(sig, &k, (void *)info);
             return sig;
         }
         if (t == 0 || (t > 0 && ticks >= deadline))
@@ -2818,6 +2866,8 @@ static long dispatch(struct trapframe *tf)
     case SYS_kill:           return sys_kill((int)a0, (int)a1);
     case SYS_tkill:          return sys_tkill(-1, (int)a0, (int)a1);
     case SYS_tgkill:         return sys_tkill((int)a0, (int)a1, (int)a2);
+    case 129:                return sys_sigqueueinfo((int)a0, 0, (int)a1, a2);   /* rt_sigqueueinfo */
+    case 297:                return sys_sigqueueinfo((int)a0, (int)a1, (int)a2, a3);
     case SYS_rt_sigaction:   return sys_rt_sigaction((int)a0, a1, a2, a3);
     case SYS_rt_sigprocmask: return sys_rt_sigprocmask((int)a0, a1, a2, a3);
     case SYS_rt_sigreturn:   return sys_rt_sigreturn(tf);
@@ -2907,14 +2957,20 @@ static long dispatch(struct trapframe *tf)
     case SYS_gettimeofday:   return sys_gettimeofday(a0, a1);
     case 164:                return sys_settimeofday(a0);                /* settimeofday */
     case 227:                return sys_clock_settime((int)a0, a1);      /* clock_settime */
-    case SYS_clock_getres:
+    case SYS_clock_getres: {
+        struct timespec_k ts;
+        struct proc *who;
+        int thread;
+        if (now((int)a0, &ts) < 0)
+            return -EINVAL;
         if (a1 && user_ok(a1, 16)) {
             int fine = clock_fine() && a0 != CLOCK_REALTIME_COARSE && a0 != CLOCK_MONOTONIC_COARSE &&
-                       a0 != CLOCK_PROCESS_CPUTIME_ID && a0 != CLOCK_THREAD_CPUTIME_ID;
+                       !cpu_clock_of((int)a0, &who, &thread);
             ((int64_t *)a1)[0] = 0;
             ((int64_t *)a1)[1] = fine ? 1 : 1000000000 / HZ;
         }
         return 0;
+    }
     case SYS_times:          return sys_times(a0);
     case SYS_sysinfo:        return sys_sysinfo(a0);
     case SYS_getrusage:      return sys_getrusage((int)a0, a1);
@@ -2999,6 +3055,11 @@ static long dispatch(struct trapframe *tf)
     case SYS_alarm:          return sys_alarm(a0);
     case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
     case 38:                 return sys_setitimer((int)a0, a1, a2);     /* setitimer */
+    case 222:                return sys_timer_create((int)a0, a1, a2);  /* timer_create */
+    case 223:                return sys_timer_settime((int)a0, (int)a1, a2, a3);
+    case 224:                return sys_timer_gettime((int)a0, a1);
+    case 225:                return ptimer_getoverrun((int)a0);
+    case 226:                return ptimer_delete((int)a0);
     case SYS_sched_getaffinity: return sys_sched_getaffinity(a1, a2);
     case SYS_read:           return sys_read((long)a0, a1, a2);
     case SYS_write:          return sys_write((long)a0, a1, a2);

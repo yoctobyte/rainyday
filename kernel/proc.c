@@ -354,6 +354,7 @@ void timer_tick(int from_user)
         need_resched = 1;
     net_timer();
     event_tick();
+    ptimer_tick();
 }
 
 /* On every way back to user mode: let others run, then deliver signals. */
@@ -450,6 +451,7 @@ static void do_exit(int wstatus, int group)
         panic("a zombie ran");
     }
     l->exit_status = wstatus;
+    ptimer_drop(l->tgid);
 
     int orphan_zombie = 0;
     for (int i = 0; i < NPROC; i++)
@@ -468,7 +470,10 @@ static void do_exit(int wstatus, int group)
         wakeup(initproc);
 
     if (l->parent) {
-        signal_send_process(l->parent, SIGCHLD);
+        int sig = l->exit_status & 0x7F;
+        struct ksiginfo k = { !sig ? 1 : (l->exit_status & 0x80) ? 3 : 2, l->tgid, (int32_t)l->uid,
+                              !sig ? (l->exit_status >> 8) & 0xFF : sig, 0, 0 };
+        signal_send_process_info(l->parent, SIGCHLD, &k);   /* CLD_EXITED, KILLED, DUMPED */
         wakeup(l->parent);
     }
     sched();
@@ -962,6 +967,7 @@ static long do_exec(struct proc *p, const char *path, char *const argv[], char *
     for (int s = 1; s <= NSIG; s++)
         if (p->sighand->act[s].handler != SIG_IGN)
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
+    ptimer_drop(p->tgid);
     cred_exec(p, ip);                   /* set-user-id and set-group-id programs */
     set_name(p, path);
     {

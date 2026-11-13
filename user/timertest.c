@@ -1,0 +1,318 @@
+/* Gibux: POSIX timers and siginfo. timer_create with a signal, the default
+   (SIGALRM), SIGEV_NONE, SIGEV_THREAD (the C library's, on SIGEV_THREAD_ID),
+   absolute times, a CPU-time clock, overruns; and what siginfo says for
+   kill, sigqueue, a timer, a child's exit and a fault, through a handler,
+   sigtimedwait and signalfd. Prints "timertest: ok". */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/signalfd.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static int bad;
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("timertest: FAIL %s (errno %d)\n", what, errno);
+        bad = 1;
+    }
+}
+
+static volatile int hits, last_code, last_overrun;
+static volatile void *last_ptr;
+static volatile int last_signo;
+
+static void on_timer(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    hits++;
+    last_signo = sig;
+    last_code = si->si_code;
+    last_ptr = si->si_value.sival_ptr;
+    last_overrun = si->si_overrun;
+}
+
+static sigjmp_buf fault_jmp;
+static void *volatile fault_addr;
+static volatile int fault_code;
+
+static void on_segv(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig;
+    (void)uc;
+    fault_addr = si->si_addr;
+    fault_code = si->si_code;
+    siglongjmp(fault_jmp, 1);
+}
+
+static void wait_hits(int n, int ms)
+{
+    for (int i = 0; i < ms && hits < n; i++)
+        usleep(1000);
+}
+
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static int thread_runs;
+static void *thread_value;
+
+static void on_thread(union sigval v)
+{
+    pthread_mutex_lock(&mu);
+    thread_runs++;
+    thread_value = v.sival_ptr;
+    pthread_cond_signal(&cv);
+    pthread_mutex_unlock(&mu);
+}
+
+static long now_ms(clockid_t c)
+{
+    struct timespec ts;
+    clock_gettime(c, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int main(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_timer;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGRTMIN, &sa, 0);
+    sigaction(SIGALRM, &sa, 0);
+    sigaction(SIGUSR1, &sa, 0);
+
+    /* a periodic timer with a signal and a value */
+    static int cookie;
+    struct sigevent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.sigev_notify = SIGEV_SIGNAL;
+    ev.sigev_signo = SIGRTMIN;
+    ev.sigev_value.sival_ptr = &cookie;
+    timer_t t1;
+    check("create", timer_create(CLOCK_MONOTONIC, &ev, &t1) == 0);
+    struct itimerspec its = { { 0, 20000000 }, { 0, 20000000 } };
+    long t0 = now_ms(CLOCK_MONOTONIC);
+    check("settime", timer_settime(t1, 0, &its, 0) == 0);
+    wait_hits(5, 2000);
+    long took = now_ms(CLOCK_MONOTONIC) - t0;
+    check("five expiries", hits >= 5);
+    check("not early", took >= 100);
+    check("SI_TIMER", last_code == SI_TIMER && last_signo == SIGRTMIN);
+    check("the value", last_ptr == &cookie);
+    struct itimerspec got;
+    check("gettime", timer_gettime(t1, &got) == 0 && got.it_interval.tv_nsec == 20000000 &&
+                     got.it_value.tv_sec == 0 && got.it_value.tv_nsec > 0 &&
+                     got.it_value.tv_nsec <= 30000000);
+    struct itimerspec zero = { { 0, 0 }, { 0, 0 } };
+    check("disarm", timer_settime(t1, 0, &zero, &got) == 0 && got.it_interval.tv_nsec == 20000000);
+    int h = hits;
+    usleep(60000);
+    check("disarmed stays quiet", hits == h);
+    check("delete", timer_delete(t1) == 0);
+    check("deleted", timer_gettime(t1, &got) == -1 && errno == EINVAL);
+
+    /* the default: SIGALRM, once */
+    timer_t t2;
+    hits = 0;
+    check("create default", timer_create(CLOCK_REALTIME, 0, &t2) == 0);
+    struct itimerspec once = { { 0, 0 }, { 0, 30000000 } };
+    check("arm once", timer_settime(t2, 0, &once, 0) == 0);
+    wait_hits(1, 1000);
+    usleep(60000);
+    check("SIGALRM once", hits == 1 && last_signo == SIGALRM && last_code == SI_TIMER);
+    check("once: disarmed", timer_gettime(t2, &got) == 0 && got.it_value.tv_sec == 0 &&
+                            got.it_value.tv_nsec == 0);
+
+    /* absolute, on the time of day */
+    struct timespec rt;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    rt.tv_nsec += 50000000;
+    if (rt.tv_nsec >= 1000000000) {
+        rt.tv_nsec -= 1000000000;
+        rt.tv_sec++;
+    }
+    struct itimerspec abs = { { 0, 0 }, rt };
+    hits = 0;
+    check("absolute", timer_settime(t2, TIMER_ABSTIME, &abs, 0) == 0);
+    wait_hits(1, 1000);
+    struct timespec after;
+    clock_gettime(CLOCK_REALTIME, &after);
+    check("absolute fired", hits == 1);
+    check("absolute not early", after.tv_sec > rt.tv_sec ||
+                                (after.tv_sec == rt.tv_sec && after.tv_nsec >= rt.tv_nsec));
+    timer_delete(t2);
+
+    /* SIGEV_NONE: it runs, and says so, but signals nothing */
+    timer_t t3;
+    ev.sigev_notify = SIGEV_NONE;
+    hits = 0;
+    check("create none", timer_create(CLOCK_MONOTONIC, &ev, &t3) == 0);
+    struct itimerspec sec = { { 0, 0 }, { 1, 0 } };
+    timer_settime(t3, 0, &sec, 0);
+    usleep(100000);
+    check("none counts down", timer_gettime(t3, &got) == 0 && got.it_value.tv_sec == 0 &&
+                              got.it_value.tv_nsec > 0 && got.it_value.tv_nsec < 950000000);
+    timer_delete(t3);
+    check("none: no signal", hits == 0);
+
+    /* overruns: the signal blocked while the timer runs on */
+    sigset_t rtset;
+    sigemptyset(&rtset);
+    sigaddset(&rtset, SIGRTMIN);
+    sigprocmask(SIG_BLOCK, &rtset, 0);
+    ev.sigev_notify = SIGEV_SIGNAL;
+    timer_t t4;
+    check("create overrun", timer_create(CLOCK_MONOTONIC, &ev, &t4) == 0);
+    struct itimerspec fast = { { 0, 10000000 }, { 0, 10000000 } };
+    timer_settime(t4, 0, &fast, 0);
+    usleep(120000);
+    siginfo_t si;
+    struct timespec z = { 1, 0 };
+    check("sigtimedwait", sigtimedwait(&rtset, &si, &z) == SIGRTMIN);
+    check("sigtimedwait code", si.si_code == SI_TIMER && si.si_value.sival_ptr == &cookie);
+    check("overrun", si.si_overrun >= 5);
+    check("getoverrun", timer_getoverrun(t4) == si.si_overrun);
+    timer_delete(t4);
+    sigprocmask(SIG_UNBLOCK, &rtset, 0);
+
+    /* CPU time: fires after the process has used 50 ms */
+    timer_t t5;
+    ev.sigev_value.sival_int = 5;
+    hits = 0;
+    check("create cputime", timer_create(CLOCK_PROCESS_CPUTIME_ID, &ev, &t5) == 0);
+    struct itimerspec cpu = { { 0, 0 }, { 0, 50000000 } };
+    timer_settime(t5, 0, &cpu, 0);
+    long c0 = now_ms(CLOCK_PROCESS_CPUTIME_ID);
+    volatile unsigned long x = 0;
+    while (!hits && now_ms(CLOCK_PROCESS_CPUTIME_ID) - c0 < 2000)
+        x++;
+    check("cputime fired", hits == 1);
+    check("cputime not early", now_ms(CLOCK_PROCESS_CPUTIME_ID) - c0 >= 40);
+    timer_delete(t5);
+    clockid_t mine;
+    struct timespec cts;
+    check("getcpuclockid", clock_getcpuclockid(getpid(), &mine) == 0 &&
+                           clock_gettime(mine, &cts) == 0 && cts.tv_sec * 1000 + cts.tv_nsec / 1000000 >= 40);
+    check("thread cpu clock", pthread_getcpuclockid(pthread_self(), &mine) == 0 &&
+                              clock_gettime(mine, &cts) == 0);
+    check("no such clock", clock_gettime(42, &cts) == -1 && errno == EINVAL);
+
+    /* SIGEV_THREAD: the C library's thread runs the function */
+    timer_t t6;
+    struct sigevent tev;
+    memset(&tev, 0, sizeof tev);
+    tev.sigev_notify = SIGEV_THREAD;
+    tev.sigev_notify_function = on_thread;
+    tev.sigev_value.sival_ptr = &cookie;
+    check("create thread", timer_create(CLOCK_MONOTONIC, &tev, &t6) == 0);
+    struct itimerspec th = { { 0, 0 }, { 0, 20000000 } };
+    timer_settime(t6, 0, &th, 0);
+    pthread_mutex_lock(&mu);
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += 2;
+    while (!thread_runs)
+        if (pthread_cond_timedwait(&cv, &mu, &dl) != 0)
+            break;
+    pthread_mutex_unlock(&mu);
+    check("thread ran", thread_runs == 1 && thread_value == &cookie);
+    timer_delete(t6);
+
+    /* the kernel refuses what it does not know */
+    timer_t tx;
+    check("bad clock", timer_create(42, 0, &tx) == -1 && errno == EINVAL);
+    check("bad id", syscall(SYS_timer_delete, 31) == -1 && errno == EINVAL);
+    struct sigevent badev;
+    memset(&badev, 0, sizeof badev);
+    badev.sigev_notify = SIGEV_SIGNAL;
+    badev.sigev_signo = 99;
+    check("bad signal", timer_create(CLOCK_MONOTONIC, &badev, &tx) == -1 && errno == EINVAL);
+
+    /* siginfo of kill and sigqueue */
+    hits = 0;
+    kill(getpid(), SIGUSR1);
+    check("kill SI_USER", hits == 1 && last_code == SI_USER);
+    union sigval sv = { .sival_int = 77 };
+    sigqueue(getpid(), SIGRTMIN, sv);
+    check("sigqueue SI_QUEUE", hits == 2 && last_code == SI_QUEUE && (long)last_ptr == 77);
+    sigset_t u1;
+    sigemptyset(&u1);
+    sigaddset(&u1, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &u1, 0);
+    raise(SIGUSR1);                     /* tgkill: SI_USER on Linux 7 */
+    check("tkill", sigtimedwait(&u1, &si, &z) == SIGUSR1 && si.si_code == SI_USER &&
+                   si.si_pid == getpid() && si.si_uid == getuid());
+
+    /* through signalfd */
+    int sfd = signalfd(-1, &u1, 0);
+    check("signalfd", sfd >= 0);
+    sv.sival_int = 1234;
+    sigqueue(getpid(), SIGUSR1, sv);
+    struct signalfd_siginfo ssi;
+    check("signalfd read", read(sfd, &ssi, sizeof ssi) == sizeof ssi);
+    check("signalfd facts", ssi.ssi_signo == SIGUSR1 && ssi.ssi_code == SI_QUEUE &&
+                            ssi.ssi_int == 1234 && ssi.ssi_pid == (uint32_t)getpid());
+    close(sfd);
+
+    /* a child's exit, through sigtimedwait */
+    sigset_t ch;
+    sigemptyset(&ch);
+    sigaddset(&ch, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &ch, 0);
+    pid_t c = fork();
+    if (c == 0)
+        _exit(7);
+    check("SIGCHLD", sigtimedwait(&ch, &si, &z) == SIGCHLD);
+    check("CLD_EXITED", si.si_code == CLD_EXITED && si.si_pid == c && si.si_status == 7);
+    waitpid(c, 0, 0);
+    c = fork();
+    if (c == 0) {
+        pause();
+        _exit(0);
+    }
+    usleep(10000);
+    kill(c, SIGTERM);
+    check("SIGCHLD 2", sigtimedwait(&ch, &si, &z) == SIGCHLD);
+    check("CLD_KILLED", si.si_code == CLD_KILLED && si.si_pid == c && si.si_status == SIGTERM);
+    waitpid(c, 0, 0);
+
+    /* only to oneself may one pretend to be the kernel */
+    c = fork();
+    if (c == 0) {
+        pause();
+        _exit(0);
+    }
+    siginfo_t fake;
+    memset(&fake, 0, sizeof fake);
+    fake.si_code = SI_USER;
+    check("queueinfo EPERM", syscall(SYS_rt_sigqueueinfo, c, SIGTERM, &fake) == -1 && errno == EPERM);
+    fake.si_code = SI_QUEUE;
+    check("queueinfo SI_QUEUE", syscall(SYS_rt_sigqueueinfo, c, SIGTERM, &fake) == 0);
+    waitpid(c, 0, 0);
+
+    /* a fault: where */
+    struct sigaction sv2;
+    memset(&sv2, 0, sizeof sv2);
+    sv2.sa_sigaction = on_segv;
+    sv2.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &sv2, 0);
+    volatile int *nowhere = (int *)0x1238;
+    if (!sigsetjmp(fault_jmp, 1))
+        *nowhere = 1;
+    check("fault address", fault_addr == (void *)0x1238);
+    check("SEGV_MAPERR", fault_code == SEGV_MAPERR);
+
+    if (!bad)
+        printf("timertest: ok\n");
+    return bad;
+}
