@@ -123,6 +123,7 @@ struct dentry {
 #define FILE_PIDFD   16
 #define FILE_MQUEUE  17
 #define FILE_LOOPCTL 18            /* /dev/loop-control (dev/loop.c) */
+#define FILE_FSCTX   19            /* a filesystem context: fsopen, fspick (fs/mount.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -255,6 +256,7 @@ int mount_shows(struct inode *root);            /* root is mounted somewhere */
 #define MNT_NOATIME    1024
 #define MNT_NODIRATIME 2048
 #define MNT_RELATIME   4096
+#define MNT_NOSYMFOLLOW 0x2000
 int mount_flags(struct mount *m);               /* m 0: none */
 int mount_writable(struct path p);              /* 0, or -EROFS */
 
@@ -286,11 +288,26 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);
 struct file *file_dup(struct file *f);
 void file_close(struct file *f);
+#define O_PATH 010000000                        /* a descriptor that only names a place */
+struct file *file_open_path(struct inode *ip, int flags);   /* an O_PATH one */
+struct file *file_new(int kind, int flags);
+void mount_ctx_close(void *ctx);
+void mount_anon_close(void *m);
+int mount_is_top(struct path p);
+int path_at(long dirfd, uint64_t path, int at_flags, struct path *p);   /* (syscall.c) */                /* the root of a tree that is on nothing */
+long sys_fsopen(uint64_t name, unsigned flags);
+long sys_fsconfig(long fd, unsigned cmd, uint64_t key, uint64_t value, int aux);
+long sys_fsmount(long fd, unsigned flags, unsigned attr);
+long sys_fspick(long dfd, uint64_t path, unsigned flags);
+long sys_open_tree(long dfd, uint64_t path, unsigned flags);
+long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsigned flags);
+long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, uint64_t attr, uint64_t size);
 void inode_hold(struct inode *ip);              /* an open file or a mapping uses it */
 void inode_drop(struct inode *ip);              /* the last one gone: an unlinked file goes */
 
 /* descriptors of the current process (syscall.c) */
-struct file *fd_get(long fd);
+struct file *fd_get(long fd);              /* 0: none, or O_PATH */
+struct file *fd_get_raw(long fd);          /* O_PATH ones too */
 int fd_install(struct file *f, int lowest, int cloexec);
 
 /* pipes (pipe.c) */

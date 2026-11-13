@@ -11,7 +11,7 @@
 
 static struct file console_file = { .kind = FILE_CONSOLE, .refs = 1, .flags = 2, .tty = &console_tty };
 
-static struct file *file_new(int kind, int flags)
+struct file *file_new(int kind, int flags)
 {
     struct file *f = kzalloc(sizeof *f);
     if (f) {
@@ -123,6 +123,16 @@ int file_writes(struct file *f)
            (f->inode->mode & S_IFMT) == S_IFREG;
 }
 
+struct file *file_open_path(struct inode *ip, int flags)
+{
+    struct file *f = file_new(FILE_INODE, flags | O_PATH);
+    if (f) {
+        f->inode = ip;
+        inode_hold(ip);
+    }
+    return f;
+}
+
 struct file *file_open_inode(struct inode *ip, int flags)
 {
     if ((ip->mode & S_IFMT) == S_IFCHR || (ip->mode & S_IFMT) == S_IFBLK) {
@@ -168,10 +178,15 @@ void file_close(struct file *f)
         mqueue_close(f);
     if (f->kind == FILE_BLOCK && f->inode)
         loop_open(blk_find(f->inode->rdev), -1);
+    if (f->kind == FILE_FSCTX)
+        mount_ctx_close(f->priv);
+    if (f->kind == FILE_INODE && f->priv)
+        mount_anon_close(f->priv);      /* fsmount's, open_tree's: a tree not attached goes */
     if (f->kind == FILE_INODE && f->inode) {
         if (file_writes(f))
             f->inode->writers--;
-        fsn_close(f);
+        if (!(f->flags & O_PATH))
+            fsn_close(f);
         inode_drop(f->inode);
     }
     if (FILE_IS_EVENT(f->kind))

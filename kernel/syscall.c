@@ -216,11 +216,21 @@ static int user_path(uint64_t va)
 
 /* ---- descriptors ---------------------------------------------------- */
 
-struct file *fd_get(long fd)
+/* a descriptor's file, any kind: also one opened with O_PATH (for what
+   Linux lets such a descriptor do: close, dup, fcntl, fstat, fchdir,
+   fstatfs, setns, a base for the *at calls) */
+struct file *fd_get_raw(long fd)
 {
     if (fd < 0 || fd >= NFILE)
         return 0;
     return current->fdt->files[fd];
+}
+
+/* the same for every other use: an O_PATH descriptor is not one (EBADF) */
+struct file *fd_get(long fd)
+{
+    struct file *f = fd_get_raw(fd);
+    return f && (f->flags & O_PATH) ? 0 : f;
 }
 
 /* the lowest descriptor the process may not use (RLIMIT_NOFILE) */
@@ -249,7 +259,7 @@ static int at_dir(long dirfd, uint64_t path, struct path *dir)
         *dir = current->cwd;
         return 0;
     }
-    struct file *f = fd_get(dirfd);
+    struct file *f = fd_get_raw(dirfd);
     if (!f)
         return -EBADF;
     if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFDIR)
@@ -261,6 +271,27 @@ static int at_dir(long dirfd, uint64_t path, struct path *dir)
 
 /* ---- files ---------------------------------------------------------- */
 
+/* O_PATH: a descriptor naming a place, for fstat, fchdir, the *at calls
+   and the like; no permission on the file itself is needed, nothing is
+   opened (a device, a FIFO), and with O_NOFOLLOW a symlink is itself */
+static long open_path(struct path dir, const char *path, int flags)
+{
+    struct path at;
+    int r = (flags & O_NOFOLLOW) ? fs_lookup_path_nofollow(dir, path, &at) : fs_lookup_path(dir, path, &at);
+    if (r < 0)
+        return r;
+    if ((flags & O_DIRECTORY) && (at.ip->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    struct file *f = file_open_path(at.ip, flags & (O_DIRECTORY | O_NOFOLLOW));
+    if (!f)
+        return -ENOMEM;
+    f->mnt = at.mnt ? at.mnt : mount_find(at.ip);
+    int fd = fd_install(f, 0, flags & O_CLOEXEC);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
 static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
 {
     if (!user_path(path))
@@ -270,6 +301,8 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
+    if (flags & O_PATH)
+        return open_path(dir, (const char *)path, flags);
     int created = 0;
     struct path at = { 0, 0 };          /* where it was found */
     if (flags & O_CREAT) {
@@ -345,7 +378,7 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
 
 static long sys_close(long fd)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
     current->fdt->files[fd] = 0;
@@ -379,6 +412,7 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
     case FILE_LOOPCTL: return -EINVAL;
+    case FILE_FSCTX:   return -ENODATA;    /* (no messages kept) */
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_INOTIFY:
         return event_read(f, (void *)buf, n);
     case FILE_EPOLL:   return -EINVAL;
@@ -415,6 +449,7 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
         return (long)n;
     case FILE_RTC:     return -EINVAL;
     case FILE_LOOPCTL: return -EINVAL;
+    case FILE_FSCTX:   return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
         return event_write(f, (const void *)buf, n);
     case FILE_INOTIFY: return -EINVAL;
@@ -593,7 +628,7 @@ static struct inode anon_inode = { .ino = 0, .mode = 0600, .nlink = 1 };      /*
 
 static long sys_fstat(long fd, uint64_t out)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
     if (!user_ok(out, sizeof(struct linux_stat)))
@@ -644,7 +679,7 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
     struct linux_stat st;
     struct inode *ip = 0;
     if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
-        struct file *f = fd_get(dirfd);
+        struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
         if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM)
@@ -983,7 +1018,7 @@ static long sys_chdir(uint64_t path)
 
 static long sys_fchdir(long fd)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
     if (f->kind != FILE_INODE || !f->inode || (f->inode->mode & S_IFMT) != S_IFDIR)
@@ -995,7 +1030,7 @@ static long sys_fchdir(long fd)
 
 static long sys_dup2(long oldfd, long newfd)
 {
-    struct file *f = fd_get(oldfd);
+    struct file *f = fd_get_raw(oldfd);
     if (!f || newfd < 0 || newfd >= fd_limit())
         return -EBADF;
     if (oldfd == newfd)
@@ -1009,7 +1044,7 @@ static long sys_dup2(long oldfd, long newfd)
 
 static long sys_fcntl(long fd, int cmd, uint64_t arg)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
     switch (cmd) {
@@ -1964,7 +1999,7 @@ static long sys_execveat(long dirfd, uint64_t path, uint64_t argv, uint64_t envp
     if (!*p) {
         if (!(flags & AT_EMPTY_PATH))
             return -ENOENT;
-        struct file *f = fd_get(dirfd);
+        struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
         if (f->kind != FILE_INODE || !f->inode)
@@ -2598,12 +2633,22 @@ static long sys_readlinkat(long dirfd, uint64_t path, uint64_t buf, uint64_t n)
         return -EFAULT;
     struct path dir;
     struct inode *ip;
-    int r = at_dir(dirfd, path, &dir);
-    if (r < 0)
-        return r;
-    r = fs_lookup_nofollow(dir, (const char *)path, &ip);
-    if (r < 0)
-        return r;
+    if (!*(const char *)path) {         /* "": the file dirfd is (an O_PATH symlink) */
+        struct file *f = (int)dirfd == AT_FDCWD ? 0 : fd_get_raw(dirfd);
+        if ((int)dirfd == AT_FDCWD)
+            ip = current->cwd.ip;
+        else if (!f)
+            return -EBADF;
+        else if (!(ip = f->kind == FILE_INODE ? f->inode : 0))
+            return -EINVAL;
+    } else {
+        int r = at_dir(dirfd, path, &dir);
+        if (r < 0)
+            return r;
+        r = fs_lookup_nofollow(dir, (const char *)path, &ip);
+        if (r < 0)
+            return r;
+    }
     if ((ip->mode & S_IFMT) != S_IFLNK)
         return -EINVAL;
     char gbuf[256];
@@ -3245,7 +3290,7 @@ static long sys_fchmodat2(long dirfd, uint64_t path, uint32_t mode, int flags)
     if (!*(const char *)path) {
         if (!(flags & AT_EMPTY_PATH))
             return -ENOENT;
-        struct file *f = fd_get(dirfd);
+        struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
         if (!f->inode)
@@ -3618,7 +3663,7 @@ static int xattr_path(long dirfd, uint64_t path, int at_flags, struct path *p)
             *p = current->cwd;
             return 0;
         }
-        struct file *f = fd_get(dirfd);
+        struct file *f = path ? fd_get_raw(dirfd) : fd_get(dirfd);  /* (fgetxattr: not O_PATH) */
         if (!f)
             return -EBADF;
         p->mnt = f->mnt;
@@ -3631,6 +3676,19 @@ static int xattr_path(long dirfd, uint64_t path, int at_flags, struct path *p)
         return r;
     return (at_flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, p)
                                             : fs_lookup_path(dir, (const char *)path, p);
+}
+
+/* the place a path names from dirfd, for the mount calls (fs/mount.c) */
+int path_at(long dirfd, uint64_t path, int at_flags, struct path *p)
+{
+    if (!path)
+        return -EFAULT;
+    int r = xattr_path(dirfd, path, at_flags, p);
+    if (r == 0 && !p->ip)
+        return -EINVAL;                 /* (a pipe, a socket) */
+    if (r == 0 && !p->mnt)
+        p->mnt = mount_find(p->ip);
+    return r;
 }
 
 /* the same, as an inode */
@@ -3898,6 +3956,13 @@ static long dispatch(struct trapframe *tf)
     case 308:                return sys_setns((long)a0, (uint32_t)a1);  /* setns */
     case 322:                return sys_execveat((long)(int)a0, a1, a2, a3, (int)a4);
     case 434:                return sys_pidfd_open((int)a0, (unsigned)a1);
+    case 428:                return sys_open_tree((long)(int)a0, a1, (unsigned)a2);
+    case 429:                return sys_move_mount((long)(int)a0, a1, (long)(int)a2, a3, (unsigned)a4);
+    case 430:                return sys_fsopen(a0, (unsigned)a1);
+    case 431:                return sys_fsconfig((long)(int)a0, (unsigned)a1, a2, a3, (int)a4);
+    case 432:                return sys_fsmount((long)(int)a0, (unsigned)a1, (unsigned)a2);
+    case 433:                return sys_fspick((long)(int)a0, a1, (unsigned)a2);
+    case 442:                return sys_mount_setattr((long)(int)a0, a1, (unsigned)a2, a3, a4);
     case 424:                return sys_pidfd_send_signal((int)a0, (int)a1, a2, (unsigned)a3);
     case 438:                return sys_pidfd_getfd((int)a0, (int)a1, (unsigned)a2);
     case SYS_execve:         return sys_execve(a0, a1, a2);
@@ -4064,7 +4129,7 @@ static long dispatch(struct trapframe *tf)
         return sys_statfs(p, a1);
     }
     case SYS_fstatfs: {
-        struct file *f = fd_get((long)a0);
+        struct file *f = fd_get_raw((long)a0);
         if (!f)
             return -EBADF;
         return sys_statfs((struct path){ f->mnt, f->inode }, a1);

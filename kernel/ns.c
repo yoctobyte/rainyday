@@ -254,7 +254,7 @@ static void enter_mnt(struct proc *p, struct ns *ns)
    namespaces (nstype's kinds) of the process a pidfd names */
 long sys_setns(long fd, uint64_t nstype)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_get_raw(fd);
     if (!f)
         return -EBADF;
     struct proc *p = current;

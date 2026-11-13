@@ -179,8 +179,8 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
             while (mount_up(&ip))       /* up out of a mounted filesystem */
                 if (same(ip, proot))
                     break;
-            if (same(ip, proot) || !ip.ip->parent)
-                continue;
+            if (same(ip, proot) || !ip.ip->parent || mount_is_top(ip))
+                continue;               /* (the top of a tree not mounted anywhere) */
             ip.ip = ip.ip->parent;
             ip = mount_down(ip);
             continue;
@@ -198,8 +198,8 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
         }
         if ((next->mode & S_IFMT) == S_IFLNK && (*rest || !want_parent)) {
             /* follow: resolve the target relative to the directory holding it */
-            if (depth >= SYMLINK_DEPTH)
-                return -ELOOP;
+            if (depth >= SYMLINK_DEPTH || (mount_flags(ip.mnt) & MNT_NOSYMFOLLOW))
+                return -ELOOP;          /* (nosymfollow: none followed on that mount) */
             if (next->magic) {
                 if (!(next = next->magic(next)))
                     return -ENOENT;
@@ -579,7 +579,7 @@ int fs_path(struct path dir, char *buf, size_t n)
         if (mount_up(&p))
             continue;                   /* a mounted root is named by its mount point */
         struct inode *ip = p.ip, *parent = ip->parent;
-        if (!parent || parent == ip)
+        if (!parent || parent == ip || mount_is_top(p))
             break;
         const char *name = ip->dname ? ip->dname : "?";
         for (struct dentry *d = parent->children; d; d = d->next)
@@ -993,7 +993,7 @@ int fs_path_under(struct path p, struct path top)
             return 1;
         if (mount_up(&p))
             continue;
-        if (!p.ip->parent || p.ip->parent == p.ip)
+        if (!p.ip->parent || p.ip->parent == p.ip || mount_is_top(p))
             return 0;
         p.ip = p.ip->parent;
     }

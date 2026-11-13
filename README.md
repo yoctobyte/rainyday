@@ -39,7 +39,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount namespaces; root on disk), virtio-net and virtio-blk, TCP/IP, AF_UNIX |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk, TCP/IP, AF_UNIX |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -96,6 +96,7 @@ From the top:
     gcc -O2 -static -o nstest user/nstest.c               # namespaces: /proc/PID/ns, UTS, IPC and mount ones by unshare and clone, setns (as root): "nstest: ok"
     gcc -O2 -static -o mnttest user/mnttest.c             # mounts: bind (MS_REC, files), per-mount ro/nosuid/nodev/noexec, EXDEV, MNT_DETACH, mountinfo (as root): "mnttest: ok"
     gcc -O2 -static -o looptest user/looptest.c           # loop devices: LOOP_CONFIGURE (offset, size limit, autoclear), LOOP_SET_FD/CLR_FD, read-only (as root): "looptest: ok"
+    gcc -O2 -static -o newmnttest user/newmnttest.c       # O_PATH; fsopen/fsconfig/fsmount, open_tree, move_mount, fspick, mount_setattr, nosymfollow (as root): "newmnttest: ok"
     gcc -O2 -static -o mqtest user/mqtest.c          # POSIX message queues, the mqueue filesystem (as root): "mqtest: ok"
     gcc -O2 -static -pthread -o seccomptest user/seccomptest.c   # seccomp: strict, filters (errno, SIGSYS, kills, trace, TSYNC) (as root): "seccomptest: ok"
     gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"

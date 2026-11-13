@@ -29,6 +29,7 @@
 #define MS_NODEV       4
 #define MS_NOEXEC      8
 #define MS_REMOUNT     32
+#define MS_NOSYMFOLLOW 256
 #define MS_NOATIME     1024
 #define MS_NODIRATIME  2048
 #define MS_BIND        4096
@@ -136,6 +137,8 @@ static int mnt_flags(uint64_t ms)
         f |= MNT_NOATIME;
     if (ms & MS_NODIRATIME)
         f |= MNT_NODIRATIME;
+    if (ms & MS_NOSYMFOLLOW)
+        f |= MNT_NOSYMFOLLOW;
     if (!(ms & (MS_NOATIME | MS_STRICTATIME)))
         f |= MNT_RELATIME;
     return f;
@@ -376,8 +379,10 @@ static int move(struct mount *m, struct path where)
 {
     if (!where.mnt)
         where.mnt = mount_find(where.ip);
-    if (!where.mnt || where.mnt == m || beneath(where.mnt, m))
-        return -EINVAL;                 /* into itself */
+    if (!where.mnt)
+        return -EINVAL;
+    if (where.mnt == m || beneath(where.mnt, m))
+        return -ELOOP;                  /* into itself */
     if ((where.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
     m->where->mountpoint--;
@@ -618,6 +623,56 @@ static uint32_t opt_mode(const char *data, uint32_t dflt)
     return dflt;
 }
 
+/* a filesystem of type *t to mount: its root. ext2 on the block device
+   dev: one mounted already is shared (as Linux shares a superblock; excl:
+   -EBUSY instead), else mounted now and *fresh set (to unmount should
+   nothing come to show it); *ro is or-ed with the disk's own. tmpfs: a
+   new one, its root's mode from opts. The kernel's own: the one there is. */
+static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int excl, struct inode **root,
+                     struct ext2_fs **fresh)
+{
+    *fresh = 0;
+    switch (types[*t].kind) {
+    case K_EXT2: {
+        if (!dev)
+            return -EINVAL;
+        if ((dev->mode & S_IFMT) != S_IFBLK)
+            return -ENOTBLK;
+        struct blkdev *d = blk_find(dev->rdev);
+        if (!d || !d->sectors)
+            return -ENXIO;
+        for (struct mount *m = mounts; m; m = m->next) {
+            struct ext2_fs *e = ext2_of(m);
+            if (e && ext2_bdev(e) == d) {
+                if (excl)
+                    return -EBUSY;
+                *ro = *ro || ext2_readonly(e);
+                *t = type_of(ext2_kind(e));
+                *root = ext2_root(e);
+                return 0;
+            }
+        }
+        struct ext2_fs *e;
+        int r = ext2_mount(d, *ro, &e, root);
+        if (r < 0)
+            return r;
+        *ro = *ro || ext2_readonly(e);
+        *t = type_of(ext2_kind(e));
+        *fresh = e;
+        return 0;
+    }
+    case K_TMPFS:
+        if (!(*root = fs_instance()))
+            return -ENOMEM;
+        (*root)->mode = S_IFDIR | opt_mode(opts, 01777);
+        return 0;
+    default:
+        *root = types[*t].kind == K_PROC ? procroot : types[*t].kind == K_DEVPTS ? ptsroot :
+                types[*t].kind == K_SYSFS ? sysroot : types[*t].kind == K_MQUEUE ? mqueue_root() : devroot;
+        return 0;
+    }
+}
+
 long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data)
 {
     if (!capable(CAP_SYS_ADMIN))
@@ -675,49 +730,20 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
         return -ENODEV;
     const char *opts = data && ustr(data, 4096) ? (const char *)data : 0;
     int f = mnt_flags(flags);
+    struct inode *dev = 0;
+    if (types[t].kind == K_EXT2 && (r = fs_lookup(current->cwd, (const char *)src, &dev)) < 0)
+        return r;
     struct inode *root;
-    switch (types[t].kind) {
-    case K_EXT2: {
-        struct inode *dev;
-        if ((r = fs_lookup(current->cwd, (const char *)src, &dev)) < 0)
-            return r;
-        if ((dev->mode & S_IFMT) != S_IFBLK)
-            return -ENOTBLK;
-        struct blkdev *d = blk_find(dev->rdev);
-        if (!d || !d->sectors)
-            return -ENXIO;
-        /* mounted already: the same filesystem, seen here too (as Linux
-           shares one superblock) */
-        for (struct mount *m = mounts; m; m = m->next) {
-            struct ext2_fs *e = ext2_of(m);
-            if (e && ext2_bdev(e) == d) {
-                if (ext2_readonly(e))
-                    f |= MNT_RDONLY;
-                return attach(where, ext2_root(e), type_of(ext2_kind(e)), (const char *)src, f, &r) ? 0 : r;
-            }
-        }
-        struct ext2_fs *e;
-        if ((r = ext2_mount(d, f & MNT_RDONLY, &e, &root)) < 0)
-            return r;
-        if (!attach(where, root, type_of(ext2_kind(e)), (const char *)src,
-                    f | (ext2_readonly(e) ? MNT_RDONLY : 0), &r)) {
-            ext2_umount(e, 1);
-            return r;
-        }
-        return 0;
+    struct ext2_fs *fresh;
+    int ro = f & MNT_RDONLY;
+    if ((r = make_root(&t, dev, opts, &ro, 0, &root, &fresh)) < 0)
+        return r;
+    if (!attach(where, root, t, (const char *)src, f | (ro ? MNT_RDONLY : 0), &r)) {
+        if (fresh)
+            ext2_umount(fresh, 1);
+        return r;
     }
-    case K_TMPFS:
-        root = fs_instance();
-        if (!root)
-            return -ENOMEM;
-        root->mode = S_IFDIR | opt_mode(opts, 01777);
-        return attach(where, root, t, (const char *)src, f, &r) ? 0 : r;
-    default:
-        /* the kernel's own: one filesystem, mounted wherever asked */
-        root = types[t].kind == K_PROC ? procroot : types[t].kind == K_DEVPTS ? ptsroot :
-               types[t].kind == K_SYSFS ? sysroot : types[t].kind == K_MQUEUE ? mqueue_root() : devroot;
-        return attach(where, root, t, (const char *)src, f, &r) ? 0 : r;
-    }
+    return 0;
 }
 
 long sys_umount(uint64_t target, int flags)
@@ -841,8 +867,9 @@ void mount_shutdown(void)
 /* a mount's options, as /proc/mounts shows them */
 static void mnt_opts(int f, char *buf, size_t n)
 {
-    ksnprintf(buf, n, "%s%s%s%s%s%s%s", f & MNT_RDONLY ? "ro" : "rw", f & MNT_NOSUID ? ",nosuid" : "",
+    ksnprintf(buf, n, "%s%s%s%s%s%s%s%s", f & MNT_RDONLY ? "ro" : "rw", f & MNT_NOSUID ? ",nosuid" : "",
               f & MNT_NODEV ? ",nodev" : "", f & MNT_NOEXEC ? ",noexec" : "",
+              f & MNT_NOSYMFOLLOW ? ",nosymfollow" : "",
               f & MNT_NOATIME ? ",noatime" : "", f & MNT_NODIRATIME ? ",nodiratime" : "",
               f & MNT_RELATIME ? ",relatime" : "");
 }
@@ -944,4 +971,528 @@ int mount_statfs(struct path p, void *out)
         }
     }
     return 1;
+}
+
+/* ---- the new mount API: fsopen, fsconfig, fsmount, fspick, open_tree,
+   move_mount, mount_setattr ----
+
+   A filesystem is made in a context (fsopen, a descriptor): told its
+   source and options (fsconfig), then made (FSCONFIG_CMD_CREATE). The
+   mount fsmount makes of it, and the one open_tree(OPEN_TREE_CLONE)
+   copies, is on nothing and in no namespace: a tree of its own, ".." at
+   its top staying there, until move_mount puts it somewhere; one never
+   put anywhere goes when its last descriptor is closed. */
+
+#define FSOPEN_CLOEXEC          1
+#define FSPICK_CLOEXEC          1
+#define FSPICK_SYMLINK_NOFOLLOW 2
+#define FSPICK_NO_AUTOMOUNT     4
+#define FSPICK_EMPTY_PATH       8
+#define FSMOUNT_CLOEXEC         1
+#define FSCONFIG_SET_FLAG        0
+#define FSCONFIG_SET_STRING      1
+#define FSCONFIG_SET_BINARY      2
+#define FSCONFIG_SET_PATH        3
+#define FSCONFIG_SET_PATH_EMPTY  4
+#define FSCONFIG_SET_FD          5
+#define FSCONFIG_CMD_CREATE      6
+#define FSCONFIG_CMD_RECONFIGURE 7
+#define FSCONFIG_CMD_CREATE_EXCL 8
+#define MOUNT_ATTR_RDONLY      0x1
+#define MOUNT_ATTR_NOSUID      0x2
+#define MOUNT_ATTR_NODEV       0x4
+#define MOUNT_ATTR_NOEXEC      0x8
+#define MOUNT_ATTR__ATIME      0x70
+#define MOUNT_ATTR_RELATIME    0x0
+#define MOUNT_ATTR_NOATIME     0x10
+#define MOUNT_ATTR_STRICTATIME 0x20
+#define MOUNT_ATTR_NODIRATIME  0x80
+#define MOUNT_ATTR_IDMAP       0x100000
+#define MOUNT_ATTR_NOSYMFOLLOW 0x200000
+#define MOUNT_ATTR_VALID       (MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC | \
+                                MOUNT_ATTR__ATIME | MOUNT_ATTR_NODIRATIME | MOUNT_ATTR_IDMAP | \
+                                MOUNT_ATTR_NOSYMFOLLOW)
+#define OPEN_TREE_CLONE         1
+#define OPEN_TREE_CLOEXEC       02000000
+#define MOVE_MOUNT_F_SYMLINKS   0x01
+#define MOVE_MOUNT_F_AUTOMOUNTS 0x02
+#define MOVE_MOUNT_F_EMPTY_PATH 0x04
+#define MOVE_MOUNT_T_SYMLINKS   0x10
+#define MOVE_MOUNT_T_AUTOMOUNTS 0x20
+#define MOVE_MOUNT_T_EMPTY_PATH 0x40
+#define AT_SYMLINK_NOFOLLOW_    0x100
+#define AT_NO_AUTOMOUNT_        0x800
+#define AT_EMPTY_PATH_          0x1000
+#define AT_RECURSIVE_           0x8000
+
+enum { CTX_SETTING, CTX_MADE, CTX_MOUNTED, CTX_PICKED };
+
+struct fsctx {
+    int type;                           /* index into types[] */
+    int phase;
+    char src[64];
+    struct inode *srcip;                /* the source, when given as a place */
+    char opts[256];                     /* "key=value,...": tmpfs's mode= */
+    int ro;                             /* "ro": the filesystem read-only */
+    struct mount *anon;                 /* made: the mount fsmount hands out */
+    struct mount *pick;                 /* fspick's */
+};
+
+int mount_is_top(struct path p)
+{
+    return p.mnt && p.mnt->parent == p.mnt && p.ip == p.mnt->root;
+}
+
+/* a mount on nothing, in no namespace (its root counts as its mount
+   point, so that detach() has one to let go of) */
+static struct mount *anon_new(struct inode *root, int type, const char *src, int flags)
+{
+    struct mount *m = kzalloc(sizeof *m);
+    if (!m)
+        return 0;
+    m->id = next_id++;
+    m->seq = next_seq++;
+    m->parent = m;
+    m->where = m->root = root;
+    root->mountpoint++;
+    m->type = type;
+    m->flags = flags;
+    ksnprintf(m->src, sizeof m->src, "%s", src);
+    m->next = mounts;
+    mounts = m;
+    return m;
+}
+
+static int anon(struct mount *m)
+{
+    return m->parent == m && !m->ns;
+}
+
+/* the last descriptor of an fsmount or open_tree mount closed: if it was
+   never put anywhere, it and what is on it go */
+void mount_anon_close(void *pm)
+{
+    struct mount *m = pm;
+    if (!anon(m))
+        return;
+    struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
+    detach_tree(m);
+    loop_released(bd);
+}
+
+void mount_ctx_close(void *pc)
+{
+    struct fsctx *c = pc;
+    if (!c)
+        return;
+    if (c->anon)
+        mount_anon_close(c->anon);
+    kfree(c);
+}
+
+/* a descriptor naming the root of m (fsmount, open_tree): it owns m while
+   m is on nothing */
+static long tree_fd(struct mount *m, struct inode *ip, int own, int cloexec)
+{
+    struct file *f = file_open_path(ip, 0);
+    if (!f)
+        return -ENOMEM;
+    f->mnt = m;
+    f->priv = own ? m : 0;
+    int fd = fd_install(f, 0, cloexec);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+static struct fsctx *ctx_of(long fd)
+{
+    struct file *f = fd_get(fd);
+    return f && f->kind == FILE_FSCTX ? f->priv : 0;
+}
+
+static long ctx_fd(struct fsctx *c, int cloexec)
+{
+    struct file *f = file_new(FILE_FSCTX, 2);
+    if (!f) {
+        kfree(c);
+        return -ENOMEM;
+    }
+    f->priv = c;
+    int fd = fd_install(f, 0, cloexec);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+long sys_fsopen(uint64_t name, unsigned flags)
+{
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (flags & ~(unsigned)FSOPEN_CLOEXEC)
+        return -EINVAL;
+    if (!ustr(name, 64))
+        return -EFAULT;
+    int t = type_of((const char *)name);
+    if (t < 0 || types[t].kind == K_ROOTFS)
+        return -ENODEV;
+    struct fsctx *c = kzalloc(sizeof *c);
+    if (!c)
+        return -ENOMEM;
+    c->type = t;
+    return ctx_fd(c, flags & FSOPEN_CLOEXEC);
+}
+
+long sys_fspick(long dfd, uint64_t path, unsigned flags)
+{
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (flags & ~(unsigned)(FSPICK_CLOEXEC | FSPICK_SYMLINK_NOFOLLOW | FSPICK_NO_AUTOMOUNT | FSPICK_EMPTY_PATH))
+        return -EINVAL;
+    struct path p;
+    int r = path_at(dfd, path, ((flags & FSPICK_SYMLINK_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW_ : 0) |
+                                   ((flags & FSPICK_EMPTY_PATH) ? AT_EMPTY_PATH_ : 0), &p);
+    if (r < 0)
+        return r;
+    if (!p.mnt || p.ip != p.mnt->root)
+        return -EINVAL;                 /* (the root of a mount) */
+    struct fsctx *c = kzalloc(sizeof *c);
+    if (!c)
+        return -ENOMEM;
+    c->type = p.mnt->type;
+    c->phase = CTX_PICKED;
+    c->pick = p.mnt;
+    c->ro = ext2_of(p.mnt) && ext2_readonly(ext2_of(p.mnt));
+    return ctx_fd(c, flags & FSPICK_CLOEXEC);
+}
+
+/* a "key=value" for the filesystem: tmpfs's are known, others taken */
+static int ctx_option(struct fsctx *c, const char *key, const char *value)
+{
+    static const char *const tmpfs_keys[] = { "mode", "size", "nr_blocks", "nr_inodes", "uid", "gid",
+                                              "huge", "mpol", "inode64", "inode32", "noswap", 0 };
+    if (types[c->type].kind == K_TMPFS) {
+        int known = 0;
+        for (int i = 0; tmpfs_keys[i]; i++)
+            if (strcmp(key, tmpfs_keys[i]) == 0)
+                known = 1;
+        if (!known)
+            return -EINVAL;
+    }
+    size_t len = strlen(c->opts);
+    int n = ksnprintf(c->opts + len, sizeof c->opts - len, "%s%s%s%s", len ? "," : "", key,
+                      value ? "=" : "", value ? value : "");
+    return n < 0 || (size_t)n >= sizeof c->opts - len ? -EINVAL : 0;
+}
+
+static int ctx_create(struct fsctx *c, int excl)
+{
+    if (c->phase != CTX_SETTING)
+        return -EBUSY;
+    if (types[c->type].kind == K_EXT2 && !c->srcip) {
+        if (!c->src[0])
+            return -EINVAL;
+        int r = fs_lookup(current->cwd, c->src, &c->srcip);
+        if (r < 0)
+            return r;
+    }
+    struct inode *root;
+    struct ext2_fs *fresh;
+    int t = c->type, ro = c->ro;
+    int r = make_root(&t, c->srcip, c->opts, &ro, excl, &root, &fresh);
+    if (r < 0)
+        return r;
+    c->anon = anon_new(root, t, c->src[0] ? c->src : types[t].name, (ro ? MNT_RDONLY : 0) | MNT_RELATIME);
+    if (!c->anon) {
+        if (fresh)
+            ext2_umount(fresh, 1);
+        return -ENOMEM;
+    }
+    c->type = t;
+    c->ro = ro;
+    c->phase = CTX_MADE;
+    return 0;
+}
+
+long sys_fsconfig(long fd, unsigned cmd, uint64_t key, uint64_t value, int aux)
+{
+    struct fsctx *c = ctx_of(fd);
+    if (!c)
+        return fd_get(fd) ? -EINVAL : -EBADF;
+    if (key && !ustr(key, 256))
+        return -EFAULT;
+    const char *k = key ? (const char *)key : 0;
+    switch (cmd) {
+    case FSCONFIG_CMD_CREATE:
+    case FSCONFIG_CMD_CREATE_EXCL:
+        if (key || value || aux)
+            return -EINVAL;
+        return ctx_create(c, cmd == FSCONFIG_CMD_CREATE_EXCL);
+    case FSCONFIG_CMD_RECONFIGURE:
+        if (key || value || aux)
+            return -EINVAL;
+        if (c->phase != CTX_PICKED)
+            return -EBUSY;
+        /* the filesystem's own options: none here change, but "ro" on a
+           disk mounted writable cannot be had */
+        if (!c->ro && ext2_of(c->pick) && ext2_readonly(ext2_of(c->pick)))
+            return -EROFS;
+        return 0;
+    case FSCONFIG_SET_FLAG:
+        if (!k || value || aux)
+            return -EINVAL;
+        break;
+    case FSCONFIG_SET_STRING:
+        if (!k || !value || aux)
+            return -EINVAL;
+        if (!ustr(value, 4096))
+            return -EFAULT;
+        break;
+    case FSCONFIG_SET_PATH:
+    case FSCONFIG_SET_PATH_EMPTY:
+    case FSCONFIG_SET_FD:
+        if (!k || (cmd == FSCONFIG_SET_FD ? value != 0 : !value))
+            return -EINVAL;
+        break;
+    case FSCONFIG_SET_BINARY:
+        if (!k || !value || aux <= 0)
+            return -EINVAL;
+        return -EINVAL;                 /* (no filesystem here takes one) */
+    default:
+        return -EOPNOTSUPP;
+    }
+    if (c->phase == CTX_MADE || c->phase == CTX_MOUNTED)
+        return -EBUSY;
+    if (cmd == FSCONFIG_SET_FLAG) {
+        if (strcmp(k, "ro") == 0 || strcmp(k, "rw") == 0) {
+            c->ro = k[1] == 'o';
+            return 0;
+        }
+        if (types[c->type].kind == K_TMPFS && strcmp(k, "noswap") != 0 && strcmp(k, "inode64") != 0 &&
+            strcmp(k, "inode32") != 0)
+            return -EINVAL;
+        return c->phase == CTX_PICKED ? 0 : ctx_option(c, k, 0);
+    }
+    if (strcmp(k, "source") == 0) {
+        if (c->phase == CTX_PICKED)
+            return -EINVAL;
+        if (c->src[0])
+            return -EINVAL;             /* (given once) */
+        if (cmd == FSCONFIG_SET_STRING) {
+            ksnprintf(c->src, sizeof c->src, "%s", (const char *)value);
+            return 0;
+        }
+        struct path p;
+        if (cmd == FSCONFIG_SET_FD) {
+            struct file *f = fd_get_raw(aux);
+            if (!f || !f->inode)
+                return -EBADF;
+            p.ip = f->inode;
+            ksnprintf(c->src, sizeof c->src, "none");
+            fs_name(f->mnt, f->inode, c->src, sizeof c->src);
+        } else {
+            int r = path_at(aux, value, cmd == FSCONFIG_SET_PATH_EMPTY ? AT_EMPTY_PATH_ : 0, &p);
+            if (r < 0)
+                return r;
+            ksnprintf(c->src, sizeof c->src, "%s", (const char *)value);
+        }
+        c->srcip = p.ip;
+        return 0;
+    }
+    if (cmd != FSCONFIG_SET_STRING)
+        return -EINVAL;
+    return c->phase == CTX_PICKED ? 0 : ctx_option(c, k, (const char *)value);
+}
+
+/* MOUNT_ATTR_* as a mount's flags (the access-time ones from atime) */
+static int attr_flags(uint64_t attr)
+{
+    int f = 0;
+    if (attr & MOUNT_ATTR_RDONLY)
+        f |= MNT_RDONLY;
+    if (attr & MOUNT_ATTR_NOSUID)
+        f |= MNT_NOSUID;
+    if (attr & MOUNT_ATTR_NODEV)
+        f |= MNT_NODEV;
+    if (attr & MOUNT_ATTR_NOEXEC)
+        f |= MNT_NOEXEC;
+    if (attr & MOUNT_ATTR_NODIRATIME)
+        f |= MNT_NODIRATIME;
+    if (attr & MOUNT_ATTR_NOSYMFOLLOW)
+        f |= MNT_NOSYMFOLLOW;
+    return f;
+}
+
+/* the access-time setting: relatime, noatime or strictatime; -1: none of them */
+static int atime_flags(uint64_t attr)
+{
+    switch (attr & MOUNT_ATTR__ATIME) {
+    case MOUNT_ATTR_RELATIME:    return MNT_RELATIME;
+    case MOUNT_ATTR_NOATIME:     return MNT_NOATIME;
+    case MOUNT_ATTR_STRICTATIME: return 0;
+    }
+    return -1;
+}
+
+long sys_fsmount(long fd, unsigned flags, unsigned attr)
+{
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (flags & ~(unsigned)FSMOUNT_CLOEXEC)
+        return -EINVAL;
+    if ((attr & ~(unsigned)MOUNT_ATTR_VALID) || (attr & MOUNT_ATTR_IDMAP))
+        return -EINVAL;
+    int at = atime_flags(attr);
+    if (at < 0)
+        return -EINVAL;
+    struct fsctx *c = ctx_of(fd);
+    if (!c)
+        return fd_get(fd) ? -EINVAL : -EBADF;
+    if (c->phase != CTX_MADE)
+        return c->phase == CTX_MOUNTED ? -EBUSY : -EINVAL;
+    struct mount *m = c->anon;
+    m->flags = attr_flags(attr) | at | (c->ro ? MNT_RDONLY : 0);
+    long r = tree_fd(m, m->root, 1, flags & FSMOUNT_CLOEXEC);
+    if (r >= 0) {
+        c->anon = 0;                    /* the descriptor's now */
+        c->phase = CTX_MOUNTED;
+    }
+    return r;
+}
+
+long sys_open_tree(long dfd, uint64_t path, unsigned flags)
+{
+    if (flags & ~(unsigned)(OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW_ | AT_NO_AUTOMOUNT_ |
+                            AT_EMPTY_PATH_ | AT_RECURSIVE_))
+        return -EINVAL;
+    if ((flags & (AT_RECURSIVE_ | OPEN_TREE_CLONE)) == AT_RECURSIVE_)
+        return -EINVAL;
+    if ((flags & OPEN_TREE_CLONE) && !capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    struct path p;
+    int r = path_at(dfd, path, (int)(flags & (AT_SYMLINK_NOFOLLOW_ | AT_EMPTY_PATH_)), &p);
+    if (r < 0)
+        return r;
+    int cloexec = (flags & OPEN_TREE_CLOEXEC) != 0;
+    if (!(flags & OPEN_TREE_CLONE))
+        return tree_fd(p.mnt, p.ip, 0, cloexec);        /* (as O_PATH) */
+    /* a copy of what is at p (and with AT_RECURSIVE, of the mounts below) */
+    uint64_t before = next_seq;
+    struct mount *m = anon_new(p.ip, p.mnt->type, p.mnt->src, p.mnt->flags);
+    if (!m)
+        return -ENOMEM;
+    if ((flags & AT_RECURSIVE_) && (r = copy_below(p.mnt, p.ip, m, before)) < 0) {
+        detach_tree(m);
+        return r;
+    }
+    long fd = tree_fd(m, p.ip, 1, cloexec);
+    if (fd < 0)
+        detach_tree(m);
+    return fd;
+}
+
+long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsigned flags)
+{
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (flags & ~(unsigned)(MOVE_MOUNT_F_SYMLINKS | MOVE_MOUNT_F_AUTOMOUNTS | MOVE_MOUNT_F_EMPTY_PATH |
+                            MOVE_MOUNT_T_SYMLINKS | MOVE_MOUNT_T_AUTOMOUNTS | MOVE_MOUNT_T_EMPTY_PATH))
+        return -EINVAL;
+    struct path from, to;
+    int r = path_at(fdfd, fpath, ((flags & MOVE_MOUNT_F_SYMLINKS) ? 0 : AT_SYMLINK_NOFOLLOW_) |
+                                     ((flags & MOVE_MOUNT_F_EMPTY_PATH) ? AT_EMPTY_PATH_ : 0), &from);
+    if (r < 0)
+        return r;
+    if ((r = path_at(tdfd, tpath, ((flags & MOVE_MOUNT_T_SYMLINKS) ? 0 : AT_SYMLINK_NOFOLLOW_) |
+                                      ((flags & MOVE_MOUNT_T_EMPTY_PATH) ? AT_EMPTY_PATH_ : 0), &to)) < 0)
+        return r;
+    struct mount *m = from.mnt;
+    if (!m || from.ip != m->root)
+        return -EINVAL;                 /* (the root of a mount) */
+    if (!to.mnt || to.mnt->ns != cur_ns())
+        return -EINVAL;                 /* (somewhere in the caller's namespace) */
+    if (!anon(m)) {
+        if (m->parent == m || m->ns != cur_ns())
+            return -EINVAL;
+        if (((to.ip->mode & S_IFMT) == S_IFDIR) != ((m->root->mode & S_IFMT) == S_IFDIR))
+            return -ENOTDIR;
+        if ((m->root->mode & S_IFMT) != S_IFDIR) {      /* a file mounted on a file */
+            if (to.mnt == m || beneath(to.mnt, m))
+                return -EINVAL;
+            m->where->mountpoint--;
+            m->parent = to.mnt;
+            m->where = to.ip;
+            to.ip->mountpoint++;
+            resequence(m);
+            return 0;
+        }
+        return move(m, to);
+    }
+    /* a tree on nothing: put there, into the namespace */
+    if (((to.ip->mode & S_IFMT) == S_IFDIR) != ((m->root->mode & S_IFMT) == S_IFDIR))
+        return -ENOTDIR;
+    if (to.mnt == m || beneath(to.mnt, m))
+        return -ELOOP;
+    m->root->mountpoint--;
+    m->parent = to.mnt;
+    m->where = to.ip;
+    to.ip->mountpoint++;
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c == m || beneath(c, m))
+            c->ns = to.mnt->ns;
+    resequence(m);
+    return 0;
+}
+
+struct mount_attr {
+    uint64_t attr_set, attr_clr, propagation, userns_fd;
+};
+
+long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, uint64_t uattr, uint64_t size)
+{
+    if (flags & ~(unsigned)(AT_EMPTY_PATH_ | AT_SYMLINK_NOFOLLOW_ | AT_RECURSIVE_ | AT_NO_AUTOMOUNT_))
+        return -EINVAL;
+    if (size < sizeof(struct mount_attr) || size > PAGE_SIZE)
+        return -EINVAL;
+    if (!uvm_range_ok(current, uattr, size))
+        return -EFAULT;
+    for (uint64_t i = sizeof(struct mount_attr); i < size; i++)
+        if (((const uint8_t *)uattr)[i])
+            return -E2BIG;              /* (fields of a later kernel, set) */
+    struct mount_attr a;
+    memcpy(&a, (const void *)uattr, sizeof a);
+    if (((a.attr_set | a.attr_clr) & ~(uint64_t)MOUNT_ATTR_VALID) || ((a.attr_set | a.attr_clr) & MOUNT_ATTR_IDMAP))
+        return -EINVAL;
+    if (a.propagation && a.propagation != MS_PRIVATE && a.propagation != MS_SHARED &&
+        a.propagation != MS_SLAVE && a.propagation != MS_UNBINDABLE)
+        return -EINVAL;
+    /* the access time: set only together with clearing MOUNT_ATTR__ATIME */
+    int at = -1;
+    if ((a.attr_clr & MOUNT_ATTR__ATIME) == MOUNT_ATTR__ATIME) {
+        if ((at = atime_flags(a.attr_set)) < 0)
+            return -EINVAL;
+    } else if ((a.attr_clr & MOUNT_ATTR__ATIME) || (a.attr_set & MOUNT_ATTR__ATIME)) {
+        return -EINVAL;
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    struct path p;
+    int r = path_at(dfd, path, (int)(flags & (AT_EMPTY_PATH_ | AT_SYMLINK_NOFOLLOW_)), &p);
+    if (r < 0)
+        return r;
+    struct mount *m = p.mnt;
+    if (!m || p.ip != m->root)
+        return -EINVAL;
+    if (m->ns != cur_ns() && !anon(m))
+        return -EINVAL;
+    int set = attr_flags(a.attr_set), clr = attr_flags(a.attr_clr);
+    for (struct mount *c = mounts; c; c = c->next) {
+        if (c != m && !((flags & AT_RECURSIVE_) && beneath(c, m)))
+            continue;
+        int f = (c->flags & ~clr) | set;
+        if (at >= 0)
+            f = (f & ~MNT_ATIME) | at;
+        c->flags = f;
+    }
+    return 0;
 }
