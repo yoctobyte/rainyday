@@ -164,8 +164,10 @@ static void dump(struct trapframe *tf)
 void trap(struct trapframe *tf)
 {
     int user = (tf->cs & 3) != 0;
-    if (user && current)
+    if (user && current) {
+        acct_enter(current);
         current->orig_rax = (uint64_t)-1;      /* not a syscall */
+    }
     if (tf->vector >= 32 && tf->vector < 48) {
         irq_handle((int)tf->vector - 32, user);
     } else if (tf->vector == 14 && current && read_cr2() < USER_TOP &&

@@ -78,6 +78,8 @@ struct inode {
     uint64_t blocks;            /* 512-byte units, for stat */
     uint32_t dev;               /* st_dev */
     int opens;                  /* open files */
+    int writers;                /* of them, open for writing (a regular file) */
+    int execs;                  /* address spaces running it: no writing (ETXTBSY) */
     struct inode *mounted;      /* a mount point: the mounted root */
     struct inode *covers;       /* a mounted root: its mount point */
 };
@@ -188,6 +190,7 @@ int mount_statfs(struct inode *ip, void *out);  /* 1: filled in (a mounted files
 int initramfs_load(const void *archive, uint64_t size);
 
 /* open files */
+int file_writes(struct file *f);
 struct file *file_open_inode(struct inode *ip, int flags);   /* also device nodes; NULL + *err */
 struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);

@@ -81,6 +81,9 @@ struct k_sigaction {
 #define SIGTTIN  21
 #define SIGTTOU  22
 #define SIGURG   23
+#define SIGXCPU  24
+#define SIGVTALRM 26
+#define SIGPROF  27
 #define SIGWINCH 28
 #define SIGSYS   31
 
@@ -103,7 +106,9 @@ struct mm {
     struct vma *vmas;
     struct vma *heap;           /* the brk region, grown by brk() */
     uint64_t brk;
-    uint64_t mmap_next;         /* anonymous mmaps are placed below this (top-down) */
+    uint64_t mmap_base;         /* mappings are placed in gaps below this (top-down) */
+    struct inode *exe;          /* the program it runs (held; ETXTBSY while it does) */
+    uint64_t stack_top;         /* the end of the main stack (randomized) */
 };
 
 struct fdtable {
@@ -220,6 +225,10 @@ struct proc {
     uint64_t sig_waiting;       /* rt_sigtimedwait: signals that end the wait */
     uint64_t alarm_tick;        /* ITIMER_REAL (process leader): SIGALRM at this tick */
     uint64_t alarm_interval;    /* and again every this many ticks (0: once) */
+    uint64_t itv_at[2];         /* (leader) ITIMER_VIRTUAL, ITIMER_PROF: the process's
+                                   user / all CPU time (ns) they fire at; 0: off */
+    uint64_t itv_interval[2];
+    uint64_t xcpu_next;         /* (leader) RLIMIT_CPU: the CPU second of the next SIGXCPU */
     int has_saved_mask;
     struct sighand *sighand;    /* signal actions, shared by threads */
 
@@ -241,7 +250,8 @@ struct proc {
     char cmdline[256];          /* argv, NUL-separated (truncated) */
     int cmdline_len;
     char exe[128];
-    uint64_t utime, stime;      /* ticks spent in user mode / in the kernel */
+    uint64_t utime, stime;      /* nanoseconds spent in user mode / in the kernel */
+    uint64_t acct_since;        /* (clock_ns) when the stretch being timed began */
     uint64_t gone_utime, gone_stime;    /* (leader) its threads that have exited */
     uint64_t cutime, cstime;    /* (leader) children waited for, and theirs */
     uint64_t start_tick;
@@ -250,13 +260,15 @@ struct proc {
 extern struct proc *current;
 extern struct proc procs[NPROC];
 extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
-extern uint64_t cpu_user_ticks, cpu_sys_ticks, cpu_idle_ticks;
+extern uint64_t cpu_user_ns, cpu_sys_ns;      /* the CPU's time in user mode / the kernel */
+uint64_t cpu_idle_ns(void);
 #define HZ 100
 
 /* user memory (mm/uvm.c) */
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /* may be empty */
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
+uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
 int uvm_fault(struct proc *p, uint64_t va, int write);
 long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
@@ -303,8 +315,8 @@ int signal_send_process(struct proc *p, int sig);   /* to some thread of p's pro
 
 /* Load the static ELF64 executable ip into p's (empty) address space and
    build the initial stack. Fills in the entry point and the stack pointer. */
-int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const envp[],
-             uint64_t *entry, uint64_t *user_rsp);
+int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const argv[],
+             char *const envp[], uint64_t *entry, uint64_t *user_rsp);
 
 /* processes (proc.c) */
 void proc_start_init(const char *path, char *const argv[], const char *cwd);
@@ -402,7 +414,7 @@ void ipc_exit(int tgid);
 /* syscall.c: a new region, as mmap places it (ip: a shared file mapping) */
 long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *ip, uint64_t off);
 int cpu_clock_of(int clock, struct proc **who, int *thread);   /* 1, 0 (not one), -EINVAL */
-uint64_t cpu_clock_ticks(struct proc *who, int thread);
+uint64_t cpu_clock_ns(struct proc *who, int thread);
 struct proc *proc_find(int pid);
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
 void proc_exit_group(int status) __attribute__((noreturn));
@@ -417,7 +429,13 @@ long proc_execveat(struct inode *dir, struct inode *ip, const char *path, char *
 long proc_unshare(uint64_t flags);
 long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va);
 long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rusage_va);
-void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ticks */
+void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ns */
+void thread_times(struct proc *q, uint64_t *utime, uint64_t *stime);
+extern int randomize_va_space;          /* elf.c: ASLR, as the sysctl says */
+void acct_enter(struct proc *p);        /* into the kernel from user mode */
+void acct_kernel(struct proc *p);       /* charge its kernel time until now */
+void itimer_cpu_get(struct proc *l, int which, uint64_t *value, uint64_t *interval);
+void itimer_cpu_set(struct proc *l, int which, uint64_t value, uint64_t interval);
 void rusage_fill(void *ru, uint64_t utime, uint64_t stime);
 
 /* signals (signal.c) */

@@ -142,8 +142,27 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
 #define ET_DYN      3
 #define PT_PHDR     6
 #define PIE_BASE    0x0000555555554000UL   /* where a position-independent program goes */
-#define INTERP_BASE 0x00007F0000000000UL   /* and its interpreter (the dynamic linker) */
 #define AT_BASE     7
+#define ADDR_NO_RANDOMIZE 0x0040000         /* personality(2): this process's layout fixed */
+
+/* Address space layout randomization, as Linux does it on x86-64 (with
+   /proc/sys/kernel/randomize_va_space: 0 off, 1 the stack, the mmap area
+   and a position-independent program's base, 2 the heap's start too):
+   the stack's top moves by up to 16 GiB and its first byte within 8 KiB,
+   the mmap area (and the dynamic linker at its top) by up to 1 TiB below
+   the stack, the program by up to 1 TiB above its usual base, the heap by
+   up to 32 MiB after the program. */
+int randomize_va_space = 2;
+
+static uint64_t rnd_pages(int bits)
+{
+    return (random_u64() & ((1UL << bits) - 1)) << 12;
+}
+
+/* the extent of an image's PT_LOAD segments, and their largest alignment */
+struct span {
+    uint64_t lo, hi, align;
+};
 
 struct loaded {
     uint64_t entry, phdr, phnum, bias, end;
@@ -151,20 +170,65 @@ struct loaded {
 };
 
 /* Map the PT_LOAD segments of ip into p at bias (ET_DYN) or as linked. */
+static int read_headers(struct inode *ip, Elf64_Ehdr *eh, Elf64_Phdr *ph)
+{
+    if (fs_read(ip, 0, eh, sizeof *eh) != (long)sizeof *eh ||
+        memcmp(eh->e_ident, "\177ELF", 4) != 0 || eh->e_ident[4] != 2 ||
+        eh->e_machine != EM_X86_64)
+        return -ENOEXEC;
+    if ((eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_phnum > MAX_PHDRS ||
+        eh->e_phentsize != sizeof(Elf64_Phdr))
+        return -ENOEXEC;
+    long phbytes = (long)(eh->e_phnum * sizeof(Elf64_Phdr));
+    if (fs_read(ip, eh->e_phoff, ph, (uint64_t)phbytes) != phbytes)
+        return -ENOEXEC;
+    return 0;
+}
+
+static void image_span(const Elf64_Ehdr *eh, const Elf64_Phdr *ph, struct span *s)
+{
+    s->lo = ~0UL;
+    s->hi = 0;
+    s->align = PAGE_SIZE;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (ph[i].p_type != PT_LOAD)
+            continue;
+        if (ph[i].p_vaddr < s->lo)
+            s->lo = ph[i].p_vaddr;
+        if (ph[i].p_vaddr + ph[i].p_memsz > s->hi)
+            s->hi = ph[i].p_vaddr + ph[i].p_memsz;
+        /* (a power of two, and not absurd) */
+        if (ph[i].p_align > s->align && !(ph[i].p_align & (ph[i].p_align - 1)) &&
+            ph[i].p_align <= (1UL << 30))
+            s->align = ph[i].p_align;
+    }
+    if (s->lo > s->hi)
+        s->lo = s->hi = 0;
+    s->lo = PAGE_ROUND_DOWN(s->lo);
+    s->hi = PAGE_ROUND_UP(s->hi);
+}
+
+/* where an ET_DYN image goes: at dyn_base plus rnd, or (top) ending below
+   dyn_base; either way aligned as its segments ask */
+static uint64_t dyn_bias(struct inode *ip, uint64_t dyn_base, uint64_t rnd, int top)
+{
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph[MAX_PHDRS];
+    struct span s;
+    if (read_headers(ip, &eh, ph) < 0)
+        return dyn_base;
+    image_span(&eh, ph, &s);
+    uint64_t at = top ? dyn_base - (s.hi - s.lo) - rnd : dyn_base + rnd;
+    return (at & ~(s.align - 1)) - s.lo;
+}
+
 static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struct loaded *out)
 {
     Elf64_Ehdr eh;
     Elf64_Phdr ph[MAX_PHDRS];
-    if (fs_read(ip, 0, &eh, sizeof eh) != (long)sizeof eh ||
-        memcmp(eh.e_ident, "\177ELF", 4) != 0 || eh.e_ident[4] != 2 ||
-        eh.e_machine != EM_X86_64)
-        return -ENOEXEC;
-    if ((eh.e_type != ET_EXEC && eh.e_type != ET_DYN) || eh.e_phnum > MAX_PHDRS ||
-        eh.e_phentsize != sizeof(Elf64_Phdr))
-        return -ENOEXEC;
-    long phbytes = (long)(eh.e_phnum * sizeof(Elf64_Phdr));
-    if (fs_read(ip, eh.e_phoff, ph, (uint64_t)phbytes) != phbytes)
-        return -ENOEXEC;
+    int r = read_headers(ip, &eh, ph);
+    if (r < 0)
+        return r;
 
     uint64_t bias = eh.e_type == ET_DYN ? dyn_base : 0;
     out->interp[0] = 0;
@@ -197,7 +261,7 @@ static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struc
         uvm_remove(p, lo, hi);
         if (lo < hi && uvm_add(p, lo, hi, prot) < 0)
             return -ENOMEM;
-        int r = load_segment(p, ip, &ph[i], va);
+        r = load_segment(p, ip, &ph[i], va);
         if (r < 0)
             return r;
         if (!out->phdr && eh.e_phoff >= ph[i].p_offset && eh.e_phoff < ph[i].p_offset + ph[i].p_filesz)
@@ -211,11 +275,14 @@ static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struc
     return 0;
 }
 
-int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const envp[],
-             uint64_t *entry, uint64_t *user_rsp)
+int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const argv[],
+             char *const envp[], uint64_t *entry, uint64_t *user_rsp)
 {
     struct loaded prog, interp;
-    int r = load_image(p, ip, PIE_BASE, &prog);
+    int rnd = randomize_va_space > 0 && !(p->personality & ADDR_NO_RANDOMIZE);
+    uint64_t stack_top = USER_STACK_TOP - (rnd ? rnd_pages(22) : 0);
+    uint64_t mmap_top = stack_top - USER_STACK_SIZE - PAGE_SIZE - (rnd ? rnd_pages(28) : 0);
+    int r = load_image(p, ip, dyn_bias(ip, PIE_BASE, rnd ? rnd_pages(28) : 0, 0), &prog);
     if (r < 0)
         return r;
     uint64_t start = prog.entry, interp_base = 0;
@@ -223,7 +290,9 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
         struct inode *iip;
         if (fs_lookup(fs_root(), prog.interp, &iip) < 0)
             return -ENOENT;
-        r = load_image(p, iip, INTERP_BASE, &interp);
+        /* the dynamic linker at the top of the mmap area, as if mapped */
+        uint64_t at = dyn_bias(iip, mmap_top, 0, 1);
+        r = load_image(p, iip, at, &interp);
         if (r < 0)
             return r;
         if (interp.interp[0])
@@ -235,16 +304,18 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     struct { uint16_t e_phnum; uint64_t e_entry; } eh = { (uint16_t)prog.phnum, prog.entry };
 
     /* the heap starts empty right after the image; brk() grows the region */
-    p->mm->brk = PAGE_ROUND_UP(end);
+    p->mm->brk = PAGE_ROUND_UP(end) + (rnd && randomize_va_space > 1 ? rnd_pages(13) : 0);
     p->mm->heap = uvm_new(p, p->mm->brk, p->mm->brk, PROT_READ | PROT_WRITE);   /* empty until brk() */
     if (!p->mm->heap)
         return -ENOMEM;
-    p->mm->mmap_next = USER_STACK_TOP - USER_STACK_SIZE - PAGE_SIZE;
+    p->mm->mmap_base = mmap_top;     /* (the search for a gap steps over the linker) */
+    p->mm->stack_top = stack_top;
 
-    if (uvm_add(p, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_TOP, PROT_READ | PROT_WRITE) < 0)
+    if (uvm_add(p, stack_top - USER_STACK_SIZE, stack_top, PROT_READ | PROT_WRITE) < 0)
         return -ENOMEM;
 
-    /* strings at the top: envp, argv, then 16 bytes for AT_RANDOM */
+    /* strings at the top: the path exec was given (AT_EXECFN), envp, argv,
+       then 16 bytes for AT_RANDOM */
     int argc = 0, envc = 0;
     while (argv && argv[argc])
         argc++;
@@ -254,8 +325,11 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     if (!vec)
         return -ENOMEM;
     uint64_t *argv_va = vec, *envp_va = vec + argc + 1;
-    uint64_t sp = USER_STACK_TOP;
-    r = 0;
+    uint64_t sp = stack_top - 8;
+    size_t fn_len = strlen(execfn) + 1;
+    sp -= fn_len;
+    r = copy_out(p, sp, execfn, fn_len);
+    uint64_t execfn_va = sp;
     for (int i = envc - 1; i >= 0 && r == 0; i--) {
         size_t n = strlen(envp[i]) + 1;
         sp -= n;
@@ -270,6 +344,8 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     }
     argv_va[argc] = 0;
     envp_va[envc] = 0;
+    if (rnd)                            /* where in its page the stack starts */
+        sp = (sp - random_u64() % 8192) & ~15UL;
     uint8_t seed[16];                   /* AT_RANDOM: libc's stack guard and pointer guard */
     random_bytes(seed, sizeof seed);
     sp -= 16;
@@ -288,7 +364,7 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
         AT_PLATFORM, platform_va, AT_MINSIGSTKSZ, signal_frame_size(),
         /* the ids and AT_SECURE: filled in once exec has settled them */
         AT_UID, p->uid, AT_EUID, p->euid, AT_GID, p->gid, AT_EGID, p->egid, AT_SECURE, 0,
-        AT_RANDOM, random_va, AT_EXECFN, argc ? argv_va[0] : 0,
+        AT_RANDOM, random_va, AT_EXECFN, execfn_va,
         AT_NULL, 0,
     };
     size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + sizeof auxv / 8;

@@ -108,6 +108,13 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
     return f;
 }
 
+/* a regular file open for writing: it may not be run meanwhile */
+int file_writes(struct file *f)
+{
+    return f->kind == FILE_INODE && (f->flags & 3) != 0 && f->inode &&     /* O_ACCMODE */
+           (f->inode->mode & S_IFMT) == S_IFREG;
+}
+
 struct file *file_open_inode(struct inode *ip, int flags)
 {
     if ((ip->mode & S_IFMT) == S_IFCHR || (ip->mode & S_IFMT) == S_IFBLK) {
@@ -118,6 +125,8 @@ struct file *file_open_inode(struct inode *ip, int flags)
     if (f) {
         f->inode = ip;
         inode_hold(ip);
+        if (file_writes(f))
+            ip->writers++;
     }
     return f;
 }
@@ -150,6 +159,8 @@ void file_close(struct file *f)
     if (f->kind == FILE_MQUEUE)
         mqueue_close(f);
     if (f->kind == FILE_INODE && f->inode) {
+        if (file_writes(f))
+            f->inode->writers--;
         fsn_close(f);
         inode_drop(f->inode);
     }

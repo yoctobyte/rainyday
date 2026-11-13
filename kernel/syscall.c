@@ -293,6 +293,8 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         if ((r = may(ip, want)) < 0)
             return r;
     }
+    if (type == S_IFREG && (flags & O_ACCMODE) != 0 && ip->execs > 0)
+        return -ETXTBSY;                /* a program that is running */
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
         fs_truncate(ip, 0);
         if (!created)
@@ -1112,10 +1114,9 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
             uvm_remove(p, va, va + len);
         }
     } else {
-        if (len > p->mm->mmap_next || p->mm->mmap_next - len < p->mm->heap->end)
+        va = uvm_unmapped(p, len, addr);
+        if (!va)
             return -ENOMEM;
-        va = p->mm->mmap_next - len;
-        p->mm->mmap_next = va;
     }
     if ((flags & MAP_SHARED) && !ip) {
         /* shared anonymous memory: the pages of a RAM file of its own, so
@@ -1244,10 +1245,9 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
             return -EINVAL;
         uvm_remove(p, to, to + new_size);
     } else {
-        if (new_size > p->mm->mmap_next || p->mm->mmap_next - new_size < p->mm->heap->end)
+        to = uvm_unmapped(p, new_size, 0);
+        if (!to)
             return -ENOMEM;
-        to = p->mm->mmap_next - new_size;
-        p->mm->mmap_next = to;
     }
     struct vma *n = uvm_new(p, to, to + new_size, v->prot);
     if (!n)
@@ -1467,7 +1467,7 @@ static long now(int clock, struct timespec_k *ts)
         return -EINVAL;
     }
     if (cpu) {
-        ns = cpu_clock_ticks(who, thread) * (1000000000 / HZ);
+        ns = cpu_clock_ns(who, thread);
     } else if (clock == CLOCK_REALTIME_COARSE || clock == CLOCK_MONOTONIC_COARSE) {
         ns = ticks * (1000000000 / HZ);
     } else {
@@ -1635,14 +1635,29 @@ static uint64_t ticks_from_tv(const int64_t *tv)
     return ticks_for(tv[0], tv[1] * 1000);
 }
 
+static void tv_from_ns(int64_t *tv, uint64_t ns)
+{
+    tv[0] = (int64_t)(ns / 1000000000);
+    tv[1] = (int64_t)(ns % 1000000000 + 999) / 1000;
+    if (tv[1] == 1000000)
+        tv[0]++, tv[1] = 0;
+}
+
 static long sys_getitimer(int which, uint64_t cur)
 {
-    if (which != 0)
-        return -EINVAL;                 /* ITIMER_VIRTUAL, ITIMER_PROF: not kept */
+    if (which < 0 || which > 2)
+        return -EINVAL;
     if (!user_ok(cur, 32))
         return -EFAULT;
     struct proc *l = proc_leader(current);
     int64_t *v = (int64_t *)cur;
+    if (which) {                        /* ITIMER_VIRTUAL, ITIMER_PROF */
+        uint64_t value, interval;
+        itimer_cpu_get(l, which - 1, &value, &interval);
+        tv_from_ns(v, interval);
+        tv_from_ns(v + 2, value);
+        return 0;
+    }
     tv_from_ticks(v, l->alarm_interval);
     tv_from_ticks(v + 2, l->alarm_tick > ticks ? l->alarm_tick - ticks : 0);
     return 0;
@@ -1650,18 +1665,24 @@ static long sys_getitimer(int which, uint64_t cur)
 
 static long sys_setitimer(int which, uint64_t new, uint64_t old)
 {
-    if (which != 0)
+    if (which < 0 || which > 2)
         return -EINVAL;
     if ((new && !user_ok(new, 32)) || (old && !user_ok(old, 32)))
         return -EFAULT;
     int64_t want[4] = { 0, 0, 0, 0 };
     if (new)
         memcpy(want, (void *)new, sizeof want);
-    if (want[1] < 0 || want[1] >= 1000000 || want[3] < 0 || want[3] >= 1000000)
+    if (want[0] < 0 || want[2] < 0 || want[1] < 0 || want[1] >= 1000000 || want[3] < 0 ||
+        want[3] >= 1000000)
         return -EINVAL;
     if (old)
-        sys_getitimer(0, old);
+        sys_getitimer(which, old);
     struct proc *l = proc_leader(current);
+    if (which) {
+        itimer_cpu_set(l, which - 1, (uint64_t)want[2] * 1000000000 + (uint64_t)want[3] * 1000,
+                       (uint64_t)want[0] * 1000000000 + (uint64_t)want[1] * 1000);
+        return 0;
+    }
     uint64_t value = ticks_from_tv(want + 2);
     l->alarm_interval = value && (want[0] || want[1]) ? ticks_period(want[0], want[1] * 1000) : 0;
     l->alarm_tick = value ? ticks + value : 0;
@@ -2023,17 +2044,19 @@ static long sys_clock_nanosleep(int clock, int flags, uint64_t req, uint64_t rem
     return sleep_ticks(ticks + ticks_for(ts[0], ts[1]), rem);
 }
 
-/* times: in ticks, which are already USER_HZ (100) */
+/* times: in ticks, which are USER_HZ (100) */
 static long sys_times(uint64_t out)
 {
     if (out) {
         if (!user_ok(out, 32))
             return -EFAULT;
         struct proc *l = proc_leader(current);
-        uint64_t *t = (uint64_t *)out;
-        proc_times(l, &t[0], &t[1]);
-        t[2] = l->cutime;
-        t[3] = l->cstime;
+        uint64_t *t = (uint64_t *)out, u, s;
+        proc_times(l, &u, &s);
+        t[0] = u / (1000000000 / HZ);
+        t[1] = s / (1000000000 / HZ);
+        t[2] = l->cutime / (1000000000 / HZ);
+        t[3] = l->cstime / (1000000000 / HZ);
     }
     return (long)ticks;
 }
@@ -2049,7 +2072,7 @@ static long sys_getrusage(int who, uint64_t ru)
     else if (who == -1)                 /* RUSAGE_CHILDREN */
         u = l->cutime, s = l->cstime;
     else if (who == 1)                  /* RUSAGE_THREAD */
-        u = current->utime, s = current->stime;
+        thread_times(current, &u, &s);
     else
         return -EINVAL;
     rusage_fill((void *)ru, u, s);
@@ -2608,6 +2631,8 @@ static long sys_truncate(uint64_t path, int64_t size)
         return -EINVAL;
     if ((r = may(ip, 2)) < 0)
         return r;
+    if (ip->execs > 0)
+        return -ETXTBSY;
     if ((r = fs_truncate(ip, (uint64_t)size)) == 0)
         fsn_inode(ip, FSN_MODIFY);
     return r;
@@ -3526,6 +3551,7 @@ static long dispatch(struct trapframe *tf);
 long syscall_dispatch(struct trapframe *tf)
 {
     struct proc *me = current;
+    acct_enter(me);
     me->orig_rax = tf->rax;
     long r;
     int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;

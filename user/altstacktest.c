@@ -3,7 +3,7 @@
    it; SS_AUTODISARM; uc_stack; a stack overflow caught there; a new thread
    has none, a forked child keeps it, exec drops it. The auxv: the ids,
    AT_SECURE (for a set-user-id copy of this program, as root), AT_HWCAP,
-   AT_PLATFORM, AT_CLKTCK, AT_MINSIGSTKSZ. Prints "altstacktest: ok". */
+   AT_PLATFORM, AT_CLKTCK, AT_MINSIGSTKSZ, AT_EXECFN. Prints "altstacktest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -115,7 +115,8 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "query") == 0) {
         stack_t s;
         sigaltstack(0, &s);
-        return s.ss_flags == SS_DISABLE ? 0 : 1;
+        const char *fn = (const char *)getauxval(AT_EXECFN);       /* the path, not argv[0] */
+        return s.ss_flags == SS_DISABLE && fn && strcmp(fn, "/proc/self/exe") == 0 ? 0 : 1;
     }
     if (argc > 1 && strcmp(argv[1], "aux") == 0) {
         printf("%lu %lu %lu %lu\n", getauxval(AT_SECURE), getauxval(AT_UID), getauxval(AT_EUID),
@@ -185,7 +186,7 @@ int main(int argc, char **argv)
         execl("/proc/self/exe", "altstacktest", "query", (char *)0);
         _exit(127);
     }
-    check("exec drops it", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    check("exec drops it (and AT_EXECFN)", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 
     /* the auxiliary vector */
     check("ids", getauxval(AT_UID) == getuid() && getauxval(AT_EUID) == geteuid() &&

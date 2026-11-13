@@ -105,6 +105,20 @@ struct mm *mm_new(void)
     return m;
 }
 
+/* the program an address space runs: held, and not to be written */
+static void mm_set_exe(struct mm *m, struct inode *ip)
+{
+    if (ip) {
+        inode_hold(ip);
+        ip->execs++;
+    }
+    if (m->exe) {
+        m->exe->execs--;
+        inode_drop(m->exe);
+    }
+    m->exe = ip;
+}
+
 /* the caller is not running on m's page tables */
 static void mm_put(struct mm *m)
 {
@@ -112,6 +126,7 @@ static void mm_put(struct mm *m)
         return;
     vm_destroy(m->pml4);
     uvm_free_list(m->vmas);
+    mm_set_exe(m, 0);
     kfree(m);
 }
 
@@ -271,6 +286,7 @@ void scheduler(void)
         fpu_restore(p->fx);
         wrmsr(MSR_FS_BASE, p->fs_base);
         wrmsr(MSR_GS_BASE, p->gs_base);
+        p->acct_since = clock_ns();
         swtch(&scheduler_ctx, p->ctx);
         current = 0;
         if (p->state == P_ZOMBIE && p->reap_self)
@@ -281,6 +297,7 @@ void scheduler(void)
 void sched(void)
 {
     struct proc *p = current;
+    acct_kernel(p);
     fpu_save(p->fx);
     p->fs_base = rdmsr(MSR_FS_BASE);
     p->gs_base = rdmsr(MSR_GS_BASE);
@@ -329,9 +346,93 @@ void wakeup(void *chan)
             procs[i].state = P_RUNNABLE;
 }
 
-/* the CPU's time since boot, in ticks, as /proc/stat and /proc/uptime
-   give it */
-uint64_t cpu_user_ticks, cpu_sys_ticks, cpu_idle_ticks;
+/* CPU time, measured with the clock (the cycle counter, once measured)
+   where the kernel is entered and left and where processes switch: from a
+   return to user mode until the next way in is user time; from there, or
+   from being switched to, until the return or the switch away is system
+   time. The timer's interrupts cannot sample it, as they do not come while
+   the kernel runs. */
+uint64_t cpu_user_ns, cpu_sys_ns;
+
+void acct_enter(struct proc *p)
+{
+    uint64_t now = clock_ns(), d = now - p->acct_since;
+    p->utime += d;
+    cpu_user_ns += d;
+    p->acct_since = now;
+}
+
+void acct_kernel(struct proc *p)
+{
+    uint64_t now = clock_ns(), d = now - p->acct_since;
+    p->stime += d;
+    cpu_sys_ns += d;
+    p->acct_since = now;
+}
+
+/* the CPU-time interval timers, on the process's first thread */
+static uint64_t itimer_clock(struct proc *l, int which)
+{
+    uint64_t u, s;
+    proc_times(l, &u, &s);
+    return which == 0 ? u : u + s;
+}
+
+void itimer_cpu_get(struct proc *l, int which, uint64_t *value, uint64_t *interval)
+{
+    uint64_t at = l->itv_at[which], now = itimer_clock(l, which);
+    *interval = l->itv_interval[which];
+    *value = !at ? 0 : at > now ? at - now : 1;
+}
+
+void itimer_cpu_set(struct proc *l, int which, uint64_t value, uint64_t interval)
+{
+    l->itv_at[which] = value ? itimer_clock(l, which) + value : 0;
+    l->itv_interval[which] = value ? interval : 0;
+}
+
+/* at each tick, for the running process: its CPU-time interval timers
+   (SIGVTALRM, SIGPROF) and RLIMIT_CPU (SIGXCPU at the soft limit and each
+   second after, SIGKILL at the hard one) */
+static void cpu_limits(struct proc *p)
+{
+    int limited = p->rlim[0].cur != ~0UL || p->rlim[0].max != ~0UL;
+    struct proc *l = proc_leader(p);
+    if (!limited && !l->itv_at[0] && !l->itv_at[1])
+        return;
+    uint64_t u, s;
+    proc_times(l, &u, &s);
+    uint64_t now[2] = { u, u + s };
+    static const int sigs[2] = { SIGVTALRM, SIGPROF };
+    for (int w = 0; w < 2; w++) {
+        uint64_t at = l->itv_at[w];
+        if (!at || now[w] < at)
+            continue;
+        uint64_t iv = l->itv_interval[w];
+        if (iv) {
+            at += iv;
+            if (at <= now[w])
+                at = now[w] + iv;
+        }
+        l->itv_at[w] = iv ? at : 0;
+        signal_send_process(l, sigs[w]);
+    }
+    if (limited) {
+        uint64_t sec = (u + s) / 1000000000;
+        if (sec >= p->rlim[0].max) {
+            signal_send_process(l, SIGKILL);
+        } else if (sec >= p->rlim[0].cur && sec >= l->xcpu_next) {
+            signal_send_process(l, SIGXCPU);
+            l->xcpu_next = sec + 1;
+        }
+    }
+}
+
+uint64_t cpu_idle_ns(void)
+{
+    uint64_t all = clock_ns(), busy = cpu_user_ns + cpu_sys_ns;
+    return all > busy ? all - busy : 0;
+}
 
 /* The timer's interrupt. Once the cycle counter is measured, ticks follow
    it, not the interrupts: a virtual machine's host may deliver ticks it
@@ -345,18 +446,10 @@ void timer_tick(int from_user)
         uint64_t real = clock_ns() / (1000000000 / HZ);
         n = real > ticks ? real - ticks : 0;
     }
+    (void)from_user;
     ticks += n;
-    if (current) {
-        if (from_user) {
-            current->utime += n;
-            cpu_user_ticks += n;
-        } else {
-            current->stime += n;
-            cpu_sys_ticks += n;
-        }
-    } else {
-        cpu_idle_ticks += n;
-    }
+    if (current && n)
+        cpu_limits(current);
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
@@ -394,6 +487,7 @@ void user_return(struct trapframe *tf)
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
     signal_deliver(tf);
+    acct_kernel(p);                     /* user time from here */
 }
 
 /* ---- the first process --------------------------------------------- */
@@ -509,6 +603,7 @@ static void do_exit(int wstatus, int group)
     p->mm = 0;
 
     if (p != l) {                       /* a thread's time stays the process's */
+        acct_kernel(p);
         l->gone_utime += p->utime;
         l->gone_stime += p->stime;
     }
@@ -608,16 +703,27 @@ static int wait_match(struct proc *q, int pid, struct proc *p)
     return q->pgid == -pid;
 }
 
+/* a thread's times; the running one's include its kernel time so far */
+void thread_times(struct proc *q, uint64_t *utime, uint64_t *stime)
+{
+    *utime = q->utime;
+    *stime = q->stime;
+    if (q == current)
+        *stime += clock_ns() - q->acct_since;
+}
+
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime)
 {
-    *utime = l->utime + l->gone_utime;
-    *stime = l->stime + l->gone_stime;
+    *utime = l->gone_utime;
+    *stime = l->gone_stime;
     for (int i = 0; i < NPROC; i++) {
         struct proc *q = &procs[i];
-        if (q != l && q->tgid == l->tgid && q->state != P_UNUSED && q->state != P_ZOMBIE &&
+        if ((q == l || (q->tgid == l->tgid && q->state != P_ZOMBIE)) && q->state != P_UNUSED &&
             q->state != P_EMBRYO) {
-            *utime += q->utime;
-            *stime += q->stime;
+            uint64_t u, s;
+            thread_times(q, &u, &s);
+            *utime += u;
+            *stime += s;
         }
     }
 }
@@ -627,10 +733,10 @@ void rusage_fill(void *ru, uint64_t utime, uint64_t stime)
 {
     int64_t *r = ru;
     memset(ru, 0, 144);
-    r[0] = (int64_t)(utime / HZ);
-    r[1] = (int64_t)(utime % HZ) * (1000000 / HZ);
-    r[2] = (int64_t)(stime / HZ);
-    r[3] = (int64_t)(stime % HZ) * (1000000 / HZ);
+    r[0] = (int64_t)(utime / 1000000000);
+    r[1] = (int64_t)(utime % 1000000000 / 1000);
+    r[2] = (int64_t)(stime / 1000000000);
+    r[3] = (int64_t)(stime % 1000000000 / 1000);
 }
 
 #define WSTOPPED   2                    /* = WUNTRACED */
@@ -884,7 +990,9 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
         c->mm->brk = p->mm->brk;
         memcpy(c->mm->auxv, p->mm->auxv, sizeof c->mm->auxv);
         c->mm->auxv_words = p->mm->auxv_words;
-        c->mm->mmap_next = p->mm->mmap_next;
+        c->mm->mmap_base = p->mm->mmap_base;
+        c->mm->stack_top = p->mm->stack_top;
+        mm_set_exe(c->mm, p->mm->exe);
     }
     if (flags & CLONE_FILES) {
         c->fdt = p->fdt;
@@ -1160,17 +1268,22 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
             goto out;
     }
 
+    if (ip->writers > 0) {              /* open for writing somewhere */
+        r = -ETXTBSY;
+        goto out;
+    }
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
     struct mm *old = p->mm;
     p->mm = mm_new();
     uint64_t entry, user_rsp;
-    r = p->mm ? elf_exec(p, ip, run_argv, envp, &entry, &user_rsp) : -ENOMEM;
+    r = p->mm ? elf_exec(p, ip, path, run_argv, envp, &entry, &user_rsp) : -ENOMEM;
     if (r < 0) {
         mm_put(p->mm);
         p->mm = old;
         goto out;
     }
+    mm_set_exe(p->mm, ip);
     if (old) {                          /* the old image's robust futexes and joiners, as at exit */
         struct mm *nm = p->mm;
         p->mm = old;

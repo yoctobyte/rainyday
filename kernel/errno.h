@@ -28,6 +28,7 @@
 #define ENFILE        23
 #define EMFILE        24
 #define ENOTTY        25
+#define ETXTBSY       26
 #define ENOSPC        28
 #define EROFS         30
 #define EMLINK        31

@@ -60,12 +60,13 @@ int cpu_clock_of(int clock, struct proc **who, int *thread)
     return 1;
 }
 
-uint64_t cpu_clock_ticks(struct proc *who, int thread)
+uint64_t cpu_clock_ns(struct proc *who, int thread)
 {
-    if (thread)
-        return who->utime + who->stime;
     uint64_t u, s;
-    proc_times(who, &u, &s);
+    if (thread)
+        thread_times(who, &u, &s);
+    else
+        proc_times(who, &u, &s);
     return u + s;
 }
 
@@ -96,7 +97,7 @@ static int live_proc(struct proc *q)
 /* where a timer's clock stands, in ticks */
 static uint64_t clock_now(struct ptimer *t)
 {
-    return t->cpu ? cpu_clock_ticks(t->cpu, t->cpu_thread) : ticks;
+    return t->cpu ? cpu_clock_ns(t->cpu, t->cpu_thread) / (1000000000 / HZ) : ticks;
 }
 
 static uint64_t to_ticks(int64_t sec, int64_t nsec)    /* rounded up */

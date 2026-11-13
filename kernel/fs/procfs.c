@@ -54,7 +54,7 @@ static long gen_uptime(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    uint64_t t = ticks, i = cpu_idle_ticks;
+    uint64_t t = ticks, i = cpu_idle_ns() / (1000000000 / HZ);
     APPEND("%lu.%02lu %lu.%02lu\n", t / HZ, t % HZ * 100 / HZ, i / HZ, i % HZ * 100 / HZ);
     return len;
 }
@@ -174,7 +174,8 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    uint64_t user = cpu_user_ticks, sys = cpu_sys_ticks, idle = cpu_idle_ticks;
+    uint64_t tick = 1000000000 / HZ;
+    uint64_t user = cpu_user_ns / tick, sys = cpu_sys_ns / tick, idle = cpu_idle_ns() / tick;
     int running, last, all = count_procs(&running, &last);
     APPEND("cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
     APPEND("cpu0 %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
@@ -224,11 +225,14 @@ static long gen_pid_stat(struct inode *ip, char *buf, size_t n)
     if (!p)
         return 0;
     long len = 0;
-    uint64_t vsize, rss;
+    uint64_t vsize, rss, ut, st;
     mem_usage(p, &vsize, &rss);
+    thread_times(p, &ut, &st);
+    ut /= 1000000000 / HZ;
+    st /= 1000000000 / HZ;
     APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 %d %d 1 0 %lu %lu %lu",
            p->pid, p->name, state_char(p), p->parent ? p->parent->pid : 0, p->pgid, p->sid,
-           p->ctty ? (int)p->ctty->rdev : 0, p->ctty ? p->ctty->fg_pgrp : -1, p->utime, p->stime,
+           p->ctty ? (int)p->ctty->rdev : 0, p->ctty ? p->ctty->fg_pgrp : -1, ut, st,
            20 + p->nice, p->nice, p->start_tick, vsize, rss);
     APPEND(" 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
     return len;
@@ -364,7 +368,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             ksnprintf(name, sizeof name, "(deleted)");
         else if (v == p->mm->heap)
             ksnprintf(name, sizeof name, "[heap]");
-        else if (v->end == USER_STACK_TOP)
+        else if (v->end == p->mm->stack_top)
             ksnprintf(name, sizeof name, "[stack]");
         uint32_t dev = v->ip ? (v->ip->dev ? v->ip->dev : 1) : 0;
         APPEND("%012lx-%012lx %c%c%c%c %08lx %02x:%02x %lu%s%s\n", v->start, v->end,
@@ -560,6 +564,41 @@ static long gen_ngroups_max(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d\n", NGROUPS);
 }
 
+/* /proc/sys/kernel/randomize_va_space: 0 off, 1, 2 (or more: as 2); root
+   may change it. Any integer is taken, as Linux takes it. */
+static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    char text[24];
+    if (write) {
+        const char *s = buf;
+        uint64_t i = 0;
+        int neg = 0;
+        long v = 0;
+        while (i < n && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+        if (i < n && (s[i] == '-' || s[i] == '+'))
+            neg = s[i++] == '-';
+        uint64_t digits = i;
+        while (i < n && s[i] >= '0' && s[i] <= '9' && v <= 0x7FFFFFFF)
+            v = v * 10 + (s[i++] - '0');
+        if (off != 0 || i == digits || v > 0x7FFFFFFF)
+            return -EINVAL;
+        while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'))
+            i++;
+        if (i < n)
+            return -EINVAL;
+        randomize_va_space = neg ? -(int)v : (int)v;
+        return (long)n;
+    }
+    long len = ksnprintf(text, sizeof text, "%d\n", randomize_va_space);
+    if (off >= (uint64_t)len)
+        return 0;
+    uint64_t k = (uint64_t)len - off < n ? (uint64_t)len - off : n;
+    memcpy(buf, text + off, k);
+    return (long)k;
+}
+
 static long gen_pid_max(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -616,6 +655,8 @@ void procfs_init(void)
     mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
+    if (fs_create(mount_procroot(), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_aslr;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
     fs_create(mount_procroot(), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(mount_procroot(), "sys/fs/mqueue", S_IFDIR | 0555, &ip);

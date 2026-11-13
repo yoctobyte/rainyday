@@ -88,6 +88,40 @@ struct vma *uvm_find(struct proc *p, uint64_t va)
     return 0;
 }
 
+/* of the regions overlapping [lo, hi), the one that starts lowest */
+static struct vma *lowest_overlap(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    struct vma *o = 0;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->start < v->end && v->start < hi && v->end > lo && (!o || v->start < o->start))
+            o = v;
+    return o;
+}
+
+#define MMAP_MIN_ADDR 0x10000           /* (vm.mmap_min_addr) */
+
+/* Where a mapping of len bytes goes (Linux's get_unmapped_area): at the
+   hint if that stretch is free, else in the highest gap that fits below
+   the mmap base and above the heap. 0: there is none. */
+uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint)
+{
+    hint = PAGE_ROUND_UP(hint);
+    if (hint >= MMAP_MIN_ADDR && hint < USER_TOP && len <= USER_TOP - hint &&
+        !lowest_overlap(p, hint, hint + len))
+        return hint;
+    uint64_t floor = p->mm->heap ? p->mm->heap->end : 0;
+    if (floor < MMAP_MIN_ADDR)
+        floor = MMAP_MIN_ADDR;
+    uint64_t end = p->mm->mmap_base;
+    while (end >= floor && end - floor >= len) {
+        struct vma *o = lowest_overlap(p, end - len, end);
+        if (!o)
+            return end - len;
+        end = o->start;
+    }
+    return 0;
+}
+
 /* Map a zeroed page at va if a region allows the access. */
 int uvm_fault(struct proc *p, uint64_t va, int write)
 {
