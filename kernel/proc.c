@@ -218,12 +218,24 @@ void scheduler(void)
     int last = 0;
     current = 0;
     for (;;) {
+        /* real time first: of the runnable FIFO and RR threads, the
+           highest priority, round robin among equals */
+        struct proc *p = 0, *first = 0;
+        int first_at = 0, best = 0;
+        for (int i = 1; i <= NPROC; i++) {
+            struct proc *q = &procs[(last + i) % NPROC];
+            if (q->state == P_RUNNABLE && q->rt_prio > best) {
+                best = q->rt_prio;
+                p = q;
+                first_at = (last + i) % NPROC;
+            }
+        }
+        if (p)
+            last = first_at;
         /* round robin; a process with a positive nice passes up to
            nice / 5 turns (nice 19: it runs one turn in five) while
            another can run */
-        struct proc *p = 0, *first = 0;
-        int first_at = 0;
-        for (int i = 1; i <= NPROC; i++) {
+        for (int i = 1; !p && i <= NPROC; i++) {
             struct proc *q = &procs[(last + i) % NPROC];
             if (q->state != P_RUNNABLE)
                 continue;
@@ -252,6 +264,8 @@ void scheduler(void)
         current = p;
         need_resched = 0;
         p->slice_left = p->nice < 0 ? 1 + (-p->nice) / 4 : 1;    /* -20: 6 ticks */
+        if (p->rt_prio)                 /* FIFO: until it blocks; RR: 100 ms */
+            p->slice_left = (p->policy & 0xFF) == 1 ? 0x7FFFFFFF : HZ / 10;
         vm_switch(p->mm->pml4);
         cpu_set_kernel_stack(p->kstack_top);
         fxrstor(p->fx);
@@ -728,6 +742,15 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     memcpy(c->rlim, p->rlim, sizeof c->rlim);
     c->nice = p->nice;
     c->ioprio = p->ioprio;
+    c->policy = p->policy & 0xFF;
+    c->rt_prio = p->rt_prio;
+    if (p->policy & 0x40000000) {       /* SCHED_RESET_ON_FORK */
+        c->policy = 0;
+        c->rt_prio = 0;
+        if (c->nice < 0)
+            c->nice = 0;
+    }
+    c->personality = p->personality;
     c->ctty = l->ctty;
     c->pgid = p->pgid;
     c->sid = p->sid;

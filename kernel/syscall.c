@@ -2380,6 +2380,367 @@ static long sys_statfs(struct inode *ip, uint64_t out)
     return 0;
 }
 
+/* ---- scheduling policy (sched_*) ---- */
+
+#define SCHED_OTHER 0
+#define SCHED_FIFO  1
+#define SCHED_RR    2
+#define SCHED_BATCH 3
+#define SCHED_IDLE  5
+#define SCHED_RESET_ON_FORK 0x40000000
+
+static int policy_ok(int policy)
+{
+    return policy == SCHED_OTHER || policy == SCHED_FIFO || policy == SCHED_RR ||
+           policy == SCHED_BATCH || policy == SCHED_IDLE;
+}
+
+static int rt_policy(int policy)
+{
+    return policy == SCHED_FIFO || policy == SCHED_RR;
+}
+
+/* the thread a sched_* call names (0: the caller), if the caller may change it */
+static struct proc *sched_target(int pid, int change, long *err)
+{
+    *err = 0;
+    if (pid < 0) {
+        *err = -EINVAL;
+        return 0;
+    }
+    struct proc *q = pid ? proc_find(pid) : current;
+    if (!q || q->state == P_ZOMBIE) {
+        *err = -ESRCH;
+        return 0;
+    }
+    if (change && !capable() && current->euid != q->uid && current->euid != q->euid) {
+        *err = -EPERM;
+        return 0;
+    }
+    return q;
+}
+
+/* policy < 0: keep the thread's own */
+static long sched_set(int pid, int policy, uint64_t param)
+{
+    if (!user_ok(param, 4))
+        return -EFAULT;
+    long err;
+    struct proc *q = sched_target(pid, 1, &err);
+    if (!q)
+        return err;
+    int reset = 0;
+    if (policy < 0) {
+        policy = q->policy & 0xFF;
+    } else {
+        reset = policy & SCHED_RESET_ON_FORK;
+        policy &= ~SCHED_RESET_ON_FORK;
+    }
+    if (!policy_ok(policy))
+        return -EINVAL;
+    int prio = *(const int32_t *)param;
+    if (rt_policy(policy) ? prio < 1 || prio > 99 : prio != 0)
+        return -EINVAL;
+    if (rt_policy(policy) && !capable() && prio > (int)current->rlim[14].cur)
+        return -EPERM;                  /* RLIMIT_RTPRIO */
+    q->policy = policy | reset;
+    q->rt_prio = rt_policy(policy) ? prio : 0;
+    return 0;
+}
+
+static long sys_sched_getparam(int pid, uint64_t param)
+{
+    if (!user_ok(param, 4))
+        return -EFAULT;
+    long err;
+    struct proc *q = sched_target(pid, 0, &err);
+    if (!q)
+        return err;
+    *(int32_t *)param = q->rt_prio;
+    return 0;
+}
+
+static long sys_sched_getscheduler(int pid)
+{
+    long err;
+    struct proc *q = sched_target(pid, 0, &err);
+    return q ? q->policy : err;
+}
+
+static long sys_sched_rr_get_interval(int pid, uint64_t ts)
+{
+    if (!user_ok(ts, 16))
+        return -EFAULT;
+    long err;
+    struct proc *q = sched_target(pid, 0, &err);
+    if (!q)
+        return err;
+    int fifo = (q->policy & 0xFF) == SCHED_FIFO;
+    ((int64_t *)ts)[0] = 0;
+    ((int64_t *)ts)[1] = fifo ? 0 : (q->policy & 0xFF) == SCHED_RR ? 100000000 : 1000000000 / HZ;
+    return 0;
+}
+
+/* struct sched_attr: size, policy, flags, nice, priority (and deadline fields) */
+static long sys_sched_setattr(int pid, uint64_t attr, unsigned flags)
+{
+    if (flags || !user_ok(attr, 48))
+        return -EINVAL;
+    const uint8_t *a = (const uint8_t *)attr;
+    uint32_t size = *(const uint32_t *)a;
+    if (size && size < 48)
+        return -E2BIG;
+    uint32_t policy = *(const uint32_t *)(a + 4);
+    uint64_t aflags = *(const uint64_t *)(a + 8);
+    int32_t nice = *(const int32_t *)(a + 16);
+    int32_t prio = *(const int32_t *)(a + 20);
+    if (aflags & ~(uint64_t)1)          /* SCHED_FLAG_RESET_ON_FORK only */
+        return -EINVAL;
+    long r = sched_set(pid, (int)policy | ((aflags & 1) ? SCHED_RESET_ON_FORK : 0),
+                       (uint64_t)(a + 20));
+    (void)prio;
+    if (r < 0)
+        return r;
+    if (!rt_policy((int)policy)) {
+        if (nice < -20)
+            nice = -20;
+        if (nice > 19)
+            nice = 19;
+        struct proc *q = pid ? proc_find(pid) : current;
+        if (nice < q->nice && !capable())
+            return -EPERM;
+        q->nice = nice;
+    }
+    return 0;
+}
+
+static long sys_sched_getattr(int pid, uint64_t attr, unsigned size, unsigned flags)
+{
+    if (flags || size < 48)
+        return -EINVAL;
+    if (!user_ok(attr, 48))
+        return -EFAULT;
+    long err;
+    struct proc *q = sched_target(pid, 0, &err);
+    if (!q)
+        return err;
+    uint8_t *a = (uint8_t *)attr;
+    memset(a, 0, 48);
+    *(uint32_t *)a = 48;
+    *(uint32_t *)(a + 4) = (uint32_t)(q->policy & 0xFF);
+    *(uint64_t *)(a + 8) = (q->policy & SCHED_RESET_ON_FORK) ? 1 : 0;
+    *(int32_t *)(a + 16) = q->nice;
+    *(uint32_t *)(a + 20) = (uint32_t)q->rt_prio;
+    return 0;
+}
+
+static long sys_sched_setaffinity(int pid, uint64_t size, uint64_t mask)
+{
+    if (!user_ok(mask, size))
+        return -EFAULT;
+    long err;
+    if (!sched_target(pid, 1, &err))
+        return err;
+    if (size == 0 || !(*(const uint8_t *)mask & 1))
+        return -EINVAL;                 /* it must allow CPU 0, the only one */
+    return 0;
+}
+
+/* ---- mlock and kin: nothing is ever paged out, so all is locked ---- */
+
+static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
+{
+    if (flags & ~1u)                    /* MLOCK_ONFAULT */
+        return -EINVAL;
+    uint64_t start = addr & ~0xFFFUL, end = (addr + len + 0xFFF) & ~0xFFFUL;
+    if (end < start)
+        return -EINVAL;
+    if (!capable() && end - start > current->rlim[8].cur)
+        return -ENOMEM;                 /* RLIMIT_MEMLOCK */
+    if (len && !uvm_range_ok(current, start, end - start))
+        return -ENOMEM;
+    return 0;
+}
+
+static long sys_mlockall(int flags)
+{
+    if (!flags || (flags & ~7))         /* MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT */
+        return -EINVAL;
+    if ((flags & 7) == 4)
+        return -EINVAL;
+    if (!capable() && current->rlim[8].cur == 0)
+        return -EPERM;
+    return 0;
+}
+
+/* ---- membarrier: one CPU, so every barrier holds already ---- */
+
+#define MEMBARRIER_SUPPORTED 0x7F       /* GLOBAL .. REGISTER_PRIVATE_EXPEDITED_SYNC_CORE */
+
+static long sys_membarrier(int cmd, unsigned flags)
+{
+    struct proc *l = proc_leader(current);
+    if (cmd == 0)                       /* MEMBARRIER_CMD_QUERY */
+        return flags ? -EINVAL : MEMBARRIER_SUPPORTED;
+    if (flags & ~1u)                    /* MEMBARRIER_CMD_FLAG_CPU */
+        return -EINVAL;
+    switch (cmd) {
+    case 1:                             /* GLOBAL */
+        return 0;
+    case 4: case 16: case 64: case 256: /* the REGISTER_* commands */
+        l->membarrier |= cmd;
+        return 0;
+    case 2:                             /* GLOBAL_EXPEDITED */
+        return 0;
+    case 8:                             /* PRIVATE_EXPEDITED */
+    case 32:                            /* PRIVATE_EXPEDITED_SYNC_CORE */
+    case 128:                           /* PRIVATE_EXPEDITED_RSEQ */
+        return (l->membarrier & (cmd * 2)) ? 0 : -EPERM;
+    }
+    return -EINVAL;
+}
+
+/* ---- the rest of the file calls ---- */
+
+/* preadv, pwritev (off -1 with the 2 forms: the file's own offset) */
+static long sys_prwv(long fd, uint64_t iov, long count, int64_t off, int flags, int write)
+{
+    if (flags & ~0x1F)                  /* RWF_HIPRI .. RWF_APPEND: hints, all of them */
+        return -EOPNOTSUPP;
+    if (off == -1)
+        return sys_rwv(fd, iov, count, write);
+    if (off < 0)
+        return -EINVAL;
+    if (count < 0 || count > 1024)
+        return -EINVAL;
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind != FILE_INODE && f->kind != FILE_BLOCK)
+        return -ESPIPE;
+    if (!user_ok(iov, (uint64_t)count * sizeof(struct iovec)))
+        return -EFAULT;
+    const struct iovec *v = (const struct iovec *)iov;
+    long total = 0;
+    uint64_t pos = (uint64_t)off;
+    for (long i = 0; i < count; i++) {
+        if (!user_ok(v[i].base, v[i].len))
+            return total ? total : -EFAULT;
+        long r = write ? file_write(f, v[i].base, v[i].len, &pos) : file_read(f, v[i].base, v[i].len, &pos);
+        if (r < 0)
+            return total ? total : r;
+        total += r;
+        if ((uint64_t)r < v[i].len)
+            break;
+    }
+    return total;
+}
+
+/* copy_file_range: between two regular files, through a kernel buffer */
+static long sys_copy_file_range(long in_fd, uint64_t in_offp, long out_fd, uint64_t out_offp,
+                                uint64_t len, unsigned flags)
+{
+    if (flags)
+        return -EINVAL;
+    struct file *in = fd_get(in_fd), *out = fd_get(out_fd);
+    if (!in || !out)
+        return -EBADF;
+    if ((in->flags & O_ACCMODE) == O_WRONLY || (out->flags & O_ACCMODE) == 0)
+        return -EBADF;
+    if (in->kind != FILE_INODE || out->kind != FILE_INODE)
+        return -EINVAL;
+    if ((in->inode->mode & S_IFMT) == S_IFDIR || (out->inode->mode & S_IFMT) == S_IFDIR)
+        return -EISDIR;
+    if ((in->inode->mode & S_IFMT) != S_IFREG || (out->inode->mode & S_IFMT) != S_IFREG)
+        return -EINVAL;
+    if (out->flags & O_APPEND)
+        return -EBADF;
+    if ((in_offp && !user_ok(in_offp, 8)) || (out_offp && !user_ok(out_offp, 8)))
+        return -EFAULT;
+    uint64_t ioff = in_offp ? *(uint64_t *)in_offp : in->off;
+    uint64_t ooff = out_offp ? *(uint64_t *)out_offp : out->off;
+    if (in->inode == out->inode && ioff < ooff + len && ooff < ioff + len)
+        return -EINVAL;                 /* overlapping ranges of one file */
+    char *buf = kmalloc(16384);
+    if (!buf)
+        return -ENOMEM;
+    long done = 0;
+    while ((uint64_t)done < len) {
+        uint64_t want = len - (uint64_t)done < 16384 ? len - (uint64_t)done : 16384;
+        long r = fs_read(in->inode, ioff, buf, want);
+        if (r <= 0) {
+            if (r < 0 && !done)
+                done = r;
+            break;
+        }
+        long w = fs_write(out->inode, ooff, buf, (uint64_t)r);
+        if (w < 0) {
+            if (!done)
+                done = w;
+            break;
+        }
+        ioff += (uint64_t)w;
+        ooff += (uint64_t)w;
+        done += w;
+        if (w < r)
+            break;
+    }
+    kfree(buf);
+    if (done > 0) {
+        if (in_offp)
+            *(uint64_t *)in_offp = ioff;
+        else
+            in->off = ioff;
+        if (out_offp)
+            *(uint64_t *)out_offp = ooff;
+        else
+            out->off = ooff;
+    }
+    return done;
+}
+
+/* fallocate: mode 0 makes the file at least off + len long (its blocks
+   come as they are written; a RAM or disk file reads zeros there either
+   way); FALLOC_FL_KEEP_SIZE alone has nothing to do */
+static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
+{
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (off < 0 || len <= 0)
+        return -EINVAL;
+    if ((f->flags & O_ACCMODE) == 0)
+        return -EBADF;
+    if (f->kind != FILE_INODE)
+        return f->kind == FILE_PIPE ? -ESPIPE : -ENODEV;
+    if ((f->inode->mode & S_IFMT) == S_IFDIR)
+        return -EISDIR;
+    if ((f->inode->mode & S_IFMT) != S_IFREG)
+        return -ENODEV;
+    if (mode & ~1)
+        return -EOPNOTSUPP;             /* holes punched, ranges collapsed: not yet */
+    uint64_t end = (uint64_t)off + (uint64_t)len;
+    if (!(mode & 1) && end > f->inode->size)
+        return fs_truncate(f->inode, end);
+    return 0;
+}
+
+/* extended attributes: no filesystem here keeps them */
+static long sys_xattr_path(uint64_t path, int nofollow)
+{
+    if (!user_path(path))
+        return -EFAULT;
+    struct inode *ip;
+    int r = nofollow ? fs_lookup_nofollow(current->cwd, (const char *)path, &ip)
+                     : fs_lookup(current->cwd, (const char *)path, &ip);
+    return r < 0 ? r : -EOPNOTSUPP;
+}
+
+static long sys_xattr_fd(long fd)
+{
+    return fd_get(fd) ? -EOPNOTSUPP : -EBADF;
+}
+
 static long sys_sched_getaffinity(uint64_t size, uint64_t mask)
 {
     if (size < 8 || !user_ok(mask, size))
@@ -2465,6 +2826,52 @@ static long dispatch(struct trapframe *tf)
     case SYS_rt_sigpending:  return sys_rt_sigpending(a0, a1);
     case SYS_pause:          return sys_pause();
     case SYS_sched_yield:    yield(); return 0;
+    case 142:                return sched_set((int)a0, -1, a1);         /* sched_setparam */
+    case 143:                return sys_sched_getparam((int)a0, a1);
+    case 144:                return sched_set((int)a0, (int)a1, a2);    /* sched_setscheduler */
+    case 145:                return sys_sched_getscheduler((int)a0);
+    case 146:                                   /* sched_get_priority_max */
+        return policy_ok((int)a0) ? (rt_policy((int)a0) ? 99 : 0) : -EINVAL;
+    case 147:                                   /* sched_get_priority_min */
+        return policy_ok((int)a0) ? (rt_policy((int)a0) ? 1 : 0) : -EINVAL;
+    case 148:                return sys_sched_rr_get_interval((int)a0, a1);
+    case 203:                return sys_sched_setaffinity((int)a0, a1, a2);
+    case 314:                return sys_sched_setattr((int)a0, a1, (unsigned)a2);
+    case 315:                return sys_sched_getattr((int)a0, a1, (unsigned)a2, (unsigned)a3);
+    case 135: {                                 /* personality */
+        struct proc *l = proc_leader(current);
+        uint32_t old = l->personality;
+        if ((uint32_t)a0 != 0xFFFFFFFFu)
+            l->personality = (uint32_t)a0;
+        return old;
+    }
+    case 149:                return sys_mlock(a0, a1, 0);               /* mlock */
+    case 325:                return sys_mlock(a0, a1, (unsigned)a2);    /* mlock2 */
+    case 150:                                   /* munlock */
+        return a0 + a1 < a0 ? -EINVAL : 0;
+    case 151:                return sys_mlockall((int)a0);
+    case 152:                return 0;                                  /* munlockall */
+    case 309:                                   /* getcpu: CPU 0, node 0 */
+        if ((a0 && !user_ok(a0, 4)) || (a1 && !user_ok(a1, 4)))
+            return -EFAULT;
+        if (a0)
+            *(uint32_t *)a0 = 0;
+        if (a1)
+            *(uint32_t *)a1 = 0;
+        return 0;
+    case 324:                return sys_membarrier((int)a0, (unsigned)a1);
+    case 295:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 0);    /* preadv */
+    case 296:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 1);    /* pwritev */
+    case 327:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 0);
+    case 328:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 1);
+    case 326:                return sys_copy_file_range((long)a0, a1, (long)a2, a3, a4, (unsigned)a5);
+    case 285:                return sys_fallocate((long)a0, (int)a1, (int64_t)a2, (int64_t)a3);
+    case 188: case 191: case 194: case 197:     /* setxattr getxattr listxattr removexattr */
+        return sys_xattr_path(a0, 0);
+    case 189: case 192: case 195: case 198:     /* the l* forms */
+        return sys_xattr_path(a0, 1);
+    case 190: case 193: case 196: case 199:     /* the f* forms */
+        return sys_xattr_fd((long)a0);
     case SYS_setpgid:        return sys_setpgid((long)a0, (long)a1);
     case SYS_getpgid:        return sys_getpgid((long)a0);
     case SYS_getpgrp:        return current->pgid;

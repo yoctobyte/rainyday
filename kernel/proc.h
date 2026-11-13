@@ -129,6 +129,10 @@ struct proc {
     int ioprio;                 /* ioprio_set's value, kept and reported */
     int sched_skip;             /* turns given up so far (a positive nice) */
     int slice_left;             /* ticks left in this turn (a negative nice) */
+    int policy;                 /* SCHED_OTHER 0, FIFO 1, RR 2, BATCH 3, IDLE 5 */
+    int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */
+    uint32_t personality;       /* personality(2)'s value, kept */
+    int membarrier;             /* membarrier registrations (the leader's) */
     struct inode *cwd;
     struct inode *root;         /* chroot; 0: the system root */
     /* credentials (cred.c): real, effective, saved, filesystem */

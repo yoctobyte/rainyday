@@ -47,10 +47,10 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 ## Testing
 
 In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. Plain `make` builds
-with pxx alone (C, `.S` and the link; pxx 29daf84560 or later, `PXX=` its
+with pxx alone (C, `.S` and the link; pxx 5fece59595 or later, `PXX=` its
 `compiler/pascal26` in its own tree so it finds its headers). The pxx-built
-kernel passes the same tests, selfhost included, except ext4 files of more
-than four extents, pending a pxx fix (`f()[i].member` reads at offset 0).
+kernel passes the same tests as the gcc-built one, selfhost and ext4
+included.
 From the top:
 
     tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
@@ -69,6 +69,7 @@ From the top:
     gcc -O2 -static -o limtest user/limtest.c        # rlimits, nice and the scheduler (as root): "limtest: ok"
     gcc -O2 -static -o evtest user/evtest.c          # eventfd, timerfd, signalfd, epoll, ppoll's mask: "evtest: ok"
     gcc -O2 -static -o rawtest user/rawtest.c        # packet and raw sockets, BPF, lo (root, with eth0): "rawtest: ok"
+    gcc -O2 -static -o systest user/systest.c        # sched_* (FIFO honoured), mlock, membarrier, preadv, copy_file_range, fallocate: "systest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf
 
