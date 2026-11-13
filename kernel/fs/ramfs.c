@@ -200,11 +200,24 @@ int fs_lookup(struct inode *cwd, const char *path, struct inode **out)
 }
 
 /* a new file belongs to its creator (on disk: written back) */
-static void owned(struct inode *dir, struct inode *ip)
+static void owned(struct inode *dir, struct inode *ip, const char *name, size_t len)
 {
     cred_new_inode(dir, ip);
     if (ip->ops && ip->ops->changed)
         ip->ops->changed(ip);
+    fsn_child(dir, FSN_CREATE, name, len, ip, 0);
+}
+
+/* name in dir is gone: the directory hears, and the inode if that was its
+   last name (or something else's, if not: its link count changed) */
+static void removed(struct inode *dir, const char *name, size_t len, struct inode *victim)
+{
+    int isdir = (victim->mode & S_IFMT) == S_IFDIR;
+    if (!isdir)
+        fsn_self(victim, FSN_ATTRIB);   /* its link count, then perhaps itself */
+    if (victim->nlink == 0 || isdir)
+        fsn_self(victim, FSN_DELETE_SELF);
+    fsn_child(dir, FSN_DELETE, name, len, victim, 0);
 }
 
 int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode **out)
@@ -227,7 +240,7 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
     if (dir->ops) {
         r = dir->ops->create(dir, name, len, mode, 0, 0, out);
         if (r == 0)
-            owned(dir, *out);
+            owned(dir, *out, name, len);
         return r;
     }
     if (dir->dyn_lookup)
@@ -240,7 +253,7 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
         kfree(ip);
         return r;
     }
-    owned(dir, ip);
+    owned(dir, ip, name, len);
     *out = ip;
     return 0;
 }
@@ -261,7 +274,7 @@ int fs_symlink(struct inode *cwd, const char *path, const char *target)
             return pr;
         pr = dir->ops->create(dir, name, len, S_IFLNK | 0777, 0, target, &ip);
         if (pr == 0)
-            owned(dir, ip);
+            owned(dir, ip, name, len);
         return pr;
     }
     int r = fs_create(cwd, path, S_IFLNK | 0777, &ip);
@@ -288,7 +301,10 @@ int fs_unlink(struct inode *cwd, const char *path)
     if (dir->ops) {
         if ((victim->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
-        return dir->ops->unlink(dir, name, len, 0);
+        r = dir->ops->unlink(dir, name, len, 0);
+        if (r == 0)
+            removed(dir, name, len, victim);
+        return r;
     }
     struct dentry **link = &dir->children;
     for (; *link; link = &(*link)->next) {
@@ -300,6 +316,7 @@ int fs_unlink(struct inode *cwd, const char *path)
         *link = d->next;
         if (--d->inode->nlink == 0 && !d->inode->opens)
             fs_truncate(d->inode, 0);   /* else at the last close */
+        removed(dir, name, len, d->inode);
         kfree(d->name);
         kfree(d);
         return 0;
@@ -561,7 +578,10 @@ int fs_rmdir(struct inode *cwd, const char *path)
             return -ENOTDIR;
         if (ip->mounted)
             return -EBUSY;
-        return dir->ops->unlink(dir, name, len, 1);
+        r = dir->ops->unlink(dir, name, len, 1);
+        if (r == 0)
+            removed(dir, name, len, ip);
+        return r;
     }
     struct dentry **link = dir_slot(dir, name, len);
     if (!link)
@@ -576,6 +596,7 @@ int fs_rmdir(struct inode *cwd, const char *path)
     *link = d->next;
     dir->nlink--;
     d->inode->nlink = 0;                /* open descriptors keep the inode */
+    removed(dir, name, len, d->inode);
     kfree(d->name);
     kfree(d);
     return 0;
@@ -602,10 +623,13 @@ int fs_link(struct inode *cwd, const char *oldpath, const char *newpath)
     if ((r = may(dir, 3)) < 0)
         return r;
     if (dir->ops)
-        return dir->ops->link(dir, name, len, ip);
-    r = dir_add(dir, name, len, ip);
-    if (r == 0)
+        r = dir->ops->link(dir, name, len, ip);
+    else if ((r = dir_add(dir, name, len, ip)) == 0)
         ip->nlink++;
+    if (r == 0) {
+        fsn_self(ip, FSN_ATTRIB);
+        fsn_child(dir, FSN_CREATE, name, len, ip, 0);
+    }
     return r;
 }
 
@@ -627,7 +651,47 @@ int fs_is_ancestor(struct inode *a, struct inode *b)
     return 0;
 }
 
+static int do_rename(struct inode *cwd, const char *oldpath, const char *newpath);
+
 int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
+{
+    struct inode *odir, *ndir, *src = 0, *dst = 0;
+    const char *oname, *nname;
+    size_t olen, nlen;
+    /* who is where before, for the events after */
+    if (walk(cwd, oldpath, 1, 0, &odir, &oname, &olen) < 0 ||
+        walk(cwd, newpath, 1, 0, &ndir, &nname, &nlen) < 0 ||
+        dir_lookup(odir, oname, olen, &src) < 0)
+        return do_rename(cwd, oldpath, newpath);
+    if (dir_lookup(ndir, nname, nlen, &dst) < 0)
+        dst = 0;
+    int r = do_rename(cwd, oldpath, newpath);
+    if (r < 0 || src == dst)
+        return r;
+    uint32_t cookie = fsn_cookie();
+    fsn_child(odir, FSN_MOVED_FROM, oname, olen, src, cookie);
+    fsn_child(ndir, FSN_MOVED_TO, nname, nlen, src, cookie);
+    fsn_self(src, FSN_MOVE_SELF);
+    if (dst) {
+        if (dst->nlink == 0 || (dst->mode & S_IFMT) == S_IFDIR)
+            fsn_self(dst, FSN_DELETE_SELF);
+        else
+            fsn_self(dst, FSN_ATTRIB);
+    }
+    src->dparent = ndir;
+    if (src->dname) {                   /* the name it is now found under */
+        char *n = kmalloc(nlen + 1);
+        if (n) {
+            memcpy(n, nname, nlen);
+            n[nlen] = 0;
+            kfree(src->dname);
+            src->dname = n;
+        }
+    }
+    return r;
+}
+
+static int do_rename(struct inode *cwd, const char *oldpath, const char *newpath)
 {
     struct inode *odir, *ndir;
     const char *oname, *nname;
@@ -734,7 +798,7 @@ int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev)
             return pr;
         pr = dir->ops->create(dir, name, len, mode, rdev, 0, &ip);
         if (pr == 0)
-            owned(dir, ip);
+            owned(dir, ip, name, len);
         return pr;
     }
     int r = fs_create(cwd, path, mode, &ip);
@@ -748,6 +812,7 @@ void fs_changed(struct inode *ip)
 {
     if (ip->ops && ip->ops->changed)
         ip->ops->changed(ip);
+    fsn_inode(ip, FSN_ATTRIB);
 }
 
 /* mount: root covers where (a directory); umount undoes it */

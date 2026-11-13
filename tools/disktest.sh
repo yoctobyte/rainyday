@@ -3,7 +3,8 @@
 # with it as a virtio disk running tests/disk.sh, then check the image on
 # the host (e2fsck, and debugfs for what the guest wrote).
 #   tools/disktest.sh KERNEL.elf BUSYBOX [BLOCKSIZE]
-# MEMTEST=path/to/memtest also runs it on the mounted disk.
+# MEMTEST=path/to/memtest also runs it on the mounted disk; so does each of
+# UNITS="built/inotest built/systest ..." (test programs that take a directory).
 # FSTYPE=ext4 (or ext3) makes the image with mke2fs's defaults for it
 # (ext4: extents, 64-bit descriptors, flex_bg, metadata checksums, a hashed
 # directory index); the default is ext2 without the index.
@@ -33,6 +34,7 @@ for i in $(seq 399 -1 0); do printf "%04d" "$i" | dd of="$work/sparse2" bs=1024 
 truncate -s $((401 * 1024)) "$work/sparse"
 extra=("etc/fstype=$work/fstype")
 [[ -n ${MEMTEST:-} ]] && extra+=("bin/memtest=$MEMTEST")     # a built user/memtest.c
+for u in ${UNITS:-}; do extra+=("units/$(basename "$u")=$u"); done
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/disk.sh" "${extra[@]}" > /dev/null
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)

@@ -46,6 +46,7 @@ find /mnt/bigdir -name 'file-with-a-longer-name-1*' | xargs rm
 echo new > /mnt/bigdir/added
 ls /mnt/bigdir | wc -l
 command -v memtest > /dev/null && memtest /mnt     # file mappings on ext2
+for u in /units/*; do [ -x "$u" ] && "$u" /mnt; done
 umount /mnt && echo "DISK: unmounted"
 mount -t $t /dev/vda /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
 mount -t $t /dev/vda /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt

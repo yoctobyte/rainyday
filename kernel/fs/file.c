@@ -147,8 +147,10 @@ void file_close(struct file *f)
         tty_slave_ref(f->tty, -1);
     if (f->kind == FILE_PTM)
         pty_close_master(f->tty);
-    if (f->kind == FILE_INODE && f->inode)
+    if (f->kind == FILE_INODE && f->inode) {
+        fsn_close(f);
         inode_drop(f->inode);
+    }
     if (FILE_IS_EVENT(f->kind))
         event_close(f);
     lock_close_file(f);

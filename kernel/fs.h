@@ -96,7 +96,8 @@ struct dentry {
 #define FILE_TIMERFD 12
 #define FILE_SIGNALFD 13
 #define FILE_EPOLL   14
-#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_EPOLL)
+#define FILE_INOTIFY 15
+#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_INOTIFY)
 
 struct pipe;
 struct socket;
@@ -218,6 +219,32 @@ void event_close(struct file *f);
 long event_name(struct file *f, char *buf, size_t n);
 void event_tick(void);                          /* from the timer interrupt */
 long sys_eventfd2(uint64_t initval, int flags);
+long event_install(int kind, void *priv, int flags);   /* a new descriptor for it */
+
+/* inotify.c: what happens in the filesystem, for inotify's watches */
+#define FSN_ACCESS      0x001
+#define FSN_MODIFY      0x002
+#define FSN_ATTRIB      0x004
+#define FSN_OPEN        0x020
+#define FSN_MOVED_FROM  0x040
+#define FSN_MOVED_TO    0x080
+#define FSN_CREATE      0x100
+#define FSN_DELETE      0x200
+#define FSN_DELETE_SELF 0x400
+#define FSN_MOVE_SELF   0x800
+void fsn_child(struct inode *dir, uint32_t mask, const char *name, size_t len, struct inode *child,
+               uint32_t cookie);
+void fsn_inode(struct inode *ip, uint32_t mask);
+void fsn_self(struct inode *ip, uint32_t mask);    /* MOVE_SELF, DELETE_SELF (its watches end) */
+void fsn_close(struct file *f);
+uint32_t fsn_cookie(void);
+long sys_inotify_init1(int flags);
+long inotify_add(int fd, struct inode *ip, uint32_t mask);
+long sys_inotify_rm_watch(int fd, int wd);
+int inotify_poll(struct file *f);
+long inotify_read(struct file *f, void *buf, uint64_t n);
+long inotify_bytes(struct file *f);
+void inotify_close(struct file *f);
 long sys_timerfd_create(int clock, int flags);
 long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old);
 long sys_timerfd_gettime(int fd, int64_t *its);

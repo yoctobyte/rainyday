@@ -101,7 +101,7 @@ static struct file *new_file(int kind, void *priv, int flags)
     return f;
 }
 
-static long install(int kind, void *priv, int flags)
+long event_install(int kind, void *priv, int flags)
 {
     struct file *f = new_file(kind, priv, flags);
     if (!f) {
@@ -123,7 +123,7 @@ long sys_eventfd2(uint64_t initval, int flags)
         return -ENOMEM;
     e->count = (uint32_t)initval;
     e->semaphore = flags & EFD_SEMAPHORE;
-    return install(FILE_EVENTFD, e, flags);
+    return event_install(FILE_EVENTFD, e, flags);
 }
 
 long sys_timerfd_create(int clock, int flags)
@@ -136,7 +136,7 @@ long sys_timerfd_create(int clock, int flags)
     if (!t)
         return -ENOMEM;
     t->clock = clock == 0 || clock == 8 ? 0 : 1;
-    return install(FILE_TIMERFD, t, flags);
+    return event_install(FILE_TIMERFD, t, flags);
 }
 
 /* signalfd4: a new one (fd -1), or a new mask for one */
@@ -158,7 +158,7 @@ long sys_signalfd4(int fd, const uint64_t *mask, int flags)
     if (!s)
         return -ENOMEM;
     s->mask = m;
-    return install(FILE_SIGNALFD, s, flags);
+    return event_install(FILE_SIGNALFD, s, flags);
 }
 
 long sys_epoll_create1(int flags)
@@ -168,7 +168,7 @@ long sys_epoll_create1(int flags)
     struct epoll *ep = kzalloc(sizeof *ep);
     if (!ep)
         return -ENOMEM;
-    return install(FILE_EPOLL, ep, flags);
+    return event_install(FILE_EPOLL, ep, flags);
 }
 
 /* ---- timers ---- */
@@ -307,6 +307,8 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max);
 int event_poll(struct file *f)
 {
     switch (f->kind) {
+    case FILE_INOTIFY:
+        return inotify_poll(f);
     case FILE_EVENTFD: {
         struct eventfd *e = f->priv;
         return (e->count ? POLLIN : 0) | (e->count < UINT64_MAX - 1 ? POLLOUT : 0);
@@ -359,6 +361,8 @@ long event_read(struct file *f, void *buf, uint64_t n)
 {
     long r;
     switch (f->kind) {
+    case FILE_INOTIFY:
+        return inotify_read(f, buf, n);
     case FILE_EVENTFD: {
         struct eventfd *e = f->priv;
         if (n < 8)
@@ -442,6 +446,8 @@ long event_write(struct file *f, const void *buf, uint64_t n)
 
 void event_close(struct file *f)
 {
+    if (f->kind == FILE_INOTIFY)
+        inotify_close(f);
     if (f->kind == FILE_TIMERFD) {
         unlink_timer(f->priv);
         rearm();
@@ -460,7 +466,8 @@ void event_close(struct file *f)
 long event_name(struct file *f, char *buf, size_t n)
 {
     const char *what = f->kind == FILE_EVENTFD ? "[eventfd]" : f->kind == FILE_TIMERFD ? "[timerfd]" :
-                       f->kind == FILE_SIGNALFD ? "[signalfd]" : "[eventpoll]";
+                       f->kind == FILE_SIGNALFD ? "[signalfd]" : f->kind == FILE_INOTIFY ? "inotify" :
+                       "[eventpoll]";
     int k = ksnprintf(buf, n, "anon_inode:%s", what);
     return k < (int)n ? k : (long)n;
 }

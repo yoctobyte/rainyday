@@ -292,8 +292,11 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         if ((r = may(ip, want)) < 0)
             return r;
     }
-    if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0)
+    if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
         fs_truncate(ip, 0);
+        if (!created)
+            fsn_inode(ip, FSN_MODIFY);
+    }
     struct file *f;
     if ((ip->mode & S_IFMT) == S_IFCHR || (ip->mode & S_IFMT) == S_IFBLK) {
         int err;
@@ -315,6 +318,8 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_close(f);
+    else
+        fsn_inode(ip, FSN_OPEN);
     return fd;
 }
 
@@ -355,7 +360,7 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
-    case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD:
+    case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_INOTIFY:
         return event_read(f, (void *)buf, n);
     case FILE_EPOLL:   return -EINVAL;
     case FILE_BLOCK: {
@@ -368,8 +373,10 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     if ((f->inode->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
     long r = fs_read(f->inode, *off, (void *)buf, n);
-    if (r > 0)
+    if (r > 0) {
         *off += (uint64_t)r;
+        fsn_inode(f->inode, FSN_ACCESS);
+    }
     return r;
 }
 
@@ -388,6 +395,7 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_RTC:     return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
         return event_write(f, (const void *)buf, n);
+    case FILE_INOTIFY: return -EINVAL;
     case FILE_BLOCK: {
         long r = blkdev_rw(*off, (void *)buf, n, 1);
         if (r > 0)
@@ -398,8 +406,10 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     if (f->flags & O_APPEND)
         *off = f->inode->size;
     long r = fs_write(f->inode, *off, (const void *)buf, n);
-    if (r > 0)
+    if (r > 0) {
         *off += (uint64_t)r;
+        fsn_inode(f->inode, FSN_MODIFY);
+    }
     return r;
 }
 
@@ -900,7 +910,10 @@ static long sys_ftruncate(long fd, int64_t size)
         return -EINVAL;
     if (size < 0)
         return -EINVAL;
-    return fs_truncate(f->inode, (uint64_t)size);
+    int r = fs_truncate(f->inode, (uint64_t)size);
+    if (r == 0)
+        fsn_inode(f->inode, FSN_MODIFY);
+    return r;
 }
 
 static long sys_getcwd(uint64_t buf, uint64_t n)
@@ -995,6 +1008,12 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
         if (!user_ok(arg, 4))
             return -EFAULT;
         f->flags = *(int32_t *)arg ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
+        return 0;
+    }
+    if (f->kind == FILE_INOTIFY && req == 0x541B) {     /* FIONREAD */
+        if (!user_ok(arg, 4))
+            return -EFAULT;
+        *(int32_t *)arg = (int32_t)inotify_bytes(f);
         return 0;
     }
     if (f->kind == FILE_BLOCK)
@@ -1585,6 +1604,23 @@ static long sys_timer_gettime(int id, uint64_t its)
     if (!user_ok(its, 32))
         return -EFAULT;
     return ptimer_gettime(id, (int64_t *)its);
+}
+
+/* inotify_add_watch: the path, followed unless IN_DONT_FOLLOW, readable */
+static long sys_inotify_add_watch(int fd, uint64_t path, uint32_t mask)
+{
+    if (!user_path(path))
+        return -EFAULT;
+    if (!fd_get(fd))
+        return -EBADF;
+    struct inode *ip;
+    int r = (mask & 0x02000000) ? fs_lookup_nofollow(current->cwd, (const char *)path, &ip)
+                                : fs_lookup(current->cwd, (const char *)path, &ip);
+    if (r < 0)
+        return r;
+    if ((r = may(ip, 4)) < 0)
+        return r;
+    return inotify_add(fd, ip, mask);
 }
 
 static long sys_alarm(uint64_t sec)
@@ -2366,7 +2402,9 @@ static long sys_truncate(uint64_t path, int64_t size)
         return -EINVAL;
     if ((r = may(ip, 2)) < 0)
         return r;
-    return fs_truncate(ip, (uint64_t)size);
+    if ((r = fs_truncate(ip, (uint64_t)size)) == 0)
+        fsn_inode(ip, FSN_MODIFY);
+    return r;
 }
 
 static long sys_utimensat(long dirfd, uint64_t path, uint64_t times)
@@ -2733,6 +2771,10 @@ static long sys_copy_file_range(long in_fd, uint64_t in_offp, long out_fd, uint6
         if (w < r)
             break;
     }
+    if (done > 0) {
+        fsn_inode(in->inode, FSN_ACCESS);
+        fsn_inode(out->inode, FSN_MODIFY);
+    }
     kfree(buf);
     if (done > 0) {
         if (in_offp)
@@ -2768,8 +2810,12 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
     if (mode & ~1)
         return -EOPNOTSUPP;             /* holes punched, ranges collapsed: not yet */
     uint64_t end = (uint64_t)off + (uint64_t)len;
-    if (!(mode & 1) && end > f->inode->size)
-        return fs_truncate(f->inode, end);
+    if (!(mode & 1) && end > f->inode->size) {
+        int r = fs_truncate(f->inode, end);
+        if (r == 0)
+            fsn_inode(f->inode, FSN_MODIFY);
+        return r;
+    }
     return 0;
 }
 
@@ -3055,6 +3101,10 @@ static long dispatch(struct trapframe *tf)
     case SYS_alarm:          return sys_alarm(a0);
     case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
     case 38:                 return sys_setitimer((int)a0, a1, a2);     /* setitimer */
+    case 253:                return sys_inotify_init1(0);               /* inotify_init */
+    case 294:                return sys_inotify_init1((int)a0);
+    case 254:                return sys_inotify_add_watch((int)a0, a1, (uint32_t)a2);
+    case 255:                return sys_inotify_rm_watch((int)a0, (int)a1);
     case 222:                return sys_timer_create((int)a0, a1, a2);  /* timer_create */
     case 223:                return sys_timer_settime((int)a0, (int)a1, a2, a3);
     case 224:                return sys_timer_gettime((int)a0, a1);
