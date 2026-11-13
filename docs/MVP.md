@@ -1,0 +1,42 @@
+# Gibux MVP
+
+**Goal.** A live image, built from source by pxx alone, that boots in the
+common virtual machines (QEMU/KVM, VirtualBox, VMware; others as they come),
+runs an unmodified Alpine userland on all the CPUs it is given, installs
+itself to a virtual disk with the user's consent, and can rebuild itself
+(kernel and pxx) on itself.
+
+Real PCs are a later target (decided 2026-11-13).
+
+## Acceptance criteria
+
+Each is a test that can be run; the table is the tracker.
+
+| # | Criterion | State |
+|---|---|---|
+| 1 | Kernel and tools built by pxx; gcc and clang only as cross-checks | done |
+| 2 | A bootable live image (ISO, BIOS and UEFI) with the kernel, a BusyBox/Alpine userland with its source, and the installer | open |
+| 3 | Boots and works in QEMU/KVM with virtio devices, and with the devices VirtualBox and VMware present (AHCI disk; e1000, e1000e or vmxnet3 network), first as emulated by QEMU, then in the real hypervisors | virtio only |
+| 4 | Uses all the CPUs it is given (SMP: APIC, ACPI tables) | open |
+| 5 | Unmodified Alpine: `apk add`, ssh in, a C compiler, a few common services | done (QEMU) |
+| 6 | The installer partitions a disk, installs, and the machine boots from it; GPLv2 drivers only as source, built on the machine after consent (see PROVENANCE.md) | open |
+| 7 | Self-hosting: on Gibux, pxx rebuilds pxx (byte-identical) and the Gibux kernel, and that kernel boots | pxx: done; kernel: open |
+| 8 | Stability: the full regression green, and a stress run (parallel builds, many processes) of several hours with no panic | regression: done; stress: open |
+
+## Out of scope for the MVP
+
+Real hardware; graphics and a desktop; Wi-Fi, sound, USB beyond what a VM
+needs; the ESP32; cgroups, io_uring and user namespaces.
+
+## Order of work
+
+1. SMP: the local APIC and I/O APIC, the ACPI tables (MADT), the other
+   CPUs started, and the kernel's locking made safe for them.
+2. Booting from an image: GRUB (multiboot) on a hybrid ISO, BIOS and
+   UEFI; a console on the VGA text screen or framebuffer as well as serial.
+3. The devices of the other hypervisors: AHCI, e1000/e1000e (and
+   vmxnet3). These have public specifications and are small; they are
+   written from the specifications. A compatibility layer for reusing BSD
+   drivers comes with the real-hardware target.
+4. The live image and the installer.
+5. The kernel built on Gibux; the stress run; then the real hypervisors.
