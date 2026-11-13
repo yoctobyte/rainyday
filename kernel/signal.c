@@ -155,7 +155,7 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
     /* an ignored signal is dropped, unless blocked: then it waits, for
        sigtimedwait or sigpending, as on Linux */
     uint64_t h = p->sighand->act[sig].handler;
-    if (sig != SIGKILL && !(p->sig_blocked & SIGBIT(sig)) &&
+    if (sig != SIGKILL && !(p->sig_blocked & SIGBIT(sig)) && !p->tracer &&
         (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
     if (!(p->sig_pending & SIGBIT(sig)))
@@ -277,6 +277,16 @@ static int restartable(long nr)
     return 0;
 }
 
+/* a signal that ends up ignored (or that a tracer suppressed) interrupted
+   a syscall: as on Linux, the call runs again, as if never interrupted */
+static void restart_quietly(struct proc *p, struct trapframe *tf)
+{
+    if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR && restartable(p->sys_nr)) {
+        tf->rax = (uint64_t)p->sys_nr;
+        tf->rip -= 2;
+    }
+}
+
 void signal_deliver(struct trapframe *tf)
 {
     struct proc *p = current;
@@ -291,16 +301,29 @@ void signal_deliver(struct trapframe *tf)
         }
         int sig = lowest(ready);
         p->sig_pending &= ~SIGBIT(sig);
+        if (p->tracer && sig != SIGKILL) {      /* the tracer sees it first */
+            sig = ptrace_signal(sig);
+            if (!sig) {
+                restart_quietly(p, tf);
+                continue;
+            }
+        }
         struct k_sigaction *a = &p->sighand->act[sig];
         if (sig == SIGKILL || a->handler == SIG_DFL) {
-            if (sig != SIGKILL && default_ignored(sig))
+            if (sig != SIGKILL && default_ignored(sig)) {
+                restart_quietly(p, tf);
                 continue;
+            }
             if (sig != SIGKILL && (SIGBIT(sig) & STOPSIGS)) {
                 /* stop here; a syscall the stop interrupted runs again on
                    SIGCONT, as if nothing happened */
                 if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR) {
                     tf->rax = (uint64_t)p->sys_nr;
                     tf->rip -= 2;
+                }
+                if (p->tracer) {        /* a traced group stop: the tracer resumes it */
+                    ptrace_group_stop(sig);
+                    continue;
                 }
                 p->stop_sig = sig;
                 p->state = P_STOPPED;
@@ -310,8 +333,10 @@ void signal_deliver(struct trapframe *tf)
             }
             proc_kill_self(sig);
         }
-        if (a->handler == SIG_IGN)
+        if (a->handler == SIG_IGN) {
+            restart_quietly(p, tf);
             continue;
+        }
         if (!(a->flags & SA_RESTORER)) {
             kprintf("gibux: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
             proc_kill_self(sig);

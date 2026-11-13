@@ -763,6 +763,11 @@ static long sys_getdents64(long fd, uint64_t buf, uint64_t n)
         } else if (d) {
             name = d->name;
             ip = d->inode;
+            if (ip->hidden) {
+                d = d->next;
+                f->off++;
+                continue;
+            }
         } else {
             break;
         }
@@ -3494,8 +3499,22 @@ static long dispatch(struct trapframe *tf);
 
 long syscall_dispatch(struct trapframe *tf)
 {
+    struct proc *me = current;
+    me->orig_rax = tf->rax;
+    long r;
+    if (me->pt_flags & (PT_SYSCALL | PT_STEP)) {    /* traced: stops around the call */
+        if (ptrace_syscall_enter(tf))
+            r = (long)tf->rax;          /* skipped: what the tracer left there */
+        else
+            r = dispatch(tf);
+        tf->rax = (uint64_t)r;
+        ptrace_syscall_exit(tf);
+        r = (long)tf->rax;
+        me->orig_rax = (uint64_t)-1;
+        return r;
+    }
     uint64_t nr = tf->rax, a0 = tf->rdi, a1 = tf->rsi, a2 = tf->rdx;
-    long r = dispatch(tf);
+    r = dispatch(tf);
     if (trace_name && r < 0 && r > -4096 && current &&
         (strcmp(trace_name, "all") == 0 || strcmp(trace_name, current->name) == 0))
     {
@@ -3861,6 +3880,9 @@ static long dispatch(struct trapframe *tf)
     case 299:                return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, a4, 1);   /* recvmmsg */
     case 153:                return sys_vhangup();
     case 312:                return sys_kcmp((int)a0, (int)a1, (int)a2, a3, a4);
+    case 101:                return sys_ptrace((long)a0, (int)a1, a2, a3);
+    case 310:                return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
+    case 311:                return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
     case 334:                                   /* rseq */
     case SYS_getuid:         return current->uid;
     case SYS_getgid:         return current->gid;

@@ -9,13 +9,17 @@
 #define VMALLOC_BASE    0xFFFFC00000000000  /* kmalloc's large blocks: PML4 slot 384 */
 #define VMALLOC_SIZE    0x0000008000000000  /* one PML4 slot, 512 GiB */
 
-/* GDT order is fixed by SYSCALL/SYSRET: STAR[47:32] = KERNEL_CS (SS = +8),
-   STAR[63:48] = KERNEL_DS, so SYSRET loads SS = +8, CS = +16. */
-#define KERNEL_CS       0x08
-#define KERNEL_DS       0x10
-#define USER_DS         0x1B                /* 0x18 | RPL 3 */
-#define USER_CS         0x23                /* 0x20 | RPL 3 */
-#define TSS_SEL         0x28
+/* Linux's GDT layout, since user mode sees the selectors (in its signal
+   frames, in ptrace's registers; a debugger tells 64-bit code from 32-bit
+   by CS 0x33 against 0x23). SYSCALL/SYSRET fix the order: STAR[47:32] =
+   KERNEL_CS (SS = +8), STAR[63:48] = USER32_CS, so SYSRET loads SS = +8,
+   CS = +16 (64-bit). */
+#define KERNEL_CS       0x10
+#define KERNEL_DS       0x18
+#define USER32_CS       0x23                /* 0x20 | RPL 3: 32-bit code */
+#define USER_DS         0x2B                /* 0x28 | RPL 3 */
+#define USER_CS         0x33                /* 0x30 | RPL 3: 64-bit code */
+#define TSS_SEL         0x40
 
 #define USER_TOP        0x0000800000000000  /* end of the lower half */
 #define USER_STACK_TOP  0x00007FFFFFFFF000

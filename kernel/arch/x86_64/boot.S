@@ -138,6 +138,7 @@ start64:                                /* the higher half */
         .balign 8
 boot_gdt:
         .quad 0                         /* null */
+        .quad 0                         /* (unused: KERNEL_CS is 0x10, as on Linux) */
         .quad 0x00AF9A000000FFFF        /* KERNEL_CS: 64-bit code, ring 0 */
         .quad 0x00CF92000000FFFF        /* KERNEL_DS: data, ring 0 */
 boot_gdt_end:

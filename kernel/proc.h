@@ -121,6 +121,19 @@ struct proc {
     uint64_t clear_child_tid;   /* zeroed and futex-woken when the thread exits */
     uint64_t robust_head;       /* set_robust_list: its futexes, told when it dies */
     uint64_t set_child_tid;     /* CLONE_CHILD_SETTID: written by the child, first thing */
+    /* ptrace (ptrace.c) */
+    int tracer;                 /* the tracing thread's id; 0: not traced */
+    int pt_flags;               /* PT_* */
+    uint32_t pt_opts;           /* PTRACE_O_* */
+    uint64_t pt_msg;            /* PTRACE_GETEVENTMSG */
+    int pt_stopped, pt_kind;    /* in a ptrace-stop, and which (PTS_*) */
+    int pt_status, pt_reported; /* the wait status of the stop; told to the tracer */
+    int pt_resume, pt_data;     /* the tracer's go, and the signal it lets through */
+    int pt_sig, pt_si_set;      /* a signal-delivery-stop's signal; SETSIGINFO done */
+    struct ksiginfo pt_si;      /* and its siginfo */
+    uint64_t orig_rax;          /* the syscall number (-1: not in one) */
+    uint64_t pt_args[1];
+    uint64_t pt_dr[8];          /* the debug registers, as PEEKUSER sees them */
     int pgid, sid;
     enum proc_state state;
     struct proc *parent;
@@ -205,6 +218,7 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /*
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
 int uvm_fault(struct proc *p, uint64_t va, int write);
+long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
 int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max);
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
@@ -242,6 +256,33 @@ long ptimer_getoverrun(int id);
 long ptimer_delete(int id);
 void ptimer_drop(int tgid);
 void ptimer_tick(void);
+/* ptrace.c */
+#define PT_SEIZED    1
+#define PT_SYSCALL   2
+#define PT_STEP      4
+#define PT_INTERRUPT 8
+#define PT_LISTEN    16
+#define PTS_SIGNAL         1
+#define PTS_GROUP          2
+#define PTS_SYSCALL_ENTRY  3
+#define PTS_SYSCALL_EXIT   4
+#define PTS_EVENT          5
+struct trapframe;
+long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data);
+long sys_process_vm(int pid, uint64_t liov, uint64_t lcnt, uint64_t riov, uint64_t rcnt,
+                    uint64_t flags, int write);
+int ptrace_may_access(struct proc *q);
+void ptrace_notify(struct proc *p, int code, int status);
+int ptrace_stop(int kind, int status);
+int ptrace_event(int event, uint64_t msg);
+int ptrace_signal(int sig);
+void ptrace_group_stop(int sig);
+int ptrace_syscall_enter(struct trapframe *tf);
+void ptrace_syscall_exit(struct trapframe *tf);
+void ptrace_user_return(struct trapframe *tf);
+int ptrace_fork(struct proc *p, struct proc *c, uint64_t flags);
+void ptrace_exit(struct proc *p, int wstatus);
+void ptrace_exec(int old_tid);
 /* ipc.c: System V IPC; pointers are kernel-checked by the callers */
 long sys_shmget(int32_t key, uint64_t size, int flag);
 long sys_shmat(int id, uint64_t addr, int flag);

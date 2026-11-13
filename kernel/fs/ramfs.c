@@ -330,6 +330,8 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
     if (ip->ops)
         return ip->ops->read(ip, off, buf, n);
+    if (ip->rw)
+        return ip->rw(ip, off, buf, n, 0);
     if (ip->gen) {
         char *g = kmalloc(GEN_MAX);
         if (!g)
@@ -406,6 +408,8 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
 {
     if (ip->ops)
         return ip->ops->write(ip, off, buf, n);
+    if (ip->rw)
+        return ip->rw(ip, off, (void *)buf, n, 1);
     if (n == 0)
         return 0;
     if (fs_ensure_pages(ip, PAGE_ROUND_UP(off + n) / PAGE_SIZE) < 0)

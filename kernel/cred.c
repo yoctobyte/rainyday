@@ -267,9 +267,12 @@ long sys_getresid(int group, uint64_t a, uint64_t b, uint64_t c)
    id becomes the file's; otherwise the saved ids take the effective ones */
 void cred_exec(struct proc *p, struct inode *ip)
 {
-    if ((ip->mode & S_ISUID))
+    /* traced by someone without the power: the program runs, as the caller */
+    struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
+    int plain = t && t->euid != 0;
+    if ((ip->mode & S_ISUID) && !plain)
         p->euid = ip->uid;
-    if ((ip->mode & S_ISGID) && (ip->mode & 010))
+    if ((ip->mode & S_ISGID) && (ip->mode & 010) && !plain)
         p->egid = ip->gid;
     p->suid = p->euid;
     p->sgid = p->egid;

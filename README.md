@@ -76,9 +76,11 @@ From the top:
     gcc -O2 -static -o splicetest user/splicetest.c  # splice, tee, vmsplice: "splicetest: ok"
     gcc -O2 -static -pthread -o misctest user/misctest.c  # close_range, openat2 resolve flags, mmsg, kcmp, robust mutexes: "misctest: ok"
     gcc -O2 -static -o systest user/systest.c        # sched_* (FIFO honoured), mlock, membarrier, preadv, copy_file_range, fallocate: "systest: ok"
+    gcc -O2 -static -pthread -o ptracetest user/ptracetest.c   # ptrace (stops, regs, breakpoints, events), process_vm_*, /proc/<pid>/mem and task/: "ptracetest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     FSTYPE=ext4 UNITS="./inotest ./systest" tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # tests that take a directory, on ext4
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf
+    SPACE=600 CMDS='apk add strace gdb; strace -f ls; gdb -batch -ex starti -ex "b exit" -ex c -ex bt --args /bin/busybox true' WAIT=400 tools/alpineboot.sh kernel/build/gcc/gibux.elf
 
 `FSTYPE=ext4` also works for `roottest.sh` and `alpineboot.sh`: the image is
 made with mke2fs's ext4 defaults (extents, 64-bit descriptors, flex_bg,

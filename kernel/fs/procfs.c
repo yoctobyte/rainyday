@@ -8,6 +8,7 @@
 #include "../mm.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../kmalloc.h"
 
 extern uint64_t boot_epoch;
 #include "../tty.h"
@@ -293,11 +294,20 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     uint64_t vsize, rss;
     mem_usage(p, &vsize, &rss);
     static const char *const names[] = { "X (dead)", "X (dead)", "R (running)", "R (running)",
-                                         "S (sleeping)", "Z (zombie)" };
-    APPEND("Name:\t%s\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\n", p->name,
-           names[p->state], p->pid, p->pid, p->parent ? p->parent->pid : 0);
-    APPEND("Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n");
-    APPEND("VmSize:\t%8lu kB\nVmRSS:\t%8lu kB\nThreads:\t1\n", vsize >> 10, rss * 4);
+                                         "S (sleeping)", "Z (zombie)", "T (stopped)" };
+    const char *state = p->pt_stopped ? "t (tracing stop)" :
+                        (unsigned)p->state < sizeof names / sizeof names[0] ? names[p->state] : "?";
+    struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
+    int threads = 0;
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].tgid == p->tgid)
+            threads++;
+    APPEND("Name:\t%s\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\n", p->name,
+           state, p->tgid, p->pid, p->parent ? p->parent->pid : 0, t ? t->tgid : 0);
+    APPEND("Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n", p->uid, p->euid, p->suid, p->fsuid,
+           p->gid, p->egid, p->sgid, p->fsgid);
+    APPEND("VmSize:\t%8lu kB\nVmRSS:\t%8lu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
+           threads ? threads : 1);
     APPEND("SigPnd:\t%016lx\nSigBlk:\t%016lx\n", p->sig_pending, p->sig_blocked);
     return len;
 }
@@ -445,6 +455,48 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
     return -1;
 }
 
+/* /proc/<pid>/task: the process's threads, each its /proc/<tid> */
+static int task_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    int tid = 0;
+    if (len == 0 || len > 9)
+        return -ENOENT;
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] < '0' || name[i] > '9')
+            return -ENOENT;
+        tid = tid * 10 + (name[i] - '0');
+    }
+    struct proc *t = proc_find(tid);
+    if (!t || t->state == P_UNUSED || t->state == P_EMBRYO || t->tgid != dir->arg)
+        return -ENOENT;
+    char path[16];
+    ksnprintf(path, sizeof path, "%d", tid);
+    return fs_lookup(mount_procroot(), path, out);
+}
+
+static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
+                     uint32_t *mode)
+{
+    uint64_t seen = 0;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *t = &procs[i];
+        if (t->state == P_UNUSED || t->state == P_EMBRYO || t->tgid != dir->arg)
+            continue;
+        if (seen++ == index) {
+            char path[16];
+            struct inode *ip;
+            ksnprintf(path, sizeof path, "%d", t->pid);
+            if (fs_lookup(mount_procroot(), path, &ip) < 0)
+                return -1;
+            ksnprintf(name, n, "%d", t->pid);
+            *ino = ip->ino;
+            *mode = S_IFDIR;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static void add_entries(struct proc *p);
 static void remove_entries(int pid);
 
@@ -477,7 +529,43 @@ void procfs_init(void)
 }
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
-                                         "limits", "exe", "cwd" };
+                                         "limits", "exe", "cwd", "mem" };
+#define MEM_FILE 9
+
+/* /proc/<pid>/mem: the process's memory, at the offset that is its address,
+   for those who may trace it; writes go through as a debugger's do (to
+   read-only text too). Nothing there: EIO. */
+static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *q = proc_find(ip->arg);
+    if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
+        return n ? -EIO : 0;
+    if (!ptrace_may_access(q))
+        return -EACCES;
+    long done = 0;
+    char *k = kmalloc(PAGE_SIZE);
+    if (!k)
+        return -ENOMEM;
+    while ((uint64_t)done < n) {
+        uint64_t chunk = n - (uint64_t)done < PAGE_SIZE ? n - (uint64_t)done : PAGE_SIZE;
+        long r;
+        if (write) {
+            memcpy(k, (char *)buf + done, chunk);
+            r = uvm_access(q, off + (uint64_t)done, k, chunk, 1, 1);
+        } else {
+            r = uvm_access(q, off + (uint64_t)done, k, chunk, 0, 1);
+            if (r > 0)
+                memcpy((char *)buf + done, k, (size_t)r);
+        }
+        if (r <= 0)
+            break;
+        done += r;
+        if ((uint64_t)r < chunk)
+            break;
+    }
+    kfree(k);
+    return done ? done : n ? -EIO : 0;
+}
 #define FIRST_LINK 7                    /* exe and cwd are symlinks */
 
 void procfs_add(struct proc *p)
@@ -515,12 +603,20 @@ static void add_entries(struct proc *p)
     ksnprintf(path, sizeof path, "%d", p->pid);
     if (fs_create(mount_procroot(), path, S_IFDIR | 0555, &ip) < 0)
         return;
+    ip->hidden = p->pid != p->tgid;
     long (*gens[])(struct inode *, char *, size_t) = {
         gen_pid_stat, gen_pid_statm, gen_pid_status, gen_pid_cmdline, gen_pid_comm,
         gen_pid_maps, gen_pid_limits, gen_pid_exe, gen_pid_cwd,
     };
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
         ksnprintf(path, sizeof path, "%d/%s", p->pid, pid_files[i]);
+        if (i == MEM_FILE) {
+            if (fs_create(mount_procroot(), path, S_IFREG | 0600, &ip) == 0) {
+                ip->rw = pid_mem;
+                ip->arg = p->pid;
+            }
+            continue;
+        }
         mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
     }
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
@@ -528,6 +624,12 @@ static void add_entries(struct proc *p)
         ip->dyn_lookup = fd_lookup;
         ip->dyn_list = fd_list;
         ip->arg = p->pid;
+    }
+    ksnprintf(path, sizeof path, "%d/task", p->pid);
+    if (fs_create(mount_procroot(), path, S_IFDIR | 0555, &ip) == 0) {
+        ip->dyn_lookup = task_lookup;
+        ip->dyn_list = task_list;
+        ip->arg = p->tgid;
     }
 }
 
@@ -546,6 +648,8 @@ static void remove_entries(int pid)
         fs_unlink(mount_procroot(), path);
     }
     ksnprintf(path, sizeof path, "%d/fd", pid);
+    fs_rmdir(mount_procroot(), path);
+    ksnprintf(path, sizeof path, "%d/task", pid);
     fs_rmdir(mount_procroot(), path);
     ksnprintf(path, sizeof path, "%d", pid);
     fs_rmdir(mount_procroot(), path);

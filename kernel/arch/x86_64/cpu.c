@@ -35,7 +35,7 @@ struct table_ptr {
 } __attribute__((packed));
 
 static struct tss tss;
-static uint64_t gdt[7];
+static uint64_t gdt[10];
 static struct idt_gate idt[256];
 
 extern uint64_t isr_table[48];
@@ -48,14 +48,17 @@ static void load_gdt(void)
     uint64_t limit = sizeof tss - 1;
 
     gdt[0] = 0;
-    gdt[1] = 0x00AF9A000000FFFF;    /* KERNEL_CS: 64-bit code, DPL 0 */
-    gdt[2] = 0x00CF92000000FFFF;    /* KERNEL_DS: data, DPL 0 */
-    gdt[3] = 0x00CFF2000000FFFF;    /* USER_DS:   data, DPL 3 */
-    gdt[4] = 0x00AFFA000000FFFF;    /* USER_CS:   64-bit code, DPL 3 */
+    gdt[1] = 0;                     /* (Linux's 32-bit kernel code) */
+    gdt[2] = 0x00AF9A000000FFFF;    /* KERNEL_CS: 64-bit code, DPL 0 */
+    gdt[3] = 0x00CF92000000FFFF;    /* KERNEL_DS: data, DPL 0 */
+    gdt[4] = 0x00CFFA000000FFFF;    /* USER32_CS: 32-bit code, DPL 3 */
+    gdt[5] = 0x00CFF2000000FFFF;    /* USER_DS:   data, DPL 3 */
+    gdt[6] = 0x00AFFA000000FFFF;    /* USER_CS:   64-bit code, DPL 3 */
+    gdt[7] = 0;
     /* TSS_SEL: a 16-byte system descriptor, type 9 (available 64-bit TSS) */
-    gdt[5] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
+    gdt[8] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
            | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
-    gdt[6] = base >> 32;
+    gdt[9] = base >> 32;
 
     struct table_ptr ptr = { sizeof gdt - 1, (uint64_t)gdt };
     __asm__ volatile ("lgdt %0" : : "m"(ptr));
@@ -91,6 +94,8 @@ static void load_idt(void)
 {
     for (int i = 0; i < 48; i++)
         set_gate(i, isr_table[i]);
+    idt[3].type_attr = 0xEE;            /* int3 and into: user mode may raise them */
+    idt[4].type_attr = 0xEE;
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));
 }
@@ -98,7 +103,7 @@ static void load_idt(void)
 static void init_syscall(void)
 {
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);  /* SCE (boot.S sets it too) */
-    wrmsr(MSR_STAR, ((uint64_t)KERNEL_DS << 48) | ((uint64_t)KERNEL_CS << 32));
+    wrmsr(MSR_STAR, ((uint64_t)USER32_CS << 48) | ((uint64_t)KERNEL_CS << 32));
     wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
     /* clear on entry: IF, TF, DF, AC */
     wrmsr(MSR_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
@@ -159,6 +164,8 @@ static void dump(struct trapframe *tf)
 void trap(struct trapframe *tf)
 {
     int user = (tf->cs & 3) != 0;
+    if (user && current)
+        current->orig_rax = (uint64_t)-1;      /* not a syscall */
     if (tf->vector >= 32 && tf->vector < 48) {
         irq_handle((int)tf->vector - 32, user);
     } else if (tf->vector == 14 && current && read_cr2() < USER_TOP &&
@@ -168,7 +175,13 @@ void trap(struct trapframe *tf)
     } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
         int sig = fault_signal(tf->vector);
         struct k_sigaction *a = &current->sighand->act[sig];
-        if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
+        if (user && current->tracer) {
+            /* the tracer sees the fault; the signal must not be blocked or
+               ignored, or the instruction would fault again unseen */
+            current->sig_blocked &= ~SIGBIT(sig);
+            if (a->handler == SIG_IGN)
+                a->handler = SIG_DFL;
+        } else if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
             kprintf("gibux: pid %d (%s): %s at rip %#lx", current->pid, current->name,
                     sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
                     tf->rip);
@@ -179,6 +192,8 @@ void trap(struct trapframe *tf)
         }
         struct ksiginfo k = { 0, 0, 0, 0, 0, 0 };
         k.code = sig == SIGSEGV ? 1 : sig == SIGFPE ? 1 : sig == SIGILL ? 2 : SI_KERNEL;
+        if (tf->vector == 1)
+            k.code = 2;                 /* TRAP_TRACE: a single step */
         if (tf->vector == 14) {         /* SEGV_ACCERR for a page that is there */
             k.code = (tf->error & 1) ? 2 : 1;
             k.addr = read_cr2();

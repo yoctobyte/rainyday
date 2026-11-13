@@ -155,6 +155,60 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
     return 0;
 }
 
+/* Another process's memory (ptrace, process_vm_readv): n bytes at va, to or
+   from the kernel buffer buf. Pages come in as its own faults would bring
+   them. force (ptrace's POKETEXT) writes a private page the region does
+   not allow writing, as a copy of its own, read-only still. Returns the
+   bytes done, or -1 if none could be. */
+long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force)
+{
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t a = va + done, page = PAGE_ROUND_DOWN(a);
+        uint64_t chunk = PAGE_SIZE - (a - page);
+        if (chunk > n - done)
+            chunk = n - done;
+        struct vma *v = uvm_find(t, a);
+        if (!v || a >= USER_TOP)
+            break;
+        int may_write = (v->prot & PROT_WRITE) != 0;
+        if (!force && (v->prot == 0 || (write && !may_write) || (!write && !(v->prot & PROT_READ))))
+            break;
+        if (write && !may_write && v->shared)
+            break;                      /* not even a debugger writes a shared file's text */
+        uint64_t e = vm_entry(t->mm->pml4, page);
+        if (!(e & PTE_P) || (write && may_write && !(e & PTE_W))) {
+            int prot = v->prot;
+            v->prot |= PROT_READ;       /* (PROT_NONE pages, for a debugger) */
+            int r = uvm_fault(t, a, write && may_write);
+            v->prot = prot;
+            if (r < 0)
+                break;
+            e = vm_entry(t->mm->pml4, page);
+        }
+        uint64_t pa = PTE_ADDR(e);
+        if (write && !may_write && (frame_refs(pa) > 1 || v->ip)) {
+            uint64_t npa = frame_alloc();   /* the debugger's own copy of the page */
+            if (!npa)
+                break;
+            memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
+            vm_unmap(t->mm->pml4, page);
+            frame_free(pa);
+            if (vm_map(t->mm->pml4, page, npa, e & (PTE_U | PTE_W | PTE_P)) < 0) {
+                frame_free(npa);
+                break;
+            }
+            pa = npa;
+        }
+        if (write)
+            memcpy((char *)P2V(pa) + (a - page), (const char *)buf + done, chunk);
+        else
+            memcpy((char *)buf + done, (const char *)P2V(pa) + (a - page), chunk);
+        done += chunk;
+    }
+    return done ? (long)done : -1;
+}
+
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
 {
     if (va >= USER_TOP || n > USER_TOP - va)

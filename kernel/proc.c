@@ -192,8 +192,7 @@ static void vfork_release(struct proc *p)
 
 static void proc_free(struct proc *p)
 {
-    if (p->pid == p->tgid)
-        procfs_remove(p->pid);
+    procfs_remove(p->pid);
     fdt_put(p->fdt);
     p->fdt = 0;
     sighand_put(p->sighand);
@@ -370,6 +369,8 @@ void user_return(struct trapframe *tf)
         need_resched = 0;
         yield();
     }
+    if (p->pt_flags & PT_INTERRUPT)
+        ptrace_user_return(tf);
     signal_deliver(tf);
 }
 
@@ -456,6 +457,7 @@ static void do_exit(int wstatus, int group)
         kprintf("trace: %d %s: exit %s %d\n", p->pid, p->name,
                 (wstatus & 0x7F) ? "signal" : "status",
                 (wstatus & 0x7F) ? (wstatus & 0x7F) : (wstatus >> 8) & 0xFF);
+    ptrace_exit(p, wstatus);
     robust_exit(p);
     /* a thread's exit wakes whoever joins it */
     if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
@@ -489,8 +491,13 @@ static void do_exit(int wstatus, int group)
     }
     p->exit_status = wstatus;
     p->state = P_ZOMBIE;
-    if (p != l || !p->parent)
-        p->reap_self = 1;               /* a thread: nobody waits for it */
+    if ((p != l || !p->parent) && !p->tracer)
+        p->reap_self = 1;               /* a thread: nobody waits for it (but a tracer) */
+    if (p->tracer) {
+        int sig = wstatus & 0x7F;
+        ptrace_notify(p, !sig ? 1 : (wstatus & 0x80) ? 3 : 2,
+                      !sig ? (wstatus >> 8) & 0xFF : sig);
+    }
     if (!last) {
         sched();
         panic("a zombie ran");
@@ -600,6 +607,23 @@ struct waited {
 #define CLD_CONTINUED 6
 
 /* wait4 and waitid: 0 with w->pid 0 when WNOHANG finds nothing ready */
+/* is q traced by a thread of me's process */
+static int traced_by(struct proc *q, struct proc *me)
+{
+    struct proc *t = proc_find(q->tracer);
+    return t && t->state != P_UNUSED && t->tgid == me->tgid;
+}
+
+/* the rusage a stop or a continue reports: the child's times so far */
+static void ru_of(void *ru, struct proc *q)
+{
+    if (!ru)
+        return;
+    uint64_t u, s;
+    proc_times(q, &u, &s);
+    rusage_fill(ru, u + q->cutime, s + q->cstime);
+}
+
 static long do_wait(int pid, int options, struct waited *w, void *ru)
 {
     struct proc *me = current, *p = proc_leader(current);
@@ -607,11 +631,44 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
         int have = 0;
         for (int i = 0; i < NPROC; i++) {
             struct proc *q = &procs[i];
-            if (q->state == P_UNUSED || q->state == P_EMBRYO || q->parent != p ||
-                !wait_match(q, pid, p))
+            if (q->state == P_UNUSED || q->state == P_EMBRYO || !wait_match(q, pid, p))
+                continue;
+            int mine = q->tracer && traced_by(q, me);
+            if (mine) {                 /* a tracee: its stops, and its exit, first */
+                have = 1;
+                w->uid = q->uid;
+                if (q->pt_stopped && !q->pt_reported && q->state != P_ZOMBIE) {
+                    if (!(options & WNOWAIT))
+                        q->pt_reported = 1;
+                    w->pid = q->pid;
+                    w->status = q->pt_status;
+                    w->code = 4;        /* CLD_TRAPPED */
+                    ru_of(ru, q);
+                    return 0;
+                }
+                if (q->state == P_ZOMBIE && q->parent != p && (options & WEXITED) &&
+                    !(q->pid == q->tgid && group_alive(q->tgid, q))) {
+                    w->pid = q->pid;
+                    w->status = q->exit_status;
+                    int sig = q->exit_status & 0x7F;
+                    w->code = !sig ? CLD_EXITED : (q->exit_status & 0x80) ? CLD_DUMPED : CLD_KILLED;
+                    ru_of(ru, q);
+                    if (!(options & WNOWAIT)) {
+                        q->tracer = 0;
+                        if (!q->parent)
+                            proc_free(q);       /* a thread: the tracer reaps it */
+                        else
+                            wakeup(q->parent);  /* now its parent may */
+                    }
+                    return 0;
+                }
+            }
+            if (q->parent != p)
                 continue;
             have = 1;
             w->uid = q->uid;
+            if (q->state == P_ZOMBIE && q->tracer && !mine)
+                continue;               /* its tracer hears of it first */
             if (q->state == P_ZOMBIE && !group_alive(q->tgid, q) && (options & WEXITED)) {
                 w->pid = q->pid;
                 w->status = q->exit_status;
@@ -634,6 +691,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                 w->pid = q->pid;
                 w->status = (q->stop_sig << 8) | 0x7F;
                 w->code = CLD_STOPPED;
+                ru_of(ru, q);
                 return 0;
             }
             if (q->job_report == JOB_CONTINUED && (options & WCONTINUED)) {
@@ -642,6 +700,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                 w->pid = q->pid;
                 w->status = 0xFFFF;
                 w->code = CLD_CONTINUED;
+                ru_of(ru, q);
                 return 0;
             }
         }
@@ -802,6 +861,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     if (flags & CLONE_THREAD) {
         c->tgid = p->tgid;
         c->parent = 0;                  /* threads are not waited for */
+        procfs_add(c);                  /* /proc/<tid>, there but not listed */
     } else {
         c->parent = (flags & CLONE_PARENT) ? l->parent : l;
         procfs_add(c);
@@ -851,6 +911,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     if (flags & CLONE_CHILD_CLEARTID)
         c->clear_child_tid = ctid;
     int pid = c->pid;
+    c->tf->rflags &= ~(uint64_t)0x100;  /* a parent's single step is not the child's */
+    int event = ptrace_fork(p, c, flags);
     if (flags & CLONE_PIDFD) {
         long fd = pidfd_create(pid, 0);
         *(int32_t *)pidfd = fd < 0 ? -1 : (int32_t)fd;  /* (the child runs regardless) */
@@ -860,11 +922,15 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
         p->vfork_done = 0;
     }
     c->state = P_RUNNABLE;
+    if (event)
+        ptrace_event(event, (uint64_t)pid);
     if (flags & CLONE_VFORK) {
         /* the parent waits until the child has exec'd or exited */
         while (!p->vfork_done)
             if (sleep_on(&p->vfork_done) < 0)
                 break;
+        if (event)
+            ptrace_event(5, (uint64_t)pid);     /* PTRACE_EVENT_VFORK_DONE */
     }
     return pid;
 }
@@ -1131,6 +1197,10 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
     fxrstor(fx_clean);
     start_user(p, entry, user_rsp);
     r = 0;
+    if (p->tracer) {
+        fxsave(p->fx);                  /* the tracer reads the new image's state */
+        ptrace_exec(p->pid);
+    }
 out:
     kfree(sb);
     kfree(xargv);

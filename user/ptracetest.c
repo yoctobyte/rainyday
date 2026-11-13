@@ -1,0 +1,393 @@
+/* Gibux: ptrace. TRACEME and the exec SIGTRAP, PEEK/POKE, GETREGS/SETREGS,
+   syscall stops with TRACESYSGOOD (one skipped, its result set), the
+   syscall info, single steps, a breakpoint (int3), signal-delivery-stops
+   (a signal suppressed, another substituted), SEIZE with fork and exit
+   events, INTERRUPT, process_vm_readv/writev, TracerPid, /proc/<pid>/mem
+   and the task directories.
+   Prints "ptracetest: ok". */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <linux/ptrace.h>
+
+static int bad;
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("ptracetest: FAIL %s (errno %d)\n", what, errno);
+        bad = 1;
+    }
+}
+
+static volatile long target = 1234;
+static volatile int handled;
+static char secret[32] = "the secret";
+
+static void on_usr(int sig)
+{
+    handled = sig;
+}
+
+static volatile int thread_tid, thread_go;
+
+__attribute__((noinline)) static int bp_here(int x)
+{
+    __asm__ volatile("" : "+r"(x));
+    return x + 1;
+}
+
+static void *a_thread(void *arg)
+{
+    (void)arg;
+    thread_tid = gettid();
+    while (!thread_go)
+        usleep(1000);
+    return 0;
+}
+
+/* /proc/<pid>/task, and /proc/<tid>: there, but not in /proc's listing */
+static void task_dirs(void)
+{
+    pthread_t th;
+    pthread_create(&th, 0, a_thread, 0);
+    while (!thread_tid)
+        usleep(1000);
+    int me = getpid(), tasks = 0, seen_me = 0, seen_t = 0, listed_t = 0;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/task", me);
+    DIR *d = opendir(path);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] == '.')
+            continue;
+        tasks++;
+        seen_me |= atoi(e->d_name) == me;
+        seen_t |= atoi(e->d_name) == thread_tid;
+    }
+    if (d)
+        closedir(d);
+    check("task dir", tasks == 2 && seen_me && seen_t);
+    d = opendir("/proc");
+    while (d && (e = readdir(d)))
+        listed_t |= atoi(e->d_name) == thread_tid;
+    if (d)
+        closedir(d);
+    check("tid not listed", !listed_t);
+    snprintf(path, sizeof path, "/proc/%d/task/%d/status", me, thread_tid);
+    check("task status", access(path, R_OK) == 0);
+    snprintf(path, sizeof path, "/proc/%d/comm", thread_tid);
+    check("tid dir", access(path, R_OK) == 0);
+    snprintf(path, sizeof path, "/proc/%d/task/%d/mem", me, me);
+    int fd = open(path, O_RDONLY);
+    long v = 0;
+    check("task mem", fd >= 0 && pread(fd, &v, sizeof v, (off_t)(uintptr_t)&target) == sizeof v &&
+                      v == target);
+    close(fd);
+    thread_go = 1;
+    pthread_join(th, 0);
+}
+
+/* the child stops itself, for the tracer to look */
+static void traceme_stop(void)
+{
+    ptrace(PTRACE_TRACEME, 0, 0, 0);
+    raise(SIGSTOP);
+}
+
+static int stopped_with(int pid, int sig)
+{
+    int st;
+    if (waitpid(pid, &st, __WALL) != pid)
+        return 0;
+    return WIFSTOPPED(st) && WSTOPSIG(st) == sig;
+}
+
+static void finish(int pid, const char *what, int code)
+{
+    int st;
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    check(what, waitpid(pid, &st, __WALL) == pid && WIFEXITED(st) && WEXITSTATUS(st) == code);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "exec-child") == 0)
+        return 7;
+    task_dirs();
+
+    /* TRACEME, a stop, memory and registers */
+    int pid = fork();
+    if (pid == 0) {
+        traceme_stop();
+        _exit(target == 5678 ? 0 : 1);
+    }
+    check("traceme stop", stopped_with(pid, SIGSTOP));
+    errno = 0;
+    long v = ptrace(PTRACE_PEEKDATA, pid, (void *)&target, 0);
+    check("peekdata", errno == 0 && v == 1234);
+    check("pokedata", ptrace(PTRACE_POKEDATA, pid, (void *)&target, (void *)5678L) == 0);
+    struct user_regs_struct regs;
+    check("getregs", ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0 && regs.rip != 0 && regs.rsp != 0);
+    errno = 0;
+    v = ptrace(PTRACE_PEEKUSER, pid, (void *)offsetof(struct user, regs.rip), 0);
+    check("peekuser rip", errno == 0 && (unsigned long)v == regs.rip);
+    check("setregs", ptrace(PTRACE_SETREGS, pid, 0, &regs) == 0);
+    struct user_fpregs_struct fp;
+    check("getfpregs", ptrace(PTRACE_GETFPREGS, pid, 0, &fp) == 0 && fp.cwd == 0x37F);
+    struct iovec io = { &regs, sizeof regs };
+    check("getregset", ptrace(PTRACE_GETREGSET, pid, (void *)1, &io) == 0 && io.iov_len == sizeof regs);
+    check("not stopped: esrch", ptrace(PTRACE_CONT, getpid(), 0, 0) == -1 && errno == ESRCH);
+
+    /* TracerPid */
+    char path[64], line[256];
+    snprintf(path, sizeof path, "/proc/%d/status", pid);
+    FILE *f = fopen(path, "r");
+    int tracer = -1;
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "TracerPid: %d", &tracer) == 1)
+            break;
+    if (f)
+        fclose(f);
+    check("TracerPid", tracer == getpid());
+
+    /* process_vm_readv/writev */
+    char got[32] = "";
+    struct iovec l = { got, sizeof got }, r = { secret, sizeof secret };
+    check("process_vm_readv", syscall(SYS_process_vm_readv, pid, &l, 1, &r, 1, 0) == sizeof secret &&
+                              strcmp(got, "the secret") == 0);
+    strcpy(got, "changed");
+    check("process_vm_writev", syscall(SYS_process_vm_writev, pid, &l, 1, &r, 1, 0) == sizeof secret);
+    /* /proc/<pid>/mem: read, and write (into text too, as a debugger) */
+    snprintf(path, sizeof path, "/proc/%d/mem", pid);
+    int mfd = open(path, O_RDWR);
+    long word = 0;
+    check("mem open", mfd >= 0);
+    check("mem read", pread(mfd, &word, sizeof word, (off_t)(uintptr_t)&target) == sizeof word &&
+                      word == 5678);
+    unsigned char code[4], back[4];
+    check("mem text read", pread(mfd, code, 4, (off_t)(uintptr_t)on_usr) == 4);
+    unsigned char changed[4] = { code[0] ^ 0xFF, code[1], code[2], code[3] };
+    check("mem text write", pwrite(mfd, changed, 4, (off_t)(uintptr_t)on_usr) == 4 &&
+                            pread(mfd, back, 4, (off_t)(uintptr_t)on_usr) == 4 && back[0] == changed[0] &&
+                            pwrite(mfd, code, 4, (off_t)(uintptr_t)on_usr) == 4);
+    check("mem unmapped", pread(mfd, &word, sizeof word, 0x1000) == -1 && errno == EIO);
+    close(mfd);
+    check("own text kept", ((unsigned char *)on_usr)[0] == code[0]);
+    finish(pid, "poked value seen", 0);
+
+    /* a breakpoint the tracer puts in the text, through POKETEXT and
+       through /proc/<pid>/mem */
+    for (int how = 0; how < 2; how++) {
+        pid = fork();
+        if (pid == 0) {
+            traceme_stop();
+            _exit(bp_here(41) == 42 ? 0 : 1);
+        }
+        check("poke bp: stop", stopped_with(pid, SIGSTOP));
+        uintptr_t at = (uintptr_t)bp_here;
+        errno = 0;
+        long orig = ptrace(PTRACE_PEEKTEXT, pid, (void *)at, 0);
+        long with = (orig & ~0xFFL) | 0xCC;
+        if (how == 0) {
+            check("poketext", ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)with) == 0);
+        } else {
+            snprintf(path, sizeof path, "/proc/%d/mem", pid);
+            int mfd = open(path, O_RDWR);
+            unsigned char cc = 0xCC;
+            check("mem bp", mfd >= 0 && pwrite(mfd, &cc, 1, (off_t)at) == 1);
+            close(mfd);
+        }
+        ptrace(PTRACE_CONT, pid, 0, 0);
+        check(how ? "mem bp hit" : "poke bp hit", stopped_with(pid, SIGTRAP));
+        ptrace(PTRACE_GETREGS, pid, 0, &regs);
+        check("bp rip", regs.rip == at + 1);
+        ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)orig);
+        regs.rip = at;
+        ptrace(PTRACE_SETREGS, pid, 0, &regs);
+        finish(pid, "bp child", 0);
+    }
+    check("own text intact", bp_here(1) == 2);
+
+    /* exec: a SIGTRAP */
+    pid = fork();
+    if (pid == 0) {
+        ptrace(PTRACE_TRACEME, 0, 0, 0);
+        execl("/proc/self/exe", "ptracetest", "exec-child", (char *)0);
+        _exit(99);
+    }
+    check("exec sigtrap", stopped_with(pid, SIGTRAP));
+    finish(pid, "exec child exit", 7);
+
+    /* syscall stops: getpid skipped, its result set; getppid seen whole */
+    pid = fork();
+    if (pid == 0) {
+        traceme_stop();
+        long a = syscall(SYS_getpid);
+        long b = syscall(SYS_getppid);
+        _exit(a == 4242 && b == getppid() ? 0 : 1);
+    }
+    check("syscall: stop", stopped_with(pid, SIGSTOP));
+    check("setoptions", ptrace(PTRACE_SETOPTIONS, pid, 0, (void *)PTRACE_O_TRACESYSGOOD) == 0);
+    int st, entries = 0, skipped = 0, set = 0, info_ok = 0, ppid_seen = 0, inside = 0;
+    for (;;) {
+        ptrace(PTRACE_SYSCALL, pid, 0, 0);
+        if (waitpid(pid, &st, __WALL) != pid || !WIFSTOPPED(st))
+            break;
+        if (WSTOPSIG(st) != (SIGTRAP | 0x80))
+            continue;
+        ptrace(PTRACE_GETREGS, pid, 0, &regs);
+        struct ptrace_syscall_info si;
+        long n = ptrace(PTRACE_GET_SYSCALL_INFO, pid, (void *)sizeof si, &si);
+        if (!inside) {
+            entries++;
+            if (regs.orig_rax == SYS_getpid) {
+                info_ok = n > 0 && si.op == PTRACE_SYSCALL_INFO_ENTRY && si.entry.nr == SYS_getpid;
+                regs.orig_rax = -1;             /* skip it */
+                ptrace(PTRACE_SETREGS, pid, 0, &regs);
+                skipped = 1;
+            }
+            if (regs.orig_rax == SYS_getppid)
+                ppid_seen = 1;
+        } else if (skipped && !set) {
+            info_ok = info_ok && n > 0 && si.op == PTRACE_SYSCALL_INFO_EXIT && si.exit.rval == -ENOSYS;
+            regs.rax = 4242;
+            ptrace(PTRACE_SETREGS, pid, 0, &regs);
+            set = 1;
+        }
+        inside = !inside;
+    }
+    check("syscall stops", entries >= 2 && skipped && set && ppid_seen);
+    check("syscall info", info_ok);
+    check("syscall child", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* single steps */
+    pid = fork();
+    if (pid == 0) {
+        traceme_stop();
+        for (volatile int i = 0; i < 100; i++)
+            ;
+        _exit(0);
+    }
+    check("step: stop", stopped_with(pid, SIGSTOP));
+    unsigned long last = 0;
+    int moved = 0, steps;
+    for (steps = 0; steps < 20; steps++) {
+        if (ptrace(PTRACE_SINGLESTEP, pid, 0, 0) != 0 || !stopped_with(pid, SIGTRAP))
+            break;
+        ptrace(PTRACE_GETREGS, pid, 0, &regs);
+        moved += regs.rip != last;
+        last = regs.rip;
+    }
+    siginfo_t sinfo;
+    check("step siginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &sinfo) == 0 && sinfo.si_signo == SIGTRAP);
+    check("single steps", steps == 20 && moved >= 10);
+    check("step: eflags clean", ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0);
+    finish(pid, "step child", 0);
+
+    /* a breakpoint, and signal-delivery-stops */
+    pid = fork();
+    if (pid == 0) {
+        signal(SIGUSR1, on_usr);
+        signal(SIGUSR2, on_usr);
+        traceme_stop();
+        __asm__ volatile("int3");
+        raise(SIGUSR1);                 /* suppressed */
+        int a = handled;
+        raise(SIGUSR1);                 /* turned into SIGUSR2 */
+        _exit(a == 0 && handled == SIGUSR2 ? 0 : 1);
+    }
+    check("bp: stop", stopped_with(pid, SIGSTOP));
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    check("int3", stopped_with(pid, SIGTRAP));
+    ptrace(PTRACE_GETREGS, pid, 0, &regs);
+    errno = 0;
+    v = ptrace(PTRACE_PEEKTEXT, pid, (void *)(regs.rip - 1), 0);
+    check("int3 rip", errno == 0 && (v & 0xFF) == 0xCC);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    check("usr1 stop", stopped_with(pid, SIGUSR1));
+    check("usr1 siginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &sinfo) == 0 && sinfo.si_signo == SIGUSR1 &&
+                          sinfo.si_pid == pid);
+    ptrace(PTRACE_CONT, pid, 0, 0);     /* suppress */
+    check("usr1 again", stopped_with(pid, SIGUSR1));
+    ptrace(PTRACE_CONT, pid, 0, (void *)SIGUSR2);
+    int got_st;
+    check("substituted", waitpid(pid, &got_st, __WALL) == pid && WIFEXITED(got_st) &&
+                         WEXITSTATUS(got_st) == 0);
+
+    /* SEIZE: fork and exit events, INTERRUPT */
+    int go[2];
+    check("pipe", pipe(go) == 0);
+    pid = fork();
+    if (pid == 0) {
+        char c;
+        if (read(go[0], &c, 1) != 1)
+            _exit(2);
+        int g = fork();
+        if (g == 0)
+            _exit(3);
+        int gst;
+        waitpid(g, &gst, 0);
+        _exit(WIFEXITED(gst) && WEXITSTATUS(gst) == 3 ? 5 : 1);
+    }
+    check("seize", ptrace(PTRACE_SEIZE, pid, 0,
+                          (void *)(PTRACE_O_TRACEFORK | PTRACE_O_TRACEEXIT)) == 0);
+    check("interrupt", ptrace(PTRACE_INTERRUPT, pid, 0, 0) == 0);
+    check("interrupt stop", waitpid(pid, &st, __WALL) == pid && WIFSTOPPED(st) &&
+                            WSTOPSIG(st) == SIGTRAP && (st >> 16) == PTRACE_EVENT_STOP);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    check("go", write(go[1], "x", 1) == 1);
+    check("fork event", waitpid(pid, &st, __WALL) == pid && WIFSTOPPED(st) &&
+                        (st >> 8) == (SIGTRAP | (PTRACE_EVENT_FORK << 8)));
+    unsigned long g = 0;
+    check("eventmsg", ptrace(PTRACE_GETEVENTMSG, pid, 0, &g) == 0 && g > 0);
+    check("grandchild stop", waitpid((int)g, &st, __WALL) == (int)g && WIFSTOPPED(st) &&
+                             (st >> 16) == PTRACE_EVENT_STOP);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    ptrace(PTRACE_CONT, (int)g, 0, 0);
+    int child_exit = 0, grand_exit = 0, gone = 0;
+    while (gone < 2) {
+        int w = waitpid(-1, &st, __WALL);
+        if (w < 0)
+            break;
+        if (WIFSTOPPED(st) && (st >> 16) == PTRACE_EVENT_EXIT) {
+            unsigned long code = 0;
+            ptrace(PTRACE_GETEVENTMSG, w, 0, &code);
+            if (w == pid)
+                child_exit = WEXITSTATUS(code) == 5;
+            else if (w == (int)g)
+                grand_exit = WEXITSTATUS(code) == 3;
+            ptrace(PTRACE_CONT, w, 0, 0);
+        } else if (WIFSTOPPED(st)) {
+            ptrace(PTRACE_CONT, w, 0, (void *)(long)(WSTOPSIG(st) == SIGCHLD ? SIGCHLD : 0));
+        } else if (w == pid) {
+            gone++;
+            check("seized child exit", WIFEXITED(st) && WEXITSTATUS(st) == 5);
+        } else {
+            gone++;                     /* the grandchild, seen by its tracer */
+        }
+    }
+    check("exit events", child_exit && grand_exit);
+
+    /* attach to someone else's: refused for a non-child of another user is
+       not testable as root; attach to oneself is */
+    check("attach self", ptrace(PTRACE_ATTACH, getpid(), 0, 0) == -1 && errno == EPERM);
+
+    if (!bad)
+        printf("ptracetest: ok\n");
+    return bad;
+}

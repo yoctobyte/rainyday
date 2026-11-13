@@ -59,6 +59,10 @@ struct inode {
        from gen(ip, buf, size) at read time; arg says whose (a pid) */
     long (*gen)(struct inode *ip, char *buf, size_t n);
     int arg;
+    /* a file that is a window on something (/proc/<pid>/mem): reads and
+       writes at an offset go here */
+    long (*rw)(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
+    int hidden;                 /* there by name, not in its directory's listing (/proc/<tid>) */
     /* a generated directory: entries come from these, not from children */
     int (*dyn_lookup)(struct inode *dir, const char *name, size_t len, struct inode **out);
     int (*dyn_list)(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
