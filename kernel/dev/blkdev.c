@@ -1,0 +1,119 @@
+/* Gibux: the disk as a file, /dev/vda: reads and writes at any byte
+   offset (whole sectors underneath), and the ioctls fdisk, mkfs and
+   blockdev ask. A mounted filesystem's cached blocks stay coherent: its
+   dirty blocks go out before a raw read, and a raw write makes the cache
+   forget the blocks it covered. */
+#include <stdint.h>
+#include "blk.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../lib/string.h"
+#include "../proc.h"
+
+#define SECTOR 512
+
+uint64_t blkdev_size(void)
+{
+    return blk_present() ? blk_sectors() * SECTOR : 0;
+}
+
+long blkdev_rw(uint64_t off, void *buf, uint64_t n, int write)
+{
+    uint64_t size = blkdev_size();
+    if (write && blk_readonly())
+        return -EROFS;
+    if (off >= size)
+        return write && n ? -ENOSPC : 0;
+    if (n > size - off)
+        n = size - off;
+    if (n == 0)
+        return 0;
+    bsync();                            /* the filesystem's writes first */
+    uint8_t *bounce = kmalloc(BLK_MAX_SECTORS * SECTOR);
+    if (!bounce)
+        return -ENOMEM;
+    uint64_t done = 0;
+    long err = 0;
+    while (done < n) {
+        uint64_t pos = off + done, sector = pos / SECTOR, in = pos % SECTOR;
+        uint64_t chunk = BLK_MAX_SECTORS * SECTOR - in;
+        if (chunk > n - done)
+            chunk = n - done;
+        uint32_t nsect = (uint32_t)((in + chunk + SECTOR - 1) / SECTOR);
+        /* a partial sector is read, changed and written back */
+        int partial = in || (in + chunk) % SECTOR;
+        if ((!write || partial) && blk_rw(sector, bounce, nsect, 0) < 0) {
+            err = -EIO;
+            break;
+        }
+        if (write) {
+            memcpy(bounce + in, (const uint8_t *)buf + done, chunk);
+            if (blk_rw(sector, bounce, nsect, 1) < 0) {
+                err = -EIO;
+                break;
+            }
+            bcache_forget(sector, nsect);
+        } else {
+            memcpy((uint8_t *)buf + done, bounce + in, chunk);
+        }
+        done += chunk;
+    }
+    kfree(bounce);
+    return done ? (long)done : err;
+}
+
+/* ioctl numbers (Linux, x86-64) */
+#define HDIO_GETGEO   0x0301
+#define BLKROGET      0x125E
+#define BLKRRPART     0x125F
+#define BLKGETSIZE    0x1260
+#define BLKFLSBUF     0x1261
+#define BLKSSZGET     0x1268
+#define BLKIOMIN      0x1278
+#define BLKIOOPT      0x1279
+#define BLKALIGNOFF   0x127A
+#define BLKPBSZGET    0x127B
+#define BLKDISCARDZEROES 0x127C
+#define BLKGETSIZE64  0x80081272
+
+long blkdev_ioctl(uint64_t req, uint64_t arg)
+{
+    uint64_t size = blkdev_size();
+    if (req != BLKFLSBUF && req != BLKRRPART && !uvm_range_ok(current, arg, req == HDIO_GETGEO ? 16 : 8))
+        return -EFAULT;
+    switch (req) {
+    case BLKGETSIZE64:
+        *(uint64_t *)arg = size;
+        return 0;
+    case BLKGETSIZE:
+        *(uint64_t *)arg = size / SECTOR;
+        return 0;
+    case BLKSSZGET:
+    case BLKPBSZGET:
+    case BLKIOMIN:
+        *(int *)arg = SECTOR;
+        return 0;
+    case BLKIOOPT:
+    case BLKALIGNOFF:
+    case BLKDISCARDZEROES:
+        *(int *)arg = 0;
+        return 0;
+    case BLKROGET:
+        *(int *)arg = blk_readonly();
+        return 0;
+    case BLKFLSBUF:
+        return bsync();
+    case BLKRRPART:                     /* no partition support: the whole disk */
+        return -EINVAL;
+    case HDIO_GETGEO: {                 /* a made-up but consistent geometry */
+        struct { uint8_t heads, sectors; uint16_t cylinders; uint64_t start; } *g = (void *)arg;
+        g->heads = 255;
+        g->sectors = 63;
+        uint64_t cyl = size / SECTOR / (255 * 63);
+        g->cylinders = (uint16_t)(cyl > 0xFFFF ? 0xFFFF : cyl);
+        g->start = 0;
+        return 0;
+    }
+    }
+    return -ENOTTY;
+}

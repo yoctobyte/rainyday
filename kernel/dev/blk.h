@@ -28,5 +28,10 @@ struct buf *bget_zero(uint64_t blockno);   /* pinned, zeroed, not read */
 void bdirty(struct buf *b);
 void brelse(struct buf *b);
 int bsync(void);                        /* write every dirty block */
+void bcache_forget(uint64_t sector, uint64_t n);
+/* the block device as a file (/dev/vda): blkdev.c */
+long blkdev_rw(uint64_t off, void *buf, uint64_t n, int write);
+long blkdev_ioctl(uint64_t req, uint64_t arg);
+uint64_t blkdev_size(void);
 
 #endif

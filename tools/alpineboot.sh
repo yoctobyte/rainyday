@@ -45,7 +45,7 @@ accel=()
 mkfifo "$work/in"
 timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-  -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda" \
+  -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda ${KARGS:-}" \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
   < "$work/in" > "$work/console" 2>&1 &
 qemu=$!

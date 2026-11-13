@@ -15,6 +15,8 @@
 #include "tty.h"
 #include "net/socket.h"
 #include "net/net.h"
+#include "dev/blk.h"
+long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "kprintf.h"
 #include "lib/string.h"
 #include "arch/x86_64/trap.h"
@@ -284,7 +286,7 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0)
         fs_truncate(ip, 0);
     struct file *f;
-    if ((ip->mode & S_IFMT) == S_IFCHR) {
+    if ((ip->mode & S_IFMT) == S_IFCHR || (ip->mode & S_IFMT) == S_IFBLK) {
         int err;
         f = file_open_dev(ip, flags & ~O_CLOEXEC, &err);
         if (!f)
@@ -343,6 +345,13 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_NULL:    return 0;
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
+    case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
+    case FILE_BLOCK: {
+        long r = blkdev_rw(*off, (void *)buf, n, 0);
+        if (r > 0)
+            *off += (uint64_t)r;
+        return r;
+    }
     }
     if ((f->inode->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
@@ -364,6 +373,13 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_NULL:
     case FILE_ZERO:
     case FILE_RANDOM:  return (long)n;
+    case FILE_RTC:     return -EINVAL;
+    case FILE_BLOCK: {
+        long r = blkdev_rw(*off, (void *)buf, n, 1);
+        if (r > 0)
+            *off += (uint64_t)r;
+        return r;
+    }
     }
     if (f->flags & O_APPEND)
         *off = f->inode->size;
@@ -444,7 +460,7 @@ static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (f->kind != FILE_INODE)
+    if (f->kind != FILE_INODE && f->kind != FILE_BLOCK)
         return -ESPIPE;
     if (!user_ok(buf, n))
         return -EFAULT;
@@ -481,13 +497,13 @@ static long sys_lseek(long fd, int64_t off, int whence)
         return -EBADF;
     if (f->kind == FILE_NULL || f->kind == FILE_ZERO || f->kind == FILE_RANDOM)
         return 0;
-    if (f->kind != FILE_INODE)
+    if (f->kind != FILE_INODE && f->kind != FILE_BLOCK)
         return -ESPIPE;
     int64_t base;
     switch (whence) {
     case 0: base = 0; break;
     case 1: base = (int64_t)f->off; break;
-    case 2: base = (int64_t)f->inode->size; break;
+    case 2: base = f->kind == FILE_BLOCK ? (int64_t)blkdev_size() : (int64_t)f->inode->size; break;
     default: return -EINVAL;
     }
     if (base + off < 0)
@@ -965,6 +981,10 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
         f->flags = *(int32_t *)arg ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
         return 0;
     }
+    if (f->kind == FILE_BLOCK)
+        return blkdev_ioctl(req, arg);
+    if (f->kind == FILE_RTC)
+        return rtc_ioctl(req, arg);
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
         return -ENOTTY;
     return tty_ioctl(f->tty, f->kind == FILE_PTM, req, arg);
@@ -1264,6 +1284,38 @@ static void now(int clock, struct timespec_k *ts)
         ts->sec += (int64_t)boot_epoch;
 }
 
+/* setting the time of day (root): the boot time moves */
+static long set_realtime(int64_t sec, int64_t nsec)
+{
+    if (!capable())
+        return -EPERM;
+    if (sec < 0 || nsec < 0 || nsec >= 1000000000)
+        return -EINVAL;
+    boot_epoch = (uint64_t)(sec - (int64_t)(ticks / HZ));
+    return 0;
+}
+
+static long sys_clock_settime(int clock, uint64_t in)
+{
+    if (clock != 0)
+        return -EINVAL;
+    if (!user_ok(in, 16))
+        return -EFAULT;
+    return set_realtime(((int64_t *)in)[0], ((int64_t *)in)[1]);
+}
+
+static long sys_settimeofday(uint64_t tv)
+{
+    if (!tv)
+        return 0;                       /* only a time zone: kept by libc */
+    if (!user_ok(tv, 16))
+        return -EFAULT;
+    int64_t usec = ((int64_t *)tv)[1];
+    if (usec < 0 || usec >= 1000000)
+        return -EINVAL;
+    return set_realtime(((int64_t *)tv)[0], usec * 1000);
+}
+
 static long sys_clock_gettime(int clock, uint64_t out)
 {
     if (!user_ok(out, 16))
@@ -1449,6 +1501,47 @@ static long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_
         return futex_requeue(uaddr, (int)val, uaddr2, (int)a3);
     }
     return -ENOSYS;
+}
+
+/* syslog(2), for dmesg: the kernel log (kprintf.c) */
+size_t klog_copy(char *dst, size_t n, int all);
+size_t klog_unread(void);
+void klog_clear(void);
+
+static long sys_syslog(int type, uint64_t buf, int len)
+{
+    switch (type) {
+    case 0: case 1:                     /* close, open */
+        return 0;
+    case 2:                             /* read, waiting for something new */
+    case 3: case 4:                     /* read all (and clear) */
+        if (len < 0 || !user_ok(buf, (uint64_t)len))
+            return -EINVAL;
+        if (type == 4 && !capable())
+            return -EPERM;
+        if (type == 2) {
+            while (!klog_unread())
+                if (sleep_ticks(ticks + HZ / 10, 0) < 0)
+                    return -EINTR;
+            return (long)klog_copy((char *)buf, (size_t)len, 0);
+        }
+        long n = (long)klog_copy((char *)buf, (size_t)len, 1);
+        if (type == 4)
+            klog_clear();
+        return n;
+    case 5:                             /* clear */
+        if (!capable())
+            return -EPERM;
+        klog_clear();
+        return 0;
+    case 6: case 7: case 8:             /* console logging off, on, level */
+        return capable() ? 0 : -EPERM;
+    case 9:                             /* bytes unread */
+        return (long)klog_unread();
+    case 10:                            /* the log's size */
+        return 65536;
+    }
+    return -EINVAL;
 }
 
 static long sys_nanosleep(uint64_t req, uint64_t rem)
@@ -2112,6 +2205,8 @@ static long dispatch(struct trapframe *tf)
     case SYS_nanosleep:      return sys_nanosleep(a0, a1);
     case SYS_clock_nanosleep: return sys_clock_nanosleep((int)a0, (int)a1, a2, a3);
     case SYS_gettimeofday:   return sys_gettimeofday(a0, a1);
+    case 164:                return sys_settimeofday(a0);                /* settimeofday */
+    case 227:                return sys_clock_settime((int)a0, a1);      /* clock_settime */
     case SYS_clock_getres:
         if (a1 && user_ok(a1, 16)) {
             ((int64_t *)a1)[0] = 0;
@@ -2255,6 +2350,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
     case SYS_uname:          return sys_uname(a0);
     case 170:                return capable() ? set_name65(hostname, a0, a1) : -EPERM;   /* sethostname */
+    case 103:                return sys_syslog((int)a0, a1, (int)a2);
     case 171:                return capable() ? set_name65(domainname, a0, a1) : -EPERM; /* setdomainname */
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);

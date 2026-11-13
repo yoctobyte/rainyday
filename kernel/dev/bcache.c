@@ -159,6 +159,24 @@ void brelse(struct buf *b)
         b->refs--;
 }
 
+/* the device's sectors [sector, sector + n) were written around the
+   cache: forget the cached copies (the raw block device, mkfs and dd) */
+void bcache_forget(uint64_t sector, uint64_t n)
+{
+    if (!pool)
+        return;
+    for (int i = 0; i < NBUF; i++) {
+        struct buf *b = &bufs[i];
+        uint64_t first = b->blockno * spb;
+        if (!b->valid || first + spb <= sector || first >= sector + n)
+            continue;
+        if (b->refs == 0) {
+            unhash(b);
+            b->valid = b->dirty = 0;
+        }
+    }
+}
+
 int bsync(void)
 {
     int err = 0;

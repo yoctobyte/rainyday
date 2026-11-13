@@ -90,6 +90,8 @@ struct dentry {
 #define FILE_RANDOM  6             /* /dev/urandom, /dev/random */
 #define FILE_SOCKET  7             /* net/socket.c */
 #define FILE_PTM     8             /* a pty master (/dev/ptmx); FILE_CONSOLE is any tty */
+#define FILE_BLOCK   9             /* the disk, /dev/vda (dev/blkdev.c) */
+#define FILE_RTC     10            /* the hardware clock, /dev/rtc0 (dev/rtc.c) */
 
 struct pipe;
 struct socket;
@@ -118,6 +120,7 @@ struct file {
 #define DEV_TTYS0   DEV(4, 64)
 #define DEV_PTMX    DEV(5, 2)
 #define DEV_VDA     DEV(254, 0)
+#define DEV_RTC     DEV(252, 0)
 #define PTS_MAJOR   136
 
 /* ramfs */

@@ -12,6 +12,7 @@
 extern uint64_t boot_epoch;
 #include "../tty.h"
 #include "../errno.h"
+#include "../dev/blk.h"
 
 #define APPEND(...) do { \
         if (len < (long)n) \
@@ -107,6 +108,16 @@ static long gen_filesystems(struct inode *ip, char *buf, size_t n)
     long len = 0;
     APPEND("nodev\trootfs\nnodev\tramfs\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tproc\n"
            "nodev\tdevpts\n\text2\n\text3\n\text4\n");
+    return len;
+}
+
+static long gen_partitions(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("major minor  #blocks  name\n\n");
+    if (blk_present())
+        APPEND("%4d %7d %10lu vda\n", DEV_VDA >> 8, DEV_VDA & 0xFF, blk_sectors() / 2);
     return len;
 }
 
@@ -365,6 +376,7 @@ void procfs_init(void)
     mkgen("version", S_IFREG | 0444, gen_version, 0);
     mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
     mkgen("locks", S_IFREG | 0444, gen_locks, 0);
+    mkgen("partitions", S_IFREG | 0444, gen_partitions, 0);
     mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);

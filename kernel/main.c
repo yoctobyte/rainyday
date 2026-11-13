@@ -134,10 +134,12 @@ static void make_dev(void)
         { "urandom", S_IFCHR | 0666, DEV_URANDOM },
         { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
         { "vda",     S_IFBLK | 0660, DEV_VDA },
+        { "rtc0",    S_IFCHR | 0600, DEV_RTC },
     };
     struct inode *ip, *dev = mount_devroot();
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
         fs_mknod(dev, nodes[i].name, nodes[i].mode, nodes[i].rdev);
+    fs_symlink(dev, "rtc", "rtc0");
     if (fs_lookup(dev, "console", &ip) == 0)
         file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
 }

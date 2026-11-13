@@ -130,7 +130,9 @@ static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
     return era * 146097 + (int64_t)doe - 719468;
 }
 
-uint64_t rtc_epoch(void)
+/* the CMOS clock's date and time: t[0..5] = year, month (1-12), day,
+   hour, minute, second */
+void rtc_get(int t[6])
 {
     while (cmos(0x0A) & 0x80)           /* update in progress */
         ;
@@ -139,14 +141,56 @@ uint64_t rtc_epoch(void)
     int b = cmos(0x0B);
     int bcd = !(b & 0x04);
     int pm = hour & 0x80;
-    sec = from_bcd(sec, bcd);
-    min = from_bcd(min, bcd);
     hour = from_bcd(hour & 0x7F, bcd);
-    day = from_bcd(day, bcd);
-    mon = from_bcd(mon, bcd);
-    year = from_bcd(year, bcd) + 2000;
     if (!(b & 0x02) && pm)              /* 12-hour clock */
         hour = (hour % 12) + 12;
-    int64_t days = days_from_civil(year, (unsigned)mon, (unsigned)day);
-    return (uint64_t)(days * 86400 + hour * 3600 + min * 60 + sec);
+    t[0] = from_bcd(year, bcd) + 2000;
+    t[1] = from_bcd(mon, bcd);
+    t[2] = from_bcd(day, bcd);
+    t[3] = hour;
+    t[4] = from_bcd(min, bcd);
+    t[5] = from_bcd(sec, bcd);
+}
+
+static void cmos_set(uint8_t reg, uint8_t v)
+{
+    outb(0x70, reg);
+    outb(0x71, v);
+}
+
+/* set the CMOS clock (years 2000-2099), in its own BCD or binary form */
+void rtc_set(const int t[6])
+{
+    int b = cmos(0x0B);
+    int bcd = !(b & 0x04);
+    int v[6] = { t[0] - 2000, t[1], t[2], t[3], t[4], t[5] };
+    static const uint8_t regs[6] = { 0x09, 0x08, 0x07, 0x04, 0x02, 0x00 };
+    cmos_set(0x0B, (uint8_t)(b | 0x80));     /* hold the updates */
+    for (int i = 0; i < 6; i++) {
+        int x = v[i];
+        if (i == 3 && !(b & 0x02)) {    /* 12-hour clock: 12, 1..11, PM bit */
+            int pm = x >= 12;
+            x %= 12;
+            if (x == 0)
+                x = 12;
+            x = bcd ? ((x / 10) << 4 | x % 10) : x;
+            cmos_set(regs[i], (uint8_t)(x | (pm ? 0x80 : 0)));
+            continue;
+        }
+        cmos_set(regs[i], (uint8_t)(bcd ? ((x / 10) << 4 | x % 10) : x));
+    }
+    cmos_set(0x0B, (uint8_t)(b & ~0x80));
+}
+
+int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d)
+{
+    return days_from_civil(y, m, d);
+}
+
+uint64_t rtc_epoch(void)
+{
+    int t[6];
+    rtc_get(t);
+    int64_t days = days_from_civil(t[0], (unsigned)t[1], (unsigned)t[2]);
+    return (uint64_t)(days * 86400 + t[3] * 3600 + t[4] * 60 + t[5]);
 }

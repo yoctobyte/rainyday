@@ -5,6 +5,7 @@
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../net/socket.h"
+#include "../dev/blk.h"
 
 #define O_NOCTTY 0400
 
@@ -86,6 +87,14 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
     case DEV_ZERO:    kind = FILE_ZERO; break;
     case DEV_RANDOM:
     case DEV_URANDOM: kind = FILE_RANDOM; break;
+    case DEV_RTC:     kind = FILE_RTC; break;
+    case DEV_VDA:
+        if ((ip->mode & S_IFMT) != S_IFBLK || !blk_present()) {
+            *err = -ENXIO;
+            return 0;
+        }
+        kind = FILE_BLOCK;
+        break;
     default:
         *err = -ENXIO;
         return 0;
@@ -101,7 +110,7 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
 
 struct file *file_open_inode(struct inode *ip, int flags)
 {
-    if ((ip->mode & S_IFMT) == S_IFCHR) {
+    if ((ip->mode & S_IFMT) == S_IFCHR || (ip->mode & S_IFMT) == S_IFBLK) {
         int err;
         return file_open_dev(ip, flags, &err);
     }

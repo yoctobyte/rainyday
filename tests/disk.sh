@@ -49,4 +49,7 @@ command -v memtest > /dev/null && memtest /mnt     # file mappings on ext2
 umount /mnt && echo "DISK: unmounted"
 mount -t $t /dev/vda /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
 mount -t $t /dev/vda /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
+# the disk itself: its size, and the superblock's magic read raw
+blockdev --getsize64 /dev/vda
+dd if=/dev/vda bs=1 skip=1080 count=2 2> /dev/null | od -An -tx1
 echo DISK-DONE

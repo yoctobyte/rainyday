@@ -1,8 +1,68 @@
-/* Gibux: printf for the kernel, to the console or into a buffer. */
+/* Gibux: printf for the kernel, to the console or into a buffer. What
+   goes to the console is also kept in the kernel log (dmesg). */
 #include <stdint.h>
 #include <stddef.h>
 #include "kprintf.h"
 #include "console.h"
+
+/* ---- the kernel log: a ring of lines, each "<6>[secs.usecs] text" ---- */
+
+#define LOG_SIZE 65536
+static char log_buf[LOG_SIZE];
+static uint64_t log_head, log_tail;     /* bytes ever written; the oldest kept */
+static uint64_t log_read;               /* syslog(READ)'s position */
+static int log_midline;
+extern volatile uint64_t ticks;
+
+static void log_byte(char c)
+{
+    log_buf[log_head % LOG_SIZE] = c;
+    log_head++;
+    if (log_head - log_tail > LOG_SIZE)
+        log_tail = log_head - LOG_SIZE;
+    if (log_read < log_tail)
+        log_read = log_tail;
+}
+
+static void log_putc(char c)
+{
+    if (!log_midline) {
+        char stamp[40];
+        uint64_t t = ticks;             /* 100 Hz */
+        int n = ksnprintf(stamp, sizeof stamp, "<6>[%5lu.%06lu] ", t / 100, (t % 100) * 10000);
+        for (int i = 0; i < n; i++)
+            log_byte(stamp[i]);
+        log_midline = 1;
+    }
+    log_byte(c);
+    if (c == '\n')
+        log_midline = 0;
+}
+
+/* copy out up to n bytes of the log: from the start of what is kept
+   (all), or from the reader's place, consuming (all == 0) */
+size_t klog_copy(char *dst, size_t n, int all)
+{
+    uint64_t from = all ? log_tail : log_read;
+    if (all && log_head - from > n)
+        from = log_head - n;            /* READ_ALL: the newest n bytes */
+    size_t k = 0;
+    while (from < log_head && k < n)
+        dst[k++] = log_buf[from++ % LOG_SIZE];
+    if (!all)
+        log_read = from;
+    return k;
+}
+
+size_t klog_unread(void)
+{
+    return (size_t)(log_head - log_read);
+}
+
+void klog_clear(void)
+{
+    log_tail = log_read = log_head;
+}
 
 struct sink {
     char *buf;                  /* NULL: the console */
@@ -11,8 +71,10 @@ struct sink {
 
 static void put(struct sink *s, char c)
 {
-    if (!s->buf)
+    if (!s->buf) {
         console_putc(c);
+        log_putc(c);
+    }
     else if (s->len + 1 < s->cap)
         s->buf[s->len] = c;
     s->len++;
