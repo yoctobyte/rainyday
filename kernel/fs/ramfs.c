@@ -314,8 +314,11 @@ int fs_unlink(struct inode *cwd, const char *path)
         if ((d->inode->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
         *link = d->next;
-        if (--d->inode->nlink == 0 && !d->inode->opens)
+        if (--d->inode->nlink == 0 && !d->inode->opens) {
             fs_truncate(d->inode, 0);   /* else at the last close */
+            if (d->inode->gone)
+                d->inode->gone(d->inode);
+        }
         removed(dir, name, len, d->inode);
         kfree(d->name);
         kfree(d);
@@ -761,6 +764,8 @@ static int do_rename(struct inode *cwd, const char *oldpath, const char *newpath
             t->inode->nlink = 0;
         } else if (--t->inode->nlink == 0 && !t->inode->opens) {
             fs_truncate(t->inode, 0);
+            if (t->inode->gone)
+                t->inode->gone(t->inode);
         }
         kfree(t->name);
         kfree(t);

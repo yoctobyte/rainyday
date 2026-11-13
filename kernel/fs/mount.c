@@ -29,7 +29,7 @@ int ext2_readonly(void);
 int ext2_statfs(uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
-enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS };
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE };
 
 static const struct {
     const char *name;
@@ -40,6 +40,7 @@ static const struct {
     { "proc", K_PROC, 0x9FA0 }, { "devtmpfs", K_DEVTMPFS, 0x01021994 },
     { "devpts", K_DEVPTS, 0x1CD1 }, { "tmpfs", K_TMPFS, 0x01021994 },
     { "ramfs", K_TMPFS, 0x858458F6 }, { "sysfs", K_SYSFS, 0x62656572 },
+    { "mqueue", K_MQUEUE, 0x19800202 },
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
@@ -123,6 +124,7 @@ void mount_init(void)
         panic("mount: out of memory");
     procroot->mode = S_IFDIR | 0555;
     sysroot->mode = S_IFDIR | 0555;
+    mqueue_init();
     fs_create(devroot, "pts", S_IFDIR | 0755, &ip);
     if (fs_lookup(rootfs, "dev", &ip) < 0 || attach(ip, devroot, type_of("devtmpfs"), "devtmpfs", 0) < 0 ||
         fs_lookup(devroot, "pts", &ip) < 0 || attach(ip, ptsroot, type_of("devpts"), "devpts", 0) < 0 ||
@@ -219,7 +221,7 @@ static int busy(struct inode *root)
             continue;
         for (int fd = 0; fd < NFILE; fd++) {
             struct file *f = p->fdt->files[fd];
-            struct inode *ip = f ? f->inode : 0;
+            struct inode *ip = f && f->kind != FILE_MQUEUE ? f->inode : 0;  /* (the kernel's mount) */
             if (!ip || ip->sb != root->sb || ip->dev != root->dev)
                 continue;
             if ((ip->mode & S_IFMT) == S_IFDIR ? fs_is_ancestor(root, ip) : 1)
@@ -291,7 +293,7 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
         return attach(where, root, t, (const char *)src, ro);
     default:
         root = types[t].kind == K_PROC ? procroot : types[t].kind == K_DEVPTS ? ptsroot :
-               types[t].kind == K_SYSFS ? sysroot : devroot;
+               types[t].kind == K_SYSFS ? sysroot : types[t].kind == K_MQUEUE ? mqueue_root() : devroot;
         if (where == root)
             return 0;                   /* already there */
         if (root->covers)

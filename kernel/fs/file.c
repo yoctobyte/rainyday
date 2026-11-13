@@ -147,6 +147,8 @@ void file_close(struct file *f)
         tty_slave_ref(f->tty, -1);
     if (f->kind == FILE_PTM)
         pty_close_master(f->tty);
+    if (f->kind == FILE_MQUEUE)
+        mqueue_close(f);
     if (f->kind == FILE_INODE && f->inode) {
         fsn_close(f);
         inode_drop(f->inode);
@@ -170,4 +172,6 @@ void inode_drop(struct inode *ip)
         ip->ops->released(ip);
     else if (!ip->ops && ip->nlink == 0 && (ip->mode & S_IFMT) == S_IFREG)
         fs_truncate(ip, 0);
+    if (!ip->ops && ip->nlink == 0 && ip->gone)
+        ip->gone(ip);
 }

@@ -1452,6 +1452,17 @@ static long now(int clock, struct timespec_k *ts)
     return 0;
 }
 
+uint64_t realtime_deadline(int64_t sec, int64_t nsec)
+{
+    struct timespec_k now_ts;
+    now(CLOCK_REALTIME, &now_ts);
+    int64_t left = (sec - now_ts.sec) * 1000000000 + (nsec - now_ts.nsec);
+    if (left <= 0)
+        return ticks;
+    uint64_t per = 1000000000 / HZ;
+    return ticks + ((uint64_t)left + per - 1) / per;
+}
+
 /* setting the time of day (root): the boot time moves */
 static long set_realtime(int64_t sec, int64_t nsec)
 {
@@ -3754,6 +3765,12 @@ static long dispatch(struct trapframe *tf)
     case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
     case 125:                return sys_capget(a0, a1);
     case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
+    case 240:                return sys_mq_open(a0, (int)a1, (uint32_t)a2, a3);
+    case 241:                return sys_mq_unlink(a0);
+    case 242:                return sys_mq_timedsend((int)a0, a1, a2, (uint32_t)a3, a4);
+    case 243:                return sys_mq_timedreceive((int)a0, a1, a2, a3, a4);
+    case 244:                return sys_mq_notify((int)a0, a1);
+    case 245:                return sys_mq_getsetattr((int)a0, a1, a2);
     case 126:                return sys_capset(a0, a1);
     case SYS_setpriority:    return sys_priority((int)a0, (int)a1, 1, (int)a2);
     case SYS_setuid:         return sys_setuid((uint32_t)a0);

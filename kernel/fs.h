@@ -63,6 +63,8 @@ struct inode {
        writes at an offset go here */
     long (*rw)(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
     int hidden;                 /* there by name, not in its directory's listing (/proc/<tid>) */
+    void *priv;                 /* what a kernel-made file is (a message queue) */
+    void (*gone)(struct inode *ip);     /* its last link and last open gone */
     /* a generated directory: entries come from these, not from children */
     int (*dyn_lookup)(struct inode *dir, const char *name, size_t len, struct inode **out);
     int (*dyn_list)(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
@@ -102,7 +104,8 @@ struct dentry {
 #define FILE_EPOLL   14
 #define FILE_INOTIFY 15
 #define FILE_PIDFD   16
-#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_PIDFD)
+#define FILE_MQUEUE  17
+#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
 struct socket;

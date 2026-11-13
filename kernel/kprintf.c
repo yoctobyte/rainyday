@@ -80,8 +80,9 @@ static void put(struct sink *s, char c)
     s->len++;
 }
 
-/* base 16 with upper: A-F */
-static void put_unsigned(struct sink *s, uint64_t v, unsigned base, int width, char pad, int upper)
+/* base 16 with upper: A-F; left: padded on the right, with spaces */
+static void put_unsigned(struct sink *s, uint64_t v, unsigned base, int width, char pad, int upper,
+                         int left)
 {
     char buf[24];
     int n = 0;
@@ -90,10 +91,15 @@ static void put_unsigned(struct sink *s, uint64_t v, unsigned base, int width, c
         buf[n++] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10);
         v /= base;
     } while (v);
-    while (width-- > n)
-        put(s, pad);
+    int digits = n;
+    if (!left)
+        while (width-- > n)
+            put(s, pad);
     while (n)
         put(s, buf[--n]);
+    if (left)
+        while (width-- > digits)
+            put(s, ' ');
 }
 
 static void format(struct sink *s, const char *fmt, va_list ap)
@@ -139,14 +145,14 @@ static void format(struct sink *s, const char *fmt, va_list ap)
             int64_t v = longs ? va_arg(ap, int64_t) : va_arg(ap, int);
             if (v < 0) {
                 put(s, '-');
-                put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad, 0);
+                put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad, 0, left);
             } else {
-                put_unsigned(s, (uint64_t)v, 10, width, pad, 0);
+                put_unsigned(s, (uint64_t)v, 10, width, pad, 0, left);
             }
             break;
         }
         case 'u':
-            put_unsigned(s, longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad, 0);
+            put_unsigned(s, longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad, 0, left);
             break;
         case 'x':
         case 'X':
@@ -157,7 +163,7 @@ static void format(struct sink *s, const char *fmt, va_list ap)
                 put(s, 'x');
                 width = width > 2 ? width - 2 : 0;
             }
-            put_unsigned(s, v, 16, width, pad, *fmt == 'X');
+            put_unsigned(s, v, 16, width, pad, *fmt == 'X', left);
             break;
         }
         case '%':

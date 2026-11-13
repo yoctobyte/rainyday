@@ -76,6 +76,7 @@ From the top:
     gcc -O2 -static -o splicetest user/splicetest.c  # splice, tee, vmsplice: "splicetest: ok"
     gcc -O2 -static -pthread -o misctest user/misctest.c  # close_range, openat2 resolve flags, mmsg, kcmp, robust mutexes: "misctest: ok"
     gcc -O2 -static -o systest user/systest.c        # sched_* (FIFO honoured), mlock, membarrier, preadv, copy_file_range, fallocate: "systest: ok"
+    gcc -O2 -static -o mqtest user/mqtest.c          # POSIX message queues, the mqueue filesystem (as root): "mqtest: ok"
     gcc -O2 -static -pthread -o seccomptest user/seccomptest.c   # seccomp: strict, filters (errno, SIGSYS, kills, trace, TSYNC) (as root): "seccomptest: ok"
     gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"
     gcc -O2 -static -pthread -o ptracetest user/ptracetest.c   # ptrace (stops, regs, breakpoints, events), process_vm_*, /proc/<pid>/mem and task/: "ptracetest: ok"

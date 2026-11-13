@@ -519,6 +519,11 @@ static long gen_pid_max(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d\n", 32768);
 }
 
+static long gen_mqueue(struct inode *ip, char *buf, size_t n)
+{
+    return mqueue_sysctl(ip->arg, buf, n);
+}
+
 static long gen_ostype(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -558,6 +563,15 @@ void procfs_init(void)
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
+    fs_create(mount_procroot(), "sys/fs", S_IFDIR | 0555, &ip);
+    fs_create(mount_procroot(), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
+    static const char *const mq[] = { "msg_max", "msgsize_max", "queues_max", "msg_default",
+                                      "msgsize_default" };
+    for (int i = 0; i < 5; i++) {
+        char path[64];
+        ksnprintf(path, sizeof path, "sys/fs/mqueue/%s", mq[i]);
+        mkgen(path, S_IFREG | 0444, gen_mqueue, i);
+    }
     if (fs_lookup(fs_rootfs(), "etc", &ip) == 0)
         fs_symlink(fs_rootfs(), "etc/mtab", "/proc/mounts");
 }

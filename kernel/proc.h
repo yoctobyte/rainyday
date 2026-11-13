@@ -308,6 +308,24 @@ int seccomp_count(struct proc *p);
 int seccomp_enter(struct trapframe *tf);
 long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs);
 long seccomp_prctl(uint64_t mode, uint64_t prog);
+/* mqueue.c */
+struct file;
+struct inode;
+void mqueue_init(void);
+struct inode *mqueue_root(void);
+long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr);
+long sys_mq_unlink(uint64_t uname);
+long sys_mq_timedsend(int fd, uint64_t ubuf, uint64_t len, uint32_t prio, uint64_t uts);
+long sys_mq_timedreceive(int fd, uint64_t ubuf, uint64_t len, uint64_t uprio, uint64_t uts);
+long sys_mq_notify(int fd, uint64_t usev);
+long sys_mq_getsetattr(int fd, uint64_t unew, uint64_t uold);
+int mqueue_poll(struct file *f);
+long mqueue_read(struct file *f, void *buf, uint64_t n);
+void mqueue_close(struct file *f);
+long mqueue_name(struct file *f, char *buf, size_t n);
+long mqueue_sysctl(int which, char *buf, size_t n);
+/* syscall.c: the tick an absolute CLOCK_REALTIME time comes at (now, if past) */
+uint64_t realtime_deadline(int64_t sec, int64_t nsec);
 /* prctl.c */
 long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 /* ipc.c: System V IPC; pointers are kernel-checked by the callers */

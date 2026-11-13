@@ -1,0 +1,442 @@
+/* Gibux: POSIX message queues. Each queue is a file in the mqueue
+   filesystem (mounted where one likes, /dev/mqueue by custom), whose
+   contents read as Linux's status line; mq_open gives a descriptor on it.
+   Messages wait by priority, highest first, in order within one.
+   mq_notify: a signal (or nothing) when a message arrives in an empty
+   queue that no one is waiting on.
+
+   Not here: SIGEV_THREAD notification (glibc's needs a netlink socket the
+   kernel writes to); mq_notify refuses it. */
+#include <stdint.h>
+#include "proc.h"
+#include "cred.h"
+#include "fs.h"
+#include "errno.h"
+#include "kmalloc.h"
+#include "kprintf.h"
+#include "panic.h"
+#include "lib/string.h"
+
+#define O_RDONLY   0
+#define O_WRONLY   1
+#define O_CREAT    0100
+#define O_EXCL     0200
+#define O_NONBLOCK 04000
+#define O_CLOEXEC  02000000
+
+#define DFLT_MSG      10
+#define DFLT_MSGSIZE  8192
+#define MSG_MAX       10                /* /proc/sys/fs/mqueue: what an unprivileged caller may ask */
+#define MSGSIZE_MAX   8192
+#define HARD_MSG      65536             /* and anyone */
+#define HARD_MSGSIZE  (16 * 1024 * 1024)
+#define QUEUES_MAX    256
+#define MQ_PRIO_MAX   32768
+#define NAME_MAX      255
+
+#define SIGEV_SIGNAL 0
+#define SIGEV_NONE   1
+#define SI_MESGQ     (-3)
+
+struct mqmsg {
+    struct mqmsg *next;
+    uint32_t prio;
+    uint64_t len;
+    char data[];
+};
+
+struct mqueue {
+    int64_t maxmsg, msgsize, curmsgs;
+    uint64_t bytes;                     /* QSIZE: the bytes of the messages */
+    struct mqmsg *head;                 /* highest priority first */
+    int receivers;                      /* blocked in receive */
+    int notify_tgid;                    /* 0: nobody */
+    int notify_how, notify_sig;
+    uint64_t notify_value;
+};
+
+struct mq_attr_k {
+    int64_t flags, maxmsg, msgsize, curmsgs, pad[4];
+};
+
+static struct inode *mqroot;
+static int queues;
+
+struct inode *mqueue_root(void)
+{
+    return mqroot;
+}
+
+static long status(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
+static void gone(struct inode *ip);
+
+void mqueue_init(void)
+{
+    mqroot = fs_instance();
+    if (!mqroot)
+        panic("mqueue: out of memory");
+    mqroot->mode = S_IFDIR | 01777;
+}
+
+/* ---- the files ---- */
+
+static struct mqueue *mq_of(struct inode *ip)
+{
+    return ip && ip->rw == status ? ip->priv : 0;
+}
+
+static long status(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    if (write)
+        return -EINVAL;
+    struct mqueue *q = ip->priv;
+    char line[128];
+    int len = ksnprintf(line, sizeof line, "QSIZE:%-10lu NOTIFY:%-5d SIGNO:%-5d NOTIFY_PID:%-6d\n",
+                        q->bytes, q->notify_tgid ? q->notify_how : 0,
+                        q->notify_tgid && q->notify_how == SIGEV_SIGNAL ? q->notify_sig : 0,
+                        q->notify_tgid);
+    if (off >= (uint64_t)len)
+        return 0;
+    if (n > (uint64_t)len - off)
+        n = (uint64_t)len - off;
+    memcpy(buf, line + off, n);
+    return (long)n;
+}
+
+/* the last name and the last descriptor gone: the queue goes */
+static void gone(struct inode *ip)
+{
+    struct mqueue *q = ip->priv;
+    if (!q)
+        return;
+    for (struct mqmsg *m = q->head, *nx; m; m = nx) {
+        nx = m->next;
+        kfree(m);
+    }
+    kfree(q);
+    ip->priv = 0;
+    ip->rw = 0;
+    ip->gone = 0;
+    queues--;
+}
+
+/* "name" as the kernel gets it (glibc drops the leading slash) */
+static int name_ok(uint64_t uname, char *out)
+{
+    size_t n = 0;
+    for (;; n++) {
+        if (n > NAME_MAX)
+            return -ENAMETOOLONG;
+        if (!uvm_range_ok(current, uname + n, 1))
+            return -EFAULT;
+        char c = *(const char *)(uname + n);
+        out[n] = c;
+        if (!c)
+            break;
+        if (c == '/')
+            return -EACCES;
+    }
+    if (n == 0)
+        return -ENOENT;
+    if ((n == 1 && out[0] == '.') || (n == 2 && out[0] == '.' && out[1] == '.'))
+        return -EINVAL;
+    return 0;
+}
+
+long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr)
+{
+    struct proc *p = current;
+    char name[NAME_MAX + 2];
+    int r = name_ok(uname, name);
+    if (r < 0)
+        return r;
+    struct inode *ip;
+    int acc = oflag & 3;
+    if (acc == 3)
+        return -EINVAL;
+    if (fs_lookup(mqroot, name, &ip) == 0) {
+        if ((oflag & O_CREAT) && (oflag & O_EXCL))
+            return -EEXIST;
+        if (!mq_of(ip))
+            return -EINVAL;
+        int want = acc == O_RDONLY ? 4 : acc == O_WRONLY ? 2 : 6;
+        if ((r = may(ip, want)) < 0)
+            return r;
+    } else {
+        if (!(oflag & O_CREAT))
+            return -ENOENT;
+        struct mq_attr_k a = { 0, DFLT_MSG, DFLT_MSGSIZE, 0, { 0 } };
+        if (uattr) {
+            if (!uvm_range_ok(p, uattr, sizeof a))
+                return -EFAULT;
+            memcpy(&a, (const void *)uattr, sizeof a);
+            if (a.maxmsg <= 0 || a.msgsize <= 0)
+                return -EINVAL;
+            int big = a.maxmsg > MSG_MAX || a.msgsize > MSGSIZE_MAX;
+            if (a.maxmsg > HARD_MSG || a.msgsize > HARD_MSGSIZE || (big && !capable(CAP_SYS_RESOURCE)))
+                return -EINVAL;
+        }
+        if (queues >= QUEUES_MAX && !capable(CAP_SYS_RESOURCE))
+            return -ENOSPC;
+        if ((r = may(mqroot, 3)) < 0)
+            return r;
+        struct mqueue *q = kzalloc(sizeof *q);
+        if (!q)
+            return -ENOMEM;
+        q->maxmsg = a.maxmsg;
+        q->msgsize = a.msgsize;
+        if (fs_create(mqroot, name, S_IFREG | (mode & 0777 & ~p->umask), &ip) < 0) {
+            kfree(q);
+            return -ENOMEM;
+        }
+        cred_new_inode(mqroot, ip);
+        ip->priv = q;
+        ip->rw = status;
+        ip->gone = gone;
+        queues++;
+    }
+    struct file *f = kzalloc(sizeof *f);
+    if (!f)
+        return -ENOMEM;
+    f->kind = FILE_MQUEUE;
+    f->refs = 1;
+    f->flags = acc | (oflag & O_NONBLOCK);
+    f->inode = ip;
+    inode_hold(ip);
+    int fd = fd_install(f, 0, oflag & O_CLOEXEC);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+long sys_mq_unlink(uint64_t uname)
+{
+    char name[NAME_MAX + 2];
+    int r = name_ok(uname, name);
+    if (r < 0)
+        return r;
+    return fs_unlink(mqroot, name);
+}
+
+/* ---- sending and receiving ---- */
+
+static struct mqueue *mq_file(int fd, struct file **out)
+{
+    struct file *f = fd_get(fd);
+    if (!f || f->kind != FILE_MQUEUE)
+        return 0;
+    *out = f;
+    return mq_of(f->inode);
+}
+
+/* an absolute CLOCK_REALTIME timeout: 0 none, else its tick; -EINVAL */
+static long deadline_of(uint64_t uts, uint64_t *deadline)
+{
+    *deadline = 0;
+    if (!uts)
+        return 0;
+    if (!uvm_range_ok(current, uts, 16))
+        return -EFAULT;
+    const int64_t *t = (const int64_t *)uts;
+    if (t[0] < 0 || t[1] < 0 || t[1] >= 1000000000)
+        return -EINVAL;
+    *deadline = realtime_deadline(t[0], t[1]);
+    return 0;
+}
+
+/* wait on the queue's channel: 0, -EAGAIN, -ETIMEDOUT or -EINTR */
+static long wait(struct file *f, uint64_t deadline, int has_timeout)
+{
+    if (f->flags & O_NONBLOCK)
+        return -EAGAIN;
+    if (has_timeout && ticks >= deadline)
+        return -ETIMEDOUT;
+    if (sleep_until(&poll_chan, has_timeout ? deadline : 0) < 0)
+        return -EINTR;
+    return 0;
+}
+
+static void notify(struct mqueue *q)
+{
+    if (!q->notify_tgid || q->receivers)
+        return;
+    struct proc *t = proc_find(q->notify_tgid);
+    if (t && t->state != P_UNUSED && t->state != P_ZOMBIE && q->notify_how == SIGEV_SIGNAL) {
+        struct ksiginfo k = { SI_MESGQ, current->tgid, (int32_t)current->uid, 0, q->notify_value, 0,
+                              0, 0 };
+        signal_send_process_info(proc_leader(t), q->notify_sig, &k);
+    }
+    q->notify_tgid = 0;                 /* once */
+}
+
+long sys_mq_timedsend(int fd, uint64_t ubuf, uint64_t len, uint32_t prio, uint64_t uts)
+{
+    struct file *f;
+    struct mqueue *q = mq_file(fd, &f);
+    if (!q || (f->flags & 3) == O_RDONLY)
+        return -EBADF;
+    if (prio >= MQ_PRIO_MAX)
+        return -EINVAL;
+    if ((int64_t)len > q->msgsize)
+        return -EMSGSIZE;
+    if (len && !uvm_range_ok(current, ubuf, len))
+        return -EFAULT;
+    uint64_t deadline;
+    long r = deadline_of(uts, &deadline);
+    if (r < 0)
+        return r;
+    while (q->curmsgs >= q->maxmsg)
+        if ((r = wait(f, deadline, uts != 0)) < 0)
+            return r;
+    struct mqmsg *m = kmalloc(sizeof *m + len);
+    if (!m)
+        return -ENOMEM;
+    m->prio = prio;
+    m->len = len;
+    memcpy(m->data, (const void *)ubuf, len);
+    struct mqmsg **at = &q->head;
+    while (*at && (*at)->prio >= prio)
+        at = &(*at)->next;
+    m->next = *at;
+    *at = m;
+    if (q->curmsgs++ == 0)
+        notify(q);
+    q->bytes += len;
+    wakeup(&poll_chan);
+    return 0;
+}
+
+long sys_mq_timedreceive(int fd, uint64_t ubuf, uint64_t len, uint64_t uprio, uint64_t uts)
+{
+    struct file *f;
+    struct mqueue *q = mq_file(fd, &f);
+    if (!q || (f->flags & 3) == O_WRONLY)
+        return -EBADF;
+    if ((int64_t)len < q->msgsize)
+        return -EMSGSIZE;
+    if (uprio && !uvm_range_ok(current, uprio, 4))
+        return -EFAULT;
+    uint64_t deadline;
+    long r = deadline_of(uts, &deadline);
+    if (r < 0)
+        return r;
+    while (!q->curmsgs) {
+        q->receivers++;
+        r = wait(f, deadline, uts != 0);
+        q->receivers--;
+        if (r < 0)
+            return r;
+    }
+    struct mqmsg *m = q->head;
+    if (m->len && !uvm_range_ok(current, ubuf, m->len))
+        return -EFAULT;
+    q->head = m->next;
+    q->curmsgs--;
+    q->bytes -= m->len;
+    memcpy((void *)ubuf, m->data, m->len);
+    if (uprio)
+        *(uint32_t *)uprio = m->prio;
+    long n = (long)m->len;
+    kfree(m);
+    wakeup(&poll_chan);
+    return n;
+}
+
+long sys_mq_notify(int fd, uint64_t usev)
+{
+    struct file *f;
+    struct mqueue *q = mq_file(fd, &f);
+    if (!q)
+        return -EBADF;
+    int me = current->tgid;
+    if (!usev) {
+        if (q->notify_tgid == me)
+            q->notify_tgid = 0;
+        return 0;
+    }
+    if (!uvm_range_ok(current, usev, 64))
+        return -EFAULT;
+    /* struct sigevent: sigval (8), signo, notify */
+    uint64_t value = *(const uint64_t *)usev;
+    int signo = *(const int32_t *)(usev + 8), how = *(const int32_t *)(usev + 12);
+    if (how != SIGEV_SIGNAL && how != SIGEV_NONE)
+        return -EINVAL;
+    if (how == SIGEV_SIGNAL && (signo < 1 || signo > NSIG))
+        return -EINVAL;
+    if (q->notify_tgid) {
+        struct proc *t = proc_find(q->notify_tgid);
+        if (t && t->state != P_UNUSED && t->state != P_ZOMBIE)
+            return -EBUSY;
+    }
+    q->notify_tgid = me;
+    q->notify_how = how;
+    q->notify_sig = signo;
+    q->notify_value = value;
+    return 0;
+}
+
+long sys_mq_getsetattr(int fd, uint64_t unew, uint64_t uold)
+{
+    struct file *f;
+    struct mqueue *q = mq_file(fd, &f);
+    if (!q)
+        return -EBADF;
+    struct mq_attr_k a;
+    if (unew) {
+        if (!uvm_range_ok(current, unew, sizeof a))
+            return -EFAULT;
+        memcpy(&a, (const void *)unew, sizeof a);
+        if (a.flags & ~(int64_t)O_NONBLOCK)
+            return -EINVAL;
+    }
+    if (uold) {
+        if (!uvm_range_ok(current, uold, sizeof a))
+            return -EFAULT;
+        struct mq_attr_k o = { f->flags & O_NONBLOCK, q->maxmsg, q->msgsize, q->curmsgs, { 0 } };
+        memcpy((void *)uold, &o, sizeof o);
+    }
+    if (unew)
+        f->flags = (f->flags & ~O_NONBLOCK) | (int)(a.flags & O_NONBLOCK);
+    return 0;
+}
+
+/* ---- the descriptor, as event.c dispatches it ---- */
+
+int mqueue_poll(struct file *f)
+{
+    struct mqueue *q = mq_of(f->inode);
+    if (!q)
+        return 0;
+    return (q->curmsgs ? POLLIN | 0x40 : 0) | (q->curmsgs < q->maxmsg ? POLLOUT | 0x100 : 0);
+}
+
+long mqueue_read(struct file *f, void *buf, uint64_t n)
+{
+    long r = status(f->inode, f->off, buf, n, 0);
+    if (r > 0)
+        f->off += (uint64_t)r;
+    return r;
+}
+
+/* a close by the process that asked to be told: it no longer is */
+void mqueue_close(struct file *f)
+{
+    struct mqueue *q = mq_of(f->inode);
+    if (q && q->notify_tgid == current->tgid)
+        q->notify_tgid = 0;
+    inode_drop(f->inode);
+    f->inode = 0;
+}
+
+long mqueue_name(struct file *f, char *buf, size_t n)
+{
+    int k = ksnprintf(buf, n, "/%s", f->inode && f->inode->dname ? f->inode->dname : "");
+    return k < (int)n ? k : (long)n;
+}
+
+/* /proc/sys/fs/mqueue */
+long mqueue_sysctl(int which, char *buf, size_t n)
+{
+    static const int v[] = { MSG_MAX, MSGSIZE_MAX, QUEUES_MAX, DFLT_MSG, DFLT_MSGSIZE };
+    return ksnprintf(buf, n, "%d\n", v[which]);
+}

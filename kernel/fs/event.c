@@ -311,6 +311,8 @@ int event_poll(struct file *f)
         return inotify_poll(f);
     case FILE_PIDFD:
         return pidfd_poll(f);
+    case FILE_MQUEUE:
+        return mqueue_poll(f);
     case FILE_EVENTFD: {
         struct eventfd *e = f->priv;
         return (e->count ? POLLIN : 0) | (e->count < UINT64_MAX - 1 ? POLLOUT : 0);
@@ -367,6 +369,8 @@ long event_read(struct file *f, void *buf, uint64_t n)
         return inotify_read(f, buf, n);
     case FILE_PIDFD:
         return -EINVAL;
+    case FILE_MQUEUE:
+        return mqueue_read(f, buf, n);
     case FILE_EVENTFD: {
         struct eventfd *e = f->priv;
         if (n < 8)
@@ -469,6 +473,8 @@ void event_close(struct file *f)
 /* the name /proc/<pid>/fd shows */
 long event_name(struct file *f, char *buf, size_t n)
 {
+    if (f->kind == FILE_MQUEUE)
+        return mqueue_name(f, buf, n);
     const char *what = f->kind == FILE_EVENTFD ? "[eventfd]" : f->kind == FILE_TIMERFD ? "[timerfd]" :
                        f->kind == FILE_SIGNALFD ? "[signalfd]" : f->kind == FILE_INOTIFY ? "inotify" :
                        f->kind == FILE_PIDFD ? "[pidfd]" :
