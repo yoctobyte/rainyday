@@ -67,6 +67,7 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->shared = 0;
     v->ip = 0;
     v->off = 0;
+    v->flags = 0;
     v->next = p->mm->vmas;
     p->mm->vmas = v;
     return v;
@@ -294,6 +295,21 @@ static int split_at(struct proc *p, uint64_t va)
     return 0;
 }
 
+/* [lo, hi) as whole regions: those straddling an end split there */
+int uvm_split(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    return split_at(p, lo) < 0 || split_at(p, hi) < 0 ? -1 : 0;
+}
+
+/* mseal: is any region meeting [lo, hi) sealed? */
+int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if ((v->flags & VMA_SEALED) && v->start < hi && v->end > lo)
+            return 1;
+    return 0;
+}
+
 static uint64_t pte_flags(int prot)
 {
     if (prot == 0)
@@ -347,11 +363,15 @@ void uvm_free_all(struct proc *p)
 
 /* fork: the same regions and the same pages. Read-only pages are simply
    shared; writable ones too, but write-protected on both sides, so the
-   first write to one copies it (uvm_fault); MAP_SHARED ones stay shared. */
+   first write to one copies it (uvm_fault); MAP_SHARED ones stay shared.
+   madvise's marks: a DONTFORK region is left out (the heap, which must be
+   there, comes empty), a WIPEONFORK one comes empty. */
 int uvm_copy(struct proc *dst, struct proc *src)
 {
     struct vma **tail = &dst->mm->vmas;
     for (struct vma *v = src->mm->vmas; v; v = v->next) {
+        if ((v->flags & VMA_DONTFORK) && v != src->mm->heap)
+            continue;
         struct vma *n = vma_clone(v);
         if (!n)
             return -1;
@@ -361,6 +381,8 @@ int uvm_copy(struct proc *dst, struct proc *src)
         if (v == src->mm->heap)
             dst->mm->heap = n;
         /* shared memory stays writable on both sides */
+        if (v->flags & (VMA_DONTFORK | VMA_WIPEONFORK))
+            continue;
         uint64_t flags = v->shared ? pte_flags(v->prot) : pte_flags(v->prot) & ~PTE_W;
         for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
             uint64_t pa = vm_lookup(src->mm->pml4, va);

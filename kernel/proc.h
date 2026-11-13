@@ -28,8 +28,14 @@ struct vma {
     int shared;                 /* MAP_SHARED: writes reach the file, fork shares */
     struct inode *ip;           /* a mapped file (held), or 0 */
     uint64_t off;               /* the file offset at start */
+    int flags;                  /* VMA_*: madvise's and mseal's marks */
     struct vma *next;
 };
+
+#define VMA_DONTFORK   1        /* not in a fork's child */
+#define VMA_WIPEONFORK 2        /* in the child, but zeroed */
+#define VMA_DONTDUMP   4        /* left out of a core dump */
+#define VMA_SEALED     8        /* mseal: never unmapped, moved or reprotected */
 
 struct file;
 struct inode;
@@ -251,6 +257,12 @@ void uvm_free_list(struct vma *v);
 void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi);
 int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages */
 int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
+int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1: no memory */
+int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
+long sys_madvise(uint64_t start, uint64_t len, int advice);
+long sys_process_madvise(int pidfd, uint64_t uiov, uint64_t n, int advice, unsigned flags);
+long sys_process_mrelease(int pidfd, unsigned flags);
+long sys_mseal(uint64_t start, uint64_t len, uint64_t flags);
 struct mm *mm_new(void);
 long futex_wake(struct proc *p, uint64_t uaddr, int n);    /* futex.c */
 long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2, uint32_t val3);

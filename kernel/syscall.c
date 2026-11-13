@@ -1047,6 +1047,8 @@ static long sys_brk(uint64_t addr)
             if (v != h && v->start < end && v->end > h->end)
                 return (long)p->mm->brk;
     } else {
+        if (end < h->end && uvm_sealed(p, end, h->end))
+            return (long)p->mm->brk;
         for (uint64_t va = end; va < h->end; va += PAGE_SIZE) {
             uint64_t pa = vm_unmap(p->mm->pml4, va);
             if (pa)
@@ -1103,6 +1105,8 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
                 if (uvm_find(p, a))
                     return -EEXIST;
         } else {
+            if (uvm_sealed(p, va, va + len))
+                return -EPERM;
             uvm_remove(p, va, va + len);
         }
     } else {
@@ -1111,10 +1115,27 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         va = p->mm->mmap_next - len;
         p->mm->mmap_next = va;
     }
-    int vprot = (prot & 7) ? (prot & 7) : PROT_READ;   /* PROT_NONE: still reserved */
-    struct vma *v = uvm_new(p, va, va + len, vprot);
-    if (!v)
+    if ((flags & MAP_SHARED) && !ip) {
+        /* shared anonymous memory: the pages of a RAM file of its own, so
+           that what either side of a fork touches later is still shared */
+        ip = fs_anon_file(0600, "dev/zero");
+        if (!ip)
+            return -ENOMEM;
+        if (fs_truncate(ip, len) < 0) {
+            inode_hold(ip);
+            inode_drop(ip);
+            return -ENOMEM;
+        }
+        off = 0;
+    }
+    struct vma *v = uvm_new(p, va, va + len, prot & 7);
+    if (!v) {
+        if (ip && ip->nlink == 0) {     /* (the one just made goes again) */
+            inode_hold(ip);
+            inode_drop(ip);
+        }
         return -ENOMEM;
+    }
     v->shared = (flags & MAP_SHARED) != 0;
     if (ip) {
         v->ip = ip;
@@ -1128,6 +1149,8 @@ static long sys_munmap(uint64_t addr, uint64_t len)
 {
     if ((addr & (PAGE_SIZE - 1)) || len == 0 || addr >= USER_TOP)
         return -EINVAL;
+    if (uvm_sealed(current, addr, addr + PAGE_ROUND_UP(len)))
+        return -EPERM;
     return uvm_remove(current, addr, addr + len) < 0 ? -ENOMEM : 0;
 }
 
@@ -1195,6 +1218,9 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     struct vma *v = uvm_find(p, old);
     if (!v || old_size == 0 || old + old_size > v->end || v == p->mm->heap)
         return -EFAULT;
+    if (uvm_sealed(p, old, old + old_size) ||
+        ((flags & MREMAP_FIXED) && uvm_sealed(p, PAGE_ROUND_DOWN(new_addr), new_addr + new_size)))
+        return -EPERM;
     if (!(flags & MREMAP_FIXED)) {
         if (new_size <= old_size) {
             if (new_size < old_size)
@@ -1225,6 +1251,7 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     if (!n)
         return -ENOMEM;
     n->shared = v->shared;
+    n->flags = v->flags;
     n->ip = v->ip;
     n->off = v->off + (old - v->start);
     if (n->ip)
@@ -3737,7 +3764,10 @@ static long dispatch(struct trapframe *tf)
         struct file *f = fd_get((long)(int)a0);
         return f ? lock_flock(f, (int)a1) : -EBADF;
     }
-    case SYS_madvise:
+    case SYS_madvise:        return sys_madvise(a0, a1, (int)a2);
+    case 440:                return sys_process_madvise((int)a0, a1, a2, (int)a3, (unsigned)a4);
+    case 448:                return sys_process_mrelease((int)a0, (unsigned)a1);
+    case 462:                return sys_mseal(a0, a1, a2);
     case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
     case 125:                return sys_capget(a0, a1);
     case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
@@ -3844,6 +3874,8 @@ static long dispatch(struct trapframe *tf)
             return -EINVAL;
         if (a1 == 0)
             return 0;
+        if (uvm_sealed(current, a0, a0 + PAGE_ROUND_UP(a1)))
+            return -EPERM;
         int r = uvm_protect(current, a0, a0 + a1, (int)a2 & 7);
         return r == -1 ? -ENOMEM : r < 0 ? -ENOMEM : 0;
     }
@@ -3891,7 +3923,7 @@ static long dispatch(struct trapframe *tf)
     case 101:                return sys_ptrace((long)a0, (int)a1, a2, a3);
     case 310:                return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
     case 311:                return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
-    case 334:                                   /* rseq */
+    case 334:                return -ENOSYS;                             /* rseq */
     case SYS_getuid:         return current->uid;
     case SYS_getgid:         return current->gid;
     case SYS_geteuid:        return current->euid;
