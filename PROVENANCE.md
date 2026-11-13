@@ -50,6 +50,25 @@ as such.
 4. **Credit.** Anything derived from Ginux is marked where it appears and
    in `NOTICE`.
 
+## Images and the installer
+
+A live or installer image may carry, each under its own licence:
+
+| What | On the image | Condition |
+| --- | --- | --- |
+| the Gibux kernel (Apache-2.0) | yes | `LICENSE` and `NOTICE` on it |
+| drivers and filesystems under BSD, ISC or MIT, built in | yes | their copyright notices kept |
+| GPL userland (BusyBox, Alpine packages) | yes, as separate programs | their source next to the image |
+| GPLv2 kernel code (a Linux driver) as **source** | yes, in its own directory with its licence | built only on the user's machine, see below |
+| GPLv2 kernel code **built** into or for the kernel | **never** | Apache-2.0 and GPLv2 do not combine in a distributed binary |
+
+GPLv2 drivers follow the DKMS route (as Debian ships ZFS): the image holds
+their source, the installer asks the user, and pxx builds the driver on
+that machine. The built result is never distributed: not on an image, not
+for download, not shared between machines. The glue that lets such
+drivers run is our own code or BSD-licensed (FreeBSD's LinuxKPI), never
+copied from Linux, so it does not become GPL itself.
+
 ## Licence
 
 Gibux is Apache-2.0 now. A later move to MIT is possible because every
