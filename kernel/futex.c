@@ -13,6 +13,7 @@
    variables no longer use them). */
 #include <stdint.h>
 #include "proc.h"
+#include "ns.h"
 #include "errno.h"
 #include "kmalloc.h"
 #include "lib/string.h"
@@ -225,7 +226,7 @@ static long do_wake_op(uint64_t uaddr, int n, uint64_t uaddr2, int n2, uint32_t 
 
 static int alive(int tid)
 {
-    struct proc *q = proc_find(tid);
+    struct proc *q = proc_find_user(tid);
     return q && q->state != P_UNUSED && q->state != P_ZOMBIE && q->pid == tid;
 }
 

@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
+#include "../ns.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
@@ -171,7 +172,7 @@ long lock_fcntl(struct file *f, int cmd, uint64_t arg)
         fl->whence = 0;
         fl->start = (int64_t)l->start;
         fl->len = l->end == INT64_MAX ? 0 : (int64_t)(l->end - l->start + 1);
-        fl->pid = l->family == POSIX ? l->pid : -1;
+        fl->pid = l->family == POSIX ? pid_vnr(l->pid) : -1;
         return 0;
     }
     /* a read lock needs the file open for reading, a write lock for writing */
@@ -233,7 +234,7 @@ int lock_describe(char *buf, size_t n)
             ksnprintf(end, sizeof end, "%lu", l->end);
         len += ksnprintf(buf + len, n - (size_t)len, "%d: %s  ADVISORY  %s %d %02x:%02x:%lu %lu %s\n",
                          i, fam[l->family], l->type == F_WRLCK ? "WRITE" : "READ ",
-                         l->family == OFD ? -1 : l->pid, (l->ip->dev >> 8) & 0xFF,
+                         l->family == OFD ? -1 : pid_vnr(l->pid), (l->ip->dev >> 8) & 0xFF,
                          l->ip->dev & 0xFF, l->ip->ino, l->start, end);
     }
     return len < (int)n ? len : (int)n - 1;

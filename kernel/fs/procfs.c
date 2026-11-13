@@ -202,7 +202,7 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
 static long gen_self(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
-    return ksnprintf(buf, n, "%d", current ? current->pid : 1);
+    return ksnprintf(buf, n, "%d", current ? pid_vnr(current->tgid) : 1);
 }
 
 /* ---- per process ---- */
@@ -245,8 +245,9 @@ static long gen_pid_stat(struct inode *ip, char *buf, size_t n)
     ut /= 1000000000 / HZ;
     st /= 1000000000 / HZ;
     APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 %d %d 1 0 %lu %lu %lu",
-           p->pid, p->name, state_char(p), p->parent ? p->parent->pid : 0, p->pgid, p->sid,
-           p->ctty ? (int)p->ctty->rdev : 0, p->ctty ? p->ctty->fg_pgrp : -1, ut, st,
+           pid_vnr(p->pid), p->name, state_char(p), p->parent ? pid_vnr(p->parent->pid) : 0,
+           pid_vnr(p->pgid), pid_vnr(p->sid), p->ctty ? (int)p->ctty->rdev : 0,
+           p->ctty ? pid_vnr(p->ctty->fg_pgrp) : -1, ut, st,
            20 + p->nice, p->nice, p->start_tick, vsize, rss);
     APPEND(" 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
     return len;
@@ -313,7 +314,19 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
         if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].tgid == p->tgid)
             threads++;
     APPEND("Name:\t%s\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\n", p->name,
-           state, p->tgid, p->pid, p->parent ? p->parent->pid : 0, t ? t->tgid : 0);
+           state, pid_vnr(p->tgid), pid_vnr(p->pid), p->parent ? pid_vnr(p->parent->pid) : 0,
+           t ? pid_vnr(t->tgid) : 0);
+    /* its numbers in the reader's pid namespace and each one below it */
+    static const char *const nsnames[] = { "NStgid", "NSpid", "NSpgid", "NSsid" };
+    int ids[4] = { p->tgid, p->pid, p->pgid, p->sid };
+    for (int k = 0; k < 4; k++) {
+        int nrs[PIDNS_LEVELS];
+        int c = pidns_levels(ids[k], pidns_active(current), nrs, PIDNS_LEVELS);
+        APPEND("%s:", nsnames[k]);
+        for (int j = 0; j < c; j++)
+            APPEND("\t%d", nrs[j]);
+        APPEND("\n");
+    }
     APPEND("Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n", p->uid, p->euid, p->suid, p->fsuid,
            p->gid, p->egid, p->sgid, p->fsgid);
     APPEND("VmSize:\t%8lu kB\nVmRSS:\t%8lu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
@@ -496,18 +509,24 @@ static const struct { const char *name; int kind; } ns_entries[] = {
 static struct ns *nslink_ns(struct inode *ip)
 {
     struct proc *p = proc_find(ip->arg >> 4);
+    if (p && strcmp(ns_entries[ip->arg & 15].name, "pid_for_children") == 0)
+        return pidns_children(p);
     return p ? ns_of(p, ns_entries[ip->arg & 15].kind) : 0;
 }
 
 static long gen_nslink(struct inode *ip, char *buf, size_t n)
 {
     struct ns *ns = nslink_ns(ip);
+    if (ns && ns->kind == NS_PID && ns->pid.level > 0 && !ns->pid.init)
+        return -ENOENT;                 /* (a pid namespace with no init yet) */
     return ns ? ns_link_text(ns, buf, n) : ksnprintf(buf, n, "(gone)");
 }
 
 static struct inode *nslink_target(struct inode *ip)
 {
     struct ns *ns = nslink_ns(ip);
+    if (ns && ns->kind == NS_PID && ns->pid.level > 0 && !ns->pid.init)
+        return 0;                       /* (a pid namespace with no init yet: as Linux) */
     return ns ? &ns->inode : 0;
 }
 
@@ -547,6 +566,63 @@ static int ns_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
     return 0;
 }
 
+/* /proc/<gpid>, found without a path walk (which would read the name
+   in the caller's pid namespace) */
+static struct inode *pid_dir(int gpid)
+{
+    char name[16];
+    ksnprintf(name, sizeof name, "%d", gpid);
+    for (struct dentry *d = mount_procroot()->children; d; d = d->next)
+        if (strcmp(d->name, name) == 0)
+            return d->inode;
+    return 0;
+}
+
+/* /proc as a process in a pid namespace below the first sees it: the
+   directories of the processes it can see, by the numbers it knows them
+   by. A user's lookup of a number in /proc: the name it has there (the
+   global pid); 0: as it is. */
+static int numeric(const char *name, size_t len, int *v)
+{
+    *v = 0;
+    if (len == 0 || len > 9)
+        return 0;
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] < '0' || name[i] > '9')
+            return 0;
+        *v = *v * 10 + (name[i] - '0');
+    }
+    return 1;
+}
+
+static int translating(struct inode *dir)
+{
+    return dir == mount_procroot() && current && !cred_is_kernel() && pidns_active(current)->pid.level > 0;
+}
+
+const char *procfs_lookup_name(struct inode *dir, const char *name, size_t *len, char *buf, size_t n)
+{
+    int v;
+    if (!translating(dir) || !numeric(name, *len, &v))
+        return name;
+    int g = pid_global(v);
+    *len = (size_t)ksnprintf(buf, n, g ? "%d" : "-", g);   /* ("-": no such entry) */
+    return buf;
+}
+
+/* the name a listing of /proc shows for an entry; 0: not shown */
+const char *procfs_list_name(struct inode *dir, const char *name, char *buf, size_t n)
+{
+    int g;
+    if (!translating(dir) || !numeric(name, strlen(name), &g))
+        return name;
+    int v = pid_vnr(g);
+    if (!v)
+        return 0;
+    ksnprintf(buf, n, "%d", v);
+    return buf;
+}
+
 /* /proc/<pid>/task: the process's threads, each its /proc/<tid> */
 static int task_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
@@ -558,12 +634,10 @@ static int task_lookup(struct inode *dir, const char *name, size_t len, struct i
             return -ENOENT;
         tid = tid * 10 + (name[i] - '0');
     }
-    struct proc *t = proc_find(tid);
+    struct proc *t = proc_find_user(tid);
     if (!t || t->state == P_UNUSED || t->state == P_EMBRYO || t->tgid != dir->arg)
         return -ENOENT;
-    char path[16];
-    ksnprintf(path, sizeof path, "%d", tid);
-    return fs_lookup(fs_ipath(mount_procroot()), path, out);
+    return (*out = pid_dir(t->pid)) ? 0 : -ENOENT;
 }
 
 static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
@@ -575,12 +649,10 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
         if (t->state == P_UNUSED || t->state == P_EMBRYO || t->tgid != dir->arg)
             continue;
         if (seen++ == index) {
-            char path[16];
-            struct inode *ip;
-            ksnprintf(path, sizeof path, "%d", t->pid);
-            if (fs_lookup(fs_ipath(mount_procroot()), path, &ip) < 0)
+            struct inode *ip = pid_dir(t->pid);
+            if (!ip)
                 return -1;
-            ksnprintf(name, n, "%d", t->pid);
+            ksnprintf(name, n, "%d", pid_vnr(t->pid));
             *ino = ip->ino;
             *mode = S_IFDIR;
             return 0;

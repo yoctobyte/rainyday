@@ -5,9 +5,10 @@
    or a descriptor holds its file.
 
    UTS namespaces (host and domain name), IPC ones (System V IPC and
-   POSIX message queues) and mount namespaces (a copy of the mounts, each
-   then on its own) are made by clone and unshare with CLONE_NEWUTS,
-   CLONE_NEWIPC and CLONE_NEWNS. The other kinds have only their first namespace so
+   POSIX message queues), mount namespaces (a copy of the mounts, each
+   then on its own) and pid namespaces (below) are made by clone and
+   unshare with CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWNS and CLONE_NEWPID.
+   The other kinds have only their first namespace so
    far: they have files and can be named, and joining that one again does
    nothing; making a new one is refused (EINVAL), as by a kernel built
    without them. */
@@ -48,6 +49,8 @@ static long ns_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int wri
     return -EINVAL;
 }
 
+static void drop_parent(struct ns *ns);
+
 static void ns_free(struct ns *ns)
 {
     if (ns->kind == NS_IPC) {
@@ -57,6 +60,8 @@ static void ns_free(struct ns *ns)
     }
     if (ns->kind == NS_MNT)
         mount_ns_free(ns);
+    if (ns->kind == NS_PID)
+        drop_parent(ns);
     kfree(ns);
 }
 
@@ -161,13 +166,25 @@ static struct ns *copy(struct proc *p, int kind)
         ns_free(ns);
         return 0;
     }
+    if (kind == NS_PID) {               /* below the one p's children go in, empty */
+        struct ns *up = pidns_children(p);
+        if (up->pid.level + 1 >= PIDNS_LEVELS) {
+            kfree(ns);
+            return 0;
+        }
+        ns->pid.level = up->pid.level + 1;
+        ns->pid.parent = up;
+        ns->pid.next = 1;
+        hold(up);
+    }
     return ns;
 }
 
 /* the CLONE_NEW* flags that can be asked for; -EINVAL, -EPERM */
 static int check(uint64_t flags)
 {
-    uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag;
+    uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag |
+                              kinds[NS_PID].flag;
     for (int k = 0; k < NS_KINDS; k++)
         asked |= flags & kinds[k].flag;
     if (!asked)
@@ -177,11 +194,18 @@ static int check(uint64_t flags)
     return capable(CAP_SYS_ADMIN) ? 1 : -EPERM;
 }
 
-#define CLONE_FS 0x200
+#define CLONE_FS     0x200
+#define CLONE_PARENT 0x8000
+#define CLONE_THREAD 0x10000
 int ns_clone_check(uint64_t flags)
 {
     if ((flags & kinds[NS_MNT].flag) && (flags & CLONE_FS))
         return -EINVAL;                 /* a new mount namespace, a shared root: no */
+    if ((flags & kinds[NS_PID].flag) && (flags & (CLONE_THREAD | CLONE_PARENT)))
+        return -EINVAL;
+    /* a thread is in its process's pid namespace: not one it set for children */
+    if ((flags & CLONE_THREAD) && current && pidns_children(current) != pidns_active(current))
+        return -EINVAL;
     int r = check(flags);
     return r < 0 ? r : 0;
 }
@@ -189,8 +213,20 @@ int ns_clone_check(uint64_t flags)
 /* a new process or thread c of p: p's namespaces, or new ones as flags ask */
 int ns_fork(struct proc *c, struct proc *p, uint64_t flags)
 {
+    c->pidns_child = 0;
     for (int k = 0; k < NS_KINDS; k++) {
         c->ns[k] = 0;
+        if (k == NS_PID) {
+            /* the namespace p's children go in, or a new one below it */
+            struct ns *ns = pidns_children(p);
+            if ((flags & kinds[k].flag) && !(ns = copy(p, k))) {
+                ns_exit(c);
+                return -ENOMEM;
+            }
+            if (ns != &first[NS_PID])
+                enter(c, k, ns);
+            continue;
+        }
         if (flags & kinds[k].flag) {
             struct ns *ns = copy(p, k);
             if (!ns) {
@@ -212,7 +248,12 @@ void ns_exit(struct proc *p)
         p->ns[k] = 0;
         drop(ns);
     }
+    struct ns *ch = p->pidns_child;
+    p->pidns_child = 0;
+    drop(ch);
 }
+
+static void set_children(struct proc *p, struct ns *ns);
 
 /* unshare's part: 0, -EINVAL, -EPERM, -ENOMEM */
 int ns_unshare(uint64_t flags)
@@ -222,6 +263,8 @@ int ns_unshare(uint64_t flags)
         return r;
     struct proc *p = current;
     struct ns *made[NS_KINDS] = { 0 };
+    if ((flags & kinds[NS_PID].flag) && pidns_children(p) != pidns_active(p))
+        return -EINVAL;                 /* (one already set for the children) */
     for (int k = 0; k < NS_KINDS; k++)
         if (flags & kinds[k].flag) {
             if (!(made[k] = copy(p, k))) {
@@ -232,12 +275,37 @@ int ns_unshare(uint64_t flags)
             }
         }
     for (int k = 0; k < NS_KINDS; k++)
-        if (made[k])
+        if (made[k] && k == NS_PID)
+            set_children(p, made[k]);   /* for its children; it stays where it is */
+        else if (made[k])
             enter(p, k, made[k]);
     if (made[NS_MNT]) {                 /* the root and working directory, in the copy */
         mount_ns_translate(&p->cwd);
         mount_ns_translate(&p->root);
     }
+    return 0;
+}
+
+/* the pid namespace p's children go in */
+static void set_children(struct proc *p, struct ns *ns)
+{
+    struct ns *old = p->pidns_child;
+    if (ns == pidns_active(p)) {
+        p->pidns_child = 0;
+    } else {
+        hold(ns);
+        p->pidns_child = ns;
+    }
+    drop(old);
+}
+
+/* into a pid namespace (setns): for the children, and only one at or
+   below the caller's own */
+static int enter_pid(struct proc *p, struct ns *ns)
+{
+    if (!pidns_contains(pidns_active(p), ns))
+        return -EINVAL;
+    set_children(p, ns);
     return 0;
 }
 
@@ -272,8 +340,12 @@ long sys_setns(long fd, uint64_t nstype)
             return -EPERM;
         if ((nstype & kinds[NS_MNT].flag) && !capable(CAP_SYS_CHROOT))
             return -EPERM;
+        if ((nstype & kinds[NS_PID].flag) && !pidns_contains(pidns_active(p), ns_of(t, NS_PID)))
+            return -EINVAL;
         for (int k = 0; k < NS_KINDS; k++)
-            if ((nstype & kinds[k].flag) && ns_of(t, k) != ns_of(p, k)) {
+            if ((nstype & kinds[k].flag) && k == NS_PID)
+                enter_pid(p, ns_of(t, k));
+            else if ((nstype & kinds[k].flag) && ns_of(t, k) != ns_of(p, k)) {
                 if (k == NS_MNT)
                     enter_mnt(p, ns_of(t, k));
                 else
@@ -286,6 +358,8 @@ long sys_setns(long fd, uint64_t nstype)
         return -EINVAL;
     if (!capable(CAP_SYS_ADMIN) || (ns->kind == NS_MNT && !capable(CAP_SYS_CHROOT)))
         return -EPERM;
+    if (ns->kind == NS_PID)
+        return enter_pid(p, ns);
     if (ns != ns_of(p, ns->kind)) {
         if (ns->kind == NS_MNT)
             enter_mnt(p, ns);
@@ -324,8 +398,20 @@ long ns_ioctl(struct file *f, uint64_t req, uint64_t arg)
             file_close(u);
         return fd;
     }
-    case NS_GET_PARENT:                 /* the first pid and user namespaces have none */
-        return ns->kind == NS_PID || ns->kind == NS_USER ? -EPERM : -EINVAL;
+    case NS_GET_PARENT: {               /* the first pid and user namespaces have none */
+        if (ns->kind != NS_PID)
+            return ns->kind == NS_USER ? -EPERM : -EINVAL;
+        struct ns *up = ns->pid.parent;
+        if (!up || !pidns_contains(pidns_active(current), up))
+            return -EPERM;              /* (none, or above the caller's) */
+        struct file *u = file_open_inode(&up->inode, 0);
+        if (!u)
+            return -ENOMEM;
+        int fd = fd_install(u, 0, 1);
+        if (fd < 0)
+            file_close(u);
+        return fd;
+    }
     }
     return -ENOTTY;
 }
@@ -334,4 +420,163 @@ long ns_ioctl(struct file *f, uint64_t req, uint64_t arg)
 long ns_link_text(struct ns *ns, char *buf, size_t n)
 {
     return ksnprintf(buf, n, "%s:[%lu]", kinds[ns->kind].name, ns->inode.ino);
+}
+
+/* ---- pid namespaces ----
+
+   A process has a pid in its own namespace and in each one above it, up
+   to the first, where it is the global pid the kernel uses inside. The
+   first process in a namespace is its 1, its init: orphans in it go to
+   it, it gets only the signals it has handlers for from inside, and when
+   it exits everything else in the namespace is killed and nothing new
+   may join. A process in the first namespace needs no record; one below
+   it has a record of its numbers, kept while any process still uses the
+   number (as a pid, a process, a group or a session id). */
+
+struct pidrec {
+    int gpid;                           /* 0: a free record */
+    struct ns *ns;                      /* the deepest namespace it is in */
+    int nr[PIDNS_LEVELS];               /* its number at each level; nr[0] = gpid */
+};
+
+static struct pidrec recs[4 * NPROC];
+
+static void drop_parent(struct ns *ns)
+{
+    drop(ns->pid.parent);
+    ns->pid.parent = 0;
+}
+
+struct ns *pidns_active(struct proc *p)
+{
+    return ns_of(p, NS_PID);
+}
+
+struct ns *pidns_children(struct proc *p)
+{
+    return p && p->pidns_child ? p->pidns_child : pidns_active(p);
+}
+
+int pidns_contains(struct ns *outer, struct ns *inner)
+{
+    for (struct ns *n = inner; n; n = n->pid.parent)
+        if (n == outer)
+            return 1;
+    return outer == &first[NS_PID];
+}
+
+static struct pidrec *rec_of(int gpid)
+{
+    for (unsigned i = 0; i < sizeof recs / sizeof recs[0]; i++)
+        if (recs[i].gpid == gpid)
+            return &recs[i];
+    return 0;
+}
+
+/* a number some process still has as its pid, process, group or session */
+static int in_use(int gpid, struct proc *except)
+{
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q != except && q->state != P_UNUSED &&
+            (q->pid == gpid || q->tgid == gpid || q->pgid == gpid || q->sid == gpid))
+            return 1;
+    }
+    return 0;
+}
+
+int pidns_assign(struct proc *c)
+{
+    struct ns *ns = pidns_active(c);
+    if (ns->pid.level == 0)
+        return 0;
+    for (struct ns *n = ns; n && n->pid.level > 0; n = n->pid.parent)
+        if (n->pid.dead)
+            return -ENOMEM;             /* its init is gone (as Linux) */
+    struct pidrec *r = rec_of(0);
+    if (!r) {                           /* full: let go of what nobody uses any more */
+        for (unsigned i = 0; i < sizeof recs / sizeof recs[0]; i++)
+            if (recs[i].gpid && !in_use(recs[i].gpid, 0)) {
+                drop(recs[i].ns);
+                recs[i].gpid = 0;
+            }
+        if (!(r = rec_of(0)))
+            return -EAGAIN;
+    }
+    memset(r, 0, sizeof *r);
+    r->gpid = c->pid;
+    r->ns = ns;
+    hold(ns);
+    r->nr[0] = c->pid;
+    for (struct ns *n = ns; n->pid.level > 0; n = n->pid.parent)
+        r->nr[n->pid.level] = n->pid.next++;
+    if (r->nr[ns->pid.level] == 1)
+        ns->pid.init = c->pid;
+    return 0;
+}
+
+void pidns_release(struct proc *p)
+{
+    int ids[4] = { p->pid, p->tgid, p->pgid, p->sid };
+    for (int i = 0; i < 4; i++) {
+        struct pidrec *r = ids[i] > 0 ? rec_of(ids[i]) : 0;
+        if (r && !in_use(ids[i], p)) {
+            drop(r->ns);
+            r->gpid = 0;
+        }
+    }
+}
+
+int pid_nr_ns(int gpid, struct ns *ns)
+{
+    if (gpid <= 0)
+        return 0;
+    int level = ns->pid.level;
+    if (level == 0)
+        return gpid;                    /* the first namespace sees everyone */
+    struct pidrec *r = rec_of(gpid);
+    if (!r || r->ns->pid.level < level)
+        return 0;
+    struct ns *n = r->ns;
+    while (n->pid.level > level)
+        n = n->pid.parent;
+    return n == ns ? r->nr[level] : 0;
+}
+
+int pid_vnr(int gpid)
+{
+    return pid_nr_ns(gpid, pidns_active(current));
+}
+
+int pid_global(int vpid)
+{
+    struct ns *ns = pidns_active(current);
+    if (vpid <= 0)
+        return 0;
+    if (ns->pid.level == 0)
+        return vpid;
+    for (unsigned i = 0; i < sizeof recs / sizeof recs[0]; i++)
+        if (recs[i].gpid && pid_nr_ns(recs[i].gpid, ns) == vpid)
+            return recs[i].gpid;
+    return 0;
+}
+
+int pidns_is_init(struct proc *p)
+{
+    struct ns *ns = pidns_active(p);
+    return ns->pid.level > 0 && ns->pid.init == p->tgid;
+}
+
+/* NSpid and the like: the pid in from and in each namespace below it that
+   it is in, down to its own; how many */
+int pidns_levels(int gpid, struct ns *from, int *nrs, int max)
+{
+    int top = from->pid.level, n = 0;
+    struct pidrec *r = rec_of(gpid);
+    int deepest = r ? r->ns->pid.level : 0;
+    if (!pid_nr_ns(gpid, from))
+        return 0;
+    for (int l = top; l <= deepest && n < max; l++)
+        nrs[n++] = l == 0 ? gpid : r->nr[l];
+    return n;
 }

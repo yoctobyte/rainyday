@@ -812,6 +812,7 @@ static long sys_getdents64(long fd, uint64_t buf, uint64_t n)
     for (uint64_t i = 2; d && i < f->off; i++)
         d = d->next;
     uint64_t pos = 0;
+    char vname[16];
     for (;;) {
         const char *name;
         struct inode *ip;
@@ -822,9 +823,9 @@ static long sys_getdents64(long fd, uint64_t buf, uint64_t n)
             name = "..";
             ip = dir->parent;
         } else if (d) {
-            name = d->name;
+            name = procfs_list_name(dir, d->name, vname, sizeof vname);
             ip = d->inode;
-            if (ip->hidden) {
+            if (ip->hidden || !name) {
                 d = d->next;
                 f->off++;
                 continue;
@@ -1365,7 +1366,7 @@ static long sys_prlimit(int pid, int resource, uint64_t new, uint64_t old)
 {
     if (resource < 0 || resource >= NRLIMIT)
         return -EINVAL;
-    struct proc *p = pid ? proc_find(pid) : current;
+    struct proc *p = pid ? proc_find_user(pid) : current;
     if (!p)
         return -ESRCH;
     p = proc_leader(p);
@@ -1414,6 +1415,8 @@ static long sys_priority(int which, int who, int set, int value)
         return -EINVAL;
     if (who == 0)
         who = which == 0 ? current->tgid : which == 1 ? current->pgid : (int)current->uid;
+    else if (which != 2 && !(who = pid_global(who)))
+        return -ESRCH;                  /* (one the caller cannot see) */
     if (value < -20)
         value = -20;
     if (value > 19)
@@ -1454,7 +1457,7 @@ static long sys_ioprio(int which, int who, int set, int value)
 {
     if (which != 1)                     /* IOPRIO_WHO_PROCESS */
         return set ? 0 : 0;
-    struct proc *p = who ? proc_find(who) : current;
+    struct proc *p = who ? proc_find_user(who) : current;
     if (!p)
         return -ESRCH;
     if (!set)
@@ -1884,11 +1887,13 @@ static long sys_tkill(int tgid, int tid, int sig)
 {
     if (sig < 0 || sig > NSIG)
         return -EINVAL;
-    struct proc *t = proc_find(tid);
-    if (!t || t->state == P_ZOMBIE || (tgid > 0 && t->tgid != tgid))
+    struct proc *t = proc_find_user(tid);
+    if (!t || t->state == P_ZOMBIE || (tgid > 0 && pid_vnr(t->tgid) != tgid))
         return -ESRCH;
     if (!may_signal(t, sig))
         return -EPERM;
+    if (signal_init_drops(t, sig))
+        return 0;
     struct ksiginfo k;
     siginfo_user(&k, SI_USER);          /* as Linux 7 says it, not SI_TKILL */
     return sig ? signal_send_info(t, sig, &k) : 0;
@@ -2030,17 +2035,19 @@ static long sys_sigqueueinfo(int tgid, int tid, int sig, uint64_t uinfo)
     if (!user_ok(uinfo, 128))
         return -EFAULT;
     const int32_t *u = (const int32_t *)uinfo;
-    struct proc *t = proc_find(tid > 0 ? tid : tgid);
-    if (!t || t->state == P_ZOMBIE || (tid > 0 && t->tgid != tgid))
+    struct proc *t = proc_find_user(tid > 0 ? tid : tgid);
+    if (!t || t->state == P_ZOMBIE || (tid > 0 && pid_vnr(t->tgid) != tgid))
         return -ESRCH;
     if ((u[2] >= 0 || u[2] == SI_TKILL) && t->tgid != current->tgid)
         return -EPERM;
     if (!may_signal(t, sig))
         return -EPERM;
+    if (signal_init_drops(t, sig))
+        return 0;
     struct ksiginfo k;
     memset(&k, 0, sizeof k);
     k.code = u[2];
-    k.pid = u[4];
+    k.pid = u[4] > 0 && pid_global(u[4]) ? pid_global(u[4]) : u[4];  /* (shown again as given) */
     k.uid = u[5];
     k.value = *(const uint64_t *)(uinfo + 24);
     return tid > 0 ? signal_send_info(t, sig, &k) : signal_send_process_info(proc_leader(t), sig, &k);
@@ -2193,27 +2200,30 @@ static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp)
 
 static long sys_setpgid(long pid, long pgid)
 {
-    struct proc *p = pid ? proc_find((int)pid) : current;
+    struct proc *p = pid ? proc_find_user((int)pid) : current;
     if (!p || p->state == P_ZOMBIE)
         return -ESRCH;
     if (p != current && p->parent != current)
         return -ESRCH;
     if (pgid < 0)
         return -EINVAL;
-    p->pgid = pgid ? (int)pgid : p->pid;
+    int g = pgid ? pid_global((int)pgid) : p->pid;
+    if (!g)
+        return -EPERM;                  /* (no such group to join here) */
+    p->pgid = g;
     return 0;
 }
 
 static long sys_getpgid(long pid)
 {
-    struct proc *p = pid ? proc_find((int)pid) : current;
-    return p ? p->pgid : -ESRCH;
+    struct proc *p = pid ? proc_find_user((int)pid) : current;
+    return p ? pid_vnr(p->pgid) : -ESRCH;
 }
 
 static long sys_getsid(long pid)
 {
-    struct proc *p = pid ? proc_find((int)pid) : current;
-    return p ? p->sid : -ESRCH;
+    struct proc *p = pid ? proc_find_user((int)pid) : current;
+    return p ? pid_vnr(p->sid) : -ESRCH;
 }
 
 static long sys_setsid(void)
@@ -2223,7 +2233,7 @@ static long sys_setsid(void)
         return -EPERM;
     p->sid = p->pgid = p->pid;
     p->ctty = 0;
-    return p->sid;
+    return pid_vnr(p->sid);
 }
 
 static long sys_pause(void)
@@ -2655,7 +2665,9 @@ static long sys_readlinkat(long dirfd, uint64_t path, uint64_t buf, uint64_t n)
     const char *target = ip->link;
     uint64_t size = ip->size;
     if (ip->gen) {
-        ip->gen(ip, gbuf, sizeof gbuf);
+        long g = ip->gen(ip, gbuf, sizeof gbuf);
+        if (g < 0)
+            return g;
         target = gbuf;
         size = strlen(gbuf);
     }
@@ -2814,7 +2826,7 @@ static struct proc *sched_target(int pid, int change, long *err)
         *err = -EINVAL;
         return 0;
     }
-    struct proc *q = pid ? proc_find(pid) : current;
+    struct proc *q = pid ? proc_find_user(pid) : current;
     if (!q || q->state == P_ZOMBIE) {
         *err = -ESRCH;
         return 0;
@@ -2912,7 +2924,7 @@ static long sys_sched_setattr(int pid, uint64_t attr, unsigned flags)
             nice = -20;
         if (nice > 19)
             nice = 19;
-        struct proc *q = pid ? proc_find(pid) : current;
+        struct proc *q = pid ? proc_find_user(pid) : current;
         if (nice < q->nice && !capable(CAP_SYS_NICE))
             return -EPERM;
         q->nice = nice;
@@ -3144,7 +3156,7 @@ static long sys_vmsplice(long fd, uint64_t iov, uint64_t count, unsigned flags)
 /* get_robust_list: one's own, or another's one could trace */
 static long sys_get_robust_list(int pid, uint64_t head, uint64_t len)
 {
-    struct proc *p = pid ? proc_find(pid) : current;
+    struct proc *p = pid ? proc_find_user(pid) : current;
     if (!p || p->state == P_UNUSED)
         return -ESRCH;
     if (p != current && !capable(CAP_SYS_PTRACE) && p->uid != current->euid)
@@ -3469,7 +3481,7 @@ static long sys_vhangup(void)
 /* kcmp: do two processes share a resource: 0 yes, 1 or 2 an order, 3 not */
 static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
 {
-    struct proc *a = proc_find(pid1), *b = proc_find(pid2);
+    struct proc *a = proc_find_user(pid1), *b = proc_find_user(pid2);
     if (!a || !b || a->state == P_UNUSED || b->state == P_UNUSED ||
         a->state == P_ZOMBIE || b->state == P_ZOMBIE)
         return -ESRCH;
@@ -4040,7 +4052,7 @@ static long dispatch(struct trapframe *tf)
         return xattr_at((int)tf->rax, (long)(int)a0, a1, (unsigned)a2, a3, a4, a5);
     case SYS_setpgid:        return sys_setpgid((long)a0, (long)a1);
     case SYS_getpgid:        return sys_getpgid((long)a0);
-    case SYS_getpgrp:        return current->pgid;
+    case SYS_getpgrp:        return pid_vnr(current->pgid);
     case SYS_setsid:         return sys_setsid();
     case SYS_getsid:         return sys_getsid((long)a0);
     case SYS_pipe:           return sys_pipe2(a0, 0);
@@ -4283,12 +4295,12 @@ static long dispatch(struct trapframe *tf)
     case SYS_sigaltstack:    return sys_sigaltstack(a0, a1);
     case SYS_set_tid_address:
         current->clear_child_tid = a0;
-        return current->pid;
-    case SYS_getpid:         return current->tgid;
-    case SYS_gettid:         return current->pid;
-    case SYS_getppid: {
+        return pid_vnr(current->pid);
+    case SYS_getpid:         return pid_vnr(current->tgid);
+    case SYS_gettid:         return pid_vnr(current->pid);
+    case SYS_getppid: {                 /* 0: a parent outside the caller's pid namespace */
         struct proc *l = proc_leader(current);
-        return l->parent ? l->parent->tgid : 0;
+        return l->parent ? pid_vnr(l->parent->tgid) : 0;
     }
     case SYS_futex:          return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
     case SYS_set_robust_list:

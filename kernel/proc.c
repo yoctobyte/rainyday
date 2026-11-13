@@ -183,6 +183,8 @@ struct proc *proc_leader(struct proc *p)
     return p;
 }
 
+static struct proc *reaper_for(struct proc *l);
+
 static int live(struct proc *q)
 {
     return q->state != P_UNUSED && q->state != P_EMBRYO && q->state != P_ZOMBIE;
@@ -209,6 +211,7 @@ static void vfork_release(struct proc *p)
 
 static void proc_free(struct proc *p)
 {
+    pidns_release(p);
     procfs_remove(p->pid);
     fdt_put(p->fdt);
     p->fdt = 0;
@@ -218,6 +221,12 @@ static void proc_free(struct proc *p)
     kfree(p->kstack);
     p->kstack = 0;
     p->state = P_UNUSED;
+}
+
+/* a pid from user space, as the caller's pid namespace numbers it */
+struct proc *proc_find_user(int vpid)
+{
+    return vpid > 0 ? proc_find(pid_global(vpid)) : 0;
 }
 
 struct proc *proc_find(int pid)
@@ -479,7 +488,7 @@ void user_return(struct trapframe *tf)
     struct proc *p = current;
     if (p->set_child_tid) {             /* in its own memory: copy-on-write is resolved here */
         if (uvm_range_ok(p, p->set_child_tid, 4))
-            *(int32_t *)p->set_child_tid = p->pid;
+            *(int32_t *)p->set_child_tid = pid_nr_ns(p->pid, pidns_active(p));
         p->set_child_tid = 0;
     }
     if (need_resched) {
@@ -623,14 +632,25 @@ static void do_exit(int wstatus, int group)
         panic("a zombie ran");
     }
     l->exit_status = wstatus;
+    if (pidns_is_init(l)) {
+        /* a pid namespace's init gone: all else in it goes, and nothing
+           may join it any more */
+        struct ns *ns = pidns_active(l);
+        ns->pid.dead = 1;
+        for (int i = 0; i < NPROC; i++)
+            if (live(&procs[i]) && procs[i].tgid != l->tgid && pidns_contains(ns, pidns_active(&procs[i])))
+                signal_send(&procs[i], SIGKILL);
+    }
     ptimer_drop(l->tgid);
     ipc_exit(l->tgid);
     wakeup(&poll_chan);                 /* pidfds */
 
-    /* the orphans go to the nearest subreaper above, or to init */
-    struct proc *heir = initproc;
-    for (struct proc *a = l->parent; a; a = a->parent)
-        if (a->child_subreaper && a->state != P_ZOMBIE && a->state != P_UNUSED) {
+    /* the orphans go to the nearest subreaper above in the same pid
+       namespace, or to its init (the first one's: initproc) */
+    struct proc *heir = reaper_for(l);
+    for (struct proc *a = l->parent; a && a != heir; a = a->parent)
+        if (a->child_subreaper && a->state != P_ZOMBIE && a->state != P_UNUSED &&
+            pidns_active(a) == pidns_active(l)) {
             heir = a;
             break;
         }
@@ -668,6 +688,18 @@ static void do_exit(int wstatus, int group)
     }
     sched();
     panic("a zombie ran");
+}
+
+/* who takes l's children: its pid namespace's init, unless l is that
+   init (or it is gone): then the namespace above's, up to initproc */
+static struct proc *reaper_for(struct proc *l)
+{
+    for (struct ns *ns = pidns_active(l); ns && ns->pid.level > 0; ns = ns->pid.parent) {
+        struct proc *r = ns->pid.init ? proc_find(ns->pid.init) : 0;
+        if (r && r->tgid != l->tgid && r->state != P_ZOMBIE)
+            return r;
+    }
+    return initproc;
 }
 
 void proc_exit(int status)
@@ -792,7 +824,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                 if (q->pt_stopped && !q->pt_reported && q->state != P_ZOMBIE) {
                     if (!(options & WNOWAIT))
                         q->pt_reported = 1;
-                    w->pid = q->pid;
+                    w->pid = pid_vnr(q->pid);  /* (before a reap frees its number) */
                     w->status = q->pt_status;
                     w->code = 4;        /* CLD_TRAPPED */
                     ru_of(ru, q);
@@ -800,7 +832,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
                 }
                 if (q->state == P_ZOMBIE && q->parent != p && (options & WEXITED) &&
                     !(q->pid == q->tgid && group_alive(q->tgid, q))) {
-                    w->pid = q->pid;
+                    w->pid = pid_vnr(q->pid);  /* (before a reap frees its number) */
                     w->status = q->exit_status;
                     int sig = q->exit_status & 0x7F;
                     w->code = !sig ? CLD_EXITED : (q->exit_status & 0x80) ? CLD_DUMPED : CLD_KILLED;
@@ -822,7 +854,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
             if (q->state == P_ZOMBIE && q->tracer && !mine)
                 continue;               /* its tracer hears of it first */
             if (q->state == P_ZOMBIE && !group_alive(q->tgid, q) && (options & WEXITED)) {
-                w->pid = q->pid;
+                w->pid = pid_vnr(q->pid);  /* (before a reap frees its number) */
                 w->status = q->exit_status;
                 int sig = q->exit_status & 0x7F;
                 w->code = !sig ? CLD_EXITED : (q->exit_status & 0x80) ? CLD_DUMPED : CLD_KILLED;
@@ -840,7 +872,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
             if (q->job_report == JOB_STOPPED && q->state == P_STOPPED && (options & WSTOPPED)) {
                 if (!(options & WNOWAIT))
                     q->job_report = 0;
-                w->pid = q->pid;
+                w->pid = pid_vnr(q->pid);  /* (before a reap frees its number) */
                 w->status = (q->stop_sig << 8) | 0x7F;
                 w->code = CLD_STOPPED;
                 ru_of(ru, q);
@@ -849,7 +881,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
             if (q->job_report == JOB_CONTINUED && (options & WCONTINUED)) {
                 if (!(options & WNOWAIT))
                     q->job_report = 0;
-                w->pid = q->pid;
+                w->pid = pid_vnr(q->pid);  /* (before a reap frees its number) */
                 w->status = 0xFFFF;
                 w->code = CLD_CONTINUED;
                 ru_of(ru, q);
@@ -869,6 +901,21 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
     }
 }
 
+/* a wait's pid (or -pgid) from the caller's numbering to the kernel's; one
+   the caller cannot see matches nothing */
+static int wait_id(int pid)
+{
+    if (pid > 0) {
+        int g = pid_global(pid);
+        return g ? g : 0x7FFFFFFF;
+    }
+    if (pid < -1) {
+        int g = pid_global(-pid);
+        return g ? -g : -0x7FFFFFFF;
+    }
+    return pid;
+}
+
 long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
 {
     struct proc *me = current;
@@ -878,7 +925,7 @@ long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
     if (options & ~(WNOHANG | WUNTRACED | WCONTINUED | 0xE0000000))  /* __WALL and kin */
         return -EINVAL;
     struct waited w;
-    long r = do_wait(pid, options | WEXITED, &w, rusage_va ? (void *)rusage_va : 0);
+    long r = do_wait(wait_id(pid), options | WEXITED, &w, rusage_va ? (void *)rusage_va : 0);
     if (r < 0)
         return r;
     if (w.pid && status_va)
@@ -904,8 +951,8 @@ long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rus
     int pid, nonblock = 0;
     switch (idtype) {
     case P_ALL:  pid = -1; break;
-    case P_PID:  if (id <= 0) return -EINVAL; pid = id; break;
-    case P_PGID: if (id < 0) return -EINVAL; pid = id ? -id : 0; break;
+    case P_PID:  if (id <= 0) return -EINVAL; pid = wait_id(id); break;
+    case P_PGID: if (id < 0) return -EINVAL; pid = id ? wait_id(-id) : 0; break;
     case 3: {                           /* P_PIDFD */
         int thread;
         pid = pidfd_target(id, &thread);
@@ -1009,7 +1056,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     } else {
         c->sighand = sighand_copy(p->sighand);
     }
-    if (!c->fdt || !c->sighand || ns_fork(c, p, flags) < 0) {
+    if (!c->fdt || !c->sighand || ns_fork(c, p, flags) < 0 || pidns_assign(c) < 0) {
         vm_switch(p->mm->pml4);
         mm_put(c->mm);
         proc_free(c);
@@ -1079,9 +1126,9 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     if (child_stack)
         c->tf->rsp = child_stack;
     if (flags & CLONE_PARENT_SETTID)
-        *(int32_t *)ptid = c->pid;
+        *(int32_t *)ptid = pid_vnr(c->pid);
     if ((flags & CLONE_CHILD_SETTID) && (flags & CLONE_VM) && uvm_range_ok(p, ctid, 4))
-        *(int32_t *)ctid = c->pid;      /* (shared memory: at once, as well) */
+        *(int32_t *)ctid = pid_nr_ns(c->pid, pidns_active(c));  /* (shared memory: at once, as well) */
     if (flags & CLONE_CHILD_SETTID)
         c->set_child_tid = ctid;
     if (flags & CLONE_CHILD_CLEARTID)
@@ -1089,6 +1136,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     int pid = c->pid;
     c->tf->rflags &= ~(uint64_t)0x100;  /* a parent's single step is not the child's */
     int event = ptrace_fork(p, c, flags);
+    int vpid = pid_vnr(pid);            /* the child's pid as the parent sees it */
     if (flags & CLONE_PIDFD) {
         long fd = pidfd_create(pid, 0);
         *(int32_t *)pidfd = fd < 0 ? -1 : (int32_t)fd;  /* (the child runs regardless) */
@@ -1099,16 +1147,16 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     }
     c->state = P_RUNNABLE;
     if (event)
-        ptrace_event(event, (uint64_t)pid);
+        ptrace_event(event, (uint64_t)vpid);
     if (flags & CLONE_VFORK) {
         /* the parent waits until the child has exec'd or exited */
         while (!p->vfork_done)
             if (sleep_on(&p->vfork_done) < 0)
                 break;
         if (event)
-            ptrace_event(5, (uint64_t)pid);     /* PTRACE_EVENT_VFORK_DONE */
+            ptrace_event(5, (uint64_t)vpid);    /* PTRACE_EVENT_VFORK_DONE */
     }
-    return pid;
+    return vpid;
 }
 
 /* unshare: what is shared with other processes or threads becomes this

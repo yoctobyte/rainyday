@@ -43,6 +43,7 @@ struct proc;
 #define CAPBIT(c)            (1ULL << (c))
 
 void cred_kernel(int on);               /* bracket the kernel's own file work */
+int cred_is_kernel(void);               /* inside such a bracket */
 int capable(int cap);                   /* in the current process's effective set (or the kernel) */
 int has_cap(struct proc *p, int cap);
 void cred_init(struct proc *p);         /* the first process: root, every capability */

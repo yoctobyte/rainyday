@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include "arch/x86_64/fpu.h"
 #include "proc.h"
+#include "ns.h"
 #include "cred.h"
 #include "errno.h"
 #include "kmalloc.h"
@@ -321,7 +322,7 @@ int ptrace_may_access(struct proc *q)
 /* the tracee of current named pid, stopped (if it must be) */
 static struct proc *tracee(int pid, int stopped, long *err)
 {
-    struct proc *q = proc_find(pid);
+    struct proc *q = proc_find_user(pid);
     if (!q || q->state == P_UNUSED || q->tracer != current->pid) {
         *err = -ESRCH;
         return 0;
@@ -490,7 +491,7 @@ static long syscall_info(struct proc *q, uint8_t *out, uint64_t size)
 
 static long attach(int pid, int seize, uint64_t opts)
 {
-    struct proc *q = proc_find(pid);
+    struct proc *q = proc_find_user(pid);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE)
         return -ESRCH;
     if (seize && (opts & ~(uint64_t)PTRACE_O_MASK))
@@ -742,7 +743,7 @@ long sys_process_vm(int pid, uint64_t liov, uint64_t lcnt, uint64_t riov, uint64
         return -EINVAL;
     if (lcnt > 1024 || rcnt > 1024)
         return -EINVAL;
-    struct proc *q = proc_find(pid);
+    struct proc *q = proc_find_user(pid);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
         return -ESRCH;
     q = proc_leader(q);

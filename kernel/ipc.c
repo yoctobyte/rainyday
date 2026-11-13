@@ -386,8 +386,8 @@ static long shm_stat(struct shm *s, int index, void *buf, int by_index)
     o.atime = s->atime;
     o.dtime = s->dtime;
     o.ctime = s->ctime;
-    o.cpid = s->cpid;
-    o.lpid = s->lpid;
+    o.cpid = pid_vnr(s->cpid);
+    o.lpid = pid_vnr(s->lpid);
     o.nattch = (uint64_t)shm_nattch(s);
     memcpy(buf, &o, sizeof o);
     return by_index ? make_id(&s->p, index, NSHM) : 0;
@@ -757,7 +757,7 @@ long sys_semctl(int id, int num, int cmd, uint64_t arg)
     struct ksem *k = &s->sems[num];
     switch (cmd) {
     case GETVAL:  return allowed(&s->p, 4) ? k->val : -EACCES;
-    case GETPID:  return allowed(&s->p, 4) ? k->pid : -EACCES;
+    case GETPID:  return allowed(&s->p, 4) ? pid_vnr(k->pid) : -EACCES;
     case GETNCNT: return allowed(&s->p, 4) ? k->ncnt : -EACCES;
     case GETZCNT: return allowed(&s->p, 4) ? k->zcnt : -EACCES;
     case SETVAL: {
@@ -970,8 +970,8 @@ static void msq_stat(struct msq *q, void *buf)
     o.cbytes = q->cbytes;
     o.qnum = q->qnum;
     o.qbytes = q->qbytes;
-    o.lspid = q->lspid;
-    o.lrpid = q->lrpid;
+    o.lspid = pid_vnr(q->lspid);
+    o.lrpid = pid_vnr(q->lrpid);
     memcpy(buf, &o, sizeof o);
 }
 

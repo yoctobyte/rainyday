@@ -191,7 +191,10 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
             if (r < 0)
                 return r;
         } else {
-            struct dentry *d = dir_find(ip.ip, name, len);
+            char vbuf[16];
+            size_t vlen = len;          /* (/proc in a pid namespace: by its numbers) */
+            const char *vname = procfs_lookup_name(ip.ip, name, &vlen, vbuf, sizeof vbuf);
+            struct dentry *d = dir_find(ip.ip, vname, vlen);
             if (!d)
                 return -ENOENT;
             next = d->inode;

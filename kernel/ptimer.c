@@ -9,6 +9,7 @@
    The timers live in one table; the tick looks only when one is armed. */
 #include <stdint.h>
 #include "proc.h"
+#include "ns.h"
 #include "errno.h"
 #include "lib/string.h"
 
@@ -45,7 +46,7 @@ int cpu_clock_of(int clock, struct proc **who, int *thread)
         return -EINVAL;
     int pid = ~(clock >> 3);
     *thread = (clock & 4) != 0;
-    struct proc *p = pid ? proc_find(pid) : current;
+    struct proc *p = pid ? proc_find_user(pid) : current;
     if (!p || p->state == P_UNUSED || p->state == P_ZOMBIE)
         return -EINVAL;
     if (*thread) {
@@ -152,7 +153,7 @@ long ptimer_create(int clock, const uint8_t *sev, int *idp)
         notify = *(const int32_t *)(sev + 12);
         tid = *(const int32_t *)(sev + 16);
         if (notify == SIGEV_THREAD_ID) {
-            thread = proc_find(tid);
+            thread = proc_find_user(tid);
             if (!thread || !live_proc(thread) || thread->tgid != l->tgid)
                 return -EINVAL;
         } else if (notify != SIGEV_SIGNAL && notify != SIGEV_NONE) {

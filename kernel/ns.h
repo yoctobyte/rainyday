@@ -27,6 +27,13 @@ struct ns {
             int mqueues;
         } ipc;
         struct { struct mount *root; } mnt;     /* its bottom mount (fs/mount.c) */
+        struct {
+            int level;                  /* 0: the first; a child's is its parent's + 1 */
+            struct ns *parent;
+            int next;                   /* the number its next process gets */
+            int init;                   /* (the global pid of) its process 1; 0: none yet */
+            int dead;                   /* its init is gone: nothing new may join */
+        } pid;
     };
 };
 
@@ -51,4 +58,19 @@ long ns_link_text(struct ns *ns, char *buf, size_t n);
 struct mount *mount_ns_copy(struct ns *from, struct ns *to);
 void mount_ns_free(struct ns *ns);
 void mount_ns_translate(struct path *p);       /* into the namespace just copied */
+
+/* pid namespaces. Pids inside the kernel are global (the first
+   namespace's); these convert at the edge to user space, where a pid is
+   as the calling process's namespace numbers it. */
+#define PIDNS_LEVELS 32
+struct ns *pidns_active(struct proc *p);        /* the one p is in */
+struct ns *pidns_children(struct proc *p);      /* the one p's children go in */
+int pidns_assign(struct proc *c);               /* c's numbers in its namespaces; -ENOMEM */
+void pidns_release(struct proc *p);             /* p's slot freed: numbers nobody uses go */
+int pid_nr_ns(int gpid, struct ns *ns);         /* gpid as ns sees it; 0: not seen there */
+int pid_vnr(int gpid);                          /* ... as the caller sees it */
+int pid_global(int vpid);                       /* the caller's vpid > 0, global; 0: none */
+int pidns_contains(struct ns *outer, struct ns *inner);    /* inner is outer or below it */
+int pidns_is_init(struct proc *p);              /* p's process is its namespace's 1 */
+int pidns_levels(int gpid, struct ns *from, int *nrs, int max);  /* NSpid: from from down */
 #endif

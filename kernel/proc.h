@@ -184,6 +184,7 @@ struct proc {
     /* files */
     struct fdtable *fdt;        /* descriptors, shared by threads */
     struct ns *ns[8];           /* its namespaces, by NS_* (ns.c); 0: the first one */
+    struct ns *pidns_child;     /* the pid namespace its children go in (unshare, setns); 0: its own */
     struct { uint64_t cur, max; } rlim[NRLIMIT];    /* getrlimit/setrlimit */
     int nice;                   /* -20 (favoured) .. 19 */
     int ioprio;                 /* ioprio_set's value, kept and reported */
@@ -420,6 +421,7 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
 int cpu_clock_of(int clock, struct proc **who, int *thread);   /* 1, 0 (not one), -EINVAL */
 uint64_t cpu_clock_ns(struct proc *who, int thread);
 struct proc *proc_find(int pid);
+struct proc *proc_find_user(int vpid);          /* as the caller's pid namespace numbers it */
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
 void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
@@ -457,6 +459,7 @@ long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size);
 long sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t size);
 long sys_rt_sigreturn(struct trapframe *tf);
 long sys_kill(int pid, int sig);
+int signal_init_drops(struct proc *t, int sig);  /* an init's: drop sig */
 
 /* Called with the exit status when init is gone. */
 void kernel_shutdown(int status) __attribute__((noreturn));

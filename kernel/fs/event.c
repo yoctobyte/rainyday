@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
+#include "../ns.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
@@ -413,7 +414,7 @@ long event_read(struct file *f, void *buf, uint64_t n)
                 si.tid = (uint32_t)k.pid;
                 si.overrun = (uint32_t)k.uid;
             } else {
-                si.pid = (uint32_t)k.pid;
+                si.pid = (uint32_t)pid_vnr(k.pid);
                 si.uid = (uint32_t)k.uid;
             }
             si.status = k.status;

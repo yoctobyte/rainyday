@@ -6,6 +6,7 @@
 #include "socket.h"
 #include "../fs.h"
 #include "../proc.h"
+#include "../ns.h"
 #include "../cred.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -933,7 +934,7 @@ long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp)
         if (s->domain != AF_UNIX || !s->peer_pid)
             return -ENOTCONN;
         int32_t *cred = (int32_t *)val;
-        cred[0] = s->peer_pid;
+        cred[0] = pid_vnr(s->peer_pid);
         cred[1] = (int32_t)s->peer_uid;
         cred[2] = (int32_t)s->peer_gid;
         *(uint32_t *)lenp = 12;

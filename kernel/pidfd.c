@@ -5,6 +5,7 @@
    pidfd_send_signal (syscall.c), waits through waitid(P_PIDFD). */
 #include <stdint.h>
 #include "proc.h"
+#include "ns.h"
 #include "fs.h"
 #include "errno.h"
 #include "kmalloc.h"
@@ -64,7 +65,7 @@ long sys_pidfd_open(int pid, unsigned flags)
         return -EINVAL;
     if (pid <= 0)
         return -EINVAL;
-    struct proc *p = proc_find(pid);
+    struct proc *p = proc_find_user(pid);
     if (!p || p->state == P_UNUSED)
         return -ESRCH;
     if (!(flags & PIDFD_THREAD) && p->tgid != p->pid)

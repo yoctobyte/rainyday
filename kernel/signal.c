@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "arch/x86_64/fpu.h"
 #include "proc.h"
+#include "ns.h"
 #include "fs.h"
 #include "cred.h"
 #include "errno.h"
@@ -111,7 +112,8 @@ void siginfo_out(int sig, const struct ksiginfo *k, void *out)
         *(uint64_t *)(b + 16) = k->addr;
         return;
     }
-    *(int32_t *)(b + 16) = k->pid;      /* si_pid, or si_tid for a timer */
+    /* si_pid (as the reader's pid namespace numbers it), or a timer's id */
+    *(int32_t *)(b + 16) = k->code == SI_TIMER ? k->pid : pid_vnr(k->pid);
     *(int32_t *)(b + 20) = k->uid;      /* si_uid, or si_overrun */
     if (sig == SIGCHLD && k->code > 0 && k->code < SI_KERNEL)
         *(int32_t *)(b + 24) = k->status;
@@ -238,12 +240,26 @@ int signal_pending(struct proc *p)
     return (p->sig_pending & (~p->sig_blocked | UNBLOCKABLE)) != 0 || (p->pt_flags & PT_INTERRUPT);
 }
 
+/* an init (the first one, or a pid namespace's) takes from user space
+   only the signals it has handlers for; from a namespace above its own,
+   SIGKILL and SIGSTOP as well. 1: drop sig, silently */
+int signal_init_drops(struct proc *t, int sig)
+{
+    struct proc *l = proc_leader(t);
+    if (!sig || !(l->tgid == 1 || pidns_is_init(l)) || l->sighand->act[sig].handler != SIG_DFL)
+        return 0;
+    struct ns *tn = pidns_active(l), *me = pidns_active(current);
+    if (tn != me && pidns_contains(me, tn) && (sig == SIGKILL || sig == SIGSTOP))
+        return 0;
+    return 1;
+}
+
 long sys_kill(int pid, int sig)
 {
     if (sig < 0 || sig > NSIG)
         return -EINVAL;
     if (pid > 0) {
-        struct proc *p = proc_find(pid);
+        struct proc *p = proc_find_user(pid);
         if (!p)
             return -ESRCH;
         p = proc_leader(p);
@@ -251,26 +267,30 @@ long sys_kill(int pid, int sig)
             return 0;
         if (!may_signal(p, sig))
             return -EPERM;
+        if (signal_init_drops(p, sig))
+            return 0;
         struct ksiginfo k;
         siginfo_user(&k, SI_USER);
         return sig ? signal_send_process_info(p, sig, &k) : 0;
     }
     if (pid == 0)
         pid = -current->pgid;
+    else if (pid < -1 && !(pid = -pid_global(-pid)))
+        return -ESRCH;                  /* (a group the caller cannot see) */
     /* a group, or everyone (-1): those the caller may signal */
     int found = 0, sent = 0;
     for (int i = 0; i < NPROC; i++) {
         struct proc *q = &procs[i];
-        if (!is_leader(q) || q->state == P_ZOMBIE ||
-            (pid == -1 ? q->pid == 1 || q->tgid == current->tgid : q->pgid != -pid))
-            continue;
+        if (!is_leader(q) || q->state == P_ZOMBIE || !pid_vnr(q->tgid) ||
+            (pid == -1 ? pid_vnr(q->tgid) == 1 || q->tgid == current->tgid : q->pgid != -pid))
+            continue;                   /* (-1: all the caller sees but its init and itself) */
         found = 1;
         if (!may_signal(q, sig))
             continue;
         sent = 1;
         struct ksiginfo k;
         siginfo_user(&k, SI_USER);
-        if (sig)
+        if (sig && !signal_init_drops(q, sig))
             signal_send_process_info(q, sig, &k);
     }
     if (pid == -1)

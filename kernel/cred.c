@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "cred.h"
 #include "proc.h"
+#include "ns.h"
 #include "fs.h"
 #include "errno.h"
 #include "lib/string.h"
@@ -15,6 +16,11 @@ static int kernel_depth;                /* > 0: the kernel acts for itself */
 void cred_kernel(int on)
 {
     kernel_depth += on ? 1 : -1;
+}
+
+int cred_is_kernel(void)
+{
+    return kernel_depth > 0;
 }
 
 static int unchecked(void)
@@ -472,7 +478,7 @@ long sys_capget(uint64_t hdr, uint64_t data)
     int pid = ((struct cap_header *)hdr)->pid;
     if (pid < 0)
         return -EINVAL;
-    struct proc *q = pid ? proc_find(pid) : me;
+    struct proc *q = pid ? proc_find_user(pid) : me;
     if (!q || q->state == P_UNUSED || q->state == P_EMBRYO)
         return -ESRCH;
     if (!data)
@@ -502,7 +508,7 @@ long sys_capset(uint64_t hdr, uint64_t data)
     if (n < 0)
         return n;
     int pid = ((struct cap_header *)hdr)->pid;
-    if (pid != 0 && pid != p->pid && pid != p->tgid)
+    if (pid != 0 && pid != pid_vnr(p->pid) && pid != pid_vnr(p->tgid))
         return -EPERM;
     if (!uvm_range_ok(p, data, (uint64_t)n * sizeof(struct cap_data)))
         return -EFAULT;

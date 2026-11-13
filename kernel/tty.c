@@ -8,6 +8,7 @@
 #include "tty.h"
 #include "fs.h"
 #include "proc.h"
+#include "ns.h"
 #include "cred.h"
 #include "errno.h"
 #include "console.h"
@@ -476,19 +477,23 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
     case TIOCGPGRP:
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        *(int32_t *)arg = t->fg_pgrp;
+        *(int32_t *)arg = pid_vnr(t->fg_pgrp);
         return 0;
-    case TIOCSPGRP:
+    case TIOCSPGRP: {
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        t->fg_pgrp = *(int32_t *)arg;
+        int g = pid_global(*(int32_t *)arg);
+        if (!g)
+            return -ESRCH;              /* (no such group the caller can see) */
+        t->fg_pgrp = g;
         return 0;
+    }
     case TIOCGSID:
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
         if (!t->sid)
             return -ENOTTY;
-        *(int32_t *)arg = t->sid;
+        *(int32_t *)arg = pid_vnr(t->sid);
         return 0;
     case FIONREAD:
     case TIOCOUTQ: {

@@ -8,6 +8,7 @@
  */
 #include <stdint.h>
 #include "proc.h"
+#include "ns.h"
 #include "mm.h"
 #include "cred.h"
 #include "errno.h"
@@ -239,7 +240,7 @@ long sys_mbind(uint64_t start, uint64_t len, int mode, uint64_t umask, uint64_t 
 /* the process a pid names (0: the caller), if the caller may move its pages */
 static struct proc *target(int pid, long *err)
 {
-    struct proc *t = pid ? proc_find(pid) : current;
+    struct proc *t = pid ? proc_find_user(pid) : current;
     if (!t || t->state == P_UNUSED || t->state == P_ZOMBIE || !t->mm) {
         *err = -ESRCH;
         return 0;

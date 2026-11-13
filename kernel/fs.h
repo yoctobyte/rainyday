@@ -294,7 +294,9 @@ struct file *file_new(int kind, int flags);
 void mount_ctx_close(void *ctx);
 void mount_anon_close(void *m);
 int mount_is_top(struct path p);
-int path_at(long dirfd, uint64_t path, int at_flags, struct path *p);   /* (syscall.c) */                /* the root of a tree that is on nothing */
+int path_at(long dirfd, uint64_t path, int at_flags, struct path *p);   /* (syscall.c) */
+const char *procfs_lookup_name(struct inode *dir, const char *name, size_t *len, char *buf, size_t n);
+const char *procfs_list_name(struct inode *dir, const char *name, char *buf, size_t n);                /* the root of a tree that is on nothing */
 long sys_fsopen(uint64_t name, unsigned flags);
 long sys_fsconfig(long fd, unsigned cmd, uint64_t key, uint64_t value, int aux);
 long sys_fsmount(long fd, unsigned flags, unsigned attr);
