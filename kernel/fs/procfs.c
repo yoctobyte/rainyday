@@ -220,9 +220,9 @@ static void mem_usage(struct proc *p, uint64_t *vsize, uint64_t *rss)
         return;
     for (struct vma *v = p->mm->vmas; v; v = v->next) {
         *vsize += v->end - v->start;
-        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
-            if (vm_lookup(p->mm->pml4, va))
-                (*rss)++;
+        for (uint64_t va = vm_next(p->mm->pml4, v->start, v->end); va < v->end;
+             va = vm_next(p->mm->pml4, va + PAGE_SIZE, v->end))
+            (*rss)++;
     }
 }
 

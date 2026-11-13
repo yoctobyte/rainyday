@@ -85,42 +85,49 @@ static int load_bytes(struct proc *p, struct inode *ip, uint64_t off, uint64_t v
     return 0;
 }
 
-/* A segment's file bytes into place. A read-only segment of a file in
-   RAM maps the file's own frames (shared, counted); anything else is
-   copied into fresh pages. */
+/* A segment's file bytes into place. Where the file can lend its pages
+   and the segment lies at the same place in a page as in the file (as a
+   linker lays it out), the region is the file's, as mmap would make it:
+   pages come in from the page cache on first touch, and a writable
+   segment's are copied when written. Only the page where the file bytes
+   end and the bss begins is made now, zeros after the bytes. The bss
+   pages beyond are a region of their own. Anything else is copied in. */
 static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, uint64_t va)
 {
     uint64_t lo = PAGE_ROUND_DOWN(va);
     uint64_t file_lo = ph->p_offset - (va - lo);
-    int share = !(ph->p_flags & PF_W) && !ip->gen && (ip->ops ? ip->ops->getpage != 0 : ip->pages != 0) &&
-                (ph->p_offset & (PAGE_SIZE - 1)) == (va & (PAGE_SIZE - 1));
-    if (share) {
-        uint64_t end = va + ph->p_filesz;           /* file bytes end here */
-        uint64_t full_end = va + ph->p_memsz;
-        uint64_t flags = PTE_U;                      /* read (and run) only */
-        for (uint64_t pva = lo; pva < end; pva += PAGE_SIZE) {
-            uint64_t fpage = (file_lo + (pva - lo)) / PAGE_SIZE;
-            int last = pva + PAGE_SIZE >= end;
-            /* a last page that must end in zeros (bss) is copied */
-            if (last && full_end > end) {
-                uint64_t from = pva > va ? pva : va;
-                if (load_bytes(p, ip, ph->p_offset + (from - va), from, end - from) < 0)
-                    return -EIO;
-                break;
-            }
-            uint64_t pa;
-            if (fs_page(ip, fpage, &pa, 0) < 0)
-                return -EIO;
-            if (pa) {
-                if (vm_map(p->mm->pml4, pva, pa, flags) < 0)
-                    return -ENOMEM;
-                frame_ref(pa);
-            }                           /* else a hole: zeros on first touch */
+    int lazy = ph->p_filesz && !ip->gen && (ip->ops ? ip->ops->getpage != 0 : ip->pages != 0) &&
+               (ph->p_offset & (PAGE_SIZE - 1)) == (va & (PAGE_SIZE - 1));
+    if (!lazy)
+        return load_bytes(p, ip, ph->p_offset, va, ph->p_filesz) < 0 ? -EIO : 0;
+    uint64_t end = va + ph->p_filesz;           /* the file bytes end here */
+    uint64_t file_end = PAGE_ROUND_UP(end);
+    uint64_t hi = PAGE_ROUND_UP(va + ph->p_memsz);
+    if (file_end < hi && uvm_split(p, file_end, hi) < 0)
+        return -ENOMEM;
+    struct vma *v = uvm_find(p, lo);
+    v->ip = ip;
+    v->off = file_lo;
+    inode_hold(ip);
+    if (ph->p_memsz > ph->p_filesz && (end & (PAGE_SIZE - 1))) {
+        uint64_t page = PAGE_ROUND_DOWN(end);
+        uint64_t pa = frame_alloc();            /* zeroed */
+        if (!pa)
+            return -ENOMEM;
+        uint64_t n = end - page;
+        if (fs_read(ip, file_lo + (page - lo), P2V(pa), n) != (long)n) {
+            frame_free(pa);
+            return -EIO;
         }
-        return 0;
+        uint64_t old = vm_unmap(p->mm->pml4, page);
+        if (old)
+            frame_free(old);
+        uint64_t flags = PTE_U | ((ph->p_flags & PF_W) ? PTE_W : 0);
+        if (vm_map(p->mm->pml4, page, pa, flags) < 0) {
+            frame_free(pa);
+            return -ENOMEM;
+        }
     }
-    if (load_bytes(p, ip, ph->p_offset, va, ph->p_filesz) < 0)
-        return -EIO;
     return 0;
 }
 

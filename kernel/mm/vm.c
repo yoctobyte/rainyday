@@ -86,6 +86,31 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
     return pa;
 }
 
+/* The first page in [va, end) that is mapped, or end. Tables that are not
+   there are stepped over whole, so a sparse range costs little. */
+uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
+{
+    va = va & ~0xFFFUL;
+    while (va < end) {
+        uint64_t *table = P2V(pml4);
+        int shift = 39;
+        for (; shift > 12; shift -= 9) {
+            uint64_t e = table[(va >> shift) & 511];
+            if (!(e & PTE_P))
+                break;
+            table = P2V(PTE_ADDR(e));
+        }
+        if (shift == 12 && (table[(va >> 12) & 511] & PTE_P))
+            return va;
+        uint64_t step = 1UL << shift;
+        uint64_t next = (va & ~(step - 1)) + step;
+        if (next <= va)
+            break;
+        va = next;
+    }
+    return end;
+}
+
 /* The page table entry for va (0: none). */
 uint64_t vm_entry(uint64_t pml4, uint64_t va)
 {

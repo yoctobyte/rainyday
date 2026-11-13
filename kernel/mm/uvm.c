@@ -68,6 +68,8 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->ip = 0;
     v->off = 0;
     v->flags = 0;
+    v->mpol = 0;
+    v->mpol_nodes = 0;
     v->next = p->mm->vmas;
     p->mm->vmas = v;
     return v;
@@ -271,7 +273,7 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             vma_free(v);
         }
     }
-    for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
+    for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi; va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
         uint64_t pa = vm_unmap(p->mm->pml4, va);
         if (pa)
             frame_free(pa);
@@ -333,7 +335,7 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
     for (struct vma *v = p->mm->vmas; v; v = v->next)
         if (v->start >= lo && v->end <= hi && v->start < v->end)
             v->prot = prot;
-    for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
+    for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi; va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
         uint64_t pa = vm_lookup(p->mm->pml4, va);
         struct vma *v = uvm_find(p, va);
         if (pa && (prot & PROT_WRITE) && frame_refs(pa) > 1 && !v->shared) {
@@ -384,7 +386,8 @@ int uvm_copy(struct proc *dst, struct proc *src)
         if (v->flags & (VMA_DONTFORK | VMA_WIPEONFORK))
             continue;
         uint64_t flags = v->shared ? pte_flags(v->prot) : pte_flags(v->prot) & ~PTE_W;
-        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE) {
+        for (uint64_t va = vm_next(src->mm->pml4, v->start, v->end); va < v->end;
+             va = vm_next(src->mm->pml4, va + PAGE_SIZE, v->end)) {
             uint64_t pa = vm_lookup(src->mm->pml4, va);
             if (!pa)
                 continue;

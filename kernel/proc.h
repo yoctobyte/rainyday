@@ -29,6 +29,8 @@ struct vma {
     struct inode *ip;           /* a mapped file (held), or 0 */
     uint64_t off;               /* the file offset at start */
     int flags;                  /* VMA_*: madvise's and mseal's marks */
+    int mpol;                   /* mbind's memory policy (numa.c) */
+    uint64_t mpol_nodes;        /* and its mask as given (nodes 0..63) */
     struct vma *next;
 };
 
@@ -193,6 +195,8 @@ struct proc {
     int child_subreaper;        /* orphaned descendants come here, not to init */
     int no_new_privs;           /* exec grants nothing (set-uid, capabilities) */
     int dumpable;
+    int mpol;                   /* set_mempolicy's memory policy (numa.c) */
+    uint64_t mpol_nodes;        /* and its mask as given (nodes 0..63) */
     uint64_t timerslack;
     int thp_disable;
     /* seccomp (seccomp.c): 0 off, 1 strict, 2 filters */
@@ -263,6 +267,15 @@ long sys_madvise(uint64_t start, uint64_t len, int advice);
 long sys_process_madvise(int pidfd, uint64_t uiov, uint64_t n, int advice, unsigned flags);
 long sys_process_mrelease(int pidfd, unsigned flags);
 long sys_mseal(uint64_t start, uint64_t len, uint64_t flags);
+long sys_set_mempolicy(int mode, uint64_t umask, uint64_t maxnode);
+long sys_get_mempolicy(uint64_t upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
+                       uint64_t flags);
+long sys_mbind(uint64_t start, uint64_t len, int mode, uint64_t umask, uint64_t maxnode,
+               unsigned flags);
+long sys_migrate_pages(int pid, uint64_t maxnode, uint64_t uold, uint64_t unew);
+long sys_move_pages(int pid, uint64_t count, uint64_t upages, uint64_t unodes, uint64_t ustatus,
+                    int flags);
+long sys_set_mempolicy_home_node(uint64_t start, uint64_t len, uint64_t home, uint64_t flags);
 struct mm *mm_new(void);
 long futex_wake(struct proc *p, uint64_t uaddr, int n);    /* futex.c */
 long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2, uint32_t val3);

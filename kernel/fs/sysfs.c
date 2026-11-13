@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
+#include "../mm.h"
 #include "../cred.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
@@ -220,6 +221,16 @@ static void net_if(const char *name, int which, int index, const uint8_t *mac)
     mklink(p, t);
 }
 
+/* node0/meminfo: the node is all the memory there is */
+static long gen_node_meminfo(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    uint64_t total = frames_total() * 4, free_kb = frames_free() * 4;
+    int k = ksnprintf(buf, n, "Node 0 MemTotal:       %8lu kB\nNode 0 MemFree:        %8lu kB\n"
+                      "Node 0 MemUsed:        %8lu kB\n", total, free_kb, total - free_kb);
+    return k < (int)n ? k : (long)n;
+}
+
 void sysfs_init(void)
 {
     sysroot = mount_sysroot();
@@ -234,6 +245,18 @@ void sysfs_init(void)
     text("devices/system/cpu/possible", "0\n");
     text("devices/system/cpu/present", "0\n");
     text("devices/system/cpu/kernel_max", "0\n");
+    /* one NUMA node, holding the CPU and all the memory */
+    mkdirs("devices/system/node/node0");
+    text("devices/system/node/online", "0\n");
+    text("devices/system/node/possible", "0\n");
+    text("devices/system/node/has_cpu", "0\n");
+    text("devices/system/node/has_memory", "0\n");
+    text("devices/system/node/has_normal_memory", "0\n");
+    text("devices/system/node/node0/cpulist", "0\n");
+    text("devices/system/node/node0/cpumap", "1\n");
+    text("devices/system/node/node0/distance", "10\n");
+    gen_file("devices/system/node/node0/meminfo", gen_node_meminfo, 0);
+    mklink("devices/system/cpu/cpu0/node0", "../../node/node0");
     text("kernel/uevent_helper", "\n");
     text("power/state", "\n");
 

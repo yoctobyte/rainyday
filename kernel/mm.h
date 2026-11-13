@@ -40,6 +40,7 @@ void vm_init(void);                     /* drop the boot identity map, set up vm
 uint64_t vm_create(void);               /* a new address space, kernel half only */
 int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
 uint64_t vm_lookup(uint64_t pml4, uint64_t va);   /* the frame mapped at va, or 0 */
+uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end);   /* the next mapped page, or end */
 uint64_t vm_unmap(uint64_t pml4, uint64_t va);    /* unmap va; returns its frame, or 0 */
 int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags);   /* a present page's new flags */
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */

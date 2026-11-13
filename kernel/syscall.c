@@ -1049,7 +1049,8 @@ static long sys_brk(uint64_t addr)
     } else {
         if (end < h->end && uvm_sealed(p, end, h->end))
             return (long)p->mm->brk;
-        for (uint64_t va = end; va < h->end; va += PAGE_SIZE) {
+        for (uint64_t va = vm_next(p->mm->pml4, end, h->end); va < h->end;
+             va = vm_next(p->mm->pml4, va + PAGE_SIZE, h->end)) {
             uint64_t pa = vm_unmap(p->mm->pml4, va);
             if (pa)
                 frame_free(pa);
@@ -1257,7 +1258,8 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     if (n->ip)
         inode_hold(n->ip);
     uint64_t keep = old_size < new_size ? old_size : new_size;
-    for (uint64_t off = 0; off < keep; off += PAGE_SIZE) {
+    for (uint64_t off = vm_next(p->mm->pml4, old, old + keep) - old; off < keep;
+         off = vm_next(p->mm->pml4, old + off + PAGE_SIZE, old + keep) - old) {
         uint64_t e = vm_entry(p->mm->pml4, old + off);
         if (!(e & PTE_P))
             continue;
@@ -3768,6 +3770,12 @@ static long dispatch(struct trapframe *tf)
     case 440:                return sys_process_madvise((int)a0, a1, a2, (int)a3, (unsigned)a4);
     case 448:                return sys_process_mrelease((int)a0, (unsigned)a1);
     case 462:                return sys_mseal(a0, a1, a2);
+    case 237:                return sys_mbind(a0, a1, (int)a2, a3, a4, (unsigned)a5);
+    case 238:                return sys_set_mempolicy((int)a0, a1, a2);
+    case 239:                return sys_get_mempolicy(a0, a1, a2, a3, a4);
+    case 256:                return sys_migrate_pages((int)a0, a1, a2, a3);
+    case 279:                return sys_move_pages((int)a0, a1, a2, a3, a4, (int)a5);
+    case 450:                return sys_set_mempolicy_home_node(a0, a1, a2, a3);
     case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
     case 125:                return sys_capget(a0, a1);
     case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);

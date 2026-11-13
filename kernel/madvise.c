@@ -98,7 +98,7 @@ static int covered(struct proc *p, uint64_t lo, uint64_t hi)
 /* the private pages of [lo, hi) go */
 static void discard(struct proc *p, uint64_t lo, uint64_t hi)
 {
-    for (uint64_t va = lo; va < hi; va += PAGE_SIZE) {
+    for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi; va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
         uint64_t pa = vm_unmap(p->mm->pml4, va);
         if (pa)
             frame_free(pa);

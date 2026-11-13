@@ -903,6 +903,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->no_new_privs = p->no_new_privs;
     c->dumpable = p->dumpable;
     c->timerslack = p->timerslack;
+    c->mpol = p->mpol;
+    c->mpol_nodes = p->mpol_nodes;
     c->thp_disable = p->thp_disable;
     memcpy(c->rlim, p->rlim, sizeof c->rlim);
     c->nice = p->nice;
