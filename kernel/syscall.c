@@ -6,6 +6,7 @@
    there yet are faulted in by the page-fault handler, as for the program. */
 #include <stdint.h>
 #include "proc.h"
+#include "cred.h"
 #include "mm.h"
 #include "fs.h"
 #include "errno.h"
@@ -254,8 +255,10 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
+    int created = 0;
     if (flags & O_CREAT) {
         r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777 & ~current->umask), &ip);
+        created = r == 0;
         if (r == -EEXIST && !(flags & O_EXCL))
             r = fs_lookup(dir, (const char *)path, &ip);   /* follows a symlink */
     } else if (flags & O_NOFOLLOW) {
@@ -272,6 +275,12 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         return -ENOTDIR;
     if (type == S_IFDIR && (flags & O_ACCMODE) != 0)
         return -EISDIR;
+    if (!created) {                     /* a new file may be opened as asked */
+        int want = ((flags & O_ACCMODE) == O_WRONLY ? 0 : 4) |
+                   ((flags & O_ACCMODE) != 0 || (flags & O_TRUNC) ? 2 : 0);
+        if ((r = may(ip, want)) < 0)
+            return r;
+    }
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0)
         fs_truncate(ip, 0);
     struct file *f;
@@ -503,6 +512,8 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
     st->ino = ip->ino;
     st->nlink = ip->nlink;
     st->mode = ip->mode;
+    st->uid = ip->uid;
+    st->gid = ip->gid;
     st->size = (int64_t)ip->size;
     st->blksize = PAGE_SIZE;
     st->blocks = (int64_t)(ip->sb ? ip->blocks : ip->npages * (PAGE_SIZE / 512));
@@ -604,15 +615,26 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
     return 0;
 }
 
-static long sys_faccessat(long dirfd, uint64_t path)
+/* access: checked with the real ids, as a set-id program asks it */
+static long sys_faccessat(long dirfd, uint64_t path, int mode, int flags)
 {
     if (!user_path(path))
         return -EFAULT;
+    struct proc *p = current;
+    uint32_t fsuid = p->fsuid, fsgid = p->fsgid;
+    if (!(flags & 0x200)) {             /* AT_EACCESS: the effective ids */
+        p->fsuid = p->uid;
+        p->fsgid = p->gid;
+    }
     struct inode *dir, *ip;
     int r = at_dir(dirfd, path, &dir);
-    if (r < 0)
-        return r;
-    return fs_lookup(dir, (const char *)path, &ip);    /* root may do anything */
+    if (r == 0)
+        r = fs_lookup(dir, (const char *)path, &ip);
+    if (r == 0 && (mode & 7))
+        r = may(ip, mode & 7);
+    p->fsuid = fsuid;
+    p->fsgid = fsgid;
+    return r;
 }
 
 struct linux_dirent64 {
@@ -757,6 +779,19 @@ static long sys_unlinkat(long dirfd, uint64_t path, int flags)
     return fs_unlink(dir, (const char *)path);
 }
 
+/* chmod: the owner or root; a non-root owner outside the file's group
+   cannot set its set-gid bit */
+static long do_chmod(struct inode *ip, uint32_t mode)
+{
+    if (!owner_or_root(ip))
+        return -EPERM;
+    if (!capable() && !in_group(ip->gid))
+        mode &= ~(uint32_t)S_ISGID;
+    ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
+    fs_changed(ip);
+    return 0;
+}
+
 static long sys_chmod(uint64_t path, uint32_t mode)
 {
     if (!user_path(path))
@@ -765,9 +800,7 @@ static long sys_chmod(uint64_t path, uint32_t mode)
     int r = fs_lookup(current->cwd, (const char *)path, &ip);
     if (r < 0)
         return r;
-    ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
-    fs_changed(ip);
-    return 0;
+    return do_chmod(ip, mode);
 }
 
 static long sys_fchmod(long fd, uint32_t mode)
@@ -775,10 +808,53 @@ static long sys_fchmod(long fd, uint32_t mode)
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (f->kind != FILE_INODE)
+    if (!f->inode)
         return -EPERM;
-    f->inode->mode = (f->inode->mode & S_IFMT) | (mode & 07777);
-    fs_changed(f->inode);
+    return do_chmod(f->inode, mode);
+}
+
+/* chown: changing the owner takes root; the owner may change the group
+   to one of its own. A regular file loses its set-id bits. */
+static long sys_fchownat(long dirfd, uint64_t path, uint32_t uid, uint32_t gid, int flags, long fd)
+{
+    struct inode *ip;
+    if (fd >= 0) {
+        struct file *f = fd_get(fd);
+        if (!f)
+            return -EBADF;
+        if (!f->inode)
+            return -EPERM;
+        ip = f->inode;
+    } else {
+        if (!user_path(path))
+            return -EFAULT;
+        struct inode *dir;
+        int r = at_dir(dirfd, path, &dir);
+        if (r < 0)
+            return r;
+        if (!*(const char *)path && (flags & 0x1000)) {          /* AT_EMPTY_PATH */
+            ip = dir;
+        } else {
+            r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
+                                              : fs_lookup(dir, (const char *)path, &ip);
+            if (r < 0)
+                return r;
+        }
+    }
+    int set_uid = uid != 0xFFFFFFFFu && uid != ip->uid;
+    int set_gid = gid != 0xFFFFFFFFu && gid != ip->gid;
+    if (!capable()) {
+        if (set_uid || ((set_gid || gid != 0xFFFFFFFFu) && current->fsuid != ip->uid) ||
+            (set_gid && !in_group(gid)))
+            return -EPERM;
+    }
+    if (uid != 0xFFFFFFFFu)
+        ip->uid = uid;
+    if (gid != 0xFFFFFFFFu)
+        ip->gid = gid;
+    if ((ip->mode & S_IFMT) != S_IFDIR && (uid != 0xFFFFFFFFu || gid != 0xFFFFFFFFu))
+        ip->mode &= ~(uint32_t)(S_ISUID | ((ip->mode & 010) ? S_ISGID : 0));
+    fs_changed(ip);
     return 0;
 }
 
@@ -868,6 +944,9 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
            as on Linux, so this reaches all of them */
         f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK)) | ((int)arg & (O_APPEND | O_NONBLOCK));
         return 0;
+    case 5: case 6: case 7:             /* F_GETLK, F_SETLK, F_SETLKW */
+    case 36: case 37: case 38:          /* F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW */
+        return lock_fcntl(f, cmd, arg);
     }
     return -EINVAL;
 }
@@ -1310,6 +1389,8 @@ static long sys_tkill(int tgid, int tid, int sig)
     struct proc *t = proc_find(tid);
     if (!t || t->state == P_ZOMBIE || (tgid > 0 && t->tgid != tgid))
         return -ESRCH;
+    if (!may_signal(t, sig))
+        return -EPERM;
     return sig ? signal_send(t, sig) : 0;
 }
 
@@ -1834,6 +1915,8 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
         type = S_IFREG;
     if (type != S_IFREG && type != S_IFCHR && type != S_IFIFO && type != S_IFSOCK)
         return -EPERM;                  /* no block devices yet */
+    if (type == S_IFCHR && !capable())
+        return -EPERM;                  /* device nodes are root's to make */
     /* the new encoding: major in bits 8..19, minor in 0..7 and 20..31 */
     uint32_t major = (uint32_t)((dev >> 8) & 0xFFF), minor = (uint32_t)((dev & 0xFF) | ((dev >> 12) & 0xFFF00));
     return fs_mknod(dir, (const char *)path, type | (mode & 07777 & ~current->umask),
@@ -1851,9 +1934,7 @@ static long sys_fchmodat(long dirfd, uint64_t path, uint32_t mode)
     r = fs_lookup(dir, (const char *)path, &ip);
     if (r < 0)
         return r;
-    ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
-    fs_changed(ip);
-    return 0;
+    return do_chmod(ip, mode);
 }
 
 static long sys_truncate(uint64_t path, int64_t size)
@@ -1868,6 +1949,8 @@ static long sys_truncate(uint64_t path, int64_t size)
         return -EISDIR;
     if (size < 0)
         return -EINVAL;
+    if ((r = may(ip, 2)) < 0)
+        return r;
     return fs_truncate(ip, (uint64_t)size);
 }
 
@@ -1890,6 +1973,10 @@ static long sys_utimensat(long dirfd, uint64_t path, uint64_t times)
             return -EBADF;
         ip = f->inode;
     }
+    int explicit_times = times && user_ok(times, 32) &&
+        (((const int64_t *)times)[1] < ((1L << 30) - 2) || ((const int64_t *)times)[3] < ((1L << 30) - 2));
+    if (!owner_or_root(ip) && (explicit_times || may(ip, 2) < 0))
+        return explicit_times ? -EPERM : -EACCES;
     struct timespec_k ts;
     now(0, &ts);
     if (times && user_ok(times, 32)) {
@@ -1923,14 +2010,6 @@ static long sys_statfs(struct inode *ip, uint64_t out)
     st->f_blocks = frames_total();
     st->f_bfree = st->f_bavail = frames_free();
     st->f_namelen = 255;
-    return 0;
-}
-
-static long sys_getresid(uint64_t a, uint64_t b, uint64_t c)
-{
-    if (!user_ok(a, 4) || !user_ok(b, 4) || !user_ok(c, 4))
-        return -EFAULT;
-    *(uint32_t *)a = *(uint32_t *)b = *(uint32_t *)c = 0;
     return 0;
 }
 
@@ -2057,6 +2136,8 @@ static long dispatch(struct trapframe *tf)
     case SYS_fchmodat:       return sys_fchmodat((long)(int)a0, a1, (uint32_t)a2);
     case 40:                 return sys_sendfile((long)a0, (long)a1, a2, a3);
     case 169:                                         /* reboot */
+        if (!capable())
+            return -EPERM;
         if ((uint32_t)a0 != 0xfee1dead)
             return -EINVAL;
         if ((uint32_t)a2 == 0 || (uint32_t)a2 == 0x89abcdef)   /* CAD on/off */
@@ -2064,7 +2145,7 @@ static long dispatch(struct trapframe *tf)
         kprintf("gibux: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "restart: halting instead");
         kernel_shutdown(0);
     case SYS_statx:          return sys_statx((long)(int)a0, a1, (int)a2, a4);
-    case SYS_faccessat2:     return sys_faccessat((long)(int)a0, a1);
+    case SYS_faccessat2:     return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
     case SYS_truncate:       return sys_truncate(a0, (int64_t)a1);
     case SYS_utimensat:      return sys_utimensat((long)(int)a0, a1, a2);
     case SYS_utimes:
@@ -2091,24 +2172,29 @@ static long dispatch(struct trapframe *tf)
     case SYS_syncfs:
     case SYS_fsync:
     case SYS_fdatasync:      return sys_sync();
-    case SYS_chown:
-    case SYS_fchown:
-    case SYS_lchown:
-    case SYS_fchownat:
-    case SYS_flock:
+    case SYS_chown:          return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, 0, -1);
+    case SYS_lchown:         return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, AT_SYMLINK_NOFOLLOW, -1);
+    case SYS_fchown:         return sys_fchownat(AT_FDCWD, 0, (uint32_t)a1, (uint32_t)a2, 0, (long)a0);
+    case SYS_fchownat:       return sys_fchownat((long)(int)a0, a1, (uint32_t)a2, (uint32_t)a3, (int)a4, -1);
+    case SYS_flock: {
+        struct file *f = fd_get((long)(int)a0);
+        return f ? lock_flock(f, (int)a1) : -EBADF;
+    }
     case SYS_madvise:
     case SYS_prctl:
-    case SYS_setpriority:
-    case SYS_setuid:
-    case SYS_setgid:
-    case SYS_setreuid:
-    case SYS_setregid:
-    case SYS_setresuid:
-    case SYS_setresgid:
-    case SYS_setgroups:      return 0;
-    case SYS_getgroups:      return 0;
-    case SYS_getresuid:
-    case SYS_getresgid:      return sys_getresid(a0, a1, a2);
+    case SYS_setpriority:    return 0;
+    case SYS_setuid:         return sys_setuid((uint32_t)a0);
+    case SYS_setgid:         return sys_setgid((uint32_t)a0);
+    case SYS_setreuid:       return sys_setreuid((uint32_t)a0, (uint32_t)a1);
+    case SYS_setregid:       return sys_setregid((uint32_t)a0, (uint32_t)a1);
+    case SYS_setresuid:      return sys_setresuid((uint32_t)a0, (uint32_t)a1, (uint32_t)a2);
+    case SYS_setresgid:      return sys_setresgid((uint32_t)a0, (uint32_t)a1, (uint32_t)a2);
+    case 122:                return sys_setfsuid((uint32_t)a0);         /* setfsuid */
+    case 123:                return sys_setfsgid((uint32_t)a0);         /* setfsgid */
+    case SYS_setgroups:      return sys_setgroups((int)a0, a1);
+    case SYS_getgroups:      return sys_getgroups((int)a0, a1);
+    case SYS_getresuid:      return sys_getresid(0, a0, a1, a2);
+    case SYS_getresgid:      return sys_getresid(1, a0, a1, a2);
     case SYS_getpriority:    return 20;
     case SYS_alarm:          return sys_alarm(a0);
     case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
@@ -2128,8 +2214,8 @@ static long dispatch(struct trapframe *tf)
     case SYS_lstat:          return sys_fstatat(AT_FDCWD, a0, a1, AT_SYMLINK_NOFOLLOW);
     case SYS_fstat:          return sys_fstat((long)a0, a1);
     case SYS_newfstatat:     return sys_fstatat((long)(int)a0, a1, a2, (int)a3);
-    case SYS_access:         return sys_faccessat(AT_FDCWD, a0);
-    case SYS_faccessat:      return sys_faccessat((long)(int)a0, a1);
+    case SYS_access:         return sys_faccessat(AT_FDCWD, a0, (int)a1, 0);
+    case SYS_faccessat:      return sys_faccessat((long)(int)a0, a1, (int)a2, 0);
     case SYS_getdents64:     return sys_getdents64((long)a0, a1, a2);
     case SYS_mkdir:          return sys_mkdirat(AT_FDCWD, a0, (uint32_t)a1);
     case SYS_mkdirat:        return sys_mkdirat((long)(int)a0, a1, (uint32_t)a2);
@@ -2168,8 +2254,8 @@ static long dispatch(struct trapframe *tf)
     case SYS_prlimit64:      return a2 ? -EPERM : (a3 ? sys_getrlimit((int)a1, a3) : 0);
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
     case SYS_uname:          return sys_uname(a0);
-    case 170:                return set_name65(hostname, a0, a1);      /* sethostname */
-    case 171:                return set_name65(domainname, a0, a1);    /* setdomainname */
+    case 170:                return capable() ? set_name65(hostname, a0, a1) : -EPERM;   /* sethostname */
+    case 171:                return capable() ? set_name65(domainname, a0, a1) : -EPERM; /* setdomainname */
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);
     case SYS_getrandom:      return sys_getrandom(a0, a1);
@@ -2187,10 +2273,10 @@ static long dispatch(struct trapframe *tf)
     case SYS_set_robust_list: return 0;   /* robust futexes: not kept */
     case 334:                                   /* rseq */
     case 435:                return -ENOSYS;    /* clone3: libcs fall back to clone */
-    case SYS_getuid:
-    case SYS_getgid:
-    case SYS_geteuid:
-    case SYS_getegid:        return 0;
+    case SYS_getuid:         return current->uid;
+    case SYS_getgid:         return current->gid;
+    case SYS_geteuid:        return current->euid;
+    case SYS_getegid:        return current->egid;
     case SYS_exit:           proc_exit((int)a0);
     case SYS_exit_group:     proc_exit_group((int)a0);
     }

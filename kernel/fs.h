@@ -41,6 +41,7 @@ struct fs_ops {
 struct inode {
     uint64_t ino;
     uint32_t mode;              /* type and permission bits, as in st_mode */
+    uint32_t uid, gid;          /* owner */
     uint32_t nlink;
     uint64_t size;
     uint64_t mtime;
@@ -199,6 +200,14 @@ extern int poll_chan;
 struct proc;
 void procfs_init(void);
 void procfs_add(struct proc *p);
+void procfs_owner(struct proc *p);              /* after its effective ids changed */
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
+
+/* advisory locks (fs/lock.c) */
+long lock_fcntl(struct file *f, int cmd, uint64_t arg);
+long lock_flock(struct file *f, int op);
+void lock_close_fd(struct file *f);
+void lock_close_file(struct file *f);
+int lock_describe(char *buf, size_t n);
 
 #endif

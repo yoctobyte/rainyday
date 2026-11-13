@@ -7,6 +7,7 @@
  * mode (user_return calls yield).
  */
 #include "proc.h"
+#include "cred.h"
 #include "mm.h"
 #include "fs.h"
 #include "errno.h"
@@ -606,6 +607,10 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->cwd = p->cwd;
     c->root = p->root;
     c->umask = p->umask;
+    c->uid = p->uid, c->euid = p->euid, c->suid = p->suid, c->fsuid = p->fsuid;
+    c->gid = p->gid, c->egid = p->egid, c->sgid = p->sgid, c->fsgid = p->fsgid;
+    c->ngroups = p->ngroups;
+    memcpy(c->groups, p->groups, sizeof c->groups);
     c->ctty = l->ctty;
     c->pgid = p->pgid;
     c->sid = p->sid;
@@ -724,9 +729,7 @@ static int find_exec(struct inode *cwd, const char *path, struct inode **ip)
         return r;
     if (((*ip)->mode & S_IFMT) != S_IFREG)
         return -EACCES;
-    if (!((*ip)->mode & 0111))
-        return -EACCES;
-    return 0;
+    return may(*ip, 1);
 }
 
 /* Replace p's program with path (kernel strings). On failure p is unchanged. */
@@ -819,6 +822,7 @@ static long do_exec(struct proc *p, const char *path, char *const argv[], char *
     for (int s = 1; s <= NSIG; s++)
         if (p->sighand->act[s].handler != SIG_IGN)
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
+    cred_exec(p, ip);                   /* set-user-id and set-group-id programs */
     set_name(p, path);
     {
         size_t k = 0;

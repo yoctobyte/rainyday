@@ -277,6 +277,10 @@ static void inode_flush(struct inode *ip)
     struct ext2_info *in = info(ip);
     struct ext2_inode *r = &in->raw;
     r->mode = (uint16_t)ip->mode;
+    r->uid = (uint16_t)ip->uid;         /* the high halves live in osd2 (Linux) */
+    r->gid = (uint16_t)ip->gid;
+    *(uint16_t *)(r->osd2 + 6) = (uint16_t)(ip->uid >> 16);
+    *(uint16_t *)(r->osd2 + 8) = (uint16_t)(ip->gid >> 16);
     r->links = (uint16_t)ip->nlink;
     r->size = (uint32_t)ip->size;
     if ((ip->mode & S_IFMT) == S_IFREG)
@@ -345,6 +349,8 @@ static struct inode *iget(uint32_t ino)
     ip->fsdata = in;
     ip->ino = ino;
     ip->mode = r->mode;
+    ip->uid = r->uid | (uint32_t)*(uint16_t *)(r->osd2 + 6) << 16;
+    ip->gid = r->gid | (uint32_t)*(uint16_t *)(r->osd2 + 8) << 16;
     ip->nlink = r->links;
     ip->size = r->size;
     if ((r->mode & S_IFMT) == S_IFREG)

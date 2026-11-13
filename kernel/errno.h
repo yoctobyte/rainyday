@@ -13,6 +13,7 @@
 #define EBADF         9
 #define ECHILD        10
 #define EAGAIN        11
+#define EWOULDBLOCK   EAGAIN
 #define ENOMEM        12
 #define EACCES        13
 #define EFAULT        14
@@ -56,6 +57,7 @@
 #define ENOTCONN      107
 #define ETIMEDOUT     110
 #define ECONNREFUSED  111
+#define ENOLCK        37
 #define EALREADY      114
 #define EINPROGRESS   115
 

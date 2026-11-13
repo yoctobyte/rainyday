@@ -16,7 +16,7 @@ BUILD     := build/$(TOOLCHAIN)
 SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c \
         main.c kprintf.c lib/string.c mm/pmm.c mm/vm.c mm/kmalloc.c mm/uvm.c \
         fs/ramfs.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c \
-        arch/x86_64/pci.c net/virtio_net.c net/net.c net/tcp.c net/socket.c net/unix.c dev/virtio_blk.c dev/bcache.c fs/ext2.c fs/mount.c elf.c proc.c signal.c syscall.c
+        arch/x86_64/pci.c net/virtio_net.c net/net.c net/tcp.c net/socket.c net/unix.c dev/virtio_blk.c dev/bcache.c fs/ext2.c fs/mount.c elf.c proc.c signal.c syscall.c cred.c fs/lock.c
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 HDRS := $(wildcard *.h lib/*.h arch/x86_64/*.h net/*.h dev/*.h)
 

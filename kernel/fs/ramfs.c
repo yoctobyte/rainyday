@@ -6,6 +6,7 @@
 #include "../errno.h"
 #include "../lib/string.h"
 #include "../proc.h"
+#include "../cred.h"
 
 #define NAME_MAX 255
 #define SYMLINK_DEPTH 8
@@ -131,6 +132,9 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
             rest++;
         if ((ip->mode & S_IFMT) != S_IFDIR)
             return -ENOTDIR;
+        int sr = may(ip, 1);            /* search permission on each directory */
+        if (sr < 0)
+            return sr;
         if (want_parent && !*rest) {
             *out = ip;
             *last = name;
@@ -181,6 +185,14 @@ int fs_lookup(struct inode *cwd, const char *path, struct inode **out)
     return walk(cwd, path, 0, 0, out, 0, 0);
 }
 
+/* a new file belongs to its creator (on disk: written back) */
+static void owned(struct inode *dir, struct inode *ip)
+{
+    cred_new_inode(dir, ip);
+    if (ip->ops && ip->ops->changed)
+        ip->ops->changed(ip);
+}
+
 int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode **out)
 {
     struct inode *dir;
@@ -196,8 +208,14 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
         *out = found;
         return -EEXIST;
     }
-    if (dir->ops)
-        return dir->ops->create(dir, name, len, mode, 0, 0, out);
+    if ((r = may(dir, 3)) < 0)
+        return r;
+    if (dir->ops) {
+        r = dir->ops->create(dir, name, len, mode, 0, 0, out);
+        if (r == 0)
+            owned(dir, *out);
+        return r;
+    }
     if (dir->dyn_lookup)
         return -EACCES;                 /* /proc */
     struct inode *ip = inode_new(mode, dir->dev);
@@ -208,6 +226,7 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
         kfree(ip);
         return r;
     }
+    owned(dir, ip);
     *out = ip;
     return 0;
 }
@@ -223,7 +242,13 @@ int fs_symlink(struct inode *cwd, const char *path, const char *target)
     if (dir->ops) {
         if (dir_lookup(dir, name, len, &ip) == 0)
             return -EEXIST;
-        return dir->ops->create(dir, name, len, S_IFLNK | 0777, 0, target, &ip);
+        int pr = may(dir, 3);
+        if (pr < 0)
+            return pr;
+        pr = dir->ops->create(dir, name, len, S_IFLNK | 0777, 0, target, &ip);
+        if (pr == 0)
+            owned(dir, ip);
+        return pr;
     }
     int r = fs_create(cwd, path, S_IFLNK | 0777, &ip);
     if (r < 0)
@@ -241,11 +266,13 @@ int fs_unlink(struct inode *cwd, const char *path)
     int r = walk(cwd, path, 1, 0, &dir, &name, &len);
     if (r < 0)
         return r;
+    struct inode *victim;
+    if ((r = dir_lookup(dir, name, len, &victim)) < 0)
+        return r;
+    if ((r = may_delete(dir, victim)) < 0)
+        return r;
     if (dir->ops) {
-        struct inode *ip;
-        if ((r = dir_lookup(dir, name, len, &ip)) < 0)
-            return r;
-        if ((ip->mode & S_IFMT) == S_IFDIR)
+        if ((victim->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
         return dir->ops->unlink(dir, name, len, 0);
     }
@@ -500,10 +527,13 @@ int fs_rmdir(struct inode *cwd, const char *path)
         return -EINVAL;
     if (len == 2 && name[0] == '.' && name[1] == '.')
         return -ENOTEMPTY;
+    struct inode *victim;
+    if ((r = dir_lookup(dir, name, len, &victim)) < 0)
+        return r;
+    if ((r = may_delete(dir, victim)) < 0)
+        return r;
     if (dir->ops) {
-        struct inode *ip;
-        if ((r = dir_lookup(dir, name, len, &ip)) < 0)
-            return r;
+        struct inode *ip = victim;
         if ((ip->mode & S_IFMT) != S_IFDIR)
             return -ENOTDIR;
         if (ip->mounted)
@@ -546,6 +576,8 @@ int fs_link(struct inode *cwd, const char *oldpath, const char *newpath)
         return -EEXIST;
     if (dir->sb != ip->sb || dir->dev != ip->dev)
         return -EXDEV;
+    if ((r = may(dir, 3)) < 0)
+        return r;
     if (dir->ops)
         return dir->ops->link(dir, name, len, ip);
     r = dir_add(dir, name, len, ip);
@@ -585,6 +617,22 @@ int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath)
         return r;
     if (odir->sb != ndir->sb || odir->dev != ndir->dev)
         return -EXDEV;
+    {
+        struct inode *src, *dst;
+        if ((r = dir_lookup(odir, oname, olen, &src)) < 0)
+            return r;
+        if ((r = may_delete(odir, src)) < 0)
+            return r;
+        if (dir_lookup(ndir, nname, nlen, &dst) == 0)
+            r = dst == src ? 0 : may_delete(ndir, dst);
+        else
+            r = may(ndir, 3);
+        if (r < 0)
+            return r;
+        /* a directory moving to another parent rewrites its ".." */
+        if ((src->mode & S_IFMT) == S_IFDIR && odir != ndir && (r = may(src, 2)) < 0)
+            return r;
+    }
     if (odir->ops) {
         struct inode *ip, *t;
         if ((r = dir_lookup(odir, oname, olen, &ip)) < 0)
@@ -658,7 +706,13 @@ int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev)
     if (dir->ops) {
         if (dir_lookup(dir, name, len, &ip) == 0)
             return -EEXIST;
-        return dir->ops->create(dir, name, len, mode, rdev, 0, &ip);
+        int pr = may(dir, 3);
+        if (pr < 0)
+            return pr;
+        pr = dir->ops->create(dir, name, len, mode, rdev, 0, &ip);
+        if (pr == 0)
+            owned(dir, ip);
+        return pr;
     }
     int r = fs_create(cwd, path, mode, &ip);
     if (r < 0)

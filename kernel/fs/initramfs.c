@@ -38,6 +38,7 @@ int initramfs_load(const void *archive, uint64_t size)
         }
         uint64_t mode = hex8(h->mode), fsize = hex8(h->filesize), nsize = hex8(h->namesize);
         uint64_t mtime = hex8(h->mtime);
+        uint32_t uid = (uint32_t)hex8(h->uid), gid = (uint32_t)hex8(h->gid);
         const char *name = base + off + sizeof *h;
         uint64_t data = align4(off + sizeof *h + nsize);
         if (data + fsize > size)
@@ -91,6 +92,11 @@ int initramfs_load(const void *archive, uint64_t size)
         if (r < 0) {
             kprintf("initramfs: %s: error %d\n", name, -r);
             return r;
+        }
+        if ((mode & S_IFMT) == S_IFDIR || (mode & S_IFMT) == S_IFREG || (mode & S_IFMT) == S_IFLNK) {
+            struct inode *e;
+            if (fs_lookup_nofollow(fs_root(), name, &e) == 0)
+                e->uid = uid, e->gid = gid;
         }
     }
     kprintf("gibux: initramfs: %lu files, %lu KiB\n", files, bytes >> 10);

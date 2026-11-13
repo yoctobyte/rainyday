@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
+#include "../cred.h"
 #include "../errno.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
@@ -225,6 +226,8 @@ static int busy(struct inode *root)
 long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data)
 {
     (void)data;
+    if (!capable())
+        return -EPERM;
     if (!ustr(target, 4096))
         return -EFAULT;
     struct inode *where;
@@ -292,6 +295,8 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
 
 long sys_umount(uint64_t target, int flags)
 {
+    if (!capable())
+        return -EPERM;
     if (!ustr(target, 4096))
         return -EFAULT;
     struct inode *ip;
@@ -313,6 +318,8 @@ long sys_umount(uint64_t target, int flags)
 
 long sys_chroot(uint64_t path)
 {
+    if (!capable())
+        return -EPERM;
     if (!ustr(path, 4096))
         return -EFAULT;
     struct inode *ip;

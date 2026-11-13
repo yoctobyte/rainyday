@@ -4,6 +4,7 @@
    (FXSAVE) below it; rt_sigreturn puts it all back. */
 #include <stdint.h>
 #include "proc.h"
+#include "cred.h"
 #include "errno.h"
 #include "kprintf.h"
 #include "lib/string.h"
@@ -157,25 +158,29 @@ long sys_kill(int pid, int sig)
         p = proc_leader(p);
         if (p->state == P_ZOMBIE && !sig)
             return 0;
+        if (!may_signal(p, sig))
+            return -EPERM;
         return sig ? signal_send_process(p, sig) : 0;
     }
     if (pid == 0)
         pid = -current->pgid;
-    if (pid == -1) {
-        for (int i = 0; i < NPROC; i++)
-            if (is_leader(&procs[i]) && procs[i].state != P_ZOMBIE && procs[i].pid != 1 &&
-                procs[i].tgid != current->tgid && sig)
-                signal_send_process(&procs[i], sig);
+    /* a group, or everyone (-1): those the caller may signal */
+    int found = 0, sent = 0;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (!is_leader(q) || q->state == P_ZOMBIE ||
+            (pid == -1 ? q->pid == 1 || q->tgid == current->tgid : q->pgid != -pid))
+            continue;
+        found = 1;
+        if (!may_signal(q, sig))
+            continue;
+        sent = 1;
+        if (sig)
+            signal_send_process(q, sig);
+    }
+    if (pid == -1)
         return 0;
-    }
-    if (!sig) {
-        for (int i = 0; i < NPROC; i++)
-            if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE &&
-                procs[i].pgid == -pid)
-                return 0;
-        return -ESRCH;
-    }
-    return signal_send_group(-pid, sig);
+    return !found ? -ESRCH : sent ? 0 : -EPERM;
 }
 
 static int lowest(uint64_t set)

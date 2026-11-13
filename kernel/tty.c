@@ -8,6 +8,7 @@
 #include "tty.h"
 #include "fs.h"
 #include "proc.h"
+#include "cred.h"
 #include "errno.h"
 #include "console.h"
 #include "kmalloc.h"
@@ -329,7 +330,14 @@ struct tty *pty_open_master(void)
         ptys[i] = t;
         char path[32];
         ksnprintf(path, sizeof path, "%d", i);
-        fs_mknod(mount_ptsroot(), path, S_IFCHR | 0620, t->rdev);
+        cred_kernel(1);
+        struct inode *node;
+        if (fs_mknod(mount_ptsroot(), path, S_IFCHR | 0620, t->rdev) == 0 &&
+            fs_lookup(mount_ptsroot(), path, &node) == 0 && current) {
+            node->uid = current->euid;  /* the opener of /dev/ptmx owns the pty */
+            node->gid = current->egid;
+        }
+        cred_kernel(0);
         return t;
     }
     return 0;
@@ -349,7 +357,9 @@ static void pty_maybe_free(struct tty *t)
         return;
     char path[32];
     ksnprintf(path, sizeof path, "%d", t->index);
+    cred_kernel(1);
     fs_unlink(mount_ptsroot(), path);
+    cred_kernel(0);
     for (int i = 0; i < NPROC; i++)
         if (procs[i].ctty == t)
             procs[i].ctty = 0;

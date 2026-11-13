@@ -127,6 +127,7 @@ struct file *file_dup(struct file *f)
 
 void file_close(struct file *f)
 {
+    lock_close_fd(f);                   /* POSIX locks go on any close */
     if (--f->refs > 0 || f == &console_file)
         return;
     if (f->kind == FILE_PIPE)
@@ -139,6 +140,7 @@ void file_close(struct file *f)
         pty_close_master(f->tty);
     if (f->kind == FILE_INODE && f->inode)
         inode_drop(f->inode);
+    lock_close_file(f);
     kfree(f);
 }
 

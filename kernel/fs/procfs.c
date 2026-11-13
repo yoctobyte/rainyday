@@ -4,6 +4,7 @@
    df and mount read. */
 #include "../fs.h"
 #include "../proc.h"
+#include "../cred.h"
 #include "../mm.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
@@ -86,6 +87,12 @@ static long gen_version(struct inode *ip, char *buf, size_t n)
     long len = 0;
     APPEND("Linux version 6.0.0-gibux (gibux@gibux) (pxx and gcc) #1 Gibux\n");
     return len;
+}
+
+static long gen_locks(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return lock_describe(buf, n);
 }
 
 static long gen_mounts(struct inode *ip, char *buf, size_t n)
@@ -346,6 +353,9 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
     return -1;
 }
 
+static void add_entries(struct proc *p);
+static void remove_entries(int pid);
+
 void procfs_init(void)
 {
     struct inode *ip;
@@ -354,6 +364,7 @@ void procfs_init(void)
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
     mkgen("version", S_IFREG | 0444, gen_version, 0);
     mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
+    mkgen("locks", S_IFREG | 0444, gen_locks, 0);
     mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
@@ -366,6 +377,34 @@ static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "
                                          "exe", "cwd" };
 
 void procfs_add(struct proc *p)
+{
+    cred_kernel(1);
+    add_entries(p);
+    cred_kernel(0);
+    procfs_owner(p);
+}
+
+/* /proc/<pid> and what is in it belong to the process's effective ids */
+void procfs_owner(struct proc *p)
+{
+    char path[48];
+    struct inode *dir, *ip;
+    ksnprintf(path, sizeof path, "%d", proc_leader(p)->pid);
+    cred_kernel(1);
+    if (fs_lookup(mount_procroot(), path, &dir) == 0) {
+        dir->uid = p->euid;
+        dir->gid = p->egid;
+        for (struct dentry *d = dir->children; d; d = d->next) {
+            d->inode->uid = p->euid;
+            d->inode->gid = p->egid;
+        }
+        if (fs_lookup(dir, "fd", &ip) == 0)
+            ip->uid = p->euid, ip->gid = p->egid;
+    }
+    cred_kernel(0);
+}
+
+static void add_entries(struct proc *p)
 {
     char path[48];
     struct inode *ip;
@@ -389,6 +428,13 @@ void procfs_add(struct proc *p)
 }
 
 void procfs_remove(int pid)
+{
+    cred_kernel(1);
+    remove_entries(pid);
+    cred_kernel(0);
+}
+
+static void remove_entries(int pid)
 {
     char path[48];
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {

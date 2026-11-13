@@ -32,6 +32,11 @@ sed -i 's/^root:[^:]*:/root::/' "$tree/etc/shadow"       # no password, for the 
 echo ttyS0 >> "$tree/etc/securetty"
 size=$(( $(du -sm "$tree" | cut -f1) + ${SPACE:-64} ))
 mke2fs -q -t ext2 -O ^dir_index -d "$tree" "$work/disk.img" "${size}M"
+# owned by root, as an installed system is (mke2fs -d keeps the host's owners)
+(cd "$tree" && find . -mindepth 1 | sed 's|^\.||') |
+  awk '{ printf "sif \"%s\" uid 0\nsif \"%s\" gid 0\n", $0, $0 }' > "$work/chown.dbg"
+printf 'sif / uid 0\nsif / gid 0\n' >> "$work/chown.dbg"
+debugfs -w -f "$work/chown.dbg" "$work/disk.img" > /dev/null 2>&1
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 mkfifo "$work/in"

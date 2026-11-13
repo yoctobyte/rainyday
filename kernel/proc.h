@@ -125,6 +125,11 @@ struct proc {
     struct fdtable *fdt;        /* descriptors, shared by threads */
     struct inode *cwd;
     struct inode *root;         /* chroot; 0: the system root */
+    /* credentials (cred.c): real, effective, saved, filesystem */
+    uint32_t uid, euid, suid, fsuid;
+    uint32_t gid, egid, sgid, fsgid;
+    int ngroups;
+    uint32_t groups[32];
     uint32_t umask;
     struct tty *ctty;           /* the controlling terminal */
 
