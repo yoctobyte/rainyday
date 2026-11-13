@@ -4,6 +4,7 @@
    inode) or, starting with a NUL byte, in the abstract namespace. */
 #include <stdint.h>
 #include "socket.h"
+#include "../kprintf.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../errno.h"
@@ -20,6 +21,31 @@ struct sockaddr_un_k {
 };
 
 static struct socket *unix_socks;   /* every AF_UNIX socket, to find names */
+
+/* /proc/net/unix */
+long unix_proc(char *buf, size_t n)
+{
+    long len = ksnprintf(buf, n, "Num       RefCount Protocol Flags    Type St Inode Path\n");
+    for (struct socket *s = unix_socks; s && len < (long)n; s = s->unext) {
+        int type = s->type == 2 ? 2 : s->type == 5 ? 5 : 1;     /* DGRAM, SEQPACKET, STREAM */
+        int st = s->listening ? 1 : s->peer ? 3 : 1;           /* unconnected, connected */
+        len += ksnprintf(buf + len, n - (size_t)len, "%016lx: %08X %08X %08X %04X %02X %5lu",
+                         (uint64_t)(uintptr_t)s, 2, 0, s->listening ? 0x10000 : 0, type, st,
+                         (uint64_t)(uintptr_t)s & 0xFFFFFF);
+        if (s->unamelen && len < (long)n) {
+            char name[110];
+            uint32_t k = s->unamelen < 109 ? s->unamelen : 109;
+            memcpy(name, s->uname, k);
+            name[k] = 0;
+            if (name[0] == 0)
+                name[0] = '@';          /* an abstract name */
+            len += ksnprintf(buf + len, n - (size_t)len, " %s", name);
+        }
+        if (len < (long)n)
+            len += ksnprintf(buf + len, n - (size_t)len, "\n");
+    }
+    return len < (long)n ? len : (long)n;
+}
 
 static void poke(struct socket *s)
 {

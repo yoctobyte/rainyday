@@ -7,6 +7,7 @@
 
 #define AF_UNIX  1
 #define AF_INET  2
+#define AF_NETLINK 16
 
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
@@ -84,6 +85,7 @@ void tcp_shutdown(struct socket *s, int how);
 int tcp_poll(struct socket *s);
 int tcp_error(struct socket *s);    /* the pending error, cleared */
 void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip, uint16_t *rport);
+int tcp_state_code(struct tcb *t);
 uint16_t ephemeral_port(int type);
 
 /* AF_UNIX (unix.c) */
@@ -100,6 +102,14 @@ long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint
 long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
 int unix_poll(struct socket *s);
 void unix_shutdown(struct socket *s, int how);
+
+/* netlink (netlink.c) */
+long nl_send(struct socket *s, const char *buf, uint64_t n);
+long net_ioctl(uint64_t req, uint64_t arg);
+long net_proc_dev(char *buf, size_t n);
+long net_proc_route(char *buf, size_t n);
+long net_proc_sockets(char *buf, size_t n, int proto);  /* /proc/net/tcp, udp */
+long unix_proc(char *buf, size_t n);                    /* /proc/net/unix */
 
 /* the socket syscalls */
 long sys_socketpair(int domain, int type, int proto, uint64_t sv);

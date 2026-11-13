@@ -31,6 +31,7 @@ static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
 struct netif {
     uint8_t mac[6];
     uint32_t ip, mask, gw, dns;  /* host byte order */
+    int present;                 /* a network card was found */
     int up;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
 };

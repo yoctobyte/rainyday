@@ -690,6 +690,17 @@ void tcp_attach(struct tcb *t, struct socket *s)
     s->connected = 1;
 }
 
+/* the connection's state as /proc/net/tcp numbers it (Linux's TCP_*) */
+int tcp_state_code(struct tcb *t)
+{
+    static const uint8_t code[] = {
+        [CLOSED] = 7, [LISTEN] = 10, [SYN_SENT] = 2, [SYN_RCVD] = 3, [ESTABLISHED] = 1,
+        [FIN_WAIT_1] = 4, [FIN_WAIT_2] = 5, [CLOSE_WAIT] = 8, [CLOSING] = 11,
+        [LAST_ACK] = 9, [TIME_WAIT] = 6,
+    };
+    return t->state >= 0 && t->state <= TIME_WAIT ? code[t->state] : 7;
+}
+
 void tcp_endpoints(struct tcb *t, uint32_t *lip, uint16_t *lport, uint32_t *rip, uint16_t *rport)
 {
     *lip = t->lip;

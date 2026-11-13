@@ -985,6 +985,8 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
         return blkdev_ioctl(req, arg);
     if (f->kind == FILE_RTC)
         return rtc_ioctl(req, arg);
+    if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
+        return net_ioctl(req, arg);     /* the interface and route ioctls */
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
         return -ENOTTY;
     return tty_ioctl(f->tty, f->kind == FILE_PTM, req, arg);

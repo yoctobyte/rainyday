@@ -80,13 +80,14 @@ static void put(struct sink *s, char c)
     s->len++;
 }
 
-static void put_unsigned(struct sink *s, uint64_t v, unsigned base, int width, char pad)
+/* base 16 with upper: A-F */
+static void put_unsigned(struct sink *s, uint64_t v, unsigned base, int width, char pad, int upper)
 {
     char buf[24];
     int n = 0;
     do {
         unsigned d = v % base;
-        buf[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+        buf[n++] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10);
         v /= base;
     } while (v);
     while (width-- > n)
@@ -138,16 +139,17 @@ static void format(struct sink *s, const char *fmt, va_list ap)
             int64_t v = longs ? va_arg(ap, int64_t) : va_arg(ap, int);
             if (v < 0) {
                 put(s, '-');
-                put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad);
+                put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad, 0);
             } else {
-                put_unsigned(s, (uint64_t)v, 10, width, pad);
+                put_unsigned(s, (uint64_t)v, 10, width, pad, 0);
             }
             break;
         }
         case 'u':
-            put_unsigned(s, longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad);
+            put_unsigned(s, longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad, 0);
             break;
         case 'x':
+        case 'X':
         case 'p': {
             uint64_t v = (*fmt == 'p' || longs) ? va_arg(ap, uint64_t) : va_arg(ap, unsigned);
             if (alt || *fmt == 'p') {
@@ -155,7 +157,7 @@ static void format(struct sink *s, const char *fmt, va_list ap)
                 put(s, 'x');
                 width = width > 2 ? width - 2 : 0;
             }
-            put_unsigned(s, v, 16, width, pad);
+            put_unsigned(s, v, 16, width, pad, *fmt == 'X');
             break;
         }
         case '%':

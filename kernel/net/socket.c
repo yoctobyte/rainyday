@@ -175,6 +175,9 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     return (long)n;
 }
 
+#define MSG_TRUNC 0x20
+
+/* peek: MSG_PEEK and/or MSG_TRUNC (then the whole length is returned) */
 static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
                        uint32_t *src, uint16_t *sport)
 {
@@ -193,14 +196,15 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
         *src = d->src;
     if (sport)
         *sport = d->sport;
-    if (!peek) {
+    long r = (peek & MSG_TRUNC) ? (long)d->len : (long)k;
+    if (!(peek & 0x02)) {               /* not MSG_PEEK: it is taken */
         s->rq_head = d->next;
         if (!s->rq_head)
             s->rq_tail = 0;
         s->rq_count--;
         kfree(d);
     }
-    return (long)k;
+    return r;
 }
 
 /* ---- read, write, poll ---- */
@@ -234,6 +238,8 @@ long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock)
 {
     if (s->domain == AF_UNIX)
         return unix_send(s, buf, n, nonblock, 0, 0);
+    if (s->domain == AF_NETLINK)
+        return nl_send(s, buf, n);
     return send_to(s, buf, n, nonblock, 0, 0, 0);
 }
 
@@ -244,6 +250,47 @@ int sock_poll(struct socket *s)
     if (s->type == SOCK_STREAM)
         return tcp_poll(s);
     return (s->rq_head ? POLLIN : 0) | POLLOUT;
+}
+
+/* ---- /proc/net/tcp and /proc/net/udp ---- */
+
+/* addresses as Linux prints them: the network-order word as %08X */
+long net_proc_sockets(char *buf, size_t n, int proto)
+{
+    long len = ksnprintf(buf, n, "  sl  local_address rem_address   st tx_queue rx_queue tr "
+                                 "tm->when retrnsmt   uid  timeout inode\n");
+    int sl = 0;
+    for (struct socket *s = sockets; s && len < (long)n; s = s->next) {
+        if (s->domain != AF_INET || s->proto != proto)
+            continue;
+        uint32_t lip = s->lip, rip = 0;
+        uint16_t lport = s->lport, rport = 0;
+        int st;
+        if (proto == IPPROTO_TCP) {
+            if (s->listening) {
+                st = 10;
+            } else if (s->tcb) {
+                tcp_endpoints(s->tcb, &lip, &lport, &rip, &rport);
+                st = tcp_state_code(s->tcb);
+            } else {
+                continue;               /* not bound to anything yet */
+            }
+        } else {
+            if (!lport)
+                continue;
+            st = s->connected ? 1 : 7;
+            if (s->connected) {
+                rip = s->rip;
+                rport = s->rport;
+            }
+        }
+        len += ksnprintf(buf + len, n - (size_t)len,
+                         "%4d: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 00000000 "
+                         "%5d        0 %lu 1 0000000000000000\n",
+                         sl++, htonl(lip), lport, htonl(rip), rport, st, 0,
+                         s->rq_count, 0, (uint64_t)(uintptr_t)s & 0xFFFFFF);
+    }
+    return len < (long)n ? len : (long)n;
 }
 
 /* ---- syscalls ---- */
@@ -286,6 +333,33 @@ static long install_socket(struct socket *s, int flags)
     return fd;
 }
 
+/* netlink sockets' port ids: the process id for its first, then unique */
+static uint32_t nl_port(void)
+{
+    static uint32_t next = 0x80000000u;
+    uint32_t want = (uint32_t)current->tgid;
+    for (struct socket *o = sockets; o; o = o->next)
+        if (o->domain == AF_NETLINK && o->lip == want) {
+            want = next++;
+            break;
+        }
+    return want;
+}
+
+/* struct sockaddr_nl: family, pad, port id, groups */
+static int put_nl_addr(uint64_t addr, uint64_t lenp, uint32_t port)
+{
+    if (!uvm_range_ok(current, lenp, 4))
+        return -EFAULT;
+    uint32_t sa[3] = { AF_NETLINK, port, 0 };
+    uint32_t k = *(uint32_t *)lenp < 12 ? *(uint32_t *)lenp : 12;
+    if (!uvm_range_ok(current, addr, k))
+        return -EFAULT;
+    memcpy((void *)addr, sa, k);
+    *(uint32_t *)lenp = 12;
+    return 0;
+}
+
 long sys_socket(int domain, int type, int proto)
 {
     int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -298,6 +372,18 @@ long sys_socket(int domain, int type, int proto)
         struct socket *s = unix_new(type);
         if (!s)
             return -ENOMEM;
+        return install_socket(s, flags);
+    }
+    if (domain == AF_NETLINK) {
+        if (type != SOCK_RAW && type != SOCK_DGRAM)
+            return -EINVAL;
+        if (proto != 0)                 /* NETLINK_ROUTE only */
+            return -EPROTONOSUPPORT;
+        struct socket *s = sock_new(type, proto);
+        if (!s)
+            return -ENOMEM;
+        s->domain = AF_NETLINK;
+        s->lip = nl_port();
         return install_socket(s, flags);
     }
     if (domain != AF_INET)
@@ -394,6 +480,14 @@ long sys_bind(long fd, uint64_t addr, uint64_t len)
         return err;
     if (s->domain == AF_UNIX)
         return unix_bind(s, addr, len);
+    if (s->domain == AF_NETLINK) {
+        if (len < 12 || !uvm_range_ok(current, addr, 12))
+            return -EINVAL;
+        uint32_t port = ((const uint32_t *)addr)[1];
+        if (port)
+            s->lip = port;
+        return 0;                       /* groups: no events are sent */
+    }
     uint32_t ip;
     uint16_t port;
     int r = get_addr(addr, len, &ip, &port);
@@ -469,6 +563,8 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return err;
     if (s->domain == AF_UNIX)
         return unix_connect(s, addr, len);
+    if (s->domain == AF_NETLINK)
+        return 0;                       /* to the kernel: the only peer */
     uint32_t ip;
     uint16_t port;
     int r = get_addr(addr, len, &ip, &port);
@@ -494,6 +590,8 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
         return err;
     if (s->domain == AF_UNIX)
         return unix_getname(s, addr, lenp, peer);
+    if (s->domain == AF_NETLINK)
+        return put_nl_addr(addr, lenp, peer ? 0 : s->lip);
     if (peer) {
         if (!s->connected && !(s->tcb && s->rport))
             return -ENOTCONN;
@@ -519,6 +617,8 @@ long sys_sendto(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uin
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
     if (s->domain == AF_UNIX)
         return unix_send(s, (const char *)buf, n, nb, addr, alen);
+    if (s->domain == AF_NETLINK)
+        return nl_send(s, (const char *)buf, n);
     if (addr && s->type != SOCK_STREAM) {
         uint32_t ip;
         uint16_t port;
@@ -559,9 +659,13 @@ long sys_recvfrom(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, u
     }
     uint32_t src;
     uint16_t sport;
-    long r = dgram_recv(s, (char *)buf, n, nb, flags & MSG_PEEK, &src, &sport);
-    if (r >= 0 && addr)
-        put_addr(addr, lenp, src, sport);
+    long r = dgram_recv(s, (char *)buf, n, nb, flags & (MSG_PEEK | MSG_TRUNC), &src, &sport);
+    if (r >= 0 && addr) {
+        if (s->domain == AF_NETLINK)
+            put_nl_addr(addr, lenp, 0);
+        else
+            put_addr(addr, lenp, src, sport);
+    }
     return r;
 }
 
@@ -607,12 +711,12 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
         else if (s->type == SOCK_STREAM)
             r = tcp_recv(s, tmp, total, nb, flags & MSG_PEEK);
         else
-            r = dgram_recv(s, tmp, total, nb, flags & MSG_PEEK, &src, &sport);
-        uint64_t off = 0;
-        for (uint64_t i = 0; r > 0 && i < m->iovlen && off < (uint64_t)r; i++) {
+            r = dgram_recv(s, tmp, total, nb, flags & (MSG_PEEK | MSG_TRUNC), &src, &sport);
+        uint64_t off = 0, got = r > 0 && (uint64_t)r > total ? total : (uint64_t)(r > 0 ? r : 0);
+        for (uint64_t i = 0; got && i < m->iovlen && off < got; i++) {
             uint64_t k = iov[i * 2 + 1];
-            if (k > (uint64_t)r - off)
-                k = (uint64_t)r - off;
+            if (k > got - off)
+                k = got - off;
             if (!uvm_range_ok(current, iov[i * 2], k)) {
                 r = -EFAULT;
                 break;
@@ -624,6 +728,12 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
             if (m->namelen >= 2 && uvm_range_ok(current, m->name, 2))
                 *(uint16_t *)m->name = AF_UNIX;
             m->namelen = 2;
+        } else if (r >= 0 && m->name && s->domain == AF_NETLINK) {
+            uint32_t sa[3] = { AF_NETLINK, 0, 0 };
+            uint32_t k = m->namelen < 12 ? m->namelen : 12;
+            if (uvm_range_ok(current, m->name, k))
+                memcpy((void *)m->name, sa, k);
+            m->namelen = 12;
         } else if (r >= 0 && m->name) {
             uint32_t len = m->namelen;
             struct sockaddr_in_k sa;
@@ -637,7 +747,7 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
             m->namelen = sizeof sa;
         }
         m->controllen = 0;
-        m->flags = 0;
+        m->flags = r > 0 && (uint64_t)r > total ? MSG_TRUNC : 0;
     } else {
         uint64_t off = 0;
         for (uint64_t i = 0; i < m->iovlen && off < total; i++) {
@@ -661,6 +771,8 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
         if (s->domain == AF_UNIX) {
             r = unix_send(s, tmp, total, nb, m->name, m->namelen);
+        } else if (s->domain == AF_NETLINK) {
+            r = nl_send(s, tmp, total);
         } else if (m->name && s->type != SOCK_STREAM) {
             uint32_t ip;
             uint16_t port;

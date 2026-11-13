@@ -13,6 +13,7 @@ extern uint64_t boot_epoch;
 #include "../tty.h"
 #include "../errno.h"
 #include "../dev/blk.h"
+#include "../net/socket.h"
 
 #define APPEND(...) do { \
         if (len < (long)n) \
@@ -108,6 +109,46 @@ static long gen_filesystems(struct inode *ip, char *buf, size_t n)
     long len = 0;
     APPEND("nodev\trootfs\nnodev\tramfs\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tproc\n"
            "nodev\tdevpts\n\text2\n\text3\n\text4\n");
+    return len;
+}
+
+static long gen_net_dev(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_dev(buf, n);
+}
+
+static long gen_net_route(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_route(buf, n);
+}
+
+static long gen_net_tcp(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_sockets(buf, n, 6);
+}
+
+static long gen_net_udp(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_sockets(buf, n, 17);
+}
+
+static long gen_net_unix(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return unix_proc(buf, n);
+}
+
+/* IPv6 and raw: none, but the files exist (netstat reads them) */
+static long gen_net_none(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("  sl  local_address                         remote_address                        "
+           "st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n");
     return len;
 }
 
@@ -377,6 +418,16 @@ void procfs_init(void)
     mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
     mkgen("locks", S_IFREG | 0444, gen_locks, 0);
     mkgen("partitions", S_IFREG | 0444, gen_partitions, 0);
+    fs_create(mount_procroot(), "net", S_IFDIR | 0555, &ip);
+    mkgen("net/dev", S_IFREG | 0444, gen_net_dev, 0);
+    mkgen("net/route", S_IFREG | 0444, gen_net_route, 0);
+    mkgen("net/tcp", S_IFREG | 0444, gen_net_tcp, 0);
+    mkgen("net/udp", S_IFREG | 0444, gen_net_udp, 0);
+    mkgen("net/unix", S_IFREG | 0444, gen_net_unix, 0);
+    mkgen("net/tcp6", S_IFREG | 0444, gen_net_none, 0);
+    mkgen("net/udp6", S_IFREG | 0444, gen_net_none, 0);
+    mkgen("net/raw", S_IFREG | 0444, gen_net_none, 0);
+    mkgen("net/raw6", S_IFREG | 0444, gen_net_none, 0);
     mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);

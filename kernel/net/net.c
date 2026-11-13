@@ -331,6 +331,7 @@ void net_init(void)
     netif.mask = IP4(255, 255, 255, 0);
     netif.gw = IP4(10, 0, 2, 2);
     netif.dns = IP4(10, 0, 2, 3);
+    netif.present = 1;
     netif.up = 1;
     kprintf("gibux: net 10.0.2.15/24 via 10.0.2.2\n");
 }
