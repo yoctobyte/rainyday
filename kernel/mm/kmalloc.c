@@ -120,11 +120,12 @@ void kfree(void *p)
             frame_free(vm_unmap(vm_kernel_pml4(), va + (uint64_t)i * PAGE_SIZE));
         return;
     }
-    if (h->cls >= NCLASSES)
+    uint32_t cls = h->cls;              /* b->next below overwrites h->cls */
+    if (cls >= NCLASSES)
         panic("kfree: corrupt block header");
     struct free_block *b = (struct free_block *)h;
-    b->next = free_lists[h->cls];
-    free_lists[h->cls] = b;
+    b->next = free_lists[cls];
+    free_lists[cls] = b;
 }
 
 void *krealloc(void *p, size_t n)
