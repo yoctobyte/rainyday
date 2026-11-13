@@ -1,0 +1,216 @@
+/* Gibux x86-64: starting the other CPUs, the big kernel lock, and keeping
+   their TLBs right when page tables change. */
+#include <stdint.h>
+#include "smp.h"
+#include "apic.h"
+#include "x86.h"
+#include "tsc.h"
+#include "trap.h"
+#include "fpu.h"
+#include "../../mm.h"
+#include "../../kmalloc.h"
+#include "../../kprintf.h"
+#include "../../proc.h"
+#include "../../lib/string.h"
+
+struct cpu cpus[MAXCPU];
+int ncpu = 1;
+
+/* ---- the big kernel lock ---- */
+
+static volatile int bkl_word;           /* 0 free, 1 taken */
+static volatile int bkl_owner = -1;     /* the CPU holding it */
+
+static int xchg(volatile int *p, int v)
+{
+    __asm__ volatile ("xchgl %0, (%1)" : "=r"(v) : "r"(p), "0"(v) : "memory");
+    return v;
+}
+
+/* a flush another CPU asked for: done here, as a waiter may hold the lock */
+static void tlb_service(struct cpu *c)
+{
+    int f = c->flush;
+    if (!f)
+        return;
+    if (f == 2) {
+        c->cr3 = vm_kernel_pml4();
+        write_cr3(c->cr3);
+    } else {
+        write_cr3(read_cr3());
+    }
+    c->flush = 0;
+}
+
+void bkl_lock(void)
+{
+    int me = cpu_index();
+    while (xchg(&bkl_word, 1)) {
+        while (bkl_word) {
+            tlb_service(&cpus[me]);
+            __asm__ volatile ("pause" : : : "memory");
+        }
+    }
+    bkl_owner = me;
+}
+
+void bkl_unlock(void)
+{
+    bkl_owner = -1;
+    __asm__ volatile ("" : : : "memory");
+    bkl_word = 0;                       /* (stores are not reordered on x86) */
+}
+
+int bkl_mine(void)
+{
+    return bkl_owner == cpu_index();
+}
+
+/* ---- TLBs ---- */
+
+/* ask every other CPU that may hold translations of pml4, and wait */
+static void shoot(uint64_t pml4, int how)
+{
+    int me = cpu_index(), all = pml4 == vm_kernel_pml4();
+    int asked[MAXCPU];
+    for (int i = 0; i < MAXCPU; i++) {
+        asked[i] = 0;
+        if (i == me || !cpus[i].online || !(all || cpus[i].cr3 == pml4))
+            continue;
+        cpus[i].flush = how;
+        apic_send_ipi(cpus[i].apic_id, VEC_FLUSH);
+        asked[i] = 1;
+    }
+    for (int i = 0; i < MAXCPU; i++)
+        while (asked[i] && cpus[i].flush)
+            __asm__ volatile ("pause" : : : "memory");
+}
+
+void tlb_shoot(uint64_t pml4)
+{
+    if (ncpu > 1)
+        shoot(pml4, 1);
+}
+
+void tlb_release(uint64_t pml4)
+{
+    if (ncpu > 1)
+        shoot(pml4, 2);
+}
+
+/* ---- messages between CPUs ---- */
+
+void smp_ipi(int vector)
+{
+    if (vector == VEC_FLUSH)
+        tlb_service(this_cpu);
+    else if (vector == VEC_STOP)
+        for (;;)
+            __asm__ volatile ("cli; hlt");
+    if (vector != VEC_SPURIOUS)
+        apic_eoi();
+}
+
+/* something is runnable and a CPU is halted: wake it */
+void smp_kick(void)
+{
+    if (ncpu < 2)
+        return;
+    int idle = -1;
+    for (int i = 0; i < MAXCPU && idle < 0; i++)
+        if (cpus[i].online && cpus[i].idle)
+            idle = i;
+    if (idle < 0)
+        return;
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state == P_RUNNABLE &&
+            (!procs[i].cpus_allowed || (procs[i].cpus_allowed >> idle & 1))) {
+            cpus[idle].idle = 0;        /* (one message is enough) */
+            apic_send_ipi(cpus[idle].apic_id, VEC_RESCHED);
+            return;
+        }
+}
+
+/* ---- starting the others ---- */
+
+#define TRAMP 0x7000                    /* a page below 1 MiB the kernel does not use */
+
+extern char ap_tramp_start[], ap_tramp_end[];
+extern uint32_t ap_tramp_cr3, ap_tramp_cr0, ap_tramp_cr4, ap_tramp_efer;
+extern uint64_t ap_tramp_stack;
+extern uint64_t boot_pdpt_low[];        /* boot.S: the first GiB, identity mapped */
+
+static volatile int ap_booting;
+static uint64_t bsp_cr4;
+
+/* where a trampoline variable is in the copy at TRAMP */
+static void *tramp_var(void *sym)
+{
+    return (char *)P2V(TRAMP) + ((char *)sym - ap_tramp_start);
+}
+
+void ap_main(void)
+{
+    int i = ap_booting;
+    cpu_init_ap(i);                     /* GDT and its TSS, IDT, the syscall MSRs */
+    write_cr4(bsp_cr4);
+    if (fpu_xfeatures)
+        xsetbv(0, fpu_xfeatures);
+    cpus[i].cr3 = vm_kernel_pml4();
+    cpus[i].ticks = ticks;
+    cpus[i].since = clock_ns();
+    write_cr3(cpus[i].cr3);
+    apic_ap_init();
+    bkl_lock();
+    cpus[i].online = 1;
+    ncpu++;
+    scheduler();
+}
+
+void smp_start(void)
+{
+    cpus[0].apic_id = apic_id();
+    cpus[0].online = 1;
+    cpus[0].cr3 = read_cr3();
+    if (!apic_active() || acpi.ncpu < 2)
+        return;
+    /* the trampoline's page tables: the kernel's, and the first GiB where
+       it is (paging goes on while it runs there) */
+    uint64_t pml4 = vm_create();
+    if (!pml4)
+        return;
+    ((uint64_t *)P2V(pml4))[0] = ((uint64_t)boot_pdpt_low - KERNEL_VMA) | PTE_P | PTE_W;
+    memcpy(P2V(TRAMP), ap_tramp_start, (size_t)(ap_tramp_end - ap_tramp_start));
+    bsp_cr4 = read_cr4();
+    *(uint32_t *)tramp_var(&ap_tramp_cr3) = (uint32_t)pml4;
+    *(uint32_t *)tramp_var(&ap_tramp_cr0) = (uint32_t)read_cr0();
+    *(uint32_t *)tramp_var(&ap_tramp_cr4) = (uint32_t)(bsp_cr4 & 0x6A0);   /* PAE, PGE, OSFXSR, OSXMMEXCPT */
+    *(uint32_t *)tramp_var(&ap_tramp_efer) = (uint32_t)(rdmsr(MSR_EFER) & ~0x400UL);   /* (not LMA) */
+    int next = 1;
+    for (int k = 0; k < acpi.ncpu && next < MAXCPU; k++) {
+        uint32_t id = acpi.apic_id[k];
+        if (id == cpus[0].apic_id)
+            continue;
+        uint8_t *stack = kmalloc(KSTACK_SIZE);
+        if (!stack)
+            break;
+        *(uint64_t *)tramp_var(&ap_tramp_stack) = (uint64_t)(stack + KSTACK_SIZE);
+        ap_booting = next;
+        cpus[next].apic_id = id;
+        apic_start_cpu(id, TRAMP);
+        /* it takes the lock to count itself in: let it */
+        uint64_t until = clock_ns() + 1000000000;
+        bkl_unlock();
+        while (!cpus[next].online && clock_ns() < until)
+            __asm__ volatile ("pause" : : : "memory");
+        bkl_lock();
+        if (!cpus[next].online) {
+            kprintf("gibux: CPU with APIC id %u did not start\n", id);
+            continue;                   /* (its stack stays: it may yet run on it) */
+        }
+        next++;
+    }
+    ((uint64_t *)P2V(pml4))[0] = 0;
+    frame_free(pml4);
+    kprintf("gibux: %d CPU%s online\n", ncpu, ncpu == 1 ? "" : "s");
+}

@@ -155,16 +155,39 @@ trap_common:
 
 /*
  * SYSCALL: the CPU put the user RIP in RCX and RFLAGS in R11, masked IF
- * (MSR_FMASK), and left RSP on the user stack. One CPU, interrupts off: the
- * two scratch words below are safe. Arguments: RDI RSI RDX R10 R8 R9,
- * number in RAX, result back in RAX.
+ * (MSR_FMASK), and left RSP on the user stack. Each CPU enters at its own
+ * copy of the first lines (MSR_LSTAR), with its own two scratch words:
+ * syscall_slots[cpu] = { user rsp, kernel rsp }. Arguments: RDI RSI RDX
+ * R10 R8 R9, number in RAX, result back in RAX.
  */
-        .globl syscall_entry
-syscall_entry:
-        movq %rsp, syscall_user_rsp(%rip)
-        movq syscall_kernel_rsp(%rip), %rsp
+        .macro SYSCALL_ENTRY n
+        .globl syscall_entry\n
+syscall_entry\n:
+        movq %rsp, syscall_slots+16*\n(%rip)
+        movq syscall_slots+16*\n+8(%rip), %rsp
         pushq $USER_DS                  /* ss */
-        pushq syscall_user_rsp(%rip)    /* rsp */
+        pushq syscall_slots+16*\n(%rip)        /* rsp */
+        jmp syscall_common
+        .endm
+
+        SYSCALL_ENTRY 0
+        SYSCALL_ENTRY 1
+        SYSCALL_ENTRY 2
+        SYSCALL_ENTRY 3
+        SYSCALL_ENTRY 4
+        SYSCALL_ENTRY 5
+        SYSCALL_ENTRY 6
+        SYSCALL_ENTRY 7
+        SYSCALL_ENTRY 8
+        SYSCALL_ENTRY 9
+        SYSCALL_ENTRY 10
+        SYSCALL_ENTRY 11
+        SYSCALL_ENTRY 12
+        SYSCALL_ENTRY 13
+        SYSCALL_ENTRY 14
+        SYSCALL_ENTRY 15
+
+syscall_common:
         pushq %r11                      /* rflags */
         pushq $USER_CS                  /* cs */
         pushq %rcx                      /* rip */
@@ -217,8 +240,16 @@ fork_trampoline:                        /* a new process's first way out */
         call user_return                /* its tid (CLONE_CHILD_SETTID), signals */
         jmp trap_exit
 
-        .data
+        .section .rodata
         .balign 8
-        .globl syscall_kernel_rsp
-syscall_kernel_rsp:     .quad 0
-syscall_user_rsp:       .quad 0
+        .globl syscall_entries
+syscall_entries:
+        .quad syscall_entry0, syscall_entry1, syscall_entry2, syscall_entry3
+        .quad syscall_entry4, syscall_entry5, syscall_entry6, syscall_entry7
+        .quad syscall_entry8, syscall_entry9, syscall_entry10, syscall_entry11
+        .quad syscall_entry12, syscall_entry13, syscall_entry14, syscall_entry15
+
+        .data
+        .balign 16
+        .globl syscall_slots
+syscall_slots:          .skip 16 * 16

@@ -9,6 +9,7 @@
 #include "../../proc.h"
 #include "irq.h"
 #include "apic.h"
+#include "smp.h"
 
 struct tss {
     uint32_t reserved0;
@@ -35,19 +36,16 @@ struct table_ptr {
     uint64_t base;
 } __attribute__((packed));
 
-static struct tss tss;
-static uint64_t gdt[10];
+static struct tss tss[MAXCPU];
+static uint64_t gdt[8 + 2 * MAXCPU];
 static struct idt_gate idt[256];
 
 extern uint64_t isr_table[64];
-extern uint64_t syscall_kernel_rsp;
-extern void syscall_entry(void);
+extern uint64_t syscall_slots[MAXCPU][2];       /* entry.S: user rsp, kernel rsp */
+extern uint64_t syscall_entries[MAXCPU];
 
-static void load_gdt(void)
+static void make_gdt(void)
 {
-    uint64_t base = (uint64_t)&tss;
-    uint64_t limit = sizeof tss - 1;
-
     gdt[0] = 0;
     gdt[1] = 0;                     /* (Linux's 32-bit kernel code) */
     gdt[2] = 0x00AF9A000000FFFF;    /* KERNEL_CS: 64-bit code, DPL 0 */
@@ -56,11 +54,21 @@ static void load_gdt(void)
     gdt[5] = 0x00CFF2000000FFFF;    /* USER_DS:   data, DPL 3 */
     gdt[6] = 0x00AFFA000000FFFF;    /* USER_CS:   64-bit code, DPL 3 */
     gdt[7] = 0;
-    /* TSS_SEL: a 16-byte system descriptor, type 9 (available 64-bit TSS) */
-    gdt[8] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
-           | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
-    gdt[9] = base >> 32;
+    /* TSS_SEL + 16 * cpu: 16-byte system descriptors, type 9 (available
+       64-bit TSS), one per CPU */
+    for (int i = 0; i < MAXCPU; i++) {
+        uint64_t base = (uint64_t)&tss[i];
+        uint64_t limit = sizeof tss[i] - 1;
+        tss[i].iomap_base = sizeof tss[i];      /* no I/O permission bitmap */
+        gdt[8 + 2 * i] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
+                       | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
+        gdt[9 + 2 * i] = base >> 32;
+    }
+}
 
+static void load_gdt(int cpu)
+{
+    uint16_t tsel = (uint16_t)(TSS_SEL + 16 * cpu);
     struct table_ptr ptr = { sizeof gdt - 1, (uint64_t)gdt };
     __asm__ volatile ("lgdt %0" : : "m"(ptr));
     /* reload CS through a far return, then the data segments and TR */
@@ -76,7 +84,7 @@ static void load_gdt(void)
         "movw %%ax, %%ss\n\t"
         "movw %[tss], %%ax\n\t"
         "ltr %%ax"
-        : : [cs] "i"(KERNEL_CS), [ds] "i"(KERNEL_DS), [tss] "i"(TSS_SEL)
+        : : [cs] "i"(KERNEL_CS), [ds] "i"(KERNEL_DS), [tss] "r"(tsel)
         : "rax", "memory");
 }
 
@@ -101,29 +109,39 @@ static void load_idt(void)
     __asm__ volatile ("lidt %0" : : "m"(ptr));
 }
 
-static void init_syscall(void)
+static void init_syscall(int cpu)
 {
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);  /* SCE (boot.S sets it too) */
     wrmsr(MSR_STAR, ((uint64_t)USER32_CS << 48) | ((uint64_t)KERNEL_CS << 32));
-    wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
+    wrmsr(MSR_LSTAR, syscall_entries[cpu]);
     /* clear on entry: IF, TF, DF, AC */
     wrmsr(MSR_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
 }
 
 void cpu_init(void)
 {
-    tss.iomap_base = sizeof tss;     /* no I/O permission bitmap */
-    load_gdt();
+    make_gdt();
+    load_gdt(0);
     load_idt();
-    init_syscall();
+    init_syscall(0);
+}
+
+/* another CPU, number cpu: the same tables, its own TSS and syscall entry */
+void cpu_init_ap(int cpu)
+{
+    load_gdt(cpu);
+    struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
+    __asm__ volatile ("lidt %0" : : "m"(ptr));
+    init_syscall(cpu);
 }
 
 /* The stack the CPU switches to on a trap from user mode (TSS.rsp0) and the
    one syscall_entry switches to: the current process's kernel stack. */
 void cpu_set_kernel_stack(uint64_t top)
 {
-    tss.rsp0 = top;
-    syscall_kernel_rsp = top;
+    int i = cpu_index();
+    tss[i].rsp0 = top;
+    syscall_slots[i][1] = top;
 }
 
 static const char *const exception_names[32] = {
@@ -164,16 +182,21 @@ static void dump(struct trapframe *tf)
 
 void trap(struct trapframe *tf)
 {
+    if (tf->vector >= 48 && tf->vector < 64) {
+        smp_ipi((int)tf->vector);       /* (without the lock: its holder may be waiting) */
+        return;
+    }
     int user = (tf->cs & 3) != 0;
+    if (user && current)
+        acct_enter(current);            /* (waiting for the lock is the kernel's time) */
+    int took = !bkl_mine();             /* from user mode, or an idle CPU woken */
+    if (took)
+        bkl_lock();
     if (user && current) {
-        acct_enter(current);
         current->orig_rax = (uint64_t)-1;      /* not a syscall */
     }
     if (tf->vector >= 32 && tf->vector < 48) {
         irq_handle((int)tf->vector - 32, user);
-    } else if (tf->vector >= 48 && tf->vector < 64) {
-        if (tf->vector != VEC_SPURIOUS)  /* (a spurious one is not acknowledged) */
-            apic_eoi();
     } else if (tf->vector == 14 && current && read_cr2() < USER_TOP &&
                uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
         /* a user page the process may touch, now mapped (the kernel takes
@@ -211,6 +234,10 @@ void trap(struct trapframe *tf)
         dump(tf);
         panic("unhandled trap");
     }
-    if (user)
-        user_return(tf);
+    if (user) {
+        user_return(tf);                /* (it lets the lock go) */
+    } else if (took) {
+        smp_kick();
+        bkl_unlock();
+    }
 }

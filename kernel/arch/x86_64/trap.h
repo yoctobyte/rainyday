@@ -15,6 +15,7 @@ struct trapframe {
 #define SYSCALL_VECTOR 0x100
 
 void cpu_init(void);
+void cpu_init_ap(int cpu);      /* another CPU: its TSS and syscall entry */
 void cpu_set_kernel_stack(uint64_t top);
 void trap(struct trapframe *tf);
 long syscall_dispatch(struct trapframe *tf);

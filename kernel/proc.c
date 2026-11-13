@@ -26,12 +26,9 @@ extern const char *trace_name;     /* syscall.c */
 #include "ns.h"
 
 struct proc procs[NPROC];
-struct proc *current;
 volatile uint64_t ticks;
 static struct proc *initproc;
-static uint64_t scheduler_ctx;
 static int next_pid = 1;
-static int need_resched;
 /* a kernel stack, with the FPU area (64-aligned) below it */
 #define KBLOCK (KSTACK_SIZE + fpu_size + 64)
 
@@ -241,8 +238,10 @@ struct proc *proc_find(int pid)
 
 void scheduler(void)
 {
+    struct cpu *c = this_cpu;           /* (the loop stays on its CPU) */
     int last = 0;
-    current = 0;
+    uint64_t me = 1UL << cpu_index();
+    c->cur = 0;
     for (;;) {
         /* real time first: of the runnable FIFO and RR threads, the
            highest priority, round robin among equals */
@@ -250,7 +249,8 @@ void scheduler(void)
         int first_at = 0, best = 0;
         for (int i = 1; i <= NPROC; i++) {
             struct proc *q = &procs[(last + i) % NPROC];
-            if (q->state == P_RUNNABLE && q->rt_prio > best) {
+            if (q->state == P_RUNNABLE && q->rt_prio > best &&
+                (!q->cpus_allowed || (q->cpus_allowed & me))) {
                 best = q->rt_prio;
                 p = q;
                 first_at = (last + i) % NPROC;
@@ -263,7 +263,7 @@ void scheduler(void)
            another can run */
         for (int i = 1; !p && i <= NPROC; i++) {
             struct proc *q = &procs[(last + i) % NPROC];
-            if (q->state != P_RUNNABLE)
+            if (q->state != P_RUNNABLE || (q->cpus_allowed && !(q->cpus_allowed & me)))
                 continue;
             if (!first) {
                 first = q;
@@ -283,12 +283,20 @@ void scheduler(void)
             last = first_at;
         }
         if (!p) {
+            /* nothing to run: off any process's page tables (they may be
+               freed), and the lock free while halted */
+            if (c->cr3 != vm_kernel_pml4())
+                vm_switch(vm_kernel_pml4());
+            c->idle = 1;
+            bkl_unlock();
             irq_enable_and_halt();
+            bkl_lock();
+            c->idle = 0;
             continue;
         }
         p->state = P_RUNNING;
-        current = p;
-        need_resched = 0;
+        c->cur = p;
+        c->need_resched = 0;
         p->slice_left = p->nice < 0 ? 1 + (-p->nice) / 4 : 1;    /* -20: 6 ticks */
         if (p->rt_prio)                 /* FIFO: until it blocks; RR: 100 ms */
             p->slice_left = (p->policy & 0xFF) == 1 ? 0x7FFFFFFF : HZ / 10;
@@ -298,8 +306,8 @@ void scheduler(void)
         wrmsr(MSR_FS_BASE, p->fs_base);
         wrmsr(MSR_GS_BASE, p->gs_base);
         p->acct_since = clock_ns();
-        swtch(&scheduler_ctx, p->ctx);
-        current = 0;
+        swtch(&c->sched_ctx, p->ctx);
+        c->cur = 0;
         if (p->state == P_ZOMBIE && p->reap_self)
             proc_free(p);               /* off its stack now */
     }
@@ -312,7 +320,7 @@ void sched(void)
     fpu_save(p->fx);
     p->fs_base = rdmsr(MSR_FS_BASE);
     p->gs_base = rdmsr(MSR_GS_BASE);
-    swtch(&p->ctx, scheduler_ctx);
+    swtch(&p->ctx, this_cpu->sched_ctx);
 }
 
 void yield(void)
@@ -363,13 +371,12 @@ void wakeup(void *chan)
    from being switched to, until the return or the switch away is system
    time. The timer's interrupts cannot sample it, as they do not come while
    the kernel runs. */
-uint64_t cpu_user_ns, cpu_sys_ns;
 
 void acct_enter(struct proc *p)
 {
     uint64_t now = clock_ns(), d = now - p->acct_since;
     p->utime += d;
-    cpu_user_ns += d;
+    this_cpu->user_ns += d;
     p->acct_since = now;
 }
 
@@ -377,7 +384,7 @@ void acct_kernel(struct proc *p)
 {
     uint64_t now = clock_ns(), d = now - p->acct_since;
     p->stime += d;
-    cpu_sys_ns += d;
+    this_cpu->sys_ns += d;
     p->acct_since = now;
 }
 
@@ -439,10 +446,19 @@ static void cpu_limits(struct proc *p)
     }
 }
 
-uint64_t cpu_idle_ns(void)
+void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle)
 {
-    uint64_t all = clock_ns(), busy = cpu_user_ns + cpu_sys_ns;
-    return all > busy ? all - busy : 0;
+    uint64_t now = clock_ns();
+    *user = *sys = *idle = 0;
+    for (int i = 0; i < MAXCPU; i++) {
+        struct cpu *c = &cpus[i];
+        if (!c->online || (cpu >= 0 && i != cpu))
+            continue;
+        uint64_t up = now - c->since, busy = c->user_ns + c->sys_ns;
+        *user += c->user_ns;
+        *sys += c->sys_ns;
+        *idle += up > busy ? up - busy : 0;
+    }
 }
 
 /* The timer's interrupt. Once the cycle counter is measured, ticks follow
@@ -452,15 +468,26 @@ uint64_t cpu_idle_ns(void)
    ticks by the tick periods that have really passed: none, one, or more. */
 void timer_tick(int from_user)
 {
-    uint64_t n = 1;
+    /* every CPU's timer ticks: the one that sees the tick count move on
+       first does the work of all (n); each sees its own share (mine) of
+       the time its process has had */
+    struct cpu *c = this_cpu;
+    uint64_t n = 1, mine = 1;
     if (clock_fine()) {
         uint64_t real = clock_ns() / (1000000000 / HZ);
         n = real > ticks ? real - ticks : 0;
+        mine = real > c->ticks ? real - c->ticks : 0;
+        if (mine)
+            c->ticks = real;
     }
     (void)from_user;
     ticks += n;
-    if (current && n)
+    if (current && mine)
         cpu_limits(current);
+    if (!current || (current->slice_left -= (int)mine) <= 0)
+        c->need_resched = 1;
+    if (!n)
+        return;
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
@@ -473,8 +500,6 @@ void timer_tick(int from_user)
                 p->alarm_tick = 0;
         }
     }
-    if (!current || (current->slice_left -= (int)n) <= 0)
-        need_resched = 1;
     net_timer();
     event_tick();
     ptimer_tick();
@@ -491,14 +516,16 @@ void user_return(struct trapframe *tf)
             *(int32_t *)p->set_child_tid = pid_nr_ns(p->pid, pidns_active(p));
         p->set_child_tid = 0;
     }
-    if (need_resched) {
-        need_resched = 0;
+    if (this_cpu->need_resched) {
+        this_cpu->need_resched = 0;
         yield();
     }
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
     signal_deliver(tf);
     acct_kernel(p);                     /* user time from here */
+    smp_kick();
+    bkl_unlock();                       /* (interrupts stay off until iretq) */
 }
 
 /* ---- the first process --------------------------------------------- */
@@ -524,11 +551,13 @@ static void owner_died(struct proc *p, uint64_t uaddr)
 {
     if ((uaddr & 3) || !uvm_range_ok(p, uaddr, 4))
         return;
-    uint32_t *w = (uint32_t *)uaddr;
-    uint32_t v = *w;
-    if ((v & 0x3FFFFFFF) != (uint32_t)pid_nr_ns(p->pid, pidns_active(p)))
-        return;                         /* (the tid as its own pid namespace numbers it) */
-    *w = (v & 0x80000000) | 0x40000000;
+    volatile uint32_t *w = (volatile uint32_t *)uaddr;
+    uint32_t v;
+    do {                                /* (a locker on another CPU may be setting FUTEX_WAITERS) */
+        v = *w;
+        if ((v & 0x3FFFFFFF) != (uint32_t)pid_nr_ns(p->pid, pidns_active(p)))
+            return;                     /* (the tid as its own pid namespace numbers it) */
+    } while (cmpxchg32(w, v, (v & 0x80000000) | 0x40000000) != v);
     if (v & 0x80000000)                 /* FUTEX_WAITERS */
         futex_wake(p, uaddr, 1);
 }
@@ -1098,6 +1127,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->thp_disable = p->thp_disable;
     memcpy(c->rlim, p->rlim, sizeof c->rlim);
     c->nice = p->nice;
+    c->cpus_allowed = p->cpus_allowed;
     c->ioprio = p->ioprio;
     c->policy = p->policy & 0xFF;
     c->rt_prio = p->rt_prio;
@@ -1497,8 +1527,6 @@ long proc_execveat(struct path dir, struct inode *ip, const char *kpath, char *c
 
 void proc_start_init(const char *path, char *const argv[], const char *cwd)
 {
-    fpu_init();
-
     struct proc *p = proc_alloc();
     if (!p)
         panic("init: out of memory");

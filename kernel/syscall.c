@@ -1373,7 +1373,7 @@ static long sys_prlimit(int pid, int resource, uint64_t new, uint64_t old)
     if (p != proc_leader(current) && !capable(CAP_SYS_RESOURCE) &&
         (p->uid != current->uid || p->euid != current->uid || p->suid != current->uid))
         return -EPERM;
-    struct rlimit want;
+    struct rlimit want = { 0, 0 };
     if (new) {
         if (!user_ok(new, sizeof want))
             return -EFAULT;
@@ -2957,10 +2957,17 @@ static long sys_sched_setaffinity(int pid, uint64_t size, uint64_t mask)
     if (!user_ok(mask, size))
         return -EFAULT;
     long err;
-    if (!sched_target(pid, 1, &err))
+    struct proc *q = sched_target(pid, 1, &err);
+    if (!q)
         return err;
-    if (size == 0 || !(*(const uint8_t *)mask & 1))
-        return -EINVAL;                 /* it must allow CPU 0, the only one */
+    uint64_t m = 0, online = ncpu >= 64 ? ~0UL : (1UL << ncpu) - 1;
+    memcpy(&m, (const void *)mask, size < 8 ? size : 8);
+    m &= online;
+    if (!m)
+        return -EINVAL;                 /* none of the CPUs there are */
+    q->cpus_allowed = m == online ? 0 : m;
+    if (q == current && q->cpus_allowed && !(q->cpus_allowed >> cpu_index() & 1))
+        this_cpu->need_resched = 1;     /* (it moves on its way out) */
     return 0;
 }
 
@@ -3860,12 +3867,20 @@ static long xattr_at(int which, long dirfd, uint64_t path, unsigned at_flags, ui
     return do_getxattr(dirfd, path, (int)at_flags, a3, args.value, args.size);
 }
 
-static long sys_sched_getaffinity(uint64_t size, uint64_t mask)
+static long sys_sched_getaffinity(int pid, uint64_t size, uint64_t mask)
 {
-    if (size < 8 || !user_ok(mask, size))
+    if (size < 8 || (size & 7))
         return -EINVAL;
+    if (!user_ok(mask, size))
+        return -EFAULT;
+    long err;
+    struct proc *q = sched_target(pid, 0, &err);
+    if (!q)
+        return err;
+    uint64_t online = ncpu >= 64 ? ~0UL : (1UL << ncpu) - 1;
+    uint64_t m = q->cpus_allowed ? q->cpus_allowed : online;
     memset((void *)mask, 0, size);
-    *(uint8_t *)mask = 1;
+    memcpy((void *)mask, &m, 8);
     return 8;
 }
 
@@ -3894,7 +3909,8 @@ static long dispatch(struct trapframe *tf);
 long syscall_dispatch(struct trapframe *tf)
 {
     struct proc *me = current;
-    acct_enter(me);
+    acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
+    bkl_lock();                         /* released on the way out, in user_return */
     me->orig_rax = tf->rax;
     long r;
     int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;
@@ -4018,11 +4034,11 @@ static long dispatch(struct trapframe *tf)
         return a0 + a1 < a0 ? -EINVAL : 0;
     case 151:                return sys_mlockall((int)a0);
     case 152:                return 0;                                  /* munlockall */
-    case 309:                                   /* getcpu: CPU 0, node 0 */
+    case 309:                                   /* getcpu: this CPU, node 0 */
         if ((a0 && !user_ok(a0, 4)) || (a1 && !user_ok(a1, 4)))
             return -EFAULT;
         if (a0)
-            *(uint32_t *)a0 = 0;
+            *(uint32_t *)a0 = (uint32_t)cpu_index();
         if (a1)
             *(uint32_t *)a1 = 0;
         return 0;
@@ -4229,7 +4245,7 @@ static long dispatch(struct trapframe *tf)
     case 224:                return sys_timer_gettime((int)a0, a1);
     case 225:                return ptimer_getoverrun((int)a0);
     case 226:                return ptimer_delete((int)a0);
-    case SYS_sched_getaffinity: return sys_sched_getaffinity(a1, a2);
+    case SYS_sched_getaffinity: return sys_sched_getaffinity((int)a0, a1, a2);
     case SYS_read:           return sys_read((long)a0, a1, a2);
     case SYS_write:          return sys_write((long)a0, a1, a2);
     case SYS_pread64:        return sys_pread((long)a0, a1, a2, a3, 0);

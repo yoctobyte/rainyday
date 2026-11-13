@@ -187,6 +187,7 @@ struct proc {
     struct ns *pidns_child;     /* the pid namespace its children go in (unshare, setns); 0: its own */
     struct { uint64_t cur, max; } rlim[NRLIMIT];    /* getrlimit/setrlimit */
     int nice;                   /* -20 (favoured) .. 19 */
+    uint64_t cpus_allowed;      /* the CPUs it may run on (bit i: CPU i); 0: any */
     int ioprio;                 /* ioprio_set's value, kept and reported */
     int sched_skip;             /* turns given up so far (a positive nice) */
     int slice_left;             /* ticks left in this turn (a negative nice) */
@@ -262,11 +263,13 @@ struct proc {
     uint64_t start_tick;
 };
 
-extern struct proc *current;
+#include "arch/x86_64/smp.h"
+#define current (this_cpu->cur)         /* the process running on this CPU */
 extern struct proc procs[NPROC];
 extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
-extern uint64_t cpu_user_ns, cpu_sys_ns;      /* the CPU's time in user mode / the kernel */
-uint64_t cpu_idle_ns(void);
+/* CPU cpu's time (-1: all of them, added up) in user mode, the kernel,
+   and idle, in ns */
+void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle);
 #define HZ 100
 
 /* user memory (mm/uvm.c) */

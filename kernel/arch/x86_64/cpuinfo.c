@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include "x86.h"
 #include "tsc.h"
+#include "smp.h"
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 
@@ -120,11 +121,15 @@ long arch_cpuinfo(char *buf, size_t n)
 
     uint64_t hz = tsc_rate();
     uint64_t khz = hz / 1000;
-    APPEND("processor\t: 0\nvendor_id\t: %s\ncpu family\t: %u\nmodel\t\t: %u\n", vendor, family, model);
+    for (int cpu = 0; cpu < MAXCPU; cpu++) {    /* (the CPUs are alike: one CPUID speaks for all) */
+    if (!cpus[cpu].online)
+        continue;
+    APPEND("processor\t: %d\nvendor_id\t: %s\ncpu family\t: %u\nmodel\t\t: %u\n", cpu, vendor, family, model);
     APPEND("model name\t: %s\nstepping\t: %u\n", model_name[0] ? model_name : "unknown", stepping);
     APPEND("cpu MHz\t\t: %lu.%03lu\n", khz / 1000, khz % 1000);
-    APPEND("physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\n");
-    APPEND("apicid\t\t: 0\ninitial apicid\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\n");
+    APPEND("physical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\n", ncpu, cpu, ncpu);
+    APPEND("apicid\t\t: %u\ninitial apicid\t: %u\nfpu\t\t: yes\nfpu_exception\t: yes\n",
+           cpus[cpu].apic_id, cpus[cpu].apic_id);
     APPEND("cpuid level\t: %u\nwp\t\t: yes\nflags\t\t:", max);
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; i++) {
         const struct flag *f = &flags[i];
@@ -142,6 +147,7 @@ long arch_cpuinfo(char *buf, size_t n)
     APPEND("clflush size\t: %u\ncache_alignment\t: %u\n", clflush, clflush);
     APPEND("address sizes\t: %u bits physical, %u bits virtual\npower management:\n\n", addr_phys,
            addr_virt);
+    }
     return len < (long)n ? len : (long)n;
 }
 

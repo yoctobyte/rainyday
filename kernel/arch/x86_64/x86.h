@@ -30,6 +30,21 @@ static inline uint64_t read_cr2(void)
     return v;
 }
 
+/* *p = nv if it is old, atomically against every CPU; returns what *p was */
+static inline uint32_t cmpxchg32(volatile uint32_t *p, uint32_t old, uint32_t nv)
+{
+    uint32_t prev;
+    __asm__ volatile ("lock cmpxchgl %2, (%1)" : "=a"(prev) : "r"(p), "r"(nv), "0"(old) : "memory");
+    return prev;
+}
+
+static inline uint64_t read_cr0(void)
+{
+    uint64_t v;
+    __asm__ volatile ("movq %%cr0, %0" : "=r"(v));
+    return v;
+}
+
 static inline uint64_t read_cr3(void)
 {
     uint64_t v;

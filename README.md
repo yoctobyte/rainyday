@@ -100,6 +100,7 @@ From the top:
     gcc -O2 -static -o looptest user/looptest.c           # loop devices: LOOP_CONFIGURE (offset, size limit, autoclear), LOOP_SET_FD/CLR_FD, read-only (as root): "looptest: ok"
     gcc -O2 -static -o newmnttest user/newmnttest.c       # O_PATH; fsopen/fsconfig/fsmount, open_tree, move_mount, fspick, mount_setattr, nosymfollow (as root): "newmnttest: ok"
     gcc -O2 -static -o pidnstest user/pidnstest.c         # pid namespaces: init is 1, orphans, signals to init, /proc and NSpid, unshare/setns, a dead namespace (as root): "pidnstest: ok"
+    gcc -O2 -static -pthread -o smptest user/smptest.c  # several CPUs (QEMU -smp 4): the counts, getcpu, parallel progress, TLB shootdown after munmap/mprotect, lock add: "smptest: ok"
     gcc -O2 -static -o mqtest user/mqtest.c          # POSIX message queues, the mqueue filesystem (as root): "mqtest: ok"
     gcc -O2 -static -pthread -o seccomptest user/seccomptest.c   # seccomp: strict, filters (errno, SIGSYS, kills, trace, TSYNC) (as root): "seccomptest: ok"
     gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"

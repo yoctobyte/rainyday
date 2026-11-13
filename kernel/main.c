@@ -16,6 +16,7 @@
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/irq.h"
 #include "arch/x86_64/tsc.h"
+#include "arch/x86_64/fpu.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c */
@@ -177,6 +178,7 @@ void kmain(uint64_t mbi_phys)
         panic("the loader gave no memory map");
 
     cpu_init();
+    bkl_lock();                         /* the boot CPU runs the kernel */
 
     /* the command line, before free memory (where the loader may have put
        it) is handed out */
@@ -228,6 +230,8 @@ void kmain(uint64_t mbi_phys)
     tsc_init();                         /* before the timer starts */
     random_init();                      /* the clocks run: their jitter seeds it */
     irq_init();
+    fpu_init();                         /* (the other CPUs copy its settings) */
+    smp_start();                        /* the other CPUs: idle until there is work */
     virtio_blk_init();
     loop_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */

@@ -1,0 +1,53 @@
+/* Gibux x86-64: more than one CPU. Each has its own TSS (the task register
+   tells which CPU code runs on), its own syscall entry, its own scheduler
+   loop and current process. One lock, the big kernel lock, is held by
+   whichever CPU runs kernel code: taken on the way in from user mode (and
+   by an idle CPU an interrupt wakes), given back on the way out. */
+#ifndef GIBUX_ARCH_X86_64_SMP_H
+#define GIBUX_ARCH_X86_64_SMP_H
+
+#include <stdint.h>
+#include "apic.h"
+#include "layout.h"
+
+struct proc;
+
+struct cpu {
+    struct proc *cur;                   /* running here; 0 in the scheduler */
+    uint64_t sched_ctx;                 /* the scheduler loop's saved stack */
+    int need_resched;
+    volatile int idle;                  /* halted, with nothing to run */
+    volatile int online;
+    volatile int flush;                 /* asked by another CPU: 1 reload CR3, 2 leave it */
+    uint32_t apic_id;
+    uint64_t cr3;                       /* the page tables loaded */
+    uint64_t ticks;                     /* the tick count this CPU's timer last saw */
+    uint64_t user_ns, sys_ns;           /* its time in user mode / the kernel */
+    uint64_t since;                     /* (clock_ns) when it came online */
+};
+
+extern struct cpu cpus[MAXCPU];
+extern int ncpu;                        /* online */
+
+/* this CPU: its TSS's selector is TSS_SEL + 16 * index */
+static inline int cpu_index(void)
+{
+    uint16_t t;
+    __asm__ volatile ("str %0" : "=r"(t));
+    return t >= TSS_SEL ? (t - TSS_SEL) >> 4 : 0;
+}
+
+#define this_cpu (&cpus[cpu_index()])
+
+void smp_start(void);                   /* the other CPUs (after the APICs are set up) */
+void smp_ipi(int vector);               /* a message from another CPU (trap) */
+void smp_kick(void);                    /* work for a halted CPU: wake one */
+
+void bkl_lock(void);
+void bkl_unlock(void);
+int bkl_mine(void);                     /* this CPU holds it */
+
+void tlb_shoot(uint64_t pml4);          /* pml4's mappings changed (the kernel's: everyone's) */
+void tlb_release(uint64_t pml4);        /* pml4 is about to be freed: no CPU may keep it */
+
+#endif

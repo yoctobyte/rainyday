@@ -19,6 +19,7 @@
 #include "lib/string.h"
 #include "mm.h"
 #include "arch/x86_64/layout.h"
+#include "arch/x86_64/x86.h"
 
 #define FUTEX_WAIT            0
 #define FUTEX_WAKE            1
@@ -195,16 +196,22 @@ static long do_wake_op(uint64_t uaddr, int n, uint64_t uaddr2, int n2, uint32_t 
     int32_t oparg = (int32_t)(code << 8) >> 20, cmparg = (int32_t)(code << 20) >> 20;
     if (code & (8u << 28))              /* FUTEX_OP_OPARG_SHIFT */
         oparg = oparg < 0 || oparg > 31 ? 0 : 1 << oparg;
-    uint32_t *w = (uint32_t *)uaddr2;
-    uint32_t old = *w;
-    switch (op) {
-    case 0: *w = (uint32_t)oparg; break;
-    case 1: *w = old + (uint32_t)oparg; break;
-    case 2: *w = old | (uint32_t)oparg; break;
-    case 3: *w = old & ~(uint32_t)oparg; break;
-    case 4: *w = old ^ (uint32_t)oparg; break;
-    default: return -ENOSYS;
-    }
+    if (op > 4)
+        return -ENOSYS;
+    /* the word changes atomically: user space on another CPU may be
+       changing it too */
+    volatile uint32_t *w = (volatile uint32_t *)uaddr2;
+    uint32_t old, nv;
+    do {
+        old = *w;
+        switch (op) {
+        case 0: nv = (uint32_t)oparg; break;
+        case 1: nv = old + (uint32_t)oparg; break;
+        case 2: nv = old | (uint32_t)oparg; break;
+        case 3: nv = old & ~(uint32_t)oparg; break;
+        default: nv = old ^ (uint32_t)oparg; break;
+        }
+    } while (cmpxchg32(w, old, nv) != old);
     int32_t o = (int32_t)old;
     int hit;
     switch (cmp) {
@@ -252,18 +259,23 @@ static long lock_pi(uint64_t uaddr, uint64_t tick, int private, int try)
         uint32_t owner = v & FUTEX_TID_MASK;
         if (owner == tid)
             return -EDEADLK;
+        /* (each change is a compare and exchange: the owner may be
+           unlocking in user space on another CPU; if the word moved, look
+           again) */
         if (!owner) {                   /* free (or its owner died): ours */
             uint32_t nv = tid | (v & FUTEX_OWNER_DIED);
             if (first_waiter(k, p))
                 nv |= FUTEX_WAITERS;
-            *(volatile uint32_t *)uaddr = nv;
+            if (cmpxchg32((volatile uint32_t *)uaddr, v, nv) != v)
+                continue;
             return 0;
         }
         if (try)
             return -EAGAIN;
         if (!alive((int)owner))
             return -ESRCH;              /* an owner gone without its robust list saying so */
-        *(volatile uint32_t *)uaddr = v | FUTEX_WAITERS;
+        if (!(v & FUTEX_WAITERS) && cmpxchg32((volatile uint32_t *)uaddr, v, v | FUTEX_WAITERS) != v)
+            continue;
         long w = wait_on(k, 1, tick);
         if (get(uaddr, &v) == 0 && (v & FUTEX_TID_MASK) == tid)
             return 0;                   /* handed over by the unlock */
@@ -285,14 +297,18 @@ static long unlock_pi(uint64_t uaddr, int private)
     if ((v & FUTEX_TID_MASK) != own_tid(p))
         return -EPERM;
     struct proc *next = first_waiter(&k, 0);
-    if (!next) {
-        *(volatile uint32_t *)uaddr = 0;
-        return 0;
+    uint32_t nv = 0;
+    if (next) {
+        nv = own_tid(next);
+        if (first_waiter(&k, next))
+            nv |= FUTEX_WAITERS;
     }
-    uint32_t nv = own_tid(next);
-    if (first_waiter(&k, next))
-        nv |= FUTEX_WAITERS;
-    *(volatile uint32_t *)uaddr = nv;
+    /* only the owner changes an owned word, but a locker in the kernel
+       sets FUTEX_WAITERS under the same lock: a plain exchange is right */
+    if (cmpxchg32((volatile uint32_t *)uaddr, v, nv) != v)
+        return -EAGAIN;                 /* (it moved under us: user space was not following the protocol) */
+    if (!next)
+        return 0;
     for (int j = 0; j < next->nfq; j++)
         if (same(&next->fq[j], &k)) {
             next->futex_woken = j + 1;

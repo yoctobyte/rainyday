@@ -17,6 +17,7 @@
 #include "../dev/blk.h"
 #include "../net/net.h"
 #include "../arch/x86_64/irq.h"
+#include "../arch/x86_64/smp.h"
 
 /* fixed text, made at boot: ip->arg indexes it */
 #define NTEXT 256
@@ -289,10 +290,20 @@ void sysfs_init(void)
     };
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
         mkdirs(dirs[i]);
-    text("devices/system/cpu/online", "0\n");
-    text("devices/system/cpu/possible", "0\n");
-    text("devices/system/cpu/present", "0\n");
-    text("devices/system/cpu/kernel_max", "0\n");
+    /* the CPUs online are 0..ncpu-1 */
+    char list[16];
+    ksnprintf(list, sizeof list, ncpu > 1 ? "0-%d" : "0", ncpu - 1);
+    text("devices/system/cpu/online", "%s\n", list);
+    text("devices/system/cpu/possible", "%s\n", list);
+    text("devices/system/cpu/present", "%s\n", list);
+    text("devices/system/cpu/kernel_max", "%d\n", MAXCPU - 1);
+    for (int c = 1; c < ncpu; c++) {
+        char d[48], l[48];
+        ksnprintf(d, sizeof d, "devices/system/cpu/cpu%d", c);
+        mkdirs(d);
+        ksnprintf(l, sizeof l, "devices/system/cpu/cpu%d/node0", c);
+        mklink(l, "../../node/node0");
+    }
     /* one NUMA node, holding the CPU and all the memory */
     mkdirs("devices/system/node/node0");
     text("devices/system/node/online", "0\n");
@@ -300,8 +311,8 @@ void sysfs_init(void)
     text("devices/system/node/has_cpu", "0\n");
     text("devices/system/node/has_memory", "0\n");
     text("devices/system/node/has_normal_memory", "0\n");
-    text("devices/system/node/node0/cpulist", "0\n");
-    text("devices/system/node/node0/cpumap", "1\n");
+    text("devices/system/node/node0/cpulist", "%s\n", list);
+    text("devices/system/node/node0/cpumap", "%lx\n", ncpu >= 64 ? ~0UL : (1UL << ncpu) - 1);
     text("devices/system/node/node0/distance", "10\n");
     gen_file("devices/system/node/node0/meminfo", gen_node_meminfo, 0);
     mklink("devices/system/cpu/cpu0/node0", "../../node/node0");

@@ -5,6 +5,7 @@
 # and powers off through init.
 #   tools/alpineboot.sh KERNEL.elf [ALPINE_ROOT]
 # CMDS: what to run once logged in (WAIT: seconds to allow for it).
+# QEMU_EXTRA: more QEMU options (e.g. -smp 4).
 set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
@@ -56,7 +57,7 @@ debugfs -w -f "$work/chown.dbg" "$work/disk.img" > /dev/null 2>&1
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
 mkfifo "$work/in"
-timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M -serial stdio \
+timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -drive file="$work/disk.img",format=raw,if=virtio -append "root=/dev/vda ${KARGS:-}" \
   -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \

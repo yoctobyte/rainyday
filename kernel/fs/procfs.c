@@ -55,7 +55,9 @@ static long gen_uptime(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    uint64_t t = ticks, i = cpu_idle_ns() / (1000000000 / HZ);
+    uint64_t u, sy, id;
+    cpu_times(-1, &u, &sy, &id);
+    uint64_t t = ticks, i = id / (1000000000 / HZ);
     APPEND("%lu.%02lu %lu.%02lu\n", t / HZ, t % HZ * 100 / HZ, i / HZ, i % HZ * 100 / HZ);
     return len;
 }
@@ -189,10 +191,15 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     uint64_t tick = 1000000000 / HZ;
-    uint64_t user = cpu_user_ns / tick, sys = cpu_sys_ns / tick, idle = cpu_idle_ns() / tick;
+    uint64_t user, sys, idle;
     int running, last, all = count_procs(&running, &last);
-    APPEND("cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
-    APPEND("cpu0 %lu 0 %lu %lu 0 0 0 0 0 0\n", user, sys, idle);
+    cpu_times(-1, &user, &sys, &idle);
+    APPEND("cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n", user / tick, sys / tick, idle / tick);
+    for (int c = 0; c < MAXCPU; c++)
+        if (cpus[c].online) {
+            cpu_times(c, &user, &sys, &idle);
+            APPEND("cpu%d %lu 0 %lu %lu 0 0 0 0 0 0\n", c, user / tick, sys / tick, idle / tick);
+        }
     APPEND("intr 0\nctxt 0\nbtime %lu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
            boot_epoch, last, running);
     (void)all;

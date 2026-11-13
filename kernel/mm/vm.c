@@ -3,6 +3,7 @@
 #include "../lib/string.h"
 #include "../arch/x86_64/x86.h"
 #include "../panic.h"
+#include "../arch/x86_64/smp.h"
 
 extern uint64_t boot_pml4[512];         /* boot.S, in the kernel image */
 
@@ -33,6 +34,7 @@ void vm_init(void)
 void vm_switch(uint64_t pml4)
 {
     write_cr3(pml4);
+    this_cpu->cr3 = pml4;
 }
 
 uint64_t vm_create(void)
@@ -83,6 +85,7 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
     uint64_t pa = PTE_ADDR(*e);
     *e = 0;
     invlpg(va);
+    tlb_shoot(pml4);
     return pa;
 }
 
@@ -126,6 +129,7 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
         return 0;
     *e = PTE_ADDR(*e) | flags | PTE_P;
     invlpg(va);
+    tlb_shoot(pml4);
     return 1;
 }
 
@@ -146,6 +150,7 @@ static void free_table(uint64_t table, int level)
 
 void vm_destroy(uint64_t pml4)
 {
+    tlb_release(pml4);
     uint64_t *t = P2V(pml4);
     for (int i = 0; i < 256; i++)
         if (t[i] & PTE_P)

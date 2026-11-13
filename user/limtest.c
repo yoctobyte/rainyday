@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,21 +101,35 @@ int main(void)
     if (WIFEXITED(st) && WEXITSTATUS(st))
         printf("limtest: (child step %d)\n", WEXITSTATUS(st));
 
-    /* the scheduler: nice 0 and nice 19 spinning side by side */
-    int pipes[2][2];
+    /* the scheduler: nice 0 and nice 19 spinning side by side, both on
+       CPU 0 (on two CPUs each would have its own) */
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(0, &one);
+    int pipes[2][2], go[2];
     pid_t kids[2];
+    if (pipe(go) < 0)
+        return 1;
     for (int k = 0; k < 2; k++) {
         if (pipe(pipes[k]) < 0)
             return 1;
         kids[k] = fork();
         if (kids[k] == 0) {
             setpriority(PRIO_PROCESS, 0, k ? 19 : 0);
+            if (sched_setaffinity(0, sizeof one, &one) != 0)
+                _exit(1);
+            char c;
+            close(go[1]);
+            if (read(go[0], &c, 1) != 0)        /* both start together */
+                _exit(1);
             long cpu = spin(1500);
             if (write(pipes[k][1], &cpu, sizeof cpu) != sizeof cpu)
                 _exit(1);
             _exit(0);
         }
     }
+    close(go[0]);
+    close(go[1]);                       /* go */
     long cpu[2];
     for (int k = 0; k < 2; k++) {
         if (read(pipes[k][0], &cpu[k], sizeof cpu[k]) != sizeof cpu[k])

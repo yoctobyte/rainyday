@@ -1,6 +1,7 @@
 /* Gibux x86-64: the time-stamp counter as the clock's fine part. Its rate
-   is measured once at boot against the 8254's channel 2 (50 ms, as Linux's
-   pit_calibrate_tsc does); after that clock_ns() is nanoseconds since boot
+   is measured once at boot against the 8254's channel 2: its count and the
+   counter read together at both ends of 50 ms, three times, the median
+   kept (a busy host holds a virtual CPU up for tens of ms); after that clock_ns() is nanoseconds since boot
    to the counter's resolution, where the timer tick alone gives 10 ms. */
 #include <stdint.h>
 #include "io.h"
@@ -23,32 +24,74 @@ static inline uint64_t rdtsc(void)
     return (uint64_t)hi << 32 | lo;
 }
 
-/* one measurement: counter ticks in 1/20 s; 0 if the PIT did not count */
+/* channel 2's count, latched */
+static uint32_t pit_count(void)
+{
+    outb(PIT_CMD, 0x80);
+    uint32_t lo = inb(PIT_CH2);
+    return lo | (uint32_t)inb(PIT_CH2) << 8;
+}
+
+/* the counter and the PIT's count at one moment: of a few tries, the one
+   whose two counter reads are closest (a virtual CPU held up between them
+   is seen, and that try passed over) */
+static void pair(uint64_t *tsc, uint32_t *count)
+{
+    uint64_t best = ~0UL;
+    for (int i = 0; i < 8; i++) {
+        uint64_t a = rdtsc();
+        uint32_t c = pit_count();
+        uint64_t b = rdtsc();
+        if (b - a < best) {
+            best = b - a;
+            *tsc = a + (b - a) / 2;
+            *count = c;
+        }
+    }
+}
+
+/* one measurement, over about 50 ms; 0 if the PIT did not count. Only the
+   two ends matter: what happens between them does not. */
 static uint64_t measure(void)
 {
-    uint32_t latch = PIT_HZ / 20;
-    /* gate on, speaker off; channel 2, lobyte/hibyte, mode 0 (count down once) */
+    /* gate on, speaker off; channel 2, lobyte/hibyte, mode 0, from 0xFFFF */
     outb(PIT_GATE, (uint8_t)((inb(PIT_GATE) & ~0x02) | 0x01));
     outb(PIT_CMD, 0xB0);
-    outb(PIT_CH2, (uint8_t)latch);
-    outb(PIT_CH2, (uint8_t)(latch >> 8));
-    uint64_t t0 = rdtsc(), t1 = t0;
-    for (uint64_t spins = 0; !(inb(PIT_GATE) & 0x20); spins++) {
-        t1 = rdtsc();
-        if (spins > 100000000)
+    outb(PIT_CH2, 0xFF);
+    outb(PIT_CH2, 0xFF);
+    uint64_t t0, t1;
+    uint32_t c0, c1;
+    pair(&t0, &c0);
+    uint32_t want = PIT_HZ / 20;
+    for (uint64_t spins = 0; ((c0 - pit_count()) & 0xFFFF) < want; spins++)
+        if (spins > 10000000)
             return 0;
-    }
-    return (t1 - t0) * 20;
+    pair(&t1, &c1);
+    if (inb(PIT_GATE) & 0x20)
+        return 0;                       /* it went past 0 (held up for 55 ms): count unknown */
+    uint32_t done = (c0 - c1) & 0xFFFF;
+    if (done < want / 2)
+        return 0;
+    return (t1 - t0) * PIT_HZ / done;
 }
 
 void tsc_init(void)
 {
-    uint64_t best = 0;
-    for (int i = 0; i < 3; i++) {       /* the least disturbed of three */
+    /* the median of three good measurements (of at most ten tries) */
+    uint64_t m[3];
+    int got = 0;
+    for (int tries = 0; got < 3 && tries < 10; tries++) {
         uint64_t hz = measure();
-        if (hz && (!best || hz < best))
-            best = hz;
+        if (!hz)
+            continue;
+        int j = got++;
+        for (m[j] = hz; j > 0 && m[j] < m[j - 1]; j--) {
+            uint64_t t = m[j];
+            m[j] = m[j - 1];
+            m[j - 1] = t;
+        }
     }
+    uint64_t best = got ? m[got / 2] : 0;
     if (best < 1000000)                 /* nothing sensible */
         return;
     tsc_hz = best;
