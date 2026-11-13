@@ -1516,7 +1516,8 @@ static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_
             err = -ENOSPC;
             break;
         }
-        struct buf *b = bread(fs->bdev, pb);
+        /* a whole block is not read first */
+        struct buf *b = in == 0 && chunk == fs->bsize ? bget_whole(fs->bdev, pb) : bread(fs->bdev, pb);
         if (!b) {
             err = -EIO;
             break;

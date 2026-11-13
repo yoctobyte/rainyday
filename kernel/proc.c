@@ -466,28 +466,51 @@ void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle)
    held back in a quick burst (or drop them), and a timeout counted in
    interrupts would then end early (or late). So an interrupt advances
    ticks by the tick periods that have really passed: none, one, or more. */
+static void ticks_work(uint64_t n);
+
+/* The tick count up to the clock, and what falls due with it: on every
+   timer interrupt, and whenever a CPU takes the kernel lock (with several
+   CPUs one may hold the lock, another wait for it with interrupts off,
+   and neither take its timer's interrupt for a while: a deadline counted
+   from a count left behind would end early). */
+void ticks_catch_up(void)
+{
+    if (!clock_fine())
+        return;
+    uint64_t real = clock_ns() / (1000000000 / HZ);
+    if (real > ticks) {
+        uint64_t n = real - ticks;
+        ticks = real;
+        ticks_work(n);
+    }
+}
+
 void timer_tick(int from_user)
 {
-    /* every CPU's timer ticks: the one that sees the tick count move on
-       first does the work of all (n); each sees its own share (mine) of
-       the time its process has had */
+    /* every CPU's timer ticks: the global work is done once for each
+       tick (ticks_catch_up); each CPU charges its own process for its own
+       share (mine) of the time */
     struct cpu *c = this_cpu;
-    uint64_t n = 1, mine = 1;
+    (void)from_user;
+    uint64_t mine = 1;
     if (clock_fine()) {
         uint64_t real = clock_ns() / (1000000000 / HZ);
-        n = real > ticks ? real - ticks : 0;
         mine = real > c->ticks ? real - c->ticks : 0;
         if (mine)
             c->ticks = real;
+        ticks_catch_up();
+    } else {
+        ticks++;
+        ticks_work(1);
     }
-    (void)from_user;
-    ticks += n;
     if (current && mine)
         cpu_limits(current);
     if (!current || (current->slice_left -= (int)mine) <= 0)
         c->need_resched = 1;
-    if (!n)
-        return;
+}
+
+static void ticks_work(uint64_t n)
+{
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)

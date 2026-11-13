@@ -190,8 +190,10 @@ void trap(struct trapframe *tf)
     if (user && current)
         acct_enter(current);            /* (waiting for the lock is the kernel's time) */
     int took = !bkl_mine();             /* from user mode, or an idle CPU woken */
-    if (took)
+    if (took) {
         bkl_lock();
+        ticks_catch_up();
+    }
     if (user && current) {
         current->orig_rax = (uint64_t)-1;      /* not a syscall */
     }

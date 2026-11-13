@@ -336,6 +336,7 @@ void sleep_nointr(void *chan);                 /* until a wakeup (or any signal)
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
 void timer_tick(int from_user);
+void ticks_catch_up(void);              /* ticks up to the clock, and what falls due */
 long ptimer_create(int clock, const uint8_t *sev, int *idp);    /* ptimer.c */
 long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old);
 long ptimer_gettime(int id, int64_t *its);

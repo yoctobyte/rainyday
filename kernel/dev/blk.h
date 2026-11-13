@@ -24,6 +24,7 @@ struct blkdev {
     int (*rw)(struct blkdev *disk, uint64_t sector, void *buf, uint32_t nsect, int write);
     void *priv;                         /* the driver's */
     uint32_t bsize;                     /* the cache's block size for it (bcache_init) */
+    uint64_t last_read;                 /* the cache's: the block read last (for read ahead) */
 };
 
 struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,
@@ -59,6 +60,7 @@ struct buf {
 int bcache_init(struct blkdev *d, uint32_t block_size);
 struct buf *bread(struct blkdev *d, uint64_t blockno);      /* pinned; 0 on an I/O error */
 struct buf *bget_zero(struct blkdev *d, uint64_t blockno);  /* pinned, zeroed, not read */
+struct buf *bget_whole(struct blkdev *d, uint64_t blockno); /* pinned, not read: to be overwritten whole */
 void bdirty(struct buf *b);
 void brelse(struct buf *b);
 int bsync(void);                        /* write every dirty block */

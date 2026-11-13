@@ -3911,6 +3911,7 @@ long syscall_dispatch(struct trapframe *tf)
     struct proc *me = current;
     acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
     bkl_lock();                         /* released on the way out, in user_return */
+    ticks_catch_up();
     me->orig_rax = tf->rax;
     long r;
     int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;

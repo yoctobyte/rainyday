@@ -1,25 +1,36 @@
 /* Gibux: the block cache. Blocks of each block device (of the size set
-   for it, at most a page), found through a hash, recycled least recently used first. Writes stay
-   in the cache until bsync (sync, umount, power off) or until the block
-   is recycled. A block is pinned (refs) while a caller holds it, since
-   reading another block may sleep and let others in. */
+   for it, at most a page), found through a hash, recycled least recently
+   used first. Writes stay in the cache until bsync (sync, umount, power
+   off) or until the block is recycled. A block is pinned (refs) while a
+   caller holds it, since reading another block may sleep and let others in.
+
+   The disk sees few, large requests: a dirty block goes out together with
+   the dirty blocks next to it (up to 64 KiB in one request), a block read
+   right after the one before it brings the next ones in with it (read
+   ahead), and a block about to be overwritten whole is not read at all.
+   The cache is an eighth of the memory (at least 2048 blocks). */
 #include <stdint.h>
 #include "blk.h"
 #include "../proc.h"
+#include "../mm.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
 
-#define NBUF   2048
-#define NHASH  512
+#define NBUF_MIN 2048
+#define NHASH  4096
+#define RUN    16                       /* blocks per request at most (and 64 KiB) */
 
 #define BMAX   4096                     /* the largest block */
 
-static struct buf bufs[NBUF];
+static struct buf *bufs;
+static int nbuf;
 static struct buf *hash[NHASH];
 static struct buf lru;                  /* the list head: lru.next is the most recent */
 static uint8_t *pool;
+static uint8_t *staging;                /* one request's worth of several blocks */
+static int staging_busy;                /* (a request using it sleeps: others go one block at a time) */
 
 static uint32_t spb(struct blkdev *d)   /* sectors per block */
 {
@@ -40,11 +51,21 @@ int bcache_init(struct blkdev *d, uint32_t block_size)
     if (block_size < 512 || block_size > BMAX || (block_size & (block_size - 1)))
         return -EINVAL;
     if (!pool) {
-        pool = kmalloc((uint64_t)NBUF * BMAX);
-        if (!pool)
+        uint64_t want = frames_total() * PAGE_SIZE / 8 / BMAX;
+        nbuf = want > NBUF_MIN ? (int)want : NBUF_MIN;
+        bufs = kmalloc((uint64_t)nbuf * sizeof *bufs);
+        pool = kmalloc((uint64_t)nbuf * BMAX);
+        staging = kmalloc(BLK_MAX_SECTORS * 512);
+        if (!bufs || !pool || !staging) {
+            kfree(bufs);
+            kfree(pool);
+            kfree(staging);
+            bufs = 0;
+            pool = staging = 0;
             return -ENOMEM;
+        }
         lru.next = lru.prev = &lru;
-        for (int i = 0; i < NBUF; i++) {
+        for (int i = 0; i < nbuf; i++) {
             struct buf *b = &bufs[i];
             memset(b, 0, sizeof *b);
             b->data = pool + (uint64_t)i * BMAX;
@@ -58,10 +79,10 @@ int bcache_init(struct blkdev *d, uint32_t block_size)
         return 0;
     if (d->bsize) {
         bsync_dev(d);
-        for (int i = 0; i < NBUF; i++)
+        for (int i = 0; i < nbuf; i++)
             if (bufs[i].dev == d && bufs[i].refs)
                 return -EBUSY;
-        for (int i = 0; i < NBUF; i++)
+        for (int i = 0; i < nbuf; i++)
             if (bufs[i].dev == d)
                 forget(&bufs[i]);
     }
@@ -97,12 +118,59 @@ static void forget(struct buf *b)
     b->dev = 0;
 }
 
+static struct buf *lookup(struct blkdev *d, uint64_t blockno)
+{
+    for (struct buf *b = hash[slot(d, blockno)]; b; b = b->hnext)
+        if (b->dev == d && b->blockno == blockno && b->valid)
+            return b;
+    return 0;
+}
+
+static int run_max(struct blkdev *d)
+{
+    int m = (int)(BLK_MAX_SECTORS / spb(d));
+    return m < RUN ? m : RUN;
+}
+
+/* b, and the dirty blocks around it, in one request */
 static int bwrite(struct buf *b)
 {
-    uint32_t n = spb(b->dev);
-    int r = blk_io(b->dev, b->blockno * n, b->data, n, 1);
-    if (r == 0)
-        b->dirty = 0;
+    struct blkdev *d = b->dev;
+    uint32_t n = spb(d), bs = d->bsize;
+    int max = run_max(d);
+    struct buf *run[RUN];
+    uint64_t first = b->blockno;
+    while (first > 0 && (int)(b->blockno - first) < max - 1) {
+        struct buf *p = lookup(d, first - 1);
+        if (!p || !p->dirty || p->refs)
+            break;
+        first--;
+    }
+    int k = 0;
+    for (uint64_t no = first; k < max; no++, k++) {
+        struct buf *p = no == b->blockno ? b : lookup(d, no);
+        if (!p || !p->dirty || (p != b && p->refs) || (no + 1) * n > d->sectors)
+            break;
+        run[k] = p;
+    }
+    if (k <= 1 || staging_busy) {
+        int r = blk_io(d, b->blockno * n, b->data, n, 1);
+        if (r == 0)
+            b->dirty = 0;
+        return r;
+    }
+    staging_busy = 1;
+    for (int i = 0; i < k; i++) {
+        memcpy(staging + (uint64_t)i * bs, run[i]->data, bs);
+        run[i]->refs++;                 /* (none may go while the request sleeps) */
+    }
+    int r = blk_io(d, first * n, staging, n * (uint32_t)k, 1);
+    staging_busy = 0;
+    for (int i = 0; i < k; i++) {
+        run[i]->refs--;
+        if (r == 0)
+            run[i]->dirty = 0;
+    }
     return r;
 }
 
@@ -144,6 +212,43 @@ static struct buf *bget(struct blkdev *d, uint64_t blockno)
     }
 }
 
+/* bring the blocks after blockno in with it, up to a run, if they are not
+   cached: one request. b is blockno's buffer, pinned and not valid. */
+static int read_run(struct blkdev *d, struct buf *b)
+{
+    uint32_t n = spb(d), bs = d->bsize;
+    int max = run_max(d);
+    struct buf *run[RUN];
+    if (staging_busy)
+        return blk_io(d, b->blockno * n, b->data, n, 0);
+    staging_busy = 1;                   /* (bget below may sleep writing a block out) */
+    run[0] = b;
+    int k = 1;
+    while (k < max && (b->blockno + k + 1) * n <= d->sectors && !lookup(d, b->blockno + k)) {
+        struct buf *p = bget(d, b->blockno + k);
+        if (!p)
+            break;
+        if (p->valid) {                 /* (it came in while bget slept) */
+            p->refs--;
+            break;
+        }
+        run[k++] = p;
+    }
+    int r = blk_io(d, b->blockno * n, staging, n * (uint32_t)k, 0);
+    staging_busy = 0;
+    for (int i = 0; i < k; i++) {
+        if (r == 0) {
+            memcpy(run[i]->data, staging + (uint64_t)i * bs, bs);
+            run[i]->valid = 1;
+        } else if (i) {
+            unhash(run[i]);
+        }
+        if (i)
+            run[i]->refs--;
+    }
+    return r;
+}
+
 struct buf *bread(struct blkdev *d, uint64_t blockno)
 {
     if (!pool || !d->bsize)
@@ -152,13 +257,34 @@ struct buf *bread(struct blkdev *d, uint64_t blockno)
     if (!b)
         return 0;
     if (!b->valid) {
-        if (blk_io(d, blockno * spb(d), b->data, spb(d), 0) < 0) {
+        /* read ahead when the block before was read too (a file read in
+           order; or a table) */
+        int r = d->last_read + 1 == blockno ? read_run(d, b)
+              : blk_io(d, blockno * spb(d), b->data, spb(d), 0);
+        if (r < 0) {
             unhash(b);
             b->refs--;
             return 0;
         }
         b->valid = 1;
     }
+    d->last_read = blockno;
+    return b;
+}
+
+/* pinned, its contents whatever is cached (else undefined): for a caller
+   about to overwrite all of it */
+struct buf *bget_whole(struct blkdev *d, uint64_t blockno)
+{
+    if (!pool || !d->bsize)
+        return 0;
+    struct buf *b = bget(d, blockno);
+    if (b && !b->valid && b->refs > 1) {        /* being read in by another: let it finish */
+        b->refs--;
+        return bread(d, blockno);
+    }
+    if (b)
+        b->valid = 1;
     return b;
 }
 
@@ -194,7 +320,7 @@ void bcache_forget(struct blkdev *d, uint64_t sector, uint64_t n)
     if (!pool)
         return;
     uint64_t lo = d->start + sector, hi = lo + n;       /* on the disk */
-    for (int i = 0; i < NBUF; i++) {
+    for (int i = 0; i < nbuf; i++) {
         struct buf *b = &bufs[i];
         if (!b->valid || b->dev->disk != d->disk)
             continue;
@@ -211,7 +337,7 @@ static int sync_some(struct blkdev *disk)
     int err = 0;
     if (!pool)
         return 0;
-    for (int i = 0; i < NBUF; i++) {
+    for (int i = 0; i < nbuf; i++) {
         struct buf *b = &bufs[i];
         if (b->valid && b->dirty && (!disk || b->dev->disk == disk)) {
             b->refs++;
