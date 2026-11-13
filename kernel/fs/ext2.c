@@ -2878,8 +2878,8 @@ int ext2_umount(int force)
             if (fs->icache[i] && fs->icache[i]->opens)
                 return -EBUSY;
         for (int i = 0; i < NPROC; i++)
-            if (procs[i].state != P_UNUSED && ((procs[i].cwd && procs[i].cwd->sb == fs) ||
-                                               (procs[i].root && procs[i].root->sb == fs)))
+            if (procs[i].state != P_UNUSED && ((procs[i].cwd.ip && procs[i].cwd.ip->sb == fs) ||
+                                               (procs[i].root.ip && procs[i].root.ip->sb == fs)))
                 return -EBUSY;
     }
     sb_state(1);

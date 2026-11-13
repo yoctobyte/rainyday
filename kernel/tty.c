@@ -332,8 +332,8 @@ struct tty *pty_open_master(void)
         ksnprintf(path, sizeof path, "%d", i);
         cred_kernel(1);
         struct inode *node;
-        if (fs_mknod(mount_ptsroot(), path, S_IFCHR | 0620, t->rdev) == 0 &&
-            fs_lookup(mount_ptsroot(), path, &node) == 0 && current) {
+        if (fs_mknod(fs_ipath(mount_ptsroot()), path, S_IFCHR | 0620, t->rdev) == 0 &&
+            fs_lookup(fs_ipath(mount_ptsroot()), path, &node) == 0 && current) {
             node->uid = current->euid;  /* the opener of /dev/ptmx owns the pty */
             node->gid = current->egid;
         }
@@ -358,7 +358,7 @@ static void pty_maybe_free(struct tty *t)
     char path[32];
     ksnprintf(path, sizeof path, "%d", t->index);
     cred_kernel(1);
-    fs_unlink(mount_ptsroot(), path);
+    fs_unlink(fs_ipath(mount_ptsroot()), path);
     cred_kernel(0);
     for (int i = 0; i < NPROC; i++)
         if (procs[i].ctty == t)

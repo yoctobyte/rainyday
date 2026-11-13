@@ -55,8 +55,8 @@ int may(struct inode *ip, int mask);    /* 4 read, 2 write, 1 search/execute */
 int owner_or_root(struct inode *ip);
 int may_delete(struct inode *dir, struct inode *victim);
 void cred_new_inode(struct inode *dir, struct inode *ip);
-int cred_exec(struct proc *p, struct inode *ip);   /* 1: a secure exec (AT_SECURE) */
-int cred_exec_check(struct proc *p, struct inode *ip);  /* -EPERM: its file caps cannot be had */
+int cred_exec(struct proc *p, struct inode *ip, int nosuid);   /* 1: a secure exec (AT_SECURE) */
+int cred_exec_check(struct proc *p, struct inode *ip, int nosuid);  /* -EPERM: its file caps cannot be had */
 int may_signal(struct proc *q, int sig);
 
 long sys_setuid(uint32_t id);

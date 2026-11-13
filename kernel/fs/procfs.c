@@ -26,7 +26,7 @@ extern uint64_t boot_epoch;
 static void mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip;
-    if (fs_create(mount_procroot(), path, mode, &ip) < 0 && !ip)
+    if (fs_create(fs_ipath(mount_procroot()), path, mode, &ip) < 0 && !ip)
         return;
     ip->gen = gen;
     ip->arg = arg;
@@ -92,6 +92,12 @@ static long gen_version(struct inode *ip, char *buf, size_t n)
     long len = 0;
     APPEND("Linux version 6.0.0-gibux (gibux@gibux) (pxx and gcc) #1 Gibux\n");
     return len;
+}
+
+static long gen_mountinfo(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return mount_describe_info(buf, n);
 }
 
 static long gen_locks(struct inode *ip, char *buf, size_t n)
@@ -365,7 +371,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
             break;
         after = v->end;
         char name[128] = "";
-        if (v->ip && fs_name(v->ip, name, sizeof name) < 0)
+        if (v->ip && fs_name(0, v->ip, name, sizeof name) < 0)
             ksnprintf(name, sizeof name, "(deleted)");
         else if (v == p->mm->heap)
             ksnprintf(name, sizeof name, "[heap]");
@@ -383,7 +389,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
 static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
-    if (!p || !p->cwd)
+    if (!p || !p->cwd.ip)
         return ksnprintf(buf, n, "/");
     fs_path(p->cwd, buf, n);
     return (long)strlen(buf);
@@ -407,7 +413,7 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     if (!f)
         return ksnprintf(buf, n, "(closed)");
     if ((f->kind == FILE_CONSOLE || f->kind == FILE_PTM || f->kind == FILE_PIPE) && f->inode &&
-        fs_name(f->inode, buf, n) == 0)
+        fs_name(f->mnt, f->inode, buf, n) == 0)
         return (long)strlen(buf);
     switch (f->kind) {
     case FILE_CONSOLE:
@@ -420,7 +426,7 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     }
     if (FILE_IS_EVENT(f->kind))
         return event_name(f, buf, n);
-    if (f->inode && fs_name(f->inode, buf, n) == 0)
+    if (f->inode && fs_name(f->mnt, f->inode, buf, n) == 0)
         return (long)strlen(buf);
     return ksnprintf(buf, n, "/dev/null");
 }
@@ -550,7 +556,7 @@ static int task_lookup(struct inode *dir, const char *name, size_t len, struct i
         return -ENOENT;
     char path[16];
     ksnprintf(path, sizeof path, "%d", tid);
-    return fs_lookup(mount_procroot(), path, out);
+    return fs_lookup(fs_ipath(mount_procroot()), path, out);
 }
 
 static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
@@ -565,7 +571,7 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
             char path[16];
             struct inode *ip;
             ksnprintf(path, sizeof path, "%d", t->pid);
-            if (fs_lookup(mount_procroot(), path, &ip) < 0)
+            if (fs_lookup(fs_ipath(mount_procroot()), path, &ip) < 0)
                 return -1;
             ksnprintf(name, n, "%d", t->pid);
             *ino = ip->ino;
@@ -721,7 +727,7 @@ void procfs_init(void)
     mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
     mkgen("locks", S_IFREG | 0444, gen_locks, 0);
     mkgen("partitions", S_IFREG | 0444, gen_partitions, 0);
-    fs_create(mount_procroot(), "net", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "net", S_IFDIR | 0555, &ip);
     mkgen("net/dev", S_IFREG | 0444, gen_net_dev, 0);
     mkgen("net/route", S_IFREG | 0444, gen_net_route, 0);
     mkgen("net/tcp", S_IFREG | 0444, gen_net_tcp, 0);
@@ -735,10 +741,10 @@ void procfs_init(void)
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
     mkgen("self", S_IFLNK | 0777, gen_self, 0);
-    fs_create(mount_procroot(), "sys", S_IFDIR | 0555, &ip);
-    fs_create(mount_procroot(), "sys/kernel", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "sys", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "sys/kernel", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/cap_last_cap", S_IFREG | 0444, gen_cap_last_cap, 0);
-    fs_create(mount_procroot(), "sys/kernel/random", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "sys/kernel/random", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/random/boot_id", S_IFREG | 0444, gen_random, 0);
     mkgen("sys/kernel/random/uuid", S_IFREG | 0444, gen_random, 1);
     mkgen("sys/kernel/random/entropy_avail", S_IFREG | 0444, gen_random, 2);
@@ -747,15 +753,15 @@ void procfs_init(void)
     mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
-    if (fs_create(mount_procroot(), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
-    if (fs_create(mount_procroot(), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 0;
-    if (fs_create(mount_procroot(), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 1;
-    fs_create(mount_procroot(), "sys/fs", S_IFDIR | 0555, &ip);
-    fs_create(mount_procroot(), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     static const char *const mq[] = { "msg_max", "msgsize_max", "queues_max", "msg_default",
                                       "msgsize_default" };
     for (int i = 0; i < 5; i++) {
@@ -763,14 +769,15 @@ void procfs_init(void)
         ksnprintf(path, sizeof path, "sys/fs/mqueue/%s", mq[i]);
         mkgen(path, S_IFREG | 0444, gen_mqueue, i);
     }
-    if (fs_lookup(fs_rootfs(), "etc", &ip) == 0)
-        fs_symlink(fs_rootfs(), "etc/mtab", "/proc/mounts");
+    if (fs_lookup(fs_ipath(fs_rootfs()), "etc", &ip) == 0)
+        fs_symlink(fs_ipath(fs_rootfs()), "etc/mtab", "/proc/mounts");
 }
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
-                                         "limits", "exe", "cwd", "mem", "auxv" };
+                                         "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
+#define MOUNTS_FILE 11
 
 /* /proc/<pid>/mem: the process's memory, at the offset that is its address,
    for those who may trace it; writes go through as a debugger's do (to
@@ -823,16 +830,16 @@ void procfs_owner(struct proc *p)
     struct inode *dir, *ip;
     ksnprintf(path, sizeof path, "%d", proc_leader(p)->pid);
     cred_kernel(1);
-    if (fs_lookup(mount_procroot(), path, &dir) == 0) {
+    if (fs_lookup(fs_ipath(mount_procroot()), path, &dir) == 0) {
         dir->uid = p->euid;
         dir->gid = p->egid;
         for (struct dentry *d = dir->children; d; d = d->next) {
             d->inode->uid = p->euid;
             d->inode->gid = p->egid;
         }
-        if (fs_lookup(dir, "fd", &ip) == 0)
+        if (fs_lookup(fs_ipath(dir), "fd", &ip) == 0)
             ip->uid = p->euid, ip->gid = p->egid;
-        if (fs_lookup(dir, "ns", &ip) == 0)
+        if (fs_lookup(fs_ipath(dir), "ns", &ip) == 0)
             ip->uid = p->euid, ip->gid = p->egid;
     }
     cred_kernel(0);
@@ -843,7 +850,7 @@ static void add_entries(struct proc *p)
     char path[48];
     struct inode *ip;
     ksnprintf(path, sizeof path, "%d", p->pid);
-    if (fs_create(mount_procroot(), path, S_IFDIR | 0555, &ip) < 0)
+    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip) < 0)
         return;
     ip->hidden = p->pid != p->tgid;
     long (*gens[])(struct inode *, char *, size_t) = {
@@ -853,7 +860,7 @@ static void add_entries(struct proc *p)
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
         ksnprintf(path, sizeof path, "%d/%s", p->pid, pid_files[i]);
         if (i == MEM_FILE) {
-            if (fs_create(mount_procroot(), path, S_IFREG | 0600, &ip) == 0) {
+            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0600, &ip) == 0) {
                 ip->rw = pid_mem;
                 ip->arg = p->pid;
             }
@@ -863,22 +870,26 @@ static void add_entries(struct proc *p)
             mkgen(path, S_IFREG | 0400, gen_pid_auxv, p->pid);
             continue;
         }
+        if (i >= MOUNTS_FILE) {
+            mkgen(path, S_IFREG | 0444, i == MOUNTS_FILE ? gen_mounts : gen_mountinfo, p->pid);
+            continue;
+        }
         mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);
     }
     ksnprintf(path, sizeof path, "%d/fd", p->pid);
-    if (fs_create(mount_procroot(), path, S_IFDIR | 0500, &ip) == 0) {
+    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
         ip->dyn_lookup = fd_lookup;
         ip->dyn_list = fd_list;
         ip->arg = p->pid;
     }
     ksnprintf(path, sizeof path, "%d/task", p->pid);
-    if (fs_create(mount_procroot(), path, S_IFDIR | 0555, &ip) == 0) {
+    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip) == 0) {
         ip->dyn_lookup = task_lookup;
         ip->dyn_list = task_list;
         ip->arg = p->tgid;
     }
     ksnprintf(path, sizeof path, "%d/ns", p->pid);
-    if (fs_create(mount_procroot(), path, S_IFDIR | 0511, &ip) == 0) {
+    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0511, &ip) == 0) {
         ip->dyn_lookup = ns_lookup;
         ip->dyn_list = ns_list;
         ip->arg = p->pid;
@@ -897,14 +908,14 @@ static void remove_entries(int pid)
     char path[48];
     for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
         ksnprintf(path, sizeof path, "%d/%s", pid, pid_files[i]);
-        fs_unlink(mount_procroot(), path);
+        fs_unlink(fs_ipath(mount_procroot()), path);
     }
     ksnprintf(path, sizeof path, "%d/fd", pid);
-    fs_rmdir(mount_procroot(), path);
+    fs_rmdir(fs_ipath(mount_procroot()), path);
     ksnprintf(path, sizeof path, "%d/task", pid);
-    fs_rmdir(mount_procroot(), path);
+    fs_rmdir(fs_ipath(mount_procroot()), path);
     ksnprintf(path, sizeof path, "%d/ns", pid);
-    fs_rmdir(mount_procroot(), path);
+    fs_rmdir(fs_ipath(mount_procroot()), path);
     ksnprintf(path, sizeof path, "%d", pid);
-    fs_rmdir(mount_procroot(), path);
+    fs_rmdir(fs_ipath(mount_procroot()), path);
 }

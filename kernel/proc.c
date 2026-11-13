@@ -588,8 +588,8 @@ static void do_exit(int wstatus, int group)
     p->fdt = 0;
     sighand_put(p->sighand);
     p->sighand = 0;
-    p->cwd = 0;
-    p->root = 0;
+    p->cwd.mnt = p->root.mnt = 0;
+    p->cwd.ip = p->root.ip = 0;
     /* the controlling process of a terminal hangs it up */
     if (last && l->ctty && l->sid == l->pid && l->ctty->sid == l->sid) {
         signal_send_group(l->ctty->fg_pgrp, SIGHUP);
@@ -1025,6 +1025,10 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     }
     c->cwd = p->cwd;
     c->root = p->root;
+    if (flags & ns_flag(NS_MNT)) {      /* in the copy of the mounts */
+        mount_ns_translate(&c->cwd);
+        mount_ns_translate(&c->root);
+    }
     c->umask = p->umask;
     c->uid = p->uid, c->euid = p->euid, c->suid = p->suid, c->fsuid = p->fsuid;
     c->gid = p->gid, c->egid = p->egid, c->sgid = p->sgid, c->fsgid = p->fsgid;
@@ -1213,33 +1217,44 @@ static int shebang(struct inode *ip, char *buf, size_t bufsz, char **interp, cha
     return 1;
 }
 
-static int find_exec(struct inode *cwd, const char *path, struct inode **ip)
+/* a program: a regular file, executable by the caller, on a mount that
+   lets programs run (not noexec); *m the mount it was found through */
+static int exec_ok(struct inode *ip, struct mount *m)
 {
-    int r = fs_lookup(cwd, path, ip);
+    if ((ip->mode & S_IFMT) != S_IFREG)
+        return -EACCES;
+    int r = may(ip, 1);
     if (r < 0)
         return r;
-    if (((*ip)->mode & S_IFMT) != S_IFREG)
-        return -EACCES;
-    return may(*ip, 1);
+    return mount_flags(m) & MNT_NOEXEC ? -EACCES : 0;
+}
+
+static int find_exec(struct path cwd, const char *path, struct inode **ip, struct mount **m)
+{
+    struct path p;
+    int r = fs_lookup_path(cwd, path, &p);
+    if (r < 0)
+        return r;
+    *ip = p.ip;
+    *m = p.mnt;
+    return exec_ok(p.ip, p.mnt);
 }
 
 /* Replace p's program with path (kernel strings), found from dir, or with
    the inode given. On failure p is unchanged. */
-static long do_exec(struct proc *p, struct inode *dir, struct inode *given, const char *path,
+static long do_exec(struct proc *p, struct path dir, struct inode *given, const char *path,
                     char *const argv[], char *const envp[])
 {
     char **xargv = 0;
     char *sb = 0;
     long r;
     struct inode *ip = given;
+    struct mount *xm = 0;
     if (given) {
-        if ((ip->mode & S_IFMT) != S_IFREG)
-            r = -EACCES;
-        else
-            r = may(ip, 1);
-        if (r < 0)
+        xm = dir.ip == given && dir.mnt ? dir.mnt : mount_find(given);
+        if ((r = exec_ok(ip, xm)) < 0)
             goto out;
-    } else if ((r = find_exec(dir, path, &ip)) < 0) {
+    } else if ((r = find_exec(dir, path, &ip, &xm)) < 0) {
         goto out;
     }
     sb = kmalloc(256);
@@ -1270,7 +1285,7 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
             xargv[k++] = argv[i];
         xargv[k] = 0;
         run_argv = xargv;
-        if ((r = find_exec(p->cwd, interp, &ip)) < 0)
+        if ((r = find_exec(p->cwd, interp, &ip, &xm)) < 0)
             goto out;
     }
 
@@ -1278,7 +1293,9 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
         r = -ETXTBSY;
         goto out;
     }
-    if ((r = cred_exec_check(p, ip)) < 0)
+    /* on a nosuid mount, set-id bits and file capabilities count for nothing */
+    int nosuid = (mount_flags(xm) & MNT_NOSUID) != 0;
+    if ((r = cred_exec_check(p, ip, nosuid)) < 0)
         goto out;
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
@@ -1342,7 +1359,7 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
         if (p->sighand->act[s].handler != SIG_IGN)
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
-    elf_auxv_creds(p, cred_exec(p, ip));   /* set-user-id and set-group-id programs */
+    elf_auxv_creds(p, cred_exec(p, ip, nosuid));   /* set-user-id and set-group-id programs */
     p->ss_sp = p->ss_size = 0;          /* no alternate signal stack */
     p->ss_flags = 0;
     set_name(p, path);
@@ -1359,7 +1376,7 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
     }
     /* /proc/<pid>/exe: the program loaded (a script's interpreter), by the
        name it has; else the path as given, made absolute */
-    if (fs_name(ip, p->exe, sizeof p->exe) < 0) {
+    if (fs_name(0, ip, p->exe, sizeof p->exe) < 0) {
         size_t plen = strlen(path);
         if (path[0] == '/' || fs_path(dir, p->exe, sizeof p->exe) < 0) {
             p->exe[0] = 0;
@@ -1411,7 +1428,7 @@ long proc_execve(const char *upath, char *const uargv[], char *const uenvp[])
     return r;
 }
 
-long proc_execveat(struct inode *dir, struct inode *ip, const char *kpath, char *const uargv[],
+long proc_execveat(struct path dir, struct inode *ip, const char *kpath, char *const uargv[],
                    char *const uenvp[])
 {
     struct proc *p = current;
@@ -1447,8 +1464,8 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     if (!p->fdt || !p->sighand)
         panic("init: out of memory");
     procfs_add(p);
-    p->cwd = fs_root();
-    if (cwd && fs_lookup(fs_root(), cwd, &p->cwd) < 0)
+    p->cwd = fs_root_path();
+    if (cwd && fs_lookup_path(fs_root_path(), cwd, &p->cwd) < 0)
         panic("init: no such working directory");
     p->fdt->files[0] = file_console();
     p->fdt->files[1] = file_console();

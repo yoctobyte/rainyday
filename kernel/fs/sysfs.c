@@ -46,8 +46,8 @@ static void mkdirs(const char *path)
             char c = p[i];
             p[i] = 0;
             struct inode *ip;
-            if (fs_lookup(sysroot, p, &ip) < 0)
-                fs_create(sysroot, p, S_IFDIR | 0755, &ip);
+            if (fs_lookup(fs_ipath(sysroot), p, &ip) < 0)
+                fs_create(fs_ipath(sysroot), p, S_IFDIR | 0755, &ip);
             p[i] = c;
         }
 }
@@ -55,7 +55,7 @@ static void mkdirs(const char *path)
 static void gen_file(const char *path, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip;
-    if (fs_create(sysroot, path, S_IFREG | 0444, &ip) < 0 && !ip)
+    if (fs_create(fs_ipath(sysroot), path, S_IFREG | 0444, &ip) < 0 && !ip)
         return;
     ip->gen = gen;
     ip->arg = arg;
@@ -84,7 +84,7 @@ static void text(const char *path, const char *fmt, ...)
 
 static void mklink(const char *path, const char *target)
 {
-    fs_symlink(sysroot, path, target);
+    fs_symlink(fs_ipath(sysroot), path, target);
 }
 
 /* a device: /sys/devices/virtual/CLASS/NAME, with dev and uevent, and

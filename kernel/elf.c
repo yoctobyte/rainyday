@@ -288,7 +288,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     uint64_t start = prog.entry, interp_base = 0;
     if (prog.interp[0]) {
         struct inode *iip;
-        if (fs_lookup(fs_root(), prog.interp, &iip) < 0)
+        if (fs_lookup(fs_root_path(), prog.interp, &iip) < 0)
             return -ENOENT;
         /* the dynamic linker at the top of the mmap area, as if mapped */
         uint64_t at = dyn_bias(iip, mmap_top, 0, 1);

@@ -243,7 +243,7 @@ int fd_install(struct file *f, int lowest, int cloexec)
 }
 
 /* the directory a *at() path is relative to */
-static int at_dir(long dirfd, uint64_t path, struct inode **dir)
+static int at_dir(long dirfd, uint64_t path, struct path *dir)
 {
     if (*(const char *)path == '/' || (int)dirfd == AT_FDCWD) {
         *dir = current->cwd;
@@ -254,7 +254,8 @@ static int at_dir(long dirfd, uint64_t path, struct inode **dir)
         return -EBADF;
     if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    *dir = f->inode;
+    dir->mnt = f->mnt;
+    dir->ip = f->inode;
     return 0;
 }
 
@@ -264,22 +265,26 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *dir, *ip;
+    struct path dir;
+    struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
     int created = 0;
+    struct path at = { 0, 0 };          /* where it was found */
     if (flags & O_CREAT) {
         r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
         created = r == 0;
-        if (r == -EEXIST && !(flags & O_EXCL))
-            r = fs_lookup(dir, (const char *)path, &ip);   /* follows a symlink */
+        if (r == -EEXIST && !(flags & O_EXCL) &&
+            (r = fs_lookup_path(dir, (const char *)path, &at)) == 0)   /* follows a symlink */
+            ip = at.ip;
     } else if (flags & O_NOFOLLOW) {
-        r = fs_lookup_nofollow(dir, (const char *)path, &ip);
+        if ((r = fs_lookup_path_nofollow(dir, (const char *)path, &at)) == 0)
+            ip = at.ip;
         if (r == 0 && (ip->mode & S_IFMT) == S_IFLNK)
             r = -ELOOP;
-    } else {
-        r = fs_lookup(dir, (const char *)path, &ip);
+    } else if ((r = fs_lookup_path(dir, (const char *)path, &at)) == 0) {
+        ip = at.ip;
     }
     if (r < 0)
         return r;
@@ -294,6 +299,14 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         if ((r = may(ip, want)) < 0)
             return r;
     }
+    at.ip = ip;
+    if (!at.mnt)
+        at.mnt = mount_find(ip);
+    if ((type == S_IFCHR || type == S_IFBLK) && (mount_flags(at.mnt) & MNT_NODEV))
+        return -EACCES;                 /* devices on a nodev mount do not open */
+    if (type != S_IFCHR && type != S_IFBLK && type != S_IFIFO && type != S_IFSOCK &&
+        ((flags & O_ACCMODE) != 0 || (flags & O_TRUNC)) && (r = mount_writable(at)) < 0)
+        return r;                       /* written through a read-only mount */
     if (type == S_IFREG && (flags & O_ACCMODE) != 0 && ip->execs > 0)
         return -ETXTBSY;                /* a program that is running */
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
@@ -321,6 +334,7 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         if (!f)
             return -ENOMEM;
     }
+    f->mnt = at.mnt;
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_close(f);
@@ -605,7 +619,8 @@ static long sys_fstatat(long dirfd, uint64_t path, uint64_t out, int flags)
         return sys_fstat(dirfd, out);
     if (!user_ok(out, sizeof(struct linux_stat)))
         return -EFAULT;
-    struct inode *dir, *ip;
+    struct path dir;
+    struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -636,7 +651,7 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
              f->kind == FILE_PIPE ? &pipe_inode : f->kind == FILE_SOCKET ? &sock_inode :
              f->inode ? f->inode : &anon_inode;
     } else {
-        struct inode *dir;
+        struct path dir;
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
             return r;
@@ -676,7 +691,8 @@ static long sys_faccessat(long dirfd, uint64_t path, int mode, int flags)
         p->fsuid = p->uid;
         p->fsgid = p->gid;
     }
-    struct inode *dir, *ip;
+    struct path dir;
+    struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
     if (r == 0)
         r = fs_lookup(dir, (const char *)path, &ip);
@@ -804,7 +820,8 @@ static long sys_mkdirat(long dirfd, uint64_t path, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *dir, *ip;
+    struct path dir;
+    struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -825,7 +842,7 @@ static long sys_unlinkat(long dirfd, uint64_t path, int flags)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *dir;
+    struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -836,8 +853,12 @@ static long sys_unlinkat(long dirfd, uint64_t path, int flags)
 
 /* chmod: the owner or root; a non-root owner outside the file's group
    cannot set its set-gid bit */
-static long do_chmod(struct inode *ip, uint32_t mode)
+static long do_chmod(struct path p, uint32_t mode)
 {
+    struct inode *ip = p.ip;
+    int r = mount_writable(p);
+    if (r < 0)
+        return r;
     if (!owner_or_root(ip))
         return -EPERM;
     if (!capable(CAP_FSETID) && !in_group(ip->gid))
@@ -852,11 +873,11 @@ static long sys_chmod(uint64_t path, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *ip;
-    int r = fs_lookup(current->cwd, (const char *)path, &ip);
+    struct path p;
+    int r = fs_lookup_path(current->cwd, (const char *)path, &p);
     if (r < 0)
         return r;
-    return do_chmod(ip, mode);
+    return do_chmod(p, mode);
 }
 
 static long sys_fchmod(long fd, uint32_t mode)
@@ -866,37 +887,41 @@ static long sys_fchmod(long fd, uint32_t mode)
         return -EBADF;
     if (!f->inode)
         return -EPERM;
-    return do_chmod(f->inode, mode);
+    return do_chmod((struct path){ f->mnt, f->inode }, mode);
 }
 
 /* chown: changing the owner takes root; the owner may change the group
    to one of its own. A regular file loses its set-id bits. */
 static long sys_fchownat(long dirfd, uint64_t path, uint32_t uid, uint32_t gid, int flags, long fd)
 {
-    struct inode *ip;
+    struct path p;
     if (fd >= 0) {
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
         if (!f->inode)
             return -EPERM;
-        ip = f->inode;
+        p = (struct path){ f->mnt, f->inode };
     } else {
         if (!user_path(path))
             return -EFAULT;
-        struct inode *dir;
+        struct path dir;
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
             return r;
         if (!*(const char *)path && (flags & 0x1000)) {          /* AT_EMPTY_PATH */
-            ip = dir;
+            p = dir;
         } else {
-            r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
-                                              : fs_lookup(dir, (const char *)path, &ip);
+            r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, &p)
+                                              : fs_lookup_path(dir, (const char *)path, &p);
             if (r < 0)
                 return r;
         }
     }
+    struct inode *ip = p.ip;
+    int wr = mount_writable(p);
+    if (wr < 0)
+        return wr;
     int set_uid = uid != 0xFFFFFFFFu && uid != ip->uid;
     int set_gid = gid != 0xFFFFFFFFu && gid != ip->gid;
     if (!capable(CAP_CHOWN)) {
@@ -944,13 +969,13 @@ static long sys_chdir(uint64_t path)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *ip;
-    int r = fs_lookup(current->cwd, (const char *)path, &ip);
+    struct path p;
+    int r = fs_lookup_path(current->cwd, (const char *)path, &p);
     if (r < 0)
         return r;
-    if ((ip->mode & S_IFMT) != S_IFDIR)
+    if ((p.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    current->cwd = ip;
+    current->cwd = p;
     return 0;
 }
 
@@ -961,7 +986,8 @@ static long sys_fchdir(long fd)
         return -EBADF;
     if (f->kind != FILE_INODE || !f->inode || (f->inode->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    current->cwd = f->inode;
+    current->cwd.mnt = f->mnt ? f->mnt : mount_find(f->inode);
+    current->cwd.ip = f->inode;
     return 0;
 }
 
@@ -1099,6 +1125,8 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         if (ip && ((f->flags & O_ACCMODE) == O_WRONLY ||
                    ((flags & MAP_SHARED) && (prot & PROT_WRITE) && (f->flags & O_ACCMODE) != O_RDWR)))
             return -EACCES;
+        if (ip && (prot & PROT_EXEC) && (mount_flags(f->mnt) & MNT_NOEXEC))
+            return -EPERM;              /* code from a noexec mount */
     }
     return map_region(addr, len, prot, flags, ip, off);
 }
@@ -1940,7 +1968,7 @@ static long sys_execveat(long dirfd, uint64_t path, uint64_t argv, uint64_t envp
         ksnprintf(name, sizeof name, "/dev/fd/%d", (int)dirfd);
         return proc_execveat(current->cwd, f->inode, name, (char *const *)argv, (char *const *)envp);
     }
-    struct inode *dir;
+    struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -2523,14 +2551,14 @@ static long sys_renameat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
 {
     if (!user_path(oldp) || !user_path(newp))
         return -EFAULT;
-    struct inode *od, *nd;
+    struct path od, nd;
     int r = at_dir(olddir, oldp, &od);
     if (r < 0)
         return r;
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
-    if (od != nd && *(const char *)oldp != '/' && *(const char *)newp != '/')
+    if (od.ip != nd.ip && *(const char *)oldp != '/' && *(const char *)newp != '/')
         return -EXDEV;                  /* fs_rename takes one base directory */
     return fs_rename(*(const char *)oldp == '/' ? nd : od, (const char *)oldp, (const char *)newp);
 }
@@ -2539,14 +2567,14 @@ static long sys_linkat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
 {
     if (!user_path(oldp) || !user_path(newp))
         return -EFAULT;
-    struct inode *od, *nd;
+    struct path od, nd;
     int r = at_dir(olddir, oldp, &od);
     if (r < 0)
         return r;
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
-    if (od != nd && *(const char *)oldp != '/' && *(const char *)newp != '/')
+    if (od.ip != nd.ip && *(const char *)oldp != '/' && *(const char *)newp != '/')
         return -EXDEV;
     return fs_link(*(const char *)oldp == '/' ? nd : od, (const char *)oldp, (const char *)newp);
 }
@@ -2555,7 +2583,7 @@ static long sys_symlinkat(uint64_t target, long dirfd, uint64_t path)
 {
     if (!user_path(target) || !user_path(path))
         return -EFAULT;
-    struct inode *dir;
+    struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -2568,7 +2596,8 @@ static long sys_readlinkat(long dirfd, uint64_t path, uint64_t buf, uint64_t n)
         return -EFAULT;
     if (!user_ok(buf, n))
         return -EFAULT;
-    struct inode *dir, *ip;
+    struct path dir;
+    struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -2594,7 +2623,7 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *dir;
+    struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
@@ -2616,29 +2645,30 @@ static long sys_fchmodat(long dirfd, uint64_t path, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *dir, *ip;
+    struct path dir, p;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
-    r = fs_lookup(dir, (const char *)path, &ip);
+    r = fs_lookup_path(dir, (const char *)path, &p);
     if (r < 0)
         return r;
-    return do_chmod(ip, mode);
+    return do_chmod(p, mode);
 }
 
 static long sys_truncate(uint64_t path, int64_t size)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *ip;
-    int r = fs_lookup(current->cwd, (const char *)path, &ip);
+    struct path p;
+    int r = fs_lookup_path(current->cwd, (const char *)path, &p);
     if (r < 0)
         return r;
+    struct inode *ip = p.ip;
     if ((ip->mode & S_IFMT) != S_IFREG)
         return -EISDIR;
     if (size < 0)
         return -EINVAL;
-    if ((r = may(ip, 2)) < 0)
+    if ((r = mount_writable(p)) < 0 || (r = may(ip, 2)) < 0)
         return r;
     if (ip->execs > 0)
         return -ETXTBSY;
@@ -2650,23 +2680,27 @@ static long sys_truncate(uint64_t path, int64_t size)
 
 static long sys_utimensat(long dirfd, uint64_t path, uint64_t times)
 {
-    struct inode *ip;
+    struct path p;
     if (path) {
         if (!user_path(path))
             return -EFAULT;
-        struct inode *dir;
+        struct path dir;
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
             return r;
-        r = fs_lookup(dir, (const char *)path, &ip);
+        r = fs_lookup_path(dir, (const char *)path, &p);
         if (r < 0)
             return r;
     } else {
         struct file *f = fd_get(dirfd);
         if (!f || f->kind != FILE_INODE)
             return -EBADF;
-        ip = f->inode;
+        p = (struct path){ f->mnt, f->inode };
     }
+    struct inode *ip = p.ip;
+    int wr = mount_writable(p);
+    if (wr < 0)
+        return wr;
     int explicit_times = times && user_ok(times, 32) &&
         (((const int64_t *)times)[1] < ((1L << 30) - 2) || ((const int64_t *)times)[3] < ((1L << 30) - 2));
     if (!owner_or_root(ip) && (explicit_times || may(ip, 2) < 0))
@@ -2691,11 +2725,11 @@ struct statfs_k {
     int64_t f_namelen, f_frsize, f_flags, f_spare[4];
 };
 
-static long sys_statfs(struct inode *ip, uint64_t out)
+static long sys_statfs(struct path p, uint64_t out)
 {
     if (!user_ok(out, sizeof(struct statfs_k)))
         return -EFAULT;
-    if (ip && mount_statfs(ip, (void *)out))
+    if (p.ip && mount_statfs(p, (void *)out))
         return 0;
     struct statfs_k *st = (struct statfs_k *)out;
     memset(st, 0, sizeof *st);
@@ -3110,13 +3144,13 @@ static long sys_close_range(unsigned first, unsigned last, unsigned flags)
 #define RESOLVE_IN_ROOT       0x10
 #define RESOLVE_CACHED        0x20
 
-static int resolve_check(struct inode *dir, const char *path, uint64_t resolve)
+static int resolve_check(struct path dir, const char *path, uint64_t resolve)
 {
     char pre[PATH_MAX];
     size_t n = strlen(path);
     if (n >= sizeof pre)
         return -ENAMETOOLONG;
-    uint32_t dev = dir->dev;
+    uint32_t dev = dir.ip->dev;
     for (size_t i = 0; i <= n; i++) {
         if (i < n && path[i] != '/')
             continue;
@@ -3169,7 +3203,7 @@ static long sys_openat2(long dirfd, uint64_t path, uint64_t how, uint64_t size)
     if (!user_path(path))
         return -EFAULT;
     const char *p = (const char *)path;
-    struct inode *dir;
+    struct path dir;
     int r = at_dir(dirfd, (*p == '/' && (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))) ?
                           (uint64_t)"." : path, &dir);
     if (r < 0)
@@ -3191,7 +3225,7 @@ static long sys_openat2(long dirfd, uint64_t path, uint64_t how, uint64_t size)
             c = *e ? e + 1 : e;
         }
     }
-    struct inode *saved = current->root;
+    struct path saved = current->root;
     if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))
         current->root = dir;
     r = resolve_check(dir, p, resolve);
@@ -3207,7 +3241,7 @@ static long sys_fchmodat2(long dirfd, uint64_t path, uint32_t mode, int flags)
         return -EINVAL;
     if (!user_path(path))
         return -EFAULT;
-    struct inode *ip;
+    struct path p;
     if (!*(const char *)path) {
         if (!(flags & AT_EMPTY_PATH))
             return -ENOENT;
@@ -3216,20 +3250,20 @@ static long sys_fchmodat2(long dirfd, uint64_t path, uint32_t mode, int flags)
             return -EBADF;
         if (!f->inode)
             return -EBADF;
-        ip = f->inode;
+        p = (struct path){ f->mnt, f->inode };
     } else {
-        struct inode *dir;
+        struct path dir;
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
             return r;
-        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
-                                          : fs_lookup(dir, (const char *)path, &ip);
+        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, &p)
+                                          : fs_lookup_path(dir, (const char *)path, &p);
         if (r < 0)
             return r;
     }
-    if ((ip->mode & S_IFMT) == S_IFLNK)
+    if ((p.ip->mode & S_IFMT) == S_IFLNK)
         return -EOPNOTSUPP;
-    return do_chmod(ip, mode);
+    return do_chmod(p, mode);
 }
 
 /* utime: the modification time (the access time is not kept) */
@@ -3237,10 +3271,11 @@ static long sys_utime(uint64_t path, uint64_t times)
 {
     if (!user_path(path))
         return -EFAULT;
-    struct inode *ip;
-    int r = fs_lookup(current->cwd, (const char *)path, &ip);
-    if (r < 0)
+    struct path p;
+    int r = fs_lookup_path(current->cwd, (const char *)path, &p);
+    if (r < 0 || (r = mount_writable(p)) < 0)
         return r;
+    struct inode *ip = p.ip;
     if (times) {
         if (!user_ok(times, 16))
             return -EFAULT;
@@ -3569,30 +3604,42 @@ static int xattr_name(uint64_t uname, char *name)
 }
 
 /* the file: path from dirfd (at_flags: AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH),
-   or with path 0 the file open as dirfd; a pipe or socket: *ip = 0 */
-static int xattr_file(long dirfd, uint64_t path, int at_flags, struct inode **ip)
+   or with path 0 the file open as dirfd; a pipe or socket: p->ip = 0 */
+static int xattr_path(long dirfd, uint64_t path, int at_flags, struct path *p)
 {
+    p->mnt = 0;
+    p->ip = 0;
     if (path && !user_path(path))
         return -EFAULT;
     if (!path || !*(const char *)path) {
         if (path && !(at_flags & AT_EMPTY_PATH))
             return -ENOENT;
         if ((int)dirfd == AT_FDCWD) {
-            *ip = current->cwd;
+            *p = current->cwd;
             return 0;
         }
         struct file *f = fd_get(dirfd);
         if (!f)
             return -EBADF;
-        *ip = f->kind == FILE_PIPE || f->kind == FILE_SOCKET ? 0 : f->inode;
-        return *ip || f->kind == FILE_PIPE || f->kind == FILE_SOCKET ? 0 : -EOPNOTSUPP;
+        p->mnt = f->mnt;
+        p->ip = f->kind == FILE_PIPE || f->kind == FILE_SOCKET ? 0 : f->inode;
+        return p->ip || f->kind == FILE_PIPE || f->kind == FILE_SOCKET ? 0 : -EOPNOTSUPP;
     }
-    struct inode *dir;
+    struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
-    return (at_flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, ip)
-                                            : fs_lookup(dir, (const char *)path, ip);
+    return (at_flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, p)
+                                            : fs_lookup_path(dir, (const char *)path, p);
+}
+
+/* the same, as an inode */
+static int xattr_file(long dirfd, uint64_t path, int at_flags, struct inode **ip)
+{
+    struct path p;
+    int r = xattr_path(dirfd, path, at_flags, &p);
+    *ip = p.ip;
+    return r;
 }
 
 /* security.capability: a version 2 value, or version 3 (taken as 2 when
@@ -3643,10 +3690,12 @@ static long do_setxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname,
         }
         size = (uint64_t)n;
     }
-    struct inode *ip;
-    r = xattr_file(dirfd, path, at_flags, &ip);
+    struct path p;
+    r = xattr_path(dirfd, path, at_flags, &p);
+    if (r == 0 && p.ip)
+        r = mount_writable(p);
     if (r == 0)
-        r = ip ? xattr_set(ip, name, v, size, flags) : xattr_anon(name, 1);
+        r = p.ip ? xattr_set(p.ip, name, v, size, flags) : xattr_anon(name, 1);
     kfree(v);
     return r;
 }
@@ -3709,10 +3758,10 @@ static long do_removexattr(long dirfd, uint64_t path, int at_flags, uint64_t una
     int r = xattr_name(uname, name);
     if (r < 0)
         return r;
-    struct inode *ip;
-    if ((r = xattr_file(dirfd, path, at_flags, &ip)) < 0)
+    struct path p;
+    if ((r = xattr_path(dirfd, path, at_flags, &p)) < 0 || (p.ip && (r = mount_writable(p)) < 0))
         return r;
-    return ip ? xattr_set(ip, name, 0, 0, 0) : xattr_anon(name, 1);
+    return p.ip ? xattr_set(p.ip, name, 0, 0, 0) : xattr_anon(name, 1);
 }
 
 /* the *xattrat calls: struct xattr_args { u64 value; u32 size, flags; } */
@@ -4006,19 +4055,19 @@ static long dispatch(struct trapframe *tf)
     case SYS_utimes:
     case SYS_futimesat:      return 0;
     case SYS_statfs: {
-        struct inode *ip = 0;
+        struct path p;
         if (!user_path(a0))
             return -EFAULT;
-        int r = fs_lookup(current->cwd, (const char *)a0, &ip);
+        int r = fs_lookup_path(current->cwd, (const char *)a0, &p);
         if (r < 0)
             return r;
-        return sys_statfs(ip, a1);
+        return sys_statfs(p, a1);
     }
     case SYS_fstatfs: {
         struct file *f = fd_get((long)a0);
         if (!f)
             return -EBADF;
-        return sys_statfs(f->inode, a1);
+        return sys_statfs((struct path){ f->mnt, f->inode }, a1);
     }
     case SYS_chroot:         return sys_chroot(a0);
     case SYS_mount:          return sys_mount(a0, a1, a2, a3, a4);

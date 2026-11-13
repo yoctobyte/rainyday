@@ -96,8 +96,7 @@ struct inode {
     /* a /proc magic link (/proc/<pid>/ns/uts): followed, it is this
        inode, not the path its text says */
     struct inode *(*magic)(struct inode *link);
-    struct inode *mounted;      /* a mount point: the mounted root */
-    struct inode *covers;       /* a mounted root: its mount point */
+    int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
 };
 
 struct dentry {
@@ -129,12 +128,21 @@ struct pipe;
 struct socket;
 struct tty;
 
+/* a place in the tree: an inode, and the mount it is seen through (one
+   directory can be seen through several: bind mounts, namespaces) */
+struct mount;
+struct path {
+    struct mount *mnt;          /* 0: whichever mount shows the inode (the kernel's own lookups) */
+    struct inode *ip;
+};
+
 struct file {
     int kind;
     int refs;
     int flags;                  /* open(2) flags */
     uint64_t off;
     struct inode *inode;        /* also for device nodes, for fstat */
+    struct mount *mnt;          /* the mount it was opened through (0: not by a path) */
     struct pipe *pipe;
     int pipe_write;             /* which end */
     struct socket *sock;
@@ -158,15 +166,20 @@ struct file {
 
 /* ramfs */
 void fs_init(void);
-struct inode *fs_root(void);                    /* "/" for the current process */
+struct path fs_ipath(struct inode *ip);         /* {0, ip}: the mount found when needed */
+struct path fs_root_path(void);                 /* "/" for the current process */
+struct inode *fs_root(void);                    /* its inode */
 struct inode *fs_rootfs(void);                  /* the RAM filesystem the kernel started on */
-struct inode *fs_instance(void);
-struct inode *fs_anon_file(uint32_t perm, const char *name);    /* memfd_create */                /* a new RAM filesystem's root */
-int fs_is_ancestor(struct inode *a, struct inode *b);   /* directory a is b or above it */
-int fs_lookup(struct inode *cwd, const char *path, struct inode **out);
-int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode **out);
-int fs_unlink(struct inode *cwd, const char *path);
-int fs_symlink(struct inode *cwd, const char *path, const char *target);
+struct inode *fs_instance(void);                /* a new RAM filesystem's root */
+struct inode *fs_anon_file(uint32_t perm, const char *name);    /* memfd_create */
+int fs_is_ancestor(struct inode *a, struct inode *b);   /* directory a is b or above it, in one filesystem */
+int fs_path_under(struct path p, struct path top);     /* p is top or below it, mounts crossed */
+int fs_lookup(struct path cwd, const char *path, struct inode **out);
+int fs_lookup_path(struct path cwd, const char *path, struct path *out);
+int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out);
+int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **out);
+int fs_unlink(struct path cwd, const char *path);
+int fs_symlink(struct path cwd, const char *path, const char *target);
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
 #define XATTR_CREATE    1
@@ -213,20 +226,36 @@ int acl_xattr_set(struct inode *ip, int type, const void *val, size_t size);
 int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range);   /* -EOPNOTSUPP */
 uint64_t fs_resident(struct inode *ip);  /* a RAM file's pages that exist */
 int fs_truncate(struct inode *ip, uint64_t size);
-int fs_path(struct inode *dir, char *buf, size_t n);   /* the absolute path of a directory */
-int fs_name(struct inode *ip, char *buf, size_t n);    /* any inode's path, if it has one */
-int fs_lookup_nofollow(struct inode *cwd, const char *path, struct inode **out);
-int fs_rmdir(struct inode *cwd, const char *path);
-int fs_link(struct inode *cwd, const char *oldpath, const char *newpath);
-int fs_rename(struct inode *cwd, const char *oldpath, const char *newpath);
-int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev);
+int fs_path(struct path dir, char *buf, size_t n);     /* the absolute path of a directory */
+int fs_inner_path(struct inode *ip, char *buf, size_t n);  /* its path in its own filesystem */
+int fs_name(struct mount *m, struct inode *ip, char *buf, size_t n);  /* any inode's path, if it has one */
+int fs_lookup_nofollow(struct path cwd, const char *path, struct inode **out);
+int fs_rmdir(struct path cwd, const char *path);
+int fs_link(struct path cwd, const char *oldpath, const char *newpath);
+int fs_rename(struct path cwd, const char *oldpath, const char *newpath);
+int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev);
 void fs_changed(struct inode *ip);              /* after a change to mode or times */
 int fs_ensure_pages(struct inode *ip, uint64_t npages);    /* room in ip->pages */
 /* a file page's frame (0: a hole); create: give a RAM file's hole a page */
 int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create);
 int fs_writeback(struct inode *ip);             /* mapped changes to the disk */
-int fs_mount(struct inode *where, struct inode *root);
-int fs_umount(struct inode *root);
+/* fs/mount.c: crossing mounts */
+struct mount *mount_on(struct mount *m, struct inode *ip);     /* the top one mounted at (m, ip) */
+struct path mount_down(struct path p);          /* through what is mounted there */
+int mount_up(struct path *p);                   /* a mount's root: to its mount point; 0: none */
+struct mount *mount_find(struct inode *ip);     /* a mount that shows ip */
+struct path mount_ns_root(void);                /* the namespace's "/" */
+int mount_shows(struct inode *root);            /* root is mounted somewhere */
+/* a mount's flags: the ST_ bits statfs reports */
+#define MNT_RDONLY     1
+#define MNT_NOSUID     2
+#define MNT_NODEV      4
+#define MNT_NOEXEC     8
+#define MNT_NOATIME    1024
+#define MNT_NODIRATIME 2048
+#define MNT_RELATIME   4096
+int mount_flags(struct mount *m);               /* m 0: none */
+int mount_writable(struct path p);              /* 0, or -EROFS */
 
 /* mount.c */
 long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data);
@@ -243,7 +272,8 @@ struct inode *mount_sysroot(void);
 void sysfs_init(void);
 void mount_shutdown(void);
 int mount_describe(char *buf, size_t n);
-int mount_statfs(struct inode *ip, void *out);  /* 1: filled in (a mounted filesystem) */
+int mount_statfs(struct path p, void *out);     /* 1: filled in (a mounted filesystem) */
+int mount_describe_info(char *buf, size_t n);   /* /proc/PID/mountinfo */
 
 /* initramfs: a cpio archive in the newc format */
 int initramfs_load(const void *archive, uint64_t size);

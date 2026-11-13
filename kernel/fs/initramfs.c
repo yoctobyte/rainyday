@@ -55,15 +55,15 @@ int initramfs_load(const void *archive, uint64_t size)
         int r;
         switch (mode & S_IFMT) {
         case S_IFDIR:
-            r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+            r = fs_create(fs_root_path(), name, (uint32_t)mode, &ip);
             if (r == -EEXIST)
                 r = 0;
             break;
         case S_IFREG:
-            r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+            r = fs_create(fs_root_path(), name, (uint32_t)mode, &ip);
             if (r == -EEXIST) {         /* a later entry replaces an earlier one */
-                fs_unlink(fs_root(), name);
-                r = fs_create(fs_root(), name, (uint32_t)mode, &ip);
+                fs_unlink(fs_root_path(), name);
+                r = fs_create(fs_root_path(), name, (uint32_t)mode, &ip);
             }
             if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
                 r = -ENOMEM;
@@ -79,10 +79,10 @@ int initramfs_load(const void *archive, uint64_t size)
                 return -ENAMETOOLONG;
             memcpy(target, base + data, fsize);
             target[fsize] = 0;
-            r = fs_symlink(fs_root(), name, target);
+            r = fs_symlink(fs_root_path(), name, target);
             if (r == -EEXIST) {
-                fs_unlink(fs_root(), name);
-                r = fs_symlink(fs_root(), name, target);
+                fs_unlink(fs_root_path(), name);
+                r = fs_symlink(fs_root_path(), name, target);
             }
             break;
         }
@@ -95,7 +95,7 @@ int initramfs_load(const void *archive, uint64_t size)
         }
         if ((mode & S_IFMT) == S_IFDIR || (mode & S_IFMT) == S_IFREG || (mode & S_IFMT) == S_IFLNK) {
             struct inode *e;
-            if (fs_lookup_nofollow(fs_root(), name, &e) == 0)
+            if (fs_lookup_nofollow(fs_root_path(), name, &e) == 0)
                 e->uid = uid, e->gid = gid;
         }
     }

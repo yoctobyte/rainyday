@@ -1,24 +1,47 @@
 /* Gibux: the mount table; mount, umount, chroot, sync, statfs.
-   The kernel starts on a RAM filesystem (rootfs) with devtmpfs on /dev,
-   devpts on /dev/pts and proc on /proc, each a RAM filesystem of its own.
-   tmpfs makes a new one; ext2 mounts the one disk. Any of them can be moved
-   (MS_MOVE), also onto "/", which is how an initramfs hands over to a disk
-   (switch_root) and how root= boots from one. */
+   The kernel starts on a RAM filesystem (rootfs), the root mount, with
+   devtmpfs on /dev, devpts on /dev/pts and proc on /proc, each a RAM
+   filesystem of its own. tmpfs makes a new one; ext2 mounts the one disk.
+   Any of them can be moved (MS_MOVE), also onto "/", which is how an
+   initramfs hands over to a disk (switch_root) and how root= boots from
+   one.
+
+   A mount is a filesystem's root shown at a place in another mount: its
+   parent and its mount point there. A place in the tree is a path, a
+   mount and an inode seen through it (fs.h): walking into a mount point
+   goes to the root of what is mounted on it, the topmost when there are
+   several; ".." from a mount's root goes to its mount point first. */
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
+#include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../dev/blk.h"
 #include "../mm.h"
 #include "../panic.h"
+#include "../ns.h"
 
-#define MS_RDONLY  1
-#define MS_REMOUNT 32
-#define MS_BIND    4096
-#define MS_MOVE    8192
+#define MS_RDONLY      1
+#define MS_NOSUID      2
+#define MS_NODEV       4
+#define MS_NOEXEC      8
+#define MS_REMOUNT     32
+#define MS_NOATIME     1024
+#define MS_NODIRATIME  2048
+#define MS_BIND        4096
+#define MS_MOVE        8192
+#define MS_REC         16384
+#define MS_UNBINDABLE  (1 << 17)
+#define MS_PRIVATE     (1 << 18)
+#define MS_SLAVE       (1 << 19)
+#define MS_SHARED      (1 << 20)
+#define MS_RELATIME    (1 << 21)
+#define MS_STRICTATIME (1 << 24)
+#define MS_PROPAGATION (MS_UNBINDABLE | MS_PRIVATE | MS_SLAVE | MS_SHARED)
+#define MNT_ATIME      (MNT_NOATIME | MNT_NODIRATIME | MNT_RELATIME)
 #define MNT_FORCE  1
 #define MNT_DETACH 2
 
@@ -29,7 +52,7 @@ int ext2_readonly(void);
 int ext2_statfs(uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
-enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE };
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS };
 
 static const struct {
     const char *name;
@@ -40,19 +63,28 @@ static const struct {
     { "proc", K_PROC, 0x9FA0 }, { "devtmpfs", K_DEVTMPFS, 0x01021994 },
     { "devpts", K_DEVPTS, 0x1CD1 }, { "tmpfs", K_TMPFS, 0x01021994 },
     { "ramfs", K_TMPFS, 0x858458F6 }, { "sysfs", K_SYSFS, 0x62656572 },
-    { "mqueue", K_MQUEUE, 0x19800202 },
+    { "mqueue", K_MQUEUE, 0x19800202 }, { "rootfs", K_ROOTFS, 0x01021994 },
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
-#define NMOUNT 32
-static struct mount {
-    int used;
+struct mount {
+    struct mount *next;                 /* every mount, in no order */
+    int id;
     uint64_t seq;                       /* mount order, for /proc/mounts */
+    struct mount *parent;               /* the mount it is on; itself: the root mount */
+    struct inode *where;                /* its mount point, in parent */
+    struct inode *root;                 /* what it shows */
     int type;                           /* index into types[] */
-    int ro;
+    int flags;                          /* MNT_*: this mount's, not the filesystem's */
+    struct ns *ns;                      /* the mount namespace it is in */
+    struct mount *copy;                 /* (while a namespace is copied: its copy) */
     char src[64];
-    struct inode *root;                 /* covers its mount point while mounted */
-} mounts[NMOUNT];
+};
+
+static struct mount *mounts;            /* all of them, in every namespace */
+static struct mount *rootmnt;           /* rootfs: the RAM filesystem the kernel started on */
+static uint64_t next_seq = 1;
+static int next_id = 1;
 
 /* the kernel's own filesystems: they exist from boot, mounted or not */
 static struct inode *devroot, *ptsroot, *procroot, *sysroot;
@@ -62,7 +94,49 @@ struct inode *mount_ptsroot(void)  { return ptsroot; }
 struct inode *mount_procroot(void) { return procroot; }
 struct inode *mount_sysroot(void)  { return sysroot; }
 
-static uint64_t next_seq = 1;
+/* the caller's mount namespace, and the mount at the bottom of it */
+static struct ns *cur_ns(void)
+{
+    return ns_of(current, NS_MNT);
+}
+
+static struct mount *ns_root(void)
+{
+    struct mount *r = cur_ns()->mnt.root;
+    return r ? r : rootmnt;
+}
+
+int mount_flags(struct mount *m)
+{
+    return m ? m->flags : 0;
+}
+
+int mount_writable(struct path p)
+{
+    struct mount *m = p.mnt ? p.mnt : mount_find(p.ip);
+    return m && (m->flags & MNT_RDONLY) ? -EROFS : 0;
+}
+
+/* mount(2)'s flags as a mount's (relatime unless told otherwise) */
+static int mnt_flags(uint64_t ms)
+{
+    int f = 0;
+    if (ms & MS_RDONLY)
+        f |= MNT_RDONLY;
+    if (ms & MS_NOSUID)
+        f |= MNT_NOSUID;
+    if (ms & MS_NODEV)
+        f |= MNT_NODEV;
+    if (ms & MS_NOEXEC)
+        f |= MNT_NOEXEC;
+    if (ms & MS_NOATIME)
+        f |= MNT_NOATIME;
+    if (ms & MS_NODIRATIME)
+        f |= MNT_NODIRATIME;
+    if (!(ms & (MS_NOATIME | MS_STRICTATIME)))
+        f |= MNT_RELATIME;
+    return f;
+}
 
 static int type_of(const char *name)
 {
@@ -72,20 +146,90 @@ static int type_of(const char *name)
     return -1;
 }
 
-static struct mount *mount_of_root(struct inode *root)
+/* ---- crossing mounts ---- */
+
+/* the mount most recently put at (m, ip), or 0 */
+struct mount *mount_on(struct mount *m, struct inode *ip)
 {
-    for (int i = 0; i < NMOUNT; i++)
-        if (mounts[i].used && mounts[i].root == root)
-            return &mounts[i];
+    struct mount *top = 0;
+    if (!m || !ip->mountpoint)
+        return 0;
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c != m && c->parent == m && c->where == ip && (!top || c->seq > top->seq))
+            top = c;
+    return top;
+}
+
+struct path mount_down(struct path p)
+{
+    struct mount *c;
+    while ((c = mount_on(p.mnt, p.ip)) != 0) {
+        p.mnt = c;
+        p.ip = c->root;
+    }
+    return p;
+}
+
+int mount_up(struct path *p)
+{
+    struct mount *m = p->mnt;
+    if (!m || p->ip != m->root || m->parent == m)
+        return 0;
+    p->ip = m->where;
+    p->mnt = m->parent;
+    return 1;
+}
+
+/* ip is root or below it in root's filesystem */
+static int in_tree(struct inode *root, struct inode *ip)
+{
+    if (root->sb != ip->sb || root->dev != ip->dev)
+        return 0;
+    for (int n = 0; n < 4096; n++) {
+        if (ip == root)
+            return 1;
+        if (!ip->parent || ip->parent == ip)
+            return 0;
+        ip = ip->parent;
+    }
     return 0;
 }
 
-/* the mount a file is on: same superblock and device number as its root */
-static struct mount *mount_of(struct inode *ip)
+/* a mount that shows ip (the most recent of several): for the kernel's own
+   lookups, which start from an inode */
+struct mount *mount_find(struct inode *ip)
 {
-    for (int i = 0; i < NMOUNT; i++)
-        if (mounts[i].used && mounts[i].root->sb == ip->sb && mounts[i].root->dev == ip->dev)
-            return &mounts[i];
+    struct mount *best = 0;
+    struct ns *ns = cur_ns();
+    for (int any = 0; any < 2 && !best; any++)     /* the caller's namespace first */
+        for (struct mount *m = mounts; m; m = m->next)
+            if ((any || m->ns == ns) && (!best || m->seq > best->seq) && in_tree(m->root, ip))
+                best = m;
+    return best;
+}
+
+struct path mount_ns_root(void)
+{
+    if (!rootmnt)
+        return fs_ipath(fs_rootfs());   /* (booting: no mounts yet) */
+    struct mount *r = ns_root();
+    struct path p = { r, r->root };
+    return mount_down(p);
+}
+
+int mount_shows(struct inode *root)
+{
+    for (struct mount *m = mounts; m; m = m->next)
+        if (m->root == root)
+            return 1;
+    return 0;
+}
+
+static struct mount *mount_of_root(struct inode *root)
+{
+    for (struct mount *m = mounts; m; m = m->next)
+        if (m->root == root)
+            return m;
     return 0;
 }
 
@@ -99,74 +243,82 @@ int mount_keeps_xattrs(struct inode *ip)
     for (unsigned i = 0; i < sizeof own / sizeof own[0]; i++)
         if (own[i] && own[i]->dev == ip->dev)
             return 0;
-    struct mount *m = mount_of(ip);     /* (ramfs, as such, keeps none) */
-    return !m || ((types[m->type].kind == K_TMPFS || types[m->type].kind == K_DEVTMPFS) &&
-                  types[m->type].magic != 0x858458F6);
-}
-
-static int attach(struct inode *where, struct inode *root, int type, const char *src, int ro)
-{
-    struct mount *m = 0;
-    for (int i = 0; i < NMOUNT && !m; i++)
-        if (!mounts[i].used)
-            m = &mounts[i];
+    struct mount *m = mount_find(ip);   /* (ramfs, as such, keeps none) */
     if (!m)
-        return -ENOMEM;
-    int r = fs_mount(where, root);
-    if (r < 0)
-        return r;
-    m->used = 1;
-    m->seq = next_seq++;
-    m->type = type;
-    m->ro = ro;
-    m->root = root;
-    ksnprintf(m->src, sizeof m->src, "%s", src);
-    return 0;
+        return 1;
+    int kind = types[m->type].kind;
+    return kind == K_ROOTFS || ((kind == K_TMPFS || kind == K_DEVTMPFS) && types[m->type].magic != 0x858458F6);
 }
 
-/* boot: dev, proc and tmp on the RAM root, with the kernel's filesystems */
-void mount_init(void)
+/* ---- the table ---- */
+
+static struct mount *attach(struct path where, struct inode *root, int type, const char *src, int flags,
+                            int *err)
 {
-    struct inode *rootfs = fs_rootfs(), *ip;
-    fs_create(rootfs, "dev", S_IFDIR | 0755, &ip);
-    fs_create(rootfs, "proc", S_IFDIR | 0555, &ip);
-    fs_create(rootfs, "tmp", S_IFDIR | 01777, &ip);
-    devroot = fs_instance();
-    ptsroot = fs_instance();
-    procroot = fs_instance();
-    sysroot = fs_instance();            /* mounted by init, as on Linux */
-    if (!devroot || !ptsroot || !procroot || !sysroot)
-        panic("mount: out of memory");
-    procroot->mode = S_IFDIR | 0555;
-    sysroot->mode = S_IFDIR | 0555;
-    mqueue_init();
-    fs_create(devroot, "pts", S_IFDIR | 0755, &ip);
-    if (fs_lookup(rootfs, "dev", &ip) < 0 || attach(ip, devroot, type_of("devtmpfs"), "devtmpfs", 0) < 0 ||
-        fs_lookup(devroot, "pts", &ip) < 0 || attach(ip, ptsroot, type_of("devpts"), "devpts", 0) < 0 ||
-        fs_lookup(rootfs, "proc", &ip) < 0 || attach(ip, procroot, type_of("proc"), "proc", 0) < 0)
-        panic("mount: cannot mount /dev, /dev/pts and /proc");
+    /* a directory on a directory, anything else on anything else */
+    if (((where.ip->mode & S_IFMT) == S_IFDIR) != ((root->mode & S_IFMT) == S_IFDIR)) {
+        *err = -ENOTDIR;
+        return 0;
+    }
+    if (!where.mnt)
+        where.mnt = mount_find(where.ip);
+    struct mount *m = kzalloc(sizeof *m);
+    if (!m || !where.mnt) {
+        kfree(m);
+        *err = m ? -EINVAL : -ENOMEM;
+        return 0;
+    }
+    m->id = next_id++;
+    m->seq = next_seq++;
+    m->parent = where.mnt;
+    m->where = where.ip;
+    m->root = root;
+    m->type = type;
+    m->flags = flags;
+    m->ns = where.mnt->ns;
+    ksnprintf(m->src, sizeof m->src, "%s", src);
+    where.ip->mountpoint++;
+    m->next = mounts;
+    mounts = m;
+    return m;
 }
 
-static void resequence(struct mount *m);
-
+/* m is no longer mounted. Its memory stays: an open file, a working
+   directory or a root may still name it (umount -l, -f); it is then a
+   tree of its own, with nothing above its root. */
 static void detach(struct mount *m)
 {
-    fs_umount(m->root);
-    m->used = 0;
+    m->where->mountpoint--;
+    for (struct mount **pp = &mounts; *pp; pp = &(*pp)->next)
+        if (*pp == m) {
+            *pp = m->next;
+            break;
+        }
+    m->parent = m;
+    m->where = m->root;
 }
 
-static int move(struct mount *m, struct inode *where)
+/* m and everything on it (umount -l): the deepest first */
+static void detach_tree(struct mount *m)
 {
-    if (fs_is_ancestor(m->root, where))
-        return -EINVAL;                 /* into itself */
-    struct inode *old = m->root->covers;
-    fs_umount(m->root);
-    int r = fs_mount(where, m->root);
-    if (r < 0) {
-        fs_mount(old, m->root);
-        return r;
+    for (int again = 1; again;) {
+        again = 0;
+        for (struct mount *c = mounts; c; c = c->next)
+            if (c != m && c->parent == m) {
+                detach_tree(c);
+                again = 1;
+                break;
+            }
     }
-    resequence(m);
+    detach(m);
+}
+
+/* c is on m, or on something on it */
+static int beneath(struct mount *c, struct mount *m)
+{
+    for (int n = 0; n < 4096 && c->parent != c; n++, c = c->parent)
+        if (c->parent == m)
+            return 1;
     return 0;
 }
 
@@ -177,16 +329,132 @@ static void resequence(struct mount *m)
     uint64_t base = m->seq;
     for (uint64_t after = 0;;) {
         struct mount *n = 0;
-        for (int i = 0; i < NMOUNT; i++)
-            if (mounts[i].used && &mounts[i] != m && mounts[i].root->covers &&
-                mounts[i].seq > after && mounts[i].seq <= base &&
-                fs_is_ancestor(m->root, mounts[i].root->covers) && (!n || mounts[i].seq < n->seq))
-                n = &mounts[i];
+        for (struct mount *c = mounts; c; c = c->next)
+            if (c != m && c->seq > after && c->seq <= base && beneath(c, m) && (!n || c->seq < n->seq))
+                n = c;
         if (!n)
             break;
         after = n->seq;
         n->seq = next_seq++;
     }
+}
+
+static int move(struct mount *m, struct path where)
+{
+    if (!where.mnt)
+        where.mnt = mount_find(where.ip);
+    if (!where.mnt || where.mnt == m || beneath(where.mnt, m))
+        return -EINVAL;                 /* into itself */
+    if ((where.ip->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    m->where->mountpoint--;
+    m->parent = where.mnt;
+    m->where = where.ip;
+    where.ip->mountpoint++;
+    resequence(m);
+    return 0;
+}
+
+/* ---- mount namespaces ---- */
+
+static struct mount *next_after(uint64_t after);
+
+/* a new namespace's mounts: a copy of from's, made in the order from's
+   were; its bottom mount, or 0 */
+struct mount *mount_ns_copy(struct ns *from, struct ns *to)
+{
+    struct mount *old = from->mnt.root ? from->mnt.root : rootmnt;
+    for (struct mount *c = mounts; c; c = c->next)
+        c->copy = 0;
+    struct mount *r = kzalloc(sizeof *r);
+    if (!r)
+        return 0;
+    *r = *old;
+    r->id = next_id++;
+    r->seq = next_seq++;
+    r->parent = r;
+    r->ns = to;
+    r->copy = 0;
+    r->next = mounts;
+    mounts = r;
+    old->copy = r;
+    /* parents before what is on them: passes in mount order until all are */
+    for (int progress = 1; progress;) {
+        progress = 0;
+        for (struct mount *c = next_after(0); c; c = next_after(c->seq)) {
+            if (c->ns != from || c->copy || !c->parent->copy)
+                continue;
+            int err = 0;
+            struct mount *n = attach((struct path){ c->parent->copy, c->where }, c->root, c->type,
+                                     c->src, c->flags, &err);
+            if (!n) {
+                detach_tree(r);
+                return 0;
+            }
+            c->copy = n;
+            progress = 1;
+        }
+    }
+    return r;
+}
+
+/* a namespace gone: its mounts go (open files keep theirs) */
+void mount_ns_free(struct ns *ns)
+{
+    if (ns->mnt.root)
+        detach_tree(ns->mnt.root);
+    ns->mnt.root = 0;
+}
+
+/* a place in the namespace just copied: the same place in the copy */
+void mount_ns_translate(struct path *p)
+{
+    if (p->mnt && p->mnt->copy)
+        p->mnt = p->mnt->copy;
+}
+
+/* boot: dev, proc and tmp on the RAM root, with the kernel's filesystems */
+void mount_init(void)
+{
+    struct inode *rootfs = fs_rootfs(), *ip;
+    rootmnt = kzalloc(sizeof *rootmnt);
+    if (!rootmnt)
+        panic("mount: out of memory");
+    rootmnt->id = next_id++;
+    rootmnt->seq = next_seq++;
+    rootmnt->parent = rootmnt;
+    rootmnt->where = rootmnt->root = rootfs;
+    rootmnt->type = type_of("rootfs");
+    rootmnt->flags = MNT_RELATIME;
+    rootmnt->ns = ns_of(0, NS_MNT);     /* the first namespace */
+    rootmnt->ns->mnt.root = rootmnt;
+    ksnprintf(rootmnt->src, sizeof rootmnt->src, "rootfs");
+    mounts = rootmnt;
+    struct path rp = { rootmnt, rootfs };
+    fs_create(rp, "dev", S_IFDIR | 0755, &ip);
+    fs_create(rp, "proc", S_IFDIR | 0555, &ip);
+    fs_create(rp, "tmp", S_IFDIR | 01777, &ip);
+    devroot = fs_instance();
+    ptsroot = fs_instance();
+    procroot = fs_instance();
+    sysroot = fs_instance();            /* mounted by init, as on Linux */
+    if (!devroot || !ptsroot || !procroot || !sysroot)
+        panic("mount: out of memory");
+    procroot->mode = S_IFDIR | 0555;
+    sysroot->mode = S_IFDIR | 0555;
+    mqueue_init();
+    fs_create(fs_ipath(devroot), "pts", S_IFDIR | 0755, &ip);
+    struct mount *dev = 0;
+    struct path at;
+    int err = 0;
+    if (fs_lookup_path(rp, "dev", &at) < 0 ||
+        !(dev = attach(at, devroot, type_of("devtmpfs"), "devtmpfs", MNT_RELATIME, &err)) ||
+        fs_lookup(fs_ipath(devroot), "pts", &ip) < 0 ||
+        !attach((struct path){ dev, ip }, ptsroot, type_of("devpts"), "devpts",
+                MNT_RELATIME, &err) ||
+        fs_lookup_path(rp, "proc", &at) < 0 ||
+        !attach(at, procroot, type_of("proc"), "proc", MNT_RELATIME, &err))
+        panic("mount: cannot mount /dev, /dev/pts and /proc");
 }
 
 /* root=: the disk's ext2 filesystem becomes "/", devtmpfs moves onto its /dev
@@ -204,18 +472,20 @@ int mount_root(const char *src, int ro)
         return r;
     }
     ro = ro || ext2_readonly();
-    r = attach(fs_rootfs(), root, type_of(ext2_kind()), src, ro);
-    if (r < 0) {
+    struct path rp = { rootmnt, rootmnt->root };
+    struct mount *em = attach(rp, root, type_of(ext2_kind()), src, (ro ? MNT_RDONLY : 0) | MNT_RELATIME, &r);
+    if (!em) {
         ext2_umount(1);
         return r;
     }
-    struct inode *ip;
     detach(mount_of_root(procroot));
-    struct mount *dev = mount_of_root(devroot);
-    if (fs_lookup(root, "dev", &ip) == 0 && (ip->mode & S_IFMT) == S_IFDIR)
-        move(dev, ip);
+    struct mount *dev = mount_of_root(devroot), *pts = mount_of_root(ptsroot);
+    struct path at;
+    if (fs_lookup_path((struct path){ em, root }, "dev", &at) == 0 && at.mnt == em &&
+        (at.ip->mode & S_IFMT) == S_IFDIR)
+        move(dev, at);
     else
-        detach(mount_of_root(ptsroot)), detach(dev);
+        detach(pts), detach(dev);
     kprintf("gibux: root is %s (%s%s)\n", src, ext2_kind(), ro ? ", read-only" : "");
     return 0;
 }
@@ -225,72 +495,151 @@ static int ustr(uint64_t va, size_t max)
     return va && uvm_string_ok(current, va, max);
 }
 
-/* something under root in use: a working directory, a root, an open file,
-   or another mount */
-static int busy(struct inode *root)
+/* something on m in use: a working directory, a root, an open file, or
+   another mount */
+static int busy(struct mount *m)
 {
-    for (int i = 0; i < NMOUNT; i++)
-        if (mounts[i].used && mounts[i].root != root && mounts[i].root->covers &&
-            fs_is_ancestor(root, mounts[i].root->covers))
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c != m && beneath(c, m))
             return 1;
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED)
             continue;
-        if ((p->cwd && fs_is_ancestor(root, p->cwd)) || (p->root && fs_is_ancestor(root, p->root)))
+        if (p->cwd.mnt == m || p->root.mnt == m)
             return 1;
         if (!p->fdt)
             continue;
         for (int fd = 0; fd < NFILE; fd++) {
             struct file *f = p->fdt->files[fd];
             struct inode *ip = f && f->kind != FILE_MQUEUE ? f->inode : 0;  /* (the kernel's mount) */
-            if (!ip || ip->sb != root->sb || ip->dev != root->dev)
+            if (!ip)
                 continue;
-            if ((ip->mode & S_IFMT) == S_IFDIR ? fs_is_ancestor(root, ip) : 1)
+            if (f->mnt ? f->mnt == m : (ip->sb == m->root->sb && ip->dev == m->root->dev &&
+                                        ((ip->mode & S_IFMT) != S_IFDIR || in_tree(m->root, ip))))
                 return 1;
         }
     }
     return 0;
 }
 
+/* the mounts on src beneath root (MS_REC), copied onto dst, in the order
+   they were made; those made from before is the copy's own */
+static int copy_below(struct mount *src, struct inode *root, struct mount *dst, uint64_t before)
+{
+    for (uint64_t after = 0;;) {
+        struct mount *c = 0;
+        for (struct mount *k = mounts; k; k = k->next)
+            if (k->parent == src && k != src && k->seq > after && k->seq < before &&
+                in_tree(root, k->where) && (!c || k->seq < c->seq))
+                c = k;
+        if (!c)
+            return 0;
+        after = c->seq;
+        int err = 0;
+        struct mount *n = attach((struct path){ dst, c->where }, c->root, c->type, c->src, c->flags, &err);
+        if (!n)
+            return err;
+        if ((err = copy_below(c, c->root, n, before)) < 0)
+            return err;
+    }
+}
+
+/* MS_BIND: what is at from, seen at where too (with MS_REC, the mounts
+   below it as well); the new mount has from's mount's flags */
+static int bind(struct path from, struct path where, int rec)
+{
+    if (!from.mnt)
+        return -EINVAL;
+    uint64_t before = next_seq;
+    int err = 0;
+    struct mount *m = attach(where, from.ip, from.mnt->type, from.mnt->src, from.mnt->flags, &err);
+    if (!m)
+        return err;
+    if (rec && (err = copy_below(from.mnt, from.ip, m, before)) < 0) {
+        detach_tree(m);
+        return err;
+    }
+    return 0;
+}
+
+/* tmpfs's "mode=": its root's permissions, in octal */
+static uint32_t opt_mode(const char *data, uint32_t dflt)
+{
+    for (const char *o = data; o && *o;) {
+        if (strncmp(o, "mode=", 5) == 0) {
+            uint32_t m = 0;
+            const char *d = o + 5;
+            while (*d >= '0' && *d <= '7')
+                m = m * 8 + (uint32_t)(*d++ - '0');
+            if (d > o + 5 && (!*d || *d == ','))
+                return m & 07777;
+        }
+        while (*o && *o != ',')
+            o++;
+        if (*o == ',')
+            o++;
+    }
+    return dflt;
+}
+
 long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data)
 {
-    (void)data;
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (!ustr(target, 4096))
         return -EFAULT;
-    struct inode *where;
-    int r = fs_lookup(current->cwd, (const char *)target, &where);
+    struct path where;
+    int r = fs_lookup_path(current->cwd, (const char *)target, &where);
     if (r < 0)
         return r;
-    if ((where->mode & S_IFMT) != S_IFDIR)
-        return -ENOTDIR;
     if (flags & MS_REMOUNT) {
-        struct mount *m = mount_of_root(where);
-        if (!m)
+        /* the mount's flags, all of them anew (the access-time ones kept
+           unless given); without MS_BIND, as Linux, also the filesystem's
+           options, of which there are none to change here */
+        struct mount *m = where.mnt;
+        if (!m || where.ip != m->root)
             return -EINVAL;
-        return 0;                       /* options stay as they were */
+        int f = mnt_flags(flags);
+        if (!(flags & (MS_NOATIME | MS_NODIRATIME | MS_RELATIME | MS_STRICTATIME)))
+            f = (f & ~MNT_ATIME) | (m->flags & MNT_ATIME);
+        if (!(flags & MS_BIND) && types[m->type].kind == K_EXT2 && ext2_readonly())
+            f |= MNT_RDONLY;            /* (the disk is read-only) */
+        m->flags = f;
+        return 0;
+    }
+    if (flags & MS_PROPAGATION) {
+        /* shared, slave, private, unbindable: taken; every mount here is
+           private (nothing propagates) */
+        if (!where.mnt || where.ip != where.mnt->root)
+            return -EINVAL;
+        return 0;
     }
     if (!ustr(src, 4096))
         return -EFAULT;
     if (flags & MS_MOVE) {
-        struct inode *from;
-        if ((r = fs_lookup(current->cwd, (const char *)src, &from)) < 0)
+        struct path from;
+        if ((r = fs_lookup_path(current->cwd, (const char *)src, &from)) < 0)
             return r;
-        struct mount *m = mount_of_root(from);
-        if (!m)
-            return -EINVAL;
-        return move(m, where);
+        if (from.ip != from.mnt->root || from.mnt->parent == from.mnt)
+            return -EINVAL;             /* (a namespace's bottom mount stays) */
+        return move(from.mnt, where);
     }
-    if (flags & MS_BIND)
-        return -EINVAL;                 /* a directory is mounted in one place only */
+    if (flags & MS_BIND) {
+        struct path from;
+        if ((r = fs_lookup_path(current->cwd, (const char *)src, &from)) < 0)
+            return r;
+        return bind(from, where, (flags & MS_REC) != 0);
+    }
+    if ((where.ip->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
     if (!ustr(type, 64))
         return -EFAULT;
     int t = type_of((const char *)type);
-    if (t < 0)
+    if (t < 0 || types[t].kind == K_ROOTFS)
         return -ENODEV;
-    int ro = (flags & MS_RDONLY) != 0;
+    const char *opts = data && ustr(data, 4096) ? (const char *)data : 0;
+    int f = mnt_flags(flags);
     struct inode *root;
     switch (types[t].kind) {
     case K_EXT2: {
@@ -301,26 +650,28 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
             return -ENOTBLK;
         if (dev->rdev != DEV_VDA || !blk_present())
             return -ENXIO;
-        if ((r = ext2_mount(ro, &root)) < 0)
+        for (struct mount *m = mounts; m; m = m->next)
+            if (types[m->type].kind == K_EXT2)
+                return -EBUSY;          /* one disk, mounted once (bind it elsewhere) */
+        if ((r = ext2_mount(f & MNT_RDONLY, &root)) < 0)
             return r;
-        if ((r = attach(where, root, t, (const char *)src, ro || ext2_readonly())) < 0)
+        if (!attach(where, root, t, (const char *)src, f | (ext2_readonly() ? MNT_RDONLY : 0), &r)) {
             ext2_umount(1);
-        return r;
+            return r;
+        }
+        return 0;
     }
     case K_TMPFS:
         root = fs_instance();
         if (!root)
             return -ENOMEM;
-        root->mode = S_IFDIR | 01777;
-        return attach(where, root, t, (const char *)src, ro);
+        root->mode = S_IFDIR | opt_mode(opts, 01777);
+        return attach(where, root, t, (const char *)src, f, &r) ? 0 : r;
     default:
+        /* the kernel's own: one filesystem, mounted wherever asked */
         root = types[t].kind == K_PROC ? procroot : types[t].kind == K_DEVPTS ? ptsroot :
                types[t].kind == K_SYSFS ? sysroot : types[t].kind == K_MQUEUE ? mqueue_root() : devroot;
-        if (where == root)
-            return 0;                   /* already there */
-        if (root->covers)
-            return -EBUSY;              /* mounted elsewhere: move it instead */
-        return attach(where, root, t, (const char *)src, ro);
+        return attach(where, root, t, (const char *)src, f, &r) ? 0 : r;
     }
 }
 
@@ -330,19 +681,27 @@ long sys_umount(uint64_t target, int flags)
         return -EPERM;
     if (!ustr(target, 4096))
         return -EFAULT;
-    struct inode *ip;
-    int r = fs_lookup(current->cwd, (const char *)target, &ip);
+    struct path p;
+    int r = fs_lookup_path(current->cwd, (const char *)target, &p);
     if (r < 0)
         return r;
-    struct mount *m = mount_of_root(ip);
-    if (!m || !ip->covers)
+    struct mount *m = p.mnt;
+    if (!m || p.ip != m->root || m->parent == m)
         return -EINVAL;
     int force = flags & (MNT_FORCE | MNT_DETACH);
-    if (!force && busy(ip))
+    if (!force && busy(m))
         return -EBUSY;
-    if (types[m->type].kind == K_EXT2 && (r = ext2_umount(force)) < 0)
-        return r;
-    detach(m);
+    if (types[m->type].kind == K_EXT2) {   /* the disk's last mount: it goes */
+        int left = 0;
+        for (struct mount *c = mounts; c; c = c->next)
+            left |= c != m && types[c->type].kind == K_EXT2;
+        if (!left && (r = ext2_umount(force)) < 0)
+            return r;
+    }
+    if (flags & MNT_DETACH)
+        detach_tree(m);
+    else
+        detach(m);
     /* a tmpfs's contents go with it; open files keep their inodes */
     return 0;
 }
@@ -358,41 +717,43 @@ long sys_pivot_root(uint64_t unew, uint64_t uold)
         return -EPERM;
     if (!ustr(unew, 4096) || !ustr(uold, 4096))
         return -EFAULT;
-    struct inode *nroot, *put_old;
+    struct path nroot, put_old;
     int r;
-    if ((r = fs_lookup(current->cwd, (const char *)unew, &nroot)) < 0 ||
-        (r = fs_lookup(current->cwd, (const char *)uold, &put_old)) < 0)
+    if ((r = fs_lookup_path(current->cwd, (const char *)unew, &nroot)) < 0 ||
+        (r = fs_lookup_path(current->cwd, (const char *)uold, &put_old)) < 0)
         return r;
-    if ((nroot->mode & S_IFMT) != S_IFDIR || (put_old->mode & S_IFMT) != S_IFDIR)
+    if ((nroot.ip->mode & S_IFMT) != S_IFDIR || (put_old.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    struct inode *root = current->root ? current->root : fs_rootfs();
-    while (root->mounted)
-        root = root->mounted;
+    struct path root = fs_root_path();
+    struct mount *old = root.mnt, *nm = nroot.mnt;
     /* Linux's checks, in its order: nothing on the root's own mount */
-    struct mount *old = mount_of_root(root), *nm = mount_of_root(nroot);
-    struct mount *on_new = mount_of(nroot), *on_old = mount_of(put_old);
-    if (old && (on_new == old || on_old == old))
+    int ramroot = types[old->type].kind == K_ROOTFS;
+    if (!ramroot && (nroot.mnt == old || put_old.mnt == old))
         return -EBUSY;
-    if (!old || !root->covers)
+    if (ramroot || root.ip != old->root)
         return -EINVAL;                 /* the root is not a mount */
-    if (!nm || !nroot->covers)
+    if (nroot.ip != nm->root || nm->parent == nm)
         return -EINVAL;                 /* nor is new_root */
-    if (put_old->mounted || !fs_is_ancestor(nroot, put_old))
+    if (!fs_path_under(put_old, nroot))
         return -EINVAL;                 /* put_old: under new_root */
-    if (!fs_is_ancestor(root, nroot))
+    if (!fs_path_under(nroot, root))
         return -EINVAL;                 /* new_root: reachable from the root */
-    struct inode *where = root->covers;
-    fs_umount(nroot);
-    fs_umount(root);
-    if ((r = fs_mount(where, nroot)) < 0 || (r = fs_mount(put_old, root)) < 0)
-        return r;
+    struct path where = { old->parent, old->where };
+    nm->where->mountpoint--;            /* new_root where the root was */
+    nm->parent = where.mnt;
+    nm->where = where.ip;
+    where.ip->mountpoint++;
+    old->where->mountpoint--;           /* the old root on put_old */
+    old->parent = put_old.mnt;
+    old->where = put_old.ip;
+    put_old.ip->mountpoint++;
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED)
             continue;
-        if (p->root == root)
+        if (p->root.mnt == old && p->root.ip == old->root)
             p->root = nroot;
-        if (p->cwd == root)
+        if (p->cwd.mnt == old && p->cwd.ip == old->root)
             p->cwd = nroot;
     }
     nm->seq = old->seq;                 /* first, where the root was */
@@ -406,13 +767,13 @@ long sys_chroot(uint64_t path)
         return -EPERM;
     if (!ustr(path, 4096))
         return -EFAULT;
-    struct inode *ip;
-    int r = fs_lookup(current->cwd, (const char *)path, &ip);
+    struct path p;
+    int r = fs_lookup_path(current->cwd, (const char *)path, &p);
     if (r < 0)
         return r;
-    if ((ip->mode & S_IFMT) != S_IFDIR)
+    if ((p.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    current->root = ip;
+    current->root = p;
     return 0;
 }
 
@@ -429,11 +790,38 @@ long sys_sync(void)
 void mount_shutdown(void)
 {
     sys_sync();
-    for (int i = 0; i < NMOUNT; i++)
-        if (mounts[i].used && types[mounts[i].type].kind == K_EXT2) {
+    for (struct mount *m = mounts; m; m = m->next)
+        if (types[m->type].kind == K_EXT2) {
             ext2_umount(1);
-            mounts[i].used = 0;
+            break;
         }
+}
+
+/* a mount's options, as /proc/mounts shows them */
+static void mnt_opts(int f, char *buf, size_t n)
+{
+    ksnprintf(buf, n, "%s%s%s%s%s%s%s", f & MNT_RDONLY ? "ro" : "rw", f & MNT_NOSUID ? ",nosuid" : "",
+              f & MNT_NODEV ? ",nodev" : "", f & MNT_NOEXEC ? ",noexec" : "",
+              f & MNT_NOATIME ? ",noatime" : "", f & MNT_NODIRATIME ? ",nodiratime" : "",
+              f & MNT_RELATIME ? ",relatime" : "");
+}
+
+/* the next mount in mount order after seq after, or 0 */
+static struct mount *next_after(uint64_t after)
+{
+    struct mount *m = 0;
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c->seq > after && (!m || c->seq < m->seq))
+            m = c;
+    return m;
+}
+
+static void mount_point(struct mount *m, char *dir, size_t n)
+{
+    if (m->parent == m)
+        ksnprintf(dir, n, "/");
+    else if (fs_path((struct path){ m->parent, m->where }, dir, n) < 0)
+        ksnprintf(dir, n, "?");
 }
 
 /* /proc/mounts: what is mounted where, as the reader sees it */
@@ -441,21 +829,39 @@ int mount_describe(char *buf, size_t n)
 {
     if (n == 0)
         return 0;
-    int len = ksnprintf(buf, n, "rootfs / rootfs rw 0 0\n");
-    for (uint64_t after = 0; len < (int)n; ) {
-        struct mount *m = 0;            /* the next in mount order */
-        for (int i = 0; i < NMOUNT; i++)
-            if (mounts[i].used && mounts[i].root->covers && mounts[i].seq > after &&
-                (!m || mounts[i].seq < m->seq))
-                m = &mounts[i];
-        if (!m)
-            break;
-        after = m->seq;
-        char dir[256];
-        if (fs_path(m->root, dir, sizeof dir) < 0)
-            ksnprintf(dir, sizeof dir, "?");
+    int len = 0;
+    for (struct mount *m = next_after(0); m && len < (int)n; m = next_after(m->seq)) {
+        if (m->ns != cur_ns())
+            continue;
+        char dir[256], opts[64];
+        mount_point(m, dir, sizeof dir);
+        mnt_opts(m->flags, opts, sizeof opts);
         len += ksnprintf(buf + len, n - (size_t)len, "%s %s %s %s 0 0\n", m->src, dir,
-                         types[m->type].name, m->ro ? "ro" : "rw");
+                         types[m->type].name, opts);
+    }
+    return len < (int)n ? len : (int)n - 1;
+}
+
+/* /proc/PID/mountinfo: id, parent's id, device, the root of the mount in
+   its filesystem, mount point, options; "-", type, source, the
+   filesystem's own options */
+int mount_describe_info(char *buf, size_t n)
+{
+    if (n == 0)
+        return 0;
+    int len = 0;
+    for (struct mount *m = next_after(0); m && len < (int)n; m = next_after(m->seq)) {
+        if (m->ns != cur_ns())
+            continue;
+        char dir[256], root[256], opts[64];
+        mount_point(m, dir, sizeof dir);
+        if (fs_inner_path(m->root, root, sizeof root) < 0)
+            ksnprintf(root, sizeof root, "/");
+        mnt_opts(m->flags, opts, sizeof opts);
+        int sbro = types[m->type].kind == K_EXT2 && ext2_readonly();
+        len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s - %s %s %s\n", m->id,
+                         m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF, root, dir,
+                         opts, types[m->type].name, m->src, sbro ? "ro" : "rw");
     }
     return len < (int)n ? len : (int)n - 1;
 }
@@ -467,17 +873,18 @@ struct statfs_k {
     int64_t f_namelen, f_frsize, f_flags, f_spare[4];
 };
 
-/* statfs for a file on a mounted filesystem; 0 for the RAM root's */
-int mount_statfs(struct inode *ip, void *out)
+/* statfs for a file on a mounted filesystem (seen through p.mnt); 0 for the RAM root's */
+int mount_statfs(struct path p, void *out)
 {
-    struct mount *m = mount_of(ip);
-    if (!m)
+    struct inode *ip = p.ip;
+    struct mount *m = p.mnt ? p.mnt : mount_find(ip);
+    if (!m || types[m->type].kind == K_ROOTFS)
         return 0;
     struct statfs_k *st = out;
     memset(st, 0, sizeof *st);
     st->f_type = types[m->type].magic;
     st->f_namelen = 255;
-    st->f_flags = m->ro ? 1 : 0;
+    st->f_flags = 0x20 | m->flags;     /* ST_VALID, and the mount's */
     st->f_fsid[0] = (int32_t)ip->dev;
     if (types[m->type].kind == K_EXT2) {
         uint64_t bsize, blocks, bfree, files, ffree;

@@ -107,11 +107,11 @@ struct inode *mqueue_new_root(void)
    descriptor). Still mounted somewhere, they all stay. */
 void mqueue_root_free(struct inode *r)
 {
-    if (!r || r->covers)
+    if (!r || mount_shows(r))
         return;
     cred_kernel(1);
     while (r->children)
-        if (fs_unlink(r, r->children->name) < 0)
+        if (fs_unlink(fs_ipath(r), r->children->name) < 0)
             break;
     cred_kernel(0);
     if (!r->children)
@@ -195,7 +195,7 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr)
     if (acc == 3)
         return -EINVAL;
     struct inode *dir = root();
-    if (fs_lookup(dir, name, &ip) == 0) {
+    if (fs_lookup(fs_ipath(dir), name, &ip) == 0) {
         if ((oflag & O_CREAT) && (oflag & O_EXCL))
             return -EEXIST;
         if (!mq_of(ip))
@@ -226,7 +226,7 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr)
             return -ENOMEM;
         q->maxmsg = a.maxmsg;
         q->msgsize = a.msgsize;
-        if (fs_create(dir, name, S_IFREG | (mode & 0777 & ~p->umask), &ip) < 0) {
+        if (fs_create(fs_ipath(dir), name, S_IFREG | (mode & 0777 & ~p->umask), &ip) < 0) {
             kfree(q);
             return -ENOMEM;
         }
@@ -257,7 +257,7 @@ long sys_mq_unlink(uint64_t uname)
     int r = name_ok(uname, name);
     if (r < 0)
         return r;
-    return fs_unlink(root(), name);
+    return fs_unlink(fs_ipath(root()), name);
 }
 
 /* ---- sending and receiving ---- */

@@ -4,9 +4,10 @@
    opened and given to setns. A namespace lives while a process is in it
    or a descriptor holds its file.
 
-   UTS namespaces (host and domain name) and IPC ones (System V IPC and
-   POSIX message queues) are made by clone and unshare with CLONE_NEWUTS
-   and CLONE_NEWIPC. The other kinds have only their first namespace so
+   UTS namespaces (host and domain name), IPC ones (System V IPC and
+   POSIX message queues) and mount namespaces (a copy of the mounts, each
+   then on its own) are made by clone and unshare with CLONE_NEWUTS,
+   CLONE_NEWIPC and CLONE_NEWNS. The other kinds have only their first namespace so
    far: they have files and can be named, and joining that one again does
    nothing; making a new one is refused (EINVAL), as by a kernel built
    without them. */
@@ -54,6 +55,8 @@ static void ns_free(struct ns *ns)
             ipc_space_free(ns->ipc.space);
         mqueue_root_free(ns->ipc.mqroot);
     }
+    if (ns->kind == NS_MNT)
+        mount_ns_free(ns);
     kfree(ns);
 }
 
@@ -154,13 +157,17 @@ static struct ns *copy(struct proc *p, int kind)
             return 0;
         }
     }
+    if (kind == NS_MNT && !(ns->mnt.root = mount_ns_copy(from, ns))) {
+        ns_free(ns);
+        return 0;
+    }
     return ns;
 }
 
 /* the CLONE_NEW* flags that can be asked for; -EINVAL, -EPERM */
 static int check(uint64_t flags)
 {
-    uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag;
+    uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag;
     for (int k = 0; k < NS_KINDS; k++)
         asked |= flags & kinds[k].flag;
     if (!asked)
@@ -170,8 +177,11 @@ static int check(uint64_t flags)
     return capable(CAP_SYS_ADMIN) ? 1 : -EPERM;
 }
 
+#define CLONE_FS 0x200
 int ns_clone_check(uint64_t flags)
 {
+    if ((flags & kinds[NS_MNT].flag) && (flags & CLONE_FS))
+        return -EINVAL;                 /* a new mount namespace, a shared root: no */
     int r = check(flags);
     return r < 0 ? r : 0;
 }
@@ -224,7 +234,20 @@ int ns_unshare(uint64_t flags)
     for (int k = 0; k < NS_KINDS; k++)
         if (made[k])
             enter(p, k, made[k]);
+    if (made[NS_MNT]) {                 /* the root and working directory, in the copy */
+        mount_ns_translate(&p->cwd);
+        mount_ns_translate(&p->root);
+    }
     return 0;
+}
+
+/* into another mount namespace: at its root (as Linux's mntns_install) */
+static void enter_mnt(struct proc *p, struct ns *ns)
+{
+    enter(p, NS_MNT, ns);
+    p->root.mnt = 0;
+    p->root.ip = 0;
+    p->cwd = mount_ns_root();
 }
 
 /* setns(fd, nstype): into the namespace of a namespace file, or into the
@@ -247,18 +270,28 @@ long sys_setns(long fd, uint64_t nstype)
             return err ? err : -ESRCH;
         if (!capable(CAP_SYS_ADMIN))
             return -EPERM;
+        if ((nstype & kinds[NS_MNT].flag) && !capable(CAP_SYS_CHROOT))
+            return -EPERM;
         for (int k = 0; k < NS_KINDS; k++)
-            if ((nstype & kinds[k].flag) && ns_of(t, k) != ns_of(p, k))
-                enter(p, k, ns_of(t, k));
+            if ((nstype & kinds[k].flag) && ns_of(t, k) != ns_of(p, k)) {
+                if (k == NS_MNT)
+                    enter_mnt(p, ns_of(t, k));
+                else
+                    enter(p, k, ns_of(t, k));
+            }
         return 0;
     }
     struct ns *ns = f->kind == FILE_INODE ? ns_of_inode(f->inode) : 0;
     if (!ns || (nstype && nstype != kinds[ns->kind].flag))
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN))
+    if (!capable(CAP_SYS_ADMIN) || (ns->kind == NS_MNT && !capable(CAP_SYS_CHROOT)))
         return -EPERM;
-    if (ns != ns_of(p, ns->kind))
-        enter(p, ns->kind, ns);
+    if (ns != ns_of(p, ns->kind)) {
+        if (ns->kind == NS_MNT)
+            enter_mnt(p, ns);
+        else
+            enter(p, ns->kind, ns);
+    }
     return 0;
 }
 

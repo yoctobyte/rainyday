@@ -376,11 +376,11 @@ static int file_caps(struct inode *ip, uint64_t *fp, uint64_t *fi, int *fe)
 /* before exec's point of no return: a program whose capabilities are
    effective must get all of its permitted ones (the bounding set and the
    inheritable one may withhold some), or it does not run (EPERM) */
-int cred_exec_check(struct proc *p, struct inode *ip)
+int cred_exec_check(struct proc *p, struct inode *ip, int nosuid)
 {
     uint64_t fp, fi;
     int fe;
-    if (!file_caps(ip, &fp, &fi, &fe) || !fe)
+    if (nosuid || !file_caps(ip, &fp, &fi, &fe) || !fe)
         return 0;
     uint64_t got = (p->cap_bset & fp) | (p->cap_inh & fi);
     return (fp & ~got) ? -EPERM : 0;
@@ -394,22 +394,23 @@ int cred_exec_check(struct proc *p, struct inode *ip)
    kept unless the program is set-id or has file capabilities, and added;
    effective: all of permitted when the file's effective bit is set or
    the effective user is root, else the ambient set. Returns whether the
-   exec is secure (AT_SECURE). */
-int cred_exec(struct proc *p, struct inode *ip)
+   exec is secure (AT_SECURE). nosuid: the program's mount ignores its
+   set-id bits and file capabilities. */
+int cred_exec(struct proc *p, struct inode *ip, int nosuid)
 {
     /* traced by someone without the power, or no new privileges: the
        program runs as the caller, with nothing gained */
     struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
     int plain = (t && !has_cap(t, CAP_SYS_PTRACE)) || p->no_new_privs;
     uint64_t old_perm = p->cap_perm;
-    if ((ip->mode & S_ISUID) && !plain)
+    if ((ip->mode & S_ISUID) && !plain && !nosuid)
         p->euid = ip->uid;
-    if ((ip->mode & S_ISGID) && (ip->mode & 010) && !plain)
+    if ((ip->mode & S_ISGID) && (ip->mode & 010) && !plain && !nosuid)
         p->egid = ip->gid;
     int setid = p->euid != p->uid || p->egid != p->gid;
     uint64_t fp = 0, fi = 0;
     int fe = 0;
-    int fcaps = file_caps(ip, &fp, &fi, &fe);
+    int fcaps = !nosuid && file_caps(ip, &fp, &fi, &fe);
     uint64_t perm = fcaps ? (p->cap_bset & fp) | (p->cap_inh & fi) : 0;
     int effective = fcaps && fe;
     if (!(p->securebits & SECBIT_NOROOT) && !(fcaps && p->euid == 0 && p->uid != 0)) {

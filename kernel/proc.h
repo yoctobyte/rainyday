@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "fs.h"
 
 struct ns;
 
@@ -192,8 +193,8 @@ struct proc {
     int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */
     uint32_t personality;       /* personality(2)'s value, kept */
     int membarrier;             /* membarrier registrations (the leader's) */
-    struct inode *cwd;
-    struct inode *root;         /* chroot; 0: the system root */
+    struct path cwd;
+    struct path root;           /* chroot; ip 0: the namespace's root */
     /* credentials (cred.c): real, effective, saved, filesystem */
     uint32_t uid, euid, suid, fsuid;
     /* capabilities (cred.c): effective, permitted, inheritable, bounding,
@@ -427,7 +428,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
                uint64_t pidfd);         /* pidfd: where CLONE_PIDFD's goes */
 long proc_execve(const char *path, char *const argv[], char *const envp[]);
 /* execveat: path (a kernel string) from dir, or the inode ip itself */
-long proc_execveat(struct inode *dir, struct inode *ip, const char *path, char *const argv[],
+long proc_execveat(struct path dir, struct inode *ip, const char *path, char *const argv[],
                    char *const envp[]);
 long proc_unshare(uint64_t flags);
 long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va);

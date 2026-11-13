@@ -26,6 +26,7 @@ struct ns {
             struct inode *mqroot;       /* POSIX message queues (mqueue.c) */
             int mqueues;
         } ipc;
+        struct { struct mount *root; } mnt;     /* its bottom mount (fs/mount.c) */
     };
 };
 
@@ -47,4 +48,7 @@ int ns_unshare(uint64_t flags);
 long sys_setns(long fd, uint64_t nstype);
 long ns_ioctl(struct file *f, uint64_t req, uint64_t arg);
 long ns_link_text(struct ns *ns, char *buf, size_t n);
+struct mount *mount_ns_copy(struct ns *from, struct ns *to);
+void mount_ns_free(struct ns *ns);
+void mount_ns_translate(struct path *p);       /* into the namespace just copied */
 #endif

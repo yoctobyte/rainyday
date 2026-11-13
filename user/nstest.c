@@ -7,6 +7,9 @@
    CLONE_NEWIPC: System V IPC objects and POSIX message queues of its own,
    the first namespace's unseen and untouched; leaving a namespace makes
    its SEM_UNDO adjustments there.
+   CLONE_NEWNS: a copy of the mounts, the working directory kept in it; a
+   mount made there is not seen outside, nor an unmount; setns into it
+   (kept by a descriptor) lands at its root; not with CLONE_FS.
    The host's names are only changed inside a new namespace (checked
    first). Prints "nstest: ok". */
 #define _GNU_SOURCE
@@ -21,6 +24,7 @@
 #include <mqueue.h>
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
+#include <sys/mount.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
@@ -231,6 +235,100 @@ static void ipc_part(void)
     mq_unlink(mqname);
 }
 
+/* ---- mount namespaces ---- */
+static char mdir[64];
+static uint64_t mnt0;
+
+static int mounted_at(const char *path)
+{
+    FILE *f = fopen("/proc/self/mountinfo", "r");
+    char l[512], point[256];
+    int found = 0;
+    while (f && fgets(l, sizeof l, f))
+        if (sscanf(l, "%*d %*d %*s %*s %255s", point) == 1 && strcmp(point, path) == 0)
+            found = 1;
+    if (f)
+        fclose(f);
+    return found;
+}
+
+/* in a namespace of its own: a tmpfs on mdir; then waits for the parent */
+static int mnt_unshared(void *arg)
+{
+    int *pfd = arg;
+    char cwd[256], inside[96];
+    snprintf(inside, sizeof inside, "%s/inside", mdir);
+    if (chdir("/tmp") < 0 || unshare(CLONE_NEWNS) < 0)
+        return 1;
+    if (ns_ino("mnt") == mnt0 || ns_ino("mnt") == 0)
+        return 2;
+    if (mount(0, "/", 0, MS_REC | MS_PRIVATE, 0) < 0)
+        return 3;
+    if (!getcwd(cwd, sizeof cwd) || strcmp(cwd, "/tmp") != 0)
+        return 4;                       /* the working directory, in the copy */
+    if (mount("tmpfs", mdir, "tmpfs", 0, 0) < 0)
+        return 5;
+    int fd = open(inside, O_WRONLY | O_CREAT, 0644);
+    if (fd < 0)
+        return 6;
+    close(fd);
+    if (!mounted_at(mdir))
+        return 7;
+    if (umount2("/proc", MNT_DETACH) < 0 || access("/proc/self/stat", F_OK) == 0)
+        return 8;                       /* (here only) */
+    char x = 0;
+    if (write(pfd[1], &x, 1) != 1 || read(pfd[0], &x, 1) != 1)
+        return 9;
+    return 0;
+}
+
+static void mnt_part(void)
+{
+    mnt0 = ns_ino("mnt");
+    snprintf(mdir, sizeof mdir, "/tmp/nstest-mnt.%d", getpid());
+    check("mnt dir", mkdir(mdir, 0755) == 0);
+    char inside[96];
+    snprintf(inside, sizeof inside, "%s/inside", mdir);
+    int up[2], down[2];
+    check("mnt pipes", pipe(up) == 0 && pipe(down) == 0);
+    pid_t c = fork();
+    if (c == 0) {
+        int ends[2] = { down[0], up[1] };
+        _exit(mnt_unshared(ends));
+    }
+    char x;
+    int kept = -1;
+    if (read(up[0], &x, 1) == 1) {
+        check("not seen outside", access(inside, F_OK) == -1 && errno == ENOENT && !mounted_at(mdir));
+        check("unmount not seen outside", access("/proc/self/stat", F_OK) == 0);
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%d/ns/mnt", c);
+        kept = open(path, O_RDONLY);
+        check("mnt ns file", kept >= 0);
+    }
+    check("mnt child told", write(down[1], &x, 1) == 1);
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+        printf("nstest: mnt step %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    check("mnt unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    pid_t t = fork();
+    if (t == 0) {
+        char cwd[256];
+        if (chdir("/tmp") < 0 || setns(kept, CLONE_NEWNS) < 0)
+            _exit(1);
+        _exit(access(inside, F_OK) == 0 && getcwd(cwd, sizeof cwd) && strcmp(cwd, "/") == 0 ? 0 : 2);
+    }
+    waitpid(t, &st, 0);
+    check("setns mnt", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (kept >= 0)
+        close(kept);
+    check("not with CLONE_FS", syscall(SYS_clone, CLONE_NEWNS | CLONE_FS | SIGCHLD, 0, 0, 0, 0) == -1 &&
+                               errno == EINVAL);
+    check("mnt dir goes", rmdir(mdir) == 0);
+    close(up[0]), close(up[1]), close(down[0]), close(down[1]);
+}
+
 int main(void)
 {
     if (geteuid() != 0) {
@@ -327,6 +425,7 @@ int main(void)
     check("the host's name still", gethostname(h, sizeof h) == 0 && strcmp(h, host) == 0);
 
     ipc_part();
+    mnt_part();
 
     if (!bad)
         printf("nstest: ok\n");
