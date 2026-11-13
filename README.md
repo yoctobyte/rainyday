@@ -46,7 +46,12 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 
 ## Testing
 
-In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
+In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. Plain `make` builds
+with pxx alone (C, `.S` and the link; pxx 29daf84560 or later, `PXX=` its
+`compiler/pascal26` in its own tree so it finds its headers). The pxx-built
+kernel passes the same tests, selfhost included, except ext4 files of more
+than four extents, pending a pxx fix (`f()[i].member` reads at offset 0).
+From the top:
 
     tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
     tools/sshtest.sh kernel/build/gcc/gibux.elf     # Alpine + dropbear, ~/gibix/payload-hi
