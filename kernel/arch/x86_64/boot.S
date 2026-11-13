@@ -2,9 +2,12 @@
  * Gibux x86-64 boot: multiboot (v1) entry, 32-bit protected mode -> long mode,
  * then into the higher-half kernel.
  *
- * The loader (QEMU -kernel, GRUB) puts the image at physical 1 MiB and jumps
- * to start32 in 32-bit protected mode, paging off, EAX = 0x2BADB002, EBX =
- * the multiboot info (physical). The kernel is linked at KERNEL_VMA + 1 MiB,
+ * The loader (QEMU -kernel, GRUB under BIOS or UEFI) puts the image at
+ * physical 1 MiB and jumps to start32 in 32-bit protected mode, paging off,
+ * EAX = 0x2BADB002 (Multiboot) or 0x36D76289 (Multiboot2), EBX = its
+ * information (physical). Both headers are here: QEMU -kernel reads only
+ * the first kind, GRUB's multiboot2 the second (which carries the ACPI
+ * tables' address under UEFI, where they are not in BIOS memory). The kernel is linked at KERNEL_VMA + 1 MiB,
  * so until paging is on every address here is V2P(symbol).
  *
  * Boot page tables (2 MiB pages):
@@ -50,12 +53,40 @@ mb_header:
         .long V2P(_end)                 /* bss_end_addr: the loader zeroes the bss */
         .long V2P(start32)              /* entry_addr */
 
+#define MB2_MAGIC   0xE85250D6
+        .balign 8
+mb2_header:
+        .long MB2_MAGIC
+        .long 0                         /* i386: 32-bit protected mode */
+        .long mb2_end - mb2_header
+        .long -(MB2_MAGIC + (mb2_end - mb2_header))
+        .balign 8                       /* the address tag: load as Multiboot does */
+        .word 2, 0
+        .long 24
+        .long V2P(mb2_header)
+        .long V2P(__executable_start)
+        .long V2P(_edata)
+        .long V2P(_end)
+        .balign 8                       /* the entry address tag */
+        .word 3, 0
+        .long 12
+        .long V2P(start32)
+        .balign 8                       /* a framebuffer, please (optional: under */
+        .word 5, 1                      /* UEFI there is no text screen; the loader */
+        .long 20                        /* picks the size) */
+        .long 0, 0, 32
+        .balign 8                       /* the end */
+        .word 0, 0
+        .long 8
+mb2_end:
+
         .text
         .code32
         .globl start32
 start32:
         cli
-        movl %ebx, %esi                 /* multiboot info: kmain's argument */
+        movl %ebx, %esi                 /* the loader's information: kmain's arguments */
+        movl %eax, %ebp                 /* (its magic number) */
         movl $V2P(boot_stack_top), %esp
 
         /* four PDs, 2048 x 2 MiB = phys 0..4 GiB */
@@ -128,7 +159,8 @@ start64:                                /* the higher half */
         movw %ax, %fs
         movw %ax, %gs
         movq $boot_stack_top, %rsp
-        movl %esi, %edi                 /* zero-extends: the physical mbi */
+        movl %esi, %edi                 /* zero-extends: the physical information */
+        movl %ebp, %esi                 /* the magic number */
         call kmain
 3:      cli
         hlt

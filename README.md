@@ -101,6 +101,7 @@ From the top:
     gcc -O2 -static -o newmnttest user/newmnttest.c       # O_PATH; fsopen/fsconfig/fsmount, open_tree, move_mount, fspick, mount_setattr, nosymfollow (as root): "newmnttest: ok"
     gcc -O2 -static -o pidnstest user/pidnstest.c         # pid namespaces: init is 1, orphans, signals to init, /proc and NSpid, unshare/setns, a dead namespace (as root): "pidnstest: ok"
     gcc -O2 -static -pthread -o smptest user/smptest.c  # several CPUs (QEMU -smp 4): the counts, getcpu, parallel progress, TLB shootdown after munmap/mprotect, lock add: "smptest: ok"
+    gcc -O2 -static -o ttytest user/ttytest.c           # ptys, isatty, termios and termios2 (speeds, BOTHER), canonical and raw input, ENOTTY: "ttytest: ok"
     gcc -O2 -static -o mqtest user/mqtest.c          # POSIX message queues, the mqueue filesystem (as root): "mqtest: ok"
     gcc -O2 -static -pthread -o seccomptest user/seccomptest.c   # seccomp: strict, filters (errno, SIGSYS, kills, trace, TSYNC) (as root): "seccomptest: ok"
     gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"
@@ -118,6 +119,15 @@ Boot options (before `--`): `root=/dev/vda [ro]` mounts the disk's ext2/ext4 as
 `/` with no initramfs (devtmpfs moves onto its /dev; init is /sbin/init,
 /etc/init, /bin/init or /bin/sh, or `init=PATH`). An initramfs can instead
 mount the disk, `mount --move` /dev and /proc onto it, and `switch_root`.
+
+**Booting from an image.** `tools/mkiso.sh KERNEL INITRD OUT.iso [CMDLINE]`
+makes a hybrid ISO (GRUB for BIOS and UEFI; also bootable as a disk) that
+loads the kernel with Multiboot2. It runs in QEMU with SeaBIOS
+(`-cdrom OUT.iso`) and with OVMF (`-machine q35 -drive
+if=pflash,...OVMF_CODE_4M.fd`). The console is then on the screen as well
+as the serial line: the framebuffer GRUB sets up (UEFI GOP or VBE), a font
+of Gibux's own, the VT100/Linux console controls, and a PS/2 keyboard (US
+layout). QEMU's `-kernel` still boots it with the first Multiboot.
 
 `trace=NAME` (or `trace=all`) on the kernel command line logs failing
 syscalls, with paths, and how programs exit.

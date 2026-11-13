@@ -17,6 +17,7 @@
 #include "arch/x86_64/irq.h"
 #include "arch/x86_64/tsc.h"
 #include "arch/x86_64/fpu.h"
+#include "arch/x86_64/screen.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c */
@@ -167,59 +168,50 @@ void kernel_shutdown(int status)
     machine_halt(status == 0 ? 0x10 : 0x11);
 }
 
-void kmain(uint64_t mbi_phys)
+void kmain(uint64_t info_phys, uint64_t magic)
 {
     console_init();
     tty_init();
     kprintf("Hello from Gibux.\n");
 
-    struct multiboot_info *mbi = P2V(mbi_phys);
-    if (!(mbi->flags & MBI_FLAG_MMAP))
+    /* the loader's information, before free memory (where the loader may
+       have put it) is handed out */
+    if (boot_read((uint32_t)magic, info_phys) < 0)
         panic("the loader gave no memory map");
+    screen_init();                      /* the console on the screen, if the loader left one */
+    if (screen_active())
+        kprintf("Hello from Gibux.\n");
 
     cpu_init();
     bkl_lock();                         /* the boot CPU runs the kernel */
 
-    /* the command line, before free memory (where the loader may have put
-       it) is handed out */
-    static char cmdline[1024];
-    if ((mbi->flags & MBI_FLAG_CMDLINE) && mbi->cmdline) {
-        const char *c = P2V(mbi->cmdline);
-        size_t i = 0;
-        for (; c[i] && i < sizeof cmdline - 1; i++)
-            cmdline[i] = c[i];
-        cmdline[i] = 0;
-    }
-
     /* free memory starts past the kernel image and the modules */
     uint64_t first_free = (uint64_t)_end - KERNEL_VMA;
-    struct multiboot_module *mods = 0;
-    if ((mbi->flags & MBI_FLAG_MODS) && mbi->mods_count) {
-        mods = P2V(mbi->mods_addr);
-        for (uint32_t i = 0; i < mbi->mods_count; i++)
-            if (mods[i].mod_end > first_free)
-                first_free = mods[i].mod_end;
-    }
-    pmm_init(mbi, first_free);
+    for (int i = 0; i < boot.nmods; i++)
+        if (boot.mods[i].end > first_free)
+            first_free = boot.mods[i].end;
+    pmm_init(first_free);
     vm_init();
     kprintf("gibux: %lu MiB free\n", frames_free() * PAGE_SIZE >> 20);
 
+    static char cmdline[sizeof boot.cmdline];
+    memcpy(cmdline, boot.cmdline, sizeof cmdline);
     if (cmdline[0])
         parse_cmdline(cmdline);
 
     fs_init();
-    if (!mods && !opt_root) {
+    if (!boot.nmods && !opt_root) {
         kprintf("gibux: no initramfs (give one with -initrd)\n");
         machine_halt(0x11);
     }
-    if (mods) {
-        int r = initramfs_load(P2V(mods[0].mod_start), mods[0].mod_end - mods[0].mod_start);
+    if (boot.nmods) {
+        int r = initramfs_load(P2V(boot.mods[0].start), boot.mods[0].end - boot.mods[0].start);
         if (r < 0) {
             kprintf("gibux: the initramfs is damaged (error %d)\n", -r);
             machine_halt(0x11);
         }
-        for (uint32_t i = 0; i < mbi->mods_count; i++)
-            pmm_release(mods[i].mod_start, mods[i].mod_end);
+        for (int i = 0; i < boot.nmods; i++)
+            pmm_release(boot.mods[i].start, boot.mods[i].end);
     }
     mount_init();
     make_dev();
@@ -230,6 +222,8 @@ void kmain(uint64_t mbi_phys)
     tsc_init();                         /* before the timer starts */
     random_init();                      /* the clocks run: their jitter seeds it */
     irq_init();
+    if (screen_active())
+        kbd_init();                     /* typing into it */
     fpu_init();                         /* (the other CPUs copy its settings) */
     smp_start();                        /* the other CPUs: idle until there is work */
     virtio_blk_init();

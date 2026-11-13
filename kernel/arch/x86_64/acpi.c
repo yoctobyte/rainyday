@@ -1,6 +1,8 @@
 /* Gibux x86-64: the ACPI tables, read for the processors and interrupt
    controllers (the MADT). The root pointer (RSDP) is found where a BIOS
-   puts it: the first KiB of the EBDA, or 0xE0000..0xFFFFF. Then the RSDT
+   puts it: the first KiB of the EBDA, or 0xE0000..0xFFFFF, unless the
+   loader handed a copy over (Multiboot2 does; under UEFI there is no BIOS
+   area to look in). Then the RSDT
    or XSDT, and the "APIC" table among them. Nothing is interpreted beyond
    that (no AML). */
 #include <stdint.h>
@@ -8,6 +10,7 @@
 #include "../../mm.h"
 #include "../../kprintf.h"
 #include "../../lib/string.h"
+#include "../../multiboot.h"
 
 struct acpi_info acpi;
 
@@ -39,6 +42,8 @@ static const uint8_t *find_rsdp_in(uint64_t from, uint64_t len)
 
 static const uint8_t *find_rsdp(void)
 {
+    if (boot.rsdp_len >= 20 && memcmp(boot.rsdp, "RSD PTR ", 8) == 0 && sum_ok(boot.rsdp, 20))
+        return boot.rsdp;
     uint64_t ebda = (uint64_t)*(const uint16_t *)P2V(0x40E) << 4;
     const uint8_t *r = ebda >= 0x80000 && ebda < 0xA0000 ? find_rsdp_in(ebda, 1024) : 0;
     return r ? r : find_rsdp_in(0xE0000, 0x20000);

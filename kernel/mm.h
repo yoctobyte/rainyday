@@ -23,8 +23,7 @@
 /* Physical frames. pmm_init is given the first free physical address (past
    the kernel and the modules) and takes the RAM above it from the memory
    map, up to the direct map's end. */
-struct multiboot_info;
-void pmm_init(struct multiboot_info *mbi, uint64_t first_free);
+void pmm_init(uint64_t first_free);             /* the RAM in boot.mmap */
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
 void frame_ref(uint64_t pa);            /* one more user */

@@ -12,6 +12,7 @@
 #include "../../kprintf.h"
 #include "../../proc.h"
 #include "../../lib/string.h"
+#include "../../multiboot.h"
 
 struct cpu cpus[MAXCPU];
 int ncpu = 1;
@@ -174,6 +175,10 @@ void smp_start(void)
     cpus[0].cr3 = read_cr3();
     if (!apic_active() || acpi.ncpu < 2)
         return;
+    if (!boot_ram(TRAMP, PAGE_SIZE)) {
+        kprintf("gibux: page %#x is not free RAM: the other CPUs stay off\n", TRAMP);
+        return;
+    }
     /* the trampoline's page tables: the kernel's, and the first GiB where
        it is (paging goes on while it runs there) */
     uint64_t pml4 = vm_create();

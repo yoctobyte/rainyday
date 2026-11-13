@@ -3,6 +3,7 @@
 #include "../../console.h"
 #include "../../fs.h"
 #include "../../tty.h"
+#include "screen.h"
 
 #define COM1 0x3F8
 #define COM2 0x2F8
@@ -46,6 +47,7 @@ void console_putc(char c)
     if (c == '\n')
         console_putc('\r');
     uart_putc(COM1, (uint8_t)c);
+    screen_putc(c);
 }
 
 void console_write(const char *s)
@@ -57,6 +59,7 @@ void console_write(const char *s)
 void console_putraw(char c)
 {
     uart_putc(COM1, (uint8_t)c);
+    screen_putc(c);
 }
 
 void console_irq_enable(void)

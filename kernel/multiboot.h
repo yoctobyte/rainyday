@@ -1,11 +1,14 @@
-/* Gibux: the multiboot (v1) information structure the loader hands over.
-   All addresses in it are physical. */
+/* Gibux: what the loader hands over. Multiboot (v1: QEMU -kernel, GRUB's
+   `multiboot`) or Multiboot2 (GRUB's `multiboot2`, under BIOS or UEFI); all
+   addresses in them are physical. boot.c reads either into struct
+   bootinfo, which the rest of the kernel uses. */
 #ifndef GIBUX_MULTIBOOT_H
 #define GIBUX_MULTIBOOT_H
 
 #include <stdint.h>
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002
+#define MULTIBOOT2_BOOTLOADER_MAGIC 0x36D76289
 
 #define MBI_FLAG_CMDLINE (1 << 2)
 #define MBI_FLAG_MODS   (1 << 3)
@@ -33,5 +36,37 @@ struct multiboot_mmap_entry {
     uint64_t addr, len;
     uint32_t type;                  /* 1 = available RAM */
 } __attribute__((packed));
+
+/* ---- what the kernel keeps of it ---- */
+
+#define BOOT_MODS 8
+#define BOOT_MMAP 128
+
+struct boot_region {
+    uint64_t addr, len;
+    uint32_t type;                  /* 1 = available RAM */
+};
+
+struct bootinfo {
+    int multiboot2;
+    char cmdline[1024];
+    int nmods;
+    struct { uint64_t start, end; } mods[BOOT_MODS];
+    int nmmap;
+    struct boot_region mmap[BOOT_MMAP];
+    int rsdp_len;                   /* 0: none given (look for it the BIOS way) */
+    uint8_t rsdp[36];               /* a copy of the ACPI root pointer (v1: 20 bytes, v2: 36) */
+    uint64_t fb_addr;               /* a linear framebuffer the loader set up; 0: none */
+    uint32_t fb_pitch, fb_width, fb_height;
+    uint8_t fb_bpp, fb_type;        /* type 1: direct RGB, 2: EGA text */
+    uint8_t fb_rpos, fb_rsize, fb_gpos, fb_gsize, fb_bpos, fb_bsize;   /* RGB: where each colour is */
+};
+
+extern struct bootinfo boot;
+
+/* read the loader's information (magic: EAX at entry) into boot; 0, or -1
+   if there is none the kernel can use */
+int boot_read(uint32_t magic, uint64_t info_phys);
+int boot_ram(uint64_t pa, uint64_t len);     /* [pa, pa+len) is RAM in the map */
 
 #endif

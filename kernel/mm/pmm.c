@@ -73,14 +73,11 @@ void pmm_release(uint64_t lo, uint64_t hi)
     }
 }
 
-void pmm_init(struct multiboot_info *mbi, uint64_t first_free)
+void pmm_init(uint64_t first_free)
 {
-    char *p = P2V(mbi->mmap_addr);
-    char *end = p + mbi->mmap_length;
     first_free = PAGE_ROUND_UP(first_free);
-
-    while (p < end) {
-        struct multiboot_mmap_entry *e = (struct multiboot_mmap_entry *)p;
+    for (int i = 0; i < boot.nmmap; i++) {
+        const struct boot_region *e = &boot.mmap[i];
         if (e->type == 1) {
             uint64_t lo = PAGE_ROUND_UP(e->addr);
             uint64_t hi = PAGE_ROUND_DOWN(e->addr + e->len);
@@ -92,7 +89,6 @@ void pmm_init(struct multiboot_info *mbi, uint64_t first_free)
             for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
                 frame_free(pa - PAGE_SIZE);
         }
-        p += e->size + 4;
     }
     total_count = free_count;
 }
