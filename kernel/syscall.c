@@ -1468,6 +1468,22 @@ void realtime_now(int64_t *sec, int64_t *nsec)
     *nsec = ts.nsec;
 }
 
+static uint64_t ticks_for(int64_t sec, int64_t nsec);
+
+int clock_read(int clock, int64_t *sec, int64_t *nsec)
+{
+    struct timespec_k ts;
+    long r = now(clock, &ts);
+    *sec = ts.sec;
+    *nsec = ts.nsec;
+    return (int)r;
+}
+
+uint64_t ticks_after(int64_t sec, int64_t nsec)
+{
+    return ticks + ticks_for(sec, nsec);
+}
+
 uint64_t realtime_deadline(int64_t sec, int64_t nsec)
 {
     struct timespec_k now_ts;
@@ -1903,62 +1919,6 @@ static long sys_sigqueueinfo(int tgid, int tid, int sig, uint64_t uinfo)
     return tid > 0 ? signal_send_info(t, sig, &k) : signal_send_process_info(proc_leader(t), sig, &k);
 }
 
-#define FUTEX_WAIT           0
-#define FUTEX_WAKE           1
-#define FUTEX_REQUEUE        3
-#define FUTEX_CMP_REQUEUE    4
-#define FUTEX_WAIT_BITSET    9
-#define FUTEX_WAKE_BITSET    10
-#define FUTEX_PRIVATE_FLAG   128
-#define FUTEX_CLOCK_REALTIME 256
-
-static long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2,
-                      uint32_t val3)
-{
-    int cmd = op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
-    switch (cmd) {
-    case FUTEX_WAIT:
-    case FUTEX_WAIT_BITSET: {
-        uint64_t tick = 0;
-        if (a3) {
-            if (!user_ok(a3, 16))
-                return -EFAULT;
-            const int64_t *ts = (const int64_t *)a3;
-            if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
-                return -EINVAL;
-            int64_t s = ts[0], ns = ts[1];
-            if (cmd == FUTEX_WAIT_BITSET) {     /* absolute */
-                struct timespec_k t;
-                now((op & FUTEX_CLOCK_REALTIME) ? 0 : 1, &t);
-                s -= t.sec;
-                ns -= t.nsec;
-                if (ns < 0) {
-                    ns += 1000000000;
-                    s--;
-                }
-                if (s < 0)
-                    return -ETIMEDOUT;
-            }
-            tick = ticks + ticks_for(s, ns);
-            if (tick == 0)
-                tick = 1;
-        }
-        return futex_wait(uaddr, val, tick, cmd == FUTEX_WAIT ? 0xFFFFFFFF : val3);
-    }
-    case FUTEX_WAKE:
-    case FUTEX_WAKE_BITSET:
-        return futex_wake(current->mm, uaddr, (int)val, cmd == FUTEX_WAKE ? 0xFFFFFFFF : val3);
-    case FUTEX_CMP_REQUEUE:
-        if ((uaddr & 3) || !uvm_range_ok(current, uaddr, 4))
-            return -EFAULT;
-        if (*(volatile uint32_t *)uaddr != val3)
-            return -EAGAIN;
-        /* fall through */
-    case FUTEX_REQUEUE:
-        return futex_requeue(uaddr, (int)val, uaddr2, (int)a3);
-    }
-    return -ENOSYS;
-}
 
 /* syslog(2), for dmesg: the kernel log (kprintf.c) */
 size_t klog_copy(char *dst, size_t n, int all);
@@ -3782,6 +3742,10 @@ static long dispatch(struct trapframe *tf)
     case 125:                return sys_capget(a0, a1);
     case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
     case 159:                return sys_adjtimex(a0);
+    case 449:                return sys_futex_waitv(a0, (unsigned)a1, (unsigned)a2, a3, (int)a4);
+    case 454:                return sys_futex2_wake(a0, a1, (int)a2, (unsigned)a3);
+    case 455:                return sys_futex2_wait(a0, a1, a2, (unsigned)a3, a4, (int)a5);
+    case 456:                return sys_futex2_requeue(a0, (unsigned)a1, (int)a2, (int)a3);
     case 155:                return sys_pivot_root(a0, a1);
     case 305:                return sys_clock_adjtime((int)a0, a1);
     case 240:                return sys_mq_open(a0, (int)a1, (uint32_t)a2, a3);

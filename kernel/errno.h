@@ -36,6 +36,7 @@
 #define ERANGE        34
 #define ENOMSG        42
 #define EIDRM         43
+#define EDEADLK       35
 #define ENAMETOOLONG  36
 #define ENOSYS        38
 #define ENOTEMPTY     39

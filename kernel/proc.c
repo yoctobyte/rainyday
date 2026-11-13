@@ -404,7 +404,7 @@ static void owner_died(struct proc *p, uint64_t uaddr)
         return;
     *w = (v & 0x80000000) | 0x40000000;
     if (v & 0x80000000)                 /* FUTEX_WAITERS */
-        futex_wake(p->mm, uaddr, 1, 0xFFFFFFFF);
+        futex_wake(p, uaddr, 1);
 }
 
 /* the robust list: struct robust_list_head { next, futex_offset,
@@ -464,7 +464,7 @@ static void do_exit(int wstatus, int group)
     /* a thread's exit wakes whoever joins it */
     if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
         *(int32_t *)p->clear_child_tid = 0;
-        futex_wake(p->mm, p->clear_child_tid, 1, 0xFFFFFFFF);
+        futex_wake(p, p->clear_child_tid, 1);
     }
     vfork_release(p);
     fdt_put(p->fdt);
@@ -1147,7 +1147,7 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
         robust_exit(p);
         if (p->clear_child_tid && old->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
             *(int32_t *)p->clear_child_tid = 0;
-            futex_wake(old, p->clear_child_tid, 1, 0xFFFFFFFF);
+            futex_wake(p, p->clear_child_tid, 1);
         }
         p->clear_child_tid = 0;
         p->mm = nm;
@@ -1316,60 +1316,3 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
 }
 
 
-/* ---- futexes ------------------------------------------------------- */
-
-/* Sleep while *uaddr == val, until a wake on (mm, uaddr), a signal or the
-   tick (0: no timeout). */
-long futex_wait(uint64_t uaddr, uint32_t val, uint64_t tick, uint32_t bitset)
-{
-    struct proc *p = current;
-    if ((uaddr & 3) || !uvm_range_ok(p, uaddr, 4))
-        return -EFAULT;
-    if (*(volatile uint32_t *)uaddr != val)
-        return -EAGAIN;
-    if (bitset == 0)
-        return -EINVAL;
-    p->futex_mm = p->mm;
-    p->futex_addr = uaddr;
-    p->futex_bitset = bitset;
-    p->futex_woken = 0;
-    int r = sleep_until(&p->futex_woken, tick);
-    p->futex_mm = 0;
-    if (p->futex_woken)
-        return 0;
-    if (r < 0)
-        return -EINTR;
-    return -ETIMEDOUT;
-}
-
-long futex_wake(struct mm *mm, uint64_t uaddr, int n, uint32_t bitset)
-{
-    int woken = 0;
-    for (int i = 0; i < NPROC && woken < n; i++) {
-        struct proc *q = &procs[i];
-        if (q->state == P_SLEEPING && q->futex_mm == mm && q->futex_addr == uaddr &&
-            (q->futex_bitset & bitset)) {
-            q->futex_woken = 1;
-            q->futex_mm = 0;
-            q->state = P_RUNNABLE;
-            woken++;
-        }
-    }
-    return woken;
-}
-
-/* wake n waiters on uaddr; move up to n2 of the rest to uaddr2 */
-long futex_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2)
-{
-    struct mm *mm = current->mm;
-    long woken = futex_wake(mm, uaddr, n, 0xFFFFFFFF);
-    int moved = 0;
-    for (int i = 0; i < NPROC && moved < n2; i++) {
-        struct proc *q = &procs[i];
-        if (q->state == P_SLEEPING && q->futex_mm == mm && q->futex_addr == uaddr) {
-            q->futex_addr = uaddr2;
-            moved++;
-        }
-    }
-    return woken + moved;
-}

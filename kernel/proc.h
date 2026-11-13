@@ -15,6 +15,13 @@
 #define PROT_WRITE  2
 #define PROT_EXEC   4
 
+struct mm;
+struct futex_q {                /* a futex key, and the bits it waits for */
+    struct mm *mm;              /* 0: shared, addr is physical */
+    uint64_t addr;
+    uint32_t bitset;
+};
+
 struct vma {
     uint64_t start, end;        /* page-aligned, end exclusive */
     int prot;
@@ -207,10 +214,10 @@ struct proc {
     struct proc *vfork_parent;  /* CLONE_VFORK: wake it on exec or exit */
     int vfork_done;
     /* futex wait */
-    struct mm *futex_mm;
-    uint64_t futex_addr;
-    uint32_t futex_bitset;
-    int futex_woken;
+    struct futex_q fq1;         /* futex.c: what it waits on (fq: nfq keys) */
+    struct futex_q *fq;
+    int nfq;
+    int futex_woken;            /* which key woke it, plus one */
     /* job control: a stop or continue the parent has not collected */
     int stop_sig;
     int job_report;             /* JOB_STOPPED, JOB_CONTINUED or 0 */
@@ -245,9 +252,16 @@ void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi);
 int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages */
 int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
 struct mm *mm_new(void);
-long futex_wait(uint64_t uaddr, uint32_t val, uint64_t tick, uint32_t bitset);
-long futex_wake(struct mm *mm, uint64_t uaddr, int n, uint32_t bitset);
-long futex_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2);
+long futex_wake(struct proc *p, uint64_t uaddr, int n);    /* futex.c */
+long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2, uint32_t val3);
+long sys_futex_waitv(uint64_t uw, unsigned n, unsigned flags, uint64_t uts, int clock);
+long sys_futex2_wake(uint64_t uaddr, uint64_t mask, int n, unsigned flags);
+long sys_futex2_wait(uint64_t uaddr, uint64_t val, uint64_t mask, unsigned flags, uint64_t uts,
+                     int clock);
+long sys_futex2_requeue(uint64_t uw, unsigned flags, int n, int n2);
+/* syscall.c: a clock's time; the tick a relative time from now comes at */
+int clock_read(int clock, int64_t *sec, int64_t *nsec);
+uint64_t ticks_after(int64_t sec, int64_t nsec);
 struct proc *proc_leader(struct proc *p);       /* the first thread of p's process */
 int signal_send_process(struct proc *p, int sig);   /* to some thread of p's process */
 

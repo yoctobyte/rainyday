@@ -1,0 +1,498 @@
+/* Gibux: futexes. A waiter sleeps on a key: (mm, address) for a private
+   futex or one in private memory, and the physical address for one in a
+   shared mapping, so processes sharing the page meet (as Linux's keys do,
+   by mm or by page). A waiter may wait on several (futex_waitv); a wake
+   says which one it was.
+
+   futex(2): WAIT, WAKE, the BITSET pair, REQUEUE, CMP_REQUEUE, WAKE_OP,
+   and the priority-inheritance locks LOCK_PI, LOCK_PI2, TRYLOCK_PI and
+   UNLOCK_PI (ownership is handed over as Linux does; priorities are not
+   boosted). futex_waitv, and the futex2 calls futex_wake, futex_wait and
+   futex_requeue, for 32-bit futexes.
+   Not here: WAIT_REQUEUE_PI and CMP_REQUEUE_PI (glibc's condition
+   variables no longer use them). */
+#include <stdint.h>
+#include "proc.h"
+#include "errno.h"
+#include "kmalloc.h"
+#include "lib/string.h"
+#include "mm.h"
+#include "arch/x86_64/layout.h"
+
+#define FUTEX_WAIT            0
+#define FUTEX_WAKE            1
+#define FUTEX_REQUEUE         3
+#define FUTEX_CMP_REQUEUE     4
+#define FUTEX_WAKE_OP         5
+#define FUTEX_LOCK_PI         6
+#define FUTEX_UNLOCK_PI       7
+#define FUTEX_TRYLOCK_PI      8
+#define FUTEX_WAIT_BITSET     9
+#define FUTEX_WAKE_BITSET     10
+#define FUTEX_LOCK_PI2        13
+#define FUTEX_PRIVATE_FLAG    128
+#define FUTEX_CLOCK_REALTIME  256
+
+#define FUTEX_WAITERS     0x80000000u
+#define FUTEX_OWNER_DIED  0x40000000u
+#define FUTEX_TID_MASK    0x3FFFFFFFu
+
+#define FUTEX2_SIZE_U32   0x02
+#define FUTEX2_SIZE_MASK  0x03
+#define FUTEX2_PRIVATE    128
+#define FUTEX_WAITV_MAX   128
+
+#define ALL 0xFFFFFFFFu
+
+/* ---- keys ---- */
+
+/* the key of uaddr in p: 0, or -EFAULT / -EINVAL */
+static int key_of(struct proc *p, uint64_t uaddr, int private, struct futex_q *k)
+{
+    if ((uaddr & 3))
+        return -EINVAL;
+    if (!uvm_range_ok(p, uaddr, 4))
+        return -EFAULT;
+    k->mm = p->mm;
+    k->addr = uaddr;
+    if (private)
+        return 0;
+    struct vma *v = uvm_find(p, uaddr);
+    if (!v || !v->shared)
+        return 0;
+    uint64_t page = uaddr & ~0xFFFUL;
+    uint64_t e = vm_entry(p->mm->pml4, page);
+    if (!(e & PTE_P)) {
+        if (uvm_fault(p, uaddr, 0) < 0)
+            return -EFAULT;
+        e = vm_entry(p->mm->pml4, page);
+    }
+    k->mm = 0;                          /* shared: the page itself */
+    k->addr = PTE_ADDR(e) + (uaddr & 0xFFF);
+    return 0;
+}
+
+static int same(const struct futex_q *a, const struct futex_q *b)
+{
+    return a->mm == b->mm && a->addr == b->addr;
+}
+
+static int get(uint64_t uaddr, uint32_t *v)
+{
+    if ((uaddr & 3) || !uvm_range_ok(current, uaddr, 4))
+        return -EFAULT;
+    *v = *(volatile uint32_t *)uaddr;
+    return 0;
+}
+
+/* ---- waiting and waking ---- */
+
+/* sleep on qs[0..n) until a wake (its index), a signal or the tick */
+static long wait_on(struct futex_q *qs, int n, uint64_t tick)
+{
+    struct proc *p = current;
+    p->fq = qs;
+    p->nfq = n;
+    p->futex_woken = 0;
+    int r = sleep_until(&p->futex_woken, tick);
+    p->nfq = 0;
+    p->fq = 0;
+    if (p->futex_woken)
+        return p->futex_woken - 1;
+    return r < 0 ? -EINTR : -ETIMEDOUT;
+}
+
+/* the waiters on k, up to n of them; with take, the first one only is
+   returned (not woken) in *first */
+static long wake_key(const struct futex_q *k, int n, uint32_t bitset)
+{
+    int woken = 0;
+    for (int i = 0; i < NPROC && woken < n; i++) {
+        struct proc *q = &procs[i];
+        if (q->state != P_SLEEPING || !q->nfq || q->futex_woken)
+            continue;
+        for (int j = 0; j < q->nfq; j++)
+            if (same(&q->fq[j], k) && (q->fq[j].bitset & bitset)) {
+                q->futex_woken = j + 1;
+                q->state = P_RUNNABLE;
+                woken++;
+                break;
+            }
+    }
+    return woken;
+}
+
+static struct proc *first_waiter(const struct futex_q *k, struct proc *skip)
+{
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q == skip || q->state != P_SLEEPING || !q->nfq || q->futex_woken)
+            continue;
+        for (int j = 0; j < q->nfq; j++)
+            if (same(&q->fq[j], k))
+                return q;
+    }
+    return 0;
+}
+
+/* the kernel's own wakes (thread exit, robust lists): as FUTEX_WAKE does */
+long futex_wake(struct proc *p, uint64_t uaddr, int n)
+{
+    struct futex_q k;
+    if (key_of(p, uaddr, 0, &k) < 0)
+        return 0;
+    return wake_key(&k, n, ALL);
+}
+
+static long do_wait(uint64_t uaddr, uint32_t val, uint64_t tick, uint32_t bitset, int private)
+{
+    struct proc *p = current;
+    if (!bitset)
+        return -EINVAL;
+    struct futex_q *k = &p->fq1;
+    int r = key_of(p, uaddr, private, k);
+    if (r < 0)
+        return r;
+    uint32_t v;
+    if (get(uaddr, &v) < 0)
+        return -EFAULT;
+    if (v != val)
+        return -EAGAIN;
+    k->bitset = bitset;
+    long w = wait_on(k, 1, tick);
+    return w >= 0 ? 0 : w;
+}
+
+static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int private)
+{
+    struct futex_q k1, k2;
+    int r;
+    if ((r = key_of(current, uaddr, private, &k1)) < 0 || (r = key_of(current, uaddr2, private, &k2)) < 0)
+        return r;
+    long woken = wake_key(&k1, n, ALL);
+    int moved = 0;
+    for (int i = 0; i < NPROC && moved < n2; i++) {
+        struct proc *q = &procs[i];
+        if (q->state != P_SLEEPING || q->nfq != 1 || q->futex_woken || !same(&q->fq[0], &k1))
+            continue;
+        q->fq[0].mm = k2.mm;
+        q->fq[0].addr = k2.addr;
+        moved++;
+    }
+    return woken + moved;
+}
+
+/* FUTEX_WAKE_OP: *uaddr2 = op(old, oparg); wake n on uaddr, and n2 on
+   uaddr2 if cmp(old, cmparg) */
+static long do_wake_op(uint64_t uaddr, int n, uint64_t uaddr2, int n2, uint32_t code, int private)
+{
+    struct futex_q k1, k2;
+    int r;
+    if ((r = key_of(current, uaddr, private, &k1)) < 0 || (r = key_of(current, uaddr2, private, &k2)) < 0)
+        return r;
+    int op = (int)((code >> 28) & 7), cmp = (int)((code >> 24) & 15);
+    int32_t oparg = (int32_t)(code << 8) >> 20, cmparg = (int32_t)(code << 20) >> 20;
+    if (code & (8u << 28))              /* FUTEX_OP_OPARG_SHIFT */
+        oparg = oparg < 0 || oparg > 31 ? 0 : 1 << oparg;
+    uint32_t *w = (uint32_t *)uaddr2;
+    uint32_t old = *w;
+    switch (op) {
+    case 0: *w = (uint32_t)oparg; break;
+    case 1: *w = old + (uint32_t)oparg; break;
+    case 2: *w = old | (uint32_t)oparg; break;
+    case 3: *w = old & ~(uint32_t)oparg; break;
+    case 4: *w = old ^ (uint32_t)oparg; break;
+    default: return -ENOSYS;
+    }
+    int32_t o = (int32_t)old;
+    int hit;
+    switch (cmp) {
+    case 0: hit = o == cmparg; break;
+    case 1: hit = o != cmparg; break;
+    case 2: hit = o < cmparg; break;
+    case 3: hit = o <= cmparg; break;
+    case 4: hit = o > cmparg; break;
+    case 5: hit = o >= cmparg; break;
+    default: return -ENOSYS;
+    }
+    long woken = wake_key(&k1, n, ALL);
+    if (hit)
+        woken += wake_key(&k2, n2, ALL);
+    return woken;
+}
+
+/* ---- priority inheritance (the ownership protocol) ---- */
+
+static int alive(int tid)
+{
+    struct proc *q = proc_find(tid);
+    return q && q->state != P_UNUSED && q->state != P_ZOMBIE && q->pid == tid;
+}
+
+static long lock_pi(uint64_t uaddr, uint64_t tick, int private, int try)
+{
+    struct proc *p = current;
+    struct futex_q *k = &p->fq1;
+    int r = key_of(p, uaddr, private, k);
+    if (r < 0)
+        return r;
+    k->bitset = ALL;
+    uint32_t tid = (uint32_t)p->pid;
+    for (;;) {
+        uint32_t v;
+        if (get(uaddr, &v) < 0)
+            return -EFAULT;
+        uint32_t owner = v & FUTEX_TID_MASK;
+        if (owner == tid)
+            return -EDEADLK;
+        if (!owner) {                   /* free (or its owner died): ours */
+            uint32_t nv = tid | (v & FUTEX_OWNER_DIED);
+            if (first_waiter(k, p))
+                nv |= FUTEX_WAITERS;
+            *(volatile uint32_t *)uaddr = nv;
+            return 0;
+        }
+        if (try)
+            return -EAGAIN;
+        if (!alive((int)owner))
+            return -ESRCH;              /* an owner gone without its robust list saying so */
+        *(volatile uint32_t *)uaddr = v | FUTEX_WAITERS;
+        long w = wait_on(k, 1, tick);
+        if (get(uaddr, &v) == 0 && (v & FUTEX_TID_MASK) == tid)
+            return 0;                   /* handed over by the unlock */
+        if (w < 0)
+            return w;
+    }
+}
+
+static long unlock_pi(uint64_t uaddr, int private)
+{
+    struct proc *p = current;
+    struct futex_q k;
+    int r = key_of(p, uaddr, private, &k);
+    if (r < 0)
+        return r;
+    uint32_t v;
+    if (get(uaddr, &v) < 0)
+        return -EFAULT;
+    if ((v & FUTEX_TID_MASK) != (uint32_t)p->pid)
+        return -EPERM;
+    struct proc *next = first_waiter(&k, 0);
+    if (!next) {
+        *(volatile uint32_t *)uaddr = 0;
+        return 0;
+    }
+    uint32_t nv = (uint32_t)next->pid;
+    if (first_waiter(&k, next))
+        nv |= FUTEX_WAITERS;
+    *(volatile uint32_t *)uaddr = nv;
+    for (int j = 0; j < next->nfq; j++)
+        if (same(&next->fq[j], &k)) {
+            next->futex_woken = j + 1;
+            break;
+        }
+    next->state = P_RUNNABLE;
+    return 0;
+}
+
+/* ---- the calls ---- */
+
+/* an absolute time on a clock: its tick, or -ETIMEDOUT if it has passed */
+static long abs_tick(int clock, const int64_t *ts, uint64_t *tick)
+{
+    if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
+        return -EINVAL;
+    int64_t s, ns;
+    if (clock_read(clock, &s, &ns) < 0)
+        return -EINVAL;
+    s = ts[0] - s;
+    ns = ts[1] - ns;
+    if (ns < 0) {
+        ns += 1000000000;
+        s--;
+    }
+    if (s < 0)
+        return -ETIMEDOUT;
+    *tick = ticks_after(s, ns);
+    return 0;
+}
+
+long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2, uint32_t val3)
+{
+    int cmd = op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
+    int private = (op & FUTEX_PRIVATE_FLAG) != 0;
+    int realtime = (op & FUTEX_CLOCK_REALTIME) != 0;
+    if (realtime && cmd != FUTEX_WAIT && cmd != FUTEX_WAIT_BITSET && cmd != FUTEX_LOCK_PI2)
+        return -ENOSYS;
+    uint64_t tick = 0;
+    long r;
+    switch (cmd) {
+    case FUTEX_WAIT:
+    case FUTEX_WAIT_BITSET:
+    case FUTEX_LOCK_PI:
+    case FUTEX_LOCK_PI2:
+        if (a3) {
+            if (!uvm_range_ok(current, a3, 16))
+                return -EFAULT;
+            const int64_t *ts = (const int64_t *)a3;
+            if (cmd == FUTEX_WAIT) {    /* relative */
+                if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
+                    return -EINVAL;
+                tick = ticks_after(ts[0], ts[1]);
+            } else {                    /* absolute: LOCK_PI on REALTIME, as Linux */
+                int clock = cmd == FUTEX_LOCK_PI || realtime ? 0 : 1;
+                if ((r = abs_tick(clock, ts, &tick)) < 0)
+                    return r;
+            }
+            if (tick == 0)
+                tick = 1;
+        }
+        break;
+    }
+    switch (cmd) {
+    case FUTEX_WAIT:
+        return do_wait(uaddr, val, tick, ALL, private);
+    case FUTEX_WAIT_BITSET:
+        return do_wait(uaddr, val, tick, val3, private);
+    case FUTEX_WAKE:
+    case FUTEX_WAKE_BITSET: {
+        struct futex_q k;
+        uint32_t bits = cmd == FUTEX_WAKE ? ALL : val3;
+        if (!bits)
+            return -EINVAL;
+        if ((r = key_of(current, uaddr, private, &k)) < 0)
+            return r;
+        return wake_key(&k, (int)val, bits);
+    }
+    case FUTEX_CMP_REQUEUE: {
+        uint32_t v;
+        if (get(uaddr, &v) < 0)
+            return -EFAULT;
+        if (v != val3)
+            return -EAGAIN;
+    }
+        /* fall through */
+    case FUTEX_REQUEUE:
+        return do_requeue(uaddr, (int)val, uaddr2, (int)a3, private);
+    case FUTEX_WAKE_OP:
+        return do_wake_op(uaddr, (int)val, uaddr2, (int)a3, val3, private);
+    case FUTEX_LOCK_PI:
+    case FUTEX_LOCK_PI2:
+        return lock_pi(uaddr, tick, private, 0);
+    case FUTEX_TRYLOCK_PI:
+        return lock_pi(uaddr, 0, private, 1);
+    case FUTEX_UNLOCK_PI:
+        return unlock_pi(uaddr, private);
+    }
+    return -ENOSYS;
+}
+
+/* ---- futex2 ---- */
+
+struct futex_waitv_k {
+    uint64_t val, uaddr;
+    uint32_t flags, reserved;
+};
+
+static int flags2_ok(uint32_t flags)
+{
+    return (flags & ~(uint32_t)(FUTEX2_SIZE_MASK | FUTEX2_PRIVATE)) == 0 &&
+           (flags & FUTEX2_SIZE_MASK) == FUTEX2_SIZE_U32;
+}
+
+/* an absolute timeout on clock (MONOTONIC or REALTIME) */
+static long timeout2(uint64_t uts, int clock, uint64_t *tick)
+{
+    *tick = 0;
+    if (!uts)
+        return 0;
+    if (clock != 0 && clock != 1)
+        return -EINVAL;
+    if (!uvm_range_ok(current, uts, 16))
+        return -EFAULT;
+    long r = abs_tick(clock, (const int64_t *)uts, tick);
+    if (r == 0 && *tick == 0)
+        *tick = 1;
+    return r;
+}
+
+long sys_futex_waitv(uint64_t uw, unsigned n, unsigned flags, uint64_t uts, int clock)
+{
+    struct proc *p = current;
+    if (flags || n == 0 || n > FUTEX_WAITV_MAX)
+        return -EINVAL;
+    if (!uvm_range_ok(p, uw, (uint64_t)n * sizeof(struct futex_waitv_k)))
+        return -EFAULT;
+    uint64_t tick;
+    long r = timeout2(uts, clock, &tick);
+    if (r < 0)
+        return r;
+    const struct futex_waitv_k *w = (const struct futex_waitv_k *)uw;
+    struct futex_q *qs = kmalloc(n * sizeof *qs);
+    if (!qs)
+        return -ENOMEM;
+    for (unsigned i = 0; i < n; i++) {
+        if (w[i].reserved || !flags2_ok(w[i].flags) || w[i].val > 0xFFFFFFFFu) {
+            kfree(qs);
+            return -EINVAL;
+        }
+        if ((r = key_of(p, w[i].uaddr, (w[i].flags & FUTEX2_PRIVATE) != 0, &qs[i])) < 0) {
+            kfree(qs);
+            return r;
+        }
+        qs[i].bitset = ALL;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t v;
+        if (get(w[i].uaddr, &v) < 0) {
+            kfree(qs);
+            return -EFAULT;
+        }
+        if (v != (uint32_t)w[i].val) {
+            kfree(qs);
+            return -EAGAIN;
+        }
+    }
+    r = wait_on(qs, (int)n, tick);
+    kfree(qs);
+    return r;
+}
+
+long sys_futex2_wake(uint64_t uaddr, uint64_t mask, int n, unsigned flags)
+{
+    if (!flags2_ok(flags) || !(uint32_t)mask || mask > 0xFFFFFFFFu)
+        return -EINVAL;
+    struct futex_q k;
+    long r = key_of(current, uaddr, (flags & FUTEX2_PRIVATE) != 0, &k);
+    if (r < 0)
+        return r;
+    return wake_key(&k, n, (uint32_t)mask);
+}
+
+long sys_futex2_wait(uint64_t uaddr, uint64_t val, uint64_t mask, unsigned flags, uint64_t uts,
+                     int clock)
+{
+    if (!flags2_ok(flags) || !(uint32_t)mask || mask > 0xFFFFFFFFu || val > 0xFFFFFFFFu)
+        return -EINVAL;
+    uint64_t tick;
+    long r = timeout2(uts, clock, &tick);
+    if (r < 0)
+        return r;
+    return do_wait(uaddr, (uint32_t)val, tick, (uint32_t)mask, (flags & FUTEX2_PRIVATE) != 0);
+}
+
+long sys_futex2_requeue(uint64_t uw, unsigned flags, int n, int n2)
+{
+    if (flags || !uvm_range_ok(current, uw, 2 * sizeof(struct futex_waitv_k)))
+        return flags ? -EINVAL : -EFAULT;
+    const struct futex_waitv_k *w = (const struct futex_waitv_k *)uw;
+    if (!flags2_ok(w[0].flags) || !flags2_ok(w[1].flags) || w[0].reserved || w[1].reserved ||
+        (w[0].flags & FUTEX2_PRIVATE) != (w[1].flags & FUTEX2_PRIVATE))
+        return -EINVAL;
+    uint32_t v;
+    if (get(w[0].uaddr, &v) < 0)
+        return -EFAULT;
+    if (v != (uint32_t)w[0].val)
+        return -EAGAIN;
+    return do_requeue(w[0].uaddr, n, w[1].uaddr, n2, (w[0].flags & FUTEX2_PRIVATE) != 0);
+}
