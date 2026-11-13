@@ -19,7 +19,10 @@ printf 'root:x:0:\n' > "$tree/etc/group"
 echo "a file the host put in /tmp" > "$tree/tmp/from-host"
 install -m 755 "$here/../tests/root.sh" "$tree/sbin/init"
 size=$(( $(du -sm "$tree" | cut -f1) + 64 ))
-mke2fs -q -t ext2 -O ^dir_index -d "$tree" "$work/disk.img" "${size}M"
+fstype=${FSTYPE:-ext2}                 # or ext4: mke2fs's defaults for it
+opts=()
+[[ $fstype == ext2 ]] && opts=(-O ^dir_index)
+mke2fs -q -t "$fstype" "${opts[@]}" -d "$tree" "$work/disk.img" "${size}M"
 "$here/mkroot-busybox.sh" "$work/initrd.cpio" "$bb" "$here/../tests/switchroot.sh" > /dev/null
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)

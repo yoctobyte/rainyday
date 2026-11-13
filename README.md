@@ -39,7 +39,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2 (a mount table; root on disk), virtio-net and virtio-blk, TCP/IP, AF_UNIX |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (a mount table; root on disk), virtio-net and virtio-blk, TCP/IP, AF_UNIX |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -54,6 +54,7 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
     tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
     # then boot thr.cpio as the initrd: "threads: ok"
     tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
+    FSTYPE=ext4 tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # ext4: extents, checksums, an indexed dir
     tools/roottest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
     tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
     gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times: "sigtest: ok"
@@ -63,7 +64,11 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf
 
-Boot options (before `--`): `root=/dev/vda [ro]` mounts the disk's ext2 as
+`FSTYPE=ext4` also works for `roottest.sh` and `alpineboot.sh`: the image is
+made with mke2fs's ext4 defaults (extents, 64-bit descriptors, flex_bg,
+metadata_csum, a journal that Gibux leaves alone).
+
+Boot options (before `--`): `root=/dev/vda [ro]` mounts the disk's ext2/ext4 as
 `/` with no initramfs (devtmpfs moves onto its /dev; init is /sbin/init,
 /etc/init, /bin/init or /bin/sh, or `init=PATH`). An initramfs can instead
 mount the disk, `mount --move` /dev and /proc onto it, and `switch_root`.

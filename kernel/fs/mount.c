@@ -24,6 +24,8 @@
 
 int ext2_mount(int readonly, struct inode **root);
 int ext2_umount(int force);
+const char *ext2_kind(void);
+int ext2_readonly(void);
 int ext2_statfs(uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
@@ -174,7 +176,8 @@ int mount_root(const char *src, int ro)
         kprintf("gibux: root=%s: cannot mount (error %d)\n", src, -r);
         return r;
     }
-    r = attach(fs_rootfs(), root, type_of("ext2"), src, ro);
+    ro = ro || ext2_readonly();
+    r = attach(fs_rootfs(), root, type_of(ext2_kind()), src, ro);
     if (r < 0) {
         ext2_umount(1);
         return r;
@@ -186,7 +189,7 @@ int mount_root(const char *src, int ro)
         move(dev, ip);
     else
         detach(mount_of_root(ptsroot)), detach(dev);
-    kprintf("gibux: root is %s (ext2%s)\n", src, ro ? ", read-only" : "");
+    kprintf("gibux: root is %s (%s%s)\n", src, ext2_kind(), ro ? ", read-only" : "");
     return 0;
 }
 
@@ -273,7 +276,7 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
             return -ENXIO;
         if ((r = ext2_mount(ro, &root)) < 0)
             return r;
-        if ((r = attach(where, root, t, (const char *)src, ro)) < 0)
+        if ((r = attach(where, root, t, (const char *)src, ro || ext2_readonly())) < 0)
             ext2_umount(1);
         return r;
     }

@@ -1,8 +1,9 @@
 #!/bin/ash
-# Gibux: an ext2 disk (tools/disktest.sh): mount it, read what the host
-# put there, change things, unmount. The host then checks the image.
+# Gibux: an ext2 or ext4 disk (tools/disktest.sh): mount it, read what the
+# host put there, change things, unmount. The host then checks the image.
 mkdir -p /mnt
-mount -t ext2 /dev/vda /mnt || { echo "DISK: mount failed"; exit 1; }
+t=$(cat /etc/fstype 2> /dev/null || echo ext2)
+mount -t $t /dev/vda /mnt || { echo "DISK: mount failed"; exit 1; }
 grep vda /proc/mounts
 cat /mnt/hello.txt
 sha256sum /mnt/big.bin | cut -c1-16
@@ -33,8 +34,19 @@ cat <&3
 exec 3<&-
 echo "kept" > /mnt/new.txt
 cd /mnt/newdir && pwd && cd /
+# many pieces: on ext4, extent leaves split and the tree deepens
+i=0
+while [ $i -lt 400 ]; do printf "%04d" $i | dd of=/mnt/sparse bs=1024 seek=$((i * 2)) conv=notrunc 2> /dev/null; i=$((i + 1)); done
+i=399
+while [ $i -ge 0 ]; do printf "%04d" $i | dd of=/mnt/sparse2 bs=1024 seek=$((i * 3)) conv=notrunc 2> /dev/null; i=$((i - 1)); done
+dd if=/dev/null of=/mnt/sparse bs=1024 seek=401 2> /dev/null
+wc -c < /mnt/sparse
+# a directory with a hashed index: changing it drops the index
+find /mnt/bigdir -name 'file-with-a-longer-name-1*' | xargs rm
+echo new > /mnt/bigdir/added
+ls /mnt/bigdir | wc -l
 command -v memtest > /dev/null && memtest /mnt     # file mappings on ext2
 umount /mnt && echo "DISK: unmounted"
-mount -t ext2 /dev/vda /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
-mount -t ext2 /dev/vda /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
+mount -t $t /dev/vda /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
+mount -t $t /dev/vda /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
 echo DISK-DONE
