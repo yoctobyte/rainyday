@@ -263,8 +263,13 @@ struct proc *proc_find(int pid);
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
 void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
-long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls);
+long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls,
+               uint64_t pidfd);         /* pidfd: where CLONE_PIDFD's goes */
 long proc_execve(const char *path, char *const argv[], char *const envp[]);
+/* execveat: path (a kernel string) from dir, or the inode ip itself */
+long proc_execveat(struct inode *dir, struct inode *ip, const char *path, char *const argv[],
+                   char *const envp[]);
+long proc_unshare(uint64_t flags);
 long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va);
 long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rusage_va);
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ticks */

@@ -72,6 +72,7 @@ From the top:
     gcc -O2 -static -pthread -o timertest user/timertest.c   # POSIX timers, CPU clocks, siginfo (kill, sigqueue, SIGCHLD, faults): "timertest: ok"
     gcc -O2 -static -o inotest user/inotest.c        # inotify: every event, cookies, oneshot, mask flags, FIONREAD: "inotest: ok"
     gcc -O2 -static -o ipctest user/ipctest.c        # System V shm, semaphores (SEM_UNDO), message queues (as root): "ipctest: ok"
+    gcc -O2 -static -pthread -o pidtest user/pidtest.c   # pidfds, waitid P_PIDFD, clone3, CLONE_PIDFD, execveat, unshare: "pidtest: ok"
     gcc -O2 -static -o systest user/systest.c        # sched_* (FIFO honoured), mlock, membarrier, preadv, copy_file_range, fallocate: "systest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     FSTYPE=ext4 UNITS="./inotest ./systest" tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # tests that take a directory, on ext4

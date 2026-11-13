@@ -453,6 +453,7 @@ static void do_exit(int wstatus, int group)
     l->exit_status = wstatus;
     ptimer_drop(l->tgid);
     ipc_exit(l->tgid);
+    wakeup(&poll_chan);                 /* pidfds */
 
     int orphan_zombie = 0;
     for (int i = 0; i < NPROC; i++)
@@ -644,17 +645,29 @@ long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rus
         return -EINVAL;
     if (!(options & (WEXITED | WSTOPPED | WCONTINUED)))
         return -EINVAL;
-    int pid;
+    int pid, nonblock = 0;
     switch (idtype) {
     case P_ALL:  pid = -1; break;
     case P_PID:  if (id <= 0) return -EINVAL; pid = id; break;
     case P_PGID: if (id < 0) return -EINVAL; pid = id ? -id : 0; break;
-    default:     return -EINVAL;       /* P_PIDFD: no pidfds */
+    case 3: {                           /* P_PIDFD */
+        int thread;
+        pid = pidfd_target(id, &thread);
+        if (pid < 0)
+            return pid;
+        if (thread)
+            return -EINVAL;
+        nonblock = (fd_get(id)->flags & 04000) != 0;   /* O_NONBLOCK: EAGAIN, not a wait */
+        break;
+    }
+    default:     return -EINVAL;
     }
     struct waited w;
-    long r = do_wait(pid, options, &w, rusage_va ? (void *)rusage_va : 0);
+    long r = do_wait(pid, options | (nonblock ? WNOHANG : 0), &w, rusage_va ? (void *)rusage_va : 0);
     if (r < 0)
         return r;
+    if (nonblock && !w.pid && !(options & WNOHANG))
+        return -EAGAIN;
     if (info_va) {
         int32_t *si = (int32_t *)info_va;
         memset(si, 0, 128);
@@ -684,11 +697,21 @@ long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rus
 #define CLONE_PARENT_SETTID  0x00100000
 #define CLONE_CHILD_CLEARTID 0x00200000
 #define CLONE_CHILD_SETTID   0x01000000
+#define CLONE_PIDFD          0x00001000
+#define CLONE_SYSVSEM        0x00040000
+/* namespaces: a kernel built without them refuses them, as this one does */
+#define CLONE_NEWS           (0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | \
+                              0x10000000 | 0x20000000 | 0x40000000 | 0x00000080)
 
 /* fork, vfork and clone: a new process, or a new thread of this one */
-long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls)
+long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls,
+               uint64_t pidfd)
 {
     struct proc *p = current, *l = proc_leader(current);
+    if (flags & CLONE_NEWS)
+        return -EINVAL;
+    if ((flags & CLONE_PIDFD) && ((flags & CLONE_THREAD) || !uvm_range_ok(p, pidfd, 4)))
+        return (flags & CLONE_THREAD) ? -EINVAL : -EFAULT;
     if ((flags & CLONE_THREAD) && !(flags & CLONE_SIGHAND))
         return -EINVAL;
     if ((flags & CLONE_SIGHAND) && !(flags & CLONE_VM))
@@ -781,6 +804,10 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     if (flags & CLONE_CHILD_CLEARTID)
         c->clear_child_tid = ctid;
     int pid = c->pid;
+    if (flags & CLONE_PIDFD) {
+        long fd = pidfd_create(pid, 0);
+        *(int32_t *)pidfd = fd < 0 ? -1 : (int32_t)fd;  /* (the child runs regardless) */
+    }
     if (flags & CLONE_VFORK) {
         c->vfork_parent = p;
         p->vfork_done = 0;
@@ -793,6 +820,36 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
                 break;
     }
     return pid;
+}
+
+/* unshare: what is shared with other processes or threads becomes this
+   one's own. Descriptors are copied; the rest is never shared here, or is
+   shared only by threads (and then cannot be unshared). */
+long proc_unshare(uint64_t flags)
+{
+    struct proc *p = current;
+    if (flags & CLONE_NEWS)
+        return -EINVAL;
+    if (flags & ~(uint64_t)(CLONE_FILES | CLONE_FS | CLONE_SYSVSEM | CLONE_VM | CLONE_SIGHAND |
+                            CLONE_THREAD))
+        return -EINVAL;
+    if (flags & (CLONE_VM | CLONE_SIGHAND | CLONE_THREAD)) {
+        int threads = 0;
+        for (int i = 0; i < NPROC; i++)
+            if (procs[i].tgid == p->tgid && live(&procs[i]))
+                threads++;
+        if (threads > 1 || ((flags & CLONE_VM) && p->mm->refs > 1) ||
+            ((flags & CLONE_SIGHAND) && p->sighand->refs > 1))
+            return -EINVAL;
+    }
+    if ((flags & CLONE_FILES) && p->fdt->refs > 1) {
+        struct fdtable *t = fdt_copy(p->fdt);
+        if (!t)
+            return -ENOMEM;
+        fdt_put(p->fdt);
+        p->fdt = t;
+    }
+    return 0;
 }
 
 /* ---- execve -------------------------------------------------------- */
@@ -878,15 +935,25 @@ static int find_exec(struct inode *cwd, const char *path, struct inode **ip)
     return may(*ip, 1);
 }
 
-/* Replace p's program with path (kernel strings). On failure p is unchanged. */
-static long do_exec(struct proc *p, const char *path, char *const argv[], char *const envp[])
+/* Replace p's program with path (kernel strings), found from dir, or with
+   the inode given. On failure p is unchanged. */
+static long do_exec(struct proc *p, struct inode *dir, struct inode *given, const char *path,
+                    char *const argv[], char *const envp[])
 {
     char **xargv = 0;
     char *sb = 0;
     long r;
-    struct inode *ip;
-    if ((r = find_exec(p->cwd, path, &ip)) < 0)
+    struct inode *ip = given;
+    if (given) {
+        if ((ip->mode & S_IFMT) != S_IFREG)
+            r = -EACCES;
+        else
+            r = may(ip, 1);
+        if (r < 0)
+            goto out;
+    } else if ((r = find_exec(dir, path, &ip)) < 0) {
         goto out;
+    }
     sb = kmalloc(256);
     char *interp, *iarg;
     if (!sb) {
@@ -986,7 +1053,7 @@ static long do_exec(struct proc *p, const char *path, char *const argv[], char *
        name it has; else the path as given, made absolute */
     if (fs_name(ip, p->exe, sizeof p->exe) < 0) {
         size_t plen = strlen(path);
-        if (path[0] == '/' || fs_path(p->cwd, p->exe, sizeof p->exe) < 0) {
+        if (path[0] == '/' || fs_path(dir, p->exe, sizeof p->exe) < 0) {
             p->exe[0] = 0;
         } else if (strlen(p->exe) > 1) {
             size_t e = strlen(p->exe);
@@ -1025,7 +1092,26 @@ long proc_execve(const char *upath, char *const uargv[], char *const uenvp[])
         return -ENOMEM;
     if ((r = copy_strv((uint64_t)uargv, &argv, &budget)) == 0 &&
         (r = copy_strv((uint64_t)uenvp, &envp, &budget)) == 0)
-        r = do_exec(p, path, argv, envp);
+        r = do_exec(p, p->cwd, 0, path, argv, envp);
+    kfree(argv);
+    kfree(envp);
+    kfree(path);
+    return r;
+}
+
+long proc_execveat(struct inode *dir, struct inode *ip, const char *kpath, char *const uargv[],
+                   char *const uenvp[])
+{
+    struct proc *p = current;
+    char *path = kstrdup(kpath);
+    char **argv = 0, **envp = 0;
+    long r;
+    size_t budget = ARG_MAX;
+    if (!path)
+        return -ENOMEM;
+    if ((r = copy_strv((uint64_t)uargv, &argv, &budget)) == 0 &&
+        (r = copy_strv((uint64_t)uenvp, &envp, &budget)) == 0)
+        r = do_exec(p, dir, ip, path, argv, envp);
     kfree(argv);
     kfree(envp);
     kfree(path);
@@ -1057,7 +1143,7 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     console_tty.fg_pgrp = p->pgid;
     console_tty.sid = p->sid;
     current = p;                        /* do_exec works on the current process */
-    long r = do_exec(p, path, argv, init_envp);
+    long r = do_exec(p, p->cwd, 0, path, argv, init_envp);
     current = 0;
     if (r < 0) {
         kprintf("gibux: init: %s: cannot execute (error %ld)\n", path, -r);

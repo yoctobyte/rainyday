@@ -97,7 +97,8 @@ struct dentry {
 #define FILE_SIGNALFD 13
 #define FILE_EPOLL   14
 #define FILE_INOTIFY 15
-#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_INOTIFY)
+#define FILE_PIDFD   16
+#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_PIDFD)
 
 struct pipe;
 struct socket;
@@ -245,6 +246,13 @@ int inotify_poll(struct file *f);
 long inotify_read(struct file *f, void *buf, uint64_t n);
 long inotify_bytes(struct file *f);
 void inotify_close(struct file *f);
+/* pidfd.c */
+struct proc;
+int pidfd_poll(struct file *f);
+long pidfd_create(int pid, int flags);
+long sys_pidfd_open(int pid, unsigned flags);
+int pidfd_target(int fd, int *thread);
+struct proc *pidfd_proc(int fd, int *thread, long *err);
 long sys_timerfd_create(int clock, int flags);
 long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old);
 long sys_timerfd_gettime(int fd, int64_t *its);

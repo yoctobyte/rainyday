@@ -1719,6 +1719,133 @@ static long sys_tkill(int tgid, int tid, int sig)
     return sig ? signal_send_info(t, sig, &k) : 0;
 }
 
+/* pidfd_send_signal: as kill, or with a siginfo as rt_sigqueueinfo; a
+   process's pidfd signals the process, a thread's the thread */
+static long sys_pidfd_send_signal(int fd, int sig, uint64_t uinfo, unsigned flags)
+{
+    if (flags & ~7u)
+        return -EINVAL;
+    if (sig < 0 || sig > NSIG)
+        return -EINVAL;
+    int thread;
+    long err;
+    struct proc *t = pidfd_proc(fd, &thread, &err);
+    if (!t)
+        return err;
+    if (flags & 1)                      /* PIDFD_SIGNAL_THREAD */
+        thread = 1;
+    else if (flags & 2)                 /* PIDFD_SIGNAL_THREAD_GROUP */
+        thread = 0;
+    if (flags & 4) {                    /* PIDFD_SIGNAL_PROCESS_GROUP */
+        if (!may_signal(t, sig))
+            return -EPERM;
+        return sig ? signal_send_group(t->pgid, sig) : 0;
+    }
+    struct ksiginfo k;
+    if (uinfo) {
+        if (!user_ok(uinfo, 128))
+            return -EFAULT;
+        const int32_t *u = (const int32_t *)uinfo;
+        if (u[0] != sig)
+            return -EINVAL;
+        if ((u[2] >= 0 || u[2] == SI_TKILL) && t->tgid != current->tgid)
+            return -EPERM;
+        memset(&k, 0, sizeof k);
+        k.code = u[2];
+        k.pid = u[4];
+        k.uid = u[5];
+        k.value = *(const uint64_t *)(uinfo + 24);
+    } else {
+        siginfo_user(&k, SI_USER);
+    }
+    if (!may_signal(t, sig))
+        return -EPERM;
+    if (!sig)
+        return 0;
+    return thread ? signal_send_info(t, sig, &k) : signal_send_process_info(proc_leader(t), sig, &k);
+}
+
+/* pidfd_getfd: a copy of another process's descriptor (one it may trace) */
+static long sys_pidfd_getfd(int pidfd, int targetfd, unsigned flags)
+{
+    if (flags)
+        return -EINVAL;
+    long err;
+    struct proc *t = pidfd_proc(pidfd, 0, &err);
+    if (!t)
+        return err;
+    if (!capable() && (t->uid != current->euid || t->euid != current->euid ||
+                       t->suid != current->euid || t->gid != current->egid))
+        return -EPERM;
+    if (targetfd < 0 || targetfd >= NFILE || !t->fdt || !t->fdt->files[targetfd])
+        return -EBADF;
+    struct file *f = file_dup(t->fdt->files[targetfd]);
+    int fd = fd_install(f, 0, 1);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+/* clone3: clone's arguments in a structure, which may grow (unknown
+   trailing fields must be zero) */
+static long sys_clone3(uint64_t uargs, uint64_t size)
+{
+    if (size < 64 || size > 4096)
+        return size > 4096 ? -E2BIG : -EINVAL;
+    if (!user_ok(uargs, size))
+        return -EFAULT;
+    const uint64_t *a = (const uint64_t *)uargs;
+    for (uint64_t i = 88; i < size; i++)
+        if (((const uint8_t *)uargs)[i])
+            return -E2BIG;
+    uint64_t flags = a[0], pidfd = a[1], child_tid = a[2], parent_tid = a[3], exit_signal = a[4];
+    uint64_t stack = a[5], stack_size = a[6], tls = a[7];
+    uint64_t set_tid_size = size >= 80 ? a[9] : 0, cgroup = size >= 88 ? a[10] : 0;
+    (void)cgroup;
+    if ((flags & 0xFF) || (flags >> 32) || exit_signal > NSIG || set_tid_size)
+        return -EINVAL;                 /* the signal is its own field; no cgroups */
+    if ((stack == 0) != (stack_size == 0))
+        return -EINVAL;
+    if ((flags & 0x00010000) && exit_signal)
+        return -EINVAL;                 /* threads signal nobody */
+    return proc_fork(flags | exit_signal, stack ? stack + stack_size : 0, parent_tid, child_tid,
+                     tls, pidfd);
+}
+
+/* execveat: path from dirfd, or (AT_EMPTY_PATH, path "") the file dirfd */
+static long sys_execveat(long dirfd, uint64_t path, uint64_t argv, uint64_t envp, int flags)
+{
+    if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
+        return -EINVAL;
+    if (!user_path(path))
+        return -EFAULT;
+    const char *p = (const char *)path;
+    char name[64];
+    if (!*p) {
+        if (!(flags & AT_EMPTY_PATH))
+            return -ENOENT;
+        struct file *f = fd_get(dirfd);
+        if (!f)
+            return -EBADF;
+        if (f->kind != FILE_INODE || !f->inode)
+            return -EACCES;
+        ksnprintf(name, sizeof name, "/dev/fd/%d", (int)dirfd);
+        return proc_execveat(current->cwd, f->inode, name, (char *const *)argv, (char *const *)envp);
+    }
+    struct inode *dir;
+    int r = at_dir(dirfd, path, &dir);
+    if (r < 0)
+        return r;
+    if (flags & AT_SYMLINK_NOFOLLOW) {
+        struct inode *ip;
+        if ((r = fs_lookup_nofollow(dir, p, &ip)) < 0)
+            return r;
+        if ((ip->mode & S_IFMT) == S_IFLNK)
+            return -ELOOP;
+    }
+    return proc_execveat(dir, 0, p, (char *const *)argv, (char *const *)envp);
+}
+
 /* rt_sigqueueinfo, rt_tgsigqueueinfo: a signal with the sender's siginfo;
    one that pretends to come from the kernel only to oneself */
 static long sys_sigqueueinfo(int tgid, int tid, int sig, uint64_t uinfo)
@@ -2961,8 +3088,17 @@ static long dispatch(struct trapframe *tf)
     case 54:                 return sys_setsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case 55:                 return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case SYS_fork:
-    case SYS_vfork:          return proc_fork(0, 0, 0, 0, 0);
-    case SYS_clone:          return proc_fork(a0, a1, a2, a3, a4);
+    case SYS_vfork:          return proc_fork(0, 0, 0, 0, 0, 0);
+    case SYS_clone:          /* CLONE_PIDFD's descriptor goes where the parent's tid would */
+        if ((a0 & 0x1000) && (a0 & 0x00100000))
+            return -EINVAL;
+        return proc_fork(a0, a1, a2, a3, a4, a2);
+    case 435:                return sys_clone3(a0, a1);
+    case 272:                return proc_unshare(a0);                   /* unshare */
+    case 322:                return sys_execveat((long)(int)a0, a1, a2, a3, (int)a4);
+    case 434:                return sys_pidfd_open((int)a0, (unsigned)a1);
+    case 424:                return sys_pidfd_send_signal((int)a0, (int)a1, a2, (unsigned)a3);
+    case 438:                return sys_pidfd_getfd((int)a0, (int)a1, (unsigned)a2);
     case SYS_execve:         return sys_execve(a0, a1, a2);
     case SYS_wait4:          return proc_wait4((int)a0, a1, (int)a2, a3);
     case 247:                return proc_waitid((int)a0, (int)a1, a2, (int)a3, a4);   /* waitid */
@@ -3253,7 +3389,6 @@ static long dispatch(struct trapframe *tf)
     case SYS_futex:          return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
     case SYS_set_robust_list: return 0;   /* robust futexes: not kept */
     case 334:                                   /* rseq */
-    case 435:                return -ENOSYS;    /* clone3: libcs fall back to clone */
     case SYS_getuid:         return current->uid;
     case SYS_getgid:         return current->gid;
     case SYS_geteuid:        return current->euid;
