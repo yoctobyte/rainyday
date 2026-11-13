@@ -224,10 +224,16 @@ static long do_wake_op(uint64_t uaddr, int n, uint64_t uaddr2, int n2, uint32_t 
 
 /* ---- priority inheritance (the ownership protocol) ---- */
 
+/* the tid a thread's futex words hold: its own, as its pid namespace numbers it */
+static uint32_t own_tid(struct proc *p)
+{
+    return (uint32_t)pid_nr_ns(p->pid, pidns_active(p));
+}
+
 static int alive(int tid)
 {
     struct proc *q = proc_find_user(tid);
-    return q && q->state != P_UNUSED && q->state != P_ZOMBIE && q->pid == tid;
+    return q && q->state != P_UNUSED && q->state != P_ZOMBIE && own_tid(q) == (uint32_t)tid;
 }
 
 static long lock_pi(uint64_t uaddr, uint64_t tick, int private, int try)
@@ -238,7 +244,7 @@ static long lock_pi(uint64_t uaddr, uint64_t tick, int private, int try)
     if (r < 0)
         return r;
     k->bitset = ALL;
-    uint32_t tid = (uint32_t)p->pid;
+    uint32_t tid = own_tid(p);
     for (;;) {
         uint32_t v;
         if (get(uaddr, &v) < 0)
@@ -276,14 +282,14 @@ static long unlock_pi(uint64_t uaddr, int private)
     uint32_t v;
     if (get(uaddr, &v) < 0)
         return -EFAULT;
-    if ((v & FUTEX_TID_MASK) != (uint32_t)p->pid)
+    if ((v & FUTEX_TID_MASK) != own_tid(p))
         return -EPERM;
     struct proc *next = first_waiter(&k, 0);
     if (!next) {
         *(volatile uint32_t *)uaddr = 0;
         return 0;
     }
-    uint32_t nv = (uint32_t)next->pid;
+    uint32_t nv = own_tid(next);
     if (first_waiter(&k, next))
         nv |= FUTEX_WAITERS;
     *(volatile uint32_t *)uaddr = nv;

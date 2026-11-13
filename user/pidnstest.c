@@ -7,7 +7,7 @@
    outside both numbers. unshare(CLONE_NEWPID) changes pid_for_children,
    not the caller; setns into it; NS_GET_PARENT; from outside SIGKILL
    kills the init, and with it everything in the namespace, after which no
-   process may join it (ENOMEM). Prints "pidnstest: ok". */
+   process may join it (ENOMEM). A PI futex holds the namespace's tid. Prints "pidnstest: ok". */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -21,6 +21,8 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <linux/futex.h>
+#include <stdint.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -82,6 +84,10 @@ static int as_init(void)
     check("init pid", getpid() == 1);
     check("init ppid", getppid() == 0);
     check("init setsid", setsid() == 1 && getsid(0) == 1 && getpgrp() == 1);
+    /* a PI futex holds the owner's tid as the namespace numbers it */
+    static uint32_t pi;
+    check("lock_pi", syscall(SYS_futex, &pi, FUTEX_LOCK_PI_PRIVATE, 0, 0, 0, 0) == 0 && pi == 1);
+    check("unlock_pi", syscall(SYS_futex, &pi, FUTEX_UNLOCK_PI_PRIVATE, 0, 0, 0, 0) == 0 && pi == 0);
     signal(SIGTERM, SIG_DFL);
     pid_t c = fork();
     if (c == 0) {

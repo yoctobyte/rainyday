@@ -526,8 +526,8 @@ static void owner_died(struct proc *p, uint64_t uaddr)
         return;
     uint32_t *w = (uint32_t *)uaddr;
     uint32_t v = *w;
-    if ((v & 0x3FFFFFFF) != (uint32_t)p->pid)
-        return;
+    if ((v & 0x3FFFFFFF) != (uint32_t)pid_nr_ns(p->pid, pidns_active(p)))
+        return;                         /* (the tid as its own pid namespace numbers it) */
     *w = (v & 0x80000000) | 0x40000000;
     if (v & 0x80000000)                 /* FUTEX_WAITERS */
         futex_wake(p, uaddr, 1);
