@@ -3,6 +3,7 @@
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
 #include "../fs.h"
+#include "../random.h"
 #include "../proc.h"
 #include "../cred.h"
 #include "../mm.h"
@@ -498,6 +499,47 @@ static long gen_cap_last_cap(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d\n", CAP_LAST_CAP);
 }
 
+/* /proc/sys/kernel/random: a UUID, fixed for the boot (boot_id) or new
+   at every read (uuid); the pool reported full, as Linux 5.18+ does */
+static long put_uuid(char *buf, size_t n, const uint8_t u[16])
+{
+    return ksnprintf(buf, n, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+                     u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12],
+                     u[13], u[14], u[15]);
+}
+
+static void new_uuid(uint8_t u[16])
+{
+    random_bytes(u, 16);
+    u[6] = (uint8_t)((u[6] & 0x0F) | 0x40);         /* version 4 */
+    u[8] = (uint8_t)((u[8] & 0x3F) | 0x80);         /* RFC 4122 variant */
+}
+
+static long gen_random(struct inode *ip, char *buf, size_t n)
+{
+    static uint8_t boot_id[16];
+    static int have_boot_id;
+    uint8_t u[16];
+    switch (ip->arg) {
+    case 0:
+        if (!have_boot_id) {
+            new_uuid(boot_id);
+            have_boot_id = 1;
+        }
+        return put_uuid(buf, n, boot_id);
+    case 1:
+        new_uuid(u);
+        return put_uuid(buf, n, u);
+    case 2:
+    case 3:
+        return ksnprintf(buf, n, "256\n");     /* entropy_avail, poolsize */
+    case 4:
+        return ksnprintf(buf, n, "60\n");      /* urandom_min_reseed_secs */
+    default:
+        return ksnprintf(buf, n, "256\n");     /* write_wakeup_threshold */
+    }
+}
+
 static long gen_ngroups_max(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -551,6 +593,13 @@ void procfs_init(void)
     fs_create(mount_procroot(), "sys", S_IFDIR | 0555, &ip);
     fs_create(mount_procroot(), "sys/kernel", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/cap_last_cap", S_IFREG | 0444, gen_cap_last_cap, 0);
+    fs_create(mount_procroot(), "sys/kernel/random", S_IFDIR | 0555, &ip);
+    mkgen("sys/kernel/random/boot_id", S_IFREG | 0444, gen_random, 0);
+    mkgen("sys/kernel/random/uuid", S_IFREG | 0444, gen_random, 1);
+    mkgen("sys/kernel/random/entropy_avail", S_IFREG | 0444, gen_random, 2);
+    mkgen("sys/kernel/random/poolsize", S_IFREG | 0444, gen_random, 3);
+    mkgen("sys/kernel/random/urandom_min_reseed_secs", S_IFREG | 0444, gen_random, 4);
+    mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);

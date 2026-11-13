@@ -5,6 +5,7 @@
    (uvm_range_ok / uvm_string_ok) and then used directly; pages that are not
    there yet are faulted in by the page-fault handler, as for the program. */
 #include <stdint.h>
+#include "random.h"
 #include "proc.h"
 #include "cred.h"
 #include "mm.h"
@@ -334,15 +335,13 @@ static long sys_close(long fd)
     return 0;
 }
 
+/* /dev/random, /dev/urandom, getrandom: the generator is seeded at boot,
+   so none of them ever has to wait */
 static long random_fill(uint64_t buf, uint64_t n)
 {
-    static uint64_t x = 0x9E3779B97F4A7C15UL;   /* no entropy source yet */
-    x ^= ticks * 0xD1B54A32D192ED03UL;
-    unsigned char *b = (unsigned char *)buf;
-    for (uint64_t i = 0; i < n; i++) {
-        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-        b[i] = (unsigned char)x;
-    }
+    if (n > 0x7FFFF000)
+        n = 0x7FFFF000;                 /* (Linux's most for one call) */
+    random_bytes((void *)buf, n);
     return (long)n;
 }
 
@@ -390,8 +389,10 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_PIPE:    return pipe_write(f->pipe, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_SOCKET:  return sock_write(f->sock, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_NULL:
-    case FILE_ZERO:
-    case FILE_RANDOM:  return (long)n;
+    case FILE_ZERO:    return (long)n;
+    case FILE_RANDOM:                   /* mixed in, credited nothing */
+        random_add((const void *)buf, n);
+        return (long)n;
     case FILE_RTC:     return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
         return event_write(f, (const void *)buf, n);
@@ -3500,8 +3501,17 @@ static long sys_sched_getaffinity(uint64_t size, uint64_t mask)
     return 8;
 }
 
-static long sys_getrandom(uint64_t buf, uint64_t n)
+#define GRND_NONBLOCK 1
+#define GRND_RANDOM   2
+#define GRND_INSECURE 4
+
+static long sys_getrandom(uint64_t buf, uint64_t n, unsigned flags)
 {
+    if ((flags & ~(unsigned)(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE)) ||
+        (flags & (GRND_RANDOM | GRND_INSECURE)) == (GRND_RANDOM | GRND_INSECURE))
+        return -EINVAL;
+    if (n > 0x7FFFF000)
+        n = 0x7FFFF000;
     if (!user_ok(buf, n))
         return -EFAULT;
     return random_fill(buf, n);
@@ -3896,7 +3906,7 @@ static long dispatch(struct trapframe *tf)
     case 171:                return capable(CAP_SYS_ADMIN) ? set_name65(domainname, a0, a1) : -EPERM; /* setdomainname */
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);
-    case SYS_getrandom:      return sys_getrandom(a0, a1);
+    case SYS_getrandom:      return sys_getrandom(a0, a1, (unsigned)a2);
     case SYS_sigaltstack:    return 0;  /* handlers run on the normal stack */
     case SYS_set_tid_address:
         current->clear_child_tid = a0;

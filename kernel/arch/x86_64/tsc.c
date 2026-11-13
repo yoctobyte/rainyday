@@ -74,3 +74,8 @@ uint64_t tsc_rate(void)
 {
     return tsc_hz;
 }
+
+uint64_t cycles(void)
+{
+    return rdtsc();
+}

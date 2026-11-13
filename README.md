@@ -81,6 +81,7 @@ From the top:
     gcc -O2 -static -pthread -o futextest user/futextest.c  # futexes: shared, WAKE_OP, PI, waitv, futex2: "futextest: ok"
     gcc -O2 -static -o madvtest user/madvtest.c       # madvise, process_madvise/mrelease, mseal: "madvtest: ok"
     gcc -O2 -static -o numatest user/numatest.c       # NUMA policy calls, one node; /sys/devices/system/node: "numatest: ok"
+    gcc -O2 -static -o randtest user/randtest.c       # getrandom, /dev/urandom, AT_RANDOM, boot_id: "randtest: ok"
     gcc -O2 -static -o mqtest user/mqtest.c          # POSIX message queues, the mqueue filesystem (as root): "mqtest: ok"
     gcc -O2 -static -pthread -o seccomptest user/seccomptest.c   # seccomp: strict, filters (errno, SIGSYS, kills, trace, TSYNC) (as root): "seccomptest: ok"
     gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"

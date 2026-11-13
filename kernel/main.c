@@ -1,5 +1,6 @@
 /* Gibux kernel entry. */
 #include <stdint.h>
+#include "random.h"
 #include "console.h"
 #include "kprintf.h"
 #include "panic.h"
@@ -225,6 +226,7 @@ void kmain(uint64_t mbi_phys)
 
     boot_epoch = rtc_epoch();
     tsc_init();                         /* before the timer starts */
+    random_init();                      /* the clocks run: their jitter seeds it */
     irq_init();
     blk_init();
     if (opt_root && mount_root(opt_root, opt_ro) < 0)

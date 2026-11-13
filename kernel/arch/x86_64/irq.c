@@ -1,5 +1,6 @@
 /* Gibux x86-64: legacy PICs, the PIT timer and the CMOS real-time clock. */
 #include <stdint.h>
+#include "../../random.h"
 #include "io.h"
 #include "irq.h"
 #include "../../console.h"
@@ -87,6 +88,7 @@ static int spurious(int irq)
 
 void irq_handle(int irq, int from_user)
 {
+    random_add_interrupt(irq);
     if ((irq == 7 || irq == 15) && spurious(irq))
         return;
     switch (irq) {

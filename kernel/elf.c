@@ -1,6 +1,7 @@
 /* Gibux: load a static ELF64 executable and build its initial stack, the
    way Linux's binfmt_elf does for a program without PT_INTERP. */
 #include <stdint.h>
+#include "random.h"
 #include "proc.h"
 #include "mm.h"
 #include "fs.h"
@@ -262,10 +263,11 @@ int elf_exec(struct proc *p, struct inode *ip, char *const argv[], char *const e
     }
     argv_va[argc] = 0;
     envp_va[envc] = 0;
-    static const char random_bytes[16] = "gibux-not-rando";   /* no entropy source yet */
+    uint8_t seed[16];                   /* AT_RANDOM: libc's stack guard and pointer guard */
+    random_bytes(seed, sizeof seed);
     sp -= 16;
     if (r == 0)
-        r = copy_out(p, sp, random_bytes, 16);
+        r = copy_out(p, sp, seed, 16);
     uint64_t random_va = sp;
 
     uint64_t auxv[] = {
