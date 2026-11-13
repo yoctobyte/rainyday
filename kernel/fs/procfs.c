@@ -308,6 +308,9 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
            p->gid, p->egid, p->sgid, p->fsgid);
     APPEND("VmSize:\t%8lu kB\nVmRSS:\t%8lu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
            threads ? threads : 1);
+    APPEND("CapInh:\t%016lx\nCapPrm:\t%016lx\nCapEff:\t%016lx\nCapBnd:\t%016lx\nCapAmb:\t%016lx\n",
+           p->cap_inh, p->cap_perm, p->cap_eff, p->cap_bset, p->cap_amb);
+    APPEND("NoNewPrivs:\t%d\nSeccomp:\t0\n", p->no_new_privs);
     APPEND("SigPnd:\t%016lx\nSigBlk:\t%016lx\n", p->sig_pending, p->sig_blocked);
     return len;
 }
@@ -497,6 +500,30 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
     return -1;
 }
 
+static long gen_cap_last_cap(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "%d\n", CAP_LAST_CAP);
+}
+
+static long gen_ngroups_max(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "%d\n", NGROUPS);
+}
+
+static long gen_pid_max(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "%d\n", 32768);
+}
+
+static long gen_ostype(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "Linux\n");
+}
+
 static void add_entries(struct proc *p);
 static void remove_entries(int pid);
 
@@ -524,6 +551,12 @@ void procfs_init(void)
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
     mkgen("self", S_IFLNK | 0777, gen_self, 0);
+    fs_create(mount_procroot(), "sys", S_IFDIR | 0555, &ip);
+    fs_create(mount_procroot(), "sys/kernel", S_IFDIR | 0555, &ip);
+    mkgen("sys/kernel/cap_last_cap", S_IFREG | 0444, gen_cap_last_cap, 0);
+    mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
+    mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
+    mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
     if (fs_lookup(fs_rootfs(), "etc", &ip) == 0)
         fs_symlink(fs_rootfs(), "etc/mtab", "/proc/mounts");
 }

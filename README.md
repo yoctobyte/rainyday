@@ -76,6 +76,7 @@ From the top:
     gcc -O2 -static -o splicetest user/splicetest.c  # splice, tee, vmsplice: "splicetest: ok"
     gcc -O2 -static -pthread -o misctest user/misctest.c  # close_range, openat2 resolve flags, mmsg, kcmp, robust mutexes: "misctest: ok"
     gcc -O2 -static -o systest user/systest.c        # sched_* (FIFO honoured), mlock, membarrier, preadv, copy_file_range, fallocate: "systest: ok"
+    gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"
     gcc -O2 -static -pthread -o ptracetest user/ptracetest.c   # ptrace (stops, regs, breakpoints, events), process_vm_*, /proc/<pid>/mem and task/: "ptracetest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     FSTYPE=ext4 UNITS="./inotest ./systest" tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # tests that take a directory, on ext4

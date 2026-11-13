@@ -37,7 +37,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg)
         r->isdst = 0;
         return 0;
     }
-    if (!capable())
+    if (!capable(CAP_SYS_TIME))
         return -EACCES;
     if (r->year < 100 || r->year > 199 || r->mon < 0 || r->mon > 11 || r->mday < 1 ||
         r->mday > 31 || r->hour < 0 || r->hour > 23 || r->min < 0 || r->min > 59 ||

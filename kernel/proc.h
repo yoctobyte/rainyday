@@ -168,6 +168,17 @@ struct proc {
     struct inode *root;         /* chroot; 0: the system root */
     /* credentials (cred.c): real, effective, saved, filesystem */
     uint32_t uid, euid, suid, fsuid;
+    /* capabilities (cred.c): effective, permitted, inheritable, bounding,
+       ambient; and the securebits */
+    uint64_t cap_eff, cap_perm, cap_inh, cap_bset, cap_amb;
+    uint32_t securebits;
+    /* prctl (prctl.c) */
+    int pdeathsig;              /* sent when the parent goes */
+    int child_subreaper;        /* orphaned descendants come here, not to init */
+    int no_new_privs;           /* exec grants nothing (set-uid, capabilities) */
+    int dumpable;
+    uint64_t timerslack;
+    int thp_disable;
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
     uint32_t groups[32];
@@ -283,6 +294,8 @@ void ptrace_user_return(struct trapframe *tf);
 int ptrace_fork(struct proc *p, struct proc *c, uint64_t flags);
 void ptrace_exit(struct proc *p, int wstatus);
 void ptrace_exec(int old_tid);
+/* prctl.c */
+long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 /* ipc.c: System V IPC; pointers are kernel-checked by the callers */
 long sys_shmget(int32_t key, uint64_t size, int flag);
 long sys_shmat(int id, uint64_t addr, int flag);

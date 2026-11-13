@@ -403,7 +403,7 @@ long sys_socket(int domain, int type, int proto)
     } else if (type == SOCK_RAW) {
         if (proto <= 0 || proto > 255)
             return -EPROTONOSUPPORT;
-        if (!capable())
+        if (!capable(CAP_NET_RAW))
             return -EPERM;              /* CAP_NET_RAW */
     } else {
         return -EINVAL;
@@ -500,6 +500,8 @@ long sys_bind(long fd, uint64_t addr, uint64_t len)
     int r = get_addr(addr, len, &ip, &port);
     if (r < 0)
         return r;
+    if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
+        return -EACCES;                 /* the privileged ports */
     if (ip && ip != netif.ip && ((ip >> 24) != 127 || !netif.lo_addr))
         return -EADDRNOTAVAIL;
     if (s->lport)

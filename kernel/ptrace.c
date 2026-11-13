@@ -292,7 +292,7 @@ static int may_trace(struct proc *q)
     struct proc *me = current;
     if (q->tgid == me->tgid)
         return 0;
-    if (capable())
+    if (capable(CAP_SYS_PTRACE))
         return 1;
     return q->uid == me->uid && q->euid == me->uid && q->suid == me->uid &&
            q->gid == me->gid && q->egid == me->gid && q->sgid == me->gid;

@@ -22,9 +22,66 @@ static int unchecked(void)
     return !current || kernel_depth > 0;
 }
 
-int capable(void)
+int has_cap(struct proc *p, int cap)
 {
-    return unchecked() || current->euid == 0;
+    return cap >= 0 && cap <= CAP_LAST_CAP && (p->cap_eff & CAPBIT(cap)) != 0;
+}
+
+int capable(int cap)
+{
+    return unchecked() || has_cap(current, cap);
+}
+
+void cred_init(struct proc *p)
+{
+    p->cap_eff = p->cap_perm = p->cap_bset = CAP_FULL;
+    p->cap_inh = p->cap_amb = 0;
+    p->securebits = 0;
+}
+
+void cred_fork(struct proc *c, struct proc *p)
+{
+    c->cap_eff = p->cap_eff;
+    c->cap_perm = p->cap_perm;
+    c->cap_inh = p->cap_inh;
+    c->cap_bset = p->cap_bset;
+    c->cap_amb = p->cap_amb;
+    c->securebits = p->securebits;
+}
+
+#define SECBIT_NOROOT                 0x01
+#define SECBIT_NO_SETUID_FIXUP        0x04
+#define SECBIT_KEEP_CAPS              0x10
+#define SECBIT_NO_CAP_AMBIENT_RAISE   0x40
+#define SECURE_ALL_BITS               0x55
+#define SECURE_ALL_LOCKS              0xAA
+
+/* the capabilities that come and go with fsuid 0 */
+#define CAP_FS_MASK (CAPBIT(CAP_CHOWN) | CAPBIT(CAP_DAC_OVERRIDE) | CAPBIT(CAP_DAC_READ_SEARCH) | \
+                     CAPBIT(CAP_FOWNER) | CAPBIT(CAP_FSETID) | CAPBIT(CAP_LINUX_IMMUTABLE) | \
+                     CAPBIT(CAP_MKNOD) | CAPBIT(CAP_MAC_OVERRIDE))
+
+/* the user ids changed (old ones given): root's capabilities follow, as
+   on Linux. Leaving uid 0 behind everywhere drops them (but with
+   KEEP_CAPS the permitted ones); effective 0 has the permitted ones
+   effective; fsuid 0 the filesystem ones. */
+static void cap_fix_setuid(struct proc *p, uint32_t ruid, uint32_t euid, uint32_t suid, uint32_t fsuid)
+{
+    if (p->securebits & SECBIT_NO_SETUID_FIXUP)
+        return;
+    if ((ruid == 0 || euid == 0 || suid == 0) && p->uid != 0 && p->euid != 0 && p->suid != 0) {
+        if (!(p->securebits & SECBIT_KEEP_CAPS))
+            p->cap_perm = p->cap_eff = 0;
+        p->cap_amb = 0;
+    }
+    if (euid == 0 && p->euid != 0)
+        p->cap_eff = 0;
+    if (euid != 0 && p->euid == 0)
+        p->cap_eff = p->cap_perm;
+    if (fsuid == 0 && p->fsuid != 0)
+        p->cap_eff &= ~CAP_FS_MASK;
+    if (fsuid != 0 && p->fsuid == 0)
+        p->cap_eff |= p->cap_perm & CAP_FS_MASK;
 }
 
 int in_group(uint32_t gid)
@@ -46,11 +103,11 @@ int may(struct inode *ip, int mask)
     if (unchecked())
         return 0;
     struct proc *p = current;
-    if (p->fsuid == 0) {
-        if (!(mask & 1) || (ip->mode & S_IFMT) == S_IFDIR || (ip->mode & 0111))
-            return 0;
-        return -EACCES;
-    }
+    int dir = (ip->mode & S_IFMT) == S_IFDIR;
+    if (has_cap(p, CAP_DAC_OVERRIDE) && (!(mask & 1) || dir || (ip->mode & 0111)))
+        return 0;
+    if (has_cap(p, CAP_DAC_READ_SEARCH) && !(mask & 2) && (!(mask & 1) || dir))
+        return 0;
     uint32_t bits;
     if (p->fsuid == ip->uid)
         bits = (ip->mode >> 6) & 7;
@@ -64,7 +121,7 @@ int may(struct inode *ip, int mask)
 /* the owner, or root (chmod, utimes with explicit times...) */
 int owner_or_root(struct inode *ip)
 {
-    return unchecked() || current->fsuid == 0 || current->fsuid == ip->uid;
+    return unchecked() || current->fsuid == ip->uid || has_cap(current, CAP_FOWNER);
 }
 
 /* removing or renaming victim from dir: write and search on dir, and
@@ -74,7 +131,7 @@ int may_delete(struct inode *dir, struct inode *victim)
     int r = may(dir, 3);
     if (r < 0)
         return r;
-    if ((dir->mode & S_ISVTX) && !unchecked() && current->fsuid != 0 &&
+    if ((dir->mode & S_ISVTX) && !unchecked() && !has_cap(current, CAP_FOWNER) &&
         current->fsuid != dir->uid && current->fsuid != victim->uid)
         return -EPERM;
     return 0;
@@ -105,6 +162,12 @@ static void fs_follow(struct proc *p)
     procfs_owner(p);
 }
 
+#define OLD_IDS uint32_t o_r = p->uid, o_e = p->euid, o_s = p->suid, o_fs = p->fsuid
+#define FIX_CAPS() do { \
+        p->fsuid = p->euid; \
+        cap_fix_setuid(p, o_r, o_e, o_s, o_fs); \
+    } while (0)
+
 /* an id a non-root caller may switch to: one of its real, effective, saved */
 static int own_uid(struct proc *p, uint32_t id)
 {
@@ -121,12 +184,14 @@ static int own_gid(struct proc *p, uint32_t id)
 long sys_setresuid(uint32_t r, uint32_t e, uint32_t s)
 {
     struct proc *p = current;
-    if (p->euid != 0 && ((r != KEEP && !own_uid(p, r)) || (e != KEEP && !own_uid(p, e)) ||
-                         (s != KEEP && !own_uid(p, s))))
+    if (!has_cap(p, CAP_SETUID) && ((r != KEEP && !own_uid(p, r)) || (e != KEEP && !own_uid(p, e)) ||
+                                    (s != KEEP && !own_uid(p, s))))
         return -EPERM;
+    OLD_IDS;
     if (r != KEEP) p->uid = r;
     if (e != KEEP) p->euid = e;
     if (s != KEEP) p->suid = s;
+    FIX_CAPS();
     fs_follow(p);
     return 0;
 }
@@ -134,8 +199,8 @@ long sys_setresuid(uint32_t r, uint32_t e, uint32_t s)
 long sys_setresgid(uint32_t r, uint32_t e, uint32_t s)
 {
     struct proc *p = current;
-    if (p->euid != 0 && ((r != KEEP && !own_gid(p, r)) || (e != KEEP && !own_gid(p, e)) ||
-                         (s != KEEP && !own_gid(p, s))))
+    if (!has_cap(p, CAP_SETGID) && ((r != KEEP && !own_gid(p, r)) || (e != KEEP && !own_gid(p, e)) ||
+                                    (s != KEEP && !own_gid(p, s))))
         return -EPERM;
     if (r != KEEP) p->gid = r;
     if (e != KEEP) p->egid = e;
@@ -149,13 +214,15 @@ long sys_setresgid(uint32_t r, uint32_t e, uint32_t s)
 long sys_setuid(uint32_t id)
 {
     struct proc *p = current;
-    if (p->euid == 0) {
+    OLD_IDS;
+    if (has_cap(p, CAP_SETUID)) {
         p->uid = p->euid = p->suid = id;
     } else if (id == p->uid || id == p->suid) {
         p->euid = id;
     } else {
         return -EPERM;
     }
+    FIX_CAPS();
     fs_follow(p);
     return 0;
 }
@@ -163,7 +230,7 @@ long sys_setuid(uint32_t id)
 long sys_setgid(uint32_t id)
 {
     struct proc *p = current;
-    if (p->euid == 0) {
+    if (has_cap(p, CAP_SETGID)) {
         p->gid = p->egid = p->sgid = id;
     } else if (id == p->gid || id == p->sgid) {
         p->egid = id;
@@ -180,13 +247,15 @@ long sys_setreuid(uint32_t r, uint32_t e)
 {
     struct proc *p = current;
     uint32_t old_r = p->uid;
-    if (p->euid != 0 && ((r != KEEP && r != p->uid && r != p->euid) ||
-                         (e != KEEP && !own_uid(p, e))))
+    if (!has_cap(p, CAP_SETUID) && ((r != KEEP && r != p->uid && r != p->euid) ||
+                                    (e != KEEP && !own_uid(p, e))))
         return -EPERM;
+    OLD_IDS;
     if (r != KEEP) p->uid = r;
     if (e != KEEP) p->euid = e;
     if (r != KEEP || (e != KEEP && e != old_r))
         p->suid = p->euid;
+    FIX_CAPS();
     fs_follow(p);
     return 0;
 }
@@ -195,8 +264,8 @@ long sys_setregid(uint32_t r, uint32_t e)
 {
     struct proc *p = current;
     uint32_t old_r = p->gid;
-    if (p->euid != 0 && ((r != KEEP && r != p->gid && r != p->egid) ||
-                         (e != KEEP && !own_gid(p, e))))
+    if (!has_cap(p, CAP_SETGID) && ((r != KEEP && r != p->gid && r != p->egid) ||
+                                    (e != KEEP && !own_gid(p, e))))
         return -EPERM;
     if (r != KEEP) p->gid = r;
     if (e != KEEP) p->egid = e;
@@ -211,8 +280,17 @@ long sys_setfsuid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsuid;
-    if (p->euid == 0 || own_uid(p, id) || id == p->fsuid)
+    if (has_cap(p, CAP_SETUID) || own_uid(p, id) || id == p->fsuid) {
+        OLD_IDS;
         p->fsuid = id;
+        if (!(p->securebits & SECBIT_NO_SETUID_FIXUP)) {
+            if (o_fs == 0 && id != 0)
+                p->cap_eff &= ~CAP_FS_MASK;
+            if (o_fs != 0 && id == 0)
+                p->cap_eff |= p->cap_perm & CAP_FS_MASK;
+        }
+        (void)o_r, (void)o_e, (void)o_s;
+    }
     return old;
 }
 
@@ -220,7 +298,7 @@ long sys_setfsgid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsgid;
-    if (p->euid == 0 || own_gid(p, id) || id == p->fsgid)
+    if (has_cap(p, CAP_SETGID) || own_gid(p, id) || id == p->fsgid)
         p->fsgid = id;
     return old;
 }
@@ -241,7 +319,7 @@ long sys_getgroups(int n, uint64_t list)
 long sys_setgroups(int n, uint64_t list)
 {
     struct proc *p = current;
-    if (p->euid != 0)
+    if (!has_cap(p, CAP_SETGID))
         return -EPERM;
     if (n < 0 || n > NGROUPS)
         return -EINVAL;
@@ -264,19 +342,204 @@ long sys_getresid(int group, uint64_t a, uint64_t b, uint64_t c)
 }
 
 /* exec of a set-user-id or set-group-id program: the effective (and saved)
-   id becomes the file's; otherwise the saved ids take the effective ones */
+   id becomes the file's; otherwise the saved ids take the effective ones.
+   The capabilities, as Linux's for a file without file capabilities: a
+   program run as root (real or effective) gets the bounding set, and has
+   it effective if root is the effective user; anyone else keeps only the
+   ambient ones. */
 void cred_exec(struct proc *p, struct inode *ip)
 {
-    /* traced by someone without the power: the program runs, as the caller */
+    /* traced by someone without the power, or no new privileges: the
+       program runs as the caller, with nothing gained */
     struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
-    int plain = t && t->euid != 0;
+    int plain = (t && !has_cap(t, CAP_SYS_PTRACE)) || p->no_new_privs;
+    uint64_t old_perm = p->cap_perm;
+    uint32_t o_fs = p->fsuid;
     if ((ip->mode & S_ISUID) && !plain)
         p->euid = ip->uid;
     if ((ip->mode & S_ISGID) && (ip->mode & 010) && !plain)
         p->egid = ip->gid;
+    int privileged = p->euid != p->uid || p->egid != p->gid;
+    int root = !(p->securebits & SECBIT_NOROOT) && (p->euid == 0 || p->uid == 0);
+    if (privileged || root)
+        p->cap_amb = 0;
+    p->cap_perm = root ? p->cap_inh | p->cap_bset : 0;
+    p->cap_perm |= p->cap_amb;
+    if (plain)
+        p->cap_perm &= old_perm;
+    p->cap_eff = root && p->euid == 0 ? p->cap_perm : p->cap_amb;
+    p->securebits &= ~(uint32_t)SECBIT_KEEP_CAPS;
+    if (privileged)
+        p->pdeathsig = 0, p->dumpable = 0;
+    else
+        p->dumpable = 1;
+    (void)o_fs;
     p->suid = p->euid;
     p->sgid = p->egid;
     fs_follow(p);
+}
+
+/* ---- capget, capset, and prctl's capability options ---- */
+
+#define CAP_V1 0x19980330
+#define CAP_V2 0x20071026
+#define CAP_V3 0x20080522
+
+struct cap_header { uint32_t version; int pid; };
+struct cap_data { uint32_t effective, permitted, inheritable; };
+
+/* the header's version: how many data words (1 or 2), or -EINVAL having
+   told the caller the one to use */
+static int cap_words(uint64_t hdr)
+{
+    struct cap_header *h = (struct cap_header *)hdr;
+    if (h->version == CAP_V1)
+        return 1;
+    if (h->version == CAP_V2 || h->version == CAP_V3)
+        return 2;
+    h->version = CAP_V3;
+    return -EINVAL;
+}
+
+long sys_capget(uint64_t hdr, uint64_t data)
+{
+    struct proc *me = current;
+    if (!uvm_range_ok(me, hdr, sizeof(struct cap_header)))
+        return -EFAULT;
+    int n = cap_words(hdr);
+    if (n < 0)
+        return data ? n : 0;            /* a query for the version */
+    int pid = ((struct cap_header *)hdr)->pid;
+    if (pid < 0)
+        return -EINVAL;
+    struct proc *q = pid ? proc_find(pid) : me;
+    if (!q || q->state == P_UNUSED || q->state == P_EMBRYO)
+        return -ESRCH;
+    if (!data)
+        return 0;
+    if (!uvm_range_ok(me, data, (uint64_t)n * sizeof(struct cap_data)))
+        return -EFAULT;
+    struct cap_data *d = (struct cap_data *)data;
+    for (int i = 0; i < n; i++) {
+        d[i].effective = (uint32_t)(q->cap_eff >> (32 * i));
+        d[i].permitted = (uint32_t)(q->cap_perm >> (32 * i));
+        d[i].inheritable = (uint32_t)(q->cap_inh >> (32 * i));
+    }
+    return 0;
+}
+
+static int subset(uint64_t a, uint64_t b)
+{
+    return (a & ~b) == 0;
+}
+
+long sys_capset(uint64_t hdr, uint64_t data)
+{
+    struct proc *p = current;
+    if (!uvm_range_ok(p, hdr, sizeof(struct cap_header)))
+        return -EFAULT;
+    int n = cap_words(hdr);
+    if (n < 0)
+        return n;
+    int pid = ((struct cap_header *)hdr)->pid;
+    if (pid != 0 && pid != p->pid && pid != p->tgid)
+        return -EPERM;
+    if (!uvm_range_ok(p, data, (uint64_t)n * sizeof(struct cap_data)))
+        return -EFAULT;
+    struct cap_data *d = (struct cap_data *)data;
+    uint64_t eff = 0, perm = 0, inh = 0;
+    for (int i = 0; i < n; i++) {
+        eff |= (uint64_t)d[i].effective << (32 * i);
+        perm |= (uint64_t)d[i].permitted << (32 * i);
+        inh |= (uint64_t)d[i].inheritable << (32 * i);
+    }
+    eff &= CAP_FULL, perm &= CAP_FULL, inh &= CAP_FULL;
+    if (!has_cap(p, CAP_SETPCAP) && !subset(inh, p->cap_inh | p->cap_perm))
+        return -EPERM;
+    if (!subset(inh, p->cap_inh | p->cap_bset))
+        return -EPERM;
+    if (!subset(perm, p->cap_perm) || !subset(eff, perm))
+        return -EPERM;
+    p->cap_eff = eff;
+    p->cap_perm = perm;
+    p->cap_inh = inh;
+    p->cap_amb &= perm & inh;
+    return 0;
+}
+
+#define PR_GET_KEEPCAPS    7
+#define PR_SET_KEEPCAPS    8
+#define PR_CAPBSET_READ    23
+#define PR_CAPBSET_DROP    24
+#define PR_GET_SECUREBITS  27
+#define PR_SET_SECUREBITS  28
+#define PR_CAP_AMBIENT     47
+
+/* prctl's capability options; -ENOSYS for any other */
+long cap_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    struct proc *p = current;
+    switch (option) {
+    case PR_CAPBSET_READ:
+        if (a2 > CAP_LAST_CAP)
+            return -EINVAL;
+        return (p->cap_bset >> a2) & 1;
+    case PR_CAPBSET_DROP:
+        if (!has_cap(p, CAP_SETPCAP))
+            return -EPERM;
+        if (a2 > CAP_LAST_CAP)
+            return -EINVAL;
+        p->cap_bset &= ~CAPBIT(a2);
+        return 0;
+    case PR_GET_KEEPCAPS:
+        return (p->securebits & SECBIT_KEEP_CAPS) != 0;
+    case PR_SET_KEEPCAPS:
+        if (a2 > 1)
+            return -EINVAL;
+        if (p->securebits & (SECBIT_KEEP_CAPS << 1))
+            return -EPERM;
+        if (a2)
+            p->securebits |= SECBIT_KEEP_CAPS;
+        else
+            p->securebits &= ~(uint32_t)SECBIT_KEEP_CAPS;
+        return 0;
+    case PR_GET_SECUREBITS:
+        return p->securebits;
+    case PR_SET_SECUREBITS: {
+        uint32_t want = (uint32_t)a2, locked = (p->securebits & SECURE_ALL_LOCKS) >> 1;
+        if (want & ~(uint32_t)(SECURE_ALL_BITS | SECURE_ALL_LOCKS))
+            return -EINVAL;
+        if (((want ^ p->securebits) & locked) || (p->securebits & ~want & SECURE_ALL_LOCKS) ||
+            !has_cap(p, CAP_SETPCAP))
+            return -EPERM;
+        p->securebits = want;
+        return 0;
+    }
+    case PR_CAP_AMBIENT:
+        if (a2 == 4) {                  /* CLEAR_ALL */
+            if (a3 || a4 || a5)
+                return -EINVAL;
+            p->cap_amb = 0;
+            return 0;
+        }
+        if (a4 || a5 || a3 > CAP_LAST_CAP)
+            return -EINVAL;
+        switch (a2) {
+        case 1:                         /* IS_SET */
+            return (p->cap_amb >> a3) & 1;
+        case 2:                         /* RAISE: permitted and inheritable both */
+            if (!(p->cap_perm & p->cap_inh & CAPBIT(a3)) ||
+                (p->securebits & SECBIT_NO_CAP_AMBIENT_RAISE))
+                return -EPERM;
+            p->cap_amb |= CAPBIT(a3);
+            return 0;
+        case 3:                         /* LOWER */
+            p->cap_amb &= ~CAPBIT(a3);
+            return 0;
+        }
+        return -EINVAL;
+    }
+    return -ENOSYS;
 }
 
 /* may the current process signal q? root, or a real or effective id of the
@@ -284,7 +547,7 @@ void cred_exec(struct proc *p, struct inode *ip)
 int may_signal(struct proc *q, int sig)
 {
     struct proc *p = current;
-    if (unchecked() || p->euid == 0)
+    if (unchecked() || has_cap(p, CAP_KILL))
         return 1;
     if (p->euid == q->uid || p->euid == q->suid || p->uid == q->uid || p->uid == q->suid)
         return 1;

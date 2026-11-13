@@ -232,7 +232,7 @@ static int busy(struct inode *root)
 long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data)
 {
     (void)data;
-    if (!capable())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (!ustr(target, 4096))
         return -EFAULT;
@@ -302,7 +302,7 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
 
 long sys_umount(uint64_t target, int flags)
 {
-    if (!capable())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (!ustr(target, 4096))
         return -EFAULT;
@@ -325,7 +325,7 @@ long sys_umount(uint64_t target, int flags)
 
 long sys_chroot(uint64_t path)
 {
-    if (!capable())
+    if (!capable(CAP_SYS_CHROOT))
         return -EPERM;
     if (!ustr(path, 4096))
         return -EFAULT;

@@ -154,7 +154,7 @@ static int make_id(struct kperm *p, int index, int n)
 /* does the caller have want (4 read, 2 write) */
 static int allowed(struct kperm *p, uint32_t want)
 {
-    if (capable())
+    if (capable(CAP_IPC_OWNER))
         return 1;
     uint32_t m = p->mode;
     uint32_t euid = current->euid;
@@ -174,7 +174,7 @@ static int get_allowed(struct kperm *p, int flag)
 
 static int owner(struct kperm *p)
 {
-    return capable() || current->euid == p->uid || current->euid == p->cuid;
+    return capable(CAP_SYS_ADMIN) || current->euid == p->uid || current->euid == p->cuid;
 }
 
 static void perm_init(struct kperm *p, int32_t key, int flag)
@@ -443,7 +443,7 @@ long sys_shmctl(int id, int cmd, void *buf)
         return 0;
     case SHM_LOCK:
     case SHM_UNLOCK:
-        return capable() ? 0 : -EPERM;  /* nothing is swapped here anyway */
+        return capable(CAP_IPC_LOCK) ? 0 : -EPERM;  /* nothing is swapped here anyway */
     }
     return -EINVAL;
 }
@@ -1003,7 +1003,7 @@ long sys_msgctl(int id, int cmd, void *buf)
         if (!owner(&q->p))
             return -EPERM;
         uint64_t qbytes = ((struct msqid_ds_k *)buf)->qbytes;
-        if (qbytes > MSGMNB && qbytes > q->qbytes && !capable())
+        if (qbytes > MSGMNB && qbytes > q->qbytes && !capable(CAP_SYS_RESOURCE))
             return -EPERM;
         perm_set(&q->p, buf);
         q->qbytes = qbytes;

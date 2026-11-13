@@ -291,7 +291,7 @@ struct socket *packet_socket(int type, int proto, int *err)
         *err = -ESOCKTNOSUPPORT;
         return 0;
     }
-    if (!capable()) {
+    if (!capable(CAP_NET_RAW)) {
         *err = -EPERM;
         return 0;
     }

@@ -507,10 +507,21 @@ static void do_exit(int wstatus, int group)
     ipc_exit(l->tgid);
     wakeup(&poll_chan);                 /* pidfds */
 
+    /* the orphans go to the nearest subreaper above, or to init */
+    struct proc *heir = initproc;
+    for (struct proc *a = l->parent; a; a = a->parent)
+        if (a->child_subreaper && a->state != P_ZOMBIE && a->state != P_UNUSED) {
+            heir = a;
+            break;
+        }
     int orphan_zombie = 0;
     for (int i = 0; i < NPROC; i++)
         if (procs[i].state != P_UNUSED && procs[i].parent == l) {
-            procs[i].parent = initproc;
+            procs[i].parent = heir;
+            if (procs[i].pdeathsig && procs[i].state != P_ZOMBIE) {
+                struct ksiginfo k = { SI_USER, l->tgid, (int32_t)l->uid, 0, 0, 0 };
+                signal_send_process_info(&procs[i], procs[i].pdeathsig, &k);
+            }
             if (procs[i].state == P_ZOMBIE)
                 orphan_zombie = 1;
             /* a stopped job nobody can continue any more: hang it up
@@ -520,8 +531,13 @@ static void do_exit(int wstatus, int group)
                 signal_send_group(procs[i].pgid, SIGCONT);
             }
         }
-    if (orphan_zombie)
-        wakeup(initproc);
+    if (orphan_zombie) {
+        wakeup(heir);
+        if (heir != initproc) {
+            struct ksiginfo k = { 1, 0, 0, 0, 0, 0 };
+            signal_send_process_info(heir, SIGCHLD, &k);
+        }
+    }
 
     if (l->parent) {
         int sig = l->exit_status & 0x7F;
@@ -873,6 +889,13 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->gid = p->gid, c->egid = p->egid, c->sgid = p->sgid, c->fsgid = p->fsgid;
     c->ngroups = p->ngroups;
     memcpy(c->groups, p->groups, sizeof c->groups);
+    cred_fork(c, p);
+    c->pdeathsig = 0;
+    c->child_subreaper = 0;
+    c->no_new_privs = p->no_new_privs;
+    c->dumpable = p->dumpable;
+    c->timerslack = p->timerslack;
+    c->thp_disable = p->thp_disable;
     memcpy(c->rlim, p->rlim, sizeof c->rlim);
     c->nice = p->nice;
     c->ioprio = p->ioprio;
@@ -1255,6 +1278,9 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     if (!p)
         panic("init: out of memory");
     initproc = p;
+    cred_init(p);
+    p->dumpable = 1;
+    p->timerslack = 50000;
     p->pgid = p->sid = p->pid;
     p->fdt = fdt_copy(0);
     p->sighand = sighand_copy(0);

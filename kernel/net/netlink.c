@@ -314,7 +314,7 @@ static uint32_t mask_of(int len)
 /* a change; 0 or a negative errno */
 static int change(const struct nlmsghdr *h)
 {
-    if (!capable())
+    if (!capable(CAP_NET_ADMIN))
         return -EPERM;
     switch (h->type) {
     case RTM_NEWLINK:
@@ -536,7 +536,7 @@ long net_ioctl(uint64_t req, uint64_t arg)
     if (req == SIOCADDRT || req == SIOCDELRT) {
         if (!uvm_range_ok(current, arg, sizeof(struct rtentry_k)))
             return -EFAULT;
-        if (!capable())
+        if (!capable(CAP_NET_ADMIN))
             return -EPERM;
         struct rtentry_k *rt = (struct rtentry_k *)arg;
         if (rt->dst.addr != 0)
@@ -584,7 +584,7 @@ long net_ioctl(uint64_t req, uint64_t arg)
     case SIOCSIFADDR:
     case SIOCSIFNETMASK:
     case SIOCSIFBRDADDR:
-        if (!capable())
+        if (!capable(CAP_NET_ADMIN))
             return -EPERM;
         if (lo) {
             if (req == SIOCSIFFLAGS)

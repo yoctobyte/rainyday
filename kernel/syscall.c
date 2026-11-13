@@ -832,7 +832,7 @@ static long do_chmod(struct inode *ip, uint32_t mode)
 {
     if (!owner_or_root(ip))
         return -EPERM;
-    if (!capable() && !in_group(ip->gid))
+    if (!capable(CAP_FSETID) && !in_group(ip->gid))
         mode &= ~(uint32_t)S_ISGID;
     ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
     fs_changed(ip);
@@ -890,7 +890,7 @@ static long sys_fchownat(long dirfd, uint64_t path, uint32_t uid, uint32_t gid, 
     }
     int set_uid = uid != 0xFFFFFFFFu && uid != ip->uid;
     int set_gid = gid != 0xFFFFFFFFu && gid != ip->gid;
-    if (!capable()) {
+    if (!capable(CAP_CHOWN)) {
         if (set_uid || ((set_gid || gid != 0xFFFFFFFFu) && current->fsuid != ip->uid) ||
             (set_gid && !in_group(gid)))
             return -EPERM;
@@ -1261,7 +1261,7 @@ static long sys_prlimit(int pid, int resource, uint64_t new, uint64_t old)
     if (!p)
         return -ESRCH;
     p = proc_leader(p);
-    if (p != proc_leader(current) && !capable() &&
+    if (p != proc_leader(current) && !capable(CAP_SYS_RESOURCE) &&
         (p->uid != current->uid || p->euid != current->uid || p->suid != current->uid))
         return -EPERM;
     struct rlimit want;
@@ -1271,7 +1271,7 @@ static long sys_prlimit(int pid, int resource, uint64_t new, uint64_t old)
         want = *(struct rlimit *)new;
         if (want.cur > want.max)
             return -EINVAL;
-        if (want.max > p->rlim[resource].max && !capable())
+        if (want.max > p->rlim[resource].max && !capable(CAP_SYS_RESOURCE))
             return -EPERM;
         if (resource == 7 && want.max > NFILE)
             return -EPERM;              /* the descriptor table's size */
@@ -1325,11 +1325,11 @@ static long sys_priority(int which, int who, int set, int value)
                 best = 20 - q->nice;
             continue;
         }
-        if (!capable() && current->euid != q->uid && current->euid != q->euid) {
+        if (!capable(CAP_SYS_NICE) && current->euid != q->uid && current->euid != q->euid) {
             err = -EPERM;
             continue;
         }
-        if (value < q->nice && !capable()) {
+        if (value < q->nice && !capable(CAP_SYS_NICE)) {
             err = -EACCES;              /* only root lowers a nice value */
             continue;
         }
@@ -1351,7 +1351,7 @@ static long sys_ioprio(int which, int who, int set, int value)
         return -ESRCH;
     if (!set)
         return p->ioprio;
-    if (!capable() && current->euid != p->uid)
+    if (!capable(CAP_SYS_NICE) && current->euid != p->uid)
         return -EPERM;
     p->ioprio = value;
     return 0;
@@ -1455,7 +1455,7 @@ static long now(int clock, struct timespec_k *ts)
 /* setting the time of day (root): the boot time moves */
 static long set_realtime(int64_t sec, int64_t nsec)
 {
-    if (!capable())
+    if (!capable(CAP_SYS_TIME))
         return -EPERM;
     if (sec < 0 || nsec < 0 || nsec >= 1000000000)
         return -EINVAL;
@@ -1779,7 +1779,7 @@ static long sys_pidfd_getfd(int pidfd, int targetfd, unsigned flags)
     struct proc *t = pidfd_proc(pidfd, 0, &err);
     if (!t)
         return err;
-    if (!capable() && (t->uid != current->euid || t->euid != current->euid ||
+    if (!capable(CAP_SYS_PTRACE) && (t->uid != current->euid || t->euid != current->euid ||
                        t->suid != current->euid || t->gid != current->egid))
         return -EPERM;
     if (targetfd < 0 || targetfd >= NFILE || !t->fdt || !t->fdt->files[targetfd])
@@ -1947,7 +1947,7 @@ static long sys_syslog(int type, uint64_t buf, int len)
     case 3: case 4:                     /* read all (and clear) */
         if (len < 0 || !user_ok(buf, (uint64_t)len))
             return -EINVAL;
-        if (type == 4 && !capable())
+        if (type == 4 && !capable(CAP_SYSLOG))
             return -EPERM;
         if (type == 2) {
             while (!klog_unread())
@@ -1960,12 +1960,12 @@ static long sys_syslog(int type, uint64_t buf, int len)
             klog_clear();
         return n;
     case 5:                             /* clear */
-        if (!capable())
+        if (!capable(CAP_SYSLOG))
             return -EPERM;
         klog_clear();
         return 0;
     case 6: case 7: case 8:             /* console logging off, on, level */
-        return capable() ? 0 : -EPERM;
+        return capable(CAP_SYSLOG) ? 0 : -EPERM;
     case 9:                             /* bytes unread */
         return (long)klog_unread();
     case 10:                            /* the log's size */
@@ -2555,7 +2555,7 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
     if (type != S_IFREG && type != S_IFCHR && type != S_IFBLK && type != S_IFIFO &&
         type != S_IFSOCK)
         return -EINVAL;
-    if ((type == S_IFCHR || type == S_IFBLK) && !capable())
+    if ((type == S_IFCHR || type == S_IFBLK) && !capable(CAP_MKNOD))
         return -EPERM;                  /* device nodes are root's to make */
     /* the new encoding: major in bits 8..19, minor in 0..7 and 20..31 */
     uint32_t major = (uint32_t)((dev >> 8) & 0xFFF), minor = (uint32_t)((dev & 0xFF) | ((dev >> 12) & 0xFFF00));
@@ -2688,7 +2688,7 @@ static struct proc *sched_target(int pid, int change, long *err)
         *err = -ESRCH;
         return 0;
     }
-    if (change && !capable() && current->euid != q->uid && current->euid != q->euid) {
+    if (change && !capable(CAP_SYS_NICE) && current->euid != q->uid && current->euid != q->euid) {
         *err = -EPERM;
         return 0;
     }
@@ -2716,7 +2716,7 @@ static long sched_set(int pid, int policy, uint64_t param)
     int prio = *(const int32_t *)param;
     if (rt_policy(policy) ? prio < 1 || prio > 99 : prio != 0)
         return -EINVAL;
-    if (rt_policy(policy) && !capable() && prio > (int)current->rlim[14].cur)
+    if (rt_policy(policy) && !capable(CAP_SYS_NICE) && prio > (int)current->rlim[14].cur)
         return -EPERM;                  /* RLIMIT_RTPRIO */
     q->policy = policy | reset;
     q->rt_prio = rt_policy(policy) ? prio : 0;
@@ -2782,7 +2782,7 @@ static long sys_sched_setattr(int pid, uint64_t attr, unsigned flags)
         if (nice > 19)
             nice = 19;
         struct proc *q = pid ? proc_find(pid) : current;
-        if (nice < q->nice && !capable())
+        if (nice < q->nice && !capable(CAP_SYS_NICE))
             return -EPERM;
         q->nice = nice;
     }
@@ -2830,7 +2830,7 @@ static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
     uint64_t start = addr & ~0xFFFUL, end = (addr + len + 0xFFF) & ~0xFFFUL;
     if (end < start)
         return -EINVAL;
-    if (!capable() && end - start > current->rlim[8].cur)
+    if (!capable(CAP_IPC_LOCK) && end - start > current->rlim[8].cur)
         return -ENOMEM;                 /* RLIMIT_MEMLOCK */
     if (len && !uvm_range_ok(current, start, end - start))
         return -ENOMEM;
@@ -2843,7 +2843,7 @@ static long sys_mlockall(int flags)
         return -EINVAL;
     if ((flags & 7) == 4)
         return -EINVAL;
-    if (!capable() && current->rlim[8].cur == 0)
+    if (!capable(CAP_IPC_LOCK) && current->rlim[8].cur == 0)
         return -EPERM;
     return 0;
 }
@@ -3016,7 +3016,7 @@ static long sys_get_robust_list(int pid, uint64_t head, uint64_t len)
     struct proc *p = pid ? proc_find(pid) : current;
     if (!p || p->state == P_UNUSED)
         return -ESRCH;
-    if (p != current && !capable() && p->uid != current->euid)
+    if (p != current && !capable(CAP_SYS_PTRACE) && p->uid != current->euid)
         return -EPERM;
     if (!user_ok(head, 8) || !user_ok(len, 8))
         return -EFAULT;
@@ -3311,7 +3311,7 @@ static long sys_mmsg(long fd, uint64_t vec, unsigned vlen, int flags, uint64_t t
    and foreground group get SIGHUP and SIGCONT, and its session loses it */
 static long sys_vhangup(void)
 {
-    if (!capable())
+    if (!capable(CAP_SYS_TTY_CONFIG))
         return -EPERM;
     struct tty *t = proc_leader(current)->ctty;
     if (!t)
@@ -3341,7 +3341,7 @@ static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
     if (!a || !b || a->state == P_UNUSED || b->state == P_UNUSED ||
         a->state == P_ZOMBIE || b->state == P_ZOMBIE)
         return -ESRCH;
-    if (!capable() && (a->uid != current->euid || b->uid != current->euid))
+    if (!capable(CAP_SYS_PTRACE) && (a->uid != current->euid || b->uid != current->euid))
         return -EPERM;
     const void *x, *y;
     switch (type) {
@@ -3701,7 +3701,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_fchmodat:       return sys_fchmodat((long)(int)a0, a1, (uint32_t)a2);
     case 40:                 return sys_sendfile((long)a0, (long)a1, a2, a3);
     case 169:                                         /* reboot */
-        if (!capable())
+        if (!capable(CAP_SYS_BOOT))
             return -EPERM;
         if ((uint32_t)a0 != 0xfee1dead)
             return -EINVAL;
@@ -3746,7 +3746,9 @@ static long dispatch(struct trapframe *tf)
         return f ? lock_flock(f, (int)a1) : -EBADF;
     }
     case SYS_madvise:
-    case SYS_prctl:          return 0;
+    case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
+    case 125:                return sys_capget(a0, a1);
+    case 126:                return sys_capset(a0, a1);
     case SYS_setpriority:    return sys_priority((int)a0, (int)a1, 1, (int)a2);
     case SYS_setuid:         return sys_setuid((uint32_t)a0);
     case SYS_setgid:         return sys_setgid((uint32_t)a0);
@@ -3843,9 +3845,9 @@ static long dispatch(struct trapframe *tf)
     case SYS_prlimit64:      return sys_prlimit((int)a0, (int)a1, a2, a3);
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
     case SYS_uname:          return sys_uname(a0);
-    case 170:                return capable() ? set_name65(hostname, a0, a1) : -EPERM;   /* sethostname */
+    case 170:                return capable(CAP_SYS_ADMIN) ? set_name65(hostname, a0, a1) : -EPERM;   /* sethostname */
     case 103:                return sys_syslog((int)a0, a1, (int)a2);
-    case 171:                return capable() ? set_name65(domainname, a0, a1) : -EPERM; /* setdomainname */
+    case 171:                return capable(CAP_SYS_ADMIN) ? set_name65(domainname, a0, a1) : -EPERM; /* setdomainname */
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);
     case SYS_getrandom:      return sys_getrandom(a0, a1);
