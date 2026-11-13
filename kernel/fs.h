@@ -122,6 +122,7 @@ struct dentry {
 #define FILE_INOTIFY 15
 #define FILE_PIDFD   16
 #define FILE_MQUEUE  17
+#define FILE_LOOPCTL 18            /* /dev/loop-control (dev/loop.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;

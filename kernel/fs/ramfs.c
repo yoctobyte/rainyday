@@ -407,6 +407,10 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
         if (!g)
             return -ENOMEM;
         long len = ip->gen(ip, g, GEN_MAX);
+        if (len < 0) {                  /* (a generator may fail: its error) */
+            kfree(g);
+            return len;
+        }
         if (len > GEN_MAX - 1)
             len = GEN_MAX - 1;
         long r = 0;

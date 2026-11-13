@@ -5,6 +5,7 @@
 #   vda  ext2 (1 KiB blocks) on the whole disk
 #   vdb  MBR: vdb1 ext4, an extended partition with logical vdb5 ext2
 #   vdc  GPT: vdc1 ext4, vdc2 ext2
+# and a filesystem the guest makes in a file on vda, through a loop device
 #   tools/blktest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -58,4 +59,8 @@ check "$work/vdb.img" 2048 49152 vdb1
 check "$work/vdb.img" 55296 32768 vdb5
 check "$work/vdc.img" 2048 32768 vdc1
 check "$work/vdc.img" 34816 32768 vdc2
+# the image the guest made in a file on vda and wrote through a loop device
+debugfs -R "dump /img $work/loop.out" "$work/vda.out" 2> /dev/null
+echo "--- loop image: e2fsck: $(e2fsck -fn "$work/loop.out" > /dev/null 2>&1 && echo clean || echo PROBLEMS)"
+echo "--- loop image: new.txt: $(debugfs -R "cat /new.txt" "$work/loop.out" 2> /dev/null)"
 if [[ ${KEEP:-} == 1 ]]; then echo "work dir $work (kept)"; fi

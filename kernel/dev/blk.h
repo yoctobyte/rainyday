@@ -8,6 +8,8 @@
 #define BLK_MAX_SECTORS 128             /* 64 KiB per request */
 #define VD_MAJOR        254             /* vda, vdb, ...: 16 minors each */
 #define VD_MINORS       16
+#define LOOP_MAJOR      7               /* loop0 .. loop7 (dev/loop.c) */
+#define DEV_LOOP_CONTROL DEV(10, 237)
 #define NBLKDEV         64
 
 /* a disk, or a part of one (a partition): sectors of 512 bytes */
@@ -36,6 +38,12 @@ void blk_scan_all(void);                        /* at boot: partitions, and /dev
 void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */
 int mount_uses(struct blkdev *d);               /* (fs/mount.c) a filesystem on it is mounted */
+void loop_init(void);
+long loop_ioctl(struct blkdev *d, uint64_t req, uint64_t arg);     /* -ENOTTY: not a loop's */
+long loop_ctl_ioctl(uint64_t req, uint64_t arg);                  /* /dev/loop-control */
+void loop_open(struct blkdev *d, int delta);    /* a descriptor of it opened (1) or closed (-1) */
+void loop_released(struct blkdev *d);           /* unmounted: autoclear */
+const char *loop_backing(struct blkdev *d);     /* its file's name, or 0 */
 
 /* the cache: blocks of each device's size (a power of two, 512..4096),
    pinned while held */

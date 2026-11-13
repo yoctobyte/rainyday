@@ -378,6 +378,7 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
+    case FILE_LOOPCTL: return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_INOTIFY:
         return event_read(f, (void *)buf, n);
     case FILE_EPOLL:   return -EINVAL;
@@ -413,6 +414,7 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
         random_add((const void *)buf, n);
         return (long)n;
     case FILE_RTC:     return -EINVAL;
+    case FILE_LOOPCTL: return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
         return event_write(f, (const void *)buf, n);
     case FILE_INOTIFY: return -EINVAL;
@@ -1065,6 +1067,8 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
         return blkdev_ioctl(blk_find(f->inode->rdev), req, arg);
     if (f->kind == FILE_RTC)
         return rtc_ioctl(req, arg);
+    if (f->kind == FILE_LOOPCTL)
+        return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
         return net_ioctl(req, arg);     /* the interface and route ioctls */
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)

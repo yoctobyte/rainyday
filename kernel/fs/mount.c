@@ -738,10 +738,12 @@ long sys_umount(uint64_t target, int flags)
         return -EBUSY;
     if ((r = ext2_last(m, force)) < 0)  /* the filesystem's last mount: it goes */
         return r;
+    struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
     if (flags & MNT_DETACH)
         detach_tree(m);
     else
         detach(m);
+    loop_released(bd);                  /* (a loop device set to clear itself) */
     /* a tmpfs's contents go with it; open files keep their inodes */
     return 0;
 }

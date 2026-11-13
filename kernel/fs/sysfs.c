@@ -13,6 +13,7 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../errno.h"
 #include "../dev/blk.h"
 #include "../net/net.h"
 #include "../arch/x86_64/irq.h"
@@ -169,6 +170,17 @@ static long gen_disk_ro(struct inode *ip, char *buf, size_t n)
     return put(buf, n, "%lu\n", (uint64_t)(d && d->readonly));
 }
 
+/* a loop device's file (reading it unbound: ENOENT, as Linux has none) */
+static long gen_loop_file(struct inode *ip, char *buf, size_t n)
+{
+    struct blkdev *d = blk_find((uint32_t)ip->arg);
+    const char *name = d ? loop_backing(d) : 0;
+    if (!name)
+        return -ENOENT;
+    int k = ksnprintf(buf, n, "%s\n", name);
+    return k < (int)n ? k : (long)n;
+}
+
 static void block_device(struct blkdev *d)
 {
     char p[128];
@@ -177,6 +189,12 @@ static void block_device(struct blkdev *d)
     gen_file(p, gen_disk_size, d->rdev);
     ksnprintf(p, sizeof p, "devices/virtual/block/%s/ro", d->name);
     gen_file(p, gen_disk_ro, d->rdev);
+    if ((d->rdev >> 8) == LOOP_MAJOR) {
+        ksnprintf(p, sizeof p, "devices/virtual/block/%s/loop", d->name);
+        mkdirs(p);
+        ksnprintf(p, sizeof p, "devices/virtual/block/%s/loop/backing_file", d->name);
+        gen_file(p, gen_loop_file, d->rdev);
+    }
     if (d->partno) {
         ksnprintf(p, sizeof p, "devices/virtual/block/%s/partition", d->name);
         text(p, "%d\n", d->partno);

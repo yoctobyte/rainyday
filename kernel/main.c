@@ -136,6 +136,7 @@ static void make_dev(void)
         { "urandom", S_IFCHR | 0666, DEV_URANDOM },
         { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
         { "rtc0",    S_IFCHR | 0600, DEV_RTC },
+        { "loop-control", S_IFCHR | 0660, DEV_LOOP_CONTROL },
     };
     struct inode *ip, *dev = mount_devroot();
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
@@ -228,6 +229,7 @@ void kmain(uint64_t mbi_phys)
     random_init();                      /* the clocks run: their jitter seeds it */
     irq_init();
     virtio_blk_init();
+    loop_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */
     if (opt_root && mount_root(opt_root, opt_ro) < 0)
         panic("cannot mount the root filesystem");

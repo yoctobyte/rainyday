@@ -92,6 +92,7 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
             return 0;
         }
         f->inode = ip;
+        loop_open(blk_find(rdev), 1);
         return f;
     }
     int kind;
@@ -101,6 +102,7 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
     case DEV_RANDOM:
     case DEV_URANDOM: kind = FILE_RANDOM; break;
     case DEV_RTC:     kind = FILE_RTC; break;
+    case DEV_LOOP_CONTROL: kind = FILE_LOOPCTL; break;
     default:
         *err = -ENXIO;
         return 0;
@@ -164,6 +166,8 @@ void file_close(struct file *f)
         pty_close_master(f->tty);
     if (f->kind == FILE_MQUEUE)
         mqueue_close(f);
+    if (f->kind == FILE_BLOCK && f->inode)
+        loop_open(blk_find(f->inode->rdev), -1);
     if (f->kind == FILE_INODE && f->inode) {
         if (file_writes(f))
             f->inode->writers--;
