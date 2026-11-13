@@ -47,12 +47,15 @@
 #define EPROTOTYPE    91
 #define ENOPROTOOPT   92
 #define EPROTONOSUPPORT 93
+#define ESOCKTNOSUPPORT 94
 #define EOPNOTSUPP    95
 #define EAFNOSUPPORT  97
 #define EADDRINUSE    98
 #define EADDRNOTAVAIL 99
+#define ENETDOWN      100
 #define ENETUNREACH   101
 #define ECONNRESET    104
+#define ENOBUFS       105
 #define EISCONN       106
 #define ENOTCONN      107
 #define ETIMEDOUT     110

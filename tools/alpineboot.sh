@@ -24,9 +24,19 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
+ifup -a 2>&1 | grep -v "^udhcpc: \\(started\\|broadcasting\\)"
 echo "rc: $(grep -c . /proc/mounts) mounts, up"
 EOF
 chmod 755 "$tree/etc/rc.gibux"
+# the network as Alpine's setup-interfaces leaves it: DHCP on eth0
+mkdir -p "$tree/etc/network"
+cat > "$tree/etc/network/interfaces" <<'EOF'
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
 echo alpine-on-gibux > "$tree/etc/hostname"
 sed -i 's/^root:[^:]*:/root::/' "$tree/etc/shadow"       # no password, for the test
 echo ttyS0 >> "$tree/etc/securetty"

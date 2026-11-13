@@ -27,6 +27,20 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
     return ip;
 }
 
+/* a file in no directory (memfd_create): it lives while it is open */
+struct inode *fs_anon_file(uint32_t perm, const char *name)
+{
+    struct inode *ip = inode_new(S_IFREG | perm, root->dev);
+    if (!ip)
+        return 0;
+    ip->nlink = 0;
+    size_t k = strlen(name);
+    ip->dname = kmalloc(k + 1);
+    if (ip->dname)
+        memcpy(ip->dname, name, k + 1);
+    return ip;
+}
+
 /* a new, empty RAM filesystem: its root directory, mounted nowhere yet */
 struct inode *fs_instance(void)
 {
@@ -487,6 +501,15 @@ int fs_name(struct inode *ip, char *buf, size_t n)
     if ((ip->mode & S_IFMT) == S_IFDIR)
         return fs_path(ip, buf, n);
     struct inode *dir = ip->dparent;
+    if (!dir && !ip->ops && ip->dname) {        /* a memfd: "/memfd:NAME (deleted)" */
+        size_t k = strlen(ip->dname);
+        if (k + 12 > n)
+            return -ERANGE;
+        buf[0] = '/';
+        memcpy(buf + 1, ip->dname, k);
+        memcpy(buf + 1 + k, " (deleted)", 11);
+        return 0;
+    }
     if (!dir)
         return -ENOENT;
     const char *name = dir->ops ? ip->dname : 0;

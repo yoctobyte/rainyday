@@ -92,6 +92,11 @@ struct dentry {
 #define FILE_PTM     8             /* a pty master (/dev/ptmx); FILE_CONSOLE is any tty */
 #define FILE_BLOCK   9             /* the disk, /dev/vda (dev/blkdev.c) */
 #define FILE_RTC     10            /* the hardware clock, /dev/rtc0 (dev/rtc.c) */
+#define FILE_EVENTFD 11            /* the event files (fs/event.c) */
+#define FILE_TIMERFD 12
+#define FILE_SIGNALFD 13
+#define FILE_EPOLL   14
+#define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_EPOLL)
 
 struct pipe;
 struct socket;
@@ -107,6 +112,7 @@ struct file {
     int pipe_write;             /* which end */
     struct socket *sock;
     struct tty *tty;            /* FILE_CONSOLE, FILE_PTM */
+    void *priv;                 /* the event files' state */
 };
 
 /* device numbers */
@@ -127,7 +133,8 @@ struct file {
 void fs_init(void);
 struct inode *fs_root(void);                    /* "/" for the current process */
 struct inode *fs_rootfs(void);                  /* the RAM filesystem the kernel started on */
-struct inode *fs_instance(void);                /* a new RAM filesystem's root */
+struct inode *fs_instance(void);
+struct inode *fs_anon_file(uint32_t perm, const char *name);    /* memfd_create */                /* a new RAM filesystem's root */
 int fs_is_ancestor(struct inode *a, struct inode *b);   /* directory a is b or above it */
 int fs_lookup(struct inode *cwd, const char *path, struct inode **out);
 int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode **out);
@@ -200,6 +207,24 @@ struct file *fifo_open(struct inode *ip, int flags, int *err);
 #define POLLNVAL 0x020
 
 extern int poll_chan;
+int file_poll(struct file *f);                  /* POLL* bits (syscall.c) */
+
+/* event files: eventfd, timerfd, signalfd, epoll (event.c) */
+struct epoll_event_k;
+int event_poll(struct file *f);
+long event_read(struct file *f, void *buf, uint64_t n);
+long event_write(struct file *f, const void *buf, uint64_t n);
+void event_close(struct file *f);
+long event_name(struct file *f, char *buf, size_t n);
+void event_tick(void);                          /* from the timer interrupt */
+long sys_eventfd2(uint64_t initval, int flags);
+long sys_timerfd_create(int clock, int flags);
+long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old);
+long sys_timerfd_gettime(int fd, int64_t *its);
+long sys_signalfd4(int fd, const uint64_t *mask, int flags);
+long sys_epoll_create1(int flags);
+long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *ev);
+long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeout);
 
 /* /proc (procfs.c) */
 struct proc;

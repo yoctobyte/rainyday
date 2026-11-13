@@ -193,13 +193,13 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     int lo = index == LO_INDEX;
     i->type = lo ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
     i->index = index;
-    i->flags = lo ? IFF_UP | IFF_LOOPBACK | IFF_RUNNING | IFF_LOWER_UP
+    i->flags = lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0)
                   : IFF_BROADCAST | IFF_MULTICAST |
                     (netif.up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0);
     i->change = 0xFFFFFFFFu;
     attr(o, IFLA_IFNAME, lo ? "lo" : "eth0", lo ? 3 : 5);
     attr32(o, IFLA_TXQLEN, lo ? 1000 : 1000);
-    uint8_t operstate = lo ? 0 /* unknown */ : netif.up ? 6 /* up */ : 2 /* down */;
+    uint8_t operstate = lo ? (netif.lo_up ? 0 /* unknown */ : 2) : netif.up ? 6 /* up */ : 2 /* down */;
     attr(o, IFLA_OPERSTATE, &operstate, 1);
     uint8_t linkmode = 0;
     attr(o, IFLA_LINKMODE, &linkmode, 1);
@@ -274,7 +274,8 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
     case RTM_GETADDR:
         if (family && family != AF_INET)
             break;
-        addr_msg(o, LO_INDEX, NLM_F_MULTI);
+        if (netif.lo_addr)
+            addr_msg(o, LO_INDEX, NLM_F_MULTI);
         if (eth && netif.ip)
             addr_msg(o, ETH_INDEX, NLM_F_MULTI);
         break;
@@ -321,8 +322,11 @@ static int change(const struct nlmsghdr *h)
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
             return -EINVAL;
         const struct ifinfomsg *i = (const void *)(h + 1);
-        if (i->index == LO_INDEX)
+        if (i->index == LO_INDEX) {
+            if (i->change & IFF_UP || i->change == 0)
+                lo_set_up(i->flags & IFF_UP);
             return 0;
+        }
         if (i->index != ETH_INDEX || !eth_present())
             return -ENODEV;
         if (i->change & IFF_UP || i->change == 0)
@@ -339,8 +343,16 @@ static int change(const struct nlmsghdr *h)
         const uint32_t *v = find_attr(h, sizeof *a, IFA_LOCAL);
         if (!v)
             v = find_attr(h, sizeof *a, IFA_ADDRESS);
-        if (a->index == LO_INDEX)
-            return h->type == RTM_NEWADDR ? -EEXIST : 0;
+        if (a->index == LO_INDEX) {
+            if (v && ntohl(*v) != IP4(127, 0, 0, 1))
+                return h->type == RTM_NEWADDR ? -EOPNOTSUPP : -EADDRNOTAVAIL;
+            if (h->type == RTM_NEWADDR && netif.lo_addr)
+                return -EEXIST;
+            if (h->type == RTM_DELADDR && !netif.lo_addr)
+                return -EADDRNOTAVAIL;
+            netif.lo_addr = h->type == RTM_NEWADDR;
+            return 0;
+        }
         if (a->index != ETH_INDEX || !eth_present())
             return -ENODEV;
         if (h->type == RTM_DELADDR) {
@@ -501,7 +513,7 @@ long net_ioctl(uint64_t req, uint64_t arg)
         struct { int32_t len, pad; uint64_t buf; } *c = (void *)arg;
         if (!uvm_range_ok(current, arg, 16))
             return -EFAULT;
-        int n = eth_present() ? 2 : 1;
+        int n = (netif.lo_addr ? 1 : 0) + (eth_present() && netif.ip ? 1 : 0);
         if (!c->buf) {
             c->len = n * (int32_t)sizeof(struct ifreq_k);
             return 0;
@@ -512,10 +524,11 @@ long net_ioctl(uint64_t req, uint64_t arg)
         if (!uvm_range_ok(current, c->buf, (uint64_t)fit * sizeof(struct ifreq_k)))
             return -EFAULT;
         struct ifreq_k *r = (struct ifreq_k *)c->buf;
-        for (int k = 0; k < fit; k++) {
+        for (int k = 0; k < fit; k++) {   /* the interfaces with an address */
+            int is_lo = k == 0 && netif.lo_addr;
             memset(&r[k], 0, sizeof r[k]);
-            memcpy(r[k].name, k == 0 ? "lo" : "eth0", k == 0 ? 3 : 5);
-            put_in(&r[k].u.addr, k == 0 ? IP4(127, 0, 0, 1) : netif.ip);
+            memcpy(r[k].name, is_lo ? "lo" : "eth0", is_lo ? 3 : 5);
+            put_in(&r[k].u.addr, is_lo ? IP4(127, 0, 0, 1) : netif.ip);
         }
         c->len = fit * (int32_t)sizeof(struct ifreq_k);
         return 0;
@@ -546,10 +559,11 @@ long net_ioctl(uint64_t req, uint64_t arg)
     if (!idx)
         return -ENODEV;
     int lo = idx == LO_INDEX;
-    uint32_t ip = lo ? IP4(127, 0, 0, 1) : netif.ip, mask = lo ? IP4(255, 0, 0, 0) : netif.mask;
+    uint32_t ip = lo ? (netif.lo_addr ? IP4(127, 0, 0, 1) : 0) : netif.ip;
+    uint32_t mask = lo ? IP4(255, 0, 0, 0) : netif.mask;
     switch (req) {
     case SIOCGIFFLAGS:
-        r->u.flags = (int16_t)(lo ? IFF_UP | IFF_LOOPBACK | IFF_RUNNING
+        r->u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
                                   : IFF_BROADCAST | IFF_MULTICAST | (netif.up ? IFF_UP | IFF_RUNNING : 0));
         return 0;
     case SIOCGIFADDR:    put_in(&r->u.addr, ip); return ip ? 0 : -EADDRNOTAVAIL;
@@ -572,8 +586,13 @@ long net_ioctl(uint64_t req, uint64_t arg)
     case SIOCSIFBRDADDR:
         if (!capable())
             return -EPERM;
-        if (lo)
+        if (lo) {
+            if (req == SIOCSIFFLAGS)
+                lo_set_up(r->u.flags & IFF_UP);
+            else if (req == SIOCSIFADDR)
+                netif.lo_addr = ntohl(r->u.addr.addr) == IP4(127, 0, 0, 1);
             return 0;
+        }
         if (req == SIOCSIFFLAGS)
             netif.up = (r->u.flags & IFF_UP) != 0;
         else if (req == SIOCSIFADDR)

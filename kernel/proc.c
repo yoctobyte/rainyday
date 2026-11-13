@@ -339,6 +339,7 @@ void timer_tick(int from_user)
     if (!current || --current->slice_left <= 0)
         need_resched = 1;
     net_timer();
+    event_tick();
 }
 
 /* On every way back to user mode: let others run, then deliver signals. */
@@ -515,12 +516,27 @@ void rusage_fill(void *ru, uint64_t utime, uint64_t stime)
     r[3] = (int64_t)(stime % HZ) * (1000000 / HZ);
 }
 
-long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
+#define WSTOPPED   2                    /* = WUNTRACED */
+#define WEXITED    4
+#define WNOWAIT    0x01000000
+
+/* what a wait found: a pid and its wait status, and for waitid the uid
+   and how it ended (CLD_*) */
+struct waited {
+    int pid, status, code;
+    uint32_t uid;
+};
+
+#define CLD_EXITED    1
+#define CLD_KILLED    2
+#define CLD_DUMPED    3
+#define CLD_STOPPED   5
+#define CLD_CONTINUED 6
+
+/* wait4 and waitid: 0 with w->pid 0 when WNOHANG finds nothing ready */
+static long do_wait(int pid, int options, struct waited *w, void *ru)
 {
     struct proc *me = current, *p = proc_leader(current);
-    if ((status_va && !uvm_range_ok(me, status_va, 4)) ||
-        (rusage_va && !uvm_range_ok(me, rusage_va, 144)))
-        return -EFAULT;
     for (;;) {
         int have = 0;
         for (int i = 0; i < NPROC; i++) {
@@ -529,41 +545,110 @@ long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
                 !wait_match(q, pid, p))
                 continue;
             have = 1;
-            if (q->state == P_ZOMBIE && !group_alive(q->tgid, q)) {
-                int id = q->pid;
-                if (status_va)
-                    *(int32_t *)status_va = q->exit_status;
+            w->uid = q->uid;
+            if (q->state == P_ZOMBIE && !group_alive(q->tgid, q) && (options & WEXITED)) {
+                w->pid = q->pid;
+                w->status = q->exit_status;
+                int sig = q->exit_status & 0x7F;
+                w->code = !sig ? CLD_EXITED : (q->exit_status & 0x80) ? CLD_DUMPED : CLD_KILLED;
                 uint64_t u, s;
                 proc_times(q, &u, &s);
-                p->cutime += u + q->cutime;
-                p->cstime += s + q->cstime;
-                if (rusage_va)
-                    rusage_fill((void *)rusage_va, u + q->cutime, s + q->cstime);
-                proc_free(q);
-                return id;
+                if (ru)
+                    rusage_fill(ru, u + q->cutime, s + q->cstime);
+                if (!(options & WNOWAIT)) {
+                    p->cutime += u + q->cutime;
+                    p->cstime += s + q->cstime;
+                    proc_free(q);
+                }
+                return 0;
             }
-            if (q->job_report == JOB_STOPPED && q->state == P_STOPPED && (options & WUNTRACED)) {
-                q->job_report = 0;
-                if (status_va)
-                    *(int32_t *)status_va = (q->stop_sig << 8) | 0x7F;
-                return q->pid;
+            if (q->job_report == JOB_STOPPED && q->state == P_STOPPED && (options & WSTOPPED)) {
+                if (!(options & WNOWAIT))
+                    q->job_report = 0;
+                w->pid = q->pid;
+                w->status = (q->stop_sig << 8) | 0x7F;
+                w->code = CLD_STOPPED;
+                return 0;
             }
             if (q->job_report == JOB_CONTINUED && (options & WCONTINUED)) {
-                q->job_report = 0;
-                if (status_va)
-                    *(int32_t *)status_va = 0xFFFF;
-                return q->pid;
+                if (!(options & WNOWAIT))
+                    q->job_report = 0;
+                w->pid = q->pid;
+                w->status = 0xFFFF;
+                w->code = CLD_CONTINUED;
+                return 0;
             }
         }
         if (!have)
             return -ECHILD;
-        if (options & WNOHANG)
+        if (options & WNOHANG) {
+            w->pid = 0;
             return 0;
+        }
         if (sleep_on(p) < 0)
             return -EINTR;
         if (me != p && signal_pending(me))
             return -EINTR;
     }
+}
+
+long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
+{
+    struct proc *me = current;
+    if ((status_va && !uvm_range_ok(me, status_va, 4)) ||
+        (rusage_va && !uvm_range_ok(me, rusage_va, 144)))
+        return -EFAULT;
+    if (options & ~(WNOHANG | WUNTRACED | WCONTINUED | 0xE0000000))  /* __WALL and kin */
+        return -EINVAL;
+    struct waited w;
+    long r = do_wait(pid, options | WEXITED, &w, rusage_va ? (void *)rusage_va : 0);
+    if (r < 0)
+        return r;
+    if (w.pid && status_va)
+        *(int32_t *)status_va = w.status;
+    return w.pid;
+}
+
+/* waitid(idtype, id, siginfo, options, rusage) */
+#define P_ALL  0
+#define P_PID  1
+#define P_PGID 2
+
+long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rusage_va)
+{
+    struct proc *me = current;
+    if ((info_va && !uvm_range_ok(me, info_va, 128)) ||
+        (rusage_va && !uvm_range_ok(me, rusage_va, 144)))
+        return -EFAULT;
+    if (options & ~(WNOHANG | WSTOPPED | WEXITED | WCONTINUED | WNOWAIT | 0xE0000000))
+        return -EINVAL;
+    if (!(options & (WEXITED | WSTOPPED | WCONTINUED)))
+        return -EINVAL;
+    int pid;
+    switch (idtype) {
+    case P_ALL:  pid = -1; break;
+    case P_PID:  if (id <= 0) return -EINVAL; pid = id; break;
+    case P_PGID: if (id < 0) return -EINVAL; pid = id ? -id : 0; break;
+    default:     return -EINVAL;       /* P_PIDFD: no pidfds */
+    }
+    struct waited w;
+    long r = do_wait(pid, options, &w, rusage_va ? (void *)rusage_va : 0);
+    if (r < 0)
+        return r;
+    if (info_va) {
+        int32_t *si = (int32_t *)info_va;
+        memset(si, 0, 128);
+        if (w.pid) {
+            si[0] = SIGCHLD;
+            si[2] = w.code;
+            si[4] = w.pid;
+            si[5] = (int32_t)w.uid;
+            si[6] = w.code == CLD_EXITED ? (w.status >> 8) & 0xFF :
+                    w.code == CLD_STOPPED ? (w.status >> 8) & 0xFF :
+                    w.code == CLD_CONTINUED ? SIGCONT : w.status & 0x7F;
+        }
+    }
+    return 0;
 }
 
 /* ---- fork ---------------------------------------------------------- */

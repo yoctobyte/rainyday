@@ -149,6 +149,8 @@ void file_close(struct file *f)
         pty_close_master(f->tty);
     if (f->kind == FILE_INODE && f->inode)
         inode_drop(f->inode);
+    if (FILE_IS_EVENT(f->kind))
+        event_close(f);
     lock_close_file(f);
     kfree(f);
 }

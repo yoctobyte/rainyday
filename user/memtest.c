@@ -1,7 +1,8 @@
 /* Gibux: memory mappings. mremap (shrink, grow in place, move with the data,
    a fixed destination); file mappings in DIR (default /tmp): a shared one's
    writes reach the file and read() sees them, a private one's do not, a
-   mapping outlives the file's name; anonymous shared memory across fork.
+   mapping outlives the file's name; anonymous shared memory across fork;
+   memfd_create (a file in no directory, shared through a mapping and fork).
    Prints "memtest: ok".   memtest [DIR] */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -156,6 +157,33 @@ int main(int argc, char **argv)
 
     if (file_maps(argc > 1 ? argv[1] : "/tmp"))
         return 1;
+
+    /* memfd */
+    int m = memfd_create("gibux-test", MFD_CLOEXEC);
+    if (m < 0 || ftruncate(m, 8192) != 0 || write(m, "memfd", 5) != 5)
+        return fail("memfd_create, ftruncate, write");
+    char *mp = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+    if (mp == MAP_FAILED || memcmp(mp, "memfd", 5) != 0)
+        return fail("memfd mapped");
+    pid_t kid = fork();
+    if (kid == 0) {
+        memcpy(mp + 4096, "child", 6);
+        _exit(0);
+    }
+    waitpid(kid, 0, 0);
+    char got[8] = "";
+    if (pread(m, got, 6, 4096) != 6 || strcmp(got, "child") != 0)
+        return fail("memfd shared with a child");
+    char link[64] = "", path[32];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", m);
+    if (readlink(path, link, sizeof link - 1) < 0 || strcmp(link, "/memfd:gibux-test (deleted)") != 0)
+        return fail("memfd's name");
+    if (fcntl(m, F_GETFD) != FD_CLOEXEC)
+        return fail("MFD_CLOEXEC");
+    if (memfd_create("x", 0x1000) != -1 || errno != EINVAL)
+        return fail("memfd bad flags");
+    munmap(mp, 8192);
+    close(m);
     printf("memtest: ok\n");
     return 0;
 }

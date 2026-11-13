@@ -14,6 +14,7 @@
 #include "arch/x86_64/io.h"
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/irq.h"
+#include "arch/x86_64/tsc.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c */
@@ -223,6 +224,7 @@ void kmain(uint64_t mbi_phys)
     kprintf("gibux: %lu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
 
     boot_epoch = rtc_epoch();
+    tsc_init();                         /* before the timer starts */
     irq_init();
     blk_init();
     if (opt_root && mount_root(opt_root, opt_ro) < 0)

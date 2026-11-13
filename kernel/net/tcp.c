@@ -593,7 +593,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
             return -EALREADY;
         return s->tcb->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
     }
-    if ((ip >> 24) != 127 && !netif.up)
+    if ((ip >> 24) == 127 ? !loopback_ok() : !netif.up)
         return -ENETUNREACH;
     struct tcb *t = tcb_new();
     if (!t)

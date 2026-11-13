@@ -1,6 +1,7 @@
 /* Gibux: Ethernet, ARP, IPv4 and ICMP echo. */
 #include <stdint.h>
 #include "net.h"
+#include "socket.h"
 #include "../proc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
@@ -33,6 +34,15 @@ uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len)
 
 /* ---- Ethernet ---- */
 
+/* every frame sent goes through here: ETH_P_ALL packet sockets see it */
+int eth_output(const uint8_t *frame, size_t len)
+{
+    int r = netdev_send(frame, len);
+    if (r >= 0)
+        packet_rx(frame, len, 1);
+    return r;
+}
+
 static int eth_send(const uint8_t *dst_mac, uint16_t type, const void *payload, size_t len)
 {
     uint8_t frame[ETH_HLEN + ETH_MTU];
@@ -48,7 +58,7 @@ static int eth_send(const uint8_t *dst_mac, uint16_t type, const void *payload, 
         memset(frame + total, 0, 60 - total);
         total = 60;
     }
-    return netdev_send(frame, total);
+    return eth_output(frame, total);
 }
 
 /* ---- ARP ---- */
@@ -199,11 +209,27 @@ static int loop_send(const uint8_t *pkt, size_t len)
     return 0;
 }
 
+static int ip_route(uint8_t *pkt, size_t total, uint32_t dst, int local);
+
+int loopback_ok(void)
+{
+    return netif.lo_up && netif.lo_addr;
+}
+
+void lo_set_up(int up)
+{
+    netif.lo_up = up != 0;
+    if (up && !netif.lo_addr)
+        netif.lo_addr = 1;              /* Linux's inetdev gives lo 127.0.0.1/8 */
+}
+
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
 {
     uint8_t pkt[ETH_MTU];
     int local = (dst >> 24) == 127 || (netif.up && dst == netif.ip);
     if ((!netif.up && !local) || len + sizeof(struct ip_hdr) > ETH_MTU)
+        return -1;
+    if ((dst >> 24) == 127 && !loopback_ok())
         return -1;
     if (!src)
         src = (dst >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip;
@@ -220,8 +246,35 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
     put32(h->dst, dst);
     h->sum = inet_checksum(h, sizeof *h, 0);
     memcpy(pkt + sizeof *h, payload, len);
-    size_t total = sizeof *h + len;
+    return ip_route(pkt, sizeof *h + len, dst, local);
+}
 
+int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
+{
+    struct ip_hdr *h = (struct ip_hdr *)pkt;
+    size_t hl = (size_t)(h->vhl & 15) * 4;
+    if (len < sizeof *h || len > ETH_MTU || (h->vhl >> 4) != 4 || hl < 20 || hl > len)
+        return -1;
+    if (get32(h->dst))
+        dst = get32(h->dst);
+    else
+        put32(h->dst, dst);
+    int local = (dst >> 24) == 127 || (netif.up && dst == netif.ip);
+    if ((!netif.up && !local) || ((dst >> 24) == 127 && !loopback_ok()))
+        return -1;
+    if (!get32(h->src))
+        put32(h->src, (dst >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip);
+    if (!h->id)
+        h->id = htons(ip_id++);
+    h->len = htons((uint16_t)len);
+    h->sum = 0;
+    h->sum = inet_checksum(h, hl, 0);
+    return ip_route(pkt, len, dst, local);
+}
+
+/* a whole packet out: broadcast, loopback, or to the next hop's address */
+static int ip_route(uint8_t *pkt, size_t total, uint32_t dst, int local)
+{
     if (dst == 0xFFFFFFFF || dst == (netif.ip | ~netif.mask))
         return eth_send(broadcast, ETH_P_IP, pkt, total);
     if (local)
@@ -291,6 +344,7 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     if ((!netif.up || (dst != netif.ip && dst != 0xFFFFFFFF && dst != (netif.ip | ~netif.mask))) &&
         (dst >> 24) != 127)
         return;
+    raw_ip_rx(p, total, h->proto, src, dst);
     const uint8_t *payload = p + hl;
     size_t plen = total - hl;
     switch (h->proto) {
@@ -304,6 +358,7 @@ void net_rx(const uint8_t *frame, size_t len)
 {
     if (len < ETH_HLEN)
         return;
+    packet_rx(frame, len, 0);
     uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
     if (type == ETH_P_ARP)
         arp_rx(frame + ETH_HLEN, len - ETH_HLEN);

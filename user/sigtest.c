@@ -1,7 +1,9 @@
 /* Gibux: timers and synchronous signal waits.
    alarm, setitimer (one-shot and periodic), getitimer, sigtimedwait with a
    timeout and on a blocked, default-ignored signal (SIGCHLD, as busybox
-   init uses it); CPU time accounting (times, getrusage, wait4's rusage).
+   init uses it); CPU time accounting (times, getrusage, wait4's rusage);
+   waitid (exited, killed, stopped and continued children, WNOWAIT, WNOHANG);
+   the clocks: finer than the tick, sleeps never short, the CPU-time clocks.
    Prints "sigtest: ok" when all hold. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -104,6 +106,83 @@ int main(void)
                (long)tm.tms_cutime, (long)children.ru_utime.tv_sec, (long)children.ru_utime.tv_usec);
         return fail("cpu time accounting");
     }
+    /* the clocks */
+    struct timespec res, c0, c1;
+    if (clock_getres(CLOCK_MONOTONIC, &res) != 0 || res.tv_sec != 0 || res.tv_nsec > 1000)
+        return fail("clock_getres: finer than a microsecond");
+    int fine = 0;
+    for (int i = 0; i < 20 && !fine; i++) {
+        clock_gettime(CLOCK_MONOTONIC, &c0);
+        fine = c0.tv_nsec % 1000000 != 0;
+    }
+    if (!fine)
+        return fail("CLOCK_MONOTONIC finer than a millisecond");
+    for (int ms = 1; ms <= 25; ms += 6) {
+        struct timespec d = { 0, ms * 1000000L };
+        clock_gettime(CLOCK_MONOTONIC, &c0);
+        nanosleep(&d, 0);
+        clock_gettime(CLOCK_MONOTONIC, &c1);
+        long took = (c1.tv_sec - c0.tv_sec) * 1000000000L + (c1.tv_nsec - c0.tv_nsec);
+        if (took < ms * 1000000L || took > ms * 1000000L + 100000000L) {
+            printf("sigtest: nanosleep %d ms took %ld ns\n", ms, took);
+            return fail("nanosleep never short");
+        }
+    }
+    struct timeval tv0, tv1;
+    gettimeofday(&tv0, 0);
+    clock_gettime(CLOCK_REALTIME, &c0);
+    gettimeofday(&tv1, 0);
+    if (c0.tv_sec < tv0.tv_sec || c0.tv_sec > tv1.tv_sec)
+        return fail("gettimeofday agrees with CLOCK_REALTIME");
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
+    struct timespec idle = { 0, 200000000L };
+    nanosleep(&idle, 0);
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
+    long slept_cpu = (c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000;
+    if (slept_cpu > 50)
+        return fail("CLOCK_PROCESS_CPUTIME_ID stands still in a sleep");
+    clock_gettime(CLOCK_MONOTONIC, &c0);
+    volatile unsigned long spin = 0;
+    do {
+        for (int i = 0; i < 100000; i++)
+            spin += (unsigned long)i;
+        clock_gettime(CLOCK_MONOTONIC, &c1);
+    } while ((c1.tv_sec - c0.tv_sec) * 1000 + (c1.tv_nsec - c0.tv_nsec) / 1000000 < 300);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
+    if (c1.tv_sec * 1000 + c1.tv_nsec / 1000000 < 200)
+        return fail("CLOCK_THREAD_CPUTIME_ID counts a spin");
+
+    /* waitid */
+    pid_t c = fork();
+    if (c == 0)
+        _exit(7);
+    memset(&si, 0xAA, sizeof si);
+    if (waitid(P_PID, c, &si, WEXITED | WNOWAIT) != 0 || si.si_pid != c ||
+        si.si_code != CLD_EXITED || si.si_status != 7 || si.si_signo != SIGCHLD)
+        return fail("waitid WNOWAIT");
+    if (waitid(P_ALL, 0, &si, WEXITED) != 0 || si.si_pid != c || si.si_status != 7)
+        return fail("waitid after WNOWAIT");
+    c = fork();
+    if (c == 0) {
+        for (;;)
+            pause();
+    }
+    memset(&si, 0xAA, sizeof si);
+    if (waitid(P_PID, c, &si, WEXITED | WNOHANG) != 0 || si.si_pid != 0)
+        return fail("waitid WNOHANG");
+    kill(c, SIGSTOP);
+    if (waitid(P_PID, c, &si, WSTOPPED) != 0 || si.si_code != CLD_STOPPED || si.si_status != SIGSTOP)
+        return fail("waitid stopped");
+    kill(c, SIGCONT);
+    if (waitid(P_PID, c, &si, WCONTINUED) != 0 || si.si_code != CLD_CONTINUED)
+        return fail("waitid continued");
+    kill(c, SIGTERM);
+    if (waitid(P_PGID, 0, &si, WEXITED) != 0 || si.si_code != CLD_KILLED || si.si_status != SIGTERM)
+        return fail("waitid killed");
+    if (waitid(P_ALL, 0, &si, WEXITED) != -1 || errno != ECHILD)
+        return fail("waitid ECHILD");
+    if (waitid(P_ALL, 0, &si, 0) != -1 || errno != EINVAL)
+        return fail("waitid no options");
     printf("sigtest: ok\n");
     return 0;
 }

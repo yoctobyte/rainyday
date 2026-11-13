@@ -127,18 +127,19 @@ static long put(char *buf, size_t n, const char *fmt, uint64_t v)
 
 static long gen_operstate(struct inode *ip, char *buf, size_t n)
 {
-    int k = ksnprintf(buf, n, "%s", ip->arg == NET_LO ? "unknown\n" : netif.up ? "up\n" : "down\n");
+    int up = ip->arg == NET_LO ? netif.lo_up : netif.up;
+    int k = ksnprintf(buf, n, "%s", !up ? "down\n" : ip->arg == NET_LO ? "unknown\n" : "up\n");
     return k < (int)n ? k : (long)n;
 }
 
 static long gen_carrier(struct inode *ip, char *buf, size_t n)
 {
-    return put(buf, n, "%lu\n", ip->arg == NET_LO ? 1 : (uint64_t)(netif.up != 0));
+    return put(buf, n, "%lu\n", (uint64_t)((ip->arg == NET_LO ? netif.lo_up : netif.up) != 0));
 }
 
 static long gen_flags(struct inode *ip, char *buf, size_t n)
 {
-    uint64_t f = ip->arg == NET_LO ? 0x9 : 0x1002 | (netif.up ? 1 : 0);
+    uint64_t f = ip->arg == NET_LO ? 0x8 | (netif.lo_up ? 1 : 0) : 0x1002 | (netif.up ? 1 : 0);
     return put(buf, n, "0x%lx\n", f);
 }
 

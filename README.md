@@ -48,7 +48,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 
 In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
 
-    tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX NETTEST
+    tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
     tools/sshtest.sh kernel/build/gcc/gibux.elf     # Alpine + dropbear, ~/gibix/payload-hi
     gcc -O2 -static -pthread -o threads user/threads.c
     tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
@@ -57,11 +57,13 @@ In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. From the top:
     FSTYPE=ext4 tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # ext4: extents, checksums, an indexed dir
     tools/roottest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
     tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
-    gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times: "sigtest: ok"
-    gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings: "memtest: ok"
+    gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times, waitid: "sigtest: ok"
+    gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings, memfd: "memtest: ok"
     gcc -O2 -static -o credtest user/credtest.c      # users, permissions, set-uid exec (as root): "credtest: ok"
     gcc -O2 -static -o locktest user/locktest.c      # fcntl, OFD and flock locks: "locktest: ok"
     gcc -O2 -static -o limtest user/limtest.c        # rlimits, nice and the scheduler (as root): "limtest: ok"
+    gcc -O2 -static -o evtest user/evtest.c          # eventfd, timerfd, signalfd, epoll, ppoll's mask: "evtest: ok"
+    gcc -O2 -static -o rawtest user/rawtest.c        # packet and raw sockets, BPF, lo (root, with eth0): "rawtest: ok"
     MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
     CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf
 

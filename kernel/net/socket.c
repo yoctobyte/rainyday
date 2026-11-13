@@ -1,11 +1,12 @@
 /* Gibux: sockets. AF_INET stream (TCP), datagram (UDP) and ICMP echo
-   sockets (SOCK_DGRAM or SOCK_RAW with IPPROTO_ICMP, for ping), and the
-   socket syscalls. */
+   sockets (SOCK_DGRAM with IPPROTO_ICMP, for ping), and the socket
+   syscalls. Raw IP and packet sockets are in packet.c. */
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
 #include "../fs.h"
 #include "../proc.h"
+#include "../cred.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
@@ -14,6 +15,11 @@
 #define RQ_MAX 64
 
 static struct socket *sockets;
+
+struct socket *sock_first(void)
+{
+    return sockets;
+}
 
 struct socket *sock_new(int type, int proto)
 {
@@ -41,6 +47,7 @@ void sock_close(struct socket *s)
         s->rq_head = d->next;
         kfree(d);
     }
+    kfree(s->filter);
     for (struct socket **pp = &sockets; *pp; pp = &(*pp)->next)
         if (*pp == s) {
             *pp = s->next;
@@ -51,16 +58,15 @@ void sock_close(struct socket *s)
 
 /* ---- datagrams ---- */
 
-void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len)
+void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len)
 {
     if (s->rq_count >= RQ_MAX || s->shut_rd)
         return;
     struct dgram *d = kmalloc(sizeof *d + len);
     if (!d)
         return;
+    memcpy(d, meta, sizeof *d);
     d->next = 0;
-    d->src = src;
-    d->sport = sport;
     d->len = (uint16_t)len;
     memcpy(d->data, data, len);
     if (s->rq_tail)
@@ -71,6 +77,15 @@ void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *
     s->rq_count++;
     wakeup(s);
     wakeup(&poll_chan);
+}
+
+void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len)
+{
+    struct dgram meta;
+    memset(&meta, 0, sizeof meta);
+    meta.src = src;
+    meta.sport = sport;
+    dgram_deliver(s, &meta, data, len);
 }
 
 struct udp_hdr {
@@ -89,7 +104,8 @@ void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
         return;
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
     for (struct socket *s = sockets; s; s = s->next) {
-        if (s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP || s->lport != dport)
+        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP ||
+            s->lport != dport)
             continue;
         if (s->lip && s->lip != dst)
             continue;
@@ -128,30 +144,10 @@ void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len)
 {
     uint16_t id = (uint16_t)(msg[4] << 8 | msg[5]);
     for (struct socket *s = sockets; s; s = s->next) {
-        if (s->proto != IPPROTO_ICMP)
+        if (s->domain != AF_INET || s->proto != IPPROTO_ICMP || s->type != SOCK_DGRAM ||
+            s->lport != id)
             continue;
-        if (s->type == SOCK_DGRAM && s->lport != id)
-            continue;
-        if (s->type == SOCK_RAW) {
-            uint8_t pkt[ETH_MTU + 20];
-            if (len > ETH_MTU)
-                continue;
-            memset(pkt, 0, 20);
-            pkt[0] = 0x45;
-            pkt[2] = (uint8_t)((len + 20) >> 8);
-            pkt[3] = (uint8_t)(len + 20);
-            pkt[8] = 64;
-            pkt[9] = IPPROTO_ICMP;
-            pkt[12] = (uint8_t)(src >> 24); pkt[13] = (uint8_t)(src >> 16);
-            pkt[14] = (uint8_t)(src >> 8);  pkt[15] = (uint8_t)src;
-            uint32_t me = netif.ip;
-            pkt[16] = (uint8_t)(me >> 24); pkt[17] = (uint8_t)(me >> 16);
-            pkt[18] = (uint8_t)(me >> 8);  pkt[19] = (uint8_t)me;
-            memcpy(pkt + 20, msg, len);
-            udp_deliver(s, src, 0, pkt, len + 20);
-        } else {
-            udp_deliver(s, src, 0, msg, len);
-        }
+        udp_deliver(s, src, 0, msg, len);
     }
 }
 
@@ -179,7 +175,7 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
 
 /* peek: MSG_PEEK and/or MSG_TRUNC (then the whole length is returned) */
 static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
-                       uint32_t *src, uint16_t *sport)
+                       struct dgram *from)
 {
     while (!s->rq_head) {
         if (s->shut_rd)
@@ -192,10 +188,8 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
     struct dgram *d = s->rq_head;
     uint64_t k = n < d->len ? n : d->len;
     memcpy(buf, d->data, k);
-    if (src)
-        *src = d->src;
-    if (sport)
-        *sport = d->sport;
+    if (from)
+        memcpy(from, d, sizeof *d);
     long r = (peek & MSG_TRUNC) ? (long)d->len : (long)k;
     if (!(peek & 0x02)) {               /* not MSG_PEEK: it is taken */
         s->rq_head = d->next;
@@ -215,7 +209,7 @@ long sock_read(struct socket *s, char *buf, uint64_t n, int nonblock)
         return unix_recv(s, buf, n, nonblock, 0);
     if (s->type == SOCK_STREAM)
         return tcp_recv(s, buf, n, nonblock, 0);
-    return dgram_recv(s, buf, n, nonblock, 0, 0, 0);
+    return dgram_recv(s, buf, n, nonblock, 0, 0);
 }
 
 static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
@@ -229,8 +223,10 @@ static long send_to(struct socket *s, const char *buf, uint64_t n, int nonblock,
         dst = s->rip;
         dport = s->rport;
     }
-    if (s->proto == IPPROTO_ICMP)
+    if (s->proto == IPPROTO_ICMP && !s->hdrincl)
         return icmp_send(s, dst, buf, n);
+    if (s->type == SOCK_RAW)
+        return raw_send(s, dst, buf, n);
     return udp_send(s, dst, dport, buf, n);
 }
 
@@ -240,6 +236,8 @@ long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock)
         return unix_send(s, buf, n, nonblock, 0, 0);
     if (s->domain == AF_NETLINK)
         return nl_send(s, buf, n);
+    if (s->domain == AF_PACKET)
+        return packet_send(s, buf, n, 0, 0);
     return send_to(s, buf, n, nonblock, 0, 0, 0);
 }
 
@@ -386,6 +384,11 @@ long sys_socket(int domain, int type, int proto)
         s->lip = nl_port();
         return install_socket(s, flags);
     }
+    if (domain == AF_PACKET) {
+        int err;
+        struct socket *s = packet_socket(type, proto, &err);
+        return s ? install_socket(s, flags) : err;
+    }
     if (domain != AF_INET)
         return -EAFNOSUPPORT;
     if (type == SOCK_STREAM) {
@@ -398,8 +401,10 @@ long sys_socket(int domain, int type, int proto)
         if (proto != IPPROTO_UDP && proto != IPPROTO_ICMP)
             return -EPROTONOSUPPORT;
     } else if (type == SOCK_RAW) {
-        if (proto != IPPROTO_ICMP)
+        if (proto <= 0 || proto > 255)
             return -EPROTONOSUPPORT;
+        if (!capable())
+            return -EPERM;              /* CAP_NET_RAW */
     } else {
         return -EINVAL;
     }
@@ -488,12 +493,14 @@ long sys_bind(long fd, uint64_t addr, uint64_t len)
             s->lip = port;
         return 0;                       /* groups: no events are sent */
     }
+    if (s->domain == AF_PACKET)
+        return packet_bind(s, addr, len);
     uint32_t ip;
     uint16_t port;
     int r = get_addr(addr, len, &ip, &port);
     if (r < 0)
         return r;
-    if (ip && ip != netif.ip && (ip >> 24) != 127)
+    if (ip && ip != netif.ip && ((ip >> 24) != 127 || !netif.lo_addr))
         return -EADDRNOTAVAIL;
     if (s->lport)
         return -EINVAL;
@@ -565,6 +572,8 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return unix_connect(s, addr, len);
     if (s->domain == AF_NETLINK)
         return 0;                       /* to the kernel: the only peer */
+    if (s->domain == AF_PACKET)
+        return -EOPNOTSUPP;
     uint32_t ip;
     uint16_t port;
     int r = get_addr(addr, len, &ip, &port);
@@ -592,6 +601,8 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
         return unix_getname(s, addr, lenp, peer);
     if (s->domain == AF_NETLINK)
         return put_nl_addr(addr, lenp, peer ? 0 : s->lip);
+    if (s->domain == AF_PACKET)
+        return peer ? -EOPNOTSUPP : packet_getname(s, addr, lenp);
     if (peer) {
         if (!s->connected && !(s->tcb && s->rport))
             return -ENOTCONN;
@@ -619,6 +630,8 @@ long sys_sendto(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uin
         return unix_send(s, (const char *)buf, n, nb, addr, alen);
     if (s->domain == AF_NETLINK)
         return nl_send(s, (const char *)buf, n);
+    if (s->domain == AF_PACKET)
+        return packet_send(s, (const char *)buf, n, addr, alen);
     if (addr && s->type != SOCK_STREAM) {
         uint32_t ip;
         uint16_t port;
@@ -657,14 +670,22 @@ long sys_recvfrom(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, u
             put_addr(addr, lenp, s->rip, s->rport);
         return r;
     }
-    uint32_t src;
-    uint16_t sport;
-    long r = dgram_recv(s, (char *)buf, n, nb, flags & (MSG_PEEK | MSG_TRUNC), &src, &sport);
+    struct dgram from;
+    long r = dgram_recv(s, (char *)buf, n, nb, flags & (MSG_PEEK | MSG_TRUNC), &from);
     if (r >= 0 && addr) {
-        if (s->domain == AF_NETLINK)
+        if (s->domain == AF_NETLINK) {
             put_nl_addr(addr, lenp, 0);
-        else
-            put_addr(addr, lenp, src, sport);
+        } else if (s->domain == AF_PACKET) {
+            if (uvm_range_ok(current, lenp, 4)) {
+                uint32_t room = *(uint32_t *)lenp;
+                if (room > 20)
+                    room = 20;
+                if (uvm_range_ok(current, addr, room))
+                    *(uint32_t *)lenp = packet_name(&from, (void *)addr, room);
+            }
+        } else {
+            put_addr(addr, lenp, from.src, from.sport);
+        }
     }
     return r;
 }
@@ -704,14 +725,18 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
             return err;
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
-        uint32_t src = s->rip;
-        uint16_t sport = s->rport;
+        struct dgram from;
+        memset(&from, 0, sizeof from);
+        from.src = s->rip;
+        from.sport = s->rport;
         if (s->domain == AF_UNIX)
             r = unix_recv(s, tmp, total, nb, flags & MSG_PEEK);
         else if (s->type == SOCK_STREAM)
             r = tcp_recv(s, tmp, total, nb, flags & MSG_PEEK);
         else
-            r = dgram_recv(s, tmp, total, nb, flags & (MSG_PEEK | MSG_TRUNC), &src, &sport);
+            r = dgram_recv(s, tmp, total, nb, flags & (MSG_PEEK | MSG_TRUNC), &from);
+        uint32_t src = from.src;
+        uint16_t sport = from.sport;
         uint64_t off = 0, got = r > 0 && (uint64_t)r > total ? total : (uint64_t)(r > 0 ? r : 0);
         for (uint64_t i = 0; got && i < m->iovlen && off < got; i++) {
             uint64_t k = iov[i * 2 + 1];
@@ -734,6 +759,10 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
             if (uvm_range_ok(current, m->name, k))
                 memcpy((void *)m->name, sa, k);
             m->namelen = 12;
+        } else if (r >= 0 && m->name && s->domain == AF_PACKET) {
+            uint32_t room = m->namelen < 20 ? m->namelen : 20;
+            if (uvm_range_ok(current, m->name, room))
+                m->namelen = packet_name(&from, (void *)m->name, room);
         } else if (r >= 0 && m->name) {
             uint32_t len = m->namelen;
             struct sockaddr_in_k sa;
@@ -746,8 +775,29 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
                 memcpy((void *)m->name, &sa, k);
             m->namelen = sizeof sa;
         }
+        uint64_t room = m->controllen;
         m->controllen = 0;
         m->flags = r > 0 && (uint64_t)r > total ? MSG_TRUNC : 0;
+        if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
+            /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
+            if (room >= 40 && uvm_range_ok(current, m->control, 40)) {
+                uint8_t *c = (uint8_t *)m->control;
+                memset(c, 0, 40);
+                *(uint64_t *)c = 36;
+                *(int32_t *)(c + 8) = 263;          /* SOL_PACKET */
+                *(int32_t *)(c + 12) = 8;           /* PACKET_AUXDATA */
+                uint32_t *aux = (uint32_t *)(c + 16);
+                aux[0] = 1;                         /* tp_status: TP_STATUS_USER */
+                aux[1] = (uint32_t)r;               /* tp_len */
+                aux[2] = (uint32_t)(r > 0 && (uint64_t)r > total ? total : (uint64_t)r);
+                uint16_t *off = (uint16_t *)(c + 28);
+                off[0] = s->type == SOCK_RAW ? 0 : ETH_HLEN;   /* tp_mac */
+                off[1] = ETH_HLEN;                  /* tp_net */
+                m->controllen = 40;
+            } else {
+                m->flags |= 0x08;                   /* MSG_CTRUNC */
+            }
+        }
     } else {
         uint64_t off = 0;
         for (uint64_t i = 0; i < m->iovlen && off < total; i++) {
@@ -773,6 +823,8 @@ long sys_msg(long fd, uint64_t msg, int flags, int recv)
             r = unix_send(s, tmp, total, nb, m->name, m->namelen);
         } else if (s->domain == AF_NETLINK) {
             r = nl_send(s, tmp, total);
+        } else if (s->domain == AF_PACKET) {
+            r = packet_send(s, tmp, total, m->name, m->namelen);
         } else if (m->name && s->type != SOCK_STREAM) {
             uint32_t ip;
             uint16_t port;
@@ -817,6 +869,54 @@ long sys_shutdown(long fd, int how)
 #define SO_DOMAIN  39
 #define SO_PROTOCOL 38
 
+#define SO_ATTACH_FILTER 26
+#define SO_DETACH_FILTER 27
+#define IPPROTO_IP   0
+#define IP_HDRINCL   3
+#define SOL_PACKET   263
+#define PACKET_AUXDATA 8
+
+/* the options that change what Gibux does; the rest are accepted */
+long sys_setsockopt(long fd, int level, int opt, uint64_t val, uint64_t len)
+{
+    int err;
+    struct socket *s = fd_sock(fd, &err);
+    if (!s)
+        return err;
+    int32_t v = 0;
+    if (len >= 4 && uvm_range_ok(current, val, 4))
+        v = *(const int32_t *)val;
+    if (level == SOL_SOCKET && opt == SO_ATTACH_FILTER)
+        return sock_attach_filter(s, val, len);
+    if (level == SOL_SOCKET && opt == SO_DETACH_FILTER) {
+        if (!s->filter)
+            return -ENOENT;
+        kfree(s->filter);
+        s->filter = 0;
+        s->filter_len = 0;
+        return 0;
+    }
+    if (level == IPPROTO_IP && opt == IP_HDRINCL) {
+        if (s->domain != AF_INET || s->type != SOCK_RAW)
+            return -ENOPROTOOPT;
+        if (len < 4)
+            return -EINVAL;
+        s->hdrincl = v != 0;
+        return 0;
+    }
+    if (level == SOL_PACKET) {
+        if (s->domain != AF_PACKET)
+            return -ENOPROTOOPT;
+        if (opt == PACKET_AUXDATA) {
+            if (len < 4)
+                return -EINVAL;
+            s->auxdata = v != 0;
+        }
+        return 0;
+    }
+    return 0;
+}
+
 long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp)
 {
     int err;
@@ -851,6 +951,10 @@ long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp)
         case SO_RCVBUF:
         case SO_SNDBUF: v = 65536; break;
         }
+    } else if (level == IPPROTO_IP && opt == IP_HDRINCL) {
+        v = s->hdrincl || (s->type == SOCK_RAW && s->proto == 255);
+    } else if (level == SOL_PACKET && opt == PACKET_AUXDATA) {
+        v = s->auxdata;
     }
     *(int32_t *)val = v;
     *(uint32_t *)lenp = 4;

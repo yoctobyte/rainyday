@@ -4,6 +4,7 @@
    (FXSAVE) below it; rt_sigreturn puts it all back. */
 #include <stdint.h>
 #include "proc.h"
+#include "fs.h"
 #include "cred.h"
 #include "errno.h"
 #include "kprintf.h"
@@ -102,6 +103,7 @@ int signal_send(struct proc *p, int sig)
         (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
     p->sig_pending |= SIGBIT(sig);
+    wakeup(&poll_chan);                 /* a signalfd becomes readable */
     if (p->state == P_SLEEPING &&
         (SIGBIT(sig) & (~p->sig_blocked | UNBLOCKABLE | p->sig_waiting)))
         p->state = P_RUNNABLE;          /* interrupted: the sleep returns -EINTR */
@@ -196,7 +198,7 @@ static int restartable(long nr)
 {
     switch (nr) {
     case 0: case 1: case 17: case 18: case 19: case 20:    /* read write pread pwrite readv writev */
-    case 61:                                                 /* wait4 */
+    case 61: case 247:                                       /* wait4 waitid */
         return 1;
     }
     return 0;

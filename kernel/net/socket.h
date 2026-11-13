@@ -8,6 +8,7 @@
 #define AF_UNIX  1
 #define AF_INET  2
 #define AF_NETLINK 16
+#define AF_PACKET  17
 
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
@@ -29,6 +30,9 @@ struct dgram {
     uint16_t sport;
     uint16_t len;
     struct socket *from;        /* AF_UNIX: the sender */
+    uint8_t mac[6];             /* AF_PACKET: the sender's address, */
+    uint8_t pkttype, ifindex;   /* for whom the frame was, the interface */
+    uint16_t eproto;            /* and its Ethernet type */
     uint8_t data[];
 };
 
@@ -64,6 +68,12 @@ struct socket {
     char uname[109];            /* the bound name (abstract: starts with NUL) */
     uint32_t unamelen;
     struct socket *unext;       /* all AF_UNIX sockets */
+    /* AF_PACKET and raw IP (packet.c) */
+    int ifindex;                /* bound to this interface (0: any) */
+    int hdrincl;                /* IP_HDRINCL: the program writes the IP header */
+    int auxdata;                /* PACKET_AUXDATA: a control message with each frame */
+    struct sock_filter_k *filter;   /* SO_ATTACH_FILTER: classic BPF */
+    int filter_len;
 };
 
 /* sockets (socket.c) */
@@ -73,6 +83,19 @@ long sock_read(struct socket *s, char *buf, uint64_t n, int nonblock);
 long sock_write(struct socket *s, const char *buf, uint64_t n, int nonblock);
 int sock_poll(struct socket *s);
 void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len);
+void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *data, size_t len);
+struct socket *sock_first(void);    /* every AF_INET, AF_NETLINK and AF_PACKET socket */
+
+/* AF_PACKET, raw IP and socket filters (packet.c) */
+struct socket *packet_socket(int type, int proto, int *err);
+long packet_bind(struct socket *s, uint64_t addr, uint64_t len);
+long packet_getname(struct socket *s, uint64_t addr, uint64_t lenp);
+uint32_t packet_name(const struct dgram *d, void *out, uint32_t room);
+long packet_send(struct socket *s, const char *buf, uint64_t n, uint64_t addr, uint64_t alen);
+void packet_rx(const uint8_t *frame, size_t len, int outgoing);
+void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst);
+long raw_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n);
+long sock_attach_filter(struct socket *s, uint64_t val, uint64_t len);
 
 /* TCP (tcp.c) */
 int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock);
@@ -125,5 +148,6 @@ long sys_recvfrom(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, u
 long sys_msg(long fd, uint64_t msg, int flags, int recv);
 long sys_shutdown(long fd, int how);
 long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp);
+long sys_setsockopt(long fd, int level, int opt, uint64_t val, uint64_t len);
 
 #endif

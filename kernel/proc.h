@@ -219,6 +219,7 @@ void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
 long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls);
 long proc_execve(const char *path, char *const argv[], char *const envp[]);
 long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va);
+long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rusage_va);
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ticks */
 void rusage_fill(void *ru, uint64_t utime, uint64_t stime);
 

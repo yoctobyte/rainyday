@@ -33,6 +33,9 @@ struct netif {
     uint32_t ip, mask, gw, dns;  /* host byte order */
     int present;                 /* a network card was found */
     int up;
+    /* lo, as on Linux: down and without an address until init brings it
+       up; up, it gets 127.0.0.1/8 unless it has an address */
+    int lo_up, lo_addr;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
 };
 
@@ -44,6 +47,8 @@ int netdev_send(const void *frame, size_t len);
 
 /* the stack (net.c) */
 void net_init(void);
+int loopback_ok(void);                                   /* lo is up, with 127.0.0.1 */
+void lo_set_up(int up);
 void net_rx(const uint8_t *frame, size_t len);          /* from the driver */
 void net_rx_ip_local(const uint8_t *pkt, size_t len);   /* an IPv4 packet for us */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
@@ -51,6 +56,10 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
 uint16_t inet_checksum(const void *data, size_t len, uint32_t initial);
 uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len);
 void net_timer(void);                                    /* every tick */
+int eth_output(const uint8_t *frame, size_t len);        /* a whole frame, to the card */
+/* a whole IPv4 packet (IP_HDRINCL): length, checksum and a 0 id or source
+   are filled in; it goes to its header's destination, else dst */
+int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst);
 
 /* UDP and TCP (udp.c, tcp.c), called by the stack */
 void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);

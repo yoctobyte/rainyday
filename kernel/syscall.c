@@ -21,6 +21,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "lib/string.h"
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/x86.h"
+#include "arch/x86_64/tsc.h"
 
 #define SYS_read            0
 #define SYS_write           1
@@ -354,6 +355,9 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
+    case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD:
+        return event_read(f, (void *)buf, n);
+    case FILE_EPOLL:   return -EINVAL;
     case FILE_BLOCK: {
         long r = blkdev_rw(*off, (void *)buf, n, 0);
         if (r > 0)
@@ -382,6 +386,8 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     case FILE_ZERO:
     case FILE_RANDOM:  return (long)n;
     case FILE_RTC:     return -EINVAL;
+    case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
+        return event_write(f, (const void *)buf, n);
     case FILE_BLOCK: {
         long r = blkdev_rw(*off, (void *)buf, n, 1);
         if (r > 0)
@@ -549,6 +555,7 @@ static struct inode console_inode = { .ino = 0, .mode = S_IFCHR | 0620, .nlink =
                                       .rdev = DEV_CONSOLE };
 static struct inode pipe_inode = { .ino = 0, .mode = 0010600, .nlink = 1 };   /* S_IFIFO */
 static struct inode sock_inode = { .ino = 0, .mode = 0140777, .nlink = 1 };   /* S_IFSOCK */
+static struct inode anon_inode = { .ino = 0, .mode = 0600, .nlink = 1 };      /* no type, as Linux */
 
 static long sys_fstat(long fd, uint64_t out)
 {
@@ -568,7 +575,7 @@ static long sys_fstat(long fd, uint64_t out)
     else if (f->kind == FILE_SOCKET)
         fill_stat(&sock_inode, (struct linux_stat *)out);
     else
-        fill_stat(f->inode, (struct linux_stat *)out);
+        fill_stat(&anon_inode, (struct linux_stat *)out);
     return 0;
 }
 
@@ -608,7 +615,8 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
         if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM)
             console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
         ip = (f->kind == FILE_CONSOLE || f->kind == FILE_PTM) ? &console_inode :
-             f->kind == FILE_PIPE ? &pipe_inode : f->kind == FILE_SOCKET ? &sock_inode : f->inode;
+             f->kind == FILE_PIPE ? &pipe_inode : f->kind == FILE_SOCKET ? &sock_inode :
+             f->inode ? f->inode : &anon_inode;
     } else {
         struct inode *dir;
         int r = at_dir(dirfd, path, &dir);
@@ -1374,17 +1382,42 @@ static long sys_uname(uint64_t out)
 /* ---- time ---------------------------------------------------------- */
 
 uint64_t boot_epoch;                    /* main.c: the CMOS clock at boot */
+static uint64_t boot_epoch_ns;          /* and the part of a second, once the time is set */
 
 struct timespec_k {
     int64_t sec, nsec;
 };
 
+#define CLOCK_REALTIME           0
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID  3
+#define CLOCK_REALTIME_COARSE    5
+#define CLOCK_MONOTONIC_COARSE   6
+
+/* the clocks: since boot (MONOTONIC, BOOTTIME, RAW), since 1970 (REALTIME,
+   TAI, the alarm variants), or the CPU time used (in ticks) */
 static void now(int clock, struct timespec_k *ts)
 {
-    uint64_t t = ticks;
-    ts->sec = (int64_t)(t / HZ);
-    ts->nsec = (int64_t)(t % HZ) * (1000000000 / HZ);
-    if (clock == 0 || clock == 5 || clock == 8 || clock == 11)   /* REALTIME (and variants) */
+    uint64_t ns;
+    if (clock == CLOCK_PROCESS_CPUTIME_ID || clock == CLOCK_THREAD_CPUTIME_ID) {
+        uint64_t u, s;
+        if (clock == CLOCK_THREAD_CPUTIME_ID) {
+            u = current->utime;
+            s = current->stime;
+        } else {
+            proc_times(proc_leader(current), &u, &s);
+        }
+        ns = (u + s) * (1000000000 / HZ);
+    } else if (clock == CLOCK_REALTIME_COARSE || clock == CLOCK_MONOTONIC_COARSE) {
+        ns = ticks * (1000000000 / HZ);
+    } else {
+        ns = clock_ns();
+    }
+    if (clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE || clock == 8 || clock == 11)
+        ns += boot_epoch_ns;            /* REALTIME_ALARM 8, TAI 11 */
+    ts->sec = (int64_t)(ns / 1000000000);
+    ts->nsec = (int64_t)(ns % 1000000000);
+    if (clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE || clock == 8 || clock == 11)
         ts->sec += (int64_t)boot_epoch;
 }
 
@@ -1395,7 +1428,14 @@ static long set_realtime(int64_t sec, int64_t nsec)
         return -EPERM;
     if (sec < 0 || nsec < 0 || nsec >= 1000000000)
         return -EINVAL;
-    boot_epoch = (uint64_t)(sec - (int64_t)(ticks / HZ));
+    uint64_t up = clock_ns();
+    int64_t s = sec - (int64_t)(up / 1000000000), n = nsec - (int64_t)(up % 1000000000);
+    if (n < 0) {
+        n += 1000000000;
+        s--;
+    }
+    boot_epoch = (uint64_t)s;
+    boot_epoch_ns = (uint64_t)n;
     return 0;
 }
 
@@ -1458,10 +1498,18 @@ static long sys_time(uint64_t out)
     return ts.sec;
 }
 
-static uint64_t ticks_for(int64_t sec, int64_t nsec)
+/* a period in ticks, rounded up */
+static uint64_t ticks_period(int64_t sec, int64_t nsec)
 {
     uint64_t t = (uint64_t)sec * HZ + ((uint64_t)nsec + 1000000000 / HZ - 1) / (1000000000 / HZ);
     return t ? t : 1;
+}
+
+/* a timeout from now in ticks: one more, as now is part way through a tick
+   and the clock reads finer than the tick, so the wait is never short */
+static uint64_t ticks_for(int64_t sec, int64_t nsec)
+{
+    return ticks_period(sec, nsec) + 1;
 }
 
 static int sleeper;                     /* a channel nothing wakes: timed sleeps */
@@ -1508,7 +1556,7 @@ static long sys_setitimer(int which, uint64_t new, uint64_t old)
         sys_getitimer(0, old);
     struct proc *l = proc_leader(current);
     uint64_t value = ticks_from_tv(want + 2);
-    l->alarm_interval = value ? ticks_from_tv(want) : 0;
+    l->alarm_interval = value && (want[0] || want[1]) ? ticks_period(want[0], want[1] * 1000) : 0;
     l->alarm_tick = value ? ticks + value : 0;
     return 0;
 }
@@ -1891,11 +1939,10 @@ static long sys_dup3(long oldfd, long newfd, int flags)
 
 /* ---- waiting for files: poll and select ------------------------------ */
 
-static int fd_poll(long fd)
+int file_poll(struct file *f)
 {
-    struct file *f = fd_get(fd);
-    if (!f)
-        return POLLNVAL;
+    if (FILE_IS_EVENT(f->kind))
+        return event_poll(f);
     switch (f->kind) {
     case FILE_CONSOLE: return tty_poll(f->tty);
     case FILE_PTM:     return pty_master_poll(f->tty);
@@ -1903,6 +1950,12 @@ static int fd_poll(long fd)
     case FILE_SOCKET:  return sock_poll(f->sock);
     }
     return POLLIN | POLLOUT;
+}
+
+static int fd_poll(long fd)
+{
+    struct file *f = fd_get(fd);
+    return f ? file_poll(f) : POLLNVAL;
 }
 
 struct pollfd_k {
@@ -1954,11 +2007,120 @@ static int64_t timespec_ticks(uint64_t tsp)     /* -1: forever */
     return (int64_t)ticks_for(ts[0], ts[1]);
 }
 
-static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp)
+/* the signal mask for a wait (ppoll, pselect6, epoll_pwait): the old one
+   comes back on the way out, after any signal it let in is delivered, as
+   sigsuspend's does */
+static int wait_mask(uint64_t set, uint64_t size)
+{
+    if (!set)
+        return 0;
+    if (size != 8)
+        return -EINVAL;
+    if (!user_ok(set, 8))
+        return -EFAULT;
+    struct proc *p = current;
+    p->saved_mask = p->sig_blocked;
+    p->has_saved_mask = 1;
+    p->sig_blocked = *(uint64_t *)set & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
+    return 0;
+}
+
+static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp, uint64_t set, uint64_t size)
 {
     if (tsp && !user_ok(tsp, 16))
         return -EFAULT;
+    int r = wait_mask(set, size);
+    if (r < 0)
+        return r;
     return do_poll(fds, n, timespec_ticks(tsp));
+}
+
+/* ---- memfd_create: a RAM file in no directory ---- */
+
+#define MFD_CLOEXEC       1
+#define MFD_ALLOW_SEALING 2
+#define MFD_NOEXEC_SEAL   8
+#define MFD_EXEC          16
+
+static long sys_memfd_create(uint64_t uname, unsigned flags)
+{
+    if (!uvm_string_ok(current, uname, 250))
+        return -EFAULT;
+    const char *name = (const char *)uname;
+    if (strlen(name) > 249)
+        return -EINVAL;
+    if (flags & ~(unsigned)(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC))
+        return -EINVAL;             /* MFD_HUGETLB: no huge pages */
+    char full[260] = "memfd:";
+    memcpy(full + 6, name, strlen(name) + 1);
+    struct inode *ip = fs_anon_file((flags & MFD_NOEXEC_SEAL) ? 0666 : 0777, full);
+    if (!ip)
+        return -ENOMEM;
+    ip->uid = current->euid;
+    ip->gid = current->egid;
+    struct file *f = file_open_inode(ip, O_RDWR);
+    if (!f)
+        return -ENOMEM;
+    int fd = fd_install(f, 0, flags & MFD_CLOEXEC);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+/* ---- the event files (fs/event.c) ---- */
+
+#define EPOLL_EVENT_SIZE 12
+
+static long sys_epoll_pwait(int epfd, uint64_t events, int max, int64_t timeout, uint64_t set,
+                            uint64_t size)
+{
+    if (max <= 0 || max > 65536)
+        return -EINVAL;
+    if (!user_ok(events, (uint64_t)max * EPOLL_EVENT_SIZE))
+        return -EFAULT;
+    int r = wait_mask(set, size);
+    if (r < 0)
+        return r;
+    return epoll_wait_k(epfd, (struct epoll_event_k *)events, max, timeout);
+}
+
+static int64_t ms_ticks(int timeout_ms)
+{
+    if (timeout_ms < 0)
+        return -1;
+    if (timeout_ms == 0)
+        return 0;
+    return (int64_t)ticks_for(timeout_ms / 1000, (int64_t)(timeout_ms % 1000) * 1000000);
+}
+
+static long sys_epoll_ctl_u(int epfd, int op, int fd, uint64_t ev)
+{
+    if (op != 2 && !user_ok(ev, EPOLL_EVENT_SIZE))
+        return -EFAULT;
+    return sys_epoll_ctl(epfd, op, fd, (const struct epoll_event_k *)ev);
+}
+
+static long sys_timerfd_settime_u(int fd, int flags, uint64_t its, uint64_t old)
+{
+    if (!user_ok(its, 32) || (old && !user_ok(old, 32)))
+        return -EFAULT;
+    return sys_timerfd_settime(fd, flags, (const int64_t *)its, (int64_t *)old);
+}
+
+static long sys_timerfd_gettime_u(int fd, uint64_t its)
+{
+    if (!user_ok(its, 32))
+        return -EFAULT;
+    return sys_timerfd_gettime(fd, (int64_t *)its);
+}
+
+static long sys_signalfd_u(int fd, uint64_t mask, uint64_t size, int flags)
+{
+    if (size != 8)
+        return -EINVAL;
+    if (!user_ok(mask, 8))
+        return -EFAULT;
+    return sys_signalfd4(fd, (const uint64_t *)mask, flags);
 }
 
 static long do_select(long nfds, uint64_t rset, uint64_t wset, uint64_t eset, int64_t timeout_ticks)
@@ -2019,10 +2181,17 @@ static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t t
     return do_select(nfds, r, w, e, t);
 }
 
-static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t tsp)
+static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t tsp, uint64_t sig)
 {
     if (tsp && !user_ok(tsp, 16))
         return -EFAULT;
+    if (sig) {                          /* { const sigset_t *, size_t } */
+        if (!user_ok(sig, 16))
+            return -EFAULT;
+        int m = wait_mask(((uint64_t *)sig)[0], ((uint64_t *)sig)[1]);
+        if (m < 0)
+            return m;
+    }
     return do_select(nfds, r, w, e, timespec_ticks(tsp));
 }
 
@@ -2277,13 +2446,14 @@ static long dispatch(struct trapframe *tf)
     case 51:                 return sys_getname((long)a0, a1, a2, 0);
     case 52:                 return sys_getname((long)a0, a1, a2, 1);
     case 53:                 return sys_socketpair((int)a0, (int)a1, (int)a2, a3);
-    case 54:                 return 0;                 /* setsockopt: accepted */
+    case 54:                 return sys_setsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case 55:                 return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case SYS_fork:
     case SYS_vfork:          return proc_fork(0, 0, 0, 0, 0);
     case SYS_clone:          return proc_fork(a0, a1, a2, a3, a4);
     case SYS_execve:         return sys_execve(a0, a1, a2);
     case SYS_wait4:          return proc_wait4((int)a0, a1, (int)a2, a3);
+    case 247:                return proc_waitid((int)a0, (int)a1, a2, (int)a3, a4);   /* waitid */
     case SYS_kill:           return sys_kill((int)a0, (int)a1);
     case SYS_tkill:          return sys_tkill(-1, (int)a0, (int)a1);
     case SYS_tgkill:         return sys_tkill((int)a0, (int)a1, (int)a2);
@@ -2304,9 +2474,27 @@ static long dispatch(struct trapframe *tf)
     case SYS_pipe2:          return sys_pipe2(a0, (int)a1);
     case SYS_dup3:           return sys_dup3((long)a0, (long)a1, (int)a2);
     case SYS_poll:           return sys_poll(a0, a1, (int)a2);
-    case SYS_ppoll:          return sys_ppoll(a0, a1, a2);
+    case SYS_ppoll:          return sys_ppoll(a0, a1, a2, a3, a4);
+    case 213:                                   /* epoll_create */
+        return (long)a0 <= 0 ? -EINVAL : sys_epoll_create1(0);
+    case 291:                return sys_epoll_create1((int)a0);
+    case 233:                return sys_epoll_ctl_u((int)a0, (int)a1, (int)a2, a3);
+    case 232:                return sys_epoll_pwait((int)a0, a1, (int)a2, ms_ticks((int)a3), 0, 0);
+    case 281:                return sys_epoll_pwait((int)a0, a1, (int)a2, ms_ticks((int)a3), a4, a5);
+    case 441:                                   /* epoll_pwait2: a timespec */
+        if (a3 && !user_ok(a3, 16))
+            return -EFAULT;
+        return sys_epoll_pwait((int)a0, a1, (int)a2, timespec_ticks(a3), a4, a5);
+    case 319:                return sys_memfd_create(a0, (unsigned)a1);
+    case 284:                return sys_eventfd2(a0, 0);                /* eventfd */
+    case 290:                return sys_eventfd2(a0, (int)a1);
+    case 283:                return sys_timerfd_create((int)a0, (int)a1);
+    case 286:                return sys_timerfd_settime_u((int)a0, (int)a1, a2, a3);
+    case 287:                return sys_timerfd_gettime_u((int)a0, a1);
+    case 282:                return sys_signalfd_u((int)a0, a1, a2, 0); /* signalfd */
+    case 289:                return sys_signalfd_u((int)a0, a1, a2, (int)a3);
     case SYS_select:         return sys_select((long)a0, a1, a2, a3, a4);
-    case SYS_pselect6:       return sys_pselect6((long)a0, a1, a2, a3, a4);
+    case SYS_pselect6:       return sys_pselect6((long)a0, a1, a2, a3, a4, a5);
     case SYS_nanosleep:      return sys_nanosleep(a0, a1);
     case SYS_clock_nanosleep: return sys_clock_nanosleep((int)a0, (int)a1, a2, a3);
     case SYS_gettimeofday:   return sys_gettimeofday(a0, a1);
@@ -2314,8 +2502,10 @@ static long dispatch(struct trapframe *tf)
     case 227:                return sys_clock_settime((int)a0, a1);      /* clock_settime */
     case SYS_clock_getres:
         if (a1 && user_ok(a1, 16)) {
+            int fine = clock_fine() && a0 != CLOCK_REALTIME_COARSE && a0 != CLOCK_MONOTONIC_COARSE &&
+                       a0 != CLOCK_PROCESS_CPUTIME_ID && a0 != CLOCK_THREAD_CPUTIME_ID;
             ((int64_t *)a1)[0] = 0;
-            ((int64_t *)a1)[1] = 1000000000 / HZ;
+            ((int64_t *)a1)[1] = fine ? 1 : 1000000000 / HZ;
         }
         return 0;
     case SYS_times:          return sys_times(a0);

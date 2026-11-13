@@ -1,0 +1,554 @@
+/* Gibux: files that are events, not data. eventfd (a counter), timerfd (a
+   timer that counts its expiries), signalfd (signals read as records) and
+   epoll (a set of descriptors to wait on). All wait on poll_chan, as poll
+   does: whatever makes a file ready wakes it, and the timer tick wakes it
+   when a timerfd expires.
+
+   epoll: interest is by descriptor and file, as on Linux; an entry whose
+   descriptor no longer names its file is passed over (Linux keeps it until
+   the file is closed everywhere). Edge-triggered entries are reported as
+   level-triggered ones: a program that reads until EAGAIN, as the edge-
+   triggered contract asks, sees the same, perhaps with a wakeup to spare. */
+#include <stdint.h>
+#include "../fs.h"
+#include "../proc.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+
+extern uint64_t boot_epoch;
+
+#define O_NONBLOCK 04000
+#define O_CLOEXEC  02000000
+
+/* ---- eventfd ---- */
+
+#define EFD_SEMAPHORE 1
+
+struct eventfd {
+    uint64_t count;
+    int semaphore;
+};
+
+/* ---- timerfd ---- */
+
+#define TFD_TIMER_ABSTIME 1
+
+struct timerfd {
+    int clock;                  /* CLOCK_REALTIME 0, CLOCK_MONOTONIC 1, BOOTTIME 7 */
+    uint64_t next;              /* the tick of the next expiry; 0: disarmed */
+    uint64_t interval;          /* ticks; 0: once */
+    uint64_t expired;           /* expiries not yet read */
+    struct timerfd *link;       /* the armed ones */
+};
+
+static struct timerfd *armed;
+static uint64_t first_expiry;   /* the earliest next among the armed, 0: none */
+
+/* ---- signalfd ---- */
+
+struct signalfd {
+    uint64_t mask;
+};
+
+/* ---- epoll ---- */
+
+#define EPOLLIN      0x001
+#define EPOLLOUT     0x004
+#define EPOLLERR     0x008
+#define EPOLLHUP     0x010
+#define EPOLLRDHUP   0x2000
+#define EPOLLEXCLUSIVE (1U << 28)
+#define EPOLLWAKEUP  (1U << 29)
+#define EPOLLONESHOT (1U << 30)
+#define EPOLLET      (1U << 31)
+
+#define EPOLL_CTL_ADD 1
+#define EPOLL_CTL_DEL 2
+#define EPOLL_CTL_MOD 3
+
+struct epoll_event_k {
+    uint32_t events;
+    uint64_t data;
+} __attribute__((packed));
+
+struct epitem {
+    int fd;
+    struct file *file;
+    uint32_t events;            /* what is asked, with EPOLLET and EPOLLONESHOT */
+    uint64_t data;
+    int disabled;               /* a one-shot entry that has fired */
+    struct epitem *next;
+};
+
+struct epoll {
+    struct epitem *items;
+    int depth;                  /* in a poll of itself: epolls nested in a cycle */
+};
+
+/* ---- making them ---- */
+
+static struct file *new_file(int kind, void *priv, int flags)
+{
+    struct file *f = kzalloc(sizeof *f);
+    if (!f)
+        return 0;
+    f->kind = kind;
+    f->refs = 1;
+    f->flags = 2 | (flags & O_NONBLOCK);        /* O_RDWR */
+    f->priv = priv;
+    return f;
+}
+
+static long install(int kind, void *priv, int flags)
+{
+    struct file *f = new_file(kind, priv, flags);
+    if (!f) {
+        kfree(priv);
+        return -ENOMEM;
+    }
+    int fd = fd_install(f, 0, flags & O_CLOEXEC);
+    if (fd < 0)
+        file_close(f);
+    return fd;
+}
+
+long sys_eventfd2(uint64_t initval, int flags)
+{
+    if (flags & ~(EFD_SEMAPHORE | O_NONBLOCK | O_CLOEXEC))
+        return -EINVAL;
+    struct eventfd *e = kzalloc(sizeof *e);
+    if (!e)
+        return -ENOMEM;
+    e->count = (uint32_t)initval;
+    e->semaphore = flags & EFD_SEMAPHORE;
+    return install(FILE_EVENTFD, e, flags);
+}
+
+long sys_timerfd_create(int clock, int flags)
+{
+    if (clock != 0 && clock != 1 && clock != 7 && clock != 8 && clock != 9)
+        return -EINVAL;
+    if (flags & ~(O_NONBLOCK | O_CLOEXEC))
+        return -EINVAL;
+    struct timerfd *t = kzalloc(sizeof *t);
+    if (!t)
+        return -ENOMEM;
+    t->clock = clock == 0 || clock == 8 ? 0 : 1;
+    return install(FILE_TIMERFD, t, flags);
+}
+
+/* signalfd4: a new one (fd -1), or a new mask for one */
+long sys_signalfd4(int fd, const uint64_t *mask, int flags)
+{
+    if (flags & ~(O_NONBLOCK | O_CLOEXEC))
+        return -EINVAL;
+    uint64_t m = *mask & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
+    if (fd != -1) {
+        struct file *f = fd_get(fd);
+        if (!f)
+            return -EBADF;
+        if (f->kind != FILE_SIGNALFD)
+            return -EINVAL;
+        ((struct signalfd *)f->priv)->mask = m;
+        return fd;
+    }
+    struct signalfd *s = kzalloc(sizeof *s);
+    if (!s)
+        return -ENOMEM;
+    s->mask = m;
+    return install(FILE_SIGNALFD, s, flags);
+}
+
+long sys_epoll_create1(int flags)
+{
+    if (flags & ~O_CLOEXEC)
+        return -EINVAL;
+    struct epoll *ep = kzalloc(sizeof *ep);
+    if (!ep)
+        return -ENOMEM;
+    return install(FILE_EPOLL, ep, flags);
+}
+
+/* ---- timers ---- */
+
+static void rearm(void)
+{
+    first_expiry = 0;
+    for (struct timerfd *t = armed; t; t = t->link)
+        if (!first_expiry || t->next < first_expiry)
+            first_expiry = t->next;
+}
+
+static void unlink_timer(struct timerfd *t)
+{
+    for (struct timerfd **pp = &armed; *pp; pp = &(*pp)->link)
+        if (*pp == t) {
+            *pp = t->link;
+            break;
+        }
+    t->link = 0;
+}
+
+/* count what has expired, by now */
+static void timer_update(struct timerfd *t)
+{
+    if (!t->next || ticks < t->next)
+        return;
+    uint64_t n = 1;
+    if (t->interval) {
+        n += (ticks - t->next) / t->interval;
+        t->next += n * t->interval;
+    } else {
+        t->next = 0;
+        unlink_timer(t);
+    }
+    t->expired += n;
+}
+
+/* from the timer interrupt */
+void event_tick(void)
+{
+    if (!first_expiry || ticks < first_expiry)
+        return;
+    for (struct timerfd *t = armed, *nx; t; t = nx) {
+        nx = t->link;
+        timer_update(t);
+    }
+    rearm();
+    wakeup(&poll_chan);
+}
+
+static uint64_t to_ticks(int64_t sec, int64_t nsec)    /* rounded up */
+{
+    if (sec < 0)
+        return 0;
+    return (uint64_t)sec * HZ + ((uint64_t)nsec + 1000000000 / HZ - 1) / (1000000000 / HZ);
+}
+
+static void from_ticks(int64_t *ts, uint64_t t)
+{
+    ts[0] = (int64_t)(t / HZ);
+    ts[1] = (int64_t)(t % HZ) * (1000000000 / HZ);
+}
+
+static void timer_get(struct timerfd *t, int64_t *its)
+{
+    timer_update(t);
+    from_ticks(its, t->interval);
+    from_ticks(its + 2, t->next ? t->next - ticks : 0);
+}
+
+/* its: interval, value (two timespecs), checked by the caller */
+long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old)
+{
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind != FILE_TIMERFD)
+        return -EINVAL;
+    if (flags & ~3)                     /* ABSTIME, CANCEL_ON_SET */
+        return -EINVAL;
+    for (int i = 0; i < 4; i += 2)
+        if (its[i] < 0 || its[i + 1] < 0 || its[i + 1] >= 1000000000)
+            return -EINVAL;
+    struct timerfd *t = f->priv;
+    if (old)
+        timer_get(t, old);
+    unlink_timer(t);
+    t->expired = 0;
+    t->next = 0;
+    t->interval = its[0] || its[1] ? to_ticks(its[0], its[1]) : 0;
+    if (its[2] || its[3]) {
+        if (flags & TFD_TIMER_ABSTIME) {
+            /* the tick at or after the time: the clock reads the
+               counter, so one more */
+            int64_t sec = its[2];
+            if (t->clock == 0)
+                sec -= (int64_t)boot_epoch;
+            uint64_t at = to_ticks(sec, its[3]) + 1;
+            t->next = at > ticks ? at : ticks;
+        } else {
+            t->next = ticks + to_ticks(its[2], its[3]) + 1;     /* never early */
+        }
+        if (!t->next)
+            t->next = 1;
+        t->link = armed;
+        armed = t;
+        timer_update(t);                /* an absolute time already past */
+        if (t->expired)
+            wakeup(&poll_chan);
+    }
+    rearm();
+    return 0;
+}
+
+long sys_timerfd_gettime(int fd, int64_t *its)
+{
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind != FILE_TIMERFD)
+        return -EINVAL;
+    timer_get(f->priv, its);
+    return 0;
+}
+
+/* ---- readiness ---- */
+
+static int signals_for(struct signalfd *s)
+{
+    return (current->sig_pending & s->mask) != 0;
+}
+
+static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max);
+
+int event_poll(struct file *f)
+{
+    switch (f->kind) {
+    case FILE_EVENTFD: {
+        struct eventfd *e = f->priv;
+        return (e->count ? POLLIN : 0) | (e->count < UINT64_MAX - 1 ? POLLOUT : 0);
+    }
+    case FILE_TIMERFD: {
+        struct timerfd *t = f->priv;
+        timer_update(t);
+        return t->expired ? POLLIN : 0;
+    }
+    case FILE_SIGNALFD:
+        return signals_for(f->priv) ? POLLIN : 0;
+    case FILE_EPOLL: {
+        struct epoll *ep = f->priv;
+        if (ep->depth)                  /* a cycle */
+            return 0;
+        return epoll_ready(ep, 0, 1) ? POLLIN : 0;
+    }
+    }
+    return 0;
+}
+
+/* ---- reading and writing ---- */
+
+/* wait for ready(f) (a POLL* bit), unless nonblocking */
+static long wait_for(struct file *f, int bit)
+{
+    while (!(event_poll(f) & bit)) {
+        if (f->flags & O_NONBLOCK)
+            return -EAGAIN;
+        if (sleep_until(&poll_chan, 0) < 0)
+            return -EINTR;
+    }
+    return 0;
+}
+
+struct signalfd_siginfo_k {
+    uint32_t signo;
+    int32_t err, code;
+    uint32_t pid, uid;
+    int32_t fd;
+    uint32_t tid, band, overrun, trapno;
+    int32_t status, value;
+    uint64_t ptr, utime, stime, addr;
+    uint16_t addr_lsb;
+    uint8_t pad[46];
+};
+_Static_assert(sizeof(struct signalfd_siginfo_k) == 128, "signalfd_siginfo");
+
+long event_read(struct file *f, void *buf, uint64_t n)
+{
+    long r;
+    switch (f->kind) {
+    case FILE_EVENTFD: {
+        struct eventfd *e = f->priv;
+        if (n < 8)
+            return -EINVAL;
+        if ((r = wait_for(f, POLLIN)) < 0)
+            return r;
+        uint64_t v = e->semaphore ? 1 : e->count;
+        e->count -= v;
+        memcpy(buf, &v, 8);
+        wakeup(&poll_chan);             /* a writer waiting for room */
+        return 8;
+    }
+    case FILE_TIMERFD: {
+        struct timerfd *t = f->priv;
+        if (n < 8)
+            return -EINVAL;
+        if ((r = wait_for(f, POLLIN)) < 0)
+            return r;
+        memcpy(buf, &t->expired, 8);
+        t->expired = 0;
+        return 8;
+    }
+    case FILE_SIGNALFD: {
+        struct signalfd *s = f->priv;
+        if (n < sizeof(struct signalfd_siginfo_k))
+            return -EINVAL;
+        if ((r = wait_for(f, POLLIN)) < 0)
+            return r;
+        long got = 0;
+        while (n - (uint64_t)got >= sizeof(struct signalfd_siginfo_k)) {
+            uint64_t ready = current->sig_pending & s->mask;
+            if (!ready)
+                break;
+            int sig = __builtin_ctzll(ready) + 1;
+            current->sig_pending &= ~SIGBIT(sig);
+            struct signalfd_siginfo_k si;
+            memset(&si, 0, sizeof si);
+            si.signo = (uint32_t)sig;
+            memcpy((char *)buf + got, &si, sizeof si);
+            got += (long)sizeof si;
+        }
+        return got;
+    }
+    }
+    return -EINVAL;
+}
+
+long event_write(struct file *f, const void *buf, uint64_t n)
+{
+    if (f->kind != FILE_EVENTFD)
+        return -EINVAL;
+    struct eventfd *e = f->priv;
+    if (n < 8)
+        return -EINVAL;
+    uint64_t v;
+    memcpy(&v, buf, 8);
+    if (v == UINT64_MAX)
+        return -EINVAL;
+    while (e->count > UINT64_MAX - 1 - v) {
+        if (f->flags & O_NONBLOCK)
+            return -EAGAIN;
+        if (sleep_until(&poll_chan, 0) < 0)
+            return -EINTR;
+    }
+    e->count += v;
+    if (v)
+        wakeup(&poll_chan);
+    return 8;
+}
+
+void event_close(struct file *f)
+{
+    if (f->kind == FILE_TIMERFD) {
+        unlink_timer(f->priv);
+        rearm();
+    }
+    if (f->kind == FILE_EPOLL) {
+        struct epoll *ep = f->priv;
+        for (struct epitem *it = ep->items, *nx; it; it = nx) {
+            nx = it->next;
+            kfree(it);
+        }
+    }
+    kfree(f->priv);
+}
+
+/* the name /proc/<pid>/fd shows */
+long event_name(struct file *f, char *buf, size_t n)
+{
+    const char *what = f->kind == FILE_EVENTFD ? "[eventfd]" : f->kind == FILE_TIMERFD ? "[timerfd]" :
+                       f->kind == FILE_SIGNALFD ? "[signalfd]" : "[eventpoll]";
+    int k = ksnprintf(buf, n, "anon_inode:%s", what);
+    return k < (int)n ? k : (long)n;
+}
+
+/* ---- epoll ---- */
+
+long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *ev)
+{
+    struct file *ef = fd_get(epfd), *f = fd_get(fd);
+    if (!ef || !f)
+        return -EBADF;
+    if (ef->kind != FILE_EPOLL || ef == f)
+        return -EINVAL;
+    if (f->kind == FILE_INODE || f->kind == FILE_BLOCK)
+        return -EPERM;                  /* regular files and directories, as on Linux */
+    struct epoll *ep = ef->priv;
+    struct epitem **pp = &ep->items;
+    while (*pp && !((*pp)->fd == fd && (*pp)->file == f))
+        pp = &(*pp)->next;
+    struct epitem *it = *pp;
+    switch (op) {
+    case EPOLL_CTL_ADD:
+        if (it)
+            return -EEXIST;
+        if (f->kind == FILE_EPOLL) {    /* refuse a loop: f watching ef */
+            for (struct epitem *j = ((struct epoll *)f->priv)->items; j; j = j->next)
+                if (j->file == ef)
+                    return -ELOOP;
+        }
+        it = kzalloc(sizeof *it);
+        if (!it)
+            return -ENOMEM;
+        it->fd = fd;
+        it->file = f;
+        it->events = ev->events;
+        it->data = ev->data;
+        *pp = it;
+        wakeup(&poll_chan);
+        return 0;
+    case EPOLL_CTL_MOD:
+        if (!it)
+            return -ENOENT;
+        it->events = ev->events;
+        it->data = ev->data;
+        it->disabled = 0;
+        wakeup(&poll_chan);
+        return 0;
+    case EPOLL_CTL_DEL:
+        if (!it)
+            return -ENOENT;
+        *pp = it->next;
+        kfree(it);
+        return 0;
+    }
+    return -EINVAL;
+}
+
+/* the entries ready now, at most max, into out (0: just count them) */
+static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
+{
+    int got = 0;
+    ep->depth++;
+    for (struct epitem *it = ep->items; it && got < max; it = it->next) {
+        if (it->disabled || fd_get(it->fd) != it->file)
+            continue;
+        int ev = file_poll(it->file);
+        uint32_t want = (it->events & 0xFFFF) | EPOLLERR | EPOLLHUP;
+        uint32_t r = (uint32_t)ev & want;
+        if (ev & POLLHUP)
+            r |= it->events & EPOLLRDHUP;
+        if (!r)
+            continue;
+        if (out) {
+            out[got].events = r;
+            out[got].data = it->data;
+            if (it->events & EPOLLONESHOT)
+                it->disabled = 1;
+        }
+        got++;
+    }
+    ep->depth--;
+    return got;
+}
+
+/* events: checked by the caller for max entries; timeout in ticks, -1 forever */
+long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeout)
+{
+    struct file *ef = fd_get(epfd);
+    if (!ef)
+        return -EBADF;
+    if (ef->kind != FILE_EPOLL || max <= 0)
+        return -EINVAL;
+    struct epoll *ep = ef->priv;
+    uint64_t deadline = timeout > 0 ? ticks + (uint64_t)timeout : 0;
+    for (;;) {
+        int got = epoll_ready(ep, events, max);
+        if (got || timeout == 0 || (deadline && ticks >= deadline))
+            return got;
+        if (sleep_until(&poll_chan, deadline) < 0)
+            return -EINTR;
+    }
+}

@@ -370,10 +370,14 @@ static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
 static struct inode fdlink_pool[FDLINKS];
 static unsigned fdlink_next;
 
+/* a descriptor's link: arg is the pid and the descriptor */
+#define FD_BITS 10
+_Static_assert(NFILE == 1 << FD_BITS, "FD_BITS");
+
 static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 {
-    struct proc *p = proc_find(ip->arg >> 8);
-    int fd = ip->arg & 0xFF;
+    struct proc *p = proc_find(ip->arg >> FD_BITS);
+    int fd = ip->arg & (NFILE - 1);
     struct file *f = p && p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
     if (!f)
         return ksnprintf(buf, n, "(closed)");
@@ -389,6 +393,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%lu]", (uint64_t)f->pipe & 0xFFFFFF);
     case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%lu]", (uint64_t)f->sock & 0xFFFFFF);
     }
+    if (FILE_IS_EVENT(f->kind))
+        return event_name(f, buf, n);
     if (f->inode && fs_name(f->inode, buf, n) == 0)
         return (long)strlen(buf);
     return ksnprintf(buf, n, "/dev/null");
@@ -397,7 +403,7 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 static int fd_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
     int fd = 0;
-    if (len == 0 || len > 3)
+    if (len == 0 || len > 4)
         return -ENOENT;
     for (size_t i = 0; i < len; i++) {
         if (name[i] < '0' || name[i] > '9')
@@ -409,11 +415,11 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
         return -ENOENT;
     struct inode *ip = &fdlink_pool[fdlink_next++ % FDLINKS];
     memset(ip, 0, sizeof *ip);
-    ip->ino = 0x10000000 + (uint64_t)(dir->arg << 8) + (uint64_t)fd;
+    ip->ino = 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
     ip->mode = S_IFLNK | 0700;
     ip->nlink = 1;
     ip->gen = gen_fdlink;
-    ip->arg = (dir->arg << 8) | fd;
+    ip->arg = (dir->arg << FD_BITS) | fd;
     ip->dparent = dir;
     *out = ip;
     return 0;
@@ -431,7 +437,7 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
             continue;
         if (seen++ == index) {
             ksnprintf(name, n, "%d", fd);
-            *ino = 0x10000000 + (uint64_t)(dir->arg << 8) + (uint64_t)fd;
+            *ino = 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
             *mode = S_IFLNK;
             return 0;
         }
