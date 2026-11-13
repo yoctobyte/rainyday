@@ -240,6 +240,23 @@ long ptimer_getoverrun(int id);
 long ptimer_delete(int id);
 void ptimer_drop(int tgid);
 void ptimer_tick(void);
+/* ipc.c: System V IPC; pointers are kernel-checked by the callers */
+long sys_shmget(int32_t key, uint64_t size, int flag);
+long sys_shmat(int id, uint64_t addr, int flag);
+long sys_shmdt(uint64_t addr);
+long sys_shmctl(int id, int cmd, void *buf);
+long sys_semget(int32_t key, int nsems, int flag);
+struct sembuf_k;
+long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t *timeout);
+long semctl_argsize(int id, int cmd);
+long sys_semctl(int id, int num, int cmd, uint64_t arg);
+long sys_msgget(int32_t key, int flag);
+long sys_msgsnd(int id, const void *msgp, uint64_t size, int flag);
+long sys_msgrcv(int id, void *msgp, uint64_t size, int64_t type, int flag);
+long sys_msgctl(int id, int cmd, void *buf);
+void ipc_exit(int tgid);
+/* syscall.c: a new region, as mmap places it (ip: a shared file mapping) */
+long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *ip, uint64_t off);
 int cpu_clock_of(int clock, struct proc **who, int *thread);   /* 1, 0 (not one), -EINVAL */
 uint64_t cpu_clock_ticks(struct proc *who, int thread);
 struct proc *proc_find(int pid);

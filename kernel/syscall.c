@@ -1078,6 +1078,12 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                    ((flags & MAP_SHARED) && (prot & PROT_WRITE) && (f->flags & O_ACCMODE) != O_RDWR)))
             return -EACCES;
     }
+    return map_region(addr, len, prot, flags, ip, off);
+}
+
+/* the region: placed (or fixed), and the file it maps held */
+long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *ip, uint64_t off)
+{
     if (len == 0 || len > USER_TOP)
         return -EINVAL;
     len = PAGE_ROUND_UP(len);
@@ -1621,6 +1627,57 @@ static long sys_inotify_add_watch(int fd, uint64_t path, uint32_t mask)
     if ((r = may(ip, 4)) < 0)
         return r;
     return inotify_add(fd, ip, mask);
+}
+
+/* System V IPC (ipc.c): the user memory checked here */
+static long sys_shmctl_u(int id, int cmd, uint64_t buf)
+{
+    int c = cmd & ~0x100;
+    if (c != 0 && c != 11 && c != 12 && !user_ok(buf, 112))     /* RMID, LOCK, UNLOCK: none */
+        return -EFAULT;
+    return sys_shmctl(id, cmd, (void *)buf);
+}
+
+static long sys_semtimedop_u(int id, uint64_t ops, uint64_t nops, uint64_t timeout)
+{
+    if (nops > 64)
+        return nops > 0x7FFFFFFF ? -EINVAL : -E2BIG;
+    if (!user_ok(ops, nops * 6) || (timeout && !user_ok(timeout, 16)))
+        return -EFAULT;
+    return sys_semtimedop(id, (const struct sembuf_k *)ops, (int)nops, (const int64_t *)timeout);
+}
+
+static long sys_semctl_u(int id, int num, int cmd, uint64_t arg)
+{
+    long need = semctl_argsize(id, cmd);
+    if (need && !user_ok(arg, (uint64_t)need))
+        return -EFAULT;
+    return sys_semctl(id, num, cmd, arg);
+}
+
+static long sys_msgsnd_u(int id, uint64_t msgp, uint64_t size, int flag)
+{
+    if ((int64_t)size < 0)
+        return -EINVAL;
+    if (!user_ok(msgp, 8 + size))
+        return -EFAULT;
+    return sys_msgsnd(id, (const void *)msgp, size, flag);
+}
+
+static long sys_msgrcv_u(int id, uint64_t msgp, uint64_t size, int64_t type, int flag)
+{
+    if ((int64_t)size < 0)
+        return -EINVAL;
+    if (!user_ok(msgp, 8 + size))
+        return -EFAULT;
+    return sys_msgrcv(id, (void *)msgp, size, type, flag);
+}
+
+static long sys_msgctl_u(int id, int cmd, uint64_t buf)
+{
+    if ((cmd & ~0x100) != 0 && !user_ok(buf, 120))
+        return -EFAULT;
+    return sys_msgctl(id, cmd, (void *)buf);
 }
 
 static long sys_alarm(uint64_t sec)
@@ -3101,6 +3158,18 @@ static long dispatch(struct trapframe *tf)
     case SYS_alarm:          return sys_alarm(a0);
     case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
     case 38:                 return sys_setitimer((int)a0, a1, a2);     /* setitimer */
+    case 29:                 return sys_shmget((int32_t)a0, a1, (int)a2);       /* shmget */
+    case 30:                 return sys_shmat((int)a0, a1, (int)a2);
+    case 31:                 return sys_shmctl_u((int)a0, (int)a1, a2);
+    case 67:                 return sys_shmdt(a0);
+    case 64:                 return sys_semget((int32_t)a0, (int)a1, (int)a2);  /* semget */
+    case 65:                 return sys_semtimedop_u((int)a0, a1, a2, 0);       /* semop */
+    case 220:                return sys_semtimedop_u((int)a0, a1, a2, a3);
+    case 66:                 return sys_semctl_u((int)a0, (int)a1, (int)a2, a3);
+    case 68:                 return sys_msgget((int32_t)a0, (int)a1);           /* msgget */
+    case 69:                 return sys_msgsnd_u((int)a0, a1, a2, (int)a3);
+    case 70:                 return sys_msgrcv_u((int)a0, a1, a2, (int64_t)a3, (int)a4);
+    case 71:                 return sys_msgctl_u((int)a0, (int)a1, a2);
     case 253:                return sys_inotify_init1(0);               /* inotify_init */
     case 294:                return sys_inotify_init1((int)a0);
     case 254:                return sys_inotify_add_watch((int)a0, a1, (uint32_t)a2);

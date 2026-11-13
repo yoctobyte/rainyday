@@ -452,6 +452,7 @@ static void do_exit(int wstatus, int group)
     }
     l->exit_status = wstatus;
     ptimer_drop(l->tgid);
+    ipc_exit(l->tgid);
 
     int orphan_zombie = 0;
     for (int i = 0; i < NPROC; i++)
