@@ -7,6 +7,8 @@
  * mode (user_return calls yield).
  */
 #include "proc.h"
+#include "arch/x86_64/tsc.h"
+#include "arch/x86_64/fpu.h"
 #include "cred.h"
 #include "mm.h"
 #include "fs.h"
@@ -29,9 +31,8 @@ static struct proc *initproc;
 static uint64_t scheduler_ctx;
 static int next_pid = 1;
 static int need_resched;
-uint8_t fx_clean[512] __attribute__((aligned(16)));
-
-#define KBLOCK (KSTACK_SIZE + 512 + 16)
+/* a kernel stack, with the FPU area (64-aligned) below it */
+#define KBLOCK (KSTACK_SIZE + fpu_size + 64)
 
 static void set_name(struct proc *p, const char *path)
 {
@@ -59,8 +60,8 @@ static struct proc *proc_alloc(void)
     p->kstack = kmalloc(KBLOCK);
     if (!p->kstack)
         return 0;
-    p->fx = (uint8_t *)(((uint64_t)p->kstack + 15) & ~15UL);
-    memcpy(p->fx, fx_clean, 512);
+    p->fx = (uint8_t *)(((uint64_t)p->kstack + 63) & ~63UL);
+    memcpy(p->fx, fpu_clean, fpu_size);
     p->kstack_top = ((uint64_t)p->kstack + KBLOCK) & ~15UL;
     p->tf = (struct trapframe *)(p->kstack_top - sizeof(struct trapframe));
     /* the first switch to p "returns" into fork_trampoline, which leaves
@@ -267,7 +268,7 @@ void scheduler(void)
             p->slice_left = (p->policy & 0xFF) == 1 ? 0x7FFFFFFF : HZ / 10;
         vm_switch(p->mm->pml4);
         cpu_set_kernel_stack(p->kstack_top);
-        fxrstor(p->fx);
+        fpu_restore(p->fx);
         wrmsr(MSR_FS_BASE, p->fs_base);
         wrmsr(MSR_GS_BASE, p->gs_base);
         swtch(&scheduler_ctx, p->ctx);
@@ -280,7 +281,7 @@ void scheduler(void)
 void sched(void)
 {
     struct proc *p = current;
-    fxsave(p->fx);
+    fpu_save(p->fx);
     p->fs_base = rdmsr(MSR_FS_BASE);
     p->gs_base = rdmsr(MSR_GS_BASE);
     swtch(&p->ctx, scheduler_ctx);
@@ -332,19 +333,29 @@ void wakeup(void *chan)
    give it */
 uint64_t cpu_user_ticks, cpu_sys_ticks, cpu_idle_ticks;
 
+/* The timer's interrupt. Once the cycle counter is measured, ticks follow
+   it, not the interrupts: a virtual machine's host may deliver ticks it
+   held back in a quick burst (or drop them), and a timeout counted in
+   interrupts would then end early (or late). So an interrupt advances
+   ticks by the tick periods that have really passed: none, one, or more. */
 void timer_tick(int from_user)
 {
-    ticks++;
+    uint64_t n = 1;
+    if (clock_fine()) {
+        uint64_t real = clock_ns() / (1000000000 / HZ);
+        n = real > ticks ? real - ticks : 0;
+    }
+    ticks += n;
     if (current) {
         if (from_user) {
-            current->utime++;
-            cpu_user_ticks++;
+            current->utime += n;
+            cpu_user_ticks += n;
         } else {
-            current->stime++;
-            cpu_sys_ticks++;
+            current->stime += n;
+            cpu_sys_ticks += n;
         }
     } else {
-        cpu_idle_ticks++;
+        cpu_idle_ticks += n;
     }
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
@@ -358,12 +369,13 @@ void timer_tick(int from_user)
                 p->alarm_tick = 0;
         }
     }
-    if (!current || --current->slice_left <= 0)
+    if (!current || (current->slice_left -= (int)n) <= 0)
         need_resched = 1;
     net_timer();
     event_tick();
     ptimer_tick();
-    timex_tick();
+    for (uint64_t i = 0; i < n; i++)
+        timex_tick();
 }
 
 /* On every way back to user mode: let others run, then deliver signals. */
@@ -943,8 +955,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     memcpy(c->exe, p->exe, sizeof c->exe);
     c->sig_blocked = p->sig_blocked;
 
-    fxsave(p->fx);
-    memcpy(c->fx, p->fx, 512);
+    fpu_save(p->fx);
+    memcpy(c->fx, p->fx, fpu_size);
     c->fs_base = (flags & CLONE_SETTLS) ? tls : rdmsr(MSR_FS_BASE);
     c->gs_base = rdmsr(MSR_GS_BASE);
     *c->tf = *p->tf;
@@ -1245,11 +1257,11 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
     p->fs_base = p->gs_base = 0;
     wrmsr(MSR_FS_BASE, 0);
     wrmsr(MSR_GS_BASE, 0);
-    fxrstor(fx_clean);
+    fpu_restore(fpu_clean);
     start_user(p, entry, user_rsp);
     r = 0;
     if (p->tracer) {
-        fxsave(p->fx);                  /* the tracer reads the new image's state */
+        fpu_save(p->fx);                /* the tracer reads the new image's state */
         ptrace_exec(p->pid);
     }
 out:
@@ -1299,8 +1311,7 @@ long proc_execveat(struct inode *dir, struct inode *ip, const char *kpath, char 
 
 void proc_start_init(const char *path, char *const argv[], const char *cwd)
 {
-    fpu_reset();
-    fxsave(fx_clean);
+    fpu_init();
 
     struct proc *p = proc_alloc();
     if (!p)

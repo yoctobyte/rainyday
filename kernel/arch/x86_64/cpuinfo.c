@@ -152,3 +152,35 @@ uint64_t arch_hwcap(void)
     cpuid(1, 0, r);
     return r[3];
 }
+
+/* a word of the CPU's own randomness: RDSEED (straight from the entropy
+   source) where there is one, else RDRAND; 0: neither, or it ran dry */
+int arch_random_word(uint64_t *v)
+{
+    static int have = -1;               /* 2: rdseed, 1: rdrand, 0: none */
+    if (have < 0) {
+        uint32_t r[4];
+        cpuid(0, 0, r);
+        uint32_t max = r[0];
+        cpuid(1, 0, r);
+        have = (r[2] >> 30) & 1;
+        if (max >= 7) {
+            cpuid(7, 0, r);
+            if ((r[1] >> 18) & 1)
+                have = 2;
+        }
+    }
+    for (int tries = 0; tries < 10 && have; tries++) {
+        unsigned char ok = 0;
+        uint64_t x = 0;
+        if (have == 2)
+            __asm__ volatile("rdseed %0; setc %1" : "=r"(x), "=q"(ok) : : "cc");
+        else
+            __asm__ volatile("rdrand %0; setc %1" : "=r"(x), "=q"(ok) : : "cc");
+        if (ok) {
+            *v = x;
+            return 1;
+        }
+    }
+    return 0;
+}

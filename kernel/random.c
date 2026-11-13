@@ -1,7 +1,8 @@
 /* Gibux: the kernel's random numbers, as Linux's random.c makes them,
  * simplified. Entropy goes into an input pool hashed with BLAKE2s: the
- * cycle counter's jitter at boot, the cycle count of every interrupt, the
- * wall clock, what is written to /dev/random. Random bytes come from a
+ * CPU's RDSEED or RDRAND (at boot and at every reseed), the cycle
+ * counter's jitter at boot, the cycle count of every interrupt, the wall
+ * clock, what is written to /dev/random. Random bytes come from a
  * ChaCha20 generator keyed from the pool, with fast key erasure: each
  * request ends by replacing the key with the generator's own output, so
  * what it gave out before cannot be worked back to. The key is reseeded
@@ -173,6 +174,20 @@ static void mix(const void *data, size_t n)
     pool_inputs += n;
 }
 
+int arch_random_word(uint64_t *v);      /* the CPU's RDSEED/RDRAND, if any */
+
+/* n words of the CPU's randomness into the pool (as much as it gives) */
+static void mix_cpu(int n)
+{
+    for (int i = 0; i < n; i++) {
+        uint64_t v;
+        if (!arch_random_word(&v))
+            return;
+        blake2s_update(&pool, &v, sizeof v);
+        pool_inputs += sizeof v;
+    }
+}
+
 /* BLAKE2s(d || tag) */
 static void derive(const uint8_t d[32], uint8_t tag, uint8_t out[32])
 {
@@ -188,6 +203,7 @@ static void derive(const uint8_t d[32], uint8_t tag, uint8_t out[32])
    and the seed the pool goes on from */
 static void reseed(void)
 {
+    mix_cpu(4);
     struct blake2s s = pool;
     blake2s_update(&s, crng_key, sizeof crng_key);
     uint64_t c = cycles();
@@ -232,8 +248,9 @@ void random_add_interrupt(int irq)
     }
 }
 
-/* at boot: the cycle counter's jitter around work whose timing varies
-   (memory, the timer), and the wall clock */
+/* at boot: the CPU's random source (RDSEED, RDRAND) if it has one, the
+   cycle counter's jitter around work whose timing varies (memory, the
+   timer), and the wall clock */
 void random_init(void)
 {
     blake2s_init(&pool);
@@ -251,6 +268,7 @@ void random_init(void)
     mix(&sec, sizeof sec);
     mix(&nsec, sizeof nsec);
     mix(scratch, sizeof scratch);
+    mix_cpu(32);
     reseed();
 }
 

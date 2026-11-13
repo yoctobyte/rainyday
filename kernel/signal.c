@@ -3,6 +3,7 @@
    interrupted registers and signal mask, a siginfo) and the x87/SSE state
    (FXSAVE) below it; rt_sigreturn puts it all back. */
 #include <stdint.h>
+#include "arch/x86_64/fpu.h"
 #include "proc.h"
 #include "fs.h"
 #include "cred.h"
@@ -13,7 +14,6 @@
 #include "arch/x86_64/layout.h"
 #include "arch/x86_64/x86.h"
 
-extern uint8_t fx_clean[512];
 
 #define UNBLOCKABLE (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
 
@@ -383,7 +383,9 @@ void signal_deliver(struct trapframe *tf)
             }
         }
         uint64_t top = sp;              /* the frame goes below this */
-        sp = (sp - 512) & ~63UL;
+        /* the FPU state: XSAVE's area and FP_XSTATE_MAGIC2 after it, or
+           FXSAVE's 512 bytes */
+        sp = (sp - (fpu_xfeatures ? fpu_size + 4 : 512)) & ~63UL;
         uint64_t fp = sp;
         sp -= sizeof(struct rt_sigframe);
         sp = (sp & ~15UL) - 8;          /* as if called: rsp + 8 is 16-aligned */
@@ -391,7 +393,18 @@ void signal_deliver(struct trapframe *tf)
             kprintf("gibux: pid %d: no stack for signal %d\n", p->pid, sig);
             proc_kill_self(SIGSEGV);
         }
-        fxsave((void *)fp);
+        fpu_save(p->fx);                /* (the area is free while the process runs) */
+        memcpy((void *)fp, p->fx, fpu_size);
+        uint8_t *sw = (uint8_t *)fp + 464;  /* FXSAVE's software bytes: Linux's _fpx_sw_bytes */
+        memset(sw, 0, 48);
+        if (fpu_xfeatures) {
+            uint32_t w[2] = { FP_XSTATE_MAGIC1, fpu_size + 4 };
+            memcpy(sw, w, 8);
+            memcpy(sw + 8, &fpu_xfeatures, 8);
+            memcpy(sw + 16, &fpu_size, 4);
+            uint32_t m2 = FP_XSTATE_MAGIC2;
+            memcpy((uint8_t *)fp + fpu_size, &m2, 4);
+        }
 
         struct rt_sigframe *f = (struct rt_sigframe *)sp;
         memset(f, 0, sizeof *f);
@@ -411,7 +424,7 @@ void signal_deliver(struct trapframe *tf)
         p->has_saved_mask = 0;
         mc->oldmask = back;
         mc->fpstate = fp;
-        f->uc.uc_flags = UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS;
+        f->uc.uc_flags = UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | (fpu_xfeatures ? UC_FP_XSTATE : 0);
         f->uc.ss_sp = uss_sp;
         f->uc.ss_size = uss_size;
         f->uc.ss_flags = uss_flags;
@@ -434,7 +447,7 @@ void signal_deliver(struct trapframe *tf)
         tf->rsp = sp;
         tf->rflags &= ~(uint64_t)(0x400 | 0x100);   /* DF, TF */
         tf->vector = 0;                 /* not a syscall return any more */
-        fxrstor(fx_clean);              /* the handler starts with clean x87/SSE */
+        fpu_restore(fpu_clean);         /* the handler starts with a clean FPU */
         return;                         /* one at a time; the rest after sigreturn */
     }
 }
@@ -501,7 +514,7 @@ long sys_sigaltstack(uint64_t uss, uint64_t uoss)
    x87/SSE state and its alignment, the frame, the call's alignment */
 uint64_t signal_frame_size(void)
 {
-    return 128 + 512 + 64 + sizeof(struct rt_sigframe) + 16;
+    return 128 + (fpu_xfeatures ? fpu_size + 4 : 512) + 64 + sizeof(struct rt_sigframe) + 16;
 }
 
 long sys_rt_sigreturn(struct trapframe *tf)
@@ -523,15 +536,37 @@ long sys_rt_sigreturn(struct trapframe *tf)
     p->sig_blocked = uc->sigmask & ~UNBLOCKABLE;
     set_altstack(p, uc->ss_sp, uc->ss_size, (uint32_t)uc->ss_flags, tf->rsp);   /* errors ignored */
     if (mc->fpstate) {
-        if (!uvm_range_ok(p, mc->fpstate, 512) || (mc->fpstate & 15))
+        /* the frame's FPU state, through the process's own area: an XSAVE
+           image when the magic numbers say so, else FXSAVE's (and the rest
+           starts clean) */
+        uint64_t fp = mc->fpstate;
+        if (!uvm_range_ok(p, fp, 512) || (fp & 15))
             proc_kill_self(SIGSEGV);
-        uint8_t fx[512] __attribute__((aligned(16)));
-        memcpy(fx, (void *)mc->fpstate, 512);
-        uint32_t mxcsr;
-        memcpy(&mxcsr, fx + 24, 4);
-        mxcsr &= 0xFFBF;                /* reserved bits would fault in fxrstor */
-        memcpy(fx + 24, &mxcsr, 4);
-        fxrstor(fx);
+        uint8_t *a = p->fx;
+        memset(a, 0, fpu_size);
+        memcpy(a, (const void *)fp, 512);
+        if (fpu_xfeatures) {
+            uint32_t magic1, ext, xsize, magic2 = 0;
+            uint64_t xf;
+            memcpy(&magic1, a + 464, 4);
+            memcpy(&ext, a + 468, 4);
+            memcpy(&xf, a + 472, 8);
+            memcpy(&xsize, a + 480, 4);
+            int x = magic1 == FP_XSTATE_MAGIC1 && xsize >= 576 && xsize <= fpu_size &&
+                    ext == xsize + 4 && uvm_range_ok(p, fp, ext);
+            if (x)
+                memcpy(&magic2, (const void *)(fp + xsize), 4);
+            uint64_t bv = 3;            /* x87 and SSE from FXSAVE's part */
+            if (x && magic2 == FP_XSTATE_MAGIC2) {
+                memcpy(a + 512, (const void *)(fp + 512), xsize - 512);
+                memcpy(&bv, a + 512, 8);
+                bv &= xf;
+            }
+            memset(a + 512, 0, 8);
+            memcpy(a + 512, &bv, 8);
+        }
+        fpu_sanitize(a);
+        fpu_restore(a);
     }
     tf->vector = 0;
     return (long)tf->rax;               /* entry.S stores this into rax: unchanged */

@@ -52,6 +52,28 @@ static inline void fxrstor(const void *area)
     __asm__ volatile ("fxrstor64 (%0)" : : "r"(area) : "memory");
 }
 
+static inline void xsave(void *area, uint64_t features)      /* 64-aligned */
+{
+    __asm__ volatile ("xsave64 (%0)" : : "r"(area), "a"((uint32_t)features),
+                      "d"((uint32_t)(features >> 32)) : "memory");
+}
+
+static inline void xrstor(const void *area, uint64_t features)
+{
+    __asm__ volatile ("xrstor64 (%0)" : : "r"(area), "a"((uint32_t)features),
+                      "d"((uint32_t)(features >> 32)) : "memory");
+}
+
+static inline void xsetbv(uint32_t which, uint64_t value)
+{
+    __asm__ volatile ("xsetbv" : : "c"(which), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}
+
+static inline void write_cr4(uint64_t v)
+{
+    __asm__ volatile ("movq %0, %%cr4" : : "r"(v) : "memory");
+}
+
 /* the x87/SSE state a fresh program starts with */
 static inline void fpu_reset(void)
 {

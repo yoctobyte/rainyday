@@ -17,6 +17,7 @@
    are refused, so a debugger falls back to software watchpoints), SYSEMU,
    PEEKSIGINFO, seccomp events. */
 #include <stdint.h>
+#include "arch/x86_64/fpu.h"
 #include "proc.h"
 #include "cred.h"
 #include "errno.h"
@@ -70,6 +71,7 @@
 
 #define NT_PRSTATUS 1
 #define NT_PRFPREG  2
+#define NT_X86_XSTATE 0x202
 
 #define TF_FLAG     0x100
 #define USER_FLAGS  0x00254DD5          /* CF PF AF ZF SF TF DF OF NT RF AC */
@@ -296,6 +298,19 @@ static int may_trace(struct proc *q)
         return 1;
     return q->uid == me->uid && q->euid == me->uid && q->suid == me->uid &&
            q->gid == me->gid && q->egid == me->gid && q->sgid == me->gid;
+}
+
+/* FXSAVE's part written by a debugger: MXCSR made safe; with XSAVE the
+   x87 and SSE parts marked as there to be restored */
+static void fpregs_set(struct proc *q)
+{
+    if (fpu_xfeatures) {
+        uint64_t bv;
+        memcpy(&bv, q->fx + 512, 8);
+        bv |= 3;
+        memcpy(q->fx + 512, &bv, 8);
+    }
+    fpu_sanitize(q->fx);
 }
 
 int ptrace_may_access(struct proc *q)
@@ -560,19 +575,38 @@ long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data)
         if (!uvm_range_ok(me, data, 512))
             return -EFAULT;
         memcpy(q->fx, (const void *)data, 512);
-        *(uint32_t *)(q->fx + 24) &= 0xFFFF;    /* mxcsr: no reserved bits */
+        fpregs_set(q);
         return 0;
     case PTRACE_GETREGSET:
     case PTRACE_SETREGSET: {
         if (!uvm_range_ok(me, data, 16))
             return -EFAULT;
         uint64_t *iov = (uint64_t *)data;
-        uint64_t size = addr == NT_PRSTATUS ? NREGS * 8 : addr == NT_PRFPREG ? 512 : 0;
+        uint64_t size = addr == NT_PRSTATUS ? NREGS * 8 : addr == NT_PRFPREG ? 512 :
+                        addr == NT_X86_XSTATE && fpu_xfeatures ? fpu_size : 0;
         if (!size)
-            return -EINVAL;             /* (NT_X86_XSTATE: a debugger uses FPREGS) */
+            return addr == NT_X86_XSTATE ? -ENODEV : -EINVAL;
         uint64_t n = iov[1] < size ? iov[1] : size;
         if (!uvm_range_ok(me, iov[0], n))
             return -EFAULT;
+        if (addr == NT_X86_XSTATE) {
+            /* XSAVE's image; its software bytes carry XCR0, where gdb looks */
+            if (req == PTRACE_GETREGSET) {
+                uint8_t *out = (uint8_t *)iov[0];
+                memcpy(out, q->fx, n);
+                if (n >= 512) {
+                    memset(out + 464, 0, 48);
+                    memcpy(out + 464, &fpu_xfeatures, 8);
+                }
+                iov[1] = n;
+                return 0;
+            }
+            if (n < 576)
+                return -EINVAL;
+            memcpy(q->fx, (const void *)iov[0], n);
+            fpu_sanitize(q->fx);
+            return 0;
+        }
         uint8_t buf[512];
         if (addr == NT_PRSTATUS)
             regs_out(q, (uint64_t *)buf);
@@ -586,7 +620,7 @@ long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data)
         memcpy(buf, (const void *)iov[0], n);
         if (addr == NT_PRFPREG) {
             memcpy(q->fx, buf, 512);
-            *(uint32_t *)(q->fx + 24) &= 0xFFFF;
+            fpregs_set(q);
             return 0;
         }
         return regs_in(q, (const uint64_t *)buf);
