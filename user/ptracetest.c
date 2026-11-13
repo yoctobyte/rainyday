@@ -346,6 +346,7 @@ int main(int argc, char **argv)
     }
     check("seize", ptrace(PTRACE_SEIZE, pid, 0,
                           (void *)(PTRACE_O_TRACEFORK | PTRACE_O_TRACEEXIT)) == 0);
+    usleep(50000);                      /* the child blocked in read: the interrupt ends that */
     check("interrupt", ptrace(PTRACE_INTERRUPT, pid, 0, 0) == 0);
     check("interrupt stop", waitpid(pid, &st, __WALL) == pid && WIFSTOPPED(st) &&
                             WSTOPSIG(st) == SIGTRAP && (st >> 16) == PTRACE_EVENT_STOP);

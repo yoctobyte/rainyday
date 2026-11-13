@@ -213,9 +213,11 @@ int signal_send_group(int pgid, int sig)
     return found ? 0 : -ESRCH;
 }
 
+/* a signal to deliver, or a tracer's PTRACE_INTERRUPT: either ends a
+   blocking call (the interrupt's stop then runs the call again) */
 int signal_pending(struct proc *p)
 {
-    return (p->sig_pending & (~p->sig_blocked | UNBLOCKABLE)) != 0;
+    return (p->sig_pending & (~p->sig_blocked | UNBLOCKABLE)) != 0 || (p->pt_flags & PT_INTERRUPT);
 }
 
 long sys_kill(int pid, int sig)
