@@ -135,6 +135,9 @@ struct ksiginfo {
     uint64_t addr;              /* faults: the address; SIGSYS: the call's */
     int32_t err;                /* si_errno (SIGSYS: the filter's data) */
     uint32_t arch;              /* SIGSYS: the call's architecture (status: its number) */
+    int32_t vpid;               /* pid as the receiver's pid namespace numbered it when
+                                   queued (the sender may be gone by the time it is read);
+                                   0: translate pid when read */
 };
 
 #define SI_USER   0

@@ -150,7 +150,7 @@ int seccomp_enter(struct trapframe *tf)
         return 1;
     case RET_TRAP: {
         struct ksiginfo k = { SYS_SECCOMP, 0, 0, (int32_t)nr, 0, tf->rip, (int32_t)data,
-                              AUDIT_ARCH_X86_64 };
+                              AUDIT_ARCH_X86_64, 0 };
         /* forced: unblocked, and its default if it was ignored */
         p->sig_blocked &= ~SIGBIT(SIGSYS);
         if (p->sighand->act[SIGSYS].handler == SIG_IGN)

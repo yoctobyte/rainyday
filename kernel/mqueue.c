@@ -305,7 +305,7 @@ static void notify(struct mqueue *q)
     struct proc *t = proc_find(q->notify_tgid);
     if (t && t->state != P_UNUSED && t->state != P_ZOMBIE && q->notify_how == SIGEV_SIGNAL) {
         struct ksiginfo k = { SI_MESGQ, current->tgid, (int32_t)current->uid, 0, q->notify_value, 0,
-                              0, 0 };
+                              0, 0, 0 };
         signal_send_process_info(proc_leader(t), q->notify_sig, &k);
     }
     q->notify_tgid = 0;                 /* once */

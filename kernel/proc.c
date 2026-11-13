@@ -711,7 +711,7 @@ static void do_exit(int wstatus, int group)
         if (procs[i].state != P_UNUSED && procs[i].parent == l) {
             procs[i].parent = heir;
             if (procs[i].pdeathsig && procs[i].state != P_ZOMBIE) {
-                struct ksiginfo k = { SI_USER, l->tgid, (int32_t)l->uid, 0, 0, 0, 0, 0 };
+                struct ksiginfo k = { SI_USER, l->tgid, (int32_t)l->uid, 0, 0, 0, 0, 0, 0 };
                 signal_send_process_info(&procs[i], procs[i].pdeathsig, &k);
             }
             if (procs[i].state == P_ZOMBIE)
@@ -726,7 +726,7 @@ static void do_exit(int wstatus, int group)
     if (orphan_zombie) {
         wakeup(heir);
         if (heir != initproc) {
-            struct ksiginfo k = { 1, 0, 0, 0, 0, 0, 0, 0 };
+            struct ksiginfo k = { 1, 0, 0, 0, 0, 0, 0, 0, 0 };
             signal_send_process_info(heir, SIGCHLD, &k);
         }
     }
@@ -734,7 +734,7 @@ static void do_exit(int wstatus, int group)
     if (l->parent) {
         int sig = l->exit_status & 0x7F;
         struct ksiginfo k = { !sig ? 1 : (l->exit_status & 0x80) ? 3 : 2, l->tgid, (int32_t)l->uid,
-                              !sig ? (l->exit_status >> 8) & 0xFF : sig, 0, 0, 0, 0 };
+                              !sig ? (l->exit_status >> 8) & 0xFF : sig, 0, 0, 0, 0, 0 };
         signal_send_process_info(l->parent, SIGCHLD, &k);   /* CLD_EXITED, KILLED, DUMPED */
         wakeup(l->parent);
     }

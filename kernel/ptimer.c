@@ -288,7 +288,7 @@ static void fire(struct ptimer *t, uint64_t n)
         return;
     }
     t->overrun = (int32_t)(n - 1);
-    struct ksiginfo s = { SI_TIMER, t->id, (int32_t)(n - 1), 0, t->value, 0, 0, 0 };
+    struct ksiginfo s = { SI_TIMER, t->id, (int32_t)(n - 1), 0, t->value, 0, 0, 0, 0 };
     if (t->notify == SIGEV_THREAD_ID)
         signal_send_info(to, t->signo, &s);
     else

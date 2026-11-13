@@ -79,7 +79,7 @@ static void job_notify(struct proc *p, int report)
         return;
     if (q->sighand && !(q->sighand->act[SIGCHLD].flags & SA_NOCLDSTOP)) {
         struct ksiginfo k = { report == JOB_STOPPED ? 5 : 6, p->tgid, (int32_t)p->uid,
-                              report == JOB_STOPPED ? p->stop_sig : SIGCONT, 0, 0, 0, 0 };
+                              report == JOB_STOPPED ? p->stop_sig : SIGCONT, 0, 0, 0, 0, 0 };
         signal_send_process_info(q, SIGCHLD, &k);   /* CLD_STOPPED, CLD_CONTINUED */
     }
     wakeup(q);
@@ -113,7 +113,7 @@ void siginfo_out(int sig, const struct ksiginfo *k, void *out)
         return;
     }
     /* si_pid (as the reader's pid namespace numbers it), or a timer's id */
-    *(int32_t *)(b + 16) = k->code == SI_TIMER ? k->pid : pid_vnr(k->pid);
+    *(int32_t *)(b + 16) = k->code == SI_TIMER ? k->pid : k->vpid ? k->vpid : pid_vnr(k->pid);
     *(int32_t *)(b + 20) = k->uid;      /* si_uid, or si_overrun */
     if (sig == SIGCHLD && k->code > 0 && k->code < SI_KERNEL)
         *(int32_t *)(b + 24) = k->status;
@@ -178,8 +178,11 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
     if (sig != SIGKILL && !(p->sig_blocked & SIGBIT(sig)) && !p->tracer &&
         (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))))
         return 0;
-    if (!(p->sig_pending & SIGBIT(sig)))
+    if (!(p->sig_pending & SIGBIT(sig))) {
         p->siginfo[sig] = *info;        /* one of each pending: the first's facts */
+        if (info->code != SI_TIMER && info->pid > 0)
+            p->siginfo[sig].vpid = pid_nr_ns(info->pid, pidns_active(p));
+    }
     else if (info->code == SI_TIMER && p->siginfo[sig].code == SI_TIMER &&
              p->siginfo[sig].pid == info->pid)
         p->siginfo[sig].uid++;          /* the same timer again: an overrun */
@@ -247,6 +250,10 @@ int signal_init_drops(struct proc *t, int sig)
 {
     struct proc *l = proc_leader(t);
     if (!sig || !(l->tgid == 1 || pidns_is_init(l)) || l->sighand->act[sig].handler != SIG_DFL)
+        return 0;
+    /* a blocked signal is not dropped (as on Linux): init may take it with
+       sigtimedwait, as busybox's does SIGUSR2 (poweroff) and SIGTERM */
+    if ((t->sig_blocked | t->sig_waiting | l->sig_blocked | l->sig_waiting) & SIGBIT(sig))
         return 0;
     struct ns *tn = pidns_active(l), *me = pidns_active(current);
     if (tn != me && pidns_contains(me, tn) && (sig == SIGKILL || sig == SIGSTOP))
@@ -350,7 +357,13 @@ void signal_deliver(struct trapframe *tf)
         }
         struct k_sigaction *a = &p->sighand->act[sig];
         if (sig == SIGKILL || a->handler == SIG_DFL) {
-            if (sig != SIGKILL && default_ignored(sig)) {
+            /* an init does not die of, or stop at, a signal it has no
+               handler for: one it blocked when it came is let through
+               to here, and dropped now (as on Linux); SIGKILL and SIGSTOP
+               only come from a namespace above */
+            struct proc *l = proc_leader(p);
+            int init = l->tgid == 1 || pidns_is_init(l);
+            if (sig != SIGKILL && sig != SIGSTOP && (init || default_ignored(sig))) {
                 restart_quietly(p, tf);
                 continue;
             }

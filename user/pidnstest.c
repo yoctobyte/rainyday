@@ -1,6 +1,7 @@
 /* Gibux: pid namespaces, as root. clone(CLONE_NEWPID): the child is pid 1
    with no parent it can see (getppid 0), its child is 2 with parent 1;
-   signals its init has no handler for are ignored from inside, SIGKILL
+   signals its init has no handler for are ignored from inside (unless it
+   blocks them: they wait, for sigtimedwait), SIGKILL
    too; an orphan goes to the namespace's init; waitid and siginfo give
    pids as the namespace numbers them; a fresh /proc shows only the
    namespace's processes, /proc/self and NSpid as it sees them, NSpid from
@@ -100,6 +101,20 @@ static int as_init(void)
     siginfo_t si;
     memset(&si, 0, sizeof si);
     check("waitid", waitid(P_PID, 2, &si, WEXITED) == 0 && si.si_pid == 2 && si.si_status == 0);
+    /* but a signal init blocks waits for it (busybox init takes SIGUSR2,
+       poweroff, with sigtimedwait, and has no handler) */
+    sigset_t usr2, old;
+    sigemptyset(&usr2);
+    sigaddset(&usr2, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &usr2, &old);
+    c = fork();
+    if (c == 0)
+        _exit(kill(1, SIGUSR2) == 0 ? 0 : 1);
+    waitpid(c, 0, 0);
+    struct timespec soon = { 1, 0 };
+    memset(&si, 0, sizeof si);
+    check("blocked signal kept for init", sigtimedwait(&usr2, &si, &soon) == SIGUSR2 && si.si_pid == c);
+    sigprocmask(SIG_SETMASK, &old, 0);
     /* an orphan: its parent goes, it is init's */
     int p[2];
     check("pipe", pipe(p) == 0);
