@@ -23,6 +23,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/x86.h"
 #include "arch/x86_64/tsc.h"
+#include "ns.h"
 
 #define SYS_read            0
 #define SYS_write           1
@@ -269,7 +270,7 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
         return r;
     int created = 0;
     if (flags & O_CREAT) {
-        r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777 & ~current->umask), &ip);
+        r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
         created = r == 0;
         if (r == -EEXIST && !(flags & O_EXCL))
             r = fs_lookup(dir, (const char *)path, &ip);   /* follows a symlink */
@@ -296,6 +297,8 @@ static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
     if (type == S_IFREG && (flags & O_ACCMODE) != 0 && ip->execs > 0)
         return -ETXTBSY;                /* a program that is running */
     if ((flags & O_TRUNC) && type == S_IFREG && (flags & O_ACCMODE) != 0) {
+        if (!created)
+            file_kill_privs(ip, 0);
         fs_truncate(ip, 0);
         if (!created)
             fsn_inode(ip, FSN_MODIFY);
@@ -408,6 +411,8 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     }
     if (f->flags & O_APPEND)
         *off = f->inode->size;
+    if (n)
+        file_kill_privs(f->inode, 0);
     long r = fs_write(f->inode, *off, (const void *)buf, n);
     if (r > 0) {
         *off += (uint64_t)r;
@@ -559,7 +564,7 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
     st->gid = ip->gid;
     st->size = (int64_t)ip->size;
     st->blksize = PAGE_SIZE;
-    st->blocks = (int64_t)(ip->sb ? ip->blocks : ip->npages * (PAGE_SIZE / 512));
+    st->blocks = (int64_t)(ip->sb ? ip->blocks : fs_resident(ip) * (PAGE_SIZE / 512));
     st->atime = st->mtime = st->ctime = ip->mtime;
     st->rdev = ip->rdev;
 }
@@ -813,7 +818,7 @@ static long sys_mkdirat(long dirfd, uint64_t path, uint32_t mode)
         name[--n] = 0;
     if (n == 1 && name[0] == '/')
         return -EEXIST;
-    return fs_create(dir, name, S_IFDIR | (mode & 07777 & ~current->umask), &ip);
+    return fs_create(dir, name, S_IFDIR | (mode & 07777) | S_UMASK, &ip);
 }
 
 static long sys_unlinkat(long dirfd, uint64_t path, int flags)
@@ -838,6 +843,7 @@ static long do_chmod(struct inode *ip, uint32_t mode)
     if (!capable(CAP_FSETID) && !in_group(ip->gid))
         mode &= ~(uint32_t)S_ISGID;
     ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
+    acl_chmod(ip);
     fs_changed(ip);
     return 0;
 }
@@ -902,8 +908,10 @@ static long sys_fchownat(long dirfd, uint64_t path, uint32_t uid, uint32_t gid, 
         ip->uid = uid;
     if (gid != 0xFFFFFFFFu)
         ip->gid = gid;
-    if ((ip->mode & S_IFMT) != S_IFDIR && (uid != 0xFFFFFFFFu || gid != 0xFFFFFFFFu))
+    if ((ip->mode & S_IFMT) != S_IFDIR && (uid != 0xFFFFFFFFu || gid != 0xFFFFFFFFu)) {
         ip->mode &= ~(uint32_t)(S_ISUID | ((ip->mode & 010) ? S_ISGID : 0));
+        file_kill_privs(ip, 1);         /* (and its file capabilities) */
+    }
     fs_changed(ip);
     return 0;
 }
@@ -918,6 +926,7 @@ static long sys_ftruncate(long fd, int64_t size)
         return -EINVAL;
     if (size < 0)
         return -EINVAL;
+    file_kill_privs(f->inode, 0);
     int r = fs_truncate(f->inode, (uint64_t)size);
     if (r == 0)
         fsn_inode(f->inode, FSN_MODIFY);
@@ -1018,6 +1027,8 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
         f->flags = *(int32_t *)arg ? (f->flags | O_NONBLOCK) : (f->flags & ~O_NONBLOCK);
         return 0;
     }
+    if (f->kind == FILE_INODE && ns_of_inode(f->inode))
+        return ns_ioctl(f, req, arg);
     if (f->kind == FILE_INOTIFY && req == 0x541B) {     /* FIONREAD */
         if (!user_ok(arg, 4))
             return -EFAULT;
@@ -1410,8 +1421,6 @@ static void field(char *dst, const char *s)
     memcpy(dst, s, n + 1);
 }
 
-static char hostname[65] = "gibux", domainname[65] = "(none)";
-
 /* sethostname, setdomainname: name, len (no terminator needed) */
 static long set_name65(char *dst, uint64_t name, uint64_t len)
 {
@@ -1431,11 +1440,11 @@ static long sys_uname(uint64_t out)
     char *u = (char *)out;
     memset(u, 0, 6 * 65);
     field(u + 0 * 65, "Linux");         /* what programs test for */
-    field(u + 1 * 65, hostname);
+    field(u + 1 * 65, ns_of(current, NS_UTS)->uts.host);    /* (this UTS namespace's) */
     field(u + 2 * 65, "6.0.0-gibux");
     field(u + 3 * 65, "#1 Gibux");
     field(u + 4 * 65, "x86_64");
-    field(u + 5 * 65, domainname);
+    field(u + 5 * 65, ns_of(current, NS_UTS)->uts.domain);
     return 0;
 }
 
@@ -2599,7 +2608,7 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
         return -EPERM;                  /* device nodes are root's to make */
     /* the new encoding: major in bits 8..19, minor in 0..7 and 20..31 */
     uint32_t major = (uint32_t)((dev >> 8) & 0xFFF), minor = (uint32_t)((dev & 0xFF) | ((dev >> 12) & 0xFFF00));
-    return fs_mknod(dir, (const char *)path, type | (mode & 07777 & ~current->umask),
+    return fs_mknod(dir, (const char *)path, type | (mode & 07777) | S_UMASK,
                     DEV(major, minor));
 }
 
@@ -2633,6 +2642,7 @@ static long sys_truncate(uint64_t path, int64_t size)
         return r;
     if (ip->execs > 0)
         return -ETXTBSY;
+    file_kill_privs(ip, 0);
     if ((r = fs_truncate(ip, (uint64_t)size)) == 0)
         fsn_inode(ip, FSN_MODIFY);
     return r;
@@ -3432,6 +3442,8 @@ static long sys_copy_file_range(long in_fd, uint64_t in_offp, long out_fd, uint6
     char *buf = kmalloc(16384);
     if (!buf)
         return -ENOMEM;
+    if (len)
+        file_kill_privs(out->inode, 0);
     long done = 0;
     while ((uint64_t)done < len) {
         uint64_t want = len - (uint64_t)done < 16384 ? len - (uint64_t)done : 16384;
@@ -3471,9 +3483,21 @@ static long sys_copy_file_range(long in_fd, uint64_t in_offp, long out_fd, uint6
     return done;
 }
 
-/* fallocate: mode 0 makes the file at least off + len long (its blocks
-   come as they are written; a RAM or disk file reads zeros there either
-   way); FALLOC_FL_KEEP_SIZE alone has nothing to do */
+/* fallocate. Mode 0 makes the file at least off + len long (its blocks
+   are not reserved ahead: they come as it is written); KEEP_SIZE leaves
+   the length. PUNCH_HOLE (with KEEP_SIZE) frees the blocks of the range,
+   which then reads as zeros; ZERO_RANGE zeroes it (on an extent-mapped
+   file, as ext4). The flags are checked as Linux (6.13 on) checks them:
+   one mode, and KEEP_SIZE with those that take it. COLLAPSE_RANGE,
+   INSERT_RANGE, UNSHARE_RANGE and WRITE_ZEROES: not done (EOPNOTSUPP). */
+#define FALLOC_FL_KEEP_SIZE      0x01
+#define FALLOC_FL_PUNCH_HOLE     0x02
+#define FALLOC_FL_COLLAPSE_RANGE 0x08
+#define FALLOC_FL_ZERO_RANGE     0x10
+#define FALLOC_FL_INSERT_RANGE   0x20
+#define FALLOC_FL_UNSHARE_RANGE  0x40
+#define FALLOC_FL_WRITE_ZEROES   0x80
+
 static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
 {
     struct file *f = fd_get(fd);
@@ -3481,40 +3505,240 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
         return -EBADF;
     if (off < 0 || len <= 0)
         return -EINVAL;
+    int keep = mode & FALLOC_FL_KEEP_SIZE;
+    switch (mode & ~FALLOC_FL_KEEP_SIZE) {
+    case 0:
+    case FALLOC_FL_UNSHARE_RANGE:
+    case FALLOC_FL_ZERO_RANGE:
+        break;
+    case FALLOC_FL_PUNCH_HOLE:
+        if (!keep)
+            return -EOPNOTSUPP;
+        break;
+    case FALLOC_FL_COLLAPSE_RANGE:
+    case FALLOC_FL_INSERT_RANGE:
+    case FALLOC_FL_WRITE_ZEROES:
+        if (keep)
+            return -EOPNOTSUPP;
+        break;
+    default:
+        return -EOPNOTSUPP;
+    }
     if ((f->flags & O_ACCMODE) == 0)
         return -EBADF;
     if (f->kind != FILE_INODE)
         return f->kind == FILE_PIPE ? -ESPIPE : -ENODEV;
-    if ((f->inode->mode & S_IFMT) == S_IFDIR)
+    struct inode *ip = f->inode;
+    if ((ip->mode & S_IFMT) == S_IFIFO)
+        return -ESPIPE;
+    if ((ip->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
-    if ((f->inode->mode & S_IFMT) != S_IFREG)
+    if ((ip->mode & S_IFMT) != S_IFREG)
         return -ENODEV;
-    if (mode & ~1)
-        return -EOPNOTSUPP;             /* holes punched, ranges collapsed: not yet */
+    if ((uint64_t)off + (uint64_t)len > (1UL << 62))
+        return -EFBIG;
+    if (mode & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE | FALLOC_FL_UNSHARE_RANGE |
+                FALLOC_FL_WRITE_ZEROES))
+        return -EOPNOTSUPP;
     uint64_t end = (uint64_t)off + (uint64_t)len;
-    if (!(mode & 1) && end > f->inode->size) {
-        int r = fs_truncate(f->inode, end);
-        if (r == 0)
-            fsn_inode(f->inode, FSN_MODIFY);
-        return r;
-    }
+    int r = 0;
+    file_kill_privs(ip, 0);
+    if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+        r = fs_punch(ip, (uint64_t)off, (uint64_t)len, (mode & FALLOC_FL_ZERO_RANGE) != 0);
+    if (r == 0 && !(mode & FALLOC_FL_KEEP_SIZE) && end > ip->size)
+        r = fs_truncate(ip, end);
+    if (r == 0)
+        fsn_inode(ip, FSN_MODIFY);
+    return r;
+}
+
+/* ---- extended attributes: fs/xattr.c checks and keeps them; here the
+   twelve calls (path, l* without following, f* by descriptor) and the
+   four *xattrat ones, their arguments taken as Linux takes them ---- */
+
+/* an attribute's name: 1 to 255 bytes */
+static int xattr_name(uint64_t uname, char *name)
+{
+    if (!uvm_string_ok(current, uname, XATTR_NAME_MAX + 1))
+        return uvm_range_ok(current, uname, XATTR_NAME_MAX + 1) ? -ERANGE : -EFAULT;
+    size_t n = strlen((const char *)uname);
+    if (n == 0)
+        return -ERANGE;
+    memcpy(name, (const char *)uname, n + 1);
     return 0;
 }
 
-/* extended attributes: no filesystem here keeps them */
-static long sys_xattr_path(uint64_t path, int nofollow)
+/* the file: path from dirfd (at_flags: AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH),
+   or with path 0 the file open as dirfd; a pipe or socket: *ip = 0 */
+static int xattr_file(long dirfd, uint64_t path, int at_flags, struct inode **ip)
 {
-    if (!user_path(path))
+    if (path && !user_path(path))
         return -EFAULT;
-    struct inode *ip;
-    int r = nofollow ? fs_lookup_nofollow(current->cwd, (const char *)path, &ip)
-                     : fs_lookup(current->cwd, (const char *)path, &ip);
-    return r < 0 ? r : -EOPNOTSUPP;
+    if (!path || !*(const char *)path) {
+        if (path && !(at_flags & AT_EMPTY_PATH))
+            return -ENOENT;
+        if ((int)dirfd == AT_FDCWD) {
+            *ip = current->cwd;
+            return 0;
+        }
+        struct file *f = fd_get(dirfd);
+        if (!f)
+            return -EBADF;
+        *ip = f->kind == FILE_PIPE || f->kind == FILE_SOCKET ? 0 : f->inode;
+        return *ip || f->kind == FILE_PIPE || f->kind == FILE_SOCKET ? 0 : -EOPNOTSUPP;
+    }
+    struct inode *dir;
+    int r = at_dir(dirfd, path, &dir);
+    if (r < 0)
+        return r;
+    return (at_flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, ip)
+                                            : fs_lookup(dir, (const char *)path, ip);
 }
 
-static long sys_xattr_fd(long fd)
+/* security.capability: a version 2 value, or version 3 (taken as 2 when
+   its root id is 0, the only user namespace here); else -EINVAL */
+static long caps_value(uint8_t *v, size_t size)
 {
-    return fd_get(fd) ? -EOPNOTSUPP : -EBADF;
+    uint32_t magic;
+    if (size < 4)
+        return -EINVAL;
+    memcpy(&magic, v, 4);
+    uint32_t rev = magic & 0xFF000000;
+    if (rev == 0x02000000 && size == 20)
+        return 20;
+    if (rev == 0x03000000 && size == 24) {
+        uint32_t rootid;
+        memcpy(&rootid, v + 20, 4);
+        if (rootid != 0)
+            return -EINVAL;
+        magic = (magic & ~0xFF000000u) | 0x02000000;
+        memcpy(v, &magic, 4);
+        return 20;
+    }
+    return -EINVAL;
+}
+
+static long do_setxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname, uint64_t value,
+                        uint64_t size, int flags)
+{
+    if (flags & ~(XATTR_CREATE | XATTR_REPLACE))
+        return -EINVAL;
+    char name[XATTR_NAME_MAX + 1];
+    int r = xattr_name(uname, name);
+    if (r < 0)
+        return r;
+    if (size > XATTR_SIZE_MAX)
+        return -E2BIG;
+    if (!user_ok(value, size))
+        return -EFAULT;
+    uint8_t *v = kmalloc(size ? size : 1);
+    if (!v)
+        return -ENOMEM;
+    memcpy(v, (const void *)value, size);
+    if (strcmp(name, "security.capability") == 0) {
+        long n = caps_value(v, size);
+        if (n < 0) {
+            kfree(v);
+            return n;
+        }
+        size = (uint64_t)n;
+    }
+    struct inode *ip;
+    r = xattr_file(dirfd, path, at_flags, &ip);
+    if (r == 0)
+        r = ip ? xattr_set(ip, name, v, size, flags) : xattr_anon(name, 1);
+    kfree(v);
+    return r;
+}
+
+static long do_getxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname, uint64_t value,
+                        uint64_t size)
+{
+    char name[XATTR_NAME_MAX + 1];
+    int r = xattr_name(uname, name);
+    if (r < 0)
+        return r;
+    if (size > XATTR_SIZE_MAX)
+        size = XATTR_SIZE_MAX;
+    struct inode *ip;
+    if ((r = xattr_file(dirfd, path, at_flags, &ip)) < 0)
+        return r;
+    if (!ip)
+        return xattr_anon(name, 0);
+    char *v = size ? kmalloc(size) : 0;
+    if (size && !v)
+        return -ENOMEM;
+    long n = xattr_get(ip, name, v, size);
+    if (n > 0 && size) {
+        if (user_ok(value, (uint64_t)n))
+            memcpy((void *)value, v, (size_t)n);
+        else
+            n = -EFAULT;
+    }
+    kfree(v);
+    return n;
+}
+
+static long do_listxattr(long dirfd, uint64_t path, int at_flags, uint64_t list, uint64_t size)
+{
+    if (size > XATTR_LIST_MAX)
+        size = XATTR_LIST_MAX;
+    struct inode *ip;
+    int r = xattr_file(dirfd, path, at_flags, &ip);
+    if (r < 0)
+        return r;
+    if (!ip)
+        return 0;
+    char *v = size ? kmalloc(size) : 0;
+    if (size && !v)
+        return -ENOMEM;
+    long n = xattr_list(ip, v, size);
+    if (n > 0 && size) {
+        if (user_ok(list, (uint64_t)n))
+            memcpy((void *)list, v, (size_t)n);
+        else
+            n = -EFAULT;
+    }
+    kfree(v);
+    return n;
+}
+
+static long do_removexattr(long dirfd, uint64_t path, int at_flags, uint64_t uname)
+{
+    char name[XATTR_NAME_MAX + 1];
+    int r = xattr_name(uname, name);
+    if (r < 0)
+        return r;
+    struct inode *ip;
+    if ((r = xattr_file(dirfd, path, at_flags, &ip)) < 0)
+        return r;
+    return ip ? xattr_set(ip, name, 0, 0, 0) : xattr_anon(name, 1);
+}
+
+/* the *xattrat calls: struct xattr_args { u64 value; u32 size, flags; } */
+static long xattr_at(int which, long dirfd, uint64_t path, unsigned at_flags, uint64_t a3,
+                     uint64_t uargs, uint64_t usize)
+{
+    if (at_flags & ~(unsigned)(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return -EINVAL;
+    if (which == 465)                   /* listxattrat(dfd, path, flags, list, size) */
+        return do_listxattr(dirfd, path, (int)at_flags, a3, uargs);
+    if (which == 466)                   /* removexattrat(dfd, path, flags, name) */
+        return do_removexattr(dirfd, path, (int)at_flags, a3);
+    struct { uint64_t value; uint32_t size, flags; } args = { 0, 0, 0 };
+    if (usize < sizeof args || usize > 4096)
+        return -EINVAL;
+    if (!user_ok(uargs, usize))
+        return -EFAULT;
+    memcpy(&args, (const void *)uargs, sizeof args);
+    for (uint64_t i = sizeof args; i < usize; i++)
+        if (((const uint8_t *)uargs)[i])
+            return -E2BIG;              /* a larger struct's unknown parts must be 0 */
+    if (which == 463)
+        return do_setxattr(dirfd, path, (int)at_flags, a3, args.value, args.size, (int)args.flags);
+    if (args.flags)
+        return -EINVAL;
+    return do_getxattr(dirfd, path, (int)at_flags, a3, args.value, args.size);
 }
 
 static long sys_sched_getaffinity(uint64_t size, uint64_t mask)
@@ -3622,6 +3846,7 @@ static long dispatch(struct trapframe *tf)
         return proc_fork(a0, a1, a2, a3, a4, a2);
     case 435:                return sys_clone3(a0, a1);
     case 272:                return proc_unshare(a0);                   /* unshare */
+    case 308:                return sys_setns((long)a0, (uint32_t)a1);  /* setns */
     case 322:                return sys_execveat((long)(int)a0, a1, a2, a3, (int)a4);
     case 434:                return sys_pidfd_open((int)a0, (unsigned)a1);
     case 424:                return sys_pidfd_send_signal((int)a0, (int)a1, a2, (unsigned)a3);
@@ -3685,12 +3910,20 @@ static long dispatch(struct trapframe *tf)
     case 328:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 1);
     case 326:                return sys_copy_file_range((long)a0, a1, (long)a2, a3, a4, (unsigned)a5);
     case 285:                return sys_fallocate((long)a0, (int)a1, (int64_t)a2, (int64_t)a3);
-    case 188: case 191: case 194: case 197:     /* setxattr getxattr listxattr removexattr */
-        return sys_xattr_path(a0, 0);
-    case 189: case 192: case 195: case 198:     /* the l* forms */
-        return sys_xattr_path(a0, 1);
-    case 190: case 193: case 196: case 199:     /* the f* forms */
-        return sys_xattr_fd((long)a0);
+    case 188: case 189:      /* setxattr, lsetxattr */
+        return do_setxattr(AT_FDCWD, a0, tf->rax == 189 ? AT_SYMLINK_NOFOLLOW : 0, a1, a2, a3, (int)a4);
+    case 190:                return do_setxattr((long)(int)a0, 0, 0, a1, a2, a3, (int)a4);
+    case 191: case 192:      /* getxattr, lgetxattr */
+        return do_getxattr(AT_FDCWD, a0, tf->rax == 192 ? AT_SYMLINK_NOFOLLOW : 0, a1, a2, a3);
+    case 193:                return do_getxattr((long)(int)a0, 0, 0, a1, a2, a3);
+    case 194: case 195:      /* listxattr, llistxattr */
+        return do_listxattr(AT_FDCWD, a0, tf->rax == 195 ? AT_SYMLINK_NOFOLLOW : 0, a1, a2);
+    case 196:                return do_listxattr((long)(int)a0, 0, 0, a1, a2);
+    case 197: case 198:      /* removexattr, lremovexattr */
+        return do_removexattr(AT_FDCWD, a0, tf->rax == 198 ? AT_SYMLINK_NOFOLLOW : 0, a1);
+    case 199:                return do_removexattr((long)(int)a0, 0, 0, a1);
+    case 463: case 464: case 465: case 466:     /* setxattrat getxattrat listxattrat removexattrat */
+        return xattr_at((int)tf->rax, (long)(int)a0, a1, (unsigned)a2, a3, a4, a5);
     case SYS_setpgid:        return sys_setpgid((long)a0, (long)a1);
     case SYS_getpgid:        return sys_getpgid((long)a0);
     case SYS_getpgrp:        return current->pgid;
@@ -3927,9 +4160,9 @@ static long dispatch(struct trapframe *tf)
     case SYS_prlimit64:      return sys_prlimit((int)a0, (int)a1, a2, a3);
     case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
     case SYS_uname:          return sys_uname(a0);
-    case 170:                return capable(CAP_SYS_ADMIN) ? set_name65(hostname, a0, a1) : -EPERM;   /* sethostname */
+    case 170:                return capable(CAP_SYS_ADMIN) ? set_name65(ns_of(current, NS_UTS)->uts.host, a0, a1) : -EPERM;   /* sethostname */
     case 103:                return sys_syslog((int)a0, a1, (int)a2);
-    case 171:                return capable(CAP_SYS_ADMIN) ? set_name65(domainname, a0, a1) : -EPERM; /* setdomainname */
+    case 171:                return capable(CAP_SYS_ADMIN) ? set_name65(ns_of(current, NS_UTS)->uts.domain, a0, a1) : -EPERM; /* setdomainname */
     case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
     case SYS_time:           return sys_time(a0);
     case SYS_getrandom:      return sys_getrandom(a0, a1, (unsigned)a2);

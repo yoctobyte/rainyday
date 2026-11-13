@@ -16,6 +16,7 @@
 #include "kprintf.h"
 #include "panic.h"
 #include "lib/string.h"
+#include "ns.h"
 
 #define O_RDONLY   0
 #define O_WRONLY   1
@@ -53,18 +54,34 @@ struct mqueue {
     int notify_tgid;                    /* 0: nobody */
     int notify_how, notify_sig;
     uint64_t notify_value;
+    int *count;                         /* its namespace's count of queues */
 };
 
 struct mq_attr_k {
     int64_t flags, maxmsg, msgsize, curmsgs, pad[4];
 };
 
-static struct inode *mqroot;
-static int queues;
+/* each IPC namespace has its own queues: the first one's are here */
+static struct inode *first_root;
+static int first_queues;
 
+/* the current process's IPC namespace's directory of queues, and count */
+static struct inode *root(void)
+{
+    struct inode *r = ns_of(current, NS_IPC)->ipc.mqroot;
+    return r ? r : first_root;
+}
+
+static int *queue_count(void)
+{
+    struct ns *ns = ns_of(current, NS_IPC);
+    return ns->ipc.mqroot ? &ns->ipc.mqueues : &first_queues;
+}
+
+/* what mounting mqueue shows */
 struct inode *mqueue_root(void)
 {
-    return mqroot;
+    return root();
 }
 
 static long status(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
@@ -72,10 +89,33 @@ static void gone(struct inode *ip);
 
 void mqueue_init(void)
 {
-    mqroot = fs_instance();
-    if (!mqroot)
+    first_root = mqueue_new_root();
+    if (!first_root)
         panic("mqueue: out of memory");
-    mqroot->mode = S_IFDIR | 01777;
+}
+
+/* a new IPC namespace's (empty) directory of queues */
+struct inode *mqueue_new_root(void)
+{
+    struct inode *r = fs_instance();
+    if (r)
+        r->mode = S_IFDIR | 01777;
+    return r;
+}
+
+/* an IPC namespace ends: its queues are unlinked (each goes with its last
+   descriptor). Still mounted somewhere, they all stay. */
+void mqueue_root_free(struct inode *r)
+{
+    if (!r || r->covers)
+        return;
+    cred_kernel(1);
+    while (r->children)
+        if (fs_unlink(r, r->children->name) < 0)
+            break;
+    cred_kernel(0);
+    if (!r->children)
+        kfree(r);
 }
 
 /* ---- the files ---- */
@@ -117,7 +157,7 @@ static void gone(struct inode *ip)
     ip->priv = 0;
     ip->rw = 0;
     ip->gone = 0;
-    queues--;
+    (*q->count)--;
 }
 
 /* "name" as the kernel gets it (glibc drops the leading slash) */
@@ -154,7 +194,8 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr)
     int acc = oflag & 3;
     if (acc == 3)
         return -EINVAL;
-    if (fs_lookup(mqroot, name, &ip) == 0) {
+    struct inode *dir = root();
+    if (fs_lookup(dir, name, &ip) == 0) {
         if ((oflag & O_CREAT) && (oflag & O_EXCL))
             return -EEXIST;
         if (!mq_of(ip))
@@ -176,24 +217,25 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr)
             if (a.maxmsg > HARD_MSG || a.msgsize > HARD_MSGSIZE || (big && !capable(CAP_SYS_RESOURCE)))
                 return -EINVAL;
         }
-        if (queues >= QUEUES_MAX && !capable(CAP_SYS_RESOURCE))
+        if (*queue_count() >= QUEUES_MAX && !capable(CAP_SYS_RESOURCE))
             return -ENOSPC;
-        if ((r = may(mqroot, 3)) < 0)
+        if ((r = may(dir, 3)) < 0)
             return r;
         struct mqueue *q = kzalloc(sizeof *q);
         if (!q)
             return -ENOMEM;
         q->maxmsg = a.maxmsg;
         q->msgsize = a.msgsize;
-        if (fs_create(mqroot, name, S_IFREG | (mode & 0777 & ~p->umask), &ip) < 0) {
+        if (fs_create(dir, name, S_IFREG | (mode & 0777 & ~p->umask), &ip) < 0) {
             kfree(q);
             return -ENOMEM;
         }
-        cred_new_inode(mqroot, ip);
+        cred_new_inode(dir, ip);
         ip->priv = q;
         ip->rw = status;
         ip->gone = gone;
-        queues++;
+        q->count = queue_count();
+        (*q->count)++;
     }
     struct file *f = kzalloc(sizeof *f);
     if (!f)
@@ -215,7 +257,7 @@ long sys_mq_unlink(uint64_t uname)
     int r = name_ok(uname, name);
     if (r < 0)
         return r;
-    return fs_unlink(mqroot, name);
+    return fs_unlink(root(), name);
 }
 
 /* ---- sending and receiving ---- */

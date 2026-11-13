@@ -21,6 +21,7 @@
 #include "lib/string.h"
 #include "mm.h"
 #include "arch/x86_64/tsc.h"
+#include "ns.h"
 
 extern uint64_t boot_epoch;
 
@@ -128,10 +129,21 @@ struct undo {
     int16_t adj[];
 };
 
-static struct shm shms[NSHM];
-static struct semset sems[NSEM];
-static struct msq msqs[NMSQ];
-static struct undo *undos;
+/* what one IPC namespace holds (ns.c makes and ends them) */
+struct ipc_space {
+    struct shm shms[NSHM];
+    struct semset sems[NSEM];
+    struct msq msqs[NMSQ];
+    struct undo *undos;
+};
+static struct ipc_space first_space;    /* the first namespace's */
+
+/* the current process's IPC namespace's */
+static struct ipc_space *ipc(void)
+{
+    struct ipc_space *sp = ns_of(current, NS_IPC)->ipc.space;
+    return sp ? sp : &first_space;
+}
 static int ipc_chan;                    /* every change wakes this */
 
 static int64_t wall(void)
@@ -225,17 +237,17 @@ static int shm_nattch(struct shm *s);
 static void shm_sweep(void)
 {
     for (int i = 0; i < NSHM; i++)
-        if (shms[i].p.used && (shms[i].p.mode & SHM_DEST) && !shm_nattch(&shms[i]))
-            shms[i].p.used = 0;
+        if (ipc()->shms[i].p.used && (ipc()->shms[i].p.mode & SHM_DEST) && !shm_nattch(&ipc()->shms[i]))
+            ipc()->shms[i].p.used = 0;
 }
 
 static struct shm *shm_get(int id)
 {
     shm_sweep();
     int i = id < 0 ? -1 : id % NSHM;
-    if (i < 0 || !shms[i].p.used || shms[i].p.seq != id / NSHM)
+    if (i < 0 || !ipc()->shms[i].p.used || ipc()->shms[i].p.seq != id / NSHM)
         return 0;
-    return &shms[i];
+    return &ipc()->shms[i];
 }
 
 /* attachments: the regions mapping it, one per address space */
@@ -263,7 +275,7 @@ long sys_shmget(int32_t key, uint64_t size, int flag)
     shm_sweep();
     if (key != IPC_PRIVATE)
         for (int i = 0; i < NSHM; i++) {
-            struct shm *s = &shms[i];
+            struct shm *s = &ipc()->shms[i];
             if (!s->p.used || s->p.key != key || (s->p.mode & SHM_DEST))
                 continue;
             if ((flag & IPC_CREAT) && (flag & IPC_EXCL))
@@ -279,7 +291,7 @@ long sys_shmget(int32_t key, uint64_t size, int flag)
     if (size < 1 || size > SHMMAX)
         return -EINVAL;
     for (int i = 0; i < NSHM; i++) {
-        struct shm *s = &shms[i];
+        struct shm *s = &ipc()->shms[i];
         if (s->p.used)
             continue;
         char name[32];
@@ -343,7 +355,7 @@ long sys_shmdt(uint64_t addr)
     if (!v || v->start != addr || v->off != 0 || !v->ip)
         return -EINVAL;
     for (int i = 0; i < NSHM; i++) {
-        struct shm *s = &shms[i];
+        struct shm *s = &ipc()->shms[i];
         if (s->p.used && s->keep == v->ip) {
             uvm_remove(current, addr, addr + PAGE_ROUND_UP(s->size));
             s->dtime = wall();
@@ -390,7 +402,7 @@ long sys_shmctl(int id, int cmd, void *buf)
         memcpy(buf, info, sizeof info);
         int top = 0;
         for (int i = 0; i < NSHM; i++)
-            if (shms[i].p.used)
+            if (ipc()->shms[i].p.used)
                 top = i;
         return top;
     }
@@ -399,10 +411,10 @@ long sys_shmctl(int id, int cmd, void *buf)
         int top = 0;
         shm_sweep();
         for (int i = 0; i < NSHM; i++)
-            if (shms[i].p.used) {
+            if (ipc()->shms[i].p.used) {
                 info[0]++;
-                info[1] += PAGE_ROUND_UP(shms[i].size) / PAGE_SIZE;
-                info[2] += PAGE_ROUND_UP(shms[i].size) / PAGE_SIZE;
+                info[1] += PAGE_ROUND_UP(ipc()->shms[i].size) / PAGE_SIZE;
+                info[2] += PAGE_ROUND_UP(ipc()->shms[i].size) / PAGE_SIZE;
                 top = i;
             }
         memcpy(buf, info, sizeof info);
@@ -410,11 +422,11 @@ long sys_shmctl(int id, int cmd, void *buf)
     }
     if (cmd == SHM_STAT || cmd == SHM_STAT_ANY) {
         shm_sweep();
-        if (id < 0 || id >= NSHM || !shms[id].p.used)
+        if (id < 0 || id >= NSHM || !ipc()->shms[id].p.used)
             return -EINVAL;
-        if (cmd == SHM_STAT && !allowed(&shms[id].p, 4))
+        if (cmd == SHM_STAT && !allowed(&ipc()->shms[id].p, 4))
             return -EACCES;
-        return shm_stat(&shms[id], id, buf, 1);
+        return shm_stat(&ipc()->shms[id], id, buf, 1);
     }
     struct shm *s = shm_get(id);
     if (!s)
@@ -453,15 +465,15 @@ long sys_shmctl(int id, int cmd, void *buf)
 static struct semset *sem_get(int id)
 {
     int i = id < 0 ? -1 : id % NSEM;
-    if (i < 0 || !sems[i].p.used || sems[i].p.seq != id / NSEM)
+    if (i < 0 || !ipc()->sems[i].p.used || ipc()->sems[i].p.seq != id / NSEM)
         return 0;
-    return &sems[i];
+    return &ipc()->sems[i];
 }
 
 /* the undo records of a set go when it does */
 static void undo_forget(int semid)
 {
-    for (struct undo **pp = &undos; *pp;) {
+    for (struct undo **pp = &ipc()->undos; *pp;) {
         struct undo *u = *pp;
         if (u->semid == semid) {
             *pp = u->next;
@@ -475,7 +487,7 @@ static void undo_forget(int semid)
 /* SETVAL and SETALL start the adjustments of a semaphore over */
 static void undo_clear(int semid, int num)
 {
-    for (struct undo *u = undos; u; u = u->next)
+    for (struct undo *u = ipc()->undos; u; u = u->next)
         if (u->semid == semid) {
             if (num < 0)
                 memset(u->adj, 0, (size_t)u->nsems * sizeof u->adj[0]);
@@ -486,7 +498,7 @@ static void undo_clear(int semid, int num)
 
 static struct undo *undo_for(int semid, int nsems)
 {
-    for (struct undo *u = undos; u; u = u->next)
+    for (struct undo *u = ipc()->undos; u; u = u->next)
         if (u->semid == semid && u->tgid == current->tgid)
             return u;
     struct undo *u = kzalloc(sizeof *u + (size_t)nsems * sizeof u->adj[0]);
@@ -495,8 +507,8 @@ static struct undo *undo_for(int semid, int nsems)
     u->tgid = current->tgid;
     u->semid = semid;
     u->nsems = nsems;
-    u->next = undos;
-    undos = u;
+    u->next = ipc()->undos;
+    ipc()->undos = u;
     return u;
 }
 
@@ -504,7 +516,7 @@ long sys_semget(int32_t key, int nsems, int flag)
 {
     if (key != IPC_PRIVATE)
         for (int i = 0; i < NSEM; i++) {
-            struct semset *s = &sems[i];
+            struct semset *s = &ipc()->sems[i];
             if (!s->p.used || s->p.key != key)
                 continue;
             if ((flag & IPC_CREAT) && (flag & IPC_EXCL))
@@ -520,7 +532,7 @@ long sys_semget(int32_t key, int nsems, int flag)
     if (nsems <= 0 || nsems > SEMMSL)
         return -EINVAL;
     for (int i = 0; i < NSEM; i++) {
-        struct semset *s = &sems[i];
+        struct semset *s = &ipc()->sems[i];
         if (s->p.used)
             continue;
         struct ksem *k = kzalloc((size_t)nsems * sizeof *k);
@@ -675,10 +687,10 @@ long sys_semctl(int id, int num, int cmd, uint64_t arg)
         int32_t info[10] = { 0, 0, NSEM, NSEM * SEMMSL, NSEM * SEMMSL, 0, SEMMSL, SEMOPM, SEMVMX, SEMVMX };
         int top = 0, used = 0, total = 0;
         for (int i = 0; i < NSEM; i++)
-            if (sems[i].p.used) {
+            if (ipc()->sems[i].p.used) {
                 top = i;
                 used++;
-                total += sems[i].nsems;
+                total += ipc()->sems[i].nsems;
             }
         if (cmd == SEM_INFO) {
             info[5] = used;             /* semusz */
@@ -688,12 +700,12 @@ long sys_semctl(int id, int num, int cmd, uint64_t arg)
         return top;
     }
     if (cmd == SEM_STAT || cmd == SEM_STAT_ANY) {
-        if (id < 0 || id >= NSEM || !sems[id].p.used)
+        if (id < 0 || id >= NSEM || !ipc()->sems[id].p.used)
             return -EINVAL;
-        if (cmd == SEM_STAT && !allowed(&sems[id].p, 4))
+        if (cmd == SEM_STAT && !allowed(&ipc()->sems[id].p, 4))
             return -EACCES;
-        sem_stat(&sems[id], buf);
-        return make_id(&sems[id].p, id, NSEM);
+        sem_stat(&ipc()->sems[id], buf);
+        return make_id(&ipc()->sems[id].p, id, NSEM);
     }
     struct semset *s = sem_get(id);
     if (!s)
@@ -769,7 +781,7 @@ long sys_semctl(int id, int num, int cmd, uint64_t arg)
 void ipc_exit(int tgid)
 {
     int changed = 0;
-    for (struct undo **pp = &undos; *pp;) {
+    for (struct undo **pp = &ipc()->undos; *pp;) {
         struct undo *u = *pp;
         if (u->tgid != tgid) {
             pp = &u->next;
@@ -796,16 +808,16 @@ void ipc_exit(int tgid)
 static struct msq *msq_get(int id)
 {
     int i = id < 0 ? -1 : id % NMSQ;
-    if (i < 0 || !msqs[i].p.used || msqs[i].p.seq != id / NMSQ)
+    if (i < 0 || !ipc()->msqs[i].p.used || ipc()->msqs[i].p.seq != id / NMSQ)
         return 0;
-    return &msqs[i];
+    return &ipc()->msqs[i];
 }
 
 long sys_msgget(int32_t key, int flag)
 {
     if (key != IPC_PRIVATE)
         for (int i = 0; i < NMSQ; i++) {
-            struct msq *q = &msqs[i];
+            struct msq *q = &ipc()->msqs[i];
             if (!q->p.used || q->p.key != key)
                 continue;
             if ((flag & IPC_CREAT) && (flag & IPC_EXCL))
@@ -817,7 +829,7 @@ long sys_msgget(int32_t key, int flag)
     if (key != IPC_PRIVATE && !(flag & IPC_CREAT))
         return -ENOENT;
     for (int i = 0; i < NMSQ; i++) {
-        struct msq *q = &msqs[i];
+        struct msq *q = &ipc()->msqs[i];
         if (q->p.used)
             continue;
         perm_init(&q->p, key, flag);
@@ -971,24 +983,24 @@ long sys_msgctl(int id, int cmd, void *buf)
         int32_t info[8] = { 0, 0, MSGMAX, MSGMNB, NMSQ, 0, 0, 0 };
         int top = 0;
         for (int i = 0; i < NMSQ; i++)
-            if (msqs[i].p.used) {
+            if (ipc()->msqs[i].p.used) {
                 top = i;
                 if (cmd == MSG_INFO) {
                     info[0]++;                          /* msgpool: queues in use */
-                    info[1] += (int32_t)msqs[i].qnum;   /* msgmap: messages */
-                    info[6] += (int32_t)msqs[i].cbytes; /* msgtql: bytes */
+                    info[1] += (int32_t)ipc()->msqs[i].qnum;   /* msgmap: messages */
+                    info[6] += (int32_t)ipc()->msqs[i].cbytes; /* msgtql: bytes */
                 }
             }
         memcpy(buf, info, sizeof info);
         return top;
     }
     if (cmd == MSG_STAT || cmd == MSG_STAT_ANY) {
-        if (id < 0 || id >= NMSQ || !msqs[id].p.used)
+        if (id < 0 || id >= NMSQ || !ipc()->msqs[id].p.used)
             return -EINVAL;
-        if (cmd == MSG_STAT && !allowed(&msqs[id].p, 4))
+        if (cmd == MSG_STAT && !allowed(&ipc()->msqs[id].p, 4))
             return -EACCES;
-        msq_stat(&msqs[id], buf);
-        return make_id(&msqs[id].p, id, NMSQ);
+        msq_stat(&ipc()->msqs[id], buf);
+        return make_id(&ipc()->msqs[id].p, id, NMSQ);
     }
     struct msq *q = msq_get(id);
     if (!q)
@@ -1024,4 +1036,33 @@ long sys_msgctl(int id, int cmd, void *buf)
         return 0;
     }
     return -EINVAL;
+}
+
+/* ---- namespaces ---- */
+
+struct ipc_space *ipc_space_new(void)
+{
+    return kzalloc(sizeof(struct ipc_space));
+}
+
+/* an IPC namespace ends (nobody is in it): everything in it goes, as by
+   IPC_RMID; a segment still mapped somewhere stays until it is detached */
+void ipc_space_free(struct ipc_space *sp)
+{
+    for (int i = 0; i < NSHM; i++)
+        if (sp->shms[i].p.used && !(sp->shms[i].p.mode & SHM_DEST))
+            inode_drop(sp->shms[i].keep);
+    for (int i = 0; i < NSEM; i++)
+        if (sp->sems[i].p.used)
+            kfree(sp->sems[i].sems);
+    for (int i = 0; i < NMSQ; i++)
+        for (struct msg *m = sp->msqs[i].head, *nx; m; m = nx) {
+            nx = m->next;
+            kfree(m);
+        }
+    for (struct undo *u = sp->undos, *nx; u; u = nx) {
+        nx = u->next;
+        kfree(u);
+    }
+    kfree(sp);
 }

@@ -8,6 +8,9 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-root.XXXXXX")
+# the work dir (a disk image of hundreds of MB) goes when the run ends;
+# KEEP=1 keeps it, to look at afterwards
+[[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 tree=$work/tree
 mkdir -p "$tree/bin" "$tree/sbin" "$tree/etc" "$tree/dev" "$tree/proc" "$tree/tmp" "$tree/root"
 cp "$bb" "$tree/bin/busybox"
@@ -40,4 +43,4 @@ echo "--- e2fsck -fn:"
 e2fsck -fn "$work/disk.img" 2>&1 | tail -3
 echo "--- debugfs:"
 debugfs -R "cat /root-written.txt" "$work/disk.img" 2>/dev/null
-echo "work dir $work"
+if [[ ${KEEP:-} == 1 ]]; then echo "work dir $work (kept)"; fi

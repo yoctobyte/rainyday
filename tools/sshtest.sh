@@ -5,6 +5,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-ssh.XXXXXX")
+# the work dir goes when the run ends; KEEP=1 keeps it, to look at afterwards
+[[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 mkdir -p "$work/db"
 tar -xzf "$HOME/gibix/payload-hi/dropbear.tgz" -C "$work/db"

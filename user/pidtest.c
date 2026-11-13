@@ -222,8 +222,7 @@ int main(int argc, char **argv)
 
     /* unshare */
     check("unshare files", unshare(CLONE_FILES | CLONE_FS) == 0);
-    check("unshare newns", geteuid() != 0 || (unshare(CLONE_NEWUTS) == -1 && errno == EINVAL) ||
-                           getenv("ON_LINUX"));
+    /* (namespaces: nstest) */
 
     if (!bad)
         printf("pidtest: ok\n");

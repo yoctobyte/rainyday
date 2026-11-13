@@ -30,6 +30,15 @@ struct fs_ops {
     long (*read)(struct inode *ip, uint64_t off, void *buf, uint64_t n);
     long (*write)(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
     int (*truncate)(struct inode *ip, uint64_t size);
+    /* free the blocks wholly inside [off, off + len) and zero the rest of
+       it (within the file); zero_range: the extent-file only mode too */
+    int (*punch)(struct inode *ip, uint64_t off, uint64_t len, int zero_range);
+    /* extended attributes, by full name ("user.x"): get (size 0: its
+       length; -ENODATA, -ERANGE), set (val 0: remove; flags XATTR_CREATE,
+       XATTR_REPLACE), list (the names, NUL after each) */
+    long (*getxattr)(struct inode *ip, const char *name, void *buf, size_t size);
+    int (*setxattr)(struct inode *ip, const char *name, const void *val, size_t size, int flags);
+    long (*listxattr)(struct inode *ip, char *buf, size_t size);
     void (*changed)(struct inode *ip);  /* mode or times changed: write it back */
     void (*released)(struct inode *ip); /* the last open file closed */
     /* the frame holding page index of the file (cached; 0 past the end) */
@@ -80,6 +89,13 @@ struct inode {
     int opens;                  /* open files */
     int writers;                /* of them, open for writing (a regular file) */
     int execs;                  /* address spaces running it: no writing (ETXTBSY) */
+    struct xattr *xattrs;       /* a RAM file's extended attributes (fs/xattr.c) */
+    int nosec;                  /* known to carry no security.capability */
+    struct pacl *acl[2];        /* its POSIX ACLs, access and default, once read (fs/acl.c) */
+    uint8_t acl_known;          /* which of them were read (bit 1 << type) */
+    /* a /proc magic link (/proc/<pid>/ns/uts): followed, it is this
+       inode, not the path its text says */
+    struct inode *(*magic)(struct inode *link);
     struct inode *mounted;      /* a mount point: the mounted root */
     struct inode *covers;       /* a mounted root: its mount point */
 };
@@ -153,6 +169,49 @@ int fs_unlink(struct inode *cwd, const char *path);
 int fs_symlink(struct inode *cwd, const char *path, const char *target);
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
+#define XATTR_CREATE    1
+#define XATTR_REPLACE   2
+#define XATTR_NAME_MAX  255
+#define XATTR_SIZE_MAX  65536
+#define XATTR_LIST_MAX  65536
+struct xattr;
+int xattr_ns(const char *name);
+long xattr_get(struct inode *ip, const char *name, void *buf, size_t size);
+int xattr_set(struct inode *ip, const char *name, const void *val, size_t size, int flags);
+long xattr_list(struct inode *ip, char *buf, size_t size);
+int xattr_anon(const char *name, int write);    /* a pipe's or socket's answer */
+long xattr_get_kernel(struct inode *ip, const char *name, void *buf, size_t size);  /* unchecked */
+void file_kill_privs(struct inode *ip, int chown);  /* written, truncated, chowned */
+int mount_keeps_xattrs(struct inode *ip);    /* a RAM filesystem that keeps them (tmpfs) */
+int xattr_store(struct inode *ip, const char *name, const void *val, size_t size);  /* unchecked; val 0 removes */
+
+/* fs/acl.c: POSIX ACLs */
+#define ACL_ACCESS    0
+#define ACL_DEFAULT   1
+#define ACL_USER_OBJ  0x01
+#define ACL_USER      0x02
+#define ACL_GROUP_OBJ 0x04
+#define ACL_GROUP     0x08
+#define ACL_MASK      0x10
+#define ACL_OTHER     0x20
+#define S_UMASK       0x40000000u   /* in a new file's mode: apply the umask (unless a default ACL) */
+struct pacl_entry {
+    uint16_t tag, perm;
+    uint32_t id;
+};
+struct pacl {
+    int n;
+    struct pacl_entry e[];
+};
+int acl_type(const char *name);         /* ACL_ACCESS, ACL_DEFAULT, -1 */
+int acl_permission(struct inode *ip, int mask);     /* -EAGAIN: none, the mode decides */
+uint32_t acl_new_mode(struct inode *dir, uint32_t mode);
+void acl_inherit(struct inode *dir, struct inode *ip);
+void acl_chmod(struct inode *ip);
+long acl_xattr_get(struct inode *ip, int type, void *buf, size_t size);
+int acl_xattr_set(struct inode *ip, int type, const void *val, size_t size);
+int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range);   /* -EOPNOTSUPP */
+uint64_t fs_resident(struct inode *ip);  /* a RAM file's pages that exist */
 int fs_truncate(struct inode *ip, uint64_t size);
 int fs_path(struct inode *dir, char *buf, size_t n);   /* the absolute path of a directory */
 int fs_name(struct inode *ip, char *buf, size_t n);    /* any inode's path, if it has one */

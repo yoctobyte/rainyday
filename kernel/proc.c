@@ -23,6 +23,7 @@ extern const char *trace_name;     /* syscall.c */
 #include "arch/x86_64/trap.h"
 #include "arch/x86_64/layout.h"
 #include "arch/x86_64/x86.h"
+#include "ns.h"
 
 struct proc procs[NPROC];
 struct proc *current;
@@ -211,6 +212,7 @@ static void proc_free(struct proc *p)
     procfs_remove(p->pid);
     fdt_put(p->fdt);
     p->fdt = 0;
+    ns_exit(p);
     sighand_put(p->sighand);
     p->sighand = 0;
     kfree(p->kstack);
@@ -962,8 +964,9 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
                uint64_t pidfd)
 {
     struct proc *p = current, *l = proc_leader(current);
-    if (flags & CLONE_NEWS)
-        return -EINVAL;
+    int nr = ns_clone_check(flags);
+    if (nr < 0)
+        return nr;
     if ((flags & CLONE_PIDFD) && ((flags & CLONE_THREAD) || !uvm_range_ok(p, pidfd, 4)))
         return (flags & CLONE_THREAD) ? -EINVAL : -EFAULT;
     if ((flags & CLONE_THREAD) && !(flags & CLONE_SIGHAND))
@@ -1006,7 +1009,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     } else {
         c->sighand = sighand_copy(p->sighand);
     }
-    if (!c->fdt || !c->sighand) {
+    if (!c->fdt || !c->sighand || ns_fork(c, p, flags) < 0) {
         vm_switch(p->mm->pml4);
         mm_put(c->mm);
         proc_free(c);
@@ -1110,10 +1113,11 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
 long proc_unshare(uint64_t flags)
 {
     struct proc *p = current;
-    if (flags & CLONE_NEWS)
-        return -EINVAL;
+    int nr = ns_clone_check(flags);
+    if (nr < 0)
+        return nr;
     if (flags & ~(uint64_t)(CLONE_FILES | CLONE_FS | CLONE_SYSVSEM | CLONE_VM | CLONE_SIGHAND |
-                            CLONE_THREAD))
+                            CLONE_THREAD | CLONE_NEWS))
         return -EINVAL;
     if (flags & (CLONE_VM | CLONE_SIGHAND | CLONE_THREAD)) {
         int threads = 0;
@@ -1124,6 +1128,8 @@ long proc_unshare(uint64_t flags)
             ((flags & CLONE_SIGHAND) && p->sighand->refs > 1))
             return -EINVAL;
     }
+    if ((nr = ns_unshare(flags)) < 0)
+        return nr;
     if ((flags & CLONE_FILES) && p->fdt->refs > 1) {
         struct fdtable *t = fdt_copy(p->fdt);
         if (!t)
@@ -1272,6 +1278,8 @@ static long do_exec(struct proc *p, struct inode *dir, struct inode *given, cons
         r = -ETXTBSY;
         goto out;
     }
+    if ((r = cred_exec_check(p, ip)) < 0)
+        goto out;
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
     struct mm *old = p->mm;

@@ -9,6 +9,9 @@ set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-alpine.XXXXXX")
+# the work dir (a disk image of hundreds of MB) goes when the run ends;
+# KEEP=1 keeps it, to look at afterwards
+[[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 tree=$work/tree
 cp -a "$src" "$tree"
 cat > "$tree/etc/inittab" <<'EOF'
@@ -77,4 +80,4 @@ echo "qemu status $?"
 tr -d '\r' < "$work/console" | sed -n '/root is/,$p' | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g'
 echo "--- e2fsck -fn:"
 e2fsck -fn "$work/disk.img" 2>&1 | tail -1
-echo "work dir $work"
+if [[ ${KEEP:-} == 1 ]]; then echo "work dir $work (kept)"; fi

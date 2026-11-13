@@ -180,6 +180,12 @@ static int walk(struct inode *cwd, const char *path, int want_parent, int depth,
             /* follow: resolve the target relative to the directory holding it */
             if (depth >= SYMLINK_DEPTH)
                 return -ELOOP;
+            if (next->magic) {
+                if (!(next = next->magic(next)))
+                    return -ENOENT;
+                ip = next;
+                continue;
+            }
             char gbuf[256];
             const char *target = next->link;
             if (next->gen) {
@@ -203,6 +209,7 @@ int fs_lookup(struct inode *cwd, const char *path, struct inode **out)
 static void owned(struct inode *dir, struct inode *ip, const char *name, size_t len)
 {
     cred_new_inode(dir, ip);
+    acl_inherit(dir, ip);
     if (ip->ops && ip->ops->changed)
         ip->ops->changed(ip);
     fsn_child(dir, FSN_CREATE, name, len, ip, 0);
@@ -237,6 +244,7 @@ int fs_create(struct inode *cwd, const char *path, uint32_t mode, struct inode *
     }
     if ((r = may(dir, 3)) < 0)
         return r;
+    mode = acl_new_mode(dir, mode);
     if (dir->ops) {
         r = dir->ops->create(dir, name, len, mode, 0, 0, out);
         if (r == 0)
@@ -457,6 +465,41 @@ int fs_truncate(struct inode *ip, uint64_t size)
                PAGE_SIZE - size % PAGE_SIZE);
     ip->size = size;
     return 0;
+}
+
+/* fallocate's FALLOC_FL_PUNCH_HOLE: whole pages go (a hole reads as
+   zeros), the parts of others are zeroed. A RAM file has no ZERO_RANGE,
+   as tmpfs has none. */
+int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
+{
+    if (ip->ops)
+        return ip->ops->punch ? ip->ops->punch(ip, off, len, zero_range) : -EOPNOTSUPP;
+    if (zero_range)
+        return -EOPNOTSUPP;
+    if (off >= ip->size)
+        return 0;
+    uint64_t end = len > ip->size - off ? ip->size : off + len;
+    for (uint64_t pg = off / PAGE_SIZE; pg * PAGE_SIZE < end && pg < ip->npages; pg++) {
+        if (!ip->pages[pg])
+            continue;
+        uint64_t lo = pg * PAGE_SIZE < off ? off - pg * PAGE_SIZE : 0;
+        uint64_t hi = (pg + 1) * PAGE_SIZE > end ? end - pg * PAGE_SIZE : PAGE_SIZE;
+        if (lo == 0 && hi == PAGE_SIZE) {
+            frame_free(ip->pages[pg]);  /* (a program mapping it keeps its own) */
+            ip->pages[pg] = 0;
+        } else {
+            memset((char *)P2V(ip->pages[pg]) + lo, 0, hi - lo);
+        }
+    }
+    return 0;
+}
+
+uint64_t fs_resident(struct inode *ip)
+{
+    uint64_t n = 0;
+    for (uint64_t i = 0; i < ip->npages; i++)
+        n += ip->pages[i] != 0;
+    return n;
 }
 
 int fs_path(struct inode *dir, char *buf, size_t n)
@@ -805,7 +848,7 @@ int fs_mknod(struct inode *cwd, const char *path, uint32_t mode, uint32_t rdev)
         int pr = may(dir, 3);
         if (pr < 0)
             return pr;
-        pr = dir->ops->create(dir, name, len, mode, rdev, 0, &ip);
+        pr = dir->ops->create(dir, name, len, acl_new_mode(dir, mode), rdev, 0, &ip);
         if (pr == 0)
             owned(dir, ip, name, len);
         return pr;

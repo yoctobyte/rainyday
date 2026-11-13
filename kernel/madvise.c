@@ -119,12 +119,20 @@ static long advise_region(struct proc *p, struct vma *v, uint64_t lo, uint64_t h
             return -EINVAL;
         discard(p, lo, hi);
         return 0;
-    case MADV_REMOVE:
+    case MADV_REMOVE: {
+        /* a hole punched in the file under a shared writable mapping; its
+           pages here go, and fault in again as zeros (another process that
+           maps them keeps the pages it has) */
         if (!v->ip)
             return -EINVAL;
-        if (!v->shared)
+        if (!v->shared || !(v->prot & PROT_WRITE))
             return -EACCES;
-        return -EOPNOTSUPP;             /* (no holes are punched in files yet) */
+        int r = fs_punch(v->ip, v->off + (lo - v->start), hi - lo, 0);
+        if (r < 0)
+            return r;
+        discard(p, lo, hi);
+        return 0;
+    }
     case MADV_WIPEONFORK:
         if (!anon_private(v))
             return -EINVAL;

@@ -89,6 +89,21 @@ static struct mount *mount_of(struct inode *ip)
     return 0;
 }
 
+/* xattrs on a RAM filesystem: tmpfs (and the RAM root) keeps them; the
+   kernel's own filesystems do not */
+int mount_keeps_xattrs(struct inode *ip)
+{
+    if (ip->sb)
+        return 0;
+    struct inode *own[] = { procroot, sysroot, ptsroot };
+    for (unsigned i = 0; i < sizeof own / sizeof own[0]; i++)
+        if (own[i] && own[i]->dev == ip->dev)
+            return 0;
+    struct mount *m = mount_of(ip);     /* (ramfs, as such, keeps none) */
+    return !m || ((types[m->type].kind == K_TMPFS || types[m->type].kind == K_DEVTMPFS) &&
+                  types[m->type].magic != 0x858458F6);
+}
+
 static int attach(struct inode *where, struct inode *root, int type, const char *src, int ro)
 {
     struct mount *m = 0;

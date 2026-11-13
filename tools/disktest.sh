@@ -12,6 +12,9 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 bs=${3:-1024}
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-disk.XXXXXX")
+# the work dir (a disk image of hundreds of MB) goes when the run ends;
+# KEEP=1 keeps it, to look at afterwards
+[[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/tree/sub"
 echo "hello from the host" > "$work/tree/hello.txt"
 head -c 5000000 /dev/urandom > "$work/tree/big.bin"
@@ -22,6 +25,9 @@ ln -s hello.txt "$work/tree/link"
 mkdir -p "$work/tree/bigdir"           # big enough for a hashed index (ext3/ext4)
 for i in $(seq 1 300); do echo "$i" > "$work/tree/bigdir/file-with-a-longer-name-$i"; done
 want=$(sha256sum < "$work/tree/big.bin" | cut -c1-16)
+# an extended attribute made on the host (mke2fs -d copies it): user/xattrtest.c reads it
+echo x > "$work/tree/xattr.host"
+python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.host", b"made on the host")' "$work/tree/xattr.host" 2> /dev/null
 fstype=${FSTYPE:-ext2}
 opts=()
 [[ $fstype == ext2 ]] && opts=(-O ^dir_index)
@@ -46,7 +52,7 @@ echo "qemu status $?"
 tr -d '\r' < "$work/console" | sed -n '/starting/,$p'
 echo "--- expected sha256 prefix of big.bin: $want"
 echo "--- e2fsck -fn:"
-e2fsck -fn "$work/disk.img" 2>&1 | tail -4
+e2fsck -fn "$work/disk.img" 2>&1 | grep -v "^e2fsck "
 for f in sparse sparse2; do
   debugfs -R "dump /$f $work/$f.guest" "$work/disk.img" 2> /dev/null
   if cmp -s "$work/$f" "$work/$f.guest"; then echo "$f: same as the host's"; else echo "$f: DIFFERS"; fi
@@ -55,4 +61,22 @@ echo "--- debugfs:"
 debugfs -R "cat /new.txt" "$work/disk.img" 2>/dev/null
 debugfs -R "cat /memtest.keep" "$work/disk.img" 2>/dev/null
 debugfs -R "ls -l /newdir" "$work/disk.img" 2>/dev/null | head -5
-echo "work dir $work"
+if debugfs -R "stat /xattr.keep" "$work/disk.img" 2> /dev/null | grep -q Inode; then   # (written by xattrtest)
+  echo "--- xattrs:"
+  debugfs -R "ea_list /xattr.keep" "$work/disk.img" 2> /dev/null | tr -s ' ' | cut -c1-80
+fi
+if debugfs -R "stat /acl.dir" "$work/disk.img" 2> /dev/null | grep -q Inode; then   # (written by acltest)
+  echo "--- ACLs:"
+  for f in /acl.dir /acl.dir/file /acl.dir/sub; do
+    debugfs -R "ea_list $f" "$work/disk.img" 2> /dev/null | tr -s ' ' | cut -c1-100
+  done
+  if sudo -n true 2> /dev/null; then    # as Linux reads them
+    mkdir -p "$work/mnt"
+    if sudo -n mount -o loop,ro "$work/disk.img" "$work/mnt"; then
+      getfacl -n "$work/mnt/acl.dir" "$work/mnt/acl.dir/file" 2> /dev/null | grep -v '^#' | tr '\n' ' '
+      echo
+      sudo -n umount "$work/mnt"
+    fi
+  fi
+fi
+if [[ ${KEEP:-} == 1 ]]; then echo "work dir $work (kept)"; fi

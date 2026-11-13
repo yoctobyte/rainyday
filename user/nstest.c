@@ -1,0 +1,334 @@
+/* Gibux: namespaces, as root. /proc/PID/ns/ names each one a process is
+   in (readlink "uts:[N]", stat's inode N, all on one device); unshare and
+   clone with CLONE_NEWUTS give a process its own host and domain names
+   (not for a process without CAP_SYS_ADMIN), which its children share;
+   setns with a descriptor of /proc/PID/ns/uts goes back, and that
+   descriptor keeps a namespace whose processes are gone; NS_GET_NSTYPE.
+   CLONE_NEWIPC: System V IPC objects and POSIX message queues of its own,
+   the first namespace's unseen and untouched; leaving a namespace makes
+   its SEM_UNDO adjustments there.
+   The host's names are only changed inside a new namespace (checked
+   first). Prints "nstest: ok". */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <mqueue.h>
+#include <sys/ioctl.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define NS_GET_NSTYPE 0xb703
+
+static int bad;
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("nstest: FAIL %s (errno %d)\n", what, errno);
+        fflush(stdout);
+        bad = 1;
+    }
+}
+
+static uint64_t ns_ino(const char *which)
+{
+    char path[64];
+    struct stat st;
+    snprintf(path, sizeof path, "/proc/self/ns/%s", which);
+    return stat(path, &st) == 0 ? (uint64_t)st.st_ino : 0;
+}
+
+static int run(int (*fn)(void *), void *arg)
+{
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(fn(arg));
+    int st;
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 100 + WTERMSIG(st);
+}
+
+static char host[65];
+static uint64_t uts0;
+
+/* in a new namespace for sure: then a name of its own */
+static int own_name(const char *name)
+{
+    if (ns_ino("uts") == uts0 || ns_ino("uts") == 0)
+        return -1;
+    return sethostname(name, strlen(name));
+}
+
+static int unshared(void *arg)
+{
+    (void)arg;
+    if (unshare(CLONE_NEWUTS) < 0)
+        return 1;
+    if (own_name("inner") < 0 || setdomainname("dom", 3) < 0)
+        return 2;
+    struct utsname u;
+    if (uname(&u) < 0 || strcmp(u.nodename, "inner") != 0 || strcmp(u.domainname, "dom") != 0)
+        return 3;
+    char buf[80] = "";
+    int fd = open("/proc/sys/kernel/hostname", O_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof buf) <= 0 || strncmp(buf, "inner\n", 6) != 0)
+        return 4;
+    close(fd);
+    /* a child shares it */
+    uint64_t mine = ns_ino("uts");
+    pid_t c = fork();
+    if (c == 0) {
+        char h[65];
+        _exit(ns_ino("uts") == mine && gethostname(h, sizeof h) == 0 && strcmp(h, "inner") == 0 ? 0 : 1);
+    }
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+        return 5;
+    /* back to the first one */
+    fd = open("/proc/1/ns/uts", O_RDONLY);
+    if (fd < 0)
+        return 6;
+    if (ioctl(fd, NS_GET_NSTYPE) != CLONE_NEWUTS)
+        return 7;
+    if (setns(fd, CLONE_NEWIPC) != -1 || errno != EINVAL)
+        return 8;
+    if (setns(fd, CLONE_NEWUTS) < 0 || ns_ino("uts") != uts0)
+        return 9;
+    char h[65];
+    if (gethostname(h, sizeof h) < 0 || strcmp(h, host) != 0)
+        return 10;
+    int nfd = open("/dev/null", O_RDONLY);
+    if (setns(nfd, 0) != -1 || errno != EINVAL)
+        return 11;
+    return 0;
+}
+
+static int user_may_not(void *arg)
+{
+    (void)arg;
+    if (setgid(1000) || setuid(1000))
+        return 1;
+    if (unshare(CLONE_NEWUTS) != -1 || errno != EPERM)
+        return 2;
+    int fd = open("/proc/self/ns/uts", O_RDONLY);
+    if (fd < 0 || setns(fd, CLONE_NEWUTS) != -1 || errno != EPERM)
+        return 3;
+    return 0;
+}
+
+static key_t key;
+static char mqname[32];
+
+struct msgbuf_t { long type; char text[16]; };
+
+/* in a new IPC namespace: none of the first one's things */
+static int ipc_unshared(void *arg)
+{
+    int semid = *(int *)arg;
+    /* +1 with SEM_UNDO, then leave: given back in the namespace left */
+    struct sembuf op = { 0, 1, SEM_UNDO };
+    if (semop(semid, &op, 1) < 0 || semctl(semid, 0, GETVAL) != 1)
+        return 1;
+    uint64_t before = ns_ino("ipc");
+    if (unshare(CLONE_NEWIPC) < 0)
+        return 2;
+    if (ns_ino("ipc") == before)
+        return 3;
+    if (shmget(key, 0, 0) != -1 || errno != ENOENT)
+        return 4;
+    if (msgget(key, 0) != -1 || errno != ENOENT)
+        return 5;
+    if (semget(key, 0, 0) != -1 || errno != ENOENT)
+        return 6;
+    if (mq_open(mqname, O_RDONLY) != (mqd_t)-1 || errno != ENOENT)
+        return 7;
+    /* its own, by the same names */
+    int q = msgget(key, IPC_CREAT | 0600);
+    struct msgbuf_t m = { 1, "inner" };
+    if (q < 0 || msgsnd(q, &m, sizeof m.text, 0) < 0)
+        return 8;
+    int shm = shmget(key, 4096, IPC_CREAT | 0600);
+    char *mem = shm >= 0 ? shmat(shm, 0, 0) : (char *)-1;
+    if (mem == (char *)-1)
+        return 9;
+    strcpy(mem, "inner");
+    struct mq_attr a = { 0, 4, 32, 0, { 0 } };
+    mqd_t mq = mq_open(mqname, O_RDWR | O_CREAT, 0600, &a);
+    if (mq == (mqd_t)-1 || mq_send(mq, "inner", 6, 0) < 0)
+        return 10;
+    /* back to the first: its things as they were */
+    int fd = open("/proc/1/ns/ipc", O_RDONLY);
+    if (fd < 0 || setns(fd, CLONE_NEWIPC) < 0 || ns_ino("ipc") != before)
+        return 11;
+    int q0 = msgget(key, 0);
+    struct msqid_ds qs;
+    if (q0 < 0 || msgctl(q0, IPC_STAT, &qs) < 0 || qs.msg_qnum != 0)
+        return 12;
+    mqd_t mq0 = mq_open(mqname, O_RDONLY);
+    struct mq_attr a0;
+    if (mq0 == (mqd_t)-1 || mq_getattr(mq0, &a0) < 0 || a0.mq_curmsgs != 0)
+        return 13;
+    return 0;                           /* (its own namespace ends with it) */
+}
+
+static int ipc_cloned(void *arg)
+{
+    (void)arg;
+    return shmget(key, 0, 0) == -1 && errno == ENOENT && msgget(key, 0) == -1 ? 0 : 1;
+}
+
+static void ipc_part(void)
+{
+    key = (key_t)(0x6e730000 + getpid());
+    snprintf(mqname, sizeof mqname, "/nstest.%d", getpid());
+    int q = msgget(key, IPC_CREAT | 0600);
+    int shm = shmget(key, 4096, IPC_CREAT | 0600);
+    int sem = semget(key, 1, IPC_CREAT | 0600);
+    struct mq_attr a = { 0, 4, 32, 0, { 0 } };
+    mqd_t mq = mq_open(mqname, O_RDWR | O_CREAT, 0600, &a);
+    check("ipc things", q >= 0 && shm >= 0 && sem >= 0 && mq != (mqd_t)-1);
+    char *mem = shmat(shm, 0, 0);
+    check("shmat", mem != (char *)-1);
+    strcpy(mem, "outer");
+
+    int r = run(ipc_unshared, &sem);
+    if (r)
+        printf("nstest: ipc step %d\n", r);
+    check("ipc unshare", r == 0);
+    check("undone when it left", semctl(sem, 0, GETVAL) == 0);
+    struct msqid_ds qs;
+    check("queue untouched", msgctl(q, IPC_STAT, &qs) == 0 && qs.msg_qnum == 0);
+    check("segment untouched", strcmp(mem, "outer") == 0);
+    struct mq_attr a0;
+    check("mqueue untouched", mq_getattr(mq, &a0) == 0 && a0.mq_curmsgs == 0);
+
+    pid_t c = (pid_t)syscall(SYS_clone, CLONE_NEWIPC | SIGCHLD, 0, 0, 0, 0);
+    if (c == 0)
+        _exit(ipc_cloned(0));
+    int st;
+    waitpid(c, &st, 0);
+    check("ipc clone", c > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    shmdt(mem);
+    shmctl(shm, IPC_RMID, 0);
+    msgctl(q, IPC_RMID, 0);
+    semctl(sem, 0, IPC_RMID);
+    mq_close(mq);
+    mq_unlink(mqname);
+}
+
+int main(void)
+{
+    if (geteuid() != 0) {
+        printf("nstest: ok (not root: nothing to try)\n");
+        return 0;
+    }
+    gethostname(host, sizeof host);
+    uts0 = ns_ino("uts");
+    check("uts inode", uts0 != 0);
+    char link[64], want[64];
+    ssize_t n = readlink("/proc/self/ns/uts", link, sizeof link - 1);
+    link[n > 0 ? n : 0] = 0;
+    snprintf(want, sizeof want, "uts:[%llu]", (unsigned long long)uts0);
+    check("readlink", strcmp(link, want) == 0);
+    struct stat a, b;
+    check("one device", stat("/proc/self/ns/uts", &a) == 0 && stat("/proc/self/ns/ipc", &b) == 0 &&
+                        a.st_dev == b.st_dev && a.st_ino != b.st_ino);
+    const char *kinds[] = { "cgroup", "ipc", "mnt", "net", "pid", "pid_for_children", "time",
+                            "time_for_children", "user", "uts" };
+    for (unsigned i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        char p[64];
+        snprintf(p, sizeof p, "/proc/self/ns/%s", kinds[i]);
+        n = readlink(p, link, sizeof link - 1);
+        link[n > 0 ? n : 0] = 0;
+        const char *k = kinds[i];
+        size_t kl = strncmp(k, "pid_for", 7) == 0 ? 3 : strncmp(k, "time_for", 8) == 0 ? 4 : strlen(k);
+        if (n <= 0 || strncmp(link, k, kl) != 0 || link[kl] != ':') {
+            printf("nstest: %s -> %s\n", p, link);
+            check("a link for each", 0);
+        }
+    }
+
+    int r = run(unshared, 0);
+    if (r)
+        printf("nstest: unshared step %d\n", r);
+    check("unshare", r == 0);
+    char h[65];
+    check("the host's name stays", gethostname(h, sizeof h) == 0 && strcmp(h, host) == 0 && ns_ino("uts") == uts0);
+    check("not for a user", run(user_may_not, 0) == 0);
+
+    /* clone with CLONE_NEWUTS; its namespace kept by a descriptor */
+    int pfd[2];
+    check("pipe", pipe(pfd) == 0);
+    pid_t c = (pid_t)syscall(SYS_clone, CLONE_NEWUTS | SIGCHLD, 0, 0, 0, 0);
+    if (c == 0) {
+        close(pfd[1]);
+        if (own_name("cloned") == 0) {
+            char x;
+            if (read(pfd[0], &x, 1) < 0)    /* until the parent has its namespace open */
+                _exit(2);
+            _exit(0);
+        }
+        _exit(1);
+    }
+    check("clone", c > 0);
+    close(pfd[0]);
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/ns/uts", c);
+    int kept = -1;
+    for (int i = 0; i < 100 && kept < 0; i++) {   /* (once it has named itself) */
+        int fd = open(path, O_RDONLY);
+        struct stat s;
+        if (fd >= 0 && fstat(fd, &s) == 0 && s.st_ino != uts0) {
+            pid_t t = fork();
+            if (t == 0) {
+                char hh[65];
+                _exit(setns(fd, CLONE_NEWUTS) == 0 && gethostname(hh, sizeof hh) == 0 &&
+                      strcmp(hh, "cloned") == 0 ? 0 : 1);
+            }
+            int st;
+            waitpid(t, &st, 0);
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
+                kept = fd;
+            else
+                close(fd);
+        } else if (fd >= 0) {
+            close(fd);
+        }
+        if (kept < 0)
+            usleep(10000);
+    }
+    check("named in its own", kept >= 0);
+    close(pfd[1]);
+    int st;
+    waitpid(c, &st, 0);
+    check("clone child", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    pid_t t = fork();
+    if (t == 0) {
+        char hh[65];
+        _exit(setns(kept, CLONE_NEWUTS) == 0 && gethostname(hh, sizeof hh) == 0 && strcmp(hh, "cloned") == 0 ? 0 : 1);
+    }
+    waitpid(t, &st, 0);
+    check("kept by its descriptor", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    check("the host's name still", gethostname(h, sizeof h) == 0 && strcmp(h, host) == 0);
+
+    ipc_part();
+
+    if (!bad)
+        printf("nstest: ok\n");
+    return bad;
+}

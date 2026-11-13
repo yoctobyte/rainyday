@@ -109,8 +109,11 @@ int may(struct inode *ip, int mask)
     if (has_cap(p, CAP_DAC_READ_SEARCH) && !(mask & 2) && (!(mask & 1) || dir))
         return 0;
     uint32_t bits;
+    int r;
     if (p->fsuid == ip->uid)
         bits = (ip->mode >> 6) & 7;
+    else if ((r = acl_permission(ip, mask)) != -EAGAIN)
+        return r;
     else if (in_group(ip->gid))
         bits = (ip->mode >> 3) & 7;
     else
@@ -347,6 +350,51 @@ long sys_getresid(int group, uint64_t a, uint64_t b, uint64_t c)
    program run as root (real or effective) gets the bounding set, and has
    it effective if root is the effective user; anyone else keeps only the
    ambient ones. */
+/* a program's file capabilities (security.capability, version 1, 2 or 3
+   with root id 0): its permitted and inheritable sets and the effective
+   bit; 0: it has none */
+static int file_caps(struct inode *ip, uint64_t *fp, uint64_t *fi, int *fe)
+{
+    uint32_t v[6];
+    long n = xattr_get_kernel(ip, "security.capability", v, sizeof v);
+    uint32_t rev = n >= 4 ? v[0] & 0xFF000000u : 0;
+    if (rev == 0x01000000u && n == 12) {
+        *fp = v[1];
+        *fi = v[2];
+    } else if ((rev == 0x02000000u && n == 20) || (rev == 0x03000000u && n == 24 && v[5] == 0)) {
+        *fp = v[1] | (uint64_t)v[3] << 32;
+        *fi = v[2] | (uint64_t)v[4] << 32;
+    } else {
+        return 0;
+    }
+    *fp &= CAP_FULL;
+    *fi &= CAP_FULL;
+    *fe = v[0] & 1;
+    return 1;
+}
+
+/* before exec's point of no return: a program whose capabilities are
+   effective must get all of its permitted ones (the bounding set and the
+   inheritable one may withhold some), or it does not run (EPERM) */
+int cred_exec_check(struct proc *p, struct inode *ip)
+{
+    uint64_t fp, fi;
+    int fe;
+    if (!file_caps(ip, &fp, &fi, &fe) || !fe)
+        return 0;
+    uint64_t got = (p->cap_bset & fp) | (p->cap_inh & fi);
+    return (fp & ~got) ? -EPERM : 0;
+}
+
+/* exec's new credentials, as Linux's cap_bprm_creds_from_file has them:
+   set-user-id and set-group-id; the permitted set from the program's
+   file capabilities, (bounding & fP) | (inheritable & fI), and all of the
+   bounding and inheritable sets for root (not for a set-user-id-root
+   program with file capabilities run by someone else); the ambient set
+   kept unless the program is set-id or has file capabilities, and added;
+   effective: all of permitted when the file's effective bit is set or
+   the effective user is root, else the ambient set. Returns whether the
+   exec is secure (AT_SECURE). */
 int cred_exec(struct proc *p, struct inode *ip)
 {
     /* traced by someone without the power, or no new privileges: the
@@ -354,32 +402,40 @@ int cred_exec(struct proc *p, struct inode *ip)
     struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
     int plain = (t && !has_cap(t, CAP_SYS_PTRACE)) || p->no_new_privs;
     uint64_t old_perm = p->cap_perm;
-    uint32_t o_fs = p->fsuid;
     if ((ip->mode & S_ISUID) && !plain)
         p->euid = ip->uid;
     if ((ip->mode & S_ISGID) && (ip->mode & 010) && !plain)
         p->egid = ip->gid;
-    int privileged = p->euid != p->uid || p->egid != p->gid;
-    int root = !(p->securebits & SECBIT_NOROOT) && (p->euid == 0 || p->uid == 0);
-    if (privileged || root)
+    int setid = p->euid != p->uid || p->egid != p->gid;
+    uint64_t fp = 0, fi = 0;
+    int fe = 0;
+    int fcaps = file_caps(ip, &fp, &fi, &fe);
+    uint64_t perm = fcaps ? (p->cap_bset & fp) | (p->cap_inh & fi) : 0;
+    int effective = fcaps && fe;
+    if (!(p->securebits & SECBIT_NOROOT) && !(fcaps && p->euid == 0 && p->uid != 0)) {
+        if (p->euid == 0 || p->uid == 0)
+            perm = p->cap_bset | p->cap_inh;
+        if (p->euid == 0)
+            effective = 1;
+    }
+    if (plain && (perm & ~old_perm))
+        perm &= old_perm;
+    if (fcaps || setid)
         p->cap_amb = 0;
-    p->cap_perm = root ? p->cap_inh | p->cap_bset : 0;
-    p->cap_perm |= p->cap_amb;
-    if (plain)
-        p->cap_perm &= old_perm;
-    p->cap_eff = root && p->euid == 0 ? p->cap_perm : p->cap_amb;
+    p->cap_perm = perm | p->cap_amb;
+    p->cap_eff = effective ? p->cap_perm : p->cap_amb;
     p->securebits &= ~(uint32_t)SECBIT_KEEP_CAPS;
-    if (privileged)
+    int gained = (p->cap_perm & ~old_perm) != 0;
+    if (setid || gained)
         p->pdeathsig = 0, p->dumpable = 0;
     else
         p->dumpable = 1;
-    (void)o_fs;
     p->suid = p->euid;
     p->sgid = p->egid;
     fs_follow(p);
     /* secure, as Linux judges it: the ids changed, or a process whose real
-       user is not root gained capabilities */
-    return privileged || (p->uid != 0 && (p->cap_perm & ~old_perm) != 0);
+       user is not root has capabilities beyond its ambient ones */
+    return setid || (p->uid != 0 && (effective || (p->cap_perm & ~p->cap_amb) != 0));
 }
 
 /* ---- capget, capset, and prctl's capability options ---- */

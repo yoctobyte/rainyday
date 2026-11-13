@@ -14,6 +14,7 @@
 extern uint64_t boot_epoch;
 #include "../tty.h"
 #include "../errno.h"
+#include "../ns.h"
 #include "../dev/blk.h"
 #include "../net/socket.h"
 
@@ -469,6 +470,70 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
     return -1;
 }
 
+/* /proc/<pid>/ns: a link for each namespace the process is in; followed,
+   it is the namespace's file (ns.c), read, "uts:[4026531838]". arg: the
+   pid, and which entry */
+static const struct { const char *name; int kind; } ns_entries[] = {
+    { "cgroup", NS_CGROUP }, { "ipc", NS_IPC }, { "mnt", NS_MNT }, { "net", NS_NET },
+    { "pid", NS_PID }, { "pid_for_children", NS_PID }, { "time", NS_TIME },
+    { "time_for_children", NS_TIME }, { "user", NS_USER }, { "uts", NS_UTS },
+};
+#define NS_ENTRIES (int)(sizeof ns_entries / sizeof ns_entries[0])
+
+static struct ns *nslink_ns(struct inode *ip)
+{
+    struct proc *p = proc_find(ip->arg >> 4);
+    return p ? ns_of(p, ns_entries[ip->arg & 15].kind) : 0;
+}
+
+static long gen_nslink(struct inode *ip, char *buf, size_t n)
+{
+    struct ns *ns = nslink_ns(ip);
+    return ns ? ns_link_text(ns, buf, n) : ksnprintf(buf, n, "(gone)");
+}
+
+static struct inode *nslink_target(struct inode *ip)
+{
+    struct ns *ns = nslink_ns(ip);
+    return ns ? &ns->inode : 0;
+}
+
+static int ns_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    struct proc *p = proc_find(dir->arg);
+    if (!p)
+        return -ENOENT;
+    for (int i = 0; i < NS_ENTRIES; i++) {
+        if (strlen(ns_entries[i].name) != len || memcmp(ns_entries[i].name, name, len) != 0)
+            continue;
+        struct inode *ip = &fdlink_pool[fdlink_next++ % FDLINKS];
+        memset(ip, 0, sizeof *ip);
+        ip->ino = 0x20000000 + ((uint64_t)dir->arg << 4) + (uint64_t)i;
+        ip->mode = S_IFLNK | 0777;
+        ip->nlink = 1;
+        ip->uid = p->euid;
+        ip->gid = p->egid;
+        ip->gen = gen_nslink;
+        ip->magic = nslink_target;
+        ip->arg = (dir->arg << 4) | i;
+        ip->dparent = dir;
+        *out = ip;
+        return 0;
+    }
+    return -ENOENT;
+}
+
+static int ns_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
+                   uint32_t *mode)
+{
+    if (index >= (uint64_t)NS_ENTRIES || !proc_find(dir->arg))
+        return -1;
+    ksnprintf(name, n, "%s", ns_entries[index].name);
+    *ino = 0x20000000 + ((uint64_t)dir->arg << 4) + index;
+    *mode = S_IFLNK;
+    return 0;
+}
+
 /* /proc/<pid>/task: the process's threads, each its /proc/<tid> */
 static int task_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
@@ -566,6 +631,33 @@ static long gen_ngroups_max(struct inode *ip, char *buf, size_t n)
 
 /* /proc/sys/kernel/randomize_va_space: 0 off, 1, 2 (or more: as 2); root
    may change it. Any integer is taken, as Linux takes it. */
+/* /proc/sys/kernel/hostname, domainname (arg 1): the reader's UTS
+   namespace's; a write (from the start) sets it, a newline ending it */
+static long sysctl_utsname(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct ns *ns = ns_of(current, NS_UTS);
+    char *name = ip->arg ? ns->uts.domain : ns->uts.host;
+    if (write) {
+        if (off != 0)
+            return -EINVAL;
+        uint64_t len = n;
+        if (len && ((const char *)buf)[len - 1] == '\n')
+            len--;
+        if (len > 64)
+            return -EINVAL;
+        memcpy(name, buf, len);
+        name[len] = 0;
+        return (long)n;
+    }
+    char text[68];
+    long len = ksnprintf(text, sizeof text, "%s\n", name);
+    if (off >= (uint64_t)len)
+        return 0;
+    uint64_t k = (uint64_t)len - off < n ? (uint64_t)len - off : n;
+    memcpy(buf, text + off, k);
+    return (long)k;
+}
+
 static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
@@ -658,6 +750,10 @@ void procfs_init(void)
     if (fs_create(mount_procroot(), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
+    if (fs_create(mount_procroot(), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_utsname, ip->arg = 0;
+    if (fs_create(mount_procroot(), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_utsname, ip->arg = 1;
     fs_create(mount_procroot(), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(mount_procroot(), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     static const char *const mq[] = { "msg_max", "msgsize_max", "queues_max", "msg_default",
@@ -736,6 +832,8 @@ void procfs_owner(struct proc *p)
         }
         if (fs_lookup(dir, "fd", &ip) == 0)
             ip->uid = p->euid, ip->gid = p->egid;
+        if (fs_lookup(dir, "ns", &ip) == 0)
+            ip->uid = p->euid, ip->gid = p->egid;
     }
     cred_kernel(0);
 }
@@ -779,6 +877,12 @@ static void add_entries(struct proc *p)
         ip->dyn_list = task_list;
         ip->arg = p->tgid;
     }
+    ksnprintf(path, sizeof path, "%d/ns", p->pid);
+    if (fs_create(mount_procroot(), path, S_IFDIR | 0511, &ip) == 0) {
+        ip->dyn_lookup = ns_lookup;
+        ip->dyn_list = ns_list;
+        ip->arg = p->pid;
+    }
 }
 
 void procfs_remove(int pid)
@@ -798,6 +902,8 @@ static void remove_entries(int pid)
     ksnprintf(path, sizeof path, "%d/fd", pid);
     fs_rmdir(mount_procroot(), path);
     ksnprintf(path, sizeof path, "%d/task", pid);
+    fs_rmdir(mount_procroot(), path);
+    ksnprintf(path, sizeof path, "%d/ns", pid);
     fs_rmdir(mount_procroot(), path);
     ksnprintf(path, sizeof path, "%d", pid);
     fs_rmdir(mount_procroot(), path);

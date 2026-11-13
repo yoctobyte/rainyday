@@ -19,6 +19,8 @@ PXX_BIN=${PXX_BIN:-$PXX_TREE/compiler/pascal26}
 MEM=${MEM:-3G}
 QEMU=${QEMU:-qemu-system-x86_64}
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-selfhost.XXXXXX")
+# the work dir goes when the run ends; KEEP=1 keeps it, to look at afterwards
+[[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 
 # the tree: tracked sources of compiler/ and lib/, plus the binary
 specs=(tmp/ "pxx/compiler/pascal26=$PXX_BIN")

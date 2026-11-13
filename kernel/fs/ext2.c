@@ -1046,6 +1046,173 @@ static void ext_free_from(struct inode *ip, uint32_t keep)
     }
 }
 
+/* the first file block of the leaf after the one p leads to, or 0 */
+static uint32_t ext_next_leaf(struct ext_path *p, int depth)
+{
+    for (int l = depth - 1; l >= 0; l--)
+        if (p[l].pick + 1 < p[l].h->entries)
+            return ext_index(p[l].h)[p[l].pick + 1].block;
+    return 0;
+}
+
+/* node p[l]'s first entry changed: the index entries above it take its
+   key (each must equal its child's first, as e2fsck checks) */
+static void ext_fix_keys(struct inode *ip, struct ext_path *p, int l)
+{
+    for (; l > 0 && p[l].h->entries; l--) {
+        struct ext_hdr *h = p[l].h;
+        uint32_t key = h->depth ? ext_index(h)[0].block : ext_leaves(h)[0].block;
+        struct ext_idx *x = &ext_index(p[l - 1].h)[p[l - 1].pick];
+        if (x->block == key)
+            break;
+        x->block = key;
+        ext_node_dirty(ip, p, l - 1);
+        if (p[l - 1].pick != 0)
+            break;                      /* the parent's own first key is the same */
+    }
+}
+
+/* a leaf (below the root) left empty goes, and so does each index node
+   above it that it leaves empty; the root, emptied, is a leaf again */
+static void ext_drop_empty(struct inode *ip, struct ext_path *p, int depth)
+{
+    int l = depth;
+    for (; l > 0 && p[l].h->entries == 0; l--) {
+        struct ext_hdr *ph = p[l - 1].h;
+        struct ext_idx *px = ext_index(ph);
+        int at = p[l - 1].pick;
+        free_block(px[at].leaf_lo);
+        ip->blocks -= fs->bsize / 512;
+        memmove(&px[at], &px[at + 1], (size_t)(ph->entries - at - 1) * sizeof *px);
+        ph->entries--;
+        ext_node_dirty(ip, p, l - 1);
+    }
+    struct ext_hdr *root = p[0].h;
+    if (root->entries == 0 && root->depth) {
+        root->depth = 0;
+        root->max = 4;
+    } else {
+        ext_fix_keys(ip, p, l);         /* p[l] lost an entry: maybe its first */
+    }
+}
+
+/* put the extent (n, len blocks at disk block pb; uninit: not yet
+   written) in the tree, where nothing maps n. 0, or -ENOSPC/-EIO. */
+static int ext_insert(struct inode *ip, uint32_t n, uint32_t pb, uint32_t len, int uninit)
+{
+    struct ext_path p[EXT_MAX_DEPTH + 1];
+    for (int tries = 0; tries < 2 * EXT_MAX_DEPTH + 4; tries++) {
+        int depth = ext_walk(ip, n, p);
+        if (depth < 0)
+            return -EIO;
+        struct ext_hdr *leaf = p[depth].h;
+        if (leaf->entries >= leaf->max) {
+            int r = ext_make_room(ip, n, p, depth);
+            ext_path_free(p, depth);
+            inode_flush(ip);
+            if (r < 0)
+                return r;
+            continue;
+        }
+        struct ext_leaf *ex = ext_leaves(leaf);
+        int at = 0;
+        while (at < leaf->entries && ex[at].block < n)
+            at++;
+        memmove(&ex[at + 1], &ex[at], (size_t)(leaf->entries - at) * sizeof *ex);
+        memset(&ex[at], 0, sizeof *ex);
+        ex[at].block = n;
+        ex[at].len = (uint16_t)(uninit ? len + EXT_INIT_MAX : len);
+        ex[at].start_lo = pb;
+        leaf->entries++;
+        ext_node_dirty(ip, p, depth);
+        if (at == 0)
+            for (int l = depth - 1; l >= 0; l--) {
+                struct ext_idx *x = &ext_index(p[l].h)[p[l].pick];
+                if (x->block <= n)
+                    break;
+                x->block = n;
+                ext_node_dirty(ip, p, l);
+            }
+        ext_path_free(p, depth);
+        inode_flush(ip);
+        return 0;
+    }
+    return -EIO;
+}
+
+/* unmap and free file blocks [a, b) of an extent-mapped file: extents
+   inside go, those across an end are cut, one around the whole range
+   becomes two */
+static int ext_punch(struct inode *ip, uint32_t a, uint32_t b)
+{
+    struct ext_path p[EXT_MAX_DEPTH + 1];
+    uint32_t n = a;
+    while (n < b) {
+        int depth = ext_walk(ip, n, p);
+        if (depth < 0)
+            return -EIO;
+        struct ext_hdr *leaf = p[depth].h;
+        struct ext_leaf *e = ext_leaves(leaf);
+        int i = 0;
+        while (i < leaf->entries && (e[i].block + ext_len(&e[i]) <= n || e[i].block >= b))
+            i++;
+        if (i == leaf->entries) {       /* nothing here: the next leaf */
+            uint32_t next = ext_next_leaf(p, depth);
+            ext_path_free(p, depth);
+            if (next <= n || next >= b)
+                break;
+            n = next;
+            continue;
+        }
+        uint32_t s = e[i].block, len = ext_len(&e[i]), pb = e[i].start_lo;
+        int uninit = e[i].len > EXT_INIT_MAX;
+        uint32_t lo = s > a ? s : a, hi = s + len < b ? s + len : b;
+        if (lo > s && hi < s + len) {
+            /* the part after the hole first, as an extent of its own */
+            ext_path_free(p, depth);
+            int r = ext_insert(ip, hi, pb + (hi - s), s + len - hi, uninit);
+            if (r < 0)
+                return r;
+            /* then the extent ends where that one begins (found again:
+               the tree may have changed), and the hole is cut from its back */
+            depth = ext_walk(ip, s, p);
+            if (depth < 0)
+                return -EIO;
+            leaf = p[depth].h;
+            e = ext_leaves(leaf);
+            for (i = 0; i < leaf->entries; i++)
+                if (e[i].block == s) {
+                    e[i].len = (uint16_t)(uninit ? hi - s + EXT_INIT_MAX : hi - s);
+                    ext_node_dirty(ip, p, depth);
+                    break;
+                }
+            ext_path_free(p, depth);
+            inode_flush(ip);
+            continue;
+        }
+        free_run(ip, pb + (lo - s), hi - lo);
+        if (lo == s && hi == s + len) {
+            memmove(&e[i], &e[i + 1], (size_t)(leaf->entries - i - 1) * sizeof *e);
+            leaf->entries--;
+        } else if (lo == s) {           /* the front goes */
+            e[i].block = hi;
+            e[i].start_lo = pb + (hi - s);
+            e[i].len = (uint16_t)(uninit ? s + len - hi + EXT_INIT_MAX : s + len - hi);
+        } else {                        /* the back goes */
+            e[i].len = (uint16_t)(uninit ? lo - s + EXT_INIT_MAX : lo - s);
+        }
+        ext_node_dirty(ip, p, depth);
+        if (leaf->entries == 0)
+            ext_drop_empty(ip, p, depth);
+        else if (lo == s)
+            ext_fix_keys(ip, p, depth);
+        ext_path_free(p, depth);
+        inode_flush(ip);
+        n = hi;
+    }
+    return 0;
+}
+
 /* ---- the block map ---- */
 
 /* the disk block holding block n of the file; with create, allocate it
@@ -1126,9 +1293,9 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
     return blk;
 }
 
-/* free the blocks of an indirect tree from index first on; returns
-   whether the whole tree went */
-static int free_tree(struct inode *ip, uint32_t blk, int level, uint32_t first)
+/* free the blocks of an indirect tree from index first up to last;
+   returns whether the whole tree went */
+static int free_tree(struct inode *ip, uint32_t blk, int level, uint64_t first, uint64_t last)
 {
     uint32_t per = fs->bsize / 4;
     uint32_t span = 1;
@@ -1143,18 +1310,19 @@ static int free_tree(struct inode *ip, uint32_t blk, int level, uint32_t first)
         if (!e[i])
             continue;
         uint64_t lo = (uint64_t)i * span;
-        if (lo + span <= first) {
+        if (lo + span <= first || lo >= last) {
             all = 0;                    /* wholly kept */
             continue;
         }
-        uint32_t sub = first > lo ? (uint32_t)(first - lo) : 0;
+        uint64_t sub = first > lo ? first - lo : 0;
+        uint64_t sub_last = last - lo < span ? last - lo : span;
         int gone;
         if (level == 1) {
             gone = 1;
             free_block(e[i]);
             ip->blocks -= fs->bsize / 512;
         } else {
-            gone = free_tree(ip, e[i], level - 1, sub);
+            gone = free_tree(ip, e[i], level - 1, sub, sub_last);
         }
         if (gone) {
             e[i] = 0;
@@ -1171,16 +1339,13 @@ static int free_tree(struct inode *ip, uint32_t blk, int level, uint32_t first)
     return all;
 }
 
-/* drop the file's blocks from block keep on */
-static void free_from(struct inode *ip, uint32_t keep)
+/* drop the blocks of a block-mapped file from block from up to to (an
+   indirect block goes with the last block under it) */
+static void free_range(struct inode *ip, uint64_t from, uint64_t to)
 {
     struct ext2_info *in = info(ip);
-    if (in->raw.flags & EXTENTS_FL) {
-        ext_free_from(ip, keep);
-        return;
-    }
     uint32_t per = fs->bsize / 4;
-    for (uint32_t i = keep; i < 12; i++)
+    for (uint64_t i = from; i < 12 && i < to; i++)
         if (in->raw.block[i]) {
             free_block(in->raw.block[i]);
             in->raw.block[i] = 0;
@@ -1190,13 +1355,23 @@ static void free_from(struct inode *ip, uint32_t keep)
     uint64_t spans[3] = { per, (uint64_t)per * per, (uint64_t)per * per * per };
     for (int l = 0; l < 3; l++) {
         uint32_t *slot = &in->raw.block[12 + l];
-        if (*slot && keep < base + spans[l]) {
-            uint32_t first = keep > base ? (uint32_t)(keep - base) : 0;
-            if (free_tree(ip, *slot, l + 1, first))
+        if (*slot && from < base + spans[l] && to > base) {
+            uint64_t first = from > base ? from - base : 0;
+            uint64_t last = to - base < spans[l] ? to - base : spans[l];
+            if (free_tree(ip, *slot, l + 1, first, last))
                 *slot = 0;
         }
         base += spans[l];
     }
+}
+
+/* drop the file's blocks from block keep on */
+static void free_from(struct inode *ip, uint32_t keep)
+{
+    if (info(ip)->raw.flags & EXTENTS_FL)
+        ext_free_from(ip, keep);
+    else
+        free_range(ip, keep, ~0UL);
 }
 
 /* ---- file data ---- */
@@ -1365,6 +1540,59 @@ static int ext2_truncate(struct inode *ip, uint64_t size)
         }
     }
     ip->size = size;
+    touch(ip);
+    inode_flush(ip);
+    return 0;
+}
+
+/* fallocate's PUNCH_HOLE (and ZERO_RANGE, for an extent-mapped file, as
+   ext4 has it): the whole blocks inside the range are freed, the parts
+   of others zeroed. Mapped writes are put on the disk first, and the
+   cached pages over the range are dropped, so none of them writes the
+   freed blocks back. */
+static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
+{
+    if (fs->readonly)
+        return -EROFS;
+    int extents = (info(ip)->raw.flags & EXTENTS_FL) != 0;
+    if (zero_range && !extents)
+        return -EOPNOTSUPP;
+    if (off >= ip->size)
+        return 0;
+    uint64_t end = len > ip->size - off ? ip->size : off + len;
+    int r = ext2_writeback(ip);
+    if (r < 0)
+        return r;
+    static const char zeros[4096];
+    uint64_t bs = fs->bsize;
+    uint64_t first = (off + bs - 1) / bs, last = end / bs;   /* whole blocks: [first, last) */
+    /* the parts of blocks at the ends, where they are on the disk */
+    uint64_t edges[2][2] = { { off, first * bs < end ? first * bs : end },
+                             { last * bs > off ? last * bs : off, end } };
+    for (int k = 0; k < 2; k++) {
+        uint64_t lo = edges[k][0], hi = edges[k][1];
+        if (lo >= hi || (k == 1 && first > last))
+            continue;                   /* (inside one block: the first edge has it) */
+        if (bmap(ip, (uint32_t)(lo / bs), 0)) {
+            long w = write_range(ip, lo, zeros, hi - lo, 0);
+            if (w < 0)
+                return (int)w;
+        }
+    }
+    if (first < last) {
+        if (extents) {
+            r = ext_punch(ip, (uint32_t)first, (uint32_t)last);
+            if (r < 0)
+                return r;
+        } else {
+            free_range(ip, first, last);
+        }
+    }
+    for (uint64_t pg = off / PAGE_SIZE; pg * PAGE_SIZE < end && pg < ip->npages; pg++)
+        if (ip->pages[pg]) {
+            frame_free(ip->pages[pg]);
+            ip->pages[pg] = 0;
+        }
     touch(ip);
     inode_flush(ip);
     return 0;
@@ -1721,6 +1949,534 @@ static int dotdot_fn(struct buf *b, struct ext2_dirent *e, struct ext2_dirent *p
     return 0;
 }
 
+/* ---- extended attributes ----
+   Linux's layout: entries (a name index for the namespace, the rest of
+   the name, where the value is, its hash) in the inode past its extra
+   fields (after a magic word; value offsets from the first entry), and
+   in a block of their own (i_file_acl: a header, the entries, the values
+   at the block's end; a hash over the entries' hashes, and with
+   metadata_csum a checksum). Here all of a file's attributes are read
+   from both places, and written back to the inode when they fit there,
+   else all to the block. A block shared by several inodes (Linux shares
+   equal ones) is not written over: the file gets its own. Values kept in
+   inodes of their own (ea_inode) are not read. */
+
+#define EA_MAGIC       0xEA020000u
+#define EA_HDR         32               /* the block's header */
+#define EA_ENTRY       16               /* an entry before its name */
+#define EA_MAX         128              /* attributes a file may have here */
+
+struct ea_hdr {
+    uint32_t magic, refcount, blocks, hash, checksum, reserved[3];
+};
+
+struct ea_entry {
+    uint8_t name_len, name_index;
+    uint16_t value_offs;
+    uint32_t value_inum, value_size, hash;
+};
+
+struct ea {
+    uint8_t index, len;
+    char name[256];                     /* without the namespace's prefix */
+    uint32_t size, inum;
+    uint8_t *value;
+};
+
+struct easet {
+    int n;
+    struct ea a[EA_MAX];
+};
+
+static const struct { uint8_t index; const char *prefix; } ea_spaces[] = {
+    { 1, "user." }, { 2, "system.posix_acl_access" }, { 3, "system.posix_acl_default" },
+    { 4, "trusted." }, { 6, "security." }, { 7, "system." },
+};
+
+/* a full name: its index and the rest; 0 for one not kept on the disk */
+static int ea_index(const char *name, const char **rest)
+{
+    for (unsigned i = 0; i < sizeof ea_spaces / sizeof ea_spaces[0]; i++) {
+        size_t n = strlen(ea_spaces[i].prefix);
+        if (strncmp(name, ea_spaces[i].prefix, n) == 0 && (ea_spaces[i].index != 2 && ea_spaces[i].index != 3 ? 1 : !name[n])) {
+            *rest = name + n;
+            return ea_spaces[i].index;
+        }
+    }
+    return 0;
+}
+
+static uint32_t ea_entry_size(uint32_t name_len)
+{
+    return (EA_ENTRY + name_len + 3) & ~3u;
+}
+
+static uint32_t ea_value_size(uint32_t size)
+{
+    return (size + 3) & ~3u;
+}
+
+/* an entry's hash: its name, then its value in 32-bit words */
+static uint32_t ea_hash(const struct ea *e)
+{
+    uint32_t h = 0;
+    for (uint32_t i = 0; i < e->len; i++)
+        h = (h << 5) ^ (h >> 27) ^ (uint8_t)e->name[i];
+    if (e->size && !e->inum) {
+        for (uint32_t i = 0; i < ea_value_size(e->size) / 4; i++) {
+            uint32_t w = 0;
+            for (int k = 0; k < 4 && i * 4 + (uint32_t)k < e->size; k++)
+                w |= (uint32_t)e->value[i * 4 + k] << (8 * k);
+            h = (h << 16) ^ (h >> 16) ^ w;
+        }
+    }
+    return h;
+}
+
+static void ea_free(struct easet *s)
+{
+    for (int i = 0; i < s->n; i++)
+        kfree(s->a[i].value);
+    s->n = 0;
+}
+
+/* the entries in [p, end): values at base + offset */
+static int ea_parse(struct easet *s, uint8_t *p, uint8_t *end, uint8_t *base, uint8_t *limit)
+{
+    while (p + 4 <= end && *(uint32_t *)p != 0) {
+        struct ea_entry *e = (struct ea_entry *)p;
+        if (p + ea_entry_size(e->name_len) > end || s->n >= EA_MAX)
+            return -EIO;
+        struct ea *a = &s->a[s->n];
+        a->index = e->name_index;
+        a->len = e->name_len;
+        memcpy(a->name, p + EA_ENTRY, e->name_len);
+        a->name[e->name_len] = 0;
+        a->size = e->value_size;
+        a->inum = e->value_inum;
+        a->value = kmalloc(a->size ? a->size : 1);
+        if (!a->value)
+            return -ENOMEM;
+        if (!a->inum && a->size) {
+            if (base + e->value_offs + a->size > limit)
+                return -EIO;
+            memcpy(a->value, base + e->value_offs, a->size);
+        }
+        s->n++;
+        p += ea_entry_size(e->name_len);
+    }
+    return 0;
+}
+
+/* the inode's own area for them: [*start, *end) on the disk, in buffer *bp */
+static int ea_inode_area(struct inode *ip, struct buf **bp, uint8_t **start, uint8_t **end)
+{
+    *bp = 0;
+    if (fs->inode_size <= 128)
+        return 0;
+    uint32_t blk, off;
+    if (inode_loc(info(ip)->ino, &blk, &off) < 0)
+        return -EIO;
+    struct buf *b = bread(blk);
+    if (!b)
+        return -EIO;
+    uint8_t *d = b->data + off;
+    uint32_t extra = *(uint16_t *)(d + I_EXTRA_ISIZE);
+    if (extra < 4 || 128 + extra + 4 > fs->inode_size || (extra & 3)) {
+        brelse(b);
+        return 0;
+    }
+    *bp = b;
+    *start = d + 128 + extra;
+    *end = d + fs->inode_size;
+    return 0;
+}
+
+static void ea_block_csum(uint32_t blk, uint8_t *data)
+{
+    struct ea_hdr *h = (struct ea_hdr *)data;
+    if (!fs->csum)
+        return;
+    uint64_t b64 = blk;
+    h->checksum = 0;
+    h->checksum = crc32c(crc32c(fs->seed, &b64, 8), data, fs->bsize);
+}
+
+/* all of a file's attributes */
+static int ea_read(struct inode *ip, struct easet *s)
+{
+    s->n = 0;
+    struct buf *b;
+    uint8_t *start, *end;
+    int r = ea_inode_area(ip, &b, &start, &end);
+    if (r < 0)
+        return r;
+    if (b) {
+        if (*(uint32_t *)start == EA_MAGIC)
+            r = ea_parse(s, start + 4, end, start + 4, end);
+        brelse(b);
+        if (r < 0) {
+            ea_free(s);
+            return r;
+        }
+    }
+    uint32_t acl = info(ip)->raw.file_acl;
+    if (acl) {
+        b = bread(acl);
+        if (!b) {
+            ea_free(s);
+            return -EIO;
+        }
+        struct ea_hdr *h = (struct ea_hdr *)b->data;
+        if (h->magic == EA_MAGIC && h->blocks == 1)
+            r = ea_parse(s, b->data + EA_HDR, b->data + fs->bsize, b->data, b->data + fs->bsize);
+        brelse(b);
+        if (r < 0) {
+            ea_free(s);
+            return r;
+        }
+    }
+    return 0;
+}
+
+/* the order Linux keeps them in a block: index, name length, name */
+static int ea_before(const struct ea *x, const struct ea *y)
+{
+    if (x->index != y->index)
+        return x->index < y->index;
+    if (x->len != y->len)
+        return x->len < y->len;
+    return memcmp(x->name, y->name, x->len) < 0;
+}
+
+/* lay the entries out in [p, end), values at base + offset growing down
+   from end; returns the block hash (0: an entry's hash is 0) */
+static uint32_t ea_lay(struct easet *s, uint8_t *p, uint8_t *end, uint8_t *base)
+{
+    memset(p, 0, (size_t)(end - p));
+    uint8_t *vend = end;
+    uint32_t bh = 0;
+    for (int i = 0; i < s->n; i++) {
+        struct ea *a = &s->a[i];
+        struct ea_entry *e = (struct ea_entry *)p;
+        e->name_len = a->len;
+        e->name_index = a->index;
+        e->value_size = a->size;
+        if (a->size) {
+            vend -= ea_value_size(a->size);
+            memcpy(vend, a->value, a->size);
+            e->value_offs = (uint16_t)(vend - base);
+        }
+        memcpy(p + EA_ENTRY, a->name, a->len);
+        e->hash = ea_hash(a);
+        bh = (bh << 16) ^ (bh >> 16) ^ e->hash;
+        p += ea_entry_size(a->len);
+    }
+    return bh;
+}
+
+static uint32_t ea_space(struct easet *s)
+{
+    uint32_t n = 4;                     /* the end of the entries */
+    for (int i = 0; i < s->n; i++)
+        n += ea_entry_size(s->a[i].len) + ea_value_size(s->a[i].size);
+    return n;
+}
+
+/* the inode lets go of its block */
+static void ea_drop_block(struct inode *ip)
+{
+    struct ext2_info *in = info(ip);
+    uint32_t acl = in->raw.file_acl;
+    if (!acl)
+        return;
+    struct buf *b = bread(acl);
+    struct ea_hdr *h = b ? (struct ea_hdr *)b->data : 0;
+    if (h && h->magic == EA_MAGIC && h->refcount > 1) {
+        h->refcount--;                  /* shared: the others keep it */
+        ea_block_csum(acl, b->data);
+        bdirty(b);
+    } else {
+        free_block(acl);
+    }
+    if (b)
+        brelse(b);
+    ip->blocks -= fs->bsize / 512;
+    in->raw.file_acl = 0;
+    *(uint16_t *)(in->raw.osd2 + 2) = 0;        /* file_acl_high */
+}
+
+/* write the set back: in the inode if it all fits, else in a block */
+static int ea_write(struct inode *ip, struct easet *s)
+{
+    for (int i = 0; i < s->n; i++)
+        if (s->a[i].inum)
+            return -EOPNOTSUPP;         /* (a value in an inode of its own) */
+    for (int i = 1; i < s->n; i++)      /* sorted, as in a block */
+        for (int j = i; j > 0 && ea_before(&s->a[j], &s->a[j - 1]); j--) {
+            struct ea t = s->a[j];
+            s->a[j] = s->a[j - 1];
+            s->a[j - 1] = t;
+        }
+    struct buf *ib;
+    uint8_t *start = 0, *end = 0;
+    int r = ea_inode_area(ip, &ib, &start, &end);
+    if (r < 0)
+        return r;
+    uint32_t need = ea_space(s);
+    int in_inode = ib && need <= (uint32_t)(end - start) - 4;
+    if (!in_inode && need + EA_HDR > fs->bsize) {
+        if (ib)
+            brelse(ib);
+        return -ENOSPC;
+    }
+    struct ext2_info *in = info(ip);
+    if (!in_inode && s->n) {
+        /* the block: this file's own one, or a new one */
+        uint32_t acl = in->raw.file_acl;
+        struct buf *b = acl ? bread(acl) : 0;
+        if (b && (((struct ea_hdr *)b->data)->refcount > 1 ||
+                  ((struct ea_hdr *)b->data)->magic != EA_MAGIC)) {
+            brelse(b);
+            b = 0;
+            ea_drop_block(ip);
+            acl = 0;
+        }
+        if (!b) {
+            acl = alloc_block(fs->first_data_block + ino_group(in->ino) * fs->bpg);
+            if (!acl) {
+                if (ib)
+                    brelse(ib);
+                return -ENOSPC;
+            }
+            b = bget_zero(acl);
+            if (!b) {
+                free_block(acl);
+                if (ib)
+                    brelse(ib);
+                return -EIO;
+            }
+            ip->blocks += fs->bsize / 512;
+            in->raw.file_acl = acl;
+        }
+        struct ea_hdr *h = (struct ea_hdr *)b->data;
+        memset(h, 0, EA_HDR);
+        h->magic = EA_MAGIC;
+        h->refcount = 1;
+        h->blocks = 1;
+        h->hash = ea_lay(s, b->data + EA_HDR, b->data + fs->bsize, b->data);
+        for (int i = 0; i < s->n; i++)
+            if (!ea_hash(&s->a[i]))
+                h->hash = 0;
+        ea_block_csum(acl, b->data);
+        bdirty(b);
+        brelse(b);
+    } else {
+        ea_drop_block(ip);
+    }
+    if (ib) {
+        memset(start, 0, (size_t)(end - start));
+        if (in_inode && s->n) {
+            *(uint32_t *)start = EA_MAGIC;
+            ea_lay(s, start + 4, end, start + 4);
+        }
+        bdirty(ib);
+        brelse(ib);
+    }
+    inode_flush(ip);                    /* (the inode's checksum covers the area) */
+    return 0;
+}
+
+static int ea_find(struct easet *s, const char *name)
+{
+    const char *rest;
+    int index = ea_index(name, &rest);
+    for (int i = 0; i < s->n; i++)
+        if (s->a[i].index == index && strlen(rest) == s->a[i].len &&
+            memcmp(s->a[i].name, rest, s->a[i].len) == 0)
+            return i;
+    return -1;
+}
+
+/* POSIX ACLs on the disk (name index 2 and 3): version 1, then entries
+   of tag and permission (16 bits each), with a 32-bit id only for a named
+   user or group. The kernel's form is the xattr one (fs/acl.c): version 2,
+   every entry with an id. The size of the xattr form of a disk one, or
+   -EINVAL; with out, it is written there. */
+static long acl_from_disk(const uint8_t *d, size_t n, uint8_t *out)
+{
+    if (n < 4 || (d[0] | d[1] << 8 | d[2] << 16 | (uint32_t)d[3] << 24) != 1)
+        return -EINVAL;
+    size_t at = 4, len = 4;
+    if (out) {
+        memset(out, 0, 4);
+        out[0] = 2;
+    }
+    while (at < n) {
+        if (at + 4 > n)
+            return -EINVAL;
+        uint16_t tag = (uint16_t)(d[at] | d[at + 1] << 8);
+        int named = tag == ACL_USER || tag == ACL_GROUP;
+        if (named && at + 8 > n)
+            return -EINVAL;
+        if (out) {
+            memcpy(out + len, d + at, 4);
+            if (named)
+                memcpy(out + len + 4, d + at + 4, 4);
+            else
+                memset(out + len + 4, 0xFF, 4);
+        }
+        at += named ? 8 : 4;
+        len += 8;
+    }
+    return (long)len;
+}
+
+/* the other way: the disk form of an xattr one (checked by fs/acl.c) into
+   out (room for size bytes), its size */
+static size_t acl_to_disk(const uint8_t *v, size_t size, uint8_t *out)
+{
+    memset(out, 0, 4);
+    out[0] = 1;
+    size_t len = 4;
+    for (size_t at = 4; at + 8 <= size; at += 8) {
+        uint16_t tag = (uint16_t)(v[at] | v[at + 1] << 8);
+        int named = tag == ACL_USER || tag == ACL_GROUP;
+        memcpy(out + len, v + at, named ? 8 : 4);
+        len += named ? 8 : 4;
+    }
+    return len;
+}
+
+static long ext2_getxattr(struct inode *ip, const char *name, void *buf, size_t size)
+{
+    struct easet *s = kmalloc(sizeof *s);
+    if (!s)
+        return -ENOMEM;
+    long r = ea_read(ip, s);
+    if (r == 0) {
+        int i = ea_find(s, name);
+        if (i < 0)
+            r = -ENODATA;
+        else if (s->a[i].inum)
+            r = -EOPNOTSUPP;
+        else if (s->a[i].index == 2 || s->a[i].index == 3) {
+            r = acl_from_disk(s->a[i].value, s->a[i].size, 0);
+            if (r > 0 && size)
+                r = (size_t)r > size ? -ERANGE : acl_from_disk(s->a[i].value, s->a[i].size, buf);
+        } else if (size && s->a[i].size > size)
+            r = -ERANGE;
+        else {
+            if (size)
+                memcpy(buf, s->a[i].value, s->a[i].size);
+            r = (long)s->a[i].size;
+        }
+        ea_free(s);
+    }
+    kfree(s);
+    return r;
+}
+
+static int ext2_setxattr(struct inode *ip, const char *name, const void *val, size_t size, int flags)
+{
+    if (fs->readonly)
+        return -EROFS;
+    const char *rest;
+    int index = ea_index(name, &rest);
+    if (!index || strlen(rest) > 255)
+        return -EOPNOTSUPP;
+    struct easet *s = kmalloc(sizeof *s);
+    if (!s)
+        return -ENOMEM;
+    int r = ea_read(ip, s);
+    if (r < 0) {
+        kfree(s);
+        return r;
+    }
+    int i = ea_find(s, name);
+    if (!val) {
+        if (i < 0)
+            r = -ENODATA;
+        else {
+            kfree(s->a[i].value);
+            s->a[i] = s->a[--s->n];
+        }
+    } else if (i >= 0 && (flags & XATTR_CREATE)) {
+        r = -EEXIST;
+    } else if (i < 0 && (flags & XATTR_REPLACE)) {
+        r = -ENODATA;
+    } else {
+        if (i < 0) {
+            if (s->n >= EA_MAX)
+                r = -ENOSPC;
+            else {
+                i = s->n++;
+                s->a[i].index = (uint8_t)index;
+                s->a[i].len = (uint8_t)strlen(rest);
+                memcpy(s->a[i].name, rest, s->a[i].len + 1);
+                s->a[i].inum = 0;
+                s->a[i].value = 0;
+            }
+        }
+        if (r == 0) {
+            uint8_t *v = kmalloc(size ? size : 1);
+            if (!v)
+                r = -ENOMEM;
+            else if (index == 2 || index == 3) {
+                size = acl_to_disk(val, size, v);
+                kfree(s->a[i].value);
+                s->a[i].value = v;
+                s->a[i].size = (uint32_t)size;
+            } else {
+                memcpy(v, val, size);
+                kfree(s->a[i].value);
+                s->a[i].value = v;
+                s->a[i].size = (uint32_t)size;
+            }
+        }
+    }
+    if (r == 0)
+        r = ea_write(ip, s);
+    ea_free(s);
+    kfree(s);
+    return r;
+}
+
+static long ext2_listxattr(struct inode *ip, char *buf, size_t size)
+{
+    struct easet *s = kmalloc(sizeof *s);
+    if (!s)
+        return -ENOMEM;
+    long r = ea_read(ip, s);
+    if (r < 0) {
+        kfree(s);
+        return r;
+    }
+    size_t len = 0;
+    for (int i = 0; i < s->n && r == 0; i++) {
+        const char *prefix = 0;
+        for (unsigned k = 0; k < sizeof ea_spaces / sizeof ea_spaces[0]; k++)
+            if (ea_spaces[k].index == s->a[i].index)
+                prefix = ea_spaces[k].prefix;
+        if (!prefix)
+            continue;
+        size_t pl = strlen(prefix), n = pl + s->a[i].len + 1;
+        if (size) {
+            if (len + n > size) {
+                r = -ERANGE;
+                break;
+            }
+            memcpy(buf + len, prefix, pl);
+            memcpy(buf + len + pl, s->a[i].name, s->a[i].len);
+            buf[len + n - 1] = 0;
+        }
+        len += n;
+    }
+    ea_free(s);
+    kfree(s);
+    return r < 0 ? r : (long)len;
+}
+
 /* ---- creating and removing ---- */
 
 /* the inode's blocks and its number go back (nlink 0, no opens left) */
@@ -1735,6 +2491,7 @@ static void inode_delete(struct inode *ip)
                     in->raw.blocks == (in->raw.file_acl ? fs->bsize / 512 : 0);
     if (!fast_link && (ip->mode & S_IFMT) != S_IFCHR && (ip->mode & S_IFMT) != 0060000)
         free_from(ip, 0);
+    ea_drop_block(ip);                  /* (its attributes' block) */
     cache_drop(ip, 0);
     ip->size = 0;
     touch(ip);
@@ -1972,6 +2729,10 @@ static struct fs_ops ext2_ops = {
     .read = ext2_read,
     .write = ext2_write,
     .truncate = ext2_truncate,
+    .punch = ext2_punch,
+    .getxattr = ext2_getxattr,
+    .setxattr = ext2_setxattr,
+    .listxattr = ext2_listxattr,
     .changed = ext2_changed,
     .released = ext2_released,
     .getpage = ext2_getpage,

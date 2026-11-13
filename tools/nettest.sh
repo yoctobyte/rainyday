@@ -11,7 +11,8 @@ cp "$HOME/pxx/compiler/pascal26" "$work/www/"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/net.sh" "bin/nettest=$nt"
 python3 -m http.server 18766 --bind 127.0.0.1 --directory "$work/www" > "$work/http.log" 2>&1 &
 http=$!
-trap 'kill $http 2>/dev/null' EXIT
+# the work dir goes when the run ends; KEEP=1 keeps it, to look at afterwards
+trap 'kill $http 2>/dev/null; [[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 sleep 1
 (
   for i in $(seq 1 120); do
