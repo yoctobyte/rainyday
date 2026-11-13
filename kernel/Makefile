@@ -16,7 +16,7 @@ BUILD     := build/$(TOOLCHAIN)
 SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/tsc.c \
         main.c kprintf.c lib/string.c mm/pmm.c mm/vm.c mm/kmalloc.c mm/uvm.c \
         fs/ramfs.c fs/xattr.c fs/acl.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c \
-        arch/x86_64/pci.c arch/x86_64/cpuinfo.c arch/x86_64/fpu.c net/virtio_net.c net/net.c net/tcp.c net/socket.c net/unix.c dev/virtio_blk.c dev/bcache.c fs/ext2.c fs/mount.c elf.c proc.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c net/netlink.c net/packet.c fs/sysfs.c fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c ptrace.c prctl.c bpf.c seccomp.c mqueue.c timex.c futex.c madvise.c numa.c random.c ns.c
+        arch/x86_64/pci.c arch/x86_64/cpuinfo.c arch/x86_64/fpu.c net/virtio_net.c net/net.c net/tcp.c net/socket.c net/unix.c dev/blk.c dev/virtio_blk.c dev/bcache.c fs/ext2.c fs/mount.c elf.c proc.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c net/netlink.c net/packet.c fs/sysfs.c fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c ptrace.c prctl.c bpf.c seccomp.c mqueue.c timex.c futex.c madvise.c numa.c random.c ns.c
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 HDRS := $(wildcard *.h lib/*.h arch/x86_64/*.h net/*.h dev/*.h)
 

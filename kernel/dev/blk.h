@@ -1,20 +1,46 @@
-/* Gibux: the block device (virtio_blk.c) and the block cache (bcache.c). */
+/* Gibux: block devices (blk.c), the virtio disks (virtio_blk.c), the
+   block cache (bcache.c) and a block device as a file (blkdev.c). */
 #ifndef GIBUX_BLK_H
 #define GIBUX_BLK_H
 
 #include <stdint.h>
 
 #define BLK_MAX_SECTORS 128             /* 64 KiB per request */
+#define VD_MAJOR        254             /* vda, vdb, ...: 16 minors each */
+#define VD_MINORS       16
+#define NBLKDEV         64
 
-int blk_init(void);
-int blk_present(void);
-int blk_readonly(void);
-uint64_t blk_sectors(void);
-int blk_rw(uint64_t sector, void *buf, uint32_t nsect, int write);
+/* a disk, or a part of one (a partition): sectors of 512 bytes */
+struct blkdev {
+    char name[16];                      /* vda, vda1, loop0 */
+    uint32_t rdev;
+    uint64_t start, sectors;            /* a partition: where it is on its disk */
+    int readonly;
+    int partno;                         /* 0: a whole disk */
+    struct blkdev *disk;                /* the whole disk (itself, for one) */
+    /* the disk's own transfer: nsect (1..BLK_MAX_SECTORS) sectors at sector */
+    int (*rw)(struct blkdev *disk, uint64_t sector, void *buf, uint32_t nsect, int write);
+    void *priv;                         /* the driver's */
+    uint32_t bsize;                     /* the cache's block size for it (bcache_init) */
+};
 
-/* the cache: blocks of one size (a power of two, 512..4096), pinned
-   while held */
+struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,
+                       int (*rw)(struct blkdev *, uint64_t, void *, uint32_t, int), void *priv);
+struct blkdev *blk_add_part(struct blkdev *disk, int partno, uint64_t start, uint64_t sectors);
+struct blkdev *blk_find(uint32_t rdev);         /* 0: none */
+struct blkdev *blk_named(const char *name);     /* "vda" or "/dev/vda"; 0: none */
+struct blkdev *blk_nth(int i);                  /* in the order added; 0 past the last */
+int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write);
+int virtio_blk_init(void);                      /* the disks found: vda, vdb, ... */
+void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
+void blk_publish(struct blkdev *d);             /* its /dev node */
+int blk_rescan(struct blkdev *disk);            /* BLKRRPART */
+int mount_uses(struct blkdev *d);               /* (fs/mount.c) a filesystem on it is mounted */
+
+/* the cache: blocks of each device's size (a power of two, 512..4096),
+   pinned while held */
 struct buf {
+    struct blkdev *dev;
     uint64_t blockno;
     int refs, valid, dirty;
     uint8_t *data;
@@ -22,16 +48,18 @@ struct buf {
     struct buf *prev, *next;            /* LRU, most recent first */
 };
 
-int bcache_init(uint32_t block_size);
-struct buf *bread(uint64_t blockno);    /* pinned; 0 on an I/O error */
-struct buf *bget_zero(uint64_t blockno);   /* pinned, zeroed, not read */
+int bcache_init(struct blkdev *d, uint32_t block_size);
+struct buf *bread(struct blkdev *d, uint64_t blockno);      /* pinned; 0 on an I/O error */
+struct buf *bget_zero(struct blkdev *d, uint64_t blockno);  /* pinned, zeroed, not read */
 void bdirty(struct buf *b);
 void brelse(struct buf *b);
 int bsync(void);                        /* write every dirty block */
-void bcache_forget(uint64_t sector, uint64_t n);
-/* the block device as a file (/dev/vda): blkdev.c */
-long blkdev_rw(uint64_t off, void *buf, uint64_t n, int write);
-long blkdev_ioctl(uint64_t req, uint64_t arg);
-uint64_t blkdev_size(void);
+int bsync_dev(struct blkdev *d);        /* d's, and those of what shares its disk */
+void bcache_forget(struct blkdev *d, uint64_t sector, uint64_t n);
+
+/* a block device as a file (/dev/vda): blkdev.c */
+long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write);
+long blkdev_ioctl(struct blkdev *d, uint64_t req, uint64_t arg);
+uint64_t blkdev_size(struct blkdev *d);
 
 #endif

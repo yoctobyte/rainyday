@@ -45,11 +45,14 @@
 #define MNT_FORCE  1
 #define MNT_DETACH 2
 
-int ext2_mount(int readonly, struct inode **root);
-int ext2_umount(int force);
-const char *ext2_kind(void);
-int ext2_readonly(void);
-int ext2_statfs(uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
+struct ext2_fs;
+int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inode **root);
+int ext2_umount(struct ext2_fs *fs, int force);
+const char *ext2_kind(struct ext2_fs *fs);
+int ext2_readonly(struct ext2_fs *fs);
+struct blkdev *ext2_bdev(struct ext2_fs *fs);
+struct inode *ext2_root(struct ext2_fs *fs);
+int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
 enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS };
@@ -250,6 +253,32 @@ int mount_keeps_xattrs(struct inode *ip)
     return kind == K_ROOTFS || ((kind == K_TMPFS || kind == K_DEVTMPFS) && types[m->type].magic != 0x858458F6);
 }
 
+/* a mount's ext2 instance (every ext2 inode knows its own), or 0 */
+static struct ext2_fs *ext2_of(struct mount *m)
+{
+    return types[m->type].kind == K_EXT2 ? m->root->sb : 0;
+}
+
+int mount_uses(struct blkdev *d)
+{
+    for (struct mount *m = mounts; m; m = m->next)
+        if (ext2_of(m) && ext2_bdev(ext2_of(m)) == d)
+            return 1;
+    return 0;
+}
+
+/* the disk instance's last mount gone: it is unmounted */
+static int ext2_last(struct mount *m, int force)
+{
+    struct ext2_fs *f = ext2_of(m);
+    if (!f)
+        return 0;
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c != m && ext2_of(c) == f)
+            return 0;
+    return ext2_umount(f, force);
+}
+
 /* ---- the table ---- */
 
 static struct mount *attach(struct path where, struct inode *root, int type, const char *src, int flags,
@@ -298,7 +327,10 @@ static void detach(struct mount *m)
     m->where = m->root;
 }
 
-/* m and everything on it (umount -l): the deepest first */
+static int ext2_last(struct mount *m, int force);
+
+/* m and everything on it (umount -l): the deepest first; a disk
+   filesystem whose last mount goes is unmounted */
 static void detach_tree(struct mount *m)
 {
     for (int again = 1; again;) {
@@ -310,6 +342,7 @@ static void detach_tree(struct mount *m)
                 break;
             }
     }
+    ext2_last(m, 1);
     detach(m);
 }
 
@@ -461,21 +494,23 @@ void mount_init(void)
    (as Linux does with DEVTMPFS_MOUNT); init mounts proc and the rest. */
 int mount_root(const char *src, int ro)
 {
-    if (strcmp(src, "/dev/vda") != 0 || !blk_present()) {
+    struct blkdev *d = blk_named(src);
+    if (!d) {
         kprintf("gibux: root=%s: no such disk\n", src);
         return -ENXIO;
     }
     struct inode *root;
-    int r = ext2_mount(ro, &root);
+    struct ext2_fs *f;
+    int r = ext2_mount(d, ro, &f, &root);
     if (r < 0) {
         kprintf("gibux: root=%s: cannot mount (error %d)\n", src, -r);
         return r;
     }
-    ro = ro || ext2_readonly();
+    ro = ro || ext2_readonly(f);
     struct path rp = { rootmnt, rootmnt->root };
-    struct mount *em = attach(rp, root, type_of(ext2_kind()), src, (ro ? MNT_RDONLY : 0) | MNT_RELATIME, &r);
+    struct mount *em = attach(rp, root, type_of(ext2_kind(f)), src, (ro ? MNT_RDONLY : 0) | MNT_RELATIME, &r);
     if (!em) {
-        ext2_umount(1);
+        ext2_umount(f, 1);
         return r;
     }
     detach(mount_of_root(procroot));
@@ -486,7 +521,7 @@ int mount_root(const char *src, int ro)
         move(dev, at);
     else
         detach(pts), detach(dev);
-    kprintf("gibux: root is %s (%s%s)\n", src, ext2_kind(), ro ? ", read-only" : "");
+    kprintf("gibux: root is %s (%s%s)\n", src, ext2_kind(f), ro ? ", read-only" : "");
     return 0;
 }
 
@@ -603,7 +638,7 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
         int f = mnt_flags(flags);
         if (!(flags & (MS_NOATIME | MS_NODIRATIME | MS_RELATIME | MS_STRICTATIME)))
             f = (f & ~MNT_ATIME) | (m->flags & MNT_ATIME);
-        if (!(flags & MS_BIND) && types[m->type].kind == K_EXT2 && ext2_readonly())
+        if (!(flags & MS_BIND) && ext2_of(m) && ext2_readonly(ext2_of(m)))
             f |= MNT_RDONLY;            /* (the disk is read-only) */
         m->flags = f;
         return 0;
@@ -648,15 +683,25 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
             return r;
         if ((dev->mode & S_IFMT) != S_IFBLK)
             return -ENOTBLK;
-        if (dev->rdev != DEV_VDA || !blk_present())
+        struct blkdev *d = blk_find(dev->rdev);
+        if (!d || !d->sectors)
             return -ENXIO;
-        for (struct mount *m = mounts; m; m = m->next)
-            if (types[m->type].kind == K_EXT2)
-                return -EBUSY;          /* one disk, mounted once (bind it elsewhere) */
-        if ((r = ext2_mount(f & MNT_RDONLY, &root)) < 0)
+        /* mounted already: the same filesystem, seen here too (as Linux
+           shares one superblock) */
+        for (struct mount *m = mounts; m; m = m->next) {
+            struct ext2_fs *e = ext2_of(m);
+            if (e && ext2_bdev(e) == d) {
+                if (ext2_readonly(e))
+                    f |= MNT_RDONLY;
+                return attach(where, ext2_root(e), type_of(ext2_kind(e)), (const char *)src, f, &r) ? 0 : r;
+            }
+        }
+        struct ext2_fs *e;
+        if ((r = ext2_mount(d, f & MNT_RDONLY, &e, &root)) < 0)
             return r;
-        if (!attach(where, root, t, (const char *)src, f | (ext2_readonly() ? MNT_RDONLY : 0), &r)) {
-            ext2_umount(1);
+        if (!attach(where, root, type_of(ext2_kind(e)), (const char *)src,
+                    f | (ext2_readonly(e) ? MNT_RDONLY : 0), &r)) {
+            ext2_umount(e, 1);
             return r;
         }
         return 0;
@@ -691,13 +736,8 @@ long sys_umount(uint64_t target, int flags)
     int force = flags & (MNT_FORCE | MNT_DETACH);
     if (!force && busy(m))
         return -EBUSY;
-    if (types[m->type].kind == K_EXT2) {   /* the disk's last mount: it goes */
-        int left = 0;
-        for (struct mount *c = mounts; c; c = c->next)
-            left |= c != m && types[c->type].kind == K_EXT2;
-        if (!left && (r = ext2_umount(force)) < 0)
-            return r;
-    }
+    if ((r = ext2_last(m, force)) < 0)  /* the filesystem's last mount: it goes */
+        return r;
     if (flags & MNT_DETACH)
         detach_tree(m);
     else
@@ -786,15 +826,14 @@ long sys_sync(void)
     return bsync();
 }
 
-/* at power off: write everything and mark the filesystem clean */
+/* at power off: write everything and mark each disk filesystem clean
+   (once: a second umount of one finds it gone) */
 void mount_shutdown(void)
 {
     sys_sync();
     for (struct mount *m = mounts; m; m = m->next)
-        if (types[m->type].kind == K_EXT2) {
-            ext2_umount(1);
-            break;
-        }
+        if (ext2_of(m))
+            ext2_umount(ext2_of(m), 1);
 }
 
 /* a mount's options, as /proc/mounts shows them */
@@ -858,7 +897,7 @@ int mount_describe_info(char *buf, size_t n)
         if (fs_inner_path(m->root, root, sizeof root) < 0)
             ksnprintf(root, sizeof root, "/");
         mnt_opts(m->flags, opts, sizeof opts);
-        int sbro = types[m->type].kind == K_EXT2 && ext2_readonly();
+        int sbro = ext2_of(m) && ext2_readonly(ext2_of(m));
         len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s - %s %s %s\n", m->id,
                          m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF, root, dir,
                          opts, types[m->type].name, m->src, sbro ? "ro" : "rw");
@@ -888,7 +927,7 @@ int mount_statfs(struct path p, void *out)
     st->f_fsid[0] = (int32_t)ip->dev;
     if (types[m->type].kind == K_EXT2) {
         uint64_t bsize, blocks, bfree, files, ffree;
-        if (ext2_statfs(&bsize, &blocks, &bfree, &files, &ffree) < 0)
+        if (ext2_statfs(ext2_of(m), &bsize, &blocks, &bfree, &files, &ffree) < 0)
             return 0;
         st->f_bsize = st->f_frsize = (int64_t)bsize;
         st->f_blocks = blocks;

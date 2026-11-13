@@ -1,0 +1,234 @@
+/* Gibux: the block devices. Each disk a driver finds is added here, and
+   each partition on one (an MBR's, with logical ones in an extended
+   partition from 5 on, or a GPT's); a partition's I/O is its disk's,
+   moved by where the partition starts. Each has its node in devtmpfs. */
+#include <stdint.h>
+#include "blk.h"
+#include "../fs.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../cred.h"
+
+static struct blkdev devs[NBLKDEV];
+static int ndevs;
+
+struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,
+                       int (*rw)(struct blkdev *, uint64_t, void *, uint32_t, int), void *priv)
+{
+    if (ndevs >= NBLKDEV)
+        return 0;
+    struct blkdev *d = &devs[ndevs++];
+    memset(d, 0, sizeof *d);
+    ksnprintf(d->name, sizeof d->name, "%s", name);
+    d->rdev = rdev;
+    d->sectors = sectors;
+    d->readonly = readonly;
+    d->disk = d;
+    d->rw = rw;
+    d->priv = priv;
+    return d;
+}
+
+/* a slot: a partition gone leaves one free */
+static struct blkdev *slot_new(void)
+{
+    for (int i = 0; i < ndevs; i++)
+        if (!devs[i].rw)
+            return &devs[i];
+    return ndevs < NBLKDEV ? &devs[ndevs++] : 0;
+}
+
+struct blkdev *blk_add_part(struct blkdev *disk, int partno, uint64_t start, uint64_t sectors)
+{
+    if (partno < 1 || partno >= VD_MINORS || start >= disk->sectors || sectors == 0 ||
+        sectors > disk->sectors - start)
+        return 0;
+    struct blkdev *d = slot_new();
+    if (!d)
+        return 0;
+    memset(d, 0, sizeof *d);
+    /* vda1; a name ending in a digit takes a "p": loop0p1 */
+    size_t k = strlen(disk->name);
+    int digit = k && disk->name[k - 1] >= '0' && disk->name[k - 1] <= '9';
+    ksnprintf(d->name, sizeof d->name, "%s%s%d", disk->name, digit ? "p" : "", partno);
+    d->rdev = disk->rdev + (uint32_t)partno;
+    d->start = start;
+    d->sectors = sectors;
+    d->readonly = disk->readonly;
+    d->partno = partno;
+    d->disk = disk;
+    d->rw = disk->rw;
+    d->priv = disk->priv;
+    return d;
+}
+
+struct blkdev *blk_find(uint32_t rdev)
+{
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rdev == rdev && devs[i].rw)
+            return &devs[i];
+    return 0;
+}
+
+struct blkdev *blk_named(const char *name)
+{
+    if (strncmp(name, "/dev/", 5) == 0)
+        name += 5;
+    for (int i = 0; i < ndevs; i++)
+        if (strcmp(devs[i].name, name) == 0 && devs[i].rw)
+            return &devs[i];
+    return 0;
+}
+
+struct blkdev *blk_nth(int i)
+{
+    return i >= 0 && i < ndevs ? &devs[i] : 0;
+}
+
+int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+{
+    if (!d || !d->rw)
+        return -ENXIO;
+    if (nsect == 0 || nsect > BLK_MAX_SECTORS || sector >= d->sectors || nsect > d->sectors - sector)
+        return -EINVAL;
+    if (write && d->readonly)
+        return -EROFS;
+    return d->disk->rw(d->disk, d->start + sector, buf, nsect, write);
+}
+
+/* ---- /dev ---- */
+
+void blk_publish(struct blkdev *d)
+{
+    cred_kernel(1);
+    fs_mknod(fs_ipath(mount_devroot()), d->name, S_IFBLK | 0660, d->rdev);
+    cred_kernel(0);
+}
+
+static void unpublish(struct blkdev *d)
+{
+    cred_kernel(1);
+    fs_unlink(fs_ipath(mount_devroot()), d->name);
+    cred_kernel(0);
+}
+
+/* ---- partition tables ---- */
+
+struct mbr_entry {
+    uint8_t boot, chs1[3], type, chs2[3];
+    uint32_t lba, count;
+} __attribute__((packed));
+
+static int is_extended(uint8_t type)
+{
+    return type == 0x05 || type == 0x0F || type == 0x85;
+}
+
+/* the logical partitions in the extended one at ext (5, 6, ...) */
+static void scan_logical(struct blkdev *disk, uint8_t *sec, uint64_t ext, uint64_t ext_count)
+{
+    uint64_t here = ext;
+    for (int n = 5; n < VD_MINORS; n++) {
+        if (blk_io(disk, here, sec, 1, 0) < 0 || sec[510] != 0x55 || sec[511] != 0xAA)
+            return;
+        struct mbr_entry e[2];
+        memcpy(e, sec + 446, sizeof e);
+        if (e[0].type && e[0].count)
+            blk_add_part(disk, n, here + e[0].lba, e[0].count);
+        if (!is_extended(e[1].type) || !e[1].lba || e[1].lba >= ext_count)
+            return;
+        here = ext + e[1].lba;          /* the next: relative to the extended one */
+    }
+}
+
+static int scan_gpt(struct blkdev *disk, uint8_t *sec)
+{
+    if (blk_io(disk, 1, sec, 1, 0) < 0 || memcmp(sec, "EFI PART", 8) != 0)
+        return 0;
+    uint64_t lba;
+    uint32_t count, esize;
+    memcpy(&lba, sec + 72, 8);
+    memcpy(&count, sec + 80, 4);
+    memcpy(&esize, sec + 84, 4);
+    if (esize < 128 || esize > 512 || (512 % esize) != 0)
+        return 0;
+    uint32_t per = 512 / esize;
+    for (uint32_t i = 0; i < count && i + 1 < VD_MINORS; i++) {
+        if (i % per == 0 && blk_io(disk, lba + i / per, sec, 1, 0) < 0)
+            return 1;
+        uint8_t *e = sec + (i % per) * esize;
+        static const uint8_t zero[16];
+        if (memcmp(e, zero, 16) == 0)
+            continue;                   /* an unused entry */
+        uint64_t first, last;
+        memcpy(&first, e + 32, 8);
+        memcpy(&last, e + 40, 8);
+        if (last >= first)
+            blk_add_part(disk, (int)(i + 1), first, last - first + 1);   /* named by its entry */
+    }
+    return 1;
+}
+
+/* the partitions on disk, as its table says now */
+static void scan(struct blkdev *disk)
+{
+    uint8_t *sec = kmalloc(512);
+    if (!sec)
+        return;
+    if (blk_io(disk, 0, sec, 1, 0) == 0 && sec[510] == 0x55 && sec[511] == 0xAA) {
+        struct mbr_entry e[4];
+        memcpy(e, sec + 446, sizeof e);
+        if (e[0].type == 0xEE) {        /* a protective MBR: GPT */
+            scan_gpt(disk, sec);
+        } else if (!(e[0].boot & 0x7F) && !(e[1].boot & 0x7F) && !(e[2].boot & 0x7F) &&
+                   !(e[3].boot & 0x7F)) {       /* (else a filesystem's boot sector) */
+            for (int i = 0; i < 4; i++) {
+                if (!e[i].type || !e[i].count)
+                    continue;
+                if (is_extended(e[i].type))
+                    scan_logical(disk, sec, e[i].lba, e[i].count);
+                else
+                    blk_add_part(disk, i + 1, e[i].lba, e[i].count);
+            }
+        }
+    }
+    kfree(sec);
+}
+
+/* at boot: every disk's partitions, and the nodes of all */
+void blk_scan_all(void)
+{
+    int n = ndevs;
+    for (int i = 0; i < n; i++)
+        if (devs[i].rw && !devs[i].partno)
+            scan(&devs[i]);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw)
+            blk_publish(&devs[i]);
+}
+
+/* BLKRRPART: the table read again (not while a partition is mounted) */
+int blk_rescan(struct blkdev *disk)
+{
+    if (disk->partno)
+        return -EINVAL;
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno && mount_uses(&devs[i]))
+            return -EBUSY;
+    bsync_dev(disk);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno) {
+            bcache_forget(&devs[i], 0, devs[i].sectors);
+            unpublish(&devs[i]);
+            devs[i].rw = 0;
+            devs[i].rdev = 0;
+            devs[i].name[0] = 0;
+        }
+    scan(disk);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && devs[i].partno)
+            blk_publish(&devs[i]);
+    return 0;
+}

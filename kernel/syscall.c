@@ -382,7 +382,7 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
         return event_read(f, (void *)buf, n);
     case FILE_EPOLL:   return -EINVAL;
     case FILE_BLOCK: {
-        long r = blkdev_rw(*off, (void *)buf, n, 0);
+        long r = blkdev_rw(blk_find(f->inode->rdev), *off, (void *)buf, n, 0);
         if (r > 0)
             *off += (uint64_t)r;
         return r;
@@ -417,7 +417,7 @@ static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
         return event_write(f, (const void *)buf, n);
     case FILE_INOTIFY: return -EINVAL;
     case FILE_BLOCK: {
-        long r = blkdev_rw(*off, (void *)buf, n, 1);
+        long r = blkdev_rw(blk_find(f->inode->rdev), *off, (void *)buf, n, 1);
         if (r > 0)
             *off += (uint64_t)r;
         return r;
@@ -549,7 +549,7 @@ static long sys_lseek(long fd, int64_t off, int whence)
     switch (whence) {
     case 0: base = 0; break;
     case 1: base = (int64_t)f->off; break;
-    case 2: base = f->kind == FILE_BLOCK ? (int64_t)blkdev_size() : (int64_t)f->inode->size; break;
+    case 2: base = f->kind == FILE_BLOCK ? (int64_t)blkdev_size(blk_find(f->inode->rdev)) : (int64_t)f->inode->size; break;
     default: return -EINVAL;
     }
     if (base + off < 0)
@@ -1062,7 +1062,7 @@ static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
         return 0;
     }
     if (f->kind == FILE_BLOCK)
-        return blkdev_ioctl(req, arg);
+        return blkdev_ioctl(blk_find(f->inode->rdev), req, arg);
     if (f->kind == FILE_RTC)
         return rtc_ioctl(req, arg);
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)

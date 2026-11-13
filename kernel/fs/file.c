@@ -81,6 +81,19 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
         }
         return open_tty(t, flags, err, ip);
     }
+    if ((ip->mode & S_IFMT) == S_IFBLK) {
+        if (!blk_find(rdev)) {
+            *err = -ENXIO;
+            return 0;
+        }
+        struct file *f = file_new(FILE_BLOCK, flags);
+        if (!f) {
+            *err = -ENOMEM;
+            return 0;
+        }
+        f->inode = ip;
+        return f;
+    }
     int kind;
     switch (rdev) {
     case DEV_NULL:    kind = FILE_NULL; break;
@@ -88,13 +101,6 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
     case DEV_RANDOM:
     case DEV_URANDOM: kind = FILE_RANDOM; break;
     case DEV_RTC:     kind = FILE_RTC; break;
-    case DEV_VDA:
-        if ((ip->mode & S_IFMT) != S_IFBLK || !blk_present()) {
-            *err = -ENXIO;
-            return 0;
-        }
-        kind = FILE_BLOCK;
-        break;
     default:
         *err = -ENXIO;
         return 0;

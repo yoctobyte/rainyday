@@ -166,8 +166,15 @@ static long gen_partitions(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     APPEND("major minor  #blocks  name\n\n");
-    if (blk_present())
-        APPEND("%4d %7d %10lu vda\n", DEV_VDA >> 8, DEV_VDA & 0xFF, blk_sectors() / 2);
+    struct blkdev *d, *p;               /* each disk, then its partitions in order */
+    for (int i = 0; (d = blk_nth(i)) != 0; i++) {
+        if (!d->rw || d->partno || !d->sectors)
+            continue;
+        APPEND("%4u %7u %10lu %s\n", d->rdev >> 8, d->rdev & 0xFF, d->sectors / 2, d->name);
+        for (uint32_t minor = d->rdev + 1; minor < d->rdev + VD_MINORS; minor++)
+            if ((p = blk_find(minor)) != 0 && p->disk == d)
+                APPEND("%4u %7u %10lu %s\n", p->rdev >> 8, p->rdev & 0xFF, p->sectors / 2, p->name);
+    }
     return len;
 }
 

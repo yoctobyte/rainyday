@@ -155,16 +155,46 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
     return put(buf, n, "%lu\n", v);
 }
 
+/* a block device's size in sectors, whether it is read-only (arg: its
+   number) */
 static long gen_disk_size(struct inode *ip, char *buf, size_t n)
 {
-    (void)ip;
-    return put(buf, n, "%lu\n", blk_present() ? blk_sectors() : 0);
+    struct blkdev *d = blk_find((uint32_t)ip->arg);
+    return put(buf, n, "%lu\n", d ? d->sectors : 0);
 }
 
 static long gen_disk_ro(struct inode *ip, char *buf, size_t n)
 {
-    (void)ip;
-    return put(buf, n, "%lu\n", (uint64_t)blk_readonly());
+    struct blkdev *d = blk_find((uint32_t)ip->arg);
+    return put(buf, n, "%lu\n", (uint64_t)(d && d->readonly));
+}
+
+static void block_device(struct blkdev *d)
+{
+    char p[128];
+    device("block", d->name, 1, d->rdev, d->partno ? "partition" : "disk");
+    ksnprintf(p, sizeof p, "devices/virtual/block/%s/size", d->name);
+    gen_file(p, gen_disk_size, d->rdev);
+    ksnprintf(p, sizeof p, "devices/virtual/block/%s/ro", d->name);
+    gen_file(p, gen_disk_ro, d->rdev);
+    if (d->partno) {
+        ksnprintf(p, sizeof p, "devices/virtual/block/%s/partition", d->name);
+        text(p, "%d\n", d->partno);
+        ksnprintf(p, sizeof p, "devices/virtual/block/%s/start", d->name);
+        text(p, "%lu\n", d->start);
+        return;
+    }
+    ksnprintf(p, sizeof p, "devices/virtual/block/%s/removable", d->name);
+    text(p, "0\n");
+    static const char *const q[] = { "logical_block_size", "physical_block_size", "hw_sector_size" };
+    ksnprintf(p, sizeof p, "devices/virtual/block/%s/queue", d->name);
+    mkdirs(p);
+    for (unsigned i = 0; i < 3; i++) {
+        ksnprintf(p, sizeof p, "devices/virtual/block/%s/queue/%s", d->name, q[i]);
+        text(p, "512\n");
+    }
+    ksnprintf(p, sizeof p, "devices/virtual/block/%s/queue/rotational", d->name);
+    text(p, "0\n");
 }
 
 static long gen_rtc(struct inode *ip, char *buf, size_t n)
@@ -275,17 +305,10 @@ void sysfs_init(void)
     gen_file("devices/virtual/rtc/rtc0/time", gen_rtc, 1);
     gen_file("devices/virtual/rtc/rtc0/since_epoch", gen_rtc, 2);
 
-    if (blk_present()) {
-        device("block", "vda", 1, DEV_VDA, "disk");
-        gen_file("devices/virtual/block/vda/size", gen_disk_size, 0);
-        gen_file("devices/virtual/block/vda/ro", gen_disk_ro, 0);
-        text("devices/virtual/block/vda/removable", "0\n");
-        mkdirs("devices/virtual/block/vda/queue");
-        text("devices/virtual/block/vda/queue/logical_block_size", "512\n");
-        text("devices/virtual/block/vda/queue/physical_block_size", "512\n");
-        text("devices/virtual/block/vda/queue/hw_sector_size", "512\n");
-        text("devices/virtual/block/vda/queue/rotational", "0\n");
-    }
+    struct blkdev *d;
+    for (int i = 0; (d = blk_nth(i)) != 0; i++)
+        if (d->rw)
+            block_device(d);
 
     static const uint8_t none[6];
     net_if("lo", NET_LO, 1, none);

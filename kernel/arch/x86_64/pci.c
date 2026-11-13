@@ -27,6 +27,12 @@ void pci_write32(const struct pci_dev *d, uint8_t off, uint32_t v)
 
 int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
 {
+    return pci_find_nth(vendor, device, 0, out);
+}
+
+/* the nth (from 0) such device, in bus order */
+int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
+{
     for (int bus = 0; bus < 256; bus++)
         for (int dev = 0; dev < 32; dev++)
             for (int fn = 0; fn < 8; fn++) {
@@ -36,7 +42,7 @@ int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
                         break;          /* no device: no functions */
                     continue;
                 }
-                if ((id & 0xFFFF) == vendor && (id >> 16) == device) {
+                if ((id & 0xFFFF) == vendor && (id >> 16) == device && nth-- == 0) {
                     out->bus = (uint8_t)bus;
                     out->dev = (uint8_t)dev;
                     out->fn = (uint8_t)fn;

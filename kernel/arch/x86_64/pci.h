@@ -13,6 +13,7 @@ struct pci_dev {
 uint32_t pci_read32(const struct pci_dev *d, uint8_t off);
 void pci_write32(const struct pci_dev *d, uint8_t off, uint32_t v);
 int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out);
+int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out);
 void pci_enable_io_and_dma(const struct pci_dev *d);
 uint32_t pci_bar(const struct pci_dev *d, int n);
 void irq_unmask(int irq);
