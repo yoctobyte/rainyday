@@ -21,6 +21,7 @@
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
+#include "../bpf.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
@@ -49,45 +50,11 @@ struct sockaddr_ll_k {
 
 /* ---- classic BPF ---- */
 
-struct sock_filter_k {
-    uint16_t code;
-    uint8_t jt, jf;
-    uint32_t k;
-};
-
 struct bpf_ctx {                /* what the ancillary loads read */
     uint16_t proto;
     uint8_t pkttype;
     int ifindex;
 };
-
-#define BPF_CLASS(c) ((c) & 0x07)
-#define BPF_LD   0x00
-#define BPF_LDX  0x01
-#define BPF_ST   0x02
-#define BPF_STX  0x03
-#define BPF_ALU  0x04
-#define BPF_JMP  0x05
-#define BPF_RET  0x06
-#define BPF_MISC 0x07
-#define BPF_SIZE(c) ((c) & 0x18)
-#define BPF_W 0x00
-#define BPF_H 0x08
-#define BPF_B 0x10
-#define BPF_MODE(c) ((c) & 0xE0)
-#define BPF_IMM 0x00
-#define BPF_ABS 0x20
-#define BPF_IND 0x40
-#define BPF_MEM 0x60
-#define BPF_LEN 0x80
-#define BPF_MSH 0xA0
-#define BPF_OP(c) ((c) & 0xF0)
-#define BPF_SRC(c) ((c) & 0x08)
-#define BPF_X 0x08
-#define BPF_RVAL(c) ((c) & 0x18)
-#define BPF_A 0x10
-#define BPF_MEMWORDS 16
-#define BPF_MAXINSNS 4096
 
 #define SKF_AD_OFF      (-0x1000)
 #define SKF_AD_PROTOCOL 0
@@ -96,9 +63,14 @@ struct bpf_ctx {                /* what the ancillary loads read */
 #define SKF_AD_MAX      64
 
 /* a load at offset k of size bytes: 0 when it is past the end */
-static int bpf_load(const uint8_t *p, uint32_t len, const struct bpf_ctx *c, uint32_t k,
-                    int size, uint32_t *out)
+struct pkt_ref { const uint8_t *p; uint32_t len; const struct bpf_ctx *c; };
+
+static int pkt_load(const void *ctx, uint32_t k, int size, uint32_t *out)
 {
+    const struct pkt_ref *r = ctx;
+    const uint8_t *p = r->p;
+    uint32_t len = r->len;
+    const struct bpf_ctx *c = r->c;
     if ((int32_t)k < 0 && (int32_t)k >= SKF_AD_OFF) {
         int32_t ad = (int32_t)k - SKF_AD_OFF;
         if (ad == SKF_AD_PROTOCOL)
@@ -120,132 +92,6 @@ static int bpf_load(const uint8_t *p, uint32_t len, const struct bpf_ctx *c, uin
     else
         *out = p[k];
     return 1;
-}
-
-/* how many bytes of the packet to keep: 0 drops it */
-static uint32_t bpf_run(const struct sock_filter_k *f, int n, const uint8_t *p, uint32_t len,
-                        const struct bpf_ctx *c)
-{
-    uint32_t A = 0, X = 0, M[BPF_MEMWORDS];
-    memset(M, 0, sizeof M);
-    for (int pc = 0; pc < n; pc++) {
-        const struct sock_filter_k *i = &f[pc];
-        uint16_t code = i->code;
-        uint32_t k = i->k, v;
-        int size = BPF_SIZE(code) == BPF_W ? 4 : BPF_SIZE(code) == BPF_H ? 2 : 1;
-        switch (BPF_CLASS(code)) {
-        case BPF_LD:
-            switch (BPF_MODE(code)) {
-            case BPF_IMM: A = k; break;
-            case BPF_LEN: A = len; break;
-            case BPF_MEM: A = M[k]; break;
-            case BPF_ABS:
-                if (!bpf_load(p, len, c, k, size, &A))
-                    return 0;
-                break;
-            case BPF_IND:
-                if (!bpf_load(p, len, c, X + k, size, &A))
-                    return 0;
-                break;
-            default: return 0;
-            }
-            break;
-        case BPF_LDX:
-            switch (BPF_MODE(code)) {
-            case BPF_IMM: X = k; break;
-            case BPF_LEN: X = len; break;
-            case BPF_MEM: X = M[k]; break;
-            case BPF_MSH:               /* 4 * (p[k] & 0xF): an IP header's length */
-                if (!bpf_load(p, len, c, k, 1, &v))
-                    return 0;
-                X = (v & 0xF) * 4;
-                break;
-            default: return 0;
-            }
-            break;
-        case BPF_ST:  M[k] = A; break;
-        case BPF_STX: M[k] = X; break;
-        case BPF_ALU:
-            v = BPF_SRC(code) == BPF_X ? X : k;
-            switch (BPF_OP(code)) {
-            case 0x00: A += v; break;
-            case 0x10: A -= v; break;
-            case 0x20: A *= v; break;
-            case 0x30: if (!v) return 0; A /= v; break;
-            case 0x40: A |= v; break;
-            case 0x50: A &= v; break;
-            case 0x60: A = v < 32 ? A << v : 0; break;
-            case 0x70: A = v < 32 ? A >> v : 0; break;
-            case 0x80: A = -A; break;
-            case 0x90: if (!v) return 0; A %= v; break;
-            case 0xA0: A ^= v; break;
-            default: return 0;
-            }
-            break;
-        case BPF_JMP: {
-            if (BPF_OP(code) == 0x00) { /* JA */
-                pc += (int)k;
-                break;
-            }
-            v = BPF_SRC(code) == BPF_X ? X : k;
-            int t;
-            switch (BPF_OP(code)) {
-            case 0x10: t = A == v; break;
-            case 0x20: t = A > v; break;
-            case 0x30: t = A >= v; break;
-            case 0x40: t = (A & v) != 0; break;
-            default: return 0;
-            }
-            pc += t ? i->jt : i->jf;
-            break;
-        }
-        case BPF_RET:
-            return BPF_RVAL(code) == BPF_A ? A : BPF_RVAL(code) == BPF_X ? X : k;
-        case BPF_MISC:
-            if (BPF_OP(code) == 0x00)   /* TAX */
-                X = A;
-            else                        /* TXA */
-                A = X;
-            break;
-        }
-    }
-    return 0;
-}
-
-/* a program is checked once, when attached, as Linux's sk_chk_filter does */
-static int bpf_check(const struct sock_filter_k *f, int n)
-{
-    if (n < 1 || n > BPF_MAXINSNS)
-        return -EINVAL;
-    for (int pc = 0; pc < n; pc++) {
-        const struct sock_filter_k *i = &f[pc];
-        uint16_t code = i->code;
-        switch (BPF_CLASS(code)) {
-        case BPF_LD:
-        case BPF_LDX:
-            if (BPF_MODE(code) == BPF_MEM && i->k >= BPF_MEMWORDS)
-                return -EINVAL;
-            break;
-        case BPF_ST:
-        case BPF_STX:
-            if (i->k >= BPF_MEMWORDS)
-                return -EINVAL;
-            break;
-        case BPF_ALU:
-            if ((BPF_OP(code) == 0x30 || BPF_OP(code) == 0x90) && BPF_SRC(code) != BPF_X && !i->k)
-                return -EINVAL;
-            break;
-        case BPF_JMP:
-            if (BPF_OP(code) == 0x00) {
-                if (i->k >= (uint32_t)(n - pc - 1))
-                    return -EINVAL;
-            } else if (pc + 1 + i->jt >= n || pc + 1 + i->jf >= n) {
-                return -EINVAL;
-            }
-            break;
-        }
-    }
-    return BPF_CLASS(f[n - 1].code) == BPF_RET ? 0 : -EINVAL;
 }
 
 /* SO_ATTACH_FILTER: struct sock_fprog { unsigned short len; struct sock_filter *filter; } */
@@ -278,7 +124,8 @@ static uint32_t filter_keep(struct socket *s, const uint8_t *p, size_t len, cons
 {
     if (!s->filter)
         return (uint32_t)len;
-    uint32_t keep = bpf_run(s->filter, s->filter_len, p, (uint32_t)len, c);
+    struct pkt_ref r = { p, (uint32_t)len, c };
+    uint32_t keep = bpf_run(s->filter, s->filter_len, pkt_load, &r, (uint32_t)len);
     return keep < len ? keep : (uint32_t)len;
 }
 

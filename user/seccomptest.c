@@ -1,0 +1,322 @@
+/* Gibux: seccomp. Strict mode; filters answering errno, SIGSYS (with its
+   siginfo), kill-process and kill-thread; stacked filters (the strictest
+   answer, the newest of equals); the arguments; inheritance across fork
+   and exec; who may install one; bad programs; the tracer's answer;
+   TSYNC; the status lines. Prints "seccomptest: ok". Run as root. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int bad;
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("seccomptest: FAIL %s (errno %d)\n", what, errno);
+        bad = 1;
+    }
+}
+
+#define NR offsetof(struct seccomp_data, nr)
+#define ARCH offsetof(struct seccomp_data, arch)
+#define ARG0 offsetof(struct seccomp_data, args[0])
+
+/* a filter: if the call is nr, answer ret; otherwise allow */
+static int install(int nr, unsigned ret, unsigned flags)
+{
+    struct sock_filter f[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARCH),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, ret),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog p = { sizeof f / sizeof f[0], f };
+    return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &p);
+}
+
+static int status_of(pid_t pid)
+{
+    int st;
+    return waitpid(pid, &st, 0) == pid ? st : -1;
+}
+
+static volatile siginfo_t got;
+
+static void on_sys(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig, (void)uc;
+    got = *si;
+}
+
+static void *thread_dies(void *arg)
+{
+    (void)arg;
+    syscall(SYS_getpgrp);               /* killed here */
+    return (void *)1;
+}
+
+static volatile int thread_ready, thread_go;
+static volatile long thread_r;
+
+static void *thread_waits(void *arg)
+{
+    (void)arg;
+    thread_ready = 1;
+    while (!thread_go)
+        usleep(1000);
+    thread_r = syscall(SYS_getppid) == -1 ? -errno : 0;
+    return 0;
+}
+
+static long status_val(const char *key)
+{
+    FILE *f = fopen("/proc/self/status", "r");
+    char line[256];
+    long v = -1;
+    size_t n = strlen(key);
+    while (f && fgets(line, sizeof line, f))
+        if (strncmp(line, key, n) == 0)
+            v = strtol(line + n, 0, 10);
+    if (f)
+        fclose(f);
+    return v;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "inherited") == 0) {
+        long r = syscall(SYS_getppid);
+        return r == -1 && errno == 77 ? 0 : 1;
+    }
+    pid_t pid;
+    int st;
+
+    /* strict: write passes, anything else kills */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_SECCOMP, SECCOMP_MODE_STRICT);
+        syscall(SYS_write, 1, "", 0);
+        syscall(SYS_getpid);
+        syscall(SYS_exit, 3);
+    }
+    st = status_of(pid);
+    check("strict", WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+
+    /* errno; the status lines; inheritance through exec */
+    pid = fork();
+    if (pid == 0) {
+        int ok = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+                 install(SYS_getppid, SECCOMP_RET_ERRNO | 77, 0) == 0;
+        ok &= syscall(SYS_getppid) == -1 && errno == 77;
+        ok &= syscall(SYS_getpid) == getpid();
+        ok &= prctl(PR_GET_SECCOMP) == 2 && status_val("Seccomp:") == 2 &&
+              status_val("Seccomp_filters:") == 1;
+        if (!ok)
+            _exit(1);
+        execl("/proc/self/exe", "seccomptest", "inherited", (char *)0);
+        _exit(2);
+    }
+    st = status_of(pid);
+    check("errno, exec", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* SIGSYS */
+    pid = fork();
+    if (pid == 0) {
+        struct sigaction sa = { 0 };
+        sa.sa_sigaction = on_sys;
+        sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGSYS, &sa, 0);
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        install(SYS_getppid, SECCOMP_RET_TRAP | 9, 0);
+        long r = syscall(SYS_getppid);  /* skipped: rax still holds the number, as on Linux */
+        int ok = r == SYS_getppid && got.si_signo == SIGSYS && got.si_code == SYS_SECCOMP &&
+                 got.si_syscall == SYS_getppid && got.si_arch == AUDIT_ARCH_X86_64 &&
+                 got.si_errno == 9 && got.si_call_addr != 0;
+        if (!ok)
+            printf("seccomptest: trap r %ld errno %d signo %d code %d syscall %d arch %#x si_errno %d addr %p\n",
+                   r, errno, got.si_signo, got.si_code, got.si_syscall, got.si_arch, got.si_errno,
+                   got.si_call_addr), fflush(stdout);
+        _exit(!ok);
+    }
+    st = status_of(pid);
+    check("trap", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* kill the process */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        install(SYS_getppid, SECCOMP_RET_KILL_PROCESS, 0);
+        syscall(SYS_getppid);
+        _exit(0);
+    }
+    st = status_of(pid);
+    check("kill process", WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
+
+    /* kill a thread: the rest go on */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        install(SYS_getpgrp, SECCOMP_RET_KILL_THREAD, 0);
+        pthread_t th;
+        void *res = 0;
+        pthread_create(&th, 0, thread_dies, 0);
+        pthread_join(th, &res);
+        _exit(res == 0 ? 0 : 1);
+    }
+    st = status_of(pid);
+    check("kill thread", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* stacked: the strictest wins, and of equals the newest */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        install(SYS_getppid, SECCOMP_RET_ERRNO | 1, 0);
+        install(SYS_getppid, SECCOMP_RET_ERRNO | 2, 0);
+        int ok = syscall(SYS_getppid) == -1 && errno == 2;
+        install(SYS_getppid, SECCOMP_RET_LOG, 0);
+        ok &= syscall(SYS_getppid) == -1 && errno == 2;
+        ok &= status_val("Seccomp_filters:") == 3;
+        install(SYS_getppid, SECCOMP_RET_KILL_PROCESS, 0);
+        if (!ok)
+            _exit(1);
+        syscall(SYS_getppid);
+        _exit(0);
+    }
+    st = status_of(pid);
+    check("stacked", WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
+
+    /* an argument: write to fd 99 refused, other writes pass */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        struct sock_filter f[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, NR),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_write, 0, 3),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, ARG0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 99, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EBADFD),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog p = { 6, f };
+        int ok = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p) == 0;
+        dup2(1, 99);
+        ok &= write(99, "", 0) == -1 && errno == EBADFD;
+        ok &= write(1, "", 0) == 0;
+        _exit(!ok);
+    }
+    st = status_of(pid);
+    check("argument", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* who may: without no_new_privs, only with CAP_SYS_ADMIN */
+    pid = fork();
+    if (pid == 0) {
+        int ok = setresuid(1000, 1000, 1000) == 0;
+        ok &= install(SYS_getppid, SECCOMP_RET_ERRNO | 1, 0) == -1 && errno == EACCES;
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        ok &= install(SYS_getppid, SECCOMP_RET_ERRNO | 1, 0) == 0;
+        _exit(!ok);
+    }
+    st = status_of(pid);
+    check("who may", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* bad programs, and the queries */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        struct sock_filter byte[] = { BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 0),
+                                      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW) };
+        struct sock_filter past[] = { BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 64),
+                                      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW) };
+        struct sock_filter odd[] = { BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 2),
+                                     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW) };
+        struct sock_filter noret[] = { BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 0) };
+        struct sock_fprog p1 = { 2, byte }, p2 = { 2, past }, p3 = { 2, odd }, p4 = { 1, noret },
+                          p5 = { 0, byte };
+        int ok = 1;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p1) == -1 && errno == EINVAL;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p2) == -1 && errno == EINVAL;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p3) == -1 && errno == EINVAL;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p4) == -1 && errno == EINVAL;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p5) == -1 && errno == EINVAL;
+        ok &= syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0x1000, &p1) == -1 && errno == EINVAL;
+        unsigned a = SECCOMP_RET_ALLOW;
+        ok &= syscall(SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0, &a) == 0;
+        a = SECCOMP_RET_KILL_PROCESS;
+        ok &= syscall(SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0, &a) == 0;
+        a = 0x12340000;
+        ok &= syscall(SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0, &a) == -1 && errno == EOPNOTSUPP;
+        ok &= prctl(PR_GET_SECCOMP) == 0;
+        _exit(!ok);
+    }
+    st = status_of(pid);
+    check("bad programs", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* TRACE: no tracer, ENOSYS; a tracer hears of it and lets it run */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        install(SYS_getppid, SECCOMP_RET_TRACE | 5, 0);
+        int ok = syscall(SYS_getppid) == -1 && errno == ENOSYS;
+        if (!ok)
+            _exit(1);
+        raise(SIGSTOP);                 /* the tracer seizes us now */
+        _exit(syscall(SYS_getppid) == getppid() ? 0 : 2);
+    }
+    check("trace: stopped", waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st));
+    check("seize", ptrace(PTRACE_SEIZE, pid, 0, (void *)PTRACE_O_TRACESECCOMP) == 0);
+    kill(pid, SIGCONT);
+    int events = 0;
+    for (;;) {
+        if (waitpid(pid, &st, __WALL) != pid)
+            break;
+        if (WIFEXITED(st) || WIFSIGNALED(st))
+            break;
+        if ((st >> 8) == (SIGTRAP | (PTRACE_EVENT_SECCOMP << 8))) {
+            unsigned long msg = 0;
+            ptrace(PTRACE_GETEVENTMSG, pid, 0, &msg);
+            events += msg == 5;
+            ptrace(PTRACE_CONT, pid, 0, 0);
+        } else {
+            int sig = WSTOPSIG(st);
+            ptrace(PTRACE_CONT, pid, 0, (void *)(long)(sig == SIGCONT || (st >> 16) ? 0 : sig));
+        }
+    }
+    check("trace", WIFEXITED(st) && WEXITSTATUS(st) == 0 && events >= 1);
+
+    /* TSYNC: the other threads get it too */
+    pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        pthread_t th;
+        pthread_create(&th, 0, thread_waits, 0);
+        while (!thread_ready)
+            usleep(1000);
+        long r = install(SYS_getppid, SECCOMP_RET_ERRNO | 33, SECCOMP_FILTER_FLAG_TSYNC);
+        thread_go = 1;
+        pthread_join(th, 0);
+        _exit(r == 0 && thread_r == -33 ? 0 : 1);
+    }
+    st = status_of(pid);
+    check("tsync", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    if (!bad)
+        printf("seccomptest: ok\n");
+    return bad;
+}

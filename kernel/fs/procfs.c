@@ -310,7 +310,8 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
            threads ? threads : 1);
     APPEND("CapInh:\t%016lx\nCapPrm:\t%016lx\nCapEff:\t%016lx\nCapBnd:\t%016lx\nCapAmb:\t%016lx\n",
            p->cap_inh, p->cap_perm, p->cap_eff, p->cap_bset, p->cap_amb);
-    APPEND("NoNewPrivs:\t%d\nSeccomp:\t0\n", p->no_new_privs);
+    APPEND("NoNewPrivs:\t%d\nSeccomp:\t%d\nSeccomp_filters:\t%d\n", p->no_new_privs,
+           p->seccomp_mode, seccomp_count(p));
     APPEND("SigPnd:\t%016lx\nSigBlk:\t%016lx\n", p->sig_pending, p->sig_blocked);
     return len;
 }

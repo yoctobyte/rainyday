@@ -84,7 +84,9 @@ long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
         ((char *)a2)[15] = 0;
         return 0;
     case PR_GET_SECCOMP:
-        return 0;
+        return p->seccomp_mode;
+    case PR_SET_SECCOMP:
+        return seccomp_prctl(a2, a3);
     case PR_GET_TIMERSLACK:
         return (long)p->timerslack;
     case PR_SET_TIMERSLACK:

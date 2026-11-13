@@ -67,7 +67,7 @@ static void job_notify(struct proc *p, int report)
         return;
     if (q->sighand && !(q->sighand->act[SIGCHLD].flags & SA_NOCLDSTOP)) {
         struct ksiginfo k = { report == JOB_STOPPED ? 5 : 6, p->tgid, (int32_t)p->uid,
-                              report == JOB_STOPPED ? p->stop_sig : SIGCONT, 0, 0 };
+                              report == JOB_STOPPED ? p->stop_sig : SIGCONT, 0, 0, 0, 0 };
         signal_send_process_info(q, SIGCHLD, &k);   /* CLD_STOPPED, CLD_CONTINUED */
     }
     wakeup(q);
@@ -87,6 +87,13 @@ void siginfo_out(int sig, const struct ksiginfo *k, void *out)
     memset(b, 0, 128);
     *(int32_t *)b = sig;
     *(int32_t *)(b + 8) = k->code;
+    if (sig == SIGSYS && k->code == 1) {        /* SYS_SECCOMP */
+        *(int32_t *)(b + 4) = k->err;
+        *(uint64_t *)(b + 16) = k->addr;        /* si_call_addr */
+        *(int32_t *)(b + 24) = k->status;       /* si_syscall */
+        *(uint32_t *)(b + 28) = k->arch;        /* si_arch */
+        return;
+    }
     int fault = (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE ||
                  sig == SIGTRAP) && k->code > 0 && k->code < SI_KERNEL;
     if (fault) {

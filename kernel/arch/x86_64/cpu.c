@@ -190,7 +190,7 @@ void trap(struct trapframe *tf)
             kprintf("\n");
             proc_kill_self(sig);
         }
-        struct ksiginfo k = { 0, 0, 0, 0, 0, 0 };
+        struct ksiginfo k = { 0, 0, 0, 0, 0, 0, 0, 0 };
         k.code = sig == SIGSEGV ? 1 : sig == SIGFPE ? 1 : sig == SIGILL ? 2 : SI_KERNEL;
         if (tf->vector == 1)
             k.code = 2;                 /* TRAP_TRACE: a single step */

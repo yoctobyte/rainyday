@@ -67,6 +67,7 @@ struct k_sigaction {
 #define SIGTTOU  22
 #define SIGURG   23
 #define SIGWINCH 28
+#define SIGSYS   31
 
 #define SA_NOCLDSTOP 0x00000001
 #define SA_SIGINFO   0x00000004
@@ -106,7 +107,9 @@ struct ksiginfo {
     int32_t uid;                /* sender's real uid; for SI_TIMER the overrun */
     int32_t status;             /* SIGCHLD: exit code or signal */
     uint64_t value;             /* sigqueue, timers: sigval */
-    uint64_t addr;              /* faults: the address */
+    uint64_t addr;              /* faults: the address; SIGSYS: the call's */
+    int32_t err;                /* si_errno (SIGSYS: the filter's data) */
+    uint32_t arch;              /* SIGSYS: the call's architecture (status: its number) */
 };
 
 #define SI_USER   0
@@ -179,6 +182,9 @@ struct proc {
     int dumpable;
     uint64_t timerslack;
     int thp_disable;
+    /* seccomp (seccomp.c): 0 off, 1 strict, 2 filters */
+    int seccomp_mode;
+    struct sfilter *seccomp;
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
     uint32_t groups[32];
@@ -294,6 +300,14 @@ void ptrace_user_return(struct trapframe *tf);
 int ptrace_fork(struct proc *p, struct proc *c, uint64_t flags);
 void ptrace_exit(struct proc *p, int wstatus);
 void ptrace_exec(int old_tid);
+/* seccomp.c */
+struct sfilter;
+void seccomp_fork(struct proc *c, struct proc *p);
+void seccomp_release(struct proc *p);
+int seccomp_count(struct proc *p);
+int seccomp_enter(struct trapframe *tf);
+long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs);
+long seccomp_prctl(uint64_t mode, uint64_t prog);
 /* prctl.c */
 long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 /* ipc.c: System V IPC; pointers are kernel-checked by the callers */
@@ -319,6 +333,7 @@ struct proc *proc_find(int pid);
 void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this thread */
 void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
+void proc_kill_thread(int sig) __attribute__((noreturn)); /* this thread alone, killed by sig */
 long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls,
                uint64_t pidfd);         /* pidfd: where CLONE_PIDFD's goes */
 long proc_execve(const char *path, char *const argv[], char *const envp[]);

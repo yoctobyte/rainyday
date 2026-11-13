@@ -459,6 +459,7 @@ static void do_exit(int wstatus, int group)
                 (wstatus & 0x7F) ? (wstatus & 0x7F) : (wstatus >> 8) & 0xFF);
     ptrace_exit(p, wstatus);
     robust_exit(p);
+    seccomp_release(p);
     /* a thread's exit wakes whoever joins it */
     if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
         *(int32_t *)p->clear_child_tid = 0;
@@ -519,7 +520,7 @@ static void do_exit(int wstatus, int group)
         if (procs[i].state != P_UNUSED && procs[i].parent == l) {
             procs[i].parent = heir;
             if (procs[i].pdeathsig && procs[i].state != P_ZOMBIE) {
-                struct ksiginfo k = { SI_USER, l->tgid, (int32_t)l->uid, 0, 0, 0 };
+                struct ksiginfo k = { SI_USER, l->tgid, (int32_t)l->uid, 0, 0, 0, 0, 0 };
                 signal_send_process_info(&procs[i], procs[i].pdeathsig, &k);
             }
             if (procs[i].state == P_ZOMBIE)
@@ -534,7 +535,7 @@ static void do_exit(int wstatus, int group)
     if (orphan_zombie) {
         wakeup(heir);
         if (heir != initproc) {
-            struct ksiginfo k = { 1, 0, 0, 0, 0, 0 };
+            struct ksiginfo k = { 1, 0, 0, 0, 0, 0, 0, 0 };
             signal_send_process_info(heir, SIGCHLD, &k);
         }
     }
@@ -542,7 +543,7 @@ static void do_exit(int wstatus, int group)
     if (l->parent) {
         int sig = l->exit_status & 0x7F;
         struct ksiginfo k = { !sig ? 1 : (l->exit_status & 0x80) ? 3 : 2, l->tgid, (int32_t)l->uid,
-                              !sig ? (l->exit_status >> 8) & 0xFF : sig, 0, 0 };
+                              !sig ? (l->exit_status >> 8) & 0xFF : sig, 0, 0, 0, 0 };
         signal_send_process_info(l->parent, SIGCHLD, &k);   /* CLD_EXITED, KILLED, DUMPED */
         wakeup(l->parent);
     }
@@ -563,6 +564,11 @@ void proc_exit_group(int status)
 void proc_kill_self(int sig)
 {
     do_exit(sig & 0x7F, 1);
+}
+
+void proc_kill_thread(int sig)
+{
+    do_exit(sig & 0x7F, 0);
 }
 
 #define WNOHANG    1
@@ -890,6 +896,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
     c->ngroups = p->ngroups;
     memcpy(c->groups, p->groups, sizeof c->groups);
     cred_fork(c, p);
+    seccomp_fork(c, p);
     c->pdeathsig = 0;
     c->child_subreaper = 0;
     c->no_new_privs = p->no_new_privs;

@@ -3502,14 +3502,19 @@ long syscall_dispatch(struct trapframe *tf)
     struct proc *me = current;
     me->orig_rax = tf->rax;
     long r;
-    if (me->pt_flags & (PT_SYSCALL | PT_STEP)) {    /* traced: stops around the call */
-        if (ptrace_syscall_enter(tf))
-            r = (long)tf->rax;          /* skipped: what the tracer left there */
-        else
-            r = dispatch(tf);
+    int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;
+    if (traced || me->seccomp_mode) {
+        /* the tracer's stop first, then seccomp: either may skip the call,
+           leaving its result in rax */
+        int skip = traced && ptrace_syscall_enter(tf);
+        if (!skip && me->seccomp_mode)
+            skip = seccomp_enter(tf);
+        r = skip ? (long)tf->rax : dispatch(tf);
         tf->rax = (uint64_t)r;
-        ptrace_syscall_exit(tf);
-        r = (long)tf->rax;
+        if (traced) {
+            ptrace_syscall_exit(tf);
+            r = (long)tf->rax;
+        }
         me->orig_rax = (uint64_t)-1;
         return r;
     }
@@ -3748,6 +3753,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_madvise:
     case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
     case 125:                return sys_capget(a0, a1);
+    case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
     case 126:                return sys_capset(a0, a1);
     case SYS_setpriority:    return sys_priority((int)a0, (int)a1, 1, (int)a2);
     case SYS_setuid:         return sys_setuid((uint32_t)a0);

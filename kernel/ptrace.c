@@ -98,7 +98,7 @@ void ptrace_notify(struct proc *p, int code, int status)
     if (!t)
         return;
     struct proc *tl = proc_leader(t);
-    struct ksiginfo k = { code, p->pid, (int32_t)p->uid, status, 0, 0 };
+    struct ksiginfo k = { code, p->pid, (int32_t)p->uid, status, 0, 0, 0, 0 };
     signal_send_process_info(tl, SIGCHLD, &k);
     wakeup(tl);
 }
@@ -204,7 +204,7 @@ void ptrace_syscall_exit(struct trapframe *tf)
         ptrace_stop(PTS_SYSCALL_EXIT, ((SIGTRAP | good) << 8) | 0x7F);
     }
     if ((p->pt_flags & PT_STEP) && tracer_of(p)) {
-        struct ksiginfo k = { 2, 0, 0, 0, 0, tf->rip };    /* TRAP_TRACE: after the syscall */
+        struct ksiginfo k = { 2, 0, 0, 0, 0, tf->rip, 0, 0 };    /* TRAP_TRACE: after the syscall */
         signal_send_info(p, SIGTRAP, &k);
     }
 }
@@ -643,7 +643,7 @@ long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data)
             siginfo_out(q->pt_sig, &q->pt_si, (void *)data);
             return 0;
         }
-        struct ksiginfo k = { SIGTRAP, 0, 0, 0, 0, 0 };    /* syscall and event stops */
+        struct ksiginfo k = { SIGTRAP, 0, 0, 0, 0, 0, 0, 0 };    /* syscall and event stops */
         if (q->pt_kind == PTS_SYSCALL_ENTRY || q->pt_kind == PTS_SYSCALL_EXIT)
             k.code = (q->pt_status >> 8) & 0xFF;
         else
