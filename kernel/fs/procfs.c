@@ -123,6 +123,18 @@ static long gen_filesystems(struct inode *ip, char *buf, size_t n)
     return len;
 }
 
+/* the major numbers in use, by name, as Linux lists them (GRUB's probing
+   and udev-less tools read it) */
+static long gen_devices(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    APPEND("Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n"
+           "  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n136 pts\n252 rtc\n\n"
+           "Block devices:\n  7 loop\n  8 sd\n254 virtblk\n");
+    return len;
+}
+
 static long gen_net_dev(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -824,6 +836,7 @@ void procfs_init(void)
     mkgen("net/raw", S_IFREG | 0444, gen_net_none, 0);
     mkgen("net/raw6", S_IFREG | 0444, gen_net_none, 0);
     mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
+    mkgen("devices", S_IFREG | 0444, gen_devices, 0);
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
     mkgen("self", S_IFLNK | 0777, gen_self, 0);

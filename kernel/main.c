@@ -18,6 +18,7 @@
 #include "arch/x86_64/tsc.h"
 #include "arch/x86_64/fpu.h"
 #include "arch/x86_64/screen.h"
+#include "arch/x86_64/apic.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c */
@@ -30,7 +31,9 @@ extern char _end[];                     /* the linker: end of the kernel's .bss 
 
 void machine_halt(int code)
 {
-    outb(QEMU_EXIT_PORT, (uint8_t)code);
+    outb(QEMU_EXIT_PORT, (uint8_t)code);        /* (the tests' QEMU: exits there) */
+    if (code == 0x10)
+        acpi_poweroff();
     for (;;)
         cpu_halt();
 }
@@ -71,7 +74,7 @@ static char *next_word(char **s)
 
 static void parse_cmdline(char *s)
 {
-    char *w = next_word(&s);            /* the loader puts the kernel's own path first */
+    char *w;                            /* (boot.c leaves the arguments only) */
     while ((w = next_word(&s))) {
         if (strcmp(w, "--") == 0) {
             int n = 0;
@@ -132,6 +135,7 @@ static void make_dev(void)
         { "console", S_IFCHR | 0600, DEV_CONSOLE },
         { "tty",     S_IFCHR | 0666, DEV_TTY },
         { "ttyS0",   S_IFCHR | 0660, DEV_TTYS0 },
+        { "tty1",    S_IFCHR | 0620, DEV_TTY1 },
         { "null",    S_IFCHR | 0666, DEV_NULL },
         { "zero",    S_IFCHR | 0666, DEV_ZERO },
         { "random",  S_IFCHR | 0666, DEV_RANDOM },
@@ -160,6 +164,13 @@ static char *first_init(void)
 }
 
 /* QEMU exits with 33 when the first program exits 0, 35 otherwise. */
+void kernel_restart(void)
+{
+    mount_shutdown();
+    acpi_restart();
+    machine_halt(0x11);
+}
+
 void kernel_shutdown(int status)
 {
     mount_shutdown();

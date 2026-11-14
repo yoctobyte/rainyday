@@ -26,10 +26,21 @@ struct acpi_info {
     /* ISA interrupt overrides: line i is GSI gsi[i], with MPS flags */
     uint32_t gsi[16];
     uint16_t flags[16];
+    /* the FADT: power off and restart */
+    uint16_t pm1a_cnt, pm1b_cnt;        /* PM1 control ports (0: none) */
+    uint16_t smi_cmd;                   /* where ACPI mode is asked for, and with what */
+    uint8_t acpi_enable;
+    int s5;                             /* \_S5 found in the DSDT: its sleep types */
+    uint16_t slp_typa, slp_typb;
+    int reset_io;                       /* a reset register in I/O space */
+    uint16_t reset_port;
+    uint8_t reset_value;
 };
 
 extern struct acpi_info acpi;
 int acpi_init(void);                    /* 0: a MADT was found */
+void acpi_poweroff(void);               /* returns if it could not */
+void acpi_restart(void);                /* returns if it could not */
 
 int apic_init(void);                    /* the boot CPU's APICs; 0: in use (PICs off) */
 int apic_active(void);

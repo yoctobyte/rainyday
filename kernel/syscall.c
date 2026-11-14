@@ -4141,7 +4141,11 @@ static long dispatch(struct trapframe *tf)
             return -EINVAL;
         if ((uint32_t)a2 == 0 || (uint32_t)a2 == 0x89abcdef)   /* CAD on/off */
             return 0;
-        kprintf("gibux: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "restart: halting instead");
+        if ((uint32_t)a2 == 0x01234567) {                 /* restart */
+            kprintf("gibux: restart\n");
+            kernel_restart();
+        }
+        kprintf("gibux: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
         kernel_shutdown(0);
     case SYS_statx:          return sys_statx((long)(int)a0, a1, (int)a2, a4);
     case SYS_faccessat2:     return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);

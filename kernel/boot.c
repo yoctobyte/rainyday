@@ -16,6 +16,15 @@ static void set_cmdline(const char *c)
     boot.cmdline[i] = 0;
 }
 
+static const char *skip_word(const char *c)
+{
+    while (*c == ' ')
+        c++;
+    while (*c && *c != ' ')
+        c++;
+    return c;
+}
+
 static void add_region(uint64_t addr, uint64_t len, uint32_t type)
 {
     if (boot.nmmap < BOOT_MMAP) {
@@ -40,7 +49,7 @@ static int read_v1(const struct multiboot_info *mbi)
     if (!(mbi->flags & MBI_FLAG_MMAP))
         return -1;
     if ((mbi->flags & MBI_FLAG_CMDLINE) && mbi->cmdline)
-        set_cmdline(P2V(mbi->cmdline));
+        set_cmdline(skip_word(P2V(mbi->cmdline)));     /* (the first: the kernel's path) */
     if ((mbi->flags & MBI_FLAG_MODS) && mbi->mods_count) {
         const struct multiboot_module *m = P2V(mbi->mods_addr);
         for (uint32_t i = 0; i < mbi->mods_count; i++)

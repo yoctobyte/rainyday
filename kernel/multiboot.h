@@ -49,7 +49,7 @@ struct boot_region {
 
 struct bootinfo {
     int multiboot2;
-    char cmdline[1024];
+    char cmdline[1024];                 /* the arguments (without the kernel's path) */
     int nmods;
     struct { uint64_t start, end; } mods[BOOT_MODS];
     int nmmap;

@@ -11,6 +11,7 @@
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 #include "../../multiboot.h"
+#include "io.h"
 
 struct acpi_info acpi;
 
@@ -83,6 +84,87 @@ static void read_madt(const struct sdt *t)
     }
 }
 
+/* \_S5 in the DSDT's AML, found without interpreting it: Name(_S5_,
+   Package(){a, b, ...}), whose first two elements are the sleep types to
+   write for "soft off" */
+static void find_s5(const struct sdt *dsdt)
+{
+    const uint8_t *p = (const uint8_t *)dsdt + sizeof *dsdt;
+    const uint8_t *end = (const uint8_t *)dsdt + dsdt->length;
+    for (; p + 8 < end; p++) {
+        if (memcmp(p, "_S5_", 4) != 0 || !(p[-1] == 0x08 || (p[-2] == 0x08 && p[-1] == '\\')))
+            continue;
+        const uint8_t *q = p + 4;
+        if (*q++ != 0x12)               /* PackageOp */
+            continue;
+        q += 1 + (*q >> 6);             /* its length: 1 to 4 bytes */
+        q++;                            /* the number of elements */
+        uint16_t v[2];
+        for (int i = 0; i < 2; i++) {
+            if (*q == 0x0A) {           /* BytePrefix */
+                v[i] = q[1];
+                q += 2;
+            } else if (*q == 0x0B) {    /* WordPrefix */
+                v[i] = (uint16_t)(q[1] | q[2] << 8);
+                q += 3;
+            } else {                    /* ZeroOp, OneOp, or the value itself */
+                v[i] = *q++;
+            }
+        }
+        acpi.slp_typa = v[0] & 7;
+        acpi.slp_typb = v[1] & 7;
+        acpi.s5 = 1;
+        return;
+    }
+}
+
+static void read_fadt(const struct sdt *t)
+{
+    const uint8_t *f = (const uint8_t *)t;
+    acpi.smi_cmd = (uint16_t)*(const uint32_t *)(f + 48);
+    acpi.acpi_enable = f[52];
+    acpi.pm1a_cnt = (uint16_t)*(const uint32_t *)(f + 64);
+    acpi.pm1b_cnt = (uint16_t)*(const uint32_t *)(f + 68);
+    if (t->length >= 129 && (*(const uint32_t *)(f + 112) & (1u << 10)) && f[116] == 1) {
+        acpi.reset_io = 1;              /* RESET_REG_SUP, in I/O space */
+        acpi.reset_port = (uint16_t)*(const uint64_t *)(f + 120);
+        acpi.reset_value = f[128];
+    }
+    uint64_t dsdt = *(const uint32_t *)(f + 40);
+    if (t->length >= 148 && *(const uint64_t *)(f + 140))
+        dsdt = *(const uint64_t *)(f + 140);
+    if (dsdt && dsdt < DIRECT_MAP_SIZE) {
+        const struct sdt *d = P2V(dsdt);
+        if (memcmp(d->sig, "DSDT", 4) == 0)
+            find_s5(d);
+    }
+}
+
+void acpi_poweroff(void)
+{
+    if (!acpi.s5 || !acpi.pm1a_cnt)
+        return;
+    if (!(inw(acpi.pm1a_cnt) & 1) && acpi.smi_cmd && acpi.acpi_enable) {
+        outb(acpi.smi_cmd, acpi.acpi_enable);   /* into ACPI mode first (SCI_EN) */
+        for (int i = 0; i < 1000000 && !(inw(acpi.pm1a_cnt) & 1); i++)
+            __asm__ volatile ("pause");
+    }
+    outw(acpi.pm1a_cnt, (uint16_t)(acpi.slp_typa << 10 | 1u << 13));   /* SLP_TYP, SLP_EN */
+    if (acpi.pm1b_cnt)
+        outw(acpi.pm1b_cnt, (uint16_t)(acpi.slp_typb << 10 | 1u << 13));
+}
+
+void acpi_restart(void)
+{
+    if (acpi.reset_io)
+        outb(acpi.reset_port, acpi.reset_value);
+    for (int i = 0; i < 100000 && (inb(0x64) & 2); i++)
+        ;
+    outb(0x64, 0xFE);                   /* the keyboard controller's reset line */
+    outb(0xCF9, 0x02);                  /* the chipset's reset control */
+    outb(0xCF9, 0x06);
+}
+
 int acpi_init(void)
 {
     for (int i = 0; i < 16; i++)
@@ -100,10 +182,10 @@ int acpi_init(void)
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = x ? *(const uint64_t *)(entries + 8 * i) : *(const uint32_t *)(entries + 4 * i);
         const struct sdt *t = P2V(a);
-        if (memcmp(t->sig, "APIC", 4) == 0 && sum_ok(t, t->length)) {
+        if (memcmp(t->sig, "APIC", 4) == 0 && sum_ok(t, t->length))
             read_madt(t);
-            return acpi.ncpu > 0 && acpi.lapic_phys ? 0 : -1;
-        }
+        else if (memcmp(t->sig, "FACP", 4) == 0 && sum_ok(t, t->length))
+            read_fadt(t);
     }
-    return -1;
+    return acpi.ncpu > 0 && acpi.lapic_phys ? 0 : -1;
 }

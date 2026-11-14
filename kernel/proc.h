@@ -470,5 +470,6 @@ int signal_init_drops(struct proc *t, int sig);  /* an init's: drop sig */
 
 /* Called with the exit status when init is gone. */
 void kernel_shutdown(int status) __attribute__((noreturn));
+void kernel_restart(void) __attribute__((noreturn));
 
 #endif
