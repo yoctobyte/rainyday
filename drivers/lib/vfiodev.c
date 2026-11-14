@@ -367,3 +367,14 @@ uint64_t vfiodev_dma_bus(struct vfiodev *d, const void *va)
     pthread_mutex_unlock(&d->lock);
     return b;
 }
+
+int vfiodev_dma_reserve(struct vfiodev *d, size_t n)
+{
+    int r = 0;
+    pthread_mutex_lock(&d->lock);
+    while (r == 0 && (size_t)d->nchunk * CHUNK < n)
+        if (!new_chunk(d))
+            r = -1;
+    pthread_mutex_unlock(&d->lock);
+    return r;
+}

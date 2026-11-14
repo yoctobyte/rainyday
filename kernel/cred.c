@@ -149,7 +149,7 @@ int may_delete(struct inode *dir, struct inode *victim)
 /* a new file's owner: the creator's fs ids; a set-gid directory's group */
 void cred_new_inode(struct inode *dir, struct inode *ip)
 {
-    if (!current) {
+    if (unchecked()) {                  /* the kernel's own files: root's */
         ip->uid = ip->gid = 0;
         return;
     }

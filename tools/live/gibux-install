@@ -74,7 +74,7 @@ chmod 1777 /mnt/tmp
 cat > /mnt/etc/inittab <<'EOF'
 ::sysinit:/etc/rc.gibux
 tty1::respawn:/sbin/getty 38400 tty1 linux
-::respawn:/usr/sbin/usbhid -w
+::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r
 EOF

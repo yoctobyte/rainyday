@@ -19,6 +19,9 @@ struct uinputdev;
 struct uinputdev *uinputdev_new(enum uinput_kind kind, const char *name, uint16_t vendor,
                                 uint16_t product, int max);
 void uinputdev_free(struct uinputdev *u);
+/* n handles on /dev/uinput opened now, for devices made later, after the
+   driver has given up the right to open it; -1 if none could be */
+int uinputdev_preopen(int n);
 int uinputdev_key(struct uinputdev *u, int code, int down);        /* keys and buttons */
 int uinputdev_rel(struct uinputdev *u, int dx, int dy, int wheel);
 int uinputdev_abs(struct uinputdev *u, int x, int y);

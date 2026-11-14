@@ -7,6 +7,7 @@
 #include "input.h"
 #include "../fs.h"
 #include "../proc.h"
+#include "../cred.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
@@ -145,7 +146,9 @@ static void make_node(struct input_dev *d)
 {
     char name[16];
     node_name(name, d->num);
+    cred_kernel(1);                     /* (a driver process's uinput: the kernel's node, not its) */
     fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(13, 64 + d->num));
+    cred_kernel(0);
 }
 
 void input_make_nodes(void)
@@ -181,8 +184,11 @@ void input_unregister(struct input_dev *d)
         return;
     char name[16];
     node_name(name, d->num);
-    if (nodes_ready)
+    if (nodes_ready) {
+        cred_kernel(1);
         fs_unlink(fs_ipath(mount_devroot()), name);
+        cred_kernel(0);
+    }
     devs[d->num] = 0;
     d->live = 0;
     wakeup(&poll_chan);                 /* readers see it gone */

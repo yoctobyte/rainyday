@@ -41,5 +41,9 @@ int vfiodev_irq_count(struct vfiodev *d);
 void *vfiodev_dma_alloc(struct vfiodev *d, size_t n, size_t align, size_t boundary, uint64_t *bus);
 void vfiodev_dma_free(struct vfiodev *d, void *va, size_t n);
 uint64_t vfiodev_dma_bus(struct vfiodev *d, const void *va);   /* 0: not DMA memory */
+/* at least n bytes of DMA memory set up now, for a driver about to give up
+   its privileges (without an IOMMU, finding the memory's addresses takes
+   CAP_SYS_ADMIN); -1 if it could not */
+int vfiodev_dma_reserve(struct vfiodev *d, size_t n);
 
 #endif

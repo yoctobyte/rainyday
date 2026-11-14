@@ -50,9 +50,15 @@ driver is then SIGKILLed and restarted, and the check passes again.
 SIGTERM removes the devices. All variants pass on the gcc kernel, with
 and without VT-d.
 
+Then (same day): in the live image and the installer, the kernel keeps
+every xHCI for the gate (`vfio-pci.ids=` with a class, as Linux takes it),
+init runs `usbhid -w -u drv-usb` and respawns it, and the driver becomes
+`drv-usb` once it holds the controller (DMA memory and uinput handles
+taken first; no new privileges; seccomp). Kernel-made nodes
+(/dev/input/eventN) are now the kernel's, whoever's uinput made them.
+
 Open:
 - Hubs, and full/low-speed devices behind them (transaction translators).
-- Its own driver user and seccomp policy.
 - Building with pxx: its headers lack `<linux/vfio.h>`'s needs, and
   that has been asked.
 - Mass storage, sound and the rest of USB: through rump, with the spike

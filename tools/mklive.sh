@@ -8,7 +8,8 @@
 # DHCP), with the kernel in /boot and the installer, gibux-install.
 # USB keyboards and mice: the kernel keeps every xHCI controller for the
 # gate, and init runs drivers/build/usbhid (USBHID=... another) when it
-# was built; without it they are left alone.
+# was built, as its own user drv-usb under seccomp; without it they are
+# left alone.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 userland=$2 out=$3
@@ -26,13 +27,19 @@ usbhid=${USBHID:-$here/../drivers/build/usbhid}
 gate=
 if [[ -x $usbhid ]]; then
   install -m 755 "$usbhid" "$t/usr/sbin/usbhid"
+  # its own user, which it becomes once it holds the controller
+  grep -q '^drv-usb:' "$t/etc/passwd" || {
+    echo 'drv-usb:x:150:150:USB input driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
+    echo 'drv-usb:x:150:' >> "$t/etc/group"
+    echo 'drv-usb:!::0:::::' >> "$t/etc/shadow"
+  }
   gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff"
 fi
 ln -sf /sbin/init "$t/init"
 cat > "$t/etc/inittab" <<'EOF'
 ::sysinit:/etc/rc.live
 tty1::respawn:/bin/login -f root
-::respawn:/usr/sbin/usbhid -w
+::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r
 EOF

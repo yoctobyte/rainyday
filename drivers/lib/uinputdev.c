@@ -14,6 +14,37 @@ struct uinputdev {
     int fd;
 };
 
+#define POOL 16
+static int pool[POOL], npool;           /* handles opened ahead (uinputdev_preopen) */
+static int pooled;                      /* whether handles go back to the pool */
+
+int uinputdev_preopen(int n)
+{
+    pooled = 1;
+    while (npool < n && npool < POOL) {
+        int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            return npool ? 0 : -1;
+        pool[npool++] = fd;
+    }
+    return 0;
+}
+
+static int get_fd(void)
+{
+    if (npool)
+        return pool[--npool];
+    return open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+}
+
+static void put_fd(int fd)
+{
+    if (pooled && npool < POOL)
+        pool[npool++] = fd;             /* (after UI_DEV_DESTROY a handle can make another device) */
+    else
+        close(fd);
+}
+
 static int emit(struct uinputdev *u, int type, int code, int value)
 {
     struct input_event e;
@@ -30,7 +61,7 @@ struct uinputdev *uinputdev_new(enum uinput_kind kind, const char *name, uint16_
     struct uinputdev *u = calloc(1, sizeof *u);
     if (!u)
         return 0;
-    if ((u->fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0) {
+    if ((u->fd = get_fd()) < 0) {
         free(u);
         return 0;
     }
@@ -66,7 +97,8 @@ struct uinputdev *uinputdev_new(enum uinput_kind kind, const char *name, uint16_
     snprintf(setup.name, sizeof setup.name, "%s", name);
     if (!ok || ioctl(fd, UI_DEV_SETUP, &setup) < 0 || ioctl(fd, UI_DEV_CREATE) < 0) {
         int e = errno ? errno : EINVAL;
-        close(fd);
+        ioctl(fd, UI_DEV_DESTROY);
+        put_fd(fd);
         free(u);
         errno = e;
         return 0;
@@ -79,7 +111,7 @@ void uinputdev_free(struct uinputdev *u)
     if (!u)
         return;
     ioctl(u->fd, UI_DEV_DESTROY);
-    close(u->fd);
+    put_fd(u->fd);
     free(u);
 }
 

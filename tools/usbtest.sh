@@ -8,6 +8,7 @@
 # make -C drivers first. BUSYBOX needs kill and sleep.
 #   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory)
 #   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
+#   DRIVER_ARGS=...  more for usbhid (e.g. -u 150: as uid 150, under seccomp)
 #   KEEP=1     keep the work directory (console log in it)
 #   GATE=...   the kernel's command line (default vfio-pci.ids=1b36:000d; e.g. the
 #              class form the live image uses, which gates every xHCI)
@@ -23,14 +24,15 @@ gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
 cat > "$work/run.sh" <<'EOF'
 #!/bin/ash
 cd /
-/bin/usbhid -v &
+/bin/usbhid -v DRIVER-ARGS &
 D=$!
 /bin/inputtest usb
+grep -E "^(Uid|Seccomp):" /proc/$D/status | sed "s/^/usbtest: driver /"
 true # HOTPLUG-SLEEP
 kill -9 $D
 wait $D
 echo "usbtest: driver killed"
-/bin/usbhid -v &
+/bin/usbhid -v DRIVER-ARGS &
 D=$!
 /bin/inputtest usb
 kill $D
@@ -38,6 +40,7 @@ wait $D
 echo "usbtest: driver stopped ($?)"
 echo USB-DONE
 EOF
+sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
 [[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" >/dev/null
 machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
