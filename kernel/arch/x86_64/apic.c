@@ -154,7 +154,7 @@ int apic_init(void)
     calibrate();
     local_on();
     active = 1;
-    kprintf("gibux: APIC: %d CPU%s, I/O APIC at %#lx, timer %u per tick\n", acpi.ncpu,
+    kprintf("gibux: APIC: %d CPU%s, I/O APIC at %#llx, timer %u per tick\n", acpi.ncpu,
             acpi.ncpu == 1 ? "" : "s", acpi.ioapic_phys[0], ticks_per_hz);
     return 0;
 }

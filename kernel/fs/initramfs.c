@@ -33,7 +33,7 @@ int initramfs_load(const void *archive, uint64_t size)
     while (off + sizeof(struct newc_header) <= size) {
         const struct newc_header *h = (const struct newc_header *)(base + off);
         if (memcmp(h->magic, "070701", 6) != 0) {
-            kprintf("initramfs: bad header at offset %lu\n", off);
+            kprintf("initramfs: bad header at offset %llu\n", off);
             return -EINVAL;
         }
         uint64_t mode = hex8(h->mode), fsize = hex8(h->filesize), nsize = hex8(h->namesize);
@@ -99,6 +99,6 @@ int initramfs_load(const void *archive, uint64_t size)
                 e->uid = uid, e->gid = gid;
         }
     }
-    kprintf("gibux: initramfs: %lu files, %lu KiB\n", files, bytes >> 10);
+    kprintf("gibux: initramfs: %llu files, %llu KiB\n", files, bytes >> 10);
     return 0;
 }

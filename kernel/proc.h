@@ -293,6 +293,8 @@ int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages *
 int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
 int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1: no memory */
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
+struct vma *vma_clone(struct vma *v);   /* its description (the file held again), not its pages */
+int uvm_protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -2: no memory */
 /* pages and address spaces: the rest of the kernel asks through these,
    never the page tables themselves (an MMU-less build has none) */
 void uvm_init(void);                    /* after the frame allocator */

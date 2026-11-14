@@ -200,7 +200,7 @@ static void block_device(struct blkdev *d)
         ksnprintf(p, sizeof p, "devices/virtual/block/%s/partition", d->name);
         text(p, "%d\n", d->partno);
         ksnprintf(p, sizeof p, "devices/virtual/block/%s/start", d->name);
-        text(p, "%lu\n", d->start);
+        text(p, "%llu\n", d->start);
         return;
     }
     ksnprintf(p, sizeof p, "devices/virtual/block/%s/removable", d->name);
@@ -275,8 +275,8 @@ static long gen_node_meminfo(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     uint64_t total = frames_total() * 4, free_kb = frames_free() * 4;
-    int k = ksnprintf(buf, n, "Node 0 MemTotal:       %8lu kB\nNode 0 MemFree:        %8lu kB\n"
-                      "Node 0 MemUsed:        %8lu kB\n", total, free_kb, total - free_kb);
+    int k = ksnprintf(buf, n, "Node 0 MemTotal:       %8llu kB\nNode 0 MemFree:        %8llu kB\n"
+                      "Node 0 MemUsed:        %8llu kB\n", total, free_kb, total - free_kb);
     return k < (int)n ? k : (long)n;
 }
 

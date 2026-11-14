@@ -126,7 +126,7 @@ long arch_cpuinfo(char *buf, size_t n)
         continue;
     APPEND("processor\t: %d\nvendor_id\t: %s\ncpu family\t: %u\nmodel\t\t: %u\n", cpu, vendor, family, model);
     APPEND("model name\t: %s\nstepping\t: %u\n", model_name[0] ? model_name : "unknown", stepping);
-    APPEND("cpu MHz\t\t: %lu.%03lu\n", khz / 1000, khz % 1000);
+    APPEND("cpu MHz\t\t: %llu.%03llu\n", khz / 1000, khz % 1000);
     APPEND("physical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\n", ncpu, cpu, ncpu);
     APPEND("apicid\t\t: %u\ninitial apicid\t: %u\nfpu\t\t: yes\nfpu_exception\t: yes\n",
            cpus[cpu].apic_id, cpus[cpu].apic_id);
@@ -143,7 +143,7 @@ long arch_cpuinfo(char *buf, size_t n)
             continue;
         APPEND(" %s", f->name);
     }
-    APPEND("\nbugs\t\t:\nbogomips\t: %lu.%02lu\n", khz * 2 / 1000, khz * 2 / 10 % 100);
+    APPEND("\nbugs\t\t:\nbogomips\t: %llu.%02llu\n", khz * 2 / 1000, khz * 2 / 10 % 100);
     APPEND("clflush size\t: %u\ncache_alignment\t: %u\n", clflush, clflush);
     APPEND("address sizes\t: %u bits physical, %u bits virtual\npower management:\n\n", addr_phys,
            addr_virt);

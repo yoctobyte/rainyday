@@ -231,8 +231,8 @@ int lock_describe(char *buf, size_t n)
         if (l->end >= (uint64_t)INT64_MAX)
             ksnprintf(end, sizeof end, "EOF");
         else
-            ksnprintf(end, sizeof end, "%lu", l->end);
-        len += ksnprintf(buf + len, n - (size_t)len, "%d: %s  ADVISORY  %s %d %02x:%02x:%lu %lu %s\n",
+            ksnprintf(end, sizeof end, "%llu", l->end);
+        len += ksnprintf(buf + len, n - (size_t)len, "%d: %s  ADVISORY  %s %d %02x:%02x:%llu %llu %s\n",
                          i, fam[l->family], l->type == F_WRLCK ? "WRITE" : "READ ",
                          l->family == OFD ? -1 : pid_vnr(l->pid), (l->ip->dev >> 8) & 0xFF,
                          l->ip->dev & 0xFF, l->ip->ino, l->start, end);

@@ -44,3 +44,16 @@ By file: `syscall.c` 324, `fs/procfs.c` 177, `net/socket.c` 55,
   formats in `fs/procfs.c` (`%lu` with `uint64_t`: wants `%llu` once
   kprintf's `ll` is checked), most of the rest are physical addresses
   and `P2V`/`V2P` in `mm.h`, which belong to the MMU unit (0005).
+- `printf` formats: Gibux's formatter now follows C (`l` is `long`, `ll`
+  is `long long`); every 64-bit value prints with `%ll…`. The kernel has
+  its own `include/stdint.h`, the same on every arch as Linux's u8..u64
+  are: 64 bits is `long long`, 32 bits is `int` (the ESP toolchains'
+  newlib makes it `long`), pointer-sized is `long`. gcc and pxx both
+  take it over their own. Both x86-64 kernels and both profiles build
+  without warnings.
+- The ESP32-S3 pass: 0 errors, 163 warnings, all casts between pointers
+  and integers of another size: physical addresses as `uint64_t`
+  (`mm.h`'s `P2V`, `dev/dma.h`, `boot.c`'s multiboot) and the trap
+  frame's 64-bit registers holding user addresses (`syscall.c`,
+  `proc.c`, `signal.c`, `ptrace.c`). Both belong to the port itself: a
+  `phys_addr_t` per arch, and per-arch trap frames and system call entry.

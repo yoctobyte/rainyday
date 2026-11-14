@@ -130,7 +130,7 @@ static int vd_init(struct vd *v, int n)
         return -1;
     char where[24];
     vio_where(&v->vio, where, sizeof where);
-    kprintf("gibux: virtio-blk %s at %s (%s, %s), %lu MiB%s\n", name, where,
+    kprintf("gibux: virtio-blk %s at %s (%s, %s), %llu MiB%s\n", name, where,
             v->vio.io ? "legacy" : "1.x", v->vio.msix ? "MSI-X" : v->vio.mmio ? "its GSI" : "its interrupt line",
             capacity / 2048, ro ? ", read-only" : "");
     return 0;

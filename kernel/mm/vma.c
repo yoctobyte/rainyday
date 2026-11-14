@@ -1,0 +1,245 @@
+/* Gibux: a process's regions (struct vma): the ELF segments, the heap, the
+ * stack, and each mmap. Every valid user address lies in one. A user
+ * pointer handed to a system call is valid when its whole range lies in
+ * regions (uvm_range_ok). This part is the list itself, with or without
+ * an MMU; what is in memory behind a region is the MMU unit's (mm/uvm.c)
+ * or the no-MMU unit's.
+ */
+#include "../proc.h"
+#include "../mm.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../lib/string.h"
+#include "../fs.h"
+
+/* a copy of v's description (not its pages): the file is held again */
+struct vma *vma_clone(struct vma *v)
+{
+    struct vma *n = kmalloc(sizeof *n);
+    if (!n)
+        return 0;
+    *n = *v;
+    if (n->ip)
+        inode_hold(n->ip);
+    return n;
+}
+
+/* a region goes: what a shared writable mapping changed goes to the disk */
+static void vma_free(struct vma *v)
+{
+    if (v->ip) {
+        if (v->shared && (v->prot & PROT_WRITE))
+            fs_writeback(v->ip);
+        inode_drop(v->ip);
+    }
+    kfree(v);
+}
+
+void uvm_free_list(struct vma *v)
+{
+    while (v) {
+        struct vma *next = v->next;
+        vma_free(v);
+        v = next;
+    }
+}
+
+/* sync, msync: write back the shared writable file mappings of mm (all of
+   them, or those meeting [lo, hi)) */
+void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi)
+{
+    for (struct vma *v = m->vmas; v; v = v->next)
+        if (v->ip && v->shared && (v->prot & PROT_WRITE) && v->start < hi && v->end > lo)
+            fs_writeback(v->ip);
+}
+
+struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
+{
+    start = PAGE_ROUND_DOWN(start);
+    end = PAGE_ROUND_UP(end);
+    if (start > end || end > USER_TOP)
+        return 0;
+    struct vma *v = kmalloc(sizeof *v);
+    if (!v)
+        return 0;
+    v->start = start;
+    v->end = end;
+    v->prot = prot;
+    v->shared = 0;
+    v->ip = 0;
+    v->off = 0;
+    v->flags = 0;
+    v->mpol = 0;
+    v->mpol_nodes = 0;
+    v->next = p->mm->vmas;
+    p->mm->vmas = v;
+    return v;
+}
+
+int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
+{
+    return start < end && uvm_new(p, start, end, prot) ? 0 : -1;
+}
+
+struct vma *uvm_find(struct proc *p, uint64_t va)
+{
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (va >= v->start && va < v->end)
+            return v;
+    return 0;
+}
+
+/* of the regions overlapping [lo, hi), the one that starts lowest */
+static struct vma *lowest_overlap(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    struct vma *o = 0;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->start < v->end && v->start < hi && v->end > lo && (!o || v->start < o->start))
+            o = v;
+    return o;
+}
+
+#define MMAP_MIN_ADDR 0x10000           /* (vm.mmap_min_addr) */
+
+/* Where a mapping of len bytes goes (Linux's get_unmapped_area): at the
+   hint if that stretch is free, else in the highest gap that fits below
+   the mmap base and above the heap. 0: there is none. */
+uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint)
+{
+    hint = PAGE_ROUND_UP(hint);
+    if (hint >= MMAP_MIN_ADDR && hint < USER_TOP && len <= USER_TOP - hint &&
+        !lowest_overlap(p, hint, hint + len))
+        return hint;
+    uint64_t floor = p->mm->heap ? p->mm->heap->end : 0;
+    if (floor < MMAP_MIN_ADDR)
+        floor = MMAP_MIN_ADDR;
+    uint64_t end = p->mm->mmap_base;
+    while (end >= floor && end - floor >= len) {
+        struct vma *o = lowest_overlap(p, end - len, end);
+        if (!o)
+            return end - len;
+        end = o->start;
+    }
+    return 0;
+}
+
+int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
+{
+    if (va >= USER_TOP || n > USER_TOP - va)
+        return 0;
+    uint64_t end = va + n;
+    while (va < end) {
+        struct vma *v = uvm_find(p, va);
+        if (!v || v->prot == 0)
+            return 0;
+        va = v->end;
+    }
+    return 1;
+}
+
+/* A NUL-terminated user string of at most max bytes (terminator included). */
+int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max)
+{
+    for (uint64_t i = 0; i < max; i++) {
+        if (((va + i) & (PAGE_SIZE - 1)) == 0 || i == 0)
+            if (!uvm_range_ok(p, va + i, 1))
+                return 0;
+        if (*(const char *)(va + i) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Remove [lo, hi) from the regions, freeing its pages; splits a region that
+   straddles the range. */
+int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    lo = PAGE_ROUND_DOWN(lo);
+    hi = PAGE_ROUND_UP(hi);
+    struct vma **link = &p->mm->vmas;
+    while (*link) {
+        struct vma *v = *link;
+        if (v->end <= lo || v->start >= hi || v->start == v->end) {   /* the empty heap stays */
+            link = &v->next;
+            continue;
+        }
+        if (v->start < lo && v->end > hi) {         /* split in two */
+            struct vma *tail = vma_clone(v);
+            if (!tail)
+                return -1;
+            tail->start = hi;
+            tail->off = v->off + (hi - v->start);
+            v->end = lo;
+            v->next = tail;
+            link = &tail->next;
+        } else if (v->start < lo) {
+            v->end = lo;
+            link = &v->next;
+        } else if (v->end > hi) {
+            v->off += hi - v->start;
+            v->start = hi;
+            link = &v->next;
+        } else {
+            *link = v->next;
+            vma_free(v);
+        }
+    }
+    uvm_discard(p, lo, hi);
+    return 0;
+}
+
+/* split the region containing va (strictly inside it) in two at va */
+static int split_at(struct proc *p, uint64_t va)
+{
+    struct vma *v = uvm_find(p, va);
+    if (!v || v->start == va)
+        return 0;
+    struct vma *tail = vma_clone(v);
+    if (!tail)
+        return -1;
+    tail->start = va;
+    tail->off = v->off + (va - v->start);
+    v->end = va;
+    v->next = tail;
+    return 0;
+}
+
+/* [lo, hi) as whole regions: those straddling an end split there */
+int uvm_split(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    return split_at(p, lo) < 0 || split_at(p, hi) < 0 ? -1 : 0;
+}
+
+/* mseal: is any region meeting [lo, hi) sealed? */
+int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if ((v->flags & VMA_SEALED) && v->start < hi && v->end > lo)
+            return 1;
+    return 0;
+}
+
+/* mprotect: [lo, hi) must lie in regions; they get prot, pages and all */
+int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
+{
+    lo = PAGE_ROUND_DOWN(lo);
+    hi = PAGE_ROUND_UP(hi);
+    for (uint64_t va = lo; va < hi;) {
+        struct vma *v = uvm_find(p, va);
+        if (!v)
+            return -1;
+        va = v->end;
+    }
+    if (split_at(p, lo) < 0 || split_at(p, hi) < 0)
+        return -2;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->start >= lo && v->end <= hi && v->start < v->end)
+            v->prot = prot;
+    return uvm_protect_pages(p, lo, hi, prot);
+}
+
+void uvm_free_all(struct proc *p)
+{
+    uvm_free_list(p->mm->vmas);
+    p->mm->vmas = 0;
+}

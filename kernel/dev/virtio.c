@@ -127,7 +127,7 @@ int virtio_mmio_param(const char *s)
 void vio_where(struct vio *v, char *buf, int n)
 {
     if (v->mmio)
-        ksnprintf(buf, (size_t)n, "mmio %#lx", v->mmio_base);
+        ksnprintf(buf, (size_t)n, "mmio %#llx", v->mmio_base);
     else
         ksnprintf(buf, (size_t)n, "%d:%d.%d", v->pci.bus, v->pci.dev, v->pci.fn);
 }
@@ -246,9 +246,9 @@ int vio_open_mmio(struct vio *v, int type, int nth)
             mmio_devs[i].regs = r;
             uint32_t magic = readl(r), ver = readl(r + M_VERSION);
             if (magic != 0x74726976 || !readl(r + M_DEVICE_ID))
-                kprintf("gibux: virtio-mmio at %#lx: no device there\n", mmio_devs[i].base);
+                kprintf("gibux: virtio-mmio at %#llx: no device there\n", mmio_devs[i].base);
             else if (ver != 2)
-                kprintf("gibux: virtio-mmio at %#lx: version %u (only 2, virtio 1.x, is driven;"
+                kprintf("gibux: virtio-mmio at %#llx: version %u (only 2, virtio 1.x, is driven;"
                         " QEMU: -global virtio-mmio.force-legacy=false)\n", mmio_devs[i].base, ver);
             else
                 mmio_devs[i].usable = 1;

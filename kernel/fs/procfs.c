@@ -40,9 +40,9 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     uint64_t total = frames_total() * 4, free_kb = frames_free() * 4;
-    APPEND("MemTotal:       %8lu kB\n", total);
-    APPEND("MemFree:        %8lu kB\n", free_kb);
-    APPEND("MemAvailable:   %8lu kB\n", free_kb);
+    APPEND("MemTotal:       %8llu kB\n", total);
+    APPEND("MemFree:        %8llu kB\n", free_kb);
+    APPEND("MemAvailable:   %8llu kB\n", free_kb);
     APPEND("Buffers:        %8lu kB\n", 0UL);
     APPEND("Cached:         %8lu kB\n", 0UL);
     APPEND("SwapCached:     %8lu kB\n", 0UL);
@@ -51,11 +51,11 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("SwapFree:       %8lu kB\n", 0UL);
     struct kmalloc_stats ks;
     kmalloc_stats(&ks);
-    APPEND("Slab:           %8lu kB\n", ks.slab_frames * 4);
-    APPEND("PageTables:     %8lu kB\n", page_tables * 4);
-    APPEND("VmallocUsed:    %8lu kB\n", ks.vmalloc_pages * 4);
-    APPEND("VmallocHigh:    %8lu kB\n", ks.vmalloc_used >> 10);
-    APPEND("KmallocSmall:   %8lu\n", ks.small_live);
+    APPEND("Slab:           %8llu kB\n", ks.slab_frames * 4);
+    APPEND("PageTables:     %8llu kB\n", page_tables * 4);
+    APPEND("VmallocUsed:    %8llu kB\n", ks.vmalloc_pages * 4);
+    APPEND("VmallocHigh:    %8llu kB\n", ks.vmalloc_used >> 10);
+    APPEND("KmallocSmall:   %8llu\n", ks.small_live);
     return len;
 }
 
@@ -66,7 +66,7 @@ static long gen_uptime(struct inode *ip, char *buf, size_t n)
     uint64_t u, sy, id;
     cpu_times(-1, &u, &sy, &id);
     uint64_t t = ticks, i = id / (1000000000 / HZ);
-    APPEND("%lu.%02lu %lu.%02lu\n", t / HZ, t % HZ * 100 / HZ, i / HZ, i % HZ * 100 / HZ);
+    APPEND("%llu.%02llu %llu.%02llu\n", t / HZ, t % HZ * 100 / HZ, i / HZ, i % HZ * 100 / HZ);
     return len;
 }
 
@@ -204,10 +204,10 @@ static long gen_partitions(struct inode *ip, char *buf, size_t n)
     for (int i = 0; (d = blk_nth(i)) != 0; i++) {
         if (!d->rw || d->partno || !d->sectors)
             continue;
-        APPEND("%4u %7u %10lu %s\n", d->rdev >> 8, d->rdev & 0xFF, d->sectors / 2, d->name);
+        APPEND("%4u %7u %10llu %s\n", d->rdev >> 8, d->rdev & 0xFF, d->sectors / 2, d->name);
         for (uint32_t minor = d->rdev + 1; minor < d->rdev + VD_MINORS; minor++)
             if ((p = blk_find(minor)) != 0 && p->disk == d)
-                APPEND("%4u %7u %10lu %s\n", p->rdev >> 8, p->rdev & 0xFF, p->sectors / 2, p->name);
+                APPEND("%4u %7u %10llu %s\n", p->rdev >> 8, p->rdev & 0xFF, p->sectors / 2, p->name);
     }
     return len;
 }
@@ -226,13 +226,13 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
     uint64_t user, sys, idle;
     int running, last, all = count_procs(&running, &last);
     cpu_times(-1, &user, &sys, &idle);
-    APPEND("cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n", user / tick, sys / tick, idle / tick);
+    APPEND("cpu  %llu 0 %llu %llu 0 0 0 0 0 0\n", user / tick, sys / tick, idle / tick);
     for (int c = 0; c < MAXCPU; c++)
         if (cpus[c].online) {
             cpu_times(c, &user, &sys, &idle);
-            APPEND("cpu%d %lu 0 %lu %lu 0 0 0 0 0 0\n", c, user / tick, sys / tick, idle / tick);
+            APPEND("cpu%d %llu 0 %llu %llu 0 0 0 0 0 0\n", c, user / tick, sys / tick, idle / tick);
         }
-    APPEND("intr 0\nctxt 0\nbtime %lu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
+    APPEND("intr 0\nctxt 0\nbtime %llu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
            boot_epoch, last, running);
     (void)all;
     return len;
@@ -281,7 +281,7 @@ static long gen_pid_stat(struct inode *ip, char *buf, size_t n)
     thread_times(p, &ut, &st);
     ut /= 1000000000 / HZ;
     st /= 1000000000 / HZ;
-    APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %lu %lu 0 0 %d %d 1 0 %lu %lu %lu",
+    APPEND("%d (%s) %c %d %d %d %d %d 4194304 0 0 0 0 %llu %llu 0 0 %d %d 1 0 %llu %llu %llu",
            pid_vnr(p->pid), p->name, state_char(p), p->parent ? pid_vnr(p->parent->pid) : 0,
            pid_vnr(p->pgid), pid_vnr(p->sid), p->ctty ? (int)p->ctty->rdev : 0,
            p->ctty ? pid_vnr(p->ctty->fg_pgrp) : -1, ut, st,
@@ -313,11 +313,11 @@ static long gen_pid_limits(struct inode *ip, char *buf, size_t n)
         if (p->rlim[r].cur == ~0UL)
             ksnprintf(soft, sizeof soft, "unlimited");
         else
-            ksnprintf(soft, sizeof soft, "%lu", p->rlim[r].cur);
+            ksnprintf(soft, sizeof soft, "%llu", p->rlim[r].cur);
         if (p->rlim[r].max == ~0UL)
             ksnprintf(hard, sizeof hard, "unlimited");
         else
-            ksnprintf(hard, sizeof hard, "%lu", p->rlim[r].max);
+            ksnprintf(hard, sizeof hard, "%llu", p->rlim[r].max);
         APPEND("%-25s %-20s %-20s %-10s\n", names[r], soft, hard, units[r]);
     }
     return len;
@@ -330,7 +330,7 @@ static long gen_pid_statm(struct inode *ip, char *buf, size_t n)
         return 0;
     uint64_t vsize, rss;
     mem_usage(p, &vsize, &rss);
-    return ksnprintf(buf, n, "%lu %lu 0 0 0 0 0\n", vsize / PAGE_SIZE, rss);
+    return ksnprintf(buf, n, "%llu %llu 0 0 0 0 0\n", vsize / PAGE_SIZE, rss);
 }
 
 static long gen_pid_status(struct inode *ip, char *buf, size_t n)
@@ -366,13 +366,13 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
     }
     APPEND("Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n", p->uid, p->euid, p->suid, p->fsuid,
            p->gid, p->egid, p->sgid, p->fsgid);
-    APPEND("VmSize:\t%8lu kB\nVmRSS:\t%8lu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
+    APPEND("VmSize:\t%8llu kB\nVmRSS:\t%8llu kB\nThreads:\t%d\n", vsize >> 10, rss * 4,
            threads ? threads : 1);
-    APPEND("CapInh:\t%016lx\nCapPrm:\t%016lx\nCapEff:\t%016lx\nCapBnd:\t%016lx\nCapAmb:\t%016lx\n",
+    APPEND("CapInh:\t%016llx\nCapPrm:\t%016llx\nCapEff:\t%016llx\nCapBnd:\t%016llx\nCapAmb:\t%016llx\n",
            p->cap_inh, p->cap_perm, p->cap_eff, p->cap_bset, p->cap_amb);
     APPEND("NoNewPrivs:\t%d\nSeccomp:\t%d\nSeccomp_filters:\t%d\n", p->no_new_privs,
            p->seccomp_mode, seccomp_count(p));
-    APPEND("SigPnd:\t%016lx\nSigBlk:\t%016lx\n", p->sig_pending, p->sig_blocked);
+    APPEND("SigPnd:\t%016llx\nSigBlk:\t%016llx\n", p->sig_pending, p->sig_blocked);
     return len;
 }
 
@@ -435,7 +435,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
         else if (v->end == p->mm->stack_top)
             ksnprintf(name, sizeof name, "[stack]");
         uint32_t dev = v->ip ? (v->ip->dev ? v->ip->dev : 1) : 0;
-        APPEND("%012lx-%012lx %c%c%c%c %08lx %02x:%02x %lu%s%s\n", v->start, v->end,
+        APPEND("%012llx-%012llx %c%c%c%c %08llx %02x:%02x %llu%s%s\n", v->start, v->end,
                (v->prot & PROT_READ) ? 'r' : '-', (v->prot & PROT_WRITE) ? 'w' : '-',
                (v->prot & PROT_EXEC) ? 'x' : '-', v->shared ? 's' : 'p', v->ip ? v->off : 0,
                dev >> 8, dev & 0xFF, v->ip ? v->ip->ino : 0UL, name[0] ? "    " : "", name);
@@ -478,8 +478,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
             return ksnprintf(buf, n, "/dev/pts/%d", f->tty->index);
         return ksnprintf(buf, n, "/dev/console");
     case FILE_PTM:    return ksnprintf(buf, n, "/dev/ptmx");
-    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%lu]", (uint64_t)f->pipe & 0xFFFFFF);
-    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%lu]", (uint64_t)f->sock & 0xFFFFFF);
+    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%llu]", (uint64_t)f->pipe & 0xFFFFFF);
+    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%llu]", (uint64_t)f->sock & 0xFFFFFF);
     }
     if (FILE_IS_EVENT(f->kind))
         return event_name(f, buf, n);

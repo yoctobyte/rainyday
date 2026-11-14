@@ -3930,10 +3930,10 @@ long syscall_dispatch(struct trapframe *tf)
         else if (nr == 257 || nr == 262 || nr == 267 || nr == 268 || nr == 269 || nr == 332)
             pa = a1;
         if (pa && user_path(pa))
-            kprintf("trace: %d %s: syscall %lu \"%s\" (%#lx, %#lx) = %ld\n", current->pid,
+            kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, (const char *)pa, a1, a2, r);
         else
-            kprintf("trace: %d %s: syscall %lu (%#lx, %#lx, %#lx) = %ld\n", current->pid,
+            kprintf("trace: %d %s: syscall %llu (%#llx, %#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, a0, a1, a2, r);
     }
     return r;
@@ -4342,7 +4342,7 @@ static long dispatch(struct trapframe *tf)
     case SYS_exit:           proc_exit((int)a0);
     case SYS_exit_group:     proc_exit_group((int)a0);
     }
-    kprintf("gibux: pid %d (%s): unsupported syscall %lu (%#lx, %#lx, %#lx)\n",
+    kprintf("gibux: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
             current->pid, current->name, tf->rax, a0, a1, a2);
     return -ENOSYS;
 }

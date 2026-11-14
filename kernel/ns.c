@@ -419,7 +419,7 @@ long ns_ioctl(struct file *f, uint64_t req, unsigned long arg)
 /* the text of /proc/<pid>/ns/<kind>: "uts:[4026531838]" */
 long ns_link_text(struct ns *ns, char *buf, size_t n)
 {
-    return ksnprintf(buf, n, "%s:[%lu]", kinds[ns->kind].name, ns->inode.ino);
+    return ksnprintf(buf, n, "%s:[%llu]", kinds[ns->kind].name, ns->inode.ino);
 }
 
 /* ---- pid namespaces ----

@@ -171,13 +171,13 @@ static int fault_signal(uint64_t vector)
 static void dump(struct trapframe *tf)
 {
     const char *name = tf->vector < 32 ? exception_names[tf->vector] : "interrupt";
-    kprintf("\ntrap %lu (%s) error %#lx in %s mode\n", tf->vector, name, tf->error,
+    kprintf("\ntrap %llu (%s) error %#llx in %s mode\n", tf->vector, name, tf->error,
             (tf->cs & 3) ? "user" : "kernel");
-    kprintf("  rip %#018lx  rsp %#018lx  rflags %#lx\n", tf->rip, tf->rsp, tf->rflags);
+    kprintf("  rip %#018llx  rsp %#018llx  rflags %#llx\n", tf->rip, tf->rsp, tf->rflags);
     if (tf->vector == 14)
-        kprintf("  cr2 %#018lx\n", read_cr2());
-    kprintf("  rax %#lx rbx %#lx rcx %#lx rdx %#lx\n", tf->rax, tf->rbx, tf->rcx, tf->rdx);
-    kprintf("  rsi %#lx rdi %#lx rbp %#lx\n", tf->rsi, tf->rdi, tf->rbp);
+        kprintf("  cr2 %#018llx\n", read_cr2());
+    kprintf("  rax %#llx rbx %#llx rcx %#llx rdx %#llx\n", tf->rax, tf->rbx, tf->rcx, tf->rdx);
+    kprintf("  rsi %#llx rdi %#llx rbp %#llx\n", tf->rsi, tf->rdi, tf->rbp);
 }
 
 void trap(struct trapframe *tf)
@@ -215,11 +215,11 @@ void trap(struct trapframe *tf)
             if (a->handler == SIG_IGN)
                 a->handler = SIG_DFL;
         } else if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
-            kprintf("gibux: pid %d (%s): %s at rip %#lx", current->pid, current->name,
+            kprintf("gibux: pid %d (%s): %s at rip %#llx", current->pid, current->name,
                     sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
                     tf->rip);
             if (tf->vector == 14)
-                kprintf(", address %#lx", read_cr2());
+                kprintf(", address %#llx", read_cr2());
             kprintf("\n");
             proc_kill_self(sig);
         }

@@ -185,7 +185,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         if (!(rd(s->port, P_CI) & 1))
             break;
         if (clock_ns() > until) {
-            kprintf("gibux: ahci: command %#x at %lu: no answer (is %#x tfd %#x)\n", cmd, lba,
+            kprintf("gibux: ahci: command %#x at %llu: no answer (is %#x tfd %#x)\n", cmd, lba,
                     is, rd(s->port, P_TFD));
             wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);   /* (stops the slot) */
             return -EIO;
@@ -197,7 +197,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     }
     uint32_t is = rd(s->port, P_IS), tfd = rd(s->port, P_TFD);
     if ((is & IS_ERRORS) || (tfd & TFD_ERR)) {
-        kprintf("gibux: ahci: command %#x at %lu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
+        kprintf("gibux: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
         return -EIO;
     }
     return 0;
@@ -303,7 +303,7 @@ static void controller(struct pci_dev *d)
         ksnprintf(name, sizeof name, "sd%c", 'a' + nsd);
         if (!blk_add(name, DEV(SD_MAJOR, nsd * SD_MINORS), s->sectors, 0, sd_rw, s))
             continue;
-        kprintf("gibux: ahci %s at %d:%d.%d port %d, %lu MiB\n", name, d->bus, d->dev, d->fn, i,
+        kprintf("gibux: ahci %s at %d:%d.%d port %d, %llu MiB\n", name, d->bus, d->dev, d->fn, i,
                 s->sectors / 2048);
         nsd++;
     }

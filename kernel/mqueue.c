@@ -131,7 +131,7 @@ static long status(struct inode *ip, uint64_t off, void *buf, uint64_t n, int wr
         return -EINVAL;
     struct mqueue *q = ip->priv;
     char line[128];
-    int len = ksnprintf(line, sizeof line, "QSIZE:%-10lu NOTIFY:%-5d SIGNO:%-5d NOTIFY_PID:%-6d\n",
+    int len = ksnprintf(line, sizeof line, "QSIZE:%-10llu NOTIFY:%-5d SIGNO:%-5d NOTIFY_PID:%-6d\n",
                         q->bytes, q->notify_tgid ? q->notify_how : 0,
                         q->notify_tgid && q->notify_how == SIGEV_SIGNAL ? q->notify_sig : 0,
                         q->notify_tgid);

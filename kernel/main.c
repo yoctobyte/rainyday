@@ -115,7 +115,7 @@ static void export_file(const char *path)
         export_write(buf, (unsigned long)n);
         off += (uint64_t)n;
     }
-    kprintf("gibux: exported %s (%lu bytes)\n", path, ip->size);
+    kprintf("gibux: exported %s (%llu bytes)\n", path, ip->size);
 }
 
 /* the device nodes, in devtmpfs */
@@ -185,7 +185,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     /* free memory: past the kernel image, around the modules */
     pmm_init((uint64_t)_end - KERNEL_VMA);          /* (and not the modules) */
     uvm_init();
-    kprintf("gibux: %lu MiB free\n", frames_free() * PAGE_SIZE >> 20);
+    kprintf("gibux: %llu MiB free\n", frames_free() * PAGE_SIZE >> 20);
 
     static char cmdline[sizeof boot.cmdline];
     memcpy(cmdline, boot.cmdline, sizeof cmdline);
@@ -211,7 +211,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     mount_init();
     make_dev();
     procfs_init();
-    kprintf("gibux: %lu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
+    kprintf("gibux: %llu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
 
     boot_epoch = rtc_epoch();
     arch_init_clock();

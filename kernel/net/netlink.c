@@ -619,8 +619,8 @@ long net_proc_dev(char *buf, size_t n)
                          "%8d %7d    0    0    0     0       0          0\n", 0, 0, 0, 0);
     if (eth_present() && len < (long)n)
         len += ksnprintf(buf + len, n - (size_t)len,
-                         "  eth0: %7lu %7lu    0    0    0     0          0         0 "
-                         "%8lu %7lu    0    0    0     0       0          0\n",
+                         "  eth0: %7llu %7llu    0    0    0     0          0         0 "
+                         "%8llu %7llu    0    0    0     0       0          0\n",
                          netif.rx_bytes, netif.rx_packets, netif.tx_bytes, netif.tx_packets);
     return len < (long)n ? len : (long)n;
 }

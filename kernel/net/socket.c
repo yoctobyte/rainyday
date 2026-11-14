@@ -285,7 +285,7 @@ long net_proc_sockets(char *buf, size_t n, int proto)
         }
         len += ksnprintf(buf + len, n - (size_t)len,
                          "%4d: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 00000000 "
-                         "%5d        0 %lu 1 0000000000000000\n",
+                         "%5d        0 %llu 1 0000000000000000\n",
                          sl++, htonl(lip), lport, htonl(rip), rport, st, 0,
                          s->rq_count, 0, (uint64_t)(uintptr_t)s & 0xFFFFFF);
     }

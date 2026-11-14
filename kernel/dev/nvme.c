@@ -295,7 +295,7 @@ static void namespaces(struct ctrl *c, int ci)
         nss[nns].nsid = ids[i];
         if (!blk_add(name, DEV(NVME_MAJOR, nns * NVME_MINORS), nsze, 0, ns_rw, &nss[nns]))
             continue;
-        kprintf("gibux: nvme %s at %d:%d.%d, %lu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
+        kprintf("gibux: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
         nns++;
     }
 }

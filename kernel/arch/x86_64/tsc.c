@@ -230,7 +230,7 @@ void tsc_init(void)
         return;
     tsc_hz = best;
     tsc_base = rdtsc() - ticks * (best / HZ);
-    kprintf("gibux: tsc %lu.%03lu MHz\n", best / 1000000, best / 1000 % 1000);
+    kprintf("gibux: tsc %llu.%03llu MHz\n", best / 1000000, best / 1000 % 1000);
 }
 
 uint64_t clock_ns(void)

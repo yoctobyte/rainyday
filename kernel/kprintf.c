@@ -29,7 +29,7 @@ static void log_putc(char c)
     if (!log_midline) {
         char stamp[40];
         uint64_t t = ticks;             /* 100 Hz */
-        int n = ksnprintf(stamp, sizeof stamp, "<6>[%5lu.%06lu] ", t / 100, (t % 100) * 10000);
+        int n = ksnprintf(stamp, sizeof stamp, "<6>[%5llu.%06llu] ", t / 100, (t % 100) * 10000);
         for (int i = 0; i < n; i++)
             log_byte(stamp[i]);
         log_midline = 1;
@@ -117,7 +117,7 @@ static void format(struct sink *s, const char *fmt, va_list ap)
         if (*fmt == '0') { pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9')
             width = width * 10 + (*fmt++ - '0');
-        while (*fmt == 'l') { longs++; fmt++; }
+        while (*fmt == 'l') { longs++; fmt++; }      /* l: long; ll: long long (64 bits) */
 
         switch (*fmt) {
         case 'c':
@@ -142,7 +142,7 @@ static void format(struct sink *s, const char *fmt, va_list ap)
         }
         case 'd':
         case 'i': {
-            int64_t v = longs ? va_arg(ap, int64_t) : va_arg(ap, int);
+            int64_t v = longs >= 2 ? va_arg(ap, int64_t) : longs ? va_arg(ap, long) : va_arg(ap, int);
             if (v < 0) {
                 put(s, '-');
                 put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad, 0, left);
@@ -152,12 +152,14 @@ static void format(struct sink *s, const char *fmt, va_list ap)
             break;
         }
         case 'u':
-            put_unsigned(s, longs ? va_arg(ap, uint64_t) : va_arg(ap, unsigned), 10, width, pad, 0, left);
+            put_unsigned(s, longs >= 2 ? va_arg(ap, uint64_t) : longs ? va_arg(ap, unsigned long) : va_arg(ap, unsigned),
+                         10, width, pad, 0, left);
             break;
         case 'x':
         case 'X':
         case 'p': {
-            uint64_t v = (*fmt == 'p' || longs) ? va_arg(ap, uint64_t) : va_arg(ap, unsigned);
+            uint64_t v = *fmt == 'p' ? (uint64_t)(uintptr_t)va_arg(ap, void *)
+                       : longs >= 2 ? va_arg(ap, uint64_t) : longs ? va_arg(ap, unsigned long) : va_arg(ap, unsigned);
             if (alt || *fmt == 'p') {
                 put(s, '0');
                 put(s, 'x');
