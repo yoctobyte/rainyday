@@ -1,0 +1,45 @@
+/* vfiodev: a PCI device owned by this process through Linux's VFIO (on
+   Gibux or Linux), for userland drivers. It hides the two ways VFIO works:
+   with an IOMMU (type1: any memory, at bus addresses we choose) and
+   without one (no-IOMMU: MAP_HUGETLB memory and its physical addresses
+   from /proc/self/pagemap). What a driver, or rump's PCI hypercalls,
+   needs: configuration space, BARs mapped, interrupts as eventfds, and DMA
+   memory that is contiguous (to the device), aligned and does not cross a
+   boundary, with its bus address. Thread-safe. */
+#ifndef VFIODEV_H
+#define VFIODEV_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct vfiodev;
+
+/* the device: group the path of its group (/dev/vfio/N or noiommu-N; 0:
+   the first there is), name its PCI address ("0000:00:04.0"; 0: the
+   group's only device). 0 and errno set on failure; *why says where. */
+struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why);
+void vfiodev_close(struct vfiodev *d);
+const char *vfiodev_name(struct vfiodev *d);
+int vfiodev_iommu(struct vfiodev *d);           /* 1: the IOMMU confines it */
+
+uint32_t vfiodev_cfg_read32(struct vfiodev *d, int reg);
+void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v);
+
+/* BAR n mapped (0: an I/O BAR, or none); its size; which BAR a physical
+   address read from the BAR registers belongs to (-1: none) */
+volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size);
+int vfiodev_bar_of(struct vfiodev *d, uint64_t pa, uint64_t *offset);
+
+/* interrupts: vector i (MSI-X, else MSI) raises the returned eventfd;
+   -1 if there is no such vector */
+int vfiodev_irq(struct vfiodev *d, int i);
+int vfiodev_irq_count(struct vfiodev *d);
+
+/* DMA memory: n bytes, aligned to align, not crossing boundary (0: no
+   limit; both powers of two, align at most 2 MiB), zeroed; *bus its
+   address for the device. 0 if there is none left. */
+void *vfiodev_dma_alloc(struct vfiodev *d, size_t n, size_t align, size_t boundary, uint64_t *bus);
+void vfiodev_dma_free(struct vfiodev *d, void *va, size_t n);
+uint64_t vfiodev_dma_bus(struct vfiodev *d, const void *va);   /* 0: not DMA memory */
+
+#endif

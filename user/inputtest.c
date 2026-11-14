@@ -1,7 +1,7 @@
 /* inputtest: Linux's input interfaces. A uinput device is made (keys A
    and B, relative X), shows up as /dev/input/eventN with its name, id and
    capabilities, and what is written to it is read from eventN in order;
-   EVIOCGKEY shows a key held; a grab takes the events from other readers;
+   EVIOCGKEY shows a key held; the console keyboard's modes (KDSKBMODE); a grab takes the events from other readers;
    destroying it ends its readers (ENODEV) and its node.
    "inputtest ps2": also the PS/2 keyboard and mouse, by name, and then
    (after "inputtest: ready") an A typed and the mouse moved and clicked by
@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/kd.h>
 #include <linux/uinput.h>
 #include <poll.h>
 #include <stdio.h>
@@ -197,9 +198,25 @@ static void ps2_part(void)
     CHECK(clicked, "mouse click");
 }
 
+/* the console keyboard's modes (KDSKBMODE): K_OFF while a display server
+   reads evdev, and back */
+static void kbmode_part(void)
+{
+    int t = open("/dev/console", O_RDWR | O_NOCTTY);
+    if (t < 0)
+        return;
+    int old = -1, now = -1;
+    CHECK(ioctl(t, KDGKBMODE, &old) == 0 && old == K_UNICODE, "KDGKBMODE %d", old);
+    CHECK(ioctl(t, KDSKBMODE, K_OFF) == 0 && ioctl(t, KDGKBMODE, &now) == 0 && now == K_OFF, "K_OFF (%d)", now);
+    CHECK(ioctl(t, KDSKBMODE, 7) < 0 && errno == EINVAL, "a mode that is none");
+    CHECK(ioctl(t, KDSKBMODE, old) == 0, "back to %d", old);
+    close(t);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    kbmode_part();
     uinput_part();
     if (argc > 1 && !strcmp(argv[1], "ps2"))
         ps2_part();

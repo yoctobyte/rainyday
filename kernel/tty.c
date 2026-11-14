@@ -61,6 +61,10 @@
 #define TIOCGWINSZ 0x5413
 #define KDSETMODE  0x4B3A
 #define KDGETMODE  0x4B3B
+#define KDGKBMODE  0x4B44
+#define KDSKBMODE  0x4B45
+
+int console_kbmode = K_UNICODE;      /* what the keyboard types into the console */
 #define TIOCSWINSZ 0x5414
 #define FIONREAD   0x541B
 #define TIOCNOTTY  0x5422
@@ -523,6 +527,20 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
         *(int32_t *)arg = screen_graphics();
+        return 0;
+    case KDSKBMODE:                     /* the keyboard: characters, codes, or nothing (K_OFF) */
+        if (t != &console_tty || master)
+            return -ENOTTY;
+        if (arg > K_OFF)
+            return -EINVAL;
+        console_kbmode = (int)arg;
+        return 0;
+    case KDGKBMODE:
+        if (t != &console_tty || master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 4))
+            return -EFAULT;
+        *(int32_t *)arg = console_kbmode;
         return 0;
     case TIOCGWINSZ:
         if (!uvm_range_ok(p, arg, sizeof t->winsize))

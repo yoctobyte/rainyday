@@ -38,6 +38,8 @@ static void key_event(uint8_t sc, int ext, int up)
         return;
     input_event(kbd_dev, EV_KEY, code, !up);
     input_sync(kbd_dev);
+    if (console_kbmode == K_MEDIUMRAW && screen_active())  /* (codes over 127 do not occur here) */
+        tty_input(&console_tty, (char)(code | (up ? 0x80 : 0)));
 }
 
 static void send(const char *s)
@@ -59,6 +61,8 @@ static const char *const fkey[12] = {
 
 static void key(uint8_t sc)
 {
+    if (console_kbmode == K_RAW && screen_active())
+        tty_input(&console_tty, (char)sc);  /* (and the rest as usual: evdev, the shift state) */
     if (skip) {                         /* the rest of Pause's sequence */
         skip--;
         return;
@@ -76,8 +80,8 @@ static void key(uint8_t sc)
     e0 = 0;
     if (!(ext && (sc == 0x2A || sc == 0x36)))       /* (not the made-up shifts) */
         key_event(sc, ext, up);
-    if (!screen_active())               /* no screen: its console is elsewhere (serial) */
-        return;
+    if (!screen_active() || console_kbmode == K_RAW || console_kbmode == K_MEDIUMRAW || console_kbmode == K_OFF)
+        return;                         /* no screen (its console is elsewhere), or not characters */
     switch (sc) {
     case 0x2A: case 0x36:
         if (!ext)                       /* (E0 2A: a shift the controller made up) */

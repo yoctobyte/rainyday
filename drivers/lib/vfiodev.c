@@ -1,0 +1,369 @@
+/* vfiodev: see vfiodev.h. */
+#define _GNU_SOURCE
+#include "vfiodev.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/vfio.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#ifndef MAP_HUGETLB
+#define MAP_HUGETLB 0x40000
+#endif
+
+#define CHUNK  (2u << 20)               /* DMA memory comes in 2 MiB pieces */
+#define NCHUNK 32
+#define UNIT   64                       /* allocated in 64-byte units */
+#define UNITS  (CHUNK / UNIT)
+#define IOVA0  0x10000000ULL            /* (with an IOMMU: where the pieces go) */
+#define MAXIRQ 32
+
+struct chunk {
+    uint8_t *va;
+    uint64_t bus;
+    uint8_t used[UNITS / 8];
+};
+
+struct vfiodev {
+    int container, group, dev, type1;
+    char name[16];
+    uint64_t cfg_off;
+    struct {
+        uint64_t off, size, pa;
+        volatile void *map;
+        int io;
+    } bar[6];
+    int irq_index, irq_count;
+    int irq_fd[MAXIRQ];
+    struct chunk *chunk[NCHUNK];
+    int nchunk;
+    pthread_mutex_t lock;
+};
+
+static int first_group(char *out, size_t n)
+{
+    DIR *d = opendir("/dev/vfio");
+    struct dirent *e;
+    int r = -1;
+    if (!d)
+        return -1;
+    while (r < 0 && (e = readdir(d)))
+        if (!strncmp(e->d_name, "noiommu-", 8) || (e->d_name[0] >= '0' && e->d_name[0] <= '9')) {
+            snprintf(out, n, "/dev/vfio/%.200s", e->d_name);
+            r = 0;
+        }
+    closedir(d);
+    return r;
+}
+
+static struct vfiodev *fail(struct vfiodev *d, const char **why, const char *what)
+{
+    int e = errno;
+    if (why)
+        *why = what;
+    vfiodev_close(d);
+    errno = e;
+    return 0;
+}
+
+struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why)
+{
+    char path[256];
+    struct vfiodev *d = calloc(1, sizeof *d);
+    if (!d)
+        return 0;
+    d->container = d->group = d->dev = -1;
+    d->irq_index = -1;
+    for (int i = 0; i < MAXIRQ; i++)
+        d->irq_fd[i] = -1;
+    pthread_mutex_init(&d->lock, 0);
+    if (!group) {
+        if (first_group(path, sizeof path) < 0) {
+            errno = ENODEV;
+            return fail(d, why, "no VFIO group in /dev/vfio");
+        }
+        group = path;
+    }
+    d->type1 = strstr(group, "noiommu-") == 0;
+    if ((d->container = open("/dev/vfio/vfio", O_RDWR | O_CLOEXEC)) < 0)
+        return fail(d, why, "open /dev/vfio/vfio");
+    if ((d->group = open(group, O_RDWR | O_CLOEXEC)) < 0)
+        return fail(d, why, "open the group");
+    if (ioctl(d->group, VFIO_GROUP_SET_CONTAINER, &d->container) < 0)
+        return fail(d, why, "VFIO_GROUP_SET_CONTAINER");
+    if (ioctl(d->container, VFIO_SET_IOMMU, d->type1 ? VFIO_TYPE1v2_IOMMU : VFIO_NOIOMMU_IOMMU) < 0 &&
+        (!d->type1 || ioctl(d->container, VFIO_SET_IOMMU, VFIO_TYPE1_IOMMU) < 0))
+        return fail(d, why, "VFIO_SET_IOMMU");
+    if (name) {
+        snprintf(d->name, sizeof d->name, "%s", name);
+        d->dev = ioctl(d->group, VFIO_GROUP_GET_DEVICE_FD, d->name);
+    } else {                            /* (whichever it holds) */
+        for (int bus = 0; bus < 8 && d->dev < 0; bus++)
+            for (int df = 0; df < 256 && d->dev < 0; df++) {
+                snprintf(d->name, sizeof d->name, "0000:%02x:%02x.%d", bus, df >> 3, df & 7);
+                d->dev = ioctl(d->group, VFIO_GROUP_GET_DEVICE_FD, d->name);
+            }
+    }
+    if (d->dev < 0)
+        return fail(d, why, "VFIO_GROUP_GET_DEVICE_FD");
+    struct vfio_region_info r = { .argsz = sizeof r, .index = VFIO_PCI_CONFIG_REGION_INDEX };
+    if (ioctl(d->dev, VFIO_DEVICE_GET_REGION_INFO, &r) < 0)
+        return fail(d, why, "the configuration region");
+    d->cfg_off = r.offset;
+    for (int i = 0; i < 6; i++) {
+        struct vfio_region_info b = { .argsz = sizeof b, .index = (uint32_t)i };
+        if (ioctl(d->dev, VFIO_DEVICE_GET_REGION_INFO, &b) < 0 || !b.size)
+            continue;
+        uint32_t lo = vfiodev_cfg_read32(d, 0x10 + 4 * i);
+        d->bar[i].off = b.offset;
+        d->bar[i].size = b.size;
+        d->bar[i].io = lo & 1;
+        d->bar[i].pa = d->bar[i].io ? (lo & ~3u) : (lo & ~0xFu);
+        if (!d->bar[i].io && (lo & 6) == 4 && i < 5)
+            d->bar[i].pa |= (uint64_t)vfiodev_cfg_read32(d, 0x14 + 4 * i) << 32;
+    }
+    struct vfio_irq_info ii = { .argsz = sizeof ii, .index = VFIO_PCI_MSIX_IRQ_INDEX };
+    if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
+        d->irq_index = VFIO_PCI_MSIX_IRQ_INDEX;
+        d->irq_count = (int)ii.count;
+    } else {
+        ii.index = VFIO_PCI_MSI_IRQ_INDEX;
+        if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
+            d->irq_index = VFIO_PCI_MSI_IRQ_INDEX;
+            d->irq_count = 1;
+        }
+    }
+    if (d->irq_count > MAXIRQ)
+        d->irq_count = MAXIRQ;
+    /* memory space and bus mastering on: the driver's from here */
+    uint32_t cmd = vfiodev_cfg_read32(d, 4);
+    vfiodev_cfg_write32(d, 4, (cmd & 0xFFFF) | 6);
+    return d;
+}
+
+void vfiodev_close(struct vfiodev *d)
+{
+    if (!d)
+        return;
+    for (int i = 0; i < MAXIRQ; i++)
+        if (d->irq_fd[i] >= 0)
+            close(d->irq_fd[i]);
+    for (int i = 0; i < 6; i++)
+        if (d->bar[i].map)
+            munmap((void *)d->bar[i].map, d->bar[i].size);
+    if (d->dev >= 0)
+        close(d->dev);
+    for (int i = 0; i < d->nchunk; i++) {
+        munmap(d->chunk[i]->va, CHUNK);
+        free(d->chunk[i]);
+    }
+    if (d->group >= 0)
+        close(d->group);
+    if (d->container >= 0)
+        close(d->container);
+    free(d);
+}
+
+const char *vfiodev_name(struct vfiodev *d) { return d->name; }
+int vfiodev_iommu(struct vfiodev *d) { return d->type1; }
+
+uint32_t vfiodev_cfg_read32(struct vfiodev *d, int reg)
+{
+    uint32_t v = 0xFFFFFFFFu;
+    if (pread(d->dev, &v, 4, (off_t)(d->cfg_off + (uint64_t)reg)) != 4)
+        return 0xFFFFFFFFu;
+    return v;
+}
+
+void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v)
+{
+    if (pwrite(d->dev, &v, 4, (off_t)(d->cfg_off + (uint64_t)reg)) != 4)
+        return;
+}
+
+volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size)
+{
+    if (n < 0 || n > 5 || !d->bar[n].size || d->bar[n].io)
+        return 0;
+    pthread_mutex_lock(&d->lock);
+    if (!d->bar[n].map) {
+        void *m = mmap(0, d->bar[n].size, PROT_READ | PROT_WRITE, MAP_SHARED, d->dev, (off_t)d->bar[n].off);
+        d->bar[n].map = m == MAP_FAILED ? 0 : m;
+    }
+    pthread_mutex_unlock(&d->lock);
+    if (size)
+        *size = d->bar[n].size;
+    return d->bar[n].map;
+}
+
+int vfiodev_bar_of(struct vfiodev *d, uint64_t pa, uint64_t *offset)
+{
+    for (int i = 0; i < 6; i++)
+        if (d->bar[i].size && !d->bar[i].io && pa >= d->bar[i].pa && pa < d->bar[i].pa + d->bar[i].size) {
+            if (offset)
+                *offset = pa - d->bar[i].pa;
+            return i;
+        }
+    return -1;
+}
+
+int vfiodev_irq_count(struct vfiodev *d) { return d->irq_count; }
+
+int vfiodev_irq(struct vfiodev *d, int i)
+{
+    if (i < 0 || i >= d->irq_count)
+        return -1;
+    pthread_mutex_lock(&d->lock);
+    if (d->irq_fd[i] < 0) {
+        int fd = eventfd(0, EFD_CLOEXEC);
+        char buf[sizeof(struct vfio_irq_set) + 4];
+        struct vfio_irq_set *s = (struct vfio_irq_set *)buf;
+        s->argsz = sizeof buf;
+        s->flags = VFIO_IRQ_SET_DATA_EVENTFD | VFIO_IRQ_SET_ACTION_TRIGGER;
+        s->index = (uint32_t)d->irq_index;
+        s->start = (uint32_t)i;
+        s->count = 1;
+        memcpy(s->data, &fd, 4);
+        if (fd >= 0 && ioctl(d->dev, VFIO_DEVICE_SET_IRQS, s) == 0)
+            d->irq_fd[i] = fd;
+        else if (fd >= 0)
+            close(fd);
+    }
+    int r = d->irq_fd[i];
+    pthread_mutex_unlock(&d->lock);
+    return r;
+}
+
+/* ---- DMA memory ---- */
+
+static uint64_t phys_of(void *va)
+{
+    int fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    uint64_t e = 0;
+    if (fd < 0)
+        return 0;
+    if (pread(fd, &e, 8, (off_t)((uintptr_t)va / 4096 * 8)) != 8)
+        e = 0;
+    close(fd);
+    if (!(e >> 63) || !(e & ((1ULL << 55) - 1)))
+        return 0;                       /* (not there, or no right to see frames) */
+    return (e & ((1ULL << 55) - 1)) * 4096;
+}
+
+static struct chunk *new_chunk(struct vfiodev *d)
+{
+    if (d->nchunk == NCHUNK)
+        return 0;
+    struct chunk *c = calloc(1, sizeof *c);
+    if (!c)
+        return 0;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | (d->type1 ? 0 : MAP_HUGETLB);
+    void *va = mmap(0, CHUNK, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (va == MAP_FAILED) {
+        free(c);
+        return 0;
+    }
+    c->va = va;
+    if (d->type1) {
+        c->bus = IOVA0 + (uint64_t)d->nchunk * CHUNK;
+        struct vfio_iommu_type1_dma_map m = { .argsz = sizeof m,
+            .flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE,
+            .vaddr = (uintptr_t)va, .iova = c->bus, .size = CHUNK };
+        if (ioctl(d->container, VFIO_IOMMU_MAP_DMA, &m) < 0)
+            c->bus = 0;
+    } else {
+        c->bus = phys_of(va);           /* (a huge page: contiguous, 2 MiB aligned) */
+    }
+    if (!c->bus || (c->bus & (CHUNK - 1))) {
+        munmap(va, CHUNK);
+        free(c);
+        return 0;
+    }
+    d->chunk[d->nchunk++] = c;
+    return c;
+}
+
+static int used(struct chunk *c, size_t u) { return c->used[u / 8] >> (u % 8) & 1; }
+
+static void mark(struct chunk *c, size_t from, size_t n, int on)
+{
+    for (size_t u = from; u < from + n; u++)
+        if (on)
+            c->used[u / 8] |= (uint8_t)(1 << (u % 8));
+        else
+            c->used[u / 8] &= (uint8_t)~(1 << (u % 8));
+}
+
+/* the first fit in c: units, aligned, within the boundary; -1: none */
+static long fit(struct chunk *c, size_t n, size_t align, size_t boundary)
+{
+    size_t step = align > UNIT ? align / UNIT : 1, units = (n + UNIT - 1) / UNIT;
+    for (size_t at = 0; at + units <= UNITS; at += step) {
+        uint64_t lo = c->bus + at * UNIT, hi = lo + n - 1;
+        if (boundary && lo / boundary != hi / boundary)
+            continue;
+        size_t k = 0;
+        while (k < units && !used(c, at + k))
+            k++;
+        if (k == units)
+            return (long)at;
+    }
+    return -1;
+}
+
+void *vfiodev_dma_alloc(struct vfiodev *d, size_t n, size_t align, size_t boundary, uint64_t *bus)
+{
+    if (!n || n > CHUNK || align > CHUNK || (align & (align - 1)) || (boundary & (boundary - 1)) ||
+        (boundary && n > boundary))
+        return 0;
+    void *va = 0;
+    pthread_mutex_lock(&d->lock);
+    for (int i = 0; i <= d->nchunk && !va; i++) {
+        struct chunk *c = i < d->nchunk ? d->chunk[i] : new_chunk(d);
+        if (!c)
+            break;
+        long at = fit(c, n, align, boundary);
+        if (at < 0)
+            continue;
+        mark(c, (size_t)at, (n + UNIT - 1) / UNIT, 1);
+        va = c->va + (size_t)at * UNIT;
+        memset(va, 0, n);
+        if (bus)
+            *bus = c->bus + (uint64_t)at * UNIT;
+    }
+    pthread_mutex_unlock(&d->lock);
+    return va;
+}
+
+static struct chunk *chunk_of(struct vfiodev *d, const void *va)
+{
+    for (int i = 0; i < d->nchunk; i++)
+        if ((const uint8_t *)va >= d->chunk[i]->va && (const uint8_t *)va < d->chunk[i]->va + CHUNK)
+            return d->chunk[i];
+    return 0;
+}
+
+void vfiodev_dma_free(struct vfiodev *d, void *va, size_t n)
+{
+    pthread_mutex_lock(&d->lock);
+    struct chunk *c = chunk_of(d, va);
+    if (c)
+        mark(c, (size_t)((uint8_t *)va - c->va) / UNIT, (n + UNIT - 1) / UNIT, 0);
+    pthread_mutex_unlock(&d->lock);
+}
+
+uint64_t vfiodev_dma_bus(struct vfiodev *d, const void *va)
+{
+    pthread_mutex_lock(&d->lock);
+    struct chunk *c = chunk_of(d, va);
+    uint64_t b = c ? c->bus + (uint64_t)((const uint8_t *)va - c->va) : 0;
+    pthread_mutex_unlock(&d->lock);
+    return b;
+}

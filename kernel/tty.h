@@ -38,6 +38,14 @@ struct tty {
 
 extern struct tty console_tty;
 
+/* KDSKBMODE: what the keyboard types into the console */
+#define K_RAW       0                   /* scan codes as the keyboard sends them (set 1) */
+#define K_XLATE     1                   /* characters */
+#define K_MEDIUMRAW 2                   /* key codes, 0x80 on release */
+#define K_UNICODE   3                   /* characters (UTF-8) */
+#define K_OFF       4                   /* nothing: a display server reads evdev */
+extern int console_kbmode;
+
 void tty_init(void);
 void tty_input(struct tty *t, char c);
 long tty_read(struct tty *t, char *buf, uint64_t n, int nonblock);
