@@ -41,15 +41,14 @@ memory changed); without it, the gate falls back per the policy.
   0xFEE00000: the forged interrupt is refused. `tools/vfiotest.sh`
   (`IOMMU=ir`), `tools/usbtest.sh` (`IOMMU=ir`) and `tools/units.sh` run
   with it; the 43 unit tests pass with it on, kernel built by gcc and pxx.
+  A freed vector's entry is cleared (its old source refused).
   QEMU caveats: it never sets CFIS (so the CFI write is not waited for),
   passes compatibility-format interrupts whatever CFI says, and its NVMe's
   forged writes carry no requester id (logged as source ffff, reason 0x21).
 
 ## Not yet
 
-- Page-selective invalidation, large pages in domains; an MSI's remapping
-  entry left in place after the vector is freed (harmless: the vector is
-  not handed out to another source unless rewritten).
+- Page-selective invalidation, large pages in domains.
 - RMRR regions (identity maps some devices need, USB controllers among
   them: 0011 may need it), units with device scopes treated precisely
   (they share the tables, which is correct but not minimal).

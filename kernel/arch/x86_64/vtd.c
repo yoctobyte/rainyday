@@ -467,6 +467,17 @@ static void irte_set(int vec, uint32_t dest, int level, int sid)
         qi_submit(&units[i], 4, 0);     /* the interrupt entry cache: global */
 }
 
+void iommu_irq_free(int vec)
+{
+    if (!ir || vec < 0 || vec > 255)
+        return;
+    uint64_t *e = (uint64_t *)P2V(irt) + 2 * vec;
+    e[0] = e[1] = 0;                    /* not present: the source's messages refused */
+    flush_lines(e, 16);
+    for (int i = 0; i < nunits; i++)
+        qi_submit(&units[i], 4, 0);
+}
+
 int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data)
 {
     if (!ir || vec < 0 || vec > 255)

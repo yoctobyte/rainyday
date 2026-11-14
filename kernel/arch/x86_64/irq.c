@@ -8,6 +8,7 @@
 #include "../../console.h"
 #include "../../proc.h"
 #include "../../panic.h"
+#include "../../dev/iommu.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -162,6 +163,7 @@ void msi_free(int vec)
         msi_fn[n] = 0;
         msi_fn_arg[n] = 0;
         msi_arg[n] = 0;
+        iommu_irq_free(vec);
     }
 }
 
