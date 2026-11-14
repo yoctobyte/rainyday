@@ -52,10 +52,27 @@ cat > "$t/etc/motd" <<'EOF'
 Gibux live. Everything here is in memory.
 To install it on a disk: gibux-install (it asks before it changes anything).
 Alpine's packages: apk add ... (needs the network).
+Where the sources are: /usr/share/gibux/SOURCES.
 
 EOF
 sed -i 's/^root:[^:]*:/root::/' "$t/etc/shadow"
 grep -qx console "$t/etc/securetty" 2> /dev/null || echo console >> "$t/etc/securetty"
+# the sources: Gibux's own, and where each Alpine package's is (its
+# aports commit, from apk's database), with the licences
+mkdir -p "$t/usr/src" "$t/usr/share/gibux"
+git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
+{
+  echo "The sources of what is on this image."
+  echo
+  echo "Gibux: /usr/src/gibux.tar.gz (commit $(git -C "$here/.." rev-parse --short HEAD); Apache-2.0)."
+  echo
+  echo "Alpine Linux packages: built from https://gitlab.alpinelinux.org/alpine/aports"
+  echo "at the commit given for each (package, version, origin, licence, commit);"
+  echo "their source archives are named in each origin's APKBUILD there."
+  echo
+  awk -F: '/^P:/{p=$2} /^V:/{v=$2} /^o:/{o=$2} /^L:/{l=$2} /^c:/{c=$2} /^$/{ if (p) printf "%s %s %s %s %s\n", p, v, o, l, c; p="" } END { if (p) printf "%s %s %s %s %s\n", p, v, o, l, c }' \
+    "$t/lib/apk/db/installed" | sort
+} > "$t/usr/share/gibux/SOURCES"
 python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
 "$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" > /dev/null
 ls -la "$out"

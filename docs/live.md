@@ -32,7 +32,10 @@ Multiboot2 and the userland as its initramfs. busybox init runs
 `/etc/rc.live`, which mounts /proc, /sys, /dev/pts, /run and /tmp and starts
 the network by DHCP. It then logs root in on tty1. That is the screen and
 keyboard, which are also the serial line, so either can be used. The kernel
-is in `/boot/gibux.elf` for the installer to copy.
+is in `/boot/gibux.elf` for the installer to copy. The sources travel with
+the image: Gibux's own in `/usr/src/gibux.tar.gz`, and in
+`/usr/share/gibux/SOURCES` every Alpine package with its version, licence
+and the aports commit it was built from.
 
 ## The installer
 
