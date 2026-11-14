@@ -1,7 +1,7 @@
 /* Gibux x86-64: the register frame every entry into the kernel builds.
    entry.S pushes it in exactly this order (lowest address first). */
-#ifndef GIBUX_ARCH_X86_64_TRAP_H
-#define GIBUX_ARCH_X86_64_TRAP_H
+#ifndef GIBUX_ASM_TRAP_H
+#define GIBUX_ASM_TRAP_H
 
 #include <stdint.h>
 

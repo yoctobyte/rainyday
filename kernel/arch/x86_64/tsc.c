@@ -4,7 +4,7 @@
    kept (a busy host holds a virtual CPU up for tens of ms); after that clock_ns() is nanoseconds since boot
    to the counter's resolution, where the timer tick alone gives 10 ms. */
 #include <stdint.h>
-#include "io.h"
+#include "asm/io.h"
 #include "tsc.h"
 #include "x86.h"
 #include "../../proc.h"

@@ -13,7 +13,7 @@
 #include "proc.h"
 #include "random.h"
 #include "lib/string.h"
-#include "arch/x86_64/tsc.h"
+#include "asm/clock.h"
 
 /* ---- BLAKE2s (RFC 7693), 32-byte digests, no key ---- */
 

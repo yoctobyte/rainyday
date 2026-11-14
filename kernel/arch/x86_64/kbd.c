@@ -3,7 +3,7 @@
    the layout is US. Keys become the bytes a Linux console sends: DEL for
    backspace, ESC [ A for up, ESC [ 3 ~ for delete, and so on. */
 #include <stdint.h>
-#include "io.h"
+#include "asm/io.h"
 #include "irq.h"
 #include "screen.h"
 #include "../../tty.h"

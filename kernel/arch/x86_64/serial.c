@@ -1,5 +1,5 @@
 /* Gibux x86-64: 16550 UART on COM1, polled. */
-#include "io.h"
+#include "asm/io.h"
 #include "../../console.h"
 #include "../../fs.h"
 #include "../../tty.h"

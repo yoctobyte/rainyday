@@ -18,8 +18,8 @@
 #include "kmalloc.h"
 #include "lib/string.h"
 #include "mm.h"
-#include "arch/x86_64/layout.h"
-#include "arch/x86_64/x86.h"
+#include "asm/layout.h"
+#include "asm/atomic.h"
 
 #define FUTEX_WAIT            0
 #define FUTEX_WAKE            1

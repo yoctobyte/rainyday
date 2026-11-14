@@ -3,12 +3,13 @@
    loop and current process. One lock, the big kernel lock, is held by
    whichever CPU runs kernel code: taken on the way in from user mode (and
    by an idle CPU an interrupt wakes), given back on the way out. */
-#ifndef GIBUX_ARCH_X86_64_SMP_H
-#define GIBUX_ARCH_X86_64_SMP_H
+#ifndef GIBUX_ASM_SMP_H
+#define GIBUX_ASM_SMP_H
 
 #include <stdint.h>
-#include "apic.h"
-#include "layout.h"
+#include "asm/layout.h"
+
+#define MAXCPU 16
 
 struct proc;
 

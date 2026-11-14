@@ -3,7 +3,7 @@
 #define GIBUX_MM_H
 
 #include <stdint.h>
-#include "arch/x86_64/layout.h"
+#include "asm/layout.h"
 
 #define PAGE_SIZE   4096UL
 #define PAGE_ROUND_DOWN(a) ((a) & ~(PAGE_SIZE - 1))

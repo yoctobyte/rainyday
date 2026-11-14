@@ -266,7 +266,7 @@ struct proc {
     uint64_t start_tick;
 };
 
-#include "arch/x86_64/smp.h"
+#include "asm/smp.h"
 #define current (this_cpu->cur)         /* the process running on this CPU */
 extern struct proc procs[NPROC];
 extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */

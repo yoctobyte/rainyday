@@ -5,7 +5,7 @@
    the 8254. */
 #include <stdint.h>
 #include "apic.h"
-#include "io.h"
+#include "asm/io.h"
 #include "tsc.h"
 #include "../../mm.h"
 #include "../../proc.h"

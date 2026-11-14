@@ -1,12 +1,12 @@
 /* Gibux x86-64: starting the other CPUs, the big kernel lock, and keeping
    their TLBs right when page tables change. */
 #include <stdint.h>
-#include "smp.h"
+#include "asm/smp.h"
 #include "apic.h"
 #include "x86.h"
 #include "tsc.h"
-#include "trap.h"
-#include "fpu.h"
+#include "asm/trap.h"
+#include "asm/fpu.h"
 #include "../../mm.h"
 #include "../../kmalloc.h"
 #include "../../kprintf.h"

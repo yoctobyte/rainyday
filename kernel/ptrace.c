@@ -17,15 +17,15 @@
    are refused, so a debugger falls back to software watchpoints), SYSEMU,
    PEEKSIGINFO, seccomp events. */
 #include <stdint.h>
-#include "arch/x86_64/fpu.h"
+#include "asm/fpu.h"
 #include "proc.h"
 #include "ns.h"
 #include "cred.h"
 #include "errno.h"
 #include "kmalloc.h"
 #include "lib/string.h"
-#include "arch/x86_64/trap.h"
-#include "arch/x86_64/layout.h"
+#include "asm/trap.h"
+#include "asm/layout.h"
 
 #define PTRACE_TRACEME     0
 #define PTRACE_PEEKTEXT    1

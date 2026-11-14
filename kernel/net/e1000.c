@@ -10,8 +10,8 @@
 #include "net.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
-#include "../arch/x86_64/pci.h"
-#include "../arch/x86_64/tsc.h"
+#include "../dev/pci.h"
+#include "asm/clock.h"
 #include "../mm.h"
 
 #define INTEL 0x8086

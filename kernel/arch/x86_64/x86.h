@@ -3,6 +3,8 @@
 #define GIBUX_ARCH_X86_64_X86_H
 
 #include <stdint.h>
+#include "asm/atomic.h"
+#include "asm/cpu.h"
 
 #define MSR_EFER        0xC0000080
 #define MSR_STAR        0xC0000081
@@ -28,14 +30,6 @@ static inline uint64_t read_cr2(void)
     uint64_t v;
     __asm__ volatile ("movq %%cr2, %0" : "=r"(v));
     return v;
-}
-
-/* *p = nv if it is old, atomically against every CPU; returns what *p was */
-static inline uint32_t cmpxchg32(volatile uint32_t *p, uint32_t old, uint32_t nv)
-{
-    uint32_t prev;
-    __asm__ volatile ("lock cmpxchgl %2, (%1)" : "=a"(prev) : "r"(p), "r"(nv), "0"(old) : "memory");
-    return prev;
 }
 
 static inline uint64_t read_cr0(void)
@@ -113,11 +107,6 @@ static inline uint64_t xgetbv(uint32_t which)  /* only with CR4.OSXSAVE */
     uint32_t lo, hi;
     __asm__ volatile ("xgetbv" : "=a"(lo), "=d"(hi) : "c"(which));
     return ((uint64_t)hi << 32) | lo;
-}
-
-static inline void irq_enable_and_halt(void)  /* wait for an interrupt, then mask again */
-{
-    __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");
 }
 
 #endif

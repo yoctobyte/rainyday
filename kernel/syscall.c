@@ -20,9 +20,9 @@
 long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "kprintf.h"
 #include "lib/string.h"
-#include "arch/x86_64/trap.h"
-#include "arch/x86_64/x86.h"
-#include "arch/x86_64/tsc.h"
+#include "asm/trap.h"
+#include "asm/cpu.h"
+#include "asm/clock.h"
 #include "ns.h"
 
 #define SYS_read            0
@@ -1472,15 +1472,15 @@ static long sys_ioprio(int which, int who, int set, int value)
 static long sys_arch_prctl(int code, uint64_t addr)
 {
     switch (code) {
-    case ARCH_SET_FS: wrmsr(MSR_FS_BASE, addr); return 0;
-    case ARCH_SET_GS: wrmsr(MSR_GS_BASE, addr); return 0;
+    case ARCH_SET_FS: cpu_set_fs_base(addr); return 0;
+    case ARCH_SET_GS: cpu_set_gs_base(addr); return 0;
     case ARCH_GET_FS:
         if (!user_ok(addr, 8)) return -EFAULT;
-        *(uint64_t *)addr = rdmsr(MSR_FS_BASE);
+        *(uint64_t *)addr = cpu_fs_base();
         return 0;
     case ARCH_GET_GS:
         if (!user_ok(addr, 8)) return -EFAULT;
-        *(uint64_t *)addr = rdmsr(MSR_GS_BASE);
+        *(uint64_t *)addr = cpu_gs_base();
         return 0;
     }
     return -EINVAL;

@@ -6,7 +6,7 @@
  * 64-bit code, and calls ap_main on the stack it was given. Until then
  * every address is TRAMP plus the offset in this page.
  */
-#include "layout.h"
+#include "asm/layout.h"
 
 #define TRAMP 0x7000
 #define OFF(x) (TRAMP + ((x) - ap_tramp_start))

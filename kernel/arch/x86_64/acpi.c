@@ -11,7 +11,7 @@
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 #include "../../multiboot.h"
-#include "io.h"
+#include "asm/io.h"
 
 struct acpi_info acpi;
 

@@ -3,7 +3,7 @@
    interrupted registers and signal mask, a siginfo) and the x87/SSE state
    (FXSAVE) below it; rt_sigreturn puts it all back. */
 #include <stdint.h>
-#include "arch/x86_64/fpu.h"
+#include "asm/fpu.h"
 #include "proc.h"
 #include "ns.h"
 #include "fs.h"
@@ -11,9 +11,8 @@
 #include "errno.h"
 #include "kprintf.h"
 #include "lib/string.h"
-#include "arch/x86_64/trap.h"
-#include "arch/x86_64/layout.h"
-#include "arch/x86_64/x86.h"
+#include "asm/trap.h"
+#include "asm/layout.h"
 
 
 #define UNBLOCKABLE (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))

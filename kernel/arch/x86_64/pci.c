@@ -1,6 +1,6 @@
 /* Gibux x86-64: PCI configuration space (mechanism #1, ports 0xCF8/0xCFC). */
-#include "pci.h"
-#include "io.h"
+#include "../../dev/pci.h"
+#include "asm/io.h"
 #include "irq.h"
 #include "apic.h"
 #include "../../mm.h"

@@ -8,7 +8,7 @@
 #ifndef GIBUX_VIRTIO_H
 #define GIBUX_VIRTIO_H
 #include <stdint.h>
-#include "../arch/x86_64/pci.h"
+#include "pci.h"
 
 #define VIRTIO_VENDOR 0x1AF4
 

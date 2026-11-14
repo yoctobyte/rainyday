@@ -5,7 +5,7 @@
  * programs may use AVX as on Linux. Without XSAVE, FXSAVE's x87 and SSE.
  */
 #include <stdint.h>
-#include "fpu.h"
+#include "asm/fpu.h"
 #include "x86.h"
 #include "../../kmalloc.h"
 #include "../../panic.h"

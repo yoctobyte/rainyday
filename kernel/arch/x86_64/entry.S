@@ -6,7 +6,7 @@
  * which pops it and does iretq. One frame, one exit path.
  */
 
-#include "layout.h"
+#include "asm/layout.h"
 
 #define SYSCALL_VECTOR 0x100
 

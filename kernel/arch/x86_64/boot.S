@@ -19,7 +19,7 @@
  * GAS syntax: the GNU toolchain (the reference) and pxx build this same file.
  */
 
-#include "layout.h"
+#include "asm/layout.h"
 
 #define MB_MAGIC    0x1BADB002
 #define MB_FLAGS    0x00010003          /* page-aligned modules, memory map, address fields */

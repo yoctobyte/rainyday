@@ -5,8 +5,8 @@
 #include "virtio.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
-#include "../arch/x86_64/io.h"
-#include "../arch/x86_64/irq.h"
+#include "asm/io.h"
+#include "asm/irq.h"
 #include "../mm.h"
 
 /* legacy registers (I/O space; the device's configuration follows at 0x14

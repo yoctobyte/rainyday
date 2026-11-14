@@ -1,7 +1,7 @@
 /* Gibux x86-64: legacy PICs, the PIT timer and the CMOS real-time clock. */
 #include <stdint.h>
 #include "../../random.h"
-#include "io.h"
+#include "asm/io.h"
 #include "irq.h"
 #include "apic.h"
 #include "tsc.h"

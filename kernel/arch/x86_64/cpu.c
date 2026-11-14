@@ -1,15 +1,15 @@
 /* Gibux x86-64: GDT with user segments and a TSS, IDT for the exceptions,
    SYSCALL/SYSRET setup, and the exception handler. */
 #include <stdint.h>
-#include "layout.h"
-#include "trap.h"
+#include "asm/layout.h"
+#include "asm/trap.h"
 #include "x86.h"
 #include "../../kprintf.h"
 #include "../../panic.h"
 #include "../../proc.h"
 #include "irq.h"
 #include "apic.h"
-#include "smp.h"
+#include "asm/smp.h"
 
 struct tss {
     uint32_t reserved0;

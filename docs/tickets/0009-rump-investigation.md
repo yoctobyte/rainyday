@@ -1,6 +1,6 @@
 # 0009 Investigate NetBSD rump kernels for USB
 
-State: open (research; a written report, no code)
+State: done: `docs/rump-usb.md` (recommendation: rump, after a trial on Linux with VFIO)
 
 Is rump alive and buildable today (NetBSD-current, buildrump.sh,
 rumprun's state)? What does its host layer (rumpuser) need from Gibux:

@@ -6,7 +6,7 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
-#include "../arch/x86_64/irq.h"
+#include "asm/rtc.h"
 
 #define RTC_RD_TIME  0x80247009
 #define RTC_SET_TIME 0x4024700A

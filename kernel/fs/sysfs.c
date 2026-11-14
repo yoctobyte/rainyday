@@ -16,8 +16,8 @@
 #include "../errno.h"
 #include "../dev/blk.h"
 #include "../net/net.h"
-#include "../arch/x86_64/irq.h"
-#include "../arch/x86_64/smp.h"
+#include "asm/rtc.h"
+#include "asm/smp.h"
 
 /* fixed text, made at boot: ip->arg indexes it */
 #define NTEXT 256

@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include "x86.h"
 #include "tsc.h"
-#include "smp.h"
+#include "asm/smp.h"
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 

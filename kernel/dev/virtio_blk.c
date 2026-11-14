@@ -10,7 +10,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "virtio.h"
-#include "../arch/x86_64/layout.h"
+#include "asm/layout.h"
 #include "../mm.h"
 #include "../fs.h"
 

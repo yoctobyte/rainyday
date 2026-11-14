@@ -1,6 +1,6 @@
 /* Gibux x86-64: port I/O and CPU control. */
-#ifndef GIBUX_ARCH_X86_64_IO_H
-#define GIBUX_ARCH_X86_64_IO_H
+#ifndef GIBUX_ASM_IO_H
+#define GIBUX_ASM_IO_H
 
 #include <stdint.h>
 

@@ -1,9 +1,9 @@
 /* Gibux: 4-level page tables. Kernel half shared, user half per process. */
-#include "../mm.h"
-#include "../lib/string.h"
-#include "../arch/x86_64/x86.h"
-#include "../panic.h"
-#include "../arch/x86_64/smp.h"
+#include "../../mm.h"
+#include "../../lib/string.h"
+#include "x86.h"
+#include "../../panic.h"
+#include "asm/smp.h"
 
 extern uint64_t boot_pml4[512];         /* boot.S, in the kernel image */
 

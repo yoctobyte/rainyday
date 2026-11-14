@@ -13,12 +13,11 @@
 #include "../errno.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
-#include "../arch/x86_64/pci.h"
-#include "../arch/x86_64/irq.h"
-#include "../arch/x86_64/layout.h"
+#include "pci.h"
+#include "asm/layout.h"
 #include "../mm.h"
 #include "../fs.h"
-#include "../arch/x86_64/tsc.h"
+#include "asm/clock.h"
 
 #define NVME_MAJOR  259
 #define NVME_MINORS 16

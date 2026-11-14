@@ -7,8 +7,8 @@
  * mode (user_return calls yield).
  */
 #include "proc.h"
-#include "arch/x86_64/tsc.h"
-#include "arch/x86_64/fpu.h"
+#include "asm/clock.h"
+#include "asm/fpu.h"
 #include "cred.h"
 #include "mm.h"
 #include "fs.h"
@@ -20,9 +20,10 @@ extern const char *trace_name;     /* syscall.c */
 #include "lib/string.h"
 #include "tty.h"
 #include "net/net.h"
-#include "arch/x86_64/trap.h"
-#include "arch/x86_64/layout.h"
-#include "arch/x86_64/x86.h"
+#include "asm/trap.h"
+#include "asm/layout.h"
+#include "asm/atomic.h"
+#include "asm/cpu.h"
 #include "ns.h"
 
 struct proc procs[NPROC];
@@ -303,8 +304,8 @@ void scheduler(void)
         vm_switch(p->mm->pml4);
         cpu_set_kernel_stack(p->kstack_top);
         fpu_restore(p->fx);
-        wrmsr(MSR_FS_BASE, p->fs_base);
-        wrmsr(MSR_GS_BASE, p->gs_base);
+        cpu_set_fs_base(p->fs_base);
+        cpu_set_gs_base(p->gs_base);
         p->acct_since = clock_ns();
         swtch(&c->sched_ctx, p->ctx);
         c->cur = 0;
@@ -318,8 +319,8 @@ void sched(void)
     struct proc *p = current;
     acct_kernel(p);
     fpu_save(p->fx);
-    p->fs_base = rdmsr(MSR_FS_BASE);
-    p->gs_base = rdmsr(MSR_GS_BASE);
+    p->fs_base = cpu_fs_base();
+    p->gs_base = cpu_gs_base();
     swtch(&p->ctx, this_cpu->sched_ctx);
 }
 
@@ -1172,8 +1173,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t cti
 
     fpu_save(p->fx);
     memcpy(c->fx, p->fx, fpu_size);
-    c->fs_base = (flags & CLONE_SETTLS) ? tls : rdmsr(MSR_FS_BASE);
-    c->gs_base = rdmsr(MSR_GS_BASE);
+    c->fs_base = (flags & CLONE_SETTLS) ? tls : cpu_fs_base();
+    c->gs_base = cpu_gs_base();
     *c->tf = *p->tf;
     c->tf->rax = 0;
     if (child_stack)
@@ -1494,8 +1495,8 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
             memcpy(p->exe + e, path, plen + 1);
     }
     p->fs_base = p->gs_base = 0;
-    wrmsr(MSR_FS_BASE, 0);
-    wrmsr(MSR_GS_BASE, 0);
+    cpu_set_fs_base(0);
+    cpu_set_gs_base(0);
     fpu_restore(fpu_clean);
     start_user(p, entry, user_rsp);
     r = 0;

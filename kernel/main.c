@@ -10,35 +10,18 @@
 #include "fs.h"
 #include "dev/blk.h"
 #include "dev/virtio.h"
-#include "arch/x86_64/pci.h"
+#include "dev/pci.h"
 #include "lib/string.h"
 #include "tty.h"
 #include "net/net.h"
-#include "arch/x86_64/io.h"
-#include "arch/x86_64/trap.h"
-#include "arch/x86_64/irq.h"
-#include "arch/x86_64/tsc.h"
-#include "arch/x86_64/fpu.h"
-#include "arch/x86_64/screen.h"
-#include "arch/x86_64/apic.h"
+#include "asm/setup.h"
+#include "asm/smp.h"
+#include "asm/rtc.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c */
 
 extern char _end[];                     /* the linker: end of the kernel's .bss */
-
-/* QEMU's isa-debug-exit device (-device isa-debug-exit,iobase=0xf4): writing
-   v makes QEMU exit with status (v << 1) | 1. */
-#define QEMU_EXIT_PORT 0xF4
-
-void machine_halt(int code)
-{
-    outb(QEMU_EXIT_PORT, (uint8_t)code);        /* (the tests' QEMU: exits there) */
-    if (code == 0x10)
-        acpi_poweroff();
-    for (;;)
-        cpu_halt();
-}
 
 void panic(const char *msg)
 {
@@ -174,7 +157,7 @@ static char *first_init(void)
 void kernel_restart(void)
 {
     mount_shutdown();
-    acpi_restart();
+    machine_restart();
     machine_halt(0x11);
 }
 
@@ -196,11 +179,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
        have put it) is handed out */
     if (boot_read((uint32_t)magic, info_phys) < 0)
         panic("the loader gave no memory map");
-    screen_init();                      /* the console on the screen, if the loader left one */
-    if (screen_active())
-        kprintf("Hello from Gibux.\n");
-
-    cpu_init();
+    arch_init_early();
     bkl_lock();                         /* the boot CPU runs the kernel */
 
     /* free memory: past the kernel image, around the modules */
@@ -235,13 +214,9 @@ void kmain(uint64_t info_phys, uint64_t magic)
     kprintf("gibux: %lu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
 
     boot_epoch = rtc_epoch();
-    tsc_init();                         /* before the timer starts */
+    arch_init_clock();
     random_init();                      /* the clocks run: their jitter seeds it */
-    irq_init();
-    if (screen_active())
-        kbd_init();                     /* typing into it */
-    fpu_init();                         /* (the other CPUs copy its settings) */
-    smp_start();                        /* the other CPUs: idle until there is work */
+    arch_init_devices();
     virtio_blk_init();
     ahci_init();
     nvme_init();

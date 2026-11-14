@@ -20,7 +20,7 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "mm.h"
-#include "arch/x86_64/tsc.h"
+#include "asm/clock.h"
 #include "ns.h"
 
 extern uint64_t boot_epoch;

@@ -4,8 +4,8 @@
 #define GIBUX_ARCH_X86_64_APIC_H
 
 #include <stdint.h>
+#include "asm/smp.h"
 
-#define MAXCPU 16
 
 /* vectors: 32..47 the 16 ISA/PCI interrupt lines (32: the timer), then
    the CPUs' messages to each other, and the spurious vector */

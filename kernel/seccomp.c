@@ -14,7 +14,7 @@
 #include "errno.h"
 #include "kmalloc.h"
 #include "lib/string.h"
-#include "arch/x86_64/trap.h"
+#include "asm/trap.h"
 
 #define SECCOMP_SET_MODE_STRICT   0
 #define SECCOMP_SET_MODE_FILTER   1

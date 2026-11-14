@@ -1,7 +1,7 @@
 /* Gibux x86-64 address-space layout and segment selectors. Included by both
    C and assembly, so plain #defines only. */
-#ifndef GIBUX_ARCH_X86_64_LAYOUT_H
-#define GIBUX_ARCH_X86_64_LAYOUT_H
+#ifndef GIBUX_ASM_LAYOUT_H
+#define GIBUX_ASM_LAYOUT_H
 
 #define KERNEL_VMA      0xFFFFFFFF80000000  /* the kernel image: phys 0 maps here */
 #define DIRECT_MAP      0xFFFF800000000000  /* all physical memory maps here */

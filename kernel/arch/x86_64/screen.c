@@ -6,7 +6,7 @@
    the VT100/ECMA-48 controls that shells and editors use (cursor moves,
    erasing, a scrolling region, inserting and deleting, colours). */
 #include <stdint.h>
-#include "io.h"
+#include "asm/io.h"
 #include "screen.h"
 #include "../../mm.h"
 #include "../../multiboot.h"
