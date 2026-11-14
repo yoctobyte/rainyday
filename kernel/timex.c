@@ -157,7 +157,7 @@ static long adjust(struct timex_k *t)
     return (status & STA_INS) ? TIME_INS : (status & STA_DEL) ? TIME_DEL : TIME_OK;
 }
 
-long sys_adjtimex(uint64_t ut)
+long sys_adjtimex(unsigned long ut)
 {
     if (!uvm_range_ok(current, ut, sizeof(struct timex_k)))
         return -EFAULT;

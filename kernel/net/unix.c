@@ -134,7 +134,7 @@ void unix_close(struct socket *s)
 
 /* sockaddr_un from user memory: the name bytes (a path, or an abstract
    name starting with NUL) */
-static int get_name(uint64_t addr, uint64_t len, char *name, uint32_t *nlen)
+static int get_name(unsigned long addr, uint64_t len, char *name, uint32_t *nlen)
 {
     if (len < 2 || len > sizeof(struct sockaddr_un_k) || !uvm_range_ok(current, addr, len))
         return -EINVAL;
@@ -156,7 +156,7 @@ static int get_name(uint64_t addr, uint64_t len, char *name, uint32_t *nlen)
     return 0;
 }
 
-static int put_name(uint64_t addr, uint64_t lenp, const char *name, uint32_t nlen)
+static int put_name(unsigned long addr, unsigned long lenp, const char *name, uint32_t nlen)
 {
     if (!addr)
         return 0;

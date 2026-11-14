@@ -442,7 +442,7 @@ static uint32_t baud(uint32_t code)
 }
 
 /* TCSETS and TCSETS2 (with the speeds when the code is BOTHER) */
-static long set_termios(struct tty *t, uint64_t req, uint64_t arg, int two)
+static long set_termios(struct tty *t, uint64_t req, unsigned long arg, int two)
 {
     if (!uvm_range_ok(current, arg, sizeof t->tio + (two ? 8 : 0)))
         return -EFAULT;
@@ -472,7 +472,7 @@ static long set_termios(struct tty *t, uint64_t req, uint64_t arg, int two)
     return 0;
 }
 
-long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
+long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
 {
     struct proc *p = current;
     switch (req) {

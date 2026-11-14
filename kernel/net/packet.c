@@ -95,7 +95,7 @@ static int pkt_load(const void *ctx, uint32_t k, int size, uint32_t *out)
 }
 
 /* SO_ATTACH_FILTER: struct sock_fprog { unsigned short len; struct sock_filter *filter; } */
-long sock_attach_filter(struct socket *s, uint64_t val, uint64_t len)
+long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len)
 {
     if (len < 16 || !uvm_range_ok(current, val, 16))
         return -EFAULT;
@@ -152,7 +152,7 @@ struct socket *packet_socket(int type, int proto, int *err)
     return s;
 }
 
-long packet_bind(struct socket *s, uint64_t addr, uint64_t len)
+long packet_bind(struct socket *s, unsigned long addr, uint64_t len)
 {
     if (len < 12 || !uvm_range_ok(current, addr, len < sizeof(struct sockaddr_ll_k) ? len : sizeof(struct sockaddr_ll_k)))
         return -EINVAL;
@@ -191,7 +191,7 @@ uint32_t packet_name(const struct dgram *d, void *out, uint32_t room)
     return 18;
 }
 
-long packet_getname(struct socket *s, uint64_t addr, uint64_t lenp)
+long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp)
 {
     if (!uvm_range_ok(current, lenp, 4))
         return -EFAULT;
@@ -245,7 +245,7 @@ void packet_rx(const uint8_t *frame, size_t len, int outgoing)
 }
 
 /* addr: a user struct sockaddr_ll, or 0 */
-long packet_send(struct socket *s, const char *buf, uint64_t n, uint64_t addr, uint64_t alen)
+long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long addr, uint64_t alen)
 {
     int ifindex = s->ifindex;
     uint16_t proto = (uint16_t)s->proto;

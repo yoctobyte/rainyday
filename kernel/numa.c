@@ -40,7 +40,7 @@
 #define MAX_NUMNODES 1024               /* as Linux's x86-64 configurations */
 
 /* a user node mask of maxnode bits: is node 0 in it? -1: a bad mask */
-static int read_mask(uint64_t umask, uint64_t maxnode, int *has0, int *empty, uint64_t *low)
+static int read_mask(unsigned long umask, uint64_t maxnode, int *has0, int *empty, uint64_t *low)
 {
     *has0 = 0;
     *empty = 1;
@@ -127,7 +127,7 @@ long sys_set_mempolicy(int mode, uint64_t umask, uint64_t maxnode)
 }
 
 /* a mask (nodes 0..63), maxnode bits, to the user */
-static int write_mask(uint64_t umask, uint64_t maxnode, uint64_t nodes)
+static int write_mask(unsigned long umask, uint64_t maxnode, uint64_t nodes)
 {
     if (!umask)
         return 0;
@@ -149,7 +149,7 @@ static int write_mask(uint64_t umask, uint64_t maxnode, uint64_t nodes)
     return 0;
 }
 
-long sys_get_mempolicy(uint64_t upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
+long sys_get_mempolicy(unsigned long upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
                        uint64_t flags)
 {
     if (flags & ~(uint64_t)(MPOL_F_NODE | MPOL_F_ADDR | MPOL_F_MEMS_ALLOWED))
@@ -273,7 +273,7 @@ long sys_migrate_pages(int pid, uint64_t maxnode, uint64_t uold, uint64_t unew)
     return 0;                           /* no page left behind */
 }
 
-long sys_move_pages(int pid, uint64_t count, uint64_t upages, uint64_t unodes, uint64_t ustatus,
+long sys_move_pages(int pid, uint64_t count, unsigned long upages, unsigned long unodes, unsigned long ustatus,
                     int flags)
 {
     if (flags & ~(MPOL_MF_MOVE | MPOL_MF_MOVE_ALL))

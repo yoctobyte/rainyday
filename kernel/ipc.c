@@ -679,7 +679,7 @@ long semctl_argsize(int id, int cmd)
     return 0;
 }
 
-long sys_semctl(int id, int num, int cmd, uint64_t arg)
+long sys_semctl(int id, int num, int cmd, unsigned long arg)
 {
     cmd &= ~IPC_64;
     void *buf = (void *)arg;

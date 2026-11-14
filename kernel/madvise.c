@@ -215,7 +215,7 @@ long sys_madvise(uint64_t start, uint64_t len, int advice)
 /* process_madvise: advice for the ranges iov[0..n) of the process a pidfd
    names; to another process, only what changes nothing (and the right to
    read its memory and CAP_SYS_NICE). The bytes advised. */
-long sys_process_madvise(int pidfd, uint64_t uiov, uint64_t n, int advice, unsigned flags)
+long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, unsigned flags)
 {
     if (flags || n > UIO_MAXIOV)
         return -EINVAL;

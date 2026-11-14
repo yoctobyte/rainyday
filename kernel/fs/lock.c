@@ -128,7 +128,7 @@ struct flock_k {
 };
 
 /* fcntl F_GETLK/F_SETLK/F_SETLKW and the F_OFD_ forms */
-long lock_fcntl(struct file *f, int cmd, uint64_t arg)
+long lock_fcntl(struct file *f, int cmd, unsigned long arg)
 {
     if (!f->inode)
         return -EBADF;

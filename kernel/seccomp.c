@@ -242,7 +242,7 @@ static int check(struct sock_filter_k *f, int n)
     return 0;
 }
 
-static long set_filter(unsigned flags, uint64_t uprog)
+static long set_filter(unsigned flags, unsigned long uprog)
 {
     struct proc *p = current;
     if (flags & ~(unsigned)(SECCOMP_FILTER_FLAG_TSYNC | SECCOMP_FILTER_FLAG_LOG |
@@ -310,7 +310,7 @@ static long set_filter(unsigned flags, uint64_t uprog)
     return 0;
 }
 
-long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs)
+long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
 {
     struct proc *p = current;
     switch (op) {

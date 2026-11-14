@@ -164,7 +164,7 @@ struct loop_info {
 };
 
 /* a loop device's own ioctls; -ENOTTY for the others */
-long loop_ioctl(struct blkdev *d, uint64_t req, uint64_t arg)
+long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
 {
     if (!d || (d->rdev >> 8) != LOOP_MAJOR)
         return -ENOTTY;

@@ -683,7 +683,7 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
     }
 }
 
-long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data)
+long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint64_t flags, unsigned long data)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
@@ -756,7 +756,7 @@ long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uin
     return 0;
 }
 
-long sys_umount(uint64_t target, int flags)
+long sys_umount(unsigned long target, int flags)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
@@ -789,7 +789,7 @@ long sys_umount(uint64_t target, int flags)
    Processes whose root or working directory was the old root follow.
    As on Linux, the initial RAM root is not a mount and cannot be
    pivoted (switch_root is for that). */
-long sys_pivot_root(uint64_t unew, uint64_t uold)
+long sys_pivot_root(unsigned long unew, unsigned long uold)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
@@ -839,7 +839,7 @@ long sys_pivot_root(uint64_t unew, uint64_t uold)
     return 0;
 }
 
-long sys_chroot(uint64_t path)
+long sys_chroot(unsigned long path)
 {
     if (!capable(CAP_SYS_CHROOT))
         return -EPERM;
@@ -1135,7 +1135,7 @@ static long ctx_fd(struct fsctx *c, int cloexec)
     return fd;
 }
 
-long sys_fsopen(uint64_t name, unsigned flags)
+long sys_fsopen(unsigned long name, unsigned flags)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
@@ -1224,7 +1224,7 @@ static int ctx_create(struct fsctx *c, int excl)
     return 0;
 }
 
-long sys_fsconfig(long fd, unsigned cmd, uint64_t key, uint64_t value, int aux)
+long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value, int aux)
 {
     struct fsctx *c = ctx_of(fd);
     if (!c)
@@ -1458,7 +1458,7 @@ struct mount_attr {
     uint64_t attr_set, attr_clr, propagation, userns_fd;
 };
 
-long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, uint64_t uattr, uint64_t size)
+long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long uattr, uint64_t size)
 {
     if (flags & ~(unsigned)(AT_EMPTY_PATH_ | AT_SYMLINK_NOFOLLOW_ | AT_RECURSIVE_ | AT_NO_AUTOMOUNT_))
         return -EINVAL;

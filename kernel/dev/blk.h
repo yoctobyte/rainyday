@@ -56,7 +56,7 @@ void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */
 int mount_uses(struct blkdev *d);               /* (fs/mount.c) a filesystem on it is mounted */
 void loop_init(void);
-long loop_ioctl(struct blkdev *d, uint64_t req, uint64_t arg);     /* -ENOTTY: not a loop's */
+long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);     /* -ENOTTY: not a loop's */
 long loop_ctl_ioctl(uint64_t req, uint64_t arg);                  /* /dev/loop-control */
 void loop_open(struct blkdev *d, int delta);    /* a descriptor of it opened (1) or closed (-1) */
 void loop_released(struct blkdev *d);           /* unmounted: autoclear */
@@ -85,7 +85,7 @@ void bcache_forget(struct blkdev *d, uint64_t sector, uint64_t n);
 
 /* a block device as a file (/dev/vda): blkdev.c */
 long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write);
-long blkdev_ioctl(struct blkdev *d, uint64_t req, uint64_t arg);
+long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);
 uint64_t blkdev_size(struct blkdev *d);
 
 #endif

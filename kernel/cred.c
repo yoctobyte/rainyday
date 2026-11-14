@@ -312,7 +312,7 @@ long sys_setfsgid(uint32_t id)
     return old;
 }
 
-long sys_getgroups(int n, uint64_t list)
+long sys_getgroups(int n, unsigned long list)
 {
     struct proc *p = current;
     if (n == 0)
@@ -325,7 +325,7 @@ long sys_getgroups(int n, uint64_t list)
     return p->ngroups;
 }
 
-long sys_setgroups(int n, uint64_t list)
+long sys_setgroups(int n, unsigned long list)
 {
     struct proc *p = current;
     if (!has_cap(p, CAP_SETGID))
@@ -339,7 +339,7 @@ long sys_setgroups(int n, uint64_t list)
     return 0;
 }
 
-long sys_getresid(int group, uint64_t a, uint64_t b, uint64_t c)
+long sys_getresid(int group, unsigned long a, unsigned long b, unsigned long c)
 {
     struct proc *p = current;
     if (!uvm_range_ok(p, a, 4) || !uvm_range_ok(p, b, 4) || !uvm_range_ok(p, c, 4))
@@ -456,7 +456,7 @@ struct cap_data { uint32_t effective, permitted, inheritable; };
 
 /* the header's version: how many data words (1 or 2), or -EINVAL having
    told the caller the one to use */
-static int cap_words(uint64_t hdr)
+static int cap_words(unsigned long hdr)
 {
     struct cap_header *h = (struct cap_header *)hdr;
     if (h->version == CAP_V1)
@@ -467,7 +467,7 @@ static int cap_words(uint64_t hdr)
     return -EINVAL;
 }
 
-long sys_capget(uint64_t hdr, uint64_t data)
+long sys_capget(unsigned long hdr, unsigned long data)
 {
     struct proc *me = current;
     if (!uvm_range_ok(me, hdr, sizeof(struct cap_header)))
@@ -499,7 +499,7 @@ static int subset(uint64_t a, uint64_t b)
     return (a & ~b) == 0;
 }
 
-long sys_capset(uint64_t hdr, uint64_t data)
+long sys_capset(unsigned long hdr, unsigned long data)
 {
     struct proc *p = current;
     if (!uvm_range_ok(p, hdr, sizeof(struct cap_header)))

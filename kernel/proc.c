@@ -571,7 +571,7 @@ static void start_user(struct proc *p, uint64_t entry, uint64_t user_rsp)
 /* ---- exit and wait ------------------------------------------------- */
 
 /* a robust futex the dying thread holds: FUTEX_OWNER_DIED, and a waiter woken */
-static void owner_died(struct proc *p, uint64_t uaddr)
+static void owner_died(struct proc *p, unsigned long uaddr)
 {
     if ((uaddr & 3) || !uvm_range_ok(p, uaddr, 4))
         return;
@@ -969,7 +969,7 @@ static int wait_id(int pid)
     return pid;
 }
 
-long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
+long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rusage_va)
 {
     struct proc *me = current;
     if ((status_va && !uvm_range_ok(me, status_va, 4)) ||
@@ -991,7 +991,7 @@ long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va)
 #define P_PID  1
 #define P_PGID 2
 
-long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rusage_va)
+long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigned long rusage_va)
 {
     struct proc *me = current;
     if ((info_va && !uvm_range_ok(me, info_va, 128)) ||
@@ -1060,8 +1060,8 @@ long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rus
                               0x10000000 | 0x20000000 | 0x40000000 | 0x00000080)
 
 /* fork, vfork and clone: a new process, or a new thread of this one */
-long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls,
-               uint64_t pidfd)
+long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigned long ctid, uint64_t tls,
+               unsigned long pidfd)
 {
     struct proc *p = current, *l = proc_leader(current);
     int nr = ns_clone_check(flags);
@@ -1253,7 +1253,7 @@ long proc_unshare(uint64_t flags)
 
 /* Copy a user string vector into one kernel block: the pointers, then the
    strings. *out is NULL-terminated; free it with kfree. */
-static int copy_strv(uint64_t uv, char ***out, size_t *budget)
+static int copy_strv(unsigned long uv, char ***out, size_t *budget)
 {
     struct proc *p = current;
     size_t n = 0, bytes = 0;

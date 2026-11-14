@@ -88,14 +88,14 @@ struct socket *sock_first(void);    /* every AF_INET, AF_NETLINK and AF_PACKET s
 
 /* AF_PACKET, raw IP and socket filters (packet.c) */
 struct socket *packet_socket(int type, int proto, int *err);
-long packet_bind(struct socket *s, uint64_t addr, uint64_t len);
-long packet_getname(struct socket *s, uint64_t addr, uint64_t lenp);
+long packet_bind(struct socket *s, unsigned long addr, uint64_t len);
+long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp);
 uint32_t packet_name(const struct dgram *d, void *out, uint32_t room);
-long packet_send(struct socket *s, const char *buf, uint64_t n, uint64_t addr, uint64_t alen);
+long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long addr, uint64_t alen);
 void packet_rx(const uint8_t *frame, size_t len, int outgoing);
 void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst);
 long raw_send(struct socket *s, uint32_t dst, const char *buf, uint64_t n);
-long sock_attach_filter(struct socket *s, uint64_t val, uint64_t len);
+long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len);
 
 /* TCP (tcp.c) */
 int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock);
@@ -129,25 +129,25 @@ void unix_shutdown(struct socket *s, int how);
 
 /* netlink (netlink.c) */
 long nl_send(struct socket *s, const char *buf, uint64_t n);
-long net_ioctl(uint64_t req, uint64_t arg);
+long net_ioctl(uint64_t req, unsigned long arg);
 long net_proc_dev(char *buf, size_t n);
 long net_proc_route(char *buf, size_t n);
 long net_proc_sockets(char *buf, size_t n, int proto);  /* /proc/net/tcp, udp */
 long unix_proc(char *buf, size_t n);                    /* /proc/net/unix */
 
 /* the socket syscalls */
-long sys_socketpair(int domain, int type, int proto, uint64_t sv);
+long sys_socketpair(int domain, int type, int proto, unsigned long sv);
 long sys_socket(int domain, int type, int proto);
-long sys_bind(long fd, uint64_t addr, uint64_t len);
+long sys_bind(long fd, unsigned long addr, uint64_t len);
 long sys_listen(long fd, int backlog);
 long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags);
 long sys_connect(long fd, uint64_t addr, uint64_t len);
 long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer);
-long sys_sendto(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
-long sys_recvfrom(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uint64_t lenp);
-long sys_msg(long fd, uint64_t msg, int flags, int recv);
+long sys_sendto(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
+long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned long addr, unsigned long lenp);
+long sys_msg(long fd, unsigned long msg, int flags, int recv);
 long sys_shutdown(long fd, int how);
-long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp);
-long sys_setsockopt(long fd, int level, int opt, uint64_t val, uint64_t len);
+long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned long lenp);
+long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len);
 
 #endif

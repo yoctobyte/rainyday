@@ -266,11 +266,11 @@ int mount_flags(struct mount *m);               /* m 0: none */
 int mount_writable(struct path p);              /* 0, or -EROFS */
 
 /* mount.c */
-long sys_mount(uint64_t src, uint64_t target, uint64_t type, uint64_t flags, uint64_t data);
-long sys_umount(uint64_t target, int flags);
+long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint64_t flags, unsigned long data);
+long sys_umount(unsigned long target, int flags);
 long sys_sync(void);
-long sys_chroot(uint64_t path);
-long sys_pivot_root(uint64_t unew, uint64_t uold);
+long sys_chroot(unsigned long path);
+long sys_pivot_root(unsigned long unew, unsigned long uold);
 void mount_init(void);
 int mount_root(const char *src, int ro);
 struct inode *mount_devroot(void);
@@ -302,13 +302,13 @@ int mount_is_top(struct path p);
 int path_at(long dirfd, uint64_t path, int at_flags, struct path *p);   /* (syscall.c) */
 const char *procfs_lookup_name(struct inode *dir, const char *name, size_t *len, char *buf, size_t n);
 const char *procfs_list_name(struct inode *dir, const char *name, char *buf, size_t n);                /* the root of a tree that is on nothing */
-long sys_fsopen(uint64_t name, unsigned flags);
-long sys_fsconfig(long fd, unsigned cmd, uint64_t key, uint64_t value, int aux);
+long sys_fsopen(unsigned long name, unsigned flags);
+long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value, int aux);
 long sys_fsmount(long fd, unsigned flags, unsigned attr);
 long sys_fspick(long dfd, uint64_t path, unsigned flags);
 long sys_open_tree(long dfd, uint64_t path, unsigned flags);
 long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsigned flags);
-long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, uint64_t attr, uint64_t size);
+long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long uattr, uint64_t size);
 void inode_hold(struct inode *ip);              /* an open file or a mapping uses it */
 void inode_drop(struct inode *ip);              /* the last one gone: an unlinked file goes */
 
@@ -398,7 +398,7 @@ void procfs_owner(struct proc *p);              /* after its effective ids chang
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
 
 /* advisory locks (fs/lock.c) */
-long lock_fcntl(struct file *f, int cmd, uint64_t arg);
+long lock_fcntl(struct file *f, int cmd, unsigned long arg);
 long lock_flock(struct file *f, int op);
 void lock_close_fd(struct file *f);
 void lock_close_file(struct file *f);

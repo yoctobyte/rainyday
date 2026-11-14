@@ -520,7 +520,7 @@ struct stack_k {
     uint64_t size;
 };
 
-long sys_sigaltstack(uint64_t uss, uint64_t uoss)
+long sys_sigaltstack(unsigned long uss, unsigned long uoss)
 {
     struct proc *p = current;
     uint64_t sp = p->tf->rsp;
@@ -604,7 +604,7 @@ long sys_rt_sigreturn(struct trapframe *tf)
     return (long)tf->rax;               /* entry.S stores this into rax: unchanged */
 }
 
-long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size)
+long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size)
 {
     struct proc *p = current;
     if (sig < 1 || sig > NSIG || size != 8)
@@ -627,7 +627,7 @@ long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size)
     return 0;
 }
 
-long sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t size)
+long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t size)
 {
     struct proc *p = current;
     if (size != 8)

@@ -34,7 +34,7 @@
 #define PR_SET_PTRACER            0x59616d61
 #define PR_SET_VMA                0x53564d41
 
-static int put_int(uint64_t va, int v)
+static int put_int(unsigned long va, int v)
 {
     if (!uvm_range_ok(current, va, 4))
         return -EFAULT;
@@ -42,7 +42,7 @@ static int put_int(uint64_t va, int v)
     return 0;
 }
 
-long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
     struct proc *p = current;
     long r = cap_prctl(option, a2, a3, a4, a5);

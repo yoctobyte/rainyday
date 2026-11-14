@@ -79,7 +79,7 @@ static int same(const struct futex_q *a, const struct futex_q *b)
     return a->mm == b->mm && a->addr == b->addr;
 }
 
-static int get(uint64_t uaddr, uint32_t *v)
+static int get(unsigned long uaddr, uint32_t *v)
 {
     if ((uaddr & 3) || !uvm_range_ok(current, uaddr, 4))
         return -EFAULT;
@@ -186,7 +186,7 @@ static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int priva
 
 /* FUTEX_WAKE_OP: *uaddr2 = op(old, oparg); wake n on uaddr, and n2 on
    uaddr2 if cmp(old, cmparg) */
-static long do_wake_op(uint64_t uaddr, int n, uint64_t uaddr2, int n2, uint32_t code, int private)
+static long do_wake_op(uint64_t uaddr, int n, unsigned long uaddr2, int n2, uint32_t code, int private)
 {
     struct futex_q k1, k2;
     int r;
@@ -243,7 +243,7 @@ static int alive(int tid)
     return q && q->state != P_UNUSED && q->state != P_ZOMBIE && own_tid(q) == (uint32_t)tid;
 }
 
-static long lock_pi(uint64_t uaddr, uint64_t tick, int private, int try)
+static long lock_pi(unsigned long uaddr, uint64_t tick, int private, int try)
 {
     struct proc *p = current;
     struct futex_q *k = &p->fq1;
@@ -284,7 +284,7 @@ static long lock_pi(uint64_t uaddr, uint64_t tick, int private, int try)
     }
 }
 
-static long unlock_pi(uint64_t uaddr, int private)
+static long unlock_pi(unsigned long uaddr, int private)
 {
     struct proc *p = current;
     struct futex_q k;
@@ -340,7 +340,7 @@ static long abs_tick(int clock, const int64_t *ts, uint64_t *tick)
     return 0;
 }
 
-long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2, uint32_t val3)
+long sys_futex(uint64_t uaddr, int op, uint32_t val, unsigned long a3, uint64_t uaddr2, uint32_t val3)
 {
     int cmd = op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
     int private = (op & FUTEX_PRIVATE_FLAG) != 0;
@@ -424,7 +424,7 @@ static int flags2_ok(uint32_t flags)
 }
 
 /* an absolute timeout on clock (MONOTONIC or REALTIME) */
-static long timeout2(uint64_t uts, int clock, uint64_t *tick)
+static long timeout2(unsigned long uts, int clock, uint64_t *tick)
 {
     *tick = 0;
     if (!uts)
@@ -439,7 +439,7 @@ static long timeout2(uint64_t uts, int clock, uint64_t *tick)
     return r;
 }
 
-long sys_futex_waitv(uint64_t uw, unsigned n, unsigned flags, uint64_t uts, int clock)
+long sys_futex_waitv(unsigned long uw, unsigned n, unsigned flags, uint64_t uts, int clock)
 {
     struct proc *p = current;
     if (flags || n == 0 || n > FUTEX_WAITV_MAX)
@@ -504,7 +504,7 @@ long sys_futex2_wait(uint64_t uaddr, uint64_t val, uint64_t mask, unsigned flags
     return do_wait(uaddr, (uint32_t)val, tick, (uint32_t)mask, (flags & FUTEX2_PRIVATE) != 0);
 }
 
-long sys_futex2_requeue(uint64_t uw, unsigned flags, int n, int n2)
+long sys_futex2_requeue(unsigned long uw, unsigned flags, int n, int n2)
 {
     if (flags || !uvm_range_ok(current, uw, 2 * sizeof(struct futex_waitv_k)))
         return flags ? -EINVAL : -EFAULT;

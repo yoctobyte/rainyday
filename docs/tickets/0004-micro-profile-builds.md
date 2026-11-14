@@ -1,6 +1,6 @@
 # 0004 The `micro` profile compiles for a 32-bit target
 
-State: open (after 0001-0003, 0005, 0006)
+State: in progress (needs 0005 for the rest)
 
 A `micro` profile (the shared core, no MMU, UART console, a RAM or small
 filesystem) compiled by pxx for Xtensa (ESP32-S3) or RV32, and by gcc for
@@ -31,3 +31,16 @@ warnings.
 
 By file: `syscall.c` 324, `fs/procfs.c` 177, `net/socket.c` 55,
 `proc.c` 40, `mm.h` 32, then a long tail of under 30 each.
+
+## Progress
+
+- User addresses: 173 functions took a `uint64_t` parameter that they
+  cast to a pointer; those parameters are now `unsigned long`
+  (pointer-sized), and the 55 header prototypes follow. Done by a script
+  with one rule (cast to a pointer = an address); 64-bit quantities
+  (offsets, flags) stay `uint64_t`. On x86-64 the two types are the
+  same, and both kernels are byte-identical to before (gcc and pxx).
+- The ESP32-S3 pass is now 0 errors and 290 warnings: 177 are `printf`
+  formats in `fs/procfs.c` (`%lu` with `uint64_t`: wants `%llu` once
+  kprintf's `ll` is checked), most of the rest are physical addresses
+  and `P2V`/`V2P` in `mm.h`, which belong to the MMU unit (0005).

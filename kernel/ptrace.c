@@ -506,7 +506,7 @@ static long attach(int pid, int seize, uint64_t opts)
     return 0;
 }
 
-long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data)
+long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
 {
     struct proc *me = current;
     long err;
@@ -736,7 +736,7 @@ long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data)
 
 /* process_vm_readv, process_vm_writev: between this process's iovecs and
    another's, as a debugger may */
-long sys_process_vm(int pid, uint64_t liov, uint64_t lcnt, uint64_t riov, uint64_t rcnt,
+long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long riov, uint64_t rcnt,
                     uint64_t flags, int write)
 {
     if (flags)

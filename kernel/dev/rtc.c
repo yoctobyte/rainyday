@@ -15,7 +15,7 @@ struct rtc_time {                       /* struct tm's first nine fields */
     int sec, min, hour, mday, mon, year, wday, yday, isdst;
 };
 
-long rtc_ioctl(uint64_t req, uint64_t arg)
+long rtc_ioctl(uint64_t req, unsigned long arg)
 {
     if (req != RTC_RD_TIME && req != RTC_SET_TIME)
         return -ENOTTY;

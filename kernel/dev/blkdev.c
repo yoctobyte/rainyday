@@ -76,7 +76,7 @@ long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write)
 #define BLKDISCARDZEROES 0x127C
 #define BLKGETSIZE64  0x80081272
 
-long blkdev_ioctl(struct blkdev *d, uint64_t req, uint64_t arg)
+long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
 {
     long lr = loop_ioctl(d, req, arg);
     if (lr != -ENOTTY)

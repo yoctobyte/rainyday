@@ -284,7 +284,7 @@ uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no 
 int uvm_fault(struct proc *p, uint64_t va, int write);
 long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
-int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max);
+int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max);
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
 void uvm_free_all(struct proc *p);
 void uvm_free_list(struct vma *v);
@@ -294,31 +294,31 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a 
 int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1: no memory */
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
 long sys_madvise(uint64_t start, uint64_t len, int advice);
-long sys_process_madvise(int pidfd, uint64_t uiov, uint64_t n, int advice, unsigned flags);
+long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, unsigned flags);
 long sys_process_mrelease(int pidfd, unsigned flags);
 long sys_mseal(uint64_t start, uint64_t len, uint64_t flags);
 long arch_cpuinfo(char *buf, size_t n);  /* /proc/cpuinfo */
 uint64_t arch_hwcap(void);               /* AT_HWCAP */
-long sys_sigaltstack(uint64_t uss, uint64_t uoss);
+long sys_sigaltstack(unsigned long uss, unsigned long uoss);
 uint64_t signal_frame_size(void);        /* AT_MINSIGSTKSZ */
 void elf_auxv_creds(struct proc *p, int secure);   /* after cred_exec */
 long sys_set_mempolicy(int mode, uint64_t umask, uint64_t maxnode);
-long sys_get_mempolicy(uint64_t upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
+long sys_get_mempolicy(unsigned long upolicy, uint64_t umask, uint64_t maxnode, uint64_t addr,
                        uint64_t flags);
 long sys_mbind(uint64_t start, uint64_t len, int mode, uint64_t umask, uint64_t maxnode,
                unsigned flags);
 long sys_migrate_pages(int pid, uint64_t maxnode, uint64_t uold, uint64_t unew);
-long sys_move_pages(int pid, uint64_t count, uint64_t upages, uint64_t unodes, uint64_t ustatus,
+long sys_move_pages(int pid, uint64_t count, unsigned long upages, unsigned long unodes, unsigned long ustatus,
                     int flags);
 long sys_set_mempolicy_home_node(uint64_t start, uint64_t len, uint64_t home, uint64_t flags);
 struct mm *mm_new(void);
 long futex_wake(struct proc *p, uint64_t uaddr, int n);    /* futex.c */
-long sys_futex(uint64_t uaddr, int op, uint32_t val, uint64_t a3, uint64_t uaddr2, uint32_t val3);
-long sys_futex_waitv(uint64_t uw, unsigned n, unsigned flags, uint64_t uts, int clock);
+long sys_futex(uint64_t uaddr, int op, uint32_t val, unsigned long a3, uint64_t uaddr2, uint32_t val3);
+long sys_futex_waitv(unsigned long uw, unsigned n, unsigned flags, uint64_t uts, int clock);
 long sys_futex2_wake(uint64_t uaddr, uint64_t mask, int n, unsigned flags);
 long sys_futex2_wait(uint64_t uaddr, uint64_t val, uint64_t mask, unsigned flags, uint64_t uts,
                      int clock);
-long sys_futex2_requeue(uint64_t uw, unsigned flags, int n, int n2);
+long sys_futex2_requeue(unsigned long uw, unsigned flags, int n, int n2);
 /* syscall.c: a clock's time; the tick a relative time from now comes at */
 int clock_read(int clock, int64_t *sec, int64_t *nsec);
 uint64_t ticks_after(int64_t sec, int64_t nsec);
@@ -360,8 +360,8 @@ void ptimer_tick(void);
 #define PTS_SYSCALL_EXIT   4
 #define PTS_EVENT          5
 struct trapframe;
-long sys_ptrace(long req, int pid, uint64_t addr, uint64_t data);
-long sys_process_vm(int pid, uint64_t liov, uint64_t lcnt, uint64_t riov, uint64_t rcnt,
+long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data);
+long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long riov, uint64_t rcnt,
                     uint64_t flags, int write);
 int ptrace_may_access(struct proc *q);
 void ptrace_notify(struct proc *p, int code, int status);
@@ -382,7 +382,7 @@ void seccomp_fork(struct proc *c, struct proc *p);
 void seccomp_release(struct proc *p);
 int seccomp_count(struct proc *p);
 int seccomp_enter(struct trapframe *tf);
-long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs);
+long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs);
 long seccomp_prctl(uint64_t mode, uint64_t prog);
 #else   /* as Linux without CONFIG_SECCOMP: the calls answer EINVAL */
 static inline void seccomp_fork(struct proc *c, struct proc *p) { (void)c; (void)p; }
@@ -397,12 +397,12 @@ struct file;
 struct inode;
 void mqueue_init(void);
 struct inode *mqueue_root(void);
-long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr);
+long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr);
 long sys_mq_unlink(uint64_t uname);
-long sys_mq_timedsend(int fd, uint64_t ubuf, uint64_t len, uint32_t prio, uint64_t uts);
-long sys_mq_timedreceive(int fd, uint64_t ubuf, uint64_t len, uint64_t uprio, uint64_t uts);
-long sys_mq_notify(int fd, uint64_t usev);
-long sys_mq_getsetattr(int fd, uint64_t unew, uint64_t uold);
+long sys_mq_timedsend(int fd, unsigned long ubuf, uint64_t len, uint32_t prio, uint64_t uts);
+long sys_mq_timedreceive(int fd, unsigned long ubuf, uint64_t len, unsigned long uprio, uint64_t uts);
+long sys_mq_notify(int fd, unsigned long usev);
+long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold);
 int mqueue_poll(struct file *f);
 long mqueue_read(struct file *f, void *buf, uint64_t n);
 void mqueue_close(struct file *f);
@@ -412,12 +412,12 @@ long mqueue_sysctl(int which, char *buf, size_t n);
 uint64_t realtime_deadline(int64_t sec, int64_t nsec);
 /* timex.c, and the realtime clock it disciplines (syscall.c) */
 void timex_tick(void);
-long sys_adjtimex(uint64_t ut);
+long sys_adjtimex(unsigned long ut);
 long sys_clock_adjtime(int clock, uint64_t ut);
 void realtime_shift(int64_t ns);
 void realtime_now(int64_t *sec, int64_t *nsec);
 /* prctl.c */
-long sys_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
+long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t a5);
 /* ipc.c: System V IPC; pointers are kernel-checked by the callers */
 long sys_shmget(int32_t key, uint64_t size, int flag);
 long sys_shmat(int id, uint64_t addr, int flag);
@@ -427,7 +427,7 @@ long sys_semget(int32_t key, int nsems, int flag);
 struct sembuf_k;
 long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t *timeout);
 long semctl_argsize(int id, int cmd);
-long sys_semctl(int id, int num, int cmd, uint64_t arg);
+long sys_semctl(int id, int num, int cmd, unsigned long arg);
 long sys_msgget(int32_t key, int flag);
 long sys_msgsnd(int id, const void *msgp, uint64_t size, int flag);
 long sys_msgrcv(int id, void *msgp, uint64_t size, int64_t type, int flag);
@@ -443,15 +443,15 @@ void proc_exit(int status) __attribute__((noreturn));     /* exit(status): this 
 void proc_exit_group(int status) __attribute__((noreturn));
 void proc_kill_self(int sig) __attribute__((noreturn));  /* killed by sig */
 void proc_kill_thread(int sig) __attribute__((noreturn)); /* this thread alone, killed by sig */
-long proc_fork(uint64_t flags, uint64_t child_stack, uint64_t ptid, uint64_t ctid, uint64_t tls,
-               uint64_t pidfd);         /* pidfd: where CLONE_PIDFD's goes */
+long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigned long ctid, uint64_t tls,
+               unsigned long pidfd);         /* pidfd: where CLONE_PIDFD's goes */
 long proc_execve(const char *path, char *const argv[], char *const envp[]);
 /* execveat: path (a kernel string) from dir, or the inode ip itself */
 long proc_execveat(struct path dir, struct inode *ip, const char *path, char *const argv[],
                    char *const envp[]);
 long proc_unshare(uint64_t flags);
-long proc_wait4(int pid, uint64_t status_va, int options, uint64_t rusage_va);
-long proc_waitid(int idtype, int id, uint64_t info_va, int options, uint64_t rusage_va);
+long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rusage_va);
+long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigned long rusage_va);
 void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime);  /* a process's ns */
 void thread_times(struct proc *q, uint64_t *utime, uint64_t *stime);
 extern int randomize_va_space;          /* elf.c: ASLR, as the sysctl says */
@@ -472,8 +472,8 @@ int signal_send_group(int pgid, int sig);
 int signal_pending(struct proc *p);
 int signal_wanted(struct proc *p, int sig);   /* not ignored, not blocked */     /* an unblocked signal waits */
 void signal_deliver(struct trapframe *tf);   /* on the way back to user mode */
-long sys_rt_sigaction(int sig, uint64_t act, uint64_t oact, uint64_t size);
-long sys_rt_sigprocmask(int how, uint64_t set, uint64_t oset, uint64_t size);
+long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size);
+long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t size);
 long sys_rt_sigreturn(struct trapframe *tf);
 long sys_kill(int pid, int sig);
 int signal_init_drops(struct proc *t, int sig);  /* an init's: drop sig */

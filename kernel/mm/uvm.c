@@ -261,7 +261,7 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
 }
 
 /* A NUL-terminated user string of at most max bytes (terminator included). */
-int uvm_string_ok(struct proc *p, uint64_t va, uint64_t max)
+int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max)
 {
     for (uint64_t i = 0; i < max; i++) {
         if (((va + i) & (PAGE_SIZE - 1)) == 0 || i == 0)

@@ -346,7 +346,7 @@ static uint32_t nl_port(void)
 }
 
 /* struct sockaddr_nl: family, pad, port id, groups */
-static int put_nl_addr(uint64_t addr, uint64_t lenp, uint32_t port)
+static int put_nl_addr(unsigned long addr, unsigned long lenp, uint32_t port)
 {
     if (!uvm_range_ok(current, lenp, 4))
         return -EFAULT;
@@ -415,7 +415,7 @@ long sys_socket(int domain, int type, int proto)
     return install_socket(s, flags);
 }
 
-long sys_socketpair(int domain, int type, int proto, uint64_t sv)
+long sys_socketpair(int domain, int type, int proto, unsigned long sv)
 {
     int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
     type &= 0xF;
@@ -446,7 +446,7 @@ long sys_socketpair(int domain, int type, int proto, uint64_t sv)
     return 0;
 }
 
-static int get_addr(uint64_t addr, uint64_t len, uint32_t *ip, uint16_t *port)
+static int get_addr(unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
 {
     if (len < sizeof(struct sockaddr_in_k) - 8 || !uvm_range_ok(current, addr, 8))
         return -EINVAL;
@@ -458,7 +458,7 @@ static int get_addr(uint64_t addr, uint64_t len, uint32_t *ip, uint16_t *port)
     return 0;
 }
 
-static int put_addr(uint64_t addr, uint64_t lenp, uint32_t ip, uint16_t port)
+static int put_addr(unsigned long addr, unsigned long lenp, uint32_t ip, uint16_t port)
 {
     if (!addr)
         return 0;
@@ -478,7 +478,7 @@ static int put_addr(uint64_t addr, uint64_t lenp, uint32_t ip, uint16_t port)
     return 0;
 }
 
-long sys_bind(long fd, uint64_t addr, uint64_t len)
+long sys_bind(long fd, unsigned long addr, uint64_t len)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);
@@ -620,7 +620,7 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
 #define MSG_PEEK     0x02
 #define MSG_DONTWAIT 0x40
 
-long sys_sendto(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
+long sys_sendto(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);
@@ -646,7 +646,7 @@ long sys_sendto(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uin
     return send_to(s, (const char *)buf, n, nb, 0, 0, 0);
 }
 
-long sys_recvfrom(long fd, uint64_t buf, uint64_t n, int flags, uint64_t addr, uint64_t lenp)
+long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned long addr, unsigned long lenp)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);
@@ -703,7 +703,7 @@ struct msghdr_k {
 };
 
 /* sendmsg/recvmsg: one datagram from or into the gathered iovecs */
-long sys_msg(long fd, uint64_t msg, int flags, int recv)
+long sys_msg(long fd, unsigned long msg, int flags, int recv)
 {
     if (!uvm_range_ok(current, msg, sizeof(struct msghdr_k)))
         return -EFAULT;
@@ -880,7 +880,7 @@ long sys_shutdown(long fd, int how)
 #define PACKET_AUXDATA 8
 
 /* the options that change what Gibux does; the rest are accepted */
-long sys_setsockopt(long fd, int level, int opt, uint64_t val, uint64_t len)
+long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);
@@ -920,7 +920,7 @@ long sys_setsockopt(long fd, int level, int opt, uint64_t val, uint64_t len)
     return 0;
 }
 
-long sys_getsockopt(long fd, int level, int opt, uint64_t val, uint64_t lenp)
+long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned long lenp)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);

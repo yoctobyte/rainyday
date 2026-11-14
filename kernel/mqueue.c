@@ -161,7 +161,7 @@ static void gone(struct inode *ip)
 }
 
 /* "name" as the kernel gets it (glibc drops the leading slash) */
-static int name_ok(uint64_t uname, char *out)
+static int name_ok(unsigned long uname, char *out)
 {
     size_t n = 0;
     for (;; n++) {
@@ -183,7 +183,7 @@ static int name_ok(uint64_t uname, char *out)
     return 0;
 }
 
-long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, uint64_t uattr)
+long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
 {
     struct proc *p = current;
     char name[NAME_MAX + 2];
@@ -272,7 +272,7 @@ static struct mqueue *mq_file(int fd, struct file **out)
 }
 
 /* an absolute CLOCK_REALTIME timeout: 0 none, else its tick; -EINVAL */
-static long deadline_of(uint64_t uts, uint64_t *deadline)
+static long deadline_of(unsigned long uts, uint64_t *deadline)
 {
     *deadline = 0;
     if (!uts)
@@ -311,7 +311,7 @@ static void notify(struct mqueue *q)
     q->notify_tgid = 0;                 /* once */
 }
 
-long sys_mq_timedsend(int fd, uint64_t ubuf, uint64_t len, uint32_t prio, uint64_t uts)
+long sys_mq_timedsend(int fd, unsigned long ubuf, uint64_t len, uint32_t prio, uint64_t uts)
 {
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
@@ -348,7 +348,7 @@ long sys_mq_timedsend(int fd, uint64_t ubuf, uint64_t len, uint32_t prio, uint64
     return 0;
 }
 
-long sys_mq_timedreceive(int fd, uint64_t ubuf, uint64_t len, uint64_t uprio, uint64_t uts)
+long sys_mq_timedreceive(int fd, unsigned long ubuf, uint64_t len, unsigned long uprio, uint64_t uts)
 {
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
@@ -384,7 +384,7 @@ long sys_mq_timedreceive(int fd, uint64_t ubuf, uint64_t len, uint64_t uprio, ui
     return n;
 }
 
-long sys_mq_notify(int fd, uint64_t usev)
+long sys_mq_notify(int fd, unsigned long usev)
 {
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
@@ -417,7 +417,7 @@ long sys_mq_notify(int fd, uint64_t usev)
     return 0;
 }
 
-long sys_mq_getsetattr(int fd, uint64_t unew, uint64_t uold)
+long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold)
 {
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);

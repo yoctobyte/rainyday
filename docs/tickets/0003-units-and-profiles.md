@@ -1,6 +1,6 @@
 # 0003 Units and profiles in the build
 
-State: in progress
+State: done (the mechanism and seven units; more units as follow-ups below)
 
 The Makefile chooses whole files per unit (`ARCH`, `PROFILE`, Linux's
 `obj-$(CONFIG_X)` pattern); a generated or hand-kept `config.h` per
@@ -43,7 +43,7 @@ except with a comment.
 Profiles: `pc` (all of them) and `microvm` (virtio only: Firecracker and
 QEMU's microvm).
 
-## Still to do
+## Follow-ups (units still to make)
 
 Units for ptrace, namespaces, ACPI, ext2/3/4, networking as a whole,
 the screen's arch split, and the `micro` profile itself (0004).

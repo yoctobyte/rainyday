@@ -48,8 +48,8 @@ int capable(int cap);                   /* in the current process's effective se
 int has_cap(struct proc *p, int cap);
 void cred_init(struct proc *p);         /* the first process: root, every capability */
 void cred_fork(struct proc *c, struct proc *p);
-long sys_capget(uint64_t hdr, uint64_t data);
-long sys_capset(uint64_t hdr, uint64_t data);
+long sys_capget(unsigned long hdr, unsigned long data);
+long sys_capset(unsigned long hdr, unsigned long data);
 long cap_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 int in_group(uint32_t gid);
 int may(struct inode *ip, int mask);    /* 4 read, 2 write, 1 search/execute */
@@ -68,8 +68,8 @@ long sys_setresuid(uint32_t r, uint32_t e, uint32_t s);
 long sys_setresgid(uint32_t r, uint32_t e, uint32_t s);
 long sys_setfsuid(uint32_t id);
 long sys_setfsgid(uint32_t id);
-long sys_getgroups(int n, uint64_t list);
-long sys_setgroups(int n, uint64_t list);
-long sys_getresid(int group, uint64_t a, uint64_t b, uint64_t c);
+long sys_getgroups(int n, unsigned long list);
+long sys_setgroups(int n, unsigned long list);
+long sys_getresid(int group, unsigned long a, unsigned long b, unsigned long c);
 
 #endif

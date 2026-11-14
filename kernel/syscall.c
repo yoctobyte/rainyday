@@ -253,7 +253,7 @@ int fd_install(struct file *f, int lowest, int cloexec)
 }
 
 /* the directory a *at() path is relative to */
-static int at_dir(long dirfd, uint64_t path, struct path *dir)
+static int at_dir(long dirfd, unsigned long path, struct path *dir)
 {
     if (*(const char *)path == '/' || (int)dirfd == AT_FDCWD) {
         *dir = current->cwd;
@@ -292,7 +292,7 @@ static long open_path(struct path dir, const char *path, int flags)
     return fd;
 }
 
-static long sys_openat(long dirfd, uint64_t path, int flags, uint32_t mode)
+static long sys_openat(long dirfd, unsigned long path, int flags, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -389,7 +389,7 @@ static long sys_close(long fd)
 
 /* /dev/random, /dev/urandom, getrandom: the generator is seeded at boot,
    so none of them ever has to wait */
-static long random_fill(uint64_t buf, uint64_t n)
+static long random_fill(unsigned long buf, uint64_t n)
 {
     if (n > 0x7FFFF000)
         n = 0x7FFFF000;                 /* (Linux's most for one call) */
@@ -397,7 +397,7 @@ static long random_fill(uint64_t buf, uint64_t n)
     return (long)n;
 }
 
-static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
+static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *off)
 {
     if ((f->flags & O_ACCMODE) == O_WRONLY)
         return -EBADF;
@@ -433,7 +433,7 @@ static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
     return r;
 }
 
-static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off)
+static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *off)
 {
     if ((f->flags & O_ACCMODE) == 0)
         return -EBADF;
@@ -492,11 +492,11 @@ static long sys_write(long fd, uint64_t buf, uint64_t n)
     return file_write(f, buf, n, &f->off);
 }
 
-static long file_read(struct file *f, uint64_t buf, uint64_t n, uint64_t *off);
-static long file_write(struct file *f, uint64_t buf, uint64_t n, uint64_t *off);
+static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *off);
+static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *off);
 
 /* sendfile: through a kernel buffer (the file paths accept kernel memory) */
-static long sys_sendfile(long out_fd, long in_fd, uint64_t offp, uint64_t count)
+static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t count)
 {
     struct file *in = fd_get(in_fd), *out = fd_get(out_fd);
     if (!in || !out)
@@ -554,7 +554,7 @@ struct iovec {
     uint64_t base, len;
 };
 
-static long sys_rwv(long fd, uint64_t iov, long count, int write)
+static long sys_rwv(long fd, unsigned long iov, long count, int write)
 {
     if (count < 0 || count > 1024)
         return -EINVAL;
@@ -626,7 +626,7 @@ static struct inode pipe_inode = { .ino = 0, .mode = 0010600, .nlink = 1 };   /*
 static struct inode sock_inode = { .ino = 0, .mode = 0140777, .nlink = 1 };   /* S_IFSOCK */
 static struct inode anon_inode = { .ino = 0, .mode = 0600, .nlink = 1 };      /* no type, as Linux */
 
-static long sys_fstat(long fd, uint64_t out)
+static long sys_fstat(long fd, unsigned long out)
 {
     struct file *f = fd_get_raw(fd);
     if (!f)
@@ -648,7 +648,7 @@ static long sys_fstat(long fd, uint64_t out)
     return 0;
 }
 
-static long sys_fstatat(long dirfd, uint64_t path, uint64_t out, int flags)
+static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int flags)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -670,7 +670,7 @@ static long sys_fstatat(long dirfd, uint64_t path, uint64_t out, int flags)
 }
 
 /* statx: the same facts as stat, in struct statx (256 bytes) */
-static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
+static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long out)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -719,7 +719,7 @@ static long sys_statx(long dirfd, uint64_t path, int flags, uint64_t out)
 }
 
 /* access: checked with the real ids, as a set-id program asks it */
-static long sys_faccessat(long dirfd, uint64_t path, int mode, int flags)
+static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -762,7 +762,7 @@ static uint8_t dirent_type(uint32_t mode)
     return 0;
 }
 
-static long getdents_dyn(struct file *f, uint64_t buf, uint64_t n)
+static long getdents_dyn(struct file *f, unsigned long buf, uint64_t n)
 {
     struct inode *dir = f->inode;
     uint64_t pos = 0;
@@ -797,7 +797,7 @@ static long getdents_dyn(struct file *f, uint64_t buf, uint64_t n)
 }
 
 /* f->off counts entries: 0 is ".", 1 is "..", then the children in order */
-static long sys_getdents64(long fd, uint64_t buf, uint64_t n)
+static long sys_getdents64(long fd, unsigned long buf, uint64_t n)
 {
     struct file *f = fd_get(fd);
     if (!f)
@@ -855,7 +855,7 @@ static long sys_getdents64(long fd, uint64_t buf, uint64_t n)
     return (long)pos;
 }
 
-static long sys_mkdirat(long dirfd, uint64_t path, uint32_t mode)
+static long sys_mkdirat(long dirfd, unsigned long path, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -877,7 +877,7 @@ static long sys_mkdirat(long dirfd, uint64_t path, uint32_t mode)
     return fs_create(dir, name, S_IFDIR | (mode & 07777) | S_UMASK, &ip);
 }
 
-static long sys_unlinkat(long dirfd, uint64_t path, int flags)
+static long sys_unlinkat(long dirfd, unsigned long path, int flags)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -908,7 +908,7 @@ static long do_chmod(struct path p, uint32_t mode)
     return 0;
 }
 
-static long sys_chmod(uint64_t path, uint32_t mode)
+static long sys_chmod(unsigned long path, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -931,7 +931,7 @@ static long sys_fchmod(long fd, uint32_t mode)
 
 /* chown: changing the owner takes root; the owner may change the group
    to one of its own. A regular file loses its set-id bits. */
-static long sys_fchownat(long dirfd, uint64_t path, uint32_t uid, uint32_t gid, int flags, long fd)
+static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t gid, int flags, long fd)
 {
     struct path p;
     if (fd >= 0) {
@@ -997,14 +997,14 @@ static long sys_ftruncate(long fd, int64_t size)
     return r;
 }
 
-static long sys_getcwd(uint64_t buf, uint64_t n)
+static long sys_getcwd(unsigned long buf, uint64_t n)
 {
     if (!user_ok(buf, n))
         return -EFAULT;
     return fs_path(current->cwd, (char *)buf, n);
 }
 
-static long sys_chdir(uint64_t path)
+static long sys_chdir(unsigned long path)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -1078,7 +1078,7 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
     return -EINVAL;
 }
 
-static long sys_ioctl(long fd, uint64_t req, uint64_t arg)
+static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
 {
     struct file *f = fd_get(fd);
     if (!f)
@@ -1259,7 +1259,7 @@ static long sys_msync(uint64_t addr, uint64_t len, int flags)
 }
 
 /* mincore: a byte per page, 1 if it is in memory */
-static long sys_mincore(uint64_t addr, uint64_t len, uint64_t vec)
+static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
 {
     struct proc *p = current;
     if (addr & (PAGE_SIZE - 1))
@@ -1363,7 +1363,7 @@ struct rlimit {
 /* prlimit64: read and/or set a resource limit of pid (0: the caller).
    Anyone may lower a limit; raising the hard one is root's. Another
    process's limits: root, or a process with all the same user ids. */
-static long sys_prlimit(int pid, int resource, uint64_t new, uint64_t old)
+static long sys_prlimit(int pid, int resource, unsigned long new, unsigned long old)
 {
     if (resource < 0 || resource >= NRLIMIT)
         return -EINVAL;
@@ -1469,7 +1469,7 @@ static long sys_ioprio(int which, int who, int set, int value)
     return 0;
 }
 
-static long sys_arch_prctl(int code, uint64_t addr)
+static long sys_arch_prctl(int code, unsigned long addr)
 {
     switch (code) {
     case ARCH_SET_FS: cpu_set_fs_base(addr); return 0;
@@ -1493,7 +1493,7 @@ static void field(char *dst, const char *s)
 }
 
 /* sethostname, setdomainname: name, len (no terminator needed) */
-static long set_name65(char *dst, uint64_t name, uint64_t len)
+static long set_name65(char *dst, unsigned long name, uint64_t len)
 {
     if (len > 64)
         return -EINVAL;
@@ -1504,7 +1504,7 @@ static long set_name65(char *dst, uint64_t name, uint64_t len)
     return 0;
 }
 
-static long sys_uname(uint64_t out)
+static long sys_uname(unsigned long out)
 {
     if (!user_ok(out, 6 * 65))
         return -EFAULT;
@@ -1623,7 +1623,7 @@ static long set_realtime(int64_t sec, int64_t nsec)
     return 0;
 }
 
-static long sys_clock_settime(int clock, uint64_t in)
+static long sys_clock_settime(int clock, unsigned long in)
 {
     if (clock != 0)
         return -EINVAL;
@@ -1632,7 +1632,7 @@ static long sys_clock_settime(int clock, uint64_t in)
     return set_realtime(((int64_t *)in)[0], ((int64_t *)in)[1]);
 }
 
-static long sys_settimeofday(uint64_t tv)
+static long sys_settimeofday(unsigned long tv)
 {
     if (!tv)
         return 0;                       /* only a time zone: kept by libc */
@@ -1644,7 +1644,7 @@ static long sys_settimeofday(uint64_t tv)
     return set_realtime(((int64_t *)tv)[0], usec * 1000);
 }
 
-static long sys_clock_gettime(int clock, uint64_t out)
+static long sys_clock_gettime(int clock, unsigned long out)
 {
     if (!user_ok(out, 16))
         return -EFAULT;
@@ -1655,7 +1655,7 @@ static long sys_clock_gettime(int clock, uint64_t out)
     return r;
 }
 
-static long sys_gettimeofday(uint64_t tv, uint64_t tz)
+static long sys_gettimeofday(unsigned long tv, unsigned long tz)
 {
     if (tv) {
         if (!user_ok(tv, 16))
@@ -1673,7 +1673,7 @@ static long sys_gettimeofday(uint64_t tv, uint64_t tz)
     return 0;
 }
 
-static long sys_time(uint64_t out)
+static long sys_time(unsigned long out)
 {
     struct timespec_k ts;
     now(0, &ts);
@@ -1723,7 +1723,7 @@ static void tv_from_ns(int64_t *tv, uint64_t ns)
         tv[0]++, tv[1] = 0;
 }
 
-static long sys_getitimer(int which, uint64_t cur)
+static long sys_getitimer(int which, unsigned long cur)
 {
     if (which < 0 || which > 2)
         return -EINVAL;
@@ -1743,7 +1743,7 @@ static long sys_getitimer(int which, uint64_t cur)
     return 0;
 }
 
-static long sys_setitimer(int which, uint64_t new, uint64_t old)
+static long sys_setitimer(int which, unsigned long new, uint64_t old)
 {
     if (which < 0 || which > 2)
         return -EINVAL;
@@ -1770,21 +1770,21 @@ static long sys_setitimer(int which, uint64_t new, uint64_t old)
 }
 
 /* POSIX timers: ptimer.c, behind the checks of user memory */
-static long sys_timer_create(int clock, uint64_t sev, uint64_t idp)
+static long sys_timer_create(int clock, unsigned long sev, unsigned long idp)
 {
     if ((sev && !user_ok(sev, 64)) || !user_ok(idp, 4))
         return -EFAULT;
     return ptimer_create(clock, (const uint8_t *)sev, (int *)idp);
 }
 
-static long sys_timer_settime(int id, int flags, uint64_t its, uint64_t old)
+static long sys_timer_settime(int id, int flags, unsigned long its, unsigned long old)
 {
     if (!user_ok(its, 32) || (old && !user_ok(old, 32)))
         return -EFAULT;
     return ptimer_settime(id, flags, (const int64_t *)its, (int64_t *)old);
 }
 
-static long sys_timer_gettime(int id, uint64_t its)
+static long sys_timer_gettime(int id, unsigned long its)
 {
     if (!user_ok(its, 32))
         return -EFAULT;
@@ -1792,7 +1792,7 @@ static long sys_timer_gettime(int id, uint64_t its)
 }
 
 /* inotify_add_watch: the path, followed unless IN_DONT_FOLLOW, readable */
-static long sys_inotify_add_watch(int fd, uint64_t path, uint32_t mask)
+static long sys_inotify_add_watch(int fd, unsigned long path, uint32_t mask)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -1809,7 +1809,7 @@ static long sys_inotify_add_watch(int fd, uint64_t path, uint32_t mask)
 }
 
 /* System V IPC (ipc.c): the user memory checked here */
-static long sys_shmctl_u(int id, int cmd, uint64_t buf)
+static long sys_shmctl_u(int id, int cmd, unsigned long buf)
 {
     int c = cmd & ~0x100;
     if (c != 0 && c != 11 && c != 12 && !user_ok(buf, 112))     /* RMID, LOCK, UNLOCK: none */
@@ -1817,7 +1817,7 @@ static long sys_shmctl_u(int id, int cmd, uint64_t buf)
     return sys_shmctl(id, cmd, (void *)buf);
 }
 
-static long sys_semtimedop_u(int id, uint64_t ops, uint64_t nops, uint64_t timeout)
+static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned long timeout)
 {
     if (nops > 64)
         return nops > 0x7FFFFFFF ? -EINVAL : -E2BIG;
@@ -1834,7 +1834,7 @@ static long sys_semctl_u(int id, int num, int cmd, uint64_t arg)
     return sys_semctl(id, num, cmd, arg);
 }
 
-static long sys_msgsnd_u(int id, uint64_t msgp, uint64_t size, int flag)
+static long sys_msgsnd_u(int id, unsigned long msgp, uint64_t size, int flag)
 {
     if ((int64_t)size < 0)
         return -EINVAL;
@@ -1843,7 +1843,7 @@ static long sys_msgsnd_u(int id, uint64_t msgp, uint64_t size, int flag)
     return sys_msgsnd(id, (const void *)msgp, size, flag);
 }
 
-static long sys_msgrcv_u(int id, uint64_t msgp, uint64_t size, int64_t type, int flag)
+static long sys_msgrcv_u(int id, unsigned long msgp, uint64_t size, int64_t type, int flag)
 {
     if ((int64_t)size < 0)
         return -EINVAL;
@@ -1852,7 +1852,7 @@ static long sys_msgrcv_u(int id, uint64_t msgp, uint64_t size, int64_t type, int
     return sys_msgrcv(id, (void *)msgp, size, type, flag);
 }
 
-static long sys_msgctl_u(int id, int cmd, uint64_t buf)
+static long sys_msgctl_u(int id, int cmd, unsigned long buf)
 {
     if ((cmd & ~0x100) != 0 && !user_ok(buf, 120))
         return -EFAULT;
@@ -1868,7 +1868,7 @@ static long sys_alarm(uint64_t sec)
     return (long)((left + HZ - 1) / HZ);
 }
 
-static long sleep_ticks(uint64_t deadline, uint64_t rem)
+static long sleep_ticks(uint64_t deadline, unsigned long rem)
 {
     while (ticks < deadline) {
         if (sleep_until(&sleeper, deadline) < 0) {
@@ -1902,7 +1902,7 @@ static long sys_tkill(int tgid, int tid, int sig)
 
 /* pidfd_send_signal: as kill, or with a siginfo as rt_sigqueueinfo; a
    process's pidfd signals the process, a thread's the thread */
-static long sys_pidfd_send_signal(int fd, int sig, uint64_t uinfo, unsigned flags)
+static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned flags)
 {
     if (flags & ~7u)
         return -EINVAL;
@@ -1969,7 +1969,7 @@ static long sys_pidfd_getfd(int pidfd, int targetfd, unsigned flags)
 
 /* clone3: clone's arguments in a structure, which may grow (unknown
    trailing fields must be zero) */
-static long sys_clone3(uint64_t uargs, uint64_t size)
+static long sys_clone3(unsigned long uargs, uint64_t size)
 {
     if (size < 64 || size > 4096)
         return size > 4096 ? -E2BIG : -EINVAL;
@@ -1994,7 +1994,7 @@ static long sys_clone3(uint64_t uargs, uint64_t size)
 }
 
 /* execveat: path from dirfd, or (AT_EMPTY_PATH, path "") the file dirfd */
-static long sys_execveat(long dirfd, uint64_t path, uint64_t argv, uint64_t envp, int flags)
+static long sys_execveat(long dirfd, unsigned long path, uint64_t argv, uint64_t envp, int flags)
 {
     if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
         return -EINVAL;
@@ -2029,7 +2029,7 @@ static long sys_execveat(long dirfd, uint64_t path, uint64_t argv, uint64_t envp
 
 /* rt_sigqueueinfo, rt_tgsigqueueinfo: a signal with the sender's siginfo;
    one that pretends to come from the kernel only to oneself */
-static long sys_sigqueueinfo(int tgid, int tid, int sig, uint64_t uinfo)
+static long sys_sigqueueinfo(int tgid, int tid, int sig, unsigned long uinfo)
 {
     if (sig < 1 || sig > NSIG)
         return -EINVAL;
@@ -2060,7 +2060,7 @@ size_t klog_copy(char *dst, size_t n, int all);
 size_t klog_unread(void);
 void klog_clear(void);
 
-static long sys_syslog(int type, uint64_t buf, int len)
+static long sys_syslog(int type, unsigned long buf, int len)
 {
     switch (type) {
     case 0: case 1:                     /* close, open */
@@ -2096,7 +2096,7 @@ static long sys_syslog(int type, uint64_t buf, int len)
     return -EINVAL;
 }
 
-static long sys_nanosleep(uint64_t req, uint64_t rem)
+static long sys_nanosleep(unsigned long req, uint64_t rem)
 {
     if (!user_ok(req, 16))
         return -EFAULT;
@@ -2106,7 +2106,7 @@ static long sys_nanosleep(uint64_t req, uint64_t rem)
     return sleep_ticks(ticks + ticks_for(ts[0], ts[1]), rem);
 }
 
-static long sys_clock_nanosleep(int clock, int flags, uint64_t req, uint64_t rem)
+static long sys_clock_nanosleep(int clock, int flags, unsigned long req, uint64_t rem)
 {
     if (!user_ok(req, 16))
         return -EFAULT;
@@ -2129,7 +2129,7 @@ static long sys_clock_nanosleep(int clock, int flags, uint64_t req, uint64_t rem
 }
 
 /* times: in ticks, which are USER_HZ (100) */
-static long sys_times(uint64_t out)
+static long sys_times(unsigned long out)
 {
     if (out) {
         if (!user_ok(out, 32))
@@ -2145,7 +2145,7 @@ static long sys_times(uint64_t out)
     return (long)ticks;
 }
 
-static long sys_getrusage(int who, uint64_t ru)
+static long sys_getrusage(int who, unsigned long ru)
 {
     if (!user_ok(ru, 144))
         return -EFAULT;
@@ -2174,7 +2174,7 @@ struct sysinfo_k {
     char reserved[4];
 };
 
-static long sys_sysinfo(uint64_t out)
+static long sys_sysinfo(unsigned long out)
 {
     if (!user_ok(out, sizeof(struct sysinfo_k)))
         return -EFAULT;
@@ -2194,7 +2194,7 @@ static long sys_sysinfo(uint64_t out)
 
 /* ---- processes ------------------------------------------------------ */
 
-static long sys_execve(uint64_t path, uint64_t argv, uint64_t envp)
+static long sys_execve(unsigned long path, uint64_t argv, uint64_t envp)
 {
     return proc_execve((const char *)path, (char *const *)argv, (char *const *)envp);
 }
@@ -2244,7 +2244,7 @@ static long sys_pause(void)
     return -EINTR;
 }
 
-static long sys_rt_sigsuspend(uint64_t set, uint64_t size)
+static long sys_rt_sigsuspend(unsigned long set, uint64_t size)
 {
     struct proc *p = current;
     if (size != 8)
@@ -2262,7 +2262,7 @@ static long sys_rt_sigsuspend(uint64_t set, uint64_t size)
 static int64_t timespec_ticks(uint64_t tsp);
 
 /* take a pending signal of set, waiting for one up to the timeout */
-static long sys_rt_sigtimedwait(uint64_t set, uint64_t info, uint64_t tsp, uint64_t size)
+static long sys_rt_sigtimedwait(unsigned long set, unsigned long info, uint64_t tsp, uint64_t size)
 {
     struct proc *p = current;
     if (size != 8)
@@ -2290,7 +2290,7 @@ static long sys_rt_sigtimedwait(uint64_t set, uint64_t info, uint64_t tsp, uint6
     }
 }
 
-static long sys_rt_sigpending(uint64_t set, uint64_t size)
+static long sys_rt_sigpending(unsigned long set, uint64_t size)
 {
     if (size != 8)
         return -EINVAL;
@@ -2300,7 +2300,7 @@ static long sys_rt_sigpending(uint64_t set, uint64_t size)
     return 0;
 }
 
-static long sys_pipe2(uint64_t fds, int flags)
+static long sys_pipe2(unsigned long fds, int flags)
 {
     if (!user_ok(fds, 8))
         return -EFAULT;
@@ -2363,7 +2363,7 @@ struct pollfd_k {
     int16_t events, revents;
 };
 
-static long do_poll(uint64_t ufds, uint64_t n, int64_t timeout_ticks)
+static long do_poll(unsigned long ufds, uint64_t n, int64_t timeout_ticks)
 {
     if (n > NFILE * 4)
         return -EINVAL;
@@ -2410,7 +2410,7 @@ static int64_t timespec_ticks(uint64_t tsp)     /* -1: forever */
 /* the signal mask for a wait (ppoll, pselect6, epoll_pwait): the old one
    comes back on the way out, after any signal it let in is delivered, as
    sigsuspend's does */
-static int wait_mask(uint64_t set, uint64_t size)
+static int wait_mask(unsigned long set, uint64_t size)
 {
     if (!set)
         return 0;
@@ -2442,7 +2442,7 @@ static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp, uint64_t set, uint
 #define MFD_NOEXEC_SEAL   8
 #define MFD_EXEC          16
 
-static long sys_memfd_create(uint64_t uname, unsigned flags)
+static long sys_memfd_create(unsigned long uname, unsigned flags)
 {
     if (!uvm_string_ok(current, uname, 250))
         return -EFAULT;
@@ -2471,7 +2471,7 @@ static long sys_memfd_create(uint64_t uname, unsigned flags)
 
 #define EPOLL_EVENT_SIZE 12
 
-static long sys_epoll_pwait(int epfd, uint64_t events, int max, int64_t timeout, uint64_t set,
+static long sys_epoll_pwait(int epfd, unsigned long events, int max, int64_t timeout, uint64_t set,
                             uint64_t size)
 {
     if (max <= 0 || max > 65536)
@@ -2493,28 +2493,28 @@ static int64_t ms_ticks(int timeout_ms)
     return (int64_t)ticks_for(timeout_ms / 1000, (int64_t)(timeout_ms % 1000) * 1000000);
 }
 
-static long sys_epoll_ctl_u(int epfd, int op, int fd, uint64_t ev)
+static long sys_epoll_ctl_u(int epfd, int op, int fd, unsigned long ev)
 {
     if (op != 2 && !user_ok(ev, EPOLL_EVENT_SIZE))
         return -EFAULT;
     return sys_epoll_ctl(epfd, op, fd, (const struct epoll_event_k *)ev);
 }
 
-static long sys_timerfd_settime_u(int fd, int flags, uint64_t its, uint64_t old)
+static long sys_timerfd_settime_u(int fd, int flags, unsigned long its, unsigned long old)
 {
     if (!user_ok(its, 32) || (old && !user_ok(old, 32)))
         return -EFAULT;
     return sys_timerfd_settime(fd, flags, (const int64_t *)its, (int64_t *)old);
 }
 
-static long sys_timerfd_gettime_u(int fd, uint64_t its)
+static long sys_timerfd_gettime_u(int fd, unsigned long its)
 {
     if (!user_ok(its, 32))
         return -EFAULT;
     return sys_timerfd_gettime(fd, (int64_t *)its);
 }
 
-static long sys_signalfd_u(int fd, uint64_t mask, uint64_t size, int flags)
+static long sys_signalfd_u(int fd, unsigned long mask, uint64_t size, int flags)
 {
     if (size != 8)
         return -EINVAL;
@@ -2523,7 +2523,7 @@ static long sys_signalfd_u(int fd, uint64_t mask, uint64_t size, int flags)
     return sys_signalfd4(fd, (const uint64_t *)mask, flags);
 }
 
-static long do_select(long nfds, uint64_t rset, uint64_t wset, uint64_t eset, int64_t timeout_ticks)
+static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigned long eset, int64_t timeout_ticks)
 {
     if (nfds < 0 || nfds > NFILE)
         nfds = NFILE;
@@ -2569,7 +2569,7 @@ static long do_select(long nfds, uint64_t rset, uint64_t wset, uint64_t eset, in
     }
 }
 
-static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t tvp)
+static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, unsigned long tvp)
 {
     int64_t t = -1;
     if (tvp) {
@@ -2581,7 +2581,7 @@ static long sys_select(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t t
     return do_select(nfds, r, w, e, t);
 }
 
-static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t tsp, uint64_t sig)
+static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t tsp, unsigned long sig)
 {
     if (tsp && !user_ok(tsp, 16))
         return -EFAULT;
@@ -2597,7 +2597,7 @@ static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t
 
 /* ---- more files ------------------------------------------------------ */
 
-static long sys_renameat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
+static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
 {
     if (!user_path(oldp) || !user_path(newp))
         return -EFAULT;
@@ -2611,7 +2611,7 @@ static long sys_renameat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
     return fs_rename(od, (const char *)oldp, nd, (const char *)newp);
 }
 
-static long sys_linkat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
+static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
 {
     if (!user_path(oldp) || !user_path(newp))
         return -EFAULT;
@@ -2625,7 +2625,7 @@ static long sys_linkat(long olddir, uint64_t oldp, long newdir, uint64_t newp)
     return fs_link(od, (const char *)oldp, nd, (const char *)newp);
 }
 
-static long sys_symlinkat(uint64_t target, long dirfd, uint64_t path)
+static long sys_symlinkat(unsigned long target, long dirfd, unsigned long path)
 {
     if (!user_path(target) || !user_path(path))
         return -EFAULT;
@@ -2636,7 +2636,7 @@ static long sys_symlinkat(uint64_t target, long dirfd, uint64_t path)
     return fs_symlink(dir, (const char *)path, (const char *)target);
 }
 
-static long sys_readlinkat(long dirfd, uint64_t path, uint64_t buf, uint64_t n)
+static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, uint64_t n)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -2677,7 +2677,7 @@ static long sys_readlinkat(long dirfd, uint64_t path, uint64_t buf, uint64_t n)
     return (long)len;
 }
 
-static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
+static long sys_mknodat(long dirfd, unsigned long path, uint32_t mode, uint64_t dev)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -2699,7 +2699,7 @@ static long sys_mknodat(long dirfd, uint64_t path, uint32_t mode, uint64_t dev)
                     DEV(major, minor));
 }
 
-static long sys_fchmodat(long dirfd, uint64_t path, uint32_t mode)
+static long sys_fchmodat(long dirfd, unsigned long path, uint32_t mode)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -2713,7 +2713,7 @@ static long sys_fchmodat(long dirfd, uint64_t path, uint32_t mode)
     return do_chmod(p, mode);
 }
 
-static long sys_truncate(uint64_t path, int64_t size)
+static long sys_truncate(unsigned long path, int64_t size)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -2736,7 +2736,7 @@ static long sys_truncate(uint64_t path, int64_t size)
     return r;
 }
 
-static long sys_utimensat(long dirfd, uint64_t path, uint64_t times)
+static long sys_utimensat(long dirfd, unsigned long path, unsigned long times)
 {
     struct path p;
     if (path) {
@@ -2783,7 +2783,7 @@ struct statfs_k {
     int64_t f_namelen, f_frsize, f_flags, f_spare[4];
 };
 
-static long sys_statfs(struct path p, uint64_t out)
+static long sys_statfs(struct path p, unsigned long out)
 {
     if (!user_ok(out, sizeof(struct statfs_k)))
         return -EFAULT;
@@ -2840,7 +2840,7 @@ static struct proc *sched_target(int pid, int change, long *err)
 }
 
 /* policy < 0: keep the thread's own */
-static long sched_set(int pid, int policy, uint64_t param)
+static long sched_set(int pid, int policy, unsigned long param)
 {
     if (!user_ok(param, 4))
         return -EFAULT;
@@ -2867,7 +2867,7 @@ static long sched_set(int pid, int policy, uint64_t param)
     return 0;
 }
 
-static long sys_sched_getparam(int pid, uint64_t param)
+static long sys_sched_getparam(int pid, unsigned long param)
 {
     if (!user_ok(param, 4))
         return -EFAULT;
@@ -2886,7 +2886,7 @@ static long sys_sched_getscheduler(int pid)
     return q ? q->policy : err;
 }
 
-static long sys_sched_rr_get_interval(int pid, uint64_t ts)
+static long sys_sched_rr_get_interval(int pid, unsigned long ts)
 {
     if (!user_ok(ts, 16))
         return -EFAULT;
@@ -2901,7 +2901,7 @@ static long sys_sched_rr_get_interval(int pid, uint64_t ts)
 }
 
 /* struct sched_attr: size, policy, flags, nice, priority (and deadline fields) */
-static long sys_sched_setattr(int pid, uint64_t attr, unsigned flags)
+static long sys_sched_setattr(int pid, unsigned long attr, unsigned flags)
 {
     if (flags || !user_ok(attr, 48))
         return -EINVAL;
@@ -2933,7 +2933,7 @@ static long sys_sched_setattr(int pid, uint64_t attr, unsigned flags)
     return 0;
 }
 
-static long sys_sched_getattr(int pid, uint64_t attr, unsigned size, unsigned flags)
+static long sys_sched_getattr(int pid, unsigned long attr, unsigned size, unsigned flags)
 {
     if (flags || size < 48)
         return -EINVAL;
@@ -2953,7 +2953,7 @@ static long sys_sched_getattr(int pid, uint64_t attr, unsigned size, unsigned fl
     return 0;
 }
 
-static long sys_sched_setaffinity(int pid, uint64_t size, uint64_t mask)
+static long sys_sched_setaffinity(int pid, uint64_t size, unsigned long mask)
 {
     if (!user_ok(mask, size))
         return -EFAULT;
@@ -3029,7 +3029,7 @@ static long sys_membarrier(int cmd, unsigned flags)
 /* ---- the rest of the file calls ---- */
 
 /* preadv, pwritev (off -1 with the 2 forms: the file's own offset) */
-static long sys_prwv(long fd, uint64_t iov, long count, int64_t off, int flags, int write)
+static long sys_prwv(long fd, unsigned long iov, long count, int64_t off, int flags, int write)
 {
     if (flags & ~0x1F)                  /* RWF_HIPRI .. RWF_APPEND: hints, all of them */
         return -EOPNOTSUPP;
@@ -3066,7 +3066,7 @@ static long sys_prwv(long fd, uint64_t iov, long count, int64_t off, int flags, 
    buffer. From a pipe, only what was written onward leaves the pipe. */
 #define SPLICE_F_NONBLOCK 2
 
-static long sys_splice(long fd_in, uint64_t off_in, long fd_out, uint64_t off_out, uint64_t len,
+static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned long off_out, uint64_t len,
                        unsigned flags)
 {
     if (flags & ~0xFu)                  /* MOVE, NONBLOCK, MORE, GIFT */
@@ -3162,7 +3162,7 @@ static long sys_vmsplice(long fd, uint64_t iov, uint64_t count, unsigned flags)
 }
 
 /* get_robust_list: one's own, or another's one could trace */
-static long sys_get_robust_list(int pid, uint64_t head, uint64_t len)
+static long sys_get_robust_list(int pid, unsigned long head, unsigned long len)
 {
     struct proc *p = pid ? proc_find_user(pid) : current;
     if (!p || p->state == P_UNUSED)
@@ -3242,7 +3242,7 @@ static int resolve_check(struct path dir, const char *path, uint64_t resolve)
    RESOLVE_IN_ROOT is chroot for the lookup (the start directory is the
    root for it, ".." and absolute links included); RESOLVE_BENEATH is the
    same lookup, with absolute paths and ".." above the start refused. */
-static long sys_openat2(long dirfd, uint64_t path, uint64_t how, uint64_t size)
+static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint64_t size)
 {
     if (size < 24 || size > 4096)
         return size > 4096 ? -E2BIG : -EINVAL;
@@ -3300,7 +3300,7 @@ static long sys_openat2(long dirfd, uint64_t path, uint64_t how, uint64_t size)
 }
 
 /* fchmodat2: fchmodat with flags (a symlink's own mode cannot change) */
-static long sys_fchmodat2(long dirfd, uint64_t path, uint32_t mode, int flags)
+static long sys_fchmodat2(long dirfd, unsigned long path, uint32_t mode, int flags)
 {
     if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
         return -EINVAL;
@@ -3332,7 +3332,7 @@ static long sys_fchmodat2(long dirfd, uint64_t path, uint32_t mode, int flags)
 }
 
 /* utime: the modification time (the access time is not kept) */
-static long sys_utime(uint64_t path, uint64_t times)
+static long sys_utime(unsigned long path, unsigned long times)
 {
     if (!user_path(path))
         return -EFAULT;
@@ -3360,7 +3360,7 @@ static long sys_utime(uint64_t path, uint64_t times)
 
 /* getdents: the old record, made in place from getdents64's (the same
    size: d_type moves from before the name to the record's last byte) */
-static long sys_getdents_old(long fd, uint64_t buf, uint64_t n)
+static long sys_getdents_old(long fd, unsigned long buf, uint64_t n)
 {
     long r = sys_getdents64(fd, buf, n);
     if (r <= 0)
@@ -3424,7 +3424,7 @@ static long sys_sync_file_range(long fd, int64_t off, int64_t n, unsigned flags)
 /* sendmmsg, recvmmsg: sendmsg or recvmsg over a vector of struct mmsghdr
    (a msghdr, then msg_len); a later failure ends the count, a first one
    is the result. recvmmsg's timeout is looked at after each datagram. */
-static long sys_mmsg(long fd, uint64_t vec, unsigned vlen, int flags, uint64_t timeout, int recv)
+static long sys_mmsg(long fd, unsigned long vec, unsigned vlen, int flags, unsigned long timeout, int recv)
 {
     if (vlen > 1024)
         vlen = 1024;
@@ -3515,7 +3515,7 @@ static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
 }
 
 /* copy_file_range: between two regular files, through a kernel buffer */
-static long sys_copy_file_range(long in_fd, uint64_t in_offp, long out_fd, uint64_t out_offp,
+static long sys_copy_file_range(long in_fd, unsigned long in_offp, long out_fd, unsigned long out_offp,
                                 uint64_t len, unsigned flags)
 {
     if (flags)
@@ -3657,7 +3657,7 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
    four *xattrat ones, their arguments taken as Linux takes them ---- */
 
 /* an attribute's name: 1 to 255 bytes */
-static int xattr_name(uint64_t uname, char *name)
+static int xattr_name(unsigned long uname, char *name)
 {
     if (!uvm_string_ok(current, uname, XATTR_NAME_MAX + 1))
         return uvm_range_ok(current, uname, XATTR_NAME_MAX + 1) ? -ERANGE : -EFAULT;
@@ -3670,7 +3670,7 @@ static int xattr_name(uint64_t uname, char *name)
 
 /* the file: path from dirfd (at_flags: AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH),
    or with path 0 the file open as dirfd; a pipe or socket: p->ip = 0 */
-static int xattr_path(long dirfd, uint64_t path, int at_flags, struct path *p)
+static int xattr_path(long dirfd, unsigned long path, int at_flags, struct path *p)
 {
     p->mnt = 0;
     p->ip = 0;
@@ -3743,7 +3743,7 @@ static long caps_value(uint8_t *v, size_t size)
     return -EINVAL;
 }
 
-static long do_setxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname, uint64_t value,
+static long do_setxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname, unsigned long value,
                         uint64_t size, int flags)
 {
     if (flags & ~(XATTR_CREATE | XATTR_REPLACE))
@@ -3778,7 +3778,7 @@ static long do_setxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname,
     return r;
 }
 
-static long do_getxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname, uint64_t value,
+static long do_getxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname, unsigned long value,
                         uint64_t size)
 {
     char name[XATTR_NAME_MAX + 1];
@@ -3806,7 +3806,7 @@ static long do_getxattr(long dirfd, uint64_t path, int at_flags, uint64_t uname,
     return n;
 }
 
-static long do_listxattr(long dirfd, uint64_t path, int at_flags, uint64_t list, uint64_t size)
+static long do_listxattr(long dirfd, uint64_t path, int at_flags, unsigned long list, uint64_t size)
 {
     if (size > XATTR_LIST_MAX)
         size = XATTR_LIST_MAX;
@@ -3844,7 +3844,7 @@ static long do_removexattr(long dirfd, uint64_t path, int at_flags, uint64_t una
 
 /* the *xattrat calls: struct xattr_args { u64 value; u32 size, flags; } */
 static long xattr_at(int which, long dirfd, uint64_t path, unsigned at_flags, uint64_t a3,
-                     uint64_t uargs, uint64_t usize)
+                     unsigned long uargs, uint64_t usize)
 {
     if (at_flags & ~(unsigned)(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
         return -EINVAL;
@@ -3868,7 +3868,7 @@ static long xattr_at(int which, long dirfd, uint64_t path, unsigned at_flags, ui
     return do_getxattr(dirfd, path, (int)at_flags, a3, args.value, args.size);
 }
 
-static long sys_sched_getaffinity(int pid, uint64_t size, uint64_t mask)
+static long sys_sched_getaffinity(int pid, uint64_t size, unsigned long mask)
 {
     if (size < 8 || (size & 7))
         return -EINVAL;

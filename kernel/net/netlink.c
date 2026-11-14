@@ -507,7 +507,7 @@ static void put_in(struct sockaddr_in_k *sa, uint32_t ip)
     sa->addr = htonl(ip);
 }
 
-long net_ioctl(uint64_t req, uint64_t arg)
+long net_ioctl(uint64_t req, unsigned long arg)
 {
     if (req == SIOCGIFCONF) {
         struct { int32_t len, pad; uint64_t buf; } *c = (void *)arg;

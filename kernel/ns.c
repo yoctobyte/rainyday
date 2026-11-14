@@ -374,7 +374,7 @@ long sys_setns(long fd, uint64_t nstype)
 #define NS_GET_PARENT    0xb702
 #define NS_GET_NSTYPE    0xb703
 #define NS_GET_OWNER_UID 0xb704
-long ns_ioctl(struct file *f, uint64_t req, uint64_t arg)
+long ns_ioctl(struct file *f, uint64_t req, unsigned long arg)
 {
     struct ns *ns = ns_of_inode(f->inode);
     switch (req) {
