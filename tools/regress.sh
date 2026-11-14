@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Gibux full regression, for the end of a batch (not after every change:
+# the quick check is one build and tools/units.sh). Builds the kernels,
+# then boots each test on each, one VM at a time, niced. About 40 boots.
+#   PXX_ALLOW_FULL_SUITE=1 tools/regress.sh [SECTION...]
+# SECTION: units suites disks alpine blk devices virtio1 vmms nvme profiles
+#          usb (default: all, in that order)
+# KS="gcc pxx"   the kernels (kernel/build/K); PXX=... the pxx compiler
+#                (default ~/pxx-gbx/compiler/pascal26)
+# Each check prints "regress: NAME ok" or "regress: NAME FAIL" (with the
+# lines that matter); the last line counts them. Needs the Alpine root
+# tools/alpineboot.sh uses, ~/vmm/{cloud-hypervisor,firecracker}, and
+# ~/gibux-payload/busybox-394sh. No internet: the NIC checks fetch a file
+# from a web server on the host.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/.."
+PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
+KS=${KS:-gcc pxx}
+BB=${BB:-$HOME/gibux-payload/busybox-394sh}
+export TMPDIR=${TMPDIR:-/tmp}
+work=$(mktemp -d "$TMPDIR/gibux-regress.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"; [[ -n ${web:-} ]] && kill "$web" 2>/dev/null' EXIT
+pass=0 fail=0
+
+# check NAME LOG MARKER...: ok when the log holds every marker (extended regexps)
+check() {
+  local name=$1 log=$2 ok=1 m
+  shift 2
+  for m in "$@"; do grep -aqE -- "$m" "$log" || ok=0; done
+  grep -aqE 'panic|Kernel panic|trap [0-9]+ at|timed out' "$log" && ok=0
+  if [[ $ok == 1 ]]; then pass=$((pass + 1)); echo "regress: $name ok"
+  else fail=$((fail + 1)); echo "regress: $name FAIL"; grep -aE 'FAIL|panic|trap|timed out|error' "$log" | head -5 | sed 's/^/    /'; fi
+}
+# fsck_clean LOG: what e2fsck -fn said beyond its summary line, if anything
+fsck_noise() {
+  awk '/^--- e2fsck -fn:/{on=1;next} on&&/^(---|sparse|work dir)/{on=0} on' "$1" |
+    grep -vE '^Pass|files \(|^$|narrower|Optimize|^e2fsck [0-9]' | sed 's/^/    FSCK: /'
+}
+kname() { echo "kernel/build/$1/gibux.elf"; }
+# a web server for the NIC checks (one file, on the host's loopback: QEMU's
+# user network reaches it as 10.0.2.2)
+webserve() {
+  [[ -n ${web:-} ]] && return
+  mkdir -p "$work/www" && echo GIBUX-NET-OK > "$work/www/ok.txt"
+  port=$(( 20000 + RANDOM % 20000 ))
+  python3 -I -m http.server --bind 127.0.0.1 --directory "$work/www" "$port" >/dev/null 2>&1 &
+  web=$!
+}
+fetch() { echo "wget -q -O - http://10.0.2.2:$port/ok.txt | sed s/^/NET:/"; }
+
+build() {
+  echo "== build"
+  (cd kernel && nice make -s -j3 TOOLCHAIN=gcc >/dev/null && nice make -s -j3 TOOLCHAIN=pxx PXX="$PXX" >/dev/null) ||
+    { echo "regress: build FAIL"; exit 1; }
+  nice make -s -C drivers >/dev/null || { echo "regress: drivers build FAIL"; exit 1; }
+  gcc -O2 -static -o "$work/falloctest" user/falloctest.c && gcc -O2 -static -o "$work/xattrtest" user/xattrtest.c
+}
+
+s_units() {
+  for k in $KS; do
+    tools/units.sh "$(kname "$k")" > "$work/u.log" 2>&1; check "units $k" "$work/u.log" 'units: ([0-9]+)/\1 ok$'
+    QEMU_EXTRA="-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on -smp 4" \
+      tools/units.sh "$(kname "$k")" > "$work/u.log" 2>&1
+    check "units $k, smp 4, IOMMU and interrupt remapping" "$work/u.log" 'units: ([0-9]+)/\1 ok$' 'interrupt remapping on'
+  done
+}
+s_suites() {
+  for k in $KS; do
+    if [[ $k == gcc ]]; then a=(TOOLCHAIN=gcc); else a=(TOOLCHAIN=pxx PXX="$PXX"); fi
+    (cd kernel && PXX_ALLOW_FULL_SUITE=1 nice make "${a[@]}" test test-sh) > "$work/s.log" 2>&1
+    check "suites $k (make test test-sh)" "$work/s.log" 'PASS'
+    grep -aq FAIL "$work/s.log" && { fail=$((fail + 1)); echo "regress: suites $k: a FAIL in the log"; }
+  done
+}
+s_disks() {
+  for k in $KS; do
+    for cfg in "ext2 1024" "ext4 4096"; do set -- $cfg
+      UNITS="$work/falloctest" FSTYPE=$1 timeout 500 nice tools/disktest.sh "$(kname "$k")" "$BB" "$2" > "$work/d.log" 2>&1
+      check "disk $k $1/$2" "$work/d.log" DISK-DONE 'falloctest: ok'; fsck_noise "$work/d.log"
+    done
+    timeout 500 nice tools/roottest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
+    check "root on disk $k" "$work/r.log" ROOT-DONE; fsck_noise "$work/r.log"
+  done
+}
+s_alpine() {
+  for k in $KS; do
+    SPACE=600 CMDS='apk --version | sed s/^/APK:/; echo ALP-DONE' WAIT=200 timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
+    check "alpine $k" "$work/a.log" '^APK:apk' '^ALP-DONE'
+  done
+}
+s_blk() {
+  for k in $KS; do
+    timeout 400 nice tools/blktest.sh "$(kname "$k")" "$BB" > "$work/b.log" 2>&1
+    check "block devices $k" "$work/b.log" BLK-DONE 'loop image: e2fsck: clean'
+  done
+}
+s_devices() {
+  webserve
+  for k in $KS; do
+    DISK=ahci MACHINE=q35 FSTYPE=ext4 timeout 400 nice tools/disktest.sh "$(kname "$k")" /bin/busybox 4096 > "$work/d.log" 2>&1
+    check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
+    for nic in e1000 e1000e; do
+      NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
+        timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
+      check "$nic $k" "$work/a.log" '^NET:GIBUX-NET-OK' '^ALP-DONE'
+    done
+  done
+}
+s_virtio1() {
+  webserve
+  for k in $KS; do
+    DISK=virtio1 FSTYPE=ext4 timeout 400 nice tools/disktest.sh "$(kname "$k")" /bin/busybox 4096 > "$work/d.log" 2>&1
+    check "virtio 1.x disk $k" "$work/d.log" DISK-DONE
+    NIC=virtio-net-pci,disable-legacy=on SPACE=600 WAIT=200 CMDS="$(fetch)"'; lk() { i=0; while [ $i -lt 500 ]; do ( : ); echo x > /tmp/lk; rm /tmp/lk; i=$((i+1)); done; sleep 1; grep KmallocSmall /proc/meminfo | tr -s " " | cut -d" " -f2; }; lk >/dev/null; a=$(lk); b=$(lk); echo "LEAK: $a $b"; [ $((b - a)) -lt 64 ] && echo LEAK-FLAT; echo ALP-DONE' \
+      timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
+    tr -d '\r' < "$work/a.log" > "$work/a2.log"
+    check "virtio-net 1.x and leak check $k" "$work/a2.log" '^NET:GIBUX-NET-OK' '^LEAK-FLAT' '^ALP-DONE'
+  done
+}
+s_vmms() {
+  webserve
+  for k in $KS; do
+    VMM=cloud-hypervisor CH_CPUS=4 SPACE=200 WAIT=60 CMDS='cat /etc/alpine-release; nproc; echo CHOK' \
+      timeout 300 tools/alpineboot.sh "$(kname "$k")" > "$work/v.log" 2>&1
+    check "cloud-hypervisor $k" "$work/v.log" '^CHOK' '^4'
+    VMM=microvm QEMU_EXTRA="-smp 4" SPACE=600 WAIT=60 CMDS="dmesg | grep -ac 'at mmio'; $(fetch); echo MVOK" \
+      timeout 400 tools/alpineboot.sh "$(kname "$k")" > "$work/v.log" 2>&1
+    check "microvm $k" "$work/v.log" '^MVOK' '^NET:GIBUX-NET-OK'
+    VMM=firecracker CH_CPUS=4 SPACE=200 WAIT=60 CMDS='nproc; echo FCOK' \
+      timeout 300 tools/alpineboot.sh "$(kname "$k")" > "$work/v.log" 2>&1
+    check "firecracker $k" "$work/v.log" '^FCOK' '^4'
+    SPACE=200 WAIT=30 CMDS='date -u +%Y | sed s/^/YEAR:/; echo DTOK' timeout 300 tools/alpineboot.sh "$(kname "$k")" > "$work/v.log" 2>&1
+    check "the CMOS clock $k" "$work/v.log" "^YEAR:$(date -u +%Y)" '^DTOK'
+  done
+}
+s_nvme() {
+  for k in $KS; do
+    DISK=nvme UNITS="$work/falloctest $work/xattrtest" FSTYPE=ext4 timeout 500 nice tools/disktest.sh "$(kname "$k")" "$BB" 4096 > "$work/d.log" 2>&1
+    check "NVMe disk $k" "$work/d.log" DISK-DONE 'falloctest: ok' 'xattrtest: ok'; fsck_noise "$work/d.log"
+  done
+}
+s_profiles() {
+  (cd kernel && PXX_ALLOW_FULL_SUITE=1 nice make -s check-units) > "$work/p.log" 2>&1
+  check "kernel check-units" "$work/p.log" '^check-units: ok'
+  for k in $KS; do
+    if [[ $k == gcc ]]; then a=(TOOLCHAIN=gcc); else a=(TOOLCHAIN=pxx PXX="$PXX"); fi
+    (cd kernel && nice make -s -j3 "${a[@]}" PROFILE=microvm) > "$work/p.log" 2>&1 ||
+      { fail=$((fail + 1)); echo "regress: profile microvm $k: build FAIL"; continue; }
+    VMM=microvm QEMU_EXTRA="-smp 4" SPACE=600 WAIT=60 CMDS='nproc; echo MVOK' \
+      timeout 400 tools/alpineboot.sh "kernel/build/$k-microvm/gibux.elf" > "$work/v.log" 2>&1
+    check "profile microvm $k, in microvm" "$work/v.log" '^MVOK' '^4'
+    VMM=firecracker CH_CPUS=4 SPACE=200 WAIT=60 CMDS='nproc; echo FCOK' \
+      timeout 300 tools/alpineboot.sh "kernel/build/$k-microvm/gibux.elf" > "$work/v.log" 2>&1
+    check "profile microvm $k, in Firecracker" "$work/v.log" '^FCOK' '^4'
+  done
+}
+s_usb() {
+  for k in $KS; do
+    IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    check "USB (usbhid: hub, hotplug, uid 150, interrupt remapping) $k" "$work/x.log" 'usbtest: PASS'
+    timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    check "USB without an IOMMU $k" "$work/x.log" 'usbtest: PASS'
+    for io in "" 1 ir; do
+      IOMMU=$io LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
+      check "device gate (IOMMU=${io:-none}) $k" "$work/x.log" 'vfiotest: PASS'
+    done
+    IOMMU=ir ARGS=intx timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
+    check "device gate, INTx, interrupt remapping $k" "$work/x.log" 'vfiotest: PASS'
+  done
+}
+
+[[ ${PXX_ALLOW_FULL_SUITE:-} == 1 ]] || { echo "regress: the full suite; PXX_ALLOW_FULL_SUITE=1 to run it"; exit 2; }
+sections=("$@")
+[[ ${#sections[@]} -gt 0 ]] || sections=(units suites disks alpine blk devices virtio1 vmms nvme profiles usb)
+build
+for s in "${sections[@]}"; do echo "== $s"; "s_$s"; done
+echo "regress: $pass ok, $fail failed"
+[[ $fail == 0 ]]
