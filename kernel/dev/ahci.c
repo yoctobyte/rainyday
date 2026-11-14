@@ -180,12 +180,18 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         return -EIO;
     wr(s->port, P_IS, 0xFFFFFFFFu);
     wr(s->port, P_CI, 1);
-    for (;;) {
+    for (uint64_t until = clock_ns() + 5000000000ULL; ; ) {
         uint32_t is = rd(s->port, P_IS);
         if (is & IS_ERRORS)
             break;
         if (!(rd(s->port, P_CI) & 1))
             break;
+        if (clock_ns() > until) {
+            kprintf("gibux: ahci: command %#x at %lu: no answer (is %#x tfd %#x)\n", cmd, lba,
+                    is, rd(s->port, P_TFD));
+            wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);   /* (stops the slot) */
+            return -EIO;
+        }
         if (current && current->state == P_RUNNING && s->irq)
             sleep_nointr(&s->done_chan);        /* the interrupt wakes us */
         else

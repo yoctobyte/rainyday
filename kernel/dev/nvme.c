@@ -1,0 +1,394 @@
+/* Gibux: NVMe disks (VMware's default disk for new machines, offered by
+   VirtualBox, QEMU's -device nvme), written from the NVM Express Base
+   Specification 1.4. The controller's registers are memory mapped (BAR 0);
+   it is driven through an admin queue pair and one I/O queue pair, one
+   request at a time per controller (as ahci.c does per port), through a
+   bounce buffer in the kernel image (physically contiguous, so a PRP list
+   of its pages describes it). Each namespace is a disk: nvme0n1,
+   nvme0n2, ... (major 259, 16 minors each); its partitions nvme0n1p1, ...
+   Namespaces with blocks other than 512 bytes are listed and left alone. */
+#include <stdint.h>
+#include "blk.h"
+#include "../proc.h"
+#include "../errno.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../arch/x86_64/pci.h"
+#include "../arch/x86_64/irq.h"
+#include "../arch/x86_64/layout.h"
+#include "../mm.h"
+#include "../fs.h"
+#include "../arch/x86_64/tsc.h"
+
+#define NVME_MAJOR  259
+#define NVME_MINORS 16
+#define NCTRL       4
+#define NNS         8                   /* disks (namespaces), over all controllers */
+#define QSIZE       16                  /* entries per queue */
+
+/* the controller's registers */
+#define R_CAP   0x00                    /* 64 bits: MQES 15:0, TO 31:24, DSTRD 35:32, CSS 44:37 */
+#define R_VS    0x08
+#define R_INTMS 0x0C                    /* interrupt mask set, and clear (pin and MSI only) */
+#define R_INTMC 0x10
+#define R_CC    0x14
+#define R_CSTS  0x1C
+#define R_AQA   0x24
+#define R_ASQ   0x28
+#define R_ACQ   0x30
+#define DOORBELLS 0x1000
+
+#define CC_EN       1u
+#define CC_IOSQES   (6u << 16)          /* submission entries of 2^6 = 64 bytes */
+#define CC_IOCQES   (4u << 20)          /* completion entries of 2^4 = 16 bytes */
+#define CSTS_RDY    1u
+#define CSTS_CFS    2u                  /* controller fatal status */
+
+/* admin commands */
+#define A_CREATE_SQ 0x01
+#define A_CREATE_CQ 0x05
+#define A_IDENTIFY  0x06
+#define A_SET_FEATURES 0x09
+/* NVM commands */
+#define N_WRITE     0x01
+#define N_READ      0x02
+
+struct sqe {                            /* a submission queue entry */
+    uint32_t cdw0;                      /* opcode 7:0, command id 31:16 */
+    uint32_t nsid;
+    uint32_t rsvd[2];
+    uint64_t mptr;
+    uint64_t prp1, prp2;
+    uint32_t cdw10, cdw11, cdw12, cdw13, cdw14, cdw15;
+};
+
+struct cqe {                            /* a completion queue entry */
+    uint32_t dw0, rsvd;
+    uint16_t sqhd, sqid;
+    uint16_t cid;
+    uint16_t status;                    /* phase tag in bit 0, the status above it */
+};
+
+struct queue {
+    struct sqe *sq;
+    struct cqe *cq;
+    int qid;
+    uint16_t sq_tail, cq_head, cid;
+    int phase;                          /* the phase tag a new completion carries */
+};
+
+struct ctrl {
+    volatile uint8_t *regs;
+    uint32_t dstrd;                     /* the doorbell stride, in bytes */
+    uint64_t timeout_ms;                /* CAP.TO */
+    int irq;                            /* its interrupt is installed: requests sleep */
+    int pin;                            /* ... and it is the (level-triggered) line */
+    int busy, done_chan;
+    int bus, dev, fn;
+    uint32_t max_sect;                  /* per command (MDTS), in 512-byte sectors */
+    struct queue admin, io;
+    /* what the controller reads and writes (in the kernel image: contiguous) */
+    struct sqe asq[QSIZE] __attribute__((aligned(4096)));
+    struct cqe acq[QSIZE] __attribute__((aligned(4096)));
+    struct sqe iosq[QSIZE] __attribute__((aligned(4096)));
+    struct cqe iocq[QSIZE] __attribute__((aligned(4096)));
+    uint64_t prp_list[512] __attribute__((aligned(4096)));
+    uint8_t bounce[BLK_MAX_SECTORS * 512] __attribute__((aligned(4096)));
+};
+
+struct ns {
+    struct ctrl *c;
+    uint32_t nsid;
+};
+
+static struct ctrl ctrls[NCTRL];
+static int nctrl;
+static struct ns nss[NNS];
+static int nns;
+
+static inline void barrier(void)
+{
+    __asm__ volatile ("" : : : "memory");
+}
+
+static uint32_t rd(struct ctrl *c, int off)
+{
+    return *(volatile uint32_t *)(c->regs + off);
+}
+
+static void wr(struct ctrl *c, int off, uint32_t v)
+{
+    *(volatile uint32_t *)(c->regs + off) = v;
+}
+
+static void wr64(struct ctrl *c, int off, uint64_t v)
+{
+    wr(c, off, (uint32_t)v);
+    wr(c, off + 4, (uint32_t)(v >> 32));
+}
+
+static int wait_csts(struct ctrl *c, uint32_t mask, uint32_t want)
+{
+    for (uint64_t until = clock_ns() + c->timeout_ms * 1000000; ; ) {
+        uint32_t s = rd(c, R_CSTS);
+        if ((s & mask) == want)
+            return 0;
+        if (s == 0xFFFFFFFFu || clock_ns() > until)
+            return -1;
+        __asm__ volatile ("pause");
+    }
+}
+
+/* (a line stays raised until the completion is taken: masked here,
+   unmasked by the waiter once it has taken it) */
+static void nvme_irq(void)
+{
+    for (int i = 0; i < nctrl; i++) {
+        if (ctrls[i].pin)
+            wr(&ctrls[i], R_INTMS, 1);
+        wakeup(&ctrls[i].done_chan);
+    }
+}
+
+static int cq_ready(struct queue *q)
+{
+    return (*(volatile uint16_t *)&q->cq[q->cq_head].status & 1) == q->phase;
+}
+
+/* submit e on q and wait for its completion: 0, or -EIO */
+static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
+{
+    e->cdw0 = (e->cdw0 & 0xFFFF) | (uint32_t)++q->cid << 16;
+    q->sq[q->sq_tail] = *e;
+    q->sq_tail = (uint16_t)((q->sq_tail + 1) % QSIZE);
+    barrier();
+    wr(c, DOORBELLS + (2 * q->qid) * (int)c->dstrd, q->sq_tail);
+    /* By its line, a request is not left to the interrupt alone: in
+       VirtualBox (NVMe 1.2, no MSI) none was seen on any I/O APIC input.
+       So: a short spin (a virtual controller often answers in tens of
+       microseconds), then sleeps of a tick at most, ended early by the
+       interrupt if it comes. */
+    uint64_t until = clock_ns() + c->timeout_ms * 1000000, spun = clock_ns() + 200000;
+    while (!cq_ready(q)) {
+        if (clock_ns() > until) {
+            kprintf("gibux: nvme at %d:%d.%d: command %#x timed out\n", c->bus, c->dev, c->fn,
+                    e->cdw0 & 0xFF);
+            return -EIO;
+        }
+        if (may_sleep && c->irq && current && current->state == P_RUNNING) {
+            if (!c->pin)
+                sleep_nointr(&c->done_chan);    /* the interrupt wakes us */
+            else if (clock_ns() > spun)         /* (a line: see below) */
+                sleep_until(&c->done_chan, ticks + 1);
+            else
+                __asm__ volatile ("pause");
+        } else
+            __asm__ volatile ("pause");
+    }
+    barrier();
+    struct cqe done = q->cq[q->cq_head];
+    q->cq_head = (uint16_t)((q->cq_head + 1) % QSIZE);
+    if (q->cq_head == 0)
+        q->phase ^= 1;
+    wr(c, DOORBELLS + (2 * q->qid + 1) * (int)c->dstrd, q->cq_head);
+    if (c->pin)
+        wr(c, R_INTMC, 1);
+    uint16_t status = done.status >> 1;
+    if (status) {
+        kprintf("gibux: nvme at %d:%d.%d: command %#x failed (status %#x)\n", c->bus, c->dev, c->fn,
+                e->cdw0 & 0xFF, status);
+        return -EIO;
+    }
+    return 0;
+}
+
+/* the bounce buffer's first bytes, as PRP1 and PRP2 (a list past two pages) */
+static void prps(struct ctrl *c, struct sqe *e, uint32_t bytes)
+{
+    uint64_t pa = image_phys(c->bounce);
+    uint32_t pages = (bytes + 4095) / 4096;
+    e->prp1 = pa;
+    if (pages == 2)
+        e->prp2 = pa + 4096;
+    else if (pages > 2) {
+        for (uint32_t i = 1; i < pages; i++)
+            c->prp_list[i - 1] = pa + 4096ULL * i;
+        e->prp2 = image_phys(c->prp_list);
+    }
+}
+
+static int admin(struct ctrl *c, uint8_t op, uint32_t nsid, uint32_t cdw10, uint32_t cdw11, uint64_t prp1)
+{
+    struct sqe e;
+    memset(&e, 0, sizeof e);
+    e.cdw0 = op;
+    e.nsid = nsid;
+    e.prp1 = prp1;
+    e.cdw10 = cdw10;
+    e.cdw11 = cdw11;
+    return submit(c, &c->admin, &e, 0);
+}
+
+static int identify(struct ctrl *c, uint32_t cns, uint32_t nsid)
+{
+    memset(c->bounce, 0, 4096);
+    return admin(c, A_IDENTIFY, nsid, cns, 0, image_phys(c->bounce));
+}
+
+static int ns_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+{
+    struct ns *n = d->priv;
+    struct ctrl *c = n->c;
+    while (c->busy)
+        sleep_nointr(&c->busy);
+    c->busy = 1;
+    int r = 0;
+    uint8_t *p = buf;
+    while (nsect && r == 0) {
+        uint32_t k = nsect < c->max_sect ? nsect : c->max_sect;
+        if (write)
+            memcpy(c->bounce, p, k * 512);
+        struct sqe e;
+        memset(&e, 0, sizeof e);
+        e.cdw0 = write ? N_WRITE : N_READ;
+        e.nsid = n->nsid;
+        prps(c, &e, k * 512);
+        e.cdw10 = (uint32_t)sector;
+        e.cdw11 = (uint32_t)(sector >> 32);
+        e.cdw12 = k - 1;                /* (0-based) */
+        r = submit(c, &c->io, &e, 1);
+        if (r == 0 && !write)
+            memcpy(p, c->bounce, k * 512);
+        sector += k;
+        p += k * 512;
+        nsect -= k;
+    }
+    c->busy = 0;
+    wakeup(&c->busy);
+    return r;
+}
+
+/* each namespace that is there, as a disk */
+static void namespaces(struct ctrl *c, int ci)
+{
+    if (identify(c, 1, 0) < 0)          /* the controller */
+        return;
+    uint32_t nn = *(const uint32_t *)(c->bounce + 516);
+    uint8_t mdts = c->bounce[77];
+    c->max_sect = BLK_MAX_SECTORS;
+    if (mdts && mdts < 5 && (4096u << mdts) / 512 < c->max_sect)
+        c->max_sect = (4096u << mdts) / 512;  /* (the minimum page size, 4 KiB, is the unit) */
+    uint32_t ids[64];
+    int nid = 0;
+    if (identify(c, 2, 0) == 0)         /* the active namespaces' ids (NVMe 1.1) */
+        for (int i = 0; i < 64 && ((const uint32_t *)c->bounce)[i]; i++)
+            ids[nid++] = ((const uint32_t *)c->bounce)[i];
+    else
+        for (uint32_t i = 1; i <= nn && nid < 64; i++)
+            ids[nid++] = i;
+    for (int i = 0; i < nid && nns < NNS; i++) {
+        if (identify(c, 0, ids[i]) < 0)
+            continue;
+        uint64_t nsze = *(const uint64_t *)c->bounce;
+        uint8_t flbas = c->bounce[26] & 0xF;
+        uint32_t lbaf = *(const uint32_t *)(c->bounce + 128 + 4 * flbas);
+        uint32_t lbads = (lbaf >> 16) & 0xFF, ms = lbaf & 0xFFFF;
+        if (!nsze)
+            continue;
+        char name[16];
+        ksnprintf(name, sizeof name, "nvme%dn%u", ci, ids[i]);
+        if (lbads != 9 || ms) {
+            kprintf("gibux: nvme %s: blocks of %u bytes (+%u): left alone\n", name, 1u << lbads, ms);
+            continue;
+        }
+        nss[nns].c = c;
+        nss[nns].nsid = ids[i];
+        if (!blk_add(name, DEV(NVME_MAJOR, nns * NVME_MINORS), nsze, 0, ns_rw, &nss[nns]))
+            continue;
+        kprintf("gibux: nvme %s at %d:%d.%d, %lu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
+        nns++;
+    }
+}
+
+static void controller(struct pci_dev *d)
+{
+    uint64_t bar = pci_bar_addr(d, 0);
+    if (!bar || nctrl == NCTRL)
+        return;
+    struct ctrl *c = &ctrls[nctrl];
+    c->regs = ioremap(bar, 0x2000);
+    if (!c->regs)
+        return;
+    c->bus = d->bus;
+    c->dev = d->dev;
+    c->fn = d->fn;
+    pci_enable_mem_and_dma(d);
+    uint64_t cap = rd(c, R_CAP) | (uint64_t)rd(c, R_CAP + 4) << 32;
+    c->dstrd = 4u << ((cap >> 32) & 0xF);
+    c->timeout_ms = ((cap >> 24) & 0xFF) * 500;
+    if (c->timeout_ms < 500)
+        c->timeout_ms = 500;
+    uint32_t mqes = (uint32_t)(cap & 0xFFFF) + 1;
+    if (!((cap >> 37) & 1) || ((cap >> 48) & 0xF) != 0 || mqes < QSIZE) {
+        kprintf("gibux: nvme at %d:%d.%d: no NVM command set, 4 KiB pages or %d-entry queues\n",
+                d->bus, d->dev, d->fn, QSIZE);
+        return;
+    }
+    /* the interrupt before any queue: a queue's MSI-X vector is taken
+       when the queue is made (QEMU drops messages for one taken earlier) */
+    int how = pci_msix(d, nvme_irq) ? 2 : pci_irq(d, nvme_irq);
+    /* reset, then the admin queues, then on */
+    if (rd(c, R_CC) & CC_EN) {
+        wr(c, R_CC, rd(c, R_CC) & ~CC_EN);
+        if (wait_csts(c, CSTS_RDY, 0) < 0)
+            goto dead;
+    }
+    memset(c->asq, 0, sizeof c->asq);
+    memset(c->acq, 0, sizeof c->acq);
+    memset(c->iosq, 0, sizeof c->iosq);
+    memset(c->iocq, 0, sizeof c->iocq);
+    memset(&c->admin, 0, sizeof c->admin);
+    c->admin.sq = c->asq;
+    c->admin.cq = c->acq;
+    c->admin.phase = 1;
+    memset(&c->io, 0, sizeof c->io);
+    c->io.sq = c->iosq;
+    c->io.cq = c->iocq;
+    c->io.qid = 1;
+    c->io.phase = 1;
+    wr(c, R_AQA, (QSIZE - 1) << 16 | (QSIZE - 1));
+    wr64(c, R_ASQ, image_phys(c->asq));
+    wr64(c, R_ACQ, image_phys(c->acq));
+    wr(c, R_CC, CC_IOCQES | CC_IOSQES | CC_EN);     /* NVM command set, 4 KiB pages */
+    if (wait_csts(c, CSTS_RDY | CSTS_CFS, CSTS_RDY) < 0)
+        goto dead;
+    /* who it is, then one I/O queue pair asked for (Set Features, Number
+       of Queues: 0-based counts), then the pair: completions first,
+       raising interrupt vector 0 */
+    if (identify(c, 1, 0) < 0 || admin(c, A_SET_FEATURES, 0, 0x07, 0, 0) < 0)
+        goto dead;
+    if (admin(c, A_CREATE_CQ, 0, (QSIZE - 1) << 16 | 1, 1u << 1 | 1, image_phys(c->iocq)) < 0 ||
+        admin(c, A_CREATE_SQ, 0, (QSIZE - 1) << 16 | 1, 1u << 16 | 1, image_phys(c->iosq)) < 0)
+        goto dead;
+    int ci = nctrl++;
+    int first = nns;
+    namespaces(c, ci);
+    if (nns == first)
+        return;
+    c->pin = how == 0;
+    c->irq = 1;
+    kprintf("gibux: nvme at %d:%d.%d: NVMe %u.%u, %s\n", d->bus, d->dev, d->fn, rd(c, R_VS) >> 16,
+            (rd(c, R_VS) >> 8) & 0xFF, how == 2 ? "MSI-X" : how ? "MSI" : "its interrupt line");
+    return;
+dead:
+    kprintf("gibux: nvme at %d:%d.%d: no answer (status %#x)\n", d->bus, d->dev, d->fn, rd(c, R_CSTS));
+}
+
+/* every NVMe controller (class 01, subclass 08, interface 02) */
+int nvme_init(void)
+{
+    struct pci_dev d;
+    for (int i = 0; pci_find_class(0x010802, i, &d) == 0; i++)
+        controller(&d);
+    return nns;
+}

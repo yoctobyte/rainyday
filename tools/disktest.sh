@@ -10,6 +10,7 @@
 # directory index); the default is ext2 without the index.
 # DISK=ahci attaches it as a SATA disk (sda) on an AHCI controller instead;
 # DISK=virtio1 as a virtio disk that has only the 1.x interface;
+# DISK=nvme as an NVMe namespace (nvme0n1);
 # MACHINE=q35 uses that machine (and with DISK=ahci, its built-in ICH9 one).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +42,10 @@ drive=(-drive file="$work/disk.img",format=raw,if=virtio)
 echo vda > "$work/diskdev"
 if [[ ${DISK:-} == virtio1 ]]; then   # a virtio 1.x device with no legacy interface
   drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device virtio-blk-pci,drive=d0,disable-legacy=on)
+fi
+if [[ ${DISK:-} == nvme ]]; then
+  echo nvme0n1 > "$work/diskdev"
+  drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device nvme,drive=d0,serial=gibux0)
 fi
 if [[ ${DISK:-} == ahci ]]; then
   echo sda > "$work/diskdev"

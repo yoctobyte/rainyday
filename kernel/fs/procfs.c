@@ -17,6 +17,7 @@ extern uint64_t boot_epoch;
 #include "../ns.h"
 #include "../dev/blk.h"
 #include "../net/socket.h"
+#include "../multiboot.h"
 
 #define APPEND(...) do { \
         if (len < (long)n) \
@@ -100,6 +101,18 @@ static long gen_version(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     APPEND("Linux version 6.0.0-gibux (gibux@gibux) (pxx and gcc) #1 Gibux\n");
+    return len;
+}
+
+/* the kernel's command line, as the loader gave it */
+static long gen_cmdline(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    long len = 0;
+    const char *c = boot.cmdline;
+    while (*c == ' ')
+        c++;
+    APPEND("%s\n", c);
     return len;
 }
 
@@ -829,6 +842,7 @@ void procfs_init(void)
     mkgen("uptime", S_IFREG | 0444, gen_uptime, 0);
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
     mkgen("version", S_IFREG | 0444, gen_version, 0);
+    mkgen("cmdline", S_IFREG | 0444, gen_cmdline, 0);
     mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
     mkgen("locks", S_IFREG | 0444, gen_locks, 0);
     mkgen("partitions", S_IFREG | 0444, gen_partitions, 0);

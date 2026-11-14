@@ -367,7 +367,7 @@ int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q
 void vio_irq(struct vio *v, void (*fn)(void))
 {
     if (v->mmio) {
-        irq_register_gsi(v->gsi, fn);
+        irq_register_gsi(v->gsi, fn, 0);
         return;
     }
     if (!v->io && pci_msix(&v->pci, fn)) {

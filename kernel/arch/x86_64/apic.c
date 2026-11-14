@@ -175,6 +175,11 @@ void apic_unmask(int irq)
     if (gsi_pin(acpi.gsi[irq], &n, &pin) < 0)
         return;
     uint16_t f = acpi.flags[irq];
+    /* no override in the MADT: the chipset's edge/level control registers
+       (ELCR, 0x4D0/0x4D1) say which lines the firmware gave to PCI, and
+       those are level-triggered and active low (PCI's INTx) */
+    if (!f && acpi.gsi[irq] == (uint32_t)irq && (inb((uint16_t)(0x4D0 + irq / 8)) >> (irq % 8)) & 1)
+        f = 3 | 3 << 2;
     uint32_t lo = (uint32_t)(VEC_IRQ0 + irq);
     if ((f & 3) == 3)
         lo |= 1u << 13;                 /* active low */
@@ -184,17 +189,18 @@ void apic_unmask(int irq)
     ioapic_write(n, 0x10 + 2 * pin, lo);
 }
 
-/* a GSI to a vector of its own (from msi_alloc) on the boot CPU,
-   edge-triggered, active high: a microVM's virtio-mmio devices, whose
-   lines need not be ISA ones. -1: no such pin. */
-int apic_route_gsi(uint32_t gsi, int vec)
+/* a GSI to a vector of its own (from msi_alloc) on the boot CPU:
+   edge-triggered and active high (a microVM's virtio-mmio devices, whose
+   lines need not be ISA ones), or level-triggered and active low (PCI's
+   INTx). -1: no such pin. */
+int apic_route_gsi(uint32_t gsi, int vec, int pci)
 {
     int n;
     uint32_t pin;
     if (!active || gsi_pin(gsi, &n, &pin) < 0)
         return -1;
     ioapic_write(n, 0x11 + 2 * pin, boot_apic_id << 24);
-    ioapic_write(n, 0x10 + 2 * pin, (uint32_t)vec);
+    ioapic_write(n, 0x10 + 2 * pin, (uint32_t)vec | (pci ? 1u << 13 | 1u << 15 : 0));
     return 0;
 }
 

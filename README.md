@@ -39,7 +39,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) disks, Intel e1000/e1000e network cards, MSI, TCP/IP, AF_UNIX |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e network cards, MSI, TCP/IP, AF_UNIX |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -119,6 +119,20 @@ sda) for `disktest.sh` and `alpineboot.sh`, `MACHINE=q35` for disktest
 (q35's own AHCI controller), and `NIC=e1000` or `NIC=e1000e` for
 alpineboot, e.g. `NIC=e1000e DISK=ahci QEMU_EXTRA="-machine q35"
 CMDS='apk update' tools/alpineboot.sh kernel/build/gcc/gibux.elf`.
+
+**NVMe.** `DISK=nvme tools/disktest.sh ...` runs the disk test on an NVMe
+namespace (`nvme0n1`; QEMU's `-device nvme`).
+
+**VirtualBox.** `tools/vboxtest.sh LIVE.iso [sata|nvme]` (on a machine
+with VirtualBox: borg has 7.2) makes a headless VM `gibux-test-BUS`, boots
+the live ISO by UEFI, installs to its AHCI or NVMe disk over the serial
+line (`tools/serdrive.py`), and boots the disk by UEFI and by BIOS
+(VirtualBox's BIOS cannot boot NVMe). VirtualBox's NVMe controller has no
+MSI, and its line interrupt was not seen on any I/O APIC input, so by a
+line the driver also wakes each tick; PCI lines the firmware marks level
+(ELCR) are taken as level-triggered and active low. A serial port nobody
+reads (a VirtualBox socket with no client) no longer stops the boot: the
+console waits a bounded time per character.
 
 `FSTYPE=ext4` also works for `roottest.sh` and `alpineboot.sh`: the image is
 made with mke2fs's ext4 defaults (extents, 64-bit descriptors, flex_bg,

@@ -141,6 +141,9 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void))
     int cap = pci_cap(d, 0x05);
     int vec = cap ? msi_alloc(fn) : -1;
     if (vec < 0) {
+        uint32_t cmd = pci_read32(d, 0x04);
+        if (cmd & (1u << 10))           /* its line turned off (by the firmware's driver): on */
+            pci_write32(d, 0x04, (cmd & 0xFFFF) & ~(1u << 10));
         irq_register(d->irq, fn);
         return 0;
     }

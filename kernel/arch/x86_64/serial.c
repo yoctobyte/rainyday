@@ -18,10 +18,28 @@ static void uart_init(uint16_t port)
     outb(port + 2, 0xC7);   /* FIFO on, cleared, 14-byte threshold */
 }
 
+/* wait for an empty transmit register. The console's line (COM1) may
+   go nowhere: a VirtualBox serial port set up as a socket nobody has
+   connected to never empties, and the machine would stop at its first
+   message. So the console waits a bounded time (some 100000 reads of the
+   status, tens of milliseconds) and, once one character has had to be
+   dropped, stops waiting until the line empties again. COM2 (export:
+   files for the host) must not lose anything, and always waits. */
+static int com1_stuck;
+
 static void uart_putc(uint16_t port, uint8_t c)
 {
-    while ((inb(port + 5) & 0x20) == 0)   /* wait for an empty transmit register */
-        ;
+    if (port == COM1) {
+        int ready = 0;
+        for (int i = 0; i < (com1_stuck ? 1 : 100000) && !ready; i++)
+            ready = (inb(port + 5) & 0x20) != 0;
+        com1_stuck = !ready;
+        if (!ready)
+            return;
+    } else {
+        while ((inb(port + 5) & 0x20) == 0)
+            ;
+    }
     outb(port, c);
 }
 

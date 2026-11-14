@@ -83,10 +83,10 @@ void irq_register(int irq, void (*fn)(void))
 }
 
 /* a GSI with a vector of its own (see apic_route_gsi); 0: done */
-int irq_register_gsi(uint32_t gsi, void (*fn)(void))
+int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci)
 {
     int vec = msi_alloc(fn);
-    return vec < 0 ? -1 : apic_route_gsi(gsi, vec);
+    return vec < 0 ? -1 : apic_route_gsi(gsi, vec, pci);
 }
 
 /* ---- message-signalled interrupts: a vector per device ---- */

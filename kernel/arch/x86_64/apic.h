@@ -53,7 +53,7 @@ int apic_active(void);
 void apic_ap_init(void);                /* another CPU's local APIC, its timer */
 void apic_eoi(void);
 void apic_unmask(int irq);              /* route ISA/PCI line irq to the boot CPU */
-int apic_route_gsi(uint32_t gsi, int vec);      /* any GSI to vector vec (edge, high); -1: none */
+int apic_route_gsi(uint32_t gsi, int vec, int pci);  /* any GSI to vector vec (edge, high; pci: level, low); -1: none */
 uint32_t apic_id(void);                 /* this CPU's */
 void apic_send_ipi(uint32_t apic_id, int vector);
 void apic_send_ipi_others(int vector);
