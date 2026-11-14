@@ -13,6 +13,8 @@
 #include "../dev/pci.h"
 #include "asm/clock.h"
 #include "../mm.h"
+#include "../dev/dma.h"
+#include "asm/io.h"
 
 #define INTEL 0x8086
 static const uint16_t models[] = {
@@ -97,12 +99,12 @@ static int e1000e;
 
 static uint32_t rd(int off)
 {
-    return *(volatile uint32_t *)(regs + off);
+    return readl(regs + off);
 }
 
 static void wr(int off, uint32_t v)
 {
-    *(volatile uint32_t *)(regs + off) = v;
+    writel(v, regs + off);
 }
 
 static inline void barrier(void)
@@ -168,7 +170,7 @@ static int e1000_send(const void *frame, size_t len)
     if (d->cmd && !(d->status & DD))
         return -1;                      /* the ring is full */
     memcpy(txbuf[tx_tail], frame, len);
-    d->addr = image_phys(txbuf[tx_tail]);
+    d->addr = dma_addr(txbuf[tx_tail]);
     d->length = (uint16_t)len;
     d->cso = d->css = 0;
     d->special = 0;
@@ -190,11 +192,10 @@ static int card(struct pci_dev *d)
     uint64_t base = bar0 & ~0xFu;
     if ((bar0 & 6) == 4)
         base |= (uint64_t)pci_bar(d, 1) << 32;
-    if (!base || base >= DIRECT_MAP_SIZE)
+    if (!base || !(regs = ioremap(base, 0x20000)))     /* (its 128 KiB of registers) */
         return -1;
     e1000e = d->device == 0x10D3;
     pci_enable_mem_and_dma(d);
-    regs = P2V(base);
 
     wr(IMC, 0xFFFFFFFFu);
     wr(CTRL, rd(CTRL) | CTRL_RST);
@@ -229,8 +230,8 @@ static int card(struct pci_dev *d)
 
     memset(rx, 0, sizeof rx);
     for (int i = 0; i < NRX; i++)
-        rx[i].addr = image_phys(rxbuf[i]);
-    uint64_t pa = image_phys(rx);
+        rx[i].addr = dma_addr(rxbuf[i]);
+    uint64_t pa = dma_addr(rx);
     wr(RDBAL, (uint32_t)pa);
     wr(RDBAH, (uint32_t)(pa >> 32));
     wr(RDLEN, sizeof rx);
@@ -240,7 +241,7 @@ static int card(struct pci_dev *d)
     wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);         /* (buffers of 2048: size code 0) */
 
     memset(tx, 0, sizeof tx);
-    pa = image_phys(tx);
+    pa = dma_addr(tx);
     wr(TDBAL, (uint32_t)pa);
     wr(TDBAH, (uint32_t)(pa >> 32));
     wr(TDLEN, sizeof tx);

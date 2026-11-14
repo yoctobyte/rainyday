@@ -12,6 +12,8 @@
 #include "virtio.h"
 #include "asm/layout.h"
 #include "../mm.h"
+#include "dma.h"
+#include "asm/io.h"
 #include "../fs.h"
 
 #define F_RO               (1u << 5)
@@ -81,15 +83,15 @@ static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     if (write)
         memcpy(v->bounce, buf, nsect * 512);
     struct vq_desc *desc = v->q.desc;
-    desc[0].addr = image_phys(&v->req);
+    desc[0].addr = dma_addr(&v->req);
     desc[0].len = sizeof v->req;
     desc[0].flags = DESC_NEXT;
     desc[0].next = 1;
-    desc[1].addr = image_phys(v->bounce);
+    desc[1].addr = dma_addr(v->bounce);
     desc[1].len = nsect * 512;
     desc[1].flags = DESC_NEXT | (write ? 0 : DESC_WRITE);
     desc[1].next = 2;
-    desc[2].addr = image_phys((const void *)&v->status);
+    desc[2].addr = dma_addr((const void *)&v->status);
     desc[2].len = 1;
     desc[2].flags = DESC_WRITE;
     desc[2].next = 0;

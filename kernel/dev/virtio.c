@@ -8,6 +8,8 @@
 #include "asm/io.h"
 #include "asm/irq.h"
 #include "../mm.h"
+#include "dma.h"
+#include "asm/io.h"
 
 /* legacy registers (I/O space; the device's configuration follows at 0x14
    while MSI-X is off, which it stays here) */
@@ -65,8 +67,8 @@
 #define M_Q_DEVICE     0x0A0
 #define M_CONFIG       0x100
 
-static uint32_t m32(struct vio *v, int o) { return *(volatile uint32_t *)(v->mmio + o); }
-static void mw32(struct vio *v, int o, uint32_t x) { *(volatile uint32_t *)(v->mmio + o) = x; }
+static uint32_t m32(struct vio *v, int o) { return readl(v->mmio + o); }
+static void mw32(struct vio *v, int o, uint32_t x) { writel(x, v->mmio + o); }
 static void mw64(struct vio *v, int o, uint64_t x)
 {
     mw32(v, o, (uint32_t)x);
@@ -133,12 +135,12 @@ static inline void barrier(void)
     __asm__ volatile ("" : : : "memory");
 }
 
-static uint8_t  c8(struct vio *v, int o)  { return *(volatile uint8_t *)(v->common + o); }
-static uint16_t c16(struct vio *v, int o) { return *(volatile uint16_t *)(v->common + o); }
-static uint32_t c32(struct vio *v, int o) { return *(volatile uint32_t *)(v->common + o); }
-static void w8(struct vio *v, int o, uint8_t x)   { *(volatile uint8_t *)(v->common + o) = x; }
-static void w16(struct vio *v, int o, uint16_t x) { *(volatile uint16_t *)(v->common + o) = x; }
-static void w32(struct vio *v, int o, uint32_t x) { *(volatile uint32_t *)(v->common + o) = x; }
+static uint8_t  c8(struct vio *v, int o)  { return readb(v->common + o); }
+static uint16_t c16(struct vio *v, int o) { return readw(v->common + o); }
+static uint32_t c32(struct vio *v, int o) { return readl(v->common + o); }
+static void w8(struct vio *v, int o, uint8_t x)   { writeb(x, v->common + o); }
+static void w16(struct vio *v, int o, uint16_t x) { writew(x, v->common + o); }
+static void w32(struct vio *v, int o, uint32_t x) { writel(x, v->common + o); }
 static void w64(struct vio *v, int o, uint64_t x)
 {
     w32(v, o, (uint32_t)x);
@@ -245,8 +247,8 @@ int vio_open_mmio(struct vio *v, int type, int nth)
             if (!r)
                 continue;
             mmio_devs[i].regs = r;
-            uint32_t magic = *(volatile uint32_t *)r, ver = *(volatile uint32_t *)(r + M_VERSION);
-            if (magic != 0x74726976 || !*(volatile uint32_t *)(r + M_DEVICE_ID))
+            uint32_t magic = readl(r), ver = readl(r + M_VERSION);
+            if (magic != 0x74726976 || !readl(r + M_DEVICE_ID))
                 kprintf("gibux: virtio-mmio at %#lx: no device there\n", mmio_devs[i].base);
             else if (ver != 2)
                 kprintf("gibux: virtio-mmio at %#lx: version %u (only 2, virtio 1.x, is driven;"
@@ -255,7 +257,7 @@ int vio_open_mmio(struct vio *v, int type, int nth)
                 mmio_devs[i].usable = 1;
         }
         volatile uint8_t *r = mmio_devs[i].regs;
-        if (!mmio_devs[i].usable || *(volatile uint32_t *)(r + M_DEVICE_ID) != (uint32_t)type)
+        if (!mmio_devs[i].usable || readl(r + M_DEVICE_ID) != (uint32_t)type)
             continue;
         if (nth-- > 0)
             continue;
@@ -342,20 +344,20 @@ int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q
     q->used = mem + ((16 * size + 6 + 2 * size + 4095) & ~4095UL);
     if (v->mmio) {
         mw32(v, M_Q_NUM, size);
-        mw64(v, M_Q_DESC, image_phys(q->desc));
-        mw64(v, M_Q_DRIVER, image_phys((const void *)q->avail));
-        mw64(v, M_Q_DEVICE, image_phys((const void *)q->used));
+        mw64(v, M_Q_DESC, dma_addr(q->desc));
+        mw64(v, M_Q_DRIVER, dma_addr((const void *)q->avail));
+        mw64(v, M_Q_DEVICE, dma_addr((const void *)q->used));
         mw32(v, M_Q_READY, 1);
         return 0;
     }
     if (v->io) {
-        outl(v->io + L_QUEUE_PFN, (uint32_t)(image_phys(mem) >> 12));
+        outl(v->io + L_QUEUE_PFN, (uint32_t)(dma_addr(mem) >> 12));
         return 0;
     }
     w16(v, C_Q_SIZE, size);
-    w64(v, C_Q_DESC, image_phys(q->desc));
-    w64(v, C_Q_DRIVER, image_phys((const void *)q->avail));
-    w64(v, C_Q_DEVICE, image_phys((const void *)q->used));
+    w64(v, C_Q_DESC, dma_addr(q->desc));
+    w64(v, C_Q_DRIVER, dma_addr((const void *)q->avail));
+    w64(v, C_Q_DEVICE, dma_addr((const void *)q->used));
     q->notify_off = c16(v, C_Q_NOTIFY_OFF);
     w16(v, C_Q_MSIX, v->msix ? 0 : NO_VECTOR);
     if (v->msix && c16(v, C_Q_MSIX) != 0)
@@ -391,7 +393,7 @@ void vio_kick(struct vio *v, struct vq *q)
     else if (v->io)
         outw(v->io + L_QUEUE_NOTIFY, q->index);
     else
-        *(volatile uint16_t *)(v->notify + (uint32_t)q->notify_off * v->notify_mult) = q->index;
+        writew(q->index, v->notify + (uint32_t)q->notify_off * v->notify_mult);
 }
 
 uint8_t vio_isr(struct vio *v)
@@ -401,23 +403,23 @@ uint8_t vio_isr(struct vio *v)
         mw32(v, M_INT_ACK, s);
         return (uint8_t)s;
     }
-    return v->io ? inb(v->io + L_ISR) : *v->isr;
+    return v->io ? inb(v->io + L_ISR) : readb(v->isr);
 }
 
 uint8_t vio_cfg8(struct vio *v, int off)
 {
     if (v->mmio)
-        return v->mmio[M_CONFIG + off];
+        return readb(v->mmio + M_CONFIG + off);
     if (v->io)
         return inb((uint16_t)(v->io + L_CONFIG + off));
-    return v->dev ? v->dev[off] : 0;
+    return v->dev ? readb(v->dev + off) : 0;
 }
 
 uint32_t vio_cfg32(struct vio *v, int off)
 {
     if (v->mmio)
-        return *(volatile uint32_t *)(v->mmio + M_CONFIG + off);
+        return readl(v->mmio + M_CONFIG + off);
     if (v->io)
         return inl((uint16_t)(v->io + L_CONFIG + off));
-    return v->dev ? *(volatile uint32_t *)(v->dev + off) : 0;
+    return v->dev ? readl(v->dev + off) : 0;
 }

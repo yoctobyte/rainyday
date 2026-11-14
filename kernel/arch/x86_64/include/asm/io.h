@@ -1,4 +1,7 @@
-/* Gibux x86-64: port I/O and CPU control. */
+/* Gibux x86-64: device registers: port I/O, and memory-mapped registers
+   (readl/writel and the like, as Linux names them). On x86 an uncached
+   mapping orders these accesses already; other arches add barriers
+   here. */
 #ifndef GIBUX_ASM_IO_H
 #define GIBUX_ASM_IO_H
 
@@ -39,6 +42,25 @@ static inline uint32_t inl(uint16_t port)
     __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port));
     return v;
 }
+
+/* memory-mapped registers (addr from ioremap) */
+#define GIBUX_MMIO_RW(sfx, type)                                              \
+    static inline type read##sfx(const volatile void *addr)                   \
+    {                                                                          \
+        type v = *(const volatile type *)addr;                                \
+        __asm__ volatile ("" : : : "memory");                                 \
+        return v;                                                              \
+    }                                                                          \
+    static inline void write##sfx(type v, volatile void *addr)                \
+    {                                                                          \
+        __asm__ volatile ("" : : : "memory");                                 \
+        *(volatile type *)addr = v;                                           \
+    }
+GIBUX_MMIO_RW(b, uint8_t)
+GIBUX_MMIO_RW(w, uint16_t)
+GIBUX_MMIO_RW(l, uint32_t)
+GIBUX_MMIO_RW(q, uint64_t)
+#undef GIBUX_MMIO_RW
 
 static inline void cpu_halt(void)
 {

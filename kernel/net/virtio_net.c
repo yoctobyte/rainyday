@@ -7,6 +7,8 @@
 #include "../lib/string.h"
 #include "../dev/virtio.h"
 #include "../mm.h"
+#include "../dev/dma.h"
+#include "asm/io.h"
 
 #define F_MAC              (1u << 5)
 #define F_ANY_LAYOUT       (1u << 27)
@@ -33,7 +35,7 @@ static inline void barrier(void)
 
 static void rx_post(uint16_t id)
 {
-    rxq.desc[id].addr = image_phys(rxbuf[id]);
+    rxq.desc[id].addr = dma_addr(rxbuf[id]);
     rxq.desc[id].len = BUFSZ;
     rxq.desc[id].flags = VQ_WRITE;
     uint16_t idx = rxq.avail[1];
@@ -94,7 +96,7 @@ static int virtio_send(const void *frame, size_t len)
     tx_nfree--;
     memset(txbuf[id], 0, hdrlen);
     memcpy(txbuf[id] + hdrlen, frame, len);
-    txq.desc[id].addr = image_phys(txbuf[id]);
+    txq.desc[id].addr = dma_addr(txbuf[id]);
     txq.desc[id].len = (uint32_t)(len + hdrlen);
     txq.desc[id].flags = 0;
     uint16_t idx = txq.avail[1];

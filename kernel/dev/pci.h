@@ -1,5 +1,5 @@
-/* Gibux: PCI devices (the x86-64 implementation, through the legacy
-   configuration ports, is arch/x86_64/pci.c). */
+/* Gibux: PCI devices (dev/pci.c; configuration-space access and MSI
+   messages per arch, asm/pci.h). */
 #ifndef GIBUX_DEV_PCI_H
 #define GIBUX_DEV_PCI_H
 

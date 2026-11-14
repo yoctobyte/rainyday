@@ -16,6 +16,8 @@
 #include "pci.h"
 #include "asm/layout.h"
 #include "../mm.h"
+#include "dma.h"
+#include "asm/io.h"
 #include "../fs.h"
 #include "asm/clock.h"
 
@@ -112,12 +114,12 @@ static inline void barrier(void)
 
 static uint32_t rd(struct ctrl *c, int off)
 {
-    return *(volatile uint32_t *)(c->regs + off);
+    return readl(c->regs + off);
 }
 
 static void wr(struct ctrl *c, int off, uint32_t v)
 {
-    *(volatile uint32_t *)(c->regs + off) = v;
+    writel(v, c->regs + off);
 }
 
 static void wr64(struct ctrl *c, int off, uint64_t v)
@@ -196,7 +198,7 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
 /* the bounce buffer's first bytes, as PRP1 and PRP2 (a list past two pages) */
 static void prps(struct ctrl *c, struct sqe *e, uint32_t bytes)
 {
-    uint64_t pa = image_phys(c->bounce);
+    uint64_t pa = dma_addr(c->bounce);
     uint32_t pages = (bytes + 4095) / 4096;
     e->prp1 = pa;
     if (pages == 2)
@@ -204,7 +206,7 @@ static void prps(struct ctrl *c, struct sqe *e, uint32_t bytes)
     else if (pages > 2) {
         for (uint32_t i = 1; i < pages; i++)
             c->prp_list[i - 1] = pa + 4096ULL * i;
-        e->prp2 = image_phys(c->prp_list);
+        e->prp2 = dma_addr(c->prp_list);
     }
 }
 
@@ -223,7 +225,7 @@ static int admin(struct ctrl *c, uint8_t op, uint32_t nsid, uint32_t cdw10, uint
 static int identify(struct ctrl *c, uint32_t cns, uint32_t nsid)
 {
     memset(c->bounce, 0, 4096);
-    return admin(c, A_IDENTIFY, nsid, cns, 0, image_phys(c->bounce));
+    return admin(c, A_IDENTIFY, nsid, cns, 0, dma_addr(c->bounce));
 }
 
 static int ns_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
@@ -348,8 +350,8 @@ static void controller(struct pci_dev *d)
     c->io.qid = 1;
     c->io.phase = 1;
     wr(c, R_AQA, (QSIZE - 1) << 16 | (QSIZE - 1));
-    wr64(c, R_ASQ, image_phys(c->asq));
-    wr64(c, R_ACQ, image_phys(c->acq));
+    wr64(c, R_ASQ, dma_addr(c->asq));
+    wr64(c, R_ACQ, dma_addr(c->acq));
     wr(c, R_CC, CC_IOCQES | CC_IOSQES | CC_EN);     /* NVM command set, 4 KiB pages */
     if (wait_csts(c, CSTS_RDY | CSTS_CFS, CSTS_RDY) < 0)
         goto dead;
@@ -358,8 +360,8 @@ static void controller(struct pci_dev *d)
        raising interrupt vector 0 */
     if (identify(c, 1, 0) < 0 || admin(c, A_SET_FEATURES, 0, 0x07, 0, 0) < 0)
         goto dead;
-    if (admin(c, A_CREATE_CQ, 0, (QSIZE - 1) << 16 | 1, 1u << 1 | 1, image_phys(c->iocq)) < 0 ||
-        admin(c, A_CREATE_SQ, 0, (QSIZE - 1) << 16 | 1, 1u << 16 | 1, image_phys(c->iosq)) < 0)
+    if (admin(c, A_CREATE_CQ, 0, (QSIZE - 1) << 16 | 1, 1u << 1 | 1, dma_addr(c->iocq)) < 0 ||
+        admin(c, A_CREATE_SQ, 0, (QSIZE - 1) << 16 | 1, 1u << 16 | 1, dma_addr(c->iosq)) < 0)
         goto dead;
     int ci = nctrl++;
     int first = nns;

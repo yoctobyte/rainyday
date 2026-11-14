@@ -8,7 +8,7 @@ up the structure the driver work (5-11) builds on.
 | # | Ticket | State |
 |---|---|---|
 | 0001 | Arch boundary: portable code includes only `asm/` | done |
-| 0002 | Hardware helpers: no port or MMIO instruction in drivers | open |
+| 0002 | Hardware helpers: no port or MMIO instruction in drivers | done |
 | 0003 | Units and profiles in the build; `#ifdef` rule | open |
 | 0004 | The `micro` profile compiles for a 32-bit target | open |
 | 0005 | Memory management as two units (MMU, no MMU) | open |

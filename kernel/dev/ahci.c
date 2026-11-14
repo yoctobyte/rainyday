@@ -15,6 +15,8 @@
 #include "pci.h"
 #include "asm/layout.h"
 #include "../mm.h"
+#include "dma.h"
+#include "asm/io.h"
 #include "../fs.h"
 #include "asm/clock.h"
 
@@ -109,12 +111,12 @@ static inline void barrier(void)
 
 static uint32_t rd(volatile uint8_t *base, int off)
 {
-    return *(volatile uint32_t *)(base + off);
+    return readl(base + off);
 }
 
 static void wr(volatile uint8_t *base, int off, uint32_t v)
 {
-    *(volatile uint32_t *)(base + off) = v;
+    writel(v, base + off);
 }
 
 /* wait until (reg & mask) == want, up to about ms milliseconds */
@@ -162,13 +164,13 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     f[10] = (uint8_t)(lba >> 40);
     f[12] = (uint8_t)count;
     f[13] = (uint8_t)(count >> 8);
-    uint64_t pa = image_phys(s->bounce);
+    uint64_t pa = dma_addr(s->bounce);
     if (bytes) {
         t->prd[0].dba = (uint32_t)pa;
         t->prd[0].dbau = (uint32_t)(pa >> 32);
         t->prd[0].dbc = (bytes - 1) | (1u << 31);
     }
-    uint64_t ta = image_phys(t);
+    uint64_t ta = dma_addr(t);
     h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0));     /* a 20-byte FIS */
     h->prdtl = bytes ? 1 : 0;
     h->prdbc = 0;
@@ -232,7 +234,7 @@ static int port_start(struct sd *s)
         return -1;
     memset(s->list, 0, sizeof s->list);
     memset(s->fis, 0, sizeof s->fis);
-    uint64_t cl = image_phys(s->list), fb = image_phys(s->fis);
+    uint64_t cl = dma_addr(s->list), fb = dma_addr(s->fis);
     wr(p, P_CLB, (uint32_t)cl);
     wr(p, P_CLBU, (uint32_t)(cl >> 32));
     wr(p, P_FB, (uint32_t)fb);
@@ -268,10 +270,10 @@ static void controller(struct pci_dev *d)
     uint64_t abar = bar5 & ~0xFu;
     if ((bar5 & 6) == 4)
         abar |= (uint64_t)pci_bar(d, 6) << 32;
-    if (abar >= DIRECT_MAP_SIZE)
+    volatile uint8_t *hba = ioremap(abar, 0x1100);     /* (the registers of 32 ports) */
+    if (!hba)
         return;
     pci_enable_mem_and_dma(d);
-    volatile uint8_t *hba = P2V(abar);
     if ((rd(hba, CAP2) & 1) && (rd(hba, BOHC) & 1)) {  /* the firmware owns it: ask */
         wr(hba, BOHC, rd(hba, BOHC) | 2);
         wait_reg(hba, BOHC, 1, 0, 1000);
