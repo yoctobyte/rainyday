@@ -3,6 +3,7 @@
 #include "io.h"
 #include "irq.h"
 #include "apic.h"
+#include "../../mm.h"
 
 static uint32_t addr(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
@@ -132,6 +133,48 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void))
     uint32_t cmd = pci_read32(d, 0x04);
     pci_write32(d, 0x04, (cmd & 0xFFFF) | (1u << 10));       /* its line: off */
     return 1;
+}
+
+/* MSI-X: entry 0 of its table, to this CPU; every source the device
+   points at entry 0 then raises fn. 1: on; 0: it has no MSI-X (or no
+   vector is left) and nothing changed. */
+int pci_msix(const struct pci_dev *d, void (*fn)(void))
+{
+    int cap = pci_cap(d, 0x11);
+    if (!cap)
+        return 0;
+    uint32_t tbl = pci_read32(d, (uint8_t)(cap + 4));
+    uint64_t base = pci_bar_addr(d, tbl & 7);
+    if (!base)
+        return 0;
+    volatile uint32_t *entry = ioremap(base + (tbl & ~7u), 16);
+    if (!entry)
+        return 0;
+    int vec = msi_alloc(fn);
+    if (vec < 0)
+        return 0;
+    uint32_t ctl = pci_read32(d, (uint8_t)cap);
+    pci_write32(d, (uint8_t)cap, ctl | (1u << 30));          /* enabled, all masked meanwhile */
+    entry[0] = 0xFEE00000u | apic_id() << 12;
+    entry[1] = 0;
+    entry[2] = (uint32_t)vec;                               /* fixed, edge */
+    entry[3] = 0;                                           /* unmasked */
+    pci_write32(d, (uint8_t)cap, (ctl | (1u << 31)) & ~(1u << 30));
+    uint32_t cmd = pci_read32(d, 0x04);
+    pci_write32(d, 0x04, (cmd & 0xFFFF) | (1u << 10));       /* its line: off */
+    return 1;
+}
+
+/* a memory BAR's address, 64-bit ones whole; 0 for I/O space or none */
+uint64_t pci_bar_addr(const struct pci_dev *d, int n)
+{
+    uint32_t bar = pci_bar(d, n);
+    if (bar & 1)
+        return 0;
+    uint64_t a = bar & ~0xFu;
+    if ((bar & 6) == 4 && n < 5)
+        a |= (uint64_t)pci_bar(d, n + 1) << 32;
+    return a;
 }
 
 void pci_enable_io_and_dma(const struct pci_dev *d)

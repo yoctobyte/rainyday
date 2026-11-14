@@ -1,0 +1,59 @@
+/* Gibux: the virtio PCI transport, both kinds: the legacy one (0.9.5:
+   registers in I/O space, BAR 0) and virtio 1.x's (the "modern" one:
+   structures in memory BARs, found by vendor capabilities). The drivers
+   (virtio-blk, virtio-net) see only this. A transitional device, which
+   offers both, is driven the legacy way. */
+#ifndef GIBUX_VIRTIO_H
+#define GIBUX_VIRTIO_H
+#include <stdint.h>
+#include "../arch/x86_64/pci.h"
+
+#define VIRTIO_VENDOR 0x1AF4
+
+struct vio {
+    struct pci_dev pci;
+    uint16_t io;                        /* legacy: the I/O base; 0: modern */
+    volatile uint8_t *common, *notify, *isr, *dev;   /* modern */
+    uint32_t notify_mult;
+    int msix;                           /* its interrupts come by MSI-X */
+};
+
+/* a split virtqueue: the descriptors and the available ring, then the used
+   ring from the next page boundary, in 3 pages of the kernel image */
+struct vq_desc {
+    uint64_t addr;
+    uint32_t len;
+    uint16_t flags, next;
+};
+#define VQ_NEXT  1
+#define VQ_WRITE 2
+#define VQ_MEM   (3 * 4096)
+
+struct vq {
+    uint16_t index, size, last_used;
+    uint16_t notify_off;
+    struct vq_desc *desc;
+    volatile uint16_t *avail;           /* flags, idx, ring[size] */
+    volatile uint8_t *used;             /* flags, idx, ring[size] of {u32 id, u32 len} */
+};
+
+/* the nth device of a kind (1: net, 2: blk), transitional ones first */
+int vio_find(int type, int nth, struct pci_dev *out);
+/* reset it and say a driver is here; -1: not a device this can drive */
+int vio_open(struct vio *v, const struct pci_dev *d);
+/* the features it offers; take those of want it has (version 1 added on a
+   modern device); the features agreed, or -1 when the device refuses */
+int64_t vio_negotiate(struct vio *v, uint64_t want);
+/* queue index in mem (VQ_MEM bytes, page aligned), at most max entries */
+int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q);
+/* its interrupt to fn: MSI-X for a modern device that has it, else its line */
+void vio_irq(struct vio *v, void (*fn)(void));
+void vio_ready(struct vio *v);
+void vio_kick(struct vio *v, struct vq *q);
+uint8_t vio_isr(struct vio *v);         /* (reading acknowledges) */
+uint8_t vio_cfg8(struct vio *v, int off);   /* the device's own configuration */
+uint32_t vio_cfg32(struct vio *v, int off);
+
+#define VIO_F_VERSION_1 (1ULL << 32)
+
+#endif
