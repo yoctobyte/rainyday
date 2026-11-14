@@ -139,8 +139,10 @@ static int wait_csts(struct ctrl *c, uint32_t mask, uint32_t want)
     }
 }
 
-/* (a line stays raised until the completion is taken: masked here,
-   unmasked by the waiter once it has taken it) */
+/* (a line stays raised until the completion is taken: masked here, and
+   unmasked by the next submission. Masked by the handler while nobody
+   waited, as after the admin commands of the boot, it would otherwise
+   stay masked through the first request's wait: that request was lost.) */
 static void nvme_irq(void)
 {
     for (int i = 0; i < nctrl; i++) {
@@ -163,26 +165,18 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     q->sq_tail = (uint16_t)((q->sq_tail + 1) % QSIZE);
     barrier();
     wr(c, DOORBELLS + (2 * q->qid) * (int)c->dstrd, q->sq_tail);
-    /* By its line, a request is not left to the interrupt alone: in
-       VirtualBox (NVMe 1.2, no MSI) none was seen on any I/O APIC input.
-       So: a short spin (a virtual controller often answers in tens of
-       microseconds), then sleeps of a tick at most, ended early by the
-       interrupt if it comes. */
-    uint64_t until = clock_ns() + c->timeout_ms * 1000000, spun = clock_ns() + 200000;
+    if (c->pin)                         /* (its line: unmasked once the command is in) */
+        wr(c, R_INTMC, 1);
+    uint64_t until = clock_ns() + c->timeout_ms * 1000000;
     while (!cq_ready(q)) {
         if (clock_ns() > until) {
             kprintf("gibux: nvme at %d:%d.%d: command %#x timed out\n", c->bus, c->dev, c->fn,
                     e->cdw0 & 0xFF);
             return -EIO;
         }
-        if (may_sleep && c->irq && current && current->state == P_RUNNING) {
-            if (!c->pin)
-                sleep_nointr(&c->done_chan);    /* the interrupt wakes us */
-            else if (clock_ns() > spun)         /* (a line: see below) */
-                sleep_until(&c->done_chan, ticks + 1);
-            else
-                __asm__ volatile ("pause");
-        } else
+        if (may_sleep && c->irq && current && current->state == P_RUNNING)
+            sleep_nointr(&c->done_chan);        /* the interrupt wakes us */
+        else
             __asm__ volatile ("pause");
     }
     barrier();
@@ -191,8 +185,6 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     if (q->cq_head == 0)
         q->phase ^= 1;
     wr(c, DOORBELLS + (2 * q->qid + 1) * (int)c->dstrd, q->cq_head);
-    if (c->pin)
-        wr(c, R_INTMC, 1);
     uint16_t status = done.status >> 1;
     if (status) {
         kprintf("gibux: nvme at %d:%d.%d: command %#x failed (status %#x)\n", c->bus, c->dev, c->fn,

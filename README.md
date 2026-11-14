@@ -128,9 +128,10 @@ with VirtualBox: borg has 7.2) makes a headless VM `gibux-test-BUS`, boots
 the live ISO by UEFI, installs to its AHCI or NVMe disk over the serial
 line (`tools/serdrive.py`), and boots the disk by UEFI and by BIOS
 (VirtualBox's BIOS cannot boot NVMe). VirtualBox's NVMe controller has no
-MSI, and its line interrupt was not seen on any I/O APIC input, so by a
-line the driver also wakes each tick; PCI lines the firmware marks level
-(ELCR) are taken as level-triggered and active low. A serial port nobody
+MSI: it signals by its line (pin A to the line its config space names),
+which the driver masks in the handler (INTMS) and unmasks with each
+submission; PCI lines the firmware marks level (ELCR) are taken as
+level-triggered and active low. A serial port nobody
 reads (a VirtualBox socket with no client) no longer stops the boot: the
 console waits a bounded time per character.
 
