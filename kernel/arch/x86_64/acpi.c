@@ -215,6 +215,8 @@ int acpi_init(void)
             read_madt(t);
         else if (memcmp(t->sig, "FACP", 4) == 0 && sum_ok(t, t->length))
             read_fadt(t);
+        else if (memcmp(t->sig, "DMAR", 4) == 0 && sum_ok(t, t->length))
+            acpi.dmar = t;              /* the IOMMUs (vtd.c reads it) */
     }
     return acpi.ncpu > 0 && acpi.lapic_phys ? 0 : -1;
 }

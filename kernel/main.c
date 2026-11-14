@@ -13,6 +13,7 @@
 #include "dev/fb.h"
 #include "dev/input.h"
 #include "dev/vfio.h"
+#include "dev/iommu.h"
 #include "dev/pci.h"
 #include "lib/string.h"
 #include "tty.h"
@@ -97,6 +98,9 @@ static void parse_cmdline(char *s)
                 kprintf("gibux: cannot use '%s'\n", w);
         } else if (memcmp(w, "vfio.enable_unsafe_noiommu_mode=", 32) == 0) {
             if (vfio_noiommu_param(w + 32) < 0)
+                kprintf("gibux: cannot use '%s'\n", w);
+        } else if (memcmp(w, "intel_iommu=", 12) == 0) {
+            if (iommu_param(w + 12) < 0)
                 kprintf("gibux: cannot use '%s'\n", w);
         } else if (strcmp(w, "pci=off") == 0)
             pci_disable();
@@ -232,6 +236,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     virtio_blk_init();
     ahci_init();
     nvme_init();
+    iommu_init();                       /* the drivers' devices pass through, gated ones are confined */
     vfio_init();                        /* what the drivers above were kept from */
     vfio_make_nodes();
     loop_init();

@@ -16,5 +16,5 @@ up the structure the driver work (5-11) builds on.
 | 0007 | `/dev/fb0`, evdev and `uinput` | done |
 | 0008 | The device gate (VFIO-style) with per-user ownership | done (no IOMMU) |
 | 0009 | Investigate NetBSD rump kernels for USB | done |
-| 0010 | IOMMU: Intel VT-d, optional | open |
+| 0010 | IOMMU: Intel VT-d, optional | done |
 | 0011 | First userland driver: USB keyboard and mouse | open |

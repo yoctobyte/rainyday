@@ -41,6 +41,7 @@ struct acpi_info {
        control register, in I/O space or memory */
     int sleep_io;
     uint64_t sleep_ctl;
+    const void *dmar;                   /* the DMAR table (Intel VT-d), or 0 */
 };
 
 extern struct acpi_info acpi;

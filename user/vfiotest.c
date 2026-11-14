@@ -8,6 +8,10 @@
    device back and checks that it was reset. Also: a user who does not own
    the group's node is refused, an owner without CAP_SYS_RAWIO is refused,
    and a second opener is refused.
+   With an IOMMU (/dev/vfio/N): type1, ordinary memory mapped with
+   VFIO_IOMMU_MAP_DMA, any owner may open it, and the device is pointed at
+   a page mapped only for reading and at an address nothing is mapped at:
+   the page stays as it was (and the kernel logs both blocked writes).
 
    On Linux: modprobe vfio-pci, echo 1 >
    /sys/module/vfio/parameters/enable_unsafe_noiommu_mode, bind the NVMe
@@ -38,6 +42,7 @@ static int fails;
 #define DIE(...) do { printf("vfiotest: FAIL " __VA_ARGS__); printf("\n"); exit(1); } while (0)
 
 static char group_path[300];
+static int type1;                       /* an IOMMU: /dev/vfio/N and VFIO_TYPE1v2_IOMMU */
 
 static int find_group(void)
 {
@@ -46,7 +51,8 @@ static int find_group(void)
     if (!d)
         return -1;
     while ((e = readdir(d)))
-        if (!strncmp(e->d_name, "noiommu-", 8)) {
+        if (!strncmp(e->d_name, "noiommu-", 8) || (e->d_name[0] >= '0' && e->d_name[0] <= '9')) {
+            type1 = e->d_name[0] != 'n';
             snprintf(group_path, sizeof group_path, "/dev/vfio/%s", e->d_name);
             closedir(d);
             return 0;
@@ -78,8 +84,9 @@ static int open_as_user(int chown_first)
 
 static int container, group, dev;
 static volatile uint8_t *bar;
-static uint8_t *mem;                    /* 2 MiB, physically contiguous */
-static uint64_t mem_pa;
+static uint8_t *mem;                    /* 2 MiB: without an IOMMU, physically contiguous */
+static uint64_t mem_pa;                 /* its bus address: physical, or where MAP_DMA put it */
+#define IOVA 0x100000
 static uint32_t dstrd;
 static int ev_admin, ev_io;
 
@@ -181,16 +188,19 @@ static int open_device(char *name)
     if (container < 0)
         DIE("open /dev/vfio/vfio: %s", strerror(errno));
     CHECK(ioctl(container, VFIO_GET_API_VERSION) == VFIO_API_VERSION, "API version");
-    CHECK(ioctl(container, VFIO_CHECK_EXTENSION, VFIO_NOIOMMU_IOMMU) == 1, "no no-IOMMU extension");
+    int type = type1 ? VFIO_TYPE1v2_IOMMU : VFIO_NOIOMMU_IOMMU;
+    CHECK(ioctl(container, VFIO_CHECK_EXTENSION, type) == 1, "no extension %d", type);
+    CHECK(ioctl(container, VFIO_CHECK_EXTENSION, type1 ? VFIO_NOIOMMU_IOMMU : VFIO_TYPE1v2_IOMMU) == 0,
+          "both kinds of container");
     group = open(group_path, O_RDWR);
     if (group < 0)
         DIE("open %s: %s", group_path, strerror(errno));
     struct vfio_group_status st = { .argsz = sizeof st };
     CHECK(ioctl(group, VFIO_GROUP_GET_STATUS, &st) == 0 && (st.flags & VFIO_GROUP_FLAGS_VIABLE), "group status");
-    CHECK(ioctl(container, VFIO_SET_IOMMU, VFIO_NOIOMMU_IOMMU) < 0, "SET_IOMMU before a group");
+    CHECK(ioctl(container, VFIO_SET_IOMMU, type) < 0, "SET_IOMMU before a group");
     if (ioctl(group, VFIO_GROUP_SET_CONTAINER, &container) < 0)
         DIE("SET_CONTAINER: %s", strerror(errno));
-    if (ioctl(container, VFIO_SET_IOMMU, VFIO_NOIOMMU_IOMMU) < 0)
+    if (ioctl(container, VFIO_SET_IOMMU, type) < 0)
         DIE("SET_IOMMU: %s", strerror(errno));
     for (int d = 0; d < 32 && !name[0]; d++)        /* (which slot it is in) */
         for (int f = 0; f < 8; f++) {
@@ -213,7 +223,10 @@ int main(void)
         return 0;
     }
     CHECK(open_as_user(0) == EACCES, "uid 1000 opened root's group (%d)", open_as_user(0));
-    CHECK(open_as_user(1) == EPERM, "an owner without CAP_SYS_RAWIO opened it");
+    if (type1)                          /* the IOMMU confines it: any owner */
+        CHECK(open_as_user(1) == 0, "an owner without CAP_SYS_RAWIO refused (IOMMU)");
+    else
+        CHECK(open_as_user(1) == EPERM, "an owner without CAP_SYS_RAWIO opened it");
 
     char name[16] = "";
     dev = open_device(name);
@@ -249,14 +262,26 @@ int main(void)
     dstrd = (uint32_t)(cap >> 32) & 0xF;
     CHECK((rd32(8) >> 16) >= 1, "NVMe version %#x", rd32(8));
 
-    mem = mmap(0, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
-    if (mem == MAP_FAILED)
-        DIE("MAP_HUGETLB: %s", strerror(errno));
-    CHECK(((uintptr_t)mem & ((2 << 20) - 1)) == 0, "huge memory not aligned");
-    mem_pa = pa_of(mem);
-    CHECK(mem_pa && (mem_pa & ((2 << 20) - 1)) == 0, "huge memory at %#llx", (unsigned long long)mem_pa);
-    for (int off = 4096; off < 2 << 20; off += 0x40000)
-        CHECK(pa_of(mem + off) == mem_pa + (uint64_t)off, "not contiguous at %#x", off);
+    if (type1) {                        /* any memory, at addresses of our choosing */
+        struct vfio_iommu_type1_info info = { .argsz = sizeof info };
+        CHECK(ioctl(container, VFIO_IOMMU_GET_INFO, &info) == 0 && (info.iova_pgsizes & 4096), "IOMMU_GET_INFO");
+        mem = mmap(0, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        struct vfio_iommu_type1_dma_map m = { .argsz = sizeof m, .flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE,
+                                              .vaddr = (uintptr_t)mem, .iova = IOVA, .size = 0x8000 };
+        if (ioctl(container, VFIO_IOMMU_MAP_DMA, &m) < 0)
+            DIE("MAP_DMA: %s", strerror(errno));
+        CHECK(ioctl(container, VFIO_IOMMU_MAP_DMA, &m) < 0 && errno == EEXIST, "mapped twice");
+        mem_pa = IOVA;
+    } else {
+        mem = mmap(0, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+        if (mem == MAP_FAILED)
+            DIE("MAP_HUGETLB: %s", strerror(errno));
+        CHECK(((uintptr_t)mem & ((2 << 20) - 1)) == 0, "huge memory not aligned");
+        mem_pa = pa_of(mem);
+        CHECK(mem_pa && (mem_pa & ((2 << 20) - 1)) == 0, "huge memory at %#llx", (unsigned long long)mem_pa);
+        for (int off = 4096; off < 2 << 20; off += 0x40000)
+            CHECK(pa_of(mem + off) == mem_pa + (uint64_t)off, "not contiguous at %#x", off);
+    }
 
     struct vfio_irq_info ii = { .argsz = sizeof ii, .index = VFIO_PCI_MSIX_IRQ_INDEX };
     CHECK(ioctl(dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count >= 2 && (ii.flags & VFIO_IRQ_INFO_EVENTFD),
@@ -308,6 +333,31 @@ int main(void)
     CHECK(command(1, c) == 0, "read");
     CHECK(memcmp(mem + DATA, "GIBUX-VFIO-TEST", 15) == 0, "block 0: '%.15s'", (char *)(mem + DATA));
 
+    if (type1) {                        /* confined: it may not write a page mapped only for reading, */
+        uint8_t *ro = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        memset(ro, 0xAA, 4096);
+        struct vfio_iommu_type1_dma_map m = { .argsz = sizeof m, .flags = VFIO_DMA_MAP_FLAG_READ,
+                                              .vaddr = (uintptr_t)ro, .iova = 0x200000, .size = 4096 };
+        CHECK(ioctl(container, VFIO_IOMMU_MAP_DMA, &m) == 0, "MAP_DMA read-only: %s", strerror(errno));
+        memset(c, 0, sizeof c);
+        c[0] = 0x02 | 5 << 16;
+        c[1] = 1;
+        prp1(c, 0x200000);
+        int st = command(1, c);         /* (QEMU's NVMe reports success anyway: the memory is the proof) */
+        int same = 1;
+        for (int i = 0; i < 4096; i++)
+            same &= ro[i] == 0xAA;
+        CHECK(same, "read-only memory changed by the device (status %#x)", st);
+        memset(c, 0, sizeof c);         /* nor anything not mapped */
+        c[0] = 0x02 | 6 << 16;
+        c[1] = 1;
+        prp1(c, 0x40000000);
+        command(1, c);                  /* (blocked: the kernel logs it) */
+        struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = 0x200000, .size = 4096 };
+        CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &u) == 0 && u.size == 4096, "UNMAP_DMA (%llu)",
+              (unsigned long long)u.size);
+    }
+
     /* MSI-X off; give it back */
     struct vfio_irq_set off = { .argsz = sizeof off, .flags = VFIO_IRQ_SET_DATA_NONE | VFIO_IRQ_SET_ACTION_TRIGGER,
                                 .index = VFIO_PCI_MSIX_IRQ_INDEX };
@@ -336,6 +386,6 @@ int main(void)
     for (int i = 39; i >= 0 && model[i] == ' '; i--)
         model[i] = 0;
     if (!fails)
-        printf("vfiotest: ok (%s, %s)\n", name, model);
+        printf("vfiotest: ok (%s, %s, %s)\n", name, model, type1 ? "IOMMU" : "no IOMMU");
     return fails != 0;
 }

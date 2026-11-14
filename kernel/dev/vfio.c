@@ -12,8 +12,11 @@
                              MSI and MSI-X delivered to eventfds
                              (VFIO_DEVICE_SET_IRQS); VFIO_DEVICE_RESET
 
-   Without an IOMMU (all there is until docs/tickets/0010) this is Linux's
-   no-IOMMU mode: the device can DMA anywhere, so opening a group needs
+   With an IOMMU (iommu.h) the groups are /dev/vfio/N and a container is
+   Linux's type1: a domain of its own, VFIO_IOMMU_MAP_DMA mapping the
+   owner's pages (held while mapped) at the addresses it chooses; a gated
+   device reaches nothing else, and nothing at all before it is owned.
+   Without one this is Linux's no-IOMMU mode: the device can DMA anywhere, so opening a group needs
    CAP_SYS_RAWIO (a trusted driver user) and the kernel says so at boot;
    vfio.enable_unsafe_noiommu_mode=0 refuses it altogether. The driver
    finds DMA addresses for its MAP_HUGETLB memory in /proc/self/pagemap.
@@ -24,6 +27,7 @@
 #include <stdint.h>
 #include "vfio.h"
 #include "pci.h"
+#include "iommu.h"
 #include "asm/pci.h"
 #include "asm/irq.h"
 #include "asm/io.h"
@@ -39,6 +43,8 @@
 #define NGATE   8                       /* devices */
 #define MAXVEC  32                      /* interrupts a device may ask for */
 
+#define TYPE1_TYPE   1                  /* VFIO_TYPE1_IOMMU */
+#define TYPE1V2_TYPE 3                  /* VFIO_TYPE1v2_IOMMU */
 #define NOIOMMU_TYPE 8                  /* VFIO_NOIOMMU_IOMMU */
 #define IDX_BAR5   5
 #define IDX_ROM    6
@@ -77,11 +83,13 @@ struct gate {
 struct vcont {
     int type;                           /* 0 until VFIO_SET_IOMMU */
     int groups;
+    struct iommu_domain *dom;           /* with an IOMMU: what its devices may reach */
 };
 
 static struct gate gates[NGATE];
 static int ngates;
 static int noiommu_ok = 1;              /* vfio.enable_unsafe_noiommu_mode= */
+static int mmu;                         /* an IOMMU confines the devices (type1) */
 
 int vfio_noiommu_param(const char *s)
 {
@@ -110,6 +118,7 @@ static void gate_name(struct gate *g)
 void vfio_init(void)
 {
     struct pci_dev d;
+    mmu = iommu_present();
     while (ngates < NGATE && pci_find_reserved(ngates, &d) == 0) {
         struct gate *g = &gates[ngates];
         g->pci = d;
@@ -133,6 +142,7 @@ void vfio_init(void)
         /* quiet until someone owns it */
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
         kprintf("gibux: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
+                mmu ? "; the IOMMU confines its DMA" :
                 noiommu_ok ? "; no IOMMU: trusted users only (CAP_SYS_RAWIO), its DMA reaches all memory"
                            : "; no IOMMU and vfio.enable_unsafe_noiommu_mode=0: refused");
     }
@@ -145,12 +155,13 @@ void vfio_make_nodes(void)
         return;
     fs_create(fs_ipath(dev), "vfio", S_IFDIR | 0755, &ip);
     fs_mknod(fs_ipath(dev), "vfio/vfio", S_IFCHR | 0666, DEV_VFIO);
-    if (!noiommu_ok)
+    if (!mmu && !noiommu_ok)
         return;
-    for (int i = 0; i < ngates; i++) {
+    for (int i = 0; i < ngates; i++) {  /* /dev/vfio/N, or noiommu-N */
         char path[32] = "vfio/noiommu-";
-        path[13] = (char)('0' + i);
-        path[14] = 0;
+        int at = mmu ? 5 : 13;
+        path[at] = (char)('0' + i);
+        path[at + 1] = 0;
         fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i));
     }
 }
@@ -565,9 +576,9 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
         return 0;
     }
     int n = (int)(rdev & 0xFF);
-    if (n >= ngates || !noiommu_ok)
+    if (n >= ngates || (!mmu && !noiommu_ok))
         return -ENODEV;
-    if (!capable(CAP_SYS_RAWIO))        /* no IOMMU: a trusted driver user only */
+    if (!mmu && !capable(CAP_SYS_RAWIO))        /* no IOMMU: a trusted driver user only */
         return -EPERM;
     struct gate *g = &gates[n];
     if (g->group_open)
@@ -580,6 +591,89 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
     return 0;
 }
 
+/* ---- type1: the container's DMA mappings, with an IOMMU ---- */
+
+struct dma_map {
+    uint32_t argsz, flags;
+    uint64_t vaddr, iova, size;
+};
+struct dma_unmap {
+    uint32_t argsz, flags;
+    uint64_t iova, size;
+};
+struct type1_info {
+    uint32_t argsz, flags;
+    uint64_t iova_pgsizes;
+};
+#define DMA_READ  1
+#define DMA_WRITE 2
+
+static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t *done)
+{
+    for (uint64_t o = 0; o < size; o += PAGE_SIZE) {
+        uint64_t pa = iommu_unmap(c->dom, iova + o);
+        if (pa) {
+            frame_free(pa);             /* (the reference MAP_DMA took) */
+            if (done)
+                *done += PAGE_SIZE;
+        }
+    }
+}
+
+/* the process's pages at vaddr, made present and held, at iova */
+static long map_dma(struct vcont *c, unsigned long arg)
+{
+    if (!uvm_range_ok(current, arg, sizeof(struct dma_map)))
+        return -EFAULT;
+    struct dma_map m = *(struct dma_map *)arg;
+    int write = (m.flags & DMA_WRITE) != 0;
+    if (m.argsz < sizeof m || !(m.flags & (DMA_READ | DMA_WRITE)) || !m.size ||
+        ((m.vaddr | m.iova | m.size) & (PAGE_SIZE - 1)) || m.iova + m.size < m.iova ||
+        m.iova + m.size > iommu_iova_limit() || m.vaddr + m.size < m.vaddr || m.vaddr + m.size > USER_TOP)
+        return -EINVAL;
+    for (uint64_t o = 0; o < m.size; o += PAGE_SIZE) {
+        uint64_t va = m.vaddr + o;
+        struct vma *v = uvm_find(current, va);
+        long r = -EFAULT;
+        uint64_t pa = 0;
+        if (v && (v->prot & PROT_READ) && (!write || (v->prot & PROT_WRITE)) && !(v->flags & VMA_IO) &&
+            uvm_fault(current, va, write) == 0 && (pa = PAGE_ROUND_DOWN(uvm_lookup(current, va)))) {
+            frame_ref(pa);              /* held while the device may reach it */
+            r = iommu_map(c->dom, m.iova + o, pa, write ? IOMMU_WRITE : 0);
+            if (r < 0)
+                frame_free(pa);
+        }
+        if (r < 0) {
+            unmap_range(c, m.iova, o, 0);
+            iommu_flush();
+            return r;
+        }
+    }
+    iommu_flush();
+    return 0;
+}
+
+static long unmap_dma(struct vcont *c, unsigned long arg)
+{
+    if (!uvm_range_ok(current, arg, sizeof(struct dma_unmap)))
+        return -EFAULT;
+    struct dma_unmap *u = (struct dma_unmap *)arg;
+    if (u->argsz < sizeof *u || ((u->iova | u->size) & (PAGE_SIZE - 1)) || u->iova + u->size < u->iova)
+        return -EINVAL;
+    uint64_t done = 0;
+    unmap_range(c, u->iova, u->size, &done);
+    iommu_flush();
+    u->size = done;
+    return 0;
+}
+
+static void attach_all(struct vcont *c)
+{
+    for (int i = 0; i < ngates; i++)
+        if (gates[i].container && gates[i].container->priv == c)
+            iommu_attach(c->dom, &gates[i].pci);
+}
+
 long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
 {
     struct vcont *c = f->priv;
@@ -587,19 +681,51 @@ long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
     case 0x3B64:                        /* VFIO_GET_API_VERSION */
         return 0;
     case 0x3B65:                        /* VFIO_CHECK_EXTENSION */
+        if (mmu)
+            return arg == TYPE1_TYPE || arg == TYPE1V2_TYPE;
         return arg == NOIOMMU_TYPE && noiommu_ok;
     case 0x3B66:                        /* VFIO_SET_IOMMU */
-        if (arg != NOIOMMU_TYPE || !noiommu_ok || !c->groups || c->type)
+        if (!c->groups || c->type)
+            return -EINVAL;
+        if (mmu) {
+            if (arg != TYPE1_TYPE && arg != TYPE1V2_TYPE)
+                return -EINVAL;
+            if (!c->dom && !(c->dom = iommu_domain_new()))
+                return -ENOMEM;
+            c->type = (int)arg;
+            attach_all(c);
+            return 0;
+        }
+        if (arg != NOIOMMU_TYPE || !noiommu_ok)
             return -EINVAL;
         c->type = NOIOMMU_TYPE;
         return 0;
+    case 0x3B70: {                      /* VFIO_IOMMU_GET_INFO */
+        if (!c->dom)
+            return -EINVAL;
+        if (!uvm_range_ok(current, arg, sizeof(struct type1_info)))
+            return -EFAULT;
+        struct type1_info *u = (struct type1_info *)arg;
+        if (u->argsz < sizeof *u)
+            return -EINVAL;
+        u->flags = 1;                   /* VFIO_IOMMU_INFO_PGSIZES */
+        u->iova_pgsizes = PAGE_SIZE;
+        return 0;
+    }
+    case 0x3B71:                        /* VFIO_IOMMU_MAP_DMA */
+        return c->dom && c->type ? map_dma(c, arg) : -EINVAL;
+    case 0x3B72:                        /* VFIO_IOMMU_UNMAP_DMA */
+        return c->dom && c->type ? unmap_dma(c, arg) : -EINVAL;
     }
     return -ENOTTY;
 }
 
 void vfio_cont_close(struct file *f)
 {
-    kfree(f->priv);
+    struct vcont *c = f->priv;
+    if (c->dom)
+        iommu_domain_free(c->dom, frame_free);  /* (its devices left already: they held it) */
+    kfree(c);
 }
 
 static void unset_container(struct gate *g)
@@ -607,6 +733,8 @@ static void unset_container(struct gate *g)
     if (!g->container)
         return;
     struct vcont *c = g->container->priv;
+    if (c->dom)
+        iommu_detach(&g->pci);          /* blocked again */
     if (--c->groups == 0)
         c->type = 0;
     file_close(g->container);
@@ -635,7 +763,10 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (g->container)
             return -EINVAL;
         g->container = file_dup(c);
-        ((struct vcont *)c->priv)->groups++;
+        struct vcont *vc = c->priv;
+        vc->groups++;
+        if (vc->dom && vc->type)        /* (a container already in use: this device joins it) */
+            iommu_attach(vc->dom, &g->pci);
         return 0;
     }
     case 0x3B69:                        /* VFIO_GROUP_UNSET_CONTAINER */

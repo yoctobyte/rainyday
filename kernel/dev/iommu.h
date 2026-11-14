@@ -1,0 +1,46 @@
+/* Gibux: the IOMMU, one interface with a backend per arch (x86-64: Intel
+   VT-d, arch/x86_64/vtd.c; the IOMMU unit). Devices the kernel drives go
+   through untranslated; a device kept for the device gate (dev/vfio.c)
+   can reach nothing until it is attached to a domain, and then only what
+   is mapped there. Without the unit, or without the hardware, there is no
+   IOMMU (iommu_present() is 0) and the gate falls back per
+   docs/design.md. */
+#ifndef GIBUX_DEV_IOMMU_H
+#define GIBUX_DEV_IOMMU_H
+
+#include <stdint.h>
+#include "config.h"
+
+struct pci_dev;
+struct iommu_domain;
+
+#define IOMMU_WRITE 1                   /* the device may write the page (it may always read it) */
+
+#ifdef CONFIG_IOMMU
+int iommu_param(const char *s);         /* intel_iommu=off */
+void iommu_init(void);                  /* after the PCI devices are known */
+int iommu_present(void);
+uint64_t iommu_iova_limit(void);        /* the first address a domain cannot map */
+struct iommu_domain *iommu_domain_new(void);
+void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa));   /* leaf: each page still mapped */
+int iommu_map(struct iommu_domain *d, uint64_t iova, uint64_t pa, int flags);   /* one page; -EEXIST */
+uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova);   /* the page that was there, or 0 */
+void iommu_flush(void);                 /* after maps and unmaps, before the device uses them */
+int iommu_attach(struct iommu_domain *d, const struct pci_dev *p);
+void iommu_detach(const struct pci_dev *p);    /* blocked again */
+#else
+static inline int iommu_param(const char *s) { (void)s; return -1; }
+static inline void iommu_init(void) {}
+static inline int iommu_present(void) { return 0; }
+static inline uint64_t iommu_iova_limit(void) { return 0; }
+static inline struct iommu_domain *iommu_domain_new(void) { return 0; }
+static inline void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa)) { (void)d; (void)leaf; }
+static inline int iommu_map(struct iommu_domain *d, uint64_t iova, uint64_t pa, int flags)
+{ (void)d; (void)iova; (void)pa; (void)flags; return -19; }
+static inline uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova) { (void)d; (void)iova; return 0; }
+static inline void iommu_flush(void) {}
+static inline int iommu_attach(struct iommu_domain *d, const struct pci_dev *p) { (void)d; (void)p; return -19; }
+static inline void iommu_detach(const struct pci_dev *p) { (void)p; }
+#endif
+
+#endif
