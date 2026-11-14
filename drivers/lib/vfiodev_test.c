@@ -1,4 +1,5 @@
-/* vfiodev_test: the vfiodev library checked on a gated NVMe controller
+/* vfiodev_test: the vfiodev library checked on a gated NVMe controller,
+   after a first driver holding it was killed (SIGKILL)
    (vfio-pci.ids=1b36:0010): DMA memory aligned and within its boundary,
    bus addresses that the device uses, a BAR found by its physical
    address, an MSI-X/MSI eventfd; it identifies the controller and reads
@@ -9,6 +10,8 @@
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int fails;
@@ -65,11 +68,39 @@ static void new_queue(struct queue *q, int qid)
     CHECK(q->sq && q->cq && !(q->sq_bus & 4095) && !(q->cq_bus & 4095), "queue memory");
 }
 
+/* a driver killed while it holds the device: the kernel takes it back */
+static int killed_driver(void)
+{
+    int ready[2];
+    if (pipe(ready) < 0)
+        return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct vfiodev *k = vfiodev_open(0, 0, 0);
+        uint64_t b;
+        if (k && vfiodev_irq(k, 0) >= 0 && vfiodev_dma_alloc(k, 4096, 4096, 0, &b) && vfiodev_bar(k, 0, 0))
+            if (write(ready[1], "y", 1) == 1)
+                for (;;)
+                    pause();
+        _exit(1);
+    }
+    char c = 0;
+    close(ready[1]);
+    int got = read(ready[0], &c, 1) == 1 && c == 'y';
+    kill(pid, SIGKILL);
+    waitpid(pid, 0, 0);
+    close(ready[0]);
+    return got ? 0 : -1;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
     const char *why = "";
+    int k = killed_driver();
     d = vfiodev_open(0, 0, &why);
+    if (d)
+        CHECK(k == 0, "the first driver could not take the device");
     if (!d) {
         printf("vfiodev_test: ok (no device: %s: %s)\n", why, strerror(errno));
         return 0;
