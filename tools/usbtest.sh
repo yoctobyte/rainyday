@@ -9,6 +9,8 @@
 #   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory)
 #   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
 #   KEEP=1     keep the work directory (console log in it)
+#   GATE=...   the kernel's command line (default vfio-pci.ids=1b36:000d; e.g. the
+#              class form the live image uses, which gates every xHCI)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=$2
@@ -44,7 +46,7 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$k
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab \
-  -append "vfio-pci.ids=1b36:000d" "$@" </dev/null >/dev/null 2>&1 &
+  -append "${GATE:-vfio-pci.ids=1b36:000d}" "$@" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOF'
 import socket, sys, time, json, os
 w = sys.argv[1]

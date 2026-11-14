@@ -6,6 +6,9 @@
 # mtools, as Alpine on Gibux installs them: see docs/live.md), set up to
 # start as a live system (root logged in on the console, the network by
 # DHCP), with the kernel in /boot and the installer, gibux-install.
+# USB keyboards and mice: the kernel keeps every xHCI controller for the
+# gate, and init runs drivers/build/usbhid (USBHID=... another) when it
+# was built; without it they are left alone.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 userland=$2 out=$3
@@ -19,10 +22,17 @@ mkdir -p "$t/boot" "$t/proc" "$t/sys" "$t/dev" "$t/run" "$t/tmp" "$t/mnt"
 chmod 1777 "$t/tmp"
 cp "$kernel" "$t/boot/gibux.elf"
 install -m 755 "$here/live/gibux-install" "$t/usr/sbin/gibux-install"
+usbhid=${USBHID:-$here/../drivers/build/usbhid}
+gate=
+if [[ -x $usbhid ]]; then
+  install -m 755 "$usbhid" "$t/usr/sbin/usbhid"
+  gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff"
+fi
 ln -sf /sbin/init "$t/init"
 cat > "$t/etc/inittab" <<'EOF'
 ::sysinit:/etc/rc.live
 tty1::respawn:/bin/login -f root
+::respawn:/usr/sbin/usbhid -w
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r
 EOF
@@ -74,5 +84,6 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
     "$t/lib/apk/db/installed" | sort
 } > "$t/usr/share/gibux/SOURCES"
 python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
-"$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" > /dev/null
+[[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"
+"$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" "$gate" > /dev/null
 ls -la "$out"

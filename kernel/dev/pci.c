@@ -43,14 +43,18 @@ static void fill(struct pci_dev *out, int bus, int dev, int fn, uint32_t id);
 /* vfio-pci.ids=: devices kept from the kernel's drivers, for the device
    gate (dev/vfio.c); the finders below never return them */
 #define NRESERVE 8
-static uint32_t reserved_ids[NRESERVE];         /* device << 16 | vendor */
+#define ANY 0xFFFFFFFFu
+/* vfio-pci.ids= entries, as Linux's vfio-pci takes them: each field
+   ANY (ffffffff) for any; class compared under its mask */
+static struct { uint32_t vendor, device, subvendor, subdevice, class, mask; } reserved_ids[NRESERVE];
 static int nreserved;
 
-static int hex4(const char *s, uint16_t *v)
+/* up to 8 hex digits; how many */
+static int hex(const char *s, uint32_t *v)
 {
     uint32_t x = 0;
     int i = 0;
-    for (; i < 4; i++) {
+    for (; i < 8; i++) {
         char c = s[i];
         int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
                 c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
@@ -58,23 +62,42 @@ static int hex4(const char *s, uint16_t *v)
             break;
         x = x * 16 + (uint32_t)d;
     }
-    *v = (uint16_t)x;
+    *v = x;
     return i;
 }
 
-/* "VVVV:DDDD[,VVVV:DDDD...]"; -1: not understood */
+/* "VENDOR:DEVICE[:SUBVENDOR[:SUBDEVICE[:CLASS[:CLASS_MASK]]]][,...]", hex;
+   ffffffff for any (e.g. ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,
+   every xHCI controller); -1: not understood */
 int pci_reserve_ids(const char *s)
 {
     while (*s) {
-        uint16_t v, d;
-        int n = hex4(s, &v);
-        if (n == 0 || s[n] != ':')
+        if (nreserved == NRESERVE)
             return -1;
-        s += n + 1;
-        if ((n = hex4(s, &d)) == 0 || nreserved == NRESERVE)
+        uint32_t f[6] = { ANY, ANY, ANY, ANY, 0, 0 };
+        int k = 0;
+        for (; k < 6; k++) {
+            int n = hex(s, &f[k]);
+            if (n == 0)
+                return -1;
+            s += n;
+            if (*s != ':')
+                break;
+            s++;
+        }
+        if (k < 1 || k == 6)
             return -1;
-        s += n;
-        reserved_ids[nreserved++] = (uint32_t)d << 16 | v;
+        if (f[0] != ANY)
+            f[0] &= 0xFFFF;
+        if (f[1] != ANY)
+            f[1] &= 0xFFFF;
+        reserved_ids[nreserved].vendor = f[0];
+        reserved_ids[nreserved].device = f[1];
+        reserved_ids[nreserved].subvendor = f[2];
+        reserved_ids[nreserved].subdevice = f[3];
+        reserved_ids[nreserved].class = f[4];
+        reserved_ids[nreserved].mask = f[5];
+        nreserved++;
         if (*s == ',')
             s++;
         else if (*s)
@@ -83,11 +106,19 @@ int pci_reserve_ids(const char *s)
     return 0;
 }
 
-static int reserved(uint32_t id)
+static int field_is(uint32_t want, uint32_t have) { return want == ANY || want == have; }
+
+static int reserved(int bus, int dev, int fn, uint32_t id)
 {
-    for (int i = 0; i < nreserved; i++)
-        if (reserved_ids[i] == id)
+    for (int i = 0; i < nreserved; i++) {
+        if (!field_is(reserved_ids[i].vendor, id & 0xFFFF) || !field_is(reserved_ids[i].device, id >> 16))
+            continue;
+        uint32_t sub = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x2C);
+        uint32_t cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
+        if (field_is(reserved_ids[i].subvendor, sub & 0xFFFF) && field_is(reserved_ids[i].subdevice, sub >> 16)
+            && ((cls ^ reserved_ids[i].class) & reserved_ids[i].mask) == 0)
             return 1;
+    }
     return 0;
 }
 
@@ -105,7 +136,7 @@ int pci_find_reserved(int nth, struct pci_dev *out)
                         break;
                     continue;
                 }
-                if (reserved(id) && nth-- == 0) {
+                if (reserved(bus, dev, fn, id) && nth-- == 0) {
                     fill(out, bus, dev, fn, id);
                     return 0;
                 }
@@ -143,7 +174,7 @@ int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out)
                     continue;
                 }
                 uint32_t cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
-                if (cls == class_code && !reserved(id) && nth-- == 0) {
+                if (cls == class_code && !reserved(bus, dev, fn, id) && nth-- == 0) {
                     fill(out, bus, dev, fn, id);
                     return 0;
                 }
@@ -165,7 +196,7 @@ int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
                         break;          /* no device: no functions */
                     continue;
                 }
-                if ((id & 0xFFFF) == vendor && (id >> 16) == device && !reserved(id) && nth-- == 0) {
+                if ((id & 0xFFFF) == vendor && (id >> 16) == device && !reserved(bus, dev, fn, id) && nth-- == 0) {
                     fill(out, bus, dev, fn, id);
                     return 0;
                 }

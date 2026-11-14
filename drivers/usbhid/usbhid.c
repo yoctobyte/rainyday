@@ -3,19 +3,26 @@
    interface becomes an input device through /dev/uinput, named as the
    device names itself. Runs on Gibux and on Linux.
 
-   usbhid [-v] [GROUP]   (default: the first /dev/vfio group there is)
+   usbhid [-v] [-w] [GROUP]
+   GROUP: /dev/vfio/N or noiommu-N; default: the first xHCI controller
+   (class 0c0330) in /dev/vfio that nobody else holds.
+   -v: the HID fields found, and each report. -w: run under init's
+   respawn: with no controller, wait for ever instead of exiting (and
+   after a failure, wait 5 s before exiting).
    SIGTERM or SIGINT: stop the controller, remove the devices, exit. */
 #define _GNU_SOURCE
 #include "../lib/uinputdev.h"
 #include "../lib/vfiodev.h"
 #include "hid.h"
 #include "xhci.h"
+#include <dirent.h>
 #include <errno.h>
 #include <linux/input-event-codes.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_IFACES 4
 
@@ -130,22 +137,63 @@ static void detach(struct xhci *x, struct usbdev *u)
     usbdev_set_priv(u, 0);
 }
 
+/* the first xHCI controller in /dev/vfio that we can have */
+static struct vfiodev *find_xhci(const char **why)
+{
+    DIR *dir = opendir("/dev/vfio");
+    struct dirent *e;
+    struct vfiodev *d = 0;
+    *why = "no xHCI controller in /dev/vfio";
+    while (dir && !d && (e = readdir(dir))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "vfio"))
+            continue;
+        char path[300];
+        snprintf(path, sizeof path, "/dev/vfio/%s", e->d_name);
+        const char *w;
+        if (!(d = vfiodev_open(path, 0, &w)))
+            continue;
+        if (vfiodev_cfg_read32(d, 8) >> 8 != 0x0C0330) {
+            vfiodev_close(d);
+            d = 0;
+        }
+    }
+    if (dir)
+        closedir(dir);
+    errno = d ? 0 : ENODEV;
+    return d;
+}
+
+static int wait_mode;
+
+static int fail(void)
+{
+    if (wait_mode)
+        sleep(5);                       /* (init respawns us: not too fast) */
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
     const char *why = "";
-    if (argc > 1 && !strcmp(argv[1], "-v"))
-        verbose = 1, argc--, argv++;
-    struct vfiodev *d = vfiodev_open(argc > 1 ? argv[1] : 0, 0, &why);
+    for (; argc > 1 && argv[1][0] == '-'; argc--, argv++)
+        if (!strcmp(argv[1], "-v"))
+            verbose = 1;
+        else if (!strcmp(argv[1], "-w"))
+            wait_mode = 1;
+    struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_xhci(&why);
     if (!d) {
+        if (wait_mode && errno == ENODEV)
+            for (;;)
+                pause();                /* nothing to drive on this machine */
         fprintf(stderr, "usbhid: no device: %s: %s\n", why, strerror(errno));
-        return 1;
+        return fail();
     }
     static const struct xhci_ops ops = { attach, report, detach };
     struct xhci *x = xhci_open(d, &ops, &why);
     if (!x) {
         fprintf(stderr, "usbhid: %s: the controller: %s\n", vfiodev_name(d), why);
-        return 1;
+        return fail();
     }
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -161,5 +209,5 @@ int main(int argc, char **argv)
         }
     xhci_stop(x);
     vfiodev_close(d);
-    return r;
+    return r ? fail() : 0;
 }
