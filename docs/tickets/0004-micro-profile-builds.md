@@ -10,3 +10,24 @@ pxx gaps go to a pxx session (lockstep).
 
 Done when: the regression builds `micro` with both compilers, warnings
 clean.
+
+## First measurement (2026-11-14)
+
+Tools on plexus: Espressif's gcc 15.2 for Xtensa (`xtensa-esp32s3-elf-gcc`)
+and RISC-V (`riscv32-esp-elf-gcc`) in `~/.espressif/tools`, and
+Espressif's QEMU for both (a later boot test). pxx: `--target=xtensa`
+and `--target=riscv32`.
+
+A syntax-only pass of every portable `.c` file with the ESP32-S3 gcc
+(`-Wall -Wextra`, the x86 `asm/` headers standing in): no errors, 652
+warnings.
+
+- 518 casts between pointers and integers of another size: user
+  addresses carried as `uint64_t` (system call arguments, `user_ok`,
+  copy-in and copy-out). Linux carries them as `unsigned long`; so
+  should Gibux (pointer-sized on both).
+- 130 `printf` formats (`%lu` with `uint64_t`, and the like).
+- 2 shifts wider than the type.
+
+By file: `syscall.c` 324, `fs/procfs.c` 177, `net/socket.c` 55,
+`proc.c` 40, `mm.h` 32, then a long tail of under 30 each.

@@ -4,6 +4,7 @@
 #define GIBUX_BLK_H
 
 #include <stdint.h>
+#include "config.h"
 
 #define BLK_MAX_SECTORS 128             /* 64 KiB per request */
 #define VD_MAJOR        254             /* vda, vdb, ...: 16 minors each */
@@ -35,9 +36,21 @@ struct blkdev *blk_named(const char *name);     /* "vda" or "/dev/vda"; 0: none 
 struct blkdev *blk_nth(int i);                  /* in the order added; 0 past the last */
 struct blkdev *blk_by_uuid(const char *uuid);   /* the one with that ext2/3/4 UUID; 0: none */
 int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write);
+#ifdef CONFIG_VIRTIO
 int virtio_blk_init(void);                      /* the disks found: vda, vdb, ... */
+#else
+static inline int virtio_blk_init(void) { return 0; }
+#endif
+#ifdef CONFIG_AHCI
 int ahci_init(void);                            /* the SATA disks found: sda, sdb, ... */
+#else
+static inline int ahci_init(void) { return 0; }
+#endif
+#ifdef CONFIG_NVME
 int nvme_init(void);                            /* the NVMe namespaces found: nvme0n1, ... */
+#else
+static inline int nvme_init(void) { return 0; }
+#endif
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */

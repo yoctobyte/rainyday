@@ -15,6 +15,8 @@
 #include "../mm.h"
 #include "../dev/dma.h"
 #include "asm/io.h"
+#include "asm/barrier.h"
+#include "asm/cpu.h"
 
 #define INTEL 0x8086
 static const uint16_t models[] = {
@@ -107,16 +109,11 @@ static void wr(int off, uint32_t v)
     writel(v, regs + off);
 }
 
-static inline void barrier(void)
-{
-    __asm__ volatile ("" : : : "memory");
-}
-
 static void delay_us(uint64_t us)
 {
     uint64_t until = clock_ns() + us * 1000;
     while (clock_ns() < until)
-        __asm__ volatile ("pause");
+        cpu_relax();
 }
 
 /* a word of the EEPROM (where the MAC address is kept) */
@@ -148,7 +145,7 @@ static void rx_frames(void)
             net_rx(rxbuf[rx_next], len);
         }
         d->status = 0;
-        barrier();
+        dma_wmb();
         wr(RDT, rx_next);               /* the card may fill it again */
         rx_next = (rx_next + 1) % NRX;
     }
@@ -176,7 +173,7 @@ static int e1000_send(const void *frame, size_t len)
     d->special = 0;
     d->status = 0;
     d->cmd = TX_EOP | TX_IFCS | TX_RS;
-    barrier();
+    dma_wmb();
     tx_tail = (tx_tail + 1) % NTX;
     wr(TDT, tx_tail);
     netif.tx_packets++;

@@ -4,6 +4,7 @@
 #define GIBUX_DEV_PCI_H
 
 #include <stdint.h>
+#include "config.h"
 
 struct pci_dev {
     uint8_t bus, dev, fn;
@@ -11,6 +12,7 @@ struct pci_dev {
     uint8_t irq;                /* the legacy interrupt line (PIC) */
 };
 
+#ifdef CONFIG_PCI
 int pci_present(void);                    /* 0: no PCI bus (or pci=off) */
 void pci_disable(void);
 uint32_t pci_read32(const struct pci_dev *d, uint8_t off);
@@ -25,5 +27,22 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void));   /* MSI if it can, else
 uint32_t pci_bar(const struct pci_dev *d, int n);
 uint64_t pci_bar_addr(const struct pci_dev *d, int n);   /* a memory BAR, 64-bit ones whole; 0: I/O or none */
 int pci_msix(const struct pci_dev *d, void (*fn)(void));   /* MSI-X entry 0 to fn; 1: on */
+
+#else   /* no PCI: nothing is ever found */
+static inline int pci_present(void) { return 0; }
+static inline void pci_disable(void) {}
+static inline uint32_t pci_read32(const struct pci_dev *d, uint8_t off) { (void)d; (void)off; return 0xFFFFFFFFu; }
+static inline void pci_write32(const struct pci_dev *d, uint8_t off, uint32_t v) { (void)d; (void)off; (void)v; }
+static inline int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out) { (void)vendor; (void)device; (void)out; return -1; }
+static inline int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out) { (void)vendor; (void)device; (void)nth; (void)out; return -1; }
+static inline int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out) { (void)class_code; (void)nth; (void)out; return -1; }
+static inline void pci_enable_io_and_dma(const struct pci_dev *d) { (void)d; }
+static inline void pci_enable_mem_and_dma(const struct pci_dev *d) { (void)d; }
+static inline int pci_cap(const struct pci_dev *d, uint8_t id) { (void)d; (void)id; return 0; }
+static inline int pci_irq(const struct pci_dev *d, void (*fn)(void)) { (void)d; (void)fn; return -1; }
+static inline uint32_t pci_bar(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
+static inline uint64_t pci_bar_addr(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
+static inline int pci_msix(const struct pci_dev *d, void (*fn)(void)) { (void)d; (void)fn; return 0; }
+#endif
 
 #endif

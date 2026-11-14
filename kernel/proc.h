@@ -3,6 +3,7 @@
 #define GIBUX_PROC_H
 
 #include <stdint.h>
+#include "config.h"
 #include <stddef.h>
 #include "fs.h"
 
@@ -376,12 +377,21 @@ void ptrace_exit(struct proc *p, int wstatus);
 void ptrace_exec(int old_tid);
 /* seccomp.c */
 struct sfilter;
+#ifdef CONFIG_SECCOMP
 void seccomp_fork(struct proc *c, struct proc *p);
 void seccomp_release(struct proc *p);
 int seccomp_count(struct proc *p);
 int seccomp_enter(struct trapframe *tf);
 long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs);
 long seccomp_prctl(uint64_t mode, uint64_t prog);
+#else   /* as Linux without CONFIG_SECCOMP: the calls answer EINVAL */
+static inline void seccomp_fork(struct proc *c, struct proc *p) { (void)c; (void)p; }
+static inline void seccomp_release(struct proc *p) { (void)p; }
+static inline int seccomp_count(struct proc *p) { (void)p; return 0; }
+static inline int seccomp_enter(struct trapframe *tf) { (void)tf; return 0; }
+static inline long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs) { (void)op; (void)flags; (void)uargs; return -22; }   /* EINVAL */
+static inline long seccomp_prctl(uint64_t mode, uint64_t prog) { (void)mode; (void)prog; return -22; }   /* EINVAL */
+#endif
 /* mqueue.c */
 struct file;
 struct inode;

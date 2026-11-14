@@ -1,0 +1,10 @@
+# Profile pc: an x86-64 PC or virtual machine. Every unit on.
+# A unit is on with "y"; anything else (or absent) leaves it out.
+ARCH            := x86_64
+CONFIG_SCREEN   := y    # the console on the screen (framebuffer or VGA text) and the PS/2 keyboard
+CONFIG_PCI      := y    # PCI devices (needed by AHCI, NVMe, e1000; virtio uses it when there)
+CONFIG_VIRTIO   := y    # virtio disks and network (PCI and MMIO transports)
+CONFIG_AHCI     := y    # SATA disks
+CONFIG_NVME     := y    # NVMe disks
+CONFIG_E1000    := y    # Intel e1000/e1000e network
+CONFIG_SECCOMP  := y    # seccomp(2), PR_SET_SECCOMP

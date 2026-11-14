@@ -9,6 +9,8 @@
 #include "../mm.h"
 #include "../dev/dma.h"
 #include "asm/io.h"
+#include "asm/barrier.h"
+#include "asm/cpu.h"
 
 #define F_MAC              (1u << 5)
 #define F_ANY_LAYOUT       (1u << 27)
@@ -27,12 +29,6 @@ static int up;
    buffers), 12 on a 1.x one (num_buffers is always there) */
 static unsigned hdrlen;
 
-
-static inline void barrier(void)
-{
-    __asm__ volatile ("" : : : "memory");
-}
-
 static void rx_post(uint16_t id)
 {
     rxq.desc[id].addr = dma_addr(rxbuf[id]);
@@ -40,7 +36,7 @@ static void rx_post(uint16_t id)
     rxq.desc[id].flags = VQ_WRITE;
     uint16_t idx = rxq.avail[1];
     rxq.avail[2 + idx % rxq.size] = id;
-    barrier();
+    dma_wmb();
     rxq.avail[1] = (uint16_t)(idx + 1);
 }
 
@@ -101,7 +97,7 @@ static int virtio_send(const void *frame, size_t len)
     txq.desc[id].flags = 0;
     uint16_t idx = txq.avail[1];
     txq.avail[2 + idx % txq.size] = id;
-    barrier();
+    dma_wmb();
     txq.avail[1] = (uint16_t)(idx + 1);
     vio_kick(&vio, &txq);
     netif.tx_packets++;

@@ -17,6 +17,8 @@
 #include "../mm.h"
 #include "dma.h"
 #include "asm/io.h"
+#include "asm/barrier.h"
+#include "asm/cpu.h"
 #include "../fs.h"
 #include "asm/clock.h"
 
@@ -104,11 +106,6 @@ struct sd {
 static struct sd sds[NSD];
 static int nsd;
 
-static inline void barrier(void)
-{
-    __asm__ volatile ("" : : : "memory");
-}
-
 static uint32_t rd(volatile uint8_t *base, int off)
 {
     return readl(base + off);
@@ -127,7 +124,7 @@ static int wait_reg(volatile uint8_t *base, int off, uint32_t mask, uint32_t wan
             return 0;
         if (clock_ns() > until)
             return -1;
-        __asm__ volatile ("pause");
+        cpu_relax();
     }
 }
 
@@ -176,7 +173,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     h->prdbc = 0;
     h->ctba = (uint32_t)ta;
     h->ctbau = (uint32_t)(ta >> 32);
-    barrier();
+    dma_wmb();
     if (wait_reg(s->port, P_TFD, TFD_BSY | TFD_DRQ, 0, 1000) < 0)
         return -EIO;
     wr(s->port, P_IS, 0xFFFFFFFFu);
@@ -196,7 +193,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         if (current && current->state == P_RUNNING && s->irq)
             sleep_nointr(&s->done_chan);        /* the interrupt wakes us */
         else
-            __asm__ volatile ("pause");
+            cpu_relax();
     }
     uint32_t is = rd(s->port, P_IS), tfd = rd(s->port, P_TFD);
     if ((is & IS_ERRORS) || (tfd & TFD_ERR)) {

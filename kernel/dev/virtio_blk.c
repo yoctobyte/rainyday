@@ -14,6 +14,8 @@
 #include "../mm.h"
 #include "dma.h"
 #include "asm/io.h"
+#include "asm/barrier.h"
+#include "asm/cpu.h"
 #include "../fs.h"
 
 #define F_RO               (1u << 5)
@@ -47,12 +49,6 @@ struct vd {
 
 static struct vd vds[NVD] __attribute__((aligned(4096)));
 static int nvd;
-
-
-static inline void barrier(void)
-{
-    __asm__ volatile ("" : : : "memory");
-}
 
 static uint16_t used_idx(struct vd *v)
 {
@@ -97,15 +93,16 @@ static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     desc[2].next = 0;
     uint16_t idx = v->q.avail[1];
     v->q.avail[2 + idx % v->q.size] = 0;
-    barrier();
+    dma_wmb();
     v->q.avail[1] = (uint16_t)(idx + 1);
     vio_kick(&v->vio, &v->q);
     while (used_idx(v) == v->q.last_used) {
         if (current && current->state == P_RUNNING)
             sleep_nointr(&v->done_chan);        /* the interrupt wakes us */
         else
-            barrier();
+            cpu_relax();
     }
+    dma_rmb();
     v->q.last_used++;
     int r = v->status == 0 ? 0 : -EIO;
     if (r == 0 && !write)

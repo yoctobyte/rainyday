@@ -9,6 +9,12 @@ static inline void irq_enable_and_halt(void)  /* wait for an interrupt, then mas
     __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");
 }
 
+/* in a busy-wait loop: tell the CPU (and keep the compiler re-reading) */
+static inline void cpu_relax(void)
+{
+    __asm__ volatile ("pause" : : : "memory");
+}
+
 /* A thread's TLS pointers: x86-64 keeps them in the FS and GS base
    registers (MSRs 0xC0000100 and 0xC0000101). */
 static inline uint64_t cpu_fs_base(void)

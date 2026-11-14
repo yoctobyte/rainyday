@@ -8,6 +8,7 @@
 #ifndef GIBUX_VIRTIO_H
 #define GIBUX_VIRTIO_H
 #include <stdint.h>
+#include "config.h"
 #include "pci.h"
 
 #define VIRTIO_VENDOR 0x1AF4
@@ -50,7 +51,11 @@ int vio_open(struct vio *v, const struct pci_dev *d);
 int vio_open_mmio(struct vio *v, int type, int nth);
 /* virtio_mmio.device=SIZE@BASE:IRQ[:ID] from the command line (as
    Linux's); -1: not understood */
+#ifdef CONFIG_VIRTIO
 int virtio_mmio_param(const char *s);
+#else
+static inline int virtio_mmio_param(const char *s) { (void)s; return -1; }
+#endif
 /* where it is, for messages: "0:3.0" or "mmio 0xd0000000" */
 void vio_where(struct vio *v, char *buf, int n);
 /* the features it offers; take those of want it has (version 1 added on a

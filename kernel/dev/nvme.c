@@ -18,6 +18,8 @@
 #include "../mm.h"
 #include "dma.h"
 #include "asm/io.h"
+#include "asm/barrier.h"
+#include "asm/cpu.h"
 #include "../fs.h"
 #include "asm/clock.h"
 
@@ -107,11 +109,6 @@ static int nctrl;
 static struct ns nss[NNS];
 static int nns;
 
-static inline void barrier(void)
-{
-    __asm__ volatile ("" : : : "memory");
-}
-
 static uint32_t rd(struct ctrl *c, int off)
 {
     return readl(c->regs + off);
@@ -136,7 +133,7 @@ static int wait_csts(struct ctrl *c, uint32_t mask, uint32_t want)
             return 0;
         if (s == 0xFFFFFFFFu || clock_ns() > until)
             return -1;
-        __asm__ volatile ("pause");
+        cpu_relax();
     }
 }
 
@@ -164,7 +161,7 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     e->cdw0 = (e->cdw0 & 0xFFFF) | (uint32_t)++q->cid << 16;
     q->sq[q->sq_tail] = *e;
     q->sq_tail = (uint16_t)((q->sq_tail + 1) % QSIZE);
-    barrier();
+    dma_wmb();
     wr(c, DOORBELLS + (2 * q->qid) * (int)c->dstrd, q->sq_tail);
     if (c->pin)                         /* (its line: unmasked once the command is in) */
         wr(c, R_INTMC, 1);
@@ -178,9 +175,9 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
         if (may_sleep && c->irq && current && current->state == P_RUNNING)
             sleep_nointr(&c->done_chan);        /* the interrupt wakes us */
         else
-            __asm__ volatile ("pause");
+            cpu_relax();
     }
-    barrier();
+    dma_rmb();
     struct cqe done = q->cq[q->cq_head];
     q->cq_head = (uint16_t)((q->cq_head + 1) % QSIZE);
     if (q->cq_head == 0)

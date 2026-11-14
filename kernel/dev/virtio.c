@@ -6,6 +6,8 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "asm/io.h"
+#include "asm/barrier.h"
+#include "asm/cpu.h"
 #include "asm/irq.h"
 #include "../mm.h"
 #include "dma.h"
@@ -130,11 +132,6 @@ void vio_where(struct vio *v, char *buf, int n)
         ksnprintf(buf, (size_t)n, "%d:%d.%d", v->pci.bus, v->pci.dev, v->pci.fn);
 }
 
-static inline void barrier(void)
-{
-    __asm__ volatile ("" : : : "memory");
-}
-
 static uint8_t  c8(struct vio *v, int o)  { return readb(v->common + o); }
 static uint16_t c16(struct vio *v, int o) { return readw(v->common + o); }
 static uint32_t c32(struct vio *v, int o) { return readl(v->common + o); }
@@ -232,7 +229,7 @@ int vio_open(struct vio *v, const struct pci_dev *d)
     set_status(v, 0);                                  /* reset */
     if (!v->io)
         for (int i = 0; i < 100000 && c8(v, C_STATUS); i++)
-            __asm__ volatile ("pause");
+            cpu_relax();
     set_status(v, S_ACK);
     set_status(v, S_ACK | S_DRIVER);
     return 0;
@@ -267,7 +264,7 @@ int vio_open_mmio(struct vio *v, int type, int nth)
         v->gsi = mmio_devs[i].gsi;
         set_status(v, 0);
         for (int k = 0; k < 100000 && m32(v, M_STATUS); k++)
-            __asm__ volatile ("pause");
+            cpu_relax();
         set_status(v, S_ACK);
         set_status(v, S_ACK | S_DRIVER);
         return 0;
@@ -387,7 +384,7 @@ void vio_ready(struct vio *v)
 
 void vio_kick(struct vio *v, struct vq *q)
 {
-    barrier();
+    dma_wmb();
     if (v->mmio)
         mw32(v, M_Q_NOTIFY, q->index);
     else if (v->io)

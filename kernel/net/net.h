@@ -6,6 +6,7 @@
 #define GIBUX_NET_H
 
 #include <stdint.h>
+#include "config.h"
 #include <stddef.h>
 
 #define ETH_MTU   1500
@@ -43,8 +44,16 @@ struct netif {
 extern struct netif netif;
 
 /* the drivers: each fills in netif (mac, send) for the card it found */
+#ifdef CONFIG_VIRTIO
 int virtio_net_init(void);
+#else
+static inline int virtio_net_init(void) { return -1; }   /* (no such card) */
+#endif
+#ifdef CONFIG_E1000
 int e1000_init(void);
+#else
+static inline int e1000_init(void) { return -1; }   /* (no such card) */
+#endif
 
 /* the stack (net.c) */
 void net_init(void);
