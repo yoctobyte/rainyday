@@ -68,11 +68,19 @@ now fixed: EVIOCGKEY/LED/SND/SW drop that type's queued events for the
 reader, as Linux does.
 
 Open:
-- High-speed hubs are written (transaction translator slot and port,
-  TT think time) but untested, since QEMU's usb-hub is full speed.
-  Hubs themselves work: `HUB=1` puts the keyboard and tablet behind
-  one. Hotplug on a hub port, and pulling out the hub with its devices,
-  both work.
+- High-speed hubs are written but cannot be run here: QEMU (10.2) has only
+  a full-speed usb-hub, and usb-host passes devices, not hubs. Reviewed
+  against xHCI 1.2 section 6.2.2 and USB 2.0 sections 11.23.2.1 and
+  11.24.2.7 (2026-11-14): the route string nibble per tier, the speed IDs,
+  the Hub flag and port count, the translator (parent hub slot and port)
+  set only for a full/low-speed device under a high-speed hub and
+  inherited below it, the TT think time from wHubCharacteristics 6:5 on
+  high-speed hub slots only, and the hub configured before its ports are
+  powered. Multi-TT is not used (the MTT flag stays clear: one TT per hub,
+  which is allowed, only slower). Needs a real high-speed hub on hardware.
+  Full-speed hubs work: `HUB=1` puts the keyboard and tablet behind one.
+  Hotplug on a hub port, and pulling out the hub with its devices, both
+  work.
 - Built with pxx (2026-11-14): `make -C drivers PXX=.../pascal26`
   (build-pxx/) gives a usbhid and a library test that pass everything the
   gcc builds do (hub, hotplug, uid 150 under seccomp, kill and restart,
