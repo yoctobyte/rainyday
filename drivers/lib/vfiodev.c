@@ -14,10 +14,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#ifndef MAP_HUGETLB
-#define MAP_HUGETLB 0x40000
-#endif
-
 #define CHUNK  (2u << 20)               /* DMA memory comes in 2 MiB pieces */
 #define NCHUNK 32
 #define UNIT   64                       /* allocated in 64-byte units */

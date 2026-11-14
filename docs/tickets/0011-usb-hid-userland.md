@@ -73,13 +73,15 @@ Open:
   Hubs themselves work: `HUB=1` puts the keyboard and tablet behind
   one. Hotplug on a hub port, and pulling out the hub with its devices,
   both work.
-- Building with pxx: `make -C drivers PXX=.../pascal26` builds both
-  programs (build-pxx/), but they do not run yet: pxx's C library has
-  mmap as a stub (no file or device mappings, flags ignored), poll that
-  reports everything ready, and pread/pwrite by seeking. Asked of pxx
-  (2026-11-14). Its Linux UAPI headers come from the host's /usr/include
-  (asked too). Found on the way, in the kernel, both fixed: a device
-  reset's 100 ms wait spun forever when the exiting process had a signal
-  pending (the parent's kill), and kill() of an unreaped child said ESRCH.
+- Built with pxx (2026-11-14): `make -C drivers PXX=.../pascal26`
+  (build-pxx/) gives a usbhid and a library test that pass everything the
+  gcc builds do (hub, hotplug, uid 150 under seccomp, kill and restart,
+  VT-d with interrupt remapping; `DRIVERS=build-pxx` for usbtest and
+  vfiotest). Needs pxx >= 4225bfacc1: before it, its C library's mmap was
+  a stub (no device mappings, flags dropped) and pread/pwrite were seeks.
+  Its Linux UAPI headers still come from the host's /usr/include (asked).
+  Found on the way, in the kernel, both fixed: a device reset's 100 ms
+  wait spun forever when the exiting process had a signal pending (the
+  parent's kill), and kill() of an unreaped child said ESRCH.
 - Mass storage, sound and the rest of USB: through rump, with the spike
   as the starting point (`docs/rump-usb.md`).
