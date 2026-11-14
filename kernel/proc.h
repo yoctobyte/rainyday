@@ -107,6 +107,7 @@ struct mm {
     int refs;
     uint64_t auxv[48];          /* the auxiliary vector exec gave it (/proc/PID/auxv) */
     int auxv_words;
+    uint64_t env_start, env_end;  /* its environment strings (/proc/PID/environ) */
     uint64_t pml4;              /* physical */
     struct vma *vmas;
     struct vma *heap;           /* the brk region, grown by brk() */

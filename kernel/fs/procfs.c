@@ -412,6 +412,20 @@ static long gen_pid_auxv(struct inode *ip, char *buf, size_t n)
     return (long)k;
 }
 
+/* /proc/<pid>/environ: the environment its program was started with (as
+   its stack holds it now), for those who may trace it */
+static long gen_pid_environ(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p || p->state == P_ZOMBIE || !p->mm || !ptrace_may_access(p))
+        return 0;
+    uint64_t k = p->mm->env_end - p->mm->env_start;
+    if (k > n)
+        k = n;
+    long r = k ? uvm_access(p, p->mm->env_start, buf, k, 0, 1) : 0;
+    return r < 0 ? 0 : r;
+}
+
 /* the regions, lowest first: range, rwxp/s, file offset, dev, inode, name */
 static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
 {
@@ -893,11 +907,12 @@ void procfs_init(void)
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
-                                         "pagemap" };
+                                         "pagemap", "environ" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
 #define PAGEMAP_FILE 13
+#define ENVIRON_FILE 14
 
 /* /proc/<pid>/mem: the process's memory, at the offset that is its address,
    for those who may trace it; writes go through as a debugger's do (to
@@ -1019,6 +1034,10 @@ static void add_entries(struct proc *p)
         }
         if (i == AUXV_FILE) {
             mkgen(path, S_IFREG | 0400, gen_pid_auxv, p->pid);
+            continue;
+        }
+        if (i == ENVIRON_FILE) {
+            mkgen(path, S_IFREG | 0400, gen_pid_environ, p->pid);
             continue;
         }
         if (i == PAGEMAP_FILE) {

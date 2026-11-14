@@ -2,7 +2,7 @@
    resolve flags, fchmodat2, creat, utime, the old getdents, readahead,
    fadvise, sync_file_range, sendmmsg/recvmmsg, kcmp, get_robust_list and
    robust mutexes whose owner dies (a thread, and a process sharing one),
-   renameat and linkat between two directory descriptors.
+   renameat and linkat between two directory descriptors, /proc/self/environ.
    Prints "misctest: ok".   misctest [DIR] (default /tmp) */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -48,8 +48,33 @@ static void *die_holding(void *arg)
     return 0;                           /* and the thread ends, holding it */
 }
 
+/* /proc/self/environ: the environment execve gave, NUL-separated */
+static int environ_child(void)
+{
+    char buf[64];
+    int fd = open("/proc/self/environ", O_RDONLY);
+    ssize_t n = fd < 0 ? -1 : read(fd, buf, sizeof buf);
+    return !(n == 18 && !memcmp(buf, "A=1\0GIBUX_ENV=yes\0", 18));
+}
+
+static void environ_test(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *args[] = { "misctest", "--environ", 0 }, *env[] = { "A=1", "GIBUX_ENV=yes", 0 };
+        execve("/proc/self/exe", args, env);
+        _exit(2);
+    }
+    int st = -1;
+    waitpid(pid, &st, 0);
+    check("/proc/self/environ", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--environ"))
+        return environ_child();
+    environ_test();
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[256], path[300], link[300], sub[300];
     snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());

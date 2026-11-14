@@ -332,6 +332,8 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         r = copy_out(p, sp, envp[i], n);
         envp_va[i] = sp;
     }
+    p->mm->env_start = sp;
+    p->mm->env_end = execfn_va;
     for (int i = argc - 1; i >= 0 && r == 0; i--) {
         size_t n = strlen(argv[i]) + 1;
         sp -= n;
