@@ -104,7 +104,7 @@ the root filesystem), the console (boot framebuffer, `/dev/fb0`),
 interrupts, DMA, the IOMMU, and the device gate. GPU drivers, when they
 come, are kernel code.
 
-**In userland**, where possible: a driver is a process that gets its
+**In userland**, where possible (the whole idea: `docs/userland-drivers.md`): a driver is a process that gets its
 device through the **device gate** (a VFIO-style interface: the device's
 registers mapped, memory it may DMA into, its interrupts as an eventfd)
 and hands its results back through Linux's existing interfaces: `uinput`

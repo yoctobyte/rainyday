@@ -1,0 +1,129 @@
+# Userland drivers: a monolithic kernel with its drivers outside
+
+Gibux is a monolithic kernel for programs and a microkernel for drivers.
+Since this is the reverse of what a microkernel does, it is worth being
+clear about what it is and why.
+
+## The idea
+
+A **microkernel** (MINIX 3, QNX, seL4 systems, Fuchsia's Zircon) moves
+almost everything out of the kernel: filesystems, the network stack,
+process management, drivers. A program's `read()` becomes messages
+between servers. That gives isolation, at the price of IPC on every
+ordinary system call, and a system whose programs are written for it.
+
+A **monolithic kernel** (Linux, the BSDs) keeps all of it in kernel
+space. System calls are cheap and direct, and every driver runs with the
+kernel's full power: a bug in a sound driver can bring down the machine
+or open it to an attacker.
+
+**Gibux splits along a different line:**
+
+| | Where | Why |
+|---|---|---|
+| Processes, memory, scheduler, VFS, filesystems, pipes, sockets, TCP/IP, the system calls | kernel (monolithic) | programs' hot paths: one system call, no IPC; the Linux ABI as it is |
+| What it takes to boot and to reach the machine: the root disk's driver, the console, interrupts, timers, the IOMMU, the device gate | kernel | needed before any process runs, or what keeps the drivers in their place |
+| Everything else: USB, input devices, sound, Wi-Fi, extra NICs and disks, and whatever is reused from NetBSD, FreeBSD or Linux | **processes** | the code with the most bugs and the least review, kept away from the kernel |
+
+A program sees a monolithic Unix (Linux) kernel. The hardware sees, for
+most of its devices, a microkernel's arrangement.
+
+## How a driver process works
+
+```
+            hardware                       the rest of the system
+   ┌──────────────────────┐          ┌──────────────────────────────┐
+   │ registers  DMA  IRQs │          │ programs: read /dev/input/…, │
+   └──────┬───────▲───┬───┘          │ a network interface, a disk  │
+          │       │   │              └──────────────▲───────────────┘
+   device gate (VFIO)                               │ Linux's own interfaces:
+   BARs mapped, DMA memory,                         │ uinput, tun/tap, NBD/FUSE,
+   interrupts as eventfds                           │ CUSE / ALSA
+          │       │   │                             │
+   ┌──────▼───────┴───▼─────────────────────────────┴───┐
+   │ driver process (its own uid, mount namespace,      │
+   │ seccomp filter): e.g. NetBSD's USB stack via rump   │
+   └────────────────────────────────────────────────────┘
+```
+
+1. **Into the hardware: the device gate.** The kernel hands one PCI
+   device to one process through Linux's VFIO interface
+   (`/dev/vfio/…`): its BARs mapped into the process, its configuration
+   space read and written through the kernel, its interrupts delivered as
+   eventfds, and memory the device may DMA into. A device given to the
+   gate is never touched by a kernel driver. (Ticket 0008.)
+2. **Back into the system: interfaces Linux already has.** A driver does
+   not invent a protocol. Keys and pointer motion go through `uinput` and
+   appear as `/dev/input/eventN`; packets through `tun`/`tap`; blocks
+   through NBD or FUSE; sound through CUSE or an ALSA plugin. Every
+   program that already works with those (a desktop, `ip`, `mount`) works
+   unchanged.
+3. **Walls around it.** Each driver runs as its own user (per class to
+   start: `drv-usb`, `drv-snd`), able to open only its device's gate and
+   the interface it feeds, in its own mount namespace, under seccomp. A
+   crash is a process exiting; the gate resets the device and it can be
+   restarted.
+
+## The IOMMU, and honesty about trust
+
+A device that can DMA can write anywhere in memory unless an IOMMU stops
+it. So:
+
+| | Who may run a driver | What the walls give |
+|---|---|---|
+| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation |
+| No IOMMU (the default) | only trusted driver users (CAP_SYS_RAWIO), and it is logged | crash isolation and least privilege for the code, but not for the device's DMA: as trusted as an in-kernel driver |
+| No IOMMU, strict (`vfio.enable_unsafe_noiommu_mode=0`) | none that use DMA | no userland drivers |
+
+Some trust is inherent, IOMMU or not: a keyboard driver can type
+anything, a disk driver sees the disk.
+
+## Why it is worth doing
+
+- **Reuse without importing risk.** The big driver collections (NetBSD's
+  rump kernels, FreeBSD's drivers, eventually Linux's through a shim) can
+  run as they are, in a process, rather than being merged into the
+  kernel. Licences stay separate too: a GPL driver in its own process is
+  a separate program (`PROVENANCE.md`).
+- **Small kernel, same ABI.** The kernel stays small enough to read and
+  to port to a microcontroller (`docs/design.md`), and nothing changes
+  for programs.
+- **Same code on Linux.** The gate is Linux's VFIO and the way back is
+  Linux's uinput/tun/NBD, so a Gibux driver process can be developed and
+  tested on Linux (with `vfio-pci`) first, and the other way round.
+- **Faults are survivable.** A driver that crashes takes its device with
+  it, not the machine.
+
+## What it costs
+
+- **Latency on the driver's path:** an interrupt becomes an eventfd and a
+  process wakeup; a key or a packet crosses into the kernel once more
+  (uinput, tun). Fine for input, USB, sound and most NICs; not for the
+  root disk (in the kernel) or a 100 GbE card (where DPDK-style
+  polling in the process is the answer anyway).
+- **Booting:** a driver process needs a running system, so whatever the
+  boot needs stays in the kernel.
+- **Without an IOMMU** the isolation is partial (above).
+
+## Prior art
+
+- Linux's **VFIO** and **UIO**, used by DPDK and SPDK for fast NICs and
+  NVMe. Gibux takes its ABI from here: the same interface, used for
+  ordinary drivers rather than special cases.
+- **MINIX 3**, **QNX**, **Fuchsia**: drivers as processes, inside a
+  microkernel.
+- **NetBSD rump kernels** and GNU Hurd's `rumpdisk`: whole NetBSD driver
+  stacks in a process.
+- **L4's DDE** (Device Driver Environment): Linux drivers in user space
+  on L4.
+
+The combination, a monolithic Linux-ABI kernel that runs its
+non-essential drivers as ordinary Linux-API processes, is what Gibux
+tries out.
+
+## Status
+
+- `uinput` and evdev: done (ticket 0007).
+- The device gate, without an IOMMU: in progress (0008).
+- VT-d: next (0010).
+- First driver, USB keyboard and mouse through rump: after those (0011).
