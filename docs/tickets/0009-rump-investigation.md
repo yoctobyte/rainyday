@@ -1,0 +1,13 @@
+# 0009 Investigate NetBSD rump kernels for USB
+
+State: open (research; a written report, no code)
+
+Is rump alive and buildable today (NetBSD-current, buildrump.sh,
+rumprun's state)? What does its host layer (rumpuser) need from Gibux:
+threads, memory, clocks, PCI/DMA/interrupt hypercalls? Can the USB stack
+(xHCI, HID, umass) run as a process over the device gate and feed
+`uinput` / NBD? Licences of every piece. Can pxx compile it (C, GCC
+reference)? Alternatives if not: a FreeBSD USB shim, or our own small
+xHCI with HID boot protocol from the public specifications.
+
+Done when: a report in `docs/` with a recommendation for 0011.
