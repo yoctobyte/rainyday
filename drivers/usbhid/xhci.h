@@ -1,7 +1,7 @@
 /* xhci: a small xHCI host controller driver for a userland process, on a
    PCI device from vfiodev: the controller, its root hub's ports, control
-   transfers and interrupt-IN endpoints. Enough for keyboards, mice and
-   tablets on the root ports (no hubs yet, no bulk or isochronous). */
+   transfers and interrupt-IN endpoints, hubs (up to five deep). Enough for
+   keyboards, mice and tablets (no bulk or isochronous yet). */
 #ifndef XHCI_H
 #define XHCI_H
 

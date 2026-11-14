@@ -7,6 +7,7 @@
 #   tools/usbtest.sh KERNEL.elf BUSYBOX [QEMU ARGS...]
 # make -C drivers first. BUSYBOX needs kill and sleep.
 #   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory)
+#   HUB=1      the keyboard and tablet behind a hub
 #   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
 #   DRIVER_ARGS=...  more for usbhid (e.g. -u 150: as uid 150, under seccomp)
 #   KEEP=1     keep the work directory (console log in it)
@@ -43,12 +44,15 @@ EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
 [[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" >/dev/null
+usb=(-device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab)
+[[ -n ${HUB:-} ]] && usb=(-device usb-hub,bus=xhci.0,port=1,id=uhub -device usb-kbd,bus=xhci.0,port=1.1,id=ukbd
+                          -device usb-tablet,bus=xhci.0,port=1.2,id=utab)
 machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,i8042=off -device intel-iommu,intremap=off)
 timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
-  -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab \
+  -device qemu-xhci,id=xhci "${usb[@]}" \
   -append "${GATE:-vfio-pci.ids=1b36:000d}" "$@" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOF'
 import socket, sys, time, json, os
@@ -82,7 +86,8 @@ for rnd in (1, 2):
     ev({'type': 'btn', 'data': {'down': False, 'button': 'left'}}); time.sleep(0.2)
     if rnd == 1 and os.environ.get('HOTPLUG'):
         time.sleep(1); cmd('device_del', id='utab'); time.sleep(1.5)
-        cmd('device_add', driver='usb-tablet', bus='xhci.0', id='utab2'); time.sleep(1.5)
+        more = {'port': '1.3'} if os.environ.get('HUB') else {}
+        cmd('device_add', driver='usb-tablet', bus='xhci.0', id='utab2', **more); time.sleep(1.5)
 for _ in range(200):
     if b'USB-DONE' in log(): break
     time.sleep(0.1)

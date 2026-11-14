@@ -58,7 +58,11 @@ taken first; no new privileges; seccomp). Kernel-made nodes
 (/dev/input/eventN) are now the kernel's, whoever's uinput made them.
 
 Open:
-- Hubs, and full/low-speed devices behind them (transaction translators).
+- High-speed hubs are written (transaction translator slot and port,
+  TT think time) but untested, since QEMU's usb-hub is full speed.
+  Hubs themselves work: `HUB=1` puts the keyboard and tablet behind
+  one. Hotplug on a hub port, and pulling out the hub with its devices,
+  both work.
 - Building with pxx: its headers lack `<linux/vfio.h>`'s needs, and
   that has been asked.
 - Mass storage, sound and the rest of USB: through rump, with the spike

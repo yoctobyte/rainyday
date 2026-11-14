@@ -13,6 +13,7 @@
 
 #define RING_TRBS 256
 #define MAX_PORTS 64
+#define HUB_PORTS 15                    /* (a hub's ports: at most 15 in a route string's nibble) */
 
 /* TRB types */
 enum {
@@ -38,7 +39,14 @@ struct endpoint {
 
 struct usbdev {
     struct xhci *x;
-    int slot, port, speed, mps0;
+    int slot, port, speed, mps0;        /* port: on its hub, or the root hub's */
+    struct usbdev *parent;              /* its hub; 0: a root port */
+    int root_port, depth;
+    uint32_t route;                     /* the route string: a hub port per nibble */
+    int tt_slot, tt_port;               /* full/low speed behind a high-speed hub: its translator */
+    int hub_ports, hub_dci, hub_tt;     /* a hub: its ports, status-change endpoint, TT think time */
+    uint32_t hub_changed;               /* ports its status endpoint reported */
+    struct usbdev *child[HUB_PORTS + 1];
     uint8_t *in_ctx, *out_ctx;          /* input and device contexts */
     uint64_t in_bus, out_bus;
     struct endpoint ep[32];             /* by DCI; ep[1] the control endpoint */
@@ -64,7 +72,7 @@ struct xhci {
     int cmd_done, cmd_code, cmd_slot;
     struct usbdev *by_slot[256];
     struct usbdev *by_port[MAX_PORTS + 1];
-    int port_changed, dead;
+    int port_changed, hub_work, dead;
     uint8_t *ctl_buf;
     uint64_t ctl_bus;
 };
@@ -175,7 +183,11 @@ static void handle_event(struct xhci *x, volatile uint32_t *e)
             return;
         if (code == CC_SUCCESS || code == CC_SHORT) {
             int got = p->len - (int)(e[2] & 0xFFFFFF);
-            if (x->ops->report && got > 0)
+            if (u->hub_ports && dci == u->hub_dci) {        /* a hub: which ports changed */
+                for (int i = 0; i < got && i < 4; i++)
+                    u->hub_changed |= (uint32_t)p->buf[i] << (8 * i);
+                x->hub_work = 1;
+            } else if (x->ops->report && got > 0)
                 x->ops->report(x, u, dci, p->buf, got);
             ring_put(&p->ring, p->buf_bus, (uint32_t)p->len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
             ring_doorbell(x, u->slot, dci);
@@ -331,6 +343,12 @@ int usbdev_interrupt_in(struct usbdev *u, const uint8_t *epd)
     in_ctrl(u)[1] = 1u << dci | 1;      /* add: the slot and this endpoint */
     memcpy((void *)in_slot(u), u->out_ctx, (size_t)x->csz);
     in_slot(u)[0] = (in_slot(u)[0] & ~(31u << 27)) | (uint32_t)u->max_dci << 27;
+    if (u->hub_ports) {                 /* a hub: the controller schedules through it */
+        in_slot(u)[0] |= 1u << 26;
+        in_slot(u)[1] = (in_slot(u)[1] & 0x00FFFFFFu) | (uint32_t)u->hub_ports << 24;
+        if (u->speed == 3)
+            in_slot(u)[2] = (in_slot(u)[2] & ~(3u << 16)) | (uint32_t)u->hub_tt << 16;
+    }
     volatile uint32_t *c = in_ep(u, dci);
     c[0] = (uint32_t)ep_interval(u, epd[6]) << 16;
     c[1] = 3u << 1 | 7u << 3 | (uint32_t)mps << 16;   /* 3 errors, interrupt IN */
@@ -349,7 +367,10 @@ static void dev_free(struct xhci *x, struct usbdev *u)
 {
     if (!u)
         return;
-    if (x->ops->detach)
+    for (int i = 1; i <= HUB_PORTS; i++)        /* a hub's devices go first */
+        if (u->child[i])
+            dev_free(x, u->child[i]);
+    if (x->ops->detach && !u->hub_ports)
         x->ops->detach(x, u);
     if (u->slot) {
         if (!x->dead)
@@ -357,7 +378,10 @@ static void dev_free(struct xhci *x, struct usbdev *u)
         x->dcbaa[u->slot] = 0;
         x->by_slot[u->slot] = 0;
     }
-    x->by_port[u->port] = 0;
+    if (u->parent)
+        u->parent->child[u->port] = 0;
+    else
+        x->by_port[u->port] = 0;
     for (int i = 0; i < 32; i++) {
         ring_free(x, &u->ep[i].ring);
         if (u->ep[i].buf)
@@ -372,7 +396,11 @@ static void dev_free(struct xhci *x, struct usbdev *u)
 }
 
 /* a device on port p, enabled: its slot, address, descriptors, configuration */
-static void dev_attach(struct xhci *x, int p, int speed)
+static void hub_setup(struct xhci *x, struct usbdev *u);
+
+/* a device on port p of hub (0: the root hub), enabled: its slot, address,
+   descriptors, configuration */
+static void dev_attach(struct xhci *x, struct usbdev *hub, int p, int speed)
 {
     struct usbdev *u = calloc(1, sizeof *u);
     if (!u)
@@ -380,7 +408,23 @@ static void dev_attach(struct xhci *x, int p, int speed)
     u->x = x;
     u->port = p;
     u->speed = speed;
-    x->by_port[p] = u;
+    u->parent = hub;
+    if (hub) {
+        hub->child[p] = u;
+        u->root_port = hub->root_port;
+        u->depth = hub->depth + 1;
+        u->route = hub->route | (uint32_t)(p > 15 ? 15 : p) << (4 * hub->depth);
+        if (speed < 3 && hub->speed == 3) {        /* full/low speed under a high-speed hub */
+            u->tt_slot = hub->slot;
+            u->tt_port = p;
+        } else {
+            u->tt_slot = hub->tt_slot;
+            u->tt_port = hub->tt_port;
+        }
+    } else {
+        x->by_port[p] = u;
+        u->root_port = p;
+    }
     u->in_ctx = vfiodev_dma_alloc(x->d, 4096, 4096, 0, &u->in_bus);
     u->out_ctx = vfiodev_dma_alloc(x->d, 4096, 4096, 0, &u->out_bus);
     if (!u->in_ctx || !u->out_ctx || ring_new(x, &u->ep[1].ring) < 0)
@@ -392,8 +436,9 @@ static void dev_attach(struct xhci *x, int p, int speed)
     x->dcbaa[u->slot] = u->out_bus;
     u->mps0 = speed == 4 ? 512 : speed == 3 ? 64 : 8;
     in_ctrl(u)[1] = 3;                  /* add: slot, control endpoint */
-    in_slot(u)[0] = (uint32_t)speed << 20 | 1u << 27;
-    in_slot(u)[1] = (uint32_t)p << 16;
+    in_slot(u)[0] = u->route | (uint32_t)speed << 20 | 1u << 27;
+    in_slot(u)[1] = (uint32_t)u->root_port << 16;
+    in_slot(u)[2] = (uint32_t)u->tt_slot | (uint32_t)u->tt_port << 8;
     volatile uint32_t *c = in_ep(u, 1);
     c[1] = 3u << 1 | 4u << 3 | (uint32_t)u->mps0 << 16;
     c[2] = (uint32_t)u->ep[1].ring.bus | 1;
@@ -424,12 +469,115 @@ static void dev_attach(struct xhci *x, int p, int speed)
         goto fail;
     if (usbdev_control(u, 0, 9, u->config[5], 0, 0, 0) < 0)     /* SET_CONFIGURATION */
         goto fail;
+    if (u->dev[4] == 9) {               /* a hub */
+        hub_setup(x, u);
+        return;
+    }
     if (x->ops->attach)
         x->ops->attach(x, u);
     return;
 fail:
-    fprintf(stderr, "xhci: port %d: the device did not enumerate\n", p);
+    fprintf(stderr, "xhci: port %d%s: the device did not enumerate\n", p, hub ? " of a hub" : "");
     dev_free(x, u);
+}
+
+/* ---- hubs (USB 2.0 chapter 11): class requests on its ports ---- */
+
+enum { PORT_CONNECTION = 0, PORT_ENABLE = 1, PORT_RESET = 4, PORT_POWER = 8,
+       C_PORT_CONNECTION = 16, C_PORT_ENABLE = 17, C_PORT_SUSPEND = 18, C_PORT_OVER_CURRENT = 19,
+       C_PORT_RESET = 20 };
+
+static int hub_port_status(struct usbdev *h, int port, uint16_t *status, uint16_t *change)
+{
+    uint8_t b[4];
+    if (usbdev_control(h, 0xA3, 0, 0, port, b, 4) < 0)     /* GET_STATUS, port */
+        return -1;
+    *status = (uint16_t)(b[0] | b[1] << 8);
+    *change = (uint16_t)(b[2] | b[3] << 8);
+    return 0;
+}
+
+static void hub_feature(struct usbdev *h, int set, int feature, int port)
+{
+    usbdev_control(h, 0x23, set ? 3 : 1, feature, port, 0, 0);   /* SET_/CLEAR_FEATURE, port */
+}
+
+/* a hub port that changed: its device gone, or a new one reset and attached */
+static void hub_port(struct xhci *x, struct usbdev *h, int port)
+{
+    uint16_t st, ch;
+    if (hub_port_status(h, port, &st, &ch) < 0)
+        return;
+    for (int f = 0; f < 5; f++)
+        if (ch & (1 << f))
+            hub_feature(h, 0, C_PORT_CONNECTION + f, port);
+    if (!(st & 1)) {
+        if (h->child[port])
+            dev_free(x, h->child[port]);
+        return;
+    }
+    if (h->child[port] && !(ch & 1))
+        return;                         /* (the same device) */
+    if (h->child[port])
+        dev_free(x, h->child[port]);    /* (a new one in its place) */
+    if (h->depth >= 4)
+        return;                         /* (five hubs deep: as far as a route string goes) */
+    hub_feature(h, 1, PORT_RESET, port);
+    for (int i = 0; i < 50; i++) {
+        msleep(10);
+        if (hub_port_status(h, port, &st, &ch) < 0)
+            return;
+        if (ch & (1 << (C_PORT_RESET - 16)))
+            break;
+    }
+    hub_feature(h, 0, C_PORT_RESET, port);
+    if (!(st & 1) || !(st & 2))
+        return;                         /* gone, or not enabled */
+    msleep(10);                         /* reset recovery */
+    int speed = st & (1 << 9) ? 2 : st & (1 << 10) ? 3 : 1;      /* low, high, else full */
+    dev_attach(x, h, port, speed);
+}
+
+/* a hub enumerated: its descriptor, its status endpoint, its ports powered */
+static void hub_setup(struct xhci *x, struct usbdev *u)
+{
+    uint8_t d[16];
+    memset(d, 0, sizeof d);
+    if (usbdev_control(u, 0xA0, 6, 0x2900, 0, d, 9) < 0 || d[1] != 0x29) {     /* hub descriptor */
+        fprintf(stderr, "xhci: port %d: a hub without its descriptor\n", u->port);
+        return;
+    }
+    u->hub_ports = d[2] > HUB_PORTS ? HUB_PORTS : d[2];
+    u->hub_tt = (d[3] >> 5) & 3;
+    const uint8_t *c = u->config;
+    for (int at = 0; at + 2 <= u->config_len && c[at] >= 2; at += c[at])
+        if (c[at + 1] == 5 && (c[at + 2] & 0x80) && (c[at + 3] & 3) == 3) {
+            u->hub_dci = 2 * (c[at + 2] & 15) + 1;
+            if (usbdev_interrupt_in(u, c + at) < 0) {
+                fprintf(stderr, "xhci: port %d: the hub's status endpoint\n", u->port);
+                return;
+            }
+            break;
+        }
+    for (int p = 1; p <= u->hub_ports; p++)
+        hub_feature(u, 1, PORT_POWER, p);
+    msleep(2 * d[5] + 20);              /* power on to power good */
+    u->hub_changed = ~0u;               /* look at every port once */
+    x->hub_work = 1;
+}
+
+/* the hubs whose ports changed, all the way down */
+static void scan_hubs(struct xhci *x, struct usbdev *u)
+{
+    if (!u || !u->hub_ports)
+        return;
+    uint32_t bits = u->hub_changed;
+    u->hub_changed = 0;
+    for (int p = 1; p <= u->hub_ports; p++)
+        if (bits & (1u << p))
+            hub_port(x, u, p);
+    for (int p = 1; p <= u->hub_ports; p++)
+        scan_hubs(x, u->child[p]);
 }
 
 /* the ports: devices that came and went */
@@ -459,7 +607,7 @@ static void scan_ports(struct xhci *x)
             if (!(v & 2))
                 continue;
         }
-        dev_attach(x, p, (int)(v >> 10 & 15));
+        dev_attach(x, 0, p, (int)(v >> 10 & 15));
     }
 }
 
@@ -571,6 +719,11 @@ int xhci_run(struct xhci *x, int ms)
         return -1;
     if (x->port_changed)
         scan_ports(x);
+    while (x->hub_work && !x->dead) {
+        x->hub_work = 0;
+        for (int p = 1; p <= x->ports; p++)
+            scan_hubs(x, x->by_port[p]);
+    }
     return 0;
 }
 
