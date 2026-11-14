@@ -21,8 +21,9 @@ struct acpi_info {
     int ncpu;                           /* enabled processors in the MADT */
     uint8_t apic_id[MAXCPU];            /* their local APIC ids (the first: the boot CPU's) */
     uint64_t lapic_phys;
-    uint64_t ioapic_phys;               /* 0: none */
-    uint32_t ioapic_gsi;                /* the first interrupt it serves */
+    int nioapic;                        /* I/O APICs (a microVM has two) */
+    uint64_t ioapic_phys[4];            /* (the first: the ISA lines') */
+    uint32_t ioapic_gsi[4];             /* the first interrupt each serves */
     /* ISA interrupt overrides: line i is GSI gsi[i], with MPS flags */
     uint32_t gsi[16];
     uint16_t flags[16];
@@ -52,6 +53,7 @@ int apic_active(void);
 void apic_ap_init(void);                /* another CPU's local APIC, its timer */
 void apic_eoi(void);
 void apic_unmask(int irq);              /* route ISA/PCI line irq to the boot CPU */
+int apic_route_gsi(uint32_t gsi, int vec);      /* any GSI to vector vec (edge, high); -1: none */
 uint32_t apic_id(void);                 /* this CPU's */
 void apic_send_ipi(uint32_t apic_id, int vector);
 void apic_send_ipi_others(int vector);

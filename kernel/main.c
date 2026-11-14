@@ -9,6 +9,7 @@
 #include "proc.h"
 #include "fs.h"
 #include "dev/blk.h"
+#include "dev/virtio.h"
 #include "lib/string.h"
 #include "tty.h"
 #include "net/net.h"
@@ -101,6 +102,9 @@ static void parse_cmdline(char *s)
         else if (memcmp(w, "init=", 5) == 0) {
             init_argv[0] = w + 5;
             init_given = 1;
+        } else if (memcmp(w, "virtio_mmio.device=", 19) == 0) {
+            if (virtio_mmio_param(w + 19) < 0)
+                kprintf("gibux: cannot use '%s'\n", w);
         } else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
             ;
         else
@@ -203,8 +207,10 @@ void kmain(uint64_t info_phys, uint64_t magic)
 
     static char cmdline[sizeof boot.cmdline];
     memcpy(cmdline, boot.cmdline, sizeof cmdline);
-    if (cmdline[0])
+    if (cmdline[0]) {
+        kprintf("gibux: command line: %s\n", cmdline);
         parse_cmdline(cmdline);
+    }
 
     fs_init();
     if (!boot.nmods && !opt_root) {

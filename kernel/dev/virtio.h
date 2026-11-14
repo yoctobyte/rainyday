@@ -1,8 +1,10 @@
-/* Gibux: the virtio PCI transport, both kinds: the legacy one (0.9.5:
+/* Gibux: the virtio transports. PCI, both kinds: the legacy one (0.9.5:
    registers in I/O space, BAR 0) and virtio 1.x's (the "modern" one:
-   structures in memory BARs, found by vendor capabilities). The drivers
-   (virtio-blk, virtio-net) see only this. A transitional device, which
-   offers both, is driven the legacy way. */
+   structures in memory BARs, found by vendor capabilities); a
+   transitional device, which offers both, is driven the legacy way. And
+   virtio-mmio (version 2), the microVMs' (Firecracker, QEMU's microvm):
+   registers in memory, the devices named on the command line. The drivers
+   (virtio-blk, virtio-net) see only this. */
 #ifndef GIBUX_VIRTIO_H
 #define GIBUX_VIRTIO_H
 #include <stdint.h>
@@ -16,6 +18,9 @@ struct vio {
     volatile uint8_t *common, *notify, *isr, *dev;   /* modern */
     uint32_t notify_mult;
     int msix;                           /* its interrupts come by MSI-X */
+    volatile uint8_t *mmio;             /* virtio-mmio: its registers (else 0) */
+    uint64_t mmio_base;
+    uint32_t gsi;                       /* ... and its interrupt */
 };
 
 /* a split virtqueue: the descriptors and the available ring, then the used
@@ -41,6 +46,13 @@ struct vq {
 int vio_find(int type, int nth, struct pci_dev *out);
 /* reset it and say a driver is here; -1: not a device this can drive */
 int vio_open(struct vio *v, const struct pci_dev *d);
+/* the same for the nth virtio-mmio device of a kind; -1: there is none */
+int vio_open_mmio(struct vio *v, int type, int nth);
+/* virtio_mmio.device=SIZE@BASE:IRQ[:ID] from the command line (as
+   Linux's); -1: not understood */
+int virtio_mmio_param(const char *s);
+/* where it is, for messages: "0:3.0" or "mmio 0xd0000000" */
+void vio_where(struct vio *v, char *buf, int n);
 /* the features it offers; take those of want it has (version 1 added on a
    modern device); the features agreed, or -1 when the device refuses */
 int64_t vio_negotiate(struct vio *v, uint64_t want);

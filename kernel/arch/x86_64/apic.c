@@ -26,7 +26,7 @@
 #define LVT_MASKED     (1u << 16)
 
 static volatile uint32_t *lapic;
-static volatile uint32_t *ioapic;
+static volatile uint32_t *ioapic[4];
 static int active;
 static uint32_t ticks_per_hz;           /* the timer's count for one tick (divider 16) */
 static uint32_t boot_apic_id;
@@ -42,16 +42,33 @@ static void lapic_write(uint32_t reg, uint32_t v)
     (void)lapic[LAPIC_ID / 4];          /* (the write lands before what follows) */
 }
 
-static uint32_t ioapic_read(uint32_t reg)
+static uint32_t ioapic_read(int n, uint32_t reg)
 {
-    ioapic[0] = reg;
-    return ioapic[4];
+    ioapic[n][0] = reg;
+    return ioapic[n][4];
 }
 
-static void ioapic_write(uint32_t reg, uint32_t v)
+static void ioapic_write(int n, uint32_t reg, uint32_t v)
 {
-    ioapic[0] = reg;
-    ioapic[4] = v;
+    ioapic[n][0] = reg;
+    ioapic[n][4] = v;
+}
+
+static uint32_t ioapic_pins(int n)
+{
+    return ((ioapic_read(n, 1) >> 16) & 0xFF) + 1;
+}
+
+/* the I/O APIC and pin that GSI gsi arrives on: 0, or -1 for none */
+static int gsi_pin(uint32_t gsi, int *n, uint32_t *pin)
+{
+    for (int i = 0; i < acpi.nioapic; i++)
+        if (gsi >= acpi.ioapic_gsi[i] && gsi - acpi.ioapic_gsi[i] < ioapic_pins(i)) {
+            *n = i;
+            *pin = gsi - acpi.ioapic_gsi[i];
+            return 0;
+        }
+    return -1;
 }
 
 int apic_active(void)
@@ -118,26 +135,27 @@ static void calibrate(void)
 
 int apic_init(void)
 {
-    if (acpi_init() < 0 || !acpi.ioapic_phys)
+    if (acpi_init() < 0 || !acpi.nioapic)
         return -1;
     lapic = P2V(acpi.lapic_phys);
-    ioapic = P2V(acpi.ioapic_phys);
+    for (int n = 0; n < acpi.nioapic; n++)
+        ioapic[n] = P2V(acpi.ioapic_phys[n]);
     /* the PICs: every line masked (they stay programmed at 32..47, so a
        stray one is still a known vector) */
     outb(0x21, 0xFF);
     outb(0xA1, 0xFF);
     /* every I/O APIC input masked until a driver asks for it */
-    uint32_t pins = ((ioapic_read(1) >> 16) & 0xFF) + 1;
-    for (uint32_t i = 0; i < pins; i++) {
-        ioapic_write(0x10 + 2 * i, LVT_MASKED);
-        ioapic_write(0x11 + 2 * i, 0);
-    }
+    for (int n = 0; n < acpi.nioapic; n++)
+        for (uint32_t i = 0; i < ioapic_pins(n); i++) {
+            ioapic_write(n, 0x10 + 2 * i, LVT_MASKED);
+            ioapic_write(n, 0x11 + 2 * i, 0);
+        }
     boot_apic_id = lapic_read(LAPIC_ID) >> 24;
     calibrate();
     local_on();
     active = 1;
     kprintf("gibux: APIC: %d CPU%s, I/O APIC at %#lx, timer %u per tick\n", acpi.ncpu,
-            acpi.ncpu == 1 ? "" : "s", acpi.ioapic_phys, ticks_per_hz);
+            acpi.ncpu == 1 ? "" : "s", acpi.ioapic_phys[0], ticks_per_hz);
     return 0;
 }
 
@@ -152,15 +170,32 @@ void apic_unmask(int irq)
 {
     if (!active || irq < 0 || irq >= 16 || irq == 0)
         return;                         /* (0: the 8254; the local timer ticks instead) */
-    uint32_t pin = acpi.gsi[irq] - acpi.ioapic_gsi;
+    int n;
+    uint32_t pin;
+    if (gsi_pin(acpi.gsi[irq], &n, &pin) < 0)
+        return;
     uint16_t f = acpi.flags[irq];
     uint32_t lo = (uint32_t)(VEC_IRQ0 + irq);
     if ((f & 3) == 3)
         lo |= 1u << 13;                 /* active low */
     if (((f >> 2) & 3) == 3)
         lo |= 1u << 15;                 /* level triggered */
-    ioapic_write(0x11 + 2 * pin, boot_apic_id << 24);
-    ioapic_write(0x10 + 2 * pin, lo);
+    ioapic_write(n, 0x11 + 2 * pin, boot_apic_id << 24);
+    ioapic_write(n, 0x10 + 2 * pin, lo);
+}
+
+/* a GSI to a vector of its own (from msi_alloc) on the boot CPU,
+   edge-triggered, active high: a microVM's virtio-mmio devices, whose
+   lines need not be ISA ones. -1: no such pin. */
+int apic_route_gsi(uint32_t gsi, int vec)
+{
+    int n;
+    uint32_t pin;
+    if (!active || gsi_pin(gsi, &n, &pin) < 0)
+        return -1;
+    ioapic_write(n, 0x11 + 2 * pin, boot_apic_id << 24);
+    ioapic_write(n, 0x10 + 2 * pin, (uint32_t)vec);
+    return 0;
 }
 
 static void icr(uint32_t dest, uint32_t lo)

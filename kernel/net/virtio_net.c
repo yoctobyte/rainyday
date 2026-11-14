@@ -110,7 +110,7 @@ static int virtio_send(const void *frame, size_t len)
 int virtio_net_init(void)
 {
     struct pci_dev d;
-    if (vio_find(1, 0, &d) < 0 || vio_open(&vio, &d) < 0)
+    if ((vio_find(1, 0, &d) < 0 || vio_open(&vio, &d) < 0) && vio_open_mmio(&vio, 1, 0) < 0)
         return -1;
     int64_t features = vio_negotiate(&vio, F_MAC | F_ANY_LAYOUT);
     if (features < 0) {
@@ -133,8 +133,10 @@ int virtio_net_init(void)
     netif.send = virtio_send;
     vio_ready(&vio);
     vio_kick(&vio, &rxq);
-    kprintf("gibux: virtio-net at %d:%d.%d (%s, %s), mac %02x:%02x:%02x:%02x:%02x:%02x\n",
-            d.bus, d.dev, d.fn, vio.io ? "legacy" : "1.x", vio.msix ? "MSI-X" : "its interrupt line",
+    char where[24];
+    vio_where(&vio, where, sizeof where);
+    kprintf("gibux: virtio-net at %s (%s, %s), mac %02x:%02x:%02x:%02x:%02x:%02x\n",
+            where, vio.io ? "legacy" : "1.x", vio.msix ? "MSI-X" : vio.mmio ? "its GSI" : "its interrupt line",
             netif.mac[0], netif.mac[1], netif.mac[2], netif.mac[3], netif.mac[4], netif.mac[5]);
     return 0;
 }

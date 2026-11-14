@@ -81,6 +81,13 @@ void irq_register(int irq, void (*fn)(void))
     panic("irq_register: too many handlers on one line");
 }
 
+/* a GSI with a vector of its own (see apic_route_gsi); 0: done */
+int irq_register_gsi(uint32_t gsi, void (*fn)(void))
+{
+    int vec = msi_alloc(fn);
+    return vec < 0 ? -1 : apic_route_gsi(gsi, vec);
+}
+
 /* ---- message-signalled interrupts: a vector per device ---- */
 
 static void (*msi_fn[NMSI])(void);

@@ -141,10 +141,16 @@ layout). QEMU's `-kernel` still boots it with the first Multiboot.
 **Direct boot (PVH).** The kernel also carries the PVH entry note, the
 direct-boot ABI of cloud-hypervisor, Firecracker and QEMU's microvm, and
 runs on machines without a PIT or 8259 (the TSC's rate then comes from
-CPUID), with CPUs listed as x2APIC entries and hardware-reduced ACPI
-(power off by the sleep control register). `VMM=cloud-hypervisor
-tools/alpineboot.sh KERNEL` boots Alpine in cloud-hypervisor (its static
-binary in `~/vmm/cloud-hypervisor`), its disk a virtio 1.x one.
+the hypervisor's CPUID leaf, kvmclock or CPUID 0x15), with CPUs listed as
+x2APIC entries, several I/O APICs and hardware-reduced ACPI (power off by
+the sleep control register). `VMM=cloud-hypervisor tools/alpineboot.sh
+KERNEL` boots Alpine in cloud-hypervisor (its static binary in
+`~/vmm/cloud-hypervisor`), its disk a virtio 1.x one. `VMM=microvm` boots
+it in QEMU's microvm machine, with no PCI: its disk and NIC are
+virtio-mmio (version 2) devices, given as Linux does,
+`virtio_mmio.device=SIZE@BASE:GSI` on the command line (QEMU wants
+`-global virtio-mmio.force-legacy=false`, since it defaults to the legacy
+version 1, which Gibux does not drive).
 
 `trace=NAME` (or `trace=all`) on the kernel command line logs failing
 syscalls, with paths, and how programs exit.

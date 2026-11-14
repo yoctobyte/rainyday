@@ -64,10 +64,10 @@ static void read_madt(const struct sdt *t)
             if ((*(const uint32_t *)(e + 4) & 1) && acpi.ncpu < MAXCPU)
                 acpi.apic_id[acpi.ncpu++] = e[3];
             break;
-        case 1:                         /* an I/O APIC (the first one) */
-            if (!acpi.ioapic_phys) {
-                acpi.ioapic_phys = *(const uint32_t *)(e + 4);
-                acpi.ioapic_gsi = *(const uint32_t *)(e + 8);
+        case 1:                         /* an I/O APIC */
+            if (acpi.nioapic < 4) {
+                acpi.ioapic_phys[acpi.nioapic] = *(const uint32_t *)(e + 4);
+                acpi.ioapic_gsi[acpi.nioapic++] = *(const uint32_t *)(e + 8);
             }
             break;
         case 2:                         /* an ISA interrupt source override */

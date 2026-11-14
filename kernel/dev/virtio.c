@@ -1,6 +1,6 @@
-/* Gibux: the virtio PCI transport (dev/virtio.h), from the virtio
+/* Gibux: the virtio transports (dev/virtio.h), from the virtio
    specification (OASIS, version 1.2: 4.1, "Virtio Over PCI Bus", with its
-   legacy interface sections for the old one). */
+   legacy interface sections for the old one; 4.2, "Virtio Over MMIO"). */
 #include <stdint.h>
 #include "virtio.h"
 #include "../kprintf.h"
@@ -44,6 +44,90 @@
 
 #define NO_VECTOR 0xFFFF
 
+/* virtio-mmio registers (version 2) */
+#define M_MAGIC        0x000            /* "virt" */
+#define M_VERSION      0x004
+#define M_DEVICE_ID    0x008
+#define M_DF           0x010
+#define M_DFSELECT     0x014
+#define M_GF           0x020
+#define M_GFSELECT     0x024
+#define M_Q_SELECT     0x030
+#define M_Q_NUM_MAX    0x034
+#define M_Q_NUM        0x038
+#define M_Q_READY      0x044
+#define M_Q_NOTIFY     0x050
+#define M_INT_STATUS   0x060
+#define M_INT_ACK      0x064
+#define M_STATUS       0x070
+#define M_Q_DESC       0x080
+#define M_Q_DRIVER     0x090
+#define M_Q_DEVICE     0x0A0
+#define M_CONFIG       0x100
+
+static uint32_t m32(struct vio *v, int o) { return *(volatile uint32_t *)(v->mmio + o); }
+static void mw32(struct vio *v, int o, uint32_t x) { *(volatile uint32_t *)(v->mmio + o) = x; }
+static void mw64(struct vio *v, int o, uint64_t x)
+{
+    mw32(v, o, (uint32_t)x);
+    mw32(v, o + 4, (uint32_t)(x >> 32));
+}
+
+#define NMMIO 8
+static struct {
+    uint64_t base, size;
+    uint32_t gsi;
+    volatile uint8_t *regs;             /* mapped on the first look (0: not yet) */
+    int usable;                         /* a version 2 device was there */
+} mmio_devs[NMMIO];
+static int nmmio;
+
+static uint64_t number(const char **p)
+{
+    const char *s = *p;
+    uint64_t v = 0;
+    int base = 10;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+        base = 16, s += 2;
+    for (;; s++) {
+        int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 :
+                *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : 99;
+        if (d >= base)
+            break;
+        v = v * (uint64_t)base + (uint64_t)d;
+    }
+    *p = s;
+    return v;
+}
+
+int virtio_mmio_param(const char *s)
+{
+    uint64_t size = number(&s);
+    if (*s == 'K' || *s == 'k')
+        size <<= 10, s++;
+    else if (*s == 'M' || *s == 'm')
+        size <<= 20, s++;
+    if (*s++ != '@')
+        return -1;
+    uint64_t base = number(&s);
+    if (*s++ != ':' || nmmio == NMMIO)
+        return -1;
+    uint64_t gsi = number(&s);
+    mmio_devs[nmmio].base = base;
+    mmio_devs[nmmio].size = size;
+    mmio_devs[nmmio].gsi = (uint32_t)gsi;
+    nmmio++;
+    return 0;
+}
+
+void vio_where(struct vio *v, char *buf, int n)
+{
+    if (v->mmio)
+        ksnprintf(buf, (size_t)n, "mmio %#lx", v->mmio_base);
+    else
+        ksnprintf(buf, (size_t)n, "%d:%d.%d", v->pci.bus, v->pci.dev, v->pci.fn);
+}
+
 static inline void barrier(void)
 {
     __asm__ volatile ("" : : : "memory");
@@ -63,12 +147,16 @@ static void w64(struct vio *v, int o, uint64_t x)
 
 static uint8_t status(struct vio *v)
 {
+    if (v->mmio)
+        return (uint8_t)m32(v, M_STATUS);
     return v->io ? inb(v->io + L_STATUS) : c8(v, C_STATUS);
 }
 
 static void set_status(struct vio *v, uint8_t s)
 {
-    if (v->io)
+    if (v->mmio)
+        mw32(v, M_STATUS, s);
+    else if (v->io)
         outb(v->io + L_STATUS, s);
     else
         w8(v, C_STATUS, s);
@@ -148,8 +236,60 @@ int vio_open(struct vio *v, const struct pci_dev *d)
     return 0;
 }
 
+int vio_open_mmio(struct vio *v, int type, int nth)
+{
+    for (int i = 0; i < nmmio; i++) {
+        if (!mmio_devs[i].regs) {       /* the first look: map it, and say what is wrong with it */
+            volatile uint8_t *r = ioremap(mmio_devs[i].base,
+                                          mmio_devs[i].size < 0x200 ? 0x200 : mmio_devs[i].size);
+            if (!r)
+                continue;
+            mmio_devs[i].regs = r;
+            uint32_t magic = *(volatile uint32_t *)r, ver = *(volatile uint32_t *)(r + M_VERSION);
+            if (magic != 0x74726976 || !*(volatile uint32_t *)(r + M_DEVICE_ID))
+                kprintf("gibux: virtio-mmio at %#lx: no device there\n", mmio_devs[i].base);
+            else if (ver != 2)
+                kprintf("gibux: virtio-mmio at %#lx: version %u (only 2, virtio 1.x, is driven;"
+                        " QEMU: -global virtio-mmio.force-legacy=false)\n", mmio_devs[i].base, ver);
+            else
+                mmio_devs[i].usable = 1;
+        }
+        volatile uint8_t *r = mmio_devs[i].regs;
+        if (!mmio_devs[i].usable || *(volatile uint32_t *)(r + M_DEVICE_ID) != (uint32_t)type)
+            continue;
+        if (nth-- > 0)
+            continue;
+        memset(v, 0, sizeof *v);
+        v->mmio = r;
+        v->mmio_base = mmio_devs[i].base;
+        v->gsi = mmio_devs[i].gsi;
+        set_status(v, 0);
+        for (int k = 0; k < 100000 && m32(v, M_STATUS); k++)
+            __asm__ volatile ("pause");
+        set_status(v, S_ACK);
+        set_status(v, S_ACK | S_DRIVER);
+        return 0;
+    }
+    return -1;
+}
+
 int64_t vio_negotiate(struct vio *v, uint64_t want)
 {
+    if (v->mmio) {
+        mw32(v, M_DFSELECT, 0);
+        uint64_t f = m32(v, M_DF);
+        mw32(v, M_DFSELECT, 1);
+        f |= (uint64_t)m32(v, M_DF) << 32;
+        if (!(f & VIO_F_VERSION_1))
+            return -1;
+        f &= want | VIO_F_VERSION_1;
+        mw32(v, M_GFSELECT, 0);
+        mw32(v, M_GF, (uint32_t)f);
+        mw32(v, M_GFSELECT, 1);
+        mw32(v, M_GF, (uint32_t)(f >> 32));
+        set_status(v, S_ACK | S_DRIVER | S_FEATURES_OK);
+        return status(v) & S_FEATURES_OK ? (int64_t)f : -1;
+    }
     if (v->io) {
         uint32_t f = inl(v->io + L_HOST_FEATURES) & (uint32_t)want;
         outl(v->io + L_GUEST_FEATURES, f);
@@ -175,7 +315,12 @@ int64_t vio_negotiate(struct vio *v, uint64_t want)
 int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q)
 {
     uint16_t size;
-    if (v->io) {
+    if (v->mmio) {
+        mw32(v, M_Q_SELECT, (uint32_t)index);
+        if (m32(v, M_Q_READY))
+            return -1;
+        size = (uint16_t)(m32(v, M_Q_NUM_MAX) < max ? m32(v, M_Q_NUM_MAX) : max);
+    } else if (v->io) {
         outw(v->io + L_QUEUE_SELECT, (uint16_t)index);
         size = inw(v->io + L_QUEUE_SIZE);              /* (the legacy size is fixed) */
         if (size > max)
@@ -195,6 +340,14 @@ int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q
     q->desc = (struct vq_desc *)mem;
     q->avail = (volatile uint16_t *)(mem + 16 * size);
     q->used = mem + ((16 * size + 6 + 2 * size + 4095) & ~4095UL);
+    if (v->mmio) {
+        mw32(v, M_Q_NUM, size);
+        mw64(v, M_Q_DESC, image_phys(q->desc));
+        mw64(v, M_Q_DRIVER, image_phys((const void *)q->avail));
+        mw64(v, M_Q_DEVICE, image_phys((const void *)q->used));
+        mw32(v, M_Q_READY, 1);
+        return 0;
+    }
     if (v->io) {
         outl(v->io + L_QUEUE_PFN, (uint32_t)(image_phys(mem) >> 12));
         return 0;
@@ -213,6 +366,10 @@ int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q
 
 void vio_irq(struct vio *v, void (*fn)(void))
 {
+    if (v->mmio) {
+        irq_register_gsi(v->gsi, fn);
+        return;
+    }
     if (!v->io && pci_msix(&v->pci, fn)) {
         v->msix = 1;
         w16(v, C_MSIX_CONFIG, NO_VECTOR);              /* (configuration changes: not wanted) */
@@ -223,13 +380,15 @@ void vio_irq(struct vio *v, void (*fn)(void))
 
 void vio_ready(struct vio *v)
 {
-    set_status(v, (uint8_t)(S_ACK | S_DRIVER | S_DRIVER_OK | (v->io ? 0 : S_FEATURES_OK)));
+    set_status(v, (uint8_t)(S_ACK | S_DRIVER | S_DRIVER_OK | (v->io && !v->mmio ? 0 : S_FEATURES_OK)));
 }
 
 void vio_kick(struct vio *v, struct vq *q)
 {
     barrier();
-    if (v->io)
+    if (v->mmio)
+        mw32(v, M_Q_NOTIFY, q->index);
+    else if (v->io)
         outw(v->io + L_QUEUE_NOTIFY, q->index);
     else
         *(volatile uint16_t *)(v->notify + (uint32_t)q->notify_off * v->notify_mult) = q->index;
@@ -237,11 +396,18 @@ void vio_kick(struct vio *v, struct vq *q)
 
 uint8_t vio_isr(struct vio *v)
 {
+    if (v->mmio) {                      /* (acknowledged by writing it back) */
+        uint32_t s = m32(v, M_INT_STATUS);
+        mw32(v, M_INT_ACK, s);
+        return (uint8_t)s;
+    }
     return v->io ? inb(v->io + L_ISR) : *v->isr;
 }
 
 uint8_t vio_cfg8(struct vio *v, int off)
 {
+    if (v->mmio)
+        return v->mmio[M_CONFIG + off];
     if (v->io)
         return inb((uint16_t)(v->io + L_CONFIG + off));
     return v->dev ? v->dev[off] : 0;
@@ -249,6 +415,8 @@ uint8_t vio_cfg8(struct vio *v, int off)
 
 uint32_t vio_cfg32(struct vio *v, int off)
 {
+    if (v->mmio)
+        return *(volatile uint32_t *)(v->mmio + M_CONFIG + off);
     if (v->io)
         return inl((uint16_t)(v->io + L_CONFIG + off));
     return v->dev ? *(volatile uint32_t *)(v->dev + off) : 0;

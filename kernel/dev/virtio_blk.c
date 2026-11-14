@@ -113,10 +113,9 @@ static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     return r;
 }
 
-static int vd_init(struct vd *v, struct pci_dev *d, int n)
+/* v->vio opened (on either transport): the disk vd<n> */
+static int vd_init(struct vd *v, int n)
 {
-    if (vio_open(&v->vio, d) < 0)
-        return -1;
     int64_t features = vio_negotiate(&v->vio, F_RO);
     if (features < 0)
         return -1;
@@ -130,18 +129,23 @@ static int vd_init(struct vd *v, struct pci_dev *d, int n)
     ksnprintf(name, sizeof name, "vd%c", 'a' + n);
     if (!blk_add(name, DEV(VD_MAJOR, n * VD_MINORS), capacity, ro, vd_rw, v))
         return -1;
-    kprintf("gibux: virtio-blk %s at %d:%d.%d (%s, %s), %lu MiB%s\n", name, d->bus, d->dev, d->fn,
-            v->vio.io ? "legacy" : "1.x", v->vio.msix ? "MSI-X" : "its interrupt line",
+    char where[24];
+    vio_where(&v->vio, where, sizeof where);
+    kprintf("gibux: virtio-blk %s at %s (%s, %s), %lu MiB%s\n", name, where,
+            v->vio.io ? "legacy" : "1.x", v->vio.msix ? "MSI-X" : v->vio.mmio ? "its GSI" : "its interrupt line",
             capacity / 2048, ro ? ", read-only" : "");
     return 0;
 }
 
-/* every virtio disk, in PCI order */
+/* every virtio disk: on PCI in its order, then the virtio-mmio ones */
 int virtio_blk_init(void)
 {
     struct pci_dev d;
     for (int i = 0; nvd < NVD && vio_find(2, i, &d) == 0; i++)
-        if (vd_init(&vds[nvd], &d, nvd) == 0)
+        if (vio_open(&vds[nvd].vio, &d) == 0 && vd_init(&vds[nvd], nvd) == 0)
+            nvd++;
+    for (int i = 0; nvd < NVD && vio_open_mmio(&vds[nvd].vio, 2, i) == 0; i++)
+        if (vd_init(&vds[nvd], nvd) == 0)
             nvd++;
     return nvd;
 }

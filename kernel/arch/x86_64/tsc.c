@@ -9,6 +9,8 @@
 #include "x86.h"
 #include "../../proc.h"
 #include "../../kprintf.h"
+#include "../../panic.h"
+#include "../../mm.h"
 
 #define PIT_CH2   0x42
 #define PIT_CMD   0x43
@@ -91,6 +93,50 @@ static uint64_t hypervisor_rate(void)
     return (uint64_t)r[0] * 1000;
 }
 
+/* KVM's clock (kvmclock: its leaves 0x40000000/0x40000001, "KVMKVMKVM" and
+   CLOCKSOURCE2): the hypervisor writes, for this CPU, how it scales the TSC
+   to nanoseconds, ns = (tsc << shift) * mul >> 32 (a negative shift: >>);
+   the rate follows. 0: not KVM, or no clock. */
+static struct {
+    uint32_t version, pad0;
+    uint64_t tsc_timestamp, system_time;
+    uint32_t mul;
+    int8_t shift;
+    uint8_t flags, pad[2];
+} __attribute__((aligned(64))) kvmclock;
+
+static uint64_t kvm_rate(void)
+{
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    if (!(r[2] & (1u << 31)))
+        return 0;
+    cpuid(0x40000000, 0, r);
+    if (r[1] != 0x4B4D564B || r[2] != 0x564B4D56 || r[3] != 0x4D || r[0] < 0x40000001)
+        return 0;                               /* "KVMKVMKVM\0\0\0" */
+    cpuid(0x40000001, 0, r);
+    if (!(r[0] & (1u << 3)))                    /* KVM_FEATURE_CLOCKSOURCE2 */
+        return 0;
+    wrmsr(0x4B564D01, image_phys(&kvmclock) | 1);   /* MSR_KVM_SYSTEM_TIME_NEW, on */
+    uint32_t mul = 0;
+    int8_t shift = 0;
+    for (int i = 0; i < 1000000; i++) {
+        uint32_t v = *(volatile uint32_t *)&kvmclock.version;
+        __asm__ volatile ("" : : : "memory");
+        mul = *(volatile uint32_t *)&kvmclock.mul;
+        shift = *(volatile int8_t *)&kvmclock.shift;
+        __asm__ volatile ("" : : : "memory");
+        if (v && !(v & 1) && v == *(volatile uint32_t *)&kvmclock.version)
+            break;
+        mul = 0;
+    }
+    wrmsr(0x4B564D01, 0);                       /* off again: only the rate was wanted */
+    if (!mul)
+        return 0;
+    uint64_t hz = (1000000000ULL << 32) / mul;  /* rate * 2^shift */
+    return shift >= 0 ? hz >> shift : hz << -shift;
+}
+
 /* the TSC's rate as the CPU reports it: the crystal ratio (0x15), else
    the base frequency (0x16, MHz); 0: not reported */
 static uint64_t cpuid_rate(void)
@@ -115,13 +161,15 @@ void tsc_init(void)
 {
     /* the median of three good measurements (of at most ten tries) */
     uint64_t m[3];
-    int got = 0;
+    int got = 0, absent = 0;
     uint64_t stated = hypervisor_rate();
     for (int tries = 0; !stated && got < 3 && tries < 10; tries++) {
         uint64_t hz = measure();
         if (!hz) {
-            if (tries == 0 && pit_count() == pit_count())
-                break;                  /* (nothing there: don't wait for it ten times) */
+            if (tries == 0 && pit_count() == pit_count()) {
+                absent = 1;             /* (nothing there: don't wait for it ten times) */
+                break;
+            }
             continue;
         }
         int j = got++;
@@ -131,8 +179,14 @@ void tsc_init(void)
             m[j - 1] = t;
         }
     }
-    uint64_t best = stated ? stated : got ? m[got / 2] : cpuid_rate();   /* (no PIT: a microVM) */
-    if (best < 1000000)                 /* nothing sensible */
+    uint64_t best = stated ? stated : got ? m[got / 2] : 0;
+    if (!best)                          /* no PIT (a microVM): what KVM, or the CPU, says */
+        best = kvm_rate();
+    if (!best)
+        best = cpuid_rate();
+    if (best < 1000000 && absent)       /* time would stand still */
+        panic("tsc_init: no way to tell the TSC's rate (no PIT, no hypervisor or CPUID leaf)");
+    if (best < 1000000)                 /* nothing sensible: the PIT's ticks it is */
         return;
     tsc_hz = best;
     tsc_base = rdtsc() - ticks * (best / HZ);

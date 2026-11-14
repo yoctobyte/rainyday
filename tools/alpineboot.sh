@@ -8,6 +8,8 @@
 # QEMU_EXTRA: more QEMU options (e.g. -smp 4).
 # VMM=cloud-hypervisor: boot it there instead (PVH; ~/vmm/cloud-hypervisor,
 # or CLOUD_HYPERVISOR=the binary), on CH_CPUS CPUs, without a network.
+# VMM=microvm: QEMU's microvm machine (no PCI, no PIT, no PIC): the disk
+# and NIC are virtio-mmio devices, named on the command line.
 set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
@@ -83,6 +85,16 @@ if [[ ${VMM:-qemu} == cloud-hypervisor ]]; then
   vmm=$!
   for _ in $(seq 1 50); do [[ -S $work/serial ]] && break; sleep 0.2; done
   nc -U "$work/serial" < "$work/in" > "$work/console" 2>&1 &   # (its serial line: a socket)
+elif [[ ${VMM:-qemu} == microvm ]]; then
+  # QEMU fills its virtio-mmio slots from the top: the first device in the
+  # last slot (0xfeb02e00, GSI 47 on the second I/O APIC), the next below
+  timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" \
+    -M microvm,pit=off,pic=off,rtc=on -global virtio-mmio.force-legacy=false \
+    -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio -display none -no-reboot \
+    -drive file="$work/disk.img",format=raw,if=none,id=d0 -device virtio-blk-device,drive=d0 \
+    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+    -append "root=/dev/vda virtio_mmio.device=512@0xfeb02e00:47 virtio_mmio.device=512@0xfeb02c00:46 ${KARGS:-}" \
+    < "$work/in" > "$work/console" 2>&1 &
 else
 timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
