@@ -8,6 +8,10 @@
 #   PXX_TREE  the pxx checkout whose compiler/pascal26 and lib/ go in
 #             (default ~/pxx); the host's comparison build uses the same
 #   JOBS      make -j inside (default 4, with QEMU_EXTRA's -smp)
+#   STRESS_MINUTES  then keep rebuilding it from clean with make -j(2*JOBS),
+#             for that long, while processes churn beside it; every build
+#             must equal the first ("STRESS: N builds, 0 bad"; the first bad
+#             one's log is printed (STRESSLOG:) and kept, with KEEP=1, as bad.tar)
 # OUT.elf (default: in the work dir) is the kernel Gibux built; boot it
 # next to see it run.
 set -euo pipefail
@@ -30,12 +34,24 @@ git -C "$here/.." archive HEAD kernel | tar -x -C "$tree/src"
 # the host's build of the same sources with the same compiler
 git -C "$here/.." archive HEAD kernel | tar -x -C "$work"
 make -s -C "$work/kernel" -j"${JOBS:-4}" PXX="$PXX_TREE/compiler/pascal26" BUILD=build/k > /dev/null
-KEEP=1 SPACE=600 WAIT=${WAIT:-900} QEMU_EXTRA="-smp ${JOBS:-4} -m 2G ${QEMU_EXTRA:-}" \
-  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/gibux.elf; sync; echo ALP-DONE" \
+# the stress loop, run in the guest after the first build
+stress_cmds() {
+  local m=${STRESS_MINUTES:-0} j=$(( 2 * ${JOBS:-4} ))
+  [[ $m -gt 0 ]] || return 0
+  printf '%s' 'grep -E "MemFree|Slab|KmallocSmall" /proc/meminfo | tr -s " " | sed s/^/STRESSMEM-BEFORE:/; '
+  printf '%s' 'first=$(sha256sum < build/k/gibux.elf); end=$(($(date +%s) + '"$m"' * 60)); n=0; bad=0; '
+  printf '%s' '(while [ $(date +%s) -lt $end ]; do for i in 1 2 3 4 5 6 7 8 9 10; do sh -c "echo x | cat > /dev/null" & done; wait; done) & churn=$!; '
+  printf '%s' 'while [ $(date +%s) -lt $end ]; do rm -rf build/s; make -j'"$j"' PXX=/pxx/compiler/pascal26 BUILD=build/s > /tmp/s.log 2>&1; rc=$?; h=$(sha256sum < build/s/gibux.elf 2> /dev/null); [ $rc = 0 ] && [ "$h" = "$first" ] || { bad=$((bad + 1)); [ -s /root/stress-fail.log ] || { echo "build $n: make rc $rc, hash $h"; grep -naiE "error|fatal|abort|segm|signal|\*\*\*" /tmp/s.log | head -20; tail -5 /tmp/s.log; } > /root/stress-fail.log; [ -e /root/bad.elf ] || cp build/s/gibux.elf /root/bad.elf 2> /dev/null; [ -e /root/bad.tar ] || tar -cf /root/bad.tar build/s 2> /dev/null; }; n=$((n + 1)); done; wait $churn; sed s/^/STRESSLOG:/ /root/stress-fail.log 2> /dev/null; '
+  printf '%s' 'rm -rf build/s; grep -E "MemFree|Slab|KmallocSmall" /proc/meminfo | tr -s " " | sed s/^/STRESSMEM-AFTER:/; '
+  printf '%s' 'echo STRESS: $n builds, $bad bad; '
+}
+KEEP=1 SPACE=600 WAIT=$(( ${WAIT:-900} + ${STRESS_MINUTES:-0} * 60 )) QEMU_EXTRA="-smp ${JOBS:-4} -m 2G ${QEMU_EXTRA:-}" \
+  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/gibux.elf; $(stress_cmds) sync; echo ALP-DONE" \
   TMPDIR="$work" "$here/alpineboot.sh" "$kernel" "$tree" > "$work/console" 2>&1 || true
-grep -aE "MAKE-RC|real|user|sys|gibux.elf|ALP-DONE|panic" "$work/console" | grep -v "^alpine-on" || true
+grep -aE "MAKE-RC|STRESS:|STRESSLOG:|STRESSMEM|gibux.elf|ALP-DONE|panic" "$work/console" | grep -v "^alpine-on" || true
 disk=$(ls -d "$work"/gibux-alpine.*/disk.img | head -1)
 debugfs -R "dump /src/kernel/build/k/gibux.elf $out" "$disk" 2> /dev/null
+debugfs -R "dump /root/bad.tar $work/bad.tar" "$disk" 2> /dev/null && [ -s "$work/bad.tar" ] && echo "STRESS: the first bad build is in $work/bad.tar" || true
 if cmp -s "$out" "$work/kernel/build/k/gibux.elf"; then
   echo "KERNELHOST: the same as the host's build ($(sha256sum < "$out" | cut -c1-16))"
 else

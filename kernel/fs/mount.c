@@ -499,7 +499,17 @@ void mount_init(void)
    (as Linux does with DEVTMPFS_MOUNT); init mounts proc and the rest. */
 int mount_root(const char *src, int ro)
 {
-    struct blkdev *d = blk_named(src);
+    /* root=UUID=...: the filesystem wherever its disk turned up */
+    static char named[24];
+    struct blkdev *d;
+    if (memcmp(src, "UUID=", 5) == 0) {
+        d = blk_by_uuid(src + 5);
+        if (d) {
+            ksnprintf(named, sizeof named, "/dev/%s", d->name);
+            src = named;
+        }
+    } else
+        d = blk_named(src);
     if (!d) {
         kprintf("gibux: root=%s: no such disk\n", src);
         return -ENXIO;

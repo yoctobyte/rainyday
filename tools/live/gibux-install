@@ -89,7 +89,7 @@ hostname -F /etc/hostname
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
 EOF
 chmod 755 /mnt/etc/rc.gibux
-echo "${part}3 / ext4 defaults 0 1" > /mnt/etc/fstab
+echo "UUID=$uuid / ext4 defaults 0 1" > /mnt/etc/fstab
 echo gibux > /mnt/etc/hostname
 echo "Welcome to Gibux." > /mnt/etc/motd
 grep -qx tty1 /mnt/etc/securetty 2> /dev/null || echo tty1 >> /mnt/etc/securetty
@@ -110,7 +110,7 @@ terminal_output console serial
 set timeout=3
 set default=0
 menuentry "Gibux" {
-    multiboot2 /boot/gibux.elf root=${part}3
+    multiboot2 /boot/gibux.elf root=UUID=$uuid
     boot
 }
 EOF

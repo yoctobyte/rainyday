@@ -33,6 +33,7 @@ struct blkdev *blk_add_part(struct blkdev *disk, int partno, uint64_t start, uin
 struct blkdev *blk_find(uint32_t rdev);         /* 0: none */
 struct blkdev *blk_named(const char *name);     /* "vda" or "/dev/vda"; 0: none */
 struct blkdev *blk_nth(int i);                  /* in the order added; 0 past the last */
+struct blkdev *blk_by_uuid(const char *uuid);   /* the one with that ext2/3/4 UUID; 0: none */
 int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write);
 int virtio_blk_init(void);                      /* the disks found: vda, vdb, ... */
 int ahci_init(void);                            /* the SATA disks found: sda, sdb, ... */

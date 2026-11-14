@@ -232,3 +232,43 @@ int blk_rescan(struct blkdev *disk)
             blk_publish(&devs[i]);
     return 0;
 }
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* The disk or partition whose ext2/3/4 filesystem has this UUID (written
+   as blkid writes it: 32 hex digits, dashes anywhere). Its superblock is
+   1024 bytes in: the magic at 56 there, the UUID at 104. */
+struct blkdev *blk_by_uuid(const char *uuid)
+{
+    uint8_t want[16];
+    int n = 0;
+    for (const char *c = uuid; *c; c++) {
+        if (*c == '-')
+            continue;
+        int hi = hexval(c[0]), lo = c[1] ? hexval(c[1]) : -1;
+        if (hi < 0 || lo < 0 || n == 16)
+            return 0;
+        want[n++] = (uint8_t)(hi << 4 | lo);
+        c++;
+    }
+    if (n != 16)
+        return 0;
+    static uint8_t sb[512];
+    for (int i = 0; blk_nth(i); i++) {
+        struct blkdev *d = blk_nth(i);
+        if (d->sectors < 4 || blk_io(d, 2, sb, 1, 0) < 0)
+            continue;
+        if (sb[56] == 0x53 && sb[57] == 0xEF && memcmp(sb + 104, want, 16) == 0)
+            return d;
+    }
+    return 0;
+}

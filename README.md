@@ -39,7 +39,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk, AHCI (SATA) disks, Intel e1000/e1000e network cards, MSI, TCP/IP, AF_UNIX |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) disks, Intel e1000/e1000e network cards, MSI, TCP/IP, AF_UNIX |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -61,11 +61,13 @@ From the top:
     tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
     # then boot thr.cpio as the initrd: "threads: ok"
     tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
+    DISK=virtio1 tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # the same on a virtio 1.x disk (no legacy interface)
     FSTYPE=ext4 tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # ext4: extents, checksums, an indexed dir
     tools/blktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # three disks: whole-disk ext2, MBR (logical too) and GPT partitions, all mounted; a loop device
     tools/roottest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
     tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
     PXX_TREE=~/pxx tools/kernelhost.sh kernel/build/pxx/gibux.elf OUT.elf   # the kernel built on Gibux (Alpine's make, pxx), byte-identical to the host's
+    STRESS_MINUTES=60 tools/kernelhost.sh kernel/build/pxx/gibux.elf   # then rebuild it from clean for an hour, processes churning beside: "STRESS: N builds, 0 bad"
     gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times, waitid: "sigtest: ok"
     gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings, memfd: "memtest: ok"
     gcc -O2 -static -o credtest user/credtest.c      # users, permissions, set-uid exec (as root): "credtest: ok"
