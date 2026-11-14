@@ -26,6 +26,7 @@
    (FLR) when it can be. A line interrupt (INTx) is masked when it comes,
    as on Linux, and the driver unmasks it (VFIO_IRQ_SET_ACTION_UNMASK). */
 #include <stdint.h>
+#include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
 #include "vfio.h"
 #include "pci.h"
 #include "iommu.h"
@@ -44,18 +45,18 @@
 #define NGATE   8                       /* devices */
 #define MAXVEC  32                      /* interrupts a device may ask for */
 
-#define TYPE1_TYPE   1                  /* VFIO_TYPE1_IOMMU */
-#define TYPE1V2_TYPE 3                  /* VFIO_TYPE1v2_IOMMU */
-#define NOIOMMU_TYPE 8                  /* VFIO_NOIOMMU_IOMMU */
-#define IDX_BAR5   5
-#define IDX_ROM    6
-#define IDX_CONFIG 7
-#define IDX_VGA    8
-#define NREGIONS   9
-#define IRQ_INTX 0
-#define IRQ_MSI  1
-#define IRQ_MSIX 2
-#define NIRQS    5
+#define TYPE1_TYPE   VFIO_TYPE1_IOMMU
+#define TYPE1V2_TYPE VFIO_TYPE1v2_IOMMU
+#define NOIOMMU_TYPE VFIO_NOIOMMU_IOMMU
+#define IDX_BAR5   VFIO_PCI_BAR5_REGION_INDEX
+#define IDX_ROM    VFIO_PCI_ROM_REGION_INDEX
+#define IDX_CONFIG VFIO_PCI_CONFIG_REGION_INDEX
+#define IDX_VGA    VFIO_PCI_VGA_REGION_INDEX
+#define NREGIONS   VFIO_PCI_NUM_REGIONS
+#define IRQ_INTX VFIO_PCI_INTX_IRQ_INDEX
+#define IRQ_MSI  VFIO_PCI_MSI_IRQ_INDEX
+#define IRQ_MSIX VFIO_PCI_MSIX_IRQ_INDEX
+#define NIRQS    VFIO_PCI_NUM_IRQS
 #define SHIFT 40                        /* VFIO_PCI_OFFSET_SHIFT */
 
 struct gate;
@@ -308,22 +309,19 @@ static int irq_count(struct gate *g, int index)
     return 0;                           /* ERR, REQ: not offered */
 }
 
-struct irq_set {
-    uint32_t argsz, flags, index, start, count;
-};
-#define SET_DATA_NONE    1
-#define SET_DATA_BOOL    2
-#define SET_DATA_EVENTFD 4
-#define SET_ACTION_MASK    8
-#define SET_ACTION_UNMASK  16
-#define SET_ACTION_TRIGGER 32
+#define SET_DATA_NONE      VFIO_IRQ_SET_DATA_NONE
+#define SET_DATA_BOOL      VFIO_IRQ_SET_DATA_BOOL
+#define SET_DATA_EVENTFD   VFIO_IRQ_SET_DATA_EVENTFD
+#define SET_ACTION_MASK    VFIO_IRQ_SET_ACTION_MASK
+#define SET_ACTION_UNMASK  VFIO_IRQ_SET_ACTION_UNMASK
+#define SET_ACTION_TRIGGER VFIO_IRQ_SET_ACTION_TRIGGER
 
 static long set_irqs(struct gate *g, unsigned long arg)
 {
-    if (!uvm_range_ok(current, arg, sizeof(struct irq_set)))
+    if (!uvm_range_ok(current, arg, sizeof(struct vfio_irq_set)))
         return -EFAULT;
-    struct irq_set h = *(struct irq_set *)arg;
-    uint32_t data = h.flags & 7, action = h.flags & 0x38;
+    struct vfio_irq_set h = *(struct vfio_irq_set *)arg;
+    uint32_t data = h.flags & VFIO_IRQ_SET_DATA_TYPE_MASK, action = h.flags & VFIO_IRQ_SET_ACTION_TYPE_MASK;
     if (h.argsz < sizeof h || (data & (data - 1)) || !data || (action & (action - 1)) || !action)
         return -EINVAL;
     int max = irq_count(g, (int)h.index);
@@ -555,38 +553,30 @@ long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
     return uvm_map_device(current, len, prot, g->bar_pa[i] + o);
 }
 
-struct device_info {
-    uint32_t argsz, flags, num_regions, num_irqs;
-};
-struct region_info {
-    uint32_t argsz, flags, index, cap_offset;
-    uint64_t size, offset;
-};
-struct irq_info {
-    uint32_t argsz, flags, index, count;
-};
-
 long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
 {
     struct gate *g = f->priv;
     switch (req) {
-    case 0x3B6B: {                      /* VFIO_DEVICE_GET_INFO */
-        if (!uvm_range_ok(current, arg, sizeof(struct device_info)))
+    case VFIO_DEVICE_GET_INFO: {
+        uint32_t min = IOCTL_MINSZ(struct vfio_device_info, num_irqs);
+        if (!uvm_range_ok(current, arg, min))
             return -EFAULT;
-        struct device_info *u = (struct device_info *)arg;
-        if (u->argsz < sizeof *u)
+        struct vfio_device_info *u = (struct vfio_device_info *)arg;
+        if (u->argsz < min)
             return -EINVAL;
-        u->flags = 2 | (pci_cap(&g->pci, 0x10) && (pci_read32(&g->pci, (uint8_t)(pci_cap(&g->pci, 0x10) + 4)) &
-                                                   (1u << 28)) ? 1 : 0);    /* PCI, RESET (by FLR) */
+        u->flags = VFIO_DEVICE_FLAGS_PCI |      /* (RESET: by a function-level reset) */
+                   (pci_cap(&g->pci, 0x10) && (pci_read32(&g->pci, (uint8_t)(pci_cap(&g->pci, 0x10) + 4)) &
+                                               (1u << 28)) ? VFIO_DEVICE_FLAGS_RESET : 0);
         u->num_regions = NREGIONS;
         u->num_irqs = NIRQS;
         return 0;
     }
-    case 0x3B6C: {                      /* VFIO_DEVICE_GET_REGION_INFO */
-        if (!uvm_range_ok(current, arg, sizeof(struct region_info)))
+    case VFIO_DEVICE_GET_REGION_INFO: {
+        uint32_t min = IOCTL_MINSZ(struct vfio_region_info, offset);
+        if (!uvm_range_ok(current, arg, min))
             return -EFAULT;
-        struct region_info *u = (struct region_info *)arg;
-        if (u->argsz < sizeof *u || u->index >= NREGIONS)
+        struct vfio_region_info *u = (struct vfio_region_info *)arg;
+        if (u->argsz < min || u->index >= NREGIONS)
             return -EINVAL;
         int i = (int)u->index;
         u->offset = (uint64_t)i << SHIFT;
@@ -595,26 +585,30 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         u->size = 0;
         if (bar_index(g, i)) {
             u->size = g->bar_size[i];
-            u->flags = 1 | 2 | (!g->bar_io[i] && !(g->bar_pa[i] & (PAGE_SIZE - 1)) ? 4 : 0);
+            u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE |
+                       (!g->bar_io[i] && !(g->bar_pa[i] & (PAGE_SIZE - 1)) ? VFIO_REGION_INFO_FLAG_MMAP : 0);
         } else if (i == IDX_CONFIG) {
             u->size = 256;
-            u->flags = 1 | 2;
+            u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
         }
         return 0;
     }
-    case 0x3B6D: {                      /* VFIO_DEVICE_GET_IRQ_INFO */
-        if (!uvm_range_ok(current, arg, sizeof(struct irq_info)))
+    case VFIO_DEVICE_GET_IRQ_INFO: {
+        uint32_t min = IOCTL_MINSZ(struct vfio_irq_info, count);
+        if (!uvm_range_ok(current, arg, min))
             return -EFAULT;
-        struct irq_info *u = (struct irq_info *)arg;
-        if (u->argsz < sizeof *u || u->index >= NIRQS)
+        struct vfio_irq_info *u = (struct vfio_irq_info *)arg;
+        if (u->argsz < min || u->index >= NIRQS)
             return -EINVAL;
         u->count = (uint32_t)irq_count(g, (int)u->index);
-        u->flags = !u->count ? 0 : u->index == IRQ_INTX ? 1 | 2 | 4 : 1 | 8;  /* EVENTFD; MASKABLE, AUTOMASKED; NORESIZE */
+        u->flags = !u->count ? 0 : u->index == IRQ_INTX ?
+            VFIO_IRQ_INFO_EVENTFD | VFIO_IRQ_INFO_MASKABLE | VFIO_IRQ_INFO_AUTOMASKED :
+            VFIO_IRQ_INFO_EVENTFD | VFIO_IRQ_INFO_NORESIZE;
         return 0;
     }
-    case 0x3B6E:                        /* VFIO_DEVICE_SET_IRQS */
+    case VFIO_DEVICE_SET_IRQS:
         return set_irqs(g, arg);
-    case 0x3B6F:                        /* VFIO_DEVICE_RESET */
+    case VFIO_DEVICE_RESET:
         if (pci_flr(&g->pci) < 0)
             return -ENOTTY;
         irqs_off(g);
@@ -666,20 +660,8 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
 
 /* ---- type1: the container's DMA mappings, with an IOMMU ---- */
 
-struct dma_map {
-    uint32_t argsz, flags;
-    uint64_t vaddr, iova, size;
-};
-struct dma_unmap {
-    uint32_t argsz, flags;
-    uint64_t iova, size;
-};
-struct type1_info {
-    uint32_t argsz, flags;
-    uint64_t iova_pgsizes;
-};
-#define DMA_READ  1
-#define DMA_WRITE 2
+#define DMA_READ  VFIO_DMA_MAP_FLAG_READ
+#define DMA_WRITE VFIO_DMA_MAP_FLAG_WRITE
 
 static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t *done)
 {
@@ -696,9 +678,9 @@ static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t 
 /* the process's pages at vaddr, made present and held, at iova */
 static long map_dma(struct vcont *c, unsigned long arg)
 {
-    if (!uvm_range_ok(current, arg, sizeof(struct dma_map)))
+    if (!uvm_range_ok(current, arg, sizeof(struct vfio_iommu_type1_dma_map)))
         return -EFAULT;
-    struct dma_map m = *(struct dma_map *)arg;
+    struct vfio_iommu_type1_dma_map m = *(struct vfio_iommu_type1_dma_map *)arg;
     int write = (m.flags & DMA_WRITE) != 0;
     if (m.argsz < sizeof m || !(m.flags & (DMA_READ | DMA_WRITE)) || !m.size ||
         ((m.vaddr | m.iova | m.size) & (PAGE_SIZE - 1)) || m.iova + m.size < m.iova ||
@@ -728,10 +710,11 @@ static long map_dma(struct vcont *c, unsigned long arg)
 
 static long unmap_dma(struct vcont *c, unsigned long arg)
 {
-    if (!uvm_range_ok(current, arg, sizeof(struct dma_unmap)))
+    uint32_t min = IOCTL_MINSZ(struct vfio_iommu_type1_dma_unmap, size);
+    if (!uvm_range_ok(current, arg, min))
         return -EFAULT;
-    struct dma_unmap *u = (struct dma_unmap *)arg;
-    if (u->argsz < sizeof *u || ((u->iova | u->size) & (PAGE_SIZE - 1)) || u->iova + u->size < u->iova)
+    struct vfio_iommu_type1_dma_unmap *u = (struct vfio_iommu_type1_dma_unmap *)arg;
+    if (u->argsz < min || ((u->iova | u->size) & (PAGE_SIZE - 1)) || u->iova + u->size < u->iova)
         return -EINVAL;
     uint64_t done = 0;
     unmap_range(c, u->iova, u->size, &done);
@@ -751,13 +734,13 @@ long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
 {
     struct vcont *c = f->priv;
     switch (req) {
-    case 0x3B64:                        /* VFIO_GET_API_VERSION */
-        return 0;
-    case 0x3B65:                        /* VFIO_CHECK_EXTENSION */
+    case VFIO_GET_API_VERSION:
+        return VFIO_API_VERSION;
+    case VFIO_CHECK_EXTENSION:
         if (mmu)
             return arg == TYPE1_TYPE || arg == TYPE1V2_TYPE;
         return arg == NOIOMMU_TYPE && noiommu_ok;
-    case 0x3B66:                        /* VFIO_SET_IOMMU */
+    case VFIO_SET_IOMMU:
         if (!c->groups || c->type)
             return -EINVAL;
         if (mmu) {
@@ -773,21 +756,22 @@ long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
             return -EINVAL;
         c->type = NOIOMMU_TYPE;
         return 0;
-    case 0x3B70: {                      /* VFIO_IOMMU_GET_INFO */
+    case VFIO_IOMMU_GET_INFO: {
         if (!c->dom)
             return -EINVAL;
-        if (!uvm_range_ok(current, arg, sizeof(struct type1_info)))
+        uint32_t min = IOCTL_MINSZ(struct vfio_iommu_type1_info, iova_pgsizes);
+        if (!uvm_range_ok(current, arg, min))
             return -EFAULT;
-        struct type1_info *u = (struct type1_info *)arg;
-        if (u->argsz < sizeof *u)
+        struct vfio_iommu_type1_info *u = (struct vfio_iommu_type1_info *)arg;
+        if (u->argsz < min)
             return -EINVAL;
-        u->flags = 1;                   /* VFIO_IOMMU_INFO_PGSIZES */
+        u->flags = VFIO_IOMMU_INFO_PGSIZES;
         u->iova_pgsizes = PAGE_SIZE;
         return 0;
     }
-    case 0x3B71:                        /* VFIO_IOMMU_MAP_DMA */
+    case VFIO_IOMMU_MAP_DMA:
         return c->dom && c->type ? map_dma(c, arg) : -EINVAL;
-    case 0x3B72:                        /* VFIO_IOMMU_UNMAP_DMA */
+    case VFIO_IOMMU_UNMAP_DMA:
         return c->dom && c->type ? unmap_dma(c, arg) : -EINVAL;
     }
     return -ENOTTY;
@@ -818,16 +802,16 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
 {
     struct gate *g = f->priv;
     switch (req) {
-    case 0x3B67: {                      /* VFIO_GROUP_GET_STATUS */
-        if (!uvm_range_ok(current, arg, 8))
+    case VFIO_GROUP_GET_STATUS: {
+        if (!uvm_range_ok(current, arg, sizeof(struct vfio_group_status)))
             return -EFAULT;
-        uint32_t *u = (uint32_t *)arg;
-        if (u[0] < 8)
+        struct vfio_group_status *u = (struct vfio_group_status *)arg;
+        if (u->argsz < sizeof *u)
             return -EINVAL;
-        u[1] = 1 | (g->container ? 2 : 0);    /* VIABLE, CONTAINER_SET */
+        u->flags = VFIO_GROUP_FLAGS_VIABLE | (g->container ? VFIO_GROUP_FLAGS_CONTAINER_SET : 0);
         return 0;
     }
-    case 0x3B68: {                      /* VFIO_GROUP_SET_CONTAINER */
+    case VFIO_GROUP_SET_CONTAINER: {
         if (!uvm_range_ok(current, arg, 4))
             return -EFAULT;
         struct file *c = fd_get(*(int32_t *)arg);
@@ -842,12 +826,12 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
             iommu_attach(vc->dom, &g->pci);
         return 0;
     }
-    case 0x3B69:                        /* VFIO_GROUP_UNSET_CONTAINER */
+    case VFIO_GROUP_UNSET_CONTAINER:
         if (!g->container || g->dev_open)
             return -EBUSY;
         unset_container(g);
         return 0;
-    case 0x3B6A: {                      /* VFIO_GROUP_GET_DEVICE_FD */
+    case VFIO_GROUP_GET_DEVICE_FD: {
         if (!g->container || !((struct vcont *)g->container->priv)->type)
             return -EINVAL;
         char name[16];

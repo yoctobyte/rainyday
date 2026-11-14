@@ -1,0 +1,18 @@
+# include/uapi: the system's interface, as Gibux implements it
+
+Headers a program compiles against to talk to Gibux's kernel: `linux/vfio.h`
+(the device gate), `linux/uinput.h`, `linux/seccomp.h`, `linux/audit.h`
+(seccomp's architecture tags). The drivers (`drivers/`) and the kernel
+(`kernel/dev/vfio.c`, `kernel/seccomp.c`) both include them, so the two
+cannot disagree.
+
+They are written for Gibux, not copied: the numbers and structure layouts
+are Linux's, as facts of its ABI (see `PROVENANCE.md`), and must stay equal
+to Linux's. Each holds only what Gibux implements. What Linux has beyond
+it is named in a comment where it would go, so a program that needs it
+fails when it is compiled, not with ENOTTY when it runs. When the kernel
+learns a feature, its definitions move out of the comment.
+
+The C library's own headers (`linux/types.h`, `linux/input.h`, `sys/ioctl.h`)
+come from the compiler's C library (glibc, musl, or pxx's); in the kernel,
+from `kernel/include/`.

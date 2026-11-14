@@ -87,7 +87,17 @@ Open:
   VT-d with interrupt remapping; `DRIVERS=build-pxx` for usbtest and
   vfiotest). Needs pxx >= 4225bfacc1: before it, its C library's mmap was
   a stub (no device mappings, flags dropped) and pread/pwrite were seeks.
-  Its Linux UAPI headers still come from the host's /usr/include (asked).
+  The system's interface headers are Gibux's own (2026-11-15):
+  include/uapi/linux/{vfio,uinput,seccomp,audit}.h, written from the ABI
+  (numbers and layouts Linux's, checked equal to Linux's for all 123 values
+  the drivers and kernel use), holding only what Gibux implements; the rest
+  is named in comments, so a program needing it fails when compiled. The
+  drivers build against them with gcc and pxx (pxx takes nothing from the
+  host), and the kernel's vfio.c and seccomp.c include the same headers, so
+  kernel and drivers cannot disagree. The user/ tests stay on Linux's
+  headers: they are run on Linux first, and so check the kernel against
+  Linux itself. Not yet shared: uinput.c (its header needs <linux/input.h>,
+  the kernel's evdev).
   Found on the way, in the kernel, both fixed: a device reset's 100 ms
   wait spun forever when the exiting process had a signal pending (the
   parent's kill), and kill() of an unreaped child said ESRCH.

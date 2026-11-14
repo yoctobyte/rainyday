@@ -8,6 +8,8 @@
    Not here: user notification (SECCOMP_FILTER_FLAG_NEW_LISTENER, and so
    SECCOMP_RET_USER_NOTIF, which then answers ENOSYS as with no listener). */
 #include <stdint.h>
+#include <linux/audit.h>                /* (include/uapi: shared with user space) */
+#include <linux/seccomp.h>
 #include "proc.h"
 #include "cred.h"
 #include "bpf.h"
@@ -16,29 +18,21 @@
 #include "lib/string.h"
 #include "asm/trap.h"
 
-#define SECCOMP_SET_MODE_STRICT   0
-#define SECCOMP_SET_MODE_FILTER   1
-#define SECCOMP_GET_ACTION_AVAIL  2
-#define SECCOMP_GET_NOTIF_SIZES   3
-
-#define SECCOMP_FILTER_FLAG_TSYNC        1
-#define SECCOMP_FILTER_FLAG_LOG          2
-#define SECCOMP_FILTER_FLAG_SPEC_ALLOW   4
-#define SECCOMP_FILTER_FLAG_NEW_LISTENER 8
-#define SECCOMP_FILTER_FLAG_TSYNC_ESRCH  16
-
-#define RET_KILL_PROCESS 0x80000000u
-#define RET_KILL_THREAD  0x00000000u
-#define RET_TRAP         0x00030000u
-#define RET_ERRNO        0x00050000u
+/* what Gibux does not offer, so <linux/seccomp.h> does not define, but a
+   program built against Linux's header may still pass: refused (the flag)
+   or answered ENOSYS (the action), as Linux does without a listener */
+#define SECCOMP_FILTER_FLAG_NEW_LISTENER (1UL << 3)
 #define RET_USER_NOTIF   0x7FC00000u
-#define RET_TRACE        0x7FF00000u
-#define RET_LOG          0x7FFC0000u
-#define RET_ALLOW        0x7FFF0000u
-#define RET_ACTION_FULL  0xFFFF0000u
-#define RET_DATA         0x0000FFFFu
 
-#define AUDIT_ARCH_X86_64 0xC000003Eu
+#define RET_KILL_PROCESS SECCOMP_RET_KILL_PROCESS
+#define RET_KILL_THREAD  SECCOMP_RET_KILL_THREAD
+#define RET_TRAP         SECCOMP_RET_TRAP
+#define RET_ERRNO        SECCOMP_RET_ERRNO
+#define RET_TRACE        SECCOMP_RET_TRACE
+#define RET_LOG          SECCOMP_RET_LOG
+#define RET_ALLOW        SECCOMP_RET_ALLOW
+#define RET_ACTION_FULL  SECCOMP_RET_ACTION_FULL
+#define RET_DATA         SECCOMP_RET_DATA
 #define SYS_SECCOMP 1
 #define MAX_INSNS_PER_PATH 32768
 #define PTRACE_EVENT_SECCOMP 7
@@ -51,12 +45,6 @@ struct sfilter {
     struct sock_filter_k insns[];
 };
 
-struct seccomp_data_k {
-    int32_t nr;
-    uint32_t arch;
-    uint64_t ip;
-    uint64_t args[6];
-};
 
 /* ---- the filters' lives ---- */
 
@@ -95,14 +83,14 @@ int seccomp_count(struct proc *p)
 
 static int data_load(const void *ctx, uint32_t k, int size, uint32_t *out)
 {
-    if (size != 4 || k >= sizeof(struct seccomp_data_k) || (k & 3))
+    if (size != 4 || k >= sizeof(struct seccomp_data) || (k & 3))
         return 0;
     memcpy(out, (const uint8_t *)ctx + k, 4);   /* native order, as Linux */
     return 1;
 }
 
 /* the strictest answer of all the filters; the one that gave it in *which */
-static uint32_t run_filters(struct proc *p, const struct seccomp_data_k *d, struct sfilter **which)
+static uint32_t run_filters(struct proc *p, const struct seccomp_data *d, struct sfilter **which)
 {
     uint32_t ret = RET_ALLOW;
     *which = 0;
@@ -116,11 +104,11 @@ static uint32_t run_filters(struct proc *p, const struct seccomp_data_k *d, stru
     return ret;
 }
 
-static void fill(struct seccomp_data_k *d, struct trapframe *tf, uint64_t nr)
+static void fill(struct seccomp_data *d, struct trapframe *tf, uint64_t nr)
 {
     d->nr = (int32_t)nr;
     d->arch = AUDIT_ARCH_X86_64;
-    d->ip = tf->rip;
+    d->instruction_pointer = tf->rip;
     d->args[0] = tf->rdi, d->args[1] = tf->rsi, d->args[2] = tf->rdx;
     d->args[3] = tf->r10, d->args[4] = tf->r8, d->args[5] = tf->r9;
 }
@@ -136,7 +124,7 @@ int seccomp_enter(struct trapframe *tf)
             return 0;
         proc_kill_self(SIGKILL);
     }
-    struct seccomp_data_k d;
+    struct seccomp_data d;
     struct sfilter *which;
     fill(&d, tf, nr);
     uint32_t ret = run_filters(p, &d, &which);
@@ -202,16 +190,16 @@ static int check(struct sock_filter_k *f, int n)
         uint16_t code = f[i].code;
         switch (code) {
         case BPF_LD | BPF_W | BPF_ABS:
-            if (f[i].k >= sizeof(struct seccomp_data_k) || (f[i].k & 3))
+            if (f[i].k >= sizeof(struct seccomp_data) || (f[i].k & 3))
                 return -EINVAL;
             break;
         case BPF_LD | BPF_W | BPF_LEN:
             f[i].code = BPF_LD | BPF_IMM;
-            f[i].k = sizeof(struct seccomp_data_k);
+            f[i].k = sizeof(struct seccomp_data);
             break;
         case BPF_LDX | BPF_W | BPF_LEN:
             f[i].code = BPF_LDX | BPF_IMM;
-            f[i].k = sizeof(struct seccomp_data_k);
+            f[i].k = sizeof(struct seccomp_data);
             break;
         case BPF_RET | 0x00: case BPF_RET | BPF_A:      /* K, A */
         case BPF_ALU | 0x00 | 0x00: case BPF_ALU | 0x00 | BPF_X:
@@ -345,7 +333,7 @@ long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
             return -EFAULT;
         ((uint16_t *)uargs)[0] = 80;    /* struct seccomp_notif */
         ((uint16_t *)uargs)[1] = 24;    /* struct seccomp_notif_resp */
-        ((uint16_t *)uargs)[2] = 64;    /* struct seccomp_data */
+        ((uint16_t *)uargs)[2] = sizeof(struct seccomp_data);
         return 0;
     }
     return -EINVAL;

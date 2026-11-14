@@ -23,7 +23,7 @@ BUILD     := build/$(TOOLCHAIN)$(if $(filter-out pc,$(PROFILE)),-$(PROFILE))
 # include/: the kernel's own stdint.h (fixed widths the same on every arch);
 # the portable code includes "asm/<name>.h" (the arch's interface) and
 # "config.h" (the units that are on, generated from the profile)
-INCLUDES  := -Iinclude -Iarch/$(ARCH)/include -I$(BUILD)/include
+INCLUDES  := -Iinclude -Iarch/$(ARCH)/include -I$(BUILD)/include -I../include/uapi
 CONFIG_H  := $(BUILD)/include/config.h
 unit = $(if $(filter y,$(strip $(CONFIG_$(1)))),$(2))
 
