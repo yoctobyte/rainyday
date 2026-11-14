@@ -89,6 +89,17 @@ static uint64_t mem_pa;                 /* its bus address: physical, or where M
 #define IOVA 0x100000
 static uint32_t dstrd;
 static int ev_admin, ev_io;
+static int intx;                        /* "vfiotest intx": its line interrupt, not MSI-X */
+
+static void intx_unmask(void)
+{
+    struct vfio_irq_set u = { .argsz = sizeof u, .flags = VFIO_IRQ_SET_DATA_NONE | VFIO_IRQ_SET_ACTION_UNMASK,
+                              .index = VFIO_PCI_INTX_IRQ_INDEX, .start = 0, .count = 1 };
+    if (ioctl(dev, VFIO_DEVICE_SET_IRQS, &u) < 0) {
+        printf("vfiotest: FAIL INTx unmask: %s\n", strerror(errno));
+        fails++;
+    }
+}
 
 static uint64_t pa_of(void *va)
 {
@@ -166,6 +177,8 @@ static int command(int qid, const uint32_t *cmd16)
         phase[qid] ^= 1;
     }
     doorbell(qid, 1, (uint32_t)cq_head[qid]);
+    if (intx)
+        intx_unmask();
     return status;
 }
 
@@ -215,9 +228,10 @@ static int open_device(char *name)
     return ioctl(group, VFIO_GROUP_GET_DEVICE_FD, name);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    intx = argc > 1 && !strcmp(argv[1], "intx");
     if (find_group() < 0) {
         printf("vfiotest: ok (no device for the gate)\n");
         return 0;
@@ -288,8 +302,18 @@ int main(void)
           "MSI-X irq info (count %u)", ii.count);
     ev_admin = eventfd(0, EFD_NONBLOCK);
     ev_io = eventfd(0, EFD_NONBLOCK);
-    set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 0, ev_admin);
-    set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 1, ev_io);
+    if (intx) {                         /* one line for both queues */
+        struct vfio_irq_info li = { .argsz = sizeof li, .index = VFIO_PCI_INTX_IRQ_INDEX };
+        CHECK(ioctl(dev, VFIO_DEVICE_GET_IRQ_INFO, &li) == 0 && li.count == 1 &&
+              (li.flags & (VFIO_IRQ_INFO_MASKABLE | VFIO_IRQ_INFO_AUTOMASKED)) ==
+              (VFIO_IRQ_INFO_MASKABLE | VFIO_IRQ_INFO_AUTOMASKED), "INTx info (count %u flags %#x)", li.count, li.flags);
+        close(ev_io);
+        ev_io = ev_admin;
+        set_irq(VFIO_PCI_INTX_IRQ_INDEX, 0, ev_admin);
+    } else {
+        set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 0, ev_admin);
+        set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 1, ev_io);
+    }
 
     /* the controller: off, its admin queue, on */
     wr32(0x14, 0);
@@ -317,7 +341,7 @@ int main(void)
     c[0] = 0x05 | 2 << 16;
     prp1(c, mem_pa + IOCQ);
     c[10] = (QLEN - 1) << 16 | 1;
-    c[11] = 1 << 16 | 2 | 1;
+    c[11] = (intx ? 0 : 1) << 16 | 2 | 1;   /* (without MSI-X there is only vector 0) */
     CHECK(command(0, c) == 0, "create I/O completion queue");
     memset(c, 0, sizeof c);             /* I/O submission queue 1 */
     c[0] = 0x01 | 3 << 16;
@@ -360,8 +384,8 @@ int main(void)
 
     /* MSI-X off; give it back */
     struct vfio_irq_set off = { .argsz = sizeof off, .flags = VFIO_IRQ_SET_DATA_NONE | VFIO_IRQ_SET_ACTION_TRIGGER,
-                                .index = VFIO_PCI_MSIX_IRQ_INDEX };
-    CHECK(ioctl(dev, VFIO_DEVICE_SET_IRQS, &off) == 0, "MSI-X off");
+                                .index = intx ? VFIO_PCI_INTX_IRQ_INDEX : VFIO_PCI_MSIX_IRQ_INDEX };
+    CHECK(ioctl(dev, VFIO_DEVICE_SET_IRQS, &off) == 0, "interrupts off");
     munmap((void *)bar, b0.size);
     close(dev);
     close(group);
@@ -378,6 +402,7 @@ int main(void)
         cmd |= 2;
         pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4);
         bar = mmap(0, b0.size, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
+        CHECK(bar != MAP_FAILED && (rd32(8) >> 16) >= 1, "its registers gone after the reset (version %#x)", rd32(8));
         CHECK(bar != MAP_FAILED && (rd32(0x14) & 1) == 0, "not reset: CC %#x", rd32(0x14));
         close(dev);
         close(group);
@@ -386,6 +411,6 @@ int main(void)
     for (int i = 39; i >= 0 && model[i] == ' '; i--)
         model[i] = 0;
     if (!fails)
-        printf("vfiotest: ok (%s, %s, %s)\n", name, model, type1 ? "IOMMU" : "no IOMMU");
+        printf("vfiotest: ok (%s, %s, %s%s)\n", name, model, type1 ? "IOMMU" : "no IOMMU", intx ? ", INTx" : "");
     return fails != 0;
 }

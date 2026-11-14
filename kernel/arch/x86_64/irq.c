@@ -56,6 +56,35 @@ void irq_init(void)
    asks its own device whether it was the one */
 #define PER_IRQ 4
 static void (*handlers[16][PER_IRQ])(void);
+static void (*handlers_arg[16][PER_IRQ])(void *);      /* (and these, with their argument) */
+static void *handler_arg[16][PER_IRQ];
+
+/* a handler with an argument on a legacy line (a gated device's INTx);
+   irq_unregister_arg takes it off again */
+int irq_register_arg(int irq, void (*fn)(void *), void *arg)
+{
+    if (irq < 0 || irq >= 16)
+        return -1;
+    for (int i = 0; i < PER_IRQ; i++)
+        if (!handlers_arg[irq][i]) {
+            handler_arg[irq][i] = arg;
+            handlers_arg[irq][i] = fn;
+            irq_unmask(irq);
+            return 0;
+        }
+    return -1;
+}
+
+void irq_unregister_arg(int irq, void (*fn)(void *), void *arg)
+{
+    if (irq < 0 || irq >= 16)
+        return;
+    for (int i = 0; i < PER_IRQ; i++)
+        if (handlers_arg[irq][i] == fn && handler_arg[irq][i] == arg) {
+            handlers_arg[irq][i] = 0;
+            handler_arg[irq][i] = 0;
+        }
+}
 
 void irq_unmask(int irq)
 {
@@ -174,6 +203,9 @@ void irq_handle(int irq, int from_user)
     default:
         for (int i = 0; i < PER_IRQ && handlers[irq][i]; i++)
             handlers[irq][i]();
+        for (int i = 0; i < PER_IRQ; i++)
+            if (handlers_arg[irq][i])
+                handlers_arg[irq][i](handler_arg[irq][i]);
         break;
     }
     if (apic_active()) {

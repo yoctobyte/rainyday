@@ -23,7 +23,8 @@
    Who may open a group is up to its node's owner and mode (root, 0600:
    an admin hands it to a driver user with chown). On release the device's
    interrupts go, its bus mastering and decoding stop, and it is reset
-   (FLR) when it can be. No legacy line interrupts (INTx) yet. */
+   (FLR) when it can be. A line interrupt (INTx) is masked when it comes,
+   as on Linux, and the driver unmasks it (VFIO_IRQ_SET_ACTION_UNMASK). */
 #include <stdint.h>
 #include "vfio.h"
 #include "pci.h"
@@ -193,10 +194,36 @@ static void slot_release(struct gate *g, int i)
     s->trigger = 0;
 }
 
+/* INTx, a shared line: if it is this device asserting it, its line is
+   masked (until the driver unmasks it) and its eventfd raised */
+static void intx_fire(void *arg)
+{
+    struct gate *g = arg;
+    uint32_t cs = pci_read32(&g->pci, 0x04);
+    if (!(cs >> 16 & 0x08) || (cs & (1u << 10)))   /* (not asserting, or masked already) */
+        return;
+    pci_write32(&g->pci, 0x04, (cs & 0xFFFF) | (1u << 10));
+    if (g->slot[0].trigger)
+        eventfd_signal(g->slot[0].trigger);
+}
+
+static void intx_mask(struct gate *g, int masked)
+{
+    uint32_t cmd = pci_read32(&g->pci, 0x04) & 0xFFFF;
+    pci_write32(&g->pci, 0x04, masked ? cmd | (1u << 10) : cmd & ~(1u << 10));
+}
+
 static void irqs_off(struct gate *g)
 {
     if (g->irq_index < 0)
         return;
+    if (g->irq_index == IRQ_INTX) {
+        irq_unregister_arg(g->pci.irq, intx_fire, g);
+        intx_mask(g, 1);
+        slot_release(g, 0);
+        g->irq_index = -1;
+        return;
+    }
     for (int i = 0; i < MAXVEC; i++)
         slot_release(g, i);
     if (g->irq_index == IRQ_MSIX) {
@@ -272,11 +299,13 @@ static int slot_set(struct gate *g, int i, struct file *ev)
 
 static int irq_count(struct gate *g, int index)
 {
+    if (index == IRQ_INTX)                      /* a pin, and a line the firmware gave it */
+        return (pci_read32(&g->pci, 0x3C) >> 8 & 0xFF) && g->pci.irq && g->pci.irq < 16 ? 1 : 0;
     if (index == IRQ_MSI)
         return g->msi_cap ? 1 : 0;
     if (index == IRQ_MSIX)
         return g->msix_n < MAXVEC ? g->msix_n : MAXVEC;
-    return 0;                           /* INTx, ERR, REQ: not offered */
+    return 0;                           /* ERR, REQ: not offered */
 }
 
 struct irq_set {
@@ -298,8 +327,20 @@ static long set_irqs(struct gate *g, unsigned long arg)
     if (h.argsz < sizeof h || (data & (data - 1)) || !data || (action & (action - 1)) || !action)
         return -EINVAL;
     int max = irq_count(g, (int)h.index);
-    if (action != SET_ACTION_TRIGGER || !max)
+    if (!max)
         return -EINVAL;
+    if (action != SET_ACTION_TRIGGER) {         /* masking: INTx's only */
+        if (h.index != IRQ_INTX || g->irq_index != IRQ_INTX || h.start != 0 || h.count != 1 || data == SET_DATA_EVENTFD)
+            return -EINVAL;
+        if (data == SET_DATA_BOOL) {
+            if (h.argsz < sizeof h + 1 || !uvm_range_ok(current, arg + sizeof h, 1))
+                return -EINVAL;
+            if (!*(const uint8_t *)(arg + sizeof h))
+                return 0;
+        }
+        intx_mask(g, action == SET_ACTION_MASK);
+        return 0;
+    }
     if (data == SET_DATA_NONE && h.count == 0) {        /* off */
         if (g->irq_index == (int)h.index)
             irqs_off(g);
@@ -329,6 +370,27 @@ static long set_irqs(struct gate *g, unsigned long arg)
             if (!f || f->kind != FILE_EVENTFD)
                 return -EINVAL;
         }
+    if (h.index == IRQ_INTX) {                  /* the line: one eventfd, or none */
+        if (fds[0] < 0) {
+            irqs_off(g);
+            return 0;
+        }
+        struct file *ev = file_dup(fd_get(fds[0]));
+        if (g->irq_index == IRQ_INTX) {
+            slot_release(g, 0);
+            g->slot[0].trigger = ev;
+            return 0;
+        }
+        g->slot[0].g = g;
+        g->slot[0].trigger = ev;
+        if (irq_register_arg(g->pci.irq, intx_fire, g) < 0) {
+            slot_release(g, 0);
+            return -ENOSPC;
+        }
+        g->irq_index = IRQ_INTX;
+        intx_mask(g, 0);
+        return 0;
+    }
     if (g->irq_index < 0) {
         long r = irqs_on(g, (int)h.index);
         if (r < 0)
@@ -348,14 +410,25 @@ static long set_irqs(struct gate *g, unsigned long arg)
 
 /* ---- the device's file ---- */
 
+/* a function-level reset; it clears the configuration space, so what
+   places the device (its BARs, its line) is put back afterwards, as Linux
+   does */
 static void reset(struct gate *g)
 {
-    if (pci_flr(&g->pci) == 0) {
-        uint64_t until = ticks + HZ / 10 + 1;
-        static int chan;
-        while (ticks < until)
-            sleep_until(&chan, until);
-    }
+    uint32_t saved[16];
+    for (int i = 0; i < 16; i++)
+        saved[i] = pci_read32(&g->pci, (uint8_t)(4 * i));
+    if (pci_flr(&g->pci) < 0)
+        return;
+    uint64_t until = ticks + HZ / 10 + 1;
+    static int chan;
+    while (ticks < until)
+        sleep_until(&chan, until);
+    for (int i = 4; i < 16; i++)        /* BARs, ROM, interrupt line (not ids or status) */
+        if (i != 10 && i != 11 && i != 13 && i != 14)
+            pci_write32(&g->pci, (uint8_t)(4 * i), saved[i]);
+    pci_write32(&g->pci, 0x0C, saved[3]);    /* cache line size, latency timer */
+    pci_write32(&g->pci, 0x04, (saved[1] & 0xFFFF & ~7u) | (1u << 10));  /* quiet, until its owner says */
 }
 
 static void unset_container(struct gate *g);
@@ -536,7 +609,7 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (u->argsz < sizeof *u || u->index >= NIRQS)
             return -EINVAL;
         u->count = (uint32_t)irq_count(g, (int)u->index);
-        u->flags = u->count ? 1 | 8 : 0;    /* EVENTFD, NORESIZE */
+        u->flags = !u->count ? 0 : u->index == IRQ_INTX ? 1 | 2 | 4 : 1 | 8;  /* EVENTFD; MASKABLE, AUTOMASKED; NORESIZE */
         return 0;
     }
     case 0x3B6E:                        /* VFIO_DEVICE_SET_IRQS */

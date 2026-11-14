@@ -49,9 +49,14 @@ Linux's VFIO ABI, its no-IOMMU mode (`dev/vfio.c`, unit VFIO):
   without CAP_SYS_RAWIO (EPERM), and to a second opener (EBUSY). Passes on
   both kernels. Runs in the quick check (where it says "no device").
 
+Later (2026-11-14): line interrupts (INTx) as Linux has them: masked
+(command register bit 10) when this device asserts its shared line,
+unmasked by the driver (ACTION_UNMASK); ACTION_MASK too. The reset now
+puts the configuration space back (FLR clears the BARs). `vfiotest intx`
+passes with and without the IOMMU.
+
 ## Not yet
 
-- Line interrupts (INTx, with automasking): a device without MSI.
 - Handing over a device a kernel driver already has (unbind at run time),
   and `/sys/bus/pci/.../iommu_group`, `/sys/kernel/iommu_groups`.
 - Multiple MSI vectors (MSI, not MSI-X).
