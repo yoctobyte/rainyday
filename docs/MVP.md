@@ -17,7 +17,7 @@ Each is a test that can be run; the table is the tracker.
 | 1 | Kernel and tools built by pxx; gcc and clang only as cross-checks | done |
 | 2 | A bootable live image (ISO, BIOS and UEFI) with the kernel, a BusyBox/Alpine userland with its source, and the installer | done in QEMU (docs/live.md): the live ISO boots by BIOS and UEFI, installs to a SATA disk, which then boots by BIOS and UEFI; Alpine's sources: open |
 | 3 | Boots and works in QEMU/KVM with virtio devices, and with the devices VirtualBox and VMware present (AHCI disk; e1000, e1000e or vmxnet3 network), first as emulated by QEMU, then in the real hypervisors | QEMU: virtio, AHCI, e1000, e1000e (Alpine on each); vmxnet3 and the real hypervisors: open |
-| 4 | Uses all the CPUs it is given (SMP: APIC, ACPI tables) | done (gcc kernel; the pxx one waits on `.code16` in pxx's assembler) |
+| 4 | Uses all the CPUs it is given (SMP: APIC, ACPI tables) | done: both kernels (gcc, pxx) pass the full regression at 4 CPUs |
 | 5 | Unmodified Alpine: `apk add`, ssh in, a C compiler, a few common services | done (QEMU) |
 | 6 | The installer partitions a disk, installs, and the machine boots from it; GPLv2 drivers only as source, built on the machine after consent (see PROVENANCE.md) | installer: done in QEMU (GPT, BIOS and UEFI); real hypervisors: open |
 | 7 | Self-hosting: on Gibux, pxx rebuilds pxx (byte-identical) and the Gibux kernel, and that kernel boots | pxx: done; kernel: open |

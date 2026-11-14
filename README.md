@@ -47,7 +47,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 ## Testing
 
 In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. Plain `make` builds
-with pxx alone (C, `.S` and the link; pxx 5fece59595 or later, `PXX=` its
+with pxx alone (C, `.S` and the link; pxx 65db1f2d70 or later: the `lock` prefix and `.code16`, `PXX=` its
 `compiler/pascal26` in its own tree so it finds its headers). The pxx-built
 kernel passes the same tests as the gcc-built one, selfhost and ext4
 included. `make TOOLCHAIN=gcc CC=clang` builds it with clang (clang 21: the unit
