@@ -10,6 +10,9 @@
 #   HUB=1      the keyboard and tablet behind a hub
 #   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
 #   DRIVER_ARGS=...  more for usbhid (e.g. -u 150: as uid 150, under seccomp)
+#   LINUX=VMLINUZ:MODULES  boot Linux instead (KERNEL.elf ignored), with the
+#              modules of that kernel (lib/modules/VERSION); the xHCI is given
+#              to vfio-pci, with an Intel IOMMU (type1), as on Gibux
 #   KEEP=1     keep the work directory (console log in it)
 #   GATE=...   the kernel's command line (default vfio-pci.ids=1b36:000d; e.g. the
 #              class form the live image uses, which gates every xHCI)
@@ -22,9 +25,32 @@ drv=$here/../drivers/build/usbhid
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-usb.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
+extra=()
+if [[ -n ${LINUX:-} ]]; then
+  kernel=$(realpath "${LINUX%%:*}") mods=${LINUX#*:}
+  mkdir -p "$work/mod"
+  for m in virt/lib/irqbypass drivers/vfio/vfio drivers/vfio/vfio_iommu_type1 drivers/vfio/pci/vfio-pci-core \
+           drivers/vfio/pci/vfio-pci drivers/input/misc/uinput drivers/input/evdev; do
+    f=$(ls "$mods/kernel/$m".ko* | head -1)
+    case $f in *.gz) gzip -dc "$f" ;; *.zst) zstd -dcq "$f" ;; *.xz) xz -dc "$f" ;; *) cat "$f" ;; esac > "$work/mod/${m##*/}.ko"
+    extra+=("mod/${m##*/}.ko=$work/mod/${m##*/}.ko")
+  done
+  IOMMU=1
+  GATE=${GATE:-console=ttyS0 intel_iommu=on quiet}
+fi
 cat > "$work/run.sh" <<'EOF'
 #!/bin/ash
 cd /
+if [ -e /mod/vfio.ko ]; then            # Linux: its devices, modules, and the xHCI given to vfio-pci
+  mkdir -p /dev /sys
+  mount -t devtmpfs dev /dev
+  exec </dev/console >/dev/console 2>&1
+  mount -t proc proc /proc
+  mount -t sysfs sys /sys
+  for m in irqbypass vfio vfio_iommu_type1 vfio-pci-core vfio-pci uinput evdev; do insmod /mod/$m.ko; done
+  echo 1b36 000d > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo "usbtest: Linux $(uname -r), $(ls /dev/vfio | tr '\n' ' ')"
+fi
 /bin/usbhid -v DRIVER-ARGS &
 D=$!
 /bin/inputtest usb
@@ -40,15 +66,18 @@ kill $D
 wait $D
 echo "usbtest: driver stopped ($?)"
 echo USB-DONE
+[ -e /mod/vfio.ko ] && poweroff -f
 EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
 [[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
 usb=(-device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab)
 [[ -n ${HUB:-} ]] && usb=(-device usb-hub,bus=xhci.0,port=1,id=uhub -device usb-kbd,bus=xhci.0,port=1.1,id=ukbd
                           -device usb-tablet,bus=xhci.0,port=1.2,id=utab)
 machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,i8042=off -device intel-iommu,intremap=off)
+# (Linux refuses type1 without interrupt remapping, so that a device cannot forge interrupts)
+[[ -n ${LINUX:-} ]] && machine=(-machine q35,i8042=off,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \

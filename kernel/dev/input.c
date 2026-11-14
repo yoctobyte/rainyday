@@ -209,6 +209,26 @@ static void push(struct evclient *c, struct input_event_k *e)
     c->q[c->head++ % QLEN] = *e;
 }
 
+/* a reader that has just read a state (EVIOCGKEY, LED, SND, SW) drops its
+   queued events of that type, and the reports left empty by that, but
+   not a report at the head of the queue (Linux's __evdev_flush_queue) */
+static void flush_type(struct evclient *c, int type)
+{
+    unsigned head = c->tail;
+    int num = 1;
+    for (unsigned i = c->tail; i != c->head; i++) {
+        struct input_event_k *e = &c->q[i % QLEN];
+        int report = e->type == EV_SYN && e->code == SYN_REPORT;
+        if (e->type == type || (report && !num))
+            continue;
+        if (head != i)
+            c->q[head % QLEN] = *e;
+        head++;
+        num = report ? 0 : num + 1;
+    }
+    c->head = head;
+}
+
 void input_event(struct input_dev *d, int type, int code, int value)
 {
     if (!d || !d->live || !input_has(d, type, code))
@@ -404,9 +424,13 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
                                   (d->num ? "isa0060/serio1/input0" : "isa0060/serio0/input0") : 0, size);
         case 0x08: return out_str(arg, 0, size);
         case 0x09: return out(arg, d->propbit, 8, size);
-        case 0x18: return out(arg, d->key, sizeof d->key, size);
-        case 0x19: return out(arg, d->led, 8, size);
-        case 0x1a: case 0x1b: { uint64_t z = 0; return out(arg, &z, 8, size); }
+        case 0x18: flush_type(c, EV_KEY); return out(arg, d->key, sizeof d->key, size);
+        case 0x19: flush_type(c, EV_LED); return out(arg, d->led, 8, size);
+        case 0x1a: case 0x1b: {
+            flush_type(c, nr == 0x1a ? EV_SND : EV_SW);
+            uint64_t z = 0;
+            return out(arg, &z, 8, size);
+        }
         case 0x84: { int ff = 0; return out(arg, &ff, 4, size) < 0 ? -EFAULT : 0; }
         }
         if (nr >= 0x20 && nr < 0x40) {          /* EVIOCGBIT(type, len) */

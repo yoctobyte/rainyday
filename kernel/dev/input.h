@@ -14,7 +14,9 @@
 #define EV_REL 0x02
 #define EV_ABS 0x03
 #define EV_MSC 0x04
+#define EV_SW  0x05
 #define EV_LED 0x11
+#define EV_SND 0x12
 #define EV_REP 0x14
 #define SYN_REPORT  0
 #define SYN_DROPPED 3

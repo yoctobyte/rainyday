@@ -159,8 +159,11 @@ static struct vfiodev *find_xhci(const char **why)
         char path[300];
         snprintf(path, sizeof path, "/dev/vfio/%s", e->d_name);
         const char *w;
-        if (!(d = vfiodev_open(path, 0, &w)))
+        if (!(d = vfiodev_open(path, 0, &w))) {
+            if (verbose)
+                fprintf(stderr, "usbhid: %s: %s: %s\n", path, w, strerror(errno));
             continue;
+        }
         if (vfiodev_cfg_read32(d, 8) >> 8 != 0x0C0330) {
             vfiodev_close(d);
             d = 0;

@@ -71,7 +71,7 @@ it. So:
 
 | | Who may run a driver | What the walls give |
 |---|---|---|
-| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation |
+| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation of its DMA (but not yet of its interrupts: without interrupt remapping a device can still send any MSI, which Linux refuses to accept for type1) |
 | No IOMMU (the default) | only trusted driver users (CAP_SYS_RAWIO), and it is logged | crash isolation and least privilege for the code, but not for the device's DMA: as trusted as an in-kernel driver |
 | No IOMMU, strict (`vfio.enable_unsafe_noiommu_mode=0`) | none that use DMA | no userland drivers |
 

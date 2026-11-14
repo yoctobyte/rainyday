@@ -58,7 +58,8 @@ static int expect(int fd, int type, int code, int value)
     return 0;
 }
 
-static int find(const char *want)       /* the eventN with that name */
+/* the eventN with that name (its path in at, if given) */
+static int find_at(const char *want, char *at)
 {
     for (int i = 0; i < 32; i++) {
         char path[32], name[128] = "";
@@ -67,12 +68,17 @@ static int find(const char *want)       /* the eventN with that name */
         if (fd < 0)
             continue;
         ioctl(fd, EVIOCGNAME(sizeof name), name);
-        if (!strcmp(name, want))
+        if (!strcmp(name, want)) {
+            if (at)
+                strcpy(at, path);
             return fd;
+        }
         close(fd);
     }
     return -1;
 }
+
+static int find(const char *want) { return find_at(want, 0); }
 
 static void uinput_part(void)
 {
@@ -94,8 +100,12 @@ static void uinput_part(void)
     CHECK(ioctl(u, UI_DEV_CREATE) == 0, "UI_DEV_CREATE %s", strerror(errno));
     char sys[32] = "";
     CHECK(ioctl(u, UI_GET_SYSNAME(sizeof sys), sys) > 0 && !strncmp(sys, "input", 5), "UI_GET_SYSNAME '%s'", sys);
-    char path[64];
-    snprintf(path, sizeof path, "/dev/input/event%s", sys + 5);
+    char path[64] = "";                 /* (inputN and eventN need not be the same N: by name) */
+    int probe = -1;
+    for (int i = 0; i < 50 && (probe = find_at("gibux inputtest", path)) < 0; i++)
+        usleep(20000);
+    if (probe >= 0)
+        close(probe);
     int fd = open(path, O_RDWR | O_NONBLOCK), fd2 = open(path, O_RDONLY | O_NONBLOCK);
     CHECK(fd >= 0 && fd2 >= 0, "open %s %s", path, strerror(errno));
     if (fd < 0 || fd2 < 0)
@@ -128,9 +138,10 @@ static void uinput_part(void)
     emit(u, EV_SYN, SYN_REPORT, 0);
     emit(u, EV_SYN, SYN_REPORT, 0);     /* an empty packet: not reported */
     emit(u, EV_KEY, KEY_C, 1);          /* not its key: dropped */
-    for (int r = 0; r < 2; r++) {
+    for (int r = 0; r < 2; r++) {      /* fd read the key state: its queued keys went (as on Linux) */
         int f = r ? fd2 : fd;
-        expect(f, EV_KEY, KEY_A, 1);
+        if (r)
+            expect(f, EV_KEY, KEY_A, 1);
         expect(f, EV_SYN, SYN_REPORT, 0);
         expect(f, EV_KEY, KEY_A, 0);
         expect(f, EV_REL, REL_X, 5);
@@ -218,7 +229,12 @@ static void kbmode_part(void)
     if (t < 0)
         return;
     int old = -1, now = -1;
-    CHECK(ioctl(t, KDGKBMODE, &old) == 0 && old == K_UNICODE, "KDGKBMODE %d", old);
+    if (ioctl(t, KDGKBMODE, &old) < 0 && errno == ENOTTY) {   /* (Linux with a serial console: no keyboard) */
+        printf("inputtest: the console has no keyboard modes (skipped)\n");
+        close(t);
+        return;
+    }
+    CHECK(old == K_UNICODE, "KDGKBMODE %d", old);
     CHECK(ioctl(t, KDSKBMODE, K_OFF) == 0 && ioctl(t, KDGKBMODE, &now) == 0 && now == K_OFF, "K_OFF (%d)", now);
     CHECK(ioctl(t, KDSKBMODE, 7) < 0 && errno == EINVAL, "a mode that is none");
     CHECK(ioctl(t, KDSKBMODE, old) == 0, "back to %d", old);

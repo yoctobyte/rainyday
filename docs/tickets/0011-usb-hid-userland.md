@@ -57,6 +57,16 @@ init runs `usbhid -w -u drv-usb` and respawns it, and the driver becomes
 taken first; no new privileges; seccomp). Kernel-made nodes
 (/dev/input/eventN) are now the kernel's, whoever's uinput made them.
 
+On Linux too (2026-11-14): `tools/usbtest.sh` with
+`LINUX=vmlinuz:modules` boots Alpine's linux-lts 6.18 (vfio-pci with
+an IOMMU; Alpine builds no no-IOMMU mode) instead of Gibux. The same
+usbhid binary passes everything: hub, hotplug, uid 150 and seccomp, the
+kill and restart. Linux insists on interrupt remapping before it gives a
+device to type1 (QEMU: `intremap=on`, split irqchip), and Gibux does not
+yet (ticket 0010). The comparison found one difference in Gibux's evdev,
+now fixed: EVIOCGKEY/LED/SND/SW drop that type's queued events for the
+reader, as Linux does.
+
 Open:
 - High-speed hubs are written (transaction translator slot and port,
   TT think time) but untested, since QEMU's usb-hub is full speed.
