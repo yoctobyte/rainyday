@@ -1130,12 +1130,7 @@ static long sys_brk(uint64_t addr)
     } else {
         if (end < h->end && uvm_sealed(p, end, h->end))
             return (long)p->mm->brk;
-        for (uint64_t va = vm_next(p->mm->pml4, end, h->end); va < h->end;
-             va = vm_next(p->mm->pml4, va + PAGE_SIZE, h->end)) {
-            uint64_t pa = vm_unmap(p->mm->pml4, va);
-            if (pa)
-                frame_free(pa);
-        }
+        uvm_discard(p, end, h->end);
     }
     h->end = end;
     p->mm->brk = addr;
@@ -1270,7 +1265,7 @@ static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
     if (!range_mapped(p, addr, len))
         return -ENOMEM;
     for (uint64_t i = 0; i < len / PAGE_SIZE; i++)
-        ((uint8_t *)vec)[i] = (vm_entry(p->mm->pml4, addr + i * PAGE_SIZE) & PTE_P) ? 1 : 0;
+        ((uint8_t *)vec)[i] = uvm_lookup(p, addr + i * PAGE_SIZE) ? 1 : 0;
     return 0;
 }
 
@@ -1339,17 +1334,8 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     if (n->ip)
         inode_hold(n->ip);
     uint64_t keep = old_size < new_size ? old_size : new_size;
-    for (uint64_t off = vm_next(p->mm->pml4, old, old + keep) - old; off < keep;
-         off = vm_next(p->mm->pml4, old + off + PAGE_SIZE, old + keep) - old) {
-        uint64_t e = vm_entry(p->mm->pml4, old + off);
-        if (!(e & PTE_P))
-            continue;
-        uint64_t pa = vm_unmap(p->mm->pml4, old + off);
-        if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX)) < 0) {
-            frame_free(pa);
-            return -ENOMEM;
-        }
-    }
+    if (uvm_move_pages(p, old, to, keep) < 0)
+        return -ENOMEM;
     uvm_remove(p, old, old + old_size); /* the region; its pages have moved */
     return (long)to;
 }

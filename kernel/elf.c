@@ -60,11 +60,11 @@ static int copy_out(struct proc *p, uint64_t va, const void *src, size_t n)
 {
     const char *s = src;
     while (n) {
-        uint64_t pa = vm_lookup(p->mm->pml4, va);
+        uint64_t pa = uvm_lookup(p, va);
         if (!pa) {
             if (uvm_fault(p, va, 1) < 0 && uvm_fault(p, va, 0) < 0)
                 return -EFAULT;
-            pa = vm_lookup(p->mm->pml4, va);
+            pa = uvm_lookup(p, va);
         }
         size_t off = va & (PAGE_SIZE - 1);
         size_t chunk = PAGE_SIZE - off;
@@ -127,11 +127,7 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
             frame_free(pa);
             return -EIO;
         }
-        uint64_t old = vm_unmap(p->mm->pml4, page);
-        if (old)
-            frame_free(old);
-        uint64_t flags = PTE_U | ((ph->p_flags & PF_W) ? PTE_W : 0);
-        if (vm_map(p->mm->pml4, page, pa, flags) < 0) {
+        if (uvm_install(p, page, pa, (ph->p_flags & PF_W) != 0) < 0) {
             frame_free(pa);
             return -ENOMEM;
         }

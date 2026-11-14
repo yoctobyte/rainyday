@@ -1,5 +1,6 @@
 /* Gibux: 4-level page tables. Kernel half shared, user half per process. */
 #include "../../mm.h"
+#include "../../mm/vm.h"
 #include "../../lib/string.h"
 #include "x86.h"
 #include "../../panic.h"

@@ -1,0 +1,34 @@
+/* Gibux: the page tables, as the MMU unit (mm/uvm.c, mm/vmalloc.c) and the
+   arch (arch/<arch>/vm.c) use them. Nothing else includes this: the rest
+   of the kernel asks through uvm_* (proc.h) and kpages_* (mm.h). */
+#ifndef GIBUX_MM_VM_H
+#define GIBUX_MM_VM_H
+
+#include <stdint.h>
+#include "../mm.h"
+
+/* page-table entry bits */
+#define PTE_P   (1UL << 0)
+#define PTE_W   (1UL << 1)
+#define PTE_U   (1UL << 2)
+#define PTE_PWT (1UL << 3)
+#define PTE_PCD (1UL << 4)
+#define PTE_PS  (1UL << 7)
+#define PTE_NX  (1UL << 63)
+#define PTE_ADDR(e) ((e) & 0x000FFFFFFFFFF000UL)
+
+/* Address spaces: a PML4 (physical). The kernel half (entries 256..511) is
+   shared by every address space. */
+uint64_t vm_kernel_pml4(void);
+void vm_init(void);                     /* drop the boot identity map, set up vmalloc */
+uint64_t vm_create(void);               /* a new address space, kernel half only */
+int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
+uint64_t vm_lookup(uint64_t pml4, uint64_t va);   /* the frame mapped at va, or 0 */
+uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end);   /* the next mapped page, or end */
+uint64_t vm_unmap(uint64_t pml4, uint64_t va);    /* unmap va; returns its frame, or 0 */
+int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags);   /* a present page's new flags */
+uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
+void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
+void vm_switch(uint64_t pml4);
+
+#endif

@@ -63,14 +63,14 @@ static int key_of(struct proc *p, uint64_t uaddr, int private, struct futex_q *k
     if (!v || !v->shared)
         return 0;
     uint64_t page = uaddr & ~0xFFFUL;
-    uint64_t e = vm_entry(p->mm->pml4, page);
-    if (!(e & PTE_P)) {
+    uint64_t pa = uvm_lookup(p, page);
+    if (!pa) {
         if (uvm_fault(p, uaddr, 0) < 0)
             return -EFAULT;
-        e = vm_entry(p->mm->pml4, page);
+        pa = uvm_lookup(p, page);
     }
     k->mm = 0;                          /* shared: the page itself */
-    k->addr = PTE_ADDR(e) + (uaddr & 0xFFF);
+    k->addr = pa + (uaddr & 0xFFF);
     return 0;
 }
 

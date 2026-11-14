@@ -305,7 +305,7 @@ long sys_move_pages(int pid, uint64_t count, unsigned long upages, unsigned long
         struct vma *v = uvm_find(t, va);
         if (!v)
             status[i] = -EFAULT;
-        else if (!vm_lookup(t->mm->pml4, PAGE_ROUND_DOWN(va)))
+        else if (!uvm_lookup(t, PAGE_ROUND_DOWN(va)))
             status[i] = -ENOENT;        /* not in memory yet */
         else
             status[i] = 0;

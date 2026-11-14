@@ -7,6 +7,8 @@
  */
 #include "../proc.h"
 #include "../mm.h"
+#include "vm.h"
+#include "../errno.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../fs.h"
@@ -430,6 +432,83 @@ int uvm_copy(struct proc *dst, struct proc *src)
             if (vm_map(dst->mm->pml4, va, pa, flags) < 0)
                 return -1;
             frame_ref(pa);
+        }
+    }
+    return 0;
+}
+
+/* ---- pages and address spaces (the page tables stay in here) -------- */
+
+void uvm_init(void)
+{
+    vm_init();
+}
+
+int uvm_space_new(struct mm *m)
+{
+    m->pml4 = vm_create();
+    return m->pml4 ? 0 : -ENOMEM;
+}
+
+void uvm_space_free(struct mm *m)
+{
+    vm_destroy(m->pml4);
+}
+
+void uvm_switch(struct mm *m)
+{
+    vm_switch(m ? m->pml4 : vm_kernel_pml4());
+}
+
+void uvm_leave(void)
+{
+    if (this_cpu->cr3 != vm_kernel_pml4())
+        vm_switch(vm_kernel_pml4());
+}
+
+uint64_t uvm_lookup(struct proc *p, uint64_t va)
+{
+    return vm_lookup(p->mm->pml4, va);
+}
+
+uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    uint64_t n = 0;
+    for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi;
+         va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi))
+        n++;
+    return n;
+}
+
+void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi;
+         va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
+        uint64_t pa = vm_unmap(p->mm->pml4, va);
+        if (pa)
+            frame_free(pa);
+    }
+}
+
+int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
+{
+    uint64_t old = vm_unmap(p->mm->pml4, va);
+    if (old)
+        frame_free(old);
+    return vm_map(p->mm->pml4, va, pa, PTE_U | (write ? PTE_W : 0)) < 0 ? -ENOMEM : 0;
+}
+
+int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
+{
+    for (uint64_t off = vm_next(p->mm->pml4, from, from + len) - from; off < len;
+         off = vm_next(p->mm->pml4, from + off + PAGE_SIZE, from + len) - from) {
+        uint64_t e = vm_entry(p->mm->pml4, from + off);
+        if (!(e & PTE_P))
+            continue;
+        uint64_t pa = vm_unmap(p->mm->pml4, from + off);
+        if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX)) < 0) {
+            frame_free(pa);
+            return -ENOMEM;
         }
     }
     return 0;

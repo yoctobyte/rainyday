@@ -8,6 +8,7 @@
 #include "asm/trap.h"
 #include "asm/fpu.h"
 #include "../../mm.h"
+#include "../../mm/vm.h"
 #include "../../kmalloc.h"
 #include "../../kprintf.h"
 #include "../../proc.h"

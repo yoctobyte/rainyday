@@ -293,6 +293,18 @@ int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages *
 int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
 int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1: no memory */
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
+/* pages and address spaces: the rest of the kernel asks through these,
+   never the page tables themselves (an MMU-less build has none) */
+void uvm_init(void);                    /* after the frame allocator */
+int uvm_space_new(struct mm *m);        /* m's address space, kernel part only; -ENOMEM */
+void uvm_space_free(struct mm *m);      /* its user pages and tables */
+void uvm_switch(struct mm *m);          /* run on m's address space (0: the kernel's) */
+void uvm_leave(void);                   /* off any process's address space (it may be freed) */
+uint64_t uvm_lookup(struct proc *p, uint64_t va);   /* the frame in memory at va, or 0 */
+uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi);   /* pages in memory there */
+void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi);   /* free those pages; the regions stay */
+int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write);   /* frame pa at page va (the old one freed) */
+int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);   /* mremap's: the pages in memory move */
 long sys_madvise(uint64_t start, uint64_t len, int advice);
 long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, unsigned flags);
 long sys_process_mrelease(int pidfd, unsigned flags);

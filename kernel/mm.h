@@ -1,4 +1,5 @@
-/* Gibux: physical frames and page tables. */
+/* Gibux: physical frames, the kernel's own pages, device registers. The
+   page tables are the MMU unit's (mm/vm.h). */
 #ifndef GIBUX_MM_H
 #define GIBUX_MM_H
 
@@ -18,16 +19,6 @@ static inline uint64_t image_phys(const void *p)
     return (uint64_t)p - KERNEL_VMA;
 }
 
-/* page-table entry bits */
-#define PTE_P   (1UL << 0)
-#define PTE_W   (1UL << 1)
-#define PTE_U   (1UL << 2)
-#define PTE_PWT (1UL << 3)
-#define PTE_PCD (1UL << 4)
-#define PTE_PS  (1UL << 7)
-#define PTE_NX  (1UL << 63)
-#define PTE_ADDR(e) ((e) & 0x000FFFFFFFFFF000UL)
-
 /* Physical frames. pmm_init is given the first free physical address (past
    the kernel) and takes the RAM above it from the memory map, up to the
    direct map's end, but for the modules (pmm_release gives them later). */
@@ -40,20 +31,13 @@ uint64_t frames_free(void);
 uint64_t frames_total(void);
 void pmm_release(uint64_t lo, uint64_t hi);   /* hand [lo, hi) to the allocator (the initramfs, once unpacked) */
 
-/* Address spaces: a PML4 (physical). The kernel half (entries 256..511) is
-   shared by every address space. */
-uint64_t vm_kernel_pml4(void);
-void vm_init(void);                     /* drop the boot identity map, set up vmalloc */
-uint64_t vm_create(void);               /* a new address space, kernel half only */
-int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags);
-uint64_t vm_lookup(uint64_t pml4, uint64_t va);   /* the frame mapped at va, or 0 */
-uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end);   /* the next mapped page, or end */
-uint64_t vm_unmap(uint64_t pml4, uint64_t va);    /* unmap va; returns its frame, or 0 */
-int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags);   /* a present page's new flags */
-uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
-void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
-void vm_switch(uint64_t pml4);
-extern uint64_t page_tables;            /* frames holding page tables */
+/* Pages of their own for large kernel blocks (kmalloc's): with an MMU
+   mapped in the vmalloc area (mm/vmalloc.c). */
+void *kpages_alloc(uint64_t pages);     /* 0: no memory or no room */
+void kpages_free(void *p, uint64_t pages);
+uint64_t kpages_span(void);             /* the address range used so far */
+extern uint64_t page_tables;            /* frames holding page tables (0 without an MMU) */
+
 /* A device's registers at [pa, pa + size): in the direct map when they
    are inside it, else mapped uncached at IOMAP_BASE (for good). 0: no room. */
 void *ioremap(uint64_t pa, uint64_t size);

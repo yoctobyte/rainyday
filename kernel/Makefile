@@ -29,13 +29,13 @@ unit = $(if $(filter y,$(strip $(CONFIG_$(1)))),$(2))
 # boot.S first: its .multiboot section must land in the first 8 KiB.
 SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/tsc.c \
         $(call unit,SCREEN,arch/x86_64/screen.c arch/x86_64/kbd.c) arch/x86_64/setup.c $(call unit,SCREEN,dev/font.c) \
-        main.c boot.c kprintf.c lib/string.c mm/pmm.c arch/x86_64/vm.c mm/kmalloc.c mm/uvm.c \
+        main.c boot.c kprintf.c lib/string.c mm/pmm.c arch/x86_64/vm.c mm/kmalloc.c mm/vmalloc.c mm/uvm.c \
         fs/ramfs.c fs/xattr.c fs/acl.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c \
         $(call unit,PCI,arch/x86_64/pci.c dev/pci.c) arch/x86_64/cpuinfo.c arch/x86_64/fpu.c $(call unit,VIRTIO,net/virtio_net.c) $(call unit,E1000,net/e1000.c) net/net.c net/tcp.c net/socket.c net/unix.c dev/blk.c dev/loop.c \
         $(call unit,VIRTIO,dev/virtio.c dev/virtio_blk.c) $(call unit,AHCI,dev/ahci.c) $(call unit,NVME,dev/nvme.c) dev/bcache.c fs/ext2.c fs/mount.c elf.c proc.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c net/netlink.c net/packet.c fs/sysfs.c fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c ptrace.c prctl.c bpf.c \
         $(call unit,SECCOMP,seccomp.c) mqueue.c timex.c futex.c madvise.c numa.c random.c ns.c
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
-HDRS := $(wildcard *.h lib/*.h arch/$(ARCH)/*.h arch/$(ARCH)/include/asm/*.h net/*.h dev/*.h) $(CONFIG_H)
+HDRS := $(wildcard *.h lib/*.h mm/*.h arch/$(ARCH)/*.h arch/$(ARCH)/include/asm/*.h net/*.h dev/*.h) $(CONFIG_H)
 
 ifeq ($(TOOLCHAIN),gcc)
 CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-stack-protector \

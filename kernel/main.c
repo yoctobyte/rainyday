@@ -184,7 +184,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
 
     /* free memory: past the kernel image, around the modules */
     pmm_init((uint64_t)_end - KERNEL_VMA);          /* (and not the modules) */
-    vm_init();
+    uvm_init();
     kprintf("gibux: %lu MiB free\n", frames_free() * PAGE_SIZE >> 20);
 
     static char cmdline[sizeof boot.cmdline];

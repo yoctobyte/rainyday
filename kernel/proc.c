@@ -96,8 +96,7 @@ struct mm *mm_new(void)
     if (!m)
         return 0;
     m->refs = 1;
-    m->pml4 = vm_create();
-    if (!m->pml4) {
+    if (uvm_space_new(m) < 0) {
         kfree(m);
         return 0;
     }
@@ -123,7 +122,7 @@ static void mm_put(struct mm *m)
 {
     if (!m || --m->refs > 0)
         return;
-    vm_destroy(m->pml4);
+    uvm_space_free(m);
     uvm_free_list(m->vmas);
     mm_set_exe(m, 0);
     kfree(m);
@@ -286,8 +285,7 @@ void scheduler(void)
         if (!p) {
             /* nothing to run: off any process's page tables (they may be
                freed), and the lock free while halted */
-            if (c->cr3 != vm_kernel_pml4())
-                vm_switch(vm_kernel_pml4());
+            uvm_leave();
             c->idle = 1;
             bkl_unlock();
             irq_enable_and_halt();
@@ -301,7 +299,7 @@ void scheduler(void)
         p->slice_left = p->nice < 0 ? 1 + (-p->nice) / 4 : 1;    /* -20: 6 ticks */
         if (p->rt_prio)                 /* FIFO: until it blocks; RR: 100 ms */
             p->slice_left = (p->policy & 0xFF) == 1 ? 0x7FFFFFFF : HZ / 10;
-        vm_switch(p->mm->pml4);
+        uvm_switch(p->mm);
         cpu_set_kernel_stack(p->kstack_top);
         fpu_restore(p->fx);
         cpu_set_fs_base(p->fs_base);
@@ -662,7 +660,7 @@ static void do_exit(int wstatus, int group)
         p->ctty = 0;
     }
     /* free the user half from the kernel's own page tables */
-    vm_switch(vm_kernel_pml4());
+    uvm_switch(0);
     mm_put(p->mm);
     p->mm = 0;
 
@@ -1110,7 +1108,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         c->sighand = sighand_copy(p->sighand);
     }
     if (!c->fdt || !c->sighand || ns_fork(c, p, flags) < 0 || pidns_assign(c) < 0) {
-        vm_switch(p->mm->pml4);
+        uvm_switch(p->mm);
         mm_put(c->mm);
         proc_free(c);
         return -ENOMEM;
@@ -1422,7 +1420,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         p->clear_child_tid = 0;
         p->mm = nm;
     }
-    vm_switch(p->mm->pml4);
+    uvm_switch(p->mm);
     if (old) {
         /* the other threads go; their process is now this image */
         for (int i = 0; i < NPROC; i++) {
