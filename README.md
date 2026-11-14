@@ -150,7 +150,11 @@ it in QEMU's microvm machine, with no PCI: its disk and NIC are
 virtio-mmio (version 2) devices, given as Linux does,
 `virtio_mmio.device=SIZE@BASE:GSI` on the command line (QEMU wants
 `-global virtio-mmio.force-legacy=false`, since it defaults to the legacy
-version 1, which Gibux does not drive).
+version 1, which Gibux does not drive). `VMM=firecracker` boots it in
+Firecracker (`~/vmm/firecracker`), which names its virtio-mmio disk
+itself; it has no PCI bus (found absent: the address port does not keep
+what is written; `pci=off` says so too) and no CMOS clock (the time of
+day then comes from KVM's wall clock), and it is left by `reboot`.
 
 `trace=NAME` (or `trace=all`) on the kernel command line logs failing
 syscalls, with paths, and how programs exit.

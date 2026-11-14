@@ -10,6 +10,8 @@
 # or CLOUD_HYPERVISOR=the binary), on CH_CPUS CPUs, without a network.
 # VMM=microvm: QEMU's microvm machine (no PCI, no PIT, no PIC): the disk
 # and NIC are virtio-mmio devices, named on the command line.
+# VMM=firecracker: Firecracker (~/vmm/firecracker, or FIRECRACKER=the
+# binary), on CH_CPUS CPUs, a virtio-mmio disk, no network (a tap device).
 set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
@@ -85,6 +87,17 @@ if [[ ${VMM:-qemu} == cloud-hypervisor ]]; then
   vmm=$!
   for _ in $(seq 1 50); do [[ -S $work/serial ]] && break; sleep 0.2; done
   nc -U "$work/serial" < "$work/in" > "$work/console" 2>&1 &   # (its serial line: a socket)
+elif [[ ${VMM:-qemu} == firecracker ]]; then
+  # PVH direct boot; it names its virtio-mmio devices on the command line
+  # itself, and its serial line is its own stdin and stdout
+  cat > "$work/vm.json" <<JSON
+{"boot-source": {"kernel_image_path": "$kernel", "boot_args": "root=$rootdev ${KARGS:-}"},
+ "drives": [{"drive_id": "root", "path_on_host": "$work/disk.img", "is_root_device": false, "is_read_only": false}],
+ "machine-config": {"vcpu_count": ${CH_CPUS:-2}, "mem_size_mib": 512}}
+JSON
+  timeout $(( ${WAIT:-15} + 105 )) nice "${FIRECRACKER:-$HOME/vmm/firecracker/firecracker}" --no-api \
+    --config-file "$work/vm.json" --api-sock "$work/api.sock" --level Error \
+    < "$work/in" > "$work/console" 2>&1 &
 elif [[ ${VMM:-qemu} == microvm ]]; then
   # QEMU fills its virtio-mmio slots from the top: the first device in the
   # last slot (0xfeb02e00, GSI 47 on the second I/O APIC), the next below
@@ -114,7 +127,8 @@ wait_for "login:" 30 && {
   wait_for "alpine-on-gibux:~#" 15 && {
     printf '%s; echo DONE-$((6*7))\r' "${CMDS:-tty; cat /etc/alpine-release; uname -a; ps | wc -l; mount | wc -l}" >&3
     wait_for "DONE-42" "${WAIT:-15}"
-    printf 'poweroff\r' >&3
+    # (Firecracker leaves on a reset, the i8042's, as Linux's reboot does there)
+    if [[ ${VMM:-qemu} == firecracker ]]; then printf 'reboot\r' >&3; else printf 'poweroff\r' >&3; fi
   }
 }
 wait "$qemu"

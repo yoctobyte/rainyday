@@ -10,6 +10,7 @@
 #include "fs.h"
 #include "dev/blk.h"
 #include "dev/virtio.h"
+#include "arch/x86_64/pci.h"
 #include "lib/string.h"
 #include "tty.h"
 #include "net/net.h"
@@ -105,7 +106,9 @@ static void parse_cmdline(char *s)
         } else if (memcmp(w, "virtio_mmio.device=", 19) == 0) {
             if (virtio_mmio_param(w + 19) < 0)
                 kprintf("gibux: cannot use '%s'\n", w);
-        } else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
+        } else if (strcmp(w, "pci=off") == 0)
+            pci_disable();
+        else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
             ;
         else
             kprintf("gibux: ignoring '%s' on the command line\n", w);

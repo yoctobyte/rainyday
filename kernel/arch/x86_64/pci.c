@@ -28,6 +28,27 @@ void pci_write32(const struct pci_dev *d, uint8_t off, uint32_t v)
     outl(0xCFC, v);
 }
 
+/* is there a PCI bus, by mechanism #1? Its address port keeps what is
+   written to it; a machine without one (Firecracker) answers 0 to
+   everything. pci=off on the command line says no too. */
+static int present = -1;                /* -1: not looked yet */
+
+void pci_disable(void)
+{
+    present = 0;
+}
+
+int pci_present(void)
+{
+    if (present < 0) {
+        uint32_t old = inl(0xCF8);
+        outl(0xCF8, 0x80000000u);
+        present = inl(0xCF8) == 0x80000000u;
+        outl(0xCF8, old);
+    }
+    return present;
+}
+
 int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
 {
     return pci_find_nth(vendor, device, 0, out);
@@ -46,6 +67,8 @@ static void fill(struct pci_dev *out, int bus, int dev, int fn, uint32_t id)
 /* the nth (from 0) device of a class (0x010601: SATA, AHCI), in bus order */
 int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out)
 {
+    if (!pci_present())
+        return -1;
     for (int bus = 0; bus < 256; bus++)
         for (int dev = 0; dev < 32; dev++)
             for (int fn = 0; fn < 8; fn++) {
@@ -67,6 +90,8 @@ int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out)
 /* the nth (from 0) such device, in bus order */
 int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
 {
+    if (!pci_present())
+        return -1;
     for (int bus = 0; bus < 256; bus++)
         for (int dev = 0; dev < 32; dev++)
             for (int fn = 0; fn < 8; fn++) {

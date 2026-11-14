@@ -4,6 +4,7 @@
 #include "io.h"
 #include "irq.h"
 #include "apic.h"
+#include "tsc.h"
 #include "../../console.h"
 #include "../../proc.h"
 #include "../../panic.h"
@@ -172,12 +173,45 @@ static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
     return era * 146097 + (int64_t)doe - 719468;
 }
 
+/* is there a CMOS clock? Its register D says "valid RAM and time"
+   (bit 7); a machine without one (Firecracker) reads 0 there */
+static int rtc_present(void)
+{
+    static int present = -1;
+    if (present < 0)
+        present = (cmos(0x0D) & 0x80) != 0;
+    return present;
+}
+
+static void civil_from_days(int64_t z, int t[3])
+{
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned m = mp < 10 ? mp + 3 : mp - 9;
+    t[0] = (int)((int64_t)yoe + era * 400 + (m <= 2));
+    t[1] = (int)m;
+    t[2] = (int)d;
+}
+
 /* the CMOS clock's date and time: t[0..5] = year, month (1-12), day,
-   hour, minute, second */
+   hour, minute, second. Without one, KVM's wall clock (UTC). */
 void rtc_get(int t[6])
 {
-    while (cmos(0x0A) & 0x80)           /* update in progress */
-        ;
+    if (!rtc_present()) {
+        uint64_t e = kvm_wall_epoch();
+        civil_from_days((int64_t)(e / 86400), t);
+        t[3] = (int)(e % 86400 / 3600);
+        t[4] = (int)(e % 3600 / 60);
+        t[5] = (int)(e % 60);
+        return;
+    }
+    for (int i = 0; i < 1000000 && (cmos(0x0A) & 0x80); i++)
+        ;                               /* update in progress */
     int sec = cmos(0x00), min = cmos(0x02), hour = cmos(0x04);
     int day = cmos(0x07), mon = cmos(0x08), year = cmos(0x09);
     int b = cmos(0x0B);
@@ -203,6 +237,8 @@ static void cmos_set(uint8_t reg, uint8_t v)
 /* set the CMOS clock (years 2000-2099), in its own BCD or binary form */
 void rtc_set(const int t[6])
 {
+    if (!rtc_present())
+        return;
     int b = cmos(0x0B);
     int bcd = !(b & 0x04);
     int v[6] = { t[0] - 2000, t[1], t[2], t[3], t[4], t[5] };

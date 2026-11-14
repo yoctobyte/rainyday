@@ -105,7 +105,7 @@ static struct {
     uint8_t flags, pad[2];
 } __attribute__((aligned(64))) kvmclock;
 
-static uint64_t kvm_rate(void)
+static int kvm_clock2(void)             /* KVM, with kvmclock's MSRs? */
 {
     uint32_t r[4];
     cpuid(1, 0, r);
@@ -115,7 +115,12 @@ static uint64_t kvm_rate(void)
     if (r[1] != 0x4B4D564B || r[2] != 0x564B4D56 || r[3] != 0x4D || r[0] < 0x40000001)
         return 0;                               /* "KVMKVMKVM\0\0\0" */
     cpuid(0x40000001, 0, r);
-    if (!(r[0] & (1u << 3)))                    /* KVM_FEATURE_CLOCKSOURCE2 */
+    return (r[0] & (1u << 3)) != 0;             /* KVM_FEATURE_CLOCKSOURCE2 */
+}
+
+static uint64_t kvm_rate(void)
+{
+    if (!kvm_clock2())
         return 0;
     wrmsr(0x4B564D01, image_phys(&kvmclock) | 1);   /* MSR_KVM_SYSTEM_TIME_NEW, on */
     uint32_t mul = 0;
@@ -135,6 +140,41 @@ static uint64_t kvm_rate(void)
         return 0;
     uint64_t hz = (1000000000ULL << 32) / mul;  /* rate * 2^shift */
     return shift >= 0 ? hz >> shift : hz << -shift;
+}
+
+/* the time of day by KVM's wall clock, for a machine without a CMOS
+   clock (Firecracker): the host's time when the guest's clock read 0
+   (MSR_KVM_WALL_CLOCK_NEW), plus that clock now. Seconds since 1970;
+   0: not KVM. */
+uint64_t kvm_wall_epoch(void)
+{
+    static struct { uint32_t version, sec, nsec; } __attribute__((aligned(16))) wc;
+    if (!kvm_clock2())
+        return 0;
+    wrmsr(0x4B564D00, image_phys(&wc));
+    wrmsr(0x4B564D01, image_phys(&kvmclock) | 1);
+    uint64_t ns = 0, sec = 0, nsec = 0;
+    for (int i = 0; i < 1000000; i++) {
+        uint32_t v = *(volatile uint32_t *)&kvmclock.version;
+        uint32_t w = *(volatile uint32_t *)&wc.version;
+        __asm__ volatile ("" : : : "memory");
+        uint64_t stamp = *(volatile uint64_t *)&kvmclock.tsc_timestamp;
+        uint64_t sys = *(volatile uint64_t *)&kvmclock.system_time;
+        uint32_t mul = *(volatile uint32_t *)&kvmclock.mul;
+        int8_t shift = *(volatile int8_t *)&kvmclock.shift;
+        sec = *(volatile uint32_t *)&wc.sec;
+        nsec = *(volatile uint32_t *)&wc.nsec;
+        uint64_t d = rdtsc() - stamp;
+        __asm__ volatile ("" : : : "memory");
+        if (!v || (v & 1) || v != *(volatile uint32_t *)&kvmclock.version ||
+            (w & 1) || w != *(volatile uint32_t *)&wc.version)
+            continue;
+        d = shift >= 0 ? d << shift : d >> -shift;
+        ns = sys + (d >> 32) * mul + ((d & 0xFFFFFFFFu) * mul >> 32);
+        break;
+    }
+    wrmsr(0x4B564D01, 0);
+    return sec ? sec + (nsec + ns) / 1000000000 : 0;
 }
 
 /* the TSC's rate as the CPU reports it: the crystal ratio (0x15), else

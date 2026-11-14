@@ -10,6 +10,8 @@ struct pci_dev {
     uint8_t irq;                /* the legacy interrupt line (PIC) */
 };
 
+int pci_present(void);                    /* 0: no PCI bus (or pci=off) */
+void pci_disable(void);
 uint32_t pci_read32(const struct pci_dev *d, uint8_t off);
 void pci_write32(const struct pci_dev *d, uint8_t off, uint32_t v);
 int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out);
