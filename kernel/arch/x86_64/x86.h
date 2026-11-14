@@ -90,6 +90,9 @@ static inline void fpu_reset(void)
     __asm__ volatile ("fninit\n\tldmxcsr %0" : : "m"(mxcsr));
 }
 
+extern int nx_supported;                /* vm.c */
+void vm_detect_nx(void);
+
 static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])  /* eax, ebx, ecx, edx */
 {
     __asm__ volatile ("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));

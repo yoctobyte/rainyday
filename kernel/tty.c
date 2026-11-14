@@ -59,6 +59,8 @@
 #define TIOCSPGRP  0x5410
 #define TIOCOUTQ   0x5411
 #define TIOCGWINSZ 0x5413
+#define KDSETMODE  0x4B3A
+#define KDGETMODE  0x4B3B
 #define TIOCSWINSZ 0x5414
 #define FIONREAD   0x541B
 #define TIOCNOTTY  0x5422
@@ -507,6 +509,20 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
             t->lines = 0;
             t->elen = 0;
         }
+        return 0;
+    case KDSETMODE:                     /* the console's screen: text, or a program's graphics */
+        if (t != &console_tty || master)
+            return -ENOTTY;
+        if (arg > 1)
+            return -EINVAL;
+        screen_set_graphics((int)arg);
+        return 0;
+    case KDGETMODE:
+        if (t != &console_tty || master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 4))
+            return -EFAULT;
+        *(int32_t *)arg = screen_graphics();
         return 0;
     case TIOCGWINSZ:
         if (!uvm_range_ok(p, arg, sizeof t->winsize))

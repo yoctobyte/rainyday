@@ -10,6 +10,7 @@
 #include "fs.h"
 #include "dev/blk.h"
 #include "dev/virtio.h"
+#include "dev/fb.h"
 #include "dev/pci.h"
 #include "lib/string.h"
 #include "tty.h"
@@ -138,6 +139,8 @@ static void make_dev(void)
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
         fs_mknod(fs_ipath(dev), nodes[i].name, nodes[i].mode, nodes[i].rdev);
     fs_symlink(fs_ipath(dev), "rtc", "rtc0");
+    if (fb_present())
+        fs_mknod(fs_ipath(dev), "fb0", S_IFCHR | 0660, DEV_FB0);
     if (fs_lookup(fs_ipath(dev), "console", &ip) == 0)
         file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
 }

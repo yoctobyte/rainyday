@@ -17,18 +17,39 @@ static uint64_t total_count;
    last user */
 static uint16_t refs[DIRECT_MAP_SIZE / PAGE_SIZE];
 
+/* the frames that are RAM this allocator was given; anything else (a
+   framebuffer or other device memory mapped into a process) is never
+   counted or freed, so every path that drops a mapping is safe for it */
+static uint8_t ram[DIRECT_MAP_SIZE / PAGE_SIZE / 8];
+
+static int is_ram(uint64_t pa)
+{
+    uint64_t i = pa / PAGE_SIZE;
+    return pa < DIRECT_MAP_SIZE && (ram[i / 8] >> (i % 8) & 1);
+}
+
+static void give(uint64_t pa)           /* a RAM frame joins the allocator */
+{
+    uint64_t i = pa / PAGE_SIZE;
+    ram[i / 8] |= (uint8_t)(1 << (i % 8));
+    frame_free(pa);
+}
+
 void frame_ref(uint64_t pa)
 {
-    refs[pa / PAGE_SIZE]++;
+    if (is_ram(pa))
+        refs[pa / PAGE_SIZE]++;
 }
 
 int frame_refs(uint64_t pa)
 {
-    return refs[pa / PAGE_SIZE];
+    return is_ram(pa) ? refs[pa / PAGE_SIZE] : 1;
 }
 
 void frame_free(uint64_t pa)
 {
+    if (!is_ram(pa))
+        return;
     uint16_t *r = &refs[pa / PAGE_SIZE];
     if (*r > 1) {
         (*r)--;
@@ -68,7 +89,7 @@ void pmm_release(uint64_t lo, uint64_t hi)
     lo = PAGE_ROUND_UP(lo);
     hi = PAGE_ROUND_DOWN(hi);
     for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE) {
-        frame_free(pa - PAGE_SIZE);
+        give(pa - PAGE_SIZE);
         total_count++;
     }
 }
@@ -98,7 +119,7 @@ void pmm_init(uint64_t first_free)
                near the top) until pmm_release */
             for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
                 if (!in_module(pa - PAGE_SIZE))
-                    frame_free(pa - PAGE_SIZE);
+                    give(pa - PAGE_SIZE);
         }
     }
     total_count = free_count;

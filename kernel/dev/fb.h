@@ -1,0 +1,24 @@
+/* Gibux: /dev/fb0 (dev/fb.c, the FB unit). */
+#ifndef GIBUX_DEV_FB_H
+#define GIBUX_DEV_FB_H
+
+#include <stdint.h>
+#include "config.h"
+
+#ifdef CONFIG_FB
+int fb_present(void);
+uint64_t fb_size(void);                 /* its memory, in bytes */
+long fb_rw(uint64_t *off, void *buf, uint64_t n, int write);
+long fb_ioctl(uint64_t req, unsigned long arg);
+long fb_mmap(uint64_t len, int prot, uint64_t off);   /* its address, or -errno */
+#else
+static inline int fb_present(void) { return 0; }
+static inline uint64_t fb_size(void) { return 0; }
+static inline long fb_rw(uint64_t *off, void *buf, uint64_t n, int write)
+{ (void)off; (void)buf; (void)n; (void)write; return -19; }
+static inline long fb_ioctl(uint64_t req, unsigned long arg) { (void)req; (void)arg; return -25; }
+static inline long fb_mmap(uint64_t len, int prot, uint64_t off)
+{ (void)len; (void)prot; (void)off; return -19; }
+#endif
+
+#endif

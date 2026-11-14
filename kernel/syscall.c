@@ -18,6 +18,7 @@
 #include "net/net.h"
 #include "dev/blk.h"
 long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
+#include "dev/fb.h"
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
@@ -411,6 +412,7 @@ static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *o
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
+    case FILE_FB:      return fb_rw(off, (void *)buf, n, 0);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -ENODATA;    /* (no messages kept) */
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_INOTIFY:
@@ -448,6 +450,7 @@ static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *
         random_add((const void *)buf, n);
         return (long)n;
     case FILE_RTC:     return -EINVAL;
+    case FILE_FB:      return fb_rw(off, (void *)buf, n, 1);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
@@ -538,12 +541,18 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
     return done;
 }
 
+/* a file with positions: pread, pwrite and lseek work on it */
+static int seekable(struct file *f)
+{
+    return f->kind == FILE_INODE || f->kind == FILE_BLOCK || f->kind == FILE_FB;
+}
+
 static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write)
 {
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (f->kind != FILE_INODE && f->kind != FILE_BLOCK)
+    if (!seekable(f))
         return -ESPIPE;
     if (!user_ok(buf, n))
         return -EFAULT;
@@ -580,13 +589,14 @@ static long sys_lseek(long fd, int64_t off, int whence)
         return -EBADF;
     if (f->kind == FILE_NULL || f->kind == FILE_ZERO || f->kind == FILE_RANDOM)
         return 0;
-    if (f->kind != FILE_INODE && f->kind != FILE_BLOCK)
+    if (!seekable(f))
         return -ESPIPE;
     int64_t base;
     switch (whence) {
     case 0: base = 0; break;
     case 1: base = (int64_t)f->off; break;
-    case 2: base = f->kind == FILE_BLOCK ? (int64_t)blkdev_size(blk_find(f->inode->rdev)) : (int64_t)f->inode->size; break;
+    case 2: base = f->kind == FILE_BLOCK ? (int64_t)blkdev_size(blk_find(f->inode->rdev)) :
+                   f->kind == FILE_FB ? (int64_t)fb_size() : (int64_t)f->inode->size; break;
     default: return -EINVAL;
     }
     if (base + off < 0)
@@ -1104,6 +1114,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return blkdev_ioctl(blk_find(f->inode->rdev), req, arg);
     if (f->kind == FILE_RTC)
         return rtc_ioctl(req, arg);
+    if (f->kind == FILE_FB)
+        return fb_ioctl(req, arg);
     if (f->kind == FILE_LOOPCTL)
         return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
@@ -1150,6 +1162,11 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
+        if (f->kind == FILE_FB) {        /* the framebuffer itself, shared */
+            if (!(flags & MAP_SHARED))
+                return -EINVAL;
+            return fb_mmap(len, prot, off);
+        }
         if (f->kind == FILE_ZERO)
             flags |= MAP_ANONYMOUS;
         else if (f->kind != FILE_INODE || (f->inode->mode & S_IFMT) != S_IFREG)
@@ -3028,7 +3045,7 @@ static long sys_prwv(long fd, unsigned long iov, long count, int64_t off, int fl
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (f->kind != FILE_INODE && f->kind != FILE_BLOCK)
+    if (!seekable(f))
         return -ESPIPE;
     if (!user_ok(iov, (uint64_t)count * sizeof(struct iovec)))
         return -EFAULT;

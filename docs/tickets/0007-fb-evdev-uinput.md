@@ -1,6 +1,6 @@
 # 0007 `/dev/fb0`, evdev and `uinput`
 
-State: open
+State: in progress. `/dev/fb0` done (user/fbtest.c, run on a GRUB-booted kernel: the QEMU -kernel boot has no pixel framebuffer, so there it passes as "no framebuffer"); evdev and uinput next.
 
 The generic interfaces a desktop and userland drivers need: `/dev/fb0`
 (fbdev ioctls, mmap) over the boot framebuffer; `/dev/input/event*`

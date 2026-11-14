@@ -6,6 +6,7 @@
 #include "../kmalloc.h"
 #include "../net/socket.h"
 #include "../dev/blk.h"
+#include "../dev/fb.h"
 
 #define O_NOCTTY 0400
 
@@ -104,6 +105,13 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
     case DEV_RANDOM:
     case DEV_URANDOM: kind = FILE_RANDOM; break;
     case DEV_RTC:     kind = FILE_RTC; break;
+    case DEV_FB0:
+        if (!fb_present()) {
+            *err = -ENXIO;
+            return 0;
+        }
+        kind = FILE_FB;
+        break;
     case DEV_LOOP_CONTROL: kind = FILE_LOOPCTL; break;
     default:
         *err = -ENXIO;

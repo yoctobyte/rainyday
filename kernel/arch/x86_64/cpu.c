@@ -111,7 +111,10 @@ static void load_idt(void)
 
 static void init_syscall(int cpu)
 {
-    wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);  /* SCE (boot.S sets it too) */
+    uint64_t efer = rdmsr(MSR_EFER) | 1;   /* SCE (boot.S sets it too) */
+    if (nx_supported)
+        efer |= 1 << 11;                /* NXE: PTE_NX means no execute (vm.c) */
+    wrmsr(MSR_EFER, efer);
     wrmsr(MSR_STAR, ((uint64_t)USER32_CS << 48) | ((uint64_t)KERNEL_CS << 32));
     wrmsr(MSR_LSTAR, syscall_entries[cpu]);
     /* clear on entry: IF, TF, DF, AC */
@@ -120,6 +123,7 @@ static void init_syscall(int cpu)
 
 void cpu_init(void)
 {
+    vm_detect_nx();
     make_gdt();
     load_gdt(0);
     load_idt();

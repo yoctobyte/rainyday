@@ -42,6 +42,7 @@ struct vma {
 #define VMA_WIPEONFORK 2        /* in the child, but zeroed */
 #define VMA_DONTDUMP   4        /* left out of a core dump */
 #define VMA_SEALED     8        /* mseal: never unmapped, moved or reprotected */
+#define VMA_IO        16        /* device memory (a framebuffer): off is its physical address */
 
 struct file;
 struct inode;
@@ -295,6 +296,7 @@ int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1:
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
 struct vma *vma_clone(struct vma *v);   /* its description (the file held again), not its pages */
 int uvm_protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -2: no memory */
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa);   /* a shared region on device memory; its address, or -errno */
 /* pages and address spaces: the rest of the kernel asks through these,
    never the page tables themselves (an MMU-less build has none) */
 void uvm_init(void);                    /* after the frame allocator */

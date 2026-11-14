@@ -125,6 +125,7 @@ struct dentry {
 #define FILE_MQUEUE  17
 #define FILE_LOOPCTL 18            /* /dev/loop-control (dev/loop.c) */
 #define FILE_FSCTX   19            /* a filesystem context: fsopen, fspick (fs/mount.c) */
+#define FILE_FB      20            /* /dev/fb0 (dev/fb.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -166,6 +167,7 @@ struct file {
 #define DEV_PTMX    DEV(5, 2)
 #define DEV_VDA     DEV(254, 0)
 #define DEV_RTC     DEV(252, 0)
+#define DEV_FB0     DEV(29, 0)
 #define PTS_MAJOR   136
 
 /* ramfs */

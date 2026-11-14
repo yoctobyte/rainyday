@@ -19,6 +19,12 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
     if (!v || v->prot == 0 || (write && !(v->prot & PROT_WRITE)))
         return -1;
     va = PAGE_ROUND_DOWN(va);
+    if (v->flags & VMA_IO) {            /* device memory: its own page, uncached */
+        if (vm_entry(p->mm->pml4, va) & PTE_P)
+            return 0;
+        uint64_t f = PTE_U | PTE_NX | PTE_PCD | PTE_PWT | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+        return vm_map(p->mm->pml4, va, v->off + (va - v->start), f) < 0 ? -1 : 0;
+    }
     uint64_t e = vm_entry(p->mm->pml4, va);
     if (e & PTE_P) {
         if (!write || (e & PTE_W))
@@ -187,8 +193,9 @@ int uvm_copy(struct proc *dst, struct proc *src)
         tail = &n->next;
         if (v == src->mm->heap)
             dst->mm->heap = n;
-        /* shared memory stays writable on both sides */
-        if (v->flags & (VMA_DONTFORK | VMA_WIPEONFORK))
+        /* shared memory stays writable on both sides; device memory is
+           faulted in again by the child */
+        if (v->flags & (VMA_DONTFORK | VMA_WIPEONFORK | VMA_IO))
             continue;
         uint64_t flags = v->shared ? pte_flags(v->prot) : pte_flags(v->prot) & ~PTE_W;
         for (uint64_t va = vm_next(src->mm->pml4, v->start, v->end); va < v->end;
@@ -281,4 +288,21 @@ int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
         }
     }
     return 0;
+}
+
+/* a shared region on device memory [pa, pa + len) (a framebuffer), its
+   pages faulted in as they are touched; never freed, never copied */
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa)
+{
+    len = PAGE_ROUND_UP(len);
+    uint64_t va = uvm_unmapped(p, len, 0);
+    if (!va)
+        return -ENOMEM;
+    struct vma *v = uvm_new(p, va, va + len, prot);
+    if (!v)
+        return -ENOMEM;
+    v->shared = 1;
+    v->flags |= VMA_IO | VMA_DONTDUMP;
+    v->off = pa;
+    return (long)va;
 }

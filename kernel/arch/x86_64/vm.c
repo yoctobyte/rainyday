@@ -98,8 +98,25 @@ static uint64_t *walk(uint64_t pml4, uint64_t va, int create)
     return &table[(va >> 12) & 511];
 }
 
+/* the CPU has no-execute (CPUID 0x80000001 EDX bit 20; firmware can hide
+   it): cpu.c turns on EFER.NXE. Without it PTE_NX is a reserved bit, which
+   faults on every access, so vm_map leaves it out. */
+int nx_supported;
+
+void vm_detect_nx(void)
+{
+    uint32_t r[4];
+    cpuid(0x80000000, 0, r);
+    if (r[0] >= 0x80000001) {
+        cpuid(0x80000001, 0, r);
+        nx_supported = (r[3] >> 20) & 1;
+    }
+}
+
 int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
 {
+    if (!nx_supported)
+        flags &= ~PTE_NX;
     uint64_t *e = walk(pml4, va, 1);
     if (!e)
         return -1;

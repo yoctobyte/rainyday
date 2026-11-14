@@ -8,3 +8,4 @@ CONFIG_AHCI     := y    # SATA disks
 CONFIG_NVME     := y    # NVMe disks
 CONFIG_E1000    := y    # Intel e1000/e1000e network
 CONFIG_SECCOMP  := y    # seccomp(2), PR_SET_SECCOMP
+CONFIG_FB       := y    # /dev/fb0 over the boot framebuffer

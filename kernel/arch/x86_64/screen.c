@@ -36,6 +36,7 @@ static int top, bottom;                 /* the scrolling region, inclusive */
 static int fg = 7, bg, bold, reverse;
 static uint8_t attr = 0x07;
 static int show_cursor = 1;
+static int graphics;                    /* KD_GRAPHICS: a program draws (/dev/fb0); the grid is kept, not drawn */
 static int saved_x, saved_y, saved_fg = 7, saved_bg, saved_bold, saved_rev;
 
 enum { S_TEXT, S_ESC, S_CSI, S_OSC };
@@ -79,6 +80,8 @@ static void put_pixel(uint8_t *p, uint32_t v)
 
 static void draw(int x, int y, int inverse)
 {
+    if (graphics)
+        return;
     uint16_t v = grid[y * cols + x];
     unsigned ch = v & 0xFF, f = v >> 8 & 15, b = v >> 12;
     if (inverse) {
@@ -119,6 +122,8 @@ static uint16_t blank(void)
 
 static void cursor(int on)
 {
+    if (graphics)
+        return;
     if (mode == TEXT) {
         uint16_t pos = (uint16_t)(cy * cols + cx);
         outb(0x3D4, 0x0F);
@@ -522,4 +527,23 @@ void screen_init(void)
 int screen_active(void)
 {
     return mode != OFF;
+}
+
+/* KDSETMODE: KD_GRAPHICS (1) leaves the screen to a program; KD_TEXT (0)
+   takes it back and draws the text again */
+void screen_set_graphics(int on)
+{
+    if (mode == OFF || graphics == !!on)
+        return;
+    graphics = !!on;
+    if (!graphics) {
+        for (int i = 0; i < rows * cols; i++)
+            draw(i % cols, i / cols, 0);
+        cursor(1);
+    }
+}
+
+int screen_graphics(void)
+{
+    return graphics;
 }
