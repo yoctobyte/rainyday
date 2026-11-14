@@ -4,7 +4,8 @@
 # serial console. The host types at the login prompt, runs a few commands,
 # and powers off through init.
 #   tools/alpineboot.sh KERNEL.elf [ALPINE_ROOT]
-# CMDS: what to run once logged in (WAIT: seconds to allow for it).
+# CMDS: what to run once logged in (WAIT: seconds to allow for it;
+# LOGIN_WAIT: for the login prompt, default 30).
 # QEMU_EXTRA: more QEMU options (e.g. -smp 4).
 # VMM=cloud-hypervisor: boot it there instead (PVH; ~/vmm/cloud-hypervisor,
 # or CLOUD_HYPERVISOR=the binary), on CH_CPUS CPUs, without a network.
@@ -80,7 +81,7 @@ fi
 if [[ ${VMM:-qemu} == cloud-hypervisor ]]; then
   # PVH direct boot; its disks are virtio 1.x, its network needs a tap
   # device (root), so none here. CH_CPUS: how many (default 2).
-  timeout $(( ${WAIT:-15} + 105 )) nice "${CLOUD_HYPERVISOR:-$HOME/vmm/cloud-hypervisor/cloud-hypervisor}" \
+  timeout $(( ${WAIT:-15} + ${LOGIN_WAIT:-30} + 75 )) nice "${CLOUD_HYPERVISOR:-$HOME/vmm/cloud-hypervisor/cloud-hypervisor}" \
     --kernel "$kernel" --cmdline "root=$rootdev ${KARGS:-}" \
     --disk path="$work/disk.img",image_type=raw --cpus boot="${CH_CPUS:-2}" --memory size=512M \
     --serial socket="$work/serial" --console off > "$work/vmm.log" 2>&1 &
@@ -95,13 +96,13 @@ elif [[ ${VMM:-qemu} == firecracker ]]; then
  "drives": [{"drive_id": "root", "path_on_host": "$work/disk.img", "is_root_device": false, "is_read_only": false}],
  "machine-config": {"vcpu_count": ${CH_CPUS:-2}, "mem_size_mib": 512}}
 JSON
-  timeout $(( ${WAIT:-15} + 105 )) nice "${FIRECRACKER:-$HOME/vmm/firecracker/firecracker}" --no-api \
+  timeout $(( ${WAIT:-15} + ${LOGIN_WAIT:-30} + 75 )) nice "${FIRECRACKER:-$HOME/vmm/firecracker/firecracker}" --no-api \
     --config-file "$work/vm.json" --api-sock "$work/api.sock" --level Error \
     < "$work/in" > "$work/console" 2>&1 &
 elif [[ ${VMM:-qemu} == microvm ]]; then
   # QEMU fills its virtio-mmio slots from the top: the first device in the
   # last slot (0xfeb02e00, GSI 47 on the second I/O APIC), the next below
-  timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" \
+  timeout $(( ${WAIT:-15} + ${LOGIN_WAIT:-30} + 75 )) nice qemu-system-x86_64 "${accel[@]}" \
     -M microvm,pit=off,pic=off,rtc=on -global virtio-mmio.force-legacy=false \
     -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio -display none -no-reboot \
     -drive file="$work/disk.img",format=raw,if=none,id=d0 -device virtio-blk-device,drive=d0 \
@@ -109,7 +110,7 @@ elif [[ ${VMM:-qemu} == microvm ]]; then
     -append "root=/dev/vda virtio_mmio.device=512@0xfeb02e00:47 virtio_mmio.device=512@0xfeb02c00:46 ${KARGS:-}" \
     < "$work/in" > "$work/console" 2>&1 &
 else
-timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio \
+timeout $(( ${WAIT:-15} + ${LOGIN_WAIT:-30} + 75 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   "${drive[@]}" -append "root=$rootdev ${KARGS:-}" \
   -netdev user,id=n0 -device "$nic",netdev=n0 \
@@ -122,7 +123,7 @@ wait_for() {   # text, seconds
   for _ in $(seq 1 "$2"); do grep -q "$1" "$work/console" 2>/dev/null && return 0; sleep 1; done
   echo "timed out waiting for '$1'"; return 1
 }
-wait_for "login:" 30 && {
+wait_for "login:" "${LOGIN_WAIT:-30}" && {
   printf 'root\r' >&3
   wait_for "alpine-on-gibux:~#" 15 && {
     printf '%s; echo DONE-$((6*7))\r' "${CMDS:-tty; cat /etc/alpine-release; uname -a; ps | wc -l; mount | wc -l}" >&3

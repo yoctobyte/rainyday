@@ -19,6 +19,7 @@ PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
 KS=${KS:-gcc pxx}
 BB=${BB:-$HOME/gibux-payload/busybox-394sh}
 export TMPDIR=${TMPDIR:-/tmp}
+export LOGIN_WAIT=${LOGIN_WAIT:-120}   # (Alpine's login prompt: generous, for a loaded host)
 work=$(mktemp -d "$TMPDIR/gibux-regress.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"; [[ -n ${web:-} ]] && kill "$web" 2>/dev/null' EXIT
 pass=0 fail=0
@@ -30,7 +31,8 @@ check() {
   for m in "$@"; do grep -aqE -- "$m" "$log" || ok=0; done
   grep -aqE 'panic|Kernel panic|trap [0-9]+ at|timed out' "$log" && ok=0
   if [[ $ok == 1 ]]; then pass=$((pass + 1)); echo "regress: $name ok"
-  else fail=$((fail + 1)); echo "regress: $name FAIL"; grep -aE 'FAIL|panic|trap|timed out|error' "$log" | head -5 | sed 's/^/    /'; fi
+  else fail=$((fail + 1)); echo "regress: $name FAIL (log: $TMPDIR/regress-fail-$fail.log)"
+    cp "$log" "$TMPDIR/regress-fail-$fail.log"; grep -aE 'FAIL|panic|trap|timed out|error' "$log" | head -5 | sed 's/^/    /'; fi
 }
 # fsck_clean LOG: what e2fsck -fn said beyond its summary line, if anything
 fsck_noise() {
