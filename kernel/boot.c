@@ -1,4 +1,4 @@
-/* Gibux: the loader's information, Multiboot (v1) or Multiboot2, read into
+/* Gibux: the loader's information, Multiboot (v1), Multiboot2 or PVH, read into
    struct bootinfo before free memory (where the loader left it) is handed
    out. */
 #include <stdint.h>
@@ -122,9 +122,43 @@ static int read_v2(const uint8_t *info)
     return have_mmap ? 0 : -1;
 }
 
+/* PVH: struct hvm_start_info (Xen's arch-x86/hvm/start_info.h), version 1
+   for its memory map: magic, version, flags, nr_modules, then modlist,
+   cmdline and rsdp addresses, then the map's address and entry count.
+   Modules: { paddr, size, cmdline, reserved }; map entries: { addr, size,
+   type, reserved }, types as E820's (1: RAM). */
+static int read_pvh(const uint8_t *si)
+{
+    if (*(const uint32_t *)si != PVH_BOOT_MAGIC || *(const uint32_t *)(si + 4) < 1)
+        return -1;
+    uint32_t nmods = *(const uint32_t *)(si + 12);
+    uint64_t modlist = *(const uint64_t *)(si + 16), cmdline = *(const uint64_t *)(si + 24);
+    uint64_t rsdp = *(const uint64_t *)(si + 32), memmap = *(const uint64_t *)(si + 40);
+    uint32_t nmap = *(const uint32_t *)(si + 48);
+    if (cmdline)
+        set_cmdline(P2V(cmdline));
+    for (uint32_t i = 0; modlist && i < nmods; i++) {
+        const uint64_t *m = (const uint64_t *)P2V(modlist + 32 * i);
+        add_module(m[0], m[0] + m[1]);
+    }
+    for (uint32_t i = 0; memmap && i < nmap; i++) {
+        const uint8_t *e = P2V(memmap + 24 * i);
+        add_region(*(const uint64_t *)e, *(const uint64_t *)(e + 8), *(const uint32_t *)(e + 16));
+    }
+    if (rsdp) {
+        const uint8_t *r = P2V(rsdp);
+        uint32_t n = r[15] >= 2 ? 36 : 20;      /* (its revision) */
+        memcpy(boot.rsdp, r, n);
+        boot.rsdp_len = (int)n;
+    }
+    return nmap ? 0 : -1;
+}
+
 int boot_read(uint32_t magic, uint64_t info_phys)
 {
     memset(&boot, 0, sizeof boot);
+    if (magic == PVH_BOOT_MAGIC)
+        return read_pvh(P2V(info_phys));
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
         boot.multiboot2 = 1;
         return read_v2(P2V(info_phys));

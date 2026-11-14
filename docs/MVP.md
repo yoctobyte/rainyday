@@ -15,13 +15,13 @@ Each is a test that can be run; the table is the tracker.
 | # | Criterion | State |
 |---|---|---|
 | 1 | Kernel and tools built by pxx; gcc and clang only as cross-checks | done |
-| 2 | A bootable live image (ISO, BIOS and UEFI) with the kernel, a BusyBox/Alpine userland with its source, and the installer | done in QEMU (docs/live.md): the live ISO boots by BIOS and UEFI, installs to a SATA disk, which then boots by BIOS and UEFI; Alpine's sources: open |
-| 3 | Boots and works in QEMU/KVM with virtio devices, and with the devices VirtualBox and VMware present (AHCI disk; e1000, e1000e or vmxnet3 network), first as emulated by QEMU, then in the real hypervisors | QEMU: virtio, AHCI, e1000, e1000e (Alpine on each); vmxnet3 and the real hypervisors: open |
+| 2 | A bootable live image (ISO, BIOS and UEFI) with the kernel, a BusyBox/Alpine userland with its source, and the installer | done in QEMU (docs/live.md): the live ISO boots by BIOS and UEFI, installs to a SATA disk, which then boots by BIOS and UEFI, and again when moved to a virtio disk (root by UUID); the image carries Gibux's sources and a list of every Alpine package with its version, licence and aports commit |
+| 3 | Boots and works in QEMU/KVM with virtio devices, and with the devices VirtualBox and VMware present (AHCI disk; e1000, e1000e or vmxnet3 network), first as emulated by QEMU, then in the real hypervisors | QEMU: virtio (legacy and 1.x, MSI-X), AHCI, e1000, e1000e (Alpine on each); cloud-hypervisor: Alpine on 4 CPUs (PVH direct boot, virtio 1.x with MSI-X); vmxnet3 (no public specification: deferred), VirtualBox and VMware: open |
 | 4 | Uses all the CPUs it is given (SMP: APIC, ACPI tables) | done: both kernels (gcc, pxx) pass the full regression at 4 CPUs |
 | 5 | Unmodified Alpine: `apk add`, ssh in, a C compiler, a few common services | done (QEMU) |
 | 6 | The installer partitions a disk, installs, and the machine boots from it; GPLv2 drivers only as source, built on the machine after consent (see PROVENANCE.md) | installer: done in QEMU (GPT, BIOS and UEFI); real hypervisors: open |
 | 7 | Self-hosting: on Gibux, pxx rebuilds pxx (byte-identical) and the Gibux kernel, and that kernel boots | done: pxx byte-identical (tools/selfhost.sh); the kernel built on Gibux by Alpine's make and pxx (-j4, 19 s) is byte-identical to the host's build, and boots (tools/kernelhost.sh) |
-| 8 | Stability: the full regression green, and a stress run (parallel builds, many processes) of several hours with no panic | regression: done; stress: open |
+| 8 | Stability: the full regression green, and a stress run (parallel builds, many processes) of several hours with no panic | regression: done; stress: an hour of rebuilding the kernel on Gibux from clean with processes churning beside it (119 builds, all byte-identical, memory flat) after fixing the leaks it found; several hours: open |
 
 ## Out of scope for the MVP
 

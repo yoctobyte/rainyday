@@ -2,10 +2,10 @@
  * Gibux x86-64 boot: multiboot (v1) entry, 32-bit protected mode -> long mode,
  * then into the higher-half kernel.
  *
- * The loader (QEMU -kernel, GRUB under BIOS or UEFI) puts the image at
- * physical 1 MiB and jumps to start32 in 32-bit protected mode, paging off,
- * EAX = 0x2BADB002 (Multiboot) or 0x36D76289 (Multiboot2), EBX = its
- * information (physical). Both headers are here: QEMU -kernel reads only
+ * The loader (QEMU -kernel, GRUB under BIOS or UEFI, a PVH loader) puts the
+ * image at physical 1 MiB and jumps to start32 in 32-bit protected mode,
+ * paging off, EAX = 0x2BADB002 (Multiboot) or 0x36D76289 (Multiboot2) or
+ * 0x336EC578 (PVH, set by pvh_start32), EBX = its information (physical). Both headers are here: QEMU -kernel reads only
  * the first kind, GRUB's multiboot2 the second (which carries the ACPI
  * tables' address under UEFI, where they are not in BIOS memory). The kernel is linked at KERNEL_VMA + 1 MiB,
  * so until paging is on every address here is V2P(symbol).
@@ -80,8 +80,27 @@ mb2_header:
         .long 8
 mb2_end:
 
+/* PVH (the Xen/x86 direct boot ABI: cloud-hypervisor, Firecracker, QEMU's
+   microvm): an ELF note gives the physical 32-bit entry, entered as
+   start32 is, with EBX = struct hvm_start_info; EAX is set here to its
+   magic number so kmain can tell. */
+#define XEN_ELFNOTE_PHYS32_ENTRY 18
+#define PVH_MAGIC 0x336EC578
+        .section .note.Xen, "a", @note
+        .balign 4
+        .long 4                         /* namesz */
+        .long 8                         /* descsz */
+        .long XEN_ELFNOTE_PHYS32_ENTRY
+        .asciz "Xen"
+        .balign 4
+        .quad V2P(pvh_start32)
+
         .text
         .code32
+pvh_start32:
+        movl $PVH_MAGIC, %eax
+        jmp start32
+
         .globl start32
 start32:
         cli

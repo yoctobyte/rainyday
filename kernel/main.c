@@ -196,12 +196,8 @@ void kmain(uint64_t info_phys, uint64_t magic)
     cpu_init();
     bkl_lock();                         /* the boot CPU runs the kernel */
 
-    /* free memory starts past the kernel image and the modules */
-    uint64_t first_free = (uint64_t)_end - KERNEL_VMA;
-    for (int i = 0; i < boot.nmods; i++)
-        if (boot.mods[i].end > first_free)
-            first_free = boot.mods[i].end;
-    pmm_init(first_free);
+    /* free memory: past the kernel image, around the modules */
+    pmm_init((uint64_t)_end - KERNEL_VMA);          /* (and not the modules) */
     vm_init();
     kprintf("gibux: %lu MiB free\n", frames_free() * PAGE_SIZE >> 20);
 

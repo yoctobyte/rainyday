@@ -73,6 +73,14 @@ void pmm_release(uint64_t lo, uint64_t hi)
     }
 }
 
+static int in_module(uint64_t pa)
+{
+    for (int i = 0; i < boot.nmods; i++)
+        if (pa + PAGE_SIZE > PAGE_ROUND_DOWN(boot.mods[i].start) && pa < PAGE_ROUND_UP(boot.mods[i].end))
+            return 1;
+    return 0;
+}
+
 void pmm_init(uint64_t first_free)
 {
     first_free = PAGE_ROUND_UP(first_free);
@@ -85,9 +93,12 @@ void pmm_init(uint64_t first_free)
                 lo = first_free;
             if (hi > DIRECT_MAP_SIZE)
                 hi = DIRECT_MAP_SIZE;
-            /* push high to low, so allocation hands out low frames first */
+            /* push high to low, so allocation hands out low frames first;
+               the modules stay (wherever the loader put them: under PVH,
+               near the top) until pmm_release */
             for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
-                frame_free(pa - PAGE_SIZE);
+                if (!in_module(pa - PAGE_SIZE))
+                    frame_free(pa - PAGE_SIZE);
         }
     }
     total_count = free_count;

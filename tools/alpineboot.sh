@@ -6,6 +6,8 @@
 #   tools/alpineboot.sh KERNEL.elf [ALPINE_ROOT]
 # CMDS: what to run once logged in (WAIT: seconds to allow for it).
 # QEMU_EXTRA: more QEMU options (e.g. -smp 4).
+# VMM=cloud-hypervisor: boot it there instead (PVH; ~/vmm/cloud-hypervisor,
+# or CLOUD_HYPERVISOR=the binary), on CH_CPUS CPUs, without a network.
 set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
@@ -71,12 +73,25 @@ if [[ ${DISK:-} == ahci ]]; then
     drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device ahci,id=sata -device ide-hd,drive=d0,bus=sata.0)
   fi
 fi
+if [[ ${VMM:-qemu} == cloud-hypervisor ]]; then
+  # PVH direct boot; its disks are virtio 1.x, its network needs a tap
+  # device (root), so none here. CH_CPUS: how many (default 2).
+  timeout $(( ${WAIT:-15} + 105 )) nice "${CLOUD_HYPERVISOR:-$HOME/vmm/cloud-hypervisor/cloud-hypervisor}" \
+    --kernel "$kernel" --cmdline "root=$rootdev ${KARGS:-}" \
+    --disk path="$work/disk.img",image_type=raw --cpus boot="${CH_CPUS:-2}" --memory size=512M \
+    --serial socket="$work/serial" --console off > "$work/vmm.log" 2>&1 &
+  vmm=$!
+  for _ in $(seq 1 50); do [[ -S $work/serial ]] && break; sleep 0.2; done
+  nc -U "$work/serial" < "$work/in" > "$work/console" 2>&1 &   # (its serial line: a socket)
+else
 timeout $(( ${WAIT:-15} + 105 )) nice qemu-system-x86_64 "${accel[@]}" -kernel "$kernel" -m 512M ${QEMU_EXTRA:-} -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   "${drive[@]}" -append "root=$rootdev ${KARGS:-}" \
   -netdev user,id=n0 -device "$nic",netdev=n0 \
   < "$work/in" > "$work/console" 2>&1 &
+fi
 qemu=$!
+[[ ${VMM:-qemu} == cloud-hypervisor ]] && qemu=$vmm
 exec 3> "$work/in"
 wait_for() {   # text, seconds
   for _ in $(seq 1 "$2"); do grep -q "$1" "$work/console" 2>/dev/null && return 0; sleep 1; done

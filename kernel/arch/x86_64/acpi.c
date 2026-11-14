@@ -76,6 +76,12 @@ static void read_madt(const struct sdt *t)
                 acpi.flags[e[3]] = *(const uint16_t *)(e + 8);
             }
             break;
+        case 9: {                       /* a processor's local x2APIC (cloud-hypervisor lists */
+            uint32_t id = *(const uint32_t *)(e + 4);       /* them so): xAPIC mode reaches ids < 255 */
+            if ((*(const uint32_t *)(e + 8) & 1) && id < 255 && acpi.ncpu < MAXCPU)
+                acpi.apic_id[acpi.ncpu++] = (uint8_t)id;
+            break;
+        }
         case 5:                         /* the local APICs' 64-bit address */
             acpi.lapic_phys = *(const uint64_t *)(e + 4);
             break;
@@ -125,10 +131,18 @@ static void read_fadt(const struct sdt *t)
     acpi.acpi_enable = f[52];
     acpi.pm1a_cnt = (uint16_t)*(const uint32_t *)(f + 64);
     acpi.pm1b_cnt = (uint16_t)*(const uint32_t *)(f + 68);
-    if (t->length >= 129 && (*(const uint32_t *)(f + 112) & (1u << 10)) && f[116] == 1) {
-        acpi.reset_io = 1;              /* RESET_REG_SUP, in I/O space */
-        acpi.reset_port = (uint16_t)*(const uint64_t *)(f + 120);
+    if (t->length >= 129 && (*(const uint32_t *)(f + 112) & (1u << 10))) {   /* RESET_REG_SUP */
+        if (f[116] == 1) {
+            acpi.reset_io = 1;
+            acpi.reset_port = (uint16_t)*(const uint64_t *)(f + 120);
+        } else if (f[116] == 0)
+            acpi.reset_mem = *(const uint64_t *)(f + 120);
         acpi.reset_value = f[128];
+    }
+    /* the sleep control register (ACPI 5: a generic address at 244) */
+    if (t->length >= 256 && *(const uint64_t *)(f + 248) && f[244] <= 1) {
+        acpi.sleep_io = f[244] == 1;
+        acpi.sleep_ctl = *(const uint64_t *)(f + 248);
     }
     uint64_t dsdt = *(const uint32_t *)(f + 40);
     if (t->length >= 148 && *(const uint64_t *)(f + 140))
@@ -140,8 +154,21 @@ static void read_fadt(const struct sdt *t)
     }
 }
 
+static void reg8(int io, uint64_t addr, uint8_t v)
+{
+    if (io)
+        outb((uint16_t)addr, v);
+    else {
+        volatile uint8_t *r = ioremap(addr, 1);
+        if (r)
+            *r = v;
+    }
+}
+
 void acpi_poweroff(void)
 {
+    if (acpi.s5 && !acpi.pm1a_cnt && acpi.sleep_ctl)        /* SLP_TYP, SLP_EN */
+        reg8(acpi.sleep_io, acpi.sleep_ctl, (uint8_t)((acpi.slp_typa & 7) << 2 | 1u << 5));
     if (!acpi.s5 || !acpi.pm1a_cnt)
         return;
     if (!(inw(acpi.pm1a_cnt) & 1) && acpi.smi_cmd && acpi.acpi_enable) {
@@ -158,6 +185,8 @@ void acpi_restart(void)
 {
     if (acpi.reset_io)
         outb(acpi.reset_port, acpi.reset_value);
+    else if (acpi.reset_mem)
+        reg8(0, acpi.reset_mem, acpi.reset_value);
     for (int i = 0; i < 100000 && (inb(0x64) & 2); i++)
         ;
     outb(0x64, 0xFE);                   /* the keyboard controller's reset line */

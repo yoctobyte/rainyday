@@ -35,6 +35,11 @@ struct acpi_info {
     int reset_io;                       /* a reset register in I/O space */
     uint16_t reset_port;
     uint8_t reset_value;
+    uint64_t reset_mem;                 /* ... or in memory */
+    /* hardware-reduced ACPI (no PM1 blocks: cloud-hypervisor): the sleep
+       control register, in I/O space or memory */
+    int sleep_io;
+    uint64_t sleep_ctl;
 };
 
 extern struct acpi_info acpi;

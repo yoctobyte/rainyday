@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "io.h"
 #include "tsc.h"
+#include "x86.h"
 #include "../../proc.h"
 #include "../../kprintf.h"
 
@@ -64,8 +65,8 @@ static uint64_t measure(void)
     pair(&t0, &c0);
     uint32_t want = PIT_HZ / 20;
     for (uint64_t spins = 0; ((c0 - pit_count()) & 0xFFFF) < want; spins++)
-        if (spins > 10000000)
-            return 0;
+        if (spins > 10000000 || (spins > 100000 && pit_count() == c0))
+            return 0;                   /* (one that never moves: no PIT at all) */
     pair(&t1, &c1);
     if (inb(PIT_GATE) & 0x20)
         return 0;                       /* it went past 0 (held up for 55 ms): count unknown */
@@ -75,15 +76,54 @@ static uint64_t measure(void)
     return (t1 - t0) * PIT_HZ / done;
 }
 
+/* the TSC's rate as a hypervisor states it (its timing leaf, 0x40000010:
+   kHz, VMware's and KVM's convention); 0: none */
+static uint64_t hypervisor_rate(void)
+{
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    if (!(r[2] & (1u << 31)))
+        return 0;
+    cpuid(0x40000000, 0, r);
+    if (r[0] < 0x40000010)
+        return 0;
+    cpuid(0x40000010, 0, r);
+    return (uint64_t)r[0] * 1000;
+}
+
+/* the TSC's rate as the CPU reports it: the crystal ratio (0x15), else
+   the base frequency (0x16, MHz); 0: not reported */
+static uint64_t cpuid_rate(void)
+{
+    uint32_t r[4];
+    cpuid(0, 0, r);
+    uint32_t max = r[0];
+    if (max >= 0x15) {
+        cpuid(0x15, 0, r);
+        if (r[0] && r[1] && r[2])
+            return (uint64_t)r[2] * r[1] / r[0];
+    }
+    if (max >= 0x16) {
+        cpuid(0x16, 0, r);
+        if (r[0])
+            return (uint64_t)r[0] * 1000000;
+    }
+    return 0;
+}
+
 void tsc_init(void)
 {
     /* the median of three good measurements (of at most ten tries) */
     uint64_t m[3];
     int got = 0;
-    for (int tries = 0; got < 3 && tries < 10; tries++) {
+    uint64_t stated = hypervisor_rate();
+    for (int tries = 0; !stated && got < 3 && tries < 10; tries++) {
         uint64_t hz = measure();
-        if (!hz)
+        if (!hz) {
+            if (tries == 0 && pit_count() == pit_count())
+                break;                  /* (nothing there: don't wait for it ten times) */
             continue;
+        }
         int j = got++;
         for (m[j] = hz; j > 0 && m[j] < m[j - 1]; j--) {
             uint64_t t = m[j];
@@ -91,7 +131,7 @@ void tsc_init(void)
             m[j - 1] = t;
         }
     }
-    uint64_t best = got ? m[got / 2] : 0;
+    uint64_t best = stated ? stated : got ? m[got / 2] : cpuid_rate();   /* (no PIT: a microVM) */
     if (best < 1000000)                 /* nothing sensible */
         return;
     tsc_hz = best;

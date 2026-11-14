@@ -47,7 +47,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 ## Testing
 
 In `kernel/`: `make TOOLCHAIN=gcc test test-sh selfhost`. Plain `make` builds
-with pxx alone (C, `.S` and the link; pxx 65db1f2d70 or later: the `lock` prefix and `.code16`, `PXX=` its
+with pxx alone (C, `.S` and the link; pxx d7ea3a5191 or later: the `lock` prefix, `.code16`, notes and `--load-offset`, `PXX=` its
 `compiler/pascal26` in its own tree so it finds its headers). The pxx-built
 kernel passes the same tests as the gcc-built one, selfhost and ext4
 included. `make TOOLCHAIN=gcc CC=clang` builds it with clang (clang 21: the unit
@@ -137,6 +137,14 @@ if=pflash,...OVMF_CODE_4M.fd`). The console is then on the screen as well
 as the serial line: the framebuffer GRUB sets up (UEFI GOP or VBE), a font
 of Gibux's own, the VT100/Linux console controls, and a PS/2 keyboard (US
 layout). QEMU's `-kernel` still boots it with the first Multiboot.
+
+**Direct boot (PVH).** The kernel also carries the PVH entry note, the
+direct-boot ABI of cloud-hypervisor, Firecracker and QEMU's microvm, and
+runs on machines without a PIT or 8259 (the TSC's rate then comes from
+CPUID), with CPUs listed as x2APIC entries and hardware-reduced ACPI
+(power off by the sleep control register). `VMM=cloud-hypervisor
+tools/alpineboot.sh KERNEL` boots Alpine in cloud-hypervisor (its static
+binary in `~/vmm/cloud-hypervisor`), its disk a virtio 1.x one.
 
 `trace=NAME` (or `trace=all`) on the kernel command line logs failing
 syscalls, with paths, and how programs exit.

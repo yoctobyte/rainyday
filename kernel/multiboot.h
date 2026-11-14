@@ -9,6 +9,7 @@
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002
 #define MULTIBOOT2_BOOTLOADER_MAGIC 0x36D76289
+#define PVH_BOOT_MAGIC 0x336EC578       /* (set by boot.S's PVH entry; hvm_start_info's too) */
 
 #define MBI_FLAG_CMDLINE (1 << 2)
 #define MBI_FLAG_MODS   (1 << 3)
