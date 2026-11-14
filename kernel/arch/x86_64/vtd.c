@@ -5,9 +5,15 @@
    drives), absent (a device kept for the gate and not owned: its DMA is
    blocked), or a domain's second-level page tables (a gated device and
    the memory its owner mapped). Legacy (not scalable) mode, 4 KiB pages,
-   global invalidations through the registers; faults are reported by a
-   message interrupt and logged. No interrupt remapping. Intel's VT-d
-   specification is the reference. */
+   global invalidations (through the registers, or the queue once it is
+   on); faults are reported by a message interrupt and logged.
+
+   Interrupt remapping, where every unit has it (and queued invalidation,
+   which it needs): one table of 256 entries, entry n for vector n, each
+   checking the requester id of whoever sends it. Compatibility-format
+   interrupts are blocked once the kernel's own sources are remapped, so
+   a gated device cannot forge one. Intel's VT-d specification is the
+   reference. */
 #include <stdint.h>
 #include "apic.h"
 #include "asm/io.h"
@@ -35,9 +41,17 @@
 #define R_FEDATA  0x3C
 #define R_FEADDR  0x40
 #define R_FEUADDR 0x44
+#define R_IQH     0x80
+#define R_IQT     0x88
+#define R_IQA     0x90
+#define R_IRTA    0xB8
 #define GCMD_TE   (1u << 31)
 #define GCMD_SRTP (1u << 30)
 #define GCMD_WBF  (1u << 27)
+#define GCMD_QIE  (1u << 26)
+#define GCMD_IRE  (1u << 25)
+#define GCMD_SIRTP (1u << 24)
+#define GCMD_CFI  (1u << 23)
 #define GSTS_KEEP 0x96FFFFFFu           /* the status bits a command write carries over */
 
 #define SL_R  1ULL
@@ -48,6 +62,8 @@ struct unit {
     volatile uint8_t *regs;
     uint64_t cap, ecap;
     int all;                            /* INCLUDE_PCI_ALL: every device not in another unit's scope */
+    uint64_t iq;                        /* its invalidation queue (physical; 0: registers) */
+    unsigned iq_tail;
 };
 
 struct iommu_domain {
@@ -56,7 +72,14 @@ struct iommu_domain {
 };
 
 static struct unit units[NUNIT];
-static int nunits, levels, agaw, on, disabled;
+static int nunits, levels, agaw, on, disabled, found;
+static int ir;                          /* interrupts remapped */
+static uint64_t irt;                    /* the remapping table: 256 entries (physical) */
+static uint64_t wait_frame;             /* where invalidation waits write their status */
+#define NIOAPIC 4
+static int nioapic_sid;                 /* the I/O APICs the DMAR names: id -> requester id */
+static uint8_t ioapic_ids[NIOAPIC];
+static uint16_t ioapic_sids[NIOAPIC];
 static uint64_t root_table;             /* 256 root entries (physical) */
 static uint64_t ctx_table[256];         /* per bus, its context table (physical), made on use */
 static uint16_t next_id = 2;            /* (1: pass-through) */
@@ -110,7 +133,37 @@ static void command(struct unit *u, uint32_t bit, int set)
 {
     uint32_t st = rd32(u, R_GSTS) & GSTS_KEEP;
     wr32(u, R_GCMD, set ? st | bit : st & ~bit);
-    wait_status(u, bit == GCMD_SRTP ? (1u << 30) : bit == GCMD_WBF ? (1u << 27) : bit, bit == GCMD_WBF ? 0 : set);
+    wait_status(u, bit, bit == GCMD_WBF ? 0 : set);    /* (each status bit is its command's) */
+}
+
+/* compatibility-format interrupts let through (1) or blocked (0). Not
+   waited for: its status bit need not follow (QEMU's never does). */
+static void cfi(struct unit *u, int on)
+{
+    uint32_t st = rd32(u, R_GSTS) & GSTS_KEEP;
+    wr32(u, R_GCMD, on ? st | GCMD_CFI : st & ~GCMD_CFI);
+}
+
+/* ---- queued invalidation ---- */
+
+/* one descriptor, then a wait whose status write says it is done */
+static void qi_submit(struct unit *u, uint64_t lo, uint64_t hi)
+{
+    volatile uint32_t *status = P2V(wait_frame);
+    uint64_t *q = P2V(u->iq);
+    *status = 0;
+    unsigned t = u->iq_tail;
+    q[2 * t] = lo;
+    q[2 * t + 1] = hi;
+    t = (t + 1) % 256;
+    q[2 * t] = 5 | 1u << 5 | 1u << 6 | (uint64_t)1 << 32;   /* wait: write 1 to status, fence */
+    q[2 * t + 1] = wait_frame;
+    t = (t + 1) % 256;
+    flush_lines(q, PAGE_SIZE);
+    u->iq_tail = t;
+    wr64(u, R_IQT, (uint64_t)t << 4);
+    for (int i = 0; i < 100000000 && *status != 1; i++)
+        __asm__ volatile ("pause" : : : "memory");
 }
 
 /* everything cached about contexts and translations: gone (all units) */
@@ -122,6 +175,11 @@ void iommu_flush(void)
         struct unit *u = &units[i];
         if (u->cap & (1 << 4))          /* RWBF: write buffers first */
             command(u, GCMD_WBF, 1);
+        if (u->iq) {                    /* the queue: context cache, then IOTLB, both global */
+            qi_submit(u, 1 | 1u << 4, 0);
+            qi_submit(u, 2 | 1u << 4 | 1u << 6 | 1u << 7, 0);
+            continue;
+        }
         wr64(u, R_CCMD, 1ULL << 63 | 1ULL << 61);           /* context cache: global */
         while (rd64(u, R_CCMD) >> 63)
             ;
@@ -148,6 +206,12 @@ static void fault_irq(void)
                 continue;
             uint64_t lo = rd64(u, fro + 16 * r);
             uint16_t sid = (uint16_t)hi;
+            unsigned reason = (unsigned)((hi >> 32) & 0xFF);
+            if (reason >= 0x20 && reason < 0x30)        /* interrupt remapping's */
+                kprintf("gibux: iommu: blocked an interrupt from 0000:%02x:%02x.%d (reason %#x%s)\n",
+                        sid >> 8, (sid >> 3) & 31, sid & 7, reason,
+                        reason == 0x25 ? ": compatibility format" : reason == 0x26 ? ": not its requester id" : "");
+            else
             kprintf("gibux: iommu: blocked a DMA %s by 0000:%02x:%02x.%d at %#llx (reason %u)\n",
                     (hi >> 62) & 1 ? "read" : "write", sid >> 8, (sid >> 3) & 31, sid & 7,
                     (unsigned long long)(lo & ~0xFFFULL), (unsigned)((hi >> 32) & 0xFF));
@@ -334,11 +398,15 @@ struct drhd {
     uint64_t base;
 } __attribute__((packed));
 
-void iommu_init(void)
+/* the units in the DMAR table (once), and the I/O APICs in their scopes */
+static int find_units(void)
 {
     const struct dmar_head *t = acpi.dmar;
+    if (found)
+        return nunits;
+    found = 1;
     if (!t || disabled || !pci_present())
-        return;
+        return 0;
     const uint8_t *p = (const uint8_t *)t + sizeof *t, *end = (const uint8_t *)t + t->length;
     while (p + 4 <= end && nunits < NUNIT) {
         const struct drhd *h = (const struct drhd *)p;
@@ -347,15 +415,126 @@ void iommu_init(void)
         if (h->type == 0 && h->segment == 0) {          /* a remapping unit, segment 0 */
             struct unit *u = &units[nunits];
             if (!(u->regs = ioremap(h->base, 0x1000)))
-                return;
+                return nunits = 0;
             u->cap = rd64(u, R_CAP);
             u->ecap = rd64(u, R_ECAP);
             u->all = h->flags & 1;
             nunits++;
+            /* device scopes: type, length, -, enumeration id, start bus, then (dev, fn) pairs */
+            for (const uint8_t *s = p + sizeof *h; s + 6 <= p + h->length && s[1] >= 6; s += s[1])
+                if (s[0] == 3 && nioapic_sid < NIOAPIC) {       /* an I/O APIC */
+                    const uint8_t *path = s + s[1] - 2;         /* (its last hop) */
+                    ioapic_ids[nioapic_sid] = s[4];
+                    ioapic_sids[nioapic_sid++] = (uint16_t)((s[1] == 8 ? s[5] : 0) << 8 | path[0] << 3 | path[1]);
+                }
         }
         p += h->length;
     }
-    if (!nunits)
+    return nunits;
+}
+
+static int fault_vec = -1;
+
+/* faults reported to the boot CPU, logged (once, for all units) */
+static void faults_on(void)
+{
+    if (fault_vec >= 0 || (fault_vec = msi_alloc(fault_irq)) < 0)
+        return;
+    for (int i = 0; i < nunits; i++) {
+        struct unit *u = &units[i];
+        uint64_t ma;
+        uint32_t md;
+        pci_msi_message(0, fault_vec, &ma, &md);    /* (the IOMMU's own: not remapped) */
+        wr32(u, R_FEDATA, md);
+        wr32(u, R_FEADDR, (uint32_t)ma);
+        wr32(u, R_FEUADDR, (uint32_t)(ma >> 32));
+        wr32(u, R_FECTL, 0);            /* unmasked */
+    }
+}
+
+/* ---- interrupt remapping ---- */
+
+/* entry vec: to local APIC dest, edge or level, from requester sid (-1: anyone) */
+static void irte_set(int vec, uint32_t dest, int level, int sid)
+{
+    uint64_t *e = (uint64_t *)P2V(irt) + 2 * vec;
+    e[0] = 0;
+    flush_lines(e, 16);
+    e[1] = sid < 0 ? 0 : (uint64_t)(uint16_t)sid | 1ULL << 18;  /* SVT 1: all 16 bits of the requester id */
+    e[0] = 1 | (level ? 1u << 4 : 0) | (uint64_t)vec << 16 | (uint64_t)(dest & 0xFF) << 40;
+    flush_lines(e, 16);
+    for (int i = 0; i < nunits; i++)
+        qi_submit(&units[i], 4, 0);     /* the interrupt entry cache: global */
+}
+
+int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data)
+{
+    if (!ir || vec < 0 || vec > 255)
+        return -1;
+    irte_set(vec, apic_id(), 0, sid);    /* (this CPU, as without remapping) */
+    /* remappable: handle in bits 19:5 (and 2), format bit 4, no subhandle */
+    *address = 0xFEE00000u | (uint32_t)vec << 5 | 1u << 4;
+    *data = 0;
+    return 0;
+}
+
+int iommu_irq_ioapic(int ioapic_id, uint32_t *lo, uint32_t *hi)
+{
+    if (!ir)
+        return -1;
+    int vec = (int)(*lo & 0xFF), sid = -1;
+    for (int i = 0; i < nioapic_sid; i++)
+        if (ioapic_ids[i] == ioapic_id)
+            sid = ioapic_sids[i];
+    irte_set(vec, *hi >> 24, (*lo >> 15) & 1, sid);
+    /* remappable: format bit 48, handle in 63:49 (and 11); the vector stays for EOIs */
+    *hi = 1u << 16 | (uint32_t)vec << 17;
+    *lo &= 0xFF | 1u << 13 | 1u << 15 | 1u << 16;
+    return 0;
+}
+
+void iommu_irq_init(void)
+{
+    if (!find_units())
+        return;
+    for (int i = 0; i < nunits; i++)
+        if (!(units[i].ecap & (1 << 3)) || !(units[i].ecap & (1 << 1)))
+            return;                     /* (IR and QI, every unit) */
+    if (!(irt = frame_alloc()) || !(wait_frame = frame_alloc()))
+        return;
+    for (int i = 0; i < nunits; i++) {
+        struct unit *u = &units[i];
+        if (rd32(u, R_GSTS) & GCMD_IRE)         /* (left on by the firmware) */
+            command(u, GCMD_IRE, 0);
+        if (!(rd32(u, R_GSTS) & GCMD_QIE)) {
+            if (!(u->iq = frame_alloc()))
+                return;
+            u->iq_tail = 0;
+            wr64(u, R_IQT, 0);
+            wr64(u, R_IQA, u->iq);              /* 256 descriptors of 128 bits */
+            command(u, GCMD_QIE, 1);
+        }
+        wr64(u, R_IRTA, irt | 7);               /* 2^(7+1) entries, xAPIC ids */
+        command(u, GCMD_SIRTP, 1);
+        qi_submit(u, 4, 0);
+    }
+    faults_on();
+    /* on, with compatibility format still let through while the kernel's
+       own sources move over; then that is closed */
+    for (int i = 0; i < nunits; i++) {
+        cfi(&units[i], 1);
+        command(&units[i], GCMD_IRE, 1);
+    }
+    ir = 1;
+    apic_remap_ioapics();
+    for (int i = 0; i < nunits; i++)
+        cfi(&units[i], 0);
+    kprintf("gibux: iommu: interrupt remapping on (%d I/O APIC%s known)\n", nioapic_sid, nioapic_sid == 1 ? "" : "s");
+}
+
+void iommu_init(void)
+{
+    if (!find_units())
         return;
     /* what every unit can do: 3- or 4-level tables, pass-through */
     int sagaw = 0x1F, pt = 1;
@@ -376,22 +555,13 @@ void iommu_init(void)
     on = 1;                             /* (iommu_flush and set_context need it) */
     pass_through_all();
     flush_lines(table(root_table), PAGE_SIZE);
-    int vec = msi_alloc(fault_irq);
+    faults_on();
     for (int i = 0; i < nunits; i++) {
         struct unit *u = &units[i];
         if (rd32(u, R_GSTS) & GCMD_TE)  /* (left on by the firmware) */
             command(u, GCMD_TE, 0);
         wr64(u, R_RTADDR, root_table);
         command(u, GCMD_SRTP, 1);
-        if (vec >= 0) {
-            uint64_t ma;
-            uint32_t md;
-            pci_msi_message(vec, &ma, &md);
-            wr32(u, R_FEDATA, md);
-            wr32(u, R_FEADDR, (uint32_t)ma);
-            wr32(u, R_FEUADDR, (uint32_t)(ma >> 32));
-            wr32(u, R_FECTL, 0);        /* unmasked */
-        }
     }
     iommu_flush();
     for (int i = 0; i < nunits; i++)

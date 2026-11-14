@@ -28,6 +28,16 @@ uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova);   /* the page that 
 void iommu_flush(void);                 /* after maps and unmaps, before the device uses them */
 int iommu_attach(struct iommu_domain *d, const struct pci_dev *p);
 void iommu_detach(const struct pci_dev *p);    /* blocked again */
+/* interrupt remapping (where the hardware has it): on once the APICs are,
+   before the PCI drivers; then every message and I/O APIC entry is a
+   handle into the IOMMU's table, which checks who sent it */
+void iommu_irq_init(void);
+/* vec's message from the PCI device sid (bus << 8 | dev << 3 | fn): -1 if
+   interrupts are not remapped */
+int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data);
+/* an I/O APIC entry (I/O APIC ioapic_id), rewritten to go through the
+   table: -1 if interrupts are not remapped */
+int iommu_irq_ioapic(int ioapic_id, uint32_t *lo, uint32_t *hi);
 #else
 static inline int iommu_param(const char *s) { (void)s; return -1; }
 static inline void iommu_init(void) {}
@@ -41,6 +51,11 @@ static inline uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova) { (voi
 static inline void iommu_flush(void) {}
 static inline int iommu_attach(struct iommu_domain *d, const struct pci_dev *p) { (void)d; (void)p; return -19; }
 static inline void iommu_detach(const struct pci_dev *p) { (void)p; }
+static inline void iommu_irq_init(void) {}
+static inline int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data)
+{ (void)vec; (void)sid; (void)address; (void)data; return -1; }
+static inline int iommu_irq_ioapic(int ioapic_id, uint32_t *lo, uint32_t *hi)
+{ (void)ioapic_id; (void)lo; (void)hi; return -1; }
 #endif
 
 #endif

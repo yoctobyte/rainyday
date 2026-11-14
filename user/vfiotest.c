@@ -12,6 +12,11 @@
    VFIO_IOMMU_MAP_DMA, any owner may open it, and the device is pointed at
    a page mapped only for reading and at an address nothing is mapped at:
    the page stays as it was (and the kernel logs both blocked writes).
+   With interrupt remapping too: the device writes a remappable interrupt
+   message naming another source's entry (the keyboard's I/O APIC line),
+   and the IOMMU refuses it (as not from that entry's requester; QEMU's
+   NVMe writes carry no requester id and are split, so the reason it logs
+   varies).
 
    On Linux: modprobe vfio-pci, echo 1 >
    /sys/module/vfio/parameters/enable_unsafe_noiommu_mode, bind the NVMe
@@ -28,6 +33,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/klog.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -377,6 +383,29 @@ int main(int argc, char **argv)
         c[1] = 1;
         prp1(c, 0x40000000);
         command(1, c);                  /* (blocked: the kernel logs it) */
+        char *log = malloc(1 << 20);
+        int n = log ? klogctl(3, log, (1 << 20) - 1) : -1;    /* SYSLOG_ACTION_READ_ALL */
+        if (n > 0 && (log[n] = 0, strstr(log, "interrupt remapping on"))) {
+            /* a forged interrupt: a remappable message (format bit 4) with
+               handle 33, the keyboard's I/O APIC entry, which is not ours */
+            memset(c, 0, sizeof c);
+            c[0] = 0x02 | 7 << 16;
+            c[1] = 1;
+            prp1(c, 0xFEE00000u | 33u << 5 | 1u << 4);
+            command(1, c);
+            const char *want = "iommu: blocked an interrupt";
+            int seen = 0;
+            for (int t = 0; t < 20 && !seen; t++) {
+                n = klogctl(3, log, (1 << 20) - 1);
+                seen = n > 0 && (log[n] = 0, strstr(log, want) != 0);
+                if (!seen)
+                    usleep(50000);
+            }
+            CHECK(seen, "a forged interrupt was not refused");
+            if (seen)
+                printf("vfiotest: a forged interrupt was refused\n");
+        }
+        free(log);
         struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = 0x200000, .size = 4096 };
         CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &u) == 0 && u.size == 4096, "UNMAP_DMA (%llu)",
               (unsigned long long)u.size);

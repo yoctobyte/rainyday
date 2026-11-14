@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Gibux device-gate check: an NVMe disk kept for the gate (vfio-pci.ids=
+# 1b36:0010), driven from user space by user/vfiotest (and, with LIB=1,
+# by drivers/build/vfiodev_test through the drivers' library too).
+#   tools/vfiotest.sh KERNEL.elf [BUSYBOX]
+#   IOMMU=1    q35 with an Intel IOMMU (type1; without: no-IOMMU mode)
+#   IOMMU=ir   the same with interrupt remapping (a forged interrupt refused)
+#   ARGS=intx  vfiotest with the legacy interrupt line instead of MSI-X
+#   DRIVERS=build-pxx  (with LIB=1) the library test as pxx built it
+#   CMDLINE=.. more for the kernel's command line (e.g. trace=vfiodev_test)
+#   KEEP=1     keep the work directory (console log in it)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$(realpath "$1") bb=${2:-$HOME/gibux-payload/busybox}
+work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-vfio.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
+gcc -O2 -static -o "$work/vfiotest" "$here/../user/vfiotest.c" 2>/dev/null || exit 1
+extra=("bin/vfiotest=$work/vfiotest")
+printf '#!/bin/ash\ncd /\n/bin/vfiotest %s\n' "${ARGS:-}" > "$work/run.sh"
+if [[ -n ${LIB:-} ]]; then
+  t=$here/../drivers/${DRIVERS:-build}/vfiodev_test
+  [[ -x $t ]] || { echo "vfiotest: make -C drivers first"; exit 1; }
+  extra+=("bin/vfiodev_test=$t")
+  printf '/bin/vfiodev_test\n' >> "$work/run.sh"
+fi
+printf 'echo VFIO-DONE\n' >> "$work/run.sh"
+"$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "${extra[@]}" >/dev/null
+truncate -s 1M "$work/gate.img" && printf 'GIBUX-VFIO-TEST' | dd of="$work/gate.img" conv=notrunc status=none
+machine=()
+[[ -n ${IOMMU:-} ]] && machine=(-machine q35 -device intel-iommu,intremap=off)
+[[ ${IOMMU:-} == ir ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
+timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
+  -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device nvme,drive=g,serial=gate1 \
+  -append "vfio-pci.ids=1b36:0010 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
+grep -aE 'vfio|iommu|refused|VFIO-DONE|panic|trap' "$work/console"
+want=1; [[ -n ${LIB:-} ]] && want=2
+ok=$(grep -acE '^(vfiotest|vfiodev_test): ok' "$work/console")
+if [[ $ok == "$want" ]]; then echo "vfiotest: PASS"; else echo "vfiotest: FAIL ($ok/$want ok)"; exit 1; fi

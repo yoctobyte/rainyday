@@ -66,6 +66,7 @@ static void read_madt(const struct sdt *t)
             break;
         case 1:                         /* an I/O APIC */
             if (acpi.nioapic < 4) {
+                acpi.ioapic_id[acpi.nioapic] = e[2];
                 acpi.ioapic_phys[acpi.nioapic] = *(const uint32_t *)(e + 4);
                 acpi.ioapic_gsi[acpi.nioapic++] = *(const uint32_t *)(e + 8);
             }

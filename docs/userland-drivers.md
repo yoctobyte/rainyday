@@ -71,7 +71,7 @@ it. So:
 
 | | Who may run a driver | What the walls give |
 |---|---|---|
-| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation of its DMA (but not yet of its interrupts: without interrupt remapping a device can still send any MSI, which Linux refuses to accept for type1) |
+| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation of its DMA, and with interrupt remapping (Gibux sets it up when the unit has it) of its interrupts too: a forged MSI is refused |
 | No IOMMU (the default) | only trusted driver users (CAP_SYS_RAWIO), and it is logged | crash isolation and least privilege for the code, but not for the device's DMA: as trusted as an in-kernel driver |
 | No IOMMU, strict (`vfio.enable_unsafe_noiommu_mode=0`) | none that use DMA | no userland drivers |
 
@@ -125,7 +125,8 @@ tries out.
 
 - `uinput` and evdev: done (ticket 0007).
 - The device gate, without an IOMMU: done (0008).
-- VT-d: done (0010); with it a gated device reaches only what its owner mapped.
+- VT-d: done (0010); with it a gated device reaches only what its owner mapped,
+  and sends only the interrupts it was given (interrupt remapping).
 - First driver: USB keyboards, mice and tablets (`drivers/usbhid`, our
   own small xHCI + HID; 0011). Killed and restarted while the system runs,
   and confined by VT-d when there is one. In the live image and installed

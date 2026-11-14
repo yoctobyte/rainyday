@@ -233,6 +233,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     arch_init_clock();
     random_init();                      /* the clocks run: their jitter seeds it */
     arch_init_devices();
+    iommu_irq_init();                   /* interrupt remapping (VT-d), before the PCI drivers */
     virtio_blk_init();
     ahci_init();
     nvme_init();

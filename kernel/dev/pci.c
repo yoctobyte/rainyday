@@ -241,7 +241,7 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void))
     int is64 = (ctl >> 16) & 0x80;
     uint64_t ma;
     uint32_t md;
-    pci_msi_message(vec, &ma, &md);
+    pci_msi_message(d, vec, &ma, &md);
     pci_write32(d, (uint8_t)(cap + 4), (uint32_t)ma);
     if (is64) {
         pci_write32(d, (uint8_t)(cap + 8), (uint32_t)(ma >> 32));
@@ -278,7 +278,7 @@ int pci_msix(const struct pci_dev *d, void (*fn)(void))
     pci_write32(d, (uint8_t)cap, ctl | (1u << 30));          /* enabled, all masked meanwhile */
     uint64_t ma;
     uint32_t md;
-    pci_msi_message(vec, &ma, &md);
+    pci_msi_message(d, vec, &ma, &md);
     writel((uint32_t)ma, entry);
     writel((uint32_t)(ma >> 32), entry + 4);
     writel(md, entry + 8);

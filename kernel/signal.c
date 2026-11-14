@@ -269,10 +269,10 @@ long sys_kill(int pid, int sig)
         if (!p)
             return -ESRCH;
         p = proc_leader(p);
-        if (p->state == P_ZOMBIE && !sig)
-            return 0;
         if (!may_signal(p, sig))
             return -EPERM;
+        if (p->state == P_ZOMBIE)       /* (not reaped yet: there, as on Linux, though nothing to signal) */
+            return 0;
         if (signal_init_drops(p, sig))
             return 0;
         struct ksiginfo k;

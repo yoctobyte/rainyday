@@ -24,6 +24,7 @@ struct acpi_info {
     int nioapic;                        /* I/O APICs (a microVM has two) */
     uint64_t ioapic_phys[4];            /* (the first: the ISA lines') */
     uint32_t ioapic_gsi[4];             /* the first interrupt each serves */
+    uint8_t ioapic_id[4];               /* their ids (the IOMMU's DMAR names them by these) */
     /* ISA interrupt overrides: line i is GSI gsi[i], with MPS flags */
     uint32_t gsi[16];
     uint16_t flags[16];
@@ -54,7 +55,8 @@ int apic_active(void);
 void apic_ap_init(void);                /* another CPU's local APIC, its timer */
 void apic_eoi(void);
 void apic_unmask(int irq);              /* route ISA/PCI line irq to the boot CPU */
-int apic_route_gsi(uint32_t gsi, int vec, int pci);  /* any GSI to vector vec (edge, high; pci: level, low); -1: none */
+int apic_route_gsi(uint32_t gsi, int vec, int pci);
+void apic_remap_ioapics(void);           /* (interrupt remapping came on: the entries set so far) */  /* any GSI to vector vec (edge, high; pci: level, low); -1: none */
 uint32_t apic_id(void);                 /* this CPU's */
 void apic_send_ipi(uint32_t apic_id, int vector);
 void apic_send_ipi_others(int vector);

@@ -1,21 +1,38 @@
-# Gibux userland drivers. make [CC=gcc] ; the programs land in build/.
-# (pxx builds them too once its headers have what <linux/vfio.h> needs.)
+# Gibux userland drivers; the programs land in build/ (gcc) or build-pxx/.
+#   make                         with gcc (CC=...: another)
+#   make PXX=.../pascal26        with pxx alone (its own C library and linker)
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra
 LDFLAGS ?= -static -pthread
 
-all: build/vfiodev_test build/usbhid
+USBHID_SRC := usbhid/usbhid.c usbhid/xhci.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c
+USBHID_HDR := usbhid/xhci.h usbhid/hid.h lib/vfiodev.h lib/uinputdev.h
+TEST_SRC   := lib/vfiodev_test.c lib/vfiodev.c
 
-build/vfiodev_test: lib/vfiodev_test.c lib/vfiodev.c lib/vfiodev.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ lib/vfiodev_test.c lib/vfiodev.c
+ifdef PXX
+OUT := build-pxx
+# pxx: one object per source (in obj/) (--threadsafe: the library's pthread use), linked by pxx
+$(OUT)/obj/%.o: %.c $(USBHID_HDR)
+	@mkdir -p $(dir $@)
+	$(PXX) --emit-obj --threadsafe $< $@ > /dev/null
+$(OUT)/usbhid: $(addprefix $(OUT)/obj/,$(USBHID_SRC:.c=.o))
+	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
+$(OUT)/vfiodev_test: $(addprefix $(OUT)/obj/,$(TEST_SRC:.c=.o))
+	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
+else
+OUT := build
+$(OUT)/usbhid: $(USBHID_SRC) $(USBHID_HDR)
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(USBHID_SRC)
+$(OUT)/vfiodev_test: $(TEST_SRC) lib/vfiodev.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_SRC)
+endif
 
-build/usbhid: usbhid/usbhid.c usbhid/xhci.c usbhid/xhci.h usbhid/hid.c usbhid/hid.h \
-              lib/vfiodev.c lib/vfiodev.h lib/uinputdev.c lib/uinputdev.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ usbhid/usbhid.c usbhid/xhci.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c
+all: $(OUT)/vfiodev_test $(OUT)/usbhid
 
 clean:
-	rm -r -f build
+	rm -r -f build build-pxx
 
 .PHONY: all clean
+.DEFAULT_GOAL := all

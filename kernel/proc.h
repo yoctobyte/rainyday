@@ -354,6 +354,7 @@ void sched(void);                       /* give up the CPU (state already set) *
 void yield(void);
 int sleep_on(void *chan);               /* -EINTR when a signal is pending */
 void sleep_nointr(void *chan);                 /* until a wakeup (or any signal); loop */
+void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until that tick */
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
 void timer_tick(int from_user);

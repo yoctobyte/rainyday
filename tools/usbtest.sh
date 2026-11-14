@@ -6,13 +6,15 @@
 # check runs once more; at the end SIGTERM stops it cleanly.
 #   tools/usbtest.sh KERNEL.elf BUSYBOX [QEMU ARGS...]
 # make -C drivers first. BUSYBOX needs kill and sleep.
-#   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory)
+#   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory);
+#   IOMMU=ir   the same with interrupt remapping (its interrupts checked too)
 #   HUB=1      the keyboard and tablet behind a hub
 #   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
 #   DRIVER_ARGS=...  more for usbhid (e.g. -u 150: as uid 150, under seccomp)
 #   LINUX=VMLINUZ:MODULES  boot Linux instead (KERNEL.elf ignored), with the
 #              modules of that kernel (lib/modules/VERSION); the xHCI is given
 #              to vfio-pci, with an Intel IOMMU (type1), as on Gibux
+#   DRIVERS=build-pxx  the driver as pxx built it (make -C drivers PXX=...)
 #   KEEP=1     keep the work directory (console log in it)
 #   GATE=...   the kernel's command line (default vfio-pci.ids=1b36:000d; e.g. the
 #              class form the live image uses, which gates every xHCI)
@@ -20,8 +22,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=$2
 shift 2
-drv=$here/../drivers/build/usbhid
-[[ -x $drv ]] || { echo "usbtest: no $drv (make -C drivers)"; exit 1; }
+drv=$here/../drivers/${DRIVERS:-build}/usbhid
+[[ -f $drv && -x $drv ]] || { echo "usbtest: no $drv (make -C drivers)"; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-usb.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
@@ -76,6 +78,7 @@ usb=(-device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab)
                           -device usb-tablet,bus=xhci.0,port=1.2,id=utab)
 machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,i8042=off -device intel-iommu,intremap=off)
+[[ ${IOMMU:-} == ir ]] && machine=(-machine q35,i8042=off,kernel-irqchip=split -device intel-iommu,intremap=on)
 # (Linux refuses type1 without interrupt remapping, so that a device cannot forge interrupts)
 [[ -n ${LINUX:-} ]] && machine=(-machine q35,i8042=off,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \

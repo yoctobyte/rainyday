@@ -5,3 +5,4 @@ tmp/
 payload*/
 build/
 drivers/build/
+drivers/build-pxx/

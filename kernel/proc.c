@@ -352,6 +352,19 @@ void sleep_nointr(void *chan)
     p->chan = 0;
 }
 
+/* the same, with a time limit: for a wait the caller must sit out
+   (a device's reset) even with a signal pending, as when it exits */
+void sleep_nointr_until(void *chan, uint64_t tick)
+{
+    struct proc *p = current;
+    p->chan = chan;
+    p->wake_tick = tick;
+    p->state = P_SLEEPING;
+    sched();
+    p->chan = 0;
+    p->wake_tick = 0;
+}
+
 int sleep_on(void *chan)
 {
     return sleep_until(chan, 0);

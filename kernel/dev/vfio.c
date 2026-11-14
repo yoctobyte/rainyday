@@ -275,7 +275,7 @@ static int slot_set(struct gate *g, int i, struct file *ev)
     }
     uint64_t ma;
     uint32_t md;
-    pci_msi_message(s->vec, &ma, &md);
+    pci_msi_message(&g->pci, s->vec, &ma, &md);
     if (g->irq_index == IRQ_MSIX) {
         volatile uint8_t *e = msix_entry(g, i);
         writel((uint32_t)ma, e);
@@ -422,8 +422,8 @@ static void reset(struct gate *g)
         return;
     uint64_t until = ticks + HZ / 10 + 1;
     static int chan;
-    while (ticks < until)
-        sleep_until(&chan, until);
+    while (ticks < until)               /* (signals or not: a process exiting may hold one) */
+        sleep_nointr_until(&chan, until);
     for (int i = 4; i < 16; i++)        /* BARs, ROM, interrupt line (not ids or status) */
         if (i != 10 && i != 11 && i != 13 && i != 14)
             pci_write32(&g->pci, (uint8_t)(4 * i), saved[i]);

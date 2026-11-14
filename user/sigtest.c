@@ -183,6 +183,19 @@ int main(void)
         return fail("waitid ECHILD");
     if (waitid(P_ALL, 0, &si, 0) != -1 || errno != EINVAL)
         return fail("waitid no options");
+    /* a child exited but not yet reaped: kill succeeds (as on Linux), the
+       status stays its own */
+    c = fork();
+    if (c == 0)
+        _exit(7);
+    if (waitid(P_PID, c, &si, WEXITED | WNOWAIT) != 0)
+        return fail("waitid nowait");
+    if (kill(c, SIGKILL) != 0 || kill(c, 0) != 0)
+        return fail("kill a zombie");
+    if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 7)
+        return fail("zombie's status");
+    if (kill(c, SIGKILL) != -1 || errno != ESRCH)
+        return fail("kill the reaped");
     printf("sigtest: ok\n");
     return 0;
 }

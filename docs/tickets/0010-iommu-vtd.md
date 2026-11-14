@@ -1,6 +1,6 @@
 # 0010 IOMMU: Intel VT-d, optional
 
-State: done (2026-11-14) on gcc; the pxx build waits for `clflush` in its inline assembler (asked).
+State: done (2026-11-14), gcc and pxx (pxx b3c5f711ea has `clflush`); interrupt remapping too.
 
 Find the DMAR table (ACPI), set up remapping per device (domain per
 driver process), fault reporting; one interface with a backend per arch
@@ -31,11 +31,25 @@ memory changed); without it, the gate falls back per the policy.
   through type1, then the device pointed at a page mapped read-only and
   at an unmapped address: the page unchanged, both writes logged as
   blocked. The 43 unit tests pass on q35 with the IOMMU on.
+- Interrupt remapping (2026-11-14): queued invalidation (the flushes go
+  through it once on), an interrupt remapping table (vector = index, the
+  requester id checked: SVT 1), every MSI the kernel or a gated device
+  gets is in remappable format, and the I/O APICs' entries too (DMAR's
+  I/O APIC scopes give their source ids). Compatibility format is then
+  blocked (CFI off), and a refused interrupt is logged ("blocked an
+  interrupt from ..."). `user/vfiotest` points the NVMe's DMA at
+  0xFEE00000: the forged interrupt is refused. `tools/vfiotest.sh`
+  (`IOMMU=ir`), `tools/usbtest.sh` (`IOMMU=ir`) and `tools/units.sh` run
+  with it; the 43 unit tests pass with it on, kernel built by gcc and pxx.
+  QEMU caveats: it never sets CFIS (so the CFI write is not waited for),
+  passes compatibility-format interrupts whatever CFI says, and its NVMe's
+  forged writes carry no requester id (logged as source ffff, reason 0x21).
 
 ## Not yet
 
-- Interrupt remapping (a gated device can still send any MSI), queued
-  invalidation, page-selective invalidation, large pages in domains.
+- Page-selective invalidation, large pages in domains; an MSI's remapping
+  entry left in place after the vector is freed (harmless: the vector is
+  not handed out to another source unless rewritten).
 - RMRR regions (identity maps some devices need, USB controllers among
   them: 0011 may need it), units with device scopes treated precisely
   (they share the tables, which is correct but not minimal).

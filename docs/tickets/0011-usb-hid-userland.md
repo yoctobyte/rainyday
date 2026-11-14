@@ -62,8 +62,8 @@ On Linux too (2026-11-14): `tools/usbtest.sh` with
 an IOMMU; Alpine builds no no-IOMMU mode) instead of Gibux. The same
 usbhid binary passes everything: hub, hotplug, uid 150 and seccomp, the
 kill and restart. Linux insists on interrupt remapping before it gives a
-device to type1 (QEMU: `intremap=on`, split irqchip), and Gibux does not
-yet (ticket 0010). The comparison found one difference in Gibux's evdev,
+device to type1 (QEMU: `intremap=on`, split irqchip); Gibux has it now
+too (ticket 0010), and usbhid passes under it (`IOMMU=ir`). The comparison found one difference in Gibux's evdev,
 now fixed: EVIOCGKEY/LED/SND/SW drop that type's queued events for the
 reader, as Linux does.
 
@@ -73,7 +73,13 @@ Open:
   Hubs themselves work: `HUB=1` puts the keyboard and tablet behind
   one. Hotplug on a hub port, and pulling out the hub with its devices,
   both work.
-- Building with pxx: its headers lack `<linux/vfio.h>`'s needs, and
-  that has been asked.
+- Building with pxx: `make -C drivers PXX=.../pascal26` builds both
+  programs (build-pxx/), but they do not run yet: pxx's C library has
+  mmap as a stub (no file or device mappings, flags ignored), poll that
+  reports everything ready, and pread/pwrite by seeking. Asked of pxx
+  (2026-11-14). Its Linux UAPI headers come from the host's /usr/include
+  (asked too). Found on the way, in the kernel, both fixed: a device
+  reset's 100 ms wait spun forever when the exiting process had a signal
+  pending (the parent's kill), and kill() of an unreaped child said ESRCH.
 - Mass storage, sound and the rest of USB: through rump, with the spike
   as the starting point (`docs/rump-usb.md`).

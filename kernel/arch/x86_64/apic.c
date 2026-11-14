@@ -10,6 +10,7 @@
 #include "../../mm.h"
 #include "../../proc.h"
 #include "../../kprintf.h"
+#include "../../dev/iommu.h"
 
 #define LAPIC_ID       0x020
 #define LAPIC_TPR      0x080
@@ -52,6 +53,16 @@ static void ioapic_write(int n, uint32_t reg, uint32_t v)
 {
     ioapic[n][0] = reg;
     ioapic[n][4] = v;
+}
+
+/* an entry: vector, polarity, trigger, mask in lo; to the local APIC dest;
+   through the IOMMU's interrupt remapping when it is on */
+static void rte_write(int n, uint32_t pin, uint32_t lo, uint32_t dest)
+{
+    uint32_t hi = dest << 24;
+    iommu_irq_ioapic(acpi.ioapic_id[n], &lo, &hi);
+    ioapic_write(n, 0x11 + 2 * pin, hi);
+    ioapic_write(n, 0x10 + 2 * pin, lo);
 }
 
 static uint32_t ioapic_pins(int n)
@@ -185,8 +196,7 @@ void apic_unmask(int irq)
         lo |= 1u << 13;                 /* active low */
     if (((f >> 2) & 3) == 3)
         lo |= 1u << 15;                 /* level triggered */
-    ioapic_write(n, 0x11 + 2 * pin, boot_apic_id << 24);
-    ioapic_write(n, 0x10 + 2 * pin, lo);
+    rte_write(n, pin, lo, boot_apic_id);
 }
 
 /* a GSI to a vector of its own (from msi_alloc) on the boot CPU:
@@ -199,9 +209,22 @@ int apic_route_gsi(uint32_t gsi, int vec, int pci)
     uint32_t pin;
     if (!active || gsi_pin(gsi, &n, &pin) < 0)
         return -1;
-    ioapic_write(n, 0x11 + 2 * pin, boot_apic_id << 24);
-    ioapic_write(n, 0x10 + 2 * pin, (uint32_t)vec | (pci ? 1u << 13 | 1u << 15 : 0));
+    rte_write(n, pin, (uint32_t)vec | (pci ? 1u << 13 | 1u << 15 : 0), boot_apic_id);
     return 0;
+}
+
+/* interrupt remapping just came on: the entries already set go through it */
+void apic_remap_ioapics(void)
+{
+    if (!active)
+        return;
+    for (int n = 0; n < acpi.nioapic; n++)
+        for (uint32_t i = 0; i < ioapic_pins(n); i++) {
+            uint32_t lo = ioapic_read(n, 0x10 + 2 * i), hi = ioapic_read(n, 0x11 + 2 * i);
+            if ((hi >> 16) & 1 || (lo & 0xFF) < 16)
+                continue;               /* already remapped, or never set */
+            rte_write(n, i, lo, hi >> 24);
+        }
 }
 
 static void icr(uint32_t dest, uint32_t lo)
