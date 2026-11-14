@@ -11,6 +11,7 @@
 #include "dev/blk.h"
 #include "dev/virtio.h"
 #include "dev/fb.h"
+#include "dev/input.h"
 #include "dev/pci.h"
 #include "lib/string.h"
 #include "tty.h"
@@ -141,6 +142,7 @@ static void make_dev(void)
     fs_symlink(fs_ipath(dev), "rtc", "rtc0");
     if (fb_present())
         fs_mknod(fs_ipath(dev), "fb0", S_IFCHR | 0660, DEV_FB0);
+    input_make_nodes();                 /* input/eventN, uinput */
     if (fs_lookup(fs_ipath(dev), "console", &ip) == 0)
         file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
 }

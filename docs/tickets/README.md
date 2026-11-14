@@ -13,7 +13,7 @@ up the structure the driver work (5-11) builds on.
 | 0004 | The `micro` profile compiles for a 32-bit target | in progress |
 | 0005 | Memory management as two units (MMU, no MMU) | in progress |
 | 0006 | Locking primitives per arch | in progress |
-| 0007 | `/dev/fb0`, evdev and `uinput` | open |
+| 0007 | `/dev/fb0`, evdev and `uinput` | done |
 | 0008 | The device gate (VFIO-style) with per-user ownership | open |
 | 0009 | Investigate NetBSD rump kernels for USB | done |
 | 0010 | IOMMU: Intel VT-d, optional | open |

@@ -19,6 +19,7 @@
 #include "dev/blk.h"
 long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/fb.h"
+#include "dev/input.h"
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
@@ -413,6 +414,8 @@ static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *o
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 0);
+    case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
+    case FILE_UINPUT:  return uinput_read(f, (void *)buf, n);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -ENODATA;    /* (no messages kept) */
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_INOTIFY:
@@ -451,6 +454,8 @@ static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *
         return (long)n;
     case FILE_RTC:     return -EINVAL;
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 1);
+    case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
+    case FILE_UINPUT:  return uinput_write(f, (const void *)buf, n);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
@@ -1116,6 +1121,10 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return rtc_ioctl(req, arg);
     if (f->kind == FILE_FB)
         return fb_ioctl(req, arg);
+    if (f->kind == FILE_EVDEV)
+        return evdev_ioctl(f, req, arg);
+    if (f->kind == FILE_UINPUT)
+        return uinput_ioctl(f, req, arg);
     if (f->kind == FILE_LOOPCTL)
         return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
@@ -2351,6 +2360,8 @@ int file_poll(struct file *f)
     case FILE_PTM:     return pty_master_poll(f->tty);
     case FILE_PIPE:    return pipe_poll(f->pipe, f->pipe_write);
     case FILE_SOCKET:  return sock_poll(f->sock);
+    case FILE_EVDEV:   return evdev_poll(f);
+    case FILE_UINPUT:  return uinput_poll(f);
     }
     return POLLIN | POLLOUT;
 }

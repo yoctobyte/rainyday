@@ -1,12 +1,15 @@
-/* Gibux x86-64: the PS/2 keyboard (the i8042 controller's first port),
-   typing into the console. The controller translates to scan code set 1;
-   the layout is US. Keys become the bytes a Linux console sends: DEL for
-   backspace, ESC [ A for up, ESC [ 3 ~ for delete, and so on. */
+/* Gibux x86-64: the PS/2 keyboard and mouse (the i8042 controller's two
+   ports). The keyboard types into the console: the controller translates
+   to scan code set 1; the layout is US. Keys become the bytes a Linux
+   console sends: DEL for backspace, ESC [ A for up, ESC [ 3 ~ for delete,
+   and so on. Both are input devices too (/dev/input/eventN): the
+   keyboard's keys as Linux key codes, the mouse's motion and buttons. */
 #include <stdint.h>
 #include "asm/io.h"
 #include "irq.h"
 #include "screen.h"
 #include "../../tty.h"
+#include "../../dev/input.h"
 
 #define DATA 0x60
 #define CTRL 0x64                       /* read: status; write: a command */
@@ -18,6 +21,24 @@ static const char shifted[] =
     "\0\033" "!@#$%^&*()_+" "\177\t" "QWERTYUIOP{}" "\r\0" "ASDFGHJKL:\"~" "\0|" "ZXCVBNM<>?" "\0*\0 ";
 
 static int shift, ctrl, alt, caps, numlock, e0, skip;
+static struct input_dev *kbd_dev, *mouse_dev;
+
+/* Linux key codes: set 1's scan codes are the codes, 0x01..0x58; the E0
+   ones, 0x1C..0x5D, from this table (0: none) */
+static const uint8_t e0_key[0x5E] = {
+    [0x1C] = 96,  [0x1D] = 97,  [0x35] = 98,  [0x37] = 99,  [0x38] = 100, [0x47] = 102,
+    [0x48] = 103, [0x49] = 104, [0x4B] = 105, [0x4D] = 106, [0x4F] = 107, [0x50] = 108,
+    [0x51] = 109, [0x52] = 110, [0x53] = 111, [0x5B] = 125, [0x5C] = 126, [0x5D] = 127,
+};
+
+static void key_event(uint8_t sc, int ext, int up)
+{
+    int code = ext ? (sc < sizeof e0_key ? e0_key[sc] : 0) : (sc <= 0x58 ? sc : 0);
+    if (!code)
+        return;
+    input_event(kbd_dev, EV_KEY, code, !up);
+    input_sync(kbd_dev);
+}
 
 static void send(const char *s)
 {
@@ -53,6 +74,10 @@ static void key(uint8_t sc)
     int up = sc & 0x80, ext = e0;
     sc &= 0x7F;
     e0 = 0;
+    if (!(ext && (sc == 0x2A || sc == 0x36)))       /* (not the made-up shifts) */
+        key_event(sc, ext, up);
+    if (!screen_active())               /* no screen: its console is elsewhere (serial) */
+        return;
     switch (sc) {
     case 0x2A: case 0x36:
         if (!ext)                       /* (E0 2A: a shift the controller made up) */
@@ -120,12 +145,38 @@ static void key(uint8_t sc)
     tty_input(&console_tty, c);
 }
 
+/* the mouse's 3-byte packets: buttons and signs, then X and Y motion */
+static uint8_t packet[3];
+static int got;
+
+static void mouse_byte(uint8_t b)
+{
+    if (got == 0 && !(b & 0x08))        /* (bit 3 is always set: out of step) */
+        return;
+    packet[got++] = b;
+    if (got < 3)
+        return;
+    got = 0;
+    uint8_t f = packet[0];
+    if (f & 0xC0)                       /* overflowed */
+        return;
+    int dx = packet[1] - ((f << 4) & 0x100), dy = packet[2] - ((f << 3) & 0x100);
+    input_event(mouse_dev, EV_KEY, BTN_LEFT, f & 1);
+    input_event(mouse_dev, EV_KEY, BTN_RIGHT, (f >> 1) & 1);
+    input_event(mouse_dev, EV_KEY, BTN_MIDDLE, (f >> 2) & 1);
+    input_event(mouse_dev, EV_REL, REL_X, dx);
+    input_event(mouse_dev, EV_REL, REL_Y, -dy);      /* (PS/2: up is positive) */
+    input_sync(mouse_dev);
+}
+
 static void kbd_irq(void)
 {
     uint8_t st;
     while ((st = inb(CTRL)) & 1) {
         uint8_t b = inb(DATA);
-        if (!(st & 0x20))               /* (0x20: from the mouse port) */
+        if (st & 0x20)                  /* from the mouse port */
+            mouse_byte(b);
+        else
             key(b);
     }
 }
@@ -144,6 +195,47 @@ static int wait_read(void)
         if (inb(CTRL) & 1)
             return 0;
     return -1;
+}
+
+/* a byte to the mouse, and its acknowledgement (0xFA) */
+static int mouse_cmd(uint8_t b)
+{
+    if (wait_write() < 0)
+        return -1;
+    outb(CTRL, 0xD4);
+    if (wait_write() < 0)
+        return -1;
+    outb(DATA, b);
+    if (wait_read() < 0)
+        return -1;
+    return inb(DATA) == 0xFA ? 0 : -1;
+}
+
+/* the second port: on, its interrupt (IRQ 12) on, defaults, reporting */
+static void mouse_init(void)
+{
+    wait_write();
+    outb(CTRL, 0xA8);
+    wait_write();
+    outb(CTRL, 0x20);
+    if (wait_read() < 0)
+        return;
+    uint8_t cfg = (uint8_t)((inb(DATA) | 0x02) & ~0x20);
+    wait_write();
+    outb(CTRL, 0x60);
+    wait_write();
+    outb(DATA, cfg);
+    if (mouse_cmd(0xF6) < 0 || mouse_cmd(0xF4) < 0)
+        return;                         /* no mouse */
+    if (!(mouse_dev = input_new("PS/2 Generic Mouse", BUS_I8042, 2, 1)))
+        return;
+    input_set(mouse_dev, EV_KEY, BTN_LEFT);
+    input_set(mouse_dev, EV_KEY, BTN_RIGHT);
+    input_set(mouse_dev, EV_KEY, BTN_MIDDLE);
+    input_set(mouse_dev, EV_REL, REL_X);
+    input_set(mouse_dev, EV_REL, REL_Y);
+    input_register(mouse_dev);
+    irq_register(12, kbd_irq);
 }
 
 void kbd_init(void)
@@ -170,5 +262,15 @@ void kbd_init(void)
     outb(DATA, 0xF4);                   /* the keyboard: scanning on */
     if (wait_read() == 0)
         inb(DATA);                      /* (its acknowledgement) */
+    if ((kbd_dev = input_new("AT Translated Set 2 keyboard", BUS_I8042, 1, 1))) {
+        for (int c = 1; c <= 0x58; c++)
+            input_set(kbd_dev, EV_KEY, c);
+        for (unsigned i = 0; i < sizeof e0_key; i++)
+            if (e0_key[i])
+                input_set(kbd_dev, EV_KEY, e0_key[i]);
+        input_set(kbd_dev, EV_REP, 0);
+        input_register(kbd_dev);
+    }
     irq_register(1, kbd_irq);
+    mouse_init();
 }

@@ -7,6 +7,7 @@
 #include "../net/socket.h"
 #include "../dev/blk.h"
 #include "../dev/fb.h"
+#include "../dev/input.h"
 
 #define O_NOCTTY 0400
 
@@ -113,7 +114,21 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
         kind = FILE_FB;
         break;
     case DEV_LOOP_CONTROL: kind = FILE_LOOPCTL; break;
+    case DEV_UINPUT: {
+        struct file *f;
+        if ((*err = uinput_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     default:
+        if ((rdev >> 8) == INPUT_MAJOR) {
+            struct file *f;
+            if ((*err = evdev_open(rdev, &f, flags)) < 0)
+                return 0;
+            f->inode = ip;
+            return f;
+        }
         *err = -ENXIO;
         return 0;
     }
@@ -202,6 +217,10 @@ void file_close(struct file *f)
     }
     if (FILE_IS_EVENT(f->kind))
         event_close(f);
+    if (f->kind == FILE_EVDEV)
+        evdev_close(f);
+    if (f->kind == FILE_UINPUT)
+        uinput_close(f);
     kfree(f);
 }
 

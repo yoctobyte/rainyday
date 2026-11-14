@@ -126,6 +126,8 @@ struct dentry {
 #define FILE_LOOPCTL 18            /* /dev/loop-control (dev/loop.c) */
 #define FILE_FSCTX   19            /* a filesystem context: fsopen, fspick (fs/mount.c) */
 #define FILE_FB      20            /* /dev/fb0 (dev/fb.c) */
+#define FILE_EVDEV   21            /* /dev/input/eventN (dev/input.c) */
+#define FILE_UINPUT  22            /* /dev/uinput (dev/uinput.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -168,6 +170,8 @@ struct file {
 #define DEV_VDA     DEV(254, 0)
 #define DEV_RTC     DEV(252, 0)
 #define DEV_FB0     DEV(29, 0)
+#define DEV_UINPUT  DEV(10, 223)
+#define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N */
 #define PTS_MAJOR   136
 
 /* ramfs */
@@ -331,6 +335,8 @@ uint64_t pipe_peek(struct pipe *pp, char *buf, uint64_t n);
 long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock);
 struct file *fifo_open(struct inode *ip, int flags, int *err);
 
+
+#define O_NONBLOCK 04000           /* open(2), fcntl(2) */
 
 #define POLLIN   0x001
 #define POLLPRI  0x002

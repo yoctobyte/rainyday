@@ -45,8 +45,7 @@ void arch_init_clock(void)
 void arch_init_devices(void)
 {
     irq_init();
-    if (screen_active())
-        kbd_init();                     /* typing into it */
+    kbd_init();                         /* PS/2: input devices; typing into the screen's console */
     fpu_init();                         /* (the other CPUs copy its settings) */
     smp_start();                        /* the other CPUs: idle until there is work */
 }

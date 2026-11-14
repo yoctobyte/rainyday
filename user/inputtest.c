@@ -1,0 +1,209 @@
+/* inputtest: Linux's input interfaces. A uinput device is made (keys A
+   and B, relative X), shows up as /dev/input/eventN with its name, id and
+   capabilities, and what is written to it is read from eventN in order;
+   EVIOCGKEY shows a key held; a grab takes the events from other readers;
+   destroying it ends its readers (ENODEV) and its node.
+   "inputtest ps2": also the PS/2 keyboard and mouse, by name, and then
+   (after "inputtest: ready") an A typed and the mouse moved and clicked by
+   whoever drives the machine (QEMU's monitor: sendkey a, mouse_move,
+   mouse_button). */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { printf("inputtest: FAIL " __VA_ARGS__); printf("\n"); fails++; } } while (0)
+#define TEST_BIT(b, n) ((b)[(n) / 8] >> ((n) % 8) & 1)
+
+static void emit(int fd, int type, int code, int value)
+{
+    struct input_event e = { .type = type, .code = code, .value = value };
+    CHECK(write(fd, &e, sizeof e) == sizeof e, "write event %s", strerror(errno));
+}
+
+/* the next event, waiting up to ms */
+static int next(int fd, struct input_event *e, int ms)
+{
+    struct pollfd p = { fd, POLLIN, 0 };
+    if (poll(&p, 1, ms) != 1)
+        return -1;
+    return read(fd, e, sizeof *e) == sizeof *e ? 0 : -1;
+}
+
+static int expect(int fd, int type, int code, int value)
+{
+    struct input_event e;
+    if (next(fd, &e, 1000) < 0) {
+        printf("inputtest: FAIL no event (wanted %d %d %d)\n", type, code, value);
+        fails++;
+        return -1;
+    }
+    if (e.type != type || e.code != code || e.value != value) {
+        printf("inputtest: FAIL got %d %d %d, wanted %d %d %d\n", e.type, e.code, e.value, type, code, value);
+        fails++;
+        return -1;
+    }
+    return 0;
+}
+
+static int find(const char *want)       /* the eventN with that name */
+{
+    for (int i = 0; i < 32; i++) {
+        char path[32], name[128] = "";
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0)
+            continue;
+        ioctl(fd, EVIOCGNAME(sizeof name), name);
+        if (!strcmp(name, want))
+            return fd;
+        close(fd);
+    }
+    return -1;
+}
+
+static void uinput_part(void)
+{
+    int u = open("/dev/uinput", O_RDWR);
+    CHECK(u >= 0, "open /dev/uinput %s", strerror(errno));
+    if (u < 0)
+        return;
+    unsigned ver = 0;
+    CHECK(ioctl(u, UI_GET_VERSION, &ver) == 0 && ver >= 5, "UI_GET_VERSION %u", ver);
+    ioctl(u, UI_SET_EVBIT, EV_KEY);
+    ioctl(u, UI_SET_KEYBIT, KEY_A);
+    ioctl(u, UI_SET_KEYBIT, KEY_B);
+    ioctl(u, UI_SET_EVBIT, EV_REL);
+    ioctl(u, UI_SET_RELBIT, REL_X);
+    CHECK(ioctl(u, UI_DEV_CREATE) < 0 && errno == EINVAL, "created without a name");
+    struct uinput_setup s = { .id = { BUS_VIRTUAL, 0x1234, 0x5678, 3 } };
+    strcpy(s.name, "gibux inputtest");
+    CHECK(ioctl(u, UI_DEV_SETUP, &s) == 0, "UI_DEV_SETUP %s", strerror(errno));
+    CHECK(ioctl(u, UI_DEV_CREATE) == 0, "UI_DEV_CREATE %s", strerror(errno));
+    char sys[32] = "";
+    CHECK(ioctl(u, UI_GET_SYSNAME(sizeof sys), sys) > 0 && !strncmp(sys, "input", 5), "UI_GET_SYSNAME '%s'", sys);
+    char path[64];
+    snprintf(path, sizeof path, "/dev/input/event%s", sys + 5);
+    int fd = open(path, O_RDWR | O_NONBLOCK), fd2 = open(path, O_RDONLY | O_NONBLOCK);
+    CHECK(fd >= 0 && fd2 >= 0, "open %s %s", path, strerror(errno));
+    if (fd < 0 || fd2 < 0)
+        return;
+
+    char name[64] = "";
+    CHECK(ioctl(fd, EVIOCGNAME(sizeof name), name) == (int)strlen("gibux inputtest") + 1 &&
+          !strcmp(name, "gibux inputtest"), "EVIOCGNAME '%s'", name);
+    struct input_id id;
+    CHECK(ioctl(fd, EVIOCGID, &id) == 0 && id.bustype == BUS_VIRTUAL && id.vendor == 0x1234 &&
+          id.product == 0x5678, "EVIOCGID");
+    int v = 0;
+    CHECK(ioctl(fd, EVIOCGVERSION, &v) == 0 && v == EV_VERSION, "EVIOCGVERSION %#x", v);
+    unsigned char ev[8] = { 0 }, keys[KEY_MAX / 8 + 1] = { 0 }, rel[8] = { 0 };
+    CHECK(ioctl(fd, EVIOCGBIT(0, sizeof ev), ev) == 8 && TEST_BIT(ev, EV_KEY) && TEST_BIT(ev, EV_REL) &&
+          !TEST_BIT(ev, EV_ABS), "EVIOCGBIT(0) %#x", ev[0]);
+    CHECK(ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) == 96 && TEST_BIT(keys, KEY_A) && TEST_BIT(keys, KEY_B) &&
+          !TEST_BIT(keys, KEY_C), "EVIOCGBIT(EV_KEY)");
+    CHECK(ioctl(fd, EVIOCGBIT(EV_REL, sizeof rel), rel) == 8 && TEST_BIT(rel, REL_X) && !TEST_BIT(rel, REL_Y),
+          "EVIOCGBIT(EV_REL)");
+
+    struct input_event e;
+    CHECK(read(fd, &e, sizeof e) < 0 && errno == EAGAIN, "read with nothing queued");
+    emit(u, EV_KEY, KEY_A, 1);
+    emit(u, EV_SYN, SYN_REPORT, 0);
+    memset(keys, 0, sizeof keys);
+    CHECK(ioctl(fd, EVIOCGKEY(sizeof keys), keys) > 0 && TEST_BIT(keys, KEY_A), "EVIOCGKEY: A not down");
+    emit(u, EV_KEY, KEY_A, 0);
+    emit(u, EV_REL, REL_X, 5);
+    emit(u, EV_SYN, SYN_REPORT, 0);
+    emit(u, EV_SYN, SYN_REPORT, 0);     /* an empty packet: not reported */
+    emit(u, EV_KEY, KEY_C, 1);          /* not its key: dropped */
+    for (int r = 0; r < 2; r++) {
+        int f = r ? fd2 : fd;
+        expect(f, EV_KEY, KEY_A, 1);
+        expect(f, EV_SYN, SYN_REPORT, 0);
+        expect(f, EV_KEY, KEY_A, 0);
+        expect(f, EV_REL, REL_X, 5);
+        expect(f, EV_SYN, SYN_REPORT, 0);
+        CHECK(read(f, &e, sizeof e) < 0 && errno == EAGAIN, "more events than written (%d %d)", e.type, e.code);
+    }
+
+    CHECK(ioctl(fd, EVIOCGRAB, 1) == 0, "EVIOCGRAB %s", strerror(errno));
+    CHECK(ioctl(fd2, EVIOCGRAB, 1) < 0 && errno == EBUSY, "second grab");
+    emit(u, EV_KEY, KEY_B, 1);
+    emit(u, EV_SYN, SYN_REPORT, 0);
+    expect(fd, EV_KEY, KEY_B, 1);
+    expect(fd, EV_SYN, SYN_REPORT, 0);
+    CHECK(read(fd2, &e, sizeof e) < 0 && errno == EAGAIN, "grabbed events reached another reader");
+    CHECK(ioctl(fd, EVIOCGRAB, 0) == 0, "ungrab");
+
+    int clk = CLOCK_MONOTONIC;
+    CHECK(ioctl(fd, EVIOCSCLOCKID, &clk) == 0, "EVIOCSCLOCKID");
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    emit(u, EV_KEY, KEY_B, 0);
+    emit(u, EV_SYN, SYN_REPORT, 0);
+    CHECK(next(fd, &e, 1000) == 0 && e.code == KEY_B && labs(e.input_event_sec - now.tv_sec) <= 1,
+          "monotonic time %ld, now %ld", (long)e.input_event_sec, (long)now.tv_sec);
+
+    CHECK(ioctl(u, UI_DEV_DESTROY) == 0, "UI_DEV_DESTROY");
+    CHECK(read(fd, &e, sizeof e) < 0 && errno == ENODEV, "read after destroy: %s", strerror(errno));
+    struct pollfd p = { fd, POLLIN, 0 };
+    CHECK(poll(&p, 1, 0) == 1 && (p.revents & (POLLHUP | POLLERR)), "poll after destroy %#x", p.revents);
+    CHECK(access(path, F_OK) < 0, "%s still there", path);
+    close(fd);
+    close(fd2);
+    close(u);
+}
+
+static void ps2_part(void)
+{
+    int kbd = find("AT Translated Set 2 keyboard"), mouse = find("PS/2 Generic Mouse");
+    CHECK(kbd >= 0, "no PS/2 keyboard device");
+    CHECK(mouse >= 0, "no PS/2 mouse device");
+    if (kbd < 0 || mouse < 0)
+        return;
+    unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
+    ioctl(kbd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+    CHECK(TEST_BIT(keys, KEY_A) && TEST_BIT(keys, KEY_UP) && TEST_BIT(keys, KEY_LEFTMETA), "keyboard keys");
+    printf("inputtest: ready\n");
+    fflush(stdout);
+    struct input_event e;
+    int a_down = 0, a_up = 0, moved = 0, clicked = 0;
+    for (int i = 0; i < 400 && !(a_down && a_up && moved && clicked); i++) {
+        struct pollfd p[2] = { { kbd, POLLIN, 0 }, { mouse, POLLIN, 0 } };
+        if (poll(p, 2, 100) <= 0)
+            continue;
+        while (read(kbd, &e, sizeof e) == sizeof e)
+            if (e.type == EV_KEY && e.code == KEY_A)
+                *(e.value ? &a_down : &a_up) = 1;
+        while (read(mouse, &e, sizeof e) == sizeof e) {
+            if (e.type == EV_REL && (e.code == REL_X || e.code == REL_Y) && e.value)
+                moved = 1;
+            if (e.type == EV_KEY && e.code == BTN_LEFT && e.value)
+                clicked = 1;
+        }
+    }
+    CHECK(a_down && a_up, "key A (down %d up %d)", a_down, a_up);
+    CHECK(moved, "mouse motion");
+    CHECK(clicked, "mouse click");
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, 0, _IONBF, 0);
+    uinput_part();
+    if (argc > 1 && !strcmp(argv[1], "ps2"))
+        ps2_part();
+    if (!fails)
+        printf("inputtest: ok\n");
+    return fails != 0;
+}
