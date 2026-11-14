@@ -1569,9 +1569,9 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     p->fdt->files[0] = file_console();
     p->fdt->files[1] = file_console();
     p->fdt->files[2] = file_console();
-    p->ctty = &console_tty;
-    console_tty.fg_pgrp = p->pgid;
-    console_tty.sid = p->sid;
+    /* (no controlling terminal, as on Linux: /dev/console never becomes
+       one by being opened; a session takes the console by opening
+       /dev/ttyS0 or /dev/tty1, or by TIOCSCTTY) */
     current = p;                        /* do_exec works on the current process */
     long r = do_exec(p, p->cwd, 0, path, argv, init_envp);
     current = 0;

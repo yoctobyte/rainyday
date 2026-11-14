@@ -8,6 +8,8 @@
      set through TCSETS2 reads back;
    - canonical input: a line typed at the master is read whole at the slave
      and echoed back; raw mode returns bytes as they come;
+   - tcgetpgrp, tcsetpgrp, TIOCGSID of a terminal that is not one's
+     controlling one: ENOTTY (an ash started there turns job control off);
    - an ioctl a terminal does not know: ENOTTY.
    Passes on Linux too. */
 #define _GNU_SOURCE
@@ -134,6 +136,16 @@ int main(void)
     check("write", write(m, "x", 1) == 1);
     usleep(20000);
     check("raw byte", read(s, buf, sizeof buf) == 1 && buf[0] == 'x');
+
+    /* job control is only of one's controlling terminal: this slave was
+       opened with O_NOCTTY */
+    errno = 0;
+    check("tcgetpgrp of another terminal: ENOTTY", tcgetpgrp(s) == -1 && errno == ENOTTY);
+    errno = 0;
+    check("tcsetpgrp of another terminal: ENOTTY", tcsetpgrp(s, getpgrp()) == -1 && errno == ENOTTY);
+    pid_t sid;
+    errno = 0;
+    check("TIOCGSID of another terminal: ENOTTY", ioctl(s, TIOCGSID, &sid) == -1 && errno == ENOTTY);
 
     errno = 0;
     check("unknown ioctl: ENOTTY", ioctl(s, 0x54FF, 0) == -1 && errno == ENOTTY);

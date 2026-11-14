@@ -23,10 +23,10 @@ struct file *file_new(int kind, int flags)
 }
 
 /* a terminal's slave side; a session leader without one makes it its own */
-static struct file *open_tty(struct tty *t, int flags, int *err, struct inode *ip)
+static struct file *open_tty(struct tty *t, int flags, int *err, struct inode *ip, int noctty)
 {
     struct proc *p = current;
-    if (p && p->sid == p->pid && !p->ctty && !(flags & O_NOCTTY) && !t->sid) {
+    if (p && p->sid == p->pid && !p->ctty && !noctty && !(flags & O_NOCTTY) && !t->sid) {
         p->ctty = t;
         t->sid = p->sid;
         t->fg_pgrp = p->pgid;
@@ -51,14 +51,16 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
 {
     *err = 0;
     uint32_t rdev = ip->rdev;
-    if (rdev == DEV_CONSOLE || rdev == DEV_TTYS0)
-        return open_tty(&console_tty, flags, err, ip);
+    if (rdev == DEV_CONSOLE)            /* (never a controlling terminal by opening, as Linux) */
+        return open_tty(&console_tty, flags, err, ip, 1);
+    if (rdev == DEV_TTYS0 || rdev == DEV_TTY1)
+        return open_tty(&console_tty, flags, err, ip, 0);
     if (rdev == DEV_TTY) {
         if (!current || !current->ctty) {
             *err = -ENXIO;
             return 0;
         }
-        return open_tty(current->ctty, flags | O_NOCTTY, err, ip);
+        return open_tty(current->ctty, flags, err, ip, 1);
     }
     if (rdev == DEV_PTMX) {
         struct tty *t = pty_open_master();
@@ -79,7 +81,7 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
             *err = -EIO;
             return 0;
         }
-        return open_tty(t, flags, err, ip);
+        return open_tty(t, flags, err, ip, 0);
     }
     if ((ip->mode & S_IFMT) == S_IFBLK) {
         if (!blk_find(rdev)) {

@@ -90,8 +90,6 @@ void tty_init(void)
     console_tty.tio = default_tio;
     console_tty.winsize[0] = 24;
     console_tty.winsize[1] = 80;
-    console_tty.fg_pgrp = 1;
-    console_tty.sid = 1;
     console_tty.index = -1;
     console_tty.out = console_out;
     console_tty.rdev = DEV_TTYS0;
@@ -522,11 +520,19 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
         signal_send_group(t->fg_pgrp, SIGWINCH);
         return 0;
     case TIOCGPGRP:
+        /* as Linux: only of one's controlling terminal (or through a pty's
+           master); a shell started on a terminal that is not its own
+           (busybox init's children: their own session, no controlling
+           terminal) learns from ENOTTY to do without job control */
+        if (!master && p->ctty != t)
+            return -ENOTTY;
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
         *(int32_t *)arg = pid_vnr(t->fg_pgrp);
         return 0;
     case TIOCSPGRP: {
+        if (!master && p->ctty != t)
+            return -ENOTTY;
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
         int g = pid_global(*(int32_t *)arg);
@@ -536,6 +542,8 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, uint64_t arg)
         return 0;
     }
     case TIOCGSID:
+        if (!master && p->ctty != t)
+            return -ENOTTY;
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
         if (!t->sid)
