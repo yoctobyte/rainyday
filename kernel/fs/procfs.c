@@ -48,6 +48,13 @@ static long gen_meminfo(struct inode *ip, char *buf, size_t n)
     APPEND("Shmem:          %8lu kB\n", 0UL);
     APPEND("SwapTotal:      %8lu kB\n", 0UL);
     APPEND("SwapFree:       %8lu kB\n", 0UL);
+    struct kmalloc_stats ks;
+    kmalloc_stats(&ks);
+    APPEND("Slab:           %8lu kB\n", ks.slab_frames * 4);
+    APPEND("PageTables:     %8lu kB\n", page_tables * 4);
+    APPEND("VmallocUsed:    %8lu kB\n", ks.vmalloc_pages * 4);
+    APPEND("VmallocHigh:    %8lu kB\n", ks.vmalloc_used >> 10);
+    APPEND("KmallocSmall:   %8lu\n", ks.small_live);
     return len;
 }
 
@@ -995,10 +1002,40 @@ static void add_entries(struct proc *p)
     }
 }
 
+/* still reached: open, run, mounted on, or some process's directory */
+static int held(struct inode *ip)
+{
+    if (ip->opens || ip->execs || ip->mountpoint)
+        return 1;
+    for (int i = 0; i < NPROC; i++)
+        if (procs[i].state != P_UNUSED && (procs[i].cwd.ip == ip || procs[i].root.ip == ip))
+            return 1;
+    return 0;
+}
+
+/* /proc/<pid> goes. Its files go as any file does (fs_unlink); its
+   directories too, here, unless something in it is still held: that
+   points at them (parent, dparent), so then they stay. */
 void procfs_remove(int pid)
 {
+    char path[16];
+    struct inode *dir, *dirs[8];
+    int n = 0, any = 0;
+    ksnprintf(path, sizeof path, "%d", pid);
     cred_kernel(1);
+    if (fs_lookup(fs_ipath(mount_procroot()), path, &dir) == 0 && (dir->mode & S_IFMT) == S_IFDIR) {
+        any = held(dir);
+        for (struct dentry *d = dir->children; d; d = d->next) {
+            any |= held(d->inode);
+            if ((d->inode->mode & S_IFMT) == S_IFDIR && n < 7)
+                dirs[n++] = d->inode;
+        }
+        dirs[n++] = dir;
+    }
     remove_entries(pid);
+    if (n && !any && fs_lookup(fs_ipath(mount_procroot()), path, &dir) < 0)
+        for (int i = 0; i < n; i++)
+            fs_inode_free(dirs[i]);
     cred_kernel(0);
 }
 

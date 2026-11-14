@@ -31,6 +31,7 @@ struct free_block {
 
 static struct free_block *free_lists[NCLASSES];
 static uint64_t vmalloc_next = VMALLOC_BASE;
+static uint64_t slab_frames, vmalloc_pages, small_live;
 
 static void *alloc_small(int cls)
 {
@@ -38,6 +39,7 @@ static void *alloc_small(int cls)
         uint64_t pa = frame_alloc();
         if (!pa)
             return 0;
+        slab_frames++;
         char *page = P2V(pa);
         size_t sz = (size_t)1 << (cls + MIN_SHIFT);
         for (size_t off = 0; off + sz <= PAGE_SIZE; off += sz) {
@@ -48,14 +50,70 @@ static void *alloc_small(int cls)
     }
     struct free_block *b = free_lists[cls];
     free_lists[cls] = b->next;
+    small_live++;
     return b;
+}
+
+/* ranges of the vmalloc area given back, to be handed out again (each
+   with its guard page): the first that is big enough, split */
+struct vrange {
+    uint64_t va, pages;
+    struct vrange *next;
+};
+static struct vrange *vfree;
+
+static uint64_t va_take(uint64_t pages)
+{
+    for (struct vrange **r = &vfree; *r; r = &(*r)->next)
+        if ((*r)->pages >= pages) {
+            struct vrange *f = *r;
+            uint64_t va = f->va;
+            f->va += pages * PAGE_SIZE;
+            f->pages -= pages;
+            if (f->pages == 0) {
+                *r = f->next;
+                kfree(f);
+            }
+            return va;
+        }
+    uint64_t va = vmalloc_next;
+    if (va + pages * PAGE_SIZE > VMALLOC_BASE + VMALLOC_SIZE)
+        return 0;
+    vmalloc_next = va + pages * PAGE_SIZE;
+    return va;
+}
+
+/* back to the free ranges, joined to one that ends where it starts or
+   starts where it ends (if no small block is left to note it in, the
+   addresses are lost; the pages never are) */
+static void va_give(uint64_t va, uint64_t pages)
+{
+    uint64_t end = va + pages * PAGE_SIZE;
+    for (struct vrange *f = vfree; f; f = f->next) {
+        if (f->va + f->pages * PAGE_SIZE == va) {
+            f->pages += pages;
+            return;
+        }
+        if (end == f->va) {
+            f->va = va;
+            f->pages += pages;
+            return;
+        }
+    }
+    struct vrange *f = kmalloc(sizeof *f);
+    if (!f)
+        return;
+    f->va = va;
+    f->pages = pages;
+    f->next = vfree;
+    vfree = f;
 }
 
 static void *alloc_large(size_t total)
 {
     uint64_t pages = PAGE_ROUND_UP(total) / PAGE_SIZE;
-    uint64_t va = vmalloc_next;
-    if (va + pages * PAGE_SIZE > VMALLOC_BASE + VMALLOC_SIZE)
+    uint64_t va = va_take(pages + 1);                       /* a guard page after it */
+    if (!va)
         return 0;
     for (uint64_t i = 0; i < pages; i++) {
         uint64_t pa = frame_alloc();
@@ -64,10 +122,11 @@ static void *alloc_large(size_t total)
                 frame_free(vm_unmap(vm_kernel_pml4(), va + j * PAGE_SIZE));
             if (pa)
                 frame_free(pa);
+            va_give(va, pages + 1);
             return 0;
         }
     }
-    vmalloc_next = va + pages * PAGE_SIZE + PAGE_SIZE;   /* a guard page between */
+    vmalloc_pages += pages;
     struct header *h = (struct header *)va;
     h->pages = (uint32_t)pages;
     return h;
@@ -118,6 +177,8 @@ void kfree(void *p)
         uint32_t pages = h->pages;
         for (uint32_t i = 0; i < pages; i++)
             frame_free(vm_unmap(vm_kernel_pml4(), va + (uint64_t)i * PAGE_SIZE));
+        vmalloc_pages -= pages;
+        va_give(va, pages + 1);
         return;
     }
     uint32_t cls = h->cls;              /* b->next below overwrites h->cls */
@@ -126,6 +187,15 @@ void kfree(void *p)
     struct free_block *b = (struct free_block *)h;
     b->next = free_lists[cls];
     free_lists[cls] = b;
+    small_live--;
+}
+
+void kmalloc_stats(struct kmalloc_stats *s)
+{
+    s->slab_frames = slab_frames;
+    s->vmalloc_pages = vmalloc_pages;
+    s->vmalloc_used = vmalloc_next - VMALLOC_BASE;
+    s->small_live = small_live;
 }
 
 void *krealloc(void *p, size_t n)

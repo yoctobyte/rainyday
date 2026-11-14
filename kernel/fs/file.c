@@ -184,6 +184,7 @@ void file_close(struct file *f)
         mount_ctx_close(f->priv);
     if (f->kind == FILE_INODE && f->priv)
         mount_anon_close(f->priv);      /* fsmount's, open_tree's: a tree not attached goes */
+    lock_close_file(f);                 /* (before the inode may go) */
     if (f->kind == FILE_INODE && f->inode) {
         if (file_writes(f))
             f->inode->writers--;
@@ -193,7 +194,6 @@ void file_close(struct file *f)
     }
     if (FILE_IS_EVENT(f->kind))
         event_close(f);
-    lock_close_file(f);
     kfree(f);
 }
 
@@ -212,4 +212,18 @@ void inode_drop(struct inode *ip)
         fs_truncate(ip, 0);
     if (!ip->ops && ip->nlink == 0 && ip->gone)
         ip->gone(ip);
+    inode_reclaim(ip);
+}
+
+/* An inode with no name left and no one holding it (no open file, no
+   mapping, no program running it, nothing mounted on it) is freed. A
+   directory stays: processes' directories and other inodes' parents
+   point at directories without holding them. */
+void inode_reclaim(struct inode *ip)
+{
+    if (!ip->heap || ip->nlink || ip->opens || ip->execs || ip->mountpoint ||
+        (ip->mode & S_IFMT) == S_IFDIR)
+        return;
+    fsn_self(ip, FSN_DELETE_SELF);      /* (a watch added after its last name went) */
+    fs_inode_free(ip);
 }

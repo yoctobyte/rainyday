@@ -22,6 +22,8 @@ static inline uint64_t image_phys(const void *p)
 #define PTE_P   (1UL << 0)
 #define PTE_W   (1UL << 1)
 #define PTE_U   (1UL << 2)
+#define PTE_PWT (1UL << 3)
+#define PTE_PCD (1UL << 4)
 #define PTE_PS  (1UL << 7)
 #define PTE_NX  (1UL << 63)
 #define PTE_ADDR(e) ((e) & 0x000FFFFFFFFFF000UL)
@@ -51,5 +53,9 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags);   /* a present page'
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
 void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
 void vm_switch(uint64_t pml4);
+extern uint64_t page_tables;            /* frames holding page tables */
+/* A device's registers at [pa, pa + size): in the direct map when they
+   are inside it, else mapped uncached at IOMAP_BASE (for good). 0: no room. */
+void *ioremap(uint64_t pa, uint64_t size);
 
 #endif

@@ -8,6 +8,8 @@
 #define DIRECT_MAP_SIZE 0x100000000         /* 4 GiB, set up by boot.S */
 #define VMALLOC_BASE    0xFFFFC00000000000  /* kmalloc's large blocks: PML4 slot 384 */
 #define VMALLOC_SIZE    0x0000008000000000  /* one PML4 slot, 512 GiB */
+#define IOMAP_BASE      0xFFFFC08000000000  /* device memory past the direct map: PML4 slot 385 */
+#define IOMAP_SIZE      0x0000008000000000
 
 /* Linux's GDT layout, since user mode sees the selectors (in its signal
    frames, in ptrace's registers; a debugger tells 64-bit code from 32-bit

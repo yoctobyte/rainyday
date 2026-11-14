@@ -97,6 +97,7 @@ struct inode {
        inode, not the path its text says */
     struct inode *(*magic)(struct inode *link);
     int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
+    int heap;                   /* a block of its own (ramfs, ext2), freed when nothing reaches it */
 };
 
 struct dentry {
@@ -182,6 +183,8 @@ int fs_lookup_path(struct path cwd, const char *path, struct path *out);
 int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out);
 int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **out);
 int fs_unlink(struct path cwd, const char *path);
+void fs_inode_free(struct inode *ip);   /* an inode nothing reaches: freed */
+void inode_reclaim(struct inode *ip);   /* freed if nothing names or holds it (not a directory) */
 int fs_symlink(struct path cwd, const char *path, const char *target);
 long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n);
 long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
@@ -196,6 +199,7 @@ long xattr_get(struct inode *ip, const char *name, void *buf, size_t size);
 int xattr_set(struct inode *ip, const char *name, const void *val, size_t size, int flags);
 long xattr_list(struct inode *ip, char *buf, size_t size);
 int xattr_anon(const char *name, int write);    /* a pipe's or socket's answer */
+void xattr_drop(struct inode *ip);              /* a RAM inode's, all of them (it is freed) */
 long xattr_get_kernel(struct inode *ip, const char *name, void *buf, size_t size);  /* unchecked */
 void file_kill_privs(struct inode *ip, int chown);  /* written, truncated, chowned */
 int mount_keeps_xattrs(struct inode *ip);    /* a RAM filesystem that keeps them (tmpfs) */

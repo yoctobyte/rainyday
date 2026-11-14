@@ -21,6 +21,7 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
     if (!ip)
         return 0;
     ip->ino = next_ino++;
+    ip->heap = 1;
     ip->mode = mode;
     ip->nlink = 1;
     ip->dev = dev;
@@ -372,8 +373,10 @@ int fs_unlink(struct path cwd, const char *path)
         if ((victim->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
         r = dir->ops->unlink(dir, name, len, 0);
-        if (r == 0)
+        if (r == 0) {
             removed(dir, name, len, victim);
+            inode_reclaim(victim);
+        }
         return r;
     }
     struct dentry **link = &dir->children;
@@ -389,9 +392,11 @@ int fs_unlink(struct path cwd, const char *path)
             if (d->inode->gone)
                 d->inode->gone(d->inode);
         }
-        removed(dir, name, len, d->inode);
+        struct inode *ip = d->inode;
+        removed(dir, name, len, ip);
         kfree(d->name);
         kfree(d);
+        inode_reclaim(ip);
         return 0;
     }
     return -ENOENT;
@@ -851,6 +856,8 @@ int fs_rename(struct path obase, const char *oldpath, struct path nbase, const c
             src->dname = n;
         }
     }
+    if (dst)
+        inode_reclaim(dst);             /* (its last name was this) */
     return r;
 }
 
@@ -1001,4 +1008,21 @@ int fs_path_under(struct path p, struct path top)
         p.ip = p.ip->parent;
     }
     return 0;
+}
+
+/* An inode nothing reaches any more (no name, no open file, no
+   process's directory): its memory back. The caller knows. A disk
+   filesystem's has given its blocks and cached pages back already. */
+void fs_inode_free(struct inode *ip)
+{
+    if (!ip->ops)
+        fs_truncate(ip, 0);
+    kfree(ip->pages);
+    kfree(ip->fsdata);
+    kfree(ip->link);
+    kfree(ip->dname);
+    xattr_drop(ip);
+    kfree(ip->acl[0]);
+    kfree(ip->acl[1]);
+    kfree(ip);
 }

@@ -616,6 +616,7 @@ static struct inode *iget(struct ext2_fs *fs, uint32_t ino)
     in->ino = ino;
     struct ext2_inode *r = &in->raw;
     ip->fsdata = in;
+    ip->heap = 1;
     ip->ino = ino;
     ip->mode = r->mode;
     ip->uid = r->uid | (uint32_t)*(uint16_t *)(r->osd2 + OSD2_UID_HI) << 16;

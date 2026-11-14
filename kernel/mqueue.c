@@ -153,11 +153,11 @@ static void gone(struct inode *ip)
         nx = m->next;
         kfree(m);
     }
+    (*q->count)--;
     kfree(q);
     ip->priv = 0;
     ip->rw = 0;
     ip->gone = 0;
-    (*q->count)--;
 }
 
 /* "name" as the kernel gets it (glibc drops the leading slash) */

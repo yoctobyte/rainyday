@@ -28,7 +28,34 @@ void vm_init(void)
     if (!pdpt)
         panic("vm_init: out of memory");
     boot_pml4[(VMALLOC_BASE >> 39) & 511] = pdpt | PTE_P | PTE_W;
+    uint64_t iopdpt = frame_alloc();        /* (likewise the device slot's) */
+    if (!iopdpt)
+        panic("vm_init: out of memory");
+    boot_pml4[(IOMAP_BASE >> 39) & 511] = iopdpt | PTE_P | PTE_W;
     write_cr3(vm_kernel_pml4());
+}
+
+uint64_t page_tables;                   /* frames holding page tables (from walk and vm_create) */
+
+static uint64_t iomap_next = IOMAP_BASE;      /* (under the big kernel lock, like the rest) */
+
+void *ioremap(uint64_t pa, uint64_t size)
+{
+    if (pa + size <= DIRECT_MAP_SIZE)
+        return P2V(pa);
+    uint64_t first = PAGE_ROUND_DOWN(pa), end = PAGE_ROUND_UP(pa + size);
+    uint64_t va = iomap_next;
+    void *r = 0;
+    if (va + (end - first) <= IOMAP_BASE + IOMAP_SIZE) {
+        r = (void *)(va + (pa - first));
+        for (uint64_t a = first; a < end; a += PAGE_SIZE, va += PAGE_SIZE)
+            if (vm_map(vm_kernel_pml4(), va, a, PTE_W | PTE_PWT | PTE_PCD | PTE_NX) < 0) {
+                r = 0;
+                break;
+            }
+        iomap_next = va;
+    }
+    return r;
 }
 
 void vm_switch(uint64_t pml4)
@@ -42,6 +69,7 @@ uint64_t vm_create(void)
     uint64_t pml4 = frame_alloc();
     if (!pml4)
         return 0;
+    page_tables++;
     uint64_t *dst = P2V(pml4);
     for (int i = 256; i < 512; i++)
         dst[i] = boot_pml4[i];
@@ -60,6 +88,7 @@ static uint64_t *walk(uint64_t pml4, uint64_t va, int create)
             uint64_t t = frame_alloc();
             if (!t)
                 return 0;
+            page_tables++;
             /* intermediate levels allow everything; the leaf decides */
             *e = t | PTE_P | PTE_W | PTE_U;
         }
@@ -146,6 +175,7 @@ static void free_table(uint64_t table, int level)
             frame_free(PTE_ADDR(t[i]));
     }
     frame_free(table);
+    page_tables--;
 }
 
 void vm_destroy(uint64_t pml4)
@@ -156,6 +186,7 @@ void vm_destroy(uint64_t pml4)
         if (t[i] & PTE_P)
             free_table(PTE_ADDR(t[i]), 3);
     frame_free(pml4);
+    page_tables--;
 }
 
 uint64_t vm_lookup(uint64_t pml4, uint64_t va)

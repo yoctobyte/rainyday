@@ -124,6 +124,8 @@ void unix_close(struct socket *s)
         }
     poke(s);
     drop_queue(s);
+    if (s->uinode)
+        inode_drop(s->uinode);
     kfree(s->ring);
     kfree(s);
 }
@@ -218,6 +220,7 @@ long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
             return r;
         if (fs_lookup(current->cwd, name, &s->uinode) < 0)
             return -ENOENT;
+        inode_hold(s->uinode);          /* (compared by address: it must not go first) */
     }
     memcpy(s->uname, name, nlen);
     s->unamelen = nlen;

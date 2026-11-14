@@ -4,11 +4,20 @@
 #define GIBUX_KMALLOC_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 void *kmalloc(size_t n);
 void *kzalloc(size_t n);
 void kfree(void *p);
 void *krealloc(void *p, size_t n);
 char *kstrdup(const char *s);
+
+struct kmalloc_stats {
+    uint64_t slab_frames;               /* frames carved into small blocks */
+    uint64_t vmalloc_pages;             /* pages of large blocks, live */
+    uint64_t vmalloc_used;              /* bytes of the vmalloc area handed out so far */
+    uint64_t small_live;                /* small blocks not freed */
+};
+void kmalloc_stats(struct kmalloc_stats *s);
 
 #endif

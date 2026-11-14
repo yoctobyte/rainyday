@@ -298,3 +298,15 @@ long xattr_list(struct inode *ip, char *buf, size_t size)
     kfree(all);
     return (long)len;
 }
+
+void xattr_drop(struct inode *ip)
+{
+    struct xattr *x = ip->xattrs, *next;
+    for (; x; x = next) {
+        next = x->next;
+        kfree(x->name);
+        kfree(x->value);
+        kfree(x);
+    }
+    ip->xattrs = 0;
+}
