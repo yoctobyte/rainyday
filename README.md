@@ -65,6 +65,7 @@ From the top:
     tools/blktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # three disks: whole-disk ext2, MBR (logical too) and GPT partitions, all mounted; a loop device
     tools/roottest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
     tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
+    PXX_TREE=~/pxx tools/kernelhost.sh kernel/build/pxx/gibux.elf OUT.elf   # the kernel built on Gibux (Alpine's make, pxx), byte-identical to the host's
     gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times, waitid: "sigtest: ok"
     gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings, memfd: "memtest: ok"
     gcc -O2 -static -o credtest user/credtest.c      # users, permissions, set-uid exec (as root): "credtest: ok"

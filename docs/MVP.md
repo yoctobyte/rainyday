@@ -20,7 +20,7 @@ Each is a test that can be run; the table is the tracker.
 | 4 | Uses all the CPUs it is given (SMP: APIC, ACPI tables) | done: both kernels (gcc, pxx) pass the full regression at 4 CPUs |
 | 5 | Unmodified Alpine: `apk add`, ssh in, a C compiler, a few common services | done (QEMU) |
 | 6 | The installer partitions a disk, installs, and the machine boots from it; GPLv2 drivers only as source, built on the machine after consent (see PROVENANCE.md) | installer: done in QEMU (GPT, BIOS and UEFI); real hypervisors: open |
-| 7 | Self-hosting: on Gibux, pxx rebuilds pxx (byte-identical) and the Gibux kernel, and that kernel boots | pxx: done; kernel: open |
+| 7 | Self-hosting: on Gibux, pxx rebuilds pxx (byte-identical) and the Gibux kernel, and that kernel boots | done: pxx byte-identical (tools/selfhost.sh); the kernel built on Gibux by Alpine's make and pxx (-j4, 19 s) is byte-identical to the host's build, and boots (tools/kernelhost.sh) |
 | 8 | Stability: the full regression green, and a stress run (parallel builds, many processes) of several hours with no panic | regression: done; stress: open |
 
 ## Out of scope for the MVP

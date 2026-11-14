@@ -19,10 +19,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-kernelhost.XXXXXX")
 out=${2:-$work/gibux-built-on-gibux.elf}
 tree=$work/root
 cp -a "${ALPINE_ROOT:-$HOME/gibix/alpine-mini/root}" "$tree"
-# pxx: the binary, and the library it finds next to itself
+# pxx: the binary, and what it finds next to itself (its builtin units in
+# compiler/, the library in lib/), as tools/selfhost.sh lays them out
 mkdir -p "$tree/pxx/compiler"
+git -C "$PXX_TREE" ls-files compiler lib | (cd "$PXX_TREE" && cpio -pdm --quiet "$tree/pxx")
 cp "$PXX_TREE/compiler/pascal26" "$tree/pxx/compiler/"
-git -C "$PXX_TREE" ls-files lib | (cd "$PXX_TREE" && cpio -pdm --quiet "$tree/pxx")
 # the kernel's sources, as committed
 mkdir -p "$tree/src"
 git -C "$here/.." archive HEAD kernel | tar -x -C "$tree/src"
@@ -30,7 +31,7 @@ git -C "$here/.." archive HEAD kernel | tar -x -C "$tree/src"
 git -C "$here/.." archive HEAD kernel | tar -x -C "$work"
 make -s -C "$work/kernel" -j"${JOBS:-4}" PXX="$PXX_TREE/compiler/pascal26" BUILD=build/k > /dev/null
 KEEP=1 SPACE=600 WAIT=${WAIT:-900} QEMU_EXTRA="-smp ${JOBS:-4} -m 2G ${QEMU_EXTRA:-}" \
-  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && time make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$?; tail -3 /tmp/make.log; sha256sum build/k/gibux.elf; sync; echo ALP-DONE" \
+  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/gibux.elf; sync; echo ALP-DONE" \
   TMPDIR="$work" "$here/alpineboot.sh" "$kernel" "$tree" > "$work/console" 2>&1 || true
 grep -aE "MAKE-RC|real|user|sys|gibux.elf|ALP-DONE|panic" "$work/console" | grep -v "^alpine-on" || true
 disk=$(ls -d "$work"/gibux-alpine.*/disk.img | head -1)
