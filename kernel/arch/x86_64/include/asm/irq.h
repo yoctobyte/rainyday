@@ -6,6 +6,8 @@
 
 void irq_register(int irq, void (*fn)(void));   /* a legacy line, and unmask it */
 int msi_alloc(void (*fn)(void));                 /* a vector of its own; -1: none left */
+int msi_alloc_arg(void (*fn)(void *), void *arg); /* the same, its handler given arg */
+void msi_free(int vec);                          /* (msi_alloc_arg's) */
 int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci);   /* any GSI, a vector of its own; -1: cannot */
 void irq_unmask(int irq);
 

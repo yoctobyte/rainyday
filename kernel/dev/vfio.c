@@ -1,0 +1,679 @@
+/* Gibux: the device gate. A PCI device kept from the kernel's drivers
+   (vfio-pci.ids= on the command line) is handed to a process through
+   Linux's VFIO interface, so a driver written for Linux's vfio-pci runs
+   unchanged:
+
+     /dev/vfio/vfio          a container (VFIO_GET_API_VERSION,
+                             VFIO_CHECK_EXTENSION, VFIO_SET_IOMMU)
+     /dev/vfio/noiommu-N     one group per device; VFIO_GROUP_SET_CONTAINER,
+                             VFIO_GROUP_GET_DEVICE_FD
+     the device's file       its regions (BARs, configuration space) read
+                             and written at index << 40, BARs mapped;
+                             MSI and MSI-X delivered to eventfds
+                             (VFIO_DEVICE_SET_IRQS); VFIO_DEVICE_RESET
+
+   Without an IOMMU (all there is until docs/tickets/0010) this is Linux's
+   no-IOMMU mode: the device can DMA anywhere, so opening a group needs
+   CAP_SYS_RAWIO (a trusted driver user) and the kernel says so at boot;
+   vfio.enable_unsafe_noiommu_mode=0 refuses it altogether. The driver
+   finds DMA addresses for its MAP_HUGETLB memory in /proc/self/pagemap.
+   Who may open a group is up to its node's owner and mode (root, 0600:
+   an admin hands it to a driver user with chown). On release the device's
+   interrupts go, its bus mastering and decoding stop, and it is reset
+   (FLR) when it can be. No legacy line interrupts (INTx) yet. */
+#include <stdint.h>
+#include "vfio.h"
+#include "pci.h"
+#include "asm/pci.h"
+#include "asm/irq.h"
+#include "asm/io.h"
+#include "../fs.h"
+#include "../proc.h"
+#include "../cred.h"
+#include "../mm.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+
+#define NGATE   8                       /* devices */
+#define MAXVEC  32                      /* interrupts a device may ask for */
+
+#define NOIOMMU_TYPE 8                  /* VFIO_NOIOMMU_IOMMU */
+#define IDX_BAR5   5
+#define IDX_ROM    6
+#define IDX_CONFIG 7
+#define IDX_VGA    8
+#define NREGIONS   9
+#define IRQ_INTX 0
+#define IRQ_MSI  1
+#define IRQ_MSIX 2
+#define NIRQS    5
+#define SHIFT 40                        /* VFIO_PCI_OFFSET_SHIFT */
+
+struct gate;
+
+struct vslot {                          /* one interrupt: a vector and its eventfd */
+    struct gate *g;
+    int vec;
+    struct file *trigger;
+};
+
+struct gate {
+    struct pci_dev pci;
+    int num;
+    char name[16];                      /* "0000:00:04.0" */
+    uint64_t bar_pa[6], bar_size[6];
+    int bar_io[6];
+    volatile uint8_t *bar_k[6];         /* the kernel's mapping, made when first used */
+    int msi_cap, msix_cap, msix_n;
+    volatile uint8_t *msix_tbl;
+    int group_open, dev_open;
+    struct file *container;             /* its group's container (held) */
+    int irq_index;                      /* -1, IRQ_MSI or IRQ_MSIX */
+    struct vslot slot[MAXVEC];
+};
+
+struct vcont {
+    int type;                           /* 0 until VFIO_SET_IOMMU */
+    int groups;
+};
+
+static struct gate gates[NGATE];
+static int ngates;
+static int noiommu_ok = 1;              /* vfio.enable_unsafe_noiommu_mode= */
+
+int vfio_noiommu_param(const char *s)
+{
+    if ((s[0] != '0' && s[0] != '1') || s[1])
+        return -1;
+    noiommu_ok = s[0] == '1';
+    return 0;
+}
+
+static const char hexd[] = "0123456789abcdef";
+
+static void gate_name(struct gate *g)
+{
+    char *s = g->name;
+    memcpy(s, "0000:", 5);
+    s[5] = hexd[g->pci.bus >> 4];
+    s[6] = hexd[g->pci.bus & 15];
+    s[7] = ':';
+    s[8] = hexd[g->pci.dev >> 4];
+    s[9] = hexd[g->pci.dev & 15];
+    s[10] = '.';
+    s[11] = hexd[g->pci.fn & 7];
+    s[12] = 0;
+}
+
+void vfio_init(void)
+{
+    struct pci_dev d;
+    while (ngates < NGATE && pci_find_reserved(ngates, &d) == 0) {
+        struct gate *g = &gates[ngates];
+        g->pci = d;
+        g->num = ngates++;
+        g->irq_index = -1;
+        gate_name(g);
+        for (int i = 0; i < 6; i++) {
+            uint32_t bar = pci_bar(&d, i);
+            g->bar_size[i] = pci_bar_size(&d, i);
+            if (!g->bar_size[i])
+                continue;
+            g->bar_io[i] = bar & 1;
+            g->bar_pa[i] = g->bar_io[i] ? (bar & ~3u) : pci_bar_addr(&d, i);
+            if (!g->bar_io[i] && (bar & 6) == 4)
+                i++;                    /* (its upper half) */
+        }
+        g->msi_cap = pci_cap(&d, 0x05);
+        g->msix_cap = pci_cap(&d, 0x11);
+        if (g->msix_cap)
+            g->msix_n = (int)(pci_read32(&d, (uint8_t)g->msix_cap) >> 16 & 0x7FF) + 1;
+        /* quiet until someone owns it */
+        pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
+        kprintf("gibux: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
+                noiommu_ok ? "; no IOMMU: trusted users only (CAP_SYS_RAWIO), its DMA reaches all memory"
+                           : "; no IOMMU and vfio.enable_unsafe_noiommu_mode=0: refused");
+    }
+}
+
+void vfio_make_nodes(void)
+{
+    struct inode *ip, *dev = mount_devroot();
+    if (!ngates)
+        return;
+    fs_create(fs_ipath(dev), "vfio", S_IFDIR | 0755, &ip);
+    fs_mknod(fs_ipath(dev), "vfio/vfio", S_IFCHR | 0666, DEV_VFIO);
+    if (!noiommu_ok)
+        return;
+    for (int i = 0; i < ngates; i++) {
+        char path[32] = "vfio/noiommu-";
+        path[13] = (char)('0' + i);
+        path[14] = 0;
+        fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i));
+    }
+}
+
+/* ---- interrupts ---- */
+
+static void vslot_fire(void *arg)
+{
+    struct vslot *s = arg;
+    if (s->trigger)
+        eventfd_signal(s->trigger);
+}
+
+static volatile uint8_t *msix_entry(struct gate *g, int i)
+{
+    return g->msix_tbl + 16 * i;
+}
+
+static void slot_release(struct gate *g, int i)
+{
+    struct vslot *s = &g->slot[i];
+    if (g->irq_index == IRQ_MSIX && g->msix_tbl)
+        writel(1, msix_entry(g, i) + 12);       /* masked */
+    if (s->vec)
+        msi_free(s->vec);
+    s->vec = 0;
+    if (s->trigger)
+        file_close(s->trigger);
+    s->trigger = 0;
+}
+
+static void irqs_off(struct gate *g)
+{
+    if (g->irq_index < 0)
+        return;
+    for (int i = 0; i < MAXVEC; i++)
+        slot_release(g, i);
+    if (g->irq_index == IRQ_MSIX) {
+        uint32_t ctl = pci_read32(&g->pci, (uint8_t)g->msix_cap);
+        pci_write32(&g->pci, (uint8_t)g->msix_cap, ctl & ~(1u << 31));
+    } else {
+        uint32_t ctl = pci_read32(&g->pci, (uint8_t)g->msi_cap);
+        pci_write32(&g->pci, (uint8_t)g->msi_cap, ctl & ~(1u << 16));
+    }
+    g->irq_index = -1;
+}
+
+static int irqs_on(struct gate *g, int index)
+{
+    if (index == IRQ_MSIX) {
+        uint32_t tbl = pci_read32(&g->pci, (uint8_t)(g->msix_cap + 4));
+        int bir = tbl & 7;
+        if (!g->msix_tbl) {
+            if (g->bar_io[bir] || !g->bar_pa[bir])
+                return -EINVAL;
+            g->msix_tbl = ioremap(g->bar_pa[bir] + (tbl & ~7u), (uint64_t)g->msix_n * 16);
+            if (!g->msix_tbl)
+                return -ENOMEM;
+        }
+        uint32_t ctl = pci_read32(&g->pci, (uint8_t)g->msix_cap);
+        pci_write32(&g->pci, (uint8_t)g->msix_cap, ctl | (1u << 30));      /* all masked meanwhile */
+        for (int i = 0; i < g->msix_n; i++)
+            writel(1, msix_entry(g, i) + 12);
+        pci_write32(&g->pci, (uint8_t)g->msix_cap, (ctl | (1u << 31)) & ~(1u << 30));
+    }
+    uint32_t cmd = pci_read32(&g->pci, 0x04);
+    pci_write32(&g->pci, 0x04, (cmd & 0xFFFF) | (1u << 10));             /* its line: off */
+    g->irq_index = index;
+    return 0;
+}
+
+/* vector i to the eventfd file (held by the caller, now the slot's) */
+static int slot_set(struct gate *g, int i, struct file *ev)
+{
+    struct vslot *s = &g->slot[i];
+    slot_release(g, i);
+    s->g = g;
+    s->trigger = ev;
+    s->vec = msi_alloc_arg(vslot_fire, s);
+    if (s->vec < 0) {
+        s->vec = 0;
+        slot_release(g, i);
+        return -ENOSPC;
+    }
+    uint64_t ma;
+    uint32_t md;
+    pci_msi_message(s->vec, &ma, &md);
+    if (g->irq_index == IRQ_MSIX) {
+        volatile uint8_t *e = msix_entry(g, i);
+        writel((uint32_t)ma, e);
+        writel((uint32_t)(ma >> 32), e + 4);
+        writel(md, e + 8);
+        writel(0, e + 12);                      /* unmasked */
+    } else {
+        uint8_t cap = (uint8_t)g->msi_cap;
+        uint32_t ctl = pci_read32(&g->pci, cap);
+        pci_write32(&g->pci, (uint8_t)(cap + 4), (uint32_t)ma);
+        if ((ctl >> 16) & 0x80) {
+            pci_write32(&g->pci, (uint8_t)(cap + 8), (uint32_t)(ma >> 32));
+            pci_write32(&g->pci, (uint8_t)(cap + 12), md);
+        } else {
+            pci_write32(&g->pci, (uint8_t)(cap + 8), md);
+        }
+        pci_write32(&g->pci, cap, (ctl & ~(0x70u << 16)) | (1u << 16));     /* on, one message */
+    }
+    return 0;
+}
+
+static int irq_count(struct gate *g, int index)
+{
+    if (index == IRQ_MSI)
+        return g->msi_cap ? 1 : 0;
+    if (index == IRQ_MSIX)
+        return g->msix_n < MAXVEC ? g->msix_n : MAXVEC;
+    return 0;                           /* INTx, ERR, REQ: not offered */
+}
+
+struct irq_set {
+    uint32_t argsz, flags, index, start, count;
+};
+#define SET_DATA_NONE    1
+#define SET_DATA_BOOL    2
+#define SET_DATA_EVENTFD 4
+#define SET_ACTION_MASK    8
+#define SET_ACTION_UNMASK  16
+#define SET_ACTION_TRIGGER 32
+
+static long set_irqs(struct gate *g, unsigned long arg)
+{
+    if (!uvm_range_ok(current, arg, sizeof(struct irq_set)))
+        return -EFAULT;
+    struct irq_set h = *(struct irq_set *)arg;
+    uint32_t data = h.flags & 7, action = h.flags & 0x38;
+    if (h.argsz < sizeof h || (data & (data - 1)) || !data || (action & (action - 1)) || !action)
+        return -EINVAL;
+    int max = irq_count(g, (int)h.index);
+    if (action != SET_ACTION_TRIGGER || !max)
+        return -EINVAL;
+    if (data == SET_DATA_NONE && h.count == 0) {        /* off */
+        if (g->irq_index == (int)h.index)
+            irqs_off(g);
+        return 0;
+    }
+    if (h.start >= (uint32_t)max || h.count > (uint32_t)max - h.start)
+        return -EINVAL;
+    if (data != SET_DATA_EVENTFD) {     /* fire them, as the device would (a test) */
+        const uint8_t *b = (const uint8_t *)(arg + sizeof h);
+        if (data == SET_DATA_BOOL && (h.argsz < sizeof h + h.count || !uvm_range_ok(current, (unsigned long)b, h.count)))
+            return -EINVAL;
+        if (g->irq_index != (int)h.index)
+            return -EINVAL;
+        for (uint32_t i = 0; i < h.count; i++)
+            if ((data == SET_DATA_NONE || b[i]) && g->slot[h.start + i].trigger)
+                eventfd_signal(g->slot[h.start + i].trigger);
+        return 0;
+    }
+    if (h.argsz < sizeof h + 4 * h.count || !uvm_range_ok(current, arg + sizeof h, 4 * (uint64_t)h.count))
+        return -EINVAL;
+    if (g->irq_index >= 0 && g->irq_index != (int)h.index)
+        return -EINVAL;                 /* (the other kind is on: off first) */
+    const int32_t *fds = (const int32_t *)(arg + sizeof h);
+    for (uint32_t i = 0; i < h.count; i++)
+        if (fds[i] >= 0) {
+            struct file *f = fd_get(fds[i]);
+            if (!f || f->kind != FILE_EVENTFD)
+                return -EINVAL;
+        }
+    if (g->irq_index < 0) {
+        long r = irqs_on(g, (int)h.index);
+        if (r < 0)
+            return r;
+    }
+    for (uint32_t i = 0; i < h.count; i++) {
+        if (fds[i] < 0) {
+            slot_release(g, (int)(h.start + i));
+            continue;
+        }
+        long r = slot_set(g, (int)(h.start + i), file_dup(fd_get(fds[i])));
+        if (r < 0)
+            return r;
+    }
+    return 0;
+}
+
+/* ---- the device's file ---- */
+
+static void reset(struct gate *g)
+{
+    if (pci_flr(&g->pci) == 0) {
+        uint64_t until = ticks + HZ / 10 + 1;
+        static int chan;
+        while (ticks < until)
+            sleep_until(&chan, until);
+    }
+}
+
+static void unset_container(struct gate *g);
+
+static void release(struct gate *g)
+{
+    irqs_off(g);
+    uint32_t cmd = pci_read32(&g->pci, 0x04);
+    pci_write32(&g->pci, 0x04, ((cmd & 0xFFFF) & ~7u) | (1u << 10));       /* no DMA, no decoding */
+    reset(g);
+    pci_write32(&g->pci, 0x04, ((pci_read32(&g->pci, 0x04) & 0xFFFF) & ~7u) | (1u << 10));
+}
+
+static int bar_index(struct gate *g, int i)
+{
+    return i >= 0 && i <= IDX_BAR5 && g->bar_size[i];
+}
+
+/* a BAR's registers: the widest aligned access each step, as the
+   caller's pread/pwrite asks */
+static long bar_rw(struct gate *g, int i, uint64_t o, uint8_t *buf, uint64_t n, int write)
+{
+    if (o >= g->bar_size[i])
+        return 0;
+    if (n > g->bar_size[i] - o)
+        n = g->bar_size[i] - o;
+    if (!g->bar_io[i] && !g->bar_k[i] && !(g->bar_k[i] = ioremap(g->bar_pa[i], g->bar_size[i])))
+        return -ENOMEM;
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t at = o + done, left = n - done;
+        int w = (at % 4 == 0 && left >= 4) ? 4 : (at % 2 == 0 && left >= 2) ? 2 : 1;
+        if (g->bar_io[i]) {
+            uint16_t port = (uint16_t)(g->bar_pa[i] + at);
+            if (write) {
+                if (w == 4) { uint32_t v; memcpy(&v, buf + done, 4); outl(port, v); }
+                else if (w == 2) { uint16_t v; memcpy(&v, buf + done, 2); outw(port, v); }
+                else outb(port, buf[done]);
+            } else {
+                if (w == 4) { uint32_t v = inl(port); memcpy(buf + done, &v, 4); }
+                else if (w == 2) { uint16_t v = inw(port); memcpy(buf + done, &v, 2); }
+                else buf[done] = inb(port);
+            }
+        } else {
+            volatile uint8_t *a = g->bar_k[i] + at;
+            if (write) {
+                if (w == 4) { uint32_t v; memcpy(&v, buf + done, 4); writel(v, a); }
+                else if (w == 2) { uint16_t v; memcpy(&v, buf + done, 2); writew(v, a); }
+                else writeb(buf[done], a);
+            } else {
+                if (w == 4) { uint32_t v = readl(a); memcpy(buf + done, &v, 4); }
+                else if (w == 2) { uint16_t v = readw(a); memcpy(buf + done, &v, 2); }
+                else buf[done] = readb(a);
+            }
+        }
+        done += (uint64_t)w;
+    }
+    return (long)done;
+}
+
+/* a configuration-space write the kernel keeps for itself: the BARs and
+   ROM address (where the device sits), and MSI/MSI-X (VFIO_DEVICE_SET_IRQS
+   sets those) */
+static int kept(struct gate *g, uint32_t at)
+{
+    if ((at >= 0x10 && at < 0x28) || (at >= 0x30 && at < 0x34))
+        return 1;
+    if (g->msi_cap && at >= (uint32_t)g->msi_cap && at < (uint32_t)g->msi_cap + 24)
+        return 1;
+    if (g->msix_cap && at >= (uint32_t)g->msix_cap && at < (uint32_t)g->msix_cap + 12)
+        return 1;
+    return 0;
+}
+
+static long config_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int write)
+{
+    if (o >= 256)
+        return 0;
+    if (n > 256 - o)
+        n = 256 - o;
+    for (uint64_t k = 0; k < n; k++) {
+        uint32_t at = (uint32_t)(o + k), word = pci_read32(&g->pci, (uint8_t)(at & ~3u));
+        int sh = (int)(at & 3) * 8;
+        if (!write) {
+            buf[k] = (uint8_t)(word >> sh);
+            continue;
+        }
+        if (kept(g, at))
+            continue;
+        word = (word & ~(0xFFu << sh)) | (uint32_t)buf[k] << sh;
+        if ((at & ~3u) == 0x04)
+            word &= 0xFFFF;             /* (status bits are cleared by writing 1: not by us) */
+        pci_write32(&g->pci, (uint8_t)(at & ~3u), word);
+    }
+    return (long)n;
+}
+
+long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write)
+{
+    struct gate *g = f->priv;
+    int i = (int)(*off >> SHIFT);
+    uint64_t o = *off & ((1ULL << SHIFT) - 1);
+    long r;
+    if (bar_index(g, i))
+        r = bar_rw(g, i, o, buf, n, write);
+    else if (i == IDX_CONFIG)
+        r = config_rw(g, o, buf, n, write);
+    else
+        return -EINVAL;
+    if (r > 0)
+        *off += (uint64_t)r;
+    return r;
+}
+
+long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
+{
+    struct gate *g = f->priv;
+    int i = (int)(off >> SHIFT);
+    uint64_t o = off & ((1ULL << SHIFT) - 1);
+    if (!bar_index(g, i) || g->bar_io[i] || (o & (PAGE_SIZE - 1)) || (g->bar_pa[i] & (PAGE_SIZE - 1)))
+        return -EINVAL;
+    if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o)
+        return -EINVAL;
+    return uvm_map_device(current, len, prot, g->bar_pa[i] + o);
+}
+
+struct device_info {
+    uint32_t argsz, flags, num_regions, num_irqs;
+};
+struct region_info {
+    uint32_t argsz, flags, index, cap_offset;
+    uint64_t size, offset;
+};
+struct irq_info {
+    uint32_t argsz, flags, index, count;
+};
+
+long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
+{
+    struct gate *g = f->priv;
+    switch (req) {
+    case 0x3B6B: {                      /* VFIO_DEVICE_GET_INFO */
+        if (!uvm_range_ok(current, arg, sizeof(struct device_info)))
+            return -EFAULT;
+        struct device_info *u = (struct device_info *)arg;
+        if (u->argsz < sizeof *u)
+            return -EINVAL;
+        u->flags = 2 | (pci_cap(&g->pci, 0x10) && (pci_read32(&g->pci, (uint8_t)(pci_cap(&g->pci, 0x10) + 4)) &
+                                                   (1u << 28)) ? 1 : 0);    /* PCI, RESET (by FLR) */
+        u->num_regions = NREGIONS;
+        u->num_irqs = NIRQS;
+        return 0;
+    }
+    case 0x3B6C: {                      /* VFIO_DEVICE_GET_REGION_INFO */
+        if (!uvm_range_ok(current, arg, sizeof(struct region_info)))
+            return -EFAULT;
+        struct region_info *u = (struct region_info *)arg;
+        if (u->argsz < sizeof *u || u->index >= NREGIONS)
+            return -EINVAL;
+        int i = (int)u->index;
+        u->offset = (uint64_t)i << SHIFT;
+        u->cap_offset = 0;
+        u->flags = 0;
+        u->size = 0;
+        if (bar_index(g, i)) {
+            u->size = g->bar_size[i];
+            u->flags = 1 | 2 | (!g->bar_io[i] && !(g->bar_pa[i] & (PAGE_SIZE - 1)) ? 4 : 0);
+        } else if (i == IDX_CONFIG) {
+            u->size = 256;
+            u->flags = 1 | 2;
+        }
+        return 0;
+    }
+    case 0x3B6D: {                      /* VFIO_DEVICE_GET_IRQ_INFO */
+        if (!uvm_range_ok(current, arg, sizeof(struct irq_info)))
+            return -EFAULT;
+        struct irq_info *u = (struct irq_info *)arg;
+        if (u->argsz < sizeof *u || u->index >= NIRQS)
+            return -EINVAL;
+        u->count = (uint32_t)irq_count(g, (int)u->index);
+        u->flags = u->count ? 1 | 8 : 0;    /* EVENTFD, NORESIZE */
+        return 0;
+    }
+    case 0x3B6E:                        /* VFIO_DEVICE_SET_IRQS */
+        return set_irqs(g, arg);
+    case 0x3B6F:                        /* VFIO_DEVICE_RESET */
+        if (pci_flr(&g->pci) < 0)
+            return -ENOTTY;
+        irqs_off(g);
+        reset(g);
+        return 0;
+    }
+    return -ENOTTY;
+}
+
+void vfio_dev_close(struct file *f)
+{
+    struct gate *g = f->priv;
+    release(g);
+    g->dev_open = 0;
+    if (!g->group_open)                 /* (the group went first) */
+        unset_container(g);
+}
+
+/* ---- the container and the groups ---- */
+
+int vfio_open(uint32_t rdev, struct file **out, int flags)
+{
+    struct file *f;
+    if (rdev == DEV_VFIO) {
+        struct vcont *c = kzalloc(sizeof *c);
+        if (!c || !(f = file_new(FILE_VFIO_CONT, flags))) {
+            kfree(c);
+            return -ENOMEM;
+        }
+        f->priv = c;
+        *out = f;
+        return 0;
+    }
+    int n = (int)(rdev & 0xFF);
+    if (n >= ngates || !noiommu_ok)
+        return -ENODEV;
+    if (!capable(CAP_SYS_RAWIO))        /* no IOMMU: a trusted driver user only */
+        return -EPERM;
+    struct gate *g = &gates[n];
+    if (g->group_open)
+        return -EBUSY;
+    if (!(f = file_new(FILE_VFIO_GROUP, flags)))
+        return -ENOMEM;
+    g->group_open = 1;
+    f->priv = g;
+    *out = f;
+    return 0;
+}
+
+long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
+{
+    struct vcont *c = f->priv;
+    switch (req) {
+    case 0x3B64:                        /* VFIO_GET_API_VERSION */
+        return 0;
+    case 0x3B65:                        /* VFIO_CHECK_EXTENSION */
+        return arg == NOIOMMU_TYPE && noiommu_ok;
+    case 0x3B66:                        /* VFIO_SET_IOMMU */
+        if (arg != NOIOMMU_TYPE || !noiommu_ok || !c->groups || c->type)
+            return -EINVAL;
+        c->type = NOIOMMU_TYPE;
+        return 0;
+    }
+    return -ENOTTY;
+}
+
+void vfio_cont_close(struct file *f)
+{
+    kfree(f->priv);
+}
+
+static void unset_container(struct gate *g)
+{
+    if (!g->container)
+        return;
+    struct vcont *c = g->container->priv;
+    if (--c->groups == 0)
+        c->type = 0;
+    file_close(g->container);
+    g->container = 0;
+}
+
+long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
+{
+    struct gate *g = f->priv;
+    switch (req) {
+    case 0x3B67: {                      /* VFIO_GROUP_GET_STATUS */
+        if (!uvm_range_ok(current, arg, 8))
+            return -EFAULT;
+        uint32_t *u = (uint32_t *)arg;
+        if (u[0] < 8)
+            return -EINVAL;
+        u[1] = 1 | (g->container ? 2 : 0);    /* VIABLE, CONTAINER_SET */
+        return 0;
+    }
+    case 0x3B68: {                      /* VFIO_GROUP_SET_CONTAINER */
+        if (!uvm_range_ok(current, arg, 4))
+            return -EFAULT;
+        struct file *c = fd_get(*(int32_t *)arg);
+        if (!c || c->kind != FILE_VFIO_CONT)
+            return -EBADF;
+        if (g->container)
+            return -EINVAL;
+        g->container = file_dup(c);
+        ((struct vcont *)c->priv)->groups++;
+        return 0;
+    }
+    case 0x3B69:                        /* VFIO_GROUP_UNSET_CONTAINER */
+        if (!g->container || g->dev_open)
+            return -EBUSY;
+        unset_container(g);
+        return 0;
+    case 0x3B6A: {                      /* VFIO_GROUP_GET_DEVICE_FD */
+        if (!g->container || !((struct vcont *)g->container->priv)->type)
+            return -EINVAL;
+        char name[16];
+        if (!uvm_range_ok(current, arg, 13))
+            return -EFAULT;
+        memcpy(name, (const void *)arg, 13);
+        if (name[12] || strcmp(name, g->name) != 0)
+            return -ENODEV;
+        if (g->dev_open)
+            return -EBUSY;
+        struct file *d = file_new(FILE_VFIO_DEV, 2);    /* O_RDWR */
+        if (!d)
+            return -ENOMEM;
+        d->priv = g;
+        int fd = fd_install(d, 0, 1);       /* (close-on-exec, as on Linux) */
+        if (fd < 0) {
+            kfree(d);
+            return fd;
+        }
+        g->dev_open = 1;
+        return fd;
+    }
+    }
+    return -ENOTTY;
+}
+
+void vfio_group_close(struct file *f)
+{
+    struct gate *g = f->priv;
+    if (!g->dev_open)
+        unset_container(g);
+    g->group_open = 0;
+}

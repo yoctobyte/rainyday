@@ -38,6 +38,81 @@ int pci_present(void)
     return present;
 }
 
+static void fill(struct pci_dev *out, int bus, int dev, int fn, uint32_t id);
+
+/* vfio-pci.ids=: devices kept from the kernel's drivers, for the device
+   gate (dev/vfio.c); the finders below never return them */
+#define NRESERVE 8
+static uint32_t reserved_ids[NRESERVE];         /* device << 16 | vendor */
+static int nreserved;
+
+static int hex4(const char *s, uint16_t *v)
+{
+    uint32_t x = 0;
+    int i = 0;
+    for (; i < 4; i++) {
+        char c = s[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+                c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0)
+            break;
+        x = x * 16 + (uint32_t)d;
+    }
+    *v = (uint16_t)x;
+    return i;
+}
+
+/* "VVVV:DDDD[,VVVV:DDDD...]"; -1: not understood */
+int pci_reserve_ids(const char *s)
+{
+    while (*s) {
+        uint16_t v, d;
+        int n = hex4(s, &v);
+        if (n == 0 || s[n] != ':')
+            return -1;
+        s += n + 1;
+        if ((n = hex4(s, &d)) == 0 || nreserved == NRESERVE)
+            return -1;
+        s += n;
+        reserved_ids[nreserved++] = (uint32_t)d << 16 | v;
+        if (*s == ',')
+            s++;
+        else if (*s)
+            return -1;
+    }
+    return 0;
+}
+
+static int reserved(uint32_t id)
+{
+    for (int i = 0; i < nreserved; i++)
+        if (reserved_ids[i] == id)
+            return 1;
+    return 0;
+}
+
+/* the nth device reserved for the gate, in bus order */
+int pci_find_reserved(int nth, struct pci_dev *out)
+{
+    if (!pci_present() || !nreserved)
+        return -1;
+    for (int bus = 0; bus < 256; bus++)
+        for (int dev = 0; dev < 32; dev++)
+            for (int fn = 0; fn < 8; fn++) {
+                uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
+                if ((id & 0xFFFF) == 0xFFFF) {
+                    if (fn == 0)
+                        break;
+                    continue;
+                }
+                if (reserved(id) && nth-- == 0) {
+                    fill(out, bus, dev, fn, id);
+                    return 0;
+                }
+            }
+    return -1;
+}
+
 int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
 {
     return pci_find_nth(vendor, device, 0, out);
@@ -68,7 +143,7 @@ int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out)
                     continue;
                 }
                 uint32_t cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
-                if (cls == class_code && nth-- == 0) {
+                if (cls == class_code && !reserved(id) && nth-- == 0) {
                     fill(out, bus, dev, fn, id);
                     return 0;
                 }
@@ -90,7 +165,7 @@ int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
                         break;          /* no device: no functions */
                     continue;
                 }
-                if ((id & 0xFFFF) == vendor && (id >> 16) == device && nth-- == 0) {
+                if ((id & 0xFFFF) == vendor && (id >> 16) == device && !reserved(id) && nth-- == 0) {
                     fill(out, bus, dev, fn, id);
                     return 0;
                 }
@@ -204,4 +279,46 @@ void pci_enable_io_and_dma(const struct pci_dev *d)
 uint32_t pci_bar(const struct pci_dev *d, int n)
 {
     return pci_read32(d, (uint8_t)(0x10 + 4 * n));
+}
+
+/* a BAR's size (its address bits that hold a written 1 stay 0), with its
+   decoding off meanwhile; 0: none. 64-bit BARs whole. */
+uint64_t pci_bar_size(const struct pci_dev *d, int n)
+{
+    uint8_t off = (uint8_t)(0x10 + 4 * n);
+    uint32_t cmd = pci_read32(d, 0x04);
+    pci_write32(d, 0x04, (cmd & 0xFFFF) & ~3u);
+    uint32_t old = pci_read32(d, off);
+    pci_write32(d, off, 0xFFFFFFFFu);
+    uint32_t lo = pci_read32(d, off);
+    pci_write32(d, off, old);
+    uint64_t size = 0;
+    if (old & 1) {                      /* I/O space: 16 address bits */
+        if (lo & ~3u)
+            size = (~(uint64_t)(lo & ~3u) + 1) & 0xFFFF;
+    } else if ((old & 6) == 4 && n < 5) {   /* 64-bit memory */
+        uint8_t hi_off = (uint8_t)(off + 4);
+        uint32_t oldhi = pci_read32(d, hi_off);
+        pci_write32(d, hi_off, 0xFFFFFFFFu);
+        uint64_t mask = (uint64_t)pci_read32(d, hi_off) << 32 | (lo & ~0xFu);
+        pci_write32(d, hi_off, oldhi);
+        if (mask)
+            size = ~mask + 1;
+    } else if (lo & ~0xFu) {            /* 32-bit memory */
+        size = (~(uint64_t)(lo & ~0xFu) + 1) & 0xFFFFFFFFu;
+    }
+    pci_write32(d, 0x04, cmd & 0xFFFF);
+    return size;
+}
+
+/* function-level reset, if its PCI Express capability offers one; the
+   caller waits 100 ms before touching it again. 0: started. */
+int pci_flr(const struct pci_dev *d)
+{
+    int cap = pci_cap(d, 0x10);
+    if (!cap || !(pci_read32(d, (uint8_t)(cap + 4)) & (1u << 28)))
+        return -1;
+    uint32_t ctl = pci_read32(d, (uint8_t)(cap + 8));
+    pci_write32(d, (uint8_t)(cap + 8), (ctl & 0xFFFF) | (1u << 15));
+    return 0;
 }

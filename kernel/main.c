@@ -12,6 +12,7 @@
 #include "dev/virtio.h"
 #include "dev/fb.h"
 #include "dev/input.h"
+#include "dev/vfio.h"
 #include "dev/pci.h"
 #include "lib/string.h"
 #include "tty.h"
@@ -90,6 +91,12 @@ static void parse_cmdline(char *s)
             init_given = 1;
         } else if (memcmp(w, "virtio_mmio.device=", 19) == 0) {
             if (virtio_mmio_param(w + 19) < 0)
+                kprintf("gibux: cannot use '%s'\n", w);
+        } else if (memcmp(w, "vfio-pci.ids=", 13) == 0) {
+            if (pci_reserve_ids(w + 13) < 0)
+                kprintf("gibux: cannot use '%s'\n", w);
+        } else if (memcmp(w, "vfio.enable_unsafe_noiommu_mode=", 32) == 0) {
+            if (vfio_noiommu_param(w + 32) < 0)
                 kprintf("gibux: cannot use '%s'\n", w);
         } else if (strcmp(w, "pci=off") == 0)
             pci_disable();
@@ -225,6 +232,8 @@ void kmain(uint64_t info_phys, uint64_t magic)
     virtio_blk_init();
     ahci_init();
     nvme_init();
+    vfio_init();                        /* what the drivers above were kept from */
+    vfio_make_nodes();
     loop_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */
     if (opt_root && mount_root(opt_root, opt_ro) < 0)

@@ -74,6 +74,38 @@ uint64_t frame_alloc(void)
     return V2P(f);
 }
 
+/* n frames in a row, the first aligned to align bytes (a power of two),
+   zeroed, each with one user and freed one by one like any other: memory
+   a device reaches by its physical address (hugepages, DMA rings). Rare,
+   so a search of all memory and one walk of the free list will do. */
+uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
+{
+    uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1, nframes = DIRECT_MAP_SIZE / PAGE_SIZE;
+    for (uint64_t first = step; first + n <= nframes; first += step) {
+        uint64_t i = 0;
+        while (i < n && is_ram((first + i) * PAGE_SIZE) && refs[first + i] == 0)
+            i++;
+        if (i < n) {                    /* (the next start past the one in use) */
+            first = (first + i) / step * step;
+            continue;
+        }
+        uint64_t lo = first * PAGE_SIZE, hi = lo + n * PAGE_SIZE;
+        for (struct free_frame **pp = &free_list; *pp;) {
+            uint64_t pa = V2P(*pp);
+            if (pa >= lo && pa < hi)
+                *pp = (*pp)->next;
+            else
+                pp = &(*pp)->next;
+        }
+        free_count -= n;
+        for (uint64_t pa = lo; pa < hi; pa += PAGE_SIZE)
+            refs[pa / PAGE_SIZE] = 1;
+        memset(P2V(lo), 0, n * PAGE_SIZE);
+        return lo;
+    }
+    return 0;
+}
+
 uint64_t frames_free(void)
 {
     return free_count;

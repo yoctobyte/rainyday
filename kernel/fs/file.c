@@ -8,6 +8,7 @@
 #include "../dev/blk.h"
 #include "../dev/fb.h"
 #include "../dev/input.h"
+#include "../dev/vfio.h"
 
 #define O_NOCTTY 0400
 
@@ -114,6 +115,13 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
         kind = FILE_FB;
         break;
     case DEV_LOOP_CONTROL: kind = FILE_LOOPCTL; break;
+    case DEV_VFIO: {
+        struct file *f;
+        if ((*err = vfio_open(rdev, &f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     case DEV_UINPUT: {
         struct file *f;
         if ((*err = uinput_open(&f, flags)) < 0)
@@ -122,6 +130,13 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
         return f;
     }
     default:
+        if ((rdev >> 8) == VFIO_GROUP_MAJOR) {
+            struct file *f;
+            if ((*err = vfio_open(rdev, &f, flags)) < 0)
+                return 0;
+            f->inode = ip;
+            return f;
+        }
         if ((rdev >> 8) == INPUT_MAJOR) {
             struct file *f;
             if ((*err = evdev_open(rdev, &f, flags)) < 0)
@@ -221,6 +236,12 @@ void file_close(struct file *f)
         evdev_close(f);
     if (f->kind == FILE_UINPUT)
         uinput_close(f);
+    if (f->kind == FILE_VFIO_CONT)
+        vfio_cont_close(f);
+    if (f->kind == FILE_VFIO_GROUP)
+        vfio_group_close(f);
+    if (f->kind == FILE_VFIO_DEV)
+        vfio_dev_close(f);
     kfree(f);
 }
 

@@ -127,6 +127,16 @@ long sys_eventfd2(uint64_t initval, int flags)
     return event_install(FILE_EVENTFD, e, flags);
 }
 
+/* the kernel adds one to an eventfd (a device's interrupt for a driver
+   process; the caller holds the file); safe in an interrupt handler */
+void eventfd_signal(struct file *f)
+{
+    struct eventfd *e = f->priv;
+    if (e->count < UINT64_MAX - 1)
+        e->count++;
+    wakeup(&poll_chan);
+}
+
 long sys_timerfd_create(int clock, int flags)
 {
     if (clock != 0 && clock != 1 && clock != 7 && clock != 8 && clock != 9)

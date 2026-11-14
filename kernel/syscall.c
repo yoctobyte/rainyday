@@ -20,6 +20,7 @@
 long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/fb.h"
 #include "dev/input.h"
+#include "dev/vfio.h"
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
@@ -173,6 +174,8 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 
 #define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
+#define MAP_HUGETLB   0x40000
+#define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
 
 #define O_ACCMODE    3
 #define O_WRONLY     1
@@ -416,6 +419,7 @@ static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *o
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 0);
     case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
     case FILE_UINPUT:  return uinput_read(f, (void *)buf, n);
+    case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 0);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -ENODATA;    /* (no messages kept) */
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_INOTIFY:
@@ -456,6 +460,7 @@ static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 1);
     case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
     case FILE_UINPUT:  return uinput_write(f, (const void *)buf, n);
+    case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 1);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -EINVAL;
     case FILE_EVENTFD: case FILE_TIMERFD: case FILE_SIGNALFD: case FILE_EPOLL:
@@ -549,7 +554,7 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
 /* a file with positions: pread, pwrite and lseek work on it */
 static int seekable(struct file *f)
 {
-    return f->kind == FILE_INODE || f->kind == FILE_BLOCK || f->kind == FILE_FB;
+    return f->kind == FILE_INODE || f->kind == FILE_BLOCK || f->kind == FILE_FB || f->kind == FILE_VFIO_DEV;
 }
 
 static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write)
@@ -1125,6 +1130,12 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return evdev_ioctl(f, req, arg);
     if (f->kind == FILE_UINPUT)
         return uinput_ioctl(f, req, arg);
+    if (f->kind == FILE_VFIO_CONT)
+        return vfio_cont_ioctl(f, req, arg);
+    if (f->kind == FILE_VFIO_GROUP)
+        return vfio_group_ioctl(f, req, arg);
+    if (f->kind == FILE_VFIO_DEV)
+        return vfio_dev_ioctl(f, req, arg);
     if (f->kind == FILE_LOOPCTL)
         return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
@@ -1164,6 +1175,8 @@ static long sys_brk(uint64_t addr)
 /* Anonymous memory, or a file's pages from the page cache, filled in on
    first touch. MAP_SHARED: the pages are the file's (writes reach it) and
    fork shares them; MAP_PRIVATE: a write copies the page. */
+static long map_huge(uint64_t addr, uint64_t len, int prot, int flags, struct inode *ip);
+
 static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
 {
     struct inode *ip = 0;
@@ -1171,6 +1184,11 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
+        if (f->kind == FILE_VFIO_DEV) {  /* a gated device's registers */
+            if (!(flags & MAP_SHARED))
+                return -EINVAL;
+            return vfio_dev_mmap(f, len, prot, off);
+        }
         if (f->kind == FILE_FB) {        /* the framebuffer itself, shared */
             if (!(flags & MAP_SHARED))
                 return -EINVAL;
@@ -1190,7 +1208,54 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         if (ip && (prot & PROT_EXEC) && (mount_flags(f->mnt) & MNT_NOEXEC))
             return -EPERM;              /* code from a noexec mount */
     }
+    if (flags & MAP_HUGETLB)
+        return map_huge(addr, len, prot, flags, ip);
     return map_region(addr, len, prot, flags, ip, off);
+}
+
+/* MAP_HUGETLB: private anonymous memory in 2 MiB pieces, each physically
+   contiguous and aligned, all there at once and never moved: what a
+   driver gives a device to DMA into, finding the addresses in
+   /proc/self/pagemap (as DPDK does without an IOMMU). The pages are
+   ordinary 4 KiB ones to the MMU. No hugetlbfs files. */
+static long map_huge(uint64_t addr, uint64_t len, int prot, int flags, struct inode *ip)
+{
+    if (ip || (flags & MAP_SHARED) || len == 0 || len > USER_TOP)
+        return -EINVAL;
+    len = (len + HUGE_SIZE - 1) & ~(uint64_t)(HUGE_SIZE - 1);
+    struct proc *p = current;
+    uint64_t va;
+    if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
+        if (addr & (HUGE_SIZE - 1))
+            return -EINVAL;
+        long r = map_region(addr, len, prot, flags & ~MAP_HUGETLB, 0, 0);
+        if (r < 0)
+            return r;
+        va = (uint64_t)r;
+    } else {
+        uint64_t gap = uvm_unmapped(p, len + HUGE_SIZE, addr);
+        if (!gap)
+            return -ENOMEM;
+        va = (gap + HUGE_SIZE - 1) & ~(uint64_t)(HUGE_SIZE - 1);
+        long r = map_region(va, len, prot, (flags & ~MAP_HUGETLB) | MAP_FIXED_NOREPLACE, 0, 0);
+        if (r < 0)
+            return r;
+    }
+    for (uint64_t at = 0; at < len; at += HUGE_SIZE) {
+        uint64_t pa = frames_alloc_contig(HUGE_SIZE / PAGE_SIZE, HUGE_SIZE);
+        if (!pa) {
+            uvm_remove(p, va, va + len);
+            return -ENOMEM;
+        }
+        for (uint64_t o = 0; o < HUGE_SIZE; o += PAGE_SIZE)
+            if (uvm_install(p, va + at + o, pa + o, (prot & PROT_WRITE) != 0) < 0) {
+                for (uint64_t q = o; q < HUGE_SIZE; q += PAGE_SIZE)
+                    frame_free(pa + q);
+                uvm_remove(p, va, va + len);
+                return -ENOMEM;
+            }
+    }
+    return (long)va;
 }
 
 /* the region: placed (or fixed), and the file it maps held */

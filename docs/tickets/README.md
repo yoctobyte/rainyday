@@ -14,7 +14,7 @@ up the structure the driver work (5-11) builds on.
 | 0005 | Memory management as two units (MMU, no MMU) | in progress |
 | 0006 | Locking primitives per arch | in progress |
 | 0007 | `/dev/fb0`, evdev and `uinput` | done |
-| 0008 | The device gate (VFIO-style) with per-user ownership | open |
+| 0008 | The device gate (VFIO-style) with per-user ownership | done (no IOMMU) |
 | 0009 | Investigate NetBSD rump kernels for USB | done |
 | 0010 | IOMMU: Intel VT-d, optional | open |
 | 0011 | First userland driver: USB keyboard and mouse | open |

@@ -15,7 +15,7 @@
 #define VEC_STOP      50                /* panic: stop */
 #define VEC_SPURIOUS  63
 #define VEC_MSI0      64                /* PCI devices' MSI: 64 .. 64 + NMSI - 1 */
-#define NMSI          16
+#define NMSI          64                /* (entry.S has a stub for each)*/
 
 struct acpi_info {
     int ncpu;                           /* enabled processors in the MADT */

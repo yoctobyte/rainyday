@@ -10,3 +10,4 @@ CONFIG_E1000    := y    # Intel e1000/e1000e network
 CONFIG_SECCOMP  := y    # seccomp(2), PR_SET_SECCOMP
 CONFIG_FB       := y    # /dev/fb0 over the boot framebuffer
 CONFIG_INPUT    := y    # input devices: /dev/input/eventN (evdev), /dev/uinput
+CONFIG_VFIO     := y    # the device gate: PCI devices handed to driver processes (VFIO); needs PCI

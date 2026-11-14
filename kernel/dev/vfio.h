@@ -1,0 +1,40 @@
+/* Gibux: the device gate, Linux's VFIO (dev/vfio.c, the VFIO unit). */
+#ifndef GIBUX_DEV_VFIO_H
+#define GIBUX_DEV_VFIO_H
+
+#include <stdint.h>
+#include "config.h"
+
+struct file;
+
+#ifdef CONFIG_VFIO
+int vfio_noiommu_param(const char *s);           /* vfio.enable_unsafe_noiommu_mode= */
+void vfio_init(void);                            /* after the kernel's drivers */
+void vfio_make_nodes(void);                      /* /dev/vfio/... */
+int vfio_open(uint32_t rdev, struct file **out, int flags);
+long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg);
+long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg);
+long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg);
+long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write);
+long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off);
+void vfio_cont_close(struct file *f);
+void vfio_group_close(struct file *f);
+void vfio_dev_close(struct file *f);
+#else
+static inline int vfio_noiommu_param(const char *s) { (void)s; return -1; }
+static inline void vfio_init(void) {}
+static inline void vfio_make_nodes(void) {}
+static inline int vfio_open(uint32_t rdev, struct file **out, int flags) { (void)rdev; (void)out; (void)flags; return -19; }
+static inline long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
+static inline long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
+static inline long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
+static inline long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write)
+{ (void)f; (void)off; (void)buf; (void)n; (void)write; return -19; }
+static inline long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
+{ (void)f; (void)len; (void)prot; (void)off; return -19; }
+static inline void vfio_cont_close(struct file *f) { (void)f; }
+static inline void vfio_group_close(struct file *f) { (void)f; }
+static inline void vfio_dev_close(struct file *f) { (void)f; }
+#endif
+
+#endif

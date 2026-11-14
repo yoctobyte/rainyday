@@ -27,6 +27,10 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void));   /* MSI if it can, else
 uint32_t pci_bar(const struct pci_dev *d, int n);
 uint64_t pci_bar_addr(const struct pci_dev *d, int n);   /* a memory BAR, 64-bit ones whole; 0: I/O or none */
 int pci_msix(const struct pci_dev *d, void (*fn)(void));   /* MSI-X entry 0 to fn; 1: on */
+int pci_reserve_ids(const char *s);              /* vfio-pci.ids=: kept for the gate */
+int pci_find_reserved(int nth, struct pci_dev *out);
+uint64_t pci_bar_size(const struct pci_dev *d, int n);   /* 0: none */
+int pci_flr(const struct pci_dev *d);            /* function-level reset begun; -1: cannot */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -43,6 +47,10 @@ static inline int pci_irq(const struct pci_dev *d, void (*fn)(void)) { (void)d; 
 static inline uint32_t pci_bar(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
 static inline uint64_t pci_bar_addr(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
 static inline int pci_msix(const struct pci_dev *d, void (*fn)(void)) { (void)d; (void)fn; return 0; }
+static inline int pci_reserve_ids(const char *s) { (void)s; return -1; }
+static inline int pci_find_reserved(int nth, struct pci_dev *out) { (void)nth; (void)out; return -1; }
+static inline uint64_t pci_bar_size(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
+static inline int pci_flr(const struct pci_dev *d) { (void)d; return -1; }
 #endif
 
 #endif

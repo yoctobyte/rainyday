@@ -92,21 +92,57 @@ int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci)
 /* ---- message-signalled interrupts: a vector per device ---- */
 
 static void (*msi_fn[NMSI])(void);
-static int nmsi;
+static void (*msi_fn_arg[NMSI])(void *);
+static void *msi_arg[NMSI];
+
+static int msi_slot(void)
+{
+    if (!apic_active())
+        return -1;
+    for (int n = 0; n < NMSI; n++)
+        if (!msi_fn[n] && !msi_fn_arg[n])
+            return n;
+    return -1;
+}
 
 int msi_alloc(void (*fn)(void))
 {
-    if (!apic_active() || nmsi == NMSI)
+    int n = msi_slot();
+    if (n < 0)
         return -1;
-    msi_fn[nmsi] = fn;
-    return VEC_MSI0 + nmsi++;
+    msi_fn[n] = fn;
+    return VEC_MSI0 + n;
+}
+
+/* a vector whose handler gets arg (one per device interrupt a driver
+   process asked for); msi_free gives it back */
+int msi_alloc_arg(void (*fn)(void *), void *arg)
+{
+    int n = msi_slot();
+    if (n < 0)
+        return -1;
+    msi_arg[n] = arg;
+    msi_fn_arg[n] = fn;
+    return VEC_MSI0 + n;
+}
+
+void msi_free(int vec)
+{
+    int n = vec - VEC_MSI0;
+    if (n >= 0 && n < NMSI) {
+        msi_fn[n] = 0;
+        msi_fn_arg[n] = 0;
+        msi_arg[n] = 0;
+    }
 }
 
 void msi_handle(int n)
 {
     random_add_interrupt(16 + n);
-    if (n < nmsi)
+    if (msi_fn[n])
         msi_fn[n]();
+    else if (msi_fn_arg[n])
+        msi_fn_arg[n](msi_arg[n]);
     apic_eoi();
 }
 

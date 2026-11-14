@@ -128,6 +128,9 @@ struct dentry {
 #define FILE_FB      20            /* /dev/fb0 (dev/fb.c) */
 #define FILE_EVDEV   21            /* /dev/input/eventN (dev/input.c) */
 #define FILE_UINPUT  22            /* /dev/uinput (dev/uinput.c) */
+#define FILE_VFIO_CONT  23         /* /dev/vfio/vfio (dev/vfio.c) */
+#define FILE_VFIO_GROUP 24         /* /dev/vfio/noiommu-N */
+#define FILE_VFIO_DEV   25         /* a device handed to a process */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -171,6 +174,8 @@ struct file {
 #define DEV_RTC     DEV(252, 0)
 #define DEV_FB0     DEV(29, 0)
 #define DEV_UINPUT  DEV(10, 223)
+#define DEV_VFIO    DEV(10, 196)
+#define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N */
 #define PTS_MAJOR   136
 
@@ -298,6 +303,7 @@ struct file *file_open_inode(struct inode *ip, int flags);   /* also device node
 struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);
 struct file *file_dup(struct file *f);
+void eventfd_signal(struct file *f);       /* fs/event.c: an eventfd, one more */
 void file_close(struct file *f);
 #define O_PATH 010000000                        /* a descriptor that only names a place */
 struct file *file_open_path(struct inode *ip, int flags);   /* an O_PATH one */

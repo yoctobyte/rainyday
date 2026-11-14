@@ -892,10 +892,12 @@ void procfs_init(void)
 }
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
-                                         "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo" };
+                                         "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
+                                         "pagemap" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
+#define PAGEMAP_FILE 13
 
 /* /proc/<pid>/mem: the process's memory, at the offset that is its address,
    for those who may trace it; writes go through as a debugger's do (to
@@ -931,6 +933,37 @@ static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int w
     kfree(k);
     return done ? done : n ? -EIO : 0;
 }
+/* /proc/<pid>/pagemap: 8 bytes per page of its address space, at the
+   offset that is (address / 4096) * 8: bit 63 present, bit 56 mapped only
+   there, bits 0-54 the frame number, which only CAP_SYS_ADMIN sees (as
+   on Linux; a driver without an IOMMU finds its DMA addresses here) */
+static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    if (write)
+        return -EINVAL;
+    struct proc *q = proc_find(ip->arg);
+    if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
+        return 0;
+    if (!ptrace_may_access(q))
+        return -EACCES;
+    if ((off | n) & 7)
+        return -EINVAL;
+    int pfns = capable(CAP_SYS_ADMIN);
+    uint64_t *out = buf, done = 0;
+    for (; done < n / 8; done++) {
+        uint64_t va = (off / 8 + done) * PAGE_SIZE;
+        if (va >= USER_TOP)
+            break;
+        uint64_t pa = uvm_lookup(q, va), e = 0;
+        if (pa) {
+            pa = PAGE_ROUND_DOWN(pa);
+            e = 1ULL << 63 | (frame_refs(pa) == 1 ? 1ULL << 56 : 0) | (pfns ? pa / PAGE_SIZE : 0);
+        }
+        out[done] = e;
+    }
+    return (long)(done * 8);
+}
+
 #define FIRST_LINK 7                    /* exe and cwd are symlinks */
 
 void procfs_add(struct proc *p)
@@ -986,6 +1019,13 @@ static void add_entries(struct proc *p)
         }
         if (i == AUXV_FILE) {
             mkgen(path, S_IFREG | 0400, gen_pid_auxv, p->pid);
+            continue;
+        }
+        if (i == PAGEMAP_FILE) {
+            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0400, &ip) == 0) {
+                ip->rw = pid_pagemap;
+                ip->arg = p->pid;
+            }
             continue;
         }
         if (i >= MOUNTS_FILE) {

@@ -130,7 +130,7 @@ isr\n:
         ISR_NOERR 61
         ISR_NOERR 62
         ISR_NOERR 63
-        /* message-signalled interrupts (MSI) of PCI devices: 64..79 */
+        /* message-signalled interrupts (MSI) of PCI devices: 64..127 */
         ISR_NOERR 64
         ISR_NOERR 65
         ISR_NOERR 66
@@ -147,6 +147,54 @@ isr\n:
         ISR_NOERR 77
         ISR_NOERR 78
         ISR_NOERR 79
+        ISR_NOERR 80
+        ISR_NOERR 81
+        ISR_NOERR 82
+        ISR_NOERR 83
+        ISR_NOERR 84
+        ISR_NOERR 85
+        ISR_NOERR 86
+        ISR_NOERR 87
+        ISR_NOERR 88
+        ISR_NOERR 89
+        ISR_NOERR 90
+        ISR_NOERR 91
+        ISR_NOERR 92
+        ISR_NOERR 93
+        ISR_NOERR 94
+        ISR_NOERR 95
+        ISR_NOERR 96
+        ISR_NOERR 97
+        ISR_NOERR 98
+        ISR_NOERR 99
+        ISR_NOERR 100
+        ISR_NOERR 101
+        ISR_NOERR 102
+        ISR_NOERR 103
+        ISR_NOERR 104
+        ISR_NOERR 105
+        ISR_NOERR 106
+        ISR_NOERR 107
+        ISR_NOERR 108
+        ISR_NOERR 109
+        ISR_NOERR 110
+        ISR_NOERR 111
+        ISR_NOERR 112
+        ISR_NOERR 113
+        ISR_NOERR 114
+        ISR_NOERR 115
+        ISR_NOERR 116
+        ISR_NOERR 117
+        ISR_NOERR 118
+        ISR_NOERR 119
+        ISR_NOERR 120
+        ISR_NOERR 121
+        ISR_NOERR 122
+        ISR_NOERR 123
+        ISR_NOERR 124
+        ISR_NOERR 125
+        ISR_NOERR 126
+        ISR_NOERR 127
 
         /* isr_table[n] = isrN, for cpu.c to fill the IDT */
         .section .rodata
@@ -163,6 +211,12 @@ isr_table:
         .quad isr56, isr57, isr58, isr59, isr60, isr61, isr62, isr63
         .quad isr64, isr65, isr66, isr67, isr68, isr69, isr70, isr71
         .quad isr72, isr73, isr74, isr75, isr76, isr77, isr78, isr79
+        .quad isr80, isr81, isr82, isr83, isr84, isr85, isr86, isr87
+        .quad isr88, isr89, isr90, isr91, isr92, isr93, isr94, isr95
+        .quad isr96, isr97, isr98, isr99, isr100, isr101, isr102, isr103
+        .quad isr104, isr105, isr106, isr107, isr108, isr109, isr110, isr111
+        .quad isr112, isr113, isr114, isr115, isr116, isr117, isr118, isr119
+        .quad isr120, isr121, isr122, isr123, isr124, isr125, isr126, isr127
 
         .text
 trap_common:

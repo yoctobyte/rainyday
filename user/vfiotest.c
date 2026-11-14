@@ -1,0 +1,341 @@
+/* vfiotest: the device gate, as a userland driver uses it. An NVMe
+   controller kept for the gate (vfio-pci.ids=1b36:0010) is driven from
+   this process alone, through Linux's VFIO interface in no-IOMMU mode:
+   container, group, device; BAR 0 mapped; DMA memory from MAP_HUGETLB
+   with its addresses from /proc/self/pagemap; an admin queue and an I/O
+   queue with MSI-X interrupts delivered to eventfds. It reads block 0 and
+   checks the pattern the host wrote there ("GIBUX-VFIO-TEST"), gives the
+   device back and checks that it was reset. Also: a user who does not own
+   the group's node is refused, an owner without CAP_SYS_RAWIO is refused,
+   and a second opener is refused.
+
+   On Linux: modprobe vfio-pci, echo 1 >
+   /sys/module/vfio/parameters/enable_unsafe_noiommu_mode, bind the NVMe
+   device to vfio-pci, then run it as root (with hugepages reserved). */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/vfio.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef MAP_HUGETLB
+#define MAP_HUGETLB 0x40000
+#endif
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { printf("vfiotest: FAIL " __VA_ARGS__); printf("\n"); fails++; } } while (0)
+#define DIE(...) do { printf("vfiotest: FAIL " __VA_ARGS__); printf("\n"); exit(1); } while (0)
+
+static char group_path[300];
+
+static int find_group(void)
+{
+    DIR *d = opendir("/dev/vfio");
+    struct dirent *e;
+    if (!d)
+        return -1;
+    while ((e = readdir(d)))
+        if (!strncmp(e->d_name, "noiommu-", 8)) {
+            snprintf(group_path, sizeof group_path, "/dev/vfio/%s", e->d_name);
+            closedir(d);
+            return 0;
+        }
+    closedir(d);
+    return -1;
+}
+
+/* opened by uid 1000 in a child: the error it got */
+static int open_as_user(int chown_first)
+{
+    if (chown_first)
+        chown(group_path, 1000, 1000);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (setgid(1000) < 0 || setuid(1000) < 0)
+            _exit(99);
+        int fd = open(group_path, O_RDWR);
+        _exit(fd >= 0 ? 0 : errno);
+    }
+    int st;
+    waitpid(pid, &st, 0);
+    if (chown_first)
+        chown(group_path, 0, 0);
+    return WEXITSTATUS(st);
+}
+
+/* ---- the device ---- */
+
+static int container, group, dev;
+static volatile uint8_t *bar;
+static uint8_t *mem;                    /* 2 MiB, physically contiguous */
+static uint64_t mem_pa;
+static uint32_t dstrd;
+static int ev_admin, ev_io;
+
+static uint64_t pa_of(void *va)
+{
+    int fd = open("/proc/self/pagemap", O_RDONLY);
+    uint64_t e = 0;
+    if (fd < 0 || pread(fd, &e, 8, (uint64_t)(uintptr_t)va / 4096 * 8) != 8)
+        DIE("pagemap: %s", strerror(errno));
+    close(fd);
+    if (!(e >> 63 & 1))
+        DIE("pagemap: %p not present", va);
+    return (e & ((1ULL << 55) - 1)) * 4096 + ((uintptr_t)va & 4095);
+}
+
+static uint32_t rd32(int off) { return *(volatile uint32_t *)(bar + off); }
+static uint64_t rd64(int off) { return rd32(off) | (uint64_t)rd32(off + 4) << 32; }
+static void wr32(int off, uint32_t v) { *(volatile uint32_t *)(bar + off) = v; }
+static void wr64(int off, uint64_t v) { wr32(off, (uint32_t)v); wr32(off + 4, (uint32_t)(v >> 32)); }
+
+static int wait_ready(int on)
+{
+    for (int i = 0; i < 2000; i++) {
+        if ((rd32(0x1C) & 1) == on)
+            return 0;
+        usleep(1000);
+    }
+    return -1;
+}
+
+static void doorbell(int qid, int cq, uint32_t v)
+{
+    wr32(0x1000 + (2 * qid + cq) * (4 << dstrd), v);
+}
+
+#define ASQ   0x0000
+#define ACQ   0x1000
+#define IOSQ  0x2000
+#define IOCQ  0x3000
+#define IDBUF 0x4000
+#define DATA  0x5000
+#define QLEN  16
+
+static void prp1(uint32_t *c, uint64_t pa)
+{
+    memcpy(&c[6], &pa, 8);
+}
+
+static int sq_tail[2], cq_head[2], phase[2] = { 1, 1 };
+
+/* a command to queue qid, then its completion (after its interrupt) */
+static int command(int qid, const uint32_t *cmd16)
+{
+    uint8_t *sq = mem + (qid ? IOSQ : ASQ), *cq = mem + (qid ? IOCQ : ACQ);
+    int ev = qid ? ev_io : ev_admin;
+    memcpy(sq + 64 * sq_tail[qid], cmd16, 64);
+    sq_tail[qid] = (sq_tail[qid] + 1) % QLEN;
+    __sync_synchronize();
+    doorbell(qid, 0, (uint32_t)sq_tail[qid]);
+    struct pollfd p = { ev, POLLIN, 0 };
+    if (poll(&p, 1, 3000) != 1) {
+        printf("vfiotest: FAIL no interrupt for queue %d (csts %#x)\n", qid, rd32(0x1C));
+        fails++;
+        return -1;
+    }
+    uint64_t n;
+    read(ev, &n, 8);
+    volatile uint32_t *e = (volatile uint32_t *)(cq + 16 * cq_head[qid]);
+    if (((e[3] >> 16) & 1) != (uint32_t)phase[qid]) {
+        printf("vfiotest: FAIL an interrupt but no completion on queue %d\n", qid);
+        fails++;
+        return -1;
+    }
+    int status = (int)(e[3] >> 17);
+    if (++cq_head[qid] == QLEN) {
+        cq_head[qid] = 0;
+        phase[qid] ^= 1;
+    }
+    doorbell(qid, 1, (uint32_t)cq_head[qid]);
+    return status;
+}
+
+static void set_irq(int index, int vec, int fd)
+{
+    char buf[sizeof(struct vfio_irq_set) + 4];
+    struct vfio_irq_set *s = (struct vfio_irq_set *)buf;
+    s->argsz = sizeof buf;
+    s->flags = VFIO_IRQ_SET_DATA_EVENTFD | VFIO_IRQ_SET_ACTION_TRIGGER;
+    s->index = (uint32_t)index;
+    s->start = (uint32_t)vec;
+    s->count = 1;
+    memcpy(s->data, &fd, 4);
+    CHECK(ioctl(dev, VFIO_DEVICE_SET_IRQS, s) == 0, "SET_IRQS vector %d: %s", vec, strerror(errno));
+}
+
+static int open_device(char *name)
+{
+    container = open("/dev/vfio/vfio", O_RDWR);
+    if (container < 0)
+        DIE("open /dev/vfio/vfio: %s", strerror(errno));
+    CHECK(ioctl(container, VFIO_GET_API_VERSION) == VFIO_API_VERSION, "API version");
+    CHECK(ioctl(container, VFIO_CHECK_EXTENSION, VFIO_NOIOMMU_IOMMU) == 1, "no no-IOMMU extension");
+    group = open(group_path, O_RDWR);
+    if (group < 0)
+        DIE("open %s: %s", group_path, strerror(errno));
+    struct vfio_group_status st = { .argsz = sizeof st };
+    CHECK(ioctl(group, VFIO_GROUP_GET_STATUS, &st) == 0 && (st.flags & VFIO_GROUP_FLAGS_VIABLE), "group status");
+    CHECK(ioctl(container, VFIO_SET_IOMMU, VFIO_NOIOMMU_IOMMU) < 0, "SET_IOMMU before a group");
+    if (ioctl(group, VFIO_GROUP_SET_CONTAINER, &container) < 0)
+        DIE("SET_CONTAINER: %s", strerror(errno));
+    if (ioctl(container, VFIO_SET_IOMMU, VFIO_NOIOMMU_IOMMU) < 0)
+        DIE("SET_IOMMU: %s", strerror(errno));
+    for (int d = 0; d < 32 && !name[0]; d++)        /* (which slot it is in) */
+        for (int f = 0; f < 8; f++) {
+            char n[16];
+            snprintf(n, sizeof n, "0000:00:%02x.%d", d, f);
+            int fd = ioctl(group, VFIO_GROUP_GET_DEVICE_FD, n);
+            if (fd >= 0) {
+                strcpy(name, n);
+                return fd;
+            }
+        }
+    return ioctl(group, VFIO_GROUP_GET_DEVICE_FD, name);
+}
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IONBF, 0);
+    if (find_group() < 0) {
+        printf("vfiotest: ok (no device for the gate)\n");
+        return 0;
+    }
+    CHECK(open_as_user(0) == EACCES, "uid 1000 opened root's group (%d)", open_as_user(0));
+    CHECK(open_as_user(1) == EPERM, "an owner without CAP_SYS_RAWIO opened it");
+
+    char name[16] = "";
+    dev = open_device(name);
+    if (dev < 0)
+        DIE("GET_DEVICE_FD: %s", strerror(errno));
+    CHECK(open(group_path, O_RDWR) < 0 && errno == EBUSY, "the group opened twice");
+
+    struct vfio_device_info di = { .argsz = sizeof di };
+    CHECK(ioctl(dev, VFIO_DEVICE_GET_INFO, &di) == 0 && (di.flags & VFIO_DEVICE_FLAGS_PCI) &&
+          di.num_regions >= 9 && di.num_irqs >= 3, "DEVICE_GET_INFO");
+    struct vfio_region_info cfg = { .argsz = sizeof cfg, .index = VFIO_PCI_CONFIG_REGION_INDEX };
+    struct vfio_region_info b0 = { .argsz = sizeof b0, .index = VFIO_PCI_BAR0_REGION_INDEX };
+    CHECK(ioctl(dev, VFIO_DEVICE_GET_REGION_INFO, &cfg) == 0 && cfg.size >= 256, "config region");
+    CHECK(ioctl(dev, VFIO_DEVICE_GET_REGION_INFO, &b0) == 0 && b0.size >= 0x2000 &&
+          (b0.flags & VFIO_REGION_INFO_FLAG_MMAP), "BAR 0 region (size %#llx flags %#x)",
+          (unsigned long long)b0.size, b0.flags);
+    uint32_t id = 0;
+    CHECK(pread(dev, &id, 4, (off_t)cfg.offset) == 4 && id == 0x00101b36, "config id %#x", id);
+    uint16_t cmd;
+    pread(dev, &cmd, 2, (off_t)cfg.offset + 4);
+    cmd |= 0x6;                         /* memory space, bus master */
+    CHECK(pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4) == 2, "command register");
+    uint32_t bar0_before, junk = 0x12345678, bar0_after;
+    pread(dev, &bar0_before, 4, (off_t)cfg.offset + 0x10);
+    pwrite(dev, &junk, 4, (off_t)cfg.offset + 0x10);
+    pread(dev, &bar0_after, 4, (off_t)cfg.offset + 0x10);
+    CHECK(bar0_before == bar0_after, "a BAR moved by its driver");
+
+    bar = mmap(0, b0.size, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
+    if (bar == MAP_FAILED)
+        DIE("mmap BAR 0: %s", strerror(errno));
+    uint64_t cap = rd64(0);
+    dstrd = (uint32_t)(cap >> 32) & 0xF;
+    CHECK((rd32(8) >> 16) >= 1, "NVMe version %#x", rd32(8));
+
+    mem = mmap(0, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+    if (mem == MAP_FAILED)
+        DIE("MAP_HUGETLB: %s", strerror(errno));
+    CHECK(((uintptr_t)mem & ((2 << 20) - 1)) == 0, "huge memory not aligned");
+    mem_pa = pa_of(mem);
+    CHECK(mem_pa && (mem_pa & ((2 << 20) - 1)) == 0, "huge memory at %#llx", (unsigned long long)mem_pa);
+    for (int off = 4096; off < 2 << 20; off += 0x40000)
+        CHECK(pa_of(mem + off) == mem_pa + (uint64_t)off, "not contiguous at %#x", off);
+
+    struct vfio_irq_info ii = { .argsz = sizeof ii, .index = VFIO_PCI_MSIX_IRQ_INDEX };
+    CHECK(ioctl(dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count >= 2 && (ii.flags & VFIO_IRQ_INFO_EVENTFD),
+          "MSI-X irq info (count %u)", ii.count);
+    ev_admin = eventfd(0, EFD_NONBLOCK);
+    ev_io = eventfd(0, EFD_NONBLOCK);
+    set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 0, ev_admin);
+    set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 1, ev_io);
+
+    /* the controller: off, its admin queue, on */
+    wr32(0x14, 0);
+    if (wait_ready(0) < 0)
+        DIE("controller would not stop");
+    wr32(0x24, (QLEN - 1) << 16 | (QLEN - 1));
+    wr64(0x28, mem_pa + ASQ);
+    wr64(0x30, mem_pa + ACQ);
+    wr32(0x14, 1 | 6 << 16 | 4 << 20);  /* on; 64-byte commands, 16-byte completions */
+    if (wait_ready(1) < 0)
+        DIE("controller would not start (csts %#x)", rd32(0x1C));
+
+    uint32_t c[16];
+    memset(c, 0, sizeof c);             /* identify the controller */
+    c[0] = 0x06 | 1 << 16;
+    prp1(c, mem_pa + IDBUF);
+    c[10] = 1;
+    CHECK(command(0, c) == 0, "identify");
+    char model[41];
+    memcpy(model, mem + IDBUF + 24, 40);
+    model[40] = 0;
+    CHECK(strstr(model, "QEMU") != 0, "model '%s'", model);
+
+    memset(c, 0, sizeof c);             /* I/O completion queue 1, vector 1 */
+    c[0] = 0x05 | 2 << 16;
+    prp1(c, mem_pa + IOCQ);
+    c[10] = (QLEN - 1) << 16 | 1;
+    c[11] = 1 << 16 | 2 | 1;
+    CHECK(command(0, c) == 0, "create I/O completion queue");
+    memset(c, 0, sizeof c);             /* I/O submission queue 1 */
+    c[0] = 0x01 | 3 << 16;
+    prp1(c, mem_pa + IOSQ);
+    c[10] = (QLEN - 1) << 16 | 1;
+    c[11] = 1 << 16 | 1;
+    CHECK(command(0, c) == 0, "create I/O submission queue");
+
+    memset(c, 0, sizeof c);             /* read block 0 of namespace 1 */
+    c[0] = 0x02 | 4 << 16;
+    c[1] = 1;
+    prp1(c, mem_pa + DATA);
+    CHECK(command(1, c) == 0, "read");
+    CHECK(memcmp(mem + DATA, "GIBUX-VFIO-TEST", 15) == 0, "block 0: '%.15s'", (char *)(mem + DATA));
+
+    /* MSI-X off; give it back */
+    struct vfio_irq_set off = { .argsz = sizeof off, .flags = VFIO_IRQ_SET_DATA_NONE | VFIO_IRQ_SET_ACTION_TRIGGER,
+                                .index = VFIO_PCI_MSIX_IRQ_INDEX };
+    CHECK(ioctl(dev, VFIO_DEVICE_SET_IRQS, &off) == 0, "MSI-X off");
+    munmap((void *)bar, b0.size);
+    close(dev);
+    close(group);
+    close(container);
+
+    /* again: it is free, and was reset (the controller is off) */
+    char again[16];
+    strcpy(again, name);
+    dev = open_device(again);
+    CHECK(dev >= 0, "the device again: %s", strerror(errno));
+    if (dev >= 0) {
+        pread(dev, &cmd, 2, (off_t)cfg.offset + 4);
+        CHECK((cmd & 6) == 0, "bus mastering left on (%#x)", cmd);
+        cmd |= 2;
+        pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4);
+        bar = mmap(0, b0.size, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
+        CHECK(bar != MAP_FAILED && (rd32(0x14) & 1) == 0, "not reset: CC %#x", rd32(0x14));
+        close(dev);
+        close(group);
+        close(container);
+    }
+    for (int i = 39; i >= 0 && model[i] == ' '; i--)
+        model[i] = 0;
+    if (!fails)
+        printf("vfiotest: ok (%s, %s)\n", name, model);
+    return fails != 0;
+}

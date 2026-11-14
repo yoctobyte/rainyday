@@ -124,6 +124,6 @@ tries out.
 ## Status
 
 - `uinput` and evdev: done (ticket 0007).
-- The device gate, without an IOMMU: in progress (0008).
+- The device gate, without an IOMMU: done (0008).
 - VT-d: next (0010).
 - First driver, USB keyboard and mouse through rump: after those (0011).
