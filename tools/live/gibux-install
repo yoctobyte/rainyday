@@ -1,0 +1,133 @@
+#!/bin/sh
+# gibux-install [DISK]: put the running live system on a disk, so the
+# machine boots Gibux from it, by BIOS or by UEFI.
+#
+# The disk gets a GPT: a BIOS boot partition (GRUB's core for BIOS), an
+# EFI system partition (FAT, with GRUB as \EFI\BOOT\BOOTX64.EFI, the path
+# firmware tries by itself) and the rest as ext4, the root. Everything on
+# the disk is lost: the installer says so and asks first (or, unattended,
+# GIBUX_INSTALL_YES=yes). GIBUX_INSTALL_PASSWORD=keep keeps the live
+# system's root password (none) instead of asking for one.
+set -e
+die() { echo "gibux-install: $*" >&2; exit 1; }
+
+disks() {
+    for d in /sys/block/*; do
+        n=${d##*/}
+        case $n in loop*|ram*|sr*) continue ;; esac
+        echo "$n $(( $(cat "$d/size") / 2048 )) MiB"
+    done
+}
+
+disk=${1:-}
+if [ -z "$disk" ]; then
+    set -- $(disks | cut -d' ' -f1)
+    if [ $# -ne 1 ]; then
+        echo "Disks:"
+        disks
+        die "name the one to install on, e.g. gibux-install ${1:-sda}"
+    fi
+    disk=$1
+fi
+disk=${disk#/dev/}
+dev=/dev/$disk
+[ -b "$dev" ] || die "$dev: no such disk"
+size=$(( $(cat "/sys/block/$disk/size") / 2048 ))
+[ "$size" -ge 512 ] || die "$dev: $size MiB is too small (512 MiB at least)"
+case $disk in *[0-9]) part=${dev}p ;; *) part=$dev ;; esac
+
+echo "This erases everything on $dev ($size MiB) and installs Gibux there."
+if [ "${GIBUX_INSTALL_YES:-}" != yes ]; then
+    printf 'Type yes to go on: '
+    read -r answer
+    [ "$answer" = yes ] || die "nothing done"
+fi
+
+echo "== partitions"
+sfdisk -q --wipe always --label gpt "$dev" <<EOF
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=bios
+size=64MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=efi
+type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=gibux
+EOF
+for n in 1 2 3; do
+    i=0
+    while [ ! -b "$part$n" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -b "$part$n" ] || die "$part$n did not appear"
+done
+
+echo "== filesystems"
+mkfs.vfat -n EFI "${part}2" > /dev/null
+mke2fs -q -F -t ext4 -L gibux "${part}3"
+uuid=$(blkid "${part}3" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
+[ -n "$uuid" ] || die "no UUID on ${part}3"
+
+echo "== the system"
+mkdir -p /mnt
+mount -t ext4 "${part}3" /mnt
+for d in bin boot etc home lib opt root sbin srv usr var; do
+    [ -e "/$d" ] && cp -a "/$d" /mnt/
+done
+for d in dev proc sys run tmp mnt media; do
+    mkdir -p "/mnt/$d"
+done
+chmod 1777 /mnt/tmp
+cat > /mnt/etc/inittab <<'EOF'
+::sysinit:/etc/rc.gibux
+tty1::respawn:/sbin/getty 38400 tty1 linux
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+EOF
+cat > /mnt/etc/rc.gibux <<'EOF'
+#!/bin/sh
+mount -o remount,rw /
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+hostname -F /etc/hostname
+ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
+EOF
+chmod 755 /mnt/etc/rc.gibux
+echo "${part}3 / ext4 defaults 0 1" > /mnt/etc/fstab
+echo gibux > /mnt/etc/hostname
+echo "Welcome to Gibux." > /mnt/etc/motd
+grep -qx tty1 /mnt/etc/securetty 2> /dev/null || echo tty1 >> /mnt/etc/securetty
+if [ "${GIBUX_INSTALL_PASSWORD:-}" != keep ]; then
+    echo "A password for root on the installed system:"
+    chroot /mnt passwd root
+fi
+
+echo "== the boot loader"
+g=/mnt/boot/grub
+mkdir -p "$g"
+cp -a /usr/lib/grub/i386-pc /usr/lib/grub/x86_64-efi "$g/"
+cat > "$g/grub.cfg" <<EOF
+insmod all_video
+serial --unit=0 --speed=115200
+terminal_input console serial
+terminal_output console serial
+set timeout=3
+set default=0
+menuentry "Gibux" {
+    multiboot2 /boot/gibux.elf root=${part}3
+    boot
+}
+EOF
+# both GRUBs start from a few lines inside them: find the root by its
+# filesystem's UUID (whatever the firmware calls the disk), then read
+# grub.cfg from it
+cat > /tmp/early.cfg <<EOF
+search --no-floppy --fs-uuid --set=root $uuid
+set prefix=(\$root)/boot/grub
+EOF
+mods="part_gpt ext2 search search_fs_uuid normal configfile"
+grub-mkimage -O i386-pc -o "$g/i386-pc/core.img" -c /tmp/early.cfg -p /boot/grub biosdisk $mods
+grub-bios-setup -d "$g/i386-pc" "$dev"
+grub-mkimage -O x86_64-efi -o /tmp/BOOTX64.EFI -c /tmp/early.cfg -p /boot/grub $mods
+mmd -i "${part}2" ::/EFI ::/EFI/BOOT
+mcopy -i "${part}2" /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+
+sync
+umount /mnt
+echo "== done: Gibux is on $dev. Take the live medium out and restart."

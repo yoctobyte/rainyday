@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# mklive.sh KERNEL USERLAND OUT.iso
+# The live image: GRUB (BIOS and UEFI) loads the kernel and, as its
+# initramfs, the whole system: USERLAND (a directory: an Alpine root with
+# what the installer needs, e2fsprogs sfdisk grub grub-bios grub-efi
+# mtools, as Alpine on Gibux installs them: see docs/live.md), set up to
+# start as a live system (root logged in on the console, the network by
+# DHCP), with the kernel in /boot and the installer, gibux-install.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$1 userland=$2 out=$3
+[[ -f $kernel && -d $userland && -n $out ]] || { echo "usage: mklive.sh KERNEL USERLAND OUT.iso" >&2; exit 2; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-live.XXXXXX")
+[[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
+t=$work/root
+cp -a "$userland" "$t"
+rm -rf "$t/lost+found"
+mkdir -p "$t/boot" "$t/proc" "$t/sys" "$t/dev" "$t/run" "$t/tmp" "$t/mnt"
+chmod 1777 "$t/tmp"
+cp "$kernel" "$t/boot/gibux.elf"
+install -m 755 "$here/live/gibux-install" "$t/usr/sbin/gibux-install"
+ln -sf /sbin/init "$t/init"
+cat > "$t/etc/inittab" <<'EOF'
+::sysinit:/etc/rc.live
+tty1::respawn:/bin/login -f root
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r
+EOF
+cat > "$t/etc/rc.live" <<'EOF'
+#!/bin/sh
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+hostname -F /etc/hostname
+ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
+EOF
+chmod 755 "$t/etc/rc.live"
+mkdir -p "$t/etc/network"
+cat > "$t/etc/network/interfaces" <<'EOF'
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+echo gibux-live > "$t/etc/hostname"
+cat > "$t/etc/motd" <<'EOF'
+
+Gibux live. Everything here is in memory.
+To install it on a disk: gibux-install (it asks before it changes anything).
+Alpine's packages: apk add ... (needs the network).
+
+EOF
+sed -i 's/^root:[^:]*:/root::/' "$t/etc/shadow"
+grep -qx console "$t/etc/securetty" 2> /dev/null || echo console >> "$t/etc/securetty"
+python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
+"$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" > /dev/null
+ls -la "$out"

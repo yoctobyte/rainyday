@@ -1,0 +1,63 @@
+# The live image and the installer
+
+A Gibux live image is one ISO file. It boots in a virtual machine (QEMU/KVM
+so far; VirtualBox and VMware are next) by BIOS or by UEFI, or from a USB
+stick it is written to. It runs a whole Alpine userland from memory, and it
+can install itself on the machine's disk.
+
+## Building it
+
+Three steps. Each uses only the host's QEMU and ordinary tools, plus Gibux
+itself.
+
+1. **The kernel**: `make -C kernel TOOLCHAIN=gcc` (or with pxx: `make -C
+   kernel PXX=...`).
+2. **The userland**: Alpine's minirootfs with what the installer uses, put
+   there by Alpine's own `apk` running on Gibux:
+
+       KEEP=1 NIC=e1000e DISK=ahci SPACE=400 QEMU_EXTRA="-smp 4 -machine q35" WAIT=300 \
+         CMDS='apk add e2fsprogs sfdisk grub grub-bios grub-efi mtools; echo ALP-DONE' \
+         tools/alpineboot.sh kernel/build/gcc/gibux.elf
+       debugfs -R "rdump / USERLAND" WORKDIR/disk.img    # WORKDIR: the one alpineboot kept
+
+   (35.6 MiB in 41 packages; rdump's complaints about changing owners are
+   harmless: the archive makes everything root's.)
+3. **The image**: `tools/mklive.sh kernel/build/gcc/gibux.elf USERLAND
+   gibux-live.iso` (55 MB).
+
+## What the live system is
+
+GRUB (tools/mkiso.sh: a hybrid ISO for BIOS and UEFI) loads the kernel with
+Multiboot2 and the userland as its initramfs. busybox init runs
+`/etc/rc.live`, which mounts /proc, /sys, /dev/pts, /run and /tmp and starts
+the network by DHCP. It then logs root in on tty1. That is the screen and
+keyboard, which are also the serial line, so either can be used. The kernel
+is in `/boot/gibux.elf` for the installer to copy.
+
+## The installer
+
+`gibux-install [DISK]` (tools/live/gibux-install) asks for "yes" before it
+changes anything, then:
+
+- makes a GPT with a BIOS boot partition (1 MiB), an EFI system partition
+  (64 MiB, FAT) and the rest as ext4, the root;
+- copies the running system there, with its own inittab (getty on tty1),
+  fstab and hostname, and asks for a root password;
+- puts GRUB there for both kinds of firmware. For BIOS, a core image in
+  the BIOS boot partition, set up with grub-bios-setup. For UEFI,
+  `\EFI\BOOT\BOOTX64.EFI` on the EFI system partition, the path firmware
+  tries by itself, so no NVRAM entry is needed. The FAT is written with
+  mtools, so the kernel needs no FAT driver. Both start from a few
+  embedded lines: they find the root by its filesystem UUID and read
+  `/boot/grub/grub.cfg` there.
+
+Unattended: `GIBUX_INSTALL_YES=yes GIBUX_INSTALL_PASSWORD=keep gibux-install
+sda` (the second keeps the live system's empty root password; tests only).
+
+## Checked
+
+In QEMU (q35, 4 CPUs, a 2 GiB SATA disk, e1000e): the live ISO boots under
+OVMF and installs. The installed disk then boots by itself under OVMF (with
+fresh NVRAM) and under SeaBIOS: GRUB, Gibux, root on /dev/sda3 (ext4), a
+login. Power off and restart go through ACPI (the FADT and `\_S5`), so the
+virtual machine stops.
