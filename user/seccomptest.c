@@ -21,6 +21,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef SYS_SECCOMP                     /* (older C libraries lack it: si_code of a seccomp SIGSYS) */
+#define SYS_SECCOMP 1
+#endif
+
 static int bad;
 
 static void check(const char *what, int ok)
