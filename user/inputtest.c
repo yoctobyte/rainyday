@@ -6,7 +6,8 @@
    "inputtest ps2": also the PS/2 keyboard and mouse, by name, and then
    (after "inputtest: ready") an A typed and the mouse moved and clicked by
    whoever drives the machine (QEMU's monitor: sendkey a, mouse_move,
-   mouse_button). */
+   mouse_button). "inputtest usb": the same with QEMU's USB keyboard and
+   tablet, made by a userland driver (drivers/usbhid). */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -165,11 +166,21 @@ static void uinput_part(void)
     close(u);
 }
 
-static void ps2_part(void)
+/* a keyboard and a pointer by name (waiting up to 10 s for a driver to
+   make them), then an A typed, the pointer moved and clicked */
+static void devices_part(const char *kname, const char *mname)
 {
-    int kbd = find("AT Translated Set 2 keyboard"), mouse = find("PS/2 Generic Mouse");
-    CHECK(kbd >= 0, "no PS/2 keyboard device");
-    CHECK(mouse >= 0, "no PS/2 mouse device");
+    int kbd = -1, mouse = -1;
+    for (int i = 0; i < 100 && (kbd < 0 || mouse < 0); i++) {
+        if (kbd < 0)
+            kbd = find(kname);
+        if (mouse < 0)
+            mouse = find(mname);
+        if (kbd < 0 || mouse < 0)
+            usleep(100000);
+    }
+    CHECK(kbd >= 0, "no keyboard device %s", kname);
+    CHECK(mouse >= 0, "no pointer device %s", mname);
     if (kbd < 0 || mouse < 0)
         return;
     unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
@@ -187,7 +198,8 @@ static void ps2_part(void)
             if (e.type == EV_KEY && e.code == KEY_A)
                 *(e.value ? &a_down : &a_up) = 1;
         while (read(mouse, &e, sizeof e) == sizeof e) {
-            if (e.type == EV_REL && (e.code == REL_X || e.code == REL_Y) && e.value)
+            if ((e.type == EV_REL && (e.code == REL_X || e.code == REL_Y) && e.value)
+                || (e.type == EV_ABS && (e.code == ABS_X || e.code == ABS_Y)))
                 moved = 1;
             if (e.type == EV_KEY && e.code == BTN_LEFT && e.value)
                 clicked = 1;
@@ -219,7 +231,9 @@ int main(int argc, char **argv)
     kbmode_part();
     uinput_part();
     if (argc > 1 && !strcmp(argv[1], "ps2"))
-        ps2_part();
+        devices_part("AT Translated Set 2 keyboard", "PS/2 Generic Mouse");
+    if (argc > 1 && !strcmp(argv[1], "usb"))      /* QEMU's usb-kbd and usb-tablet, through a driver */
+        devices_part("QEMU USB Keyboard", "QEMU USB Tablet");
     if (!fails)
         printf("inputtest: ok\n");
     return fails != 0;

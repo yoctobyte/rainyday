@@ -1,6 +1,7 @@
 # 0011 First userland driver: USB keyboard and mouse
 
-State: open (after 0007, 0008, 0009)
+State: done, with our own small xHCI + HID driver (`drivers/usbhid`);
+rump stays the way to the rest of USB (below)
 
 A USB stack as a process (source per 0009), running as its own driver
 user over the device gate, driving QEMU's (and VirtualBox's) xHCI,
@@ -17,3 +18,42 @@ component for uhidev/ukbd/ums (none exists in the current tree), events
 bridged to uinput. Then the same with pxx (gaps to pxx), then on
 Gibux's gate. Fallback if rump's build defeats us: our own small xHCI +
 HID driver, possibly starting from coreboot libpayload's (BSD).
+
+## What was done
+
+Both ran side by side on 2026-11-14:
+
+- **The rump trial, as far as it goes without hardware.** NetBSD-current's
+  rump kernel with usb, xhci and a new HID component
+  (uhidev/ukbd/ums/uhid, 62 lines of glue) builds with gcc as static
+  Linux userland libraries in about 6 minutes. `rump_init()` boots, and
+  `xhci_pci` attaches to a stubbed PCI bus. What's left is the real PCI
+  hypercalls over vfiodev (estimated at 400-600 lines), five small
+  upstream bit-rot fixes, and pxx. Built program: 2.2 MB stripped.
+- **The fallback, which got there first: `drivers/usbhid`.** About 1,100
+  lines:
+  - `xhci.c`: controller, ports with hot-plug, control transfers and
+    interrupt-IN endpoints, on `lib/vfiodev`.
+  - `hid.c`: a report-descriptor parser for keys, buttons, X/Y relative
+    or absolute, and the wheel; no boot protocol needed, so QEMU's
+    usb-tablet works.
+  - `usbhid.c`: one uinput device per HID interface (`lib/uinputdev`),
+    named as the device names itself.
+  - It uses only Linux's interfaces (VFIO, uinput), so it should run on
+    Linux unchanged; that has not been tried yet.
+
+Test: `tools/usbtest.sh KERNEL BUSYBOX`, with `IOMMU=1` and
+`HOTPLUG=1` variants. It runs QEMU with qemu-xhci, usb-kbd and
+usb-tablet, and drives them over QMP. inputtest finds "QEMU USB
+Keyboard" and "QEMU USB Tablet" and sees A, motion and a click. The
+driver is then SIGKILLed and restarted, and the check passes again.
+SIGTERM removes the devices. All variants pass on the gcc kernel, with
+and without VT-d.
+
+Open:
+- Hubs, and full/low-speed devices behind them (transaction translators).
+- Its own driver user and seccomp policy.
+- Building with pxx: its headers lack `<linux/vfio.h>`'s needs, and
+  that has been asked.
+- Mass storage, sound and the rest of USB: through rump, with the spike
+  as the starting point (`docs/rump-usb.md`).

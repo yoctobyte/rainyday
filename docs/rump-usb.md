@@ -409,6 +409,15 @@ boot protocol), and a uinput bridge, for about 4–6k lines total.
 Mass storage would then be our own work too, which is the main argument
 for attempting rump first.
 
+**Outcome (2026-11-14, ticket 0011):** both were tried.
+- **Rump.** Step 1 passed up to the hardware: the libraries build, `rump_init()`
+  boots, and `xhci_pci` attaches to a stub bus.
+- **The fallback.** It was written alongside rump and finished first, in
+  about 1.1k lines rather than 4-6k. It has no hubs yet, and it doesn't
+  use libpayload. It now drives keyboards and pointers (`drivers/usbhid`).
+- **What's next.** Rump remains the route for mass storage and the rest.
+  The next step there is the vfiodev-backed PCI hypercalls.
+
 ---
 
 ### Sources

@@ -126,4 +126,8 @@ tries out.
 - `uinput` and evdev: done (ticket 0007).
 - The device gate, without an IOMMU: done (0008).
 - VT-d: done (0010); with it a gated device reaches only what its owner mapped.
-- First driver, USB keyboard and mouse through rump: after those (0011).
+- First driver: USB keyboards, mice and tablets (`drivers/usbhid`, our
+  own small xHCI + HID; 0011). Killed and restarted while the system runs,
+  and confined by VT-d when there is one. NetBSD's USB stack through rump
+  builds and boots as a process too (the rump spike in 0011), the route
+  to the rest of USB.

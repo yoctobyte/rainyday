@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Gibux userland USB check (ticket 0011): drivers/usbhid drives QEMU's xHCI
+# through the device gate, with a USB keyboard and tablet on it; user/inputtest
+# finds them in /dev/input and sees a key, motion and a click (sent through
+# QMP). The driver is then killed (SIGKILL) and started again, and the same
+# check runs once more; at the end SIGTERM stops it cleanly.
+#   tools/usbtest.sh KERNEL.elf BUSYBOX [QEMU ARGS...]
+# make -C drivers first. BUSYBOX needs kill and sleep.
+#   IOMMU=1    q35 with an Intel IOMMU (the driver confined to its own memory)
+#   HOTPLUG=1  also unplug the tablet and plug a new one in, under the first driver
+#   KEEP=1     keep the work directory (console log in it)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$(realpath "$1") bb=$2
+shift 2
+drv=$here/../drivers/build/usbhid
+[[ -x $drv ]] || { echo "usbtest: no $drv (make -C drivers)"; exit 1; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-usb.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
+gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
+cat > "$work/run.sh" <<'EOF'
+#!/bin/ash
+cd /
+/bin/usbhid -v &
+D=$!
+/bin/inputtest usb
+true # HOTPLUG-SLEEP
+kill -9 $D
+wait $D
+echo "usbtest: driver killed"
+/bin/usbhid -v &
+D=$!
+/bin/inputtest usb
+kill $D
+wait $D
+echo "usbtest: driver stopped ($?)"
+echo USB-DONE
+EOF
+[[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" >/dev/null
+machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
+[[ -n ${IOMMU:-} ]] && machine=(-machine q35,i8042=off -device intel-iommu,intremap=off)
+timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
+  -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
+  -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab \
+  -append "vfio-pci.ids=1b36:000d" "$@" </dev/null >/dev/null 2>&1 &
+python3 -I - "$work" <<'EOF'
+import socket, sys, time, json, os
+w = sys.argv[1]
+def log():
+    try: return open(w + '/console', 'rb').read()
+    except FileNotFoundError: return b''
+for _ in range(100):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.connect(w + '/qmp'); break
+    except OSError: time.sleep(0.1)
+f = s.makefile('rw')
+f.readline()
+def cmd(c, **a):
+    if b'USB-DONE' in log(): return {}
+    f.write(json.dumps({'execute': c, 'arguments': a} if a else {'execute': c}) + '\n'); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if 'return' in r or 'error' in r: return r
+cmd('qmp_capabilities')
+def ev(*e): cmd('input-send-event', events=list(e))
+for rnd in (1, 2):
+    for _ in range(600):
+        if log().count(b'inputtest: ready') >= rnd or b'USB-DONE' in log(): break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    ev({'type': 'key', 'data': {'down': True, 'key': {'type': 'qcode', 'data': 'a'}}}); time.sleep(0.2)
+    ev({'type': 'key', 'data': {'down': False, 'key': {'type': 'qcode', 'data': 'a'}}}); time.sleep(0.2)
+    ev({'type': 'abs', 'data': {'axis': 'x', 'value': 10000}}, {'type': 'abs', 'data': {'axis': 'y', 'value': 20000}}); time.sleep(0.2)
+    ev({'type': 'btn', 'data': {'down': True, 'button': 'left'}}); time.sleep(0.2)
+    ev({'type': 'btn', 'data': {'down': False, 'button': 'left'}}); time.sleep(0.2)
+    if rnd == 1 and os.environ.get('HOTPLUG'):
+        time.sleep(1); cmd('device_del', id='utab'); time.sleep(1.5)
+        cmd('device_add', driver='usb-tablet', bus='xhci.0', id='utab2'); time.sleep(1.5)
+for _ in range(200):
+    if b'USB-DONE' in log(): break
+    time.sleep(0.1)
+cmd('quit')
+EOF
+wait
+grep -aE 'usbhid|usbtest|inputtest|vfio|panic|trap|FAIL|USB-DONE' "$work/console" | grep -avE 'field page|ep [0-9]+:'
+ok=$(grep -ac 'inputtest: ok' "$work/console")
+gone=$(grep -ac 'usbhid: port [0-9]*: gone' "$work/console")
+want_gone=2; [[ -n ${HOTPLUG:-} ]] && want_gone=3
+if [[ $ok == 2 ]] && grep -aq 'driver stopped (0)' "$work/console" && [[ $gone -ge $want_gone ]]; then
+  echo "usbtest: PASS"
+else
+  echo "usbtest: FAIL (inputtest ok $ok/2, devices removed $gone/$want_gone)"; exit 1
+fi
