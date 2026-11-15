@@ -123,11 +123,21 @@ static int reserved(int bus, int dev, int fn, uint32_t id)
     return 0;
 }
 
-/* the nth device reserved for the gate, in bus order */
-int pci_find_reserved(int nth, struct pci_dev *out)
+/* The functions there are, found once (Linux enumerates the bus once
+   too): every lookup used to walk all 256 buses by configuration space,
+   and in a virtual machine each read traps; e1000 alone, asking for each
+   of its 47 models, took 14 s of every boot. A device whose header says
+   it has one function is taken at function 0 only, since some answer at
+   every function number. */
+#define NFUNC 256
+static struct { uint8_t bus, dev, fn; uint32_t id, cls; } funcs[NFUNC];
+static int nfuncs = -1;
+
+static void scan(void)
 {
-    if (!pci_present() || !nreserved)
-        return -1;
+    if (nfuncs >= 0)
+        return;
+    nfuncs = 0;
     for (int bus = 0; bus < 256; bus++)
         for (int dev = 0; dev < 32; dev++)
             for (int fn = 0; fn < 8; fn++) {
@@ -137,11 +147,31 @@ int pci_find_reserved(int nth, struct pci_dev *out)
                         break;
                     continue;
                 }
-                if (reserved(bus, dev, fn, id) && nth-- == 0) {
-                    fill(out, bus, dev, fn, id);
-                    return 0;
+                if (nfuncs < NFUNC) {
+                    funcs[nfuncs].bus = (uint8_t)bus;
+                    funcs[nfuncs].dev = (uint8_t)dev;
+                    funcs[nfuncs].fn = (uint8_t)fn;
+                    funcs[nfuncs].id = id;
+                    funcs[nfuncs].cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
+                    nfuncs++;
                 }
+                if (fn == 0 && !(pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0x0C) & 0x800000u))
+                    break;              /* (header type bit 7 clear: a single function) */
             }
+}
+
+#define EACH_FUNC(i) for (int i = (scan(), 0); i < nfuncs; i++)
+
+/* the nth device reserved for the gate, in bus order */
+int pci_find_reserved(int nth, struct pci_dev *out)
+{
+    if (!pci_present() || !nreserved)
+        return -1;
+    EACH_FUNC(i)
+        if (reserved(funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id) && nth-- == 0) {
+            fill(out, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+            return 0;
+        }
     return -1;
 }
 
@@ -152,22 +182,11 @@ int pci_nth(int nth, struct pci_dev *out)
 {
     if (!pci_present())
         return -1;
-    for (int bus = 0; bus < 256; bus++)
-        for (int dev = 0; dev < 32; dev++)
-            for (int fn = 0; fn < 8; fn++) {
-                uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
-                if ((id & 0xFFFF) == 0xFFFF) {
-                    if (fn == 0)
-                        break;
-                    continue;
-                }
-                if (nth-- == 0) {
-                    fill(out, bus, dev, fn, id);
-                    return 0;
-                }
-                if (fn == 0 && !(pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0x0C) & 0x800000u))
-                    break;              /* (header type bit 7 clear: a single function) */
-            }
+    EACH_FUNC(i)
+        if (nth-- == 0) {
+            fill(out, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+            return 0;
+        }
     return -1;
 }
 
@@ -221,21 +240,12 @@ int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out)
 {
     if (!pci_present())
         return -1;
-    for (int bus = 0; bus < 256; bus++)
-        for (int dev = 0; dev < 32; dev++)
-            for (int fn = 0; fn < 8; fn++) {
-                uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
-                if ((id & 0xFFFF) == 0xFFFF) {
-                    if (fn == 0)
-                        break;
-                    continue;
-                }
-                uint32_t cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
-                if (cls == class_code && !reserved(bus, dev, fn, id) && nth-- == 0) {
-                    fill(out, bus, dev, fn, id);
-                    return 0;
-                }
-            }
+    EACH_FUNC(i)
+        if (funcs[i].cls == class_code && !reserved(funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id) &&
+            nth-- == 0) {
+            fill(out, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+            return 0;
+        }
     return -1;
 }
 
@@ -244,20 +254,14 @@ int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
 {
     if (!pci_present())
         return -1;
-    for (int bus = 0; bus < 256; bus++)
-        for (int dev = 0; dev < 32; dev++)
-            for (int fn = 0; fn < 8; fn++) {
-                uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
-                if ((id & 0xFFFF) == 0xFFFF) {
-                    if (fn == 0)
-                        break;          /* no device: no functions */
-                    continue;
-                }
-                if ((id & 0xFFFF) == vendor && (id >> 16) == device && !reserved(bus, dev, fn, id) && nth-- == 0) {
-                    fill(out, bus, dev, fn, id);
-                    return 0;
-                }
-            }
+    EACH_FUNC(i) {
+        uint32_t id = funcs[i].id;
+        if ((id & 0xFFFF) == vendor && (id >> 16) == device &&
+            !reserved(funcs[i].bus, funcs[i].dev, funcs[i].fn, id) && nth-- == 0) {
+            fill(out, funcs[i].bus, funcs[i].dev, funcs[i].fn, id);
+            return 0;
+        }
+    }
     return -1;
 }
 
