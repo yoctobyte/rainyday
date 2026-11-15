@@ -141,8 +141,10 @@ int virtio_blk_init(void)
 {
     struct pci_dev d;
     for (int i = 0; nvd < NVD && vio_find(2, i, &d) == 0; i++)
-        if (vio_open(&vds[nvd].vio, &d) == 0 && vd_init(&vds[nvd], nvd) == 0)
+        if (vio_open(&vds[nvd].vio, &d) == 0 && vd_init(&vds[nvd], nvd) == 0) {
+            pci_claim(&d, "virtio-pci");
             nvd++;
+        }
     for (int i = 0; nvd < NVD && vio_open_mmio(&vds[nvd].vio, 2, i) == 0; i++)
         if (vd_init(&vds[nvd], nvd) == 0)
             nvd++;

@@ -3,8 +3,9 @@
    "uevent" (what mdev -s reads to make /dev), and links to it from
    /sys/class/<class>, /sys/block and /sys/dev/{block,char}/MAJ:MIN; the
    network interfaces with their address, MTU, state and counters; the
-   disk's size; the one CPU. Read-only; values that change are made when
-   read. */
+   disk's size; the one CPU; the PCI functions (/sys/bus/pci/devices, what
+   lspci reads: ids, class, and the driver that took each). Read-only;
+   values that change are made when read. */
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
@@ -15,6 +16,7 @@
 #include "../lib/string.h"
 #include "../errno.h"
 #include "../dev/blk.h"
+#include "../dev/pci.h"
 #include "../net/net.h"
 #include "asm/rtc.h"
 #include "asm/smp.h"
@@ -270,6 +272,54 @@ static void net_if(const char *name, int which, int index, const uint8_t *mac)
     mklink(p, t);
 }
 
+/* a PCI function's files: arg = its place in bus order (pci_nth) * 8 + which */
+enum { PCI_UEVENT, PCI_VENDOR, PCI_DEVICE, PCI_CLASS_FILE, PCI_SUBVENDOR, PCI_SUBDEVICE, PCI_FILES };
+
+static long gen_pci(struct inode *ip, char *buf, size_t n)
+{
+    struct pci_dev d;
+    if (pci_nth(ip->arg / 8, &d) < 0)
+        return 0;
+    uint32_t cls = pci_read32(&d, 0x08) >> 8, sub = pci_read32(&d, 0x2C);
+    int k = 0;
+    switch (ip->arg % 8) {
+    case PCI_UEVENT: {
+        const char *drv = pci_driver(&d);
+        k = ksnprintf(buf, n, "%s%s%sPCI_CLASS=%X\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\n"
+                      "PCI_SLOT_NAME=0000:%02x:%02x.%x\n", drv ? "DRIVER=" : "", drv ? drv : "", drv ? "\n" : "",
+                      cls, d.vendor, d.device, sub & 0xFFFF, sub >> 16, d.bus, d.dev, d.fn);
+        break;
+    }
+    case PCI_VENDOR: k = ksnprintf(buf, n, "0x%04x\n", d.vendor); break;
+    case PCI_DEVICE: k = ksnprintf(buf, n, "0x%04x\n", d.device); break;
+    case PCI_CLASS_FILE: k = ksnprintf(buf, n, "0x%06x\n", cls); break;
+    case PCI_SUBVENDOR: k = ksnprintf(buf, n, "0x%04x\n", sub & 0xFFFF); break;
+    case PCI_SUBDEVICE: k = ksnprintf(buf, n, "0x%04x\n", sub >> 16); break;
+    }
+    return k < (int)n ? k : (long)n;
+}
+
+static void pci_functions(void)
+{
+    static const char *const files[PCI_FILES] = { "uevent", "vendor", "device", "class", "subsystem_vendor",
+                                                  "subsystem_device" };
+    struct pci_dev d;
+    mkdirs("bus/pci/devices");
+    for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++) {
+        char slot[16], dir[64], p[96], t[96];
+        ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
+        ksnprintf(dir, sizeof dir, "devices/pci0000:00/%s", slot);
+        mkdirs(dir);
+        for (int k = 0; k < PCI_FILES; k++) {
+            ksnprintf(p, sizeof p, "%s/%s", dir, files[k]);
+            gen_file(p, gen_pci, i * 8 + k);
+        }
+        ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
+        ksnprintf(t, sizeof t, "../../../%s", dir);
+        mklink(p, t);
+    }
+}
+
 /* node0/meminfo: the node is all the memory there is */
 static long gen_node_meminfo(struct inode *ip, char *buf, size_t n)
 {
@@ -316,6 +366,7 @@ void sysfs_init(void)
     text("devices/system/node/node0/distance", "10\n");
     gen_file("devices/system/node/node0/meminfo", gen_node_meminfo, 0);
     mklink("devices/system/cpu/cpu0/node0", "../../node/node0");
+    pci_functions();
     text("kernel/uevent_helper", "\n");
     text("power/state", "\n");
 

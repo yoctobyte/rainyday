@@ -145,6 +145,62 @@ int pci_find_reserved(int nth, struct pci_dev *out)
     return -1;
 }
 
+/* the nth (from 0) function there is, any kind, in bus order (a device
+   whose header says it has one function: only that one, since some
+   answer at every function number) */
+int pci_nth(int nth, struct pci_dev *out)
+{
+    if (!pci_present())
+        return -1;
+    for (int bus = 0; bus < 256; bus++)
+        for (int dev = 0; dev < 32; dev++)
+            for (int fn = 0; fn < 8; fn++) {
+                uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
+                if ((id & 0xFFFF) == 0xFFFF) {
+                    if (fn == 0)
+                        break;
+                    continue;
+                }
+                if (nth-- == 0) {
+                    fill(out, bus, dev, fn, id);
+                    return 0;
+                }
+                if (fn == 0 && !(pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0x0C) & 0x800000u))
+                    break;              /* (header type bit 7 clear: a single function) */
+            }
+    return -1;
+}
+
+/* which driver took a device: the kernel's (pci_claim), or the gate's */
+#define NCLAIM 64
+static struct { uint8_t bus, dev, fn; const char *driver; } claims[NCLAIM];
+static int nclaims;
+
+void pci_claim(const struct pci_dev *d, const char *driver)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].bus == d->bus && claims[i].dev == d->dev && claims[i].fn == d->fn) {
+            claims[i].driver = driver;
+            return;
+        }
+    if (nclaims < NCLAIM) {
+        claims[nclaims].bus = d->bus;
+        claims[nclaims].dev = d->dev;
+        claims[nclaims].fn = d->fn;
+        claims[nclaims++].driver = driver;
+    }
+}
+
+const char *pci_driver(const struct pci_dev *d)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].bus == d->bus && claims[i].dev == d->dev && claims[i].fn == d->fn)
+            return claims[i].driver;
+    if (reserved(d->bus, d->dev, d->fn, (uint32_t)d->vendor | (uint32_t)d->device << 16))
+        return "vfio-pci";
+    return 0;
+}
+
 int pci_find(uint16_t vendor, uint16_t device, struct pci_dev *out)
 {
     return pci_find_nth(vendor, device, 0, out);

@@ -108,8 +108,11 @@ static int virtio_send(const void *frame, size_t len)
 int virtio_net_init(void)
 {
     struct pci_dev d;
-    if ((vio_find(1, 0, &d) < 0 || vio_open(&vio, &d) < 0) && vio_open_mmio(&vio, 1, 0) < 0)
+    int pci = vio_find(1, 0, &d) == 0 && vio_open(&vio, &d) == 0;
+    if (!pci && vio_open_mmio(&vio, 1, 0) < 0)
         return -1;
+    if (pci)
+        pci_claim(&d, "virtio-pci");
     int64_t features = vio_negotiate(&vio, F_MAC | F_ANY_LAYOUT);
     if (features < 0) {
         kprintf("virtio-net: the device refused the features\n");

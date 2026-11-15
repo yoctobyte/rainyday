@@ -313,6 +313,7 @@ static void controller(struct pci_dev *d)
     wr(hba, GHC, rd(hba, GHC) | GHC_IE);
     for (int i = first; i < nsd; i++)
         sds[i].irq = 1;
+    pci_claim(d, "ahci");
     kprintf("gibux: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
 }
 

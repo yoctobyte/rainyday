@@ -412,7 +412,9 @@ int e1000_init(void)
 {
     struct pci_dev d;
     for (unsigned i = 0; i < sizeof models / sizeof models[0]; i++)
-        if (pci_find(INTEL, models[i], &d) == 0 && card(&d) == 0)
+        if (pci_find(INTEL, models[i], &d) == 0 && card(&d) == 0) {
+            pci_claim(&d, "e1000");
             return 0;
+        }
     return -1;
 }

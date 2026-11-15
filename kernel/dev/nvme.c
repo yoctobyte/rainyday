@@ -361,6 +361,7 @@ static void controller(struct pci_dev *d)
         admin(c, A_CREATE_SQ, 0, (QSIZE - 1) << 16 | 1, 1u << 16 | 1, dma_addr(c->iosq)) < 0)
         goto dead;
     int ci = nctrl++;
+    pci_claim(d, "nvme");
     int first = nns;
     namespaces(c, ci);
     if (nns == first)

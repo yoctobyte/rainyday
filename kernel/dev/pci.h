@@ -31,6 +31,9 @@ int pci_reserve_ids(const char *s);              /* vfio-pci.ids=: kept for the 
 int pci_find_reserved(int nth, struct pci_dev *out);
 uint64_t pci_bar_size(const struct pci_dev *d, int n);   /* 0: none */
 int pci_flr(const struct pci_dev *d);            /* function-level reset begun; -1: cannot */
+int pci_nth(int nth, struct pci_dev *out);       /* any function, in bus order */
+void pci_claim(const struct pci_dev *d, const char *driver);   /* a kernel driver took it */
+const char *pci_driver(const struct pci_dev *d); /* its driver's name ("vfio-pci": the gate's); 0: none */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -51,6 +54,9 @@ static inline int pci_reserve_ids(const char *s) { (void)s; return -1; }
 static inline int pci_find_reserved(int nth, struct pci_dev *out) { (void)nth; (void)out; return -1; }
 static inline uint64_t pci_bar_size(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
 static inline int pci_flr(const struct pci_dev *d) { (void)d; return -1; }
+static inline int pci_nth(int nth, struct pci_dev *out) { (void)nth; (void)out; return -1; }
+static inline void pci_claim(const struct pci_dev *d, const char *driver) { (void)d; (void)driver; }
+static inline const char *pci_driver(const struct pci_dev *d) { (void)d; return 0; }
 #endif
 
 #endif
