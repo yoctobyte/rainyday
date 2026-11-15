@@ -211,6 +211,10 @@ s_acpi() {
     done
     VMM=ch tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "ACPI on cloud-hypervisor (hardware-reduced: the GED's power button, soft off) $k" "$work/a.log" '^acpitest: ok'
+    for fw in bios uefi; do
+      FW=$fw timeout 400 nice tools/netboottest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "network boot by PXE ($fw), a machine told by its MAC $k" "$work/a.log" 'netboottest: PASS'
+    done
   done
 }
 s_usb() {
