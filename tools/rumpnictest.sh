@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# NetBSD's driver for a network card, as a process: drivers/rumpnic (a rump
+# kernel with wm or pcn) takes QEMU's card through the device gate and
+# bridges it to a TAP, tun0. Gibux then configures tun0 by DHCP, pings
+# QEMU's gateway and fetches a file from the host through it.
+#   tools/rumpnictest.sh KERNEL.elf BUSYBOX [RUMPNIC]
+#   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
+#   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=$1 bb=$2 rn=${3:-$here/../drivers/build/rumpnic}
+nic=${NIC:-e1000}
+case $nic in
+  e1000) id=8086:100e ;; e1000e) id=8086:10d3 ;; igb) id=8086:10c9 ;; pcnet) id=1022:2000 ;;
+  *) echo "rumpnictest: no such NIC $nic" >&2; exit 2 ;;
+esac
+work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-rnic.XXXXXX")
+mkdir -p "$work/www"
+head -c 300000 /dev/urandom > "$work/www/blob"
+sum=$(md5sum < "$work/www/blob" | cut -d' ' -f1)
+port=$((20000 + RANDOM % 20000))
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$work/www" > "$work/http.log" 2>&1 &
+http=$!
+trap 'kill $http 2>/dev/null; [[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
+cat > "$work/dhcp.sh" <<'EOF'
+#!/bin/sh
+case $1 in
+  bound|renew)
+    ip addr add "$ip/${mask:-24}" dev "$interface" && echo "rnic: $interface got $ip/${mask:-24}"
+    [ -n "$router" ] && ip route add default via "${router%% *}" dev "$interface" ;;
+esac
+EOF
+cat > "$work/run.sh" <<EOF
+#!/bin/sh
+exec </dev/console >/dev/console 2>&1
+mkdir -p /proc /sys /tmp
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+ip link set lo up
+echo "rnic: gate \$(ls /dev/vfio | tr '\n' ' ')"
+/bin/rumpnic -v > /tmp/rn.log 2>&1 &
+i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
+sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -40
+ip link set tun0 up
+udhcpc -i tun0 -n -q -t 8 -s /bin/dhcp.sh 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\|sending\|selecting\|lease\)"
+ping -c 3 -W 2 10.0.2.2 | grep -q ' 0% packet loss' && echo "rnic: ping ok"
+wget -q -O /tmp/b http://10.0.2.2:$port/blob && echo "rnic: fetched \$(md5sum < /tmp/b | cut -d' ' -f1)"
+ip -o link | sed "s/^/rnic: link /"
+grep tun0 /proc/net/dev | sed "s/^ */rnic: dev /"
+sed "s/^/rnic: late: /" /tmp/rn.log | tail -15
+echo RNIC-DONE
+poweroff -f
+EOF
+chmod 755 "$work/run.sh" "$work/dhcp.sh"
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/dhcp.sh=$work/dhcp.sh" "bin/rumpnic=$rn" >/dev/null
+machine=(-machine q35)
+[[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
+timeout 180 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -m 512M -kernel "$kernel" \
+  -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot \
+  -netdev user,id=n0 -device "$nic,netdev=n0" -append "vfio-pci.ids=$id" </dev/null >/dev/null 2>&1
+tr -d '\r' < "$work/console" > "$work/out"
+c=$work/out
+grep -a '^rnic:' "$c"
+ok=1
+need() { grep -aq "$1" "$c" || { echo "rumpnictest: missing: $1"; ok=0; }; }
+need '^rnic: rumpnic: [a-z]*0 (.*) bridged to tun0$'
+need '^rnic: tun0 got 10\.0\.2\.'
+need '^rnic: ping ok$'
+need "^rnic: fetched $sum\$"
+grep -aq '^RNIC-DONE' "$c" || { echo "rumpnictest: did not finish"; ok=0; }
+if [[ $ok == 1 ]]; then echo "rumpnictest: PASS"; else echo "rumpnictest: FAIL"; exit 1; fi

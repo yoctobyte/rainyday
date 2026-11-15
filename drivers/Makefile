@@ -32,10 +32,31 @@ $(OUT)/vfiodev_test: $(TEST_SRC) lib/vfiodev.h
 	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(TEST_SRC)
 endif
 
+# rumpnic: NetBSD's wm and pcn in a rump kernel (drivers/rumpnic), with gcc
+# for now, and only when RUMP= names a buildrump.sh obj directory with
+# those components built (see docs/rump-nic.md); rumpnic's own hypercalls
+# (PCI over vfiodev, the kernel's memory) come before librumpuser.
+RUMP_LIBS := sys/rump/dev/lib/libpci_if_wm/librumpdev_pci_if_wm.a sys/rump/dev/lib/libpci_if_pcn/librumpdev_pci_if_pcn.a \
+	sys/rump/dev/lib/libmiiphy/librumpdev_miiphy.a sys/rump/dev/lib/libpci/librumpdev_pci.a \
+	sys/rump/net/lib/libbridge/librumpnet_bridge.a sys/rump/net/lib/libvirtif/librumpnet_virtif.a \
+	sys/rump/net/lib/liblocal/librumpnet_local.a sys/rump/net/lib/libnetinet/librumpnet_netinet.a \
+	sys/rump/net/lib/libnet/librumpnet_net.a \
+	lib/librumpnet/librumpnet.a lib/librumpdev/librumpdev.a sys/rump/fs/lib/libnofifovfs/librumpvfs_nofifofs.a \
+	lib/librumpvfs/librumpvfs.a lib/librump/librump.a
+ifdef RUMP
+ifndef PXX
+$(OUT)/rumpnic: rumpnic/rumpnic.c lib/vfiodev.c lib/vfiodev.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/vfiodev.c \
+	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMP_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
+rumpnic: $(OUT)/rumpnic
+endif
+endif
+
 all: $(OUT)/vfiodev_test $(OUT)/usbhid
 
 clean:
 	rm -r -f build build-pxx
 
-.PHONY: all clean
+.PHONY: all clean rumpnic
 .DEFAULT_GOAL := all

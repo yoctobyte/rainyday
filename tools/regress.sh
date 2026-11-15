@@ -121,6 +121,17 @@ s_devices() {
     check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
     timeout 200 nice tools/tuntest.sh "$(kname "$k")" /bin/busybox > "$work/t.log" 2>&1
     check "TUN and TAP made by a process, ping through each $k" "$work/t.log" 'tuntest: PASS'
+    # NetBSD's wm and pcn as a process (drivers/rumpnic: built only with a
+    # rump build, make -C drivers RUMP=..., docs/rump-nic.md)
+    if [[ -x drivers/build/rumpnic ]]; then
+      for v in e1000:- igb:- pcnet:- e1000:1; do
+        nic=${v%:*} io=${v#*:}; [[ $io == - ]] && io=
+        NIC=$nic IOMMU=$io timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" /bin/busybox > "$work/r.log" 2>&1
+        check "NetBSD's driver for $nic as a process (IOMMU=${io:-none}) $k" "$work/r.log" 'rumpnictest: PASS'
+      done
+    else
+      echo "regress: rumpnic not built (no rump build): skipped"
+    fi
     for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1

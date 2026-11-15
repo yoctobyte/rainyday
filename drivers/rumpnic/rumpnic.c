@@ -1,0 +1,381 @@
+/* rumpnic: a PCI network card driven by NetBSD's own driver for it (wm:
+   Intel 8254x/8257x/82580/I21x, pcn: AMD PCnet), in a rump kernel, as a
+   process over the device gate. The card's frames reach Gibux through a
+   TAP interface: in the rump kernel, the card's interface (wm0) and a
+   virt0 are members of one bridge, and virt0 is a TAP that rump's virtif
+   makes through Gibux's /dev/net/tun (named tun0 there). Gibux then uses
+   that interface like any other: DHCP, addresses, routes.
+     rumpnic [-v] [GROUP]
+   GROUP: /dev/vfio/N or noiommu-N; default: the first network card there.
+
+   The host side of rump is ours here, as far as the card needs it: its
+   PCI hypercalls (rumpcomp_pci_*: configuration space, BARs, interrupts,
+   DMA memory) over vfiodev, and the rump kernel's memory (rumpuser_malloc
+   and friends): rump's drivers give the card the bus address of any
+   kernel memory (an mbuf's), so all of it is the gate's DMA memory. The
+   rest of rumpuser is NetBSD's librumpuser. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <errno.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <signal.h>
+#include <execinfo.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>   /* (the host types rump_syscalls.h names) */
+#include <rump/rump.h>
+#include <rump/rump_syscalls.h>
+#include <rump/rumpuser_component.h>
+#include "../lib/vfiodev.h"
+
+static struct vfiodev *gate;
+static int verbose;
+
+/* ---- the rump kernel's memory: the gate's DMA memory ---- */
+
+#define DMA_MAX (2u << 20)              /* (vfiodev's largest piece) */
+
+int rumpuser_malloc(size_t howmuch, int alignment, void **memp)
+{
+    size_t align = alignment ? (size_t)alignment : sizeof(void *);
+    void *p = howmuch <= DMA_MAX && align <= DMA_MAX ? vfiodev_dma_alloc(gate, howmuch, align, 0, 0) : 0;
+    if (!p) {
+        fprintf(stderr, "rumpnic: no DMA memory for %zu bytes (aligned %zu)\n", howmuch, align);
+        return ENOMEM;
+    }
+    *memp = p;
+    return 0;
+}
+
+void rumpuser_free(void *ptr, size_t size)
+{
+    vfiodev_dma_free(gate, ptr, size);
+}
+
+int rumpuser_anonmmap(void *prefaddr, size_t size, int alignbit, int exec, void **memp)
+{
+    (void)alignbit;                     /* (as librumpuser on a host without MAP_ALIGNED) */
+    void *m = mmap(prefaddr, size, PROT_READ | PROT_WRITE | (exec ? PROT_EXEC : 0),
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED)
+        return errno;
+    *memp = m;
+    return 0;
+}
+
+void rumpuser_unmap(void *addr, size_t len)
+{
+    munmap(addr, len);
+}
+
+/* ---- PCI: the one gated card, as bus 0, device 0, function 0 ---- */
+
+struct rumpcomp_pci_dmaseg {
+    unsigned long ds_pa, ds_len, ds_vacookie;
+};
+
+static int ours(unsigned bus, unsigned dev, unsigned fun) { return bus == 0 && dev == 0 && fun == 0; }
+
+int rumpcomp_pci_confread(unsigned bus, unsigned dev, unsigned fun, int reg, unsigned int *v)
+{
+    *v = ours(bus, dev, fun) ? vfiodev_cfg_read32(gate, reg) : 0xFFFFFFFFu;
+    return 0;
+}
+
+int rumpcomp_pci_confwrite(unsigned bus, unsigned dev, unsigned fun, int reg, unsigned int v)
+{
+    if (ours(bus, dev, fun))
+        vfiodev_cfg_write32(gate, reg, v);
+    return 0;
+}
+
+/* a BAR, by the address the driver read from it */
+void *rumpcomp_pci_map(unsigned long addr, unsigned long len)
+{
+    uint64_t off, size;
+    int n = vfiodev_bar_of(gate, addr, &off);
+    volatile uint8_t *b = n < 0 ? 0 : vfiodev_bar(gate, n, &size);
+    if (!b || off + len > size) {
+        fprintf(stderr, "rumpnic: no BAR at %#lx (%lu bytes): BAR %d, offset %#lx, size %#lx\n", addr, len,
+                n, (unsigned long)(n < 0 ? 0 : off), (unsigned long)(b ? size : 0));
+        return 0;
+    }
+    return (void *)(b + off);
+}
+
+static int (*irq_handler)(void *);
+static void *irq_arg;
+
+int rumpcomp_pci_irq_map(unsigned bus, unsigned dev, unsigned fun, int line, unsigned cookie)
+{
+    (void)line;
+    (void)cookie;
+    return ours(bus, dev, fun) ? 0 : ENXIO;
+}
+
+/* the interrupt thread: each time the card interrupts, its handler, in
+   the rump kernel */
+static void *irq_thread(void *unused)
+{
+    (void)unused;
+    int fd = vfiodev_irq(gate, 0);
+    if (fd < 0) {
+        fprintf(stderr, "rumpnic: the card's interrupt: %s\n", strerror(errno));
+        return 0;
+    }
+    rumpuser_component_kthread();
+    for (;;) {
+        uint64_t n;
+        if (read(fd, &n, sizeof n) != (ssize_t)sizeof n) {
+            if (errno == EINTR)
+                continue;
+            fprintf(stderr, "rumpnic: interrupt: %s\n", strerror(errno));
+            return 0;
+        }
+        rumpuser_component_schedule(0);
+        irq_handler(irq_arg);
+        rumpuser_component_unschedule();
+        vfiodev_irq_done(gate, 0);
+    }
+}
+
+void *rumpcomp_pci_irq_establish(unsigned cookie, int (*handler)(void *), void *arg)
+{
+    (void)cookie;
+    if (irq_handler)
+        return 0;                       /* (one card, one vector) */
+    irq_handler = handler;
+    irq_arg = arg;
+    pthread_t t;
+    if (pthread_create(&t, 0, irq_thread, 0) != 0)
+        return 0;
+    return (void *)irq_handler;
+}
+
+int rumpcomp_pci_dmalloc(size_t size, size_t align, unsigned long *pap, unsigned long *vap)
+{
+    uint64_t bus;
+    void *va = size <= DMA_MAX && align <= DMA_MAX ? vfiodev_dma_alloc(gate, size, align ? align : 8, 0, &bus) : 0;
+    if (!va)
+        return ENOMEM;
+    *pap = (unsigned long)bus;
+    *vap = (unsigned long)va;
+    return 0;
+}
+
+void rumpcomp_pci_dmafree(unsigned long vacookie, size_t size)
+{
+    vfiodev_dma_free(gate, (void *)vacookie, size);
+}
+
+int rumpcomp_pci_dmamem_map(struct rumpcomp_pci_dmaseg *segs, size_t nseg, size_t totlen, void **vap)
+{
+    (void)totlen;
+    if (nseg != 1)
+        return EOPNOTSUPP;              /* (every allocation is one piece) */
+    *vap = (void *)segs[0].ds_vacookie;
+    return 0;
+}
+
+unsigned long rumpcomp_pci_virt_to_mach(void *va)
+{
+    uint64_t bus = vfiodev_dma_bus(gate, va);
+    if (!bus)
+        fprintf(stderr, "rumpnic: %p is not DMA memory\n", va);
+    return (unsigned long)bus;
+}
+
+/* ---- the interfaces in the rump kernel: NetBSD's ioctls ---- */
+
+/* NetBSD's struct ifreq (amd64: the name, then a union as large as a
+   sockaddr_storage), struct ifdrv and the bridge's struct ifbreq; the
+   ioctl numbers are NetBSD's _IOW('i', n, type) */
+struct nb_ifreq {
+    char name[16];
+    union {
+        short flags;
+        uint8_t space[128];
+    } u;
+};
+struct nb_ifdrv {
+    char name[16];
+    unsigned long cmd;
+    size_t len;
+    void *data;
+};
+struct nb_ifbreq {
+    char ifsname[16];
+    uint32_t ifsflags;
+    uint8_t state, priority, path_cost, portno;
+};
+#define NB_IOW(n, size)  (0x80000000UL | ((unsigned long)(size) & 0x1FFF) << 16 | (unsigned long)'i' << 8 | (n))
+#define NB_IOWR(n, size) (0xC0000000UL | ((unsigned long)(size) & 0x1FFF) << 16 | (unsigned long)'i' << 8 | (n))
+#define NB_SIOCSIFFLAGS  NB_IOW(16, sizeof(struct nb_ifreq))
+#define NB_SIOCGIFFLAGS  NB_IOWR(17, sizeof(struct nb_ifreq))
+#define NB_SIOCIFCREATE  NB_IOW(122, sizeof(struct nb_ifreq))
+#define NB_SIOCSDRVSPEC  NB_IOW(123, sizeof(struct nb_ifdrv))
+#define NB_IFF_UP        0x0001
+#define NB_AF_LOCAL      1
+#define NB_SOCK_DGRAM    2
+#define NB_BRDGADD       0
+
+static int sock;
+
+static int if_flags(const char *name, short *flags)
+{
+    struct nb_ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.name, sizeof r.name, "%s", name);
+    if (rump_sys_ioctl(sock, NB_SIOCGIFFLAGS, &r) < 0)
+        return -1;
+    *flags = r.u.flags;
+    return 0;
+}
+
+static int if_up(const char *name)
+{
+    short f;
+    if (if_flags(name, &f) < 0)
+        return -1;
+    struct nb_ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.name, sizeof r.name, "%s", name);
+    r.u.flags = (short)(f | NB_IFF_UP);
+    return rump_sys_ioctl(sock, NB_SIOCSIFFLAGS, &r);
+}
+
+static int if_create(const char *name)
+{
+    struct nb_ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.name, sizeof r.name, "%s", name);
+    return rump_sys_ioctl(sock, NB_SIOCIFCREATE, &r);
+}
+
+static int bridge_add(const char *bridge, const char *member)
+{
+    struct nb_ifbreq b;
+    memset(&b, 0, sizeof b);
+    snprintf(b.ifsname, sizeof b.ifsname, "%s", member);
+    struct nb_ifdrv d;
+    memset(&d, 0, sizeof d);
+    snprintf(d.name, sizeof d.name, "%s", bridge);
+    d.cmd = NB_BRDGADD;
+    d.len = sizeof b;
+    d.data = &b;
+    return rump_sys_ioctl(sock, NB_SIOCSDRVSPEC, &d);
+}
+
+/* ---- the card ---- */
+
+/* the first network card in /dev/vfio that we can have */
+static struct vfiodev *find_nic(const char **why)
+{
+    DIR *dir = opendir("/dev/vfio");
+    struct dirent *e;
+    struct vfiodev *d = 0;
+    *why = "no network card in /dev/vfio";
+    while (dir && !d && (e = readdir(dir))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "vfio"))
+            continue;
+        char path[300];
+        snprintf(path, sizeof path, "/dev/vfio/%s", e->d_name);
+        const char *w;
+        if (!(d = vfiodev_open(path, 0, &w))) {
+            if (verbose)
+                fprintf(stderr, "rumpnic: %s: %s: %s\n", path, w, strerror(errno));
+            continue;
+        }
+        if (vfiodev_cfg_read32(d, 0x08) >> 24 != 0x02) {    /* (class: network controller) */
+            vfiodev_close(d);
+            d = 0;
+        }
+    }
+    if (dir)
+        closedir(dir);
+    errno = d ? 0 : ENODEV;
+    return d;
+}
+
+/* a crash: where (the return addresses, for addr2line on the binary) */
+static void crashed(int sig)
+{
+    void *pc[32];
+    int n = backtrace(pc, 32);
+    char line[64];
+    int k = snprintf(line, sizeof line, "rumpnic: signal %d at:", sig);
+    write(2, line, (size_t)k);
+    for (int i = 0; i < n; i++) {
+        k = snprintf(line, sizeof line, " %p", pc[i]);
+        write(2, line, (size_t)k);
+    }
+    write(2, "\n", 1);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, 0, _IOLBF, 0);      /* (a log: each line as it comes) */
+    signal(SIGSEGV, crashed);
+    signal(SIGBUS, crashed);
+    int a = 1;
+    if (a < argc && !strcmp(argv[a], "-v")) {
+        verbose = 1;
+        a++;
+    }
+    const char *why = "";
+    gate = a < argc ? vfiodev_open(argv[a], 0, &why) : find_nic(&why);
+    if (!gate) {
+        fprintf(stderr, "rumpnic: %s: %s\n", why, strerror(errno));
+        return 1;
+    }
+    uint32_t id = vfiodev_cfg_read32(gate, 0);
+    if (vfiodev_irq_single(gate) < 0) {
+        fprintf(stderr, "rumpnic: %s has neither MSI nor its interrupt pin\n", vfiodev_name(gate));
+        return 1;
+    }
+    vfiodev_bus_master(gate, 1);        /* (the driver resets the card as it attaches) */
+    if (!getenv("RUMP_MEMLIMIT"))
+        setenv("RUMP_MEMLIMIT", "40m", 1);   /* (within the gate's DMA memory) */
+    if (!getenv("RUMP_NCPU"))
+        setenv("RUMP_NCPU", "1", 1);
+    int e = rump_init();
+    if (e) {
+        fprintf(stderr, "rumpnic: rump_init: %d\n", e);
+        return 1;
+    }
+    sock = rump_sys_socket(NB_AF_LOCAL, NB_SOCK_DGRAM, 0);
+    if (sock < 0) {
+        fprintf(stderr, "rumpnic: a socket in the rump kernel: %d\n", errno);
+        return 1;
+    }
+    static const char *const names[] = { "wm0", "pcn0" };
+    const char *nic = 0;
+    short f;
+    for (unsigned i = 0; i < sizeof names / sizeof names[0] && !nic; i++)
+        if (if_flags(names[i], &f) == 0)
+            nic = names[i];
+    if (!nic) {
+        fprintf(stderr, "rumpnic: no NetBSD driver took %s (%04x:%04x)\n", vfiodev_name(gate),
+                id & 0xFFFF, id >> 16);
+        return 1;
+    }
+    if (if_create("virt0") < 0 || if_create("bridge0") < 0 ||
+        bridge_add("bridge0", nic) < 0 || bridge_add("bridge0", "virt0") < 0 ||
+        if_up(nic) < 0 || if_up("virt0") < 0 || if_up("bridge0") < 0) {
+        fprintf(stderr, "rumpnic: bridging %s: %d\n", nic, errno);
+        return 1;
+    }
+    printf("rumpnic: %s (%04x:%04x at %s) bridged to tun0\n", nic, id & 0xFFFF, id >> 16,
+           vfiodev_name(gate));
+    fflush(stdout);
+    for (;;)
+        pause();
+}

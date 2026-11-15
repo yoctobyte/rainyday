@@ -1,6 +1,6 @@
 # 0013 Network drivers: several interfaces, TUN/TAP, NetBSD's drivers through rump
 
-State: open (2026-11-15). Steps 1 and 2 done.
+State: open (2026-11-15). Steps 1 and 2 done; step 3 works with gcc.
 
 Real machines mostly have NICs the kernel does not drive (Realtek
 8111/8168 on most consumer boards, Intel I225/I226 on newer ones), and
@@ -44,6 +44,13 @@ gcc and pxx; in regress.
    0011's spike), and a frame bridge from rump's ifnet to a TAP fd.
    First with `wm` (QEMU's e1000/e1000e/igb), `pcn` and `vioif`; built
    by gcc, then pxx (the toolchain is the main risk: docs/rump-usb.md).
+   *With gcc:* drivers/rumpnic (docs/rump-nic.md). wm (e1000, e1000e,
+   igb) and pcn (pcnet) each drive QEMU's card as a process, and Gibux's
+   own stack does DHCP, ping and a TCP fetch through it, also under the
+   IOMMU; tools/rumpnictest.sh, in regress. Found on the way and fixed:
+   the gate's BARs are virtual now (sizing works, as with Linux), and
+   vfiodev's DMA memory is aligned in its virtual address too. Open: the
+   pxx build, vioif (NetBSD-current's virtio lacks PRIuBUSSIZE in rump).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`
    (RTL8152/8153). QEMU's `usb-net` checks CDC.

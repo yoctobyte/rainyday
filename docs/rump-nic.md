@@ -1,0 +1,106 @@
+# Network cards through NetBSD's drivers: drivers/rumpnic
+
+Ticket 0013, step 3. `rumpnic` is a process that drives one PCI network
+card with NetBSD's own driver for it, in a rump kernel, over the device
+gate. So far: `wm` (Intel 8254x/8257x/82580/I21x: QEMU's e1000, e1000e and
+igb) and `pcn` (AMD PCnet).
+
+## How it fits together
+
+    Gibux stack ── tun0 (a TAP) ── /dev/net/tun ── rumpnic ─────────────────┐
+                                                   │ rump kernel:            │
+                                                   │ virt0 ─ bridge0 ─ wm0   │
+                                                   └── PCI hypercalls ── vfiodev ── the card
+
+- **The card's driver** is NetBSD's, unchanged. rump's PCI layer finds the
+  card through `rumpcomp_pci_confread` (the gated card is bus 0, device
+  0, function 0; everything else reads as absent).
+- **Its frames** leave the rump kernel through rump's `virtif`, an
+  interface whose host side is a TAP that virtif makes with Linux's
+  `TUNSETIFF` on `/dev/net/tun` (named `tun0` on the Gibux side). In the
+  rump kernel, `virt0` and the card's interface are members of one
+  `bridge0`. That is NetBSD's own bridge, which puts the card in
+  promiscuous mode. Gibux then uses `tun0` like any card: DHCP, addresses,
+  routes. Nothing in the rump kernel is ours. The interfaces are set up
+  with NetBSD's ioctls (SIOCIFCREATE, BRDGADD through SIOCSDRVSPEC,
+  SIOCSIFFLAGS) on an AF_LOCAL socket in the rump kernel. Their structs
+  and numbers are NetBSD's ABI, written out in rumpnic.c, because NetBSD's
+  headers cannot be included on a Linux-ABI host.
+- **The host side** that the card needs is rumpnic's own. The PCI
+  hypercalls (`rumpcomp_pci_*`: configuration space, BARs by their
+  address, the interrupt, DMA memory) go over vfiodev. So do **the rump
+  kernel's memory hypercalls** (`rumpuser_malloc`, `rumpuser_free`, and
+  `rumpuser_anonmmap`/`rumpuser_unmap`). rump's bus_dma gives the card the
+  bus address of any kernel memory (an mbuf's, page by page:
+  `rumpcomp_pci_virt_to_mach`), so all of the rump kernel's memory is the
+  gate's DMA memory. Without an IOMMU that is huge pages with known
+  physical addresses; with one, pieces mapped for the card. Linked before
+  librumpuser, these replace its `rumpuser_mem.o`; the rest of rumpuser
+  (threads, locks, clocks) is NetBSD's librumpuser.
+- **The interrupt.** rump's PCI knows only one interrupt per card, set up
+  as for its pin, so the gate is asked for one vector the card raises by
+  itself: MSI, else the INTx pin, never MSI-X, whose table the driver
+  would have to set up (`vfiodev_irq_single`). A thread waits on its
+  eventfd and runs the driver's handler in the rump kernel
+  (`rumpuser_component_schedule`).
+- **Alignment.** rump's pool allocator checks that its pages are aligned
+  in virtual memory, and the card that DMA addresses are aligned on the
+  bus. vfiodev maps each 2 MiB piece at a 2 MiB-aligned address (a huge
+  page without an IOMMU; with one, an aligned mapping at an aligned
+  IOVA), so one alignment holds for both.
+- **BAR sizing.** NetBSD sizes a BAR the usual way, by writing all ones
+  and reading back. Gibux's gate therefore gives its owner virtual BAR
+  registers, as Linux's vfio-pci does. A write is kept and read back
+  masked to the BAR's size, and the device stays where the kernel put it.
+  Before, the gate dropped BAR writes, so the read-back was the address,
+  and wm took 0xfeb80000's lowest bit for a 512 KiB BAR.
+- **Memory limits.** vfiodev's DMA memory is up to 64 MiB in 2 MiB
+  pieces, and rumpnic sets `RUMP_MEMLIMIT=40m` so that rump's page daemon
+  keeps within it.
+
+## Building it
+
+The rump components come from NetBSD-current, built by buildrump.sh with
+gcc (the pxx route is ticket 0011's work list, `docs/rump-pxx/`). In the
+0011 spike: NetBSD 6e3f6e42f352 (a sparse clone: the rump tree, `sys/`,
+the build tools), buildrump.sh 6cccd46. The libraries rumpnic needs, from
+the obj directory:
+
+    librump librumpdev librumpnet librumpvfs librumpuser
+    sys/rump/dev/lib: libpci libpci_if_wm libpci_if_pcn libmiiphy
+    sys/rump/net/lib: libnet libnetinet libbridge libvirtif liblocal
+    sys/rump/fs/lib:  libnofifovfs
+
+Then `make -C drivers RUMP=OBJDIR rumpnic` (OBJDIR: buildrump.sh's `-o`).
+
+Found while building:
+
+- **`-fcommon`** (in the tools' mk.conf, `BUILDRUMP_CFLAGS`):
+  librumpnet's `net_stub.c` has tentative definitions (`ifnet_list`,
+  `ifnet_pslist`, `ifnet_mtx`) that rumpnet_net's `if.c` defines again.
+  NetBSD links the components as shared libraries, where the second one
+  simply interposes; a static link needs them merged as commons, which gcc
+  10 and later no longer do by default.
+- **netinet is needed**, though the rump kernel holds no addresses. rump's
+  `ether_input` is compiled with INET, so every IPv4 frame the bridge
+  hands to its own interface goes to the IPv4 fast-forward path, whose
+  lock only netinet's `ip_init` sets up. Without netinet the first DHCP
+  broadcast from Gibux dies on a NULL mutex
+  (`ipflow_fastforward` → `mutex_enter`).
+- **virtio (vioif) does not build** in this NetBSD-current tree:
+  `dev/pci/virtio.c` and `if_vioif.c` use `PRIuBUSSIZE`, which rump's
+  machine headers do not define. So vioif waits; wm and pcn first.
+
+## Status
+
+Works, built with gcc (18 MB, static), on the gcc and the pxx kernel.
+tools/rumpnictest.sh gates QEMU's card with `vfio-pci.ids=`, gives tun0 its
+address by DHCP, pings the gateway and fetches 300 KB from the host
+through it. It passes with wm on e1000, e1000e and igb, with pcn on
+pcnet, and with wm under the IOMMU (the driver confined to its own
+memory). It is in regress when drivers/build/rumpnic was built.
+
+Not yet: built by pxx (ticket 0011's work list); vioif; MSI-X and
+several queues (rump's PCI has one interrupt); the Gibux interface named
+after the card rather than tun0; seccomp and its own user, as usbhid has;
+restarting it under init.
