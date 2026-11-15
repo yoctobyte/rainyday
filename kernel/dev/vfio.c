@@ -28,6 +28,7 @@
 #include <stdint.h>
 #include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
 #include "vfio.h"
+#include "../acpi/acpi.h"
 #include "pci.h"
 #include "iommu.h"
 #include "asm/pci.h"
@@ -214,12 +215,23 @@ static void intx_mask(struct gate *g, int masked)
     pci_write32(&g->pci, 0x04, masked ? cmd | (1u << 10) : cmd & ~(1u << 10));
 }
 
+/* the device's INTx line: ACPI's GSI for its pin, else the line the
+   firmware wrote (an ISA line) */
+static uint32_t intx_gsi(struct gate *g)
+{
+    uint32_t gsi;
+    uint8_t pin = (uint8_t)(pci_read32(&g->pci, 0x3C) >> 8);
+    if (acpi_pci_gsi(g->pci.bus, g->pci.dev, pin, &gsi) == 0)
+        return gsi;
+    return g->pci.irq && g->pci.irq < 16 ? g->pci.irq : 0;
+}
+
 static void irqs_off(struct gate *g)
 {
     if (g->irq_index < 0)
         return;
     if (g->irq_index == IRQ_INTX) {
-        irq_unregister_arg(g->pci.irq, intx_fire, g);
+        irq_unregister_pci(intx_gsi(g), intx_fire, g);
         intx_mask(g, 1);
         slot_release(g, 0);
         g->irq_index = -1;
@@ -301,7 +313,7 @@ static int slot_set(struct gate *g, int i, struct file *ev)
 static int irq_count(struct gate *g, int index)
 {
     if (index == IRQ_INTX)                      /* a pin, and a line the firmware gave it */
-        return (pci_read32(&g->pci, 0x3C) >> 8 & 0xFF) && g->pci.irq && g->pci.irq < 16 ? 1 : 0;
+        return (pci_read32(&g->pci, 0x3C) >> 8 & 0xFF) && intx_gsi(g) ? 1 : 0;
     if (index == IRQ_MSI)
         return g->msi_cap ? 1 : 0;
     if (index == IRQ_MSIX)
@@ -381,7 +393,7 @@ static long set_irqs(struct gate *g, unsigned long arg)
         }
         g->slot[0].g = g;
         g->slot[0].trigger = ev;
-        if (irq_register_arg(g->pci.irq, intx_fire, g) < 0) {
+        if (irq_register_pci(intx_gsi(g), 0, intx_fire, g) < 0) {
             slot_release(g, 0);
             return -ENOSPC;
         }

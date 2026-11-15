@@ -3,6 +3,7 @@
 #include "random.h"
 #include "console.h"
 #include "kprintf.h"
+#include "acpi/acpi.h"
 #include "panic.h"
 #include "mm.h"
 #include "multiboot.h"
@@ -102,7 +103,9 @@ static void parse_cmdline(char *s)
         } else if (memcmp(w, "intel_iommu=", 12) == 0) {
             if (iommu_param(w + 12) < 0)
                 kprintf("gibux: cannot use '%s'\n", w);
-        } else if (strcmp(w, "pci=off") == 0)
+        } else if (strcmp(w, "acpi=noaml") == 0)
+            acpi_aml_disable();
+        else if (strcmp(w, "pci=off") == 0)
             pci_disable();
         else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
             ;
@@ -234,6 +237,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     random_init();                      /* the clocks run: their jitter seeds it */
     arch_init_devices();
     iommu_irq_init();                   /* interrupt remapping (VT-d), before the PCI drivers */
+    acpi_aml_init();                    /* the firmware's namespace: PCI routing, the power button */
     virtio_blk_init();
     ahci_init();
     nvme_init();

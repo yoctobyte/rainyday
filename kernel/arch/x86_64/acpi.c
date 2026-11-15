@@ -3,8 +3,9 @@
    puts it: the first KiB of the EBDA, or 0xE0000..0xFFFFF, unless the
    loader handed a copy over (Multiboot2 does; under UEFI there is no BIOS
    area to look in). Then the RSDT
-   or XSDT, and the "APIC" table among them. Nothing is interpreted beyond
-   that (no AML). */
+   or XSDT, and the "APIC" table among them. The AML in the DSDT and SSDTs
+   is the AML unit's (kernel/acpi); without it \_S5 is found by its
+   pattern. */
 #include <stdint.h>
 #include "apic.h"
 #include "../../mm.h"
@@ -12,6 +13,7 @@
 #include "../../lib/string.h"
 #include "../../multiboot.h"
 #include "asm/io.h"
+#include "../../acpi/acpi.h"
 
 struct acpi_info acpi;
 
@@ -125,9 +127,37 @@ static void find_s5(const struct sdt *dsdt)
     }
 }
 
+/* an I/O port block: the 32-bit field, or the generic address (in I/O
+   space) that replaces it */
+static uint16_t io_block(const struct sdt *t, int off, int xoff)
+{
+    const uint8_t *f = (const uint8_t *)t;
+    uint32_t v = *(const uint32_t *)(f + off);
+    if (!v && t->length >= (uint32_t)xoff + 12 && f[xoff] == 1)
+        v = (uint32_t)*(const uint64_t *)(f + xoff + 4);
+    return (uint16_t)v;
+}
+
 static void read_fadt(const struct sdt *t)
 {
     const uint8_t *f = (const uint8_t *)t;
+    acpi.fadt = t;
+    acpi.sci_irq = *(const uint16_t *)(f + 46);
+    acpi.acpi_disable = f[53];
+    acpi.pm1a_evt = io_block(t, 56, 148);
+    acpi.pm1b_evt = io_block(t, 60, 160);
+    acpi.pm1_evt_len = f[88];
+    acpi.gpe0_blk = io_block(t, 80, 220);
+    acpi.gpe0_len = f[92];
+    acpi.gpe1_blk = io_block(t, 84, 232);
+    acpi.gpe1_len = f[93];
+    acpi.gpe1_base = f[94];
+    acpi.fadt_flags = t->length >= 116 ? *(const uint32_t *)(f + 112) : 0;
+    uint64_t facs = *(const uint32_t *)(f + 36);
+    if (t->length >= 140 && *(const uint64_t *)(f + 132))
+        facs = *(const uint64_t *)(f + 132);
+    if (facs && facs < DIRECT_MAP_SIZE && memcmp(P2V(facs), "FACS", 4) == 0)
+        acpi.facs = P2V(facs);
     acpi.smi_cmd = (uint16_t)*(const uint32_t *)(f + 48);
     acpi.acpi_enable = f[52];
     acpi.pm1a_cnt = (uint16_t)*(const uint32_t *)(f + 64);
@@ -150,8 +180,10 @@ static void read_fadt(const struct sdt *t)
         dsdt = *(const uint64_t *)(f + 140);
     if (dsdt && dsdt < DIRECT_MAP_SIZE) {
         const struct sdt *d = P2V(dsdt);
-        if (memcmp(d->sig, "DSDT", 4) == 0)
+        if (memcmp(d->sig, "DSDT", 4) == 0) {
+            acpi.dsdt = d;
             find_s5(d);
+        }
     }
 }
 
@@ -168,6 +200,12 @@ static void reg8(int io, uint64_t addr, uint8_t v)
 
 void acpi_poweroff(void)
 {
+    uint8_t a, b;
+    if (acpi_aml_sleep(5, &a, &b) == 0) {      /* _PTS(5); \_S5 as the namespace has it */
+        acpi.slp_typa = a;
+        acpi.slp_typb = b;
+        acpi.s5 = 1;
+    }
     if (acpi.s5 && !acpi.pm1a_cnt && acpi.sleep_ctl)        /* SLP_TYP, SLP_EN */
         reg8(acpi.sleep_io, acpi.sleep_ctl, (uint8_t)((acpi.slp_typa & 7) << 2 | 1u << 5));
     if (!acpi.s5 || !acpi.pm1a_cnt)
@@ -211,7 +249,11 @@ int acpi_init(void)
     const uint8_t *entries = (const uint8_t *)r + sizeof *r;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = x ? *(const uint64_t *)(entries + 8 * i) : *(const uint32_t *)(entries + 4 * i);
+        if (a >= DIRECT_MAP_SIZE)
+            continue;
         const struct sdt *t = P2V(a);
+        if (acpi.ntables < ACPI_MAX_TABLES)
+            acpi.tables[acpi.ntables++] = t;
         if (memcmp(t->sig, "APIC", 4) == 0 && sum_ok(t, t->length))
             read_madt(t);
         else if (memcmp(t->sig, "FACP", 4) == 0 && sum_ok(t, t->length))
@@ -220,4 +262,16 @@ int acpi_init(void)
             acpi.dmar = t;              /* the IOMMUs (vtd.c reads it) */
     }
     return acpi.ncpu > 0 && acpi.lapic_phys ? 0 : -1;
+}
+
+const void *acpi_find_table(const char sig[4], int nth)
+{
+    if (memcmp(sig, "DSDT", 4) == 0)
+        return nth == 0 ? acpi.dsdt : 0;
+    for (int i = 0; i < acpi.ntables; i++) {
+        const struct sdt *t = acpi.tables[i];
+        if (memcmp(t->sig, sig, 4) == 0 && sum_ok(t, t->length) && nth-- == 0)
+            return t;
+    }
+    return 0;
 }

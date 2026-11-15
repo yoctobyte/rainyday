@@ -119,6 +119,82 @@ int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci)
     return vec < 0 ? -1 : apic_route_gsi(gsi, vec, pci);
 }
 
+/* ---- PCI interrupt lines by GSI (ACPI's routing): above the ISA lines,
+   one vector per GSI, level-triggered and active low, shared ---- */
+
+#define NGSI_LINES 24
+static struct gsi_line {
+    uint32_t gsi;
+    int vec;                            /* 0: a free entry */
+    void (*fn[PER_IRQ])(void);
+    void (*fn_arg[PER_IRQ])(void *);
+    void *arg[PER_IRQ];
+} gsi_lines[NGSI_LINES];
+
+static void gsi_dispatch(void *p)
+{
+    struct gsi_line *l = p;
+    for (int i = 0; i < PER_IRQ; i++) {
+        if (l->fn[i])
+            l->fn[i]();
+        if (l->fn_arg[i])
+            l->fn_arg[i](l->arg[i]);
+    }
+}
+
+int irq_register_pci(uint32_t gsi, void (*fn)(void), void (*fn_arg)(void *), void *arg)
+{
+    if (gsi < 16) {
+        if (fn_arg)
+            return irq_register_arg((int)gsi, fn_arg, arg);
+        irq_register((int)gsi, fn);
+        return 0;
+    }
+    struct gsi_line *l = 0;
+    for (int i = 0; i < NGSI_LINES && !l; i++)
+        if (gsi_lines[i].vec && gsi_lines[i].gsi == gsi)
+            l = &gsi_lines[i];
+    for (int i = 0; i < NGSI_LINES && !l; i++)
+        if (!gsi_lines[i].vec) {
+            int vec = msi_alloc_arg(gsi_dispatch, &gsi_lines[i]);
+            if (vec < 0)
+                return -1;
+            l = &gsi_lines[i];
+            l->gsi = gsi;
+            l->vec = vec;
+            if (apic_route_gsi(gsi, vec, 1) < 0) {
+                msi_free(vec);
+                l->vec = 0;
+                return -1;
+            }
+        }
+    if (!l)
+        return -1;
+    for (int i = 0; i < PER_IRQ; i++)
+        if (!l->fn[i] && !l->fn_arg[i]) {
+            l->fn[i] = fn;
+            l->fn_arg[i] = fn_arg;
+            l->arg[i] = arg;
+            return 0;
+        }
+    return -1;
+}
+
+void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg)
+{
+    if (gsi < 16) {
+        irq_unregister_arg((int)gsi, fn_arg, arg);
+        return;
+    }
+    for (int i = 0; i < NGSI_LINES; i++)
+        if (gsi_lines[i].vec && gsi_lines[i].gsi == gsi)
+            for (int k = 0; k < PER_IRQ; k++)
+                if (gsi_lines[i].fn_arg[k] == fn_arg && gsi_lines[i].arg[k] == arg) {
+                    gsi_lines[i].fn_arg[k] = 0;
+                    gsi_lines[i].arg[k] = 0;
+                }
+}
+
 /* ---- message-signalled interrupts: a vector per device ---- */
 
 static void (*msi_fn[NMSI])(void);

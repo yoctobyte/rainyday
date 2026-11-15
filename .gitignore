@@ -6,3 +6,5 @@ payload*/
 build/
 drivers/build/
 drivers/build-pxx/
+tools/amltest/build/
+tools/amltest/build-pxx/

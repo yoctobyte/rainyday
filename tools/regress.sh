@@ -4,7 +4,7 @@
 # then boots each test on each, one VM at a time, niced. About 40 boots.
 #   PXX_ALLOW_FULL_SUITE=1 tools/regress.sh [SECTION...]
 # SECTION: uapi units suites disks alpine blk devices virtio1 vmms nvme profiles
-#          usb (default: all, in that order)
+#          usb acpi (default: all, in that order)
 # KS="gcc pxx"   the kernels (kernel/build/K); PXX=... the pxx compiler
 #                (default ~/pxx-gbx/compiler/pascal26)
 # Each check prints "regress: NAME ok" or "regress: NAME FAIL" (with the
@@ -162,6 +162,19 @@ s_profiles() {
     check "profile microvm $k, in Firecracker" "$work/v.log" '^FCOK' '^4'
   done
 }
+s_acpi() {
+  (cd tools/amltest && nice make -s && nice make -s PXX="$PXX") > "$work/m.log" 2>&1
+  for t in build build-pxx; do
+    tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/semantics.aml > "$work/m.log" 2>&1
+    check "AML interpreter on the host ($t), its tests" "$work/m.log" '^\\MAIN .* = 0$' '^errors: 0'
+  done
+  for k in $KS; do
+    for m in q35 pc; do
+      MACHINE=$m tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "ACPI on $m (routing, power button, soft off) $k" "$work/a.log" '^acpitest: ok'
+    done
+  done
+}
 s_usb() {
   for k in $KS; do
     IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
@@ -184,7 +197,7 @@ s_usb() {
 
 [[ ${PXX_ALLOW_FULL_SUITE:-} == 1 ]] || { echo "regress: the full suite; PXX_ALLOW_FULL_SUITE=1 to run it"; exit 2; }
 sections=("$@")
-[[ ${#sections[@]} -gt 0 ]] || sections=(uapi units suites disks alpine blk devices virtio1 vmms nvme profiles usb)
+[[ ${#sections[@]} -gt 0 ]] || sections=(uapi units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
 build
 for s in "${sections[@]}"; do echo "== $s"; "s_$s"; done
 echo "regress: $pass ok, $fail failed"

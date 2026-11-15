@@ -358,6 +358,8 @@ void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until th
 int sleep_until(void *chan, uint64_t tick);
 void wakeup(void *chan);
 void timer_tick(int from_user);
+int defer_register(void (*fn)(void));   /* deferred work, run by the scheduler under the big lock; its bit */
+void defer_raise(int bit);              /* soon (from an interrupt too) */
 void ticks_catch_up(void);              /* ticks up to the clock, and what falls due */
 long ptimer_create(int clock, const uint8_t *sev, int *idp);    /* ptimer.c */
 long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old);

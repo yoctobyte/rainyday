@@ -17,6 +17,8 @@
 #define VEC_MSI0      64                /* PCI devices' MSI: 64 .. 64 + NMSI - 1 */
 #define NMSI          64                /* (entry.S has a stub for each)*/
 
+#define ACPI_MAX_TABLES 64
+
 struct acpi_info {
     int ncpu;                           /* enabled processors in the MADT */
     uint8_t apic_id[MAXCPU];            /* their local APIC ids (the first: the boot CPU's) */
@@ -43,10 +45,23 @@ struct acpi_info {
     int sleep_io;
     uint64_t sleep_ctl;
     const void *dmar;                   /* the DMAR table (Intel VT-d), or 0 */
+    /* for the AML unit: the tables, and the FADT's fixed hardware */
+    int ntables;
+    const void *tables[ACPI_MAX_TABLES];        /* (in the RSDT's order) */
+    const void *fadt, *dsdt;
+    void *facs;                         /* (its global lock) */
+    uint16_t sci_irq;                   /* the SCI: an ISA line (9 mostly) */
+    uint8_t acpi_disable;
+    uint16_t pm1a_evt, pm1b_evt;        /* PM1 event blocks: status, then enable */
+    uint8_t pm1_evt_len;
+    uint16_t gpe0_blk, gpe1_blk;        /* general-purpose event blocks */
+    uint8_t gpe0_len, gpe1_len, gpe1_base;
+    uint32_t fadt_flags;
 };
 
 extern struct acpi_info acpi;
 int acpi_init(void);                    /* 0: a MADT was found */
+const void *acpi_find_table(const char sig[4], int nth);   /* the nth with that signature; 0: none */
 void acpi_poweroff(void);               /* returns if it could not */
 void acpi_restart(void);                /* returns if it could not */
 

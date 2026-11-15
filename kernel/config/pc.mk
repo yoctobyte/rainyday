@@ -11,4 +11,5 @@ CONFIG_SECCOMP  := y    # seccomp(2), PR_SET_SECCOMP
 CONFIG_FB       := y    # /dev/fb0 over the boot framebuffer
 CONFIG_INPUT    := y    # input devices: /dev/input/eventN (evdev), /dev/uinput
 CONFIG_VFIO     := y    # the device gate: PCI devices handed to driver processes (VFIO); needs PCI
+CONFIG_AML      := y    # the ACPI namespace (AML): PCI interrupt routing, the power button, sleep states
 CONFIG_IOMMU    := y    # Intel VT-d: gated devices confined to their owner's memory

@@ -39,6 +39,7 @@ except with a comment.
 | `NVME` | `dev/nvme.c` | no NVMe disks |
 | `E1000` | `net/e1000.c` | no Intel network card |
 | `SECCOMP` | `seccomp.c` | `seccomp(2)` and `PR_SET_SECCOMP` answer `EINVAL` |
+| `AML` | `acpi/aml.c`, `acpi/acpi_ns.c`, `arch/x86_64/acpi_aml.c`, `acpi_os.c` | PCI lines as the firmware wrote them, `\_S5` by pattern, no power button |
 
 Profiles: `pc` (all of them) and `microvm` (virtio only: Firecracker and
 QEMU's microvm).

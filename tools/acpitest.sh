@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Gibux ACPI check: the namespace loads (no AML errors), PCI interrupts are
+# routed, and QEMU's power button (system_powerdown over QMP) reaches user
+# space as KEY_POWER on the "Power Button" device (user/inputtest power);
+# then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
+# no isa-debug-exit here, so nothing else would end it before the timeout).
+#   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default q35)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=${1:?usage: acpitest.sh KERNEL BUSYBOX}
+bb=${2:?busybox}
+work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-acpi.XXXXXX")
+trap 'rm -r -f "$work"' EXIT
+gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
+printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
+gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+cat > "$work/run.sh" <<'EOS'
+#!/bin/ash
+mount -t proc proc /proc 2>/dev/null
+/bin/inputtest power
+echo ACPI-DONE
+/bin/off
+EOS
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/off=$work/poweroff" >/dev/null
+timeout 90 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-q35}" -kernel "$kernel" -m 512M \
+  -serial "file:$work/console" -display none -no-reboot \
+  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+vm=$!
+python3 -I - "$work" <<'EOP'
+import socket, sys, time, json
+w = sys.argv[1]
+def log():
+    try: return open(w + '/console', 'rb').read()
+    except FileNotFoundError: return b''
+for _ in range(100):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.connect(w + '/qmp'); break
+    except OSError: time.sleep(0.1)
+f = s.makefile('rw'); f.readline()
+def cmd(c):
+    f.write(json.dumps({'execute': c}) + '\n'); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if 'return' in r or 'error' in r: return r
+cmd('qmp_capabilities')
+for _ in range(600):
+    if b'inputtest: ready' in log() or b'ACPI-DONE' in log(): break
+    time.sleep(0.1)
+time.sleep(0.3)
+if b'inputtest: ready' in log(): cmd('system_powerdown')
+for _ in range(300):
+    if b'ACPI-DONE' in log(): break
+    time.sleep(0.1)
+EOP
+wait "$vm"; rc=$?
+cat "$work/console"
+ok=1
+grep -q '^acpi: .*PCI interrupt routes' "$work/console" || { echo "acpitest: the namespace did not load cleanly"; ok=0; }
+grep -q '^aml: ' "$work/console" && { echo "acpitest: AML errors"; ok=0; }
+grep -q 'acpi: the power button' "$work/console" || { echo "acpitest: no power button event"; ok=0; }
+grep -q 'inputtest: ok' "$work/console" || ok=0
+grep -q 'ACPI-DONE' "$work/console" || ok=0
+(( rc == 0 )) || { echo "acpitest: no soft off (QEMU status $rc)"; ok=0; }
+(( ok )) && echo "acpitest: ok" || { echo "acpitest: FAIL"; exit 1; }

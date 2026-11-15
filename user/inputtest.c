@@ -241,6 +241,36 @@ static void kbmode_part(void)
     close(t);
 }
 
+/* ACPI's power button: QEMU's system_powerdown presses it (the host does,
+   once this says it is ready) */
+static void power_part(void)
+{
+    int fd = -1;
+    for (int i = 0; i < 100 && (fd = find("Power Button")) < 0; i++)
+        usleep(20000);
+    CHECK(fd >= 0, "a Power Button device");
+    if (fd < 0)
+        return;
+    unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
+    CHECK(ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0 && (keys[KEY_POWER / 8] >> (KEY_POWER % 8) & 1),
+          "it has KEY_POWER");
+    printf("inputtest: ready\n");
+    int down = 0, up = 0;
+    for (int t = 0; t < 1000 && !(down && up); t++) {
+        struct input_event e;
+        while (read(fd, &e, sizeof e) == (ssize_t)sizeof e)
+            if (e.type == EV_KEY && e.code == KEY_POWER) {
+                if (e.value == 1)
+                    down = 1;
+                else if (e.value == 0 && down)
+                    up = 1;
+            }
+        usleep(20000);
+    }
+    CHECK(down && up, "KEY_POWER pressed and released (%d %d)", down, up);
+    close(fd);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -250,6 +280,8 @@ int main(int argc, char **argv)
         devices_part("AT Translated Set 2 keyboard", "PS/2 Generic Mouse");
     if (argc > 1 && !strcmp(argv[1], "usb"))      /* QEMU's usb-kbd and usb-tablet, through a driver */
         devices_part("QEMU USB Keyboard", "QEMU USB Tablet");
+    if (argc > 1 && !strcmp(argv[1], "power"))
+        power_part();
     if (!fails)
         printf("inputtest: ok\n");
     return fails != 0;

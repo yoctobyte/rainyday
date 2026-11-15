@@ -12,5 +12,9 @@ int irq_register_arg(int irq, void (*fn)(void *), void *arg);   /* a legacy line
 void irq_unregister_arg(int irq, void (*fn)(void *), void *arg);
 int irq_register_gsi(uint32_t gsi, void (*fn)(void), int pci);   /* any GSI, a vector of its own; -1: cannot */
 void irq_unmask(int irq);
+/* a PCI device's line by the GSI ACPI routes it to: shared, level, active
+   low (below 16: the ISA line); fn or fn_arg(arg); -1: cannot */
+int irq_register_pci(uint32_t gsi, void (*fn)(void), void (*fn_arg)(void *), void *arg);
+void irq_unregister_pci(uint32_t gsi, void (*fn_arg)(void *), void *arg);
 
 #endif

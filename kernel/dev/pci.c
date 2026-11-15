@@ -7,6 +7,7 @@
 #include "asm/irq.h"
 #include "asm/io.h"
 #include "../mm.h"
+#include "../acpi/acpi.h"
 
 static uint32_t cfg(const struct pci_dev *d, uint8_t off)
 {
@@ -234,6 +235,10 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void))
         uint32_t cmd = pci_read32(d, 0x04);
         if (cmd & (1u << 10))           /* its line turned off (by the firmware's driver): on */
             pci_write32(d, 0x04, (cmd & 0xFFFF) & ~(1u << 10));
+        uint32_t gsi;
+        uint8_t pin = (uint8_t)(cfg(d, 0x3C) >> 8);
+        if (acpi_pci_gsi(d->bus, d->dev, pin, &gsi) == 0 && irq_register_pci(gsi, fn, 0, 0) == 0)
+            return 0;                   /* (ACPI's routing: the line register means the PICs) */
         irq_register(d->irq, fn);
         return 0;
     }

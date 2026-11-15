@@ -236,6 +236,39 @@ struct proc *proc_find(int pid)
 
 /* ---- scheduling ---------------------------------------------------- */
 
+static void (*deferred[32])(void);
+static volatile uint32_t deferred_pending;
+
+int defer_register(void (*fn)(void))
+{
+    for (int i = 0; i < 32; i++)
+        if (!deferred[i] || deferred[i] == fn) {
+            deferred[i] = fn;
+            return i;
+        }
+    return -1;
+}
+
+void defer_raise(int bit)
+{
+    uint32_t v;
+    do
+        v = deferred_pending;
+    while (cmpxchg32(&deferred_pending, v, v | 1u << bit) != v);
+    this_cpu->need_resched = 1;
+}
+
+static void run_deferred(void)
+{
+    uint32_t v;
+    do
+        v = deferred_pending;
+    while (cmpxchg32(&deferred_pending, v, 0) != v);
+    for (int i = 0; v; i++, v >>= 1)
+        if ((v & 1) && deferred[i])
+            deferred[i]();
+}
+
 void scheduler(void)
 {
     struct cpu *c = this_cpu;           /* (the loop stays on its CPU) */
@@ -243,6 +276,8 @@ void scheduler(void)
     uint64_t me = 1UL << cpu_index();
     c->cur = 0;
     for (;;) {
+        if (deferred_pending)
+            run_deferred();
         /* real time first: of the runnable FIFO and RR threads, the
            highest priority, round robin among equals */
         struct proc *p = 0, *first = 0;

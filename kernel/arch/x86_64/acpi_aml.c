@@ -1,0 +1,374 @@
+/* Gibux x86-64: the ACPI namespace in the kernel (acpi/acpi.h): the tables
+   loaded, PCI interrupt routing, and the events the SCI brings (ACPI 6.5
+   §4.8 fixed hardware, §5.6 events). The SCI handler only notes what
+   happened; the methods run later from the scheduler (defer_*), under the
+   big lock, never in an interrupt. */
+#include <stdint.h>
+#include "../../acpi/acpi.h"
+#include "../../acpi/acpi_ns.h"
+#include "../../acpi/aml.h"
+#include "../../kprintf.h"
+#include "../../proc.h"
+#include "../../lib/string.h"
+#include "../../dev/input.h"
+#include "asm/io.h"
+#include "asm/irq.h"
+#include "asm/pci.h"
+#include "asm/atomic.h"
+#include "apic.h"
+
+#define PWRBTN (1u << 8)
+#define KEY_POWER 116
+#define BUS_HOST 0x19
+
+static int loaded, disabled;
+
+void acpi_aml_disable(void)
+{
+    disabled = 1;
+}
+static struct input_dev *button;
+static int defer_bit = -1;
+
+static volatile uint32_t pending_pm1;
+static volatile uint32_t pending_gpe[8];        /* (256 events) */
+static uint8_t gpe_edge[32];                    /* by _Exx: edge-triggered */
+static uint8_t gpe_has[32];                     /* a method to run */
+static uint32_t gpe_count[256];
+static uint64_t gpe_since;
+
+/* ------------------------------------------------------- the power button */
+
+static void power_button(void)
+{
+    kprintf("acpi: the power button\n");
+    if (button) {
+        input_event(button, EV_KEY, KEY_POWER, 1);
+        input_sync(button);
+        input_event(button, EV_KEY, KEY_POWER, 0);
+        input_sync(button);
+    }
+}
+
+static int is_power_button(aml_node *n)
+{
+    aml_obj *o = 0;
+    int yes = 0;
+    if (aml_eval_path(n, "_HID", 0, 0, &o) == 0 && o) {
+        aml_node *h = aml_find(n, "_HID");
+        yes = h && h->parent == n &&
+              ((o->type == AML_INTEGER && (uint32_t)o->integer == 0x0C0CD041) ||
+               (o->type == AML_STRING && strcmp(o->str.data, "PNP0C0C") == 0));
+    }
+    aml_put(o);
+    return yes;
+}
+
+static void notify(aml_node *n, uint64_t value)
+{
+    char path[64];
+    if (value == 0x80 && is_power_button(n)) {
+        power_button();
+        return;
+    }
+    aml_path(n, path, sizeof path);
+    kprintf("acpi: Notify(%s, %#llx)\n", path, (unsigned long long)value);
+}
+
+static int find_button(aml_node *n, void *arg)
+{
+    if (n->obj && n->obj->type == AML_DEVICE && is_power_button(n) && (aml_sta(n) & 1)) {
+        *(int *)arg = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* --------------------------------------------------- the event registers */
+
+static int gpe_port(int n, int enable, uint16_t *port, uint8_t *bit)
+{
+    /* GPE0: events 0 .. 4*len-1; GPE1: from its base */
+    int half0 = acpi.gpe0_len / 2, half1 = acpi.gpe1_len / 2;
+    if (acpi.gpe0_blk && n < 8 * half0) {
+        *port = (uint16_t)(acpi.gpe0_blk + (enable ? half0 : 0) + n / 8);
+    } else if (acpi.gpe1_blk && n >= acpi.gpe1_base && n - acpi.gpe1_base < 8 * half1) {
+        int k = n - acpi.gpe1_base;
+        *port = (uint16_t)(acpi.gpe1_blk + (enable ? half1 : 0) + k / 8);
+    } else
+        return -1;
+    *bit = (uint8_t)(1u << (n % 8));
+    return 0;
+}
+
+static void gpe_enable(int n, int on)
+{
+    uint16_t port;
+    uint8_t bit;
+    if (gpe_port(n, 1, &port, &bit) == 0)
+        outb(port, (uint8_t)(on ? inb(port) | bit : inb(port) & ~bit));
+}
+
+static void gpe_clear(int n)
+{
+    uint16_t port;
+    uint8_t bit;
+    if (gpe_port(n, 0, &port, &bit) == 0)
+        outb(port, bit);                /* (write 1 to clear) */
+}
+
+static int ngpe(void)
+{
+    int n = 4 * acpi.gpe0_len;
+    if (acpi.gpe1_blk && acpi.gpe1_base + 4 * acpi.gpe1_len > n)
+        n = acpi.gpe1_base + 4 * acpi.gpe1_len;
+    return n > 256 ? 256 : n;
+}
+
+static uint16_t pm1_read(int enable)
+{
+    int half = acpi.pm1_evt_len / 2;
+    uint16_t v = 0;
+    if (acpi.pm1a_evt)
+        v |= inw((uint16_t)(acpi.pm1a_evt + (enable ? half : 0)));
+    if (acpi.pm1b_evt)
+        v |= inw((uint16_t)(acpi.pm1b_evt + (enable ? half : 0)));
+    return v;
+}
+
+static void pm1_write(int enable, uint16_t v)
+{
+    int half = acpi.pm1_evt_len / 2;
+    if (acpi.pm1a_evt)
+        outw((uint16_t)(acpi.pm1a_evt + (enable ? half : 0)), v);
+    if (acpi.pm1b_evt)
+        outw((uint16_t)(acpi.pm1b_evt + (enable ? half : 0)), v);
+}
+
+/* the SCI: note, clear or mask, and leave the rest to acpi_work */
+static void sci(void)
+{
+    uint16_t sts = pm1_read(0), en = pm1_read(1);
+    if (sts & en & PWRBTN) {
+        pm1_write(0, PWRBTN);
+        pending_pm1 = PWRBTN;
+    }
+    int n = ngpe();
+    for (int g = 0; g < n; g += 8) {
+        uint16_t sp, ep;
+        uint8_t b;
+        if (gpe_port(g, 0, &sp, &b) < 0 || gpe_port(g, 1, &ep, &b) < 0)
+            continue;
+        uint8_t fired = (uint8_t)(inb(sp) & inb(ep));
+        if (!fired)
+            continue;
+        outb(ep, (uint8_t)(inb(ep) & ~fired));      /* masked until its method has run */
+        for (int k = 0; k < 8; k++)
+            if (fired >> k & 1) {
+                if (gpe_edge[(g + k) / 8] >> k & 1)
+                    gpe_clear(g + k);
+            {
+                volatile uint32_t *w = &pending_gpe[(g + k) / 32];
+                uint32_t v;
+                do
+                    v = *w;
+                while (cmpxchg32(w, v, v | 1u << ((g + k) % 32)) != v);
+            }
+            }
+    }
+    if (defer_bit >= 0)
+        defer_raise(defer_bit);
+}
+
+static void run_gpe(int n)
+{
+    char name[12] = "\\_GPE._L00";
+    int edge = gpe_edge[n / 8] >> (n % 8) & 1;
+    name[7] = edge ? 'E' : 'L';
+    name[8] = "0123456789ABCDEF"[n >> 4 & 15];
+    name[9] = "0123456789ABCDEF"[n & 15];
+    aml_obj *r = 0;
+    aml_eval_path(0, name, 0, 0, &r);
+    aml_put(r);
+    if (!edge)
+        gpe_clear(n);
+    /* a GPE that will not stop (a level its method does not clear) stays off */
+    uint64_t now = ticks;
+    if (now - gpe_since > HZ) {
+        gpe_since = now;
+        memset(gpe_count, 0, sizeof gpe_count);
+    }
+    if (++gpe_count[n] > 200) {
+        kprintf("acpi: GPE %#x fires without end: left off\n", n);
+        return;
+    }
+    gpe_enable(n, 1);
+}
+
+static void acpi_work(void)
+{
+    uint32_t pm1 = pending_pm1;
+    pending_pm1 = 0;
+    if (pm1 & PWRBTN)
+        power_button();
+    for (int w = 0; w < 8; w++) {
+        uint32_t bits;
+        do
+            bits = pending_gpe[w];
+        while (cmpxchg32(&pending_gpe[w], bits, 0) != bits);
+        for (int k = 0; bits; k++, bits >>= 1)
+            if (bits & 1)
+                run_gpe(32 * w + k);
+    }
+}
+
+/* the GPEs that have a method (\_GPE._Lxx or _Exx): cleared, then on */
+static void gpe_setup(void)
+{
+    aml_node *gpe = aml_find(0, "\\_GPE");
+    int on = 0;
+    for (aml_node *c = gpe ? gpe->child : 0; c; c = c->next) {
+        char nm[5];
+        memcpy(nm, &c->name, 4);
+        nm[4] = 0;
+        int hi = nm[2] >= 'A' ? nm[2] - 'A' + 10 : nm[2] - '0';
+        int lo = nm[3] >= 'A' ? nm[3] - 'A' + 10 : nm[3] - '0';
+        if (nm[0] != '_' || (nm[1] != 'L' && nm[1] != 'E') || hi < 0 || hi > 15 || lo < 0 || lo > 15)
+            continue;
+        int n = hi * 16 + lo;
+        if (n >= ngpe())
+            continue;
+        if (nm[1] == 'E')
+            gpe_edge[n / 8] = (uint8_t)(gpe_edge[n / 8] | 1u << (n % 8));
+        gpe_has[n / 8] = (uint8_t)(gpe_has[n / 8] | 1u << (n % 8));
+        gpe_clear(n);
+        gpe_enable(n, 1);
+        on++;
+    }
+    if (on)
+        kprintf("acpi: %d general-purpose events on\n", on);
+}
+
+static void events_init(void)
+{
+    if (!acpi.pm1a_evt || !acpi.sci_irq) {
+        if (acpi.fadt_flags & (1u << 20))
+            kprintf("acpi: hardware-reduced: no SCI events yet\n");
+        return;
+    }
+    /* into ACPI mode (SCI_EN), from the firmware's SMI handling */
+    if (acpi.pm1a_cnt && !(inw(acpi.pm1a_cnt) & 1) && acpi.smi_cmd && acpi.acpi_enable) {
+        outb(acpi.smi_cmd, acpi.acpi_enable);
+        for (int i = 0; i < 1000000 && !(inw(acpi.pm1a_cnt) & 1); i++)
+            __asm__ volatile ("pause");
+    }
+    pm1_write(1, 0);                    /* every fixed event off, every status clear */
+    pm1_write(0, 0xFFFF);
+    int nbutton = 0;
+    if (!(acpi.fadt_flags & (1u << 4))) {       /* PWR_BUTTON clear: the fixed power button */
+        nbutton = 1;
+        pm1_write(1, PWRBTN);
+    } else
+        aml_walk(0, find_button, &nbutton);
+    if (nbutton && (button = input_new("Power Button", BUS_HOST, 0, 1))) {
+        input_set(button, EV_KEY, KEY_POWER);
+        if (input_register(button) < 0)
+            button = 0;
+    }
+    defer_bit = defer_register(acpi_work);
+    gpe_setup();
+    irq_register(acpi.sci_irq, sci);
+}
+
+/* -------------------------------------------------------------- tables */
+
+void acpi_aml_init(void)
+{
+    if (!acpi.dsdt || disabled)
+        return;
+    aml_init();
+    aml_load_table(acpi.dsdt, 0);
+    for (int i = 0;; i++) {
+        const void *t = acpi_find_table("SSDT", i);
+        if (!t)
+            break;
+        aml_load_table(t, 0);
+    }
+    aml_set_notify(notify);
+    acpi_ns_init_devices();
+    acpi_ns_set_pic(apic_active() ? 1 : 0);
+    struct acpi_prt *r;
+    int nr = acpi_ns_pci_routes(&r);
+    kprintf("acpi: %u tables, %u objects, %u methods; %d PCI interrupt routes%s\n",
+            aml_stats.tables, aml_stats.nodes, aml_stats.methods, nr,
+            aml_stats.errors ? " (with errors, above)" : "");
+    loaded = 1;
+    events_init();
+}
+
+/* ------------------------------------------------------------- routing */
+
+/* the PCI-to-PCI bridges (found once): which bus each leads to */
+#define NBRIDGE 64
+static struct { uint8_t bus, dev, fn, secondary; } bridges[NBRIDGE];
+static int nbridges = -1;
+
+static void find_bridges(void)
+{
+    nbridges = 0;
+    for (int bus = 0; bus < 256; bus++)
+        for (int dev = 0; dev < 32; dev++)
+            for (int fn = 0; fn < 8; fn++) {
+                uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
+                if ((id & 0xFFFF) == 0xFFFF) {
+                    if (fn == 0)
+                        break;
+                    continue;
+                }
+                uint32_t hdr = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x0C) >> 16;
+                if ((hdr & 0x7F) == 1 && nbridges < NBRIDGE) {
+                    uint32_t b = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x18);
+                    bridges[nbridges].bus = (uint8_t)bus;
+                    bridges[nbridges].dev = (uint8_t)dev;
+                    bridges[nbridges].fn = (uint8_t)fn;
+                    bridges[nbridges++].secondary = (uint8_t)(b >> 8);
+                }
+                if (fn == 0 && !(hdr & 0x80))
+                    break;              /* (one function) */
+            }
+}
+
+int acpi_pci_gsi(uint8_t bus, uint8_t dev, uint8_t pin, uint32_t *gsi)
+{
+    if (!loaded || pin < 1 || pin > 4)
+        return -1;
+    uint8_t p = (uint8_t)(pin - 1);
+    for (int hops = 0; hops < 8; hops++) {
+        struct acpi_prt r;
+        if (acpi_ns_pci_route(0, bus, dev, p, &r) == 0) {
+            *gsi = r.gsi;
+            return 0;
+        }
+        /* no _PRT for this bus: the bridge above it, with the pin turned
+           by the device number (the PCI-to-PCI bridge specification's swizzle) */
+        if (nbridges < 0)
+            find_bridges();
+        int k = 0;
+        while (k < nbridges && bridges[k].secondary != bus)
+            k++;
+        if (k == nbridges || bus == 0)
+            return -1;
+        p = (uint8_t)((p + dev) % 4);
+        bus = bridges[k].bus;
+        dev = bridges[k].dev;
+    }
+    return -1;
+}
+
+int acpi_aml_sleep(int state, uint8_t *a, uint8_t *b)
+{
+    if (!loaded)
+        return -1;
+    acpi_ns_prepare_sleep(state);
+    return acpi_ns_sleep_type(state, a, b);
+}
