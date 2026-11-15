@@ -1,0 +1,8 @@
+pthread_create called from a second --emit-obj object hangs (pxx b034645b41).
+  P=pascal26
+  $P --emit-obj --threadsafe two_a.c two_a.o
+  $P --emit-obj --threadsafe two_b.c two_b.o
+  $P --link --threadsafe -o two two_a.o two_b.o && ./two
+gcc: "b: pthread_create 0", "thread ran", "main: start_thread 0". pxx: hangs, prints
+nothing (Linux and Gibux alike). The same code in one file works. Found as
+nbdkeeper's NBD_DO_IT thread never starting in the pxx-built usbhid.

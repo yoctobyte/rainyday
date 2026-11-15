@@ -55,8 +55,12 @@ build() {
   echo "== build"
   (cd kernel && nice make -s -j3 TOOLCHAIN=gcc >/dev/null && nice make -s -j3 TOOLCHAIN=pxx PXX="$PXX" >/dev/null) ||
     { echo "regress: build FAIL"; exit 1; }
-  nice make -s -C drivers >/dev/null && nice make -s -j3 -C drivers PXX="$PXX" >/dev/null ||
-    { echo "regress: drivers build FAIL"; exit 1; }
+  nice make -s -C drivers >/dev/null || { echo "regress: drivers build FAIL"; exit 1; }
+  # pxx's build of them: a failure counts (and its checks fail), the rest goes on
+  pxx_drivers=1
+  nice make -s -j3 -C drivers PXX="$PXX" > "$work/pd.log" 2>&1 || pxx_drivers=0
+  echo "pxx drivers built: $pxx_drivers" >> "$work/pd.log"
+  check "drivers built by pxx" "$work/pd.log" 'pxx drivers built: 1'
   gcc -O2 -static -o "$work/falloctest" user/falloctest.c && gcc -O2 -static -o "$work/xattrtest" user/xattrtest.c
 }
 
@@ -199,11 +203,20 @@ s_usb() {
     done
     IOMMU=ir ARGS=intx timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
     check "device gate, INTx, interrupt remapping $k" "$work/x.log" 'vfiotest: PASS'
-    # the drivers as pxx built them
+    # the drivers as pxx built them (not built: failed, not run with what was left)
+    if ((!pxx_drivers)); then
+      echo "not built" > "$work/x.log"
+      check "USB, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
+      check "device gate, the library test built by pxx $k" "$work/x.log" 'vfiotest: PASS'
+      check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
+      continue
+    fi
     DRIVERS=build-pxx IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
     check "USB, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
     DRIVERS=build-pxx IOMMU=1 LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
     check "device gate, the library test built by pxx $k" "$work/x.log" 'vfiotest: PASS'
+    DRIVERS=build-pxx DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
   done
 }
 

@@ -87,9 +87,11 @@ partition go) and stops the driver. It passes plain, as uid 150 under
 seccomp, with VT-d and interrupt remapping, with 4096-byte blocks, and on
 the pxx-built kernel. Not yet: UAS (USB 3 sticks fall back to their
 Bulk-Only setting 0), logical units past 0 (card readers), media change,
-and pxx builds of the driver: pxx's C library lacks socketpair,
-sendmsg/recvmsg and the CMSG macros (asked for, lockstep). Until then,
-`make -C drivers PXX=...` stops at storage.c. Linux untried (its nbd
+and storage in the pxx-built driver. pxx b034645b41 added socketpair,
+sendmsg/recvmsg and the CMSG macros, so the driver builds, and its HID and
+gate tests pass. But a pthread_create called from a second pxx object
+hangs (repro s13 in docs/rump-pxx/repros, reported), so nbdkeeper's
+NBD_DO_IT thread never starts. Linux untried (its nbd
 module would do).
 
 Open:
