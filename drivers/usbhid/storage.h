@@ -16,5 +16,7 @@ void storage_detach(struct usbdev *u);
 int storage_fds(struct pollfd *p, int max);
 /* one of those is readable: answer what the kernel asks */
 void storage_serve(int fd);
+/* now and then (each pass of the loop): media that came, went or changed */
+void storage_tick(void);
 
 #endif

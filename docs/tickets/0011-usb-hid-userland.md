@@ -85,9 +85,18 @@ QEMU's xHCI. It mounts nbd0p1, reads a file, writes 1 MiB and reads it
 back after a remount, then pulls the stick out (the disk and its
 partition go) and stops the driver. It passes plain, as uid 150 under
 seccomp, with VT-d and interrupt remapping, with 4096-byte blocks, and on
-the pxx-built kernel. Not yet: UAS (USB 3 sticks fall back to their
-Bulk-Only setting 0), logical units past 0 (card readers), media change,
-and storage in the pxx-built driver. pxx b034645b41 added socketpair,
+the pxx-built kernel. Card readers and removable media (same day): each
+logical unit is a disk of its own. A unit with no medium waits, and
+removable units are polled once a second. When a medium arrives, the unit
+becomes a disk; when it is removed or changed, the disk goes (and comes
+back for the new medium). CDs and DVDs (type 5, 2048-byte blocks) are
+read-only. `CARD=1` tests this with a usb-bot "card reader": unit 0 a
+disk, unit 1 an empty CD drive. A disc goes in over QMP and comes as a
+read-only nbd1 with the right bytes; it is ejected and nbd1 goes. Passes
+on Gibux and on Linux. QEMU answers a TEST UNIT READY after the eject with
+ILLEGAL REQUEST / LOGICAL UNIT NOT SUPPORTED rather than NOT READY, so
+both count as the medium gone. Not yet: UAS (USB 3 sticks fall back to
+their Bulk-Only setting 0), and storage in the pxx-built driver. pxx b034645b41 added socketpair,
 sendmsg/recvmsg and the CMSG macros, so the driver builds, and its HID and
 gate tests pass. But a pthread_create called from a second pxx object
 hangs (repro s13 in docs/rump-pxx/repros, reported), so nbdkeeper's

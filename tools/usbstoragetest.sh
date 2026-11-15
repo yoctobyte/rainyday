@@ -10,6 +10,9 @@
 #   DRIVER_ARGS=...   more for usbhid (e.g. -u 150: as uid 150, under seccomp)
 #   DRIVERS=build-pxx the driver as pxx built it
 #   BSIZE=4096        the stick's logical blocks (QEMU's logical_block_size)
+#   CARD=1            a card reader instead (usb-bot): unit 0 the disk, unit 1
+#                     an empty CD drive; a disc is put in (it comes as a
+#                     read-only disk, its bytes right) and taken out (it goes)
 #   IOMMU=1|ir        q35 with an Intel IOMMU (ir: interrupt remapping too)
 #   LINUX=VMLINUZ:MODULES  boot Linux instead (KERNEL.elf ignored), with the
 #                     modules of that kernel (lib/modules/VERSION): the xHCI
@@ -28,6 +31,9 @@ echo "hello from a USB stick" > "$work/fs/hello.txt"
 truncate -s 64M "$work/stick.img"
 echo 'start=2048, type=83' | sfdisk -q "$work/stick.img" >/dev/null
 mke2fs -q -F -t ext2 -b 1024 -d "$work/fs" -E offset=1048576 "$work/stick.img" 63M >/dev/null
+# the disc: 4 MiB of known bytes
+python3 -I -c 'import sys; open(sys.argv[1], "wb").write(bytes((i * 7 + (i >> 11)) & 255 for i in range(4 << 20)))' "$work/disc.img"
+disc_md5=$(md5sum < "$work/disc.img" | cut -d' ' -f1)
 extra=()
 if [[ -n ${LINUX:-} ]]; then
   kernel=$(realpath "${LINUX%%:*}") mods=${LINUX#*:}
@@ -64,6 +70,14 @@ dd if=/dev/urandom of=/tmp/big bs=4096 count=256 2>/dev/null
 cp /tmp/big /mnt/big && sync && umount /mnt && echo "ust: written"
 mount -t ext2 /dev/nbd0p1 /mnt && cmp /tmp/big /mnt/big && echo "ust: read back the same"
 umount /mnt
+if [ -n "CARD-MODE" ]; then
+  echo "ust: insert the disc"
+  i=0; while [ "$(blockdev --getsize64 /dev/nbd1 2>/dev/null)" != 4194304 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  echo "ust: disc nbd1 $(blockdev --getsize64 /dev/nbd1) bytes, ro $(blockdev --getro /dev/nbd1), md5 $(md5sum < /dev/nbd1 | cut -d' ' -f1)"
+  echo "ust: eject it"
+  i=0; while [ "$(blockdev --getsize64 /dev/nbd1)" != 0 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  echo "ust: disc out, nbd1 $(blockdev --getsize64 /dev/nbd1) bytes"
+fi
 echo "ust: pull it out"
 # the disk empties at once; its partition goes then too (Gibux), or at the
 # next open of the disk (Linux, which rescans partitions lazily)
@@ -76,8 +90,11 @@ echo "ust: driver stopped ($?)"
 echo UST-DONE
 [ -e /mod/vfio.ko ] && poweroff -f
 EOF
-sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
+sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/; s/CARD-MODE/${CARD:-}/" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
+stick=(-device usb-storage,bus=xhci.0,drive=stick,id=ustick,logical_block_size="${BSIZE:-512}",physical_block_size="${BSIZE:-512}")
+[[ -n ${CARD:-} ]] && stick=(-device usb-bot,bus=xhci.0,id=ustick -device scsi-hd,bus=ustick.0,scsi-id=0,lun=0,drive=stick
+                             -device scsi-cd,bus=ustick.0,scsi-id=0,lun=1,id=cd)
 mem=512M; [[ -n ${LINUX:-} ]] && mem=1G     # (Linux unpacks the initramfs: room for it)
 machine=(-machine pc)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35 -device intel-iommu,intremap=off)
@@ -86,9 +103,10 @@ timeout 150 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$k
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   -device qemu-xhci,id=xhci -drive if=none,id=stick,format=raw,file="$work/stick.img" \
-  -device usb-storage,bus=xhci.0,drive=stick,id=ustick,logical_block_size="${BSIZE:-512}",physical_block_size="${BSIZE:-512}" \
+  "${stick[@]}" \
   -append "${LINUX:+console=ttyS0 intel_iommu=on quiet }vfio-pci.ids=1b36:000d" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOP'
+import os
 import socket, sys, time, json
 w = sys.argv[1]
 def log():
@@ -106,6 +124,15 @@ def cmd(c, **a):
         r = json.loads(f.readline())
         if 'return' in r or 'error' in r: return r
 cmd('qmp_capabilities')
+def wait_for(text, n=900):
+    for _ in range(n):
+        if text in log() or b'ust: pull it out' in log() or b'UST-DONE' in log(): return
+        time.sleep(0.1)
+wait_for(b'ust: insert the disc')
+if b'ust: insert the disc' in log():
+    print(cmd('blockdev-change-medium', id='cd', filename=w + '/disc.img', format='raw', **{'read-only-mode': 'read-only'}))
+    wait_for(b'ust: eject it')
+    print(cmd('eject', id='cd', force=True))
 for _ in range(900):
     if b'ust: pull it out' in log() or b'UST-DONE' in log(): break
     time.sleep(0.1)
@@ -119,7 +146,9 @@ wait
 grep -aE 'usbhid|ust:|nbd|panic|trap|FAIL|UST-DONE' "$work/console" | grep -av '^/bin'
 c=$work/console
 if grep -aq 'ust: read: hello from a USB stick' "$c" && grep -aq 'ust: read back the same' "$c" \
-   && grep -aq 'ust: nbd0p1 gone, nbd0 is 0 bytes' "$c" && grep -aq 'driver stopped (0)' "$c"; then
+   && grep -aq 'ust: nbd0p1 gone, nbd0 is 0 bytes' "$c" && grep -aq 'driver stopped (0)' "$c" \
+   && { [[ -z ${CARD:-} ]] || { grep -aq "ust: disc nbd1 4194304 bytes, ro 1, md5 $disc_md5" "$c" &&
+                                grep -aq 'ust: disc out, nbd1 0 bytes' "$c"; }; }; then
   echo "usbstoragetest: PASS"
 else
   echo "usbstoragetest: FAIL"; exit 1

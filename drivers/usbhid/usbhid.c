@@ -339,6 +339,7 @@ int main(int argc, char **argv)
         for (int i = disks; i < n; i++)
             if (p[i].revents)
                 storage_serve(p[i].fd);
+        storage_tick();
     }
     xhci_stop(x);
     vfiodev_close(d);

@@ -3,8 +3,12 @@
    recovery, Get Max LUN) and the SCSI commands every USB disk answers
    (SPC and SBC: INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY 10
    and 16, MODE SENSE 6, READ and WRITE 10 and 16, SYNCHRONIZE CACHE 10).
-   Logical unit 0 only; block sizes 512 to 4096 (a request not on block
-   boundaries is read, changed and written back at its edges). */
+   Each logical unit is a disk of its own (a card reader's slots); one
+   whose medium is not there waits, and removable ones are asked about
+   once a second whether theirs came, went or changed (a disk then goes
+   and comes back). Block sizes 512 to 4096 (a request not on block
+   boundaries is read, changed and written back at its edges); CDs and
+   DVDs (2048) read-only. */
 #define _GNU_SOURCE
 #include "storage.h"
 #include "../lib/nbdkeeper.h"
@@ -23,8 +27,12 @@
 
 struct disk {
     struct usbdev *u;
-    int iface, ep_in, ep_out;
+    int iface, ep_in, ep_out, lun;
     uint32_t tag;
+    int removable;                      /* INQUIRY's RMB: asked about its medium */
+    int type;                           /* the SCSI peripheral type */
+    int online;                         /* a medium, and a block device for it */
+    long long next_poll;                /* (ms) */
     uint64_t blocks;
     uint32_t bsize;
     int ro;
@@ -77,6 +85,7 @@ static int bot(struct disk *d, const uint8_t *cdb, int cdb_len, int in, uint8_t 
     put_le32(cbw + 4, ++d->tag);
     put_le32(cbw + 8, len);
     cbw[12] = in ? 0x80 : 0;
+    cbw[13] = (uint8_t)d->lun;
     cbw[14] = (uint8_t)cdb_len;
     memcpy(cbw + 15, cdb, (size_t)cdb_len);
     if (usbdev_bulk(d->u, d->ep_out, cbw, 31, 5000, &stalled) != 31) {
@@ -217,50 +226,59 @@ static void trim(char *s, const uint8_t *from, int n)
             s[i] = '?';
 }
 
-/* the disk behind a claimed interface: there, ready, its size; 0, or -1 */
-static int disk_setup(struct disk *d)
+/* what the unit is: its name, type, whether removable; 0, or -1 (not a disk) */
+static int identify(struct disk *d)
 {
     int key, asc;
-    uint8_t b[192];
+    uint8_t b[36];
     uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
     memset(b, 0, sizeof b);
     if (scsi(d, inquiry, 6, 1, b, 36, &key, &asc) != 0) {
-        fprintf(stderr, "usbhid: storage: no INQUIRY answer\n");
+        fprintf(stderr, "usbhid: storage: unit %d: no INQUIRY answer\n", d->lun);
         return -1;
     }
-    int type = b[0] & 0x1F;
+    d->type = b[0] & 0x1F;
+    d->removable = (b[1] & 0x80) != 0;
     char vendor[9], product[17];
     trim(vendor, b + 8, 8);
     trim(product, b + 16, 16);
     snprintf(d->name, sizeof d->name, "%s%s%s", vendor, vendor[0] ? " " : "", product);
-    if (type != 0 && type != 0x0E && type != 7) {
-        fprintf(stderr, "usbhid: storage: %s: SCSI device type %d is not a disk\n", d->name, type);
+    if ((b[0] >> 5) != 0 || (d->type != 0 && d->type != 5 && d->type != 7 && d->type != 0x0E)) {
+        fprintf(stderr, "usbhid: storage: %s: SCSI device type %d (qualifier %d) is not a disk\n", d->name, d->type,
+                b[0] >> 5);
         return -1;
     }
+    return 0;
+}
+
+/* its medium there and ready, its size: 0; 1: no medium (or not ready);
+   -1: it failed. tries: TEST UNIT READYs, 100 ms apart */
+static int ready(struct disk *d, int tries)
+{
+    int key = 0, asc = 0, r = -1;
+    uint8_t b[192];
     uint8_t tur[6] = { 0, 0, 0, 0, 0, 0 };
-    int r = -1;
-    for (int i = 0; i < 30; i++) {      /* (up to about 3 s: spinning up, or a unit attention) */
+    for (int i = 0; i < tries; i++) {
         if ((r = scsi(d, tur, 6, 0, 0, 0, &key, &asc)) <= 0)
             break;
-        if (key == 2 && asc == 0x3A) {
-            fprintf(stderr, "usbhid: storage: %s: no medium\n", d->name);
-            return -1;
-        }
-        msleep(100);
+        if (key == 2 && asc == 0x3A)
+            return 1;                   /* (medium not present) */
+        if (i + 1 < tries)
+            msleep(100);
     }
-    if (r != 0) {
-        fprintf(stderr, "usbhid: storage: %s: not ready\n", d->name);
+    if (r < 0)
         return -1;
-    }
+    if (r != 0)
+        return 1;
     uint8_t rc10[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     if (scsi(d, rc10, 10, 1, b, 8, &key, &asc) != 0)
-        return -1;
+        return 1;
     uint64_t last = be32(b);
     d->bsize = be32(b + 4);
     if (last == 0xFFFFFFFFu) {          /* 2 TiB or more: READ CAPACITY(16) */
         uint8_t rc16[16] = { 0x9E, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0 };
         if (scsi(d, rc16, 16, 1, b, 32, &key, &asc) != 0)
-            return -1;
+            return 1;
         last = (uint64_t)be32(b) << 32 | be32(b + 4);
         d->bsize = be32(b + 8);
     }
@@ -269,10 +287,52 @@ static int disk_setup(struct disk *d)
         fprintf(stderr, "usbhid: storage: %s: blocks of %u bytes\n", d->name, d->bsize);
         return -1;
     }
+    d->ro = d->type == 5 || d->type == 7;               /* (optical: read-only here) */
     uint8_t ms[6] = { 0x1A, 0, 0x3F, 0, 192, 0 };       /* MODE SENSE(6): the write-protect bit */
-    if (scsi(d, ms, 6, 1, b, 192, &key, &asc) == 0)
+    if (!d->ro && scsi(d, ms, 6, 1, b, 192, &key, &asc) == 0)
         d->ro = (b[2] & 0x80) != 0;
     return 0;
+}
+
+/* a block device for its medium */
+static void go_online(struct disk *d)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+        return;
+    d->nbd = nbdkeeper_attach(sv[0], d->blocks * d->bsize, d->bsize, d->ro);
+    close(sv[0]);
+    if (d->nbd < 0) {
+        fprintf(stderr, "usbhid: port %d: storage %s: no block device: %s\n", usbdev_port(d->u), d->name,
+                strerror(-d->nbd));
+        close(sv[1]);
+        return;
+    }
+    d->fd = sv[1];
+    d->online = 1;
+    printf("usbhid: port %d: storage %s (unit %d), %llu MiB in blocks of %u%s, as nbd%d\n", usbdev_port(d->u),
+           d->name, d->lun, (unsigned long long)(d->blocks * d->bsize >> 20), d->bsize, d->ro ? ", read-only" : "",
+           d->nbd);
+}
+
+static void go_offline(struct disk *d, const char *why)
+{
+    if (!d->online)
+        return;
+    if (d->fd >= 0)
+        close(d->fd);                   /* (first: whatever it still asks fails at once) */
+    d->fd = -1;
+    nbdkeeper_detach(d->nbd);
+    printf("usbhid: port %d: storage nbd%d gone (%s)\n", usbdev_port(d->u), d->nbd, why);
+    d->nbd = -1;
+    d->online = 0;
+}
+
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 int storage_attach(struct usbdev *u)
@@ -298,48 +358,40 @@ int storage_attach(struct usbdev *u)
     }
     if (!ifd || !in || !out)
         return 0;
-    int slot = 0;
-    while (slot < STORAGE_MAX && disks[slot])
-        slot++;
-    struct disk *d = slot < STORAGE_MAX ? calloc(1, sizeof *d) : 0;
-    if (!d)
-        return 1;
-    d->u = u;
-    d->iface = ifd[2];
-    d->ep_in = in[2];
-    d->ep_out = out[2];
-    d->fd = -1;
-    d->nbd = -1;
     if (usbdev_bulk_open(u, in, in_c) < 0 || usbdev_bulk_open(u, out, out_c) < 0) {
         fprintf(stderr, "usbhid: port %d: storage: its endpoints\n", usbdev_port(u));
-        free(d);
         return 1;
     }
-    uint8_t luns = 0;
-    usbdev_control(u, 0xA1, 0xFE, 0, d->iface, &luns, 1);      /* Get Max LUN (a stall: one) */
-    if (disk_setup(d) < 0) {
-        free(d);
-        return 1;
+    uint8_t max_lun = 0;
+    if (usbdev_control(u, 0xA1, 0xFE, 0, ifd[2], &max_lun, 1) < 0 || max_lun > 15)
+        max_lun = 0;                    /* (Get Max LUN: a stall means one) */
+    for (int lun = 0; lun <= max_lun; lun++) {
+        int slot = 0;
+        while (slot < STORAGE_MAX && disks[slot])
+            slot++;
+        struct disk *d = slot < STORAGE_MAX ? calloc(1, sizeof *d) : 0;
+        if (!d)
+            break;
+        d->u = u;
+        d->iface = ifd[2];
+        d->ep_in = in[2];
+        d->ep_out = out[2];
+        d->lun = lun;
+        d->fd = d->nbd = -1;
+        if (identify(d) < 0) {
+            free(d);
+            continue;
+        }
+        disks[slot] = d;
+        int r = ready(d, 30);           /* (up to about 3 s: spinning up, or a unit attention) */
+        if (r == 0)
+            go_online(d);
+        else if (d->removable)
+            printf("usbhid: port %d: storage %s (unit %d): no medium yet\n", usbdev_port(u), d->name, lun);
+        else
+            fprintf(stderr, "usbhid: port %d: storage %s (unit %d): not ready\n", usbdev_port(u), d->name, lun);
+        d->next_poll = now_ms() + 1000;
     }
-    int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0) {
-        free(d);
-        return 1;
-    }
-    d->nbd = nbdkeeper_attach(sv[0], d->blocks * d->bsize, d->bsize, d->ro);
-    close(sv[0]);
-    if (d->nbd < 0) {
-        fprintf(stderr, "usbhid: port %d: storage %s: no block device: %s\n", usbdev_port(u), d->name,
-                strerror(-d->nbd));
-        close(sv[1]);
-        free(d);
-        return 1;
-    }
-    d->fd = sv[1];
-    disks[slot] = d;
-    printf("usbhid: port %d: storage %s, %llu MiB in blocks of %u%s%s, as nbd%d\n", usbdev_port(u), d->name,
-           (unsigned long long)(d->blocks * d->bsize >> 20), d->bsize, d->ro ? ", read-only" : "",
-           luns ? " (logical unit 0 of several)" : "", d->nbd);
     return 1;
 }
 
@@ -349,13 +401,36 @@ void storage_detach(struct usbdev *u)
         struct disk *d = disks[i];
         if (!d || d->u != u)
             continue;
-        if (d->fd >= 0)
-            close(d->fd);               /* (first: whatever it still asks fails at once) */
-        nbdkeeper_detach(d->nbd);
-        printf("usbhid: port %d: storage nbd%d gone\n", usbdev_port(u), d->nbd);
+        go_offline(d, "unplugged");
         free(d->buf);
         free(d);
         disks[i] = 0;
+    }
+}
+
+void storage_tick(void)
+{
+    long long t = now_ms();
+    for (int i = 0; i < STORAGE_MAX; i++) {
+        struct disk *d = disks[i];
+        if (!d || !d->removable || t < d->next_poll)
+            continue;
+        d->next_poll = t + 1000;
+        if (!d->online) {
+            if (ready(d, 1) == 0)
+                go_online(d);
+            continue;
+        }
+        uint8_t tur[6] = { 0, 0, 0, 0, 0, 0 };
+        int key, asc;
+        int r = scsi(d, tur, 6, 0, 0, 0, &key, &asc);
+        if (r == 1 && (key == 2 || (key == 5 && asc == 0x25)))
+            go_offline(d, "medium removed");    /* (not ready; or, QEMU's, the unit not there) */
+        else if (r == 1 && key == 6 && asc == 0x28) {
+            go_offline(d, "medium changed");            /* (the new one: on the next tick) */
+            d->next_poll = t;
+        } else if (r < 0)
+            go_offline(d, "not answering");
     }
 }
 
