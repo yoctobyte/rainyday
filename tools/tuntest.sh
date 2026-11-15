@@ -2,7 +2,7 @@
 # /dev/net/tun: a TAP and a TUN interface made by a process (user/tapecho,
 # which plays the host behind each), on a machine with no network card.
 # ping through each (also one full-size frame), the interfaces' type and
-# counters in netlink and sysfs; a rename (refused while up or to a name
+# counters in netlink and sysfs; a new MAC (ip link set X address); a rename (refused while up or to a name
 # taken; lan%d: the lowest free), the address and sysfs following it;
 # then the interfaces go when their process ends, and a new TAP gets the
 # free name again.
@@ -41,6 +41,11 @@ ip link set tap0 down
 ip link set tap0 name tun0 2>/dev/null && echo "tun: renamed to a name taken" || echo "tun: rename to tun0 refused"
 ip link set tap0 name 'lan%d' && ip link set lan0 up
 ping -c 2 -W 2 10.0.9.2 | grep -q ' 0% packet loss' && echo "tun: ping lan0 ok"
+ip link set lan0 address 02:12:34:56:78:9a && ip -o link show lan0 | grep -q 'link/ether 02:12:34:56:78:9a' &&
+  [ "$(cat /sys/class/net/lan0/address)" = 02:12:34:56:78:9a ] &&
+  ping -c 2 -W 2 10.0.9.2 | grep -q ' 0% packet loss' && echo "tun: lan0 address set, ping ok"
+ip link set lan0 address 01:00:5e:00:00:01 2>/dev/null && echo "tun: multicast address taken" || echo "tun: multicast address refused"
+ip link set tun0 address 02:00:00:00:00:01 2>/dev/null && echo "tun: tun0 took an address" || echo "tun: tun0 address refused"
 echo "tun: renamed links $(ip -o link | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')sys $(ls /sys/class/net | sort | tr '\n' ' ')rx $(cat /sys/class/net/lan0/statistics/rx_packets)"
 kill $tap $tun; wait $tap $tun 2>/dev/null
 echo "tun: after links $(ip -o link | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')sys $(ls /sys/class/net | tr '\n' ' ')"
@@ -70,6 +75,9 @@ need '^tun: sys tun0 type 65534 rx 3 tx 3$'
 need '^tun: rename while up refused$'
 need '^tun: rename to tun0 refused$'
 need '^tun: ping lan0 ok$'
+need '^tun: lan0 address set, ping ok$'
+need '^tun: multicast address refused$'
+need '^tun: tun0 address refused$'
 need '^tun: renamed links lo lan0 tun0 sys lan0 lo tun0 rx [1-9]'
 need '^tun: after links lo sys lo $'
 need '^tun: tapecho: tap0 ready$'

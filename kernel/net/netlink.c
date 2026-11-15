@@ -320,6 +320,25 @@ static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t t
     return 0;
 }
 
+/* a new link-layer address (ip link set X address A, SIOCSIFHWADDR):
+   a unicast one, not all zeros (else EADDRNOTAVAIL, as Linux), on an
+   Ethernet interface whose driver can take it */
+static int set_mac(int index, const uint8_t *mac)
+{
+    struct netdev *d = netdev_by_index(index);
+    if (!d)
+        return index == LO_INDEX ? -EOPNOTSUPP : -ENODEV;
+    if (d->l3 || !d->set_mac)
+        return -EOPNOTSUPP;
+    if ((mac[0] & 1) || !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]))
+        return -EADDRNOTAVAIL;
+    int err = d->set_mac(d, mac);
+    if (err)
+        return err;
+    memcpy(d->mac, mac, 6);
+    return 0;
+}
+
 /* a rename (ip link set X name Y, SIOCSIFNAME): only while down, as
    Linux; its /sys entries follow it */
 static int rename_dev(int index, const char *want)
@@ -384,6 +403,15 @@ static int change(const struct nlmsghdr *h)
             memcpy(want, name, len);
             want[len < 16 ? len : 15] = 0;
             int err = rename_dev(i->index, want);
+            if (err)
+                return err;
+        }
+        const uint8_t *mac = find_attr(h, sizeof *i, IFLA_ADDRESS);
+        if (mac) {
+            const struct rtattr *a = (const struct rtattr *)mac - 1;
+            if (a->len - sizeof *a != 6)
+                return -EINVAL;
+            int err = set_mac(i->index, mac);
             if (err)
                 return err;
         }
@@ -537,6 +565,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
 #define SIOCGIFMETRIC 0x891D
 #define SIOCGIFMTU    0x8921
 #define SIOCSIFNAME   0x8923
+#define SIOCSIFHWADDR 0x8924
 #define SIOCGIFHWADDR 0x8927
 #define SIOCGIFINDEX  0x8933
 #define SIOCGIFTXQLEN 0x8942
@@ -668,6 +697,12 @@ long net_ioctl(uint64_t req, unsigned long arg)
     case SIOCGIFMETRIC:  r->u.ivalue = 0; return 0;
     case SIOCGIFTXQLEN:  r->u.ivalue = 1000; return 0;
     case SIOCGIFMAP:     memset(r->u.raw, 0, sizeof r->u.raw); return 0;
+    case SIOCSIFHWADDR:
+        if (!capable(CAP_NET_ADMIN))
+            return -EPERM;
+        if (!lo && !d->l3 && r->u.hw.family != ARPHRD_ETHER)
+            return -EINVAL;
+        return set_mac(idx, r->u.hw.data);
     case SIOCGIFHWADDR:
         memset(&r->u.hw, 0, sizeof r->u.hw);
         r->u.hw.family = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;

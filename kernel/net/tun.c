@@ -164,6 +164,15 @@ int tun_poll(struct file *f)
     return POLLOUT | (t->head != t->tail ? POLLIN : 0);
 }
 
+/* a TAP's address: any, any time (nothing below it filters; as Linux's
+   tun, which allows a live change) */
+static int tap_set_mac(struct netdev *d, const uint8_t *mac)
+{
+    (void)d;
+    (void)mac;
+    return 0;
+}
+
 /* the interface: name from the request ("" or ending in %d: the lowest
    free number), IFF_TUN or IFF_TAP */
 static long set_iff(struct tun *t, struct ifreq_k *r)
@@ -198,6 +207,8 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
         d->l3 = 1;
     }
     d->send = tun_send;
+    if (kind == IFF_TAP)
+        d->set_mac = tap_set_mac;
     d->priv = t;
     t->dev = d;
     t->flags = r->flags;

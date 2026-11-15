@@ -44,6 +44,10 @@ struct netdev {
     int l3;                      /* no link layer: bare IPv4 packets (a TUN), no ARP */
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped, tx_dropped;
     int (*send)(struct netdev *d, const void *frame, size_t len);    /* its driver */
+    /* its address changed (ip link set X address, SIOCSIFHWADDR): the
+       card told, before d->mac is; 0, or a negative errno. None: it
+       cannot be changed */
+    int (*set_mac)(struct netdev *d, const uint8_t *mac);
     void *priv;                  /* the driver's */
 };
 
