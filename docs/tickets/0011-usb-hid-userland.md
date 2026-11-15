@@ -166,10 +166,22 @@ Open:
   is turned off. Checked in QEMU (piix3-usb-uhci, `HC=uhci`): keyboard and
   tablet with hotplug and behind a hub, storage, gcc and pxx, on Gibux and
   Linux. (QEMU puts a hub on a UHCI's last port by itself when the
-  devices fill it: usbtest's tablet is on that hub's port 1.) OHCI is not
-  done.
-  The live image gates every xHCI, EHCI and UHCI; init runs eight usbhid,
-  each taking the first controller nobody holds.
+  devices fill it: usbtest's tablet is on that hub's port 1.)
+- OHCI (USB 1.1 on AMD, VIA, NVIDIA and SiS chipsets, and their EHCI's
+  companion) (2026-11-15): lib/ohci.c. Each endpoint's ED has its TDs in a
+  ring after it; a transfer fills the ring from the empty TD at its tail
+  and is done when the controller's head pointer reaches the new tail (the
+  done queue is not used). The controller keeps the data toggles. A short
+  packet before a bulk transfer's last TD halts the ED with a data
+  underrun, which ends the transfer. A control or bulk ED leaves its list
+  with the list stopped for a frame, since the controller keeps its
+  current ED from one frame to the next. The firmware is asked to let go
+  (OwnershipChangeRequest) when it holds the controller. Checked in QEMU
+  (pci-ohci, `HC=ohci`): keyboard and tablet with hotplug and behind a
+  hub, VT-d with interrupt remapping, storage, the card reader, 4096-byte
+  blocks, gcc and pxx, on Gibux and Linux.
+- The live image gates every xHCI, EHCI, OHCI and UHCI; init runs eight
+  usbhid, each taking the first controller nobody holds.
 - A controller that goes on after bus master is off (2026-11-15): QEMU's
   EHCI walks its schedules all the same, and when usbhid was killed it
   wrote into frames the kernel had already taken back (a GP in

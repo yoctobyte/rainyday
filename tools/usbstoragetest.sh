@@ -18,6 +18,7 @@
 #                     modules of that kernel (lib/modules/VERSION): the xHCI
 #                     given to vfio-pci (IOMMU, interrupt remapping), nbd, ext2
 #   HC=uhci           UHCI instead (QEMU's piix3-usb-uhci: USB 1.1, full speed)
+#   HC=ohci           OHCI instead (QEMU's pci-ohci: USB 1.1, full speed)
 #   HC=ehci           an EHCI controller instead (QEMU's usb-ehci: USB 2.0;
 #                     HC=ich9: Intel's, ich9-usb-ehci1)
 #   KEEP=1            keep the work directory
@@ -62,6 +63,7 @@ if [ -e /mod/vfio.ko ]; then            # Linux: its devices, modules, and the x
   echo 1b36 000d > /sys/bus/pci/drivers/vfio-pci/new_id
   echo 8086 24cd > /sys/bus/pci/drivers/vfio-pci/new_id
   echo 8086 7020 > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo 106b 003f > /sys/bus/pci/drivers/vfio-pci/new_id
   echo 8086 293a > /sys/bus/pci/drivers/vfio-pci/new_id
   echo "ust: Linux $(uname -r), $(ls /dev/vfio | tr '\n' ' ')"
 fi
@@ -101,6 +103,7 @@ sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/; s/CARD-MODE/${CARD:-}/" "$work/run.sh"
 hc=(-device qemu-xhci,id=hc)
 [[ ${HC:-} == ehci ]] && hc=(-device usb-ehci,id=hc)
 [[ ${HC:-} == uhci ]] && hc=(-device piix3-usb-uhci,id=hc)
+[[ ${HC:-} == ohci ]] && hc=(-device pci-ohci,id=hc)
 [[ ${HC:-} == ich9 ]] && hc=(-device ich9-usb-ehci1,id=hc)
 stick=(-device usb-storage,bus=hc.0,drive=stick,id=ustick,logical_block_size="${BSIZE:-512}",physical_block_size="${BSIZE:-512}")
 [[ -n ${CARD:-} ]] && stick=(-device usb-bot,bus=hc.0,id=ustick -device scsi-hd,bus=ustick.0,scsi-id=0,lun=0,drive=stick
@@ -114,7 +117,7 @@ timeout 150 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$k
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   "${hc[@]}" -drive if=none,id=stick,format=raw,file="$work/stick.img" \
   "${stick[@]}" \
-  -append "${LINUX:+console=ttyS0 intel_iommu=on quiet }vfio-pci.ids=1b36:000d,8086:24cd,8086:293a,8086:7020" </dev/null >/dev/null 2>&1 &
+  -append "${LINUX:+console=ttyS0 intel_iommu=on quiet }vfio-pci.ids=1b36:000d,8086:24cd,8086:293a,8086:7020,106b:003f" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOP'
 import os
 import socket, sys, time, json

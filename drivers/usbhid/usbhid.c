@@ -1,5 +1,5 @@
 /* usbhid: a userland driver for USB keyboards, mice, tablets and storage on
-   an xHCI, EHCI or UHCI controller given to the device gate (vfio-pci.ids=...). Each HID
+   an xHCI, EHCI, OHCI or UHCI controller given to the device gate (vfio-pci.ids=...). Each HID
    interface becomes an input device through /dev/uinput, named as the
    device names itself; each USB disk a block device, /dev/nbdN (storage.c,
    through a small helper that keeps the right to make them: nbdkeeper).
@@ -7,7 +7,7 @@
 
    usbhid [-v] [-w] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller
-   (xHCI, class 0c0330; EHCI, 0c0320; UHCI, 0c0300) in /dev/vfio that nobody else
+   (xHCI, class 0c0330; EHCI, 0c0320; OHCI, 0c0310; UHCI, 0c0300) in /dev/vfio that nobody else
    holds: one usbhid per controller, each started the same way.
    -u USER (a name in /etc/passwd, or UID[:GID]): once the controller is
    ours, run as that user, with no new privileges, under a seccomp filter

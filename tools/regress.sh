@@ -207,6 +207,10 @@ s_usb() {
     check "USB on UHCI (behind a hub, uid 150) $k" "$work/x.log" 'usbtest: PASS'
     HC=uhci DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage on UHCI $k" "$work/x.log" 'usbstoragetest: PASS'
+    HC=ohci HUB=1 HOTPLUG=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    check "USB on OHCI (hub, hotplug, uid 150, interrupt remapping) $k" "$work/x.log" 'usbtest: PASS'
+    HC=ohci CARD=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "USB storage on OHCI (card reader) $k" "$work/x.log" 'usbstoragetest: PASS'
     for io in "" 1 ir; do
       IOMMU=$io LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
       check "device gate (IOMMU=${io:-none}) $k" "$work/x.log" 'vfiotest: PASS'

@@ -56,6 +56,7 @@ struct usbhc {
 
 struct usbhc *xhci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
 struct usbhc *ehci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
+struct usbhc *ohci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
 struct usbhc *uhci_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
 
 /* a new device's place: on port of hub (0: a root port) */

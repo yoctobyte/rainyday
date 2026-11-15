@@ -6,8 +6,8 @@
 # mtools, as Alpine on Gibux installs them: see docs/live.md), set up to
 # start as a live system (root logged in on the console, the network by
 # DHCP), with the kernel in /boot and the installer, gibux-install.
-# USB keyboards, mice and disks: the kernel keeps every xHCI, EHCI and
-# UHCI controller for the gate, and init runs drivers/build/usbhid
+# USB keyboards, mice and disks: the kernel keeps every xHCI, EHCI,
+# OHCI and UHCI controller for the gate, and init runs drivers/build/usbhid
 # (USBHID=... another), when it was built, eight times (each takes the
 # first controller nobody holds), as its own user drv-usb under seccomp;
 # without it they are left alone.
@@ -34,7 +34,7 @@ if [[ -x $usbhid ]]; then
     echo 'drv-usb:x:150:' >> "$t/etc/group"
     echo 'drv-usb:!::0:::::' >> "$t/etc/shadow"
   }
-  gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0300:ffffff"
+  gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0310:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0300:ffffff"
 fi
 ln -sf /sbin/init "$t/init"
 cat > "$t/etc/inittab" <<'EOF'
