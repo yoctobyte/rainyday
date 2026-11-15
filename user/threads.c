@@ -1,7 +1,8 @@
 /* Gibux thread check: pthread create/join, a mutex and a condition
    variable (futexes), thread-local storage, getpid/gettid, a signal to one
-   thread, fork in a threaded process, and exit() from a thread ending the
-   whole process.
+   thread (with tgkill's si_code), fork in a threaded process, setuid in
+   a threaded process (glibc signals every thread to change its own ids),
+   and exit() from a thread ending the whole process.
    usage: threads */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -59,6 +60,22 @@ static void *idle(void *arg)
     return 0;
 }
 
+static volatile int usr1_code = 99;
+
+static void on_usr1_info(int sig, siginfo_t *si, void *ctx)
+{
+    (void)sig;
+    (void)ctx;
+    usr1_code = si->si_code;
+}
+
+static void *napper(void *arg)
+{
+    (void)arg;
+    sleep(5);                   /* in a blocking call when setuid's signal comes */
+    return (void *)(long)getuid();
+}
+
 static void *exiter(void *arg)
 {
     (void)arg;
@@ -111,6 +128,37 @@ int main(void)
     waitpid(pid, &st, 0);
     pthread_join(s, 0);
     printf("threads: fork child status %d (want 3)\n", WEXITSTATUS(st));
+    fails += !WIFEXITED(st) || WEXITSTATUS(st) != 3;
+
+    /* tgkill's signal says SI_TKILL, kill's SI_USER */
+    struct sigaction sa = { 0 };
+    sa.sa_sigaction = on_usr1_info;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR1, &sa, 0);
+    syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), SIGUSR1);
+    int tk = usr1_code;
+    kill(getpid(), SIGUSR1);
+    printf("threads: si_code tgkill %d (want %d), kill %d (want %d)\n", tk, SI_TKILL, usr1_code, SI_USER);
+    fails += tk != SI_TKILL || usr1_code != SI_USER;
+
+    /* setuid with another thread asleep: both threads change (in a child,
+       which may take a second at most) */
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        pthread_t n;
+        pthread_create(&n, 0, napper, 0);
+        usleep(20000);
+        alarm(2);
+        if (setuid(150) != 0)
+            _exit(5);
+        void *u;
+        pthread_join(n, &u);
+        _exit(getuid() == 150 && (long)u == 150 ? 3 : 6);
+    }
+    waitpid(pid, &st, 0);
+    printf("threads: setuid with threads: status %d (want 3)\n",
+           WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st));
     fails += !WIFEXITED(st) || WEXITSTATUS(st) != 3;
 
     /* exit() in a thread ends the process; its parent sees the status */

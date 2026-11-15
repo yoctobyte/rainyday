@@ -1977,7 +1977,8 @@ static long sys_tkill(int tgid, int tid, int sig)
     if (signal_init_drops(t, sig))
         return 0;
     struct ksiginfo k;
-    siginfo_user(&k, SI_USER);          /* as Linux 7 says it, not SI_TKILL */
+    siginfo_user(&k, SI_TKILL);         /* (glibc's setuid in a threaded process waits on its threads
+                                           answering a signal with SI_TKILL, and ignores any other) */
     return sig ? signal_send_info(t, sig, &k) : 0;
 }
 
@@ -2018,7 +2019,7 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
         k.uid = u[5];
         k.value = *(const uint64_t *)(uinfo + 24);
     } else {
-        siginfo_user(&k, SI_USER);
+        siginfo_user(&k, thread ? SI_TKILL : SI_USER);  /* (as Linux: a thread's is tkill's) */
     }
     if (!may_signal(t, sig))
         return -EPERM;
