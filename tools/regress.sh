@@ -10,7 +10,7 @@
 # Each check prints "regress: NAME ok" or "regress: NAME FAIL" (with the
 # lines that matter); the last line counts them. Needs the Alpine root
 # tools/alpineboot.sh uses, ~/vmm/{cloud-hypervisor,firecracker}, and
-# ~/gibux-payload/busybox-pxx9685 (pixx's busybox, built by pxx 9685a15027;
+# ~/gibux-payload/busybox-pxx2829 (pixx's busybox, built by pxx 28292a07c7;
 # BB=...: another). No internet: the NIC checks fetch a file from a web
 # server on the host.
 set -uo pipefail
@@ -18,7 +18,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/.."
 PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
 KS=${KS:-gcc pxx}
-BB=${BB:-$HOME/gibux-payload/busybox-pxx9685}
+BB=${BB:-$HOME/gibux-payload/busybox-pxx2829}
 export TMPDIR=${TMPDIR:-/tmp}
 export LOGIN_WAIT=${LOGIN_WAIT:-120}   # (Alpine's login prompt: generous, for a loaded host)
 work=$(mktemp -d "$TMPDIR/gibux-regress.XXXXXX")
@@ -114,15 +114,13 @@ s_devices() {
     check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
     timeout 200 nice tools/hwreporttest.sh "$(kname "$k")" "$BB" > "$work/h.log" 2>&1
     check "PCI in /sys, lspci -k and gibux-hwreport $k" "$work/h.log" 'hwreporttest: PASS'
-    # (the host's busybox for these network checks: with pxx's, up to
-    # 89ec512880 at least, a child exec'd after putenv/setenv does not get
-    # the variables, so udhcpc's script runs without $interface and $ip
-    # (reported to pxx), and its config has no FEATURE_FANCY_PING, so ping
-    # takes no options (-c). Its bind of netlink and packet sockets works
-    # since 89ec512880.)
-    timeout 200 nice tools/multinictest.sh "$(kname "$k")" /bin/busybox > "$work/m.log" 2>&1
+    # (pxx's busybox for these since 28292a07c7: before it, a child exec'd
+    # after putenv/setenv lost the variables, so udhcpc's script ran
+    # without $interface and $ip, and ping had no FEATURE_FANCY_PING, so
+    # no -c; netlink and packet sockets bind since 89ec512880)
+    timeout 200 nice tools/multinictest.sh "$(kname "$k")" "$BB" > "$work/m.log" 2>&1
     check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
-    timeout 200 nice tools/tuntest.sh "$(kname "$k")" /bin/busybox > "$work/t.log" 2>&1
+    timeout 200 nice tools/tuntest.sh "$(kname "$k")" "$BB" > "$work/t.log" 2>&1
     check "TUN and TAP made by a process, ping through each $k" "$work/t.log" 'tuntest: PASS'
     # NetBSD's wm and pcn as a process (drivers/rumpnic: built only with a
     # rump build, make -C drivers RUMP=..., docs/rump-nic.md)
@@ -130,7 +128,7 @@ s_devices() {
       # (NIC:IOMMU:USER; with a user, it gives up root under seccomp)
       for v in e1000:-:- igb:-:150 pcnet:-:- e1000:1:150; do
         IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
-        NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" /bin/busybox > "$work/r.log" 2>&1
+        NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
         check "NetBSD's driver for $nic as a process (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'
       done
     else

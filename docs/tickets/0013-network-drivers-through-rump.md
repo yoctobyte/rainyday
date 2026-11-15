@@ -24,13 +24,14 @@ gcc and pxx; in regress.
    e1000e, igb and virtio-net card then gets an interface.
    *Done:* up to eight interfaces; e1000 takes up to four cards.
    tools/multinictest.sh (virtio-net, e1000e, igb on three networks,
-   DHCP on two, a fetch through each). Its guest uses the host's busybox.
-   pxx's binds only AF_INET up to 9685a15027; 89ec512880 fixes that
-   (pxx2-5d). It still loses variables set with putenv/setenv across
-   exec, so udhcpc's script gets no $interface (a pxx bug, reported with
-   a repro). And its busybox config leaves out FEATURE_FANCY_PING, so
-   `ping -c N` is not understood. That's the config, not pxx: gcc with the
-   same config says the same.
+   DHCP on two, a fetch through each). Its guest uses pxx's busybox
+   since 28292a07c7 (the host's before). Before that: pxx's bound only
+   AF_INET up to 9685a15027 (89ec512880 fixed it); variables set with
+   putenv/setenv were lost across exec, so udhcpc's script got no
+   $interface (fixed in 3576cc8d67); and its busybox config left out
+   FEATURE_FANCY_PING, so `ping -c N` was not understood (the config,
+   not pxx: gcc with the same config says the same). Its config also
+   leaves out FANCY_HEAD/TAIL, so the tests say `tail -n N`.
 2. **TUN/TAP** (Linux's `/dev/net/tun`, `TUNSETIFF`): a process makes
    an interface; frames the stack sends to it are read from the fd, and
    frames written to the fd are received. This is to network drivers
@@ -52,7 +53,10 @@ gcc and pxx; in regress.
    own stack does DHCP, ping and a TCP fetch through it, also under the
    IOMMU; tools/rumpnictest.sh, in regress. Found on the way and fixed:
    the gate's BARs are virtual now (sizing works, as with Linux), and
-   vfiodev's DMA memory is aligned in its virtual address too. Open: the
+   vfiodev's DMA memory is aligned in its virtual address too. With
+   `-u USER` it gives up root under seccomp, as usbhid does (shared code
+   now: drivers/lib/confine.c); that found a kernel bug, tgkill's
+   si_code, which hung glibc's setuid in any threaded process. Open: the
    pxx build, vioif (NetBSD-current's virtio lacks PRIuBUSSIZE in rump).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`

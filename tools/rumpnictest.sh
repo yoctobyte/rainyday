@@ -41,14 +41,14 @@ ip link set lo up
 echo "rnic: gate \$(ls /dev/vfio | tr '\n' ' ')"
 /bin/rumpnic -v ${DRIVER_ARGS:-} > /tmp/rn.log 2>&1 &
 i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
-sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -40
+sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -n 40
 ip link set tun0 up
 udhcpc -i tun0 -n -q -t 8 -s /bin/dhcp.sh 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\|sending\|selecting\|lease\)"
 ping -c 3 -W 2 10.0.2.2 | grep -q ' 0% packet loss' && echo "rnic: ping ok"
 wget -q -O /tmp/b http://10.0.2.2:$port/blob && echo "rnic: fetched \$(md5sum < /tmp/b | cut -d' ' -f1)"
 ip -o link | sed "s/^/rnic: link /"
 grep tun0 /proc/net/dev | sed "s/^ */rnic: dev /"
-sed "s/^/rnic: late: /" /tmp/rn.log | tail -15
+sed "s/^/rnic: late: /" /tmp/rn.log | tail -n 15
 echo RNIC-DONE
 poweroff -f
 EOF
