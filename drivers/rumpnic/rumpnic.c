@@ -5,8 +5,11 @@
    virt0 are members of one bridge, and virt0 is a TAP that rump's virtif
    makes through Gibux's /dev/net/tun (named tun0 there). Gibux then uses
    that interface like any other: DHCP, addresses, routes.
-     rumpnic [-v] [GROUP]
+     rumpnic [-v] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first network card there.
+   -u USER: once the card is bridged, run as USER (a name, or UID[:GID]),
+   with no new privileges and under a seccomp filter of the calls a rump
+   kernel makes.
 
    The host side of rump is ours here, as far as the card needs it: its
    PCI hypercalls (rumpcomp_pci_*: configuration space, BARs, interrupts,
@@ -33,6 +36,8 @@
 #include <rump/rump_syscalls.h>
 #include <rump/rumpuser_component.h>
 #include "../lib/vfiodev.h"
+#include "../lib/confine.h"
+#include <sys/syscall.h>
 
 static struct vfiodev *gate;
 static int verbose;
@@ -303,6 +308,19 @@ static struct vfiodev *find_nic(const char **why)
     return d;
 }
 
+/* the system calls the rump kernel makes once it runs: its threads,
+   locks and clocks (librumpuser), the card (vfiodev), the TAP (virtif) */
+static const int allowed[] = {
+    SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64,
+    SYS_ioctl, SYS_poll, SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk,
+    SYS_futex, SYS_clone, SYS_clone3, SYS_set_robust_list, SYS_rseq, SYS_sched_yield,
+    SYS_sched_getaffinity, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
+    SYS_restart_syscall, SYS_pause, SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime,
+    SYS_clock_getres, SYS_gettimeofday, SYS_getrandom, SYS_getpid, SYS_gettid, SYS_tgkill,
+    SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
+};
+#define DMA_RESERVE (56u << 20)         /* RUMP_MEMLIMIT and the card's rings (vfiodev has 64 MiB) */
+
 /* a crash: where (the return addresses, for addr2line on the binary) */
 static void crashed(int sig)
 {
@@ -326,10 +344,16 @@ int main(int argc, char **argv)
     signal(SIGSEGV, crashed);
     signal(SIGBUS, crashed);
     int a = 1;
-    if (a < argc && !strcmp(argv[a], "-v")) {
-        verbose = 1;
-        a++;
-    }
+    const char *user = 0;
+    for (; a < argc && argv[a][0] == '-'; a++)
+        if (!strcmp(argv[a], "-v"))
+            verbose = 1;
+        else if (!strcmp(argv[a], "-u") && a + 1 < argc)
+            user = argv[++a];
+        else {
+            fprintf(stderr, "usage: rumpnic [-v] [-u USER] [GROUP]\n");
+            return 2;
+        }
     const char *why = "";
     gate = a < argc ? vfiodev_open(argv[a], 0, &why) : find_nic(&why);
     if (!gate) {
@@ -373,8 +397,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpnic: bridging %s: %d\n", nic, errno);
         return 1;
     }
-    printf("rumpnic: %s (%04x:%04x at %s) bridged to tun0\n", nic, id & 0xFFFF, id >> 16,
-           vfiodev_name(gate));
+    /* root no longer needed: the rest of the DMA memory taken now (finding
+       its addresses without an IOMMU takes privilege), then the user */
+    if (user && (vfiodev_dma_reserve(gate, DMA_RESERVE) < 0 ||
+                 confine_become("rumpnic", user, allowed, (int)(sizeof allowed / sizeof allowed[0])) < 0)) {
+        fprintf(stderr, "rumpnic: giving up root: %s\n", strerror(errno));
+        return 1;
+    }
+    printf("rumpnic: %s (%04x:%04x at %s) bridged to tun0%s%s\n", nic, id & 0xFFFF, id >> 16,
+           vfiodev_name(gate), user ? ", as " : "", user ? user : "");
     fflush(stdout);
     for (;;)
         pause();

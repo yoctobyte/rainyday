@@ -20,16 +20,12 @@
 #include "../lib/uinputdev.h"
 #include "../lib/vfiodev.h"
 #include "../lib/nbdkeeper.h"
+#include "../lib/confine.h"
 #include "hid.h"
 #include "storage.h"
 #include "../lib/usb.h"
 #include <dirent.h>
-#include <grp.h>
-#include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
 #include <stddef.h>
-#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <errno.h>
 #include <linux/input-event-codes.h>
@@ -185,93 +181,25 @@ static struct vfiodev *find_usb(const char **why)
 
 static int wait_mode;
 
-/* USER: a name in /etc/passwd, or UID[:GID]; -1 if neither */
-static int user_ids(const char *user, uid_t *uid, gid_t *gid)
-{
-    char *end;
-    unsigned long u = strtoul(user, &end, 10);
-    if (end != user && (!*end || *end == ':')) {
-        *uid = (uid_t)u;
-        *gid = *end ? (gid_t)strtoul(end + 1, 0, 10) : (gid_t)u;
-        return 0;
-    }
-    FILE *f = fopen("/etc/passwd", "r");
-    char line[512];
-    size_t n = strlen(user);
-    int r = -1;
-    while (f && r < 0 && fgets(line, sizeof line, f))
-        if (!strncmp(line, user, n) && line[n] == ':') {   /* name:x:uid:gid:... */
-            char *p = strchr(line + n + 1, ':');
-            if (p) {
-                *uid = (uid_t)strtoul(p + 1, &p, 10);
-                if (*p == ':') {
-                    *gid = (gid_t)strtoul(p + 1, 0, 10);
-                    r = 0;
-                }
-            }
-        }
-    if (f)
-        fclose(f);
-    return r;
-}
-
-/* the system calls driving the controller takes; anything else fails with EPERM */
-static int confine(void)
-{
-#ifdef __x86_64__
-    static const int allowed[] = {
-        SYS_read, SYS_write, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64, SYS_ioctl, SYS_poll,
-        SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk, SYS_futex,
-        SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall, SYS_pause,
-        SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
-        SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
-        SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */
-    };
-    enum { N = sizeof allowed / sizeof allowed[0] };
-    struct sock_filter f[N + 5];
-    int k = 0;
-    f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-    f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
-    f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
-    f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
-    for (int i = 0; i < N; i++)         /* the nth: on a match, jump to the ALLOW at the end */
-        f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned)allowed[i], (unsigned char)(N - i), 0);
-    f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
-    struct sock_filter allow = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    struct sock_filter all[N + 6];
-    memcpy(all, f, sizeof f[0] * (size_t)k);
-    all[k++] = allow;
-    struct sock_fprog prog = { (unsigned short)k, all };
-    return syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) < 0 ? -1 : 0;
-#else
-    errno = ENOSYS;
-    return -1;                          /* (the list above is x86-64's) */
-#endif
-}
+/* the system calls driving the controller takes */
+static const int allowed[] = {
+    SYS_read, SYS_write, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64, SYS_ioctl, SYS_poll,
+    SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk, SYS_futex,
+    SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall, SYS_pause,
+    SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
+    SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
+    SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */
+};
 
 /* give up root: the DMA memory and uinput handles it will need taken
    first, then the user's ids, no new privileges, the filter */
 static int drop(struct vfiodev *d, const char *user)
 {
-    uid_t uid;
-    gid_t gid;
-    if (user_ids(user, &uid, &gid) < 0) {
-        fprintf(stderr, "usbhid: no user %s\n", user);
-        return -1;
-    }
     if (vfiodev_dma_reserve(d, 4u << 20) < 0 || uinputdev_preopen(8) < 0) {
         fprintf(stderr, "usbhid: DMA memory or /dev/uinput: %s\n", strerror(errno));
         return -1;
     }
-    if (setgroups(0, 0) < 0 || setgid(gid) < 0 || setuid(uid) < 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) {
-        fprintf(stderr, "usbhid: becoming %s: %s\n", user, strerror(errno));
-        return -1;
-    }
-    if (confine() < 0) {
-        fprintf(stderr, "usbhid: seccomp: %s\n", strerror(errno));
-        return -1;
-    }
-    return 0;
+    return confine_become("usbhid", user, allowed, (int)(sizeof allowed / sizeof allowed[0]));
 }
 
 static int fail(void)

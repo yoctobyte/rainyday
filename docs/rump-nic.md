@@ -57,6 +57,19 @@ igb) and `pcn` (AMD PCnet).
 - **Memory limits.** vfiodev's DMA memory is up to 64 MiB in 2 MiB
   pieces, and rumpnic sets `RUMP_MEMLIMIT=40m` so that rump's page daemon
   keeps within it.
+- **Giving up root** (`-u USER`, as usbhid has it, through the shared
+  `drivers/lib/confine.c`). Once the card is bridged, rumpnic takes 56 MiB
+  of DMA memory up front (finding its physical addresses without an IOMMU
+  takes privilege), becomes USER and installs a seccomp filter: the calls
+  a rump kernel makes (threads, futexes, clocks, poll, read and write,
+  mmap). The filter is put on every thread (`SECCOMP_FILTER_FLAG_TSYNC`),
+  since rump's threads are running by then. glibc changes ids in a
+  threaded process by signalling each thread to change its own. That
+  interrupts virtif's poll once per call (`virt0: poll error: 4`, EINTR),
+  and virtif waits a second and goes on. It also found a Gibux bug:
+  tgkill's signal said `SI_USER`, glibc's handler ignores all but
+  `SI_TKILL`, so setuid with threads hung. Fixed, with a check in
+  user/threads.c.
 
 ## Building it
 
@@ -98,9 +111,9 @@ tools/rumpnictest.sh gates QEMU's card with `vfio-pci.ids=`, gives tun0 its
 address by DHCP, pings the gateway and fetches 300 KB from the host
 through it. It passes with wm on e1000, e1000e and igb, with pcn on
 pcnet, and with wm under the IOMMU (the driver confined to its own
-memory). It is in regress when drivers/build/rumpnic was built.
+memory), as root or as a plain user under seccomp (`-u 150`). It is in
+regress when drivers/build/rumpnic was built.
 
 Not yet: built by pxx (ticket 0011's work list); vioif; MSI-X and
 several queues (rump's PCI has one interrupt); the Gibux interface named
-after the card rather than tun0; seccomp and its own user, as usbhid has;
-restarting it under init.
+after the card rather than tun0; restarting it under init.

@@ -8,8 +8,8 @@ CFLAGS ?= -O2 -Wall -Wextra
 UAPI := -I../include/uapi
 LDFLAGS ?= -static -pthread
 
-USBHID_SRC := usbhid/usbhid.c usbhid/storage.c lib/xhci.c lib/ehci.c lib/ohci.c lib/uhci.c lib/usb.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c lib/nbdkeeper.c
-USBHID_HDR := lib/usb.h lib/usbhc.h usbhid/hid.h usbhid/storage.h lib/vfiodev.h lib/uinputdev.h lib/nbdkeeper.h
+USBHID_SRC := usbhid/usbhid.c usbhid/storage.c lib/xhci.c lib/ehci.c lib/ohci.c lib/uhci.c lib/usb.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c lib/nbdkeeper.c lib/confine.c
+USBHID_HDR := lib/usb.h lib/usbhc.h usbhid/hid.h usbhid/storage.h lib/vfiodev.h lib/uinputdev.h lib/nbdkeeper.h lib/confine.h
 TEST_SRC   := lib/vfiodev_test.c lib/vfiodev.c
 
 ifdef PXX
@@ -45,9 +45,9 @@ RUMP_LIBS := sys/rump/dev/lib/libpci_if_wm/librumpdev_pci_if_wm.a sys/rump/dev/l
 	lib/librumpvfs/librumpvfs.a lib/librump/librump.a
 ifdef RUMP
 ifndef PXX
-$(OUT)/rumpnic: rumpnic/rumpnic.c lib/vfiodev.c lib/vfiodev.h
+$(OUT)/rumpnic: rumpnic/rumpnic.c lib/vfiodev.c lib/vfiodev.h lib/confine.c lib/confine.h
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/vfiodev.c \
+	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/vfiodev.c lib/confine.c \
 	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMP_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
 rumpnic: $(OUT)/rumpnic
 endif

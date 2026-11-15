@@ -6,6 +6,7 @@
 #   tools/rumpnictest.sh KERNEL.elf BUSYBOX [RUMPNIC]
 #   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
+#   DRIVER_ARGS=...  more for rumpnic (e.g. -u 150: as uid 150, under seccomp)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 rn=${3:-$here/../drivers/build/rumpnic}
@@ -38,7 +39,7 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 ip link set lo up
 echo "rnic: gate \$(ls /dev/vfio | tr '\n' ' ')"
-/bin/rumpnic -v > /tmp/rn.log 2>&1 &
+/bin/rumpnic -v ${DRIVER_ARGS:-} > /tmp/rn.log 2>&1 &
 i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
 sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -40
 ip link set tun0 up
@@ -63,7 +64,7 @@ c=$work/out
 grep -a '^rnic:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rumpnictest: missing: $1"; ok=0; }; }
-need '^rnic: rumpnic: [a-z]*0 (.*) bridged to tun0$'
+need '^rnic: rumpnic: [a-z]*0 (.*) bridged to tun0\(, as .*\)\?$'
 need '^rnic: tun0 got 10\.0\.2\.'
 need '^rnic: ping ok$'
 need "^rnic: fetched $sum\$"
