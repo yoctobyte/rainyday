@@ -19,3 +19,4 @@ up the structure the driver work (5-11) builds on.
 | 0010 | IOMMU: Intel VT-d, optional | done |
 | 0011 | First userland driver: USB keyboard and mouse | done (own xHCI + HID) |
 | 0012 | ACPI: the AML interpreter (routing, power button, soft off) | in progress |
+| 0013 | Network: several interfaces, TUN/TAP, NetBSD's drivers through rump | open |
