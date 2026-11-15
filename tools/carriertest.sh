@@ -22,6 +22,8 @@ ip link set eth0 down
 cat /sys/class/net/eth0/carrier > /dev/null 2>&1 || echo "cr: no carrier while down (EINVAL)"
 ip link set eth0 up
 c() { cat /sys/class/net/eth0/carrier; }
+# (autonegotiation takes a moment after boot, on Linux too: wait for it)
+i=0; while [ "$(c)" != 1 ] && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
 ping -c 1 -W 2 10.0.2.2 | grep -q ' 1 packets received' && echo "cr: plugged: carrier $(c), ping ok"
 echo "cr: PULL"
 i=0; while [ "$(c)" = 1 ] && [ $i -lt 300 ]; do usleep 100000; i=$((i+1)); done
