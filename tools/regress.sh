@@ -114,6 +114,11 @@ s_devices() {
     check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
     timeout 200 nice tools/hwreporttest.sh "$(kname "$k")" "$BB" > "$work/h.log" 2>&1
     check "PCI in /sys, lspci -k and gibux-hwreport $k" "$work/h.log" 'hwreporttest: PASS'
+    # (the host's busybox: pxx's C runtime binds only AF_INET so far, so the
+    # pxx busybox's ip and udhcpc fail even on Linux; pxx ticket
+    # feature-c-crtl-af-unix-sockets)
+    timeout 200 nice tools/multinictest.sh "$(kname "$k")" /bin/busybox > "$work/m.log" 2>&1
+    check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
     for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
