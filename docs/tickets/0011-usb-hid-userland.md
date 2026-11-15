@@ -158,7 +158,24 @@ Open:
   (vfiodev_irq_done unmasks it). Checked in QEMU (usb-ehci) on Gibux and
   Linux: keyboard and tablet with hotplug, storage, the card reader, VT-d
   with interrupt remapping, gcc and pxx builds (`HC=ehci` in usbtest and
-  usbstoragetest). The live image gates every xHCI and EHCI; init runs
-  four usbhid, each taking the first controller nobody holds.
+  usbstoragetest).
+- UHCI (USB 1.1, the companions of older Intel chipsets) (2026-11-15):
+  lib/uhci.c, one TD per packet, a queue head per endpoint, the root ports
+  polled. Its registers are in I/O space: vfiodev_io_bar, _io_read and
+  _io_write (pread/pwrite on the region). BIOS legacy support (LEGSUP)
+  is turned off. Checked in QEMU (piix3-usb-uhci, `HC=uhci`): keyboard and
+  tablet with hotplug and behind a hub, storage, gcc and pxx, on Gibux and
+  Linux. (QEMU puts a hub on a UHCI's last port by itself when the
+  devices fill it: usbtest's tablet is on that hub's port 1.) OHCI is not
+  done.
+  The live image gates every xHCI, EHCI and UHCI; init runs eight usbhid,
+  each taking the first controller nobody holds.
+- A controller that goes on after bus master is off (2026-11-15): QEMU's
+  EHCI walks its schedules all the same, and when usbhid was killed it
+  wrote into frames the kernel had already taken back (a GP in
+  frames_alloc_contig). The kernel's vfio.c now stops any USB controller
+  by its run bit before giving its pages back, and vfiodev_open leaves
+  bus master off until the driver has reset the controller
+  (vfiodev_bus_master).
 - Sound and the rest of USB: through rump, with the spike as the starting
   point (`docs/rump-usb.md`).

@@ -1,6 +1,6 @@
 /* usb: a userland USB host for one controller from the device gate, as
    the class drivers above see it, whichever kind the controller is (xHCI:
-   xhci.c; EHCI: ehci.c): the controller, the devices on it as they come
+   xhci.c; EHCI: ehci.c; UHCI: uhci.c): the controller, the devices on it as they come
    and go (hubs handled below), and transfers to them (control,
    interrupt-IN, bulk). */
 #ifndef USB_H
@@ -20,10 +20,10 @@ struct usb_ops {
     void (*detach)(struct usbhc *h, struct usbdev *u);
 };
 
-/* the controller by its PCI class (0c0330 xHCI, 0c0320 EHCI); 0 and *why if not */
+/* the controller by its PCI class (0c0330 xHCI, 0c0320 EHCI, 0c0300 UHCI); 0 and *why if not */
 struct usbhc *usbhc_open(struct vfiodev *d, const struct usb_ops *ops, const char **why);
 int usbhc_is_usb(struct vfiodev *d);   /* a controller usbhc_open takes */
-const char *usbhc_kind(struct usbhc *h);  /* "xHCI", "EHCI" */
+const char *usbhc_kind(struct usbhc *h);  /* "xHCI", "EHCI", "UHCI" */
 void usbhc_stop(struct usbhc *h);       /* halt it; the devices detach */
 /* wait up to ms for the controller and handle what happened; <0: it died */
 int usbhc_run(struct usbhc *h, int ms);

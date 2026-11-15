@@ -78,6 +78,10 @@ tty1::respawn:/sbin/getty 38400 tty1 linux
 ::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::respawn:/usr/sbin/usbhid -w -u drv-usb
+::respawn:/usr/sbin/usbhid -w -u drv-usb
+::respawn:/usr/sbin/usbhid -w -u drv-usb
+::respawn:/usr/sbin/usbhid -w -u drv-usb
+::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r
 EOF
@@ -94,11 +98,11 @@ ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
 EOF
 chmod 755 /mnt/etc/rc.gibux
 # USB keyboards and mice: the userland driver, if this image has it, with
-# every xHCI and EHCI controller kept for it (an instance for each
+# every xHCI, EHCI and UHCI controller kept for it (an instance for each
 # controller: each takes the first one nobody holds; the rest wait)
 gate=
 if [ -x /usr/sbin/usbhid ]; then
-    gate=" vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff"
+    gate=" vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0300:ffffff"
 else
     sed -i '/usbhid/d' /mnt/etc/inittab
 fi

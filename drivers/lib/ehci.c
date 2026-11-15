@@ -702,7 +702,7 @@ struct usbhc *ehci_open(struct vfiodev *d, const struct usb_ops *ops, const char
     e->d = d;
     e->irq = -1;
     uint64_t size;
-    vfiodev_cfg_write32(d, 4, vfiodev_cfg_read32(d, 4) | 6);    /* memory space, bus master */
+    vfiodev_cfg_write32(d, 4, vfiodev_cfg_read32(d, 4) | 2);    /* memory space (bus master: once reset) */
     if (!(e->cap = vfiodev_bar(d, 0, &size)) || size < 0x100) {
         w = "BAR 0";
         goto fail;
@@ -721,6 +721,7 @@ struct usbhc *ehci_open(struct vfiodev *d, const struct usb_ops *ops, const char
     w = "reset";
     if (wait_reg(e->op, USBCMD, 2, 0, 1000) < 0)
         goto fail;
+    vfiodev_bus_master(d, 1);           /* (reset: no old schedule left to run) */
     w = "DMA memory";
     if (!(e->frames = vfiodev_dma_alloc(d, 4096, 4096, 0, &e->frames_bus)) || e->frames_bus >> 32
         || !(e->ctl_buf = vfiodev_dma_alloc(d, 4096, 4096, 0, &e->ctl_bus)) || e->ctl_bus >> 32

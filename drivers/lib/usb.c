@@ -10,7 +10,7 @@
 int usbhc_is_usb(struct vfiodev *d)
 {
     uint32_t class = vfiodev_cfg_read32(d, 8) >> 8;
-    return class == 0x0C0330 || class == 0x0C0320;
+    return class == 0x0C0330 || class == 0x0C0320 || class == 0x0C0300;
 }
 
 struct usbhc *usbhc_open(struct vfiodev *d, const struct usb_ops *ops, const char **why)
@@ -20,8 +20,10 @@ struct usbhc *usbhc_open(struct vfiodev *d, const struct usb_ops *ops, const cha
         return xhci_open(d, ops, why);
     if (class == 0x0C0320)
         return ehci_open(d, ops, why);
+    if (class == 0x0C0300)
+        return uhci_open(d, ops, why);
     if (why)
-        *why = "not a USB controller this drives (xHCI or EHCI)";
+        *why = "not a USB controller this drives (xHCI, EHCI or UHCI)";
     errno = ENODEV;
     return 0;
 }

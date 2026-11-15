@@ -112,6 +112,7 @@ int main(void)
     uint64_t off = 1;
     CHECK(vfiodev_bar_of(d, (lo & ~0xFu) + 0x1000, &off) == 0 && off == 0x1000, "BAR by address");
     CHECK(vfiodev_cfg_read32(d, 0) == 0x00101b36, "config id");
+    CHECK((vfiodev_cfg_read32(d, 4) & 6) == 2, "decoding on, bus mastering off after open");
 
     /* the allocator: alignment and boundaries */
     for (int i = 0; i < 40; i++) {
@@ -136,6 +137,8 @@ int main(void)
     wr(0x14, 0);
     for (int i = 0; i < 2000 && (rd(0x1C) & 1); i++)
         usleep(1000);
+    vfiodev_bus_master(d, 1);           /* (the controller disabled: now its DMA) */
+    CHECK(vfiodev_cfg_read32(d, 4) & 4, "bus mastering on");
     wr(0x24, 15 << 16 | 15);
     wr64(0x28, a.sq_bus);
     wr64(0x30, a.cq_bus);

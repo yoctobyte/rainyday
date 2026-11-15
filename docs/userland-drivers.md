@@ -128,10 +128,10 @@ tries out.
 - VT-d: done (0010); with it a gated device reaches only what its owner mapped,
   and sends only the interrupts it was given (interrupt remapping).
 - First driver: USB keyboards, mice and tablets (`drivers/usbhid`, our
-  own small xHCI/EHCI + HID, and USB storage; 0011). Killed and restarted while the system runs,
+  own small xHCI/EHCI/UHCI + HID, and USB storage; 0011). Killed and restarted while the system runs,
   and confined by VT-d when there is one. In the live image and installed
-  systems init starts it (and restarts it), the kernel keeps every xHCI and
-  EHCI for it (`vfio-pci.ids=` by class), and once it holds the controller it
+  systems init starts it (and restarts it), the kernel keeps every xHCI, EHCI
+  and UHCI for it (`vfio-pci.ids=` by class), and once it holds the controller it
   runs as its own user `drv-usb`, with no new privileges, under a seccomp
   filter of about 30 system calls. NetBSD's USB stack through rump
   builds and boots as a process too (the rump spike in 0011), the route

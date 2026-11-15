@@ -24,7 +24,17 @@ int vfiodev_iommu(struct vfiodev *d);           /* 1: the IOMMU confines it */
 
 uint32_t vfiodev_cfg_read32(struct vfiodev *d, int reg);
 void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v);
+/* bus mastering (its DMA) on or off. vfiodev_open leaves it off: a driver
+   turns it on once it has stopped or reset the device, which may still be
+   running on DMA addresses from an owner that died */
+void vfiodev_bus_master(struct vfiodev *d, int on);
 
+/* an I/O BAR (ports, not memory): there (0, its size) or not (-1); its
+   ports read and written, width 1, 2 or 4 bytes at offset off (a failed
+   read: all ones) */
+int vfiodev_io_bar(struct vfiodev *d, int n, uint64_t *size);
+uint32_t vfiodev_io_read(struct vfiodev *d, int n, int off, int width);
+void vfiodev_io_write(struct vfiodev *d, int n, int off, int width, uint32_t v);
 /* BAR n mapped (0: an I/O BAR, or none); its size; which BAR a physical
    address read from the BAR registers belongs to (-1: none) */
 volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size);

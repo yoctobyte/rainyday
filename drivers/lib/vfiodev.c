@@ -144,10 +144,22 @@ struct vfiodev *vfiodev_open(const char *group, const char *name, const char **w
     }
     if (d->irq_count > MAXIRQ)
         d->irq_count = MAXIRQ;
-    /* memory space and bus mastering on: the driver's from here */
+    /* its registers decoded (memory, and I/O ports if it has them); bus
+       mastering stays off until the driver has quieted the device
+       (vfiodev_bus_master): one left running by a driver that died still
+       holds that driver's DMA addresses, memory that is someone else's now */
+    int io = 0;
+    for (int i = 0; i < 6; i++)
+        io |= d->bar[i].size && d->bar[i].io;
     uint32_t cmd = vfiodev_cfg_read32(d, 4);
-    vfiodev_cfg_write32(d, 4, (cmd & 0xFFFF) | 6);
+    vfiodev_cfg_write32(d, 4, ((cmd & 0xFFFF) & ~4u) | 2 | (io ? 1u : 0u));
     return d;
+}
+
+void vfiodev_bus_master(struct vfiodev *d, int on)
+{
+    uint32_t cmd = vfiodev_cfg_read32(d, 4) & 0xFFFF;
+    vfiodev_cfg_write32(d, 4, on ? cmd | 4 : cmd & ~4u);
 }
 
 void vfiodev_close(struct vfiodev *d)
@@ -203,6 +215,29 @@ volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size)
     if (size)
         *size = d->bar[n].size;
     return d->bar[n].map;
+}
+
+int vfiodev_io_bar(struct vfiodev *d, int n, uint64_t *size)
+{
+    if (n < 0 || n > 5 || !d->bar[n].size || !d->bar[n].io)
+        return -1;
+    if (size)
+        *size = d->bar[n].size;
+    return 0;
+}
+
+uint32_t vfiodev_io_read(struct vfiodev *d, int n, int off, int width)
+{
+    uint32_t v = 0;
+    if (pread(d->dev, &v, (size_t)width, (off_t)(d->bar[n].off + (uint64_t)off)) != width)
+        return ~0u;
+    return width == 1 ? v & 0xFF : width == 2 ? v & 0xFFFF : v;
+}
+
+void vfiodev_io_write(struct vfiodev *d, int n, int off, int width, uint32_t v)
+{
+    if (pwrite(d->dev, &v, (size_t)width, (off_t)(d->bar[n].off + (uint64_t)off)) != width)
+        return;
 }
 
 int vfiodev_bar_of(struct vfiodev *d, uint64_t pa, uint64_t *offset)
