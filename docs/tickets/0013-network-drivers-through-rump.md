@@ -1,6 +1,6 @@
 # 0013 Network drivers: several interfaces, TUN/TAP, NetBSD's drivers through rump
 
-State: open (2026-11-15). Step 1 in progress.
+State: open (2026-11-15). Steps 1 and 2 done.
 
 Real machines mostly have NICs the kernel does not drive (Realtek
 8111/8168 on most consumer boards, Intel I225/I226 on newer ones), and
@@ -22,10 +22,24 @@ gcc and pxx; in regress.
    subnet, else the default route's); netlink (`ip link/addr/route`),
    sysfs, /proc/net and AF_PACKET listing all of them. Every e1000,
    e1000e, igb and virtio-net card then gets an interface.
+   *Done:* up to eight interfaces; e1000 takes up to four cards.
+   tools/multinictest.sh (virtio-net, e1000e, igb on three networks,
+   DHCP on two, a fetch through each). Its guest uses the host's busybox
+   until pxx's C runtime binds more than AF_INET (pxx ticket
+   feature-c-crtl-af-unix-sockets: the pxx busybox's `ip` and `udhcpc`
+   get EINVAL from bind, on Linux too).
 2. **TUN/TAP** (Linux's `/dev/net/tun`, `TUNSETIFF`): a process makes
    an interface; frames the stack sends to it are read from the fd, and
    frames written to the fd are received. This is to network drivers
    what uinput is to usbhid and NBD to USB disks.
+   *Done:* net/tun.c. TAP (a random locally administered MAC) and TUN
+   (an l3 interface: no ARP, ARPHRD_NONE), with or without struct
+   tun_pi; the name from the request, or tapN/tunN; it goes when the
+   file is closed (TUNSETPERSIST: off only). netlink, sysfs (made and
+   removed with it) and /proc/net/dev show it, with its drop counters.
+   tools/tuntest.sh: user/tapecho plays the host behind a TAP and a
+   TUN; ping through each, a full-size frame, and the interfaces gone
+   after.
 3. **The rump PCI glue over vfiodev** (about 400–600 lines, estimated in
    0011's spike), and a frame bridge from rump's ifnet to a TAP fd.
    First with `wm` (QEMU's e1000/e1000e/igb), `pcn` and `vioif`; built

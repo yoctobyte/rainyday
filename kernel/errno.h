@@ -46,6 +46,7 @@
 #define EUCLEAN       117
 #define ELOOP         40
 #define ELIBBAD       80
+#define EBADFD        77
 #define ENOTSOCK      88
 #define EDESTADDRREQ  89
 #define EMSGSIZE      90

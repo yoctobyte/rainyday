@@ -419,6 +419,7 @@ static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *o
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 0);
     case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
     case FILE_UINPUT:  return uinput_read(f, (void *)buf, n);
+    case FILE_TUN:     return tun_read(f, (void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 0);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -ENODATA;    /* (no messages kept) */
@@ -460,6 +461,7 @@ static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 1);
     case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
     case FILE_UINPUT:  return uinput_write(f, (const void *)buf, n);
+    case FILE_TUN:     return tun_write(f, (const void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 1);
     case FILE_LOOPCTL: return -EINVAL;
     case FILE_FSCTX:   return -EINVAL;
@@ -1130,6 +1132,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return evdev_ioctl(f, req, arg);
     if (f->kind == FILE_UINPUT)
         return uinput_ioctl(f, req, arg);
+    if (f->kind == FILE_TUN)
+        return tun_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
         return vfio_cont_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_GROUP)
@@ -2427,6 +2431,7 @@ int file_poll(struct file *f)
     case FILE_SOCKET:  return sock_poll(f->sock);
     case FILE_EVDEV:   return evdev_poll(f);
     case FILE_UINPUT:  return uinput_poll(f);
+    case FILE_TUN:     return tun_poll(f);
     }
     return POLLIN | POLLOUT;
 }

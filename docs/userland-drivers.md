@@ -136,3 +136,8 @@ tries out.
   filter of about 30 system calls. NetBSD's USB stack through rump
   builds and boots as a process too (the rump spike in 0011), the route
   to the rest of USB.
+- `/dev/net/tun` (TUN and TAP, Linux's TUNSETIFF; 0013): a process makes
+  an interface beside the kernel's own (several Ethernet interfaces since
+  0013 too), reads what the stack sends out of it and writes what it
+  receives. That is the way out for a network driver process: rump's
+  NetBSD NIC drivers next. Checked by tools/tuntest.sh.

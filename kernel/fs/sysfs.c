@@ -121,9 +121,17 @@ static void device(const char *class, const char *name, int block, uint32_t rdev
 
 /* ---- values made when read ---- */
 
-#define NET_LO 0
-/* (an Ethernet interface: arg is its ifindex) */
-static struct netdev *nd(struct inode *ip) { return netdev_by_index((int)ip->arg); }
+/* an interface's files: arg = ifindex * 32 + which (lo is ifindex 1) */
+enum { NA_ADDRESS, NA_BROADCAST, NA_MTU, NA_IFINDEX, NA_IFLINK, NA_TYPE, NA_ADDR_LEN, NA_TXQLEN,
+       NA_UEVENT, NA_OPERSTATE, NA_CARRIER, NA_FLAGS,
+       NA_RX_BYTES, NA_TX_BYTES, NA_RX_PACKETS, NA_TX_PACKETS, NA_RX_DROPPED, NA_TX_DROPPED, NA_FILES };
+static const char *const net_files[NA_FILES] = {
+    "address", "broadcast", "mtu", "ifindex", "iflink", "type", "addr_len", "tx_queue_len",
+    "uevent", "operstate", "carrier", "flags",
+    "statistics/rx_bytes", "statistics/tx_bytes", "statistics/rx_packets", "statistics/tx_packets",
+    "statistics/rx_dropped", "statistics/tx_dropped",
+};
+#define LO_INDEX 1
 
 static long put(char *buf, size_t n, const char *fmt, uint64_t v)
 {
@@ -131,34 +139,49 @@ static long put(char *buf, size_t n, const char *fmt, uint64_t v)
     return k < (int)n ? k : (long)n;
 }
 
-static long gen_operstate(struct inode *ip, char *buf, size_t n)
+static long gen_net(struct inode *ip, char *buf, size_t n)
 {
-    int up = ip->arg == NET_LO ? netif.lo_up : nd(ip) && nd(ip)->up;
-    int k = ksnprintf(buf, n, "%s", !up ? "down\n" : ip->arg == NET_LO ? "unknown\n" : "up\n");
-    return k < (int)n ? k : (long)n;
-}
-
-static long gen_carrier(struct inode *ip, char *buf, size_t n)
-{
-    return put(buf, n, "%lu\n", (uint64_t)((ip->arg == NET_LO ? netif.lo_up : nd(ip) && nd(ip)->up) != 0));
-}
-
-static long gen_flags(struct inode *ip, char *buf, size_t n)
-{
-    uint64_t f = ip->arg == NET_LO ? 0x8 | (netif.lo_up ? 1 : 0) : 0x1002 | (nd(ip) && nd(ip)->up ? 1 : 0);
-    return put(buf, n, "0x%lx\n", f);
-}
-
-/* statistics: arg = ifindex * 4 + which (rx_bytes, tx_bytes, rx_packets, tx_packets) */
-static long gen_stat(struct inode *ip, char *buf, size_t n)
-{
-    uint64_t v = 0;
-    struct netdev *d = ip->arg / 4 == NET_LO ? 0 : netdev_by_index((int)(ip->arg / 4));
-    if (d) {
-        uint64_t all[4] = { d->rx_bytes, d->tx_bytes, d->rx_packets, d->tx_packets };
-        v = all[ip->arg % 4];
+    int index = (int)(ip->arg / 32), which = (int)(ip->arg % 32), k;
+    int lo = index == LO_INDEX;
+    struct netdev *d = lo ? 0 : netdev_by_index(index);
+    if (!lo && !d)
+        return 0;                       /* (gone) */
+    static const uint8_t zero[6];
+    const uint8_t *m = lo || d->l3 ? zero : d->mac;
+    int up = lo ? netif.lo_up : d->up;
+    switch (which) {
+    case NA_ADDRESS:
+        k = ksnprintf(buf, n, "%02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
+        break;
+    case NA_BROADCAST:
+        k = ksnprintf(buf, n, "%s\n", lo || d->l3 ? "00:00:00:00:00:00" : "ff:ff:ff:ff:ff:ff");
+        break;
+    case NA_MTU:      return put(buf, n, "%lu\n", lo ? 65536 : ETH_MTU);
+    case NA_IFINDEX:
+    case NA_IFLINK:   return put(buf, n, "%lu\n", (uint64_t)index);
+    case NA_TYPE:     return put(buf, n, "%lu\n", lo ? 772 : d->l3 ? 65534 : 1);
+    case NA_ADDR_LEN: return put(buf, n, "%lu\n", lo || !d->l3 ? 6 : 0);
+    case NA_TXQLEN:   return put(buf, n, "%lu\n", 1000);
+    case NA_UEVENT:
+        k = ksnprintf(buf, n, "INTERFACE=%s\nIFINDEX=%d\n", lo ? "lo" : d->name, index);
+        break;
+    case NA_OPERSTATE:
+        k = ksnprintf(buf, n, "%s", !up ? "down\n" : lo ? "unknown\n" : "up\n");
+        break;
+    case NA_CARRIER:  return put(buf, n, "%lu\n", (uint64_t)(up != 0));
+    case NA_FLAGS:
+        return put(buf, n, "0x%lx\n", (lo ? 0x8 : d->l3 ? 0x1090 : 0x1002) | (uint64_t)(up ? 1 : 0));
+    default: {
+        uint64_t v = 0;
+        if (d) {
+            uint64_t all[6] = { d->rx_bytes, d->tx_bytes, d->rx_packets, d->tx_packets,
+                                d->rx_dropped, d->tx_dropped };
+            v = all[which - NA_RX_BYTES];
+        }
+        return put(buf, n, "%lu\n", v);
     }
-    return put(buf, n, "%lu\n", v);
+    }
+    return k < (int)n ? k : (long)n;
 }
 
 /* a block device's size in sectors, whether it is read-only (arg: its
@@ -231,47 +254,48 @@ static long gen_rtc(struct inode *ip, char *buf, size_t n)
     return put(buf, n, "%lu\n", rtc_epoch());
 }
 
-static void net_if(const char *name, int which, int index, const uint8_t *mac)
+static void net_if(const char *name, int index)
 {
-    char d[96], p[160];
+    char d[96], p[160], t[128];
     ksnprintf(d, sizeof d, "devices/virtual/net/%s", name);
-    mkdirs(d);
     ksnprintf(p, sizeof p, "%s/statistics", d);
     mkdirs(p);
-    ksnprintf(p, sizeof p, "%s/address", d);
-    text(p, "%02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    ksnprintf(p, sizeof p, "%s/broadcast", d);
-    text(p, "%s\n", which == NET_LO ? "00:00:00:00:00:00" : "ff:ff:ff:ff:ff:ff");
-    ksnprintf(p, sizeof p, "%s/mtu", d);
-    text(p, "%d\n", which == NET_LO ? 65536 : ETH_MTU);
-    ksnprintf(p, sizeof p, "%s/ifindex", d);
-    text(p, "%d\n", index);
-    ksnprintf(p, sizeof p, "%s/iflink", d);
-    text(p, "%d\n", index);
-    ksnprintf(p, sizeof p, "%s/type", d);
-    text(p, "%d\n", which == NET_LO ? 772 : 1);
-    ksnprintf(p, sizeof p, "%s/addr_len", d);
-    text(p, "6\n");
-    ksnprintf(p, sizeof p, "%s/tx_queue_len", d);
-    text(p, "1000\n");
-    ksnprintf(p, sizeof p, "%s/uevent", d);
-    text(p, "INTERFACE=%s\nIFINDEX=%d\n", name, index);
-    ksnprintf(p, sizeof p, "%s/operstate", d);
-    gen_file(p, gen_operstate, which);
-    ksnprintf(p, sizeof p, "%s/carrier", d);
-    gen_file(p, gen_carrier, which);
-    ksnprintf(p, sizeof p, "%s/flags", d);
-    gen_file(p, gen_flags, which);
-    static const char *const stats[4] = { "rx_bytes", "tx_bytes", "rx_packets", "tx_packets" };
-    for (int k = 0; k < 4; k++) {
-        ksnprintf(p, sizeof p, "%s/statistics/%s", d, stats[k]);
-        gen_file(p, gen_stat, which * 4 + k);
+    for (int k = 0; k < NA_FILES; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, net_files[k]);
+        gen_file(p, gen_net, index * 32 + k);
     }
     mkdirs("class/net");
-    char t[128];
     ksnprintf(p, sizeof p, "class/net/%s", name);
     ksnprintf(t, sizeof t, "../../%s", d);
     mklink(p, t);
+}
+
+void sysfs_net_add(struct netdev *nd)
+{
+    if (!sysroot)
+        return;                         /* (sysfs_init makes the boot ones) */
+    cred_kernel(1);
+    net_if(nd->name, nd->index);
+    cred_kernel(0);
+}
+
+void sysfs_net_remove(struct netdev *nd)
+{
+    if (!sysroot)
+        return;
+    char d[96], p[160];
+    ksnprintf(d, sizeof d, "devices/virtual/net/%s", nd->name);
+    cred_kernel(1);
+    for (int k = 0; k < NA_FILES; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, net_files[k]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    ksnprintf(p, sizeof p, "%s/statistics", d);
+    fs_rmdir(fs_ipath(sysroot), p);
+    fs_rmdir(fs_ipath(sysroot), d);
+    ksnprintf(p, sizeof p, "class/net/%s", nd->name);
+    fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
 }
 
 /* a PCI function's files: arg = its place in bus order (pci_nth) * 8 + which */
@@ -392,10 +416,9 @@ void sysfs_init(void)
         if (d->rw)
             block_device(d);
 
-    static const uint8_t none[6];
-    net_if("lo", NET_LO, 1, none);
+    net_if("lo", LO_INDEX);
     for (int i = 0; i < NETDEV_MAX; i++)
         if (netdevs[i].used)
-            net_if(netdevs[i].name, netdevs[i].index, netdevs[i].index, netdevs[i].mac);
+            net_if(netdevs[i].name, netdevs[i].index);
     cred_kernel(0);
 }

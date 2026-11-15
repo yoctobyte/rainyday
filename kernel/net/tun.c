@@ -1,0 +1,264 @@
+/* Gibux: /dev/net/tun (major 10, minor 200), Linux's way for a process to
+   be a network interface. Each open file becomes one interface by
+   TUNSETIFF: a TAP (IFF_TAP: Ethernet frames, with a MAC of its own) or a
+   TUN (IFF_TUN: bare IPv4 packets, no link layer). What the stack sends
+   out of the interface is read from the file, a frame or packet per
+   read; what is written to the file is received by the interface. Unless
+   IFF_NO_PI, each one is preceded by Linux's 4-byte struct tun_pi (flags,
+   then the protocol in network order). The interface goes when its file
+   is closed (no persistent interfaces). A userland network driver uses a
+   TAP for the card it drives, as usbhid uses uinput for a keyboard. */
+#include <stdint.h>
+#include "net.h"
+#include "../fs.h"
+#include "../proc.h"
+#include "../cred.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../random.h"
+#include "../lib/string.h"
+
+#define IFF_TUN    0x0001
+#define IFF_TAP    0x0002
+#define IFF_NO_PI  0x1000
+#define TUN_PI     4
+#define TUN_QUEUE  64                   /* frames waiting to be read; more are dropped */
+
+#define TUNSETIFF      0x400454caUL     /* _IOW('T', 202, int) */
+#define TUNSETPERSIST  0x400454cbUL     /* _IOW('T', 203, int) */
+#define TUNGETFEATURES 0x800454cfUL     /* _IOR('T', 207, unsigned int) */
+#define TUNSETOFFLOAD  0x400454d0UL     /* _IOW('T', 208, unsigned int) */
+#define TUNGETIFF      0x800454d2UL     /* _IOR('T', 210, unsigned int) */
+
+struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF reads it */
+    char name[16];
+    uint16_t flags;
+    uint8_t pad[22];
+};
+
+struct tun {
+    struct netdev *dev;                 /* 0 until TUNSETIFF */
+    int flags;                          /* IFF_TUN or IFF_TAP, and IFF_NO_PI */
+    unsigned head, tail;                /* the queue: tail - head frames */
+    uint8_t *frame[TUN_QUEUE];
+    uint16_t len[TUN_QUEUE];
+};
+
+int tun_open(struct file **out, int flags)
+{
+    struct tun *t = kzalloc(sizeof *t);
+    struct file *f = t ? file_new(FILE_TUN, flags) : 0;
+    if (!f) {
+        kfree(t);
+        return -ENOMEM;
+    }
+    f->priv = t;
+    *out = f;
+    return 0;
+}
+
+static void drain(struct tun *t)
+{
+    while (t->head != t->tail)
+        kfree(t->frame[t->head++ % TUN_QUEUE]);
+}
+
+void tun_close(struct file *f)
+{
+    struct tun *t = f->priv;
+    if (t->dev) {
+        sysfs_net_remove(t->dev);
+        netdev_free(t->dev);
+    }
+    drain(t);
+    kfree(t);
+}
+
+/* the stack's send: queued for the reader */
+static int tun_send(struct netdev *d, const void *frame, size_t len)
+{
+    struct tun *t = d->priv;
+    if (t->tail - t->head >= TUN_QUEUE) {
+        d->tx_dropped++;
+        return 0;                       /* (Linux drops too: the reader is behind) */
+    }
+    uint8_t *copy = kmalloc(len);
+    if (!copy) {
+        d->tx_dropped++;
+        return 0;
+    }
+    memcpy(copy, frame, len);
+    unsigned slot = t->tail++ % TUN_QUEUE;
+    t->frame[slot] = copy;
+    t->len[slot] = (uint16_t)len;
+    d->tx_packets++;
+    d->tx_bytes += len;
+    wakeup(t);
+    wakeup(&poll_chan);
+    return 0;
+}
+
+long tun_read(struct file *f, void *buf, uint64_t n)
+{
+    struct tun *t = f->priv;
+    if (!t->dev)
+        return -EBADFD;
+    while (t->head == t->tail) {
+        if (f->flags & O_NONBLOCK)
+            return -EAGAIN;
+        if (sleep_until(t, 0) < 0)
+            return -EINTR;
+        if (!t->dev)
+            return -EBADFD;
+    }
+    unsigned slot = t->head % TUN_QUEUE;
+    size_t len = t->len[slot], pi = (t->flags & IFF_NO_PI) ? 0 : TUN_PI, k = len;
+    if (pi + k > n)
+        k = n > pi ? (size_t)n - pi : 0;        /* the rest of it is lost, as on Linux */
+    if (pi) {
+        if (n < pi)
+            return -EINVAL;
+        const uint8_t *fr = t->frame[slot];
+        uint16_t proto = (t->flags & IFF_TAP) ? (uint16_t)(fr[12] << 8 | fr[13]) : ETH_P_IP;
+        uint8_t h[TUN_PI] = { pi + len > n ? 1 : 0, 0, (uint8_t)(proto >> 8), (uint8_t)proto };   /* (1: TUN_PKT_STRIP) */
+        memcpy(buf, h, TUN_PI);
+    }
+    memcpy((uint8_t *)buf + pi, t->frame[slot], k);
+    kfree(t->frame[slot]);
+    t->head++;
+    return (long)(pi + k);
+}
+
+/* one frame (TAP) or packet (TUN), received by the interface */
+long tun_write(struct file *f, const void *buf, uint64_t n)
+{
+    struct tun *t = f->priv;
+    if (!t->dev)
+        return -EBADFD;
+    size_t pi = (t->flags & IFF_NO_PI) ? 0 : TUN_PI;
+    if (n < pi)
+        return -EINVAL;
+    const uint8_t *p = (const uint8_t *)buf + pi;
+    size_t len = (size_t)n - pi;
+    if (len > (t->flags & IFF_TAP ? ETH_HLEN : 0) + ETH_MTU)
+        return -EINVAL;
+    static uint8_t copy[ETH_HLEN + ETH_MTU];    /* (the stack keeps no pointer into it) */
+    memcpy(copy, p, len);
+    struct netdev *d = t->dev;
+    if (!d->up) {
+        d->rx_dropped++;
+        return (long)n;
+    }
+    if (t->flags & IFF_TAP)
+        net_rx(d, copy, len);
+    else
+        net_rx_l3(d, copy, len);
+    return (long)n;
+}
+
+int tun_poll(struct file *f)
+{
+    struct tun *t = f->priv;
+    if (!t->dev)
+        return POLLERR;
+    return POLLOUT | (t->head != t->tail ? POLLIN : 0);
+}
+
+/* the interface: name from the request ("" or ending in %d: the lowest
+   free number), IFF_TUN or IFF_TAP */
+static long set_iff(struct tun *t, struct ifreq_k *r)
+{
+    if (t->dev)
+        return -EINVAL;                 /* (one interface per file) */
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
+    int kind = r->flags & (IFF_TUN | IFF_TAP);
+    if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI)))
+        return -EINVAL;
+    char name[16];
+    memcpy(name, r->name, 15);
+    name[15] = 0;
+    size_t nl = strlen(name);
+    char prefix[16];
+    if (nl == 0) {
+        memcpy(prefix, kind == IFF_TAP ? "tap" : "tun", 4);
+    } else if (nl >= 2 && name[nl - 2] == '%' && name[nl - 1] == 'd') {
+        memcpy(prefix, name, nl - 2);
+        prefix[nl - 2] = 0;
+    } else {
+        prefix[0] = 0;
+    }
+    for (size_t i = 0; name[i]; i++)
+        if (name[i] == '/' || name[i] == ':' || name[i] == ' ' || (name[i] == '%' && i != nl - 2))
+            return -EINVAL;
+    if (!prefix[0] && (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, "lo") == 0))
+        return -EINVAL;
+    if (!prefix[0] && netdev_by_name(name))
+        return -EBUSY;                  /* (Linux would attach to a persistent one; there are none) */
+    struct netdev *d = netdev_new(prefix[0] ? prefix : "tun");
+    if (!d)
+        return -ENOSPC;
+    if (!prefix[0])
+        memcpy(d->name, name, sizeof d->name);
+    if (kind == IFF_TAP) {
+        random_bytes(d->mac, 6);
+        d->mac[0] = (uint8_t)((d->mac[0] & 0xFE) | 0x02);  /* unicast, locally administered */
+    } else {
+        d->l3 = 1;
+    }
+    d->send = tun_send;
+    d->priv = t;
+    t->dev = d;
+    t->flags = r->flags;
+    sysfs_net_add(d);
+    memcpy(r->name, d->name, 16);
+    return 0;
+}
+
+long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
+{
+    struct tun *t = f->priv;
+    switch (req) {
+    case TUNSETIFF: {
+        if (!uvm_range_ok(current, arg, sizeof(struct ifreq_k)))
+            return -EFAULT;
+        struct ifreq_k r;
+        memcpy(&r, (const void *)arg, sizeof r);
+        long e = set_iff(t, &r);
+        if (e == 0)
+            memcpy((void *)arg, &r, sizeof r);
+        return e;
+    }
+    case TUNGETIFF: {
+        if (!t->dev)
+            return -EBADFD;
+        if (!uvm_range_ok(current, arg, sizeof(struct ifreq_k)))
+            return -EFAULT;
+        struct ifreq_k r;
+        memset(&r, 0, sizeof r);
+        memcpy(r.name, t->dev->name, 16);
+        r.flags = (uint16_t)t->flags;
+        memcpy((void *)arg, &r, sizeof r);
+        return 0;
+    }
+    case TUNGETFEATURES:
+        if (!uvm_range_ok(current, arg, 4))
+            return -EFAULT;
+        *(uint32_t *)arg = IFF_TUN | IFF_TAP | IFF_NO_PI;
+        return 0;
+    case TUNSETPERSIST:                 /* off is what there is */
+        return arg ? -EINVAL : 0;
+    case TUNSETOFFLOAD:                 /* none offered: whole, checksummed frames */
+        return arg ? -EINVAL : 0;
+    }
+    return -ENOTTY;
+}
+
+/* /dev/net/tun: anyone may open it (as on Linux); making an interface
+   needs CAP_NET_ADMIN */
+void tun_make_node(void)
+{
+    struct inode *ip, *dev = mount_devroot();
+    fs_create(fs_ipath(dev), "net", S_IFDIR | 0755, &ip);
+    fs_mknod(fs_ipath(dev), "net/tun", S_IFCHR | 0666, DEV_TUN);
+}

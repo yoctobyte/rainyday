@@ -68,6 +68,11 @@
 
 #define ARPHRD_ETHER 1
 #define ARPHRD_LOOPBACK 772
+#define ARPHRD_NONE 65534
+#define IFF_POINTOPOINT 0x10
+#define IFF_NOARP 0x80
+/* an Ethernet interface's flags, or an l3 one's (a TUN, as Linux's) */
+#define DEV_IFF(d) ((d)->l3 ? IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST : IFF_BROADCAST | IFF_MULTICAST)
 #define LO_INDEX 1
 
 struct nlmsghdr {
@@ -188,11 +193,10 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     int lo = index == LO_INDEX;
     struct netdev *d = lo ? 0 : netdev_by_index(index);
     const char *name = lo ? "lo" : d->name;
-    i->type = lo ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
+    i->type = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;
     i->index = index;
     i->flags = lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0)
-                  : IFF_BROADCAST | IFF_MULTICAST |
-                    (d->up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0);
+                  : DEV_IFF(d) | (d->up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0);
     i->change = 0xFFFFFFFFu;
     attr(o, IFLA_IFNAME, name, (uint32_t)strlen(name) + 1);
     attr32(o, IFLA_TXQLEN, lo ? 1000 : 1000);
@@ -203,8 +207,10 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     attr32(o, IFLA_MTU, lo ? 65536 : ETH_MTU);
     attr(o, IFLA_QDISC, lo ? "noqueue" : "pfifo_fast", lo ? 8 : 11);
     uint8_t mac[6] = { 0 }, bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-    attr(o, IFLA_ADDRESS, lo ? mac : d->mac, 6);
-    attr(o, IFLA_BROADCAST, lo ? mac : bcast, 6);
+    if (lo || !d->l3) {                 /* (a TUN has no link-layer address) */
+        attr(o, IFLA_ADDRESS, lo ? mac : d->mac, 6);
+        attr(o, IFLA_BROADCAST, lo ? mac : bcast, 6);
+    }
     uint64_t st[24];
     memset(st, 0, sizeof st);
     if (!lo) {
@@ -212,6 +218,8 @@ static void link_msg(struct out *o, int index, uint16_t flags)
         st[1] = d->tx_packets;
         st[2] = d->rx_bytes;
         st[3] = d->tx_bytes;
+        st[6] = d->rx_dropped;
+        st[7] = d->tx_dropped;
     }
     attr(o, IFLA_STATS64, st, sizeof st);
     uint32_t st32[24];
@@ -603,7 +611,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
     switch (req) {
     case SIOCGIFFLAGS:
         r->u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
-                                  : IFF_BROADCAST | IFF_MULTICAST | (d->up ? IFF_UP | IFF_RUNNING : 0));
+                                  : DEV_IFF(d) | (d->up ? IFF_UP | IFF_RUNNING : 0));
         return 0;
     case SIOCGIFADDR:    put_in(&r->u.addr, ip); return ip ? 0 : -EADDRNOTAVAIL;
     case SIOCGIFNETMASK: put_in(&r->u.addr, mask); return 0;
@@ -615,8 +623,8 @@ long net_ioctl(uint64_t req, unsigned long arg)
     case SIOCGIFMAP:     memset(r->u.raw, 0, sizeof r->u.raw); return 0;
     case SIOCGIFHWADDR:
         memset(&r->u.hw, 0, sizeof r->u.hw);
-        r->u.hw.family = lo ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
-        if (!lo)
+        r->u.hw.family = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;
+        if (!lo && !d->l3)
             memcpy(r->u.hw.data, d->mac, 6);
         return 0;
     case SIOCSIFFLAGS:
@@ -660,9 +668,10 @@ long net_proc_dev(char *buf, size_t n)
         struct netdev *d = &netdevs[i];
         if (d->used)
             len += ksnprintf(buf + len, n - (size_t)len,
-                             "%6s: %7llu %7llu    0    0    0     0          0         0 "
-                             "%8llu %7llu    0    0    0     0       0          0\n",
-                             d->name, d->rx_bytes, d->rx_packets, d->tx_bytes, d->tx_packets);
+                             "%6s: %7llu %7llu    0 %4llu    0     0          0         0 "
+                             "%8llu %7llu    0 %4llu    0     0       0          0\n",
+                             d->name, d->rx_bytes, d->rx_packets, d->rx_dropped,
+                             d->tx_bytes, d->tx_packets, d->tx_dropped);
     }
     return len < (long)n ? len : (long)n;
 }

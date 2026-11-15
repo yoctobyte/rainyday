@@ -131,6 +131,7 @@ struct dentry {
 #define FILE_VFIO_CONT  23         /* /dev/vfio/vfio (dev/vfio.c) */
 #define FILE_VFIO_GROUP 24         /* /dev/vfio/noiommu-N */
 #define FILE_VFIO_DEV   25         /* a device handed to a process */
+#define FILE_TUN     26            /* /dev/net/tun (net/tun.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -174,6 +175,7 @@ struct file {
 #define DEV_RTC     DEV(252, 0)
 #define DEV_FB0     DEV(29, 0)
 #define DEV_UINPUT  DEV(10, 223)
+#define DEV_TUN     DEV(10, 200)
 #define DEV_VFIO    DEV(10, 196)
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N */
@@ -289,6 +291,9 @@ struct inode *mount_ptsroot(void);
 struct inode *mount_procroot(void);
 struct inode *mount_sysroot(void);
 void sysfs_init(void);
+struct netdev;
+void sysfs_net_add(struct netdev *d);       /* an interface made later (a TUN or TAP) */
+void sysfs_net_remove(struct netdev *d);
 void mount_shutdown(void);
 int mount_describe(char *buf, size_t n);
 int mount_statfs(struct path p, void *out);     /* 1: filled in (a mounted filesystem) */

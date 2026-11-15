@@ -9,6 +9,7 @@
 #include "../dev/fb.h"
 #include "../dev/input.h"
 #include "../dev/vfio.h"
+#include "../net/net.h"
 
 #define O_NOCTTY 0400
 
@@ -129,6 +130,13 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_TUN: {
+        struct file *f;
+        if ((*err = tun_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     default:
         if ((rdev >> 8) == VFIO_GROUP_MAJOR) {
             struct file *f;
@@ -236,6 +244,8 @@ void file_close(struct file *f)
         evdev_close(f);
     if (f->kind == FILE_UINPUT)
         uinput_close(f);
+    if (f->kind == FILE_TUN)
+        tun_close(f);
     if (f->kind == FILE_VFIO_CONT)
         vfio_cont_close(f);
     if (f->kind == FILE_VFIO_GROUP)

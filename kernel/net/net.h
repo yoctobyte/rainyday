@@ -40,7 +40,8 @@ struct netdev {
     uint8_t mac[6];
     uint32_t ip, mask;           /* host byte order; ip 0: no address */
     int up;
-    uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
+    int l3;                      /* no link layer: bare IPv4 packets (a TUN), no ARP */
+    uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped, tx_dropped;
     int (*send)(struct netdev *d, const void *frame, size_t len);    /* its driver */
     void *priv;                  /* the driver's */
 };
@@ -92,6 +93,7 @@ void net_init(void);
 int loopback_ok(void);                                   /* lo is up, with 127.0.0.1 */
 void lo_set_up(int up);
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len);    /* from the driver */
+void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len);   /* an l3 interface's IPv4 packet */
 void net_rx_ip_local(const uint8_t *pkt, size_t len);   /* an IPv4 packet for us */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
@@ -102,6 +104,16 @@ int eth_output(struct netdev *d, const uint8_t *frame, size_t len);  /* a whole 
 /* a whole IPv4 packet (IP_HDRINCL): length, checksum and a 0 id or source
    are filled in; it goes to its header's destination, else dst */
 int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst);
+
+/* /dev/net/tun (tun.c) */
+struct file;
+void tun_make_node(void);                                /* main.c, once /dev is there */
+int tun_open(struct file **out, int flags);
+void tun_close(struct file *f);
+long tun_read(struct file *f, void *buf, uint64_t n);
+long tun_write(struct file *f, const void *buf, uint64_t n);
+long tun_ioctl(struct file *f, uint64_t req, unsigned long arg);
+int tun_poll(struct file *f);
 
 /* UDP and TCP (udp.c, tcp.c), called by the stack */
 void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);

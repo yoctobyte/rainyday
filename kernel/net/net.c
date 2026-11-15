@@ -43,12 +43,15 @@ struct netdev *netdev_new(const char *prefix)
     return 0;
 }
 
+static void forget_dev(int index);
+
 void netdev_free(struct netdev *d)
 {
     if (netif.gw_index == d->index) {
         netif.gw = 0;
         netif.gw_index = 0;
     }
+    forget_dev(d->index);
     memset(d, 0, sizeof *d);
 }
 
@@ -171,7 +174,7 @@ uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len)
 int eth_output(struct netdev *d, const uint8_t *frame, size_t len)
 {
     int r = d && d->send ? d->send(d, frame, len) : -1;
-    if (r >= 0)
+    if (r >= 0 && !d->l3)
         packet_rx(d, frame, len, 1);
     return r;
 }
@@ -181,6 +184,8 @@ static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, con
     uint8_t frame[ETH_HLEN + ETH_MTU];
     if (len > ETH_MTU)
         return -1;
+    if (d->l3)                          /* the packet alone; nothing but IPv4 */
+        return type == ETH_P_IP ? eth_output(d, payload, len) : -1;
     memcpy(frame, dst_mac, 6);
     memcpy(frame + 6, d->mac, 6);
     frame[12] = (uint8_t)(type >> 8);
@@ -426,6 +431,8 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
     struct netdev *d = net_route(dst, &hop);
     if (!d)
         return -1;
+    if (d->l3)
+        return eth_send(d, broadcast, ETH_P_IP, pkt, total);
     const uint8_t *mac = arp_lookup(d, hop);
     if (mac)
         return eth_send(d, mac, ETH_P_IP, pkt, total);
@@ -498,6 +505,24 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     case IPPROTO_UDP:  udp_rx(src, dst, payload, plen); break;
     case IPPROTO_TCP:  tcp_rx(src, dst, payload, plen); break;
     }
+}
+
+/* an interface's ARP entries and waiting packets, when it goes */
+static void forget_dev(int index)
+{
+    for (int i = 0; i < ARP_ENTRIES; i++)
+        if (arp_cache[i].index == index)
+            memset(&arp_cache[i], 0, sizeof arp_cache[i]);
+    for (int i = 0; i < ARP_PENDING; i++)
+        if (pending_used[i] && pending[i].index == index)
+            pending_used[i] = 0;
+}
+
+void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
+{
+    d->rx_packets++;
+    d->rx_bytes += len;
+    net_rx_ip_local(pkt, len);
 }
 
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
