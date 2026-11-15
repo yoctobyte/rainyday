@@ -258,6 +258,7 @@ s_usb() {
       check "device gate, the library test built by pxx $k" "$work/x.log" 'vfiotest: PASS'
       check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
       check "USB on UHCI, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
+      check "USB network adapter, usbhid built by pxx $k" "$work/x.log" 'usbnettest: PASS'
       continue
     fi
     DRIVERS=build-pxx IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
@@ -268,6 +269,8 @@ s_usb() {
     check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
     DRIVERS=build-pxx HC=uhci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB on UHCI, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
+    timeout 300 nice tools/usbnettest.sh "$(kname "$k")" "$BB" drivers/build-pxx/usbhid > "$work/x.log" 2>&1
+    check "USB network adapter, usbhid built by pxx $k" "$work/x.log" 'usbnettest: PASS'
   done
 }
 
