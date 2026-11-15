@@ -1,0 +1,62 @@
+#!/bin/sh
+# gibux-hwreport: what Gibux found on this machine and what it drives, as
+# one text report (to send back, so that a machine's missing drivers can be
+# written). Reads only; changes nothing.
+#   gibux-hwreport            to the screen
+#   gibux-hwreport FILE       into FILE too (e.g. on a mounted USB stick)
+# Each PCI function is listed with the driver that took it: a kernel driver
+# (ahci, nvme, e1000, virtio-pci), vfio-pci (kept for a userland driver:
+# usbhid for USB), or none: "(no driver)". Those are what is missing.
+
+report() {
+  echo "== gibux-hwreport $(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  echo "== system"
+  uname -a
+  grep -m1 "model name" /proc/cpuinfo
+  echo "cpus: $(grep -c ^processor /proc/cpuinfo)"
+  grep -E "^(MemTotal|MemFree):" /proc/meminfo
+  echo "command line: $(cat /proc/cmdline)"
+  echo
+  echo "== PCI (slot, class, vendor:device, driver)"
+  for d in /sys/bus/pci/devices/*; do
+    [ -e "$d/uevent" ] || continue
+    slot= cls= id= sub= drv=
+    while IFS='=' read -r k v; do
+      case $k in
+        PCI_SLOT_NAME) slot=$v ;;
+        PCI_CLASS) cls=$v ;;
+        PCI_ID) id=$v ;;
+        PCI_SUBSYS_ID) sub=$v ;;
+        DRIVER) drv=$v ;;
+      esac
+    done < "$d/uevent"
+    printf '%s  class %06X  %s (sub %s)  %s\n' "$slot" "0x$cls" "$id" "$sub" "${drv:-(no driver)}"
+  done
+  echo
+  echo "== USB (the controllers kept for usbhid, its processes, the input devices)"
+  ls /dev/vfio 2>/dev/null | sed 's/^/vfio: /'
+  ps 2>/dev/null | grep "[u]sbhid" | sed 's/^/process: /'
+  ls /dev/input 2>/dev/null | tr '\n' ' ' | sed 's/^/input devices: /'; echo
+  echo "(usbhid's own lines, which device on which port, are on the console)"
+  echo
+  echo "== disks"
+  cat /proc/partitions
+  echo
+  echo "== network"
+  for n in /sys/class/net/*; do
+    [ -e "$n/address" ] || continue
+    echo "${n##*/}: $(cat "$n/address") $(cat "$n/operstate") carrier $(cat "$n/carrier" 2>/dev/null)"
+  done
+  cat /proc/net/dev
+  [ -r /proc/net/route ] && cat /proc/net/route
+  echo
+  echo "== kernel log (all of it)"
+  dmesg 2>/dev/null
+}
+
+if [ -n "${1:-}" ]; then
+  report 2>&1 | tee "$1"
+  echo "gibux-hwreport: written to $1"
+else
+  report 2>&1
+fi

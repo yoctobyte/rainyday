@@ -43,6 +43,24 @@ the image. The kernel keeps every xHCI, EHCI, OHCI and UHCI controller for
 the device gate. init starts eight `usbhid`, each taking the first controller nobody
 holds, as the user `drv-usb`, and restarts any that dies.
 
+## On a new machine: gibux-hwreport
+
+`gibux-hwreport [FILE]` (tools/live/gibux-hwreport) prints what Gibux
+found and what it drives, and writes the same text to FILE when one is
+given (a mounted USB stick, say). It changes nothing. Each PCI function
+is listed with its driver: a kernel driver (ahci, nvme, e1000,
+virtio-pci), vfio-pci (kept for a userland driver, as the USB controllers
+are for usbhid), or "(no driver)", which marks what is missing. After the
+PCI list come the USB controllers and input devices, the disks, the
+network interfaces and the whole kernel log. The PCI list comes from
+/sys/bus/pci/devices, in Linux's layout, so busybox's `lspci -k` shows
+the same thing. Checked by tools/hwreporttest.sh.
+
+On a real machine: boot the image, then run `gibux-hwreport`. If the
+keyboard works, also save the report to a USB stick: `mount /dev/nbd0p1
+/mnt` (usbhid serves a USB disk as /dev/nbdN), then `gibux-hwreport
+/mnt/gibux-report.txt`.
+
 ## The installer
 
 `gibux-install [DISK]` (tools/live/gibux-install) asks for "yes" before it

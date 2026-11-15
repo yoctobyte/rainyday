@@ -24,6 +24,7 @@ mkdir -p "$t/boot" "$t/proc" "$t/sys" "$t/dev" "$t/run" "$t/tmp" "$t/mnt"
 chmod 1777 "$t/tmp"
 cp "$kernel" "$t/boot/gibux.elf"
 install -m 755 "$here/live/gibux-install" "$t/usr/sbin/gibux-install"
+install -m 755 "$here/live/gibux-hwreport" "$t/usr/sbin/gibux-hwreport"
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
 gate=
 if [[ -x $usbhid ]]; then
@@ -76,6 +77,7 @@ cat > "$t/etc/motd" <<'EOF'
 
 Gibux live. Everything here is in memory.
 To install it on a disk: gibux-install (it asks before it changes anything).
+What this machine has and what Gibux drives of it: gibux-hwreport [FILE].
 Alpine's packages: apk add ... (needs the network).
 Where the sources are: /usr/share/gibux/SOURCES.
 

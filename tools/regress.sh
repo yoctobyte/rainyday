@@ -10,14 +10,15 @@
 # Each check prints "regress: NAME ok" or "regress: NAME FAIL" (with the
 # lines that matter); the last line counts them. Needs the Alpine root
 # tools/alpineboot.sh uses, ~/vmm/{cloud-hypervisor,firecracker}, and
-# ~/gibux-payload/busybox-394sh. No internet: the NIC checks fetch a file
-# from a web server on the host.
+# ~/gibux-payload/busybox-pxx9685 (pixx's busybox, built by pxx 9685a15027;
+# BB=...: another). No internet: the NIC checks fetch a file from a web
+# server on the host.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/.."
 PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
 KS=${KS:-gcc pxx}
-BB=${BB:-$HOME/gibux-payload/busybox-394sh}
+BB=${BB:-$HOME/gibux-payload/busybox-pxx9685}
 export TMPDIR=${TMPDIR:-/tmp}
 export LOGIN_WAIT=${LOGIN_WAIT:-120}   # (Alpine's login prompt: generous, for a loaded host)
 work=$(mktemp -d "$TMPDIR/gibux-regress.XXXXXX")
@@ -111,6 +112,8 @@ s_devices() {
   for k in $KS; do
     DISK=ahci MACHINE=q35 FSTYPE=ext4 timeout 400 nice tools/disktest.sh "$(kname "$k")" /bin/busybox 4096 > "$work/d.log" 2>&1
     check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
+    timeout 200 nice tools/hwreporttest.sh "$(kname "$k")" "$BB" > "$work/h.log" 2>&1
+    check "PCI in /sys, lspci -k and gibux-hwreport $k" "$work/h.log" 'hwreporttest: PASS'
     for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
@@ -189,9 +192,9 @@ s_acpi() {
 }
 s_usb() {
   for k in $KS; do
-    IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB (usbhid: hub, hotplug, uid 150, interrupt remapping) $k" "$work/x.log" 'usbtest: PASS'
-    timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB without an IOMMU $k" "$work/x.log" 'usbtest: PASS'
     IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage as nbd (uid 150, interrupt remapping) $k" "$work/x.log" 'usbstoragetest: PASS'
@@ -199,19 +202,19 @@ s_usb() {
     check "USB storage, 4096-byte blocks $k" "$work/x.log" 'usbstoragetest: PASS'
     CARD=1 timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB card reader: two units, a disc in and out $k" "$work/x.log" 'usbstoragetest: PASS'
-    HC=ehci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    HC=ehci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB on EHCI (hotplug, uid 150) $k" "$work/x.log" 'usbtest: PASS'
     HC=ehci CARD=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage on EHCI (card reader, INTx, interrupt remapping) $k" "$work/x.log" 'usbstoragetest: PASS'
-    HC=uhci HUB=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    HC=uhci HUB=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB on UHCI (behind a hub, uid 150) $k" "$work/x.log" 'usbtest: PASS'
     HC=uhci DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage on UHCI $k" "$work/x.log" 'usbstoragetest: PASS'
-    HC=ohci HUB=1 HOTPLUG=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    HC=ohci HUB=1 HOTPLUG=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB on OHCI (hub, hotplug, uid 150, interrupt remapping) $k" "$work/x.log" 'usbtest: PASS'
     HC=ohci CARD=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage on OHCI (card reader) $k" "$work/x.log" 'usbstoragetest: PASS'
-    HC=companion HOTPLUG=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    HC=companion HOTPLUG=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB: EHCI hands full speed to its UHCI companion (two usbhid, hotplug) $k" "$work/x.log" 'usbtest: PASS'
     for io in "" 1 ir; do
       IOMMU=$io LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
@@ -228,13 +231,13 @@ s_usb() {
       check "USB on UHCI, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
       continue
     fi
-    DRIVERS=build-pxx IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    DRIVERS=build-pxx IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
     DRIVERS=build-pxx IOMMU=1 LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
     check "device gate, the library test built by pxx $k" "$work/x.log" 'vfiotest: PASS'
     DRIVERS=build-pxx DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
-    DRIVERS=build-pxx HC=uhci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    DRIVERS=build-pxx HC=uhci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB on UHCI, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
   done
 }
