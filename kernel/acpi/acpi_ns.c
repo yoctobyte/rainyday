@@ -48,6 +48,7 @@ void acpi_ns_init_devices(void)
     aml_run_reg(AML_SPACE_MEMORY);
     aml_run_reg(AML_SPACE_IO);
     aml_run_reg(AML_SPACE_PCI);
+    acpi_ec_init();                     /* (before _INI: methods there read it) */
     aml_node *sb = aml_find(0, "\\_SB");
     if (sb && own(sb, "_INI")) {
         aml_obj *r = 0;
@@ -143,6 +144,67 @@ static void add_route(const struct acpi_prt *r)
     routes[nroutes++] = *r;
 }
 
+/* a link the firmware left unset: the first interrupt _PRS offers, in
+   the same descriptor, given to _SRS (ACPI 6.5 §6.2.13, §6.2.16) */
+static int link_set(aml_node *link)
+{
+    aml_obj *prs = 0;
+    if (aml_eval_path(link, "_PRS", 0, 0, &prs) < 0 || !prs || prs->type != AML_BUFFER) {
+        aml_put(prs);
+        return -1;
+    }
+    const uint8_t *b = prs->buf.data;
+    uint8_t res[16];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < prs->buf.len && !n;) {
+        uint8_t tag = b[i];
+        if (tag & 0x80) {
+            if (i + 3 > prs->buf.len)
+                break;
+            uint32_t len = (uint32_t)(b[i + 1] | b[i + 2] << 8);
+            if (tag == 0x89 && len >= 6 && i + 3 + len <= prs->buf.len && b[i + 4] >= 1) {
+                res[0] = 0x89;          /* Extended Interrupt, its first number */
+                res[1] = 6;
+                res[2] = 0;
+                res[3] = b[i + 3];
+                res[4] = 1;
+                memcpy(res + 5, b + i + 5, 4);
+                n = 9;
+            }
+            i += 3 + len;
+        } else {
+            uint8_t type = tag >> 3 & 15, len = tag & 7;
+            if (type == 0x0F || i + 1 + len > prs->buf.len)
+                break;
+            if (type == 0x04 && len >= 2) {             /* IRQ: its lowest line */
+                uint16_t m = (uint16_t)(b[i + 1] | b[i + 2] << 8);
+                if (m) {
+                    int bit = 0;
+                    while (!(m >> bit & 1))
+                        bit++;
+                    res[0] = tag;
+                    res[1] = (uint8_t)(1u << bit);
+                    res[2] = (uint8_t)((1u << bit) >> 8);
+                    if (len >= 3)
+                        res[3] = b[i + 3];
+                    n = 1u + len;
+                }
+            }
+            i += 1u + len;
+        }
+    }
+    aml_put(prs);
+    if (!n)
+        return -1;
+    res[n++] = 0x79;                    /* End Tag (checksum 0) */
+    res[n++] = 0;
+    aml_obj *arg = aml_buffer(res, n), *r = 0;
+    int ok = arg ? aml_eval_path(link, "_SRS", &arg, 1, &r) : -1;
+    aml_put(r);
+    aml_put(arg);
+    return ok;
+}
+
 /* a link device's interrupt (PNP0C0F): its current resources */
 static int link_irq(aml_node *link, uint32_t index, struct acpi_prt *r)
 {
@@ -154,6 +216,11 @@ static int link_irq(aml_node *link, uint32_t index, struct acpi_prt *r)
     }
     int ok = acpi_res_irq(crs, (int)index, &irq, &r->level, &r->low);
     aml_put(crs);
+    if ((ok < 0 || irq == 0) && link_set(link) == 0 &&
+        aml_eval_path(link, "_CRS", 0, 0, &crs) == 0) {
+        ok = acpi_res_irq(crs, (int)index, &irq, &r->level, &r->low);
+        aml_put(crs);
+    }
     if (ok < 0 || irq == 0) {
         char path[64];
         aml_path(link, path, sizeof path);

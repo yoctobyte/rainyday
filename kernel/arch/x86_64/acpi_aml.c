@@ -182,6 +182,11 @@ static void sci(void)
 
 static void run_gpe(int n)
 {
+    if (n == acpi_ec_gpe()) {           /* the embedded controller's: its queries */
+        acpi_ec_query();
+        gpe_enable(n, 1);
+        return;
+    }
     char name[12] = "\\_GPE._L00";
     int edge = gpe_edge[n / 8] >> (n % 8) & 1;
     name[7] = edge ? 'E' : 'L';
@@ -205,8 +210,12 @@ static void run_gpe(int n)
     gpe_enable(n, 1);
 }
 
+static void ged_work(void);
+static void ged_init(void);
+
 static void acpi_work(void)
 {
+    ged_work();
     uint32_t pm1 = pending_pm1;
     pending_pm1 = 0;
     if (pm1 & PWRBTN)
@@ -245,6 +254,13 @@ static void gpe_setup(void)
         gpe_enable(n, 1);
         on++;
     }
+    int e = acpi_ec_gpe();
+    if (e >= 0 && e < ngpe()) {
+        gpe_edge[e / 8] = (uint8_t)(gpe_edge[e / 8] | 1u << (e % 8));     /* (its status cleared first) */
+        gpe_clear(e);
+        gpe_enable(e, 1);
+        on++;
+    }
     if (on)
         kprintf("acpi: %d general-purpose events on\n", on);
 }
@@ -252,8 +268,8 @@ static void gpe_setup(void)
 static void events_init(void)
 {
     if (!acpi.pm1a_evt || !acpi.sci_irq) {
-        if (acpi.fadt_flags & (1u << 20))
-            kprintf("acpi: hardware-reduced: no SCI events yet\n");
+        defer_bit = defer_register(acpi_work);
+        ged_init();                     /* (hardware-reduced: events through a GED) */
         return;
     }
     /* into ACPI mode (SCI_EN), from the firmware's SMI handling */
@@ -278,6 +294,92 @@ static void events_init(void)
     defer_bit = defer_register(acpi_work);
     gpe_setup();
     irq_register(acpi.sci_irq, sci);
+}
+
+/* ------------------------------------------- the generic event device */
+
+/* hardware-reduced ACPI (no PM1 or GPE blocks: cloud-hypervisor, arm64):
+   a Generic Event Device (ACPI0013) lists interrupts in its _CRS; each
+   runs its _EVT with the interrupt's number */
+#define NGED 8
+static struct { aml_node *dev; uint32_t gsi; } geds[NGED];
+static int nged;
+static volatile uint32_t pending_ged;
+
+static void ged_fire(void *arg)
+{
+    int k = (int)(uintptr_t)arg;
+    uint32_t v;
+    do
+        v = pending_ged;
+    while (cmpxchg32(&pending_ged, v, v | 1u << k) != v);
+    if (defer_bit >= 0)
+        defer_raise(defer_bit);
+}
+
+static void ged_work(void)
+{
+    uint32_t bits;
+    do
+        bits = pending_ged;
+    while (cmpxchg32(&pending_ged, bits, 0) != bits);
+    for (int k = 0; bits; k++, bits >>= 1)
+        if (bits & 1) {
+            aml_obj *arg = aml_int(geds[k].gsi), *r = 0;
+            if (arg)
+                aml_eval_path(geds[k].dev, "_EVT", &arg, 1, &r);
+            aml_put(r);
+            aml_put(arg);
+        }
+}
+
+static int find_ged(aml_node *n, void *arg)
+{
+    (void)arg;
+    aml_obj *o = 0;
+    aml_node *h = aml_find(n, "_HID");
+    if (!n->obj || n->obj->type != AML_DEVICE || !h || h->parent != n ||
+        aml_eval(h, 0, 0, &o) < 0 || !o) {
+        aml_put(o);
+        return 0;
+    }
+    int yes = o->type == AML_STRING && strcmp(o->str.data, "ACPI0013") == 0;
+    aml_put(o);
+    if (!yes || !(aml_sta(n) & 1))
+        return 0;
+    aml_obj *crs = 0;
+    if (aml_eval_path(n, "_CRS", 0, 0, &crs) == 0)
+        for (int i = 0; nged < NGED; i++) {
+            uint32_t gsi;
+            uint8_t level, low;
+            if (acpi_res_irq(crs, i, &gsi, &level, &low) < 0)
+                break;
+            geds[nged].dev = n;
+            geds[nged].gsi = gsi;
+            int vec = msi_alloc_arg(ged_fire, (void *)(uintptr_t)nged);
+            if (vec < 0 || apic_route_gsi(gsi, vec, level) < 0) {
+                kprintf("acpi: cannot route the event device's GSI %u\n", gsi);
+                continue;
+            }
+            nged++;
+        }
+    aml_put(crs);
+    return 0;
+}
+
+static void ged_init(void)
+{
+    aml_walk(0, find_ged, 0);
+    if (!nged)
+        return;
+    int nbutton = 0;
+    aml_walk(0, find_button, &nbutton);
+    if (nbutton && !button && (button = input_new("Power Button", BUS_HOST, 0, 1))) {
+        input_set(button, EV_KEY, KEY_POWER);
+        if (input_register(button) < 0)
+            button = 0;
+    }
+    kprintf("acpi: %d event device interrupts\n", nged);
 }
 
 /* -------------------------------------------------------------- tables */

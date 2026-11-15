@@ -28,6 +28,13 @@ int acpi_ns_sleep_type(int state, uint8_t *a, uint8_t *b);
 /* run \_PTS(state) (and \_GTS where there) before going to sleep */
 void acpi_ns_prepare_sleep(int state);
 
+/* the embedded controller (ec.c): found (PNP0C09), its space handler on,
+   _REG(EmbeddedControl) run; -1: none. Its GPE (-1: none), and what to
+   run when that fires (the _Qxx of each waiting query). */
+int acpi_ec_init(void);
+int acpi_ec_gpe(void);
+void acpi_ec_query(void);
+
 /* resource templates (_CRS): the index-th interrupt in it */
 int acpi_res_irq(aml_obj *crs, int index, uint32_t *irq, uint8_t *level, uint8_t *low);
 

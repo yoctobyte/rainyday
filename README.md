@@ -39,7 +39,7 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 |---|---|
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e network cards, MSI, TCP/IP, AF_UNIX |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions and loop devices; bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e/igb network cards, MSI, TCP/IP, AF_UNIX |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -116,7 +116,7 @@ From the top:
 
 The devices VirtualBox and VMware give a machine: `DISK=ahci` (a SATA disk,
 sda) for `disktest.sh` and `alpineboot.sh`, `MACHINE=q35` for disktest
-(q35's own AHCI controller), and `NIC=e1000` or `NIC=e1000e` for
+(q35's own AHCI controller), and `NIC=e1000`, `NIC=e1000e` or `NIC=igb` for
 alpineboot, e.g. `NIC=e1000e DISK=ahci QEMU_EXTRA="-machine q35"
 CMDS='apk update' tools/alpineboot.sh kernel/build/gcc/gibux.elf`.
 

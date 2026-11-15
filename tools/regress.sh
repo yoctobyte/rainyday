@@ -107,7 +107,7 @@ s_devices() {
   for k in $KS; do
     DISK=ahci MACHINE=q35 FSTYPE=ext4 timeout 400 nice tools/disktest.sh "$(kname "$k")" /bin/busybox 4096 > "$work/d.log" 2>&1
     check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
-    for nic in e1000 e1000e; do
+    for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
       check "$nic $k" "$work/a.log" '^NET:GIBUX-NET-OK' '^ALP-DONE'
@@ -167,12 +167,20 @@ s_acpi() {
   for t in build build-pxx; do
     tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/semantics.aml > "$work/m.log" 2>&1
     check "AML interpreter on the host ($t), its tests" "$work/m.log" '^\\MAIN .* = 0$' '^errors: 0'
+    tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/fields.aml > "$work/m.log" 2>&1
+    check "AML fields over emulated hardware ($t)" "$work/m.log" '^\\MAIN .* = 0$' '^errors: 0'
+    tools/amltest/$t/amltest -q -Q 0x42 -e '\MAIN' -e '\QCHK' tests/acpi/ec.aml > "$work/m.log" 2>&1
+    check "AML embedded controller, emulated ($t)" "$work/m.log" '^\\MAIN .* = 0$' '^\\QCHK .* = 0x42$' '^errors: 0'
+    tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/routing.aml > "$work/m.log" 2>&1
+    check "AML PCI routing, an unset link set by _SRS ($t)" "$work/m.log" '00:01 INTA -> GSI 5 level low' '00:02 INTB -> GSI 18 ' '^\\MAIN .* = 0$'
   done
   for k in $KS; do
     for m in q35 pc; do
       MACHINE=$m tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "ACPI on $m (routing, power button, soft off) $k" "$work/a.log" '^acpitest: ok'
     done
+    VMM=ch tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "ACPI on cloud-hypervisor (hardware-reduced: the GED's power button, soft off) $k" "$work/a.log" '^acpitest: ok'
   done
 }
 s_usb() {

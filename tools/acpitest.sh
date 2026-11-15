@@ -4,7 +4,9 @@
 # space as KEY_POWER on the "Power Button" device (user/inputtest power);
 # then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
 # no isa-debug-exit here, so nothing else would end it before the timeout).
-#   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default q35)
+#   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default q35;
+#                                              VMM=ch: cloud-hypervisor instead,
+#                                              its power button through the GED)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: acpitest.sh KERNEL BUSYBOX}
@@ -22,6 +24,39 @@ echo ACPI-DONE
 /bin/off
 EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/off=$work/poweroff" >/dev/null
+if [[ ${VMM:-qemu} == ch ]]; then
+  # cloud-hypervisor: hardware-reduced ACPI, the button through its GED
+  timeout 90 "${CLOUD_HYPERVISOR:-$HOME/vmm/cloud-hypervisor/cloud-hypervisor}" --kernel "$kernel" \
+    --initramfs "$work/root.cpio" --cmdline "${CMDLINE:-}" --cpus boot=2 --memory size=512M \
+    --serial file="$work/console" --console off --api-socket path="$work/api" </dev/null >/dev/null 2>&1 &
+  vm=$!
+  python3 -I - "$work" <<'EOP'
+import socket, sys, time
+w = sys.argv[1]
+def log():
+    try: return open(w + '/console', 'rb').read()
+    except FileNotFoundError: return b''
+for _ in range(600):
+    if b'inputtest: ready' in log() or b'ACPI-DONE' in log(): break
+    time.sleep(0.1)
+time.sleep(0.3)
+if b'inputtest: ready' in log():
+    s = socket.socket(socket.AF_UNIX); s.connect(w + '/api')
+    s.sendall(b'PUT /api/v1/vm.power-button HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n')
+    s.recv(1000)
+for _ in range(300):
+    if b'ACPI-DONE' in log(): break
+    time.sleep(0.1)
+EOP
+  wait "$vm"; rc=$?
+  cat "$work/console"
+  ok=1
+  grep -q 'acpi: the power button' "$work/console" || { echo "acpitest: no power button event"; ok=0; }
+  grep -q 'inputtest: ok' "$work/console" || ok=0
+  (( rc == 0 )) || { echo "acpitest: no soft off (status $rc)"; ok=0; }
+  (( ok )) && echo "acpitest: ok" || { echo "acpitest: FAIL"; exit 1; }
+  exit 0
+fi
 timeout 90 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-q35}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &

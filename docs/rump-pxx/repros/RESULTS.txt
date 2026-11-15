@@ -1,0 +1,38 @@
+g01_predef_types                   gcc=ok   pxx=FAIL pascal26:3: error: #error in g01_predef_types.c: __PTRDIFF_TYPE__ not present
+g02_pragma_operator                gcc=ok   pxx=FAIL pascal26:4: error: stray token at top level (not a declaration): '_Pragma'
+g03_nostdinc_header_synthesis      gcc=ok   pxx=FAIL pascal26:7: error: C include file not found: "netinet/in.h" (searched: )
+g04_typeof_unqual                  gcc=ok   pxx=FAIL pascal26:3: error: undeclared identifier 'v' used as value
+g05_typeof_pointer                 gcc=ok   pxx=FAIL pascal26:4: error: C: typeof of a pointer, struct or untyped expression is not supported yet; only arithmetic expressions and type names (feature-c-ty
+g06_const_after_struct_typedef     gcc=ok   pxx=FAIL pascal26:3: error: stray token at top level (not a declaration): 'a'
+g07_paren_function_typedef         gcc=ok   pxx=FAIL pascal26:3: error: unknown type name 'imp_t' in a struct member
+g08_multi_declarator_fnptr         gcc=ok   pxx=FAIL pascal26:3: error: stray token at top level (not a declaration): 'b'
+g09_builtin_va_list_type           gcc=ok   pxx=FAIL pascal26:4: error: undeclared identifier 'va_list' used as value
+g10_builtin_mem_needs_decl         gcc=ok   pxx=FAIL pascal26:2: error: call to undeclared function: memcpy
+g11_builtin_ffs_needs_stdlib       gcc=ok   pxx=FAIL pascal26:2: error: call to undeclared function: __pxx_builtin_ffs32
+g12_builtin_offsetof               gcc=ok   pxx=FAIL pascal26:2: error: expected C expression
+g13_missing_builtins               gcc=ok   pxx=FAIL pascal26:1: error: call to undeclared function: __builtin_return_address
+g14a_asm_qQ_alternatives           gcc=ok   pxx=FAIL pascal26:3: error: C: inline asm constraint "=qQ" is not supported — this frontend reads "r", "rm", "m", "g", the byte-addressable classes Q and q, th
+g14b_asm_memory_output             gcc=ok   pxx=FAIL pascal26:1: error: C: inline asm memory OUTPUT constraint "=m" is not supported
+g14c_asm_misc                      gcc=ok   pxx=FAIL pascal26:1: error: C: inline asm constraint "N" is not supported — this frontend reads "r", "rm", "m", "g", the byte-addressable classes Q and q, the 
+g15_case_range                     gcc=ok   pxx=FAIL pascal26:1: error: expected ':'
+g16_int128                         gcc=ok   pxx=FAIL pascal26:1: error: undeclared identifier 'r' used as value
+g17_local_label                    gcc=ok   pxx=FAIL pascal26:2: error: undeclared identifier 'out' used as value
+g18_multi_declarator_const_struct_ptr gcc=ok   pxx=FAIL pascal26:5: error: stray token at top level (not a declaration): 'x'
+g19_pointer_cast_in_static_init_freestanding gcc=ok   pxx=FAIL pascal26:1: error: --freestanding: C global entry: its initialiser is not a constant this compiler can place in .data (AST node kind 39)
+g20_asm_in_unused_static_inline    gcc=ok   pxx=FAIL pascal26:8: error: C: inline asm template has an unsupported instruction: invpcid
+g21_asm_directive_hidden_in_function gcc=ok   pxx=FAIL pascal26:7: error: C: inline asm template has an unsupported instruction: .hidden
+g22_variadic_def_nostdinc          gcc=ok   pxx=FAIL pascal26:7: error: undeclared identifier 'va_list' used as value
+g23_typedef_two_names              gcc=ok   pxx=FAIL pascal26:4: error: stray token at top level (not a declaration): 'B'
+g24_builtin_constant_p_in_constexpr gcc=ok   pxx=FAIL pascal26:2: error: expected ']'
+g25_extern_incomplete_array_then_define_freestanding gcc=ok   pxx=FAIL pascal26:1: error: --freestanding: this translation unit needs run-time initialisation (a file-scope initialiser that is not a constant, or environ), 
+s01_section_attribute_ignored      gcc=ok   pxx=ok   
+s02_constructor_dropped            gcc=ok   pxx=ok   
+s03_toplevel_asm_ignored           gcc=ok   pxx=ok   
+s04_asm_label_ignored              gcc=ok   pxx=ok   
+s05_weak_ignored                   gcc=ok   pxx=ok   
+s06_mode_DI_wrong_size             gcc=ok   pxx=ok   
+s07_union_cast_segfault            gcc=ok   pxx=ok   
+s08_thread_in_object               gcc=ok   pxx=ok   pascal26:3: warning: __thread needs the per-thread block the program entry point installs, and --emit-obj/--shared have no ELF entry point, so nothing
+s09_visibility_hidden_ignored      gcc=ok   pxx=ok   
+s10_extern_multi_declarator_defines gcc=ok   pxx=ok   
+s11_function_typedef_decl_is_object gcc=ok   pxx=ok   

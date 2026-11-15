@@ -32,8 +32,25 @@ void aml_os_log(const char *fmt, ...)
     va_end(ap);
 }
 
+/* emulated memory: 64 KiB at 0x10000 (the rest reads 0); an index/data
+   port pair at 0x500/0x501 over 256 bytes; bank select port 0x510 */
+static uint8_t ram[0x10000], idx_ram[256], idx_at, bank;
+static uint8_t bank_ram[4][16];
+
 int aml_os_mem(int write, uint64_t addr, int width, uint64_t *v)
 {
+    if (addr >= 0x10000 && addr + (uint64_t)width / 8 <= 0x20000) {
+        uint8_t *p = ram + (addr - 0x10000);
+        if (write)
+            for (int i = 0; i < width / 8; i++)
+                p[i] = (uint8_t)(*v >> (8 * i));
+        else {
+            *v = 0;
+            for (int i = 0; i < width / 8; i++)
+                *v |= (uint64_t)p[i] << (8 * i);
+        }
+        return 0;
+    }
     if (!quiet)
         printf("  [mem %s %#llx/%d%s]\n", write ? "write" : "read", (unsigned long long)addr, width,
                write ? "" : " = 0");
@@ -42,8 +59,72 @@ int aml_os_mem(int write, uint64_t addr, int width, uint64_t *v)
     return 0;
 }
 
+/* an embedded controller at ports 0x62 (data) and 0x66 (command and
+   status), with 256 bytes of RAM and a queue of queries (-Q N) */
+static struct {
+    uint8_t ram[256], out, status, cmd, addr;
+    int stage;
+    uint8_t queries[16];
+    int nq;
+} ec;
+
+static int ec_io(int write, uint64_t port, uint64_t *v)
+{
+    if (port == 0x66 && !write) {
+        *v = ec.status | (ec.nq ? 0x20 : 0);
+        return 1;
+    }
+    if (port == 0x66) {                 /* a command */
+        ec.cmd = (uint8_t)*v;
+        ec.stage = 0;
+        if (ec.cmd == 0x84) {
+            ec.out = ec.nq ? ec.queries[0] : 0;
+            if (ec.nq)
+                memmove(ec.queries, ec.queries + 1, (size_t)--ec.nq);
+            ec.status |= 1;
+        }
+        return 1;
+    }
+    if (port == 0x62 && !write) {
+        *v = ec.out;
+        ec.status &= (uint8_t)~1;
+        return 1;
+    }
+    if (port == 0x62) {
+        if (ec.stage == 0) {
+            ec.addr = (uint8_t)*v;
+            ec.stage = 1;
+            if (ec.cmd == 0x80) {
+                ec.out = ec.ram[ec.addr];
+                ec.status |= 1;
+            }
+        } else if (ec.cmd == 0x81)
+            ec.ram[ec.addr] = (uint8_t)*v;
+        return 1;
+    }
+    return 0;
+}
+
 int aml_os_io(int write, uint64_t port, int width, uint64_t *v)
 {
+    if (width == 8 && ec_io(write, port, v))
+        return 0;
+    if (width == 8 && port == 0x500) {
+        if (write) idx_at = (uint8_t)*v; else *v = idx_at;
+        return 0;
+    }
+    if (width == 8 && port == 0x501) {
+        if (write) idx_ram[idx_at] = (uint8_t)*v; else *v = idx_ram[idx_at];
+        return 0;
+    }
+    if (width == 8 && port == 0x510) {
+        if (write) bank = (uint8_t)(*v & 3); else *v = bank;
+        return 0;
+    }
+    if (port >= 0x520 && port < 0x530 && width == 8) {
+        if (write) bank_ram[bank][port - 0x520] = (uint8_t)*v; else *v = bank_ram[bank][port - 0x520];
+        return 0;
+    }
     if (!quiet)
         printf("  [io %s %#llx/%d]\n", write ? "write" : "read", (unsigned long long)port, width);
     if (!write)
@@ -181,9 +262,11 @@ int main(int argc, char **argv)
             quiet = 1;
         else if (strcmp(argv[i], "-e") == 0 && i + 1 < argc && nevals < 32)
             evals[nevals++] = argv[++i];
+        else if (strcmp(argv[i], "-Q") == 0 && i + 1 < argc && ec.nq < 16)
+            ec.queries[ec.nq++] = (uint8_t)strtoul(argv[++i], 0, 0);
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: amltest [-q] [-e PATH]... DSDT [SSDT...]\n");
+        fprintf(stderr, "usage: amltest [-q] [-e PATH]... [-Q QUERY]... DSDT [SSDT...]\n");
         return 2;
     }
     /* a file may hold several tables one after another (/sys's SSDT does) */
@@ -223,6 +306,10 @@ int main(int argc, char **argv)
         printf("  %04x:%02x:%02x INT%c -> GSI %u%s%s\n", prt[k].seg, prt[k].bus, prt[k].dev,
                'A' + prt[k].pin, prt[k].gsi, prt[k].level ? " level" : " edge",
                prt[k].low ? " low" : " high");
+    if (ec.nq && acpi_ec_gpe() >= 0) {
+        printf("embedded controller: %d queries\n", ec.nq);
+        acpi_ec_query();
+    }
     uint8_t a, b;
     if (acpi_ns_sleep_type(5, &a, &b) == 0)
         printf("\\_S5: %u %u\n", a, b);
