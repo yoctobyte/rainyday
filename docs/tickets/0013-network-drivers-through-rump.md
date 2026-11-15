@@ -27,8 +27,10 @@ gcc and pxx; in regress.
    DHCP on two, a fetch through each). Its guest uses the host's busybox.
    pxx's binds only AF_INET up to 9685a15027; 89ec512880 fixes that
    (pxx2-5d). It still loses variables set with putenv/setenv across
-   exec, so udhcpc's script gets no $interface, and it misparses
-   `ping -c N HOST`. Both are reported to pxx, with repros.
+   exec, so udhcpc's script gets no $interface (a pxx bug, reported with
+   a repro). And its busybox config leaves out FEATURE_FANCY_PING, so
+   `ping -c N` is not understood. That's the config, not pxx: gcc with the
+   same config says the same.
 2. **TUN/TAP** (Linux's `/dev/net/tun`, `TUNSETIFF`): a process makes
    an interface; frames the stack sends to it are read from the fd, and
    frames written to the fd are received. This is to network drivers
