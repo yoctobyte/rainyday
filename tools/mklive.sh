@@ -100,7 +100,7 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
   awk -F: '/^P:/{p=$2} /^V:/{v=$2} /^o:/{o=$2} /^L:/{l=$2} /^c:/{c=$2} /^$/{ if (p) printf "%s %s %s %s %s\n", p, v, o, l, c; p="" } END { if (p) printf "%s %s %s %s %s\n", p, v, o, l, c }' \
     "$t/lib/apk/db/installed" | sort
 } > "$t/usr/share/gibux/SOURCES"
+[[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"    # (before the cpio: it is the image)
 python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
-[[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"
 "$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" "$gate" > /dev/null
 ls -la "$out"
