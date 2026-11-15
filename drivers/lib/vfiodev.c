@@ -69,6 +69,32 @@ static struct vfiodev *fail(struct vfiodev *d, const char **why, const char *wha
     return 0;
 }
 
+/* the interrupts it will use: MSI-X (msix), else MSI, else the INTx pin */
+static void pick_irq(struct vfiodev *d, int msix)
+{
+    struct vfio_irq_info ii = { .argsz = sizeof ii, .index = VFIO_PCI_MSIX_IRQ_INDEX };
+    d->irq_index = -1;
+    d->irq_count = 0;
+    if (msix && ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
+        d->irq_index = VFIO_PCI_MSIX_IRQ_INDEX;
+        d->irq_count = (int)ii.count;
+    } else {
+        ii.index = VFIO_PCI_MSI_IRQ_INDEX;
+        if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
+            d->irq_index = VFIO_PCI_MSI_IRQ_INDEX;
+            d->irq_count = 1;
+        } else {
+            ii.index = VFIO_PCI_INTX_IRQ_INDEX;     /* the pin: masked as it fires, until vfiodev_irq_done */
+            if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count && vfiodev_cfg_read32(d, 0x3C) >> 8 & 0xFF) {
+                d->irq_index = VFIO_PCI_INTX_IRQ_INDEX;
+                d->irq_count = 1;
+            }
+        }
+    }
+    if (d->irq_count > MAXIRQ)
+        d->irq_count = MAXIRQ;
+}
+
 struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why)
 {
     char path[256];
@@ -125,25 +151,7 @@ struct vfiodev *vfiodev_open(const char *group, const char *name, const char **w
         if (!d->bar[i].io && (lo & 6) == 4 && i < 5)
             d->bar[i].pa |= (uint64_t)vfiodev_cfg_read32(d, 0x14 + 4 * i) << 32;
     }
-    struct vfio_irq_info ii = { .argsz = sizeof ii, .index = VFIO_PCI_MSIX_IRQ_INDEX };
-    if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
-        d->irq_index = VFIO_PCI_MSIX_IRQ_INDEX;
-        d->irq_count = (int)ii.count;
-    } else {
-        ii.index = VFIO_PCI_MSI_IRQ_INDEX;
-        if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
-            d->irq_index = VFIO_PCI_MSI_IRQ_INDEX;
-            d->irq_count = 1;
-        } else {
-            ii.index = VFIO_PCI_INTX_IRQ_INDEX;     /* the pin: masked as it fires, until vfiodev_irq_done */
-            if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count && vfiodev_cfg_read32(d, 0x3C) >> 8 & 0xFF) {
-                d->irq_index = VFIO_PCI_INTX_IRQ_INDEX;
-                d->irq_count = 1;
-            }
-        }
-    }
-    if (d->irq_count > MAXIRQ)
-        d->irq_count = MAXIRQ;
+    pick_irq(d, 1);
     /* its registers decoded (memory, and I/O ports if it has them); bus
        mastering stays off until the driver has quieted the device
        (vfiodev_bus_master): one left running by a driver that died still
@@ -253,6 +261,19 @@ int vfiodev_bar_of(struct vfiodev *d, uint64_t pa, uint64_t *offset)
 
 int vfiodev_irq_count(struct vfiodev *d) { return d->irq_count; }
 
+int vfiodev_irq_single(struct vfiodev *d)
+{
+    pthread_mutex_lock(&d->lock);
+    for (int i = 0; i < d->irq_count; i++)
+        if (d->irq_fd[i] >= 0) {
+            pthread_mutex_unlock(&d->lock);
+            return -1;                  /* (too late: one is in use) */
+        }
+    pick_irq(d, 0);
+    pthread_mutex_unlock(&d->lock);
+    return d->irq_count ? 0 : -1;
+}
+
 int vfiodev_irq(struct vfiodev *d, int i)
 {
     if (i < 0 || i >= d->irq_count)
@@ -310,11 +331,28 @@ static struct chunk *new_chunk(struct vfiodev *d)
     struct chunk *c = calloc(1, sizeof *c);
     if (!c)
         return 0;
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS | (d->type1 ? 0 : MAP_HUGETLB);
-    void *va = mmap(0, CHUNK, PROT_READ | PROT_WRITE, flags, -1, 0);
-    if (va == MAP_FAILED) {
-        free(c);
-        return 0;
+    void *va;
+    if (d->type1) {
+        /* aligned in our address space as at the IOMMU (CHUNK), so an
+           allocation's alignment holds for its address and its bus address
+           alike: twice the size mapped, the ends given back */
+        uint8_t *m = mmap(0, 2 * CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) {
+            free(c);
+            return 0;
+        }
+        uint8_t *a = (uint8_t *)(((uintptr_t)m + CHUNK - 1) & ~(uintptr_t)(CHUNK - 1));
+        if (a > m)
+            munmap(m, (size_t)(a - m));
+        if (a + CHUNK < m + 2 * CHUNK)
+            munmap(a + CHUNK, (size_t)(m + 2 * CHUNK - (a + CHUNK)));
+        va = a;
+    } else {                            /* a huge page: aligned by itself */
+        va = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+        if (va == MAP_FAILED) {
+            free(c);
+            return 0;
+        }
     }
     c->va = va;
     if (d->type1) {

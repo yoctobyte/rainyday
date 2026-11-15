@@ -47,6 +47,11 @@ int vfiodev_irq_count(struct vfiodev *d);
 /* the interrupt handled (the device's cause cleared): with the INTx pin
    (no MSI), it is unmasked again; else nothing */
 void vfiodev_irq_done(struct vfiodev *d, int i);
+/* one vector the device raises by itself, for a driver that programs it as
+   for its pin (rump's PCI, which knows nothing else): MSI, else the INTx
+   pin, never MSI-X (whose table and cause mapping the driver must set up).
+   Before the first vfiodev_irq; -1 if there is neither. */
+int vfiodev_irq_single(struct vfiodev *d);
 
 /* DMA memory: n bytes, aligned to align, not crossing boundary (0: no
    limit; both powers of two, align at most 2 MiB), zeroed; *bus its
