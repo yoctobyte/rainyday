@@ -23,6 +23,7 @@ static uint8_t rxbuf[QMAX][BUFSZ] __attribute__((aligned(16)));
 static uint8_t txbuf[QMAX][BUFSZ] __attribute__((aligned(16)));
 static struct vq rxq, txq;
 static uint16_t tx_free_head, tx_nfree;
+static uint16_t nbuf;                   /* the descriptors used: the ring's size, at most QMAX */
 static struct vio vio;
 static int up;
 /* struct virtio_net_hdr: 10 bytes on a legacy device (no mergeable
@@ -68,7 +69,7 @@ static void net_irq(void)
         uint16_t id = (uint16_t)e[0];
         uint32_t len = e[1];
         rxq.last_used++;
-        if (len > hdrlen && id < rxq.size && ndev)
+        if (len > hdrlen && id < nbuf && ndev)
             net_rx(ndev, rxbuf[id] + hdrlen, len - hdrlen);
         rx_post(id);
         posted = 1;
@@ -87,7 +88,7 @@ static int virtio_send(struct netdev *dev, const void *frame, size_t len)
     if (tx_nfree == 0)
         return -1;
     uint16_t id = tx_free_head;
-    tx_free_head = (uint16_t)((tx_free_head + 1) % txq.size);
+    tx_free_head = (uint16_t)((tx_free_head + 1) % nbuf);
     tx_nfree--;
     memset(txbuf[id], 0, hdrlen);
     memcpy(txbuf[id] + hdrlen, frame, len);
@@ -120,17 +121,21 @@ int virtio_net_init(void)
     hdrlen = vio.io ? 10 : 12;
     vio_irq(&vio, net_irq);
     if (vio_queue(&vio, 0, qmem[0], QMAX, &rxq) < 0 || vio_queue(&vio, 1, qmem[1], QMAX, &txq) < 0) {
-        kprintf("virtio-net: bad queue size\n");
+        kprintf("virtio-net: bad queue size (more than %d)\n", VQ_MAXSIZE);
         return -1;
     }
+    /* (one count for both: a legacy device's two rings may differ) */
+    nbuf = rxq.size < txq.size ? rxq.size : txq.size;
+    if (nbuf > QMAX)
+        nbuf = QMAX;
     tx_free_head = 0;
-    tx_nfree = txq.size;
+    tx_nfree = nbuf;
     if (!(ndev = netdev_new("eth")))
         return -1;
     for (int i = 0; i < 6; i++)
         ndev->mac[i] = (features & F_MAC) ? vio_cfg8(&vio, i) : (uint8_t)"\x52\x54\x00\x12\x34\x56"[i];
     ndev->send = virtio_send;
-    for (uint16_t i = 0; i < rxq.size; i++)
+    for (uint16_t i = 0; i < nbuf; i++)
         rx_post(i);
     up = 1;
     vio_ready(&vio);

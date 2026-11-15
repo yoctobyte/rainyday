@@ -322,7 +322,7 @@ int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q
     } else if (v->io) {
         outw(v->io + L_QUEUE_SELECT, (uint16_t)index);
         size = inw(v->io + L_QUEUE_SIZE);              /* (the legacy size is fixed) */
-        if (size > max)
+        if (size > VQ_MAXSIZE)
             return -1;
     } else {
         w16(v, C_Q_SELECT, (uint16_t)index);

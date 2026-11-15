@@ -33,7 +33,12 @@ struct vq_desc {
 };
 #define VQ_NEXT  1
 #define VQ_WRITE 2
-#define VQ_MEM   (3 * 4096)
+/* a ring of up to VQ_MAXSIZE entries: in the legacy layout, the
+   descriptors and the driver's ring (16 + 2 bytes an entry), page
+   aligned, then the device's (8 an entry): 7 pages for 1024. A legacy
+   device's size is its own, not the driver's (VirtualBox's is above 256) */
+#define VQ_MAXSIZE 1024
+#define VQ_MEM   (7 * 4096)
 
 struct vq {
     uint16_t index, size, last_used;
@@ -61,7 +66,9 @@ void vio_where(struct vio *v, char *buf, int n);
 /* the features it offers; take those of want it has (version 1 added on a
    modern device); the features agreed, or -1 when the device refuses */
 int64_t vio_negotiate(struct vio *v, uint64_t want);
-/* queue index in mem (VQ_MEM bytes, page aligned), at most max entries */
+/* queue index in mem (VQ_MEM bytes, page aligned): at most max entries,
+   but a legacy device's fixed size may be more (up to VQ_MAXSIZE); the
+   caller uses as many of them as it has buffers for */
 int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q);
 /* its interrupt to fn: MSI-X for a modern device that has it, else its line */
 void vio_irq(struct vio *v, void (*fn)(void));
