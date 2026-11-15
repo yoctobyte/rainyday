@@ -54,9 +54,17 @@ igb, virtio-net). Every other network card goes to the device gate in
 `drivers_probe`), when `drivers/build/rumpnic` was built before the
 image. init then runs `rumpnic.1` and `rumpnic.2`, NetBSD's driver for
 the card as a process (docs/rump-nic.md), as the user `drv-net`. Their
-interfaces come after rc.live's DHCP, so `/etc/rc.netlate` runs DHCP on
-each as it appears. Checked in QEMU with an e1000e and two PCnet cards:
-eth0, eth1 and eth2 each get an address.
+interfaces come after rc.live's DHCP, so `/etc/rc.netlate` (run and
+kept running by init) runs DHCP on each as it appears. Checked in QEMU
+with an e1000e and two PCnet cards: eth0, eth1 and eth2 each get an
+address.
+
+USB network adapters (CDC-ECM, on xHCI so far) are usbhid's: each one
+an interface with the adapter's own MAC, at boot or plugged in later.
+rc.netlate gives each new interface DHCP, and one unplugged and plugged
+back (or another in its place) gets it again. Checked in QEMU: an
+e1000e and a usb-net, eth1 by DHCP; unplugged (eth1 gone) and another
+plugged in, eth1 again with its MAC and a new address.
 
 ## On a new machine: gibux-hwreport
 

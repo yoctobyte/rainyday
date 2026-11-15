@@ -28,6 +28,7 @@
 #define TUNSETPERSIST  0x400454cbUL     /* _IOW('T', 203, int) */
 #define TUNGETFEATURES 0x800454cfUL     /* _IOR('T', 207, unsigned int) */
 #define TUNSETOFFLOAD  0x400454d0UL     /* _IOW('T', 208, unsigned int) */
+#define TUNSETCARRIER  0x400454e2UL     /* _IOW('T', 226, int) */
 #define TUNGETIFF      0x800454d2UL     /* _IOR('T', 210, unsigned int) */
 
 struct ifreq_k {                        /* struct ifreq, as far as TUNSETIFF reads it */
@@ -252,6 +253,13 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
         return arg ? -EINVAL : 0;
     case TUNSETOFFLOAD:                 /* none offered: whole, checksummed frames */
         return arg ? -EINVAL : 0;
+    case TUNSETCARRIER:                 /* the link, as the process behind it knows it */
+        if (!t->dev)
+            return -EBADFD;
+        if (!uvm_range_ok(current, arg, 4))
+            return -EFAULT;
+        t->dev->nocarrier = *(const int32_t *)arg == 0;
+        return 0;
     }
     return -ENOTTY;
 }

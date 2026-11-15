@@ -1,8 +1,10 @@
-/* usbhid: a userland driver for USB keyboards, mice, tablets and storage on
-   an xHCI, EHCI, OHCI or UHCI controller given to the device gate (vfio-pci.ids=...). Each HID
+/* usbhid: a userland driver for USB keyboards, mice, tablets, storage and
+   network adapters on an xHCI, EHCI, OHCI or UHCI controller given to the device gate (vfio-pci.ids=...). Each HID
    interface becomes an input device through /dev/uinput, named as the
    device names itself; each USB disk a block device, /dev/nbdN (storage.c,
-   through a small helper that keeps the right to make them: nbdkeeper).
+   through a small helper that keeps the right to make them: nbdkeeper);
+   each CDC-ECM network adapter an Ethernet interface, eth%d (ether.c, a
+   TAP the same helper makes; on xHCI so far).
    Runs on Gibux and on Linux.
 
    usbhid [-v] [-w] [-u USER] [GROUP]
@@ -23,6 +25,7 @@
 #include "../lib/confine.h"
 #include "hid.h"
 #include "storage.h"
+#include "ether.h"
 #include "../lib/usb.h"
 #include <dirent.h>
 #include <stddef.h>
@@ -58,6 +61,7 @@ static void attach(struct usbhc *x, struct usbdev *u)
 {
     (void)x;
     storage_attach(u);                  /* (its storage interface, if any; HID ones below) */
+    ether_attach(u);                    /* (its network function, if any) */
     const uint8_t *dd = usbdev_device_desc(u);
     int len;
     const uint8_t *c = usbdev_config_desc(u, &len);
@@ -121,6 +125,8 @@ static void attach(struct usbhc *x, struct usbdev *u)
 static void report(struct usbhc *x, struct usbdev *u, int ep, const uint8_t *buf, int len)
 {
     (void)x;
+    if (ether_report(u, ep, buf, len))
+        return;
     struct dev *v = usbdev_priv(u);
     for (int i = 0; v && i < v->n; i++)
         if (v->i[i].ep == ep) {
@@ -139,6 +145,7 @@ static void detach(struct usbhc *x, struct usbdev *u)
 {
     (void)x;
     storage_detach(u);
+    ether_detach(u);
     struct dev *v = usbdev_priv(u);
     if (!v)
         return;
@@ -189,6 +196,7 @@ static const int allowed[] = {
     SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
     SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
     SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */
+    SYS_recvmsg,                                   /* (ether: a TAP's descriptor, from nbdkeeper) */
 };
 
 /* give up root: the DMA memory and uinput handles it will need taken
@@ -250,7 +258,7 @@ int main(int argc, char **argv)
            user ? ", as " : "", user ? user : "");
     int r = 0;
     while (!stop) {
-        struct pollfd p[1 + STORAGE_MAX];
+        struct pollfd p[1 + STORAGE_MAX + ETHER_MAX];
         int n = 0, xfd = usbhc_fd(x);
         if (xfd >= 0) {
             p[0].fd = xfd;
@@ -260,14 +268,19 @@ int main(int argc, char **argv)
         }
         int disks = n;
         n += storage_fds(p + n, STORAGE_MAX);
+        int nics = n;
+        n += ether_fds(p + n, ETHER_MAX);
         poll(p, (nfds_t)n, xfd >= 0 ? 100 : 5);
         if (usbhc_run(x, 0) < 0) {
             r = 1;
             break;
         }
-        for (int i = disks; i < n; i++)
+        for (int i = disks; i < nics; i++)
             if (p[i].revents)
                 storage_serve(p[i].fd);
+        for (int i = nics; i < n; i++)
+            if (p[i].revents)
+                ether_serve(p[i].fd);
         storage_tick();
     }
     usbhc_stop(x);

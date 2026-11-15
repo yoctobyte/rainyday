@@ -55,6 +55,14 @@ int usbdev_bulk_open(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *co
 {
     return u->ops->bulk_open(u, ep_desc, companion);
 }
+int usbdev_bulk_in_stream(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *companion, int len)
+{
+    if (!u->ops->bulk_in_stream) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return u->ops->bulk_in_stream(u, ep_desc, companion, len);
+}
 int usbdev_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *stalled)
 {
     return u->ops->bulk(u, addr, buf, len, ms, stalled);
@@ -232,16 +240,64 @@ void usbhc_hubs(struct usbhc *h)
     }
 }
 
-int usbdev_enumerate(struct usbdev *u)
+/* configuration index's whole descriptor (malloc'd), and its length */
+static uint8_t *read_config(struct usbdev *u, int index, int *len)
 {
     uint8_t head[9];
-    if (usbdev_control(u, 0x80, 6, 0x100, 0, u->dev, 18) < 0 || usbdev_control(u, 0x80, 6, 0x200, 0, head, 9) < 0)
+    if (usbdev_control(u, 0x80, 6, 0x200 | index, 0, head, 9) < 0)
+        return 0;
+    int n = head[2] | head[3] << 8;
+    uint8_t *c;
+    if (n < 9 || n > 4096 || !(c = malloc((size_t)n)))
+        return 0;
+    if (usbdev_control(u, 0x80, 6, 0x200 | index, 0, c, n) < 0) {
+        free(c);
+        return 0;
+    }
+    *len = n;
+    return c;
+}
+
+/* one a standard class driver is less likely to take: its first interface
+   vendor-specific (0xFF), or RNDIS (class 2/2/0xFF, or 0xE0/1/3), which
+   devices with an ECM configuration as well list first, for Windows */
+static int second_choice(const uint8_t *c, int len)
+{
+    for (int at = 0; at + 2 <= len && c[at] >= 2 && at + c[at] <= len; at += c[at])
+        if (c[at + 1] == 4 && c[at] >= 9) {
+            const uint8_t *i = c + at;
+            return i[5] == 0xFF || (i[5] == 2 && i[6] == 2 && i[7] == 0xFF) ||
+                   (i[5] == 0xE0 && i[6] == 1 && i[7] == 3);
+        }
+    return 0;
+}
+
+int usbdev_enumerate(struct usbdev *u)
+{
+    if (usbdev_control(u, 0x80, 6, 0x100, 0, u->dev, 18) < 0)
         return -1;
-    int len = head[2] | head[3] << 8;
-    if (len < 9 || len > 4096 || !(u->config = malloc((size_t)len)))
+    /* the configuration: the first one not a second choice, else the first
+       (a USB network adapter's ECM one rather than its vendor's or RNDIS) */
+    int len = 0, n = u->dev[17] ? u->dev[17] : 1;
+    for (int i = 0; i < n && i < 8; i++) {
+        int l;
+        uint8_t *c = read_config(u, i, &l);
+        if (!c)
+            continue;
+        if (!u->config || (second_choice(u->config, len) && !second_choice(c, l))) {
+            free(u->config);
+            u->config = c;
+            len = l;
+        } else {
+            free(c);
+        }
+        if (!second_choice(u->config, len))
+            break;
+    }
+    if (!u->config)
         return -1;
     u->config_len = len;
-    if (usbdev_control(u, 0x80, 6, 0x200, 0, u->config, len) < 0 || usbdev_control(u, 0, 9, u->config[5], 0, 0, 0) < 0) {
+    if (usbdev_control(u, 0, 9, u->config[5], 0, 0, 0) < 0) {
         free(u->config);                /* (SET_CONFIGURATION) */
         u->config = 0;
         return -1;

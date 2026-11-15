@@ -225,6 +225,8 @@ s_usb() {
     check "USB storage, 4096-byte blocks $k" "$work/x.log" 'usbstoragetest: PASS'
     CARD=1 timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB card reader: two units, a disc in and out $k" "$work/x.log" 'usbstoragetest: PASS'
+    timeout 300 nice tools/usbnettest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "USB network adapter (CDC-ECM, uid 150): DHCP, ping, fetch, unplugged $k" "$work/x.log" 'usbnettest: PASS'
     HC=ehci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB on EHCI (hotplug, uid 150) $k" "$work/x.log" 'usbtest: PASS'
     HC=ehci CARD=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1

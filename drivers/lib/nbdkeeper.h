@@ -5,7 +5,10 @@
    one end of a socket and a size, it binds a free /dev/nbdN to it and
    sits in NBD_DO_IT (a thread per disk); told to let one go, it does.
    The keeper leaves when the driver does (its end of their socket
-   closes), letting its disks go first. Runs on Gibux and on Linux. */
+   closes), letting its disks go first. Runs on Gibux and on Linux.
+   It makes network interfaces too (a TAP takes CAP_NET_ADMIN as well):
+   a USB network adapter's, whose descriptor it hands back; the
+   interface goes when the driver closes that. */
 #ifndef NBDKEEPER_H
 #define NBDKEEPER_H
 
@@ -19,5 +22,10 @@ int nbdkeeper_attach(int fd, uint64_t bytes, uint32_t bsize, int readonly);
 /* let nbd index go (not waited for: close your end of its socket first,
    so whatever it still sends fails at once) */
 void nbdkeeper_detach(int index);
+/* a TAP interface (Ethernet frames, no packet information) named name
+   (eth%d: the lowest free), with the link-layer address mac; its
+   descriptor, its name in got (16 bytes), or -errno. Without the keeper
+   (not started): made here. */
+int nbdkeeper_tap(const char *name, const uint8_t *mac, char *got);
 
 #endif

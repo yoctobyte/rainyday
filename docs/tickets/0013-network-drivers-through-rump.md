@@ -70,6 +70,20 @@ gcc and pxx; in regress.
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`
    (RTL8152/8153). QEMU's `usb-net` checks CDC.
+   *Done for CDC-ECM, differently:* usbhid already holds every USB
+   controller with its own stack (not rump), so ECM went there, written
+   from the CDC 1.2 and ECM 1.2 specifications: drivers/usbhid/ether.c,
+   an interface per adapter (a TAP nbdkeeper makes, with the adapter's
+   MAC: `ip link set X address` and SIOCSIFHWADDR are new in the kernel,
+   as is TUNSETCARRIER for its link). Receiving needs a bulk-IN endpoint
+   always read, which xHCI has now (usbdev_bulk_in_stream); EHCI, OHCI
+   and UHCI not yet. A device's configuration is now its first one that
+   is neither vendor-specific nor RNDIS (QEMU's usb-net lists RNDIS
+   first; RTL8153 adapters their vendor one, then ECM). tools/usbnettest.sh:
+   DHCP, ping, fetch and unplug, as uid 150 under seccomp, gcc and pxx;
+   in regress. In the live image rc.netlate now keeps watching, so an
+   adapter plugged in later gets DHCP too. Open: `ure` in its vendor
+   mode, NCM and RNDIS adapters, the other three controllers.
 5. **The test box's own NIC**, from its `gibux-hwreport`: most likely
    `re` (Realtek) or `igc` (I225/I226), both in NetBSD.
 

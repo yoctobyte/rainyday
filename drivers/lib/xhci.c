@@ -36,7 +36,8 @@ struct endpoint {
     uint8_t *buf;
     uint64_t buf_bus;
     int buf_size;
-    int len, live;
+    int len, live;                      /* live: always read (interrupt IN, a bulk-IN stream) */
+    int nbuf;                           /* (live) transfers queued, each its own len bytes of buf */
     int bulk;                           /* a bulk endpoint: transfers wait for their own event */
     uint64_t want;                      /* (bulk) the TRB whose event ends the transfer */
     int done, code, residual;
@@ -189,9 +190,17 @@ static void handle_event(struct xhci *x, volatile uint32_t *e)
         if (!p->live)
             return;
         if (code == CC_SUCCESS || code == CC_SHORT) {
+            /* which of its buffers: the one the event's TRB points at */
+            uint64_t at = (uint64_t)e[0] | (uint64_t)e[1] << 32;
+            if (at < p->ring.bus || at >= p->ring.bus + 16 * RING_TRBS)
+                return;
+            volatile uint32_t *t = p->ring.trb + (at - p->ring.bus) / 4;
+            uint64_t b = (uint64_t)t[0] | (uint64_t)t[1] << 32;
+            if (b < p->buf_bus || b >= p->buf_bus + (uint64_t)p->nbuf * (uint64_t)p->len)
+                return;
             int got = p->len - (int)(e[2] & 0xFFFFFF);
-            usbhc_report(&u->b, (dci - 1) / 2 | 0x80, p->buf, got);
-            ring_put(&p->ring, p->buf_bus, (uint32_t)p->len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
+            usbhc_report(&u->b, (dci - 1) / 2 | 0x80, p->buf + (b - p->buf_bus), got);
+            ring_put(&p->ring, b, (uint32_t)p->len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
             ring_doorbell(x, u->slot, dci);
         } else {
             p->live = 0;                /* stalled or gone: the port change says which */
@@ -343,12 +352,47 @@ static int interrupt_in(struct xdev *u, const uint8_t *epd)
         return -1;
     p->buf_size = 1024;
     p->len = mps < 1024 ? mps : 1024;
+    p->nbuf = 1;
     /* 3 errors, interrupt IN; average TRB length and max ESIT payload: a packet */
     if (ep_configure(u, dci, (uint32_t)ep_interval(u, epd[6]) << 16, 3u << 1 | 7u << 3 | (uint32_t)mps << 16,
                      (uint32_t)mps | (uint32_t)mps << 16) < 0)
         return -1;
     p->live = 1;
     ring_put(&p->ring, p->buf_bus, (uint32_t)p->len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
+    ring_doorbell(x, u->slot, dci);
+    return 0;
+}
+
+/* a bulk-IN endpoint always read: STREAM_N transfers of len queued, each
+   requeued as it is reported (one TRB each: in one DMA block that crosses
+   no 64 KiB line) */
+#define STREAM_N 8
+static int bulk_in_stream(struct xdev *u, const uint8_t *epd, const uint8_t *companion, int len)
+{
+    struct xhci *x = u->x;
+    int addr = epd[2], mps = (epd[4] | epd[5] << 8) & 0x7FF;
+    if (!(addr & 0x80) || (epd[3] & 3) != 2 || !mps || !(addr & 15) || len <= 0 || len * STREAM_N > 65536)
+        return -1;
+    int dci = 2 * (addr & 15) + 1;
+    struct endpoint *p = &u->ep[dci];
+    if (p->live)
+        return 0;
+    if (p->bulk || p->buf)
+        return -1;                      /* (usbdev_bulk's, or an interrupt endpoint's) */
+    if (!p->ring.trb && ring_new(x, &p->ring) < 0)
+        return -1;
+    if (!(p->buf = vfiodev_dma_alloc(x->d, (size_t)(len * STREAM_N), 64, 65536, &p->buf_bus)))
+        return -1;
+    p->buf_size = len * STREAM_N;
+    p->len = len;
+    p->nbuf = STREAM_N;
+    int burst = companion && companion[1] == 0x30 && u->b.speed >= 4 ? companion[2] : 0;
+    /* 3 errors, bulk IN; average TRB length: a transfer */
+    if (ep_configure(u, dci, 0, 3u << 1 | 6u << 3 | (uint32_t)burst << 8 | (uint32_t)mps << 16, (uint32_t)len) < 0)
+        return -1;
+    p->live = 1;
+    for (int i = 0; i < STREAM_N; i++)
+        ring_put(&p->ring, p->buf_bus + (uint64_t)(i * len), (uint32_t)len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
     ring_doorbell(x, u->slot, dci);
     return 0;
 }
@@ -455,7 +499,12 @@ static int u_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *s
     return bulk((struct xdev *)u, addr, buf, len, ms, stalled);
 }
 static int u_clear_halt(struct usbdev *u, int addr) { return clear_halt((struct xdev *)u, addr); }
-static const struct usbdev_ops dev_ops = { u_control, u_interrupt_in, u_bulk_open, u_bulk, u_clear_halt };
+static int u_bulk_in_stream(struct usbdev *u, const uint8_t *epd, const uint8_t *companion, int len)
+{
+    return bulk_in_stream((struct xdev *)u, epd, companion, len);
+}
+static const struct usbdev_ops dev_ops = { u_control, u_interrupt_in, u_bulk_open, u_bulk, u_clear_halt,
+                                           u_bulk_in_stream };
 
 static void dev_free(struct usbhc *h, struct usbdev *ud)
 {

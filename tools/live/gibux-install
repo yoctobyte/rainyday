@@ -82,7 +82,7 @@ chmod 1777 /mnt/tmp
     for i in 1 2; do
         [ -e "/usr/sbin/rumpnic.$i" ] && echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
     done
-    [ -x /etc/rc.netlate ] && echo "::once:/etc/rc.netlate"
+    [ -x /etc/rc.netlate ] && echo "::respawn:/etc/rc.netlate"
     echo "::ctrlaltdel:/sbin/reboot"
     echo "::shutdown:/bin/umount -a -r"
 } > /mnt/etc/inittab

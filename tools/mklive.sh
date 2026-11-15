@@ -69,7 +69,7 @@ ln -sf /sbin/init "$t/init"
       ln -sf rumpnic "$t/usr/sbin/rumpnic.$i"
       echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
     done
-    echo "::once:/etc/rc.netlate"
+    echo "::respawn:/etc/rc.netlate"
   fi
   echo "::ctrlaltdel:/sbin/reboot"
   echo "::shutdown:/bin/umount -a -r"
@@ -87,22 +87,23 @@ hostname -F /etc/hostname
 [ -x /usr/sbin/gibux-gate-nics ] && gibux-gate-nics | tee /run/gated-nics
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
-# the interfaces rumpnic makes come after rc.live: each one still down
-# gets DHCP as it appears (for a minute at most)
+# the interfaces that come after rc.live (rumpnic's, a USB adapter's,
+# also one plugged in later): each new one still down gets DHCP once as
+# it appears; one that goes and comes back (unplugged and plugged again)
+# is new again. (Polled every 2 s; nothing to do costs a few reads.)
 cat > "$t/etc/rc.netlate" <<'EOF'
 #!/bin/sh
-want=$(wc -l < /run/gated-nics 2>/dev/null || echo 0)
-done=0 t=0 seen=" "
-while [ "$done" -lt "$want" ] && [ $t -lt 60 ]; do
+seen=" "
+while :; do
+  now=" "
   for i in $(ls /sys/class/net); do
     case $i in lo|tun*) continue ;; esac     # (rumpnic's is tun0 until it renames it)
+    now="$now$i "
     case $seen in *" $i "*) continue ;; esac
-    seen="$seen$i "
-    ip -o link show "$i" | grep -q '[<,]UP[,>]' && continue
-    ifup "$i" 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
-    done=$((done + 1))
+    ip -o link show "$i" | grep -q '[<,]UP[,>]' || ifup -f "$i" 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
   done
-  sleep 1; t=$((t + 1))
+  seen=$now
+  sleep 2
 done
 EOF
 chmod 755 "$t/etc/rc.live" "$t/etc/rc.netlate"

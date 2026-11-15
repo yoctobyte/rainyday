@@ -141,6 +141,14 @@ tries out.
   filter of about 30 system calls. NetBSD's USB stack through rump
   builds and boots as a process too (the rump spike in 0011), the route
   to the rest of USB.
+- USB network adapters of the CDC-ECM kind (`drivers/usbhid/ether.c`,
+  0013 step 4): usbhid makes each one an Ethernet interface (a TAP that
+  its helper nbdkeeper makes, with the adapter's MAC; the link as the
+  adapter reports it, TUNSETCARRIER), on xHCI so far (a bulk-IN endpoint
+  kept read: `usbdev_bulk_in_stream`). A device with several
+  configurations gets its first one that is neither vendor-specific nor
+  RNDIS, as Linux chooses, so RTL8153 adapters, whose second one is ECM,
+  should work too. Checked by tools/usbnettest.sh (QEMU's usb-net).
 - `/dev/net/tun` (TUN and TAP, Linux's TUNSETIFF; 0013): a process makes
   an interface beside the kernel's own (several Ethernet interfaces since
   0013 too), reads what the stack sends out of it and writes what it

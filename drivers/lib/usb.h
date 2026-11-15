@@ -50,5 +50,11 @@ int usbdev_bulk_open(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *co
 int usbdev_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *stalled);
 /* a halted bulk endpoint going again: the controller's side and the device's */
 int usbdev_clear_halt(struct usbdev *u, int addr);
+/* a bulk-IN endpoint (its descriptor; the SuperSpeed companion after it,
+   or 0) always read: transfers of up to len bytes kept queued, each one
+   done going to ops->report as an interrupt endpoint's reports do (a
+   network adapter's frames). Not for an endpoint usbdev_bulk_open took.
+   0, or -1 (errno ENOSYS: not on this kind of controller yet; xHCI has it) */
+int usbdev_bulk_in_stream(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *companion, int len);
 
 #endif
