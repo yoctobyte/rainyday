@@ -175,31 +175,22 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
     int kind = r->flags & (IFF_TUN | IFF_TAP);
     if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI)))
         return -EINVAL;
-    char name[16];
-    memcpy(name, r->name, 15);
-    name[15] = 0;
-    size_t nl = strlen(name);
-    char prefix[16];
-    if (nl == 0) {
-        memcpy(prefix, kind == IFF_TAP ? "tap" : "tun", 4);
-    } else if (nl >= 2 && name[nl - 2] == '%' && name[nl - 1] == 'd') {
-        memcpy(prefix, name, nl - 2);
-        prefix[nl - 2] = 0;
-    } else {
-        prefix[0] = 0;
-    }
-    for (size_t i = 0; name[i]; i++)
-        if (name[i] == '/' || name[i] == ':' || name[i] == ' ' || (name[i] == '%' && i != nl - 2))
-            return -EINVAL;
-    if (!prefix[0] && (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, "lo") == 0))
+    char want[16], name[16];
+    memcpy(want, r->name, 15);
+    want[15] = 0;
+    if (!want[0])
+        memcpy(want, kind == IFF_TAP ? "tap%d" : "tun%d", 6);
+    long err = netdev_name(want, name);
+    if (err)
+        return err == -ENFILE ? -ENOSPC : err;
+    if (strcmp(name, "lo") == 0)
         return -EINVAL;
-    if (!prefix[0] && netdev_by_name(name))
+    if (netdev_by_name(name))
         return -EBUSY;                  /* (Linux would attach to a persistent one; there are none) */
-    struct netdev *d = netdev_new(prefix[0] ? prefix : "tun");
+    struct netdev *d = netdev_new("tun");
     if (!d)
         return -ENOSPC;
-    if (!prefix[0])
-        memcpy(d->name, name, sizeof d->name);
+    memcpy(d->name, name, sizeof d->name);
     if (kind == IFF_TAP) {
         random_bytes(d->mac, 6);
         d->mac[0] = (uint8_t)((d->mac[0] & 0xFE) | 0x02);  /* unicast, locally administered */

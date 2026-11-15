@@ -64,6 +64,11 @@ struct netdev *netdev_new(const char *prefix);
 void netdev_free(struct netdev *d);
 struct netdev *netdev_by_index(int index);
 struct netdev *netdev_by_name(const char *name);
+/* a name asked for (TUNSETIFF, a rename): checked as Linux does (not
+   empty, no '/', ':' or space, not "." or ".."), and one ending in %d
+   given the lowest number free; 0 or -EINVAL / -ENFILE. Whether another
+   interface has it already is the caller's to check. */
+int netdev_name(const char *want, char out[16]);
 int netdev_count(void);
 /* the interface a packet to dst leaves by and the next hop on it (dst,
    or the gateway); 0: no route */

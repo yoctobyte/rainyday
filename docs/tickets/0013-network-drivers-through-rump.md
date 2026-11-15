@@ -56,7 +56,10 @@ gcc and pxx; in regress.
    vfiodev's DMA memory is aligned in its virtual address too. With
    `-u USER` it gives up root under seccomp, as usbhid does (shared code
    now: drivers/lib/confine.c); that found a kernel bug, tgkill's
-   si_code, which hung glibc's setuid in any threaded process. Open: the
+   si_code, which hung glibc's setuid in any threaded process. Its
+   interface is eth0 (eth%d) in Gibux, renamed from virtif's tun0: Gibux
+   renames interfaces now (`ip link set X name Y`, SIOCSIFNAME; only
+   while down, as Linux; tuntest checks it). Open: the
    pxx build, vioif (NetBSD-current's virtio lacks PRIuBUSSIZE in rump).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`

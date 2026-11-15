@@ -319,6 +319,29 @@ static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t t
     return 0;
 }
 
+/* a rename (ip link set X name Y, SIOCSIFNAME): only while down, as
+   Linux; its /sys entries follow it */
+static int rename_dev(int index, const char *want)
+{
+    struct netdev *d = netdev_by_index(index);
+    if (!d)
+        return index == LO_INDEX ? (netif.lo_up ? -EBUSY : -EOPNOTSUPP) : -ENODEV;
+    char name[16];
+    int err = netdev_name(want, name);
+    if (err)
+        return err;
+    if (strcmp(name, d->name) == 0)
+        return 0;
+    if (strcmp(name, "lo") == 0 || netdev_by_name(name))
+        return -EEXIST;
+    if (d->up)
+        return -EBUSY;
+    sysfs_net_remove(d);
+    memcpy(d->name, name, sizeof d->name);
+    sysfs_net_add(d);
+    return 0;
+}
+
 static uint32_t mask_of(int len)
 {
     return len <= 0 ? 0 : len >= 32 ? 0xFFFFFFFFu : ~(0xFFFFFFFFu >> len);
@@ -350,6 +373,19 @@ static int change(const struct nlmsghdr *h)
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
             return -EINVAL;
         const struct ifinfomsg *i = (const void *)(h + 1);
+        const char *name = find_attr(h, sizeof *i, IFLA_IFNAME);
+        if (name) {                     /* the name first, then the flags (as Linux) */
+            const struct rtattr *a = (const struct rtattr *)name - 1;
+            uint32_t len = a->len - (uint32_t)sizeof *a;
+            char want[16];
+            if (len == 0 || len > 16 || (len == 16 && name[15]))
+                return -EINVAL;
+            memcpy(want, name, len);
+            want[len < 16 ? len : 15] = 0;
+            int err = rename_dev(i->index, want);
+            if (err)
+                return err;
+        }
         if (i->index == LO_INDEX) {
             if (i->change & IFF_UP || i->change == 0)
                 lo_set_up(i->flags & IFF_UP);
@@ -499,6 +535,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
 #define SIOCSIFNETMASK 0x891C
 #define SIOCGIFMETRIC 0x891D
 #define SIOCGIFMTU    0x8921
+#define SIOCSIFNAME   0x8923
 #define SIOCGIFHWADDR 0x8927
 #define SIOCGIFINDEX  0x8933
 #define SIOCGIFTXQLEN 0x8942
@@ -609,6 +646,14 @@ long net_ioctl(uint64_t req, unsigned long arg)
     uint32_t ip = lo ? (netif.lo_addr ? IP4(127, 0, 0, 1) : 0) : d->ip;
     uint32_t mask = lo ? IP4(255, 0, 0, 0) : d->mask;
     switch (req) {
+    case SIOCSIFNAME: {
+        if (!capable(CAP_NET_ADMIN))
+            return -EPERM;
+        char want[16];
+        memcpy(want, r->u.raw, 15);     /* ifr_newname */
+        want[15] = 0;
+        return rename_dev(idx, want);
+    }
     case SIOCGIFFLAGS:
         r->u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
                                   : DEV_IFF(d) | (d->up ? IFF_UP | IFF_RUNNING : 0));

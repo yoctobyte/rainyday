@@ -4,6 +4,7 @@
 #include "socket.h"
 #include "../proc.h"
 #include "../kprintf.h"
+#include "../errno.h"
 #include "../lib/string.h"
 
 struct netif netif;
@@ -41,6 +42,32 @@ struct netdev *netdev_new(const char *prefix)
         return d;
     }
     return 0;
+}
+
+int netdev_name(const char *want, char out[16])
+{
+    size_t n = strlen(want);
+    if (n == 0 || n > 15 || strcmp(want, ".") == 0 || strcmp(want, "..") == 0)
+        return -EINVAL;
+    int pct = n >= 2 && want[n - 2] == '%' && want[n - 1] == 'd';
+    for (size_t i = 0; i < n; i++)
+        if (want[i] == '/' || want[i] == ':' || want[i] == ' ' || want[i] == '\t' ||
+            want[i] == '\n' || (want[i] == '%' && !(pct && i == n - 2)))
+            return -EINVAL;
+    if (!pct) {
+        memcpy(out, want, n + 1);
+        return 0;
+    }
+    char prefix[16];
+    memcpy(prefix, want, n - 2);
+    prefix[n - 2] = 0;
+    for (int num = 0; num <= NETDEV_MAX; num++) {
+        if (ksnprintf(out, 16, "%s%d", prefix, num) > 15)
+            return -EINVAL;
+        if (!netdev_by_name(out) && strcmp(out, "lo") != 0)
+            return 0;
+    }
+    return -ENFILE;
 }
 
 static void forget_dev(int index);

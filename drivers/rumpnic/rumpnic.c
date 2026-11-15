@@ -3,10 +3,12 @@
    process over the device gate. The card's frames reach Gibux through a
    TAP interface: in the rump kernel, the card's interface (wm0) and a
    virt0 are members of one bridge, and virt0 is a TAP that rump's virtif
-   makes through Gibux's /dev/net/tun (named tun0 there). Gibux then uses
+   makes through Gibux's /dev/net/tun (tun0 there, which rumpnic renames:
+   eth0, eth1, ... as Gibux's own drivers name theirs). Gibux then uses
    that interface like any other: DHCP, addresses, routes.
-     rumpnic [-v] [-u USER] [GROUP]
+     rumpnic [-v] [-n NAME] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first network card there.
+   -n NAME: the interface's name in Gibux (default eth%d: the lowest free).
    -u USER: once the card is bridged, run as USER (a name, or UID[:GID]),
    with no new privileges and under a seccomp filter of the calls a rump
    kernel makes.
@@ -38,6 +40,9 @@
 #include "../lib/vfiodev.h"
 #include "../lib/confine.h"
 #include <sys/syscall.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <net/if.h>
 
 static struct vfiodev *gate;
 static int verbose;
@@ -338,20 +343,46 @@ static void crashed(int sig)
     raise(sig);
 }
 
+/* the TAP virtif made (it always asks for tun<unit>, here tun0), renamed
+   in Gibux to name; the name it got goes in out */
+static int rename_tap(const char *name, char out[IF_NAMESIZE])
+{
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.ifr_name, sizeof r.ifr_name, "tun0");
+    int ok = s >= 0 && ioctl(s, SIOCGIFINDEX, &r) == 0;
+    int index = r.ifr_ifindex;
+    snprintf(r.ifr_newname, sizeof r.ifr_newname, "%s", name);
+    ok = ok && ioctl(s, SIOCSIFNAME, &r) == 0;
+    memset(&r, 0, sizeof r);
+    r.ifr_ifindex = index;              /* (what %d became) */
+    ok = ok && ioctl(s, SIOCGIFNAME, &r) == 0;
+    if (ok)
+        snprintf(out, IF_NAMESIZE, "%s", r.ifr_name);
+    int e = errno;
+    if (s >= 0)
+        close(s);
+    errno = e;
+    return ok ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);      /* (a log: each line as it comes) */
     signal(SIGSEGV, crashed);
     signal(SIGBUS, crashed);
     int a = 1;
-    const char *user = 0;
+    const char *user = 0, *name = "eth%d";
     for (; a < argc && argv[a][0] == '-'; a++)
         if (!strcmp(argv[a], "-v"))
             verbose = 1;
         else if (!strcmp(argv[a], "-u") && a + 1 < argc)
             user = argv[++a];
+        else if (!strcmp(argv[a], "-n") && a + 1 < argc)
+            name = argv[++a];
         else {
-            fprintf(stderr, "usage: rumpnic [-v] [-u USER] [GROUP]\n");
+            fprintf(stderr, "usage: rumpnic [-v] [-n NAME] [-u USER] [GROUP]\n");
             return 2;
         }
     const char *why = "";
@@ -397,6 +428,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpnic: bridging %s: %d\n", nic, errno);
         return 1;
     }
+    char ifname[IF_NAMESIZE];
+    if (rename_tap(name, ifname) < 0) {
+        fprintf(stderr, "rumpnic: naming tun0 %s: %s\n", name, strerror(errno));
+        return 1;
+    }
     /* root no longer needed: the rest of the DMA memory taken now (finding
        its addresses without an IOMMU takes privilege), then the user */
     if (user && (vfiodev_dma_reserve(gate, DMA_RESERVE) < 0 ||
@@ -404,8 +440,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpnic: giving up root: %s\n", strerror(errno));
         return 1;
     }
-    printf("rumpnic: %s (%04x:%04x at %s) bridged to tun0%s%s\n", nic, id & 0xFFFF, id >> 16,
-           vfiodev_name(gate), user ? ", as " : "", user ? user : "");
+    printf("rumpnic: %s (%04x:%04x at %s) bridged to %s%s%s\n", nic, id & 0xFFFF, id >> 16,
+           vfiodev_name(gate), ifname, user ? ", as " : "", user ? user : "");
     fflush(stdout);
     for (;;)
         pause();

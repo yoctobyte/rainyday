@@ -7,7 +7,7 @@ igb) and `pcn` (AMD PCnet).
 
 ## How it fits together
 
-    Gibux stack ── tun0 (a TAP) ── /dev/net/tun ── rumpnic ─────────────────┐
+    Gibux stack ── eth0 (a TAP) ── /dev/net/tun ── rumpnic ─────────────────┐
                                                    │ rump kernel:            │
                                                    │ virt0 ─ bridge0 ─ wm0   │
                                                    └── PCI hypercalls ── vfiodev ── the card
@@ -17,10 +17,15 @@ igb) and `pcn` (AMD PCnet).
   0, function 0; everything else reads as absent).
 - **Its frames** leave the rump kernel through rump's `virtif`, an
   interface whose host side is a TAP that virtif makes with Linux's
-  `TUNSETIFF` on `/dev/net/tun` (named `tun0` on the Gibux side). In the
+  `TUNSETIFF` on `/dev/net/tun`. virtif always asks for `tun0`; rumpnic
+  then renames it `eth0` (`eth%d`, the lowest number free, as Gibux's own
+  drivers name theirs; `-n NAME` for another), with Linux's
+  `SIOCSIFNAME`. In the
   rump kernel, `virt0` and the card's interface are members of one
   `bridge0`. That is NetBSD's own bridge, which puts the card in
-  promiscuous mode. Gibux then uses `tun0` like any card: DHCP, addresses,
+  promiscuous mode. Its MAC is the TAP's own (random), not the card's: a
+  frame to the card's address would be the bridge's to keep, for the
+  rump kernel's own stack. Gibux then uses `eth0` like any card: DHCP, addresses,
   routes. Nothing in the rump kernel is ours. The interfaces are set up
   with NetBSD's ioctls (SIOCIFCREATE, BRDGADD through SIOCSDRVSPEC,
   SIOCSIFFLAGS) on an AF_LOCAL socket in the rump kernel. Their structs
@@ -107,7 +112,7 @@ Found while building:
 ## Status
 
 Works, built with gcc (18 MB, static), on the gcc and the pxx kernel.
-tools/rumpnictest.sh gates QEMU's card with `vfio-pci.ids=`, gives tun0 its
+tools/rumpnictest.sh gates QEMU's card with `vfio-pci.ids=`, gives eth0 its
 address by DHCP, pings the gateway and fetches 300 KB from the host
 through it. It passes with wm on e1000, e1000e and igb, with pcn on
 pcnet, and with wm under the IOMMU (the driver confined to its own
@@ -115,5 +120,4 @@ memory), as root or as a plain user under seccomp (`-u 150`). It is in
 regress when drivers/build/rumpnic was built.
 
 Not yet: built by pxx (ticket 0011's work list); vioif; MSI-X and
-several queues (rump's PCI has one interrupt); the Gibux interface named
-after the card rather than tun0; restarting it under init.
+several queues (rump's PCI has one interrupt); restarting it under init.

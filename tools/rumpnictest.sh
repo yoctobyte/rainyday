@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # NetBSD's driver for a network card, as a process: drivers/rumpnic (a rump
 # kernel with wm or pcn) takes QEMU's card through the device gate and
-# bridges it to a TAP, tun0. Gibux then configures tun0 by DHCP, pings
+# bridges it to a TAP, which it names eth0. Gibux then configures it by DHCP, pings
 # QEMU's gateway and fetches a file from the host through it.
 #   tools/rumpnictest.sh KERNEL.elf BUSYBOX [RUMPNIC]
 #   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
@@ -42,12 +42,13 @@ echo "rnic: gate \$(ls /dev/vfio | tr '\n' ' ')"
 /bin/rumpnic -v ${DRIVER_ARGS:-} > /tmp/rn.log 2>&1 &
 i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
 sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -n 40
-ip link set tun0 up
-udhcpc -i tun0 -n -q -t 8 -s /bin/dhcp.sh 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\|sending\|selecting\|lease\)"
+ifc=\$(sed -n 's/.* bridged to \([a-z0-9]*\).*/\1/p' /tmp/rn.log)
+ip link set \$ifc up
+udhcpc -i \$ifc -n -q -t 8 -s /bin/dhcp.sh 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\|sending\|selecting\|lease\)"
 ping -c 3 -W 2 10.0.2.2 | grep -q ' 0% packet loss' && echo "rnic: ping ok"
 wget -q -O /tmp/b http://10.0.2.2:$port/blob && echo "rnic: fetched \$(md5sum < /tmp/b | cut -d' ' -f1)"
 ip -o link | sed "s/^/rnic: link /"
-grep tun0 /proc/net/dev | sed "s/^ */rnic: dev /"
+grep "\$ifc:" /proc/net/dev | sed "s/^ */rnic: dev /"
 sed "s/^/rnic: late: /" /tmp/rn.log | tail -n 15
 echo RNIC-DONE
 poweroff -f
@@ -64,8 +65,8 @@ c=$work/out
 grep -a '^rnic:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rumpnictest: missing: $1"; ok=0; }; }
-need '^rnic: rumpnic: [a-z]*0 (.*) bridged to tun0\(, as .*\)\?$'
-need '^rnic: tun0 got 10\.0\.2\.'
+need '^rnic: rumpnic: [a-z]*0 (.*) bridged to eth0\(, as .*\)\?$'
+need '^rnic: eth0 got 10\.0\.2\.'
 need '^rnic: ping ok$'
 need "^rnic: fetched $sum\$"
 grep -aq '^RNIC-DONE' "$c" || { echo "rumpnictest: did not finish"; ok=0; }

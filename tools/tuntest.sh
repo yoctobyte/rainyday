@@ -2,8 +2,10 @@
 # /dev/net/tun: a TAP and a TUN interface made by a process (user/tapecho,
 # which plays the host behind each), on a machine with no network card.
 # ping through each (also one full-size frame), the interfaces' type and
-# counters in netlink and sysfs, then the interfaces go when their
-# process ends, and a new TAP gets the free name again.
+# counters in netlink and sysfs; a rename (refused while up or to a name
+# taken; lan%d: the lowest free), the address and sysfs following it;
+# then the interfaces go when their process ends, and a new TAP gets the
+# free name again.
 #   tools/tuntest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,6 +36,12 @@ ping -c 3 -W 2 10.0.10.2 | grep -q ' 0% packet loss' && echo "tun: ping tun ok"
 ip -o link | grep 'tap0\|tun0' | sed 's/^[0-9]*: /tun: link /'
 echo "tun: sys tap0 type $(cat /sys/class/net/tap0/type) rx $(cat /sys/class/net/tap0/statistics/rx_packets) tx $(cat /sys/class/net/tap0/statistics/tx_packets)"
 echo "tun: sys tun0 type $(cat /sys/class/net/tun0/type) rx $(cat /sys/class/net/tun0/statistics/rx_packets) tx $(cat /sys/class/net/tun0/statistics/tx_packets)"
+ip link set tap0 name lan0 2>/dev/null && echo "tun: renamed while up" || echo "tun: rename while up refused"
+ip link set tap0 down
+ip link set tap0 name tun0 2>/dev/null && echo "tun: renamed to a name taken" || echo "tun: rename to tun0 refused"
+ip link set tap0 name 'lan%d' && ip link set lan0 up
+ping -c 2 -W 2 10.0.9.2 | grep -q ' 0% packet loss' && echo "tun: ping lan0 ok"
+echo "tun: renamed links $(ip -o link | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')sys $(ls /sys/class/net | sort | tr '\n' ' ')rx $(cat /sys/class/net/lan0/statistics/rx_packets)"
 kill $tap $tun; wait $tap $tun 2>/dev/null
 echo "tun: after links $(ip -o link | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')sys $(ls /sys/class/net | tr '\n' ' ')"
 start tap 10.0.9.2 /tmp/tap2.log
@@ -59,6 +67,10 @@ need '^tun: link tap0: <BROADCAST,MULTICAST,UP,LOWER_UP>.* link/ether [0-9a-f][2
 need '^tun: link tun0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP>.* link/\(none\|\[65534\]\)'   # (ARPHRD_NONE: busybox has no name for it)
 need '^tun: sys tap0 type 1 rx [1-9][0-9]* tx [1-9]'
 need '^tun: sys tun0 type 65534 rx 3 tx 3$'
+need '^tun: rename while up refused$'
+need '^tun: rename to tun0 refused$'
+need '^tun: ping lan0 ok$'
+need '^tun: renamed links lo lan0 tun0 sys lan0 lo tun0 rx [1-9]'
 need '^tun: after links lo sys lo $'
 need '^tun: tapecho: tap0 ready$'
 grep -aq '^TUN-DONE' "$c" || { echo "tuntest: did not finish"; ok=0; }
