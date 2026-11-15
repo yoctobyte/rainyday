@@ -70,7 +70,7 @@ fi
 mkdir -p /mnt
 /bin/usbhid -v DRIVER-ARGS &
 D=$!
-i=0; while [ ! -e /dev/nbd0p1 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ ! -e /dev/nbd0p1 ] && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
 echo "ust: nbd0 is $(blockdev --getsize64 /dev/nbd0) bytes, nbd0p1 $(blockdev --getsize64 /dev/nbd0p1)"
 mount -t ext2 /dev/nbd0p1 /mnt && echo "ust: mounted"
 echo "ust: read: $(cat /mnt/hello.txt)"
@@ -80,16 +80,16 @@ mount -t ext2 /dev/nbd0p1 /mnt && cmp /tmp/big /mnt/big && echo "ust: read back 
 umount /mnt
 if [ "CARD-MODE" = 1 ]; then
   echo "ust: insert the disc"
-  i=0; while [ "$(blockdev --getsize64 /dev/nbd1 2>/dev/null)" != 4194304 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  i=0; while [ "$(blockdev --getsize64 /dev/nbd1 2>/dev/null)" != 4194304 ] && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
   echo "ust: disc nbd1 $(blockdev --getsize64 /dev/nbd1) bytes, ro $(blockdev --getro /dev/nbd1), md5 $(md5sum < /dev/nbd1 | cut -d' ' -f1)"
   echo "ust: eject it"
-  i=0; while [ "$(blockdev --getsize64 /dev/nbd1)" != 0 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  i=0; while [ "$(blockdev --getsize64 /dev/nbd1)" != 0 ] && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
   echo "ust: disc out, nbd1 $(blockdev --getsize64 /dev/nbd1) bytes"
 fi
 echo "ust: pull it out"
 # the disk empties at once; its partition goes then too (Gibux), or at the
 # next open of the disk (Linux, which rescans partitions lazily)
-i=0; while [ "$(blockdev --getsize64 /dev/nbd0)" != 0 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ "$(blockdev --getsize64 /dev/nbd0)" != 0 ] && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
 s=$(blockdev --getsize64 /dev/nbd0)
 [ -e /dev/nbd0p1 ] || echo "ust: nbd0p1 gone, nbd0 is $s bytes"
 kill $D
