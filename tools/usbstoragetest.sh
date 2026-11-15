@@ -11,6 +11,9 @@
 #   DRIVERS=build-pxx the driver as pxx built it
 #   BSIZE=4096        the stick's logical blocks (QEMU's logical_block_size)
 #   IOMMU=1|ir        q35 with an Intel IOMMU (ir: interrupt remapping too)
+#   LINUX=VMLINUZ:MODULES  boot Linux instead (KERNEL.elf ignored), with the
+#                     modules of that kernel (lib/modules/VERSION): the xHCI
+#                     given to vfio-pci (IOMMU, interrupt remapping), nbd, ext2
 #   KEEP=1            keep the work directory
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,9 +28,31 @@ echo "hello from a USB stick" > "$work/fs/hello.txt"
 truncate -s 64M "$work/stick.img"
 echo 'start=2048, type=83' | sfdisk -q "$work/stick.img" >/dev/null
 mke2fs -q -F -t ext2 -b 1024 -d "$work/fs" -E offset=1048576 "$work/stick.img" 63M >/dev/null
+extra=()
+if [[ -n ${LINUX:-} ]]; then
+  kernel=$(realpath "${LINUX%%:*}") mods=${LINUX#*:}
+  mkdir -p "$work/mod"
+  for m in virt/lib/irqbypass drivers/vfio/vfio drivers/vfio/vfio_iommu_type1 drivers/vfio/pci/vfio-pci-core \
+           drivers/vfio/pci/vfio-pci drivers/input/misc/uinput drivers/input/evdev drivers/block/nbd fs/mbcache fs/ext2/ext2; do
+    f=$(ls "$mods/kernel/$m".ko* | head -1)
+    case $f in *.gz) gzip -dc "$f" ;; *.zst) zstd -dcq "$f" ;; *.xz) xz -dc "$f" ;; *) cat "$f" ;; esac > "$work/mod/${m##*/}.ko"
+    extra+=("mod/${m##*/}.ko=$work/mod/${m##*/}.ko")
+  done
+  IOMMU=ir
+fi
 cat > "$work/run.sh" <<'EOF'
 #!/bin/ash
 cd /
+if [ -e /mod/vfio.ko ]; then            # Linux: its devices, modules, and the xHCI given to vfio-pci
+  mkdir -p /dev /sys
+  mount -t devtmpfs dev /dev
+  exec </dev/console >/dev/console 2>&1
+  mount -t proc proc /proc
+  mount -t sysfs sys /sys
+  for m in irqbypass vfio vfio_iommu_type1 vfio-pci-core vfio-pci uinput evdev nbd mbcache ext2; do insmod /mod/$m.ko; done
+  echo 1b36 000d > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo "ust: Linux $(uname -r), $(ls /dev/vfio | tr '\n' ' ')"
+fi
 mkdir -p /mnt
 /bin/usbhid -v DRIVER-ARGS &
 D=$!
@@ -40,24 +65,29 @@ cp /tmp/big /mnt/big && sync && umount /mnt && echo "ust: written"
 mount -t ext2 /dev/nbd0p1 /mnt && cmp /tmp/big /mnt/big && echo "ust: read back the same"
 umount /mnt
 echo "ust: pull it out"
-i=0; while [ -e /dev/nbd0p1 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-[ -e /dev/nbd0p1 ] || echo "ust: nbd0p1 gone, nbd0 is $(blockdev --getsize64 /dev/nbd0) bytes"
+# the disk empties at once; its partition goes then too (Gibux), or at the
+# next open of the disk (Linux, which rescans partitions lazily)
+i=0; while [ "$(blockdev --getsize64 /dev/nbd0)" != 0 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+s=$(blockdev --getsize64 /dev/nbd0)
+[ -e /dev/nbd0p1 ] || echo "ust: nbd0p1 gone, nbd0 is $s bytes"
 kill $D
 wait $D
 echo "ust: driver stopped ($?)"
 echo UST-DONE
+[ -e /mod/vfio.ko ] && poweroff -f
 EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/usbhid=$drv" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
+mem=512M; [[ -n ${LINUX:-} ]] && mem=1G     # (Linux unpacks the initramfs: room for it)
 machine=(-machine pc)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35 -device intel-iommu,intremap=off)
 [[ ${IOMMU:-} == ir ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
-timeout 150 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
+timeout 150 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m "$mem" \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   -device qemu-xhci,id=xhci -drive if=none,id=stick,format=raw,file="$work/stick.img" \
   -device usb-storage,bus=xhci.0,drive=stick,id=ustick,logical_block_size="${BSIZE:-512}",physical_block_size="${BSIZE:-512}" \
-  -append "vfio-pci.ids=1b36:000d" </dev/null >/dev/null 2>&1 &
+  -append "${LINUX:+console=ttyS0 intel_iommu=on quiet }vfio-pci.ids=1b36:000d" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOP'
 import socket, sys, time, json
 w = sys.argv[1]

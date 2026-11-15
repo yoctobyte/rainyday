@@ -91,8 +91,16 @@ and storage in the pxx-built driver. pxx b034645b41 added socketpair,
 sendmsg/recvmsg and the CMSG macros, so the driver builds, and its HID and
 gate tests pass. But a pthread_create called from a second pxx object
 hangs (repro s13 in docs/rump-pxx/repros, reported), so nbdkeeper's
-NBD_DO_IT thread never starts. Linux untried (its nbd
-module would do).
+NBD_DO_IT thread never starts.
+
+On Linux too (2026-11-15): `tools/usbstoragetest.sh` with
+`LINUX=vmlinuz:modules` (Alpine's linux-lts 6.18.63: vfio-pci, nbd and ext2
+as modules, the xHCI given to vfio-pci, VT-d with interrupt remapping)
+passes with the same usbhid binary as uid 150: the stick becomes
+/dev/nbd0 through nbdkeeper, mounts, reads, writes, and goes when it is
+pulled out. One difference, both behaviours correct: Linux drops
+nbd0p1 only at the next open of the emptied nbd0 (it rescans lazily),
+where Gibux drops it at once.
 
 Open:
 - High-speed hubs are written but cannot be run here: QEMU (10.2) has only
