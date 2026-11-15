@@ -52,6 +52,8 @@ static void tx_reclaim(void)
     }
 }
 
+static struct netdev *ndev;
+
 static void net_irq(void)
 {
     if (!vio.msix)
@@ -66,11 +68,8 @@ static void net_irq(void)
         uint16_t id = (uint16_t)e[0];
         uint32_t len = e[1];
         rxq.last_used++;
-        if (len > hdrlen && id < rxq.size) {
-            netif.rx_packets++;
-            netif.rx_bytes += len - hdrlen;
-            net_rx(rxbuf[id] + hdrlen, len - hdrlen);
-        }
+        if (len > hdrlen && id < rxq.size && ndev)
+            net_rx(ndev, rxbuf[id] + hdrlen, len - hdrlen);
         rx_post(id);
         posted = 1;
     }
@@ -79,7 +78,7 @@ static void net_irq(void)
     tx_reclaim();
 }
 
-static int virtio_send(const void *frame, size_t len)
+static int virtio_send(struct netdev *dev, const void *frame, size_t len)
 {
     if (!up || len > BUFSZ - hdrlen)
         return -1;
@@ -100,8 +99,8 @@ static int virtio_send(const void *frame, size_t len)
     dma_wmb();
     txq.avail[1] = (uint16_t)(idx + 1);
     vio_kick(&vio, &txq);
-    netif.tx_packets++;
-    netif.tx_bytes += len;
+    dev->tx_packets++;
+    dev->tx_bytes += len;
     return 0;
 }
 
@@ -126,18 +125,21 @@ int virtio_net_init(void)
     }
     tx_free_head = 0;
     tx_nfree = txq.size;
+    if (!(ndev = netdev_new("eth")))
+        return -1;
     for (int i = 0; i < 6; i++)
-        netif.mac[i] = (features & F_MAC) ? vio_cfg8(&vio, i) : (uint8_t)"\x52\x54\x00\x12\x34\x56"[i];
+        ndev->mac[i] = (features & F_MAC) ? vio_cfg8(&vio, i) : (uint8_t)"\x52\x54\x00\x12\x34\x56"[i];
+    ndev->send = virtio_send;
     for (uint16_t i = 0; i < rxq.size; i++)
         rx_post(i);
     up = 1;
-    netif.send = virtio_send;
     vio_ready(&vio);
     vio_kick(&vio, &rxq);
     char where[24];
     vio_where(&vio, where, sizeof where);
-    kprintf("gibux: virtio-net at %s (%s, %s), mac %02x:%02x:%02x:%02x:%02x:%02x\n",
+    const uint8_t *m = ndev->mac;
+    kprintf("gibux: %s: virtio-net at %s (%s, %s), mac %02x:%02x:%02x:%02x:%02x:%02x\n", ndev->name,
             where, vio.io ? "legacy" : "1.x", vio.msix ? "MSI-X" : vio.mmio ? "its GSI" : "its interrupt line",
-            netif.mac[0], netif.mac[1], netif.mac[2], netif.mac[3], netif.mac[4], netif.mac[5]);
+            m[0], m[1], m[2], m[3], m[4], m[5]);
     return 0;
 }

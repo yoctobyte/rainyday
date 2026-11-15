@@ -130,7 +130,7 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     h->len = htons((uint16_t)(sizeof *h + n));
     h->sum = 0;
     memcpy(seg + sizeof *h, buf, n);
-    uint32_t src = s->lip ? s->lip : ((dst >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip);
+    uint32_t src = s->lip ? s->lip : net_src_for(dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
     if (ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n) < 0)
@@ -503,7 +503,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         return r;
     if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
         return -EACCES;                 /* the privileged ports */
-    if (ip && ip != netif.ip && ((ip >> 24) != 127 || !netif.lo_addr))
+    if (ip && !net_is_ours(ip))
         return -EADDRNOTAVAIL;
     if (s->lport)
         return -EINVAL;
@@ -613,7 +613,7 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
     }
     uint32_t lip = s->lip;
     if (!lip && s->connected)
-        lip = (s->rip >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip;
+        lip = net_src_for(s->rip);
     return put_addr(addr, lenp, lip, s->lport);
 }
 

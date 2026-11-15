@@ -110,7 +110,7 @@ static void send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *
     }
     if (len)
         memcpy(seg + hl, data, len);
-    uint32_t src = t->lip ? t->lip : netif.ip;
+    uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
     ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
 }
@@ -593,7 +593,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
             return -EALREADY;
         return s->tcb->state == ESTABLISHED ? -EISCONN : -ECONNREFUSED;
     }
-    if ((ip >> 24) == 127 ? !loopback_ok() : !netif.up)
+    if ((ip >> 24) == 127 ? !loopback_ok() : !net_src_for(ip))
         return -ENETUNREACH;
     struct tcb *t = tcb_new();
     if (!t)
@@ -601,7 +601,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
     t->lport = s->lport;
-    t->lip = (ip >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip;
+    t->lip = net_src_for(ip);
     t->rip = ip;
     t->rport = port;
     t->sock = s;

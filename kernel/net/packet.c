@@ -1,8 +1,9 @@
 /* Gibux: packet sockets (AF_PACKET) and raw IP sockets (AF_INET, SOCK_RAW),
    with classic BPF socket filters.
 
-   A packet socket sees the Ethernet frames of eth0 (ifindex 2) whose type
-   it asked for (or all, ETH_P_ALL, which also sees what is sent): whole
+   A packet socket sees the Ethernet frames of the interface it is bound to
+   (or of all of them) whose type it asked for (or all, ETH_P_ALL, which
+   also sees what is sent): whole
    (SOCK_RAW) or from the network header on (SOCK_DGRAM), with where each
    came from as a struct sockaddr_ll. It sends frames as given (SOCK_RAW) or
    behind a header the kernel makes for the address it is sent to
@@ -35,7 +36,7 @@
 #define PACKET_OUTGOING  4
 
 #define ARPHRD_ETHER 1
-#define IFINDEX_ETH  2
+#define IFINDEX_LO   1
 
 #define IPPROTO_RAW 255
 
@@ -159,9 +160,7 @@ long packet_bind(struct socket *s, unsigned long addr, uint64_t len)
     const struct sockaddr_ll_k *sa = (const struct sockaddr_ll_k *)addr;
     if (sa->family != AF_PACKET)
         return -EINVAL;
-    if (sa->ifindex && sa->ifindex != IFINDEX_ETH && sa->ifindex != 1)
-        return -ENODEV;
-    if (sa->ifindex == IFINDEX_ETH && !netif.present)
+    if (sa->ifindex && sa->ifindex != IFINDEX_LO && !netdev_by_index(sa->ifindex))
         return -ENODEV;
     s->ifindex = sa->ifindex;
     if (sa->protocol)
@@ -197,7 +196,8 @@ long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp)
         return -EFAULT;
     struct sockaddr_ll_k sa;
     static const uint8_t none[6];
-    put_ll(&sa, (uint16_t)s->proto, s->ifindex, 0, s->ifindex == IFINDEX_ETH ? netif.mac : none);
+    struct netdev *d = netdev_by_index(s->ifindex);
+    put_ll(&sa, (uint16_t)s->proto, s->ifindex, 0, d ? d->mac : none);
     uint32_t k = *(uint32_t *)lenp < sizeof sa ? *(uint32_t *)lenp : (uint32_t)sizeof sa;
     if (!uvm_range_ok(current, addr, k))
         return -EFAULT;
@@ -206,8 +206,8 @@ long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp)
     return 0;
 }
 
-/* a frame on eth0, received or (outgoing) sent */
-void packet_rx(const uint8_t *frame, size_t len, int outgoing)
+/* a frame on interface d, received or (outgoing) sent */
+void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
 {
     if (len < ETH_HLEN)
         return;
@@ -216,14 +216,14 @@ void packet_rx(const uint8_t *frame, size_t len, int outgoing)
     int pkttype = outgoing ? PACKET_OUTGOING :
                   memcmp(frame, bcast, 6) == 0 ? PACKET_BROADCAST :
                   (frame[0] & 1) ? PACKET_MULTICAST :
-                  memcmp(frame, netif.mac, 6) == 0 ? PACKET_HOST : PACKET_OTHERHOST;
-    struct bpf_ctx c = { type, (uint8_t)pkttype, IFINDEX_ETH };
+                  memcmp(frame, d->mac, 6) == 0 ? PACKET_HOST : PACKET_OTHERHOST;
+    struct bpf_ctx c = { type, (uint8_t)pkttype, d->index };
     for (struct socket *s = sock_first(); s; s = s->next) {
         if (s->domain != AF_PACKET || !s->proto)
             continue;
         if (s->proto != ETH_P_ALL && (s->proto != type || outgoing))
             continue;
-        if (s->ifindex && s->ifindex != IFINDEX_ETH)
+        if (s->ifindex && s->ifindex != d->index)
             continue;
         const uint8_t *p = frame;
         size_t n = len;
@@ -238,7 +238,7 @@ void packet_rx(const uint8_t *frame, size_t len, int outgoing)
         memset(&meta, 0, sizeof meta);
         memcpy(meta.mac, frame + 6, 6);
         meta.pkttype = (uint8_t)pkttype;
-        meta.ifindex = IFINDEX_ETH;
+        meta.ifindex = d->index;
         meta.eproto = type;
         dgram_deliver(s, &meta, p, keep);
     }
@@ -265,10 +265,9 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
         if (alen >= 12 + 6u)
             dst = sa.addr;
     }
-    if (ifindex != IFINDEX_ETH)
+    struct netdev *d = netdev_by_index(ifindex);
+    if (!d)
         return ifindex ? -ENXIO : -EDESTADDRREQ;
-    if (!netif.present)
-        return -ENETDOWN;
     uint8_t frame[ETH_HLEN + ETH_MTU];
     size_t len;
     if (s->type == SOCK_RAW) {
@@ -282,7 +281,7 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
         if (n > ETH_MTU)
             return -EMSGSIZE;
         memcpy(frame, dst, 6);
-        memcpy(frame + 6, netif.mac, 6);
+        memcpy(frame + 6, d->mac, 6);
         frame[12] = (uint8_t)(proto >> 8);
         frame[13] = (uint8_t)proto;
         memcpy(frame + ETH_HLEN, buf, n);
@@ -292,7 +291,7 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
         memset(frame + len, 0, 60 - len);
         len = 60;
     }
-    if (eth_output(frame, len) < 0)
+    if (eth_output(d, frame, len) < 0)
         return -ENOBUFS;
     return (long)n;
 }
@@ -302,7 +301,8 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
 /* an IPv4 packet for this host: a copy to each raw socket of its protocol */
 void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint32_t dst)
 {
-    struct bpf_ctx c = { ETH_P_IP, PACKET_HOST, IFINDEX_ETH };
+    struct netdev *d = net_addr_dev(dst);
+    struct bpf_ctx c = { ETH_P_IP, PACKET_HOST, d ? d->index : IFINDEX_LO };
     for (struct socket *s = sock_first(); s; s = s->next) {
         if (s->domain != AF_INET || s->type != SOCK_RAW || s->proto != proto)
             continue;

@@ -122,7 +122,8 @@ static void device(const char *class, const char *name, int block, uint32_t rdev
 /* ---- values made when read ---- */
 
 #define NET_LO 0
-#define NET_ETH 1
+/* (an Ethernet interface: arg is its ifindex) */
+static struct netdev *nd(struct inode *ip) { return netdev_by_index((int)ip->arg); }
 
 static long put(char *buf, size_t n, const char *fmt, uint64_t v)
 {
@@ -132,28 +133,29 @@ static long put(char *buf, size_t n, const char *fmt, uint64_t v)
 
 static long gen_operstate(struct inode *ip, char *buf, size_t n)
 {
-    int up = ip->arg == NET_LO ? netif.lo_up : netif.up;
+    int up = ip->arg == NET_LO ? netif.lo_up : nd(ip) && nd(ip)->up;
     int k = ksnprintf(buf, n, "%s", !up ? "down\n" : ip->arg == NET_LO ? "unknown\n" : "up\n");
     return k < (int)n ? k : (long)n;
 }
 
 static long gen_carrier(struct inode *ip, char *buf, size_t n)
 {
-    return put(buf, n, "%lu\n", (uint64_t)((ip->arg == NET_LO ? netif.lo_up : netif.up) != 0));
+    return put(buf, n, "%lu\n", (uint64_t)((ip->arg == NET_LO ? netif.lo_up : nd(ip) && nd(ip)->up) != 0));
 }
 
 static long gen_flags(struct inode *ip, char *buf, size_t n)
 {
-    uint64_t f = ip->arg == NET_LO ? 0x8 | (netif.lo_up ? 1 : 0) : 0x1002 | (netif.up ? 1 : 0);
+    uint64_t f = ip->arg == NET_LO ? 0x8 | (netif.lo_up ? 1 : 0) : 0x1002 | (nd(ip) && nd(ip)->up ? 1 : 0);
     return put(buf, n, "0x%lx\n", f);
 }
 
-/* statistics: arg = interface * 4 + which (rx_bytes, tx_bytes, rx_packets, tx_packets) */
+/* statistics: arg = ifindex * 4 + which (rx_bytes, tx_bytes, rx_packets, tx_packets) */
 static long gen_stat(struct inode *ip, char *buf, size_t n)
 {
     uint64_t v = 0;
-    if (ip->arg / 4 == NET_ETH) {
-        uint64_t all[4] = { netif.rx_bytes, netif.tx_bytes, netif.rx_packets, netif.tx_packets };
+    struct netdev *d = ip->arg / 4 == NET_LO ? 0 : netdev_by_index((int)(ip->arg / 4));
+    if (d) {
+        uint64_t all[4] = { d->rx_bytes, d->tx_bytes, d->rx_packets, d->tx_packets };
         v = all[ip->arg % 4];
     }
     return put(buf, n, "%lu\n", v);
@@ -392,7 +394,8 @@ void sysfs_init(void)
 
     static const uint8_t none[6];
     net_if("lo", NET_LO, 1, none);
-    if (netif.present)
-        net_if("eth0", NET_ETH, 2, netif.mac);
+    for (int i = 0; i < NETDEV_MAX; i++)
+        if (netdevs[i].used)
+            net_if(netdevs[i].name, netdevs[i].index, netdevs[i].index, netdevs[i].mac);
     cred_kernel(0);
 }

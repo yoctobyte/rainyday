@@ -1,6 +1,6 @@
 /* Gibux: netlink (NETLINK_ROUTE), what ip(8) speaks. Requests are
    answered at once, into the socket's receive queue: the interfaces (lo
-   and eth0), their IPv4 addresses and the routes, as dumps; and the
+   and each Ethernet one), their IPv4 addresses and the routes, as dumps; and the
    changes a system makes at boot -- an address, the interface up or down,
    the default route -- for root. Also the older interface ioctls
    (ifconfig, route) and /proc/net/dev and /proc/net/route. */
@@ -69,7 +69,6 @@
 #define ARPHRD_ETHER 1
 #define ARPHRD_LOOPBACK 772
 #define LO_INDEX 1
-#define ETH_INDEX 2
 
 struct nlmsghdr {
     uint32_t len;
@@ -174,11 +173,6 @@ static void done(struct out *o)
 
 /* ---- what there is ---- */
 
-static int eth_present(void)
-{
-    return netif.present;
-}
-
 static int prefix_len(uint32_t mask)
 {
     int n = 0;
@@ -187,34 +181,37 @@ static int prefix_len(uint32_t mask)
     return n;
 }
 
+/* interface index: lo, or d */
 static void link_msg(struct out *o, int index, uint16_t flags)
 {
     struct ifinfomsg *i = begin(o, RTM_NEWLINK, flags, sizeof *i);
     int lo = index == LO_INDEX;
+    struct netdev *d = lo ? 0 : netdev_by_index(index);
+    const char *name = lo ? "lo" : d->name;
     i->type = lo ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
     i->index = index;
     i->flags = lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0)
                   : IFF_BROADCAST | IFF_MULTICAST |
-                    (netif.up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0);
+                    (d->up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0);
     i->change = 0xFFFFFFFFu;
-    attr(o, IFLA_IFNAME, lo ? "lo" : "eth0", lo ? 3 : 5);
+    attr(o, IFLA_IFNAME, name, (uint32_t)strlen(name) + 1);
     attr32(o, IFLA_TXQLEN, lo ? 1000 : 1000);
-    uint8_t operstate = lo ? (netif.lo_up ? 0 /* unknown */ : 2) : netif.up ? 6 /* up */ : 2 /* down */;
+    uint8_t operstate = lo ? (netif.lo_up ? 0 /* unknown */ : 2) : d->up ? 6 /* up */ : 2 /* down */;
     attr(o, IFLA_OPERSTATE, &operstate, 1);
     uint8_t linkmode = 0;
     attr(o, IFLA_LINKMODE, &linkmode, 1);
     attr32(o, IFLA_MTU, lo ? 65536 : ETH_MTU);
     attr(o, IFLA_QDISC, lo ? "noqueue" : "pfifo_fast", lo ? 8 : 11);
     uint8_t mac[6] = { 0 }, bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-    attr(o, IFLA_ADDRESS, lo ? mac : netif.mac, 6);
+    attr(o, IFLA_ADDRESS, lo ? mac : d->mac, 6);
     attr(o, IFLA_BROADCAST, lo ? mac : bcast, 6);
     uint64_t st[24];
     memset(st, 0, sizeof st);
     if (!lo) {
-        st[0] = netif.rx_packets;
-        st[1] = netif.tx_packets;
-        st[2] = netif.rx_bytes;
-        st[3] = netif.tx_bytes;
+        st[0] = d->rx_packets;
+        st[1] = d->tx_packets;
+        st[2] = d->rx_bytes;
+        st[3] = d->tx_bytes;
     }
     attr(o, IFLA_STATS64, st, sizeof st);
     uint32_t st32[24];
@@ -227,7 +224,9 @@ static void link_msg(struct out *o, int index, uint16_t flags)
 static void addr_msg(struct out *o, int index, uint16_t flags)
 {
     int lo = index == LO_INDEX;
-    uint32_t ip = lo ? IP4(127, 0, 0, 1) : netif.ip, mask = lo ? IP4(255, 0, 0, 0) : netif.mask;
+    struct netdev *d = lo ? 0 : netdev_by_index(index);
+    const char *name = lo ? "lo" : d->name;
+    uint32_t ip = lo ? IP4(127, 0, 0, 1) : d->ip, mask = lo ? IP4(255, 0, 0, 0) : d->mask;
     struct ifaddrmsg *a = begin(o, RTM_NEWADDR, flags, sizeof *a);
     a->family = AF_INET;
     a->prefixlen = (uint8_t)prefix_len(mask);
@@ -238,11 +237,11 @@ static void addr_msg(struct out *o, int index, uint16_t flags)
     attr_ip(o, IFA_LOCAL, ip);
     if (!lo)
         attr_ip(o, IFA_BROADCAST, ip | ~mask);
-    attr(o, IFA_LABEL, lo ? "lo" : "eth0", lo ? 3 : 5);
+    attr(o, IFA_LABEL, name, (uint32_t)strlen(name) + 1);
     end(o);
 }
 
-static void route_msg(struct out *o, uint32_t dst, int dst_len, uint32_t gw, uint16_t flags)
+static void route_msg(struct out *o, struct netdev *d, uint32_t dst, int dst_len, uint32_t gw, uint16_t flags)
 {
     struct rtmsg *r = begin(o, RTM_NEWROUTE, flags, sizeof *r);
     r->family = AF_INET;
@@ -257,36 +256,42 @@ static void route_msg(struct out *o, uint32_t dst, int dst_len, uint32_t gw, uin
     if (gw)
         attr_ip(o, RTA_GATEWAY, gw);
     else
-        attr_ip(o, RTA_PREFSRC, netif.ip);
-    attr32(o, RTA_OIF, ETH_INDEX);
+        attr_ip(o, RTA_PREFSRC, d->ip);
+    attr32(o, RTA_OIF, (uint32_t)d->index);
     end(o);
 }
 
 static void dump(struct out *o, uint16_t type, uint8_t family)
 {
-    int eth = eth_present();
     switch (type) {
     case RTM_GETLINK:
         link_msg(o, LO_INDEX, NLM_F_MULTI);
-        if (eth)
-            link_msg(o, ETH_INDEX, NLM_F_MULTI);
+        for (int i = 0; i < NETDEV_MAX; i++)
+            if (netdevs[i].used)
+                link_msg(o, netdevs[i].index, NLM_F_MULTI);
         break;
     case RTM_GETADDR:
         if (family && family != AF_INET)
             break;
         if (netif.lo_addr)
             addr_msg(o, LO_INDEX, NLM_F_MULTI);
-        if (eth && netif.ip)
-            addr_msg(o, ETH_INDEX, NLM_F_MULTI);
+        for (int i = 0; i < NETDEV_MAX; i++)
+            if (netdevs[i].used && netdevs[i].ip)
+                addr_msg(o, netdevs[i].index, NLM_F_MULTI);
         break;
-    case RTM_GETROUTE:
-        if ((family && family != AF_INET) || !eth || !netif.up)
+    case RTM_GETROUTE: {
+        if (family && family != AF_INET)
             break;
-        if (netif.gw)
-            route_msg(o, 0, 0, netif.gw, NLM_F_MULTI);
-        if (netif.ip)
-            route_msg(o, netif.ip & netif.mask, prefix_len(netif.mask), 0, NLM_F_MULTI);
+        struct netdev *g = netdev_by_index(netif.gw_index);
+        if (g && g->up && netif.gw)
+            route_msg(o, g, 0, 0, netif.gw, NLM_F_MULTI);
+        for (int i = 0; i < NETDEV_MAX; i++) {
+            struct netdev *d = &netdevs[i];
+            if (d->used && d->up && d->ip)
+                route_msg(o, d, d->ip & d->mask, prefix_len(d->mask), 0, NLM_F_MULTI);
+        }
         break;
+    }
     }
     done(o);
 }
@@ -311,6 +316,21 @@ static uint32_t mask_of(int len)
     return len <= 0 ? 0 : len >= 32 ? 0xFFFFFFFFu : ~(0xFFFFFFFFu >> len);
 }
 
+/* the default route: through gw, on interface index (0: the one whose
+   subnet gw is on) */
+static int set_gateway(uint32_t gw, int index)
+{
+    struct netdev *d = index ? netdev_by_index(index) : 0;
+    for (int i = 0; !d && i < NETDEV_MAX; i++)
+        if (netdevs[i].used && netdevs[i].ip && (gw & netdevs[i].mask) == (netdevs[i].ip & netdevs[i].mask))
+            d = &netdevs[i];
+    if (!d)
+        return -ENETUNREACH;
+    netif.gw = gw;
+    netif.gw_index = d->index;
+    return 0;
+}
+
 /* a change; 0 or a negative errno */
 static int change(const struct nlmsghdr *h)
 {
@@ -327,10 +347,11 @@ static int change(const struct nlmsghdr *h)
                 lo_set_up(i->flags & IFF_UP);
             return 0;
         }
-        if (i->index != ETH_INDEX || !eth_present())
+        struct netdev *d = netdev_by_index(i->index);
+        if (!d)
             return -ENODEV;
         if (i->change & IFF_UP || i->change == 0)
-            netif.up = (i->flags & IFF_UP) != 0;
+            d->up = (i->flags & IFF_UP) != 0;
         return 0;
     }
     case RTM_NEWADDR:
@@ -353,18 +374,19 @@ static int change(const struct nlmsghdr *h)
             netif.lo_addr = h->type == RTM_NEWADDR;
             return 0;
         }
-        if (a->index != ETH_INDEX || !eth_present())
+        struct netdev *d = netdev_by_index((int)a->index);
+        if (!d)
             return -ENODEV;
         if (h->type == RTM_DELADDR) {
-            if (v && ntohl(*v) != netif.ip)
+            if (v && ntohl(*v) != d->ip)
                 return -EADDRNOTAVAIL;
-            netif.ip = 0;
+            d->ip = 0;
             return 0;
         }
         if (!v)
             return -EINVAL;
-        netif.ip = ntohl(*v);
-        netif.mask = mask_of(a->prefixlen);
+        d->ip = ntohl(*v);
+        d->mask = mask_of(a->prefixlen);
         return 0;
     }
     case RTM_NEWROUTE:
@@ -377,14 +399,15 @@ static int change(const struct nlmsghdr *h)
         if (r->dst_len != 0)
             return 0;                   /* the subnet's route is the address's */
         const uint32_t *gw = find_attr(h, sizeof *r, RTA_GATEWAY);
+        const uint32_t *oif = find_attr(h, sizeof *r, RTA_OIF);
         if (h->type == RTM_DELROUTE) {
             netif.gw = 0;
+            netif.gw_index = 0;
             return 0;
         }
         if (!gw)
             return -EINVAL;
-        netif.gw = ntohl(*gw);
-        return 0;
+        return set_gateway(ntohl(*gw), oif ? (int)*oif : 0);
     }
     }
     return -EOPNOTSUPP;
@@ -418,9 +441,9 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     const char *name = find_attr(h, sizeof(struct ifinfomsg), IFLA_IFNAME);
                     if (name && strcmp(name, "lo") == 0)
                         index = LO_INDEX;
-                    else if (name && strcmp(name, "eth0") == 0)
-                        index = ETH_INDEX;
-                    if (index == LO_INDEX || (index == ETH_INDEX && eth_present()))
+                    else if (name)
+                        index = netdev_by_name(name) ? netdev_by_name(name)->index : 0;
+                    if (index == LO_INDEX || netdev_by_index(index))
                         link_msg(o, index, 0);
                     else
                         reply_error(o, h, -ENODEV);
@@ -495,9 +518,8 @@ static int if_index(const char *name)
 {
     if (strcmp(name, "lo") == 0)
         return LO_INDEX;
-    if (strcmp(name, "eth0") == 0 && eth_present())
-        return ETH_INDEX;
-    return 0;
+    struct netdev *d = netdev_by_name(name);
+    return d ? d->index : 0;
 }
 
 static void put_in(struct sockaddr_in_k *sa, uint32_t ip)
@@ -513,7 +535,9 @@ long net_ioctl(uint64_t req, unsigned long arg)
         struct { int32_t len, pad; uint64_t buf; } *c = (void *)arg;
         if (!uvm_range_ok(current, arg, 16))
             return -EFAULT;
-        int n = (netif.lo_addr ? 1 : 0) + (eth_present() && netif.ip ? 1 : 0);
+        int n = netif.lo_addr ? 1 : 0;
+        for (int i = 0; i < NETDEV_MAX; i++)
+            n += netdevs[i].used && netdevs[i].ip;
         if (!c->buf) {
             c->len = n * (int32_t)sizeof(struct ifreq_k);
             return 0;
@@ -524,12 +548,20 @@ long net_ioctl(uint64_t req, unsigned long arg)
         if (!uvm_range_ok(current, c->buf, (uint64_t)fit * sizeof(struct ifreq_k)))
             return -EFAULT;
         struct ifreq_k *r = (struct ifreq_k *)c->buf;
-        for (int k = 0; k < fit; k++) {   /* the interfaces with an address */
-            int is_lo = k == 0 && netif.lo_addr;
+        int k = 0;                      /* the interfaces with an address */
+        if (netif.lo_addr && k < fit) {
             memset(&r[k], 0, sizeof r[k]);
-            memcpy(r[k].name, is_lo ? "lo" : "eth0", is_lo ? 3 : 5);
-            put_in(&r[k].u.addr, is_lo ? IP4(127, 0, 0, 1) : netif.ip);
+            memcpy(r[k].name, "lo", 3);
+            put_in(&r[k].u.addr, IP4(127, 0, 0, 1));
+            k++;
         }
+        for (int i = 0; i < NETDEV_MAX && k < fit; i++)
+            if (netdevs[i].used && netdevs[i].ip) {
+                memset(&r[k], 0, sizeof r[k]);
+                memcpy(r[k].name, netdevs[i].name, strlen(netdevs[i].name) + 1);
+                put_in(&r[k].u.addr, netdevs[i].ip);
+                k++;
+            }
         c->len = fit * (int32_t)sizeof(struct ifreq_k);
         return 0;
     }
@@ -541,17 +573,23 @@ long net_ioctl(uint64_t req, unsigned long arg)
         struct rtentry_k *rt = (struct rtentry_k *)arg;
         if (rt->dst.addr != 0)
             return 0;                   /* only the default route is kept */
-        netif.gw = req == SIOCADDRT ? ntohl(rt->gateway.addr) : 0;
-        return 0;
+        if (req == SIOCDELRT) {
+            netif.gw = 0;
+            netif.gw_index = 0;
+            return 0;
+        }
+        return set_gateway(ntohl(rt->gateway.addr), 0);
     }
     if (!uvm_range_ok(current, arg, sizeof(struct ifreq_k)))
         return -EFAULT;
     struct ifreq_k *r = (struct ifreq_k *)arg;
     if (req == SIOCGIFNAME) {
         int idx = r->u.ivalue;
-        if (idx != LO_INDEX && !(idx == ETH_INDEX && eth_present()))
+        struct netdev *nd = netdev_by_index(idx);
+        if (idx != LO_INDEX && !nd)
             return -ENODEV;
-        memcpy(r->name, idx == LO_INDEX ? "lo" : "eth0", idx == LO_INDEX ? 3 : 5);
+        const char *nm = idx == LO_INDEX ? "lo" : nd->name;
+        memcpy(r->name, nm, strlen(nm) + 1);
         return 0;
     }
     r->name[15] = 0;
@@ -559,12 +597,13 @@ long net_ioctl(uint64_t req, unsigned long arg)
     if (!idx)
         return -ENODEV;
     int lo = idx == LO_INDEX;
-    uint32_t ip = lo ? (netif.lo_addr ? IP4(127, 0, 0, 1) : 0) : netif.ip;
-    uint32_t mask = lo ? IP4(255, 0, 0, 0) : netif.mask;
+    struct netdev *d = lo ? 0 : netdev_by_index(idx);
+    uint32_t ip = lo ? (netif.lo_addr ? IP4(127, 0, 0, 1) : 0) : d->ip;
+    uint32_t mask = lo ? IP4(255, 0, 0, 0) : d->mask;
     switch (req) {
     case SIOCGIFFLAGS:
         r->u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
-                                  : IFF_BROADCAST | IFF_MULTICAST | (netif.up ? IFF_UP | IFF_RUNNING : 0));
+                                  : IFF_BROADCAST | IFF_MULTICAST | (d->up ? IFF_UP | IFF_RUNNING : 0));
         return 0;
     case SIOCGIFADDR:    put_in(&r->u.addr, ip); return ip ? 0 : -EADDRNOTAVAIL;
     case SIOCGIFNETMASK: put_in(&r->u.addr, mask); return 0;
@@ -578,7 +617,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
         memset(&r->u.hw, 0, sizeof r->u.hw);
         r->u.hw.family = lo ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
         if (!lo)
-            memcpy(r->u.hw.data, netif.mac, 6);
+            memcpy(r->u.hw.data, d->mac, 6);
         return 0;
     case SIOCSIFFLAGS:
     case SIOCSIFADDR:
@@ -594,11 +633,11 @@ long net_ioctl(uint64_t req, unsigned long arg)
             return 0;
         }
         if (req == SIOCSIFFLAGS)
-            netif.up = (r->u.flags & IFF_UP) != 0;
+            d->up = (r->u.flags & IFF_UP) != 0;
         else if (req == SIOCSIFADDR)
-            netif.ip = ntohl(r->u.addr.addr);
+            d->ip = ntohl(r->u.addr.addr);
         else if (req == SIOCSIFNETMASK)
-            netif.mask = ntohl(r->u.addr.addr);
+            d->mask = ntohl(r->u.addr.addr);
         return 0;
     }
     return -ENOTTY;
@@ -617,11 +656,14 @@ long net_proc_dev(char *buf, size_t n)
         len += ksnprintf(buf + len, n - (size_t)len,
                          "    lo: %7d %7d    0    0    0     0          0         0 "
                          "%8d %7d    0    0    0     0       0          0\n", 0, 0, 0, 0);
-    if (eth_present() && len < (long)n)
-        len += ksnprintf(buf + len, n - (size_t)len,
-                         "  eth0: %7llu %7llu    0    0    0     0          0         0 "
-                         "%8llu %7llu    0    0    0     0       0          0\n",
-                         netif.rx_bytes, netif.rx_packets, netif.tx_bytes, netif.tx_packets);
+    for (int i = 0; i < NETDEV_MAX && len < (long)n; i++) {
+        struct netdev *d = &netdevs[i];
+        if (d->used)
+            len += ksnprintf(buf + len, n - (size_t)len,
+                             "%6s: %7llu %7llu    0    0    0     0          0         0 "
+                             "%8llu %7llu    0    0    0     0       0          0\n",
+                             d->name, d->rx_bytes, d->rx_packets, d->tx_bytes, d->tx_packets);
+    }
     return len < (long)n ? len : (long)n;
 }
 
@@ -629,16 +671,17 @@ long net_proc_route(char *buf, size_t n)
 {
     long len = ksnprintf(buf, n, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\t"
                                  "Mask\t\tMTU\tWindow\tIRTT\n");
-    if (eth_present() && netif.up) {
-        /* addresses in network order, printed as the host's %08X of it */
-        if (netif.gw && len < (long)n)
+    /* addresses in network order, printed as the host's %08X of it */
+    struct netdev *g = netdev_by_index(netif.gw_index);
+    if (g && g->up && netif.gw && len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len,
+                         "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", g->name, htonl(netif.gw));
+    for (int i = 0; i < NETDEV_MAX && len < (long)n; i++) {
+        struct netdev *d = &netdevs[i];
+        if (d->used && d->up && d->ip)
             len += ksnprintf(buf + len, n - (size_t)len,
-                             "eth0\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
-                             htonl(netif.gw));
-        if (netif.ip && len < (long)n)
-            len += ksnprintf(buf + len, n - (size_t)len,
-                             "eth0\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n",
-                             htonl(netif.ip & netif.mask), htonl(netif.mask));
+                             "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n",
+                             d->name, htonl(d->ip & d->mask), htonl(d->mask));
     }
     return len < (long)n ? len : (long)n;
 }

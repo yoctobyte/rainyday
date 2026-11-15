@@ -1,7 +1,7 @@
-/* Gibux: networking. One Ethernet interface (virtio-net), IPv4 with ARP,
-   ICMP echo, UDP and TCP, and BSD sockets on top. Packets are handled in the
-   receive interrupt; the kernel runs with interrupts off, so there is no
-   locking. */
+/* Gibux: networking. Ethernet interfaces (eth0, eth1, ...: one per card a
+   driver found), IPv4 with ARP, ICMP echo, UDP and TCP, and BSD sockets on
+   top. Packets are handled in the receive interrupt; the kernel runs with
+   interrupts off, so there is no locking. */
 #ifndef GIBUX_NET_H
 #define GIBUX_NET_H
 
@@ -29,21 +29,53 @@ static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
 
 #define IP4(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
-struct netif {
+/* an Ethernet interface; its ifindex is its place in netdevs + 2 (lo is 1) */
+#define NETDEV_MAX 8
+#define NETDEV_INDEX0 2
+
+struct netdev {
+    int used;
+    char name[16];
+    int index;
     uint8_t mac[6];
-    uint32_t ip, mask, gw, dns;  /* host byte order */
-    int present;                 /* a network card was found */
+    uint32_t ip, mask;           /* host byte order; ip 0: no address */
     int up;
+    uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
+    int (*send)(struct netdev *d, const void *frame, size_t len);    /* its driver */
+    void *priv;                  /* the driver's */
+};
+
+/* what is not an Ethernet interface's own */
+struct netif {
+    uint32_t gw, dns;            /* the default route's gateway, by interface gw_index (host order) */
+    int gw_index;
     /* lo, as on Linux: down and without an address until init brings it
        up; up, it gets 127.0.0.1/8 unless it has an address */
     int lo_up, lo_addr;
-    uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
-    int (*send)(const void *frame, size_t len);    /* the card's driver */
 };
 
 extern struct netif netif;
+extern struct netdev netdevs[NETDEV_MAX];
 
-/* the drivers: each fills in netif (mac, send) for the card it found */
+/* a new interface, named prefix and the lowest number free (eth0, eth1);
+   0 when there is no room */
+struct netdev *netdev_new(const char *prefix);
+void netdev_free(struct netdev *d);
+struct netdev *netdev_by_index(int index);
+struct netdev *netdev_by_name(const char *name);
+int netdev_count(void);
+/* the interface a packet to dst leaves by and the next hop on it (dst,
+   or the gateway); 0: no route */
+struct netdev *net_route(uint32_t dst, uint32_t *hop);
+/* the interface with address ip (up or not), or 0 */
+struct netdev *net_addr_dev(uint32_t ip);
+/* ip is this host's: an interface's address, or 127/8 when lo has one */
+int net_is_ours(uint32_t ip);
+/* this host's address toward dst: 127.0.0.1, dst itself, or the outgoing
+   interface's; 0: none */
+uint32_t net_src_for(uint32_t dst);
+
+/* the drivers: each makes a netdev (netdev_new) for each card it found */
 #ifdef CONFIG_VIRTIO
 int virtio_net_init(void);
 #else
@@ -59,14 +91,14 @@ static inline int e1000_init(void) { return -1; }   /* (no such card) */
 void net_init(void);
 int loopback_ok(void);                                   /* lo is up, with 127.0.0.1 */
 void lo_set_up(int up);
-void net_rx(const uint8_t *frame, size_t len);          /* from the driver */
+void net_rx(struct netdev *d, const uint8_t *frame, size_t len);    /* from the driver */
 void net_rx_ip_local(const uint8_t *pkt, size_t len);   /* an IPv4 packet for us */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
 uint16_t inet_checksum(const void *data, size_t len, uint32_t initial);
 uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len);
 void net_timer(void);                                    /* every tick */
-int eth_output(const uint8_t *frame, size_t len);        /* a whole frame, to the card */
+int eth_output(struct netdev *d, const uint8_t *frame, size_t len);  /* a whole frame, to the card */
 /* a whole IPv4 packet (IP_HDRINCL): length, checksum and a 0 id or source
    are filled in; it goes to its header's destination, else dst */
 int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst);

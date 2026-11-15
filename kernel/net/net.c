@@ -7,8 +7,141 @@
 #include "../lib/string.h"
 
 struct netif netif;
+struct netdev netdevs[NETDEV_MAX];
 
 static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+/* ---- interfaces ---- */
+
+struct netdev *netdev_new(const char *prefix)
+{
+    size_t pl = strlen(prefix);
+    if (pl > 10)
+        return 0;
+    for (int i = 0; i < NETDEV_MAX; i++) {
+        if (netdevs[i].used)
+            continue;
+        int num = 0;                    /* the lowest number of that prefix not in use */
+        for (int again = 1; again;) {
+            again = 0;
+            for (int k = 0; k < NETDEV_MAX; k++) {
+                char want[16];
+                ksnprintf(want, sizeof want, "%s%d", prefix, num);
+                if (netdevs[k].used && strcmp(netdevs[k].name, want) == 0) {
+                    num++;
+                    again = 1;
+                }
+            }
+        }
+        struct netdev *d = &netdevs[i];
+        memset(d, 0, sizeof *d);
+        d->used = 1;
+        d->index = NETDEV_INDEX0 + i;
+        ksnprintf(d->name, sizeof d->name, "%s%d", prefix, num);
+        return d;
+    }
+    return 0;
+}
+
+void netdev_free(struct netdev *d)
+{
+    if (netif.gw_index == d->index) {
+        netif.gw = 0;
+        netif.gw_index = 0;
+    }
+    memset(d, 0, sizeof *d);
+}
+
+struct netdev *netdev_by_index(int index)
+{
+    int i = index - NETDEV_INDEX0;
+    return i >= 0 && i < NETDEV_MAX && netdevs[i].used ? &netdevs[i] : 0;
+}
+
+struct netdev *netdev_by_name(const char *name)
+{
+    for (int i = 0; i < NETDEV_MAX; i++)
+        if (netdevs[i].used && strcmp(netdevs[i].name, name) == 0)
+            return &netdevs[i];
+    return 0;
+}
+
+int netdev_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < NETDEV_MAX; i++)
+        n += netdevs[i].used;
+    return n;
+}
+
+static int any_up(void)
+{
+    for (int i = 0; i < NETDEV_MAX; i++)
+        if (netdevs[i].used && netdevs[i].up)
+            return 1;
+    return 0;
+}
+
+struct netdev *net_route(uint32_t dst, uint32_t *hop)
+{
+    for (int i = 0; i < NETDEV_MAX; i++) {     /* on a subnet of ours */
+        struct netdev *d = &netdevs[i];
+        if (d->used && d->up && d->ip && (dst & d->mask) == (d->ip & d->mask)) {
+            *hop = dst;
+            return d;
+        }
+    }
+    struct netdev *d = netdev_by_index(netif.gw_index);
+    if (d && d->up && netif.gw) {
+        *hop = netif.gw;
+        return d;
+    }
+    return 0;
+}
+
+struct netdev *net_addr_dev(uint32_t ip)
+{
+    if (!ip)
+        return 0;
+    for (int i = 0; i < NETDEV_MAX; i++)
+        if (netdevs[i].used && netdevs[i].ip == ip)
+            return &netdevs[i];
+    return 0;
+}
+
+int net_is_ours(uint32_t ip)
+{
+    return ((ip >> 24) == 127 && netif.lo_addr) || net_addr_dev(ip);
+}
+
+uint32_t net_src_for(uint32_t dst)
+{
+    if ((dst >> 24) == 127)
+        return IP4(127, 0, 0, 1);
+    if (net_addr_dev(dst))
+        return dst;
+    uint32_t hop;
+    struct netdev *d = net_route(dst, &hop);
+    return d ? d->ip : 0;
+}
+
+/* a packet to dst stays here: 127/8, or an up interface's address */
+static int to_us(uint32_t dst)
+{
+    struct netdev *d = net_addr_dev(dst);
+    return (dst >> 24) == 127 || (d && d->up);
+}
+
+/* dst is a broadcast this host takes: all ones, or an up interface's subnet's */
+static struct netdev *bcast_dev(uint32_t dst)
+{
+    for (int i = 0; i < NETDEV_MAX; i++) {
+        struct netdev *d = &netdevs[i];
+        if (d->used && d->up && (dst == 0xFFFFFFFF || (d->ip && dst == (d->ip | ~d->mask))))
+            return d;
+    }
+    return 0;
+}
 
 /* ---- checksums ---- */
 
@@ -35,21 +168,21 @@ uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len)
 /* ---- Ethernet ---- */
 
 /* every frame sent goes through here: ETH_P_ALL packet sockets see it */
-int eth_output(const uint8_t *frame, size_t len)
+int eth_output(struct netdev *d, const uint8_t *frame, size_t len)
 {
-    int r = netif.send ? netif.send(frame, len) : -1;
+    int r = d && d->send ? d->send(d, frame, len) : -1;
     if (r >= 0)
-        packet_rx(frame, len, 1);
+        packet_rx(d, frame, len, 1);
     return r;
 }
 
-static int eth_send(const uint8_t *dst_mac, uint16_t type, const void *payload, size_t len)
+static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, const void *payload, size_t len)
 {
     uint8_t frame[ETH_HLEN + ETH_MTU];
     if (len > ETH_MTU)
         return -1;
     memcpy(frame, dst_mac, 6);
-    memcpy(frame + 6, netif.mac, 6);
+    memcpy(frame + 6, d->mac, 6);
     frame[12] = (uint8_t)(type >> 8);
     frame[13] = (uint8_t)type;
     memcpy(frame + ETH_HLEN, payload, len);
@@ -58,7 +191,7 @@ static int eth_send(const uint8_t *dst_mac, uint16_t type, const void *payload, 
         memset(frame + total, 0, 60 - total);
         total = 60;
     }
-    return eth_output(frame, total);
+    return eth_output(d, frame, total);
 }
 
 /* ---- ARP ---- */
@@ -67,6 +200,7 @@ static int eth_send(const uint8_t *dst_mac, uint16_t type, const void *payload, 
 #define ARP_PENDING 8
 
 static struct {
+    int index;                          /* the interface it was learnt on */
     uint32_t ip;
     uint8_t mac[6];
     uint64_t when;
@@ -74,6 +208,7 @@ static struct {
 
 /* IP packets waiting for an address */
 static struct {
+    int index;
     uint32_t next_hop;
     uint64_t when;
     size_t len;
@@ -104,20 +239,20 @@ static void put32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
-static const uint8_t *arp_lookup(uint32_t ip)
+static const uint8_t *arp_lookup(struct netdev *d, uint32_t ip)
 {
     for (int i = 0; i < ARP_ENTRIES; i++)
-        if (arp_cache[i].ip == ip && arp_cache[i].when)
+        if (arp_cache[i].ip == ip && arp_cache[i].index == d->index && arp_cache[i].when)
             return arp_cache[i].mac;
     return 0;
 }
 
-static void arp_learn(uint32_t ip, const uint8_t *mac)
+static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac)
 {
     int slot = -1;
     uint64_t oldest = ~0UL;
     for (int i = 0; i < ARP_ENTRIES; i++) {
-        if (arp_cache[i].ip == ip) {
+        if (arp_cache[i].ip == ip && arp_cache[i].index == d->index) {
             slot = i;
             break;
         }
@@ -126,18 +261,19 @@ static void arp_learn(uint32_t ip, const uint8_t *mac)
             slot = i;
         }
     }
+    arp_cache[slot].index = d->index;
     arp_cache[slot].ip = ip;
     memcpy(arp_cache[slot].mac, mac, 6);
     arp_cache[slot].when = ticks + 1;
     /* send what was waiting for this address */
     for (int i = 0; i < ARP_PENDING; i++)
-        if (pending_used[i] && pending[i].next_hop == ip) {
+        if (pending_used[i] && pending[i].next_hop == ip && pending[i].index == d->index) {
             pending_used[i] = 0;
-            eth_send(mac, ETH_P_IP, pending[i].data, pending[i].len);
+            eth_send(d, mac, ETH_P_IP, pending[i].data, pending[i].len);
         }
 }
 
-static void arp_send(uint16_t op, const uint8_t *tha, uint32_t tpa, const uint8_t *dst_mac)
+static void arp_send(struct netdev *d, uint16_t op, const uint8_t *tha, uint32_t tpa, const uint8_t *dst_mac)
 {
     struct arp_pkt a;
     a.htype = htons(1);
@@ -145,14 +281,14 @@ static void arp_send(uint16_t op, const uint8_t *tha, uint32_t tpa, const uint8_
     a.hlen = 6;
     a.plen = 4;
     a.op = htons(op);
-    memcpy(a.sha, netif.mac, 6);
-    put32(a.spa, netif.ip);
+    memcpy(a.sha, d->mac, 6);
+    put32(a.spa, d->ip);
     memcpy(a.tha, tha, 6);
     put32(a.tpa, tpa);
-    eth_send(dst_mac, ETH_P_ARP, &a, sizeof a);
+    eth_send(d, dst_mac, ETH_P_ARP, &a, sizeof a);
 }
 
-static void arp_rx(const uint8_t *p, size_t len)
+static void arp_rx(struct netdev *d, const uint8_t *p, size_t len)
 {
     if (len < sizeof(struct arp_pkt))
         return;
@@ -161,9 +297,9 @@ static void arp_rx(const uint8_t *p, size_t len)
         return;
     uint32_t spa = get32(a->spa), tpa = get32(a->tpa);
     if (spa)
-        arp_learn(spa, a->sha);
-    if (ntohs(a->op) == 1 && tpa == netif.ip)       /* a request for us */
-        arp_send(2, a->sha, spa, a->sha);
+        arp_learn(d, spa, a->sha);
+    if (ntohs(a->op) == 1 && d->ip && tpa == d->ip)     /* a request for us */
+        arp_send(d, 2, a->sha, spa, a->sha);
 }
 
 /* ---- IPv4 ---- */
@@ -209,7 +345,7 @@ static int loop_send(const uint8_t *pkt, size_t len)
     return 0;
 }
 
-static int ip_route(uint8_t *pkt, size_t total, uint32_t dst, int local);
+static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local);
 
 int loopback_ok(void)
 {
@@ -226,13 +362,13 @@ void lo_set_up(int up)
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
 {
     uint8_t pkt[ETH_MTU];
-    int local = (dst >> 24) == 127 || (netif.up && dst == netif.ip);
-    if ((!netif.up && !local) || len + sizeof(struct ip_hdr) > ETH_MTU)
+    int local = to_us(dst);
+    if ((!local && !any_up()) || len + sizeof(struct ip_hdr) > ETH_MTU)
         return -1;
     if ((dst >> 24) == 127 && !loopback_ok())
         return -1;
     if (!src)
-        src = (dst >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip;
+        src = net_src_for(dst);
     struct ip_hdr *h = (struct ip_hdr *)pkt;
     h->vhl = 0x45;
     h->tos = 0;
@@ -246,7 +382,7 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
     put32(h->dst, dst);
     h->sum = inet_checksum(h, sizeof *h, 0);
     memcpy(pkt + sizeof *h, payload, len);
-    return ip_route(pkt, sizeof *h + len, dst, local);
+    return ip_route(pkt, sizeof *h + len, src, dst, local);
 }
 
 int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
@@ -259,30 +395,40 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
         dst = get32(h->dst);
     else
         put32(h->dst, dst);
-    int local = (dst >> 24) == 127 || (netif.up && dst == netif.ip);
-    if ((!netif.up && !local) || ((dst >> 24) == 127 && !loopback_ok()))
+    int local = to_us(dst);
+    if ((!local && !any_up()) || ((dst >> 24) == 127 && !loopback_ok()))
         return -1;
     if (!get32(h->src))
-        put32(h->src, (dst >> 24) == 127 ? IP4(127, 0, 0, 1) : netif.ip);
+        put32(h->src, net_src_for(dst));
     if (!h->id)
         h->id = htons(ip_id++);
     h->len = htons((uint16_t)len);
     h->sum = 0;
     h->sum = inet_checksum(h, hl, 0);
-    return ip_route(pkt, len, dst, local);
+    return ip_route(pkt, len, get32(h->src), dst, local);
 }
 
 /* a whole packet out: broadcast, loopback, or to the next hop's address */
-static int ip_route(uint8_t *pkt, size_t total, uint32_t dst, int local)
+static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local)
 {
-    if (dst == 0xFFFFFFFF || dst == (netif.ip | ~netif.mask))
-        return eth_send(broadcast, ETH_P_IP, pkt, total);
+    if (dst == 0xFFFFFFFF) {            /* out of the source address's interface, else the first up */
+        struct netdev *d = net_addr_dev(src);
+        if (!d || !d->up)
+            d = bcast_dev(dst);
+        return d ? eth_send(d, broadcast, ETH_P_IP, pkt, total) : -1;
+    }
+    struct netdev *b = bcast_dev(dst);
+    if (b)
+        return eth_send(b, broadcast, ETH_P_IP, pkt, total);
     if (local)
         return loop_send(pkt, total);
-    uint32_t hop = (dst & netif.mask) == (netif.ip & netif.mask) ? dst : netif.gw;
-    const uint8_t *mac = arp_lookup(hop);
+    uint32_t hop;
+    struct netdev *d = net_route(dst, &hop);
+    if (!d)
+        return -1;
+    const uint8_t *mac = arp_lookup(d, hop);
     if (mac)
-        return eth_send(mac, ETH_P_IP, pkt, total);
+        return eth_send(d, mac, ETH_P_IP, pkt, total);
     /* park it and ask */
     int slot = -1;
     for (int i = 0; i < ARP_PENDING; i++)
@@ -297,12 +443,13 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t dst, int local)
                 slot = i;
     }
     pending_used[slot] = 1;
+    pending[slot].index = d->index;
     pending[slot].next_hop = hop;
     pending[slot].when = ticks;
     pending[slot].len = total;
     memcpy(pending[slot].data, pkt, total);
     static const uint8_t zero[6];
-    arp_send(1, zero, hop, broadcast);
+    arp_send(d, 1, zero, hop, broadcast);
     return 0;
 }
 
@@ -341,8 +488,7 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     if (ntohs(h->frag) & 0x3FFF)
         return;                         /* fragments: not reassembled */
     uint32_t src = get32(h->src), dst = get32(h->dst);
-    if ((!netif.up || (dst != netif.ip && dst != 0xFFFFFFFF && dst != (netif.ip | ~netif.mask))) &&
-        (dst >> 24) != 127)
+    if (!to_us(dst) && !bcast_dev(dst))
         return;
     raw_ip_rx(p, total, h->proto, src, dst);
     const uint8_t *payload = p + hl;
@@ -354,21 +500,23 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     }
 }
 
-void net_rx(const uint8_t *frame, size_t len)
+void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
 {
     if (len < ETH_HLEN)
         return;
-    packet_rx(frame, len, 0);
+    d->rx_packets++;
+    d->rx_bytes += len;
+    packet_rx(d, frame, len, 0);
     uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
     if (type == ETH_P_ARP)
-        arp_rx(frame + ETH_HLEN, len - ETH_HLEN);
+        arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
     else if (type == ETH_P_IP)
         net_rx_ip_local(frame + ETH_HLEN, len - ETH_HLEN);
 }
 
 void net_timer(void)
 {
-    if (!netif.up)
+    if (!any_up())
         return;
     /* parked packets older than three seconds: give up */
     for (int i = 0; i < ARP_PENDING; i++)
@@ -379,14 +527,19 @@ void net_timer(void)
 
 void net_init(void)
 {
-    if (virtio_net_init() < 0 && e1000_init() < 0)
+    virtio_net_init();
+    e1000_init();
+    struct netdev *d = netdev_by_index(NETDEV_INDEX0);
+    if (!d)
         return;
-    /* QEMU's user-mode network: we are 10.0.2.15, the host is 10.0.2.2 */
-    netif.ip = IP4(10, 0, 2, 15);
-    netif.mask = IP4(255, 255, 255, 0);
+    /* eth0 on QEMU's user-mode network: we are 10.0.2.15, the host is
+       10.0.2.2 (the others: no address until one is given) */
+    d->ip = IP4(10, 0, 2, 15);
+    d->mask = IP4(255, 255, 255, 0);
+    d->up = 1;
     netif.gw = IP4(10, 0, 2, 2);
+    netif.gw_index = d->index;
     netif.dns = IP4(10, 0, 2, 3);
-    netif.present = 1;
-    netif.up = 1;
-    kprintf("gibux: net 10.0.2.15/24 via 10.0.2.2\n");
+    kprintf("gibux: net %s 10.0.2.15/24 via 10.0.2.2 (%d interface%s)\n", d->name, netdev_count(),
+            netdev_count() == 1 ? "" : "s");
 }

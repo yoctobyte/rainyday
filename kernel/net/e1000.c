@@ -8,9 +8,9 @@
    many boards) keeps its queue registers elsewhere, must have them turned
    on, and sends from legacy descriptors too, but receives into "advanced"
    one-buffer ones (SRRCTL type 1: QEMU's igb writes no other kind back,
-   and the cards all take it). A ring of 64
-   receive buffers and one of 64 to send from, in the kernel image
-   (physically contiguous), registers memory mapped (BAR 0).
+   and the cards all take it). Up to four cards, each an interface
+   (eth0, eth1, ...): a ring of 64 receive buffers and one of 64 to send
+   from for each, registers memory mapped (BAR 0).
    The chipset's own MAC with its PHY beside it (the 82579 datasheet, and
    the I217/I218/I219 that follow it: "PCH"; boards from 2011 on) takes
    legacy descriptors as the 82574 does. What differs: it has no EERD (the
@@ -146,41 +146,53 @@ struct tx_desc {
     uint16_t special;
 };
 
-static struct rx_desc rx[NRX] __attribute__((aligned(128)));
-static struct tx_desc tx[NTX] __attribute__((aligned(128)));
-static uint8_t rxbuf[NRX][BUFSZ] __attribute__((aligned(16)));
-static uint8_t txbuf[NTX][BUFSZ] __attribute__((aligned(16)));
-static volatile uint8_t *regs;
-static unsigned rx_next, tx_tail;
-static int e1000e, igb, pch;
+/* a card: its rings (in the card's struct, in the kernel image), its
+   buffers (contiguous pages), its interface */
+#define NCARD 4
+
+struct card {
+    struct rx_desc rx[NRX] __attribute__((aligned(128)));
+    struct tx_desc tx[NTX] __attribute__((aligned(128)));
+    uint8_t *rxbuf, *txbuf;             /* NRX and NTX buffers of BUFSZ */
+    volatile uint8_t *regs;
+    unsigned rx_next, tx_tail;
+    int e1000e, igb, pch;
+    struct netdev *dev;
+};
+
+static struct card cards[NCARD];
+static int ncards;
+
+static uint8_t *rxb(struct card *c, unsigned i) { return c->rxbuf + (size_t)i * BUFSZ; }
+static uint8_t *txb(struct card *c, unsigned i) { return c->txbuf + (size_t)i * BUFSZ; }
 
 static void delay_us(uint64_t us);
 
 /* igb keeps queue 0's ring registers at 0xC000 (receive) and 0xE000 (send) */
-static int at(int off)
+static int at(struct card *c, int off)
 {
-    if (igb && off >= 0x2800 && off < 0x2900)
+    if (c->igb && off >= 0x2800 && off < 0x2900)
         return 0xC000 + (off - 0x2800);
-    if (igb && off >= 0x3800 && off < 0x3900)
+    if (c->igb && off >= 0x3800 && off < 0x3900)
         return 0xE000 + (off - 0x3800);
     return off;
 }
 
-static uint32_t rd(int off)
+static uint32_t rd(struct card *c, int off)
 {
-    return readl(regs + at(off));
+    return readl(c->regs + at(c, off));
 }
 
-static void wr(int off, uint32_t v)
+static void wr(struct card *c, int off, uint32_t v)
 {
-    writel(v, regs + at(off));
+    writel(v, c->regs + at(c, off));
 }
 
 /* igb: a queue's enable bit, set and seen */
-static void queue_on(int reg)
+static void queue_on(struct card *c, int reg)
 {
-    wr(reg, rd(reg) | QUEUE_ENABLE);
-    for (int i = 0; i < 1000 && !(rd(reg) & QUEUE_ENABLE); i++)
+    wr(c, reg, rd(c, reg) | QUEUE_ENABLE);
+    for (int i = 0; i < 1000 && !(rd(c, reg) & QUEUE_ENABLE); i++)
         delay_us(10);
 }
 
@@ -192,11 +204,11 @@ static void delay_us(uint64_t us)
 }
 
 /* write a PHY register (PHY 1, the only one); -1: no answer */
-static int phy_write(int reg, uint16_t v)
+static int phy_write(struct card *c, int reg, uint16_t v)
 {
-    wr(MDIC, v | (uint32_t)reg << 16 | 1u << 21 | 1u << 26);
+    wr(c, MDIC, v | (uint32_t)reg << 16 | 1u << 21 | 1u << 26);
     for (int i = 0; i < 1000; i++) {
-        uint32_t m = rd(MDIC);
+        uint32_t m = rd(c, MDIC);
         if (m & (1u << 28))
             return m & (1u << 30) ? -1 : 0;
         delay_us(10);
@@ -205,15 +217,15 @@ static int phy_write(int reg, uint16_t v)
 }
 
 /* a word of the EEPROM (where the MAC address is kept) */
-static int eeprom(int addr, uint16_t *out)
+static int eeprom(struct card *c, int addr, uint16_t *out)
 {
     /* the 8254x: start bit 0, done bit 4, address from bit 8; the 82574:
        done bit 1, address from bit 2 */
-    int newer = e1000e || igb;
+    int newer = c->e1000e || c->igb;
     uint32_t done = newer ? 2 : 0x10;
-    wr(EERD, newer ? (uint32_t)addr << 2 | 1 : (uint32_t)addr << 8 | 1);
+    wr(c, EERD, newer ? (uint32_t)addr << 2 | 1 : (uint32_t)addr << 8 | 1);
     for (int i = 0; i < 10000; i++) {
-        uint32_t v = rd(EERD);
+        uint32_t v = rd(c, EERD);
         if (v & done) {
             *out = (uint16_t)(v >> 16);
             return 0;
@@ -224,81 +236,83 @@ static int eeprom(int addr, uint16_t *out)
 }
 
 /* igb: frames the card has written back, the descriptors armed again */
-static void rx_frames_adv(void)
+static void rx_frames_adv(struct card *c)
 {
     for (;;) {
-        struct rx_adv *a = (struct rx_adv *)&rx[rx_next];
+        struct rx_adv *a = (struct rx_adv *)&c->rx[c->rx_next];
         uint32_t se = a->status_error;
         if (!(se & DD))
             break;
         uint16_t len = a->length;
-        if ((se & 0x02) && !(se >> 20) && len) {
-            netif.rx_packets++;
-            netif.rx_bytes += len;
-            net_rx(rxbuf[rx_next], len);
-        }
-        uint64_t pa = dma_addr(rxbuf[rx_next]);
+        if ((se & 0x02) && !(se >> 20) && len)
+            net_rx(c->dev, rxb(c, c->rx_next), len);
+        uint64_t pa = dma_addr(rxb(c, c->rx_next));
         memcpy(a, &pa, sizeof pa);      /* the buffer; the header address 0, DD clear */
         a->status_error = 0;
         a->length = a->vlan = 0;
         dma_wmb();
-        wr(RDT, rx_next);
-        rx_next = (rx_next + 1) % NRX;
+        wr(c, RDT, c->rx_next);
+        c->rx_next = (c->rx_next + 1) % NRX;
     }
 }
 
-static void rx_frames(void)
+static void rx_frames(struct card *c)
 {
-    if (igb) {
-        rx_frames_adv();
+    if (c->igb) {
+        rx_frames_adv(c);
         return;
     }
-    while (rx[rx_next].status & DD) {
-        struct rx_desc *d = &rx[rx_next];
+    while (c->rx[c->rx_next].status & DD) {
+        struct rx_desc *d = &c->rx[c->rx_next];
         uint16_t len = d->length;
-        if ((d->status & 0x02) && !d->errors && len) {     /* (EOP: a whole frame) */
-            netif.rx_packets++;
-            netif.rx_bytes += len;
-            net_rx(rxbuf[rx_next], len);
-        }
+        if ((d->status & 0x02) && !d->errors && len)        /* (EOP: a whole frame) */
+            net_rx(c->dev, rxb(c, c->rx_next), len);
         d->status = 0;
         dma_wmb();
-        wr(RDT, rx_next);               /* the card may fill it again */
-        rx_next = (rx_next + 1) % NRX;
+        wr(c, RDT, c->rx_next);         /* the card may fill it again */
+        c->rx_next = (c->rx_next + 1) % NRX;
     }
 }
 
-static void e1000_irq(void)
+static void card_irq(struct card *c)
 {
-    uint32_t cause = rd(ICR);           /* (reading acknowledges) */
+    uint32_t cause = rd(c, ICR);        /* (reading acknowledges) */
     if (cause & INT_LSC)
-        netif.up = (rd(STATUS) & STATUS_LU) != 0;
-    rx_frames();
+        c->dev->up = (rd(c, STATUS) & STATUS_LU) != 0;
+    rx_frames(c);
 }
 
-static int e1000_send(const void *frame, size_t len)
+/* (an interrupt handler takes no argument: one for each card) */
+static void irq0(void) { card_irq(&cards[0]); }
+static void irq1(void) { card_irq(&cards[1]); }
+static void irq2(void) { card_irq(&cards[2]); }
+static void irq3(void) { card_irq(&cards[3]); }
+static void (*const irqs[NCARD])(void) = { irq0, irq1, irq2, irq3 };
+
+static int e1000_send(struct netdev *dev, const void *frame, size_t len)
 {
+    struct card *c = dev->priv;
     if (len > BUFSZ)
         return -1;
-    struct tx_desc *d = &tx[tx_tail];
+    struct tx_desc *d = &c->tx[c->tx_tail];
     if (d->cmd && !(d->status & DD))
         return -1;                      /* the ring is full */
-    memcpy(txbuf[tx_tail], frame, len);
-    d->addr = dma_addr(txbuf[tx_tail]);
+    memcpy(txb(c, c->tx_tail), frame, len);
+    d->addr = dma_addr(txb(c, c->tx_tail));
     d->length = (uint16_t)len;
     d->cso = d->css = 0;
     d->special = 0;
     d->status = 0;
     d->cmd = TX_EOP | TX_IFCS | TX_RS;
     dma_wmb();
-    tx_tail = (tx_tail + 1) % NTX;
-    wr(TDT, tx_tail);
-    netif.tx_packets++;
-    netif.tx_bytes += len;
+    c->tx_tail = (c->tx_tail + 1) % NTX;
+    wr(c, TDT, c->tx_tail);
+    dev->tx_packets++;
+    dev->tx_bytes += len;
     return 0;
 }
 
-static int card(struct pci_dev *d)
+static int card(struct card *c, struct pci_dev *d)
 {
     uint32_t bar0 = pci_bar(d, 0);
     if (bar0 & 1)
@@ -306,115 +320,129 @@ static int card(struct pci_dev *d)
     uint64_t base = bar0 & ~0xFu;
     if ((bar0 & 6) == 4)
         base |= (uint64_t)pci_bar(d, 1) << 32;
-    if (!base || !(regs = ioremap(base, 0x20000)))     /* (its 128 KiB of registers) */
+    if (!base || !(c->regs = ioremap(base, 0x20000)))  /* (its 128 KiB of registers) */
         return -1;
-    pch = is_pch(d->device);
-    e1000e = d->device == 0x10D3 || pch;
-    igb = is_igb(d->device);
+    if (!c->rxbuf) {                    /* (2 buffers a page) */
+        uint64_t rpa = frames_alloc_contig(NRX * BUFSZ / 4096, 4096);
+        uint64_t tpa = rpa ? frames_alloc_contig(NTX * BUFSZ / 4096, 4096) : 0;
+        if (!tpa)
+            return -1;                  /* (a failed card's pages stay for the next to try) */
+        c->rxbuf = P2V(rpa);
+        c->txbuf = P2V(tpa);
+    }
+    c->pch = is_pch(d->device);
+    c->e1000e = d->device == 0x10D3 || c->pch;
+    c->igb = is_igb(d->device);
     pci_enable_mem_and_dma(d);
 
-    wr(IMC, 0xFFFFFFFFu);
-    if (pch) {                          /* the PHY ours, not the management engine's, for the reset */
-        wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) | SWFLAG);
-        for (int i = 0; i < 1000 && !(rd(EXTCNF_CTRL) & SWFLAG); i++) {
+    wr(c, IMC, 0xFFFFFFFFu);
+    if (c->pch) {                       /* the PHY ours, not the management engine's, for the reset */
+        wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) | SWFLAG);
+        for (int i = 0; i < 1000 && !(rd(c, EXTCNF_CTRL) & SWFLAG); i++) {
             delay_us(1000);
-            wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) | SWFLAG);
+            wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) | SWFLAG);
         }
-        if (!(rd(EXTCNF_CTRL) & SWFLAG))
+        if (!(rd(c, EXTCNF_CTRL) & SWFLAG))
             kprintf("gibux: e1000e: the PHY semaphore stayed the firmware's\n");
     }
-    wr(CTRL, rd(CTRL) | CTRL_RST);
-    delay_us(pch ? 20000 : 2000);
-    for (int i = 0; i < 1000 && (rd(CTRL) & CTRL_RST); i++)
+    wr(c, CTRL, rd(c, CTRL) | CTRL_RST);
+    delay_us(c->pch ? 20000 : 2000);
+    for (int i = 0; i < 1000 && (rd(c, CTRL) & CTRL_RST); i++)
         delay_us(10);
-    if (pch) {
-        for (int i = 0; i < 1500 && !(rd(STATUS) & STATUS_LAN_INIT_DONE); i++)
+    if (c->pch) {
+        for (int i = 0; i < 1500 && !(rd(c, STATUS) & STATUS_LAN_INIT_DONE); i++)
             delay_us(100);
-        wr(STATUS, rd(STATUS) & ~STATUS_LAN_INIT_DONE);
-        wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) & ~SWFLAG);
+        wr(c, STATUS, rd(c, STATUS) & ~STATUS_LAN_INIT_DONE);
+        wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) & ~SWFLAG);
     }
-    wr(IMC, 0xFFFFFFFFu);
-    rd(ICR);
+    wr(c, IMC, 0xFFFFFFFFu);
+    rd(c, ICR);
     /* the link: up, speed found by itself (clear LRST, PHY reset, ILOS, VME) */
-    wr(CTRL, (rd(CTRL) | CTRL_SLU | CTRL_ASDE) & ~((1u << 3) | (1u << 31) | (1u << 7) | (1u << 30)));
+    wr(c, CTRL, (rd(c, CTRL) | CTRL_SLU | CTRL_ASDE) & ~((1u << 3) | (1u << 31) | (1u << 7) | (1u << 30)));
 
     /* the address: in RAR0 if loaded there (Address Valid), else the EEPROM */
-    uint32_t ral = rd(RAL0), rah = rd(RAH0);
+    uint8_t mac[6];
+    uint32_t ral = rd(c, RAL0), rah = rd(c, RAH0);
     if (rah & (1u << 31)) {
         for (int i = 0; i < 4; i++)
-            netif.mac[i] = (uint8_t)(ral >> (8 * i));
-        netif.mac[4] = (uint8_t)rah;
-        netif.mac[5] = (uint8_t)(rah >> 8);
+            mac[i] = (uint8_t)(ral >> (8 * i));
+        mac[4] = (uint8_t)rah;
+        mac[5] = (uint8_t)(rah >> 8);
     } else {
-        if (pch)
+        if (c->pch)
             return -1;                  /* (its NVM is not read by EERD: no address, no card) */
         for (int i = 0; i < 3; i++) {
             uint16_t w;
-            if (eeprom(i, &w) < 0)
+            if (eeprom(c, i, &w) < 0)
                 return -1;
-            netif.mac[2 * i] = (uint8_t)w;
-            netif.mac[2 * i + 1] = (uint8_t)(w >> 8);
+            mac[2 * i] = (uint8_t)w;
+            mac[2 * i + 1] = (uint8_t)(w >> 8);
         }
-        wr(RAL0, netif.mac[0] | netif.mac[1] << 8 | netif.mac[2] << 16 | (uint32_t)netif.mac[3] << 24);
-        wr(RAH0, netif.mac[4] | netif.mac[5] << 8 | (1u << 31));
+        wr(c, RAL0, mac[0] | mac[1] << 8 | mac[2] << 16 | (uint32_t)mac[3] << 24);
+        wr(c, RAH0, mac[4] | mac[5] << 8 | (1u << 31));
     }
     for (int i = 0; i < 128; i++)
-        wr(MTA + 4 * i, 0);
+        wr(c, MTA + 4 * i, 0);
     /* igb: the link only comes up once autonegotiation is (re)started in
        the PHY (BMCR: autonegotiation on, restart) */
-    if (igb)
-        phy_write(0, 0x1000 | 0x0200 | 0x0100 | 0x0040);
+    if (c->igb)
+        phy_write(c, 0, 0x1000 | 0x0200 | 0x0100 | 0x0040);
 
-    memset(rx, 0, sizeof rx);
+    memset(c->rx, 0, sizeof c->rx);
     for (int i = 0; i < NRX; i++)
-        rx[i].addr = dma_addr(rxbuf[i]);
-    uint64_t pa = dma_addr(rx);
-    wr(RDBAL, (uint32_t)pa);
-    wr(RDBAH, (uint32_t)(pa >> 32));
-    wr(RDLEN, sizeof rx);
-    wr(RDH, 0);
-    if (igb) {                          /* 2 KiB buffers, advanced one-buffer descriptors; the queue on */
-        wr(SRRCTL, 2 | 1u << 25);
-        queue_on(RXDCTL);
+        c->rx[i].addr = dma_addr(rxb(c, (unsigned)i));
+    uint64_t pa = dma_addr(c->rx);
+    wr(c, RDBAL, (uint32_t)pa);
+    wr(c, RDBAH, (uint32_t)(pa >> 32));
+    wr(c, RDLEN, sizeof c->rx);
+    wr(c, RDH, 0);
+    if (c->igb) {                       /* 2 KiB buffers, advanced one-buffer descriptors; the queue on */
+        wr(c, SRRCTL, 2 | 1u << 25);
+        queue_on(c, RXDCTL);
     }
-    wr(RDT, NRX - 1);
-    rx_next = 0;
-    wr(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);         /* (buffers of 2048: size code 0) */
+    wr(c, RDT, NRX - 1);
+    c->rx_next = 0;
+    wr(c, RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);      /* (buffers of 2048: size code 0) */
 
-    memset(tx, 0, sizeof tx);
-    pa = dma_addr(tx);
-    wr(TDBAL, (uint32_t)pa);
-    wr(TDBAH, (uint32_t)(pa >> 32));
-    wr(TDLEN, sizeof tx);
-    wr(TDH, 0);
-    wr(TDT, 0);
-    if (igb)
-        queue_on(TXDCTL);
-    if (igb || pch)
-        wr(CTRL_EXT, rd(CTRL_EXT) | DRV_LOAD);
-    tx_tail = 0;
-    wr(TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);   /* collision threshold, distance */
-    wr(TIPG, 10 | 8u << 10 | 6u << 20);                        /* the gaps, for copper */
+    memset(c->tx, 0, sizeof c->tx);
+    pa = dma_addr(c->tx);
+    wr(c, TDBAL, (uint32_t)pa);
+    wr(c, TDBAH, (uint32_t)(pa >> 32));
+    wr(c, TDLEN, sizeof c->tx);
+    wr(c, TDH, 0);
+    wr(c, TDT, 0);
+    if (c->igb)
+        queue_on(c, TXDCTL);
+    if (c->igb || c->pch)
+        wr(c, CTRL_EXT, rd(c, CTRL_EXT) | DRV_LOAD);
+    c->tx_tail = 0;
+    wr(c, TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);    /* collision threshold, distance */
+    wr(c, TIPG, 10 | 8u << 10 | 6u << 20);                         /* the gaps, for copper */
 
-    int msi = pci_irq(d, e1000_irq);
-    wr(IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
-    rd(ICR);
-    netif.send = e1000_send;
-    kprintf("gibux: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n",
-            igb ? "igb" : pch ? "e1000e (PCH)" : e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line",
-            netif.mac[0], netif.mac[1], netif.mac[2], netif.mac[3], netif.mac[4], netif.mac[5],
-            rd(STATUS) & STATUS_LU ? "up" : "down");
+    if (!(c->dev = netdev_new("eth")))
+        return -1;
+    memcpy(c->dev->mac, mac, 6);
+    c->dev->send = e1000_send;
+    c->dev->priv = c;
+    int msi = pci_irq(d, irqs[c - cards]);
+    wr(c, IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
+    rd(c, ICR);
+    kprintf("gibux: %s: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", c->dev->name,
+            c->igb ? "igb" : c->pch ? "e1000e (PCH)" : c->e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn,
+            msi ? "MSI" : "its interrupt line", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+            rd(c, STATUS) & STATUS_LU ? "up" : "down");
     return 0;
 }
 
-/* the first such card */
+/* every such card, up to NCARD: each an interface; how many */
 int e1000_init(void)
 {
     struct pci_dev d;
     for (unsigned i = 0; i < sizeof models / sizeof models[0]; i++)
-        if (pci_find(INTEL, models[i], &d) == 0 && card(&d) == 0) {
-            pci_claim(&d, "e1000");
-            return 0;
-        }
-    return -1;
+        for (int k = 0; ncards < NCARD && pci_find_nth(INTEL, models[i], k, &d) == 0; k++)
+            if (card(&cards[ncards], &d) == 0) {
+                pci_claim(&d, "e1000");
+                ncards++;
+            }
+    return ncards ? ncards : -1;
 }
