@@ -83,7 +83,13 @@ gcc and pxx; in regress.
    DHCP, ping, fetch and unplug, as uid 150 under seccomp, gcc and pxx;
    in regress. In the live image rc.netlate now keeps watching, so an
    adapter plugged in later gets DHCP too. Open: `ure` in its vendor
-   mode, NCM and RNDIS adapters, the other three controllers.
+   mode, NCM and RNDIS adapters, the other three controllers. EHCI's
+   stream is written (four chained 2 KiB qTDs, a short packet going on
+   to the next) but cannot be checked in QEMU: its usb-net is full speed
+   only, and its hub too, so nothing high-speed and CDC sits on an EHCI
+   port. It waits, untested and uncommitted, as
+   ~/gibux-payload/patches/ehci-bulk-in-stream-untested.patch, for the
+   test box and a real USB 2.0 adapter.
 5. **The test box's own NIC**, from its `gibux-hwreport`: most likely
    `re` (Realtek) or `igc` (I225/I226), both in NetBSD.
 
