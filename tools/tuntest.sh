@@ -30,6 +30,11 @@ start tap 10.0.9.2 /tmp/tap.log; tap=$!
 ip addr add 10.0.9.1/24 dev tap0 && ip link set tap0 up
 ping -c 3 -W 2 10.0.9.2 | grep -q ' 0% packet loss' && echo "tun: ping tap ok"
 ping -c 2 -W 2 -s 1472 10.0.9.2 | grep -q ' 0% packet loss' && echo "tun: ping tap 1500 ok"
+kill -USR1 $tap; usleep 200000           # (tapecho: TUNSETCARRIER off)
+echo "tun: carrier off: $(cat /sys/class/net/tap0/carrier) $(cat /sys/class/net/tap0/operstate) $(ip -o link show tap0 | grep -o 'NO-CARRIER')"
+ping -c 1 -W 1 10.0.9.2 2>/dev/null | grep -q ' 1 packets received' || echo "tun: carrier off: ping gets nothing"
+kill -USR1 $tap; usleep 200000
+ping -c 2 -W 2 10.0.9.2 | grep -q ' 0% packet loss' && echo "tun: carrier on: $(cat /sys/class/net/tap0/carrier), ping ok"
 start tun 10.0.10.2 /tmp/tun.log; tun=$!
 ip addr add 10.0.10.1/24 dev tun0 && ip link set tun0 up
 ping -c 3 -W 2 10.0.10.2 | grep -q ' 0% packet loss' && echo "tun: ping tun ok"
@@ -67,6 +72,9 @@ need '^tun: tapecho: tap0 ready$'
 need '^tun: tapecho: tun0 ready$'
 need '^tun: ping tap ok$'
 need '^tun: ping tap 1500 ok$'
+need '^tun: carrier off: 0 down NO-CARRIER$'
+need '^tun: carrier off: ping gets nothing$'
+need '^tun: carrier on: 1, ping ok$'
 need '^tun: ping tun ok$'
 need '^tun: link tap0: <BROADCAST,MULTICAST,UP,LOWER_UP>.* link/ether [0-9a-f][26ae]:'   # (a random local unicast MAC)
 need '^tun: link tun0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP>.* link/\(none\|\[65534\]\)'   # (ARPHRD_NONE: busybox has no name for it)

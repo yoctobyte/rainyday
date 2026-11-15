@@ -4,12 +4,15 @@
  * Linux's 4-byte struct tun_pi before each packet), prints
  * "tapecho: NAME ready", then is the host PEER-IP behind it: it answers
  * ARP requests for that address (TAP) and ICMP echo requests to it, and
- * counts what it read. Plain POSIX and Linux's <linux/if_tun.h> ABI. */
+ * counts what it read. SIGUSR1 turns the interface's link (its carrier,
+ * TUNSETCARRIER) off, and on again the next time.
+ * Plain POSIX and Linux's <linux/if_tun.h> ABI. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
@@ -19,6 +22,7 @@
 #define IFF_TAP_   0x0002
 #define IFF_NO_PI_ 0x1000
 #define TUNSETIFF_ 0x400454caUL
+#define TUNSETCARRIER_ 0x400454e2UL
 
 static const uint8_t peer_mac[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x99 };
 
@@ -63,6 +67,17 @@ static int echo(uint8_t *ip, size_t n, uint32_t peer)
     return 1;
 }
 
+static int tunfd = -1, carrier = 1;
+
+static void flip(int sig)               /* SIGUSR1: the link off, or on again */
+{
+    (void)sig;
+    carrier = !carrier;
+    if (ioctl(tunfd, TUNSETCARRIER_, &carrier) < 0)
+        carrier = !carrier;
+    (void)!write(1, carrier ? "tapecho: carrier 1\n" : "tapecho: carrier 0\n", 19);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3 || (strcmp(argv[1], "tap") != 0 && strcmp(argv[1], "tun") != 0)) {
@@ -89,6 +104,12 @@ int main(int argc, char **argv)
         perror("tapecho: TUNSETIFF");
         return 1;
     }
+    tunfd = fd;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = flip;
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGUSR1, &sa, 0);
     printf("tapecho: %s ready\n", r.ifr_name);
     fflush(stdout);
     uint8_t buf[2048];
