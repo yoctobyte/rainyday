@@ -145,5 +145,20 @@ Open:
   Found on the way, in the kernel, both fixed: a device reset's 100 ms
   wait spun forever when the exiting process had a signal pending (the
   parent's kill), and kill() of an unreaped child said ESRCH.
-- Mass storage, sound and the rest of USB: through rump, with the spike
-  as the starting point (`docs/rump-usb.md`).
+- Mass storage: done in usbhid (BOT/SCSI, each unit a /dev/nbdN through
+  nbdkeeper; see above).
+- EHCI (USB 2.0) beside xHCI (2026-11-15): drivers/lib is split into
+  usb.c (enumeration, hubs, the class drivers' interface usb.h) and one
+  file per controller kind (xhci.c, ehci.c, behind usbhc.h). EHCI drives
+  high-speed devices on its ports, and full/low-speed ones behind a
+  high-speed hub by split transactions. That is what Intel chipsets with
+  rate-matching hubs need; QEMU cannot emulate it, so that part is
+  untested. A device that belongs to a companion controller is left to
+  it. Interrupts: MSI-X, MSI or, new in vfiodev, the INTx pin
+  (vfiodev_irq_done unmasks it). Checked in QEMU (usb-ehci) on Gibux and
+  Linux: keyboard and tablet with hotplug, storage, the card reader, VT-d
+  with interrupt remapping, gcc and pxx builds (`HC=ehci` in usbtest and
+  usbstoragetest). The live image gates every xHCI and EHCI; init runs
+  four usbhid, each taking the first controller nobody holds.
+- Sound and the rest of USB: through rump, with the spike as the starting
+  point (`docs/rump-usb.md`).

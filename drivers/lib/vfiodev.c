@@ -134,6 +134,12 @@ struct vfiodev *vfiodev_open(const char *group, const char *name, const char **w
         if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count) {
             d->irq_index = VFIO_PCI_MSI_IRQ_INDEX;
             d->irq_count = 1;
+        } else {
+            ii.index = VFIO_PCI_INTX_IRQ_INDEX;     /* the pin: masked as it fires, until vfiodev_irq_done */
+            if (ioctl(d->dev, VFIO_DEVICE_GET_IRQ_INFO, &ii) == 0 && ii.count && vfiodev_cfg_read32(d, 0x3C) >> 8 & 0xFF) {
+                d->irq_index = VFIO_PCI_INTX_IRQ_INDEX;
+                d->irq_count = 1;
+            }
         }
     }
     if (d->irq_count > MAXIRQ)
@@ -235,6 +241,15 @@ int vfiodev_irq(struct vfiodev *d, int i)
     int r = d->irq_fd[i];
     pthread_mutex_unlock(&d->lock);
     return r;
+}
+
+void vfiodev_irq_done(struct vfiodev *d, int i)
+{
+    if (d->irq_index != VFIO_PCI_INTX_IRQ_INDEX || i != 0)
+        return;
+    struct vfio_irq_set s = { .argsz = sizeof s, .flags = VFIO_IRQ_SET_DATA_NONE | VFIO_IRQ_SET_ACTION_UNMASK,
+                              .index = VFIO_PCI_INTX_IRQ_INDEX, .start = 0, .count = 1 };
+    ioctl(d->dev, VFIO_DEVICE_SET_IRQS, &s);
 }
 
 /* ---- DMA memory ---- */

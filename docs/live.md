@@ -39,8 +39,9 @@ and the aports commit it was built from.
 
 USB keyboards and mice work through a userland driver (see
 `docs/userland-drivers.md`), when `drivers/build/usbhid` was built before
-the image. The kernel keeps every xHCI controller for the device gate. init
-starts `usbhid` as the user `drv-usb` and restarts it if it dies.
+the image. The kernel keeps every xHCI and EHCI controller for the device
+gate. init starts four `usbhid`, each taking the first controller nobody
+holds, as the user `drv-usb`, and restarts any that dies.
 
 ## The installer
 

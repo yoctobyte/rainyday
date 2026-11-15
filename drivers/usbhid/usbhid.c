@@ -1,13 +1,14 @@
 /* usbhid: a userland driver for USB keyboards, mice, tablets and storage on
-   an xHCI controller given to the device gate (vfio-pci.ids=...). Each HID
+   an xHCI or EHCI controller given to the device gate (vfio-pci.ids=...). Each HID
    interface becomes an input device through /dev/uinput, named as the
    device names itself; each USB disk a block device, /dev/nbdN (storage.c,
    through a small helper that keeps the right to make them: nbdkeeper).
    Runs on Gibux and on Linux.
 
    usbhid [-v] [-w] [-u USER] [GROUP]
-   GROUP: /dev/vfio/N or noiommu-N; default: the first xHCI controller
-   (class 0c0330) in /dev/vfio that nobody else holds.
+   GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller
+   (xHCI, class 0c0330, or EHCI, 0c0320) in /dev/vfio that nobody else
+   holds: one usbhid per controller, each started the same way.
    -u USER (a name in /etc/passwd, or UID[:GID]): once the controller is
    ours, run as that user, with no new privileges, under a seccomp filter
    that allows only what driving it takes.
@@ -21,7 +22,7 @@
 #include "../lib/nbdkeeper.h"
 #include "hid.h"
 #include "storage.h"
-#include "../lib/xhci.h"
+#include "../lib/usb.h"
 #include <dirent.h>
 #include <grp.h>
 #include <linux/audit.h>
@@ -41,7 +42,7 @@
 #define MAX_IFACES 4
 
 struct iface {
-    int dci;                            /* its interrupt endpoint */
+    int ep;                             /* its interrupt endpoint (address) */
     struct hid hid;
     struct uinputdev *in;
 };
@@ -57,7 +58,7 @@ static void on_signal(int s) { (void)s; stop = 1; }
 
 static void emit(void *arg, int type, int code, int value) { uinputdev_event(arg, type, code, value); }
 
-static void attach(struct xhci *x, struct usbdev *u)
+static void attach(struct usbhc *x, struct usbdev *u)
 {
     (void)x;
     storage_attach(u);                  /* (its storage interface, if any; HID ones below) */
@@ -103,7 +104,7 @@ static void attach(struct xhci *x, struct usbdev *u)
                 fprintf(stderr, "usbhid: %s: no input device: %s\n", name, strerror(errno));
                 continue;
             }
-            f->dci = 2 * (p[2] & 15) + 1;
+            f->ep = p[2];
             if (usbdev_interrupt_in(u, p) < 0) {
                 uinputdev_free(f->in);
                 continue;
@@ -121,14 +122,14 @@ static void attach(struct xhci *x, struct usbdev *u)
     }
 }
 
-static void report(struct xhci *x, struct usbdev *u, int ep, const uint8_t *buf, int len)
+static void report(struct usbhc *x, struct usbdev *u, int ep, const uint8_t *buf, int len)
 {
     (void)x;
     struct dev *v = usbdev_priv(u);
     for (int i = 0; v && i < v->n; i++)
-        if (v->i[i].dci == ep) {
+        if (v->i[i].ep == ep) {
             if (verbose) {
-                printf("usbhid: port %d ep %d:", usbdev_port(u), ep);
+                printf("usbhid: port %d ep %#x:", usbdev_port(u), ep);
                 for (int k = 0; k < len; k++)
                     printf(" %02x", buf[k]);
                 printf("\n");
@@ -138,7 +139,7 @@ static void report(struct xhci *x, struct usbdev *u, int ep, const uint8_t *buf,
         }
 }
 
-static void detach(struct xhci *x, struct usbdev *u)
+static void detach(struct usbhc *x, struct usbdev *u)
 {
     (void)x;
     storage_detach(u);
@@ -153,13 +154,13 @@ static void detach(struct xhci *x, struct usbdev *u)
     usbdev_set_priv(u, 0);
 }
 
-/* the first xHCI controller in /dev/vfio that we can have */
-static struct vfiodev *find_xhci(const char **why)
+/* the first USB controller in /dev/vfio that we can have */
+static struct vfiodev *find_usb(const char **why)
 {
     DIR *dir = opendir("/dev/vfio");
     struct dirent *e;
     struct vfiodev *d = 0;
-    *why = "no xHCI controller in /dev/vfio";
+    *why = "no USB controller in /dev/vfio";
     while (dir && !d && (e = readdir(dir))) {
         if (e->d_name[0] == '.' || !strcmp(e->d_name, "vfio"))
             continue;
@@ -171,7 +172,7 @@ static struct vfiodev *find_xhci(const char **why)
                 fprintf(stderr, "usbhid: %s: %s: %s\n", path, w, strerror(errno));
             continue;
         }
-        if (vfiodev_cfg_read32(d, 8) >> 8 != 0x0C0330) {
+        if (!usbhc_is_usb(d)) {
             vfiodev_close(d);
             d = 0;
         }
@@ -293,7 +294,7 @@ int main(int argc, char **argv)
             user = argv[2], argc--, argv++;
     if (nbdkeeper_start() < 0)          /* (first, while root, holding nothing yet) */
         fprintf(stderr, "usbhid: no helper for disks: %s\n", strerror(errno));
-    struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_xhci(&why);
+    struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_usb(&why);
     if (!d) {
         if (wait_mode && errno == ENODEV)
             for (;;)
@@ -301,14 +302,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "usbhid: no device: %s: %s\n", why, strerror(errno));
         return fail();
     }
-    static const struct xhci_ops ops = { attach, report, detach };
-    struct xhci *x = xhci_open(d, &ops, &why);
+    static const struct usb_ops ops = { attach, report, detach };
+    struct usbhc *x = usbhc_open(d, &ops, &why);
     if (!x) {
         fprintf(stderr, "usbhid: %s: the controller: %s\n", vfiodev_name(d), why);
         return fail();
     }
     if (user && drop(d, user) < 0) {
-        xhci_stop(x);
+        usbhc_stop(x);
         vfiodev_close(d);
         return fail();
     }
@@ -317,12 +318,12 @@ int main(int argc, char **argv)
     sa.sa_handler = on_signal;
     sigaction(SIGTERM, &sa, 0);
     sigaction(SIGINT, &sa, 0);
-    printf("usbhid: %s: running (%s%s%s)\n", vfiodev_name(d), vfiodev_iommu(d) ? "IOMMU" : "no IOMMU",
+    printf("usbhid: %s: running (%s, %s, %s%s%s)\n", vfiodev_name(d), usbhc_kind(x), usbhc_fd(x) >= 0 ? "interrupts" : "polled", vfiodev_iommu(d) ? "IOMMU" : "no IOMMU",
            user ? ", as " : "", user ? user : "");
     int r = 0;
     while (!stop) {
         struct pollfd p[1 + STORAGE_MAX];
-        int n = 0, xfd = xhci_fd(x);
+        int n = 0, xfd = usbhc_fd(x);
         if (xfd >= 0) {
             p[0].fd = xfd;
             p[0].events = POLLIN;
@@ -332,7 +333,7 @@ int main(int argc, char **argv)
         int disks = n;
         n += storage_fds(p + n, STORAGE_MAX);
         poll(p, (nfds_t)n, xfd >= 0 ? 100 : 5);
-        if (xhci_run(x, 0) < 0) {
+        if (usbhc_run(x, 0) < 0) {
             r = 1;
             break;
         }
@@ -341,7 +342,7 @@ int main(int argc, char **argv)
                 storage_serve(p[i].fd);
         storage_tick();
     }
-    xhci_stop(x);
+    usbhc_stop(x);
     vfiodev_close(d);
     return r ? fail() : 0;
 }

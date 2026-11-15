@@ -30,10 +30,13 @@ void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v);
 volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size);
 int vfiodev_bar_of(struct vfiodev *d, uint64_t pa, uint64_t *offset);
 
-/* interrupts: vector i (MSI-X, else MSI) raises the returned eventfd;
+/* interrupts: vector i (MSI-X, else MSI, else the INTx pin) raises the returned eventfd;
    -1 if there is no such vector */
 int vfiodev_irq(struct vfiodev *d, int i);
 int vfiodev_irq_count(struct vfiodev *d);
+/* the interrupt handled (the device's cause cleared): with the INTx pin
+   (no MSI), it is unmasked again; else nothing */
+void vfiodev_irq_done(struct vfiodev *d, int i);
 
 /* DMA memory: n bytes, aligned to align, not crossing boundary (0: no
    limit; both powers of two, align at most 2 MiB), zeroed; *bus its

@@ -4,7 +4,7 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 
-#include "../lib/xhci.h"
+#include "../lib/usb.h"
 #include <poll.h>
 
 #define STORAGE_MAX 8

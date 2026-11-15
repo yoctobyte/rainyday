@@ -6,8 +6,8 @@
 # mtools, as Alpine on Gibux installs them: see docs/live.md), set up to
 # start as a live system (root logged in on the console, the network by
 # DHCP), with the kernel in /boot and the installer, gibux-install.
-# USB keyboards and mice: the kernel keeps every xHCI controller for the
-# gate, and init runs drivers/build/usbhid (USBHID=... another) when it
+# USB keyboards, mice and disks: the kernel keeps every xHCI and EHCI
+# controller for the gate (init runs four usbhid, one per controller), and init runs drivers/build/usbhid (USBHID=... another) when it
 # was built, as its own user drv-usb under seccomp; without it they are
 # left alone.
 set -euo pipefail
@@ -33,12 +33,15 @@ if [[ -x $usbhid ]]; then
     echo 'drv-usb:x:150:' >> "$t/etc/group"
     echo 'drv-usb:!::0:::::' >> "$t/etc/shadow"
   }
-  gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff"
+  gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff"
 fi
 ln -sf /sbin/init "$t/init"
 cat > "$t/etc/inittab" <<'EOF'
 ::sysinit:/etc/rc.live
 tty1::respawn:/bin/login -f root
+::respawn:/usr/sbin/usbhid -w -u drv-usb
+::respawn:/usr/sbin/usbhid -w -u drv-usb
+::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::respawn:/usr/sbin/usbhid -w -u drv-usb
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r

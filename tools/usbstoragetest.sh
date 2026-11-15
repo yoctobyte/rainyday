@@ -17,6 +17,7 @@
 #   LINUX=VMLINUZ:MODULES  boot Linux instead (KERNEL.elf ignored), with the
 #                     modules of that kernel (lib/modules/VERSION): the xHCI
 #                     given to vfio-pci (IOMMU, interrupt remapping), nbd, ext2
+#   HC=ehci           an EHCI controller instead (QEMU's usb-ehci: USB 2.0)
 #   KEEP=1            keep the work directory
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -57,6 +58,7 @@ if [ -e /mod/vfio.ko ]; then            # Linux: its devices, modules, and the x
   mount -t sysfs sys /sys
   for m in irqbypass vfio vfio_iommu_type1 vfio-pci-core vfio-pci uinput evdev nbd mbcache ext2; do insmod /mod/$m.ko; done
   echo 1b36 000d > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo 8086 24cd > /sys/bus/pci/drivers/vfio-pci/new_id
   echo "ust: Linux $(uname -r), $(ls /dev/vfio | tr '\n' ' ')"
 fi
 mkdir -p /mnt
@@ -70,7 +72,7 @@ dd if=/dev/urandom of=/tmp/big bs=4096 count=256 2>/dev/null
 cp /tmp/big /mnt/big && sync && umount /mnt && echo "ust: written"
 mount -t ext2 /dev/nbd0p1 /mnt && cmp /tmp/big /mnt/big && echo "ust: read back the same"
 umount /mnt
-if [ -n "CARD-MODE" ]; then
+if [ "CARD-MODE" = 1 ]; then
   echo "ust: insert the disc"
   i=0; while [ "$(blockdev --getsize64 /dev/nbd1 2>/dev/null)" != 4194304 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
   echo "ust: disc nbd1 $(blockdev --getsize64 /dev/nbd1) bytes, ro $(blockdev --getro /dev/nbd1), md5 $(md5sum < /dev/nbd1 | cut -d' ' -f1)"
@@ -92,8 +94,10 @@ echo UST-DONE
 EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/; s/CARD-MODE/${CARD:-}/" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
-stick=(-device usb-storage,bus=xhci.0,drive=stick,id=ustick,logical_block_size="${BSIZE:-512}",physical_block_size="${BSIZE:-512}")
-[[ -n ${CARD:-} ]] && stick=(-device usb-bot,bus=xhci.0,id=ustick -device scsi-hd,bus=ustick.0,scsi-id=0,lun=0,drive=stick
+hc=(-device qemu-xhci,id=hc)
+[[ ${HC:-} == ehci ]] && hc=(-device usb-ehci,id=hc)
+stick=(-device usb-storage,bus=hc.0,drive=stick,id=ustick,logical_block_size="${BSIZE:-512}",physical_block_size="${BSIZE:-512}")
+[[ -n ${CARD:-} ]] && stick=(-device usb-bot,bus=hc.0,id=ustick -device scsi-hd,bus=ustick.0,scsi-id=0,lun=0,drive=stick
                              -device scsi-cd,bus=ustick.0,scsi-id=0,lun=1,id=cd)
 mem=512M; [[ -n ${LINUX:-} ]] && mem=1G     # (Linux unpacks the initramfs: room for it)
 machine=(-machine pc)
@@ -102,9 +106,9 @@ machine=(-machine pc)
 timeout 150 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m "$mem" \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
-  -device qemu-xhci,id=xhci -drive if=none,id=stick,format=raw,file="$work/stick.img" \
+  "${hc[@]}" -drive if=none,id=stick,format=raw,file="$work/stick.img" \
   "${stick[@]}" \
-  -append "${LINUX:+console=ttyS0 intel_iommu=on quiet }vfio-pci.ids=1b36:000d" </dev/null >/dev/null 2>&1 &
+  -append "${LINUX:+console=ttyS0 intel_iommu=on quiet }vfio-pci.ids=1b36:000d,8086:24cd" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOP'
 import os
 import socket, sys, time, json

@@ -15,6 +15,8 @@
 #              modules of that kernel (lib/modules/VERSION); the xHCI is given
 #              to vfio-pci, with an Intel IOMMU (type1), as on Gibux
 #   DRIVERS=build-pxx  the driver as pxx built it (make -C drivers PXX=...)
+#   HC=ehci    an EHCI controller instead (QEMU's usb-ehci; the devices at
+#              high speed: no HUB, QEMU's hub being full speed)
 #   KEEP=1     keep the work directory (console log in it)
 #   GATE=...   the kernel's command line (default vfio-pci.ids=1b36:000d; e.g. the
 #              class form the live image uses, which gates every xHCI)
@@ -51,6 +53,7 @@ if [ -e /mod/vfio.ko ]; then            # Linux: its devices, modules, and the x
   mount -t sysfs sys /sys
   for m in irqbypass vfio vfio_iommu_type1 vfio-pci-core vfio-pci uinput evdev; do insmod /mod/$m.ko; done
   echo 1b36 000d > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo 8086 24cd > /sys/bus/pci/drivers/vfio-pci/new_id
   echo "usbtest: Linux $(uname -r), $(ls /dev/vfio | tr '\n' ' ')"
 fi
 /bin/usbhid -v DRIVER-ARGS &
@@ -73,19 +76,22 @@ EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
 [[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
-usb=(-device usb-kbd,bus=xhci.0,id=ukbd -device usb-tablet,bus=xhci.0,id=utab)
-[[ -n ${HUB:-} ]] && usb=(-device usb-hub,bus=xhci.0,port=1,id=uhub -device usb-kbd,bus=xhci.0,port=1.1,id=ukbd
-                          -device usb-tablet,bus=xhci.0,port=1.2,id=utab)
+hc=(-device qemu-xhci,id=hc)
+[[ ${HC:-} == ehci ]] && hc=(-device usb-ehci,id=hc)
+usb=(-device usb-kbd,bus=hc.0,id=ukbd -device usb-tablet,bus=hc.0,id=utab)
+[[ -n ${HUB:-} ]] && usb=(-device usb-hub,bus=hc.0,port=1,id=uhub -device usb-kbd,bus=hc.0,port=1.1,id=ukbd
+                          -device usb-tablet,bus=hc.0,port=1.2,id=utab)
 machine=(-machine pc,i8042=off)        # (no PS/2 keyboard to take QMP's keys)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,i8042=off -device intel-iommu,intremap=off)
 [[ ${IOMMU:-} == ir ]] && machine=(-machine q35,i8042=off,kernel-irqchip=split -device intel-iommu,intremap=on)
 # (Linux refuses type1 without interrupt remapping, so that a device cannot forge interrupts)
 [[ -n ${LINUX:-} ]] && machine=(-machine q35,i8042=off,kernel-irqchip=split -device intel-iommu,intremap=on)
-timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
+mem=512M; [[ -n ${LINUX:-} ]] && mem=1G     # (Linux unpacks the initramfs: room for it)
+timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m "$mem" \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
-  -device qemu-xhci,id=xhci "${usb[@]}" \
-  -append "${GATE:-vfio-pci.ids=1b36:000d}" "$@" </dev/null >/dev/null 2>&1 &
+  "${hc[@]}" "${usb[@]}" \
+  -append "${GATE:-vfio-pci.ids=1b36:000d,8086:24cd}" "$@" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOF'
 import socket, sys, time, json, os
 w = sys.argv[1]
@@ -119,7 +125,7 @@ for rnd in (1, 2):
     if rnd == 1 and os.environ.get('HOTPLUG'):
         time.sleep(1); cmd('device_del', id='utab'); time.sleep(1.5)
         more = {'port': '1.3'} if os.environ.get('HUB') else {}
-        cmd('device_add', driver='usb-tablet', bus='xhci.0', id='utab2', **more); time.sleep(1.5)
+        cmd('device_add', driver='usb-tablet', bus='hc.0', id='utab2', **more); time.sleep(1.5)
 for _ in range(200):
     if b'USB-DONE' in log(): break
     time.sleep(0.1)
