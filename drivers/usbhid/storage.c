@@ -261,8 +261,9 @@ static int ready(struct disk *d, int tries)
     for (int i = 0; i < tries; i++) {
         if ((r = scsi(d, tur, 6, 0, 0, 0, &key, &asc)) <= 0)
             break;
-        if (key == 2 && asc == 0x3A)
-            return 1;                   /* (medium not present) */
+        if ((key == 2 && asc == 0x3A) || (key == 5 && asc == 0x25))
+            return 1;                   /* (medium not present; or the unit not there without one, as QEMU's
+                                           usb-bot says of an empty drive) */
         if (i + 1 < tries)
             msleep(100);
     }
