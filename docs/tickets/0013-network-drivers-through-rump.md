@@ -66,7 +66,10 @@ gcc and pxx; in regress.
    boards the 8168/8111), and `rge` and `igc`, linked in but untested
    (QEMU has neither): rump components of ours, as NetBSD has none
    (drivers/rumpnic/components). Open: the
-   pxx build, vioif (NetBSD-current's virtio lacks PRIuBUSSIZE in rump).
+   pxx build (the C frontend's list: docs/rump-pxx, sent to its owner
+   2026-11-15); vioif (three local changes to NetBSD's rump tree, for a
+   card Gibux drives itself: docs/rump-nic.md; re took its place in the
+   check).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`
    (RTL8152/8153). QEMU's `usb-net` checks CDC.

@@ -122,7 +122,14 @@ Found while building:
   harmless; poll is never restarted after a signal, on Linux either.
 - **virtio (vioif) does not build** in this NetBSD-current tree:
   `dev/pci/virtio.c` and `if_vioif.c` use `PRIuBUSSIZE`, which rump's
-  machine headers do not define. So vioif waits; wm and pcn first.
+  machine headers do not define. With those defined (rump's
+  `sys/bus.h`: `"lu"`, as x86's `bus_defs.h` has them for its own type)
+  both compile, but they do not link: virtio.c calls
+  `paravirt_membar_sync`, which only x86's own kernel has, and both
+  components define their ioconf twice (module and component, as `rge`
+  and `igc` would). Three local changes to NetBSD's tree for a card
+  Gibux drives itself (virtio-net), so vioif waits; wm, pcn and re show
+  the route.
 
 ## Status
 
