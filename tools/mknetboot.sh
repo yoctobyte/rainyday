@@ -1,0 +1,42 @@
+#!/bin/sh
+# mknetboot.sh KERNEL INITRD DIR [CMDLINE]
+# A network boot (PXE): DIR becomes the root of a TFTP server, holding
+# GRUB's network images (grub-mknetdir) and the kernel and initrd, with
+# the same menu as mkiso.sh's ISO. The DHCP server names the image by
+# firmware:
+#   BIOS (PXE):  boot/grub/i386-pc/core.0
+#   UEFI:        boot/grub/x86_64-efi/core.efi
+# GRUB then loads boot/grub/grub.cfg and the rest from the same server.
+# Read after the menu's settings, when they are there: boot/grub/local.cfg
+# (for every machine), then boot/grub/mac-MAC.cfg (for the machine whose
+# booting card has that MAC: lower case, colons; GRUB's net_default_mac).
+# They may set gibux_cmdline (the kernel's command line) and gibux_initrd
+# (another initrd, e.g. a test's), or anything else of GRUB's: what a test
+# box should do this time. See docs/netboot.md.
+set -e
+K=$1 I=$2 D=$3 CMDLINE=${4:-}
+[ -f "$K" ] && [ -f "$I" ] && [ -n "$D" ] || { echo "usage: mknetboot.sh KERNEL INITRD DIR [CMDLINE]" >&2; exit 2; }
+mkdir -p "$D/boot/grub"
+grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/i386-pc > /dev/null
+grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/x86_64-efi > /dev/null
+cp "$K" "$D/boot/gibux.elf"
+cp "$I" "$D/boot/initrd"
+cat > "$D/boot/grub/grub.cfg" <<CFG
+insmod all_video
+serial --unit=0 --speed=115200
+terminal_input console serial
+terminal_output console serial
+set timeout=1
+set default=0
+set gibux_cmdline="$CMDLINE"
+set gibux_initrd=/boot/initrd
+source \$prefix/local.cfg
+source \$prefix/mac-\$net_default_mac.cfg
+menuentry "Gibux (network)" {
+    echo "loading the kernel and the initrd from \$root"
+    multiboot2 /boot/gibux.elf \$gibux_cmdline
+    module2 \$gibux_initrd initrd
+    boot
+}
+CFG
+echo "$D: BIOS boot/grub/i386-pc/core.0, UEFI boot/grub/x86_64-efi/core.efi"

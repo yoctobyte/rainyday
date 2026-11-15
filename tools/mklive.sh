@@ -15,6 +15,8 @@
 # built (RUMPNIC=... another), rc.live gives them to the gate
 # (gibux-gate-nics), init runs rumpnic for them (NetBSD's drivers, as the
 # user drv-net under seccomp), and their interfaces get DHCP as they come.
+# NETDIR=DIR: the same system for a network boot too, DIR a TFTP root
+# (tools/mknetboot.sh; docs/netboot.md).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 userland=$2 out=$3
@@ -147,4 +149,5 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
 [[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"    # (before the cpio: it is the image)
 python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
 "$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" "$gate" > /dev/null
+[[ -z ${NETDIR:-} ]] || "$here/mknetboot.sh" "$kernel" "$work/live.cpio" "$NETDIR" "$gate"
 ls -la "$out"
