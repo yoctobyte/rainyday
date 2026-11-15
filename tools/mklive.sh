@@ -71,8 +71,9 @@ ln -sf /sbin/init "$t/init"
       ln -sf rumpnic "$t/usr/sbin/rumpnic.$i"
       echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
     done
-    echo "::respawn:/etc/rc.netlate"
   fi
+  echo "::respawn:/etc/rc.netlate"       # (rumpnic's interfaces, USB adapters')
+  echo "::once:/etc/rc.run"
   echo "::ctrlaltdel:/sbin/reboot"
   echo "::shutdown:/bin/umount -a -r"
 } > "$t/etc/inittab"
@@ -108,7 +109,40 @@ while :; do
   sleep 2
 done
 EOF
-chmod 755 "$t/etc/rc.live" "$t/etc/rc.netlate"
+# a job named on the kernel's command line (a test box's, docs/netboot.md):
+#   gibux.run=URL     a shell script fetched, once the network is up, and run
+#   gibux.report=URL  what it printed, and its exit status, sent there (POST)
+#   gibux.poweroff=1  then the machine off
+# and one line on the console for each step, for whoever reads that.
+cat > "$t/etc/rc.run" <<'EOF'
+#!/bin/sh
+arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^gibux\.$1=//p" | tail -n 1; }
+run=$(arg run) report=$(arg report) off=$(arg poweroff)
+[ -n "$run" ] || exit 0
+say() { echo "gibux.run: $*" > /dev/console; }
+t=0; while ! ip route | grep -q '^default' && [ $t -lt 60 ]; do sleep 1; t=$((t + 1)); done
+out=/tmp/gibux-run.out
+if wget -q -T 30 -O /tmp/gibux-run "$run"; then
+  say "running $run"
+  sh /tmp/gibux-run > "$out" 2>&1
+  status=$?
+else
+  status=fetch-failed
+  echo "gibux.run: could not fetch $run" > "$out"
+fi
+echo "gibux.run: exit $status" >> "$out"
+say "exit $status"
+if [ -n "$report" ]; then
+  if wget -q -T 30 -O /dev/null --header "Content-Type: text/plain" --post-file "$out" "$report"; then
+    say "reported to $report"
+  else
+    say "could not report to $report"
+  fi
+fi
+[ "$off" = 1 ] && { say "powering off"; sync; poweroff; }
+exit 0
+EOF
+chmod 755 "$t/etc/rc.live" "$t/etc/rc.netlate" "$t/etc/rc.run"
 mkdir -p "$t/etc/network"
 cat > "$t/etc/network/interfaces" <<'EOF'
 auto lo

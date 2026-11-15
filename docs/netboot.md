@@ -25,7 +25,7 @@ What a machine does this time, without changing the image: GRUB reads
 machine whose booting card has MAC, lower case with colons, e.g.
 `mac-52:54:00:12:34:56.cfg`), when they are there. They may set:
 
-- `gibux_cmdline`: the kernel's command line;
+- `gibux_cmdline`: the kernel's command line; `gibux_extra`: more of it;
 - `gibux_initrd`: another initrd on the server (a test's);
 - `root=(http,SERVER[:PORT])`: the kernel and the initrd by HTTP from
   SERVER (the same directory served there), much faster than TFTP for
@@ -67,11 +67,36 @@ command line and the initrd, the MAC one only for its machine; the live
 system boots by TFTP (slowly: QEMU's TFTP) and by HTTP (`local.cfg`
 naming `python3 -m http.server` on the host), to its shell, with DHCP.
 
-## Next: tests on the box, half by themselves
+## Tests on the box, half by themselves
 
-A test is an initrd whose `/init` runs the checks and reports: on the
-serial line (another machine reading it), or by HTTP back to the server
-(busybox `wget --post-file`). `mac-MAC.cfg` names the test; the box is
-powered on (Wake-on-LAN, or a smart plug) and boots it; the server
-collects the report. Then the same for the regress checks that can run
-on bare metal.
+The live system runs a job named on its command line (`/etc/rc.run`,
+once the network has a default route):
+
+- `gibux.run=URL`: a shell script fetched and run;
+- `gibux.report=URL`: what it printed, and its exit status, POSTed there;
+- `gibux.poweroff=1`: then the machine off.
+
+Each step is a line on the console (`gibux.run: ...`). The kernel leaves
+dotted words alone, as Linux does a module's parameters.
+
+`tools/netboot-serve.py DIR [PORT] [ADDRESS]` is the server for it: DIR
+by HTTP (kernel, initrd, the tests' scripts), and each POST to
+`/report/NAME` kept as `DIR/reports/NAME-DATE-TIME.txt`. So for a box
+whose card has MAC 00:11:22:33:44:55, with the server at 192.168.1.10:
+
+    boot/grub/local.cfg:
+        set root=(http,192.168.1.10:8069)
+    boot/grub/mac-00:11:22:33:44:55.cfg:
+        set gibux_extra="gibux.run=http://192.168.1.10:8069/tests/hw.sh gibux.report=http://192.168.1.10:8069/report/box1 gibux.poweroff=1"
+    tests/hw.sh:
+        gibux-hwreport
+
+and the box powered on (by hand, Wake-on-LAN, a smart plug) boots, runs
+the test, reports and switches itself off. Checked in QEMU, the whole
+round in 26 s: PXE, kernel and initrd by HTTP, the script fetched, run
+(gibux-hwreport), its report kept, the machine off. (`gibux_extra` is
+added to the command line; `gibux_cmdline` would replace the live
+system's own, which gates the USB controllers.)
+
+Next: the regress checks that can run on bare metal as such scripts, and
+power control for a box that cannot wake by itself.

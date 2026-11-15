@@ -62,6 +62,16 @@ static char *next_word(char **s)
     return w;
 }
 
+/* a word NAME.PARAM[=...]: for a module on Linux, for userland here (it
+   reads /proc/cmdline); not the kernel's to complain about */
+static int dotted(const char *w)
+{
+    for (; *w && *w != '='; w++)
+        if (*w == '.')
+            return 1;
+    return 0;
+}
+
 static void parse_cmdline(char *s)
 {
     char *w;                            /* (boot.c leaves the arguments only) */
@@ -109,6 +119,8 @@ static void parse_cmdline(char *s)
             pci_disable();
         else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
             ;
+        else if (dotted(w))
+            ;                           /* (another's, as Linux's module.param: userland's gibux.run) */
         else
             kprintf("gibux: ignoring '%s' on the command line\n", w);
     }

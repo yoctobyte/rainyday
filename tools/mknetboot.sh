@@ -10,7 +10,8 @@
 # Read after the menu's settings, when they are there: boot/grub/local.cfg
 # (for every machine), then boot/grub/mac-MAC.cfg (for the machine whose
 # booting card has that MAC: lower case, colons; GRUB's net_default_mac).
-# They may set gibux_cmdline (the kernel's command line) and gibux_initrd
+# They may set gibux_cmdline (the kernel's command line), gibux_extra
+# (more for it: e.g. the live system's gibux.run=URL), gibux_initrd
 # (another initrd, e.g. a test's), or anything else of GRUB's: what a test
 # box should do this time. See docs/netboot.md.
 set -e
@@ -30,11 +31,12 @@ set timeout=1
 set default=0
 set gibux_cmdline="$CMDLINE"
 set gibux_initrd=/boot/initrd
+set gibux_extra=
 source \$prefix/local.cfg
 source \$prefix/mac-\$net_default_mac.cfg
 menuentry "Gibux (network)" {
     echo "loading the kernel and the initrd from \$root"
-    multiboot2 /boot/gibux.elf \$gibux_cmdline
+    multiboot2 /boot/gibux.elf \$gibux_cmdline \$gibux_extra
     module2 \$gibux_initrd initrd
     boot
 }
