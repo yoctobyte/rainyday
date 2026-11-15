@@ -180,6 +180,11 @@ Open:
   (pci-ohci, `HC=ohci`): keyboard and tablet with hotplug and behind a
   hub, VT-d with interrupt remapping, storage, the card reader, 4096-byte
   blocks, gcc and pxx, on Gibux and Linux.
+- An EHCI with its companion (2026-11-15), as on Intel's ICH7 to ICH10:
+  HC=companion in usbtest (ich9-usb-ehci1, ich9-usb-uhci1 on its ports
+  1-2, two usbhid). The EHCI's usbhid gives the full speed keyboard and
+  tablet to the UHCI's (PORTSC.PortOwner), which drives them, with
+  hotplug and VT-d, gcc and pxx.
 - The live image gates every xHCI, EHCI, OHCI and UHCI; init runs eight
   usbhid, each taking the first controller nobody holds.
 - A controller that goes on after bus master is off (2026-11-15): QEMU's

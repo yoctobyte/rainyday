@@ -17,6 +17,9 @@
 #   DRIVERS=build-pxx  the driver as pxx built it (make -C drivers PXX=...)
 #   HC=uhci    UHCI instead (QEMU's piix3-usb-uhci: USB 1.1, full speed)
 #   HC=ohci    OHCI instead (QEMU's pci-ohci: USB 1.1, full speed)
+#   HC=companion  Intel's EHCI with a UHCI companion (ich9-usb-ehci1 and
+#              ich9-usb-uhci1 on its ports 1-2): the EHCI hands the full
+#              speed devices to the UHCI; two usbhid, one per controller
 #   HC=ehci    an EHCI controller instead (QEMU's usb-ehci; the devices at
 #              high speed: no HUB, QEMU's hub being full speed)
 #   KEEP=1     keep the work directory (console log in it)
@@ -58,32 +61,38 @@ if [ -e /mod/vfio.ko ]; then            # Linux: its devices, modules, and the x
   echo 8086 24cd > /sys/bus/pci/drivers/vfio-pci/new_id
   echo 8086 7020 > /sys/bus/pci/drivers/vfio-pci/new_id
   echo 106b 003f > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo 8086 293a > /sys/bus/pci/drivers/vfio-pci/new_id
+  echo 8086 2934 > /sys/bus/pci/drivers/vfio-pci/new_id
   echo "usbtest: Linux $(uname -r), $(ls /dev/vfio | tr '\n' ' ')"
 fi
 /bin/usbhid -v DRIVER-ARGS &
 D=$!
+true # SECOND-DRIVER
 /bin/inputtest usb
 grep -E "^(Uid|Seccomp):" /proc/$D/status | sed "s/^/usbtest: driver /"
 true # HOTPLUG-SLEEP
-kill -9 $D
-wait $D
+kill -9 $D $D2
+wait $D $D2
 echo "usbtest: driver killed"
 /bin/usbhid -v DRIVER-ARGS &
 D=$!
+true # SECOND-DRIVER
 /bin/inputtest usb
-kill $D
-wait $D
+kill $D $D2
+wait $D $D2
 echo "usbtest: driver stopped ($?)"
 echo USB-DONE
 [ -e /mod/vfio.ko ] && poweroff -f
 EOF
 sed -i "s/DRIVER-ARGS/${DRIVER_ARGS:-}/" "$work/run.sh"
 [[ -n ${HOTPLUG:-} ]] && sed -i 's/^true # HOTPLUG-SLEEP/sleep 5/' "$work/run.sh"
+[[ ${HC:-} == companion ]] && sed -i "s|^true # SECOND-DRIVER|/bin/usbhid -v ${DRIVER_ARGS:-} \& D2=\$!|" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/inputtest=$work/inputtest" "bin/usbhid=$drv" "${extra[@]}" >/dev/null
 hc=(-device qemu-xhci,id=hc)
 [[ ${HC:-} == ehci ]] && hc=(-device usb-ehci,id=hc)
 [[ ${HC:-} == uhci ]] && hc=(-device piix3-usb-uhci,id=hc)
 [[ ${HC:-} == ohci ]] && hc=(-device pci-ohci,id=hc)
+[[ ${HC:-} == companion ]] && hc=(-device ich9-usb-ehci1,id=hc -device ich9-usb-uhci1,masterbus=hc.0,firstport=0)
 usb=(-device usb-kbd,bus=hc.0,id=ukbd -device usb-tablet,bus=hc.0,id=utab)
 [[ -n ${HUB:-} ]] && usb=(-device usb-hub,bus=hc.0,port=1,id=uhub -device usb-kbd,bus=hc.0,port=1.1,id=ukbd
                           -device usb-tablet,bus=hc.0,port=1.2,id=utab)
@@ -97,7 +106,7 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$k
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   "${hc[@]}" "${usb[@]}" \
-  -append "${GATE:-vfio-pci.ids=1b36:000d,8086:24cd,8086:7020,106b:003f}" "$@" </dev/null >/dev/null 2>&1 &
+  -append "${GATE:-vfio-pci.ids=1b36:000d,8086:24cd,8086:7020,106b:003f,8086:293a,8086:2934}" "$@" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOF'
 import socket, sys, time, json, os
 w = sys.argv[1]
