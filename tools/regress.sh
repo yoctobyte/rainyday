@@ -203,6 +203,10 @@ s_usb() {
     check "USB on EHCI (hotplug, uid 150) $k" "$work/x.log" 'usbtest: PASS'
     HC=ehci CARD=1 IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage on EHCI (card reader, INTx, interrupt remapping) $k" "$work/x.log" 'usbstoragetest: PASS'
+    HC=uhci HUB=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    check "USB on UHCI (behind a hub, uid 150) $k" "$work/x.log" 'usbtest: PASS'
+    HC=uhci DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "USB storage on UHCI $k" "$work/x.log" 'usbstoragetest: PASS'
     for io in "" 1 ir; do
       IOMMU=$io LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
       check "device gate (IOMMU=${io:-none}) $k" "$work/x.log" 'vfiotest: PASS'
@@ -215,6 +219,7 @@ s_usb() {
       check "USB, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
       check "device gate, the library test built by pxx $k" "$work/x.log" 'vfiotest: PASS'
       check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
+      check "USB on UHCI, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
       continue
     fi
     DRIVERS=build-pxx IOMMU=ir HUB=1 HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
@@ -223,6 +228,8 @@ s_usb() {
     check "device gate, the library test built by pxx $k" "$work/x.log" 'vfiotest: PASS'
     DRIVERS=build-pxx DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage, usbhid built by pxx $k" "$work/x.log" 'usbstoragetest: PASS'
+    DRIVERS=build-pxx HC=uhci HOTPLUG=1 DRIVER_ARGS="-u 150" timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
+    check "USB on UHCI, usbhid built by pxx $k" "$work/x.log" 'usbtest: PASS'
   done
 }
 
