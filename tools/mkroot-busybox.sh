@@ -10,6 +10,7 @@ bb=${2:?busybox binary}
 init=${3:-}
 shift $(( $# < 3 ? $# : 3 ))
 stage=$(mktemp -d "${TMPDIR:-/tmp}/gibux-root.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT        # (only the cpio is kept: the stage is a copy of it)
 mkdir -p "$stage/bin" "$stage/sbin" "$stage/etc" "$stage/root" "$stage/tmp" "$stage/proc"
 cp "$bb" "$stage/bin/busybox"
 for a in $("$bb" --list); do
