@@ -43,7 +43,20 @@ USB keyboards and mice work through a userland driver (see
 `docs/userland-drivers.md`), when `drivers/build/usbhid` was built before
 the image. The kernel keeps every xHCI, EHCI, OHCI and UHCI controller for
 the device gate. init starts eight `usbhid`, each taking the first controller nobody
-holds, as the user `drv-usb`, and restarts any that dies.
+holds, as the user `drv-usb`, and restarts any that dies. Each runs
+under its own name (`usbhid.1` to `usbhid.8`, links to the one program):
+busybox init keeps one entry per command, so eight identical inittab
+lines used to start a single usbhid, and only one controller was driven.
+
+Network cards: Gibux's own drivers take theirs at boot (e1000, e1000e,
+igb, virtio-net). Every other network card goes to the device gate in
+`/etc/rc.live` (`gibux-gate-nics`: Linux's `driver_override` and
+`drivers_probe`), when `drivers/build/rumpnic` was built before the
+image. init then runs `rumpnic.1` and `rumpnic.2`, NetBSD's driver for
+the card as a process (docs/rump-nic.md), as the user `drv-net`. Their
+interfaces come after rc.live's DHCP, so `/etc/rc.netlate` runs DHCP on
+each as it appears. Checked in QEMU with an e1000e and two PCnet cards:
+eth0, eth1 and eth2 each get an address.
 
 ## On a new machine: gibux-hwreport
 

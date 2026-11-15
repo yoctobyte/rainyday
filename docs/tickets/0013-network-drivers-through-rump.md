@@ -59,7 +59,10 @@ gcc and pxx; in regress.
    si_code, which hung glibc's setuid in any threaded process. Its
    interface is eth0 (eth%d) in Gibux, renamed from virtif's tun0: Gibux
    renames interfaces now (`ip link set X name Y`, SIOCSIFNAME; only
-   while down, as Linux; tuntest checks it). Open: the
+   while down, as Linux; tuntest checks it). In the live image: cards
+   no kernel driver took are gated after boot (sysfs `driver_override`
+   and `drivers_probe`, new in the kernel), init runs rumpnic for them,
+   and DHCP follows. Open: the
    pxx build, vioif (NetBSD-current's virtio lacks PRIuBUSSIZE in rump).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`

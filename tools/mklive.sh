@@ -9,8 +9,12 @@
 # USB keyboards, mice and disks: the kernel keeps every xHCI, EHCI,
 # OHCI and UHCI controller for the gate, and init runs drivers/build/usbhid
 # (USBHID=... another), when it was built, eight times (each takes the
-# first controller nobody holds), as its own user drv-usb under seccomp;
+# first controller nobody holds; usbhid.1 to .8), as its own user drv-usb under seccomp;
 # without it they are left alone.
+# Network cards no kernel driver takes: when drivers/build/rumpnic was
+# built (RUMPNIC=... another), rc.live gives them to the gate
+# (gibux-gate-nics), init runs rumpnic for them (NetBSD's drivers, as the
+# user drv-net under seccomp), and their interfaces get DHCP as they come.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 userland=$2 out=$3
@@ -37,21 +41,39 @@ if [[ -x $usbhid ]]; then
   }
   gate="vfio-pci.ids=ffffffff:ffffffff:ffffffff:ffffffff:0c0330:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0320:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0310:ffffff,ffffffff:ffffffff:ffffffff:ffffffff:0c0300:ffffff"
 fi
+rumpnic=${RUMPNIC:-$here/../drivers/build/rumpnic}
+if [[ -x $rumpnic ]]; then
+  install -m 755 "$rumpnic" "$t/usr/sbin/rumpnic"
+  install -m 755 "$here/live/gibux-gate-nics" "$t/usr/sbin/gibux-gate-nics"
+  grep -q '^drv-net:' "$t/etc/passwd" || {
+    echo 'drv-net:x:151:151:network card driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
+    echo 'drv-net:x:151:' >> "$t/etc/group"
+    echo 'drv-net:!::0:::::' >> "$t/etc/shadow"
+  }
+fi
 ln -sf /sbin/init "$t/init"
-cat > "$t/etc/inittab" <<'EOF'
-::sysinit:/etc/rc.live
-tty1::respawn:/bin/login -f root
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::ctrlaltdel:/sbin/reboot
-::shutdown:/bin/umount -a -r
-EOF
+# Each driver instance under its own name (usbhid.1 ... usbhid.8, links
+# to the one program): busybox init keeps one entry per command, so eight
+# identical lines would start one usbhid.
+{
+  echo "::sysinit:/etc/rc.live"
+  echo "tty1::respawn:/bin/login -f root"
+  if [[ -x $usbhid ]]; then
+    for i in 1 2 3 4 5 6 7 8; do
+      ln -sf usbhid "$t/usr/sbin/usbhid.$i"
+      echo "::respawn:/usr/sbin/usbhid.$i -w -u drv-usb"
+    done
+  fi
+  if [[ -x $rumpnic ]]; then
+    for i in 1 2; do
+      ln -sf rumpnic "$t/usr/sbin/rumpnic.$i"
+      echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
+    done
+    echo "::once:/etc/rc.netlate"
+  fi
+  echo "::ctrlaltdel:/sbin/reboot"
+  echo "::shutdown:/bin/umount -a -r"
+} > "$t/etc/inittab"
 cat > "$t/etc/rc.live" <<'EOF'
 #!/bin/sh
 mount -t proc proc /proc
@@ -61,9 +83,29 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
-ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
+# network cards no kernel driver took: to the gate, for rumpnic
+[ -x /usr/sbin/gibux-gate-nics ] && gibux-gate-nics | tee /run/gated-nics
+ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
-chmod 755 "$t/etc/rc.live"
+# the interfaces rumpnic makes come after rc.live: each one still down
+# gets DHCP as it appears (for a minute at most)
+cat > "$t/etc/rc.netlate" <<'EOF'
+#!/bin/sh
+want=$(wc -l < /run/gated-nics 2>/dev/null || echo 0)
+done=0 t=0 seen=" "
+while [ "$done" -lt "$want" ] && [ $t -lt 60 ]; do
+  for i in $(ls /sys/class/net); do
+    case $i in lo|tun*) continue ;; esac     # (rumpnic's is tun0 until it renames it)
+    case $seen in *" $i "*) continue ;; esac
+    seen="$seen$i "
+    ip -o link show "$i" | grep -q '[<,]UP[,>]' && continue
+    ifup "$i" 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
+    done=$((done + 1))
+  done
+  sleep 1; t=$((t + 1))
+done
+EOF
+chmod 755 "$t/etc/rc.live" "$t/etc/rc.netlate"
 mkdir -p "$t/etc/network"
 cat > "$t/etc/network/interfaces" <<'EOF'
 auto lo
@@ -72,6 +114,7 @@ iface lo inet loopback
 auto eth0
 iface eth0 inet dhcp
 EOF
+for i in 1 2 3 4 5 6 7; do printf '\niface eth%d inet dhcp\n' "$i" >> "$t/etc/network/interfaces"; done
 echo gibux-live > "$t/etc/hostname"
 cat > "$t/etc/motd" <<'EOF'
 

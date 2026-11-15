@@ -6,9 +6,13 @@
    makes through Gibux's /dev/net/tun (tun0 there, which rumpnic renames:
    eth0, eth1, ... as Gibux's own drivers name theirs). Gibux then uses
    that interface like any other: DHCP, addresses, routes.
-     rumpnic [-v] [-n NAME] [-u USER] [GROUP]
+     rumpnic [-v] [-w] [-n NAME] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first network card there.
    -n NAME: the interface's name in Gibux (default eth%d: the lowest free).
+   -w: run under init's respawn: with no card free, wait for ever instead
+   of exiting; so too with a card NetBSD has no driver for (held, so the
+   next one started takes the next card); after another failure, wait
+   5 s before exiting.
    -u USER: once the card is bridged, run as USER (a name, or UID[:GID]),
    with no new privileges and under a seccomp filter of the calls a rump
    kernel makes.
@@ -367,6 +371,15 @@ static int rename_tap(const char *name, char out[IF_NAMESIZE])
     return ok ? 0 : -1;
 }
 
+static int wait_mode;
+
+static int fail(void)
+{
+    if (wait_mode)
+        sleep(5);                       /* (init respawns us: not too fast) */
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);      /* (a log: each line as it comes) */
@@ -379,22 +392,27 @@ int main(int argc, char **argv)
             verbose = 1;
         else if (!strcmp(argv[a], "-u") && a + 1 < argc)
             user = argv[++a];
+        else if (!strcmp(argv[a], "-w"))
+            wait_mode = 1;
         else if (!strcmp(argv[a], "-n") && a + 1 < argc)
             name = argv[++a];
         else {
-            fprintf(stderr, "usage: rumpnic [-v] [-n NAME] [-u USER] [GROUP]\n");
+            fprintf(stderr, "usage: rumpnic [-v] [-w] [-n NAME] [-u USER] [GROUP]\n");
             return 2;
         }
     const char *why = "";
     gate = a < argc ? vfiodev_open(argv[a], 0, &why) : find_nic(&why);
     if (!gate) {
+        if (wait_mode && errno == ENODEV)
+            for (;;)
+                pause();                /* no card for us on this machine */
         fprintf(stderr, "rumpnic: %s: %s\n", why, strerror(errno));
-        return 1;
+        return fail();
     }
     uint32_t id = vfiodev_cfg_read32(gate, 0);
     if (vfiodev_irq_single(gate) < 0) {
         fprintf(stderr, "rumpnic: %s has neither MSI nor its interrupt pin\n", vfiodev_name(gate));
-        return 1;
+        return fail();
     }
     vfiodev_bus_master(gate, 1);        /* (the driver resets the card as it attaches) */
     if (!getenv("RUMP_MEMLIMIT"))
@@ -404,12 +422,12 @@ int main(int argc, char **argv)
     int e = rump_init();
     if (e) {
         fprintf(stderr, "rumpnic: rump_init: %d\n", e);
-        return 1;
+        return fail();
     }
     sock = rump_sys_socket(NB_AF_LOCAL, NB_SOCK_DGRAM, 0);
     if (sock < 0) {
         fprintf(stderr, "rumpnic: a socket in the rump kernel: %d\n", errno);
-        return 1;
+        return fail();
     }
     static const char *const names[] = { "wm0", "pcn0" };
     const char *nic = 0;
@@ -420,25 +438,28 @@ int main(int argc, char **argv)
     if (!nic) {
         fprintf(stderr, "rumpnic: no NetBSD driver took %s (%04x:%04x)\n", vfiodev_name(gate),
                 id & 0xFFFF, id >> 16);
-        return 1;
+        if (wait_mode)
+            for (;;)
+                pause();                /* (held: the next rumpnic takes the next card) */
+        return fail();
     }
     if (if_create("virt0") < 0 || if_create("bridge0") < 0 ||
         bridge_add("bridge0", nic) < 0 || bridge_add("bridge0", "virt0") < 0 ||
         if_up(nic) < 0 || if_up("virt0") < 0 || if_up("bridge0") < 0) {
         fprintf(stderr, "rumpnic: bridging %s: %d\n", nic, errno);
-        return 1;
+        return fail();
     }
     char ifname[IF_NAMESIZE];
     if (rename_tap(name, ifname) < 0) {
         fprintf(stderr, "rumpnic: naming tun0 %s: %s\n", name, strerror(errno));
-        return 1;
+        return fail();
     }
     /* root no longer needed: the rest of the DMA memory taken now (finding
        its addresses without an IOMMU takes privilege), then the user */
     if (user && (vfiodev_dma_reserve(gate, DMA_RESERVE) < 0 ||
                  confine_become("rumpnic", user, allowed, (int)(sizeof allowed / sizeof allowed[0])) < 0)) {
         fprintf(stderr, "rumpnic: giving up root: %s\n", strerror(errno));
-        return 1;
+        return fail();
     }
     printf("rumpnic: %s (%04x:%04x at %s) bridged to %s%s%s\n", nic, id & 0xFFFF, id >> 16,
            vfiodev_name(gate), ifname, user ? ", as " : "", user ? user : "");

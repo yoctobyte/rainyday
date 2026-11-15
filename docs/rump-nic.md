@@ -119,5 +119,10 @@ pcnet, and with wm under the IOMMU (the driver confined to its own
 memory), as root or as a plain user under seccomp (`-u 150`). It is in
 regress when drivers/build/rumpnic was built.
 
+In the live image (docs/live.md) every network card no kernel driver
+took goes to the gate at boot (gibux-gate-nics, through sysfs:
+`driver_override` and `drivers_probe`, as Linux binds vfio-pci) and init
+runs rumpnic for it. rumpnictest's `BIND=1` checks that route.
+
 Not yet: built by pxx (ticket 0011's work list); vioif; MSI-X and
-several queues (rump's PCI has one interrupt); restarting it under init.
+several queues (rump's PCI has one interrupt).

@@ -71,20 +71,21 @@ for d in dev proc sys run tmp mnt media; do
     mkdir -p "/mnt/$d"
 done
 chmod 1777 /mnt/tmp
-cat > /mnt/etc/inittab <<'EOF'
-::sysinit:/etc/rc.gibux
-tty1::respawn:/sbin/getty 38400 tty1 linux
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::respawn:/usr/sbin/usbhid -w -u drv-usb
-::ctrlaltdel:/sbin/reboot
-::shutdown:/bin/umount -a -r
-EOF
+# (the driver instances under their own names, usbhid.1 ... as the live
+# image has them: busybox init keeps one entry per command)
+{
+    echo "::sysinit:/etc/rc.gibux"
+    echo "tty1::respawn:/sbin/getty 38400 tty1 linux"
+    for i in 1 2 3 4 5 6 7 8; do
+        [ -e "/usr/sbin/usbhid.$i" ] && echo "::respawn:/usr/sbin/usbhid.$i -w -u drv-usb"
+    done
+    for i in 1 2; do
+        [ -e "/usr/sbin/rumpnic.$i" ] && echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
+    done
+    [ -x /etc/rc.netlate ] && echo "::once:/etc/rc.netlate"
+    echo "::ctrlaltdel:/sbin/reboot"
+    echo "::shutdown:/bin/umount -a -r"
+} > /mnt/etc/inittab
 cat > /mnt/etc/rc.gibux <<'EOF'
 #!/bin/sh
 mount -o remount,rw /
@@ -94,7 +95,9 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
-ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)"
+# network cards no kernel driver took: to the gate, for rumpnic
+[ -x /usr/sbin/gibux-gate-nics ] && gibux-gate-nics | tee /run/gated-nics
+ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
 chmod 755 /mnt/etc/rc.gibux
 # USB keyboards and mice: the userland driver, if this image has it, with
