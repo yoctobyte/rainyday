@@ -23,7 +23,12 @@
    Who may open a group is up to its node's owner and mode (root, 0600:
    an admin hands it to a driver user with chown). On release the device's
    interrupts go, its bus mastering and decoding stop, and it is reset
-   (FLR) when it can be. A line interrupt (INTx) is masked when it comes,
+   (FLR) when it can be. A USB host controller (xHCI, EHCI, OHCI, UHCI)
+   is first stopped by its own run bit, when it is kept at boot and again
+   on release: with no reset to stop it, one left running walks schedules
+   in memory that is no longer its driver's (the firmware's at boot, a
+   killed driver's freed pages after), and bus mastering off alone does
+   not stop every one (QEMU's EHCI goes on writing). A line interrupt (INTx) is masked when it comes,
    as on Linux, and the driver unmasks it (VFIO_IRQ_SET_ACTION_UNMASK). */
 #include <stdint.h>
 #include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
@@ -73,6 +78,7 @@ struct gate {
     int num;
     char name[16];                      /* "0000:00:04.0" */
     uint64_t bar_pa[6], bar_size[6];
+    volatile uint8_t *hc_regs;          /* (a USB host controller's, for quiesce) */
     int bar_io[6];
     volatile uint8_t *bar_k[6];         /* the kernel's mapping, made when first used */
     int msi_cap, msix_cap, msix_n;
@@ -118,6 +124,8 @@ static void gate_name(struct gate *g)
     s[12] = 0;
 }
 
+static void quiesce(struct gate *g);
+
 void vfio_init(void)
 {
     struct pci_dev d;
@@ -142,7 +150,8 @@ void vfio_init(void)
         g->msix_cap = pci_cap(&d, 0x11);
         if (g->msix_cap)
             g->msix_n = (int)(pci_read32(&d, (uint8_t)g->msix_cap) >> 16 & 0x7FF) + 1;
-        /* quiet until someone owns it */
+        /* quiet until someone owns it (a USB controller the firmware left running: stopped) */
+        quiesce(g);
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
         kprintf("gibux: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
                 mmu ? "; the IOMMU confines its DMA" :
@@ -420,6 +429,45 @@ static long set_irqs(struct gate *g, unsigned long arg)
 
 /* ---- the device's file ---- */
 
+/* a USB host controller stopped by its run bit, waited for (a few ms at
+   most) to say it has halted; anything else left as it is */
+static void quiesce(struct gate *g)
+{
+    uint32_t class = pci_read32(&g->pci, 0x08) >> 8;
+    if (class != 0x0C0330 && class != 0x0C0320 && class != 0x0C0310 && class != 0x0C0300)
+        return;
+    uint32_t cmd = pci_read32(&g->pci, 0x04) & 0xFFFF;
+    if (class == 0x0C0300) {                    /* UHCI: I/O ports (BAR 4); USBCMD, USBSTS.HCHalted */
+        if (!g->bar_io[4] || !g->bar_pa[4] || g->bar_pa[4] > 0xFFFF)
+            return;
+        uint16_t port = (uint16_t)g->bar_pa[4];
+        pci_write32(&g->pci, 0x04, cmd | 1);
+        outw(port, (uint16_t)(inw(port) & ~1u));
+        for (int i = 0; i < 200000 && !(inw((uint16_t)(port + 2)) & 0x20); i++)
+            ;
+        pci_write32(&g->pci, 0x04, cmd);
+        return;
+    }
+    if (g->bar_io[0] || !g->bar_pa[0] || g->bar_size[0] < 0x100)
+        return;
+    if (!g->hc_regs)
+        g->hc_regs = ioremap(g->bar_pa[0], 0x1000);
+    volatile uint8_t *r = g->hc_regs;
+    if (!r)
+        return;
+    pci_write32(&g->pci, 0x04, cmd | 2);
+    if (class == 0x0C0310) {                    /* OHCI: HcControl's functional state to reset */
+        writel(0, r + 0x04);
+    } else {                                    /* xHCI, EHCI: USBCMD after the capability registers */
+        volatile uint8_t *op = r + (readl(r) & 0xFF);
+        uint32_t halted = class == 0x0C0330 ? 1u : 1u << 12;
+        writel(readl(op) & ~1u, op);
+        for (int i = 0; i < 200000 && !(readl(op + 4) & halted); i++)
+            ;
+    }
+    pci_write32(&g->pci, 0x04, cmd);
+}
+
 /* a function-level reset; it clears the configuration space, so what
    places the device (its BARs, its line) is put back afterwards, as Linux
    does */
@@ -445,6 +493,7 @@ static void unset_container(struct gate *g);
 
 static void release(struct gate *g)
 {
+    quiesce(g);
     irqs_off(g);
     uint32_t cmd = pci_read32(&g->pci, 0x04);
     pci_write32(&g->pci, 0x04, ((cmd & 0xFFFF) & ~7u) | (1u << 10));       /* no DMA, no decoding */
