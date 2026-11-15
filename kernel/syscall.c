@@ -1314,6 +1314,8 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         v->ip = ip;
         v->off = off;
         inode_hold(ip);
+    } else {
+        uvm_merge(p, v);                /* (v may be gone: joined to a neighbour) */
     }
     return (long)va;
 }

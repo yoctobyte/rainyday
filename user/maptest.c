@@ -1,7 +1,9 @@
 /* Gibux: where mmap puts things. Space that was unmapped is used again; a
    free hint address is taken, a taken one is not (and what is there stays);
    a mapping never lands on one made with MAP_FIXED; mremap's move finds
-   room the same way. Prints "maptest: ok". */
+   room the same way; many small anonymous mappings one below the other
+   become one region, as on Linux (else placing each walks them all).
+   Prints "maptest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
@@ -30,6 +32,19 @@ static char *anon(void *hint, size_t len)
 static int overlaps(char *a, size_t al, char *b, size_t bl)
 {
     return a < b + bl && b < a + al;
+}
+
+/* lines in /proc/self/maps */
+static int regions(void)
+{
+    FILE *f = fopen("/proc/self/maps", "r");
+    char l[512];
+    int n = 0;
+    while (f && fgets(l, sizeof l, f))
+        n++;
+    if (f)
+        fclose(f);
+    return n;
 }
 
 int main(void)
@@ -89,6 +104,19 @@ int main(void)
     char *g = mremap(m, K64, 16 * M1, MREMAP_MAYMOVE);
     check("mremap", g != MAP_FAILED && g[0] == 'm' && !overlaps(g, 16 * M1, fixed, M1) &&
                     !overlaps(g, 16 * M1, a, K64) && fixed[0] == 'f');
+
+    /* 4000 one-page mappings, as musl's malloc makes them: a few regions */
+    int before = regions();
+    for (int i = 0; i < 4000; i++) {
+        char *q = anon(0, 4096);
+        if (q == MAP_FAILED) {
+            check("4000 small maps", 0);
+            break;
+        }
+        q[0] = 1;
+    }
+    int after = regions();
+    check("small maps merged", after - before < 20);
 
     if (!bad)
         printf("maptest: ok\n");

@@ -76,6 +76,51 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     return v;
 }
 
+/* a plain region: private, anonymous, no marks or policy, not the heap */
+static int plain(struct proc *p, struct vma *v)
+{
+    return !v->ip && !v->shared && !v->flags && !v->mpol && v != p->mm->heap;
+}
+
+static void unlink_vma(struct proc *p, struct vma *v)
+{
+    for (struct vma **l = &p->mm->vmas; *l; l = &(*l)->next)
+        if (*l == v) {
+            *l = v->next;
+            return;
+        }
+}
+
+/* v, just made: joined with a neighbour like it on either side, as
+   Linux's vma_merge does. musl's malloc maps a page or a few at a time,
+   one below the other; unmerged, a program with a big heap has tens of
+   thousands of regions, and placing each new mapping walks them (found
+   with update-mime-database: minutes for what takes Linux a second). */
+void uvm_merge(struct proc *p, struct vma *v)
+{
+    if (!plain(p, v))
+        return;
+    struct vma *left = 0, *right = 0;
+    for (struct vma *w = p->mm->vmas; w; w = w->next)
+        if (w != v && plain(p, w) && w->prot == v->prot) {
+            if (w->end == v->start)
+                left = w;
+            else if (w->start == v->end)
+                right = w;
+        }
+    if (left) {
+        left->end = v->end;
+        unlink_vma(p, v);
+        kfree(v);
+        v = left;
+    }
+    if (right) {
+        v->end = right->end;
+        unlink_vma(p, right);
+        kfree(right);
+    }
+}
+
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
 {
     return start < end && uvm_new(p, start, end, prot) ? 0 : -1;

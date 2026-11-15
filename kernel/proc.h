@@ -280,6 +280,7 @@ void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle);
 
 /* user memory (mm/uvm.c) */
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /* may be empty */
+void uvm_merge(struct proc *p, struct vma *v);    /* joined with a neighbour like it (anonymous, private) */
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
