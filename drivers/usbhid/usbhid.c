@@ -1,7 +1,9 @@
-/* usbhid: a userland driver for USB keyboards, mice and tablets on an xHCI
-   controller given to the device gate (vfio-pci.ids=...). Each HID
+/* usbhid: a userland driver for USB keyboards, mice, tablets and storage on
+   an xHCI controller given to the device gate (vfio-pci.ids=...). Each HID
    interface becomes an input device through /dev/uinput, named as the
-   device names itself. Runs on Gibux and on Linux.
+   device names itself; each USB disk a block device, /dev/nbdN (storage.c,
+   through a small helper that keeps the right to make them: nbdkeeper).
+   Runs on Gibux and on Linux.
 
    usbhid [-v] [-w] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first xHCI controller
@@ -16,7 +18,9 @@
 #define _GNU_SOURCE
 #include "../lib/uinputdev.h"
 #include "../lib/vfiodev.h"
+#include "../lib/nbdkeeper.h"
 #include "hid.h"
+#include "storage.h"
 #include "../lib/xhci.h"
 #include <dirent.h>
 #include <grp.h>
@@ -56,6 +60,7 @@ static void emit(void *arg, int type, int code, int value) { uinputdev_event(arg
 static void attach(struct xhci *x, struct usbdev *u)
 {
     (void)x;
+    storage_attach(u);                  /* (its storage interface, if any; HID ones below) */
     const uint8_t *dd = usbdev_device_desc(u);
     int len;
     const uint8_t *c = usbdev_config_desc(u, &len);
@@ -136,6 +141,7 @@ static void report(struct xhci *x, struct usbdev *u, int ep, const uint8_t *buf,
 static void detach(struct xhci *x, struct usbdev *u)
 {
     (void)x;
+    storage_detach(u);
     struct dev *v = usbdev_priv(u);
     if (!v)
         return;
@@ -218,6 +224,7 @@ static int confine(void)
         SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall, SYS_pause,
         SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
         SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
+        SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */
     };
     enum { N = sizeof allowed / sizeof allowed[0] };
     struct sock_filter f[N + 5];
@@ -284,6 +291,8 @@ int main(int argc, char **argv)
             wait_mode = 1;
         else if (!strcmp(argv[1], "-u") && argc > 2)
             user = argv[2], argc--, argv++;
+    if (nbdkeeper_start() < 0)          /* (first, while root, holding nothing yet) */
+        fprintf(stderr, "usbhid: no helper for disks: %s\n", strerror(errno));
     struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_xhci(&why);
     if (!d) {
         if (wait_mode && errno == ENODEV)
@@ -311,11 +320,26 @@ int main(int argc, char **argv)
     printf("usbhid: %s: running (%s%s%s)\n", vfiodev_name(d), vfiodev_iommu(d) ? "IOMMU" : "no IOMMU",
            user ? ", as " : "", user ? user : "");
     int r = 0;
-    while (!stop)
-        if (xhci_run(x, 100) < 0) {
+    while (!stop) {
+        struct pollfd p[1 + STORAGE_MAX];
+        int n = 0, xfd = xhci_fd(x);
+        if (xfd >= 0) {
+            p[0].fd = xfd;
+            p[0].events = POLLIN;
+            p[0].revents = 0;
+            n = 1;
+        }
+        int disks = n;
+        n += storage_fds(p + n, STORAGE_MAX);
+        poll(p, (nfds_t)n, xfd >= 0 ? 100 : 5);
+        if (xhci_run(x, 0) < 0) {
             r = 1;
             break;
         }
+        for (int i = disks; i < n; i++)
+            if (p[i].revents)
+                storage_serve(p[i].fd);
+    }
     xhci_stop(x);
     vfiodev_close(d);
     return r ? fail() : 0;

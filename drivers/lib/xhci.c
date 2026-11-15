@@ -844,6 +844,8 @@ int xhci_run(struct xhci *x, int ms)
     return 0;
 }
 
+int xhci_fd(struct xhci *x) { return x->irq; }
+
 void xhci_stop(struct xhci *x)
 {
     for (int p = 1; p <= x->ports; p++)

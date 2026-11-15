@@ -1,4 +1,4 @@
-# 0011 First userland driver: USB keyboard and mouse
+# 0011 First userland driver: USB keyboard and mouse (and storage)
 
 State: done, with our own small xHCI + HID driver (`drivers/usbhid`);
 rump stays the way to the rest of USB (below)
@@ -66,6 +66,31 @@ device to type1 (QEMU: `intremap=on`, split irqchip); Gibux has it now
 too (ticket 0010), and usbhid passes under it (`IOMMU=ir`). The comparison found one difference in Gibux's evdev,
 now fixed: EVIOCGKEY/LED/SND/SW drop that type's queued events for the
 reader, as Linux does.
+
+USB storage (2026-11-15): the same program drives USB disks too (one
+process owns a controller, so the class drivers live together).
+`usbhid/storage.c` speaks Bulk-Only Transport and the SCSI commands every
+stick answers: INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY 10
+and 16, MODE SENSE for write protection, READ and WRITE 10 and 16, and
+SYNCHRONIZE CACHE. It does reset recovery, and blocks of 512 to 4096 bytes
+(an unaligned edge is read, changed and written back). Each disk becomes
+`/dev/nbdN` (kernel/dev/nbd.c, Linux's interface). Making an nbd takes
+CAP_SYS_ADMIN, so before giving up root the driver forks `nbdkeeper`
+(drivers/lib). The keeper takes each disk's socket over SCM_RIGHTS (new
+in the kernel) and sits in NBD_DO_IT; the confined driver only serves the
+socket. Bulk endpoints are in the xHCI library (now drivers/lib/xhci.c).
+
+`tools/usbstoragetest.sh` puts a usb-storage stick (MBR plus ext2) on
+QEMU's xHCI. It mounts nbd0p1, reads a file, writes 1 MiB and reads it
+back after a remount, then pulls the stick out (the disk and its
+partition go) and stops the driver. It passes plain, as uid 150 under
+seccomp, with VT-d and interrupt remapping, with 4096-byte blocks, and on
+the pxx-built kernel. Not yet: UAS (USB 3 sticks fall back to their
+Bulk-Only setting 0), logical units past 0 (card readers), media change,
+and pxx builds of the driver: pxx's C library lacks socketpair,
+sendmsg/recvmsg and the CMSG macros (asked for, lockstep). Until then,
+`make -C drivers PXX=...` stops at storage.c. Linux untried (its nbd
+module would do).
 
 Open:
 - High-speed hubs are written but cannot be run here: QEMU (10.2) has only

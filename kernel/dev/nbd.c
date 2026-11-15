@@ -18,6 +18,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../net/socket.h"
+#include "../cred.h"
 
 #define NNBD      4
 #define NBD_MAJOR 43
@@ -202,6 +203,10 @@ long nbd_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     if (!d || (d->rdev >> 8) != NBD_MAJOR || d->partno)
         return -ENOTTY;
     struct nbd *n = d->priv;
+    if ((req >> 8) != 0xab)
+        return -ENOTTY;                 /* (the block ioctls: blkdev.c's) */
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;                  /* (as on Linux: each of its own) */
     switch (req) {
     case NBD_SET_SOCK: {
         if (n->f)
@@ -236,8 +241,9 @@ long nbd_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case NBD_DO_IT:
         return do_it(n);
     case NBD_CLEAR_SOCK:
-        if (n->serving) {
-            broke(n);
+        if (n->serving) {               /* (NBD_DO_IT lets go of it) */
+            n->dead = 1;
+            wakeup(&n->serving);
             return 0;
         }
         clear_sock(n);

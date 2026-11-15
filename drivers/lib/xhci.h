@@ -24,6 +24,9 @@ struct xhci *xhci_open(struct vfiodev *d, const struct xhci_ops *ops, const char
 void xhci_stop(struct xhci *x);                 /* halt it; the devices detach */
 /* wait up to ms for the controller and handle what happened; <0: it died */
 int xhci_run(struct xhci *x, int ms);
+/* its interrupt's descriptor, to wait on with others (POLLIN), then
+   xhci_run(x, 0); -1: none (it is polled: come back within a few ms) */
+int xhci_fd(struct xhci *x);
 
 /* for attach(): the device's descriptors and requests */
 const uint8_t *usbdev_device_desc(struct usbdev *u);           /* 18 bytes */

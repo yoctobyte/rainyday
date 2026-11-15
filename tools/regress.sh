@@ -189,6 +189,10 @@ s_usb() {
     check "USB (usbhid: hub, hotplug, uid 150, interrupt remapping) $k" "$work/x.log" 'usbtest: PASS'
     timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$HOME/gibux-payload/busybox-394" > "$work/x.log" 2>&1
     check "USB without an IOMMU $k" "$work/x.log" 'usbtest: PASS'
+    IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "USB storage as nbd (uid 150, interrupt remapping) $k" "$work/x.log" 'usbstoragetest: PASS'
+    BSIZE=4096 timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "USB storage, 4096-byte blocks $k" "$work/x.log" 'usbstoragetest: PASS'
     for io in "" 1 ir; do
       IOMMU=$io LIB=1 timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
       check "device gate (IOMMU=${io:-none}) $k" "$work/x.log" 'vfiotest: PASS'
