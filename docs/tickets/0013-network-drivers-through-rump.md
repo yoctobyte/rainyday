@@ -24,10 +24,11 @@ gcc and pxx; in regress.
    e1000e, igb and virtio-net card then gets an interface.
    *Done:* up to eight interfaces; e1000 takes up to four cards.
    tools/multinictest.sh (virtio-net, e1000e, igb on three networks,
-   DHCP on two, a fetch through each). Its guest uses the host's busybox
-   until pxx's C runtime binds more than AF_INET (pxx ticket
-   feature-c-crtl-af-unix-sockets: the pxx busybox's `ip` and `udhcpc`
-   get EINVAL from bind, on Linux too).
+   DHCP on two, a fetch through each). Its guest uses the host's busybox.
+   pxx's binds only AF_INET up to 9685a15027; 89ec512880 fixes that
+   (pxx2-5d). It still loses variables set with putenv/setenv across
+   exec, so udhcpc's script gets no $interface, and it misparses
+   `ping -c N HOST`. Both are reported to pxx, with repros.
 2. **TUN/TAP** (Linux's `/dev/net/tun`, `TUNSETIFF`): a process makes
    an interface; frames the stack sends to it are read from the fd, and
    frames written to the fd are received. This is to network drivers

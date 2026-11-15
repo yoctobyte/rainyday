@@ -114,9 +114,11 @@ s_devices() {
     check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
     timeout 200 nice tools/hwreporttest.sh "$(kname "$k")" "$BB" > "$work/h.log" 2>&1
     check "PCI in /sys, lspci -k and gibux-hwreport $k" "$work/h.log" 'hwreporttest: PASS'
-    # (the host's busybox: pxx's C runtime binds only AF_INET so far, so the
-    # pxx busybox's ip and udhcpc fail even on Linux; pxx ticket
-    # feature-c-crtl-af-unix-sockets)
+    # (the host's busybox for these network checks: with pxx's, up to
+    # 89ec512880 at least, a child exec'd after putenv/setenv does not get
+    # the variables, so udhcpc's script runs without $interface and $ip, and
+    # `ping -c N HOST` misparses its options; reported to pxx. Its bind of
+    # netlink and packet sockets works since 89ec512880.)
     timeout 200 nice tools/multinictest.sh "$(kname "$k")" /bin/busybox > "$work/m.log" 2>&1
     check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
     timeout 200 nice tools/tuntest.sh "$(kname "$k")" /bin/busybox > "$work/t.log" 2>&1
