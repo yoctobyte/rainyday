@@ -1,6 +1,7 @@
 /* rumpnic: a PCI network card driven by NetBSD's own driver for it (wm:
-   Intel 8254x/8257x/82580/I21x, pcn: AMD PCnet), in a rump kernel, as a
-   process over the device gate. The card's frames reach Gibux through a
+   Intel 8254x/8257x/82580/I21x; igc: Intel I225/I226; re: RealTek
+   8139C+/8169/8168/8111/8101; rge: RealTek 8125/8126; pcn: AMD PCnet), in
+   a rump kernel, as a process over the device gate. The card's frames reach Gibux through a
    TAP interface: in the rump kernel, the card's interface (wm0) and a
    virt0 are members of one bridge, and virt0 is a TAP that rump's virtif
    makes through Gibux's /dev/net/tun (tun0 there, which rumpnic renames:
@@ -385,21 +386,18 @@ int main(int argc, char **argv)
     setvbuf(stdout, 0, _IOLBF, 0);      /* (a log: each line as it comes) */
     signal(SIGSEGV, crashed);
     signal(SIGBUS, crashed);
-    int a = 1;
     const char *user = 0, *name = "eth%d";
-    for (; a < argc && argv[a][0] == '-'; a++)
-        if (!strcmp(argv[a], "-v"))
-            verbose = 1;
-        else if (!strcmp(argv[a], "-u") && a + 1 < argc)
-            user = argv[++a];
-        else if (!strcmp(argv[a], "-w"))
-            wait_mode = 1;
-        else if (!strcmp(argv[a], "-n") && a + 1 < argc)
-            name = argv[++a];
-        else {
+    for (int c; (c = getopt(argc, argv, "vwn:u:")) != -1;)
+        switch (c) {
+        case 'v': verbose = 1; break;
+        case 'w': wait_mode = 1; break;
+        case 'n': name = optarg; break;
+        case 'u': user = optarg; break;
+        default:
             fprintf(stderr, "usage: rumpnic [-v] [-w] [-n NAME] [-u USER] [GROUP]\n");
             return 2;
         }
+    int a = optind;
     const char *why = "";
     gate = a < argc ? vfiodev_open(argv[a], 0, &why) : find_nic(&why);
     if (!gate) {
@@ -429,7 +427,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpnic: a socket in the rump kernel: %d\n", errno);
         return fail();
     }
-    static const char *const names[] = { "wm0", "pcn0" };
+    static const char *const names[] = { "wm0", "igc0", "re0", "rge0", "pcn0" };
     const char *nic = 0;
     short f;
     for (unsigned i = 0; i < sizeof names / sizeof names[0] && !nic; i++)

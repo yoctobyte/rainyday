@@ -32,11 +32,13 @@ $(OUT)/vfiodev_test: $(TEST_SRC) lib/vfiodev.h
 	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(TEST_SRC)
 endif
 
-# rumpnic: NetBSD's wm and pcn in a rump kernel (drivers/rumpnic), with gcc
+# rumpnic: NetBSD's wm, igc, re, rge and pcn in a rump kernel (drivers/rumpnic), with gcc
 # for now, and only when RUMP= names a buildrump.sh obj directory with
 # those components built (see docs/rump-nic.md); rumpnic's own hypercalls
 # (PCI over vfiodev, the kernel's memory) come before librumpuser.
 RUMP_LIBS := sys/rump/dev/lib/libpci_if_wm/librumpdev_pci_if_wm.a sys/rump/dev/lib/libpci_if_pcn/librumpdev_pci_if_pcn.a \
+	sys/rump/dev/lib/libpci_if_re/librumpdev_pci_if_re.a sys/rump/dev/lib/libpci_if_rge/librumpdev_pci_if_rge.a \
+	sys/rump/dev/lib/libpci_if_igc/librumpdev_pci_if_igc.a \
 	sys/rump/dev/lib/libmiiphy/librumpdev_miiphy.a sys/rump/dev/lib/libpci/librumpdev_pci.a \
 	sys/rump/net/lib/libbridge/librumpnet_bridge.a sys/rump/net/lib/libvirtif/librumpnet_virtif.a \
 	sys/rump/net/lib/liblocal/librumpnet_local.a sys/rump/net/lib/libnetinet/librumpnet_netinet.a \

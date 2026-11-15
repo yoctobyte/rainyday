@@ -1,0 +1,11 @@
+# Gibux: a rump component for re
+
+ioconf pci_if_re
+
+include "conf/files"
+include "dev/pci/files.pci"
+include "rump/dev/files.rump"
+
+pseudo-root pci*
+
+re*     at pci? dev ? function ?        # RealTek 8139C+/8169/8168

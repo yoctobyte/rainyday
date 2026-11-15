@@ -86,10 +86,21 @@ the obj directory:
 
     librump librumpdev librumpnet librumpvfs librumpuser
     sys/rump/dev/lib: libpci libpci_if_wm libpci_if_pcn libmiiphy
+                      libpci_if_re libpci_if_rge libpci_if_igc (ours, below)
     sys/rump/net/lib: libnet libnetinet libbridge libvirtif liblocal
     sys/rump/fs/lib:  libnofifovfs
 
 Then `make -C drivers RUMP=OBJDIR rumpnic` (OBJDIR: buildrump.sh's `-o`).
+
+NetBSD has no rump component for `re`, `rge` or `igc`; ours are in
+drivers/rumpnic/components (a Makefile and an ioconf each, as NetBSD's
+own `libpci_if_wm`): copy them into the tree's `sys/rump/dev/lib` and
+build them as the others (`brrumpmake obj dependall` with a SUBDIR of
+the three). `rge` and `igc` are NetBSD modules that include their ioconf
+themselves and register when rump starts its built-in modules, so their
+components have no `RUMP_COMPONENT=ioconf` (with it, the ioconf's tables
+are defined twice and a static link fails; upstream's `vioif` has both,
+which only shared libraries allow).
 
 Found while building:
 
@@ -105,6 +116,10 @@ Found while building:
   lock only netinet's `ip_init` sets up. Without netinet the first DHCP
   broadcast from Gibux dies on a NULL mutex
   (`ipflow_fastforward` → `mutex_enter`).
+- **One second's pause after `-u`:** glibc's setuid signals every
+  thread (SIGSETXID), and virtif's poll returns EINTR, which it reports
+  (`virt0: poll error: 4`) and answers by sleeping a second. Once, and
+  harmless; poll is never restarted after a signal, on Linux either.
 - **virtio (vioif) does not build** in this NetBSD-current tree:
   `dev/pci/virtio.c` and `if_vioif.c` use `PRIuBUSSIZE`, which rump's
   machine headers do not define. So vioif waits; wm and pcn first.
@@ -115,7 +130,8 @@ Works, built with gcc (18 MB, static), on the gcc and the pxx kernel.
 tools/rumpnictest.sh gates QEMU's card with `vfio-pci.ids=`, gives eth0 its
 address by DHCP, pings the gateway and fetches 300 KB from the host
 through it. It passes with wm on e1000, e1000e and igb, with pcn on
-pcnet, and with wm under the IOMMU (the driver confined to its own
+pcnet, with re on QEMU's rtl8139 (an 8139C+, which NetBSD's re drives,
+as it does the 8168/8111 on most boards), and with wm under the IOMMU (the driver confined to its own
 memory), as root or as a plain user under seccomp (`-u 150`). It is in
 regress when drivers/build/rumpnic was built.
 
@@ -123,6 +139,9 @@ In the live image (docs/live.md) every network card no kernel driver
 took goes to the gate at boot (gibux-gate-nics, through sysfs:
 `driver_override` and `drivers_probe`, as Linux binds vfio-pci) and init
 runs rumpnic for it. rumpnictest's `BIND=1` checks that route.
+
+`rge` (RealTek 8125/8126 2.5 GbE) and `igc` (Intel I225/I226) are
+linked in but untested: QEMU emulates neither. They are for real boxes.
 
 Not yet: built by pxx (ticket 0011's work list); vioif; MSI-X and
 several queues (rump's PCI has one interrupt).

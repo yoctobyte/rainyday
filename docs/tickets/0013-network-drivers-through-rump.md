@@ -62,7 +62,10 @@ gcc and pxx; in regress.
    while down, as Linux; tuntest checks it). In the live image: cards
    no kernel driver took are gated after boot (sysfs `driver_override`
    and `drivers_probe`, new in the kernel), init runs rumpnic for them,
-   and DHCP follows. Open: the
+   and DHCP follows. Also `re` (QEMU's rtl8139 is an 8139C+; on real
+   boards the 8168/8111), and `rge` and `igc`, linked in but untested
+   (QEMU has neither): rump components of ours, as NetBSD has none
+   (drivers/rumpnic/components). Open: the
    pxx build, vioif (NetBSD-current's virtio lacks PRIuBUSSIZE in rump).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`
