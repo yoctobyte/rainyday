@@ -1,11 +1,12 @@
 /* xhci: a small xHCI host controller driver for a userland process, on a
    PCI device from vfiodev: the controller, its root hub's ports, control
-   transfers and interrupt-IN endpoints, hubs (up to five deep). Enough for
-   keyboards, mice and tablets (no bulk or isochronous yet). */
+   transfers, interrupt-IN endpoints, bulk endpoints (one transfer at a
+   time, waited for), hubs (up to five deep). Enough for keyboards, mice,
+   tablets and USB storage (no isochronous). */
 #ifndef XHCI_H
 #define XHCI_H
 
-#include "../lib/vfiodev.h"
+#include "vfiodev.h"
 #include <stdint.h>
 
 struct xhci;
@@ -35,5 +36,14 @@ int usbdev_control(struct usbdev *u, int type, int req, int value, int index, vo
 int usbdev_string(struct usbdev *u, int index, char *out, int n);   /* ASCII */
 /* start polling interrupt-IN endpoint ep (its descriptor); reports go to ops->report */
 int usbdev_interrupt_in(struct usbdev *u, const uint8_t *ep_desc);
+int usbdev_speed(struct usbdev *u);     /* 1 full, 2 low, 3 high, 4+ super */
+
+/* a bulk endpoint (its descriptor; the SuperSpeed companion after it, or 0) */
+int usbdev_bulk_open(struct usbdev *u, const uint8_t *ep_desc, const uint8_t *companion);
+/* one transfer of up to 64 KiB on bulk endpoint addr (bit 7: IN), waiting
+   up to ms: the bytes moved, or -1 (*stalled: the endpoint halted) */
+int usbdev_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *stalled);
+/* a halted bulk endpoint going again: the controller's side and the device's */
+int usbdev_clear_halt(struct usbdev *u, int addr);
 
 #endif

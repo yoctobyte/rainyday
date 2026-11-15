@@ -77,15 +77,29 @@ struct socket *unix_new(int type)
     return s;
 }
 
+void urights_free(struct urights *r)
+{
+    while (r) {
+        struct urights *next = r->next;
+        for (int i = 0; i < r->n; i++)
+            file_close(r->f[i]);
+        kfree(r);
+        r = next;
+    }
+}
+
 static void drop_queue(struct socket *s)
 {
     while (s->rq_head) {
         struct dgram *d = s->rq_head;
         s->rq_head = d->next;
+        urights_free(d->rights);
         kfree(d);
     }
     s->rq_tail = 0;
     s->rq_count = 0;
+    urights_free(s->rights);
+    s->rights = 0;
 }
 
 void unix_close(struct socket *s)
@@ -379,7 +393,11 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
     return (long)done;
 }
 
-static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+/* a read gives the descriptors sent with its first byte, and stops short
+   of bytes sent with others (as Linux's does); a plain read (rp 0) drops
+   those it passes */
+static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
+                        struct urights **rp)
 {
     while (s->rhead == s->rtail) {
         if (s->peer_gone || s->shut_rd || !s->peer)
@@ -391,17 +409,47 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
     }
     uint64_t avail = s->rtail - s->rhead;
     uint64_t k = n < avail ? n : avail;
+    struct urights *r = s->rights;
+    if (r && r->at == s->rhead && !peek && rp) {
+        s->rights = r->next;
+        r->next = 0;
+        *rp = r;
+        r = s->rights;
+    } else if (r && r->at == s->rhead) {
+        r = r->next;                    /* (peeked, or dropped below) */
+    }
+    if (r && r->at > s->rhead && r->at - s->rhead < k)
+        k = r->at - s->rhead;
     for (uint64_t i = 0; i < k; i++)
         buf[i] = s->ring[(s->rhead + i) % URING];
     if (!peek) {
         s->rhead += k;
+        while (s->rights && s->rights->at < s->rhead) {     /* passed by a plain read */
+            struct urights *gone = s->rights;
+            s->rights = gone->next;
+            gone->next = 0;
+            urights_free(gone);
+        }
         poke(s);                        /* room for the writer, who sleeps on us */
     }
     return (long)k;
 }
 
+static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint64_t n,
+                      int nonblock, struct urights *r);
+
+/* (r goes with the datagram, or is let go) */
 static long msg_send(struct socket *s, struct socket *to, const char *buf, uint64_t n,
-                     int nonblock)
+                     int nonblock, struct urights *r)
+{
+    long e = msg_queue(s, to, buf, n, nonblock, r);
+    if (e < 0)
+        urights_free(r);
+    return e;
+}
+
+static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint64_t n,
+                      int nonblock, struct urights *r)
 {
     if (n > 65536)
         return -EMSGSIZE;
@@ -431,6 +479,7 @@ static long msg_send(struct socket *s, struct socket *to, const char *buf, uint6
     d->sport = 0;
     d->len = (uint16_t)(n > 0xFFFF ? 0xFFFF : n);
     d->from = s;
+    d->rights = r;
     memcpy(d->data, buf, d->len);
     if (to->rq_tail)
         to->rq_tail->next = d;
@@ -442,7 +491,8 @@ static long msg_send(struct socket *s, struct socket *to, const char *buf, uint6
     return (long)n;
 }
 
-static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
+static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek,
+                     struct urights **rp)
 {
     while (!s->rq_head) {
         if (s->shut_rd || (s->type != SOCK_DGRAM && (s->peer_gone || !s->peer)))
@@ -460,19 +510,62 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
         if (!s->rq_head)
             s->rq_tail = 0;
         s->rq_count--;
+        if (rp)
+            *rp = d->rights;
+        else
+            urights_free(d->rights);
         kfree(d);
         poke(s);
     }
     return (long)k;
 }
 
+/* a stream: the descriptors queued where these bytes will start, before
+   any of them can be read; nothing sent, they go again */
+static long stream_send_rights(struct socket *s, const char *buf, uint64_t n, int nonblock,
+                               struct urights *r)
+{
+    struct socket *p = s->peer;
+    if (!p || !n) {
+        urights_free(r);
+        return p ? 0 : stream_send(s, buf, n, nonblock);
+    }
+    r->at = p->rtail;
+    r->next = 0;
+    struct urights **pp = &p->rights;
+    while (*pp)
+        pp = &(*pp)->next;
+    *pp = r;
+    long done = stream_send(s, buf, n, nonblock);
+    if (done <= 0 && s->peer == p) {
+        for (pp = &p->rights; *pp; pp = &(*pp)->next)
+            if (*pp == r) {
+                *pp = r->next;
+                r->next = 0;
+                urights_free(r);
+                break;
+            }
+    }
+    return done;
+}
+
 /* send to the connected peer, or (datagrams) to the named socket */
 long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
                uint64_t alen)
 {
+    return unix_sendmsg(s, buf, n, nonblock, addr, alen, 0);
+}
+
+long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
+                  uint64_t alen, struct urights *rights)
+{
     if (is_stream(s)) {
-        if (!s->connected)
+        if (!s->connected) {
+            urights_free(rights);
             return -ENOTCONN;
+        }
+        if (rights)
+            return stream_send_rights(s, buf, n, nonblock, rights);
         return stream_send(s, buf, n, nonblock);
     }
     struct socket *to = s->peer;
@@ -480,25 +573,34 @@ long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint
         char name[UNIX_PATH + 1];
         uint32_t nlen;
         int r = get_name(addr, alen, name, &nlen);
-        if (r < 0)
+        int err = r;
+        if (r >= 0 && !(to = find_name(name, nlen, &err)))
+            r = err;
+        else if (r >= 0 && to->type != SOCK_DGRAM)
+            r = -EPROTOTYPE;
+        if (r < 0) {
+            urights_free(rights);
             return r;
-        int err;
-        to = find_name(name, nlen, &err);
-        if (!to)
-            return err;
-        if (to->type != SOCK_DGRAM)
-            return -EPROTOTYPE;
+        }
     } else if (!s->connected) {
+        urights_free(rights);
         return s->type == SOCK_DGRAM ? -EDESTADDRREQ : -ENOTCONN;
     }
-    return msg_send(s, to, buf, n, nonblock);
+    return msg_send(s, to, buf, n, nonblock, rights);
 }
 
 long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
 {
+    return unix_recvmsg(s, buf, n, nonblock, peek, 0);
+}
+
+long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **rp)
+{
+    if (rp)
+        *rp = 0;
     if (is_stream(s))
-        return stream_recv(s, buf, n, nonblock, peek);
-    return msg_recv(s, buf, n, nonblock, peek);
+        return stream_recv(s, buf, n, nonblock, peek, rp);
+    return msg_recv(s, buf, n, nonblock, peek, rp);
 }
 
 int unix_poll(struct socket *s)

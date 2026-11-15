@@ -245,6 +245,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     vfio_init();                        /* what the drivers above were kept from */
     vfio_make_nodes();
     loop_init();
+    nbd_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */
     if (opt_root && mount_root(opt_root, opt_ro) < 0)
         panic("cannot mount the root filesystem");

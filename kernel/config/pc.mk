@@ -6,6 +6,7 @@ CONFIG_PCI      := y    # PCI devices (needed by AHCI, NVMe, e1000; virtio uses 
 CONFIG_VIRTIO   := y    # virtio disks and network (PCI and MMIO transports)
 CONFIG_AHCI     := y    # SATA disks
 CONFIG_NVME     := y    # NVMe disks
+CONFIG_NBD      := y    # network block devices (/dev/nbdN): disks served by a process (USB storage)
 CONFIG_E1000    := y    # Intel e1000/e1000e network
 CONFIG_SECCOMP  := y    # seccomp(2), PR_SET_SECCOMP
 CONFIG_FB       := y    # /dev/fb0 over the boot framebuffer

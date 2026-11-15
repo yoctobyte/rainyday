@@ -81,6 +81,8 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     long lr = loop_ioctl(d, req, arg);
     if (lr != -ENOTTY)
         return lr;
+    if ((lr = nbd_ioctl(d, req, arg)) != -ENOTTY)
+        return lr;
     uint64_t size = blkdev_size(d);
     if (req != BLKFLSBUF && req != BLKRRPART && !uvm_range_ok(current, arg, req == HDIO_GETGEO ? 16 : 8))
         return -EFAULT;

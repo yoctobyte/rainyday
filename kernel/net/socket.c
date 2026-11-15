@@ -702,6 +702,98 @@ struct msghdr_k {
     int32_t flags, pad2;
 };
 
+#define SOL_SOCKET_K 1
+#define SCM_RIGHTS_K 1
+#define SCM_MAX_FD   253                /* (Linux's limit per message) */
+#define MSG_CTRUNC_K 0x08
+#define MSG_CMSG_CLOEXEC_K 0x40000000
+
+/* sendmsg's control messages: the descriptors of an SCM_RIGHTS, held
+   (*out; 0: none); others are ignored */
+static long take_rights(const struct msghdr_k *m, struct urights **out)
+{
+    *out = 0;
+    if (!m->control || m->controllen < 16)
+        return 0;
+    if (m->controllen > 4096 || !uvm_range_ok(current, m->control, m->controllen))
+        return -EFAULT;
+    const uint8_t *c = (const uint8_t *)m->control;
+    for (uint64_t at = 0; at + 16 <= m->controllen;) {
+        uint64_t len;
+        int32_t level, type;
+        memcpy(&len, c + at, 8);
+        memcpy(&level, c + at + 8, 4);
+        memcpy(&type, c + at + 12, 4);
+        if (len < 16 || len > m->controllen - at)
+            return -EINVAL;
+        if (level == SOL_SOCKET_K && type == SCM_RIGHTS_K) {
+            int n = (int)((len - 16) / 4);
+            if (n > SCM_MAX_FD || *out)
+                return -EINVAL;
+            struct urights *r = kmalloc(sizeof *r + (size_t)n * sizeof(struct file *));
+            if (!r)
+                return -ENOMEM;
+            r->next = 0;
+            r->at = 0;
+            r->n = 0;
+            for (int i = 0; i < n; i++) {
+                int32_t fd;
+                memcpy(&fd, c + at + 16 + 4 * i, 4);
+                struct file *f = fd_get_raw(fd);
+                if (!f) {
+                    urights_free(r);
+                    return -EBADF;
+                }
+                f->refs++;
+                r->f[r->n++] = f;
+            }
+            *out = r;
+        }
+        at += (len + 7) & ~7ull;
+    }
+    return 0;
+}
+
+/* recvmsg: the descriptors that came, new in this process, as one
+   SCM_RIGHTS message in the control buffer (what does not fit is closed:
+   MSG_CTRUNC) */
+static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, int flags)
+{
+    int fit = room >= 16 ? (int)((room - 16) / 4) : 0;
+    if (fit > r->n)
+        fit = r->n;
+    if (fit && !uvm_range_ok(current, m->control, 16 + 4 * (uint64_t)fit))
+        fit = 0;
+    int k = 0;
+    int32_t fds[SCM_MAX_FD];
+    for (int i = 0; i < r->n; i++) {
+        int fd = i < fit ? fd_install(r->f[i], 0, flags & MSG_CMSG_CLOEXEC_K) : -1;
+        if (fd >= 0) {
+            fds[k++] = fd;
+            r->f[i] = 0;                /* (the descriptor holds it now) */
+        }
+    }
+    if (k < r->n)
+        m->flags |= MSG_CTRUNC_K;
+    if (k) {
+        uint8_t *c = (uint8_t *)m->control;
+        uint64_t len = 16 + 4 * (uint64_t)k;
+        int32_t level = SOL_SOCKET_K, type = SCM_RIGHTS_K;
+        memcpy(c, &len, 8);
+        memcpy(c + 8, &level, 4);
+        memcpy(c + 12, &type, 4);
+        memcpy(c + 16, fds, 4 * (size_t)k);
+        uint64_t space = (len + 7) & ~7ull;
+        m->controllen = space < room ? space : room;
+    }
+    int n = 0;
+    for (int i = 0; i < r->n; i++)
+        if (r->f[i])
+            r->f[n++] = r->f[i];
+    r->n = n;
+    urights_free(r);
+}
+
 /* sendmsg/recvmsg: one datagram from or into the gathered iovecs */
 long sys_msg(long fd, unsigned long msg, int flags, int recv)
 {
@@ -732,8 +824,9 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         memset(&from, 0, sizeof from);
         from.src = s->rip;
         from.sport = s->rport;
+        struct urights *rights = 0;
         if (s->domain == AF_UNIX)
-            r = unix_recv(s, tmp, total, nb, flags & MSG_PEEK);
+            r = unix_recvmsg(s, tmp, total, nb, flags & MSG_PEEK, &rights);
         else if (s->type == SOCK_STREAM)
             r = tcp_recv(s, tmp, total, nb, flags & MSG_PEEK);
         else
@@ -781,6 +874,8 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         uint64_t room = m->controllen;
         m->controllen = 0;
         m->flags = r > 0 && (uint64_t)r > total ? MSG_TRUNC : 0;
+        if (rights)
+            give_rights(m, m->control ? room : 0, rights, flags);
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
             /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
             if (room >= 40 && uvm_range_ok(current, m->control, 40)) {
@@ -822,8 +917,13 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             return err;
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
+        struct urights *rights = 0;
+        if (s->domain == AF_UNIX && (r = take_rights(m, &rights)) < 0) {
+            kfree(tmp);
+            return r;
+        }
         if (s->domain == AF_UNIX) {
-            r = unix_send(s, tmp, total, nb, m->name, m->namelen);
+            r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
         } else if (s->domain == AF_NETLINK) {
             r = nl_send(s, tmp, total);
         } else if (s->domain == AF_PACKET) {

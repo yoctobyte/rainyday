@@ -17,7 +17,7 @@
 #include "../lib/uinputdev.h"
 #include "../lib/vfiodev.h"
 #include "hid.h"
-#include "xhci.h"
+#include "../lib/xhci.h"
 #include <dirent.h>
 #include <grp.h>
 #include <linux/audit.h>

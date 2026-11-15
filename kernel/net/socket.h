@@ -24,8 +24,19 @@ struct sockaddr_in_k {
     uint8_t zero[8];
 };
 
+/* AF_UNIX: descriptors in flight (SCM_RIGHTS), the files held until the
+   receiver takes them; on a stream, at the byte offset their send began */
+struct file;
+struct urights {
+    struct urights *next;
+    uint64_t at;
+    int n;
+    struct file *f[];
+};
+
 struct dgram {
     struct dgram *next;
+    struct urights *rights;     /* AF_UNIX: what came with it (else unused) */
     uint32_t src;               /* host order */
     uint16_t sport;
     uint16_t len;
@@ -63,6 +74,7 @@ struct socket {
     uint32_t peer_uid, peer_gid, owner_uid, owner_gid;
     char *ring;                 /* stream: bytes for us to read */
     uint64_t rhead, rtail;
+    struct urights *rights;     /* stream: descriptors sent with them, by offset */
     struct socket *acc_head, *acc_tail, *acc_next;  /* connections to accept */
     struct inode *uinode;       /* bound to this socket file */
     char uname[109];            /* the bound name (abstract: starts with NUL) */
@@ -124,6 +136,12 @@ long unix_getname(struct socket *s, uint64_t addr, uint64_t lenp, int peer);
 long unix_send(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
                uint64_t alen);
 long unix_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
+/* the same, with descriptors (sendmsg/recvmsg): send takes r (0: none) in
+   every case; recv gives what came with the bytes read (*r, or 0) */
+long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, uint64_t addr,
+                  uint64_t alen, struct urights *r);
+long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **r);
+void urights_free(struct urights *r);
 int unix_poll(struct socket *s);
 void unix_shutdown(struct socket *s, int how);
 

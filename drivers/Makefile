@@ -8,8 +8,8 @@ CFLAGS ?= -O2 -Wall -Wextra
 UAPI := -I../include/uapi
 LDFLAGS ?= -static -pthread
 
-USBHID_SRC := usbhid/usbhid.c usbhid/xhci.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c
-USBHID_HDR := usbhid/xhci.h usbhid/hid.h lib/vfiodev.h lib/uinputdev.h
+USBHID_SRC := usbhid/usbhid.c lib/xhci.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c
+USBHID_HDR := lib/xhci.h usbhid/hid.h lib/vfiodev.h lib/uinputdev.h
 TEST_SRC   := lib/vfiodev_test.c lib/vfiodev.c
 
 ifdef PXX

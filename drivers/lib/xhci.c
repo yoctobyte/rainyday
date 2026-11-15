@@ -19,10 +19,12 @@
 enum {
     TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_LINK = 6,
     TRB_ENABLE_SLOT = 9, TRB_DISABLE_SLOT = 10, TRB_ADDRESS = 11, TRB_CONFIGURE_EP = 12,
-    TRB_EVALUATE = 13, TRB_TRANSFER_EVENT = 32, TRB_COMMAND_DONE = 33, TRB_PORT_CHANGE = 34,
+    TRB_EVALUATE = 13, TRB_RESET_EP = 14, TRB_STOP_EP = 15, TRB_SET_DEQUEUE = 16, TRB_TRANSFER_EVENT = 32, TRB_COMMAND_DONE = 33, TRB_PORT_CHANGE = 34,
 };
 #define CC_SUCCESS 1
+#define CC_STALL 6
 #define CC_SHORT 13
+#define BULK_BUF 65536                  /* a bulk transfer's bounce buffer: one TRB's worth */
 
 struct ring {
     volatile uint32_t *trb;
@@ -34,7 +36,11 @@ struct endpoint {
     struct ring ring;
     uint8_t *buf;
     uint64_t buf_bus;
+    int buf_size;
     int len, live;
+    int bulk;                           /* a bulk endpoint: transfers wait for their own event */
+    uint64_t want;                      /* (bulk) the TRB whose event ends the transfer */
+    int done, code, residual;
 };
 
 struct usbdev {
@@ -179,6 +185,15 @@ static void handle_event(struct xhci *x, volatile uint32_t *e)
             return;
         }
         struct endpoint *p = &u->ep[dci];
+        if (p->bulk) {
+            uint64_t at = (uint64_t)e[0] | (uint64_t)e[1] << 32;
+            if (at == p->want && !p->done) {
+                p->done = 1;
+                p->code = code;
+                p->residual = (int)(e[2] & 0xFFFFFF);
+            }
+            return;
+        }
         if (!p->live)
             return;
         if (code == CC_SUCCESS || code == CC_SHORT) {
@@ -322,6 +337,33 @@ static int ep_interval(struct usbdev *u, int b_interval)
     return v < 3 && u->speed < 3 ? 3 : v > 15 ? 15 : v < 0 ? 0 : v;
 }
 
+/* add endpoint dci (its ring made) to the device's configuration: its
+   context's words 0, 1 and 4 */
+static int ep_configure(struct usbdev *u, int dci, uint32_t c0, uint32_t c1, uint32_t c4)
+{
+    struct xhci *x = u->x;
+    struct endpoint *p = &u->ep[dci];
+    if (dci > u->max_dci)
+        u->max_dci = dci;
+    memset(u->in_ctx, 0, (size_t)x->csz * 33);
+    in_ctrl(u)[1] = 1u << dci | 1;      /* add: the slot and this endpoint */
+    memcpy((void *)in_slot(u), u->out_ctx, (size_t)x->csz);
+    in_slot(u)[0] = (in_slot(u)[0] & ~(31u << 27)) | (uint32_t)u->max_dci << 27;
+    if (u->hub_ports) {                 /* a hub: the controller schedules through it */
+        in_slot(u)[0] |= 1u << 26;
+        in_slot(u)[1] = (in_slot(u)[1] & 0x00FFFFFFu) | (uint32_t)u->hub_ports << 24;
+        if (u->speed == 3)
+            in_slot(u)[2] = (in_slot(u)[2] & ~(3u << 16)) | (uint32_t)u->hub_tt << 16;
+    }
+    volatile uint32_t *c = in_ep(u, dci);
+    c[0] = c0;
+    c[1] = c1;
+    c[2] = (uint32_t)p->ring.bus | 1;
+    c[3] = (uint32_t)(p->ring.bus >> 32);
+    c[4] = c4;
+    return command(x, u->in_bus, TRB_CONFIGURE_EP << 10 | (uint32_t)u->slot << 24);
+}
+
 int usbdev_interrupt_in(struct usbdev *u, const uint8_t *epd)
 {
     struct xhci *x = u->x;
@@ -336,32 +378,107 @@ int usbdev_interrupt_in(struct usbdev *u, const uint8_t *epd)
         return -1;
     if (!p->buf && !(p->buf = vfiodev_dma_alloc(x->d, 1024, 64, 0, &p->buf_bus)))
         return -1;
+    p->buf_size = 1024;
     p->len = mps < 1024 ? mps : 1024;
-    if (dci > u->max_dci)
-        u->max_dci = dci;
-    memset(u->in_ctx, 0, (size_t)x->csz * 33);
-    in_ctrl(u)[1] = 1u << dci | 1;      /* add: the slot and this endpoint */
-    memcpy((void *)in_slot(u), u->out_ctx, (size_t)x->csz);
-    in_slot(u)[0] = (in_slot(u)[0] & ~(31u << 27)) | (uint32_t)u->max_dci << 27;
-    if (u->hub_ports) {                 /* a hub: the controller schedules through it */
-        in_slot(u)[0] |= 1u << 26;
-        in_slot(u)[1] = (in_slot(u)[1] & 0x00FFFFFFu) | (uint32_t)u->hub_ports << 24;
-        if (u->speed == 3)
-            in_slot(u)[2] = (in_slot(u)[2] & ~(3u << 16)) | (uint32_t)u->hub_tt << 16;
-    }
-    volatile uint32_t *c = in_ep(u, dci);
-    c[0] = (uint32_t)ep_interval(u, epd[6]) << 16;
-    c[1] = 3u << 1 | 7u << 3 | (uint32_t)mps << 16;   /* 3 errors, interrupt IN */
-    c[2] = (uint32_t)p->ring.bus | 1;
-    c[3] = (uint32_t)(p->ring.bus >> 32);
-    c[4] = (uint32_t)mps | (uint32_t)mps << 16;        /* average TRB length, max ESIT payload */
-    if (command(x, u->in_bus, TRB_CONFIGURE_EP << 10 | (uint32_t)u->slot << 24) < 0)
+    /* 3 errors, interrupt IN; average TRB length and max ESIT payload: a packet */
+    if (ep_configure(u, dci, (uint32_t)ep_interval(u, epd[6]) << 16, 3u << 1 | 7u << 3 | (uint32_t)mps << 16,
+                     (uint32_t)mps | (uint32_t)mps << 16) < 0)
         return -1;
     p->live = 1;
     ring_put(&p->ring, p->buf_bus, (uint32_t)p->len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
     ring_doorbell(x, u->slot, dci);
     return 0;
 }
+
+/* ---- bulk endpoints: one transfer at a time, waited for ---- */
+
+static int bulk_dci(struct usbdev *u, int addr)
+{
+    int dci = 2 * (addr & 15) + (addr & 0x80 ? 1 : 0);
+    return dci >= 2 && dci < 32 && u->ep[dci].bulk ? dci : -1;
+}
+
+int usbdev_bulk_open(struct usbdev *u, const uint8_t *epd, const uint8_t *companion)
+{
+    struct xhci *x = u->x;
+    int addr = epd[2], mps = (epd[4] | epd[5] << 8) & 0x7FF;
+    if ((epd[3] & 3) != 2 || !mps || !(addr & 15))
+        return -1;
+    int dci = 2 * (addr & 15) + (addr & 0x80 ? 1 : 0);
+    struct endpoint *p = &u->ep[dci];
+    if (p->bulk)
+        return 0;
+    if (!p->ring.trb && ring_new(x, &p->ring) < 0)
+        return -1;
+    if (!p->buf && !(p->buf = vfiodev_dma_alloc(x->d, BULK_BUF, BULK_BUF, 0, &p->buf_bus)))
+        return -1;
+    p->buf_size = BULK_BUF;
+    int burst = companion && companion[1] == 0x30 && u->speed >= 4 ? companion[2] : 0;
+    uint32_t type = addr & 0x80 ? 6u : 2u;             /* bulk IN, bulk OUT */
+    if (ep_configure(u, dci, 0, 3u << 1 | type << 3 | (uint32_t)burst << 8 | (uint32_t)mps << 16, 3072) < 0)
+        return -1;
+    p->bulk = 1;
+    return 0;
+}
+
+/* the endpoint's ring after a stall (reset) or a timeout (stopped): the
+   controller's dequeue pointer moved to where the next TRB goes */
+static int ep_restart(struct usbdev *u, int dci, int stalled)
+{
+    struct xhci *x = u->x;
+    struct ring *r = &u->ep[dci].ring;
+    uint32_t which = (uint32_t)u->slot << 24 | (uint32_t)dci << 16;
+    if (command(x, 0, (stalled ? TRB_RESET_EP : TRB_STOP_EP) << 10 | which) < 0 && stalled)
+        return -1;
+    return command(x, (r->bus + 16 * (uint64_t)r->idx) | (uint64_t)r->cycle, TRB_SET_DEQUEUE << 10 | which);
+}
+
+int usbdev_clear_halt(struct usbdev *u, int addr)
+{
+    int dci = bulk_dci(u, addr);
+    if (dci < 0)
+        return -1;
+    int r = ep_restart(u, dci, 1);
+    if (usbdev_control(u, 0x02, 1, 0, addr, 0, 0) < 0)  /* CLEAR_FEATURE(ENDPOINT_HALT) */
+        r = -1;
+    return r;
+}
+
+int usbdev_bulk(struct usbdev *u, int addr, void *buf, int len, int ms, int *stalled)
+{
+    struct xhci *x = u->x;
+    int dci = bulk_dci(u, addr);
+    *stalled = 0;
+    if (dci < 0 || len < 0 || len > BULK_BUF || x->dead)
+        return -1;
+    struct endpoint *p = &u->ep[dci];
+    int in = addr & 0x80;
+    if (!in && len)
+        memcpy(p->buf, buf, (size_t)len);
+    p->done = 0;
+    p->want = ring_put(&p->ring, p->buf_bus, (uint32_t)len, TRB_NORMAL << 10 | 1 << 5 | (in ? 1 << 2 : 0));
+    ring_doorbell(x, u->slot, dci);
+    for (int t = 0; t < ms && !p->done; t += 10)
+        if (pump(x, 10) < 0)
+            return -1;
+    if (!p->done) {
+        ep_restart(u, dci, 0);          /* (the TD abandoned) */
+        p->want = 0;
+        return -1;
+    }
+    if (p->code == CC_STALL) {
+        *stalled = 1;
+        return -1;
+    }
+    if (p->code != CC_SUCCESS && p->code != CC_SHORT)
+        return -1;
+    int got = len - p->residual;
+    if (in && got > 0)
+        memcpy(buf, p->buf, (size_t)got);
+    return got;
+}
+
+int usbdev_speed(struct usbdev *u) { return u->speed; }
 
 static void dev_free(struct xhci *x, struct usbdev *u)
 {
@@ -385,7 +502,7 @@ static void dev_free(struct xhci *x, struct usbdev *u)
     for (int i = 0; i < 32; i++) {
         ring_free(x, &u->ep[i].ring);
         if (u->ep[i].buf)
-            vfiodev_dma_free(x->d, u->ep[i].buf, 1024);
+            vfiodev_dma_free(x->d, u->ep[i].buf, (size_t)u->ep[i].buf_size);
     }
     if (u->in_ctx)
         vfiodev_dma_free(x->d, u->in_ctx, 4096);

@@ -11,7 +11,7 @@ kernel=$(realpath "$1"); shift
 quick="timextest pivottest mqtest seccomptest captest ptracetest misctest splicetest pidtest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
-fcaptest acltest nstest mnttest looptest newmnttest pidnstest smptest inputtest fbtest vfiotest"
+fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest"
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || read -r -a tests <<< "$(echo $quick)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-units.XXXXXX")

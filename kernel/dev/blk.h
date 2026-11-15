@@ -61,6 +61,17 @@ long loop_ctl_ioctl(uint64_t req, uint64_t arg);                  /* /dev/loop-c
 void loop_open(struct blkdev *d, int delta);    /* a descriptor of it opened (1) or closed (-1) */
 void loop_released(struct blkdev *d);           /* unmounted: autoclear */
 const char *loop_backing(struct blkdev *d);     /* its file's name, or 0 */
+#ifdef CONFIG_NBD
+void nbd_init(void);                            /* nbd0 .. nbd3, empty (dev/nbd.c) */
+long nbd_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);      /* -ENOTTY: not an nbd's */
+#else
+static inline void nbd_init(void) {}
+static inline long nbd_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
+{
+    (void)d, (void)req, (void)arg;
+    return -25;                         /* -ENOTTY: not an nbd's */
+}
+#endif
 
 /* the cache: blocks of each device's size (a power of two, 512..4096),
    pinned while held */
