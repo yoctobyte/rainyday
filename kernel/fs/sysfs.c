@@ -4,8 +4,11 @@
    /sys/class/<class>, /sys/block and /sys/dev/{block,char}/MAJ:MIN; the
    network interfaces with their address, MTU, state and counters; the
    disk's size; the one CPU; the PCI functions (/sys/bus/pci/devices, what
-   lspci reads: ids, class, and the driver that took each). Read-only;
-   values that change are made when read. */
+   lspci reads: ids, class, and the driver that took each). Read-only,
+   but for giving a PCI device no driver took to the gate after boot, as
+   Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
+   or bus/pci/drivers/vfio-pci/bind. Values that change are made when
+   read. */
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"
@@ -17,6 +20,7 @@
 #include "../errno.h"
 #include "../dev/blk.h"
 #include "../dev/pci.h"
+#include "../dev/vfio.h"
 #include "../net/net.h"
 #include "asm/rtc.h"
 #include "asm/smp.h"
@@ -325,6 +329,111 @@ static long gen_pci(struct inode *ip, char *buf, size_t n)
     return k < (int)n ? k : (long)n;
 }
 
+/* driver_override: the driver a device may be given to (only vfio-pci
+   is ever given one after boot); by the device's place in bus order */
+#define NOVERRIDE 16
+static struct { int i; char drv[32]; } overrides[NOVERRIDE];
+
+static char *override_of(int i, int make)
+{
+    for (int k = 0; k < NOVERRIDE; k++)
+        if (overrides[k].drv[0] && overrides[k].i == i)
+            return overrides[k].drv;
+    for (int k = 0; make && k < NOVERRIDE; k++)
+        if (!overrides[k].drv[0]) {
+            overrides[k].i = i;
+            return overrides[k].drv;
+        }
+    return 0;
+}
+
+/* a short text file's read at off */
+static long text_at(const char *t, uint64_t off, void *buf, uint64_t n)
+{
+    uint64_t len = strlen(t);
+    if (off >= len)
+        return 0;
+    uint64_t k = len - off < n ? len - off : n;
+    memcpy(buf, t + off, k);
+    return (long)k;
+}
+
+/* what was written, without its newline, if it fits in out */
+static int written(const void *buf, uint64_t n, char *out, size_t size)
+{
+    if (n && ((const char *)buf)[n - 1] == '\n')
+        n--;
+    if (n >= size)
+        return -EINVAL;
+    memcpy(out, buf, n);
+    out[n] = 0;
+    return 0;
+}
+
+static long pci_override(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    char *o = override_of(ip->arg, 0);
+    if (!write) {
+        char t[40];
+        ksnprintf(t, sizeof t, "%s\n", o ? o : "(null)");
+        return text_at(t, off, buf, n);
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[32];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0)
+        return -EINVAL;
+    if (!want[0]) {
+        if (o)
+            o[0] = 0;                   /* (cleared) */
+        return (long)n;
+    }
+    if (!o && !(o = override_of(ip->arg, 1)))
+        return -ENOMEM;
+    memcpy(o, want, sizeof want);
+    return (long)n;
+}
+
+/* a slot written (drivers_probe, bind): the device there given to the
+   gate when its driver_override says vfio-pci; probe (arg 0) passes over
+   one that says nothing, bind (arg 1) refuses it */
+static long pci_bind(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    if (!write)
+        return -EINVAL;
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[32];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0)
+        return -EINVAL;
+    struct pci_dev d;
+    for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++) {
+        char slot[16];
+        ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
+        if (strcmp(slot, want) != 0)
+            continue;
+        const char *o = override_of(i, 0);
+        if (!o || strcmp(o, "vfio-pci") != 0)
+            return ip->arg ? -ENODEV : (long)n;   /* (no kernel driver probes after boot) */
+        const char *drv = pci_driver(&d);
+        if (drv)
+            return ip->arg || strcmp(drv, "vfio-pci") != 0 ? -EBUSY : (long)n;
+        long r = vfio_bind(&d);
+        return r < 0 ? r : (long)n;
+    }
+    return -ENODEV;
+}
+
+static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint64_t, void *, uint64_t, int),
+                    int arg)
+{
+    struct inode *ip;
+    if (fs_create(fs_ipath(sysroot), path, S_IFREG | (uint32_t)mode, &ip) < 0 && !ip)
+        return;
+    ip->rw = rw;
+    ip->arg = arg;
+}
+
 static void pci_functions(void)
 {
     static const char *const files[PCI_FILES] = { "uevent", "vendor", "device", "class", "subsystem_vendor",
@@ -340,10 +449,15 @@ static void pci_functions(void)
             ksnprintf(p, sizeof p, "%s/%s", dir, files[k]);
             gen_file(p, gen_pci, i * 8 + k);
         }
+        ksnprintf(p, sizeof p, "%s/driver_override", dir);
+        rw_file(p, 0644, pci_override, i);
         ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
         ksnprintf(t, sizeof t, "../../../%s", dir);
         mklink(p, t);
     }
+    rw_file("bus/pci/drivers_probe", 0200, pci_bind, 0);
+    mkdirs("bus/pci/drivers/vfio-pci");
+    rw_file("bus/pci/drivers/vfio-pci/bind", 0200, pci_bind, 1);
 }
 
 /* node0/meminfo: the node is all the memory there is */

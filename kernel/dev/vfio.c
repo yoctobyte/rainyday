@@ -138,11 +138,11 @@ static void vbar_reset(struct gate *g)
         g->vbar[i] = g->vbar_mask[i] ? pci_read32(&g->pci, (uint8_t)(0x10 + 4 * i)) : 0;
 }
 
-void vfio_init(void)
+/* a device kept for the gate: its BARs, interrupts, and quiet until owned */
+static void gate_add(const struct pci_dev *dp)
 {
-    struct pci_dev d;
-    mmu = iommu_present();
-    while (ngates < NGATE && pci_find_reserved(ngates, &d) == 0) {
+    struct pci_dev d = *dp;
+    {
         struct gate *g = &gates[ngates];
         g->pci = d;
         g->num = ngates++;
@@ -189,22 +189,51 @@ void vfio_init(void)
     }
 }
 
-void vfio_make_nodes(void)
+void vfio_init(void)
+{
+    struct pci_dev d;
+    mmu = iommu_present();
+    while (ngates < NGATE && pci_find_reserved(ngates, &d) == 0)
+        gate_add(&d);
+}
+
+/* /dev/vfio and /dev/vfio/vfio (once), and gate i's group: /dev/vfio/N,
+   or noiommu-N */
+static void make_node(int i)
 {
     struct inode *ip, *dev = mount_devroot();
-    if (!ngates)
-        return;
-    fs_create(fs_ipath(dev), "vfio", S_IFDIR | 0755, &ip);
-    fs_mknod(fs_ipath(dev), "vfio/vfio", S_IFCHR | 0666, DEV_VFIO);
+    if (fs_lookup(fs_ipath(dev), "vfio", &ip) < 0) {
+        fs_create(fs_ipath(dev), "vfio", S_IFDIR | 0755, &ip);
+        fs_mknod(fs_ipath(dev), "vfio/vfio", S_IFCHR | 0666, DEV_VFIO);
+    }
     if (!mmu && !noiommu_ok)
         return;
-    for (int i = 0; i < ngates; i++) {  /* /dev/vfio/N, or noiommu-N */
-        char path[32] = "vfio/noiommu-";
-        int at = mmu ? 5 : 13;
-        path[at] = (char)('0' + i);
-        path[at + 1] = 0;
-        fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i));
-    }
+    char path[32] = "vfio/noiommu-";
+    int at = mmu ? 5 : 13;
+    path[at] = (char)('0' + i);
+    path[at + 1] = 0;
+    fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i));
+}
+
+void vfio_make_nodes(void)
+{
+    for (int i = 0; i < ngates; i++)
+        make_node(i);
+}
+
+/* a device given to the gate after boot (sysfs: driver_override
+   "vfio-pci", then drivers_probe or vfio-pci's bind), as Linux binds
+   vfio-pci: only one no driver holds */
+int vfio_bind(const struct pci_dev *d)
+{
+    if (pci_driver(d))
+        return -EBUSY;
+    if (ngates == NGATE)
+        return -ENOSPC;
+    gate_add(d);
+    pci_claim(d, "vfio-pci");
+    make_node(ngates - 1);
+    return 0;
 }
 
 /* ---- interrupts ---- */

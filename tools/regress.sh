@@ -125,11 +125,12 @@ s_devices() {
     # NetBSD's wm and pcn as a process (drivers/rumpnic: built only with a
     # rump build, make -C drivers RUMP=..., docs/rump-nic.md)
     if [[ -x drivers/build/rumpnic ]]; then
-      # (NIC:IOMMU:USER; with a user, it gives up root under seccomp)
-      for v in e1000:-:- igb:-:150 pcnet:-:- e1000:1:150; do
-        IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
-        NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
-        check "NetBSD's driver for $nic as a process (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'
+      # (NIC:IOMMU:USER:BIND; with a user, it gives up root under seccomp;
+      # bind: the card gated after boot, through sysfs, as the live image does)
+      for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind; do
+        IFS=: read -r nic io u b <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=; [[ $b == - ]] && b=
+        NIC=$nic IOMMU=$io BIND=$b DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
+        check "NetBSD's driver for $nic as a process (IOMMU=${io:-none}${u:+, as $u}${b:+, gated after boot}) $k" "$work/r.log" 'rumpnictest: PASS'
       done
     else
       echo "regress: rumpnic not built (no rump build): skipped"

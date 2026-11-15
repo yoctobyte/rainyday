@@ -51,7 +51,12 @@ most of its devices, a microkernel's arrangement.
    (`/dev/vfio/…`): its BARs mapped into the process, its configuration
    space read and written through the kernel, its interrupts delivered as
    eventfds, and memory the device may DMA into. A device given to the
-   gate is never touched by a kernel driver. (Ticket 0008.)
+   gate is never touched by a kernel driver. (Ticket 0008.) Devices go to
+   the gate at boot (`vfio-pci.ids=`), or later, one no kernel driver
+   took, the way Linux binds vfio-pci: its `driver_override` set to
+   `vfio-pci`, then its slot written to `/sys/bus/pci/drivers_probe` (or
+   to `drivers/vfio-pci/bind`). A device a kernel driver holds is
+   refused (EBUSY), as on Linux.
 2. **Back into the system: interfaces Linux already has.** A driver does
    not invent a protocol. Keys and pointer motion go through `uinput` and
    appear as `/dev/input/eventN`; packets through `tun`/`tap`; blocks
@@ -139,5 +144,11 @@ tries out.
 - `/dev/net/tun` (TUN and TAP, Linux's TUNSETIFF; 0013): a process makes
   an interface beside the kernel's own (several Ethernet interfaces since
   0013 too), reads what the stack sends out of it and writes what it
-  receives. That is the way out for a network driver process: rump's
-  NetBSD NIC drivers next. Checked by tools/tuntest.sh.
+  receives. That is the way out for a network driver process. Checked
+  by tools/tuntest.sh.
+- Network cards through NetBSD's drivers (`drivers/rumpnic`, a rump
+  kernel over the gate, bridged to a TAP; 0013, docs/rump-nic.md): wm
+  and pcn so far. In the live image, every network card no kernel driver
+  took goes to the gate at boot (gibux-gate-nics), init runs rumpnic for
+  it as the user `drv-net` under seccomp, and its interface (eth1, ...)
+  gets DHCP.

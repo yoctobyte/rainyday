@@ -7,6 +7,9 @@
 #   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
 #   DRIVER_ARGS=...  more for rumpnic (e.g. -u 150: as uid 150, under seccomp)
+#   BIND=1    the card gated after boot (gibux-gate-nics: driver_override and
+#             drivers_probe, as the live image does), not by vfio-pci.ids=;
+#             only for a card no kernel driver takes (NIC=pcnet)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 rn=${3:-$here/../drivers/build/rumpnic}
@@ -38,6 +41,7 @@ mkdir -p /proc /sys /tmp
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 ip link set lo up
+true # GATE-NICS
 echo "rnic: gate \$(ls /dev/vfio | tr '\n' ' ')"
 /bin/rumpnic -v ${DRIVER_ARGS:-} > /tmp/rn.log 2>&1 &
 i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
@@ -54,12 +58,18 @@ echo RNIC-DONE
 poweroff -f
 EOF
 chmod 755 "$work/run.sh" "$work/dhcp.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/dhcp.sh=$work/dhcp.sh" "bin/rumpnic=$rn" >/dev/null
+append="vfio-pci.ids=$id"
+if [[ -n ${BIND:-} ]]; then
+  append=
+  sed -i 's|^true # GATE-NICS|/bin/gibux-gate-nics \| sed "s/^/rnic: /"|' "$work/run.sh"
+fi
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/dhcp.sh=$work/dhcp.sh" "bin/rumpnic=$rn" \
+  "bin/gibux-gate-nics=$here/live/gibux-gate-nics" >/dev/null
 machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 180 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot \
-  -netdev user,id=n0 -device "$nic,netdev=n0" -append "vfio-pci.ids=$id" </dev/null >/dev/null 2>&1
+  -netdev user,id=n0 -device "$nic,netdev=n0" -append "$append" </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
 grep -a '^rnic:' "$c"

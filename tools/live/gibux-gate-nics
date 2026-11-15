@@ -1,0 +1,21 @@
+#!/bin/sh
+# gibux-gate-nics: every PCI network card (class 02) that no kernel
+# driver took goes to the device gate, for rumpnic (NetBSD's drivers as
+# a process: docs/rump-nic.md). Linux's way of binding vfio-pci: the
+# device's driver_override, then bus/pci/drivers_probe.
+n=0
+for d in /sys/bus/pci/devices/*; do
+  [ -e "$d/uevent" ] || continue
+  cls= drv=
+  while IFS='=' read -r k v; do
+    case $k in PCI_CLASS) cls=$v ;; DRIVER) drv=$v ;; esac
+  done < "$d/uevent"
+  case $cls in 2????) ;; *) continue ;; esac      # (PCI_CLASS: hex, no leading zero)
+  [ -z "$drv" ] || continue
+  slot=${d##*/}
+  if echo vfio-pci > "$d/driver_override" && echo "$slot" > /sys/bus/pci/drivers_probe; then
+    echo "gibux-gate-nics: $slot ($(cat "$d/vendor"):$(cat "$d/device")) to the gate"
+    n=$((n + 1))
+  fi
+done
+[ "$n" -gt 0 ]
