@@ -78,6 +78,11 @@ struct gate {
     int num;
     char name[16];                      /* "0000:00:04.0" */
     uint64_t bar_pa[6], bar_size[6];
+    /* the BAR registers its owner sees, as Linux's vfio-pci virtualises
+       them: what was last written, within what the BAR decodes, with its
+       type bits; so sizing one (all ones written, then read) works, and
+       the device itself stays where the kernel put it */
+    uint32_t vbar[6], vbar_mask[6], vbar_flags[6];
     volatile uint8_t *hc_regs;          /* (a USB host controller's, for quiesce) */
     int bar_io[6];
     volatile uint8_t *bar_k[6];         /* the kernel's mapping, made when first used */
@@ -126,6 +131,13 @@ static void gate_name(struct gate *g)
 
 static void quiesce(struct gate *g);
 
+/* the virtual BARs as the device's are (each new owner starts there) */
+static void vbar_reset(struct gate *g)
+{
+    for (int i = 0; i < 6; i++)
+        g->vbar[i] = g->vbar_mask[i] ? pci_read32(&g->pci, (uint8_t)(0x10 + 4 * i)) : 0;
+}
+
 void vfio_init(void)
 {
     struct pci_dev d;
@@ -146,6 +158,23 @@ void vfio_init(void)
             if (!g->bar_io[i] && (bar & 6) == 4)
                 i++;                    /* (its upper half) */
         }
+        for (int i = 0; i < 6; i++) {
+            uint32_t bar = pci_bar(&d, i);
+            if (!g->bar_size[i])
+                continue;
+            if (g->bar_io[i]) {
+                g->vbar_mask[i] = (uint32_t)~(g->bar_size[i] - 1) & ~3u;
+                g->vbar_flags[i] = 1;
+            } else {
+                g->vbar_mask[i] = (uint32_t)~(g->bar_size[i] - 1) & ~0xFu;
+                g->vbar_flags[i] = bar & 0xF;
+                if ((bar & 6) == 4 && i < 5) {          /* its upper half */
+                    g->vbar_mask[i + 1] = (uint32_t)(~(g->bar_size[i] - 1) >> 32);
+                    i++;
+                }
+            }
+        }
+        vbar_reset(g);
         g->msi_cap = pci_cap(&d, 0x05);
         g->msix_cap = pci_cap(&d, 0x11);
         if (g->msix_cap)
@@ -569,8 +598,24 @@ static long config_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int 
     if (n > 256 - o)
         n = 256 - o;
     for (uint64_t k = 0; k < n; k++) {
-        uint32_t at = (uint32_t)(o + k), word = pci_read32(&g->pci, (uint8_t)(at & ~3u));
+        uint32_t at = (uint32_t)(o + k);
         int sh = (int)(at & 3) * 8;
+        if (at >= 0x10 && at < 0x28) {          /* the virtual BARs */
+            int b = (int)(at - 0x10) / 4;
+            if (!write) {
+                buf[k] = (uint8_t)(g->vbar[b] >> sh);
+            } else {
+                uint32_t v = (g->vbar[b] & ~(0xFFu << sh)) | (uint32_t)buf[k] << sh;
+                g->vbar[b] = (v & g->vbar_mask[b]) | g->vbar_flags[b];
+            }
+            continue;
+        }
+        if (at >= 0x30 && at < 0x34) {          /* the ROM: none offered */
+            if (!write)
+                buf[k] = 0;
+            continue;
+        }
+        uint32_t word = pci_read32(&g->pci, (uint8_t)(at & ~3u));
         if (!write) {
             buf[k] = (uint8_t)(word >> sh);
             continue;
@@ -912,6 +957,7 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
             kfree(d);
             return fd;
         }
+        vbar_reset(g);
         g->dev_open = 1;
         return fd;
     }

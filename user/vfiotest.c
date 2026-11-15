@@ -269,11 +269,19 @@ int main(int argc, char **argv)
     pread(dev, &cmd, 2, (off_t)cfg.offset + 4);
     cmd |= 0x6;                         /* memory space, bus master */
     CHECK(pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4) == 2, "command register");
-    uint32_t bar0_before, junk = 0x12345678, bar0_after;
+    /* the BARs are virtual, as with Linux's vfio-pci: sizing one works
+       (all ones written: its size mask read back), the device itself does
+       not move (the BAR mapped below still reaches it), and the address
+       written back reads as before */
+    uint32_t bar0_before, ones = 0xFFFFFFFFu, mask = 0, bar0_after;
     pread(dev, &bar0_before, 4, (off_t)cfg.offset + 0x10);
-    pwrite(dev, &junk, 4, (off_t)cfg.offset + 0x10);
+    pwrite(dev, &ones, 4, (off_t)cfg.offset + 0x10);
+    pread(dev, &mask, 4, (off_t)cfg.offset + 0x10);
+    CHECK((mask & 0xF) == (bar0_before & 0xF) && (uint32_t)(~(mask & ~0xFu) + 1) == (uint32_t)b0.size,
+          "a BAR sized (mask %#x, region %#llx)", mask, (unsigned long long)b0.size);
+    pwrite(dev, &bar0_before, 4, (off_t)cfg.offset + 0x10);
     pread(dev, &bar0_after, 4, (off_t)cfg.offset + 0x10);
-    CHECK(bar0_before == bar0_after, "a BAR moved by its driver");
+    CHECK(bar0_before == bar0_after, "a BAR's address written back (%#x, was %#x)", bar0_after, bar0_before);
 
     bar = mmap(0, b0.size, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
     if (bar == MAP_FAILED)
