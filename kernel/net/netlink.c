@@ -196,7 +196,8 @@ static void link_msg(struct out *o, int index, uint16_t flags)
     i->type = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;
     i->index = index;
     i->flags = lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0)
-                  : DEV_IFF(d) | (d->up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0);
+                  : DEV_IFF(d) | (d->up ? IFF_UP : 0) |
+                    (d->up && !d->nocarrier ? IFF_RUNNING | IFF_LOWER_UP : 0);
     i->change = 0xFFFFFFFFu;
     attr(o, IFLA_IFNAME, name, (uint32_t)strlen(name) + 1);
     attr32(o, IFLA_TXQLEN, lo ? 1000 : 1000);
@@ -656,7 +657,8 @@ long net_ioctl(uint64_t req, unsigned long arg)
     }
     case SIOCGIFFLAGS:
         r->u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
-                                  : DEV_IFF(d) | (d->up ? IFF_UP | IFF_RUNNING : 0));
+                                  : DEV_IFF(d) | (d->up ? IFF_UP : 0) |
+                                    (d->up && !d->nocarrier ? IFF_RUNNING : 0));
         return 0;
     case SIOCGIFADDR:    put_in(&r->u.addr, ip); return ip ? 0 : -EADDRNOTAVAIL;
     case SIOCGIFNETMASK: put_in(&r->u.addr, mask); return 0;

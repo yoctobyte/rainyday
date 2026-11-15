@@ -120,6 +120,8 @@ s_devices() {
     # no -c; netlink and packet sockets bind since 89ec512880)
     timeout 200 nice tools/multinictest.sh "$(kname "$k")" "$BB" > "$work/m.log" 2>&1
     check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
+    NIC=igb timeout 200 nice tools/carriertest.sh "$(kname "$k")" "$BB" > "$work/c.log" 2>&1
+    check "the link pulled and back: carrier apart from up $k" "$work/c.log" 'carriertest: PASS'
     timeout 200 nice tools/tuntest.sh "$(kname "$k")" "$BB" > "$work/t.log" 2>&1
     check "TUN and TAP made by a process, ping through each $k" "$work/t.log" 'tuntest: PASS'
     # NetBSD's wm and pcn as a process (drivers/rumpnic: built only with a

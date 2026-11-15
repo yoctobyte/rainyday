@@ -277,8 +277,8 @@ static void rx_frames(struct card *c)
 static void card_irq(struct card *c)
 {
     uint32_t cause = rd(c, ICR);        /* (reading acknowledges) */
-    if (cause & INT_LSC)
-        c->dev->up = (rd(c, STATUS) & STATUS_LU) != 0;
+    if (cause & INT_LSC)                /* the link, not whether it is up (that is ip link's) */
+        c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
     rx_frames(c);
 }
 
@@ -425,6 +425,7 @@ static int card(struct card *c, struct pci_dev *d)
     c->dev->send = e1000_send;
     c->dev->priv = c;
     int msi = pci_irq(d, irqs[c - cards]);
+    c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
     wr(c, IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
     rd(c, ICR);
     kprintf("gibux: %s: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", c->dev->name,

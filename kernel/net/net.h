@@ -39,7 +39,8 @@ struct netdev {
     int index;
     uint8_t mac[6];
     uint32_t ip, mask;           /* host byte order; ip 0: no address */
-    int up;
+    int up;                      /* IFF_UP: what ip link set says, not the link */
+    int nocarrier;               /* its driver says the link is down (Linux's carrier off) */
     int l3;                      /* no link layer: bare IPv4 packets (a TUN), no ARP */
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped, tx_dropped;
     int (*send)(struct netdev *d, const void *frame, size_t len);    /* its driver */

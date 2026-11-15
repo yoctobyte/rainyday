@@ -153,6 +153,7 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
     static const uint8_t zero[6];
     const uint8_t *m = lo || d->l3 ? zero : d->mac;
     int up = lo ? netif.lo_up : d->up;
+    int carrier = lo || !d->nocarrier;
     switch (which) {
     case NA_ADDRESS:
         k = ksnprintf(buf, n, "%02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
@@ -170,9 +171,10 @@ static long gen_net(struct inode *ip, char *buf, size_t n)
         k = ksnprintf(buf, n, "INTERFACE=%s\nIFINDEX=%d\n", lo ? "lo" : d->name, index);
         break;
     case NA_OPERSTATE:
-        k = ksnprintf(buf, n, "%s", !up ? "down\n" : lo ? "unknown\n" : "up\n");
+        k = ksnprintf(buf, n, "%s", !up || !carrier ? "down\n" : lo ? "unknown\n" : "up\n");
         break;
-    case NA_CARRIER:  return put(buf, n, "%lu\n", (uint64_t)(up != 0));
+    case NA_CARRIER:                    /* (as Linux: not while it is down) */
+        return up ? put(buf, n, "%lu\n", (uint64_t)carrier) : -EINVAL;
     case NA_FLAGS:
         return put(buf, n, "0x%lx\n", (lo ? 0x8 : d->l3 ? 0x1090 : 0x1002) | (uint64_t)(up ? 1 : 0));
     default: {

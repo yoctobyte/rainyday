@@ -200,6 +200,10 @@ uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len)
 /* every frame sent goes through here: ETH_P_ALL packet sockets see it */
 int eth_output(struct netdev *d, const uint8_t *frame, size_t len)
 {
+    if (d && d->nocarrier) {
+        d->tx_dropped++;                /* (no link: nowhere to go) */
+        return -1;
+    }
     int r = d && d->send ? d->send(d, frame, len) : -1;
     if (r >= 0 && !d->l3)
         packet_rx(d, frame, len, 1);
