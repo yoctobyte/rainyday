@@ -119,6 +119,8 @@ s_devices() {
     # feature-c-crtl-af-unix-sockets)
     timeout 200 nice tools/multinictest.sh "$(kname "$k")" /bin/busybox > "$work/m.log" 2>&1
     check "three NICs, DHCP and a fetch on each $k" "$work/m.log" 'multinictest: PASS'
+    timeout 200 nice tools/tuntest.sh "$(kname "$k")" /bin/busybox > "$work/t.log" 2>&1
+    check "TUN and TAP made by a process, ping through each $k" "$work/t.log" 'tuntest: PASS'
     for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
