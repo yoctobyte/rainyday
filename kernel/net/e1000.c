@@ -10,7 +10,15 @@
    one-buffer ones (SRRCTL type 1: QEMU's igb writes no other kind back,
    and the cards all take it). A ring of 64
    receive buffers and one of 64 to send from, in the kernel image
-   (physically contiguous), registers memory mapped (BAR 0). */
+   (physically contiguous), registers memory mapped (BAR 0).
+   The chipset's own MAC with its PHY beside it (the 82579 datasheet, and
+   the I217/I218/I219 that follow it: "PCH"; boards from 2011 on) takes
+   legacy descriptors as the 82574 does. What differs: it has no EERD (the
+   NVM is in the chipset's flash, and the card loads the address into
+   RAR0 itself), it shares the PHY with the management engine (software
+   takes the semaphore, EXTCNF_CTRL.SWFLAG, around the reset), and after a
+   reset it says when its NVM is loaded (STATUS.LAN_INIT_DONE). Written
+   from the datasheet and not yet run on such a board. */
 #include <stdint.h>
 #include "net.h"
 #include "../kprintf.h"
@@ -31,6 +39,12 @@ static const uint16_t models[] = {
     0x1008, 0x100C,                     /* 82544EI, 82544GC */
     0x1026,                             /* 82545GM */
     0x10D3,                             /* 82574L (e1000e) */
+    /* PCH */
+    0x1502, 0x1503,                     /* 82579LM, 82579V */
+    0x153A, 0x153B,                     /* I217-LM, I217-V */
+    0x155A, 0x1559, 0x15A0, 0x15A1, 0x15A2, 0x15A3,                   /* I218 */
+    0x156F, 0x1570, 0x15B7, 0x15B8, 0x15B9, 0x15BB, 0x15BC, 0x15BD, 0x15BE,
+    0x15D6, 0x15D7, 0x15D8, 0x15E3,                                   /* I219 */
     /* igb */
     0x10C9, 0x10E6, 0x10E7, 0x10E8, 0x1526, 0x150A, 0x1518, 0x150D,   /* 82576 */
     0x1533, 0x1536, 0x1537, 0x1538, 0x157B, 0x157C,                   /* I210 */
@@ -38,9 +52,16 @@ static const uint16_t models[] = {
     0x1521, 0x1522, 0x1523, 0x1524,                                   /* I350 */
 };
 
+static int is_pch(uint16_t id)
+{
+    return id == 0x1502 || id == 0x1503 || id == 0x153A || id == 0x153B || id == 0x155A || id == 0x1559
+        || (id >= 0x15A0 && id <= 0x15A3) || id == 0x156F || id == 0x1570 || (id >= 0x15B7 && id <= 0x15BE)
+        || (id >= 0x15D6 && id <= 0x15D8) || id == 0x15E3;
+}
+
 static int is_igb(uint16_t id)
 {
-    return (id >= 0x10C9 && id <= 0x10E8 && id != 0x10D3) || id >= 0x1500;
+    return ((id >= 0x10C9 && id <= 0x10E8 && id != 0x10D3) || id >= 0x1500) && !is_pch(id);
 }
 
 #define CTRL   0x0000
@@ -63,6 +84,7 @@ static int is_igb(uint16_t id)
 #define TDH    0x3810
 #define TDT    0x3818
 #define CTRL_EXT 0x0018
+#define EXTCNF_CTRL 0x0F00              /* PCH: bit 5, SWFLAG: software has the PHY (not the ME) */
 #define MDIC   0x0020                   /* the PHY's registers: data, register, PHY, op, ready */
 #define SRRCTL 0xC00C                   /* igb: queue 0's receive buffer size and descriptor type */
 #define RXDCTL 0xC028                   /* igb: queue 0 on (bit 25) */
@@ -76,6 +98,9 @@ static int is_igb(uint16_t id)
 #define CTRL_SLU    (1u << 6)           /* set link up */
 #define CTRL_RST    (1u << 26)
 #define STATUS_LU   (1u << 1)
+#define STATUS_LAN_INIT_DONE (1u << 9)  /* PCH: the NVM loaded after a reset (cleared by software) */
+#define SWFLAG      (1u << 5)
+#define DRV_LOAD    (1u << 28)          /* CTRL_EXT: a driver has the card (for the firmware) */
 #define RCTL_EN     (1u << 1)
 #define RCTL_BAM    (1u << 15)          /* broadcasts too */
 #define RCTL_SECRC  (1u << 26)          /* strip the CRC */
@@ -127,7 +152,7 @@ static uint8_t rxbuf[NRX][BUFSZ] __attribute__((aligned(16)));
 static uint8_t txbuf[NTX][BUFSZ] __attribute__((aligned(16)));
 static volatile uint8_t *regs;
 static unsigned rx_next, tx_tail;
-static int e1000e, igb;
+static int e1000e, igb, pch;
 
 static void delay_us(uint64_t us);
 
@@ -283,15 +308,31 @@ static int card(struct pci_dev *d)
         base |= (uint64_t)pci_bar(d, 1) << 32;
     if (!base || !(regs = ioremap(base, 0x20000)))     /* (its 128 KiB of registers) */
         return -1;
-    e1000e = d->device == 0x10D3;
+    pch = is_pch(d->device);
+    e1000e = d->device == 0x10D3 || pch;
     igb = is_igb(d->device);
     pci_enable_mem_and_dma(d);
 
     wr(IMC, 0xFFFFFFFFu);
+    if (pch) {                          /* the PHY ours, not the management engine's, for the reset */
+        wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) | SWFLAG);
+        for (int i = 0; i < 1000 && !(rd(EXTCNF_CTRL) & SWFLAG); i++) {
+            delay_us(1000);
+            wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) | SWFLAG);
+        }
+        if (!(rd(EXTCNF_CTRL) & SWFLAG))
+            kprintf("gibux: e1000e: the PHY semaphore stayed the firmware's\n");
+    }
     wr(CTRL, rd(CTRL) | CTRL_RST);
-    delay_us(2000);
+    delay_us(pch ? 20000 : 2000);
     for (int i = 0; i < 1000 && (rd(CTRL) & CTRL_RST); i++)
         delay_us(10);
+    if (pch) {
+        for (int i = 0; i < 1500 && !(rd(STATUS) & STATUS_LAN_INIT_DONE); i++)
+            delay_us(100);
+        wr(STATUS, rd(STATUS) & ~STATUS_LAN_INIT_DONE);
+        wr(EXTCNF_CTRL, rd(EXTCNF_CTRL) & ~SWFLAG);
+    }
     wr(IMC, 0xFFFFFFFFu);
     rd(ICR);
     /* the link: up, speed found by itself (clear LRST, PHY reset, ILOS, VME) */
@@ -305,6 +346,8 @@ static int card(struct pci_dev *d)
         netif.mac[4] = (uint8_t)rah;
         netif.mac[5] = (uint8_t)(rah >> 8);
     } else {
+        if (pch)
+            return -1;                  /* (its NVM is not read by EERD: no address, no card) */
         for (int i = 0; i < 3; i++) {
             uint16_t w;
             if (eeprom(i, &w) < 0)
@@ -345,10 +388,10 @@ static int card(struct pci_dev *d)
     wr(TDLEN, sizeof tx);
     wr(TDH, 0);
     wr(TDT, 0);
-    if (igb) {
+    if (igb)
         queue_on(TXDCTL);
-        wr(CTRL_EXT, rd(CTRL_EXT) | 1u << 28);     /* DRV_LOAD: a driver has the card */
-    }
+    if (igb || pch)
+        wr(CTRL_EXT, rd(CTRL_EXT) | DRV_LOAD);
     tx_tail = 0;
     wr(TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);   /* collision threshold, distance */
     wr(TIPG, 10 | 8u << 10 | 6u << 20);                        /* the gaps, for copper */
@@ -358,7 +401,7 @@ static int card(struct pci_dev *d)
     rd(ICR);
     netif.send = e1000_send;
     kprintf("gibux: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n",
-            igb ? "igb" : e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line",
+            igb ? "igb" : pch ? "e1000e (PCH)" : e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line",
             netif.mac[0], netif.mac[1], netif.mac[2], netif.mac[3], netif.mac[4], netif.mac[5],
             rd(STATUS) & STATUS_LU ? "up" : "down");
     return 0;
