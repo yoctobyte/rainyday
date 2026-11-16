@@ -57,3 +57,33 @@ By file: `syscall.c` 324, `fs/procfs.c` 177, `net/socket.c` 55,
   frame's 64-bit registers holding user addresses (`syscall.c`,
   `proc.c`, `signal.c`, `ptrace.c`). Both belong to the port itself: a
   `phys_addr_t` per arch, and per-arch trap frames and system call entry.
+
+## Second measurement (2026-11-16, gibux 29ca5dd, pxx f2629553ba)
+
+The same pass after two days of PC work (USB, rump NICs, netboot):
+
+- ESP32-S3 gcc, syntax only, the 60 portable files: 0 errors, 155
+  warnings (93 integer-to-pointer, 59 pointer-to-integer casts: the
+  port's physical addresses and trap frame, as above; 3 shifts wider
+  than the type). Nothing new.
+- Objects (`-Os -mlongcalls`): 22 of 60 compile. The other 38 include an
+  x86 `asm/` header with inline asm in it (35 of them `cpu_index`'s
+  `str`); the real port brings its own `asm/` headers.
+- Code size: those 22 are 0.74 of their x86-64 `-Os` size; scaled, the
+  portable core is about **250 KB of Xtensa code**. Flash is not the
+  problem (4-16 MB).
+- RAM is: the portable files' static data is 4.6 MB. The biggest:
+  `pmm refs` 2 MB and `ram` 128 KB (sized from the arch's
+  `DIRECT_MAP_SIZE`, so a port's own layout.h shrinks them), `procs`
+  603 KB (`NPROC` 128 x a 4.8 KB `struct proc`), virtio's buffers
+  1.4 MB (not a micro unit), `ns recs` 72 KB (4 x NPROC), `log_buf`
+  64 KB. Against the S3's 512 KB SRAM (8 MB with PSRAM), `NPROC` and
+  `LOG_SIZE` need to be profile values, which the profile mechanism
+  (units on/off only) cannot say yet.
+- pxx `--target=xtensa --freestanding`: 9 of 60 compile. The rest stop
+  at the x86 inline asm; 13 of those only have it in unused `static
+  inline` functions, which gcc drops (pxx gap g20 in docs/rump-pxx).
+  Where both compile, pxx's objects are 8-15x gcc's: each carries an
+  ESP-IDF application runtime (`app_main`, `PXXIdfStdWrite`, atexit,
+  `PXXNilRef`; about 7 KB, against 1.4 KB for an x86-64 freestanding
+  object), and the code is larger (`memset` 1.3 KB). Both are pxx work.
