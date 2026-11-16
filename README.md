@@ -5,15 +5,23 @@ A small Unix-like kernel and userland, **built entirely by
 which compiles itself on the running system. One source tree aims at two very
 different machines: an x86-64 PC and an ESP32.
 
-Status: **private, booting.** With gcc as the reference build, under QEMU:
-pxx compiles itself on Gibux byte-identical to the host build; Alpine's
-dynamic musl userland runs; dropbear serves ssh, including interactive
-sessions on a pty with job control; TCP/UDP/AF_UNIX sockets; threads;
-ext2 on a virtio disk, which can also be the root filesystem: Alpine boots
-from it through busybox init to a login prompt on the serial line, and its
-package manager installs packages over HTTPS. The pxx
-build of the kernel waits on pxx features (pxx ticket
-feature-gibux-kernel-builds-with-pxx).
+Status: **private, booting.** The kernel is built by pxx alone (C, `.S`
+and the link) and, as the reference, by gcc; both builds pass the same
+regression of about 127 checks under QEMU. On it: pxx compiles itself
+byte-identical to the host build; Alpine's dynamic musl userland runs from
+an ext4 disk and installs packages over HTTPS; dropbear serves ssh with
+ptys and job control; Xorg and xterm run on the framebuffer (with gaps:
+no virtual terminals yet). Several CPUs, ACPI
+(AML), VT-d, SATA and NVMe disks, Intel and virtio network cards in the
+kernel; USB (keyboards, mice, disks, network adapters) and NetBSD's
+network drivers as **processes** behind the device gate. A live ISO (a hybrid image) boots
+by BIOS and UEFI, from disc or over the network, and installs itself.
+x86-64 only so far; the ESP32 is the other end the portable code is kept
+ready for (`docs/tickets/0004`).
+
+**How it works:** `docs/how-gibux-works.md`, a tour of the kernel for
+readers of the code. **Why drivers run as processes, and the credit to
+NetBSD's rump kernels that makes it possible:** `docs/userland-drivers.md`.
 
 ## How we got here
 
@@ -37,10 +45,13 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 
 | Path | What |
 |---|---|
+| `docs/how-gibux-works.md` | How the kernel works, part by part, with the files to read |
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
+| `docs/userland-drivers.md` | Drivers as processes: the idea, the device gate, NetBSD's rump kernels |
+| `docs/live.md`, `docs/netboot.md` | The live image and installer; network boot and unattended test jobs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
 | `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions, loop devices and network block devices (nbd); bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e/igb network cards (and the chipset's own 82579/I217-I219, not yet run on one), MSI, TCP/IP, AF_UNIX (with descriptor passing) |
-| `drivers/` | userland drivers over the device gate (VFIO): `usbhid`, USB keyboards, mice, tablets and disks on xHCI or EHCI (`drivers/lib`: the USB host, vfiodev, uinput, nbdkeeper) |
+| `drivers/` | userland drivers over the device gate (VFIO): `usbhid` (USB keyboards, mice, tablets, disks and CDC-ECM network adapters on xHCI, EHCI, OHCI and UHCI) and `rumpnic` (NetBSD's wm, igc, re, rge and pcn through a rump kernel; `drivers/lib`: the USB host, vfiodev, confine, nbdkeeper) |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |

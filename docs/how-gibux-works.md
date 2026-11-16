@@ -1,0 +1,518 @@
+# How Gibux works
+
+A guided tour of the system as it is (November 2026), for someone who wants
+to read the code. Each part names the files to open next. The *why* behind
+the shape is in `docs/design.md` and `docs/userland-drivers.md`; this is the
+*how*.
+
+Contents:
+
+1. [The big picture](#1-the-big-picture)
+2. [One tree, two compilers, units and profiles](#2-one-tree-two-compilers-units-and-profiles)
+3. [Boot: from the loader to `/init`](#3-boot-from-the-loader-to-init)
+4. [Memory](#4-memory)
+5. [Processes, the scheduler and the big lock](#5-processes-the-scheduler-and-the-big-lock)
+6. [System calls, traps and signals](#6-system-calls-traps-and-signals)
+7. [Files: the VFS and the filesystems](#7-files-the-vfs-and-the-filesystems)
+8. [Disks](#8-disks)
+9. [Terminals and the console](#9-terminals-and-the-console)
+10. [Networking](#10-networking)
+11. [Devices, interrupts and ACPI](#11-devices-interrupts-and-acpi)
+12. [Drivers outside the kernel](#12-drivers-outside-the-kernel)
+13. [The system around the kernel](#13-the-system-around-the-kernel)
+14. [How it is tested](#14-how-it-is-tested)
+15. [Limits today](#15-limits-today)
+
+---
+
+## 1. The big picture
+
+Gibux is a small Unix-like kernel in C that speaks the **Linux system call
+ABI**, so ordinary Linux programs run on it unchanged: busybox, Alpine
+Linux's musl userland and package manager, dropbear's ssh server, and pxx,
+which compiles itself on Gibux byte for byte as it does on Linux.
+
+Three ideas shape it:
+
+- **It is built by pxx.** The kernel, the drivers and the userland are
+  compiled and linked by [pxx](https://github.com/yoctobyte/pxx), a
+  self-hosting compiler. gcc is kept as the reference: every C file builds
+  with both, and both kernels pass the same tests. When Gibux needs
+  something pxx cannot do yet, pxx is changed; Gibux carries no
+  workarounds.
+- **Monolithic for programs, a microkernel for drivers.** Processes,
+  memory, files, sockets and TCP/IP are in the kernel, where a system call
+  is one call. Drivers that are not needed to boot (USB, extra network
+  cards) run as ordinary processes, behind the IOMMU where there is one.
+  Section 12.
+- **One tree for very different machines.** An x86-64 PC today; a
+  microcontroller (the ESP32-S3, no MMU) is the other end the code is kept
+  portable for. Subsystems are whole files switched on or off per machine.
+
+About 48,000 lines in `kernel/` and 6,500 in `drivers/`.
+
+```
+   programs (busybox, Alpine, dropbear, pxx)      driver processes
+   ─────────────── Linux system calls ───────────  (usbhid, rumpnic)
+   ┌───────────────────────────────────────────────────┐   │ VFIO, uinput,
+   │ processes  memory  VFS + ext4/tmpfs/proc   tty    │◄──┘ tun/tap, NBD
+   │ sockets  TCP/IPv4  netlink  pipes  futex  epoll   │
+   │ boot disk + NIC drivers   ACPI   IOMMU   gate     │
+   └───────────────────────────────────────────────────┘
+                     x86-64 hardware (or QEMU)
+```
+
+## 2. One tree, two compilers, units and profiles
+
+Start with `kernel/Makefile` and `kernel/config/`.
+
+- `TOOLCHAIN=pxx` (the default) or `TOOLCHAIN=gcc`. With pxx, every `.c`
+  and `.S` file is compiled by `pxx --emit-obj --freestanding`, and pxx
+  links the kernel itself (`--link --image-base --load-offset`, no linker
+  script; `boot.S` is first so the Multiboot header leads the image). With
+  gcc, the usual `-mcmodel=kernel -mno-red-zone` flags and
+  `arch/x86_64/gnu.ld`. Output goes to `kernel/build/<toolchain>`.
+- **Units.** An optional subsystem is one or more whole files, picked by
+  `$(call unit,NAME,files)` in the Makefile. A **profile**
+  (`config/pc.mk`, `config/microvm.mk`) says which units are on; the build
+  turns it into `build/.../include/config.h`. A unit's header declares its
+  functions when the unit is on and gives `static inline` stubs when it
+  is off, so callers never need `#ifdef` (`dev/fb.h` is a short example).
+  `make check-units` refuses a `#if CONFIG_` inside a `.c` file.
+- **The arch boundary.** Portable code includes `asm/<name>.h`, which each
+  arch provides in `arch/<arch>/include/asm/`. Only `arch/x86_64/` exists
+  so far; the portable files are also compiled with Espressif's gcc for
+  the ESP32-S3 to keep them 32-bit clean (ticket 0004).
+- The kernel has its own `include/stdint.h`, the same on every arch, so
+  `%llu` is always right for 64-bit values in `kprintf`.
+
+## 3. Boot: from the loader to `/init`
+
+Files: `arch/x86_64/boot.S`, `main.c`, `boot.c`, `arch/x86_64/setup.c`.
+
+**Entry.** One image answers three loaders: Multiboot 1, Multiboot 2 (GRUB;
+it can also ask for a 32 bpp framebuffer) and PVH (QEMU's `-kernel`,
+Firecracker), found by the magic number in `%eax`. `start32` builds the
+first page tables with 2 MiB pages: a direct map of physical 0-4 GiB at
+`0xFFFF800000000000`, an identity map for the switch, and the kernel image
+at `0xFFFFFFFF80000000`. It turns on PAE, long mode and paging, jumps to the
+higher half and calls `kmain(info, magic)`.
+
+The boot CPU's stack is 64 KiB in `.bss`, deliberately placed *below* the
+page tables. `kmain` paints it first; when `/init` starts the kernel prints
+how much was used ("boot stack: 12 of 64 KiB used") and panics plainly if
+the lowest 4 KiB were ever reached. (An overflow into the page tables under
+VirtualBox's larger ACPI tables is why.)
+
+**`kmain`, in order** (`main.c`):
+
+1. the serial console and the ttys;
+2. `boot_read`: the loader's memory map, command line, modules (the
+   initramfs), framebuffer and ACPI root pointer, copied out of the
+   loader's memory before anything is allocated;
+3. the CPU: GDT, TSS, IDT, NX, the `syscall` MSRs; the screen console;
+4. the **big kernel lock** is taken (section 5);
+5. the frame allocator, then the kernel's own page tables (the identity
+   map dropped);
+6. the command line: `root=`, `init=`, `ro`, `vfio-pci.ids=`,
+   `intel_iommu=`, `acpi=noaml`, `pci=off` and a few more; words with a dot
+   (`gibux.run=`) are left for userland, as Linux does;
+7. the initramfs (a `newc` cpio) is unpacked into the root filesystem and
+   its pages freed; `/dev`, `/proc`, `/tmp` are set up;
+8. the clock (TSC, calibrated against the hypervisor, the PIT or CPUID),
+   the random pool;
+9. interrupts: ACPI's tables (MADT, FADT, DMAR), the local and I/O APICs,
+   the timer, the keyboard, the FPU, then the **other CPUs** (a real-mode
+   trampoline at 0x7000; each AP takes the big lock and enters the
+   scheduler);
+10. VT-d interrupt remapping, then the ACPI namespace (AML);
+11. disks (virtio, AHCI, NVMe), the IOMMU and the device gate, loop and
+    nbd, partitions; the root filesystem if `root=` was given;
+12. the network, sysfs;
+13. `/init` (or `/sbin/init` and friends from a disk root) is exec'd as
+    pid 1, and the boot CPU becomes a scheduler loop like the others.
+
+## 4. Memory
+
+Files: `arch/x86_64/include/asm/layout.h`, `mm/`, `arch/x86_64/vm.c`.
+
+**Layout.**
+
+| region | where |
+|---|---|
+| user space | `0` to `0x0000800000000000` (stack top `0x7FFFFFFFF000`, 8 MiB) |
+| direct map of physical 0-4 GiB | `0xFFFF800000000000` (`P2V`/`V2P`) |
+| vmalloc area | `0xFFFFC00000000000`, 512 GiB |
+| device mappings (`ioremap` above 4 GiB) | `0xFFFFC08000000000`, 512 GiB |
+| the kernel image | `0xFFFFFFFF80100000` |
+
+**Physical frames** (`mm/pmm.c`): a free list threaded through the free
+frames themselves, a 16-bit reference count per frame (copy-on-write and
+the page cache share frames), and a bitmap of which frames are RAM, so a
+framebuffer mapped into a process is never "freed". Contiguous runs (DMA
+rings, 2 MiB huge pages) come from a linear scan. Only the first 4 GiB of
+RAM are used today (section 15).
+
+**Kernel allocators.** `kmalloc` (`mm/kmalloc.c`): power-of-two classes
+from 32 to 2048 bytes carved from whole frames; anything bigger goes to
+`kpages_alloc` (`mm/vmalloc.c`), page by page in the vmalloc area, each
+block followed by an unmapped guard page so an overrun faults at once.
+
+**Page tables** are private to the MMU unit and the arch (`mm/vm.h`,
+`vm.c`): every process has its own PML4 whose upper half is the kernel's.
+User pages are 4 KiB. A change to a mapping other CPUs may have cached is
+followed by a TLB shootdown IPI, sent only to CPUs running that address
+space.
+
+**A process's memory** (`mm/vma.c`, `mm/uvm.c`) is a list of regions
+(`struct vma`: range, protection, shared or private, backing file and
+offset). Nothing is mapped until touched: the page fault handler
+(`uvm_fault`) maps
+
+- a zero page for anonymous memory,
+- the page cache's own frame for a file (read-only if the mapping is
+  private, so a write makes a private copy),
+- a device's page uncached (`VMA_IO`, framebuffers),
+- or a copy for a write to a copy-on-write page (none if it is the last
+  reference).
+
+`fork` shares every frame and write-protects private writable pages on
+both sides. Anonymous `MAP_SHARED` memory and SysV shared memory are
+backed by an anonymous RAM file, so they are just shared file mappings.
+Programs (PIE included) and the dynamic linker are placed with ASLR.
+
+The split into MMU and no-MMU units (`docs/tickets/0005`) is half done:
+everything a no-MMU unit would have to provide is now the list of
+`uvm_*` calls; `mm/nommu.c` comes with the first no-MMU port.
+
+## 5. Processes, the scheduler and the big lock
+
+Files: `proc.h`, `proc.c`, `arch/x86_64/smp.c`, `ns.c`.
+
+**A process** is a `struct proc` in a fixed table of 128. A thread is a
+`struct proc` that shares its parts: the address space (`struct mm`), the
+descriptor table (`struct fdtable`, 1024 slots) and the signal actions
+(`struct sighand`) are separate, reference-counted objects, so `clone`'s
+flags just decide which are shared and which copied, as on Linux. pid is
+the thread id, tgid the process id. Each has a 16 KiB kernel stack.
+
+**PID namespaces** are a translation layer: inside the kernel every pid is
+global; at the system call boundary it is translated to and from the
+caller's namespace (`pid_vnr`, `ns.c`). When a namespace's init dies, the
+rest of it is killed. Mount, UTS and IPC namespaces exist too (section 7).
+
+**The scheduler** (`scheduler()` in `proc.c`) is one loop per CPU:
+real-time (`SCHED_FIFO`/`SCHED_RR`) processes first by priority, then round
+robin over the table, with `nice` skipping turns or lengthening slices and
+CPU affinity honoured. Time slices are counted in ticks of the 100 Hz
+timer; ticks follow the TSC, so a CPU that halted catches up instead of
+losing time. An idle CPU halts and is woken by an IPI when work appears.
+
+**One big kernel lock.** The kernel runs with interrupts off and is not
+preemptible. A CPU takes the lock when it enters the kernel (a system call,
+an interrupt from user mode) and drops it on the way back out or when it
+goes idle. So several CPUs run user code in parallel, and one at a time
+runs kernel code. That is simple and correct; it is also the main thing
+standing between Gibux and scaling (section 15). IPIs for TLB shootdown
+are handled without the lock.
+
+**Sleeping** is xv6-style: a process sleeps on a channel (any address) and
+`wakeup(chan)` makes every sleeper on it runnable. A signal wakes a sleeper
+too; the system call then returns `EINTR` (or restarts).
+
+**exec** (`do_exec`) reads `#!` scripts and ELF (static or dynamic, with
+the interpreter loaded at the top of the mmap area), builds the new
+address space beside the old one and only commits when it succeeded, kills
+the other threads, closes close-on-exec descriptors and resets handled
+signals. **exit** hands orphans to a subreaper or the namespace's init;
+pid 1 exiting powers the machine off.
+
+## 6. System calls, traps and signals
+
+Files: `arch/x86_64/entry.S`, `syscall.c`, `arch/x86_64/cpu.c`,
+`signal.c`.
+
+**Entry.** `syscall` lands in a per-CPU stub that switches to the kernel
+stack and builds a full trap frame, the same shape an interrupt builds.
+`syscall_dispatch` takes the big lock, lets a tracer (ptrace) and seccomp
+see the call first, and `dispatch()` is one large `switch` over about 300
+Linux system call numbers. An unknown one returns `ENOSYS` and is printed
+once. The way back is always `iretq`, through `user_return`, which is
+where pending signals are delivered and a reschedule happens.
+
+**User pointers** are checked against the process's regions
+(`user_ok`) and then used directly; a page that is not there yet is
+faulted in by the same handler programs use.
+
+**Traps** (`trap()` in `cpu.c`): device interrupts go to `irq_handle` or
+`msi_handle`; a user page fault to `uvm_fault`; any other fault in user
+mode becomes the signal Linux would send (SIGSEGV, SIGFPE, SIGILL,
+SIGTRAP, SIGBUS) with its siginfo.
+
+**Signals** are 64-bit pending and blocked masks per thread, one siginfo
+per signal. Before returning to user mode the kernel builds Linux's
+`rt_sigframe` (with the FPU state) on the user or alternate stack;
+`rt_sigreturn` restores it. `SA_RESTART` restarts the calls that block on
+I/O. ptrace covers what gdb and strace use: stops on signals, system calls
+and events, single steps, register access.
+
+**The rest of the Linux toolbox**, each in its own file: futexes (with PI
+and `futex_waitv`), eventfd, timerfd, signalfd and epoll (`fs/event.c`),
+pidfd, POSIX message queues, SysV IPC, inotify, POSIX and OFD locks and
+`flock`, capabilities and file capabilities (`cred.c`), and seccomp with
+classic BPF filters (`seccomp.c`, sharing `bpf.c` with packet sockets).
+
+## 7. Files: the VFS and the filesystems
+
+Files: `fs.h`, `fs/ramfs.c` (the VFS core lives here), `fs/file.c`,
+`fs/mount.c`, `fs/ext2.c`, `fs/procfs.c`, `fs/sysfs.c`.
+
+**Inodes.** One `struct inode` serves every filesystem. A regular file's
+data is an array of physical frames: for a RAM filesystem that *is* the
+file, for a disk filesystem it is the page cache. A directory is a list of
+`(name, inode)` entries and a parent pointer. A disk filesystem adds an
+`ops` table; a generated file (`/proc`) a function that produces its text
+on read; a generated directory a lookup function.
+
+**Path lookup** (`walk()` in `fs/ramfs.c`) checks search permission at
+each step (POSIX ACLs included, `fs/acl.c`), steps across mounts in both
+directions, stops `..` at the process's root (chroot, pivot_root) and
+follows up to 8 symbolic links.
+
+**Mounts** (`fs/mount.c`) are a list of `struct mount` (where, what, flags,
+namespace). A mount namespace is a copy of its parent's list. Bind mounts,
+`MS_MOVE`, remount, `pivot_root` and Linux's newer mount API (`fsopen`,
+`fsmount`, `open_tree`, `move_mount`, `mount_setattr`) are there;
+propagation flags are accepted and every mount behaves as private.
+
+**Filesystems:**
+
+- **rootfs, ramfs, tmpfs, devtmpfs, devpts, mqueue**: RAM filesystems,
+  each mount its own instance. The initramfs is unpacked into rootfs.
+- **ext2, ext3, ext4**, read and write (`fs/ext2.c`): extents (new files
+  get them), 64-bit group descriptors, flex_bg, metadata checksums. The
+  journal is not replayed or written: writes go in place, as ext2's do,
+  and a filesystem whose journal needs recovery mounts read-only. Several
+  ext filesystems can be mounted at once. Alpine runs from one, and
+  `gibux-install` puts a system on one.
+- **proc** and **sys**: generated, with Linux's layout where programs look
+  (`/proc/<pid>/...`, `/proc/self`, `/proc/interrupts`, `/proc/mounts`;
+  `/sys/class/net`, `/sys/bus/pci/devices/...`, `driver_override`).
+
+## 8. Disks
+
+Files: `dev/blk.c`, `dev/bcache.c`, `dev/blkdev.c`, the drivers.
+
+A disk is a `struct blkdev` with a read/write callback; partitions (MBR,
+including logical ones, and GPT) are block devices with an offset into
+their disk (`vda1`, `sda2`, `nvme0n1p1`, `loop0p1`). The **block cache**
+(`dev/bcache.c`, an eighth of RAM) is write-back: dirty blocks stay until
+`sync`, unmount, power off or eviction, and are written in runs of up to
+64 KiB; reads ahead sequentially. `/dev/sdX` and friends read and write
+through it, so `dd` and the filesystem see the same data.
+
+Drivers in the kernel, because the root filesystem needs them: virtio-blk,
+AHCI (SATA) and NVMe, each one request at a time per disk, sleeping on the
+device's interrupt (polling before the first process runs). Loop devices
+(`losetup`, including `LOOP_CONFIGURE`) and **network block devices**
+(`/dev/nbdN` served over an AF_UNIX socket) complete the set; NBD is how a
+driver process (USB storage) offers a disk to the kernel.
+
+## 9. Terminals and the console
+
+Files: `tty.c`, `fs/pipe.c`, `arch/x86_64/serial.c`, `screen.c`, `kbd.c`,
+`dev/fb.c`, `dev/input.c`, `dev/uinput.c`, `kprintf.c`.
+
+One line discipline serves the console and the pseudo-terminals: canonical
+editing, echo, the usual input and output translations, `^C`/`^\`/`^Z` to
+the foreground process group, SIGTTIN for background reads, window sizes
+with SIGWINCH. `/dev/ptmx` hands out up to 32 pty pairs, their slaves in
+devpts (ssh sessions, `script`). Pipes are 16 KiB rings.
+
+**The console** writes to the serial line (COM1, 115200) and to the
+screen at once. The screen is the loader's framebuffer (16/24/32 bpp, a
+small built-in font, scaled for large screens) or the EGA text screen, with
+UTF-8 and VT100 escape handling. The PS/2 keyboard and mouse feed the
+console and evdev. `/dev/fb0` gives the framebuffer to programs (mmap,
+Linux's fbdev ioctls), and the console stops drawing while one owns it.
+`/dev/input/eventN` (evdev) and `/dev/uinput` are Linux's; a USB driver
+process creates its keyboards and mice through uinput (section 12).
+
+Kernel messages go to the console and to a 64 KiB ring that `dmesg`
+reads.
+
+## 10. Networking
+
+Files: `net/net.h`, `net/net.c`, `net/tcp.c`, `net/socket.c`,
+`net/unix.c`, `net/netlink.c`, `net/packet.c`, `net/tun.c`, the drivers.
+
+**Interfaces.** A `struct netdev` (up to 8) has a name, MAC, address,
+carrier and counters, and two driver hooks: send a frame, and optionally
+change the MAC. Received frames are handled in the interrupt. Loopback is
+a queue in `net.c`. In-kernel drivers: virtio-net, and Intel's e1000
+family (`net/e1000.c`: 8254x, 82574L, the 82579/I217-I219 built into
+chipsets, and the igb parts 82576, I210, I211, I350).
+
+**The stack** is IPv4: Ethernet, ARP, IP, ICMP echo, UDP, and TCP
+(`net/tcp.c`, RFC 793 with retransmission by backoff, zero-window probes
+and MSS; no congestion control, window scaling or SACK). Routing picks the
+interface by address and default route.
+
+**Sockets:** AF_INET (stream, datagram, raw, and ping sockets), AF_UNIX
+(stream, datagram, seqpacket; descriptor passing with `SCM_RIGHTS`;
+abstract names), AF_PACKET (raw frames with BPF filters, which DHCP
+clients use), and AF_NETLINK route sockets: enough rtnetlink (links,
+addresses, routes) for busybox and iproute2's `ip` to configure
+interfaces, alongside the old `ifconfig`/`route` ioctls.
+
+**`/dev/net/tun`**: TUN and TAP interfaces a process creates and feeds,
+with `TUNSETCARRIER` for link state and a settable MAC. That is the way
+back into the kernel for a network driver process (section 12).
+
+**DHCP and the rest are userland**: busybox's `udhcpc` through `ifup`, as
+on Alpine. The kernel's only fixed defaults are QEMU user-network
+addresses on `eth0`, which DHCP replaces.
+
+## 11. Devices, interrupts and ACPI
+
+Files: `dev/pci.c`, `arch/x86_64/irq.c`, `apic.c`, `acpi/`,
+`arch/x86_64/vtd.c`.
+
+**PCI.** Every function is found once at boot into a table. A driver asks
+for its device by ID or class, claims it, maps its BARs with `ioremap`
+(uncached) and asks `pci_irq` for an interrupt: MSI if the device has it
+(one vector of its own, no routing needed), else the legacy line as ACPI's
+`_PRT` routes it, else the line register.
+
+**Interrupts.** The I/O APIC carries the ISA lines (timer, keyboard,
+serial, ACPI's SCI) and PCI lines, which are level-triggered and shared:
+every handler on a line runs and asks its own device. MSI vectors are
+64-127. `/proc/interrupts` counts them per CPU.
+
+**ACPI.** The tables (MADT for the CPUs and APICs, FADT, DMAR) are read
+directly. The AML interpreter (`acpi/aml.c`, written from the ACPI 6.5
+specification, also built as a host tool for testing) runs the firmware's
+code for what the kernel needs from it: device `_STA`/`_INI`, PCI interrupt
+routing, the embedded controller, GPE events, the power button (it becomes
+KEY_POWER on an input device, for userland to act on), and the `\_S5`
+sleep state for power off.
+
+**The IOMMU** (Intel VT-d): devices the kernel drives keep pass-through;
+devices handed to the gate start with DMA blocked until their owner maps
+memory for them. With interrupt remapping on (when every unit supports
+it) a device can only raise the interrupts it was given.
+
+## 12. Drivers outside the kernel
+
+This is the part of Gibux that is unusual. `docs/userland-drivers.md`
+explains why; here is how the pieces fit.
+
+**The device gate** (`kernel/dev/vfio.c`) is Linux's VFIO interface:
+`/dev/vfio/vfio` (the container) and `/dev/vfio/N` (a group, one device).
+A process gets the device's BARs (read/write or mmap), its config space
+(the kernel keeps the BARs, ROM and MSI registers to itself and shows the
+process virtual BARs), its interrupts as eventfds (INTx, MSI, MSI-X), and
+DMA mappings of its own memory, which the IOMMU enforces. A device reaches
+the gate at boot (`vfio-pci.ids=` by ID or class) or later through sysfs
+(`driver_override`, then `drivers_probe`), exactly as on Linux, and only
+if no kernel driver holds it. When the owner exits, the gate stops the
+device (bus mastering off, interrupts off, a function reset).
+
+So a Gibux driver process is also a Linux VFIO program, and can be
+developed on Linux first.
+
+**The way back** uses interfaces Linux already has: uinput for input,
+tun/tap for networks, NBD for disks.
+
+**The driver library** (`drivers/lib/`): `vfiodev.c` (open a device,
+map BARs, pick an interrupt, DMA memory: with an IOMMU mapped by VFIO,
+without one huge pages whose physical address comes from
+`/proc/self/pagemap`), `confine.c` (drop to a driver user, no new
+privileges, a seccomp allow-list), and `nbdkeeper.c`, a small helper that
+stays root after the driver drops it and, asked over a socket, attaches an
+NBD device or creates a TAP and passes its descriptor back.
+
+**usbhid** (`drivers/usbhid`, Gibux's own): xHCI, EHCI (with split
+transactions through hubs), OHCI and UHCI host controllers, hubs, and
+three classes: HID (keyboards, mice, tablets, as uinput devices), mass
+storage (bulk-only SCSI, as NBD disks) and CDC-ECM network adapters (as
+TAP interfaces with the adapter's MAC and link state). It can be killed
+and restarted while the system runs.
+
+**rumpnic** (`drivers/rumpnic`) runs **NetBSD's own network drivers**,
+unmodified, in a process. This is possible because of NetBSD's **rump
+kernels**: Antti Kantee's "anykernel" work in the NetBSD Project, which
+lets parts of the NetBSD kernel (drivers, the network stack, file systems)
+run on top of a small host interface, `rumpuser`. NetBSD did the hard part
+long ago; Gibux only had to supply the host side:
+
+```
+  NetBSD's wm / igc / re / rge / pcn driver        (unmodified NetBSD)
+  NetBSD's network stack, bridge0 ── virtif ─┐     (unmodified NetBSD)
+  NetBSD's rump kernel (librump*)            │     (unmodified NetBSD)
+  ───────────── rumpuser hypercalls ─────────┼──────────────────────────
+  rumpnic.c: PCI config, BARs, interrupts,   │     (Gibux: about 470 lines)
+  DMA memory, all over vfiodev               │
+  NetBSD's librumpuser: threads, locks, clock│     (NetBSD)
+  ───────────── Linux system calls ──────────┼──────────────────────────
+  Gibux: /dev/vfio/N (the card)    /dev/net/tun (a TAP, renamed eth1)
+```
+
+Inside the rump kernel the card's interface and a virtual one are bridged;
+the virtual one is a TAP in Gibux, which gets DHCP like any other card.
+Gibux wrote `rumpnic.c` and the small component Makefiles NetBSD lacks for
+re, rge and igc; everything else is NetBSD's. NetBSD's notices travel with
+the binary (`drivers/rumpnic/NOTICE.netbsd`, `NOTICE`).
+
+**Confinement.** In the live image init starts each driver as root; once
+it holds its device it becomes its own user (`drv-usb`, `drv-net`), with
+no new privileges and a seccomp list of about 30 system calls. Init
+restarts a driver that dies. Without an IOMMU only trusted users may own a
+DMA-capable device, and the kernel says so.
+
+## 13. The system around the kernel
+
+- **Userland** is not Gibux's: Alpine Linux's minirootfs and packages
+  (musl, busybox, apk), or a pxx-built busybox for the tests.
+- **The live image** (`tools/mklive.sh`, `docs/live.md`): a hybrid ISO
+  (BIOS and UEFI GRUB), Alpine plus the drivers, with init starting usbhid
+  and rumpnic and bringing up every network interface by DHCP. It can
+  install itself (`gibux-install`: GPT, ext4 root, GRUB for both
+  firmwares).
+- **Network boot** (`tools/mknetboot.sh`, `docs/netboot.md`): the same
+  system over PXE and HTTP, per-machine settings by MAC, and a test job
+  named on the command line whose report is posted back to a server, for
+  test machines that run unattended.
+
+## 14. How it is tested
+
+Real programs, not code review. `tools/regress.sh` builds the kernel with
+gcc and with pxx and boots both in QEMU (KVM) for about 127 checks: the
+unit tests, busybox shell scripts as init, Alpine from an ext4 disk, ssh
+sessions, pxx compiling itself, networking on every card model, the
+device gate with and without VT-d, the USB drivers on each host controller,
+NetBSD's drivers through rumpnic, ACPI power off and the power button,
+microvm and Firecracker, netboot under BIOS and UEFI. A run takes a bit
+over an hour on the development machine; each change gets a quick check of
+the parts it touches first.
+
+## 15. Limits today
+
+Honest notes for whoever reads further:
+
+- **One big kernel lock**, and the kernel is not preemptible: correct, but
+  kernel work does not run in parallel.
+- **Only the first 4 GiB of RAM** are used (the direct map is 4 GiB), and
+  ACPI tables above 4 GiB are skipped.
+- **IPv4 only**; TCP without congestion control.
+- **ext3/ext4 journals are not used**: a crash can leave an ext4
+  filesystem needing `fsck`, as ext2 would.
+- **Disk drivers do one request at a time.**
+- **Fixed tables**: 128 processes, 1024 descriptors per process, 8 network
+  interfaces, 64 block devices.
+- **`vfork` is a full fork** (correct, slower); the exit signal of `clone`
+  is always SIGCHLD.
+- **No cgroups, no user or network namespaces, no io_uring, no eBPF.**
+- **Only x86-64 boots.** The portable code compiles for the ESP32-S3, but
+  the port itself (arch code, the no-MMU memory unit, smaller tables) is
+  not started; see `docs/tickets/0004`.

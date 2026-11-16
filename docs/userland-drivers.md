@@ -110,6 +110,40 @@ anything, a disk driver sees the disk.
   boot needs stays in the kernel.
 - **Without an IOMMU** the isolation is partial (above).
 
+## Standing on NetBSD's shoulders
+
+Drivers in user space are an old wish of system designers: the safety of
+a microkernel without giving up a monolithic kernel's speed for everything
+else. What usually stops it is not the idea but the drivers: every
+operating system that wants them has to write them again, for every card.
+
+Gibux did not. Its network card drivers in userland are **NetBSD's**,
+unmodified, running in an ordinary process through NetBSD's **rump
+kernels**. Antti Kantee designed the "anykernel" architecture in the
+NetBSD Project (his doctoral work, *Flexible Operating System
+Internals: The Design and Implementation of the Anykernel and Rump
+Kernels*, 2012) so that NetBSD's kernel drivers, network stack and file
+systems can run on top of a small host interface, `rumpuser`, in a
+process, a hypervisor or on bare metal. The NetBSD developers have kept
+it working in the main tree ever since, and the drivers themselves are
+the work of many people over decades (`if_wm.c`, the Intel driver, carries
+the copyrights of Wasabi Systems and of Intel).
+
+So the hard part, drivers that work on real hardware and a kernel
+environment to run them in, was done long ago by others. What Gibux added
+is small: the device gate in its own kernel, and in `drivers/rumpnic` the
+host side of about 470 lines that hands rump the card's registers,
+interrupts and DMA memory through that gate and connects the result to a
+TAP interface. All credit for making it possible goes to NetBSD and to
+rump kernels' author; their notices travel with every binary
+(`NOTICE`, `drivers/rumpnic/NOTICE.netbsd`).
+
+The same route is open for more of NetBSD (USB, sound, other cards; the
+trial in `docs/rump-usb.md` got as far as NetBSD's xHCI driver attaching
+inside a rump kernel), and,
+once pxx can compile NetBSD's sources (`docs/rump-pxx/`), with a driver
+built by the same compiler as the rest of Gibux.
+
 ## Prior art
 
 - Linux's **VFIO** and **UIO**, used by DPDK and SPDK for fast NICs and

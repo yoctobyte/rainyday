@@ -9,7 +9,8 @@
    Directories are the linear kind (a dir_index tree is dropped when we
    change a directory, as old kernels did). Unsupported incompatible
    features refuse the mount; unknown read-only-compatible ones make it
-   read-only. One filesystem at a time, on the one block device. */
+   read-only. Each mounted filesystem is a struct ext2_fs on its own
+   block device; a device mounted twice shares its instance. */
 #include <stdint.h>
 #include "../fs.h"
 #include "../proc.h"

@@ -1,7 +1,8 @@
 /* Gibux: processes and the scheduler.
  *
- * One CPU. The kernel runs with interrupts off; they are on in user mode and
- * while the scheduler waits for work. A process gives up the CPU in sched():
+ * Every CPU runs a scheduler loop; the big kernel lock (smp.c) lets one CPU
+ * at a time into the kernel. The kernel runs with interrupts off; they are
+ * on in user mode and while the scheduler waits for work. A process gives up the CPU in sched():
  * it switches (swtch) to the scheduler's stack, and the scheduler switches to
  * the next runnable process. The timer preempts a process running in user
  * mode (user_return calls yield).

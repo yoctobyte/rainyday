@@ -1,5 +1,6 @@
-/* Gibux: load a static ELF64 executable and build its initial stack, the
-   way Linux's binfmt_elf does for a program without PT_INTERP. */
+/* Gibux: load an ELF64 executable (fixed or PIE; with PT_INTERP, its
+   dynamic linker too) and build its initial stack, the way Linux's
+   binfmt_elf does. */
 #include <stdint.h>
 #include "random.h"
 #include "proc.h"

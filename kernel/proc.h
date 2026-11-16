@@ -345,8 +345,8 @@ uint64_t ticks_after(int64_t sec, int64_t nsec);
 struct proc *proc_leader(struct proc *p);       /* the first thread of p's process */
 int signal_send_process(struct proc *p, int sig);   /* to some thread of p's process */
 
-/* Load the static ELF64 executable ip into p's (empty) address space and
-   build the initial stack. Fills in the entry point and the stack pointer. */
+/* Load the ELF64 executable ip (and its interpreter, if it names one) into
+   p's (empty) address space and build the initial stack. Fills in the entry point and the stack pointer. */
 int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const argv[],
              char *const envp[], uint64_t *entry, uint64_t *user_rsp);
 
