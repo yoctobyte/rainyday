@@ -46,6 +46,10 @@ fi
 rumpnic=${RUMPNIC:-$here/../drivers/build/rumpnic}
 if [[ -x $rumpnic ]]; then
   install -m 755 "$rumpnic" "$t/usr/sbin/rumpnic"
+  # it carries NetBSD's code: their notices go with it (NOTICE)
+  mkdir -p "$t/usr/share/gibux"
+  install -m 644 "$here/../NOTICE" "$t/usr/share/gibux/NOTICE"
+  install -m 644 "$here/../drivers/rumpnic/NOTICE.netbsd" "$t/usr/share/gibux/NOTICE.netbsd"
   install -m 755 "$here/live/gibux-gate-nics" "$t/usr/sbin/gibux-gate-nics"
   grep -q '^drv-net:' "$t/etc/passwd" || {
     echo 'drv-net:x:151:151:network card driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
@@ -173,6 +177,12 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
   echo
   echo "Gibux: /usr/src/gibux.tar.gz (commit $(git -C "$here/.." rev-parse --short HEAD); Apache-2.0)."
   echo
+  if [[ -x $rumpnic ]]; then
+    echo "NetBSD (in /usr/sbin/rumpnic): NetBSD-current 6e3f6e42f352, https://github.com/NetBSD/src,"
+    echo "built with buildrump.sh 6cccd46 (docs/rump-nic.md in the Gibux sources); BSD"
+    echo "licences, their notices in /usr/share/gibux/NOTICE.netbsd."
+    echo
+  fi
   echo "Alpine Linux packages: built from https://gitlab.alpinelinux.org/alpine/aports"
   echo "at the commit given for each (package, version, origin, licence, commit);"
   echo "their source archives are named in each origin's APKBUILD there."

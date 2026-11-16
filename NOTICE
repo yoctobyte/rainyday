@@ -13,6 +13,35 @@ derived from Ginux will be marked as such where they appear.
 The prototype/ directory documents experiments on Ginux (the Gibix
 prototype). Its scripts and notes are the Gibux authors' own.
 
+NetBSD. Gibux's network driver process, rumpnic (drivers/rumpnic), runs
+NetBSD's own drivers unmodified: wm, pcn, re, rge and igc, with NetBSD's
+network stack around them, through the rump kernel ("anykernel")
+architecture by Antti Kantee and the NetBSD Project. The NetBSD sources
+are not part of this repository; they are fetched (NetBSD-current
+6e3f6e42f352, https://github.com/NetBSD/src) and built separately, and a
+rumpnic binary built from them carries their copyright notices and
+licences, which drivers/rumpnic/NOTICE.netbsd lists file by file (made by
+tools/rump-notices.py). Among them, as their advertising clauses ask:
+
+  This product includes software developed by Bill Paul.
+  This product includes software developed by Charles M. Hannum.
+  This product includes software developed by Christopher G. Demetriou
+  for the NetBSD Project.
+  This product includes software developed by Christopher G. Demetriou.
+  This product includes software developed by Jason L. Wright.
+  This product includes software developed by Jonathan Stone and
+  Jason R. Thorpe for the NetBSD Project.
+  This product includes software developed by the NetBSD Foundation, Inc.
+  and its contributors.
+  This product includes software developed by the University of
+  California, Berkeley and its contributors.
+  This product includes software developed by the University of
+  California, Lawrence Berkeley Laboratory and its contributors.
+  This product includes software developed for the NetBSD Project by
+  Wasabi Systems, Inc.
+  This product includes software developed for the NetBSD Project. See
+  http://www.NetBSD.org/ for information about NetBSD.
+
 Third-party software that Gibux runs (BusyBox, Alpine Linux and its
 packages, and the like) is not part of this repository; it is fetched or
 built separately and stays under its own licence.

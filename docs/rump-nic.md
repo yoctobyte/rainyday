@@ -131,6 +131,28 @@ Found while building:
   Gibux drives itself (virtio-net), so vioif waits; wm, pcn and re show
   the route.
 
+## Credit and licences
+
+The drivers, the network stack around them and the rump kernel itself
+are NetBSD's, unmodified: the rump ("anykernel") architecture is Antti
+Kantee's work in the NetBSD Project, and it is what makes running them in
+a Gibux process possible at all. Gibux wrote the host side (rumpnic.c's
+PCI and memory hypercalls over the device gate, the bridge to a TAP) and
+the small component Makefiles for re, rge and igc.
+
+The NetBSD code is BSD-licensed: mostly two-clause, some files four-clause
+with an advertising clause. A rumpnic binary carries 464 NetBSD source
+files; their notices, each distinct one once with its files, and the
+acknowledgements the advertising clauses ask for are in
+drivers/rumpnic/NOTICE.netbsd. The top-level NOTICE repeats the
+acknowledgements, and the live image installs both in /usr/share/gibux
+whenever it carries rumpnic. When the set of libraries changes, remake
+the file from the build's compile log:
+
+    tools/rump-notices.py cc-commands.log OLDTREE NEWTREE LIBDIR... > drivers/rumpnic/NOTICE.netbsd
+
+(LIBDIR: the obj-relative directories of the libraries above.)
+
 ## Status
 
 Works, built with gcc (18 MB, static), on the gcc and the pxx kernel.
