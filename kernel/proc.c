@@ -1629,6 +1629,7 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
         panic("no init program");
     }
     p->state = P_RUNNABLE;
+    boot_stack_check();                 /* (main.c: the boot's deepest point is behind us) */
     kprintf("gibux: starting %s (pid 1)\n", path);
 }
 

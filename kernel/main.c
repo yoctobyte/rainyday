@@ -201,8 +201,34 @@ void kernel_shutdown(int status)
     machine_halt(status == 0 ? 0x10 : 0x11);
 }
 
+/* the boot CPU's stack (boot.S): painted at the start, so how deep it
+   went can be told; its lowest 4 KiB are a guard, never to be reached */
+extern uint8_t boot_stack[], boot_stack_top[];
+#define STACK_PAINT 0x5Au
+#define STACK_GUARD 4096
+
+static void boot_stack_paint(void)
+{
+    uint8_t here;
+    uint8_t *end = (uint8_t *)((uintptr_t)&here - 256);  /* (well below what is in use now) */
+    for (uint8_t *p = boot_stack; p < end; p++)
+        *p = STACK_PAINT;
+}
+
+void boot_stack_check(void)
+{
+    uint8_t *p = boot_stack;
+    while (p < boot_stack_top && *p == STACK_PAINT)
+        p++;
+    uint64_t used = (uint64_t)(boot_stack_top - p), size = (uint64_t)(boot_stack_top - boot_stack);
+    kprintf("gibux: boot stack: %llu of %llu KiB used\n", (used + 1023) / 1024, size / 1024);
+    if (p < boot_stack + STACK_GUARD)
+        panic("the boot stack reached its guard");
+}
+
 void kmain(uint64_t info_phys, uint64_t magic)
 {
+    boot_stack_paint();
     console_init();
     tty_init();
     kprintf("Hello from Gibux.\n");

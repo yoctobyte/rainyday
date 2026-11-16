@@ -202,6 +202,15 @@ boot_gdt_ptr64:
 
         .bss
         .balign 4096
+        /* the boot CPU's stack, first: below it nothing of the kernel's (it
+           used to end at the page tables, which a deep boot, VirtualBox's
+           ACPI under the pxx kernel, overwrote); main.c paints it and
+           says at /init how much was used, and panics if its lowest 4 KiB
+           were reached */
+        .globl boot_stack
+boot_stack:         .skip 65536
+        .globl boot_stack_top
+boot_stack_top:
         .globl boot_pml4
 boot_pml4:          .skip 4096
         .globl boot_pdpt_low
@@ -209,6 +218,3 @@ boot_pdpt_low:      .skip 4096
 boot_pdpt_direct:   .skip 4096
 boot_pdpt_high:     .skip 4096
 boot_pd:            .skip 4 * 4096
-boot_stack:         .skip 16384
-        .globl boot_stack_top
-boot_stack_top:
