@@ -9,6 +9,8 @@
 #include "../../proc.h"
 #include "../../panic.h"
 #include "../../dev/iommu.h"
+#include "../../kprintf.h"
+#include "asm/smp.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -243,8 +245,87 @@ void msi_free(int vec)
     }
 }
 
+/* ---- counts, by CPU: /proc/interrupts and /proc/stat's intr ---- */
+
+static uint32_t counts[MAXCPU][16 + NMSI];     /* the ISA lines, then the vectors from VEC_MSI0 */
+
+static void count(int slot)
+{
+    counts[cpu_index()][slot]++;
+}
+
+static uint64_t slot_total(int slot)
+{
+    uint64_t t = 0;
+    for (int c = 0; c < MAXCPU; c++)
+        t += counts[c][slot];
+    return t;
+}
+
+uint64_t irq_total(void)
+{
+    uint64_t t = 0;
+    for (int s = 0; s < 16 + NMSI; s++)
+        t += slot_total(s);
+    return t;
+}
+
+#define APPEND(...) do { \
+        if (len < (long)n) \
+            len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
+    } while (0)
+
+/* Linux's layout: a column per online CPU, then the controller and a name;
+   only lines with a handler, or that have fired */
+long arch_interrupts(char *buf, size_t n)
+{
+    long len = 0;
+    APPEND("    ");
+    for (int c = 0; c < MAXCPU; c++)
+        if (cpus[c].online)
+            APPEND("       CPU%-2d", c);
+    APPEND("\n");
+    for (int s = 0; s < 16 + NMSI; s++) {
+        const char *chip, *name = "";
+        char what[24];
+        if (s < 16) {
+            int used = s == IRQ_TIMER || s == IRQ_COM1 || handlers[s][0];
+            for (int i = 0; i < PER_IRQ; i++)
+                used |= handlers_arg[s][i] != 0;
+            if (!used && !slot_total(s))
+                continue;
+            chip = apic_active() ? "IO-APIC" : "XT-PIC";
+            ksnprintf(what, sizeof what, "%d-edge", s);
+            name = s == IRQ_TIMER ? "timer" : s == IRQ_COM1 ? "serial" : s == 1 || s == 12 ? "i8042"
+                 : s == acpi.sci_irq && acpi.sci_irq ? "acpi" : "";
+        } else {
+            int m = s - 16;
+            if (!msi_fn[m] && !msi_fn_arg[m] && !slot_total(s))
+                continue;
+            struct gsi_line *l = 0;
+            for (int i = 0; i < NGSI_LINES && !l; i++)
+                if (gsi_lines[i].vec == VEC_MSI0 + m)
+                    l = &gsi_lines[i];
+            if (l) {
+                chip = "IO-APIC";
+                ksnprintf(what, sizeof what, "%u-fasteoi", l->gsi);
+            } else {
+                chip = "PCI-MSI";
+                ksnprintf(what, sizeof what, "vector %d", VEC_MSI0 + m);
+            }
+        }
+        APPEND("%3d:", s < 16 ? s : VEC_MSI0 + s - 16);
+        for (int c = 0; c < MAXCPU; c++)
+            if (cpus[c].online)
+                APPEND(" %10u", counts[c][s]);
+        APPEND("  %-8s %-14s %s\n", chip, what, name);
+    }
+    return len;
+}
+
 void msi_handle(int n)
 {
+    count(16 + n);
     random_add_interrupt(16 + n);
     if (msi_fn[n])
         msi_fn[n]();
@@ -268,6 +349,7 @@ static int spurious(int irq)
 
 void irq_handle(int irq, int from_user)
 {
+    count(irq);
     random_add_interrupt(irq);
     if (!apic_active() && (irq == 7 || irq == 15) && spurious(irq))
         return;

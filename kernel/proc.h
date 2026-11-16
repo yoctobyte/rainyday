@@ -316,6 +316,8 @@ long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, 
 long sys_process_mrelease(int pidfd, unsigned flags);
 long sys_mseal(uint64_t start, uint64_t len, uint64_t flags);
 long arch_cpuinfo(char *buf, size_t n);  /* /proc/cpuinfo */
+long arch_interrupts(char *buf, size_t n);       /* /proc/interrupts */
+uint64_t irq_total(void);               /* interrupts so far, all CPUs (/proc/stat) */
 uint64_t arch_hwcap(void);               /* AT_HWCAP */
 long sys_sigaltstack(unsigned long uss, unsigned long uoss);
 uint64_t signal_frame_size(void);        /* AT_MINSIGSTKSZ */

@@ -218,6 +218,12 @@ static long gen_cpuinfo(struct inode *ip, char *buf, size_t n)
     return arch_cpuinfo(buf, n);
 }
 
+static long gen_interrupts(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return arch_interrupts(buf, n);
+}
+
 static long gen_stat(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -232,8 +238,8 @@ static long gen_stat(struct inode *ip, char *buf, size_t n)
             cpu_times(c, &user, &sys, &idle);
             APPEND("cpu%d %llu 0 %llu %llu 0 0 0 0 0 0\n", c, user / tick, sys / tick, idle / tick);
         }
-    APPEND("intr 0\nctxt 0\nbtime %llu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
-           boot_epoch, last, running);
+    APPEND("intr %llu\nctxt 0\nbtime %llu\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n",
+           irq_total(), boot_epoch, last, running);
     (void)all;
     return len;
 }
@@ -872,6 +878,7 @@ void procfs_init(void)
     mkgen("devices", S_IFREG | 0444, gen_devices, 0);
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
+    mkgen("interrupts", S_IFREG | 0444, gen_interrupts, 0);
     mkgen("self", S_IFLNK | 0777, gen_self, 0);
     fs_create(fs_ipath(mount_procroot()), "sys", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/kernel", S_IFDIR | 0555, &ip);
