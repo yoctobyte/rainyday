@@ -12,6 +12,7 @@
    channel that every change wakes; a removed set or queue wakes them with
    EIDRM. */
 #include <stdint.h>
+#include "asm/mman.h"
 #include "proc.h"
 #include "fs.h"
 #include "cred.h"
@@ -330,14 +331,14 @@ long sys_shmat(int id, uint64_t addr, int flag)
         addr &= ~(uint64_t)(PAGE_SIZE - 1);
     }
     int prot = PROT_READ | ((flag & SHM_RDONLY) ? 0 : PROT_WRITE) | ((flag & SHM_EXEC) ? PROT_EXEC : 0);
-    int mflags = 0x01;                  /* MAP_SHARED */
+    int mflags = MAP_SHARED;
     uint64_t len = PAGE_ROUND_UP(s->size);
     if (addr) {
         if (!(flag & SHM_REMAP))
             for (uint64_t a = addr; a < addr + len; a += PAGE_SIZE)
                 if (uvm_find(current, a))
                     return -EINVAL;
-        mflags |= 0x10;                 /* MAP_FIXED */
+        mflags |= MAP_FIXED;
     } else if (flag & SHM_REMAP) {
         return -EINVAL;
     }

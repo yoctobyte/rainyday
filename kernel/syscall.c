@@ -25,14 +25,12 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "lib/string.h"
 #include "asm/trap.h"
 #include "asm/unistd.h"
+#include "asm/mman.h"
 #include "asm/cpu.h"
 #include "asm/clock.h"
 #include "ns.h"
 
 
-#define MAP_FIXED     0x10
-#define MAP_ANONYMOUS 0x20
-#define MAP_HUGETLB   0x40000
 #define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
 
 #define O_ACCMODE    3
@@ -1021,6 +1019,8 @@ static long sys_brk(uint64_t addr)
         for (struct vma *v = p->mm->vmas; v; v = v->next)
             if (v != h && v->start < end && v->end > h->end)
                 return (long)p->mm->brk;
+        if (uvm_grow(p, h->end, end) < 0)
+            return (long)p->mm->brk;
     } else {
         if (end < h->end && uvm_sealed(p, end, h->end))
             return (long)p->mm->brk;
@@ -1031,8 +1031,6 @@ static long sys_brk(uint64_t addr)
     return (long)addr;
 }
 
-#define MAP_SHARED          0x01
-#define MAP_FIXED_NOREPLACE 0x100000
 
 /* Anonymous memory, or a file's pages from the page cache, filled in on
    first touch. MAP_SHARED: the pages are the file's (writes reach it) and
@@ -1127,25 +1125,10 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         return -EINVAL;
     len = PAGE_ROUND_UP(len);
     struct proc *p = current;
-    uint64_t va;
-    if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
-        if ((addr & (PAGE_SIZE - 1)) || addr >= USER_TOP || len > USER_TOP - addr)
-            return -EINVAL;
-        va = addr;
-        if (flags & MAP_FIXED_NOREPLACE) {
-            for (uint64_t a = va; a < va + len; a += PAGE_SIZE)
-                if (uvm_find(p, a))
-                    return -EEXIST;
-        } else {
-            if (uvm_sealed(p, va, va + len))
-                return -EPERM;
-            uvm_remove(p, va, va + len);
-        }
-    } else {
-        va = uvm_unmapped(p, len, addr);
-        if (!va)
-            return -ENOMEM;
-    }
+    long placed = uvm_place(p, addr, len, (flags & MAP_FIXED_NOREPLACE) ? 2 : (flags & MAP_FIXED) ? 1 : 0);
+    if (placed < 0)
+        return placed;
+    uint64_t va = (uint64_t)placed;
     if ((flags & MAP_SHARED) && !ip) {
         /* shared anonymous memory: the pages of a RAM file of its own, so
            that what either side of a fork touches later is still shared */
@@ -1165,6 +1148,7 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
             inode_hold(ip);
             inode_drop(ip);
         }
+        uvm_discard(p, va, va + len);   /* (what placing it took) */
         return -ENOMEM;
     }
     v->shared = (flags & MAP_SHARED) != 0;
@@ -1172,6 +1156,10 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         v->ip = ip;
         v->off = off;
         inode_hold(ip);
+        if (uvm_populate(p, v) < 0) {
+            uvm_remove(p, va, va + len);
+            return -ENOMEM;
+        }
     } else {
         uvm_merge(p, v);                /* (v may be gone: joined to a neighbour) */
     }
@@ -1236,6 +1224,11 @@ static int range_free(struct proc *p, uint64_t lo, uint64_t hi)
     return lo < hi && hi <= USER_TOP;
 }
 
+static uint64_t to_hint(int flags, uint64_t new_addr)
+{
+    return (flags & MREMAP_FIXED) ? new_addr : 0;
+}
+
 /* mremap: shrink, grow in place, or move: the pages themselves move to the
    new place (their frames are relinked, not copied) */
 static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int flags,
@@ -1260,28 +1253,29 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
                 uvm_remove(p, old + new_size, old + old_size);
             return (long)old;
         }
-        if (v->end == old + old_size && range_free(p, v->end, old + new_size)) {
+        if (v->end == old + old_size && range_free(p, v->end, old + new_size) &&
+            uvm_grow(p, v->end, old + new_size) == 0) {
             v->end = old + new_size;    /* grow in place */
             return (long)old;
         }
         if (!(flags & MREMAP_MAYMOVE))
             return -ENOMEM;
     }
-    uint64_t to;
+    uint64_t to = new_addr;
     if (flags & MREMAP_FIXED) {
-        to = new_addr;
         if ((to & (PAGE_SIZE - 1)) || to >= USER_TOP || new_size > USER_TOP - to ||
             (to < old + old_size && to + new_size > old))
             return -EINVAL;
-        uvm_remove(p, to, to + new_size);
-    } else {
-        to = uvm_unmapped(p, new_size, 0);
-        if (!to)
-            return -ENOMEM;
     }
+    long placed = uvm_place(p, to_hint(flags, new_addr), new_size, (flags & MREMAP_FIXED) ? 1 : 0);
+    if (placed < 0)
+        return placed;
+    to = (uint64_t)placed;
     struct vma *n = uvm_new(p, to, to + new_size, v->prot);
-    if (!n)
+    if (!n) {
+        uvm_discard(p, to, to + new_size);
         return -ENOMEM;
+    }
     n->shared = v->shared;
     n->flags = v->flags;
     n->ip = v->ip;
@@ -4226,6 +4220,9 @@ static long dispatch(struct trapframe *tf)
     }
     case __NR_brk:                return sys_brk(a0);
     case __NR_mmap:               return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
+#ifdef __NR_mmap2
+    case __NR_mmap2:              return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5 * 4096);  /* (32-bit arches: the offset in 4 KiB units) */
+#endif
     case __NR_munmap:             return sys_munmap(a0, a1);
     case __NR_mremap:             return sys_mremap(a0, a1, a2, (int)a3, a4);
     case __NR_msync:              return sys_msync(a0, a1, (int)a2);

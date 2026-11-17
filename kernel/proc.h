@@ -311,6 +311,13 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi);   /* pages in m
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi);   /* free those pages; the regions stay */
 int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write);   /* frame pa at page va (the old one freed) */
 int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);   /* mremap's: the pages in memory move */
+/* where a new mapping of len bytes goes: at addr if fixed (1: MAP_FIXED,
+   whatever is there goes; 2: MAP_FIXED_NOREPLACE), else where there is
+   room (addr a hint); its address or -errno. Without an MMU the memory is
+   taken here: the address is the memory's */
+long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed);
+int uvm_populate(struct proc *p, struct vma *v);       /* a new file mapping's pages, if needed now */
+int uvm_grow(struct proc *p, uint64_t from, uint64_t to);  /* may a region grow over [from, to)? 0 or -ENOMEM */
 long sys_madvise(uint64_t start, uint64_t len, int advice);
 long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, unsigned flags);
 long sys_process_mrelease(int pidfd, unsigned flags);

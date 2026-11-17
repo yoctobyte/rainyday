@@ -306,3 +306,37 @@ long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa)
     v->off = pa;
     return (long)va;
 }
+
+/* ---- placing mappings: any free stretch of the address space ---------- */
+
+long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed)
+{
+    if (!fixed) {
+        uint64_t va = uvm_unmapped(p, len, addr);
+        return va ? (long)va : -ENOMEM;
+    }
+    if ((addr & (PAGE_SIZE - 1)) || addr >= USER_TOP || len > USER_TOP - addr)
+        return -EINVAL;
+    if (fixed == 2) {                   /* MAP_FIXED_NOREPLACE */
+        for (uint64_t a = addr; a < addr + len; a += PAGE_SIZE)
+            if (uvm_find(p, a))
+                return -EEXIST;
+    } else {
+        if (uvm_sealed(p, addr, addr + len))
+            return -EPERM;
+        uvm_remove(p, addr, addr + len);
+    }
+    return (long)addr;
+}
+
+int uvm_populate(struct proc *p, struct vma *v)
+{
+    (void)p; (void)v;
+    return 0;                           /* the file's pages come in on first touch */
+}
+
+int uvm_grow(struct proc *p, uint64_t from, uint64_t to)
+{
+    (void)p; (void)from; (void)to;
+    return 0;                           /* an address that is free is free */
+}

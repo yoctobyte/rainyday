@@ -12,6 +12,7 @@
 #include "../mm.h"
 #include "../errno.h"
 #include "../lib/string.h"
+#include "../fs.h"
 
 uint64_t page_tables;                   /* (none: /proc/meminfo's PageTables is 0) */
 int randomize_va_space;                 /* (no address-space layout to randomise) */
@@ -59,16 +60,15 @@ int uvm_space_new(struct mm *m)
     return 0;
 }
 
+static void release(uint64_t lo, uint64_t hi);
+
 /* the process's memory goes: its regions are blocks the loader or mmap
    took, in RAM or the arch's bulk memory (code in flash is neither, and
    stays) */
 void uvm_space_free(struct mm *m)
 {
     for (struct vma *v = m->vmas; v; v = v->next)
-        if (!arch_bulk_free((uint32_t)v->start, (uint32_t)(v->end - v->start)))
-            for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
-                if (va - RAM_BASE < RAM_SIZE)
-                    frame_free(V2P((void *)(unsigned long)va));
+        release(v->start, v->end);
 }
 
 void uvm_switch(struct mm *m)
@@ -92,9 +92,66 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
     return (hi - lo) / PAGE_SIZE;       /* all of it, always */
 }
 
+/* memory in [lo, hi) that no region of p covers any more (unmapped, or a
+   placement that did not become a region) goes back; memory still mapped
+   stays (MADV_DONTNEED keeps it, as on Linux without an MMU) */
+static void release(uint64_t lo, uint64_t hi)
+{
+    if (lo >= hi)
+        return;
+    if (arch_bulk_free((uint32_t)lo, (uint32_t)(hi - lo)))
+        return;
+    for (uint64_t va = lo; va < hi; va += PAGE_SIZE)
+        if (va - RAM_BASE < RAM_SIZE)
+            frame_free(V2P((void *)(unsigned long)va));
+}
+
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
 {
-    (void)p; (void)lo; (void)hi;        /* MADV_DONTNEED keeps the memory, as on Linux without an MMU */
+    lo = PAGE_ROUND_DOWN(lo);
+    hi = PAGE_ROUND_UP(hi);
+    uint64_t run = lo;                  /* the start of the current unmapped run */
+    for (uint64_t va = lo; va < hi; va += PAGE_SIZE)
+        if (uvm_find(p, va)) {
+            release(run, va);
+            run = va + PAGE_SIZE;
+        }
+    release(run, hi);
+}
+
+/* ---- placing mappings: the address is the memory's -------------------- */
+
+long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed)
+{
+    (void)p; (void)addr;
+    if (fixed)
+        return -EINVAL;                 /* no address can be chosen (Linux without an MMU: the same) */
+    len = PAGE_ROUND_UP(len);
+    uint32_t va = arch_bulk_alloc((uint32_t)len);
+    if (!va) {
+        uint64_t pa = frames_alloc_contig(len / PAGE_SIZE, PAGE_SIZE);
+        if (!pa)
+            return -ENOMEM;
+        va = (uint32_t)(unsigned long)P2V(pa);
+    }
+    return (long)va;
+}
+
+/* a file mapping: its bytes copied in now (private; a shared writable
+   one cannot be had without an MMU) */
+int uvm_populate(struct proc *p, struct vma *v)
+{
+    (void)p;
+    if (v->shared && (v->prot & PROT_WRITE))
+        return -1;
+    long n = fs_read(v->ip, v->off, (void *)(unsigned long)v->start, v->end - v->start);
+    return n < 0 ? -1 : 0;              /* (past the file's end: the zeros it was given) */
+}
+
+int uvm_grow(struct proc *p, uint64_t from, uint64_t to)
+{
+    (void)p; (void)from; (void)to;
+    return -ENOMEM;                     /* what follows a block is not the process's */
 }
 
 int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
@@ -103,10 +160,13 @@ int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
     return -ENOMEM;                     /* no page to put anywhere else */
 }
 
+/* mremap's move: the new block gets a copy (pointers into the old one
+   are wrong after a move with an MMU too) */
 int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
 {
-    (void)p; (void)from; (void)to; (void)len;
-    return -ENOMEM;                     /* mremap cannot move memory others may point into */
+    (void)p;
+    memmove((void *)(unsigned long)to, (const void *)(unsigned long)from, len);
+    return 0;
 }
 
 long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa)
