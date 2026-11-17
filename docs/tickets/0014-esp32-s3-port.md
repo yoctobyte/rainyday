@@ -207,7 +207,7 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   entered as if by call4 (a4 return address, a6..a8 arguments, a1 the
   frame); without SA_RESTORER it returns through the kernel's
   `sigreturn_tramp`. 32-bit programs (`USER_ILP32`) get sigaction,
-  siginfo and stack_t in their layout. `tests/xtensa/signal.c`: QEMU.
+  siginfo and stack_t in their layout. `tests/xtensa/signal.c`: QEMU and silicon.
 - The pxx build links (pxx latest-5c3269f5f6): .bss 129 KB (gcc 120), code
   1.18 MB (gcc 275 KB), over the stock 1 MB app partition;
   `~/gibux-payload/esp32/partitions-big` (0x1F0000) holds it, and
