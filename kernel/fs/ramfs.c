@@ -450,6 +450,44 @@ long fs_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
     return (long)n;
 }
 
+/* a file whose pages are read-only memory (fs_rom_pages) gets RAM copies
+   of them before its first change; -ENOMEM: none (the pages copied so far
+   stay copied) */
+static int unrom(struct inode *ip)
+{
+    if (!ip->rom)
+        return 0;
+    for (uint64_t i = 0; i < ip->npages; i++) {
+        uint64_t old = ip->pages[i];
+        if (!old || frame_is_ram(old))
+            continue;
+        uint64_t f = frame_alloc();
+        if (!f)
+            return -ENOMEM;
+        uint64_t end = (i + 1) * PAGE_SIZE <= ip->size ? PAGE_SIZE :
+                       ip->size > i * PAGE_SIZE ? ip->size - i * PAGE_SIZE : 0;
+        memcpy(P2V(f), P2V(old), end);  /* (past the end: the next file's bytes; zeros here) */
+        ip->pages[i] = f;
+    }
+    ip->rom = 0;
+    return 0;
+}
+
+/* the file's contents are the memory at pa (page-aligned, read-only,
+   lasting as long as the kernel: an initramfs left in flash); its pages
+   until something changes it */
+int fs_rom_pages(struct inode *ip, uint64_t pa, uint64_t size)
+{
+    uint64_t n = PAGE_ROUND_UP(size) / PAGE_SIZE;
+    if ((pa & (PAGE_SIZE - 1)) || ip->ops || ip->npages || fs_ensure_pages(ip, n) < 0)
+        return -EINVAL;
+    for (uint64_t i = 0; i < n; i++)
+        ip->pages[i] = pa + i * PAGE_SIZE;
+    ip->size = size;
+    ip->rom = 1;
+    return 0;
+}
+
 int fs_ensure_pages(struct inode *ip, uint64_t npages)
 {
     if (npages > ip->cap) {
@@ -472,6 +510,8 @@ int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create)
 {
     if (ip->ops)
         return ip->ops->getpage ? ip->ops->getpage(ip, index, pa) : -EINVAL;
+    if (create && unrom(ip) < 0)
+        return -ENOMEM;
     *pa = index < ip->npages ? ip->pages[index] : 0;
     if (*pa || !create || index * PAGE_SIZE >= ip->size)
         return 0;
@@ -494,7 +534,7 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
         return ip->rw(ip, off, (void *)buf, n, 1);
     if (n == 0)
         return 0;
-    if (fs_ensure_pages(ip, PAGE_ROUND_UP(off + n) / PAGE_SIZE) < 0)
+    if (unrom(ip) < 0 || fs_ensure_pages(ip, PAGE_ROUND_UP(off + n) / PAGE_SIZE) < 0)
         return -ENOMEM;
     const char *src = buf;
     uint64_t done = 0;
@@ -521,6 +561,8 @@ int fs_truncate(struct inode *ip, uint64_t size)
 {
     if (ip->ops)
         return ip->ops->truncate(ip, size);
+    if (unrom(ip) < 0)
+        return -ENOMEM;
     uint64_t keep = PAGE_ROUND_UP(size) / PAGE_SIZE;
     for (uint64_t i = keep; i < ip->npages; i++) {
         if (ip->pages[i]) {
@@ -549,6 +591,8 @@ int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
         return -EOPNOTSUPP;
     if (off >= ip->size)
         return 0;
+    if (unrom(ip) < 0)
+        return -ENOMEM;
     uint64_t end = len > ip->size - off ? ip->size : off + len;
     for (uint64_t pg = off / PAGE_SIZE; pg * PAGE_SIZE < end && pg < ip->npages; pg++) {
         if (!ip->pages[pg])

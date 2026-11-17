@@ -59,6 +59,8 @@ struct inode {
        on a disk filesystem, the pages read so far (the page cache) */
     uint64_t *pages;
     uint64_t npages, cap;
+    uint8_t rom;                /* its pages are read-only memory (an initramfs left in
+                                   flash): copied to RAM before anything changes them */
     /* directory: its entries; parent for ".." */
     struct dentry *children;
     struct inode *parent;
@@ -257,6 +259,7 @@ int fs_rename(struct path odir, const char *oldpath, struct path ndir, const cha
 int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev);
 void fs_changed(struct inode *ip);              /* after a change to mode or times */
 int fs_ensure_pages(struct inode *ip, uint64_t npages);    /* room in ip->pages */
+int fs_rom_pages(struct inode *ip, uint64_t pa, uint64_t size);   /* contents in read-only memory, copied on change */
 /* a file page's frame (0: a hole); create: give a RAM file's hole a page */
 int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create);
 int fs_writeback(struct inode *ip);             /* mapped changes to the disk */

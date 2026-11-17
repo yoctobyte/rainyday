@@ -1,6 +1,7 @@
 /* Gibux: unpack a cpio archive in the "newc" format (what Linux's initramfs
    uses; `cpio -o -H newc` writes it) into the RAM filesystem. */
 #include "../fs.h"
+#include "../mm.h"
 #include "../kprintf.h"
 #include "../errno.h"
 #include "../lib/string.h"
@@ -29,7 +30,7 @@ static uint64_t align4(uint64_t v)
 int initramfs_load(const void *archive, uint64_t size)
 {
     const char *base = archive;
-    uint64_t off = 0, files = 0, bytes = 0;
+    uint64_t off = 0, files = 0, bytes = 0, rom = 0;
     while (off + sizeof(struct newc_header) <= size) {
         const struct newc_header *h = (const struct newc_header *)(base + off);
         if (memcmp(h->magic, "070701", 6) != 0) {
@@ -65,6 +66,17 @@ int initramfs_load(const void *archive, uint64_t size)
                 fs_unlink(fs_root_path(), name);
                 r = fs_create(fs_root_path(), name, (uint32_t)mode, &ip);
             }
+#ifdef ARCH_INITRAMFS_IN_ROM
+            /* the archive stays where it is (in flash): a file whose data
+               starts on a page (mkcpio.py --page-align) is read from it,
+               and copied to RAM only if it changes */
+            if (r == 0 && fsize && !(((unsigned long)(base + data)) & (PAGE_SIZE - 1))) {
+                if (fs_rom_pages(ip, V2P((void *)(base + data)), fsize) < 0)
+                    r = -ENOMEM;
+                else
+                    rom += fsize;
+            } else
+#endif
             if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
                 r = -ENOMEM;
             if (r == 0) {
@@ -99,6 +111,9 @@ int initramfs_load(const void *archive, uint64_t size)
                 e->uid = uid, e->gid = gid;
         }
     }
-    kprintf("gibux: initramfs: %llu files, %llu KiB\n", files, bytes >> 10);
+    if (rom)
+        kprintf("gibux: initramfs: %llu files, %llu KiB (%llu KiB read in place)\n", files, bytes >> 10, rom >> 10);
+    else
+        kprintf("gibux: initramfs: %llu files, %llu KiB\n", files, bytes >> 10);
     return 0;
 }

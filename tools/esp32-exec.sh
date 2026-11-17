@@ -25,6 +25,6 @@ for a in "$@"; do
     esac
     args+=("$name=$file")
 done
-tools/mkcpio.py "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
+tools/mkcpio.py --page-align "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
 make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
 [ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/gibux.elf" "${SECS:-10}"

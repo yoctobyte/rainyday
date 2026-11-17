@@ -28,6 +28,7 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
 void frame_ref(uint64_t pa);            /* one more user */
 int frame_refs(uint64_t pa);
+int frame_is_ram(uint64_t pa);          /* memory the allocator manages (else ROM, devices) */
 uint64_t frames_free(void);
 /* no MMU: the arch's other memory (PSRAM) and how code is run (mm/nommu*.c) */
 uint32_t arch_bulk_alloc(uint32_t bytes);       /* zeroed, at its data address; 0: none */

@@ -3,7 +3,7 @@
    (DROM); boot.c names it as the module. make INITRAMFS=file.cpio; without
    it, empty. */
         .section .rodata.initramfs, "a"
-        .align 4
+        .align 4096                     /* (its page-aligned files are read in place) */
         .global initramfs_start
 initramfs_start:
 #ifdef INITRAMFS_FILE

@@ -65,6 +65,11 @@ void frame_ref(uint64_t pa)
         refs[fi(pa)]++;
 }
 
+int frame_is_ram(uint64_t pa)
+{
+    return is_ram(pa) || bulk_refs(pa) != 0;
+}
+
 int frame_refs(uint64_t pa)
 {
     uint16_t *b = bulk_refs(pa);

@@ -10,6 +10,6 @@ mkdir -p "$b"
 src=tests/xtensa/hello.c
 case "${1:-}" in *.c) src=$1; shift;; esac
 "$cc" -Os -fno-builtin -fPIE -pie -Wl,--no-dynamic-linker -Wl,-T,tests/xtensa/prog.ld -nostdlib -o "$b/hello" "$src"
-tools/mkcpio.py "$b/hello.cpio" init="$b/hello" tmp/ >/dev/null
+tools/mkcpio.py --page-align "$b/hello.cpio" init="$b/hello" tmp/ >/dev/null
 make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD=build/gcc-esp32s3-hello INITRAMFS="build/gcc-esp32s3-hello/hello.cpio"
 tools/esp32run.sh "$b/gibux.elf" "${1:-10}"
