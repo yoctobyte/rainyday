@@ -351,9 +351,9 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     if (r == 0)
         r = copy_out(p, sp, seed, 16);
     uint64_t random_va = sp;
-    sp -= 8;
+    sp -= 8;                            /* (room for "x86_64", "xtensa") */
     if (r == 0)
-        r = copy_out(p, sp, "x86_64", 7);
+        r = copy_out(p, sp, ARCH_MACHINE, sizeof ARCH_MACHINE);
     uint64_t platform_va = sp;
 
     uint64_t auxv[] = {

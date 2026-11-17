@@ -27,4 +27,6 @@
 #define USER_ILP32      1
 #define ARCH_INITRAMFS_IN_ROM 1             /* the initramfs stays in flash: its files' pages (fs/initramfs.c) */                   /* programs' long and pointers: 32 bits (their structures' layout) */
 
+#define ARCH_MACHINE "xtensa"                /* uname's machine, AT_PLATFORM */
+
 #endif

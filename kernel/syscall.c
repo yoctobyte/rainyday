@@ -1427,7 +1427,7 @@ static long sys_uname(unsigned long out)
     field(u + 1 * 65, ns_of(current, NS_UTS)->uts.host);    /* (this UTS namespace's) */
     field(u + 2 * 65, "6.0.0-gibux");
     field(u + 3 * 65, "#1 Gibux");
-    field(u + 4 * 65, "x86_64");
+    field(u + 4 * 65, ARCH_MACHINE);
     field(u + 5 * 65, ns_of(current, NS_UTS)->uts.domain);
     return 0;
 }

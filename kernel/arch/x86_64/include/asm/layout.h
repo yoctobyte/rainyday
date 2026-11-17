@@ -29,4 +29,6 @@
 #define USER_STACK_TOP  0x00007FFFFFFFF000
 #define USER_STACK_SIZE (8UL << 20)
 
+#define ARCH_MACHINE "x86_64"                /* uname's machine, AT_PLATFORM */
+
 #endif
