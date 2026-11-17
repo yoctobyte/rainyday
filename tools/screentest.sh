@@ -5,9 +5,10 @@
 # nilix-screen. Six boots; the root's /etc/rc.test (BOOT n: after
 # rc.nilix) prints the state and says what the next boot does:
 #   the firmware's size (BOOT 1); nilix-screen try 1024x768
-#   the trial: 1024x768, asked, no answer: the machine restarts
+#   the trial: 1024x768, asked; Enter, then yes, then nothing: the
+#   machine restarts
 #   the firmware's size again (BOOT 2); try 1024x768 again
-#   the trial, answered (Enter on the serial line): kept (BOOT 3)
+#   the trial, answered keep (on the serial line): kept (BOOT 3)
 #   1024x768 without a trial (BOOT 4); try 1234x567 (not offered)
 #   the trial falls back to the firmware's size, nothing kept (BOOT 5);
 #   back to the firmware's size (nilix-screen firmware); power off
@@ -96,8 +97,9 @@ nice qemu-system-x86_64 -enable-kvm -cpu host -M q35 -m 1G \
   -drive file="$img",format=raw,if=none,id=d -device ide-hd,drive=d,bus=ide.0 \
   -serial unix:"$work/ser",server=on,wait=off -display none </dev/null >/dev/null 2>&1 &
 qemu=$!
-# (the first trial goes unanswered; the second is answered)
-python3 "$here/serdrive.py" "$work/ser" 400 "Keep it?" "" "BOOT 2" "" "Keep it?" '\r' \
+# (the first trial gets answers that do not count; the second keep)
+python3 "$here/serdrive.py" "$work/ser" 400 "Keep it?" '\r' "Type keep to" 'yes\r' "Type keep to" "" \
+  "BOOT 2" "" "Keep it?" 'keep\r' \
   "SCREEN-DONE" "" > "$work/log" 2>&1   # (the last send meets a machine already off)
 kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
 log=$(tr -d '\r' < "$work/log")
@@ -106,7 +108,7 @@ fail=
 want() { grep -aqF -- "$1" <<< "$log" || { echo "screentest: missing: $1"; fail=1; }; }
 want "BOOT 1: screen: 1280x800;setting: the firmware's own size;"
 want "The screen is now 1024x768. Keep it?"
-want "no answer; restarting"
+want "not kept; restarting"
 want "BOOT 2: screen: 1280x800;setting: the firmware's own size;"
 want "kept: 1024x768"
 want "BOOT 3: screen: 1024x768;setting: 1024x768;"

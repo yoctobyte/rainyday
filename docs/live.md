@@ -120,8 +120,9 @@ size the firmware does not offer is not used: GRUB falls back to its own.
 - An installed system: `nilix-screen try 1920x1080` sets a size to try at
   the next boot only (GRUB's environment block, `/boot/grub/grubenv`,
   clears it before booting). Then, early in the boot, `nilix-screen
-  confirm` asks on the console whether to keep it; without Enter within 30
-  seconds (as with a dark screen) the machine restarts in the size it had.
+  confirm` asks on the console to type `keep`; without it within 30
+  seconds (as with a dark screen; a stray Enter does not count) the
+  machine restarts in the size it had.
   `nilix-screen` shows the size and the setting; `nilix-screen firmware`
   goes back to the firmware's own. GRUB's menu also has "Nilix, the
   firmware's screen size", which ignores the setting. At GRUB's prompt (c),
