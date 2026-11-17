@@ -3,7 +3,7 @@
 # (esp32s3.ld says where; ticket 0014).
 ARCH_SRCS := arch/xtensa/vectors.S arch/xtensa/entry.S arch/xtensa/start.c arch/xtensa/uart.c \
         arch/xtensa/clock.c arch/xtensa/irq.c arch/xtensa/setup.c arch/xtensa/rtc.c arch/xtensa/thread.c arch/xtensa/signal.c \
-        arch/xtensa/boot.c arch/xtensa/cpuinfo.c arch/xtensa/initramfs.S arch/xtensa/psram.c mm/nommu.c mm/nommu_exec.c
+        arch/xtensa/boot.c arch/xtensa/cpuinfo.c arch/xtensa/initramfs.S arch/xtensa/psram.c arch/xtensa/window.c mm/nommu.c mm/nommu_exec.c
 
 # the initramfs goes into the image (INITRAMFS=file.cpio)
 INITRAMFS ?=

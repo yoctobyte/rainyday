@@ -47,6 +47,7 @@ struct vma {
 
 struct file;
 struct inode;
+struct window;
 struct trapframe;
 
 #define JOB_STOPPED   1
@@ -116,6 +117,7 @@ struct mm {
     uint64_t mmap_base;         /* mappings are placed in gaps below this (top-down) */
     struct inode *exe;          /* the program it runs (held; ETXTBSY while it does) */
     uint64_t stack_top;         /* the end of the main stack (randomized) */
+    struct window *win;         /* no MMU: a fixed-address program's user window (window.h) */
 };
 
 struct fdtable {

@@ -14,10 +14,18 @@ Parent directories are added as needed. Owner is root, mtime from the source.
 the archive's start (its name is padded with NULs, which the name size
 counts): a kernel that keeps the archive where it is can use the pages of
 the archive as the files' (Gibux on the ESP32-S3: the initramfs in flash).
+A 32-bit Xtensa program linked at fixed addresses (ET_EXEC) starts at a
+multiple of 65536: Gibux maps its code there, in 64 KiB pages.
 """
 import os
 import stat
 import sys
+
+
+def fixed_xtensa(data):
+    """an ELF32 Xtensa executable at fixed addresses (ET_EXEC, EM_XTENSA)"""
+    return (data[:5] == b"\x7fELF\x01" and len(data) > 20 and
+            int.from_bytes(data[16:18], "little") == 2 and int.from_bytes(data[18:20], "little") == 94)
 
 
 class Archive:
@@ -31,7 +39,8 @@ class Archive:
     def entry(self, name, mode, data=b"", mtime=0):
         nameb = name.encode() + b"\0"
         if self.page_align and stat.S_ISREG(mode) and data:
-            nameb += b"\0" * (-(self.pos + 110 + len(nameb)) % 4096)
+            align = 65536 if fixed_xtensa(data) else 4096
+            nameb += b"\0" * (-(self.pos + 110 + len(nameb)) % align)
         hdr = "070701" + "".join("%08X" % v for v in (
             self.ino, mode, 0, 0, 2 if stat.S_ISDIR(mode) else 1, int(mtime),
             len(data), 0, 0, 0, 0, len(nameb), 0))

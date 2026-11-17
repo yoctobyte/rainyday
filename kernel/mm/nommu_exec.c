@@ -7,6 +7,13 @@
  * Running code in place from flash, without the copy, is the next step
  * (ticket 0014, stage 3).
  *
+ * A program linked at fixed addresses (ET_EXEC) needs the arch's user
+ * window (ARCH_USER_WINDOW: the S3's cache MMU, arch/xtensa/window.c):
+ * its read-only segments are the file's own pages in flash when the
+ * initramfs left them there 64 KiB-aligned (mkcpio.py --page-align), so
+ * its code runs in place and every process running it shares it; its
+ * writable ones are pages of its own. Nothing is relocated.
+ *
  * The image goes to the arch's bulk memory when it has some (the S3's
  * PSRAM), else to RAM. Code may run at another address than it is
  * written (arch_code_addr: the S3 runs SRAM and PSRAM through its
@@ -24,6 +31,9 @@
 #include "../random.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#ifdef ARCH_USER_WINDOW
+#include "../window.h"
+#endif
 
 typedef struct {
     unsigned char e_ident[16];
@@ -41,6 +51,7 @@ typedef struct {
     int32_t r_addend;
 } Elf32_Rela;
 
+#define ET_EXEC      2
 #define ET_DYN       3
 #define PT_LOAD      1
 #define PT_DYNAMIC   2
@@ -53,6 +64,7 @@ typedef struct {
 #define R_RELATIVE   5                  /* R_XTENSA_RELATIVE: += the load address + addend */
 #define MAX_PHDRS    16
 #define PF_X         1
+#define PF_W         2
 
 #define AT_NULL   0
 #define AT_PHDR   3
@@ -137,6 +149,77 @@ static int relocate(uint32_t base, const Elf32_Phdr *ph, int nph, const Elf32_Ph
     return 0;
 }
 
+#ifdef ARCH_USER_WINDOW
+/* the flash page (64 KiB) holding the file's bytes from off, if the file
+   is still the initramfs's in-place copy and they start one: the kernel's
+   address of it, else 0 */
+static uint32_t in_flash(struct inode *ip, uint32_t off)
+{
+    uint64_t pa;
+    if (!ip->rom || (off & (WIN_PAGE - 1)) || off >= ip->size ||
+        fs_page(ip, off / PAGE_SIZE, &pa, 0) < 0 || !pa || frame_is_ram(pa))
+        return 0;
+    uint32_t kva = (uint32_t)(unsigned long)P2V(pa);
+    return kva & (WIN_PAGE - 1) ? 0 : kva;
+}
+
+/* a program linked in the user window: each loadable segment's pages are
+   window entries, a read-only one's the file's in flash when it can be
+   (else a copy), a writable one's its own. *phdr: the program headers
+   where the program can read them (the data view); *end: past its data. */
+static int load_fixed(struct proc *p, struct inode *ip, const Elf32_Ehdr *eh, const Elf32_Phdr *ph,
+                      uint32_t *phdr, uint32_t *end)
+{
+    struct window *w = window_new();
+    if (!w)
+        return -ENOMEM;
+    p->mm->win = w;                     /* (it goes with the mm) */
+    *phdr = 0;
+    *end = WIN_DATA;
+    for (int s = 0; s < eh->e_phnum; s++) {
+        const Elf32_Phdr *g = &ph[s];
+        if (g->p_type != PT_LOAD || !g->p_memsz)
+            continue;
+        uint32_t va = g->p_vaddr, last = va + g->p_memsz - 1;
+        int first = window_index(va), lasti = window_index(last);
+        int writable = (g->p_flags & PF_W) != 0, ibus = va >= WIN_IBUS;
+        if (first < 0 || lasti < first || (last >= WIN_IBUS) != ibus || (writable && ibus) ||
+            g->p_filesz > g->p_memsz ||
+            g->p_offset + g->p_filesz < g->p_offset || g->p_offset + g->p_filesz > ip->size)
+            return -ENOEXEC;
+        uint32_t pbase = va & ~(WIN_PAGE - 1);
+        for (int k = first; k <= lasti; k++) {
+            uint32_t pva = pbase + (uint32_t)(k - first) * WIN_PAGE;
+            uint32_t fo = g->p_offset - (va - pva);         /* the file offset at pva */
+            uint32_t kva = 0;
+            if (!writable && g->p_filesz == g->p_memsz && va - pva <= g->p_offset)
+                kva = in_flash(ip, fo);
+            if (kva) {
+                if (window_map_kernel_page(w, k, kva) < 0)
+                    return -ENOEXEC;
+                continue;
+            }
+            kva = window_map_new_page(w, k);
+            if (!kva)
+                return -ENOMEM;
+            uint32_t lo = pva > va ? pva : va;
+            uint32_t hi = pva + WIN_PAGE < va + g->p_filesz ? pva + WIN_PAGE : va + g->p_filesz;
+            if (lo < hi && fs_read(ip, g->p_offset + (lo - va), (void *)(unsigned long)(kva + (lo - pva)),
+                                   hi - lo) != (long)(hi - lo))
+                return -EIO;
+        }
+        int prot = PROT_READ | (writable ? PROT_WRITE : 0) | (g->p_flags & PF_X ? PROT_EXEC : 0);
+        if (uvm_add(p, PAGE_ROUND_DOWN(va), PAGE_ROUND_UP(last + 1), prot) < 0)
+            return -ENOMEM;
+        if (eh->e_phoff >= g->p_offset && eh->e_phoff + eh->e_phnum * sizeof *ph <= g->p_offset + g->p_filesz)
+            *phdr = va + (eh->e_phoff - g->p_offset) - (ibus ? WIN_IBUS - WIN_DBUS : 0);
+        if (writable && last + 1 > *end)
+            *end = last + 1;
+    }
+    return 0;
+}
+#endif
+
 int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const argv[],
              char *const envp[], uint64_t *entry, uint64_t *user_rsp)
 {
@@ -144,55 +227,72 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     Elf32_Phdr ph[MAX_PHDRS];
     if (fs_read(ip, 0, &eh, sizeof eh) != (long)sizeof eh ||
         memcmp(eh.e_ident, "\177ELF", 4) != 0 || eh.e_ident[4] != 1 ||
-        eh.e_machine != ELF_MACHINE || eh.e_type != ET_DYN ||
+        eh.e_machine != ELF_MACHINE || (eh.e_type != ET_DYN && eh.e_type != ET_EXEC) ||
         eh.e_phnum > MAX_PHDRS || eh.e_phentsize != sizeof(Elf32_Phdr))
-        return -ENOEXEC;                /* (a fixed-address program cannot be placed) */
+        return -ENOEXEC;
     long phbytes = (long)(eh.e_phnum * sizeof(Elf32_Phdr));
     if (fs_read(ip, eh.e_phoff, ph, (uint64_t)phbytes) != phbytes)
         return -ENOEXEC;
-
-    /* the span of the loadable segments, from the page of the lowest */
-    uint32_t lo = 0xFFFFFFFFu, hi = 0, phdr = 0;
-    const Elf32_Phdr *dyn = 0;
-    for (int i = 0; i < eh.e_phnum; i++) {
+    for (int i = 0; i < eh.e_phnum; i++)
         if (ph[i].p_type == PT_INTERP)
             return -ELIBBAD;            /* no dynamic linker here */
-        if (ph[i].p_type == PT_DYNAMIC)
-            dyn = &ph[i];
-        if (ph[i].p_type != PT_LOAD)
-            continue;
-        if (ph[i].p_filesz > ph[i].p_memsz || ph[i].p_vaddr + ph[i].p_memsz < ph[i].p_vaddr)
+    uint32_t entry_va, phdr_va, heap;
+    if (eh.e_type == ET_EXEC) {
+#ifdef ARCH_USER_WINDOW
+        uint32_t end;
+        int r = load_fixed(p, ip, &eh, ph, &phdr_va, &end);
+        if (r < 0)
+            return r;
+        entry_va = eh.e_entry;
+        heap = (uint32_t)PAGE_ROUND_UP(end);
+#else
+        return -ENOEXEC;                /* (a fixed-address program cannot be placed) */
+#endif
+    } else {
+        /* the span of the loadable segments, from the page of the lowest */
+        uint32_t lo = 0xFFFFFFFFu, hi = 0, phdr = 0;
+        const Elf32_Phdr *dyn = 0;
+        for (int i = 0; i < eh.e_phnum; i++) {
+            if (ph[i].p_type == PT_DYNAMIC)
+                dyn = &ph[i];
+            if (ph[i].p_type != PT_LOAD)
+                continue;
+            if (ph[i].p_filesz > ph[i].p_memsz || ph[i].p_vaddr + ph[i].p_memsz < ph[i].p_vaddr)
+                return -ENOEXEC;
+            if (ph[i].p_vaddr < lo)
+                lo = ph[i].p_vaddr;
+            if (ph[i].p_vaddr + ph[i].p_memsz > hi)
+                hi = ph[i].p_vaddr + ph[i].p_memsz;
+            if (eh.e_phoff >= ph[i].p_offset && eh.e_phoff + (uint32_t)phbytes <= ph[i].p_offset + ph[i].p_filesz)
+                phdr = ph[i].p_vaddr + (eh.e_phoff - ph[i].p_offset);
+        }
+        lo = (uint32_t)PAGE_ROUND_DOWN(lo);
+        if (hi <= lo || hi - lo > (64u << 20))
             return -ENOEXEC;
-        if (ph[i].p_vaddr < lo)
-            lo = ph[i].p_vaddr;
-        if (ph[i].p_vaddr + ph[i].p_memsz > hi)
-            hi = ph[i].p_vaddr + ph[i].p_memsz;
-        if (eh.e_phoff >= ph[i].p_offset && eh.e_phoff + (uint32_t)phbytes <= ph[i].p_offset + ph[i].p_filesz)
-            phdr = ph[i].p_vaddr + (eh.e_phoff - ph[i].p_offset);
+        uint32_t block = region_block(p, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC, 1);
+        if (!block)
+            return -ENOMEM;
+        uint32_t base = block - lo;         /* the program's addresses + base: where they are */
+        for (int i = 0; i < eh.e_phnum; i++)
+            if (ph[i].p_type == PT_LOAD && ph[i].p_filesz &&
+                fs_read(ip, ph[i].p_offset, (void *)(unsigned long)(base + ph[i].p_vaddr), ph[i].p_filesz) !=
+                    (long)ph[i].p_filesz)
+                return -EIO;
+        if (dyn && (dyn->p_vaddr < lo || dyn->p_vaddr + dyn->p_filesz > hi))
+            return -ENOEXEC;
+        int r = relocate(base, ph, eh.e_phnum, dyn, lo, hi);
+        if (r < 0)
+            return r;
+        for (int i = 0; i < eh.e_phnum; i++)    /* the code, now final, to where it runs */
+            if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X))
+                arch_code_sync(base + ph[i].p_vaddr, ph[i].p_memsz);
+        entry_va = place(base, ph, eh.e_phnum, eh.e_entry);
+        phdr_va = phdr ? base + phdr : 0;
+        heap = block + (uint32_t)PAGE_ROUND_UP(hi - lo);
     }
-    lo = (uint32_t)PAGE_ROUND_DOWN(lo);
-    if (hi <= lo || hi - lo > (64u << 20))
-        return -ENOEXEC;
-    uint32_t block = region_block(p, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC, 1);
-    if (!block)
-        return -ENOMEM;
-    uint32_t base = block - lo;         /* the program's addresses + base: where they are */
-    for (int i = 0; i < eh.e_phnum; i++)
-        if (ph[i].p_type == PT_LOAD && ph[i].p_filesz &&
-            fs_read(ip, ph[i].p_offset, (void *)(unsigned long)(base + ph[i].p_vaddr), ph[i].p_filesz) !=
-                (long)ph[i].p_filesz)
-            return -EIO;
-    if (dyn && (dyn->p_vaddr < lo || dyn->p_vaddr + dyn->p_filesz > hi))
-        return -ENOEXEC;
-    int r = relocate(base, ph, eh.e_phnum, dyn, lo, hi);
-    if (r < 0)
-        return r;
-    for (int i = 0; i < eh.e_phnum; i++)    /* the code, now final, to where it runs */
-        if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X))
-            arch_code_sync(base + ph[i].p_vaddr, ph[i].p_memsz);
     /* the heap: empty, after the image (brk cannot grow it in place
        without an MMU: malloc uses mmap) */
-    p->mm->brk = block + (uint32_t)PAGE_ROUND_UP(hi - lo);
+    p->mm->brk = heap;
     p->mm->heap = uvm_new(p, p->mm->brk, p->mm->brk, PROT_READ | PROT_WRITE);
     if (!p->mm->heap)
         return -ENOMEM;
@@ -254,8 +354,8 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     uint32_t platform_va = (uint32_t)(unsigned long)sp;
 
     uint32_t auxv[] = {
-        AT_PHDR, phdr ? base + phdr : 0, AT_PHENT, sizeof(Elf32_Phdr), AT_PHNUM, eh.e_phnum,
-        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, place(base, ph, eh.e_phnum, eh.e_entry), AT_BASE, 0, AT_FLAGS, 0,
+        AT_PHDR, phdr_va, AT_PHENT, sizeof(Elf32_Phdr), AT_PHNUM, eh.e_phnum,
+        AT_PAGESZ, PAGE_SIZE, AT_ENTRY, entry_va, AT_BASE, 0, AT_FLAGS, 0,
         AT_CLKTCK, HZ, AT_PLATFORM, platform_va, AT_MINSIGSTKSZ, (uint32_t)signal_frame_size(),
         AT_UID, (uint32_t)p->uid, AT_EUID, (uint32_t)p->euid, AT_GID, (uint32_t)p->gid,
         AT_EGID, (uint32_t)p->egid, AT_SECURE, 0,
@@ -274,7 +374,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     p->mm->auxv_words = (int)(sizeof auxv / 4);
     kfree(vec);
 
-    *entry = place(base, ph, eh.e_phnum, eh.e_entry);
+    *entry = entry_va;
     *user_rsp = (uint64_t)(unsigned long)w;
     return 0;
 }

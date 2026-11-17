@@ -32,6 +32,7 @@ int frame_is_ram(uint64_t pa);          /* memory the allocator manages (else RO
 uint64_t frames_free(void);
 /* no MMU: the arch's other memory (PSRAM) and how code is run (mm/nommu*.c) */
 uint32_t arch_bulk_alloc(uint32_t bytes);       /* zeroed, at its data address; 0: none */
+uint32_t arch_bulk_alloc_aligned(uint32_t bytes, uint32_t align);   /* the same, at a multiple of align */
 int arch_bulk_free(uint32_t va, uint32_t bytes); /* 1: it was that memory */
 uint16_t *arch_bulk_refs(uint32_t pa);          /* a bulk page's users (frame_alloc's), or 0: not bulk */
 uint32_t arch_bulk_free_bytes(void);

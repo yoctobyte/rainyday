@@ -13,6 +13,10 @@
 #include "../errno.h"
 #include "../lib/string.h"
 #include "../fs.h"
+#include "asm/layout.h"
+#ifdef ARCH_USER_WINDOW
+#include "../window.h"
+#endif
 
 uint64_t page_tables;                   /* (none: /proc/meminfo's PageTables is 0) */
 int randomize_va_space;                 /* (no address-space layout to randomise) */
@@ -69,11 +73,20 @@ void uvm_space_free(struct mm *m)
 {
     for (struct vma *v = m->vmas; v; v = v->next)
         release(v->start, v->end);
+#ifdef ARCH_USER_WINDOW
+    window_free(m->win);                /* (its pages are its own; the code's flash stays) */
+    m->win = 0;
+#endif
 }
 
+/* a program at fixed addresses needs its window (arch/xtensa/window.c) */
 void uvm_switch(struct mm *m)
 {
+#ifdef ARCH_USER_WINDOW
+    window_switch(m ? m->win : 0);
+#else
     (void)m;
+#endif
 }
 
 void uvm_leave(void)

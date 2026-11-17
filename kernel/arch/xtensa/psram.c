@@ -257,16 +257,17 @@ static void mark(uint32_t i, int on)
         used[i / 8] &= (uint8_t)~(1u << (i % 8));
 }
 
-/* bytes of PSRAM in a row, zeroed, at its data address; 0: none */
-uint32_t arch_bulk_alloc(uint32_t bytes)
+/* bytes of PSRAM in a row, zeroed, at its data address (a multiple of
+   align: a power of two, at least a page); 0: none */
+uint32_t arch_bulk_alloc_aligned(uint32_t bytes, uint32_t align)
 {
-    uint32_t n = (bytes + PG - 1) / PG, pages = psram_bytes / PG;
-    for (uint32_t first = 0; first + n <= pages; first++) {
+    uint32_t n = (bytes + PG - 1) / PG, pages = psram_bytes / PG, step = align / PG;
+    for (uint32_t first = 0; first + n <= pages; ) {
         uint32_t i = 0;
         while (i < n && !is_used(first + i))
             i++;
-        if (i < n) {
-            first += i;
+        if (i < n) {                    /* past the used page, to the next multiple */
+            first = (first + i + step) / step * step;
             continue;
         }
         for (i = 0; i < n; i++)
@@ -276,6 +277,11 @@ uint32_t arch_bulk_alloc(uint32_t bytes)
         return va;
     }
     return 0;
+}
+
+uint32_t arch_bulk_alloc(uint32_t bytes)
+{
+    return arch_bulk_alloc_aligned(bytes, PG);
 }
 
 /* 1: [va, va + bytes) was PSRAM, and is free again */

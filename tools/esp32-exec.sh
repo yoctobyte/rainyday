@@ -5,6 +5,8 @@
 # gcc kernel with it and boots it in QEMU (or not: SECS=0).
 #   tools/esp32-exec.sh init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
 #   tools/esp32-exec.sh init=~/busybox/busybox_unstripped   (a pxx program)
+# FIXED=1: the .c programs at fixed addresses, in the user window
+# (tests/xtensa/prog-fixed.ld: code run in place from flash), not PIE.
 # CMDLINE="trace=all": the kernel's command line. BUILD=build/xyz (under kernel/): the build directory, default
 # build/gcc-esp32s3-hello. The pxx-built kernel takes the same initramfs:
 #   make -C kernel TOOLCHAIN=pxx PROFILE=esp32s3 BUILD=build/pxx-esp \
@@ -19,8 +21,13 @@ args=()
 for a in "$@"; do
     name=${a%%=*}; file=${a#*=}
     case "$file" in
-    *.c) "$cc" -Os -fno-builtin -fPIE -pie -Wl,--no-dynamic-linker -Wl,-T,tests/xtensa/prog.ld -nostdlib \
-             -o "$b/progs/$name" "$file"
+    *.c) if [ "${FIXED:-0}" = 1 ]; then
+             "$cc" -Os -fno-builtin -nostdlib -Wl,-z,max-page-size=0x10000 -Wl,-T,tests/xtensa/prog-fixed.ld \
+                 -o "$b/progs/$name" "$file"
+         else
+             "$cc" -Os -fno-builtin -fPIE -pie -Wl,--no-dynamic-linker -Wl,-T,tests/xtensa/prog.ld -nostdlib \
+                 -o "$b/progs/$name" "$file"
+         fi
          file=$b/progs/$name ;;
     esac
     args+=("$name=$file")

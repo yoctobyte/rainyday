@@ -73,6 +73,9 @@ SECTIONS
 ets_printf             = 0x400005d0;
 Cache_Invalidate_Addr  = 0x400016b0;
 rom_Cache_WriteBack_Addr = 0x400016c8;
+Cache_Invalidate_ICache_All = 0x400016d4;
+Cache_Invalidate_DCache_All = 0x400016e0;
+Cache_WriteBack_All    = 0x400016f8;
 Cache_Suspend_DCache_Autoload = 0x40001734;
 Cache_Resume_DCache_Autoload = 0x40001740;
 Cache_Resume_DCache    = 0x400018c0;
