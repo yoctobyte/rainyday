@@ -1,0 +1,134 @@
+/* Gibux on the ESP32-S3 (ticket 0014): the 32-bit program's structures,
+   as pxx's crtl uses the calls (its Xtensa table): the time64 calls, and
+   the old time32 one refused; lseek's signed 32-bit offset; writev's
+   8-byte iovec; sysinfo's 64 bytes; wait4's 72-byte rusage; epoll_event's
+   16 bytes; statx. Guards after each buffer must stay untouched.
+   Build: tools/esp32-hello.sh tests/xtensa/abi32.c */
+#define NR_close 9
+#define NR_write 13
+#define NR_lseek 15
+#define NR_epoll_wait 18
+#define NR_epoll_ctl 19
+#define NR_writev 25
+#define NR_clone 116
+#define NR_exit 118
+#define NR_wait4 121
+#define NR_getrusage 190
+#define NR_sysinfo 209
+#define NR_clock_gettime 245
+#define NR_epoll_create1 275
+#define NR_openat 288
+#define NR_pipe2 311
+#define NR_statx 351
+#define NR_clock_gettime64 403
+#define AT_FDCWD (-100)
+#define GUARD 0x5a5a5a5au
+
+static long sc(long n, long a, long b, long c, long d, long e)
+{
+    register long a2 __asm__("a2") = n;
+    register long a6 __asm__("a6") = a;
+    register long a3 __asm__("a3") = b;
+    register long a4 __asm__("a4") = c;
+    register long a5 __asm__("a5") = d;
+    register long a8 __asm__("a8") = e;
+    __asm__ volatile("syscall" : "+r"(a2) : "r"(a6), "r"(a3), "r"(a4), "r"(a5), "r"(a8) : "memory");
+    return a2;
+}
+
+static long len(const char *s)
+{
+    long n = 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+static void say(const char *s)
+{
+    sc(NR_write, 1, (long)s, len(s), 0, 0);
+}
+
+static int bad;
+
+static void check(int ok, const char *what)
+{
+    if (!ok) {
+        say("abi32: FAILED: ");
+        say(what);
+        say("\n");
+        bad = 1;
+    }
+}
+
+static void fill(unsigned *b, int n)
+{
+    for (int i = 0; i < n; i++)
+        b[i] = GUARD;
+}
+
+void _start(void)
+{
+    unsigned b[64];
+
+    /* time: 64-bit timespec through clock_gettime64; the time32 call refused */
+    fill(b, 8);
+    check(sc(NR_clock_gettime64, 1, (long)b, 0, 0, 0) == 0, "clock_gettime64");
+    check(b[1] == 0 && b[3] == 0 && b[2] < 1000000000u && b[4] == GUARD, "timespec64 {sec, nsec}");
+    check(sc(NR_clock_gettime, 1, (long)b, 0, 0, 0) == -38, "clock_gettime (time32) refused");
+
+    /* lseek: a negative offset from the current position */
+    long fd = sc(NR_openat, AT_FDCWD, (long)"/init", 0, 0, 0);
+    check(fd >= 0, "open /init");
+    check(sc(NR_lseek, fd, 100, 0, 0, 0) == 100, "lseek SEEK_SET");
+    check(sc(NR_lseek, fd, -40, 1, 0, 0) == 60, "lseek SEEK_CUR -40");
+
+    /* statx: the size of /init */
+    fill(b, 64);
+    check(sc(NR_statx, AT_FDCWD, (long)"/init", 0, 0x200, (long)b) == 0, "statx");
+    long size = sc(NR_lseek, fd, 0, 2, 0, 0);
+    check(b[10] == (unsigned)size && b[11] == 0, "statx stx_size");
+    sc(NR_close, fd, 0, 0, 0, 0);
+
+    /* writev: two 8-byte iovecs */
+    const char *p1 = "abi32: writev ", *p2 = "joins two parts\n";
+    unsigned iov[4] = { (unsigned)p1, (unsigned)len(p1), (unsigned)p2, (unsigned)len(p2) };
+    check(sc(NR_writev, 1, (long)iov, 2, 0, 0) == len(p1) + len(p2), "writev");
+
+    /* sysinfo: 64 bytes, procs at 40, mem_unit at 52 */
+    fill(b, 20);
+    check(sc(NR_sysinfo, (long)b, 0, 0, 0, 0) == 0, "sysinfo");
+    check(b[4] != 0 && b[4] != GUARD, "sysinfo totalram");
+    check((b[10] & 0xffff) >= 1, "sysinfo procs");
+    check(b[13] == 1, "sysinfo mem_unit");
+    check(b[16] == GUARD, "sysinfo stays in 64 bytes");
+
+    /* wait4 with a rusage: 72 bytes */
+    long pid = sc(NR_clone, 0x4100 | 17, 0, 0, 0, 0);   /* CLONE_VM|CLONE_VFORK|SIGCHLD */
+    if (pid == 0)
+        sc(NR_exit, 3, 0, 0, 0, 0);
+    int status = 0;
+    fill(b, 20);
+    check(sc(NR_wait4, pid, (long)&status, 0, (long)b, 0) == pid, "wait4");
+    check(((status >> 8) & 255) == 3, "the child's status");
+    check(b[1] < 1000000u && b[3] < 1000000u, "rusage timevals (32-bit)");
+    check(b[18] == GUARD, "rusage stays in 72 bytes");
+    fill(b, 20);
+    check(sc(NR_getrusage, 0, (long)b, 0, 0, 0) == 0 && b[18] == GUARD, "getrusage in 72 bytes");
+
+    /* epoll: 16-byte events, data at offset 8 */
+    int pfd[2];
+    check(sc(NR_pipe2, (long)pfd, 0, 0, 0, 0) == 0, "pipe2");
+    long ep = sc(NR_epoll_create1, 0, 0, 0, 0, 0);
+    check(ep >= 0, "epoll_create1");
+    unsigned ev[4] = { 1, 0, 0x55667788, 0x11223344 };  /* EPOLLIN, pad, data */
+    check(sc(NR_epoll_ctl, ep, 1, pfd[0], (long)ev, 0) == 0, "epoll_ctl ADD");
+    sc(NR_write, pfd[1], (long)"x", 1, 0, 0);
+    fill(b, 12);
+    check(sc(NR_epoll_wait, ep, (long)b, 2, 0, 0) == 1, "epoll_wait");
+    check(b[0] == 1 && b[2] == 0x55667788 && b[3] == 0x11223344, "epoll_event {events, pad, data}");
+    check(b[4] == GUARD, "one event: 16 bytes");
+
+    say(bad ? "abi32: FAILED\n" : "abi32: ok\n");
+    sc(NR_exit, 0, 0, 0, 0, 0);
+}

@@ -29,6 +29,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "asm/cpu.h"
 #include "asm/clock.h"
 #include "ns.h"
+#include "uabi.h"
 
 
 #define HUGE_SIZE     0x200000            /* (the one huge page size: 2 MiB) */
@@ -427,24 +428,20 @@ static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write
     return write ? file_write(f, buf, n, &off) : file_read(f, buf, n, &off);
 }
 
-struct iovec {
-    uint64_t base, len;
-};
-
 static long sys_rwv(long fd, unsigned long iov, long count, int write)
 {
     if (count < 0 || count > 1024)
         return -EINVAL;
-    if (!user_ok(iov, (uint64_t)count * sizeof(struct iovec)))
+    if (!user_ok(iov, (uint64_t)count * IOVEC_SIZE))
         return -EFAULT;
-    const struct iovec *v = (const struct iovec *)iov;
     long total = 0;
     for (long i = 0; i < count; i++) {
-        long r = write ? sys_write(fd, v[i].base, v[i].len) : sys_read(fd, v[i].base, v[i].len);
+        uint64_t base = iov_base(iov, i), len = iov_len(iov, i);
+        long r = write ? sys_write(fd, base, len) : sys_read(fd, base, len);
         if (r < 0)
             return total ? total : r;
         total += r;
-        if ((uint64_t)r < v[i].len)
+        if ((uint64_t)r < len)
             break;
     }
     return total;
@@ -2066,7 +2063,7 @@ static long sys_times(unsigned long out)
 
 static long sys_getrusage(int who, unsigned long ru)
 {
-    if (!user_ok(ru, 144))
+    if (!user_ok(ru, RUSAGE_SIZE))
         return -EFAULT;
     struct proc *l = proc_leader(current);
     uint64_t u, s;
@@ -2082,32 +2079,28 @@ static long sys_getrusage(int who, unsigned long ru)
     return 0;
 }
 
-struct sysinfo_k {
-    int64_t uptime;
-    uint64_t loads[3];
-    uint64_t totalram, freeram, sharedram, bufferram, totalswap, freeswap;
-    uint16_t procs, pad;
-    uint32_t pad2;
-    uint64_t totalhigh, freehigh;
-    uint32_t mem_unit;
-    char reserved[4];
-};
+
+/* the program's struct sysinfo: uptime, loads[3], six sizes in words,
+   procs (16 bits), then (word-aligned) totalhigh, freehigh, mem_unit */
+#define SYSINFO_SIZE (UWORD == 4 ? 64 : 112)
 
 static long sys_sysinfo(unsigned long out)
 {
-    if (!user_ok(out, sizeof(struct sysinfo_k)))
+    if (!user_ok(out, SYSINFO_SIZE))
         return -EFAULT;
-    struct sysinfo_k *si = (struct sysinfo_k *)out;
-    memset(si, 0, sizeof *si);
-    si->uptime = (int64_t)(ticks / HZ);
-    si->totalram = frames_total() * PAGE_SIZE;
-    si->freeram = frames_free() * PAGE_SIZE;
+    uint8_t *b = (uint8_t *)out;
+    memset(b, 0, SYSINFO_SIZE);
+    put_word(b, ticks / HZ);                        /* uptime */
+    put_word(b + 4 * UWORD, frames_total() * PAGE_SIZE);   /* totalram */
+    put_word(b + 5 * UWORD, frames_free() * PAGE_SIZE);    /* freeram */
     int n = 0;
     for (int i = 0; i < NPROC; i++)
         if (procs[i].state != P_UNUSED)
             n++;
-    si->procs = (uint16_t)n;
-    si->mem_unit = 1;
+    uint16_t procs16 = (uint16_t)n;
+    memcpy(b + 10 * UWORD, &procs16, 2);            /* procs */
+    uint32_t unit = 1;
+    memcpy(b + 13 * UWORD, &unit, 4);               /* mem_unit (after totalhigh, freehigh) */
     return 0;
 }
 
@@ -2391,7 +2384,7 @@ static long sys_memfd_create(unsigned long uname, unsigned flags)
 
 /* ---- the event files (fs/event.c) ---- */
 
-#define EPOLL_EVENT_SIZE 12
+#define EPOLL_EVENT_SIZE (UWORD == 4 ? 16 : 12)   /* (fs/event.c: packed on x86-64 only) */
 
 static long sys_epoll_pwait(int epfd, unsigned long events, int max, int64_t timeout, uint64_t set,
                             uint64_t size)
@@ -2508,9 +2501,9 @@ static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t
     if (tsp && !user_ok(tsp, 16))
         return -EFAULT;
     if (sig) {                          /* { const sigset_t *, size_t } */
-        if (!user_ok(sig, 16))
+        if (!user_ok(sig, 2 * UWORD))
             return -EFAULT;
-        int m = wait_mask(((uint64_t *)sig)[0], ((uint64_t *)sig)[1]);
+        int m = wait_mask(get_word((const void *)sig), get_word((const char *)sig + UWORD));
         if (m < 0)
             return m;
     }
@@ -2966,19 +2959,19 @@ static long sys_prwv(long fd, unsigned long iov, long count, int64_t off, int fl
         return -EBADF;
     if (!seekable(f))
         return -ESPIPE;
-    if (!user_ok(iov, (uint64_t)count * sizeof(struct iovec)))
+    if (!user_ok(iov, (uint64_t)count * IOVEC_SIZE))
         return -EFAULT;
-    const struct iovec *v = (const struct iovec *)iov;
     long total = 0;
     uint64_t pos = (uint64_t)off;
     for (long i = 0; i < count; i++) {
-        if (!user_ok(v[i].base, v[i].len))
+        uint64_t base = iov_base(iov, i), len = iov_len(iov, i);
+        if (!user_ok(base, len))
             return total ? total : -EFAULT;
-        long r = write ? file_write(f, v[i].base, v[i].len, &pos) : file_read(f, v[i].base, v[i].len, &pos);
+        long r = write ? file_write(f, base, len, &pos) : file_read(f, base, len, &pos);
         if (r < 0)
             return total ? total : r;
         total += r;
-        if ((uint64_t)r < v[i].len)
+        if ((uint64_t)r < len)
             break;
     }
     return total;
@@ -3877,12 +3870,108 @@ long syscall_dispatch(struct trapframe *tf)
     return r;
 }
 
+#ifdef USER_ILP32
+/* A 32-bit program (asm/layout.h: USER_ILP32). Its time64 calls take the
+   64-bit structures the kernel's own handlers already use; the calls with
+   32-bit time, or a structure of longs not yet laid out for it, are
+   refused (ENOSYS: a libc falls back) rather than written past its buffer. */
+static const uint16_t ilp32_time64[][2] = {
+    { __NR_clock_gettime64, __NR_clock_gettime },
+    { __NR_clock_settime64, __NR_clock_settime },
+    { __NR_clock_adjtime64, __NR_clock_adjtime },
+    { __NR_clock_getres_time64, __NR_clock_getres },
+    { __NR_clock_nanosleep_time64, __NR_clock_nanosleep },
+    { __NR_timer_gettime64, __NR_timer_gettime },
+    { __NR_timer_settime64, __NR_timer_settime },
+    { __NR_timerfd_gettime64, __NR_timerfd_gettime },
+    { __NR_timerfd_settime64, __NR_timerfd_settime },
+    { __NR_utimensat_time64, __NR_utimensat },
+    { __NR_pselect6_time64, __NR_pselect6 },
+    { __NR_ppoll_time64, __NR_ppoll },
+    { __NR_recvmmsg_time64, __NR_recvmmsg },
+    { __NR_mq_timedsend_time64, __NR_mq_timedsend },
+    { __NR_mq_timedreceive_time64, __NR_mq_timedreceive },
+    { __NR_semtimedop_time64, __NR_semtimedop },
+    { __NR_rt_sigtimedwait_time64, __NR_rt_sigtimedwait },
+    { __NR_futex_time64, __NR_futex },
+    { __NR_sched_rr_get_interval_time64, __NR_sched_rr_get_interval },
+};
+
+static const uint16_t ilp32_refused[] = {
+    __NR_clock_gettime,
+    __NR_clock_settime,
+    __NR_clock_adjtime,
+    __NR_clock_getres,
+    __NR_clock_nanosleep,
+    __NR_timer_gettime,
+    __NR_timer_settime,
+    __NR_timerfd_gettime,
+    __NR_timerfd_settime,
+    __NR_utimensat,
+    __NR_pselect6,
+    __NR_ppoll,
+    __NR_recvmmsg,
+    __NR_mq_timedsend,
+    __NR_mq_timedreceive,
+    __NR_semtimedop,
+    __NR_rt_sigtimedwait,
+    __NR_futex,
+    __NR_sched_rr_get_interval,
+    __NR_nanosleep,
+    __NR_gettimeofday,
+    __NR_settimeofday,
+    __NR_utime,
+    __NR_utimes,
+    __NR_futimesat,
+    __NR_select,
+    __NR_getitimer,
+    __NR_setitimer,
+    __NR_adjtimex,
+    __NR_stat,
+    __NR_lstat,
+    __NR_fstat,
+    __NR_stat64,
+    __NR_lstat64,
+    __NR_fstat64,
+    __NR_fstatat64,
+    __NR_sendmsg,
+    __NR_recvmsg,
+    __NR_statfs,
+    __NR_fstatfs,
+    __NR_statfs64,
+    __NR_fstatfs64,
+    __NR_getrlimit,
+    __NR_setrlimit,
+    __NR_times,
+};
+
+/* the number the dispatcher takes, or -1: refused */
+static long ilp32_nr(uint64_t nr)
+{
+    for (unsigned i = 0; i < sizeof ilp32_refused / sizeof ilp32_refused[0]; i++)
+        if (nr == ilp32_refused[i])
+            return -1;
+    for (unsigned i = 0; i < sizeof ilp32_time64 / sizeof ilp32_time64[0]; i++)
+        if (nr == ilp32_time64[i][0])
+            return ilp32_time64[i][1];
+    return (long)nr;
+}
+#endif
+
 static long dispatch(struct trapframe *tf)
 {
     uint64_t a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
     uint64_t a3 = tf_arg(tf, 3), a4 = tf_arg(tf, 4), a5 = tf_arg(tf, 5);
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
+#ifdef USER_ILP32
+    long n32 = ilp32_nr(nr);
+    if (n32 < 0)
+        return -ENOSYS;
+    nr = (uint64_t)n32;
+    if (nr == __NR_lseek || nr == __NR_truncate || nr == __NR_ftruncate)
+        a1 = (uint64_t)arg_long(a1);    /* off_t: signed, 32 bits */
+#endif
 
     switch (nr) {
     case __NR_socket:             return sys_socket((int)a0, (int)a1, (int)a2);

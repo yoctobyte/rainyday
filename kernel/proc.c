@@ -22,6 +22,7 @@ extern const char *trace_name;     /* syscall.c */
 #include "net/net.h"
 #include "asm/trap.h"
 #include "asm/layout.h"
+#include "uabi.h"
 #include "asm/atomic.h"
 #include "asm/cpu.h"
 #include "ns.h"
@@ -851,12 +852,12 @@ void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime)
 /* struct rusage: user and system time; the rest stays 0 */
 void rusage_fill(void *ru, uint64_t utime, uint64_t stime)
 {
-    int64_t *r = ru;
-    memset(ru, 0, 144);
-    r[0] = (int64_t)(utime / 1000000000);
-    r[1] = (int64_t)(utime % 1000000000 / 1000);
-    r[2] = (int64_t)(stime / 1000000000);
-    r[3] = (int64_t)(stime % 1000000000 / 1000);
+    uint8_t *r = ru;
+    memset(ru, 0, RUSAGE_SIZE);
+    put_word(r, utime / 1000000000);
+    put_word(r + UWORD, utime % 1000000000 / 1000);
+    put_word(r + 2 * UWORD, stime / 1000000000);
+    put_word(r + 3 * UWORD, stime % 1000000000 / 1000);
 }
 
 #define WSTOPPED   2                    /* = WUNTRACED */
@@ -1006,7 +1007,7 @@ long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rus
 {
     struct proc *me = current;
     if ((status_va && !uvm_range_ok(me, status_va, 4)) ||
-        (rusage_va && !uvm_range_ok(me, rusage_va, 144)))
+        (rusage_va && !uvm_range_ok(me, rusage_va, RUSAGE_SIZE)))
         return -EFAULT;
     if (options & ~(WNOHANG | WUNTRACED | WCONTINUED | 0xE0000000))  /* __WALL and kin */
         return -EINVAL;
@@ -1028,7 +1029,7 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
 {
     struct proc *me = current;
     if ((info_va && !uvm_range_ok(me, info_va, 128)) ||
-        (rusage_va && !uvm_range_ok(me, rusage_va, 144)))
+        (rusage_va && !uvm_range_ok(me, rusage_va, RUSAGE_SIZE)))
         return -EFAULT;
     if (options & ~(WNOHANG | WSTOPPED | WEXITED | WCONTINUED | WNOWAIT | 0xE0000000))
         return -EINVAL;

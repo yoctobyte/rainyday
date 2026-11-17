@@ -10,6 +10,7 @@
    level-triggered ones: a program that reads until EAGAIN, as the edge-
    triggered contract asks, sees the same, perhaps with a wakeup to spare. */
 #include <stdint.h>
+#include "asm/layout.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../ns.h"
@@ -69,8 +70,13 @@ struct signalfd {
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
 
+/* packed on x86-64 only (Linux's EPOLL_PACKED); elsewhere data is
+   8-aligned: 16 bytes */
 struct epoll_event_k {
     uint32_t events;
+#ifdef USER_ILP32
+    uint32_t pad;
+#endif
     uint64_t data;
 } __attribute__((packed));
 
