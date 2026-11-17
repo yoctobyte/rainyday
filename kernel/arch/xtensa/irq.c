@@ -226,6 +226,42 @@ static void interrupts(int user)
     }
 }
 
+/* the instruction at pc, 3 bytes, read as whole words (the instruction
+   bus allows nothing else) */
+static uint32_t insn_at(uint32_t pc)
+{
+    const volatile uint32_t *w = (const volatile uint32_t *)(unsigned long)(pc & ~3u);
+    uint64_t two = w[0] | (uint64_t)w[1] << 32;
+    return (uint32_t)(two >> (8 * (pc & 3))) & 0xffffff;
+}
+
+/* MOVSP at, as (a frame changing size: alloca, a variable-length array,
+   pxx's prologue for a large frame) traps when the caller's frame is not
+   in the register file: its a0..a3 are then in the 16 bytes below the
+   old stack pointer, where an underflow would no longer look once the
+   pointer moves. Move them below the new one and do the MOVSP (as Linux's
+   fast_alloca and ESP-IDF's _xt_alloca_exc do). user_entry has spilled
+   every frame but this one, so there is no other case. 0: not a MOVSP,
+   or its stack is not the program's. */
+static int movsp(struct trapframe *tf)
+{
+    uint32_t i = insn_at(tf->pc);
+    if ((i & 0xfff00f) != 0x001000)
+        return 0;
+    uint32_t to = (i >> 4) & 15, from = (i >> 8) & 15;
+    uint32_t old = tf->a[1], new = tf->a[from];
+    if (!uvm_range_ok(current, old - 16, 16) || !uvm_range_ok(current, new - 16, 16))
+        return 0;
+    uint32_t save[4];
+    for (int k = 0; k < 4; k++)
+        save[k] = ((uint32_t *)(unsigned long)(old - 16))[k];
+    for (int k = 0; k < 4; k++)
+        ((uint32_t *)(unsigned long)(new - 16))[k] = save[k];
+    tf->a[to] = new;
+    tf->pc += 3;
+    return 1;
+}
+
 void trap(struct trapframe *tf)
 {
     int user = (tf->ps & PS_UM) != 0;
@@ -236,6 +272,8 @@ void trap(struct trapframe *tf)
         user_return(tf);                /* (and this lets it go) */
         return;
     }
+    if (tf->exccause == EXCCAUSE_ALLOCA && user && movsp(tf))
+        return;
     if (user && current)
         acct_enter(current);
     int took = !bkl_mine();

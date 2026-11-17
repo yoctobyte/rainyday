@@ -25,5 +25,6 @@
 
 #define EXCCAUSE_SYSCALL 1
 #define EXCCAUSE_LEVEL1  4
+#define EXCCAUSE_ALLOCA  5          /* MOVSP with its caller's frame not in the register file */
 
 #endif
