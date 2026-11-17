@@ -3912,7 +3912,11 @@ static long dispatch(struct trapframe *tf)
     case __NR_clone:              /* CLONE_PIDFD's descriptor goes where the parent's tid would */
         if ((a0 & 0x1000) && (a0 & 0x00100000))
             return -EINVAL;
+#ifdef CLONE_BACKWARDS
+        return proc_fork(a0, a1, a2, a4, a3, a2);      /* (flags, stack, ptid, tls, ctid) */
+#else
         return proc_fork(a0, a1, a2, a3, a4, a2);
+#endif
     case __NR_clone3:             return sys_clone3(a0, a1);
     case __NR_unshare:            return proc_unshare(a0);
     case __NR_setns:              return sys_setns((long)a0, (uint32_t)a1);

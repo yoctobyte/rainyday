@@ -429,4 +429,8 @@
 #define __NR_time                     (~0ULL - 1011)
 #define __NR_vfork                    (~0ULL - 1012)
 
+/* clone(2)'s arguments: flags, stack, parent_tid, tls, child_tid (Linux's
+   CLONE_BACKWARDS, as on Xtensa) */
+#define CLONE_BACKWARDS 1
+
 #endif

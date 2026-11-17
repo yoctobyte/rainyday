@@ -4,4 +4,5 @@
 ARCH            := x86_64
 CONFIG_VIRTIO   := y
 CONFIG_MMU      := y
+CONFIG_SYSFS    := y    # /sys (off: a sysfs mount is empty; it costs a microcontroller ~80 KB)
 CONFIG_PTRACE   := y

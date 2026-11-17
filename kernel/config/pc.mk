@@ -15,4 +15,5 @@ CONFIG_VFIO     := y    # the device gate: PCI devices handed to driver processe
 CONFIG_AML      := y    # the ACPI namespace (AML): PCI interrupt routing, the power button, sleep states
 CONFIG_IOMMU    := y    # Intel VT-d: gated devices confined to their owner's memory
 CONFIG_MMU      := y    # paging: protected processes, fork with copy-on-write, mmap (off: no MMU, ESP32)
+CONFIG_SYSFS    := y    # /sys (off: a sysfs mount is empty; it costs a microcontroller ~80 KB)
 CONFIG_PTRACE   := y    # ptrace(2): debuggers, strace

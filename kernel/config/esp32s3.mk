@@ -1,6 +1,6 @@
 # Profile esp32s3: an ESP32-S3 (Xtensa LX7, no MMU, 512 KB SRAM, flash and
 # PSRAM behind the cache). The shared core with a serial console; no PCI,
-# no paging, no ptrace yet. ticket 0014.
+# no paging, no ptrace, no /sys (its tree alone would take 80 KB). ticket 0014.
 ARCH            := xtensa
 CONFIG_NPROC    := 8        # each slot is a struct proc in SRAM
 CONFIG_LOG_SIZE := 4096

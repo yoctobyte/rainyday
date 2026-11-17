@@ -61,13 +61,13 @@ void arch_thread_sync(struct proc *p)
     p->arch.threadptr = get_threadptr();
 }
 
-/* the stack a program's next trap starts on (vectors.S: not yet; programs
-   come with ticket 0014's stage 3) */
-static uint32_t kernel_stack;
+/* the top of the running thread's kernel stack: a trap from its program
+   builds its frame there (vectors.S, user_entry) */
+uint32_t xtensa_kernel_stack;
 
 void cpu_set_kernel_stack(uint64_t top)
 {
-    kernel_stack = (uint32_t)top;
+    xtensa_kernel_stack = (uint32_t)top;
 }
 
 /* A program starts with window overflows on, interrupts on, the user

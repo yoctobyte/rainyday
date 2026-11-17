@@ -40,6 +40,7 @@ call_start_cpu0:
 /* Spill every live frame but the caller's to its stack: a chain of call12s
    deep enough to rotate through the whole register file (16 windows of
    four), each ENTRY overflowing what is in its way. a2: how deep. */
+        .global spill_chain
         .align 4
 spill_chain:
         entry   a1, 48                  /* a call12 frame: 16 + the 32-byte extra save area its overflow uses */

@@ -41,7 +41,7 @@ unit = $(if $(filter y,$(strip $(CONFIG_$(1)))),$(2))
 CORE_SRCS := main.c kprintf.c lib/string.c mm/pmm.c mm/kmalloc.c $(call unit,MMU,mm/vmalloc.c) mm/vma.c $(call unit,MMU,mm/uvm.c) \
         fs/ramfs.c fs/xattr.c fs/acl.c fs/file.c fs/initramfs.c fs/pipe.c fs/procfs.c tty.c \
         $(call unit,PCI,dev/pci.c) $(call unit,SCREEN,dev/font.c) $(call unit,VIRTIO,net/virtio_net.c) $(call unit,E1000,net/e1000.c) net/net.c net/tcp.c net/socket.c net/unix.c dev/blk.c dev/loop.c \
-        $(call unit,VIRTIO,dev/virtio.c dev/virtio_blk.c) $(call unit,AHCI,dev/ahci.c) $(call unit,NVME,dev/nvme.c) $(call unit,NBD,dev/nbd.c) dev/bcache.c fs/ext2.c fs/mount.c $(call unit,MMU,elf.c) proc.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c $(call unit,FB,dev/fb.c) $(call unit,INPUT,dev/input.c dev/uinput.c) $(call unit,VFIO,dev/vfio.c) net/netlink.c net/packet.c net/tun.c fs/sysfs.c fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c $(call unit,PTRACE,ptrace.c) procvm.c prctl.c bpf.c \
+        $(call unit,VIRTIO,dev/virtio.c dev/virtio_blk.c) $(call unit,AHCI,dev/ahci.c) $(call unit,NVME,dev/nvme.c) $(call unit,NBD,dev/nbd.c) dev/bcache.c fs/ext2.c fs/mount.c $(call unit,MMU,elf.c) proc.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c $(call unit,FB,dev/fb.c) $(call unit,INPUT,dev/input.c dev/uinput.c) $(call unit,VFIO,dev/vfio.c) net/netlink.c net/packet.c net/tun.c $(call unit,SYSFS,fs/sysfs.c) fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c $(call unit,PTRACE,ptrace.c) procvm.c prctl.c bpf.c \
         $(call unit,SECCOMP,seccomp.c) $(call unit,AML,acpi/aml.c acpi/acpi_ns.c acpi/ec.c) mqueue.c timex.c futex.c madvise.c numa.c random.c ns.c
 include arch/$(ARCH)/arch.mk
 SRCS := $(ARCH_SRCS) $(CORE_SRCS)

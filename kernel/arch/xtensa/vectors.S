@@ -127,7 +127,7 @@ _KernelExceptionVector:
         .org 0x340
 _UserExceptionVector:
         wsr     a0, excsave1
-        j       exc_entry
+        j       user_entry
 
         .org 0x3C0
 _DoubleExceptionVector:
@@ -142,11 +142,9 @@ _DoubleExceptionVector:
  * if the handler's calls spill it). The interrupted window keeps its own
  * a1, so every spill of an older frame finds the right stack; trap_tramp's
  * ENTRY makes the frame its own, and trap() runs below it. */
-        .section .entry.text, "ax"
-        .literal_position
-        .align 4
-exc_entry:
-        addi    a0, a1, -TF_FRAME       /* a0: the frame */
+/* everything the trap changes or C may, into the frame at a0 (a0 itself
+   is in EXCSAVE1) */
+        .macro SAVE_FRAME
         s32i    a2, a0, TF_A + 8
         s32i    a3, a0, TF_A + 12
         s32i    a4, a0, TF_A + 16
@@ -184,7 +182,15 @@ exc_entry:
         wsr     a2, lcount              /* no loop runs on in the handler */
         s32i    a2, a0, TF_VECTOR
 
-        /* C: window overflows on, level-1 interrupts masked, kernel vector */
+        .endm
+
+        .section .entry.text, "ax"
+        .literal_position
+        .align 4
+exc_entry:
+        addi    a0, a1, -TF_FRAME       /* a0: the frame */
+        SAVE_FRAME
+        /* C: window overflows on, level-1 interrupts masked */
         movi    a2, PS_WOE | PS_INTLEVEL_KERNEL
         wsr     a2, ps
         rsync
@@ -192,6 +198,7 @@ exc_entry:
         callx4  a8
 
         /* back in the interrupted window: a1 as it was */
+exc_return:
         addi    a0, a1, -TF_FRAME
         rsil    a2, 15
         l32i    a2, a0, TF_PS
@@ -224,6 +231,42 @@ exc_entry:
         l32i    a1, a0, TF_A + 4
         l32i    a0, a0, TF_A + 0
         rfe
+
+/* ---- from a program: onto its kernel stack ----
+ *
+ * The frame goes at the top of the thread's kernel stack (its p->tf). The
+ * program's older frames still in the register file go to its own stack
+ * first (a chain of call12s, as swtch does, but behind a call4: a frame
+ * that calls with call12 needs a save area of 48 bytes in its own stack
+ * frame, which the program's frame need not have),
+ * so that only the interrupted window is live when its a1 is pointed at
+ * the kernel stack: no spill of a program's frame lands on the kernel's
+ * stack, and the program's returns find them where they belong. */
+        .align 4
+user_entry:
+        movi    a0, xtensa_kernel_stack
+        l32i    a0, a0, 0
+        addi    a0, a0, -TF_SIZE        /* a0: the frame, p->tf */
+        SAVE_FRAME
+        movi    a2, PS_WOE | PS_INTLEVEL_KERNEL
+        wsr     a2, ps                  /* (EXCM off: the spills below are exceptions) */
+        rsync
+        mov     a2, a0                  /* (call4 keeps a2, a3) */
+        call4   user_spill
+        addi    a1, a2, TF_FRAME        /* trap_tramp's ENTRY puts its frame at the frame */
+        movi    a8, trap_tramp
+        callx4  a8
+        j       exc_return
+
+/* (call4) the program's frames but the interrupted one to its stack; this
+   frame and the chain's are below the program's stack pointer, where its
+   ABI lets them be */
+        .align 4
+user_spill:
+        entry   a1, 48
+        movi    a14, 5
+        call12  spill_chain
+        retw
 
 /* called (call4) from the interrupted window: the frame is this one's */
         .align 4

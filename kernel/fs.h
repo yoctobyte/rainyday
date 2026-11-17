@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "config.h"
 
 #define S_IFMT   0170000
 #define S_IFDIR  0040000
@@ -290,10 +291,17 @@ struct inode *mount_devroot(void);
 struct inode *mount_ptsroot(void);
 struct inode *mount_procroot(void);
 struct inode *mount_sysroot(void);
-void sysfs_init(void);
 struct netdev;
+#ifdef CONFIG_SYSFS
+void sysfs_init(void);
 void sysfs_net_add(struct netdev *d);       /* an interface made later (a TUN or TAP) */
 void sysfs_net_remove(struct netdev *d);
+#else
+/* no /sys: a sysfs mount is an empty directory */
+static inline void sysfs_init(void) {}
+static inline void sysfs_net_add(struct netdev *d) { (void)d; }
+static inline void sysfs_net_remove(struct netdev *d) { (void)d; }
+#endif
 void mount_shutdown(void);
 int mount_describe(char *buf, size_t n);
 int mount_statfs(struct path p, void *out);     /* 1: filled in (a mounted filesystem) */
