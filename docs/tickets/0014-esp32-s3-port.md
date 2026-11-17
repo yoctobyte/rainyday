@@ -219,3 +219,11 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   pxx needs a clean build (the objects do not depend on the compiler). The code size
   gap is pxx's Xtensa code density (every value in a stack slot); a
   register allocator for Xtensa is the owner's decision.
+- 32-bit programs (`uabi.h`, for pxx crtl's Xtensa table): the time64
+  calls go to the 64-bit timespec handlers; iovec, rusage, sysinfo,
+  pselect6's mask argument and epoll_event (16 bytes) in the program's
+  layout; lseek/truncate offsets sign-extended. The time32 calls and the
+  structures of longs not yet laid out (the old stat family, statfs,
+  sendmsg/recvmsg, itimers, adjtimex, times, get/setrlimit) answer ENOSYS.
+  `tests/xtensa/abi32.c`: QEMU, gcc and pxx kernels. Open: 64-bit offsets
+  as register pairs (pread64 etc.), crtl's vfork.
