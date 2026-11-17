@@ -4,6 +4,7 @@
    dirty blocks go out before a raw read, and a raw write makes the cache
    forget the blocks it covered. */
 #include <stdint.h>
+#include "../uabi.h"
 #include "blk.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -84,14 +85,14 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     if ((lr = nbd_ioctl(d, req, arg)) != -ENOTTY)
         return lr;
     uint64_t size = blkdev_size(d);
-    if (req != BLKFLSBUF && req != BLKRRPART && !uvm_range_ok(current, arg, req == HDIO_GETGEO ? 16 : 8))
+    if (req != BLKFLSBUF && req != BLKRRPART && !uvm_range_ok(current, arg, req == HDIO_GETGEO ? 2 * UWORD : 8))
         return -EFAULT;
     switch (req) {
     case BLKGETSIZE64:
         *(uint64_t *)arg = size;
         return 0;
-    case BLKGETSIZE:
-        *(uint64_t *)arg = size / SECTOR;
+    case BLKGETSIZE:                    /* (an unsigned long) */
+        put_word((void *)arg, size / SECTOR);
         return 0;
     case BLKSSZGET:
     case BLKPBSZGET:
@@ -111,12 +112,13 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case BLKRRPART:
         return blk_rescan(d);
     case HDIO_GETGEO: {                 /* a made-up but consistent geometry */
-        struct { uint8_t heads, sectors; uint16_t cylinders; uint64_t start; } *g = (void *)arg;
+        /* struct hd_geometry { u8 heads, sectors; u16 cylinders; unsigned long start; } */
+        struct { uint8_t heads, sectors; uint16_t cylinders; } *g = (void *)arg;
         g->heads = 255;
         g->sectors = 63;
         uint64_t cyl = size / SECTOR / (255 * 63);
         g->cylinders = (uint16_t)(cyl > 0xFFFF ? 0xFFFF : cyl);
-        g->start = d->start;
+        put_word((char *)arg + UWORD, d->start);
         return 0;
     }
     }

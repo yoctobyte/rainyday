@@ -1292,9 +1292,9 @@ static int copy_strv(unsigned long uv, char ***out, size_t *budget)
     size_t n = 0, bytes = 0;
     if (uv) {
         for (;; n++) {
-            if (n >= ARGV_MAX || !uvm_range_ok(p, uv + n * 8, 8))
+            if (n >= ARGV_MAX || !uvm_range_ok(p, uv + n * UWORD, UWORD))
                 return -E2BIG;
-            uint64_t s = ((uint64_t *)uv)[n];
+            uint64_t s = get_word((const char *)uv + n * UWORD);   /* (the program's pointers) */
             if (!s)
                 break;
             if (!uvm_string_ok(p, s, *budget - bytes))
@@ -1308,7 +1308,7 @@ static int copy_strv(unsigned long uv, char ***out, size_t *budget)
         return -ENOMEM;
     char *dst = (char *)(v + n + 1);
     for (size_t i = 0; i < n; i++) {
-        const char *s = (const char *)(unsigned long)((uint64_t *)uv)[i];
+        const char *s = (const char *)(unsigned long)get_word((const char *)uv + i * UWORD);
         size_t len = strlen(s) + 1;
         memcpy(dst, s, len);
         v[i] = dst;

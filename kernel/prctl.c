@@ -2,6 +2,7 @@
    parent's exit sends it, whether it is a subreaper, no_new_privs, the
    dumpable flag, timer slack; the capability options are cred.c's. */
 #include <stdint.h>
+#include "uabi.h"
 #include "proc.h"
 #include "cred.h"
 #include "errno.h"
@@ -114,9 +115,9 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
             return -EINVAL;
         return p->no_new_privs;
     case PR_GET_TID_ADDRESS:
-        if (!uvm_range_ok(p, a2, 8))
+        if (!uvm_range_ok(p, a2, UWORD))
             return -EFAULT;
-        *(uint64_t *)a2 = p->clear_child_tid;
+        put_word((void *)a2, p->clear_child_tid);   /* (an int **: the program's pointer) */
         return 0;
     case PR_SET_THP_DISABLE:
         if (a3 || a4 || a5)

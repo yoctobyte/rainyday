@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <linux/audit.h>                /* (include/uapi: shared with user space) */
 #include <linux/seccomp.h>
+#include "uabi.h"
 #include "proc.h"
 #include "cred.h"
 #include "bpf.h"
@@ -239,10 +240,10 @@ static long set_filter(unsigned flags, unsigned long uprog)
         return -EINVAL;
     if (!p->no_new_privs && !capable(CAP_SYS_ADMIN))
         return -EACCES;
-    if (!uvm_range_ok(p, uprog, 16))
+    if (!uvm_range_ok(p, uprog, 2 * UWORD))
         return -EFAULT;
     uint16_t n = *(const uint16_t *)uprog;
-    uint64_t insns = ((const uint64_t *)uprog)[1];
+    uint64_t insns = get_word((const char *)uprog + UWORD);   /* struct sock_fprog */
     if (n < 1 || n > BPF_MAXINSNS)
         return -EINVAL;
     if (!uvm_range_ok(p, insns, (uint64_t)n * sizeof(struct sock_filter_k)))

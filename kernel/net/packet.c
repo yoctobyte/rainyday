@@ -17,6 +17,7 @@
 
    Both need root (CAP_NET_RAW). */
 #include <stdint.h>
+#include "../uabi.h"
 #include "net.h"
 #include "socket.h"
 #include "../fs.h"
@@ -98,10 +99,10 @@ static int pkt_load(const void *ctx, uint32_t k, int size, uint32_t *out)
 /* SO_ATTACH_FILTER: struct sock_fprog { unsigned short len; struct sock_filter *filter; } */
 long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len)
 {
-    if (len < 16 || !uvm_range_ok(current, val, 16))
+    if (len < 2 * UWORD || !uvm_range_ok(current, val, 2 * UWORD))
         return -EFAULT;
     uint16_t n = *(const uint16_t *)val;
-    uint64_t prog = ((const uint64_t *)val)[1];
+    uint64_t prog = get_word((const char *)val + UWORD);    /* (word-aligned after the short) */
     if (n < 1 || n > BPF_MAXINSNS)
         return -EINVAL;
     if (!uvm_range_ok(current, prog, (uint64_t)n * sizeof(struct sock_filter_k)))

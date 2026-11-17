@@ -1,0 +1,28 @@
+#!/bin/bash
+# Gibux on the ESP32-S3: an initramfs of programs (ticket 0014). Each
+# NAME=FILE goes in as /NAME (FILE an ELF, or a .c built with the Xtensa
+# gcc as tests/xtensa programs are); /init must be one of them. Builds the
+# gcc kernel with it and boots it in QEMU (or not: SECS=0).
+#   tools/esp32-exec.sh init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
+#   tools/esp32-exec.sh init=~/busybox/busybox_unstripped   (a pxx program)
+# Then the pxx-built kernel takes the same initramfs:
+#   make -C kernel TOOLCHAIN=pxx PROFILE=esp32s3 BUILD=build/pxx-esp \
+#        INITRAMFS=build/gcc-esp32s3-hello/hello.cpio
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cc=$(ls ~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc | head -1)
+b=kernel/build/gcc-esp32s3-hello
+mkdir -p "$b/progs"
+args=()
+for a in "$@"; do
+    name=${a%%=*}; file=${a#*=}
+    case "$file" in
+    *.c) "$cc" -Os -fno-builtin -fPIE -pie -Wl,--no-dynamic-linker -Wl,-T,tests/xtensa/prog.ld -nostdlib \
+             -o "$b/progs/$name" "$file"
+         file=$b/progs/$name ;;
+    esac
+    args+=("$name=$file")
+done
+tools/mkcpio.py "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
+make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD=build/gcc-esp32s3-hello INITRAMFS="build/gcc-esp32s3-hello/hello.cpio"
+[ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/gibux.elf" "${SECS:-10}"
