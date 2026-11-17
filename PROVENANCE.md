@@ -74,9 +74,8 @@ copied from Linux, so it does not become GPL itself.
 Nilix is MIT since 2026-11-17 (the owner's decision); it was Apache-2.0
 before. The move was possible because every contributor grants
 relicensing (see `CONTRIBUTING.md`). No Nilix code is derived from Ginux
-(nothing is marked so), so Ginux's licence did not bind the choice; the
-earlier plan was to ask the Ginux maintainers first, and instead they are
-told, with the credit to Ginux kept in `NOTICE`.
+(nothing is marked so), so Ginux's licence did not bind the choice. The
+credit to Ginux stays in `NOTICE`.
 
 Parts of others' code keep their own licence where they are, marked in
 the file and listed in `NOTICE`: today one, the ESP32-S3's octal PSRAM
