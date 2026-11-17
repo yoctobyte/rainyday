@@ -190,10 +190,9 @@ static int load_fixed(struct proc *p, struct inode *ip, const Elf32_Ehdr *eh, co
         uint32_t pbase = va & ~(WIN_PAGE - 1);
         for (int k = first; k <= lasti; k++) {
             uint32_t pva = pbase + (uint32_t)(k - first) * WIN_PAGE;
-            uint32_t fo = g->p_offset - (va - pva);         /* the file offset at pva */
             uint32_t kva = 0;
-            if (!writable && g->p_filesz == g->p_memsz && va - pva <= g->p_offset)
-                kva = in_flash(ip, fo);
+            if (!writable && g->p_filesz == g->p_memsz && (pva >= va || va - pva <= g->p_offset))
+                kva = in_flash(ip, g->p_offset + (pva - va));  /* (the file offset at pva) */
             if (kva) {
                 if (window_map_kernel_page(w, k, kva) < 0)
                     return -ENOEXEC;
