@@ -539,6 +539,7 @@ struct sig_stack {
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
                        uint64_t sp, const struct sig_stack *uss, uint64_t mask);
 long signal_set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp);
+void stack_out(uint8_t *b, uint64_t sp, int32_t flags, uint64_t size);   /* a stack_t, the program's layout */
 void signal_set_blocked(struct proc *p, uint64_t mask);     /* (never SIGKILL, SIGSTOP) */
 long sys_kill(int pid, int sig);
 int signal_init_drops(struct proc *t, int sig);  /* an init's: drop sig */

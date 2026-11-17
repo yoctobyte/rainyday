@@ -41,6 +41,7 @@ void tf_start_user(struct trapframe *tf, uint64_t entry, uint64_t sp);   /* (ent
 static inline void tf_no_step(struct trapframe *tf) { (void)tf; }        /* (no single step yet) */
 
 #define USER_RED_ZONE 0                 /* the windowed ABI has none */
+#define ARCH_SIGRETURN_TRAMPOLINE 1     /* a handler without sa_restorer returns to the kernel's (signal.c) */
 
 void cpu_set_kernel_stack(uint64_t top);       /* where the next entry from user mode lands */
 void trap(struct trapframe *tf);

@@ -52,32 +52,44 @@ int signal_wanted(struct proc *p, int sig)
 
 /* siginfo_t as Linux lays it out for x86-64: signo, errno, code, then a
    union at 16 whose shape the signal and code choose */
+/* a program's word (long, pointer) at b: 8 bytes, or 4 on a 32-bit ABI */
+#ifdef USER_ILP32
+#define UWORD 4
+static void put_word(uint8_t *b, uint64_t v) { uint32_t w = (uint32_t)v; memcpy(b, &w, 4); }
+static uint64_t get_word(const uint8_t *b) { uint32_t w; memcpy(&w, b, 4); return w; }
+#else
+#define UWORD 8
+static void put_word(uint8_t *b, uint64_t v) { memcpy(b, &v, 8); }
+static uint64_t get_word(const uint8_t *b) { uint64_t w; memcpy(&w, b, 8); return w; }
+#endif
+#define SI_FIELDS (UWORD == 4 ? 12 : 16)        /* siginfo's union: after three ints, word-aligned */
+
 void siginfo_out(int sig, const struct ksiginfo *k, void *out)
 {
-    uint8_t *b = out;
+    uint8_t *b = out, *u = b + SI_FIELDS;
     memset(b, 0, 128);
     *(int32_t *)b = sig;
     *(int32_t *)(b + 8) = k->code;
     if (sig == SIGSYS && k->code == 1) {        /* SYS_SECCOMP */
         *(int32_t *)(b + 4) = k->err;
-        *(uint64_t *)(b + 16) = k->addr;        /* si_call_addr */
-        *(int32_t *)(b + 24) = k->status;       /* si_syscall */
-        *(uint32_t *)(b + 28) = k->arch;        /* si_arch */
+        put_word(u, k->addr);                   /* si_call_addr */
+        *(int32_t *)(u + UWORD) = k->status;    /* si_syscall */
+        *(uint32_t *)(u + UWORD + 4) = k->arch; /* si_arch */
         return;
     }
     int fault = (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE ||
                  sig == SIGTRAP) && k->code > 0 && k->code < SI_KERNEL;
     if (fault) {
-        *(uint64_t *)(b + 16) = k->addr;
+        put_word(u, k->addr);                   /* si_addr */
         return;
     }
     /* si_pid (as the reader's pid namespace numbers it), or a timer's id */
-    *(int32_t *)(b + 16) = k->code == SI_TIMER ? k->pid : k->vpid ? k->vpid : pid_vnr(k->pid);
-    *(int32_t *)(b + 20) = k->uid;      /* si_uid, or si_overrun */
+    *(int32_t *)u = k->code == SI_TIMER ? k->pid : k->vpid ? k->vpid : pid_vnr(k->pid);
+    *(int32_t *)(u + 4) = k->uid;       /* si_uid, or si_overrun */
     if (sig == SIGCHLD && k->code > 0 && k->code < SI_KERNEL)
-        *(int32_t *)(b + 24) = k->status;
+        *(int32_t *)(u + 8) = k->status;
     else
-        *(uint64_t *)(b + 24) = k->value;
+        put_word(u + 8, k->value);      /* si_value (word-aligned: 8 either way) */
 }
 
 /* take the lowest pending signal of set, with its facts */
@@ -345,10 +357,12 @@ void signal_deliver(struct trapframe *tf)
             restart_quietly(p, tf);
             continue;
         }
+#ifndef ARCH_SIGRETURN_TRAMPOLINE
         if (!(a->flags & SA_RESTORER)) {
             kprintf("gibux: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
             proc_kill_self(sig);
         }
+#endif
 
         /* a syscall interrupted by this signal: restart it, or report EINTR */
         if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR &&
@@ -418,11 +432,28 @@ long signal_set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t
     return 0;
 }
 
+/* stack_t: { void *ss_sp; int ss_flags; size_t ss_size; } */
 struct stack_k {
     uint64_t sp;
     int32_t flags, pad;
     uint64_t size;
 };
+#define STACK_T_SIZE (UWORD == 4 ? 12 : 24)
+
+static void stack_in(struct stack_k *s, const uint8_t *b)
+{
+    s->sp = get_word(b);
+    memcpy(&s->flags, b + UWORD, 4);
+    s->size = get_word(b + 2 * UWORD);
+}
+
+void stack_out(uint8_t *b, uint64_t sp, int32_t flags, uint64_t size)
+{
+    memset(b, 0, STACK_T_SIZE);
+    put_word(b, sp);
+    memcpy(b + UWORD, &flags, 4);
+    put_word(b + 2 * UWORD, size);
+}
 
 long sys_sigaltstack(unsigned long uss, unsigned long uoss)
 {
@@ -430,21 +461,25 @@ long sys_sigaltstack(unsigned long uss, unsigned long uoss)
     uint64_t sp = tf_sp(p->tf);
     struct stack_k old = { p->ss_sp, (int32_t)(altstack_flags(p, sp) | p->ss_flags), 0, p->ss_size };
     if (uss) {
-        if (!uvm_range_ok(p, uss, sizeof(struct stack_k)))
+        if (!uvm_range_ok(p, uss, STACK_T_SIZE))
             return -EFAULT;
         struct stack_k ss;
-        memcpy(&ss, (const void *)uss, sizeof ss);
+        stack_in(&ss, (const uint8_t *)uss);
         long r = signal_set_altstack(p, ss.sp, ss.size, (uint32_t)ss.flags, sp);
         if (r < 0)
             return r;
     }
     if (uoss) {
-        if (!uvm_range_ok(p, uoss, sizeof(struct stack_k)))
+        if (!uvm_range_ok(p, uoss, STACK_T_SIZE))
             return -EFAULT;
-        memcpy((void *)uoss, &old, sizeof old);
+        stack_out((uint8_t *)uoss, old.sp, old.flags, old.size);
     }
     return 0;
 }
+
+/* the kernel's struct sigaction (not libc's): handler, flags, restorer
+   (words), the 64-bit mask */
+#define SIGACTION_SIZE (3 * UWORD + 8)
 
 long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size)
 {
@@ -453,19 +488,29 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
         return -EINVAL;
     if (act && (sig == SIGKILL || sig == SIGSTOP))
         return -EINVAL;
-    if ((act && !uvm_range_ok(p, act, sizeof(struct k_sigaction))) ||
-        (oact && !uvm_range_ok(p, oact, sizeof(struct k_sigaction))))
+    if ((act && !uvm_range_ok(p, act, SIGACTION_SIZE)) ||
+        (oact && !uvm_range_ok(p, oact, SIGACTION_SIZE)))
         return -EFAULT;
     struct k_sigaction old = p->sighand->act[sig];
     if (act) {
-        memcpy(&p->sighand->act[sig], (void *)act, sizeof(struct k_sigaction));
+        const uint8_t *b = (const uint8_t *)act;
+        struct k_sigaction *n = &p->sighand->act[sig];
+        n->handler = get_word(b);
+        n->flags = get_word(b + UWORD);
+        n->restorer = get_word(b + 2 * UWORD);
+        memcpy(&n->mask, b + 3 * UWORD, 8);
         p->sighand->act[sig].mask &= ~UNBLOCKABLE;
         uint64_t h = p->sighand->act[sig].handler;
         if (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig)))
             p->sig_pending &= ~SIGBIT(sig);
     }
-    if (oact)
-        memcpy((void *)oact, &old, sizeof old);
+    if (oact) {
+        uint8_t *b = (uint8_t *)oact;
+        put_word(b, old.handler);
+        put_word(b + UWORD, old.flags);
+        put_word(b + 2 * UWORD, old.restorer);
+        memcpy(b + 3 * UWORD, &old.mask, 8);
+    }
     return 0;
 }
 

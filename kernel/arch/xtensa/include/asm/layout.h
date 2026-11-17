@@ -20,5 +20,6 @@
 #define USER_STACK_SIZE (8UL << 10)
 #define ELF_MACHINE     94                  /* EM_XTENSA: what programs must be */
 #define ELF_PLATFORM    "xtensa"            /* AT_PLATFORM */
+#define USER_ILP32      1                   /* programs' long and pointers: 32 bits (their structures' layout) */
 
 #endif

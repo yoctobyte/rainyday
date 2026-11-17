@@ -4,6 +4,7 @@
  */
 #include "asm/trapframe.h"
 
+#include "asm/unistd.h"
         .section .entry.text, "ax"
         .literal_position
 
@@ -156,6 +157,15 @@ probe_fail:
 
 /* the kernel's first stack, in .bss (cleared above before it is used);
    main.c measures how much of it was used */
+/* a signal handler returns here when it has no sa_restorer (Linux puts
+   this on the stack; here a stack cannot run code): rt_sigreturn, in the
+   window the handler was called from */
+        .align 4
+        .global sigreturn_tramp
+sigreturn_tramp:
+        movi    a2, __NR_rt_sigreturn
+        syscall
+
         .section .bss
         .align 16
         .global boot_stack
