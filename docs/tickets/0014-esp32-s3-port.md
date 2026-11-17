@@ -26,15 +26,24 @@ and with pxx.
   sessions (lockstep: no workarounds in Gibux); pxx2 researches the boot
   recipe and the cache MMU numbers.
 
-## The board
+## The boards
 
-The user's test board is an ESP32-S3 SuperMini (S3FH4R2): 4 MB flash and
+**The test board** (attached to plexus 2026-11-17): an ESP32-S3R8,
+revision v0.2, 8 MB **octal** PSRAM in the package, 16 MB quad flash, on a
+WCH CH343 USB-UART at
+`/dev/serial/by-id/usb-1a86_USB_Single_Serial_5A84004381-if00` (not the
+chip's own USB-Serial-JTAG). With octal PSRAM, GPIO 33..37 belong to the
+PSRAM bus. The partition table of the QEMU recipe (factory app, 1 MB at
+0x10000) fits it. Only this board is ever opened; the other ESP32s on
+plexus run the user's software.
+
+The user's other S3 boards are ESP32-S3 SuperMinis (S3FH4R2): 4 MB flash and
 2 MB quad PSRAM in the package (PSRAM CLK on GPIO 30, CS on 26, 40 MHz in
 the user's own ESP-IDF projects). **Gibux finds the PSRAM itself and uses
 it when it is there, and boots without it when it is not** (the user's
-request, 2026-11-17): the controller is set up in quad mode (the S3 cannot
-tell quad from octal; ESP-IDF chooses at build time too), the chip's ID
-and size are read, and a failure means internal SRAM only. PSRAM pages are
+request, 2026-11-17): the S3 cannot tell quad from octal (ESP-IDF chooses at
+build time), so one image tries octal, then quad, reading the chip's ID
+and size each time; neither answering means internal SRAM only. PSRAM pages are
 cache MMU entries (bit 15); they hold program data, the page cache and
 buffers, never DMA buffers or what the flash-write path touches (PSRAM
 shares the cache with flash). The D-cache is write-back: written back
