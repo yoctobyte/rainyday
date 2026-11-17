@@ -211,8 +211,11 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
 - The pxx build links (pxx latest-5c3269f5f6): .bss 129 KB (gcc 120), code
   1.18 MB (gcc 275 KB), over the stock 1 MB app partition;
   `~/gibux-payload/esp32/partitions-big` (0x1F0000) holds it, and
-  `tools/esp32run.sh` takes it as ESP_PARTS. It faults in its first IRAM
-  function: pxx does not word-align functions within a section, and the
-  inline literal pools are aligned as if it did (reported). The code size
+  `tools/esp32run.sh` takes it as ESP_PARTS. With pxx latest-ad4a245a55
+  (function alignment in .iram1.text, and the struct result pointer for
+  an external callee, both fixed) it boots in QEMU and passes
+  `tests/xtensa/vfork.c`, `mmap.c` and `signal.c`, with PSRAM and
+  without. Not on silicon yet: the board's partition table is 1 MB. A new
+  pxx needs a clean build (the objects do not depend on the compiler). The code size
   gap is pxx's Xtensa code density (every value in a stack slot); a
   register allocator for Xtensa is the owner's decision.
