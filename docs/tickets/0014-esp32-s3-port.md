@@ -190,3 +190,29 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
 - The pxx build of `arch/xtensa`: struct zeroing and copying in
   freestanding Xtensa objects are missing in pxx (reported); the assembly
   goes through the Xtensa toolchain's assembler.
+
+### Octal PSRAM, mmap, signals (2026-11-17, later)
+
+- Octal PSRAM set-up (`octal_init`, after ESP-IDF's `esp_psram_impl_octal.c`
+  and pxx2's board test): the test board's chip reports AP Memory, 8 MiB;
+  all 8 MiB mapped. On silicon the vfork test's code runs from PSRAM
+  (0x438xxxxx). Quad PSRAM (the SuperMini's) is not done.
+- mmap without an MMU (`uvm_place`, `uvm_populate`, `uvm_grow` in
+  `mm/nommu.c`; the MMU's versions in `mm/uvm.c`): anonymous memory is a
+  real block, PSRAM first; MAP_FIXED is EINVAL; brk and mremap never grow
+  in place, mremap moves (a copy); a file mapping is copied in. `mmap2`;
+  the mmap flags are the arch's (`asm/mman.h`; Xtensa's MIPS-like
+  MAP_ANONYMOUS 0x800). `tests/xtensa/mmap.c`: QEMU and silicon.
+- Signals (`arch/xtensa/signal.c`): Linux's Xtensa frame; the handler is
+  entered as if by call4 (a4 return address, a6..a8 arguments, a1 the
+  frame); without SA_RESTORER it returns through the kernel's
+  `sigreturn_tramp`. 32-bit programs (`USER_ILP32`) get sigaction,
+  siginfo and stack_t in their layout. `tests/xtensa/signal.c`: QEMU.
+- The pxx build links (pxx latest-5c3269f5f6): .bss 129 KB (gcc 120), code
+  1.18 MB (gcc 275 KB), over the stock 1 MB app partition;
+  `~/gibux-payload/esp32/partitions-big` (0x1F0000) holds it, and
+  `tools/esp32run.sh` takes it as ESP_PARTS. It faults in its first IRAM
+  function: pxx does not word-align functions within a section, and the
+  inline literal pools are aligned as if it did (reported). The code size
+  gap is pxx's Xtensa code density (every value in a stack slot); a
+  register allocator for Xtensa is the owner's decision.
