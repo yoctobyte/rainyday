@@ -135,6 +135,25 @@ trap_return:
         l32i    a0, a0, TF_A + 0
         rfe
 
+/* probe_rw32(addr, value): store value at addr and load it back; 0 if both
+   went through, -1 if either faulted (trap() sends a fault at
+   probe_store or probe_load to probe_fail). For memory that may not be
+   there, PSRAM's pages beyond the chip. */
+        .global probe_rw32, probe_store, probe_load, probe_fail
+        .align 4
+probe_rw32:
+        entry   a1, 16
+probe_store:
+        s32i    a3, a2, 0
+        memw
+probe_load:
+        l32i    a4, a2, 0
+        movi    a2, 0
+        retw
+probe_fail:
+        movi    a2, -1
+        retw
+
 /* the kernel's first stack, in .bss (cleared above before it is used);
    main.c measures how much of it was used */
         .section .bss

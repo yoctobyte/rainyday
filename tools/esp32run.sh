@@ -16,5 +16,5 @@ trap 'rm -rf -- "$work"' EXIT
 "$esptool" --chip esp32s3 elf2image --flash-mode dio --flash-size 4MB -o "$work/app.bin" "$elf" >/dev/null
 "$esptool" --chip esp32s3 merge-bin --fill-flash-size 4MB -o "$work/flash.bin" \
   0x0 "$bl/bootloader.bin" 0x8000 "$bl/partition-table.bin" 0x10000 "$work/app.bin" >/dev/null
-timeout "$secs" "$qemu" -M esp32s3 -m 4M -drive file="$work/flash.bin",if=mtd,format=raw \
+timeout "$secs" "$qemu" -M esp32s3 -m ${PSRAM:-4M} -drive file="$work/flash.bin",if=mtd,format=raw \
   -nographic -serial mon:stdio -monitor none ${QEMU_EXTRA:-} 2>&1 | tr -d '\r' || true

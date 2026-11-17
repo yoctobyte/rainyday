@@ -59,14 +59,16 @@ int uvm_space_new(struct mm *m)
     return 0;
 }
 
-/* the process's memory goes: every region in RAM is blocks the loader or
-   mmap took (a region elsewhere, code in flash, is not freed) */
+/* the process's memory goes: its regions are blocks the loader or mmap
+   took, in RAM or the arch's bulk memory (code in flash is neither, and
+   stays) */
 void uvm_space_free(struct mm *m)
 {
     for (struct vma *v = m->vmas; v; v = v->next)
-        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
-            if (va - RAM_BASE < RAM_SIZE)
-                frame_free(V2P((void *)(unsigned long)va));
+        if (!arch_bulk_free((uint32_t)v->start, (uint32_t)(v->end - v->start)))
+            for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
+                if (va - RAM_BASE < RAM_SIZE)
+                    frame_free(V2P((void *)(unsigned long)va));
 }
 
 void uvm_switch(struct mm *m)

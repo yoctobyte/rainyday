@@ -29,6 +29,11 @@ void frame_free(uint64_t pa);           /* drop one user; freed with the last */
 void frame_ref(uint64_t pa);            /* one more user */
 int frame_refs(uint64_t pa);
 uint64_t frames_free(void);
+/* no MMU: the arch's other memory (PSRAM) and how code is run (mm/nommu*.c) */
+uint32_t arch_bulk_alloc(uint32_t bytes);       /* zeroed, at its data address; 0: none */
+int arch_bulk_free(uint32_t va, uint32_t bytes); /* 1: it was that memory */
+uint32_t arch_code_addr(uint32_t va);           /* where code written at va runs */
+void arch_code_sync(uint32_t va, uint32_t len); /* written there: now run it */
 uint64_t frames_total(void);
 void pmm_release(uint64_t lo, uint64_t hi);   /* hand [lo, hi) to the allocator (the initramfs, once unpacked) */
 

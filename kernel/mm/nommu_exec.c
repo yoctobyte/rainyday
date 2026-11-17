@@ -7,17 +7,14 @@
  * Running code in place from flash, without the copy, is the next step
  * (ticket 0014, stage 3).
  *
- * Where RAM is executed through another address than it is read and
- * written (the ESP32-S3: its SRAM's instruction-bus alias, USER_CODE_DELTA
- * above the data bus's), addresses in the program's executable segments
- * are given that alias: the entry, and every relocated word that points
- * into code. The code segment is written through that alias too, in
- * aligned words (the S3's instruction bus takes nothing else), and so is
- * every relocation in it: what runs is what was written to where it runs
- * (on silicon the two aliases are one memory; Espressif's QEMU keeps them
- * apart). The program keeps code and data in separate segments, and reads
- * nothing in its code segment but literals (l32r) and its program
- * headers, all words (tests/xtensa/prog.ld).
+ * The image goes to the arch's bulk memory when it has some (the S3's
+ * PSRAM), else to RAM. Code may run at another address than it is
+ * written (arch_code_addr: the S3 runs SRAM and PSRAM through its
+ * instruction bus): addresses in the program's executable segments are
+ * given that address (the entry, relocated words pointing into code), and
+ * once relocated the code is published there (arch_code_sync). The program
+ * keeps code and data in separate segments and reads nothing in its code
+ * segment but literals (l32r), all words (tests/xtensa/prog.ld).
  */
 #include <stdint.h>
 #include "../proc.h"
@@ -56,9 +53,6 @@ typedef struct {
 #define R_RELATIVE   5                  /* R_XTENSA_RELATIVE: += the load address + addend */
 #define MAX_PHDRS    16
 #define PF_X         1
-#ifndef USER_CODE_DELTA
-#define USER_CODE_DELTA 0
-#endif
 
 #define AT_NULL   0
 #define AT_PHDR   3
@@ -79,17 +73,22 @@ typedef struct {
 #define AT_EXECFN 31
 #define AT_MINSIGSTKSZ 51
 
-/* a block of RAM for a process: a region of its own, zeroed */
-static uint32_t region_block(struct proc *p, uint32_t bytes, int prot)
+/* a block for a process, a region of its own, zeroed: from the arch's
+   bulk memory if bulk and it has some, else RAM */
+static uint32_t region_block(struct proc *p, uint32_t bytes, int prot, int bulk)
 {
     uint64_t pages = PAGE_ROUND_UP(bytes) / PAGE_SIZE;
-    uint64_t pa = frames_alloc_contig(pages, PAGE_SIZE);
-    if (!pa)
-        return 0;
-    uint32_t va = (uint32_t)(unsigned long)P2V(pa);
+    uint32_t va = bulk ? arch_bulk_alloc((uint32_t)(pages * PAGE_SIZE)) : 0;
+    if (!va) {
+        uint64_t pa = frames_alloc_contig(pages, PAGE_SIZE);
+        if (!pa)
+            return 0;
+        va = (uint32_t)(unsigned long)P2V(pa);
+    }
     if (uvm_add(p, va, va + pages * PAGE_SIZE, prot) < 0) {
-        for (uint64_t i = 0; i < pages; i++)
-            frame_free(pa + i * PAGE_SIZE);
+        if (!arch_bulk_free(va, (uint32_t)(pages * PAGE_SIZE)))
+            for (uint64_t i = 0; i < pages; i++)
+                frame_free(V2P((void *)(unsigned long)va) + i * PAGE_SIZE);
         return 0;
     }
     return va;
@@ -103,15 +102,8 @@ static uint32_t place(uint32_t base, const Elf32_Phdr *ph, int n, uint32_t a)
     for (int i = 0; i < n; i++)
         if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X) &&
             a >= ph[i].p_vaddr && a < ph[i].p_vaddr + ph[i].p_memsz)
-            return a + base + USER_CODE_DELTA;
+            return arch_code_addr(a + base);
     return a + base;
-}
-
-/* the word at the program's address a, written where it is read: through
-   the code alias in code */
-static volatile uint32_t *word_at(uint32_t base, const Elf32_Phdr *ph, int n, uint32_t a)
-{
-    return (volatile uint32_t *)(unsigned long)place(base, ph, n, a);
 }
 
 static int relocate(uint32_t base, const Elf32_Phdr *ph, int nph, const Elf32_Phdr *dyn,
@@ -139,7 +131,7 @@ static int relocate(uint32_t base, const Elf32_Phdr *ph, int nph, const Elf32_Ph
         if ((r[i].r_info & 0xFF) != R_RELATIVE || r[i].r_offset < lo || r[i].r_offset + 4 > hi ||
             (r[i].r_offset & 3))
             return -ENOEXEC;
-        volatile uint32_t *w = word_at(base, ph, nph, r[i].r_offset);
+        uint32_t *w = (uint32_t *)(unsigned long)(base + r[i].r_offset);
         *w = place(base, ph, nph, *w + (uint32_t)r[i].r_addend);
     }
     return 0;
@@ -181,7 +173,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     lo = (uint32_t)PAGE_ROUND_DOWN(lo);
     if (hi <= lo || hi - lo > (64u << 20))
         return -ENOEXEC;
-    uint32_t block = region_block(p, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC);
+    uint32_t block = region_block(p, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC, 1);
     if (!block)
         return -ENOMEM;
     uint32_t base = block - lo;         /* the program's addresses + base: where they are */
@@ -192,19 +184,12 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
             return -EIO;
     if (dyn && (dyn->p_vaddr < lo || dyn->p_vaddr + dyn->p_filesz > hi))
         return -ENOEXEC;
-    if (USER_CODE_DELTA)                /* the code, word by word, to where it runs */
-        for (int i = 0; i < eh.e_phnum; i++) {
-            if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_X))
-                continue;
-            for (uint32_t a = ph[i].p_vaddr & ~3u; a < ph[i].p_vaddr + ph[i].p_memsz; a += 4)
-                *word_at(base, ph, eh.e_phnum, a) = *(const uint32_t *)(unsigned long)(base + a);
-        }
     int r = relocate(base, ph, eh.e_phnum, dyn, lo, hi);
     if (r < 0)
         return r;
-    /* (written through the data bus, run through the instruction bus: the
-       S3's internal SRAM is not cached, so nothing to write back) */
-
+    for (int i = 0; i < eh.e_phnum; i++)    /* the code, now final, to where it runs */
+        if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X))
+            arch_code_sync(base + ph[i].p_vaddr, ph[i].p_memsz);
     /* the heap: empty, after the image (brk cannot grow it in place
        without an MMU: malloc uses mmap) */
     p->mm->brk = block + (uint32_t)PAGE_ROUND_UP(hi - lo);
@@ -212,7 +197,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     if (!p->mm->heap)
         return -ENOMEM;
 
-    uint32_t stack = region_block(p, USER_STACK_SIZE, PROT_READ | PROT_WRITE);
+    uint32_t stack = region_block(p, USER_STACK_SIZE, PROT_READ | PROT_WRITE, 0);
     if (!stack)
         return -ENOMEM;
     uint32_t stack_top = stack + USER_STACK_SIZE;
@@ -269,7 +254,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     uint32_t platform_va = (uint32_t)(unsigned long)sp;
 
     uint32_t auxv[] = {
-        AT_PHDR, phdr ? place(base, ph, eh.e_phnum, phdr) : 0, AT_PHENT, sizeof(Elf32_Phdr), AT_PHNUM, eh.e_phnum,
+        AT_PHDR, phdr ? base + phdr : 0, AT_PHENT, sizeof(Elf32_Phdr), AT_PHNUM, eh.e_phnum,
         AT_PAGESZ, PAGE_SIZE, AT_ENTRY, place(base, ph, eh.e_phnum, eh.e_entry), AT_BASE, 0, AT_FLAGS, 0,
         AT_CLKTCK, HZ, AT_PLATFORM, platform_va, AT_MINSIGSTKSZ, (uint32_t)signal_frame_size(),
         AT_UID, (uint32_t)p->uid, AT_EUID, (uint32_t)p->euid, AT_GID, (uint32_t)p->gid,

@@ -20,6 +20,7 @@
 #include "../../random.h"
 
 void tick_interrupt(void);              /* clock.c */
+extern char probe_store[], probe_load[], probe_fail[];     /* entry.S */
 int tick_line(void);
 
 #define MATRIX          0x600C2000u     /* INTERRUPT_CORE0: a map register per source */
@@ -249,6 +250,9 @@ void trap(struct trapframe *tf)
     } else if (user && current) {
         dump(tf);
         proc_kill_self(SIGSEGV);
+    } else if (tf->pc == (uint32_t)(unsigned long)probe_store ||
+               tf->pc == (uint32_t)(unsigned long)probe_load) {
+        tf->pc = (uint32_t)(unsigned long)probe_fail;      /* (entry.S: a probe that faulted) */
     } else {
         dump(tf);
         panic("unhandled exception in the kernel");
