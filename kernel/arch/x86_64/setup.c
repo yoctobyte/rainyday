@@ -10,6 +10,7 @@
 #include "tsc.h"
 #include "screen.h"
 #include "apic.h"
+#include "efi.h"
 
 /* QEMU's isa-debug-exit device (-device isa-debug-exit,iobase=0xf4): writing
    v makes QEMU exit with status (v << 1) | 1. */
@@ -34,6 +35,12 @@ void arch_init_early(void)
     screen_init();                      /* the console on the screen, if the loader left one */
     if (screen_active())
         kprintf("Hello from Nilix, the nihilistic Linux-compatible kernel.\n");
+    if (efi_info.used)                  /* (the UEFI stub ran: efi.c) */
+        kprintf("nilix: UEFI: %u screen sizes offered, %s, the firmware's memory map (%d regions%s)\n",
+                efi_info.nmodes, efi_info.edid_len ? "the monitor's EDID" : "no EDID",
+                efi_info.nmmap, efi_info.map_truncated ? ", truncated" : "");
+    if (efi_info.notes[0])
+        kprintf("%s", efi_info.notes);
     cpu_init();
 }
 

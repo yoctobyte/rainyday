@@ -9,7 +9,8 @@
 #   machine restarts
 #   the firmware's size again (BOOT 2); try 1024x768 again
 #   the trial, answered keep (on the serial line): kept (BOOT 3)
-#   1024x768 without a trial (BOOT 4); try 1234x567 (not offered)
+#   1024x768 without a trial (BOOT 4); try 1234x567: refused, as the
+#   firmware's sizes are known (UEFI stub); tried as without that list
 #   the trial falls back to the firmware's size, nothing kept (BOOT 5);
 #   back to the firmware's size (nilix-screen firmware); power off
 #   tools/screentest.sh KERNEL.elf      (BUSYBOX=..., default ~/nilix-payload/busybox-pxx2829)
@@ -66,7 +67,7 @@ echo "BOOT $n: $(nilix-screen | tr '\n' ';')"
 case $n in
 1|2) nilix-screen try 1024x768 > /dev/null; reboot ;;
 3) reboot ;;
-4) nilix-screen try 1234x567 > /dev/null; reboot ;;
+4) nilix-screen try 1234x567 || NILIX_FB=/none nilix-screen try 1234x567 > /dev/null; reboot ;;
 *) nilix-screen firmware > /dev/null; echo "AFTER: $(nilix-screen | tr '\n' ';')"; echo SCREEN-DONE; poweroff ;;
 esac
 EOF
@@ -103,16 +104,17 @@ python3 "$here/serdrive.py" "$work/ser" 400 "Keep it?" '\r' "Type keep to" 'yes\
   "SCREEN-DONE" "" > "$work/log" 2>&1   # (the last send meets a machine already off)
 kill $qemu 2>/dev/null; wait $qemu 2>/dev/null
 log=$(tr -d '\r' < "$work/log")
-printf '%s\n' "$log" | grep -aE 'BOOT|AFTER|Keep it|kept|no answer|not one|nilix: screen:|panic'
+printf '%s\n' "$log" | grep -aE 'BOOT|AFTER|Keep it|kept|not kept|offer|nilix: (screen|UEFI):|panic'
 fail=
 want() { grep -aqF -- "$1" <<< "$log" || { echo "screentest: missing: $1"; fail=1; }; }
-want "BOOT 1: screen: 1280x800;setting: the firmware's own size;"
+want "BOOT 1: screen: 1280x800;setting: the firmware's own size;the monitor's EDID: not known;the firmware offers: 1280x800 640x480 "
 want "The screen is now 1024x768. Keep it?"
 want "not kept; restarting"
 want "BOOT 2: screen: 1280x800;setting: the firmware's own size;"
 want "kept: 1024x768"
 want "BOOT 3: screen: 1024x768;setting: 1024x768;"
 want "BOOT 4: screen: 1024x768;setting: 1024x768;"
+want "the firmware does not offer 1234x567; it offers: "
 want "1234x567 is not one the firmware offers"
 want "BOOT 5: screen: 1280x800;setting: 1024x768;"
 want "AFTER: screen: 1280x800;setting: the firmware's own size;"

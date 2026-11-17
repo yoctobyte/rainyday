@@ -42,6 +42,7 @@ struct multiboot_mmap_entry {
 
 #define BOOT_MODS 8
 #define BOOT_MMAP 128
+#define BOOT_MODES 32
 
 struct boot_region {
     uint64_t addr, len;
@@ -61,6 +62,11 @@ struct bootinfo {
     uint32_t fb_pitch, fb_width, fb_height;
     uint8_t fb_bpp, fb_type;        /* type 1: direct RGB, 2: EGA text */
     uint8_t fb_rpos, fb_rsize, fb_gpos, fb_gsize, fb_bpos, fb_bsize;   /* RGB: where each colour is */
+    /* the firmware's word on the screen (UEFI: arch/x86_64/efi.c) */
+    int nmodes;                     /* the sizes it offers; 0: not known */
+    struct { uint32_t width, height; } modes[BOOT_MODES];
+    uint32_t edid_len;              /* the monitor's EDID: base block and one extension */
+    uint8_t edid[256];
 };
 
 extern struct bootinfo boot;

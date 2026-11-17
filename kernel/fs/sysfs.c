@@ -474,6 +474,28 @@ static long gen_node_meminfo(struct inode *ip, char *buf, size_t n)
     return k < (int)n ? k : (long)n;
 }
 
+/* the screen's modes, Linux's way ("U:1920x1080p-0" a line): the ones
+   the firmware offers (UEFI), else the one there is */
+static long gen_modes(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    size_t k = 0;
+    if (!boot.nmodes)
+        return ksnprintf(buf, n, "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
+    for (int i = 0; i < boot.nmodes && k + 32 < n; i++)
+        k += (size_t)ksnprintf(buf + k, n - k, "U:%ux%up-0\n", boot.modes[i].width, boot.modes[i].height);
+    return (long)k;
+}
+
+/* the monitor's EDID as the firmware read it (Linux's /sys/firmware/edid) */
+static long gen_edid(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    size_t k = boot.edid_len < n ? boot.edid_len : n;
+    memcpy(buf, boot.edid, k);
+    return (long)k;
+}
+
 void sysfs_init(void)
 {
     sysroot = mount_sysroot();
@@ -529,6 +551,8 @@ void sysfs_init(void)
     gen_file("devices/virtual/rtc/rtc0/time", gen_rtc, 1);
     gen_file("devices/virtual/rtc/rtc0/since_epoch", gen_rtc, 2);
 
+    if (boot.edid_len)
+        gen_file("firmware/edid", gen_edid, 0);
     /* the screen the loader set up (Linux's fbdev files: Xorg's fbdev
        driver and fbset read them; the mode is the loader's, fixed) */
     if (fb_present()) {
@@ -537,7 +561,7 @@ void sysfs_init(void)
         text("devices/virtual/graphics/fb0/virtual_size", "%u,%u\n", boot.fb_width, boot.fb_height);
         text("devices/virtual/graphics/fb0/bits_per_pixel", "%u\n", (unsigned)boot.fb_bpp);
         text("devices/virtual/graphics/fb0/stride", "%u\n", boot.fb_pitch);
-        text("devices/virtual/graphics/fb0/modes", "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
+        gen_file("devices/virtual/graphics/fb0/modes", gen_modes, 0);
         text("devices/virtual/graphics/fb0/mode", "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
     }
 

@@ -71,6 +71,13 @@ mb2_header:
         .word 3, 0
         .long 12
         .long V2P(start32)
+        .balign 8                       /* under UEFI: keep its boot services (optional) */
+        .word 7, 1
+        .long 8
+        .balign 8                       /* ... and enter here, in 64-bit mode (efi.c) */
+        .word 9, 1
+        .long 12
+        .long V2P(efi_start64)
         .balign 8                       /* a framebuffer, please (optional: under */
         .word 5, 1                      /* UEFI there is no text screen; the loader */
         .long 20                        /* picks the size) */
@@ -168,6 +175,110 @@ start64_low:                            /* 64-bit, still at the physical address
         movabsq $start64, %rax
         jmp *%rax
 
+/* GRUB under UEFI, boot services kept (the header's tags 7 and 9): 64-bit
+   mode on the firmware's page tables (memory mapped 1:1), interrupts as
+   the firmware has them, RAX = the magic, RBX = the information, at this
+   physical address. The kernel image is mapped high as start32 maps it,
+   in a copy of the firmware's top table (efi_pml4: the firmware's own
+   mappings stay), so efi_stub (efi.c) runs as kernel code and calls the
+   firmware. Then, boot services ended, the kernel's own tables as from
+   start32, and start64. */
+        .globl efi_start64
+efi_start64:
+        cld
+        movq %rax, %r12                 /* (kept across the calls) */
+        movq %rbx, %r13
+        leaq boot_pd(%rip), %rdi        /* four PDs, 2048 x 2 MiB = phys 0..4 GiB */
+        movq $(PTE_P | PTE_W | PTE_PS), %rax
+        movl $2048, %ecx
+1:      movq %rax, (%rdi)
+        addq $0x200000, %rax
+        addq $8, %rdi
+        decl %ecx
+        jnz 1b
+        leaq boot_pd(%rip), %rax        /* the kernel image: PDPT_high[510] -> the first PD */
+        orq $(PTE_P | PTE_W), %rax
+        leaq boot_pdpt_high(%rip), %rdi
+        movq %rax, 510 * 8(%rdi)
+        movq %cr3, %rsi                 /* the firmware's top table, copied */
+        andq $-4096, %rsi
+        leaq efi_pml4(%rip), %rdi
+        movl $512, %ecx
+        rep movsq
+        leaq boot_pdpt_high(%rip), %rax
+        orq $(PTE_P | PTE_W), %rax
+        leaq efi_pml4(%rip), %rdi
+        movq %rax, 511 * 8(%rdi)
+        movq %rdi, %cr3
+        movabsq $efi_high, %rax
+        jmp *%rax
+efi_high:
+        andq $-16, %rsp                 /* (the firmware's stack, aligned for the call) */
+        movq %r13, %rdi
+        call efi_stub
+        cli
+        movq $boot_stack_top, %rsp
+        /* the rest of start32's tables: the direct map (PDPT_direct[0..3]
+           -> the four PDs), the identity map (PDPT_low[0] -> the first) */
+        movabsq $boot_pdpt_direct, %rdi
+        movl $V2P(boot_pd), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movl $4, %ecx
+2:      movq %rax, (%rdi)
+        addq $4096, %rax
+        addq $8, %rdi
+        decl %ecx
+        jnz 2b
+        movl $V2P(boot_pd), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movabsq $boot_pdpt_low, %rdi
+        movq %rax, (%rdi)
+        movabsq $boot_pml4, %rdi
+        movl $V2P(boot_pdpt_low), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movq %rax, (%rdi)
+        movl $V2P(boot_pdpt_direct), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movq %rax, 256 * 8(%rdi)
+        movl $V2P(boot_pdpt_high), %eax
+        orl $(PTE_P | PTE_W), %eax
+        movq %rax, 511 * 8(%rdi)
+        movl $MSR_EFER, %ecx            /* SYSCALL, as start32 has it */
+        rdmsr
+        orl $EFER_SCE, %eax
+        wrmsr
+        lgdt boot_gdt_ptr64
+        pushq $KERNEL_CS                /* (CS from our GDT) */
+        movabsq $3f, %rax
+        pushq %rax
+        lretq
+3:      movl $V2P(boot_pml4), %eax
+        movq %rax, %cr3
+        movl %r13d, %esi                /* as start32 leaves them for start64 */
+        movl %r12d, %ebp
+        jmp start64
+
+/* a firmware function: fn(a1..a6) in the Microsoft x64 convention (the
+   first four in RCX, RDX, R8, R9, the rest on the stack after 32 bytes
+   of shadow space); called by C as efi_call(fn, a1, ..., a6) */
+        .globl efi_call
+efi_call:
+        pushq %rbp
+        movq %rsp, %rbp
+        subq $64, %rsp
+        andq $-16, %rsp
+        movq 16(%rbp), %rax             /* a6 */
+        movq %rax, 40(%rsp)
+        movq %r9, 32(%rsp)              /* a5 */
+        movq %rdi, %rax                 /* fn */
+        movq %r8, %r9                   /* a4 */
+        movq %rcx, %r8                  /* a3 */
+        movq %rsi, %rcx                 /* a1 (a2 is in RDX already) */
+        callq *%rax
+        movq %rbp, %rsp
+        popq %rbp
+        ret
+
 start64:                                /* the higher half */
         lgdt boot_gdt_ptr64
         movw $KERNEL_DS, %ax
@@ -218,3 +329,4 @@ boot_pdpt_low:      .skip 4096
 boot_pdpt_direct:   .skip 4096
 boot_pdpt_high:     .skip 4096
 boot_pd:            .skip 4 * 4096
+efi_pml4:           .skip 4096          /* (the firmware's top table and the kernel's slot) */

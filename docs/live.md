@@ -129,10 +129,27 @@ size the firmware does not offer is not used: GRUB falls back to its own.
   `videoinfo` lists the sizes the firmware offers.
 - A network boot: `set nilix_screen=WxH` in `local.cfg` or a machine's
   `mac-*.cfg`.
+- The kernel's command line: `video=WxH` (or `video=efifb:WxH`), under
+  UEFI only: the kernel's stub sets that mode itself, if the firmware
+  offers it.
+
+Under UEFI the kernel asks the firmware before it ends its boot services
+(the UEFI stub, `kernel/arch/x86_64/efi.c`; GRUB enters it in 64-bit mode
+with boot services kept, by the Multiboot2 header's tags 7 and 9). It
+reads the sizes the firmware's Graphics Output Protocol offers
+(`/sys/class/graphics/fb0/modes`, `U:WxHp-0` a line), the monitor's EDID
+(`/sys/firmware/edid`, as Linux has it; QEMU's OVMF gives none), the
+memory map and the ACPI root pointer; the kernel's log says `nilix: UEFI:
+N screen sizes offered, ...`. With those, `nilix-screen` lists the
+monitor's sizes (its own, native one first) and the firmware's, and `try`
+takes only a size the firmware offers, and one the monitor does not list
+only with `--force` (at your own risk; the trial still guards it). Under
+BIOS none of this is known, and any size may be tried.
 
 `tools/screentest.sh KERNEL` checks the installed system's part under OVMF:
 a trial left unanswered (back to the firmware's size after a restart), one
-kept, one the firmware does not offer.
+kept, one the firmware does not offer (refused by `nilix-screen` with the
+stub's list, and falling back without it).
 
 ## Checked
 

@@ -5,6 +5,7 @@
 #include "../../multiboot.h"
 #include "../../mm.h"
 #include "../../lib/string.h"
+#include "efi.h"
 
 struct bootinfo boot;
 
@@ -154,6 +155,40 @@ static int read_pvh(const uint8_t *si)
     return nmap ? 0 : -1;
 }
 
+/* the UEFI stub's findings (efi.c), which are the firmware's own and
+   newer than the loader's: the memory map as boot services ended, the
+   screen as the stub left it, the ACPI root pointer */
+static int take_efi(void)
+{
+    if (efi_info.nmmap) {
+        memcpy(boot.mmap, efi_info.mmap, sizeof boot.mmap);
+        boot.nmmap = efi_info.nmmap;
+    }
+    if (efi_info.fb_addr) {
+        boot.fb_addr = efi_info.fb_addr;
+        boot.fb_pitch = efi_info.fb_pitch;
+        boot.fb_width = efi_info.fb_width;
+        boot.fb_height = efi_info.fb_height;
+        boot.fb_bpp = efi_info.fb_bpp;
+        boot.fb_type = 1;
+        boot.fb_rpos = efi_info.fb_rpos;
+        boot.fb_rsize = efi_info.fb_rsize;
+        boot.fb_gpos = efi_info.fb_gpos;
+        boot.fb_gsize = efi_info.fb_gsize;
+        boot.fb_bpos = efi_info.fb_bpos;
+        boot.fb_bsize = efi_info.fb_bsize;
+    }
+    boot.nmodes = (int)(efi_info.nmodes < BOOT_MODES ? efi_info.nmodes : BOOT_MODES);
+    memcpy(boot.modes, efi_info.modes, (size_t)boot.nmodes * sizeof boot.modes[0]);
+    boot.edid_len = efi_info.edid_len < sizeof boot.edid ? efi_info.edid_len : sizeof boot.edid;
+    memcpy(boot.edid, efi_info.edid, boot.edid_len);
+    if (efi_info.rsdp_len) {
+        memcpy(boot.rsdp, efi_info.rsdp, sizeof boot.rsdp);
+        boot.rsdp_len = efi_info.rsdp_len;
+    }
+    return boot.nmmap ? 0 : -1;
+}
+
 int boot_read(uint32_t magic, uint64_t info_phys)
 {
     memset(&boot, 0, sizeof boot);
@@ -161,7 +196,10 @@ int boot_read(uint32_t magic, uint64_t info_phys)
         return read_pvh(P2V(info_phys));
     if (magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
         boot.multiboot2 = 1;
-        return read_v2(P2V(info_phys));
+        int r = read_v2(P2V(info_phys));
+        if (efi_info.used)
+            r = take_efi();
+        return r;
     }
     if (magic == MULTIBOOT_BOOTLOADER_MAGIC)
         return read_v1(P2V(info_phys));
