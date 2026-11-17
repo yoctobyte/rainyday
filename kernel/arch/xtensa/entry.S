@@ -42,7 +42,7 @@ call_start_cpu0:
    four), each ENTRY overflowing what is in its way. a2: how deep. */
         .align 4
 spill_chain:
-        entry   a1, 16
+        entry   a1, 48                  /* a call12 frame: 16 + the 32-byte extra save area its overflow uses */
         beqz    a2, 1f
         addi    a14, a2, -1
         call12  spill_chain
@@ -57,7 +57,7 @@ spill_chain:
         .global swtch
         .align 4
 swtch:
-        entry   a1, 32
+        entry   a1, 48                  /* (it calls with call12: see spill_chain) */
         rsil    a8, PS_INTLEVEL_KERNEL  /* (an interrupt in between would build on half a switch) */
         movi    a14, 5
         call12  spill_chain

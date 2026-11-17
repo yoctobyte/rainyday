@@ -1,6 +1,6 @@
 # 0014 The ESP32-S3 port
 
-State: in progress (stage 1 done in QEMU: the kernel boots to its init)
+State: in progress (stages 1-2 done; the first program runs in QEMU)
 
 Gibux boots on an ESP32-S3: first in Espressif's QEMU, later on a board.
 This is the `micro` row of `docs/design.md` made real: the shared core,
@@ -141,3 +141,30 @@ programs will).
 
 Found on the way, fixed for every arch: `sysfs`'s `gen_file` read an
 uninitialised pointer when a file could not be created (out of memory).
+
+### On silicon (2026-11-17)
+
+pxx2 flashed stage 1 to the test board (the user's OK): the same output
+as QEMU, the watchdogs stay off. Silicon needs the ROM's cache mode set
+before the first fetch from flash (QEMU does not model it):
+`xtensa_start` and the cache set-up run from IRAM.
+
+### The first program (2026-11-17)
+
+`tools/esp32-hello.sh` boots with `tests/xtensa/hello.c` as init:
+
+    gibux: starting /init (pid 1)
+    hello from a program
+    gibux: pid 1 exited with status 0
+
+So the scheduler, `swtch`, `fork_trampoline`, `trap_return`, user mode,
+system calls by Linux's Xtensa convention, the tick in user mode and exit
+all work. `mm/nommu_exec.c` loads a 32-bit position-independent ELF
+(gcc `-fPIE -pie`, no dynamic linker, relative relocations only) into one
+block of RAM and builds Linux's initial stack in 32-bit words; a process's
+blocks are freed with it. The first bug: a frame that calls with call12
+needs 48 bytes (`entry a1, 48`), 16 plus the 32-byte area its overflow
+fills; `swtch` and `spill_chain` had less.
+
+Next: the program's code in place in flash (XIP), vfork, mmap without an
+MMU (malloc), the Xtensa signal frame, and a pxx-built program.

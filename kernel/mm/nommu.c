@@ -6,8 +6,7 @@
  *
  * What a no-MMU system cannot do, it refuses: fork's copy (two processes
  * would want the same addresses: vfork and clone with CLONE_VM work),
- * device mappings. Programs are loaded by the arch's loader (from flash,
- * ticket 0014), not by the ELF loader of mm/uvm.c's world.
+ * device mappings. Programs are loaded by mm/nommu_exec.c.
  */
 #include "../proc.h"
 #include "../mm.h"
@@ -60,9 +59,14 @@ int uvm_space_new(struct mm *m)
     return 0;
 }
 
+/* the process's memory goes: every region in RAM is blocks the loader or
+   mmap took (a region elsewhere, code in flash, is not freed) */
 void uvm_space_free(struct mm *m)
 {
-    (void)m;
+    for (struct vma *v = m->vmas; v; v = v->next)
+        for (uint64_t va = v->start; va < v->end; va += PAGE_SIZE)
+            if (va - RAM_BASE < RAM_SIZE)
+                frame_free(V2P((void *)(unsigned long)va));
 }
 
 void uvm_switch(struct mm *m)
@@ -126,18 +130,4 @@ void kpages_free(void *p, uint64_t pages)
 uint64_t kpages_span(void)
 {
     return 0;                           /* no address range of their own */
-}
-
-/* ---- programs: the arch's loader (ticket 0014) ---------------------- */
-
-int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const argv[],
-             char *const envp[], uint64_t *entry, uint64_t *user_rsp)
-{
-    (void)p; (void)ip; (void)execfn; (void)argv; (void)envp; (void)entry; (void)user_rsp;
-    return -ENOEXEC;
-}
-
-void elf_auxv_creds(struct proc *p, int secure)
-{
-    (void)p; (void)secure;
 }
