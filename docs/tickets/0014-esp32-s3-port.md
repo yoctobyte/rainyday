@@ -227,3 +227,20 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   sendmsg/recvmsg, itimers, adjtimex, times, get/setrlimit) answer ENOSYS.
   `tests/xtensa/abi32.c`: QEMU (gcc and pxx kernels) and silicon. Open: 64-bit offsets
   as register pairs (pread64 etc.), crtl's vfork.
+
+### Toward the shell (2026-11-17, evening)
+
+- The owner: the test board may be repartitioned (pxx2 flashes
+  `partitions-big`), and the shell goes ahead (BusyBox NOMMU + hush, pxx
+  side by pxx2 and frank-user).
+- Pages from PSRAM (`mm/pmm.c`, `ARCH_BULK_MEMORY`): once SRAM is down to
+  `BULK_SRAM_RESERVE` pages, `frame_alloc` takes PSRAM pages; their users
+  counts live in PSRAM. File data (the initramfs, ramfs) fits now.
+- The tty and file ioctls' numbers per arch (`asm/ioctls.h`): Xtensa's
+  are mostly `_IOR`/`_IOW`-encoded (TIOCGWINSZ 0x80087468).
+- execve's argv/envp in the program's word size; `tests/xtensa/vforkexec.c`
+  (vfork, exec, wait: a shell's way without an MMU) passes in QEMU.
+  `tools/esp32-exec.sh NAME=FILE...`: an initramfs of several programs.
+- pxx programs for Gibux/S3: frank-user's ld route (`--no-ro-data`, ld
+  with `tests/xtensa/prog.ld`) gives a correct PIE; the first one waits on
+  a pxx fix (a pointer at an unaligned .data offset) and a crt0.
