@@ -19,6 +19,9 @@ QEMU      ?= qemu-system-x86_64
 # empty stubs when it is off, so callers need no #ifdef.
 PROFILE   ?= pc
 include config/$(PROFILE).mk
+# Sizes: a profile may set them (a number); these are the defaults.
+CONFIG_NPROC    ?= 128      # the process table's slots
+CONFIG_LOG_SIZE ?= 65536    # the kernel log's ring (dmesg), bytes
 BUILD     := build/$(TOOLCHAIN)$(if $(filter-out pc,$(PROFILE)),-$(PROFILE))
 # include/: the kernel's own stdint.h (fixed widths the same on every arch);
 # the portable code includes "asm/<name>.h" (the arch's interface) and
@@ -59,11 +62,11 @@ endif
 
 all: $(BUILD)/gibux.elf
 
-# config.h: one #define per unit that is on
+# config.h: one #define per unit that is on (1), and per size its value
 $(CONFIG_H): config/$(PROFILE).mk Makefile
 	@mkdir -p $(dir $@)
-	@{ echo '/* generated from config/$(PROFILE).mk: the units that are on */'; \
-	   $(foreach v,$(sort $(filter CONFIG_%,$(.VARIABLES))),$(if $(filter y,$(strip $($(v)))),echo '#define $(v) 1';)) } > $@.tmp && mv $@.tmp $@
+	@{ echo '/* generated from config/$(PROFILE).mk: the units that are on, the sizes */'; \
+	   $(foreach v,$(sort $(filter CONFIG_%,$(.VARIABLES))),$(if $(filter y,$(strip $($(v)))),echo '#define $(v) 1';,$(if $(filter-out n,$(strip $($(v)))),echo '#define $(v) $(strip $($(v)))';))) } > $@.tmp && mv $@.tmp $@
 
 $(BUILD)/%.o: %.c $(HDRS) $(TOOL)
 	@mkdir -p $(dir $@)

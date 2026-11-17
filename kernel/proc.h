@@ -12,7 +12,7 @@ struct ns;
 #define KSTACK_SIZE (16 * 1024)
 #define NFILE       1024        /* descriptors per table: RLIMIT_NOFILE's ceiling */
 #define NRLIMIT     16
-#define NPROC       128
+#define NPROC       CONFIG_NPROC  /* the profile's size (Makefile default 128) */
 #define NSIG        64
 
 #define PROT_READ   1

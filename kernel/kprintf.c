@@ -4,10 +4,11 @@
 #include <stddef.h>
 #include "kprintf.h"
 #include "console.h"
+#include "config.h"
 
 /* ---- the kernel log: a ring of lines, each "<6>[secs.usecs] text" ---- */
 
-#define LOG_SIZE 65536
+#define LOG_SIZE CONFIG_LOG_SIZE     /* the profile's size (Makefile default 64 KiB) */
 static char log_buf[LOG_SIZE];
 static uint64_t log_head, log_tail;     /* bytes ever written; the oldest kept */
 static uint64_t log_read;               /* syslog(READ)'s position */
