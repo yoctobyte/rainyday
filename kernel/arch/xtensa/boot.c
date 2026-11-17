@@ -10,6 +10,7 @@
 
 struct bootinfo boot;
 extern char initramfs_start[], initramfs_end[];        /* initramfs.S */
+extern const char boot_cmdline[];                       /* initramfs.S: make CMDLINE="..." */
 
 int boot_read(uint32_t magic, uint64_t info)
 {
@@ -19,6 +20,8 @@ int boot_read(uint32_t magic, uint64_t info)
     boot.mmap[0].addr = RAM_BASE;
     boot.mmap[0].len = RAM_SIZE;
     boot.mmap[0].type = 1;
+    for (unsigned i = 0; i < sizeof boot.cmdline - 1 && boot_cmdline[i]; i++)
+        boot.cmdline[i] = boot_cmdline[i];
     if ((unsigned long)initramfs_end > (unsigned long)initramfs_start) {
         boot.nmods = 1;
         boot.mods[0].start = (uint64_t)(unsigned long)initramfs_start;

@@ -7,8 +7,16 @@ ARCH_SRCS := arch/xtensa/vectors.S arch/xtensa/entry.S arch/xtensa/start.c arch/
 
 # the initramfs goes into the image (INITRAMFS=file.cpio)
 INITRAMFS ?=
-$(BUILD)/arch/xtensa/initramfs.o: $(INITRAMFS)
-$(BUILD)/arch/xtensa/initramfs.o: EXTRA_FLAGS = $(if $(INITRAMFS),-DINITRAMFS_FILE='"$(abspath $(INITRAMFS))"')
+# and the command line (CMDLINE="init=/sh trace=all"): a bootloader that
+# passes none (cmdline.txt changes only when CMDLINE does)
+CMDLINE ?=
+$(BUILD)/arch/xtensa/initramfs.o: $(INITRAMFS) $(BUILD)/cmdline.txt
+$(BUILD)/arch/xtensa/initramfs.o: EXTRA_FLAGS = $(if $(INITRAMFS),-DINITRAMFS_FILE='"$(abspath $(INITRAMFS))"') \
+        -DCMDLINE_FILE='"$(abspath $(BUILD)/cmdline.txt)"'
+$(BUILD)/cmdline.txt: FORCE
+	@mkdir -p $(@D); printf '%s' '$(CMDLINE)' > $@.new; cmp -s $@.new $@ || cp $@.new $@
+.PHONY: FORCE
+FORCE:
 
 XTENSA_CC ?= $(firstword $(wildcard $(HOME)/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc))
 

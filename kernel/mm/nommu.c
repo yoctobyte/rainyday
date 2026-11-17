@@ -175,16 +175,23 @@ long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa)
     return -ENODEV;
 }
 
-/* ---- the kernel's own large blocks: contiguous frames ---------------- */
+/* ---- the kernel's own large blocks: contiguous memory ----------------
+   PSRAM first, when there is some (a block of pages in a row is rare in
+   the small SRAM, and SRAM is kept for what must be fast); else frames */
 
 void *kpages_alloc(uint64_t pages)
 {
+    uint32_t b = arch_bulk_alloc((uint32_t)(pages * PAGE_SIZE));
+    if (b)
+        return (void *)(unsigned long)b;
     uint64_t pa = frames_alloc_contig(pages, PAGE_SIZE);
     return pa ? P2V(pa) : 0;
 }
 
 void kpages_free(void *p, uint64_t pages)
 {
+    if (arch_bulk_free((uint32_t)(unsigned long)p, (uint32_t)(pages * PAGE_SIZE)))
+        return;
     for (uint64_t i = 0; i < pages; i++)
         frame_free(V2P(p) + i * PAGE_SIZE);
 }

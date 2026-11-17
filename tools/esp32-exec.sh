@@ -5,7 +5,7 @@
 # gcc kernel with it and boots it in QEMU (or not: SECS=0).
 #   tools/esp32-exec.sh init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
 #   tools/esp32-exec.sh init=~/busybox/busybox_unstripped   (a pxx program)
-# BUILD=build/xyz (under kernel/): the build directory, default
+# CMDLINE="trace=all": the kernel's command line. BUILD=build/xyz (under kernel/): the build directory, default
 # build/gcc-esp32s3-hello. The pxx-built kernel takes the same initramfs:
 #   make -C kernel TOOLCHAIN=pxx PROFILE=esp32s3 BUILD=build/pxx-esp \
 #        INITRAMFS=build/gcc-esp32s3-hello/hello.cpio
@@ -26,5 +26,5 @@ for a in "$@"; do
     args+=("$name=$file")
 done
 tools/mkcpio.py "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
-make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio"
+make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
 [ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/gibux.elf" "${SECS:-10}"

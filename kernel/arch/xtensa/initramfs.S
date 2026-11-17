@@ -11,3 +11,10 @@ initramfs_start:
 #endif
         .global initramfs_end
 initramfs_end:
+
+/* the command line: make CMDLINE="..." (boot.c) */
+        .section .rodata.cmdline, "a"
+        .global boot_cmdline
+boot_cmdline:
+        .incbin CMDLINE_FILE
+        .byte 0
