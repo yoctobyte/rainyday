@@ -5,9 +5,10 @@
 
 #define KERNEL_VMA      0xFFFFFFFF80000000  /* the kernel image: phys 0 maps here */
 #define DIRECT_MAP      0xFFFF800000000000  /* all physical memory maps here */
-#define DIRECT_MAP_SIZE 0x100000000         /* 4 GiB, set up by boot.S */
+#define DIRECT_MAP_SIZE 0x100000000         /* 4 GiB, set up by boot.S (devices too) */
 #define RAM_BASE        0x0                 /* the RAM the page allocator manages: */
-#define RAM_SIZE        DIRECT_MAP_SIZE     /* what the direct map reaches */
+#define RAM_SIZE        0x0000400000000000  /* at most 64 TiB, PML4 slots 256..383 */
+#define ARCH_DIRECT_MAP_GROWS               /* RAM past 4 GiB: vm.c arch_direct_map */
 #define VMALLOC_BASE    0xFFFFC00000000000  /* kmalloc's large blocks: PML4 slot 384 */
 #define VMALLOC_SIZE    0x0000008000000000  /* one PML4 slot, 512 GiB */
 #define IOMAP_BASE      0xFFFFC08000000000  /* device memory past the direct map: PML4 slot 385 */

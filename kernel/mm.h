@@ -20,8 +20,9 @@ static inline uint64_t image_phys(const void *p)
 }
 
 /* Physical frames. pmm_init is given the first free physical address (past
-   the kernel) and takes the RAM above it from the memory map, up to the
-   direct map's end, but for the modules (pmm_release gives them later). */
+   the kernel) and takes the RAM above it from the memory map, up to its
+   end (growing the direct map: ARCH_DIRECT_MAP_GROWS), but for the
+   modules (pmm_release gives them later). */
 void pmm_init(uint64_t first_free);             /* the RAM in boot.mmap */
 uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed; 0: none */
@@ -30,6 +31,10 @@ void frame_ref(uint64_t pa);            /* one more user */
 int frame_refs(uint64_t pa);
 int frame_is_ram(uint64_t pa);          /* memory the allocator manages (else ROM, devices) */
 uint64_t frames_free(void);
+/* an arch whose direct map grows (ARCH_DIRECT_MAP_GROWS) maps RAM up to
+   top and says how far it reaches; its tables come from pmm_early_alloc */
+uint64_t arch_direct_map(uint64_t top);
+void *pmm_early_alloc(uint64_t bytes);          /* zeroed, mapped, never freed */
 /* no MMU: the arch's other memory (PSRAM) and how code is run (mm/nommu*.c) */
 uint32_t arch_bulk_alloc(uint32_t bytes);       /* zeroed, at its data address; 0: none */
 uint32_t arch_bulk_alloc_aligned(uint32_t bytes, uint32_t align);   /* the same, at a multiple of align */

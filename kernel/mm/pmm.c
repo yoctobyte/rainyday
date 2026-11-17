@@ -3,6 +3,7 @@
 #include "../mm.h"
 #include "../multiboot.h"
 #include "../lib/string.h"
+#include "../panic.h"
 
 struct free_frame {
     struct free_frame *next;
@@ -15,13 +16,21 @@ static uint64_t total_count;
 /* users of each frame: a frame shared between a file and the programs
    running it (or parent and child) goes back to the free list with its
    last user */
-#define NFRAMES (RAM_SIZE / PAGE_SIZE)    /* RAM_BASE..+RAM_SIZE: what the arch has */
-static uint16_t refs[NFRAMES];
+static uint16_t *refs;
 
 /* the frames that are RAM this allocator was given; anything else (a
    framebuffer or other device memory mapped into a process) is never
    counted or freed, so every path that drops a mapping is safe for it */
-static uint8_t ram[NFRAMES / 8];
+static uint8_t *ram;
+
+/* refs and ram cover RAM_BASE..+nframes pages. An arch whose RAM_SIZE is
+   only a limit (x86-64: ARCH_DIRECT_MAP_GROWS) has them sized from the
+   memory map and placed in RAM; a small one has them in its bss. */
+static uint64_t nframes;
+#ifndef ARCH_DIRECT_MAP_GROWS
+static uint16_t refs_bss[RAM_SIZE / PAGE_SIZE];
+static uint8_t ram_bss[RAM_SIZE / PAGE_SIZE / 8];
+#endif
 
 static uint64_t fi(uint64_t pa)         /* the frame's index */
 {
@@ -31,7 +40,7 @@ static uint64_t fi(uint64_t pa)         /* the frame's index */
 static int is_ram(uint64_t pa)
 {
     uint64_t i = fi(pa);
-    return pa - RAM_BASE < RAM_SIZE && (ram[i / 8] >> (i % 8) & 1);
+    return i < nframes && (ram[i / 8] >> (i % 8) & 1);
 }
 
 static void give(uint64_t pa)           /* a RAM frame joins the allocator */
@@ -131,7 +140,7 @@ uint64_t frame_alloc(void)
    so a search of all memory and one walk of the free list will do. */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
 {
-    uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1, nframes = NFRAMES;
+    uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1;
     for (uint64_t first = step; first + n <= nframes; first += step) {
         uint64_t i = 0;
         while (i < n && is_ram(RAM_BASE + (first + i) * PAGE_SIZE) && refs[first + i] == 0)
@@ -180,7 +189,7 @@ void pmm_release(uint64_t lo, uint64_t hi)
     lo = PAGE_ROUND_UP(lo);
     hi = PAGE_ROUND_DOWN(hi);
     for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE) {
-        if (pa - PAGE_SIZE - RAM_BASE >= RAM_SIZE)
+        if (fi(pa - PAGE_SIZE) >= nframes)
             continue;                   /* (not RAM: a module in flash) */
         give(pa - PAGE_SIZE);
         total_count++;
@@ -195,10 +204,106 @@ static int in_module(uint64_t pa)
     return 0;
 }
 
+#ifndef ARCH_DIRECT_MAP_GROWS
+static int early_taken(uint64_t pa)
+{
+    (void)pa;
+    return 0;
+}
+#else
+/* Memory for the allocator's own tables (and the direct map's) before it
+   runs: the first RAM at or past early_next that holds the bytes in a
+   row, misses the modules and lies within the direct map's reach. What
+   it steps over (a region's tail too short) is given out as usual; what
+   it took is kept in taken[], a few ranges as allocations follow on. */
+static uint64_t early_next, early_reach = DIRECT_MAP_SIZE;
+static struct { uint64_t lo, hi; } taken[8];
+static int ntaken;
+
+static int early_taken(uint64_t pa)
+{
+    for (int i = 0; i < ntaken; i++)
+        if (pa >= taken[i].lo && pa < taken[i].hi)
+            return 1;
+    return 0;
+}
+
+static int fits(uint64_t c, uint64_t bytes)     /* in one RAM region */
+{
+    for (int i = 0; i < boot.nmmap; i++) {
+        const struct boot_region *e = &boot.mmap[i];
+        if (e->type == 1 && c >= e->addr && c + bytes <= PAGE_ROUND_DOWN(e->addr + e->len))
+            return 1;
+    }
+    return 0;
+}
+
+void *pmm_early_alloc(uint64_t bytes)
+{
+    bytes = PAGE_ROUND_UP(bytes);
+    uint64_t c = early_next;
+    for (;;) {
+        if (c + bytes > early_reach)
+            panic("no memory for the page allocator's tables");
+        int moved = 0;
+        for (int i = 0; i < boot.nmods; i++)
+            if (c < PAGE_ROUND_UP(boot.mods[i].end) && c + bytes > PAGE_ROUND_DOWN(boot.mods[i].start)) {
+                c = PAGE_ROUND_UP(boot.mods[i].end);
+                moved = 1;
+            }
+        if (moved)
+            continue;
+        if (fits(c, bytes))
+            break;
+        uint64_t next = ~0ULL;          /* the next RAM region's start past c */
+        for (int i = 0; i < boot.nmmap; i++) {
+            uint64_t a = PAGE_ROUND_UP(boot.mmap[i].addr);
+            if (boot.mmap[i].type == 1 && a > c && a < next)
+                next = a;
+        }
+        if (next == ~0ULL)
+            panic("no memory for the page allocator's tables");
+        c = next;
+    }
+    if (ntaken && taken[ntaken - 1].hi == c)
+        taken[ntaken - 1].hi = c + bytes;
+    else if (ntaken < 8) {
+        taken[ntaken].lo = c;
+        taken[ntaken++].hi = c + bytes;
+    } else
+        panic("the page allocator's tables are scattered");
+    early_next = c + bytes;
+    memset(P2V(c), 0, bytes);
+    return P2V(c);
+}
+#endif
+
 void pmm_init(uint64_t first_free)
 {
     first_free = PAGE_ROUND_UP(first_free);
+    uint64_t top = RAM_BASE;            /* the end of RAM */
     for (int i = 0; i < boot.nmmap; i++) {
+        uint64_t end = PAGE_ROUND_DOWN(boot.mmap[i].addr + boot.mmap[i].len);
+        if (boot.mmap[i].type == 1 && end > top)
+            top = end < RAM_BASE + RAM_SIZE ? end : RAM_BASE + RAM_SIZE;
+    }
+#ifdef ARCH_DIRECT_MAP_GROWS
+    early_next = first_free;
+    early_reach = arch_direct_map(top); /* (its tables from pmm_early_alloc) */
+    if (top > early_reach)
+        top = early_reach;
+    nframes = (top - RAM_BASE) / PAGE_SIZE;
+    refs = pmm_early_alloc(nframes * sizeof *refs);
+    ram = pmm_early_alloc((nframes + 7) / 8);
+#else
+    nframes = RAM_SIZE / PAGE_SIZE;
+    refs = refs_bss;
+    ram = ram_bss;
+#endif
+    /* the regions last to first, each high to low: the free list hands
+       out low frames first, so what drivers take early (for devices that
+       may reach only 4 GiB) is low */
+    for (int i = boot.nmmap - 1; i >= 0; i--) {
         const struct boot_region *e = &boot.mmap[i];
         if (e->type == 1) {
             uint64_t lo = PAGE_ROUND_UP(e->addr);
@@ -206,13 +311,12 @@ void pmm_init(uint64_t first_free)
             if (lo < first_free)
                 lo = first_free;
             lo = lo > RAM_BASE ? lo : RAM_BASE;
-            if (hi > RAM_BASE + RAM_SIZE)
-                hi = RAM_BASE + RAM_SIZE;
-            /* push high to low, so allocation hands out low frames first;
-               the modules stay (wherever the loader put them: under PVH,
-               near the top) until pmm_release */
+            if (hi > top)
+                hi = top;
+            /* the modules stay (wherever the loader put them: under
+               PVH, near the top) until pmm_release */
             for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
-                if (!in_module(pa - PAGE_SIZE))
+                if (!in_module(pa - PAGE_SIZE) && !early_taken(pa - PAGE_SIZE))
                     give(pa - PAGE_SIZE);
         }
     }

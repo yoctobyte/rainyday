@@ -36,6 +36,42 @@ void vm_init(void)
     write_cr3(vm_kernel_pml4());
 }
 
+/* The direct map past boot.S's 4 GiB to top (the end of RAM, rounded up
+   to 1 GiB): 1 GiB pages where the CPU has them (CPUID 0x80000001 EDX bit
+   26), else 2 MiB ones. Before any address space copies the kernel half,
+   so its PML4 slots (256 on) are in all of them. */
+uint64_t arch_direct_map(uint64_t top)
+{
+    const uint64_t GB = 1ULL << 30;
+    top = (top + GB - 1) & ~(GB - 1);
+    if (top > RAM_SIZE)
+        top = RAM_SIZE;
+    uint32_t r[4];
+    cpuid(0x80000000, 0, r);
+    int gb_pages = 0;
+    if (r[0] >= 0x80000001) {
+        cpuid(0x80000001, 0, r);
+        gb_pages = (r[3] >> 26) & 1;
+    }
+    for (uint64_t pa = DIRECT_MAP_SIZE; pa < top; pa += GB) {
+        uint64_t va = DIRECT_MAP + pa;
+        uint64_t *slot = &boot_pml4[(va >> 39) & 511];
+        if (!(*slot & PTE_P))
+            *slot = V2P(pmm_early_alloc(PAGE_SIZE)) | PTE_P | PTE_W;
+        uint64_t *e = (uint64_t *)P2V(PTE_ADDR(*slot)) + ((va >> 30) & 511);
+        if (gb_pages) {
+            *e = pa | PTE_P | PTE_W | PTE_PS;
+            continue;
+        }
+        uint64_t *pd = pmm_early_alloc(PAGE_SIZE);
+        for (int i = 0; i < 512; i++)
+            pd[i] = (pa + ((uint64_t)i << 21)) | PTE_P | PTE_W | PTE_PS;
+        *e = V2P(pd) | PTE_P | PTE_W;
+    }
+    write_cr3(read_cr3());
+    return top > DIRECT_MAP_SIZE ? top : DIRECT_MAP_SIZE;
+}
+
 uint64_t page_tables;                   /* frames holding page tables (from walk and vm_create) */
 
 static uint64_t iomap_next = IOMAP_BASE;      /* (under the big kernel lock, like the rest) */
