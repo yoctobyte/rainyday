@@ -5,6 +5,7 @@
    (/dev/ptmx) whose writes are the slave's input and whose reads are the
    slave's output; the slave is /dev/pts/N. */
 #include <stdint.h>
+#include "asm/ioctls.h"
 #include "tty.h"
 #include "fs.h"
 #include "proc.h"
@@ -41,37 +42,16 @@
 #define ECHOKE 0004000
 #define IEXTEN 0100000
 
-#define TCGETS     0x5401
-#define TCSETS     0x5402
-#define TCSETSW    0x5403
-#define TCSETSF    0x5404
-#define TCGETS2    0x802C542A           /* termios2: struct ktermios and two speeds */
-#define TCSETS2    0x402C542B
-#define TCSETSW2   0x402C542C
-#define TCSETSF2   0x402C542D
 #define CBAUD      0010017
 #define CBAUDEX    0010000
 #define BOTHER     0010000
 #define CIBAUD     (CBAUD << 16)
-#define TCFLSH     0x540B
-#define TIOCSCTTY  0x540E
-#define TIOCGPGRP  0x540F
-#define TIOCSPGRP  0x5410
-#define TIOCOUTQ   0x5411
-#define TIOCGWINSZ 0x5413
 #define KDSETMODE  0x4B3A
 #define KDGETMODE  0x4B3B
 #define KDGKBMODE  0x4B44
 #define KDSKBMODE  0x4B45
 
 int console_kbmode = K_UNICODE;      /* what the keyboard types into the console */
-#define TIOCSWINSZ 0x5414
-#define FIONREAD   0x541B
-#define TIOCNOTTY  0x5422
-#define TIOCGSID   0x5429
-#define TIOCGPTN   0x80045430
-#define TIOCSPTLCK 0x40045431
-#define TIOCGPTPEER 0x5441
 
 static const struct ktermios default_tio = {
     .c_iflag = ICRNL | 0002000,                 /* ICRNL IXON */

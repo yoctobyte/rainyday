@@ -21,6 +21,7 @@
 #define NR_pipe2 311
 #define NR_statx 351
 #define NR_read 12
+#define NR_ioctl 66
 #define NR_preadv 317
 #define NR_clock_gettime64 403
 #define AT_FDCWD (-100)
@@ -141,6 +142,23 @@ void _start(void)
     check(sc(NR_epoll_wait, ep, (long)b, 2, 0, 0) == 1, "epoll_wait");
     check(b[0] == 1 && b[2] == 0x55667788 && b[3] == 0x11223344, "epoll_event {events, pad, data}");
     check(b[4] == GUARD, "one event: 16 bytes");
+
+    /* the console's ioctls, Xtensa's numbers */
+    fill(b, 16);
+    check(sc(NR_ioctl, 0, 0x5401, (long)b, 0, 0) == 0, "TCGETS");
+    check((b[3] & 2) != 0, "termios c_lflag has ICANON");
+    fill(b, 4);
+    check(sc(NR_ioctl, 0, 0x80087468, (long)b, 0, 0) == 0 && b[2] == GUARD, "TIOCGWINSZ (8 bytes)");
+    sc(128, 0, 0, 0, 0, 0);                             /* setsid (EPERM if it leads one) */
+    check(sc(NR_ioctl, 0, 0x540E, 0, 0, 0) == 0, "TIOCSCTTY: the console is its terminal");
+    fill(b, 4);
+    check(sc(NR_ioctl, 0, 0x80047477, (long)b, 0, 0) == 0 && (long)b[0] == sc(149, 0, 0, 0, 0, 0),
+          "TIOCGPGRP: its process group");
+    int one = 1;
+    check(sc(NR_ioctl, pfd[0], 0x4004667E, (long)&one, 0, 0) == 0, "FIONBIO");
+    check(sc(NR_read, pfd[0], (long)b, 4, 0, 0) == 1, "read the byte");
+    check(sc(NR_read, pfd[0], (long)b, 4, 0, 0) == -11, "then EAGAIN (non-blocking)");
+    check(sc(NR_ioctl, 0, 0x5413, (long)b, 0, 0) == -25, "x86's TIOCGWINSZ number: ENOTTY");
 
     say(bad ? "abi32: FAILED\n" : "abi32: ok\n");
     sc(NR_exit, 0, 0, 0, 0, 0);

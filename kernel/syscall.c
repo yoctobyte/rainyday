@@ -26,6 +26,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "asm/trap.h"
 #include "asm/unistd.h"
 #include "asm/mman.h"
+#include "asm/ioctls.h"
 #include "asm/cpu.h"
 #include "asm/clock.h"
 #include "ns.h"
@@ -58,9 +59,6 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #define F_SETFL         4
 #define F_DUPFD_CLOEXEC 1030
 
-#define FIONBIO    0x5421
-#define FIOCLEX    0x5451
-#define FIONCLEX   0x5450
 
 #define PATH_MAX 4096
 
@@ -969,7 +967,7 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
     }
     if (f->kind == FILE_INODE && ns_of_inode(f->inode))
         return ns_ioctl(f, req, arg);
-    if (f->kind == FILE_INOTIFY && req == 0x541B) {     /* FIONREAD */
+    if (f->kind == FILE_INOTIFY && req == FIONREAD) {
         if (!user_ok(arg, 4))
             return -EFAULT;
         *(int32_t *)arg = (int32_t)inotify_bytes(f);
