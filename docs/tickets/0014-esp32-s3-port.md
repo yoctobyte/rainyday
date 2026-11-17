@@ -244,3 +244,8 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
 - pxx programs for Gibux/S3: frank-user's ld route (`--no-ro-data`, ld
   with `tests/xtensa/prog.ld`) gives a correct PIE; the first one waits on
   a pxx fix (a pointer at an unaligned .data offset) and a crt0.
+- On silicon (pxx2, test board with `partitions-big`): the pxx-built
+  kernel (6c80077, pxx latest-29c8ec11bb) boots, maps the 8 MiB of octal
+  PSRAM and passes `abi32.c`: 480 ms from start to halt against gcc's
+  39 ms (the stack-slot code; a register allocator is asked of pxx).
+  `vforkexec.c` passes with the gcc kernel (stage 3i).
