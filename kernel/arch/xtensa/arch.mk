@@ -22,7 +22,9 @@ COMPILE  = $(XTENSA_CC) $(CFLAGS) $(EXTRA_FLAGS) -c $< -o $@
 LINK     = $(XTENSA_CC) -nostdlib -static -Wl,--gc-sections -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) -lgcc
 LINK_DEPS := arch/xtensa/esp32s3.ld
 else
-COMPILE  = $(PXX) --target=xtensa --emit-obj --freestanding $(INCLUDES) $< $@
+# (the .S files go through the Xtensa toolchain's assembler until pxx has
+# one for Xtensa)
+COMPILE  = $(if $(filter %.S,$<),$(XTENSA_CC) $(INCLUDES) $(EXTRA_FLAGS) -c $< -o $@,$(PXX) --target=esp32s3 --emit-obj --freestanding $(INCLUDES) $< $@)
 LINK     = $(XTENSA_CC) -nostdlib -static -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) -lgcc
 LINK_DEPS := arch/xtensa/esp32s3.ld
 endif
