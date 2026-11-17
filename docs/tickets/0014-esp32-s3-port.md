@@ -168,3 +168,25 @@ fills; `swtch` and `spill_chain` had less.
 
 Next: the program's code in place in flash (XIP), vfork, mmap without an
 MMU (malloc), the Xtensa signal frame, and a pxx-built program.
+
+### vfork, the kernel stack, PSRAM (2026-11-17)
+
+- A trap from a program builds its frame at the thread's kernel stack
+  (`user_entry`), after spilling the program's older register windows to
+  its own stack. vfork (clone with `CLONE_VM | CLONE_VFORK`, Xtensa's
+  argument order) passes `tests/xtensa/vfork.c` in QEMU and on silicon.
+- `/sys` is a unit (`CONFIG_SYSFS`), off here: its tree took 84 of the
+  160 KB left.
+- PSRAM (`arch/xtensa/psram.c`): mapped at the top of the cache MMU,
+  measured by a fault-tolerant probe; program images go there and their
+  code runs from it (written back from the D-cache, invalidated in the
+  I-cache). Without PSRAM, SRAM as before. Missing: the MSPI set-up for
+  the chip (octal on the test board), from ESP-IDF's `esp_psram`.
+- BusyBox for the S3 (pxx2's measurement, `~/gibux-payload/esp32/busybox`):
+  hush and 35 applets, 78 KB of code, all relocations relative; 1,183 of
+  1,296 are in the code segment, so a shared text needs each instance's
+  data at one address (remap per switch) or base-register addressing in
+  pxx. Undecided; meanwhile each instance's code is a copy in PSRAM.
+- The pxx build of `arch/xtensa`: struct zeroing and copying in
+  freestanding Xtensa objects are missing in pxx (reported); the assembly
+  goes through the Xtensa toolchain's assembler.
