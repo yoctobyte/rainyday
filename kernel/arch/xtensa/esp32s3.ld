@@ -25,7 +25,7 @@ SECTIONS
   .iram 0x40378000 : {
     _iram_start = ABSOLUTE(.);
     KEEP(*(.vectors))
-    *(.iram.literal .iram.text .iram.text.*)
+    *(.iram1.literal .iram1.text .iram1.text.* .iram1.*)
     *(.entry.literal .entry.text)
     _iram_end = ABSOLUTE(.);
   }
@@ -72,3 +72,6 @@ SECTIONS
    own console is up, and for the cache */
 ets_printf             = 0x400005d0;
 Cache_Invalidate_Addr  = 0x400016b0;
+Cache_Set_IDROM_MMU_Size = 0x40001914;
+rom_config_instruction_cache_mode = 0x40001a1c;
+rom_config_data_cache_mode = 0x40001a28;

@@ -55,7 +55,31 @@ _Static_assert(sizeof(struct trapframe) == TF_SIZE, "TF_SIZE");
 #define TIMG0_WDTWPROTECT 0x6001F064u
 #define WDT_EN          (1u << 31)
 
-static void watchdogs_off(void)
+#define IRAM __attribute__((section(".iram1.text")))         /* (ESP-IDF's name) */
+
+/* The ROM's cache set-up (ESP-IDF's ext_mem_init does the same; addresses
+   in esp32s3.ld). The bootloader leaves the instruction cache in a mode in
+   which the first fetch from flash (IROM) is an illegal instruction on
+   silicon, though the MMU maps it right (QEMU does not model this; pxx2
+   found it on the test board). So this, and everything before it, runs
+   from IRAM. Sizes: ESP-IDF's defaults (16 KB I-cache, 32 KB D-cache,
+   8 ways, 32-byte lines). */
+void rom_config_instruction_cache_mode(uint32_t size, uint8_t ways, uint8_t line);
+void rom_config_data_cache_mode(uint32_t size, uint8_t ways, uint8_t line);
+void Cache_Set_IDROM_MMU_Size(uint32_t irom_size, uint32_t drom_size);
+extern char _irom_end[];
+
+#define DROM_MMU_MAX_END 0x400          /* ESP-IDF: CACHE_DROM_MMU_MAX_END (bytes; the two sizes add up to it) */
+
+IRAM static void caches_init(void)
+{
+    rom_config_instruction_cache_mode(0x4000, 8, 32);
+    rom_config_data_cache_mode(0x8000, 8, 32);
+    uint32_t pages = ((uint32_t)(unsigned long)_irom_end - 0x42000000u + 0xFFFFu) >> 16;
+    Cache_Set_IDROM_MMU_Size(pages * 4, DROM_MMU_MAX_END - pages * 4);
+}
+
+IRAM static void watchdogs_off(void)
 {
     writel(WDT_KEY, REG(RTC_WDTWPROTECT));
     writel(readl(REG(RTC_WDTCONFIG0)) & ~WDT_EN, REG(RTC_WDTCONFIG0));
@@ -65,8 +89,9 @@ static void watchdogs_off(void)
     writel(0, REG(TIMG0_WDTWPROTECT));
 }
 
-void xtensa_start(void)
+IRAM void xtensa_start(void)
 {
+    caches_init();
     watchdogs_off();
     kmain(0, 0);
     for (;;)
