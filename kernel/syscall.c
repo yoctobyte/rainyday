@@ -24,153 +24,11 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
+#include "asm/unistd.h"
 #include "asm/cpu.h"
 #include "asm/clock.h"
 #include "ns.h"
 
-#define SYS_read            0
-#define SYS_write           1
-#define SYS_open            2
-#define SYS_close           3
-#define SYS_stat            4
-#define SYS_fstat           5
-#define SYS_lstat           6
-#define SYS_lseek           8
-#define SYS_mmap            9
-#define SYS_mprotect        10
-#define SYS_munmap          11
-#define SYS_brk             12
-#define SYS_rt_sigaction    13
-#define SYS_rt_sigprocmask  14
-#define SYS_ioctl           16
-#define SYS_pread64         17
-#define SYS_pwrite64        18
-#define SYS_readv           19
-#define SYS_writev          20
-#define SYS_access          21
-#define SYS_dup             32
-#define SYS_dup2            33
-#define SYS_getpid          39
-#define SYS_exit            60
-#define SYS_uname           63
-#define SYS_fcntl           72
-#define SYS_ftruncate       77
-#define SYS_getcwd          79
-#define SYS_chdir           80
-#define SYS_mkdir           83
-#define SYS_unlink          87
-#define SYS_chmod           90
-#define SYS_fchmod          91
-#define SYS_umask           95
-#define SYS_getrlimit       97
-#define SYS_getuid          102
-#define SYS_getgid          104
-#define SYS_geteuid         107
-#define SYS_getegid         108
-#define SYS_getppid         110
-#define SYS_sigaltstack     131
-#define SYS_arch_prctl      158
-#define SYS_gettid          186
-#define SYS_time            201
-#define SYS_getdents64      217
-#define SYS_set_tid_address 218
-#define SYS_clock_gettime   228
-#define SYS_exit_group      231
-#define SYS_futex           202
-#define SYS_set_robust_list 273
-#define SYS_openat          257
-#define SYS_mkdirat         258
-#define SYS_newfstatat      262
-#define SYS_unlinkat        263
-#define SYS_faccessat       269
-#define SYS_prlimit64       302
-#define SYS_getrandom       318
-#define SYS_poll            7
-#define SYS_rt_sigreturn    15
-#define SYS_select          23
-#define SYS_sched_yield     24
-#define SYS_madvise         28
-#define SYS_pipe            22
-#define SYS_pause           34
-#define SYS_nanosleep       35
-#define SYS_alarm           37
-#define SYS_clone           56
-#define SYS_fork            57
-#define SYS_vfork           58
-#define SYS_execve          59
-#define SYS_wait4           61
-#define SYS_kill            62
-#define SYS_flock           73
-#define SYS_fsync           74
-#define SYS_fdatasync       75
-#define SYS_truncate        76
-#define SYS_rename          82
-#define SYS_rmdir           84
-#define SYS_link            86
-#define SYS_symlink         88
-#define SYS_readlink        89
-#define SYS_chown           92
-#define SYS_fchown          93
-#define SYS_lchown          94
-#define SYS_gettimeofday    96
-#define SYS_getrusage       98
-#define SYS_sysinfo         99
-#define SYS_times           100
-#define SYS_setuid          105
-#define SYS_setgid          106
-#define SYS_setpgid         109
-#define SYS_getpgrp         111
-#define SYS_setsid          112
-#define SYS_setreuid        113
-#define SYS_setregid        114
-#define SYS_getgroups       115
-#define SYS_setgroups       116
-#define SYS_setresuid       117
-#define SYS_getresuid       118
-#define SYS_setresgid       119
-#define SYS_getresgid       120
-#define SYS_getpgid         121
-#define SYS_getsid          124
-#define SYS_rt_sigpending   127
-#define SYS_rt_sigsuspend   130
-#define SYS_mknod           133
-#define SYS_statfs          137
-#define SYS_fstatfs         138
-#define SYS_getpriority     140
-#define SYS_setpriority     141
-#define SYS_prctl           157
-#define SYS_sync            162
-#define SYS_chroot          161
-#define SYS_mount           165
-#define SYS_umount2         166
-#define SYS_tkill           200
-#define SYS_sched_getaffinity 204
-#define SYS_clock_getres    229
-#define SYS_clock_nanosleep 230
-#define SYS_tgkill          234
-#define SYS_utimes          235
-#define SYS_mknodat         259
-#define SYS_fchownat        260
-#define SYS_futimesat       261
-#define SYS_renameat        264
-#define SYS_linkat          265
-#define SYS_symlinkat       266
-#define SYS_readlinkat      267
-#define SYS_fchmodat        268
-#define SYS_pselect6        270
-#define SYS_ppoll           271
-#define SYS_utimensat       280
-#define SYS_dup3            292
-#define SYS_pipe2           293
-#define SYS_syncfs          306
-#define SYS_renameat2       316
-#define SYS_faccessat2      439
-#define SYS_statx           332
-
-#define ARCH_SET_GS 0x1001
-#define ARCH_SET_FS 0x1002
-#define ARCH_GET_FS 0x1003
-#define ARCH_GET_GS 0x1004
 
 #define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
@@ -529,13 +387,13 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
     long done = 0;
     while ((uint64_t)done < count) {
         uint64_t want = count - (uint64_t)done < 16384 ? count - (uint64_t)done : 16384;
-        long r = file_read(in, (uint64_t)buf, want, offv);
+        long r = file_read(in, (uint64_t)(unsigned long)buf, want, offv);
         if (r <= 0) {
             if (r < 0 && !done)
                 done = r;
             break;
         }
-        long w = file_write(out, (uint64_t)buf, (uint64_t)r, &out->off);
+        long w = file_write(out, (uint64_t)(unsigned long)buf, (uint64_t)r, &out->off);
         if (w < 0) {
             if (!done)
                 done = w;
@@ -806,7 +664,7 @@ static long getdents_dyn(struct file *f, unsigned long buf, uint64_t n)
                 return -EINVAL;
             break;
         }
-        struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
+        struct linux_dirent64 *e = (struct linux_dirent64 *)(unsigned long)(buf + pos);
         e->d_ino = ino;
         e->d_off = (int64_t)f->off + 1;
         e->d_reclen = (uint16_t)reclen;
@@ -863,7 +721,7 @@ static long sys_getdents64(long fd, unsigned long buf, uint64_t n)
                 return -EINVAL;
             break;
         }
-        struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
+        struct linux_dirent64 *e = (struct linux_dirent64 *)(unsigned long)(buf + pos);
         e->d_ino = ip->ino;
         e->d_off = (int64_t)f->off + 1;
         e->d_reclen = (uint16_t)reclen;
@@ -1552,23 +1410,6 @@ static long sys_ioprio(int which, int who, int set, int value)
     return 0;
 }
 
-static long sys_arch_prctl(int code, unsigned long addr)
-{
-    switch (code) {
-    case ARCH_SET_FS: cpu_set_fs_base(addr); return 0;
-    case ARCH_SET_GS: cpu_set_gs_base(addr); return 0;
-    case ARCH_GET_FS:
-        if (!user_ok(addr, 8)) return -EFAULT;
-        *(uint64_t *)addr = cpu_fs_base();
-        return 0;
-    case ARCH_GET_GS:
-        if (!user_ok(addr, 8)) return -EFAULT;
-        *(uint64_t *)addr = cpu_gs_base();
-        return 0;
-    }
-    return -EINVAL;
-}
-
 static void field(char *dst, const char *s)
 {
     size_t n = strlen(s);
@@ -2095,7 +1936,7 @@ static long sys_execveat(long dirfd, unsigned long path, uint64_t argv, uint64_t
         if (f->kind != FILE_INODE || !f->inode)
             return -EACCES;
         ksnprintf(name, sizeof name, "/dev/fd/%d", (int)dirfd);
-        return proc_execveat(current->cwd, f->inode, name, (char *const *)argv, (char *const *)envp);
+        return proc_execveat(current->cwd, f->inode, name, (char *const *)(unsigned long)argv, (char *const *)(unsigned long)envp);
     }
     struct path dir;
     int r = at_dir(dirfd, path, &dir);
@@ -2108,7 +1949,7 @@ static long sys_execveat(long dirfd, unsigned long path, uint64_t argv, uint64_t
         if ((ip->mode & S_IFMT) == S_IFLNK)
             return -ELOOP;
     }
-    return proc_execveat(dir, 0, p, (char *const *)argv, (char *const *)envp);
+    return proc_execveat(dir, 0, p, (char *const *)(unsigned long)argv, (char *const *)(unsigned long)envp);
 }
 
 /* rt_sigqueueinfo, rt_tgsigqueueinfo: a signal with the sender's siginfo;
@@ -2280,7 +2121,7 @@ static long sys_sysinfo(unsigned long out)
 
 static long sys_execve(unsigned long path, uint64_t argv, uint64_t envp)
 {
-    return proc_execve((const char *)path, (char *const *)argv, (char *const *)envp);
+    return proc_execve((const char *)path, (char *const *)(unsigned long)argv, (char *const *)(unsigned long)envp);
 }
 
 static long sys_setpgid(long pid, long pgid)
@@ -2488,7 +2329,7 @@ static int64_t timespec_ticks(uint64_t tsp)     /* -1: forever */
 {
     if (!tsp)
         return -1;
-    const int64_t *ts = (const int64_t *)tsp;
+    const int64_t *ts = (const int64_t *)(unsigned long)tsp;
     if (ts[0] == 0 && ts[1] == 0)
         return 0;
     return (int64_t)ticks_for(ts[0], ts[1]);
@@ -3003,7 +2844,7 @@ static long sys_sched_setattr(int pid, unsigned long attr, unsigned flags)
     if (aflags & ~(uint64_t)1)          /* SCHED_FLAG_RESET_ON_FORK only */
         return -EINVAL;
     long r = sched_set(pid, (int)policy | ((aflags & 1) ? SCHED_RESET_ON_FORK : 0),
-                       (uint64_t)(a + 20));
+                       (uint64_t)(unsigned long)(a + 20));
     (void)prio;
     if (r < 0)
         return r;
@@ -3197,7 +3038,7 @@ static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned l
                 long room = pipe_wait_room(out->pipe, nb || (out->flags & O_NONBLOCK));
                 r = room < 0 ? room : pipe_write(out->pipe, buf, n < (uint64_t)room ? n : (uint64_t)room, 1);
             } else {
-                r = file_write(out, (uint64_t)buf, n, pout_pos);
+                r = file_write(out, (uint64_t)(unsigned long)buf, n, pout_pos);
             }
             if (r > 0)
                 pipe_read(in->pipe, buf, (uint64_t)r, 1);      /* now it has gone */
@@ -3206,7 +3047,7 @@ static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned l
         long room = pipe_wait_room(out->pipe, nb || (out->flags & O_NONBLOCK));
         r = room;
         if (room > 0) {
-            r = file_read(in, (uint64_t)buf, chunk < (uint64_t)room ? chunk : (uint64_t)room, pin_pos);
+            r = file_read(in, (uint64_t)(unsigned long)buf, chunk < (uint64_t)room ? chunk : (uint64_t)room, pin_pos);
             if (r > 0)
                 r = pipe_write(out->pipe, buf, (uint64_t)r, 0);
         }
@@ -3357,7 +3198,7 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
     const char *p = (const char *)path;
     struct path dir;
     int r = at_dir(dirfd, (*p == '/' && (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))) ?
-                          (uint64_t)"." : path, &dir);
+                          (uint64_t)(unsigned long)"." : path, &dir);
     if (r < 0)
         return r;
     if (resolve & RESOLVE_BENEATH) {
@@ -3453,7 +3294,7 @@ static long sys_getdents_old(long fd, unsigned long buf, uint64_t n)
     if (r <= 0)
         return r;
     for (uint64_t pos = 0; pos < (uint64_t)r;) {
-        uint8_t *e = (uint8_t *)(buf + pos);
+        uint8_t *e = (uint8_t *)(unsigned long)(buf + pos);
         uint64_t ino = *(uint64_t *)e, off = *(uint64_t *)(e + 8);
         uint16_t reclen = *(uint16_t *)(e + 16);
         uint8_t type = e[18];
@@ -3537,7 +3378,7 @@ static long sys_mmsg(long fd, unsigned long vec, unsigned vlen, int flags, unsig
                 return r;
             break;
         }
-        *(uint32_t *)(vec + (uint64_t)i * 64 + 56) = (uint32_t)r;
+        *(uint32_t *)(unsigned long)(vec + (uint64_t)i * 64 + 56) = (uint32_t)r;
         if (deadline && ticks >= deadline) {
             i++;
             break;
@@ -3595,7 +3436,7 @@ static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
     case 4: x = a->sighand; y = b->sighand; break;  /* KCMP_SIGHAND */
     case 3:                             /* KCMP_FS, KCMP_IO: never shared here */
     case 5: x = a; y = b; break;
-    case 6: x = (const void *)(uint64_t)a->tgid; y = (const void *)(uint64_t)b->tgid; break;
+    case 6: x = (const void *)(unsigned long)(uint64_t)a->tgid; y = (const void *)(unsigned long)(uint64_t)b->tgid; break;
     default: return -EINVAL;
     }
     return x == y ? 0 : x < y ? 1 : 2;
@@ -3722,7 +3563,7 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
         return -EISDIR;
     if ((ip->mode & S_IFMT) != S_IFREG)
         return -ENODEV;
-    if ((uint64_t)off + (uint64_t)len > (1UL << 62))
+    if ((uint64_t)off + (uint64_t)len > (1ULL << 62))
         return -EFBIG;
     if (mode & (FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_INSERT_RANGE | FALLOC_FL_UNSHARE_RANGE |
                 FALLOC_FL_WRITE_ZEROES))
@@ -3930,14 +3771,14 @@ static long do_removexattr(long dirfd, uint64_t path, int at_flags, uint64_t una
 }
 
 /* the *xattrat calls: struct xattr_args { u64 value; u32 size, flags; } */
-static long xattr_at(int which, long dirfd, uint64_t path, unsigned at_flags, uint64_t a3,
+static long xattr_at(uint64_t which, long dirfd, uint64_t path, unsigned at_flags, uint64_t a3,
                      unsigned long uargs, uint64_t usize)
 {
     if (at_flags & ~(unsigned)(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
         return -EINVAL;
-    if (which == 465)                   /* listxattrat(dfd, path, flags, list, size) */
+    if (which == __NR_listxattrat)      /* listxattrat(dfd, path, flags, list, size) */
         return do_listxattr(dirfd, path, (int)at_flags, a3, uargs);
-    if (which == 466)                   /* removexattrat(dfd, path, flags, name) */
+    if (which == __NR_removexattrat)    /* removexattrat(dfd, path, flags, name) */
         return do_removexattr(dirfd, path, (int)at_flags, a3);
     struct { uint64_t value; uint32_t size, flags; } args = { 0, 0, 0 };
     if (usize < sizeof args || usize > 4096)
@@ -3948,7 +3789,7 @@ static long xattr_at(int which, long dirfd, uint64_t path, unsigned at_flags, ui
     for (uint64_t i = sizeof args; i < usize; i++)
         if (((const uint8_t *)uargs)[i])
             return -E2BIG;              /* a larger struct's unknown parts must be 0 */
-    if (which == 463)
+    if (which == __NR_setxattrat)
         return do_setxattr(dirfd, path, (int)at_flags, a3, args.value, args.size, (int)args.flags);
     if (args.flags)
         return -EINVAL;
@@ -4000,39 +3841,41 @@ long syscall_dispatch(struct trapframe *tf)
     acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
     bkl_lock();                         /* released on the way out, in user_return */
     ticks_catch_up();
-    me->orig_rax = tf->rax;
+    me->orig_nr = tf_nr(tf);
     long r;
     int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;
     if (traced || me->seccomp_mode) {
         /* the tracer's stop first, then seccomp: either may skip the call,
-           leaving its result in rax */
+           leaving its result in the frame */
         int skip = traced && ptrace_syscall_enter(tf);
         if (!skip && me->seccomp_mode)
             skip = seccomp_enter(tf);
-        r = skip ? (long)tf->rax : dispatch(tf);
-        tf->rax = (uint64_t)r;
+        r = skip ? (long)tf_ret(tf) : dispatch(tf);
+        tf_set_ret(tf, (uint64_t)r);
         if (traced) {
             ptrace_syscall_exit(tf);
-            r = (long)tf->rax;
+            r = (long)tf_ret(tf);
         }
-        me->orig_rax = (uint64_t)-1;
+        me->orig_nr = (uint64_t)-1;
         return r;
     }
-    uint64_t nr = tf->rax, a0 = tf->rdi, a1 = tf->rsi, a2 = tf->rdx;
+    uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
     r = dispatch(tf);
     if (trace_name && r < 0 && r > -4096 && current &&
         (strcmp(trace_name, "all") == 0 || strcmp(trace_name, current->name) == 0))
     {
         /* the path, for the calls that take one */
         uint64_t pa = 0;
-        if (nr == 2 || nr == 4 || nr == 6 || nr == 21 || nr == 59 || nr == 80 || nr == 83 ||
-            nr == 87 || nr == 89 || nr == 90 || nr == 92)
+        if (nr == __NR_open || nr == __NR_stat || nr == __NR_lstat || nr == __NR_access ||
+            nr == __NR_execve || nr == __NR_chdir || nr == __NR_mkdir || nr == __NR_unlink ||
+            nr == __NR_readlink || nr == __NR_chmod || nr == __NR_chown)
             pa = a0;
-        else if (nr == 257 || nr == 262 || nr == 267 || nr == 268 || nr == 269 || nr == 332)
+        else if (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_readlinkat ||
+                 nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_statx)
             pa = a1;
         if (pa && user_path(pa))
             kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx) = %ld\n", current->pid,
-                    current->name, nr, (const char *)pa, a1, a2, r);
+                    current->name, nr, (const char *)(unsigned long)pa, a1, a2, r);
         else
             kprintf("trace: %d %s: syscall %llu (%#llx, %#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, a0, a1, a2, r);
@@ -4042,155 +3885,157 @@ long syscall_dispatch(struct trapframe *tf)
 
 static long dispatch(struct trapframe *tf)
 {
-    uint64_t a0 = tf->rdi, a1 = tf->rsi, a2 = tf->rdx, a3 = tf->r10, a4 = tf->r8, a5 = tf->r9;
-    current->sys_nr = (long)tf->rax;
+    uint64_t a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
+    uint64_t a3 = tf_arg(tf, 3), a4 = tf_arg(tf, 4), a5 = tf_arg(tf, 5);
+    uint64_t nr = tf_nr(tf);
+    current->sys_nr = (long)nr;
 
-    switch (tf->rax) {
-    case 41:                 return sys_socket((int)a0, (int)a1, (int)a2);
-    case 42:                 return sys_connect((long)a0, a1, a2);
-    case 43:                 return sys_accept4((long)a0, a1, a2, 0);
-    case 288:                return sys_accept4((long)a0, a1, a2, (int)a3);
-    case 44:                 return sys_sendto((long)a0, a1, a2, (int)a3, a4, a5);
-    case 45:                 return sys_recvfrom((long)a0, a1, a2, (int)a3, a4, a5);
-    case 46:                 return sys_msg((long)a0, a1, (int)a2, 0);
-    case 47:                 return sys_msg((long)a0, a1, (int)a2, 1);
-    case 48:                 return sys_shutdown((long)a0, (int)a1);
-    case 49:                 return sys_bind((long)a0, a1, a2);
-    case 50:                 return sys_listen((long)a0, (int)a1);
-    case 51:                 return sys_getname((long)a0, a1, a2, 0);
-    case 52:                 return sys_getname((long)a0, a1, a2, 1);
-    case 53:                 return sys_socketpair((int)a0, (int)a1, (int)a2, a3);
-    case 54:                 return sys_setsockopt((long)a0, (int)a1, (int)a2, a3, a4);
-    case 55:                 return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
-    case SYS_fork:
-    case SYS_vfork:          return proc_fork(0, 0, 0, 0, 0, 0);
-    case SYS_clone:          /* CLONE_PIDFD's descriptor goes where the parent's tid would */
+    switch (nr) {
+    case __NR_socket:             return sys_socket((int)a0, (int)a1, (int)a2);
+    case __NR_connect:            return sys_connect((long)a0, a1, a2);
+    case __NR_accept:             return sys_accept4((long)a0, a1, a2, 0);
+    case __NR_accept4:            return sys_accept4((long)a0, a1, a2, (int)a3);
+    case __NR_sendto:             return sys_sendto((long)a0, a1, a2, (int)a3, a4, a5);
+    case __NR_recvfrom:           return sys_recvfrom((long)a0, a1, a2, (int)a3, a4, a5);
+    case __NR_sendmsg:            return sys_msg((long)a0, a1, (int)a2, 0);
+    case __NR_recvmsg:            return sys_msg((long)a0, a1, (int)a2, 1);
+    case __NR_shutdown:           return sys_shutdown((long)a0, (int)a1);
+    case __NR_bind:               return sys_bind((long)a0, a1, a2);
+    case __NR_listen:             return sys_listen((long)a0, (int)a1);
+    case __NR_getsockname:        return sys_getname((long)a0, a1, a2, 0);
+    case __NR_getpeername:        return sys_getname((long)a0, a1, a2, 1);
+    case __NR_socketpair:         return sys_socketpair((int)a0, (int)a1, (int)a2, a3);
+    case __NR_setsockopt:         return sys_setsockopt((long)a0, (int)a1, (int)a2, a3, a4);
+    case __NR_getsockopt:         return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
+    case __NR_fork:
+    case __NR_vfork:              return proc_fork(0, 0, 0, 0, 0, 0);
+    case __NR_clone:              /* CLONE_PIDFD's descriptor goes where the parent's tid would */
         if ((a0 & 0x1000) && (a0 & 0x00100000))
             return -EINVAL;
         return proc_fork(a0, a1, a2, a3, a4, a2);
-    case 435:                return sys_clone3(a0, a1);
-    case 272:                return proc_unshare(a0);                   /* unshare */
-    case 308:                return sys_setns((long)a0, (uint32_t)a1);  /* setns */
-    case 322:                return sys_execveat((long)(int)a0, a1, a2, a3, (int)a4);
-    case 434:                return sys_pidfd_open((int)a0, (unsigned)a1);
-    case 428:                return sys_open_tree((long)(int)a0, a1, (unsigned)a2);
-    case 429:                return sys_move_mount((long)(int)a0, a1, (long)(int)a2, a3, (unsigned)a4);
-    case 430:                return sys_fsopen(a0, (unsigned)a1);
-    case 431:                return sys_fsconfig((long)(int)a0, (unsigned)a1, a2, a3, (int)a4);
-    case 432:                return sys_fsmount((long)(int)a0, (unsigned)a1, (unsigned)a2);
-    case 433:                return sys_fspick((long)(int)a0, a1, (unsigned)a2);
-    case 442:                return sys_mount_setattr((long)(int)a0, a1, (unsigned)a2, a3, a4);
-    case 424:                return sys_pidfd_send_signal((int)a0, (int)a1, a2, (unsigned)a3);
-    case 438:                return sys_pidfd_getfd((int)a0, (int)a1, (unsigned)a2);
-    case SYS_execve:         return sys_execve(a0, a1, a2);
-    case SYS_wait4:          return proc_wait4((int)a0, a1, (int)a2, a3);
-    case 247:                return proc_waitid((int)a0, (int)a1, a2, (int)a3, a4);   /* waitid */
-    case SYS_kill:           return sys_kill((int)a0, (int)a1);
-    case SYS_tkill:          return sys_tkill(-1, (int)a0, (int)a1);
-    case SYS_tgkill:         return sys_tkill((int)a0, (int)a1, (int)a2);
-    case 129:                return sys_sigqueueinfo((int)a0, 0, (int)a1, a2);   /* rt_sigqueueinfo */
-    case 297:                return sys_sigqueueinfo((int)a0, (int)a1, (int)a2, a3);
-    case SYS_rt_sigaction:   return sys_rt_sigaction((int)a0, a1, a2, a3);
-    case SYS_rt_sigprocmask: return sys_rt_sigprocmask((int)a0, a1, a2, a3);
-    case SYS_rt_sigreturn:   return sys_rt_sigreturn(tf);
-    case SYS_rt_sigsuspend:  return sys_rt_sigsuspend(a0, a1);
-    case 128:                return sys_rt_sigtimedwait(a0, a1, a2, a3);   /* rt_sigtimedwait */
-    case SYS_rt_sigpending:  return sys_rt_sigpending(a0, a1);
-    case SYS_pause:          return sys_pause();
-    case SYS_sched_yield:    yield(); return 0;
-    case 142:                return sched_set((int)a0, -1, a1);         /* sched_setparam */
-    case 143:                return sys_sched_getparam((int)a0, a1);
-    case 144:                return sched_set((int)a0, (int)a1, a2);    /* sched_setscheduler */
-    case 145:                return sys_sched_getscheduler((int)a0);
-    case 146:                                   /* sched_get_priority_max */
+    case __NR_clone3:             return sys_clone3(a0, a1);
+    case __NR_unshare:            return proc_unshare(a0);
+    case __NR_setns:              return sys_setns((long)a0, (uint32_t)a1);
+    case __NR_execveat:           return sys_execveat((long)(int)a0, a1, a2, a3, (int)a4);
+    case __NR_pidfd_open:         return sys_pidfd_open((int)a0, (unsigned)a1);
+    case __NR_open_tree:          return sys_open_tree((long)(int)a0, a1, (unsigned)a2);
+    case __NR_move_mount:         return sys_move_mount((long)(int)a0, a1, (long)(int)a2, a3, (unsigned)a4);
+    case __NR_fsopen:             return sys_fsopen(a0, (unsigned)a1);
+    case __NR_fsconfig:           return sys_fsconfig((long)(int)a0, (unsigned)a1, a2, a3, (int)a4);
+    case __NR_fsmount:            return sys_fsmount((long)(int)a0, (unsigned)a1, (unsigned)a2);
+    case __NR_fspick:             return sys_fspick((long)(int)a0, a1, (unsigned)a2);
+    case __NR_mount_setattr:      return sys_mount_setattr((long)(int)a0, a1, (unsigned)a2, a3, a4);
+    case __NR_pidfd_send_signal:  return sys_pidfd_send_signal((int)a0, (int)a1, a2, (unsigned)a3);
+    case __NR_pidfd_getfd:        return sys_pidfd_getfd((int)a0, (int)a1, (unsigned)a2);
+    case __NR_execve:             return sys_execve(a0, a1, a2);
+    case __NR_wait4:              return proc_wait4((int)a0, a1, (int)a2, a3);
+    case __NR_waitid:             return proc_waitid((int)a0, (int)a1, a2, (int)a3, a4);
+    case __NR_kill:               return sys_kill((int)a0, (int)a1);
+    case __NR_tkill:              return sys_tkill(-1, (int)a0, (int)a1);
+    case __NR_tgkill:             return sys_tkill((int)a0, (int)a1, (int)a2);
+    case __NR_rt_sigqueueinfo:    return sys_sigqueueinfo((int)a0, 0, (int)a1, a2);
+    case __NR_rt_tgsigqueueinfo:  return sys_sigqueueinfo((int)a0, (int)a1, (int)a2, a3);
+    case __NR_rt_sigaction:       return sys_rt_sigaction((int)a0, a1, a2, a3);
+    case __NR_rt_sigprocmask:     return sys_rt_sigprocmask((int)a0, a1, a2, a3);
+    case __NR_rt_sigreturn:       return sys_rt_sigreturn(tf);
+    case __NR_rt_sigsuspend:      return sys_rt_sigsuspend(a0, a1);
+    case __NR_rt_sigtimedwait:    return sys_rt_sigtimedwait(a0, a1, a2, a3);
+    case __NR_rt_sigpending:      return sys_rt_sigpending(a0, a1);
+    case __NR_pause:              return sys_pause();
+    case __NR_sched_yield:        yield(); return 0;
+    case __NR_sched_setparam:     return sched_set((int)a0, -1, a1);
+    case __NR_sched_getparam:     return sys_sched_getparam((int)a0, a1);
+    case __NR_sched_setscheduler: return sched_set((int)a0, (int)a1, a2);
+    case __NR_sched_getscheduler: return sys_sched_getscheduler((int)a0);
+    case __NR_sched_get_priority_max:
         return policy_ok((int)a0) ? (rt_policy((int)a0) ? 99 : 0) : -EINVAL;
-    case 147:                                   /* sched_get_priority_min */
+    case __NR_sched_get_priority_min:
         return policy_ok((int)a0) ? (rt_policy((int)a0) ? 1 : 0) : -EINVAL;
-    case 148:                return sys_sched_rr_get_interval((int)a0, a1);
-    case 203:                return sys_sched_setaffinity((int)a0, a1, a2);
-    case 314:                return sys_sched_setattr((int)a0, a1, (unsigned)a2);
-    case 315:                return sys_sched_getattr((int)a0, a1, (unsigned)a2, (unsigned)a3);
-    case 135: {                                 /* personality */
+    case __NR_sched_rr_get_interval: return sys_sched_rr_get_interval((int)a0, a1);
+    case __NR_sched_setaffinity:  return sys_sched_setaffinity((int)a0, a1, a2);
+    case __NR_sched_setattr:      return sys_sched_setattr((int)a0, a1, (unsigned)a2);
+    case __NR_sched_getattr:      return sys_sched_getattr((int)a0, a1, (unsigned)a2, (unsigned)a3);
+    case __NR_personality:        {
         struct proc *l = proc_leader(current);
         uint32_t old = l->personality;
         if ((uint32_t)a0 != 0xFFFFFFFFu)
             l->personality = (uint32_t)a0;
         return old;
     }
-    case 149:                return sys_mlock(a0, a1, 0);               /* mlock */
-    case 325:                return sys_mlock(a0, a1, (unsigned)a2);    /* mlock2 */
-    case 150:                                   /* munlock */
+    case __NR_mlock:              return sys_mlock(a0, a1, 0);
+    case __NR_mlock2:             return sys_mlock(a0, a1, (unsigned)a2);
+    case __NR_munlock:
         return a0 + a1 < a0 ? -EINVAL : 0;
-    case 151:                return sys_mlockall((int)a0);
-    case 152:                return 0;                                  /* munlockall */
-    case 309:                                   /* getcpu: this CPU, node 0 */
+    case __NR_mlockall:           return sys_mlockall((int)a0);
+    case __NR_munlockall:         return 0;
+    case __NR_getcpu:             /* getcpu: this CPU, node 0 */
         if ((a0 && !user_ok(a0, 4)) || (a1 && !user_ok(a1, 4)))
             return -EFAULT;
         if (a0)
-            *(uint32_t *)a0 = (uint32_t)cpu_index();
+            *(uint32_t *)(unsigned long)a0 = (uint32_t)cpu_index();
         if (a1)
-            *(uint32_t *)a1 = 0;
+            *(uint32_t *)(unsigned long)a1 = 0;
         return 0;
-    case 324:                return sys_membarrier((int)a0, (unsigned)a1);
-    case 275:                return sys_splice((long)(int)a0, a1, (long)(int)a2, a3, a4, (unsigned)a5);
-    case 276:                return sys_tee((long)(int)a0, (long)(int)a1, a2, (unsigned)a3);
-    case 278:                return sys_vmsplice((long)(int)a0, a1, a2, (unsigned)a3);
-    case 295:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 0);    /* preadv */
-    case 296:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 1);    /* pwritev */
-    case 327:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 0);
-    case 328:                return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 1);
-    case 326:                return sys_copy_file_range((long)a0, a1, (long)a2, a3, a4, (unsigned)a5);
-    case 285:                return sys_fallocate((long)a0, (int)a1, (int64_t)a2, (int64_t)a3);
-    case 188: case 189:      /* setxattr, lsetxattr */
-        return do_setxattr(AT_FDCWD, a0, tf->rax == 189 ? AT_SYMLINK_NOFOLLOW : 0, a1, a2, a3, (int)a4);
-    case 190:                return do_setxattr((long)(int)a0, 0, 0, a1, a2, a3, (int)a4);
-    case 191: case 192:      /* getxattr, lgetxattr */
-        return do_getxattr(AT_FDCWD, a0, tf->rax == 192 ? AT_SYMLINK_NOFOLLOW : 0, a1, a2, a3);
-    case 193:                return do_getxattr((long)(int)a0, 0, 0, a1, a2, a3);
-    case 194: case 195:      /* listxattr, llistxattr */
-        return do_listxattr(AT_FDCWD, a0, tf->rax == 195 ? AT_SYMLINK_NOFOLLOW : 0, a1, a2);
-    case 196:                return do_listxattr((long)(int)a0, 0, 0, a1, a2);
-    case 197: case 198:      /* removexattr, lremovexattr */
-        return do_removexattr(AT_FDCWD, a0, tf->rax == 198 ? AT_SYMLINK_NOFOLLOW : 0, a1);
-    case 199:                return do_removexattr((long)(int)a0, 0, 0, a1);
-    case 463: case 464: case 465: case 466:     /* setxattrat getxattrat listxattrat removexattrat */
-        return xattr_at((int)tf->rax, (long)(int)a0, a1, (unsigned)a2, a3, a4, a5);
-    case SYS_setpgid:        return sys_setpgid((long)a0, (long)a1);
-    case SYS_getpgid:        return sys_getpgid((long)a0);
-    case SYS_getpgrp:        return pid_vnr(current->pgid);
-    case SYS_setsid:         return sys_setsid();
-    case SYS_getsid:         return sys_getsid((long)a0);
-    case SYS_pipe:           return sys_pipe2(a0, 0);
-    case SYS_pipe2:          return sys_pipe2(a0, (int)a1);
-    case SYS_dup3:           return sys_dup3((long)a0, (long)a1, (int)a2);
-    case SYS_poll:           return sys_poll(a0, a1, (int)a2);
-    case SYS_ppoll:          return sys_ppoll(a0, a1, a2, a3, a4);
-    case 213:                                   /* epoll_create */
+    case __NR_membarrier:         return sys_membarrier((int)a0, (unsigned)a1);
+    case __NR_splice:             return sys_splice((long)(int)a0, a1, (long)(int)a2, a3, a4, (unsigned)a5);
+    case __NR_tee:                return sys_tee((long)(int)a0, (long)(int)a1, a2, (unsigned)a3);
+    case __NR_vmsplice:           return sys_vmsplice((long)(int)a0, a1, a2, (unsigned)a3);
+    case __NR_preadv:             return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 0);
+    case __NR_pwritev:            return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 1);
+    case __NR_preadv2:            return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 0);
+    case __NR_pwritev2:           return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 1);
+    case __NR_copy_file_range:    return sys_copy_file_range((long)a0, a1, (long)a2, a3, a4, (unsigned)a5);
+    case __NR_fallocate:          return sys_fallocate((long)a0, (int)a1, (int64_t)a2, (int64_t)a3);
+    case __NR_setxattr: case __NR_lsetxattr:
+        return do_setxattr(AT_FDCWD, a0, nr == __NR_lsetxattr ? AT_SYMLINK_NOFOLLOW : 0, a1, a2, a3, (int)a4);
+    case __NR_fsetxattr:          return do_setxattr((long)(int)a0, 0, 0, a1, a2, a3, (int)a4);
+    case __NR_getxattr: case __NR_lgetxattr:
+        return do_getxattr(AT_FDCWD, a0, nr == __NR_lgetxattr ? AT_SYMLINK_NOFOLLOW : 0, a1, a2, a3);
+    case __NR_fgetxattr:          return do_getxattr((long)(int)a0, 0, 0, a1, a2, a3);
+    case __NR_listxattr: case __NR_llistxattr:
+        return do_listxattr(AT_FDCWD, a0, nr == __NR_llistxattr ? AT_SYMLINK_NOFOLLOW : 0, a1, a2);
+    case __NR_flistxattr:         return do_listxattr((long)(int)a0, 0, 0, a1, a2);
+    case __NR_removexattr: case __NR_lremovexattr:
+        return do_removexattr(AT_FDCWD, a0, nr == __NR_lremovexattr ? AT_SYMLINK_NOFOLLOW : 0, a1);
+    case __NR_fremovexattr:       return do_removexattr((long)(int)a0, 0, 0, a1);
+    case __NR_setxattrat: case __NR_getxattrat: case __NR_listxattrat: case __NR_removexattrat:
+        return xattr_at(nr, (long)(int)a0, a1, (unsigned)a2, a3, a4, a5);
+    case __NR_setpgid:            return sys_setpgid((long)a0, (long)a1);
+    case __NR_getpgid:            return sys_getpgid((long)a0);
+    case __NR_getpgrp:            return pid_vnr(current->pgid);
+    case __NR_setsid:             return sys_setsid();
+    case __NR_getsid:             return sys_getsid((long)a0);
+    case __NR_pipe:               return sys_pipe2(a0, 0);
+    case __NR_pipe2:              return sys_pipe2(a0, (int)a1);
+    case __NR_dup3:               return sys_dup3((long)a0, (long)a1, (int)a2);
+    case __NR_poll:               return sys_poll(a0, a1, (int)a2);
+    case __NR_ppoll:              return sys_ppoll(a0, a1, a2, a3, a4);
+    case __NR_epoll_create:
         return (long)a0 <= 0 ? -EINVAL : sys_epoll_create1(0);
-    case 291:                return sys_epoll_create1((int)a0);
-    case 233:                return sys_epoll_ctl_u((int)a0, (int)a1, (int)a2, a3);
-    case 232:                return sys_epoll_pwait((int)a0, a1, (int)a2, ms_ticks((int)a3), 0, 0);
-    case 281:                return sys_epoll_pwait((int)a0, a1, (int)a2, ms_ticks((int)a3), a4, a5);
-    case 441:                                   /* epoll_pwait2: a timespec */
+    case __NR_epoll_create1:      return sys_epoll_create1((int)a0);
+    case __NR_epoll_ctl:          return sys_epoll_ctl_u((int)a0, (int)a1, (int)a2, a3);
+    case __NR_epoll_wait:         return sys_epoll_pwait((int)a0, a1, (int)a2, ms_ticks((int)a3), 0, 0);
+    case __NR_epoll_pwait:        return sys_epoll_pwait((int)a0, a1, (int)a2, ms_ticks((int)a3), a4, a5);
+    case __NR_epoll_pwait2:       /* epoll_pwait2: a timespec */
         if (a3 && !user_ok(a3, 16))
             return -EFAULT;
         return sys_epoll_pwait((int)a0, a1, (int)a2, timespec_ticks(a3), a4, a5);
-    case 319:                return sys_memfd_create(a0, (unsigned)a1);
-    case 284:                return sys_eventfd2(a0, 0);                /* eventfd */
-    case 290:                return sys_eventfd2(a0, (int)a1);
-    case 283:                return sys_timerfd_create((int)a0, (int)a1);
-    case 286:                return sys_timerfd_settime_u((int)a0, (int)a1, a2, a3);
-    case 287:                return sys_timerfd_gettime_u((int)a0, a1);
-    case 282:                return sys_signalfd_u((int)a0, a1, a2, 0); /* signalfd */
-    case 289:                return sys_signalfd_u((int)a0, a1, a2, (int)a3);
-    case SYS_select:         return sys_select((long)a0, a1, a2, a3, a4);
-    case SYS_pselect6:       return sys_pselect6((long)a0, a1, a2, a3, a4, a5);
-    case SYS_nanosleep:      return sys_nanosleep(a0, a1);
-    case SYS_clock_nanosleep: return sys_clock_nanosleep((int)a0, (int)a1, a2, a3);
-    case SYS_gettimeofday:   return sys_gettimeofday(a0, a1);
-    case 164:                return sys_settimeofday(a0);                /* settimeofday */
-    case 227:                return sys_clock_settime((int)a0, a1);      /* clock_settime */
-    case SYS_clock_getres: {
+    case __NR_memfd_create:       return sys_memfd_create(a0, (unsigned)a1);
+    case __NR_eventfd:            return sys_eventfd2(a0, 0);
+    case __NR_eventfd2:           return sys_eventfd2(a0, (int)a1);
+    case __NR_timerfd_create:     return sys_timerfd_create((int)a0, (int)a1);
+    case __NR_timerfd_settime:    return sys_timerfd_settime_u((int)a0, (int)a1, a2, a3);
+    case __NR_timerfd_gettime:    return sys_timerfd_gettime_u((int)a0, a1);
+    case __NR_signalfd:           return sys_signalfd_u((int)a0, a1, a2, 0);
+    case __NR_signalfd4:          return sys_signalfd_u((int)a0, a1, a2, (int)a3);
+    case __NR_select:             return sys_select((long)a0, a1, a2, a3, a4);
+    case __NR_pselect6:           return sys_pselect6((long)a0, a1, a2, a3, a4, a5);
+    case __NR_nanosleep:          return sys_nanosleep(a0, a1);
+    case __NR_clock_nanosleep:    return sys_clock_nanosleep((int)a0, (int)a1, a2, a3);
+    case __NR_gettimeofday:       return sys_gettimeofday(a0, a1);
+    case __NR_settimeofday:       return sys_settimeofday(a0);
+    case __NR_clock_settime:      return sys_clock_settime((int)a0, a1);
+    case __NR_clock_getres:       {
         struct timespec_k ts;
         struct proc *who;
         int thread;
@@ -4199,29 +4044,29 @@ static long dispatch(struct trapframe *tf)
         if (a1 && user_ok(a1, 16)) {
             int fine = clock_fine() && a0 != CLOCK_REALTIME_COARSE && a0 != CLOCK_MONOTONIC_COARSE &&
                        !cpu_clock_of((int)a0, &who, &thread);
-            ((int64_t *)a1)[0] = 0;
-            ((int64_t *)a1)[1] = fine ? 1 : 1000000000 / HZ;
+            ((int64_t *)(unsigned long)a1)[0] = 0;
+            ((int64_t *)(unsigned long)a1)[1] = fine ? 1 : 1000000000 / HZ;
         }
         return 0;
     }
-    case SYS_times:          return sys_times(a0);
-    case SYS_sysinfo:        return sys_sysinfo(a0);
-    case SYS_getrusage:      return sys_getrusage((int)a0, a1);
-    case SYS_rename:         return sys_renameat(AT_FDCWD, a0, AT_FDCWD, a1);
-    case SYS_renameat:
-    case SYS_renameat2:      return sys_renameat((long)(int)a0, a1, (long)(int)a2, a3);
-    case SYS_rmdir:          return sys_unlinkat(AT_FDCWD, a0, AT_REMOVEDIR);
-    case SYS_link:           return sys_linkat(AT_FDCWD, a0, AT_FDCWD, a1);
-    case SYS_linkat:         return sys_linkat((long)(int)a0, a1, (long)(int)a2, a3);
-    case SYS_symlink:        return sys_symlinkat(a0, AT_FDCWD, a1);
-    case SYS_symlinkat:      return sys_symlinkat(a0, (long)(int)a1, a2);
-    case SYS_readlink:       return sys_readlinkat(AT_FDCWD, a0, a1, a2);
-    case SYS_readlinkat:     return sys_readlinkat((long)(int)a0, a1, a2, a3);
-    case SYS_mknod:          return sys_mknodat(AT_FDCWD, a0, (uint32_t)a1, a2);
-    case SYS_mknodat:        return sys_mknodat((long)(int)a0, a1, (uint32_t)a2, a3);
-    case SYS_fchmodat:       return sys_fchmodat((long)(int)a0, a1, (uint32_t)a2);
-    case 40:                 return sys_sendfile((long)a0, (long)a1, a2, a3);
-    case 169:                                         /* reboot */
+    case __NR_times:              return sys_times(a0);
+    case __NR_sysinfo:            return sys_sysinfo(a0);
+    case __NR_getrusage:          return sys_getrusage((int)a0, a1);
+    case __NR_rename:             return sys_renameat(AT_FDCWD, a0, AT_FDCWD, a1);
+    case __NR_renameat:
+    case __NR_renameat2:          return sys_renameat((long)(int)a0, a1, (long)(int)a2, a3);
+    case __NR_rmdir:              return sys_unlinkat(AT_FDCWD, a0, AT_REMOVEDIR);
+    case __NR_link:               return sys_linkat(AT_FDCWD, a0, AT_FDCWD, a1);
+    case __NR_linkat:             return sys_linkat((long)(int)a0, a1, (long)(int)a2, a3);
+    case __NR_symlink:            return sys_symlinkat(a0, AT_FDCWD, a1);
+    case __NR_symlinkat:          return sys_symlinkat(a0, (long)(int)a1, a2);
+    case __NR_readlink:           return sys_readlinkat(AT_FDCWD, a0, a1, a2);
+    case __NR_readlinkat:         return sys_readlinkat((long)(int)a0, a1, a2, a3);
+    case __NR_mknod:              return sys_mknodat(AT_FDCWD, a0, (uint32_t)a1, a2);
+    case __NR_mknodat:            return sys_mknodat((long)(int)a0, a1, (uint32_t)a2, a3);
+    case __NR_fchmodat:           return sys_fchmodat((long)(int)a0, a1, (uint32_t)a2);
+    case __NR_sendfile:           return sys_sendfile((long)a0, (long)a1, a2, a3);
+    case __NR_reboot:
         if (!capable(CAP_SYS_BOOT))
             return -EPERM;
         if ((uint32_t)a0 != 0xfee1dead)
@@ -4234,154 +4079,154 @@ static long dispatch(struct trapframe *tf)
         }
         kprintf("gibux: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
         kernel_shutdown(0);
-    case SYS_statx:          return sys_statx((long)(int)a0, a1, (int)a2, a4);
-    case SYS_faccessat2:     return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
-    case SYS_truncate:       return sys_truncate(a0, (int64_t)a1);
-    case SYS_utimensat:      return sys_utimensat((long)(int)a0, a1, a2);
-    case SYS_utimes:
-    case SYS_futimesat:      return 0;
-    case SYS_statfs: {
+    case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, a4);
+    case __NR_faccessat2:         return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
+    case __NR_truncate:           return sys_truncate(a0, (int64_t)a1);
+    case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2);
+    case __NR_utimes:
+    case __NR_futimesat:          return 0;
+    case __NR_statfs:             {
         struct path p;
         if (!user_path(a0))
             return -EFAULT;
-        int r = fs_lookup_path(current->cwd, (const char *)a0, &p);
+        int r = fs_lookup_path(current->cwd, (const char *)(unsigned long)a0, &p);
         if (r < 0)
             return r;
         return sys_statfs(p, a1);
     }
-    case SYS_fstatfs: {
+    case __NR_fstatfs:            {
         struct file *f = fd_get_raw((long)a0);
         if (!f)
             return -EBADF;
         return sys_statfs((struct path){ f->mnt, f->inode }, a1);
     }
-    case SYS_chroot:         return sys_chroot(a0);
-    case SYS_mount:          return sys_mount(a0, a1, a2, a3, a4);
-    case SYS_umount2:        return sys_umount(a0, (int)a1);
-    case SYS_sync:
-    case SYS_syncfs:
-    case SYS_fsync:
-    case SYS_fdatasync:      return sys_sync();
-    case SYS_chown:          return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, 0, -1);
-    case SYS_lchown:         return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, AT_SYMLINK_NOFOLLOW, -1);
-    case SYS_fchown:         return sys_fchownat(AT_FDCWD, 0, (uint32_t)a1, (uint32_t)a2, 0, (long)a0);
-    case SYS_fchownat:       return sys_fchownat((long)(int)a0, a1, (uint32_t)a2, (uint32_t)a3, (int)a4, -1);
-    case SYS_flock: {
+    case __NR_chroot:             return sys_chroot(a0);
+    case __NR_mount:              return sys_mount(a0, a1, a2, a3, a4);
+    case __NR_umount2:            return sys_umount(a0, (int)a1);
+    case __NR_sync:
+    case __NR_syncfs:
+    case __NR_fsync:
+    case __NR_fdatasync:          return sys_sync();
+    case __NR_chown:              return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, 0, -1);
+    case __NR_lchown:             return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, AT_SYMLINK_NOFOLLOW, -1);
+    case __NR_fchown:             return sys_fchownat(AT_FDCWD, 0, (uint32_t)a1, (uint32_t)a2, 0, (long)a0);
+    case __NR_fchownat:           return sys_fchownat((long)(int)a0, a1, (uint32_t)a2, (uint32_t)a3, (int)a4, -1);
+    case __NR_flock:              {
         struct file *f = fd_get((long)(int)a0);
         return f ? lock_flock(f, (int)a1) : -EBADF;
     }
-    case SYS_madvise:        return sys_madvise(a0, a1, (int)a2);
-    case 440:                return sys_process_madvise((int)a0, a1, a2, (int)a3, (unsigned)a4);
-    case 448:                return sys_process_mrelease((int)a0, (unsigned)a1);
-    case 462:                return sys_mseal(a0, a1, a2);
-    case 237:                return sys_mbind(a0, a1, (int)a2, a3, a4, (unsigned)a5);
-    case 238:                return sys_set_mempolicy((int)a0, a1, a2);
-    case 239:                return sys_get_mempolicy(a0, a1, a2, a3, a4);
-    case 256:                return sys_migrate_pages((int)a0, a1, a2, a3);
-    case 279:                return sys_move_pages((int)a0, a1, a2, a3, a4, (int)a5);
-    case 450:                return sys_set_mempolicy_home_node(a0, a1, a2, a3);
-    case SYS_prctl:          return sys_prctl((int)a0, a1, a2, a3, a4);
-    case 125:                return sys_capget(a0, a1);
-    case 317:                return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
-    case 159:                return sys_adjtimex(a0);
-    case 449:                return sys_futex_waitv(a0, (unsigned)a1, (unsigned)a2, a3, (int)a4);
-    case 454:                return sys_futex2_wake(a0, a1, (int)a2, (unsigned)a3);
-    case 455:                return sys_futex2_wait(a0, a1, a2, (unsigned)a3, a4, (int)a5);
-    case 456:                return sys_futex2_requeue(a0, (unsigned)a1, (int)a2, (int)a3);
-    case 155:                return sys_pivot_root(a0, a1);
-    case 305:                return sys_clock_adjtime((int)a0, a1);
-    case 240:                return sys_mq_open(a0, (int)a1, (uint32_t)a2, a3);
-    case 241:                return sys_mq_unlink(a0);
-    case 242:                return sys_mq_timedsend((int)a0, a1, a2, (uint32_t)a3, a4);
-    case 243:                return sys_mq_timedreceive((int)a0, a1, a2, a3, a4);
-    case 244:                return sys_mq_notify((int)a0, a1);
-    case 245:                return sys_mq_getsetattr((int)a0, a1, a2);
-    case 126:                return sys_capset(a0, a1);
-    case SYS_setpriority:    return sys_priority((int)a0, (int)a1, 1, (int)a2);
-    case SYS_setuid:         return sys_setuid((uint32_t)a0);
-    case SYS_setgid:         return sys_setgid((uint32_t)a0);
-    case SYS_setreuid:       return sys_setreuid((uint32_t)a0, (uint32_t)a1);
-    case SYS_setregid:       return sys_setregid((uint32_t)a0, (uint32_t)a1);
-    case SYS_setresuid:      return sys_setresuid((uint32_t)a0, (uint32_t)a1, (uint32_t)a2);
-    case SYS_setresgid:      return sys_setresgid((uint32_t)a0, (uint32_t)a1, (uint32_t)a2);
-    case 122:                return sys_setfsuid((uint32_t)a0);         /* setfsuid */
-    case 123:                return sys_setfsgid((uint32_t)a0);         /* setfsgid */
-    case SYS_setgroups:      return sys_setgroups((int)a0, a1);
-    case SYS_getgroups:      return sys_getgroups((int)a0, a1);
-    case SYS_getresuid:      return sys_getresid(0, a0, a1, a2);
-    case SYS_getresgid:      return sys_getresid(1, a0, a1, a2);
-    case SYS_getpriority:    return sys_priority((int)a0, (int)a1, 0, 0);
-    case 160:                return sys_prlimit(0, (int)a0, a1, 0);     /* setrlimit */
-    case 251:                return sys_ioprio((int)a0, (int)a1, 1, (int)a2);
-    case 252:                return sys_ioprio((int)a0, (int)a1, 0, 0);
-    case SYS_alarm:          return sys_alarm(a0);
-    case 36:                 return sys_getitimer((int)a0, a1);         /* getitimer */
-    case 38:                 return sys_setitimer((int)a0, a1, a2);     /* setitimer */
-    case 29:                 return sys_shmget((int32_t)a0, a1, (int)a2);       /* shmget */
-    case 30:                 return sys_shmat((int)a0, a1, (int)a2);
-    case 31:                 return sys_shmctl_u((int)a0, (int)a1, a2);
-    case 67:                 return sys_shmdt(a0);
-    case 64:                 return sys_semget((int32_t)a0, (int)a1, (int)a2);  /* semget */
-    case 65:                 return sys_semtimedop_u((int)a0, a1, a2, 0);       /* semop */
-    case 220:                return sys_semtimedop_u((int)a0, a1, a2, a3);
-    case 66:                 return sys_semctl_u((int)a0, (int)a1, (int)a2, a3);
-    case 68:                 return sys_msgget((int32_t)a0, (int)a1);           /* msgget */
-    case 69:                 return sys_msgsnd_u((int)a0, a1, a2, (int)a3);
-    case 70:                 return sys_msgrcv_u((int)a0, a1, a2, (int64_t)a3, (int)a4);
-    case 71:                 return sys_msgctl_u((int)a0, (int)a1, a2);
-    case 253:                return sys_inotify_init1(0);               /* inotify_init */
-    case 294:                return sys_inotify_init1((int)a0);
-    case 254:                return sys_inotify_add_watch((int)a0, a1, (uint32_t)a2);
-    case 255:                return sys_inotify_rm_watch((int)a0, (int)a1);
-    case 222:                return sys_timer_create((int)a0, a1, a2);  /* timer_create */
-    case 223:                return sys_timer_settime((int)a0, (int)a1, a2, a3);
-    case 224:                return sys_timer_gettime((int)a0, a1);
-    case 225:                return ptimer_getoverrun((int)a0);
-    case 226:                return ptimer_delete((int)a0);
-    case SYS_sched_getaffinity: return sys_sched_getaffinity((int)a0, a1, a2);
-    case SYS_read:           return sys_read((long)a0, a1, a2);
-    case SYS_write:          return sys_write((long)a0, a1, a2);
-    case SYS_pread64:        return sys_pread((long)a0, a1, a2, a3, 0);
-    case SYS_pwrite64:       return sys_pread((long)a0, a1, a2, a3, 1);
-    case SYS_readv:          return sys_rwv((long)a0, a1, (long)a2, 0);
-    case SYS_writev:         return sys_rwv((long)a0, a1, (long)a2, 1);
-    case SYS_open:           return sys_openat(AT_FDCWD, a0, (int)a1, (uint32_t)a2);
-    case SYS_openat:         return sys_openat((long)(int)a0, a1, (int)a2, (uint32_t)a3);
-    case SYS_close:          return sys_close((long)a0);
-    case SYS_lseek:          return sys_lseek((long)a0, (int64_t)a1, (int)a2);
-    case SYS_stat:           return sys_fstatat(AT_FDCWD, a0, a1, 0);
-    case SYS_lstat:          return sys_fstatat(AT_FDCWD, a0, a1, AT_SYMLINK_NOFOLLOW);
-    case SYS_fstat:          return sys_fstat((long)a0, a1);
-    case SYS_newfstatat:     return sys_fstatat((long)(int)a0, a1, a2, (int)a3);
-    case SYS_access:         return sys_faccessat(AT_FDCWD, a0, (int)a1, 0);
-    case SYS_faccessat:      return sys_faccessat((long)(int)a0, a1, (int)a2, 0);
-    case SYS_getdents64:     return sys_getdents64((long)a0, a1, a2);
-    case SYS_mkdir:          return sys_mkdirat(AT_FDCWD, a0, (uint32_t)a1);
-    case SYS_mkdirat:        return sys_mkdirat((long)(int)a0, a1, (uint32_t)a2);
-    case SYS_unlink:         return sys_unlinkat(AT_FDCWD, a0, 0);
-    case SYS_unlinkat:       return sys_unlinkat((long)(int)a0, a1, (int)a2);
-    case SYS_chmod:          return sys_chmod(a0, (uint32_t)a1);
-    case SYS_fchmod:         return sys_fchmod((long)a0, (uint32_t)a1);
-    case SYS_ftruncate:      return sys_ftruncate((long)a0, (int64_t)a1);
-    case SYS_getcwd:         return sys_getcwd(a0, a1);
-    case SYS_chdir:          return sys_chdir(a0);
-    case 81:                 return sys_fchdir((long)a0);              /* fchdir */
-    case SYS_dup:            return sys_fcntl((long)a0, F_DUPFD, 0);
-    case SYS_dup2:           return sys_dup2((long)a0, (long)a1);
-    case SYS_fcntl:          return sys_fcntl((long)a0, (int)a1, a2);
-    case SYS_ioctl:          return sys_ioctl((long)a0, (uint32_t)a1, a2);   /* an unsigned int */
-    case SYS_umask: {
+    case __NR_madvise:            return sys_madvise(a0, a1, (int)a2);
+    case __NR_process_madvise:    return sys_process_madvise((int)a0, a1, a2, (int)a3, (unsigned)a4);
+    case __NR_process_mrelease:   return sys_process_mrelease((int)a0, (unsigned)a1);
+    case __NR_mseal:              return sys_mseal(a0, a1, a2);
+    case __NR_mbind:              return sys_mbind(a0, a1, (int)a2, a3, a4, (unsigned)a5);
+    case __NR_set_mempolicy:      return sys_set_mempolicy((int)a0, a1, a2);
+    case __NR_get_mempolicy:      return sys_get_mempolicy(a0, a1, a2, a3, a4);
+    case __NR_migrate_pages:      return sys_migrate_pages((int)a0, a1, a2, a3);
+    case __NR_move_pages:         return sys_move_pages((int)a0, a1, a2, a3, a4, (int)a5);
+    case __NR_set_mempolicy_home_node: return sys_set_mempolicy_home_node(a0, a1, a2, a3);
+    case __NR_prctl:              return sys_prctl((int)a0, a1, a2, a3, a4);
+    case __NR_capget:             return sys_capget(a0, a1);
+    case __NR_seccomp:            return sys_seccomp((unsigned)a0, (unsigned)a1, a2);
+    case __NR_adjtimex:           return sys_adjtimex(a0);
+    case __NR_futex_waitv:        return sys_futex_waitv(a0, (unsigned)a1, (unsigned)a2, a3, (int)a4);
+    case __NR_futex_wake:         return sys_futex2_wake(a0, a1, (int)a2, (unsigned)a3);
+    case __NR_futex_wait:         return sys_futex2_wait(a0, a1, a2, (unsigned)a3, a4, (int)a5);
+    case __NR_futex_requeue:      return sys_futex2_requeue(a0, (unsigned)a1, (int)a2, (int)a3);
+    case __NR_pivot_root:         return sys_pivot_root(a0, a1);
+    case __NR_clock_adjtime:      return sys_clock_adjtime((int)a0, a1);
+    case __NR_mq_open:            return sys_mq_open(a0, (int)a1, (uint32_t)a2, a3);
+    case __NR_mq_unlink:          return sys_mq_unlink(a0);
+    case __NR_mq_timedsend:       return sys_mq_timedsend((int)a0, a1, a2, (uint32_t)a3, a4);
+    case __NR_mq_timedreceive:    return sys_mq_timedreceive((int)a0, a1, a2, a3, a4);
+    case __NR_mq_notify:          return sys_mq_notify((int)a0, a1);
+    case __NR_mq_getsetattr:      return sys_mq_getsetattr((int)a0, a1, a2);
+    case __NR_capset:             return sys_capset(a0, a1);
+    case __NR_setpriority:        return sys_priority((int)a0, (int)a1, 1, (int)a2);
+    case __NR_setuid:             return sys_setuid((uint32_t)a0);
+    case __NR_setgid:             return sys_setgid((uint32_t)a0);
+    case __NR_setreuid:           return sys_setreuid((uint32_t)a0, (uint32_t)a1);
+    case __NR_setregid:           return sys_setregid((uint32_t)a0, (uint32_t)a1);
+    case __NR_setresuid:          return sys_setresuid((uint32_t)a0, (uint32_t)a1, (uint32_t)a2);
+    case __NR_setresgid:          return sys_setresgid((uint32_t)a0, (uint32_t)a1, (uint32_t)a2);
+    case __NR_setfsuid:           return sys_setfsuid((uint32_t)a0);
+    case __NR_setfsgid:           return sys_setfsgid((uint32_t)a0);
+    case __NR_setgroups:          return sys_setgroups((int)a0, a1);
+    case __NR_getgroups:          return sys_getgroups((int)a0, a1);
+    case __NR_getresuid:          return sys_getresid(0, a0, a1, a2);
+    case __NR_getresgid:          return sys_getresid(1, a0, a1, a2);
+    case __NR_getpriority:        return sys_priority((int)a0, (int)a1, 0, 0);
+    case __NR_setrlimit:          return sys_prlimit(0, (int)a0, a1, 0);
+    case __NR_ioprio_set:         return sys_ioprio((int)a0, (int)a1, 1, (int)a2);
+    case __NR_ioprio_get:         return sys_ioprio((int)a0, (int)a1, 0, 0);
+    case __NR_alarm:              return sys_alarm(a0);
+    case __NR_getitimer:          return sys_getitimer((int)a0, a1);
+    case __NR_setitimer:          return sys_setitimer((int)a0, a1, a2);
+    case __NR_shmget:             return sys_shmget((int32_t)a0, a1, (int)a2);
+    case __NR_shmat:              return sys_shmat((int)a0, a1, (int)a2);
+    case __NR_shmctl:             return sys_shmctl_u((int)a0, (int)a1, a2);
+    case __NR_shmdt:              return sys_shmdt(a0);
+    case __NR_semget:             return sys_semget((int32_t)a0, (int)a1, (int)a2);
+    case __NR_semop:              return sys_semtimedop_u((int)a0, a1, a2, 0);
+    case __NR_semtimedop:         return sys_semtimedop_u((int)a0, a1, a2, a3);
+    case __NR_semctl:             return sys_semctl_u((int)a0, (int)a1, (int)a2, a3);
+    case __NR_msgget:             return sys_msgget((int32_t)a0, (int)a1);
+    case __NR_msgsnd:             return sys_msgsnd_u((int)a0, a1, a2, (int)a3);
+    case __NR_msgrcv:             return sys_msgrcv_u((int)a0, a1, a2, (int64_t)a3, (int)a4);
+    case __NR_msgctl:             return sys_msgctl_u((int)a0, (int)a1, a2);
+    case __NR_inotify_init:       return sys_inotify_init1(0);
+    case __NR_inotify_init1:      return sys_inotify_init1((int)a0);
+    case __NR_inotify_add_watch:  return sys_inotify_add_watch((int)a0, a1, (uint32_t)a2);
+    case __NR_inotify_rm_watch:   return sys_inotify_rm_watch((int)a0, (int)a1);
+    case __NR_timer_create:       return sys_timer_create((int)a0, a1, a2);
+    case __NR_timer_settime:      return sys_timer_settime((int)a0, (int)a1, a2, a3);
+    case __NR_timer_gettime:      return sys_timer_gettime((int)a0, a1);
+    case __NR_timer_getoverrun:   return ptimer_getoverrun((int)a0);
+    case __NR_timer_delete:       return ptimer_delete((int)a0);
+    case __NR_sched_getaffinity:  return sys_sched_getaffinity((int)a0, a1, a2);
+    case __NR_read:               return sys_read((long)a0, a1, a2);
+    case __NR_write:              return sys_write((long)a0, a1, a2);
+    case __NR_pread64:            return sys_pread((long)a0, a1, a2, a3, 0);
+    case __NR_pwrite64:           return sys_pread((long)a0, a1, a2, a3, 1);
+    case __NR_readv:              return sys_rwv((long)a0, a1, (long)a2, 0);
+    case __NR_writev:             return sys_rwv((long)a0, a1, (long)a2, 1);
+    case __NR_open:               return sys_openat(AT_FDCWD, a0, (int)a1, (uint32_t)a2);
+    case __NR_openat:             return sys_openat((long)(int)a0, a1, (int)a2, (uint32_t)a3);
+    case __NR_close:              return sys_close((long)a0);
+    case __NR_lseek:              return sys_lseek((long)a0, (int64_t)a1, (int)a2);
+    case __NR_stat:               return sys_fstatat(AT_FDCWD, a0, a1, 0);
+    case __NR_lstat:              return sys_fstatat(AT_FDCWD, a0, a1, AT_SYMLINK_NOFOLLOW);
+    case __NR_fstat:              return sys_fstat((long)a0, a1);
+    case __NR_newfstatat:         return sys_fstatat((long)(int)a0, a1, a2, (int)a3);
+    case __NR_access:             return sys_faccessat(AT_FDCWD, a0, (int)a1, 0);
+    case __NR_faccessat:          return sys_faccessat((long)(int)a0, a1, (int)a2, 0);
+    case __NR_getdents64:         return sys_getdents64((long)a0, a1, a2);
+    case __NR_mkdir:              return sys_mkdirat(AT_FDCWD, a0, (uint32_t)a1);
+    case __NR_mkdirat:            return sys_mkdirat((long)(int)a0, a1, (uint32_t)a2);
+    case __NR_unlink:             return sys_unlinkat(AT_FDCWD, a0, 0);
+    case __NR_unlinkat:           return sys_unlinkat((long)(int)a0, a1, (int)a2);
+    case __NR_chmod:              return sys_chmod(a0, (uint32_t)a1);
+    case __NR_fchmod:             return sys_fchmod((long)a0, (uint32_t)a1);
+    case __NR_ftruncate:          return sys_ftruncate((long)a0, (int64_t)a1);
+    case __NR_getcwd:             return sys_getcwd(a0, a1);
+    case __NR_chdir:              return sys_chdir(a0);
+    case __NR_fchdir:             return sys_fchdir((long)a0);
+    case __NR_dup:                return sys_fcntl((long)a0, F_DUPFD, 0);
+    case __NR_dup2:               return sys_dup2((long)a0, (long)a1);
+    case __NR_fcntl:              return sys_fcntl((long)a0, (int)a1, a2);
+    case __NR_ioctl:              return sys_ioctl((long)a0, (uint32_t)a1, a2);   /* an unsigned int */
+    case __NR_umask:              {
         uint32_t old = current->umask;
         current->umask = (uint32_t)a0 & 0777;
         return old;
     }
-    case SYS_brk:            return sys_brk(a0);
-    case SYS_mmap:           return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
-    case SYS_munmap:         return sys_munmap(a0, a1);
-    case 25:                 return sys_mremap(a0, a1, a2, (int)a3, a4);   /* mremap */
-    case 26:                 return sys_msync(a0, a1, (int)a2);            /* msync */
-    case 27:                 return sys_mincore(a0, a1, a2);               /* mincore */
-    case SYS_mprotect: {
+    case __NR_brk:                return sys_brk(a0);
+    case __NR_mmap:               return sys_mmap(a0, a1, (int)a2, (int)a3, (long)a4, a5);
+    case __NR_munmap:             return sys_munmap(a0, a1);
+    case __NR_mremap:             return sys_mremap(a0, a1, a2, (int)a3, a4);
+    case __NR_msync:              return sys_msync(a0, a1, (int)a2);
+    case __NR_mincore:            return sys_mincore(a0, a1, a2);
+    case __NR_mprotect:           {
         if (a0 & (PAGE_SIZE - 1))
             return -EINVAL;
         if (a1 == 0)
@@ -4391,59 +4236,61 @@ static long dispatch(struct trapframe *tf)
         int r = uvm_protect(current, a0, a0 + a1, (int)a2 & 7);
         return r == -1 ? -ENOMEM : r < 0 ? -ENOMEM : 0;
     }
-    case SYS_getrlimit:      return sys_getrlimit((int)a0, a1);
-    case SYS_prlimit64:      return sys_prlimit((int)a0, (int)a1, a2, a3);
-    case SYS_arch_prctl:     return sys_arch_prctl((int)a0, a1);
-    case SYS_uname:          return sys_uname(a0);
-    case 170:                return capable(CAP_SYS_ADMIN) ? set_name65(ns_of(current, NS_UTS)->uts.host, a0, a1) : -EPERM;   /* sethostname */
-    case 103:                return sys_syslog((int)a0, a1, (int)a2);
-    case 171:                return capable(CAP_SYS_ADMIN) ? set_name65(ns_of(current, NS_UTS)->uts.domain, a0, a1) : -EPERM; /* setdomainname */
-    case SYS_clock_gettime:  return sys_clock_gettime((int)a0, a1);
-    case SYS_time:           return sys_time(a0);
-    case SYS_getrandom:      return sys_getrandom(a0, a1, (unsigned)a2);
-    case SYS_sigaltstack:    return sys_sigaltstack(a0, a1);
-    case SYS_set_tid_address:
+    case __NR_getrlimit:          return sys_getrlimit((int)a0, a1);
+    case __NR_prlimit64:          return sys_prlimit((int)a0, (int)a1, a2, a3);
+    case __NR_uname:              return sys_uname(a0);
+    case __NR_sethostname:        return capable(CAP_SYS_ADMIN) ? set_name65(ns_of(current, NS_UTS)->uts.host, a0, a1) : -EPERM;
+    case __NR_syslog:             return sys_syslog((int)a0, a1, (int)a2);
+    case __NR_setdomainname:      return capable(CAP_SYS_ADMIN) ? set_name65(ns_of(current, NS_UTS)->uts.domain, a0, a1) : -EPERM;
+    case __NR_clock_gettime:      return sys_clock_gettime((int)a0, a1);
+    case __NR_time:               return sys_time(a0);
+    case __NR_getrandom:          return sys_getrandom(a0, a1, (unsigned)a2);
+    case __NR_sigaltstack:        return sys_sigaltstack(a0, a1);
+    case __NR_set_tid_address:
         current->clear_child_tid = a0;
         return pid_vnr(current->pid);
-    case SYS_getpid:         return pid_vnr(current->tgid);
-    case SYS_gettid:         return pid_vnr(current->pid);
-    case SYS_getppid: {                 /* 0: a parent outside the caller's pid namespace */
+    case __NR_getpid:             return pid_vnr(current->tgid);
+    case __NR_gettid:             return pid_vnr(current->pid);
+    case __NR_getppid:            {                 /* 0: a parent outside the caller's pid namespace */
         struct proc *l = proc_leader(current);
         return l->parent ? pid_vnr(l->parent->tgid) : 0;
     }
-    case SYS_futex:          return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
-    case SYS_set_robust_list:
+    case __NR_futex:              return sys_futex(a0, (int)a1, (uint32_t)a2, a3, a4, (uint32_t)a5);
+    case __NR_set_robust_list:
         if (a1 != 24)
             return -EINVAL;
         current->robust_head = a0;
         return 0;
-    case 274:                return sys_get_robust_list((int)a0, a1, a2);
-    case 436:                return sys_close_range((unsigned)a0, (unsigned)a1, (unsigned)a2);
-    case 437:                return sys_openat2((long)(int)a0, a1, a2, a3);
-    case 452:                return sys_fchmodat2((long)(int)a0, a1, (uint32_t)a2, (int)a3);
-    case 85:                 return sys_openat(AT_FDCWD, a0, 0101 | 01000, (uint32_t)a1);   /* creat */
-    case 132:                return sys_utime(a0, a1);
-    case 78:                 return sys_getdents_old((long)a0, a1, a2);
-    case 187:                return sys_advise((long)a0, 0, 0, -1);      /* readahead */
-    case 221:                return sys_advise((long)a0, (int64_t)a1, (int64_t)a2, (int)a3);  /* fadvise64 */
-    case 277:                return sys_sync_file_range((long)a0, (int64_t)a1, (int64_t)a2, (unsigned)a3);
-    case 219:                return -EINTR;                              /* restart_syscall */
-    case 307:                return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, 0, 0);    /* sendmmsg */
-    case 299:                return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, a4, 1);   /* recvmmsg */
-    case 153:                return sys_vhangup();
-    case 312:                return sys_kcmp((int)a0, (int)a1, (int)a2, a3, a4);
-    case 101:                return sys_ptrace((long)a0, (int)a1, a2, a3);
-    case 310:                return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
-    case 311:                return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
-    case 334:                return -ENOSYS;                             /* rseq */
-    case SYS_getuid:         return current->uid;
-    case SYS_getgid:         return current->gid;
-    case SYS_geteuid:        return current->euid;
-    case SYS_getegid:        return current->egid;
-    case SYS_exit:           proc_exit((int)a0);
-    case SYS_exit_group:     proc_exit_group((int)a0);
+    case __NR_get_robust_list:    return sys_get_robust_list((int)a0, a1, a2);
+    case __NR_close_range:        return sys_close_range((unsigned)a0, (unsigned)a1, (unsigned)a2);
+    case __NR_openat2:            return sys_openat2((long)(int)a0, a1, a2, a3);
+    case __NR_fchmodat2:          return sys_fchmodat2((long)(int)a0, a1, (uint32_t)a2, (int)a3);
+    case __NR_creat:              return sys_openat(AT_FDCWD, a0, 0101 | 01000, (uint32_t)a1);
+    case __NR_utime:              return sys_utime(a0, a1);
+    case __NR_getdents:           return sys_getdents_old((long)a0, a1, a2);
+    case __NR_readahead:          return sys_advise((long)a0, 0, 0, -1);
+    case __NR_fadvise64:          return sys_advise((long)a0, (int64_t)a1, (int64_t)a2, (int)a3);
+    case __NR_sync_file_range:    return sys_sync_file_range((long)a0, (int64_t)a1, (int64_t)a2, (unsigned)a3);
+    case __NR_restart_syscall:    return -EINTR;
+    case __NR_sendmmsg:           return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, 0, 0);
+    case __NR_recvmmsg:           return sys_mmsg((long)a0, a1, (unsigned)a2, (int)a3, a4, 1);
+    case __NR_vhangup:            return sys_vhangup();
+    case __NR_kcmp:               return sys_kcmp((int)a0, (int)a1, (int)a2, a3, a4);
+    case __NR_ptrace:             return sys_ptrace((long)a0, (int)a1, a2, a3);
+    case __NR_process_vm_readv:   return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
+    case __NR_process_vm_writev:  return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
+    case __NR_rseq:               return -ENOSYS;
+    case __NR_getuid:             return current->uid;
+    case __NR_getgid:             return current->gid;
+    case __NR_geteuid:            return current->euid;
+    case __NR_getegid:            return current->egid;
+    case __NR_exit:               proc_exit((int)a0);
+    case __NR_exit_group:         proc_exit_group((int)a0);
     }
+    long r = arch_dispatch(tf);
+    if (r != -ENOSYS)
+        return r;
     kprintf("gibux: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
-            current->pid, current->name, tf->rax, a0, a1, a2);
+            current->pid, current->name, nr, a0, a1, a2);
     return -ENOSYS;
 }

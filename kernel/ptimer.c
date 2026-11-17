@@ -15,7 +15,7 @@
 
 extern uint64_t boot_epoch;
 
-#define NPTIMER         128
+#define NPTIMER         CONFIG_PTIMERS  /* the profile's (Makefile default 128) */
 #define PER_PROCESS     32              /* timer ids 0 .. PER_PROCESS-1 */
 
 #define SIGEV_SIGNAL    0

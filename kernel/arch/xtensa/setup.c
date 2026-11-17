@@ -1,0 +1,47 @@
+/* Gibux Xtensa (ESP32-S3): starting and stopping the machine, as kmain
+   asks. */
+#include <stdint.h>
+#include "asm/setup.h"
+#include "asm/io.h"
+#include "asm/cpu.h"
+#include "asm/smp.h"
+#include "asm/clock.h"
+#include "../../kprintf.h"
+
+void clock_init(void);                  /* clock.c */
+void tick_start(void);
+void irq_init(void);                    /* irq.c */
+
+#define RTC_OPTIONS0    0x60008000u     /* RTC_CNTL_OPTIONS0: SW_SYS_RST is bit 31 */
+#define SW_SYS_RST      (1u << 31)
+
+extern volatile uint64_t ticks;
+
+void machine_halt(int code)
+{
+    kprintf("gibux: halted (%#x) after %llu ms, %llu ticks\n", code, clock_ns() / 1000000, ticks);
+    cpu_halt();
+    for (;;)
+        ;
+}
+
+void machine_restart(void)
+{
+    writel(readl(REG(RTC_OPTIONS0)) | SW_SYS_RST, REG(RTC_OPTIONS0));
+}
+
+void arch_init_early(void)
+{
+    cpus[0].online = 1;
+}
+
+void arch_init_clock(void)
+{
+    clock_init();
+}
+
+void arch_init_devices(void)
+{
+    irq_init();
+    tick_start();
+}

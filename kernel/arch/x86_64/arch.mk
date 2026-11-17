@@ -1,0 +1,25 @@
+# Gibux x86-64: its own files and how each toolchain builds it (included by
+# the Makefile after the profile; unit() and the CONFIG_ values are set).
+# boot.S first: its .multiboot section must land in the first 8 KiB.
+ARCH_SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/tsc.c \
+        $(call unit,SCREEN,arch/x86_64/screen.c arch/x86_64/kbd.c) arch/x86_64/setup.c arch/x86_64/multiboot.c arch/x86_64/vm.c \
+        $(call unit,PCI,arch/x86_64/pci.c) arch/x86_64/cpuinfo.c arch/x86_64/fpu.c arch/x86_64/thread.c arch/x86_64/signal.c \
+        $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_os.c)
+
+ifeq ($(TOOLCHAIN),gcc)
+CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-stack-protector \
+           -mno-red-zone -mcmodel=kernel -mgeneral-regs-only \
+           -fno-asynchronous-unwind-tables -fno-builtin $(INCLUDES)
+COMPILE  = $(CC) $(CFLAGS) -c $< -o $@
+LINK     = $(CC) -nostdlib -static -no-pie -Wl,--build-id=none \
+           -Wl,-z,max-page-size=0x1000 -Wl,-T,arch/x86_64/gnu.ld -o $@ $(OBJS)
+LINK_DEPS := arch/x86_64/gnu.ld
+else
+# --freestanding: no C runtime pulled into the objects, only the freestanding
+# headers (stdint.h, stddef.h, stdarg.h); --link with it supplies no _start.
+# The kernel must not touch SSE registers (user state lives there) and lives
+# in the top 2 GiB (-mcmodel=kernel); pxx's equivalents are still to come.
+COMPILE  = $(PXX) --emit-obj --freestanding $(INCLUDES) $< $@
+LINK     = $(PXX) --link --freestanding --image-base=0xFFFFFFFF80100000 --load-offset=0xFFFFFFFF80000000 \
+           -e start32 -o $@ $(OBJS)
+endif

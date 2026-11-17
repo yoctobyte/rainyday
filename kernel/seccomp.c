@@ -17,6 +17,7 @@
 #include "kmalloc.h"
 #include "lib/string.h"
 #include "asm/trap.h"
+#include "asm/unistd.h"
 
 /* what Gibux does not offer, so <linux/seccomp.h> does not define, but a
    program built against Linux's header may still pass: refused (the flag)
@@ -118,9 +119,9 @@ static void fill(struct seccomp_data *d, struct trapframe *tf, uint64_t nr)
 int seccomp_enter(struct trapframe *tf)
 {
     struct proc *p = current;
-    uint64_t nr = p->orig_rax;
+    uint64_t nr = p->orig_nr;
     if (p->seccomp_mode == 1) {
-        if (nr == 0 || nr == 1 || nr == 60 || nr == 15)
+        if (nr == __NR_read || nr == __NR_write || nr == __NR_exit || nr == __NR_rt_sigreturn)
             return 0;
         proc_kill_self(SIGKILL);
     }
@@ -152,11 +153,11 @@ int seccomp_enter(struct trapframe *tf)
             return 1;                   /* nobody to ask: ENOSYS */
         if (p->sig_pending & SIGBIT(SIGKILL))
             return 1;
-        if ((int64_t)p->orig_rax == -1)
+        if ((int64_t)p->orig_nr == -1)
             return 1;                   /* the tracer skipped it */
         /* the tracer may have changed the call: the filters see it again,
            and this time a TRACE answer lets it through */
-        nr = p->orig_rax;
+        nr = p->orig_nr;
         tf->rax = nr;
         fill(&d, tf, nr);
         ret = run_filters(p, &d, &which);

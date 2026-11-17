@@ -189,7 +189,7 @@ int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max)
         if (((va + i) & (PAGE_SIZE - 1)) == 0 || i == 0)
             if (!uvm_range_ok(p, va + i, 1))
                 return 0;
-        if (*(const char *)(va + i) == 0)
+        if (*(const char *)(unsigned long)(va + i) == 0)
             return 1;
     }
     return 0;

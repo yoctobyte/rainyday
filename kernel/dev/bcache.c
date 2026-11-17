@@ -10,6 +10,7 @@
    ahead), and a block about to be overwritten whole is not read at all.
    The cache is an eighth of the memory (at least 2048 blocks). */
 #include <stdint.h>
+#include "config.h"
 #include "blk.h"
 #include "../proc.h"
 #include "../mm.h"
@@ -19,7 +20,7 @@
 #include "../lib/string.h"
 
 #define NBUF_MIN 2048
-#define NHASH  4096
+#define NHASH  CONFIG_BCACHE_HASH        /* the profile's (Makefile default 4096) */
 #define RUN    16                       /* blocks per request at most (and 64 KiB) */
 
 #define BMAX   4096                     /* the largest block */

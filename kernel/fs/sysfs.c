@@ -62,9 +62,9 @@ static void mkdirs(const char *path)
 
 static void gen_file(const char *path, long (*gen)(struct inode *, char *, size_t), int arg)
 {
-    struct inode *ip;
+    struct inode *ip = 0;
     if (fs_create(fs_ipath(sysroot), path, S_IFREG | 0444, &ip) < 0 && !ip)
-        return;
+        return;                         /* (no memory: the file is not there) */
     ip->gen = gen;
     ip->arg = arg;
 }

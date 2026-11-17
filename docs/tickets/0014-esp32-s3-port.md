@@ -1,6 +1,6 @@
 # 0014 The ESP32-S3 port
 
-State: open
+State: in progress (stage 1 done in QEMU: the kernel boots to its init)
 
 Gibux boots on an ESP32-S3: first in Espressif's QEMU, later on a board.
 This is the `micro` row of `docs/design.md` made real: the shared core,
@@ -26,6 +26,20 @@ and with pxx.
   sessions (lockstep: no workarounds in Gibux); pxx2 researches the boot
   recipe and the cache MMU numbers.
 
+## The board
+
+The user's test board is an ESP32-S3 SuperMini (S3FH4R2): 4 MB flash and
+2 MB quad PSRAM in the package (PSRAM CLK on GPIO 30, CS on 26, 40 MHz in
+the user's own ESP-IDF projects). **Gibux finds the PSRAM itself and uses
+it when it is there, and boots without it when it is not** (the user's
+request, 2026-11-17): the controller is set up in quad mode (the S3 cannot
+tell quad from octal; ESP-IDF chooses at build time too), the chip's ID
+and size are read, and a failure means internal SRAM only. PSRAM pages are
+cache MMU entries (bit 15); they hold program data, the page cache and
+buffers, never DMA buffers or what the flash-write path touches (PSRAM
+shares the cache with flash). The D-cache is write-back: written back
+before a remap or a DMA.
+
 ## Stages
 
 1. **Boot.** `arch/xtensa`, profile `esp32s3`. The stock IDF bootloader
@@ -34,7 +48,7 @@ and with pxx.
    among them), a timer tick. Milestone: "Hello from Gibux." and a
    running clock.
 2. **Memory and processes.** `mm/nommu` (0005), the page allocator over
-   internal SRAM (and PSRAM when there), `NPROC` in single digits,
+   internal SRAM and, when it is found, PSRAM (above), `NPROC` in single digits,
    context switch with the register windows spilled.
 3. **Programs from flash (XIP).** Code and constants stay in flash,
    mapped by the cache MMU; only data, heap and stack are in RAM. How
@@ -53,3 +67,68 @@ and with pxx.
   `CONFIG_NPROC` and `CONFIG_LOG_SIZE` (numbers; the Makefile gives the
   PC's defaults, 128 and 64 KiB), and `config.h` carries them. The `pc`
   kernel's code is unchanged.
+
+### Stage 1: boot (2026-11-17)
+
+`make TOOLCHAIN=gcc PROFILE=esp32s3 INITRAMFS=root.cpio`, then
+`tools/esp32run.sh kernel/build/gcc-esp32s3/gibux.elf` boots it in
+Espressif's QEMU through the stock ESP-IDF v6.0.1 bootloader (its binaries
+in `~/gibux-payload/esp32/idf-v6.0.1`; pxx2's recipe and the chip facts in
+`~/gibux-payload/esp32/README.md`). The kernel runs all of `kmain`:
+
+    Hello from Gibux.
+    gibux: 200 KiB free
+    gibux: initramfs: 1 files, 4 KiB
+    gibux: 156 KiB free after the initramfs
+    gibux: init: /init: cannot execute (error 8)
+
+which is where it must stop until programs can be loaded (stage 3).
+
+What it took, besides `arch/xtensa`:
+
+- **The portable core lost its x86-64 parts**, each now the arch's:
+  - the system call numbers are names (`asm/unistd.h`, `__NR_read`; the
+    Xtensa table is Linux's, with the calls it lacks numbered past 32 bits
+    so they never match);
+  - the trap frame is read through `tf_nr`, `tf_arg`, `tf_ret`, `tf_sp`
+    and friends (`asm/trap.h`);
+  - a thread's FPU and TLS state is `struct thread_arch` with hooks
+    (`asm/thread.h`), and a new thread's first context is
+    `arch_initial_ctx`;
+  - the signal frame and `rt_sigreturn` are `arch/<arch>/signal.c`;
+  - the multiboot reader is `arch/x86_64/multiboot.c`; `arch_prctl` is
+    x86's own (`arch_dispatch`).
+  The PC kernel's code was byte-identical through the renaming, and
+  regression-checked after the moves.
+- **The build is per arch:** `arch/<arch>/arch.mk` lists the arch's files
+  and how each toolchain compiles and links; the Makefile keeps the
+  portable list. New units: `MMU` (paging, `mm/uvm.c`, `vmalloc`, the ELF
+  loader) and `PTRACE`; without `MMU`, `mm/nommu.c` (ticket 0005). The
+  access rule that `/proc`, `process_vm_*` and ptrace share moved to
+  `procvm.c`.
+- **Sizes per profile:** besides `NPROC` and `LOG_SIZE`, the terminal
+  rings, POSIX timers, the block cache's hash, and the network's loop and
+  ARP queues. The S3's kernel .bss went from 204 KB to 119 KB.
+- **The page allocator** manages `RAM_BASE..RAM_BASE+RAM_SIZE` (the PC: 0
+  and the direct map; the S3: its internal SRAM at 0x3FC88000).
+- **The image** (`arch/xtensa/esp32s3.ld`): vectors and entry code in
+  IRAM, data and .bss in DRAM, the kernel's code executed in place from
+  flash (IROM, 217 KB), constants and the built-in initramfs in flash too
+  (DROM). The app descriptor the bootloader checks is `start.c`'s.
+- **Entry and interrupts** (`vectors.S`, `entry.S`): the six window
+  handlers; one entry for exceptions and level-1 interrupts that builds a
+  trap frame 16 bytes below the interrupted stack and calls `trap()`
+  through a trampoline whose ENTRY owns the frame, so spills of older
+  frames still find their stacks; `swtch` spills the register file with a
+  chain of call12s; `fork_trampoline` and `trap_return`. The timer tick
+  (CCOMPARE0) runs through all of it (105 ticks in a test); a kernel fault
+  prints the frame and panics.
+- **Devices:** UART0 as the console (receive through the interrupt
+  matrix), the system timer as the clock (16 MHz), the hardware RNG.
+
+Not yet tested, because nothing runs them before init: `swtch`,
+`fork_trampoline`, `trap_return` (stage 2's kernel threads and stage 3's
+programs will).
+
+Found on the way, fixed for every arch: `sysfs`'s `gen_file` read an
+uninitialised pointer when a file could not be created (out of memory).

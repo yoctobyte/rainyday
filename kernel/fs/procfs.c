@@ -498,8 +498,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
             return ksnprintf(buf, n, "/dev/pts/%d", f->tty->index);
         return ksnprintf(buf, n, "/dev/console");
     case FILE_PTM:    return ksnprintf(buf, n, "/dev/ptmx");
-    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%llu]", (uint64_t)f->pipe & 0xFFFFFF);
-    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%llu]", (uint64_t)f->sock & 0xFFFFFF);
+    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%llu]", (uint64_t)(unsigned long)f->pipe & 0xFFFFFF);
+    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%llu]", (uint64_t)(unsigned long)f->sock & 0xFFFFFF);
     }
     if (FILE_IS_EVENT(f->kind))
         return event_name(f, buf, n);

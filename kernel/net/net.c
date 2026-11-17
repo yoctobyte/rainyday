@@ -233,7 +233,7 @@ static int eth_send(struct netdev *d, const uint8_t *dst_mac, uint16_t type, con
 /* ---- ARP ---- */
 
 #define ARP_ENTRIES 16
-#define ARP_PENDING 8
+#define ARP_PENDING CONFIG_ARP_PENDING  /* the profile's (Makefile default 8) */
 
 static struct {
     int index;                          /* the interface it was learnt on */
@@ -352,7 +352,7 @@ static uint16_t ip_id;
 
 /* to ourselves: queued, and handled by the outermost sender (no recursion
    through the stack, which a reply to a reply would otherwise be) */
-#define LOOP_SLOTS 32
+#define LOOP_SLOTS CONFIG_NET_LOOP       /* the profile's (Makefile default 32) */
 static struct {
     size_t len;
     uint8_t data[ETH_MTU];

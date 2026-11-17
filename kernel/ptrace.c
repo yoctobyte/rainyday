@@ -183,7 +183,7 @@ void ptrace_group_stop(int sig)
     ptrace_stop(PTS_GROUP, status);
 }
 
-/* syscall entry: 1 to skip the call (the tracer set orig_rax to -1) */
+/* syscall entry: 1 to skip the call (the tracer set orig_nr to -1) */
 int ptrace_syscall_enter(struct trapframe *tf)
 {
     struct proc *p = current;
@@ -193,9 +193,9 @@ int ptrace_syscall_enter(struct trapframe *tf)
     tf->rax = (uint64_t)-ENOSYS;        /* what a skipped call returns, unless set */
     int good = (p->pt_opts & PTRACE_O_TRACESYSGOOD) ? 0x80 : 0;
     ptrace_stop(PTS_SYSCALL_ENTRY, ((SIGTRAP | good) << 8) | 0x7F);
-    if ((int64_t)p->orig_rax == -1)
+    if ((int64_t)p->orig_nr == -1)
         return 1;
-    tf->rax = p->orig_rax;              /* the call, as the tracer left it */
+    tf->rax = p->orig_nr;              /* the call, as the tracer left it */
     return 0;
 }
 
@@ -290,33 +290,17 @@ void ptrace_exec(int old_tid)
 /* ---- the tracer's side ---- */
 
 /* may current trace q: its own user's process, or root */
-static int may_trace(struct proc *q)
-{
-    struct proc *me = current;
-    if (q->tgid == me->tgid)
-        return 0;
-    if (capable(CAP_SYS_PTRACE))
-        return 1;
-    return q->uid == me->uid && q->euid == me->uid && q->suid == me->uid &&
-           q->gid == me->gid && q->egid == me->gid && q->sgid == me->gid;
-}
-
 /* FXSAVE's part written by a debugger: MXCSR made safe; with XSAVE the
    x87 and SSE parts marked as there to be restored */
 static void fpregs_set(struct proc *q)
 {
     if (fpu_xfeatures) {
         uint64_t bv;
-        memcpy(&bv, q->fx + 512, 8);
+        memcpy(&bv, q->arch.fx + 512, 8);
         bv |= 3;
-        memcpy(q->fx + 512, &bv, 8);
+        memcpy(q->arch.fx + 512, &bv, 8);
     }
-    fpu_sanitize(q->fx);
-}
-
-int ptrace_may_access(struct proc *q)
-{
-    return q == current || q->tgid == current->tgid || may_trace(q);
+    fpu_sanitize(q->arch.fx);
 }
 
 /* the tracee of current named pid, stopped (if it must be) */
@@ -359,9 +343,9 @@ static void regs_out(struct proc *q, uint64_t *r)
     r[0] = tf->r15; r[1] = tf->r14; r[2] = tf->r13; r[3] = tf->r12;
     r[4] = tf->rbp; r[5] = tf->rbx; r[6] = tf->r11; r[7] = tf->r10;
     r[8] = tf->r9;  r[9] = tf->r8;  r[10] = tf->rax; r[11] = tf->rcx;
-    r[12] = tf->rdx; r[13] = tf->rsi; r[14] = tf->rdi; r[15] = q->orig_rax;
+    r[12] = tf->rdx; r[13] = tf->rsi; r[14] = tf->rdi; r[15] = q->orig_nr;
     r[16] = tf->rip; r[17] = USER_CS; r[18] = tf->rflags; r[19] = tf->rsp;
-    r[20] = USER_DS; r[21] = q->fs_base; r[22] = q->gs_base;
+    r[20] = USER_DS; r[21] = q->arch.fs_base; r[22] = q->arch.gs_base;
     r[23] = r[24] = r[25] = r[26] = 0;  /* ds es fs gs */
 }
 
@@ -381,7 +365,7 @@ static long reg_in(struct proc *q, int i, uint64_t v)
     case 8: tf->r9 = v; break;    case 9: tf->r8 = v; break;
     case 10: tf->rax = v; break;  case 11: tf->rcx = v; break;
     case 12: tf->rdx = v; break;  case 13: tf->rsi = v; break;
-    case 14: tf->rdi = v; break;  case 15: q->orig_rax = v; break;
+    case 14: tf->rdi = v; break;  case 15: q->orig_nr = v; break;
     case 16:
         if (!canonical(v) || v >= USER_TOP)
             return -EIO;
@@ -392,12 +376,12 @@ static long reg_in(struct proc *q, int i, uint64_t v)
     case 21:
         if (!canonical(v) || v >= USER_TOP)
             return -EIO;
-        q->fs_base = v;
+        q->arch.fs_base = v;
         break;
     case 22:
         if (!canonical(v) || v >= USER_TOP)
             return -EIO;
-        q->gs_base = v;
+        q->arch.gs_base = v;
         break;
     case 17: case 20:                   /* cs, ss: only what they are */
         if (v != (i == 17 ? USER_CS : USER_DS))
@@ -475,7 +459,7 @@ static long syscall_info(struct proc *q, uint8_t *out, uint64_t size)
     uint64_t len = 24;
     if (q->pt_kind == PTS_SYSCALL_ENTRY) {
         info[0] = 1;
-        *(uint64_t *)(info + 24) = q->orig_rax;
+        *(uint64_t *)(info + 24) = q->orig_nr;
         uint64_t a[6] = { tf->rdi, tf->rsi, tf->rdx, tf->r10, tf->r8, tf->r9 };
         memcpy(info + 32, a, sizeof a);
         len = 80;
@@ -496,7 +480,7 @@ static long attach(int pid, int seize, uint64_t opts)
         return -ESRCH;
     if (seize && (opts & ~(uint64_t)PTRACE_O_MASK))
         return -EINVAL;
-    if (q->tracer || !may_trace(q) || q->pid == 1)
+    if (q->tracer || !ptrace_may_attach(q) || q->pid == 1)
         return -EPERM;
     q->tracer = current->pid;
     q->pt_opts = seize ? (uint32_t)opts : 0;
@@ -570,12 +554,12 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     case PTRACE_GETFPREGS:
         if (!uvm_range_ok(me, data, 512))
             return -EFAULT;
-        memcpy((void *)data, q->fx, 512);
+        memcpy((void *)data, q->arch.fx, 512);
         return 0;
     case PTRACE_SETFPREGS:
         if (!uvm_range_ok(me, data, 512))
             return -EFAULT;
-        memcpy(q->fx, (const void *)data, 512);
+        memcpy(q->arch.fx, (const void *)data, 512);
         fpregs_set(q);
         return 0;
     case PTRACE_GETREGSET:
@@ -594,7 +578,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
             /* XSAVE's image; its software bytes carry XCR0, where gdb looks */
             if (req == PTRACE_GETREGSET) {
                 uint8_t *out = (uint8_t *)iov[0];
-                memcpy(out, q->fx, n);
+                memcpy(out, q->arch.fx, n);
                 if (n >= 512) {
                     memset(out + 464, 0, 48);
                     memcpy(out + 464, &fpu_xfeatures, 8);
@@ -604,15 +588,15 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
             }
             if (n < 576)
                 return -EINVAL;
-            memcpy(q->fx, (const void *)iov[0], n);
-            fpu_sanitize(q->fx);
+            memcpy(q->arch.fx, (const void *)iov[0], n);
+            fpu_sanitize(q->arch.fx);
             return 0;
         }
         uint8_t buf[512];
         if (addr == NT_PRSTATUS)
             regs_out(q, (uint64_t *)buf);
         else
-            memcpy(buf, q->fx, 512);
+            memcpy(buf, q->arch.fx, 512);
         if (req == PTRACE_GETREGSET) {
             memcpy((void *)iov[0], buf, n);
             iov[1] = n;
@@ -620,7 +604,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         }
         memcpy(buf, (const void *)iov[0], n);
         if (addr == NT_PRFPREG) {
-            memcpy(q->fx, buf, 512);
+            memcpy(q->arch.fx, buf, 512);
             fpregs_set(q);
             return 0;
         }
@@ -724,7 +708,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         if (data == 0x1003 || data == 0x1004) {     /* ARCH_GET_FS, ARCH_GET_GS */
             if (!uvm_range_ok(me, addr, 8))
                 return -EFAULT;
-            *(uint64_t *)addr = data == 0x1003 ? q->fs_base : q->gs_base;
+            *(uint64_t *)addr = data == 0x1003 ? q->arch.fs_base : q->arch.gs_base;
             return 0;
         }
         if (data == 0x1002 || data == 0x1001)       /* ARCH_SET_FS, ARCH_SET_GS */
@@ -732,63 +716,4 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         return -EINVAL;
     }
     return -EIO;
-}
-
-/* process_vm_readv, process_vm_writev: between this process's iovecs and
-   another's, as a debugger may */
-long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long riov, uint64_t rcnt,
-                    uint64_t flags, int write)
-{
-    if (flags)
-        return -EINVAL;
-    if (lcnt > 1024 || rcnt > 1024)
-        return -EINVAL;
-    struct proc *q = proc_find_user(pid);
-    if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
-        return -ESRCH;
-    q = proc_leader(q);
-    if (!ptrace_may_access(q))
-        return -EPERM;
-    if (!uvm_range_ok(current, liov, lcnt * 16) || !uvm_range_ok(current, riov, rcnt * 16))
-        return -EFAULT;
-    const uint64_t *l = (const uint64_t *)liov, *r = (const uint64_t *)riov;
-    uint64_t li = 0, loff = 0, ri = 0, roff = 0;
-    long total = 0;
-    char buf[512];
-    while (li < lcnt && ri < rcnt) {
-        uint64_t lleft = l[li * 2 + 1] - loff, rleft = r[ri * 2 + 1] - roff;
-        if (!lleft) {
-            li++;
-            loff = 0;
-            continue;
-        }
-        if (!rleft) {
-            ri++;
-            roff = 0;
-            continue;
-        }
-        uint64_t n = lleft < rleft ? lleft : rleft;
-        if (n > sizeof buf)
-            n = sizeof buf;
-        uint64_t la = l[li * 2] + loff, ra = r[ri * 2] + roff;
-        if (!uvm_range_ok(current, la, n))
-            return total ? total : -EFAULT;
-        long got;
-        if (write) {
-            memcpy(buf, (const void *)la, n);
-            got = uvm_access(q, ra, buf, n, 1, 0);
-        } else {
-            got = uvm_access(q, ra, buf, n, 0, 0);
-            if (got > 0)
-                memcpy((void *)la, buf, (uint64_t)got);
-        }
-        if (got <= 0)
-            return total ? total : -EFAULT;
-        total += got;
-        loff += (uint64_t)got;
-        roff += (uint64_t)got;
-        if ((uint64_t)got < n)
-            break;
-    }
-    return total;
 }

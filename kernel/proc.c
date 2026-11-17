@@ -9,7 +9,6 @@
  */
 #include "proc.h"
 #include "asm/clock.h"
-#include "asm/fpu.h"
 #include "cred.h"
 #include "mm.h"
 #include "fs.h"
@@ -31,8 +30,8 @@ struct proc procs[NPROC];
 volatile uint64_t ticks;
 static struct proc *initproc;
 static int next_pid = 1;
-/* a kernel stack, with the FPU area (64-aligned) below it */
-#define KBLOCK (KSTACK_SIZE + fpu_size + 64)
+/* a kernel stack, with the arch's thread state (the FPU's) below it */
+#define KBLOCK (KSTACK_SIZE + arch_thread_extra())
 
 static void set_name(struct proc *p, const char *path)
 {
@@ -60,17 +59,12 @@ static struct proc *proc_alloc(void)
     p->kstack = kmalloc(KBLOCK);
     if (!p->kstack)
         return 0;
-    p->fx = (uint8_t *)(((uint64_t)p->kstack + 63) & ~63UL);
-    memcpy(p->fx, fpu_clean, fpu_size);
-    p->kstack_top = ((uint64_t)p->kstack + KBLOCK) & ~15UL;
-    p->tf = (struct trapframe *)(p->kstack_top - sizeof(struct trapframe));
+    arch_thread_init(p, p->kstack);
+    p->kstack_top = ((uint64_t)(unsigned long)p->kstack + KBLOCK) & ~15UL;
+    p->tf = (struct trapframe *)(unsigned long)(p->kstack_top - sizeof(struct trapframe));
     /* the first switch to p "returns" into fork_trampoline, which leaves
-       the kernel through p->tf; six zeros for swtch's callee-saved pops */
-    uint64_t *sp = (uint64_t *)p->tf;
-    *--sp = (uint64_t)fork_trampoline;
-    for (int i = 0; i < 6; i++)
-        *--sp = 0;
-    p->ctx = (uint64_t)sp;
+       the kernel through p->tf */
+    p->ctx = arch_initial_ctx(p->tf);
     p->pid = next_pid++;
     p->umask = 022;
     /* Linux's defaults: what fork does not copy over, init starts with */
@@ -337,9 +331,7 @@ void scheduler(void)
             p->slice_left = (p->policy & 0xFF) == 1 ? 0x7FFFFFFF : HZ / 10;
         uvm_switch(p->mm);
         cpu_set_kernel_stack(p->kstack_top);
-        fpu_restore(p->fx);
-        cpu_set_fs_base(p->fs_base);
-        cpu_set_gs_base(p->gs_base);
+        arch_switch_in(p);
         p->acct_since = clock_ns();
         swtch(&c->sched_ctx, p->ctx);
         c->cur = 0;
@@ -352,9 +344,7 @@ void sched(void)
 {
     struct proc *p = current;
     acct_kernel(p);
-    fpu_save(p->fx);
-    p->fs_base = cpu_fs_base();
-    p->gs_base = cpu_gs_base();
+    arch_switch_out(p);
     swtch(&p->ctx, this_cpu->sched_ctx);
 }
 
@@ -584,7 +574,7 @@ void user_return(struct trapframe *tf)
     struct proc *p = current;
     if (p->set_child_tid) {             /* in its own memory: copy-on-write is resolved here */
         if (uvm_range_ok(p, p->set_child_tid, 4))
-            *(int32_t *)p->set_child_tid = pid_nr_ns(p->pid, pidns_active(p));
+            *(int32_t *)(unsigned long)p->set_child_tid = pid_nr_ns(p->pid, pidns_active(p));
         p->set_child_tid = 0;
     }
     if (this_cpu->need_resched) {
@@ -608,11 +598,7 @@ static void start_user(struct proc *p, uint64_t entry, uint64_t user_rsp)
 {
     struct trapframe *tf = p->tf;
     memset(tf, 0, sizeof *tf);
-    tf->rip = entry;
-    tf->cs = USER_CS;
-    tf->rflags = 0x202;                 /* IF */
-    tf->rsp = user_rsp;
-    tf->ss = USER_DS;
+    tf_start_user(tf, entry, user_rsp);
 }
 
 /* ---- exit and wait ------------------------------------------------- */
@@ -640,14 +626,14 @@ static void robust_exit(struct proc *p)
     uint64_t head = p->robust_head;
     if (!head || !p->mm || !uvm_range_ok(p, head, 24))
         return;
-    const uint64_t *h = (const uint64_t *)head;
+    const uint64_t *h = (const uint64_t *)(unsigned long)head;
     int64_t off = (int64_t)h[1];
     uint64_t pending = h[2] & ~1UL;
     uint64_t e = h[0] & ~1UL;
     for (int n = 0; e && e != head && n < 2048; n++) {
         if (!uvm_range_ok(p, e, 8))
             break;
-        uint64_t next = *(const uint64_t *)e & ~1UL;
+        uint64_t next = *(const uint64_t *)(unsigned long)e & ~1UL;
         if (e != pending)
             owner_died(p, e + (uint64_t)off);
         e = next;
@@ -689,7 +675,7 @@ static void do_exit(int wstatus, int group)
     seccomp_release(p);
     /* a thread's exit wakes whoever joins it */
     if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
-        *(int32_t *)p->clear_child_tid = 0;
+        *(int32_t *)(unsigned long)p->clear_child_tid = 0;
         futex_wake(p, p->clear_child_tid, 1);
     }
     vfork_release(p);
@@ -1220,14 +1206,11 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     memcpy(c->exe, p->exe, sizeof c->exe);
     c->sig_blocked = p->sig_blocked;
 
-    fpu_save(p->fx);
-    memcpy(c->fx, p->fx, fpu_size);
-    c->fs_base = (flags & CLONE_SETTLS) ? tls : cpu_fs_base();
-    c->gs_base = cpu_gs_base();
+    arch_thread_fork(c, p, (flags & CLONE_SETTLS) != 0, tls);
     *c->tf = *p->tf;
-    c->tf->rax = 0;
+    tf_set_ret(c->tf, 0);
     if (child_stack)
-        c->tf->rsp = child_stack;
+        tf_set_sp(c->tf, child_stack);
     if (flags & CLONE_PARENT_SETTID)
         *(int32_t *)ptid = pid_vnr(c->pid);
     if ((flags & CLONE_CHILD_SETTID) && (flags & CLONE_VM) && uvm_range_ok(p, ctid, 4))
@@ -1237,7 +1220,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     if (flags & CLONE_CHILD_CLEARTID)
         c->clear_child_tid = ctid;
     int pid = c->pid;
-    c->tf->rflags &= ~(uint64_t)0x100;  /* a parent's single step is not the child's */
+    tf_no_step(c->tf);                  /* a parent's single step is not the child's */
     int event = ptrace_fork(p, c, flags);
     int vpid = pid_vnr(pid);            /* the child's pid as the parent sees it */
     if (flags & CLONE_PIDFD) {
@@ -1315,7 +1298,7 @@ static int copy_strv(unsigned long uv, char ***out, size_t *budget)
                 break;
             if (!uvm_string_ok(p, s, *budget - bytes))
                 return -E2BIG;
-            bytes += strlen((const char *)s) + 1;
+            bytes += strlen((const char *)(unsigned long)s) + 1;
         }
     }
     *budget -= bytes;
@@ -1324,7 +1307,7 @@ static int copy_strv(unsigned long uv, char ***out, size_t *budget)
         return -ENOMEM;
     char *dst = (char *)(v + n + 1);
     for (size_t i = 0; i < n; i++) {
-        const char *s = (const char *)((uint64_t *)uv)[i];
+        const char *s = (const char *)(unsigned long)((uint64_t *)uv)[i];
         size_t len = strlen(s) + 1;
         memcpy(dst, s, len);
         v[i] = dst;
@@ -1465,7 +1448,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         p->mm = old;
         robust_exit(p);
         if (p->clear_child_tid && old->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
-            *(int32_t *)p->clear_child_tid = 0;
+            *(int32_t *)(unsigned long)p->clear_child_tid = 0;
             futex_wake(p, p->clear_child_tid, 1);
         }
         p->clear_child_tid = 0;
@@ -1543,14 +1526,11 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         if (e + plen < sizeof p->exe)
             memcpy(p->exe + e, path, plen + 1);
     }
-    p->fs_base = p->gs_base = 0;
-    cpu_set_fs_base(0);
-    cpu_set_gs_base(0);
-    fpu_restore(fpu_clean);
+    arch_thread_exec(p);
     start_user(p, entry, user_rsp);
     r = 0;
     if (p->tracer) {
-        fpu_save(p->fx);                /* the tracer reads the new image's state */
+        arch_thread_sync(p);            /* the tracer reads the new image's state */
         ptrace_exec(p->pid);
     }
 out:
@@ -1562,7 +1542,7 @@ out:
 long proc_execve(const char *upath, char *const uargv[], char *const uenvp[])
 {
     struct proc *p = current;
-    if (!uvm_string_ok(p, (uint64_t)upath, 4096))
+    if (!uvm_string_ok(p, (uint64_t)(unsigned long)upath, 4096))
         return -EFAULT;
     char *path = kstrdup(upath);
     char **argv = 0, **envp = 0;
@@ -1570,8 +1550,8 @@ long proc_execve(const char *upath, char *const uargv[], char *const uenvp[])
     size_t budget = ARG_MAX;
     if (!path)
         return -ENOMEM;
-    if ((r = copy_strv((uint64_t)uargv, &argv, &budget)) == 0 &&
-        (r = copy_strv((uint64_t)uenvp, &envp, &budget)) == 0)
+    if ((r = copy_strv((uint64_t)(unsigned long)uargv, &argv, &budget)) == 0 &&
+        (r = copy_strv((uint64_t)(unsigned long)uenvp, &envp, &budget)) == 0)
         r = do_exec(p, p->cwd, 0, path, argv, envp);
     kfree(argv);
     kfree(envp);
@@ -1589,8 +1569,8 @@ long proc_execveat(struct path dir, struct inode *ip, const char *kpath, char *c
     size_t budget = ARG_MAX;
     if (!path)
         return -ENOMEM;
-    if ((r = copy_strv((uint64_t)uargv, &argv, &budget)) == 0 &&
-        (r = copy_strv((uint64_t)uenvp, &envp, &budget)) == 0)
+    if ((r = copy_strv((uint64_t)(unsigned long)uargv, &argv, &budget)) == 0 &&
+        (r = copy_strv((uint64_t)(unsigned long)uenvp, &envp, &budget)) == 0)
         r = do_exec(p, dir, ip, path, argv, envp);
     kfree(argv);
     kfree(envp);

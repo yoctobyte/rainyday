@@ -3,3 +3,5 @@
 # PC's disk and network cards. Also the first proof that units switch off.
 ARCH            := x86_64
 CONFIG_VIRTIO   := y
+CONFIG_MMU      := y
+CONFIG_PTRACE   := y

@@ -74,7 +74,7 @@ static int dotted(const char *w)
 
 static void parse_cmdline(char *s)
 {
-    char *w;                            /* (boot.c leaves the arguments only) */
+    char *w;                            /* (the loader's reader leaves the arguments only) */
     while ((w = next_word(&s))) {
         if (strcmp(w, "--") == 0) {
             int n = 0;
@@ -207,6 +207,16 @@ extern uint8_t boot_stack[], boot_stack_top[];
 #define STACK_PAINT 0x5Au
 #define STACK_GUARD 4096
 
+/* free memory, in MiB (a PC) or KiB (a microcontroller) */
+static void print_free(const char *when)
+{
+    uint64_t b = frames_free() * PAGE_SIZE;
+    if (b >= (16ULL << 20))
+        kprintf("gibux: %llu MiB free%s\n", b >> 20, when);
+    else
+        kprintf("gibux: %llu KiB free%s\n", b >> 10, when);
+}
+
 static void boot_stack_paint(void)
 {
     uint8_t here;
@@ -241,9 +251,9 @@ void kmain(uint64_t info_phys, uint64_t magic)
     bkl_lock();                         /* the boot CPU runs the kernel */
 
     /* free memory: past the kernel image, around the modules */
-    pmm_init((uint64_t)_end - KERNEL_VMA);          /* (and not the modules) */
+    pmm_init((uint64_t)(unsigned long)_end - KERNEL_VMA);          /* (and not the modules) */
     uvm_init();
-    kprintf("gibux: %llu MiB free\n", frames_free() * PAGE_SIZE >> 20);
+    print_free("");
 
     static char cmdline[sizeof boot.cmdline];
     memcpy(cmdline, boot.cmdline, sizeof cmdline);
@@ -269,7 +279,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     mount_init();
     make_dev();
     procfs_init();
-    kprintf("gibux: %llu MiB free after the initramfs\n", frames_free() * PAGE_SIZE >> 20);
+    print_free(" after the initramfs");
 
     boot_epoch = rtc_epoch();
     arch_init_clock();

@@ -15,22 +15,28 @@ static uint64_t total_count;
 /* users of each frame: a frame shared between a file and the programs
    running it (or parent and child) goes back to the free list with its
    last user */
-static uint16_t refs[DIRECT_MAP_SIZE / PAGE_SIZE];
+#define NFRAMES (RAM_SIZE / PAGE_SIZE)    /* RAM_BASE..+RAM_SIZE: what the arch has */
+static uint16_t refs[NFRAMES];
 
 /* the frames that are RAM this allocator was given; anything else (a
    framebuffer or other device memory mapped into a process) is never
    counted or freed, so every path that drops a mapping is safe for it */
-static uint8_t ram[DIRECT_MAP_SIZE / PAGE_SIZE / 8];
+static uint8_t ram[NFRAMES / 8];
+
+static uint64_t fi(uint64_t pa)         /* the frame's index */
+{
+    return (pa - RAM_BASE) / PAGE_SIZE;
+}
 
 static int is_ram(uint64_t pa)
 {
-    uint64_t i = pa / PAGE_SIZE;
-    return pa < DIRECT_MAP_SIZE && (ram[i / 8] >> (i % 8) & 1);
+    uint64_t i = fi(pa);
+    return pa - RAM_BASE < RAM_SIZE && (ram[i / 8] >> (i % 8) & 1);
 }
 
 static void give(uint64_t pa)           /* a RAM frame joins the allocator */
 {
-    uint64_t i = pa / PAGE_SIZE;
+    uint64_t i = fi(pa);
     ram[i / 8] |= (uint8_t)(1 << (i % 8));
     frame_free(pa);
 }
@@ -38,19 +44,19 @@ static void give(uint64_t pa)           /* a RAM frame joins the allocator */
 void frame_ref(uint64_t pa)
 {
     if (is_ram(pa))
-        refs[pa / PAGE_SIZE]++;
+        refs[fi(pa)]++;
 }
 
 int frame_refs(uint64_t pa)
 {
-    return is_ram(pa) ? refs[pa / PAGE_SIZE] : 1;
+    return is_ram(pa) ? refs[fi(pa)] : 1;
 }
 
 void frame_free(uint64_t pa)
 {
     if (!is_ram(pa))
         return;
-    uint16_t *r = &refs[pa / PAGE_SIZE];
+    uint16_t *r = &refs[fi(pa)];
     if (*r > 1) {
         (*r)--;
         return;
@@ -70,7 +76,7 @@ uint64_t frame_alloc(void)
     free_list = f->next;
     free_count--;
     memset(f, 0, PAGE_SIZE);
-    refs[V2P(f) / PAGE_SIZE] = 1;
+    refs[fi(V2P(f))] = 1;
     return V2P(f);
 }
 
@@ -80,16 +86,16 @@ uint64_t frame_alloc(void)
    so a search of all memory and one walk of the free list will do. */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
 {
-    uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1, nframes = DIRECT_MAP_SIZE / PAGE_SIZE;
+    uint64_t step = align > PAGE_SIZE ? align / PAGE_SIZE : 1, nframes = NFRAMES;
     for (uint64_t first = step; first + n <= nframes; first += step) {
         uint64_t i = 0;
-        while (i < n && is_ram((first + i) * PAGE_SIZE) && refs[first + i] == 0)
+        while (i < n && is_ram(RAM_BASE + (first + i) * PAGE_SIZE) && refs[first + i] == 0)
             i++;
         if (i < n) {                    /* (the next start past the one in use) */
             first = (first + i) / step * step;
             continue;
         }
-        uint64_t lo = first * PAGE_SIZE, hi = lo + n * PAGE_SIZE;
+        uint64_t lo = RAM_BASE + first * PAGE_SIZE, hi = lo + n * PAGE_SIZE;
         for (struct free_frame **pp = &free_list; *pp;) {
             uint64_t pa = V2P(*pp);
             if (pa >= lo && pa < hi)
@@ -99,7 +105,7 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
         }
         free_count -= n;
         for (uint64_t pa = lo; pa < hi; pa += PAGE_SIZE)
-            refs[pa / PAGE_SIZE] = 1;
+            refs[fi(pa)] = 1;
         memset(P2V(lo), 0, n * PAGE_SIZE);
         return lo;
     }
@@ -121,6 +127,8 @@ void pmm_release(uint64_t lo, uint64_t hi)
     lo = PAGE_ROUND_UP(lo);
     hi = PAGE_ROUND_DOWN(hi);
     for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE) {
+        if (pa - PAGE_SIZE - RAM_BASE >= RAM_SIZE)
+            continue;                   /* (not RAM: a module in flash) */
         give(pa - PAGE_SIZE);
         total_count++;
     }
@@ -144,8 +152,9 @@ void pmm_init(uint64_t first_free)
             uint64_t hi = PAGE_ROUND_DOWN(e->addr + e->len);
             if (lo < first_free)
                 lo = first_free;
-            if (hi > DIRECT_MAP_SIZE)
-                hi = DIRECT_MAP_SIZE;
+            lo = lo > RAM_BASE ? lo : RAM_BASE;
+            if (hi > RAM_BASE + RAM_SIZE)
+                hi = RAM_BASE + RAM_SIZE;
             /* push high to low, so allocation hands out low frames first;
                the modules stay (wherever the loader put them: under PVH,
                near the top) until pmm_release */

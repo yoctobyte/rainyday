@@ -717,7 +717,7 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
         return 0;
     if (m->controllen > 4096 || !uvm_range_ok(current, m->control, m->controllen))
         return -EFAULT;
-    const uint8_t *c = (const uint8_t *)m->control;
+    const uint8_t *c = (const uint8_t *)(unsigned long)m->control;
     for (uint64_t at = 0; at + 16 <= m->controllen;) {
         uint64_t len;
         int32_t level, type;
@@ -776,7 +776,7 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
     if (k < r->n)
         m->flags |= MSG_CTRUNC_K;
     if (k) {
-        uint8_t *c = (uint8_t *)m->control;
+        uint8_t *c = (uint8_t *)(unsigned long)m->control;
         uint64_t len = 16 + 4 * (uint64_t)k;
         int32_t level = SOL_SOCKET_K, type = SCM_RIGHTS_K;
         memcpy(c, &len, 8);
@@ -802,7 +802,7 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
     struct msghdr_k *m = (struct msghdr_k *)msg;
     if (m->iovlen > 64 || !uvm_range_ok(current, m->iov, m->iovlen * 16))
         return -EFAULT;
-    const uint64_t *iov = (const uint64_t *)m->iov;
+    const uint64_t *iov = (const uint64_t *)(unsigned long)m->iov;
     uint64_t total = 0;
     for (uint64_t i = 0; i < m->iovlen; i++)
         total += iov[i * 2 + 1];
@@ -842,23 +842,23 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
                 r = -EFAULT;
                 break;
             }
-            memcpy((void *)iov[i * 2], tmp + off, k);
+            memcpy((void *)(unsigned long)iov[i * 2], tmp + off, k);
             off += k;
         }
         if (r >= 0 && m->name && s->domain == AF_UNIX) {
             if (m->namelen >= 2 && uvm_range_ok(current, m->name, 2))
-                *(uint16_t *)m->name = AF_UNIX;
+                *(uint16_t *)(unsigned long)m->name = AF_UNIX;
             m->namelen = 2;
         } else if (r >= 0 && m->name && s->domain == AF_NETLINK) {
             uint32_t sa[3] = { AF_NETLINK, 0, 0 };
             uint32_t k = m->namelen < 12 ? m->namelen : 12;
             if (uvm_range_ok(current, m->name, k))
-                memcpy((void *)m->name, sa, k);
+                memcpy((void *)(unsigned long)m->name, sa, k);
             m->namelen = 12;
         } else if (r >= 0 && m->name && s->domain == AF_PACKET) {
             uint32_t room = m->namelen < 20 ? m->namelen : 20;
             if (uvm_range_ok(current, m->name, room))
-                m->namelen = packet_name(&from, (void *)m->name, room);
+                m->namelen = packet_name(&from, (void *)(unsigned long)m->name, room);
         } else if (r >= 0 && m->name) {
             uint32_t len = m->namelen;
             struct sockaddr_in_k sa;
@@ -868,7 +868,7 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             sa.addr = htonl(src);
             uint32_t k = len < sizeof sa ? len : (uint32_t)sizeof sa;
             if (uvm_range_ok(current, m->name, k))
-                memcpy((void *)m->name, &sa, k);
+                memcpy((void *)(unsigned long)m->name, &sa, k);
             m->namelen = sizeof sa;
         }
         uint64_t room = m->controllen;
@@ -879,7 +879,7 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
             /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
             if (room >= 40 && uvm_range_ok(current, m->control, 40)) {
-                uint8_t *c = (uint8_t *)m->control;
+                uint8_t *c = (uint8_t *)(unsigned long)m->control;
                 memset(c, 0, 40);
                 *(uint64_t *)c = 36;
                 *(int32_t *)(c + 8) = 263;          /* SOL_PACKET */
@@ -906,7 +906,7 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
                 kfree(tmp);
                 return -EFAULT;
             }
-            memcpy(tmp + off, (void *)iov[i * 2], k);
+            memcpy(tmp + off, (void *)(unsigned long)iov[i * 2], k);
             off += k;
         }
         /* sys_sendto takes user pointers; tmp is kernel memory, so go direct */

@@ -137,7 +137,7 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
     struct flock_k *fl = (struct flock_k *)arg;
     int ofd = cmd >= 36;
     int family = ofd ? OFD : POSIX;
-    uint64_t owner = ofd ? (uint64_t)f : (uint64_t)current->tgid;
+    uint64_t owner = ofd ? (uint64_t)(unsigned long)f : (uint64_t)current->tgid;
     if (ofd && fl->pid != 0)
         return -EINVAL;
     int64_t base;
@@ -198,8 +198,8 @@ long lock_flock(struct file *f, int op)
         return -EINVAL;
     /* changing a lock's kind is not atomic on Linux either: drop, then take */
     if (type != F_UNLCK)
-        carve(f->inode, FLOCK, (uint64_t)f, 0, INT64_MAX);
-    return set_lock(f->inode, FLOCK, (uint64_t)f, type, 0, INT64_MAX, !(op & 4));
+        carve(f->inode, FLOCK, (uint64_t)(unsigned long)f, 0, INT64_MAX);
+    return set_lock(f->inode, FLOCK, (uint64_t)(unsigned long)f, type, 0, INT64_MAX, !(op & 4));
 }
 
 /* a process closed a descriptor for ip: its POSIX locks on ip go */
@@ -215,8 +215,8 @@ void lock_close_fd(struct file *f)
 void lock_close_file(struct file *f)
 {
     if (f->inode && locks) {
-        carve(f->inode, OFD, (uint64_t)f, 0, UINT64_MAX);
-        carve(f->inode, FLOCK, (uint64_t)f, 0, UINT64_MAX);
+        carve(f->inode, OFD, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
+        carve(f->inode, FLOCK, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
         wakeup(&lock_chan);
     }
 }

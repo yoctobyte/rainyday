@@ -622,7 +622,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
             fit = n;
         if (!uvm_range_ok(current, c->buf, (uint64_t)fit * sizeof(struct ifreq_k)))
             return -EFAULT;
-        struct ifreq_k *r = (struct ifreq_k *)c->buf;
+        struct ifreq_k *r = (struct ifreq_k *)(unsigned long)c->buf;
         int k = 0;                      /* the interfaces with an address */
         if (netif.lo_addr && k < fit) {
             memset(&r[k], 0, sizeof r[k]);

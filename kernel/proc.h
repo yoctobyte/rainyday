@@ -6,6 +6,7 @@
 #include "config.h"
 #include <stddef.h>
 #include "fs.h"
+#include "asm/thread.h"
 
 struct ns;
 
@@ -165,7 +166,7 @@ struct proc {
     int pt_resume, pt_data;     /* the tracer's go, and the signal it lets through */
     int pt_sig, pt_si_set;      /* a signal-delivery-stop's signal; SETSIGINFO done */
     struct ksiginfo pt_si;      /* and its siginfo */
-    uint64_t orig_rax;          /* the syscall number (-1: not in one) */
+    uint64_t orig_nr;           /* the syscall number (-1: not in one) */
     uint64_t pt_args[1];
     uint64_t pt_dr[8];          /* the debug registers, as PEEKUSER sees them */
     int pgid, sid;
@@ -178,8 +179,7 @@ struct proc {
     uint64_t kstack_top;
     uint64_t ctx;               /* saved kernel rsp while switched out (swtch) */
     struct trapframe *tf;       /* the user frame at the top of the kernel stack */
-    uint8_t *fx;                /* 512-byte FXSAVE area (16-aligned), in the kstack block */
-    uint64_t fs_base, gs_base;
+    struct thread_arch arch;    /* the arch's per-thread state (FPU, TLS) */
     void *chan;                 /* what a sleeping process waits for */
     uint64_t wake_tick;         /* timed sleep: wake at this tick (0: no timeout) */
     long sys_nr;                /* the syscall being run, for restarts */
@@ -383,10 +383,12 @@ void ptimer_tick(void);
 #define PTS_SYSCALL_EXIT   4
 #define PTS_EVENT          5
 struct trapframe;
-long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data);
 long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long riov, uint64_t rcnt,
                     uint64_t flags, int write);
-int ptrace_may_access(struct proc *q);
+int ptrace_may_access(struct proc *q);         /* (procvm.c) */
+int ptrace_may_attach(struct proc *q);
+#ifdef CONFIG_PTRACE
+long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data);
 void ptrace_notify(struct proc *p, int code, int status);
 int ptrace_stop(int kind, int status);
 int ptrace_event(int event, uint64_t msg);
@@ -398,6 +400,26 @@ void ptrace_user_return(struct trapframe *tf);
 int ptrace_fork(struct proc *p, struct proc *c, uint64_t flags);
 void ptrace_exit(struct proc *p, int wstatus);
 void ptrace_exec(int old_tid);
+#else
+/* no ptrace: nothing is ever traced, so these are never reached with a
+   tracer; ptrace(2) is not there */
+static inline long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
+{
+    (void)req; (void)pid; (void)addr; (void)data;
+    return -38;                         /* ENOSYS */
+}
+static inline void ptrace_notify(struct proc *p, int code, int status) { (void)p; (void)code; (void)status; }
+static inline int ptrace_stop(int kind, int status) { (void)kind; (void)status; return 0; }
+static inline int ptrace_event(int event, uint64_t msg) { (void)event; (void)msg; return 0; }
+static inline int ptrace_signal(int sig) { return sig; }
+static inline void ptrace_group_stop(int sig) { (void)sig; }
+static inline int ptrace_syscall_enter(struct trapframe *tf) { (void)tf; return 0; }
+static inline void ptrace_syscall_exit(struct trapframe *tf) { (void)tf; }
+static inline void ptrace_user_return(struct trapframe *tf) { (void)tf; }
+static inline int ptrace_fork(struct proc *p, struct proc *c, uint64_t flags) { (void)p; (void)c; (void)flags; return 0; }
+static inline void ptrace_exit(struct proc *p, int wstatus) { (void)p; (void)wstatus; }
+static inline void ptrace_exec(int old_tid) { (void)old_tid; }
+#endif
 /* seccomp.c */
 struct sfilter;
 #ifdef CONFIG_SECCOMP
@@ -497,7 +519,20 @@ int signal_wanted(struct proc *p, int sig);   /* not ignored, not blocked */    
 void signal_deliver(struct trapframe *tf);   /* on the way back to user mode */
 long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size);
 long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t size);
-long sys_rt_sigreturn(struct trapframe *tf);
+long sys_rt_sigreturn(struct trapframe *tf);        /* (the arch's signal.c) */
+/* what a signal frame's uc_stack shows: the alternate stack before the
+   signal (SS_AUTODISARM may take it away) */
+struct sig_stack {
+    uint64_t sp, size;
+    int32_t flags;
+};
+/* the arch's signal.c: the frame for a handler on the user stack below sp
+   (16-aligned or less), the frame pointed at the handler; mask: what
+   sigreturn restores */
+void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
+                       uint64_t sp, const struct sig_stack *uss, uint64_t mask);
+long signal_set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp);
+void signal_set_blocked(struct proc *p, uint64_t mask);     /* (never SIGKILL, SIGSTOP) */
 long sys_kill(int pid, int sig);
 int signal_init_drops(struct proc *t, int sig);  /* an init's: drop sig */
 

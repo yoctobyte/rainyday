@@ -1,0 +1,28 @@
+# Gibux Xtensa (ESP32-S3): its own files and how each toolchain builds it.
+# The image is an ESP-IDF app: the stock 2nd-stage bootloader loads it
+# (esp32s3.ld says where; ticket 0014).
+ARCH_SRCS := arch/xtensa/vectors.S arch/xtensa/entry.S arch/xtensa/start.c arch/xtensa/uart.c \
+        arch/xtensa/clock.c arch/xtensa/irq.c arch/xtensa/setup.c arch/xtensa/rtc.c arch/xtensa/thread.c arch/xtensa/signal.c \
+        arch/xtensa/boot.c arch/xtensa/cpuinfo.c arch/xtensa/initramfs.S mm/nommu.c
+
+# the initramfs goes into the image (INITRAMFS=file.cpio)
+INITRAMFS ?=
+$(BUILD)/arch/xtensa/initramfs.o: $(INITRAMFS)
+$(BUILD)/arch/xtensa/initramfs.o: EXTRA_FLAGS = $(if $(INITRAMFS),-DINITRAMFS_FILE='"$(abspath $(INITRAMFS))"')
+
+XTENSA_CC ?= $(firstword $(wildcard $(HOME)/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc))
+
+ifeq ($(TOOLCHAIN),gcc)
+# -mlongcalls: code in flash calls code in IRAM (and back), farther than CALLn
+# reaches; -mtext-section-literals: a function's literals go with it, so IRAM
+# code keeps them in IRAM
+CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-stack-protector \
+           -mlongcalls -mtext-section-literals -fno-builtin -g $(INCLUDES)
+COMPILE  = $(XTENSA_CC) $(CFLAGS) $(EXTRA_FLAGS) -c $< -o $@
+LINK     = $(XTENSA_CC) -nostdlib -static -Wl,--gc-sections -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) -lgcc
+LINK_DEPS := arch/xtensa/esp32s3.ld
+else
+COMPILE  = $(PXX) --target=xtensa --emit-obj --freestanding $(INCLUDES) $< $@
+LINK     = $(XTENSA_CC) -nostdlib -static -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) -lgcc
+LINK_DEPS := arch/xtensa/esp32s3.ld
+endif

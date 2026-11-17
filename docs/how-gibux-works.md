@@ -88,7 +88,7 @@ Start with `kernel/Makefile` and `kernel/config/`.
 
 ## 3. Boot: from the loader to `/init`
 
-Files: `arch/x86_64/boot.S`, `main.c`, `boot.c`, `arch/x86_64/setup.c`.
+Files: `arch/x86_64/boot.S`, `main.c`, `arch/x86_64/multiboot.c`, `arch/x86_64/setup.c`.
 
 **Entry.** One image answers three loaders: Multiboot 1, Multiboot 2 (GRUB;
 it can also ask for a 32 bpp framebuffer) and PVH (QEMU's `-kernel`,

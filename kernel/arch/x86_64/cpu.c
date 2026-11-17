@@ -199,7 +199,7 @@ void trap(struct trapframe *tf)
         ticks_catch_up();
     }
     if (user && current) {
-        current->orig_rax = (uint64_t)-1;      /* not a syscall */
+        current->orig_nr = (uint64_t)-1;      /* not a syscall */
     }
     if (tf->vector >= 32 && tf->vector < 48) {
         irq_handle((int)tf->vector - 32, user);

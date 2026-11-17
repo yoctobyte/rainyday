@@ -2,9 +2,9 @@
    struct bootinfo before free memory (where the loader left it) is handed
    out. */
 #include <stdint.h>
-#include "multiboot.h"
-#include "mm.h"
-#include "lib/string.h"
+#include "../../multiboot.h"
+#include "../../mm.h"
+#include "../../lib/string.h"
 
 struct bootinfo boot;
 

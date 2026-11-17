@@ -10,13 +10,13 @@
 #define PAGE_ROUND_DOWN(a) ((a) & ~(PAGE_SIZE - 1))
 #define PAGE_ROUND_UP(a)   (((a) + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1))
 
-#define P2V(pa) ((void *)((uint64_t)(pa) + DIRECT_MAP))
-#define V2P(va) ((uint64_t)(va) - DIRECT_MAP)
+#define P2V(pa) ((void *)(unsigned long)((uint64_t)(pa) + DIRECT_MAP))
+#define V2P(va) ((uint64_t)(unsigned long)(va) - DIRECT_MAP)
 /* the physical address of something in the kernel image (its data and
    bss: physically contiguous, for devices' DMA) */
 static inline uint64_t image_phys(const void *p)
 {
-    return (uint64_t)p - KERNEL_VMA;
+    return (uint64_t)(unsigned long)p - KERNEL_VMA;
 }
 
 /* Physical frames. pmm_init is given the first free physical address (past

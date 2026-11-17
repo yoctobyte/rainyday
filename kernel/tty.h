@@ -3,6 +3,7 @@
 #define GIBUX_TTY_H
 
 #include <stdint.h>
+#include "config.h"
 
 /* struct termios as the kernel's TCGETS sees it (36 bytes) */
 struct ktermios {
@@ -11,7 +12,7 @@ struct ktermios {
     uint8_t c_cc[19];
 };
 
-#define TTY_RING 4096
+#define TTY_RING CONFIG_TTY_RING        /* the profile's size (Makefile default 4096) */
 #define TTY_EOF  0x100                  /* a ^D in the input ring */
 #define NPTY     32
 

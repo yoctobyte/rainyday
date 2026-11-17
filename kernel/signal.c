@@ -1,9 +1,7 @@
-/* Gibux: signals. Linux x86-64 delivery: a struct rt_sigframe on the user
-   stack (return address = the program's sa_restorer, a ucontext with the
-   interrupted registers and signal mask, a siginfo) and the x87/SSE state
-   (FXSAVE) below it; rt_sigreturn puts it all back. */
+/* Gibux: signals: sending, the mask, the alternate stack, which signal
+   is delivered and how. The frame a handler is called with is the arch's
+   (arch/<arch>/signal.c, arch_signal_frame and rt_sigreturn). */
 #include <stdint.h>
-#include "asm/fpu.h"
 #include "proc.h"
 #include "ns.h"
 #include "fs.h"
@@ -12,55 +10,17 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
+#include "asm/unistd.h"
 #include "asm/layout.h"
 
 
 #define UNBLOCKABLE (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
 
-struct sigcontext_k {
-    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
-    uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, eflags;
-    uint16_t cs, gs, fs, ss;
-    uint64_t err, trapno, oldmask, cr2;
-    uint64_t fpstate;
-    uint64_t reserved[8];
-};
-
-struct ucontext_k {
-    uint64_t uc_flags, uc_link;
-    uint64_t ss_sp;
-    int32_t ss_flags, pad;
-    uint64_t ss_size;
-    struct sigcontext_k mc;
-    uint64_t sigmask;
-};
-
-struct siginfo_k {
-    int32_t si_signo, si_errno, si_code, pad;
-    int32_t si_pid, si_uid;
-    uint8_t rest[104];
-};
-
 static uint32_t altstack_flags(struct proc *p, uint64_t sp);
-static long set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp);
 #define SS_ONSTACK    1
 #define SS_DISABLE    2
 #define SS_AUTODISARM (1u << 31)
 #define MINSIGSTKSZ   2048
-
-#define UC_FP_XSTATE         1
-#define UC_SIGCONTEXT_SS     2
-#define UC_STRICT_RESTORE_SS 4
-
-struct rt_sigframe {
-    uint64_t pretcode;
-    struct ucontext_k uc;
-    struct siginfo_k info;
-};
-
-_Static_assert(sizeof(struct sigcontext_k) == 256, "sigcontext");
-_Static_assert(sizeof(struct ucontext_k) == 304, "ucontext");
-_Static_assert(sizeof(struct siginfo_k) == 128, "siginfo");
 
 #define STOPSIGS (SIGBIT(SIGSTOP) | SIGBIT(SIGTSTP) | SIGBIT(SIGTTIN) | SIGBIT(SIGTTOU))
 
@@ -316,8 +276,8 @@ static int lowest(uint64_t set)
 static int restartable(long nr)
 {
     switch (nr) {
-    case 0: case 1: case 17: case 18: case 19: case 20:    /* read write pread pwrite readv writev */
-    case 61: case 247:                                       /* wait4 waitid */
+    case __NR_read: case __NR_write: case __NR_pread64: case __NR_pwrite64:
+    case __NR_readv: case __NR_writev: case __NR_wait4: case __NR_waitid:
         return 1;
     }
     return 0;
@@ -327,10 +287,8 @@ static int restartable(long nr)
    a syscall: as on Linux, the call runs again, as if never interrupted */
 static void restart_quietly(struct proc *p, struct trapframe *tf)
 {
-    if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR && restartable(p->sys_nr)) {
-        tf->rax = (uint64_t)p->sys_nr;
-        tf->rip -= 2;
-    }
+    if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR && restartable(p->sys_nr))
+        tf_syscall_again(tf, p->sys_nr);
 }
 
 void signal_deliver(struct trapframe *tf)
@@ -369,10 +327,8 @@ void signal_deliver(struct trapframe *tf)
             if (sig != SIGKILL && (SIGBIT(sig) & STOPSIGS)) {
                 /* stop here; a syscall the stop interrupted runs again on
                    SIGCONT, as if nothing happened */
-                if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR) {
-                    tf->rax = (uint64_t)p->sys_nr;
-                    tf->rip -= 2;
-                }
+                if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR)
+                    tf_syscall_again(tf, p->sys_nr);
                 if (p->tracer) {        /* a traced group stop: the tracer resumes it */
                     ptrace_group_stop(sig);
                     continue;
@@ -395,91 +351,34 @@ void signal_deliver(struct trapframe *tf)
         }
 
         /* a syscall interrupted by this signal: restart it, or report EINTR */
-        if (tf->vector == SYSCALL_VECTOR && (long)tf->rax == -EINTR &&
-            (a->flags & SA_RESTART) && restartable(p->sys_nr)) {
-            tf->rax = (uint64_t)p->sys_nr;
-            tf->rip -= 2;               /* the syscall instruction again */
-        }
+        if (tf_in_syscall(tf) && (long)tf_ret(tf) == -EINTR &&
+            (a->flags & SA_RESTART) && restartable(p->sys_nr))
+            tf_syscall_again(tf, p->sys_nr);
 
         /* the alternate stack, if the handler wants it and the thread is
            not on it already; what uc_stack shows is the setting before
            SS_AUTODISARM takes it away */
-        uint64_t sp = tf->rsp - 128;            /* the red zone */
-        uint64_t uss_sp = p->ss_sp, uss_size = p->ss_size;
-        int32_t uss_flags = (int32_t)(altstack_flags(p, tf->rsp) | p->ss_flags);
-        if ((a->flags & SA_ONSTACK) && altstack_flags(p, tf->rsp) == 0) {
+        uint64_t usp = tf_sp(tf);
+        uint64_t sp = usp - USER_RED_ZONE;
+        struct sig_stack uss = { p->ss_sp, p->ss_size, (int32_t)(altstack_flags(p, usp) | p->ss_flags) };
+        if ((a->flags & SA_ONSTACK) && altstack_flags(p, usp) == 0) {
             sp = p->ss_sp + p->ss_size;
             if (p->ss_flags & SS_AUTODISARM) {
                 p->ss_sp = p->ss_size = 0;      /* until sigreturn puts it back */
                 p->ss_flags = 0;
             }
         }
-        uint64_t top = sp;              /* the frame goes below this */
-        /* the FPU state: XSAVE's area and FP_XSTATE_MAGIC2 after it, or
-           FXSAVE's 512 bytes */
-        sp = (sp - (fpu_xfeatures ? fpu_size + 4 : 512)) & ~63UL;
-        uint64_t fp = sp;
-        sp -= sizeof(struct rt_sigframe);
-        sp = (sp & ~15UL) - 8;          /* as if called: rsp + 8 is 16-aligned */
-        if (!uvm_range_ok(p, sp, top - sp)) {
-            kprintf("gibux: pid %d: no stack for signal %d\n", p->pid, sig);
-            proc_kill_self(SIGSEGV);
-        }
-        fpu_save(p->fx);                /* (the area is free while the process runs) */
-        memcpy((void *)fp, p->fx, fpu_size);
-        uint8_t *sw = (uint8_t *)fp + 464;  /* FXSAVE's software bytes: Linux's _fpx_sw_bytes */
-        memset(sw, 0, 48);
-        if (fpu_xfeatures) {
-            uint32_t w[2] = { FP_XSTATE_MAGIC1, fpu_size + 4 };
-            memcpy(sw, w, 8);
-            memcpy(sw + 8, &fpu_xfeatures, 8);
-            memcpy(sw + 16, &fpu_size, 4);
-            uint32_t m2 = FP_XSTATE_MAGIC2;
-            memcpy((uint8_t *)fp + fpu_size, &m2, 4);
-        }
-
-        struct rt_sigframe *f = (struct rt_sigframe *)sp;
-        memset(f, 0, sizeof *f);
-        f->pretcode = a->restorer;
-        struct sigcontext_k *mc = &f->uc.mc;
-        mc->r8 = tf->r8;   mc->r9 = tf->r9;   mc->r10 = tf->r10; mc->r11 = tf->r11;
-        mc->r12 = tf->r12; mc->r13 = tf->r13; mc->r14 = tf->r14; mc->r15 = tf->r15;
-        mc->rdi = tf->rdi; mc->rsi = tf->rsi; mc->rbp = tf->rbp; mc->rbx = tf->rbx;
-        mc->rdx = tf->rdx; mc->rax = tf->rax; mc->rcx = tf->rcx; mc->rsp = tf->rsp;
-        mc->rip = tf->rip; mc->eflags = tf->rflags;
-        mc->cs = USER_CS;
-        mc->ss = USER_DS;
-        mc->trapno = tf->vector < 32 ? tf->vector : 0;
-        mc->err = tf->vector < 32 ? tf->error : 0;
         /* after sigsuspend, the mask to go back to is the one it replaced */
         uint64_t back = p->has_saved_mask ? p->saved_mask : p->sig_blocked;
         p->has_saved_mask = 0;
-        mc->oldmask = back;
-        mc->fpstate = fp;
-        f->uc.uc_flags = UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | (fpu_xfeatures ? UC_FP_XSTATE : 0);
-        f->uc.ss_sp = uss_sp;
-        f->uc.ss_size = uss_size;
-        f->uc.ss_flags = uss_flags;
-        f->uc.sigmask = back;
-        siginfo_out(sig, &p->siginfo[sig], &f->info);
+        arch_signal_frame(p, tf, sig, a, sp, &uss, back);
 
-        uint64_t handler = a->handler;
         p->sig_blocked |= a->mask;
         if (!(a->flags & SA_NODEFER))
             p->sig_blocked |= SIGBIT(sig);
         p->sig_blocked &= ~UNBLOCKABLE;
         if (a->flags & SA_RESETHAND)
             memset(a, 0, sizeof *a);
-
-        tf->rdi = (uint64_t)sig;
-        tf->rsi = (uint64_t)&f->info;
-        tf->rdx = (uint64_t)&f->uc;
-        tf->rax = 0;
-        tf->rip = handler;
-        tf->rsp = sp;
-        tf->rflags &= ~(uint64_t)(0x400 | 0x100);   /* DF, TF */
-        tf->vector = 0;                 /* not a syscall return any more */
-        fpu_restore(fpu_clean);         /* the handler starts with a clean FPU */
         return;                         /* one at a time; the rest after sigreturn */
     }
 }
@@ -495,7 +394,12 @@ static uint32_t altstack_flags(struct proc *p, uint64_t sp)
     return sp > p->ss_sp && sp - p->ss_sp <= p->ss_size ? SS_ONSTACK : 0;
 }
 
-static long set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp)
+void signal_set_blocked(struct proc *p, uint64_t mask)
+{
+    p->sig_blocked = mask & ~UNBLOCKABLE;
+}
+
+long signal_set_altstack(struct proc *p, uint64_t ss_sp, uint64_t size, uint32_t flags, uint64_t sp)
 {
     if (altstack_flags(p, sp) == SS_ONSTACK)
         return -EPERM;
@@ -523,14 +427,14 @@ struct stack_k {
 long sys_sigaltstack(unsigned long uss, unsigned long uoss)
 {
     struct proc *p = current;
-    uint64_t sp = p->tf->rsp;
+    uint64_t sp = tf_sp(p->tf);
     struct stack_k old = { p->ss_sp, (int32_t)(altstack_flags(p, sp) | p->ss_flags), 0, p->ss_size };
     if (uss) {
         if (!uvm_range_ok(p, uss, sizeof(struct stack_k)))
             return -EFAULT;
         struct stack_k ss;
         memcpy(&ss, (const void *)uss, sizeof ss);
-        long r = set_altstack(p, ss.sp, ss.size, (uint32_t)ss.flags, sp);
+        long r = signal_set_altstack(p, ss.sp, ss.size, (uint32_t)ss.flags, sp);
         if (r < 0)
             return r;
     }
@@ -540,68 +444,6 @@ long sys_sigaltstack(unsigned long uss, unsigned long uoss)
         memcpy((void *)uoss, &old, sizeof old);
     }
     return 0;
-}
-
-/* the most a signal's frame takes (AT_MINSIGSTKSZ): the red zone, the
-   x87/SSE state and its alignment, the frame, the call's alignment */
-uint64_t signal_frame_size(void)
-{
-    return 128 + (fpu_xfeatures ? fpu_size + 4 : 512) + 64 + sizeof(struct rt_sigframe) + 16;
-}
-
-long sys_rt_sigreturn(struct trapframe *tf)
-{
-    struct proc *p = current;
-    uint64_t ucva = tf->rsp;            /* the handler's ret popped pretcode */
-    if (!uvm_range_ok(p, ucva, sizeof(struct ucontext_k)))
-        proc_kill_self(SIGSEGV);
-    struct ucontext_k *uc = (struct ucontext_k *)ucva;
-    struct sigcontext_k *mc = &uc->mc;
-    tf->r8 = mc->r8;   tf->r9 = mc->r9;   tf->r10 = mc->r10; tf->r11 = mc->r11;
-    tf->r12 = mc->r12; tf->r13 = mc->r13; tf->r14 = mc->r14; tf->r15 = mc->r15;
-    tf->rdi = mc->rdi; tf->rsi = mc->rsi; tf->rbp = mc->rbp; tf->rbx = mc->rbx;
-    tf->rdx = mc->rdx; tf->rax = mc->rax; tf->rcx = mc->rcx; tf->rsp = mc->rsp;
-    tf->rip = mc->rip;
-    tf->rflags = (mc->eflags & 0x40DD5) | 0x202;   /* arithmetic flags, TF, DF, AC; IF on */
-    tf->cs = USER_CS;
-    tf->ss = USER_DS;
-    p->sig_blocked = uc->sigmask & ~UNBLOCKABLE;
-    set_altstack(p, uc->ss_sp, uc->ss_size, (uint32_t)uc->ss_flags, tf->rsp);   /* errors ignored */
-    if (mc->fpstate) {
-        /* the frame's FPU state, through the process's own area: an XSAVE
-           image when the magic numbers say so, else FXSAVE's (and the rest
-           starts clean) */
-        uint64_t fp = mc->fpstate;
-        if (!uvm_range_ok(p, fp, 512) || (fp & 15))
-            proc_kill_self(SIGSEGV);
-        uint8_t *a = p->fx;
-        memset(a, 0, fpu_size);
-        memcpy(a, (const void *)fp, 512);
-        if (fpu_xfeatures) {
-            uint32_t magic1, ext, xsize, magic2 = 0;
-            uint64_t xf;
-            memcpy(&magic1, a + 464, 4);
-            memcpy(&ext, a + 468, 4);
-            memcpy(&xf, a + 472, 8);
-            memcpy(&xsize, a + 480, 4);
-            int x = magic1 == FP_XSTATE_MAGIC1 && xsize >= 576 && xsize <= fpu_size &&
-                    ext == xsize + 4 && uvm_range_ok(p, fp, ext);
-            if (x)
-                memcpy(&magic2, (const void *)(fp + xsize), 4);
-            uint64_t bv = 3;            /* x87 and SSE from FXSAVE's part */
-            if (x && magic2 == FP_XSTATE_MAGIC2) {
-                memcpy(a + 512, (const void *)(fp + 512), xsize - 512);
-                memcpy(&bv, a + 512, 8);
-                bv &= xf;
-            }
-            memset(a + 512, 0, 8);
-            memcpy(a + 512, &bv, 8);
-        }
-        fpu_sanitize(a);
-        fpu_restore(a);
-    }
-    tf->vector = 0;
-    return (long)tf->rax;               /* entry.S stores this into rax: unchanged */
 }
 
 long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t size)

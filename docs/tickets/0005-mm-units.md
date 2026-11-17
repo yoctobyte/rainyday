@@ -1,6 +1,6 @@
 # 0005 Memory management as two units
 
-State: in progress (the MMU side split out; mm/nommu comes with the first no-MMU arch)
+State: in progress (`mm/nommu.c` is there and boots on the ESP32-S3; programs come with 0014)
 
 Split `mm/` into what both share (the page allocator, kmalloc) and two
 alternative units with one interface: `mm/mmu` (today's paging, uvm,
@@ -30,3 +30,13 @@ What `mm/nommu.c` must provide is now exactly the MMU unit's list:
 address-space calls and the page calls above, plus `kpages_*` (contiguous
 frames instead of the vmalloc area). It is written with the first no-MMU
 arch, where it can run; untested kernel code is not added ahead of it.
+
+## Part 3 (2026-11-17, with 0014)
+
+`CONFIG_MMU` is a unit: `mm/uvm.c`, `mm/vmalloc.c` and the ELF loader
+(`elf.c`) with it, `mm/nommu.c` without. Without an MMU every address is a
+bus address: `uvm_access` copies within the target's regions, nothing
+faults, fork's copy and device mappings are refused (vfork and
+`CLONE_VM` are what work), the kernel's large blocks are contiguous
+frames. Programs are loaded by the arch's loader (0014, stage 3);
+`elf_exec` answers `ENOEXEC` until then.

@@ -109,7 +109,7 @@ long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len)
     struct sock_filter_k *f = kmalloc((size_t)n * sizeof *f);
     if (!f)
         return -ENOMEM;
-    memcpy(f, (const void *)prog, (size_t)n * sizeof *f);
+    memcpy(f, (const void *)(unsigned long)prog, (size_t)n * sizeof *f);
     int r = bpf_check(f, n);
     if (r < 0) {
         kfree(f);
