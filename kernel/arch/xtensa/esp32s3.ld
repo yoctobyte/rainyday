@@ -64,6 +64,9 @@ SECTIONS
     *(.rodata .rodata.* .srodata .srodata.*)
     _drom_end = ABSOLUTE(.);
   }
+  /* the user window (window.c) starts at MMU entry 256: code, constants
+     and the initramfs stay below it */
+  ASSERT(_drom_end <= 0x3D000000, "the image reaches the user window (16 MiB)")
 
   /DISCARD/ : { *(.comment) *(.note.*) *(.xt.prop .xt.prop.*) *(.xt.lit .xt.lit.*) *(.xtensa.info) }
 }
