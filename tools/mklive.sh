@@ -176,7 +176,7 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/nilix.tar.gz" HEAD
 {
   echo "The sources of what is on this image."
   echo
-  echo "Nilix: /usr/src/nilix.tar.gz (commit $(git -C "$here/.." rev-parse --short HEAD); Apache-2.0)."
+  echo "Nilix: /usr/src/nilix.tar.gz (commit $(git -C "$here/.." rev-parse --short HEAD); MIT, see LICENSE and NOTICE)."
   echo
   if [[ -x $rumpnic ]]; then
     echo "NetBSD (in /usr/sbin/rumpnic): NetBSD-current 6e3f6e42f352, https://github.com/NetBSD/src,"

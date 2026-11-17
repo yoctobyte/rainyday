@@ -1,7 +1,8 @@
 Nilix
 Copyright 2026 the Nilix authors
 
-Licensed under the Apache License, Version 2.0 (see LICENSE).
+Licensed under the MIT License (see LICENSE); Apache-2.0 until
+2026-11-17. One part keeps its own licence: see ESP-IDF below.
 
 Nilix was written with the Ginux kernel as a reference
 (https://github.com/gmkurtzer/ginux, tag bootable-kernel-final),
@@ -41,6 +42,14 @@ tools/rump-notices.py). Among them, as their advertising clauses ask:
   Wasabi Systems, Inc.
   This product includes software developed for the NetBSD Project. See
   http://www.NetBSD.org/ for information about NetBSD.
+
+ESP-IDF. On the ESP32-S3, the octal PSRAM set-up (octal_init in
+kernel/arch/xtensa/psram.c) is transcribed from ESP-IDF v6.0.1's
+components/esp_psram/esp32s3/esp_psram_impl_octal.c,
+Copyright 2019-2025 Espressif Systems (Shanghai) CO LTD, licensed under
+the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). That part stays under the
+Apache License 2.0; the rest of Nilix is MIT.
 
 Third-party software that Nilix runs (BusyBox, Alpine Linux and its
 packages, and the like) is not part of this repository; it is fetched or

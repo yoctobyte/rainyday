@@ -198,8 +198,10 @@ prototype's name was not kept.)
 
 ## Licence
 
-Apache-2.0 (`LICENSE`), with credit to Ginux as a reference in `NOTICE`.
+MIT (`LICENSE`; Apache-2.0 until 2026-11-17), with credit to Ginux as a
+reference in `NOTICE`. One ESP32 part, the PSRAM set-up from ESP-IDF,
+keeps its Apache-2.0 licence (marked in the file, listed in `NOTICE`).
 `PROVENANCE.md` says where the code comes from and the rules that keep it
 clean; `CONTRIBUTING.md` asks contributors for a DCO sign-off and a
-relicensing grant (a later move to MIT stays possible). Third-party
+relicensing grant (so that the licence can change again). Third-party
 programs Nilix runs are not in this repository and keep their own licences.

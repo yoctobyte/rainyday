@@ -109,7 +109,14 @@ IRAM static uint16_t mr_read16(uint32_t addr)
 static uint32_t mrs;                    /* MR0..MR3, for the message */
 
 /* the chip's size in bytes once the controller reaches it; 0: no octal
-   PSRAM answered (SPI1 put back as it was) */
+   PSRAM answered (SPI1 put back as it was)
+
+   LICENCE: octal_init (to the end of this function) is transcribed from
+   ESP-IDF v6.0.1, components/esp_psram/esp32s3/esp_psram_impl_octal.c,
+   SPDX-FileCopyrightText: 2019-2025 Espressif Systems (Shanghai) CO LTD,
+   SPDX-License-Identifier: Apache-2.0. It stays under the Apache License
+   2.0 (http://www.apache.org/licenses/LICENSE-2.0); the rest of this file
+   is MIT, as Nilix is (NOTICE). */
 IRAM static uint32_t octal_init(void)
 {
     uint32_t spi1_clock = readl(REG(SPI1_CLOCK));

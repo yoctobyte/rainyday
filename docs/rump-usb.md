@@ -34,7 +34,7 @@ nothing built): a sparse clone of NetBSD `src` (GitHub mirror, HEAD
   hypercalls that map one-to-one onto a VFIO-style gate. The only gate
   features rump needs are config-space read/write, BAR mmap, contiguous
   DMA memory with its bus address, and one interrupt delivered as an fd.
-- **Licences are fine for Apache-2.0 Nilix.** Most of the code is BSD-2.
+- **Licences are fine for MIT Nilix (Apache-2.0 when this was written).** Most of the code is BSD-2.
   About ten files carry old 4-clause advertising clauses (Hannum,
   Demetriou, Wasabi, TNF), which oblige an acknowledgement but do not
   block use. No GPL code is compiled.
@@ -249,7 +249,7 @@ are two ways to get events out of rump:
 | TinyUSB (alternative) | MIT | No xHCI |
 | Haiku USB (alternative) | MIT | C++ |
 
-**Effect on Nilix (Apache-2.0):** all of these are permissive and may be
+**Effect on Nilix (MIT):** all of these are permissive and may be
 combined into distributed Nilix binaries. The 4-clause files require that
 advertising which mentions the software's features carries the listed
 acknowledgements. That is not a GPL-style restriction, but list the
@@ -318,7 +318,7 @@ toolchain question to settle in the spike:
 |---|---|---|---|---|---|---|---|
 | **NetBSD rump** (above) | BSD-2 (+4-clause files) | C | about 140k (+ about 1–1.5k own) | yes; Hurd-proven on qemu-xhci | yes (`ukbd`/`ums` incl. absolute pointers); component missing | Designed for it; threads, interrupts and DMA all hypercalls | **First choice**, if the toolchain spike passes |
 | **coreboot libpayload USB** ([tree](https://review.coreboot.org/plugins/gitiles/coreboot/+/refs/heads/main/payloads/libpayload/drivers/usb)) | BSD-3 (except GPL dwc2) | C | xHCI 2.9k (`xhci*.c/h`), core 0.7k, hubs 0.6k, HID 0.5k, msc 0.7k ≈ **5.7k** + about 300-line libpayload shim (`dma_malloc`, `virt_to_phys`, `pci_read_config32`, `udelay`/`mdelay`) | yes; used by depthcharge on real Chromebooks (reported) | **keyboard only**: boot protocol, emits PC scancodes. `"USB mice are not supported"` (verified); no report parser, so no `usb-tablet` | Single-threaded, **polling**; weak hot-unplug ("TODO: handle disconnect", verified) | **Best fallback.** Small, plain C, BSD. Needs mouse/tablet and event-driven work (about 1k lines) |
-| **Own xHCI + HID** from the xHCI 1.2 spec and HID 1.11 | Nilix (Apache-2.0) | C | Estimate: xHCI (one interrupter; control + interrupt-in; address/configure; root ports; no streams/isoch) 1.5–2.5k; hubs 0.4–0.6k; HID boot keyboard 0.3k; **report-descriptor parser** for `usb-tablet` (QEMU's tablet has `bInterfaceProtocol 0`, no boot protocol, verified in QEMU `hw/usb/dev-hid.c`) 0.4–0.6k; uinput 0.3k ⇒ **3–4.5k** | yes | as written | Exactly as Nilix wants | Viable. Fine for QEMU and VirtualBox. Real-chipset quirks (Intel port routing, Renesas firmware, link-state oddities) are where reuse pays. Mass storage would be another 1–2k + SCSI. |
+| **Own xHCI + HID** from the xHCI 1.2 spec and HID 1.11 | Nilix (MIT) | C | Estimate: xHCI (one interrupter; control + interrupt-in; address/configure; root ports; no streams/isoch) 1.5–2.5k; hubs 0.4–0.6k; HID boot keyboard 0.3k; **report-descriptor parser** for `usb-tablet` (QEMU's tablet has `bInterfaceProtocol 0`, no boot protocol, verified in QEMU `hw/usb/dev-hid.c`) 0.4–0.6k; uinput 0.3k ⇒ **3–4.5k** | yes | as written | Exactly as Nilix wants | Viable. Fine for QEMU and VirtualBox. Real-chipset quirks (Intel port routing, Renesas firmware, link-state oddities) are where reuse pays. Mass storage would be another 1–2k + SCSI. |
 | **FreeBSD `stand/usb` + `stand/kshim`** | BSD-2 | C | USB core + xhci ≈ 24k + kshim 2.2k (`bsd_kernel.c/h`); a userland test program exists (`stand/usb/test`) | yes (`HAVE_XHCI`) | HID **parser only**; no ukbd/ums (FreeBSD's need kbd/evdev) | Cooperative, single-threaded shim; PCI probe hard-wired (`USB_PCI_PROBE_LIST`) | Interesting, but lightly kept ("Quiet warnings so this builds again", 2025-01-11) and untested on real xHCI in this mode (unverified). Not better than rump. |
 | FreeBSD USB in the kernel via a shim (as Haiku does for NICs) | BSD-2 | C | Large shim (busdma, newbus, taskqueues, callouts) | yes | ukbd/ums need kbd/evdev | Kernel-side, not a process | No. Haiku's FreeBSD compat layer covers network/Wi-Fi only (from memory; Haiku's USB stack is its own) |
 | Haiku USB stack | MIT | **C++** | xHCI about 3.5k (from memory) + bus manager | yes | yes | C++ is not in pxx's "plain C" scope | No |
@@ -370,7 +370,7 @@ Reasons:
   Nilix can read and reuse (BSD-licensed patches against BSD code).
 - The host contract is small and almost entirely provided by musl. The
   PCI part is nine functions that are a direct fit for a VFIO-style gate.
-- Licensing is clean for an Apache-2.0 distributed image.
+- Licensing is clean for an MIT distributed image.
 
 Biggest risks, roughly in order:
 
