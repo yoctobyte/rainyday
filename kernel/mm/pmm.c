@@ -41,19 +41,50 @@ static void give(uint64_t pa)           /* a RAM frame joins the allocator */
     frame_free(pa);
 }
 
+/* the arch's bulk memory (PSRAM on the ESP32-S3: asm/layout.h), page by
+   page: its own allocator and users counts */
+#ifdef ARCH_BULK_MEMORY
+static uint16_t *bulk_refs(uint64_t pa)
+{
+    return is_ram(pa) ? 0 : arch_bulk_refs((uint32_t)pa);
+}
+#else
+static uint16_t *bulk_refs(uint64_t pa)
+{
+    (void)pa;
+    return 0;
+}
+#endif
+
 void frame_ref(uint64_t pa)
 {
-    if (is_ram(pa))
+    uint16_t *b = bulk_refs(pa);
+    if (b)
+        (*b)++;
+    else if (is_ram(pa))
         refs[fi(pa)]++;
 }
 
 int frame_refs(uint64_t pa)
 {
-    return is_ram(pa) ? refs[fi(pa)] : 1;
+    uint16_t *b = bulk_refs(pa);
+    return b ? *b : is_ram(pa) ? refs[fi(pa)] : 1;
 }
 
 void frame_free(uint64_t pa)
 {
+#ifdef ARCH_BULK_MEMORY
+    uint16_t *b = bulk_refs(pa);
+    if (b) {
+        if (*b > 1) {
+            (*b)--;
+            return;
+        }
+        *b = 0;
+        arch_bulk_free((uint32_t)pa, PAGE_SIZE);
+        return;
+    }
+#endif
     if (!is_ram(pa))
         return;
     uint16_t *r = &refs[fi(pa)];
@@ -70,6 +101,15 @@ void frame_free(uint64_t pa)
 
 uint64_t frame_alloc(void)
 {
+#ifdef ARCH_BULK_MEMORY
+    if (free_count <= BULK_SRAM_RESERVE) {
+        uint32_t b = arch_bulk_alloc(PAGE_SIZE);   /* (zeroed) */
+        if (b) {
+            *arch_bulk_refs(b) = 1;
+            return V2P((void *)(unsigned long)b);
+        }
+    }
+#endif
     struct free_frame *f = free_list;
     if (!f)
         return 0;
@@ -114,12 +154,20 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
 
 uint64_t frames_free(void)
 {
+#ifdef ARCH_BULK_MEMORY
+    return free_count + arch_bulk_free_bytes() / PAGE_SIZE;
+#else
     return free_count;
+#endif
 }
 
 uint64_t frames_total(void)
 {
+#ifdef ARCH_BULK_MEMORY
+    return total_count + arch_bulk_total_bytes() / PAGE_SIZE;
+#else
     return total_count;
+#endif
 }
 
 void pmm_release(uint64_t lo, uint64_t hi)

@@ -182,6 +182,9 @@ IRAM static uint32_t octal_init(void)
 
 static uint32_t psram_bytes;
 static uint8_t used[PSRAM_MAX_PAGES * (MMU_PAGE / PG) / 8];   /* a bit per 4 KB page */
+static uint16_t *refs;                  /* the page allocator's count of each page's users (in PSRAM) */
+
+static void mark(uint32_t i, int on);
 
 static void map(int n)
 {
@@ -230,6 +233,13 @@ void psram_init(void)
         n = (int)(chip / MMU_PAGE);
     map(n);
     psram_bytes = (uint32_t)n * MMU_PAGE;
+    if (n) {                            /* the users' counts: the first pages */
+        uint32_t pages = psram_bytes / PG, own = (pages * 2 + PG - 1) / PG;
+        for (uint32_t i = 0; i < own; i++)
+            mark(i, 1);
+        refs = (uint16_t *)(unsigned long)PSRAM_DBUS;
+        memset(refs, 0, own * PG);
+    }
     if (n)
         kprintf("gibux: PSRAM: %u KiB at %#x (code at %#x)\n", psram_bytes >> 10, PSRAM_DBUS,
                 PSRAM_DBUS - DBUS_BASE + IBUS_BASE);
@@ -276,6 +286,20 @@ int arch_bulk_free(uint32_t va, uint32_t bytes)
     for (uint32_t i = (va - PSRAM_DBUS) / PG; i < (va - PSRAM_DBUS + bytes + PG - 1) / PG; i++)
         mark(i, 0);
     return 1;
+}
+
+/* the users count of a PSRAM page the page allocator gave out (mm/pmm.c),
+   or 0: not PSRAM */
+uint16_t *arch_bulk_refs(uint32_t pa)
+{
+    if (pa < PSRAM_DBUS || pa - PSRAM_DBUS >= psram_bytes)
+        return 0;
+    return &refs[(pa - PSRAM_DBUS) / PG];
+}
+
+uint32_t arch_bulk_total_bytes(void)
+{
+    return psram_bytes;
 }
 
 uint32_t arch_bulk_free_bytes(void)

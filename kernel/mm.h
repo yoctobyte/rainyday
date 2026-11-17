@@ -32,6 +32,9 @@ uint64_t frames_free(void);
 /* no MMU: the arch's other memory (PSRAM) and how code is run (mm/nommu*.c) */
 uint32_t arch_bulk_alloc(uint32_t bytes);       /* zeroed, at its data address; 0: none */
 int arch_bulk_free(uint32_t va, uint32_t bytes); /* 1: it was that memory */
+uint16_t *arch_bulk_refs(uint32_t pa);          /* a bulk page's users (frame_alloc's), or 0: not bulk */
+uint32_t arch_bulk_free_bytes(void);
+uint32_t arch_bulk_total_bytes(void);
 uint32_t arch_code_addr(uint32_t va);           /* where code written at va runs */
 void arch_code_sync(uint32_t va, uint32_t len); /* written there: now run it */
 uint64_t frames_total(void);
