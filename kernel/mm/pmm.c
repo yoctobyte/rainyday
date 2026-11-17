@@ -300,12 +300,19 @@ void pmm_init(uint64_t first_free)
     refs = refs_bss;
     ram = ram_bss;
 #endif
-    /* the regions last to first, each high to low: the free list hands
-       out low frames first, so what drivers take early (for devices that
-       may reach only 4 GiB) is low */
-    for (int i = boot.nmmap - 1; i >= 0; i--) {
-        const struct boot_region *e = &boot.mmap[i];
-        if (e->type == 1) {
+    /* The free list hands out the last frame given first. Below 4 GiB
+       the regions are given first to last, each high to low: the highest
+       region goes first and the lowest last, as firmware keeps working
+       areas there among its reserved ranges (OVMF's, at 8 MiB: it hangs
+       after a restart when a kernel has used them). Memory past 4 GiB is
+       given before, so used only after all that: what drivers take at
+       boot, for devices that may reach only 4 GiB, stays below. */
+    const uint64_t LOW = 0x100000000ULL;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < boot.nmmap; i++) {
+            const struct boot_region *e = &boot.mmap[i];
+            if (e->type != 1)
+                continue;
             uint64_t lo = PAGE_ROUND_UP(e->addr);
             uint64_t hi = PAGE_ROUND_DOWN(e->addr + e->len);
             if (lo < first_free)
@@ -313,12 +320,15 @@ void pmm_init(uint64_t first_free)
             lo = lo > RAM_BASE ? lo : RAM_BASE;
             if (hi > top)
                 hi = top;
+            if (pass == 0 && lo < LOW)  /* (pass 0: past 4 GiB, pass 1: below) */
+                lo = LOW;
+            if (pass == 1 && hi > LOW)
+                hi = LOW;
             /* the modules stay (wherever the loader put them: under
                PVH, near the top) until pmm_release */
             for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE)
                 if (!in_module(pa - PAGE_SIZE) && !early_taken(pa - PAGE_SIZE))
                     give(pa - PAGE_SIZE);
         }
-    }
     total_count = free_count;
 }
