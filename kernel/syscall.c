@@ -3870,6 +3870,12 @@ long syscall_dispatch(struct trapframe *tf)
     return r;
 }
 
+/* preadv's offset: pos_lo, pos_hi (Linux's: on a 64-bit ABI pos_lo is all of it) */
+static int64_t pos_lo_hi(uint64_t lo, uint64_t hi)
+{
+    return UWORD == 4 ? (int64_t)((uint32_t)lo | (hi << 32)) : (int64_t)lo;
+}
+
 #ifdef USER_ILP32
 /* A 32-bit program (asm/layout.h: USER_ILP32). Its time64 calls take the
    64-bit structures the kernel's own handlers already use; the calls with
@@ -4067,10 +4073,10 @@ static long dispatch(struct trapframe *tf)
     case __NR_splice:             return sys_splice((long)(int)a0, a1, (long)(int)a2, a3, a4, (unsigned)a5);
     case __NR_tee:                return sys_tee((long)(int)a0, (long)(int)a1, a2, (unsigned)a3);
     case __NR_vmsplice:           return sys_vmsplice((long)(int)a0, a1, a2, (unsigned)a3);
-    case __NR_preadv:             return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 0);
-    case __NR_pwritev:            return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, 0, 1);
-    case __NR_preadv2:            return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 0);
-    case __NR_pwritev2:           return sys_prwv((long)a0, a1, (long)a2, (int64_t)a3, (int)a5, 1);
+    case __NR_preadv:             return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), 0, 0);
+    case __NR_pwritev:            return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), 0, 1);
+    case __NR_preadv2:            return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), (int)a5, 0);
+    case __NR_pwritev2:           return sys_prwv((long)a0, a1, (long)a2, pos_lo_hi(a3, a4), (int)a5, 1);
     case __NR_copy_file_range:    return sys_copy_file_range((long)a0, a1, (long)a2, a3, a4, (unsigned)a5);
     case __NR_fallocate:          return sys_fallocate((long)a0, (int)a1, (int64_t)a2, (int64_t)a3);
     case __NR_setxattr: case __NR_lsetxattr:

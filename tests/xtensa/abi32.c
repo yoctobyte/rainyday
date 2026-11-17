@@ -20,6 +20,8 @@
 #define NR_openat 288
 #define NR_pipe2 311
 #define NR_statx 351
+#define NR_read 12
+#define NR_preadv 317
 #define NR_clock_gettime64 403
 #define AT_FDCWD (-100)
 #define GUARD 0x5a5a5a5au
@@ -88,6 +90,17 @@ void _start(void)
     check(sc(NR_statx, AT_FDCWD, (long)"/init", 0, 0x200, (long)b) == 0, "statx");
     long size = sc(NR_lseek, fd, 0, 2, 0, 0);
     check(b[10] == (unsigned)size && b[11] == 0, "statx stx_size");
+    /* preadv: (fd, iov, count, pos_lo, pos_hi) */
+    char x[8], y[8];
+    sc(NR_lseek, fd, 16, 0, 0, 0);
+    sc(NR_read, fd, (long)x, 8, 0, 0);
+    unsigned v1[2] = { (unsigned)y, 8 };
+    check(sc(NR_preadv, fd, (long)v1, 1, 16, 0) == 8, "preadv at 16");
+    int same = 1;
+    for (int i = 0; i < 8; i++)
+        same &= x[i] == y[i];
+    check(same, "preadv's bytes are read's");
+    check(sc(NR_preadv, fd, (long)v1, 1, 16, 1) == 0, "preadv at 4 GiB + 16: past the end");
     sc(NR_close, fd, 0, 0, 0, 0);
 
     /* writev: two 8-byte iovecs */
