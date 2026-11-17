@@ -18,6 +18,7 @@
    regions, not a boundary) */
 #define USER_TOP        0x50000000UL
 #define USER_STACK_SIZE (8UL << 10)
+#define USER_CODE_DELTA IRAM_DRAM_DELTA     /* a program's code runs at its instruction-bus alias */
 #define ELF_MACHINE     94                  /* EM_XTENSA: what programs must be */
 #define ELF_PLATFORM    "xtensa"            /* AT_PLATFORM */
 

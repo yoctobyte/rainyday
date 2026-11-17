@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 cc=$(ls ~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc | head -1)
 b=kernel/build/gcc-esp32s3-hello
 mkdir -p "$b"
-"$cc" -Os -fPIE -pie -Wl,--no-dynamic-linker -nostdlib -o "$b/hello" tests/xtensa/hello.c
+"$cc" -Os -fPIE -pie -Wl,--no-dynamic-linker -Wl,-T,tests/xtensa/prog.ld -nostdlib -o "$b/hello" tests/xtensa/hello.c
 tools/mkcpio.py "$b/hello.cpio" init="$b/hello" tmp/ >/dev/null
 make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD=build/gcc-esp32s3-hello INITRAMFS="build/gcc-esp32s3-hello/hello.cpio"
 tools/esp32run.sh "$b/gibux.elf" "${1:-10}"
