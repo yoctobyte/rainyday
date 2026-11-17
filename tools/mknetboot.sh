@@ -23,7 +23,9 @@ grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/x86_64-ef
 cp "$K" "$D/boot/nilix.elf"
 cp "$I" "$D/boot/initrd"
 cat > "$D/boot/grub/grub.cfg" <<CFG
-insmod all_video
+# the firmware's video only (UEFI's GOP, the BIOS's VBE): GRUB's own
+# drivers for emulators' cards would set modes behind the firmware's back
+if [ "\$grub_platform" = efi ]; then insmod efi_gop; else insmod vbe; fi
 serial --unit=0 --speed=115200
 terminal_input console serial
 terminal_output console serial
@@ -32,6 +34,7 @@ set default=0
 set nilix_cmdline="$CMDLINE"
 set nilix_initrd=/boot/initrd
 set nilix_extra=
+set nilix_screen=
 source \$prefix/local.cfg
 source \$prefix/mac-\$net_default_mac.cfg
 # (a file from before the rename to Nilix, 2026-11-17, sets gibux_*)
@@ -41,6 +44,7 @@ if [ -n "\$gibux_initrd" ]; then set nilix_initrd="\$gibux_initrd"; fi
 menuentry "Nilix (network)" {
     echo "loading the kernel and the initrd from \$root"
     multiboot2 /boot/nilix.elf \$nilix_cmdline \$nilix_extra
+    if [ -n "\$nilix_screen" ]; then set gfxpayload="\$nilix_screen"; fi
     module2 \$nilix_initrd initrd
     boot
 }

@@ -11,7 +11,9 @@ mkdir -p "$T/boot/grub"
 cp "$K" "$T/boot/nilix.elf"
 cp "$I" "$T/boot/initrd"
 cat > "$T/boot/grub/grub.cfg" <<CFG
-insmod all_video
+# the firmware's video only (UEFI's GOP, the BIOS's VBE): GRUB's own
+# drivers for emulators' cards would set modes behind the firmware's back
+if [ "\$grub_platform" = efi ]; then insmod efi_gop; else insmod vbe; fi
 serial --unit=0 --speed=115200
 terminal_input console serial
 terminal_output console serial
@@ -22,6 +24,20 @@ menuentry "Nilix" {
     module2 /boot/initrd initrd
     boot
 }
+# another screen size, for this boot (one the firmware does not offer:
+# its own instead); the entry above keeps the firmware's
+submenu "Nilix, another screen size" {
 CFG
+for s in 2560x1440 1920x1200 1920x1080 1680x1050 1600x900 1440x900 1366x768 1280x1024 1280x800 1024x768 800x600 640x480; do
+    cat >> "$T/boot/grub/grub.cfg" <<CFG
+    menuentry "$s" {
+        multiboot2 /boot/nilix.elf $CMDLINE
+        set gfxpayload=$s
+        module2 /boot/initrd initrd
+        boot
+    }
+CFG
+done
+echo "}" >> "$T/boot/grub/grub.cfg"
 grub-mkrescue -o "$OUT" "$T" 2>/dev/null
 echo "$OUT"

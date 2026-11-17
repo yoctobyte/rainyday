@@ -1,0 +1,88 @@
+#!/bin/sh
+# nilix-screen: the screen's size. The firmware sets it at boot (UEFI's
+# GOP, or the video BIOS's VBE), asked by GRUB; Nilix uses what it gets.
+# By default GRUB asks for nothing, so the screen stays as the firmware
+# left it, which is known to work with the monitor. Another size is tried
+# for one boot only: then this asks on the console whether to keep it, and
+# without an answer (a dark screen) the machine restarts in the size it
+# had. A size the firmware does not offer is not used (GRUB falls back).
+#   nilix-screen               the screen now, and the setting
+#   nilix-screen try WxH       try WxH (e.g. 1920x1080) at the next boot
+#   nilix-screen firmware      the firmware's own size again, from the next boot
+#   nilix-screen confirm       (at boot, from rc.nilix: during a trial, ask)
+# The setting is in GRUB's environment block, /boot/grub/grubenv
+# (NILIX_GRUBENV: another), as nilix_screen and the trial as nilix_try.
+# At GRUB's prompt (c in its menu) videoinfo lists the firmware's sizes.
+set -e
+env=${NILIX_GRUBENV:-/boot/grub/grubenv}
+fb=/sys/class/graphics/fb0
+die() { echo "nilix-screen: $*" >&2; exit 1; }
+
+get() { [ -f "$env" ] && sed -n "s/^$1=//p" "$env" | tail -n 1; }
+
+# GRUB's environment block: a 1024-byte file, a header line, NAME=VALUE
+# lines, '#' to fill. GRUB writes it in place at boot (save_env), so it is
+# rewritten in place here too: the same size, the same blocks.
+put() {   # NAME VALUE (empty: removed)
+    [ -f "$env" ] || { mkdir -p "${env%/*}"; : > "$env"; }
+    body=$(printf '# GRUB Environment Block\n'
+           grep -v -e '^#' -e "^$1=" "$env" | grep '=' || true
+           [ -z "$2" ] || printf '%s=%s\n' "$1" "$2")
+    len=$(printf '%s\n' "$body" | wc -c)
+    [ "$len" -le 1024 ] || die "$env is full"
+    { printf '%s\n' "$body"; dd if=/dev/zero bs=$((1024 - len)) count=1 2> /dev/null | tr '\0' '#'; } |
+        dd of="$env" bs=1024 count=1 conv=notrunc 2> /dev/null
+    sync
+}
+
+now() {   # the size the screen has, WxH, or nothing
+    [ -r "$fb/virtual_size" ] && tr ',' 'x' < "$fb/virtual_size"
+}
+
+valid() { echo "$1" | grep -Eqx '[1-9][0-9]{2,4}x[1-9][0-9]{2,4}'; }
+
+case ${1:-} in
+"")
+    n=$(now)
+    echo "screen: ${n:-no framebuffer (a text screen, or none)}"
+    s=$(get nilix_screen)
+    echo "setting: ${s:-the firmware's own size}"
+    t=$(get nilix_try)
+    [ -z "$t" ] || echo "to try at the next boot: $t"
+    ;;
+try)
+    valid "${2:-}" || die "try WxH, e.g. try 1920x1080"
+    put nilix_try "$2"
+    echo "At the next boot the screen is set to $2, if the firmware offers it,"
+    echo "and you are asked to keep it; without an answer within 30 seconds the"
+    echo "machine restarts with the size it has now."
+    ;;
+firmware)
+    put nilix_try ""
+    put nilix_screen ""
+    echo "From the next boot: the firmware's own size."
+    ;;
+confirm)
+    t=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^nilix\.screen_try=//p' | tail -n 1)
+    [ -n "$t" ] || exit 0               # (no trial this boot)
+    n=$(now)
+    if [ "$n" != "$t" ]; then
+        echo "nilix-screen: $t is not one the firmware offers (the screen is ${n:-text}); nothing changed."
+        exit 0
+    fi
+    printf '\nThe screen is now %s. Keep it? Press Enter within 30 seconds\n' "$t"
+    printf '(otherwise the machine restarts with the size it had): '
+    if read -r -t 30 answer; then
+        put nilix_screen "$t"
+        echo "kept: $t"
+    else
+        echo
+        echo "nilix-screen: no answer; restarting with the size it had"
+        reboot
+        sleep 60
+    fi
+    ;;
+*)
+    die "usage: nilix-screen [try WxH | firmware | confirm]"
+    ;;
+esac

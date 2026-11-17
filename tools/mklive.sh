@@ -31,6 +31,7 @@ chmod 1777 "$t/tmp"
 cp "$kernel" "$t/boot/nilix.elf"
 install -m 755 "$here/live/nilix-install" "$t/usr/sbin/nilix-install"
 install -m 755 "$here/live/nilix-hwreport" "$t/usr/sbin/nilix-hwreport"
+install -m 755 "$here/live/nilix-screen" "$t/usr/sbin/nilix-screen"
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
 gate=
 if [[ -x $usbhid ]]; then

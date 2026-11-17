@@ -95,6 +95,8 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
+# a screen size on trial this boot: keep it, or restart without it
+[ -x /usr/sbin/nilix-screen ] && nilix-screen confirm
 # network cards no kernel driver took: to the gate, for rumpnic
 [ -x /usr/sbin/nilix-gate-nics ] && nilix-gate-nics | tee /run/gated-nics
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
@@ -123,17 +125,43 @@ g=/mnt/boot/grub
 mkdir -p "$g"
 cp -a /usr/lib/grub/i386-pc /usr/lib/grub/x86_64-efi "$g/"
 cat > "$g/grub.cfg" <<EOF
-insmod all_video
+# the firmware's video only (UEFI's GOP, the BIOS's VBE): GRUB's own
+# drivers for emulators' cards would set modes behind the firmware's back
+if [ "\$grub_platform" = efi ]; then insmod efi_gop; else insmod vbe; fi
 serial --unit=0 --speed=115200
 terminal_input console serial
 terminal_output console serial
 set timeout=3
 set default=0
+# The screen: the firmware's own size, unless nilix-screen chose another
+# (nilix_screen; one the firmware does not offer falls back to its own).
+# A size to try (nilix_try) is used for this boot only: it is cleared
+# before booting, and nilix-screen confirm asks whether to keep it.
+load_env nilix_screen nilix_try
+set nilix_trial=
+if [ -n "\$nilix_try" ]; then
+    set nilix_trial="\$nilix_try"
+    set nilix_try=
+    save_env nilix_try
+fi
 menuentry "Nilix" {
+    if [ -n "\$nilix_trial" ]; then
+        multiboot2 /boot/nilix.elf root=UUID=$uuid$gate nilix.screen_try=\$nilix_trial
+        set gfxpayload="\$nilix_trial"
+    else
+        multiboot2 /boot/nilix.elf root=UUID=$uuid$gate
+        if [ -n "\$nilix_screen" ]; then set gfxpayload="\$nilix_screen"; fi
+    fi
+    boot
+}
+menuentry "Nilix, the firmware's screen size" {
     multiboot2 /boot/nilix.elf root=UUID=$uuid$gate
+    if [ "\$grub_platform" = pc ]; then set gfxpayload=text; fi
     boot
 }
 EOF
+# GRUB's environment block (1024 bytes), for the screen's setting
+{ printf '# GRUB Environment Block\n'; dd if=/dev/zero bs=999 count=1 2> /dev/null | tr '\0' '#'; } > "$g/grubenv"
 # both GRUBs start from a few lines inside them: find the root by its
 # filesystem's UUID (whatever the firmware calls the disk), then read
 # grub.cfg from it

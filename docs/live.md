@@ -104,6 +104,35 @@ changes anything, then:
 Unattended: `NILIX_INSTALL_YES=yes NILIX_INSTALL_PASSWORD=keep nilix-install
 sda` (the second keeps the live system's empty root password; tests only).
 
+## The screen's size
+
+The firmware sets the screen's mode at boot: UEFI's GOP, or the video
+BIOS's VBE (asked by GRUB, which loads only those: `efi_gop`, `vbe`, not
+its own drivers for emulators' cards). Nilix uses what it gets, one fixed
+mode; `/sys/class/graphics/fb0` shows it, and the kernel's log has
+`nilix: screen: WxH`. By default nothing is asked for, so the screen stays
+as the firmware left it during power-on, which is known to work with the
+monitor (under BIOS, where that is text, GRUB picks a mode as before). A
+size the firmware does not offer is not used: GRUB falls back to its own.
+
+- The live ISO: the menu's "Nilix, another screen size" has a list of
+  sizes, for that boot.
+- An installed system: `nilix-screen try 1920x1080` sets a size to try at
+  the next boot only (GRUB's environment block, `/boot/grub/grubenv`,
+  clears it before booting). Then, early in the boot, `nilix-screen
+  confirm` asks on the console whether to keep it; without Enter within 30
+  seconds (as with a dark screen) the machine restarts in the size it had.
+  `nilix-screen` shows the size and the setting; `nilix-screen firmware`
+  goes back to the firmware's own. GRUB's menu also has "Nilix, the
+  firmware's screen size", which ignores the setting. At GRUB's prompt (c),
+  `videoinfo` lists the sizes the firmware offers.
+- A network boot: `set nilix_screen=WxH` in `local.cfg` or a machine's
+  `mac-*.cfg`.
+
+`tools/screentest.sh KERNEL` checks the installed system's part under OVMF:
+a trial left unanswered (back to the firmware's size after a restart), one
+kept, one the firmware does not offer.
+
 ## Checked
 
 In QEMU (q35, 4 CPUs, a 2 GiB SATA disk, e1000e): the live ISO boots under

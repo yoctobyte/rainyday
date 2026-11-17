@@ -3,7 +3,7 @@
    "uevent" (what mdev -s reads to make /dev), and links to it from
    /sys/class/<class>, /sys/block and /sys/dev/{block,char}/MAJ:MIN; the
    network interfaces with their address, MTU, state and counters; the
-   disk's size; the one CPU; the PCI functions (/sys/bus/pci/devices, what
+   disk's size; the one CPU; the screen (graphics/fb0); the PCI functions (/sys/bus/pci/devices, what
    lspci reads: ids, class, and the driver that took each). Read-only,
    but for giving a PCI device no driver took to the gate after boot, as
    Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
@@ -21,6 +21,8 @@
 #include "../dev/blk.h"
 #include "../dev/pci.h"
 #include "../dev/vfio.h"
+#include "../dev/fb.h"
+#include "../multiboot.h"
 #include "../net/net.h"
 #include "asm/rtc.h"
 #include "asm/smp.h"
@@ -526,6 +528,18 @@ void sysfs_init(void)
     gen_file("devices/virtual/rtc/rtc0/date", gen_rtc, 0);
     gen_file("devices/virtual/rtc/rtc0/time", gen_rtc, 1);
     gen_file("devices/virtual/rtc/rtc0/since_epoch", gen_rtc, 2);
+
+    /* the screen the loader set up (Linux's fbdev files: Xorg's fbdev
+       driver and fbset read them; the mode is the loader's, fixed) */
+    if (fb_present()) {
+        device("graphics", "fb0", 0, DEV_FB0, 0);
+        text("devices/virtual/graphics/fb0/name", "nilixfb\n");
+        text("devices/virtual/graphics/fb0/virtual_size", "%u,%u\n", boot.fb_width, boot.fb_height);
+        text("devices/virtual/graphics/fb0/bits_per_pixel", "%u\n", (unsigned)boot.fb_bpp);
+        text("devices/virtual/graphics/fb0/stride", "%u\n", boot.fb_pitch);
+        text("devices/virtual/graphics/fb0/modes", "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
+        text("devices/virtual/graphics/fb0/mode", "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
+    }
 
     struct blkdev *d;
     for (int i = 0; (d = blk_nth(i)) != 0; i++)

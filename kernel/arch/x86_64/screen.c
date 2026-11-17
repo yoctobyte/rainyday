@@ -474,6 +474,13 @@ void screen_putc(char c)
 
 void screen_init(void)
 {
+    if (!boot.fb_addr)
+        kprintf("nilix: screen: none from the loader\n");
+    else if (boot.fb_type == 2)
+        kprintf("nilix: screen: %ux%u text\n", boot.fb_width, boot.fb_height);
+    else
+        kprintf("nilix: screen: %ux%u, %u bits a pixel, from the loader\n",
+                boot.fb_width, boot.fb_height, (unsigned)boot.fb_bpp);
     if (!boot.fb_addr || boot.fb_addr >= DIRECT_MAP_SIZE)
         return;
     pitch = boot.fb_pitch;
