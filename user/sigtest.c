@@ -1,4 +1,4 @@
-/* Gibux: timers and synchronous signal waits.
+/* Nilix: timers and synchronous signal waits.
    alarm, setitimer (one-shot and periodic), getitimer, sigtimedwait with a
    timeout and on a blocked, default-ignored signal (SIGCHLD, as busybox
    init uses it); CPU time accounting (times, getrusage, wait4's rusage);

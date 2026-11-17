@@ -1,4 +1,4 @@
-/* Gibux x86-64: the time-stamp counter as the clock's fine part. Its rate
+/* Nilix x86-64: the time-stamp counter as the clock's fine part. Its rate
    is measured once at boot against the 8254's channel 2: its count and the
    counter read together at both ends of 50 ms, three times, the median
    kept (a busy host holds a virtual CPU up for tens of ms); after that clock_ns() is nanoseconds since boot
@@ -230,7 +230,7 @@ void tsc_init(void)
         return;
     tsc_hz = best;
     tsc_base = rdtsc() - ticks * (best / HZ);
-    kprintf("gibux: tsc %llu.%03llu MHz\n", best / 1000000, best / 1000 % 1000);
+    kprintf("nilix: tsc %llu.%03llu MHz\n", best / 1000000, best / 1000 % 1000);
 }
 
 uint64_t clock_ns(void)

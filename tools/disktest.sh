@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gibux ext2/ext4 check: build an image with known contents, boot Gibux
+# Nilix ext2/ext4 check: build an image with known contents, boot Nilix
 # with it as a disk (virtio, or SATA: DISK=ahci) running tests/disk.sh, then check the image on
 # the host (e2fsck, and debugfs for what the guest wrote).
 #   tools/disktest.sh KERNEL.elf BUSYBOX [BLOCKSIZE]
@@ -15,7 +15,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 bs=${3:-1024}
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-disk.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-disk.XXXXXX")
 # the work dir (a disk image of hundreds of MB) goes when the run ends;
 # KEEP=1 keeps it, to look at afterwards
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
@@ -45,7 +45,7 @@ if [[ ${DISK:-} == virtio1 ]]; then   # a virtio 1.x device with no legacy inter
 fi
 if [[ ${DISK:-} == nvme ]]; then
   echo nvme0n1 > "$work/diskdev"
-  drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device nvme,drive=d0,serial=gibux0)
+  drive=(-drive file="$work/disk.img",format=raw,if=none,id=d0 -device nvme,drive=d0,serial=nilix0)
 fi
 if [[ ${DISK:-} == ahci ]]; then
   echo sda > "$work/diskdev"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gibux USB storage check: drivers/usbhid drives QEMU's xHCI through the
+# Nilix USB storage check: drivers/usbhid drives QEMU's xHCI through the
 # device gate with a usb-storage stick on it (64 MiB: an MBR, one ext2
 # partition holding hello.txt). The stick becomes /dev/nbd0 through
 # nbdkeeper; nbd0p1 is mounted, hello.txt read, 1 MiB written and read
@@ -27,7 +27,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=$2
 drv=$here/../drivers/${DRIVERS:-build}/usbhid
 [[ -f $drv && -x $drv ]] || { echo "usbstoragetest: no $drv (make -C drivers)"; exit 1; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-ust.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-ust.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 # the stick: partition 1 from 1 MiB to the end, ext2 with one file
 mkdir -p "$work/fs"
@@ -87,7 +87,7 @@ if [ "CARD-MODE" = 1 ]; then
   echo "ust: disc out, nbd1 $(blockdev --getsize64 /dev/nbd1) bytes"
 fi
 echo "ust: pull it out"
-# the disk empties at once; its partition goes then too (Gibux), or at the
+# the disk empties at once; its partition goes then too (Nilix), or at the
 # next open of the disk (Linux, which rescans partitions lazily)
 i=0; while [ "$(blockdev --getsize64 /dev/nbd0)" != 0 ] && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
 s=$(blockdev --getsize64 /dev/nbd0)

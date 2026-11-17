@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A USB network adapter (CDC-ECM: QEMU's usb-net) on QEMU's xHCI, driven
 # by usbhid (drivers/usbhid/ether.c) as a plain user under seccomp: the
-# adapter becomes eth0 with the adapter's own MAC, and Gibux's stack
+# adapter becomes eth0 with the adapter's own MAC, and Nilix's stack
 # does DHCP, a ping and a fetch from the host through it; the interface
 # goes when the adapter is unplugged (QMP device_del).
 #   tools/usbnettest.sh KERNEL.elf BUSYBOX [USBHID]
@@ -10,7 +10,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 drv=${3:-$here/../drivers/build/usbhid}
 [[ -x $drv ]] || { echo "usbnettest: no $drv (make -C drivers)"; exit 1; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-usbnet.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-usbnet.XXXXXX")
 mkdir -p "$work/www"
 head -c 300000 /dev/urandom > "$work/www/blob"
 sum=$(md5sum < "$work/www/blob" | cut -d' ' -f1)

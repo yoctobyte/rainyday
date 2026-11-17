@@ -1,29 +1,29 @@
 # The live image and the installer
 
-A Gibux live image is one ISO file. It boots in a virtual machine (QEMU/KVM
+A Nilix live image is one ISO file. It boots in a virtual machine (QEMU/KVM
 so far; VirtualBox and VMware are next) by BIOS or by UEFI, or from a USB
 stick it is written to. It runs a whole Alpine userland from memory, and it
 can install itself on the machine's disk.
 
 ## Building it
 
-Three steps. Each uses only the host's QEMU and ordinary tools, plus Gibux
+Three steps. Each uses only the host's QEMU and ordinary tools, plus Nilix
 itself.
 
 1. **The kernel**: `make -C kernel TOOLCHAIN=gcc` (or with pxx: `make -C
    kernel PXX=...`).
 2. **The userland**: Alpine's minirootfs with what the installer uses, put
-   there by Alpine's own `apk` running on Gibux:
+   there by Alpine's own `apk` running on Nilix:
 
        KEEP=1 NIC=e1000e DISK=ahci SPACE=400 QEMU_EXTRA="-smp 4 -machine q35" WAIT=300 \
          CMDS='apk add e2fsprogs sfdisk grub grub-bios grub-efi mtools; echo ALP-DONE' \
-         tools/alpineboot.sh kernel/build/gcc/gibux.elf
+         tools/alpineboot.sh kernel/build/gcc/nilix.elf
        debugfs -R "rdump / USERLAND" WORKDIR/disk.img    # WORKDIR: the one alpineboot kept
 
    (35.6 MiB in 41 packages; rdump's complaints about changing owners are
    harmless: the archive makes everything root's.)
-3. **The image**: `tools/mklive.sh kernel/build/gcc/gibux.elf USERLAND
-   gibux-live.iso` (55 MB).
+3. **The image**: `tools/mklive.sh kernel/build/gcc/nilix.elf USERLAND
+   nilix-live.iso` (55 MB).
 
 ## What the live system is
 
@@ -34,9 +34,9 @@ the network by DHCP. It then logs root in on tty1. That is the screen and
 keyboard, which are also the serial line, so either can be used. Start one login, not
 one on tty1 and another on ttyS0: both would read the same input and split
 the keystrokes between them. The kernel
-is in `/boot/gibux.elf` for the installer to copy. The sources travel with
-the image: Gibux's own in `/usr/src/gibux.tar.gz`, and in
-`/usr/share/gibux/SOURCES` every Alpine package with its version, licence
+is in `/boot/nilix.elf` for the installer to copy. The sources travel with
+the image: Nilix's own in `/usr/src/nilix.tar.gz`, and in
+`/usr/share/nilix/SOURCES` every Alpine package with its version, licence
 and the aports commit it was built from.
 
 USB keyboards and mice work through a userland driver (see
@@ -48,9 +48,9 @@ under its own name (`usbhid.1` to `usbhid.8`, links to the one program):
 busybox init keeps one entry per command, so eight identical inittab
 lines used to start a single usbhid, and only one controller was driven.
 
-Network cards: Gibux's own drivers take theirs at boot (e1000, e1000e,
+Network cards: Nilix's own drivers take theirs at boot (e1000, e1000e,
 igb, virtio-net). Every other network card goes to the device gate in
-`/etc/rc.live` (`gibux-gate-nics`: Linux's `driver_override` and
+`/etc/rc.live` (`nilix-gate-nics`: Linux's `driver_override` and
 `drivers_probe`), when `drivers/build/rumpnic` was built before the
 image. init then runs `rumpnic.1` and `rumpnic.2`, NetBSD's driver for
 the card as a process (docs/rump-nic.md), as the user `drv-net`. Their
@@ -66,9 +66,9 @@ back (or another in its place) gets it again. Checked in QEMU: an
 e1000e and a usb-net, eth1 by DHCP; unplugged (eth1 gone) and another
 plugged in, eth1 again with its MAC and a new address.
 
-## On a new machine: gibux-hwreport
+## On a new machine: nilix-hwreport
 
-`gibux-hwreport [FILE]` (tools/live/gibux-hwreport) prints what Gibux
+`nilix-hwreport [FILE]` (tools/live/nilix-hwreport) prints what Nilix
 found and what it drives, and writes the same text to FILE when one is
 given (a mounted USB stick, say). It changes nothing. Each PCI function
 is listed with its driver: a kernel driver (ahci, nvme, e1000,
@@ -79,14 +79,14 @@ network interfaces and the whole kernel log. The PCI list comes from
 /sys/bus/pci/devices, in Linux's layout, so busybox's `lspci -k` shows
 the same thing. Checked by tools/hwreporttest.sh.
 
-On a real machine: boot the image, then run `gibux-hwreport`. If the
+On a real machine: boot the image, then run `nilix-hwreport`. If the
 keyboard works, also save the report to a USB stick: `mount /dev/nbd0p1
-/mnt` (usbhid serves a USB disk as /dev/nbdN), then `gibux-hwreport
-/mnt/gibux-report.txt`.
+/mnt` (usbhid serves a USB disk as /dev/nbdN), then `nilix-hwreport
+/mnt/nilix-report.txt`.
 
 ## The installer
 
-`gibux-install [DISK]` (tools/live/gibux-install) asks for "yes" before it
+`nilix-install [DISK]` (tools/live/nilix-install) asks for "yes" before it
 changes anything, then:
 
 - makes a GPT with a BIOS boot partition (1 MiB), an EFI system partition
@@ -101,13 +101,13 @@ changes anything, then:
   embedded lines: they find the root by its filesystem UUID and read
   `/boot/grub/grub.cfg` there.
 
-Unattended: `GIBUX_INSTALL_YES=yes GIBUX_INSTALL_PASSWORD=keep gibux-install
+Unattended: `NILIX_INSTALL_YES=yes NILIX_INSTALL_PASSWORD=keep nilix-install
 sda` (the second keeps the live system's empty root password; tests only).
 
 ## Checked
 
 In QEMU (q35, 4 CPUs, a 2 GiB SATA disk, e1000e): the live ISO boots under
 OVMF and installs. The installed disk then boots by itself under OVMF (with
-fresh NVRAM) and under SeaBIOS: GRUB, Gibux, root on /dev/sda3 (ext4), a
+fresh NVRAM) and under SeaBIOS: GRUB, Nilix, root on /dev/sda3 (ext4), a
 login. Power off and restart go through ACPI (the FADT and `\_S5`), so the
 virtual machine stops.

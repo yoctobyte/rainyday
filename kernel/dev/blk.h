@@ -1,7 +1,7 @@
-/* Gibux: block devices (blk.c), the virtio disks (virtio_blk.c), the
+/* Nilix: block devices (blk.c), the virtio disks (virtio_blk.c), the
    block cache (bcache.c) and a block device as a file (blkdev.c). */
-#ifndef GIBUX_BLK_H
-#define GIBUX_BLK_H
+#ifndef NILIX_BLK_H
+#define NILIX_BLK_H
 
 #include <stdint.h>
 #include "config.h"

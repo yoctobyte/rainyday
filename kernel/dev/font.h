@@ -1,6 +1,6 @@
-/* Gibux: the screen console's font (dev/font.c). */
-#ifndef GIBUX_FONT_H
-#define GIBUX_FONT_H
+/* Nilix: the screen console's font (dev/font.c). */
+#ifndef NILIX_FONT_H
+#define NILIX_FONT_H
 #include <stdint.h>
 
 #define FONT_W 5

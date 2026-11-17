@@ -18,8 +18,8 @@ boots the rump kernel ("NetBSD 11.99.11 (RUMP-ROAST)") and attaches
 `xhci0` to a stubbed PCI bus; 11.8 MB.
 
 So rump stays the plan for the rest of USB and the NICs, and is a pxx
-work list first (lockstep: no workarounds in Gibux). Until then the
-drivers Gibux needs soonest are its own (igb, ACPI's EC).
+work list first (lockstep: no workarounds in Nilix). Until then the
+drivers Nilix needs soonest are its own (igb, ACPI's EC).
 
 ## Progress by pass
 

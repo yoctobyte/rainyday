@@ -1,6 +1,6 @@
-/* Gibux: stop the machine with a message. */
-#ifndef GIBUX_PANIC_H
-#define GIBUX_PANIC_H
+/* Nilix: stop the machine with a message. */
+#ifndef NILIX_PANIC_H
+#define NILIX_PANIC_H
 
 void panic(const char *msg) __attribute__((noreturn));
 /* how deep the boot CPU's stack went (main.c): said once, before /init;

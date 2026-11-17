@@ -1,7 +1,7 @@
-/* Gibux Xtensa: memory-mapped registers. The ESP32-S3's peripherals take
+/* Nilix Xtensa: memory-mapped registers. The ESP32-S3's peripherals take
    32-bit accesses only; MEMW keeps the order of device accesses. */
-#ifndef GIBUX_ASM_IO_H
-#define GIBUX_ASM_IO_H
+#ifndef NILIX_ASM_IO_H
+#define NILIX_ASM_IO_H
 
 #include <stdint.h>
 

@@ -1,4 +1,8 @@
-# Gibux
+# Nilix
+
+**Nilix - nihilistic Linux-compatible kernel.** Nil as in nothing: Dutch
+"niks", Pascal's `nil`. Called Gibux until 2026-11-17. Not to be confused
+with Nil OS (a Linux remix on GitHub), which is unrelated.
 
 A small Unix-like kernel and userland, **built entirely by
 [pxx](https://github.com/yoctobyte/pxx)**: kernel, busybox, and pxx itself,
@@ -19,7 +23,7 @@ by BIOS and UEFI, from disc or over the network, and installs itself.
 x86-64 only so far; the ESP32 is the other end the portable code is kept
 ready for (`docs/tickets/0004`).
 
-**How it works:** `docs/how-gibux-works.md`, a tour of the kernel for
+**How it works:** `docs/how-nilix-works.md`, a tour of the kernel for
 readers of the code. **Why drivers run as processes, and the credit to
 NetBSD's rump kernels that makes it possible:** `docs/userland-drivers.md`.
 
@@ -38,14 +42,14 @@ written in Rust that upstream has since frozen. On it, under QEMU/KVM:
 
 Ginux also showed its limits for us: no incoming TCP for programs, no PTYs, no
 exec of runtime-written files, and 118k lines of Rust that pxx cannot compile
-and nobody maintains. So Gibux starts over in C, small, with Ginux as a source
+and nobody maintains. So Nilix starts over in C, small, with Ginux as a source
 of distilled design knowledge rather than code. See `docs/design.md`.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `docs/how-gibux-works.md` | How the kernel works, part by part, with the files to read |
+| `docs/how-nilix-works.md` | How the kernel works, part by part, with the files to read |
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `docs/userland-drivers.md` | Drivers as processes: the idea, the device gate, NetBSD's rump kernels |
 | `docs/live.md`, `docs/netboot.md` | The live image and installer; network boot and unattended test jobs |
@@ -67,19 +71,19 @@ tests and Alpine pass there too). tcc 0.9.27 compiles the C but not the
 kernel's inline and `.S` assembly.
 From the top:
 
-    tools/nettest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
-    tools/sshtest.sh kernel/build/gcc/gibux.elf     # Alpine + dropbear, ~/gibix/payload-hi
+    tools/nettest.sh kernel/build/gcc/nilix.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
+    tools/sshtest.sh kernel/build/gcc/nilix.elf     # Alpine + dropbear, ~/gibix/payload-hi
     gcc -O2 -static -pthread -o threads user/threads.c
     tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
     # then boot thr.cpio as the initrd: "threads: ok"
-    tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
-    DISK=virtio1 tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # the same on a virtio 1.x disk (no legacy interface)
-    FSTYPE=ext4 tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # ext4: extents, checksums, an indexed dir
-    tools/blktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # three disks: whole-disk ext2, MBR (logical too) and GPT partitions, all mounted; a loop device
-    tools/roottest.sh kernel/build/gcc/gibux.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
-    tools/alpineboot.sh kernel/build/gcc/gibux.elf    # Alpine from disk: init, getty, login, poweroff
-    PXX_TREE=~/pxx tools/kernelhost.sh kernel/build/pxx/gibux.elf OUT.elf   # the kernel built on Gibux (Alpine's make, pxx), byte-identical to the host's
-    STRESS_MINUTES=60 tools/kernelhost.sh kernel/build/pxx/gibux.elf   # then rebuild it from clean for an hour, processes churning beside: "STRESS: N builds, 0 bad"
+    tools/disktest.sh kernel/build/gcc/nilix.elf BUSYBOX-394 [4096]   # ext2 on virtio-blk
+    DISK=virtio1 tools/disktest.sh kernel/build/gcc/nilix.elf BUSYBOX-394   # the same on a virtio 1.x disk (no legacy interface)
+    FSTYPE=ext4 tools/disktest.sh kernel/build/gcc/nilix.elf /usr/bin/busybox   # ext4: extents, checksums, an indexed dir
+    tools/blktest.sh kernel/build/gcc/nilix.elf BUSYBOX-394   # three disks: whole-disk ext2, MBR (logical too) and GPT partitions, all mounted; a loop device
+    tools/roottest.sh kernel/build/gcc/nilix.elf BUSYBOX-394SH   # root=/dev/vda and switch_root (or /usr/bin/busybox)
+    tools/alpineboot.sh kernel/build/gcc/nilix.elf    # Alpine from disk: init, getty, login, poweroff
+    PXX_TREE=~/pxx tools/kernelhost.sh kernel/build/pxx/nilix.elf OUT.elf   # the kernel built on Nilix (Alpine's make, pxx), byte-identical to the host's
+    STRESS_MINUTES=60 tools/kernelhost.sh kernel/build/pxx/nilix.elf   # then rebuild it from clean for an hour, processes churning beside: "STRESS: N builds, 0 bad"
     gcc -O2 -static -o sigtest user/sigtest.c        # timers, sigtimedwait, CPU times, waitid: "sigtest: ok"
     gcc -O2 -static -o memtest user/memtest.c        # mremap, file and shared mappings, memfd: "memtest: ok"
     gcc -O2 -static -o credtest user/credtest.c      # users, permissions, set-uid exec (as root): "credtest: ok"
@@ -121,22 +125,22 @@ From the top:
     gcc -O2 -static -pthread -o seccomptest user/seccomptest.c   # seccomp: strict, filters (errno, SIGSYS, kills, trace, TSYNC) (as root): "seccomptest: ok"
     gcc -O2 -static -o captest user/captest.c        # capabilities (capget/capset, setuid rules, bounding, ambient) and prctl (as root): "captest: ok"
     gcc -O2 -static -pthread -o ptracetest user/ptracetest.c   # ptrace (stops, regs, breakpoints, events), process_vm_*, /proc/<pid>/mem and task/: "ptracetest: ok"
-    MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/gibux.elf BUSYBOX-394   # and on ext2
-    FSTYPE=ext4 UNITS="./inotest ./systest" tools/disktest.sh kernel/build/gcc/gibux.elf /usr/bin/busybox   # tests that take a directory, on ext4
-    CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/gibux.elf
-    SPACE=600 CMDS='apk add strace gdb; strace -f ls; gdb -batch -ex starti -ex "b exit" -ex c -ex bt --args /bin/busybox true' WAIT=400 tools/alpineboot.sh kernel/build/gcc/gibux.elf
+    MEMTEST=./memtest tools/disktest.sh kernel/build/gcc/nilix.elf BUSYBOX-394   # and on ext2
+    FSTYPE=ext4 UNITS="./inotest ./systest" tools/disktest.sh kernel/build/gcc/nilix.elf /usr/bin/busybox   # tests that take a directory, on ext4
+    CMDS='apk update; apk add htop' WAIT=150 tools/alpineboot.sh kernel/build/gcc/nilix.elf
+    SPACE=600 CMDS='apk add strace gdb; strace -f ls; gdb -batch -ex starti -ex "b exit" -ex c -ex bt --args /bin/busybox true' WAIT=400 tools/alpineboot.sh kernel/build/gcc/nilix.elf
 
 The devices VirtualBox and VMware give a machine: `DISK=ahci` (a SATA disk,
 sda) for `disktest.sh` and `alpineboot.sh`, `MACHINE=q35` for disktest
 (q35's own AHCI controller), and `NIC=e1000`, `NIC=e1000e` or `NIC=igb` for
 alpineboot, e.g. `NIC=e1000e DISK=ahci QEMU_EXTRA="-machine q35"
-CMDS='apk update' tools/alpineboot.sh kernel/build/gcc/gibux.elf`.
+CMDS='apk update' tools/alpineboot.sh kernel/build/gcc/nilix.elf`.
 
 **NVMe.** `DISK=nvme tools/disktest.sh ...` runs the disk test on an NVMe
 namespace (`nvme0n1`; QEMU's `-device nvme`).
 
 **VirtualBox.** `tools/vboxtest.sh LIVE.iso [sata|nvme]` (on a machine
-with VirtualBox: borg has 7.2) makes a headless VM `gibux-test-BUS`, boots
+with VirtualBox: borg has 7.2) makes a headless VM `nilix-test-BUS`, boots
 the live ISO by UEFI, installs to its AHCI or NVMe disk over the serial
 line (`tools/serdrive.py`), and boots the disk by UEFI and by BIOS
 (VirtualBox's BIOS cannot boot NVMe). VirtualBox's NVMe controller has no
@@ -149,7 +153,7 @@ console waits a bounded time per character.
 
 `FSTYPE=ext4` also works for `roottest.sh` and `alpineboot.sh`: the image is
 made with mke2fs's ext4 defaults (extents, 64-bit descriptors, flex_bg,
-metadata_csum, a journal that Gibux leaves alone).
+metadata_csum, a journal that Nilix leaves alone).
 
 Boot options (before `--`): `root=/dev/vda [ro]` mounts the disk's ext2/ext4 as
 `/` with no initramfs (devtmpfs moves onto its /dev; init is /sbin/init,
@@ -162,7 +166,7 @@ loads the kernel with Multiboot2. It runs in QEMU with SeaBIOS
 (`-cdrom OUT.iso`) and with OVMF (`-machine q35 -drive
 if=pflash,...OVMF_CODE_4M.fd`). The console is then on the screen as well
 as the serial line: the framebuffer GRUB sets up (UEFI GOP or VBE), a font
-of Gibux's own, the VT100/Linux console controls, and a PS/2 keyboard (US
+of Nilix's own, the VT100/Linux console controls, and a PS/2 keyboard (US
 layout). QEMU's `-kernel` still boots it with the first Multiboot.
 
 **Direct boot (PVH).** The kernel also carries the PVH entry note, the
@@ -177,7 +181,7 @@ it in QEMU's microvm machine, with no PCI: its disk and NIC are
 virtio-mmio (version 2) devices, given as Linux does,
 `virtio_mmio.device=SIZE@BASE:GSI` on the command line (QEMU wants
 `-global virtio-mmio.force-legacy=false`, since it defaults to the legacy
-version 1, which Gibux does not drive). `VMM=firecracker` boots it in
+version 1, which Nilix does not drive). `VMM=firecracker` boots it in
 Firecracker (`~/vmm/firecracker`), which names its virtio-mmio disk
 itself; it has no PCI bus (found absent: the address port does not keep
 what is written; `pci=off` says so too) and no CMOS clock (the time of
@@ -198,4 +202,4 @@ Apache-2.0 (`LICENSE`), with credit to Ginux as a reference in `NOTICE`.
 `PROVENANCE.md` says where the code comes from and the rules that keep it
 clean; `CONTRIBUTING.md` asks contributors for a DCO sign-off and a
 relicensing grant (a later move to MIT stays possible). Third-party
-programs Gibux runs are not in this repository and keep their own licences.
+programs Nilix runs are not in this repository and keep their own licences.

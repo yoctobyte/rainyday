@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gibux full regression, for the end of a batch (not after every change:
+# Nilix full regression, for the end of a batch (not after every change:
 # the quick check is one build and tools/units.sh). Builds the kernels,
 # then boots each test on each, one VM at a time, niced. About 40 boots.
 #   PXX_ALLOW_FULL_SUITE=1 tools/regress.sh [SECTION...]
@@ -10,7 +10,7 @@
 # Each check prints "regress: NAME ok" or "regress: NAME FAIL" (with the
 # lines that matter); the last line counts them. Needs the Alpine root
 # tools/alpineboot.sh uses, ~/vmm/{cloud-hypervisor,firecracker}, and
-# ~/gibux-payload/busybox-pxx2829 (pixx's busybox, built by pxx 28292a07c7;
+# ~/nilix-payload/busybox-pxx2829 (pixx's busybox, built by pxx 28292a07c7;
 # BB=...: another). No internet: the NIC checks fetch a file from a web
 # server on the host.
 set -uo pipefail
@@ -18,10 +18,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/.."
 PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
 KS=${KS:-gcc pxx}
-BB=${BB:-$HOME/gibux-payload/busybox-pxx2829}
+BB=${BB:-$HOME/nilix-payload/busybox-pxx2829}
 export TMPDIR=${TMPDIR:-/tmp}
 export LOGIN_WAIT=${LOGIN_WAIT:-120}   # (Alpine's login prompt: generous, for a loaded host)
-work=$(mktemp -d "$TMPDIR/gibux-regress.XXXXXX")
+work=$(mktemp -d "$TMPDIR/nilix-regress.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"; [[ -n ${web:-} ]] && kill "$web" 2>/dev/null' EXIT
 pass=0 fail=0
 
@@ -40,12 +40,12 @@ fsck_noise() {
   awk '/^--- e2fsck -fn:/{on=1;next} on&&/^(---|sparse|work dir)/{on=0} on' "$1" |
     grep -vE '^Pass|files \(|^$|narrower|Optimize|^e2fsck [0-9]' | sed 's/^/    FSCK: /'
 }
-kname() { echo "kernel/build/$1/gibux.elf"; }
+kname() { echo "kernel/build/$1/nilix.elf"; }
 # a web server for the NIC checks (one file, on the host's loopback: QEMU's
 # user network reaches it as 10.0.2.2)
 webserve() {
   [[ -n ${web:-} ]] && return
-  mkdir -p "$work/www" && echo GIBUX-NET-OK > "$work/www/ok.txt"
+  mkdir -p "$work/www" && echo NILIX-NET-OK > "$work/www/ok.txt"
   port=$(( 20000 + RANDOM % 20000 ))
   python3 -I -m http.server --bind 127.0.0.1 --directory "$work/www" "$port" >/dev/null 2>&1 &
   web=$!
@@ -113,7 +113,7 @@ s_devices() {
     DISK=ahci MACHINE=q35 FSTYPE=ext4 timeout 400 nice tools/disktest.sh "$(kname "$k")" /bin/busybox 4096 > "$work/d.log" 2>&1
     check "AHCI disk $k" "$work/d.log" DISK-DONE; fsck_noise "$work/d.log"
     timeout 200 nice tools/hwreporttest.sh "$(kname "$k")" "$BB" > "$work/h.log" 2>&1
-    check "PCI in /sys, lspci -k and gibux-hwreport $k" "$work/h.log" 'hwreporttest: PASS'
+    check "PCI in /sys, lspci -k and nilix-hwreport $k" "$work/h.log" 'hwreporttest: PASS'
     # (pxx's busybox for these since 28292a07c7: before it, a child exec'd
     # after putenv/setenv lost the variables, so udhcpc's script ran
     # without $interface and $ip, and ping had no FEATURE_FANCY_PING, so
@@ -140,7 +140,7 @@ s_devices() {
     for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
-      check "$nic $k" "$work/a.log" '^NET:GIBUX-NET-OK' '^ALP-DONE'
+      check "$nic $k" "$work/a.log" '^NET:NILIX-NET-OK' '^ALP-DONE'
     done
   done
 }
@@ -152,7 +152,7 @@ s_virtio1() {
     NIC=virtio-net-pci,disable-legacy=on SPACE=600 WAIT=200 CMDS="$(fetch)"'; lk() { i=0; while [ $i -lt 500 ]; do ( : ); echo x > /tmp/lk; rm /tmp/lk; i=$((i+1)); done; sleep 1; grep KmallocSmall /proc/meminfo | tr -s " " | cut -d" " -f2; }; lk >/dev/null; a=$(lk); b=$(lk); echo "LEAK: $a $b"; [ $((b - a)) -lt 64 ] && echo LEAK-FLAT; echo ALP-DONE' \
       timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1
     tr -d '\r' < "$work/a.log" > "$work/a2.log"
-    check "virtio-net 1.x and leak check $k" "$work/a2.log" '^NET:GIBUX-NET-OK' '^LEAK-FLAT' '^ALP-DONE'
+    check "virtio-net 1.x and leak check $k" "$work/a2.log" '^NET:NILIX-NET-OK' '^LEAK-FLAT' '^ALP-DONE'
   done
 }
 s_vmms() {
@@ -163,7 +163,7 @@ s_vmms() {
     check "cloud-hypervisor $k" "$work/v.log" '^CHOK' '^4'
     VMM=microvm QEMU_EXTRA="-smp 4" SPACE=600 WAIT=60 CMDS="dmesg | grep -ac 'at mmio'; $(fetch); echo MVOK" \
       timeout 400 tools/alpineboot.sh "$(kname "$k")" > "$work/v.log" 2>&1
-    check "microvm $k" "$work/v.log" '^MVOK' '^NET:GIBUX-NET-OK'
+    check "microvm $k" "$work/v.log" '^MVOK' '^NET:NILIX-NET-OK'
     VMM=firecracker CH_CPUS=4 SPACE=200 WAIT=60 CMDS='nproc; echo FCOK' \
       timeout 300 tools/alpineboot.sh "$(kname "$k")" > "$work/v.log" 2>&1
     check "firecracker $k" "$work/v.log" '^FCOK' '^4'
@@ -185,10 +185,10 @@ s_profiles() {
     (cd kernel && nice make -s -j3 "${a[@]}" PROFILE=microvm) > "$work/p.log" 2>&1 ||
       { fail=$((fail + 1)); echo "regress: profile microvm $k: build FAIL"; continue; }
     VMM=microvm QEMU_EXTRA="-smp 4" SPACE=600 WAIT=60 CMDS='nproc; echo MVOK' \
-      timeout 400 tools/alpineboot.sh "kernel/build/$k-microvm/gibux.elf" > "$work/v.log" 2>&1
+      timeout 400 tools/alpineboot.sh "kernel/build/$k-microvm/nilix.elf" > "$work/v.log" 2>&1
     check "profile microvm $k, in microvm" "$work/v.log" '^MVOK' '^4'
     VMM=firecracker CH_CPUS=4 SPACE=200 WAIT=60 CMDS='nproc; echo FCOK' \
-      timeout 300 tools/alpineboot.sh "kernel/build/$k-microvm/gibux.elf" > "$work/v.log" 2>&1
+      timeout 300 tools/alpineboot.sh "kernel/build/$k-microvm/nilix.elf" > "$work/v.log" 2>&1
     check "profile microvm $k, in Firecracker" "$work/v.log" '^FCOK' '^4'
   done
 }

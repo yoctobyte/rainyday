@@ -1,19 +1,19 @@
-Gibux
-Copyright 2026 the Gibux authors
+Nilix
+Copyright 2026 the Nilix authors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Gibux was written with the Ginux kernel as a reference
+Nilix was written with the Ginux kernel as a reference
 (https://github.com/gmkurtzer/ginux, tag bootable-kernel-final),
-Copyright 2026 Ginux contributors, Apache License 2.0. Gibux is an
+Copyright 2026 Ginux contributors, Apache License 2.0. Nilix is an
 independent implementation in C, not a translation of Ginux's Rust code,
 but it was not written clean-room: see PROVENANCE.md. Any code or tables
 derived from Ginux will be marked as such where they appear.
 
 The prototype/ directory documents experiments on Ginux (the Gibix
-prototype). Its scripts and notes are the Gibux authors' own.
+prototype). Its scripts and notes are the Nilix authors' own.
 
-NetBSD. Gibux's network driver process, rumpnic (drivers/rumpnic), runs
+NetBSD. Nilix's network driver process, rumpnic (drivers/rumpnic), runs
 NetBSD's own drivers unmodified: wm, pcn, re, rge and igc, with NetBSD's
 network stack around them, through the rump kernel ("anykernel")
 architecture by Antti Kantee and the NetBSD Project. The NetBSD sources
@@ -42,6 +42,6 @@ tools/rump-notices.py). Among them, as their advertising clauses ask:
   This product includes software developed for the NetBSD Project. See
   http://www.NetBSD.org/ for information about NetBSD.
 
-Third-party software that Gibux runs (BusyBox, Alpine Linux and its
+Third-party software that Nilix runs (BusyBox, Alpine Linux and its
 packages, and the like) is not part of this repository; it is fetched or
 built separately and stays under its own licence.

@@ -1,6 +1,6 @@
-/* Gibux: the kernel's random numbers (random.c). */
-#ifndef GIBUX_RANDOM_H
-#define GIBUX_RANDOM_H
+/* Nilix: the kernel's random numbers (random.c). */
+#ifndef NILIX_RANDOM_H
+#define NILIX_RANDOM_H
 #include <stdint.h>
 #include <stddef.h>
 

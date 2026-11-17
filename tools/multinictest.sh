@@ -9,7 +9,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-mnic.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-mnic.XXXXXX")
 mkdir -p "$work/www"
 head -c 300000 /dev/urandom > "$work/www/blob"
 sum=$(md5sum < "$work/www/blob" | cut -d' ' -f1)
@@ -54,7 +54,7 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 512M -kerne
   -netdev user,id=n2,net=10.0.4.0/24 -device igb,netdev=n2 </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
-grep -a '^mnic:\|^gibux: eth\|^gibux: net' "$c"
+grep -a '^mnic:\|^nilix: eth\|^nilix: net' "$c"
 ok=1
 grep -aq '^mnic: links lo eth0 eth1 eth2 ' "$c" || { echo "multinictest: not lo, eth0, eth1, eth2"; ok=0; }
 for i in eth1 eth2; do

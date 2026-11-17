@@ -1,6 +1,6 @@
-/* Gibux: credentials and permission checks (cred.c). */
-#ifndef GIBUX_CRED_H
-#define GIBUX_CRED_H
+/* Nilix: credentials and permission checks (cred.c). */
+#ifndef NILIX_CRED_H
+#define NILIX_CRED_H
 #include <stdint.h>
 
 struct inode;

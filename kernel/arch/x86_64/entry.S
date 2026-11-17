@@ -1,5 +1,5 @@
 /*
- * Gibux x86-64: kernel entry and exit.
+ * Nilix x86-64: kernel entry and exit.
  *
  * Every way into the kernel (exception, interrupt, syscall) builds a struct
  * trapframe (trap.h) on the kernel stack and every way out is trap_return,

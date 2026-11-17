@@ -1,4 +1,4 @@
-/* Gibux: ptrace. A tracer (a thread) traces another thread, which stops,
+/* Nilix: ptrace. A tracer (a thread) traces another thread, which stops,
    in its own context and on its way back to user mode, at:
      - a signal on its way to delivery (signal-delivery-stop): the tracer
        says which signal, if any, is then delivered;

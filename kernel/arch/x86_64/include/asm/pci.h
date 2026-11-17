@@ -1,7 +1,7 @@
-/* Gibux x86-64: what the portable PCI code (dev/pci.c) needs from the
+/* Nilix x86-64: what the portable PCI code (dev/pci.c) needs from the
    arch (arch/x86_64/pci.c). */
-#ifndef GIBUX_ASM_PCI_H
-#define GIBUX_ASM_PCI_H
+#ifndef NILIX_ASM_PCI_H
+#define NILIX_ASM_PCI_H
 
 #include <stdint.h>
 

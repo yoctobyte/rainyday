@@ -1,4 +1,4 @@
-/* Gibux: netlink (NETLINK_ROUTE), what ip(8) speaks. Requests are
+/* Nilix: netlink (NETLINK_ROUTE), what ip(8) speaks. Requests are
    answered at once, into the socket's receive queue: the interfaces (lo
    and each Ethernet one), their IPv4 addresses and the routes, as dumps; and the
    changes a system makes at boot -- an address, the interface up or down,

@@ -1,10 +1,10 @@
-/* Gibux AML tests: fields, against tools/amltest's emulated hardware (RAM
+/* Nilix AML tests: fields, against tools/amltest's emulated hardware (RAM
    at 0x10000, an index/data pair at ports 0x500/0x501, a bank register at
    0x510 over ports 0x520..), and Alias, Load, Notify, Serialized methods.
    \MAIN returns 0, or (test << 8 | check). (acpiexec, with plain memory
    behind every region, passes all but TIF0: its ports are not a real
    index/data pair.) */
-DefinitionBlock ("", "DSDT", 2, "GIBUX", "FLDTEST", 1)
+DefinitionBlock ("", "DSDT", 2, "NILIX", "FLDTEST", 1)
 {
     OperationRegion (MEM0, SystemMemory, 0x10000, 0x100)
     Field (MEM0, ByteAcc, NoLock, Preserve) {
@@ -111,11 +111,11 @@ DefinitionBlock ("", "DSDT", 2, "GIBUX", "FLDTEST", 1)
         Name (TMP, 5)
         Return (TMP)
     }
-    /* an SSDT in a buffer: DefinitionBlock ("", "SSDT", 2, "GIBUX", "LOADED", 1)
+    /* an SSDT in a buffer: DefinitionBlock ("", "SSDT", 2, "NILIX", "LOADED", 1)
        { Name (\LDOK, 0x99) } */
     Name (SSDT, Buffer () {
-        0x53, 0x53, 0x44, 0x54, 0x2C, 0x00, 0x00, 0x00, 0x02, 0x84, 0x47, 0x49,
-        0x42, 0x55, 0x58, 0x00, 0x4C, 0x4F, 0x41, 0x44, 0x45, 0x44, 0x00, 0x00,
+        0x53, 0x53, 0x44, 0x54, 0x2C, 0x00, 0x00, 0x00, 0x02, 0x7F, 0x4E, 0x49,
+        0x4C, 0x49, 0x58, 0x00, 0x4C, 0x4F, 0x41, 0x44, 0x45, 0x44, 0x00, 0x00,
         0x01, 0x00, 0x00, 0x00, 0x49, 0x4E, 0x54, 0x4C, 0x30, 0x09, 0x26, 0x20,
         0x08, 0x5C, 0x4C, 0x44, 0x4F, 0x4B, 0x0A, 0x99
     })

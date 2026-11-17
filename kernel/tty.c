@@ -1,4 +1,4 @@
-/* Gibux: terminals. A small line discipline shared by the serial console
+/* Nilix: terminals. A small line discipline shared by the serial console
    and by pseudo-terminals: canonical mode (erase, kill, word erase, end of
    file) or raw, echo, CR/NL mapping, the signal keys for the foreground
    process group, and output processing (ONLCR). A pty pair is a master file

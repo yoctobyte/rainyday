@@ -1,4 +1,4 @@
-/* Gibux x86-64: PCI configuration space (mechanism #1, ports 0xCF8/0xCFC)
+/* Nilix x86-64: PCI configuration space (mechanism #1, ports 0xCF8/0xCFC)
    and MSI messages (to a local APIC). */
 #include <stdint.h>
 #include "asm/pci.h"

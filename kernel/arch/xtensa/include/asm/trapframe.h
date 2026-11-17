@@ -1,7 +1,7 @@
-/* Gibux Xtensa: struct trapframe's offsets and the PS bits, for entry
+/* Nilix Xtensa: struct trapframe's offsets and the PS bits, for entry
    code (trap.h's struct; start.c checks they agree). #defines only. */
-#ifndef GIBUX_ASM_TRAPFRAME_H
-#define GIBUX_ASM_TRAPFRAME_H
+#ifndef NILIX_ASM_TRAPFRAME_H
+#define NILIX_ASM_TRAPFRAME_H
 
 #define TF_PC           0
 #define TF_PS           4

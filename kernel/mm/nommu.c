@@ -1,4 +1,4 @@
-/* Gibux: a process's memory without an MMU (ticket 0005). Every address is
+/* Nilix: a process's memory without an MMU (ticket 0005). Every address is
  * a bus address, the same for the kernel and every process; nothing is
  * protected and nothing faults. A region (mm/vma.c) is memory that is
  * there: the kernel reaches a process's memory directly, so the uvm calls

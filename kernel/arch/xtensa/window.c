@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): the user window, programs at fixed addresses
+/* Nilix Xtensa (ESP32-S3): the user window, programs at fixed addresses
  * without an MMU in front of RAM (ticket 0014; asm/layout.h has the
  * numbers). The cache MMU, which puts flash and PSRAM in the address
  * space 64 KiB at a time, gives every process the same 128 entries

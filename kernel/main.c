@@ -1,4 +1,4 @@
-/* Gibux kernel entry. */
+/* Nilix kernel entry. */
 #include <stdint.h>
 #include "random.h"
 #include "console.h"
@@ -30,7 +30,7 @@ extern char _end[];                     /* the linker: end of the kernel's .bss 
 
 void panic(const char *msg)
 {
-    kprintf("\ngibux: panic: %s\n", msg);
+    kprintf("\nnilix: panic: %s\n", msg);
     machine_halt(0x7F);
 }
 
@@ -103,16 +103,16 @@ static void parse_cmdline(char *s)
             init_given = 1;
         } else if (memcmp(w, "virtio_mmio.device=", 19) == 0) {
             if (virtio_mmio_param(w + 19) < 0)
-                kprintf("gibux: cannot use '%s'\n", w);
+                kprintf("nilix: cannot use '%s'\n", w);
         } else if (memcmp(w, "vfio-pci.ids=", 13) == 0) {
             if (pci_reserve_ids(w + 13) < 0)
-                kprintf("gibux: cannot use '%s'\n", w);
+                kprintf("nilix: cannot use '%s'\n", w);
         } else if (memcmp(w, "vfio.enable_unsafe_noiommu_mode=", 32) == 0) {
             if (vfio_noiommu_param(w + 32) < 0)
-                kprintf("gibux: cannot use '%s'\n", w);
+                kprintf("nilix: cannot use '%s'\n", w);
         } else if (memcmp(w, "intel_iommu=", 12) == 0) {
             if (iommu_param(w + 12) < 0)
-                kprintf("gibux: cannot use '%s'\n", w);
+                kprintf("nilix: cannot use '%s'\n", w);
         } else if (strcmp(w, "acpi=noaml") == 0)
             acpi_aml_disable();
         else if (strcmp(w, "pci=off") == 0)
@@ -120,9 +120,9 @@ static void parse_cmdline(char *s)
         else if (memcmp(w, "rootfstype=", 11) == 0 || strcmp(w, "quiet") == 0)
             ;
         else if (dotted(w))
-            ;                           /* (another's, as Linux's module.param: userland's gibux.run) */
+            ;                           /* (another's, as Linux's module.param: userland's nilix.run) */
         else
-            kprintf("gibux: ignoring '%s' on the command line\n", w);
+            kprintf("nilix: ignoring '%s' on the command line\n", w);
     }
 }
 
@@ -131,7 +131,7 @@ static void export_file(const char *path)
     struct inode *dir, *ip;
     if (fs_lookup(fs_root_path(), opt_cwd, &dir) < 0 || fs_lookup(fs_ipath(dir), path, &ip) < 0 ||
         (ip->mode & S_IFMT) != S_IFREG) {
-        kprintf("gibux: export: %s: no such file\n", path);
+        kprintf("nilix: export: %s: no such file\n", path);
         return;
     }
     export_init();
@@ -143,7 +143,7 @@ static void export_file(const char *path)
         export_write(buf, (unsigned long)n);
         off += (uint64_t)n;
     }
-    kprintf("gibux: exported %s (%llu bytes)\n", path, ip->size);
+    kprintf("nilix: exported %s (%llu bytes)\n", path, ip->size);
 }
 
 /* the device nodes, in devtmpfs */
@@ -212,9 +212,9 @@ static void print_free(const char *when)
 {
     uint64_t b = frames_free() * PAGE_SIZE;
     if (b >= (16ULL << 20))
-        kprintf("gibux: %llu MiB free%s\n", b >> 20, when);
+        kprintf("nilix: %llu MiB free%s\n", b >> 20, when);
     else
-        kprintf("gibux: %llu KiB free%s\n", b >> 10, when);
+        kprintf("nilix: %llu KiB free%s\n", b >> 10, when);
 }
 
 static void boot_stack_paint(void)
@@ -231,7 +231,7 @@ void boot_stack_check(void)
     while (p < boot_stack_top && *p == STACK_PAINT)
         p++;
     uint64_t used = (uint64_t)(boot_stack_top - p), size = (uint64_t)(boot_stack_top - boot_stack);
-    kprintf("gibux: boot stack: %llu of %llu KiB used\n", (used + 1023) / 1024, size / 1024);
+    kprintf("nilix: boot stack: %llu of %llu KiB used\n", (used + 1023) / 1024, size / 1024);
     if (p < boot_stack + STACK_GUARD)
         panic("the boot stack reached its guard");
 }
@@ -241,7 +241,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     boot_stack_paint();
     console_init();
     tty_init();
-    kprintf("Hello from Gibux.\n");
+    kprintf("Hello from Nilix, the nihilistic Linux-compatible kernel.\n");
 
     /* the loader's information, before free memory (where the loader may
        have put it) is handed out */
@@ -258,19 +258,19 @@ void kmain(uint64_t info_phys, uint64_t magic)
     static char cmdline[sizeof boot.cmdline];
     memcpy(cmdline, boot.cmdline, sizeof cmdline);
     if (cmdline[0]) {
-        kprintf("gibux: command line: %s\n", cmdline);
+        kprintf("nilix: command line: %s\n", cmdline);
         parse_cmdline(cmdline);
     }
 
     fs_init();
     if (!boot.nmods && !opt_root) {
-        kprintf("gibux: no initramfs (give one with -initrd)\n");
+        kprintf("nilix: no initramfs (give one with -initrd)\n");
         machine_halt(0x11);
     }
     if (boot.nmods) {
         int r = initramfs_load(P2V(boot.mods[0].start), boot.mods[0].end - boot.mods[0].start);
         if (r < 0) {
-            kprintf("gibux: the initramfs is damaged (error %d)\n", -r);
+            kprintf("nilix: the initramfs is damaged (error %d)\n", -r);
             machine_halt(0x11);
         }
         for (int i = 0; i < boot.nmods; i++)

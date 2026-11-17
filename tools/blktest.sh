@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gibux block devices: three virtio disks at once, each a different
+# Nilix block devices: three virtio disks at once, each a different
 # layout, every filesystem mounted together (tests/blk.sh), then checked
 # on the host (e2fsck, and debugfs for what the guest wrote).
 #   vda  ext2 (1 KiB blocks) on the whole disk
@@ -10,7 +10,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-blk.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-blk.XXXXXX")
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 tree() { mkdir -p "$work/t-$1"; echo "on $1" > "$work/t-$1/$1.txt"; }
 # a filesystem in a partition: made apart, then put in place

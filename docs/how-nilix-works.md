@@ -1,4 +1,4 @@
-# How Gibux works
+# How Nilix works
 
 A guided tour of the system as it is (November 2026), for someone who wants
 to read the code. Each part names the files to open next. The *why* behind
@@ -27,18 +27,18 @@ Contents:
 
 ## 1. The big picture
 
-Gibux is a small Unix-like kernel in C that speaks the **Linux system call
+Nilix is a small Unix-like kernel in C that speaks the **Linux system call
 ABI**, so ordinary Linux programs run on it unchanged: busybox, Alpine
 Linux's musl userland and package manager, dropbear's ssh server, and pxx,
-which compiles itself on Gibux byte for byte as it does on Linux.
+which compiles itself on Nilix byte for byte as it does on Linux.
 
 Three ideas shape it:
 
 - **It is built by pxx.** The kernel, the drivers and the userland are
   compiled and linked by [pxx](https://github.com/yoctobyte/pxx), a
   self-hosting compiler. gcc is kept as the reference: every C file builds
-  with both, and both kernels pass the same tests. When Gibux needs
-  something pxx cannot do yet, pxx is changed; Gibux carries no
+  with both, and both kernels pass the same tests. When Nilix needs
+  something pxx cannot do yet, pxx is changed; Nilix carries no
   workarounds.
 - **Monolithic for programs, a microkernel for drivers.** Processes,
   memory, files, sockets and TCP/IP are in the kernel, where a system call
@@ -116,7 +116,7 @@ VirtualBox's larger ACPI tables is why.)
    map dropped);
 6. the command line: `root=`, `init=`, `ro`, `vfio-pci.ids=`,
    `intel_iommu=`, `acpi=noaml`, `pci=off` and a few more; words with a dot
-   (`gibux.run=`) are left for userland, as Linux does;
+   (`nilix.run=`) are left for userland, as Linux does;
 7. the initramfs (a `newc` cpio) is unpacked into the root filesystem and
    its pages freed; `/dev`, `/proc`, `/tmp` are set up;
 8. the clock (TSC, calibrated against the hypervisor, the PIT or CPUID),
@@ -213,7 +213,7 @@ preemptible. A CPU takes the lock when it enters the kernel (a system call,
 an interrupt from user mode) and drops it on the way back out or when it
 goes idle. So several CPUs run user code in parallel, and one at a time
 runs kernel code. That is simple and correct; it is also the main thing
-standing between Gibux and scaling (section 15). IPIs for TLB shootdown
+standing between Nilix and scaling (section 15). IPIs for TLB shootdown
 are handled without the lock.
 
 **Sleeping** is xv6-style: a process sleeps on a channel (any address) and
@@ -294,7 +294,7 @@ propagation flags are accepted and every mount behaves as private.
   journal is not replayed or written: writes go in place, as ext2's do,
   and a filesystem whose journal needs recovery mounts read-only. Several
   ext filesystems can be mounted at once. Alpine runs from one, and
-  `gibux-install` puts a system on one.
+  `nilix-install` puts a system on one.
 - **proc** and **sys**: generated, with Linux's layout where programs look
   (`/proc/<pid>/...`, `/proc/self`, `/proc/interrupts`, `/proc/mounts`;
   `/sys/class/net`, `/sys/bus/pci/devices/...`, `driver_override`).
@@ -404,7 +404,7 @@ it) a device can only raise the interrupts it was given.
 
 ## 12. Drivers outside the kernel
 
-This is the part of Gibux that is unusual. `docs/userland-drivers.md`
+This is the part of Nilix that is unusual. `docs/userland-drivers.md`
 explains why; here is how the pieces fit.
 
 **The device gate** (`kernel/dev/vfio.c`) is Linux's VFIO interface:
@@ -418,7 +418,7 @@ the gate at boot (`vfio-pci.ids=` by ID or class) or later through sysfs
 if no kernel driver holds it. When the owner exits, the gate stops the
 device (bus mastering off, interrupts off, a function reset).
 
-So a Gibux driver process is also a Linux VFIO program, and can be
+So a Nilix driver process is also a Linux VFIO program, and can be
 developed on Linux first.
 
 **The way back** uses interfaces Linux already has: uinput for input,
@@ -432,7 +432,7 @@ privileges, a seccomp allow-list), and `nbdkeeper.c`, a small helper that
 stays root after the driver drops it and, asked over a socket, attaches an
 NBD device or creates a TAP and passes its descriptor back.
 
-**usbhid** (`drivers/usbhid`, Gibux's own): xHCI, EHCI (with split
+**usbhid** (`drivers/usbhid`, Nilix's own): xHCI, EHCI (with split
 transactions through hubs), OHCI and UHCI host controllers, hubs, and
 three classes: HID (keyboards, mice, tablets, as uinput devices), mass
 storage (bulk-only SCSI, as NBD disks) and CDC-ECM network adapters (as
@@ -444,23 +444,23 @@ unmodified, in a process. This is possible because of NetBSD's **rump
 kernels**: Antti Kantee's "anykernel" work in the NetBSD Project, which
 lets parts of the NetBSD kernel (drivers, the network stack, file systems)
 run on top of a small host interface, `rumpuser`. NetBSD did the hard part
-long ago; Gibux only had to supply the host side:
+long ago; Nilix only had to supply the host side:
 
 ```
   NetBSD's wm / igc / re / rge / pcn driver        (unmodified NetBSD)
   NetBSD's network stack, bridge0 ── virtif ─┐     (unmodified NetBSD)
   NetBSD's rump kernel (librump*)            │     (unmodified NetBSD)
   ───────────── rumpuser hypercalls ─────────┼──────────────────────────
-  rumpnic.c: PCI config, BARs, interrupts,   │     (Gibux: about 470 lines)
+  rumpnic.c: PCI config, BARs, interrupts,   │     (Nilix: about 470 lines)
   DMA memory, all over vfiodev               │
   NetBSD's librumpuser: threads, locks, clock│     (NetBSD)
   ───────────── Linux system calls ──────────┼──────────────────────────
-  Gibux: /dev/vfio/N (the card)    /dev/net/tun (a TAP, renamed eth1)
+  Nilix: /dev/vfio/N (the card)    /dev/net/tun (a TAP, renamed eth1)
 ```
 
 Inside the rump kernel the card's interface and a virtual one are bridged;
-the virtual one is a TAP in Gibux, which gets DHCP like any other card.
-Gibux wrote `rumpnic.c` and the small component Makefiles NetBSD lacks for
+the virtual one is a TAP in Nilix, which gets DHCP like any other card.
+Nilix wrote `rumpnic.c` and the small component Makefiles NetBSD lacks for
 re, rge and igc; everything else is NetBSD's. NetBSD's notices travel with
 the binary (`drivers/rumpnic/NOTICE.netbsd`, `NOTICE`).
 
@@ -472,12 +472,12 @@ DMA-capable device, and the kernel says so.
 
 ## 13. The system around the kernel
 
-- **Userland** is not Gibux's: Alpine Linux's minirootfs and packages
+- **Userland** is not Nilix's: Alpine Linux's minirootfs and packages
   (musl, busybox, apk), or a pxx-built busybox for the tests.
 - **The live image** (`tools/mklive.sh`, `docs/live.md`): a hybrid ISO
   (BIOS and UEFI GRUB), Alpine plus the drivers, with init starting usbhid
   and rumpnic and bringing up every network interface by DHCP. It can
-  install itself (`gibux-install`: GPT, ext4 root, GRUB for both
+  install itself (`nilix-install`: GPT, ext4 root, GRUB for both
   firmwares).
 - **Network boot** (`tools/mknetboot.sh`, `docs/netboot.md`): the same
   system over PXE and HTTP, per-machine settings by MAC, and a test job

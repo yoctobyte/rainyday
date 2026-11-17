@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Gibux networking check: boots tests/net.sh with user/nettest in a busybox
+# Nilix networking check: boots tests/net.sh with user/nettest in a busybox
 # root, serves a file over HTTP from the host, and dials the guest's server.
 #   tools/nettest.sh KERNEL.elf BUSYBOX NETTEST
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2 nt=$3
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-net.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-net.XXXXXX")
 mkdir -p "$work/www"
 cp "$HOME/pxx/compiler/pascal26" "$work/www/"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/net.sh" "bin/nettest=$nt"

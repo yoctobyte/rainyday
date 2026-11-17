@@ -1,4 +1,4 @@
-/* Gibux: capabilities and prctl. Run as root. capget/capset (versions,
+/* Nilix: capabilities and prctl. Run as root. capget/capset (versions,
    the subset rules), capabilities doing their checks (DAC, chown, raw
    sockets, privileged ports), what setuid, seteuid and setfsuid do to
    them, KEEPCAPS, the bounding set and ambient capabilities across exec;

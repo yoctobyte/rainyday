@@ -1,4 +1,4 @@
-/* Gibux: input devices and evdev (/dev/input/eventN, major 13, minors
+/* Nilix: input devices and evdev (/dev/input/eventN, major 13, minors
    64 up), as Linux offers them: each reader has its own queue of
    struct input_event; the EVIOC* ioctls describe the device; a grab
    (EVIOCGRAB) gives one reader all the events. Linux is the reference

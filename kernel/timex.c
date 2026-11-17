@@ -1,4 +1,4 @@
-/* Gibux: adjtimex and clock_adjtime. The realtime clock's discipline, as
+/* Nilix: adjtimex and clock_adjtime. The realtime clock's discipline, as
    NTP daemons (and adjtime()) use it: a frequency correction and a tick
    length, applied every tick; an offset slewed away at no more than
    500 ppm; a step (ADJ_SETOFFSET); the status bits, maximum and estimated

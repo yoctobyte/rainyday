@@ -1,6 +1,6 @@
-/* Gibux: the string functions the kernel (and the compiler) need. */
-#ifndef GIBUX_LIB_STRING_H
-#define GIBUX_LIB_STRING_H
+/* Nilix: the string functions the kernel (and the compiler) need. */
+#ifndef NILIX_LIB_STRING_H
+#define NILIX_LIB_STRING_H
 
 #include <stddef.h>
 

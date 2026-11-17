@@ -1,6 +1,6 @@
-/* Gibux x86-64: atomic operations the portable code uses. */
-#ifndef GIBUX_ASM_ATOMIC_H
-#define GIBUX_ASM_ATOMIC_H
+/* Nilix x86-64: atomic operations the portable code uses. */
+#ifndef NILIX_ASM_ATOMIC_H
+#define NILIX_ASM_ATOMIC_H
 
 #include <stdint.h>
 

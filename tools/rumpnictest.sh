@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # NetBSD's driver for a network card, as a process: drivers/rumpnic (a rump
 # kernel with wm, igc, re, rge or pcn) takes QEMU's card through the device gate and
-# bridges it to a TAP, which it names eth0. Gibux then configures it by DHCP, pings
+# bridges it to a TAP, which it names eth0. Nilix then configures it by DHCP, pings
 # QEMU's gateway and fetches a file from the host through it.
 #   tools/rumpnictest.sh KERNEL.elf BUSYBOX [RUMPNIC]
 #   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
 #         | rtl8139 (10ec:8139, the 8139C+: NetBSD's re)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
 #   DRIVER_ARGS=...  more for rumpnic (e.g. -u 150: as uid 150, under seccomp)
-#   BIND=1    the card gated after boot (gibux-gate-nics: driver_override and
+#   BIND=1    the card gated after boot (nilix-gate-nics: driver_override and
 #             drivers_probe, as the live image does), not by vfio-pci.ids=;
 #             only for a card no kernel driver takes (NIC=pcnet, rtl8139)
 set -uo pipefail
@@ -19,7 +19,7 @@ case $nic in
   e1000) id=8086:100e ;; e1000e) id=8086:10d3 ;; igb) id=8086:10c9 ;; pcnet) id=1022:2000 ;; rtl8139) id=10ec:8139 ;;
   *) echo "rumpnictest: no such NIC $nic" >&2; exit 2 ;;
 esac
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-rnic.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-rnic.XXXXXX")
 mkdir -p "$work/www"
 head -c 300000 /dev/urandom > "$work/www/blob"
 sum=$(md5sum < "$work/www/blob" | cut -d' ' -f1)
@@ -62,10 +62,10 @@ chmod 755 "$work/run.sh" "$work/dhcp.sh"
 append="vfio-pci.ids=$id"
 if [[ -n ${BIND:-} ]]; then
   append=
-  sed -i 's|^true # GATE-NICS|/bin/gibux-gate-nics \| sed "s/^/rnic: /"|' "$work/run.sh"
+  sed -i 's|^true # GATE-NICS|/bin/nilix-gate-nics \| sed "s/^/rnic: /"|' "$work/run.sh"
 fi
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/dhcp.sh=$work/dhcp.sh" "bin/rumpnic=$rn" \
-  "bin/gibux-gate-nics=$here/live/gibux-gate-nics" >/dev/null
+  "bin/nilix-gate-nics=$here/live/nilix-gate-nics" >/dev/null
 machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 180 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -m 512M -kernel "$kernel" \

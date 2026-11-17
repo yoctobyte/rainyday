@@ -1,9 +1,9 @@
-/* Gibux Xtensa: the register frame every entry into the kernel builds
+/* Nilix Xtensa: the register frame every entry into the kernel builds
    (entry.S), and how the portable code reads it. The windowed ABI: the
    frame holds the interrupted window's a0..a15; the windows older than it
    are spilled to their own stacks before the kernel runs C. */
-#ifndef GIBUX_ASM_TRAP_H
-#define GIBUX_ASM_TRAP_H
+#ifndef NILIX_ASM_TRAP_H
+#define NILIX_ASM_TRAP_H
 
 #include <stdint.h>
 

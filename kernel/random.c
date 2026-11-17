@@ -1,4 +1,4 @@
-/* Gibux: the kernel's random numbers, as Linux's random.c makes them,
+/* Nilix: the kernel's random numbers, as Linux's random.c makes them,
  * simplified. Entropy goes into an input pool hashed with BLAKE2s: the
  * CPU's RDSEED or RDRAND (at boot and at every reseed), the cycle
  * counter's jitter at boot, the cycle count of every interrupt, the wall

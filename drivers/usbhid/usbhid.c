@@ -5,7 +5,7 @@
    through a small helper that keeps the right to make them: nbdkeeper);
    each CDC-ECM network adapter an Ethernet interface, eth%d (ether.c, a
    TAP the same helper makes; on xHCI so far).
-   Runs on Gibux and on Linux.
+   Runs on Nilix and on Linux.
 
    usbhid [-v] [-w] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller

@@ -1,4 +1,4 @@
-/* Gibux: /proc. Ordinary ramfs directories whose files are generated when
+/* Nilix: /proc. Ordinary ramfs directories whose files are generated when
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
@@ -100,7 +100,7 @@ static long gen_version(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    APPEND("Linux version 6.0.0-gibux (gibux@gibux) (pxx and gcc) #1 Gibux\n");
+    APPEND("Linux version 6.0.0-nilix (nilix@nilix) (pxx and gcc) #1 Nilix\n");
     return len;
 }
 

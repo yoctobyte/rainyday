@@ -16,19 +16,19 @@
 set -uo pipefail
 kernel=$1
 src=${2:-$HOME/gibix/alpine-mini/root}
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-alpine.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-alpine.XXXXXX")
 # the work dir (a disk image of hundreds of MB) goes when the run ends;
 # KEEP=1 keeps it, to look at afterwards
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 tree=$work/tree
 cp -a "$src" "$tree"
 cat > "$tree/etc/inittab" <<'EOF'
-::sysinit:/etc/rc.gibux
+::sysinit:/etc/rc.nilix
 ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r
 EOF
-cat > "$tree/etc/rc.gibux" <<'EOF'
+cat > "$tree/etc/rc.nilix" <<'EOF'
 #!/bin/sh
 mount -t proc proc /proc
 mount -t devpts devpts /dev/pts 2>/dev/null
@@ -38,7 +38,7 @@ hostname -F /etc/hostname
 ifup -a 2>&1 | grep -v "^udhcpc: \\(started\\|broadcasting\\)"
 echo "rc: $(grep -c . /proc/mounts) mounts, up"
 EOF
-chmod 755 "$tree/etc/rc.gibux"
+chmod 755 "$tree/etc/rc.nilix"
 # the network as Alpine's setup-interfaces leaves it: DHCP on eth0
 mkdir -p "$tree/etc/network"
 cat > "$tree/etc/network/interfaces" <<'EOF'
@@ -48,7 +48,7 @@ iface lo inet loopback
 auto eth0
 iface eth0 inet dhcp
 EOF
-echo alpine-on-gibux > "$tree/etc/hostname"
+echo alpine-on-nilix > "$tree/etc/hostname"
 sed -i 's/^root:[^:]*:/root::/' "$tree/etc/shadow"       # no password, for the test
 echo ttyS0 >> "$tree/etc/securetty"
 size=$(( $(du -sm "$tree" | cut -f1) + ${SPACE:-64} ))
@@ -125,7 +125,7 @@ wait_for() {   # text, seconds
 }
 wait_for "login:" "${LOGIN_WAIT:-30}" && {
   printf 'root\r' >&3
-  wait_for "alpine-on-gibux:~#" 15 && {
+  wait_for "alpine-on-nilix:~#" 15 && {
     printf '%s; echo DONE-$((6*7))\r' "${CMDS:-tty; cat /etc/alpine-release; uname -a; ps | wc -l; mount | wc -l}" >&3
     wait_for "DONE-42" "${WAIT:-15}"
     # (Firecracker leaves on a reset, the i8042's, as Linux's reboot does there)

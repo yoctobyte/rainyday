@@ -16,7 +16,7 @@ the project maintainer a perpetual, worldwide, non-exclusive, irrevocable,
 royalty-free license to use, reproduce, modify, distribute, sublicense,
 and **relicense** your contribution as part of this project.
 
-Why: Gibux is Apache-2.0 now (see `LICENSE`) and may move to MIT later;
+Why: Nilix is Apache-2.0 now (see `LICENSE`) and may move to MIT later;
 the project must be able to do that without tracking down every past
 contributor. This is a license grant, not a copyright transfer.
 

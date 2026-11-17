@@ -1,7 +1,7 @@
-/* Gibux Xtensa: the wall clock. The ESP32 has no battery-backed one: it
+/* Nilix Xtensa: the wall clock. The ESP32 has no battery-backed one: it
    starts at 0 and settimeofday sets it (rtc.c). */
-#ifndef GIBUX_ASM_RTC_H
-#define GIBUX_ASM_RTC_H
+#ifndef NILIX_ASM_RTC_H
+#define NILIX_ASM_RTC_H
 
 #include <stdint.h>
 

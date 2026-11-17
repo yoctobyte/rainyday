@@ -1,4 +1,4 @@
-/* Gibux: network block devices, as root. A thread serves an 8 MiB image
+/* Nilix: network block devices, as root. A thread serves an 8 MiB image
    from memory over a socketpair to /dev/nbd0 (NBD_SET_BLKSIZE,
    NBD_SET_SIZE_BLOCKS, NBD_SET_SOCK, NBD_DO_IT in another thread): its
    size shows, its MBR partition appears as nbd0p1, reads give the image's

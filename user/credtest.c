@@ -1,4 +1,4 @@
-/* Gibux: users and permissions. Run as root: it sets up files, then a child
+/* Nilix: users and permissions. Run as root: it sets up files, then a child
    becomes uid/gid 1000 and checks what it may and may not do; a set-user-id
    copy of itself shows the effective id changing at exec.
    Prints "credtest: ok".   credtest [DIR] (default /tmp) */

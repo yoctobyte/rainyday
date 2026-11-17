@@ -1,4 +1,4 @@
-/* Gibux: a block device as a file, /dev/vda or /dev/vda1: reads and writes at any byte
+/* Nilix: a block device as a file, /dev/vda or /dev/vda1: reads and writes at any byte
    offset (whole sectors underneath), and the ioctls fdisk, mkfs and
    blockdev ask. A mounted filesystem's cached blocks stay coherent: its
    dirty blocks go out before a raw read, and a raw write makes the cache

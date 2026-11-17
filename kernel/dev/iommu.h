@@ -1,12 +1,12 @@
-/* Gibux: the IOMMU, one interface with a backend per arch (x86-64: Intel
+/* Nilix: the IOMMU, one interface with a backend per arch (x86-64: Intel
    VT-d, arch/x86_64/vtd.c; the IOMMU unit). Devices the kernel drives go
    through untranslated; a device kept for the device gate (dev/vfio.c)
    can reach nothing until it is attached to a domain, and then only what
    is mapped there. Without the unit, or without the hardware, there is no
    IOMMU (iommu_present() is 0) and the gate falls back per
    docs/design.md. */
-#ifndef GIBUX_DEV_IOMMU_H
-#define GIBUX_DEV_IOMMU_H
+#ifndef NILIX_DEV_IOMMU_H
+#define NILIX_DEV_IOMMU_H
 
 #include <stdint.h>
 #include "config.h"

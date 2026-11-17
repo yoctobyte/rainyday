@@ -1,4 +1,4 @@
-/* Gibux: extended attributes, in the directory given (or /tmp). user.*
+/* Nilix: extended attributes, in the directory given (or /tmp). user.*
    on files and directories: set, get, list, remove, the flags, sizes and
    names; symlinks (l* forms) and descriptors (f* forms); the *xattrat
    calls; permissions; trusted.* and security.* (as root, and as another

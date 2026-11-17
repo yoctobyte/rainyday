@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): from entry.S's call_start_cpu0 to kmain. The
+/* Nilix Xtensa (ESP32-S3): from entry.S's call_start_cpu0 to kmain. The
    bootloader left the watchdogs it started running; the app descriptor it
    checks before it loads us is here too. */
 #include <stdint.h>
@@ -34,8 +34,8 @@ _Static_assert(sizeof(struct app_desc) == 256, "esp_app_desc_t is 256 bytes");
 __attribute__((section(".rodata_desc"), used))
 const struct app_desc app_desc = {
     .magic_word = 0xABCD5432,
-    .version = "gibux",
-    .project_name = "gibux",
+    .version = "nilix",
+    .project_name = "nilix",
     .idf_ver = "v6.0.1",
     .max_efuse_blk_rev_full = 199,      /* (ESP-IDF's default) */
     .mmu_page_size = 16,                /* 64 KB */

@@ -1,4 +1,4 @@
-/* Gibux: unpack a cpio archive in the "newc" format (what Linux's initramfs
+/* Nilix: unpack a cpio archive in the "newc" format (what Linux's initramfs
    uses; `cpio -o -H newc` writes it) into the RAM filesystem. */
 #include "../fs.h"
 #include "../mm.h"
@@ -112,8 +112,8 @@ int initramfs_load(const void *archive, uint64_t size)
         }
     }
     if (rom)
-        kprintf("gibux: initramfs: %llu files, %llu KiB (%llu KiB read in place)\n", files, bytes >> 10, rom >> 10);
+        kprintf("nilix: initramfs: %llu files, %llu KiB (%llu KiB read in place)\n", files, bytes >> 10, rom >> 10);
     else
-        kprintf("gibux: initramfs: %llu files, %llu KiB\n", files, bytes >> 10);
+        kprintf("nilix: initramfs: %llu files, %llu KiB\n", files, bytes >> 10);
     return 0;
 }

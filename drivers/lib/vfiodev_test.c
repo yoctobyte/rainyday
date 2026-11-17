@@ -3,8 +3,8 @@
    (vfio-pci.ids=1b36:0010): DMA memory aligned and within its boundary,
    bus addresses that the device uses, a BAR found by its physical
    address, an MSI-X/MSI eventfd; it identifies the controller and reads
-   block 0 ("GIBUX-VFIO-TEST" from the host). Works with and without an
-   IOMMU, on Gibux and on Linux. */
+   block 0 ("NILIX-VFIO-TEST" from the host). Works with and without an
+   IOMMU, on Nilix and on Linux. */
 #include "vfiodev.h"
 #include <errno.h>
 #include <poll.h>
@@ -170,7 +170,7 @@ int main(void)
     c[0] = 0x02 | 4 << 16;
     c[1] = 1;
     memcpy(&c[6], &datab, 8);
-    CHECK(submit(&io, c, dstrd) == 0 && !memcmp(data, "GIBUX-VFIO-TEST", 15), "read block 0");
+    CHECK(submit(&io, c, dstrd) == 0 && !memcmp(data, "NILIX-VFIO-TEST", 15), "read block 0");
     int mmu = vfiodev_iommu(d);
     char name[16];
     snprintf(name, sizeof name, "%s", vfiodev_name(d));

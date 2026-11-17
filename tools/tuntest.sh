@@ -10,7 +10,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-tun.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-tun.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 ${TAPCC:-gcc -O2 -Wall -static -o} "$work/tapecho" "$here/../user/tapecho.c" >/dev/null || exit 1
 cat > "$work/run.sh" <<'EOF'

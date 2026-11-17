@@ -1,4 +1,4 @@
-/* Gibux: file capabilities (security.capability) at exec, as root, in the
+/* Nilix: file capabilities (security.capability) at exec, as root, in the
    directory given (or /tmp; not a nosuid one). A copy of this program with capabilities
    on it is run by another user: the permitted set is (bounding & fP) |
    (inheritable & fI), effective only with the file's effective bit, and

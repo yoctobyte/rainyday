@@ -1,11 +1,11 @@
 /* nbdkeeper: disks a confined driver serves, made block devices by a
    small helper that stays root. Setting up an nbd takes CAP_SYS_ADMIN
-   (on Linux and on Gibux); the driver gives that up once its device is
+   (on Linux and on Nilix); the driver gives that up once its device is
    held, so before that it forks the keeper, which does only this: given
    one end of a socket and a size, it binds a free /dev/nbdN to it and
    sits in NBD_DO_IT (a thread per disk); told to let one go, it does.
    The keeper leaves when the driver does (its end of their socket
-   closes), letting its disks go first. Runs on Gibux and on Linux.
+   closes), letting its disks go first. Runs on Nilix and on Linux.
    It makes network interfaces too (a TAP takes CAP_NET_ADMIN as well):
    a USB network adapter's, whose descriptor it hands back; the
    interface goes when the driver closes that. */

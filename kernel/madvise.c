@@ -1,4 +1,4 @@
-/* Gibux: madvise, process_madvise, process_mrelease, mseal.
+/* Nilix: madvise, process_madvise, process_mrelease, mseal.
  *
  * Nothing is ever paged out and there are no huge pages, so most advice
  * is only checked: the access pattern, WILLNEED, COLD, PAGEOUT, KSM's and

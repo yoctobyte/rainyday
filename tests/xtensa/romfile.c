@@ -1,4 +1,4 @@
-/* Gibux on the ESP32-S3 (ticket 0014): initramfs files read in place from
+/* Nilix on the ESP32-S3 (ticket 0014): initramfs files read in place from
    flash, and copied to RAM when they change. /data (any text over 4 KiB
    starting with "/*") is read, written at its start and in its second page,
    truncated, and read again; /init2 (another file of the archive) still

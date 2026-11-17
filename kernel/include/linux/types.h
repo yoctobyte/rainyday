@@ -1,7 +1,7 @@
-/* Gibux kernel: <linux/types.h> for the system's interface headers
+/* Nilix kernel: <linux/types.h> for the system's interface headers
    (include/uapi): the fixed-size types they spell their structures with. */
-#ifndef GIBUX_KERNEL_LINUX_TYPES_H
-#define GIBUX_KERNEL_LINUX_TYPES_H
+#ifndef NILIX_KERNEL_LINUX_TYPES_H
+#define NILIX_KERNEL_LINUX_TYPES_H
 
 #include <stdint.h>
 

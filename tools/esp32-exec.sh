@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gibux on the ESP32-S3: an initramfs of programs (ticket 0014). Each
+# Nilix on the ESP32-S3: an initramfs of programs (ticket 0014). Each
 # NAME=FILE goes in as /NAME (FILE an ELF, or a .c built with the Xtensa
 # gcc as tests/xtensa programs are); /init must be one of them. Builds the
 # gcc kernel with it and boots it in QEMU (or not: SECS=0).
@@ -34,4 +34,4 @@ for a in "$@"; do
 done
 tools/mkcpio.py --page-align "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
 make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
-[ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/gibux.elf" "${SECS:-10}"
+[ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/nilix.elf" "${SECS:-10}"

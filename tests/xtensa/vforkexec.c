@@ -1,4 +1,4 @@
-/* Gibux on the ESP32-S3 (ticket 0014): what a shell does to run a
+/* Nilix on the ESP32-S3 (ticket 0014): what a shell does to run a
    command without an MMU. vfork, the child execs /init2 (its arguments
    and environment from the parent's memory), the parent waits; three
    times, so the memory of each exec comes back. Then a child that execs

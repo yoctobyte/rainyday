@@ -1,4 +1,4 @@
-/* Gibux: the classic BPF interpreter, and the check a program passes once
+/* Nilix: the classic BPF interpreter, and the check a program passes once
    when attached, as Linux's sk_chk_filter. */
 #include <stdint.h>
 #include "bpf.h"

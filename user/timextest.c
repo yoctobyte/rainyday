@@ -1,4 +1,4 @@
-/* Gibux: adjtimex, clock_adjtime, adjtime. Reading the state, who may
+/* Nilix: adjtimex, clock_adjtime, adjtime. Reading the state, who may
    change it, the clocks that cannot be adjusted. With "set" (as root, on
    a machine whose clock may move): a step, a slewed offset, a frequency
    correction, the status. Prints "timextest: ok".   timextest [set] */

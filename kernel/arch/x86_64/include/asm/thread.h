@@ -1,7 +1,7 @@
-/* Gibux x86-64: what a thread has besides its registers (thread.c): the
+/* Nilix x86-64: what a thread has besides its registers (thread.c): the
    x87/SSE/AVX state and the TLS base registers. */
-#ifndef GIBUX_ASM_THREAD_H
-#define GIBUX_ASM_THREAD_H
+#ifndef NILIX_ASM_THREAD_H
+#define NILIX_ASM_THREAD_H
 
 #include <stdint.h>
 

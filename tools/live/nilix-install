@@ -1,15 +1,15 @@
 #!/bin/sh
-# gibux-install [DISK]: put the running live system on a disk, so the
-# machine boots Gibux from it, by BIOS or by UEFI.
+# nilix-install [DISK]: put the running live system on a disk, so the
+# machine boots Nilix from it, by BIOS or by UEFI.
 #
 # The disk gets a GPT: a BIOS boot partition (GRUB's core for BIOS), an
 # EFI system partition (FAT, with GRUB as \EFI\BOOT\BOOTX64.EFI, the path
 # firmware tries by itself) and the rest as ext4, the root. Everything on
 # the disk is lost: the installer says so and asks first (or, unattended,
-# GIBUX_INSTALL_YES=yes). GIBUX_INSTALL_PASSWORD=keep keeps the live
+# NILIX_INSTALL_YES=yes). NILIX_INSTALL_PASSWORD=keep keeps the live
 # system's root password (none) instead of asking for one.
 set -e
-die() { echo "gibux-install: $*" >&2; exit 1; }
+die() { echo "nilix-install: $*" >&2; exit 1; }
 
 disks() {
     for d in /sys/block/*; do
@@ -25,7 +25,7 @@ if [ -z "$disk" ]; then
     if [ $# -ne 1 ]; then
         echo "Disks:"
         disks
-        die "name the one to install on, e.g. gibux-install ${1:-sda}"
+        die "name the one to install on, e.g. nilix-install ${1:-sda}"
     fi
     disk=$1
 fi
@@ -36,8 +36,8 @@ size=$(( $(cat "/sys/block/$disk/size") / 2048 ))
 [ "$size" -ge 512 ] || die "$dev: $size MiB is too small (512 MiB at least)"
 case $disk in *[0-9]) part=${dev}p ;; *) part=$dev ;; esac
 
-echo "This erases everything on $dev ($size MiB) and installs Gibux there."
-if [ "${GIBUX_INSTALL_YES:-}" != yes ]; then
+echo "This erases everything on $dev ($size MiB) and installs Nilix there."
+if [ "${NILIX_INSTALL_YES:-}" != yes ]; then
     printf 'Type yes to go on: '
     read -r answer
     [ "$answer" = yes ] || die "nothing done"
@@ -47,7 +47,7 @@ echo "== partitions"
 sfdisk -q --wipe always --label gpt "$dev" <<EOF
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=bios
 size=64MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=efi
-type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=gibux
+type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=nilix
 EOF
 for n in 1 2 3; do
     i=0
@@ -57,7 +57,7 @@ done
 
 echo "== filesystems"
 mkfs.vfat -n EFI "${part}2" > /dev/null
-mke2fs -q -F -t ext4 -L gibux "${part}3"
+mke2fs -q -F -t ext4 -L nilix "${part}3"
 uuid=$(blkid "${part}3" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
 [ -n "$uuid" ] || die "no UUID on ${part}3"
 
@@ -74,7 +74,7 @@ chmod 1777 /mnt/tmp
 # (the driver instances under their own names, usbhid.1 ... as the live
 # image has them: busybox init keeps one entry per command)
 {
-    echo "::sysinit:/etc/rc.gibux"
+    echo "::sysinit:/etc/rc.nilix"
     echo "tty1::respawn:/sbin/getty 38400 tty1 linux"
     for i in 1 2 3 4 5 6 7 8; do
         [ -e "/usr/sbin/usbhid.$i" ] && echo "::respawn:/usr/sbin/usbhid.$i -w -u drv-usb"
@@ -86,7 +86,7 @@ chmod 1777 /mnt/tmp
     echo "::ctrlaltdel:/sbin/reboot"
     echo "::shutdown:/bin/umount -a -r"
 } > /mnt/etc/inittab
-cat > /mnt/etc/rc.gibux <<'EOF'
+cat > /mnt/etc/rc.nilix <<'EOF'
 #!/bin/sh
 mount -o remount,rw /
 mount -t proc proc /proc
@@ -96,10 +96,10 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
 # network cards no kernel driver took: to the gate, for rumpnic
-[ -x /usr/sbin/gibux-gate-nics ] && gibux-gate-nics | tee /run/gated-nics
+[ -x /usr/sbin/nilix-gate-nics ] && nilix-gate-nics | tee /run/gated-nics
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
-chmod 755 /mnt/etc/rc.gibux
+chmod 755 /mnt/etc/rc.nilix
 # USB keyboards and mice: the userland driver, if this image has it, with
 # every xHCI, EHCI, OHCI and UHCI controller kept for it (an instance for each
 # controller: each takes the first one nobody holds; the rest wait)
@@ -110,10 +110,10 @@ else
     sed -i '/usbhid/d' /mnt/etc/inittab
 fi
 echo "UUID=$uuid / ext4 defaults 0 1" > /mnt/etc/fstab
-echo gibux > /mnt/etc/hostname
-echo "Welcome to Gibux." > /mnt/etc/motd
+echo nilix > /mnt/etc/hostname
+echo "Welcome to Nilix." > /mnt/etc/motd
 grep -qx tty1 /mnt/etc/securetty 2> /dev/null || echo tty1 >> /mnt/etc/securetty
-if [ "${GIBUX_INSTALL_PASSWORD:-}" != keep ]; then
+if [ "${NILIX_INSTALL_PASSWORD:-}" != keep ]; then
     echo "A password for root on the installed system:"
     chroot /mnt passwd root
 fi
@@ -129,8 +129,8 @@ terminal_input console serial
 terminal_output console serial
 set timeout=3
 set default=0
-menuentry "Gibux" {
-    multiboot2 /boot/gibux.elf root=UUID=$uuid$gate
+menuentry "Nilix" {
+    multiboot2 /boot/nilix.elf root=UUID=$uuid$gate
     boot
 }
 EOF
@@ -150,4 +150,4 @@ mcopy -i "${part}2" /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 
 sync
 umount /mnt
-echo "== done: Gibux is on $dev. Take the live medium out and restart."
+echo "== done: Nilix is on $dev. Take the live medium out and restart."

@@ -1,5 +1,5 @@
 /* vfiodev: a PCI device owned by this process through Linux's VFIO (on
-   Gibux or Linux), for userland drivers. It hides the two ways VFIO works:
+   Nilix or Linux), for userland drivers. It hides the two ways VFIO works:
    with an IOMMU (type1: any memory, at bus addresses we choose) and
    without one (no-IOMMU: MAP_HUGETLB memory and its physical addresses
    from /proc/self/pagemap). What a driver, or rump's PCI hypercalls,

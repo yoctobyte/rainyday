@@ -1,4 +1,4 @@
-/* Gibux: ETXTBSY. A program that is running cannot be opened for writing
+/* Nilix: ETXTBSY. A program that is running cannot be opened for writing
    or truncated (reading is fine); a file open for writing cannot be run;
    once the program has ended, or the writer has closed, both work again.
    A running program whose file is removed keeps running. Prints

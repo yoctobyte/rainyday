@@ -1,4 +1,4 @@
-/* Gibux x86-64: starting and stopping the machine, as kmain asks. */
+/* Nilix x86-64: starting and stopping the machine, as kmain asks. */
 #include <stdint.h>
 #include "asm/setup.h"
 #include "asm/io.h"
@@ -33,7 +33,7 @@ void arch_init_early(void)
 {
     screen_init();                      /* the console on the screen, if the loader left one */
     if (screen_active())
-        kprintf("Hello from Gibux.\n");
+        kprintf("Hello from Nilix, the nihilistic Linux-compatible kernel.\n");
     cpu_init();
 }
 

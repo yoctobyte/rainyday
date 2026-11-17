@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Boot Alpine + its dropbear on Gibux and ssh in from the host.
+# Boot Alpine + its dropbear on Nilix and ssh in from the host.
 #   tools/sshtest.sh KERNEL.elf
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-ssh.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-ssh.XXXXXX")
 # the work dir goes when the run ends; KEEP=1 keeps it, to look at afterwards
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"

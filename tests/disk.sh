@@ -1,5 +1,5 @@
 #!/bin/ash
-# Gibux: an ext2 or ext4 disk (tools/disktest.sh): mount it, read what the
+# Nilix: an ext2 or ext4 disk (tools/disktest.sh): mount it, read what the
 # host put there, change things, unmount. The host then checks the image.
 mkdir -p /mnt
 t=$(cat /etc/fstype 2> /dev/null || echo ext2)
@@ -12,7 +12,7 @@ ls /mnt/sub
 readlink /mnt/link
 df -k /mnt | tail -n 1 | awk '{print "df blocks", ($2 > 0 ? "ok" : "?")}'
 # changes
-echo "written by gibux" > /mnt/new.txt
+echo "written by nilix" > /mnt/new.txt
 mkdir /mnt/newdir /mnt/newdir/deeper
 dd if=/dev/zero bs=1024 count=3000 2>/dev/null | tr '\0' 'g' > /mnt/newdir/big3m
 cp /mnt/hello.txt /mnt/newdir/deeper/copy.txt

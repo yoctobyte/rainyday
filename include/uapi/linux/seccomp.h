@@ -1,10 +1,10 @@
-/* Gibux uapi: <linux/seccomp.h>, system call filtering (kernel/seccomp.c):
+/* Nilix uapi: <linux/seccomp.h>, system call filtering (kernel/seccomp.c):
    the seccomp(2) operations and flags, a filter's return values, and the
    data a filter sees. Numbers and layouts are Linux's (facts of its ABI, see
-   PROVENANCE.md); the words are ours. Only what Gibux implements is defined;
+   PROVENANCE.md); the words are ours. Only what Nilix implements is defined;
    the rest is named in comments, so needing it fails at compile time. */
-#ifndef GIBUX_UAPI_LINUX_SECCOMP_H
-#define GIBUX_UAPI_LINUX_SECCOMP_H
+#ifndef NILIX_UAPI_LINUX_SECCOMP_H
+#define NILIX_UAPI_LINUX_SECCOMP_H
 
 #include <linux/types.h>
 
@@ -24,7 +24,7 @@
 #define SECCOMP_FILTER_FLAG_LOG         (1UL << 1)
 #define SECCOMP_FILTER_FLAG_SPEC_ALLOW  (1UL << 2)
 #define SECCOMP_FILTER_FLAG_TSYNC_ESRCH (1UL << 4)
-/* not in Gibux: user notification -- SECCOMP_FILTER_FLAG_NEW_LISTENER
+/* not in Nilix: user notification -- SECCOMP_FILTER_FLAG_NEW_LISTENER
    (bit 3), SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV (bit 5),
    SECCOMP_RET_USER_NOTIF, struct seccomp_notif, seccomp_notif_resp and
    seccomp_notif_addfd, and the SECCOMP_IOCTL_NOTIF_* calls */
@@ -52,7 +52,7 @@ struct seccomp_data {
 };
 
 /* SECCOMP_GET_NOTIF_SIZES's answer (the notification structures' sizes,
-   though Gibux has no listener to use them with) */
+   though Nilix has no listener to use them with) */
 struct seccomp_notif_sizes {
     __u16 seccomp_notif;
     __u16 seccomp_notif_resp;

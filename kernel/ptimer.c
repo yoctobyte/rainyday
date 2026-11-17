@@ -1,4 +1,4 @@
-/* Gibux: POSIX per-process timers (timer_create and kin). A timer belongs to
+/* Nilix: POSIX per-process timers (timer_create and kin). A timer belongs to
    a process and runs on a clock: REALTIME, MONOTONIC and BOOTTIME count
    ticks of the timer interrupt; PROCESS_CPUTIME and THREAD_CPUTIME count the
    CPU time used, in ticks. On expiry it sends its signal, with SI_TIMER

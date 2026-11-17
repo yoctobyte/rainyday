@@ -1,7 +1,7 @@
-/* Gibux x86-64: the tty and file ioctls' numbers, as Linux has them on
+/* Nilix x86-64: the tty and file ioctls' numbers, as Linux has them on
    this arch (asm-generic/ioctls.h) */
-#ifndef GIBUX_ASM_IOCTLS_H
-#define GIBUX_ASM_IOCTLS_H
+#ifndef NILIX_ASM_IOCTLS_H
+#define NILIX_ASM_IOCTLS_H
 
 #define TCGETS      0x5401
 #define TCSETS      0x5402

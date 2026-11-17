@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gibux root on disk: an ext2 image holding a busybox system with
+# Nilix root on disk: an ext2 image holding a busybox system with
 # tests/root.sh as /sbin/init, booted twice: with root=/dev/vda and no
 # initramfs, then from an initramfs that switch_roots to it. The host then
 # checks the image (e2fsck) and reads what the guest wrote (debugfs).
@@ -7,7 +7,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-root.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-root.XXXXXX")
 # the work dir (a disk image of hundreds of MB) goes when the run ends;
 # KEEP=1 keeps it, to look at afterwards
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT

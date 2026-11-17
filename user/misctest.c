@@ -1,4 +1,4 @@
-/* Gibux: the smaller file and process calls. close_range, openat2 and its
+/* Nilix: the smaller file and process calls. close_range, openat2 and its
    resolve flags, fchmodat2, creat, utime, the old getdents, readahead,
    fadvise, sync_file_range, sendmmsg/recvmmsg, kcmp, get_robust_list and
    robust mutexes whose owner dies (a thread, and a process sharing one),
@@ -54,14 +54,14 @@ static int environ_child(void)
     char buf[64];
     int fd = open("/proc/self/environ", O_RDONLY);
     ssize_t n = fd < 0 ? -1 : read(fd, buf, sizeof buf);
-    return !(n == 18 && !memcmp(buf, "A=1\0GIBUX_ENV=yes\0", 18));
+    return !(n == 18 && !memcmp(buf, "A=1\0NILIX_ENV=yes\0", 18));
 }
 
 static void environ_test(void)
 {
     pid_t pid = fork();
     if (pid == 0) {
-        char *args[] = { "misctest", "--environ", 0 }, *env[] = { "A=1", "GIBUX_ENV=yes", 0 };
+        char *args[] = { "misctest", "--environ", 0 }, *env[] = { "A=1", "NILIX_ENV=yes", 0 };
         execve("/proc/self/exe", args, env);
         _exit(2);
     }

@@ -1,8 +1,8 @@
-# Gibux kernel, x86-64. Two toolchains build the same sources:
+# Nilix kernel, x86-64. Two toolchains build the same sources:
 #   make                 with pxx (the goal: no gcc, no as, no ld)
 #   make TOOLCHAIN=gcc   with the GNU toolchain (the reference)
 #   make TOOLCHAIN=gcc CC=clang   with clang and the GNU linker (also tested)
-#   make run             boot build/<toolchain>/gibux.elf in QEMU, serial console
+#   make run             boot build/<toolchain>/nilix.elf in QEMU, serial console
 #   make test            boot it with a pxx-built hello as /init and expect its
 #                        output and QEMU exit status 33 (exit 0)
 #   make selfhost        boot pxx's source tree and have pxx compile itself
@@ -49,7 +49,7 @@ OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 HDRS := $(wildcard *.h include/*.h lib/*.h mm/*.h arch/$(ARCH)/*.h arch/$(ARCH)/include/asm/*.h net/*.h dev/*.h acpi/*.h) $(CONFIG_H)
 
 
-all: $(BUILD)/gibux.elf
+all: $(BUILD)/nilix.elf
 
 # config.h: one #define per unit that is on (1), and per size its value
 $(CONFIG_H): config/$(PROFILE).mk Makefile
@@ -65,7 +65,7 @@ $(BUILD)/%.o: %.S $(HDRS) $(TOOL)
 	@mkdir -p $(dir $@)
 	$(COMPILE)
 
-$(BUILD)/gibux.elf: $(OBJS) $(LINK_DEPS) $(TOOL)
+$(BUILD)/nilix.elf: $(OBJS) $(LINK_DEPS) $(TOOL)
 	$(LINK)
 
 # The first program: a pxx-built static hello (userland is always pxx's).
@@ -79,35 +79,35 @@ $(USER_BUILD)/hello: ../user/hello.pas
 $(USER_BUILD)/hello.cpio: $(USER_BUILD)/hello ../tools/mkcpio.py
 	../tools/mkcpio.py $@ init=$< tmp/
 
-QEMU_FLAGS = -kernel $(BUILD)/gibux.elf -m 1G -serial stdio -display none -no-reboot \
+QEMU_FLAGS = -kernel $(BUILD)/nilix.elf -m 1G -serial stdio -display none -no-reboot \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
-run: $(BUILD)/gibux.elf $(USER_BUILD)/hello.cpio
+run: $(BUILD)/nilix.elf $(USER_BUILD)/hello.cpio
 	$(QEMU) $(QEMU_FLAGS) -initrd $(USER_BUILD)/hello.cpio
 
-test: $(BUILD)/gibux.elf $(USER_BUILD)/hello.cpio
+test: $(BUILD)/nilix.elf $(USER_BUILD)/hello.cpio
 	@out=$$(timeout 60 $(QEMU) $(QEMU_FLAGS) -initrd $(USER_BUILD)/hello.cpio); rc=$$?; \
 	 printf '%s\n' "$$out"; \
 	 if echo "$$out" | grep -q 'Hello from user space' && [ $$rc -eq 33 ]; \
-	 then echo 'gibux: PASS ($(TOOLCHAIN))'; \
-	 else echo "gibux: FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
+	 then echo 'nilix: PASS ($(TOOLCHAIN))'; \
+	 else echo "nilix: FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
 
 # busybox ash runs tests/sh-basics.sh as init (BUSYBOX: a static pxx-built one)
-BUSYBOX ?= $(HOME)/gibux-payload/busybox
+BUSYBOX ?= $(HOME)/nilix-payload/busybox
 $(USER_BUILD)/sh.cpio: $(BUSYBOX) ../tests/sh-basics.sh ../tools/mkroot-busybox.sh
 	@mkdir -p $(dir $@)
 	../tools/mkroot-busybox.sh $@ $(BUSYBOX) ../tests/sh-basics.sh
 
-test-sh: $(BUILD)/gibux.elf $(USER_BUILD)/sh.cpio
+test-sh: $(BUILD)/nilix.elf $(USER_BUILD)/sh.cpio
 	@out=$$(timeout 60 $(QEMU) $(QEMU_FLAGS) -initrd $(USER_BUILD)/sh.cpio < /dev/null); rc=$$?; \
 	 printf '%s\n' "$$out"; \
 	 if echo "$$out" | grep -q 'SH-BASICS-DONE' && [ $$rc -eq 33 ]; \
-	 then echo 'gibux: sh PASS ($(TOOLCHAIN))'; \
-	 else echo "gibux: sh FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
+	 then echo 'nilix: sh PASS ($(TOOLCHAIN))'; \
+	 else echo "nilix: sh FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
 
-# pxx compiles itself on Gibux; see ../tools/selfhost.sh.
-selfhost: $(BUILD)/gibux.elf
-	../tools/selfhost.sh $(BUILD)/gibux.elf
+# pxx compiles itself on Nilix; see ../tools/selfhost.sh.
+selfhost: $(BUILD)/nilix.elf
+	../tools/selfhost.sh $(BUILD)/nilix.elf
 
 # the rule from docs/design.md: no #if on a CONFIG_ in a .c file (units are
 # chosen as whole files; headers give the stubs). An exception carries

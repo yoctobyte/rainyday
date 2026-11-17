@@ -1,4 +1,4 @@
-/* Gibux: inotify. An instance is a file of events; a watch ties it to an
+/* Nilix: inotify. An instance is a file of events; a watch ties it to an
    inode with a mask. The filesystem reports what happens through the fsn_*
    calls: to the inode (its own watches) and, with the name, to the
    directory it was found in, as Linux does. Events queue on the instance

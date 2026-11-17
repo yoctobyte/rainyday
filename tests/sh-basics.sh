@@ -1,5 +1,5 @@
 #!/bin/ash
-# Gibux rung 4: busybox sh with fork, exec, pipes, substitution and wait.
+# Nilix rung 4: busybox sh with fork, exec, pipes, substitution and wait.
 echo "arith $((6*7))"
 x=$(echo substituted)
 echo "subst $x"

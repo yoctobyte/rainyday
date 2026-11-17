@@ -1,4 +1,4 @@
-/* Gibux: advisory file locks. POSIX record locks (ranges, conflicts between
+/* Nilix: advisory file locks. POSIX record locks (ranges, conflicts between
    processes, F_GETLK, release on close and on exit, F_SETLKW waiting), OFD
    locks and flock (held by the open file, kept across fork).
    Prints "locktest: ok".   locktest [DIR] (default /tmp) */

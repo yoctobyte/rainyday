@@ -1,4 +1,4 @@
-/* Gibux: madvise, process_madvise, process_mrelease, mseal; and the
+/* Nilix: madvise, process_madvise, process_mrelease, mseal; and the
    mappings they act on: shared anonymous memory stays shared across fork,
    PROT_NONE memory cannot be read. Remote process_madvise only as root.
    Prints "madvtest: ok". */

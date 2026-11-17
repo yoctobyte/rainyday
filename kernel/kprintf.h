@@ -1,7 +1,7 @@
-/* Gibux: kernel printf to the console. %c %s %d %i %u %x %X %p %%, with the
+/* Nilix: kernel printf to the console. %c %s %d %i %u %x %X %p %%, with the
    l/ll length, '-' (left, for %s), '#' (0x prefix), '0' padding and a field width. */
-#ifndef GIBUX_KPRINTF_H
-#define GIBUX_KPRINTF_H
+#ifndef NILIX_KPRINTF_H
+#define NILIX_KPRINTF_H
 
 #include <stdarg.h>
 #include <stddef.h>

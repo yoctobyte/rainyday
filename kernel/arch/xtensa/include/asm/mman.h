@@ -1,7 +1,7 @@
-/* Gibux xtensa: mmap(2)'s flags, as Linux numbers them on this arch
+/* Nilix xtensa: mmap(2)'s flags, as Linux numbers them on this arch
    (include/uapi/asm-generic/mman*.h, and arch/xtensa: MIPS-like) */
-#ifndef GIBUX_ASM_MMAN_H
-#define GIBUX_ASM_MMAN_H
+#ifndef NILIX_ASM_MMAN_H
+#define NILIX_ASM_MMAN_H
 
 #define MAP_SHARED          0x01
 #define MAP_PRIVATE         0x02

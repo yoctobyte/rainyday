@@ -1,7 +1,7 @@
-/* Gibux: files. One filesystem for now, a RAM filesystem (ramfs) filled
+/* Nilix: files. One filesystem for now, a RAM filesystem (ramfs) filled
    from the initramfs at boot; open files; the console as a file. */
-#ifndef GIBUX_FS_H
-#define GIBUX_FS_H
+#ifndef NILIX_FS_H
+#define NILIX_FS_H
 
 #include <stdint.h>
 #include <stddef.h>

@@ -1,4 +1,4 @@
-/* Gibux: PCI devices: finding them, their capabilities, BARs and
+/* Nilix: PCI devices: finding them, their capabilities, BARs and
    interrupts. The arch provides configuration-space access and the MSI
    message (asm/pci.h). */
 #include <stdint.h>

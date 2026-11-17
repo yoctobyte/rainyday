@@ -1,6 +1,6 @@
-/* Gibux: processes, the scheduler, signals. */
-#ifndef GIBUX_PROC_H
-#define GIBUX_PROC_H
+/* Nilix: processes, the scheduler, signals. */
+#ifndef NILIX_PROC_H
+#define NILIX_PROC_H
 
 #include <stdint.h>
 #include "config.h"

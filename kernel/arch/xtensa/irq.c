@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): what vectors.S hands to C. A level-1 interrupt
+/* Nilix Xtensa (ESP32-S3): what vectors.S hands to C. A level-1 interrupt
  * or an exception (a system call, a fault) arrives as one trap(tf); PS.UM
  * in the frame says whether a program was running.
  *
@@ -69,7 +69,7 @@ static int route(int source, void (*fn)(void), void (*fn_arg)(void *), void *arg
 void irq_register(int irq, void (*fn)(void))
 {
     if (route(irq, fn, 0, 0) < 0)
-        kprintf("gibux: no CPU interrupt left for source %d\n", irq);
+        kprintf("nilix: no CPU interrupt left for source %d\n", irq);
 }
 
 int irq_register_arg(int irq, void (*fn)(void *), void *arg)
@@ -197,7 +197,7 @@ static const char *const causes[] = {
 
 static void dump(const struct trapframe *tf)
 {
-    kprintf("gibux: exception %u (%s) at pc %#x, address %#x, ps %#x\n", tf->exccause,
+    kprintf("nilix: exception %u (%s) at pc %#x, address %#x, ps %#x\n", tf->exccause,
             tf->exccause < sizeof causes / sizeof causes[0] ? causes[tf->exccause] : "?",
             tf->pc, tf->excvaddr, tf->ps);
     for (int i = 0; i < 16; i += 4)

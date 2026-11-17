@@ -1,4 +1,4 @@
-/* Gibux: the smaller system calls. Scheduling policy (sched_* and the
+/* Nilix: the smaller system calls. Scheduling policy (sched_* and the
    real-time policies, honoured: a FIFO thread runs before a normal one),
    personality, mlock and kin, getcpu, membarrier, preadv/pwritev and their
    2 forms, copy_file_range, fallocate, and extended attributes refused as

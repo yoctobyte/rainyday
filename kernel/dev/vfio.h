@@ -1,6 +1,6 @@
-/* Gibux: the device gate, Linux's VFIO (dev/vfio.c, the VFIO unit). */
-#ifndef GIBUX_DEV_VFIO_H
-#define GIBUX_DEV_VFIO_H
+/* Nilix: the device gate, Linux's VFIO (dev/vfio.c, the VFIO unit). */
+#ifndef NILIX_DEV_VFIO_H
+#define NILIX_DEV_VFIO_H
 
 #include <stdint.h>
 #include "config.h"

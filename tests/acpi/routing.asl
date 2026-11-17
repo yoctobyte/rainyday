@@ -1,9 +1,9 @@
-/* Gibux AML tests: PCI interrupt routing (kernel/acpi/acpi_ns.c). A root
+/* Nilix AML tests: PCI interrupt routing (kernel/acpi/acpi_ns.c). A root
    bridge whose _PRT names a link device the firmware left unset (its _CRS
    gives no interrupt until _SRS) and gives a GSI directly; _PIC chooses
    the table. amltest prints the routes: slot 1 INTA by the link (from
    _PRS: IRQ 5 after _SRS), slot 2 INTB GSI 18. \MAIN: _PIC(1) was seen. */
-DefinitionBlock ("", "DSDT", 2, "GIBUX", "PRTTEST", 1)
+DefinitionBlock ("", "DSDT", 2, "NILIX", "PRTTEST", 1)
 {
     Name (PICM, 0)
     Method (\_PIC, 1) { PICM = Arg0 }

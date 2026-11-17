@@ -1,4 +1,4 @@
-/* Gibux x86-64: memory ordering, with Linux's names.
+/* Nilix x86-64: memory ordering, with Linux's names.
    barrier()  the compiler keeps memory accesses on their side
    dma_wmb()  stores to memory a device reads (rings, descriptors) are
               visible before the stores after it (the index or doorbell
@@ -9,8 +9,8 @@
    memory, so the dma_ ones need only the compiler barrier here; other
    arches need fences. A full fence (mb, x86's mfence) comes when
    something needs it. */
-#ifndef GIBUX_ASM_BARRIER_H
-#define GIBUX_ASM_BARRIER_H
+#ifndef NILIX_ASM_BARRIER_H
+#define NILIX_ASM_BARRIER_H
 
 static inline void barrier(void)
 {

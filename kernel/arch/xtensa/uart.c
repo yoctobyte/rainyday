@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): the console on UART0, as the bootloader left it
+/* Nilix Xtensa (ESP32-S3): the console on UART0, as the bootloader left it
    (115200 8N1 on a board). 32-bit register accesses only. */
 #include <stdint.h>
 #include "asm/io.h"

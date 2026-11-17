@@ -1,5 +1,5 @@
 /* uinputdev: input devices a userland driver makes through /dev/uinput
-   (Gibux or Linux), so its keys and pointer motion reach /dev/input like
+   (Nilix or Linux), so its keys and pointer motion reach /dev/input like
    any keyboard's or mouse's. Linux key and button codes
    (<linux/input-event-codes.h>). */
 #ifndef UINPUTDEV_H

@@ -1,8 +1,8 @@
-/* Gibux: the page tables, as the MMU unit (mm/uvm.c, mm/vmalloc.c) and the
+/* Nilix: the page tables, as the MMU unit (mm/uvm.c, mm/vmalloc.c) and the
    arch (arch/<arch>/vm.c) use them. Nothing else includes this: the rest
    of the kernel asks through uvm_* (proc.h) and kpages_* (mm.h). */
-#ifndef GIBUX_MM_VM_H
-#define GIBUX_MM_VM_H
+#ifndef NILIX_MM_VM_H
+#define NILIX_MM_VM_H
 
 #include <stdint.h>
 #include "../mm.h"

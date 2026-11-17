@@ -1,8 +1,8 @@
-/* Gibux Xtensa (ESP32-S3) address space. There is no MMU in front of RAM:
+/* Nilix Xtensa (ESP32-S3) address space. There is no MMU in front of RAM:
    an address is the bus address, the same for the kernel and every
    program. Plain #defines only (assembly includes it). */
-#ifndef GIBUX_ASM_LAYOUT_H
-#define GIBUX_ASM_LAYOUT_H
+#ifndef NILIX_ASM_LAYOUT_H
+#define NILIX_ASM_LAYOUT_H
 
 #define KERNEL_VMA      0x0                 /* the image is where it runs */
 #define DIRECT_MAP      0x0                 /* "physical" = virtual */

@@ -1,8 +1,8 @@
-/* Gibux Xtensa: the tty and file ioctls' numbers, as Linux has them on
+/* Nilix Xtensa: the tty and file ioctls' numbers, as Linux has them on
    this arch (arch/xtensa/include/uapi/asm/ioctls.h: the termios ones as
    i386, many others _IOR/_IOW-encoded, the generic encoding) */
-#ifndef GIBUX_ASM_IOCTLS_H
-#define GIBUX_ASM_IOCTLS_H
+#ifndef NILIX_ASM_IOCTLS_H
+#define NILIX_ASM_IOCTLS_H
 
 #define TCGETS      0x5401
 #define TCSETS      0x5402

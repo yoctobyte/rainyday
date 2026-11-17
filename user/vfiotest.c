@@ -4,7 +4,7 @@
    container, group, device; BAR 0 mapped; DMA memory from MAP_HUGETLB
    with its addresses from /proc/self/pagemap; an admin queue and an I/O
    queue with MSI-X interrupts delivered to eventfds. It reads block 0 and
-   checks the pattern the host wrote there ("GIBUX-VFIO-TEST"), gives the
+   checks the pattern the host wrote there ("NILIX-VFIO-TEST"), gives the
    device back and checks that it was reset. Also: a user who does not own
    the group's node is refused, an owner without CAP_SYS_RAWIO is refused,
    and a second opener is refused.
@@ -369,7 +369,7 @@ int main(int argc, char **argv)
     c[1] = 1;
     prp1(c, mem_pa + DATA);
     CHECK(command(1, c) == 0, "read");
-    CHECK(memcmp(mem + DATA, "GIBUX-VFIO-TEST", 15) == 0, "block 0: '%.15s'", (char *)(mem + DATA));
+    CHECK(memcmp(mem + DATA, "NILIX-VFIO-TEST", 15) == 0, "block 0: '%.15s'", (char *)(mem + DATA));
 
     if (type1) {                        /* confined: it may not write a page mapped only for reading, */
         uint8_t *ro = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

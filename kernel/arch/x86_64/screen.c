@@ -1,4 +1,4 @@
-/* Gibux x86-64: the console on the screen. The loader leaves either a
+/* Nilix x86-64: the console on the screen. The loader leaves either a
    linear framebuffer (UEFI's GOP, through GRUB's Multiboot2 tag) or the
    EGA text screen (BIOS); characters are kept in a grid, and a cell is
    drawn again only when it changes. Output goes here as well as to the

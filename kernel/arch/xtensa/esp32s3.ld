@@ -1,6 +1,6 @@
-/* Gibux on the ESP32-S3: an ESP-IDF app image, loaded by the stock
+/* Nilix on the ESP32-S3: an ESP-IDF app image, loaded by the stock
  * second-stage bootloader (ticket 0014; the rules, from ESP-IDF's
- * bootloader_support and measured in QEMU, in ~/gibux-payload/esp32):
+ * bootloader_support and measured in QEMU, in ~/nilix-payload/esp32):
  *
  * - IRAM (0x40378000..) and DRAM (0x3FC88000..) are copied by the
  *   bootloader. They are the same SRAM seen twice (DRAM = IRAM - 0x6F0000),

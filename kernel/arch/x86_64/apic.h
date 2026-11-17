@@ -1,7 +1,7 @@
-/* Gibux x86-64: the ACPI tables the kernel reads (acpi.c) and the local and
+/* Nilix x86-64: the ACPI tables the kernel reads (acpi.c) and the local and
    I/O APICs (apic.c). Without an ACPI MADT the legacy PICs stay (irq.c). */
-#ifndef GIBUX_ARCH_X86_64_APIC_H
-#define GIBUX_ARCH_X86_64_APIC_H
+#ifndef NILIX_ARCH_X86_64_APIC_H
+#define NILIX_ARCH_X86_64_APIC_H
 
 #include <stdint.h>
 #include "asm/smp.h"

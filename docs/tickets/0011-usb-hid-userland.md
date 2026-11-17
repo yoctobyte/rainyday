@@ -16,7 +16,7 @@ Plan per `docs/rump-usb.md`: first a trial on Linux (Alpine in QEMU,
 gcc, Linux VFIO, `qemu-xhci`): NetBSD's usb/xhci plus a small rump
 component for uhidev/ukbd/ums (none exists in the current tree), events
 bridged to uinput. Then the same with pxx (gaps to pxx), then on
-Gibux's gate. Fallback if rump's build defeats us: our own small xHCI +
+Nilix's gate. Fallback if rump's build defeats us: our own small xHCI +
 HID driver, possibly starting from coreboot libpayload's (BSD).
 
 ## What was done
@@ -59,11 +59,11 @@ taken first; no new privileges; seccomp). Kernel-made nodes
 
 On Linux too (2026-11-14): `tools/usbtest.sh` with
 `LINUX=vmlinuz:modules` boots Alpine's linux-lts 6.18 (vfio-pci with
-an IOMMU; Alpine builds no no-IOMMU mode) instead of Gibux. The same
+an IOMMU; Alpine builds no no-IOMMU mode) instead of Nilix. The same
 usbhid binary passes everything: hub, hotplug, uid 150 and seccomp, the
 kill and restart. Linux insists on interrupt remapping before it gives a
-device to type1 (QEMU: `intremap=on`, split irqchip); Gibux has it now
-too (ticket 0010), and usbhid passes under it (`IOMMU=ir`). The comparison found one difference in Gibux's evdev,
+device to type1 (QEMU: `intremap=on`, split irqchip); Nilix has it now
+too (ticket 0010), and usbhid passes under it (`IOMMU=ir`). The comparison found one difference in Nilix's evdev,
 now fixed: EVIOCGKEY/LED/SND/SW drop that type's queued events for the
 reader, as Linux does.
 
@@ -93,7 +93,7 @@ back for the new medium). CDs and DVDs (type 5, 2048-byte blocks) are
 read-only. `CARD=1` tests this with a usb-bot "card reader": unit 0 a
 disk, unit 1 an empty CD drive. A disc goes in over QMP and comes as a
 read-only nbd1 with the right bytes; it is ejected and nbd1 goes. Passes
-on Gibux and on Linux. QEMU answers a TEST UNIT READY after the eject with
+on Nilix and on Linux. QEMU answers a TEST UNIT READY after the eject with
 ILLEGAL REQUEST / LOGICAL UNIT NOT SUPPORTED rather than NOT READY, so
 both count as the medium gone. Not yet: UAS (USB 3 sticks fall back to
 their Bulk-Only setting 0), and storage in the pxx-built driver. pxx b034645b41 added socketpair,
@@ -109,7 +109,7 @@ passes with the same usbhid binary as uid 150: the stick becomes
 /dev/nbd0 through nbdkeeper, mounts, reads, writes, and goes when it is
 pulled out. One difference, both behaviours correct: Linux drops
 nbd0p1 only at the next open of the emptied nbd0 (it rescans lazily),
-where Gibux drops it at once.
+where Nilix drops it at once.
 
 Open:
 - High-speed hubs are written but cannot be run here: QEMU (10.2) has only
@@ -131,10 +131,10 @@ Open:
   VT-d with interrupt remapping; `DRIVERS=build-pxx` for usbtest and
   vfiotest). Needs pxx >= 4225bfacc1: before it, its C library's mmap was
   a stub (no device mappings, flags dropped) and pread/pwrite were seeks.
-  The system's interface headers are Gibux's own (2026-11-15):
+  The system's interface headers are Nilix's own (2026-11-15):
   include/uapi/linux/{vfio,uinput,seccomp,audit}.h, written from the ABI
   (numbers and layouts Linux's, checked equal to Linux's for all 123 values
-  the drivers and kernel use), holding only what Gibux implements; the rest
+  the drivers and kernel use), holding only what Nilix implements; the rest
   is named in comments, so a program needing it fails when compiled. The
   drivers build against them with gcc and pxx (pxx takes nothing from the
   host), and the kernel's vfio.c and seccomp.c include the same headers, so
@@ -155,7 +155,7 @@ Open:
   rate-matching hubs need; QEMU cannot emulate it, so that part is
   untested. A device that belongs to a companion controller is left to
   it. Interrupts: MSI-X, MSI or, new in vfiodev, the INTx pin
-  (vfiodev_irq_done unmasks it). Checked in QEMU (usb-ehci) on Gibux and
+  (vfiodev_irq_done unmasks it). Checked in QEMU (usb-ehci) on Nilix and
   Linux: keyboard and tablet with hotplug, storage, the card reader, VT-d
   with interrupt remapping, gcc and pxx builds (`HC=ehci` in usbtest and
   usbstoragetest).
@@ -164,7 +164,7 @@ Open:
   polled. Its registers are in I/O space: vfiodev_io_bar, _io_read and
   _io_write (pread/pwrite on the region). BIOS legacy support (LEGSUP)
   is turned off. Checked in QEMU (piix3-usb-uhci, `HC=uhci`): keyboard and
-  tablet with hotplug and behind a hub, storage, gcc and pxx, on Gibux and
+  tablet with hotplug and behind a hub, storage, gcc and pxx, on Nilix and
   Linux. (QEMU puts a hub on a UHCI's last port by itself when the
   devices fill it: usbtest's tablet is on that hub's port 1.)
 - OHCI (USB 1.1 on AMD, VIA, NVIDIA and SiS chipsets, and their EHCI's
@@ -179,7 +179,7 @@ Open:
   (OwnershipChangeRequest) when it holds the controller. Checked in QEMU
   (pci-ohci, `HC=ohci`): keyboard and tablet with hotplug and behind a
   hub, VT-d with interrupt remapping, storage, the card reader, 4096-byte
-  blocks, gcc and pxx, on Gibux and Linux.
+  blocks, gcc and pxx, on Nilix and Linux.
 - An EHCI with its companion (2026-11-15), as on Intel's ICH7 to ICH10:
   HC=companion in usbtest (ich9-usb-ehci1, ich9-usb-uhci1 on its ports
   1-2, two usbhid). The EHCI's usbhid gives the full speed keyboard and

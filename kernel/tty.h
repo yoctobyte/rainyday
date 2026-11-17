@@ -1,6 +1,6 @@
-/* Gibux: terminals (tty.c): the serial console and pseudo-terminals. */
-#ifndef GIBUX_TTY_H
-#define GIBUX_TTY_H
+/* Nilix: terminals (tty.c): the serial console and pseudo-terminals. */
+#ifndef NILIX_TTY_H
+#define NILIX_TTY_H
 
 #include <stdint.h>
 #include "config.h"

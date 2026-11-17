@@ -1,10 +1,10 @@
-/* Gibux: input devices and Linux's evdev interface (dev/input.c, the INPUT
+/* Nilix: input devices and Linux's evdev interface (dev/input.c, the INPUT
    unit), and /dev/uinput (dev/uinput.c). A driver makes a device, says
    which events it can send, registers it (it appears as
    /dev/input/eventN), and reports events, each packet ending in a
    SYN_REPORT. */
-#ifndef GIBUX_DEV_INPUT_H
-#define GIBUX_DEV_INPUT_H
+#ifndef NILIX_DEV_INPUT_H
+#define NILIX_DEV_INPUT_H
 
 #include <stdint.h>
 #include "config.h"

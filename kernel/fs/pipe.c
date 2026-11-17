@@ -1,4 +1,4 @@
-/* Gibux: pipes. A ring buffer with a count of open read and write ends;
+/* Nilix: pipes. A ring buffer with a count of open read and write ends;
    readers and writers sleep on the pipe. */
 #include "../fs.h"
 #include "../proc.h"

@@ -1,4 +1,4 @@
-/* Gibux: the ACPI embedded controller (ACPI 6.5 §12): the small
+/* Nilix: the ACPI embedded controller (ACPI 6.5 §12): the small
    microcontroller of most laptops (battery, lid, hotkeys, fans), reached
    through two I/O ports, its RAM an address space AML reads and writes
    (EmbeddedControl), its events "queries" (_Qxx methods) signalled by a

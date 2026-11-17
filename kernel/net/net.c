@@ -1,4 +1,4 @@
-/* Gibux: Ethernet, ARP, IPv4 and ICMP echo. */
+/* Nilix: Ethernet, ARP, IPv4 and ICMP echo. */
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
@@ -596,6 +596,6 @@ void net_init(void)
     netif.gw = IP4(10, 0, 2, 2);
     netif.gw_index = d->index;
     netif.dns = IP4(10, 0, 2, 3);
-    kprintf("gibux: net %s 10.0.2.15/24 via 10.0.2.2 (%d interface%s)\n", d->name, netdev_count(),
+    kprintf("nilix: net %s 10.0.2.15/24 via 10.0.2.2 (%d interface%s)\n", d->name, netdev_count(),
             netdev_count() == 1 ? "" : "s");
 }

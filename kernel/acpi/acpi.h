@@ -1,10 +1,10 @@
-/* Gibux: the ACPI namespace in the kernel (the AML unit: kernel/acpi, and
+/* Nilix: the ACPI namespace in the kernel (the AML unit: kernel/acpi, and
    the arch's use of it: arch/x86_64/acpi_aml.c).
    Without the unit the kernel reads the tables only (arch acpi.c): PCI
    interrupts take the line the firmware wrote, \_S5 is found by its
    pattern, and there is no power button. */
-#ifndef GIBUX_ACPI_ACPI_H
-#define GIBUX_ACPI_ACPI_H
+#ifndef NILIX_ACPI_ACPI_H
+#define NILIX_ACPI_ACPI_H
 
 #include <stdint.h>
 #include "config.h"

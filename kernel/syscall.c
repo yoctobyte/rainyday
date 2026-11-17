@@ -1,4 +1,4 @@
-/* Gibux: the Linux x86-64 syscall interface (the subset pxx and simple
+/* Nilix: the Linux x86-64 syscall interface (the subset pxx and simple
    static programs use). Errors are returned as negative errno values.
 
    User pointers: a pointer is checked against the process's regions
@@ -1425,8 +1425,8 @@ static long sys_uname(unsigned long out)
     memset(u, 0, 6 * 65);
     field(u + 0 * 65, "Linux");         /* what programs test for */
     field(u + 1 * 65, ns_of(current, NS_UTS)->uts.host);    /* (this UTS namespace's) */
-    field(u + 2 * 65, "6.0.0-gibux");
-    field(u + 3 * 65, "#1 Gibux");
+    field(u + 2 * 65, "6.0.0-nilix");
+    field(u + 3 * 65, "#1 Nilix");
     field(u + 4 * 65, ARCH_MACHINE);
     field(u + 5 * 65, ns_of(current, NS_UTS)->uts.domain);
     return 0;
@@ -4165,10 +4165,10 @@ static long dispatch(struct trapframe *tf)
         if ((uint32_t)a2 == 0 || (uint32_t)a2 == 0x89abcdef)   /* CAD on/off */
             return 0;
         if ((uint32_t)a2 == 0x01234567) {                 /* restart */
-            kprintf("gibux: restart\n");
+            kprintf("nilix: restart\n");
             kernel_restart();
         }
-        kprintf("gibux: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
+        kprintf("nilix: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
         kernel_shutdown(0);
     case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, a4);
     case __NR_faccessat2:         return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
@@ -4384,7 +4384,7 @@ static long dispatch(struct trapframe *tf)
     long r = arch_dispatch(tf);
     if (r != -ENOSYS)
         return r;
-    kprintf("gibux: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
+    kprintf("nilix: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
             current->pid, current->name, nr, a0, a1, a2);
     return -ENOSYS;
 }

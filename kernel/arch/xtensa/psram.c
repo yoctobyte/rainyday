@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): PSRAM, the external RAM behind the cache (ticket
+/* Nilix Xtensa (ESP32-S3): PSRAM, the external RAM behind the cache (ticket
  * 0014). It is reached through the cache MMU, one 64 KB page per table
  * entry (bit 15: PSRAM rather than flash). The I- and D-bus share the
  * table, so a PSRAM page mapped at entry k is data at 0x3C000000 + k * 64K
@@ -225,7 +225,7 @@ void psram_init(void)
 {
     uint32_t chip = octal_init();
     if (chip)
-        kprintf("gibux: PSRAM: octal, vendor %#x, %u MiB (MR0..3 %02x %02x %02x %02x)\n",
+        kprintf("nilix: PSRAM: octal, vendor %#x, %u MiB (MR0..3 %02x %02x %02x %02x)\n",
                 (mrs >> 8) & 0x1F, chip >> 20, mrs & 0xFF, (mrs >> 8) & 0xFF, (mrs >> 16) & 0xFF, mrs >> 24);
     map(PSRAM_MAX_PAGES);
     int n = probe();
@@ -241,10 +241,10 @@ void psram_init(void)
         memset(refs, 0, own * PG);
     }
     if (n)
-        kprintf("gibux: PSRAM: %u KiB at %#x (code at %#x)\n", psram_bytes >> 10, PSRAM_DBUS,
+        kprintf("nilix: PSRAM: %u KiB at %#x (code at %#x)\n", psram_bytes >> 10, PSRAM_DBUS,
                 PSRAM_DBUS - DBUS_BASE + IBUS_BASE);
     else
-        kprintf("gibux: no PSRAM\n");
+        kprintf("nilix: no PSRAM\n");
 }
 
 static int is_used(uint32_t i) { return used[i / 8] >> (i % 8) & 1; }

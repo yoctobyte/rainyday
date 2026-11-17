@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): what the loader hands over. The ESP-IDF
+/* Nilix Xtensa (ESP32-S3): what the loader hands over. The ESP-IDF
    bootloader passes nothing; the memory map is the chip's: the internal
    SRAM from the end of the kernel to where the ROM's data begins. (The
    bootloader's own memory, below that, is free once it has jumped.) The

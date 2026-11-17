@@ -13,9 +13,9 @@ Parent directories are added as needed. Owner is root, mtime from the source.
 --page-align: each regular file's data starts at a multiple of 4096 from
 the archive's start (its name is padded with NULs, which the name size
 counts): a kernel that keeps the archive where it is can use the pages of
-the archive as the files' (Gibux on the ESP32-S3: the initramfs in flash).
+the archive as the files' (Nilix on the ESP32-S3: the initramfs in flash).
 A 32-bit Xtensa program linked at fixed addresses (ET_EXEC) starts at a
-multiple of 65536: Gibux maps its code there, in 64 KiB pages.
+multiple of 65536: Nilix maps its code there, in 64 KiB pages.
 """
 import os
 import stat

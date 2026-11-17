@@ -1,10 +1,10 @@
-# Gibux userland drivers; the programs land in build/ (gcc) or build-pxx/.
+# Nilix userland drivers; the programs land in build/ (gcc) or build-pxx/.
 #   make                         with gcc (CC=...: another)
 #   make PXX=.../pascal26        with pxx alone (its own C library and linker)
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra
-# Gibux's own <linux/vfio.h>, uinput.h, seccomp.h, audit.h (the system's
-# interface as Gibux implements it), before the C library's
+# Nilix's own <linux/vfio.h>, uinput.h, seccomp.h, audit.h (the system's
+# interface as Nilix implements it), before the C library's
 UAPI := -I../include/uapi
 LDFLAGS ?= -static -pthread
 

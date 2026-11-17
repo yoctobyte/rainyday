@@ -1,4 +1,4 @@
-/* Gibux: kernel heap.
+/* Nilix: kernel heap.
  *
  * Every block starts with a 16-byte header recording its size class (or, for
  * a large block, its page count), so kfree needs no size. Classes 32..2048

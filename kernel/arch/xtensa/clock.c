@@ -1,4 +1,4 @@
-/* Gibux Xtensa (ESP32-S3): the clocks. Time is the system timer's unit 0:
+/* Nilix Xtensa (ESP32-S3): the clocks. Time is the system timer's unit 0:
    a 52-bit counter at 16 MHz that runs from reset. The tick is the CPU's
    own timer (CCOMPARE0, interrupt 6, level 1). */
 #include <stdint.h>

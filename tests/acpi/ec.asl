@@ -1,8 +1,8 @@
-/* Gibux AML tests: the embedded controller (kernel/acpi/ec.c) against
+/* Nilix AML tests: the embedded controller (kernel/acpi/ec.c) against
    tools/amltest's emulated one (ports 0x62/0x66). \MAIN returns 0 when
    the EC's RAM reads back what was written; after amltest -Q 0x42 the
    query method has run (\QCHK is 0x42). */
-DefinitionBlock ("", "DSDT", 2, "GIBUX", "ECTEST", 1)
+DefinitionBlock ("", "DSDT", 2, "NILIX", "ECTEST", 1)
 {
     Scope (\_SB)
     {

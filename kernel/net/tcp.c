@@ -1,4 +1,4 @@
-/* Gibux: TCP. A plain RFC 793 state machine: the three-way handshake both
+/* Nilix: TCP. A plain RFC 793 state machine: the three-way handshake both
    ways, in-order receive (out-of-order segments are dropped and re-ACKed),
    go-back-N retransmission on a timer with exponential backoff, zero-window
    probes, FIN in both directions and TIME-WAIT. No congestion control,

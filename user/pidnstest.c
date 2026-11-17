@@ -1,4 +1,4 @@
-/* Gibux: pid namespaces, as root. clone(CLONE_NEWPID): the child is pid 1
+/* Nilix: pid namespaces, as root. clone(CLONE_NEWPID): the child is pid 1
    with no parent it can see (getppid 0), its child is 2 with parent 1;
    signals its init has no handler for are ignored from inside (unless it
    blocks them: they wait, for sigtimedwait), SIGKILL

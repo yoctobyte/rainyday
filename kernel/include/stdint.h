@@ -1,10 +1,10 @@
-/* Gibux: the kernel's own fixed-width types, the same on every arch (as
+/* Nilix: the kernel's own fixed-width types, the same on every arch (as
    Linux's u8..u64): 64 bits is always long long, so "%llu" prints a
    uint64_t on x86-64 and on a 32-bit chip alike, and 32 bits is always
    int (the ESP toolchains' newlib makes it long). Pointer-sized integers
    are long, as both LP64 and ILP32 have it. */
-#ifndef GIBUX_STDINT_H
-#define GIBUX_STDINT_H
+#ifndef NILIX_STDINT_H
+#define NILIX_STDINT_H
 
 typedef signed char        int8_t;
 typedef unsigned char      uint8_t;

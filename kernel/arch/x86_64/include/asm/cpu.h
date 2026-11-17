@@ -1,6 +1,6 @@
-/* Gibux x86-64: the CPU operations the portable code uses. */
-#ifndef GIBUX_ASM_CPU_H
-#define GIBUX_ASM_CPU_H
+/* Nilix x86-64: the CPU operations the portable code uses. */
+#ifndef NILIX_ASM_CPU_H
+#define NILIX_ASM_CPU_H
 
 #include <stdint.h>
 

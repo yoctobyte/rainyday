@@ -1,4 +1,4 @@
-/* Gibux: a process's regions (struct vma): the ELF segments, the heap, the
+/* Nilix: a process's regions (struct vma): the ELF segments, the heap, the
  * stack, and each mmap. Every valid user address lies in one. A user
  * pointer handed to a system call is valid when its whole range lies in
  * regions (uvm_range_ok). This part is the list itself, with or without

@@ -10,7 +10,7 @@ the DSDT and SSDTs): how PCI interrupt pins reach the I/O APICs (`_PRT`),
 the power button, the lid and battery, thermal zones, PCIe hotplug,
 suspend. Until now the kernel read the tables and found `\_S5` by its
 pattern. Linux, the BSDs and Windows run the AML; firmware is tested
-against Windows (`_OSI`), so that is what Gibux answers like.
+against Windows (`_OSI`), so that is what Nilix answers like.
 
 Done when: the namespace of real machines' tables loads and initialises
 without errors; PCI INTx routes match Linux's on the same machine; in
@@ -24,7 +24,7 @@ reaches user space as `KEY_POWER`, and power-off goes through `_PTS` and
   other interpreter's source was read. ACPICA's `iasl` compiles the test
   ASL and its `acpiexec` was run as a black box, to check that the tests'
   expectations are what other systems see; both are host tools, not part
-  of Gibux.
+  of Nilix.
 - `kernel/acpi/aml.c`: objects (reference counted), the namespace, the
   interpreter. Code runs straight from the table: a term is decoded and
   done in one pass, a branch not taken is stepped over by its package
@@ -60,7 +60,7 @@ reaches user space as `KEY_POWER`, and power-off goes through `_PTS` and
 - `tests/acpi/semantics.asl`: self-checking methods (arithmetic, logic,
   strings and buffers, conversions, packages and references, control
   flow, recursion, `RefOf` arguments, Switch, method-local names, fields).
-  `\MAIN` returns 0 on acpiexec and on Gibux's interpreter. The compiled
+  `\MAIN` returns 0 on acpiexec and on Nilix's interpreter. The compiled
   `semantics.aml` is kept (regenerate: `iasl -f semantics.asl`).
 - `tools/amltest`: the interpreter on the host, gcc or pxx, over any
   tables (`amltest DSDT SSDT...`): on the X79 workstation's own (40 KB

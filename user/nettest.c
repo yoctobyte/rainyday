@@ -1,4 +1,4 @@
-/* Gibux network check: an HTTP GET to a host server, a ping-less UDP echo
+/* Nilix network check: an HTTP GET to a host server, a ping-less UDP echo
    through loopback, and a TCP server the host connects to.
    usage: nettest get IP PORT PATH | serve PORT | loop | unix */
 #define _GNU_SOURCE             /* struct ucred, in glibc */
@@ -74,7 +74,7 @@ static int serve(int port)
     if (n < 0) n = 0;
     buf[n] = 0;
     char out[400];
-    n = snprintf(out, sizeof out, "hello from gibux, you said: %s", buf);
+    n = snprintf(out, sizeof out, "hello from nilix, you said: %s", buf);
     write(c, out, n);
     close(c);
     close(l);
@@ -142,7 +142,7 @@ static int unix_check(void)
         a.sun_family = AF_UNIX;
         socklen_t alen;
         if (abstract) {
-            memcpy(a.sun_path, "\0gibux-test", 11);
+            memcpy(a.sun_path, "\0nilix-test", 11);
             alen = sizeof a.sun_family + 11;
         } else {
             strcpy(a.sun_path, "/tmp/nettest.sock");

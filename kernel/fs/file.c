@@ -1,4 +1,4 @@
-/* Gibux: open files. Shared by descriptors (dup, fork). */
+/* Nilix: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
 #include "../proc.h"
 #include "../tty.h"

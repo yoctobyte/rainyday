@@ -1,10 +1,10 @@
-/* Gibux: the layout of what programs pass the kernel, where it depends on
+/* Nilix: the layout of what programs pass the kernel, where it depends on
    their word size. A program's long and pointers are 8 bytes, or 4 where
    the arch says USER_ILP32 (Xtensa); the kernel's own types stay 64-bit,
    and these read and write the program's. Linux's compat layer, for a
    kernel that has only the one ABI. */
-#ifndef GIBUX_UABI_H
-#define GIBUX_UABI_H
+#ifndef NILIX_UABI_H
+#define NILIX_UABI_H
 
 #include <stdint.h>
 #include "asm/layout.h"

@@ -1,4 +1,4 @@
-/* Gibux thread check: pthread create/join, a mutex and a condition
+/* Nilix thread check: pthread create/join, a mutex and a condition
    variable (futexes), thread-local storage, getpid/gettid, a signal to one
    thread (with tgkill's si_code), fork in a threaded process, setuid in
    a threaded process (glibc signals every thread to change its own ids),

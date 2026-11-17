@@ -86,7 +86,7 @@ struct uinputdev *uinputdev_new(enum uinput_kind kind, const char *name, uint16_
                 s.absinfo.maximum = max;
                 ok &= ioctl(fd, UI_SET_ABSBIT, a) == 0 && ioctl(fd, UI_ABS_SETUP, &s) == 0;
             }
-            ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);   /* (Gibux keeps no properties yet) */
+            ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);   /* (Nilix keeps no properties yet) */
         }
     }
     struct uinput_setup setup;

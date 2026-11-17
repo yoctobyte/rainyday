@@ -1,5 +1,5 @@
 #!/bin/ash
-# Gibux networking: loopback, a download from the host, a server the host dials.
+# Nilix networking: loopback, a download from the host, a server the host dials.
 ifconfig lo up                  # lo starts down, as on Linux
 /bin/nettest loop
 /bin/nettest unix

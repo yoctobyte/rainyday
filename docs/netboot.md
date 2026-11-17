@@ -1,6 +1,6 @@
 # Network boot (PXE)
 
-For test boxes: a machine boots Gibux from the network, so a new kernel
+For test boxes: a machine boots Nilix from the network, so a new kernel
 or a test needs no USB stick, and a machine can be told what to run
 next by a file on the server.
 
@@ -10,7 +10,7 @@ next by a file on the server.
     NETDIR=DIR tools/mklive.sh KERNEL USERLAND OUT.iso     (the live system)
 
 DIR is a TFTP root: GRUB's network images (`grub-mknetdir`, BIOS and
-UEFI), `boot/gibux.elf`, `boot/initrd` and `boot/grub/grub.cfg`, the
+UEFI), `boot/nilix.elf`, `boot/initrd` and `boot/grub/grub.cfg`, the
 same menu as the ISO's. The firmware's PXE loads GRUB by TFTP; GRUB then
 loads its modules, its menu, the kernel and the initrd from the same
 server.
@@ -25,8 +25,8 @@ What a machine does this time, without changing the image: GRUB reads
 machine whose booting card has MAC, lower case with colons, e.g.
 `mac-52:54:00:12:34:56.cfg`), when they are there. They may set:
 
-- `gibux_cmdline`: the kernel's command line; `gibux_extra`: more of it;
-- `gibux_initrd`: another initrd on the server (a test's);
+- `nilix_cmdline`: the kernel's command line; `nilix_extra`: more of it;
+- `nilix_initrd`: another initrd on the server (a test's);
 - `root=(http,SERVER[:PORT])`: the kernel and the initrd by HTTP from
   SERVER (the same directory served there), much faster than TFTP for
   the live system's 60 MB;
@@ -43,14 +43,14 @@ The box's DHCP answer must name the server and the boot file. Two ways:
   the TFTP server, "boot file" (option 67) by firmware as above.
 - **dnsmasq as proxy DHCP** beside the router, which stays as it is: it
   adds only the boot answer, and serves TFTP itself. For a LAN
-  192.168.1.0/24 and the directory in /srv/gibux-netboot, roughly:
+  192.168.1.0/24 and the directory in /srv/nilix-netboot, roughly:
 
       port=0                                   # no DNS
       dhcp-range=192.168.1.0,proxy
-      pxe-service=x86PC,"Gibux",boot/grub/i386-pc/core       # (dnsmasq adds .0)
-      pxe-service=X86-64_EFI,"Gibux",boot/grub/x86_64-efi/core.efi
+      pxe-service=x86PC,"Nilix",boot/grub/i386-pc/core       # (dnsmasq adds .0)
+      pxe-service=X86-64_EFI,"Nilix",boot/grub/x86_64-efi/core.efi
       enable-tftp
-      tftp-root=/srv/gibux-netboot
+      tftp-root=/srv/nilix-netboot
 
   (Not tried on a real network yet: check the names against dnsmasq's
   manual there.) A Synology's DSM has a TFTP server and PXE settings of
@@ -72,11 +72,11 @@ naming `python3 -m http.server` on the host), to its shell, with DHCP.
 The live system runs a job named on its command line (`/etc/rc.run`,
 once the network has a default route):
 
-- `gibux.run=URL`: a shell script fetched and run;
-- `gibux.report=URL`: what it printed, and its exit status, POSTed there;
-- `gibux.poweroff=1`: then the machine off.
+- `nilix.run=URL`: a shell script fetched and run;
+- `nilix.report=URL`: what it printed, and its exit status, POSTed there;
+- `nilix.poweroff=1`: then the machine off.
 
-Each step is a line on the console (`gibux.run: ...`). The kernel leaves
+Each step is a line on the console (`nilix.run: ...`). The kernel leaves
 dotted words alone, as Linux does a module's parameters.
 
 `tools/netboot-serve.py DIR [PORT] [ADDRESS]` is the server for it: DIR
@@ -87,15 +87,15 @@ whose card has MAC 00:11:22:33:44:55, with the server at 192.168.1.10:
     boot/grub/local.cfg:
         set root=(http,192.168.1.10:8069)
     boot/grub/mac-00:11:22:33:44:55.cfg:
-        set gibux_extra="gibux.run=http://192.168.1.10:8069/tests/hw.sh gibux.report=http://192.168.1.10:8069/report/box1 gibux.poweroff=1"
+        set nilix_extra="nilix.run=http://192.168.1.10:8069/tests/hw.sh nilix.report=http://192.168.1.10:8069/report/box1 nilix.poweroff=1"
     tests/hw.sh:
-        gibux-hwreport
+        nilix-hwreport
 
 and the box powered on (by hand, Wake-on-LAN, a smart plug) boots, runs
 the test, reports and switches itself off. Checked in QEMU, the whole
 round in 26 s: PXE, kernel and initrd by HTTP, the script fetched, run
-(gibux-hwreport), its report kept, the machine off. (`gibux_extra` is
-added to the command line; `gibux_cmdline` would replace the live
+(nilix-hwreport), its report kept, the machine off. (`nilix_extra` is
+added to the command line; `nilix_cmdline` would replace the live
 system's own, which gates the USB controllers.)
 
 Next: the regress checks that can run on bare metal as such scripts, and

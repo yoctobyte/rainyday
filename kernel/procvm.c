@@ -1,4 +1,4 @@
-/* Gibux: who may look into another process (/proc/<pid>/mem and the like,
+/* Nilix: who may look into another process (/proc/<pid>/mem and the like,
    process_vm_readv/writev, ptrace's attach), and process_vm_readv/writev
    themselves. Here rather than in ptrace.c, which is a unit: these are
    there with or without a debugger interface. */

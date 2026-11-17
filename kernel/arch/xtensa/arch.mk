@@ -1,4 +1,4 @@
-# Gibux Xtensa (ESP32-S3): its own files and how each toolchain builds it.
+# Nilix Xtensa (ESP32-S3): its own files and how each toolchain builds it.
 # The image is an ESP-IDF app: the stock 2nd-stage bootloader loads it
 # (esp32s3.ld says where; ticket 0014).
 ARCH_SRCS := arch/xtensa/vectors.S arch/xtensa/entry.S arch/xtensa/start.c arch/xtensa/uart.c \

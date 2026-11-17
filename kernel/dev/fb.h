@@ -1,6 +1,6 @@
-/* Gibux: /dev/fb0 (dev/fb.c, the FB unit). */
-#ifndef GIBUX_DEV_FB_H
-#define GIBUX_DEV_FB_H
+/* Nilix: /dev/fb0 (dev/fb.c, the FB unit). */
+#ifndef NILIX_DEV_FB_H
+#define NILIX_DEV_FB_H
 
 #include <stdint.h>
 #include "config.h"

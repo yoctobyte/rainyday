@@ -1,6 +1,6 @@
-/* Gibux: what each arch provides to start and stop the machine (setup.c). */
-#ifndef GIBUX_ASM_SETUP_H
-#define GIBUX_ASM_SETUP_H
+/* Nilix: what each arch provides to start and stop the machine (setup.c). */
+#ifndef NILIX_ASM_SETUP_H
+#define NILIX_ASM_SETUP_H
 
 void arch_init_early(void);     /* after the loader's information: the screen console, the CPU */
 void arch_init_clock(void);     /* before random_init: the clocks run */

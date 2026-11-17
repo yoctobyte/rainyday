@@ -1,4 +1,4 @@
-/* Gibux Xtensa: the first instructions, the kernel's context switch and a
+/* Nilix Xtensa: the first instructions, the kernel's context switch and a
  * new process's first return. Windowed ABI throughout (the bootloader
  * calls us that way, and so does C).
  */

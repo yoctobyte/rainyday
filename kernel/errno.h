@@ -1,6 +1,6 @@
-/* Gibux: Linux errno values (the kernel returns them negated). */
-#ifndef GIBUX_ERRNO_H
-#define GIBUX_ERRNO_H
+/* Nilix: Linux errno values (the kernel returns them negated). */
+#ifndef NILIX_ERRNO_H
+#define NILIX_ERRNO_H
 
 #define EPERM         1
 #define ENOENT        2

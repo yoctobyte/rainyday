@@ -1,4 +1,4 @@
-/* Gibux: sysfs, /sys. The devices there are, as Linux lays them out:
+/* Nilix: sysfs, /sys. The devices there are, as Linux lays them out:
    each under /sys/devices/virtual/<class>/<name> with its "dev" and
    "uevent" (what mdev -s reads to make /dev), and links to it from
    /sys/class/<class>, /sys/block and /sys/dev/{block,char}/MAJ:MIN; the

@@ -1,4 +1,4 @@
-/* Gibux: CPU time, user and system apart. A loop in user mode is user
+/* Nilix: CPU time, user and system apart. A loop in user mode is user
    time; reading /dev/zero in big pieces is system time; sleeping is
    neither. getrusage, times, the CPU-time clocks (process and thread),
    /proc/self/stat and /proc/stat agree, and a child's times reach its

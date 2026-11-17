@@ -1,4 +1,4 @@
-/* Gibux: the RAM filesystem. Directories hold a list of entries; regular
+/* Nilix: the RAM filesystem. Directories hold a list of entries; regular
    files hold an array of physical frames. Errors are negative errno values. */
 #include "../fs.h"
 #include "../mm.h"

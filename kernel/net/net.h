@@ -1,9 +1,9 @@
-/* Gibux: networking. Ethernet interfaces (eth0, eth1, ...: one per card a
+/* Nilix: networking. Ethernet interfaces (eth0, eth1, ...: one per card a
    driver found), IPv4 with ARP, ICMP echo, UDP and TCP, and BSD sockets on
    top. Packets are handled in the receive interrupt; the kernel runs with
    interrupts off, so there is no locking. */
-#ifndef GIBUX_NET_H
-#define GIBUX_NET_H
+#ifndef NILIX_NET_H
+#define NILIX_NET_H
 
 #include <stdint.h>
 #include "config.h"

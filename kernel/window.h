@@ -1,7 +1,7 @@
-/* Gibux: the user window, where an arch has one (ARCH_USER_WINDOW: the
+/* Nilix: the user window, where an arch has one (ARCH_USER_WINDOW: the
    ESP32-S3's cache MMU; arch/xtensa/window.c) */
-#ifndef GIBUX_WINDOW_H
-#define GIBUX_WINDOW_H
+#ifndef NILIX_WINDOW_H
+#define NILIX_WINDOW_H
 #include <stdint.h>
 
 struct window;

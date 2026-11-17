@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Gibux kernel built on Gibux: Alpine runs on the kernel given, with
+# The Nilix kernel built on Nilix: Alpine runs on the kernel given, with
 # pxx and the kernel's sources added; Alpine's make and pxx build the
 # kernel there. The result is taken off the disk afterwards and compared
 # with the same build on the host, byte for byte.
@@ -12,15 +12,15 @@
 #             for that long, while processes churn beside it; every build
 #             must equal the first ("STRESS: N builds, 0 bad"; the first bad
 #             one's log is printed (STRESSLOG:) and kept, with KEEP=1, as bad.tar)
-# OUT.elf (default: in the work dir) is the kernel Gibux built; boot it
+# OUT.elf (default: in the work dir) is the kernel Nilix built; boot it
 # next to see it run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: kernelhost.sh KERNEL.elf [OUT.elf]}
 PXX_TREE=${PXX_TREE:-$HOME/pxx}
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-kernelhost.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-kernelhost.XXXXXX")
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
-out=${2:-$work/gibux-built-on-gibux.elf}
+out=${2:-$work/nilix-built-on-nilix.elf}
 tree=$work/root
 cp -a "${ALPINE_ROOT:-$HOME/gibix/alpine-mini/root}" "$tree"
 # pxx: the binary, and what it finds next to itself (its builtin units in
@@ -39,22 +39,22 @@ stress_cmds() {
   local m=${STRESS_MINUTES:-0} j=$(( 2 * ${JOBS:-4} ))
   [[ $m -gt 0 ]] || return 0
   printf '%s' 'grep -E "MemFree|Slab|KmallocSmall" /proc/meminfo | tr -s " " | sed s/^/STRESSMEM-BEFORE:/; '
-  printf '%s' 'first=$(sha256sum < build/k/gibux.elf); end=$(($(date +%s) + '"$m"' * 60)); n=0; bad=0; '
+  printf '%s' 'first=$(sha256sum < build/k/nilix.elf); end=$(($(date +%s) + '"$m"' * 60)); n=0; bad=0; '
   printf '%s' '(while [ $(date +%s) -lt $end ]; do for i in 1 2 3 4 5 6 7 8 9 10; do sh -c "echo x | cat > /dev/null" & done; wait; done) & churn=$!; '
-  printf '%s' 'while [ $(date +%s) -lt $end ]; do rm -rf build/s; make -j'"$j"' PXX=/pxx/compiler/pascal26 BUILD=build/s > /tmp/s.log 2>&1; rc=$?; h=$(sha256sum < build/s/gibux.elf 2> /dev/null); [ $rc = 0 ] && [ "$h" = "$first" ] || { bad=$((bad + 1)); [ -s /root/stress-fail.log ] || { echo "build $n: make rc $rc, hash $h"; grep -naiE "error|fatal|abort|segm|signal|\*\*\*" /tmp/s.log | head -20; tail -5 /tmp/s.log; } > /root/stress-fail.log; [ -e /root/bad.elf ] || cp build/s/gibux.elf /root/bad.elf 2> /dev/null; [ -e /root/bad.tar ] || tar -cf /root/bad.tar build/s 2> /dev/null; }; n=$((n + 1)); done; wait $churn; sed s/^/STRESSLOG:/ /root/stress-fail.log 2> /dev/null; '
+  printf '%s' 'while [ $(date +%s) -lt $end ]; do rm -rf build/s; make -j'"$j"' PXX=/pxx/compiler/pascal26 BUILD=build/s > /tmp/s.log 2>&1; rc=$?; h=$(sha256sum < build/s/nilix.elf 2> /dev/null); [ $rc = 0 ] && [ "$h" = "$first" ] || { bad=$((bad + 1)); [ -s /root/stress-fail.log ] || { echo "build $n: make rc $rc, hash $h"; grep -naiE "error|fatal|abort|segm|signal|\*\*\*" /tmp/s.log | head -20; tail -5 /tmp/s.log; } > /root/stress-fail.log; [ -e /root/bad.elf ] || cp build/s/nilix.elf /root/bad.elf 2> /dev/null; [ -e /root/bad.tar ] || tar -cf /root/bad.tar build/s 2> /dev/null; }; n=$((n + 1)); done; wait $churn; sed s/^/STRESSLOG:/ /root/stress-fail.log 2> /dev/null; '
   printf '%s' 'rm -rf build/s; grep -E "MemFree|Slab|KmallocSmall" /proc/meminfo | tr -s " " | sed s/^/STRESSMEM-AFTER:/; '
   printf '%s' 'echo STRESS: $n builds, $bad bad; '
 }
 KEEP=1 SPACE=600 WAIT=$(( ${WAIT:-900} + ${STRESS_MINUTES:-0} * 60 )) QEMU_EXTRA="-smp ${JOBS:-4} -m 2G ${QEMU_EXTRA:-}" \
-  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/gibux.elf; $(stress_cmds) sync; echo ALP-DONE" \
+  CMDS="apk add make > /dev/null 2>&1; cd /src/kernel && t0=\$(date +%s); make -j${JOBS:-4} PXX=/pxx/compiler/pascal26 BUILD=build/k > /tmp/make.log 2>&1; echo MAKE-RC=\$? MAKE-SECONDS=\$((\$(date +%s) - t0)); tail -8 /tmp/make.log | sed s/^/MAKE:/; sha256sum build/k/nilix.elf; $(stress_cmds) sync; echo ALP-DONE" \
   TMPDIR="$work" "$here/alpineboot.sh" "$kernel" "$tree" > "$work/console" 2>&1 || true
-grep -aE "MAKE-RC|STRESS:|STRESSLOG:|STRESSMEM|gibux.elf|ALP-DONE|panic" "$work/console" | grep -v "^alpine-on" || true
-disk=$(ls -d "$work"/gibux-alpine.*/disk.img | head -1)
-debugfs -R "dump /src/kernel/build/k/gibux.elf $out" "$disk" 2> /dev/null
+grep -aE "MAKE-RC|STRESS:|STRESSLOG:|STRESSMEM|nilix.elf|ALP-DONE|panic" "$work/console" | grep -v "^alpine-on" || true
+disk=$(ls -d "$work"/nilix-alpine.*/disk.img | head -1)
+debugfs -R "dump /src/kernel/build/k/nilix.elf $out" "$disk" 2> /dev/null
 debugfs -R "dump /root/bad.tar $work/bad.tar" "$disk" 2> /dev/null && [ -s "$work/bad.tar" ] && echo "STRESS: the first bad build is in $work/bad.tar" || true
-if cmp -s "$out" "$work/kernel/build/k/gibux.elf"; then
+if cmp -s "$out" "$work/kernel/build/k/nilix.elf"; then
   echo "KERNELHOST: the same as the host's build ($(sha256sum < "$out" | cut -c1-16))"
 else
   echo "KERNELHOST: DIFFERS from the host's build"
 fi
-echo "built on Gibux: $out"
+echo "built on Nilix: $out"

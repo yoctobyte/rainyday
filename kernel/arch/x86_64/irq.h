@@ -1,7 +1,7 @@
-/* Gibux x86-64: the legacy interrupt controllers (8259 PICs), the 8254 timer
+/* Nilix x86-64: the legacy interrupt controllers (8259 PICs), the 8254 timer
    and the CMOS clock. */
-#ifndef GIBUX_ARCH_X86_64_IRQ_H
-#define GIBUX_ARCH_X86_64_IRQ_H
+#ifndef NILIX_ARCH_X86_64_IRQ_H
+#define NILIX_ARCH_X86_64_IRQ_H
 
 #include <stdint.h>
 #include "asm/irq.h"

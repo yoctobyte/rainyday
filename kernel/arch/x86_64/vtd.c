@@ -1,4 +1,4 @@
-/* Gibux x86-64: Intel VT-d, the IOMMU behind dev/iommu.h. The DMAR table
+/* Nilix x86-64: Intel VT-d, the IOMMU behind dev/iommu.h. The DMAR table
    (ACPI) lists the remapping units; each translates the DMA of the PCI
    devices in its scope through one shared root table: bus -> context
    table -> per device (devfn) either pass-through (the devices the kernel
@@ -208,11 +208,11 @@ static void fault_irq(void)
             uint16_t sid = (uint16_t)hi;
             unsigned reason = (unsigned)((hi >> 32) & 0xFF);
             if (reason >= 0x20 && reason < 0x30)        /* interrupt remapping's */
-                kprintf("gibux: iommu: blocked an interrupt from 0000:%02x:%02x.%d (reason %#x%s)\n",
+                kprintf("nilix: iommu: blocked an interrupt from 0000:%02x:%02x.%d (reason %#x%s)\n",
                         sid >> 8, (sid >> 3) & 31, sid & 7, reason,
                         reason == 0x25 ? ": compatibility format" : reason == 0x26 ? ": not its requester id" : "");
             else
-            kprintf("gibux: iommu: blocked a DMA %s by 0000:%02x:%02x.%d at %#llx (reason %u)\n",
+            kprintf("nilix: iommu: blocked a DMA %s by 0000:%02x:%02x.%d at %#llx (reason %u)\n",
                     (hi >> 62) & 1 ? "read" : "write", sid >> 8, (sid >> 3) & 31, sid & 7,
                     (unsigned long long)(lo & ~0xFFFULL), (unsigned)((hi >> 32) & 0xFF));
             wr64(u, fro + 16 * r + 8, 1ULL << 63);       /* recorded: cleared */
@@ -540,7 +540,7 @@ void iommu_irq_init(void)
     apic_remap_ioapics();
     for (int i = 0; i < nunits; i++)
         cfi(&units[i], 0);
-    kprintf("gibux: iommu: interrupt remapping on (%d I/O APIC%s known)\n", nioapic_sid, nioapic_sid == 1 ? "" : "s");
+    kprintf("nilix: iommu: interrupt remapping on (%d I/O APIC%s known)\n", nioapic_sid, nioapic_sid == 1 ? "" : "s");
 }
 
 void iommu_init(void)
@@ -558,7 +558,7 @@ void iommu_init(void)
     else if (sagaw & 2)
         levels = 3, agaw = 1;
     if (!levels || !pt) {
-        kprintf("gibux: iommu: VT-d without %s: not used\n", !levels ? "3- or 4-level tables" : "pass-through");
+        kprintf("nilix: iommu: VT-d without %s: not used\n", !levels ? "3- or 4-level tables" : "pass-through");
         return;
     }
     if (!(root_table = frame_alloc()))
@@ -577,6 +577,6 @@ void iommu_init(void)
     iommu_flush();
     for (int i = 0; i < nunits; i++)
         command(&units[i], GCMD_TE, 1);
-    kprintf("gibux: iommu: VT-d, %d unit%s, %d-level tables; the kernel's devices pass through, gated ones are confined\n",
+    kprintf("nilix: iommu: VT-d, %d unit%s, %d-level tables; the kernel's devices pass through, gated ones are confined\n",
             nunits, nunits > 1 ? "s" : "", levels);
 }

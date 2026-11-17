@@ -1,4 +1,4 @@
-/* Gibux: POSIX message queues. Open (create, exclusive, attributes and
+/* Nilix: POSIX message queues. Open (create, exclusive, attributes and
    their limits, access), priorities, full and empty (nonblocking,
    timeouts, a blocked receiver woken by a sender in another process),
    message sizes, getattr/setattr, notification by signal (once, busy for

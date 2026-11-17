@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gibux: init on a disk root (tools/roottest.sh). Booted with root=/dev/vda,
+# Nilix: init on a disk root (tools/roottest.sh). Booted with root=/dev/vda,
 # or reached from an initramfs through switch_root.
 export PATH=/bin:/sbin
 echo "ROOT: init $0, pid $$"

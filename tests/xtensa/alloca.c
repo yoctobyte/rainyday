@@ -1,4 +1,4 @@
-/* Gibux on the ESP32-S3 (ticket 0014): MOVSP's exception (cause 5,
+/* Nilix on the ESP32-S3 (ticket 0014): MOVSP's exception (cause 5,
    AllocaCause). A frame that changes size (alloca, a variable-length array;
    pxx's prologue for large frames) moves its stack pointer with MOVSP, which
    traps while its caller's frames are still in the register file: the

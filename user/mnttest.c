@@ -1,4 +1,4 @@
-/* Gibux: mounts, as root, on a tmpfs of its own under /tmp. On Linux it
+/* Nilix: mounts, as root, on a tmpfs of its own under /tmp. On Linux it
    runs in a mount namespace of its own (made private), so the host's mounts
    are not touched; where there are no mount namespaces it works in the
    only one, and unmounts what it mounted.

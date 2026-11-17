@@ -1,9 +1,9 @@
-/* Gibux: what the loader hands over. Multiboot (v1: QEMU -kernel, GRUB's
+/* Nilix: what the loader hands over. Multiboot (v1: QEMU -kernel, GRUB's
    `multiboot`) or Multiboot2 (GRUB's `multiboot2`, under BIOS or UEFI); all
    addresses in them are physical. arch/x86_64/multiboot.c reads either
    into struct bootinfo, which the rest of the kernel uses. */
-#ifndef GIBUX_MULTIBOOT_H
-#define GIBUX_MULTIBOOT_H
+#ifndef NILIX_MULTIBOOT_H
+#define NILIX_MULTIBOOT_H
 
 #include <stdint.h>
 

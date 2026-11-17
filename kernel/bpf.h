@@ -1,7 +1,7 @@
-/* Gibux: classic BPF (bpf.c): the interpreter packet sockets' filters and
+/* Nilix: classic BPF (bpf.c): the interpreter packet sockets' filters and
    seccomp share; each says how a load reads its data. */
-#ifndef GIBUX_BPF_H
-#define GIBUX_BPF_H
+#ifndef NILIX_BPF_H
+#define NILIX_BPF_H
 #include <stdint.h>
 
 struct sock_filter_k {

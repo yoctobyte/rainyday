@@ -1,8 +1,8 @@
-/* Gibux AML interpreter tests: each method returns 0 when it passes, else
+/* Nilix AML interpreter tests: each method returns 0 when it passes, else
    the number of the first check that failed. \MAIN runs them all and
    returns the first failure as (test << 8 | check). Checked against ACPICA's
    acpiexec too, so the expectations are what firmware sees elsewhere. */
-DefinitionBlock ("", "DSDT", 2, "GIBUX", "AMLTEST", 1)
+DefinitionBlock ("", "DSDT", 2, "NILIX", "AMLTEST", 1)
 {
     Name (INT1, 0x1234)
     Name (STR1, "Hello")

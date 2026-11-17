@@ -1,4 +1,4 @@
-/* Gibux: files that are events, not data. eventfd (a counter), timerfd (a
+/* Nilix: files that are events, not data. eventfd (a counter), timerfd (a
    timer that counts its expiries), signalfd (signals read as records) and
    epoll (a set of descriptors to wait on). All wait on poll_chan, as poll
    does: whatever makes a file ready wakes it, and the timer tick wakes it

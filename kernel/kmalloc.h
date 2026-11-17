@@ -1,7 +1,7 @@
-/* Gibux: kernel heap. Small blocks from per-size free lists, large ones from
+/* Nilix: kernel heap. Small blocks from per-size free lists, large ones from
    the vmalloc area (virtually contiguous, physically scattered pages). */
-#ifndef GIBUX_KMALLOC_H
-#define GIBUX_KMALLOC_H
+#ifndef NILIX_KMALLOC_H
+#define NILIX_KMALLOC_H
 
 #include <stddef.h>
 #include <stdint.h>

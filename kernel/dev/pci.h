@@ -1,7 +1,7 @@
-/* Gibux: PCI devices (dev/pci.c; configuration-space access and MSI
+/* Nilix: PCI devices (dev/pci.c; configuration-space access and MSI
    messages per arch, asm/pci.h). */
-#ifndef GIBUX_DEV_PCI_H
-#define GIBUX_DEV_PCI_H
+#ifndef NILIX_DEV_PCI_H
+#define NILIX_DEV_PCI_H
 
 #include <stdint.h>
 #include "config.h"

@@ -1,4 +1,4 @@
-/* Gibux x86-64: the FPU, SSE and AVX state. Where the CPU has XSAVE, the
+/* Nilix x86-64: the FPU, SSE and AVX state. Where the CPU has XSAVE, the
  * kernel turns it on (CR4.OSXSAVE) with the x87, SSE and AVX state in
  * XCR0, and AVX-512's three parts when the CPU has them all; a process's
  * state is then saved and restored whole with XSAVE and XRSTOR, so

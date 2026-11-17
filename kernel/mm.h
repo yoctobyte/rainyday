@@ -1,7 +1,7 @@
-/* Gibux: physical frames, the kernel's own pages, device registers. The
+/* Nilix: physical frames, the kernel's own pages, device registers. The
    page tables are the MMU unit's (mm/vm.h). */
-#ifndef GIBUX_MM_H
-#define GIBUX_MM_H
+#ifndef NILIX_MM_H
+#define NILIX_MM_H
 
 #include <stdint.h>
 #include "asm/layout.h"

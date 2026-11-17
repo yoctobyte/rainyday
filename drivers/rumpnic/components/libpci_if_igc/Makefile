@@ -1,4 +1,4 @@
-# Gibux: a rump component for NetBSD's igc (NetBSD has none), as its libpci_if_wm
+# Nilix: a rump component for NetBSD's igc (NetBSD has none), as its libpci_if_wm
 
 RUMPTOP=${TOPRUMP}
 

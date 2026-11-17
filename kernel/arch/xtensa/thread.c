@@ -1,4 +1,4 @@
-/* Gibux Xtensa: a thread's state besides its registers (THREADPTR, the
+/* Nilix Xtensa: a thread's state besides its registers (THREADPTR, the
    TLS pointer), the kernel stack a program's traps land on, and a new
    thread's first context (entry.S's swtch and fork_trampoline). */
 #include <stdint.h>

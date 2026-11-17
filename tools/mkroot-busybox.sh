@@ -9,7 +9,7 @@ out=${1:?usage: mkroot-busybox.sh OUT.cpio BUSYBOX [INIT] [DEST=SRC...]}
 bb=${2:?busybox binary}
 init=${3:-}
 shift $(( $# < 3 ? $# : 3 ))
-stage=$(mktemp -d "${TMPDIR:-/tmp}/gibux-root.XXXXXX")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/nilix-root.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT        # (only the cpio is kept: the stage is a copy of it)
 mkdir -p "$stage/bin" "$stage/sbin" "$stage/etc" "$stage/root" "$stage/tmp" "$stage/proc"
 cp "$bb" "$stage/bin/busybox"
@@ -18,6 +18,6 @@ for a in $("$bb" --list); do
 done
 printf 'root:x:0:0:root:/root:/bin/sh\n' > "$stage/etc/passwd"
 printf 'root:x:0:\n' > "$stage/etc/group"
-printf 'gibux\n' > "$stage/etc/hostname"
+printf 'nilix\n' > "$stage/etc/hostname"
 [[ -n $init ]] && install -m 755 "$init" "$stage/init"
 "$here/mkcpio.py" "$out" "=$stage/" "$@"

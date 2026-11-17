@@ -1,4 +1,4 @@
-/* Gibux on the ESP32-S3 (ticket 0014): programs at fixed addresses in the
+/* Nilix on the ESP32-S3 (ticket 0014): programs at fixed addresses in the
    user window. Built with FIXED=1 (tests/xtensa/prog-fixed.ld), this runs
    its code in place from flash, reads a constant from flash through the
    data bus, and keeps its own data at 0x3D400000. It runs itself as /init2

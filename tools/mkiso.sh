@@ -6,9 +6,9 @@
 set -e
 K=$1 I=$2 OUT=$3 CMDLINE=${4:-}
 [ -f "$K" ] && [ -f "$I" ] && [ -n "$OUT" ] || { echo "usage: mkiso.sh KERNEL INITRD OUT.iso [CMDLINE]" >&2; exit 2; }
-T=$(mktemp -d "${TMPDIR:-/tmp}/gibux-iso.XXXXXX")
+T=$(mktemp -d "${TMPDIR:-/tmp}/nilix-iso.XXXXXX")
 mkdir -p "$T/boot/grub"
-cp "$K" "$T/boot/gibux.elf"
+cp "$K" "$T/boot/nilix.elf"
 cp "$I" "$T/boot/initrd"
 cat > "$T/boot/grub/grub.cfg" <<CFG
 insmod all_video
@@ -17,8 +17,8 @@ terminal_input console serial
 terminal_output console serial
 set timeout=1
 set default=0
-menuentry "Gibux" {
-    multiboot2 /boot/gibux.elf $CMDLINE
+menuentry "Nilix" {
+    multiboot2 /boot/nilix.elf $CMDLINE
     module2 /boot/initrd initrd
     boot
 }

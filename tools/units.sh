@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Gibux unit tests: each user/TEST.c built with gcc (static), all booted in
+# Nilix unit tests: each user/TEST.c built with gcc (static), all booted in
 # one busybox initrd (as root, cwd a tmpfs /tmp), their output lines shown.
 #   tools/units.sh KERNEL.elf [TEST...]     (no TEST: the quick list below)
 # QEMU_EXTRA=...  more for QEMU (e.g. "-smp 4", or a q35 with an IOMMU)
-# BUSYBOX=...     (default ~/gibux-payload/busybox)
+# BUSYBOX=...     (default ~/nilix-payload/busybox)
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -14,7 +14,7 @@ numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest f
 fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest"
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || read -r -a tests <<< "$(echo $quick)"
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-units.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-units.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 extra=()
@@ -24,12 +24,12 @@ for t in "${tests[@]}"; do
   extra+=("bin/$t=$work/$t")
 done
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-$HOME/gibux-payload/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
+"$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-$HOME/nilix-payload/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
 # shellcheck disable=SC2086
 timeout 300 nice qemu-system-x86_64 -enable-kvm -cpu host -kernel "$kernel" -m 1G ${QEMU_EXTRA:-} \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -initrd "$work/u.cpio" </dev/null >/dev/null 2>&1
-grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|gibux: (iommu|APIC)' "$work/console" | grep -av '^/bin'
+grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|nilix: (iommu|APIC)' "$work/console" | grep -av '^/bin'
 ok=$(grep -acE '^[a-z0-9]+: ok' "$work/console")
 echo "units: $ok/${#tests[@]} ok$(grep -aq UNITS-DONE "$work/console" || echo ' (did not finish)')"
 [[ $ok == "${#tests[@]}" ]]

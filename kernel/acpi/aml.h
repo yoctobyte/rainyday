@@ -1,4 +1,4 @@
-/* Gibux: an interpreter for ACPI Machine Language (AML), the byte code in
+/* Nilix: an interpreter for ACPI Machine Language (AML), the byte code in
    the DSDT and SSDTs, written from the ACPI specification (6.5, chapters 5,
    19 and 20). The firmware's tables build a namespace of named objects
    (devices, methods, operation regions, fields, data); methods run on
@@ -8,8 +8,8 @@
    ports, PCI configuration, time), so the same files build into the kernel
    and into tools/amltest, which runs them over a machine's tables on the
    build host. One evaluation at a time: callers hold the ACPI lock. */
-#ifndef GIBUX_ACPI_AML_H
-#define GIBUX_ACPI_AML_H
+#ifndef NILIX_ACPI_AML_H
+#define NILIX_ACPI_AML_H
 
 #include <stddef.h>
 #include <stdint.h>

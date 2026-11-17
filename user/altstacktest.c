@@ -1,4 +1,4 @@
-/* Gibux: sigaltstack, and the auxiliary vector. Handlers with SA_ONSTACK
+/* Nilix: sigaltstack, and the auxiliary vector. Handlers with SA_ONSTACK
    run on the alternate stack (others not); it cannot be changed while on
    it; SS_AUTODISARM; uc_stack; a stack overflow caught there; a new thread
    has none, a forked child keeps it, exec drops it. The auxv: the ids,

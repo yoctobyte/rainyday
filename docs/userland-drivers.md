@@ -1,6 +1,6 @@
 # Userland drivers: a monolithic kernel with its drivers outside
 
-Gibux is a monolithic kernel for programs and a microkernel for drivers.
+Nilix is a monolithic kernel for programs and a microkernel for drivers.
 Since this is the reverse of what a microkernel does, it is worth being
 clear about what it is and why.
 
@@ -17,7 +17,7 @@ space. System calls are cheap and direct, and every driver runs with the
 kernel's full power: a bug in a sound driver can bring down the machine
 or open it to an attacker.
 
-**Gibux splits along a different line:**
+**Nilix splits along a different line:**
 
 | | Where | Why |
 |---|---|---|
@@ -76,7 +76,7 @@ it. So:
 
 | | Who may run a driver | What the walls give |
 |---|---|---|
-| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation of its DMA, and with interrupt remapping (Gibux sets it up when the unit has it) of its interrupts too: a forged MSI is refused |
+| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation of its DMA, and with interrupt remapping (Nilix sets it up when the unit has it) of its interrupts too: a forged MSI is refused |
 | No IOMMU (the default) | only trusted driver users (CAP_SYS_RAWIO), and it is logged | crash isolation and least privilege for the code, but not for the device's DMA: as trusted as an in-kernel driver |
 | No IOMMU, strict (`vfio.enable_unsafe_noiommu_mode=0`) | none that use DMA | no userland drivers |
 
@@ -94,7 +94,7 @@ anything, a disk driver sees the disk.
   to port to a microcontroller (`docs/design.md`), and nothing changes
   for programs.
 - **Same code on Linux.** The gate is Linux's VFIO and the way back is
-  Linux's uinput/tun/NBD, so a Gibux driver process can be developed and
+  Linux's uinput/tun/NBD, so a Nilix driver process can be developed and
   tested on Linux (with `vfio-pci`) first, and the other way round.
 - **Faults are survivable.** A driver that crashes takes its device with
   it, not the machine.
@@ -117,7 +117,7 @@ a microkernel without giving up a monolithic kernel's speed for everything
 else. What usually stops it is not the idea but the drivers: every
 operating system that wants them has to write them again, for every card.
 
-Gibux did not. Its network card drivers in userland are **NetBSD's**,
+Nilix did not. Its network card drivers in userland are **NetBSD's**,
 unmodified, running in an ordinary process through NetBSD's **rump
 kernels**. Antti Kantee designed the "anykernel" architecture in the
 NetBSD Project (his doctoral work, *Flexible Operating System
@@ -130,7 +130,7 @@ the work of many people over decades (`if_wm.c`, the Intel driver, carries
 the copyrights of Wasabi Systems and of Intel).
 
 So the hard part, drivers that work on real hardware and a kernel
-environment to run them in, was done long ago by others. What Gibux added
+environment to run them in, was done long ago by others. What Nilix added
 is small: the device gate in its own kernel, and in `drivers/rumpnic` the
 host side of about 470 lines that hands rump the card's registers,
 interrupts and DMA memory through that gate and connects the result to a
@@ -142,12 +142,12 @@ The same route is open for more of NetBSD (USB, sound, other cards; the
 trial in `docs/rump-usb.md` got as far as NetBSD's xHCI driver attaching
 inside a rump kernel), and,
 once pxx can compile NetBSD's sources (`docs/rump-pxx/`), with a driver
-built by the same compiler as the rest of Gibux.
+built by the same compiler as the rest of Nilix.
 
 ## Prior art
 
 - Linux's **VFIO** and **UIO**, used by DPDK and SPDK for fast NICs and
-  NVMe. Gibux takes its ABI from here: the same interface, used for
+  NVMe. Nilix takes its ABI from here: the same interface, used for
   ordinary drivers rather than special cases.
 - **MINIX 3**, **QNX**, **Fuchsia**: drivers as processes, inside a
   microkernel.
@@ -157,7 +157,7 @@ built by the same compiler as the rest of Gibux.
   on L4.
 
 The combination, a monolithic Linux-ABI kernel that runs its
-non-essential drivers as ordinary Linux-API processes, is what Gibux
+non-essential drivers as ordinary Linux-API processes, is what Nilix
 tries out.
 
 ## Status
@@ -191,6 +191,6 @@ tries out.
 - Network cards through NetBSD's drivers (`drivers/rumpnic`, a rump
   kernel over the gate, bridged to a TAP; 0013, docs/rump-nic.md): wm
   and pcn so far. In the live image, every network card no kernel driver
-  took goes to the gate at boot (gibux-gate-nics), init runs rumpnic for
+  took goes to the gate at boot (nilix-gate-nics), init runs rumpnic for
   it as the user `drv-net` under seccomp, and its interface (eth1, ...)
   gets DHCP.

@@ -3,9 +3,9 @@
 # The live image: GRUB (BIOS and UEFI) loads the kernel and, as its
 # initramfs, the whole system: USERLAND (a directory: an Alpine root with
 # what the installer needs, e2fsprogs sfdisk grub grub-bios grub-efi
-# mtools, as Alpine on Gibux installs them: see docs/live.md), set up to
+# mtools, as Alpine on Nilix installs them: see docs/live.md), set up to
 # start as a live system (root logged in on the console, the network by
-# DHCP), with the kernel in /boot and the installer, gibux-install.
+# DHCP), with the kernel in /boot and the installer, nilix-install.
 # USB keyboards, mice and disks: the kernel keeps every xHCI, EHCI,
 # OHCI and UHCI controller for the gate, and init runs drivers/build/usbhid
 # (USBHID=... another), when it was built, eight times (each takes the
@@ -13,7 +13,7 @@
 # without it they are left alone.
 # Network cards no kernel driver takes: when drivers/build/rumpnic was
 # built (RUMPNIC=... another), rc.live gives them to the gate
-# (gibux-gate-nics), init runs rumpnic for them (NetBSD's drivers, as the
+# (nilix-gate-nics), init runs rumpnic for them (NetBSD's drivers, as the
 # user drv-net under seccomp), and their interfaces get DHCP as they come.
 # NETDIR=DIR: the same system for a network boot too, DIR a TFTP root
 # (tools/mknetboot.sh; docs/netboot.md).
@@ -21,16 +21,16 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 userland=$2 out=$3
 [[ -f $kernel && -d $userland && -n $out ]] || { echo "usage: mklive.sh KERNEL USERLAND OUT.iso" >&2; exit 2; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/gibux-live.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-live.XXXXXX")
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 t=$work/root
 cp -a "$userland" "$t"
 rm -rf "$t/lost+found"
 mkdir -p "$t/boot" "$t/proc" "$t/sys" "$t/dev" "$t/run" "$t/tmp" "$t/mnt"
 chmod 1777 "$t/tmp"
-cp "$kernel" "$t/boot/gibux.elf"
-install -m 755 "$here/live/gibux-install" "$t/usr/sbin/gibux-install"
-install -m 755 "$here/live/gibux-hwreport" "$t/usr/sbin/gibux-hwreport"
+cp "$kernel" "$t/boot/nilix.elf"
+install -m 755 "$here/live/nilix-install" "$t/usr/sbin/nilix-install"
+install -m 755 "$here/live/nilix-hwreport" "$t/usr/sbin/nilix-hwreport"
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
 gate=
 if [[ -x $usbhid ]]; then
@@ -47,10 +47,10 @@ rumpnic=${RUMPNIC:-$here/../drivers/build/rumpnic}
 if [[ -x $rumpnic ]]; then
   install -m 755 "$rumpnic" "$t/usr/sbin/rumpnic"
   # it carries NetBSD's code: their notices go with it (NOTICE)
-  mkdir -p "$t/usr/share/gibux"
-  install -m 644 "$here/../NOTICE" "$t/usr/share/gibux/NOTICE"
-  install -m 644 "$here/../drivers/rumpnic/NOTICE.netbsd" "$t/usr/share/gibux/NOTICE.netbsd"
-  install -m 755 "$here/live/gibux-gate-nics" "$t/usr/sbin/gibux-gate-nics"
+  mkdir -p "$t/usr/share/nilix"
+  install -m 644 "$here/../NOTICE" "$t/usr/share/nilix/NOTICE"
+  install -m 644 "$here/../drivers/rumpnic/NOTICE.netbsd" "$t/usr/share/nilix/NOTICE.netbsd"
+  install -m 755 "$here/live/nilix-gate-nics" "$t/usr/sbin/nilix-gate-nics"
   grep -q '^drv-net:' "$t/etc/passwd" || {
     echo 'drv-net:x:151:151:network card driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
     echo 'drv-net:x:151:' >> "$t/etc/group"
@@ -91,7 +91,7 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
 # network cards no kernel driver took: to the gate, for rumpnic
-[ -x /usr/sbin/gibux-gate-nics ] && gibux-gate-nics | tee /run/gated-nics
+[ -x /usr/sbin/nilix-gate-nics ] && nilix-gate-nics | tee /run/gated-nics
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
 # the interfaces that come after rc.live (rumpnic's, a USB adapter's,
@@ -114,27 +114,28 @@ while :; do
 done
 EOF
 # a job named on the kernel's command line (a test box's, docs/netboot.md):
-#   gibux.run=URL     a shell script fetched, once the network is up, and run
-#   gibux.report=URL  what it printed, and its exit status, sent there (POST)
-#   gibux.poweroff=1  then the machine off
+#   nilix.run=URL     a shell script fetched, once the network is up, and run
+#   nilix.report=URL  what it printed, and its exit status, sent there (POST)
+#   nilix.poweroff=1  then the machine off
+# (gibux.run= etc., from before the rename to Nilix, are still taken)
 # and one line on the console for each step, for whoever reads that.
 cat > "$t/etc/rc.run" <<'EOF'
 #!/bin/sh
-arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^gibux\.$1=//p" | tail -n 1; }
+arg() { tr ' ' '\n' < /proc/cmdline | sed -En "s/^(nilix|gibux)\.$1=//p" | tail -n 1; }   # (gibux.*: the name before 2026-11-17)
 run=$(arg run) report=$(arg report) off=$(arg poweroff)
 [ -n "$run" ] || exit 0
-say() { echo "gibux.run: $*" > /dev/console; }
+say() { echo "nilix.run: $*" > /dev/console; }
 t=0; while ! ip route | grep -q '^default' && [ $t -lt 60 ]; do sleep 1; t=$((t + 1)); done
-out=/tmp/gibux-run.out
-if wget -q -T 30 -O /tmp/gibux-run "$run"; then
+out=/tmp/nilix-run.out
+if wget -q -T 30 -O /tmp/nilix-run "$run"; then
   say "running $run"
-  sh /tmp/gibux-run > "$out" 2>&1
+  sh /tmp/nilix-run > "$out" 2>&1
   status=$?
 else
   status=fetch-failed
-  echo "gibux.run: could not fetch $run" > "$out"
+  echo "nilix.run: could not fetch $run" > "$out"
 fi
-echo "gibux.run: exit $status" >> "$out"
+echo "nilix.run: exit $status" >> "$out"
 say "exit $status"
 if [ -n "$report" ]; then
   if wget -q -T 30 -O /dev/null --header "Content-Type: text/plain" --post-file "$out" "$report"; then
@@ -156,31 +157,31 @@ auto eth0
 iface eth0 inet dhcp
 EOF
 for i in 1 2 3 4 5 6 7; do printf '\niface eth%d inet dhcp\n' "$i" >> "$t/etc/network/interfaces"; done
-echo gibux-live > "$t/etc/hostname"
+echo nilix-live > "$t/etc/hostname"
 cat > "$t/etc/motd" <<'EOF'
 
-Gibux live. Everything here is in memory.
-To install it on a disk: gibux-install (it asks before it changes anything).
-What this machine has and what Gibux drives of it: gibux-hwreport [FILE].
+Nilix live. Everything here is in memory.
+To install it on a disk: nilix-install (it asks before it changes anything).
+What this machine has and what Nilix drives of it: nilix-hwreport [FILE].
 Alpine's packages: apk add ... (needs the network).
-Where the sources are: /usr/share/gibux/SOURCES.
+Where the sources are: /usr/share/nilix/SOURCES.
 
 EOF
 sed -i 's/^root:[^:]*:/root::/' "$t/etc/shadow"
 grep -qx console "$t/etc/securetty" 2> /dev/null || echo console >> "$t/etc/securetty"
-# the sources: Gibux's own, and where each Alpine package's is (its
+# the sources: Nilix's own, and where each Alpine package's is (its
 # aports commit, from apk's database), with the licences
-mkdir -p "$t/usr/src" "$t/usr/share/gibux"
-git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
+mkdir -p "$t/usr/src" "$t/usr/share/nilix"
+git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/nilix.tar.gz" HEAD
 {
   echo "The sources of what is on this image."
   echo
-  echo "Gibux: /usr/src/gibux.tar.gz (commit $(git -C "$here/.." rev-parse --short HEAD); Apache-2.0)."
+  echo "Nilix: /usr/src/nilix.tar.gz (commit $(git -C "$here/.." rev-parse --short HEAD); Apache-2.0)."
   echo
   if [[ -x $rumpnic ]]; then
     echo "NetBSD (in /usr/sbin/rumpnic): NetBSD-current 6e3f6e42f352, https://github.com/NetBSD/src,"
-    echo "built with buildrump.sh 6cccd46 (docs/rump-nic.md in the Gibux sources); BSD"
-    echo "licences, their notices in /usr/share/gibux/NOTICE.netbsd."
+    echo "built with buildrump.sh 6cccd46 (docs/rump-nic.md in the Nilix sources); BSD"
+    echo "licences, their notices in /usr/share/nilix/NOTICE.netbsd."
     echo
   fi
   echo "Alpine Linux packages: built from https://gitlab.alpinelinux.org/alpine/aports"
@@ -189,7 +190,7 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/gibux.tar.gz" HEAD
   echo
   awk -F: '/^P:/{p=$2} /^V:/{v=$2} /^o:/{o=$2} /^L:/{l=$2} /^c:/{c=$2} /^$/{ if (p) printf "%s %s %s %s %s\n", p, v, o, l, c; p="" } END { if (p) printf "%s %s %s %s %s\n", p, v, o, l, c }' \
     "$t/lib/apk/db/installed" | sort
-} > "$t/usr/share/gibux/SOURCES"
+} > "$t/usr/share/nilix/SOURCES"
 [[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"    # (before the cpio: it is the image)
 python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
 "$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" "$gate" > /dev/null

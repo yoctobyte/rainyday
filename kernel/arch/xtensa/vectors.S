@@ -1,4 +1,4 @@
-/* Gibux Xtensa: the vector table (VECBASE) and the way into the kernel.
+/* Nilix Xtensa: the vector table (VECBASE) and the way into the kernel.
  *
  * The windowed ABI keeps the call stack's newest frames in the register
  * file; the six window handlers move a frame to its stack (overflow) and

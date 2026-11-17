@@ -1,6 +1,6 @@
-/* Gibux x86-64: the time-stamp counter, the clock's fine part. */
-#ifndef GIBUX_ARCH_X86_64_TSC_H
-#define GIBUX_ARCH_X86_64_TSC_H
+/* Nilix x86-64: the time-stamp counter, the clock's fine part. */
+#ifndef NILIX_ARCH_X86_64_TSC_H
+#define NILIX_ARCH_X86_64_TSC_H
 
 #include <stdint.h>
 #include "asm/clock.h"

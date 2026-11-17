@@ -1,4 +1,4 @@
-/* Gibux x86-64: /proc/cpuinfo, as Linux writes it, from CPUID. A feature
+/* Nilix x86-64: /proc/cpuinfo, as Linux writes it, from CPUID. A feature
    is listed only when it can be used: those that need state the kernel
    saves (AVX's, AVX-512's) or a control bit it sets (FSGSBASE) only when
    it does. */

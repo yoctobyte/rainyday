@@ -1,4 +1,4 @@
-/* Gibux: the loader's information, Multiboot (v1), Multiboot2 or PVH, read into
+/* Nilix: the loader's information, Multiboot (v1), Multiboot2 or PVH, read into
    struct bootinfo before free memory (where the loader left it) is handed
    out. */
 #include <stdint.h>

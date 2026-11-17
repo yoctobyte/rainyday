@@ -1,4 +1,4 @@
-/* Gibux: resource limits and nice. Run as root: RLIMIT_NOFILE's default
+/* Nilix: resource limits and nice. Run as root: RLIMIT_NOFILE's default
    and its enforcement (open, dup2, F_DUPFD), a thousand descriptors at
    once, raising and lowering limits, nice values (who may lower them),
    and the scheduler honouring them: of two children spinning side by

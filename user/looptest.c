@@ -1,4 +1,4 @@
-/* Gibux: loop devices, as root. A file of known bytes bound to a free
+/* Nilix: loop devices, as root. A file of known bytes bound to a free
    loop device (LOOP_CTL_GET_FREE, LOOP_CONFIGURE) reads back the same
    through it, from an offset and within a size limit; writes reach the
    file; LOOP_GET_STATUS64 tells what it is bound to; a bound device is

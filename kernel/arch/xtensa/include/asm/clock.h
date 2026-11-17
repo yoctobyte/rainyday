@@ -1,6 +1,6 @@
-/* Gibux Xtensa: the clock the portable code reads (clock.c). */
-#ifndef GIBUX_ASM_CLOCK_H
-#define GIBUX_ASM_CLOCK_H
+/* Nilix Xtensa: the clock the portable code reads (clock.c). */
+#ifndef NILIX_ASM_CLOCK_H
+#define NILIX_ASM_CLOCK_H
 
 #include <stdint.h>
 

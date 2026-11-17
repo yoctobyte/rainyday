@@ -1,8 +1,8 @@
-/* Gibux Xtensa: the CPUs. The ESP32-S3 has two cores; the second is not
+/* Nilix Xtensa: the CPUs. The ESP32-S3 has two cores; the second is not
    started yet, so this is one CPU with the same interface as the PC's: the
    big kernel lock is taken and given back the same way. */
-#ifndef GIBUX_ASM_SMP_H
-#define GIBUX_ASM_SMP_H
+#ifndef NILIX_ASM_SMP_H
+#define NILIX_ASM_SMP_H
 
 #include <stdint.h>
 

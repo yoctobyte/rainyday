@@ -1,4 +1,4 @@
-/* The first Xtensa program for Gibux (ticket 0014): write(2) and exit(2)
+/* The first Xtensa program for Nilix (ticket 0014): write(2) and exit(2)
    by Linux's Xtensa system call convention (number in a2, arguments in
    a6, a3, a4), a pointer through a relative relocation, an initialised
    global. Build: tools/esp32-hello.sh. */

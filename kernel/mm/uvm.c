@@ -1,4 +1,4 @@
-/* Gibux: a process's memory with an MMU: pages are filled in on first
+/* Nilix: a process's memory with an MMU: pages are filled in on first
  * touch by the page-fault handler (uvm_fault), except where the ELF loader
  * copies file bytes in up front; fork shares pages copy-on-write. The
  * kernel dereferences a valid user pointer directly and takes the same

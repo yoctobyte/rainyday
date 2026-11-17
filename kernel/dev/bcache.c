@@ -1,4 +1,4 @@
-/* Gibux: the block cache. Blocks of each block device (of the size set
+/* Nilix: the block cache. Blocks of each block device (of the size set
    for it, at most a page), found through a hash, recycled least recently
    used first. Writes stay in the cache until bsync (sync, umount, power
    off) or until the block is recycled. A block is pinned (refs) while a

@@ -1,4 +1,4 @@
-/* Gibux: seccomp. Strict mode; filters answering errno, SIGSYS (with its
+/* Nilix: seccomp. Strict mode; filters answering errno, SIGSYS (with its
    siginfo), kill-process and kill-thread; stacked filters (the strictest
    answer, the newest of equals); the arguments; inheritance across fork
    and exec; who may install one; bad programs; the tracer's answer;

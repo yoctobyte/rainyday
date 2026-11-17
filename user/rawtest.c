@@ -1,5 +1,5 @@
-/* Gibux: packet sockets, raw IP sockets and socket filters. Run as root on
-   a system with eth0 (Gibux under QEMU's user network):
+/* Nilix: packet sockets, raw IP sockets and socket filters. Run as root on
+   a system with eth0 (Nilix under QEMU's user network):
    an ARP request sent from an AF_PACKET SOCK_RAW socket and the gateway's
    reply read from another, with its sockaddr_ll; an ETH_P_ALL socket that
    sees the frames sent, behind a BPF filter that passes only ARP; a bad
@@ -7,7 +7,7 @@
    (IP header and all); a datagram written whole through IPPROTO_RAW and
    read from an ordinary UDP socket; none of it for an ordinary user.
    Loopback as Linux boots it: lo down, without an address, until it is
-   brought up (when it is still down at the start, as on a fresh Gibux).
+   brought up (when it is still down at the start, as on a fresh Nilix).
    Prints "rawtest: ok". */
 #define _GNU_SOURCE
 #include <arpa/inet.h>

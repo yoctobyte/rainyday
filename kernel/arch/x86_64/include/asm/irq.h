@@ -1,6 +1,6 @@
-/* Gibux x86-64: interrupts for drivers (irq.c). */
-#ifndef GIBUX_ASM_IRQ_H
-#define GIBUX_ASM_IRQ_H
+/* Nilix x86-64: interrupts for drivers (irq.c). */
+#ifndef NILIX_ASM_IRQ_H
+#define NILIX_ASM_IRQ_H
 
 #include <stdint.h>
 

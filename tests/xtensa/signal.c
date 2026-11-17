@@ -1,4 +1,4 @@
-/* Gibux on the ESP32-S3 (ticket 0014): signal handlers. SIGUSR1 to
+/* Nilix on the ESP32-S3 (ticket 0014): signal handlers. SIGUSR1 to
    itself with a restorer of its own (SA_RESTORER), then without one (the
    kernel's trampoline); the handler gets the signal number and a siginfo
    saying who sent it, recurses deep enough to spill the windows of the

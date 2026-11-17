@@ -1,6 +1,6 @@
-/* Gibux: BSD sockets over the IPv4 stack. */
-#ifndef GIBUX_SOCKET_H
-#define GIBUX_SOCKET_H
+/* Nilix: BSD sockets over the IPv4 stack. */
+#ifndef NILIX_SOCKET_H
+#define NILIX_SOCKET_H
 
 #include <stdint.h>
 #include <stddef.h>

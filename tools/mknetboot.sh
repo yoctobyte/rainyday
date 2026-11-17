@@ -10,8 +10,8 @@
 # Read after the menu's settings, when they are there: boot/grub/local.cfg
 # (for every machine), then boot/grub/mac-MAC.cfg (for the machine whose
 # booting card has that MAC: lower case, colons; GRUB's net_default_mac).
-# They may set gibux_cmdline (the kernel's command line), gibux_extra
-# (more for it: e.g. the live system's gibux.run=URL), gibux_initrd
+# They may set nilix_cmdline (the kernel's command line), nilix_extra
+# (more for it: e.g. the live system's nilix.run=URL), nilix_initrd
 # (another initrd, e.g. a test's), or anything else of GRUB's: what a test
 # box should do this time. See docs/netboot.md.
 set -e
@@ -20,7 +20,7 @@ K=$1 I=$2 D=$3 CMDLINE=${4:-}
 mkdir -p "$D/boot/grub"
 grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/i386-pc > /dev/null
 grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/x86_64-efi > /dev/null
-cp "$K" "$D/boot/gibux.elf"
+cp "$K" "$D/boot/nilix.elf"
 cp "$I" "$D/boot/initrd"
 cat > "$D/boot/grub/grub.cfg" <<CFG
 insmod all_video
@@ -29,15 +29,19 @@ terminal_input console serial
 terminal_output console serial
 set timeout=1
 set default=0
-set gibux_cmdline="$CMDLINE"
-set gibux_initrd=/boot/initrd
-set gibux_extra=
+set nilix_cmdline="$CMDLINE"
+set nilix_initrd=/boot/initrd
+set nilix_extra=
 source \$prefix/local.cfg
 source \$prefix/mac-\$net_default_mac.cfg
-menuentry "Gibux (network)" {
+# (a file from before the rename to Nilix, 2026-11-17, sets gibux_*)
+if [ -n "\$gibux_cmdline" ]; then set nilix_cmdline="\$gibux_cmdline"; fi
+if [ -n "\$gibux_extra" ]; then set nilix_extra="\$gibux_extra"; fi
+if [ -n "\$gibux_initrd" ]; then set nilix_initrd="\$gibux_initrd"; fi
+menuentry "Nilix (network)" {
     echo "loading the kernel and the initrd from \$root"
-    multiboot2 /boot/gibux.elf \$gibux_cmdline \$gibux_extra
-    module2 \$gibux_initrd initrd
+    multiboot2 /boot/nilix.elf \$nilix_cmdline \$nilix_extra
+    module2 \$nilix_initrd initrd
     boot
 }
 CFG

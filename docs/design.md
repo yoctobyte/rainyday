@@ -1,4 +1,4 @@
-# Gibux design
+# Nilix design
 
 First drafted 2026-11-12; the structure below (profiles, units, drivers)
 was settled with the owner on 2026-11-14. Work items are in
@@ -14,7 +14,7 @@ was settled with the owner on 2026-11-14. Work items are in
    RISC-V parts). pxx targets x86-64, Xtensa and RV32 today.
 3. **Linux ABI** as the user contract, so stock programs (busybox, Alpine,
    pxx's own output) run unmodified. The ABI is a tool, not the goal.
-4. **Security matters:** Gibux is meant for unattended network devices
+4. **Security matters:** Nilix is meant for unattended network devices
    as much as for study. Drivers that need not be in the kernel should not
    be (below).
 5. Small and readable over complete.
@@ -81,12 +81,12 @@ what keeps the boundary honest.
 - **Build and test time:** a second build in the regression; plexus is
   throttled, so `micro` is compile-only until a board runs it.
 - **pxx back ends:** kernel code finds Xtensa and RV32 bugs; they are fixed
-  in pxx (lockstep), which slows Gibux at times and improves pxx.
+  in pxx (lockstep), which slows Nilix at times and improves pxx.
 
 ## Drivers
 
 Existing drivers are reused rather than written again wherever that is
-practical; Gibux writes drivers itself only where they are small and have
+practical; Nilix writes drivers itself only where they are small and have
 a public specification (virtio, AHCI, NVMe, e1000), or are needed to boot.
 
 **Sources** (licences per `PROVENANCE.md`):
@@ -114,7 +114,7 @@ an ALSA plugin (sound). A crashing driver is then a crashing process.
 **Isolation of driver processes:** each driver runs as its own user (per
 driver instance where practical, per class to start: `drv-usb`, `drv-snd`),
 which may open only its own device and the interface it feeds, in its own
-mount namespace, under a seccomp filter. Gibux has the uids, the mount
+mount namespace, under a seccomp filter. Nilix has the uids, the mount
 namespaces and seccomp already. Some trust cannot be removed: a keyboard
 driver can type anything, a disk driver sees the disk.
 
@@ -135,7 +135,7 @@ ARM SMMU and the RISC-V IOMMU later), or none.
 
 Real programs, not code review. Each feature comes with a test in `user/`
 that is run on Linux first, then on both kernels (gcc and pxx builds).
-The rungs that got Gibux to the MVP are in the git history and
+The rungs that got Nilix to the MVP are in the git history and
 `docs/MVP.md`.
 
 ## Open questions

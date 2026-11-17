@@ -1,4 +1,4 @@
-/* Gibux: pivot_root. In a child chrooted into a tmpfs mount: a second
+/* Nilix: pivot_root. In a child chrooted into a tmpfs mount: a second
    tmpfs, mounted under it, becomes the root; the first appears at put_old
    and can be unmounted. The refusals: either on the root's own mount
    (EBUSY), new_root not a mount, put_old outside it. On Linux it runs in
@@ -82,7 +82,7 @@ int main(void)
     }
     int st;
     check("child", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
-    /* (on Gibux, with no namespaces, the new root shows where r1 was) */
+    /* (on Nilix, with no namespaces, the new root shows where r1 was) */
     umount2(r1, MNT_DETACH);
     rmdir(r1);
     if (!bad)

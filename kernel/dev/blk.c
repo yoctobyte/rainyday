@@ -1,4 +1,4 @@
-/* Gibux: the block devices. Each disk a driver finds is added here, and
+/* Nilix: the block devices. Each disk a driver finds is added here, and
    each partition on one (an MBR's, with logical ones in an extended
    partition from 5 on, or a GPT's); a partition's I/O is its disk's,
    moved by where the partition starts. Each has its node in devtmpfs. */

@@ -1,4 +1,4 @@
-/* Gibux: /dev/uinput (major 10, minor 223), Linux's way for a process to
+/* Nilix: /dev/uinput (major 10, minor 223), Linux's way for a process to
    make an input device: it says what the device can send (UI_SET_*BIT),
    names it (UI_DEV_SETUP, or the older write of struct uinput_user_dev),
    creates it (UI_DEV_CREATE: /dev/input/eventN appears), and then writes
