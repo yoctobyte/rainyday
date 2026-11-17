@@ -72,7 +72,13 @@ SECTIONS
    own console is up, and for the cache */
 ets_printf             = 0x400005d0;
 Cache_Invalidate_Addr  = 0x400016b0;
-Cache_WriteBack_Addr   = 0x400016c8;
+rom_Cache_WriteBack_Addr = 0x400016c8;
+Cache_Suspend_DCache_Autoload = 0x40001734;
+Cache_Resume_DCache_Autoload = 0x40001740;
+Cache_Resume_DCache    = 0x400018c0;
+esp_rom_opiflash_pin_config = 0x40000894;
+esp_rom_opiflash_exec_cmd = 0x400008b8;
+esp_rom_spi_set_dtr_swap_mode = 0x4000093c;
 Cache_Set_IDROM_MMU_Size = 0x40001914;
 rom_config_instruction_cache_mode = 0x40001a1c;
 rom_config_data_cache_mode = 0x40001a28;

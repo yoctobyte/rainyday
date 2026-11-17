@@ -55,7 +55,6 @@ _Static_assert(sizeof(struct trapframe) == TF_SIZE, "TF_SIZE");
 #define TIMG0_WDTWPROTECT 0x6001F064u
 #define WDT_EN          (1u << 31)
 
-#define IRAM __attribute__((section(".iram1.text")))         /* (ESP-IDF's name) */
 
 /* The ROM's cache set-up (ESP-IDF's ext_mem_init does the same; addresses
    in esp32s3.ld). The bootloader leaves the instruction cache in a mode in

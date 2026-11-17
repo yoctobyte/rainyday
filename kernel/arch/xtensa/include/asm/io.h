@@ -26,4 +26,9 @@ static inline void cpu_halt(void)       /* masked, for good */
         __asm__ volatile ("rsil a2, 15\n\twaiti 15" : : : "a2", "memory");
 }
 
+/* code that must not run from flash: before the caches are set up, or
+   while the flash's bus is busy with something else (ESP-IDF's section).
+   Never inlined: inlined into a caller in flash, it would run from flash */
+#define IRAM __attribute__((section(".iram1.text"), noinline))
+
 #endif

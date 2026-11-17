@@ -7,11 +7,16 @@
  * (psram_code_sync). The D-cache is write-back and does not snoop the
  * I-cache: published means written back, then invalidated.
  *
- * Found at boot, used when there: the pages are mapped from the top of the
- * table, and a write-and-read test says how much is there (probe()). Not yet:
- * the MSPI controller's set-up for the chip (octal on the test board, quad
- * on the SuperMini), which ESP-IDF's bootloader does not do for an app;
- * Espressif's QEMU needs none. Until it is here, a board finds no PSRAM.
+ * Found at boot, used when there. First the chip: the MSPI controller is
+ * set up for an octal PSRAM (the ESP32-S3R8 of the test board) at 40 MHz,
+ * and the chip's mode registers say who made it and how big it is
+ * (octal_init: ESP-IDF v6.0.1's esp_psram_impl_octal.c, Apache-2.0, as
+ * transcribed and proven on the board by pxx2; ESP-IDF slows the flash's
+ * SPI0 too while it talks to the mode registers, this slows only SPI1).
+ * Then the memory: the pages are mapped from the top of the table, and a
+ * write-and-read test says how much answers (probe()), which is what
+ * decides (Espressif's QEMU has PSRAM without any set-up). Not yet: a quad
+ * chip (the SuperMini's), which is found as none.
  *
  * Kept from PSRAM: the kernel's own memory (DMA, and code touched while
  * flash is written, need SRAM); it holds programs' images.
@@ -34,8 +39,146 @@
 #define PSRAM_DBUS      (DBUS_BASE + FIRST_ENTRY * MMU_PAGE)    /* 0x3D800000 */
 #define PG              4096u           /* the allocator's page */
 
-void Cache_Invalidate_Addr(uint32_t addr, uint32_t size);      /* the ROM's (esp32s3.ld) */
-void Cache_WriteBack_Addr(uint32_t addr, uint32_t size);
+/* the ROM's (esp32s3.ld) */
+void Cache_Invalidate_Addr(uint32_t addr, uint32_t size);
+int rom_Cache_WriteBack_Addr(uint32_t addr, uint32_t size);
+uint32_t Cache_Suspend_DCache_Autoload(void);
+void Cache_Resume_DCache_Autoload(uint32_t autoload);
+void Cache_Resume_DCache(uint32_t autoload);
+void esp_rom_opiflash_pin_config(void);
+void esp_rom_spi_set_dtr_swap_mode(int spi, _Bool wr_swap, _Bool rd_swap);
+void esp_rom_opiflash_exec_cmd(int spi_num, int mode, uint32_t cmd, int cmd_bit_len, uint32_t addr,
+                               int addr_bit_len, int dummy_bits, uint8_t *mosi_data, int mosi_bit_len,
+                               uint8_t *miso_data, int miso_bit_len, uint32_t cs_mask, _Bool is_write_erase);
+
+/* the D-cache's lines over [addr, addr + size) to memory. The ROM's own
+   wants whole lines and the autoload (prefetch) held, as ESP-IDF's patch
+   of it does: so whole lines, autoload suspended */
+IRAM static void Cache_WriteBack_Addr(uint32_t addr, uint32_t size)
+{
+    uint32_t lo = addr & ~31u, hi = (addr + size + 31) & ~31u;
+    uint32_t al = Cache_Suspend_DCache_Autoload();
+    rom_Cache_WriteBack_Addr(lo, hi - lo);
+    Cache_Resume_DCache_Autoload(al);
+}
+
+/* ---- the chip: an octal PSRAM (APS6408L-like), octal DTR, 40 MHz ---- */
+
+#define SPI1_CLOCK          0x60002014u /* SPI_MEM_CLOCK_REG(1) */
+#define SPI1_DDR            0x600020E0u
+#define SPI1_CACHE_FCTRL    0x6000203Cu
+#define SPI0_SRAM_CLK       0x60003050u
+#define SPI0_CACHE_SCTRL    0x60003040u
+#define SPI0_SRAM_CMD       0x60003044u
+#define SPI0_SRAM_DRD_CMD   0x60003048u
+#define SPI0_SRAM_DWR_CMD   0x6000304Cu
+#define SPI0_SMEM_AC        0x600030DCu
+#define SPI0_SMEM_DDR       0x600030E4u
+#define SPI0_DATE           0x600033FCu
+#define SYSCON_ACE0_ATTR    0x60026058u
+#define IO_MUX_GPIO(n)      (0x60009004u + 4u * (n))
+#define FUN_DRV_M           0x00000C00u
+#define FUN_DRV_S           10
+#define MCU_SEL_M           0x00007000u
+#define MCU_SEL_S           12
+
+#define OPI_DTR         7               /* the ROM's ESP_ROM_SPIFLASH_OPI_DTR_MODE */
+#define CS1             (1u << 1)       /* the PSRAM's chip select */
+#define SYNC_READ       0x0000
+#define SYNC_WRITE      0x8080
+#define REG_READ        0x4040
+#define REG_WRITE       0xC0C0
+#define RD_DUMMY        (2 * (10 - 1))
+#define RD_REG_DUMMY    (2 * (5 - 1))
+#define WR_DUMMY        (2 * (5 - 1))
+
+IRAM static void setb(uint32_t a, uint32_t m) { writel(readl(REG(a)) | m, REG(a)); }
+IRAM static void clrb(uint32_t a, uint32_t m) { writel(readl(REG(a)) & ~m, REG(a)); }
+IRAM static void field(uint32_t a, uint32_t mask, int shift, uint32_t v)
+{
+    writel((readl(REG(a)) & ~mask) | ((v << shift) & mask), REG(a));
+}
+
+IRAM static uint16_t mr_read16(uint32_t addr)
+{
+    uint16_t v = 0;
+    esp_rom_opiflash_exec_cmd(1, OPI_DTR, REG_READ, 16, addr, 32, RD_REG_DUMMY, 0, 0, (uint8_t *)&v, 16, CS1, 0);
+    return v;
+}
+
+static uint32_t mrs;                    /* MR0..MR3, for the message */
+
+/* the chip's size in bytes once the controller reaches it; 0: no octal
+   PSRAM answered (SPI1 put back as it was) */
+IRAM static uint32_t octal_init(void)
+{
+    uint32_t spi1_clock = readl(REG(SPI1_CLOCK));
+    static const uint8_t pins[] = { 27, 28, 31, 32, 33, 34, 35, 36, 37 };
+
+    /* the pins: the octal data lines D4..D7 (GPIO 33..36) and DQS (37),
+       drive strength 3 on the MSPI pins; CS1 is GPIO 26 */
+    esp_rom_opiflash_pin_config();
+    setb(SPI0_DATE, 0x10);              /* SPICLK_PAD_DRV_CTL_EN */
+    field(SPI0_DATE, 0x3, 0, 3);        /* SMEM_SPICLK_FUN_DRV */
+    field(SPI0_DATE, 0xC, 2, 3);        /* FMEM_SPICLK_FUN_DRV */
+    for (unsigned i = 0; i < sizeof pins; i++)
+        field(IO_MUX_GPIO(pins[i]), FUN_DRV_M, FUN_DRV_S, 3);
+    field(IO_MUX_GPIO(26), MCU_SEL_M, MCU_SEL_S, 0);
+    field(IO_MUX_GPIO(26), FUN_DRV_M, FUN_DRV_S, 3);
+
+    /* chip-select timing (SPI0 and SPI1 share it); no ECC */
+    setb(SPI0_SMEM_AC, 0x3);            /* CS_HOLD | CS_SETUP */
+    field(SPI0_SMEM_AC, 0x00000F80, 7, 3);
+    field(SPI0_SMEM_AC, 0x0000007C, 2, 3);
+    field(SPI0_SMEM_AC, 0x7E000000, 25, 2);
+    clrb(SYSCON_ACE0_ATTR, 1u << 8);
+
+    /* SPI1 at 80/4 = 20 MHz for the mode registers */
+    writel((3u << 16) | (1u << 8) | 3u, REG(SPI1_CLOCK));
+    setb(SPI1_DDR, 0x2);                /* FMEM_VAR_DUMMY */
+    esp_rom_spi_set_dtr_swap_mode(1, 0, 0);
+
+    /* MR0: fixed latency, read latency 2, drive 0 (MR1 kept) */
+    uint16_t mr01 = mr_read16(0);
+    mr01 = (uint16_t)((mr01 & 0xFF00) | ((mr01 & ~0x3F) & 0xFF) | (2 << 2) | (1 << 5));
+    esp_rom_opiflash_exec_cmd(1, OPI_DTR, REG_WRITE, 16, 0, 32, 0, (uint8_t *)&mr01, 16, 0, 0, CS1, 0);
+
+    /* there? a word written and read back */
+    uint32_t ref = 0x5A6B7C8D, got = 0;
+    esp_rom_opiflash_exec_cmd(1, OPI_DTR, SYNC_WRITE, 16, 0, 32, WR_DUMMY, (uint8_t *)&ref, 32, 0, 0, CS1, 0);
+    esp_rom_opiflash_exec_cmd(1, OPI_DTR, SYNC_READ, 16, 0, 32, RD_DUMMY, 0, 0, (uint8_t *)&got, 32, CS1, 0);
+    if (got != ref) {
+        writel(spi1_clock, REG(SPI1_CLOCK));
+        return 0;
+    }
+    mrs = mr_read16(0) | (uint32_t)mr_read16(2) << 16;
+    uint32_t density = (mrs >> 16) & 7;
+
+    /* SPI1 back to the flash's ways; then SPI0, the cache's path: the
+       PSRAM at 80/2 = 40 MHz, its commands, dummies and DTR */
+    writel(spi1_clock, REG(SPI1_CLOCK));
+    clrb(SPI1_CACHE_FCTRL, 0x2);        /* USR_CMD_4BYTE off: a quad flash */
+    writel((1u << 16) | 1u, REG(SPI0_SRAM_CLK));
+    setb(SPI0_CACHE_SCTRL, 0x00100000); /* SRAM_USR_WCMD */
+    field(SPI0_SRAM_DWR_CMD, 0xF0000000, 28, 16 - 1);
+    field(SPI0_SRAM_DWR_CMD, 0x0000FFFF, 0, SYNC_WRITE);
+    setb(SPI0_CACHE_SCTRL, 0x00000020); /* SRAM_USR_RCMD */
+    field(SPI0_SRAM_DRD_CMD, 0xF0000000, 28, 16 - 1);
+    field(SPI0_SRAM_DRD_CMD, 0x0000FFFF, 0, SYNC_READ);
+    field(SPI0_CACHE_SCTRL, 0x000FC000, 14, 32 - 1);   /* SRAM_ADDR_BITLEN */
+    setb(SPI0_CACHE_SCTRL, 0x00000001); /* USR_SCMD_4BYTE */
+    setb(SPI0_CACHE_SCTRL, 0x00000018); /* read and write dummies */
+    field(SPI0_CACHE_SCTRL, 0x00000FC0, 6, RD_DUMMY - 1);
+    setb(SPI0_SMEM_DDR, 0x2);           /* SMEM_VAR_DUMMY */
+    field(SPI0_CACHE_SCTRL, 0x0FC00000, 22, WR_DUMMY - 1);
+    clrb(SPI0_SMEM_DDR, 0xC);           /* no DDR data swap */
+    setb(SPI0_SMEM_DDR, 0x1);           /* SMEM_DDR_EN */
+    setb(SPI0_SRAM_CMD, 0x007C0000);    /* the octal phases */
+    setb(SPI0_CACHE_SCTRL, 0x00200000); /* SRAM_OCT */
+    Cache_Resume_DCache(0);
+    return density == 1 ? 4u << 20 : density == 3 ? 8u << 20 : density == 5 ? 16u << 20 :
+           density == 7 ? 32u << 20 : density == 6 ? 64u << 20 : 0;
+}
 
 static uint32_t psram_bytes;
 static uint8_t used[PSRAM_MAX_PAGES * (MMU_PAGE / PG) / 8];   /* a bit per 4 KB page */
@@ -77,8 +220,14 @@ static int probe(void)
 
 void psram_init(void)
 {
+    uint32_t chip = octal_init();
+    if (chip)
+        kprintf("gibux: PSRAM: octal, vendor %#x, %u MiB (MR0..3 %02x %02x %02x %02x)\n",
+                (mrs >> 8) & 0x1F, chip >> 20, mrs & 0xFF, (mrs >> 8) & 0xFF, (mrs >> 16) & 0xFF, mrs >> 24);
     map(PSRAM_MAX_PAGES);
     int n = probe();
+    if (chip && (uint32_t)n * MMU_PAGE > chip)
+        n = (int)(chip / MMU_PAGE);
     map(n);
     psram_bytes = (uint32_t)n * MMU_PAGE;
     if (n)
