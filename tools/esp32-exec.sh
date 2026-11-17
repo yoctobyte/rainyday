@@ -5,13 +5,15 @@
 # gcc kernel with it and boots it in QEMU (or not: SECS=0).
 #   tools/esp32-exec.sh init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
 #   tools/esp32-exec.sh init=~/busybox/busybox_unstripped   (a pxx program)
-# Then the pxx-built kernel takes the same initramfs:
+# BUILD=build/xyz (under kernel/): the build directory, default
+# build/gcc-esp32s3-hello. The pxx-built kernel takes the same initramfs:
 #   make -C kernel TOOLCHAIN=pxx PROFILE=esp32s3 BUILD=build/pxx-esp \
 #        INITRAMFS=build/gcc-esp32s3-hello/hello.cpio
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cc=$(ls ~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc | head -1)
-b=kernel/build/gcc-esp32s3-hello
+bd=${BUILD:-build/gcc-esp32s3-hello}   # (under kernel/; another session: its own, e.g. BUILD=build/pxx2-esp)
+b=kernel/$bd
 mkdir -p "$b/progs"
 args=()
 for a in "$@"; do
@@ -24,5 +26,5 @@ for a in "$@"; do
     args+=("$name=$file")
 done
 tools/mkcpio.py "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
-make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD=build/gcc-esp32s3-hello INITRAMFS="build/gcc-esp32s3-hello/hello.cpio"
+make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio"
 [ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/gibux.elf" "${SECS:-10}"
