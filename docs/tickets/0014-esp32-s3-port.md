@@ -225,5 +225,5 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   layout; lseek/truncate offsets sign-extended. The time32 calls and the
   structures of longs not yet laid out (the old stat family, statfs,
   sendmsg/recvmsg, itimers, adjtimex, times, get/setrlimit) answer ENOSYS.
-  `tests/xtensa/abi32.c`: QEMU, gcc and pxx kernels. Open: 64-bit offsets
+  `tests/xtensa/abi32.c`: QEMU (gcc and pxx kernels) and silicon. Open: 64-bit offsets
   as register pairs (pread64 etc.), crtl's vfork.
