@@ -30,10 +30,10 @@ check() {
   local name=$1 log=$2 ok=1 m
   shift 2
   for m in "$@"; do grep -aqE -- "$m" "$log" || ok=0; done
-  grep -aqE 'panic|Kernel panic|trap [0-9]+ at|timed out' "$log" && ok=0
+  grep -aqE '(^|[^a-z])panic[:(]|Kernel panic|trap [0-9]+ at|timed out' "$log" && ok=0   # (not "panictest: ok")
   if [[ $ok == 1 ]]; then pass=$((pass + 1)); echo "regress: $name ok"
   else fail=$((fail + 1)); echo "regress: $name FAIL (log: $TMPDIR/regress-fail-$fail.log)"
-    cp "$log" "$TMPDIR/regress-fail-$fail.log"; grep -aE 'FAIL|panic|trap|timed out|error' "$log" | head -5 | sed 's/^/    /'; fi
+    cp "$log" "$TMPDIR/regress-fail-$fail.log"; grep -aE 'FAIL|(^|[^a-z])panic[:(]|trap|timed out|error' "$log" | head -5 | sed 's/^/    /'; fi
 }
 # fsck_clean LOG: what e2fsck -fn said beyond its summary line, if anything
 fsck_noise() {

@@ -55,7 +55,7 @@ static void *alloc_small(int cls)
    CACHE_PAGES pages, CACHE_KEEP of each): unmapping costs every CPU a TLB
    flush, and some sizes come and go on every call (recvmsg's buffer).
    (Without an MMU there is no flush to save, and memory is short: none.) */
-#ifdef CONFIG_MMU
+#ifdef CONFIG_MMU   /* unit-ifdef-ok: two cache sizes, no code */
 #define CACHE_PAGES 17                  /* (64 KiB and the header: sendmsg/recvmsg's most) */
 #define CACHE_KEEP  4
 #else
