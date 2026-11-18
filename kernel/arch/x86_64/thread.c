@@ -74,8 +74,12 @@ uint64_t arch_initial_ctx(struct trapframe *tf)
 static long sys_arch_prctl(int code, unsigned long addr)
 {
     switch (code) {
-    case ARCH_SET_FS: cpu_set_fs_base(addr); return 0;
-    case ARCH_SET_GS: cpu_set_gs_base(addr); return 0;
+    case ARCH_SET_FS:                   /* (a non-canonical base faults in wrmsr) */
+        if (addr >= USER_TOP) return -EPERM;
+        cpu_set_fs_base(addr); return 0;
+    case ARCH_SET_GS:
+        if (addr >= USER_TOP) return -EPERM;
+        cpu_set_gs_base(addr); return 0;
     case ARCH_GET_FS:
         if (!uvm_range_ok(current, addr, 8)) return -EFAULT;
         *(uint64_t *)addr = cpu_fs_base();

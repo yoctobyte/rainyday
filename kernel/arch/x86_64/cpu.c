@@ -118,7 +118,9 @@ static void init_syscall(int cpu)
     wrmsr(MSR_STAR, ((uint64_t)USER32_CS << 48) | ((uint64_t)KERNEL_CS << 32));
     wrmsr(MSR_LSTAR, syscall_entries[cpu]);
     /* clear on entry: IF, TF, DF, AC */
-    wrmsr(MSR_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
+    wrmsr(MSR_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 14) | (1 << 18));
+    /* (IF, TF, DF, IOPL, NT, AC: Linux's. NT left set would make the iretq
+       back to the program fault in the kernel: ticket 0021) */
 }
 
 void cpu_init(void)

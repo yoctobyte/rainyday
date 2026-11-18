@@ -38,6 +38,7 @@ static inline void tf_syscall_again(struct trapframe *tf, long nr)
 static inline uint64_t tf_sp(const struct trapframe *tf) { return tf->a[1]; }
 static inline void tf_set_sp(struct trapframe *tf, uint64_t v) { tf->a[1] = (uint32_t)v; }
 void tf_start_user(struct trapframe *tf, uint64_t entry, uint64_t sp);   /* (entry.S's PS) */
+static inline int tf_pc_ok(const struct trapframe *tf) { (void)tf; return 1; }   /* (any pc only faults in the program) */
 static inline void tf_no_step(struct trapframe *tf) { (void)tf; }        /* (no single step yet) */
 
 #define USER_RED_ZONE 0                 /* the windowed ABI has none */

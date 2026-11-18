@@ -267,6 +267,8 @@ static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struc
             out->end = va + ph[i].p_memsz;
     }
     out->entry = eh.e_entry + bias;
+    if (out->entry >= USER_TOP)
+        return -ENOEXEC;                /* (a return there would fault in the kernel) */
     out->phnum = eh.e_phnum;
     out->bias = bias;
     return 0;

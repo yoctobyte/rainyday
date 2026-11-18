@@ -129,6 +129,8 @@ long sys_rt_sigreturn(struct trapframe *tf)
     tf->r12 = mc->r12; tf->r13 = mc->r13; tf->r14 = mc->r14; tf->r15 = mc->r15;
     tf->rdi = mc->rdi; tf->rsi = mc->rsi; tf->rbp = mc->rbp; tf->rbx = mc->rbx;
     tf->rdx = mc->rdx; tf->rax = mc->rax; tf->rcx = mc->rcx; tf->rsp = mc->rsp;
+    if (mc->rip >= USER_TOP)
+        proc_kill_self(SIGSEGV);        /* (as Linux: a bad frame) */
     tf->rip = mc->rip;
     tf->rflags = (mc->eflags & 0x40DD5) | 0x202;   /* arithmetic flags, TF, DF, AC; IF on */
     tf->cs = USER_CS;

@@ -50,6 +50,9 @@ static inline void tf_start_user(struct trapframe *tf, uint64_t entry, uint64_t 
     tf->rsp = sp;
     tf->ss = USER_DS;
 }
+/* may a return to user mode go to the frame's rip? (iretq to a
+   non-canonical one faults in the kernel: below USER_TOP is canonical) */
+static inline int tf_pc_ok(const struct trapframe *tf) { return tf->rip < USER_TOP; }
 /* no single step (a parent's is not its child's) */
 static inline void tf_no_step(struct trapframe *tf) { tf->rflags &= ~(uint64_t)0x100; }
 

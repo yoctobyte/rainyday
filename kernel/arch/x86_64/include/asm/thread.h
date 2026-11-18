@@ -21,5 +21,8 @@ void arch_thread_exec(struct proc *p);          /* a new program starts clean */
 void arch_thread_sync(struct proc *p);          /* the CPU's state into p (a tracer reads it) */
 struct trapframe;
 uint64_t arch_initial_ctx(struct trapframe *tf); /* a new thread's first swtch: to fork_trampoline */
+/* may clone(CLONE_SETTLS) take tls? (the FS base: canonical, the user
+   half; a bad one would fault in the scheduler's wrmsr) */
+static inline int arch_tls_ok(uint64_t tls) { return tls < 0x0000800000000000ULL; }
 
 #endif

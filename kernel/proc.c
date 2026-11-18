@@ -589,6 +589,12 @@ void user_return(struct trapframe *tf)
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
     signal_deliver(tf);
+    if (!tf_pc_ok(tf)) {
+        /* (sigreturn, exec and ptrace check it; this is the backstop:
+           a bad one would fault in the kernel on the way out) */
+        kprintf("rainyday: pid %d (%s): return to a bad address\n", p->pid, p->name);
+        proc_kill_self(SIGSEGV);
+    }
     acct_kernel(p);                     /* user time from here */
     smp_kick();
     bkl_unlock();                       /* (interrupts stay off until iretq) */
@@ -1102,6 +1108,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
                unsigned long pidfd)
 {
     struct proc *p = current, *l = proc_leader(current);
+    if ((flags & CLONE_SETTLS) && !arch_tls_ok(tls))
+        return -EPERM;                  /* (as Linux's ARCH_SET_FS) */
     int nr = ns_clone_check(flags);
     if (nr < 0)
         return nr;
