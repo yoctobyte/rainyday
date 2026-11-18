@@ -30,3 +30,4 @@ kernel; pixx: typing reaches st in the dwm desktop.
 - 2026-11-18: opened.
 - 2026-11-18: done: keymap_entry/keymap_string in tty.c (generic: the ESP32 build has it too). kbmaptest (quick list): 20 entries + F1's string; the old kernel fails every entry; new ok. Not run on Linux: a VT's keymap needs a console (not root on plexus). Units 60/60 at -smp 4 both, make test/test-sh, esp32-hello, Alpine (pxx). Typing in st: pixx-cc to confirm.
 - 2026-11-18: open -> done.
+- 2026-11-18: confirmed by pixx-cc: in the dwm desktop (gcc kernel, QEMU) typing 'echo Hello_World 123 |&;:' reaches st exactly, capitals and shifted symbols included; Alt+Shift+Return opens a second st; this map in use (pxx2's fallback not triggered). Pinned in pixx.
