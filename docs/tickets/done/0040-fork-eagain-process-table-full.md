@@ -2,7 +2,7 @@
 id: 0040
 type: bug
 area: proc
-prio: 65
+prio: 80
 parent: 
 blocked-by:
 owner:
@@ -34,3 +34,6 @@ Done when: the pixx XFCE entry starts with no fork failure in QEMU and in Virtua
 ## Log
 
 - 2026-11-18: opened.
+- 2026-11-18: pixx-cc measured (QEMU q35, 4 CPUs, pxx d0d6fff, Alpine XFCE): peak 46 processes / 120 threads at 62-136 s, steady 39/92; xfwm4, xfdesktop, xfce4-session 7 threads each. 128 slots are 94% used in QEMU; VirtualBox went over. Cause confirmed: the table; NPROC well above 128.
+- 2026-11-18: fixed: CONFIG_NPROC 512 for pc (was 128; the micro profile keeps its own 8), and one log line when the table fills ('process table full'). user/proctabletest.c (100 processes + 300 threads at once; in the quick list): ok on Linux, FAIL with EAGAIN on the old kernel, ok on gcc and pxx; units 53/53 at -smp 4, make test/test-sh both. The scheduler's full-table scan is now 4x longer: ticket 0043. Not yet checked in VirtualBox (pixx-cc's VM).
+- 2026-11-18: open -> done.

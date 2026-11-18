@@ -54,8 +54,12 @@ static struct proc *proc_alloc(void)
             p = &procs[i];
             break;
         }
-    if (!p)
+    if (!p) {
+        static int told;                /* (once: a fork bomb would fill the log) */
+        if (!told++)
+            kprintf("rainyday: process table full (%d slots, threads included): fork and clone fail with EAGAIN\n", NPROC);
         return 0;
+    }
     memset(p, 0, sizeof *p);
     p->kstack = kmalloc(KBLOCK);
     if (!p->kstack)

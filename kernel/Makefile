@@ -21,7 +21,7 @@ PROFILE   ?= pc
 .DEFAULT_GOAL := all          # (arch.mk may add rules before the first target)
 include config/$(PROFILE).mk
 # Sizes: a profile may set them (a number); these are the defaults.
-CONFIG_NPROC    ?= 128      # the process table's slots
+CONFIG_NPROC    ?= 512      # the process table's slots, threads included (an XFCE desktop peaks near 120; the scheduler scans them all: ticket 0043)
 CONFIG_LOG_SIZE ?= 65536    # the kernel log's ring (dmesg), bytes
 CONFIG_TTY_RING ?= 4096     # a terminal's input and output rings, bytes each
 CONFIG_NCONS    ?= 12       # consoles (/dev/tty1..N), each made when first used
