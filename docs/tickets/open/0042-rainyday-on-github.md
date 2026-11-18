@@ -1,0 +1,54 @@
+---
+id: 0042
+type: chore
+area: docs
+prio: 70
+parent: 
+blocked-by:
+owner:
+created: 2026-11-18
+summary: Publish Rainyday on GitHub (yoctobyte) as a second remote, as pxx is: a cleared name, a clean tree and history, a README for strangers, and the owner's go.
+---
+
+# 0042 Rainyday on GitHub
+
+Rainyday is private today (`githome:rainyday.git` only). The owner wants
+it public on GitHub, 2026-11-18. Everything is alpha: nothing is
+shipped, so known bugs (the security umbrella 0015 included) are no
+reason to wait; they are listed in the open.
+
+Steps, each a line in this log when done:
+
+1. **The name.** The README says: trademark and domain check before
+   anything goes public. "Rainyday" (and "The Rainyday Kernel"): search
+   trademarks (EUIPO, USPTO) in software, GitHub/GitLab projects, the
+   domain. RainOS is noted as unrelated. **Owner's decision.**
+2. **Provenance and licences.** `PROVENANCE.md`, `NOTICE`, `LICENSE`
+   (MIT), `CONTRIBUTING.md` (DCO, relicensing grant) read once more as a
+   stranger would; every third-party file listed (the ESP-IDF PSRAM part,
+   NetBSD's notices in rumpnic); `docs/rump-pxx/repros` are NetBSD-derived
+   snippets: their licence noted.
+3. **What the tree says about the owner's machines.** 10 files name home
+   paths (`/home/neo`, `~/rainyday-payload`, `~/gibix`), 9 name hosts
+   (plexus, borg). Paths become variables or "the payload directory";
+   host names are harmless but say nothing to a stranger, so they go
+   from user-facing docs. No secrets found (a scan for keys and tokens
+   before the push, too).
+4. **History.** Published whole (it is the project's story: Gibix, Gibux,
+   Nilix) or squashed: **owner's decision**. Commits carry the owner's
+   e-mail address; GitHub's noreply address instead is a rewrite, also
+   the owner's call. The pack is 25 MB, no large blobs.
+5. **README for strangers.** What it is, what runs, how to build (pxx:
+   where to get it; gcc), how to test, status (alpha), the security
+   audit and the tickets, the credit to NetBSD and Ginux.
+6. **The remote.** `github` as the second remote (as for other repos in
+   `~/fleet-notes/GIT.md`); `githome:` stays primary. Auto-sync is not
+   built yet: push both by hand.
+
+Blocked on the owner for 1 and 4; 2, 3 and 5 can be done before.
+
+Done when: https://github.com/yoctobyte/<name> is public with the tree as above, and the README there reads well to someone who has never heard of pxx.
+
+## Log
+
+- 2026-11-18: opened.
