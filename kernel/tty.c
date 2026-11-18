@@ -59,6 +59,131 @@
 #define VT_DISALLOCATE 0x5608
 #define KDGKBMODE  0x4B44
 #define KDSKBMODE  0x4B45
+#define KDGKBENT   0x4B46
+#define KDGKBSENT  0x4B48
+
+/* ---- the console's keymap, as Linux's KDGKBENT tells it (ticket 0049) ----
+   A US layout in Linux's encoding (<linux/keyboard.h>: K(type, value);
+   key codes as <linux/input-event-codes.h>), written from those, for the
+   programs that build their own map from it (X's kdrive: without it no
+   letter reached a client). Tables: 0 plain, 1 shift, 2 AltGr, 4 ctrl,
+   5 shift+ctrl, 8 alt, 12 ctrl+alt; the others have no map. */
+#define KT_LATIN 0
+#define KT_FN    1
+#define KT_SPEC  2
+#define KT_PAD   3
+#define KT_CONS  5
+#define KT_CUR   6
+#define KT_SHIFT 7
+#define KT_META  8
+#define KT_LETTER 11
+#define KV(t, v)    ((uint16_t)((t) << 8 | (v)))
+#define K_HOLE      KV(KT_SPEC, 0)
+#define K_NOSUCHMAP KV(KT_SPEC, 127)
+
+/* key codes 1..57 and 86: the characters, plain and shifted (0: none) */
+static const char km_plain[] =
+    "\0\033" "1234567890-=" "\177\t" "qwertyuiop[]" "\r\0" "asdfghjkl;'`" "\0\\" "zxcvbnm,./" "\0*\0 ";
+static const char km_shift[] =
+    "\0\033" "!@#$%^&*()_+" "\177\t" "QWERTYUIOP{}" "\r\0" "ASDFGHJKL:\"~" "\0|" "ZXCVBNM<>?" "\0*\0 ";
+
+/* the keys that are no character: the same in every table */
+static uint16_t km_key(int code)
+{
+    static const uint16_t pad[] = {     /* key codes 71..83: 7 8 9 - 4 5 6 + 1 2 3 0 . */
+        KV(KT_PAD, 7), KV(KT_PAD, 8), KV(KT_PAD, 9), KV(KT_PAD, 11), KV(KT_PAD, 4), KV(KT_PAD, 5),
+        KV(KT_PAD, 6), KV(KT_PAD, 10), KV(KT_PAD, 1), KV(KT_PAD, 2), KV(KT_PAD, 3), KV(KT_PAD, 0),
+        KV(KT_PAD, 16),
+    };
+    switch (code) {
+    case 28:  return KV(KT_SPEC, 1);            /* Enter: K_ENTER */
+    case 29: case 97: return KV(KT_SHIFT, 2);   /* Ctrl: KG_CTRL */
+    case 42: case 54: return KV(KT_SHIFT, 0);   /* Shift */
+    case 56:  return KV(KT_SHIFT, 3);           /* Alt */
+    case 100: return KV(KT_SHIFT, 1);           /* AltGr */
+    case 55:  return KV(KT_PAD, 12);            /* keypad * */
+    case 58:  return KV(KT_SPEC, 7);            /* Caps Lock */
+    case 69:  return KV(KT_SPEC, 8);            /* Num Lock */
+    case 70:  return KV(KT_SPEC, 9);            /* Scroll Lock: K_HOLD */
+    case 87:  return KV(KT_FN, 10);             /* F11 */
+    case 88:  return KV(KT_FN, 11);             /* F12 */
+    case 96:  return KV(KT_PAD, 14);            /* keypad Enter */
+    case 98:  return KV(KT_PAD, 13);            /* keypad / */
+    case 102: return KV(KT_FN, 20);             /* Home: K_FIND */
+    case 103: return KV(KT_CUR, 3);             /* Up */
+    case 104: return KV(KT_FN, 24);             /* Page Up */
+    case 105: return KV(KT_CUR, 1);             /* Left */
+    case 106: return KV(KT_CUR, 2);             /* Right */
+    case 107: return KV(KT_FN, 23);             /* End: K_SELECT */
+    case 108: return KV(KT_CUR, 0);             /* Down */
+    case 109: return KV(KT_FN, 25);             /* Page Down */
+    case 110: return KV(KT_FN, 21);             /* Insert */
+    case 111: return KV(KT_FN, 22);             /* Delete: K_REMOVE */
+    }
+    if (code >= 59 && code <= 68)
+        return KV(KT_FN, code - 59);            /* F1..F10 */
+    if (code >= 71 && code <= 83)
+        return pad[code - 71];
+    return K_HOLE;
+}
+
+static uint16_t keymap_entry(int table, int code)
+{
+    if (table != 0 && table != 1 && table != 2 && table != 4 && table != 5 && table != 8 && table != 12)
+        return code ? K_HOLE : K_NOSUCHMAP;
+    int shifted = table & 1, ctrl = table & 4, alt = table & 8;
+    char c = 0;
+    if (code < 58)
+        c = shifted ? km_shift[code] : km_plain[code];
+    else if (code == 86)
+        c = shifted ? '>' : '<';                /* (the key left of Z on a 102-key board) */
+    if (code == 28 || code == 15 || code == 14 || code == 1)
+        c = 0;                                  /* (Enter, Tab, Backspace, Esc: below) */
+    if (!c) {
+        if (code == 1)
+            return KV(alt ? KT_META : KT_LATIN, 033);
+        if (code == 14)
+            return KV(alt ? KT_META : KT_LATIN, 0177);
+        if (code == 15)
+            return KV(alt ? KT_META : KT_LATIN, '\t');
+        if (table == 12 && code >= 59 && code <= 68)
+            return KV(KT_CONS, code - 59);      /* Ctrl+Alt+Fn: that console */
+        return km_key(code);
+    }
+    if (table == 2)
+        return K_HOLE;                          /* (US: nothing on AltGr) */
+    if (ctrl) {
+        char u = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
+        if (u >= '@' && u <= '_')
+            c = (char)(u - '@');                /* ^A.. ^_ ; ^[ ^\ ^] */
+        else if (c == ' ' || c == '2' || c == '@')
+            c = 0;                              /* ^@ */
+        else if (c == '6' || c == '^')
+            c = 036;
+        else if (c == '-' || c == '_')
+            c = 037;
+        else if (c == '/' || c == '?')
+            c = 0177;
+        else
+            return K_HOLE;
+        return KV(alt ? KT_META : KT_LATIN, (uint8_t)c);
+    }
+    if (alt)
+        return KV(KT_META, (uint8_t)c);
+    return KV(c >= 'a' && c <= 'z' ? KT_LETTER : c >= 'A' && c <= 'Z' ? KT_LETTER : KT_LATIN, (uint8_t)c);
+}
+
+/* the strings the function keys send (KT_FN values), as Linux's default */
+static const char *keymap_string(int fn)
+{
+    static const char *const s[26] = {
+        "\033[[A", "\033[[B", "\033[[C", "\033[[D", "\033[[E", "\033[17~", "\033[18~", "\033[19~",
+        "\033[20~", "\033[21~", "\033[23~", "\033[24~", "\033[25~", "\033[26~", "\033[28~", "\033[29~",
+        "\033[31~", "\033[32~", "\033[33~", "\033[34~", "\033[1~", "\033[2~", "\033[3~", "\033[4~",
+        "\033[5~", "\033[6~",
+    };
+    return fn < 26 ? s[fn] : "";
+}
 
 
 static const struct ktermios default_tio = {
@@ -759,6 +884,25 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
             return -EFAULT;
         *(int32_t *)arg = t->kbmode;
         return 0;
+    case KDGKBENT: {                    /* struct kbentry { u8 table, index; u16 value; } */
+        if (!t->cons || master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 4))
+            return -EFAULT;
+        uint8_t *e = (uint8_t *)arg;
+        *(uint16_t *)(e + 2) = keymap_entry(e[0], e[1]);
+        return 0;
+    }
+    case KDGKBSENT: {                   /* struct kbsentry { u8 func; u8 string[512]; } */
+        if (!t->cons || master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 513))
+            return -EFAULT;
+        uint8_t *e = (uint8_t *)arg;
+        const char *s = keymap_string(e[0]);
+        memcpy(e + 1, s, strlen(s) + 1);
+        return 0;
+    }
     case KDGKBTYPE:                     /* "is this a console?" (chvt, openvt ask): a 101-key one */
         if (!t->cons || master)
             return -ENOTTY;
