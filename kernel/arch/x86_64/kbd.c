@@ -38,14 +38,14 @@ static void key_event(uint8_t sc, int ext, int up)
         return;
     input_event(kbd_dev, EV_KEY, code, !up);
     input_sync(kbd_dev);
-    if (console_kbmode == K_MEDIUMRAW && screen_active())  /* (codes over 127 do not occur here) */
-        tty_input(&console_tty, (char)(code | (up ? 0x80 : 0)));
+    if (tty_kbmode() == K_MEDIUMRAW && screen_active())  /* (codes over 127 do not occur here) */
+        tty_keyboard_input((char)(code | (up ? 0x80 : 0)));
 }
 
 static void send(const char *s)
 {
     while (*s)
-        tty_input(&console_tty, *s++);
+        tty_keyboard_input(*s++);
 }
 
 /* the keypad's keys (without Num Lock) and their grey twins, 0x47..0x53 */
@@ -61,8 +61,8 @@ static const char *const fkey[12] = {
 
 static void key(uint8_t sc)
 {
-    if (console_kbmode == K_RAW && screen_active())
-        tty_input(&console_tty, (char)sc);  /* (and the rest as usual: evdev, the shift state) */
+    if (tty_kbmode() == K_RAW && screen_active())
+        tty_keyboard_input((char)sc);  /* (and the rest as usual: evdev, the shift state) */
     if (skip) {                         /* the rest of Pause's sequence */
         skip--;
         return;
@@ -80,7 +80,7 @@ static void key(uint8_t sc)
     e0 = 0;
     if (!(ext && (sc == 0x2A || sc == 0x36)))       /* (not the made-up shifts) */
         key_event(sc, ext, up);
-    if (!screen_active() || console_kbmode == K_RAW || console_kbmode == K_MEDIUMRAW || console_kbmode == K_OFF)
+    if (!screen_active() || tty_kbmode() == K_RAW || tty_kbmode() == K_MEDIUMRAW || tty_kbmode() == K_OFF)
         return;                         /* no screen (its console is elsewhere), or not characters */
     switch (sc) {
     case 0x2A: case 0x36:
@@ -121,12 +121,12 @@ static void key(uint8_t sc)
         }
         return;
     }
-    if (sc >= 0x3B && sc <= 0x44) {
-        send(fkey[sc - 0x3B]);
-        return;
-    }
-    if (sc == 0x57 || sc == 0x58) {
-        send(fkey[sc - 0x57 + 10]);
+    if ((sc >= 0x3B && sc <= 0x44) || sc == 0x57 || sc == 0x58) {
+        int n = sc <= 0x44 ? sc - 0x3B : sc - 0x57 + 10;   /* F1..F12: 0..11 */
+        if (alt)                        /* Alt+Fn (and Ctrl+Alt+Fn): console n + 1 */
+            tty_switch(n + 1);
+        else
+            send(fkey[n]);
         return;
     }
     if (sc >= sizeof plain - 1)
@@ -145,8 +145,8 @@ static void key(uint8_t sc)
             c = 0x1F;
     }
     if (alt)
-        tty_input(&console_tty, '\033');
-    tty_input(&console_tty, c);
+        tty_keyboard_input('\033');
+    tty_keyboard_input(c);
 }
 
 /* the mouse's 3-byte packets: buttons and signs, then X and Y motion */

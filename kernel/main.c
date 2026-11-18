@@ -113,6 +113,9 @@ static void parse_cmdline(char *s)
         } else if (memcmp(w, "intel_iommu=", 12) == 0) {
             if (iommu_param(w + 12) < 0)
                 kprintf("nilix: cannot use '%s'\n", w);
+        } else if (memcmp(w, "nilix.console=", 14) == 0) {
+            if (console_param(w + 14) < 0)
+                kprintf("nilix: cannot use '%s'\n", w);
         } else if (strcmp(w, "acpi=noaml") == 0)
             acpi_aml_disable();
         else if (strcmp(w, "pci=off") == 0)
@@ -153,7 +156,7 @@ static void make_dev(void)
         { "console", S_IFCHR | 0600, DEV_CONSOLE },
         { "tty",     S_IFCHR | 0666, DEV_TTY },
         { "ttyS0",   S_IFCHR | 0660, DEV_TTYS0 },
-        { "tty1",    S_IFCHR | 0620, DEV_TTY1 },
+
         { "null",    S_IFCHR | 0666, DEV_NULL },
         { "zero",    S_IFCHR | 0666, DEV_ZERO },
         { "random",  S_IFCHR | 0666, DEV_RANDOM },
@@ -166,6 +169,17 @@ static void make_dev(void)
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)
         fs_mknod(fs_ipath(dev), nodes[i].name, nodes[i].mode, nodes[i].rdev);
     fs_symlink(fs_ipath(dev), "rtc", "rtc0");
+    for (int n = 0; n <= NCONS; n++) {   /* the consoles: tty0 (the screen's), tty1..N */
+        char name[8];
+        ksnprintf(name, sizeof name, "tty%d", n);
+        fs_mknod(fs_ipath(dev), name, S_IFCHR | 0620, DEV(4, n));
+    }
+    for (int k = 1; k < NSERIAL; k++)    /* the serial ports found besides ttyS0 */
+        if (console_serial_present(k)) {
+            char name[8];
+            ksnprintf(name, sizeof name, "ttyS%d", k);
+            fs_mknod(fs_ipath(dev), name, S_IFCHR | 0660, DEV(4, 64 + k));
+        }
     if (fb_present())
         fs_mknod(fs_ipath(dev), "fb0", S_IFCHR | 0660, DEV_FB0);
     input_make_nodes();                 /* input/eventN, uinput */

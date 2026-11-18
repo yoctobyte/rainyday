@@ -18,6 +18,8 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../errno.h"
+#include "../tty.h"
+#include "../console.h"
 #include "../dev/blk.h"
 #include "../dev/pci.h"
 #include "../dev/vfio.h"
@@ -428,6 +430,39 @@ static long pci_bind(struct inode *ip, uint64_t off, void *buf, uint64_t n, int 
     return -ENODEV;
 }
 
+/* /sys/class/tty/tty0/active: the console the screen shows ("tty2") */
+static long gen_active(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    int c = tty_ep_console(EP_SCREEN);
+    return c ? ksnprintf(buf, n, "tty%d\n", c) : ksnprintf(buf, n, "\n");
+}
+
+/* /sys/class/tty/ttySk/nilix_console: the console serial port k is on
+   (0: none); written, the port moves there (root) */
+static long serial_console(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    int ep = 1 + ip->arg;
+    if (!write) {
+        char t[16];
+        ksnprintf(t, sizeof t, "%d\n", tty_ep_console(ep));
+        return text_at(t, off, buf, n);
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[8];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0)
+        return -EINVAL;
+    int c = 0;
+    for (char *q = want; *q; q++) {
+        if (*q < '0' || *q > '9')
+            return -EINVAL;
+        c = c * 10 + (*q - '0');
+    }
+    long r = tty_attach(ep, c);
+    return r < 0 ? r : (long)n;
+}
+
 static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint64_t, void *, uint64_t, int),
                     int arg)
 {
@@ -544,7 +579,20 @@ void sysfs_init(void)
     device("tty", "tty", 0, DEV_TTY, 0);
     device("tty", "console", 0, DEV_CONSOLE, 0);
     device("tty", "ptmx", 0, DEV_PTMX, 0);
-    device("tty", "ttyS0", 0, DEV_TTYS0, 0);
+    for (int n = 0; n <= NCONS; n++) {  /* the consoles */
+        char name[8];
+        ksnprintf(name, sizeof name, "tty%d", n);
+        device("tty", name, 0, DEV(4, n), 0);
+    }
+    gen_file("devices/virtual/tty/tty0/active", gen_active, 0);
+    for (int k = 0; k < NSERIAL; k++)   /* the serial ports, and the console each is on */
+        if (console_serial_present(k)) {
+            char name[8], path[64];
+            ksnprintf(name, sizeof name, "ttyS%d", k);
+            device("tty", name, 0, DEV(4, 64 + k), 0);
+            ksnprintf(path, sizeof path, "devices/virtual/tty/%s/nilix_console", name);
+            rw_file(path, 0644, serial_console, k);
+        }
     device("rtc", "rtc0", 0, DEV_RTC, 0);
     text("devices/virtual/rtc/rtc0/name", "rtc_cmos\n");
     gen_file("devices/virtual/rtc/rtc0/date", gen_rtc, 0);

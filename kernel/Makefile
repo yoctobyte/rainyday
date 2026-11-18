@@ -24,6 +24,7 @@ include config/$(PROFILE).mk
 CONFIG_NPROC    ?= 128      # the process table's slots
 CONFIG_LOG_SIZE ?= 65536    # the kernel log's ring (dmesg), bytes
 CONFIG_TTY_RING ?= 4096     # a terminal's input and output rings, bytes each
+CONFIG_NCONS    ?= 12       # consoles (/dev/tty1..N), each made when first used
 CONFIG_PTIMERS  ?= 128      # POSIX timers, all processes together
 CONFIG_BCACHE_HASH ?= 4096  # the block cache's hash buckets
 CONFIG_NET_LOOP ?= 32       # frames to ourselves, queued

@@ -151,6 +151,35 @@ a trial left unanswered (back to the firmware's size after a restart), one
 kept, one the firmware does not offer (refused by `nilix-screen` with the
 stub's list, and falling back without it).
 
+## Consoles
+
+Nilix has consoles 1 to 12 (`/dev/tty1` to `/dev/tty12`), each a terminal
+with its own text, made when first used. The screen with the keyboard,
+and each serial port found (COM1 to COM4, `ttyS0` to `ttyS3`), are
+endpoints. An endpoint shows one console, and one console may have
+several endpoints, which all show its output and all type into it. By
+default the screen and `ttyS0` are both on console 1, the console of
+before: one terminal, the kernel's messages on it, `/dev/console`. The
+other serial ports start on no console.
+
+- **The screen:** `chvt N` (VT_ACTIVATE), or Alt+F1 to Alt+F12 (also
+  Ctrl+Alt) while a console shows text. `/dev/tty0` is the console it
+  shows; `/sys/class/tty/tty0/active` names it.
+- **A serial port:** `echo N > /sys/class/tty/ttySk/nilix_console` (0:
+  none). `/dev/ttySk` opens the console its port is on (ENXIO on none).
+- **At boot:** `nilix.console=screen:1,ttyS0:1,ttyS1:2` on the kernel's
+  command line.
+
+A display server works as on Linux. It takes the screen on a console
+with KDSETMODE KD_GRAPHICS, and the console's text stops being drawn
+there. It holds the console with VT_SETMODE VT_PROCESS, so it is asked
+before the screen leaves (VT_RELDISP) and told when it comes back.
+KDSETMODE, KDSKBMODE and VT_SETMODE belong to the console. They are undone
+when its last open file closes, so a display server that dies does not
+leave a dead screen. COM2 is also the export line (`export=`): do not put
+it on a console while exporting. `user/vttest.c` checks the consoles and
+a serial port's move (`tools/units.sh` with a second `-serial`).
+
 ## Checked
 
 In QEMU (q35, 4 CPUs, a 2 GiB SATA disk, e1000e): the live ISO boots under

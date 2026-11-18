@@ -1,4 +1,14 @@
-/* Nilix: terminals (tty.c): the serial console and pseudo-terminals. */
+/* Nilix: terminals (tty.c): consoles and pseudo-terminals.
+
+   Consoles 1..NCONS are terminals of their own (/dev/ttyN; /dev/console
+   is console 1, where the kernel's messages go). Endpoints show them: the
+   screen with the keyboard, and each serial port. An endpoint is attached
+   to one console at a time, and a console may have several, which all show
+   its output and all type into it. By default the screen and the first
+   serial port are both on console 1 (one console, as before). The screen
+   moves to another console with VT_ACTIVATE (chvt) or Alt+F1..F12, a serial
+   port with /sys/class/tty/ttySk/nilix_console, and at boot with
+   nilix.console=screen:1,ttyS0:1,ttyS1:2. */
 #ifndef NILIX_TTY_H
 #define NILIX_TTY_H
 
@@ -15,6 +25,10 @@ struct ktermios {
 #define TTY_RING CONFIG_TTY_RING        /* the profile's size (Makefile default 4096) */
 #define TTY_EOF  0x100                  /* a ^D in the input ring */
 #define NPTY     32
+#define NCONS    CONFIG_NCONS           /* consoles, made when first used */
+#define NSERIAL  4                      /* serial ports (ttyS0..3) */
+#define EP_SCREEN 0                     /* endpoints: the screen, then serial port k at 1 + k */
+#define NEP      (1 + NSERIAL)
 
 struct tty {
     struct ktermios tio;
@@ -35,9 +49,27 @@ struct tty {
     uint64_t mhead, mtail;
     int locked, master_open, master_closed;
     int slave_refs, slave_ever;
+    /* a console: its number (0: a pty), its open files, and what a
+       display server set (KDSETMODE, KDSKBMODE, VT_SETMODE) */
+    int cons, opens;
+    int graphics, kbmode;
+    struct { char mode, waitv; short relsig, acqsig, frsig; } vt;
+    int vt_pid;                         /* who took it (VT_PROCESS) */
+    int vt_pending;                     /* a switch to this console waits for VT_RELDISP */
 };
 
 extern struct tty console_tty;
+
+struct tty *tty_cons(int n, int create);        /* console n (0: none, or no memory) */
+int tty_ep_console(int ep);                     /* the console an endpoint is on (0: none) */
+int tty_attach(int ep, int n);                  /* endpoint ep to console n (0: none) */
+int tty_switch(int n);                          /* the screen to console n (VT_ACTIVATE) */
+void tty_cons_putc(int n, char c);              /* raw output on console n */
+void tty_keyboard_input(char c);
+void tty_serial_input(int k, char c);
+void tty_screen_reply(int n, char c);           /* the screen's answer to a query (ESC [6n) */
+int tty_kbmode(void);                           /* the keyboard's console's KDSKBMODE */
+int console_param(const char *s);               /* nilix.console= */
 
 /* KDSKBMODE: what the keyboard types into the console */
 #define K_RAW       0                   /* scan codes as the keyboard sends them (set 1) */
@@ -45,7 +77,6 @@ extern struct tty console_tty;
 #define K_MEDIUMRAW 2                   /* key codes, 0x80 on release */
 #define K_UNICODE   3                   /* characters (UTF-8) */
 #define K_OFF       4                   /* nothing: a display server reads evdev */
-extern int console_kbmode;
 
 void tty_init(void);
 void tty_input(struct tty *t, char c);

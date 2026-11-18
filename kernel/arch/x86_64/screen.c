@@ -14,6 +14,8 @@
 #include "../../kprintf.h"
 #include "../../dev/font.h"
 #include "../../lib/string.h"
+#include "../../kmalloc.h"
+#include "../../console.h"
 
 #define MAXCOLS 256
 #define MAXROWS 128
@@ -28,22 +30,38 @@ static uint32_t palette[16];
 
 /* a cell: the character (0: one the font lacks) and its colours, the
    foreground (ANSI order, 8+ bright) in bits 8..11, the background above */
-static uint16_t grid[MAXROWS * MAXCOLS];
 
-static int cx, cy;                      /* the cursor */
-static int wrap_next;                   /* the last column was written: wrap before the next */
-static int top, bottom;                 /* the scrolling region, inclusive */
-static int fg = 7, bg, bold, reverse;
-static uint8_t attr = 0x07;
-static int show_cursor = 1;
-static int graphics;                    /* KD_GRAPHICS: a program draws (/dev/fb0); the grid is kept, not drawn */
-static int saved_x, saved_y, saved_fg = 7, saved_bg, saved_bold, saved_rev;
+/* a console's text and how it is being written: each console has its
+   own; the screen shows one (shown), and draws as the one written to (vt)
+   changes only when that is it */
+struct vtstate {
+    uint16_t *grid;                     /* rows x cols cells */
+    int cx, cy;                         /* the cursor */
+    int wrap_next;                      /* the last column was written: wrap before the next */
+    int top, bottom;                    /* the scrolling region, inclusive */
+    int fg, bg, bold, reverse;
+    uint8_t attr;
+    int show_cursor;
+    int graphics;                       /* KD_GRAPHICS: a program draws (/dev/fb0); the grid is kept, not drawn */
+    int saved_x, saved_y, saved_fg, saved_bg, saved_bold, saved_rev;
+    int state;
+    int par[8], npar, priv;
+    int utf_left;                       /* continuation bytes still to come */
+    char reply[24];                     /* an answer to a query, typed in after the output */
+};
+
+static uint16_t grid1[MAXROWS * MAXCOLS];
+static struct vtstate vt1 = { .grid = grid1, .fg = 7, .attr = 0x07, .show_cursor = 1, .saved_fg = 7 };
+static struct vtstate *vts[NCONS + 1] = { 0, &vt1 };
+static struct vtstate *vt = &vt1;       /* the console being written */
+static int shown = 1;                   /* the console on the screen */
+
+static int on_screen(void)
+{
+    return vt == vts[shown] && !vt->graphics;
+}
 
 enum { S_TEXT, S_ESC, S_CSI, S_OSC };
-static int state;
-static int par[8], npar, priv;
-static int utf_left;                    /* continuation bytes still to come */
-static char reply[24];                  /* an answer to a query, typed in after the output */
 
 static const uint32_t rgb[16] = {
     0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
@@ -80,9 +98,9 @@ static void put_pixel(uint8_t *p, uint32_t v)
 
 static void draw(int x, int y, int inverse)
 {
-    if (graphics)
+    if (!on_screen())
         return;
-    uint16_t v = grid[y * cols + x];
+    uint16_t v = vt->grid[y * cols + x];
     unsigned ch = v & 0xFF, f = v >> 8 & 15, b = v >> 12;
     if (inverse) {
         unsigned t = f;
@@ -109,29 +127,29 @@ static void draw(int x, int y, int inverse)
 
 static void set(int x, int y, uint16_t v)
 {
-    if (grid[y * cols + x] != v) {
-        grid[y * cols + x] = v;
+    if (vt->grid[y * cols + x] != v) {
+        vt->grid[y * cols + x] = v;
         draw(x, y, 0);
     }
 }
 
 static uint16_t blank(void)
 {
-    return (uint16_t)(' ' | (7 | (attr & 0xF0)) << 8);
+    return (uint16_t)(' ' | (7 | (vt->attr & 0xF0)) << 8);
 }
 
 static void cursor(int on)
 {
-    if (graphics)
+    if (!on_screen())
         return;
     if (mode == TEXT) {
-        uint16_t pos = (uint16_t)(cy * cols + cx);
+        uint16_t pos = (uint16_t)(vt->cy * cols + vt->cx);
         outb(0x3D4, 0x0F);
         outb(0x3D5, (uint8_t)pos);
         outb(0x3D4, 0x0E);
         outb(0x3D5, (uint8_t)(pos >> 8));
-    } else if (show_cursor || !on) {
-        draw(cx, cy, on);
+    } else if (vt->show_cursor || !on) {
+        draw(vt->cx, vt->cy, on);
     }
 }
 
@@ -142,12 +160,12 @@ static void scroll(int t, int b, int n)
     if (n > 0) {
         for (int y = t; y <= b; y++)
             for (int x = 0; x < cols; x++)
-                set(x, y, y + n <= b ? grid[(y + n) * cols + x] : e);
+                set(x, y, y + n <= b ? vt->grid[(y + n) * cols + x] : e);
     } else {
         n = -n;
         for (int y = b; y >= t; y--)
             for (int x = 0; x < cols; x++)
-                set(x, y, y - n >= t ? grid[(y - n) * cols + x] : e);
+                set(x, y, y - n >= t ? vt->grid[(y - n) * cols + x] : e);
     }
 }
 
@@ -161,70 +179,70 @@ static void erase(int x0, int y0, int x1, int y1)  /* inclusive, in reading orde
 
 static void line_feed(void)
 {
-    if (cy == bottom)
-        scroll(top, bottom, 1);
-    else if (cy < rows - 1)
-        cy++;
+    if (vt->cy == vt->bottom)
+        scroll(vt->top, vt->bottom, 1);
+    else if (vt->cy < rows - 1)
+        vt->cy++;
 }
 
 static void put_char(unsigned ch)
 {
-    if (wrap_next) {
-        wrap_next = 0;
-        cx = 0;
+    if (vt->wrap_next) {
+        vt->wrap_next = 0;
+        vt->cx = 0;
         line_feed();
     }
-    set(cx, cy, (uint16_t)(ch | attr << 8));
-    if (cx == cols - 1)
-        wrap_next = 1;
+    set(vt->cx, vt->cy, (uint16_t)(ch | vt->attr << 8));
+    if (vt->cx == cols - 1)
+        vt->wrap_next = 1;
     else
-        cx++;
+        vt->cx++;
 }
 
 static void update_attr(void)
 {
-    int f = fg + (bold && fg < 8 ? 8 : 0), b = bg;
-    if (reverse) {
+    int f = vt->fg + (vt->bold && vt->fg < 8 ? 8 : 0), b = vt->bg;
+    if (vt->reverse) {
         int t = f;
         f = b;
         b = t;
     }
-    attr = (uint8_t)(f | b << 4);
+    vt->attr = (uint8_t)(f | b << 4);
 }
 
 static void sgr(void)
 {
-    for (int i = 0; i < npar; i++) {
-        int v = par[i];
+    for (int i = 0; i < vt->npar; i++) {
+        int v = vt->par[i];
         if (v == 0) {
-            fg = 7;
-            bg = bold = reverse = 0;
+            vt->fg = 7;
+            vt->bg = vt->bold = vt->reverse = 0;
         } else if (v == 1) {
-            bold = 1;
+            vt->bold = 1;
         } else if (v == 22) {
-            bold = 0;
+            vt->bold = 0;
         } else if (v == 7) {
-            reverse = 1;
+            vt->reverse = 1;
         } else if (v == 27) {
-            reverse = 0;
+            vt->reverse = 0;
         } else if (v >= 30 && v <= 37) {
-            fg = v - 30;
+            vt->fg = v - 30;
         } else if (v == 39) {
-            fg = 7;
+            vt->fg = 7;
         } else if (v >= 40 && v <= 47) {
-            bg = v - 40;
+            vt->bg = v - 40;
         } else if (v == 49) {
-            bg = 0;
+            vt->bg = 0;
         } else if (v >= 90 && v <= 97) {
-            fg = v - 90 + 8;
+            vt->fg = v - 90 + 8;
         } else if (v >= 100 && v <= 107) {
-            bg = v - 100 + 8;
+            vt->bg = v - 100 + 8;
         } else if (v == 38 || v == 48) {        /* 5;n (the first 16 kept) or 2;r;g;b */
-            if (i + 2 < npar && par[i + 1] == 5) {
-                if (par[i + 2] < 16)
-                    *(v == 38 ? &fg : &bg) = par[i + 2];
+            if (i + 2 < vt->npar && vt->par[i + 1] == 5) {
+                if (vt->par[i + 2] < 16)
+                    *(v == 38 ? &vt->fg : &vt->bg) = vt->par[i + 2];
                 i += 2;
-            } else if (i + 1 < npar && par[i + 1] == 2) {
+            } else if (i + 1 < vt->npar && vt->par[i + 1] == 2) {
                 i += 4;
             }
         }
@@ -239,122 +257,122 @@ static int clamp(int v, int lo, int hi)
 
 static void reset(void)
 {
-    fg = 7;
-    bg = bold = reverse = 0;
+    vt->fg = 7;
+    vt->bg = vt->bold = vt->reverse = 0;
     update_attr();
-    top = 0;
-    bottom = rows - 1;
-    show_cursor = 1;
-    cx = cy = wrap_next = 0;
+    vt->top = 0;
+    vt->bottom = rows - 1;
+    vt->show_cursor = 1;
+    vt->cx = vt->cy = vt->wrap_next = 0;
     erase(0, 0, cols - 1, rows - 1);
 }
 
 static void csi(int c)
 {
-    int p0 = par[0], n = p0 ? p0 : 1;
-    if (priv) {                         /* ?25h / ?25l: the cursor; the rest are ignored */
+    int p0 = vt->par[0], n = p0 ? p0 : 1;
+    if (vt->priv) {                         /* ?25h / ?25l: the cursor; the rest are ignored */
         if ((c == 'h' || c == 'l') && p0 == 25)
-            show_cursor = c == 'h';
+            vt->show_cursor = c == 'h';
         return;
     }
     if (c != 'm')
-        wrap_next = 0;
+        vt->wrap_next = 0;
     switch (c) {
-    case 'A': cy = clamp(cy - n, 0, rows - 1); break;
-    case 'B': case 'e': cy = clamp(cy + n, 0, rows - 1); break;
-    case 'C': case 'a': cx = clamp(cx + n, 0, cols - 1); break;
-    case 'D': cx = clamp(cx - n, 0, cols - 1); break;
-    case 'E': cx = 0; cy = clamp(cy + n, 0, rows - 1); break;
-    case 'F': cx = 0; cy = clamp(cy - n, 0, rows - 1); break;
-    case 'G': case '`': cx = clamp(n - 1, 0, cols - 1); break;
-    case 'd': cy = clamp(n - 1, 0, rows - 1); break;
+    case 'A': vt->cy = clamp(vt->cy - n, 0, rows - 1); break;
+    case 'B': case 'e': vt->cy = clamp(vt->cy + n, 0, rows - 1); break;
+    case 'C': case 'a': vt->cx = clamp(vt->cx + n, 0, cols - 1); break;
+    case 'D': vt->cx = clamp(vt->cx - n, 0, cols - 1); break;
+    case 'E': vt->cx = 0; vt->cy = clamp(vt->cy + n, 0, rows - 1); break;
+    case 'F': vt->cx = 0; vt->cy = clamp(vt->cy - n, 0, rows - 1); break;
+    case 'G': case '`': vt->cx = clamp(n - 1, 0, cols - 1); break;
+    case 'd': vt->cy = clamp(n - 1, 0, rows - 1); break;
     case 'H': case 'f':
-        cy = clamp((p0 ? p0 : 1) - 1, 0, rows - 1);
-        cx = clamp((par[1] ? par[1] : 1) - 1, 0, cols - 1);
+        vt->cy = clamp((p0 ? p0 : 1) - 1, 0, rows - 1);
+        vt->cx = clamp((vt->par[1] ? vt->par[1] : 1) - 1, 0, cols - 1);
         break;
     case 'J':
         if (p0 == 0)
-            erase(cx, cy, cols - 1, rows - 1);
+            erase(vt->cx, vt->cy, cols - 1, rows - 1);
         else if (p0 == 1)
-            erase(0, 0, cx, cy);
+            erase(0, 0, vt->cx, vt->cy);
         else
             erase(0, 0, cols - 1, rows - 1);
         break;
     case 'K':
         if (p0 == 0)
-            erase(cx, cy, cols - 1, cy);
+            erase(vt->cx, vt->cy, cols - 1, vt->cy);
         else if (p0 == 1)
-            erase(0, cy, cx, cy);
+            erase(0, vt->cy, vt->cx, vt->cy);
         else
-            erase(0, cy, cols - 1, cy);
+            erase(0, vt->cy, cols - 1, vt->cy);
         break;
     case 'L':
-        if (cy >= top && cy <= bottom)
-            scroll(cy, bottom, -clamp(n, 1, bottom - cy + 1));
+        if (vt->cy >= vt->top && vt->cy <= vt->bottom)
+            scroll(vt->cy, vt->bottom, -clamp(n, 1, vt->bottom - vt->cy + 1));
         break;
     case 'M':
-        if (cy >= top && cy <= bottom)
-            scroll(cy, bottom, clamp(n, 1, bottom - cy + 1));
+        if (vt->cy >= vt->top && vt->cy <= vt->bottom)
+            scroll(vt->cy, vt->bottom, clamp(n, 1, vt->bottom - vt->cy + 1));
         break;
     case 'P':                           /* delete characters: the rest move left */
-        n = clamp(n, 1, cols - cx);
-        for (int x = cx; x < cols; x++)
-            set(x, cy, x + n < cols ? grid[cy * cols + x + n] : blank());
+        n = clamp(n, 1, cols - vt->cx);
+        for (int x = vt->cx; x < cols; x++)
+            set(x, vt->cy, x + n < cols ? vt->grid[vt->cy * cols + x + n] : blank());
         break;
     case '@':                           /* insert blanks: the rest move right */
-        n = clamp(n, 1, cols - cx);
-        for (int x = cols - 1; x >= cx; x--)
-            set(x, cy, x - n >= cx ? grid[cy * cols + x - n] : blank());
+        n = clamp(n, 1, cols - vt->cx);
+        for (int x = cols - 1; x >= vt->cx; x--)
+            set(x, vt->cy, x - n >= vt->cx ? vt->grid[vt->cy * cols + x - n] : blank());
         break;
     case 'X':
-        erase(cx, cy, clamp(cx + n - 1, 0, cols - 1), cy);
+        erase(vt->cx, vt->cy, clamp(vt->cx + n - 1, 0, cols - 1), vt->cy);
         break;
     case 'm':
         sgr();
         break;
     case 'r': {
-        int t = (p0 ? p0 : 1) - 1, b = (par[1] ? par[1] : rows) - 1;
+        int t = (p0 ? p0 : 1) - 1, b = (vt->par[1] ? vt->par[1] : rows) - 1;
         if (t < b && b < rows) {
-            top = t;
-            bottom = b;
+            vt->top = t;
+            vt->bottom = b;
         } else {
-            top = 0;
-            bottom = rows - 1;
+            vt->top = 0;
+            vt->bottom = rows - 1;
         }
-        cx = cy = 0;
+        vt->cx = vt->cy = 0;
         break;
     }
     case 'n':                           /* status (5) and the cursor's place (6) */
         if (p0 == 5)
-            ksnprintf(reply, sizeof reply, "\033[0n");
+            ksnprintf(vt->reply, sizeof vt->reply, "\033[0n");
         else if (p0 == 6)
-            ksnprintf(reply, sizeof reply, "\033[%d;%dR", cy + 1, cx + 1);
+            ksnprintf(vt->reply, sizeof vt->reply, "\033[%d;%dR", vt->cy + 1, vt->cx + 1);
         break;
     case 's':
-        saved_x = cx;
-        saved_y = cy;
+        vt->saved_x = vt->cx;
+        vt->saved_y = vt->cy;
         break;
     case 'u':
-        cx = saved_x;
-        cy = saved_y;
+        vt->cx = vt->saved_x;
+        vt->cy = vt->saved_y;
         break;
     }
 }
 
 static void feed(unsigned c)
 {
-    switch (state) {
+    switch (vt->state) {
     case S_TEXT:
-        if (utf_left) {
+        if (vt->utf_left) {
             if ((c & 0xC0) == 0x80) {
-                if (--utf_left == 0)
+                if (--vt->utf_left == 0)
                     put_char(0);        /* (beyond ASCII: a box) */
                 return;
             }
-            utf_left = 0;
+            vt->utf_left = 0;
         }
         if (c >= 0xC0 && c < 0xF8) {
-            utf_left = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1;
+            vt->utf_left = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1;
             return;
         }
         if (c >= 32 && c < 127) {
@@ -363,54 +381,54 @@ static void feed(unsigned c)
         }
         switch (c) {
         case 8:
-            wrap_next = 0;
-            if (cx > 0)
-                cx--;
+            vt->wrap_next = 0;
+            if (vt->cx > 0)
+                vt->cx--;
             break;
         case 9:
-            cx = clamp((cx / 8 + 1) * 8, 0, cols - 1);
+            vt->cx = clamp((vt->cx / 8 + 1) * 8, 0, cols - 1);
             break;
         case 10: case 11: case 12:
-            wrap_next = 0;
+            vt->wrap_next = 0;
             line_feed();
             break;
         case 13:
-            wrap_next = 0;
-            cx = 0;
+            vt->wrap_next = 0;
+            vt->cx = 0;
             break;
         case 27:
-            state = S_ESC;
+            vt->state = S_ESC;
             break;
         }
         return;
     case S_ESC:
-        state = S_TEXT;
+        vt->state = S_TEXT;
         switch (c) {
         case '[':
-            state = S_CSI;
-            memset(par, 0, sizeof par);
-            npar = priv = 0;
+            vt->state = S_CSI;
+            memset(vt->par, 0, sizeof vt->par);
+            vt->npar = vt->priv = 0;
             break;
         case ']':
-            state = S_OSC;
+            vt->state = S_OSC;
             break;
         case '7':
-            saved_x = cx;
-            saved_y = cy;
-            saved_fg = fg;
-            saved_bg = bg;
-            saved_bold = bold;
-            saved_rev = reverse;
+            vt->saved_x = vt->cx;
+            vt->saved_y = vt->cy;
+            vt->saved_fg = vt->fg;
+            vt->saved_bg = vt->bg;
+            vt->saved_bold = vt->bold;
+            vt->saved_rev = vt->reverse;
             break;
         case '8':
-            cx = saved_x;
-            cy = saved_y;
-            fg = saved_fg;
-            bg = saved_bg;
-            bold = saved_bold;
-            reverse = saved_rev;
+            vt->cx = vt->saved_x;
+            vt->cy = vt->saved_y;
+            vt->fg = vt->saved_fg;
+            vt->bg = vt->saved_bg;
+            vt->bold = vt->saved_bold;
+            vt->reverse = vt->saved_rev;
             update_attr();
-            wrap_next = 0;
+            vt->wrap_next = 0;
             break;
         case 'c':
             reset();
@@ -419,57 +437,128 @@ static void feed(unsigned c)
             line_feed();
             break;
         case 'E':
-            cx = 0;
+            vt->cx = 0;
             line_feed();
             break;
         case 'M':                       /* up a line, scrolling down at the top */
-            if (cy == top)
-                scroll(top, bottom, -1);
-            else if (cy > 0)
-                cy--;
+            if (vt->cy == vt->top)
+                scroll(vt->top, vt->bottom, -1);
+            else if (vt->cy > 0)
+                vt->cy--;
             break;
         }
         return;
     case S_CSI:
         if (c >= '0' && c <= '9') {
-            if (par[npar] < 10000)
-                par[npar] = par[npar] * 10 + (int)(c - '0');
+            if (vt->par[vt->npar] < 10000)
+                vt->par[vt->npar] = vt->par[vt->npar] * 10 + (int)(c - '0');
         } else if (c == ';') {
-            if (npar < 7)
-                npar++;
+            if (vt->npar < 7)
+                vt->npar++;
         } else if (c == '?' || c == '>' || c == '=') {
-            priv = 1;
+            vt->priv = 1;
         } else if (c >= 0x40 && c <= 0x7E) {
-            npar++;
-            state = S_TEXT;
+            vt->npar++;
+            vt->state = S_TEXT;
             csi((int)c);
         } else if (c == 27) {
-            state = S_ESC;
+            vt->state = S_ESC;
         }
         return;
     case S_OSC:                         /* a title and such: up to BEL or ESC */
         if (c == 7)
-            state = S_TEXT;
+            vt->state = S_TEXT;
         else if (c == 27)
-            state = S_ESC;
+            vt->state = S_ESC;
         return;
     }
 }
 
-void screen_putc(char c)
+/* a console's state, made when it is first written or shown */
+static void vt_reset_state(struct vtstate *v)
 {
-    if (mode == OFF)
+    uint16_t *g = v->grid;
+    memset(v, 0, sizeof *v);
+    v->grid = g;
+    v->fg = v->saved_fg = 7;
+    v->attr = 0x07;
+    v->show_cursor = 1;
+    v->top = 0;
+    v->bottom = rows - 1;
+    for (int i = 0; i < rows * cols; i++)
+        g[i] = (uint16_t)(' ' | 0x07 << 8);
+}
+
+static struct vtstate *vt_get(int n)
+{
+    if (mode == OFF || n < 1 || n > NCONS)
+        return 0;
+    if (!vts[n]) {
+        struct vtstate *v = kmalloc(sizeof *v);
+        uint16_t *g = v ? kmalloc((uint64_t)rows * cols * sizeof *g) : 0;
+        if (!g) {
+            if (v)
+                kfree(v);
+            return 0;
+        }
+        v->grid = g;
+        vt_reset_state(v);
+        vts[n] = v;
+    }
+    return vts[n];
+}
+
+static void redraw(void)
+{
+    for (int i = 0; i < rows * cols; i++)
+        draw(i % cols, i / cols, 0);
+    cursor(1);
+}
+
+void screen_vt_putc(int n, char c)
+{
+    struct vtstate *v = vt_get(n);
+    if (!v)
         return;
+    vt = v;
     cursor(0);
     feed((unsigned char)c);
     cursor(1);
-    if (reply[0]) {
-        char r[sizeof reply];
-        memcpy(r, reply, sizeof r);
-        reply[0] = 0;
+    if (v->reply[0]) {
+        char r[sizeof v->reply];
+        memcpy(r, v->reply, sizeof r);
+        v->reply[0] = 0;
         for (char *q = r; *q; q++)
-            tty_input(&console_tty, *q);
+            tty_screen_reply(n, *q);
     }
+}
+
+/* the screen shows console n: its text, unless a program draws there (it
+   is told by its signal, VT_SETMODE, and draws again) */
+void screen_show(int n)
+{
+    struct vtstate *v = vt_get(n);
+    if (!v)
+        return;
+    shown = n;
+    vt = v;
+    if (!v->graphics)
+        redraw();
+}
+
+int console_screen_present(void)
+{
+    return mode != OFF;
+}
+
+void screen_winsize(uint16_t ws[4])
+{
+    if (mode == OFF)
+        return;
+    ws[0] = (uint16_t)rows;
+    ws[1] = (uint16_t)cols;
+    ws[2] = (uint16_t)(mode == PIXELS ? boot.fb_width : 0);
+    ws[3] = (uint16_t)(mode == PIXELS ? boot.fb_height : 0);
 }
 
 void screen_init(void)
@@ -517,18 +606,13 @@ void screen_init(void)
         for (uint32_t y = 0; y < boot.fb_height; y++)
             for (uint32_t x = 0; x < boot.fb_width; x++)
                 put_pixel(fb + (uint64_t)y * pitch + x * bytespp, palette[0]);
-    for (int i = 0; i < rows * cols; i++)
-        grid[i] = (uint16_t)(' ' | 0x07 << 8);
+    vt = &vt1;
+    vt_reset_state(&vt1);
     if (mode == TEXT)
         for (int i = 0; i < rows * cols; i++)
             draw(i % cols, i / cols, 0);
-    top = 0;
-    bottom = rows - 1;
     cursor(1);
-    console_tty.winsize[0] = (uint16_t)rows;
-    console_tty.winsize[1] = (uint16_t)cols;
-    console_tty.winsize[2] = (uint16_t)(mode == PIXELS ? boot.fb_width : 0);
-    console_tty.winsize[3] = (uint16_t)(mode == PIXELS ? boot.fb_height : 0);
+    screen_winsize(console_tty.winsize);
 }
 
 int screen_active(void)
@@ -536,21 +620,16 @@ int screen_active(void)
     return mode != OFF;
 }
 
-/* KDSETMODE: KD_GRAPHICS (1) leaves the screen to a program; KD_TEXT (0)
-   takes it back and draws the text again */
-void screen_set_graphics(int on)
+/* KDSETMODE on console n: KD_GRAPHICS (1) leaves the screen to a program
+   while it shows n; KD_TEXT (0) takes it back and draws the text again */
+void screen_set_graphics(int n, int on)
 {
-    if (mode == OFF || graphics == !!on)
+    struct vtstate *v = vt_get(n);
+    if (!v || v->graphics == !!on)
         return;
-    graphics = !!on;
-    if (!graphics) {
-        for (int i = 0; i < rows * cols; i++)
-            draw(i % cols, i / cols, 0);
-        cursor(1);
+    v->graphics = !!on;
+    if (!on && n == shown) {
+        vt = v;
+        redraw();
     }
-}
-
-int screen_graphics(void)
-{
-    return graphics;
 }

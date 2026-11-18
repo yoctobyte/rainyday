@@ -48,10 +48,18 @@
 #define CIBAUD     (CBAUD << 16)
 #define KDSETMODE  0x4B3A
 #define KDGETMODE  0x4B3B
+#define KDGKBTYPE     0x4B33
+#define VT_OPENQRY    0x5600
+#define VT_GETMODE    0x5601
+#define VT_SETMODE    0x5602
+#define VT_GETSTATE   0x5603
+#define VT_RELDISP    0x5605
+#define VT_ACTIVATE   0x5606
+#define VT_WAITACTIVE 0x5607
+#define VT_DISALLOCATE 0x5608
 #define KDGKBMODE  0x4B44
 #define KDSKBMODE  0x4B45
 
-int console_kbmode = K_UNICODE;      /* what the keyboard types into the console */
 
 static const struct ktermios default_tio = {
     .c_iflag = ICRNL | 0002000,                 /* ICRNL IXON */
@@ -61,24 +69,175 @@ static const struct ktermios default_tio = {
     .c_cc = { 3, 034, 0177, 025, 4, 0, 1, 0, 021, 023, 032, 0, 022, 017, 027, 026, 0 },
 };
 
-struct tty console_tty;
+struct tty console_tty;                 /* console 1 */
+static struct tty *cons[NCONS + 1] = { 0, &console_tty };
 static struct tty *ptys[NPTY];
+
+/* the console each endpoint is on: the screen and ttyS0 on console 1 */
+static int ep_cons[NEP] = { 1, 1 };
 
 static void console_out(struct tty *t, char c)
 {
-    (void)t;
-    console_putraw(c);
+    tty_cons_putc(t->cons, c);
+}
+
+static void cons_setup(struct tty *t, int n)
+{
+    memset(t, 0, sizeof *t);
+    t->tio = default_tio;
+    t->winsize[0] = 24;
+    t->winsize[1] = 80;
+    screen_winsize(t->winsize);         /* (the screen's, when there is one) */
+    t->index = -1;
+    t->out = console_out;
+    t->rdev = DEV(4, n);
+    t->cons = n;
+    t->kbmode = K_UNICODE;
 }
 
 void tty_init(void)
 {
-    memset(&console_tty, 0, sizeof console_tty);
-    console_tty.tio = default_tio;
-    console_tty.winsize[0] = 24;
-    console_tty.winsize[1] = 80;
-    console_tty.index = -1;
-    console_tty.out = console_out;
-    console_tty.rdev = DEV_TTYS0;
+    cons_setup(&console_tty, 1);
+}
+
+struct tty *tty_cons(int n, int create)
+{
+    if (n < 1 || n > NCONS)
+        return 0;
+    if (!cons[n] && create) {
+        struct tty *t = kmalloc(sizeof *t);
+        if (!t)
+            return 0;
+        cons_setup(t, n);
+        cons[n] = t;
+    }
+    return cons[n];
+}
+
+int tty_ep_console(int ep)
+{
+    return ep >= 0 && ep < NEP ? ep_cons[ep] : 0;
+}
+
+int tty_attach(int ep, int n)
+{
+    if (ep < 0 || ep >= NEP || n < 0 || n > NCONS)
+        return -EINVAL;
+    if (ep != EP_SCREEN && !console_serial_present(ep - 1))
+        return -ENODEV;
+    if (n && !tty_cons(n, 1))
+        return -ENOMEM;
+    if (ep == EP_SCREEN)
+        return n ? tty_switch(n) : -EINVAL;
+    ep_cons[ep] = n;
+    return 0;
+}
+
+/* raw output on console n: on each serial port attached to it, and into
+   its text on the screen (shown when the screen is on it) */
+void tty_cons_putc(int n, char c)
+{
+    for (int k = 0; k < NSERIAL; k++)
+        if (ep_cons[1 + k] == n && console_serial_present(k))
+            console_serial_putc(k, c);
+    screen_vt_putc(n, c);
+}
+
+void tty_keyboard_input(char c)
+{
+    struct tty *t = tty_cons(ep_cons[EP_SCREEN], 0);
+    if (t)
+        tty_input(t, c);
+}
+
+void tty_serial_input(int k, char c)
+{
+    struct tty *t = k >= 0 && k < NSERIAL ? tty_cons(ep_cons[1 + k], 0) : 0;
+    if (t)
+        tty_input(t, c);
+}
+
+void tty_screen_reply(int n, char c)
+{
+    if (ep_cons[EP_SCREEN] == n && cons[n])     /* (the screen answers only what it shows) */
+        tty_input(cons[n], c);
+}
+
+int tty_kbmode(void)
+{
+    struct tty *t = tty_cons(ep_cons[EP_SCREEN], 0);
+    return t ? t->kbmode : K_UNICODE;
+}
+
+/* ---- virtual terminals: the screen moved between consoles ---- */
+
+#define VT_AUTO    0
+#define VT_PROCESS 1
+#define VT_ACKACQ  2
+
+static int vt_owner_alive(struct tty *t)
+{
+    return t->vt.mode == VT_PROCESS && t->vt_pid && proc_find(t->vt_pid);
+}
+
+static int vt_complete(int n)
+{
+    struct tty *t = tty_cons(n, 1);
+    if (!t)
+        return -ENOMEM;
+    ep_cons[EP_SCREEN] = n;
+    screen_show(n);
+    wakeup(&ep_cons[EP_SCREEN]);        /* (VT_WAITACTIVE) */
+    if (vt_owner_alive(t) && t->vt.acqsig)
+        signal_send_process(proc_find(t->vt_pid), t->vt.acqsig);
+    return 0;
+}
+
+/* the screen to console n: at once, unless a display server holds the one
+   shown (VT_PROCESS): it is asked to let go (its release signal), and the
+   switch happens when it says so (VT_RELDISP 1) */
+int tty_switch(int n)
+{
+    if (n < 1 || n > NCONS || !console_screen_present())
+        return -ENXIO;
+    int cur = ep_cons[EP_SCREEN];
+    if (n == cur)
+        return 0;
+    struct tty *c = tty_cons(cur, 0);
+    if (c && vt_owner_alive(c) && c->vt.relsig) {
+        if (!tty_cons(n, 1))
+            return -ENOMEM;
+        c->vt_pending = n;
+        signal_send_process(proc_find(c->vt_pid), c->vt.relsig);
+        return 0;
+    }
+    return vt_complete(n);
+}
+
+/* nilix.console=screen:1,ttyS0:1,ttyS1:2 (the rest as they are) */
+int console_param(const char *s)
+{
+    while (*s) {
+        int ep;
+        if (memcmp(s, "screen:", 7) == 0) {
+            ep = EP_SCREEN;
+            s += 7;
+        } else if (memcmp(s, "ttyS", 4) == 0 && s[4] >= '0' && s[4] < '0' + NSERIAL && s[5] == ':') {
+            ep = 1 + (s[4] - '0');
+            s += 6;
+        } else {
+            return -1;
+        }
+        int n = 0;
+        while (*s >= '0' && *s <= '9')
+            n = n * 10 + (*s++ - '0');
+        if (n > NCONS || (*s && *s != ','))
+            return -1;
+        ep_cons[ep] = n;                /* (consoles are made as they are used) */
+        if (*s == ',')
+            s++;
+    }
+    return 0;
 }
 
 static void ring_put(struct tty *t, uint16_t c)
@@ -371,8 +530,24 @@ void pty_close_master(struct tty *t)
 
 void tty_slave_ref(struct tty *t, int delta)
 {
-    if (t->index < 0)
+    if (t->index < 0) {
+        t->opens += delta;
+        /* the last file on a console closed (a display server ended, or
+           died): text again, the keyboard typing, no one holding it */
+        if (t->cons && !t->opens) {
+            t->graphics = 0;
+            screen_set_graphics(t->cons, 0);
+            t->kbmode = K_UNICODE;
+            memset(&t->vt, 0, sizeof t->vt);
+            t->vt_pid = 0;
+            if (t->vt_pending) {
+                int n = t->vt_pending;
+                t->vt_pending = 0;
+                vt_complete(n);
+            }
+        }
         return;
+    }
     t->slave_refs += delta;
     if (delta < 0)
         pty_maybe_free(t);
@@ -458,6 +633,67 @@ static long set_termios(struct tty *t, uint64_t req, unsigned long arg, int two)
     return 0;
 }
 
+static long vt_ioctl(struct tty *t, uint64_t req, unsigned long arg)
+{
+    struct proc *p = current;
+    switch (req) {
+    case VT_OPENQRY: {                  /* the first console nobody has open (1: /dev/console's) */
+        if (!uvm_range_ok(p, arg, 4))
+            return -EFAULT;
+        int n = 2;
+        while (n <= NCONS && cons[n] && cons[n]->opens)
+            n++;
+        *(int32_t *)arg = n <= NCONS ? n : -1;
+        return 0;
+    }
+    case VT_GETSTATE: {                 /* the one shown, and which are open (bits 1..15) */
+        if (!uvm_range_ok(p, arg, 6))
+            return -EFAULT;
+        uint16_t *st = (uint16_t *)arg, open = 0;
+        for (int n = 1; n <= NCONS && n < 16; n++)
+            if (cons[n] && (cons[n]->opens || n == 1))
+                open |= (uint16_t)(1 << n);
+        st[0] = (uint16_t)ep_cons[EP_SCREEN];
+        st[1] = 0;
+        st[2] = open;
+        return 0;
+    }
+    case VT_GETMODE:
+        if (!uvm_range_ok(p, arg, sizeof t->vt))
+            return -EFAULT;
+        memcpy((void *)arg, &t->vt, sizeof t->vt);
+        return 0;
+    case VT_SETMODE:
+        if (!uvm_range_ok(p, arg, sizeof t->vt))
+            return -EFAULT;
+        memcpy(&t->vt, (void *)arg, sizeof t->vt);
+        if (t->vt.mode != VT_AUTO && t->vt.mode != VT_PROCESS)
+            return -EINVAL;
+        t->vt_pid = t->vt.mode == VT_PROCESS ? p->tgid : 0;
+        return 0;
+    case VT_ACTIVATE:
+        return arg == 0 ? -ENXIO : tty_switch((int)arg);
+    case VT_WAITACTIVE:
+        if (arg < 1 || arg > NCONS)
+            return -ENXIO;
+        while (ep_cons[EP_SCREEN] != (int)arg)
+            if (sleep_on(&ep_cons[EP_SCREEN]) < 0)
+                return -EINTR;
+        return 0;
+    case VT_RELDISP:                    /* the holder's answer to a switch away (1: yes, 0: no) */
+        if (arg == VT_ACKACQ)
+            return 0;
+        if (!t->vt_pending)
+            return -EINVAL;
+        int n = t->vt_pending;
+        t->vt_pending = 0;
+        return arg ? vt_complete(n) : 0;
+    case VT_DISALLOCATE:
+        return 0;
+    }
+    return -ENOTTY;
+}
+
 long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
 {
     struct proc *p = current;
@@ -494,34 +730,54 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
             t->elen = 0;
         }
         return 0;
-    case KDSETMODE:                     /* the console's screen: text, or a program's graphics */
-        if (t != &console_tty || master)
+    case KDSETMODE:                     /* the console on the screen: text, or a program's graphics */
+        if (!t->cons || master)
             return -ENOTTY;
         if (arg > 1)
             return -EINVAL;
-        screen_set_graphics((int)arg);
+        t->graphics = (int)arg;
+        screen_set_graphics(t->cons, (int)arg);
         return 0;
     case KDGETMODE:
-        if (t != &console_tty || master)
+        if (!t->cons || master)
             return -ENOTTY;
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        *(int32_t *)arg = screen_graphics();
+        *(int32_t *)arg = t->graphics;
         return 0;
     case KDSKBMODE:                     /* the keyboard: characters, codes, or nothing (K_OFF) */
-        if (t != &console_tty || master)
+        if (!t->cons || master)
             return -ENOTTY;
         if (arg > K_OFF)
             return -EINVAL;
-        console_kbmode = (int)arg;
+        t->kbmode = (int)arg;
         return 0;
     case KDGKBMODE:
-        if (t != &console_tty || master)
+        if (!t->cons || master)
             return -ENOTTY;
         if (!uvm_range_ok(p, arg, 4))
             return -EFAULT;
-        *(int32_t *)arg = console_kbmode;
+        *(int32_t *)arg = t->kbmode;
         return 0;
+    case KDGKBTYPE:                     /* "is this a console?" (chvt, openvt ask): a 101-key one */
+        if (!t->cons || master)
+            return -ENOTTY;
+        if (!uvm_range_ok(p, arg, 1))
+            return -EFAULT;
+        *(uint8_t *)arg = 0x02;         /* KB_101 */
+        return 0;
+    /* virtual terminals: the screen's consoles */
+    case VT_OPENQRY:
+    case VT_GETSTATE:
+    case VT_GETMODE:
+    case VT_SETMODE:
+    case VT_ACTIVATE:
+    case VT_WAITACTIVE:
+    case VT_RELDISP:
+    case VT_DISALLOCATE:
+        if (!t->cons || master)
+            return -ENOTTY;
+        return vt_ioctl(t, req, arg);
     case TIOCGWINSZ:
         if (!uvm_range_ok(p, arg, sizeof t->winsize))
             return -EFAULT;

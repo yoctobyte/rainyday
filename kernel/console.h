@@ -6,18 +6,31 @@ void console_init(void);
 void console_putc(char c);
 void console_write(const char *s);
 void console_putraw(char c);            /* no newline translation */
-void console_irq_enable(void);          /* receive interrupts: tty_input() */
+void console_irq_enable(void);          /* receive interrupts: tty_serial_input() */
 void console_irq(void);                 /* the receive interrupt handler */
 
-/* The text console on the screen (KDSETMODE): off while a program draws
-   on the framebuffer. Without a screen unit, nothing to switch. */
+/* The endpoints consoles are shown on (tty.c): serial port k (0: ttyS0,
+   always there) and the screen. */
+int console_serial_present(int k);
+void console_serial_putc(int k, char c);        /* raw */
+
+/* The screen keeps each console's text; it shows one (screen_show), and
+   draws nothing of it while a program draws there (KDSETMODE). Without a
+   screen unit: nothing. */
+#include <stdint.h>
 #include "config.h"
 #ifdef CONFIG_SCREEN
-void screen_set_graphics(int on);
-int screen_graphics(void);
+int console_screen_present(void);
+void screen_vt_putc(int n, char c);
+void screen_show(int n);
+void screen_set_graphics(int n, int on);
+void screen_winsize(uint16_t ws[4]);   /* rows, columns, pixels (unchanged without a screen) */
 #else
-static inline void screen_set_graphics(int on) { (void)on; }
-static inline int screen_graphics(void) { return 0; }
+static inline int console_screen_present(void) { return 0; }
+static inline void screen_vt_putc(int n, char c) { (void)n; (void)c; }
+static inline void screen_show(int n) { (void)n; }
+static inline void screen_set_graphics(int n, int on) { (void)n; (void)on; }
+static inline void screen_winsize(uint16_t ws[4]) { (void)ws; }
 #endif
 
 /* A second serial line for raw bytes out of the machine (QEMU: the second

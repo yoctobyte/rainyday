@@ -57,8 +57,18 @@ struct file *file_open_dev(struct inode *ip, int flags, int *err)
     uint32_t rdev = ip->rdev;
     if (rdev == DEV_CONSOLE)            /* (never a controlling terminal by opening, as Linux) */
         return open_tty(&console_tty, flags, err, ip, 1);
-    if (rdev == DEV_TTYS0 || rdev == DEV_TTY1)
-        return open_tty(&console_tty, flags, err, ip, 0);
+    if ((rdev >> 8) == 4) {             /* a console: tty0..N, ttyS0..3 */
+        unsigned minor = rdev & 0xFF;
+        int n = minor == 0 ? tty_ep_console(EP_SCREEN)
+              : minor >= 64 && minor < 64 + NSERIAL ? tty_ep_console(1 + (int)(minor - 64))
+              : (int)minor;
+        struct tty *t = tty_cons(n, 1);
+        if (!t) {
+            *err = n >= 1 && n <= NCONS ? -ENOMEM : -ENXIO;
+            return 0;
+        }
+        return open_tty(t, flags, err, ip, minor == 0);
+    }
     if (rdev == DEV_TTY) {
         if (!current || !current->ctty) {
             *err = -ENXIO;

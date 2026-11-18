@@ -28,11 +28,24 @@ void console_init(void)
 {
 }
 
+/* the kernel's messages: console 1 (tty.c sends them to the UART when
+   it is attached there, as it is by default) */
 void console_putc(char c)
 {
     if (c == '\n')
-        uart_putc('\r');
-    uart_putc((uint8_t)c);
+        tty_cons_putc(1, '\r');
+    tty_cons_putc(1, c);
+}
+
+int console_serial_present(int k)       /* UART0 only */
+{
+    return k == 0;
+}
+
+void console_serial_putc(int k, char c)
+{
+    if (k == 0)
+        uart_putc((uint8_t)c);
 }
 
 void console_write(const char *s)
@@ -43,7 +56,7 @@ void console_write(const char *s)
 
 void console_putraw(char c)
 {
-    uart_putc((uint8_t)c);
+    tty_cons_putc(1, c);
 }
 
 void console_irq_enable(void)
@@ -56,7 +69,7 @@ void console_irq_enable(void)
 void console_irq(void)
 {
     while (RXFIFO_CNT(readl(REG(UART_STATUS))))
-        tty_input(&console_tty, (char)(readl(REG(UART_FIFO)) & 0xFF));
+        tty_serial_input(0, (char)(readl(REG(UART_FIFO)) & 0xFF));
     writel(INT_RXFIFO_FULL | INT_RXFIFO_TOUT, REG(UART_INT_CLR));
 }
 

@@ -180,8 +180,8 @@ struct file {
 #define DEV_URANDOM DEV(1, 9)
 #define DEV_TTY     DEV(5, 0)
 #define DEV_CONSOLE DEV(5, 1)
-#define DEV_TTYS0   DEV(4, 64)
-#define DEV_TTY1    DEV(4, 1)          /* the screen and keyboard: the console too */
+#define DEV_TTYS0   DEV(4, 64)         /* ttyS0..3: 64..67, whichever console each is on */
+#define DEV_TTY1    DEV(4, 1)          /* tty1..N: the consoles; tty0: the one the screen shows */
 #define DEV_PTMX    DEV(5, 2)
 #define DEV_VDA     DEV(254, 0)
 #define DEV_RTC     DEV(252, 0)

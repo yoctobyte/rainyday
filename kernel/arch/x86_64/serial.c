@@ -1,12 +1,19 @@
-/* Nilix x86-64: 16550 UART on COM1, polled. */
+/* Nilix x86-64: the 16550 UARTs, COM1..COM4 (ttyS0..3). COM1 is the
+   console's line and always used; the others when one answers at boot.
+   Output is polled; input comes by interrupt (COM1, COM3: IRQ 4; COM2,
+   COM4: IRQ 3) and goes to the console the port is attached to (tty.c).
+   COM2 is also the export line (main.c), while a file is exported. */
 #include "asm/io.h"
 #include "../../console.h"
 #include "../../fs.h"
 #include "../../tty.h"
-#include "screen.h"
+#include "asm/irq.h"
 
 #define COM1 0x3F8
 #define COM2 0x2F8
+
+static const uint16_t ports[NSERIAL] = { 0x3F8, 0x2F8, 0x3E8, 0x2E8 };
+static int present = 1;                 /* bit k: port k is there (COM1 taken as there) */
 
 static void uart_init(uint16_t port)
 {
@@ -18,34 +25,62 @@ static void uart_init(uint16_t port)
     outb(port + 2, 0xC7);   /* FIFO on, cleared, 14-byte threshold */
 }
 
-/* wait for an empty transmit register. The console's line (COM1) may
-   go nowhere: a VirtualBox serial port set up as a socket nobody has
-   connected to never empties, and the machine would stop at its first
-   message. So the console waits a bounded time (some 100000 reads of the
-   status, tens of milliseconds) and, once one character has had to be
-   dropped, stops waiting until the line empties again. COM2 (export:
-   files for the host) must not lose anything, and always waits. */
-static int com1_stuck;
+/* wait for an empty transmit register. A console's line may go nowhere:
+   a VirtualBox serial port set up as a socket nobody has connected to
+   never empties, and the machine would stop at its first message. So a
+   console's port waits a bounded time (some 100000 reads of the status,
+   tens of milliseconds) and, once one character has had to be dropped,
+   stops waiting until the line empties again. The export (COM2, export=)
+   must not lose anything, and always waits. */
+static int stuck[NSERIAL];
 
-static void uart_putc(uint16_t port, uint8_t c)
+static void port_putc(int k, uint8_t c)
 {
-    if (port == COM1) {
-        int ready = 0;
-        for (int i = 0; i < (com1_stuck ? 1 : 100000) && !ready; i++)
-            ready = (inb(port + 5) & 0x20) != 0;
-        com1_stuck = !ready;
-        if (!ready)
-            return;
-    } else {
-        while ((inb(port + 5) & 0x20) == 0)
-            ;
-    }
-    outb(port, c);
+    uint16_t port = ports[k];
+    int ready = 0;
+    for (int i = 0; i < (stuck[k] ? 1 : 100000) && !ready; i++)
+        ready = (inb(port + 5) & 0x20) != 0;
+    stuck[k] = !ready;
+    if (ready)
+        outb(port, c);
+}
+
+static void export_putc(uint8_t c)
+{
+    while ((inb(COM2 + 5) & 0x20) == 0)
+        ;
+    outb(COM2, c);
+}
+
+/* a UART is there when its scratch register keeps what is written */
+static int probe(uint16_t port)
+{
+    outb(port + 7, 0x5A);
+    if (inb(port + 7) != 0x5A)
+        return 0;
+    outb(port + 7, 0xA5);
+    return inb(port + 7) == 0xA5;
 }
 
 void console_init(void)
 {
     uart_init(COM1);
+    for (int k = 1; k < NSERIAL; k++)
+        if (probe(ports[k])) {
+            uart_init(ports[k]);
+            present |= 1 << k;
+        }
+}
+
+int console_serial_present(int k)
+{
+    return k >= 0 && k < NSERIAL && (present >> k & 1);
+}
+
+void console_serial_putc(int k, char c)
+{
+    if (console_serial_present(k))
+        port_putc(k, (uint8_t)c);
 }
 
 void export_init(void)
@@ -57,15 +92,15 @@ void export_write(const void *buf, unsigned long n)
 {
     const uint8_t *b = buf;
     for (unsigned long i = 0; i < n; i++)
-        uart_putc(COM2, b[i]);
+        export_putc(b[i]);
 }
 
+/* the kernel's messages: console 1 */
 void console_putc(char c)
 {
     if (c == '\n')
         console_putc('\r');
-    uart_putc(COM1, (uint8_t)c);
-    screen_putc(c);
+    tty_cons_putc(1, c);
 }
 
 void console_write(const char *s)
@@ -76,18 +111,36 @@ void console_write(const char *s)
 
 void console_putraw(char c)
 {
-    uart_putc(COM1, (uint8_t)c);
-    screen_putc(c);
+    tty_cons_putc(1, c);
+}
+
+static void port_input(int k)
+{
+    if (!console_serial_present(k))
+        return;
+    while (inb(ports[k] + 5) & 0x01)
+        tty_serial_input(k, (char)inb(ports[k]));
+}
+
+static void irq3(void)                  /* COM2, COM4 */
+{
+    port_input(1);
+    port_input(3);
 }
 
 void console_irq_enable(void)
 {
-    outb(COM1 + 4, 0x0B);   /* DTR, RTS, OUT2 (OUT2 gates the IRQ line) */
-    outb(COM1 + 1, 0x01);   /* interrupt on received data */
+    for (int k = 0; k < NSERIAL; k++)
+        if (console_serial_present(k)) {
+            outb(ports[k] + 4, 0x0B);   /* DTR, RTS, OUT2 (OUT2 gates the IRQ line) */
+            outb(ports[k] + 1, 0x01);   /* interrupt on received data */
+        }
+    if (present & (1 << 1 | 1 << 3))
+        irq_register(3, irq3);
 }
 
-void console_irq(void)
+void console_irq(void)                  /* IRQ 4: COM1, COM3 */
 {
-    while (inb(COM1 + 5) & 0x01)
-        tty_input(&console_tty, (char)inb(COM1));
+    port_input(0);
+    port_input(2);
 }
