@@ -101,7 +101,16 @@ struct inode {
     struct inode *(*magic)(struct inode *link);
     int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
     int heap;                   /* a block of its own (ramfs, ext2), freed when nothing reaches it */
+    uint8_t memfd;              /* made by memfd_create: it can carry seals */
+    uint32_t seals;             /* F_SEAL_*: what may no longer be done to it */
 };
+
+#define F_SEAL_SEAL         0x01        /* no more seals */
+#define F_SEAL_SHRINK       0x02
+#define F_SEAL_GROW         0x04
+#define F_SEAL_WRITE        0x08
+#define F_SEAL_FUTURE_WRITE 0x10        /* no new writes; mappings made before go on */
+#define F_SEAL_EXEC         0x20        /* its mode's x bits stay as they are */
 
 struct dentry {
     char *name;

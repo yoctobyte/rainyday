@@ -718,6 +718,14 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
     return -1;
 }
 
+/* /proc/sys/kernel/overflowuid, overflowgid: the id a uid or gid
+   with no mapping shows as (65534, as Linux; bwrap reads them) */
+static long gen_overflow(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "65534\n");
+}
+
 static long gen_cap_last_cap(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -883,6 +891,8 @@ void procfs_init(void)
     fs_create(fs_ipath(mount_procroot()), "sys", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/kernel", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/cap_last_cap", S_IFREG | 0444, gen_cap_last_cap, 0);
+    mkgen("sys/kernel/overflowuid", S_IFREG | 0444, gen_overflow, 0);
+    mkgen("sys/kernel/overflowgid", S_IFREG | 0444, gen_overflow, 0);
     fs_create(fs_ipath(mount_procroot()), "sys/kernel/random", S_IFDIR | 0555, &ip);
     mkgen("sys/kernel/random/boot_id", S_IFREG | 0444, gen_random, 0);
     mkgen("sys/kernel/random/uuid", S_IFREG | 0444, gen_random, 1);

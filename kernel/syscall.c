@@ -944,6 +944,20 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
            as on Linux, so this reaches all of them */
         f->flags = (f->flags & ~(O_APPEND | O_NONBLOCK)) | ((int)arg & (O_APPEND | O_NONBLOCK));
         return 0;
+    case 1033:                          /* F_ADD_SEALS: a memfd's */
+    case 1034: {                        /* F_GET_SEALS */
+        struct inode *ip = f->kind == FILE_INODE ? f->inode : 0;
+        if (!ip || !ip->memfd)
+            return -EINVAL;
+        if (cmd == 1034)
+            return ip->seals;
+        if (arg & ~(uint64_t)0x3f)
+            return -EINVAL;
+        if ((f->flags & O_ACCMODE) == 0 || (ip->seals & F_SEAL_SEAL))
+            return -EPERM;
+        ip->seals |= (uint32_t)arg;
+        return 0;
+    }
     case 5: case 6: case 7:             /* F_GETLK, F_SETLK, F_SETLKW */
     case 36: case 37: case 38:          /* F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW */
         return lock_fcntl(f, cmd, arg);
@@ -1062,6 +1076,9 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             return -EACCES;
         if (ip && (prot & PROT_EXEC) && (mount_flags(f->mnt) & MNT_NOEXEC))
             return -EPERM;              /* code from a noexec mount */
+        if (ip && (flags & MAP_SHARED) && (prot & PROT_WRITE) &&
+            (ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)))
+            return -EPERM;              /* a sealed memfd */
     }
     if (flags & MAP_HUGETLB)
         return map_huge(addr, len, prot, flags, ip);
@@ -2369,6 +2386,10 @@ static long sys_memfd_create(unsigned long uname, unsigned flags)
     struct inode *ip = fs_anon_file((flags & MFD_NOEXEC_SEAL) ? 0666 : 0777, full);
     if (!ip)
         return -ENOMEM;
+    ip->memfd = 1;                  /* seals only when asked for (as Linux) */
+    ip->seals = (flags & MFD_ALLOW_SEALING) ? 0 : F_SEAL_SEAL;
+    if (flags & MFD_NOEXEC_SEAL)
+        ip->seals |= F_SEAL_EXEC;
     ip->uid = current->euid;
     ip->gid = current->egid;
     struct file *f = file_open_inode(ip, O_RDWR);
@@ -3554,6 +3575,10 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
                 FALLOC_FL_WRITE_ZEROES))
         return -EOPNOTSUPP;
     uint64_t end = (uint64_t)off + (uint64_t)len;
+    if ((ip->seals & F_SEAL_GROW) && !keep && end > ip->size)
+        return -EPERM;
+    if ((ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) && (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)))
+        return -EPERM;
     int r = 0;
     file_kill_privs(ip, 0);
     if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))

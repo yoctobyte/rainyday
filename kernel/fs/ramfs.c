@@ -532,6 +532,10 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
         return ip->ops->write(ip, off, buf, n);
     if (ip->rw)
         return ip->rw(ip, off, (void *)buf, n, 1);
+    if (ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
+        return -EPERM;
+    if ((ip->seals & F_SEAL_GROW) && off + n > ip->size)
+        return -EPERM;
     if (n == 0)
         return 0;
     if (unrom(ip) < 0 || fs_ensure_pages(ip, PAGE_ROUND_UP(off + n) / PAGE_SIZE) < 0)
@@ -561,6 +565,8 @@ int fs_truncate(struct inode *ip, uint64_t size)
 {
     if (ip->ops)
         return ip->ops->truncate(ip, size);
+    if (((ip->seals & F_SEAL_SHRINK) && size < ip->size) || ((ip->seals & F_SEAL_GROW) && size > ip->size))
+        return -EPERM;
     if (unrom(ip) < 0)
         return -ENOMEM;
     uint64_t keep = PAGE_ROUND_UP(size) / PAGE_SIZE;

@@ -49,6 +49,7 @@ struct fb_fix_screeninfo {
 };
 
 static uint8_t *mem;                    /* mapped on first use */
+static uint16_t cmap[4][256];           /* FBIOPUTCMAP's colour map: red, green, blue, transp */
 
 int fb_present(void)
 {
@@ -134,9 +135,27 @@ long fb_ioctl(uint64_t req, unsigned long arg)
         return 0;
     case FBIOBLANK:
         return 0;
-    case FBIOGETCMAP:
-    case FBIOPUTCMAP:
-        return -EINVAL;                 /* true colour: no colour map */
+    case FBIOGETCMAP:                   /* true colour: the map is kept, as Linux's */
+    case FBIOPUTCMAP: {                 /* pseudo-palette, and changes nothing drawn */
+        struct { uint32_t start, len; uint64_t r, g, b, t; } c;    /* struct fb_cmap */
+        if (!uvm_range_ok(current, arg, sizeof c))
+            return -EFAULT;
+        memcpy(&c, (void *)arg, sizeof c);
+        if (c.start >= 256 || c.len > 256 - c.start)
+            return -EINVAL;
+        uint64_t col[4] = { c.r, c.g, c.b, c.t };
+        for (int k = 0; k < 4; k++) {
+            if (!col[k])                /* (transp may be left out) */
+                continue;
+            if (!uvm_range_ok(current, col[k], (uint64_t)c.len * 2))
+                return -EFAULT;
+            if (req == FBIOPUTCMAP)
+                memcpy(&cmap[k][c.start], (void *)col[k], (size_t)c.len * 2);
+            else
+                memcpy((void *)col[k], &cmap[k][c.start], (size_t)c.len * 2);
+        }
+        return 0;
+    }
     }
     return -ENOTTY;
 }
