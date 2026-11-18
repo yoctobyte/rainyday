@@ -1,4 +1,4 @@
-/* Nilix: where mmap puts a mapping (no address asked for): the highest gap
+/* Rainyday: where mmap puts a mapping (no address asked for): the highest gap
    that fits, below the mmap base, never over another mapping. Many
    mappings of 1-4 pages, every third unmapped, more made: each page keeps
    the mark written into it (nothing was mapped over it). A hole cut in

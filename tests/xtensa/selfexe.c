@@ -1,4 +1,4 @@
-/* Nilix on the ESP32-S3 (ticket 0014): BusyBox NOMMU's re-exec. hush runs
+/* Rainyday on the ESP32-S3 (ticket 0014): BusyBox NOMMU's re-exec. hush runs
    subshells and backgrounded pipelines by vfork + execve("/proc/self/exe")
    (CONFIG_BUSYBOX_EXEC_PATH): the child, sharing the parent's memory,
    execs the program it is running. Run once without arguments, it does

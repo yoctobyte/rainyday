@@ -1,6 +1,6 @@
-/* Nilix: the screen console's font (dev/font.c). */
-#ifndef NILIX_FONT_H
-#define NILIX_FONT_H
+/* Rainyday: the screen console's font (dev/font.c). */
+#ifndef RAINYDAY_FONT_H
+#define RAINYDAY_FONT_H
 #include <stdint.h>
 
 #define FONT_W 5

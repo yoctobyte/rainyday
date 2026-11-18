@@ -1,4 +1,4 @@
-/* Nilix: splice, tee and vmsplice. File to pipe and back with offsets,
+/* Rainyday: splice, tee and vmsplice. File to pipe and back with offsets,
    pipe to pipe, tee keeping the source, vmsplice in and out, nonblocking,
    and the errors. Prints "splicetest: ok".   splicetest [DIR] */
 #define _GNU_SOURCE

@@ -1,4 +1,4 @@
-/* Nilix: SO_PEERPIDFD gives the peer of a unix socket as a pidfd (a new
+/* Rainyday: SO_PEERPIDFD gives the peer of a unix socket as a pidfd (a new
    descriptor, never 0 while 0 is taken; it signals the peer), and an
    option without an answer here (SO_PEERSEC) fails with ENOPROTOOPT
    rather than "0, success". zbus (glycin, GTK's image loading) takes the

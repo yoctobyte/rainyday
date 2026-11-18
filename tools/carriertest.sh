@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The link of a card, as Linux shows it: the cable pulled (QEMU's set_link
 # off) and put back while the system runs. The card's driver says so
-# (e1000: its link interrupt) and Nilix shows it as the carrier, apart
+# (e1000: its link interrupt) and Rainyday shows it as the carrier, apart
 # from whether the interface is up: /sys/class/net/eth0/carrier and
 # operstate, ip link's LOWER_UP and NO-CARRIER; nothing is sent without
 # it, and all works again once it is back.
@@ -10,7 +10,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-carrier.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-carrier.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 cat > "$work/run.sh" <<'EOF'
 #!/bin/sh

@@ -1,15 +1,15 @@
 #!/bin/sh
-# nilix-hwreport: what Nilix found on this machine and what it drives, as
+# rainyday-hwreport: what Rainyday found on this machine and what it drives, as
 # one text report (to send back, so that a machine's missing drivers can be
 # written). Reads only; changes nothing.
-#   nilix-hwreport            to the screen
-#   nilix-hwreport FILE       into FILE too (e.g. on a mounted USB stick)
+#   rainyday-hwreport            to the screen
+#   rainyday-hwreport FILE       into FILE too (e.g. on a mounted USB stick)
 # Each PCI function is listed with the driver that took it: a kernel driver
 # (ahci, nvme, e1000, virtio-pci), vfio-pci (kept for a userland driver:
 # usbhid for USB), or none: "(no driver)". Those are what is missing.
 
 report() {
-  echo "== nilix-hwreport $(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  echo "== rainyday-hwreport $(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
   echo "== system"
   uname -a
   grep -m1 "model name" /proc/cpuinfo
@@ -56,7 +56,7 @@ report() {
 
 if [ -n "${1:-}" ]; then
   report 2>&1 | tee "$1"
-  echo "nilix-hwreport: written to $1"
+  echo "rainyday-hwreport: written to $1"
 else
   report 2>&1
 fi

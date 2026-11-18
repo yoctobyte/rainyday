@@ -1,4 +1,4 @@
-/* Nilix: program loading without an MMU (tickets 0005, 0014). A program is
+/* Rainyday: program loading without an MMU (tickets 0005, 0014). A program is
  * a 32-bit position-independent ELF executable (ET_DYN: gcc -fPIE -pie,
  * no dynamic linker) whose relocations are all relative. It is copied
  * into one block of RAM, its relative relocations are applied at the

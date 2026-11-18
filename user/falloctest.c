@@ -1,4 +1,4 @@
-/* Nilix: fallocate's modes and MADV_REMOVE, in the directory given (or
+/* Rainyday: fallocate's modes and MADV_REMOVE, in the directory given (or
    /tmp). A punched hole reads as zeros and its blocks go; the data around
    it stays, at block and page edges and inside one block; many holes in a
    big file (many extents on ext4); ZERO_RANGE where the filesystem has it;

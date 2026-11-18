@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nilix device-gate check: an NVMe disk kept for the gate (vfio-pci.ids=
+# Rainyday device-gate check: an NVMe disk kept for the gate (vfio-pci.ids=
 # 1b36:0010), driven from user space by user/vfiotest (and, with LIB=1,
 # by drivers/build/vfiodev_test through the drivers' library too).
 #   tools/vfiotest.sh KERNEL.elf [BUSYBOX]
@@ -11,8 +11,8 @@
 #   KEEP=1     keep the work directory (console log in it)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$(realpath "$1") bb=${2:-$HOME/nilix-payload/busybox}
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-vfio.XXXXXX")
+kernel=$(realpath "$1") bb=${2:-$HOME/rainyday-payload/busybox}
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-vfio.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -static -o "$work/vfiotest" "$here/../user/vfiotest.c" 2>/dev/null || exit 1
 extra=("bin/vfiotest=$work/vfiotest")
@@ -25,7 +25,7 @@ if [[ -n ${LIB:-} ]]; then
 fi
 printf 'echo VFIO-DONE\n' >> "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "${extra[@]}" >/dev/null
-truncate -s 1M "$work/gate.img" && printf 'NILIX-VFIO-TEST' | dd of="$work/gate.img" conv=notrunc status=none
+truncate -s 1M "$work/gate.img" && printf 'RAINYDAY-VFIO-TEST' | dd of="$work/gate.img" conv=notrunc status=none
 machine=()
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35 -device intel-iommu,intremap=off)
 [[ ${IOMMU:-} == ir ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)

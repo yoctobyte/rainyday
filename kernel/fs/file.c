@@ -1,4 +1,4 @@
-/* Nilix: open files. Shared by descriptors (dup, fork). */
+/* Rainyday: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
 #include "../proc.h"
 #include "../tty.h"

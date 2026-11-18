@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pxx compiles itself on Nilix, and the result must equal the same compile on
+# pxx compiles itself on Rainyday, and the result must equal the same compile on
 # the host, byte for byte.
 #
 #   tools/selfhost.sh KERNEL.elf
@@ -9,7 +9,7 @@
 # runs   cd /pxx; ./compiler/pascal26 compiler/compiler.pas /tmp/p2
 # and at shutdown sends /tmp/p2 out of the second serial line.
 #   PXX_TREE   the pxx checkout (default ~/pxx)
-#   PXX_BIN    the compiler that runs on Nilix (default $PXX_TREE/compiler/pascal26)
+#   PXX_BIN    the compiler that runs on Rainyday (default $PXX_TREE/compiler/pascal26)
 #   MEM        guest memory (default 3G; pxx peaks near 0.8 GB, plus the ramfs)
 set -euo pipefail
 kernel=${1:?usage: selfhost.sh KERNEL.elf}
@@ -18,7 +18,7 @@ PXX_TREE=${PXX_TREE:-$HOME/pxx}
 PXX_BIN=${PXX_BIN:-$PXX_TREE/compiler/pascal26}
 MEM=${MEM:-3G}
 QEMU=${QEMU:-qemu-system-x86_64}
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-selfhost.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-selfhost.XXXXXX")
 # the work dir goes when the run ends; KEEP=1 keeps it, to look at afterwards
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 
@@ -53,7 +53,7 @@ host=$(sha256sum < "$work/p2-host" | cut -d' ' -f1)
 echo "selfhost: guest p2 $guest ($(stat -c %s "$work/p2") bytes)"
 echo "selfhost: host  p2 $host ($(stat -c %s "$work/p2-host") bytes)"
 if [[ $guest == "$host" ]]; then
-  echo "selfhost: PASS, pxx compiled itself on Nilix, identical to the host build"
+  echo "selfhost: PASS, pxx compiled itself on Rainyday, identical to the host build"
 else
   echo "selfhost: FAIL, the outputs differ"
   exit 1

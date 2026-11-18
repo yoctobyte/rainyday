@@ -1,10 +1,10 @@
-# Nilix userland drivers; the programs land in build/ (gcc) or build-pxx/.
+# Rainyday userland drivers; the programs land in build/ (gcc) or build-pxx/.
 #   make                         with gcc (CC=...: another)
 #   make PXX=.../pascal26        with pxx alone (its own C library and linker)
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra
-# Nilix's own <linux/vfio.h>, uinput.h, seccomp.h, audit.h (the system's
-# interface as Nilix implements it), before the C library's
+# Rainyday's own <linux/vfio.h>, uinput.h, seccomp.h, audit.h (the system's
+# interface as Rainyday implements it), before the C library's
 UAPI := -I../include/uapi
 LDFLAGS ?= -static -pthread
 

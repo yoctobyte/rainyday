@@ -1,9 +1,9 @@
-/* Nilix: networking. Ethernet interfaces (eth0, eth1, ...: one per card a
+/* Rainyday: networking. Ethernet interfaces (eth0, eth1, ...: one per card a
    driver found), IPv4 with ARP, ICMP echo, UDP and TCP, and BSD sockets on
    top. Packets are handled in the receive interrupt; the kernel runs with
    interrupts off, so there is no locking. */
-#ifndef NILIX_NET_H
-#define NILIX_NET_H
+#ifndef RAINYDAY_NET_H
+#define RAINYDAY_NET_H
 
 #include <stdint.h>
 #include "config.h"

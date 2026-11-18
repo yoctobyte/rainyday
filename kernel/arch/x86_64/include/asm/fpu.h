@@ -1,8 +1,8 @@
-/* Nilix x86-64: the x87/SSE/AVX state of a process (fpu.c). With XSAVE,
+/* Rainyday x86-64: the x87/SSE/AVX state of a process (fpu.c). With XSAVE,
    the area is XSAVE's standard form, fpu_size bytes, 64-aligned; without,
    FXSAVE's 512 bytes. */
-#ifndef NILIX_ASM_FPU_H
-#define NILIX_ASM_FPU_H
+#ifndef RAINYDAY_ASM_FPU_H
+#define RAINYDAY_ASM_FPU_H
 #include <stdint.h>
 
 extern uint32_t fpu_size;               /* the area's size */

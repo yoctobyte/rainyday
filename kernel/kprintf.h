@@ -1,7 +1,7 @@
-/* Nilix: kernel printf to the console. %c %s %d %i %u %x %X %p %%, with the
+/* Rainyday: kernel printf to the console. %c %s %d %i %u %x %X %p %%, with the
    l/ll length, '-' (left, for %s), '#' (0x prefix), '0' padding and a field width. */
-#ifndef NILIX_KPRINTF_H
-#define NILIX_KPRINTF_H
+#ifndef RAINYDAY_KPRINTF_H
+#define RAINYDAY_KPRINTF_H
 
 #include <stdarg.h>
 #include <stddef.h>

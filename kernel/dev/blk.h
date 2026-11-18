@@ -1,7 +1,7 @@
-/* Nilix: block devices (blk.c), the virtio disks (virtio_blk.c), the
+/* Rainyday: block devices (blk.c), the virtio disks (virtio_blk.c), the
    block cache (bcache.c) and a block device as a file (blkdev.c). */
-#ifndef NILIX_BLK_H
-#define NILIX_BLK_H
+#ifndef RAINYDAY_BLK_H
+#define RAINYDAY_BLK_H
 
 #include <stdint.h>
 #include "config.h"

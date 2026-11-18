@@ -1,4 +1,4 @@
-/* Nilix: terminals. A small line discipline shared by the serial console
+/* Rainyday: terminals. A small line discipline shared by the serial console
    and by pseudo-terminals: canonical mode (erase, kill, word erase, end of
    file) or raw, echo, CR/NL mapping, the signal keys for the foreground
    process group, and output processing (ONLCR). A pty pair is a master file
@@ -214,7 +214,7 @@ int tty_switch(int n)
     return vt_complete(n);
 }
 
-/* nilix.console=screen:1,ttyS0:1,ttyS1:2 (the rest as they are) */
+/* rainyday.console=screen:1,ttyS0:1,ttyS1:2 (the rest as they are) */
 int console_param(const char *s)
 {
     while (*s) {

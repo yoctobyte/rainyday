@@ -1,4 +1,4 @@
-/* Nilix: AF_UNIX sockets. Stream sockets carry bytes through a ring in the
+/* Rainyday: AF_UNIX sockets. Stream sockets carry bytes through a ring in the
    receiving socket; datagram and seqpacket sockets carry whole messages
    through its datagram queue. Names live in the filesystem (a socket
    inode) or, starting with a NUL byte, in the abstract namespace. */

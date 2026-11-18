@@ -1,4 +1,4 @@
-/* Nilix: NVMe disks (VMware's default disk for new machines, offered by
+/* Rainyday: NVMe disks (VMware's default disk for new machines, offered by
    VirtualBox, QEMU's -device nvme), written from the NVM Express Base
    Specification 1.4. The controller's registers are memory mapped (BAR 0);
    it is driven through an admin queue pair and one I/O queue pair, one
@@ -168,7 +168,7 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     uint64_t until = clock_ns() + c->timeout_ms * 1000000;
     while (!cq_ready(q)) {
         if (clock_ns() > until) {
-            kprintf("nilix: nvme at %d:%d.%d: command %#x timed out\n", c->bus, c->dev, c->fn,
+            kprintf("rainyday: nvme at %d:%d.%d: command %#x timed out\n", c->bus, c->dev, c->fn,
                     e->cdw0 & 0xFF);
             return -EIO;
         }
@@ -185,7 +185,7 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
     wr(c, DOORBELLS + (2 * q->qid + 1) * (int)c->dstrd, q->cq_head);
     uint16_t status = done.status >> 1;
     if (status) {
-        kprintf("nilix: nvme at %d:%d.%d: command %#x failed (status %#x)\n", c->bus, c->dev, c->fn,
+        kprintf("rainyday: nvme at %d:%d.%d: command %#x failed (status %#x)\n", c->bus, c->dev, c->fn,
                 e->cdw0 & 0xFF, status);
         return -EIO;
     }
@@ -288,14 +288,14 @@ static void namespaces(struct ctrl *c, int ci)
         char name[16];
         ksnprintf(name, sizeof name, "nvme%dn%u", ci, ids[i]);
         if (lbads != 9 || ms) {
-            kprintf("nilix: nvme %s: blocks of %u bytes (+%u): left alone\n", name, 1u << lbads, ms);
+            kprintf("rainyday: nvme %s: blocks of %u bytes (+%u): left alone\n", name, 1u << lbads, ms);
             continue;
         }
         nss[nns].c = c;
         nss[nns].nsid = ids[i];
         if (!blk_add(name, DEV(NVME_MAJOR, nns * NVME_MINORS), nsze, 0, ns_rw, &nss[nns]))
             continue;
-        kprintf("nilix: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
+        kprintf("rainyday: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
         nns++;
     }
 }
@@ -320,7 +320,7 @@ static void controller(struct pci_dev *d)
         c->timeout_ms = 500;
     uint32_t mqes = (uint32_t)(cap & 0xFFFF) + 1;
     if (!((cap >> 37) & 1) || ((cap >> 48) & 0xF) != 0 || mqes < QSIZE) {
-        kprintf("nilix: nvme at %d:%d.%d: no NVM command set, 4 KiB pages or %d-entry queues\n",
+        kprintf("rainyday: nvme at %d:%d.%d: no NVM command set, 4 KiB pages or %d-entry queues\n",
                 d->bus, d->dev, d->fn, QSIZE);
         return;
     }
@@ -368,11 +368,11 @@ static void controller(struct pci_dev *d)
         return;
     c->pin = how == 0;
     c->irq = 1;
-    kprintf("nilix: nvme at %d:%d.%d: NVMe %u.%u, %s\n", d->bus, d->dev, d->fn, rd(c, R_VS) >> 16,
+    kprintf("rainyday: nvme at %d:%d.%d: NVMe %u.%u, %s\n", d->bus, d->dev, d->fn, rd(c, R_VS) >> 16,
             (rd(c, R_VS) >> 8) & 0xFF, how == 2 ? "MSI-X" : how ? "MSI" : "its interrupt line");
     return;
 dead:
-    kprintf("nilix: nvme at %d:%d.%d: no answer (status %#x)\n", d->bus, d->dev, d->fn, rd(c, R_CSTS));
+    kprintf("rainyday: nvme at %d:%d.%d: no answer (status %#x)\n", d->bus, d->dev, d->fn, rd(c, R_CSTS));
 }
 
 /* every NVMe controller (class 01, subclass 08, interface 02) */

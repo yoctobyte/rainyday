@@ -1,4 +1,4 @@
-/* Nilix Xtensa: a signal handler's frame, Linux's layout (arch/xtensa:
+/* Rainyday Xtensa: a signal handler's frame, Linux's layout (arch/xtensa:
    struct rt_sigframe, the parts a program reads): a siginfo, then a
    ucontext with the interrupted window's registers and the signal mask.
    The handler is entered as if called with call4 from the interrupted
@@ -50,7 +50,7 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     uint32_t top = (uint32_t)sp - 16;   /* (the caller's save area stays) */
     uint32_t fsp = (top - sizeof(struct rt_sigframe)) & ~15u;
     if (!uvm_range_ok(p, fsp, sp - fsp)) {
-        kprintf("nilix: pid %d: no stack for signal %d\n", p->pid, sig);
+        kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
         proc_kill_self(SIGSEGV);
     }
     struct rt_sigframe *f = (struct rt_sigframe *)(unsigned long)fsp;

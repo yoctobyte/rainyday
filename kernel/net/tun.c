@@ -1,4 +1,4 @@
-/* Nilix: /dev/net/tun (major 10, minor 200), Linux's way for a process to
+/* Rainyday: /dev/net/tun (major 10, minor 200), Linux's way for a process to
    be a network interface. Each open file becomes one interface by
    TUNSETIFF: a TAP (IFF_TAP: Ethernet frames, with a MAC of its own) or a
    TUN (IFF_TUN: bare IPv4 packets, no link layer). What the stack sends

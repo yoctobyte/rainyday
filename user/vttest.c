@@ -1,10 +1,10 @@
-/* Nilix: consoles (virtual terminals). /dev/tty2 and /dev/tty3 are
+/* Rainyday: consoles (virtual terminals). /dev/tty2 and /dev/tty3 are
    terminals of their own: a session on each, their own foreground group;
    what a display server sets on one (KDSETMODE, KDSKBMODE, VT_SETMODE) stays
    with it and is undone when its last file closes. VT_OPENQRY names a free
    one, VT_GETSTATE the shown one and the open ones. A second serial port
    (QEMU: a second -serial) is on no console until moved there through
-   /sys/class/tty/ttyS1/nilix_console; then what console 3 writes goes out
+   /sys/class/tty/ttyS1/rainyday_console; then what console 3 writes goes out
    on it (the test writes VTTEST-ON-TTYS1; vttest.sh looks for it).
    Prints "vttest: ok". */
 #define _GNU_SOURCE
@@ -100,13 +100,13 @@ int main(void)
         return fail("mount sysfs");
     if (access("/dev/ttyS1", F_OK) == 0) {
         char buf[16] = "";
-        FILE *f = fopen("/sys/class/tty/ttyS1/nilix_console", "r");
+        FILE *f = fopen("/sys/class/tty/ttyS1/rainyday_console", "r");
         if (!f || !fgets(buf, sizeof buf, f) || strcmp(buf, "0\n") != 0)
             return fail("ttyS1 on a console from the start");
         fclose(f);
         if (open("/dev/ttyS1", O_RDWR | O_NOCTTY) >= 0 || errno != ENXIO)
             return fail("ttyS1 on no console: open not ENXIO");
-        if (write_file("/sys/class/tty/ttyS1/nilix_console", "3\n") < 0)
+        if (write_file("/sys/class/tty/ttyS1/rainyday_console", "3\n") < 0)
             return fail("moving ttyS1 to console 3");
         if (write(b, "VTTEST-ON-TTYS1\n", 16) != 16)
             return fail("writing on tty3");
@@ -115,7 +115,7 @@ int main(void)
         if (s1 < 0)
             return fail("open ttyS1 once on console 3");
         close(s1);
-        if (write_file("/sys/class/tty/ttyS1/nilix_console", "0\n") < 0)
+        if (write_file("/sys/class/tty/ttyS1/rainyday_console", "0\n") < 0)
             return fail("taking ttyS1 off again");
         printf("vttest: ttyS1 moved to console 3 and back\n");
     }

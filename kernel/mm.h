@@ -1,7 +1,7 @@
-/* Nilix: physical frames, the kernel's own pages, device registers. The
+/* Rainyday: physical frames, the kernel's own pages, device registers. The
    page tables are the MMU unit's (mm/vm.h). */
-#ifndef NILIX_MM_H
-#define NILIX_MM_H
+#ifndef RAINYDAY_MM_H
+#define RAINYDAY_MM_H
 
 #include <stdint.h>
 #include "asm/layout.h"

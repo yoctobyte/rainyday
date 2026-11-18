@@ -1,20 +1,20 @@
-Nilix
-Copyright 2026 the Nilix authors
+Rainyday
+Copyright 2026 the Rainyday authors
 
 Licensed under the MIT License (see LICENSE); Apache-2.0 until
 2026-11-17. One part keeps its own licence: see ESP-IDF below.
 
-Nilix was written with the Ginux kernel as a reference
+Rainyday was written with the Ginux kernel as a reference
 (https://github.com/gmkurtzer/ginux, tag bootable-kernel-final),
-Copyright 2026 Ginux contributors, Apache License 2.0. Nilix is an
+Copyright 2026 Ginux contributors, Apache License 2.0. Rainyday is an
 independent implementation in C, not a translation of Ginux's Rust code,
 but it was not written clean-room: see PROVENANCE.md. Any code or tables
 derived from Ginux will be marked as such where they appear.
 
 The prototype/ directory documents experiments on Ginux (the Gibix
-prototype). Its scripts and notes are the Nilix authors' own.
+prototype). Its scripts and notes are the Rainyday authors' own.
 
-NetBSD. Nilix's network driver process, rumpnic (drivers/rumpnic), runs
+NetBSD. Rainyday's network driver process, rumpnic (drivers/rumpnic), runs
 NetBSD's own drivers unmodified: wm, pcn, re, rge and igc, with NetBSD's
 network stack around them, through the rump kernel ("anykernel")
 architecture by Antti Kantee and the NetBSD Project. The NetBSD sources
@@ -49,8 +49,8 @@ components/esp_psram/esp32s3/esp_psram_impl_octal.c,
 Copyright 2019-2025 Espressif Systems (Shanghai) CO LTD, licensed under
 the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). That part stays under the
-Apache License 2.0; the rest of Nilix is MIT.
+Apache License 2.0; the rest of Rainyday is MIT.
 
-Third-party software that Nilix runs (BusyBox, Alpine Linux and its
+Third-party software that Rainyday runs (BusyBox, Alpine Linux and its
 packages, and the like) is not part of this repository; it is fetched or
 built separately and stays under its own licence.

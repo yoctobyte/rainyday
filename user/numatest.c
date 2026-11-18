@@ -1,4 +1,4 @@
-/* Nilix: the NUMA policy calls on a machine of one node (as is the host
+/* Rainyday: the NUMA policy calls on a machine of one node (as is the host
    this is checked on): set_mempolicy and get_mempolicy, mbind and the
    policy of a range, the masks cut to node 0, migrate_pages, move_pages,
    set_mempolicy_home_node; /sys/devices/system/node. Prints

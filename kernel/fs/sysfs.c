@@ -1,4 +1,4 @@
-/* Nilix: sysfs, /sys. The devices there are, as Linux lays them out:
+/* Rainyday: sysfs, /sys. The devices there are, as Linux lays them out:
    each under /sys/devices/virtual/<class>/<name> with its "dev" and
    "uevent" (what mdev -s reads to make /dev), and links to it from
    /sys/class/<class>, /sys/block and /sys/dev/{block,char}/MAJ:MIN; the
@@ -474,7 +474,7 @@ static long gen_active(struct inode *ip, char *buf, size_t n)
     return c ? ksnprintf(buf, n, "tty%d\n", c) : ksnprintf(buf, n, "\n");
 }
 
-/* /sys/class/tty/ttySk/nilix_console: the console serial port k is on
+/* /sys/class/tty/ttySk/rainyday_console: the console serial port k is on
    (0: none); written, the port moves there (root) */
 static long serial_console(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -626,7 +626,7 @@ void sysfs_init(void)
             char name[8], path[64];
             ksnprintf(name, sizeof name, "ttyS%d", k);
             device("tty", name, 0, DEV(4, 64 + k), 0);
-            ksnprintf(path, sizeof path, "devices/virtual/tty/%s/nilix_console", name);
+            ksnprintf(path, sizeof path, "devices/virtual/tty/%s/rainyday_console", name);
             rw_file(path, 0644, serial_console, k);
         }
     device("rtc", "rtc0", 0, DEV_RTC, 0);
@@ -645,7 +645,7 @@ void sysfs_init(void)
         device_in("devices/platform/simple-framebuffer.0", "graphics", "fb0", 0, DEV_FB0, 0);
         mklink(FB0 "/device", "../../../simple-framebuffer.0");
         mklink(FB0 "/subsystem", "../../../../../class/graphics");
-        text(FB0 "/name", "nilixfb\n");
+        text(FB0 "/name", "rainydayfb\n");
         text(FB0 "/virtual_size", "%u,%u\n", boot.fb_width, boot.fb_height);
         text(FB0 "/bits_per_pixel", "%u\n", (unsigned)boot.fb_bpp);
         text(FB0 "/stride", "%u\n", boot.fb_pitch);

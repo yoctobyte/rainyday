@@ -1,6 +1,6 @@
-/* Nilix x86-64: the time-stamp counter, the clock's fine part. */
-#ifndef NILIX_ARCH_X86_64_TSC_H
-#define NILIX_ARCH_X86_64_TSC_H
+/* Rainyday x86-64: the time-stamp counter, the clock's fine part. */
+#ifndef RAINYDAY_ARCH_X86_64_TSC_H
+#define RAINYDAY_ARCH_X86_64_TSC_H
 
 #include <stdint.h>
 #include "asm/clock.h"

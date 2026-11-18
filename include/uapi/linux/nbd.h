@@ -1,12 +1,12 @@
-/* Nilix uapi: <linux/nbd.h>, network block devices (kernel/dev/nbd.c): a
+/* Rainyday uapi: <linux/nbd.h>, network block devices (kernel/dev/nbd.c): a
    disk whose sectors a process serves over a socket. Its server hands the
    kernel one end (NBD_SET_SOCK), sets the size, then sits in NBD_DO_IT
    until the device is let go; the kernel sends requests down the socket
    and the server answers each. Numbers and layouts are Linux's (facts of
-   its ABI, see PROVENANCE.md); the words are ours. Only what Nilix
+   its ABI, see PROVENANCE.md); the words are ours. Only what Rainyday
    implements is defined. All fields on the wire are big-endian. */
-#ifndef NILIX_UAPI_LINUX_NBD_H
-#define NILIX_UAPI_LINUX_NBD_H
+#ifndef RAINYDAY_UAPI_LINUX_NBD_H
+#define RAINYDAY_UAPI_LINUX_NBD_H
 
 #include <linux/types.h>
 #include <sys/ioctl.h>                  /* _IO */

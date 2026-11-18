@@ -1,4 +1,4 @@
-/* Nilix x86-64: the PS/2 keyboard and mouse (the i8042 controller's two
+/* Rainyday x86-64: the PS/2 keyboard and mouse (the i8042 controller's two
    ports). The keyboard types into the console: the controller translates
    to scan code set 1; the layout is US. Keys become the bytes a Linux
    console sends: DEL for backspace, ESC [ A for up, ESC [ 3 ~ for delete,

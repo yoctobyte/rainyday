@@ -1,4 +1,4 @@
-/* Nilix: ptrace. TRACEME and the exec SIGTRAP, PEEK/POKE, GETREGS/SETREGS,
+/* Rainyday: ptrace. TRACEME and the exec SIGTRAP, PEEK/POKE, GETREGS/SETREGS,
    syscall stops with TRACESYSGOOD (one skipped, its result set), the
    syscall info, single steps, a breakpoint (int3), signal-delivery-stops
    (a signal suppressed, another substituted), SEIZE with fork and exit

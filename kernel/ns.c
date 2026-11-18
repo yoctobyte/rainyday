@@ -93,7 +93,7 @@ static void first_setup(void)
     done = 1;
     for (int k = 0; k < NS_KINDS; k++)
         ns_setup(&first[k], k, kinds[k].inum);
-    memcpy(first[NS_UTS].uts.host, "nilix", 6);
+    memcpy(first[NS_UTS].uts.host, "rainyday", 9);
     memcpy(first[NS_UTS].uts.domain, "(none)", 7);
 }
 

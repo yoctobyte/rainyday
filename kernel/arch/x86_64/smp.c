@@ -1,4 +1,4 @@
-/* Nilix x86-64: starting the other CPUs, the big kernel lock, and keeping
+/* Rainyday x86-64: starting the other CPUs, the big kernel lock, and keeping
    their TLBs right when page tables change. */
 #include <stdint.h>
 #include "asm/smp.h"
@@ -177,7 +177,7 @@ void smp_start(void)
     if (!apic_active() || acpi.ncpu < 2)
         return;
     if (!boot_ram(TRAMP, PAGE_SIZE)) {
-        kprintf("nilix: page %#x is not free RAM: the other CPUs stay off\n", TRAMP);
+        kprintf("rainyday: page %#x is not free RAM: the other CPUs stay off\n", TRAMP);
         return;
     }
     /* the trampoline's page tables: the kernel's, and the first GiB where
@@ -211,12 +211,12 @@ void smp_start(void)
             __asm__ volatile ("pause" : : : "memory");
         bkl_lock();
         if (!cpus[next].online) {
-            kprintf("nilix: CPU with APIC id %u did not start\n", id);
+            kprintf("rainyday: CPU with APIC id %u did not start\n", id);
             continue;                   /* (its stack stays: it may yet run on it) */
         }
         next++;
     }
     ((uint64_t *)P2V(pml4))[0] = 0;
     frame_free(pml4);
-    kprintf("nilix: %d CPU%s online\n", ncpu, ncpu == 1 ? "" : "s");
+    kprintf("rainyday: %d CPU%s online\n", ncpu, ncpu == 1 ? "" : "s");
 }

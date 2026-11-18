@@ -1,7 +1,7 @@
-/* Nilix: PCI devices (dev/pci.c; configuration-space access and MSI
+/* Rainyday: PCI devices (dev/pci.c; configuration-space access and MSI
    messages per arch, asm/pci.h). */
-#ifndef NILIX_DEV_PCI_H
-#define NILIX_DEV_PCI_H
+#ifndef RAINYDAY_DEV_PCI_H
+#define RAINYDAY_DEV_PCI_H
 
 #include <stdint.h>
 #include "config.h"

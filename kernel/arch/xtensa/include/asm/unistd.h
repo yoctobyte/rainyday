@@ -1,9 +1,9 @@
-/* Nilix Xtensa: the system call numbers, Linux's Xtensa ABI (its
+/* Rainyday Xtensa: the system call numbers, Linux's Xtensa ABI (its
    syscall.tbl). The calls x86-64 has and Xtensa does not get numbers past
    32 bits, which no program can ask for (a2 is 32 bits wide): their
    cases in the dispatcher never match. */
-#ifndef NILIX_ASM_UNISTD_H
-#define NILIX_ASM_UNISTD_H
+#ifndef RAINYDAY_ASM_UNISTD_H
+#define RAINYDAY_ASM_UNISTD_H
 
 #define __NR_spill                    0
 #define __NR_xtensa                   1

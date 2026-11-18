@@ -1,5 +1,5 @@
 /* confine: see confine.h. Linux's interfaces (setuid, prctl, seccomp), as
-   Nilix implements them. */
+   Rainyday implements them. */
 #include "confine.h"
 #include <errno.h>
 #include <grp.h>

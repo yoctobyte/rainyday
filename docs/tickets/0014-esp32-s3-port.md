@@ -2,11 +2,11 @@
 
 State: in progress (stages 1-2 done; the first program runs in QEMU)
 
-Nilix boots on an ESP32-S3: first in Espressif's QEMU, later on a board.
+Rainyday boots on an ESP32-S3: first in Espressif's QEMU, later on a board.
 This is the `micro` row of `docs/design.md` made real: the shared core,
 no MMU, a UART console, programs that run from flash.
 
-Done when: an ESP32-S3 in QEMU boots Nilix to a shell on the serial
+Done when: an ESP32-S3 in QEMU boots Rainyday to a shell on the serial
 console, runs a program from flash, and the regression boots it with gcc
 and with pxx.
 
@@ -15,15 +15,15 @@ and with pxx.
 - **ESP-IDF is linked, not reverse engineered.** Its open parts
   (Apache-2.0) are used for what they are good at: the 2nd-stage
   bootloader, the ROM's linker scripts, the register-level HAL. FreeRTOS
-  is not used. Nilix is the operating system.
+  is not used. Rainyday is the operating system.
 - **Wi-Fi comes last** and needs the closed radio blobs. Whether
-  Nilix images may carry them is the user's decision, to be made when we
+  Rainyday images may carry them is the user's decision, to be made when we
   get there. The blobs reach the OS through one callback table
-  (`wifi_osi_funcs_t`), which Nilix would provide.
+  (`wifi_osi_funcs_t`), which Rainyday would provide.
 - **QEMU only** until the user attaches a test board. The ESP32s already
   on plexus run the user's software and are not touched.
 - **Work split:** this session the kernel; pxx's needs go to the pxx
-  sessions (lockstep: no workarounds in Nilix); pxx2 researches the boot
+  sessions (lockstep: no workarounds in Rainyday); pxx2 researches the boot
   recipe and the cache MMU numbers.
 
 ## The boards
@@ -39,7 +39,7 @@ plexus run the user's software.
 
 The user's other S3 boards are ESP32-S3 SuperMinis (S3FH4R2): 4 MB flash and
 2 MB quad PSRAM in the package (PSRAM CLK on GPIO 30, CS on 26, 40 MHz in
-the user's own ESP-IDF projects). **Nilix finds the PSRAM itself and uses
+the user's own ESP-IDF projects). **Rainyday finds the PSRAM itself and uses
 it when it is there, and boots without it when it is not** (the user's
 request, 2026-11-17): the S3 cannot tell quad from octal (ESP-IDF chooses at
 build time), so one image tries octal, then quad, reading the chip's ID
@@ -52,9 +52,9 @@ before a remap or a DMA.
 ## Stages
 
 1. **Boot.** `arch/xtensa`, profile `esp32s3`. The stock IDF bootloader
-   loads Nilix as an app image. UART console, `kprintf`, `panic`, the
+   loads Rainyday as an app image. UART console, `kprintf`, `panic`, the
    exception and interrupt vectors (the windowed ABI's spill vectors
-   among them), a timer tick. Milestone: "Hello from Nilix." and a
+   among them), a timer tick. Milestone: "Hello from Rainyday." and a
    running clock.
 2. **Memory and processes.** `mm/nommu` (0005), the page allocator over
    internal SRAM and, when it is found, PSRAM (above), `NPROC` in single digits,
@@ -80,16 +80,16 @@ before a remap or a DMA.
 ### Stage 1: boot (2026-11-17)
 
 `make TOOLCHAIN=gcc PROFILE=esp32s3 INITRAMFS=root.cpio`, then
-`tools/esp32run.sh kernel/build/gcc-esp32s3/nilix.elf` boots it in
+`tools/esp32run.sh kernel/build/gcc-esp32s3/rainyday.elf` boots it in
 Espressif's QEMU through the stock ESP-IDF v6.0.1 bootloader (its binaries
-in `~/nilix-payload/esp32/idf-v6.0.1`; pxx2's recipe and the chip facts in
-`~/nilix-payload/esp32/README.md`). The kernel runs all of `kmain`:
+in `~/rainyday-payload/esp32/idf-v6.0.1`; pxx2's recipe and the chip facts in
+`~/rainyday-payload/esp32/README.md`). The kernel runs all of `kmain`:
 
-    Hello from Nilix.
-    nilix: 200 KiB free
-    nilix: initramfs: 1 files, 4 KiB
-    nilix: 156 KiB free after the initramfs
-    nilix: init: /init: cannot execute (error 8)
+    Hello from Rainyday.
+    rainyday: 200 KiB free
+    rainyday: initramfs: 1 files, 4 KiB
+    rainyday: 156 KiB free after the initramfs
+    rainyday: init: /init: cannot execute (error 8)
 
 which is where it must stop until programs can be loaded (stage 3).
 
@@ -153,9 +153,9 @@ before the first fetch from flash (QEMU does not model it):
 
 `tools/esp32-hello.sh` boots with `tests/xtensa/hello.c` as init:
 
-    nilix: starting /init (pid 1)
+    rainyday: starting /init (pid 1)
     hello from a program
-    nilix: pid 1 exited with status 0
+    rainyday: pid 1 exited with status 0
 
 So the scheduler, `swtch`, `fork_trampoline`, `trap_return`, user mode,
 system calls by Linux's Xtensa convention, the tick in user mode and exit
@@ -182,7 +182,7 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   code runs from it (written back from the D-cache, invalidated in the
   I-cache). Without PSRAM, SRAM as before. Missing: the MSPI set-up for
   the chip (octal on the test board), from ESP-IDF's `esp_psram`.
-- BusyBox for the S3 (pxx2's measurement, `~/nilix-payload/esp32/busybox`):
+- BusyBox for the S3 (pxx2's measurement, `~/rainyday-payload/esp32/busybox`):
   hush and 35 applets, 78 KB of code, all relocations relative; 1,183 of
   1,296 are in the code segment, so a shared text needs each instance's
   data at one address (remap per switch) or base-register addressing in
@@ -210,7 +210,7 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   siginfo and stack_t in their layout. `tests/xtensa/signal.c`: QEMU and silicon.
 - The pxx build links (pxx latest-5c3269f5f6): .bss 129 KB (gcc 120), code
   1.18 MB (gcc 275 KB), over the stock 1 MB app partition;
-  `~/nilix-payload/esp32/partitions-big` (0x1F0000) holds it, and
+  `~/rainyday-payload/esp32/partitions-big` (0x1F0000) holds it, and
   `tools/esp32run.sh` takes it as ESP_PARTS. With pxx latest-ad4a245a55
   (function alignment in .iram1.text, and the struct result pointer for
   an external callee, both fixed) it boots in QEMU and passes
@@ -241,7 +241,7 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
 - execve's argv/envp in the program's word size; `tests/xtensa/vforkexec.c`
   (vfork, exec, wait: a shell's way without an MMU) passes in QEMU.
   `tools/esp32-exec.sh NAME=FILE...`: an initramfs of several programs.
-- pxx programs for Nilix/S3: frank-user's ld route (`--no-ro-data`, ld
+- pxx programs for Rainyday/S3: frank-user's ld route (`--no-ro-data`, ld
   with `tests/xtensa/prog.ld`) gives a correct PIE; the first one waits on
   a pxx fix (a pointer at an unaligned .data offset) and a crt0.
 - On silicon (pxx2, test board with `partitions-big`): the pxx-built

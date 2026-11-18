@@ -1,6 +1,6 @@
-/* Nilix: what the UEFI stub (efi.c) found before boot services ended. */
-#ifndef NILIX_EFI_H
-#define NILIX_EFI_H
+/* Rainyday: what the UEFI stub (efi.c) found before boot services ended. */
+#ifndef RAINYDAY_EFI_H
+#define RAINYDAY_EFI_H
 
 #include <stdint.h>
 #include "../../multiboot.h"

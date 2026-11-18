@@ -1,7 +1,7 @@
-/* Nilix x86-64: the console on the screen (screen.c) and the keyboard
+/* Rainyday x86-64: the console on the screen (screen.c) and the keyboard
    that types into it (kbd.c). */
-#ifndef NILIX_SCREEN_H
-#define NILIX_SCREEN_H
+#ifndef RAINYDAY_SCREEN_H
+#define RAINYDAY_SCREEN_H
 
 #include "config.h"
 

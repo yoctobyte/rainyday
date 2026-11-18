@@ -1,4 +1,4 @@
-/* Nilix: memory mappings. mremap (shrink, grow in place, move with the data,
+/* Rainyday: memory mappings. mremap (shrink, grow in place, move with the data,
    a fixed destination); file mappings in DIR (default /tmp): a shared one's
    writes reach the file and read() sees them, a private one's do not, a
    mapping outlives the file's name; anonymous shared memory across fork;
@@ -159,7 +159,7 @@ int main(int argc, char **argv)
         return 1;
 
     /* memfd */
-    int m = memfd_create("nilix-test", MFD_CLOEXEC);
+    int m = memfd_create("rainyday-test", MFD_CLOEXEC);
     if (m < 0 || ftruncate(m, 8192) != 0 || write(m, "memfd", 5) != 5)
         return fail("memfd_create, ftruncate, write");
     char *mp = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
@@ -176,7 +176,7 @@ int main(int argc, char **argv)
         return fail("memfd shared with a child");
     char link[64] = "", path[32];
     snprintf(path, sizeof path, "/proc/self/fd/%d", m);
-    if (readlink(path, link, sizeof link - 1) < 0 || strcmp(link, "/memfd:nilix-test (deleted)") != 0)
+    if (readlink(path, link, sizeof link - 1) < 0 || strcmp(link, "/memfd:rainyday-test (deleted)") != 0)
         return fail("memfd's name");
     if (fcntl(m, F_GETFD) != FD_CLOEXEC)
         return fail("MFD_CLOEXEC");

@@ -1,6 +1,6 @@
 /* tools/uapicheck.sh's probe: every value of include/uapi that the kernel and the
    drivers use, printed; built once against Linux's headers and once against
-   Nilix's, the two outputs must be equal. Add a line here for each new
+   Rainyday's, the two outputs must be equal. Add a line here for each new
    definition. */
 #include <stdio.h>
 #include <stddef.h>

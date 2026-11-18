@@ -1,4 +1,4 @@
-/* Nilix x86-64: the ACPI namespace in the kernel (acpi/acpi.h): the tables
+/* Rainyday x86-64: the ACPI namespace in the kernel (acpi/acpi.h): the tables
    loaded, PCI interrupt routing, and the events the SCI brings (ACPI 6.5
    §4.8 fixed hardware, §5.6 events). The SCI handler only notes what
    happened; the methods run later from the scheduler (defer_*), under the

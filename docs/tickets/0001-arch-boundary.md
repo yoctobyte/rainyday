@@ -41,7 +41,7 @@ layer, found when a second arch compiles:
 - `signal.c`, `ptrace.c`, `seccomp.c`, `proc.c`, `syscall.c`: the trap
   frame's register names (`tf->rax`, `tf->rdi`); the signal frame and
   `user_regs_struct` layouts are x86-64's. Linux keeps these per arch
-  (`arch/*/kernel/signal.c`, `ptrace.c`); so will Nilix.
+  (`arch/*/kernel/signal.c`, `ptrace.c`); so will Rainyday.
 - `mm.h`: the page-table entry bits (`PTE_P`, `PTE_W`, `PTE_U`) are
   x86's and `mm/uvm.c` uses them (0005: abstract flags).
 - `boot.c`: the multiboot information (per arch or per loader).

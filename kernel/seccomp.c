@@ -1,4 +1,4 @@
-/* Nilix: seccomp. Strict mode (read, write, exit, rt_sigreturn, and death
+/* Rainyday: seccomp. Strict mode (read, write, exit, rt_sigreturn, and death
    for anything else) and filters: classic BPF programs over struct
    seccomp_data, stacked (a new one goes on top, all of them run, the
    strictest answer wins), inherited by fork and clone, kept across exec.
@@ -20,7 +20,7 @@
 #include "asm/trap.h"
 #include "asm/unistd.h"
 
-/* what Nilix does not offer, so <linux/seccomp.h> does not define, but a
+/* what Rainyday does not offer, so <linux/seccomp.h> does not define, but a
    program built against Linux's header may still pass: refused (the flag)
    or answered ENOSYS (the action), as Linux does without a listener */
 #define SECCOMP_FILTER_FLAG_NEW_LISTENER (1UL << 3)

@@ -1,7 +1,7 @@
-/* Nilix x86-64: what a thread has besides its registers (thread.c): the
+/* Rainyday x86-64: what a thread has besides its registers (thread.c): the
    x87/SSE/AVX state and the TLS base registers. */
-#ifndef NILIX_ASM_THREAD_H
-#define NILIX_ASM_THREAD_H
+#ifndef RAINYDAY_ASM_THREAD_H
+#define RAINYDAY_ASM_THREAD_H
 
 #include <stdint.h>
 

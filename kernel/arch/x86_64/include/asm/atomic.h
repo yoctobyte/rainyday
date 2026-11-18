@@ -1,6 +1,6 @@
-/* Nilix x86-64: atomic operations the portable code uses. */
-#ifndef NILIX_ASM_ATOMIC_H
-#define NILIX_ASM_ATOMIC_H
+/* Rainyday x86-64: atomic operations the portable code uses. */
+#ifndef RAINYDAY_ASM_ATOMIC_H
+#define RAINYDAY_ASM_ATOMIC_H
 
 #include <stdint.h>
 

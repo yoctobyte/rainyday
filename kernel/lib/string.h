@@ -1,6 +1,6 @@
-/* Nilix: the string functions the kernel (and the compiler) need. */
-#ifndef NILIX_LIB_STRING_H
-#define NILIX_LIB_STRING_H
+/* Rainyday: the string functions the kernel (and the compiler) need. */
+#ifndef RAINYDAY_LIB_STRING_H
+#define RAINYDAY_LIB_STRING_H
 
 #include <stddef.h>
 

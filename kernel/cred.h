@@ -1,6 +1,6 @@
-/* Nilix: credentials and permission checks (cred.c). */
-#ifndef NILIX_CRED_H
-#define NILIX_CRED_H
+/* Rainyday: credentials and permission checks (cred.c). */
+#ifndef RAINYDAY_CRED_H
+#define RAINYDAY_CRED_H
 #include <stdint.h>
 
 struct inode;

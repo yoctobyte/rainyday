@@ -1,4 +1,4 @@
-/* Nilix: a program for the ESP32-S3 at fixed addresses, in the user
+/* Rainyday: a program for the ESP32-S3 at fixed addresses, in the user
    window (ticket 0014; kernel/arch/xtensa/include/asm/layout.h). Its code
    runs in place from the initramfs in flash (mkcpio.py --page-align puts
    it on a 64 KiB page), shared by every process running it; read-only data

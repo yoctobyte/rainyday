@@ -1,4 +1,4 @@
-/* Nilix x86-64: the console on the screen. The loader leaves either a
+/* Rainyday x86-64: the console on the screen. The loader leaves either a
    linear framebuffer (UEFI's GOP, through GRUB's Multiboot2 tag) or the
    EGA text screen (BIOS); characters are kept in a grid, and a cell is
    drawn again only when it changes. Output goes here as well as to the
@@ -564,11 +564,11 @@ void screen_winsize(uint16_t ws[4])
 void screen_init(void)
 {
     if (!boot.fb_addr)
-        kprintf("nilix: screen: none from the loader\n");
+        kprintf("rainyday: screen: none from the loader\n");
     else if (boot.fb_type == 2)
-        kprintf("nilix: screen: %ux%u text\n", boot.fb_width, boot.fb_height);
+        kprintf("rainyday: screen: %ux%u text\n", boot.fb_width, boot.fb_height);
     else
-        kprintf("nilix: screen: %ux%u, %u bits a pixel\n",
+        kprintf("rainyday: screen: %ux%u, %u bits a pixel\n",
                 boot.fb_width, boot.fb_height, (unsigned)boot.fb_bpp);
     if (!boot.fb_addr || boot.fb_addr >= DIRECT_MAP_SIZE)
         return;

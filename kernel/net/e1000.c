@@ -1,4 +1,4 @@
-/* Nilix: Intel's gigabit cards as the hypervisors present them, written
+/* Rainyday: Intel's gigabit cards as the hypervisors present them, written
    from Intel's manuals (the PCI/PCI-X family developer's manual for the
    8254x, the 82574 datasheet): e1000 (82540EM, QEMU's default and
    VirtualBox's; 82545EM, VMware's; 82543GC and 82544, older VirtualBox
@@ -343,7 +343,7 @@ static int card(struct card *c, struct pci_dev *d)
             wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) | SWFLAG);
         }
         if (!(rd(c, EXTCNF_CTRL) & SWFLAG))
-            kprintf("nilix: e1000e: the PHY semaphore stayed the firmware's\n");
+            kprintf("rainyday: e1000e: the PHY semaphore stayed the firmware's\n");
     }
     wr(c, CTRL, rd(c, CTRL) | CTRL_RST);
     delay_us(c->pch ? 20000 : 2000);
@@ -428,7 +428,7 @@ static int card(struct card *c, struct pci_dev *d)
     c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
     wr(c, IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
     rd(c, ICR);
-    kprintf("nilix: %s: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", c->dev->name,
+    kprintf("rainyday: %s: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", c->dev->name,
             c->igb ? "igb" : c->pch ? "e1000e (PCH)" : c->e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn,
             msi ? "MSI" : "its interrupt line", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
             rd(c, STATUS) & STATUS_LU ? "up" : "down");

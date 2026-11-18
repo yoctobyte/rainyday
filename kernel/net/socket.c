@@ -1,4 +1,4 @@
-/* Nilix: sockets. AF_INET stream (TCP), datagram (UDP) and ICMP echo
+/* Rainyday: sockets. AF_INET stream (TCP), datagram (UDP) and ICMP echo
    sockets (SOCK_DGRAM with IPPROTO_ICMP, for ping), and the socket
    syscalls. Raw IP and packet sockets are in packet.c. */
 #include <stdint.h>
@@ -981,7 +981,7 @@ long sys_shutdown(long fd, int how)
 #define SOL_PACKET   263
 #define PACKET_AUXDATA 8
 
-/* the options that change what Nilix does; the rest are accepted */
+/* the options that change what Rainyday does; the rest are accepted */
 long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len)
 {
     int err;

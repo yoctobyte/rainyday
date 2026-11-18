@@ -1,6 +1,6 @@
-/* Nilix: the device gate, Linux's VFIO (dev/vfio.c, the VFIO unit). */
-#ifndef NILIX_DEV_VFIO_H
-#define NILIX_DEV_VFIO_H
+/* Rainyday: the device gate, Linux's VFIO (dev/vfio.c, the VFIO unit). */
+#ifndef RAINYDAY_DEV_VFIO_H
+#define RAINYDAY_DEV_VFIO_H
 
 #include <stdint.h>
 #include "config.h"

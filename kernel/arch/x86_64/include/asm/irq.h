@@ -1,6 +1,6 @@
-/* Nilix x86-64: interrupts for drivers (irq.c). */
-#ifndef NILIX_ASM_IRQ_H
-#define NILIX_ASM_IRQ_H
+/* Rainyday x86-64: interrupts for drivers (irq.c). */
+#ifndef RAINYDAY_ASM_IRQ_H
+#define RAINYDAY_ASM_IRQ_H
 
 #include <stdint.h>
 

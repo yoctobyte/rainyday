@@ -1,4 +1,4 @@
-/* Nilix: namespaces, as root. /proc/PID/ns/ names each one a process is
+/* Rainyday: namespaces, as root. /proc/PID/ns/ names each one a process is
    in (readlink "uts:[N]", stat's inode N, all on one device); unshare and
    clone with CLONE_NEWUTS give a process its own host and domain names
    (not for a process without CAP_SYS_ADMIN), which its children share;

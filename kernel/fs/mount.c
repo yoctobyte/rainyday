@@ -1,4 +1,4 @@
-/* Nilix: the mount table; mount, umount, chroot, sync, statfs.
+/* Rainyday: the mount table; mount, umount, chroot, sync, statfs.
    The kernel starts on a RAM filesystem (rootfs), the root mount, with
    devtmpfs on /dev, devpts on /dev/pts and proc on /proc, each a RAM
    filesystem of its own. tmpfs makes a new one; ext2 mounts the one disk.
@@ -511,14 +511,14 @@ int mount_root(const char *src, int ro)
     } else
         d = blk_named(src);
     if (!d) {
-        kprintf("nilix: root=%s: no such disk\n", src);
+        kprintf("rainyday: root=%s: no such disk\n", src);
         return -ENXIO;
     }
     struct inode *root;
     struct ext2_fs *f;
     int r = ext2_mount(d, ro, &f, &root);
     if (r < 0) {
-        kprintf("nilix: root=%s: cannot mount (error %d)\n", src, -r);
+        kprintf("rainyday: root=%s: cannot mount (error %d)\n", src, -r);
         return r;
     }
     ro = ro || ext2_readonly(f);
@@ -536,7 +536,7 @@ int mount_root(const char *src, int ro)
         move(dev, at);
     else
         detach(pts), detach(dev);
-    kprintf("nilix: root is %s (%s%s)\n", src, ext2_kind(f), ro ? ", read-only" : "");
+    kprintf("rainyday: root is %s (%s%s)\n", src, ext2_kind(f), ro ? ", read-only" : "");
     return 0;
 }
 

@@ -1,7 +1,7 @@
-/* Nilix Xtensa: struct trapframe's offsets and the PS bits, for entry
+/* Rainyday Xtensa: struct trapframe's offsets and the PS bits, for entry
    code (trap.h's struct; start.c checks they agree). #defines only. */
-#ifndef NILIX_ASM_TRAPFRAME_H
-#define NILIX_ASM_TRAPFRAME_H
+#ifndef RAINYDAY_ASM_TRAPFRAME_H
+#define RAINYDAY_ASM_TRAPFRAME_H
 
 #define TF_PC           0
 #define TF_PS           4

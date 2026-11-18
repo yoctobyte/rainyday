@@ -1,4 +1,4 @@
 #!/bin/ash
-# Nilix: threads (user/threads.c)
+# Rainyday: threads (user/threads.c)
 /bin/threads
 echo THREADS-DONE

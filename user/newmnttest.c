@@ -1,4 +1,4 @@
-/* Nilix: O_PATH and the new mount API, as root, on a tmpfs of its own
+/* Rainyday: O_PATH and the new mount API, as root, on a tmpfs of its own
    under /tmp (on Linux in a mount namespace of its own, made private).
    O_PATH: a descriptor that names a place (fstat, the *at calls, fchdir,
    readlinkat of a symlink's) but reads nothing. fsopen, fsconfig and

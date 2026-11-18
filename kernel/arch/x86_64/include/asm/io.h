@@ -1,9 +1,9 @@
-/* Nilix x86-64: device registers: port I/O, and memory-mapped registers
+/* Rainyday x86-64: device registers: port I/O, and memory-mapped registers
    (readl/writel and the like, as Linux names them). On x86 an uncached
    mapping orders these accesses already; other arches add barriers
    here. */
-#ifndef NILIX_ASM_IO_H
-#define NILIX_ASM_IO_H
+#ifndef RAINYDAY_ASM_IO_H
+#define RAINYDAY_ASM_IO_H
 
 #include <stdint.h>
 
@@ -44,7 +44,7 @@ static inline uint32_t inl(uint16_t port)
 }
 
 /* memory-mapped registers (addr from ioremap) */
-#define NILIX_MMIO_RW(sfx, type)                                              \
+#define RAINYDAY_MMIO_RW(sfx, type)                                              \
     static inline type read##sfx(const volatile void *addr)                   \
     {                                                                          \
         type v = *(const volatile type *)addr;                                \
@@ -56,11 +56,11 @@ static inline uint32_t inl(uint16_t port)
         __asm__ volatile ("" : : : "memory");                                 \
         *(volatile type *)addr = v;                                           \
     }
-NILIX_MMIO_RW(b, uint8_t)
-NILIX_MMIO_RW(w, uint16_t)
-NILIX_MMIO_RW(l, uint32_t)
-NILIX_MMIO_RW(q, uint64_t)
-#undef NILIX_MMIO_RW
+RAINYDAY_MMIO_RW(b, uint8_t)
+RAINYDAY_MMIO_RW(w, uint16_t)
+RAINYDAY_MMIO_RW(l, uint32_t)
+RAINYDAY_MMIO_RW(q, uint64_t)
+#undef RAINYDAY_MMIO_RW
 
 static inline void cpu_halt(void)
 {

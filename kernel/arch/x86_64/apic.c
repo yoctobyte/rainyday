@@ -1,4 +1,4 @@
-/* Nilix x86-64: the local APIC of each CPU (its timer, the end of an
+/* Rainyday x86-64: the local APIC of each CPU (its timer, the end of an
    interrupt, messages between CPUs) and the I/O APIC (the ISA and PCI
    interrupt lines, sent to the boot CPU). Used when ACPI describes them;
    the 8259 PICs are then masked and the local APIC timer ticks instead of
@@ -165,7 +165,7 @@ int apic_init(void)
     calibrate();
     local_on();
     active = 1;
-    kprintf("nilix: APIC: %d CPU%s, I/O APIC at %#llx, timer %u per tick\n", acpi.ncpu,
+    kprintf("rainyday: APIC: %d CPU%s, I/O APIC at %#llx, timer %u per tick\n", acpi.ncpu,
             acpi.ncpu == 1 ? "" : "s", acpi.ioapic_phys[0], ticks_per_hz);
     return 0;
 }

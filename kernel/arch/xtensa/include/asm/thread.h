@@ -1,7 +1,7 @@
-/* Nilix Xtensa: what a thread has besides its registers (thread.c): the
+/* Rainyday Xtensa: what a thread has besides its registers (thread.c): the
    TLS pointer (THREADPTR). The FPU's state comes with the FPU. */
-#ifndef NILIX_ASM_THREAD_H
-#define NILIX_ASM_THREAD_H
+#ifndef RAINYDAY_ASM_THREAD_H
+#define RAINYDAY_ASM_THREAD_H
 
 #include <stdint.h>
 

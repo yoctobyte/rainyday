@@ -1,12 +1,12 @@
-/* Nilix: the virtio transports. PCI, both kinds: the legacy one (0.9.5:
+/* Rainyday: the virtio transports. PCI, both kinds: the legacy one (0.9.5:
    registers in I/O space, BAR 0) and virtio 1.x's (the "modern" one:
    structures in memory BARs, found by vendor capabilities); a
    transitional device, which offers both, is driven the legacy way. And
    virtio-mmio (version 2), the microVMs' (Firecracker, QEMU's microvm):
    registers in memory, the devices named on the command line. The drivers
    (virtio-blk, virtio-net) see only this. */
-#ifndef NILIX_VIRTIO_H
-#define NILIX_VIRTIO_H
+#ifndef RAINYDAY_VIRTIO_H
+#define RAINYDAY_VIRTIO_H
 #include <stdint.h>
 #include "config.h"
 #include "pci.h"

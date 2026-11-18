@@ -1,4 +1,4 @@
-/* Nilix: network block devices, /dev/nbd0 .. nbd3 (Linux's interface,
+/* Rainyday: network block devices, /dev/nbd0 .. nbd3 (Linux's interface,
    <linux/nbd.h>): a disk whose sectors a process serves over a socket, so
    a disk driver can live in user space (drivers/umass) and a remote disk
    can be one. The server hands over one end of an AF_UNIX stream
@@ -131,7 +131,7 @@ static int transact(struct nbd *n, uint32_t type, uint64_t from, void *buf, uint
 static void broke(struct nbd *n)
 {
     if (!n->dead)
-        kprintf("nilix: %s: its server is gone\n", n->d->name);
+        kprintf("rainyday: %s: its server is gone\n", n->d->name);
     n->dead = 1;
     wakeup(&n->serving);
 }

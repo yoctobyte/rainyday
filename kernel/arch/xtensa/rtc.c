@@ -1,4 +1,4 @@
-/* Nilix Xtensa (ESP32-S3): the wall clock. There is no battery-backed one:
+/* Rainyday Xtensa (ESP32-S3): the wall clock. There is no battery-backed one:
    it starts at 0 (1970) and settimeofday or an RTC_SET_TIME sets it; it
    runs on clock_ns. The calendar arithmetic is Howard Hinnant's public
    days-from-civil algorithm, in both directions. */

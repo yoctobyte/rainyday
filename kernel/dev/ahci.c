@@ -1,4 +1,4 @@
-/* Nilix: SATA disks behind an AHCI controller (the disk VirtualBox and
+/* Rainyday: SATA disks behind an AHCI controller (the disk VirtualBox and
    VMware give a machine, and QEMU's q35 has one built in), written from
    the AHCI 1.3.1 and ATA8-ACS specifications. The controller's registers
    are memory mapped (BAR 5); each port has a list of 32 command slots, of
@@ -185,7 +185,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         if (!(rd(s->port, P_CI) & 1))
             break;
         if (clock_ns() > until) {
-            kprintf("nilix: ahci: command %#x at %llu: no answer (is %#x tfd %#x)\n", cmd, lba,
+            kprintf("rainyday: ahci: command %#x at %llu: no answer (is %#x tfd %#x)\n", cmd, lba,
                     is, rd(s->port, P_TFD));
             wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);   /* (stops the slot) */
             return -EIO;
@@ -197,7 +197,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     }
     uint32_t is = rd(s->port, P_IS), tfd = rd(s->port, P_TFD);
     if ((is & IS_ERRORS) || (tfd & TFD_ERR)) {
-        kprintf("nilix: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
+        kprintf("rainyday: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
         return -EIO;
     }
     return 0;
@@ -287,7 +287,7 @@ static void controller(struct pci_dev *d)
             continue;                   /* nothing there, or asleep */
         uint32_t sig = rd(p, P_SIG);
         if (sig == SIG_ATAPI) {
-            kprintf("nilix: ahci port %d: an ATAPI drive (left alone)\n", i);
+            kprintf("rainyday: ahci port %d: an ATAPI drive (left alone)\n", i);
             continue;
         }
         if (sig != SIG_ATA)
@@ -296,14 +296,14 @@ static void controller(struct pci_dev *d)
         s->hba = hba;
         s->port = p;
         if (port_start(s) < 0 || identify(s) < 0) {
-            kprintf("nilix: ahci port %d: no answer\n", i);
+            kprintf("rainyday: ahci port %d: no answer\n", i);
             continue;
         }
         char name[8];
         ksnprintf(name, sizeof name, "sd%c", 'a' + nsd);
         if (!blk_add(name, DEV(SD_MAJOR, nsd * SD_MINORS), s->sectors, 0, sd_rw, s))
             continue;
-        kprintf("nilix: ahci %s at %d:%d.%d port %d, %llu MiB\n", name, d->bus, d->dev, d->fn, i,
+        kprintf("rainyday: ahci %s at %d:%d.%d port %d, %llu MiB\n", name, d->bus, d->dev, d->fn, i,
                 s->sectors / 2048);
         nsd++;
     }
@@ -314,7 +314,7 @@ static void controller(struct pci_dev *d)
     for (int i = first; i < nsd; i++)
         sds[i].irq = 1;
     pci_claim(d, "ahci");
-    kprintf("nilix: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
+    kprintf("rainyday: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
 }
 
 /* every AHCI controller (class 01, subclass 06, interface 01) */

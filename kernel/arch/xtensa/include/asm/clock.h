@@ -1,6 +1,6 @@
-/* Nilix Xtensa: the clock the portable code reads (clock.c). */
-#ifndef NILIX_ASM_CLOCK_H
-#define NILIX_ASM_CLOCK_H
+/* Rainyday Xtensa: the clock the portable code reads (clock.c). */
+#ifndef RAINYDAY_ASM_CLOCK_H
+#define RAINYDAY_ASM_CLOCK_H
 
 #include <stdint.h>
 

@@ -1,4 +1,4 @@
-/* Nilix x86-64: a thread's state besides its registers: the FPU area
+/* Rainyday x86-64: a thread's state besides its registers: the FPU area
    (in its kernel-stack block) and the FS and GS bases; arch_prctl. */
 #include <stdint.h>
 #include "asm/fpu.h"

@@ -1,4 +1,4 @@
-/* Nilix x86-64: starting and stopping the machine, as kmain asks. */
+/* Rainyday x86-64: starting and stopping the machine, as kmain asks. */
 #include <stdint.h>
 #include "asm/setup.h"
 #include "asm/io.h"
@@ -34,9 +34,9 @@ void arch_init_early(void)
 {
     screen_init();                      /* the console on the screen, if the loader left one */
     if (screen_active())
-        kprintf("Hello from Nilix, the nihilistic Linux-compatible kernel.\n");
+        kprintf("Hello from the Rainyday Kernel.\n");
     if (efi_info.used)                  /* (the UEFI stub ran: efi.c) */
-        kprintf("nilix: UEFI: %u screen sizes offered, %s, the firmware's memory map (%d regions%s)\n",
+        kprintf("rainyday: UEFI: %u screen sizes offered, %s, the firmware's memory map (%d regions%s)\n",
                 efi_info.nmodes, efi_info.edid_len ? "the monitor's EDID" : "no EDID",
                 efi_info.nmmap, efi_info.map_truncated ? ", truncated" : "");
     if (efi_info.notes[0])

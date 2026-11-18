@@ -1,4 +1,4 @@
-/* Nilix: how a program for the ESP32-S3 is laid out (ticket 0014). The
+/* Rainyday: how a program for the ESP32-S3 is laid out (ticket 0014). The
    S3 executes its internal SRAM only through the instruction bus's
    alias, and that bus allows nothing but aligned 32-bit loads: so the
    code (and its literals, read with l32r) is a segment of its own, and

@@ -1,7 +1,7 @@
-/* Nilix: kernel heap. Small blocks from per-size free lists, large ones from
+/* Rainyday: kernel heap. Small blocks from per-size free lists, large ones from
    the vmalloc area (virtually contiguous, physically scattered pages). */
-#ifndef NILIX_KMALLOC_H
-#define NILIX_KMALLOC_H
+#ifndef RAINYDAY_KMALLOC_H
+#define RAINYDAY_KMALLOC_H
 
 #include <stddef.h>
 #include <stdint.h>

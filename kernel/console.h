@@ -1,6 +1,6 @@
-/* Nilix: the console every arch provides. */
-#ifndef NILIX_CONSOLE_H
-#define NILIX_CONSOLE_H
+/* Rainyday: the console every arch provides. */
+#ifndef RAINYDAY_CONSOLE_H
+#define RAINYDAY_CONSOLE_H
 
 void console_init(void);
 void console_putc(char c);

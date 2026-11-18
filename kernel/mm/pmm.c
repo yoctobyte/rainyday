@@ -1,4 +1,4 @@
-/* Nilix: physical frame allocator. A free list threaded through the free
+/* Rainyday: physical frame allocator. A free list threaded through the free
    frames themselves, reached through the direct map. */
 #include "../mm.h"
 #include "../multiboot.h"

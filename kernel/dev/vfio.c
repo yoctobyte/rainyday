@@ -1,4 +1,4 @@
-/* Nilix: the device gate. A PCI device kept from the kernel's drivers
+/* Rainyday: the device gate. A PCI device kept from the kernel's drivers
    (vfio-pci.ids= on the command line) is handed to a process through
    Linux's VFIO interface, so a driver written for Linux's vfio-pci runs
    unchanged:
@@ -182,7 +182,7 @@ static void gate_add(const struct pci_dev *dp)
         /* quiet until someone owns it (a USB controller the firmware left running: stopped) */
         quiesce(g);
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
-        kprintf("nilix: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
+        kprintf("rainyday: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
                 mmu ? "; the IOMMU confines its DMA" :
                 noiommu_ok ? "; no IOMMU: trusted users only (CAP_SYS_RAWIO), its DMA reaches all memory"
                            : "; no IOMMU and vfio.enable_unsafe_noiommu_mode=0: refused");

@@ -1,5 +1,5 @@
 #!/bin/ash
-# Nilix: an initramfs that hands over to the disk (tools/roottest.sh), the
+# Rainyday: an initramfs that hands over to the disk (tools/roottest.sh), the
 # way an initrd does: mount it, move /dev and /proc over, switch_root.
 mkdir -p /new
 mount -t ext2 /dev/vda /new || { echo "SWITCH: mount failed"; exit 1; }

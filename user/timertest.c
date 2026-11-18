@@ -1,4 +1,4 @@
-/* Nilix: POSIX timers and siginfo. timer_create with a signal, the default
+/* Rainyday: POSIX timers and siginfo. timer_create with a signal, the default
    (SIGALRM), SIGEV_NONE, SIGEV_THREAD (the C library's, on SIGEV_THREAD_ID),
    absolute times, a CPU-time clock, overruns; and what siginfo says for
    kill, sigqueue, a timer, a child's exit and a fault, through a handler,

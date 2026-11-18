@@ -1,4 +1,4 @@
-/* Nilix: random numbers. getrandom and its flags, /dev/urandom and
+/* Rainyday: random numbers. getrandom and its flags, /dev/urandom and
    /dev/random (also written to), outputs that differ and look uniform,
    AT_RANDOM differing between programs, /proc/sys/kernel/random's boot_id
    (fixed) and uuid (new each read). "randtest show" prints a sample and

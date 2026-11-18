@@ -1,4 +1,4 @@
-/* Nilix: /dev/fb0, Linux's framebuffer device (fbdev), over the linear
+/* Rainyday: /dev/fb0, Linux's framebuffer device (fbdev), over the linear
    framebuffer the boot loader set up (direct RGB only; an EGA text screen
    has none). One mode: the loader's. Programs read and write it, or map
    it (mmap) and draw; KDSETMODE on the console keeps the text console off
@@ -123,7 +123,7 @@ long fb_ioctl(uint64_t req, unsigned long arg)
             return -EFAULT;
         struct fb_fix_screeninfo *x = (struct fb_fix_screeninfo *)arg;
         memset(x, 0, sizeof *x);
-        memcpy(x->id, "nilixfb", 8);
+        memcpy(x->id, "rainydayfb", 11);
         x->smem_start = (unsigned long)boot.fb_addr;
         x->smem_len = (uint32_t)fb_size();
         x->type = FB_TYPE_PACKED_PIXELS;

@@ -1,4 +1,4 @@
-/* Nilix: futexes. A waiter sleeps on a key: (mm, address) for a private
+/* Rainyday: futexes. A waiter sleeps on a key: (mm, address) for a private
    futex or one in private memory, and the physical address for one in a
    shared mapping, so processes sharing the page meet (as Linux's keys do,
    by mm or by page). A waiter may wait on several (futex_waitv); a wake

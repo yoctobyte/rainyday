@@ -1,5 +1,5 @@
 /*
- * Nilix x86-64: kernel entry and exit.
+ * Rainyday x86-64: kernel entry and exit.
  *
  * Every way into the kernel (exception, interrupt, syscall) builds a struct
  * trapframe (trap.h) on the kernel stack and every way out is trap_return,

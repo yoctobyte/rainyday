@@ -1,4 +1,4 @@
-/* Nilix: pidfds. A descriptor that names a process (or, with PIDFD_THREAD,
+/* Rainyday: pidfds. A descriptor that names a process (or, with PIDFD_THREAD,
    one thread) by its id: pids count up and are not reused, so the id alone
    keeps naming the same process. It polls readable once the process has
    exited, and with POLLHUP once it is reaped too. Signals go through

@@ -1,15 +1,15 @@
 #!/bin/sh
-# nilix-install [DISK]: put the running live system on a disk, so the
-# machine boots Nilix from it, by BIOS or by UEFI.
+# rainyday-install [DISK]: put the running live system on a disk, so the
+# machine boots Rainyday from it, by BIOS or by UEFI.
 #
 # The disk gets a GPT: a BIOS boot partition (GRUB's core for BIOS), an
 # EFI system partition (FAT, with GRUB as \EFI\BOOT\BOOTX64.EFI, the path
 # firmware tries by itself) and the rest as ext4, the root. Everything on
 # the disk is lost: the installer says so and asks first (or, unattended,
-# NILIX_INSTALL_YES=yes). NILIX_INSTALL_PASSWORD=keep keeps the live
+# RAINYDAY_INSTALL_YES=yes). RAINYDAY_INSTALL_PASSWORD=keep keeps the live
 # system's root password (none) instead of asking for one.
 set -e
-die() { echo "nilix-install: $*" >&2; exit 1; }
+die() { echo "rainyday-install: $*" >&2; exit 1; }
 
 disks() {
     for d in /sys/block/*; do
@@ -25,7 +25,7 @@ if [ -z "$disk" ]; then
     if [ $# -ne 1 ]; then
         echo "Disks:"
         disks
-        die "name the one to install on, e.g. nilix-install ${1:-sda}"
+        die "name the one to install on, e.g. rainyday-install ${1:-sda}"
     fi
     disk=$1
 fi
@@ -36,8 +36,10 @@ size=$(( $(cat "/sys/block/$disk/size") / 2048 ))
 [ "$size" -ge 512 ] || die "$dev: $size MiB is too small (512 MiB at least)"
 case $disk in *[0-9]) part=${dev}p ;; *) part=$dev ;; esac
 
-echo "This erases everything on $dev ($size MiB) and installs Nilix there."
-if [ "${NILIX_INSTALL_YES:-}" != yes ]; then
+echo "This erases everything on $dev ($size MiB) and installs Rainyday there."
+RAINYDAY_INSTALL_YES=${RAINYDAY_INSTALL_YES:-${NILIX_INSTALL_YES:-}}     # (NILIX_*: the names before 2026-11-18)
+RAINYDAY_INSTALL_PASSWORD=${RAINYDAY_INSTALL_PASSWORD:-${NILIX_INSTALL_PASSWORD:-}}
+if [ "${RAINYDAY_INSTALL_YES:-}" != yes ]; then
     printf 'Type yes to go on: '
     read -r answer
     [ "$answer" = yes ] || die "nothing done"
@@ -47,7 +49,7 @@ echo "== partitions"
 sfdisk -q --wipe always --label gpt "$dev" <<EOF
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=bios
 size=64MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=efi
-type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=nilix
+type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=rainyday
 EOF
 for n in 1 2 3; do
     i=0
@@ -57,7 +59,7 @@ done
 
 echo "== filesystems"
 mkfs.vfat -n EFI "${part}2" > /dev/null
-mke2fs -q -F -t ext4 -L nilix "${part}3"
+mke2fs -q -F -t ext4 -L rainyday "${part}3"
 uuid=$(blkid "${part}3" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
 [ -n "$uuid" ] || die "no UUID on ${part}3"
 
@@ -74,7 +76,7 @@ chmod 1777 /mnt/tmp
 # (the driver instances under their own names, usbhid.1 ... as the live
 # image has them: busybox init keeps one entry per command)
 {
-    echo "::sysinit:/etc/rc.nilix"
+    echo "::sysinit:/etc/rc.rainyday"
     echo "tty1::respawn:/sbin/getty 38400 tty1 linux"
     for i in 1 2 3 4 5 6 7 8; do
         [ -e "/usr/sbin/usbhid.$i" ] && echo "::respawn:/usr/sbin/usbhid.$i -w -u drv-usb"
@@ -86,7 +88,7 @@ chmod 1777 /mnt/tmp
     echo "::ctrlaltdel:/sbin/reboot"
     echo "::shutdown:/bin/umount -a -r"
 } > /mnt/etc/inittab
-cat > /mnt/etc/rc.nilix <<'EOF'
+cat > /mnt/etc/rc.rainyday <<'EOF'
 #!/bin/sh
 mount -o remount,rw /
 mount -t proc proc /proc
@@ -96,12 +98,12 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 hostname -F /etc/hostname
 # a screen size on trial this boot: keep it, or restart without it
-[ -x /usr/sbin/nilix-screen ] && nilix-screen confirm
+[ -x /usr/sbin/rainyday-screen ] && rainyday-screen confirm
 # network cards no kernel driver took: to the gate, for rumpnic
-[ -x /usr/sbin/nilix-gate-nics ] && nilix-gate-nics | tee /run/gated-nics
+[ -x /usr/sbin/rainyday-gate-nics ] && rainyday-gate-nics | tee /run/gated-nics
 ifup -a 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\)\|can't find device"
 EOF
-chmod 755 /mnt/etc/rc.nilix
+chmod 755 /mnt/etc/rc.rainyday
 # USB keyboards and mice: the userland driver, if this image has it, with
 # every xHCI, EHCI, OHCI and UHCI controller kept for it (an instance for each
 # controller: each takes the first one nobody holds; the rest wait)
@@ -112,10 +114,10 @@ else
     sed -i '/usbhid/d' /mnt/etc/inittab
 fi
 echo "UUID=$uuid / ext4 defaults 0 1" > /mnt/etc/fstab
-echo nilix > /mnt/etc/hostname
-echo "Welcome to Nilix." > /mnt/etc/motd
+echo rainyday > /mnt/etc/hostname
+echo "Welcome to Rainyday." > /mnt/etc/motd
 grep -qx tty1 /mnt/etc/securetty 2> /dev/null || echo tty1 >> /mnt/etc/securetty
-if [ "${NILIX_INSTALL_PASSWORD:-}" != keep ]; then
+if [ "${RAINYDAY_INSTALL_PASSWORD:-}" != keep ]; then
     echo "A password for root on the installed system:"
     chroot /mnt passwd root
 fi
@@ -133,29 +135,29 @@ terminal_input console serial
 terminal_output console serial
 set timeout=3
 set default=0
-# The screen: the firmware's own size, unless nilix-screen chose another
-# (nilix_screen; one the firmware does not offer falls back to its own).
-# A size to try (nilix_try) is used for this boot only: it is cleared
-# before booting, and nilix-screen confirm asks whether to keep it.
-load_env nilix_screen nilix_try
-set nilix_trial=
-if [ -n "\$nilix_try" ]; then
-    set nilix_trial="\$nilix_try"
-    set nilix_try=
-    save_env nilix_try
+# The screen: the firmware's own size, unless rainyday-screen chose another
+# (rainyday_screen; one the firmware does not offer falls back to its own).
+# A size to try (rainyday_try) is used for this boot only: it is cleared
+# before booting, and rainyday-screen confirm asks whether to keep it.
+load_env rainyday_screen rainyday_try
+set rainyday_trial=
+if [ -n "\$rainyday_try" ]; then
+    set rainyday_trial="\$rainyday_try"
+    set rainyday_try=
+    save_env rainyday_try
 fi
-menuentry "Nilix" {
-    if [ -n "\$nilix_trial" ]; then
-        multiboot2 /boot/nilix.elf root=UUID=$uuid$gate nilix.screen_try=\$nilix_trial
-        set gfxpayload="\$nilix_trial"
+menuentry "Rainyday" {
+    if [ -n "\$rainyday_trial" ]; then
+        multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate rainyday.screen_try=\$rainyday_trial
+        set gfxpayload="\$rainyday_trial"
     else
-        multiboot2 /boot/nilix.elf root=UUID=$uuid$gate
-        if [ -n "\$nilix_screen" ]; then set gfxpayload="\$nilix_screen"; fi
+        multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate
+        if [ -n "\$rainyday_screen" ]; then set gfxpayload="\$rainyday_screen"; fi
     fi
     boot
 }
-menuentry "Nilix, the firmware's screen size" {
-    multiboot2 /boot/nilix.elf root=UUID=$uuid$gate
+menuentry "Rainyday, the firmware's screen size" {
+    multiboot2 /boot/rainyday.elf root=UUID=$uuid$gate
     if [ "\$grub_platform" = pc ]; then set gfxpayload=text; fi
     boot
 }
@@ -178,4 +180,4 @@ mcopy -i "${part}2" /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 
 sync
 umount /mnt
-echo "== done: Nilix is on $dev. Take the live medium out and restart."
+echo "== done: Rainyday is on $dev. Take the live medium out and restart."

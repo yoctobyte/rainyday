@@ -1,7 +1,7 @@
-/* Nilix: what the AML interpreter needs from its host. The kernel's
+/* Rainyday: what the AML interpreter needs from its host. The kernel's
    implementation is arch/<arch>/acpi_os.c; tools/amltest has its own. */
-#ifndef NILIX_ACPI_AML_OS_H
-#define NILIX_ACPI_AML_OS_H
+#ifndef RAINYDAY_ACPI_AML_OS_H
+#define RAINYDAY_ACPI_AML_OS_H
 
 #include <stddef.h>
 #include <stdint.h>

@@ -1,4 +1,4 @@
-/* Nilix: loop devices, /dev/loop0 .. loop7: a file seen as a disk.
+/* Rainyday: loop devices, /dev/loop0 .. loop7: a file seen as a disk.
    LOOP_SET_FD or LOOP_CONFIGURE binds one to an open file (from an
    offset, up to a size limit), LOOP_CLR_FD lets it go; with
    LO_FLAGS_AUTOCLEAR it goes by itself once nothing uses the device (its

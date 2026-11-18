@@ -1,4 +1,4 @@
-/* Nilix: prctl. The process's own settings: its name, the signal its
+/* Rainyday: prctl. The process's own settings: its name, the signal its
    parent's exit sends it, whether it is a subreaper, no_new_privs, the
    dumpable flag, timer slack; the capability options are cred.c's. */
 #include <stdint.h>

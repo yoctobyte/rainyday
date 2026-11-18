@@ -1,4 +1,4 @@
-/* Nilix: GLib's two ways of starting a program (gspawn-posix.c 2.88):
+/* Rainyday: GLib's two ways of starting a program (gspawn-posix.c 2.88):
    posix_spawn with stdin dup2'd from /dev/null, and fork + exec, each with
    fd 0 open and closed in the parent. The child must have /dev/null as fd
    0; the parent closes its /dev/null as GLib does. (Looking for who closed

@@ -1,6 +1,6 @@
-/* Nilix x86-64: control registers, MSRs, TLB. */
-#ifndef NILIX_ARCH_X86_64_X86_H
-#define NILIX_ARCH_X86_64_X86_H
+/* Rainyday x86-64: control registers, MSRs, TLB. */
+#ifndef RAINYDAY_ARCH_X86_64_X86_H
+#define RAINYDAY_ARCH_X86_64_X86_H
 
 #include <stdint.h>
 #include "asm/atomic.h"

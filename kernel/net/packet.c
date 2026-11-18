@@ -1,4 +1,4 @@
-/* Nilix: packet sockets (AF_PACKET) and raw IP sockets (AF_INET, SOCK_RAW),
+/* Rainyday: packet sockets (AF_PACKET) and raw IP sockets (AF_INET, SOCK_RAW),
    with classic BPF socket filters.
 
    A packet socket sees the Ethernet frames of the interface it is bound to

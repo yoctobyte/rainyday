@@ -1,4 +1,4 @@
-/* Nilix Xtensa (ESP32-S3): starting and stopping the machine, as kmain
+/* Rainyday Xtensa (ESP32-S3): starting and stopping the machine, as kmain
    asks. */
 #include <stdint.h>
 #include "asm/setup.h"
@@ -19,7 +19,7 @@ extern volatile uint64_t ticks;
 
 void machine_halt(int code)
 {
-    kprintf("nilix: halted (%#x) after %llu ms, %llu ticks\n", code, clock_ns() / 1000000, ticks);
+    kprintf("rainyday: halted (%#x) after %llu ms, %llu ticks\n", code, clock_ns() / 1000000, ticks);
     cpu_halt();
     for (;;)
         ;

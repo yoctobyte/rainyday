@@ -1,4 +1,4 @@
-/* Nilix on the ESP32-S3 (ticket 0014): vfork, the way a no-MMU shell
+/* Rainyday on the ESP32-S3 (ticket 0014): vfork, the way a no-MMU shell
    starts a program. Calls deep enough to spill the register windows on
    both sides of the system calls; clone(CLONE_VM | CLONE_VFORK) with
    Xtensa's argument order; the child writes and exits, the parent waits

@@ -1,4 +1,4 @@
-/* Nilix: the virtio transports (dev/virtio.h), from the virtio
+/* Rainyday: the virtio transports (dev/virtio.h), from the virtio
    specification (OASIS, version 1.2: 4.1, "Virtio Over PCI Bus", with its
    legacy interface sections for the old one; 4.2, "Virtio Over MMIO"). */
 #include <stdint.h>
@@ -246,9 +246,9 @@ int vio_open_mmio(struct vio *v, int type, int nth)
             mmio_devs[i].regs = r;
             uint32_t magic = readl(r), ver = readl(r + M_VERSION);
             if (magic != 0x74726976 || !readl(r + M_DEVICE_ID))
-                kprintf("nilix: virtio-mmio at %#llx: no device there\n", mmio_devs[i].base);
+                kprintf("rainyday: virtio-mmio at %#llx: no device there\n", mmio_devs[i].base);
             else if (ver != 2)
-                kprintf("nilix: virtio-mmio at %#llx: version %u (only 2, virtio 1.x, is driven;"
+                kprintf("rainyday: virtio-mmio at %#llx: version %u (only 2, virtio 1.x, is driven;"
                         " QEMU: -global virtio-mmio.force-legacy=false)\n", mmio_devs[i].base, ver);
             else
                 mmio_devs[i].usable = 1;

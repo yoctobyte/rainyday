@@ -1,4 +1,4 @@
-/* Nilix: AVX state. The kernel turns XSAVE on (XCR0 has x87, SSE, AVX)
+/* Rainyday: AVX state. The kernel turns XSAVE on (XCR0 has x87, SSE, AVX)
    and cpuinfo says avx; a YMM register's upper half survives switches
    between threads, a signal handler that uses it, and fork; a signal
    frame holds the XSAVE image (FP_XSTATE_MAGIC1/2, UC_FP_XSTATE) and a

@@ -1,7 +1,7 @@
-/* Nilix x86-64: the tty and file ioctls' numbers, as Linux has them on
+/* Rainyday x86-64: the tty and file ioctls' numbers, as Linux has them on
    this arch (asm-generic/ioctls.h) */
-#ifndef NILIX_ASM_IOCTLS_H
-#define NILIX_ASM_IOCTLS_H
+#ifndef RAINYDAY_ASM_IOCTLS_H
+#define RAINYDAY_ASM_IOCTLS_H
 
 #define TCGETS      0x5401
 #define TCSETS      0x5402

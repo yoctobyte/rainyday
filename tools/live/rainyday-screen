@@ -1,6 +1,6 @@
 #!/bin/sh
-# nilix-screen: the screen's size. The firmware sets it at boot (UEFI's
-# GOP, or the video BIOS's VBE), asked by GRUB; Nilix uses what it gets.
+# rainyday-screen: the screen's size. The firmware sets it at boot (UEFI's
+# GOP, or the video BIOS's VBE), asked by GRUB; Rainyday uses what it gets.
 # By default GRUB asks for nothing, so the screen stays as the firmware
 # left it, which is known to work with the monitor. Another size is tried
 # for one boot only: then this asks on the console to type "keep" (a
@@ -12,18 +12,18 @@
 # the monitor does not list only with --force (at your own risk; the trial
 # still guards it). Without that knowledge (BIOS) any size may be tried; a
 # size the firmware does not offer is not used (GRUB falls back).
-#   nilix-screen               the screen now, the setting, the sizes
-#   nilix-screen try [--force] WxH   try WxH (e.g. 1920x1080) at the next boot
-#   nilix-screen firmware      the firmware's own size again, from the next boot
-#   nilix-screen confirm       (at boot, from rc.nilix: during a trial, ask)
+#   rainyday-screen               the screen now, the setting, the sizes
+#   rainyday-screen try [--force] WxH   try WxH (e.g. 1920x1080) at the next boot
+#   rainyday-screen firmware      the firmware's own size again, from the next boot
+#   rainyday-screen confirm       (at boot, from rc.rainyday: during a trial, ask)
 # The setting is in GRUB's environment block, /boot/grub/grubenv
-# (NILIX_GRUBENV: another), as nilix_screen and the trial as nilix_try.
-# NILIX_FB: another framebuffer directory (tests: one without the list).
+# (RAINYDAY_GRUBENV: another), as rainyday_screen and the trial as rainyday_try.
+# RAINYDAY_FB: another framebuffer directory (tests: one without the list).
 # At GRUB's prompt (c in its menu) videoinfo lists the firmware's sizes.
 set -e
-env=${NILIX_GRUBENV:-/boot/grub/grubenv}
-fb=${NILIX_FB:-/sys/class/graphics/fb0}
-die() { echo "nilix-screen: $*" >&2; exit 1; }
+env=${RAINYDAY_GRUBENV:-${NILIX_GRUBENV:-/boot/grub/grubenv}}   # (NILIX_*: the names before 2026-11-18)
+fb=${RAINYDAY_FB:-${NILIX_FB:-/sys/class/graphics/fb0}}
+die() { echo "rainyday-screen: $*" >&2; exit 1; }
 
 get() { [ ! -f "$env" ] || sed -n "s/^$1=//p" "$env" | tail -n 1; }
 
@@ -94,9 +94,9 @@ case ${1:-} in
 "")
     n=$(now)
     echo "screen: ${n:-no framebuffer (a text screen, or none)}"
-    s=$(get nilix_screen)
+    s=$(get rainyday_screen)
     echo "setting: ${s:-the firmware's own size}"
-    t=$(get nilix_try)
+    t=$(get rainyday_try)
     [ -z "$t" ] || echo "to try at the next boot: $t"
     m=$(monitor | awk '!($0 in seen) { seen[$0] = 1; print }')
     if [ -n "$m" ]; then
@@ -120,24 +120,24 @@ try)
     [ -z "$o" ] || has "$2" "$o" || die "the firmware does not offer $2; it offers: $(echo "$o" | tr '\n' ' ')"
     m=$(monitor)
     if [ -n "$m" ] && ! has "$2" "$m" && [ -z "$force" ]; then
-        die "the monitor does not list $2 (its EDID); to try it anyway, at your own risk: nilix-screen try --force $2"
+        die "the monitor does not list $2 (its EDID); to try it anyway, at your own risk: rainyday-screen try --force $2"
     fi
-    put nilix_try "$2"
+    put rainyday_try "$2"
     echo "At the next boot the screen is set to $2, if the firmware offers it,"
     echo "and you are asked to type keep; without it within 30 seconds the"
     echo "machine restarts with the size it has now."
     ;;
 firmware)
-    put nilix_try ""
-    put nilix_screen ""
+    put rainyday_try ""
+    put rainyday_screen ""
     echo "From the next boot: the firmware's own size."
     ;;
 confirm)
-    t=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^nilix\.screen_try=//p' | tail -n 1)
+    t=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^rainyday\.screen_try=//p' | tail -n 1)
     [ -n "$t" ] || exit 0               # (no trial this boot)
     n=$(now)
     if [ "$n" != "$t" ]; then
-        echo "nilix-screen: $t is not one the firmware offers (the screen is ${n:-text}); nothing changed."
+        echo "rainyday-screen: $t is not one the firmware offers (the screen is ${n:-text}); nothing changed."
         exit 0
     fi
     printf '\nThe screen is now %s. Keep it? Type keep and Enter within 30 seconds\n' "$t"
@@ -145,18 +145,18 @@ confirm)
     end=$(( $(date +%s) + 30 ))
     while left=$(( end - $(date +%s) )); [ "$left" -gt 0 ] && read -r -t "$left" answer; do
         if [ "$answer" = keep ]; then
-            put nilix_screen "$t"
+            put rainyday_screen "$t"
             echo "kept: $t"
             exit 0
         fi
         printf 'Type keep to keep it: '
     done
     echo
-    echo "nilix-screen: not kept; restarting with the size it had"
+    echo "rainyday-screen: not kept; restarting with the size it had"
     reboot
     sleep 60
     ;;
 *)
-    die "usage: nilix-screen [try [--force] WxH | firmware | confirm]"
+    die "usage: rainyday-screen [try [--force] WxH | firmware | confirm]"
     ;;
 esac

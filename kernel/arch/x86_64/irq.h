@@ -1,7 +1,7 @@
-/* Nilix x86-64: the legacy interrupt controllers (8259 PICs), the 8254 timer
+/* Rainyday x86-64: the legacy interrupt controllers (8259 PICs), the 8254 timer
    and the CMOS clock. */
-#ifndef NILIX_ARCH_X86_64_IRQ_H
-#define NILIX_ARCH_X86_64_IRQ_H
+#ifndef RAINYDAY_ARCH_X86_64_IRQ_H
+#define RAINYDAY_ARCH_X86_64_IRQ_H
 
 #include <stdint.h>
 #include "asm/irq.h"

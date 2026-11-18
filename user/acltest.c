@@ -1,4 +1,4 @@
-/* Nilix: POSIX ACLs (system.posix_acl_access, system.posix_acl_default),
+/* Rainyday: POSIX ACLs (system.posix_acl_access, system.posix_acl_default),
    as root, in the directory given (or /tmp). An access ACL decides who may
    read, write and search, through its mask; setting one sets the mode's
    group bits from the mask, and one the mode says as well is not kept;

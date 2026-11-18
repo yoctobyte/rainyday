@@ -1,4 +1,4 @@
-/* Nilix: pages of their own for the kernel's large blocks (kmalloc's),
+/* Rainyday: pages of their own for the kernel's large blocks (kmalloc's),
  * with an MMU: a range of kernel virtual addresses in the vmalloc area (its
  * own PML4 slot), mapped page by page, with an unmapped guard page after
  * each block. That slot's PDPT exists from boot, so every address space

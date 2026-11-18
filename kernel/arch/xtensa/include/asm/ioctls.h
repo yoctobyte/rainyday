@@ -1,8 +1,8 @@
-/* Nilix Xtensa: the tty and file ioctls' numbers, as Linux has them on
+/* Rainyday Xtensa: the tty and file ioctls' numbers, as Linux has them on
    this arch (arch/xtensa/include/uapi/asm/ioctls.h: the termios ones as
    i386, many others _IOR/_IOW-encoded, the generic encoding) */
-#ifndef NILIX_ASM_IOCTLS_H
-#define NILIX_ASM_IOCTLS_H
+#ifndef RAINYDAY_ASM_IOCTLS_H
+#define RAINYDAY_ASM_IOCTLS_H
 
 #define TCGETS      0x5401
 #define TCSETS      0x5402

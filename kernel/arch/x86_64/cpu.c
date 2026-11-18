@@ -1,4 +1,4 @@
-/* Nilix x86-64: GDT with user segments and a TSS, IDT for the exceptions,
+/* Rainyday x86-64: GDT with user segments and a TSS, IDT for the exceptions,
    SYSCALL/SYSRET setup, and the exception handler. */
 #include <stdint.h>
 #include "asm/layout.h"
@@ -219,7 +219,7 @@ void trap(struct trapframe *tf)
             if (a->handler == SIG_IGN)
                 a->handler = SIG_DFL;
         } else if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
-            kprintf("nilix: pid %d (%s): %s at rip %#llx", current->pid, current->name,
+            kprintf("rainyday: pid %d (%s): %s at rip %#llx", current->pid, current->name,
                     sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
                     tf->rip);
             if (tf->vector == 14)

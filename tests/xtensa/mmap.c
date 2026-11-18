@@ -1,4 +1,4 @@
-/* Nilix on the ESP32-S3 (ticket 0014): memory for a program without an
+/* Rainyday on the ESP32-S3 (ticket 0014): memory for a program without an
    MMU, as malloc asks for it. mmap2 of anonymous memory is a real block
    (in PSRAM when there is some); it can be written, unmapped and had
    again; mremap moves it with its contents; MAP_FIXED is refused, and brk

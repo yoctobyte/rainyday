@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nilix: Alpine Linux's own dynamically linked (musl) userland.
+# Rainyday: Alpine Linux's own dynamically linked (musl) userland.
 echo "alpine $(cat /etc/alpine-release) on $(uname -sr)"
 ls /bin | wc -l
 echo hello | sed 's/hello/sed works/'

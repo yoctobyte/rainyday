@@ -1,5 +1,5 @@
 #!/bin/ash
-# Nilix networking: loopback, a download from the host, a server the host dials.
+# Rainyday networking: loopback, a download from the host, a server the host dials.
 ifconfig lo up                  # lo starts down, as on Linux
 /bin/nettest loop
 /bin/nettest unix

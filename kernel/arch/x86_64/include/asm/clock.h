@@ -1,6 +1,6 @@
-/* Nilix x86-64: the clock the portable code reads (tsc.c). */
-#ifndef NILIX_ASM_CLOCK_H
-#define NILIX_ASM_CLOCK_H
+/* Rainyday x86-64: the clock the portable code reads (tsc.c). */
+#ifndef RAINYDAY_ASM_CLOCK_H
+#define RAINYDAY_ASM_CLOCK_H
 
 #include <stdint.h>
 

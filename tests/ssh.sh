@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nilix: Alpine's dropbear; the host logs in over a port forward.
+# Rainyday: Alpine's dropbear; the host logs in over a port forward.
 mkdir -p /etc/dropbear /root/.ssh
 chmod 700 /root/.ssh
 cp /authorized_keys /root/.ssh/authorized_keys

@@ -1,21 +1,21 @@
 #!/bin/bash
-# Nilix on the ESP32-S3 in Espressif's QEMU (ticket 0014). Turns the kernel
+# Rainyday on the ESP32-S3 in Espressif's QEMU (ticket 0014). Turns the kernel
 # ELF into an ESP-IDF app image, puts it in a 4 MB flash file after the
 # stock ESP-IDF 2nd-stage bootloader and partition table, and boots it.
 #   tools/esp32run.sh KERNEL.elf [seconds]     (default 20)
 # Needs: ESP-IDF's tools (esptool, qemu-xtensa) in ~/.espressif; the
 # bootloader and partition table of an ESP-IDF v6.0.1 S3 build
-# (ESP_BL, default ~/nilix-payload/esp32/idf-v6.0.1). ESP_PARTS: the
-# partition table; default ~/nilix-payload/esp32/partitions-big (a 0x1F0000
+# (ESP_BL, default ~/rainyday-payload/esp32/idf-v6.0.1). ESP_PARTS: the
+# partition table; default ~/rainyday-payload/esp32/partitions-big (a 0x1F0000
 # app partition, as on the test board), else the stock one (1 MB).
 set -euo pipefail
 elf=$1; secs=${2:-20}
-bl=${ESP_BL:-$HOME/nilix-payload/esp32/idf-v6.0.1}
-big=$HOME/nilix-payload/esp32/partitions-big/partition-table.bin   # (the test board's table since 2026-11-17)
+bl=${ESP_BL:-$HOME/rainyday-payload/esp32/idf-v6.0.1}
+big=$HOME/rainyday-payload/esp32/partitions-big/partition-table.bin   # (the test board's table since 2026-11-17)
 parts=${ESP_PARTS:-$( [ -f "$big" ] && echo "$big" || echo "$bl/partition-table.bin" )}
 esptool=$(ls ~/.espressif/python_env/*/bin/esptool | head -1)
 qemu=$(ls ~/.espressif/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa | head -1)
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-esp32.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-esp32.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 "$esptool" --chip esp32s3 elf2image --flash-mode dio --flash-size 4MB -o "$work/app.bin" "$elf" >/dev/null
 "$esptool" --chip esp32s3 merge-bin --fill-flash-size 4MB -o "$work/flash.bin" \

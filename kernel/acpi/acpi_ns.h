@@ -1,7 +1,7 @@
-/* Nilix: what the kernel asks of the ACPI namespace, once the tables are
+/* Rainyday: what the kernel asks of the ACPI namespace, once the tables are
    loaded (portable: kernel/acpi/acpi_ns.c). */
-#ifndef NILIX_ACPI_NS_H
-#define NILIX_ACPI_NS_H
+#ifndef RAINYDAY_ACPI_NS_H
+#define RAINYDAY_ACPI_NS_H
 
 #include <stdint.h>
 #include "aml.h"

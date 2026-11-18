@@ -1,8 +1,8 @@
-/* Nilix Xtensa (ESP32-S3) address space. There is no MMU in front of RAM:
+/* Rainyday Xtensa (ESP32-S3) address space. There is no MMU in front of RAM:
    an address is the bus address, the same for the kernel and every
    program. Plain #defines only (assembly includes it). */
-#ifndef NILIX_ASM_LAYOUT_H
-#define NILIX_ASM_LAYOUT_H
+#ifndef RAINYDAY_ASM_LAYOUT_H
+#define RAINYDAY_ASM_LAYOUT_H
 
 #define KERNEL_VMA      0x0                 /* the image is where it runs */
 #define DIRECT_MAP      0x0                 /* "physical" = virtual */

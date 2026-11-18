@@ -1,5 +1,5 @@
 /*
- * Nilix x86-64: where another CPU starts. smp.c copies this to TRAMP (a page
+ * Rainyday x86-64: where another CPU starts. smp.c copies this to TRAMP (a page
  * below 1 MiB) and sends the CPU there (INIT, STARTUP): it begins in real
  * mode at TRAMP:0, goes to protected mode, turns paging on with the page
  * tables, control registers and EFER smp.c filled in below, far-jumps to

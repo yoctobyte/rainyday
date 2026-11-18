@@ -1,4 +1,4 @@
-/* Nilix: printf for the kernel, to the console or into a buffer. What
+/* Rainyday: printf for the kernel, to the console or into a buffer. What
    goes to the console is also kept in the kernel log (dmesg). */
 #include <stdint.h>
 #include <stddef.h>

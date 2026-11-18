@@ -1,7 +1,7 @@
-/* Nilix Xtensa: the wall clock. The ESP32 has no battery-backed one: it
+/* Rainyday Xtensa: the wall clock. The ESP32 has no battery-backed one: it
    starts at 0 and settimeofday sets it (rtc.c). */
-#ifndef NILIX_ASM_RTC_H
-#define NILIX_ASM_RTC_H
+#ifndef RAINYDAY_ASM_RTC_H
+#define RAINYDAY_ASM_RTC_H
 
 #include <stdint.h>
 

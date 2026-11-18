@@ -1,4 +1,4 @@
-/* Nilix: the screen console's font. Drawn for Nilix: printable ASCII,
+/* Rainyday: the screen console's font. Drawn for Rainyday: printable ASCII,
    5 pixels wide and 8 tall (7 above the baseline, one for descenders),
    kept as pictures so it can be read and changed here. font_init turns
    them into bits; the screen scales them up. */

@@ -1,29 +1,29 @@
 # The live image and the installer
 
-A Nilix live image is one ISO file. It boots in a virtual machine (QEMU/KVM
+A Rainyday live image is one ISO file. It boots in a virtual machine (QEMU/KVM
 so far; VirtualBox and VMware are next) by BIOS or by UEFI, or from a USB
 stick it is written to. It runs a whole Alpine userland from memory, and it
 can install itself on the machine's disk.
 
 ## Building it
 
-Three steps. Each uses only the host's QEMU and ordinary tools, plus Nilix
+Three steps. Each uses only the host's QEMU and ordinary tools, plus Rainyday
 itself.
 
 1. **The kernel**: `make -C kernel TOOLCHAIN=gcc` (or with pxx: `make -C
    kernel PXX=...`).
 2. **The userland**: Alpine's minirootfs with what the installer uses, put
-   there by Alpine's own `apk` running on Nilix:
+   there by Alpine's own `apk` running on Rainyday:
 
        KEEP=1 NIC=e1000e DISK=ahci SPACE=400 QEMU_EXTRA="-smp 4 -machine q35" WAIT=300 \
          CMDS='apk add e2fsprogs sfdisk grub grub-bios grub-efi mtools; echo ALP-DONE' \
-         tools/alpineboot.sh kernel/build/gcc/nilix.elf
+         tools/alpineboot.sh kernel/build/gcc/rainyday.elf
        debugfs -R "rdump / USERLAND" WORKDIR/disk.img    # WORKDIR: the one alpineboot kept
 
    (35.6 MiB in 41 packages; rdump's complaints about changing owners are
    harmless: the archive makes everything root's.)
-3. **The image**: `tools/mklive.sh kernel/build/gcc/nilix.elf USERLAND
-   nilix-live.iso` (55 MB).
+3. **The image**: `tools/mklive.sh kernel/build/gcc/rainyday.elf USERLAND
+   rainyday-live.iso` (55 MB).
 
 ## What the live system is
 
@@ -34,9 +34,9 @@ the network by DHCP. It then logs root in on tty1. That is the screen and
 keyboard, which are also the serial line, so either can be used. Start one login, not
 one on tty1 and another on ttyS0: both would read the same input and split
 the keystrokes between them. The kernel
-is in `/boot/nilix.elf` for the installer to copy. The sources travel with
-the image: Nilix's own in `/usr/src/nilix.tar.gz`, and in
-`/usr/share/nilix/SOURCES` every Alpine package with its version, licence
+is in `/boot/rainyday.elf` for the installer to copy. The sources travel with
+the image: Rainyday's own in `/usr/src/rainyday.tar.gz`, and in
+`/usr/share/rainyday/SOURCES` every Alpine package with its version, licence
 and the aports commit it was built from.
 
 USB keyboards and mice work through a userland driver (see
@@ -48,9 +48,9 @@ under its own name (`usbhid.1` to `usbhid.8`, links to the one program):
 busybox init keeps one entry per command, so eight identical inittab
 lines used to start a single usbhid, and only one controller was driven.
 
-Network cards: Nilix's own drivers take theirs at boot (e1000, e1000e,
+Network cards: Rainyday's own drivers take theirs at boot (e1000, e1000e,
 igb, virtio-net). Every other network card goes to the device gate in
-`/etc/rc.live` (`nilix-gate-nics`: Linux's `driver_override` and
+`/etc/rc.live` (`rainyday-gate-nics`: Linux's `driver_override` and
 `drivers_probe`), when `drivers/build/rumpnic` was built before the
 image. init then runs `rumpnic.1` and `rumpnic.2`, NetBSD's driver for
 the card as a process (docs/rump-nic.md), as the user `drv-net`. Their
@@ -66,9 +66,9 @@ back (or another in its place) gets it again. Checked in QEMU: an
 e1000e and a usb-net, eth1 by DHCP; unplugged (eth1 gone) and another
 plugged in, eth1 again with its MAC and a new address.
 
-## On a new machine: nilix-hwreport
+## On a new machine: rainyday-hwreport
 
-`nilix-hwreport [FILE]` (tools/live/nilix-hwreport) prints what Nilix
+`rainyday-hwreport [FILE]` (tools/live/rainyday-hwreport) prints what Rainyday
 found and what it drives, and writes the same text to FILE when one is
 given (a mounted USB stick, say). It changes nothing. Each PCI function
 is listed with its driver: a kernel driver (ahci, nvme, e1000,
@@ -79,14 +79,14 @@ network interfaces and the whole kernel log. The PCI list comes from
 /sys/bus/pci/devices, in Linux's layout, so busybox's `lspci -k` shows
 the same thing. Checked by tools/hwreporttest.sh.
 
-On a real machine: boot the image, then run `nilix-hwreport`. If the
+On a real machine: boot the image, then run `rainyday-hwreport`. If the
 keyboard works, also save the report to a USB stick: `mount /dev/nbd0p1
-/mnt` (usbhid serves a USB disk as /dev/nbdN), then `nilix-hwreport
-/mnt/nilix-report.txt`.
+/mnt` (usbhid serves a USB disk as /dev/nbdN), then `rainyday-hwreport
+/mnt/rainyday-report.txt`.
 
 ## The installer
 
-`nilix-install [DISK]` (tools/live/nilix-install) asks for "yes" before it
+`rainyday-install [DISK]` (tools/live/rainyday-install) asks for "yes" before it
 changes anything, then:
 
 - makes a GPT with a BIOS boot partition (1 MiB), an EFI system partition
@@ -101,33 +101,33 @@ changes anything, then:
   embedded lines: they find the root by its filesystem UUID and read
   `/boot/grub/grub.cfg` there.
 
-Unattended: `NILIX_INSTALL_YES=yes NILIX_INSTALL_PASSWORD=keep nilix-install
+Unattended: `RAINYDAY_INSTALL_YES=yes RAINYDAY_INSTALL_PASSWORD=keep rainyday-install
 sda` (the second keeps the live system's empty root password; tests only).
 
 ## The screen's size
 
 The firmware sets the screen's mode at boot: UEFI's GOP, or the video
 BIOS's VBE (asked by GRUB, which loads only those: `efi_gop`, `vbe`, not
-its own drivers for emulators' cards). Nilix uses what it gets, one fixed
+its own drivers for emulators' cards). Rainyday uses what it gets, one fixed
 mode; `/sys/class/graphics/fb0` shows it, and the kernel's log has
-`nilix: screen: WxH`. By default nothing is asked for, so the screen stays
+`rainyday: screen: WxH`. By default nothing is asked for, so the screen stays
 as the firmware left it during power-on, which is known to work with the
 monitor (under BIOS, where that is text, GRUB picks a mode as before). A
 size the firmware does not offer is not used: GRUB falls back to its own.
 
-- The live ISO: the menu's "Nilix, another screen size" has a list of
+- The live ISO: the menu's "Rainyday, another screen size" has a list of
   sizes, for that boot.
-- An installed system: `nilix-screen try 1920x1080` sets a size to try at
+- An installed system: `rainyday-screen try 1920x1080` sets a size to try at
   the next boot only (GRUB's environment block, `/boot/grub/grubenv`,
-  clears it before booting). Then, early in the boot, `nilix-screen
+  clears it before booting). Then, early in the boot, `rainyday-screen
   confirm` asks on the console to type `keep`; without it within 30
   seconds (as with a dark screen; a stray Enter does not count) the
   machine restarts in the size it had.
-  `nilix-screen` shows the size and the setting; `nilix-screen firmware`
-  goes back to the firmware's own. GRUB's menu also has "Nilix, the
+  `rainyday-screen` shows the size and the setting; `rainyday-screen firmware`
+  goes back to the firmware's own. GRUB's menu also has "Rainyday, the
   firmware's screen size", which ignores the setting. At GRUB's prompt (c),
   `videoinfo` lists the sizes the firmware offers.
-- A network boot: `set nilix_screen=WxH` in `local.cfg` or a machine's
+- A network boot: `set rainyday_screen=WxH` in `local.cfg` or a machine's
   `mac-*.cfg`.
 - The kernel's command line: `video=WxH` (or `video=efifb:WxH`), under
   UEFI only: the kernel's stub sets that mode itself, if the firmware
@@ -139,8 +139,8 @@ with boot services kept, by the Multiboot2 header's tags 7 and 9). It
 reads the sizes the firmware's Graphics Output Protocol offers
 (`/sys/class/graphics/fb0/modes`, `U:WxHp-0` a line), the monitor's EDID
 (`/sys/firmware/edid`, as Linux has it; QEMU's OVMF gives none), the
-memory map and the ACPI root pointer; the kernel's log says `nilix: UEFI:
-N screen sizes offered, ...`. With those, `nilix-screen` lists the
+memory map and the ACPI root pointer; the kernel's log says `rainyday: UEFI:
+N screen sizes offered, ...`. With those, `rainyday-screen` lists the
 monitor's sizes (its own, native one first) and the firmware's, and `try`
 takes only a size the firmware offers, and one the monitor does not list
 only with `--force` (at your own risk; the trial still guards it). Under
@@ -148,12 +148,12 @@ BIOS none of this is known, and any size may be tried.
 
 `tools/screentest.sh KERNEL` checks the installed system's part under OVMF:
 a trial left unanswered (back to the firmware's size after a restart), one
-kept, one the firmware does not offer (refused by `nilix-screen` with the
+kept, one the firmware does not offer (refused by `rainyday-screen` with the
 stub's list, and falling back without it).
 
 ## Consoles
 
-Nilix has consoles 1 to 12 (`/dev/tty1` to `/dev/tty12`), each a terminal
+Rainyday has consoles 1 to 12 (`/dev/tty1` to `/dev/tty12`), each a terminal
 with its own text, made when first used. The screen with the keyboard,
 and each serial port found (COM1 to COM4, `ttyS0` to `ttyS3`), are
 endpoints. An endpoint shows one console, and one console may have
@@ -165,10 +165,10 @@ other serial ports start on no console.
 - **The screen:** `chvt N` (VT_ACTIVATE), or Alt+F1 to Alt+F12 (also
   Ctrl+Alt) while a console shows text. `/dev/tty0` is the console it
   shows; `/sys/class/tty/tty0/active` names it.
-- **A serial port:** `echo N > /sys/class/tty/ttySk/nilix_console` (0:
+- **A serial port:** `echo N > /sys/class/tty/ttySk/rainyday_console` (0:
   none). `/dev/ttySk` opens the console its port is on (ENXIO on none).
-- **At boot:** `nilix.console=screen:1,ttyS0:1,ttyS1:2` on the kernel's
-  command line.
+- **At boot:** `rainyday.console=screen:1,ttyS0:1,ttyS1:2` on the kernel's
+  command line (`nilix.console=`, the name before 2026-11-18, too).
 
 A display server works as on Linux. It takes the screen on a console
 with KDSETMODE KD_GRAPHICS, and the console's text stops being drawn
@@ -184,6 +184,6 @@ a serial port's move (`tools/units.sh` with a second `-serial`).
 
 In QEMU (q35, 4 CPUs, a 2 GiB SATA disk, e1000e): the live ISO boots under
 OVMF and installs. The installed disk then boots by itself under OVMF (with
-fresh NVRAM) and under SeaBIOS: GRUB, Nilix, root on /dev/sda3 (ext4), a
+fresh NVRAM) and under SeaBIOS: GRUB, Rainyday, root on /dev/sda3 (ext4), a
 login. Power off and restart go through ACPI (the FADT and `\_S5`), so the
 virtual machine stops.

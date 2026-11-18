@@ -1,4 +1,4 @@
-/* Nilix: the AML interpreter (see aml.h). Code runs straight from the
+/* Rainyday: the AML interpreter (see aml.h). Code runs straight from the
    table: a term is decoded and done in one pass, so a branch not taken is
    stepped over by its package length and never decoded. Names resolve as
    the code reaches them, which is how the firmware expects its tables to
@@ -2881,7 +2881,7 @@ int aml_add_native(const char *path, int nargs, aml_native_fn fn)
     return 0;
 }
 
-/* _OSI: the interfaces Nilix answers yes to are Windows's, as firmware
+/* _OSI: the interfaces Rainyday answers yes to are Windows's, as firmware
    tests for them (and its Linux paths are the less tested ones) */
 static aml_obj *osi(aml_obj **args, int nargs)
 {

@@ -1,4 +1,4 @@
-/* Nilix: signals: sending, the mask, the alternate stack, which signal
+/* Rainyday: signals: sending, the mask, the alternate stack, which signal
    is delivered and how. The frame a handler is called with is the arch's
    (arch/<arch>/signal.c, arch_signal_frame and rt_sigreturn). */
 #include <stdint.h>
@@ -350,7 +350,7 @@ void signal_deliver(struct trapframe *tf)
         }
 #ifndef ARCH_SIGRETURN_TRAMPOLINE
         if (!(a->flags & SA_RESTORER)) {
-            kprintf("nilix: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
+            kprintf("rainyday: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
             proc_kill_self(sig);
         }
 #endif

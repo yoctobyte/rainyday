@@ -1,5 +1,5 @@
 /*
- * Nilix x86-64 boot: multiboot (v1) entry, 32-bit protected mode -> long mode,
+ * Rainyday x86-64 boot: multiboot (v1) entry, 32-bit protected mode -> long mode,
  * then into the higher-half kernel.
  *
  * The loader (QEMU -kernel, GRUB under BIOS or UEFI, a PVH loader) puts the

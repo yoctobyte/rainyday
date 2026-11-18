@@ -1,4 +1,4 @@
-/* Nilix: processes and the scheduler.
+/* Rainyday: processes and the scheduler.
  *
  * Every CPU runs a scheduler loop; the big kernel lock (smp.c) lets one CPU
  * at a time into the kernel. The kernel runs with interrupts off; they are
@@ -664,7 +664,7 @@ static void do_exit(int wstatus, int group)
     int last = group_alive(p->tgid, p) == 0;
     if (p == initproc) {
         int code = (wstatus & 0x7F) ? 128 + (wstatus & 0x7F) : (wstatus >> 8) & 0xFF;
-        kprintf("nilix: pid 1 exited with status %d\n", code);
+        kprintf("rainyday: pid 1 exited with status %d\n", code);
         kernel_shutdown(code);
     }
     if (trace_name && (strcmp(trace_name, "all") == 0 || strcmp(trace_name, p->name) == 0))
@@ -1607,12 +1607,12 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
     long r = do_exec(p, p->cwd, 0, path, argv, init_envp);
     current = 0;
     if (r < 0) {
-        kprintf("nilix: init: %s: cannot execute (error %ld)\n", path, -r);
+        kprintf("rainyday: init: %s: cannot execute (error %ld)\n", path, -r);
         panic("no init program");
     }
     p->state = P_RUNNABLE;
     boot_stack_check();                 /* (main.c: the boot's deepest point is behind us) */
-    kprintf("nilix: starting %s (pid 1)\n", path);
+    kprintf("rainyday: starting %s (pid 1)\n", path);
 }
 
 

@@ -1,4 +1,4 @@
-/* Nilix x86-64: a signal handler's frame, Linux's: a struct rt_sigframe
+/* Rainyday x86-64: a signal handler's frame, Linux's: a struct rt_sigframe
    on the user stack (return address = the program's sa_restorer, a
    ucontext with the interrupted registers and signal mask, a siginfo) and
    the x87/SSE state (FXSAVE, or XSAVE's area) below it; rt_sigreturn puts
@@ -61,7 +61,7 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     sp -= sizeof(struct rt_sigframe);
     sp = (sp & ~15UL) - 8;              /* as if called: rsp + 8 is 16-aligned */
     if (!uvm_range_ok(p, sp, top - sp)) {
-        kprintf("nilix: pid %d: no stack for signal %d\n", p->pid, sig);
+        kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
         proc_kill_self(SIGSEGV);
     }
     fpu_save(p->arch.fx);               /* (the area is free while the process runs) */

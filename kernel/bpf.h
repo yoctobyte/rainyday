@@ -1,7 +1,7 @@
-/* Nilix: classic BPF (bpf.c): the interpreter packet sockets' filters and
+/* Rainyday: classic BPF (bpf.c): the interpreter packet sockets' filters and
    seccomp share; each says how a load reads its data. */
-#ifndef NILIX_BPF_H
-#define NILIX_BPF_H
+#ifndef RAINYDAY_BPF_H
+#define RAINYDAY_BPF_H
 #include <stdint.h>
 
 struct sock_filter_k {

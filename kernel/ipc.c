@@ -1,4 +1,4 @@
-/* Nilix: System V IPC. Shared memory segments, semaphore sets and message
+/* Rainyday: System V IPC. Shared memory segments, semaphore sets and message
    queues, found by key (IPC_PRIVATE: always a new one) and named by an id
    that carries a sequence number, so a stale id fails once its slot is
    reused. The structures user space sees (ipc64_perm, shmid64_ds,

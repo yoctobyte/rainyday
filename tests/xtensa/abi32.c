@@ -1,4 +1,4 @@
-/* Nilix on the ESP32-S3 (ticket 0014): the 32-bit program's structures,
+/* Rainyday on the ESP32-S3 (ticket 0014): the 32-bit program's structures,
    as pxx's crtl uses the calls (its Xtensa table): the time64 calls, and
    the old time32 one refused; lseek's signed 32-bit offset; writev's
    8-byte iovec; sysinfo's 64 bytes; wait4's 72-byte rusage; epoll_event's

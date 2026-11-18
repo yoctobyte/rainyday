@@ -1,4 +1,4 @@
-/* Nilix: futexes. Waits and wakes, bitsets, timeouts; shared futexes
+/* Rainyday: futexes. Waits and wakes, bitsets, timeouts; shared futexes
    between processes, also through two different mappings of one memfd;
    WAKE_OP; requeue; priority-inheritance mutexes (contended, trylock, a
    dead owner of a robust one); the PI calls' errors; futex_waitv and the

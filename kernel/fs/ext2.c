@@ -1,4 +1,4 @@
-/* Nilix: ext2, ext3 and ext4, read and write. Blocks come through the
+/* Rainyday: ext2, ext3 and ext4, read and write. Blocks come through the
    block cache; inodes are read into a cache of struct inode the first time
    they are found and written back whenever they change.
    ext4: extent trees (new files get them), 64-bit group descriptors (for

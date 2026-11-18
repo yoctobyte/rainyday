@@ -2,7 +2,7 @@
 """netboot-serve.py DIR [PORT] [ADDRESS]: the HTTP side of a network boot
 (docs/netboot.md). Serves DIR (the netboot directory: GRUB loads the
 kernel and initrd from it with root=(http,...); the live system fetches
-nilix.run's script from it) and keeps what is POSTed to /report/NAME as
+rainyday.run's script from it) and keeps what is POSTed to /report/NAME as
 DIR/reports/NAME-YYYYmmdd-HHMMSS.txt (NAME: letters, digits, - _ . :),
 one line on stdout for each. PORT default 8069, ADDRESS default all."""
 import datetime

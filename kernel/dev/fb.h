@@ -1,6 +1,6 @@
-/* Nilix: /dev/fb0 (dev/fb.c, the FB unit). */
-#ifndef NILIX_DEV_FB_H
-#define NILIX_DEV_FB_H
+/* Rainyday: /dev/fb0 (dev/fb.c, the FB unit). */
+#ifndef RAINYDAY_DEV_FB_H
+#define RAINYDAY_DEV_FB_H
 
 #include <stdint.h>
 #include "config.h"

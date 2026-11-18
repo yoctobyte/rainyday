@@ -1,4 +1,4 @@
-/* Nilix: the NUMA memory policy calls, on a machine of one node. As Linux
+/* Rainyday: the NUMA memory policy calls, on a machine of one node. As Linux
  * with CONFIG_NUMA on such a machine: a policy is kept per process
  * (set_mempolicy) and per region (mbind) and read back (get_mempolicy);
  * node masks are cut to the nodes there are, node 0; a mask that is left

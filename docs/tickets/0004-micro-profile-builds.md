@@ -25,7 +25,7 @@ warnings.
 - 518 casts between pointers and integers of another size: user
   addresses carried as `uint64_t` (system call arguments, `user_ok`,
   copy-in and copy-out). Linux carries them as `unsigned long`; so
-  should Nilix (pointer-sized on both).
+  should Rainyday (pointer-sized on both).
 - 130 `printf` formats (`%lu` with `uint64_t`, and the like).
 - 2 shifts wider than the type.
 
@@ -44,7 +44,7 @@ By file: `syscall.c` 324, `fs/procfs.c` 177, `net/socket.c` 55,
   formats in `fs/procfs.c` (`%lu` with `uint64_t`: wants `%llu` once
   kprintf's `ll` is checked), most of the rest are physical addresses
   and `P2V`/`V2P` in `mm.h`, which belong to the MMU unit (0005).
-- `printf` formats: Nilix's formatter now follows C (`l` is `long`, `ll`
+- `printf` formats: Rainyday's formatter now follows C (`l` is `long`, `ll`
   is `long long`); every 64-bit value prints with `%ll…`. The kernel has
   its own `include/stdint.h`, the same on every arch as Linux's u8..u64
   are: 64 bits is `long long`, 32 bits is `int` (the ESP toolchains'
@@ -58,7 +58,7 @@ By file: `syscall.c` 324, `fs/procfs.c` 177, `net/socket.c` 55,
   `proc.c`, `signal.c`, `ptrace.c`). Both belong to the port itself: a
   `phys_addr_t` per arch, and per-arch trap frames and system call entry.
 
-## Second measurement (2026-11-16, nilix 29ca5dd, pxx f2629553ba)
+## Second measurement (2026-11-16, rainyday 29ca5dd, pxx f2629553ba)
 
 The same pass after two days of PC work (USB, rump NICs, netboot):
 

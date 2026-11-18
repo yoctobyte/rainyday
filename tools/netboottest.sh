@@ -9,7 +9,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-netboot.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-netboot.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 mk() {                                  # mk NAME: an initrd that says NAME and its command line
   cat > "$work/run.sh" <<EOF
@@ -42,7 +42,7 @@ run() {                                 # run MAC: boot once, the serial line's 
   tr -d '\r' < "$work/console" | grep -ao 'nb: .*'
 }
 out=$(run 52:54:00:12:34:56)
-printf 'set nilix_cmdline="nbtest=mac"\nset nilix_initrd=/boot/second.cpio\n' > "$work/tftp/boot/grub/mac-52:54:00:12:34:56.cfg"
+printf 'set rainyday_cmdline="nbtest=mac"\nset rainyday_initrd=/boot/second.cpio\n' > "$work/tftp/boot/grub/mac-52:54:00:12:34:56.cfg"
 out="$out
 $(run 52:54:00:12:34:56)
 $(run 52:54:00:12:34:57)"

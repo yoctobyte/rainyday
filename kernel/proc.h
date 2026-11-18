@@ -1,6 +1,6 @@
-/* Nilix: processes, the scheduler, signals. */
-#ifndef NILIX_PROC_H
-#define NILIX_PROC_H
+/* Rainyday: processes, the scheduler, signals. */
+#ifndef RAINYDAY_PROC_H
+#define RAINYDAY_PROC_H
 
 #include <stdint.h>
 #include "config.h"

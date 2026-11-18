@@ -1,4 +1,4 @@
-/* Nilix: pidfds, clone3, CLONE_PIDFD, execveat and unshare. A pidfd polls
+/* Rainyday: pidfds, clone3, CLONE_PIDFD, execveat and unshare. A pidfd polls
    readable when its process exits (and hangs up when reaped), waitid
    takes it (P_PIDFD), signals go through it, descriptors come out of it;
    clone3 makes children and threads; execveat runs a file by descriptor or

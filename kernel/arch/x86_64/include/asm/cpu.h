@@ -1,6 +1,6 @@
-/* Nilix x86-64: the CPU operations the portable code uses. */
-#ifndef NILIX_ASM_CPU_H
-#define NILIX_ASM_CPU_H
+/* Rainyday x86-64: the CPU operations the portable code uses. */
+#ifndef RAINYDAY_ASM_CPU_H
+#define RAINYDAY_ASM_CPU_H
 
 #include <stdint.h>
 

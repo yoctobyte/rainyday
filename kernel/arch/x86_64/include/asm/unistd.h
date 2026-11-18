@@ -1,7 +1,7 @@
-/* Nilix x86-64: the system call numbers, Linux's x86-64 ABI. The portable
+/* Rainyday x86-64: the system call numbers, Linux's x86-64 ABI. The portable
    code names them (__NR_read); each arch numbers them its own way. */
-#ifndef NILIX_ASM_UNISTD_H
-#define NILIX_ASM_UNISTD_H
+#ifndef RAINYDAY_ASM_UNISTD_H
+#define RAINYDAY_ASM_UNISTD_H
 
 #define __NR_read                     0
 #define __NR_write                    1

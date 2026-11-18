@@ -1,6 +1,6 @@
-/* Nilix: BSD sockets over the IPv4 stack. */
-#ifndef NILIX_SOCKET_H
-#define NILIX_SOCKET_H
+/* Rainyday: BSD sockets over the IPv4 stack. */
+#ifndef RAINYDAY_SOCKET_H
+#define RAINYDAY_SOCKET_H
 
 #include <stdint.h>
 #include <stddef.h>

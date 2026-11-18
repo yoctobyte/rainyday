@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The PCI functions in /sys/bus/pci/devices and nilix-hwreport: a q35
+# The PCI functions in /sys/bus/pci/devices and rainyday-hwreport: a q35
 # machine with a disk on AHCI, NVMe and virtio, an e1000e and an xHCI kept
 # for the gate; busybox's lspci -k must name each one's driver (ahci, nvme,
 # virtio-pci, e1000, vfio-pci) and the report must list every function.
@@ -7,7 +7,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-hw.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-hw.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 cat > "$work/run.sh" <<'EOF'
 #!/bin/sh
@@ -18,7 +18,7 @@ mount -t sysfs sys /sys
 echo "hw: lspci"
 lspci -k
 echo "hw: report"
-/usr/sbin/nilix-hwreport /tmp/r.txt > /dev/null
+/usr/sbin/rainyday-hwreport /tmp/r.txt > /dev/null
 sed -n '/^== PCI/,/^$/p' /tmp/r.txt
 echo "hw: functions $(ls /sys/bus/pci/devices | wc -l), listed $(grep -c '^0000:' /tmp/r.txt)"
 echo HW-DONE
@@ -27,7 +27,7 @@ EOF
 chmod 755 "$work/run.sh"
 for d in a n v; do truncate -s 16M "$work/$d.img"; done
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" \
-  "usr/sbin/nilix-hwreport=$here/live/nilix-hwreport" >/dev/null
+  "usr/sbin/rainyday-hwreport=$here/live/rainyday-hwreport" >/dev/null
 timeout 90 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
   -drive "file=$work/a.img,if=none,id=a,format=raw" -device ide-hd,drive=a,bus=ide.0 \

@@ -1,5 +1,5 @@
 #!/bin/ash
-# Nilix: three disks (tools/blktest.sh): whole-disk ext2, MBR and GPT
+# Rainyday: three disks (tools/blktest.sh): whole-disk ext2, MBR and GPT
 # partitions, all mounted at once; a filesystem mounted twice is one;
 # links across them fail; a table is read again only when nothing on it
 # is mounted; a filesystem in a file, through a loop device.

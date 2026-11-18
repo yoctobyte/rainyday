@@ -1,10 +1,10 @@
-/* Nilix x86-64: more than one CPU. Each has its own TSS (the task register
+/* Rainyday x86-64: more than one CPU. Each has its own TSS (the task register
    tells which CPU code runs on), its own syscall entry, its own scheduler
    loop and current process. One lock, the big kernel lock, is held by
    whichever CPU runs kernel code: taken on the way in from user mode (and
    by an idle CPU an interrupt wakes), given back on the way out. */
-#ifndef NILIX_ASM_SMP_H
-#define NILIX_ASM_SMP_H
+#ifndef RAINYDAY_ASM_SMP_H
+#define RAINYDAY_ASM_SMP_H
 
 #include <stdint.h>
 #include "asm/layout.h"

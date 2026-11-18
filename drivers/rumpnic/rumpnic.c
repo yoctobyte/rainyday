@@ -1,15 +1,15 @@
 /* rumpnic: a PCI network card driven by NetBSD's own driver for it (wm:
    Intel 8254x/8257x/82580/I21x; igc: Intel I225/I226; re: RealTek
    8139C+/8169/8168/8111/8101; rge: RealTek 8125/8126; pcn: AMD PCnet), in
-   a rump kernel, as a process over the device gate. The card's frames reach Nilix through a
+   a rump kernel, as a process over the device gate. The card's frames reach Rainyday through a
    TAP interface: in the rump kernel, the card's interface (wm0) and a
    virt0 are members of one bridge, and virt0 is a TAP that rump's virtif
-   makes through Nilix's /dev/net/tun (tun0 there, which rumpnic renames:
-   eth0, eth1, ... as Nilix's own drivers name theirs). Nilix then uses
+   makes through Rainyday's /dev/net/tun (tun0 there, which rumpnic renames:
+   eth0, eth1, ... as Rainyday's own drivers name theirs). Rainyday then uses
    that interface like any other: DHCP, addresses, routes.
      rumpnic [-v] [-w] [-n NAME] [-u USER] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first network card there.
-   -n NAME: the interface's name in Nilix (default eth%d: the lowest free).
+   -n NAME: the interface's name in Rainyday (default eth%d: the lowest free).
    -w: run under init's respawn: with no card free, wait for ever instead
    of exiting; so too with a card NetBSD has no driver for (held, so the
    next one started takes the next card); after another failure, wait
@@ -349,7 +349,7 @@ static void crashed(int sig)
 }
 
 /* the TAP virtif made (it always asks for tun<unit>, here tun0), renamed
-   in Nilix to name; the name it got goes in out */
+   in Rainyday to name; the name it got goes in out */
 static int rename_tap(const char *name, char out[IF_NAMESIZE])
 {
     int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);

@@ -1,4 +1,4 @@
-/* Nilix: virtio-net, on either virtio PCI transport (dev/virtio.c).
+/* Rainyday: virtio-net, on either virtio PCI transport (dev/virtio.c).
    Queue 0 receives, queue 1 sends. The rings and the buffers live in the
    kernel image, which is physically contiguous. */
 #include <stdint.h>
@@ -143,7 +143,7 @@ int virtio_net_init(void)
     char where[24];
     vio_where(&vio, where, sizeof where);
     const uint8_t *m = ndev->mac;
-    kprintf("nilix: %s: virtio-net at %s (%s, %s), mac %02x:%02x:%02x:%02x:%02x:%02x\n", ndev->name,
+    kprintf("rainyday: %s: virtio-net at %s (%s, %s), mac %02x:%02x:%02x:%02x:%02x:%02x\n", ndev->name,
             where, vio.io ? "legacy" : "1.x", vio.msix ? "MSI-X" : vio.mmio ? "its GSI" : "its interrupt line",
             m[0], m[1], m[2], m[3], m[4], m[5]);
     return 0;

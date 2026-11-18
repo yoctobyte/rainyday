@@ -1,9 +1,9 @@
-/* Nilix Xtensa: atomic operations the portable code uses. The ESP32-S3's
+/* Rainyday Xtensa: atomic operations the portable code uses. The ESP32-S3's
    LX7 cores have S32C1I: compare with SCOMPARE1, store if equal, always
    return what memory held (internal SRAM only, where the kernel's data
    lives). */
-#ifndef NILIX_ASM_ATOMIC_H
-#define NILIX_ASM_ATOMIC_H
+#ifndef RAINYDAY_ASM_ATOMIC_H
+#define RAINYDAY_ASM_ATOMIC_H
 
 #include <stdint.h>
 

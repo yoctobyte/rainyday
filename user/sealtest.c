@@ -1,4 +1,4 @@
-/* Nilix: memfd seals and /proc/sys/kernel/overflowuid.
+/* Rainyday: memfd seals and /proc/sys/kernel/overflowuid.
    A memfd made with MFD_ALLOW_SEALING takes seals (F_ADD_SEALS) and keeps
    to them: SHRINK, GROW, WRITE (write, ftruncate, a shared writable
    mapping); without the flag it is sealed against seals; a pipe has none

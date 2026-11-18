@@ -1,4 +1,4 @@
-/* Nilix: address space layout randomization. Each run of a program has
+/* Rainyday: address space layout randomization. Each run of a program has
    its stack, mmap area and heap somewhere else (and, built as a
    position-independent program, its code); personality(ADDR_NO_RANDOMIZE)
    and, as root, /proc/sys/kernel/randomize_va_space 0 keep them fixed. The

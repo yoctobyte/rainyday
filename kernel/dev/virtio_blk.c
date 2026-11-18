@@ -1,4 +1,4 @@
-/* Nilix: virtio-blk, on either virtio PCI transport (dev/virtio.c). One
+/* Rainyday: virtio-blk, on either virtio PCI transport (dev/virtio.c). One
    request at a time: a header, the data (through a bounce buffer in the
    kernel image, which is physically contiguous) and a status byte, per
    disk. The caller sleeps until the interrupt; before the first process runs (also
@@ -130,7 +130,7 @@ static int vd_init(struct vd *v, int n)
         return -1;
     char where[24];
     vio_where(&v->vio, where, sizeof where);
-    kprintf("nilix: virtio-blk %s at %s (%s, %s), %llu MiB%s\n", name, where,
+    kprintf("rainyday: virtio-blk %s at %s (%s, %s), %llu MiB%s\n", name, where,
             v->vio.io ? "legacy" : "1.x", v->vio.msix ? "MSI-X" : v->vio.mmio ? "its GSI" : "its interrupt line",
             capacity / 2048, ro ? ", read-only" : "");
     return 0;

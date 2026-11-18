@@ -1,4 +1,4 @@
-/* Nilix Xtensa (ESP32-S3): /proc/cpuinfo, the hardware random number
+/* Rainyday Xtensa (ESP32-S3): /proc/cpuinfo, the hardware random number
    generator. */
 #include <stdint.h>
 #include <stddef.h>

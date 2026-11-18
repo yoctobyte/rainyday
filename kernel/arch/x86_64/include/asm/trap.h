@@ -1,7 +1,7 @@
-/* Nilix x86-64: the register frame every entry into the kernel builds.
+/* Rainyday x86-64: the register frame every entry into the kernel builds.
    entry.S pushes it in exactly this order (lowest address first). */
-#ifndef NILIX_ASM_TRAP_H
-#define NILIX_ASM_TRAP_H
+#ifndef RAINYDAY_ASM_TRAP_H
+#define RAINYDAY_ASM_TRAP_H
 
 #include <stdint.h>
 #include "asm/layout.h"

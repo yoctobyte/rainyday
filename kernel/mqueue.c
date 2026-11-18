@@ -1,4 +1,4 @@
-/* Nilix: POSIX message queues. Each queue is a file in the mqueue
+/* Rainyday: POSIX message queues. Each queue is a file in the mqueue
    filesystem (mounted where one likes, /dev/mqueue by custom), whose
    contents read as Linux's status line; mq_open gives a descriptor on it.
    Messages wait by priority, highest first, in order within one.

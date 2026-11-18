@@ -1,4 +1,4 @@
-/* Nilix: terminals (tty.c): consoles and pseudo-terminals.
+/* Rainyday: terminals (tty.c): consoles and pseudo-terminals.
 
    Consoles 1..NCONS are terminals of their own (/dev/ttyN; /dev/console
    is console 1, where the kernel's messages go). Endpoints show them: the
@@ -7,10 +7,10 @@
    its output and all type into it. By default the screen and the first
    serial port are both on console 1 (one console, as before). The screen
    moves to another console with VT_ACTIVATE (chvt) or Alt+F1..F12, a serial
-   port with /sys/class/tty/ttySk/nilix_console, and at boot with
-   nilix.console=screen:1,ttyS0:1,ttyS1:2. */
-#ifndef NILIX_TTY_H
-#define NILIX_TTY_H
+   port with /sys/class/tty/ttySk/rainyday_console, and at boot with
+   rainyday.console=screen:1,ttyS0:1,ttyS1:2. */
+#ifndef RAINYDAY_TTY_H
+#define RAINYDAY_TTY_H
 
 #include <stdint.h>
 #include "config.h"
@@ -69,7 +69,7 @@ void tty_keyboard_input(char c);
 void tty_serial_input(int k, char c);
 void tty_screen_reply(int n, char c);           /* the screen's answer to a query (ESC [6n) */
 int tty_kbmode(void);                           /* the keyboard's console's KDSKBMODE */
-int console_param(const char *s);               /* nilix.console= */
+int console_param(const char *s);               /* rainyday.console= */
 
 /* KDSKBMODE: what the keyboard types into the console */
 #define K_RAW       0                   /* scan codes as the keyboard sends them (set 1) */

@@ -1,4 +1,4 @@
-/* Nilix x86-64: legacy PICs, the PIT timer and the CMOS real-time clock. */
+/* Rainyday x86-64: legacy PICs, the PIT timer and the CMOS real-time clock. */
 #include <stdint.h>
 #include "../../random.h"
 #include "asm/io.h"

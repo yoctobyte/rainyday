@@ -1,6 +1,6 @@
-/* Nilix: the kernel's random numbers (random.c). */
-#ifndef NILIX_RANDOM_H
-#define NILIX_RANDOM_H
+/* Rainyday: the kernel's random numbers (random.c). */
+#ifndef RAINYDAY_RANDOM_H
+#define RAINYDAY_RANDOM_H
 #include <stdint.h>
 #include <stddef.h>
 

@@ -1,8 +1,8 @@
-/* Nilix Xtensa: the CPU operations the portable code uses. Interrupts are
+/* Rainyday Xtensa: the CPU operations the portable code uses. Interrupts are
    masked by raising PS.INTLEVEL; the kernel runs at level 0 or with
    them masked to XCHAL_EXCM_LEVEL (3: the levels C handlers serve). */
-#ifndef NILIX_ASM_CPU_H
-#define NILIX_ASM_CPU_H
+#ifndef RAINYDAY_ASM_CPU_H
+#define RAINYDAY_ASM_CPU_H
 
 #include <stdint.h>
 

@@ -1,6 +1,6 @@
-/* Nilix: Linux errno values (the kernel returns them negated). */
-#ifndef NILIX_ERRNO_H
-#define NILIX_ERRNO_H
+/* Rainyday: Linux errno values (the kernel returns them negated). */
+#ifndef RAINYDAY_ERRNO_H
+#define RAINYDAY_ERRNO_H
 
 #define EPERM         1
 #define ENOENT        2

@@ -1,10 +1,10 @@
-/* Nilix uapi: <linux/audit.h>, only the architecture tags a seccomp filter
+/* Rainyday uapi: <linux/audit.h>, only the architecture tags a seccomp filter
    compares seccomp_data.arch with (an ELF machine number, 64-bit and little
-   endian flags). Nilix has no audit subsystem: the rest of Linux's header
+   endian flags). Rainyday has no audit subsystem: the rest of Linux's header
    (audit netlink messages, rule structures) is not defined. Numbers are
    Linux's (facts of its ABI, see PROVENANCE.md). */
-#ifndef NILIX_UAPI_LINUX_AUDIT_H
-#define NILIX_UAPI_LINUX_AUDIT_H
+#ifndef RAINYDAY_UAPI_LINUX_AUDIT_H
+#define RAINYDAY_UAPI_LINUX_AUDIT_H
 
 #define __AUDIT_ARCH_64BIT 0x80000000
 #define __AUDIT_ARCH_LE    0x40000000

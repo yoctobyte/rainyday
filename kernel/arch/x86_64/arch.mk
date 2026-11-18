@@ -1,4 +1,4 @@
-# Nilix x86-64: its own files and how each toolchain builds it (included by
+# Rainyday x86-64: its own files and how each toolchain builds it (included by
 # the Makefile after the profile; unit() and the CONFIG_ values are set).
 # boot.S first: its .multiboot section must land in the first 8 KiB.
 ARCH_SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/tsc.c \

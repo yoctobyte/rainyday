@@ -1,4 +1,4 @@
-/* Nilix: descriptors passed over AF_UNIX sockets (SCM_RIGHTS). A pipe's
+/* Rainyday: descriptors passed over AF_UNIX sockets (SCM_RIGHTS). A pipe's
    write end sent with a byte arrives as a new descriptor that writes into
    the same pipe; two sends with their own descriptors are read apart (a
    read stops where the next one's bytes begin); descriptors a plain

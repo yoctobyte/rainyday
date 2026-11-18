@@ -95,14 +95,14 @@ static void uinput_part(void)
     ioctl(u, UI_SET_RELBIT, REL_X);
     CHECK(ioctl(u, UI_DEV_CREATE) < 0 && errno == EINVAL, "created without a name");
     struct uinput_setup s = { .id = { BUS_VIRTUAL, 0x1234, 0x5678, 3 } };
-    strcpy(s.name, "nilix inputtest");
+    strcpy(s.name, "rainyday inputtest");
     CHECK(ioctl(u, UI_DEV_SETUP, &s) == 0, "UI_DEV_SETUP %s", strerror(errno));
     CHECK(ioctl(u, UI_DEV_CREATE) == 0, "UI_DEV_CREATE %s", strerror(errno));
     char sys[32] = "";
     CHECK(ioctl(u, UI_GET_SYSNAME(sizeof sys), sys) > 0 && !strncmp(sys, "input", 5), "UI_GET_SYSNAME '%s'", sys);
     char path[64] = "";                 /* (inputN and eventN need not be the same N: by name) */
     int probe = -1;
-    for (int i = 0; i < 50 && (probe = find_at("nilix inputtest", path)) < 0; i++)
+    for (int i = 0; i < 50 && (probe = find_at("rainyday inputtest", path)) < 0; i++)
         usleep(20000);
     if (probe >= 0)
         close(probe);
@@ -112,8 +112,8 @@ static void uinput_part(void)
         return;
 
     char name[64] = "";
-    CHECK(ioctl(fd, EVIOCGNAME(sizeof name), name) == (int)strlen("nilix inputtest") + 1 &&
-          !strcmp(name, "nilix inputtest"), "EVIOCGNAME '%s'", name);
+    CHECK(ioctl(fd, EVIOCGNAME(sizeof name), name) == (int)strlen("rainyday inputtest") + 1 &&
+          !strcmp(name, "rainyday inputtest"), "EVIOCGNAME '%s'", name);
     struct input_id id;
     CHECK(ioctl(fd, EVIOCGID, &id) == 0 && id.bustype == BUS_VIRTUAL && id.vendor == 0x1234 &&
           id.product == 0x5678, "EVIOCGID");

@@ -1,4 +1,4 @@
-/* Nilix: the namespace put to use: devices initialised, the interrupt
+/* Rainyday: the namespace put to use: devices initialised, the interrupt
    model chosen, PCI interrupt routing read, sleep states. Portable (it uses
    only aml.h and aml_os.h). */
 #include "acpi_ns.h"

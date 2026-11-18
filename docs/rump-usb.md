@@ -28,18 +28,18 @@ nothing built): a sparse clone of NetBSD `src` (GitHub mirror, HEAD
   closest prior art to ticket 0011. There is no rump component for HID
   (`uhidev`/`ukbd`/`ums`) in the current tree, so that part has to be
   written (small: a Makefile and an ioconf).
-- **What Nilix has to provide:** pthreads, mutexes and condvars, clocks,
+- **What Rainyday has to provide:** pthreads, mutexes and condvars, clocks,
   anonymous memory, and random bytes, all of which musl already provides
-  over syscalls Nilix has. On top of that it needs nine small PCI
+  over syscalls Rainyday has. On top of that it needs nine small PCI
   hypercalls that map one-to-one onto a VFIO-style gate. The only gate
   features rump needs are config-space read/write, BAR mmap, contiguous
   DMA memory with its bus address, and one interrupt delivered as an fd.
-- **Licences are fine for MIT Nilix (Apache-2.0 when this was written).** Most of the code is BSD-2.
+- **Licences are fine for MIT Rainyday (Apache-2.0 when this was written).** Most of the code is BSD-2.
   About ten files carry old 4-clause advertising clauses (Hannum,
   Demetriou, Wasabi, TNF), which oblige an acknowledgement but do not
   block use. No GPL code is compiled.
 - **Size:** about 130–150k lines of NetBSD C for a USB-HID server, or about
-  175–195k if the HID events are read through rump's VFS. Nilix would
+  175–195k if the HID events are read through rump's VFS. Rainyday would
   write about 1–1.5k lines itself.
 - **The biggest risk is the toolchain, not the code.** Rump expects
   NetBSD's build machinery: bmake, `config(1)`-generated ioconf, generated
@@ -49,7 +49,7 @@ nothing built): a sparse clone of NetBSD `src` (GitHub mirror, HEAD
   has to work with pxx.
 - **Recommendation for 0011:** use rump. First run a short spike that
   gets the rump USB-HID server working on **Linux** over **VFIO** in QEMU,
-  which is the ABI the Nilix gate copies, then move it to Nilix. If the
+  which is the ABI the Rainyday gate copies, then move it to Rainyday. If the
   spike fails on toolchain grounds, fall back to a small own driver,
   either written from the spec or derived from coreboot's BSD-3
   libpayload xHCI (about 4–6k lines). Details are in section 7.
@@ -81,7 +81,7 @@ because NetBSD keeps it compiling and passing ATF tests and ships it in
 11.0. The *external* tooling (buildrump.sh, rumprun) is dead. The one
 living downstream that runs rump against real PCI hardware is Hurd/Debian,
 which builds with NetBSD's own `build.sh` (verified in `debian/rules`), not
-with buildrump.sh's driver script. Expect the same for Nilix: use the
+with buildrump.sh's driver script. Expect the same for Rainyday: use the
 NetBSD tree directly and either drive its build or replace it (section 5).
 
 ## 2. Can rump's USB stack drive real PCI hardware from a userspace process?
@@ -117,7 +117,7 @@ What the tree has (verified, `sys/rump/dev/lib`):
 Interrupts: rump's `pci_intr_map` (`rumpdev_pci.c`) plus the generic
 `pci_stub.c` give **INTx only**. `xhci_pci.c` calls `pci_intr_alloc(...,
 PCI_INTR_TYPE_MSIX)`, and the stub falls back to `pci_intx_alloc`
-(verified). Debian also builds with `-DNO_PCI_MSI_MSIX`. For Nilix this
+(verified). Debian also builds with `-DNO_PCI_MSI_MSIX`. For Rainyday this
 does not matter: the hypercall only has to call a handler when the device
 interrupts, so the gate can use MSI/MSI-X behind the eventfd while rump
 believes it has a line interrupt (VFIO does the same). If the gate offers
@@ -129,7 +129,7 @@ Prior art:
 
 | Work | What ran | Host mechanism | Status |
 |---|---|---|---|
-| ugenhc (Kantee, 2009–10) | umass, ucom, ukbd, ums **in a NetBSD process**, but the host controller stayed in the **host kernel**: rump spoke USB through the host's `/dev/ugen` | NetBSD-only | Kantee called it "not entirely successful" and later advised using it only for USB driver debugging ([blog 2013-09-18](https://blog.netbsd.org/tnf/entry/pci_driver_support_for_rump)). Irrelevant for Nilix, which has no host USB stack. |
+| ugenhc (Kantee, 2009–10) | umass, ucom, ukbd, ums **in a NetBSD process**, but the host controller stayed in the **host kernel**: rump spoke USB through the host's `/dev/ugen` | NetBSD-only | Kantee called it "not entirely successful" and later advised using it only for USB driver debugging ([blog 2013-09-18](https://blog.netbsd.org/tnf/entry/pci_driver_support_for_rump)). Irrelevant for Rainyday, which has no host USB stack. |
 | rump PCI on Xen (Kantee, 2013-09) | 2 PCI NICs | Mini-OS hypercalls | Proved the `pci/bus_space/bus_dma/intr` hypercall split ([blog](https://blog.netbsd.org/tnf/entry/pci_driver_support_for_rump)) |
 | `pci-userspace/src-linux-uio` (2014–15) | NetBSD PCI drivers (examples: `if_wm`, `if_iwn`) in a **Linux process** | `uio_pci_generic`; BARs through `/sys/class/uio/uioN/device/resourceN`; DMA from `MAP_HUGETLB` + `mlockall`; physical address from `/proc/self/pagemap`; `iopl(3)` for I/O ports | 370 lines (verified). No xHCI example. Bus 0 / function 0 only. Assumes no IOMMU. |
 | rumprun-smp (2020) | Added xHCI glue to NetBSD (PR 55789) | rumprun hw/Xen | The PR records no testing (verified); the README demos hdaudio |
@@ -144,7 +144,7 @@ run (no record found).
 What the Hurd experience teaches (from the patch list, verified):
 
 1. Interrupt handlers can run before attach finishes on shared lines, so
-   the `sc_intr_lock` initialisation has to move earlier. Nilix avoids
+   the `sc_intr_lock` initialisation has to move earlier. Rainyday avoids
    this by giving each gated device its own vector.
 2. 32-bit DMA limits need bounce buffers or allocation below 4 GiB
    (`dma_bounce_buffers.diff`, `vm_allocate_contiguous_align`). xHCI with
@@ -154,7 +154,7 @@ What the Hurd experience teaches (from the patch list, verified):
    must not cross 64 KiB, so the gate's allocator should hand out
    naturally aligned power-of-two chunks.
 
-## 3. What the host layer needs from Nilix
+## 3. What the host layer needs from Rainyday
 
 Rump has two host-facing interfaces.
 
@@ -168,17 +168,17 @@ For a Linux-ABI host with musl, use it unchanged.
 | init/params | `rumpuser_init`, `rumpuser_getparam` (`_RUMPUSER_NCPU`, `_RUMPUSER_HOSTNAME`, env vars) | `getenv`, `sysconf` |
 | memory | `rumpuser_malloc`, `rumpuser_free`, `rumpuser_anonmmap`, `rumpuser_unmap`, `rumpuser_getpagesize` | `posix_memalign`, `mmap`, `munmap` |
 | files and block I/O | `rumpuser_open/close/getfileinfo/bio/iovread/iovwrite/syncfd` | `open`, `preadv`, `pwritev`, `fsync`. **Not needed for USB-HID**, needed for umass→NBD only if rump does the I/O |
-| clocks | `rumpuser_clock_gettime`, `rumpuser_clock_sleep` | `clock_gettime`, `clock_nanosleep` (both in Nilix, verified in `kernel/syscall.c`) |
+| clocks | `rumpuser_clock_gettime`, `rumpuser_clock_sleep` | `clock_gettime`, `clock_nanosleep` (both in Rainyday, verified in `kernel/syscall.c`) |
 | threads | `rumpuser_thread_create/exit/join`, `rumpuser_curlwpop`, `rumpuser_curlwp` | `pthread_create` and friends. curlwp is either `__thread` or, with `RUMP_CURLWP=hypercall`, `pthread_getspecific` |
 | locks | `rumpuser_mutex_*` (8), `rumpuser_rw_*` (8), `rumpuser_cv_*` (8, incl. `timedwait`) | pthread mutex/rwlock/cond → futex |
-| misc | `rumpuser_getrandom`, `rumpuser_putchar`, `rumpuser_dprintf`, `rumpuser_seterrno`, `rumpuser_kill`, `rumpuser_exit` | `getrandom` (Nilix has it), `write`, `raise`/`exit` |
+| misc | `rumpuser_getrandom`, `rumpuser_putchar`, `rumpuser_dprintf`, `rumpuser_seterrno`, `rumpuser_kill`, `rumpuser_exit` | `getrandom` (Rainyday has it), `write`, `raise`/`exit` |
 | optional | `rumpuser_dl_bootstrap` (`dl_iterate_phdr`), `rumpuser_daemonize_*`, `rumpuser_sp_*` (remote syscalls, sockets) | Not needed; a static build gets components from link sets |
 
 Plus `rumpuser_component.h` for host-side component code:
 `rumpuser_component_schedule/unschedule/kthread/curlwp/switchlwp/errtrans`.
 The interrupt thread uses these to enter the rump kernel.
 
-**On Nilix:** musl's pthreads (clone with `CLONE_THREAD|CLONE_SETTLS`,
+**On Rainyday:** musl's pthreads (clone with `CLONE_THREAD|CLONE_SETTLS`,
 futex, `set_tid_address`), `clock_gettime`, `clock_nanosleep`, `mmap`,
 `mlock` and `getrandom` already exist (verified: `kernel/futex.c`,
 `kernel/proc.c`, `kernel/syscall.c`, test programs `user/threads.c` and
@@ -199,14 +199,14 @@ hand-writing `rumpuser_config.h`.
 | `rumpcomp_pci_virt_to_mach(va)` | VA → bus address | Gate lookup table. Do not copy UIO's `/proc/self/pagemap` trick. |
 | `rumpcomp_pci_iospace_init()` (optional) | x86 port I/O (`iopl`) | Not needed for xHCI (MMIO only). Leave `RUMPCOMP_USERFEATURE_PCI_IOSPACE` off. |
 
-**Nilix needs beyond the 0008 gate as specified: nothing structural.**
+**Rainyday needs beyond the 0008 gate as specified: nothing structural.**
 0008 already lists BAR mmap, DMA memory with bus addresses, interrupts as
 an eventfd, and reset on release. Two small additions are worth writing
 into 0008:
 
 1. A contiguous allocation with alignment and 64 KiB-boundary guarantees
    that returns the bus address (VFIO proper leaves this to user space
-   plus the IOMMU; without an IOMMU, Nilix must return physical
+   plus the IOMMU; without an IOMMU, Rainyday must return physical
    addresses).
 2. Config-space access through the gate fd.
 
@@ -241,7 +241,7 @@ are two ways to get events out of rump:
 | `sys/dev/pci/pci_usrreq.c` | **4-clause** (Wasabi Systems) | |
 | `sys/kern/{kern_malloc,subr_autoconf,subr_copy,subr_evcnt}.c` (in librump) | 4-clause from UC (rescinded by UC in 1999), plus "for the NetBSD Project" clauses in autoconf/evcnt | Only a partial scan: I checked rumpkern's `sys/kern` list and the device files above, not all of uvm/libkern. A full scan is a follow-up. |
 | `sys/rump/**`, `lib/librumpuser` | BSD-2 (Antti Kantee et al.) | `build-aux/` autoconf helpers are GPL-with-exception build scripts, not compiled in |
-| `pci-userspace` | BSD-2 (Kantee). Hurd backend has a note that a Zheng Da piece is "under the same terms" | Nilix writes its own backend anyway |
+| `pci-userspace` | BSD-2 (Kantee). Hurd backend has a note that a Zheng Da piece is "under the same terms" | Rainyday writes its own backend anyway |
 | buildrump.sh, rumprun | BSD-2 ([LICENSE](https://github.com/rumpkernel/buildrump.sh/blob/master/LICENSE)) | Probably not used |
 | NetBSD `src/external/*` | Mixed (CDDL, GPL, …) | **Not needed** for USB/HID. Keep it out of the vendored set. |
 | coreboot libpayload USB (alternative) | BSD-3 for `xhci*`, `usb*`, `usbhid`, `usbhub`, `generic_hub`, `usbmsc`, `ehci`, `ohci`, `uhci`; **GPL for `dwc2*`** (verified per file) | Leave out dwc2 |
@@ -249,8 +249,8 @@ are two ways to get events out of rump:
 | TinyUSB (alternative) | MIT | No xHCI |
 | Haiku USB (alternative) | MIT | C++ |
 
-**Effect on Nilix (MIT):** all of these are permissive and may be
-combined into distributed Nilix binaries. The 4-clause files require that
+**Effect on Rainyday (MIT):** all of these are permissive and may be
+combined into distributed Rainyday binaries. The 4-clause files require that
 advertising which mentions the software's features carries the listed
 acknowledgements. That is not a GPL-style restriction, but list the
 acknowledgements in `PROVENANCE.md`/`NOTICE` for the vendored directory
@@ -276,21 +276,21 @@ count includes both branches of some conditionals, so it is slightly high.
 | `librumpvfs` (for `/dev/wskbd` access, option 3a) | about 40–50k | optional |
 | `librumpuser` (pth, mem, component, core; no sp/dl/fiber) | about 1.5–2.5k (all files: 6.8k) | yes |
 | umass + scsipi + disk (for later mass storage) | 3.2k + 12.7k + 2.9k | later |
-| **Nilix-written:** PCI hypercalls over the gate (UIO's are 370 lines; VFIO about 400–600), uinput bridge (about 300), main/config (about 200), HID component Makefile/ioconf (about 50), generated-file manifest | **about 1–1.5k** | yes |
+| **Rainyday-written:** PCI hypercalls over the gate (UIO's are 370 lines; VFIO about 400–600), uinput bridge (about 300), main/config (about 200), HID component Makefile/ioconf (about 50), generated-file manifest | **about 1–1.5k** | yes |
 
 **Totals (estimates):** about 140k lines compiled without VFS, about 185k
-with VFS. About 1–1.5k lines are Nilix's own. Binary size is not measured
+with VFS. About 1–1.5k lines are Rainyday's own. Binary size is not measured
 (unverified guess: 1.5–3 MB static, unstripped).
 
 Build requirements beyond "a C compiler" (verified in
-`sys/rump/Makefile.rump` and `Makefile.rumpkern`). Each one is a pxx/Nilix
+`sys/rump/Makefile.rump` and `Makefile.rumpkern`). Each one is a pxx/Rainyday
 toolchain question to settle in the spike:
 
 - Generated sources: `ioconf.c`/`locators.h` from each `.ioconf`
   (NetBSD `config -b` / `nbconfig`), `opt_*.h`, `usbdevs.h`/`pcidevs.h`
   (awk), and rump's `rumpkern_if_wrappers.c`/`rumpdefs.h` (`makerumpif.sh`,
   `makerumpdefs.sh`). Genode and Hurd show that these can be generated
-  once and vendored, so the Nilix build would need only C files.
+  once and vendored, so the Rainyday build would need only C files.
 - **Symbol renaming:** every kernel object is post-processed with `nm -go`
   + `objcopy --redefine-syms` to add `rumpns_` to all non-`rump*`/`__*`
   globals. This is needed because the kernel's `malloc`, `printf`,
@@ -314,11 +314,11 @@ toolchain question to settle in the spike:
 
 ## 6. Alternatives
 
-| Option | Licence | Language | Size to build | xHCI | HID | Fit for a Nilix process | Verdict |
+| Option | Licence | Language | Size to build | xHCI | HID | Fit for a Rainyday process | Verdict |
 |---|---|---|---|---|---|---|---|
 | **NetBSD rump** (above) | BSD-2 (+4-clause files) | C | about 140k (+ about 1–1.5k own) | yes; Hurd-proven on qemu-xhci | yes (`ukbd`/`ums` incl. absolute pointers); component missing | Designed for it; threads, interrupts and DMA all hypercalls | **First choice**, if the toolchain spike passes |
 | **coreboot libpayload USB** ([tree](https://review.coreboot.org/plugins/gitiles/coreboot/+/refs/heads/main/payloads/libpayload/drivers/usb)) | BSD-3 (except GPL dwc2) | C | xHCI 2.9k (`xhci*.c/h`), core 0.7k, hubs 0.6k, HID 0.5k, msc 0.7k ≈ **5.7k** + about 300-line libpayload shim (`dma_malloc`, `virt_to_phys`, `pci_read_config32`, `udelay`/`mdelay`) | yes; used by depthcharge on real Chromebooks (reported) | **keyboard only**: boot protocol, emits PC scancodes. `"USB mice are not supported"` (verified); no report parser, so no `usb-tablet` | Single-threaded, **polling**; weak hot-unplug ("TODO: handle disconnect", verified) | **Best fallback.** Small, plain C, BSD. Needs mouse/tablet and event-driven work (about 1k lines) |
-| **Own xHCI + HID** from the xHCI 1.2 spec and HID 1.11 | Nilix (MIT) | C | Estimate: xHCI (one interrupter; control + interrupt-in; address/configure; root ports; no streams/isoch) 1.5–2.5k; hubs 0.4–0.6k; HID boot keyboard 0.3k; **report-descriptor parser** for `usb-tablet` (QEMU's tablet has `bInterfaceProtocol 0`, no boot protocol, verified in QEMU `hw/usb/dev-hid.c`) 0.4–0.6k; uinput 0.3k ⇒ **3–4.5k** | yes | as written | Exactly as Nilix wants | Viable. Fine for QEMU and VirtualBox. Real-chipset quirks (Intel port routing, Renesas firmware, link-state oddities) are where reuse pays. Mass storage would be another 1–2k + SCSI. |
+| **Own xHCI + HID** from the xHCI 1.2 spec and HID 1.11 | Rainyday (MIT) | C | Estimate: xHCI (one interrupter; control + interrupt-in; address/configure; root ports; no streams/isoch) 1.5–2.5k; hubs 0.4–0.6k; HID boot keyboard 0.3k; **report-descriptor parser** for `usb-tablet` (QEMU's tablet has `bInterfaceProtocol 0`, no boot protocol, verified in QEMU `hw/usb/dev-hid.c`) 0.4–0.6k; uinput 0.3k ⇒ **3–4.5k** | yes | as written | Exactly as Rainyday wants | Viable. Fine for QEMU and VirtualBox. Real-chipset quirks (Intel port routing, Renesas firmware, link-state oddities) are where reuse pays. Mass storage would be another 1–2k + SCSI. |
 | **FreeBSD `stand/usb` + `stand/kshim`** | BSD-2 | C | USB core + xhci ≈ 24k + kshim 2.2k (`bsd_kernel.c/h`); a userland test program exists (`stand/usb/test`) | yes (`HAVE_XHCI`) | HID **parser only**; no ukbd/ums (FreeBSD's need kbd/evdev) | Cooperative, single-threaded shim; PCI probe hard-wired (`USB_PCI_PROBE_LIST`) | Interesting, but lightly kept ("Quiet warnings so this builds again", 2025-01-11) and untested on real xHCI in this mode (unverified). Not better than rump. |
 | FreeBSD USB in the kernel via a shim (as Haiku does for NICs) | BSD-2 | C | Large shim (busdma, newbus, taskqueues, callouts) | yes | ukbd/ums need kbd/evdev | Kernel-side, not a process | No. Haiku's FreeBSD compat layer covers network/Wi-Fi only (from memory; Haiku's USB stack is its own) |
 | Haiku USB stack | MIT | **C++** | xHCI about 3.5k (from memory) + bus manager | yes | yes | C++ is not in pxx's "plain C" scope | No |
@@ -335,7 +335,7 @@ If the spike fails, write a small driver of our own, based on libpayload.**
 
 Steps:
 
-1. **Spike (on Linux, before the Nilix gate exists).** Vendor a pinned
+1. **Spike (on Linux, before the Rainyday gate exists).** Vendor a pinned
    NetBSD-current snapshot of only the needed directories into
    `third_party/netbsd-rump/` with its licence and acknowledgement list.
    Generate the ioconf, opt, and devs headers once with NetBSD's tools and
@@ -344,7 +344,7 @@ Steps:
    and `librumpuser` with **gcc** on Alpine (musl), as a static program.
    Write the `rumpcomp_pci_*` hypercalls against **Linux VFIO** (no-IOMMU
    mode in a QEMU guest with `-device qemu-xhci -device usb-kbd -device
-   usb-tablet`, xHCI bound to `vfio-pci`). Because Nilix's gate copies the
+   usb-tablet`, xHCI bound to `vfio-pci`). Because Rainyday's gate copies the
    VFIO ABI (0008), this hypercall file and the uinput bridge carry over
    unchanged. *Done when:* key presses and tablet motion reach a Linux
    `/dev/input/eventN` through uinput.
@@ -352,7 +352,7 @@ Steps:
    strings, `rumpns_` renaming, link sets, `__thread`/hypercall curlwp,
    inline asm. Following the "lockstep, no workarounds" rule, gaps go to
    pxx as tickets and are not patched around in NetBSD sources.
-3. **On Nilix:** run the same binary over the 0008 gate as user
+3. **On Rainyday:** run the same binary over the 0008 gate as user
    `drv-usb`, with a seccomp filter. Add the two gate requirements from
    section 3b to 0008 (contiguous, aligned, 64 KiB-boundary DMA that
    returns the bus address; config-space access). Test kill and restart.
@@ -367,7 +367,7 @@ Reasons:
   tables and real-chipset fixes (`xhci.c` is still being fixed in 2025–26).
 - The exact shape (rump xHCI as a user process over a PCI gate, in QEMU)
   is proven by Hurd and kept working by an active downstream whose patches
-  Nilix can read and reuse (BSD-licensed patches against BSD code).
+  Rainyday can read and reuse (BSD-licensed patches against BSD code).
 - The host contract is small and almost entirely provided by musl. The
   PCI part is nine functions that are a direct fit for a VFIO-style gate.
 - Licensing is clean for an MIT distributed image.

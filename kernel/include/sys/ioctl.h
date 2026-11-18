@@ -1,9 +1,9 @@
-/* Nilix kernel: <sys/ioctl.h> for the system's interface headers
+/* Rainyday kernel: <sys/ioctl.h> for the system's interface headers
    (include/uapi): how a request number is made (_IO, _IOR, _IOW, _IOWR) and
-   taken apart, in the generic layout every Nilix architecture uses: number
+   taken apart, in the generic layout every Rainyday architecture uses: number
    bits 0-7, type 8-15, argument size 16-29, direction 30-31. */
-#ifndef NILIX_KERNEL_SYS_IOCTL_H
-#define NILIX_KERNEL_SYS_IOCTL_H
+#ifndef RAINYDAY_KERNEL_SYS_IOCTL_H
+#define RAINYDAY_KERNEL_SYS_IOCTL_H
 
 #include <stdint.h>
 

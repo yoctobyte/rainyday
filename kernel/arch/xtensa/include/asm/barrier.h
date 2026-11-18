@@ -1,8 +1,8 @@
-/* Nilix Xtensa: memory ordering, with Linux's names (see the x86-64 file
+/* Rainyday Xtensa: memory ordering, with Linux's names (see the x86-64 file
    for what each promises). MEMW orders every load and store before it
    against every one after it, which covers both directions. */
-#ifndef NILIX_ASM_BARRIER_H
-#define NILIX_ASM_BARRIER_H
+#ifndef RAINYDAY_ASM_BARRIER_H
+#define RAINYDAY_ASM_BARRIER_H
 
 static inline void barrier(void)
 {

@@ -1,7 +1,7 @@
-/* Nilix x86-64: what the portable PCI code (dev/pci.c) needs from the
+/* Rainyday x86-64: what the portable PCI code (dev/pci.c) needs from the
    arch (arch/x86_64/pci.c). */
-#ifndef NILIX_ASM_PCI_H
-#define NILIX_ASM_PCI_H
+#ifndef RAINYDAY_ASM_PCI_H
+#define RAINYDAY_ASM_PCI_H
 
 #include <stdint.h>
 

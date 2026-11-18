@@ -1,12 +1,12 @@
-/* Nilix uapi: <linux/uinput.h>, input devices made from user space
+/* Rainyday uapi: <linux/uinput.h>, input devices made from user space
    (kernel/dev/uinput.c): set up, given capabilities, created, then fed
    struct input_event by write(). Numbers and layouts are Linux's (facts of
-   its ABI, see PROVENANCE.md); the words are ours. Only what Nilix
+   its ABI, see PROVENANCE.md); the words are ours. Only what Rainyday
    implements is defined; the rest is named in comments, so needing it fails
    at compile time. struct input_id, input_absinfo and the event codes come
    from <linux/input.h> (the C library's). */
-#ifndef NILIX_UAPI_LINUX_UINPUT_H
-#define NILIX_UAPI_LINUX_UINPUT_H
+#ifndef RAINYDAY_UAPI_LINUX_UINPUT_H
+#define RAINYDAY_UAPI_LINUX_UINPUT_H
 
 #include <linux/types.h>
 #include <linux/input.h>
@@ -21,7 +21,7 @@
 struct uinput_setup {
     struct input_id id;
     char name[UINPUT_MAX_NAME_SIZE];
-    __u32 ff_effects_max;               /* (no force feedback in Nilix: 0) */
+    __u32 ff_effects_max;               /* (no force feedback in Rainyday: 0) */
 };
 
 /* one absolute axis's range, before UI_DEV_CREATE */
@@ -51,7 +51,7 @@ struct uinput_abs_setup {
 #define UI_GET_SYSNAME(len) _IOC(_IOC_READ, UINPUT_IOCTL_BASE, 44, len)  /* "inputN" */
 #define UI_GET_VERSION      _IOR(UINPUT_IOCTL_BASE, 45, unsigned int)
 
-/* not in Nilix: force feedback -- UI_SET_FFBIT (107), UI_BEGIN_FF_UPLOAD,
+/* not in Rainyday: force feedback -- UI_SET_FFBIT (107), UI_BEGIN_FF_UPLOAD,
    UI_END_FF_UPLOAD, UI_BEGIN_FF_ERASE, UI_END_FF_ERASE (200-203), struct
    uinput_ff_upload and uinput_ff_erase, EV_UINPUT, UI_FF_UPLOAD, UI_FF_ERASE */
 

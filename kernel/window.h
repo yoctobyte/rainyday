@@ -1,7 +1,7 @@
-/* Nilix: the user window, where an arch has one (ARCH_USER_WINDOW: the
+/* Rainyday: the user window, where an arch has one (ARCH_USER_WINDOW: the
    ESP32-S3's cache MMU; arch/xtensa/window.c) */
-#ifndef NILIX_WINDOW_H
-#define NILIX_WINDOW_H
+#ifndef RAINYDAY_WINDOW_H
+#define RAINYDAY_WINDOW_H
 #include <stdint.h>
 
 struct window;

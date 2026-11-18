@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nilix ACPI check: the namespace loads (no AML errors), PCI interrupts are
+# Rainyday ACPI check: the namespace loads (no AML errors), PCI interrupts are
 # routed, and QEMU's power button (system_powerdown over QMP) reaches user
 # space as KEY_POWER on the "Power Button" device (user/inputtest power);
 # then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
@@ -11,7 +11,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: acpitest.sh KERNEL BUSYBOX}
 bb=${2:?busybox}
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-acpi.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-acpi.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"

@@ -7,7 +7,7 @@ igb) and `pcn` (AMD PCnet).
 
 ## How it fits together
 
-    Nilix stack ── eth0 (a TAP) ── /dev/net/tun ── rumpnic ─────────────────┐
+    Rainyday stack ── eth0 (a TAP) ── /dev/net/tun ── rumpnic ─────────────────┐
                                                    │ rump kernel:            │
                                                    │ virt0 ─ bridge0 ─ wm0   │
                                                    └── PCI hypercalls ── vfiodev ── the card
@@ -18,14 +18,14 @@ igb) and `pcn` (AMD PCnet).
 - **Its frames** leave the rump kernel through rump's `virtif`, an
   interface whose host side is a TAP that virtif makes with Linux's
   `TUNSETIFF` on `/dev/net/tun`. virtif always asks for `tun0`; rumpnic
-  then renames it `eth0` (`eth%d`, the lowest number free, as Nilix's own
+  then renames it `eth0` (`eth%d`, the lowest number free, as Rainyday's own
   drivers name theirs; `-n NAME` for another), with Linux's
   `SIOCSIFNAME`. In the
   rump kernel, `virt0` and the card's interface are members of one
   `bridge0`. That is NetBSD's own bridge, which puts the card in
   promiscuous mode. Its MAC is the TAP's own (random), not the card's: a
   frame to the card's address would be the bridge's to keep, for the
-  rump kernel's own stack. Nilix then uses `eth0` like any card: DHCP, addresses,
+  rump kernel's own stack. Rainyday then uses `eth0` like any card: DHCP, addresses,
   routes. Nothing in the rump kernel is ours. The interfaces are set up
   with NetBSD's ioctls (SIOCIFCREATE, BRDGADD through SIOCSDRVSPEC,
   SIOCSIFFLAGS) on an AF_LOCAL socket in the rump kernel. Their structs
@@ -54,7 +54,7 @@ igb) and `pcn` (AMD PCnet).
   page without an IOMMU; with one, an aligned mapping at an aligned
   IOVA), so one alignment holds for both.
 - **BAR sizing.** NetBSD sizes a BAR the usual way, by writing all ones
-  and reading back. Nilix's gate therefore gives its owner virtual BAR
+  and reading back. Rainyday's gate therefore gives its owner virtual BAR
   registers, as Linux's vfio-pci does. A write is kept and read back
   masked to the BAR's size, and the device stays where the kernel put it.
   Before, the gate dropped BAR writes, so the read-back was the address,
@@ -71,7 +71,7 @@ igb) and `pcn` (AMD PCnet).
   since rump's threads are running by then. glibc changes ids in a
   threaded process by signalling each thread to change its own. That
   interrupts virtif's poll once per call (`virt0: poll error: 4`, EINTR),
-  and virtif waits a second and goes on. It also found a Nilix bug:
+  and virtif waits a second and goes on. It also found a Rainyday bug:
   tgkill's signal said `SI_USER`, glibc's handler ignores all but
   `SI_TKILL`, so setuid with threads hung. Fixed, with a check in
   user/threads.c.
@@ -114,7 +114,7 @@ Found while building:
   `ether_input` is compiled with INET, so every IPv4 frame the bridge
   hands to its own interface goes to the IPv4 fast-forward path, whose
   lock only netinet's `ip_init` sets up. Without netinet the first DHCP
-  broadcast from Nilix dies on a NULL mutex
+  broadcast from Rainyday dies on a NULL mutex
   (`ipflow_fastforward` → `mutex_enter`).
 - **One second's pause after `-u`:** glibc's setuid signals every
   thread (SIGSETXID), and virtif's poll returns EINTR, which it reports
@@ -128,7 +128,7 @@ Found while building:
   `paravirt_membar_sync`, which only x86's own kernel has, and both
   components define their ioconf twice (module and component, as `rge`
   and `igc` would). Three local changes to NetBSD's tree for a card
-  Nilix drives itself (virtio-net), so vioif waits; wm, pcn and re show
+  Rainyday drives itself (virtio-net), so vioif waits; wm, pcn and re show
   the route.
 
 ## Credit and licences
@@ -136,7 +136,7 @@ Found while building:
 The drivers, the network stack around them and the rump kernel itself
 are NetBSD's, unmodified: the rump ("anykernel") architecture is Antti
 Kantee's work in the NetBSD Project, and it is what makes running them in
-a Nilix process possible at all. Nilix wrote the host side (rumpnic.c's
+a Rainyday process possible at all. Rainyday wrote the host side (rumpnic.c's
 PCI and memory hypercalls over the device gate, the bridge to a TAP) and
 the small component Makefiles for re, rge and igc.
 
@@ -145,7 +145,7 @@ with an advertising clause. A rumpnic binary carries 464 NetBSD source
 files; their notices, each distinct one once with its files, and the
 acknowledgements the advertising clauses ask for are in
 drivers/rumpnic/NOTICE.netbsd. The top-level NOTICE repeats the
-acknowledgements, and the live image installs both in /usr/share/nilix
+acknowledgements, and the live image installs both in /usr/share/rainyday
 whenever it carries rumpnic. When the set of libraries changes, remake
 the file from the build's compile log:
 
@@ -165,7 +165,7 @@ memory), as root or as a plain user under seccomp (`-u 150`). It is in
 regress when drivers/build/rumpnic was built.
 
 In the live image (docs/live.md) every network card no kernel driver
-took goes to the gate at boot (nilix-gate-nics, through sysfs:
+took goes to the gate at boot (rainyday-gate-nics, through sysfs:
 `driver_override` and `drivers_probe`, as Linux binds vfio-pci) and init
 runs rumpnic for it. rumpnictest's `BIND=1` checks that route.
 

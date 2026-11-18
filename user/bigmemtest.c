@@ -1,4 +1,4 @@
-/* Nilix: all of memory, past 4 GiB too. Maps nearly all free memory in
+/* Rainyday: all of memory, past 4 GiB too. Maps nearly all free memory in
    64 MiB pieces, writes every page (its number and a mark), reads it all
    back; a forked child checks a sample and writes over it (copies of its
    own), the parent's pages keep their values. sysinfo's total RAM and

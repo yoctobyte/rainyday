@@ -1,4 +1,4 @@
-/* Nilix x86-64: the 16550 UARTs, COM1..COM4 (ttyS0..3). COM1 is the
+/* Rainyday x86-64: the 16550 UARTs, COM1..COM4 (ttyS0..3). COM1 is the
    console's line and always used; the others when one answers at boot.
    Output is polled; input comes by interrupt (COM1, COM3: IRQ 4; COM2,
    COM4: IRQ 3) and goes to the console the port is attached to (tty.c).

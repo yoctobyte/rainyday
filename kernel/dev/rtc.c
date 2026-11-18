@@ -1,4 +1,4 @@
-/* Nilix: /dev/rtc0, the hardware clock (the CMOS RTC), for hwclock:
+/* Rainyday: /dev/rtc0, the hardware clock (the CMOS RTC), for hwclock:
    reading and setting its date and time. The clock keeps UTC or local
    time as the system chose; it is only read here, not interpreted. */
 #include <stdint.h>

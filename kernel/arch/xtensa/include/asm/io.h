@@ -1,7 +1,7 @@
-/* Nilix Xtensa: memory-mapped registers. The ESP32-S3's peripherals take
+/* Rainyday Xtensa: memory-mapped registers. The ESP32-S3's peripherals take
    32-bit accesses only; MEMW keeps the order of device accesses. */
-#ifndef NILIX_ASM_IO_H
-#define NILIX_ASM_IO_H
+#ifndef RAINYDAY_ASM_IO_H
+#define RAINYDAY_ASM_IO_H
 
 #include <stdint.h>
 

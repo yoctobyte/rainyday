@@ -1,4 +1,4 @@
-/* Nilix: where mmap puts things. Space that was unmapped is used again; a
+/* Rainyday: where mmap puts things. Space that was unmapped is used again; a
    free hint address is taken, a taken one is not (and what is there stays);
    a mapping never lands on one made with MAP_FIXED; mremap's move finds
    room the same way; many small anonymous mappings one below the other

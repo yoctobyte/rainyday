@@ -1,4 +1,4 @@
-/* Nilix: 4-level page tables. Kernel half shared, user half per process. */
+/* Rainyday: 4-level page tables. Kernel half shared, user half per process. */
 #include "../../mm.h"
 #include "../../mm/vm.h"
 #include "../../lib/string.h"

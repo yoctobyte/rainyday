@@ -1,4 +1,4 @@
-/* Nilix: System V IPC. Shared memory (attach, fork, nattch, removal while
+/* Rainyday: System V IPC. Shared memory (attach, fork, nattch, removal while
    attached), semaphores (blocking, counts, IPC_NOWAIT, timeouts, SEM_UNDO,
    waiting for zero, EIDRM, SETALL/GETALL) and message queues (by type,
    negative type, MSG_EXCEPT, E2BIG and MSG_NOERROR, blocking both ways,

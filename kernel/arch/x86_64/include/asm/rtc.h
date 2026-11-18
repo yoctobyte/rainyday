@@ -1,6 +1,6 @@
-/* Nilix x86-64: the battery-backed clock (the CMOS clock, irq.c). */
-#ifndef NILIX_ASM_RTC_H
-#define NILIX_ASM_RTC_H
+/* Rainyday x86-64: the battery-backed clock (the CMOS clock, irq.c). */
+#ifndef RAINYDAY_ASM_RTC_H
+#define RAINYDAY_ASM_RTC_H
 
 #include <stdint.h>
 

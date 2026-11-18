@@ -9,7 +9,7 @@ all of them. Through rump they can run as ordinary processes over the
 device gate, as usbhid does, instead of each being written here.
 
 Done when: in QEMU, rump's `wm`, `pcn` and `vioif` each drive a card as
-a process, and the card's traffic goes through Nilix's own TCP/IP stack
+a process, and the card's traffic goes through Rainyday's own TCP/IP stack
 (ping, a TCP transfer, DHCP) on an interface beside the kernel's e1000;
 gcc and pxx; in regress.
 
@@ -49,7 +49,7 @@ gcc and pxx; in regress.
    First with `wm` (QEMU's e1000/e1000e/igb), `pcn` and `vioif`; built
    by gcc, then pxx (the toolchain is the main risk: docs/rump-usb.md).
    *With gcc:* drivers/rumpnic (docs/rump-nic.md). wm (e1000, e1000e,
-   igb) and pcn (pcnet) each drive QEMU's card as a process, and Nilix's
+   igb) and pcn (pcnet) each drive QEMU's card as a process, and Rainyday's
    own stack does DHCP, ping and a TCP fetch through it, also under the
    IOMMU; tools/rumpnictest.sh, in regress. Found on the way and fixed:
    the gate's BARs are virtual now (sizing works, as with Linux), and
@@ -57,7 +57,7 @@ gcc and pxx; in regress.
    `-u USER` it gives up root under seccomp, as usbhid does (shared code
    now: drivers/lib/confine.c); that found a kernel bug, tgkill's
    si_code, which hung glibc's setuid in any threaded process. Its
-   interface is eth0 (eth%d) in Nilix, renamed from virtif's tun0: Nilix
+   interface is eth0 (eth%d) in Rainyday, renamed from virtif's tun0: Rainyday
    renames interfaces now (`ip link set X name Y`, SIOCSIFNAME; only
    while down, as Linux; tuntest checks it). In the live image: cards
    no kernel driver took are gated after boot (sysfs `driver_override`
@@ -68,7 +68,7 @@ gcc and pxx; in regress.
    (drivers/rumpnic/components). Open: the
    pxx build (the C frontend's list: docs/rump-pxx, sent to its owner
    2026-11-15); vioif (three local changes to NetBSD's rump tree, for a
-   card Nilix drives itself: docs/rump-nic.md; re took its place in the
+   card Rainyday drives itself: docs/rump-nic.md; re took its place in the
    check).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
    network): rump components for `cdce` (CDC-ECM) and `ure`
@@ -91,9 +91,9 @@ gcc and pxx; in regress.
    to the next) but cannot be checked in QEMU: its usb-net is full speed
    only, and its hub too, so nothing high-speed and CDC sits on an EHCI
    port. It waits, untested and uncommitted, as
-   ~/nilix-payload/patches/ehci-bulk-in-stream-untested.patch, for the
+   ~/rainyday-payload/patches/ehci-bulk-in-stream-untested.patch, for the
    test box and a real USB 2.0 adapter.
-5. **The test box's own NIC**, from its `nilix-hwreport`: most likely
+5. **The test box's own NIC**, from its `rainyday-hwreport`: most likely
    `re` (Realtek) or `igc` (I225/I226), both in NetBSD.
 
 ## What NetBSD has (overview, 2026-11-15)

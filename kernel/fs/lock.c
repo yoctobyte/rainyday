@@ -1,4 +1,4 @@
-/* Nilix: advisory file locks, as on Linux.
+/* Rainyday: advisory file locks, as on Linux.
    - POSIX record locks (fcntl F_GETLK/F_SETLK/F_SETLKW): byte ranges,
      owned by the process; any close of a descriptor for the file, or the
      process's exit, releases them.

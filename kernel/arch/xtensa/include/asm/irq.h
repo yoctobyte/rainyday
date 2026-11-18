@@ -1,8 +1,8 @@
-/* Nilix Xtensa: interrupts for drivers (irq.c). A "line" is an
+/* Rainyday Xtensa: interrupts for drivers (irq.c). A "line" is an
    ESP32-S3 peripheral interrupt source, routed by the interrupt matrix to
    a CPU interrupt; MSI and GSIs are PCI's and answer -1 here. */
-#ifndef NILIX_ASM_IRQ_H
-#define NILIX_ASM_IRQ_H
+#ifndef RAINYDAY_ASM_IRQ_H
+#define RAINYDAY_ASM_IRQ_H
 
 #include <stdint.h>
 

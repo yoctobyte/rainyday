@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nilix userland USB check (ticket 0011): drivers/usbhid drives QEMU's xHCI
+# Rainyday userland USB check (ticket 0011): drivers/usbhid drives QEMU's xHCI
 # through the device gate, with a USB keyboard and tablet on it; user/inputtest
 # finds them in /dev/input and sees a key, motion and a click (sent through
 # QMP). The driver is then killed (SIGKILL) and started again, and the same
@@ -13,7 +13,7 @@
 #   DRIVER_ARGS=...  more for usbhid (e.g. -u 150: as uid 150, under seccomp)
 #   LINUX=VMLINUZ:MODULES  boot Linux instead (KERNEL.elf ignored), with the
 #              modules of that kernel (lib/modules/VERSION); the xHCI is given
-#              to vfio-pci, with an Intel IOMMU (type1), as on Nilix
+#              to vfio-pci, with an Intel IOMMU (type1), as on Rainyday
 #   DRIVERS=build-pxx  the driver as pxx built it (make -C drivers PXX=...)
 #   HC=uhci    UHCI instead (QEMU's piix3-usb-uhci: USB 1.1, full speed)
 #   HC=ohci    OHCI instead (QEMU's pci-ohci: USB 1.1, full speed)
@@ -31,7 +31,7 @@ kernel=$(realpath "$1") bb=$2
 shift 2
 drv=$here/../drivers/${DRIVERS:-build}/usbhid
 [[ -f $drv && -x $drv ]] || { echo "usbtest: no $drv (make -C drivers)"; exit 1; }
-work=$(mktemp -d "${TMPDIR:-/tmp}/nilix-usb.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-usb.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
 extra=()

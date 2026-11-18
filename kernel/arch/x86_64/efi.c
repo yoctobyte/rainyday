@@ -1,4 +1,4 @@
-/* Nilix: the UEFI stub. Under UEFI, GRUB keeps the firmware's boot
+/* Rainyday: the UEFI stub. Under UEFI, GRUB keeps the firmware's boot
    services for us (the Multiboot2 header's tags 7 and 9) and enters
    efi_start64 (boot.S) in 64-bit mode, on the firmware's page tables, with
    the kernel image mapped in as well. Here, before anything of the kernel

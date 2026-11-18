@@ -10,8 +10,8 @@
 # Read after the menu's settings, when they are there: boot/grub/local.cfg
 # (for every machine), then boot/grub/mac-MAC.cfg (for the machine whose
 # booting card has that MAC: lower case, colons; GRUB's net_default_mac).
-# They may set nilix_cmdline (the kernel's command line), nilix_extra
-# (more for it: e.g. the live system's nilix.run=URL), nilix_initrd
+# They may set rainyday_cmdline (the kernel's command line), rainyday_extra
+# (more for it: e.g. the live system's rainyday.run=URL), rainyday_initrd
 # (another initrd, e.g. a test's), or anything else of GRUB's: what a test
 # box should do this time. See docs/netboot.md.
 set -e
@@ -20,7 +20,7 @@ K=$1 I=$2 D=$3 CMDLINE=${4:-}
 mkdir -p "$D/boot/grub"
 grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/i386-pc > /dev/null
 grub-mknetdir --net-directory="$D" --subdir=boot/grub -d /usr/lib/grub/x86_64-efi > /dev/null
-cp "$K" "$D/boot/nilix.elf"
+cp "$K" "$D/boot/rainyday.elf"
 cp "$I" "$D/boot/initrd"
 cat > "$D/boot/grub/grub.cfg" <<CFG
 # the firmware's video only (UEFI's GOP, the BIOS's VBE): GRUB's own
@@ -31,21 +31,25 @@ terminal_input console serial
 terminal_output console serial
 set timeout=1
 set default=0
-set nilix_cmdline="$CMDLINE"
-set nilix_initrd=/boot/initrd
-set nilix_extra=
-set nilix_screen=
+set rainyday_cmdline="$CMDLINE"
+set rainyday_initrd=/boot/initrd
+set rainyday_extra=
+set rainyday_screen=
 source \$prefix/local.cfg
 source \$prefix/mac-\$net_default_mac.cfg
-# (a file from before the rename to Nilix, 2026-11-17, sets gibux_*)
-if [ -n "\$gibux_cmdline" ]; then set nilix_cmdline="\$gibux_cmdline"; fi
-if [ -n "\$gibux_extra" ]; then set nilix_extra="\$gibux_extra"; fi
-if [ -n "\$gibux_initrd" ]; then set nilix_initrd="\$gibux_initrd"; fi
-menuentry "Nilix (network)" {
+# (a file from before the renames sets gibux_* (Gibux, until 2026-11-17)
+# or nilix_* (Nilix, until 2026-11-18))
+if [ -n "\$gibux_cmdline" ]; then set rainyday_cmdline="\$gibux_cmdline"; fi
+if [ -n "\$gibux_extra" ]; then set rainyday_extra="\$gibux_extra"; fi
+if [ -n "\$gibux_initrd" ]; then set rainyday_initrd="\$gibux_initrd"; fi
+if [ -n "\$nilix_cmdline" ]; then set rainyday_cmdline="\$nilix_cmdline"; fi
+if [ -n "\$nilix_extra" ]; then set rainyday_extra="\$nilix_extra"; fi
+if [ -n "\$nilix_initrd" ]; then set rainyday_initrd="\$nilix_initrd"; fi
+menuentry "Rainyday (network)" {
     echo "loading the kernel and the initrd from \$root"
-    multiboot2 /boot/nilix.elf \$nilix_cmdline \$nilix_extra
-    if [ -n "\$nilix_screen" ]; then set gfxpayload="\$nilix_screen"; fi
-    module2 \$nilix_initrd initrd
+    multiboot2 /boot/rainyday.elf \$rainyday_cmdline \$rainyday_extra
+    if [ -n "\$rainyday_screen" ]; then set gfxpayload="\$rainyday_screen"; fi
+    module2 \$rainyday_initrd initrd
     boot
 }
 CFG

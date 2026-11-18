@@ -1,5 +1,5 @@
 #!/bin/sh
-# nilix-gate-nics: every PCI network card (class 02) that no kernel
+# rainyday-gate-nics: every PCI network card (class 02) that no kernel
 # driver took goes to the device gate, for rumpnic (NetBSD's drivers as
 # a process: docs/rump-nic.md). Linux's way of binding vfio-pci: the
 # device's driver_override, then bus/pci/drivers_probe.
@@ -14,7 +14,7 @@ for d in /sys/bus/pci/devices/*; do
   [ -z "$drv" ] || continue
   slot=${d##*/}
   if echo vfio-pci > "$d/driver_override" && echo "$slot" > /sys/bus/pci/drivers_probe; then
-    echo "nilix-gate-nics: $slot ($(cat "$d/vendor"):$(cat "$d/device")) to the gate"
+    echo "rainyday-gate-nics: $slot ($(cat "$d/vendor"):$(cat "$d/device")) to the gate"
     n=$((n + 1))
   fi
 done

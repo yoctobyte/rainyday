@@ -1,7 +1,7 @@
-/* Nilix x86-64: the ACPI tables the kernel reads (acpi.c) and the local and
+/* Rainyday x86-64: the ACPI tables the kernel reads (acpi.c) and the local and
    I/O APICs (apic.c). Without an ACPI MADT the legacy PICs stay (irq.c). */
-#ifndef NILIX_ARCH_X86_64_APIC_H
-#define NILIX_ARCH_X86_64_APIC_H
+#ifndef RAINYDAY_ARCH_X86_64_APIC_H
+#define RAINYDAY_ARCH_X86_64_APIC_H
 
 #include <stdint.h>
 #include "asm/smp.h"

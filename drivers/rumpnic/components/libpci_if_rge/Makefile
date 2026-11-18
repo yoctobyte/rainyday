@@ -1,4 +1,4 @@
-# Nilix: a rump component for NetBSD's rge (NetBSD has none), as its libpci_if_wm
+# Rainyday: a rump component for NetBSD's rge (NetBSD has none), as its libpci_if_wm
 
 RUMPTOP=${TOPRUMP}
 

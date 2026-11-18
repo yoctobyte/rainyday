@@ -1,4 +1,4 @@
-/* Nilix: the event files. eventfd (counter and semaphore modes, blocking
+/* Rainyday: the event files. eventfd (counter and semaphore modes, blocking
    and not), timerfd (one-shot and periodic, relative and absolute, its
    remaining time), signalfd (a blocked signal read as a record), epoll
    (level-triggered, one-shot, a pipe, a timerfd and an eventfd in one set,

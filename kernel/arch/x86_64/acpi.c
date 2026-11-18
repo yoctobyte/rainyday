@@ -1,4 +1,4 @@
-/* Nilix x86-64: the ACPI tables, read for the processors and interrupt
+/* Rainyday x86-64: the ACPI tables, read for the processors and interrupt
    controllers (the MADT). The root pointer (RSDP) is found where a BIOS
    puts it: the first KiB of the EBDA, or 0xE0000..0xFFFFF, unless the
    loader handed a copy over (Multiboot2 does; under UEFI there is no BIOS

@@ -1,4 +1,4 @@
-/* Nilix: credentials. Each process has real, effective, saved and
+/* Rainyday: credentials. Each process has real, effective, saved and
    filesystem user and group ids and supplementary groups, as on Linux;
    the effective user 0 (root) may do what the checks here allow it.
    Kernel work that touches files for its own purposes (procfs, ptys, the

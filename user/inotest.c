@@ -1,4 +1,4 @@
-/* Nilix: inotify. Watches on a directory and on a file: create, open,
+/* Rainyday: inotify. Watches on a directory and on a file: create, open,
    modify, access, close, attrib, moves (with one cookie), delete, the
    watched file's own deletion, oneshot, the mask flags, rm_watch, merged
    events, FIONREAD, nonblocking reads, a buffer too small, poll.

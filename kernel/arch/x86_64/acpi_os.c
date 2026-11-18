@@ -1,4 +1,4 @@
-/* Nilix x86-64: what the AML interpreter reaches the machine with
+/* Rainyday x86-64: what the AML interpreter reaches the machine with
    (kernel/acpi/aml_os.h): the heap, the console, memory, I/O ports, PCI
    configuration space (mechanism #1), the clock, and the FACS's global
    lock. Callers hold the big kernel lock, so the 0xCF8/0xCFC pair and the
