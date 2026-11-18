@@ -92,6 +92,16 @@ the obj directory:
 
 Then `make -C drivers RUMP=OBJDIR rumpnic` (OBJDIR: buildrump.sh's `-o`).
 
+`tools/rump-build.sh OUT` does all of this from the NetBSD tree and
+buildrump.sh in `~/rainyday-payload/netbsd-rump` (copied, not written to)
+into OUT, with every compile in `OUT/cc-commands.log`; then
+`RUMP=OUT/obj`. Besides what is below, it widens the copy's sparse
+checkout by `docs/rump-pxx/harness/sparse.txt` (what build.sh's tools
+need; the blobs come from GitHub), supplies `sys/evcnt.h` and
+`rumpcomp_userfeatures_pci.h` (DMA free, no I/O space) in the tools'
+`compat/include`, and gives `-fcommon` to `net_stub.c` only (librump's
+`emul.c` does not assemble with it).
+
 NetBSD has no rump component for `re`, `rge` or `igc`; ours are in
 drivers/rumpnic/components (a Makefile and an ioconf each, as NetBSD's
 own `libpci_if_wm`): copy them into the tree's `sys/rump/dev/lib` and
@@ -104,7 +114,7 @@ which only shared libraries allow).
 
 Found while building:
 
-- **`-fcommon`** (in the tools' mk.conf, `BUILDRUMP_CFLAGS`):
+- **`-fcommon`** (for `net_stub.c`: `COPTS.net_stub.c` in the tools' mk.conf):
   librumpnet's `net_stub.c` has tentative definitions (`ifnet_list`,
   `ifnet_pslist`, `ifnet_mtx`) that rumpnet_net's `if.c` defines again.
   NetBSD links the components as shared libraries, where the second one

@@ -30,3 +30,5 @@ Done when: `tools/rump-build.sh ~/rainyday-payload/rump-gcc` builds from nothing
 
 - 2026-11-18: opened.
 - 2026-11-18: open -> working. given to a background agent of the rainyday session
+- 2026-11-18: done (a background agent): tools/rump-build.sh OUT copies SRC (read-only), widens the copy's sparse checkout (build.sh, Makefile.inc, bin/date, usr.bin/what, zstd were missing), adds our re/rge/igc components and the BUS_ADDR_HI32 lines, builds tools then obj/includes/dependall over the 18 directories rumpnic needs, logging every gcc call (cc-commands.log: 471 compiles, every archive member accounted for). -fcommon only for net_stub.c (everywhere breaks emul.c). Built from scratch into ~/rainyday-payload/rump-gcc in 28 min on a busy host; rumpnic links (18.8 MB) and rumpnictest passes with e1000 and rtl8139.
+- 2026-11-18: working -> done.
