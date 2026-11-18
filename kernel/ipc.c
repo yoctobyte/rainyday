@@ -343,6 +343,8 @@ long sys_shmat(int id, uint64_t addr, int flag)
         return -EINVAL;
     }
     long va = map_region(addr, len, prot, mflags, s->keep, 0);
+    if (va >= 0 && (flag & SHM_RDONLY))
+        uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;   /* (mprotect may not add it) */
     if (va >= 0) {
         s->atime = wall();
         s->lpid = pid_of();

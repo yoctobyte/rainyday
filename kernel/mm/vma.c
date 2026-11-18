@@ -347,6 +347,9 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
         struct vma *v = uvm_find(p, va);
         if (!v)
             return -1;
+        if (((prot & PROT_WRITE) && (v->flags & VMA_NOWRITE)) ||
+            ((prot & PROT_EXEC) && (v->flags & VMA_NOEXEC)))
+            return -3;                  /* (the file's mode, mount or seals say no) */
         va = v->end;
     }
     if (split_at(p, lo) < 0 || split_at(p, hi) < 0)
@@ -355,6 +358,20 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
         if (v->start >= lo && v->end <= hi && v->start < v->end)
             v->prot = prot;
     return uvm_protect_pages(p, lo, hi, prot);
+}
+
+/* F_SEAL_WRITE: refused while a shared mapping could still write the file */
+int uvm_mapped_writable(struct inode *ip)
+{
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
+            continue;
+        for (struct vma *v = q->mm->vmas; v; v = v->next)
+            if (v->ip == ip && v->shared && !(v->flags & VMA_NOWRITE))
+                return 1;               /* (writable now, or mprotect could make it so) */
+    }
+    return 0;
 }
 
 void uvm_free_all(struct proc *p)

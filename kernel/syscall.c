@@ -955,6 +955,8 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
             return -EINVAL;
         if ((f->flags & O_ACCMODE) == 0 || (ip->seals & F_SEAL_SEAL))
             return -EPERM;
+        if ((arg & F_SEAL_WRITE) && uvm_mapped_writable(ip))
+            return -EBUSY;              /* (a writable mapping would write on) */
         ip->seals |= (uint32_t)arg;
         return 0;
     }
@@ -1053,15 +1055,18 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         struct file *f = fd_get(fd);
         if (!f)
             return -EBADF;
-        if (f->kind == FILE_VFIO_DEV) {  /* a gated device's registers */
+        if (f->kind == FILE_VFIO_DEV || f->kind == FILE_FB) {
+            /* a gated device's registers, or the framebuffer: shared, and
+               writable only through a descriptor open for writing */
             if (!(flags & MAP_SHARED))
                 return -EINVAL;
-            return vfio_dev_mmap(f, len, prot, off);
-        }
-        if (f->kind == FILE_FB) {        /* the framebuffer itself, shared */
-            if (!(flags & MAP_SHARED))
-                return -EINVAL;
-            return fb_mmap(len, prot, off);
+            int rw = (f->flags & O_ACCMODE) == O_RDWR;
+            if ((f->flags & O_ACCMODE) == O_WRONLY || ((prot & PROT_WRITE) && !rw))
+                return -EACCES;
+            long va = f->kind == FILE_FB ? fb_mmap(len, prot, off) : vfio_dev_mmap(f, len, prot, off);
+            if (va >= 0 && !rw)
+                uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;
+            return va;
         }
         if (f->kind == FILE_ZERO)
             flags |= MAP_ANONYMOUS;
@@ -1082,7 +1087,20 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
     }
     if (flags & MAP_HUGETLB)
         return map_huge(addr, len, prot, flags, ip);
-    return map_region(addr, len, prot, flags, ip, off);
+    long va = map_region(addr, len, prot, flags, ip, off);
+    if (va >= 0 && ip) {
+        /* what mprotect may never add (a file's region is never merged,
+           so the region at va is this one, whole) */
+        struct file *f = fd_get(fd);
+        int deny = 0;
+        if ((flags & MAP_SHARED) && ((f->flags & O_ACCMODE) != O_RDWR ||
+                                     (ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))))
+            deny |= VMA_NOWRITE;
+        if (mount_flags(f->mnt) & MNT_NOEXEC)
+            deny |= VMA_NOEXEC;
+        uvm_find(current, (uint64_t)va)->flags |= deny;
+    }
+    return va;
 }
 
 /* MAP_HUGETLB: private anonymous memory in 2 MiB pieces, each physically
@@ -1256,6 +1274,8 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     struct vma *v = uvm_find(p, old);
     if (!v || old_size == 0 || old + old_size > v->end || v == p->mm->heap)
         return -EFAULT;
+    if ((v->flags & VMA_IO) && new_size > old_size)
+        return -EFAULT;                 /* (device memory has the size it has; Linux: VM_DONTEXPAND) */
     if (uvm_sealed(p, old, old + old_size) ||
         ((flags & MREMAP_FIXED) && uvm_sealed(p, PAGE_ROUND_DOWN(new_addr), new_addr + new_size)))
         return -EPERM;
@@ -4353,7 +4373,7 @@ static long dispatch(struct trapframe *tf)
         if (uvm_sealed(current, a0, a0 + PAGE_ROUND_UP(a1)))
             return -EPERM;
         int r = uvm_protect(current, a0, a0 + a1, (int)a2 & 7);
-        return r == -1 ? -ENOMEM : r < 0 ? -ENOMEM : 0;
+        return r == -3 ? -EACCES : r < 0 ? -ENOMEM : 0;
     }
     case __NR_getrlimit:          return sys_getrlimit((int)a0, a1);
     case __NR_prlimit64:          return sys_prlimit((int)a0, (int)a1, a2, a3);

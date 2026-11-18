@@ -44,6 +44,9 @@ struct vma {
 #define VMA_DONTDUMP   4        /* left out of a core dump */
 #define VMA_SEALED     8        /* mseal: never unmapped, moved or reprotected */
 #define VMA_IO        16        /* device memory (a framebuffer): off is its physical address */
+#define VMA_NOWRITE   32        /* never writable: a shared map of a file not open for writing,
+                                   a sealed memfd, SHM_RDONLY, a device opened read-only */
+#define VMA_NOEXEC    64        /* never executable: a file on a noexec mount */
 
 struct file;
 struct inode;
@@ -295,7 +298,8 @@ void uvm_free_all(struct proc *p);
 void uvm_free_list(struct vma *v);
 void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi);
 int uvm_copy(struct proc *dst, struct proc *src);   /* fork: regions and pages */
-int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole */
+int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -1: a hole, -3: more than a region may have */
+int uvm_mapped_writable(struct inode *ip);  /* could any process's shared mapping write ip? */
 int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1: no memory */
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
 struct vma *vma_clone(struct vma *v);   /* its description (the file held again), not its pages */

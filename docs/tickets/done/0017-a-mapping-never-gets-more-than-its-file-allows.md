@@ -33,3 +33,6 @@ Done when: `user/mprottest.c`: as uid 1000, mprotect RW on a read-only shared ma
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-18: open -> working. claimed by rainyday
+- 2026-11-18: fixed: VMA_NOWRITE/VMA_NOEXEC set at mmap (fd mode, seals, noexec mount), shmat (SHM_RDONLY) and device maps (fd mode); uvm_protect refuses more (EACCES); mremap does not grow VMA_IO (EFAULT, as Linux's VM_DONTEXPAND); F_SEAL_WRITE is EBUSY while a shared map could write (Linux's rule). user/mprottest.c: ok on Linux (as a user), gcc and pxx (units, and an ISO boot with /dev/fb0); tests/security/mprotect-write.c: not reproduced. Full units 51/51 at -smp 4 and make test/test-sh, both kernels.
+- 2026-11-18: working -> done.
