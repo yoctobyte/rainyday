@@ -28,3 +28,4 @@ Done when: 0039's tests: a driver writing its MSI-X table, or DMAing to the inte
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-18: The model (0053) adds a third hole: vtd.c gives an I/O APIC the DMAR does not name an entry with no source check (SVT 0), so any device raises that line's vector. Fix as Linux: no remapping then. And the MSI-X table: with remapping, writing it reaches only the device's own entries (a DMA to the interrupt window does as much), so hiding it is defence in depth; without remapping only trusted users drive devices.

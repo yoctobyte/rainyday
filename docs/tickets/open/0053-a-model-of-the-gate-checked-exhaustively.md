@@ -33,3 +33,4 @@ the differences from vfio.c are tickets or fixed.
 ## Log
 
 - 2026-11-18: opened.
+- 2026-11-18: First model: docs/assurance/gate-model.py (python3, ~1 min). As the code is it breaks in two modes: IOMMU without remapping (an untrusted driver's device raises the kernel's interrupts: no cap rule) and an I/O APIC missing from the DMAR (its entries check no source: any device, owned or not, raises them). With the fix (cap unless remapping; remapping off unless every I/O APIC is known) every mode holds; six planted bugs are each found. Reading vfio.c for it: 0056 (DMA pages and fork).
