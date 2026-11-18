@@ -2,7 +2,7 @@
 id: 0041
 type: bug
 area: dev
-prio: 60
+prio: 20
 parent: 
 blocked-by:
 owner:
@@ -37,3 +37,4 @@ Done when: the boot log names the mouse (found or why not) in QEMU and VirtualBo
 ## Log
 
 - 2026-11-18: opened.
+- 2026-11-18: pixx-cc on borg, a fresh headless VBox VM (piix3, PS/2, vmsvga, BIOS) with d0d6fff: event0-2 exist, and relative events sent through the VBox API (IMouse.putMouseEvent) move the X pointer. mouse_init works in VBox; the owner's dead mouse is VBox not capturing (no Guest Additions: relative motion only after a click into the window). Prio down to 20; the reset/flush/boot line stays as hardening.

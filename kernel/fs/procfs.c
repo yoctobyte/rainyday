@@ -726,6 +726,13 @@ static long gen_overflow(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "65534\n");
 }
 
+/* /proc/sys/vm/max_map_count: the most regions a process may have */
+static long gen_max_map_count(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "%d\n", MAX_MAP_COUNT);
+}
+
 static long gen_cap_last_cap(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -901,6 +908,7 @@ void procfs_init(void)
     mkgen("sys/kernel/random/urandom_min_reseed_secs", S_IFREG | 0444, gen_random, 4);
     mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
+    mkgen("sys/vm/max_map_count", S_IFREG | 0444, gen_max_map_count, 0);
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;

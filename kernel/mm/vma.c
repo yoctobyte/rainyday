@@ -53,8 +53,19 @@ void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi)
             fs_writeback(v->ip);
 }
 
+static int map_full(struct proc *p)
+{
+    int n = 0;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (++n >= MAX_MAP_COUNT)
+            return 1;
+    return 0;
+}
+
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
 {
+    if (map_full(p))
+        return 0;                       /* (ENOMEM, as Linux) */
     start = PAGE_ROUND_DOWN(start);
     end = PAGE_ROUND_UP(end);
     if (start > end || end > USER_TOP)
@@ -302,7 +313,7 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             continue;
         }
         if (v->start < lo && v->end > hi) {         /* split in two */
-            struct vma *tail = vma_clone(v);
+            struct vma *tail = map_full(p) ? 0 : vma_clone(v);   /* (the only region touched: nothing done yet) */
             if (!tail)
                 return -1;
             tail->start = hi;
@@ -332,6 +343,8 @@ static int split_at(struct proc *p, uint64_t va)
     struct vma *v = uvm_find(p, va);
     if (!v || v->start == va)
         return 0;
+    if (map_full(p))
+        return -1;
     struct vma *tail = vma_clone(v);
     if (!tail)
         return -1;

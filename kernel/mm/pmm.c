@@ -16,7 +16,7 @@ static uint64_t total_count;
 /* users of each frame: a frame shared between a file and the programs
    running it (or parent and child) goes back to the free list with its
    last user */
-static uint16_t *refs;
+static uint32_t *refs;              /* (32 bits: 16 wrapped at 65,536 maps of one page; ticket 0018) */
 
 /* the frames that are RAM this allocator was given; anything else (a
    framebuffer or other device memory mapped into a process) is never
@@ -28,7 +28,7 @@ static uint8_t *ram;
    memory map and placed in RAM; a small one has them in its bss. */
 static uint64_t nframes;
 #ifndef ARCH_DIRECT_MAP_GROWS
-static uint16_t refs_bss[RAM_SIZE / PAGE_SIZE];
+static uint32_t refs_bss[RAM_SIZE / PAGE_SIZE];
 static uint8_t ram_bss[RAM_SIZE / PAGE_SIZE / 8];
 #endif
 
@@ -67,11 +67,18 @@ static uint16_t *bulk_refs(uint64_t pa)
 
 void frame_ref(uint64_t pa)
 {
+    /* A count that wrapped would free a frame still mapped. A full one
+       sticks instead (frame_free leaves it): the page is never freed, a
+       leak, not a hole (ticket 0018). 32 bits cannot fill in practice;
+       the bulk pages' 16 bits (no MMU) could. */
     uint16_t *b = bulk_refs(pa);
-    if (b)
-        (*b)++;
-    else if (is_ram(pa))
-        refs[fi(pa)]++;
+    if (b) {
+        if (*b != 0xFFFF)
+            (*b)++;
+    } else if (is_ram(pa)) {
+        if (refs[fi(pa)] != 0xFFFFFFFFu)
+            refs[fi(pa)]++;
+    }
 }
 
 int frame_is_ram(uint64_t pa)
@@ -90,6 +97,8 @@ void frame_free(uint64_t pa)
 #ifdef ARCH_BULK_MEMORY
     uint16_t *b = bulk_refs(pa);
     if (b) {
+        if (*b == 0xFFFF)
+            return;                     /* (stuck: see frame_ref) */
         if (*b > 1) {
             (*b)--;
             return;
@@ -101,7 +110,9 @@ void frame_free(uint64_t pa)
 #endif
     if (!is_ram(pa))
         return;
-    uint16_t *r = &refs[fi(pa)];
+    uint32_t *r = &refs[fi(pa)];
+    if (*r == 0xFFFFFFFFu)
+        return;                         /* (stuck: see frame_ref) */
     if (*r > 1) {
         (*r)--;
         return;

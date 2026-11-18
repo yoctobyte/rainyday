@@ -47,6 +47,8 @@ struct vma {
 #define VMA_NOWRITE   32        /* never writable: a shared map of a file not open for writing,
                                    a sealed memfd, SHM_RDONLY, a device opened read-only */
 #define VMA_NOEXEC    64        /* never executable: a file on a noexec mount */
+#define MAX_MAP_COUNT 65530     /* regions per process (Linux's vm.max_map_count default):
+                                   they are kernel memory, and ways to hold a page (ticket 0018) */
 
 struct file;
 struct inode;
