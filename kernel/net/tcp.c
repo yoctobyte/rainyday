@@ -35,6 +35,7 @@ enum {
 
 struct tcb {
     int state;
+    uint64_t oow_ack_at;                /* the last ACK for a segment out of the window (oow_ack) */
     uint32_t lip, rip;
     uint16_t lport, rport;
     uint32_t iss, snd_una, snd_nxt, snd_wnd;
@@ -141,6 +142,18 @@ static void arm(struct tcb *t)
 {
     if (!t->rto_at)
         t->rto_at = ticks + t->rto;
+}
+
+/* the ACK RFC 793 sends for a segment out of the window, at most one each
+   half second (Linux's tcp_invalid_ratelimit): two ends that each find the
+   other out of the window, a connection to itself among them, would
+   answer each other for ever (ticket 0022, the audit's C6) */
+static void oow_ack(struct tcb *t)
+{
+    if (t->oow_ack_at && ticks - t->oow_ack_at < HZ / 2)
+        return;
+    t->oow_ack_at = ticks ? ticks : 1;
+    send_seg(t, t->snd_nxt, F_ACK, 0, 0);
 }
 
 static struct tcb *tcb_new(void)
@@ -398,7 +411,7 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
         if (dup > dlen) {
             /* entirely old: a retransmission. ACK it (unless RST). */
             if (!(flags & F_RST))
-                send_seg(t, t->snd_nxt, F_ACK, 0, 0);
+                oow_ack(t);
             return;
         }
         data += dup;
@@ -407,7 +420,7 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     }
     if (seq != t->rcv_nxt) {            /* ahead of us: out of order, dropped */
         if (!(flags & F_RST))
-            send_seg(t, t->snd_nxt, F_ACK, 0, 0);
+            oow_ack(t);
         return;
     }
     if (flags & F_RST) {

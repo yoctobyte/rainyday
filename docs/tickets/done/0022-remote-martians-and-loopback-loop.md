@@ -30,3 +30,6 @@ Done when: `tools/` net test: from the host (QEMU user net or a tap), a SYN with
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-18: open -> working. claimed by rainyday
+- 2026-11-18: fixed: packets from an interface (net_rx, net_rx_l3) pass martian() first: dropped from 127/8 or to it, from our own addresses, from multicast/broadcast, from 0.0.0.0 unless to a broadcast (DHCP); the loopback path (loop_run) is unchanged. loop_send handles what was queued when it started; the rest at the next call or net_timer (which runs it before the any_up check). TCP's ACK for an out-of-window segment: at most one per HZ/2 per connection (oow_ack; the rest of the challenge-ACK work is 0025). user/martiantest.c (quick list): a TUN interface plays the wire (the 'from the host' check of the ticket, done inside the guest: the same code path, net_rx_l3); configured by ioctl, no 'ip'. The old kernel delivers every martian, then hangs on the self-addressed SYN (timeout); fixed: ok. Not run on Linux: it needs root or a user namespace, and plexus blocks unprivileged ones. Full regress (both kernels): 127 ok once two old problems were fixed (see the commit after this one).
+- 2026-11-18: working -> done.

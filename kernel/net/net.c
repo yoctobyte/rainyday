@@ -360,17 +360,18 @@ static struct {
 static unsigned loop_head, loop_tail;
 static int loop_busy;
 
-static int loop_send(const uint8_t *pkt, size_t len)
+/* What is queued when it starts, and no more: packets that answer those
+   wait for the next call or the next tick (net_timer). Draining until
+   empty never ended when each packet made another (two ends answering
+   each other, as a connection to itself does), with the big lock held:
+   the machine stopped (ticket 0022, the audit's C6). */
+static void loop_run(void)
 {
-    if (loop_tail - loop_head >= LOOP_SLOTS)
-        return -1;
-    unsigned slot = loop_tail++ % LOOP_SLOTS;
-    memcpy(loopq[slot].data, pkt, len);
-    loopq[slot].len = len;
     if (loop_busy)
-        return 0;
+        return;
     loop_busy = 1;
-    while (loop_head != loop_tail) {
+    unsigned end = loop_tail;
+    while (loop_head != end) {
         static uint8_t copy[ETH_MTU];
         unsigned s = loop_head++ % LOOP_SLOTS;
         size_t n = loopq[s].len;
@@ -378,6 +379,16 @@ static int loop_send(const uint8_t *pkt, size_t len)
         net_rx_ip_local(copy, n);
     }
     loop_busy = 0;
+}
+
+static int loop_send(const uint8_t *pkt, size_t len)
+{
+    if (loop_tail - loop_head >= LOOP_SLOTS)
+        return -1;
+    unsigned slot = loop_tail++ % LOOP_SLOTS;
+    memcpy(loopq[slot].data, pkt, len);
+    loopq[slot].len = len;
+    loop_run();
     return 0;
 }
 
@@ -538,6 +549,32 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     }
 }
 
+/* A packet from an interface no host sends (ticket 0022, the audit's H3):
+   from 127/8 or to it (127/8 is lo's alone), from one of our own
+   addresses, from a multicast or broadcast address, or from 0.0.0.0 to
+   anything but a broadcast (a host with no address yet: DHCP). */
+static int martian(const uint8_t *p, size_t len)
+{
+    if (len < sizeof(struct ip_hdr))
+        return 1;
+    const struct ip_hdr *h = (const struct ip_hdr *)p;
+    uint32_t src = get32(h->src), dst = get32(h->dst);
+    if ((src >> 24) == 127 || (dst >> 24) == 127)
+        return 1;
+    if ((src >> 28) == 14 || src == 0xFFFFFFFF || bcast_dev(src))
+        return 1;
+    if (src == 0)
+        return dst != 0xFFFFFFFF && !bcast_dev(dst);
+    return net_addr_dev(src) != 0;
+}
+
+/* an IP packet from an interface (not from ourselves: loop_run) */
+static void ip_rx_wire(const uint8_t *p, size_t len)
+{
+    if (!martian(p, len))
+        net_rx_ip_local(p, len);
+}
+
 /* an interface's ARP entries and waiting packets, when it goes */
 static void forget_dev(int index)
 {
@@ -553,7 +590,7 @@ void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
 {
     d->rx_packets++;
     d->rx_bytes += len;
-    net_rx_ip_local(pkt, len);
+    ip_rx_wire(pkt, len);
 }
 
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
@@ -567,11 +604,12 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
     if (type == ETH_P_ARP)
         arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
     else if (type == ETH_P_IP)
-        net_rx_ip_local(frame + ETH_HLEN, len - ETH_HLEN);
+        ip_rx_wire(frame + ETH_HLEN, len - ETH_HLEN);
 }
 
 void net_timer(void)
 {
+    loop_run();                         /* (what answers to ourselves left for later) */
     if (!any_up())
         return;
     /* parked packets older than three seconds: give up */

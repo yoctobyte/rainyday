@@ -31,3 +31,4 @@ Done when: a host-side script (scapy or a small C tool over a tap) checks: ISNs 
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-18: 0022 added the basic part: the ACK for an out-of-window segment goes out at most once per HZ/2 per connection (oow_ack in net/tcp.c, Linux's tcp_invalid_ratelimit). Still open here: RFC 5961's challenge ACK for a RST or SYN in the window, and a global limit.
