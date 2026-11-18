@@ -2520,45 +2520,61 @@ static long sys_signalfd_u(int fd, unsigned long mask, uint64_t size, int flags)
     return sys_signalfd4(fd, (const uint64_t *)mask, flags);
 }
 
+/* select's sets: nfds bits each, in the program's longs (UWORD bytes: as
+   many as nfds needs, as Linux reads them), copied in once and out once.
+   Every word, not only the first: fd 64 up was once read as fd 0 up (the
+   shift wrapped), and select(256, ...) with fd 3 set failed EBADF
+   (TinyX's Xfbdev spun on it; ticket 0048). */
+#define SEL_WORDS (NFILE / 64 + 1)
+
+static int sel_bit(const uint64_t *s, long fd) { return (s[fd / 64] >> (fd % 64)) & 1; }
+
 static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigned long eset, int64_t timeout_ticks)
 {
-    if (nfds < 0 || nfds > NFILE)
-        nfds = NFILE;
-    uint64_t want_r = 0, want_w = 0;
-    if ((rset && !user_ok(rset, 8)) || (wset && !user_ok(wset, 8)) || (eset && !user_ok(eset, 8)))
+    if (nfds < 0)
+        return -EINVAL;
+    if (nfds > NFILE)
+        nfds = NFILE;                   /* (Linux: no more than the table has) */
+    size_t bytes = (size_t)(nfds + UWORD * 8 - 1) / (UWORD * 8) * UWORD;
+    uint64_t want_r[SEL_WORDS] = { 0 }, want_w[SEL_WORDS] = { 0 };
+    if ((rset && !user_ok(rset, bytes)) || (wset && !user_ok(wset, bytes)) || (eset && !user_ok(eset, bytes)))
         return -EFAULT;
-    uint64_t mask = nfds >= 64 ? ~0UL : ((1UL << nfds) - 1);
     if (rset)
-        want_r = *(uint64_t *)rset & mask;
+        memcpy(want_r, (const void *)rset, bytes);
     if (wset)
-        want_w = *(uint64_t *)wset & mask;
+        memcpy(want_w, (const void *)wset, bytes);
+    for (long fd = nfds; fd < SEL_WORDS * 64; fd++) {       /* (bits past nfds: not asked) */
+        want_r[fd / 64] &= ~(1UL << (fd % 64));
+        want_w[fd / 64] &= ~(1UL << (fd % 64));
+    }
     for (long fd = 0; fd < nfds; fd++)
-        if (((want_r | want_w) >> fd & 1) && !fd_get(fd))
+        if ((sel_bit(want_r, fd) || sel_bit(want_w, fd)) && !fd_get(fd))
             return -EBADF;
     uint64_t deadline = timeout_ticks > 0 ? ticks + (uint64_t)timeout_ticks : 0;
     for (;;) {
-        uint64_t got_r = 0, got_w = 0;
+        uint64_t got_r[SEL_WORDS] = { 0 }, got_w[SEL_WORDS] = { 0 };
         long count = 0;
         for (long fd = 0; fd < nfds; fd++) {
-            if (!((want_r | want_w) >> fd & 1))
+            int r = sel_bit(want_r, fd), w = sel_bit(want_w, fd);
+            if (!r && !w)
                 continue;
             int ev = fd_poll(fd);
-            if ((want_r >> fd & 1) && (ev & (POLLIN | POLLHUP | POLLERR))) {
-                got_r |= 1UL << fd;
+            if (r && (ev & (POLLIN | POLLHUP | POLLERR))) {
+                got_r[fd / 64] |= 1UL << (fd % 64);
                 count++;
             }
-            if ((want_w >> fd & 1) && (ev & (POLLOUT | POLLERR))) {
-                got_w |= 1UL << fd;
+            if (w && (ev & (POLLOUT | POLLERR))) {
+                got_w[fd / 64] |= 1UL << (fd % 64);
                 count++;
             }
         }
         if (count || timeout_ticks == 0 || (deadline && ticks >= deadline)) {
             if (rset)
-                *(uint64_t *)rset = got_r;
+                memcpy((void *)rset, got_r, bytes);
             if (wset)
-                *(uint64_t *)wset = got_w;
+                memcpy((void *)wset, got_w, bytes);
             if (eset)
-                *(uint64_t *)eset = 0;
+                memset((void *)eset, 0, bytes);     /* (no exceptional conditions here) */
             return count;
         }
         if (sleep_until(&poll_chan, deadline) < 0)
