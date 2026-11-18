@@ -3,7 +3,9 @@
    "uevent" (what mdev -s reads to make /dev), and links to it from
    /sys/class/<class>, /sys/block and /sys/dev/{block,char}/MAJ:MIN; the
    network interfaces with their address, MTU, state and counters; the
-   disk's size; the one CPU; the screen (graphics/fb0); the PCI functions (/sys/bus/pci/devices, what
+   disk's size; the one CPU; the screen (graphics/fb0, under the platform
+   device simple-framebuffer.0 as Linux's firmware framebuffer: Xorg's
+   fbdev driver looks for fb0/device); the PCI functions (/sys/bus/pci/devices, what
    lspci reads: ids, class, and the driver that took each). Read-only,
    but for giving a PCI device no driver took to the gate after boot, as
    Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
@@ -99,13 +101,13 @@ static void mklink(const char *path, const char *target)
     fs_symlink(fs_ipath(sysroot), path, target);
 }
 
-/* a device: /sys/devices/virtual/CLASS/NAME, with dev and uevent, and
-   its links */
-static void device(const char *class, const char *name, int block, uint32_t rdev,
-                   const char *devtype)
+/* a device: PARENT/CLASS/NAME (parent: devices/virtual, or the platform
+   device it belongs to), with dev and uevent, and its links */
+static void device_in(const char *parent, const char *class, const char *name, int block,
+                      uint32_t rdev, const char *devtype)
 {
     char d[128], p[160], t[160];
-    ksnprintf(d, sizeof d, "devices/virtual/%s/%s", class, name);
+    ksnprintf(d, sizeof d, "%s/%s/%s", parent, class, name);
     mkdirs(d);
     ksnprintf(p, sizeof p, "%s/dev", d);
     text(p, "%u:%u\n", rdev >> 8, rdev & 0xFF);
@@ -125,6 +127,40 @@ static void device(const char *class, const char *name, int block, uint32_t rdev
         ksnprintf(t, sizeof t, "../%s", d);
         mklink(p, t);
     }
+}
+
+static void device(const char *class, const char *name, int block, uint32_t rdev,
+                   const char *devtype)
+{
+    device_in("devices/virtual", class, name, block, rdev, devtype);
+}
+
+/* a platform device, as Linux makes for the firmware's framebuffer:
+   devices/platform/NAME.0 with uevent and modalias, subsystem ->
+   bus/platform (listed there) and driver -> its driver there */
+static void platform_device(const char *name)
+{
+    char d[96], p[160], t[160];
+    ksnprintf(d, sizeof d, "devices/platform/%s.0", name);
+    mkdirs(d);
+    ksnprintf(p, sizeof p, "%s/uevent", d);
+    text(p, "DRIVER=%s\nMODALIAS=platform:%s\n", name, name);
+    ksnprintf(p, sizeof p, "%s/modalias", d);
+    text(p, "platform:%s\n", name);
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    mklink(p, "../../../bus/platform");
+    ksnprintf(p, sizeof p, "bus/platform/drivers/%s", name);
+    mkdirs(p);
+    ksnprintf(p, sizeof p, "%s/driver", d);
+    ksnprintf(t, sizeof t, "../../../bus/platform/drivers/%s", name);
+    mklink(p, t);
+    mkdirs("bus/platform/devices");
+    ksnprintf(p, sizeof p, "bus/platform/devices/%s.0", name);
+    ksnprintf(t, sizeof t, "../../../%s", d);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "bus/platform/drivers/%s/%s.0", name, name);
+    ksnprintf(t, sizeof t, "../../../../%s", d);
+    mklink(p, t);
 }
 
 /* ---- values made when read ---- */
@@ -604,13 +640,18 @@ void sysfs_init(void)
     /* the screen the loader set up (Linux's fbdev files: Xorg's fbdev
        driver and fbset read them; the mode is the loader's, fixed) */
     if (fb_present()) {
-        device("graphics", "fb0", 0, DEV_FB0, 0);
-        text("devices/virtual/graphics/fb0/name", "nilixfb\n");
-        text("devices/virtual/graphics/fb0/virtual_size", "%u,%u\n", boot.fb_width, boot.fb_height);
-        text("devices/virtual/graphics/fb0/bits_per_pixel", "%u\n", (unsigned)boot.fb_bpp);
-        text("devices/virtual/graphics/fb0/stride", "%u\n", boot.fb_pitch);
-        gen_file("devices/virtual/graphics/fb0/modes", gen_modes, 0);
-        text("devices/virtual/graphics/fb0/mode", "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
+#define FB0 "devices/platform/simple-framebuffer.0/graphics/fb0"
+        platform_device("simple-framebuffer");
+        device_in("devices/platform/simple-framebuffer.0", "graphics", "fb0", 0, DEV_FB0, 0);
+        mklink(FB0 "/device", "../../../simple-framebuffer.0");
+        mklink(FB0 "/subsystem", "../../../../../class/graphics");
+        text(FB0 "/name", "nilixfb\n");
+        text(FB0 "/virtual_size", "%u,%u\n", boot.fb_width, boot.fb_height);
+        text(FB0 "/bits_per_pixel", "%u\n", (unsigned)boot.fb_bpp);
+        text(FB0 "/stride", "%u\n", boot.fb_pitch);
+        gen_file(FB0 "/modes", gen_modes, 0);
+        text(FB0 "/mode", "U:%ux%up-0\n", boot.fb_width, boot.fb_height);
+#undef FB0
     }
 
     struct blkdev *d;
