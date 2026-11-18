@@ -24,6 +24,14 @@ struct vma *vma_clone(struct vma *v)
     return n;
 }
 
+/* [lo, hi) in order and in the user half: a second line behind the
+   system calls' user_range (ticket 0019); a range that wrapped or ran
+   past the end would make the walks below act far outside it */
+static int range_sane(uint64_t lo, uint64_t hi)
+{
+    return lo <= hi && hi <= USER_TOP;
+}
+
 /* a region goes: what a shared writable mapping changed goes to the disk */
 static void vma_free(struct vma *v)
 {
@@ -303,6 +311,8 @@ int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max)
    straddles the range. */
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
 {
+    if (!range_sane(lo, hi))
+        return -1;
     lo = PAGE_ROUND_DOWN(lo);
     hi = PAGE_ROUND_UP(hi);
     struct vma **link = &p->mm->vmas;
@@ -358,6 +368,8 @@ static int split_at(struct proc *p, uint64_t va)
 /* [lo, hi) as whole regions: those straddling an end split there */
 int uvm_split(struct proc *p, uint64_t lo, uint64_t hi)
 {
+    if (!range_sane(lo, hi))
+        return -1;
     return split_at(p, lo) < 0 || split_at(p, hi) < 0 ? -1 : 0;
 }
 
@@ -373,6 +385,8 @@ int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi)
 /* mprotect: [lo, hi) must lie in regions; they get prot, pages and all */
 int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
 {
+    if (!range_sane(lo, hi))
+        return -1;
     lo = PAGE_ROUND_DOWN(lo);
     hi = PAGE_ROUND_UP(hi);
     for (uint64_t va = lo; va < hi;) {

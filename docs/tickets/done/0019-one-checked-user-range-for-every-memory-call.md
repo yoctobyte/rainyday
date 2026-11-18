@@ -29,3 +29,6 @@ Done when: `user/rangetest.c`: brk past USER_TOP, mremap with a wrapping old_siz
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-18: open -> working. claimed by rainyday
+- 2026-11-18: fixed: user_range(addr, len, &end) in syscall.c (page-aligned, rounded without wrapping, inside the user half) for munmap, mprotect, msync, mincore, mremap's old range, mlock; brk refuses an address past the user half (its end rounded to 0 and the heap was dropped: the old kernel segfaults the test); uvm_remove/split/protect/discard refuse a range out of order or past USER_TOP (a second line); walk() in a program's space stops at USER_TOP, and walk/vm_next never take a PTE_PS entry for a table (the kernel half's own ioremap/vmalloc walks stay allowed); MAP_FIXED_NOREPLACE checks regions, not pages. madvise, mseal, mbind, set_mempolicy_home_node already checked their wraps. user/rangetest.c (quick list): ok on Linux, gcc and pxx; segfaults on the old kernel. Units 57/57 at -smp 4, make test/test-sh both, esp32-hello, Alpine from disk (pxx).
+- 2026-11-18: working -> done.

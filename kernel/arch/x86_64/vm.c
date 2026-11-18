@@ -113,12 +113,19 @@ uint64_t vm_create(void)
     return pml4;
 }
 
-/* The entry for va at the last level, creating tables on the way if asked. */
+/* The entry for va at the last level, creating tables on the way if asked.
+   A program's space: only its user half (the kernel half is shared by all
+   and changed only through the kernel's own, ioremap and vmalloc). A large
+   page is not a table: no entry (ticket 0019). */
 static uint64_t *walk(uint64_t pml4, uint64_t va, int create)
 {
+    if (va >= USER_TOP && pml4 != vm_kernel_pml4())
+        return 0;
     uint64_t *table = P2V(pml4);
     for (int shift = 39; shift > 12; shift -= 9) {
         uint64_t *e = &table[(va >> shift) & 511];
+        if (*e & PTE_PS)
+            return 0;
         if (!(*e & PTE_P)) {
             if (!create)
                 return 0;
@@ -246,12 +253,13 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
 uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end)
 {
     va = va & ~0xFFFUL;
-    while (va < end) {
+    uint64_t stop = end < USER_TOP ? end : USER_TOP;    /* (the user half only, as walk) */
+    while (va < stop) {
         uint64_t *table = P2V(pml4);
         int shift = 39;
         for (; shift > 12; shift -= 9) {
             uint64_t e = table[(va >> shift) & 511];
-            if (!(e & PTE_P))
+            if (!(e & PTE_P) || (e & PTE_PS))
                 break;
             table = P2V(PTE_ADDR(e));
         }

@@ -1041,12 +1041,26 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
 
 /* ---- memory --------------------------------------------------------- */
 
+/* [addr, addr+len) as the memory calls take it (ticket 0019): addr on a
+   page, len rounded up to whole pages, all of it in the user half, with
+   no sum that wraps. 0 and *end; -EINVAL: addr not on a page; -ENOMEM:
+   past the user half. len 0 gives *end == addr (the caller decides). */
+static long user_range(uint64_t addr, uint64_t len, uint64_t *end)
+{
+    if (addr & (PAGE_SIZE - 1))
+        return -EINVAL;
+    if (addr > USER_TOP || len > USER_TOP - addr)
+        return -ENOMEM;
+    *end = addr + PAGE_ROUND_UP(len);   /* (both page-aligned: still <= USER_TOP) */
+    return 0;
+}
+
 static long sys_brk(uint64_t addr)
 {
     struct proc *p = current;
     struct vma *h = p->mm->heap;
-    if (addr < h->start)
-        return (long)p->mm->brk;
+    if (addr < h->start || addr > USER_TOP)
+        return (long)p->mm->brk;        /* (past the user half: the end rounded to 0) */
     uint64_t end = PAGE_ROUND_UP(addr);
     if (end > h->end) {
         /* the new part must not run into another region */
@@ -1221,11 +1235,12 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
 
 static long sys_munmap(uint64_t addr, uint64_t len)
 {
-    if ((addr & (PAGE_SIZE - 1)) || len == 0 || addr >= USER_TOP)
+    uint64_t end;
+    if (len == 0 || user_range(addr, len, &end) < 0)
         return -EINVAL;
-    if (uvm_sealed(current, addr, addr + PAGE_ROUND_UP(len)))
+    if (uvm_sealed(current, addr, end))
         return -EPERM;
-    return uvm_remove(current, addr, addr + len) < 0 ? -ENOMEM : 0;
+    return uvm_remove(current, addr, end) < 0 ? -ENOMEM : 0;
 }
 
 /* every page of [addr, addr+len) in a region (msync, mincore: else ENOMEM) */
@@ -1240,9 +1255,13 @@ static int range_mapped(struct proc *p, uint64_t addr, uint64_t len)
 /* msync: the shared file mappings in the range go to the disk */
 static long sys_msync(uint64_t addr, uint64_t len, int flags)
 {
-    if ((addr & (PAGE_SIZE - 1)) || (flags & ~7) || ((flags & 1) && (flags & 4)))
+    if ((flags & ~7) || ((flags & 1) && (flags & 4)))
         return -EINVAL;
-    len = PAGE_ROUND_UP(len);
+    uint64_t end;
+    long r = user_range(addr, len, &end);
+    if (r < 0)
+        return r;
+    len = end - addr;
     if (!range_mapped(current, addr, len))
         return -ENOMEM;
     uvm_writeback(current->mm, addr, addr + len);
@@ -1253,9 +1272,11 @@ static long sys_msync(uint64_t addr, uint64_t len, int flags)
 static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
 {
     struct proc *p = current;
-    if (addr & (PAGE_SIZE - 1))
-        return -EINVAL;
-    len = PAGE_ROUND_UP(len);
+    uint64_t end;
+    long r = user_range(addr, len, &end);
+    if (r < 0)
+        return r;
+    len = end - addr;
     if (!user_ok(vec, len / PAGE_SIZE))
         return -EFAULT;
     if (!range_mapped(p, addr, len))
@@ -1292,7 +1313,10 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
         ((flags & MREMAP_FIXED) && !(flags & MREMAP_MAYMOVE)) || new_size == 0 ||
         new_size > USER_TOP)
         return -EINVAL;
-    old_size = PAGE_ROUND_UP(old_size);
+    uint64_t old_end;
+    if (user_range(old, old_size, &old_end) < 0)
+        return -EINVAL;                 /* (an old_size that wrapped got past the region check) */
+    old_size = old_end - old;
     new_size = PAGE_ROUND_UP(new_size);
     struct vma *v = uvm_find(p, old);
     if (!v || old_size == 0 || old + old_size > v->end || v == p->mm->heap)
@@ -2951,9 +2975,11 @@ static long sys_mlock(uint64_t addr, uint64_t len, unsigned flags)
 {
     if (flags & ~1u)                    /* MLOCK_ONFAULT */
         return -EINVAL;
-    uint64_t start = addr & ~0xFFFUL, end = (addr + len + 0xFFF) & ~0xFFFUL;
-    if (end < start)
+    uint64_t start = addr & ~0xFFFUL, end;
+    if (addr + len < addr)
         return -EINVAL;
+    if (user_range(start, len + (addr - start), &end) < 0)
+        return -ENOMEM;
     if (!capable(CAP_IPC_LOCK) && end - start > current->rlim[8].cur)
         return -ENOMEM;                 /* RLIMIT_MEMLOCK */
     if (len && !uvm_range_ok(current, start, end - start))
@@ -4384,13 +4410,15 @@ static long dispatch(struct trapframe *tf)
     case __NR_msync:              return sys_msync(a0, a1, (int)a2);
     case __NR_mincore:            return sys_mincore(a0, a1, a2);
     case __NR_mprotect:           {
-        if (a0 & (PAGE_SIZE - 1))
-            return -EINVAL;
+        uint64_t end;
+        long e = user_range(a0, a1, &end);
+        if (e < 0)
+            return e;
         if (a1 == 0)
             return 0;
-        if (uvm_sealed(current, a0, a0 + PAGE_ROUND_UP(a1)))
+        if (uvm_sealed(current, a0, end))
             return -EPERM;
-        int r = uvm_protect(current, a0, a0 + a1, (int)a2 & 7);
+        int r = uvm_protect(current, a0, end, (int)a2 & 7);
         return r == -3 ? -EACCES : r < 0 ? -ENOMEM : 0;
     }
     case __NR_getrlimit:          return sys_getrlimit((int)a0, a1);

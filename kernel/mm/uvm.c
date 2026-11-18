@@ -269,6 +269,8 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
 
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
 {
+    if (lo > hi || hi > USER_TOP)
+        return;                         /* (ticket 0019: as vma.c's range_sane) */
     tlb_defer_begin();                  /* (one shootdown for the range) */
     for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi;
          va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi))
@@ -337,9 +339,9 @@ long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed)
     }
     if ((addr & (PAGE_SIZE - 1)) || addr >= USER_TOP || len > USER_TOP - addr)
         return -EINVAL;
-    if (fixed == 2) {                   /* MAP_FIXED_NOREPLACE */
-        for (uint64_t a = addr; a < addr + len; a += PAGE_SIZE)
-            if (uvm_find(p, a))
+    if (fixed == 2) {                   /* MAP_FIXED_NOREPLACE: by regions, not page by page */
+        for (struct vma *v = p->mm->vmas; v; v = v->next)
+            if (v->start < addr + len && v->end > addr && v->start != v->end)
                 return -EEXIST;
     } else {
         if (uvm_sealed(p, addr, addr + len))
