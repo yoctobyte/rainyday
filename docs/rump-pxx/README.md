@@ -157,3 +157,40 @@ First error, pass G (78 files):
 `repros/RESULTS-6ee4a858b8.txt`: g01-g25 now compile except g16
 (`__int128`). The s* cases compile, but whether their objects are right
 was not re-checked. Nothing was linked.
+
+## Re-measured (2026-11-18, pxx 066259624a)
+
+Pass F again, with the same tree, flags, shims and list as above
+(`harness/`; 35 min at `JOBS=3`).
+
+| pass | compiled |
+|---|---|
+| F | **436/488** (233 at 6ee4a858b8; G, with `cpufunc.h` blanked, was 392) |
+
+The C side is 436 of 470; the 18 `.S` files remain (no assembler). The
+`cpufunc.h` instructions (old row 1) all assemble now, so pass G
+(blanking them) is no longer needed and was not rerun. Pass N was not
+rerun either: at 6ee4a858b8 it matched F file for file. Every target
+driver compiles: xhci, xhci_pci, ehci, usb, usbdi, uhub, umass, sd,
+if_wm, mii, mii_physubr.
+
+First error, pass F (34 C files):
+
+| # | gap | first | repro |
+|---|---|---|---|
+| 1 | large translation units: past roughly 2030 struct/union tags (named, anonymous or forward; syscallargs.h alone brings thousands of anonymous ones), later structs go wrong. You see "no member named" (`p_list` 6, `_sysctl_parent` 6, `v_un`, `kte_list`), "taken from an INCOMPLETE type" (`if_extflags` 2, `sc_lock`), "stray token" (`tqe_next`, vfs_mount.c), or "expected ':'" in `ieee80211_crypto.h` (if_43.c, the old row 9). The failing files have about 4400-4900 tags; the passing ones checked (usb.c, xhci.c, if_wm.c) have 500-1100 | 19 | g35, g38 |
+| 2 | static initialisers under `--freestanding`: `&arr[__arraycount(arr)]` in `struct domain` (kind 35) 7; `(const void *)(const uint8_t[]){...}` (kind 39) 1 | 8 | g36, g37 |
+| 3 | librumpuser (hosted): crtl lacks `pthread_rwlock_t`, `clockid_t`, `posix_memalign`; `pthread_create` maps to the internal `__pxx_crtl_pthread_create` (2); `sys/evcnt.h` | 6 | - |
+| 4 | a struct named by pointer in a block, then defined in the same block, stays incomplete (kern_module.c `pend_stack`) | 1 | g39 |
+
+Row 1 is the old row 3 (member lookup on big structs) plus the old row 9,
+and it has a cause now: a count, not a construct. g35 shows it in 15
+lines: 2100 forward declarations, then `cip->n > 0 ? cip->fn(1) : 1`
+gives "expected ':'". With 100 declarations, or without `?:`, it compiles.
+A short prefix does not trigger the `p_list` form, so g38 is
+uvm_swapstub.c preprocessed and reduced by cvise to 4800 lines; it still
+holds about 1900 struct/union bodies. Of the old row 3, `pe_pending`
+was a different bug (row 4).
+
+`repros/RESULTS-066259624a.txt`: g01-g34 and s01-s12 all compile; g35-g39
+fail as described.
