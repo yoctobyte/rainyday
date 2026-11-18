@@ -146,6 +146,40 @@ static struct vma *lowest_overlap(struct proc *p, uint64_t lo, uint64_t hi)
 
 #define MMAP_MIN_ADDR 0x10000           /* (vm.mmap_min_addr) */
 
+/* (start, end) pairs, by start: a heap sort (no recursion, no extra room) */
+static void sift(uint64_t *r, int i, int n)
+{
+    for (;;) {
+        int c = 2 * i + 1;
+        if (c >= n)
+            return;
+        if (c + 1 < n && r[2 * (c + 1)] > r[2 * c])
+            c++;
+        if (r[2 * c] <= r[2 * i])
+            return;
+        uint64_t s0 = r[2 * i], s1 = r[2 * i + 1];
+        r[2 * i] = r[2 * c];
+        r[2 * i + 1] = r[2 * c + 1];
+        r[2 * c] = s0;
+        r[2 * c + 1] = s1;
+        i = c;
+    }
+}
+
+static void sort_ranges(uint64_t *r, int n)
+{
+    for (int i = n / 2 - 1; i >= 0; i--)
+        sift(r, i, n);
+    for (int m = n - 1; m > 0; m--) {
+        uint64_t s0 = r[0], s1 = r[1];
+        r[0] = r[2 * m];
+        r[1] = r[2 * m + 1];
+        r[2 * m] = s0;
+        r[2 * m + 1] = s1;
+        sift(r, 0, m);
+    }
+}
+
 /* Where a mapping of len bytes goes (Linux's get_unmapped_area): at the
    hint if that stretch is free, else in the highest gap that fits below
    the mmap base and above the heap. 0: there is none. */
@@ -158,14 +192,54 @@ uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint)
     uint64_t floor = p->mm->heap ? p->mm->heap->end : 0;
     if (floor < MMAP_MIN_ADDR)
         floor = MMAP_MIN_ADDR;
-    uint64_t end = p->mm->mmap_base;
-    while (end >= floor && end - floor >= len) {
-        struct vma *o = lowest_overlap(p, end - len, end);
-        if (!o)
-            return end - len;
-        end = o->start;
+    uint64_t top = p->mm->mmap_base;
+    if (top < floor || top - floor < len)
+        return 0;
+    /* The regions in [floor, top), sorted by start, then the gaps between
+       them from the top down: once over the list and a sort, where trying
+       below each region in turn walked the whole list at every step (a
+       desktop program's ~400 regions made each small mmap milliseconds) */
+    int n = 0;
+    for (struct vma *v = p->mm->vmas; v; v = v->next)
+        if (v->start < v->end && v->start < top && v->end > floor)
+            n++;
+    if (n == 0)
+        return top - len;
+    uint64_t *r = kmalloc((size_t)n * 2 * sizeof *r);
+    if (!r) {                           /* (no memory for the list: the slow way) */
+        uint64_t end = top;
+        while (end >= floor && end - floor >= len) {
+            struct vma *o = lowest_overlap(p, end - len, end);
+            if (!o)
+                return end - len;
+            end = o->start;
+        }
+        return 0;
     }
-    return 0;
+    int k = 0;
+    for (struct vma *v = p->mm->vmas; v && k < n; v = v->next)
+        if (v->start < v->end && v->start < top && v->end > floor) {
+            r[2 * k] = v->start;
+            r[2 * k + 1] = v->end;
+            k++;
+        }
+    sort_ranges(r, k);
+    uint64_t end = top, found = 0;
+    for (int i = k - 1; i >= 0; i--) {      /* the gap [r[i].end, end) above region i */
+        uint64_t lo = r[2 * i + 1] > floor ? r[2 * i + 1] : floor;
+        if (lo < end && end - lo >= len) {
+            found = end - len;
+            break;
+        }
+        if (r[2 * i] < end)
+            end = r[2 * i];
+        if (end <= floor)
+            break;
+    }
+    if (!found && end > floor && end - floor >= len)
+        found = end - len;              /* (the gap below the lowest region) */
+    kfree(r);
+    return found;
 }
 
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)

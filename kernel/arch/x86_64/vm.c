@@ -160,6 +160,75 @@ int vm_map(uint64_t pml4, uint64_t va, uint64_t pa, uint64_t flags)
     return 0;
 }
 
+/* Shootdowns in batches. Each change to a page table must reach the other
+   CPUs' TLBs (an IPI each, waited for: in a VM a halted CPU may take
+   milliseconds to answer). Between tlb_defer_begin and tlb_defer_end the
+   changes are noted, and the end asks once per page table. A frame taken
+   out meanwhile is freed with frame_free_flushed: only after that ask,
+   so no CPU still writes through an old translation into a frame given to
+   someone else. Kept in a small list here (the frame may still be shared,
+   so not in itself); a full list flushes early. Under the big lock. */
+#define DEFER_PML4 4
+#define DEFER_FRAMES 256
+static int defer_depth, n_pml4, n_frames;
+static uint64_t defer_pml4[DEFER_PML4], defer_frames[DEFER_FRAMES];
+
+static void defer_flush(void)
+{
+    for (int i = 0; i < n_pml4; i++)
+        tlb_shoot(defer_pml4[i]);
+    n_pml4 = 0;
+    for (int i = 0; i < n_frames; i++)
+        frame_free(defer_frames[i]);
+    n_frames = 0;
+}
+
+static void shoot_or_note(uint64_t pml4)
+{
+    if (!defer_depth) {
+        tlb_shoot(pml4);
+        return;
+    }
+    for (int i = 0; i < n_pml4; i++)
+        if (defer_pml4[i] == pml4)
+            return;
+    if (n_pml4 == DEFER_PML4)
+        defer_flush();
+    defer_pml4[n_pml4++] = pml4;
+}
+
+void tlb_defer_begin(void)
+{
+    defer_depth++;
+}
+
+void tlb_defer_end(void)
+{
+    if (--defer_depth == 0)
+        defer_flush();
+}
+
+/* now, inside a batch (a page about to be copied must not be written to
+   through an old translation after) */
+void tlb_defer_now(void)
+{
+    if (defer_depth)
+        defer_flush();
+}
+
+void frame_free_flushed(uint64_t pa)
+{
+    if (!pa)
+        return;
+    if (!defer_depth) {
+        frame_free(pa);
+        return;
+    }
+    if (n_frames == DEFER_FRAMES)
+        defer_flush();
+    defer_frames[n_frames++] = pa;
+}
+
 uint64_t vm_unmap(uint64_t pml4, uint64_t va)
 {
     uint64_t *e = walk(pml4, va, 0);
@@ -168,7 +237,7 @@ uint64_t vm_unmap(uint64_t pml4, uint64_t va)
     uint64_t pa = PTE_ADDR(*e);
     *e = 0;
     invlpg(va);
-    tlb_shoot(pml4);
+    shoot_or_note(pml4);
     return pa;
 }
 
@@ -212,7 +281,7 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
         return 0;
     *e = PTE_ADDR(*e) | flags | PTE_P;
     invlpg(va);
-    tlb_shoot(pml4);
+    shoot_or_note(pml4);
     return 1;
 }
 

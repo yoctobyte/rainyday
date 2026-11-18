@@ -51,9 +51,28 @@ static void *alloc_small(int cls)
     return b;
 }
 
+/* large blocks given back, kept mapped for the next of their size (up to
+   CACHE_PAGES pages, CACHE_KEEP of each): unmapping costs every CPU a TLB
+   flush, and some sizes come and go on every call (recvmsg's buffer).
+   (Without an MMU there is no flush to save, and memory is short: none.) */
+#ifdef CONFIG_MMU
+#define CACHE_PAGES 17                  /* (64 KiB and the header: sendmsg/recvmsg's most) */
+#define CACHE_KEEP  4
+#else
+#define CACHE_PAGES 0
+#define CACHE_KEEP  1
+#endif
+static struct header *large_cache[CACHE_PAGES + 1][CACHE_KEEP];
+static int large_cached[CACHE_PAGES + 1];
+
 static void *alloc_large(size_t total)
 {
     uint64_t pages = PAGE_ROUND_UP(total) / PAGE_SIZE;
+    if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages]) {
+        struct header *h = large_cache[pages][--large_cached[pages]];
+        vmalloc_pages += pages;
+        return h;
+    }
     struct header *h = kpages_alloc(pages);
     if (!h)
         return 0;
@@ -104,8 +123,12 @@ void kfree(void *p)
     struct header *h = (struct header *)((char *)p - HEADER);
     if (h->cls == LARGE) {
         uint32_t pages = h->pages;
-        kpages_free(h, pages);
         vmalloc_pages -= pages;
+        if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages] < CACHE_KEEP) {
+            large_cache[pages][large_cached[pages]++] = h;
+            return;
+        }
+        kpages_free(h, pages);
         return;
     }
     uint32_t cls = h->cls;              /* b->next below overwrites h->cls */

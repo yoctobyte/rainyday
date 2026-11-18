@@ -88,9 +88,11 @@ void *kpages_alloc(uint64_t pages)
 void kpages_free(void *p, uint64_t pages)
 {
     uint64_t va = (uint64_t)p;
+    tlb_defer_begin();                  /* (one shootdown for the block, not one a page) */
     for (uint64_t i = 0; i < pages; i++)
-        frame_free(vm_unmap(vm_kernel_pml4(), va + i * PAGE_SIZE));
-    va_give(va, pages + 1);
+        frame_free_flushed(vm_unmap(vm_kernel_pml4(), va + i * PAGE_SIZE));
+    tlb_defer_end();
+    va_give(va, pages + 1);             /* (the addresses, once no CPU translates them) */
 }
 
 uint64_t kpages_span(void)

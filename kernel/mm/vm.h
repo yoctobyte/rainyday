@@ -27,6 +27,13 @@ uint64_t vm_lookup(uint64_t pml4, uint64_t va);   /* the frame mapped at va, or 
 uint64_t vm_next(uint64_t pml4, uint64_t va, uint64_t end);   /* the next mapped page, or end */
 uint64_t vm_unmap(uint64_t pml4, uint64_t va);    /* unmap va; returns its frame, or 0 */
 int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags);   /* a present page's new flags */
+/* shootdowns in batches (arch/x86_64/vm.c): changes between begin and end
+   reach the other CPUs once, at the end; frames unmapped meanwhile are
+   freed with frame_free_flushed, after that */
+void tlb_defer_begin(void);
+void tlb_defer_end(void);
+void tlb_defer_now(void);
+void frame_free_flushed(uint64_t pa);
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
 void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
 void vm_switch(uint64_t pml4);

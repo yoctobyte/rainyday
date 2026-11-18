@@ -150,7 +150,17 @@ static uint64_t pte_flags(int prot)
 }
 
 /* mprotect's pages: [lo, hi) is whole regions, already given prot */
+static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot);
+
 int uvm_protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
+{
+    tlb_defer_begin();                  /* (one shootdown for the call) */
+    int r = protect_pages(p, lo, hi, prot);
+    tlb_defer_end();
+    return r;
+}
+
+static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
 {
     for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi; va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
         uint64_t pa = vm_lookup(p->mm->pml4, va);
@@ -160,8 +170,9 @@ int uvm_protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
             uint64_t npa = frame_alloc();
             if (!npa)
                 return -2;
-            memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
             vm_unmap(p->mm->pml4, va);
+            tlb_defer_now();            /* (no write through an old translation after the copy) */
+            memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
             frame_free(pa);
             if (vm_map(p->mm->pml4, va, npa, pte_flags(prot)) < 0) {
                 frame_free(npa);
@@ -258,12 +269,11 @@ uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
 
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi)
 {
+    tlb_defer_begin();                  /* (one shootdown for the range) */
     for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi;
-         va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
-        uint64_t pa = vm_unmap(p->mm->pml4, va);
-        if (pa)
-            frame_free(pa);
-    }
+         va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi))
+        frame_free_flushed(vm_unmap(p->mm->pml4, va));
+    tlb_defer_end();
 }
 
 int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
@@ -274,7 +284,17 @@ int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
     return vm_map(p->mm->pml4, va, pa, PTE_U | (write ? PTE_W : 0)) < 0 ? -ENOMEM : 0;
 }
 
+static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);
+
 int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
+{
+    tlb_defer_begin();                  /* (one shootdown for the move) */
+    int r = move_pages(p, from, to, len);
+    tlb_defer_end();
+    return r;
+}
+
+static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
 {
     for (uint64_t off = vm_next(p->mm->pml4, from, from + len) - from; off < len;
          off = vm_next(p->mm->pml4, from + off + PAGE_SIZE, from + len) - from) {
@@ -283,7 +303,7 @@ int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
             continue;
         uint64_t pa = vm_unmap(p->mm->pml4, from + off);
         if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX)) < 0) {
-            frame_free(pa);
+            frame_free_flushed(pa);
             return -ENOMEM;
         }
     }
