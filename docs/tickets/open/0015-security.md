@@ -1,0 +1,48 @@
+---
+id: 0015
+type: umbrella
+area: security
+prio: 90
+parent: 
+blocked-by:
+owner:
+created: 2026-11-18
+summary: Rainyday as safe as its design promises: no local root, no panic from user mode, no remote kill, drivers that stay in their walls.
+---
+
+# 0015 Security
+
+The first audit (docs/security-audit-2026-11-18.md, 2026-11-18) found that any local user can
+become root several ways, any user can panic the kernel, and one spoofed
+packet hangs the machine. Most findings come from three missing
+disciplines (the audit's "root causes"), so the tickets below are grouped
+by fix, not one per finding.
+
+**Threat model** (from `docs/design.md`): unattended network devices.
+In order: remote attackers; local users after root; sandboxed processes
+(seccomp, containers, and above all **driver processes**) after a way out;
+hostile disks and devices.
+
+**Why driver isolation is its own umbrella (0016).** Drivers as
+processes, NetBSD's drivers through rump among them, is the selling
+point: the code with the most bugs and the least review runs outside the
+kernel. That claim holds only as far as two walls hold: the kernel's
+process isolation (every ticket here) and the device gate's (0016's
+tickets). Both are tested, not asserted.
+
+**Order of work.** First the small, mechanical fixes for the critical
+findings (prio 95: 0017-0022); then the two structural ones (0023 object
+lifetimes, 0024 copy-in/out), which close whole classes; then the rest by
+prio.
+
+**Every fix comes with a test** in `user/` that shows the hole on the
+old kernel and is closed on the new one: run on Linux first, then the gcc
+and pxx kernels, and added to `tools/units.sh`. The audit's three proofs
+(scratch, 2026-11-18) are the start: mprotect writing a read-only file,
+NT then syscall, a self-addressed SYN.
+
+Done when: every child is done or rejected, and a second audit (a fresh read, not this one's checklist) finds no critical or high issue.
+
+## Log
+
+- 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
