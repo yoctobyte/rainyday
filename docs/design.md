@@ -94,7 +94,7 @@ a public specification (virtio, AHCI, NVMe, e1000), or are needed to boot.
 - **NetBSD rump kernels:** unmodified NetBSD drivers on a thin host layer,
   in the kernel or as an ordinary process. The candidate for USB (xHCI,
   HID, mass storage), audio (HD Audio) and NICs. Its state must be checked
-  first (`docs/tickets/0009`).
+  first (ticket 0009 (`docs/tickets/done/`)).
 - **FreeBSD drivers through a shim,** as Haiku does for network and Wi-Fi.
 - **Linux drivers through a LinuxKPI-style layer** (as FreeBSD does for
   GPUs): large, GPL, realistically only for GPUs and later.

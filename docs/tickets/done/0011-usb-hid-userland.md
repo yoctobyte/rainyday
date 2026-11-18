@@ -1,3 +1,15 @@
+---
+id: 0011
+type: feature
+area: gate
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: The first userland driver: USB keyboards, mice and storage as a process (drivers/usbhid).
+---
+
 # 0011 First userland driver: USB keyboard and mouse (and storage)
 
 State: done, with our own small xHCI + HID driver (`drivers/usbhid`);
@@ -196,3 +208,7 @@ Open:
   (vfiodev_bus_master).
 - Sound and the rest of USB: through rump, with the spike as the starting
   point (`docs/rump-usb.md`).
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

@@ -1,3 +1,15 @@
+---
+id: 0003
+type: feature
+area: build
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: Optional subsystems are whole units chosen by a profile; #ifdef on configuration only in headers and the Makefile.
+---
+
 # 0003 Units and profiles in the build
 
 State: done (the mechanism and seven units; more units as follow-ups below)
@@ -49,3 +61,7 @@ QEMU's microvm).
 
 Units for ptrace, namespaces, ACPI, ext2/3/4, networking as a whole,
 the screen's arch split, and the `micro` profile itself (0004).
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

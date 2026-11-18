@@ -1,3 +1,15 @@
+---
+id: 0013
+type: feature
+area: net
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-15
+summary: Several network interfaces, TUN/TAP, and NetBSD's NIC drivers as processes through rump.
+---
+
 # 0013 Network drivers: several interfaces, TUN/TAP, NetBSD's drivers through rump
 
 State: open (2026-11-15). Steps 1 and 2 done; step 3 works with gcc.
@@ -109,3 +121,7 @@ with no rump component yet (each needs a small one, as the HID one in
 `nvme`. Not checked in the source yet: `igc`, `rge` (believed in NetBSD
 10). Not in NetBSD: Intel AX200/AX210/BE200 Wi-Fi, Realtek PCIe Wi-Fi,
 Qualcomm ath10k/11k, MediaTek mt76.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

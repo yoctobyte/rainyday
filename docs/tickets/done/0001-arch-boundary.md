@@ -1,3 +1,15 @@
+---
+id: 0001
+type: chore
+area: arch
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: Portable code includes only asm/<name>.h; nothing outside arch/<arch>/ includes another arch's files.
+---
+
 # 0001 Arch boundary: portable code includes only `asm/`
 
 State: done
@@ -46,3 +58,7 @@ layer, found when a second arch compiles:
   x86's and `mm/uvm.c` uses them (0005: abstract flags).
 - `boot.c`: the multiboot information (per arch or per loader).
 - `dev/virtio.c`: legacy virtio's port I/O (0002).
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

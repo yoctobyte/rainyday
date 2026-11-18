@@ -1,3 +1,15 @@
+---
+id: 0002
+type: chore
+area: arch
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: Drivers reach hardware through small helpers (port, MMIO, PCI config, DMA), never an instruction of their own.
+---
+
 # 0002 Hardware helpers: no port or MMIO instruction in drivers
 
 State: done
@@ -38,3 +50,7 @@ register access outside the helpers; regression green.
 in the page tables; on PCs the firmware's MTRRs make the PCI hole
 uncached, so this works, but a PAT-based uncached mapping would not
 depend on the firmware.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

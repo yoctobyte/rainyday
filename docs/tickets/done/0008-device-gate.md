@@ -1,3 +1,15 @@
+---
+id: 0008
+type: feature
+area: gate
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: The device gate: a VFIO-style interface that gives a driver process its device, with per-user ownership.
+---
+
 # 0008 The device gate (VFIO-style)
 
 State: done without an IOMMU (2026-11-14); the IOMMU side is 0010.
@@ -62,3 +74,7 @@ passes with and without the IOMMU.
 - Multiple MSI vectors (MSI, not MSI-X).
 - Seccomp profiles and per-driver users: policy, when the first driver
   (0011) runs.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

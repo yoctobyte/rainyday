@@ -1,3 +1,15 @@
+---
+id: 0006
+type: feature
+area: arch
+prio: 50
+parent:
+blocked-by:
+owner:
+created: 2026-11-14
+summary: Atomics and spinlocks per arch, so locking does not hard-code x86 instructions.
+---
+
 # 0006 Locking primitives per arch
 
 State: in progress
@@ -27,3 +39,7 @@ Left: an `asm/atomic.h` for a uniprocessor arch without atomic
 instructions (interrupts off around the operation) comes with that arch;
 splitting the big kernel lock needs a portable spinlock type, which
 belongs to that work.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

@@ -1,6 +1,6 @@
 # USB as a process: NetBSD rump kernels and the alternatives
 
-Research report for `docs/tickets/0009` (recommendation for `0011`).
+Research report for ticket 0009 (`docs/tickets/done/`) (recommendation for `0011`).
 Written 2026-11-14. No code was changed. Sources are linked inline. Every
 fact is marked **verified** (checked in source or a primary record on
 2026-11-14), **reported** (from a secondary source, not checked), or

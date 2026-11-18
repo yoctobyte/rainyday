@@ -1,3 +1,15 @@
+---
+id: 0004
+type: feature
+area: build
+prio: 50
+parent:
+blocked-by:
+owner:
+created: 2026-11-14
+summary: The micro profile compiles for a 32-bit target (Xtensa or RV32), keeping the portable code 32-bit clean.
+---
+
 # 0004 The `micro` profile compiles for a 32-bit target
 
 State: in progress (needs 0005 for the rest)
@@ -87,3 +99,7 @@ The same pass after two days of PC work (USB, rump NICs, netboot):
   ESP-IDF application runtime (`app_main`, `PXXIdfStdWrite`, atexit,
   `PXXNilRef`; about 7 KB, against 1.4 KB for an x86-64 freestanding
   object), and the code is larger (`memset` 1.3 KB). Both are pxx work.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

@@ -1,3 +1,15 @@
+---
+id: 0005
+type: feature
+area: mm
+prio: 50
+parent:
+blocked-by:
+owner:
+created: 2026-11-14
+summary: Memory management as two units with a thin common interface: with an MMU and without one.
+---
+
 # 0005 Memory management as two units
 
 State: in progress (`mm/nommu.c` is there and boots on the ESP32-S3; programs come with 0014)
@@ -40,3 +52,7 @@ faults, fork's copy and device mappings are refused (vfork and
 `CLONE_VM` are what work), the kernel's large blocks are contiguous
 frames. Programs are loaded by the arch's loader (0014, stage 3);
 `elf_exec` answers `ENOEXEC` until then.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

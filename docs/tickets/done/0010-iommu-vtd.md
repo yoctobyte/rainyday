@@ -1,3 +1,15 @@
+---
+id: 0010
+type: feature
+area: gate
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: Intel VT-d as the optional IOMMU behind the device gate, with interrupt remapping.
+---
+
 # 0010 IOMMU: Intel VT-d, optional
 
 State: done (2026-11-14), gcc and pxx (pxx b3c5f711ea has `clflush`); interrupt remapping too.
@@ -53,3 +65,7 @@ memory changed); without it, the gate falls back per the policy.
   them: 0011 may need it), units with device scopes treated precisely
   (they share the tables, which is correct but not minimal).
 - AMD-Vi, ARM SMMU, RISC-V IOMMU backends.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

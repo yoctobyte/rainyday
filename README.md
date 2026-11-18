@@ -22,7 +22,7 @@ kernel; USB (keyboards, mice, disks, network adapters) and NetBSD's
 network drivers as **processes** behind the device gate. A live ISO (a hybrid image) boots
 by BIOS and UEFI, from disc or over the network, and installs itself.
 x86-64 only so far; the ESP32 is the other end the portable code is kept
-ready for (`docs/tickets/0004`).
+ready for (ticket 0004 (`docs/tickets/open/`)).
 
 **How it works:** `docs/how-rainyday-works.md`, a tour of the kernel for
 readers of the code. **Why drivers run as processes, and the credit to

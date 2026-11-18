@@ -1,3 +1,15 @@
+---
+id: 0014
+type: feature
+area: esp32
+prio: 50
+parent:
+blocked-by:
+owner:
+created: 2026-11-17
+summary: Rainyday on the ESP32-S3: no MMU, UART console, programs from flash; QEMU and the test board.
+---
+
 # 0014 The ESP32-S3 port
 
 State: in progress (stages 1-2 done; the first program runs in QEMU)
@@ -249,3 +261,7 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
   PSRAM and passes `abi32.c`: 480 ms from start to halt against gcc's
   39 ms (the stack-slot code; a register allocator is asked of pxx).
   `vforkexec.c` passes with the gcc kernel (stage 3i).
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

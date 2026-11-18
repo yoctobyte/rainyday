@@ -181,7 +181,7 @@ both sides. Anonymous `MAP_SHARED` memory and SysV shared memory are
 backed by an anonymous RAM file, so they are just shared file mappings.
 Programs (PIE included) and the dynamic linker are placed with ASLR.
 
-The split into MMU and no-MMU units (`docs/tickets/0005`) is half done:
+The split into MMU and no-MMU units (ticket 0005 (`docs/tickets/open/`)) is half done:
 everything a no-MMU unit would have to provide is now the list of
 `uvm_*` calls; `mm/nommu.c` comes with the first no-MMU port.
 
@@ -515,4 +515,4 @@ Honest notes for whoever reads further:
 - **No cgroups, no user or network namespaces, no io_uring, no eBPF.**
 - **Only x86-64 boots.** The portable code compiles for the ESP32-S3, but
   the port itself (arch code, the no-MMU memory unit, smaller tables) is
-  not started; see `docs/tickets/0004`.
+  not started; see ticket 0004 (`docs/tickets/open/`).

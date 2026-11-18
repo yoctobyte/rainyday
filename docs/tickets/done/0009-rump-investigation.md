@@ -1,3 +1,15 @@
+---
+id: 0009
+type: research
+area: gate
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: Whether NetBSD's rump kernels can serve USB and NICs as processes: yes (docs/rump-usb.md).
+---
+
 # 0009 Investigate NetBSD rump kernels for USB
 
 State: done: `docs/rump-usb.md` (recommendation: rump, after a trial on Linux with VFIO)
@@ -11,3 +23,7 @@ reference)? Alternatives if not: a FreeBSD USB shim, or our own small
 xHCI with HID boot protocol from the public specifications.
 
 Done when: a report in `docs/` with a recommendation for 0011.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

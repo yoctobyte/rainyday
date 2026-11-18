@@ -1,3 +1,15 @@
+---
+id: 0012
+type: feature
+area: acpi
+prio: 50
+parent:
+blocked-by:
+owner:
+created: 2026-11-15
+summary: The AML interpreter: PCI interrupt routing, the power button, soft off.
+---
+
 # 0012 ACPI: the AML interpreter
 
 State: in progress. The interpreter, PCI interrupt routing, the power
@@ -82,3 +94,7 @@ reaches user space as `KEY_POWER`, and power-off goes through `_PTS` and
 - `_PRS`/`_SRS` for an interrupt link the firmware left unset.
 - Sleep states S3/S4 (needs the wake vector and device suspend).
 - A Mutex's real waiting, when the namespace runs in more than one place.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).

@@ -1,3 +1,15 @@
+---
+id: 0007
+type: feature
+area: dev
+prio: 50
+parent:
+blocked-by:
+owner: 
+created: 2026-11-14
+summary: /dev/fb0, evdev and uinput, the interfaces userland drivers and X use.
+---
+
 # 0007 `/dev/fb0`, evdev and `uinput`
 
 State: done (2026-11-14).
@@ -40,3 +52,7 @@ event device and its keys reach a reader.
 - uinput force feedback; mode setting on `/dev/fb0` (KMS/DRM is its own ticket).
 - Not run on Linux first: a uinput device on the workstation would type
   into its desktop. The test follows Linux's documented behaviour.
+
+## Log
+
+- 2026-11-18: moved into the ticket folders (status was the State line above).
