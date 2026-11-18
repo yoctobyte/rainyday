@@ -1,0 +1,48 @@
+g01_predef_types                   gcc=ok   pxx=ok   
+g02_pragma_operator                gcc=ok   pxx=ok   
+g03_nostdinc_header_synthesis      gcc=ok   pxx=ok   
+g04_typeof_unqual                  gcc=ok   pxx=ok   
+g05_typeof_pointer                 gcc=ok   pxx=ok   
+g06_const_after_struct_typedef     gcc=ok   pxx=ok   
+g07_paren_function_typedef         gcc=ok   pxx=ok   
+g08_multi_declarator_fnptr         gcc=ok   pxx=ok   
+g09_builtin_va_list_type           gcc=ok   pxx=ok   
+g10_builtin_mem_needs_decl         gcc=ok   pxx=ok   
+g11_builtin_ffs_needs_stdlib       gcc=ok   pxx=ok   
+g12_builtin_offsetof               gcc=ok   pxx=ok   
+g13_missing_builtins               gcc=ok   pxx=ok   
+g14a_asm_qQ_alternatives           gcc=ok   pxx=ok   
+g14b_asm_memory_output             gcc=ok   pxx=ok   
+g14c_asm_misc                      gcc=ok   pxx=ok   
+g15_case_range                     gcc=ok   pxx=ok   
+g16_int128                         gcc=ok   pxx=FAIL pascal26:1: error: undeclared identifier 'r' used as value
+g17_local_label                    gcc=ok   pxx=ok   
+g18_multi_declarator_const_struct_ptr gcc=ok   pxx=ok   
+g19_pointer_cast_in_static_init_freestanding gcc=ok   pxx=ok   
+g20_asm_in_unused_static_inline    gcc=ok   pxx=ok   
+g21_asm_directive_hidden_in_function gcc=ok   pxx=ok   
+g22_variadic_def_nostdinc          gcc=ok   pxx=ok   
+g23_typedef_two_names              gcc=ok   pxx=ok   
+g24_builtin_constant_p_in_constexpr gcc=ok   pxx=ok   
+g25_extern_incomplete_array_then_define_freestanding gcc=ok   pxx=ok   
+g26_x87_and_system_instructions    gcc=ok   pxx=FAIL pascal26:5: error: C: inline asm template has an unsupported instruction: fnclex
+g27_call_through_paren_fn_typedef_member gcc=ok   pxx=FAIL pascal26:7: error: expected ')'
+g28_offsetof_in_static_init_freestanding gcc=ok   pxx=FAIL pascal26:1: error: --freestanding: C global d: its initialiser is not a constant this compiler can place in .data (AST node kind 39)
+g29_bit_macro_in_static_init_freestanding gcc=ok   pxx=FAIL pascal26:1: error: --freestanding: C global f: its initialiser is not a constant this compiler can place in .data (AST node kind 5 (operator token 31)
+g30_typeof_fnptr_static_init_freestanding gcc=ok   pxx=FAIL pascal26:1: error: --freestanding: C global weak_alias_alias: its initialiser is not a constant this compiler can place in .data (AST node kind 35)
+g31_sizeof_vla_type                gcc=ok   pxx=FAIL pascal26:4: error: C: array dimension is negative (-1) — a BUILD_BUG_ON/static-assert of this shape is FAILING
+g32_constant_p_branch_calls_function gcc=ok   pxx=FAIL pascal26:7: error: C: 'fls64' is a function — a constant expression cannot call one
+g33_named_variadic_macro_empty     gcc=ok   pxx=FAIL pascal26:5: error: undeclared identifier 'args' used as value
+g34_call_through_deref_array_element gcc=ok   pxx=FAIL pascal26:4: error: expected ')'
+s01_section_attribute_ignored      gcc=ok   pxx=ok   
+s02_constructor_dropped            gcc=ok   pxx=ok   
+s03_toplevel_asm_ignored           gcc=ok   pxx=ok   
+s04_asm_label_ignored              gcc=ok   pxx=ok   
+s05_weak_ignored                   gcc=ok   pxx=ok   
+s06_mode_DI_wrong_size             gcc=ok   pxx=ok   
+s07_union_cast_segfault            gcc=ok   pxx=ok   
+s08_thread_in_object               gcc=ok   pxx=ok   pascal26:3: warning: __thread needs the per-thread block the program entry point installs, and --emit-obj/--shared have no ELF entry point, so nothing
+s09_visibility_hidden_ignored      gcc=ok   pxx=ok   
+s10_extern_multi_declarator_defines gcc=ok   pxx=ok   
+s11_function_typedef_decl_is_object gcc=ok   pxx=ok   
+s12_fnptr_array_member             gcc=ok   pxx=ok   

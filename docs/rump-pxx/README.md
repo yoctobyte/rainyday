@@ -119,3 +119,41 @@ xhci.c line: `xhci-gcc-cmd.txt`): `-O2 -ffreestanding -fno-strict-aliasing
 7. Correct objects (S1-S9).
 8. Tools: a `.S` assembler, nm/objcopy/ar equivalents, a linker that
    takes archives and makes `__start_`/`__stop_`.
+
+## Re-measured (2026-11-18, pxx 6ee4a858b8)
+
+Pass F, rebuilt, with the same tree (6e3f6e42f), gcc 15.2 reference, flags
+(`--emit-obj --freestanding --system-libs`, gcc's 397 predefined macros
+by `-include`) and 25-line shim layer. The compile list came out at **488**
+(470 C, 18 `.S`) instead of 485 (468, 17); the gcc build was redone from
+the trial's recorded steps.
+
+| pass | shims | compiled |
+|---|---|---|
+| F | the trial's layer | **233/488** (was 126/485) |
+| N | none: `_Pragma`, `__typeof_unqual__`, `__builtin_va_list`, `__builtin_mem*`, return/frame_address, prefetch, unreachable are native now | 233/488, the same files |
+| G | analysis only: ten instructions blanked in `cpufunc.h` | 392/488 |
+
+gcc's predefined macros are still needed (`__GNUC__` is below 4 in pxx).
+At G every target driver but one compiles: xhci, xhci_pci, ehci, usbdi,
+uhub, umass, sd, if_wm, mii, mii_physubr. usb.c does not (g29).
+
+First error, pass F: 204 files stop at one inline-asm instruction
+(`fnclex`, g26), 18 are `.S`, 33 are the rest of the table below.
+First error, pass G (78 files):
+
+| # | gap | first | repro |
+|---|---|---|---|
+| 1 | x87 and system instructions in `cpufunc.h`'s static inlines (used or not): fnclex, fnstcw, fnstsw, fldcw, fnsave, frstor, fwait, clts, wbinvd, invd | 204 (F) | g26 |
+| 2 | "expected ')'" at a call: through a member typed by a parenthesised function typedef (`if_llatbl.h` `llt->llt_lookup(...)`, 26), through `(*(ops[off]))(v)` (`VOCALL`, 1) | 27 | g27, g34 |
+| 3 | member lookup on large kernel structs (`p_list` in `struct proc`, `_sysctl_parent` in `struct sysctlnode`, `if_extflags`, `sc_lock`, `pe_pending`, `v_un`, `kte_list`, `tqe_next`); not reproduced outside the files | 19 | (not reduced) |
+| 4 | static initialisers under `--freestanding`: `__builtin_offsetof` (kind 39) 9, `__BIT(0) \| __BIT(1)` (kind 5) 5, `__typeof__(fn) *p = &f` and domain structs (kind 35) 5, `pci_quirks` (kind 67) 2 | 21 | g28, g29, g30 |
+| 5 | librumpuser (hosted): crtl lacks `pthread_rwlock_t`, `clockid_t`, `posix_memalign`, `arc4random_buf`; `assert` under `--freestanding` (`__pxx_assert_fail`); `sys/evcnt.h` (bit-rot gcc hits too) | 7 | - |
+| 6 | `sizeof(T [n - 1])` with a run-time `n` folded as a constant | 1 | g31 |
+| 7 | `__builtin_constant_p(x) ? .. : fn(x)` as an array size | 1 | g32 |
+| 8 | GNU named variadic macro (`args...`, `##args`) with no arguments | 1 | g33 |
+| 9 | `expected ':'` in `ieee80211_crypto.h` (`cip->ic_demic(...)` in `?:`) | 1 | (not reduced) |
+
+`repros/RESULTS-6ee4a858b8.txt`: g01-g25 now compile except g16
+(`__int128`). The s* cases compile, but whether their objects are right
+was not re-checked. Nothing was linked.
