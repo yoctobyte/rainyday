@@ -194,3 +194,44 @@ was a different bug (row 4).
 
 `repros/RESULTS-066259624a.txt`: g01-g34 and s01-s12 all compile; g35-g39
 fail as described.
+
+## Re-measured (2026-11-18, pxx 4f9d6eab29)
+
+Pass H. No frozen `latest` had this commit yet, so pxx was built from
+`git archive 4f9d6eab29` at its self-host fixedpoint. Pass H changes three
+things from pass F:
+
+- C files use `layer-none.h`. `layer.h` includes crtl's `stdarg.h` and then
+  `#undef`s `va_start` and the rest, which broke `rumpuser.c`.
+  `harness/pass.sh` now defaults to `layer-none.h`.
+- `.S` files are assembled, not skipped. They go through pxx's GNU-as front
+  end with only the file's own `-I`/`-D`/`-U`, and without the `-include`
+  shims: those are C declarations, and gcc's build doesn't feed them to
+  the assembler either. See `harness/pxxcc.py`.
+- The tree: `gccbuild/tools/compat/include/sys/evcnt.h` and `sys/stdint.h`
+  had gone missing, most likely to the /tmp sweep. buildrump itself only
+  copies `queue.h` there; these two had been added by hand for
+  `rumpuser_dl.c`, and gcc's `.d` file records them. `evcnt.h` is
+  NetBSD's own. `compat/include` comes first on every command line, so
+  `sys/stdint.h` (`harness/compat-sys-stdint.h`) chooses: the host's
+  `<stdint.h>` for hosted librumpuser (`-DLIBRUMPUSER`), and NetBSD's own
+  for everything else. gcc compiles `rumpuser_dl.c` and `subr_evcnt.c`
+  with it.
+
+| pass | compiled |
+|---|---|
+| H | **487/488**: C 469/470, `.S` 18/18 (pass F at 066259624a: 436) |
+
+The 18 `.S` files are NetBSD's x86-64 string routines, the atomics, byte
+swaps, ffs, and libkern's random/scanc/skpc. They all produce x86-64 ELF
+objects. frank-user linked them into a gcc harness, and they agree with
+glibc on 20,000 random cases each.
+
+The one file left:
+
+| # | gap | files | repro |
+|---|---|---|---|
+| 1 | librumpuser (hosted): crtl's `<dlfcn.h>`, which pxx uses under `--system-libs`, has no `dlinfo()` and no `RTLD_DI_LINKMAP`. glibc declares both under `_GNU_SOURCE`, which `rumpuser_port.h` defines. The host's `<link.h>` and `struct link_map` work. | 1 (`rumpuser_dl.c`) | g40 |
+
+`repros/RUN-4f9d6eab29.txt`: g01–g39 and s01–s12 all compile; g40 fails as
+described. `repros/RESULTS-4f9d6eab29.txt` holds the pass.

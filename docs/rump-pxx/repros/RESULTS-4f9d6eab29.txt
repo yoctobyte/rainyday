@@ -1,0 +1,8 @@
+rump pass H, pxx 4f9d6eab29 (built from git archive at its fixedpoint; no frozen latest has it yet)
+date: 2026-11-18T14:55Z  harness: pxxcc.py with .S assembled (-I/-D/-U only); C: -include gcc-predef.h -include layer-none.h --freestanding --system-libs
+tree: gccbuild/tools/compat/include/sys/{evcnt.h,stdint.h} restored (see README section)
+
+total 487/488  C 469/470  .S 18/18
+
+failing:
+$R/netbsd/lib/librumpuser/rumpuser_dl.c	pascal26:414: error: undeclared identifier 'RTLD_DI_LINKMAP' used as value || near:  dlinfo  mainhandle  RTLD_DI_LINKMAP >>>   mainmap

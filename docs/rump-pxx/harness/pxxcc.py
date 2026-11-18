@@ -70,8 +70,12 @@ def run(job):
     obj = os.path.join(outdir, "obj", tag + "_" + base[:-2] + ".o")
     os.makedirs(os.path.dirname(obj), exist_ok=True)
     if src.endswith(".S"):
-        return (src, "S", "assembler source (.S): pxx has no GNU-as front end", obj)
-    cmd = ["nice", "-n", "19", PXX, "--emit-obj"] + extra + args + [x for x in post if "-nostdinc" in args or "empty-crtl" not in x] + [src, obj]
+        # assembler: pxx's GNU-as front end, with the file's own -I/-D/-U
+        # only (the -include shims are C declarations; gcc's build does
+        # not put them into assembler either)
+        cmd = ["nice", "-n", "19", PXX, "--emit-obj"] + [x for x in args if x[:2] in ("-I", "-D", "-U")] + [src, obj]
+    else:
+        cmd = ["nice", "-n", "19", PXX, "--emit-obj"] + extra + args + [x for x in post if "-nostdinc" in args or "empty-crtl" not in x] + [src, obj]
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
         out, rc = p.stdout + p.stderr, p.returncode
