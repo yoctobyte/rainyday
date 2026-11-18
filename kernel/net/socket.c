@@ -968,6 +968,8 @@ long sys_shutdown(long fd, int how)
 #define SO_RCVBUF  8
 #define SO_SNDBUF  7
 #define SO_PEERCRED 17
+#define SO_PEERSEC 31
+#define SO_PEERPIDFD 77
 #define SO_ACCEPTCONN 30
 #define SO_DOMAIN  39
 #define SO_PROTOCOL 38
@@ -1040,6 +1042,26 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         *(uint32_t *)lenp = 12;
         return 0;
     }
+    if (level == SOL_SOCKET && opt == SO_PEERPIDFD) {
+        /* the peer as a pidfd (as Linux 6.5+). Never "0, success" for an
+           option not known here: a caller that owns the int it gets back
+           (zbus) then closes its fd 0 */
+        if (s->domain != AF_UNIX || !s->peer_pid)
+            return -ENOTCONN;
+        if (*(uint32_t *)lenp < 4)
+            return -EINVAL;
+        int pid = pid_vnr(s->peer_pid);
+        if (pid <= 0)
+            return -ESRCH;
+        long pfd = pidfd_create(pid, 0);
+        if (pfd < 0)
+            return pfd;
+        *(int32_t *)val = (int32_t)pfd;
+        *(uint32_t *)lenp = 4;
+        return 0;
+    }
+    if (level == SOL_SOCKET && opt == SO_PEERSEC)
+        return -ENOPROTOOPT;            /* (no security module: Linux's answer) */
     int32_t v = 0;
     if (level == SOL_SOCKET) {
         switch (opt) {
