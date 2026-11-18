@@ -194,7 +194,9 @@ def cmd_move(a):
         sys.exit("tickets: %s is already %s" % (t.id, a.status))
     dst = os.path.join(TDIR, a.status, os.path.basename(t.path))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if subprocess.call(["git", "-C", ROOT, "mv", t.path, dst]) != 0:
+    tracked = subprocess.call(["git", "-C", ROOT, "ls-files", "--error-unmatch", t.path],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    if not tracked or subprocess.call(["git", "-C", ROOT, "mv", t.path, dst]) != 0:
         os.rename(t.path, dst)          # (not yet in git)
     append_log(dst, "%s -> %s.%s" % (t.status, a.status, (" " + a.note) if a.note else ""))
     print(os.path.relpath(dst, ROOT))

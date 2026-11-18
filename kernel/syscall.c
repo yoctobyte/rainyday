@@ -69,9 +69,24 @@ static int user_ok(uint64_t va, uint64_t n)
     return n == 0 || uvm_range_ok(current, va, n);
 }
 
-static int user_path(uint64_t va)
+/* A user string (a path, a name) copied into the kernel once: the syscall
+   then works on the copy, which another thread can neither change nor
+   unmap under it (ticket 0020). slot 0-3 (mount takes four strings);
+   the buffers are the thread's own, made on first use. Returns the copy's
+   address, or 0: not a string of at most max bytes in its memory. */
+uint64_t user_string(uint64_t va, uint64_t max, int slot)
 {
-    return uvm_string_ok(current, va, PATH_MAX);
+    struct proc *p = current;
+    if (!p->ustr[slot] && !(p->ustr[slot] = kmalloc(PATH_MAX)))
+        return 0;
+    if (max > PATH_MAX || uvm_strncpy(p, p->ustr[slot], va, max) < 0)
+        return 0;
+    return (uint64_t)(unsigned long)p->ustr[slot];
+}
+
+static uint64_t user_path(uint64_t va, int slot)
+{
+    return user_string(va, PATH_MAX, slot);
 }
 
 /* ---- descriptors ---------------------------------------------------- */
@@ -152,10 +167,18 @@ static long open_path(struct path dir, const char *path, int flags)
     return fd;
 }
 
+static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode);
+
 static long sys_openat(long dirfd, unsigned long path, int flags, uint32_t mode)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
+    return open_at(dirfd, path, flags, mode);
+}
+
+/* openat with path already in the kernel (sys_openat's copy, openat2's) */
+static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
+{
     struct path dir;
     struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
@@ -523,7 +546,7 @@ static long sys_fstat(long fd, unsigned long out)
 
 static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int flags)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH))
         return sys_fstat(dirfd, out);
@@ -545,7 +568,7 @@ static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int f
 /* statx: the same facts as stat, in struct statx (256 bytes) */
 static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long out)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     if (!user_ok(out, 256))
         return -EFAULT;
@@ -594,7 +617,7 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
 /* access: checked with the real ids, as a set-id program asks it */
 static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct proc *p = current;
     uint32_t fsuid = p->fsuid, fsgid = p->fsgid;
@@ -730,7 +753,7 @@ static long sys_getdents64(long fd, unsigned long buf, uint64_t n)
 
 static long sys_mkdirat(long dirfd, unsigned long path, uint32_t mode)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path dir;
     struct inode *ip;
@@ -752,7 +775,7 @@ static long sys_mkdirat(long dirfd, unsigned long path, uint32_t mode)
 
 static long sys_unlinkat(long dirfd, unsigned long path, int flags)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path dir;
     int r = at_dir(dirfd, path, &dir);
@@ -783,7 +806,7 @@ static long do_chmod(struct path p, uint32_t mode)
 
 static long sys_chmod(unsigned long path, uint32_t mode)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)path, &p);
@@ -815,7 +838,7 @@ static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t 
             return -EPERM;
         p = (struct path){ f->mnt, f->inode };
     } else {
-        if (!user_path(path))
+        if (!(path = user_path(path, 0)))
             return -EFAULT;
         struct path dir;
         int r = at_dir(dirfd, path, &dir);
@@ -879,7 +902,7 @@ static long sys_getcwd(unsigned long buf, uint64_t n)
 
 static long sys_chdir(unsigned long path)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)path, &p);
@@ -1744,7 +1767,7 @@ static long sys_timer_gettime(int id, unsigned long its)
 /* inotify_add_watch: the path, followed unless IN_DONT_FOLLOW, readable */
 static long sys_inotify_add_watch(int fd, unsigned long path, uint32_t mask)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     if (!fd_get(fd))
         return -EBADF;
@@ -1949,7 +1972,7 @@ static long sys_execveat(long dirfd, unsigned long path, uint64_t argv, uint64_t
 {
     if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
         return -EINVAL;
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     const char *p = (const char *)path;
     char name[64];
@@ -2394,15 +2417,11 @@ static long sys_ppoll(uint64_t fds, uint64_t n, uint64_t tsp, uint64_t set, uint
 
 static long sys_memfd_create(unsigned long uname, unsigned flags)
 {
-    if (!uvm_string_ok(current, uname, 250))
-        return -EFAULT;
-    const char *name = (const char *)uname;
-    if (strlen(name) > 249)
-        return -EINVAL;
     if (flags & ~(unsigned)(MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL | MFD_EXEC))
         return -EINVAL;             /* MFD_HUGETLB: no huge pages */
-    char full[260] = "memfd:";
-    memcpy(full + 6, name, strlen(name) + 1);
+    char full[260] = "memfd:";      /* (the name copied in once: ticket 0020) */
+    if (uvm_strncpy(current, full + 6, uname, 250) < 0)
+        return uvm_range_ok(current, uname, 250) ? -EINVAL : -EFAULT;   /* (longer than 249) */
     struct inode *ip = fs_anon_file((flags & MFD_NOEXEC_SEAL) ? 0666 : 0777, full);
     if (!ip)
         return -ENOMEM;
@@ -2553,7 +2572,7 @@ static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t
 
 static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
 {
-    if (!user_path(oldp) || !user_path(newp))
+    if (!(oldp = user_path(oldp, 0)) || !(newp = user_path(newp, 1)))
         return -EFAULT;
     struct path od, nd;
     int r = at_dir(olddir, oldp, &od);
@@ -2567,7 +2586,7 @@ static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned 
 
 static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
 {
-    if (!user_path(oldp) || !user_path(newp))
+    if (!(oldp = user_path(oldp, 0)) || !(newp = user_path(newp, 1)))
         return -EFAULT;
     struct path od, nd;
     int r = at_dir(olddir, oldp, &od);
@@ -2581,7 +2600,7 @@ static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned lo
 
 static long sys_symlinkat(unsigned long target, long dirfd, unsigned long path)
 {
-    if (!user_path(target) || !user_path(path))
+    if (!(target = user_path(target, 0)) || !(path = user_path(path, 1)))
         return -EFAULT;
     struct path dir;
     int r = at_dir(dirfd, path, &dir);
@@ -2592,7 +2611,7 @@ static long sys_symlinkat(unsigned long target, long dirfd, unsigned long path)
 
 static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, uint64_t n)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     if (!user_ok(buf, n))
         return -EFAULT;
@@ -2633,7 +2652,7 @@ static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, ui
 
 static long sys_mknodat(long dirfd, unsigned long path, uint32_t mode, uint64_t dev)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path dir;
     int r = at_dir(dirfd, path, &dir);
@@ -2655,7 +2674,7 @@ static long sys_mknodat(long dirfd, unsigned long path, uint32_t mode, uint64_t 
 
 static long sys_fchmodat(long dirfd, unsigned long path, uint32_t mode)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path dir, p;
     int r = at_dir(dirfd, path, &dir);
@@ -2669,7 +2688,7 @@ static long sys_fchmodat(long dirfd, unsigned long path, uint32_t mode)
 
 static long sys_truncate(unsigned long path, int64_t size)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)path, &p);
@@ -2694,7 +2713,7 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times)
 {
     struct path p;
     if (path) {
-        if (!user_path(path))
+        if (!(path = user_path(path, 0)))
             return -EFAULT;
         struct path dir;
         int r = at_dir(dirfd, path, &dir);
@@ -3219,7 +3238,7 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
         return -EINVAL;
     if ((resolve & RESOLVE_CACHED) && (flags & (0100 | 01000 | 020000000)))
         return -EAGAIN;                 /* O_CREAT, O_TRUNC, O_TMPFILE: never from the cache */
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     const char *p = (const char *)path;
     struct path dir;
@@ -3248,7 +3267,7 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
     if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))
         current->root = dir;
     r = resolve_check(dir, p, resolve);
-    long fd = r < 0 ? r : sys_openat(dirfd, path, (int)flags, (uint32_t)mode);
+    long fd = r < 0 ? r : open_at(dirfd, path, (int)flags, (uint32_t)mode);
     current->root = saved;
     return fd;
 }
@@ -3258,7 +3277,7 @@ static long sys_fchmodat2(long dirfd, unsigned long path, uint32_t mode, int fla
 {
     if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
         return -EINVAL;
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path p;
     if (!*(const char *)path) {
@@ -3288,7 +3307,7 @@ static long sys_fchmodat2(long dirfd, unsigned long path, uint32_t mode, int fla
 /* utime: the modification time (the access time is not kept) */
 static long sys_utime(unsigned long path, unsigned long times)
 {
-    if (!user_path(path))
+    if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)path, &p);
@@ -3617,12 +3636,11 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
 /* an attribute's name: 1 to 255 bytes */
 static int xattr_name(unsigned long uname, char *name)
 {
-    if (!uvm_string_ok(current, uname, XATTR_NAME_MAX + 1))
+    long n = uvm_strncpy(current, name, uname, XATTR_NAME_MAX + 1);   /* (once: ticket 0020) */
+    if (n < 0)
         return uvm_range_ok(current, uname, XATTR_NAME_MAX + 1) ? -ERANGE : -EFAULT;
-    size_t n = strlen((const char *)uname);
     if (n == 0)
         return -ERANGE;
-    memcpy(name, (const char *)uname, n + 1);
     return 0;
 }
 
@@ -3632,7 +3650,7 @@ static int xattr_path(long dirfd, unsigned long path, int at_flags, struct path 
 {
     p->mnt = 0;
     p->ip = 0;
-    if (path && !user_path(path))
+    if (path && !(path = user_path(path, 3)))   /* (slot 3: fsconfig's key and value are in 0 and 1) */
         return -EFAULT;
     if (!path || !*(const char *)path) {
         if (path && !(at_flags & AT_EMPTY_PATH))
@@ -3903,7 +3921,7 @@ long syscall_dispatch(struct trapframe *tf)
         else if (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_readlinkat ||
                  nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_statx)
             pa = a1;
-        if (pa && user_path(pa))
+        if (pa && (pa = user_path(pa, 0)))
             kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, (const char *)(unsigned long)pa, a1, a2, r);
         else
@@ -4223,7 +4241,7 @@ static long dispatch(struct trapframe *tf)
     case __NR_futimesat:          return 0;
     case __NR_statfs:             {
         struct path p;
-        if (!user_path(a0))
+        if (!(a0 = user_path(a0, 0)))
             return -EFAULT;
         int r = fs_lookup_path(current->cwd, (const char *)(unsigned long)a0, &p);
         if (r < 0)

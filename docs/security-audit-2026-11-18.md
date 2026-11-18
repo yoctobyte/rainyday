@@ -66,6 +66,8 @@ not one bug at a time.
 | C7 | `mremap` grows a device region (`VMA_IO`) in place or moves it with its flags; faults past the device map physical page `off + N`: all of RAM, read-write | `syscall.c:1270`, `:1292`; `mm/uvm.c:22` | a user with `/dev/fb0` (0660: the video group, the X server) or a vfio group (not seccomp-confined) → root | confirmed |
 | C8 | User strings measured twice: `memfd_create` copies `strlen(name)+1` into `char full[260]`, `xattr_name` copies an unbounded `strlen` into `name[256]`. A second thread moves the NUL between the check and the copy: kernel stack overflow with chosen bytes (no SMEP, no stack protector) | `syscall.c:2376`, `:3598` | any local user → root | confirmed |
 
+| C9 | Found while fixing C8 (ticket 0020): `execve` measured argv and envp in one pass and copied them into a heap buffer of that size in a second, reading the program's memory again; a racing thread makes a string longer in between: kernel heap overflow. The exec path was read twice too (`kstrdup`) | `proc.c` `copy_strv`, `proc_execve` | any local user → root | **reproduced** on ce614a9+: `panic: kfree: corrupt block header` (user/stringtest.c, -smp 2) |
+
 ## High
 
 | # | Finding | Where | Who | State |

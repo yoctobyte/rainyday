@@ -181,6 +181,7 @@ struct proc {
 
     /* kernel side */
     uint8_t *kstack;            /* KSTACK_SIZE bytes, kmalloc'd */
+    char *ustr[4];              /* the syscall's user strings, copied in (user_string); made on first use */
     uint64_t kstack_top;
     uint64_t ctx;               /* saved kernel rsp while switched out (swtch) */
     struct trapframe *tf;       /* the user frame at the top of the kernel stack */
@@ -293,6 +294,8 @@ int uvm_fault(struct proc *p, uint64_t va, int write);
 long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
 int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max);
+long uvm_strncpy(struct proc *p, char *dst, unsigned long va, uint64_t max);   /* a user string copied once: its length, or -1 */
+uint64_t user_string(uint64_t va, uint64_t max, int slot);  /* the same into the thread's slot 0-3: the copy, or 0 */
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
 void uvm_free_all(struct proc *p);
 void uvm_free_list(struct vma *v);

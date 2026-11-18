@@ -217,6 +217,10 @@ static void proc_free(struct proc *p)
     p->sighand = 0;
     kfree(p->kstack);
     p->kstack = 0;
+    for (int i = 0; i < 4; i++) {
+        kfree(p->ustr[i]);
+        p->ustr[i] = 0;
+    }
     p->state = P_UNUSED;
 }
 
@@ -1318,13 +1322,21 @@ static int copy_strv(unsigned long uv, char ***out, size_t *budget)
     char **v = kmalloc((n + 1) * sizeof(char *) + bytes);
     if (!v)
         return -ENOMEM;
+    /* The second pass reads the program's memory again, which another
+       thread may have changed since: each string is copied with what is
+       left of the buffer as its bound (ticket 0020). */
     char *dst = (char *)(v + n + 1);
+    size_t left = bytes;
     for (size_t i = 0; i < n; i++) {
-        const char *s = (const char *)(unsigned long)get_word((const char *)uv + i * UWORD);
-        size_t len = strlen(s) + 1;
-        memcpy(dst, s, len);
+        uint64_t s = uvm_range_ok(p, uv + i * UWORD, UWORD) ? get_word((const char *)uv + i * UWORD) : 0;
+        long len = s ? uvm_strncpy(p, dst, s, left) : -1;
+        if (len < 0) {
+            kfree(v);
+            return -EFAULT;             /* (changed under us) */
+        }
         v[i] = dst;
-        dst += len;
+        dst += len + 1;
+        left -= (size_t)len + 1;
     }
     v[n] = 0;
     *out = v;
@@ -1555,14 +1567,16 @@ out:
 long proc_execve(const char *upath, char *const uargv[], char *const uenvp[])
 {
     struct proc *p = current;
-    if (!uvm_string_ok(p, (uint64_t)(unsigned long)upath, 4096))
-        return -EFAULT;
-    char *path = kstrdup(upath);
+    char *path = kmalloc(4096);
     char **argv = 0, **envp = 0;
     long r;
     size_t budget = ARG_MAX;
     if (!path)
         return -ENOMEM;
+    if (uvm_strncpy(p, path, (uint64_t)(unsigned long)upath, 4096) < 0) {
+        kfree(path);                    /* (copied once: ticket 0020) */
+        return -EFAULT;
+    }
     if ((r = copy_strv((uint64_t)(unsigned long)uargv, &argv, &budget)) == 0 &&
         (r = copy_strv((uint64_t)(unsigned long)uenvp, &envp, &budget)) == 0)
         r = do_exec(p, p->cwd, 0, path, argv, envp);

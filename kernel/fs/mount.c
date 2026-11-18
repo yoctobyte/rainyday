@@ -540,9 +540,10 @@ int mount_root(const char *src, int ro)
     return 0;
 }
 
-static int ustr(uint64_t va, size_t max)
+/* a user string copied in (user_string's slot): the copy, or 0 */
+static uint64_t ustr(uint64_t va, size_t max, int slot)
 {
-    return va && uvm_string_ok(current, va, max);
+    return va ? user_string(va, max, slot) : 0;
 }
 
 /* something on m in use: a working directory, a root, an open file, or
@@ -687,7 +688,7 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
-    if (!ustr(target, 4096))
+    if (!(target = ustr(target, 4096, 0)))
         return -EFAULT;
     struct path where;
     int r = fs_lookup_path(current->cwd, (const char *)target, &where);
@@ -715,7 +716,7 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
             return -EINVAL;
         return 0;
     }
-    if (!ustr(src, 4096))
+    if (!(src = ustr(src, 4096, 1)))
         return -EFAULT;
     if (flags & MS_MOVE) {
         struct path from;
@@ -733,12 +734,12 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
     }
     if ((where.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
-    if (!ustr(type, 64))
+    if (!(type = ustr(type, 64, 2)))
         return -EFAULT;
     int t = type_of((const char *)type);
     if (t < 0 || types[t].kind == K_ROOTFS)
         return -ENODEV;
-    const char *opts = data && ustr(data, 4096) ? (const char *)data : 0;
+    const char *opts = data ? (const char *)(unsigned long)ustr(data, 4096, 3) : 0;
     int f = mnt_flags(flags);
     struct inode *dev = 0;
     if (types[t].kind == K_EXT2 && (r = fs_lookup(current->cwd, (const char *)src, &dev)) < 0)
@@ -760,7 +761,7 @@ long sys_umount(unsigned long target, int flags)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
-    if (!ustr(target, 4096))
+    if (!(target = ustr(target, 4096, 0)))
         return -EFAULT;
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)target, &p);
@@ -793,7 +794,7 @@ long sys_pivot_root(unsigned long unew, unsigned long uold)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
-    if (!ustr(unew, 4096) || !ustr(uold, 4096))
+    if (!(unew = ustr(unew, 4096, 0)) || !(uold = ustr(uold, 4096, 1)))
         return -EFAULT;
     struct path nroot, put_old;
     int r;
@@ -843,7 +844,7 @@ long sys_chroot(unsigned long path)
 {
     if (!capable(CAP_SYS_CHROOT))
         return -EPERM;
-    if (!ustr(path, 4096))
+    if (!(path = ustr(path, 4096, 0)))
         return -EFAULT;
     struct path p;
     int r = fs_lookup_path(current->cwd, (const char *)path, &p);
@@ -1141,7 +1142,7 @@ long sys_fsopen(unsigned long name, unsigned flags)
         return -EPERM;
     if (flags & ~(unsigned)FSOPEN_CLOEXEC)
         return -EINVAL;
-    if (!ustr(name, 64))
+    if (!(name = ustr(name, 64, 0)))
         return -EFAULT;
     int t = type_of((const char *)name);
     if (t < 0 || types[t].kind == K_ROOTFS)
@@ -1229,7 +1230,7 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
     struct fsctx *c = ctx_of(fd);
     if (!c)
         return fd_get(fd) ? -EINVAL : -EBADF;
-    if (key && !ustr(key, 256))
+    if (key && !(key = ustr(key, 256, 0)))
         return -EFAULT;
     const char *k = key ? (const char *)key : 0;
     switch (cmd) {
@@ -1255,7 +1256,7 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
     case FSCONFIG_SET_STRING:
         if (!k || !value || aux)
             return -EINVAL;
-        if (!ustr(value, 4096))
+        if (!(value = ustr(value, 4096, 1)))
             return -EFAULT;
         break;
     case FSCONFIG_SET_PATH:
@@ -1304,7 +1305,8 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
             int r = path_at(aux, value, cmd == FSCONFIG_SET_PATH_EMPTY ? AT_EMPTY_PATH_ : 0, &p);
             if (r < 0)
                 return r;
-            ksnprintf(c->src, sizeof c->src, "%s", (const char *)value);
+            ksnprintf(c->src, sizeof c->src, "none");
+            fs_name(p.mnt, p.ip, c->src, sizeof c->src);   /* (not the program's string again) */
         }
         c->srcip = p.ip;
         return 0;
