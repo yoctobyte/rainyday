@@ -50,6 +50,7 @@
 #include <net/if.h>
 
 static struct vfiodev *gate;
+static int wait_mode;              /* -w: under init's respawn */
 static int verbose;
 
 /* ---- the rump kernel's memory: the gate's DMA memory ---- */
@@ -290,11 +291,12 @@ static int bridge_add(const char *bridge, const char *member)
 /* ---- the card ---- */
 
 /* the first network card in /dev/vfio that we can have */
-static struct vfiodev *find_nic(const char **why)
+static struct vfiodev *find_nic_once(const char **why, int *busy)
 {
     DIR *dir = opendir("/dev/vfio");
     struct dirent *e;
     struct vfiodev *d = 0;
+    *busy = 0;
     *why = "no network card in /dev/vfio";
     while (dir && !d && (e = readdir(dir))) {
         if (e->d_name[0] == '.' || !strcmp(e->d_name, "vfio"))
@@ -303,6 +305,8 @@ static struct vfiodev *find_nic(const char **why)
         snprintf(path, sizeof path, "/dev/vfio/%s", e->d_name);
         const char *w;
         if (!(d = vfiodev_open(path, 0, &w))) {
+            if (errno == EBUSY)
+                *busy = 1;              /* (another driver has it, perhaps only to look) */
             if (verbose)
                 fprintf(stderr, "rumpnic: %s: %s: %s\n", path, w, strerror(errno));
             continue;
@@ -316,6 +320,21 @@ static struct vfiodev *find_nic(const char **why)
         closedir(dir);
     errno = d ? 0 : ENODEV;
     return d;
+}
+
+/* The same, again while a group was busy, in -w mode: drivers that init
+   starts together each open every group to look at its class, and a
+   group opens once, so the one we want may be busy for a moment. Ten
+   tries a second apart; a group busy for longer has its driver. */
+static struct vfiodev *find_nic(const char **why, int patient)
+{
+    for (int i = 0;; i++) {
+        int busy;
+        struct vfiodev *d = find_nic_once(why, &busy);
+        if (d || !busy || !patient || i == 10)
+            return d;
+        sleep(1);
+    }
 }
 
 /* the system calls the rump kernel makes once it runs: its threads,
@@ -372,8 +391,6 @@ static int rename_tap(const char *name, char out[IF_NAMESIZE])
     return ok ? 0 : -1;
 }
 
-static int wait_mode;
-
 static int fail(void)
 {
     if (wait_mode)
@@ -399,7 +416,7 @@ int main(int argc, char **argv)
         }
     int a = optind;
     const char *why = "";
-    gate = a < argc ? vfiodev_open(argv[a], 0, &why) : find_nic(&why);
+    gate = a < argc ? vfiodev_open(argv[a], 0, &why) : find_nic(&why, wait_mode);
     if (!gate) {
         if (wait_mode && errno == ENODEV)
             for (;;)

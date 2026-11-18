@@ -53,6 +53,7 @@ struct dev {
 
 static volatile sig_atomic_t stop;
 static int verbose;                     /* -v: the fields found, and each report */
+static int wait_mode;                   /* -w: under init's respawn */
 static void on_signal(int s) { (void)s; stop = 1; }
 
 static void emit(void *arg, int type, int code, int value) { uinputdev_event(arg, type, code, value); }
@@ -158,11 +159,12 @@ static void detach(struct usbhc *x, struct usbdev *u)
 }
 
 /* the first USB controller in /dev/vfio that we can have */
-static struct vfiodev *find_usb(const char **why)
+static struct vfiodev *find_usb_once(const char **why, int *busy)
 {
     DIR *dir = opendir("/dev/vfio");
     struct dirent *e;
     struct vfiodev *d = 0;
+    *busy = 0;
     *why = "no USB controller in /dev/vfio";
     while (dir && !d && (e = readdir(dir))) {
         if (e->d_name[0] == '.' || !strcmp(e->d_name, "vfio"))
@@ -171,6 +173,8 @@ static struct vfiodev *find_usb(const char **why)
         snprintf(path, sizeof path, "/dev/vfio/%s", e->d_name);
         const char *w;
         if (!(d = vfiodev_open(path, 0, &w))) {
+            if (errno == EBUSY)
+                *busy = 1;              /* (another driver has it, perhaps only to look) */
             if (verbose)
                 fprintf(stderr, "usbhid: %s: %s: %s\n", path, w, strerror(errno));
             continue;
@@ -186,7 +190,20 @@ static struct vfiodev *find_usb(const char **why)
     return d;
 }
 
-static int wait_mode;
+/* The same, again while a group was busy, in -w mode: drivers that init
+   starts together each open every group to look at its class, and a
+   group opens once, so the one we want may be busy for a moment. Ten
+   tries a second apart; a group busy for longer has its driver. */
+static struct vfiodev *find_usb(const char **why, int patient)
+{
+    for (int i = 0;; i++) {
+        int busy;
+        struct vfiodev *d = find_usb_once(why, &busy);
+        if (d || !busy || !patient || i == 10)
+            return d;
+        sleep(1);
+    }
+}
 
 /* the system calls driving the controller takes */
 static const int allowed[] = {
@@ -230,7 +247,7 @@ int main(int argc, char **argv)
             user = argv[2], argc--, argv++;
     if (nbdkeeper_start() < 0)          /* (first, while root, holding nothing yet) */
         fprintf(stderr, "usbhid: no helper for disks: %s\n", strerror(errno));
-    struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_usb(&why);
+    struct vfiodev *d = argc > 1 ? vfiodev_open(argv[1], 0, &why) : find_usb(&why, wait_mode);
     if (!d) {
         if (wait_mode && errno == ENODEV)
             for (;;)

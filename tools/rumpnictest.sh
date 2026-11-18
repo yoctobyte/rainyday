@@ -8,6 +8,9 @@
 #         | rtl8139 (10ec:8139, the 8139C+: NetBSD's re)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
 #   DRIVER_ARGS=...  more for rumpnic (e.g. -u 150: as uid 150, under seccomp)
+#   HOLD=SECS  the card's group held open that long as rumpnic starts (as
+#             another driver looking at it does); with DRIVER_ARGS=-w rumpnic
+#             must wait and take it, not give up
 #   BIND=1    the card gated after boot (rainyday-gate-nics: driver_override and
 #             drivers_probe, as the live image does), not by vfio-pci.ids=;
 #             only for a card no kernel driver takes (NIC=pcnet, rtl8139)
@@ -44,6 +47,7 @@ mount -t sysfs sys /sys
 ip link set lo up
 true # GATE-NICS
 echo "rnic: gate \$(ls /dev/vfio | tr '\n' ' ')"
+true # HOLD
 /bin/rumpnic -v ${DRIVER_ARGS:-} > /tmp/rn.log 2>&1 &
 i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
 sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -n 40
@@ -60,6 +64,9 @@ poweroff -f
 EOF
 chmod 755 "$work/run.sh" "$work/dhcp.sh"
 append="vfio-pci.ids=$id"
+if [[ -n ${HOLD:-} ]]; then
+  sed -i "s|^true # HOLD|for g in /dev/vfio/*; do [ \$g != /dev/vfio/vfio ] \&\& break; done; (exec 3<>\$g; echo \"rnic: holding \$g\"; sleep $HOLD) \& usleep 300000|" "$work/run.sh"
+fi
 if [[ -n ${BIND:-} ]]; then
   append=
   sed -i 's|^true # GATE-NICS|/bin/rainyday-gate-nics \| sed "s/^/rnic: /"|' "$work/run.sh"
