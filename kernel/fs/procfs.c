@@ -472,15 +472,77 @@ static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
     struct proc *p = proc_find(ip->arg);
     if (!p || !p->cwd.ip)
         return ksnprintf(buf, n, "/");
-    fs_path(p->cwd, buf, n);
+    int r = fs_path(p->cwd, buf, n);
+    if (r < 0)
+        return r == -ERANGE ? -ENAMETOOLONG : r;
     return (long)strlen(buf);
 }
 
-/* /proc/<pid>/fd: a symlink per open descriptor, made up on lookup from a
-   small pool (they are only ever used briefly: readlink, stat) */
-#define FDLINKS 16
-static struct inode fdlink_pool[FDLINKS];
-static unsigned fdlink_next;
+/* /proc and what is in it are the kernel's: a process changes nothing
+   there (no chmod, no new names, none taken away), root neither */
+int procfs_locked(struct inode *ip)
+{
+    return current && !cred_is_kernel() && mount_procroot() && ip->dev == mount_procroot()->dev;
+}
+
+/* /proc/<pid>/fd and ns: a symlink per entry, made on its first lookup
+   and kept as the directory's child (named, as any link) until the
+   process goes; one still open then (O_PATH) lives on, gone */
+static struct inode *dynlink(struct inode *dir, const char *name, size_t len, uint64_t ino)
+{
+    for (struct dentry *d = dir->children; d; d = d->next)
+        if (d->inode->ino == ino)
+            return d->inode;
+    struct inode *ip = kzalloc(sizeof *ip);
+    struct dentry *d = kmalloc(sizeof *d);
+    char *copy = kmalloc(len + 1);
+    if (!ip || !d || !copy) {
+        kfree(ip);
+        kfree(d);
+        kfree(copy);
+        return 0;
+    }
+    memcpy(copy, name, len);
+    copy[len] = 0;
+    ip->ino = ino;
+    ip->heap = 1;
+    ip->nlink = 1;
+    ip->dev = dir->dev;
+    ip->dparent = dir;
+    d->name = copy;
+    d->inode = ip;
+    d->next = dir->children;
+    dir->children = d;
+    return ip;
+}
+
+static long gen_gone(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip, (void)buf, (void)n;
+    return -ENOENT;
+}
+
+static struct inode *magic_gone(struct inode *ip)
+{
+    (void)ip;
+    return 0;
+}
+
+/* the process is gone: so are its links (held ones when let go) */
+static void dynlinks_drop(struct inode *dir)
+{
+    struct dentry *d;
+    while ((d = dir->children)) {
+        struct inode *ip = d->inode;
+        dir->children = d->next;
+        kfree(d->name);
+        kfree(d);
+        ip->gen = gen_gone;
+        ip->magic = ip->magic ? magic_gone : 0;
+        ip->nlink = 0;
+        inode_reclaim(ip);
+    }
+}
 
 /* a descriptor's link: arg is the pid and the descriptor */
 #define FD_BITS 10
@@ -525,14 +587,12 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
     struct proc *p = proc_find(dir->arg);
     if (!p || !p->fdt || fd >= NFILE || !p->fdt->files[fd])
         return -ENOENT;
-    struct inode *ip = &fdlink_pool[fdlink_next++ % FDLINKS];
-    memset(ip, 0, sizeof *ip);
-    ip->ino = 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
+    struct inode *ip = dynlink(dir, name, len, 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd);
+    if (!ip)
+        return -ENOMEM;
     ip->mode = S_IFLNK | 0700;
-    ip->nlink = 1;
     ip->gen = gen_fdlink;
     ip->arg = (dir->arg << FD_BITS) | fd;
-    ip->dparent = dir;
     *out = ip;
     return 0;
 }
@@ -599,17 +659,15 @@ static int ns_lookup(struct inode *dir, const char *name, size_t len, struct ino
     for (int i = 0; i < NS_ENTRIES; i++) {
         if (strlen(ns_entries[i].name) != len || memcmp(ns_entries[i].name, name, len) != 0)
             continue;
-        struct inode *ip = &fdlink_pool[fdlink_next++ % FDLINKS];
-        memset(ip, 0, sizeof *ip);
-        ip->ino = 0x20000000 + ((uint64_t)dir->arg << 4) + (uint64_t)i;
+        struct inode *ip = dynlink(dir, name, len, 0x20000000 + ((uint64_t)dir->arg << 4) + (uint64_t)i);
+        if (!ip)
+            return -ENOMEM;
         ip->mode = S_IFLNK | 0777;
-        ip->nlink = 1;
         ip->uid = p->euid;
         ip->gid = p->egid;
         ip->gen = gen_nslink;
         ip->magic = nslink_target;
         ip->arg = (dir->arg << 4) | i;
-        ip->dparent = dir;
         *out = ip;
         return 0;
     }
@@ -883,6 +941,28 @@ static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
     return r < 0 ? r : (long)n;
 }
 
+/* /proc/sys/fs/protected_hardlinks, protected_symlinks (arg 1): 0 or 1 */
+static long sysctl_protected(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    int *v = ip->arg ? &protected_symlinks : &protected_hardlinks;
+    if (write) {
+        const char *s = buf;
+        uint64_t k = n;
+        while (k && (s[k - 1] == '\n' || s[k - 1] == ' '))
+            k--;
+        if (off != 0 || k != 1 || (s[0] != '0' && s[0] != '1'))
+            return -EINVAL;
+        *v = s[0] - '0';
+        return (long)n;
+    }
+    char text[4] = { (char)('0' + *v), '\n', 0, 0 };
+    if (off >= 2)
+        return 0;
+    uint64_t k = 2 - off < n ? 2 - off : n;
+    memcpy(buf, text + off, k);
+    return (long)k;
+}
+
 static long gen_pid_max(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -957,6 +1037,10 @@ void procfs_init(void)
         ip->rw = sysctl_utsname, ip->arg = 1;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_hardlinks", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_protected, ip->arg = 0;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_symlinks", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_protected, ip->arg = 1;
     static const char *const mq[] = { "msg_max", "msgsize_max", "queues_max", "msg_default",
                                       "msgsize_default" };
     for (int i = 0; i < 5; i++) {
@@ -1083,7 +1167,12 @@ static void add_entries(struct proc *p)
     char path[48];
     struct inode *ip;
     ksnprintf(path, sizeof path, "%d", p->pid);
-    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip) < 0)
+    int r = fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip);
+    if (r == -EEXIST) {                 /* (a dead process's, left over: a clean one) */
+        remove_entries(p->pid);
+        r = fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0555, &ip);
+    }
+    if (r < 0)
         return;
     ip->hidden = p->pid != p->tgid;
     long (*gens[])(struct inode *, char *, size_t) = {
@@ -1167,6 +1256,8 @@ void procfs_remove(int pid)
             any |= held(d->inode);
             if ((d->inode->mode & S_IFMT) == S_IFDIR && n < 7)
                 dirs[n++] = d->inode;
+            for (struct dentry *l = d->inode->dyn_lookup ? d->inode->children : 0; l; l = l->next)
+                any |= held(l->inode);  /* (an fd or ns link: it names its directory) */
         }
         dirs[n++] = dir;
     }
@@ -1180,16 +1271,25 @@ void procfs_remove(int pid)
 static void remove_entries(int pid)
 {
     char path[48];
-    for (unsigned i = 0; i < sizeof pid_files / sizeof pid_files[0]; i++) {
-        ksnprintf(path, sizeof path, "%d/%s", pid, pid_files[i]);
-        fs_unlink(fs_ipath(mount_procroot()), path);
+    struct inode *dir;
+    ksnprintf(path, sizeof path, "%d", pid);
+    if (fs_lookup(fs_ipath(mount_procroot()), path, &dir) < 0 || (dir->mode & S_IFMT) != S_IFDIR)
+        return;
+    /* whatever is in it (only what add_entries made can be) */
+    struct dentry *d;
+    while ((d = dir->children)) {
+        struct inode *ip = d->inode;
+        ksnprintf(path, sizeof path, "%d/%s", pid, d->name);
+        if ((ip->mode & S_IFMT) == S_IFDIR) {
+            if (ip->dyn_lookup)
+                dynlinks_drop(ip);
+            fs_rmdir(fs_ipath(mount_procroot()), path);
+        } else {
+            fs_unlink(fs_ipath(mount_procroot()), path);
+        }
+        if (dir->children == d)
+            break;                      /* (could not go: the directory stays) */
     }
-    ksnprintf(path, sizeof path, "%d/fd", pid);
-    fs_rmdir(fs_ipath(mount_procroot()), path);
-    ksnprintf(path, sizeof path, "%d/task", pid);
-    fs_rmdir(fs_ipath(mount_procroot()), path);
-    ksnprintf(path, sizeof path, "%d/ns", pid);
-    fs_rmdir(fs_ipath(mount_procroot()), path);
     ksnprintf(path, sizeof path, "%d", pid);
     fs_rmdir(fs_ipath(mount_procroot()), path);
 }

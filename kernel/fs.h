@@ -439,7 +439,8 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
 struct proc;
 void procfs_init(void);
 void procfs_add(struct proc *p);
-void procfs_owner(struct proc *p);              /* after its effective ids changed */
+void procfs_owner(struct proc *p);
+int procfs_locked(struct inode *ip);    /* in /proc, and not the kernel changing it */              /* after its effective ids changed */
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
 
 /* advisory locks (fs/lock.c) */

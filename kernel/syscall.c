@@ -790,26 +790,33 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     return copy_to_user(out, b, sizeof b);
 }
 
-/* access: checked with the real ids, as a set-id program asks it */
+/* access: checked with the real ids, as a set-id program asks it, and
+   with the capabilities they have: a real root's permitted ones, none for
+   anyone else (unless SECBIT_NO_SETUID_FIXUP), as Linux */
 static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
 {
     if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct proc *p = current;
     uint32_t fsuid = p->fsuid, fsgid = p->fsgid;
+    uint64_t cap_eff = p->cap_eff;
     if (!(flags & 0x200)) {             /* AT_EACCESS: the effective ids */
         p->fsuid = p->uid;
         p->fsgid = p->gid;
+        if (!(p->securebits & 0x04))    /* SECBIT_NO_SETUID_FIXUP */
+            p->cap_eff = p->uid == 0 ? p->cap_perm : 0;
     }
     struct path dir;
     struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
     if (r == 0)
-        r = fs_lookup(dir, (const char *)path, &ip);
+        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
+                                          : fs_lookup(dir, (const char *)path, &ip);
     if (r == 0 && (mode & 7))
         r = may(ip, mode & 7);
     p->fsuid = fsuid;
     p->fsgid = fsgid;
+    p->cap_eff = cap_eff;
     return r;
 }
 
@@ -995,8 +1002,8 @@ static long do_chmod(struct path p, uint32_t mode)
     int r = mount_writable(p);
     if (r < 0)
         return r;
-    if (!owner_or_root(ip))
-        return -EPERM;
+    if (!owner_or_root(ip) || procfs_locked(ip))
+        return -EPERM;                  /* (/proc: the kernel's modes) */
     if (!capable(CAP_FSETID) && !in_group(ip->gid))
         mode &= ~(uint32_t)S_ISGID;
     ip->mode = (ip->mode & S_IFMT) | (mode & 07777);
@@ -1058,6 +1065,8 @@ static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t 
     int wr = mount_writable(p);
     if (wr < 0)
         return wr;
+    if (procfs_locked(ip))
+        return -EPERM;
     int set_uid = uid != 0xFFFFFFFFu && uid != ip->uid;
     int set_gid = gid != 0xFFFFFFFFu && gid != ip->gid;
     if (!capable(CAP_CHOWN)) {
@@ -1101,6 +1110,8 @@ static long sys_getcwd(unsigned long buf, uint64_t n)
     if (!k)
         return -ENOMEM;
     long r = fs_path(current->cwd, k, kn);
+    if (r == -ERANGE && n >= PATH_MAX)
+        r = -ENAMETOOLONG;              /* (longer than any buffer) */
     if (r > 0 && copy_to_user(buf, k, (uint64_t)r))
         r = -EFAULT;
     kfree(k);
@@ -1117,6 +1128,8 @@ static long sys_chdir(unsigned long path)
         return r;
     if ((p.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
+    if ((r = may(p.ip, 1)) < 0)         /* search permission */
+        return r;
     current->cwd = p;
     return 0;
 }
@@ -1128,6 +1141,9 @@ static long sys_fchdir(long fd)
         return -EBADF;
     if (f->kind != FILE_INODE || !f->inode || (f->inode->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
+    int r = may(f->inode, 1);           /* search permission */
+    if (r < 0)
+        return r;
     current->cwd.mnt = f->mnt ? f->mnt : mount_find(f->inode);
     current->cwd.ip = f->inode;
     return 0;
@@ -3036,21 +3052,27 @@ static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, ui
     }
     if ((ip->mode & S_IFMT) != S_IFLNK)
         return -EINVAL;
-    char gbuf[256];
-    const char *target = ip->link;
-    uint64_t size = ip->size;
+    /* the text in a kernel buffer (the inode's link is not read across a
+       user write); a generated one (/proc/self/cwd) up to PATH_MAX */
+    char *k;
+    uint64_t size;
     if (ip->gen) {
-        long g = ip->gen(ip, gbuf, sizeof gbuf);
-        if (g < 0)
+        if (!(k = kmalloc(PATH_MAX)))
+            return -ENOMEM;
+        long g = ip->gen(ip, k, PATH_MAX);
+        if (g < 0) {
+            kfree(k);
             return g;
-        target = gbuf;
-        size = strlen(gbuf);
+        }
+        k[PATH_MAX - 1] = 0;
+        size = strlen(k);
+    } else {
+        size = ip->link ? ip->size : 0;
+        if (!(k = kmalloc(size ? size : 1)))
+            return -ENOMEM;
+        memcpy(k, ip->link, size);
     }
     uint64_t len = size < n ? size : n;
-    char *k = kmalloc(len ? len : 1);  /* (the inode's link is not read across a user write) */
-    if (!k)
-        return -ENOMEM;
-    memcpy(k, target, len);
     long r = copy_to_user(buf, k, len) ? -EFAULT : (long)len;
     kfree(k);
     return r;
@@ -3115,20 +3137,25 @@ static long sys_truncate(unsigned long path, int64_t size)
     return r;
 }
 
-static long sys_utimensat(long dirfd, unsigned long path, unsigned long times)
+static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, int flags)
 {
     int64_t t[4];                       /* atime, mtime: copied in first, as Linux */
+    if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return -EINVAL;
     if (times && copy_from_user(t, times, sizeof t))
         return -EFAULT;
     struct path p;
     if (path) {
         if (!(path = user_path(path, 0)))
             return -EFAULT;
+    }
+    if (path && !(*(const char *)path == 0 && (flags & AT_EMPTY_PATH))) {
         struct path dir;
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
             return r;
-        r = fs_lookup_path(dir, (const char *)path, &p);
+        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, &p)
+                                          : fs_lookup_path(dir, (const char *)path, &p);
         if (r < 0)
             return r;
     } else {
@@ -4648,7 +4675,7 @@ static long dispatch(struct trapframe *tf)
     case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, a4);
     case __NR_faccessat2:         return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
     case __NR_truncate:           return sys_truncate(a0, (int64_t)a1);
-    case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2);
+    case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2, (int)a3);
     case __NR_utimes:
     case __NR_futimesat:          return 0;
     case __NR_statfs:             {

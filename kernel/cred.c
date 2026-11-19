@@ -147,7 +147,9 @@ int may_delete(struct inode *dir, struct inode *victim)
     return 0;
 }
 
-/* a new file's owner: the creator's fs ids; a set-gid directory's group */
+/* a new file's owner: the creator's fs ids; a set-gid directory's group,
+   and a set-gid file made there by one not in that group is not set-gid
+   (with group execute: as Linux's mode_strip_sgid) */
 void cred_new_inode(struct inode *dir, struct inode *ip)
 {
     if (unchecked()) {                  /* the kernel's own files: root's */
@@ -160,7 +162,38 @@ void cred_new_inode(struct inode *dir, struct inode *ip)
         ip->gid = dir->gid;
         if ((ip->mode & S_IFMT) == S_IFDIR)
             ip->mode |= S_ISGID;
+        else if ((ip->mode & (S_ISGID | 010)) == (S_ISGID | 010) && !in_group(dir->gid) &&
+                 !has_cap(current, CAP_FSETID))
+            ip->mode &= ~(uint32_t)S_ISGID;
     }
+}
+
+/* /proc/sys/fs/protected_hardlinks, protected_symlinks: on, as Linux's
+   defaults */
+int protected_hardlinks = 1, protected_symlinks = 1;
+
+/* a hard link to ip: its owner (or CAP_FOWNER) may; others only to a
+   regular file, not set-id, they may read and write (EPERM) */
+int may_hardlink(struct inode *ip)
+{
+    if (!protected_hardlinks || owner_or_root(ip))
+        return 0;
+    if ((ip->mode & S_IFMT) == S_IFREG && !(ip->mode & S_ISUID) &&
+        (ip->mode & (S_ISGID | 010)) != (S_ISGID | 010) && may(ip, 6) == 0)
+        return 0;
+    return -EPERM;
+}
+
+/* following link, which is in dir: in a sticky world-writable directory
+   only the link's owner, or a link owned by the directory's owner, is
+   followed (EACCES; root too) */
+int may_follow_link(struct inode *dir, struct inode *link)
+{
+    if (!protected_symlinks || unchecked() || current->fsuid == link->uid)
+        return 0;
+    if ((dir->mode & (S_ISVTX | 02)) != (S_ISVTX | 02) || dir->uid == link->uid)
+        return 0;
+    return -EACCES;
 }
 
 /* ---- the set*id calls ---- */
