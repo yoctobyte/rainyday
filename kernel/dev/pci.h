@@ -34,6 +34,9 @@ int pci_flr(const struct pci_dev *d);            /* function-level reset begun; 
 int pci_nth(int nth, struct pci_dev *out);       /* any function, in bus order */
 void pci_claim(const struct pci_dev *d, const char *driver);   /* a kernel driver took it */
 const char *pci_driver(const struct pci_dev *d); /* its driver's name ("vfio-pci": the gate's); 0: none */
+void pci_groups_init(void);                      /* isolation groups (the IOMMU's, once it is on) */
+int pci_group(const struct pci_dev *d);          /* its isolation group; -1: none (no IOMMU) */
+int pci_group_size(int group);                   /* the functions in it */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -57,6 +60,9 @@ static inline int pci_flr(const struct pci_dev *d) { (void)d; return -1; }
 static inline int pci_nth(int nth, struct pci_dev *out) { (void)nth; (void)out; return -1; }
 static inline void pci_claim(const struct pci_dev *d, const char *driver) { (void)d; (void)driver; }
 static inline const char *pci_driver(const struct pci_dev *d) { (void)d; return 0; }
+static inline void pci_groups_init(void) {}
+static inline int pci_group(const struct pci_dev *d) { (void)d; return -1; }
+static inline int pci_group_size(int group) { (void)group; return 0; }
 #endif
 
 #endif

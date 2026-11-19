@@ -418,3 +418,197 @@ int pci_flr(const struct pci_dev *d)
     pci_write32(d, (uint8_t)(cap + 8), (ctl & 0xFFFF) | (1u << 15));
     return 0;
 }
+
+/* ---- isolation groups (ticket 0036) ----
+
+   The smallest sets of functions the IOMMU can tell apart, made by
+   Linux's rules (drivers/iommu/iommu.c, pci_device_group), so that
+   /sys/kernel/iommu_groups reads the same as there:
+   - aliases: a PCIe-to-PCI bridge sends what comes from behind it with
+     its secondary bus and devfn 0 as requester id, a conventional PCI
+     bridge with its own: everything behind one is in the bridge's group;
+   - peer to peer: going up from there, every bridge whose path to the
+     root has no ACS (Access Control Services: requests redirected up to
+     the IOMMU, sources checked) lets the devices below it reach each
+     other: they are all in that bridge's group;
+   - functions of one multifunction device without ACS reach each other:
+     one group.
+   ACS is turned on first where a function has it (Linux does so when an
+   IOMMU asks); reading it needs the extended space (ECAM): without that
+   nothing has ACS, which only makes groups bigger. Linux's per-device
+   quirks (ACS some chipsets have without saying, DMA aliases of some
+   controllers) are not here. Numbered in bus order, as Linux adds them
+   (firmware numbers buses depth first). */
+#define ACS_SV 0x01
+#define ACS_RR 0x04
+#define ACS_CR 0x08
+#define ACS_UF 0x10
+#define ACS_WANT (ACS_SV | ACS_RR | ACS_CR | ACS_UF)
+
+static int16_t group_of[NFUNC];
+static int ngroups = -1;                /* -1: not made (no IOMMU) */
+static int16_t bridge_to[256];          /* the function whose secondary bus it is; -1: a root bus */
+
+static uint32_t fcfg(int i, uint16_t off)
+{
+    return pci_cfg_read_ext(funcs[i].bus, funcs[i].dev, funcs[i].fn, off);
+}
+
+/* its PCI Express port type; -1: not PCI Express */
+static int pcie_type(int i)
+{
+    struct pci_dev d;
+    fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+    int cap = pci_cap(&d, 0x10);
+    return cap ? (int)(pci_read32(&d, (uint8_t)cap) >> 20 & 0xF) : -1;
+}
+#define T_ROOT_PORT 4
+#define T_UPSTREAM 5
+#define T_DOWNSTREAM 6
+#define T_PCI_BRIDGE 7                  /* PCIe to PCI */
+#define T_PCIE_BRIDGE 8                 /* PCI to PCIe */
+#define T_RC_EC 10
+
+static int multifunction(int i)
+{
+    return funcs[i].fn || (pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x0C) & 0x800000u);
+}
+
+/* its ACS capability's offset in the extended space; 0: none */
+static int acs_cap(int i)
+{
+    if (pcie_type(i) < 0)
+        return 0;
+    uint16_t off = 0x100;
+    for (int n = 0; off >= 0x100 && n < 480; n++) {
+        uint32_t v = fcfg(i, off);
+        if (v == 0 || v == 0xFFFFFFFFu)
+            return 0;
+        if ((v & 0xFFFF) == 0x000D)
+            return off;
+        off = (uint16_t)(v >> 20 & 0xFFC);
+    }
+    return 0;
+}
+
+/* Linux's pci_acs_flags_enabled: what it can do of SV, RR, CR, UF, on */
+static int acs_on(int i)
+{
+    int at = acs_cap(i);
+    if (!at)
+        return 0;
+    uint32_t v = fcfg(i, (uint16_t)(at + 4));
+    uint32_t want = ACS_WANT & (v & 0xFFFF);
+    return ((v >> 16) & want) == want;
+}
+
+/* Linux's pci_acs_enabled: may it reach a peer without the IOMMU seeing? (0: yes) */
+static int acs_ok(int i)
+{
+    switch (pcie_type(i)) {
+    case -1:                            /* conventional PCI: a shared bus */
+    case T_PCIE_BRIDGE:
+    case T_PCI_BRIDGE:
+    case T_RC_EC:
+        return 0;
+    case T_ROOT_PORT:
+    case T_DOWNSTREAM:
+        return acs_on(i);
+    case 0: case 1: case T_UPSTREAM: case 9:   /* endpoints, an upstream port */
+        return multifunction(i) ? acs_on(i) : 1;
+    }
+    return 1;
+}
+
+static int parent(int i)
+{
+    return bridge_to[funcs[i].bus];
+}
+
+/* ACS from i up to the root, all the way (pci_acs_path_enabled) */
+static int acs_path(int i)
+{
+    for (int n = 0; i >= 0 && n < 256; n++, i = parent(i))
+        if (!acs_ok(i))
+            return 0;
+    return 1;
+}
+
+static int group_new(int i)
+{
+    /* aliases: the bridges that put their own requester id on its DMA */
+    int top = i, p = i;
+    for (int n = 0; (p = parent(p)) >= 0 && n < 256; n++) {
+        int t = pcie_type(p);
+        if (t == T_ROOT_PORT || t == T_UPSTREAM || t == T_DOWNSTREAM)
+            continue;
+        if (t != -1 && t != T_PCI_BRIDGE && t != T_PCIE_BRIDGE)
+            continue;
+        top = p;
+        if (group_of[p] >= 0)
+            return group_of[p];
+    }
+    /* up to where ACS keeps it from its peers */
+    p = top;
+    for (int n = 0; (p = parent(p)) >= 0 && n < 256; n++) {
+        if (acs_path(p))
+            break;
+        top = p;
+        if (group_of[top] >= 0)
+            return group_of[top];
+    }
+    /* the other functions of its device, when neither isolates itself */
+    if (multifunction(top) && !acs_ok(top))
+        for (int k = 0; k < nfuncs; k++)
+            if (k != top && funcs[k].bus == funcs[top].bus && funcs[k].dev == funcs[top].dev &&
+                group_of[k] >= 0 && !acs_ok(k))
+                return group_of[k];
+    return ngroups++;
+}
+
+void pci_groups_init(void)
+{
+    if (!pci_present())
+        return;
+    scan();
+    for (int b = 0; b < 256; b++)
+        bridge_to[b] = -1;
+    EACH_FUNC(i) {
+        uint32_t hdr = pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x0C) >> 16 & 0x7F;
+        if (hdr == 1 || hdr == 2) {
+            int sec = (int)(pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x18) >> 8 & 0xFF);
+            if (sec > funcs[i].bus && bridge_to[sec] < 0)   /* (a bus below its bridge's, once) */
+                bridge_to[sec] = (int16_t)i;
+        }
+        int at = acs_cap(i);            /* ACS on where it is offered (pci_std_enable_acs) */
+        if (at) {
+            uint32_t v = fcfg(i, (uint16_t)(at + 4));
+            pci_cfg_write_ext(funcs[i].bus, funcs[i].dev, funcs[i].fn, (uint16_t)(at + 4),
+                              (v & 0xFFFF) | ((v >> 16) | (v & ACS_WANT)) << 16);
+        }
+    }
+    ngroups = 0;
+    EACH_FUNC(i)
+        group_of[i] = -1;
+    EACH_FUNC(i)
+        group_of[i] = (int16_t)group_new(i);
+}
+
+int pci_group(const struct pci_dev *d)
+{
+    if (ngroups < 0)
+        return -1;
+    EACH_FUNC(i)
+        if (funcs[i].bus == d->bus && funcs[i].dev == d->dev && funcs[i].fn == d->fn)
+            return group_of[i];
+    return -1;
+}
+
+int pci_group_size(int group)
+{
+    int n = 0;
+    if (ngroups >= 0)
+        EACH_FUNC(i)
+            n += group_of[i] == group;
+    return n;
+}

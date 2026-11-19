@@ -11,6 +11,7 @@ LDFLAGS ?= -static -pthread
 USBHID_SRC := usbhid/usbhid.c usbhid/storage.c usbhid/ether.c lib/xhci.c lib/ehci.c lib/ohci.c lib/uhci.c lib/usb.c usbhid/hid.c lib/vfiodev.c lib/uinputdev.c lib/nbdkeeper.c lib/confine.c
 USBHID_HDR := lib/usb.h lib/usbhc.h usbhid/hid.h usbhid/storage.h usbhid/ether.h lib/vfiodev.h lib/uinputdev.h lib/nbdkeeper.h lib/confine.h
 TEST_SRC   := lib/vfiodev_test.c lib/vfiodev.c
+CONFINE_TEST_SRC := lib/confine_test.c lib/confine.c lib/vfiodev.c
 
 ifdef PXX
 OUT := build-pxx
@@ -22,6 +23,8 @@ $(OUT)/usbhid: $(addprefix $(OUT)/obj/,$(USBHID_SRC:.c=.o))
 	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
 $(OUT)/vfiodev_test: $(addprefix $(OUT)/obj/,$(TEST_SRC:.c=.o))
 	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
+$(OUT)/confine_test: $(addprefix $(OUT)/obj/,$(CONFINE_TEST_SRC:.c=.o))
+	$(PXX) --link --threadsafe -o $@ $^ > /dev/null
 else
 OUT := build
 $(OUT)/usbhid: $(USBHID_SRC) $(USBHID_HDR)
@@ -30,6 +33,9 @@ $(OUT)/usbhid: $(USBHID_SRC) $(USBHID_HDR)
 $(OUT)/vfiodev_test: $(TEST_SRC) lib/vfiodev.h
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(TEST_SRC)
+$(OUT)/confine_test: $(CONFINE_TEST_SRC) lib/vfiodev.h lib/confine.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(UAPI) $(LDFLAGS) -o $@ $(CONFINE_TEST_SRC)
 endif
 
 # rumpnic: NetBSD's wm, igc, re, rge and pcn in a rump kernel (drivers/rumpnic), with gcc
@@ -55,7 +61,7 @@ rumpnic: $(OUT)/rumpnic
 endif
 endif
 
-all: $(OUT)/vfiodev_test $(OUT)/usbhid
+all: $(OUT)/vfiodev_test $(OUT)/confine_test $(OUT)/usbhid
 
 clean:
 	rm -r -f build build-pxx

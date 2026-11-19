@@ -252,7 +252,11 @@ static void set_context(uint8_t bus, uint8_t devfn, uint64_t lo, uint64_t hi)
 }
 
 /* every device the kernel may drive: through untranslated (pass-through),
-   on every bus that has a device; the ones kept for the gate: absent */
+   on every bus that has a device; the ones kept for the gate: absent.
+   A requester id a bridge puts on a gated device's DMA (its alias) stays
+   pass-through, as other devices behind that bridge send with it too: such
+   a device shares its isolation group (dev/pci.c), and the gate gives it
+   only to a trusted driver, as without an IOMMU (dev/vfio.c). */
 static void pass_through_all(void)
 {
     uint16_t kept[8];                   /* bus << 8 | devfn */
@@ -583,6 +587,7 @@ void iommu_init(void)
     if (!(root_table = frame_alloc()))
         return;
     on = 1;                             /* (iommu_flush and set_context need it) */
+    pci_groups_init();                  /* ACS on; what it can tell apart (the gate asks) */
     pass_through_all();
     flush_lines(table(root_table), PAGE_SIZE);
     faults_on();

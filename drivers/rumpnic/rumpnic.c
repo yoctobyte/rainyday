@@ -15,8 +15,20 @@
    next one started takes the next card); after another failure, wait
    5 s before exiting.
    -u USER: once the card is bridged, run as USER (a name, or UID[:GID]),
-   with no new privileges and under a seccomp filter of the calls a rump
-   kernel makes.
+   confined (lib/confine.c): an empty read-only root in a mount namespace
+   of its own (this thread's: the rump kernel's threads, started before,
+   keep the old view, behind the filter), no new privileges, and a
+   seccomp filter of the calls a rump kernel makes (anything else: EPERM):
+     I/O on what it holds    read write readv writev close lseek pread64
+                             pwrite64 ioctl (vfio, the TAP) poll ppoll
+     memory                  mmap munmap mprotect madvise brk
+     threads                 futex clone clone3 set_robust_list rseq
+                             sched_yield sched_getaffinity
+     time, signals           pause nanosleep clock_nanosleep clock_gettime
+                             clock_getres gettimeofday rt_sigaction
+                             rt_sigprocmask rt_sigreturn restart_syscall
+                             getpid gettid tgkill (its own threads only)
+     the rest                getrandom fstat newfstatat exit exit_group
 
    The host side of rump is ours here, as far as the card needs it: its
    PCI hypercalls (rumpcomp_pci_*: configuration space, BARs, interrupts,

@@ -12,8 +12,24 @@
    (xHCI, class 0c0330; EHCI, 0c0320; OHCI, 0c0310; UHCI, 0c0300) in /dev/vfio that nobody else
    holds: one usbhid per controller, each started the same way.
    -u USER (a name in /etc/passwd, or UID[:GID]): once the controller is
-   ours, run as that user, with no new privileges, under a seccomp filter
-   that allows only what driving it takes.
+   ours (and the DMA memory and /dev/uinput handles it will need are
+   taken), confined (lib/confine.c): an empty read-only root in a mount
+   namespace of its own, that user, no new privileges, and a seccomp
+   filter of only what driving it takes (anything else: EPERM):
+     I/O on what it holds    read write writev close lseek pread64 pwrite64
+                             ioctl (vfio, uinput) poll ppoll
+     memory                  mmap munmap mprotect madvise brk
+     threads, time, signals  futex nanosleep clock_nanosleep clock_gettime
+                             rt_sigaction rt_sigprocmask rt_sigreturn
+                             restart_syscall getpid gettid tgkill (its own
+                             threads only: abort and raise)
+     the C library           fstat newfstatat (stdio), exit exit_group
+     disks, network adapters socketpair sendmsg recvfrom recvmsg (to and
+                             from its helper, nbdkeeper)
+   (both C libraries' calls where they differ: glibc's poll, nanosleep
+   through clock_nanosleep, fstat through newfstatat; pxx's ppoll, ...).
+   Instances share the user; the filter keeps them from signalling one
+   another, and nothing on the list reaches another process.
    -v: the HID fields found, and each report. -w: run under init's
    respawn: with no controller, wait for ever instead of exiting (and
    after a failure, wait 5 s before exiting).
@@ -205,11 +221,11 @@ static struct vfiodev *find_usb(const char **why, int patient)
     }
 }
 
-/* the system calls driving the controller takes */
+/* the system calls driving the controller takes (the list in the header) */
 static const int allowed[] = {
     SYS_read, SYS_write, SYS_writev, SYS_close, SYS_lseek, SYS_pread64, SYS_pwrite64, SYS_ioctl, SYS_poll,
     SYS_ppoll, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_madvise, SYS_brk, SYS_futex,
-    SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall, SYS_pause,
+    SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_restart_syscall,
     SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_getpid, SYS_gettid, SYS_tgkill,
     SYS_fstat, SYS_newfstatat, SYS_exit, SYS_exit_group,
     SYS_socketpair, SYS_sendmsg, SYS_recvfrom,     /* (storage: a disk's socket, handed to nbdkeeper) */

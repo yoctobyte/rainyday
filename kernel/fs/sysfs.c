@@ -6,7 +6,9 @@
    disk's size; the one CPU; the screen (graphics/fb0, under the platform
    device simple-framebuffer.0 as Linux's firmware framebuffer: Xorg's
    fbdev driver looks for fb0/device); the PCI functions (/sys/bus/pci/devices, what
-   lspci reads: ids, class, and the driver that took each). Read-only,
+   lspci reads: ids, class, and the driver that took each), and with an
+   IOMMU their isolation groups (/sys/kernel/iommu_groups/N/devices, and
+   each function's iommu_group link). Read-only,
    but for giving a PCI device no driver took to the gate after boot, as
    Linux binds vfio-pci: its driver_override, then bus/pci/drivers_probe
    or bus/pci/drivers/vfio-pci/bind. Values that change are made when
@@ -551,7 +553,19 @@ static void pci_functions(void)
         ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
         ksnprintf(t, sizeof t, "../../../%s", dir);
         mklink(p, t);
+        int grp = pci_group(&d);        /* its isolation group, with an IOMMU (ticket 0036) */
+        if (grp >= 0) {
+            ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices", grp);
+            mkdirs(p);
+            ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices/%s", grp, slot);
+            ksnprintf(t, sizeof t, "../../../../%s", dir);
+            mklink(p, t);
+            ksnprintf(p, sizeof p, "%s/iommu_group", dir);
+            ksnprintf(t, sizeof t, "../../../kernel/iommu_groups/%d", grp);
+            mklink(p, t);
+        }
     }
+    mkdirs("kernel/iommu_groups");
     rw_file("bus/pci/drivers_probe", 0200, pci_bind, 0);
     mkdirs("bus/pci/drivers/vfio-pci");
     rw_file("bus/pci/drivers/vfio-pci/bind", 0200, pci_bind, 1);
