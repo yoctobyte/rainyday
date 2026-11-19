@@ -18,7 +18,6 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
-#include "../uaccess.h"
 
 extern uint64_t boot_epoch;
 
@@ -157,16 +156,12 @@ long sys_timerfd_create(int clock, int flags)
     return event_install(FILE_TIMERFD, t, flags);
 }
 
-/* signalfd4: a new one (fd -1), or a new mask for one (umask: the
-   program's pointer) */
-long sys_signalfd4(int fd, const uint64_t *umask, int flags)
+/* signalfd4: a new one (fd -1), or a new mask for one */
+long sys_signalfd4(int fd, const uint64_t *mask, int flags)
 {
     if (flags & ~(O_NONBLOCK | O_CLOEXEC))
         return -EINVAL;
-    uint64_t m;
-    if (get_user(m, (uint64_t)(unsigned long)umask))
-        return -EFAULT;
-    m &= ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
+    uint64_t m = *mask & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
     if (fd != -1) {
         struct file *f = fd_get(fd);
         if (!f)
@@ -263,12 +258,8 @@ static void timer_get(struct timerfd *t, int64_t *its)
 }
 
 /* its: interval, value (two timespecs), checked by the caller */
-/* uits, uold: the program's pointers; in first, out last (as Linux) */
-long sys_timerfd_settime(int fd, int flags, const int64_t *uits, int64_t *uold)
+long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old)
 {
-    int64_t its[4], old[4];
-    if (copy_from_user(its, (uint64_t)(unsigned long)uits, sizeof its))
-        return -EFAULT;
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
@@ -280,7 +271,7 @@ long sys_timerfd_settime(int fd, int flags, const int64_t *uits, int64_t *uold)
         if (its[i] < 0 || its[i + 1] < 0 || its[i + 1] >= 1000000000)
             return -EINVAL;
     struct timerfd *t = f->priv;
-    if (uold)
+    if (old)
         timer_get(t, old);
     unlink_timer(t);
     t->expired = 0;
@@ -307,21 +298,18 @@ long sys_timerfd_settime(int fd, int flags, const int64_t *uits, int64_t *uold)
             wakeup(&poll_chan);
     }
     rearm();
-    if (uold && copy_to_user((uint64_t)(unsigned long)uold, old, sizeof old))
-        return -EFAULT;                 /* (set, as Linux) */
     return 0;
 }
 
-long sys_timerfd_gettime(int fd, int64_t *uits)
+long sys_timerfd_gettime(int fd, int64_t *its)
 {
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
     if (f->kind != FILE_TIMERFD)
         return -EINVAL;
-    int64_t its[4];
     timer_get(f->priv, its);
-    return copy_to_user((uint64_t)(unsigned long)uits, its, sizeof its);
+    return 0;
 }
 
 /* ---- readiness ---- */
@@ -520,8 +508,8 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
        item be deleted meanwhile (ticket 0023) */
     struct epoll_event_k ev0;
     memset(&ev0, 0, sizeof ev0);
-    if (op != EPOLL_CTL_DEL && copy_from_user(&ev0, (uint64_t)(unsigned long)uev, sizeof ev0))
-        return -EFAULT;
+    if (op != EPOLL_CTL_DEL && uev)
+        memcpy(&ev0, uev, sizeof ev0);
     const struct epoll_event_k *ev = &ev0;
     struct file *ef = fd_get(epfd), *f = fd_get(fd);
     if (!ef || !f)
@@ -599,7 +587,7 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
     return got;
 }
 
-/* events: the program's, max entries; timeout in ticks, -1 forever */
+/* events: checked by the caller for max entries; timeout in ticks, -1 forever */
 long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeout)
 {
     struct file *ef = fd_get(epfd);
@@ -619,10 +607,9 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
         if (!k)
             return -ENOMEM;
         int got = epoll_ready(ep, k, cap);
-        long r = got ? copy_to_user((uint64_t)(unsigned long)events, k, (uint64_t)got * sizeof *k) : 0;
+        if (got)
+            memcpy(events, k, (uint64_t)got * sizeof *k);
         kfree(k);
-        if (r)
-            return r;
         if (got || timeout == 0 || (deadline && ticks >= deadline))
             return got;
         if (sleep_until(&poll_chan, deadline) < 0)

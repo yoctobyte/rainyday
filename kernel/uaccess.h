@@ -20,9 +20,16 @@ long strncpy_from_user(char *dst, uint64_t src, uint64_t max);
 #define get_user(x, va) copy_from_user(&(x), (uint64_t)(va), sizeof(x))
 #define put_user(x, va) copy_to_user((uint64_t)(va), &(x), sizeof(x))
 
+/* a 32-bit user word (aligned): read in one load, or compared and
+   exchanged atomically (*seen: what it held); 0, or -EFAULT */
+long get_user_u32(uint32_t *dst, uint64_t va);
+long cmpxchg_user_u32(uint64_t va, uint32_t old, uint32_t nv, uint32_t *seen);
+
 /* the arch's: no range check, a fault is -EFAULT */
 long copy_from_user_raw(void *dst, const void *src, uint64_t n);
 long copy_to_user_raw(void *dst, const void *src, uint64_t n);
 long strncpy_from_user_raw(char *dst, const char *src, uint64_t max);  /* length, max (no NUL), -EFAULT */
+long get_user_u32_raw(uint32_t *dst, const uint32_t *src);
+long cmpxchg_user_u32_raw(uint32_t *uaddr, uint32_t old, uint32_t nv, uint32_t *seen);
 
 #endif

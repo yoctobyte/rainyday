@@ -80,13 +80,12 @@ static int same(const struct futex_q *a, const struct futex_q *b)
     return a->mm == b->mm && a->addr == b->addr;
 }
 
-/* the futex word, read once (get_user) */
+/* the futex word, read once, in one load */
 static int get(unsigned long uaddr, uint32_t *v)
 {
-    if (uaddr & 3)
-        return -EFAULT;
-    return get_user(*v, uaddr) ? -EFAULT : 0;
+    return get_user_u32(v, uaddr) ? -EFAULT : 0;
 }
+
 
 /* ---- waiting and waking ---- */
 
@@ -200,10 +199,7 @@ static long do_wake_op(uint64_t uaddr, int n, unsigned long uaddr2, int n2, uint
     if (op > 4)
         return -ENOSYS;
     /* the word changes atomically: user space on another CPU may be
-       changing it too. (The compare and exchange is still a direct access
-       to user memory: key_of has checked the range; there is no uaccess
-       cmpxchg yet.) */
-    volatile uint32_t *w = (volatile uint32_t *)uaddr2;
+       changing it too */
     uint32_t old, nv, seen;
     if (get(uaddr2, &old) < 0)
         return -EFAULT;
@@ -215,7 +211,9 @@ static long do_wake_op(uint64_t uaddr, int n, unsigned long uaddr2, int n2, uint
         case 3: nv = old & ~(uint32_t)oparg; break;
         default: nv = old ^ (uint32_t)oparg; break;
         }
-        if ((seen = cmpxchg32(w, old, nv)) == old)
+        if (cmpxchg_user_u32(uaddr2, old, nv, &seen))
+            return -EFAULT;
+        if (seen == old)
             break;
     }
     int32_t o = (int32_t)old;
@@ -272,7 +270,10 @@ static long lock_pi(unsigned long uaddr, uint64_t tick, int private, int try)
             uint32_t nv = tid | (v & FUTEX_OWNER_DIED);
             if (first_waiter(k, p))
                 nv |= FUTEX_WAITERS;
-            if (cmpxchg32((volatile uint32_t *)uaddr, v, nv) != v)
+            uint32_t seen;
+            if (cmpxchg_user_u32(uaddr, v, nv, &seen))
+                return -EFAULT;
+            if (seen != v)
                 continue;
             return 0;
         }
@@ -280,8 +281,13 @@ static long lock_pi(unsigned long uaddr, uint64_t tick, int private, int try)
             return -EAGAIN;
         if (!alive((int)owner))
             return -ESRCH;              /* an owner gone without its robust list saying so */
-        if (!(v & FUTEX_WAITERS) && cmpxchg32((volatile uint32_t *)uaddr, v, v | FUTEX_WAITERS) != v)
-            continue;
+        if (!(v & FUTEX_WAITERS)) {
+            uint32_t seen;
+            if (cmpxchg_user_u32(uaddr, v, v | FUTEX_WAITERS, &seen))
+                return -EFAULT;
+            if (seen != v)
+                continue;
+        }
         long w = wait_on(k, 1, tick);
         if (get(uaddr, &v) == 0 && (v & FUTEX_TID_MASK) == tid)
             return 0;                   /* handed over by the unlock */
@@ -311,7 +317,10 @@ static long unlock_pi(unsigned long uaddr, int private)
     }
     /* only the owner changes an owned word, but a locker in the kernel
        sets FUTEX_WAITERS under the same lock: a plain exchange is right */
-    if (cmpxchg32((volatile uint32_t *)uaddr, v, nv) != v)
+    uint32_t seen;
+    if (cmpxchg_user_u32(uaddr, v, nv, &seen))
+        return -EFAULT;
+    if (seen != v)
         return -EAGAIN;                 /* (it moved under us: user space was not following the protocol) */
     if (!next)
         return 0;

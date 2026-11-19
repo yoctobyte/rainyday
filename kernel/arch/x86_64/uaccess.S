@@ -10,6 +10,7 @@
     .text
     .globl uaccess_start, uaccess_fault, uaccess_end, uaccess_smap
     .globl copy_from_user_raw, copy_to_user_raw, strncpy_from_user_raw
+    .globl get_user_u32_raw, cmpxchg_user_u32_raw
 
 uaccess_start:
 
@@ -49,6 +50,36 @@ strncpy_from_user_raw:
     je 6f
     clac
 6:  ret
+
+/* long get_user_u32_raw(uint32_t *dst, const uint32_t *src): one aligned
+   load, so a futex word is never seen half changed; 0 or -EFAULT */
+get_user_u32_raw:
+    cmpb $0, uaccess_smap(%rip)
+    je 8f
+    stac
+8:  movl (%rsi), %eax
+    movl %eax, (%rdi)
+    cmpb $0, uaccess_smap(%rip)
+    je 9f
+    clac
+9:  xor %eax, %eax
+    ret
+
+/* long cmpxchg_user_u32_raw(uint32_t *uaddr, uint32_t old, uint32_t nv,
+   uint32_t *seen): *uaddr = nv if it is old, atomically; *seen = what it
+   held; 0 or -EFAULT (futexes, robust lists) */
+cmpxchg_user_u32_raw:
+    mov %esi, %eax
+    cmpb $0, uaccess_smap(%rip)
+    je 10f
+    stac
+10: lock cmpxchg %edx, (%rdi)
+    mov %eax, (%rcx)
+    cmpb $0, uaccess_smap(%rip)
+    je 11f
+    clac
+11: xor %eax, %eax
+    ret
 
 /* a fault above: the function returns -EFAULT to its caller */
 uaccess_fault:

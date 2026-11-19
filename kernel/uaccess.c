@@ -42,3 +42,17 @@ long strncpy_from_user(char *dst, uint64_t src, uint64_t max)
         return lim < max ? -EFAULT : -ENAMETOOLONG;
     return r;
 }
+
+long get_user_u32(uint32_t *dst, uint64_t va)
+{
+    if ((va & 3) || !user_range(va, 4))
+        return -EFAULT;
+    return get_user_u32_raw(dst, (const uint32_t *)(unsigned long)va);
+}
+
+long cmpxchg_user_u32(uint64_t va, uint32_t old, uint32_t nv, uint32_t *seen)
+{
+    if ((va & 3) || !user_range(va, 4))
+        return -EFAULT;
+    return cmpxchg_user_u32_raw((uint32_t *)(unsigned long)va, old, nv, seen);
+}

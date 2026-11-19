@@ -4,6 +4,7 @@
 #include "../../proc.h"
 #include "../../errno.h"
 #include "../../lib/string.h"
+#include "asm/atomic.h"
 
 long copy_from_user_raw(void *dst, const void *src, uint64_t n)
 {
@@ -34,4 +35,20 @@ long strncpy_from_user_raw(char *dst, const char *src, uint64_t max)
             return (long)i;
     }
     return (long)max;
+}
+
+long get_user_u32_raw(uint32_t *dst, const uint32_t *src)
+{
+    if (!uvm_range_ok(current, (uint64_t)(unsigned long)src, 4))
+        return -EFAULT;
+    *dst = *(const volatile uint32_t *)src;
+    return 0;
+}
+
+long cmpxchg_user_u32_raw(uint32_t *uaddr, uint32_t old, uint32_t nv, uint32_t *seen)
+{
+    if (!uvm_range_ok(current, (uint64_t)(unsigned long)uaddr, 4))
+        return -EFAULT;
+    *seen = cmpxchg32((volatile uint32_t *)uaddr, old, nv);
+    return 0;
 }

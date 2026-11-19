@@ -645,15 +645,19 @@ static void start_user(struct proc *p, uint64_t entry, uint64_t user_rsp)
 /* a robust futex the dying thread holds: FUTEX_OWNER_DIED, and a waiter woken */
 static void owner_died(struct proc *p, unsigned long uaddr)
 {
-    if ((uaddr & 3) || !uvm_range_ok(p, uaddr, 4))
+    if (p != current)                   /* (its own exit: the word is in its memory) */
         return;
-    volatile uint32_t *w = (volatile uint32_t *)uaddr;
-    uint32_t v;
-    do {                                /* (a locker on another CPU may be setting FUTEX_WAITERS) */
-        v = *w;
+    uint32_t v, seen;
+    if (get_user_u32(&v, uaddr))
+        return;
+    for (;; v = seen) {                 /* (a locker on another CPU may be setting FUTEX_WAITERS) */
         if ((v & 0x3FFFFFFF) != (uint32_t)pid_nr_ns(p->pid, pidns_active(p)))
             return;                     /* (the tid as its own pid namespace numbers it) */
-    } while (cmpxchg32(w, v, (v & 0x80000000) | 0x40000000) != v);
+        if (cmpxchg_user_u32(uaddr, v, (v & 0x80000000) | 0x40000000, &seen))
+            return;
+        if (seen == v)
+            break;
+    }
     if (v & 0x80000000)                 /* FUTEX_WAITERS */
         futex_wake(p, uaddr, 1);
 }
