@@ -5,6 +5,7 @@
 #include "../proc.h"
 #include "../kprintf.h"
 #include "../errno.h"
+#include "../random.h"
 #include "../lib/string.h"
 
 struct netif netif;
@@ -173,6 +174,66 @@ static struct netdev *bcast_dev(uint32_t dst)
     return 0;
 }
 
+/* ---- keyed hashes and rate limits ---- */
+
+/* SipHash-2-4 of three words, under a key made at its first use: what
+   RFC 6528's initial sequence numbers, SYN cookies and the IP ID take,
+   so a peer cannot work them out from what it sees */
+static uint64_t sip_k0, sip_k1;
+static int sip_keyed;
+
+static uint64_t rotl(uint64_t x, int b)
+{
+    return (x << b) | (x >> (64 - b));
+}
+
+#define SIPROUND do { \
+    v0 += v1; v1 = rotl(v1, 13); v1 ^= v0; v0 = rotl(v0, 32); \
+    v2 += v3; v3 = rotl(v3, 16); v3 ^= v2; \
+    v0 += v3; v3 = rotl(v3, 21); v3 ^= v0; \
+    v2 += v1; v1 = rotl(v1, 17); v1 ^= v2; v2 = rotl(v2, 32); \
+} while (0)
+
+uint64_t net_hash(uint64_t a, uint64_t b, uint64_t c)
+{
+    if (!sip_keyed) {
+        sip_k0 = random_u64();
+        sip_k1 = random_u64();
+        sip_keyed = 1;
+    }
+    uint64_t v0 = sip_k0 ^ 0x736f6d6570736575ULL, v1 = sip_k1 ^ 0x646f72616e646f6dULL;
+    uint64_t v2 = sip_k0 ^ 0x6c7967656e657261ULL, v3 = sip_k1 ^ 0x7465646279746573ULL;
+    uint64_t m[4] = { a, b, c, (uint64_t)24 << 56 };   /* the last word: the length */
+    for (int i = 0; i < 4; i++) {
+        v3 ^= m[i];
+        SIPROUND;
+        SIPROUND;
+        v0 ^= m[i];
+    }
+    v2 ^= 0xFF;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+int net_rate_ok(struct net_rate *r, uint32_t per_sec, uint32_t burst)
+{
+    uint64_t now = ticks;
+    if (now != r->at) {
+        uint64_t add = (now - r->at) * per_sec / HZ;
+        if (add) {
+            r->tokens = add >= burst || r->tokens + add >= burst ? burst : r->tokens + (uint32_t)add;
+            r->at = now;
+        }
+    }
+    if (!r->tokens)
+        return 0;
+    r->tokens--;
+    return 1;
+}
+
 /* ---- checksums ---- */
 
 uint16_t inet_checksum(const void *data, size_t len, uint32_t sum)
@@ -283,13 +344,15 @@ static const uint8_t *arp_lookup(struct netdev *d, uint32_t ip)
     return 0;
 }
 
-static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac)
+/* create: a new entry may be made (else only one there is updated) */
+static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int create)
 {
-    int slot = -1;
+    int slot = -1, found = 0;
     uint64_t oldest = ~0UL;
     for (int i = 0; i < ARP_ENTRIES; i++) {
-        if (arp_cache[i].ip == ip && arp_cache[i].index == d->index) {
+        if (arp_cache[i].ip == ip && arp_cache[i].index == d->index && arp_cache[i].when) {
             slot = i;
+            found = 1;
             break;
         }
         if (arp_cache[i].when < oldest) {
@@ -297,6 +360,8 @@ static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac)
             slot = i;
         }
     }
+    if (!found && !create)
+        return;
     arp_cache[slot].index = d->index;
     arp_cache[slot].ip = ip;
     memcpy(arp_cache[slot].mac, mac, 6);
@@ -332,8 +397,16 @@ static void arp_rx(struct netdev *d, const uint8_t *p, size_t len)
     if (ntohs(a->htype) != 1 || ntohs(a->ptype) != ETH_P_IP)
         return;
     uint32_t spa = get32(a->spa), tpa = get32(a->tpa);
-    if (spa)
-        arp_learn(d, spa, a->sha);
+    /* learnt only from a neighbour on the interface's subnet, with a
+       unicast address that is not ours; a new entry only from a packet
+       to us (a request for our address, or the reply to ours), as Linux:
+       anything else updates what is there, and no one fills the cache
+       with gratuitous ARPs or poisons it from off the subnet (the
+       audit's low list, ticket 0031) */
+    int neighbour = d->ip && spa && spa != d->ip && (spa & d->mask) == (d->ip & d->mask) &&
+                    spa != (d->ip | ~d->mask) && !(a->sha[0] & 1);
+    if (neighbour)
+        arp_learn(d, spa, a->sha, tpa == d->ip);
     if (ntohs(a->op) == 1 && d->ip && tpa == d->ip)     /* a request for us */
         arp_send(d, 2, a->sha, spa, a->sha);
 }
@@ -348,7 +421,18 @@ struct ip_hdr {
     uint8_t src[4], dst[4];
 } __attribute__((packed));
 
-static uint16_t ip_id;
+/* The IP ID: a counter for each of 64 buckets the (source, destination,
+   protocol) is hashed into, each started where the hash says, as Linux's
+   ip_idents. One global counter showed every host how many packets this
+   one sends to anyone (an idle scan; the audit's low list). */
+#define IP_IDENTS 64
+static uint16_t ip_idents[IP_IDENTS];
+
+static uint16_t ip_ident(uint32_t src, uint32_t dst, uint8_t proto)
+{
+    uint64_t h = net_hash((uint64_t)src << 32 | dst, proto, 0x1d);
+    return (uint16_t)((h >> 32) + ip_idents[h % IP_IDENTS]++);
+}
 
 /* to ourselves: queued, and handled by the outermost sender (no recursion
    through the stack, which a reply to a reply would otherwise be) */
@@ -420,7 +504,7 @@ int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size
     h->vhl = 0x45;
     h->tos = 0;
     h->len = htons((uint16_t)(sizeof *h + len));
-    h->id = htons(ip_id++);
+    h->id = htons(ip_ident(src, dst, proto));
     h->frag = htons(0x4000);            /* don't fragment */
     h->ttl = 64;
     h->proto = proto;
@@ -448,7 +532,7 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
     if (!get32(h->src))
         put32(h->src, net_src_for(dst));
     if (!h->id)
-        h->id = htons(ip_id++);
+        h->id = htons(ip_ident(get32(h->src), dst, h->proto));
     h->len = htons((uint16_t)len);
     h->sum = 0;
     h->sum = inet_checksum(h, hl, 0);
@@ -504,13 +588,24 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
 
 /* ---- ICMP ---- */
 
-static void icmp_rx(uint32_t src, const uint8_t *msg, size_t len)
+/* replies to other hosts: 1000 a second at most, 50 at once (Linux's
+   icmp_msgs_per_sec and _burst); to ourselves, any number */
+static struct net_rate icmp_rate;
+
+static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
 {
     if (len < 8 || inet_checksum(msg, len, 0) != 0)
         return;
     if (msg[0] == 8) {                  /* echo request: answer it */
         uint8_t reply[ETH_MTU];
         if (len > sizeof reply)
+            return;
+        /* not one to a broadcast or multicast address: one packet would
+           bring an answer from every host (a smurf amplifier; the audit's
+           low list) */
+        if (dst == 0xFFFFFFFF || (dst >> 28) == 14 || bcast_dev(dst))
+            return;
+        if (!net_is_ours(src) && !net_rate_ok(&icmp_rate, 1000, 50))
             return;
         memcpy(reply, msg, len);
         reply[0] = 0;
@@ -543,7 +638,7 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     const uint8_t *payload = p + hl;
     size_t plen = total - hl;
     switch (h->proto) {
-    case IPPROTO_ICMP: icmp_rx(src, payload, plen); break;
+    case IPPROTO_ICMP: icmp_rx(src, dst, payload, plen); break;
     case IPPROTO_UDP:  udp_rx(src, dst, payload, plen); break;
     case IPPROTO_TCP:  tcp_rx(src, dst, payload, plen); break;
     }
