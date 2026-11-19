@@ -9,6 +9,7 @@
 #include "../ns.h"
 #include "../cred.h"
 #include "../errno.h"
+#include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
@@ -357,15 +358,14 @@ static uint32_t nl_port(void)
 /* struct sockaddr_nl: family, pad, port id, groups */
 static int put_nl_addr(unsigned long addr, unsigned long lenp, uint32_t port)
 {
-    if (!uvm_range_ok(current, lenp, 4))
-        return -EFAULT;
     uint32_t sa[3] = { AF_NETLINK, port, 0 };
-    uint32_t k = *(uint32_t *)lenp < 12 ? *(uint32_t *)lenp : 12;
-    if (!uvm_range_ok(current, addr, k))
+    uint32_t len;
+    if (get_user(len, lenp))
         return -EFAULT;
-    memcpy((void *)addr, sa, k);
-    *(uint32_t *)lenp = 12;
-    return 0;
+    if (copy_to_user(addr, sa, len < 12 ? len : 12))
+        return -EFAULT;
+    len = 12;
+    return put_user(len, lenp);
 }
 
 long sys_socket(int domain, int type, int proto)
@@ -432,6 +432,7 @@ long sys_socketpair(int domain, int type, int proto, unsigned long sv)
         return -EAFNOSUPPORT;
     if (proto)
         return -EPROTONOSUPPORT;
+    /* (looked at first: a bad sv is EFAULT with no descriptors made) */
     if (!uvm_range_ok(current, sv, 8))
         return -EFAULT;
     struct socket *a, *b;
@@ -450,20 +451,31 @@ long sys_socketpair(int domain, int type, int proto, unsigned long sv)
         file_close(f);
         return fb;
     }
-    ((int32_t *)sv)[0] = (int32_t)fa;
-    ((int32_t *)sv)[1] = (int32_t)fb;
+    int32_t fds[2] = { (int32_t)fa, (int32_t)fb };
+    if (copy_to_user(sv, fds, sizeof fds)) {
+        for (int i = 0; i < 2; i++) {   /* (unmapped meanwhile: as if never made) */
+            struct file *f = fd_get(fds[i]);
+            if (f && f->kind == FILE_SOCKET && (f->sock == a || f->sock == b)) {
+                current->fdt->files[fds[i]] = 0;
+                file_close(f);
+            }
+        }
+        return -EFAULT;
+    }
     return 0;
 }
 
 static int get_addr(unsigned long addr, uint64_t len, uint32_t *ip, uint16_t *port)
 {
-    if (len < sizeof(struct sockaddr_in_k) - 8 || !uvm_range_ok(current, addr, 8))
+    struct sockaddr_in_k sa;            /* (family, port, address: its first 8 bytes) */
+    if (len < sizeof sa - 8)
         return -EINVAL;
-    const struct sockaddr_in_k *sa = (const struct sockaddr_in_k *)addr;
-    if (sa->family != AF_INET)
+    if (copy_from_user(&sa, addr, sizeof sa - 8))
+        return -EFAULT;
+    if (sa.family != AF_INET)
         return -EAFNOSUPPORT;
-    *ip = ntohl(sa->addr);
-    *port = ntohs(sa->port);
+    *ip = ntohl(sa.addr);
+    *port = ntohs(sa.port);
     return 0;
 }
 
@@ -471,20 +483,18 @@ static int put_addr(unsigned long addr, unsigned long lenp, uint32_t ip, uint16_
 {
     if (!addr)
         return 0;
-    if (!uvm_range_ok(current, lenp, 4))
+    uint32_t len;
+    if (get_user(len, lenp))
         return -EFAULT;
-    uint32_t len = *(uint32_t *)lenp;
     struct sockaddr_in_k sa;
     memset(&sa, 0, sizeof sa);
     sa.family = AF_INET;
     sa.port = htons(port);
     sa.addr = htonl(ip);
-    uint32_t k = len < sizeof sa ? len : (uint32_t)sizeof sa;
-    if (!uvm_range_ok(current, addr, k))
+    if (copy_to_user(addr, &sa, len < sizeof sa ? len : (uint32_t)sizeof sa))
         return -EFAULT;
-    memcpy((void *)addr, &sa, k);
-    *(uint32_t *)lenp = sizeof sa;
-    return 0;
+    len = sizeof sa;
+    return put_user(len, lenp);
 }
 
 long sys_bind(long fd, unsigned long addr, uint64_t len)
@@ -496,11 +506,13 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
     if (s->domain == AF_UNIX)
         return unix_bind(s, addr, len);
     if (s->domain == AF_NETLINK) {
-        if (len < 12 || !uvm_range_ok(current, addr, 12))
+        uint32_t sa[3];                 /* family, port id, groups */
+        if (len < 12)
             return -EINVAL;
-        uint32_t port = ((const uint32_t *)addr)[1];
-        if (port)
-            s->lip = port;
+        if (copy_from_user(sa, addr, sizeof sa))
+            return -EFAULT;
+        if (sa[1])
+            s->lip = sa[1];
         return 0;                       /* groups: no events are sent */
     }
     if (s->domain == AF_PACKET)
@@ -548,6 +560,7 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
+    /* (looked at before a connection is taken; written after, by copies) */
     if (addr && !uvm_range_ok(current, lenp, 4))
         return -EFAULT;
     if (s->domain == AF_UNIX) {
@@ -629,30 +642,62 @@ long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer)
 #define MSG_PEEK     0x02
 #define MSG_DONTWAIT 0x40
 
+/* sendto and recvfrom go through a kernel buffer, as sendmsg and recvmsg
+   do: the protocols' send and receive then work on kernel memory, and a
+   bad buffer is EFAULT, never a kill (ticket 0024). A stream goes in
+   pieces of this; a datagram has to fit in one */
+#define UBOUNCE 65536
+
+static long send_k(struct socket *s, const char *b, uint64_t n, int nb, uint64_t addr,
+                   uint64_t alen, int has_dst, uint32_t ip, uint16_t port)
+{
+    if (s->domain == AF_UNIX)
+        return unix_send(s, b, n, nb, addr, alen);
+    if (s->domain == AF_NETLINK)
+        return nl_send(s, b, n);
+    if (s->domain == AF_PACKET)
+        return packet_send(s, b, n, addr, alen);
+    return send_to(s, b, n, nb, has_dst, ip, port);
+}
+
 long sys_sendto(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
-    if (!uvm_range_ok(current, buf, n) && n)
-        return -EFAULT;
+    int stream = s->type == SOCK_STREAM;
+    if (!stream && n > UBOUNCE)
+        return -EMSGSIZE;
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
-    if (s->domain == AF_UNIX)
-        return unix_send(s, (const char *)buf, n, nb, addr, alen);
-    if (s->domain == AF_NETLINK)
-        return nl_send(s, (const char *)buf, n);
-    if (s->domain == AF_PACKET)
-        return packet_send(s, (const char *)buf, n, addr, alen);
-    if (addr && s->type != SOCK_STREAM) {
-        uint32_t ip;
-        uint16_t port;
-        int r = get_addr(addr, alen, &ip, &port);
-        if (r < 0)
-            return r;
-        return send_to(s, (const char *)buf, n, nb, 1, ip, port);
-    }
-    return send_to(s, (const char *)buf, n, nb, 0, 0, 0);
+    char *tmp = kmalloc(n < UBOUNCE ? (n ? n : 1) : UBOUNCE);
+    if (!tmp)
+        return -ENOMEM;
+    uint64_t done = 0;
+    long r;
+    do {
+        uint64_t k = n - done < UBOUNCE ? n - done : UBOUNCE;
+        if (copy_from_user(tmp, buf + done, k)) {
+            r = -EFAULT;
+            break;
+        }
+        if (!stream && addr && s->domain == AF_INET) {
+            uint32_t ip;
+            uint16_t port;
+            r = get_addr(addr, alen, &ip, &port);
+            if (r == 0)
+                r = send_k(s, tmp, k, nb, addr, alen, 1, ip, port);
+        } else {
+            r = send_k(s, tmp, k, nb, addr, alen, 0, 0, 0);
+        }
+        if (r <= 0)
+            break;
+        done += (uint64_t)r;
+        if ((uint64_t)r < k)
+            break;                      /* (a stream: what fitted) */
+    } while (done < n);
+    kfree(tmp);
+    return done ? (long)done : r;
 }
 
 long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned long addr, unsigned long lenp)
@@ -661,43 +706,50 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
+    /* (looked at before anything is taken off a queue; written by a copy) */
     if (!uvm_range_ok(current, buf, n) && n)
         return -EFAULT;
     int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
-    if (s->domain == AF_UNIX) {
-        long r = unix_recv(s, (char *)buf, n, nb, flags & MSG_PEEK);
-        if (r >= 0 && addr) {
-            uint32_t two = 2;           /* unnamed sender */
-            if (uvm_range_ok(current, lenp, 4) && *(uint32_t *)lenp >= 2 &&
-                uvm_range_ok(current, addr, 2)) {
-                *(uint16_t *)addr = AF_UNIX;
-                *(uint32_t *)lenp = two;
-            }
-        }
-        return r;
-    }
-    if (s->type == SOCK_STREAM) {
-        long r = tcp_recv(s, (char *)buf, n, nb, flags & MSG_PEEK);
-        if (r >= 0 && addr)
-            put_addr(addr, lenp, s->rip, s->rport);
-        return r;
-    }
+    uint64_t room = n < UBOUNCE ? n : UBOUNCE;
+    char *tmp = kmalloc(room ? room : 1);
+    if (!tmp)
+        return -ENOMEM;
     struct dgram from;
-    long r = dgram_recv(s, (char *)buf, n, nb, flags & (MSG_PEEK | MSG_TRUNC), &from);
-    if (r >= 0 && addr) {
-        if (s->domain == AF_NETLINK) {
-            put_nl_addr(addr, lenp, 0);
-        } else if (s->domain == AF_PACKET) {
-            if (uvm_range_ok(current, lenp, 4)) {
-                uint32_t room = *(uint32_t *)lenp;
-                if (room > 20)
-                    room = 20;
-                if (uvm_range_ok(current, addr, room))
-                    *(uint32_t *)lenp = packet_name(&from, (void *)addr, room);
-            }
-        } else {
-            put_addr(addr, lenp, from.src, from.sport);
+    long r;
+    if (s->domain == AF_UNIX)
+        r = unix_recv(s, tmp, room, nb, flags & MSG_PEEK);
+    else if (s->type == SOCK_STREAM)
+        r = tcp_recv(s, tmp, room, nb, flags & MSG_PEEK);
+    else
+        r = dgram_recv(s, tmp, room, nb, flags & (MSG_PEEK | MSG_TRUNC), &from);
+    if (r > 0 && copy_to_user(buf, tmp, (uint64_t)r < room ? (uint64_t)r : room))
+        r = -EFAULT;
+    kfree(tmp);
+    if (r < 0 || !addr)
+        return r;
+    if (s->domain == AF_UNIX) {
+        uint32_t len;                   /* an unnamed sender */
+        uint16_t family = AF_UNIX;
+        if (get_user(len, lenp) == 0 && len >= 2 && put_user(family, addr) == 0) {
+            len = 2;
+            put_user(len, lenp);
         }
+    } else if (s->type == SOCK_STREAM) {
+        put_addr(addr, lenp, s->rip, s->rport);
+    } else if (s->domain == AF_NETLINK) {
+        put_nl_addr(addr, lenp, 0);
+    } else if (s->domain == AF_PACKET) {
+        uint32_t len;
+        uint8_t sa[32];
+        if (get_user(len, lenp) == 0) {
+            if (len > 20)
+                len = 20;
+            uint32_t full = packet_name(&from, sa, len);
+            if (copy_to_user(addr, sa, len) == 0)
+                put_user(full, lenp);
+        }
+    } else {
+        put_addr(addr, lenp, from.src, from.sport);
     }
     return r;
 }
@@ -717,31 +769,50 @@ struct msghdr_k {
 #define MSG_CTRUNC_K 0x08
 #define MSG_CMSG_CLOEXEC_K 0x40000000
 
+/* where recvmsg's answers go in the user's struct msghdr */
+#define MSGHDR_NAMELEN    8
+#define MSGHDR_CONTROLLEN 40
+#define MSGHDR_FLAGS      48
+
 /* sendmsg's control messages: the descriptors of an SCM_RIGHTS, held
-   (*out; 0: none); others are ignored */
+   (*out; 0: none); others are ignored. Copied in whole before any
+   descriptor is looked at */
 static long take_rights(const struct msghdr_k *m, struct urights **out)
 {
     *out = 0;
     if (!m->control || m->controllen < 16)
         return 0;
-    if (m->controllen > 4096 || !uvm_range_ok(current, m->control, m->controllen))
+    if (m->controllen > 4096)
         return -EFAULT;
-    const uint8_t *c = (const uint8_t *)(unsigned long)m->control;
+    uint8_t *c = kmalloc(m->controllen);
+    if (!c)
+        return -ENOMEM;
+    long e = 0;
+    if (copy_from_user(c, m->control, m->controllen)) {
+        e = -EFAULT;
+        goto out;
+    }
     for (uint64_t at = 0; at + 16 <= m->controllen;) {
         uint64_t len;
         int32_t level, type;
         memcpy(&len, c + at, 8);
         memcpy(&level, c + at + 8, 4);
         memcpy(&type, c + at + 12, 4);
-        if (len < 16 || len > m->controllen - at)
-            return -EINVAL;
+        if (len < 16 || len > m->controllen - at) {
+            e = -EINVAL;
+            break;
+        }
         if (level == SOL_SOCKET_K && type == SCM_RIGHTS_K) {
             int n = (int)((len - 16) / 4);
-            if (n > SCM_MAX_FD || *out)
-                return -EINVAL;
+            if (n > SCM_MAX_FD || *out) {
+                e = -EINVAL;
+                break;
+            }
             struct urights *r = kmalloc(sizeof *r + (size_t)n * sizeof(struct file *));
-            if (!r)
-                return -ENOMEM;
+            if (!r) {
+                e = -ENOMEM;
+                break;
+            }
             r->next = 0;
             r->at = 0;
             r->n = 0;
@@ -751,7 +822,8 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
                 struct file *f = fd_get_raw(fd);
                 if (!f) {
                     urights_free(r);
-                    return -EBADF;
+                    e = -EBADF;
+                    goto out;
                 }
                 f->refs++;
                 r->f[r->n++] = f;
@@ -760,7 +832,9 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
         }
         at += (len + 7) & ~7ull;
     }
-    return 0;
+out:
+    kfree(c);
+    return e;
 }
 
 /* recvmsg: the descriptors that came, new in this process, as one
@@ -771,10 +845,13 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
     int fit = room >= 16 ? (int)((room - 16) / 4) : 0;
     if (fit > r->n)
         fit = r->n;
+    /* (looked at before the descriptors are made; written by copies after) */
     if (fit && !uvm_range_ok(current, m->control, 16 + 4 * (uint64_t)fit))
         fit = 0;
     int k = 0;
-    int32_t fds[SCM_MAX_FD];
+    int32_t *fds = fit ? kmalloc(4 * (size_t)fit) : 0;
+    if (!fds)
+        fit = 0;
     for (int i = 0; i < r->n; i++) {
         int fd = i < fit ? fd_install(r->f[i], 0, flags & MSG_CMSG_CLOEXEC_K) : -1;
         if (fd >= 0) {
@@ -785,16 +862,16 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
     if (k < r->n)
         m->flags |= MSG_CTRUNC_K;
     if (k) {
-        uint8_t *c = (uint8_t *)(unsigned long)m->control;
-        uint64_t len = 16 + 4 * (uint64_t)k;
-        int32_t level = SOL_SOCKET_K, type = SCM_RIGHTS_K;
-        memcpy(c, &len, 8);
-        memcpy(c + 8, &level, 4);
-        memcpy(c + 12, &type, 4);
-        memcpy(c + 16, fds, 4 * (size_t)k);
-        uint64_t space = (len + 7) & ~7ull;
-        m->controllen = space < room ? space : room;
+        struct { uint64_t len; int32_t level, type; } h = { 16 + 4 * (uint64_t)k, SOL_SOCKET_K, SCM_RIGHTS_K };
+        if (copy_to_user(m->control, &h, sizeof h) == 0 &&
+            copy_to_user(m->control + 16, fds, 4 * (uint64_t)k) == 0) {
+            uint64_t space = (h.len + 7) & ~7ull;
+            m->controllen = space < room ? space : room;
+        } else {
+            m->flags |= MSG_CTRUNC_K;   /* (unmapped since it was looked at) */
+        }
     }
+    kfree(fds);
     int n = 0;
     for (int i = 0; i < r->n; i++)
         if (r->f[i])
@@ -803,30 +880,40 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
     urights_free(r);
 }
 
-/* sendmsg/recvmsg: one datagram from or into the gathered iovecs */
+/* sendmsg/recvmsg: one datagram from or into the gathered iovecs. The
+   msghdr and the iovecs are copied in once; recvmsg's answers (namelen,
+   controllen, flags) are written back at the end */
 long sys_msg(long fd, unsigned long msg, int flags, int recv)
 {
-    if (!uvm_range_ok(current, msg, sizeof(struct msghdr_k)))
+    struct msghdr_k mh, *m = &mh;
+    if (copy_from_user(m, msg, sizeof *m))
         return -EFAULT;
-    struct msghdr_k *m = (struct msghdr_k *)msg;
-    if (m->iovlen > 64 || !uvm_range_ok(current, m->iov, m->iovlen * 16))
+    if (m->iovlen > 64)
         return -EFAULT;
-    const uint64_t *iov = (const uint64_t *)(unsigned long)m->iov;
+    uint64_t *iov = kmalloc(m->iovlen ? m->iovlen * 16 : 1);
+    if (!iov)
+        return -ENOMEM;
+    if (copy_from_user(iov, m->iov, m->iovlen * 16)) {
+        kfree(iov);
+        return -EFAULT;
+    }
     uint64_t total = 0;
     for (uint64_t i = 0; i < m->iovlen; i++)
         total += iov[i * 2 + 1];
     if (total > 65536)
         total = 65536;
     char *tmp = kmalloc(total ? total : 1);
-    if (!tmp)
+    if (!tmp) {
+        kfree(iov);
         return -ENOMEM;
+    }
     long r;
     if (recv) {
         int err;
         struct socket *s = fd_sock(fd, &err);
         if (!s) {
-            kfree(tmp);
-            return err;
+            r = err;
+            goto out;
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
         struct dgram from;
@@ -847,37 +934,35 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             uint64_t k = iov[i * 2 + 1];
             if (k > got - off)
                 k = got - off;
-            if (!uvm_range_ok(current, iov[i * 2], k)) {
+            if (copy_to_user(iov[i * 2], tmp + off, k)) {
                 r = -EFAULT;
                 break;
             }
-            memcpy((void *)(unsigned long)iov[i * 2], tmp + off, k);
             off += k;
         }
-        if (r >= 0 && m->name && s->domain == AF_UNIX) {
-            if (m->namelen >= 2 && uvm_range_ok(current, m->name, 2))
-                *(uint16_t *)(unsigned long)m->name = AF_UNIX;
+        int named = r >= 0 && m->name;
+        if (named && s->domain == AF_UNIX) {
+            uint16_t family = AF_UNIX;
+            if (m->namelen >= 2)
+                put_user(family, m->name);
             m->namelen = 2;
-        } else if (r >= 0 && m->name && s->domain == AF_NETLINK) {
+        } else if (named && s->domain == AF_NETLINK) {
             uint32_t sa[3] = { AF_NETLINK, 0, 0 };
-            uint32_t k = m->namelen < 12 ? m->namelen : 12;
-            if (uvm_range_ok(current, m->name, k))
-                memcpy((void *)(unsigned long)m->name, sa, k);
+            copy_to_user(m->name, sa, m->namelen < 12 ? m->namelen : 12);
             m->namelen = 12;
-        } else if (r >= 0 && m->name && s->domain == AF_PACKET) {
+        } else if (named && s->domain == AF_PACKET) {
             uint32_t room = m->namelen < 20 ? m->namelen : 20;
-            if (uvm_range_ok(current, m->name, room))
-                m->namelen = packet_name(&from, (void *)(unsigned long)m->name, room);
-        } else if (r >= 0 && m->name) {
-            uint32_t len = m->namelen;
+            uint8_t sa[32];
+            uint32_t full = packet_name(&from, sa, room);
+            if (copy_to_user(m->name, sa, room) == 0)
+                m->namelen = full;
+        } else if (named) {
             struct sockaddr_in_k sa;
             memset(&sa, 0, sizeof sa);
             sa.family = AF_INET;
             sa.port = htons(sport);
             sa.addr = htonl(src);
-            uint32_t k = len < sizeof sa ? len : (uint32_t)sizeof sa;
-            if (uvm_range_ok(current, m->name, k))
-                memcpy((void *)(unsigned long)m->name, &sa, k);
+            copy_to_user(m->name, &sa, m->namelen < sizeof sa ? m->namelen : (uint32_t)sizeof sa);
             m->namelen = sizeof sa;
         }
         uint64_t room = m->controllen;
@@ -887,50 +972,54 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             give_rights(m, m->control ? room : 0, rights, flags);
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
             /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
-            if (room >= 40 && uvm_range_ok(current, m->control, 40)) {
-                uint8_t *c = (uint8_t *)(unsigned long)m->control;
-                memset(c, 0, 40);
-                *(uint64_t *)c = 36;
-                *(int32_t *)(c + 8) = 263;          /* SOL_PACKET */
-                *(int32_t *)(c + 12) = 8;           /* PACKET_AUXDATA */
-                uint32_t *aux = (uint32_t *)(c + 16);
-                aux[0] = 1;                         /* tp_status: TP_STATUS_USER */
-                aux[1] = (uint32_t)r;               /* tp_len */
-                aux[2] = (uint32_t)(r > 0 && (uint64_t)r > total ? total : (uint64_t)r);
-                uint16_t *off = (uint16_t *)(c + 28);
-                off[0] = s->type == SOCK_RAW ? 0 : ETH_HLEN;   /* tp_mac */
-                off[1] = ETH_HLEN;                  /* tp_net */
+            uint8_t c[40];
+            memset(c, 0, sizeof c);
+            uint64_t clen = 36;
+            int32_t level = 263, type = 8;          /* SOL_PACKET, PACKET_AUXDATA */
+            memcpy(c, &clen, 8);
+            memcpy(c + 8, &level, 4);
+            memcpy(c + 12, &type, 4);
+            uint32_t aux[3];
+            aux[0] = 1;                             /* tp_status: TP_STATUS_USER */
+            aux[1] = (uint32_t)r;                   /* tp_len */
+            aux[2] = (uint32_t)(r > 0 && (uint64_t)r > total ? total : (uint64_t)r);
+            memcpy(c + 16, aux, sizeof aux);
+            uint16_t offs[2];
+            offs[0] = s->type == SOCK_RAW ? 0 : ETH_HLEN;  /* tp_mac */
+            offs[1] = ETH_HLEN;                     /* tp_net */
+            memcpy(c + 28, offs, sizeof offs);
+            if (room >= 40 && copy_to_user(m->control, c, sizeof c) == 0)
                 m->controllen = 40;
-            } else {
+            else
                 m->flags |= 0x08;                   /* MSG_CTRUNC */
-            }
         }
+        if (named)
+            put_user(m->namelen, msg + MSGHDR_NAMELEN);
+        put_user(m->controllen, msg + MSGHDR_CONTROLLEN);
+        put_user(m->flags, msg + MSGHDR_FLAGS);
     } else {
         uint64_t off = 0;
         for (uint64_t i = 0; i < m->iovlen && off < total; i++) {
             uint64_t k = iov[i * 2 + 1];
             if (k > total - off)
                 k = total - off;
-            if (!uvm_range_ok(current, iov[i * 2], k)) {
-                kfree(tmp);
-                return -EFAULT;
+            if (copy_from_user(tmp + off, iov[i * 2], k)) {
+                r = -EFAULT;
+                goto out;
             }
-            memcpy(tmp + off, (void *)(unsigned long)iov[i * 2], k);
             off += k;
         }
-        /* sys_sendto takes user pointers; tmp is kernel memory, so go direct */
+        /* tmp is kernel memory, as the protocols' send wants */
         int err;
         struct socket *s = fd_sock(fd, &err);
         if (!s) {
-            kfree(tmp);
-            return err;
+            r = err;
+            goto out;
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
         struct urights *rights = 0;
-        if (s->domain == AF_UNIX && (r = take_rights(m, &rights)) < 0) {
-            kfree(tmp);
-            return r;
-        }
+        if (s->domain == AF_UNIX && (r = take_rights(m, &rights)) < 0)
+            goto out;
         if (s->domain == AF_UNIX) {
             r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
         } else if (s->domain == AF_NETLINK) {
@@ -947,7 +1036,9 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             r = send_to(s, tmp, total, nb, 0, 0, 0);
         }
     }
+out:
     kfree(tmp);
+    kfree(iov);
     return r;
 }
 
@@ -998,8 +1089,8 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
     if (!s)
         return err;
     int32_t v = 0;
-    if (len >= 4 && uvm_range_ok(current, val, 4))
-        v = *(const int32_t *)val;
+    if (len >= 4 && get_user(v, val))
+        return -EFAULT;
     if (level == SOL_SOCKET && opt == SO_ATTACH_FILTER)
         return sock_attach_filter(s, val, len);
     if (level == SOL_SOCKET && opt == SO_DETACH_FILTER) {
@@ -1037,19 +1128,22 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     struct socket *s = fd_sock(fd, &err);
     if (!s)
         return err;
-    if (!uvm_range_ok(current, lenp, 4) || !uvm_range_ok(current, val, 4))
+    uint32_t len;
+    if (get_user(len, lenp))
         return -EFAULT;
     if (level == SOL_SOCKET && opt == SO_PEERCRED) {
-        if (*(uint32_t *)lenp < 12 || !uvm_range_ok(current, val, 12))
+        if (len < 12)
             return -EINVAL;
         if (s->domain != AF_UNIX || !s->peer_pid)
             return -ENOTCONN;
-        int32_t *cred = (int32_t *)val;
+        int32_t cred[3];
         cred[0] = pid_vnr(s->peer_pid);
         cred[1] = (int32_t)s->peer_uid;
         cred[2] = (int32_t)s->peer_gid;
-        *(uint32_t *)lenp = 12;
-        return 0;
+        if (copy_to_user(val, cred, sizeof cred))
+            return -EFAULT;
+        len = 12;
+        return put_user(len, lenp);
     }
     if (level == SOL_SOCKET && opt == SO_PEERPIDFD) {
         /* the peer as a pidfd (as Linux 6.5+). Never "0, success" for an
@@ -1057,17 +1151,22 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
            (zbus) then closes its fd 0 */
         if (s->domain != AF_UNIX || !s->peer_pid)
             return -ENOTCONN;
-        if (*(uint32_t *)lenp < 4)
+        if (len < 4)
             return -EINVAL;
+        /* (looked at before the descriptor is made; written by a copy) */
+        if (!uvm_range_ok(current, val, 4))
+            return -EFAULT;
         int pid = pid_vnr(s->peer_pid);
         if (pid <= 0)
             return -ESRCH;
         long pfd = pidfd_create(pid, 0);
         if (pfd < 0)
             return pfd;
-        *(int32_t *)val = (int32_t)pfd;
-        *(uint32_t *)lenp = 4;
-        return 0;
+        int32_t v = (int32_t)pfd;
+        if (put_user(v, val))
+            return -EFAULT;
+        len = 4;
+        return put_user(len, lenp);
     }
     if (level == SOL_SOCKET && opt == SO_PEERSEC)
         return -ENOPROTOOPT;            /* (no security module: Linux's answer) */
@@ -1090,7 +1189,8 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     } else if (level == SOL_PACKET && opt == PACKET_AUXDATA) {
         v = s->auxdata;
     }
-    *(int32_t *)val = v;
-    *(uint32_t *)lenp = 4;
-    return 0;
+    if (put_user(v, val))
+        return -EFAULT;
+    len = 4;
+    return put_user(len, lenp);
 }

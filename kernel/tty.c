@@ -12,6 +12,7 @@
 #include "ns.h"
 #include "cred.h"
 #include "errno.h"
+#include "uaccess.h"
 #include "console.h"
 #include "kmalloc.h"
 #include "kprintf.h"
@@ -730,13 +731,14 @@ static uint32_t baud(uint32_t code)
 /* TCSETS and TCSETS2 (with the speeds when the code is BOTHER) */
 static long set_termios(struct tty *t, uint64_t req, unsigned long arg, int two)
 {
-    if (!uvm_range_ok(current, arg, sizeof t->tio + (two ? 8 : 0)))
+    struct { struct ktermios tio; uint32_t ispeed, ospeed; } in;    /* (termios2: the speeds after) */
+    if (copy_from_user(&in, arg, sizeof in.tio + (two ? 8 : 0)))
         return -EFAULT;
     int was_canon = t->tio.c_lflag & ICANON;
-    memcpy(&t->tio, (void *)arg, sizeof t->tio);
+    t->tio = in.tio;
     if (two && (t->tio.c_cflag & CBAUD) == BOTHER) {
-        t->ispeed = *(uint32_t *)(arg + sizeof t->tio);
-        t->ospeed = *(uint32_t *)(arg + sizeof t->tio + 4);
+        t->ispeed = in.ispeed;
+        t->ospeed = in.ospeed;
     }
     if (req == TCSETSF || req == TCSETSF2) {
         t->rhead = t->rtail;
@@ -763,39 +765,34 @@ static long vt_ioctl(struct tty *t, uint64_t req, unsigned long arg)
     struct proc *p = current;
     switch (req) {
     case VT_OPENQRY: {                  /* the first console nobody has open (1: /dev/console's) */
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
         int n = 2;
         while (n <= NCONS && cons[n] && cons[n]->opens)
             n++;
-        *(int32_t *)arg = n <= NCONS ? n : -1;
-        return 0;
+        int32_t v = n <= NCONS ? n : -1;
+        return put_user(v, arg);
     }
     case VT_GETSTATE: {                 /* the one shown, and which are open (bits 1..15) */
-        if (!uvm_range_ok(p, arg, 6))
-            return -EFAULT;
-        uint16_t *st = (uint16_t *)arg, open = 0;
+        uint16_t st[3], open = 0;
         for (int n = 1; n <= NCONS && n < 16; n++)
             if (cons[n] && (cons[n]->opens || n == 1))
                 open |= (uint16_t)(1 << n);
         st[0] = (uint16_t)ep_cons[EP_SCREEN];
         st[1] = 0;
         st[2] = open;
-        return 0;
+        return copy_to_user(arg, st, sizeof st);
     }
     case VT_GETMODE:
-        if (!uvm_range_ok(p, arg, sizeof t->vt))
+        return copy_to_user(arg, &t->vt, sizeof t->vt);
+    case VT_SETMODE: {
+        char vt[sizeof t->vt];          /* (mode is its first field) */
+        if (copy_from_user(vt, arg, sizeof vt))
             return -EFAULT;
-        memcpy((void *)arg, &t->vt, sizeof t->vt);
-        return 0;
-    case VT_SETMODE:
-        if (!uvm_range_ok(p, arg, sizeof t->vt))
-            return -EFAULT;
-        memcpy(&t->vt, (void *)arg, sizeof t->vt);
-        if (t->vt.mode != VT_AUTO && t->vt.mode != VT_PROCESS)
-            return -EINVAL;
+        if (vt[0] != VT_AUTO && vt[0] != VT_PROCESS)
+            return -EINVAL;             /* (and kept as it was, as Linux) */
+        memcpy(&t->vt, vt, sizeof vt);
         t->vt_pid = t->vt.mode == VT_PROCESS ? p->tgid : 0;
         return 0;
+    }
     case VT_ACTIVATE:
         return arg == 0 ? -ENXIO : tty_switch((int)arg);
     case VT_WAITACTIVE:
@@ -824,10 +821,7 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     struct proc *p = current;
     switch (req) {
     case TCGETS:
-        if (!uvm_range_ok(p, arg, sizeof t->tio))
-            return -EFAULT;
-        memcpy((void *)arg, &t->tio, sizeof t->tio);
-        return 0;
+        return copy_to_user(arg, &t->tio, sizeof t->tio);
     case TCSETS:
     case TCSETSW:
     case TCSETSF:
@@ -837,16 +831,13 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case TCSETSF2:
         return set_termios(t, req, arg, 1);
     case TCGETS2: {
-        if (!uvm_range_ok(p, arg, sizeof t->tio + 8))
-            return -EFAULT;
-        memcpy((void *)arg, &t->tio, sizeof t->tio);
+        struct { struct ktermios tio; uint32_t ispeed, ospeed; } out;
+        out.tio = t->tio;
         uint32_t code = t->tio.c_cflag & CBAUD;
         uint32_t icode = (t->tio.c_cflag & CIBAUD) >> 16;
-        uint32_t o = code == BOTHER ? t->ospeed : baud(code);
-        uint32_t i = !icode ? o : icode == BOTHER ? t->ispeed : baud(icode);
-        *(uint32_t *)(arg + sizeof t->tio) = i;
-        *(uint32_t *)(arg + sizeof t->tio + 4) = o;
-        return 0;
+        out.ospeed = code == BOTHER ? t->ospeed : baud(code);
+        out.ispeed = !icode ? out.ospeed : icode == BOTHER ? t->ispeed : baud(icode);
+        return copy_to_user(arg, &out, sizeof out.tio + 8);
     }
     case TCFLSH:
         if (arg == 0 || arg == 2) {
@@ -866,10 +857,7 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case KDGETMODE:
         if (!t->cons || master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
-        *(int32_t *)arg = t->graphics;
-        return 0;
+        return put_user(t->graphics, arg);
     case KDSKBMODE:                     /* the keyboard: characters, codes, or nothing (K_OFF) */
         if (!t->cons || master)
             return -ENOTTY;
@@ -880,36 +868,31 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case KDGKBMODE:
         if (!t->cons || master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
-        *(int32_t *)arg = t->kbmode;
-        return 0;
+        return put_user(t->kbmode, arg);
     case KDGKBENT: {                    /* struct kbentry { u8 table, index; u16 value; } */
         if (!t->cons || master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
+        uint8_t e[2];                   /* table, index in; the value out after them */
+        if (copy_from_user(e, arg, 2))
             return -EFAULT;
-        uint8_t *e = (uint8_t *)arg;
-        *(uint16_t *)(e + 2) = keymap_entry(e[0], e[1]);
-        return 0;
+        uint16_t v = keymap_entry(e[0], e[1]);
+        return put_user(v, arg + 2);
     }
     case KDGKBSENT: {                   /* struct kbsentry { u8 func; u8 string[512]; } */
         if (!t->cons || master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 513))
+        uint8_t func;
+        if (get_user(func, arg))
             return -EFAULT;
-        uint8_t *e = (uint8_t *)arg;
-        const char *s = keymap_string(e[0]);
-        memcpy(e + 1, s, strlen(s) + 1);
-        return 0;
+        const char *s = keymap_string(func);
+        return copy_to_user(arg + 1, s, strlen(s) + 1);
     }
-    case KDGKBTYPE:                     /* "is this a console?" (chvt, openvt ask): a 101-key one */
+    case KDGKBTYPE: {                   /* "is this a console?" (chvt, openvt ask): a 101-key one */
         if (!t->cons || master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 1))
-            return -EFAULT;
-        *(uint8_t *)arg = 0x02;         /* KB_101 */
-        return 0;
+        uint8_t kb = 0x02;              /* KB_101 */
+        return put_user(kb, arg);
+    }
     /* virtual terminals: the screen's consoles */
     case VT_OPENQRY:
     case VT_GETSTATE:
@@ -923,51 +906,47 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
             return -ENOTTY;
         return vt_ioctl(t, req, arg);
     case TIOCGWINSZ:
-        if (!uvm_range_ok(p, arg, sizeof t->winsize))
+        return copy_to_user(arg, t->winsize, sizeof t->winsize);
+    case TIOCSWINSZ: {
+        uint16_t ws[4];
+        if (copy_from_user(ws, arg, sizeof ws))
             return -EFAULT;
-        memcpy((void *)arg, t->winsize, sizeof t->winsize);
-        return 0;
-    case TIOCSWINSZ:
-        if (!uvm_range_ok(p, arg, sizeof t->winsize))
-            return -EFAULT;
-        memcpy(t->winsize, (void *)arg, sizeof t->winsize);
+        memcpy(t->winsize, ws, sizeof ws);
         signal_send_group(t->fg_pgrp, SIGWINCH);
         return 0;
-    case TIOCGPGRP:
+    }
+    case TIOCGPGRP: {
         /* as Linux: only of one's controlling terminal (or through a pty's
            master); a shell started on a terminal that is not its own
            (busybox init's children: their own session, no controlling
            terminal) learns from ENOTTY to do without job control */
         if (!master && p->ctty != t)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
-        *(int32_t *)arg = pid_vnr(t->fg_pgrp);
-        return 0;
+        int32_t g = pid_vnr(t->fg_pgrp);
+        return put_user(g, arg);
+    }
     case TIOCSPGRP: {
         if (!master && p->ctty != t)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
+        int32_t want;
+        if (get_user(want, arg))
             return -EFAULT;
-        int g = pid_global(*(int32_t *)arg);
+        int g = pid_global(want);
         if (!g)
             return -ESRCH;              /* (no such group the caller can see) */
         t->fg_pgrp = g;
         return 0;
     }
-    case TIOCGSID:
+    case TIOCGSID: {
         if (!master && p->ctty != t)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
         if (!t->sid)
             return -ENOTTY;
-        *(int32_t *)arg = pid_vnr(t->sid);
-        return 0;
+        int32_t sid = pid_vnr(t->sid);
+        return put_user(sid, arg);
+    }
     case FIONREAD:
     case TIOCOUTQ: {
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
         int32_t n = 0;
         if (req == FIONREAD && master) {
             n = (int32_t)(t->mtail - t->mhead);
@@ -976,8 +955,7 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
                 if (t->ring[i % TTY_RING] != TTY_EOF)
                     n++;
         }
-        *(int32_t *)arg = n;
-        return 0;
+        return put_user(n, arg);
     }
     case TIOCSCTTY:
         /* a session leader takes this terminal as its controlling one */
@@ -994,17 +972,16 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case TIOCGPTN:
         if (!master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
-            return -EFAULT;
-        *(int32_t *)arg = t->index;
-        return 0;
-    case TIOCSPTLCK:
+        return put_user(t->index, arg);
+    case TIOCSPTLCK: {
         if (!master)
             return -ENOTTY;
-        if (!uvm_range_ok(p, arg, 4))
+        int32_t lock;
+        if (get_user(lock, arg))
             return -EFAULT;
-        t->locked = *(int32_t *)arg != 0;
+        t->locked = lock != 0;
         return 0;
+    }
     }
     return -ENOTTY;                     /* (as Linux: not a terminal request) */
 }

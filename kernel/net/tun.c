@@ -14,6 +14,7 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
+#include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../random.h"
 #include "../lib/string.h"
@@ -225,43 +226,38 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg)
     struct tun *t = f->priv;
     switch (req) {
     case TUNSETIFF: {
-        if (!uvm_range_ok(current, arg, sizeof(struct ifreq_k)))
-            return -EFAULT;
         struct ifreq_k r;
-        memcpy(&r, (const void *)arg, sizeof r);
+        if (copy_from_user(&r, arg, sizeof r))
+            return -EFAULT;
         long e = set_iff(t, &r);
-        if (e == 0)
-            memcpy((void *)arg, &r, sizeof r);
-        return e;
+        return e ? e : copy_to_user(arg, &r, sizeof r);
     }
     case TUNGETIFF: {
         if (!t->dev)
             return -EBADFD;
-        if (!uvm_range_ok(current, arg, sizeof(struct ifreq_k)))
-            return -EFAULT;
         struct ifreq_k r;
         memset(&r, 0, sizeof r);
         memcpy(r.name, t->dev->name, 16);
         r.flags = (uint16_t)t->flags;
-        memcpy((void *)arg, &r, sizeof r);
-        return 0;
+        return copy_to_user(arg, &r, sizeof r);
     }
-    case TUNGETFEATURES:
-        if (!uvm_range_ok(current, arg, 4))
-            return -EFAULT;
-        *(uint32_t *)arg = IFF_TUN | IFF_TAP | IFF_NO_PI;
-        return 0;
+    case TUNGETFEATURES: {
+        uint32_t feat = IFF_TUN | IFF_TAP | IFF_NO_PI;
+        return put_user(feat, arg);
+    }
     case TUNSETPERSIST:                 /* off is what there is */
         return arg ? -EINVAL : 0;
     case TUNSETOFFLOAD:                 /* none offered: whole, checksummed frames */
         return arg ? -EINVAL : 0;
-    case TUNSETCARRIER:                 /* the link, as the process behind it knows it */
+    case TUNSETCARRIER: {               /* the link, as the process behind it knows it */
         if (!t->dev)
             return -EBADFD;
-        if (!uvm_range_ok(current, arg, 4))
+        int32_t on;
+        if (get_user(on, arg))
             return -EFAULT;
-        t->dev->nocarrier = *(const int32_t *)arg == 0;
+        t->dev->nocarrier = on == 0;
         return 0;
+    }
     }
     return -ENOTTY;
 }

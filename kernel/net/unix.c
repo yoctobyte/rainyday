@@ -8,6 +8,7 @@
 #include "../fs.h"
 #include "../proc.h"
 #include "../errno.h"
+#include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
 
@@ -162,44 +163,48 @@ void unix_close(struct socket *s)
    name starting with NUL) */
 static int get_name(unsigned long addr, uint64_t len, char *name, uint32_t *nlen)
 {
-    if (len < 2 || len > sizeof(struct sockaddr_un_k) || !uvm_range_ok(current, addr, len))
+    struct sockaddr_un_k sa;
+    if (len < 2 || len > sizeof sa)
         return -EINVAL;
-    const struct sockaddr_un_k *sa = (const struct sockaddr_un_k *)addr;
-    if (sa->family != AF_UNIX)
+    if (copy_from_user(&sa, addr, len))
+        return -EFAULT;
+    if (sa.family != AF_UNIX)
         return -EAFNOSUPPORT;
     uint32_t n = (uint32_t)len - 2;
     if (n == 0)
         return -EINVAL;
-    if (sa->path[0]) {                  /* a path: up to its NUL */
+    if (sa.path[0]) {                   /* a path: up to its NUL */
         uint32_t k = 0;
-        while (k < n && sa->path[k])
+        while (k < n && sa.path[k])
             k++;
         n = k;
     }
-    memcpy(name, sa->path, n);
+    memcpy(name, sa.path, n);
     name[n] = 0;
     *nlen = n;
     return 0;
 }
 
+/* (the name is taken before the user's memory is touched: a copy may
+   sleep, and a peer's name go with it) */
 static int put_name(unsigned long addr, unsigned long lenp, const char *name, uint32_t nlen)
 {
     if (!addr)
         return 0;
-    if (!uvm_range_ok(current, lenp, 4))
-        return -EFAULT;
-    uint32_t len = *(uint32_t *)lenp;
     struct sockaddr_un_k sa;
     memset(&sa, 0, sizeof sa);
     sa.family = AF_UNIX;
     memcpy(sa.path, name, nlen);
     uint32_t full = 2 + nlen + (nlen && name[0] ? 1 : 0);
-    uint32_t k = len < full ? len : full;
-    if (!uvm_range_ok(current, addr, k))
+    uint32_t len;
+    if (get_user(len, lenp))
         return -EFAULT;
-    memcpy((void *)addr, &sa, k);
-    *(uint32_t *)lenp = full;
-    return 0;
+    uint32_t k = len < full ? len : full;
+    if (k > sizeof sa)
+        k = sizeof sa;                  /* (a 108-byte path has no room for its NUL) */
+    if (copy_to_user(addr, &sa, k))
+        return -EFAULT;
+    return put_user(full, lenp);
 }
 
 static struct socket *find_name(const char *name, uint32_t nlen, int *err)

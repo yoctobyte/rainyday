@@ -11,6 +11,7 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
+#include "../uaccess.h"
 #include "../kprintf.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
@@ -607,68 +608,70 @@ static void put_in(struct sockaddr_in_k *sa, uint32_t ip)
 long net_ioctl(uint64_t req, unsigned long arg)
 {
     if (req == SIOCGIFCONF) {
-        struct { int32_t len, pad; uint64_t buf; } *c = (void *)arg;
-        if (!uvm_range_ok(current, arg, 16))
+        struct { int32_t len, pad; uint64_t buf; } c;
+        if (copy_from_user(&c, arg, sizeof c))
             return -EFAULT;
         int n = netif.lo_addr ? 1 : 0;
         for (int i = 0; i < NETDEV_MAX; i++)
             n += netdevs[i].used && netdevs[i].ip;
-        if (!c->buf) {
-            c->len = n * (int32_t)sizeof(struct ifreq_k);
-            return 0;
+        if (!c.buf) {
+            c.len = n * (int32_t)sizeof(struct ifreq_k);
+            return put_user(c.len, arg);
         }
-        int fit = c->len / (int)sizeof(struct ifreq_k);
+        int fit = c.len / (int)sizeof(struct ifreq_k);
         if (fit > n)
             fit = n;
-        if (!uvm_range_ok(current, c->buf, (uint64_t)fit * sizeof(struct ifreq_k)))
-            return -EFAULT;
-        struct ifreq_k *r = (struct ifreq_k *)(unsigned long)c->buf;
+        if (fit < 0)
+            return -EFAULT;             /* (as the range check of a negative length was) */
+        struct ifreq_k r[NETDEV_MAX + 1];   /* (made here, copied out whole) */
+        memset(r, 0, sizeof r);
         int k = 0;                      /* the interfaces with an address */
         if (netif.lo_addr && k < fit) {
-            memset(&r[k], 0, sizeof r[k]);
             memcpy(r[k].name, "lo", 3);
             put_in(&r[k].u.addr, IP4(127, 0, 0, 1));
             k++;
         }
         for (int i = 0; i < NETDEV_MAX && k < fit; i++)
             if (netdevs[i].used && netdevs[i].ip) {
-                memset(&r[k], 0, sizeof r[k]);
                 memcpy(r[k].name, netdevs[i].name, strlen(netdevs[i].name) + 1);
                 put_in(&r[k].u.addr, netdevs[i].ip);
                 k++;
             }
-        c->len = fit * (int32_t)sizeof(struct ifreq_k);
-        return 0;
+        if (copy_to_user(c.buf, r, (uint64_t)fit * sizeof r[0]))
+            return -EFAULT;
+        c.len = fit * (int32_t)sizeof(struct ifreq_k);
+        return put_user(c.len, arg);
     }
     if (req == SIOCADDRT || req == SIOCDELRT) {
-        if (!uvm_range_ok(current, arg, sizeof(struct rtentry_k)))
+        struct rtentry_k rt;
+        if (copy_from_user(&rt, arg, sizeof rt))
             return -EFAULT;
         if (!capable(CAP_NET_ADMIN))
             return -EPERM;
-        struct rtentry_k *rt = (struct rtentry_k *)arg;
-        if (rt->dst.addr != 0)
+        if (rt.dst.addr != 0)
             return 0;                   /* only the default route is kept */
         if (req == SIOCDELRT) {
             netif.gw = 0;
             netif.gw_index = 0;
             return 0;
         }
-        return set_gateway(ntohl(rt->gateway.addr), 0);
+        return set_gateway(ntohl(rt.gateway.addr), 0);
     }
-    if (!uvm_range_ok(current, arg, sizeof(struct ifreq_k)))
+    /* the request copied in; a query's answer copied out whole at the end */
+    struct ifreq_k r;
+    if (copy_from_user(&r, arg, sizeof r))
         return -EFAULT;
-    struct ifreq_k *r = (struct ifreq_k *)arg;
     if (req == SIOCGIFNAME) {
-        int idx = r->u.ivalue;
+        int idx = r.u.ivalue;
         struct netdev *nd = netdev_by_index(idx);
         if (idx != LO_INDEX && !nd)
             return -ENODEV;
         const char *nm = idx == LO_INDEX ? "lo" : nd->name;
-        memcpy(r->name, nm, strlen(nm) + 1);
-        return 0;
+        memcpy(r.name, nm, strlen(nm) + 1);
+        return copy_to_user(arg, &r, sizeof r);
     }
-    r->name[15] = 0;
-    int idx = if_index(r->name);
+    r.name[15] = 0;
+    int idx = if_index(r.name);
     if (!idx)
         return -ENODEV;
     int lo = idx == LO_INDEX;
@@ -680,35 +683,39 @@ long net_ioctl(uint64_t req, unsigned long arg)
         if (!capable(CAP_NET_ADMIN))
             return -EPERM;
         char want[16];
-        memcpy(want, r->u.raw, 15);     /* ifr_newname */
+        memcpy(want, r.u.raw, 15);      /* ifr_newname */
         want[15] = 0;
         return rename_dev(idx, want);
     }
     case SIOCGIFFLAGS:
-        r->u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
-                                  : DEV_IFF(d) | (d->up ? IFF_UP : 0) |
-                                    (d->up && !d->nocarrier ? IFF_RUNNING : 0));
-        return 0;
-    case SIOCGIFADDR:    put_in(&r->u.addr, ip); return ip ? 0 : -EADDRNOTAVAIL;
-    case SIOCGIFNETMASK: put_in(&r->u.addr, mask); return 0;
-    case SIOCGIFBRDADDR: put_in(&r->u.addr, lo ? 0 : ip | ~mask); return 0;
-    case SIOCGIFMTU:     r->u.ivalue = lo ? 65536 : ETH_MTU; return 0;
-    case SIOCGIFINDEX:   r->u.ivalue = idx; return 0;
-    case SIOCGIFMETRIC:  r->u.ivalue = 0; return 0;
-    case SIOCGIFTXQLEN:  r->u.ivalue = 1000; return 0;
-    case SIOCGIFMAP:     memset(r->u.raw, 0, sizeof r->u.raw); return 0;
+        r.u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
+                                 : DEV_IFF(d) | (d->up ? IFF_UP : 0) |
+                                   (d->up && !d->nocarrier ? IFF_RUNNING : 0));
+        break;
+    case SIOCGIFADDR:
+        if (!ip)
+            return -EADDRNOTAVAIL;
+        put_in(&r.u.addr, ip);
+        break;
+    case SIOCGIFNETMASK: put_in(&r.u.addr, mask); break;
+    case SIOCGIFBRDADDR: put_in(&r.u.addr, lo ? 0 : ip | ~mask); break;
+    case SIOCGIFMTU:     r.u.ivalue = lo ? 65536 : ETH_MTU; break;
+    case SIOCGIFINDEX:   r.u.ivalue = idx; break;
+    case SIOCGIFMETRIC:  r.u.ivalue = 0; break;
+    case SIOCGIFTXQLEN:  r.u.ivalue = 1000; break;
+    case SIOCGIFMAP:     memset(r.u.raw, 0, sizeof r.u.raw); break;
     case SIOCSIFHWADDR:
         if (!capable(CAP_NET_ADMIN))
             return -EPERM;
-        if (!lo && !d->l3 && r->u.hw.family != ARPHRD_ETHER)
+        if (!lo && !d->l3 && r.u.hw.family != ARPHRD_ETHER)
             return -EINVAL;
-        return set_mac(idx, r->u.hw.data);
+        return set_mac(idx, r.u.hw.data);
     case SIOCGIFHWADDR:
-        memset(&r->u.hw, 0, sizeof r->u.hw);
-        r->u.hw.family = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;
+        memset(&r.u.hw, 0, sizeof r.u.hw);
+        r.u.hw.family = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;
         if (!lo && !d->l3)
-            memcpy(r->u.hw.data, d->mac, 6);
-        return 0;
+            memcpy(r.u.hw.data, d->mac, 6);
+        break;
     case SIOCSIFFLAGS:
     case SIOCSIFADDR:
     case SIOCSIFNETMASK:
@@ -717,20 +724,22 @@ long net_ioctl(uint64_t req, unsigned long arg)
             return -EPERM;
         if (lo) {
             if (req == SIOCSIFFLAGS)
-                lo_set_up(r->u.flags & IFF_UP);
+                lo_set_up(r.u.flags & IFF_UP);
             else if (req == SIOCSIFADDR)
-                netif.lo_addr = ntohl(r->u.addr.addr) == IP4(127, 0, 0, 1);
+                netif.lo_addr = ntohl(r.u.addr.addr) == IP4(127, 0, 0, 1);
             return 0;
         }
         if (req == SIOCSIFFLAGS)
-            d->up = (r->u.flags & IFF_UP) != 0;
+            d->up = (r.u.flags & IFF_UP) != 0;
         else if (req == SIOCSIFADDR)
-            d->ip = ntohl(r->u.addr.addr);
+            d->ip = ntohl(r.u.addr.addr);
         else if (req == SIOCSIFNETMASK)
-            d->mask = ntohl(r->u.addr.addr);
+            d->mask = ntohl(r.u.addr.addr);
         return 0;
+    default:
+        return -ENOTTY;
     }
-    return -ENOTTY;
+    return copy_to_user(arg, &r, sizeof r);
 }
 
 /* ---- /proc/net ---- */

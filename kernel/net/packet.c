@@ -25,6 +25,7 @@
 #include "../cred.h"
 #include "../bpf.h"
 #include "../errno.h"
+#include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
 
@@ -99,18 +100,21 @@ static int pkt_load(const void *ctx, uint32_t k, int size, uint32_t *out)
 /* SO_ATTACH_FILTER: struct sock_fprog { unsigned short len; struct sock_filter *filter; } */
 long sock_attach_filter(struct socket *s, unsigned long val, uint64_t len)
 {
-    if (len < 2 * UWORD || !uvm_range_ok(current, val, 2 * UWORD))
+    uint8_t fprog[2 * UWORD];
+    if (len < 2 * UWORD || copy_from_user(fprog, val, sizeof fprog))
         return -EFAULT;
-    uint16_t n = *(const uint16_t *)val;
-    uint64_t prog = get_word((const char *)val + UWORD);    /* (word-aligned after the short) */
+    uint16_t n;
+    memcpy(&n, fprog, 2);
+    uint64_t prog = get_word(fprog + UWORD);    /* (word-aligned after the short) */
     if (n < 1 || n > BPF_MAXINSNS)
         return -EINVAL;
-    if (!uvm_range_ok(current, prog, (uint64_t)n * sizeof(struct sock_filter_k)))
-        return -EFAULT;
     struct sock_filter_k *f = kmalloc((size_t)n * sizeof *f);
     if (!f)
         return -ENOMEM;
-    memcpy(f, (const void *)(unsigned long)prog, (size_t)n * sizeof *f);
+    if (copy_from_user(f, prog, (uint64_t)n * sizeof *f)) {
+        kfree(f);
+        return -EFAULT;
+    }
     int r = bpf_check(f, n);
     if (r < 0) {
         kfree(f);
@@ -156,16 +160,19 @@ struct socket *packet_socket(int type, int proto, int *err)
 
 long packet_bind(struct socket *s, unsigned long addr, uint64_t len)
 {
-    if (len < 12 || !uvm_range_ok(current, addr, len < sizeof(struct sockaddr_ll_k) ? len : sizeof(struct sockaddr_ll_k)))
+    struct sockaddr_ll_k sa;
+    if (len < 12)
         return -EINVAL;
-    const struct sockaddr_ll_k *sa = (const struct sockaddr_ll_k *)addr;
-    if (sa->family != AF_PACKET)
+    memset(&sa, 0, sizeof sa);
+    if (copy_from_user(&sa, addr, len < sizeof sa ? len : sizeof sa))
+        return -EFAULT;
+    if (sa.family != AF_PACKET)
         return -EINVAL;
-    if (sa->ifindex && sa->ifindex != IFINDEX_LO && !netdev_by_index(sa->ifindex))
+    if (sa.ifindex && sa.ifindex != IFINDEX_LO && !netdev_by_index(sa.ifindex))
         return -ENODEV;
-    s->ifindex = sa->ifindex;
-    if (sa->protocol)
-        s->proto = ntohs(sa->protocol);
+    s->ifindex = sa.ifindex;
+    if (sa.protocol)
+        s->proto = ntohs(sa.protocol);
     return 0;
 }
 
@@ -193,18 +200,18 @@ uint32_t packet_name(const struct dgram *d, void *out, uint32_t room)
 
 long packet_getname(struct socket *s, unsigned long addr, unsigned long lenp)
 {
-    if (!uvm_range_ok(current, lenp, 4))
+    uint32_t len;
+    if (get_user(len, lenp))
         return -EFAULT;
     struct sockaddr_ll_k sa;
     static const uint8_t none[6];
     struct netdev *d = netdev_by_index(s->ifindex);
     put_ll(&sa, (uint16_t)s->proto, s->ifindex, 0, d ? d->mac : none);
-    uint32_t k = *(uint32_t *)lenp < sizeof sa ? *(uint32_t *)lenp : (uint32_t)sizeof sa;
-    if (!uvm_range_ok(current, addr, k))
+    uint32_t k = len < sizeof sa ? len : (uint32_t)sizeof sa;
+    if (copy_to_user(addr, &sa, k))
         return -EFAULT;
-    memcpy((void *)addr, &sa, k);
-    *(uint32_t *)lenp = 18;
-    return 0;
+    len = 18;
+    return put_user(len, lenp);
 }
 
 /* a frame on interface d, received or (outgoing) sent */
@@ -253,10 +260,11 @@ long packet_send(struct socket *s, const char *buf, uint64_t n, unsigned long ad
     const uint8_t *dst = 0;
     struct sockaddr_ll_k sa;
     if (addr) {
-        if (alen < 12 || !uvm_range_ok(current, addr, alen < sizeof sa ? alen : sizeof sa))
+        if (alen < 12)
             return -EINVAL;
         memset(&sa, 0, sizeof sa);
-        memcpy(&sa, (const void *)addr, alen < sizeof sa ? alen : sizeof sa);
+        if (copy_from_user(&sa, addr, alen < sizeof sa ? alen : sizeof sa))
+            return -EFAULT;
         if (sa.family != AF_PACKET)
             return -EINVAL;
         if (sa.ifindex)
