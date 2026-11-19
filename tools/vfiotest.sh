@@ -9,6 +9,9 @@
 #   DRIVERS=build-pxx  (with LIB=1) the library test as pxx built it
 #   CMDLINE=.. more for the kernel's command line (e.g. trace=vfiodev_test)
 #   KEEP=1     keep the work directory (console log in it)
+# Also the gate's placement rule for BARs (ticket 0034), through its test
+# hook vfio.check_bar=: RAM, the interrupt window, another device's BAR and
+# (q35) the PCIe configuration window refused; a free address allowed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=${2:-$HOME/rainyday-payload/busybox}
@@ -32,8 +35,13 @@ machine=()
 timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device nvme,drive=g,serial=gate1 \
-  -append "vfio-pci.ids=1b36:0010 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
+  -append "vfio-pci.ids=1b36:0010 vfio.check_bar=1000000,fee00000,bar,b0000000,e0000000 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
 grep -aE 'vfio|iommu|refused|VFIO-DONE|panic|trap' "$work/console"
 want=1; [[ -n ${LIB:-} ]] && want=2
+ecam=allowed; [[ -n ${IOMMU:-} ]] && ecam=refused        # (q35's ECAM at 0xb0000000; i440fx has none)
+place=$(grep -aoE 'check_bar 0x[0-9a-f]+: [a-z]+' "$work/console" | awk '{print $3}' | tr '\n' ' ')
+if [[ $place != "refused refused refused $ecam allowed " ]]; then
+  echo "vfiotest: FAIL BAR placement: $place (want refused refused refused $ecam allowed)"; exit 1
+fi
 ok=$(grep -acE '^(vfiotest|vfiodev_test): ok' "$work/console")
 if [[ $ok == "$want" ]]; then echo "vfiotest: PASS"; else echo "vfiotest: FAIL ($ok/$want ok)"; exit 1; fi

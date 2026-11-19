@@ -23,7 +23,17 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
         if (vm_entry(p->mm->pml4, va) & PTE_P)
             return 0;
         uint64_t f = PTE_U | PTE_NX | PTE_PCD | PTE_PWT | ((v->prot & PROT_WRITE) ? PTE_W : 0);
-        return vm_map(p->mm->pml4, va, v->off + (va - v->start), f) < 0 ? -1 : 0;
+        uint64_t pa = v->off + (va - v->start);
+        /* a reference, as for any page: the unmap frees one. Device memory
+           has no count (frame_ref, frame_free: nothing); RAM behind such a
+           region (a framebuffer in RAM) must not lose one it never gave
+           (ticket 0034) */
+        frame_ref(pa);
+        if (vm_map(p->mm->pml4, va, pa, f) < 0) {
+            frame_free(pa);
+            return -1;
+        }
+        return 0;
     }
     uint64_t e = vm_entry(p->mm->pml4, va);
     if (e & PTE_P) {

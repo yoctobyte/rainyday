@@ -34,7 +34,12 @@
    in memory that is no longer its driver's (the firmware's at boot, a
    killed driver's freed pages after), and bus mastering off alone does
    not stop every one (QEMU's EHCI goes on writing). A line interrupt (INTx) is masked when it comes,
-   as on Linux, and the driver unmasks it (VFIO_IRQ_SET_ACTION_UNMASK). */
+   as on Linux, and the driver unmasks it (VFIO_IRQ_SET_ACTION_UNMASK).
+   A memory BAR is offered only where nothing else is: not over memory in
+   the boot map (RAM, ACPI, reserved: PCIe configuration space), the CPU's
+   own window (0xFEC00000-0xFEFFFFFF: APICs, the interrupt window), or
+   another device's BAR; and mmap'able only where its pages hold nothing
+   else (a BAR smaller than a page shares one). */
 #include <stdint.h>
 #include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
 #include "vfio.h"
@@ -52,6 +57,7 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../multiboot.h"
 
 #define NGATE   8                       /* devices */
 #define MAXVEC  32                      /* interrupts a device may ask for */
@@ -90,6 +96,7 @@ struct gate {
     uint32_t vbar[6], vbar_mask[6], vbar_flags[6];
     volatile uint8_t *hc_regs;          /* (a USB host controller's, for quiesce) */
     int bar_io[6];
+    int bar_mmap[6];                    /* mmap offered: page-aligned, alone in its pages (0034) */
     volatile uint8_t *bar_k[6];         /* the kernel's mapping, made when first used */
     int msi_cap, msix_cap, msix_n;      /* (msix_n 0: no MSI-X offered; its registers still kept) */
     int msix_bar;                       /* the BAR the table and the PBA are in */
@@ -172,6 +179,118 @@ static void msix_check(struct gate *g)
     g->msix_hi[1] = p + pn;
 }
 
+/* ---- where a BAR may be (ticket 0034) ---- */
+
+static int overlaps(uint64_t a, uint64_t alen, uint64_t b, uint64_t blen)
+{
+    return a < b + blen && b < a + alen;
+}
+
+/* [pa, pa + len) clashes with memory, the CPU's own window, or a BAR of
+   any PCI function but (self, bar): its other BARs' bases are read from
+   configuration space (sizing a device in use would move it), the gate's
+   own with their sizes */
+static int clash(uint64_t pa, uint64_t len, const struct gate *self, int bar)
+{
+    if (!pa || pa + len < pa || pa < 0x100000)
+        return 1;                       /* (nothing, wrapping, or the first MiB: firmware's) */
+    for (int i = 0; i < boot.nmmap; i++)    /* RAM, ACPI, reserved (configuration space: ECAM) */
+        if (overlaps(pa, len, boot.mmap[i].addr, boot.mmap[i].len))
+            return 1;
+#ifdef __x86_64__
+    if (overlaps(pa, len, 0xFEC00000u, 0x400000u))
+        return 1;                       /* I/O APICs, HPET, the IOMMU, local APICs, the interrupt window */
+#endif
+    struct pci_dev d;
+    for (int n = 0; pci_nth(n, &d) == 0; n++) {
+        int same = self && d.bus == self->pci.bus && d.dev == self->pci.dev && d.fn == self->pci.fn;
+        int nbars = (pci_read32(&d, 0x0C) >> 16 & 0x7F) == 1 ? 2 : 6;   /* (a bridge: two) */
+        for (int j = 0; j < nbars; j++) {
+            uint32_t raw = pci_bar(&d, j);
+            if (raw & 1)
+                continue;
+            uint64_t base = pci_bar_addr(&d, j);
+            int wide = (raw & 6) == 4;
+            if (!(same && j == bar) && base) {
+                uint64_t size = 1;      /* (its base, at least) */
+                for (int k = 0; k < ngates; k++)
+                    if (gates[k].pci.bus == d.bus && gates[k].pci.dev == d.dev && gates[k].pci.fn == d.fn)
+                        size = gates[k].bar_size[j] ? gates[k].bar_size[j] : 1;
+                if (same)
+                    size = self->bar_size[j] ? self->bar_size[j] : 1;
+                if (overlaps(pa, len, base, size))
+                    return 1;
+            }
+            if (wide)
+                j++;
+        }
+    }
+    return 0;
+}
+
+/* vfio.check_bar=ADDR,...: a test of the placement rule (QEMU's firmware
+   never puts a BAR over RAM). Each address (hex; "bar": the first gated
+   device's BAR 0, as if another device's) is judged as a page-sized BAR
+   and the verdict logged; nothing is ever mapped there. */
+#define NCHECK 8
+static uint64_t check_at[NCHECK];
+static int ncheck;
+
+int vfio_check_bar_param(const char *s)
+{
+    while (*s && ncheck < NCHECK) {
+        uint64_t v = 0;
+        if (s[0] == 'b' && s[1] == 'a' && s[2] == 'r') {
+            v = ~0ULL;
+            s += 3;
+        } else {
+            if (s[0] == '0' && s[1] == 'x')
+                s += 2;
+            for (; *s && *s != ','; s++) {
+                int c = *s, x = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+                if (x < 0)
+                    return -1;
+                v = v << 4 | (uint64_t)x;
+            }
+        }
+        if (*s && *s != ',')
+            return -1;
+        check_at[ncheck++] = v;
+        if (*s)
+            s++;
+    }
+    return 0;
+}
+
+static void check_bars(void)
+{
+    for (int i = 0; i < ncheck; i++) {
+        uint64_t pa = check_at[i] == ~0ULL ? (ngates ? gates[0].bar_pa[0] : 0) : check_at[i];
+        kprintf("rainyday: vfio: check_bar %p: %s\n", (void *)pa,
+                clash(pa, PAGE_SIZE, 0, -1) ? "refused" : "allowed");
+    }
+}
+
+/* each memory BAR placed where only it is, or not offered; mmap only where
+   its pages hold nothing else (a BAR smaller than a page shares one) */
+static void bars_check(struct gate *g)
+{
+    for (int i = 0; i < 6; i++) {
+        if (!g->bar_size[i] || g->bar_io[i])
+            continue;
+        uint64_t pa = g->bar_pa[i], size = g->bar_size[i];
+        if (clash(pa, size, g, i)) {
+            kprintf("rainyday: vfio: %s: BAR %d at %p (%lu bytes) is not where a device may be: not offered\n",
+                    g->name, i, (void *)pa, (unsigned long)size);
+            g->bar_size[i] = 0;
+            g->bar_pa[i] = 0;
+            continue;
+        }
+        uint64_t lo = PAGE_ROUND_DOWN(pa), hi = PAGE_ROUND_UP(pa + size);
+        g->bar_mmap[i] = !(pa & (PAGE_SIZE - 1)) && (hi - lo == size || !clash(lo, hi - lo, g, i));
+    }
+}
+
 /* the virtual BARs as the device's are (each new owner starts there) */
 static void vbar_reset(struct gate *g)
 {
@@ -199,6 +318,7 @@ static void gate_add(const struct pci_dev *dp)
             if (!g->bar_io[i] && (bar & 6) == 4)
                 i++;                    /* (its upper half) */
         }
+        bars_check(g);
         for (int i = 0; i < 6; i++) {
             uint32_t bar = pci_bar(&d, i);
             if (!g->bar_size[i])
@@ -237,6 +357,7 @@ void vfio_init(void)
     mmu = iommu_present();
     while (ngates < NGATE && pci_find_reserved(ngates, &d) == 0)
         gate_add(&d);
+    check_bars();
 }
 
 /* /dev/vfio and /dev/vfio/vfio (once), and gate i's group: /dev/vfio/N,
@@ -739,7 +860,7 @@ long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
     struct gate *g = f->priv;
     int i = (int)(off >> SHIFT);
     uint64_t o = off & ((1ULL << SHIFT) - 1);
-    if (!bar_index(g, i) || g->bar_io[i] || (o & (PAGE_SIZE - 1)) || (g->bar_pa[i] & (PAGE_SIZE - 1)))
+    if (!bar_index(g, i) || !g->bar_mmap[i] || (o & (PAGE_SIZE - 1)))
         return -EINVAL;
     if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o)
         return -EINVAL;
@@ -779,7 +900,7 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (bar_index(g, i)) {
             u->size = g->bar_size[i];
             u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE |
-                       (!g->bar_io[i] && !(g->bar_pa[i] & (PAGE_SIZE - 1)) ? VFIO_REGION_INFO_FLAG_MMAP : 0);
+                       (g->bar_mmap[i] ? VFIO_REGION_INFO_FLAG_MMAP : 0);
         } else if (i == IDX_CONFIG) {
             u->size = 256;
             u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;

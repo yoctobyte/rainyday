@@ -110,6 +110,9 @@ static void parse_cmdline(char *s)
         } else if (memcmp(w, "vfio.enable_unsafe_noiommu_mode=", 32) == 0) {
             if (vfio_noiommu_param(w + 32) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);
+        } else if (memcmp(w, "vfio.check_bar=", 15) == 0) {
+            if (vfio_check_bar_param(w + 15) < 0)
+                kprintf("rainyday: cannot use '%s'\n", w);
         } else if (memcmp(w, "intel_iommu=", 12) == 0) {
             if (iommu_param(w + 12) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);
