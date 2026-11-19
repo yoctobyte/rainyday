@@ -497,11 +497,18 @@ int iommu_irq_ioapic(int ioapic_id, uint32_t *lo, uint32_t *hi)
     for (int i = 0; i < nioapic_sid; i++)
         if (ioapic_ids[i] == ioapic_id)
             sid = ioapic_sids[i];
+    if (sid < 0)
+        return -1;                      /* (not remapped: iommu_irq_init knew them all) */
     irte_set(vec, *hi >> 24, (*lo >> 15) & 1, sid);
     /* remappable: format bit 48, handle in 63:49 (and 11); the vector stays for EOIs */
     *hi = 1u << 16 | (uint32_t)vec << 17;
     *lo &= 0xFF | 1u << 13 | 1u << 15 | 1u << 16;
     return 0;
+}
+
+int iommu_irq_remapped(void)
+{
+    return ir;
 }
 
 void iommu_irq_init(void)
@@ -511,6 +518,18 @@ void iommu_irq_init(void)
     for (int i = 0; i < nunits; i++)
         if (!(units[i].ecap & (1 << 3)) || !(units[i].ecap & (1 << 1)))
             return;                     /* (IR and QI, every unit) */
+    /* every I/O APIC named in the DMAR, or no remapping: an entry for one
+       it does not name could not check its source, and any device could
+       raise that line (as Linux: remapping off; ticket 0033) */
+    for (int n = 0; n < acpi.nioapic; n++) {
+        int known = 0;
+        for (int i = 0; i < nioapic_sid; i++)
+            known |= ioapic_ids[i] == acpi.ioapic_id[n];
+        if (!known) {
+            kprintf("rainyday: iommu: I/O APIC %d not in the DMAR: interrupt remapping left off\n", acpi.ioapic_id[n]);
+            return;
+        }
+    }
     if (!(irt = frame_alloc()) || !(wait_frame = frame_alloc()))
         return;
     for (int i = 0; i < nunits; i++) {

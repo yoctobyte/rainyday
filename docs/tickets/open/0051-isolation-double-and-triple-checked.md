@@ -42,3 +42,4 @@ is checked how, and what is not.
 
 - 2026-11-18: opened.
 - 2026-11-19: Owner, 2026-11-19: no formal proof wanted (that was a question); the work is tightening: the model, invariants, contracts where cheap, fuzzing. Moving subsystems to user space is an option, not the plan (performance): 0057.
+- 2026-11-19: Correction (owner, 2026-11-19): ext moves to user space (the plan), the in-kernel ext kept as an option: 0057.

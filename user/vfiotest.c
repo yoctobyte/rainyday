@@ -7,9 +7,12 @@
    checks the pattern the host wrote there ("RAINYDAY-VFIO-TEST"), gives the
    device back and checks that it was reset. Also: a user who does not own
    the group's node is refused, an owner without CAP_SYS_RAWIO is refused,
-   and a second opener is refused.
+   and a second opener is refused. The MSI-X table is the kernel's: pread
+   gives all ones there, and a pwrite to it is dropped (ticket 0033).
    With an IOMMU (/dev/vfio/N): type1, ordinary memory mapped with
-   VFIO_IOMMU_MAP_DMA, any owner may open it, and the device is pointed at
+   VFIO_IOMMU_MAP_DMA; any owner may open it only with interrupt remapping
+   as well (without, its device could raise any interrupt: CAP_SYS_RAWIO,
+   ticket 0033); and the device is pointed at
    a page mapped only for reading and at an address nothing is mapped at:
    the page stays as it was (and the kernel logs both blocked writes).
    With interrupt remapping too: the device writes a remappable interrupt
@@ -67,6 +70,14 @@ static int find_group(void)
     return -1;
 }
 
+/* the kernel said interrupt remapping is on */
+static int remapped(void)
+{
+    static char log[1 << 20];
+    int n = klogctl(3, log, sizeof log - 1);    /* SYSLOG_ACTION_READ_ALL */
+    return n > 0 && (log[n] = 0, strstr(log, "interrupt remapping on") != 0);
+}
+
 /* opened by uid 1000 in a child: the error it got */
 static int open_as_user(int chown_first)
 {
@@ -88,8 +99,44 @@ static int open_as_user(int chown_first)
 
 /* ---- the device ---- */
 
-static int container, group, dev;
 static volatile uint8_t *bar;
+
+/* BAR 0's MSI-X table (QEMU's NVMe has it there): pread all ones, a pwrite
+   dropped (the mapped BAR shows the entry as it was) */
+static void msix_kept(int dev, uint64_t cfg_off, uint64_t bar_off)
+{
+    uint8_t c[256];
+    if (pread(dev, c, 256, (off_t)cfg_off) != 256)
+        return;
+    int at = c[0x34];
+    for (int i = 0; at && i < 48 && c[at] != 0x11; i++)
+        at = c[at + 1];
+    if (!at || c[at] != 0x11) {
+        printf("vfiotest: (no MSI-X: its table not checked)\n");
+        return;
+    }
+    uint32_t tbl;
+    memcpy(&tbl, c + at + 4, 4);
+    if (tbl & 7)
+        return;                         /* (not in BAR 0) */
+    uint64_t o = bar_off + (tbl & ~7u);
+    uint8_t e[16], ones[16], before[16], after[16];
+    memset(ones, 0xFF, 16);
+    memcpy(before, (const void *)(bar + (tbl & ~7u)), 16);
+    if (pread(dev, e, 16, (off_t)o) != 16 || memcmp(e, ones, 16)) {
+        printf("vfiotest: FAIL the MSI-X table read through the region\n");
+        fails++;
+    }
+    uint8_t forged[16] = { 0x00, 0x00, 0xE0, 0xFE, 0, 0, 0, 0, 0x21, 0, 0, 0, 0, 0, 0, 0 };
+    pwrite(dev, forged, 16, (off_t)o);
+    memcpy(after, (const void *)(bar + (tbl & ~7u)), 16);
+    if (memcmp(before, after, 16)) {
+        printf("vfiotest: FAIL the MSI-X table written through the region\n");
+        fails++;
+    }
+}
+
+static int container, group, dev;
 static uint8_t *mem;                    /* 2 MiB: without an IOMMU, physically contiguous */
 static uint64_t mem_pa;                 /* its bus address: physical, or where MAP_DMA put it */
 #define IOVA 0x100000
@@ -243,10 +290,11 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(open_as_user(0) == EACCES, "uid 1000 opened root's group (%d)", open_as_user(0));
-    if (type1)                          /* the IOMMU confines it: any owner */
-        CHECK(open_as_user(1) == 0, "an owner without CAP_SYS_RAWIO refused (IOMMU)");
+    if (type1 && remapped())            /* DMA and interrupts confined: any owner */
+        CHECK(open_as_user(1) == 0, "an owner without CAP_SYS_RAWIO refused (IOMMU, remapping)");
     else
-        CHECK(open_as_user(1) == EPERM, "an owner without CAP_SYS_RAWIO opened it");
+        CHECK(open_as_user(1) == EPERM, "an owner without CAP_SYS_RAWIO opened it (%s)",
+              type1 ? "IOMMU, no remapping" : "no IOMMU");
 
     char name[16] = "";
     dev = open_device(name);
@@ -286,6 +334,7 @@ int main(int argc, char **argv)
     bar = mmap(0, b0.size, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
     if (bar == MAP_FAILED)
         DIE("mmap BAR 0: %s", strerror(errno));
+    msix_kept(dev, cfg.offset, b0.offset);
     uint64_t cap = rd64(0);
     dstrd = (uint32_t)(cap >> 32) & 0xF;
     CHECK((rd32(8) >> 16) >= 1, "NVMe version %#x", rd32(8));

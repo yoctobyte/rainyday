@@ -76,7 +76,8 @@ it. So:
 
 | | Who may run a driver | What the walls give |
 |---|---|---|
-| IOMMU present (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers: real isolation of its DMA, and with interrupt remapping (Rainyday sets it up when the unit has it) of its interrupts too: a forged MSI is refused |
+| IOMMU and interrupt remapping (VT-d, ticket 0010) | any driver user | the device reaches only its own process's buffers, and raises only its own interrupts: a forged MSI is refused. Remapping is on when every unit has it and the DMAR names every I/O APIC (ticket 0033) |
+| IOMMU, no interrupt remapping | trusted driver users (`CAP_SYS_RAWIO`), as Linux's `allow_unsafe_interrupts=0` | the device's DMA is confined, its interrupts are not: it can raise any vector, the kernel's included |
 | No IOMMU (the default) | only trusted driver users (CAP_SYS_RAWIO), and it is logged | crash isolation and least privilege for the code, but not for the device's DMA: as trusted as an in-kernel driver |
 | No IOMMU, strict (`vfio.enable_unsafe_noiommu_mode=0`) | none that use DMA | no userland drivers |
 

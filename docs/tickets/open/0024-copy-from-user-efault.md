@@ -31,3 +31,4 @@ Done when: a kernel fault on a user pointer outside the helpers panics in a debu
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-19: pxx (2026-11-19): stac/clac being added to pxx; __ex_table works in .S files (.section __ex_table), not in inline asm. Decision: the user copies are a .S file, so only stac/clac is needed.

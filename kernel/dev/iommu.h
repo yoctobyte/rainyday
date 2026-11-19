@@ -35,6 +35,9 @@ void iommu_irq_init(void);
 /* vec's message from the PCI device sid (bus << 8 | dev << 3 | fn): -1 if
    interrupts are not remapped */
 int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data);
+/* interrupts remapped, every source checked (an I/O APIC the DMAR does not
+   name leaves remapping off): a gated device can raise only its own */
+int iommu_irq_remapped(void);
 /* vec freed: its entry cleared (its old source's messages refused) */
 void iommu_irq_free(int vec);
 /* an I/O APIC entry (I/O APIC ioapic_id), rewritten to go through the
@@ -57,6 +60,7 @@ static inline void iommu_irq_init(void) {}
 static inline int iommu_irq_msi(int vec, int sid, uint64_t *address, uint32_t *data)
 { (void)vec; (void)sid; (void)address; (void)data; return -1; }
 static inline void iommu_irq_free(int vec) { (void)vec; }
+static inline int iommu_irq_remapped(void) { return 0; }
 static inline int iommu_irq_ioapic(int ioapic_id, uint32_t *lo, uint32_t *hi)
 { (void)ioapic_id; (void)lo; (void)hi; return -1; }
 #endif

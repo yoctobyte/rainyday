@@ -16,6 +16,11 @@
    Linux's type1: a domain of its own, VFIO_IOMMU_MAP_DMA mapping the
    owner's pages (held while mapped) at the addresses it chooses; a gated
    device reaches nothing else, and nothing at all before it is owned.
+   Its interrupts are confined only with interrupt remapping as well
+   (every I/O APIC known to it): without that a device raises any vector,
+   and its driver needs CAP_SYS_RAWIO as below. The MSI-X table and PBA are
+   the kernel's: pread/pwrite skip them (mmap does not; with remapping a
+   write there reaches only the device's own entries, as Linux allows).
    Without one this is Linux's no-IOMMU mode: the device can DMA anywhere, so opening a group needs
    CAP_SYS_RAWIO (a trusted driver user) and the kernel says so at boot;
    vfio.enable_unsafe_noiommu_mode=0 refuses it altogether. The driver
@@ -86,7 +91,9 @@ struct gate {
     volatile uint8_t *hc_regs;          /* (a USB host controller's, for quiesce) */
     int bar_io[6];
     volatile uint8_t *bar_k[6];         /* the kernel's mapping, made when first used */
-    int msi_cap, msix_cap, msix_n;
+    int msi_cap, msix_cap, msix_n;      /* (msix_n 0: no MSI-X offered; its registers still kept) */
+    int msix_bar;                       /* the BAR the table and the PBA are in */
+    uint64_t msix_lo[2], msix_hi[2];    /* the table and the PBA in it: the kernel's (0033) */
     volatile uint8_t *msix_tbl;
     int group_open, dev_open;
     struct file *container;             /* its group's container (held) */
@@ -104,6 +111,17 @@ static struct gate gates[NGATE];
 static int ngates;
 static int noiommu_ok = 1;              /* vfio.enable_unsafe_noiommu_mode= */
 static int mmu;                         /* an IOMMU confines the devices (type1) */
+
+/* a device is confined to its driver: its DMA by the IOMMU, its interrupt
+   messages by remapping (which checks who sent each). Without remapping a
+   device raises any vector it likes (an MSI-X entry, or a DMA write to the
+   interrupt window), so its driver must be trusted: CAP_SYS_RAWIO, as
+   without an IOMMU (Linux: allow_unsafe_interrupts=0). The design, every
+   state explored: docs/assurance/gate-model.py. */
+static int isolated(void)
+{
+    return mmu && iommu_irq_remapped();
+}
 
 int vfio_noiommu_param(const char *s)
 {
@@ -130,6 +148,29 @@ static void gate_name(struct gate *g)
 }
 
 static void quiesce(struct gate *g);
+
+/* the device's MSI-X table and PBA, as it says: offered only when each
+   lies within a memory BAR (a device saying otherwise would have the
+   kernel write wherever it pointed) */
+static void msix_check(struct gate *g)
+{
+    int n = (int)(pci_read32(&g->pci, (uint8_t)g->msix_cap) >> 16 & 0x7FF) + 1;
+    uint32_t tbl = pci_read32(&g->pci, (uint8_t)(g->msix_cap + 4));
+    uint32_t pba = pci_read32(&g->pci, (uint8_t)(g->msix_cap + 8));
+    int bir = (int)(tbl & 7);
+    uint64_t t = tbl & ~7u, p = pba & ~7u, tn = (uint64_t)n * 16, pn = ((uint64_t)n + 63) / 64 * 8;
+    if (bir > 5 || (int)(pba & 7) != bir || g->bar_io[bir] || !g->bar_pa[bir] ||
+        t + tn > g->bar_size[bir] || p + pn > g->bar_size[bir]) {
+        kprintf("rainyday: vfio: %s: its MSI-X table is not within a BAR: MSI-X not offered\n", g->name);
+        return;
+    }
+    g->msix_n = n;
+    g->msix_bar = bir;
+    g->msix_lo[0] = t;
+    g->msix_hi[0] = t + tn;
+    g->msix_lo[1] = p;
+    g->msix_hi[1] = p + pn;
+}
 
 /* the virtual BARs as the device's are (each new owner starts there) */
 static void vbar_reset(struct gate *g)
@@ -178,12 +219,13 @@ static void gate_add(const struct pci_dev *dp)
         g->msi_cap = pci_cap(&d, 0x05);
         g->msix_cap = pci_cap(&d, 0x11);
         if (g->msix_cap)
-            g->msix_n = (int)(pci_read32(&d, (uint8_t)g->msix_cap) >> 16 & 0x7FF) + 1;
+            msix_check(g);
         /* quiet until someone owns it (a USB controller the firmware left running: stopped) */
         quiesce(g);
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
         kprintf("rainyday: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
-                mmu ? "; the IOMMU confines its DMA" :
+                isolated() ? "; the IOMMU confines its DMA and interrupts" :
+                mmu ? "; the IOMMU confines its DMA, not its interrupts (no remapping): trusted users only (CAP_SYS_RAWIO)" :
                 noiommu_ok ? "; no IOMMU: trusted users only (CAP_SYS_RAWIO), its DMA reaches all memory"
                            : "; no IOMMU and vfio.enable_unsafe_noiommu_mode=0: refused");
     }
@@ -319,12 +361,10 @@ static void irqs_off(struct gate *g)
 static int irqs_on(struct gate *g, int index)
 {
     if (index == IRQ_MSIX) {
-        uint32_t tbl = pci_read32(&g->pci, (uint8_t)(g->msix_cap + 4));
-        int bir = tbl & 7;
+        if (!g->msix_n)
+            return -EINVAL;
         if (!g->msix_tbl) {
-            if (g->bar_io[bir] || !g->bar_pa[bir])
-                return -EINVAL;
-            g->msix_tbl = ioremap(g->bar_pa[bir] + (tbl & ~7u), (uint64_t)g->msix_n * 16);
+            g->msix_tbl = ioremap(g->bar_pa[g->msix_bar] + g->msix_lo[0], (uint64_t)g->msix_n * 16);
             if (!g->msix_tbl)
                 return -ENOMEM;
         }
@@ -383,7 +423,7 @@ static int irq_count(struct gate *g, int index)
         return (pci_read32(&g->pci, 0x3C) >> 8 & 0xFF) && intx_gsi(g) ? 1 : 0;
     if (index == IRQ_MSI)
         return g->msi_cap ? 1 : 0;
-    if (index == IRQ_MSIX)
+    if (index == IRQ_MSIX)              /* (0: no MSI-X, or one not within its BAR) */
         return g->msix_n < MAXVEC ? g->msix_n : MAXVEC;
     return 0;                           /* ERR, REQ: not offered */
 }
@@ -564,6 +604,18 @@ static int bar_index(struct gate *g, int i)
     return i >= 0 && i <= IDX_BAR5 && g->bar_size[i];
 }
 
+/* byte o of BAR i is in the MSI-X table or its PBA (the kernel programs
+   those, from VFIO_DEVICE_SET_IRQS; ticket 0033) */
+static int msix_part(struct gate *g, int i, uint64_t o)
+{
+    if (!g->msix_n || i != g->msix_bar)
+        return 0;
+    for (int k = 0; k < 2; k++)
+        if (o >= g->msix_lo[k] && o < g->msix_hi[k])
+            return 1;
+    return 0;
+}
+
 /* a BAR's registers: the widest aligned access each step, as the
    caller's pread/pwrite asks */
 static long bar_rw(struct gate *g, int i, uint64_t o, uint8_t *buf, uint64_t n, int write)
@@ -578,6 +630,12 @@ static long bar_rw(struct gate *g, int i, uint64_t o, uint8_t *buf, uint64_t n, 
     while (done < n) {
         uint64_t at = o + done, left = n - done;
         int w = (at % 4 == 0 && left >= 4) ? 4 : (at % 2 == 0 && left >= 2) ? 2 : 1;
+        if (msix_part(g, i, at)) {      /* the kernel's: reads all ones, writes dropped (as Linux) */
+            if (!write)
+                buf[done] = 0xFF;
+            done++;
+            continue;
+        }
         if (g->bar_io[i]) {
             uint16_t port = (uint16_t)(g->bar_pa[i] + at);
             if (write) {
@@ -780,7 +838,7 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
     int n = (int)(rdev & 0xFF);
     if (n >= ngates || (!mmu && !noiommu_ok))
         return -ENODEV;
-    if (!mmu && !capable(CAP_SYS_RAWIO))        /* no IOMMU: a trusted driver user only */
+    if (!isolated() && !capable(CAP_SYS_RAWIO))  /* a trusted driver user only (0033) */
         return -EPERM;
     struct gate *g = &gates[n];
     if (g->group_open)
