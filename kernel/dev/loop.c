@@ -56,6 +56,8 @@ struct loop {
     uint32_t flags;
     char name[64];                      /* the file's name, as given or found */
     int opens;                          /* descriptors of the device */
+    int busy;                           /* loop_rw calls in the file now */
+    int clearing;                       /* unbind under way (it sleeps); 2: synced, no new I/O */
 };
 
 static struct loop loops[NLOOP];
@@ -70,20 +72,30 @@ static uint64_t size_of(struct loop *l)
     return size / 512;
 }
 
+/* the file's I/O may sleep (a disk under it), and LOOP_CLR_FD come from
+   another thread meanwhile: busy holds the file until it is done (unbind
+   waits for it; ticket 0023) */
 static int loop_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
 {
     struct loop *l = d->priv;
-    if (!l->f)
+    struct file *f = l->f;
+    if (!f || l->clearing == 2)
         return -ENXIO;
     uint64_t off = l->offset + sector * 512, n = (uint64_t)nsect * 512;
-    if (write)
-        return fs_write(l->f->inode, off, buf, n) == (long)n ? 0 : -EIO;
-    long r = fs_read(l->f->inode, off, buf, n);
-    if (r < 0)
-        return -EIO;
-    if ((uint64_t)r < n)
-        memset((uint8_t *)buf + r, 0, n - (uint64_t)r);  /* past the end: zeros */
-    return 0;
+    l->busy++;
+    int r = 0;
+    if (write) {
+        r = fs_write(f->inode, off, buf, n) == (long)n ? 0 : -EIO;
+    } else {
+        long got = fs_read(f->inode, off, buf, n);
+        if (got < 0)
+            r = -EIO;
+        else if ((uint64_t)got < n)
+            memset((uint8_t *)buf + got, 0, n - (uint64_t)got);   /* past the end: zeros */
+    }
+    if (--l->busy == 0)
+        wakeup(&l->busy);
+    return r;
 }
 
 void loop_init(void)
@@ -95,19 +107,27 @@ void loop_init(void)
     }
 }
 
+/* the writes sync, then I/O still in the file finishes (both sleep:
+   clearing keeps a second unbind, and a new binding, out meanwhile) */
 static void unbind(struct loop *l)
 {
     struct blkdev *d = l->d;
+    l->clearing = 1;
     bsync_dev(d);
+    l->clearing = 2;
+    while (l->busy)
+        sleep_nointr(&l->busy);
     bcache_forget(d, 0, d->sectors);
     d->bsize = 0;
     d->sectors = 0;
     d->readonly = 0;
-    file_close(l->f);
+    struct file *f = l->f;
     l->f = 0;
     l->offset = l->sizelimit = 0;
     l->flags = 0;
     l->name[0] = 0;
+    l->clearing = 0;
+    file_close(f);
 }
 
 static int bind(struct loop *l, int fd, const struct loop_info64 *info)
@@ -185,7 +205,7 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case LOOP_CLR_FD:
         if (!l->f)
             return -ENXIO;
-        if (mount_uses(d) || l->opens > 1)
+        if (mount_uses(d) || l->opens > 1 || l->clearing)
             return -EBUSY;              /* (Linux: then it autoclears; here, refused) */
         unbind(l);
         return 0;
@@ -217,6 +237,8 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
             return -EFAULT;
         if (!l->f)
             return -ENXIO;
+        if (l->clearing)
+            return -EBUSY;
         if (i->lo_offset != l->offset || i->lo_sizelimit != l->sizelimit) {
             if (mount_uses(d))
                 return -EBUSY;
@@ -291,7 +313,7 @@ void loop_released(struct blkdev *d)
     if (!d || (d->rdev >> 8) != LOOP_MAJOR)
         return;
     struct loop *l = d->priv;
-    if (l->f && (l->flags & LO_FLAGS_AUTOCLEAR) && l->opens <= 0 && !mount_uses(d))
+    if (l->f && !l->clearing && (l->flags & LO_FLAGS_AUTOCLEAR) && l->opens <= 0 && !mount_uses(d))
         unbind(l);
 }
 
