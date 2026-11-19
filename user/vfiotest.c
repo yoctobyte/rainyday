@@ -20,6 +20,12 @@
    and the IOMMU refuses it (as not from that entry's requester; QEMU's
    NVMe writes carry no requester id and are split, so the reason it logs
    varies).
+   The configuration space the kernel keeps (ticket 0035), checked against
+   the device's own (/sys/bus/pci/devices/NAME/config): the owner's INTx
+   disable does not reach the device (a shared line would storm), nor
+   D3hot (the device stays in D0, its BARs answering); an FLR asked for
+   in Device Control is the kernel's reset (the controller is reset, its
+   BARs where they were), and so is VFIO_DEVICE_RESET.
 
    On Linux: modprobe vfio-pci, echo 1 >
    /sys/module/vfio/parameters/enable_unsafe_noiommu_mode, bind the NVMe
@@ -38,6 +44,7 @@
 #include <sys/ioctl.h>
 #include <sys/klog.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -134,6 +141,25 @@ static void msix_kept(int dev, uint64_t cfg_off, uint64_t bar_off)
         printf("vfiotest: FAIL the MSI-X table written through the region\n");
         fails++;
     }
+}
+
+/* the device's own configuration space, as /sys has it: 32 bits at off */
+static uint32_t phys32(const char *name, int off)
+{
+    char p[128];
+    uint32_t v = 0xFFFFFFFFu;
+    snprintf(p, sizeof p, "/sys/bus/pci/devices/%s/config", name);
+    int fd = open(p, O_RDONLY);
+    if (fd < 0 && errno == ENOENT) {    /* (a bare test system: /sys not there yet) */
+        mkdir("/sys", 0755);
+        mount("sysfs", "/sys", "sysfs", 0, 0);
+        fd = open(p, O_RDONLY);
+    }
+    if (fd < 0 || pread(fd, &v, 4, off) != 4)
+        printf("vfiotest: FAIL %s: %s\n", p, strerror(errno)), fails++;
+    if (fd >= 0)
+        close(fd);
+    return v;
 }
 
 static int container, group, dev;
@@ -466,6 +492,69 @@ int main(int argc, char **argv)
         struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = 0x200000, .size = 4096 };
         CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &u) == 0 && u.size == 4096, "UNMAP_DMA (%llu)",
               (unsigned long long)u.size);
+    }
+
+    /* what the kernel keeps of the configuration space (0035) */
+    uint8_t c256[256];
+    CHECK(pread(dev, c256, 256, (off_t)cfg.offset) == 256, "config space read");
+    int pm = 0, exp = 0;
+    for (int at = c256[0x34], i = 0; at && i < 48; at = c256[at + 1], i++) {
+        if (c256[at] == 0x01)
+            pm = at;
+        if (c256[at] == 0x10)
+            exp = at;
+    }
+    uint32_t bar0_phys = phys32(name, 0x10);
+    pread(dev, &cmd, 2, (off_t)cfg.offset + 4);
+    uint16_t w = (uint16_t)(cmd & ~0x400);          /* INTx disable: cleared */
+    pwrite(dev, &w, 2, (off_t)cfg.offset + 4);
+    uint16_t r = 0;
+    pread(dev, &r, 2, (off_t)cfg.offset + 4);
+    CHECK(!(r & 0x400), "INTx disable as written: %#x", r);
+    if (!intx)                          /* (with its line on, the owner's to unmask) */
+        CHECK(phys32(name, 4) & 0x400, "the owner cleared the device's INTx disable (%#x)", phys32(name, 4));
+    w = (uint16_t)(cmd | 0x400);
+    pwrite(dev, &w, 2, (off_t)cfg.offset + 4);
+    pread(dev, &r, 2, (off_t)cfg.offset + 4);
+    CHECK(r & 0x400, "INTx disable set: %#x", r);
+    CHECK(phys32(name, 4) & 0x400, "INTx disable set: the device's %#x", phys32(name, 4));
+    pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4);
+    if (pm) {                           /* D3hot: the owner's view only */
+        uint16_t pmcsr, d3, back = 0;
+        pread(dev, &pmcsr, 2, (off_t)cfg.offset + pm + 4);
+        d3 = (uint16_t)((pmcsr & ~3) | 3);
+        pwrite(dev, &d3, 2, (off_t)cfg.offset + pm + 4);
+        pread(dev, &back, 2, (off_t)cfg.offset + pm + 4);
+        CHECK((back & 3) == 3, "the power state as written: %#x", back);
+        CHECK((phys32(name, pm + 4) & 3) == 0, "the device put in D3 (%#x)", phys32(name, pm + 4));
+        CHECK((rd32(8) >> 16) >= 1, "its registers gone in D3 (version %#x)", rd32(8));
+        d3 = (uint16_t)(pmcsr & ~3);
+        pwrite(dev, &d3, 2, (off_t)cfg.offset + pm + 4);
+    } else {
+        printf("vfiotest: (no power management capability: D3 not checked)\n");
+    }
+    if (exp && (c256[exp + 4] | c256[exp + 5] << 8 | c256[exp + 6] << 16 | (uint32_t)c256[exp + 7] << 24) & 1u << 28) {
+        uint16_t devctl;                /* an FLR through Device Control: the kernel's reset */
+        pread(dev, &devctl, 2, (off_t)cfg.offset + exp + 8);
+        devctl |= 0x8000;
+        pwrite(dev, &devctl, 2, (off_t)cfg.offset + exp + 8);
+        CHECK(phys32(name, 0x10) == bar0_phys, "BAR 0 after the owner's FLR: %#x (was %#x)",
+              phys32(name, 0x10), bar0_phys);
+        pread(dev, &cmd, 2, (off_t)cfg.offset + 4);
+        cmd |= 2;
+        pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4);
+        CHECK((rd32(8) >> 16) >= 1 && (rd32(0x14) & 1) == 0, "after the owner's FLR: version %#x CC %#x",
+              rd32(8), rd32(0x14));
+        wr32(0x14, 1 | 6 << 16 | 4 << 20);              /* (on again: reset by the next) */
+        wait_ready(1);
+        CHECK(ioctl(dev, VFIO_DEVICE_RESET) == 0, "VFIO_DEVICE_RESET: %s", strerror(errno));
+        CHECK(phys32(name, 0x10) == bar0_phys, "BAR 0 after VFIO_DEVICE_RESET: %#x (was %#x)",
+              phys32(name, 0x10), bar0_phys);
+        pwrite(dev, &cmd, 2, (off_t)cfg.offset + 4);
+        CHECK((rd32(8) >> 16) >= 1 && (rd32(0x14) & 1) == 0, "after VFIO_DEVICE_RESET: version %#x CC %#x",
+              rd32(8), rd32(0x14));
+    } else {
+        printf("vfiotest: (no function-level reset: FLR not checked)\n");
     }
 
     /* MSI-X off; give it back */

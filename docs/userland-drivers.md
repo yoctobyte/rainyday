@@ -56,7 +56,19 @@ most of its devices, a microkernel's arrangement.
    took, the way Linux binds vfio-pci: its `driver_override` set to
    `vfio-pci`, then its slot written to `/sys/bus/pci/drivers_probe` (or
    to `drivers/vfio-pci/bind`). A device a kernel driver holds is
-   refused (EBUSY), as on Linux.
+   refused (EBUSY), as on Linux. A bridge is refused too: its windows
+   and its bus reset reach devices that are not its owner's.
+   The configuration space the owner sees is the device's, but for what
+   is the kernel's (ticket 0035): the BARs and ROM are virtual (the device
+   stays where it is), MSI and MSI-X are set by `VFIO_DEVICE_SET_IRQS`,
+   the command register's INTx disable is virtual (the kernel masks the
+   line; a device left asserting a shared line would storm it), the power
+   state is virtual (the device stays in D0: from D3hot it may come back
+   reset, its BARs at 0), and an FLR asked for in Device Control or
+   Advanced Features is the kernel's reset, which puts the BARs back, as
+   `VFIO_DEVICE_RESET` does. Pages mapped for the device's DMA are pinned:
+   a write or a fork never leaves the device a page the driver no longer
+   has (the child gets a copy of its own; ticket 0056).
 2. **Back into the system: interfaces Linux already has.** A driver does
    not invent a protocol. Keys and pointer motion go through `uinput` and
    appear as `/dev/input/eventN`; packets through `tun`/`tap`; blocks

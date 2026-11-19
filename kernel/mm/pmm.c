@@ -18,6 +18,11 @@ static uint64_t total_count;
    last user */
 static uint32_t *refs;              /* (32 bits: 16 wrapped at 65,536 maps of one page; ticket 0018) */
 
+/* of those users, the ones a device reaches it through (VFIO_IOMMU_MAP_DMA):
+   a pinned page is not copied away from its device on a write, and fork
+   gives the child a copy of its own (ticket 0056) */
+static uint16_t *pins;
+
 /* the frames that are RAM this allocator was given; anything else (a
    framebuffer or other device memory mapped into a process) is never
    counted or freed, so every path that drops a mapping is safe for it */
@@ -29,6 +34,7 @@ static uint8_t *ram;
 static uint64_t nframes;
 #ifndef ARCH_DIRECT_MAP_GROWS
 static uint32_t refs_bss[RAM_SIZE / PAGE_SIZE];
+static uint16_t pins_bss[RAM_SIZE / PAGE_SIZE];
 static uint8_t ram_bss[RAM_SIZE / PAGE_SIZE / 8];
 #endif
 
@@ -79,6 +85,27 @@ void frame_ref(uint64_t pa)
         if (refs[fi(pa)] != 0xFFFFFFFFu)
             refs[fi(pa)]++;
     }
+}
+
+/* a user that is a device's: frame_unpin drops it. A full count sticks
+   (pinned for good), as refs do. */
+void frame_pin(uint64_t pa)
+{
+    frame_ref(pa);
+    if (is_ram(pa) && pins[fi(pa)] != 0xFFFF)
+        pins[fi(pa)]++;
+}
+
+void frame_unpin(uint64_t pa)
+{
+    if (is_ram(pa) && pins[fi(pa)] && pins[fi(pa)] != 0xFFFF)
+        pins[fi(pa)]--;
+    frame_free(pa);
+}
+
+int frame_pins(uint64_t pa)
+{
+    return is_ram(pa) ? pins[fi(pa)] : 0;
 }
 
 int frame_is_ram(uint64_t pa)
@@ -305,10 +332,12 @@ void pmm_init(uint64_t first_free)
         top = early_reach;
     nframes = (top - RAM_BASE) / PAGE_SIZE;
     refs = pmm_early_alloc(nframes * sizeof *refs);
+    pins = pmm_early_alloc(nframes * sizeof *pins);
     ram = pmm_early_alloc((nframes + 7) / 8);
 #else
     nframes = RAM_SIZE / PAGE_SIZE;
     refs = refs_bss;
+    pins = pins_bss;
     ram = ram_bss;
 #endif
     /* The free list hands out the last frame given first. Below 4 GiB

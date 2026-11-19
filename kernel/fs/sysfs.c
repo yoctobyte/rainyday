@@ -371,6 +371,26 @@ static long gen_pci(struct inode *ip, char *buf, size_t n)
     return k < (int)n ? k : (long)n;
 }
 
+/* config: the function's configuration space as the device has it (the
+   first 256 bytes; as on Linux, the first 64 to whoever is not
+   CAP_SYS_ADMIN). Not written here. */
+static long pci_config(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct pci_dev d;
+    if (write)
+        return -EPERM;
+    if (pci_nth(ip->arg, &d) < 0)
+        return -ENODEV;
+    uint64_t end = capable(CAP_SYS_ADMIN) ? 256 : 64;
+    if (off >= end)
+        return 0;
+    if (n > end - off)
+        n = end - off;
+    for (uint64_t k = 0; k < n; k++)
+        ((uint8_t *)buf)[k] = (uint8_t)(pci_read32(&d, (uint8_t)((off + k) & ~3u)) >> ((off + k) & 3) * 8);
+    return (long)n;
+}
+
 /* driver_override: the driver a device may be given to (only vfio-pci
    is ever given one after boot); by the device's place in bus order */
 #define NOVERRIDE 16
@@ -526,6 +546,8 @@ static void pci_functions(void)
         }
         ksnprintf(p, sizeof p, "%s/driver_override", dir);
         rw_file(p, 0644, pci_override, i);
+        ksnprintf(p, sizeof p, "%s/config", dir);
+        rw_file(p, 0444, pci_config, i);
         ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
         ksnprintf(t, sizeof t, "../../../%s", dir);
         mklink(p, t);
