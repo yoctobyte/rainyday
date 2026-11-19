@@ -31,6 +31,8 @@ struct urights {
     struct urights *next;
     uint64_t at;
     int n;
+    int charged;                /* counted against uid's descriptors in flight */
+    uint32_t uid;               /* the sender's real uid */
     struct file *f[];
 };
 
@@ -81,6 +83,11 @@ struct socket {
     uint32_t unamelen;
     struct socket *unext;       /* all AF_UNIX sockets */
     uint64_t serial;            /* AF_UNIX: never reused, to find it again after a sleep */
+    /* AF_UNIX: the collector of descriptor cycles (unix.c unix_gc) */
+    struct file *gc_file;       /* our file, as seen in flight */
+    int gc_inflight;            /* how many of its references are in flight */
+    int gc_state;
+    struct socket *gc_next;     /* its work list */
     /* AF_PACKET and raw IP (packet.c) */
     int ifindex;                /* bound to this interface (0: any) */
     int hdrincl;                /* IP_HDRINCL: the program writes the IP header */
@@ -144,6 +151,7 @@ long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, u
                   uint64_t alen, struct urights *r);
 long unix_recvmsg(struct socket *s, char *buf, uint64_t n, int nonblock, int peek, struct urights **r);
 void urights_free(struct urights *r);
+long urights_charge(struct urights *r);  /* the per-user limit (-ETOOMANYREFS); collects cycles first */
 int unix_poll(struct socket *s);
 void unix_shutdown(struct socket *s, int how);
 

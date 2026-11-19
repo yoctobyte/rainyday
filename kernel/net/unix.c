@@ -11,6 +11,7 @@
 #include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#include "../cred.h"
 
 #define URING     65536
 #define UQ_MAX    64
@@ -22,6 +23,7 @@ struct sockaddr_un_k {
 };
 
 static struct socket *unix_socks;   /* every AF_UNIX socket, to find names */
+static void unix_release(struct socket *s);
 
 /* /proc/net/unix */
 long unix_proc(char *buf, size_t n)
@@ -90,10 +92,57 @@ static struct socket *still_open(struct socket *s, uint64_t serial)
     return 0;
 }
 
+/* descriptors in flight, by the sender's real uid (Linux's
+   user->unix_inflight): a user may have about RLIMIT_NOFILE of them */
+#define INFLIGHT_USERS 64
+static struct { uint32_t uid; int n; } inflight[INFLIGHT_USERS];
+static int inflight_total;
+static void unix_gc(void);
+
+static int *inflight_of(uint32_t uid, int make)
+{
+    int fre = -1;
+    for (int i = 0; i < INFLIGHT_USERS; i++) {
+        if (inflight[i].n && inflight[i].uid == uid)
+            return &inflight[i].n;
+        if (!inflight[i].n && fre < 0)
+            fre = i;
+    }
+    if (!make || fre < 0)
+        return 0;
+    inflight[fre].uid = uid;
+    return &inflight[fre].n;
+}
+
+long urights_charge(struct urights *r)
+{
+    if (inflight_total)
+        unix_gc();                      /* (cycles count against nobody) */
+    uint32_t uid = current->uid;
+    int *n = inflight_of(uid, 0);
+    int exempt = capable(CAP_SYS_RESOURCE) || capable(CAP_SYS_ADMIN);
+    if (!exempt && n && (uint64_t)*n > current->rlim[7].cur)
+        return -ETOOMANYREFS;           /* (as Linux: the count before this send) */
+    if (!n && !(n = inflight_of(uid, 1)))
+        return exempt ? 0 : -ETOOMANYREFS;  /* (no room to count it) */
+    *n += r->n;
+    r->uid = uid;
+    r->charged = r->n;
+    inflight_total += r->n;
+    return 0;
+}
+
 void urights_free(struct urights *r)
 {
     while (r) {
         struct urights *next = r->next;
+        if (r->charged) {
+            int *n = inflight_of(r->uid, 0);
+            if (n)
+                *n -= r->charged;
+            inflight_total -= r->charged;
+            r->charged = 0;
+        }
         for (int i = 0; i < r->n; i++)
             file_close(r->f[i]);
         kfree(r);
@@ -115,7 +164,136 @@ static void drop_queue(struct socket *s)
     s->rights = 0;
 }
 
+/* ---- the collector of descriptor cycles ----
+   A socket sent over itself, or two sent over each other, and then closed
+   by every process, is held only by its own queues: nobody can receive
+   it again. Linux's garbage collector, in small: a socket is a candidate
+   when every reference to its file is in flight (in some socket's queue);
+   it is live when some live socket's queue holds it (a socket a process
+   has open is live, and so are the connections in a live listener's
+   queue). What is a candidate and not live is let go: its queues (and its
+   unaccepted connections') are emptied, which closes the cycle's files. */
+
+#define GC_ROOT   1                     /* open by someone outside the queues */
+#define GC_CAND   2                     /* every reference in flight */
+#define GC_EMBRYO 3                     /* in a listener's queue, not accepted */
+#define GC_LIVE   4
+
+static int gc_running, closing;
+static uint64_t gc_freed;               /* collections that let something go */
+
+static struct socket *unix_of(struct file *f)
+{
+    return f && f->kind == FILE_SOCKET && f->sock && f->sock->domain == AF_UNIX ? f->sock : 0;
+}
+
+/* each descriptor in flight in s's own queues */
+static void gc_each(struct socket *s, void (*fn)(struct file *f, struct socket **work),
+                    struct socket **work)
+{
+    for (struct urights *r = s->rights; r; r = r->next)
+        for (int i = 0; i < r->n; i++)
+            fn(r->f[i], work);
+    for (struct dgram *d = s->rq_head; d; d = d->next)
+        for (struct urights *r = d->rights; r; r = r->next)
+            for (int i = 0; i < r->n; i++)
+                fn(r->f[i], work);
+}
+
+static void gc_count(struct file *f, struct socket **work)
+{
+    (void)work;
+    struct socket *u = unix_of(f);
+    if (u) {
+        u->gc_file = f;
+        u->gc_inflight++;
+    }
+}
+
+static void gc_live(struct socket *u, struct socket **work)
+{
+    if (u->gc_state == GC_LIVE)
+        return;
+    u->gc_state = GC_LIVE;
+    u->gc_next = *work;
+    *work = u;
+}
+
+static void gc_reach(struct file *f, struct socket **work)
+{
+    struct socket *u = unix_of(f);
+    if (u && u->gc_state == GC_CAND)
+        gc_live(u, work);
+}
+
+/* s's descriptors in flight, taken off its queues (onto *list) */
+static void gc_take(struct socket *s, struct urights **list)
+{
+    struct urights **tail = list;
+    while (*tail)
+        tail = &(*tail)->next;
+    *tail = s->rights;
+    s->rights = 0;
+    for (struct dgram *d = s->rq_head; d; d = d->next) {
+        while (*tail)
+            tail = &(*tail)->next;
+        *tail = d->rights;
+        d->rights = 0;
+    }
+}
+
+/* runs without sleeping, under the big lock: nothing changes under it */
+static void unix_gc(void)
+{
+    if (gc_running || !inflight_total)
+        return;
+    gc_running = 1;
+    for (struct socket *o = unix_socks; o; o = o->unext) {
+        o->gc_file = 0;
+        o->gc_inflight = 0;
+        o->gc_state = GC_ROOT;
+    }
+    for (struct socket *o = unix_socks; o; o = o->unext) {
+        gc_each(o, gc_count, 0);
+        for (struct socket *c = o->acc_head; c; c = c->acc_next)
+            c->gc_state = GC_EMBRYO;
+    }
+    for (struct socket *o = unix_socks; o; o = o->unext)
+        if (o->gc_file && o->gc_inflight >= o->gc_file->refs && o->gc_state == GC_ROOT)
+            o->gc_state = GC_CAND;
+    struct socket *work = 0;
+    for (struct socket *o = unix_socks; o; o = o->unext)
+        if (o->gc_state == GC_ROOT)
+            gc_live(o, &work);
+    while (work) {
+        struct socket *o = work;
+        work = o->gc_next;
+        gc_each(o, gc_reach, &work);
+        for (struct socket *c = o->acc_head; c; c = c->acc_next)
+            gc_live(c, &work);
+    }
+    struct urights *dead = 0;
+    for (struct socket *o = unix_socks; o; o = o->unext)
+        if (o->gc_state == GC_CAND) {
+            gc_take(o, &dead);
+            for (struct socket *c = o->acc_head; c; c = c->acc_next)
+                gc_take(c, &dead);
+        }
+    if (dead)
+        gc_freed++;
+    urights_free(dead);                 /* (the cycle's sockets close here) */
+    gc_running = 0;
+}
+
 void unix_close(struct socket *s)
+{
+    closing++;
+    unix_release(s);
+    if (--closing == 0)
+        unix_gc();                      /* (as Linux: a release may leave a cycle behind) */
+}
+
+static void unix_release(struct socket *s)
 {
     /* connections nobody accepted */
     while (s->acc_head) {
@@ -224,6 +402,12 @@ static struct socket *find_name(const char *name, uint32_t nlen, int *err)
     }
     if ((ip->mode & S_IFMT) != S_IFSOCK)
         return 0;
+    /* connect and sendto need write permission on the socket file, as
+       Linux's: a 0600 daemon socket is its owner's */
+    if ((r = may(ip, 2)) < 0) {
+        *err = r;
+        return 0;
+    }
     for (struct socket *o = unix_socks; o; o = o->unext)
         if (o->uinode == ip)
             return o;
@@ -601,8 +785,11 @@ static long stream_send_rights(struct socket *s, const char *buf, uint64_t n, in
     while (*pp)
         pp = &(*pp)->next;
     *pp = r;
+    uint64_t freed0 = gc_freed;
     long done = stream_send(s, buf, n, nonblock);
-    if (done <= 0 && s->peer == p) {
+    /* (a collection while it slept may have let r go with p's queue: then
+       it is not looked for, its memory perhaps another's now) */
+    if (done <= 0 && s->peer == p && gc_freed == freed0) {
         for (pp = &p->rights; *pp; pp = &(*pp)->next)
             if (*pp == r) {
                 *pp = r->next;

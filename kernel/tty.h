@@ -85,6 +85,7 @@ long tty_write(struct tty *t, const char *buf, uint64_t n);
 long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg);
 int tty_poll(struct tty *t);
 void tty_slave_ref(struct tty *t, int delta);
+void tty_proc_exit(int tgid);                   /* its VT_SETMODE hold goes */
 
 struct tty *pty_open_master(void);
 struct tty *pty_slave(int index);
