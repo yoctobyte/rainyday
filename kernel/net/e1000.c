@@ -244,7 +244,7 @@ static void rx_frames_adv(struct card *c)
         if (!(se & DD))
             break;
         uint16_t len = a->length;
-        if ((se & 0x02) && !(se >> 20) && len)
+        if ((se & 0x02) && !(se >> 20) && len && len <= BUFSZ)     /* (the card's length: bounded) */
             net_rx(c->dev, rxb(c, c->rx_next), len);
         uint64_t pa = dma_addr(rxb(c, c->rx_next));
         memcpy(a, &pa, sizeof pa);      /* the buffer; the header address 0, DD clear */
@@ -265,7 +265,7 @@ static void rx_frames(struct card *c)
     while (c->rx[c->rx_next].status & DD) {
         struct rx_desc *d = &c->rx[c->rx_next];
         uint16_t len = d->length;
-        if ((d->status & 0x02) && !d->errors && len)        /* (EOP: a whole frame) */
+        if ((d->status & 0x02) && !d->errors && len && len <= BUFSZ)   /* (EOP: a whole frame) */
             net_rx(c->dev, rxb(c, c->rx_next), len);
         d->status = 0;
         dma_wmb();

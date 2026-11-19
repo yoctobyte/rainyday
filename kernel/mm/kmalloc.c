@@ -131,6 +131,11 @@ static void *alloc_large(size_t total)
 
 void *kmalloc(size_t n)
 {
+    /* no more than fits: n + HEADER, rounded up to a page, does not wrap,
+       and its page count fits the header's 32 bits (audit: no caller was
+       found that asks more, but such a size came back as a small block) */
+    if (n > (size_t)-1 - 2 * PAGE_SIZE || n / PAGE_SIZE >= (size_t)UINT32_MAX - 1)
+        return 0;
     size_t total = n + HEADER;
     struct header *h;
     if (total <= ((size_t)1 << MAX_SHIFT)) {

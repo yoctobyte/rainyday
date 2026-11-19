@@ -1459,9 +1459,15 @@ static long sys_munmap(uint64_t addr, uint64_t len)
 /* every page of [addr, addr+len) in a region (msync, mincore: else ENOMEM) */
 static int range_mapped(struct proc *p, uint64_t addr, uint64_t len)
 {
-    for (uint64_t va = addr; va < addr + len; va += PAGE_SIZE)
-        if (!uvm_find(p, va))
+    /* by regions, not page by page: a huge PROT_NONE region would
+       otherwise be walked 2^35 pages long under the lock (audit, as
+       MAP_FIXED_NOREPLACE's was) */
+    for (uint64_t va = addr; va < addr + len;) {
+        struct vma *v = uvm_find(p, va);
+        if (!v)
             return 0;
+        va = v->end;
+    }
     return 1;
 }
 
