@@ -93,6 +93,8 @@ s_disks() {
     done
     timeout 500 nice tools/roottest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
     check "root on disk $k" "$work/r.log" ROOT-DONE; fsck_noise "$work/r.log"
+    FUZZ=100 timeout 500 nice tools/ext-hostile.sh "$(kname "$k")" > "$work/h.log" 2>&1
+    check "hostile ext images $k" "$work/h.log" HOSTILE-DONE '^exthostile: ok'
   done
 }
 s_alpine() {

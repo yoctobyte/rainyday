@@ -114,6 +114,9 @@ struct ext2_fs {
     uint32_t blocks_count, inodes_count;
     uint32_t sb_block, sb_off;          /* where the superblock lives in the cache */
     uint32_t gdt_block, desc_size, reserved_gdt;
+    uint32_t meta_end;                  /* past the superblock and descriptors: data from here */
+    uint32_t itable_blocks;             /* a group's inode table */
+    int complained;                     /* a damaged structure was logged */
     int has_filetype, readonly;
     int extents, csum, gdt_csum, sparse, huge_file;
     uint32_t seed;                      /* metadata_csum: crc32c of the uuid (or stored) */
@@ -132,9 +135,153 @@ struct ext2_info {
     struct ext2_inode raw;
     uint32_t ino;
     int deleted;
+    int bad;                            /* damaged on the disk: its operations fail */
 };
 
 static struct fs_ops ext2_ops;
+
+/* ---- checks: what a hostile image may hold ----
+   Everything read from the disk is a claim. These functions hold the
+   rules a structure must keep before any of it is used as an index, a
+   length or a block number; nothing here changes the filesystem. A
+   failed check fails the mount (EUCLEAN, Linux's EFSCORRUPTED) or the
+   operation, and marks the inode bad; the first one is logged. */
+
+/* the superblock's numbers, before anything else is read (0: sane) */
+static const char *sb_check(const struct ext2_fs *f, uint64_t sectors)
+{
+    uint32_t bs = f->bsize;
+    if (f->inode_size < 128 || f->inode_size > bs || (f->inode_size & (f->inode_size - 1)))
+        return "inode size";
+    if (f->bpg == 0 || f->bpg > bs * 8)
+        return "blocks per group";
+    if (f->ipg < bs / f->inode_size || f->ipg > bs * 8)
+        return "inodes per group";
+    if (f->first_data_block != (bs == 1024 ? 1u : 0u))
+        return "first data block";
+    if (f->blocks_count <= f->first_data_block ||
+        (uint64_t)f->blocks_count * (bs / 512) > sectors)
+        return "block count";
+    if (f->desc_size < 32 || f->desc_size > bs || (f->desc_size & (f->desc_size - 1)))
+        return "descriptor size";
+    if (f->reserved_gdt > bs / 4)
+        return "reserved descriptor blocks";
+    uint64_t ngroups = ((uint64_t)f->blocks_count - f->first_data_block + f->bpg - 1) / f->bpg;
+    if (f->inodes_count < ROOT_INO || f->inodes_count > ngroups * f->ipg)
+        return "inode count";
+    if (f->first_ino < 11)
+        return "first inode";
+    /* the superblock and descriptors fit in group 0; the inode tables in the disk */
+    uint64_t gdt = (ngroups * f->desc_size + bs - 1) / bs;
+    uint64_t group0 = f->blocks_count - f->first_data_block < f->bpg ?
+                      f->blocks_count - f->first_data_block : f->bpg;
+    if (1 + gdt + f->reserved_gdt > group0)
+        return "descriptor blocks";
+    uint64_t itable = ((uint64_t)f->ipg * f->inode_size + bs - 1) / bs;
+    if (ngroups * itable > f->blocks_count)
+        return "inode tables";
+    return 0;
+}
+
+/* a block the filesystem may hold data, a tree node or a bitmap in:
+   inside it, and not the superblock's or the descriptors' */
+static int block_ok(const struct ext2_fs *fs, uint64_t b)
+{
+    return b >= fs->meta_end && b < fs->blocks_count;
+}
+
+/* group descriptor gd: its bitmaps and inode table inside the disk */
+static int gd_check(const struct ext2_fs *fs, const struct ext2_gd *gd)
+{
+    const uint8_t *d = (const uint8_t *)gd;
+    if (fs->desc_size >= 0x2C && (*(const uint32_t *)(d + 0x20) || *(const uint32_t *)(d + 0x24) ||
+                                  *(const uint32_t *)(d + 0x28)))
+        return 0;                       /* high halves: at or past 2^32 blocks */
+    return block_ok(fs, gd->block_bitmap) && block_ok(fs, gd->inode_bitmap) &&
+           block_ok(fs, gd->inode_table) &&
+           (uint64_t)gd->inode_table + fs->itable_blocks <= fs->blocks_count;
+}
+
+/* an inode number a directory entry may name */
+static int ino_ok(const struct ext2_fs *fs, uint32_t ino)
+{
+    return ino == ROOT_INO || (ino >= fs->first_ino && ino <= fs->inodes_count);
+}
+
+/* the entry at off in a directory block whose entries end at end */
+static int dirent_ok(const struct ext2_fs *fs, const struct ext2_dirent *e, uint32_t off, uint32_t end)
+{
+    if (end - off < 12)
+        return 0;
+    return e->rec_len >= 12 && !(e->rec_len & 3) && e->rec_len <= end - off &&
+           e->name_len + 8u <= e->rec_len && (e->inode == 0 || ino_ok(fs, e->inode));
+}
+
+/* an extent node's header: cap entries fit where it lies (4 in the
+   inode, (bsize - 12) / 12 in a block) */
+static int ext_hdr_ok(const struct ext_hdr *h, uint32_t cap)
+{
+    return h->magic == EXT_MAGIC && h->max >= 1 && h->max <= cap && h->entries <= h->max &&
+           h->depth <= EXT_MAX_DEPTH;
+}
+
+/* a whole extent node at depth (-1: the root, any depth): its header,
+   its keys in order, and the blocks it names inside the disk */
+static int ext_node_ok(const struct ext2_fs *fs, const struct ext_hdr *h, uint32_t cap, int depth)
+{
+    if (!ext_hdr_ok(h, cap) || (depth >= 0 && h->depth != depth))
+        return 0;
+    for (uint32_t i = 0; i < h->entries; i++) {
+        if (h->depth) {
+            const struct ext_idx *x = (const struct ext_idx *)(h + 1) + i;
+            if (x->leaf_hi || !block_ok(fs, x->leaf_lo) || (i && x->block <= x[-1].block))
+                return 0;
+        } else {
+            const struct ext_leaf *e = (const struct ext_leaf *)(h + 1) + i;
+            uint32_t len = e->len > EXT_INIT_MAX ? e->len - EXT_INIT_MAX : e->len;
+            if (e->start_hi || len == 0 || !block_ok(fs, e->start_lo) ||
+                (uint64_t)e->start_lo + len > fs->blocks_count ||
+                (uint64_t)e->block + len > 0x100000000ull || (i && e->block <= e[-1].block))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* an inode as read from its table, before it is used */
+static int raw_inode_ok(const struct ext2_fs *fs, const struct ext2_inode *r)
+{
+    uint32_t type = r->mode & S_IFMT;
+    if (type != S_IFREG && type != S_IFDIR && type != S_IFLNK && type != S_IFCHR &&
+        type != 0060000 && type != S_IFIFO && type != S_IFSOCK)
+        return 0;
+    if (r->links == 0)
+        return 0;                       /* a free inode a directory still names */
+    if (r->file_acl && !block_ok(fs, r->file_acl))
+        return 0;
+    int fast_link = type == S_IFLNK && r->size < 60 &&
+                    r->blocks == (r->file_acl ? fs->bsize / 512 : 0);
+    if ((r->flags & EXTENTS_FL) && (type == S_IFREG || type == S_IFDIR || (type == S_IFLNK && !fast_link)))
+        return ext_node_ok(fs, (const struct ext_hdr *)r->block, 4, -1);
+    if (!(r->flags & EXTENTS_FL) && (type == S_IFREG || type == S_IFDIR || (type == S_IFLNK && !fast_link)))
+        for (int i = 0; i < 15; i++)
+            if (r->block[i] && !block_ok(fs, r->block[i]))
+                return 0;
+    return 1;
+}
+
+/* a damaged structure: logged the first time; -EUCLEAN */
+static int corrupt(struct ext2_fs *fs, uint32_t ino, const char *what)
+{
+    if (!fs->complained) {
+        fs->complained = 1;
+        if (ino)
+            kprintf("%s: damaged %s (inode %u): refused\n", fs->kind, what, ino);
+        else
+            kprintf("%s: damaged %s: refused\n", fs->kind, what);
+    }
+    return -EUCLEAN;
+}
 
 /* ---- checksums ---- */
 
@@ -203,12 +350,21 @@ static void sb_add(struct ext2_fs *fs, int dblocks, int dinodes)
     brelse(b);
 }
 
+/* group g's descriptor, checked (each time: its block is shared) */
 static struct buf *gd_get(struct ext2_fs *fs, uint32_t g, struct ext2_gd **gd)
 {
     uint32_t per = fs->bsize / fs->desc_size;
+    if (g >= fs->ngroups)
+        return 0;
     struct buf *b = bread(fs->bdev, fs->gdt_block + g / per);
-    if (b)
-        *gd = (struct ext2_gd *)(b->data + (g % per) * fs->desc_size);
+    if (!b)
+        return 0;
+    *gd = (struct ext2_gd *)(b->data + (g % per) * fs->desc_size);
+    if (!gd_check(fs, *gd)) {
+        brelse(b);
+        corrupt(fs, 0, "group descriptor");
+        return 0;
+    }
     return b;
 }
 
@@ -258,7 +414,7 @@ static int has_super(struct ext2_fs *fs, uint32_t g)
     if (!fs->sparse || g <= 1)
         return 1;
     for (uint32_t base = 3; base <= 7; base += 2) {
-        uint32_t p = base;
+        uint64_t p = base;
         while (p < g)
             p *= base;
         if (p == g)
@@ -332,8 +488,9 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
         uint32_t start = i == 0 ? goal_bit : 0;     /* the goal's group: from the goal */
         for (uint32_t k = 0; k < n; k++) {
             uint32_t bit = (start + k) % n;
-            if (bm->data[bit / 8] & (1 << (bit % 8)))
-                continue;
+            if (bm->data[bit / 8] & (1 << (bit % 8)) ||
+                !block_ok(fs, fs->first_data_block + g * fs->bpg + bit))
+                continue;               /* (a damaged bitmap: the superblock's, free) */
             bm->data[bit / 8] |= (uint8_t)(1 << (bit % 8));
             bitmap_csum(fs, gd, bm, 0);
             bdirty(bm);
@@ -357,7 +514,7 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
 
 static void free_block(struct ext2_fs *fs, uint32_t blk)
 {
-    if (blk < fs->first_data_block || blk >= fs->blocks_count)
+    if (!block_ok(fs, blk))
         return;
     uint32_t g = (blk - fs->first_data_block) / fs->bpg;
     uint32_t bit = (blk - fs->first_data_block) % fs->bpg;
@@ -574,36 +731,47 @@ static int dir_lookup(struct inode *dir, const char *name, size_t len, struct in
 static int dir_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
                     uint32_t *mode);
 
+/* (ino <= inodes_count: the table grows to at most inodes_count + 1) */
 static void icache_put(uint32_t ino, struct inode *ip)
 {
     struct ext2_fs *fs = ip->sb;
     if (ino >= fs->icap) {
-        uint32_t cap = fs->icap ? fs->icap : 256;
+        uint64_t cap = fs->icap ? fs->icap : 256;
         while (cap <= ino)
             cap *= 2;
+        if (cap > (uint64_t)fs->inodes_count + 1)
+            cap = (uint64_t)fs->inodes_count + 1;
+        if (cap <= ino || cap > 0xFFFFFFFFu)
+            return;
         struct inode **t = krealloc(fs->icache, cap * sizeof *t);
         if (!t)
             return;
         memset(t + fs->icap, 0, (cap - fs->icap) * sizeof *t);
         fs->icache = t;
-        fs->icap = cap;
+        fs->icap = (uint32_t)cap;
     }
     fs->icache[ino] = ip;
 }
 
-/* the inode, from the cache or the disk */
-static struct inode *iget(struct ext2_fs *fs, uint32_t ino)
+/* the inode, from the cache or the disk; 0 and *err (-EIO, -ENOMEM,
+   -EUCLEAN: damaged) when it cannot be had */
+static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
 {
-    if (ino == 0 || ino > fs->inodes_count)
+    *err = -EUCLEAN;
+    if (ino == 0 || ino > fs->inodes_count) {
+        corrupt(fs, ino, "inode number");
         return 0;
+    }
     if (ino < fs->icap && fs->icache[ino])
         return fs->icache[ino];
+    *err = -EIO;
     uint32_t blk, off;
     if (inode_loc(fs, ino, &blk, &off) < 0)
         return 0;
     struct buf *b = bread(fs->bdev, blk);
     if (!b)
         return 0;
+    *err = -ENOMEM;
     struct inode *ip = kzalloc(sizeof *ip);
     struct ext2_info *in = kzalloc(sizeof *in);
     if (!ip || !in) {
@@ -614,6 +782,12 @@ static struct inode *iget(struct ext2_fs *fs, uint32_t ino)
     }
     memcpy(&in->raw, b->data + off, sizeof in->raw);
     brelse(b);
+    if (!raw_inode_ok(fs, &in->raw)) {
+        *err = corrupt(fs, ino, "inode");
+        kfree(ip);
+        kfree(in);
+        return 0;
+    }
     in->ino = ino;
     struct ext2_inode *r = &in->raw;
     ip->fsdata = in;
@@ -654,6 +828,19 @@ static struct inode *iget(struct ext2_fs *fs, uint32_t ino)
     }
     icache_put(ino, ip);
     return ip;
+}
+
+static struct inode *iget(struct ext2_fs *fs, uint32_t ino)
+{
+    int err;
+    return iget_err(fs, ino, &err);
+}
+
+/* ip is damaged on the disk (what): from now on its operations fail */
+static int inode_bad(struct inode *ip, const char *what)
+{
+    info(ip)->bad = 1;
+    return corrupt(ip->sb, info(ip)->ino, what);
 }
 
 /* a data block just allocated: it reads as zeros until written */
@@ -736,33 +923,51 @@ static void ext_path_free(struct ext_path *p, int depth)
             brelse(p[i].b);
 }
 
-/* walk to the leaf for n; returns the depth (the leaf's level), or -1 */
+/* walk to the leaf for n; returns the depth (the leaf's level), or -1
+   (a node is damaged: the inode is marked bad; or an I/O error). Each
+   node on the way is checked as it is read. */
 static int ext_walk(struct inode *ip, uint32_t n, struct ext_path *p)
 {
     struct ext2_fs *fs = ip->sb;
     struct ext_hdr *h = ext_root(ip);
-    int depth = h->depth;
-    if (h->magic != EXT_MAGIC || depth > EXT_MAX_DEPTH)
+    if (info(ip)->bad)
         return -1;
+    if (!ext_node_ok(fs, h, 4, -1)) {
+        inode_bad(ip, "extent tree root");
+        return -1;
+    }
+    int depth = h->depth;
     p[0].b = 0;
     p[0].h = h;
     for (int l = 0; l < depth; l++) {
         if (p[l].h->entries == 0) {
+            inode_bad(ip, "extent index");
             ext_path_free(p, l);
             return -1;
         }
         p[l].pick = ext_pick(p[l].h, n);
         struct buf *b = bread(fs->bdev, ext_index(p[l].h)[p[l].pick].leaf_lo);
-        if (!b || ((struct ext_hdr *)b->data)->magic != EXT_MAGIC) {
-            if (b)
-                brelse(b);
+        if (!b) {
             ext_path_free(p, l);
             return -1;
         }
         p[l + 1].b = b;
         p[l + 1].h = (struct ext_hdr *)b->data;
+        if (!ext_node_ok(fs, p[l + 1].h, ext_node_max(fs), depth - l - 1)) {
+            inode_bad(ip, "extent node");
+            ext_path_free(p, l + 1);
+            return -1;
+        }
     }
     return depth;
+}
+
+/* node h (cap entries where it lies) has room for one more, and at is a
+   place in it: checked again just before entries move, after anything
+   that may sleep (another thread may have changed a shared block) */
+static int ext_room_ok(const struct ext_hdr *h, uint32_t cap, int at)
+{
+    return ext_hdr_ok(h, cap) && h->entries < h->max && at >= 0 && at <= h->entries;
 }
 
 static void ext_node_dirty(struct inode *ip, struct ext_path *p, int l)
@@ -803,6 +1008,15 @@ static struct buf *ext_new_node(struct inode *ip, uint32_t goal, int depth, uint
     return nb;
 }
 
+/* a node ext_new_node made, not used after all */
+static void ext_new_node_drop(struct inode *ip, struct buf *nb, uint32_t blk)
+{
+    struct ext2_fs *fs = ip->sb;
+    brelse(nb);
+    free_block(fs, blk);
+    ip->blocks -= fs->bsize / 512;
+}
+
 /* make room on the way to n: grow the root by a level, or split the
    lowest full node whose parent has room. 0, or -ENOSPC/-EIO. */
 static int ext_make_room(struct inode *ip, uint32_t n, struct ext_path *p, int depth)
@@ -815,10 +1029,16 @@ static int ext_make_room(struct inode *ip, uint32_t n, struct ext_path *p, int d
     if (l == 0) {
         /* the root is full: its entries move to a new block below it */
         struct ext_hdr *root = p[0].h;
+        if (root->depth >= EXT_MAX_DEPTH)
+            return -ENOSPC;
         uint32_t blk;
         struct buf *nb = ext_new_node(ip, goal, root->depth, &blk);
         if (!nb)
             return -ENOSPC;
+        if (!ext_hdr_ok(root, 4)) {
+            ext_new_node_drop(ip, nb, blk);
+            return inode_bad(ip, "extent tree root");
+        }
         struct ext_hdr *h = (struct ext_hdr *)nb->data;
         h->entries = root->entries;
         memcpy(h + 1, root + 1, (size_t)root->entries * sizeof(struct ext_leaf));
@@ -839,6 +1059,12 @@ static int ext_make_room(struct inode *ip, uint32_t n, struct ext_path *p, int d
     struct buf *nb = ext_new_node(ip, ext_index(p[l - 1].h)[p[l - 1].pick].leaf_lo, h->depth, &blk);
     if (!nb)
         return -ENOSPC;
+    /* (that may have slept: the two nodes are checked again) */
+    if (!ext_hdr_ok(h, ext_node_max(fs)) || h->entries == 0 ||
+        !ext_room_ok(p[l - 1].h, l - 1 ? ext_node_max(fs) : 4, p[l - 1].pick + 1)) {
+        ext_new_node_drop(ip, nb, blk);
+        return inode_bad(ip, "extent node");
+    }
     struct ext_hdr *nh = (struct ext_hdr *)nb->data;
     int move, appending;
     uint32_t key;
@@ -945,6 +1171,12 @@ static uint32_t ext_bmap(struct inode *ip, uint32_t n, int create)
             return 0;
         }
         zero_block(fs, pb);
+        if (!ext_room_ok(leaf, depth ? ext_node_max(fs) : 4, at)) {   /* (after a sleep) */
+            free_block(fs, pb);
+            ext_path_free(p, depth);
+            inode_bad(ip, "extent leaf");
+            return 0;
+        }
         memmove(&ex[at + 1], &ex[at], (size_t)(leaf->entries - at) * sizeof *ex);
         memset(&ex[at], 0, sizeof *ex);
         ex[at].block = n;
@@ -983,9 +1215,10 @@ static void ext_trunc(struct inode *ip, struct ext_hdr *h, uint32_t keep)
 {
     struct ext2_fs *fs = ip->sb;
     int out = 0;
+    int n = h->entries;                 /* (checked by the caller; free_block sleeps) */
     if (h->depth == 0) {
         struct ext_leaf *e = ext_leaves(h);
-        for (int i = 0; i < h->entries; i++) {
+        for (int i = 0; i < n; i++) {
             uint32_t len = ext_len(&e[i]);
             if (e[i].block >= keep) {
                 free_run(ip, e[i].start_lo, len);
@@ -1000,8 +1233,8 @@ static void ext_trunc(struct inode *ip, struct ext_hdr *h, uint32_t keep)
         }
     } else {
         struct ext_idx *x = ext_index(h);
-        for (int i = 0; i < h->entries; i++) {
-            if (i + 1 < h->entries && x[i + 1].block <= keep) {
+        for (int i = 0; i < n; i++) {
+            if (i + 1 < n && x[i + 1].block <= keep) {
                 x[out++] = x[i];        /* wholly kept */
                 continue;
             }
@@ -1011,11 +1244,13 @@ static void ext_trunc(struct inode *ip, struct ext_hdr *h, uint32_t keep)
                 continue;
             }
             struct ext_hdr *ch = (struct ext_hdr *)b->data;
-            int left = 0;
-            if (ch->magic == EXT_MAGIC) {
+            int left = 1;               /* a damaged node stays, and its blocks */
+            if (ext_node_ok(fs, ch, ext_node_max(fs), h->depth - 1)) {
                 ext_trunc(ip, ch, x[i].block >= keep ? 0 : keep);
                 left = ch->entries;
                 ext_dirty(ip, b);
+            } else {
+                inode_bad(ip, "extent node");
             }
             brelse(b);
             if (left) {
@@ -1033,8 +1268,10 @@ static void ext_free_from(struct inode *ip, uint32_t keep)
 {
     struct ext2_fs *fs = ip->sb;
     struct ext_hdr *h = ext_root(ip);
-    if (h->magic != EXT_MAGIC)
+    if (!ext_node_ok(fs, h, 4, -1)) {
+        inode_bad(ip, "extent tree root");
         return;
+    }
     ext_trunc(ip, h, keep);
     if (h->entries == 0 && h->depth) {
         h->depth = 0;                   /* empty: a leaf again */
@@ -1047,7 +1284,7 @@ static void ext_free_from(struct inode *ip, uint32_t keep)
         if (!b)
             break;
         struct ext_hdr *ch = (struct ext_hdr *)b->data;
-        if (ch->magic != EXT_MAGIC || ch->entries > 4) {
+        if (!ext_node_ok(fs, ch, ext_node_max(fs), h->depth - 1) || ch->entries > 4) {
             brelse(b);
             break;
         }
@@ -1096,11 +1333,16 @@ static void ext_drop_empty(struct inode *ip, struct ext_path *p, int depth)
         struct ext_hdr *ph = p[l - 1].h;
         struct ext_idx *px = ext_index(ph);
         int at = p[l - 1].pick;
-        free_block(fs, px[at].leaf_lo);
-        ip->blocks -= fs->bsize / 512;
+        if (!ext_hdr_ok(ph, l - 1 ? ext_node_max(fs) : 4) || at >= ph->entries) {
+            inode_bad(ip, "extent index");      /* (changed while free_block slept) */
+            return;
+        }
+        uint32_t gone = px[at].leaf_lo;
         memmove(&px[at], &px[at + 1], (size_t)(ph->entries - at - 1) * sizeof *px);
         ph->entries--;
         ext_node_dirty(ip, p, l - 1);
+        free_block(fs, gone);
+        ip->blocks -= fs->bsize / 512;
     }
     struct ext_hdr *root = p[0].h;
     if (root->entries == 0 && root->depth) {
@@ -1205,7 +1447,6 @@ static int ext_punch(struct inode *ip, uint32_t a, uint32_t b)
             inode_flush(ip);
             continue;
         }
-        free_run(ip, pb + (lo - s), hi - lo);
         if (lo == s && hi == s + len) {
             memmove(&e[i], &e[i + 1], (size_t)(leaf->entries - i - 1) * sizeof *e);
             leaf->entries--;
@@ -1222,6 +1463,7 @@ static int ext_punch(struct inode *ip, uint32_t a, uint32_t b)
         else if (lo == s)
             ext_fix_keys(ip, p, depth);
         ext_path_free(p, depth);
+        free_run(ip, pb + (lo - s), hi - lo);   /* (it sleeps: the tree is done with) */
         inode_flush(ip);
         n = hi;
     }
@@ -1236,6 +1478,8 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
 {
     struct ext2_fs *fs = ip->sb;
     struct ext2_info *in = info(ip);
+    if (in->bad)
+        return 0;
     if (in->raw.flags & EXTENTS_FL)
         return ext_bmap(ip, n, create);
     uint32_t per = fs->bsize / 4;
@@ -1279,6 +1523,10 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
     }
     uint32_t blk = *slot;
     for (int level = levels; level > 0; level--) {
+        if (!block_ok(fs, blk)) {
+            inode_bad(ip, "indirect block");
+            return 0;
+        }
         uint32_t div = 1;
         for (int i = 1; i < level; i++)
             div *= per;
@@ -1306,6 +1554,10 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
         blk = *e;
         brelse(b);
     }
+    if (!block_ok(fs, blk)) {
+        inode_bad(ip, "block number");
+        return 0;
+    }
     return blk;
 }
 
@@ -1318,6 +1570,10 @@ static int free_tree(struct inode *ip, uint32_t blk, int level, uint64_t first, 
     uint32_t span = 1;
     for (int i = 1; i < level; i++)
         span *= per;
+    if (!block_ok(fs, blk)) {
+        inode_bad(ip, "indirect block");
+        return 0;                       /* kept: not ours to free */
+    }
     struct buf *b = bread(fs->bdev, blk);
     if (!b)
         return 0;
@@ -1397,6 +1653,8 @@ static void free_from(struct inode *ip, uint32_t keep)
 static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
     struct ext2_fs *fs = ip->sb;
+    if (info(ip)->bad)
+        return -EUCLEAN;
     if (off >= ip->size)
         return 0;
     if (n > ip->size - off)
@@ -1421,6 +1679,8 @@ static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
                 return done ? (long)done : -EIO;
             memcpy((char *)buf + done, b->data + in, chunk);
             brelse(b);
+        } else if (info(ip)->bad) {
+            return done ? (long)done : -EUCLEAN;    /* not a hole: damaged */
         } else {
             memset((char *)buf + done, 0, chunk);
         }
@@ -1503,6 +1763,8 @@ static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
         return -EROFS;
+    if (info(ip)->bad)
+        return -EUCLEAN;
     if (n == 0)
         return 0;
     uint64_t done = 0;
@@ -1515,7 +1777,7 @@ static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_
             chunk = n - done;
         uint32_t pb = bmap(ip, lb, 1);
         if (!pb) {
-            err = -ENOSPC;
+            err = info(ip)->bad ? -EUCLEAN : -ENOSPC;
             break;
         }
         /* a whole block is not read first */
@@ -1544,6 +1806,8 @@ static int ext2_truncate(struct inode *ip, uint64_t size)
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
         return -EROFS;
+    if (info(ip)->bad)
+        return -EUCLEAN;
     if (size < ip->size) {
         uint32_t keep = (uint32_t)((size + fs->bsize - 1) / fs->bsize);
         free_from(ip, keep);
@@ -1578,6 +1842,8 @@ static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_ran
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
         return -EROFS;
+    if (info(ip)->bad)
+        return -EUCLEAN;
     int extents = (info(ip)->raw.flags & EXTENTS_FL) != 0;
     if (zero_range && !extents)
         return -EOPNOTSUPP;
@@ -1682,24 +1948,32 @@ static void dir_csum(struct inode *dir, struct buf *b)
             crc32c(inode_seed(dir), b->data, fs->bsize - DIR_TAIL);
 }
 
+/* -EUCLEAN when an entry is damaged (no entry after it is used) */
 static int dir_walk(struct inode *dir, dirent_fn fn, void *arg)
 {
     struct ext2_fs *fs = dir->sb;
     uint32_t nblocks = (uint32_t)(dir->size / fs->bsize);
+    if (info(dir)->bad)
+        return -EUCLEAN;
     for (uint32_t lb = 0; lb < nblocks; lb++) {
         uint32_t pb = bmap(dir, lb, 0);
-        if (!pb)
+        if (!pb) {
+            if (info(dir)->bad)
+                return -EUCLEAN;
             continue;
+        }
         struct buf *b = bread(fs->bdev, pb);
         if (!b)
             return -EIO;
         uint32_t end = fs->csum && dir_has_tail(fs, b) ? fs->bsize - DIR_TAIL : fs->bsize;
         struct ext2_dirent *prev = 0;
         int r = 0;
-        for (uint32_t off = 0; off + 8 <= end;) {
+        for (uint32_t off = 0; off < end;) {
             struct ext2_dirent *e = (struct ext2_dirent *)(b->data + off);
-            if (e->rec_len < 8 || off + e->rec_len > end)
-                break;                  /* damaged: skip the rest of the block */
+            if (!dirent_ok(fs, e, off, end)) {
+                r = corrupt(fs, info(dir)->ino, "directory entry");
+                break;
+            }
             r = fn(fs, b, e, prev, arg);
             if (r)
                 break;
@@ -1780,22 +2054,26 @@ static int find_fn(struct ext2_fs *fs, struct buf *b, struct ext2_dirent *e, str
     return 1;
 }
 
-static uint32_t dir_find(struct inode *dir, const char *name, size_t len)
+/* the inode number of name in dir: 0 if not there, or -errno */
+static long dir_find(struct inode *dir, const char *name, size_t len)
 {
     struct find_arg a = { name, len, 0, 0 };
-    dir_walk(dir, find_fn, &a);
-    return a.ino;
+    int r = dir_walk(dir, find_fn, &a);
+    return a.ino ? (long)a.ino : r;
 }
 
 static int dir_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
     struct ext2_fs *fs = dir->sb;
-    uint32_t ino = dir_find(dir, name, len);
-    if (!ino)
+    long found = dir_find(dir, name, len);
+    if (found < 0)
+        return (int)found;
+    if (!found)
         return -ENOENT;
-    struct inode *ip = iget(fs, ino);
+    int err;
+    struct inode *ip = iget_err(fs, (uint32_t)found, &err);
     if (!ip)
-        return -EIO;
+        return err;
     if ((ip->mode & S_IFMT) == S_IFDIR && !(len == 2 && name[0] == '.' && name[1] == '.'))
         ip->parent = dir;
     ip->dparent = dir;
@@ -1942,9 +2220,9 @@ static int dir_remove(struct inode *dir, const char *name, size_t len)
 {
     dir_prepare(dir);
     struct find_arg a = { name, len, 0, 1 };
-    dir_walk(dir, find_fn, &a);
+    int r = dir_walk(dir, find_fn, &a);
     if (!a.ino)
-        return -ENOENT;
+        return r < 0 ? r : -ENOENT;
     dir_changed(dir);
     return 0;
 }
@@ -1963,9 +2241,11 @@ static int empty_fn(struct ext2_fs *fs, struct buf *b, struct ext2_dirent *e, st
     return 1;
 }
 
+/* 1: only "." and ".." in it; 0: more; or -EUCLEAN */
 static int dir_empty(struct inode *dir)
 {
-    return dir_walk(dir, empty_fn, 0) == 0;
+    int r = dir_walk(dir, empty_fn, 0);
+    return r < 0 ? r : r == 0;
 }
 
 /* point ".." of dir at parent */
@@ -2570,6 +2850,8 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
     uint32_t ino = alloc_inode(fs, ino_group(fs, info(dir)->ino), isdir);
     if (!ino)
         return -ENOSPC;
+    if (ino < fs->icap && fs->icache[ino])
+        return corrupt(fs, ino, "inode bitmap");    /* free there, in use here */
     /* a fresh on-disk inode */
     uint32_t blk, off;
     if (inode_loc(fs, ino, &blk, &off) < 0)
@@ -2675,8 +2957,8 @@ static int ext2_unlink(struct inode *dir, const char *name, size_t len, int isdi
     int r = dir_lookup(dir, name, len, &ip);
     if (r < 0)
         return r;
-    if (isdir && !dir_empty(ip))
-        return -ENOTEMPTY;
+    if (isdir && (r = dir_empty(ip)) <= 0)
+        return r < 0 ? r : -ENOTEMPTY;
     r = dir_remove(dir, name, len);
     if (r < 0)
         return r;
@@ -2730,8 +3012,8 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
             return -ENOTDIR;
         if (!isdir && tdir)
             return -EISDIR;
-        if (tdir && !dir_empty(t))
-            return -ENOTEMPTY;
+        if (tdir && (r = dir_empty(t)) <= 0)
+            return r < 0 ? r : -ENOTEMPTY;
         r = ext2_unlink(ndir, nname, nlen, tdir);
         if (r < 0)
             return r;
@@ -2800,6 +3082,19 @@ static void sb_state(struct ext2_fs *fs, uint16_t state)
     brelse(b);
 }
 
+/* a mount that failed: the inodes it read, then the instance */
+static void fs_free(struct ext2_fs *f)
+{
+    for (uint32_t i = 0; i < f->icap; i++)
+        if (f->icache[i]) {
+            kfree(f->icache[i]->fsdata);
+            kfree(f->icache[i]->link);
+            kfree(f->icache[i]);
+        }
+    kfree(f->icache);
+    kfree(f);
+}
+
 /* mount d's ext2 filesystem: the instance in *out, its root inode in *root */
 int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inode **root)
 {
@@ -2866,16 +3161,18 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
     f->kind = f->extents || f->csum || f->desc_size > 32 ? "ext4"
             : (compat & COMPAT_JOURNAL) ? "ext3" : "ext2";
     kfree(sb);
-    if (f->bpg == 0 || f->ipg == 0 || f->inode_size < 128 || f->inode_size > f->bsize ||
-        f->desc_size < 32 || f->desc_size > f->bsize || (f->desc_size & (f->desc_size - 1)) ||
-        (uint64_t)f->blocks_count * (f->bsize / 512) > d->sectors) {
+    const char *bad = sb_check(f, d->sectors);
+    if (bad) {
+        kprintf("%s: damaged superblock (%s): refused\n", f->kind, bad);
         kfree(f);
-        return -EINVAL;
+        return -EUCLEAN;
     }
     f->ngroups = (f->blocks_count - f->first_data_block + f->bpg - 1) / f->bpg;
     f->sb_block = f->bsize == 1024 ? 1 : 0;
     f->sb_off = f->bsize == 1024 ? 0 : 1024;
     f->gdt_block = f->first_data_block + 1;
+    f->meta_end = f->gdt_block + (f->ngroups * f->desc_size + f->bsize - 1) / f->bsize;
+    f->itable_blocks = (f->ipg * f->inode_size + f->bsize - 1) / f->bsize;
     f->bdev = d;
     f->dev = d->rdev;                   /* st_dev: the device's number */
     int r = bcache_init(d, f->bsize);
@@ -2883,10 +3180,22 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
         kfree(f);
         return r;
     }
-    struct inode *ip = iget(f, ROOT_INO);
+    for (uint32_t g = 0; g < f->ngroups; g++) {
+        struct ext2_gd *gd;
+        struct buf *gb = gd_get(f, g, &gd);
+        if (!gb) {
+            r = f->complained ? -EUCLEAN : -EIO;
+            kfree(f);
+            return r;
+        }
+        brelse(gb);
+    }
+    struct inode *ip = iget_err(f, ROOT_INO, &r);
     if (!ip || (ip->mode & S_IFMT) != S_IFDIR) {
-        kfree(f);
-        return -EINVAL;
+        if (ip)
+            r = corrupt(f, ROOT_INO, "root directory");
+        fs_free(f);
+        return r;
     }
     f->root = ip;
     sb_state(f, 0);
