@@ -50,7 +50,7 @@ static void set_name(struct proc *p, const char *path)
 /* the stack's lowest word: above the arch's area at the block's start */
 static uint64_t *kstack_end(struct proc *p)
 {
-    return (uint64_t *)(((uint64_t)(unsigned long)p->kstack + arch_thread_extra() + 7) & ~7UL);
+    return (uint64_t *)(unsigned long)(((uint64_t)(unsigned long)p->kstack + arch_thread_extra() + 7) & ~7ULL);
 }
 
 void kstack_check(struct proc *p)

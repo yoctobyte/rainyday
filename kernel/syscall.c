@@ -452,6 +452,7 @@ struct seg {
     uint64_t base, len;
 };
 
+#if !UACCESS_DIRECT
 /* n bytes between k and the segments, starting at byte at of them */
 static long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64_t n, int out)
 {
@@ -469,6 +470,7 @@ static long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64
     }
     return 0;
 }
+#endif
 
 static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off, int write)
 {

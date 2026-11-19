@@ -48,7 +48,7 @@ static void poison_check(const struct header *h, size_t n)
             memcpy(&by, b, 8);
             kprintf("kmalloc: a freed block at %p (%lu bytes) written after its kfree "
                     "(byte %lu: %#x); freed from %p\n", (const void *)b, (unsigned long)n,
-                    (unsigned long)i, b[i], (void *)by);
+                    (unsigned long)i, b[i], (void *)(unsigned long)by);
             panic("kmalloc: write after free");
         }
 }
