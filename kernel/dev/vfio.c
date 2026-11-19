@@ -39,7 +39,14 @@
    the boot map (RAM, ACPI, reserved: PCIe configuration space), the CPU's
    own window (0xFEC00000-0xFEFFFFFF: APICs, the interrupt window), or
    another device's BAR; and mmap'able only where its pages hold nothing
-   else (a BAR smaller than a page shares one). */
+   else (a BAR smaller than a page shares one). The owner's configuration
+   space is the device's but for what places it and what reaches past it
+   (0035): the BARs and ROM are virtual, MSI and MSI-X the kernel's, the
+   command register's INTx disable virtual (the kernel masks the line),
+   the power state virtual (the device stays in D0), and an FLR asked for
+   there is the kernel's reset, which puts the BARs back. A bridge is
+   refused. Pages mapped for DMA are pinned (frame_pin): copy on write and
+   fork leave the device the process's page (0056). */
 #include <stdint.h>
 #include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
 #include "vfio.h"
@@ -100,6 +107,9 @@ struct gate {
     int bar_mmap[6];                    /* mmap offered: page-aligned, alone in its pages (0034) */
     volatile uint8_t *bar_k[6];         /* the kernel's mapping, made when first used */
     int msi_cap, msix_cap, msix_n;      /* (msix_n 0: no MSI-X offered; its registers still kept) */
+    int pm_cap, exp_cap, af_cap;        /* power management, PCI Express, Advanced Features (0035) */
+    uint32_t vintx_off;                 /* the command register's INTx disable as the owner set it */
+    uint32_t vpower;                    /* the power state the owner asked for (the device stays in D0) */
     int msix_bar;                       /* the BAR the table and the PBA are in */
     uint64_t msix_lo[2], msix_hi[2];    /* the table and the PBA in it: the kernel's (0033) */
     volatile uint8_t *msix_tbl;
@@ -299,10 +309,17 @@ static void vbar_reset(struct gate *g)
         g->vbar[i] = g->vbar_mask[i] ? pci_read32(&g->pci, (uint8_t)(0x10 + 4 * i)) : 0;
 }
 
-/* a device kept for the gate: its BARs, interrupts, and quiet until owned */
-static void gate_add(const struct pci_dev *dp)
+/* a device kept for the gate: its BARs, interrupts, and quiet until owned.
+   A bridge is not: its windows and its secondary bus reset reach the
+   devices behind it, which are not its owner's (0035) */
+static int gate_add(const struct pci_dev *dp)
 {
     struct pci_dev d = *dp;
+    if (pci_read32(&d, 0x0C) >> 16 & 0x7F) {
+        kprintf("rainyday: vfio: %02x:%02x.%x (%04x:%04x) is not a device's header (a bridge): refused\n",
+                d.bus, d.dev, d.fn, d.vendor, d.device);
+        return -EINVAL;
+    }
     {
         struct gate *g = &gates[ngates];
         g->pci = d;
@@ -341,6 +358,9 @@ static void gate_add(const struct pci_dev *dp)
         g->msix_cap = pci_cap(&d, 0x11);
         if (g->msix_cap)
             msix_check(g);
+        g->pm_cap = pci_cap(&d, 0x01);
+        g->exp_cap = pci_cap(&d, 0x10);
+        g->af_cap = pci_cap(&d, 0x13);
         /* quiet until someone owns it (a USB controller the firmware left running: stopped) */
         quiesce(g);
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
@@ -350,13 +370,14 @@ static void gate_add(const struct pci_dev *dp)
                 noiommu_ok ? "; no IOMMU: trusted users only (CAP_SYS_RAWIO), its DMA reaches all memory"
                            : "; no IOMMU and vfio.enable_unsafe_noiommu_mode=0: refused");
     }
+    return 0;
 }
 
 void vfio_init(void)
 {
     struct pci_dev d;
     mmu = iommu_present();
-    while (ngates < NGATE && pci_find_reserved(ngates, &d) == 0)
+    for (int n = 0; ngates < NGATE && pci_find_reserved(n, &d) == 0; n++)
         gate_add(&d);
     check_bars();
 }
@@ -394,7 +415,8 @@ int vfio_bind(const struct pci_dev *d)
         return -EBUSY;
     if (ngates == NGATE)
         return -ENOSPC;
-    gate_add(d);
+    if (gate_add(d) < 0)
+        return -EINVAL;
     pci_claim(d, "vfio-pci");
     make_node(ngates - 1);
     return 0;
@@ -693,6 +715,12 @@ static void quiesce(struct gate *g)
     pci_write32(&g->pci, 0x04, cmd);
 }
 
+/* the device has a function-level reset (PCI Express's) */
+static int can_flr(struct gate *g)
+{
+    return g->exp_cap && (pci_read32(&g->pci, (uint8_t)(g->exp_cap + 4)) & (1u << 28));
+}
+
 /* a function-level reset; it clears the configuration space, so what
    places the device (its BARs, its line) is put back afterwards, as Linux
    does */
@@ -703,6 +731,7 @@ static void reset(struct gate *g)
         saved[i] = pci_read32(&g->pci, (uint8_t)(4 * i));
     if (pci_flr(&g->pci) < 0)
         return;
+    g->vpower = 0;
     uint64_t until = ticks + HZ / 10 + 1;
     static int chan;
     while (ticks < until)               /* (signals or not: a process exiting may hold one) */
@@ -792,8 +821,8 @@ static long bar_rw(struct gate *g, int i, uint64_t o, uint8_t *buf, uint64_t n, 
 }
 
 /* a configuration-space write the kernel keeps for itself: the BARs and
-   ROM address (where the device sits), and MSI/MSI-X (VFIO_DEVICE_SET_IRQS
-   sets those) */
+   ROM address (where the device sits), MSI/MSI-X (VFIO_DEVICE_SET_IRQS
+   sets those), and Advanced Features' control (its FLR: see owner_flr) */
 static int kept(struct gate *g, uint32_t at)
 {
     if ((at >= 0x10 && at < 0x28) || (at >= 0x30 && at < 0x34))
@@ -802,7 +831,33 @@ static int kept(struct gate *g, uint32_t at)
         return 1;
     if (g->msix_cap && at >= (uint32_t)g->msix_cap && at < (uint32_t)g->msix_cap + 12)
         return 1;
+    if (g->af_cap && at >= (uint32_t)g->af_cap && at < (uint32_t)g->af_cap + 6)
+        return 1;
     return 0;
+}
+
+/* a reset the owner asked for through configuration space (Device
+   Control's or Advanced Features' Initiate FLR): the kernel's, which puts
+   back where the device sits; its interrupts go, as VFIO_DEVICE_RESET's */
+static void owner_flr(struct gate *g)
+{
+    if (!can_flr(g))
+        return;
+    irqs_off(g);
+    reset(g);
+}
+
+/* the owner's view of the registers the kernel keeps (0035): the command
+   register's INTx disable is the kernel's (it masks the line; cleared by
+   the owner, a shared line would storm), and the power state is D0 for
+   good (from D3hot a device may come back reset, its BARs at 0) */
+static uint32_t virt_read(struct gate *g, uint32_t at4, uint32_t word)
+{
+    if (at4 == 0x04)
+        word = (word & ~(1u << 10)) | g->vintx_off;
+    if (g->pm_cap && at4 == (uint32_t)g->pm_cap + 4)
+        word = (word & ~3u) | g->vpower;
+    return word;
 }
 
 static long config_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int write)
@@ -829,17 +884,46 @@ static long config_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int 
                 buf[k] = 0;
             continue;
         }
-        uint32_t word = pci_read32(&g->pci, (uint8_t)(at & ~3u));
+        uint32_t at4 = at & ~3u, word = pci_read32(&g->pci, (uint8_t)at4);
         if (!write) {
-            buf[k] = (uint8_t)(word >> sh);
+            buf[k] = (uint8_t)(virt_read(g, at4, word) >> sh);
             continue;
         }
-        if (kept(g, at))
+        if (kept(g, at)) {
+            if (g->af_cap && at == (uint32_t)g->af_cap + 4 && (buf[k] & 1))
+                owner_flr(g);           /* (Advanced Features' control: Initiate FLR) */
             continue;
+        }
+        uint32_t phys = word;
         word = (word & ~(0xFFu << sh)) | (uint32_t)buf[k] << sh;
-        if ((at & ~3u) == 0x04)
-            word &= 0xFFFF;             /* (status bits are cleared by writing 1: not by us) */
-        pci_write32(&g->pci, (uint8_t)(at & ~3u), word);
+        if (at4 == 0x04) {              /* (status bits are cleared by writing 1: not by us) */
+            pci_write32(&g->pci, 0x04, (word & 0xFFFF & ~(1u << 10)) | (phys & (1u << 10)));
+            uint32_t want = (uint32_t)(buf[k] & 4) << 8;
+            if (at == 0x05 && want != g->vintx_off) {
+                /* with the line on, the owner's mask (as vfio-pci: the
+                   line's handler masks it again when it comes) */
+                if (g->irq_index == IRQ_INTX)
+                    intx_mask(g, want != 0);
+                g->vintx_off = want;
+            }
+            continue;
+        }
+        if (g->pm_cap && at4 == (uint32_t)g->pm_cap + 4) {
+            if (sh == 0)
+                g->vpower = buf[k] & 3;
+            word = (word & ~3u) | (phys & 3);   /* (D0 stays) */
+            if (sh != 8)
+                word &= ~(1u << 15);    /* (PME status: cleared by writing 1, only when written) */
+        }
+        if (g->exp_cap && at4 == (uint32_t)g->exp_cap + 8) {
+            word &= 0xFFFF;             /* (Device Status: cleared by writing 1: not by us) */
+            if (word & (1u << 15)) {
+                pci_write32(&g->pci, (uint8_t)at4, word & ~(1u << 15));
+                owner_flr(g);
+                continue;
+            }
+        }
+        pci_write32(&g->pci, (uint8_t)at4, word);
     }
     return (long)n;
 }
@@ -885,8 +969,7 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (u->argsz < min)
             return -EINVAL;
         u->flags = VFIO_DEVICE_FLAGS_PCI |      /* (RESET: by a function-level reset) */
-                   (pci_cap(&g->pci, 0x10) && (pci_read32(&g->pci, (uint8_t)(pci_cap(&g->pci, 0x10) + 4)) &
-                                               (1u << 28)) ? VFIO_DEVICE_FLAGS_RESET : 0);
+                   (can_flr(g) ? VFIO_DEVICE_FLAGS_RESET : 0);
         u->num_regions = NREGIONS;
         u->num_irqs = NIRQS;
         return copy_to_user(arg, u, min);
@@ -928,8 +1011,8 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
     }
     case VFIO_DEVICE_SET_IRQS:
         return set_irqs(g, arg);
-    case VFIO_DEVICE_RESET:
-        if (pci_flr(&g->pci) < 0)
+    case VFIO_DEVICE_RESET:             /* (asked, not started: reset saves what it puts back first) */
+        if (!can_flr(g))
             return -ENOTTY;
         irqs_off(g);
         reset(g);
@@ -988,14 +1071,18 @@ static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t 
     for (uint64_t o = 0; o < size; o += PAGE_SIZE) {
         uint64_t pa = iommu_unmap(c->dom, iova + o);
         if (pa) {
-            frame_free(pa);             /* (the reference MAP_DMA took) */
+            frame_unpin(pa);            /* (the pin MAP_DMA took) */
             if (done)
                 *done += PAGE_SIZE;
         }
     }
 }
 
-/* the process's pages at vaddr, made present and held, at iova */
+/* the process's pages at vaddr, made present and pinned, at iova. A page
+   of a private writable region is made its own first (a write fault: one
+   fork left shared is copied now, not after the device has it), so the
+   process and its device go on sharing it; pinned, it is not copied on a
+   write or a fork after (frame_pin, ticket 0056) */
 static long map_dma(struct vcont *c, unsigned long arg)
 {
     struct vfio_iommu_type1_dma_map m;
@@ -1012,11 +1099,12 @@ static long map_dma(struct vcont *c, unsigned long arg)
         long r = -EFAULT;
         uint64_t pa = 0;
         if (v && (v->prot & PROT_READ) && (!write || (v->prot & PROT_WRITE)) && !(v->flags & VMA_IO) &&
-            uvm_fault(current, va, write) == 0 && (pa = PAGE_ROUND_DOWN(uvm_lookup(current, va)))) {
-            frame_ref(pa);              /* held while the device may reach it */
+            uvm_fault(current, va, write || (!v->shared && (v->prot & PROT_WRITE))) == 0 &&
+            (pa = PAGE_ROUND_DOWN(uvm_lookup(current, va)))) {
+            frame_pin(pa);              /* held while the device may reach it */
             r = iommu_map(c->dom, m.iova + o, pa, write ? IOMMU_WRITE : 0);
             if (r < 0)
-                frame_free(pa);
+                frame_unpin(pa);
         }
         if (r < 0) {
             unmap_range(c, m.iova, o, 0);
@@ -1101,7 +1189,7 @@ void vfio_cont_close(struct file *f)
 {
     struct vcont *c = f->priv;
     if (c->dom)
-        iommu_domain_free(c->dom, frame_free);  /* (its devices left already: they held it) */
+        iommu_domain_free(c->dom, frame_unpin); /* (its devices left already: they held it) */
     kfree(c);
 }
 
@@ -1174,6 +1262,8 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
             return fd;
         }
         vbar_reset(g);
+        g->vintx_off = 0;
+        g->vpower = 0;
         g->dev_open = 1;
         return fd;
     }

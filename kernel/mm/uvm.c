@@ -24,6 +24,14 @@ static int same_region(struct proc *p, uint64_t va, const struct vma *v, const s
 
 static int fault(struct proc *p, uint64_t va, int write, int force);
 
+/* a page someone else maps too (a file's cache, the other side of a fork):
+   written, it is copied first. A device's users (frame_pin: DMA) are not
+   someone else: copying would leave the device the old page (ticket 0056) */
+static int shared_frame(uint64_t pa)
+{
+    return frame_refs(pa) - frame_pins(pa) > 1;
+}
+
 /* Map a zeroed page at va if a region allows the access. */
 int uvm_fault(struct proc *p, uint64_t va, int write)
 {
@@ -65,8 +73,8 @@ again:;
         }
         /* copy on write: a page fork left shared, in a writable region */
         uint64_t old = PTE_ADDR(e);
-        if (frame_refs(old) == 1) {
-            vm_protect(p->mm->pml4, va, PTE_U | PTE_W);     /* the last sharer keeps it */
+        if (!shared_frame(old)) {
+            vm_protect(p->mm->pml4, va, PTE_U | PTE_W);     /* the last sharer (or a device's) keeps it */
             return 0;
         }
         uint64_t npa = frame_alloc();
@@ -168,7 +176,7 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
             continue;
         }
         uint64_t pa = PTE_ADDR(e);
-        if (write && !may_write && (frame_refs(pa) > 1 || v->ip)) {
+        if (write && !may_write && (shared_frame(pa) || v->ip)) {
             uint64_t npa = frame_alloc();   /* the debugger's own copy of the page */
             if (!npa)
                 break;
@@ -213,7 +221,7 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
     for (uint64_t va = vm_next(p->mm->pml4, lo, hi); va < hi; va = vm_next(p->mm->pml4, va + PAGE_SIZE, hi)) {
         uint64_t pa = vm_lookup(p->mm->pml4, va);
         struct vma *v = uvm_find(p, va);
-        if (pa && (prot & PROT_WRITE) && frame_refs(pa) > 1 && !v->shared) {
+        if (pa && (prot & PROT_WRITE) && shared_frame(pa) && !v->shared) {
             /* shared (a file's page, or the other side of a fork): copy it first */
             uint64_t npa = frame_alloc();
             if (!npa)
@@ -235,7 +243,8 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
 
 /* fork: the same regions and the same pages. Read-only pages are simply
    shared; writable ones too, but write-protected on both sides, so the
-   first write to one copies it (uvm_fault); MAP_SHARED ones stay shared.
+   first write to one copies it (uvm_fault); MAP_SHARED ones stay shared,
+   and a private page pinned for a device is copied for the child now.
    madvise's marks: a DONTFORK region is left out (the heap, which must be
    there, comes empty), a WIPEONFORK one comes empty. */
 int uvm_copy(struct proc *dst, struct proc *src)
@@ -262,6 +271,19 @@ int uvm_copy(struct proc *dst, struct proc *src)
             uint64_t pa = vm_lookup(src->mm->pml4, va);
             if (!pa)
                 continue;
+            if (!v->shared && frame_pins(pa)) {
+                /* a device's page (DMA): the parent keeps it, writable
+                   still, and the child has a copy (Linux: the same) */
+                uint64_t npa = frame_alloc();
+                if (!npa)
+                    return -1;
+                memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
+                if (vm_map(dst->mm->pml4, va, npa, pte_flags(v->prot)) < 0) {
+                    frame_free(npa);
+                    return -1;
+                }
+                continue;
+            }
             if ((v->prot & PROT_WRITE) && !v->shared)
                 vm_protect(src->mm->pml4, va, flags);
             if (vm_map(dst->mm->pml4, va, pa, flags) < 0)

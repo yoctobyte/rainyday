@@ -12,14 +12,17 @@
 # Also the gate's placement rule for BARs (ticket 0034), through its test
 # hook vfio.check_bar=: RAM, the interrupt window, another device's BAR and
 # (q35) the PCIe configuration window refused; a free address allowed.
+# A PCI bridge asked for as well (1b36:0001) is refused (ticket 0035), and
+# user/dmaforktest checks DMA-mapped pages across fork (0056; needs IOMMU=).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=${2:-$HOME/rainyday-payload/busybox}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-vfio.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -static -o "$work/vfiotest" "$here/../user/vfiotest.c" 2>/dev/null || exit 1
-extra=("bin/vfiotest=$work/vfiotest")
-printf '#!/bin/ash\ncd /\n/bin/vfiotest %s\n' "${ARGS:-}" > "$work/run.sh"
+gcc -O2 -static -o "$work/dmaforktest" "$here/../user/dmaforktest.c" 2>/dev/null || exit 1
+extra=("bin/vfiotest=$work/vfiotest" "bin/dmaforktest=$work/dmaforktest")
+printf '#!/bin/ash\ncd /\n/bin/vfiotest %s\n/bin/dmaforktest\n' "${ARGS:-}" > "$work/run.sh"
 if [[ -n ${LIB:-} ]]; then
   t=$here/../drivers/${DRIVERS:-build}/vfiodev_test
   [[ -x $t ]] || { echo "vfiotest: make -C drivers first"; exit 1; }
@@ -35,13 +38,17 @@ machine=()
 timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device nvme,drive=g,serial=gate1 \
-  -append "vfio-pci.ids=1b36:0010 vfio.check_bar=1000000,fee00000,bar,b0000000,e0000000 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
-grep -aE 'vfio|iommu|refused|VFIO-DONE|panic|trap' "$work/console"
-want=1; [[ -n ${LIB:-} ]] && want=2
+  -device pci-bridge,chassis_nr=1 \
+  -append "vfio-pci.ids=1b36:0010,1b36:0001 vfio.check_bar=1000000,fee00000,bar,b0000000,e0000000 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
+grep -aE 'vfio|dmafork|iommu|refused|VFIO-DONE|panic|trap' "$work/console"
+want=2; [[ -n ${LIB:-} ]] && want=3
 ecam=allowed; [[ -n ${IOMMU:-} ]] && ecam=refused        # (q35's ECAM at 0xb0000000; i440fx has none)
 place=$(grep -aoE 'check_bar 0x[0-9a-f]+: [a-z]+' "$work/console" | awk '{print $3}' | tr '\n' ' ')
 if [[ $place != "refused refused refused $ecam allowed " ]]; then
   echo "vfiotest: FAIL BAR placement: $place (want refused refused refused $ecam allowed)"; exit 1
 fi
-ok=$(grep -acE '^(vfiotest|vfiodev_test): ok' "$work/console")
+if ! grep -aq '(1b36:0001) is not a device.s header (a bridge): refused' "$work/console"; then
+  echo "vfiotest: FAIL a bridge was not refused"; exit 1
+fi
+ok=$(grep -acE '^(vfiotest|vfiodev_test|dmaforktest): ok' "$work/console")
 if [[ $ok == "$want" ]]; then echo "vfiotest: PASS"; else echo "vfiotest: FAIL ($ok/$want ok)"; exit 1; fi

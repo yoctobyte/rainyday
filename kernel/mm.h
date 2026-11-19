@@ -29,6 +29,9 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
 void frame_ref(uint64_t pa);            /* one more user */
 int frame_refs(uint64_t pa);
+void frame_pin(uint64_t pa);            /* one more user, a device's (DMA): kept from copy on write */
+void frame_unpin(uint64_t pa);          /* that user gone */
+int frame_pins(uint64_t pa);
 int frame_is_ram(uint64_t pa);          /* memory the allocator manages (else ROM, devices) */
 uint64_t frames_free(void);
 /* an arch whose direct map grows (ARCH_DIRECT_MAP_GROWS) maps RAM up to
