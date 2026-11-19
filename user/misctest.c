@@ -82,6 +82,13 @@ int main(int argc, char **argv)
     snprintf(link, sizeof link, "%s/l", dir);
     snprintf(sub, sizeof sub, "%s/sub", dir);
     check("mkdir", mkdir(dir, 0755) == 0 && mkdir(sub, 0755) == 0);
+    /* trailing slashes name the same directory; "/" and "///" exist */
+    char slashed[310];
+    snprintf(slashed, sizeof slashed, "%s/t//", dir);
+    struct stat ts;
+    check("mkdir dir//", mkdir(slashed, 0755) == 0 && stat(slashed, &ts) == 0 && S_ISDIR(ts.st_mode) &&
+                         mkdir(slashed, 0755) == -1 && errno == EEXIST && rmdir(slashed) == 0);
+    check("mkdir /", mkdir("/", 0755) == -1 && errno == EEXIST && mkdir("///", 0755) == -1 && errno == EEXIST);
 
     /* creat, utime */
     int fd = creat(path, 0644);

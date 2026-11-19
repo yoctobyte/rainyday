@@ -854,12 +854,10 @@ static long sys_mkdirat(long dirfd, unsigned long path, uint32_t mode)
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
         return r;
-    /* "dir/": the trailing slashes name the same directory */
-    char name[PATH_MAX];
-    size_t n = strlen((const char *)path);
-    if (n >= sizeof name)
-        return -ENAMETOOLONG;
-    memcpy(name, (const char *)path, n + 1);
+    /* "dir/": the trailing slashes name the same directory (trimmed in
+       place: the path is this thread's own kernel copy, from user_path) */
+    char *name = (char *)(unsigned long)path;
+    size_t n = strlen(name);
     while (n > 1 && name[n - 1] == '/')
         name[--n] = 0;
     if (n == 1 && name[0] == '/')
@@ -3482,12 +3480,23 @@ static long sys_close_range(unsigned first, unsigned last, unsigned flags)
 #define RESOLVE_IN_ROOT       0x10
 #define RESOLVE_CACHED        0x20
 
+static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve);
+
 static int resolve_check(struct path dir, const char *path, uint64_t resolve)
 {
-    char pre[PATH_MAX];
     size_t n = strlen(path);
-    if (n >= sizeof pre)
+    if (n >= PATH_MAX)
         return -ENAMETOOLONG;
+    char *pre = kmalloc(n + 1);         /* (not 4 KiB of a 16 KiB kernel stack) */
+    if (!pre)
+        return -ENOMEM;
+    int r = resolve_prefixes(dir, path, n, pre, resolve);
+    kfree(pre);
+    return r;
+}
+
+static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve)
+{
     uint32_t dev = dir.ip->dev;
     for (size_t i = 0; i <= n; i++) {
         if (i < n && path[i] != '/')

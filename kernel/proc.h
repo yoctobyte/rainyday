@@ -299,7 +299,6 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
 struct mm *mm_hold(struct proc *p);     /* p's memory, referenced (0: none); for uvm_access */
 void mm_drop(struct mm *m);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
-int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max);
 long uvm_strncpy(struct proc *p, char *dst, unsigned long va, uint64_t max);   /* a user string copied once: its length, or -1 */
 uint64_t user_string(uint64_t va, uint64_t max, int slot);  /* the same into the thread's slot 0-3: the copy, or 0 */
 int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi);
