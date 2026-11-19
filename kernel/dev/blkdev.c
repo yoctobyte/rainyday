@@ -10,6 +10,7 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../proc.h"
+#include "../uaccess.h"
 
 #define SECTOR 512
 
@@ -85,41 +86,45 @@ long blkdev_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     if ((lr = nbd_ioctl(d, req, arg)) != -ENOTTY)
         return lr;
     uint64_t size = blkdev_size(d);
-    if (req != BLKFLSBUF && req != BLKRRPART && !uvm_range_ok(current, arg, req == HDIO_GETGEO ? 2 * UWORD : 8))
-        return -EFAULT;
+    uint64_t u64;
+    int i;
     switch (req) {
     case BLKGETSIZE64:
-        *(uint64_t *)arg = size;
-        return 0;
-    case BLKGETSIZE:                    /* (an unsigned long) */
-        put_word((void *)arg, size / SECTOR);
-        return 0;
+        u64 = size;
+        return put_user(u64, arg);
+    case BLKGETSIZE: {                  /* (an unsigned long) */
+        char w[UWORD];
+        put_word(w, size / SECTOR);
+        return copy_to_user(arg, w, UWORD);
+    }
     case BLKSSZGET:
     case BLKPBSZGET:
     case BLKIOMIN:
-        *(int *)arg = SECTOR;
-        return 0;
+        i = SECTOR;
+        return put_user(i, arg);
     case BLKIOOPT:
     case BLKALIGNOFF:
     case BLKDISCARDZEROES:
-        *(int *)arg = 0;
-        return 0;
+        i = 0;
+        return put_user(i, arg);
     case BLKROGET:
-        *(int *)arg = d->readonly;
-        return 0;
+        i = d->readonly;
+        return put_user(i, arg);
     case BLKFLSBUF:
         return bsync_dev(d);
     case BLKRRPART:
         return blk_rescan(d);
     case HDIO_GETGEO: {                 /* a made-up but consistent geometry */
         /* struct hd_geometry { u8 heads, sectors; u16 cylinders; unsigned long start; } */
-        struct { uint8_t heads, sectors; uint16_t cylinders; } *g = (void *)arg;
-        g->heads = 255;
-        g->sectors = 63;
+        uint8_t g[2 * UWORD];
+        memset(g, 0, sizeof g);
         uint64_t cyl = size / SECTOR / (255 * 63);
-        g->cylinders = (uint16_t)(cyl > 0xFFFF ? 0xFFFF : cyl);
-        put_word((char *)arg + UWORD, d->start);
-        return 0;
+        uint16_t c16 = (uint16_t)(cyl > 0xFFFF ? 0xFFFF : cyl);
+        g[0] = 255;
+        g[1] = 63;
+        memcpy(g + 2, &c16, 2);
+        put_word(g + UWORD, d->start);
+        return copy_to_user(arg, g, sizeof g);
     }
     }
     return -ENOTTY;

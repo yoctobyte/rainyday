@@ -17,6 +17,7 @@
 #include "errno.h"
 #include "kmalloc.h"
 #include "lib/string.h"
+#include "uaccess.h"
 #include "asm/trap.h"
 #include "asm/unistd.h"
 
@@ -240,21 +241,28 @@ static long set_filter(unsigned flags, unsigned long uprog)
         return -EINVAL;
     if (!p->no_new_privs && !capable(CAP_SYS_ADMIN))
         return -EACCES;
-    if (!uvm_range_ok(p, uprog, 2 * UWORD))
+    uint8_t prog[2 * UWORD];            /* struct sock_fprog */
+    if (copy_from_user(prog, uprog, sizeof prog))
         return -EFAULT;
-    uint16_t n = *(const uint16_t *)uprog;
-    uint64_t insns = get_word((const char *)uprog + UWORD);   /* struct sock_fprog */
+    uint16_t n;
+    memcpy(&n, prog, 2);
+    uint64_t insns = get_word(prog + UWORD);
     if (n < 1 || n > BPF_MAXINSNS)
         return -EINVAL;
-    if (!uvm_range_ok(p, insns, (uint64_t)n * sizeof(struct sock_filter_k)))
-        return -EFAULT;
-    int below = p->seccomp ? p->seccomp->total : 0;
-    if (below + n + 4 > MAX_INSNS_PER_PATH)
-        return -ENOMEM;
     struct sfilter *f = kmalloc(sizeof *f + (size_t)n * sizeof(struct sock_filter_k));
     if (!f)
         return -ENOMEM;
-    memcpy(f->insns, (const void *)insns, (size_t)n * sizeof(struct sock_filter_k));
+    if (copy_from_user(f->insns, insns, (uint64_t)n * sizeof(struct sock_filter_k))) {
+        kfree(f);
+        return -EFAULT;
+    }
+    /* (our filters looked at after the copies: another thread's TSYNC may
+       have changed them meanwhile) */
+    int below = p->seccomp ? p->seccomp->total : 0;
+    if (below + n + 4 > MAX_INSNS_PER_PATH) {
+        kfree(f);
+        return -ENOMEM;
+    }
     int r = bpf_check(f->insns, n);
     if (r == 0)
         r = check(f->insns, n);
@@ -318,9 +326,11 @@ long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
             return -EINVAL;
         return set_filter(flags, uargs);
     case SECCOMP_GET_ACTION_AVAIL: {
-        if (flags || !uvm_range_ok(p, uargs, 4))
-            return flags ? -EINVAL : -EFAULT;
-        uint32_t a = *(const uint32_t *)uargs;
+        uint32_t a;
+        if (flags)
+            return -EINVAL;
+        if (get_user(a, uargs))
+            return -EFAULT;
         switch (a) {
         case RET_KILL_PROCESS: case RET_KILL_THREAD: case RET_TRAP: case RET_ERRNO:
         case RET_TRACE: case RET_LOG: case RET_ALLOW:
@@ -331,12 +341,12 @@ long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
     case SECCOMP_GET_NOTIF_SIZES:
         if (flags)
             return -EINVAL;
-        if (!uvm_range_ok(p, uargs, 6))
-            return -EFAULT;
-        ((uint16_t *)uargs)[0] = 80;    /* struct seccomp_notif */
-        ((uint16_t *)uargs)[1] = 24;    /* struct seccomp_notif_resp */
-        ((uint16_t *)uargs)[2] = sizeof(struct seccomp_data);
-        return 0;
+        {
+            uint16_t sz[3] = { 80,      /* struct seccomp_notif */
+                               24,      /* struct seccomp_notif_resp */
+                               sizeof(struct seccomp_data) };
+            return copy_to_user(uargs, sz, sizeof sz);
+        }
     }
     return -EINVAL;
 }

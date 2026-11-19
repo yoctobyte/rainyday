@@ -11,6 +11,7 @@
 #include "../errno.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../uaccess.h"
 
 #define NLOOP 8
 
@@ -173,10 +174,10 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case LOOP_SET_FD:
         return bind(l, (int)arg, 0);
     case LOOP_CONFIGURE: {
-        if (!uvm_range_ok(current, arg, sizeof(struct loop_config)))
-            return -EFAULT;
         struct loop_config c;
-        memcpy(&c, (const void *)arg, sizeof c);
+        if (copy_from_user(&c, arg, sizeof c))
+            return -EFAULT;
+        c.info.lo_file_name[sizeof c.info.lo_file_name - 1] = 0;
         if (c.block_size && c.block_size != 512)
             return -EINVAL;             /* (512-byte sectors only) */
         return bind(l, (int)c.fd, &c.info);
@@ -191,19 +192,16 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
     case LOOP_GET_STATUS64: {
         if (!l->f)
             return -ENXIO;
-        if (!uvm_range_ok(current, arg, sizeof(struct loop_info64)))
-            return -EFAULT;
-        info_of(l, (struct loop_info64 *)arg);
-        return 0;
+        struct loop_info64 i;
+        info_of(l, &i);
+        return copy_to_user(arg, &i, sizeof i);
     }
     case LOOP_GET_STATUS: {
         if (!l->f)
             return -ENXIO;
-        if (!uvm_range_ok(current, arg, sizeof(struct loop_info)))
-            return -EFAULT;
         struct loop_info64 i;
         info_of(l, &i);
-        struct loop_info *o = (struct loop_info *)arg;
+        struct loop_info oi, *o = &oi;
         memset(o, 0, sizeof *o);
         o->lo_number = (int32_t)i.lo_number;
         o->lo_device = i.lo_device;
@@ -211,14 +209,14 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
         o->lo_offset = (int32_t)i.lo_offset;
         o->lo_flags = (int32_t)i.lo_flags;
         memcpy(o->lo_name, i.lo_file_name, sizeof o->lo_name);
-        return 0;
+        return copy_to_user(arg, o, sizeof *o);
     }
     case LOOP_SET_STATUS64: {
+        struct loop_info64 ii, *i = &ii;
+        if (copy_from_user(i, arg, sizeof *i))     /* (in first, as Linux) */
+            return -EFAULT;
         if (!l->f)
             return -ENXIO;
-        if (!uvm_range_ok(current, arg, sizeof(struct loop_info64)))
-            return -EFAULT;
-        const struct loop_info64 *i = (const struct loop_info64 *)arg;
         if (i->lo_offset != l->offset || i->lo_sizelimit != l->sizelimit) {
             if (mount_uses(d))
                 return -EBUSY;
@@ -229,16 +227,17 @@ long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
             d->sectors = size_of(l);
         }
         l->flags = (l->flags & ~(uint32_t)LO_SETTABLE) | (i->lo_flags & LO_SETTABLE);
+        i->lo_file_name[sizeof i->lo_file_name - 1] = 0;
         if (i->lo_file_name[0])
             ksnprintf(l->name, sizeof l->name, "%s", (const char *)i->lo_file_name);
         return 0;
     }
     case LOOP_SET_STATUS: {
+        struct loop_info ii, *i = &ii;
+        if (copy_from_user(i, arg, sizeof *i))
+            return -EFAULT;
         if (!l->f)
             return -ENXIO;
-        if (!uvm_range_ok(current, arg, sizeof(struct loop_info)))
-            return -EFAULT;
-        const struct loop_info *i = (const struct loop_info *)arg;
         l->flags = (l->flags & ~(uint32_t)LO_SETTABLE) | ((uint32_t)i->lo_flags & LO_SETTABLE);
         return 0;
     }

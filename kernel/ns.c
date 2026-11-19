@@ -21,6 +21,7 @@
 #include "kmalloc.h"
 #include "kprintf.h"
 #include "lib/string.h"
+#include "uaccess.h"
 
 #define NSFS_DEV 4                      /* st_dev of every namespace file (0:4) */
 
@@ -384,10 +385,10 @@ long ns_ioctl(struct file *f, uint64_t req, unsigned long arg)
     case NS_GET_OWNER_UID:
         if (ns->kind != NS_USER)
             return -EINVAL;
-        if (!uvm_range_ok(current, arg, 4))
-            return -EFAULT;
-        *(uint32_t *)arg = 0;
-        return 0;
+    {
+        uint32_t uid = 0;
+        return put_user(uid, arg);
+    }
     case NS_GET_USERNS: {               /* its owner: the first user namespace */
         if (ns->kind == NS_USER)
             return -EPERM;              /* (the first one has none) */

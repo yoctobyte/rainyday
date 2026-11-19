@@ -11,6 +11,7 @@
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#include "../uaccess.h"
 #include "asm/clock.h"
 
 #define NDEV 32                         /* event0 .. event31 */
@@ -383,9 +384,8 @@ long evdev_write(struct file *f, const void *buf, uint64_t n)
 static long out(unsigned long arg, const void *src, uint32_t have, uint32_t room)
 {
     uint32_t n = have < room ? have : room;
-    if (!uvm_range_ok(current, arg, n))
+    if (copy_to_user(arg, src, n))
         return -EFAULT;
-    memcpy((void *)arg, src, n);
     return n;
 }
 
@@ -398,10 +398,7 @@ static long out_str(unsigned long arg, const char *s, uint32_t room)
 
 static int in_int(unsigned long arg, int *v)
 {
-    if (!uvm_range_ok(current, arg, 4))
-        return -EFAULT;
-    *v = *(int *)arg;
-    return 0;
+    return get_user(*v, arg) ? -EFAULT : 0;
 }
 
 long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
@@ -447,9 +444,10 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
             return out(arg, &d->abs[nr - 0x40], sizeof(struct input_absinfo), size) < 0 ? -EFAULT : 0;
     } else if (dir == IOC_WRITE) {
         if (nr >= 0xc0 && size >= sizeof(struct input_absinfo)) {          /* EVIOCSABS */
-            if (!uvm_range_ok(current, arg, sizeof(struct input_absinfo)))
+            struct input_absinfo a;
+            if (copy_from_user(&a, arg, sizeof a))
                 return -EFAULT;
-            d->abs[nr - 0xc0] = *(struct input_absinfo *)arg;
+            d->abs[nr - 0xc0] = a;
             return 0;
         }
         switch (nr) {

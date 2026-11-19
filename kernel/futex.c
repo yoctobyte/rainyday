@@ -18,6 +18,7 @@
 #include "kmalloc.h"
 #include "lib/string.h"
 #include "mm.h"
+#include "uaccess.h"
 #include "asm/layout.h"
 #include "asm/atomic.h"
 
@@ -79,12 +80,12 @@ static int same(const struct futex_q *a, const struct futex_q *b)
     return a->mm == b->mm && a->addr == b->addr;
 }
 
+/* the futex word, read once (get_user) */
 static int get(unsigned long uaddr, uint32_t *v)
 {
-    if ((uaddr & 3) || !uvm_range_ok(current, uaddr, 4))
+    if (uaddr & 3)
         return -EFAULT;
-    *v = *(volatile uint32_t *)uaddr;
-    return 0;
+    return get_user(*v, uaddr) ? -EFAULT : 0;
 }
 
 /* ---- waiting and waking ---- */
@@ -199,11 +200,14 @@ static long do_wake_op(uint64_t uaddr, int n, unsigned long uaddr2, int n2, uint
     if (op > 4)
         return -ENOSYS;
     /* the word changes atomically: user space on another CPU may be
-       changing it too */
+       changing it too. (The compare and exchange is still a direct access
+       to user memory: key_of has checked the range; there is no uaccess
+       cmpxchg yet.) */
     volatile uint32_t *w = (volatile uint32_t *)uaddr2;
-    uint32_t old, nv;
-    do {
-        old = *w;
+    uint32_t old, nv, seen;
+    if (get(uaddr2, &old) < 0)
+        return -EFAULT;
+    for (;; old = seen) {
         switch (op) {
         case 0: nv = (uint32_t)oparg; break;
         case 1: nv = old + (uint32_t)oparg; break;
@@ -211,7 +215,9 @@ static long do_wake_op(uint64_t uaddr, int n, unsigned long uaddr2, int n2, uint
         case 3: nv = old & ~(uint32_t)oparg; break;
         default: nv = old ^ (uint32_t)oparg; break;
         }
-    } while (cmpxchg32(w, old, nv) != old);
+        if ((seen = cmpxchg32(w, old, nv)) == old)
+            break;
+    }
     int32_t o = (int32_t)old;
     int hit;
     switch (cmp) {
@@ -355,9 +361,9 @@ long sys_futex(uint64_t uaddr, int op, uint32_t val, unsigned long a3, uint64_t 
     case FUTEX_LOCK_PI:
     case FUTEX_LOCK_PI2:
         if (a3) {
-            if (!uvm_range_ok(current, a3, 16))
+            int64_t ts[2];
+            if (copy_from_user(ts, a3, sizeof ts))
                 return -EFAULT;
-            const int64_t *ts = (const int64_t *)a3;
             if (cmd == FUTEX_WAIT) {    /* relative */
                 if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000)
                     return -EINVAL;
@@ -431,9 +437,10 @@ static long timeout2(unsigned long uts, int clock, uint64_t *tick)
         return 0;
     if (clock != 0 && clock != 1)
         return -EINVAL;
-    if (!uvm_range_ok(current, uts, 16))
+    int64_t ts[2];
+    if (copy_from_user(ts, uts, sizeof ts))
         return -EFAULT;
-    long r = abs_tick(clock, (const int64_t *)uts, tick);
+    long r = abs_tick(clock, ts, tick);
     if (r == 0 && *tick == 0)
         *tick = 1;
     return r;
@@ -444,40 +451,37 @@ long sys_futex_waitv(unsigned long uw, unsigned n, unsigned flags, uint64_t uts,
     struct proc *p = current;
     if (flags || n == 0 || n > FUTEX_WAITV_MAX)
         return -EINVAL;
-    if (!uvm_range_ok(p, uw, (uint64_t)n * sizeof(struct futex_waitv_k)))
+    struct futex_waitv_k *w = kmalloc(n * sizeof *w);
+    if (!w)
+        return -ENOMEM;
+    if (copy_from_user(w, uw, (uint64_t)n * sizeof *w)) {
+        kfree(w);
         return -EFAULT;
+    }
     uint64_t tick;
     long r = timeout2(uts, clock, &tick);
-    if (r < 0)
-        return r;
-    const struct futex_waitv_k *w = (const struct futex_waitv_k *)uw;
-    struct futex_q *qs = kmalloc(n * sizeof *qs);
-    if (!qs)
-        return -ENOMEM;
-    for (unsigned i = 0; i < n; i++) {
-        if (w[i].reserved || !flags2_ok(w[i].flags) || w[i].val > 0xFFFFFFFFu) {
-            kfree(qs);
-            return -EINVAL;
-        }
-        if ((r = key_of(p, w[i].uaddr, (w[i].flags & FUTEX2_PRIVATE) != 0, &qs[i])) < 0) {
-            kfree(qs);
-            return r;
-        }
-        qs[i].bitset = ALL;
+    struct futex_q *qs = r < 0 ? 0 : kmalloc(n * sizeof *qs);
+    if (!qs) {
+        kfree(w);
+        return r < 0 ? r : -ENOMEM;
     }
-    for (unsigned i = 0; i < n; i++) {
+    for (unsigned i = 0; i < n && r == 0; i++) {
+        if (w[i].reserved || !flags2_ok(w[i].flags) || w[i].val > 0xFFFFFFFFu)
+            r = -EINVAL;
+        else if ((r = key_of(p, w[i].uaddr, (w[i].flags & FUTEX2_PRIVATE) != 0, &qs[i])) == 0)
+            qs[i].bitset = ALL;
+    }
+    for (unsigned i = 0; i < n && r == 0; i++) {
         uint32_t v;
-        if (get(w[i].uaddr, &v) < 0) {
-            kfree(qs);
-            return -EFAULT;
-        }
-        if (v != (uint32_t)w[i].val) {
-            kfree(qs);
-            return -EAGAIN;
-        }
+        if (get(w[i].uaddr, &v) < 0)
+            r = -EFAULT;
+        else if (v != (uint32_t)w[i].val)
+            r = -EAGAIN;
     }
-    r = wait_on(qs, (int)n, tick);
+    if (r == 0)
+        r = wait_on(qs, (int)n, tick);
     kfree(qs);
+    kfree(w);
     return r;
 }
 
@@ -506,9 +510,11 @@ long sys_futex2_wait(uint64_t uaddr, uint64_t val, uint64_t mask, unsigned flags
 
 long sys_futex2_requeue(unsigned long uw, unsigned flags, int n, int n2)
 {
-    if (flags || !uvm_range_ok(current, uw, 2 * sizeof(struct futex_waitv_k)))
-        return flags ? -EINVAL : -EFAULT;
-    const struct futex_waitv_k *w = (const struct futex_waitv_k *)uw;
+    struct futex_waitv_k w[2];
+    if (flags)
+        return -EINVAL;
+    if (copy_from_user(w, uw, sizeof w))
+        return -EFAULT;
     if (!flags2_ok(w[0].flags) || !flags2_ok(w[1].flags) || w[0].reserved || w[1].reserved ||
         (w[0].flags & FUTEX2_PRIVATE) != (w[1].flags & FUTEX2_PRIVATE))
         return -EINVAL;

@@ -15,6 +15,7 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../uaccess.h"
 
 #define F_RDLCK 0
 #define F_WRLCK 1
@@ -132,10 +133,9 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
 {
     if (!f->inode)
         return -EBADF;
-    if (!uvm_range_ok(current, arg, sizeof(struct flock_k)))
-        return -EFAULT;
     struct flock_k fl0, *fl = &fl0;     /* (copied in once; F_GETLK's answer copied out) */
-    memcpy(&fl0, (const void *)arg, sizeof fl0);
+    if (copy_from_user(&fl0, arg, sizeof fl0))
+        return -EFAULT;
     int ofd = cmd >= 36;
     int family = ofd ? OFD : POSIX;
     uint64_t owner = ofd ? (uint64_t)(unsigned long)f : (uint64_t)current->tgid;
@@ -174,8 +174,7 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
             fl->len = l->end == INT64_MAX ? 0 : (int64_t)(l->end - l->start + 1);
             fl->pid = l->family == POSIX ? pid_vnr(l->pid) : -1;
         }
-        memcpy((void *)arg, &fl0, sizeof fl0);
-        return 0;
+        return copy_to_user(arg, &fl0, sizeof fl0);
     }
     /* a read lock needs the file open for reading, a write lock for writing */
     int acc = f->flags & 3;

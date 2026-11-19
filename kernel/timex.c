@@ -9,6 +9,7 @@
 #include "cred.h"
 #include "errno.h"
 #include "lib/string.h"
+#include "uaccess.h"
 
 #define ADJ_OFFSET            0x0001
 #define ADJ_FREQUENCY         0x0002
@@ -159,13 +160,12 @@ static long adjust(struct timex_k *t)
 
 long sys_adjtimex(unsigned long ut)
 {
-    if (!uvm_range_ok(current, ut, sizeof(struct timex_k)))
-        return -EFAULT;
     struct timex_k t;
-    memcpy(&t, (const void *)ut, sizeof t);
+    if (copy_from_user(&t, ut, sizeof t))
+        return -EFAULT;
     long r = adjust(&t);
-    if (r >= 0)
-        memcpy((void *)ut, &t, sizeof t);
+    if (r >= 0 && copy_to_user(ut, &t, sizeof t))
+        return -EFAULT;                 /* (applied, as Linux) */
     return r;
 }
 

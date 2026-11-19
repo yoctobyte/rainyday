@@ -10,6 +10,7 @@
 #include "../proc.h"
 #include "../errno.h"
 #include "../lib/string.h"
+#include "../uaccess.h"
 
 #define FBIOGET_VSCREENINFO 0x4600
 #define FBIOPUT_VSCREENINFO 0x4601
@@ -101,27 +102,24 @@ static void var_info(struct fb_var_screeninfo *v)
 
 long fb_ioctl(uint64_t req, unsigned long arg)
 {
-    struct proc *p = current;
     switch (req) {
-    case FBIOGET_VSCREENINFO:
-        if (!uvm_range_ok(p, arg, sizeof(struct fb_var_screeninfo)))
-            return -EFAULT;
-        var_info((struct fb_var_screeninfo *)arg);
-        return 0;
+    case FBIOGET_VSCREENINFO: {
+        struct fb_var_screeninfo v;
+        var_info(&v);
+        return copy_to_user(arg, &v, sizeof v);
+    }
     case FBIOPUT_VSCREENINFO: {         /* only the mode it is in */
-        if (!uvm_range_ok(p, arg, sizeof(struct fb_var_screeninfo)))
+        struct fb_var_screeninfo v, *u = &v;
+        if (copy_from_user(u, arg, sizeof *u))
             return -EFAULT;
-        struct fb_var_screeninfo *u = (struct fb_var_screeninfo *)arg;
         if ((u->xres && u->xres != boot.fb_width) || (u->yres && u->yres != boot.fb_height) ||
             (u->bits_per_pixel && u->bits_per_pixel != boot.fb_bpp))
             return -EINVAL;
         var_info(u);                    /* what it is, as Linux answers */
-        return 0;
+        return copy_to_user(arg, u, sizeof *u);
     }
     case FBIOGET_FSCREENINFO: {
-        if (!uvm_range_ok(p, arg, sizeof(struct fb_fix_screeninfo)))
-            return -EFAULT;
-        struct fb_fix_screeninfo *x = (struct fb_fix_screeninfo *)arg;
+        struct fb_fix_screeninfo xi, *x = &xi;
         memset(x, 0, sizeof *x);
         memcpy(x->id, "rainydayfb", 11);
         x->smem_start = (unsigned long)boot.fb_addr;
@@ -129,7 +127,7 @@ long fb_ioctl(uint64_t req, unsigned long arg)
         x->type = FB_TYPE_PACKED_PIXELS;
         x->visual = FB_VISUAL_TRUECOLOR;
         x->line_length = boot.fb_pitch;
-        return 0;
+        return copy_to_user(arg, x, sizeof *x);
     }
     case FBIOPAN_DISPLAY:               /* one screen, never panned */
         return 0;
@@ -138,21 +136,24 @@ long fb_ioctl(uint64_t req, unsigned long arg)
     case FBIOGETCMAP:                   /* true colour: the map is kept, as Linux's */
     case FBIOPUTCMAP: {                 /* pseudo-palette, and changes nothing drawn */
         struct { uint32_t start, len; uint64_t r, g, b, t; } c;    /* struct fb_cmap */
-        if (!uvm_range_ok(current, arg, sizeof c))
+        if (copy_from_user(&c, arg, sizeof c))
             return -EFAULT;
-        memcpy(&c, (void *)arg, sizeof c);
         if (c.start >= 256 || c.len > 256 - c.start)
             return -EINVAL;
         uint64_t col[4] = { c.r, c.g, c.b, c.t };
         for (int k = 0; k < 4; k++) {
             if (!col[k])                /* (transp may be left out) */
                 continue;
-            if (!uvm_range_ok(current, col[k], (uint64_t)c.len * 2))
-                return -EFAULT;
-            if (req == FBIOPUTCMAP)
-                memcpy(&cmap[k][c.start], (void *)col[k], (size_t)c.len * 2);
-            else
-                memcpy((void *)col[k], &cmap[k][c.start], (size_t)c.len * 2);
+            long r;
+            if (req == FBIOPUTCMAP) {
+                uint16_t in[256];       /* (whole, or not at all) */
+                if (!(r = copy_from_user(in, col[k], (uint64_t)c.len * 2)))
+                    memcpy(&cmap[k][c.start], in, (size_t)c.len * 2);
+            } else {
+                r = copy_to_user(col[k], &cmap[k][c.start], (uint64_t)c.len * 2);
+            }
+            if (r)
+                return r;
         }
         return 0;
     }

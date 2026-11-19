@@ -6,6 +6,7 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
+#include "../uaccess.h"
 #include "asm/rtc.h"
 
 #define RTC_RD_TIME  0x80247009
@@ -19,9 +20,7 @@ long rtc_ioctl(uint64_t req, unsigned long arg)
 {
     if (req != RTC_RD_TIME && req != RTC_SET_TIME)
         return -ENOTTY;
-    if (!uvm_range_ok(current, arg, sizeof(struct rtc_time)))
-        return -EFAULT;
-    struct rtc_time *r = (struct rtc_time *)arg;
+    struct rtc_time rt, *r = &rt;
     int t[6];
     if (req == RTC_RD_TIME) {
         rtc_get(t);
@@ -35,10 +34,12 @@ long rtc_ioctl(uint64_t req, unsigned long arg)
         r->wday = (int)((days % 7 + 11) % 7);    /* 1970-01-01 was a Thursday */
         r->yday = (int)(days - days_from_civil_k(t[0], 1, 1));
         r->isdst = 0;
-        return 0;
+        return copy_to_user(arg, r, sizeof *r);
     }
     if (!capable(CAP_SYS_TIME))
         return -EACCES;
+    if (copy_from_user(r, arg, sizeof *r))
+        return -EFAULT;
     if (r->year < 100 || r->year > 199 || r->mon < 0 || r->mon > 11 || r->mday < 1 ||
         r->mday > 31 || r->hour < 0 || r->hour > 23 || r->min < 0 || r->min > 59 ||
         r->sec < 0 || r->sec > 59)

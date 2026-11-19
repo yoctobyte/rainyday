@@ -7,6 +7,7 @@
 #include "cred.h"
 #include "errno.h"
 #include "lib/string.h"
+#include "uaccess.h"
 
 #define PR_SET_PDEATHSIG          1
 #define PR_GET_PDEATHSIG          2
@@ -37,10 +38,8 @@
 
 static int put_int(unsigned long va, int v)
 {
-    if (!uvm_range_ok(current, va, 4))
-        return -EFAULT;
-    *(int32_t *)va = v;
-    return 0;
+    int32_t x = v;
+    return put_user(x, va);
 }
 
 long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t a5)
@@ -66,24 +65,21 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
         return 0;
     case PR_SET_NAME: {
         char name[16];
-        size_t i = 0;
-        for (; i < sizeof name - 1; i++) {
-            if (!uvm_range_ok(p, a2 + i, 1))
-                return -EFAULT;
-            name[i] = *(const char *)(a2 + i);
-            if (!name[i])
-                break;
-        }
-        name[i < sizeof name ? i : sizeof name - 1] = 0;
+        memset(name, 0, sizeof name);
+        long n = strncpy_from_user(name, a2, sizeof name - 1);     /* (cut at 15, as Linux) */
+        if (n == -EFAULT)
+            return n;
+        name[sizeof name - 1] = 0;
         memcpy(p->name, name, sizeof name);
         return 0;
     }
     case PR_GET_NAME:
-        if (!uvm_range_ok(p, a2, 16))
-            return -EFAULT;
-        memcpy((void *)a2, p->name, 16);
-        ((char *)a2)[15] = 0;
-        return 0;
+    {
+        char name[16];
+        memcpy(name, p->name, 16);
+        name[15] = 0;
+        return copy_to_user(a2, name, sizeof name);
+    }
     case PR_GET_SECCOMP:
         return p->seccomp_mode;
     case PR_SET_SECCOMP:
@@ -115,10 +111,11 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
             return -EINVAL;
         return p->no_new_privs;
     case PR_GET_TID_ADDRESS:
-        if (!uvm_range_ok(p, a2, UWORD))
-            return -EFAULT;
-        put_word((void *)a2, p->clear_child_tid);   /* (an int **: the program's pointer) */
-        return 0;
+    {
+        char w[UWORD];
+        put_word(w, p->clear_child_tid);    /* (an int **: the program's pointer) */
+        return copy_to_user(a2, w, UWORD);
+    }
     case PR_SET_THP_DISABLE:
         if (a3 || a4 || a5)
             return -EINVAL;

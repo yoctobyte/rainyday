@@ -23,6 +23,7 @@
 #include "../mm.h"
 #include "../panic.h"
 #include "../ns.h"
+#include "../uaccess.h"
 
 #define MS_RDONLY      1
 #define MS_NOSUID      2
@@ -1466,13 +1467,21 @@ long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long ua
         return -EINVAL;
     if (size < sizeof(struct mount_attr) || size > PAGE_SIZE)
         return -EINVAL;
-    if (!uvm_range_ok(current, uattr, size))
+    uint8_t *ua = kmalloc(size);        /* (copied in once, whole) */
+    if (!ua)
+        return -ENOMEM;
+    if (copy_from_user(ua, uattr, size)) {
+        kfree(ua);
         return -EFAULT;
-    for (uint64_t i = sizeof(struct mount_attr); i < size; i++)
-        if (((const uint8_t *)uattr)[i])
-            return -E2BIG;              /* (fields of a later kernel, set) */
+    }
     struct mount_attr a;
-    memcpy(&a, (const void *)uattr, sizeof a);
+    memcpy(&a, ua, sizeof a);
+    int big = 0;
+    for (uint64_t i = sizeof a; i < size; i++)
+        big |= ua[i];
+    kfree(ua);
+    if (big)
+        return -E2BIG;                  /* (fields of a later kernel, set) */
     if (((a.attr_set | a.attr_clr) & ~(uint64_t)MOUNT_ATTR_VALID) || ((a.attr_set | a.attr_clr) & MOUNT_ATTR_IDMAP))
         return -EINVAL;
     if (a.propagation && a.propagation != MS_PRIVATE && a.propagation != MS_SHARED &&

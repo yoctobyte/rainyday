@@ -10,6 +10,7 @@
 #include "fs.h"
 #include "errno.h"
 #include "lib/string.h"
+#include "uaccess.h"
 
 static int kernel_depth;                /* > 0: the kernel acts for itself */
 
@@ -319,10 +320,12 @@ long sys_getgroups(int n, unsigned long list)
         return p->ngroups;
     if (n < p->ngroups)
         return -EINVAL;
-    if (!uvm_range_ok(p, list, (uint64_t)p->ngroups * 4))
+    int ng = p->ngroups;
+    uint32_t g[NGROUPS];
+    memcpy(g, p->groups, (size_t)ng * 4);
+    if (copy_to_user(list, g, (uint64_t)ng * 4))
         return -EFAULT;
-    memcpy((void *)list, p->groups, (size_t)p->ngroups * 4);
-    return p->ngroups;
+    return ng;
 }
 
 long sys_setgroups(int n, unsigned long list)
@@ -332,9 +335,10 @@ long sys_setgroups(int n, unsigned long list)
         return -EPERM;
     if (n < 0 || n > NGROUPS)
         return -EINVAL;
-    if (n && !uvm_range_ok(p, list, (uint64_t)n * 4))
+    uint32_t g[NGROUPS];                /* (all or nothing) */
+    if (copy_from_user(g, list, (uint64_t)n * 4))
         return -EFAULT;
-    memcpy(p->groups, (void *)list, (size_t)n * 4);
+    memcpy(p->groups, g, (size_t)n * 4);
     p->ngroups = n;
     return 0;
 }
@@ -342,11 +346,9 @@ long sys_setgroups(int n, unsigned long list)
 long sys_getresid(int group, unsigned long a, unsigned long b, unsigned long c)
 {
     struct proc *p = current;
-    if (!uvm_range_ok(p, a, 4) || !uvm_range_ok(p, b, 4) || !uvm_range_ok(p, c, 4))
+    uint32_t r = group ? p->gid : p->uid, e = group ? p->egid : p->euid, sv = group ? p->sgid : p->suid;
+    if (put_user(r, a) || put_user(e, b) || put_user(sv, c))
         return -EFAULT;
-    *(uint32_t *)a = group ? p->gid : p->uid;
-    *(uint32_t *)b = group ? p->egid : p->euid;
-    *(uint32_t *)c = group ? p->sgid : p->suid;
     return 0;
 }
 
@@ -454,28 +456,32 @@ int cred_exec(struct proc *p, struct inode *ip, int nosuid)
 struct cap_header { uint32_t version; int pid; };
 struct cap_data { uint32_t effective, permitted, inheritable; };
 
-/* the header's version: how many data words (1 or 2), or -EINVAL having
-   told the caller the one to use */
-static int cap_words(unsigned long hdr)
+/* the header's version (h: its copy): how many data words (1 or 2), or
+   -EINVAL having told the caller the one to use */
+static int cap_words(const struct cap_header *h, unsigned long uhdr)
 {
-    struct cap_header *h = (struct cap_header *)hdr;
     if (h->version == CAP_V1)
         return 1;
     if (h->version == CAP_V2 || h->version == CAP_V3)
         return 2;
-    h->version = CAP_V3;
+    uint32_t v = CAP_V3;
+    if (put_user(v, uhdr))
+        return -EFAULT;
     return -EINVAL;
 }
 
 long sys_capget(unsigned long hdr, unsigned long data)
 {
     struct proc *me = current;
-    if (!uvm_range_ok(me, hdr, sizeof(struct cap_header)))
+    struct cap_header h;
+    if (copy_from_user(&h, hdr, sizeof h))
         return -EFAULT;
-    int n = cap_words(hdr);
+    int n = cap_words(&h, hdr);
+    if (n == -EFAULT)
+        return n;
     if (n < 0)
         return data ? n : 0;            /* a query for the version */
-    int pid = ((struct cap_header *)hdr)->pid;
+    int pid = h.pid;
     if (pid < 0)
         return -EINVAL;
     struct proc *q = pid ? proc_find_user(pid) : me;
@@ -483,15 +489,13 @@ long sys_capget(unsigned long hdr, unsigned long data)
         return -ESRCH;
     if (!data)
         return 0;
-    if (!uvm_range_ok(me, data, (uint64_t)n * sizeof(struct cap_data)))
-        return -EFAULT;
-    struct cap_data *d = (struct cap_data *)data;
+    struct cap_data d[2];               /* (q's, taken before the copy out) */
     for (int i = 0; i < n; i++) {
         d[i].effective = (uint32_t)(q->cap_eff >> (32 * i));
         d[i].permitted = (uint32_t)(q->cap_perm >> (32 * i));
         d[i].inheritable = (uint32_t)(q->cap_inh >> (32 * i));
     }
-    return 0;
+    return copy_to_user(data, d, (uint64_t)n * sizeof *d);
 }
 
 static int subset(uint64_t a, uint64_t b)
@@ -502,17 +506,18 @@ static int subset(uint64_t a, uint64_t b)
 long sys_capset(unsigned long hdr, unsigned long data)
 {
     struct proc *p = current;
-    if (!uvm_range_ok(p, hdr, sizeof(struct cap_header)))
+    struct cap_header h;
+    if (copy_from_user(&h, hdr, sizeof h))
         return -EFAULT;
-    int n = cap_words(hdr);
+    int n = cap_words(&h, hdr);
     if (n < 0)
         return n;
-    int pid = ((struct cap_header *)hdr)->pid;
+    int pid = h.pid;
     if (pid != 0 && pid != pid_vnr(p->pid) && pid != pid_vnr(p->tgid))
         return -EPERM;
-    if (!uvm_range_ok(p, data, (uint64_t)n * sizeof(struct cap_data)))
+    struct cap_data d[2];
+    if (copy_from_user(d, data, (uint64_t)n * sizeof *d))
         return -EFAULT;
-    struct cap_data *d = (struct cap_data *)data;
     uint64_t eff = 0, perm = 0, inh = 0;
     for (int i = 0; i < n; i++) {
         eff |= (uint64_t)d[i].effective << (32 * i);

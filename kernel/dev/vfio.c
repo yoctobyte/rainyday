@@ -57,6 +57,7 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../uaccess.h"
 #include "../multiboot.h"
 
 #define NGATE   8                       /* devices */
@@ -558,9 +559,11 @@ static int irq_count(struct gate *g, int index)
 
 static long set_irqs(struct gate *g, unsigned long arg)
 {
-    if (!uvm_range_ok(current, arg, sizeof(struct vfio_irq_set)))
+    /* the header and its data each copied in once, where they used to be
+       checked; the gate's state looked at again after a copy (it may sleep) */
+    struct vfio_irq_set h;
+    if (copy_from_user(&h, arg, sizeof h))
         return -EFAULT;
-    struct vfio_irq_set h = *(struct vfio_irq_set *)arg;
     uint32_t data = h.flags & VFIO_IRQ_SET_DATA_TYPE_MASK, action = h.flags & VFIO_IRQ_SET_ACTION_TYPE_MASK;
     if (h.argsz < sizeof h || (data & (data - 1)) || !data || (action & (action - 1)) || !action)
         return -EINVAL;
@@ -571,9 +574,12 @@ static long set_irqs(struct gate *g, unsigned long arg)
         if (h.index != IRQ_INTX || g->irq_index != IRQ_INTX || h.start != 0 || h.count != 1 || data == SET_DATA_EVENTFD)
             return -EINVAL;
         if (data == SET_DATA_BOOL) {
-            if (h.argsz < sizeof h + 1 || !uvm_range_ok(current, arg + sizeof h, 1))
+            uint8_t on;
+            if (h.argsz < sizeof h + 1 || copy_from_user(&on, arg + sizeof h, 1))
                 return -EINVAL;
-            if (!*(const uint8_t *)(arg + sizeof h))
+            if (g->irq_index != IRQ_INTX)
+                return -EINVAL;
+            if (!on)
                 return 0;
         }
         intx_mask(g, action == SET_ACTION_MASK);
@@ -587,8 +593,8 @@ static long set_irqs(struct gate *g, unsigned long arg)
     if (h.start >= (uint32_t)max || h.count > (uint32_t)max - h.start)
         return -EINVAL;
     if (data != SET_DATA_EVENTFD) {     /* fire them, as the device would (a test) */
-        const uint8_t *b = (const uint8_t *)(arg + sizeof h);
-        if (data == SET_DATA_BOOL && (h.argsz < sizeof h + h.count || !uvm_range_ok(current, (unsigned long)b, h.count)))
+        uint8_t b[MAXVEC];              /* (count <= max <= MAXVEC) */
+        if (data == SET_DATA_BOOL && (h.argsz < sizeof h + h.count || copy_from_user(b, arg + sizeof h, h.count)))
             return -EINVAL;
         if (g->irq_index != (int)h.index)
             return -EINVAL;
@@ -597,11 +603,11 @@ static long set_irqs(struct gate *g, unsigned long arg)
                 eventfd_signal(g->slot[h.start + i].trigger);
         return 0;
     }
-    if (h.argsz < sizeof h + 4 * h.count || !uvm_range_ok(current, arg + sizeof h, 4 * (uint64_t)h.count))
+    int32_t fds[MAXVEC];                /* (read once: checked, then used) */
+    if (h.argsz < sizeof h + 4 * h.count || copy_from_user(fds, arg + sizeof h, 4 * (uint64_t)h.count))
         return -EINVAL;
     if (g->irq_index >= 0 && g->irq_index != (int)h.index)
         return -EINVAL;                 /* (the other kind is on: off first) */
-    const int32_t *fds = (const int32_t *)(arg + sizeof h);
     for (uint32_t i = 0; i < h.count; i++)
         if (fds[i] >= 0) {
             struct file *f = fd_get(fds[i]);
@@ -873,9 +879,9 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
     switch (req) {
     case VFIO_DEVICE_GET_INFO: {
         uint32_t min = IOCTL_MINSZ(struct vfio_device_info, num_irqs);
-        if (!uvm_range_ok(current, arg, min))
+        struct vfio_device_info ui, *u = &ui;   /* (its first min bytes: in, then out) */
+        if (copy_from_user(u, arg, min))
             return -EFAULT;
-        struct vfio_device_info *u = (struct vfio_device_info *)arg;
         if (u->argsz < min)
             return -EINVAL;
         u->flags = VFIO_DEVICE_FLAGS_PCI |      /* (RESET: by a function-level reset) */
@@ -883,13 +889,13 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
                                                (1u << 28)) ? VFIO_DEVICE_FLAGS_RESET : 0);
         u->num_regions = NREGIONS;
         u->num_irqs = NIRQS;
-        return 0;
+        return copy_to_user(arg, u, min);
     }
     case VFIO_DEVICE_GET_REGION_INFO: {
         uint32_t min = IOCTL_MINSZ(struct vfio_region_info, offset);
-        if (!uvm_range_ok(current, arg, min))
+        struct vfio_region_info ui, *u = &ui;
+        if (copy_from_user(u, arg, min))
             return -EFAULT;
-        struct vfio_region_info *u = (struct vfio_region_info *)arg;
         if (u->argsz < min || u->index >= NREGIONS)
             return -EINVAL;
         int i = (int)u->index;
@@ -905,20 +911,20 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
             u->size = 256;
             u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
         }
-        return 0;
+        return copy_to_user(arg, u, min);
     }
     case VFIO_DEVICE_GET_IRQ_INFO: {
         uint32_t min = IOCTL_MINSZ(struct vfio_irq_info, count);
-        if (!uvm_range_ok(current, arg, min))
+        struct vfio_irq_info ui, *u = &ui;
+        if (copy_from_user(u, arg, min))
             return -EFAULT;
-        struct vfio_irq_info *u = (struct vfio_irq_info *)arg;
         if (u->argsz < min || u->index >= NIRQS)
             return -EINVAL;
         u->count = (uint32_t)irq_count(g, (int)u->index);
         u->flags = !u->count ? 0 : u->index == IRQ_INTX ?
             VFIO_IRQ_INFO_EVENTFD | VFIO_IRQ_INFO_MASKABLE | VFIO_IRQ_INFO_AUTOMASKED :
             VFIO_IRQ_INFO_EVENTFD | VFIO_IRQ_INFO_NORESIZE;
-        return 0;
+        return copy_to_user(arg, u, min);
     }
     case VFIO_DEVICE_SET_IRQS:
         return set_irqs(g, arg);
@@ -992,9 +998,9 @@ static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t 
 /* the process's pages at vaddr, made present and held, at iova */
 static long map_dma(struct vcont *c, unsigned long arg)
 {
-    if (!uvm_range_ok(current, arg, sizeof(struct vfio_iommu_type1_dma_map)))
+    struct vfio_iommu_type1_dma_map m;
+    if (copy_from_user(&m, arg, sizeof m))
         return -EFAULT;
-    struct vfio_iommu_type1_dma_map m = *(struct vfio_iommu_type1_dma_map *)arg;
     int write = (m.flags & DMA_WRITE) != 0;
     if (m.argsz < sizeof m || !(m.flags & (DMA_READ | DMA_WRITE)) || !m.size ||
         ((m.vaddr | m.iova | m.size) & (PAGE_SIZE - 1)) || m.iova + m.size < m.iova ||
@@ -1025,16 +1031,16 @@ static long map_dma(struct vcont *c, unsigned long arg)
 static long unmap_dma(struct vcont *c, unsigned long arg)
 {
     uint32_t min = IOCTL_MINSZ(struct vfio_iommu_type1_dma_unmap, size);
-    if (!uvm_range_ok(current, arg, min))
+    struct vfio_iommu_type1_dma_unmap ui, *u = &ui;
+    if (copy_from_user(u, arg, min))
         return -EFAULT;
-    struct vfio_iommu_type1_dma_unmap *u = (struct vfio_iommu_type1_dma_unmap *)arg;
     if (u->argsz < min || ((u->iova | u->size) & (PAGE_SIZE - 1)) || u->iova + u->size < u->iova)
         return -EINVAL;
     uint64_t done = 0;
     unmap_range(c, u->iova, u->size, &done);
     iommu_flush();
     u->size = done;
-    return 0;
+    return copy_to_user(arg, u, min);   /* (unmapped either way, as Linux) */
 }
 
 static void attach_all(struct vcont *c)
@@ -1074,14 +1080,14 @@ long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (!c->dom)
             return -EINVAL;
         uint32_t min = IOCTL_MINSZ(struct vfio_iommu_type1_info, iova_pgsizes);
-        if (!uvm_range_ok(current, arg, min))
+        struct vfio_iommu_type1_info ui, *u = &ui;
+        if (copy_from_user(u, arg, min))
             return -EFAULT;
-        struct vfio_iommu_type1_info *u = (struct vfio_iommu_type1_info *)arg;
         if (u->argsz < min)
             return -EINVAL;
         u->flags = VFIO_IOMMU_INFO_PGSIZES;
         u->iova_pgsizes = PAGE_SIZE;
-        return 0;
+        return copy_to_user(arg, u, min);
     }
     case VFIO_IOMMU_MAP_DMA:
         return c->dom && c->type ? map_dma(c, arg) : -EINVAL;
@@ -1117,18 +1123,19 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
     struct gate *g = f->priv;
     switch (req) {
     case VFIO_GROUP_GET_STATUS: {
-        if (!uvm_range_ok(current, arg, sizeof(struct vfio_group_status)))
+        struct vfio_group_status ui, *u = &ui;
+        if (copy_from_user(u, arg, sizeof *u))
             return -EFAULT;
-        struct vfio_group_status *u = (struct vfio_group_status *)arg;
         if (u->argsz < sizeof *u)
             return -EINVAL;
         u->flags = VFIO_GROUP_FLAGS_VIABLE | (g->container ? VFIO_GROUP_FLAGS_CONTAINER_SET : 0);
-        return 0;
+        return copy_to_user(arg, u, sizeof *u);
     }
     case VFIO_GROUP_SET_CONTAINER: {
-        if (!uvm_range_ok(current, arg, 4))
+        int32_t cfd;
+        if (get_user(cfd, arg))
             return -EFAULT;
-        struct file *c = fd_get(*(int32_t *)arg);
+        struct file *c = fd_get(cfd);
         if (!c || c->kind != FILE_VFIO_CONT)
             return -EBADF;
         if (g->container)
@@ -1149,9 +1156,10 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (!g->container || !((struct vcont *)g->container->priv)->type)
             return -EINVAL;
         char name[16];
-        if (!uvm_range_ok(current, arg, 13))
+        if (copy_from_user(name, arg, 13))
             return -EFAULT;
-        memcpy(name, (const void *)arg, 13);
+        if (!g->container || !((struct vcont *)g->container->priv)->type)
+            return -EINVAL;             /* (again: the copy may have slept) */
         if (name[12] || strcmp(name, g->name) != 0)
             return -ENODEV;
         if (g->dev_open)

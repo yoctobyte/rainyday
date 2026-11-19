@@ -17,6 +17,7 @@
 #include "panic.h"
 #include "lib/string.h"
 #include "ns.h"
+#include "uaccess.h"
 
 #define O_RDONLY   0
 #define O_WRONLY   1
@@ -183,19 +184,14 @@ static void gone(struct inode *ip)
 /* "name" as the kernel gets it (glibc drops the leading slash) */
 static int name_ok(unsigned long uname, char *out)
 {
-    size_t n = 0;
-    for (;; n++) {
-        if (n > NAME_MAX)
-            return -ENAMETOOLONG;
-        if (!uvm_range_ok(current, uname + n, 1))
-            return -EFAULT;
-        char c = *(const char *)(uname + n);
-        out[n] = c;
-        if (!c)
-            break;
-        if (c == '/')
+    long n = strncpy_from_user(out, uname, NAME_MAX + 1);
+    if (n == -EFAULT)
+        return n;
+    for (long i = 0; i < (n < 0 ? NAME_MAX + 1 : n); i++)
+        if (out[i] == '/')
             return -EACCES;
-    }
+    if (n < 0)
+        return n;                       /* (-ENAMETOOLONG) */
     if (n == 0)
         return -ENOENT;
     if ((n == 1 && out[0] == '.') || (n == 2 && out[0] == '.' && out[1] == '.'))
@@ -210,6 +206,9 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
     int r = name_ok(uname, name);
     if (r < 0)
         return r;
+    struct mq_attr_k a = { 0, DFLT_MSG, DFLT_MSGSIZE, 0, { 0 } };
+    if (uattr && copy_from_user(&a, uattr, sizeof a))     /* (in first, as Linux) */
+        return -EFAULT;
     struct inode *ip;
     int acc = oflag & 3;
     if (acc == 3)
@@ -226,11 +225,7 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
     } else {
         if (!(oflag & O_CREAT))
             return -ENOENT;
-        struct mq_attr_k a = { 0, DFLT_MSG, DFLT_MSGSIZE, 0, { 0 } };
         if (uattr) {
-            if (!uvm_range_ok(p, uattr, sizeof a))
-                return -EFAULT;
-            memcpy(&a, (const void *)uattr, sizeof a);
             if (a.maxmsg <= 0 || a.msgsize <= 0)
                 return -EINVAL;
             int big = a.maxmsg > MSG_MAX || a.msgsize > MSGSIZE_MAX;
@@ -299,9 +294,9 @@ static long deadline_of(unsigned long uts, uint64_t *deadline)
     *deadline = 0;
     if (!uts)
         return 0;
-    if (!uvm_range_ok(current, uts, 16))
+    int64_t t[2];
+    if (copy_from_user(t, uts, sizeof t))
         return -EFAULT;
-    const int64_t *t = (const int64_t *)uts;
     if (t[0] < 0 || t[1] < 0 || t[1] >= 1000000000)
         return -EINVAL;
     *deadline = realtime_deadline(t[0], t[1]);
@@ -343,21 +338,23 @@ long sys_mq_timedsend(int fd, unsigned long ubuf, uint64_t len, uint32_t prio, u
         return -EINVAL;
     if ((int64_t)len > q->msgsize)
         return -EMSGSIZE;
-    if (len && !uvm_range_ok(current, ubuf, len))
-        return -EFAULT;
-    uint64_t deadline;
-    long r = deadline_of(uts, &deadline);
-    if (r < 0)
-        return r;
-    while (q->curmsgs >= q->maxmsg)
-        if ((r = wait(f, deadline, uts != 0)) < 0)
-            return r;
-    struct mqmsg *m = kmalloc(sizeof *m + len);
+    struct mqmsg *m = kmalloc(sizeof *m + len);     /* the message in first */
     if (!m)
         return -ENOMEM;
     m->prio = prio;
     m->len = len;
-    memcpy(m->data, (const void *)ubuf, len);
+    if (copy_from_user(m->data, ubuf, len)) {
+        kfree(m);
+        return -EFAULT;
+    }
+    uint64_t deadline;
+    long r = deadline_of(uts, &deadline);
+    while (r == 0 && q->curmsgs >= q->maxmsg)
+        r = wait(f, deadline, uts != 0);
+    if (r < 0) {
+        kfree(m);
+        return r;
+    }
     struct mqmsg **at = &q->head;
     while (*at && (*at)->prio >= prio)
         at = &(*at)->next;
@@ -391,23 +388,30 @@ long sys_mq_timedreceive(int fd, unsigned long ubuf, uint64_t len, unsigned long
         if (r < 0)
             return r;
     }
+    /* checked before it leaves the queue: a bad buffer loses no message
+       (unless it is unmapped meanwhile; then it is lost, as Linux's) */
     struct mqmsg *m = q->head;
     if (m->len && !uvm_range_ok(current, ubuf, m->len))
         return -EFAULT;
     q->head = m->next;
     q->curmsgs--;
     q->bytes -= m->len;
-    memcpy((void *)ubuf, m->data, m->len);
-    if (uprio)
-        *(uint32_t *)uprio = m->prio;
-    long n = (long)m->len;
-    kfree(m);
     wakeup(&poll_chan);
-    return n;
+    long n = (long)m->len;
+    uint32_t prio = m->prio;
+    r = copy_to_user(ubuf, m->data, m->len);
+    kfree(m);
+    if (!r && uprio)
+        r = put_user(prio, uprio);
+    return r ? r : n;
 }
 
 long sys_mq_notify(int fd, unsigned long usev)
 {
+    /* struct sigevent: sigval (8), signo, notify; in first, as Linux */
+    uint8_t sev[64];
+    if (usev && copy_from_user(sev, usev, sizeof sev))
+        return -EFAULT;
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
     if (!q)
@@ -418,11 +422,11 @@ long sys_mq_notify(int fd, unsigned long usev)
             q->notify_tgid = 0;
         return 0;
     }
-    if (!uvm_range_ok(current, usev, 64))
-        return -EFAULT;
-    /* struct sigevent: sigval (8), signo, notify */
-    uint64_t value = *(const uint64_t *)usev;
-    int signo = *(const int32_t *)(usev + 8), how = *(const int32_t *)(usev + 12);
+    uint64_t value;
+    int32_t signo, how;
+    memcpy(&value, sev, 8);
+    memcpy(&signo, sev + 8, 4);
+    memcpy(&how, sev + 12, 4);
     if (how != SIGEV_SIGNAL && how != SIGEV_NONE)
         return -EINVAL;
     if (how == SIGEV_SIGNAL && (signo < 1 || signo > NSIG))
@@ -441,23 +445,19 @@ long sys_mq_notify(int fd, unsigned long usev)
 
 long sys_mq_getsetattr(int fd, unsigned long unew, unsigned long uold)
 {
+    struct mq_attr_k a;
+    if (unew && copy_from_user(&a, unew, sizeof a))     /* (in first, as Linux) */
+        return -EFAULT;
     struct file *f;
     struct mqueue *q = mq_file(fd, &f);
     if (!q)
         return -EBADF;
-    struct mq_attr_k a;
-    if (unew) {
-        if (!uvm_range_ok(current, unew, sizeof a))
-            return -EFAULT;
-        memcpy(&a, (const void *)unew, sizeof a);
-        if (a.flags & ~(int64_t)O_NONBLOCK)
-            return -EINVAL;
-    }
-    if (uold) {
-        if (!uvm_range_ok(current, uold, sizeof a))
-            return -EFAULT;
+    if (unew && (a.flags & ~(int64_t)O_NONBLOCK))
+        return -EINVAL;
+    if (uold) {                         /* (out before the change: a bad buffer changes nothing) */
         struct mq_attr_k o = { f->flags & O_NONBLOCK, q->maxmsg, q->msgsize, q->curmsgs, { 0 } };
-        memcpy((void *)uold, &o, sizeof o);
+        if (copy_to_user(uold, &o, sizeof o))
+            return -EFAULT;
     }
     if (unew)
         f->flags = (f->flags & ~O_NONBLOCK) | (int)(a.flags & O_NONBLOCK);

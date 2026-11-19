@@ -15,6 +15,8 @@
 #include "cred.h"
 #include "errno.h"
 #include "fs.h"
+#include "kmalloc.h"
+#include "uaccess.h"
 
 #define MADV_NORMAL          0
 #define MADV_RANDOM          1
@@ -215,29 +217,37 @@ long sys_process_madvise(int pidfd, unsigned long uiov, uint64_t n, int advice, 
 {
     if (flags || n > UIO_MAXIOV)
         return -EINVAL;
-    if (!uvm_range_ok(current, uiov, n * 16))
+    /* the ranges in first, before the process is looked up */
+    uint64_t *iov = kmalloc(n ? n * 16 : 1);
+    if (!iov)
+        return -ENOMEM;
+    if (copy_from_user(iov, uiov, n * 16)) {
+        kfree(iov);
         return -EFAULT;
-    long err = 0;
+    }
+    long err = 0, done = 0;
     struct proc *t = pidfd_proc(pidfd, 0, &err);
+    int self = t && t->mm == current->mm;
     if (!t)
-        return err;
-    int self = t->mm == current->mm;
-    if (!self && advice != MADV_COLD && advice != MADV_PAGEOUT && advice != MADV_WILLNEED &&
-        advice != MADV_COLLAPSE)
-        return -EINVAL;
-    if (!self && (!ptrace_may_access(t) || !capable(CAP_SYS_NICE)))
-        return -EPERM;
-    const uint64_t *iov = (const uint64_t *)uiov;
-    long done = 0;
-    for (uint64_t i = 0; i < n; i++) {
+        done = err;
+    else if (!self && advice != MADV_COLD && advice != MADV_PAGEOUT && advice != MADV_WILLNEED &&
+             advice != MADV_COLLAPSE)
+        done = -EINVAL;
+    else if (!self && (!ptrace_may_access(t) || !capable(CAP_SYS_NICE)))
+        done = -EPERM;
+    for (uint64_t i = 0; t && done >= 0 && i < n; i++) {
         uint64_t base = iov[2 * i], len = iov[2 * i + 1];
         if (len == 0)
             continue;
         long r = advise(t, base, len, advice);
-        if (r < 0)
-            return done ? done : r;
+        if (r < 0) {
+            if (!done)
+                done = r;
+            break;
+        }
         done += (long)len;
     }
+    kfree(iov);
     return done;
 }
 

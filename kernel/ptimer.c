@@ -12,6 +12,7 @@
 #include "ns.h"
 #include "errno.h"
 #include "lib/string.h"
+#include "uaccess.h"
 
 extern uint64_t boot_epoch;
 
@@ -133,9 +134,16 @@ static void disarm(struct ptimer *t)
 }
 
 /* sev: a struct sigevent (value 0, signo 8, notify 12, tid 16), or 0 for
-   SIGALRM with the timer id as its value */
-long ptimer_create(int clock, const uint8_t *sev, int *idp)
+   SIGALRM with the timer id as its value. sev, idp and the timespecs
+   below are the program's pointers: copied in first, the results out last */
+long ptimer_create(int clock, const uint8_t *usev, int *idp)
 {
+    uint8_t sevb[64], *sev = 0;
+    if (usev) {
+        if (copy_from_user(sevb, (uint64_t)(unsigned long)usev, sizeof sevb))
+            return -EFAULT;
+        sev = sevb;
+    }
     struct proc *cpu = 0;
     int cpu_thread = 0;
     int c = cpu_clock_of(clock, &cpu, &cpu_thread);
@@ -148,10 +156,12 @@ long ptimer_create(int clock, const uint8_t *sev, int *idp)
     uint64_t value = 0;
     struct proc *thread = current;
     if (sev) {
-        value = *(const uint64_t *)sev;
-        signo = *(const int32_t *)(sev + 8);
-        notify = *(const int32_t *)(sev + 12);
-        tid = *(const int32_t *)(sev + 16);
+        int32_t w[3];
+        memcpy(&value, sev, 8);
+        memcpy(w, sev + 8, 12);
+        signo = w[0];
+        notify = w[1];
+        tid = w[2];
         if (notify == SIGEV_THREAD_ID) {
             thread = proc_find_user(tid);
             if (!thread || !live_proc(thread) || thread->tgid != l->tgid)
@@ -191,7 +201,12 @@ long ptimer_create(int clock, const uint8_t *sev, int *idp)
     t->cpu_pid = cpu ? cpu->pid : 0;
     t->cpu_thread = cpu_thread;
     t->value = sev ? value : (uint64_t)id;
-    *idp = id;
+    int32_t uid = id;
+    if (put_user(uid, (uint64_t)(unsigned long)idp)) {
+        if (t->owner == l && t->id == id)       /* (undone, as Linux) */
+            t->owner = 0;
+        return -EFAULT;
+    }
     return 0;
 }
 
@@ -202,26 +217,40 @@ static void get(struct ptimer *t, int64_t *its)
     from_ticks(its + 2, t->next ? (t->next > now ? t->next - now : 1) : 0);
 }
 
-long ptimer_gettime(int id, int64_t *its)
+long ptimer_gettime(int id, int64_t *uits)
 {
     struct ptimer *t = lookup(id);
     if (!t)
         return -EINVAL;
+    int64_t its[4];
     get(t, its);
-    return 0;
+    return copy_to_user((uint64_t)(unsigned long)uits, its, sizeof its);
 }
 
 /* its: interval, value (two timespecs) */
-long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
+static long settime(struct ptimer *t, int flags, const int64_t *its);
+
+long ptimer_settime(int id, int flags, const int64_t *uits, int64_t *uold)
 {
-    struct ptimer *t = lookup(id);
+    int64_t its[4], old[4];
+    if (copy_from_user(its, (uint64_t)(unsigned long)uits, sizeof its))
+        return -EFAULT;
+    struct ptimer *t = lookup(id);      /* (after the copy: it may have slept) */
     if (!t)
         return -EINVAL;
     for (int i = 0; i < 4; i += 2)
         if (its[i] < 0 || its[i + 1] < 0 || its[i + 1] >= 1000000000)
             return -EINVAL;
-    if (old)
+    if (uold)
         get(t, old);
+    long r = settime(t, flags, its);
+    if (r == 0 && uold && copy_to_user((uint64_t)(unsigned long)uold, old, sizeof old))
+        return -EFAULT;                 /* (set, as Linux) */
+    return r;
+}
+
+static long settime(struct ptimer *t, int flags, const int64_t *its)
+{
     disarm(t);
     t->overrun = 0;
     t->interval = its[0] || its[1] ? to_ticks(its[0], its[1]) : 0;

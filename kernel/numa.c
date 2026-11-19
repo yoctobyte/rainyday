@@ -14,6 +14,7 @@
 #include "errno.h"
 #include "fs.h"
 #include "lib/string.h"
+#include "uaccess.h"
 
 #define MPOL_DEFAULT             0
 #define MPOL_PREFERRED           1
@@ -53,11 +54,14 @@ static int read_mask(unsigned long umask, uint64_t maxnode, int *has0, int *empt
     if (maxnode == 0)
         return 0;
     uint64_t words = (maxnode + 63) / 64;
-    if (!uvm_range_ok(current, umask, words * 8))
-        return -EFAULT;
-    const uint64_t *m = (const uint64_t *)umask;
+    uint64_t m[32];                     /* (copied in a piece at a time) */
     for (uint64_t i = 0; i < words; i++) {
-        uint64_t w = m[i];
+        if (i % 32 == 0) {
+            uint64_t k = words - i < 32 ? words - i : 32;
+            if (copy_from_user(m, umask + i * 8, k * 8))
+                return -EFAULT;
+        }
+        uint64_t w = m[i % 32];
         uint64_t first = i * 64;
         if (maxnode - first < 64)
             w &= (1ULL << (maxnode - first)) - 1;
@@ -138,14 +142,21 @@ static int write_mask(unsigned long umask, uint64_t maxnode, uint64_t nodes)
         return -EINVAL;
     if (bytes == 0)
         return 0;
-    if (!uvm_range_ok(current, umask, bytes))
-        return -EFAULT;
-    memset((void *)umask, 0, bytes);
     uint64_t bits = maxnode - 1;
     if (bits < 64)
         nodes &= (1ULL << bits) - 1;
-    for (uint64_t i = 0; i < bytes && i < 8; i++)
-        ((uint8_t *)umask)[i] = (uint8_t)(nodes >> (8 * i));
+    uint8_t b[256];                     /* the first word, then zeros */
+    memset(b, 0, sizeof b);
+    for (uint64_t i = 0; i < 8; i++)
+        b[i] = (uint8_t)(nodes >> (8 * i));
+    for (uint64_t done = 0; done < bytes;) {
+        uint64_t k = bytes - done < sizeof b ? bytes - done : sizeof b;
+        if (copy_to_user(umask + done, b, k))
+            return -EFAULT;
+        if (!done)
+            memset(b, 0, 8);
+        done += k;
+    }
     return 0;
 }
 
@@ -156,9 +167,7 @@ long sys_get_mempolicy(unsigned long upolicy, uint64_t umask, uint64_t maxnode, 
         return -EINVAL;
     if (umask && maxnode < 1)
         return -EINVAL;
-    if (upolicy && !uvm_range_ok(current, upolicy, 4))
-        return -EFAULT;
-    int policy;
+    int32_t policy;
     uint64_t nodes;
     if (flags & MPOL_F_MEMS_ALLOWED) {
         if (flags & (MPOL_F_NODE | MPOL_F_ADDR))
@@ -193,8 +202,8 @@ long sys_get_mempolicy(unsigned long upolicy, uint64_t umask, uint64_t maxnode, 
     int r = write_mask(umask, maxnode, nodes);
     if (r < 0)
         return r;
-    if (upolicy)
-        *(int32_t *)upolicy = policy;
+    if (upolicy && put_user(policy, upolicy))
+        return -EFAULT;
     return 0;
 }
 
@@ -280,35 +289,46 @@ long sys_move_pages(int pid, uint64_t count, unsigned long upages, unsigned long
         return -EINVAL;
     if ((flags & MPOL_MF_MOVE_ALL) && !capable(CAP_SYS_NICE))
         return -EPERM;
-    if (count > (1UL << 28) ||
-        !uvm_range_ok(current, upages, count * 8) ||
-        (unodes && !uvm_range_ok(current, unodes, count * 4)) ||
-        !uvm_range_ok(current, ustatus, count * 4))
+    if (count > (1UL << 28))
         return -EFAULT;
     long err = 0;
-    struct proc *t = target(pid, &err);
-    if (!t)
+    if (!target(pid, &err))
         return err;
-    const uint64_t *pages = (const uint64_t *)upages;
-    const int32_t *nodes = (const int32_t *)unodes;
-    int32_t *status = (int32_t *)ustatus;
-    for (uint64_t i = 0; i < count; i++) {
-        if (nodes) {
-            if (nodes[i] < 0 || nodes[i] >= MAX_NUMNODES)
+    /* a piece at a time: the target is looked up again after each copy
+       in, and not kept across a copy (it may exit meanwhile) */
+    enum { PIECE = 64 };
+    int32_t nodes[PIECE], status[PIECE];
+    uint64_t pages[PIECE];
+    for (uint64_t i = 0; unodes && i < count; i += PIECE) {
+        uint64_t k = count - i < PIECE ? count - i : PIECE;
+        if (copy_from_user(nodes, unodes + i * 4, k * 4))
+            return -EFAULT;
+        for (uint64_t j = 0; j < k; j++) {
+            if (nodes[j] < 0 || nodes[j] >= MAX_NUMNODES)
                 return -EINVAL;
-            if (nodes[i] != 0)
+            if (nodes[j] != 0)
                 return -ENODEV;         /* a node without memory */
         }
     }
-    for (uint64_t i = 0; i < count; i++) {
-        uint64_t va = pages[i];
-        struct vma *v = uvm_find(t, va);
-        if (!v)
-            status[i] = -EFAULT;
-        else if (!uvm_lookup(t, PAGE_ROUND_DOWN(va)))
-            status[i] = -ENOENT;        /* not in memory yet */
-        else
-            status[i] = 0;
+    for (uint64_t i = 0; i < count; i += PIECE) {
+        uint64_t k = count - i < PIECE ? count - i : PIECE;
+        if (copy_from_user(pages, upages + i * 8, k * 8))
+            return -EFAULT;
+        struct proc *t = target(pid, &err);
+        if (!t)
+            return err;
+        for (uint64_t j = 0; j < k; j++) {
+            uint64_t va = pages[j];
+            struct vma *v = uvm_find(t, va);
+            if (!v)
+                status[j] = -EFAULT;
+            else if (!uvm_lookup(t, PAGE_ROUND_DOWN(va)))
+                status[j] = -ENOENT;    /* not in memory yet */
+            else
+                status[j] = 0;
+        }
+        if (copy_to_user(ustatus + i * 4, status, k * 4))
+            return -EFAULT;
     }
     return 0;
 }

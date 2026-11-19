@@ -12,6 +12,7 @@
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#include "../uaccess.h"
 
 struct uinput {
     struct input_dev *dev;
@@ -131,10 +132,8 @@ long uinput_ioctl(struct file *f, uint64_t req, unsigned long arg)
     uint32_t nr = IOC_NR(req), size = IOC_SIZE(req);
     switch (nr) {
     case 45: {                          /* UI_GET_VERSION */
-        if (!uvm_range_ok(current, arg, 4))
-            return -EFAULT;
-        *(uint32_t *)arg = 5;
-        return 0;
+        uint32_t v = 5;
+        return put_user(v, arg);
     }
     case 44: {                          /* UI_GET_SYSNAME(len): "inputN" */
         if (!u->created)
@@ -146,9 +145,8 @@ long uinput_ioctl(struct file *f, uint64_t req, unsigned long arg)
         s[i++] = (char)('0' + num % 10);
         s[i++] = 0;
         uint32_t n = (uint32_t)i < size ? (uint32_t)i : size;
-        if (!uvm_range_ok(current, arg, n))
+        if (copy_to_user(arg, s, n))
             return -EFAULT;
-        memcpy((void *)arg, s, n);
         return n;
     }
     case 1:                             /* UI_DEV_CREATE */
@@ -169,9 +167,11 @@ long uinput_ioctl(struct file *f, uint64_t req, unsigned long arg)
     case 3: {                           /* UI_DEV_SETUP */
         if (u->created)
             return -EINVAL;
-        if (!uvm_range_ok(current, arg, sizeof(struct uinput_setup)))
+        struct uinput_setup us, *s = &us;
+        if (copy_from_user(s, arg, sizeof *s))
             return -EFAULT;
-        const struct uinput_setup *s = (const struct uinput_setup *)arg;
+        if (u->created)                 /* (again: the copy may have slept) */
+            return -EINVAL;
         char name[80];
         memcpy(name, s->name, 79);
         name[79] = 0;
@@ -182,9 +182,11 @@ long uinput_ioctl(struct file *f, uint64_t req, unsigned long arg)
     case 4: {                           /* UI_ABS_SETUP */
         if (u->created)
             return -EINVAL;
-        if (!uvm_range_ok(current, arg, sizeof(struct uinput_abs_setup)))
+        struct uinput_abs_setup as, *s = &as;
+        if (copy_from_user(s, arg, sizeof *s))
             return -EFAULT;
-        const struct uinput_abs_setup *s = (const struct uinput_abs_setup *)arg;
+        if (u->created)
+            return -EINVAL;
         if (s->code >= 64)
             return -EINVAL;
         input_set_abs(u->dev, s->code, &s->absinfo);
