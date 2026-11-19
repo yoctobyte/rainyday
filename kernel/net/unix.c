@@ -93,25 +93,47 @@ static struct socket *still_open(struct socket *s, uint64_t serial)
 }
 
 /* descriptors in flight, by the sender's real uid (Linux's
-   user->unix_inflight): a user may have about RLIMIT_NOFILE of them */
-#define INFLIGHT_USERS 64
-static struct { uint32_t uid; int n; } inflight[INFLIGHT_USERS];
+   user->unix_inflight): a user may have about RLIMIT_NOFILE of them. One
+   record per user with some in flight, made on the first, freed with the
+   last (no fixed table: a full one would refuse the next user) */
+struct inflight {
+    struct inflight *next;
+    uint32_t uid;
+    int n;
+};
+static struct inflight *inflight_users;
 static int inflight_total;
 static void unix_gc(void);
 
 static int *inflight_of(uint32_t uid, int make)
 {
-    int fre = -1;
-    for (int i = 0; i < INFLIGHT_USERS; i++) {
-        if (inflight[i].n && inflight[i].uid == uid)
-            return &inflight[i].n;
-        if (!inflight[i].n && fre < 0)
-            fre = i;
-    }
-    if (!make || fre < 0)
+    for (struct inflight *u = inflight_users; u; u = u->next)
+        if (u->uid == uid)
+            return &u->n;
+    if (!make)
         return 0;
-    inflight[fre].uid = uid;
-    return &inflight[fre].n;
+    struct inflight *u = kmalloc(sizeof *u);
+    if (!u)
+        return 0;
+    u->uid = uid;
+    u->n = 0;
+    u->next = inflight_users;
+    inflight_users = u;
+    return &u->n;
+}
+
+/* the user's record goes when nothing of theirs is in flight */
+static void inflight_drop(uint32_t uid)
+{
+    for (struct inflight **pp = &inflight_users; *pp; pp = &(*pp)->next)
+        if ((*pp)->uid == uid) {
+            struct inflight *u = *pp;
+            if (u->n <= 0) {
+                *pp = u->next;
+                kfree(u);
+            }
+            return;
+        }
 }
 
 long urights_charge(struct urights *r)
@@ -124,7 +146,7 @@ long urights_charge(struct urights *r)
     if (!exempt && n && (uint64_t)*n > current->rlim[7].cur)
         return -ETOOMANYREFS;           /* (as Linux: the count before this send) */
     if (!n && !(n = inflight_of(uid, 1)))
-        return exempt ? 0 : -ETOOMANYREFS;  /* (no room to count it) */
+        return exempt ? 0 : -ENOMEM;    /* (no memory to count it) */
     *n += r->n;
     r->uid = uid;
     r->charged = r->n;
@@ -138,8 +160,10 @@ void urights_free(struct urights *r)
         struct urights *next = r->next;
         if (r->charged) {
             int *n = inflight_of(r->uid, 0);
-            if (n)
+            if (n) {
                 *n -= r->charged;
+                inflight_drop(r->uid);
+            }
             inflight_total -= r->charged;
             r->charged = 0;
         }
@@ -433,8 +457,15 @@ long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
             return -EADDRINUSE;
         if (r < 0)
             return r;
-        if (fs_lookup(current->cwd, name, &s->uinode) < 0)
+        struct inode *ip;
+        if (fs_lookup(current->cwd, name, &ip) < 0)
             return -ENOENT;
+        if (s->unamelen || s->uinode) {
+            fs_unlink(current->cwd, name);      /* (another thread bound it while
+                                                   mknod slept: as Linux, EINVAL) */
+            return -EINVAL;
+        }
+        s->uinode = ip;
         inode_hold(s->uinode);          /* (compared by address: it must not go first) */
     }
     memcpy(s->uname, name, nlen);
