@@ -12,6 +12,7 @@
 #include "fs.h"
 #include "errno.h"
 #include "kmalloc.h"
+#include "uaccess.h"
 #include "console.h"
 #include "tty.h"
 #include "net/socket.h"
@@ -1555,9 +1556,7 @@ static long set_name65(char *dst, unsigned long name, uint64_t len)
 
 static long sys_uname(unsigned long out)
 {
-    if (!user_ok(out, 6 * 65))
-        return -EFAULT;
-    char *u = (char *)out;
+    char u[6 * 65];
     memset(u, 0, 6 * 65);
     field(u + 0 * 65, "Linux");         /* what programs test for */
     field(u + 1 * 65, ns_of(current, NS_UTS)->uts.host);    /* (this UTS namespace's) */
@@ -1565,7 +1564,7 @@ static long sys_uname(unsigned long out)
     field(u + 3 * 65, "#1 Rainyday");
     field(u + 4 * 65, ARCH_MACHINE);
     field(u + 5 * 65, ns_of(current, NS_UTS)->uts.domain);
-    return 0;
+    return copy_to_user(out, u, sizeof u);
 }
 
 /* ---- time ---------------------------------------------------------- */
@@ -1695,13 +1694,9 @@ static long sys_settimeofday(unsigned long tv)
 
 static long sys_clock_gettime(int clock, unsigned long out)
 {
-    if (!user_ok(out, 16))
-        return -EFAULT;
     struct timespec_k ts;
     long r = now(clock, &ts);
-    if (r == 0)
-        *(struct timespec_k *)out = ts;
-    return r;
+    return r ? r : put_user(ts, out);
 }
 
 static long sys_gettimeofday(unsigned long tv, unsigned long tz)
