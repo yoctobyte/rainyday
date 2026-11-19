@@ -739,6 +739,7 @@ static void do_exit(int wstatus, int group)
     if (last) {
         l->ctty = 0;
         p->ctty = 0;
+        tty_proc_exit(p->tgid);         /* (a VT_SETMODE hold goes with it) */
     }
     /* free the user half from the kernel's own page tables */
     uvm_switch(0);

@@ -5,14 +5,24 @@
    read() passes, ones that do not fit the control buffer (MSG_CTRUNC),
    and ones still in flight when the socket closes are all let go (the
    pipe sees end of file); datagrams carry several; MSG_CMSG_CLOEXEC sets
-   close-on-exec; a bad descriptor fails the send with EBADF. Prints
-   "scmtest: ok". */
+   close-on-exec; a bad descriptor fails the send with EBADF.
+   Ticket 0027: sockets sent over themselves (one in its own queue, two in
+   each other's, a datagram one, a listener in its unaccepted connection's
+   queue), then closed, are freed: their names leave /proc/net/unix; and
+   as a user (uid 1000 when root) with RLIMIT_NOFILE 16, descriptors in
+   flight stop at ETOOMANYREFS, go again once received, and 200 such
+   cycles one after another never reach the limit. Prints "scmtest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -80,6 +90,178 @@ static int pipe_eof(int rfd)
     char c;
     fcntl(rfd, F_SETFL, O_NONBLOCK);
     return read(rfd, &c, 1) == 0;
+}
+
+/* ---- cycles (ticket 0027) ---- */
+
+static void bind_abstract(int s, const char *tag, int i)
+{
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    int n = snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "scmcyc%d-%s%d", (int)getpid(), tag, i);
+    check("bind an abstract name", bind(s, (void *)&a, (socklen_t)(2 + 1 + n)) == 0);
+}
+
+static void connect_abstract(int s, const char *tag, int i)
+{
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    int n = snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "scmcyc%d-%s%d", (int)getpid(), tag, i);
+    check("connect by an abstract name", connect(s, (void *)&a, (socklen_t)(2 + 1 + n)) == 0);
+}
+
+/* how many of our cycle sockets /proc/net/unix still shows */
+static int cycle_sockets(void)
+{
+    char want[32], line[512];
+    snprintf(want, sizeof want, "@scmcyc%d-", (int)getpid());
+    FILE *f = fopen("/proc/net/unix", "r");
+    if (!f)
+        return -1;
+    int n = 0;
+    while (fgets(line, sizeof line, f))
+        if (strstr(line, want))
+            n++;
+    fclose(f);
+    return n;
+}
+
+static void nap(void)
+{
+    struct timespec ts = { 0, 10 * 1000 * 1000 };
+    nanosleep(&ts, 0);
+}
+
+/* the kinds of cycle, k times each; all closed after */
+static void make_cycles(int k)
+{
+    for (int i = 0; i < k; i++) {
+        int sv[2];
+        /* one socket in its own queue */
+        check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        bind_abstract(sv[0], "self", i);
+        check("send a over b (into a's own queue)", send_fds(sv[1], "s", 1, &sv[0], 1) == 1);
+        close(sv[0]);
+        close(sv[1]);
+        /* two in each other's */
+        check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        bind_abstract(sv[0], "a", i);
+        bind_abstract(sv[1], "b", i);
+        check("send a over a", send_fds(sv[0], "a", 1, &sv[0], 1) == 1);
+        check("send b over b", send_fds(sv[1], "b", 1, &sv[1], 1) == 1);
+        close(sv[0]);
+        close(sv[1]);
+        /* a datagram socket in its own queue */
+        check("dgram socketpair", socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0);
+        bind_abstract(sv[0], "dg", i);
+        check("send a datagram socket to itself", send_fds(sv[1], "d", 1, &sv[0], 1) == 1);
+        close(sv[0]);
+        close(sv[1]);
+        /* a listener in the queue of its own connection, never accepted */
+        int l = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0);
+        bind_abstract(l, "lis", i);
+        check("listen", listen(l, 4) == 0);
+        connect_abstract(c, "lis", i);
+        check("send the listener to its connection", send_fds(c, "l", 1, &l, 1) == 1);
+        close(l);
+        close(c);
+    }
+}
+
+static void cycles(void)
+{
+    if (cycle_sockets() < 0) {
+        printf("scmtest: cycles: skipped (no /proc/net/unix)\n");
+        return;
+    }
+    make_cycles(20);
+    /* (Linux collects after a release, on a worker: given a moment) */
+    int left = -1;
+    for (int t = 0; t < 200 && left != 0; t++) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+            close(sv[0]);
+            close(sv[1]);
+        }
+        left = cycle_sockets();
+        if (left)
+            nap();
+    }
+    if (left != 0)
+        printf("scmtest: %d cycle sockets left\n", left);
+    check("sockets sent over themselves are freed", left == 0);
+}
+
+/* a send of one descriptor, again for a while when the limit is met
+   (Linux collects cycles on a worker) */
+static int send_one_retry(int s, int fd)
+{
+    for (int t = 0; t < 200; t++) {
+        if (send_fds(s, "c", 1, &fd, 1) == 1)
+            return 1;
+        if (errno != ETOOMANYREFS)
+            return 0;
+        nap();
+    }
+    return 0;
+}
+
+static int limits_child(void)
+{
+    if (getuid() == 0 && (setgid(1000) || setuid(1000)))
+        return 90;
+    struct rlimit rl = { 16, 16 };
+    check("RLIMIT_NOFILE 16", setrlimit(RLIMIT_NOFILE, &rl) == 0);
+    int sv[2], p[2];
+    check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    check("pipe", pipe(p) == 0);
+    int sent = 0, r = 0;
+    while (sent < 100 && (r = send_fds(sv[0], "x", 1, &p[1], 1)) == 1)
+        sent++;
+    if (r == 1 || errno != ETOOMANYREFS)
+        printf("scmtest: %d sent, then errno %d\n", sent, errno);
+    check("descriptors in flight stop at ETOOMANYREFS", r < 0 && errno == ETOOMANYREFS && sent >= 15 && sent <= 20);
+    /* received (and closed), they no longer count */
+    char buf[8];
+    int fds[8], n, got = 0;
+    for (int i = 0; i < sent; i++)
+        if (recv_fds(sv[1], buf, 1, fds, &n, CMSG_SPACE(sizeof(int) * 8), MSG_DONTWAIT, 0) == 1 && n == 1) {
+            close(fds[0]);
+            got++;
+        }
+    check("each came", got == sent);
+    check("then a send goes again", send_fds(sv[0], "y", 1, &p[1], 1) == 1);
+    close(sv[0]);
+    close(sv[1]);
+    close(p[0]);
+    close(p[1]);
+    /* cycles, one after another, do not use the limit up */
+    int ok = 1;
+    for (int i = 0; i < 200 && ok; i++) {
+        int c[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, c) < 0) {
+            ok = 0;
+            break;
+        }
+        ok = send_one_retry(c[1], c[0]);
+        close(c[0]);
+        close(c[1]);
+    }
+    check("200 cycles within RLIMIT_NOFILE 16", ok);
+    fflush(stdout);
+    return bad;
+}
+
+static void limits(void)
+{
+    fflush(stdout);
+    pid_t c = fork();
+    if (c == 0)
+        _exit(limits_child());
+    int st;
+    check("the limits child", waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
 int main(void)
@@ -170,6 +352,8 @@ int main(void)
     close(dv[1]);
     for (int i = 0; i < 3; i++)
         close(ps[i][0]);
+    cycles();
+    limits();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;

@@ -319,6 +319,25 @@ static int vt_complete(int n)
     return 0;
 }
 
+/* a process went: a console it held (VT_PROCESS) is free again, and a
+   switch that waited for its answer happens; its pid may come back as
+   another process, which must not get the signals */
+void tty_proc_exit(int tgid)
+{
+    for (int n = 1; n <= NCONS; n++) {
+        struct tty *t = cons[n];
+        if (!t || !t->vt_pid || t->vt_pid != tgid)
+            continue;
+        memset(&t->vt, 0, sizeof t->vt);
+        t->vt_pid = 0;
+        if (t->vt_pending) {
+            int k = t->vt_pending;
+            t->vt_pending = 0;
+            vt_complete(k);
+        }
+    }
+}
+
 /* the screen to console n: at once, unless a display server holds the one
    shown (VT_PROCESS): it is asked to let go (its release signal), and the
    switch happens when it says so (VT_RELDISP 1) */
@@ -612,8 +631,8 @@ struct tty *pty_open_master(void)
         struct inode *node;
         if (fs_mknod(fs_ipath(mount_ptsroot()), path, S_IFCHR | 0620, t->rdev) == 0 &&
             fs_lookup(fs_ipath(mount_ptsroot()), path, &node) == 0 && current) {
-            node->uid = current->euid;  /* the opener of /dev/ptmx owns the pty */
-            node->gid = current->egid;
+            node->uid = current->fsuid; /* the opener of /dev/ptmx owns the pty, */
+            node->gid = 5;              /* group tty, 0620: as Linux's devpts (gid=5,mode=620) */
         }
         cred_kernel(0);
         return t;
@@ -926,14 +945,28 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         return put_user(g, arg);
     }
     case TIOCSPGRP: {
-        if (!master && p->ctty != t)
+        /* as Linux: of one's controlling terminal, in one's own session
+           (through the master too), to a group of that session: else ^C
+           on a pty would signal any group, pid 1's included */
+        if (p->ctty != t || !t->sid || t->sid != p->sid)
             return -ENOTTY;
         int32_t want;
         if (get_user(want, arg))
             return -EFAULT;
+        if (want < 0)
+            return -EINVAL;
         int g = pid_global(want);
         if (!g)
             return -ESRCH;              /* (no such group the caller can see) */
+        int found = 0;
+        for (int i = 0; i < NPROC; i++)
+            if (procs[i].state != P_UNUSED && procs[i].pgid == g) {
+                if (procs[i].sid != p->sid)
+                    return -EPERM;
+                found = 1;
+            }
+        if (!found)
+            return -ESRCH;
         t->fg_pgrp = g;
         return 0;
     }
@@ -958,9 +991,20 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         return put_user(n, arg);
     }
     case TIOCSCTTY:
-        /* a session leader takes this terminal as its controlling one */
-        if (p->sid != p->pid && !(p->ctty == t))
+        /* a session leader without one takes this terminal as its
+           controlling one; another session's only with arg 1 and
+           CAP_SYS_ADMIN (as Linux: that session loses it) */
+        if (p->sid == p->pid && t->sid == p->sid && p->ctty == t)
+            return 0;
+        if (p->sid != p->pid || p->ctty)
             return -EPERM;
+        if (t->sid) {
+            if (arg != 1 || !capable(CAP_SYS_ADMIN))
+                return -EPERM;
+            for (int i = 0; i < NPROC; i++)
+                if (procs[i].state != P_UNUSED && procs[i].ctty == t)
+                    procs[i].ctty = 0;
+        }
         p->ctty = t;
         t->sid = p->sid;
         t->fg_pgrp = p->pgid;

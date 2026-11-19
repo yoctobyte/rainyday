@@ -816,6 +816,8 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
             r->next = 0;
             r->at = 0;
             r->n = 0;
+            r->charged = 0;
+            r->uid = 0;
             for (int i = 0; i < n; i++) {
                 int32_t fd;
                 memcpy(&fd, c + at + 16 + 4 * i, 4);
@@ -828,12 +830,20 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
                 f->refs++;
                 r->f[r->n++] = f;
             }
+            if ((e = urights_charge(r)) < 0) {
+                urights_free(r);
+                break;
+            }
             *out = r;
         }
         at += (len + 7) & ~7ull;
     }
 out:
     kfree(c);
+    if (e < 0 && *out) {                /* (a second SCM_RIGHTS, or a bad header after one) */
+        urights_free(*out);
+        *out = 0;
+    }
     return e;
 }
 
