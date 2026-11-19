@@ -107,6 +107,14 @@ void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len);   /* an l3 int
 void net_rx_ip_local(const uint8_t *pkt, size_t len);   /* an IPv4 packet for us */
 /* addresses in host order; src 0: the interface's (or 127.0.0.1 to loopback) */
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len);
+/* a keyed hash (SipHash, a secret made at boot) of three words */
+uint64_t net_hash(uint64_t a, uint64_t b, uint64_t c);
+/* a token bucket: per_sec a second, at most burst at once; 1: go ahead */
+struct net_rate {
+    uint64_t at;
+    uint32_t tokens;
+};
+int net_rate_ok(struct net_rate *r, uint32_t per_sec, uint32_t burst);
 uint16_t inet_checksum(const void *data, size_t len, uint32_t initial);
 uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t len);
 void net_timer(void);                                    /* every tick */

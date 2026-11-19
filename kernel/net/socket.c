@@ -105,6 +105,11 @@ void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     if (h->sum && inet_checksum(seg, ulen, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)ulen)) != 0)
         return;
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
+    /* to the most specific socket: connected to the sender, then bound
+       to the address, then any (the newest took it before, whatever it
+       was: the audit's UDP port hijack) */
+    struct socket *best = 0;
+    int best_score = -1;
     for (struct socket *s = sockets; s; s = s->next) {
         if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP ||
             s->lport != dport)
@@ -113,9 +118,14 @@ void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
             continue;
         if (s->connected && (s->rip != src || s->rport != sport))
             continue;
-        udp_deliver(s, src, sport, seg + sizeof *h, ulen - sizeof *h);
-        return;
+        int score = (s->connected ? 2 : 0) + (s->lip ? 1 : 0);
+        if (score > best_score) {
+            best = s;
+            best_score = score;
+        }
     }
+    if (best)
+        udp_deliver(best, src, sport, seg + sizeof *h, ulen - sizeof *h);
 }
 
 static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char *buf, uint64_t n)
@@ -159,6 +169,11 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
         return -EINVAL;
     uint8_t msg[ETH_MTU];
     memcpy(msg, buf, n);
+    /* a ping socket (no CAP_NET_RAW) sends echo requests and nothing
+       else, as Linux (EINVAL); it sent any type before (the audit's low
+       list) */
+    if (s->type == SOCK_DGRAM && (msg[0] != 8 || msg[1] != 0))
+        return -EINVAL;
     if (s->type == SOCK_DGRAM) {
         if (!s->lport)
             s->lport = ephemeral_port(SOCK_DGRAM);

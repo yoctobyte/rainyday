@@ -3,7 +3,15 @@
    go-back-N retransmission on a timer with exponential backoff, zero-window
    probes, FIN in both directions and TIME-WAIT. No congestion control,
    no window scaling, no SACK: correct, and enough for a LAN or QEMU's
-   user-mode network. */
+   user-mode network.
+
+   Against a peer that is not one (ticket 0025): initial sequence numbers
+   are RFC 6528's (a keyed hash of the address pair plus a clock); a RST
+   resets only at the exact sequence number, and a RST or SYN elsewhere in
+   the window, or an ACK of what was never sent, gets RFC 5961's challenge
+   ACK; a half-open connection has no buffers (they come with the
+   handshake's last ACK) and past the listener's backlog SYN cookies stand
+   in for it; RSTs to other hosts are rate limited. */
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
@@ -13,6 +21,8 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../lib/string.h"
+#include "../random.h"
+#include "asm/clock.h"
 
 enum {
     CLOSED, LISTEN, SYN_SENT, SYN_RCVD, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2,
@@ -32,6 +42,8 @@ enum {
 #define RTO_INIT (HZ)                   /* one second */
 #define RTO_MAX (30 * HZ)
 #define MAX_RETRIES 10
+#define MSS_MIN 88                      /* a peer's smaller MSS is raised to it (Linux's TCP_MIN_MSS) */
+#define MAX_WINDOW 65535                /* the largest window either end can offer (no scaling) */
 
 struct tcb {
     int state;
@@ -39,9 +51,12 @@ struct tcb {
     uint32_t lip, rip;
     uint16_t lport, rport;
     uint32_t iss, snd_una, snd_nxt, snd_wnd;
+    uint32_t snd_max;                   /* the highest snd_nxt has been (go-back-N lowers it) */
     uint32_t irs, rcv_nxt, adv_wnd;
     uint16_t mss;
-    uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent */
+    int nsyn;                           /* LISTEN: half-open connections (SYN_RCVD) */
+    uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent;
+                                           with rbuf, 0 while half-open */
     uint32_t slen;
     uint8_t *rbuf;                      /* received, not yet read: a ring */
     uint32_t rhead, rlen;
@@ -58,7 +73,6 @@ struct tcb {
 };
 
 static struct tcb *tcbs;
-static uint32_t iss_seed = 0x1234567;
 
 struct tcp_hdr {
     uint16_t sport, dport;
@@ -116,8 +130,13 @@ static void send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *
     ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
 }
 
+/* RSTs for segments nothing here has (to other hosts: 200 a second at most) */
+static struct net_rate rst_rate;
+
 static void send_rst_for(uint32_t src, uint32_t dst, const struct tcp_hdr *in, size_t datalen)
 {
+    if (!net_is_ours(src) && !net_rate_ok(&rst_rate, 200, 50))
+        return;
     struct tcb tmp;
     memset(&tmp, 0, sizeof tmp);
     tmp.lip = dst;
@@ -133,8 +152,6 @@ static void send_rst_for(uint32_t src, uint32_t dst, const struct tcp_hdr *in, s
         tmp.rcv_nxt = ntohl(in->seq) + (uint32_t)datalen + ((in->flags & F_SYN) ? 1 : 0) +
                       ((in->flags & F_FIN) ? 1 : 0);
     }
-    uint8_t rb[1];
-    tmp.rbuf = rb;                      /* rbuf_free: RBUF - 0, unused */
     send_seg(&tmp, seq, flags, 0, 0);
 }
 
@@ -156,27 +173,99 @@ static void oow_ack(struct tcb *t)
     send_seg(t, t->snd_nxt, F_ACK, 0, 0);
 }
 
-static struct tcb *tcb_new(void)
+/* the buffers, once a connection is (about to be) established; 0 or -1 */
+static int tcb_bufs(struct tcb *t)
+{
+    if (!t->sbuf)
+        t->sbuf = kmalloc(SBUF);
+    if (!t->rbuf)
+        t->rbuf = kmalloc(RBUF);
+    return t->sbuf && t->rbuf ? 0 : -1;
+}
+
+/* bufs: with its buffers (a half-open one has none) */
+static struct tcb *tcb_new(int bufs)
 {
     struct tcb *t = kzalloc(sizeof *t);
     if (!t)
         return 0;
-    t->sbuf = kmalloc(SBUF);
-    t->rbuf = kmalloc(RBUF);
-    if (!t->sbuf || !t->rbuf) {
+    if (bufs && tcb_bufs(t) < 0) {
         kfree(t->sbuf);
         kfree(t->rbuf);
         kfree(t);
         return 0;
     }
-    iss_seed = iss_seed * 1103515245 + 12345 + (uint32_t)ticks;
-    t->iss = iss_seed;
-    t->snd_una = t->snd_nxt = t->iss;
     t->rto = RTO_INIT;
     t->mss = MSS_DEFAULT;
     t->next = tcbs;
     tcbs = t;
     return t;
+}
+
+/* RFC 6528: the initial sequence number is a keyed hash of the address
+   pair plus a clock that ticks every 4 microseconds; one connection's
+   tells nothing of another's (the old one, an LCG plus ticks, did: a
+   connection could be spoofed from any address; the audit's H2) */
+static uint32_t isn_for(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport)
+{
+    uint64_t h = net_hash((uint64_t)lip << 32 | rip, (uint64_t)lport << 16 | rport, 0x15);
+    return (uint32_t)h + (uint32_t)(clock_ns() >> 12);
+}
+
+static void set_iss(struct tcb *t)
+{
+    t->iss = isn_for(t->lip, t->lport, t->rip, t->rport);
+    t->snd_una = t->iss;
+    t->snd_nxt = t->snd_max = t->iss + 1;       /* (the SYN; set before sending: on loopback the reply is immediate) */
+}
+
+/* SYN cookies: past the listener's backlog of half-open connections, the
+   SYN-ACK's sequence number carries the connection instead of a tcb. It
+   is a keyed hash of the address pair, the peer's sequence number and a
+   counter of 64-second steps, its low 3 bits the MSS (an index into
+   cookie_mss); the handshake's last ACK brings it back. */
+static const uint16_t cookie_mss[4] = { 536, 1200, 1440, 1460 };
+
+static uint32_t cookie_make(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, uint32_t pisn,
+                            uint64_t count, int mi)
+{
+    uint64_t h = net_hash((uint64_t)lip << 32 | rip, (uint64_t)pisn << 32 | (uint32_t)lport << 16 | rport,
+                          count << 8 | 0xc0);
+    return ((uint32_t)h & ~7u) | (uint32_t)mi;
+}
+
+static uint64_t cookie_count(void)
+{
+    return clock_ns() >> 36;
+}
+
+/* the MSS index a cookie for this ACK carries, or -1: not ours (this
+   step's or the last one's) */
+static int cookie_check(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, uint32_t seq, uint32_t ack)
+{
+    uint32_t c = ack - 1;
+    int mi = (int)(c & 7);
+    if (mi > 3)
+        return -1;
+    uint64_t now = cookie_count();
+    for (uint64_t k = 0; k < 2; k++)
+        if (cookie_make(lip, lport, rip, rport, seq - 1, now - k, mi) == c)
+            return mi;
+    return -1;
+}
+
+/* a half-open connection leaves its listener's count (established, or
+   gone: then it leaves the listener too) */
+static void half_open_uncount(struct tcb *t)
+{
+    if (t->listener && t->listener->tcb && t->listener->tcb->nsyn > 0)
+        t->listener->tcb->nsyn--;
+}
+
+static void half_open_gone(struct tcb *t)
+{
+    half_open_uncount(t);
+    t->listener = 0;
 }
 
 static void tcb_free(struct tcb *t)
@@ -224,12 +313,16 @@ static void output(struct tcb *t)
             break;
         uint32_t seq = t->snd_nxt;
         t->snd_nxt += n;
+        if (seq_lt(t->snd_max, t->snd_nxt))
+            t->snd_max = t->snd_nxt;
         arm(t);
         send_seg(t, seq, F_ACK | F_PSH, t->sbuf + inflight, n);
     }
     if (t->fin_wanted && !t->fin_sent && t->snd_nxt - t->snd_una == t->slen) {
         uint32_t seq = t->snd_nxt;
         t->snd_nxt++;
+        if (seq_lt(t->snd_max, t->snd_nxt))
+            t->snd_max = t->snd_nxt;
         t->fin_sent = 1;
         if (t->state == ESTABLISHED)
             t->state = FIN_WAIT_1;
@@ -247,7 +340,7 @@ static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dpo
         if (t->lport != dport)
             continue;
         if (t->state == LISTEN) {
-            if (!t->lip || t->lip == dst)
+            if (t->lip == dst || (!t->lip && !listen))    /* the one bound to dst first */
                 listen = t;
             continue;
         }
@@ -272,7 +365,8 @@ static void parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
             break;
         if (kind == 2 && opt[i + 1] == 4 && i + 3 < len) {
             uint16_t m = (uint16_t)(opt[i + 2] << 8 | opt[i + 3]);
-            t->mss = m < MSS_OURS ? m : MSS_OURS;
+            /* (0 stalled the connection: output sent nothing, for ever) */
+            t->mss = m < MSS_MIN ? MSS_MIN : m < MSS_OURS ? m : MSS_OURS;
         }
         i += opt[i + 1];
     }
@@ -302,6 +396,8 @@ static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd)
         t->snd_wnd = wnd;
 }
 
+/* established: onto its listener's accept queue (there is one: callers
+   check) */
 static void enqueue_accept(struct tcb *t)
 {
     struct socket *l = t->listener;
@@ -310,7 +406,30 @@ static void enqueue_accept(struct tcb *t)
         pp = &(*pp)->qnext;
     *pp = t;
     t->qnext = 0;
+    l->nq++;
     wake(t);
+}
+
+/* the SYN-ACK for a cookie: nothing kept */
+static void send_cookie(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, uint32_t seq,
+                        const uint8_t *opt, size_t optlen)
+{
+    struct tcb tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.mss = 0;
+    parse_mss(&tmp, opt, optlen);
+    int mi = 0;
+    for (int i = 3; i > 0; i--)
+        if (tmp.mss >= cookie_mss[i]) {
+            mi = i;
+            break;
+        }
+    tmp.lip = dst;
+    tmp.rip = src;
+    tmp.lport = dport;
+    tmp.rport = sport;
+    tmp.rcv_nxt = seq + 1;
+    send_seg(&tmp, cookie_make(dst, dport, src, sport, seq, cookie_count(), mi), F_SYN | F_ACK, 0, 0);
 }
 
 void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
@@ -338,18 +457,46 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     }
 
     if (t->state == LISTEN) {
+        struct socket *l = t->sock;
         if (flags & F_RST)
             return;
         if (flags & F_ACK) {
-            send_rst_for(src, dst, h, dlen);
-            return;
+            /* the last ACK of a handshake a cookie stood in for? */
+            int mi = (flags & F_SYN) || !l ? -1 : cookie_check(dst, dport, src, sport, seq, ack);
+            if (mi < 0) {
+                send_rst_for(src, dst, h, dlen);
+                return;
+            }
+            if (l->nq >= l->backlog)
+                return;                 /* the accept queue full: dropped, as Linux */
+            struct tcb *c = tcb_new(1);
+            if (!c)
+                return;
+            c->lip = dst;
+            c->lport = dport;
+            c->rip = src;
+            c->rport = sport;
+            c->iss = ack - 1;
+            c->snd_una = c->snd_nxt = c->snd_max = ack;
+            c->irs = seq - 1;
+            c->rcv_nxt = seq;
+            c->snd_wnd = wnd;
+            c->mss = cookie_mss[mi];
+            c->state = ESTABLISHED;
+            c->listener = l;
+            enqueue_accept(c);
+            t = c;                      /* and the rest of the segment as on any connection */
+            goto synchronized;
         }
         if (!(flags & F_SYN))
             return;
-        struct socket *l = t->sock;
         if (!l || l->nq >= l->backlog)
-            return;                     /* full: the peer will retry */
-        struct tcb *c = tcb_new();
+            return;                     /* the accept queue full: the peer will retry */
+        if (t->nsyn >= l->backlog) {    /* too many half-open (a SYN flood?): a cookie */
+            send_cookie(src, dst, sport, dport, seq, seg + sizeof *h, hl - sizeof *h);
+            return;
+        }
+        struct tcb *c = tcb_new(0);
         if (!c)
             return;
         c->state = SYN_RCVD;
@@ -361,9 +508,9 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
         c->rcv_nxt = seq + 1;
         c->snd_wnd = wnd;
         c->listener = l;
-        l->nq++;
+        t->nsyn++;
         parse_mss(c, seg + sizeof *h, hl - sizeof *h);
-        c->snd_nxt = c->iss + 1;        /* before sending: on loopback the reply is immediate */
+        set_iss(c);
         arm(c);
         send_seg(c, c->iss, F_SYN | F_ACK, 0, 0);
         return;
@@ -400,34 +547,20 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
         return;
     }
 
-    /* synchronized states: is the segment in the window? Trim what we have */
-    if (seq_lt(seq, t->rcv_nxt)) {
-        uint32_t dup = t->rcv_nxt - seq;
-        if (flags & F_SYN) {
-            dup--;
-            flags &= (uint8_t)~F_SYN;
-            seq++;
-        }
-        if (dup > dlen) {
-            /* entirely old: a retransmission. ACK it (unless RST). */
-            if (!(flags & F_RST))
+    /* synchronized states. RFC 5961 first: a RST resets only at exactly
+       the next sequence number; elsewhere in the window it, or a SYN
+       anywhere, gets a challenge ACK (a real peer that lost the
+       connection answers it with a RST we take). A RST anywhere in the
+       window did before: a blind attacker needed a few guesses. */
+    if (flags & F_RST) {
+        uint32_t rwnd = rbuf_free(t) > MAX_WINDOW ? MAX_WINDOW : rbuf_free(t);
+        if (seq != t->rcv_nxt) {
+            if (seq_lt(t->rcv_nxt, seq) && seq_lt(seq, t->rcv_nxt + rwnd))
                 oow_ack(t);
             return;
         }
-        data += dup;
-        dlen -= dup;
-        seq += dup;
-    }
-    if (seq != t->rcv_nxt) {            /* ahead of us: out of order, dropped */
-        if (!(flags & F_RST))
-            oow_ack(t);
-        return;
-    }
-    if (flags & F_RST) {
         if (t->state == SYN_RCVD) {
-            if (t->listener)
-                t->listener->nq--;
-            t->listener = 0;
+            half_open_gone(t);
             to_closed(t);
             return;
         }
@@ -435,26 +568,60 @@ void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
         to_closed(t);
         return;
     }
-    if (flags & F_SYN) {                /* a SYN in the window: the peer is confused */
-        send_rst_for(src, dst, h, dlen);
-        t->err = ECONNRESET;
-        to_closed(t);
+    if (flags & F_SYN) {
+        if (t->state == SYN_RCVD && seq == t->irs && !(flags & F_ACK))
+            send_seg(t, t->iss, F_SYN | F_ACK, 0, 0);   /* its SYN again: our SYN-ACK was lost */
+        else
+            oow_ack(t);
         return;
     }
     if (!(flags & F_ACK))
         return;
 
-    if (t->state == SYN_RCVD) {
-        if (ack != t->iss + 1) {
-            send_rst_for(src, dst, h, dlen);
+synchronized:
+    /* in the window? Trim what we have */
+    if (seq_lt(seq, t->rcv_nxt)) {
+        uint32_t dup = t->rcv_nxt - seq;
+        if (dup > dlen) {
+            /* entirely old: a retransmission. ACK it. */
+            oow_ack(t);
             return;
         }
+        data += dup;
+        dlen -= dup;
+        seq += dup;
+    }
+    if (seq != t->rcv_nxt) {            /* ahead of us: out of order, dropped */
+        oow_ack(t);
+        return;
+    }
+    if (t->state == SYN_RCVD) {
+        /* not the ACK of our SYN, or no listener left to take it (it was
+           closed: the audit's H4, a fault on a null listener): the
+           half-open connection goes, with a RST. A bad ACK left it alive
+           before, so a blind attacker could go on guessing. */
+        if (ack != t->iss + 1 || !t->listener || tcb_bufs(t) < 0) {
+            send_rst_for(src, dst, h, dlen);
+            half_open_gone(t);
+            to_closed(t);
+            return;
+        }
+        if (t->listener->nq >= t->listener->backlog)
+            return;                     /* the accept queue full: the peer will send it again */
+        half_open_uncount(t);
         t->snd_una = ack;
         t->snd_wnd = wnd;
         t->rto_at = 0;
         t->retries = 0;
         t->state = ESTABLISHED;
         enqueue_accept(t);
+    }
+    /* RFC 5961's ACK check: of nothing we sent, or older than any window
+       could have been: an ACK back, and the segment dropped (before, its
+       data was taken whatever the ACK said) */
+    if (seq_lt(t->snd_max, ack) || seq_lt(ack, t->snd_una - MAX_WINDOW)) {
+        oow_ack(t);
+        return;
     }
 
     take_ack(t, ack, wnd);
@@ -537,10 +704,8 @@ void tcp_timer(void)
             t->rto_at = 0;
             if (++t->retries > MAX_RETRIES) {
                 t->err = ETIMEDOUT;
-                if (t->state == SYN_RCVD && t->listener) {
-                    t->listener->nq--;
-                    t->listener = 0;
-                }
+                if (t->state == SYN_RCVD)
+                    half_open_gone(t);
                 to_closed(t);
             } else {
                 t->rto = t->rto * 2 > RTO_MAX ? RTO_MAX : t->rto * 2;
@@ -580,19 +745,25 @@ void tcp_timer(void)
 
 /* ---- the socket side ---- */
 
+/* a port no socket of the type has (a bound one included) and, for a
+   stream, no connection: from a random place in 49152-65535 on (RFC
+   6056's first algorithm). Sequential ports told an attacker the next
+   one, and UDP's were not checked against bound sockets: a program bound
+   to the next one took another's replies (the audit's UDP port hijack). */
 uint16_t ephemeral_port(int type)
 {
-    static uint16_t next = 49152;
-    for (int tries = 0; tries < 16384; tries++) {
-        uint16_t p = next++;
-        if (next == 0 || next < 49152)
-            next = 49152;
+    const uint32_t lo = 49152, span = 65536 - 49152;
+    uint32_t start = (uint32_t)(random_u64() % span);
+    for (uint32_t i = 0; i < span; i++) {
+        uint16_t p = (uint16_t)(lo + (start + i) % span);
         int used = 0;
-        if (type == SOCK_STREAM) {
-            for (struct tcb *t = tcbs; t; t = t->next)
+        for (struct socket *s = sock_first(); s && !used; s = s->next)
+            if (s->domain == AF_INET && s->type == type && s->lport == p)
+                used = 1;
+        if (type == SOCK_STREAM)
+            for (struct tcb *t = tcbs; t && !used; t = t->next)
                 if (t->lport == p)
                     used = 1;
-        }
         if (!used)
             return p;
     }
@@ -608,11 +779,13 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     }
     if ((ip >> 24) == 127 ? !loopback_ok() : !net_src_for(ip))
         return -ENETUNREACH;
-    struct tcb *t = tcb_new();
-    if (!t)
-        return -ENOMEM;
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
+    if (!s->lport)
+        return -EADDRNOTAVAIL;          /* (none free, as Linux) */
+    struct tcb *t = tcb_new(1);
+    if (!t)
+        return -ENOMEM;
     t->lport = s->lport;
     t->lip = net_src_for(ip);
     t->rip = ip;
@@ -623,7 +796,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     s->lip = t->lip;
     s->rip = ip;
     s->rport = port;
-    t->snd_nxt = t->iss + 1;            /* before sending: on loopback the reply is immediate */
+    set_iss(t);
     arm(t);
     send_seg(t, t->iss, F_SYN, 0, 0);
     if (nonblock)
@@ -656,7 +829,7 @@ int tcp_listen(struct socket *s, int backlog)
     for (struct tcb *o = tcbs; o; o = o->next)
         if (o->state == LISTEN && o->lport == s->lport && (o->lip == s->lip || !o->lip || !s->lip))
             return -EADDRINUSE;
-    struct tcb *t = tcb_new();
+    struct tcb *t = tcb_new(0);
     if (!t)
         return -ENOMEM;
     t->state = LISTEN;
@@ -824,9 +997,20 @@ void tcp_close(struct socket *s)
         send_seg(c, c->snd_nxt, F_RST | F_ACK, 0, 0);
         to_closed(c);
     }
-    for (struct tcb *c = tcbs; c; c = c->next)
-        if (c->listener == s)
-            c->listener = 0;            /* half-open: they will time out */
+    /* half-open ones: reset now, as Linux does. Left with no listener,
+       their last ACK found none (the audit's H4). Looked for from the
+       start each time: the RST, to ourselves, is handled at once, and
+       that may free other connections. */
+    for (;;) {
+        struct tcb *c = tcbs;
+        while (c && c->listener != s)
+            c = c->next;
+        if (!c)
+            break;
+        c->listener = 0;
+        send_seg(c, c->snd_nxt, F_RST | F_ACK, 0, 0);
+        to_closed(c);
+    }
     if (!t)
         return;
     t->sock = 0;

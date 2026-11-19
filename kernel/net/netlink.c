@@ -321,6 +321,28 @@ static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t t
     return 0;
 }
 
+/* IFLA_IFNAME, into out as a string: 1, 0 (none) or -EINVAL (empty,
+   longer than 16 bytes, or 16 without a NUL). A lookup used it where it
+   lay, unterminated (the audit's low list). */
+static int ifname_attr(const struct nlmsghdr *h, uint32_t body, char out[16])
+{
+    const char *name = find_attr(h, body, IFLA_IFNAME);
+    if (!name)
+        return 0;
+    const struct rtattr *a = (const struct rtattr *)name - 1;
+    uint32_t len = a->len - (uint32_t)sizeof *a;
+    if (len == 0 || len > 16)
+        return -EINVAL;
+    uint32_t k = 0;
+    while (k < len && name[k])
+        k++;
+    if (k > 15)
+        return -EINVAL;
+    memcpy(out, name, k);
+    out[k] = 0;
+    return 1;
+}
+
 /* a new link-layer address (ip link set X address A, SIOCSIFHWADDR):
    a unicast one, not all zeros (else EADDRNOTAVAIL, as Linux), on an
    Ethernet interface whose driver can take it */
@@ -394,15 +416,11 @@ static int change(const struct nlmsghdr *h)
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
             return -EINVAL;
         const struct ifinfomsg *i = (const void *)(h + 1);
-        const char *name = find_attr(h, sizeof *i, IFLA_IFNAME);
-        if (name) {                     /* the name first, then the flags (as Linux) */
-            const struct rtattr *a = (const struct rtattr *)name - 1;
-            uint32_t len = a->len - (uint32_t)sizeof *a;
-            char want[16];
-            if (len == 0 || len > 16 || (len == 16 && name[15]))
-                return -EINVAL;
-            memcpy(want, name, len);
-            want[len < 16 ? len : 15] = 0;
+        char want[16];
+        int got = ifname_attr(h, sizeof *i, want);
+        if (got < 0)
+            return got;
+        if (got) {                      /* the name first, then the flags (as Linux) */
             int err = rename_dev(i->index, want);
             if (err)
                 return err;
@@ -512,10 +530,13 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     dump(o, h->type, family);
                 } else if (h->type == RTM_GETLINK && h->len >= sizeof *h + sizeof(struct ifinfomsg)) {
                     int index = ((const struct ifinfomsg *)(h + 1))->index;
-                    const char *name = find_attr(h, sizeof(struct ifinfomsg), IFLA_IFNAME);
-                    if (name && strcmp(name, "lo") == 0)
+                    char name[16];
+                    int got = ifname_attr(h, sizeof(struct ifinfomsg), name);
+                    if (got < 0)
+                        index = 0;
+                    else if (got && strcmp(name, "lo") == 0)
                         index = LO_INDEX;
-                    else if (name)
+                    else if (got)
                         index = netdev_by_name(name) ? netdev_by_name(name)->index : 0;
                     if (index == LO_INDEX || netdev_by_index(index))
                         link_msg(o, index, 0);
