@@ -23,6 +23,7 @@ extern const char *trace_name;     /* syscall.c */
 #include "asm/trap.h"
 #include "asm/layout.h"
 #include "uabi.h"
+#include "uaccess.h"
 #include "asm/atomic.h"
 #include "asm/cpu.h"
 #include "ns.h"
@@ -605,8 +606,8 @@ void user_return(struct trapframe *tf)
 {
     struct proc *p = current;
     if (p->set_child_tid) {             /* in its own memory: copy-on-write is resolved here */
-        if (uvm_range_ok(p, p->set_child_tid, 4))
-            *(int32_t *)(unsigned long)p->set_child_tid = pid_nr_ns(p->pid, pidns_active(p));
+        int32_t tid = pid_nr_ns(p->pid, pidns_active(p));
+        put_user(tid, p->set_child_tid);        /* (a bad address: not written) */
         p->set_child_tid = 0;
     }
     if (this_cpu->need_resched) {
@@ -662,16 +663,19 @@ static void owner_died(struct proc *p, unsigned long uaddr)
 static void robust_exit(struct proc *p)
 {
     uint64_t head = p->robust_head;
-    if (!head || !p->mm || !uvm_range_ok(p, head, 24))
+    if (!head || !p->mm)
         return;
-    const uint64_t *h = (const uint64_t *)(unsigned long)head;
+    uint64_t h[3];
+    if (copy_from_user(h, head, sizeof h))
+        return;
     int64_t off = (int64_t)h[1];
     uint64_t pending = h[2] & ~1UL;
     uint64_t e = h[0] & ~1UL;
     for (int n = 0; e && e != head && n < 2048; n++) {
-        if (!uvm_range_ok(p, e, 8))
+        uint64_t next;
+        if (get_user(next, e))
             break;
-        uint64_t next = *(const uint64_t *)(unsigned long)e & ~1UL;
+        next &= ~1UL;
         if (e != pending)
             owner_died(p, e + (uint64_t)off);
         e = next;
@@ -712,10 +716,9 @@ static void do_exit(int wstatus, int group)
     robust_exit(p);
     seccomp_release(p);
     /* a thread's exit wakes whoever joins it */
-    if (p->clear_child_tid && p->mm->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
-        *(int32_t *)(unsigned long)p->clear_child_tid = 0;
+    int32_t zero = 0;
+    if (p->clear_child_tid && p->mm->refs > 1 && put_user(zero, p->clear_child_tid) == 0)
         futex_wake(p, p->clear_child_tid, 1);
-    }
     vfork_release(p);
     fd_release_held(p);                 /* (an exit from inside a syscall) */
     fdt_put(p->fdt);
@@ -1044,6 +1047,8 @@ static int wait_id(int pid)
 long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rusage_va)
 {
     struct proc *me = current;
+    /* checked before: a bad buffer must not cost the child's status (a
+       reap cannot be undone); still copied out through copy_to_user */
     if ((status_va && !uvm_range_ok(me, status_va, 4)) ||
         (rusage_va && !uvm_range_ok(me, rusage_va, RUSAGE_SIZE)))
         return -EFAULT;
@@ -1056,10 +1061,11 @@ long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rus
     long r = do_wait(wait_id(pid), options | WEXITED, &w, rusage_va ? ru : 0);
     if (r < 0)
         return r;
-    if (w.pid && rusage_va)
-        memcpy((void *)rusage_va, ru, RUSAGE_SIZE);
-    if (w.pid && status_va)
-        *(int32_t *)status_va = w.status;
+    if (w.pid && rusage_va && copy_to_user(rusage_va, ru, RUSAGE_SIZE))
+        return -EFAULT;
+    int32_t st = w.status;
+    if (w.pid && status_va && put_user(st, status_va))
+        return -EFAULT;
     return w.pid;
 }
 
@@ -1071,6 +1077,7 @@ long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rus
 long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigned long rusage_va)
 {
     struct proc *me = current;
+    /* (checked before, as wait4's) */
     if ((info_va && !uvm_range_ok(me, info_va, 128)) ||
         (rusage_va && !uvm_range_ok(me, rusage_va, RUSAGE_SIZE)))
         return -EFAULT;
@@ -1100,13 +1107,13 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
     long r = do_wait(pid, options | (nonblock ? WNOHANG : 0), &w, rusage_va ? ru : 0);
     if (r < 0)
         return r;
-    if (w.pid && rusage_va)
-        memcpy((void *)rusage_va, ru, RUSAGE_SIZE);
+    if (w.pid && rusage_va && copy_to_user(rusage_va, ru, RUSAGE_SIZE))
+        return -EFAULT;
     if (nonblock && !w.pid && !(options & WNOHANG))
         return -EAGAIN;
     if (info_va) {
-        int32_t *si = (int32_t *)info_va;
-        memset(si, 0, 128);
+        int32_t si[32];
+        memset(si, 0, sizeof si);
         if (w.pid) {
             si[0] = SIGCHLD;
             si[2] = w.code;
@@ -1116,6 +1123,8 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
                     w.code == CLD_STOPPED ? (w.status >> 8) & 0xFF :
                     w.code == CLD_CONTINUED ? SIGCONT : w.status & 0x7F;
         }
+        if (copy_to_user(info_va, si, sizeof si))
+            return -EFAULT;
     }
     return 0;
 }
@@ -1149,6 +1158,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     int nr = ns_clone_check(flags);
     if (nr < 0)
         return nr;
+    /* the result words checked before the child is made (it cannot be
+       unmade); still written through put_user */
     if ((flags & CLONE_PIDFD) && ((flags & CLONE_THREAD) || !uvm_range_ok(p, pidfd, 4)))
         return (flags & CLONE_THREAD) ? -EINVAL : -EFAULT;
     if ((flags & CLONE_THREAD) && !(flags & CLONE_SIGHAND))
@@ -1260,10 +1271,11 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     tf_set_ret(c->tf, 0);
     if (child_stack)
         tf_set_sp(c->tf, child_stack);
+    int32_t ptidv = pid_vnr(c->pid), ctidv = pid_nr_ns(c->pid, pidns_active(c));
     if (flags & CLONE_PARENT_SETTID)
-        *(int32_t *)ptid = pid_vnr(c->pid);
-    if ((flags & CLONE_CHILD_SETTID) && (flags & CLONE_VM) && uvm_range_ok(p, ctid, 4))
-        *(int32_t *)ctid = pid_nr_ns(c->pid, pidns_active(c));  /* (shared memory: at once, as well) */
+        put_user(ptidv, ptid);
+    if ((flags & CLONE_CHILD_SETTID) && (flags & CLONE_VM))
+        put_user(ctidv, ctid);          /* (shared memory: at once, as well) */
     if (flags & CLONE_CHILD_SETTID)
         c->set_child_tid = ctid;
     if (flags & CLONE_CHILD_CLEARTID)
@@ -1274,7 +1286,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     int vpid = pid_vnr(pid);            /* the child's pid as the parent sees it */
     if (flags & CLONE_PIDFD) {
         long fd = pidfd_create(pid, 0);
-        *(int32_t *)pidfd = fd < 0 ? -1 : (int32_t)fd;  /* (the child runs regardless) */
+        int32_t v = fd < 0 ? -1 : (int32_t)fd;
+        put_user(v, pidfd);             /* (the child runs regardless) */
     }
     if (flags & CLONE_VFORK) {
         c->vfork_parent = p;
@@ -1339,46 +1352,75 @@ long proc_unshare(uint64_t flags)
 #define ARGV_MAX  4096
 
 /* Copy a user string vector into one kernel block: the pointers, then the
-   strings. *out is NULL-terminated; free it with kfree. */
+   strings. *out is NULL-terminated; free it with kfree. Each of the
+   program's pointers is read once and each string copied once (a copy
+   that did not fit is made again into a bigger buffer, and that one is
+   used): another thread changing them meanwhile changes nothing here
+   (tickets 0020, 0024). */
 static int copy_strv(unsigned long uv, char ***out, size_t *budget)
 {
-    struct proc *p = current;
-    size_t n = 0, bytes = 0;
+    size_t n = 0, bytes = 0, cap = 0;
+    char *buf = 0;
+    int r = 0;
     if (uv) {
         for (;; n++) {
-            if (n >= ARGV_MAX || !uvm_range_ok(p, uv + n * UWORD, UWORD))
-                return -E2BIG;
-            uint64_t s = get_word((const char *)uv + n * UWORD);   /* (the program's pointers) */
+            if (n >= ARGV_MAX) {
+                r = -E2BIG;
+                goto fail;
+            }
+            uint8_t w[8];
+            if (copy_from_user(w, uv + n * UWORD, UWORD)) {
+                r = -EFAULT;
+                goto fail;
+            }
+            uint64_t s = get_word(w);   /* (the program's pointers) */
             if (!s)
                 break;
-            if (!uvm_string_ok(p, s, *budget - bytes))
-                return -E2BIG;
-            bytes += strlen((const char *)(unsigned long)s) + 1;
+            for (;;) {
+                long len = cap > bytes ? strncpy_from_user(buf + bytes, s, cap - bytes) : -ENAMETOOLONG;
+                if (len >= 0) {
+                    bytes += (size_t)len + 1;
+                    break;
+                }
+                if (len != -ENAMETOOLONG) {
+                    r = len;
+                    goto fail;
+                }
+                if (cap >= *budget) {   /* (the strings are too much) */
+                    r = -E2BIG;
+                    goto fail;
+                }
+                size_t ncap = cap ? cap * 2 : 4096;
+                if (ncap > *budget)
+                    ncap = *budget;
+                char *nb = krealloc(buf, ncap);
+                if (!nb) {
+                    r = -ENOMEM;
+                    goto fail;
+                }
+                buf = nb;
+                cap = ncap;
+            }
         }
     }
     *budget -= bytes;
     char **v = kmalloc((n + 1) * sizeof(char *) + bytes);
-    if (!v)
-        return -ENOMEM;
-    /* The second pass reads the program's memory again, which another
-       thread may have changed since: each string is copied with what is
-       left of the buffer as its bound (ticket 0020). */
+    if (!v) {
+        r = -ENOMEM;
+        goto fail;
+    }
     char *dst = (char *)(v + n + 1);
-    size_t left = bytes;
+    if (bytes)
+        memcpy(dst, buf, bytes);
     for (size_t i = 0; i < n; i++) {
-        uint64_t s = uvm_range_ok(p, uv + i * UWORD, UWORD) ? get_word((const char *)uv + i * UWORD) : 0;
-        long len = s ? uvm_strncpy(p, dst, s, left) : -1;
-        if (len < 0) {
-            kfree(v);
-            return -EFAULT;             /* (changed under us) */
-        }
         v[i] = dst;
-        dst += len + 1;
-        left -= (size_t)len + 1;
+        dst += strlen(dst) + 1;
     }
     v[n] = 0;
     *out = v;
-    return 0;
+fail:
+    kfree(buf);
+    return r;
 }
 
 /* "#!interp [arg]" in the first line: the interpreter and its argument */
@@ -1510,10 +1552,9 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         struct mm *nm = p->mm;
         p->mm = old;
         robust_exit(p);
-        if (p->clear_child_tid && old->refs > 1 && uvm_range_ok(p, p->clear_child_tid, 4)) {
-            *(int32_t *)(unsigned long)p->clear_child_tid = 0;
+        int32_t zero = 0;
+        if (p->clear_child_tid && old->refs > 1 && put_user(zero, p->clear_child_tid) == 0)
             futex_wake(p, p->clear_child_tid, 1);
-        }
         p->clear_child_tid = 0;
         p->mm = nm;
     }

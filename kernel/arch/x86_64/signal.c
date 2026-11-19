@@ -11,6 +11,8 @@
 #include "../../errno.h"
 #include "../../kprintf.h"
 #include "../../lib/string.h"
+#include "../../kmalloc.h"
+#include "../../uaccess.h"
 
 struct sigcontext_k {
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
@@ -49,38 +51,32 @@ struct rt_sigframe {
 _Static_assert(sizeof(struct sigcontext_k) == 256, "sigcontext");
 _Static_assert(sizeof(struct ucontext_k) == 304, "ucontext");
 _Static_assert(sizeof(struct siginfo_k) == 128, "siginfo");
+_Static_assert(sizeof(struct rt_sigframe) == 8 + 304 + 128, "rt_sigframe");
+
+/* no room for the frame on the program's stack: as Linux, SIGSEGV */
+static void __attribute__((noreturn)) no_stack(struct proc *p, int sig)
+{
+    kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
+    proc_kill_self(SIGSEGV);
+}
 
 void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const struct k_sigaction *a,
                        uint64_t sp, const struct sig_stack *uss, uint64_t back)
 {
-    uint64_t top = sp;                  /* the frame goes below this */
+    uint64_t handler = a->handler, restorer = a->restorer;
     /* the FPU state: XSAVE's area and FP_XSTATE_MAGIC2 after it, or
        FXSAVE's 512 bytes */
     sp = (sp - (fpu_xfeatures ? fpu_size + 4 : 512)) & ~63UL;
     uint64_t fp = sp;
     sp -= sizeof(struct rt_sigframe);
     sp = (sp & ~15UL) - 8;              /* as if called: rsp + 8 is 16-aligned */
-    if (!uvm_range_ok(p, sp, top - sp)) {
-        kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
-        proc_kill_self(SIGSEGV);
-    }
-    fpu_save(p->arch.fx);               /* (the area is free while the process runs) */
-    memcpy((void *)fp, p->arch.fx, fpu_size);
-    uint8_t *sw = (uint8_t *)fp + 464;  /* FXSAVE's software bytes: Linux's _fpx_sw_bytes */
-    memset(sw, 0, 48);
-    if (fpu_xfeatures) {
-        uint32_t w[2] = { FP_XSTATE_MAGIC1, fpu_size + 4 };
-        memcpy(sw, w, 8);
-        memcpy(sw + 8, &fpu_xfeatures, 8);
-        memcpy(sw + 16, &fpu_size, 4);
-        uint32_t m2 = FP_XSTATE_MAGIC2;
-        memcpy((uint8_t *)fp + fpu_size, &m2, 4);
-    }
 
-    struct rt_sigframe *f = (struct rt_sigframe *)sp;
-    memset(f, 0, sizeof *f);
-    f->pretcode = a->restorer;
-    struct sigcontext_k *mc = &f->uc.mc;
+    /* the frame is made here and copied out; a stack it cannot be
+       written to is SIGSEGV */
+    struct rt_sigframe f;
+    memset(&f, 0, sizeof f);
+    f.pretcode = restorer;
+    struct sigcontext_k *mc = &f.uc.mc;
     mc->r8 = tf->r8;   mc->r9 = tf->r9;   mc->r10 = tf->r10; mc->r11 = tf->r11;
     mc->r12 = tf->r12; mc->r13 = tf->r13; mc->r14 = tf->r14; mc->r15 = tf->r15;
     mc->rdi = tf->rdi; mc->rsi = tf->rsi; mc->rbp = tf->rbp; mc->rbx = tf->rbx;
@@ -92,18 +88,38 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     mc->err = tf->vector < 32 ? tf->error : 0;
     mc->oldmask = back;
     mc->fpstate = fp;
-    f->uc.uc_flags = UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | (fpu_xfeatures ? UC_FP_XSTATE : 0);
-    f->uc.ss_sp = uss->sp;
-    f->uc.ss_size = uss->size;
-    f->uc.ss_flags = uss->flags;
-    f->uc.sigmask = back;
-    siginfo_out(sig, &p->siginfo[sig], &f->info);
+    f.uc.uc_flags = UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | (fpu_xfeatures ? UC_FP_XSTATE : 0);
+    f.uc.ss_sp = uss->sp;
+    f.uc.ss_size = uss->size;
+    f.uc.ss_flags = uss->flags;
+    f.uc.sigmask = back;
+    siginfo_out(sig, &p->siginfo[sig], &f.info);
+    if (copy_to_user(sp, &f, sizeof f))
+        no_stack(p, sig);
+
+    /* the FPU area as saved (a switch while a copy sleeps saves the same
+       state again), then FXSAVE's software bytes, Linux's _fpx_sw_bytes,
+       and the magic after XSAVE's area */
+    fpu_save(p->arch.fx);
+    uint8_t sw[48];
+    memset(sw, 0, sizeof sw);
+    if (fpu_xfeatures) {
+        uint32_t w[2] = { FP_XSTATE_MAGIC1, fpu_size + 4 };
+        memcpy(sw, w, 8);
+        memcpy(sw + 8, &fpu_xfeatures, 8);
+        memcpy(sw + 16, &fpu_size, 4);
+    }
+    uint32_t m2 = FP_XSTATE_MAGIC2;
+    if (copy_to_user(fp, p->arch.fx, fpu_size) ||
+        copy_to_user(fp + 464, sw, sizeof sw) ||
+        (fpu_xfeatures && put_user(m2, fp + fpu_size)))
+        no_stack(p, sig);
 
     tf->rdi = (uint64_t)sig;
-    tf->rsi = (uint64_t)&f->info;
-    tf->rdx = (uint64_t)&f->uc;
+    tf->rsi = sp + 8 + sizeof(struct ucontext_k);     /* &f.info, &f.uc as the program sees them */
+    tf->rdx = sp + 8;
     tf->rax = 0;
-    tf->rip = a->handler;
+    tf->rip = handler;
     tf->rsp = sp;
     tf->rflags &= ~(uint64_t)(0x400 | 0x100);   /* DF, TF */
     tf->vector = 0;                     /* not a syscall return any more */
@@ -121,32 +137,29 @@ long sys_rt_sigreturn(struct trapframe *tf)
 {
     struct proc *p = current;
     uint64_t ucva = tf->rsp;            /* the handler's ret popped pretcode */
-    if (!uvm_range_ok(p, ucva, sizeof(struct ucontext_k)))
-        proc_kill_self(SIGSEGV);
-    struct ucontext_k *uc = (struct ucontext_k *)ucva;
-    struct sigcontext_k *mc = &uc->mc;
-    tf->r8 = mc->r8;   tf->r9 = mc->r9;   tf->r10 = mc->r10; tf->r11 = mc->r11;
-    tf->r12 = mc->r12; tf->r13 = mc->r13; tf->r14 = mc->r14; tf->r15 = mc->r15;
-    tf->rdi = mc->rdi; tf->rsi = mc->rsi; tf->rbp = mc->rbp; tf->rbx = mc->rbx;
-    tf->rdx = mc->rdx; tf->rax = mc->rax; tf->rcx = mc->rcx; tf->rsp = mc->rsp;
-    if (mc->rip >= USER_TOP)
+    struct ucontext_k uc;
+    if (copy_from_user(&uc, ucva, sizeof uc))
         proc_kill_self(SIGSEGV);        /* (as Linux: a bad frame) */
-    tf->rip = mc->rip;
-    tf->rflags = (mc->eflags & 0x40DD5) | 0x202;   /* arithmetic flags, TF, DF, AC; IF on */
-    tf->cs = USER_CS;
-    tf->ss = USER_DS;
-    signal_set_blocked(p, uc->sigmask);
-    signal_set_altstack(p, uc->ss_sp, uc->ss_size, (uint32_t)uc->ss_flags, tf->rsp);   /* errors ignored */
+    struct sigcontext_k *mc = &uc.mc;
+    if (mc->rip >= USER_TOP)
+        proc_kill_self(SIGSEGV);
+    /* the frame's FPU state, copied in whole before anything changes: an
+       XSAVE image when the magic numbers say so, else FXSAVE's (and the
+       rest starts clean). Into a buffer of its own, not the process's
+       area: a switch while a copy sleeps saves into that. */
+    uint8_t *a = 0;
     if (mc->fpstate) {
-        /* the frame's FPU state, through the process's own area: an XSAVE
-           image when the magic numbers say so, else FXSAVE's (and the rest
-           starts clean) */
         uint64_t fp = mc->fpstate;
-        if (!uvm_range_ok(p, fp, 512) || (fp & 15))
+        if (fp & 15)
             proc_kill_self(SIGSEGV);
-        uint8_t *a = p->arch.fx;
+        a = kmalloc(fpu_size);
+        if (!a)
+            proc_kill_self(SIGSEGV);
         memset(a, 0, fpu_size);
-        memcpy(a, (const void *)fp, 512);
+        if (copy_from_user(a, fp, 512)) {
+            kfree(a);
+            proc_kill_self(SIGSEGV);
+        }
         if (fpu_xfeatures) {
             uint32_t magic1, ext, xsize, magic2 = 0;
             uint64_t xf;
@@ -155,20 +168,34 @@ long sys_rt_sigreturn(struct trapframe *tf)
             memcpy(&xf, a + 472, 8);
             memcpy(&xsize, a + 480, 4);
             int x = magic1 == FP_XSTATE_MAGIC1 && xsize >= 576 && xsize <= fpu_size &&
-                    ext == xsize + 4 && uvm_range_ok(p, fp, ext);
-            if (x)
-                memcpy(&magic2, (const void *)(fp + xsize), 4);
+                    ext == xsize + 4 && get_user(magic2, fp + xsize) == 0;
             uint64_t bv = 3;            /* x87 and SSE from FXSAVE's part */
-            if (x && magic2 == FP_XSTATE_MAGIC2) {
-                memcpy(a + 512, (const void *)(fp + 512), xsize - 512);
+            if (x && magic2 == FP_XSTATE_MAGIC2 &&
+                copy_from_user(a + 512, fp + 512, xsize - 512) == 0) {
                 memcpy(&bv, a + 512, 8);
                 bv &= xf;
+            } else {
+                memset(a + 512, 0, fpu_size - 512);     /* (a copy that failed halfway) */
             }
             memset(a + 512, 0, 8);
             memcpy(a + 512, &bv, 8);
         }
-        fpu_sanitize(a);
-        fpu_restore(a);
+    }
+    tf->r8 = mc->r8;   tf->r9 = mc->r9;   tf->r10 = mc->r10; tf->r11 = mc->r11;
+    tf->r12 = mc->r12; tf->r13 = mc->r13; tf->r14 = mc->r14; tf->r15 = mc->r15;
+    tf->rdi = mc->rdi; tf->rsi = mc->rsi; tf->rbp = mc->rbp; tf->rbx = mc->rbx;
+    tf->rdx = mc->rdx; tf->rax = mc->rax; tf->rcx = mc->rcx; tf->rsp = mc->rsp;
+    tf->rip = mc->rip;
+    tf->rflags = (mc->eflags & 0x40DD5) | 0x202;   /* arithmetic flags, TF, DF, AC; IF on */
+    tf->cs = USER_CS;
+    tf->ss = USER_DS;
+    signal_set_blocked(p, uc.sigmask);
+    signal_set_altstack(p, uc.ss_sp, uc.ss_size, (uint32_t)uc.ss_flags, tf->rsp);   /* errors ignored */
+    if (a) {
+        memcpy(p->arch.fx, a, fpu_size);
+        kfree(a);
+        fpu_sanitize(p->arch.fx);
+        fpu_restore(p->arch.fx);
     }
     tf->vector = 0;
     return (long)tf->rax;               /* entry.S stores this into rax: unchanged */

@@ -10,6 +10,7 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "kmalloc.h"
+#include "uaccess.h"
 
 #define EI_NIDENT 16
 #define ET_EXEC   2
@@ -397,16 +398,22 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
    image's auxiliary vector says so */
 void elf_auxv_creds(struct proc *p, int secure)
 {
-    if (!p->auxv_va || !uvm_range_ok(p, p->auxv_va, 16))
-        return;
-    for (uint64_t *a = (uint64_t *)p->auxv_va; uvm_range_ok(p, (uint64_t)a, 16) && a[0] != AT_NULL; a += 2) {
+    /* the copy on the new stack (p is current, in its new image): each
+       entry read in, a changed value written back */
+    for (uint64_t va = p->auxv_va; va; va += 16) {
+        uint64_t a[2];
+        if (copy_from_user(a, va, sizeof a) || a[0] == AT_NULL)
+            break;
         switch (a[0]) {
         case AT_UID:    a[1] = p->uid; break;
         case AT_EUID:   a[1] = p->euid; break;
         case AT_GID:    a[1] = p->gid; break;
         case AT_EGID:   a[1] = p->egid; break;
         case AT_SECURE: a[1] = (uint64_t)secure; break;
+        default:        continue;
         }
+        if (put_user(a[1], va + 8))
+            break;
     }
     for (int i = 0; i + 1 < p->mm->auxv_words; i += 2) {
         uint64_t *a = &p->mm->auxv[i];

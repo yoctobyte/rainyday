@@ -9,6 +9,7 @@
 #include "../../proc.h"
 #include "../../errno.h"
 #include "../../lib/string.h"
+#include "../../uaccess.h"
 
 uint64_t arch_thread_extra(void)
 {
@@ -80,14 +81,14 @@ static long sys_arch_prctl(int code, unsigned long addr)
     case ARCH_SET_GS:
         if (addr >= USER_TOP) return -EPERM;
         cpu_set_gs_base(addr); return 0;
-    case ARCH_GET_FS:
-        if (!uvm_range_ok(current, addr, 8)) return -EFAULT;
-        *(uint64_t *)addr = cpu_fs_base();
-        return 0;
-    case ARCH_GET_GS:
-        if (!uvm_range_ok(current, addr, 8)) return -EFAULT;
-        *(uint64_t *)addr = cpu_gs_base();
-        return 0;
+    case ARCH_GET_FS: {
+        uint64_t v = cpu_fs_base();
+        return put_user(v, addr);
+    }
+    case ARCH_GET_GS: {
+        uint64_t v = cpu_gs_base();
+        return put_user(v, addr);
+    }
     }
     return -EINVAL;
 }

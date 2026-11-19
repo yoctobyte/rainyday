@@ -23,6 +23,7 @@
 #include "cred.h"
 #include "errno.h"
 #include "kmalloc.h"
+#include "uaccess.h"
 #include "lib/string.h"
 #include "asm/trap.h"
 #include "asm/layout.h"
@@ -448,7 +449,7 @@ static long pokeuser(struct proc *q, uint64_t off, uint64_t v)
 }
 
 /* the syscall information of the stop q is in (struct ptrace_syscall_info) */
-static long syscall_info(struct proc *q, uint8_t *out, uint64_t size)
+static long syscall_info(struct proc *q, uint64_t out, uint64_t size)
 {
     uint8_t info[88];
     memset(info, 0, sizeof info);
@@ -469,7 +470,9 @@ static long syscall_info(struct proc *q, uint8_t *out, uint64_t size)
         info[32] = (int64_t)tf->rax < 0 && (int64_t)tf->rax > -4096;
         len = 33;
     }
-    memcpy(out, info, size < len ? size : len);
+    /* (q not looked at from here) */
+    if (copy_to_user(out, info, size < len ? size : len))
+        return -EFAULT;
     return (long)len;
 }
 
@@ -522,41 +525,37 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     uint8_t *x = 0;                          /* a register set's bytes, in or out */
     switch (req) {
     case PTRACE_SETREGS:
-        if (!uvm_range_ok(me, data, NREGS * 8))
+        if (copy_from_user(in, data, NREGS * 8))
             return -EFAULT;
-        memcpy(in, (const void *)data, NREGS * 8);
         break;
     case PTRACE_SETFPREGS:
     case PTRACE_SETSIGINFO:
-        if (!uvm_range_ok(me, data, 512 / (req == PTRACE_SETSIGINFO ? 4 : 1)))
+        if (copy_from_user(in, data, req == PTRACE_SETSIGINFO ? 128 : 512))
             return -EFAULT;
-        memcpy(in, (const void *)data, req == PTRACE_SETSIGINFO ? 128 : 512);
         break;
     case PTRACE_SETSIGMASK:
         if (addr != 8)
             return -EINVAL;
-        if (!uvm_range_ok(me, data, 8))
+        if (get_user(in[0], data))
             return -EFAULT;
-        in[0] = *(const uint64_t *)data;
         break;
     case PTRACE_GETREGSET:
     case PTRACE_SETREGSET: {
-        if (!uvm_range_ok(me, data, 16))
+        if (copy_from_user(iov, data, 16))
             return -EFAULT;
-        memcpy(iov, (const void *)data, 16);
         uint64_t size = addr == NT_PRSTATUS ? NREGS * 8 : addr == NT_PRFPREG ? 512 :
                         addr == NT_X86_XSTATE && fpu_xfeatures ? fpu_size : 0;
         if (!size)
             return addr == NT_X86_XSTATE ? -ENODEV : -EINVAL;
         n = iov[1] < size ? iov[1] : size;
-        if (!uvm_range_ok(me, iov[0], n))
-            return -EFAULT;
         if (req == PTRACE_SETREGSET && addr == NT_X86_XSTATE && n < 576)
             return -EINVAL;
         if (!(x = kzalloc(size > 512 ? size : 512)))
             return -ENOMEM;
-        if (req == PTRACE_SETREGSET)
-            memcpy(x, (const void *)iov[0], n);
+        if (req == PTRACE_SETREGSET && copy_from_user(x, iov[0], n)) {
+            kfree(x);
+            return -EFAULT;
+        }
         break;
     }
     case PTRACE_GETFPREGS:
@@ -576,15 +575,12 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     case PTRACE_PEEKTEXT:
     case PTRACE_PEEKDATA: {
         uint64_t v;
-        if (!uvm_range_ok(me, data, 8))
-            return -EFAULT;
         struct mm *m = mm_hold(q);
         long got = uvm_access(q, m, addr, &v, 8, 0, 1);
         mm_drop(m);
         if (got != 8)
             return -EIO;
-        *(uint64_t *)data = v;
-        return 0;
+        return put_user(v, data);
     }
     case PTRACE_POKETEXT:
     case PTRACE_POKEDATA:
@@ -596,32 +592,23 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     }
     case PTRACE_PEEKUSER: {
         uint64_t v;
-        if (!uvm_range_ok(me, data, 8))
-            return -EFAULT;
         long r = peekuser(q, addr, &v);
-        if (r == 0)
-            *(uint64_t *)data = v;
-        return r;
+        return r ? r : put_user(v, data);
     }
     case PTRACE_POKEUSER:
         return pokeuser(q, addr, data);
     case PTRACE_GETREGS:
-        if (!uvm_range_ok(me, data, NREGS * 8))
-            return -EFAULT;
         regs_out(q, in);
-        memcpy((void *)data, in, NREGS * 8);
-        return 0;
+        return copy_to_user(data, in, NREGS * 8);
     case PTRACE_SETREGS:
         return regs_in(q, in);
     case PTRACE_GETFPREGS:
+    {
         memcpy(x, q->arch.fx, 512);
-        if (!uvm_range_ok(me, data, 512)) {
-            kfree(x);
-            return -EFAULT;
-        }
-        memcpy((void *)data, x, 512);
+        long r = copy_to_user(data, x, 512);
         kfree(x);
-        return 0;
+        return r;
+    }
     case PTRACE_SETFPREGS:
         memcpy(q->arch.fx, in, 512);
         fpregs_set(q);
@@ -643,8 +630,8 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
                 memcpy(x, q->arch.fx, 512);
             }
             /* (q not looked at from here) */
-            memcpy((void *)iov[0], x, n);
-            ((uint64_t *)data)[1] = n;
+            if (copy_to_user(iov[0], x, n) || put_user(n, data + 8))
+                r = -EFAULT;
         } else if (addr == NT_X86_XSTATE) {
             memcpy(q->arch.fx, x, n);
             fpu_sanitize(q->arch.fx);
@@ -703,19 +690,16 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         q->pt_opts = (uint32_t)data;
         return 0;
     case PTRACE_GETEVENTMSG:
-        if (!uvm_range_ok(me, data, 8))
-            return -EFAULT;
-        *(uint64_t *)data = q->pt_msg;
-        return 0;
+    {
+        uint64_t v = q->pt_msg;
+        return put_user(v, data);
+    }
     case PTRACE_GETSIGINFO: {
-        if (!uvm_range_ok(me, data, 128))
-            return -EFAULT;
         if (q->pt_kind == PTS_GROUP)
             return -EINVAL;             /* how a tracer tells a group stop */
         if (q->pt_kind == PTS_SIGNAL) {
             siginfo_out(q->pt_sig, &q->pt_si, in);
-            memcpy((void *)data, in, 128);
-            return 0;
+            return copy_to_user(data, in, 128);
         }
         struct ksiginfo k = { SIGTRAP, 0, 0, 0, 0, 0, 0, 0, 0 };    /* syscall and event stops */
         if (q->pt_kind == PTS_SYSCALL_ENTRY || q->pt_kind == PTS_SYSCALL_EXIT)
@@ -723,8 +707,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
         else
             k.code = (q->pt_status >> 8) & 0xFFFF;
         siginfo_out(SIGTRAP, &k, in);
-        memcpy((void *)data, in, 128);
-        return 0;
+        return copy_to_user(data, in, 128);
     }
     case PTRACE_SETSIGINFO: {
         if (q->pt_kind != PTS_SIGNAL)
@@ -743,23 +726,19 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
     case PTRACE_GETSIGMASK:
         if (addr != 8)
             return -EINVAL;
-        if (!uvm_range_ok(me, data, 8))
-            return -EFAULT;
-        *(uint64_t *)data = q->sig_blocked;
-        return 0;
+    {
+        uint64_t v = q->sig_blocked;
+        return put_user(v, data);
+    }
     case PTRACE_SETSIGMASK:
         q->sig_blocked = in[0] & ~(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP));
         return 0;
     case PTRACE_GET_SYSCALL_INFO:
-        if (!uvm_range_ok(me, data, addr))
-            return -EFAULT;
-        return syscall_info(q, (uint8_t *)data, addr);
+        return syscall_info(q, data, addr);
     case PTRACE_ARCH_PRCTL:
         if (data == 0x1003 || data == 0x1004) {     /* ARCH_GET_FS, ARCH_GET_GS */
-            if (!uvm_range_ok(me, addr, 8))
-                return -EFAULT;
-            *(uint64_t *)addr = data == 0x1003 ? q->arch.fs_base : q->arch.gs_base;
-            return 0;
+            uint64_t v = data == 0x1003 ? q->arch.fs_base : q->arch.gs_base;
+            return put_user(v, addr);
         }
         if (data == 0x1002 || data == 0x1001)       /* ARCH_SET_FS, ARCH_SET_GS */
             return reg_in(q, data == 0x1002 ? 21 : 22, addr);

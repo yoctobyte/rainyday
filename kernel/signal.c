@@ -13,6 +13,7 @@
 #include "asm/unistd.h"
 #include "asm/layout.h"
 #include "uabi.h"
+#include "uaccess.h"
 
 
 #define UNBLOCKABLE (SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
@@ -451,19 +452,20 @@ long sys_sigaltstack(unsigned long uss, unsigned long uoss)
     struct proc *p = current;
     uint64_t sp = tf_sp(p->tf);
     struct stack_k old = { p->ss_sp, (int32_t)(altstack_flags(p, sp) | p->ss_flags), 0, p->ss_size };
+    uint8_t b[STACK_T_SIZE];
     if (uss) {
-        if (!uvm_range_ok(p, uss, STACK_T_SIZE))
+        if (copy_from_user(b, uss, STACK_T_SIZE))
             return -EFAULT;
         struct stack_k ss;
-        stack_in(&ss, (const uint8_t *)uss);
+        stack_in(&ss, b);
         long r = signal_set_altstack(p, ss.sp, ss.size, (uint32_t)ss.flags, sp);
         if (r < 0)
             return r;
     }
     if (uoss) {
-        if (!uvm_range_ok(p, uoss, STACK_T_SIZE))
+        stack_out(b, old.sp, old.flags, old.size);
+        if (copy_to_user(uoss, b, STACK_T_SIZE))
             return -EFAULT;
-        stack_out((uint8_t *)uoss, old.sp, old.flags, old.size);
     }
     return 0;
 }
@@ -479,28 +481,31 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
         return -EINVAL;
     if (act && (sig == SIGKILL || sig == SIGSTOP))
         return -EINVAL;
-    if ((act && !uvm_range_ok(p, act, SIGACTION_SIZE)) ||
-        (oact && !uvm_range_ok(p, oact, SIGACTION_SIZE)))
-        return -EFAULT;
+    uint8_t b[SIGACTION_SIZE];
+    struct k_sigaction n;
+    if (act) {      /* copied in before anything changes */
+        if (copy_from_user(b, act, SIGACTION_SIZE))
+            return -EFAULT;
+        n.handler = get_word(b);
+        n.flags = get_word(b + UWORD);
+        n.restorer = get_word(b + 2 * UWORD);
+        memcpy(&n.mask, b + 3 * UWORD, 8);
+        n.mask &= ~UNBLOCKABLE;
+    }
     struct k_sigaction old = p->sighand->act[sig];
     if (act) {
-        const uint8_t *b = (const uint8_t *)act;
-        struct k_sigaction *n = &p->sighand->act[sig];
-        n->handler = get_word(b);
-        n->flags = get_word(b + UWORD);
-        n->restorer = get_word(b + 2 * UWORD);
-        memcpy(&n->mask, b + 3 * UWORD, 8);
-        p->sighand->act[sig].mask &= ~UNBLOCKABLE;
-        uint64_t h = p->sighand->act[sig].handler;
+        p->sighand->act[sig] = n;
+        uint64_t h = n.handler;
         if (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig)))
             p->sig_pending &= ~SIGBIT(sig);
     }
     if (oact) {
-        uint8_t *b = (uint8_t *)oact;
         put_word(b, old.handler);
         put_word(b + UWORD, old.flags);
         put_word(b + 2 * UWORD, old.restorer);
         memcpy(b + 3 * UWORD, &old.mask, 8);
+        if (copy_to_user(oact, b, SIGACTION_SIZE))
+            return -EFAULT;
     }
     return 0;
 }
@@ -510,11 +515,11 @@ long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t
     struct proc *p = current;
     if (size != 8)
         return -EINVAL;
-    if ((set && !uvm_range_ok(p, set, 8)) || (oset && !uvm_range_ok(p, oset, 8)))
-        return -EFAULT;
     uint64_t old = p->sig_blocked;
     if (set) {
-        uint64_t s = *(uint64_t *)set;
+        uint64_t s;
+        if (get_user(s, set))
+            return -EFAULT;
         switch (how) {
         case 0: p->sig_blocked |= s; break;     /* SIG_BLOCK */
         case 1: p->sig_blocked &= ~s; break;    /* SIG_UNBLOCK */
@@ -523,7 +528,7 @@ long sys_rt_sigprocmask(int how, unsigned long set, unsigned long oset, uint64_t
         }
         p->sig_blocked &= ~UNBLOCKABLE;
     }
-    if (oset)
-        *(uint64_t *)oset = old;
+    if (oset && put_user(old, oset))
+        return -EFAULT;
     return 0;
 }

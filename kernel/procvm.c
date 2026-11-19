@@ -7,6 +7,8 @@
 #include "cred.h"
 #include "errno.h"
 #include "lib/string.h"
+#include "kmalloc.h"
+#include "uaccess.h"
 
 /* another thread group, with the same ids throughout, or the capability */
 int ptrace_may_attach(struct proc *q)
@@ -25,24 +27,16 @@ int ptrace_may_access(struct proc *q)
     return q == current || q->tgid == current->tgid || ptrace_may_attach(q);
 }
 
-/* process_vm_readv, process_vm_writev: between this process's iovecs and
-   another's, as a debugger may */
-long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long riov, uint64_t rcnt,
-                    uint64_t flags, int write)
+/* process_vm_readv, process_vm_writev on iovecs copied in */
+static long process_vm_iov(int pid, const uint64_t *l, uint64_t lcnt, const uint64_t *r, uint64_t rcnt,
+                           int write)
 {
-    if (flags)
-        return -EINVAL;
-    if (lcnt > 1024 || rcnt > 1024)
-        return -EINVAL;
     struct proc *q = proc_find_user(pid);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
         return -ESRCH;
     q = proc_leader(q);
     if (!ptrace_may_access(q))
         return -EPERM;
-    if (!uvm_range_ok(current, liov, lcnt * 16) || !uvm_range_ok(current, riov, rcnt * 16))
-        return -EFAULT;
-    const uint64_t *l = (const uint64_t *)liov, *r = (const uint64_t *)riov;
     uint64_t li = 0, loff = 0, ri = 0, roff = 0;
     long total = 0;
     char buf[512];
@@ -65,18 +59,13 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
         if (n > sizeof buf)
             n = sizeof buf;
         uint64_t la = l[li * 2] + loff, ra = r[ri * 2] + roff;
-        if (!uvm_range_ok(current, la, n)) {
-            total = total ? total : -EFAULT;
-            break;
-        }
         long got;
         if (write) {
-            memcpy(buf, (const void *)(unsigned long)la, n);
-            got = uvm_access(q, m, ra, buf, n, 1, 0);
+            got = copy_from_user(buf, la, n) ? -EFAULT : uvm_access(q, m, ra, buf, n, 1, 0);
         } else {
             got = uvm_access(q, m, ra, buf, n, 0, 0);
-            if (got > 0)
-                memcpy((void *)(unsigned long)la, buf, (uint64_t)got);
+            if (got > 0 && copy_to_user(la, buf, (uint64_t)got))
+                got = -EFAULT;
         }
         if (got <= 0) {
             total = total ? total : -EFAULT;
@@ -89,5 +78,29 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
             break;
     }
     mm_drop(m);
+    return total;
+}
+
+/* process_vm_readv, process_vm_writev: between this process's iovecs and
+   another's, as a debugger may */
+long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long riov, uint64_t rcnt,
+                    uint64_t flags, int write)
+{
+    if (flags)
+        return -EINVAL;
+    if (lcnt > 1024 || rcnt > 1024)
+        return -EINVAL;
+    /* both iovec arrays copied in first, before q is looked up (a copy
+       may sleep) */
+    uint64_t *l = kmalloc((lcnt + rcnt) * 16 + 16);
+    if (!l)
+        return -ENOMEM;
+    uint64_t *r = l + lcnt * 2;
+    if (copy_from_user(l, liov, lcnt * 16) || copy_from_user(r, riov, rcnt * 16)) {
+        kfree(l);
+        return -EFAULT;
+    }
+    long total = process_vm_iov(pid, l, lcnt, r, rcnt, write);
+    kfree(l);
     return total;
 }

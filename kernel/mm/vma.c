@@ -11,6 +11,7 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../fs.h"
+#include "../uaccess.h"
 
 /* a copy of v's description (not its pages): the file is held again */
 struct vma *vma_clone(struct vma *v)
@@ -279,19 +280,15 @@ int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
    with the terminator. Returns its length (without the terminator), or
    -1: not in the process's memory, or no terminator within max. Use this,
    not uvm_string_ok and the string in place: another thread can change a
-   string between a check and a later read (ticket 0020). */
+   string between a check and a later read (ticket 0020). Only the
+   calling process's memory is reachable (every caller's): through
+   strncpy_from_user (ticket 0024). */
 long uvm_strncpy(struct proc *p, char *dst, unsigned long va, uint64_t max)
 {
-    for (uint64_t i = 0; i < max; i++) {
-        if (i == 0 || ((va + i) & (PAGE_SIZE - 1)) == 0)
-            if (!uvm_range_ok(p, va + i, 1))
-                return -1;
-        char c = *(const volatile char *)(unsigned long)(va + i);
-        dst[i] = c;
-        if (c == 0)
-            return (long)i;
-    }
-    return -1;
+    if (p != current)
+        return -1;
+    long n = strncpy_from_user(dst, va, max);
+    return n < 0 ? -1 : n;
 }
 
 /* A NUL-terminated user string of at most max bytes (terminator included). */
