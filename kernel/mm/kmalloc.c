@@ -38,15 +38,26 @@ static uint64_t slab_frames, vmalloc_pages, small_live;
 #define POISON 0x6b
 int kmalloc_poison;
 
+/* (its first 8 bytes: who freed it, for the report) */
 static void poison_check(const struct header *h, size_t n)
 {
     const uint8_t *b = (const uint8_t *)h + HEADER;
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 8; i < n; i++)
         if (b[i] != POISON) {
-            kprintf("kmalloc: a freed block at %p written after its kfree (byte %lu: %#x)\n",
-                    (const void *)b, (unsigned long)i, b[i]);
+            uint64_t by;
+            memcpy(&by, b, 8);
+            kprintf("kmalloc: a freed block at %p (%lu bytes) written after its kfree "
+                    "(byte %lu: %#x); freed from %p\n", (const void *)b, (unsigned long)n,
+                    (unsigned long)i, b[i], (void *)by);
             panic("kmalloc: write after free");
         }
+}
+
+static void poison_fill(void *p, size_t n, void *by)
+{
+    memset(p, POISON, n);
+    if (n >= 8)
+        memcpy(p, &by, 8);
 }
 
 static void *alloc_small(int cls)
@@ -163,7 +174,7 @@ void kfree(void *p)
         vmalloc_pages -= pages;
         if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages] < CACHE_KEEP) {
             if (kmalloc_poison)
-                memset(p, POISON, pages * PAGE_SIZE - HEADER);
+                poison_fill(p, pages * PAGE_SIZE - HEADER, __builtin_return_address(0));
             large_cache[pages][large_cached[pages]++] = h;
             return;
         }
@@ -174,7 +185,7 @@ void kfree(void *p)
     if (cls >= NCLASSES)
         panic("kfree: corrupt block header");
     if (kmalloc_poison)
-        memset(p, POISON, ((size_t)1 << (cls + MIN_SHIFT)) - HEADER);
+        poison_fill(p, ((size_t)1 << (cls + MIN_SHIFT)) - HEADER, __builtin_return_address(0));
     struct free_block *b = (struct free_block *)h;
     b->next = free_lists[cls];
     free_lists[cls] = b;

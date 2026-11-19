@@ -55,7 +55,13 @@ struct mqueue {
     int notify_how, notify_sig;
     uint64_t notify_value;
     int *count;                         /* its namespace's count of queues */
+    struct mqueue *all_next;            /* every queue (all_queues) */
 };
+
+/* every queue, named or not yet gone: a namespace that ends redirects the
+   count of those that outlive it (open, or unlinked and open) */
+static struct mqueue *all_queues;
+static int orphans;
 
 struct mq_attr_k {
     int64_t flags, maxmsg, msgsize, curmsgs, pad[4];
@@ -76,6 +82,15 @@ static int *queue_count(void)
 {
     struct ns *ns = ns_of(current, NS_IPC);
     return ns->ipc.mqroot ? &ns->ipc.mqueues : &first_queues;
+}
+
+/* an IPC namespace ends: queues that outlive it (still open) stop counting
+   in it; their q->count pointed into the freed namespace (ticket 0023) */
+void mqueue_count_gone(int *count)
+{
+    for (struct mqueue *q = all_queues; q; q = q->all_next)
+        if (q->count == count)
+            q->count = &orphans;
 }
 
 /* what mounting mqueue shows */
@@ -154,6 +169,11 @@ static void gone(struct inode *ip)
         kfree(m);
     }
     (*q->count)--;
+    for (struct mqueue **pp = &all_queues; *pp; pp = &(*pp)->all_next)
+        if (*pp == q) {
+            *pp = q->all_next;
+            break;
+        }
     kfree(q);
     ip->priv = 0;
     ip->rw = 0;
@@ -236,6 +256,8 @@ long sys_mq_open(uint64_t uname, int oflag, uint32_t mode, unsigned long uattr)
         ip->gone = gone;
         q->count = queue_count();
         (*q->count)++;
+        q->all_next = all_queues;
+        all_queues = q;
     }
     struct file *f = kzalloc(sizeof *f);
     if (!f)

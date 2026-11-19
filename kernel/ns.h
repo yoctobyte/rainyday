@@ -44,6 +44,7 @@ struct ipc_space *ipc_space_new(void);
 void ipc_space_free(struct ipc_space *sp);
 struct inode *mqueue_new_root(void);
 void mqueue_root_free(struct inode *root);
+void mqueue_count_gone(int *count);    /* an IPC namespace's count is gone */
 struct ns *ns_of(struct proc *p, int kind);         /* (the first one when p has none of its own) */
 struct ns *ns_of_inode(struct inode *ip);           /* a namespace file's, or 0 */
 const char *ns_kind_name(int kind);

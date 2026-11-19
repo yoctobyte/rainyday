@@ -56,6 +56,7 @@ static void ns_free(struct ns *ns)
     if (ns->kind == NS_IPC) {
         if (ns->ipc.space)
             ipc_space_free(ns->ipc.space);
+        mqueue_count_gone(&ns->ipc.mqueues);
         mqueue_root_free(ns->ipc.mqroot);
     }
     if (ns->kind == NS_MNT)
