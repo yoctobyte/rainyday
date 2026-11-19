@@ -47,6 +47,20 @@ static void set_name(struct proc *p, const char *path)
     p->name[i] = 0;
 }
 
+/* the stack's lowest word: above the arch's area at the block's start */
+static uint64_t *kstack_end(struct proc *p)
+{
+    return (uint64_t *)(((uint64_t)(unsigned long)p->kstack + arch_thread_extra() + 7) & ~7UL);
+}
+
+void kstack_check(struct proc *p)
+{
+    if (p->kstack && *kstack_end(p) != KSTACK_MAGIC) {
+        kprintf("rainyday: pid %d (%s): its kernel stack overflowed\n", p->pid, p->name);
+        panic("kernel stack overflow");
+    }
+}
+
 static struct proc *proc_alloc(void)
 {
     struct proc *p = 0;
@@ -66,6 +80,7 @@ static struct proc *proc_alloc(void)
     if (!p->kstack)
         return 0;
     arch_thread_init(p, p->kstack);
+    *kstack_end(p) = KSTACK_MAGIC;
     p->kstack_top = ((uint64_t)(unsigned long)p->kstack + KBLOCK) & ~15UL;
     p->tf = (struct trapframe *)(unsigned long)(p->kstack_top - sizeof(struct trapframe));
     /* the first switch to p "returns" into fork_trampoline, which leaves
@@ -376,6 +391,7 @@ void scheduler(void)
 void sched(void)
 {
     struct proc *p = current;
+    kstack_check(p);
     acct_kernel(p);
     arch_switch_out(p);
     swtch(&p->ctx, this_cpu->sched_ctx);

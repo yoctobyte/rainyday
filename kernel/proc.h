@@ -11,6 +11,12 @@
 struct ns;
 
 #define KSTACK_SIZE (16 * 1024)
+/* the lowest word of a kernel stack (Linux's STACK_END_MAGIC): checked at
+   each syscall's end and each switch away; changed, the stack overflowed
+   into what lies below (the FPU's area, then another block): a panic now,
+   not corruption found later */
+#define KSTACK_MAGIC 0x57AC6E5D57AC6E5DULL
+void kstack_check(struct proc *p);
 #define NFILE       1024        /* descriptors per table: RLIMIT_NOFILE's ceiling */
 #define NRLIMIT     16
 #define NPROC       CONFIG_NPROC  /* the profile's size (Makefile default 128) */

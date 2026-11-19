@@ -4315,6 +4315,7 @@ long syscall_dispatch(struct trapframe *tf)
             skip = seccomp_enter(tf);
         r = skip ? (long)tf_ret(tf) : dispatch(tf);
         fd_release_held(me);
+        kstack_check(me);
         tf_set_ret(tf, (uint64_t)r);
         if (traced) {
             ptrace_syscall_exit(tf);
@@ -4326,6 +4327,7 @@ long syscall_dispatch(struct trapframe *tf)
     uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
     r = dispatch(tf);
     fd_release_held(me);
+    kstack_check(me);
     if (trace_name && r < 0 && r > -4096 && current &&
         (strcmp(trace_name, "all") == 0 || strcmp(trace_name, current->name) == 0))
     {
