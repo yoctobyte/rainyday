@@ -10,6 +10,7 @@
 #include "screen.h"
 #include "../../tty.h"
 #include "../../dev/input.h"
+#include "../../kprintf.h"
 
 #define DATA 0x60
 #define CTRL 0x64                       /* read: status; write: a command */
@@ -201,36 +202,80 @@ static int wait_read(void)
     return -1;
 }
 
-/* a byte to the mouse, and its acknowledgement (0xFA) */
-static int mouse_cmd(uint8_t b)
+/* a byte from the mouse port within about n reads of the status (each
+   ~1 us: 1000000 is about a second, what a reset may take); a keyboard
+   byte meanwhile is passed on. -1: none came */
+static int mouse_read(long n)
 {
-    if (wait_write() < 0)
-        return -1;
-    outb(CTRL, 0xD4);
-    if (wait_write() < 0)
-        return -1;
-    outb(DATA, b);
-    if (wait_read() < 0)
-        return -1;
-    return inb(DATA) == 0xFA ? 0 : -1;
+    for (long i = 0; i < n; i++) {
+        uint8_t st = inb(CTRL);
+        if (!(st & 1))
+            continue;
+        uint8_t b = inb(DATA);
+        if (st & 0x20)
+            return b;
+        key(b);
+    }
+    return -1;
 }
 
-/* the second port: on, its interrupt (IRQ 12) on, defaults, reporting */
+/* a byte to the mouse, and its acknowledgement (0xFA); 0xFE asks for it
+   again (three times at most, as Linux's psmouse) */
+static int mouse_cmd(uint8_t b)
+{
+    for (int tries = 0; tries < 3; tries++) {
+        if (wait_write() < 0)
+            return -1;
+        outb(CTRL, 0xD4);
+        if (wait_write() < 0)
+            return -1;
+        outb(DATA, b);
+        int r = mouse_read(200000);
+        if (r == 0xFA)
+            return 0;
+        if (r != 0xFE)
+            return -1;
+    }
+    return -1;
+}
+
+/* the second port: on, its interrupt (IRQ 12) on, reset (0xFF: 0xFA, then
+   0xAA and the id), defaults, reporting. The boot log says which, or why
+   not (ticket 0041) */
 static void mouse_init(void)
 {
     wait_write();
     outb(CTRL, 0xA8);
     wait_write();
     outb(CTRL, 0x20);
-    if (wait_read() < 0)
+    if (wait_read() < 0) {
+        kprintf("rainyday: ps/2 mouse: none (the controller did not answer)\n");
         return;
+    }
     uint8_t cfg = (uint8_t)((inb(DATA) | 0x02) & ~0x20);
     wait_write();
     outb(CTRL, 0x60);
     wait_write();
     outb(DATA, cfg);
-    if (mouse_cmd(0xF6) < 0 || mouse_cmd(0xF4) < 0)
-        return;                         /* no mouse */
+    for (int i = 0; i < 64 && (inb(CTRL) & 1); i++)
+        inb(DATA);                      /* (whatever was waiting) */
+    int id = -1;
+    if (mouse_cmd(0xFF) == 0) {
+        int r = mouse_read(1000000);    /* 0xAA: its self-test passed */
+        if (r != 0xAA) {
+            kprintf("rainyday: ps/2 mouse: none (reset: %s %#x)\n", r < 0 ? "no answer" : "answered", r);
+            return;
+        }
+        id = mouse_read(200000);
+    }                                   /* (no acknowledgement of the reset: try without it) */
+    if (mouse_cmd(0xF6) < 0 || mouse_cmd(0xF4) < 0) {
+        kprintf("rainyday: ps/2 mouse: none (%s)\n", id < 0 ? "nothing on the second port" : "defaults or reporting refused");
+        return;
+    }
+    if (id >= 0)
+        kprintf("rainyday: ps/2 mouse: found (id %d)\n", id);
+    else
+        kprintf("rainyday: ps/2 mouse: found (no reset)\n");
     if (!(mouse_dev = input_new("PS/2 Generic Mouse", BUS_I8042, 2, 1)))
         return;
     input_set(mouse_dev, EV_KEY, BTN_LEFT);
