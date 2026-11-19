@@ -186,6 +186,8 @@ static void dump(struct trapframe *tf)
     kprintf("  rsi %#llx rdi %#llx rbp %#llx\n", tf->rsi, tf->rdi, tf->rbp);
 }
 
+
+extern char uaccess_start[], uaccess_fault[];    /* uaccess.S: the copies that may fault */
 void trap(struct trapframe *tf)
 {
     if (tf->vector >= 48 && tf->vector < 64) {
@@ -211,6 +213,11 @@ void trap(struct trapframe *tf)
                uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
         /* a user page the process may touch, now mapped (the kernel takes
            these too, when a syscall uses a user buffer) */
+    } else if (!user && tf->vector == 14 && tf->rip >= (uint64_t)(unsigned long)uaccess_start &&
+               tf->rip < (uint64_t)(unsigned long)uaccess_fault) {
+        /* a copy to or from user memory (uaccess.S) that cannot be made:
+           the copy returns -EFAULT, the process lives on (ticket 0024) */
+        tf->rip = (uint64_t)(unsigned long)uaccess_fault;
     } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
         int sig = fault_signal(tf->vector);
         struct k_sigaction *a = &current->sighand->act[sig];

@@ -1,0 +1,44 @@
+/* Rainyday: user memory, checked for range, then the arch's raw copies
+   (uaccess.h; ticket 0024). */
+#include "uaccess.h"
+#include "errno.h"
+#include "asm/layout.h"
+
+/* all of [va, va + n) in the user half */
+static int user_range(uint64_t va, uint64_t n)
+{
+    return va < USER_TOP && n <= USER_TOP - va;
+}
+
+long copy_from_user(void *dst, uint64_t src, uint64_t n)
+{
+    if (!n)
+        return 0;
+    if (!user_range(src, n))
+        return -EFAULT;
+    return copy_from_user_raw(dst, (const void *)(unsigned long)src, n);
+}
+
+long copy_to_user(uint64_t dst, const void *src, uint64_t n)
+{
+    if (!n)
+        return 0;
+    if (!user_range(dst, n))
+        return -EFAULT;
+    return copy_to_user_raw((void *)(unsigned long)dst, src, n);
+}
+
+long strncpy_from_user(char *dst, uint64_t src, uint64_t max)
+{
+    if (!max)
+        return -ENAMETOOLONG;
+    if (src >= USER_TOP)
+        return -EFAULT;
+    uint64_t lim = USER_TOP - src < max ? USER_TOP - src : max;
+    long r = strncpy_from_user_raw(dst, (const char *)(unsigned long)src, lim);
+    if (r < 0)
+        return r;
+    if ((uint64_t)r == lim)             /* no NUL: past the user half, or too long */
+        return lim < max ? -EFAULT : -ENAMETOOLONG;
+    return r;
+}
