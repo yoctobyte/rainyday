@@ -49,8 +49,15 @@ void arch_init_clock(void)
     tsc_init();                         /* before the timer starts */
 }
 
+/* nosmep, nosmap: those protections left off (ticket 0030) */
+int arch_param(const char *w)
+{
+    return cpu_protect_param(w);
+}
+
 void arch_init_devices(void)
 {
+    cpu_protect();                      /* SMEP, SMAP (the other CPUs: as they come up) */
     irq_init();
     kbd_init();                         /* PS/2: input devices; typing into the screen's console */
     fpu_init();                         /* (the other CPUs copy its settings) */

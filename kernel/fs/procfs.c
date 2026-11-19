@@ -18,6 +18,8 @@ extern uint64_t boot_epoch;
 #include "../dev/blk.h"
 #include "../net/socket.h"
 #include "../multiboot.h"
+#include "../uaccess.h"
+#include "asm/setup.h"
 
 #define APPEND(...) do { \
         if (len < (long)n) \
@@ -850,6 +852,37 @@ static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     return (long)k;
 }
 
+/* /proc/sys/debug/probe (selftest.probe=1 only; uaccess.h): "smap ADDR",
+   "smep ADDR", ADDR in hex */
+static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    if (!write || off)
+        return write ? -EINVAL : 0;
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    const char *s = buf;
+    if (n < 6 || (memcmp(s, "smap ", 5) != 0 && memcmp(s, "smep ", 5) != 0))
+        return -EINVAL;
+    uint64_t va = 0;
+    uint64_t i = 5;
+    if (i + 2 <= n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'))
+        i += 2;
+    uint64_t digits = i;
+    for (; i < n && i < digits + 16; i++) {
+        char c = s[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+                c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0)
+            break;
+        va = va * 16 + (uint64_t)d;
+    }
+    if (i == digits || (i < n && s[i] != '\n'))
+        return -EINVAL;
+    long r = arch_probe(s[2] == 'e', va);   /* (smEp, smAp) */
+    return r < 0 ? r : (long)n;
+}
+
 static long gen_pid_max(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -915,6 +948,9 @@ void procfs_init(void)
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
+    if (selftest_probe && fs_create(fs_ipath(mount_procroot()), "sys/debug", S_IFDIR | 0555, &ip) == 0 &&
+        fs_create(fs_ipath(mount_procroot()), "sys/debug/probe", S_IFREG | 0200, &ip) == 0)
+        ip->rw = sysctl_probe;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 0;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)

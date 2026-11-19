@@ -10,6 +10,8 @@
 #include "irq.h"
 #include "apic.h"
 #include "asm/smp.h"
+#include "../../uaccess.h"
+#include "../../lib/string.h"
 
 struct tss {
     uint32_t reserved0;
@@ -123,6 +125,66 @@ static void init_syscall(int cpu)
        back to the program fault in the kernel: ticket 0021) */
 }
 
+/* SMEP: the kernel never runs code in a user page. SMAP: the kernel never
+   reads or writes a user page but in uaccess.S, between its stac and clac
+   (ticket 0030). Each when the CPU has it (CPUID 7: EBX bits 7 and 20);
+   nosmep, nosmap on the command line leave them off (cpu_protect_param).
+   (uaccess_smap: uaccess.S's and entry.S's stac and clac run only then:
+   on a CPU without SMAP they would be invalid opcodes.)
+   On every CPU: the trampoline does not carry these CR4 bits. */
+extern uint8_t uaccess_smap;
+#define CR4_SMEP (1UL << 20)
+#define CR4_SMAP (1UL << 21)
+static int no_smep, no_smap;
+
+int cpu_protect_param(const char *w)
+{
+    if (strcmp(w, "nosmep") == 0)
+        no_smep = 1;
+    else if (strcmp(w, "nosmap") == 0)
+        no_smap = 1;
+    else
+        return 0;
+    return 1;
+}
+
+void cpu_protect(void)
+{
+    uint32_t r[4];
+    cpuid(0, 0, r);
+    if (r[0] < 7)
+        return;
+    cpuid(7, 0, r);
+    uint64_t cr4 = read_cr4();
+    if ((r[1] & (1u << 7)) && !no_smep)
+        cr4 |= CR4_SMEP;
+    if ((r[1] & (1u << 20)) && !no_smap) {
+        cr4 |= CR4_SMAP;
+        uaccess_smap = 1;
+    }
+    write_cr4(cr4);
+    static int said;
+    if (!said++)
+        kprintf("rainyday: SMEP %s, SMAP %s\n", (cr4 & CR4_SMEP) ? "on" : "off", (cr4 & CR4_SMAP) ? "on" : "off");
+}
+
+/* selftest.probe (uaccess.h): the kernel touches a user address the way
+   a bug would. With the protection on it faults, and the process that
+   asked is killed (stray_user_access); never runs user code without SMEP */
+long arch_probe(int smep, uint64_t va)
+{
+    uint64_t cr4 = read_cr4();
+    if (va >= USER_TOP || !(cr4 & (smep ? CR4_SMEP : CR4_SMAP)))
+        return -19;                     /* -ENODEV */
+    uaccess_probing = 1;
+    if (smep)
+        ((void (*)(void))(unsigned long)va)();
+    else
+        (void)*(volatile char *)(unsigned long)va;
+    uaccess_probing = 0;
+    return 0;                           /* (not reached: it faulted) */
+}
+
 void cpu_init(void)
 {
     vm_detect_nx();
@@ -132,6 +194,8 @@ void cpu_init(void)
     init_syscall(0);
 }
 
+
+
 /* another CPU, number cpu: the same tables, its own TSS and syscall entry */
 void cpu_init_ap(int cpu)
 {
@@ -139,6 +203,7 @@ void cpu_init_ap(int cpu)
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));
     init_syscall(cpu);
+    cpu_protect();
 }
 
 /* The stack the CPU switches to on a trap from user mode (TSS.rsp0) and the
@@ -188,6 +253,29 @@ static void dump(struct trapframe *tf)
 
 
 extern char uaccess_start[], uaccess_fault[];    /* uaccess.S: the copies that may fault */
+
+/* the kernel touched user memory outside uaccess.S: a bug (every user
+   access goes through the copies: ticket 0024). With uaccess.strict=1 a
+   panic, to be found; else said, and a page that is there (SMAP refused
+   it: mapping it would not help, it would fault again) kills the process,
+   a page that is not is mapped as before */
+static int stray_user_access(struct trapframe *tf)
+{
+    if (tf->vector != 14 || (tf->cs & 3) || read_cr2() >= USER_TOP ||
+        (tf->rip >= (uint64_t)(unsigned long)uaccess_start && tf->rip < (uint64_t)(unsigned long)uaccess_fault))
+        return 0;
+    kprintf("rainyday: kernel access to user memory outside uaccess: rip %#llx, address %#llx%s\n",
+            tf->rip, read_cr2(), (tf->error & 1) ? " (a page that is there: SMAP)" : "");
+    if (uaccess_probing) {
+        uaccess_probing = 0;
+        return 1;                       /* (a test asked for it: the process goes) */
+    }
+    if (uaccess_strict) {
+        dump(tf);
+        panic("user memory touched outside uaccess");
+    }
+    return (tf->error & 1) != 0;
+}
 void trap(struct trapframe *tf)
 {
     if (tf->vector >= 48 && tf->vector < 64) {
@@ -209,7 +297,7 @@ void trap(struct trapframe *tf)
         irq_handle((int)tf->vector - 32, user);
     } else if (tf->vector >= VEC_MSI0 && tf->vector < VEC_MSI0 + NMSI) {
         msi_handle((int)tf->vector - VEC_MSI0);
-    } else if (tf->vector == 14 && current && read_cr2() < USER_TOP &&
+    } else if (tf->vector == 14 && current && read_cr2() < USER_TOP && !stray_user_access(tf) &&
                uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
         /* a user page the process may touch, now mapped (the kernel takes
            these too, when a syscall uses a user buffer) */

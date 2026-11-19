@@ -3,7 +3,12 @@
 # one busybox initrd (as root, cwd a tmpfs /tmp), their output lines shown.
 #   tools/units.sh KERNEL.elf [TEST...]     (no TEST: the quick list below)
 # QEMU_EXTRA=...  more for QEMU (e.g. "-smp 4", or a q35 with an IOMMU)
-# APPEND=...      the kernel's command line (default kmalloc.poison=1: a use after free shows)
+# APPEND=...      the kernel's command line (default kmalloc.poison=1 uaccess.strict=1
+#                 selftest.probe=1: a use after free shows; so does a kernel access to user
+#                 memory outside uaccess; smaptest gets its probe)
+# QEMU_CPU=...    (default "-enable-kvm -cpu host"; "-accel tcg -cpu max" emulates SMAP,
+#                 which this machine's CPU lacks: every stray user access then shows)
+# TIMEOUT=...     seconds for the whole run (default 300; TCG wants more)
 # BUSYBOX=...     (default ~/rainyday-payload/busybox)
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
@@ -12,7 +17,7 @@ kernel=$(realpath "$1"); shift
 quick="timextest pivottest mqtest seccomptest captest ptracetest misctest splicetest pidtest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
-fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest"
+fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest"
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || read -r -a tests <<< "$(echo $quick)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")
@@ -27,10 +32,10 @@ done
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-$HOME/rainyday-payload/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
 # shellcheck disable=SC2086
-timeout 300 nice qemu-system-x86_64 -enable-kvm -cpu host -kernel "$kernel" -m 1G ${QEMU_EXTRA:-} \
+timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -kernel "$kernel" -m 1G ${QEMU_EXTRA:-} \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-  -initrd "$work/u.cpio" -append "${APPEND-kmalloc.poison=1}" </dev/null >/dev/null 2>&1
-grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
+  -initrd "$work/u.cpio" -append "${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}" </dev/null >/dev/null 2>&1
+grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|SMEP|SMAP|uaccess|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
 ok=$(grep -acE '^[a-z0-9]+: ok' "$work/console")
 echo "units: $ok/${#tests[@]} ok$(grep -aq UNITS-DONE "$work/console" || echo ' (did not finish)')"
 [[ $ok == "${#tests[@]}" ]]

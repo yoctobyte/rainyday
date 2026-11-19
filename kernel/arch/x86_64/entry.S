@@ -221,6 +221,13 @@ isr_table:
         .text
 trap_common:
         cld
+        /* AC off (SMAP on again): an interrupt or exception does not clear
+           it, and a program may set it. The iretq back puts back whatever
+           was interrupted, a copy in uaccess.S with AC on included. */
+        cmpb $0, uaccess_smap(%rip)
+        je 1f
+        clac
+1:
         PUSH_REGS
         movq %rsp, %rdi
         call trap

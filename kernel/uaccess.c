@@ -4,6 +4,8 @@
 #include "errno.h"
 #include "asm/layout.h"
 
+int uaccess_strict, selftest_probe, uaccess_probing;
+
 /* all of [va, va + n) in the user half */
 static int user_range(uint64_t va, uint64_t n)
 {

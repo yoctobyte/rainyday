@@ -321,15 +321,17 @@ static long sys_close(long fd)
 
 /* /dev/random, /dev/urandom, getrandom: the generator is seeded at boot,
    so none of them ever has to wait */
-static long random_fill(unsigned long buf, uint64_t n)
+static long random_fill(void *buf, uint64_t n)
 {
     if (n > 0x7FFFF000)
         n = 0x7FFFF000;                 /* (Linux's most for one call) */
-    random_bytes((void *)buf, n);
+    random_bytes(buf, n);
     return (long)n;
 }
 
-static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *off)
+/* a file's read and write: buf is kernel memory, always (the syscalls'
+   data comes through rw_user; sendfile, splice and nbd use their own) */
+static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
 {
     if ((f->flags & O_ACCMODE) == O_WRONLY)
         return -EBADF;
@@ -370,7 +372,7 @@ static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *o
     return r;
 }
 
-static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *off)
+static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *off)
 {
     if ((f->flags & O_ACCMODE) == 0)
         return -EBADF;
@@ -414,14 +416,120 @@ static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *
     return r;
 }
 
+/* a file with positions: pread, pwrite and lseek work on it */
+static int seekable(struct file *f)
+{
+    return f->kind == FILE_INODE || f->kind == FILE_BLOCK || f->kind == FILE_FB || f->kind == FILE_VFIO_DEV;
+}
+
+/* ---- the data of read and write (ticket 0024) ----
+
+   read, write, pread, pwrite and their vector forms copy the data through
+   a kernel buffer of at most 64 KiB: below here no file, driver, pipe or
+   socket sees a user address (sendfile, splice and nbd already hand those
+   paths kernel memory: one rule), and a bad buffer is EFAULT, never a
+   kill. The vector forms gather into the one buffer: a writev to a
+   datagram socket is one datagram, as on Linux. In pieces of 64 KiB, where
+   pieces change nothing one could see:
+     a read   of a file with positions, /dev/zero or /dev/random goes on to
+              the full count; of anything else (pipe, tty, socket, device)
+              it is what one read brought, as a short read may be;
+     a write  goes on while each piece is taken whole: a blocking pipe or
+              stream gets all of it, a write of up to PIPE_BUF is one
+              piece (atomic), and a datagram is one piece (so at most
+              64 KiB: the most a UDP datagram holds).
+   An arch whose user memory is plain memory checked by range
+   (UACCESS_DIRECT: Xtensa, no MMU, nothing faults) hands the user's
+   buffer straight down: no buffer, no second copy, on the small boards. */
+#define RW_BOUNCE   65536
+#define MAX_RW      0x7FFFF000ull       /* (Linux's most for one call) */
+
+struct seg {
+    uint64_t base, len;
+};
+
+/* n bytes between k and the segments, starting at byte at of them */
+static long seg_copy(const struct seg *v, long cnt, uint64_t at, char *k, uint64_t n, int out)
+{
+    for (long i = 0; i < cnt && n; i++) {
+        if (at >= v[i].len) {
+            at -= v[i].len;
+            continue;
+        }
+        uint64_t m = v[i].len - at < n ? v[i].len - at : n;
+        if (out ? copy_to_user(v[i].base + at, k, m) : copy_from_user(k, v[i].base + at, m))
+            return -EFAULT;
+        k += m;
+        n -= m;
+        at = 0;
+    }
+    return 0;
+}
+
+static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off, int write)
+{
+    uint64_t total = 0;
+    for (long i = 0; i < cnt; i++) {
+        if (v[i].len > MAX_RW)
+            return -EINVAL;
+        if (!user_ok(v[i].base, v[i].len))
+            return -EFAULT;             /* (before anything is taken off a queue) */
+        total += v[i].len;
+    }
+    if (total > MAX_RW)
+        total = MAX_RW;
+#if UACCESS_DIRECT
+    long done = 0;
+    for (long i = 0; i < cnt && (uint64_t)done < total; i++) {
+        uint64_t n = v[i].len < total - (uint64_t)done ? v[i].len : total - (uint64_t)done;
+        void *p = (void *)(unsigned long)v[i].base;
+        long r = write ? file_write(f, p, n, off) : file_read(f, p, n, off);
+        if (r < 0)
+            return done ? done : r;
+        done += r;
+        if ((uint64_t)r < n)
+            break;
+    }
+    return done;
+#else
+    uint64_t room = total < RW_BOUNCE ? total : RW_BOUNCE;
+    char *k = kmalloc(room ? room : 1);
+    if (!k)
+        return -ENOMEM;
+    int read_on = seekable(f) || f->kind == FILE_ZERO || f->kind == FILE_RANDOM;
+    uint64_t done = 0;
+    long r;
+    for (;;) {
+        uint64_t want = total - done < room ? total - done : room;
+        if (write) {
+            r = seg_copy(v, cnt, done, k, want, 0);
+            if (r == 0)
+                r = file_write(f, k, want, off);
+        } else {
+            r = file_read(f, k, want, off);
+            if (r > (long)want)
+                r = (long)want;
+            if (r > 0 && seg_copy(v, cnt, done, k, (uint64_t)r, 1))
+                r = -EFAULT;            /* (unmapped since it was looked at) */
+        }
+        if (r < 0)
+            break;
+        done += (uint64_t)r;
+        if ((uint64_t)r < want || done >= total || (!write && !read_on))
+            break;
+    }
+    kfree(k);
+    return done ? (long)done : r;
+#endif
+}
+
 static long sys_read(long fd, uint64_t buf, uint64_t n)
 {
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (!user_ok(buf, n))
-        return -EFAULT;
-    return file_read(f, buf, n, &f->off);
+    struct seg v = { buf, n };
+    return rw_user(f, &v, 1, &f->off, 0);
 }
 
 static long sys_write(long fd, uint64_t buf, uint64_t n)
@@ -429,13 +537,10 @@ static long sys_write(long fd, uint64_t buf, uint64_t n)
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
-    if (!user_ok(buf, n))
-        return -EFAULT;
-    return file_write(f, buf, n, &f->off);
+    struct seg v = { buf, n };
+    return rw_user(f, &v, 1, &f->off, 1);
 }
 
-static long file_read(struct file *f, unsigned long buf, uint64_t n, uint64_t *off);
-static long file_write(struct file *f, unsigned long buf, uint64_t n, uint64_t *off);
 
 /* sendfile: through a kernel buffer (the file paths accept kernel memory) */
 static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t count)
@@ -455,13 +560,13 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
     long done = 0;
     while ((uint64_t)done < count) {
         uint64_t want = count - (uint64_t)done < 16384 ? count - (uint64_t)done : 16384;
-        long r = file_read(in, (uint64_t)(unsigned long)buf, want, offv);
+        long r = file_read(in, buf, want, offv);
         if (r <= 0) {
             if (r < 0 && !done)
                 done = r;
             break;
         }
-        long w = file_write(out, (uint64_t)(unsigned long)buf, (uint64_t)r, &out->off);
+        long w = file_write(out, buf, (uint64_t)r, &out->off);
         if (w < 0) {
             if (!done)
                 done = w;
@@ -479,12 +584,6 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
     return done;
 }
 
-/* a file with positions: pread, pwrite and lseek work on it */
-static int seekable(struct file *f)
-{
-    return f->kind == FILE_INODE || f->kind == FILE_BLOCK || f->kind == FILE_FB || f->kind == FILE_VFIO_DEV;
-}
-
 static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write)
 {
     struct file *f = fd_get(fd);
@@ -492,13 +591,12 @@ static long sys_pread(long fd, uint64_t buf, uint64_t n, uint64_t off, int write
         return -EBADF;
     if (!seekable(f))
         return -ESPIPE;
-    if (!user_ok(buf, n))
-        return -EFAULT;
-    return write ? file_write(f, buf, n, &off) : file_read(f, buf, n, &off);
+    struct seg v = { buf, n };
+    return rw_user(f, &v, 1, &off, write);
 }
 
 /* an iovec array, copied in once (count already at most 1024): a kernel
-   copy to kfree, or 0 with *err */
+   copy to kfree, or 0 with *err (as segments: iov_segs) */
 static unsigned long iov_copy_in(unsigned long iov, long count, long *err)
 {
     uint64_t n = (uint64_t)count * IOVEC_SIZE;
@@ -515,28 +613,39 @@ static unsigned long iov_copy_in(unsigned long iov, long count, long *err)
     return (unsigned long)k;
 }
 
+/* the iovecs as segments (the user's layout: 32- or 64-bit words), to
+   kfree; or 0 with *err */
+static struct seg *iov_segs(unsigned long iov, long count, long *err)
+{
+    if (count < 0 || count > 1024) {
+        *err = -EINVAL;
+        return 0;
+    }
+    unsigned long kiov = iov_copy_in(iov, count, err);
+    if (!kiov)
+        return 0;
+    struct seg *v = kmalloc(count ? (uint64_t)count * sizeof *v : 1);
+    if (v)
+        for (long i = 0; i < count; i++) {
+            v[i].base = iov_base(kiov, i);
+            v[i].len = iov_len(kiov, i);
+        }
+    else
+        *err = -ENOMEM;
+    kfree((void *)kiov);
+    return v;
+}
+
 static long sys_rwv(long fd, unsigned long iov, long count, int write)
 {
-    if (count < 0 || count > 1024)
-        return -EINVAL;
-    long total = 0;
-    unsigned long kiov = iov_copy_in(iov, count, &total);
-    if (!kiov)
-        return total;
-    for (long i = 0; i < count; i++) {
-        uint64_t base = iov_base(kiov, i), len = iov_len(kiov, i);
-        long r = write ? sys_write(fd, base, len) : sys_read(fd, base, len);
-        if (r < 0) {
-            if (!total)
-                total = r;
-            break;
-        }
-        total += r;
-        if ((uint64_t)r < len)
-            break;
-    }
-    kfree((void *)kiov);
-    return total;
+    long r;
+    struct seg *v = iov_segs(iov, count, &r);
+    if (!v)
+        return r;
+    struct file *f = fd_get(fd);
+    r = f ? rw_user(f, v, count, &f->off, write) : -EBADF;
+    kfree(v);
+    return r;
 }
 
 static long sys_lseek(long fd, int64_t off, int whence)
@@ -3307,33 +3416,19 @@ static long sys_prwv(long fd, unsigned long iov, long count, int64_t off, int fl
         return sys_rwv(fd, iov, count, write);
     if (off < 0)
         return -EINVAL;
-    if (count < 0 || count > 1024)
-        return -EINVAL;
     struct file *f = fd_get(fd);
     if (!f)
         return -EBADF;
     if (!seekable(f))
         return -ESPIPE;
-    long total = 0;
-    unsigned long kiov = iov_copy_in(iov, count, &total);
-    if (!kiov)
-        return total;
+    long r;
+    struct seg *v = iov_segs(iov, count, &r);
+    if (!v)
+        return r;
     uint64_t pos = (uint64_t)off;
-    for (long i = 0; i < count; i++) {
-        uint64_t base = iov_base(kiov, i), len = iov_len(kiov, i);
-        long r = user_ok(base, len) ? (write ? file_write(f, base, len, &pos) : file_read(f, base, len, &pos))
-                                    : -EFAULT;  /* (the data itself: not yet through uaccess) */
-        if (r < 0) {
-            if (!total)
-                total = r;
-            break;
-        }
-        total += r;
-        if ((uint64_t)r < len)
-            break;
-    }
-    kfree((void *)kiov);
-    return total;
+    r = rw_user(f, v, count, &pos, write);
+    kfree(v);
+    return r;
 }
 
 /* splice: between a pipe and a file, socket or pipe, through a kernel
@@ -3384,7 +3479,7 @@ static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned l
                 long room = pipe_wait_room(out->pipe, nb || (out->flags & O_NONBLOCK));
                 r = room < 0 ? room : pipe_write(out->pipe, buf, n < (uint64_t)room ? n : (uint64_t)room, 1);
             } else {
-                r = file_write(out, (uint64_t)(unsigned long)buf, n, pout_pos);
+                r = file_write(out, buf, n, pout_pos);
             }
             if (r > 0)
                 pipe_read(in->pipe, buf, (uint64_t)r, 1);      /* now it has gone */
@@ -3393,7 +3488,7 @@ static long sys_splice(long fd_in, unsigned long off_in, long fd_out, unsigned l
         long room = pipe_wait_room(out->pipe, nb || (out->flags & O_NONBLOCK));
         r = room;
         if (room > 0) {
-            r = file_read(in, (uint64_t)(unsigned long)buf, chunk < (uint64_t)room ? chunk : (uint64_t)room, pin_pos);
+            r = file_read(in, buf, chunk < (uint64_t)room ? chunk : (uint64_t)room, pin_pos);
             if (r > 0)
                 r = pipe_write(out->pipe, buf, (uint64_t)r, 0);
         }

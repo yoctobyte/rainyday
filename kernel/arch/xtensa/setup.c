@@ -43,6 +43,19 @@ void arch_init_clock(void)
     clock_init();
 }
 
+long arch_probe(int smep, uint64_t va)
+{
+    (void)smep;
+    (void)va;
+    return -19;                         /* -ENODEV: no SMEP, no SMAP here */
+}
+
+int arch_param(const char *w)
+{
+    (void)w;
+    return 0;
+}
+
 void arch_init_devices(void)
 {
     irq_init();

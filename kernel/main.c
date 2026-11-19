@@ -21,6 +21,7 @@
 #include "tty.h"
 #include "net/net.h"
 #include "asm/setup.h"
+#include "uaccess.h"
 #include "asm/smp.h"
 #include "asm/rtc.h"
 
@@ -113,6 +114,11 @@ static void parse_cmdline(char *s)
                 kprintf("rainyday: cannot use '%s'\n", w);
         } else if (strcmp(w, "kmalloc.poison=1") == 0) {
             kmalloc_poison_on();
+        } else if (strcmp(w, "uaccess.strict=1") == 0) {
+            uaccess_strict = 1;
+        } else if (strcmp(w, "selftest.probe=1") == 0) {
+            selftest_probe = 1;
+        } else if (arch_param(w)) {
         } else if (memcmp(w, "vfio.check_bar=", 15) == 0) {
             if (vfio_check_bar_param(w + 15) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);

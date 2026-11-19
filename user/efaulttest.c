@@ -3,7 +3,11 @@
    which turn a fault into EFAULT: a buffer that is not mapped, mapped
    read-only (for a result), PROT_NONE, or a kernel address. Each syscall
    family converted so far is called with each kind of bad pointer; the
-   process must live and get EFAULT. Prints "efaulttest: ok". */
+   process must live and get EFAULT. Also read and write themselves, whose
+   data the kernel copies through a buffer of its own in 64 KiB pieces:
+   a large read or write still comes out whole where it should, and a
+   readv or writev on a datagram socket is one datagram. Prints
+   "efaulttest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
@@ -75,6 +79,100 @@ static long wait_bad(void *b)
     waitpid(kid, 0, 0);
     errno = e;
     return r;
+}
+
+static void check(const char *what, int ok)
+{
+    if (!ok) {
+        printf("efaulttest: FAIL %s (errno %d)\n", what, errno);
+        bad = 1;
+    }
+}
+
+/* a pipe with a byte in it, read into b */
+static long pipe_read_bad(void *b)
+{
+    int p[2];
+    if (pipe(p) < 0 || write(p[1], "x", 1) != 1)
+        return -2;
+    long r = read(p[0], b, 16);
+    int e = errno;
+    close(p[0]);
+    close(p[1]);
+    errno = e;
+    return r;
+}
+
+#define BIG (1 << 20)
+
+/* read and write: bad buffers, then large counts and datagrams */
+static void data_paths(void)
+{
+    static char data[BIG], back[BIG];
+    for (int i = 0; i < BIG; i++)
+        data[i] = (char)(i * 7 + (i >> 12));
+    char path[64];
+    snprintf(path, sizeof path, "/tmp/efault.%d", getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    check("open a file", fd >= 0);
+    unlink(path);
+    check("write 1 MiB to a file", write(fd, data, BIG) == BIG);
+    check("pread 1 MiB back whole", pread(fd, back, BIG, 0) == BIG && !memcmp(data, back, BIG));
+    int zero = open("/dev/zero", O_RDONLY);
+    memset(back, 1, BIG);
+    check("read 1 MiB of /dev/zero whole", read(zero, back, BIG) == BIG && back[0] == 0 && back[BIG - 1] == 0);
+
+    OUT("read of a file", pread(fd, b, 64, 0));
+    OUT("read of /dev/zero", read(zero, b, 64));
+    OUT("read of a pipe", pipe_read_bad(b));
+    IN("write to a file", pwrite(fd, b, 64, 0));
+    struct iovec iv;
+    iv.iov_len = 64;
+    OUT("readv data", (iv.iov_base = b, readv(zero, &iv, 1)));
+    OUT("preadv data", (iv.iov_base = b, preadv(fd, &iv, 1, 0)));
+    IN("writev data", (iv.iov_base = b, pwritev(fd, &iv, 1, 0)));
+    check("the file is as written", pread(fd, back, BIG, 0) == BIG && !memcmp(data, back, BIG));
+
+    /* a buffer whose second page is PROT_NONE: the first page's worth, or EFAULT */
+    long pg = sysconf(_SC_PAGESIZE);
+    char *half = mmap(0, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(half + pg, pg, PROT_NONE);
+    long r = pread(fd, half, 2 * pg, 0);
+    check("read into a half-bad buffer", r == pg || (r == -1 && errno == EFAULT));
+
+    /* a blocking pipe write of 1 MiB is written whole (a reader drains it) */
+    int p[2];
+    check("pipe", pipe(p) == 0);
+    pid_t kid = fork();
+    if (kid == 0) {
+        close(p[1]);
+        long got = 0, n;
+        while ((n = read(p[0], back, BIG)) > 0)
+            got += n;
+        _exit(got == BIG ? 0 : 1);
+    }
+    close(p[0]);
+    check("a 1 MiB pipe write, whole", write(p[1], data, BIG) == BIG);
+    close(p[1]);
+    int st;
+    waitpid(kid, &st, 0);
+    check("the reader got 1 MiB", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* writev and readv on a datagram socket: one datagram, gathered and scattered */
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_DGRAM, 0, sv);
+    struct iovec two[2] = { { "ab", 2 }, { "cde", 3 } };
+    check("writev of a datagram", writev(sv[0], two, 2) == 5);
+    char got[8] = { 0 };
+    check("one datagram of the two iovecs", recv(sv[1], got, sizeof got, MSG_DONTWAIT) == 5 && !memcmp(got, "abcde", 5));
+    send(sv[0], "vwxyz", 5, 0);
+    char x[2], y[8] = { 0 };
+    struct iovec in[2] = { { x, 2 }, { y, 8 } };
+    check("readv of a datagram", readv(sv[1], in, 2) == 5 && !memcmp(x, "vw", 2) && !memcmp(y, "xyz", 3));
+    close(sv[0]);
+    close(sv[1]);
+    close(zero);
+    close(fd);
 }
 
 int main(void)
@@ -168,6 +266,8 @@ int main(void)
     setgroups(1, &g0);                  /* (one group at least: none, and nothing is written) */
     OUT("getgroups", syscall(SYS_getgroups, 32, b));
     IN("capget", syscall(SYS_capget, b, 0));
+
+    data_paths();
 
     if (bad)
         return 1;

@@ -60,6 +60,8 @@ static inline void tf_no_step(struct trapframe *tf) { tf->rflags &= ~(uint64_t)0
 
 void cpu_init(void);
 void cpu_init_ap(int cpu);      /* another CPU: its TSS and syscall entry */
+void cpu_protect(void);         /* SMEP and SMAP on, where the CPU has them (ticket 0030) */
+int cpu_protect_param(const char *w);   /* nosmep, nosmap: 1 */
 void cpu_set_kernel_stack(uint64_t top);
 void trap(struct trapframe *tf);
 long syscall_dispatch(struct trapframe *tf);

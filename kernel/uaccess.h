@@ -9,6 +9,7 @@
 #define RAINYDAY_UACCESS_H
 
 #include <stdint.h>
+#include "asm/uaccess.h"             /* UACCESS_DIRECT */
 
 long copy_from_user(void *dst, uint64_t src, uint64_t n);          /* 0, or -EFAULT */
 long copy_to_user(uint64_t dst, const void *src, uint64_t n);      /* 0, or -EFAULT */
@@ -24,6 +25,18 @@ long strncpy_from_user(char *dst, uint64_t src, uint64_t max);
    exchanged atomically (*seen: what it held); 0, or -EFAULT */
 long get_user_u32(uint32_t *dst, uint64_t va);
 long cmpxchg_user_u32(uint64_t va, uint32_t old, uint32_t nv, uint32_t *seen);
+
+/* uaccess.strict=1 on the command line: a kernel access to user memory
+   anywhere but the copy routines is a panic, not a killed process (the
+   unit tests run with it; ticket 0024) */
+extern int uaccess_strict;
+
+/* selftest.probe=1: /proc/sys/debug/probe, for the tests of SMAP and SMEP
+   (smaptest): "smap ADDR" has the kernel read that user address outside
+   uaccess, "smep ADDR" call it (only with SMEP on: never user code in the
+   kernel). Each must fault and kill the writer. Not there otherwise. */
+extern int selftest_probe;
+extern int uaccess_probing;             /* (a probe: a fault on it kills, never a panic) */
 
 /* the arch's: no range check, a fault is -EFAULT */
 long copy_from_user_raw(void *dst, const void *src, uint64_t n);
