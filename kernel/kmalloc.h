@@ -19,5 +19,7 @@ struct kmalloc_stats {
     uint64_t small_live;                /* small blocks not freed */
 };
 void kmalloc_stats(struct kmalloc_stats *s);
+extern int kmalloc_poison;              /* kmalloc.poison=1: freed blocks filled, checked on reuse */
+void kmalloc_poison_on(void);
 
 #endif

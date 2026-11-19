@@ -91,14 +91,55 @@ static uint64_t user_path(uint64_t va, int slot)
 
 /* ---- descriptors ---------------------------------------------------- */
 
-/* a descriptor's file, any kind: also one opened with O_PATH (for what
-   Linux lets such a descriptor do: close, dup, fcntl, fstat, fchdir,
-   fstatfs, setns, a base for the *at calls) */
-struct file *fd_get_raw(long fd)
+/* A descriptor's file, as it is now, not held: for a look that does not
+   sleep (poll's and select's scans, epoll's check that an fd still names
+   its file). */
+struct file *fd_peek(long fd)
 {
-    if (fd < 0 || fd >= NFILE)
+    if (fd < 0 || fd >= NFILE || !current->fdt)
         return 0;
     return current->fdt->files[fd];
+}
+
+/* A descriptor's file, any kind: also one opened with O_PATH (for what
+   Linux lets such a descriptor do: close, dup, fcntl, fstat, fchdir,
+   fstatfs, setns, a base for the *at calls).
+
+   The file is held until the syscall returns (ticket 0023): a syscall that
+   sleeps with it (a read of a pipe, an accept) gives up the big lock, and
+   another thread may close the descriptor meanwhile; close then drops only
+   the table's reference, and the file, its pipe, socket or inode live
+   until fd_release_held. A file already held this syscall is not held
+   twice. */
+struct file *fd_get_raw(long fd)
+{
+    struct proc *p = current;
+    struct file *f = fd_peek(fd);
+    if (!f)
+        return 0;
+    for (int i = 0; i < p->nheld; i++)
+        if (p->held[i] == f)
+            return f;
+    if (p->nheld == p->held_max) {
+        int n = p->held_max ? 2 * p->held_max : 8;
+        struct file **h = kmalloc((uint64_t)n * sizeof *h);
+        if (!h)
+            return 0;                   /* (out of memory: as if no such descriptor) */
+        if (p->nheld)
+            memcpy(h, p->held, (uint64_t)p->nheld * sizeof *h);
+        kfree(p->held);
+        p->held = h;
+        p->held_max = n;
+    }
+    p->held[p->nheld++] = file_dup(f);
+    return f;
+}
+
+void fd_release_held(struct proc *p)
+{
+    /* (a last reference's close may sleep and look up again: one at a time) */
+    while (p->nheld > 0)
+        file_put(p->held[--p->nheld]);
 }
 
 /* the same for every other use: an O_PATH descriptor is not one (EBADF) */
@@ -240,7 +281,12 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
             return err;
     } else if ((ip->mode & S_IFMT) == S_IFIFO) {
         int err;
+        inode_hold(ip);                 /* (held from now: fifo_open may sleep for the other side) */
         f = fifo_open(ip, flags & ~O_CLOEXEC, &err);
+        if (f)
+            f->held = ip;
+        else
+            inode_drop(ip);
         if (!f)
             return err;
     } else if ((ip->mode & S_IFMT) == S_IFSOCK) {
@@ -2351,7 +2397,9 @@ int file_poll(struct file *f)
 
 static int fd_poll(long fd)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_peek(fd);
+    if (f && (f->flags & O_PATH))
+        f = 0;
     return f ? file_poll(f) : POLLNVAL;
 }
 
@@ -2548,7 +2596,7 @@ static long do_select(long nfds, unsigned long rset, unsigned long wset, unsigne
         want_w[fd / 64] &= ~(1UL << (fd % 64));
     }
     for (long fd = 0; fd < nfds; fd++)
-        if ((sel_bit(want_r, fd) || sel_bit(want_w, fd)) && !fd_get(fd))
+        if ((sel_bit(want_r, fd) || sel_bit(want_w, fd)) && !fd_peek(fd))
             return -EBADF;
     uint64_t deadline = timeout_ticks > 0 ? ticks + (uint64_t)timeout_ticks : 0;
     for (;;) {
@@ -3941,6 +3989,7 @@ long syscall_dispatch(struct trapframe *tf)
         if (!skip && me->seccomp_mode)
             skip = seccomp_enter(tf);
         r = skip ? (long)tf_ret(tf) : dispatch(tf);
+        fd_release_held(me);
         tf_set_ret(tf, (uint64_t)r);
         if (traced) {
             ptrace_syscall_exit(tf);
@@ -3951,6 +4000,7 @@ long syscall_dispatch(struct trapframe *tf)
     }
     uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
     r = dispatch(tf);
+    fd_release_held(me);
     if (trace_name && r < 0 && r > -4096 && current &&
         (strcmp(trace_name, "all") == 0 || strcmp(trace_name, current->name) == 0))
     {

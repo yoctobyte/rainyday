@@ -12,9 +12,21 @@
 #include "../lib/string.h"
 #include "../fs.h"
 
+/* the region at va, unchanged since was: a fault that slept (a file's page
+   read from disk) finds out whether munmap, mprotect or mremap from another
+   thread changed it meanwhile (ticket 0023) */
+static int same_region(struct proc *p, uint64_t va, const struct vma *v, const struct vma *was)
+{
+    return uvm_find(p, va) == v && v->start == was->start && v->end == was->end &&
+           v->prot == was->prot && v->shared == was->shared && v->ip == was->ip &&
+           v->off == was->off && v->flags == was->flags;
+}
+
 /* Map a zeroed page at va if a region allows the access. */
 int uvm_fault(struct proc *p, uint64_t va, int write)
 {
+    int tries = 0;
+again:;
     struct vma *v = uvm_find(p, va);
     if (!v || v->prot == 0 || (write && !(v->prot & PROT_WRITE)))
         return -1;
@@ -66,9 +78,27 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
         /* a file's page, from the page cache: a shared mapping uses it
            itself; a private one reads it, and copies it on a write */
         uint64_t index = (va - v->start + v->off) / PAGE_SIZE, fpa = 0;
-        if (index * PAGE_SIZE < v->ip->size &&
-            fs_page(v->ip, index, &fpa, v->shared && (v->prot & PROT_WRITE)) < 0)
-            return -1;
+        if (index * PAGE_SIZE < v->ip->size) {
+            /* fs_page may sleep on the disk: the region may change under
+               it, its file be let go. Held, and looked at again after. */
+            struct vma was = *v;
+            struct inode *ip = v->ip;
+            inode_hold(ip);
+            int r = fs_page(ip, index, &fpa, v->shared && (v->prot & PROT_WRITE));
+            if (!p->mm) {               /* (another process's, gone meanwhile: ptrace, /proc/pid/mem) */
+                inode_drop(ip);
+                return -1;
+            }
+            int same = same_region(p, va, v, &was) && !(vm_entry(p->mm->pml4, va) & PTE_P);
+            inode_drop(ip);
+            if (!same) {
+                if (++tries < 16)
+                    goto again;         /* (the fault as it now stands; the page is cached) */
+                return -1;
+            }
+            if (r < 0)
+                return -1;
+        }
         if (fpa && (v->shared || !write)) {
             if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : PTE_U) < 0)
                 return -1;

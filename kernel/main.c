@@ -3,6 +3,7 @@
 #include "random.h"
 #include "console.h"
 #include "kprintf.h"
+#include "kmalloc.h"
 #include "acpi/acpi.h"
 #include "panic.h"
 #include "mm.h"
@@ -110,6 +111,8 @@ static void parse_cmdline(char *s)
         } else if (memcmp(w, "vfio.enable_unsafe_noiommu_mode=", 32) == 0) {
             if (vfio_noiommu_param(w + 32) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);
+        } else if (strcmp(w, "kmalloc.poison=1") == 0) {
+            kmalloc_poison_on();
         } else if (memcmp(w, "vfio.check_bar=", 15) == 0) {
             if (vfio_check_bar_param(w + 15) < 0)
                 kprintf("rainyday: cannot use '%s'\n", w);

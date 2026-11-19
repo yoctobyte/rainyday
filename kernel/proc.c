@@ -221,6 +221,10 @@ static void proc_free(struct proc *p)
         kfree(p->ustr[i]);
         p->ustr[i] = 0;
     }
+    fd_release_held(p);
+    kfree(p->held);
+    p->held = 0;
+    p->held_max = 0;
     p->state = P_UNUSED;
 }
 
@@ -694,6 +698,7 @@ static void do_exit(int wstatus, int group)
         futex_wake(p, p->clear_child_tid, 1);
     }
     vfork_release(p);
+    fd_release_held(p);                 /* (an exit from inside a syscall) */
     fdt_put(p->fdt);
     p->fdt = 0;
     sighand_put(p->sighand);

@@ -80,6 +80,7 @@ struct socket {
     char uname[109];            /* the bound name (abstract: starts with NUL) */
     uint32_t unamelen;
     struct socket *unext;       /* all AF_UNIX sockets */
+    uint64_t serial;            /* AF_UNIX: never reused, to find it again after a sleep */
     /* AF_PACKET and raw IP (packet.c) */
     int ifindex;                /* bound to this interface (0: any) */
     int hdrincl;                /* IP_HDRINCL: the program writes the IP header */

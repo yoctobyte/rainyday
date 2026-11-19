@@ -184,6 +184,8 @@ struct proc {
     /* kernel side */
     uint8_t *kstack;            /* KSTACK_SIZE bytes, kmalloc'd */
     char *ustr[4];              /* the syscall's user strings, copied in (user_string); made on first use */
+    struct file **held;         /* the files this syscall looked up (fd_get): referenced until it returns */
+    int nheld, held_max;
     uint64_t kstack_top;
     uint64_t ctx;               /* saved kernel rsp while switched out (swtch) */
     struct trapframe *tf;       /* the user frame at the top of the kernel stack */

@@ -51,7 +51,26 @@ static struct file *open_tty(struct tty *t, int flags, int *err, struct inode *i
     return f;
 }
 
+static struct file *open_dev(struct inode *ip, int flags, int *err);
+
+/* A file opened by a name that is not a regular file or directory: a
+   device, a FIFO. It holds the inode while it is open, so a name unlinked
+   meanwhile does not free it under the file (ticket 0023). */
+struct file *file_hold_inode(struct file *f, struct inode *ip)
+{
+    if (f && f != &console_file && f->inode == ip && !f->held) {
+        inode_hold(ip);
+        f->held = ip;
+    }
+    return f;
+}
+
 struct file *file_open_dev(struct inode *ip, int flags, int *err)
+{
+    return file_hold_inode(open_dev(ip, flags, err), ip);
+}
+
+static struct file *open_dev(struct inode *ip, int flags, int *err)
 {
     *err = 0;
     uint32_t rdev = ip->rdev;
@@ -222,6 +241,11 @@ struct file *file_dup(struct file *f)
 void file_close(struct file *f)
 {
     lock_close_fd(f);                   /* POSIX locks go on any close */
+    file_put(f);
+}
+
+void file_put(struct file *f)
+{
     if (--f->refs > 0 || f == &console_file)
         return;
     if (f->kind == FILE_PIPE)
@@ -262,6 +286,8 @@ void file_close(struct file *f)
         vfio_group_close(f);
     if (f->kind == FILE_VFIO_DEV)
         vfio_dev_close(f);
+    if (f->held)
+        inode_drop(f->held);            /* (last: the closes above may look at it) */
     kfree(f);
 }
 

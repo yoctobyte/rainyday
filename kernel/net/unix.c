@@ -72,9 +72,21 @@ struct socket *unix_new(int type)
             return 0;
         }
     }
+    static uint64_t serials;
+    s->serial = ++serials;
     s->unext = unix_socks;
     unix_socks = s;
     return s;
+}
+
+/* s, if it is still open: a socket remembered across a sleep may have been
+   closed and freed meanwhile, its memory another socket's (ticket 0023) */
+static struct socket *still_open(struct socket *s, uint64_t serial)
+{
+    for (struct socket *o = unix_socks; o; o = o->unext)
+        if (o == s && o->serial == serial)
+            return o;
+    return 0;
 }
 
 void urights_free(struct urights *r)
@@ -466,10 +478,14 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
             break;
         if (nonblock)
             return -EAGAIN;
+        uint64_t serial = to->serial;
+        int connected = to == s->peer;
         if (sleep_on(to) < 0)
             return -EINTR;
-        if (s->type != SOCK_DGRAM || to == s->peer)
+        if (s->type != SOCK_DGRAM || connected)
             to = s->peer;               /* it may have gone while we slept */
+        else if (!(to = still_open(to, serial)))
+            return -ECONNREFUSED;       /* (sendto's: closed meanwhile, as if never there) */
     }
     struct dgram *d = kmalloc(sizeof *d + n);
     if (!d)

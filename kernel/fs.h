@@ -170,6 +170,7 @@ struct file {
     struct socket *sock;
     struct tty *tty;            /* FILE_CONSOLE, FILE_PTM */
     void *priv;                 /* the event files' state */
+    struct inode *held;         /* a device's or FIFO's inode, held while it is open (FILE_INODE: inode) */
 };
 
 /* device numbers */
@@ -328,6 +329,7 @@ struct file *file_open_inode(struct inode *ip, int flags);   /* also device node
 struct file *file_open_dev(struct inode *ip, int flags, int *err);
 struct file *file_console(void);
 struct file *file_dup(struct file *f);
+struct file *file_hold_inode(struct file *f, struct inode *ip);
 void eventfd_signal(struct file *f);       /* fs/event.c: an eventfd, one more */
 void file_close(struct file *f);
 #define O_PATH 010000000                        /* a descriptor that only names a place */
@@ -350,8 +352,12 @@ void inode_hold(struct inode *ip);              /* an open file or a mapping use
 void inode_drop(struct inode *ip);              /* the last one gone: an unlinked file goes */
 
 /* descriptors of the current process (syscall.c) */
-struct file *fd_get(long fd);              /* 0: none, or O_PATH */
+struct file *fd_get(long fd);              /* 0: none, or O_PATH; held until the syscall returns */
 struct file *fd_get_raw(long fd);          /* O_PATH ones too */
+struct file *fd_peek(long fd);             /* not held: only for a look that does not sleep */
+struct proc;
+void fd_release_held(struct proc *p);      /* the syscall's end: its files' references dropped */
+void file_put(struct file *f);             /* a reference dropped (file_close: also a close's POSIX locks) */
 int fd_install(struct file *f, int lowest, int cloexec);
 
 /* pipes (pipe.c) */

@@ -559,7 +559,7 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
     int got = 0;
     ep->depth++;
     for (struct epitem *it = ep->items; it && got < max; it = it->next) {
-        if (it->disabled || fd_get(it->fd) != it->file)
+        if (it->disabled || fd_peek(it->fd) != it->file)
             continue;
         int ev = file_poll(it->file);
         uint32_t want = (it->events & 0xFFFF) | EPOLLERR | EPOLLHUP;

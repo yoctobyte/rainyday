@@ -10,6 +10,7 @@
 #include "../mm.h"
 #include "../panic.h"
 #include "../lib/string.h"
+#include "../kprintf.h"
 
 #define HEADER      16
 #define MIN_SHIFT   5                   /* 32 bytes */
@@ -30,6 +31,24 @@ struct free_block {
 static struct free_block *free_lists[NCLASSES];
 static uint64_t slab_frames, vmalloc_pages, small_live;
 
+/* kmalloc.poison=1 (a test's): a freed block is filled with POISON, and
+   checked when it is handed out again. A use after free reads nonsense
+   (0x6b6b...: no pointer, no small count) instead of the old values that
+   hide it, and a write after free panics at the next kmalloc of its size. */
+#define POISON 0x6b
+int kmalloc_poison;
+
+static void poison_check(const struct header *h, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)h + HEADER;
+    for (size_t i = 0; i < n; i++)
+        if (b[i] != POISON) {
+            kprintf("kmalloc: a freed block at %p written after its kfree (byte %lu: %#x)\n",
+                    (const void *)b, (unsigned long)i, b[i]);
+            panic("kmalloc: write after free");
+        }
+}
+
 static void *alloc_small(int cls)
 {
     if (!free_lists[cls]) {
@@ -39,6 +58,8 @@ static void *alloc_small(int cls)
         slab_frames++;
         char *page = P2V(pa);
         size_t sz = (size_t)1 << (cls + MIN_SHIFT);
+        if (kmalloc_poison)
+            memset(page, POISON, PAGE_SIZE);
         for (size_t off = 0; off + sz <= PAGE_SIZE; off += sz) {
             struct free_block *b = (struct free_block *)(page + off);
             b->next = free_lists[cls];
@@ -48,6 +69,8 @@ static void *alloc_small(int cls)
     struct free_block *b = free_lists[cls];
     free_lists[cls] = b->next;
     small_live++;
+    if (kmalloc_poison)
+        poison_check((struct header *)b, ((size_t)1 << (cls + MIN_SHIFT)) - HEADER);
     return b;
 }
 
@@ -65,12 +88,26 @@ static void *alloc_small(int cls)
 static struct header *large_cache[CACHE_PAGES + 1][CACHE_KEEP];
 static int large_cached[CACHE_PAGES + 1];
 
+/* poisoning on: the blocks free now are filled first */
+void kmalloc_poison_on(void)
+{
+    for (int c = 0; c < NCLASSES; c++)
+        for (struct free_block *b = free_lists[c]; b; b = b->next)
+            memset((char *)b + HEADER, POISON, ((size_t)1 << (c + MIN_SHIFT)) - HEADER);
+    for (int n = 1; n <= CACHE_PAGES; n++)
+        for (int i = 0; i < large_cached[n]; i++)
+            memset((char *)large_cache[n][i] + HEADER, POISON, (size_t)n * PAGE_SIZE - HEADER);
+    kmalloc_poison = 1;
+}
+
 static void *alloc_large(size_t total)
 {
     uint64_t pages = PAGE_ROUND_UP(total) / PAGE_SIZE;
     if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages]) {
         struct header *h = large_cache[pages][--large_cached[pages]];
         vmalloc_pages += pages;
+        if (kmalloc_poison)
+            poison_check(h, pages * PAGE_SIZE - HEADER);
         return h;
     }
     struct header *h = kpages_alloc(pages);
@@ -125,6 +162,8 @@ void kfree(void *p)
         uint32_t pages = h->pages;
         vmalloc_pages -= pages;
         if (CACHE_PAGES && pages <= CACHE_PAGES && large_cached[pages] < CACHE_KEEP) {
+            if (kmalloc_poison)
+                memset(p, POISON, pages * PAGE_SIZE - HEADER);
             large_cache[pages][large_cached[pages]++] = h;
             return;
         }
@@ -134,6 +173,8 @@ void kfree(void *p)
     uint32_t cls = h->cls;              /* b->next below overwrites h->cls */
     if (cls >= NCLASSES)
         panic("kfree: corrupt block header");
+    if (kmalloc_poison)
+        memset(p, POISON, ((size_t)1 << (cls + MIN_SHIFT)) - HEADER);
     struct free_block *b = (struct free_block *)h;
     b->next = free_lists[cls];
     free_lists[cls] = b;
