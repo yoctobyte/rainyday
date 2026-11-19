@@ -40,6 +40,8 @@ again:;
         return -1;
     va = PAGE_ROUND_DOWN(va);
     if (v->flags & VMA_IO) {            /* device memory: its own page, uncached */
+        if (!v->prot)
+            return -1;                  /* (not even a debugger's: uvm_access leaves it) */
         if (vm_entry(p->mm->pml4, va) & PTE_P)
             return 0;
         uint64_t f = PTE_U | PTE_NX | PTE_PCD | PTE_PWT | ((v->prot & PROT_WRITE) ? PTE_W : 0);
@@ -81,7 +83,10 @@ again:;
         }
         return 0;
     }
-    uint64_t flags = PTE_U | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+    /* a PROT_NONE region's page, brought in for a debugger (force): there,
+       but not for user mode, as mprotect would have it */
+    uint64_t user = v->prot ? PTE_U : 0;
+    uint64_t flags = user | ((v->prot & PROT_WRITE) ? PTE_W : 0);
     if (v->ip) {
         /* a file's page, from the page cache: a shared mapping uses it
            itself; a private one reads it, and copies it on a write */
@@ -108,7 +113,7 @@ again:;
                 return -1;
         }
         if (fpa && (v->shared || !write)) {
-            if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : PTE_U) < 0)
+            if (vm_map(p->mm->pml4, va, fpa, v->shared ? flags : user) < 0)
                 return -1;
             frame_ref(fpa);
             return 0;
@@ -152,8 +157,8 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
         if (chunk > n - done)
             chunk = n - done;
         struct vma *v = uvm_find(t, a);
-        if (!v || a >= USER_TOP)
-            break;
+        if (!v || a >= USER_TOP || (v->flags & VMA_IO))
+            break;                      /* (device memory: not through P2V, not by anyone) */
         int may_write = (v->prot & PROT_WRITE) != 0;
         if (!force && (v->prot == 0 || (write && !may_write) || (!write && !(v->prot & PROT_READ))))
             break;

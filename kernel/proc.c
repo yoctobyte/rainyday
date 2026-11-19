@@ -1251,6 +1251,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     c->ngroups = p->ngroups;
     memcpy(c->groups, p->groups, sizeof c->groups);
     cred_fork(c, p);
+    procfs_owner(c);                    /* (made above, before it had ids: its /proc is its own) */
     seccomp_fork(c, p);
     c->pdeathsig = 0;
     c->child_subreaper = 0;
@@ -1557,6 +1558,12 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
     int nosuid = (mount_flags(xm) & MNT_NOSUID) != 0;
     if ((r = cred_exec_check(p, ip, nosuid)) < 0)
         goto out;
+    /* a set-id program's layout is not the caller's to fix: the
+       personality flags that would (ADDR_NO_RANDOMIZE...) go, before the
+       image is laid out (Linux's PER_CLEAR_ON_SETID); back if it fails */
+    uint32_t old_pers = p->personality;
+    if (cred_exec_gains(p, ip, nosuid))
+        p->personality &= ~PER_CLEAR_ON_SETID;
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
     struct mm *old = p->mm;
@@ -1566,6 +1573,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
     if (r < 0) {
         mm_put(p->mm);
         p->mm = old;
+        p->personality = old_pers;
         goto out;
     }
     mm_set_exe(p->mm, ip);

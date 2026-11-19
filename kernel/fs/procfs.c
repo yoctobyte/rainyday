@@ -403,6 +403,8 @@ static long gen_pid_comm(struct inode *ip, char *buf, size_t n)
 static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
+    if (p && !ptrace_may_access(p))
+        return -EACCES;                 /* (as maps, cwd, fd: only for those who may trace it) */
     return ksnprintf(buf, n, "%s", p ? p->exe : "");
 }
 
@@ -442,6 +444,8 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
     struct proc *p = proc_find(ip->arg);
     if (!p || !p->mm)
         return 0;
+    if (!ptrace_may_access(p))
+        return -EACCES;                 /* (its layout: for those who may trace it) */
     long len = 0;
     for (uint64_t after = 0;;) {
         struct vma *v = 0;
@@ -470,6 +474,8 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
 static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
+    if (p && !ptrace_may_access(p))
+        return -EACCES;
     if (!p || !p->cwd.ip)
         return ksnprintf(buf, n, "/");
     fs_path(p->cwd, buf, n);
@@ -490,6 +496,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg >> FD_BITS);
     int fd = ip->arg & (NFILE - 1);
+    if (p && !ptrace_may_access(p))
+        return -EACCES;                 /* (checked when read or followed, not when looked up) */
     struct file *f = p && p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
     if (!f)
         return ksnprintf(buf, n, "(closed)");
@@ -502,8 +510,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
             return ksnprintf(buf, n, "/dev/pts/%d", f->tty->index);
         return ksnprintf(buf, n, "/dev/console");
     case FILE_PTM:    return ksnprintf(buf, n, "/dev/ptmx");
-    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%llu]", (uint64_t)(unsigned long)f->pipe & 0xFFFFFF);
-    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%llu]", (uint64_t)(unsigned long)f->sock & 0xFFFFFF);
+    case FILE_PIPE:   return ksnprintf(buf, n, "pipe:[%llu]", pipe_id(f->pipe));     /* (an id, not an address) */
+    case FILE_SOCKET: return ksnprintf(buf, n, "socket:[%llu]", f->sock->id);
     }
     if (FILE_IS_EVENT(f->kind))
         return event_name(f, buf, n);
@@ -570,6 +578,8 @@ static const struct { const char *name; int kind; } ns_entries[] = {
 static struct ns *nslink_ns(struct inode *ip)
 {
     struct proc *p = proc_find(ip->arg >> 4);
+    if (p && !ptrace_may_access(p))
+        return 0;                       /* (read or followed: for those who may trace it) */
     if (p && strcmp(ns_entries[ip->arg & 15].name, "pid_for_children") == 0)
         return pidns_children(p);
     return p ? ns_of(p, ns_entries[ip->arg & 15].kind) : 0;
@@ -577,6 +587,9 @@ static struct ns *nslink_ns(struct inode *ip)
 
 static long gen_nslink(struct inode *ip, char *buf, size_t n)
 {
+    struct proc *p = proc_find(ip->arg >> 4);
+    if (p && !ptrace_may_access(p))
+        return -EACCES;
     struct ns *ns = nslink_ns(ip);
     if (ns && ns->kind == NS_PID && ns->pid.level > 0 && !ns->pid.init)
         return -ENOENT;                 /* (a pid namespace with no init yet) */
@@ -985,20 +998,49 @@ static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "
 
 /* /proc/<pid>/mem: the process's memory, at the offset that is its address,
    for those who may trace it; writes go through as a debugger's do (to
-   read-only text too). Nothing there: EIO. */
+   read-only text too). Nothing there: EIO. Read and written through the
+   open file (procfs_mem_rw), which holds the memory: by the inode alone
+   (sendfile, a loop device) nothing. */
 static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
-    struct proc *q = proc_find(ip->arg);
+    (void)ip, (void)off, (void)buf, (void)write;
+    return n ? -EIO : 0;
+}
+
+/* an open of a /proc file that is a window (inode->rw): /proc/<pid>/mem is
+   checked here, once, as the opener, and bound to the memory the process
+   has now (Linux's mem_open). The descriptor passed on to a set-user-id
+   program, or kept across the process's exec of one, reaches only that
+   memory: never the new image's (mempodipper). */
+int procfs_open(struct file *f)
+{
+    if (f->inode->rw != pid_mem)
+        return 0;
+    struct proc *q = proc_find(f->inode->arg);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
-        return n ? -EIO : 0;
+        return 0;                       /* (nothing bound: reads find nothing) */
     if (!ptrace_may_access(q))
         return -EACCES;
+    f->mm = mm_hold(q);
+    return 0;
+}
+
+/* /proc/<pid>/mem's reads and writes: the bound memory, while a process
+   still has it; after it exits or execs, nothing (0, as Linux) */
+long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *q = 0;
+    for (int i = 0; i < NPROC && !q; i++)
+        if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].mm == f->mm)
+            q = &procs[i];
+    if (!q)
+        return 0;
     long done = 0;
     char *k = kmalloc(PAGE_SIZE);
     if (!k)
         return -ENOMEM;
-    /* held across the copies (they may sleep): q exiting, or exec'ing
-       (a set-uid program, perhaps), ends it (ticket 0023) */
+    /* held across the copies (they may sleep): q exiting, or exec'ing,
+       ends it (ticket 0023); f's own hold keeps the mm itself */
     struct mm *m = mm_hold(q);
     while ((uint64_t)done < n) {
         uint64_t chunk = n - (uint64_t)done < PAGE_SIZE ? n - (uint64_t)done : PAGE_SIZE;

@@ -199,6 +199,29 @@ int signal_send_group(int pgid, int sig)
     return found ? 0 : -ESRCH;
 }
 
+/* a user's signal to process group pgid (global): to the members the
+   caller may signal, as kill(-pgid) sends; 0 if any was, else -EPERM, or
+   -ESRCH if the group is empty (pidfd_send_signal's
+   PIDFD_SIGNAL_PROCESS_GROUP) */
+long signal_kill_group(int pgid, int sig)
+{
+    int found = 0, sent = 0;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (!is_leader(q) || q->state == P_ZOMBIE || q->pgid != pgid)
+            continue;
+        found = 1;
+        if (!may_signal(q, sig))
+            continue;
+        sent = 1;
+        struct ksiginfo k;
+        siginfo_user(&k, SI_USER);
+        if (sig && !signal_init_drops(q, sig))
+            signal_send_process_info(q, sig, &k);
+    }
+    return !found ? -ESRCH : sent ? 0 : -EPERM;
+}
+
 /* a signal to deliver, or a tracer's PTRACE_INTERRUPT: either ends a
    blocking call (the interrupt's stop then runs the call again) */
 int signal_pending(struct proc *p)

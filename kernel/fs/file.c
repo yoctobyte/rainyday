@@ -286,6 +286,8 @@ void file_put(struct file *f)
         vfio_group_close(f);
     if (f->kind == FILE_VFIO_DEV)
         vfio_dev_close(f);
+    if (f->mm)
+        mm_drop(f->mm);
     if (f->held)
         inode_drop(f->held);            /* (last: the closes above may look at it) */
     kfree(f);

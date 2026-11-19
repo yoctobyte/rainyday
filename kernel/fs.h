@@ -171,6 +171,7 @@ struct file {
     struct tty *tty;            /* FILE_CONSOLE, FILE_PTM */
     void *priv;                 /* the event files' state */
     struct inode *held;         /* a device's or FIFO's inode, held while it is open (FILE_INODE: inode) */
+    struct mm *mm;              /* /proc/<pid>/mem: the memory it was opened on (held) */
 };
 
 /* device numbers */
@@ -362,6 +363,8 @@ int fd_install(struct file *f, int lowest, int cloexec);
 
 /* pipes (pipe.c) */
 int pipe_create(struct file **rd, struct file **wr);
+uint64_t pipe_id(struct pipe *pp);              /* its number (pipe:[id]) */
+uint64_t anon_ino_next(void);                   /* a new pipe's or socket's number */
 long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock);
 long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock);
 void pipe_close(struct pipe *pp, int write_end);
@@ -440,6 +443,8 @@ struct proc;
 void procfs_init(void);
 void procfs_add(struct proc *p);
 void procfs_owner(struct proc *p);              /* after its effective ids changed */
+int procfs_open(struct file *f);                /* /proc/<pid>/mem checked, and bound to its memory */
+long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
 
 /* advisory locks (fs/lock.c) */

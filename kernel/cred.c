@@ -165,8 +165,13 @@ void cred_new_inode(struct inode *dir, struct inode *ip)
 
 /* ---- the set*id calls ---- */
 
+/* the filesystem ids follow the effective ones; a group id that changes
+   them makes the process undumpable, as any id change does (Linux's
+   commit_creds): no one attaches to what it was or may still hold */
 static void fs_follow(struct proc *p)
 {
+    if (p->fsgid != p->egid)
+        p->dumpable = 0;
     p->fsuid = p->euid;
     p->fsgid = p->egid;
     procfs_owner(p);
@@ -174,6 +179,8 @@ static void fs_follow(struct proc *p)
 
 #define OLD_IDS uint32_t o_r = p->uid, o_e = p->euid, o_s = p->suid, o_fs = p->fsuid
 #define FIX_CAPS() do { \
+        if (p->euid != o_e || p->euid != o_fs) \
+            p->dumpable = 0; \
         p->fsuid = p->euid; \
         cap_fix_setuid(p, o_r, o_e, o_s, o_fs); \
     } while (0)
@@ -292,6 +299,8 @@ long sys_setfsuid(uint32_t id)
     uint32_t old = p->fsuid;
     if (has_cap(p, CAP_SETUID) || own_uid(p, id) || id == p->fsuid) {
         OLD_IDS;
+        if (id != p->fsuid)
+            p->dumpable = 0;
         p->fsuid = id;
         if (!(p->securebits & SECBIT_NO_SETUID_FIXUP)) {
             if (o_fs == 0 && id != 0)
@@ -308,8 +317,11 @@ long sys_setfsgid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsgid;
-    if (has_cap(p, CAP_SETGID) || own_gid(p, id) || id == p->fsgid)
+    if (has_cap(p, CAP_SETGID) || own_gid(p, id) || id == p->fsgid) {
+        if (id != p->fsgid)
+            p->dumpable = 0;
         p->fsgid = id;
+    }
     return old;
 }
 
@@ -392,6 +404,23 @@ int cred_exec_check(struct proc *p, struct inode *ip, int nosuid)
         return 0;
     uint64_t got = (p->cap_bset & fp) | (p->cap_inh & fi);
     return (fp & ~got) ? -EPERM : 0;
+}
+
+/* before exec loads the program: whether it runs with ids or capabilities
+   the caller lacks (set-user-id, set-group-id, file capabilities that add
+   to the permitted set), as cred_exec will find; Linux's per_clear. The
+   personality(2) flags that weaken it (ADDR_NO_RANDOMIZE and the like)
+   are then not inherited. */
+int cred_exec_gains(struct proc *p, struct inode *ip, int nosuid)
+{
+    struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
+    if (nosuid || (t && !has_cap(t, CAP_SYS_PTRACE)) || p->no_new_privs)
+        return 0;                       /* (it runs as the caller: nothing gained) */
+    if ((ip->mode & S_ISUID) || ((ip->mode & S_ISGID) && (ip->mode & 010)))
+        return 1;
+    uint64_t fp, fi;
+    int fe;
+    return file_caps(ip, &fp, &fi, &fe) && (((p->cap_bset & fp) | (p->cap_inh & fi)) & ~p->cap_perm);
 }
 
 /* exec's new credentials, as Linux's cap_bprm_creds_from_file has them:

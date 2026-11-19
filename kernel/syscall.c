@@ -298,6 +298,10 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
         f = file_open_inode(ip, flags & ~O_CLOEXEC);
         if (!f)
             return -ENOMEM;
+        if (ip->rw && (r = procfs_open(f)) < 0) {
+            file_put(f);
+            return r;
+        }
     }
     f->mnt = at.mnt;
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
@@ -364,7 +368,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     }
     if ((f->inode->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
-    long r = fs_read(f->inode, *off, (void *)buf, n);
+    long r = f->mm ? procfs_mem_rw(f, *off, buf, n, 0) : fs_read(f->inode, *off, (void *)buf, n);
     if (r > 0) {
         *off += (uint64_t)r;
         fsn_inode(f->inode, FSN_ACCESS);
@@ -408,7 +412,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
         *off = f->inode->size;
     if (n)
         file_kill_privs(f->inode, 0);
-    long r = fs_write(f->inode, *off, (const void *)buf, n);
+    long r = f->mm ? procfs_mem_rw(f, *off, (void *)buf, n, 1) : fs_write(f->inode, *off, (const void *)buf, n);
     if (r > 0) {
         *off += (uint64_t)r;
         fsn_inode(f->inode, FSN_MODIFY);
@@ -714,11 +718,13 @@ static long sys_fstat(long fd, unsigned long out)
         console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
         fill_stat(&console_inode, &st);
     }
-    else if (f->kind == FILE_PIPE)
+    else if (f->kind == FILE_PIPE) {
         fill_stat(&pipe_inode, &st);
-    else if (f->kind == FILE_SOCKET)
+        st.ino = pipe_id(f->pipe);      /* (as /proc/<pid>/fd names it) */
+    } else if (f->kind == FILE_SOCKET) {
         fill_stat(&sock_inode, &st);
-    else
+        st.ino = f->sock->id;
+    } else
         fill_stat(&anon_inode, &st);
     return copy_to_user(out, &st, sizeof st);
 }
@@ -2217,9 +2223,7 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
     else if (flags & 2)                 /* PIDFD_SIGNAL_THREAD_GROUP */
         thread = 0;
     if (flags & 4) {                    /* PIDFD_SIGNAL_PROCESS_GROUP */
-        if (!may_signal(t, sig))
-            return -EPERM;
-        return sig ? signal_send_group(t->pgid, sig) : 0;
+        return signal_kill_group(t->pgid, sig);    /* (each member checked, as kill(-pgid)) */
     }
     struct ksiginfo k;
     if (uinfo) {
@@ -2251,9 +2255,10 @@ static long sys_pidfd_getfd(int pidfd, int targetfd, unsigned flags)
     struct proc *t = pidfd_proc(pidfd, 0, &err);
     if (!t)
         return err;
-    if (!capable(CAP_SYS_PTRACE) && (t->uid != current->euid || t->euid != current->euid ||
-                       t->suid != current->euid || t->gid != current->egid))
-        return -EPERM;
+    if (t->state == P_ZOMBIE)
+        return -ESRCH;
+    if (t->tgid != current->tgid && !ptrace_may_attach(t))
+        return -EPERM;                  /* (as Linux: PTRACE_MODE_ATTACH_REALCREDS) */
     if (targetfd < 0 || targetfd >= NFILE || !t->fdt || !t->fdt->files[targetfd])
         return -EBADF;
     struct file *f = file_dup(t->fdt->files[targetfd]);

@@ -213,7 +213,9 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
             char gbuf[256];
             const char *target = next->link;
             if (next->gen) {
-                next->gen(next, gbuf, sizeof gbuf);
+                long g = next->gen(next, gbuf, sizeof gbuf);
+                if (g < 0)              /* (/proc/<pid>/cwd of one the caller may not trace) */
+                    return g == -ENOENT ? -ENOENT : -EACCES;
                 target = gbuf;
             }
             struct path to;

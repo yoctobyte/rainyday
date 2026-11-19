@@ -13,9 +13,23 @@ struct pipe {
     int readers, writers;
     struct inode *ip;           /* a named pipe's inode */
     uint64_t ropens, wopens;    /* opens so far, for a FIFO open waiting on the other side */
+    uint64_t id;                /* its name in /proc (pipe:[id]) and fstat's st_ino */
 };
 
 int poll_chan;
+
+/* a number for a pipe or socket, as Linux's pipefs and sockfs inode
+   numbers: what /proc shows of it instead of a kernel address */
+uint64_t anon_ino_next(void)
+{
+    static uint64_t next = 1000;
+    return ++next;
+}
+
+uint64_t pipe_id(struct pipe *pp)
+{
+    return pp->id;
+}
 
 int pipe_create(struct file **rd, struct file **wr)
 {
@@ -29,6 +43,7 @@ int pipe_create(struct file **rd, struct file **wr)
         return -ENOMEM;
     }
     pp->readers = pp->writers = 1;
+    pp->id = anon_ino_next();
     a->kind = b->kind = FILE_PIPE;
     a->refs = b->refs = 1;
     a->pipe = b->pipe = pp;
@@ -187,6 +202,7 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
             *err = -ENOMEM;
             return 0;
         }
+        pp->id = anon_ino_next();
         pp->ip = ip;
         ip->fifo = pp;
     }
