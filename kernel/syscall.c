@@ -1030,8 +1030,14 @@ static long sys_fcntl(long fd, int cmd, uint64_t arg)
         return 0;
     }
     case 5: case 6: case 7:             /* F_GETLK, F_SETLK, F_SETLKW */
-    case 36: case 37: case 38:          /* F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW */
-        return lock_fcntl(f, cmd, arg);
+    case 36: case 37: case 38: {        /* F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW */
+        long r = lock_fcntl(f, cmd, arg);
+        /* a close of fd while it waited (or read the flock) dropped the
+           process's locks on the file: the new one goes too, as on Linux */
+        if (r == 0 && (cmd == 6 || cmd == 7) && fd_peek(fd) != f)
+            lock_close_fd(f);
+        return r;
+    }
     }
     return -EINVAL;
 }
@@ -1852,12 +1858,51 @@ static long sys_inotify_add_watch(int fd, unsigned long path, uint32_t mask)
 }
 
 /* System V IPC (ipc.c): the user memory checked here */
+/* The SysV IPC calls work on kernel copies of the caller's buffers: copied
+   in before the call, out after it. A user access may sleep, and meanwhile
+   the object be removed and its slot reused (an IPC_SET would change
+   another's object, a GETALL write past a smaller set's), or a message
+   be taken by another receiver (ticket 0023). in: IPC_SET (1) and SETALL
+   (17) read the buffer; the other commands with one write it. */
+static long ipc_bounced(long (*call)(int, int, void *, uint64_t), int id, int cmd,
+                        unsigned long buf, uint64_t len, uint64_t num)
+{
+    int c = cmd & ~0x100;
+    uint64_t k[512 / 8];
+    if (!user_ok(buf, len))
+        return -EFAULT;
+    memset(k, 0, sizeof k);
+    if (c == 1 || c == 17)
+        memcpy(k, (const void *)buf, len);
+    long r = call(id, cmd, k, num);
+    if (r >= 0 && c != 1 && c != 17)
+        memcpy((void *)buf, k, len);
+    return r;
+}
+
+static long shmctl_k(int id, int cmd, void *k, uint64_t num)
+{
+    (void)num;
+    return sys_shmctl(id, cmd, k);
+}
+
+static long msgctl_k(int id, int cmd, void *k, uint64_t num)
+{
+    (void)num;
+    return sys_msgctl(id, cmd, k);
+}
+
+static long semctl_k(int id, int cmd, void *k, uint64_t num)
+{
+    return sys_semctl(id, (int)num, cmd, (unsigned long)k);
+}
+
 static long sys_shmctl_u(int id, int cmd, unsigned long buf)
 {
     int c = cmd & ~0x100;
-    if (c != 0 && c != 11 && c != 12 && !user_ok(buf, 112))     /* RMID, LOCK, UNLOCK: none */
-        return -EFAULT;
-    return sys_shmctl(id, cmd, (void *)buf);
+    if (c == 0 || c == 11 || c == 12)   /* RMID, LOCK, UNLOCK: no buffer */
+        return sys_shmctl(id, cmd, 0);
+    return ipc_bounced(shmctl_k, id, cmd, buf, 112, 0);
 }
 
 static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned long timeout)
@@ -1866,16 +1911,26 @@ static long sys_semtimedop_u(int id, unsigned long ops, uint64_t nops, unsigned 
         return nops > 0x7FFFFFFF ? -EINVAL : -E2BIG;
     if (!user_ok(ops, nops * 6) || (timeout && !user_ok(timeout, 16)))
         return -EFAULT;
-    return sys_semtimedop(id, (const struct sembuf_k *)ops, (int)nops, (const int64_t *)timeout);
+    /* copied in once: semtimedop works on kernel memory (a read of the
+       user's may sleep, and the set be removed meanwhile; and read twice,
+       another thread could change it between) */
+    uint16_t k[64 * 3];
+    int64_t t[2];
+    memcpy(k, (const void *)ops, nops * 6);
+    if (timeout)
+        memcpy(t, (const void *)timeout, 16);
+    return sys_semtimedop(id, (const struct sembuf_k *)k, (int)nops, timeout ? t : 0);
 }
 
 static long sys_semctl_u(int id, int num, int cmd, uint64_t arg)
 {
-    long need = semctl_argsize(id, cmd);
-    if (need && !user_ok(arg, (uint64_t)need))
-        return -EFAULT;
-    return sys_semctl(id, num, cmd, arg);
+    long need = semctl_argsize(id, cmd);    /* (at most 250 semaphores: 500 bytes) */
+    if (!need)
+        return sys_semctl(id, num, cmd, arg);   /* (SETVAL's value, or nothing) */
+    return ipc_bounced(semctl_k, id, cmd, arg, (uint64_t)need, (uint64_t)num);
 }
+
+#define MSGMAX_K 8192                   /* (ipc.c's MSGMAX: no message is longer) */
 
 static long sys_msgsnd_u(int id, unsigned long msgp, uint64_t size, int flag)
 {
@@ -1883,7 +1938,15 @@ static long sys_msgsnd_u(int id, unsigned long msgp, uint64_t size, int flag)
         return -EINVAL;
     if (!user_ok(msgp, 8 + size))
         return -EFAULT;
-    return sys_msgsnd(id, (const void *)msgp, size, flag);
+    if (size > MSGMAX_K)
+        return -EINVAL;
+    char *k = kmalloc(8 + size);        /* (copied in first: as the ctl calls) */
+    if (!k)
+        return -ENOMEM;
+    memcpy(k, (const void *)msgp, 8 + size);
+    long r = sys_msgsnd(id, k, size, flag);
+    kfree(k);
+    return r;
 }
 
 static long sys_msgrcv_u(int id, unsigned long msgp, uint64_t size, int64_t type, int flag)
@@ -1892,14 +1955,23 @@ static long sys_msgrcv_u(int id, unsigned long msgp, uint64_t size, int64_t type
         return -EINVAL;
     if (!user_ok(msgp, 8 + size))
         return -EFAULT;
-    return sys_msgrcv(id, (void *)msgp, size, type, flag);
+    if (size > MSGMAX_K)
+        size = MSGMAX_K;
+    char *k = kmalloc(8 + size);        /* (taken off the queue first, copied out after) */
+    if (!k)
+        return -ENOMEM;
+    long r = sys_msgrcv(id, k, size, type, flag);
+    if (r >= 0)
+        memcpy((void *)msgp, k, 8 + (uint64_t)r);
+    kfree(k);
+    return r;
 }
 
 static long sys_msgctl_u(int id, int cmd, unsigned long buf)
 {
-    if ((cmd & ~0x100) != 0 && !user_ok(buf, 120))
-        return -EFAULT;
-    return sys_msgctl(id, cmd, (void *)buf);
+    if ((cmd & ~0x100) == 0)            /* IPC_RMID */
+        return sys_msgctl(id, cmd, 0);
+    return ipc_bounced(msgctl_k, id, cmd, buf, 120, 0);
 }
 
 static long sys_alarm(uint64_t sec)

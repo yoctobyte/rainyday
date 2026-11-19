@@ -258,10 +258,14 @@ long nbd_ioctl(struct blkdev *d, uint64_t req, unsigned long arg)
             bsync_dev(d);
             while (n->busy)
                 sleep_nointr(&n->busy);
-            n->busy = 1;
-            transact(n, NBD_CMD_DISC, 0, 0, 0);
-            n->busy = 0;
-            wakeup(&n->busy);
+            /* (the waits slept: the server may have gone, its socket been
+               cleared, meanwhile; ticket 0023) */
+            if (n->f && n->serving && !n->dead) {
+                n->busy = 1;
+                transact(n, NBD_CMD_DISC, 0, 0, 0);
+                n->busy = 0;
+                wakeup(&n->busy);
+            }
         }
         n->dead = 1;
         wakeup(&n->serving);

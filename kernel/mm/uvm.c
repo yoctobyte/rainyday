@@ -22,13 +22,21 @@ static int same_region(struct proc *p, uint64_t va, const struct vma *v, const s
            v->off == was->off && v->flags == was->flags;
 }
 
+static int fault(struct proc *p, uint64_t va, int write, int force);
+
 /* Map a zeroed page at va if a region allows the access. */
 int uvm_fault(struct proc *p, uint64_t va, int write)
+{
+    return fault(p, va, write, 0);
+}
+
+/* force: a debugger's read of a PROT_NONE region */
+static int fault(struct proc *p, uint64_t va, int write, int force)
 {
     int tries = 0;
 again:;
     struct vma *v = uvm_find(p, va);
-    if (!v || v->prot == 0 || (write && !(v->prot & PROT_WRITE)))
+    if (!v || (v->prot == 0 && !force) || (write && !(v->prot & PROT_WRITE)))
         return -1;
     va = PAGE_ROUND_DOWN(va);
     if (v->flags & VMA_IO) {            /* device memory: its own page, uncached */
@@ -131,12 +139,14 @@ again:;
 /* Another process's memory (ptrace, process_vm_readv): n bytes at va, to or
    from the kernel buffer buf. Pages come in as its own faults would bring
    them. force (ptrace's POKETEXT) writes a private page the region does
-   not allow writing, as a copy of its own, read-only still. Returns the
-   bytes done, or -1 if none could be. */
-long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force)
+   not allow writing, as a copy of its own, read-only still. m: t's memory
+   as the caller found it (mm_hold): a fault may sleep, and t exit or exec
+   meanwhile; then it stops. Returns the bytes done, or -1 if none could be. */
+long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force)
 {
     uint64_t done = 0;
-    while (done < n) {
+    int tries = 0;
+    while (done < n && m && t->mm == m) {
         uint64_t a = va + done, page = PAGE_ROUND_DOWN(a);
         uint64_t chunk = PAGE_SIZE - (a - page);
         if (chunk > n - done)
@@ -151,13 +161,11 @@ long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, i
             break;                      /* not even a debugger writes a shared file's text */
         uint64_t e = vm_entry(t->mm->pml4, page);
         if (!(e & PTE_P) || (write && may_write && !(e & PTE_W))) {
-            int prot = v->prot;
-            v->prot |= PROT_READ;       /* (PROT_NONE pages, for a debugger) */
-            int r = uvm_fault(t, a, write && may_write);
-            v->prot = prot;
-            if (r < 0)
+            /* (it may sleep: then the region, even t, may have changed;
+               all looked at again) */
+            if (fault(t, a, write && may_write, 1) < 0 || ++tries > 16)
                 break;
-            e = vm_entry(t->mm->pml4, page);
+            continue;
         }
         uint64_t pa = PTE_ADDR(e);
         if (write && !may_write && (frame_refs(pa) > 1 || v->ip)) {

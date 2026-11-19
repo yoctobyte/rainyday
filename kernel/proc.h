@@ -295,7 +295,9 @@ int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
 int uvm_fault(struct proc *p, uint64_t va, int write);
-long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force);
+long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force);
+struct mm *mm_hold(struct proc *p);     /* p's memory, referenced (0: none); for uvm_access */
+void mm_drop(struct mm *m);
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n);
 int uvm_string_ok(struct proc *p, unsigned long va, uint64_t max);
 long uvm_strncpy(struct proc *p, char *dst, unsigned long va, uint64_t max);   /* a user string copied once: its length, or -1 */

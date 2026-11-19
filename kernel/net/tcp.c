@@ -746,8 +746,17 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
                 return done ? (long)done : -EINTR;
             continue;
         }
+        /* the user's bytes into the kernel first: the read may sleep, and
+           another sender fill the buffer, or acks drain it, meanwhile; the
+           room is looked at again after (ticket 0023) */
+        char tmp[1024];
         uint32_t k = n - done < room ? (uint32_t)(n - done) : room;
-        memcpy(t->sbuf + t->slen, buf + done, k);
+        if (k > sizeof tmp)
+            k = sizeof tmp;
+        memcpy(tmp, buf + done, k);
+        if (SBUF - t->slen < k || (t->state != ESTABLISHED && t->state != CLOSE_WAIT) || t->err)
+            continue;
+        memcpy(t->sbuf + t->slen, tmp, k);
         t->slen += k;
         done += k;
         output(t);

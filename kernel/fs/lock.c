@@ -134,7 +134,8 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
         return -EBADF;
     if (!uvm_range_ok(current, arg, sizeof(struct flock_k)))
         return -EFAULT;
-    struct flock_k *fl = (struct flock_k *)arg;
+    struct flock_k fl0, *fl = &fl0;     /* (copied in once; F_GETLK's answer copied out) */
+    memcpy(&fl0, (const void *)arg, sizeof fl0);
     int ofd = cmd >= 36;
     int family = ofd ? OFD : POSIX;
     uint64_t owner = ofd ? (uint64_t)(unsigned long)f : (uint64_t)current->tgid;
@@ -166,13 +167,14 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
         struct lock *l = type == F_UNLCK ? 0 : conflict(f->inode, family, owner, type, start, end);
         if (!l) {
             fl->type = F_UNLCK;
-            return 0;
+        } else {
+            fl->type = (int16_t)l->type;
+            fl->whence = 0;
+            fl->start = (int64_t)l->start;
+            fl->len = l->end == INT64_MAX ? 0 : (int64_t)(l->end - l->start + 1);
+            fl->pid = l->family == POSIX ? pid_vnr(l->pid) : -1;
         }
-        fl->type = (int16_t)l->type;
-        fl->whence = 0;
-        fl->start = (int64_t)l->start;
-        fl->len = l->end == INT64_MAX ? 0 : (int64_t)(l->end - l->start + 1);
-        fl->pid = l->family == POSIX ? pid_vnr(l->pid) : -1;
+        memcpy((void *)arg, &fl0, sizeof fl0);
         return 0;
     }
     /* a read lock needs the file open for reading, a write lock for writing */

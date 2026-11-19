@@ -428,7 +428,9 @@ static long gen_pid_environ(struct inode *ip, char *buf, size_t n)
     uint64_t k = p->mm->env_end - p->mm->env_start;
     if (k > n)
         k = n;
-    long r = k ? uvm_access(p, p->mm->env_start, buf, k, 0, 1) : 0;
+    struct mm *m = mm_hold(p);
+    long r = k ? uvm_access(p, m, m->env_start, buf, k, 0, 1) : 0;
+    mm_drop(m);
     return r < 0 ? 0 : r;
 }
 
@@ -953,14 +955,17 @@ static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int w
     char *k = kmalloc(PAGE_SIZE);
     if (!k)
         return -ENOMEM;
+    /* held across the copies (they may sleep): q exiting, or exec'ing
+       (a set-uid program, perhaps), ends it (ticket 0023) */
+    struct mm *m = mm_hold(q);
     while ((uint64_t)done < n) {
         uint64_t chunk = n - (uint64_t)done < PAGE_SIZE ? n - (uint64_t)done : PAGE_SIZE;
         long r;
         if (write) {
             memcpy(k, (char *)buf + done, chunk);
-            r = uvm_access(q, off + (uint64_t)done, k, chunk, 1, 1);
+            r = uvm_access(q, m, off + (uint64_t)done, k, chunk, 1, 1);
         } else {
-            r = uvm_access(q, off + (uint64_t)done, k, chunk, 0, 1);
+            r = uvm_access(q, m, off + (uint64_t)done, k, chunk, 0, 1);
             if (r > 0)
                 memcpy((char *)buf + done, k, (size_t)r);
         }
@@ -970,6 +975,7 @@ static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int w
         if ((uint64_t)r < chunk)
             break;
     }
+    mm_drop(m);
     kfree(k);
     return done ? done : n ? -EIO : 0;
 }

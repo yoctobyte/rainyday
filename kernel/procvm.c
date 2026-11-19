@@ -46,6 +46,9 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
     uint64_t li = 0, loff = 0, ri = 0, roff = 0;
     long total = 0;
     char buf[512];
+    /* held across the copies to and from the caller (they may sleep): q
+       exiting or exec'ing meanwhile ends it (ticket 0023) */
+    struct mm *m = mm_hold(q);
     while (li < lcnt && ri < rcnt) {
         uint64_t lleft = l[li * 2 + 1] - loff, rleft = r[ri * 2 + 1] - roff;
         if (!lleft) {
@@ -62,24 +65,29 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
         if (n > sizeof buf)
             n = sizeof buf;
         uint64_t la = l[li * 2] + loff, ra = r[ri * 2] + roff;
-        if (!uvm_range_ok(current, la, n))
-            return total ? total : -EFAULT;
+        if (!uvm_range_ok(current, la, n)) {
+            total = total ? total : -EFAULT;
+            break;
+        }
         long got;
         if (write) {
             memcpy(buf, (const void *)(unsigned long)la, n);
-            got = uvm_access(q, ra, buf, n, 1, 0);
+            got = uvm_access(q, m, ra, buf, n, 1, 0);
         } else {
-            got = uvm_access(q, ra, buf, n, 0, 0);
+            got = uvm_access(q, m, ra, buf, n, 0, 0);
             if (got > 0)
                 memcpy((void *)(unsigned long)la, buf, (uint64_t)got);
         }
-        if (got <= 0)
-            return total ? total : -EFAULT;
+        if (got <= 0) {
+            total = total ? total : -EFAULT;
+            break;
+        }
         total += got;
         loff += (uint64_t)got;
         roff += (uint64_t)got;
         if ((uint64_t)got < n)
             break;
     }
+    mm_drop(m);
     return total;
 }

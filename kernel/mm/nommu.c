@@ -28,8 +28,10 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
 }
 
 /* a debugger's or /proc/<pid>/mem's access to t's memory: within its regions */
-long uvm_access(struct proc *t, uint64_t va, void *buf, uint64_t n, int write, int force)
+long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force)
 {
+    if (!m || t->mm != m)
+        return -EFAULT;
     struct vma *v = uvm_find(t, va);
     if (!v || (!force && !(v->prot & (write ? PROT_WRITE : PROT_READ))))
         return -EFAULT;

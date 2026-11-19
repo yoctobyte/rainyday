@@ -502,8 +502,15 @@ long event_name(struct file *f, char *buf, size_t n)
 
 /* ---- epoll ---- */
 
-long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *ev)
+long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
 {
+    /* copied in before the item is looked up: the read may sleep, and the
+       item be deleted meanwhile (ticket 0023) */
+    struct epoll_event_k ev0;
+    memset(&ev0, 0, sizeof ev0);
+    if (op != EPOLL_CTL_DEL && uev)
+        memcpy(&ev0, uev, sizeof ev0);
+    const struct epoll_event_k *ev = &ev0;
     struct file *ef = fd_get(epfd), *f = fd_get(fd);
     if (!ef || !f)
         return -EBADF;
@@ -591,7 +598,18 @@ long epoll_wait_k(int epfd, struct epoll_event_k *events, int max, int64_t timeo
     struct epoll *ep = ef->priv;
     uint64_t deadline = timeout > 0 ? ticks + (uint64_t)timeout : 0;
     for (;;) {
-        int got = epoll_ready(ep, events, max);
+        /* into the kernel first, then out: a write to the user may sleep,
+           and an item be deleted under a walk of the list (ticket 0023) */
+        int cap = 0;
+        for (struct epitem *it = ep->items; it && cap < max; it = it->next)
+            cap++;
+        struct epoll_event_k *k = kmalloc((uint64_t)(cap ? cap : 1) * sizeof *k);
+        if (!k)
+            return -ENOMEM;
+        int got = epoll_ready(ep, k, cap);
+        if (got)
+            memcpy(events, k, (uint64_t)got * sizeof *k);
+        kfree(k);
         if (got || timeout == 0 || (deadline && ticks >= deadline))
             return got;
         if (sleep_until(&poll_chan, deadline) < 0)

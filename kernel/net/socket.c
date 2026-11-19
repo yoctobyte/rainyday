@@ -188,17 +188,26 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
     }
     struct dgram *d = s->rq_head;
     uint64_t k = n < d->len ? n : d->len;
-    memcpy(buf, d->data, k);
     if (from)
         memcpy(from, d, sizeof *d);
     long r = (peek & MSG_TRUNC) ? (long)d->len : (long)k;
-    if (!(peek & 0x02)) {               /* not MSG_PEEK: it is taken */
-        s->rq_head = d->next;
-        if (!s->rq_head)
-            s->rq_tail = 0;
-        s->rq_count--;
-        kfree(d);
+    /* the copy to the user may sleep, and another reader take d meanwhile:
+       taken off first; a peek copies it (ticket 0023) */
+    if (peek & 0x02) {                  /* MSG_PEEK */
+        char *c = kmalloc(k ? k : 1);
+        if (!c)
+            return -ENOMEM;
+        memcpy(c, d->data, k);
+        memcpy(buf, c, k);
+        kfree(c);
+        return r;
     }
+    s->rq_head = d->next;
+    if (!s->rq_head)
+        s->rq_tail = 0;
+    s->rq_count--;
+    memcpy(buf, d->data, k);
+    kfree(d);
     return r;
 }
 

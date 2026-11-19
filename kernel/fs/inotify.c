@@ -295,15 +295,17 @@ long inotify_read(struct file *f, void *buf, uint64_t n)
     uint64_t got = 0;
     struct ievent *e;
     while ((e = in->head) && got + 16 + e->len <= n) {
-        int32_t hdr[4] = { e->wd, (int32_t)e->mask, (int32_t)e->cookie, (int32_t)e->len };
-        memcpy(b + got, hdr, 16);
-        memcpy(b + got + 16, e->name, e->len);
-        got += 16 + e->len;
+        /* off the queue before the copy: a write to the user may sleep,
+           and another reader take the queue's head meanwhile (ticket 0023) */
         in->head = e->next;
         if (!in->head)
             in->tail = 0;
         in->queued--;
         in->bytes -= 16 + e->len;
+        int32_t hdr[4] = { e->wd, (int32_t)e->mask, (int32_t)e->cookie, (int32_t)e->len };
+        memcpy(b + got, hdr, 16);
+        memcpy(b + got + 16, e->name, e->len);
+        got += 16 + e->len;
         kfree(e);
     }
     return (long)got;

@@ -114,19 +114,21 @@ long tun_read(struct file *f, void *buf, uint64_t n)
     }
     unsigned slot = t->head % TUN_QUEUE;
     size_t len = t->len[slot], pi = (t->flags & IFF_NO_PI) ? 0 : TUN_PI, k = len;
+    uint8_t *fr = t->frame[slot];
     if (pi + k > n)
         k = n > pi ? (size_t)n - pi : 0;        /* the rest of it is lost, as on Linux */
     if (pi) {
         if (n < pi)
             return -EINVAL;
-        const uint8_t *fr = t->frame[slot];
         uint16_t proto = (t->flags & IFF_TAP) ? (uint16_t)(fr[12] << 8 | fr[13]) : ETH_P_IP;
         uint8_t h[TUN_PI] = { pi + len > n ? 1 : 0, 0, (uint8_t)(proto >> 8), (uint8_t)proto };   /* (1: TUN_PKT_STRIP) */
+        t->head++;                      /* (taken before the copies: they may sleep) */
         memcpy(buf, h, TUN_PI);
+    } else {
+        t->head++;
     }
-    memcpy((uint8_t *)buf + pi, t->frame[slot], k);
-    kfree(t->frame[slot]);
-    t->head++;
+    memcpy((uint8_t *)buf + pi, fr, k);
+    kfree(fr);
     return (long)(pi + k);
 }
 

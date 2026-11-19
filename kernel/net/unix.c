@@ -393,9 +393,18 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
                 return -EINTR;
             continue;
         }
+        /* the user's bytes into the kernel first: the read may sleep, and
+           the peer close (its ring freed) or another sender fill it
+           meanwhile; then looked at again (ticket 0023) */
+        char tmp[512];
         uint64_t k = n - done < room ? n - done : room;
+        if (k > sizeof tmp)
+            k = sizeof tmp;
+        memcpy(tmp, buf + done, k);
+        if (s->peer != p || p->shut_rd || URING - (p->rtail - p->rhead) < k)
+            continue;
         for (uint64_t i = 0; i < k; i++)
-            p->ring[(p->rtail + i) % URING] = buf[done + i];
+            p->ring[(p->rtail + i) % URING] = tmp[i];
         p->rtail += k;
         done += k;
         poke(p);
@@ -465,28 +474,8 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
 {
     if (n > 65536)
         return -EMSGSIZE;
-    for (;;) {
-        if (!to) {
-            if (s->type == SOCK_DGRAM && !s->peer_gone)
-                return -ENOTCONN;
-            signal_send(current, SIGPIPE);
-            return -EPIPE;
-        }
-        if (to->shut_rd)
-            return s->type == SOCK_DGRAM ? -ECONNREFUSED : -EPIPE;
-        if (to->rq_count < UQ_MAX)
-            break;
-        if (nonblock)
-            return -EAGAIN;
-        uint64_t serial = to->serial;
-        int connected = to == s->peer;
-        if (sleep_on(to) < 0)
-            return -EINTR;
-        if (s->type != SOCK_DGRAM || connected)
-            to = s->peer;               /* it may have gone while we slept */
-        else if (!(to = still_open(to, serial)))
-            return -ECONNREFUSED;       /* (sendto's: closed meanwhile, as if never there) */
-    }
+    /* the datagram made first: the read of the user's bytes may sleep, and
+       the destination go meanwhile (ticket 0023) */
     struct dgram *d = kmalloc(sizeof *d + n);
     if (!d)
         return -ENOMEM;
@@ -495,8 +484,54 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
     d->sport = 0;
     d->len = (uint16_t)(n > 0xFFFF ? 0xFFFF : n);
     d->from = s;
-    d->rights = r;
+    uint64_t serial0 = to ? to->serial : 0;
+    int connected0 = to && to == s->peer;
     memcpy(d->data, buf, d->len);
+    long e = 0;
+    if (connected0)
+        to = s->peer;                   /* (as it is after the copy) */
+    else if (to && !(to = still_open(to, serial0)))
+        e = -ECONNREFUSED;              /* (gone during the copy) */
+    for (;;) {
+        if (e < 0)
+            break;
+        if (!to) {
+            if (s->type == SOCK_DGRAM && !s->peer_gone) {
+                e = -ENOTCONN;
+                break;
+            }
+            signal_send(current, SIGPIPE);
+            e = -EPIPE;
+            break;
+        }
+        if (to->shut_rd) {
+            e = s->type == SOCK_DGRAM ? -ECONNREFUSED : -EPIPE;
+            break;
+        }
+        if (to->rq_count < UQ_MAX)
+            break;
+        if (nonblock) {
+            e = -EAGAIN;
+            break;
+        }
+        uint64_t serial = to->serial;
+        int connected = to == s->peer;
+        if (sleep_on(to) < 0) {
+            e = -EINTR;
+            break;
+        }
+        if (s->type != SOCK_DGRAM || connected)
+            to = s->peer;               /* it may have gone while we slept */
+        else if (!(to = still_open(to, serial))) {
+            e = -ECONNREFUSED;          /* (sendto's: closed meanwhile, as if never there) */
+            break;
+        }
+    }
+    if (e < 0) {
+        kfree(d);
+        return e;
+    }
+    d->rights = r;
     if (to->rq_tail)
         to->rq_tail->next = d;
     else
@@ -520,19 +555,28 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     }
     struct dgram *d = s->rq_head;
     uint64_t k = n < d->len ? n : d->len;
-    memcpy(buf, d->data, k);
-    if (!peek) {
-        s->rq_head = d->next;
-        if (!s->rq_head)
-            s->rq_tail = 0;
-        s->rq_count--;
-        if (rp)
-            *rp = d->rights;
-        else
-            urights_free(d->rights);
-        kfree(d);
-        poke(s);
+    /* the copy to the user may sleep, and another reader take d meanwhile:
+       taken off first; a peek copies it (ticket 0023) */
+    if (peek) {
+        char *c = kmalloc(k ? k : 1);
+        if (!c)
+            return -ENOMEM;
+        memcpy(c, d->data, k);
+        memcpy(buf, c, k);
+        kfree(c);
+        return (long)k;
     }
+    s->rq_head = d->next;
+    if (!s->rq_head)
+        s->rq_tail = 0;
+    s->rq_count--;
+    poke(s);
+    memcpy(buf, d->data, k);
+    if (rp)
+        *rp = d->rights;
+    else
+        urights_free(d->rights);
+    kfree(d);
     return (long)k;
 }
 

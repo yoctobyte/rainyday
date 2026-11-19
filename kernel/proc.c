@@ -117,6 +117,25 @@ static void mm_set_exe(struct mm *m, struct inode *ip)
     m->exe = ip;
 }
 
+static void mm_put(struct mm *m);
+
+/* Another process's memory, held while a debugger or /proc/<pid>/mem
+   works on it across sleeps: it cannot be freed, so a process that exits
+   or execs meanwhile is noticed (its mm is no longer this one), never an
+   mm at the same address (ticket 0023). */
+struct mm *mm_hold(struct proc *p)
+{
+    struct mm *m = p->mm;
+    if (m)
+        m->refs++;
+    return m;
+}
+
+void mm_drop(struct mm *m)
+{
+    mm_put(m);
+}
+
 /* the caller is not running on m's page tables */
 static void mm_put(struct mm *m)
 {
@@ -1030,10 +1049,15 @@ long proc_wait4(int pid, unsigned long status_va, int options, unsigned long rus
         return -EFAULT;
     if (options & ~(WNOHANG | WUNTRACED | WCONTINUED | 0xE0000000))  /* __WALL and kin */
         return -EINVAL;
+    /* the rusage filled in here, copied out after: a write to the user
+       may sleep, and a sibling thread reap the same child meanwhile */
     struct waited w;
-    long r = do_wait(wait_id(pid), options | WEXITED, &w, rusage_va ? (void *)rusage_va : 0);
+    uint64_t ru[RUSAGE_SIZE / 8];
+    long r = do_wait(wait_id(pid), options | WEXITED, &w, rusage_va ? ru : 0);
     if (r < 0)
         return r;
+    if (w.pid && rusage_va)
+        memcpy((void *)rusage_va, ru, RUSAGE_SIZE);
     if (w.pid && status_va)
         *(int32_t *)status_va = w.status;
     return w.pid;
@@ -1072,9 +1096,12 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
     default:     return -EINVAL;
     }
     struct waited w;
-    long r = do_wait(pid, options | (nonblock ? WNOHANG : 0), &w, rusage_va ? (void *)rusage_va : 0);
+    uint64_t ru[RUSAGE_SIZE / 8];       /* (copied out after: as wait4's) */
+    long r = do_wait(pid, options | (nonblock ? WNOHANG : 0), &w, rusage_va ? ru : 0);
     if (r < 0)
         return r;
+    if (w.pid && rusage_va)
+        memcpy((void *)rusage_va, ru, RUSAGE_SIZE);
     if (nonblock && !w.pid && !(options & WNOHANG))
         return -EAGAIN;
     if (info_va) {
@@ -1259,8 +1286,14 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     if (flags & CLONE_VFORK) {
         /* the parent waits until the child has exec'd or exited */
         while (!p->vfork_done)
-            if (sleep_on(&p->vfork_done) < 0)
+            if (sleep_on(&p->vfork_done) < 0) {
+                /* a signal: the parent goes on (it may exit); the child,
+                   if still there, must not point at it (ticket 0023) */
+                struct proc *k = proc_find(pid);
+                if (k && k->vfork_parent == p)
+                    k->vfork_parent = 0;
                 break;
+            }
         if (event)
             ptrace_event(5, (uint64_t)vpid);    /* PTRACE_EVENT_VFORK_DONE */
     }
