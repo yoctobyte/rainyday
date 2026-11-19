@@ -858,7 +858,9 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
         if (f->off == 0) {
             name[0] = '.', name[1] = 0, ino = dir->ino, mode = S_IFDIR;
         } else if (f->off == 1) {
-            name[0] = name[1] = '.', name[2] = 0, ino = dir->parent->ino, mode = S_IFDIR;
+            /* (a mounted ext root has no parent here: its own, as on Linux) */
+            name[0] = name[1] = '.', name[2] = 0, mode = S_IFDIR;
+            ino = dir->parent ? dir->parent->ino : dir->ino;
         } else if (dir->dyn_list(dir, f->off - 2, name, sizeof name, &ino, &mode) < 0) {
             break;
         }
