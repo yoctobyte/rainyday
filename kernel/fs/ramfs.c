@@ -9,7 +9,6 @@
 #include "../cred.h"
 
 #define NAME_MAX 255
-#define SYMLINK_DEPTH 8
 
 static struct inode *root;            /* the first RAM filesystem: rootfs */
 static uint64_t next_ino = 1;
@@ -129,12 +128,63 @@ static int dir_add(struct inode *dir, const char *name, size_t len, struct inode
     return 0;
 }
 
+/* A lookup follows at most MAXSYMLINKS links in all (Linux's 40: ELOOP
+   past that, however they nest), and nests at most LINK_NEST deep: a link
+   met before the end of the path (or of another link's text) keeps what
+   was left of it to go on with. A link's text is copied (kmalloc'd): the
+   link may go while a disk is read. */
+#define MAXSYMLINKS 40
+#define LINK_NEST 8
+#define LINK_TEXT 4096
+
+struct linkwalk {
+    int count;                          /* links followed */
+    int depth;                          /* of saved */
+    char *text;                         /* the link text being walked (0: the caller's path) */
+    struct { char *text; const char *rest; } saved[LINK_NEST];
+};
+
+static void linkwalk_end(struct linkwalk *lw)
+{
+    kfree(lw->text);
+    while (lw->depth > 0)
+        kfree(lw->saved[--lw->depth].text);
+}
+
+/* the text of link next: a copy, or an error */
+static int link_text(struct inode *next, char **out)
+{
+    char *t = 0;
+    if (next->gen) {
+        if (!(t = kmalloc(LINK_TEXT)))
+            return -ENOMEM;
+        long g = next->gen(next, t, LINK_TEXT);
+        if (g < 0) {
+            kfree(t);
+            return (int)g;
+        }
+        t[LINK_TEXT - 1] = 0;
+    } else {
+        if (!next->link)
+            return -ENOENT;
+        if (!(t = kstrdup(next->link)))
+            return -ENOMEM;
+    }
+    if (!*t) {
+        kfree(t);
+        return -ENOENT;
+    }
+    *out = t;
+    return 0;
+}
+
 /* Walk path from cwd (or the root, if absolute). With want_parent, stop at
-   the last component: *out is its directory, *last and *last_len the name.
-   Mounts are crossed: into what is mounted on a directory, and by ".." from
-   a mount's root to its mount point. */
-static int walk(struct path cwd, const char *path, int want_parent, int depth,
-                struct path *out, const char **last, size_t *last_len)
+   the last component: *out is its directory, *last and *last_len the name
+   (always in path: a link is not followed there, and links met before it
+   end before it). Mounts are crossed: into what is mounted on a directory,
+   and by ".." from a mount's root to its mount point. */
+static int walk_links(struct path cwd, const char *path, int want_parent, struct linkwalk *lw,
+                      struct path *out, const char **last, size_t *last_len)
 {
     if (!*path)
         return -ENOENT;
@@ -146,6 +196,13 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
     for (;;) {
         while (*p == '/')
             p++;
+        if (!*p && lw->depth > 0) {     /* a link's text done: on with what followed it */
+            kfree(lw->text);
+            lw->depth--;
+            lw->text = lw->saved[lw->depth].text;
+            p = lw->saved[lw->depth].rest;
+            continue;
+        }
         if (!*p) {
             if (want_parent)
                 return -EISDIR;         /* "/" or "dir/" has no last name */
@@ -161,12 +218,13 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
         const char *rest = p;
         while (*rest == '/')
             rest++;
+        int final = !*rest && lw->depth == 0 && !lw->text;     /* the path's last name */
         if ((ip.ip->mode & S_IFMT) != S_IFDIR)
             return -ENOTDIR;
         int sr = may(ip.ip, 1);         /* search permission on each directory */
         if (sr < 0)
             return sr;
-        if (want_parent && !*rest) {
+        if (want_parent && final) {
             *out = ip;
             *last = name;
             *last_len = len;
@@ -200,29 +258,40 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
                 return -ENOENT;
             next = d->inode;
         }
-        if ((next->mode & S_IFMT) == S_IFLNK && (*rest || !want_parent)) {
+        if ((next->mode & S_IFMT) == S_IFLNK && (!final || !want_parent)) {
             /* follow: resolve the target relative to the directory holding it */
-            if (depth >= SYMLINK_DEPTH || (mount_flags(ip.mnt) & MNT_NOSYMFOLLOW))
+            if (++lw->count > MAXSYMLINKS || (mount_flags(ip.mnt) & MNT_NOSYMFOLLOW))
                 return -ELOOP;          /* (nosymfollow: none followed on that mount) */
+            int r = may_follow_link(ip.ip, next);
+            if (r < 0)
+                return r;
             if (next->magic) {
                 if (!(next = next->magic(next)))
                     return -ENOENT;
                 ip = fs_ipath(next);
                 continue;
             }
-            char gbuf[256];
-            const char *target = next->link;
-            if (next->gen) {
-                long g = next->gen(next, gbuf, sizeof gbuf);
-                if (g < 0)              /* (/proc/<pid>/cwd of one the caller may not trace) */
-                    return g == -ENOENT ? -ENOENT : -EACCES;
-                target = gbuf;
-            }
-            struct path to;
-            int r = walk(ip, target, 0, depth + 1, &to, 0, 0);
-            if (r < 0)
+            char *text = 0;
+            if ((r = link_text(next, &text)) < 0)
                 return r;
-            ip = to;
+            if (*rest) {                /* more after it: kept */
+                if (lw->depth >= LINK_NEST) {
+                    kfree(text);
+                    return -ELOOP;
+                }
+                lw->saved[lw->depth].text = lw->text;
+                lw->saved[lw->depth].rest = rest;
+                lw->depth++;
+            } else {
+                kfree(lw->text);        /* (it ended with this link) */
+            }
+            lw->text = text;
+            p = text;
+            if (*p == '/') {
+                ip = proot;
+                if (!ip.mnt)
+                    ip.mnt = mount_find(ip.ip);
+            }
             continue;
         }
         ip.ip = next;
@@ -230,12 +299,23 @@ static int walk(struct path cwd, const char *path, int want_parent, int depth,
     }
 }
 
+static int walk(struct path cwd, const char *path, int want_parent, struct path *out,
+                const char **last, size_t *last_len)
+{
+    struct linkwalk lw;
+    lw.count = lw.depth = 0;
+    lw.text = 0;
+    int r = walk_links(cwd, path, want_parent, &lw, out, last, last_len);
+    linkwalk_end(&lw);
+    return r;
+}
+
 /* the directory a path's last name is in; *mnt the mount it is seen through */
 static int walk_parent(struct path cwd, const char *path, struct inode **dir, const char **last,
                        size_t *last_len, struct mount **mnt)
 {
     struct path d;
-    int r = walk(cwd, path, 1, 0, &d, last, last_len);
+    int r = walk(cwd, path, 1, &d, last, last_len);
     if (r == 0) {
         *dir = d.ip;
         if (mnt)
@@ -252,7 +332,7 @@ static int writable(struct mount *m)
 
 int fs_lookup_path(struct path cwd, const char *path, struct path *out)
 {
-    int r = walk(cwd, path, 0, 0, out, 0, 0);
+    int r = walk(cwd, path, 0, out, 0, 0);
     if (r == 0 && !out->mnt)
         out->mnt = mount_find(out->ip);
     return r;
@@ -261,7 +341,7 @@ int fs_lookup_path(struct path cwd, const char *path, struct path *out)
 int fs_lookup(struct path cwd, const char *path, struct inode **out)
 {
     struct path p;
-    int r = walk(cwd, path, 0, 0, &p, 0, 0);
+    int r = walk(cwd, path, 0, &p, 0, 0);
     if (r == 0)
         *out = p.ip;
     return r;
@@ -314,8 +394,8 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
             owned(dir, *out, name, len);
         return r;
     }
-    if (dir->dyn_lookup)
-        return -EACCES;                 /* /proc */
+    if (dir->dyn_lookup || procfs_locked(dir))
+        return -EACCES;                 /* /proc: the kernel's alone */
     struct inode *ip = inode_new(mode, dir->dev);
     if (!ip)
         return -ENOMEM;
@@ -371,6 +451,8 @@ int fs_unlink(struct path cwd, const char *path)
         return r;
     if ((r = may_delete(dir, victim)) < 0)
         return r;
+    if (procfs_locked(dir))
+        return -EPERM;
     if (dir->ops) {
         if ((victim->mode & S_IFMT) == S_IFDIR)
             return -EISDIR;
@@ -625,17 +707,22 @@ uint64_t fs_resident(struct inode *ip)
     return n;
 }
 
+/* dir's absolute path, written from the end of buf back to its start:
+   the length with the 0, or -ERANGE (buf then holds ""). No depth limit
+   but the buffer's. */
 int fs_path(struct path dir, char *buf, size_t n)
 {
-    /* collect names from dir up to the root, then write them in order */
-    const char *names[64];
-    int depth = 0;
+    if (n == 0)
+        return -ERANGE;
+    buf[0] = 0;
     struct path proot = fs_root_path(), p = dir;
     if (!p.mnt)
         p.mnt = mount_find(p.ip);
-    while (depth < 64) {
-        if (same(p, proot))
-            break;
+    size_t pos = n - 1;
+    buf[pos] = 0;
+    for (int guard = 0; !same(p, proot); guard++) {
+        if (guard > 65536)
+            goto range;                 /* (a loop: never) */
         if (mount_up(&p))
             continue;                   /* a mounted root is named by its mount point */
         struct inode *ip = p.ip, *parent = ip->parent;
@@ -645,27 +732,24 @@ int fs_path(struct path dir, char *buf, size_t n)
         for (struct dentry *d = parent->children; d; d = d->next)
             if (d->inode == ip)
                 name = d->name;
-        names[depth++] = name;
+        size_t len = strlen(name);
+        if (len + 1 > pos)
+            goto range;
+        pos -= len;
+        memcpy(buf + pos, name, len);
+        buf[--pos] = '/';
         p.ip = parent;
     }
-    size_t pos = 0;
-    if (depth == 0) {
+    if (pos == n - 1) {                 /* the root */
         if (n < 2)
-            return -ERANGE;
-        buf[0] = '/';
-        buf[1] = 0;
-        return 2;
+            goto range;
+        buf[--pos] = '/';
     }
-    for (int i = depth - 1; i >= 0; i--) {
-        size_t len = strlen(names[i]);
-        if (pos + 1 + len + 1 > n)
-            return -ERANGE;
-        buf[pos++] = '/';
-        memcpy(buf + pos, names[i], len);
-        pos += len;
-    }
-    buf[pos++] = 0;
-    return (int)pos;
+    memmove(buf, buf + pos, n - pos);
+    return (int)(n - pos);
+range:
+    buf[0] = 0;
+    return -ERANGE;
 }
 
 /* ip's path in its own filesystem, from that filesystem's root (mountinfo's
@@ -718,7 +802,7 @@ int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out)
     struct path dir;
     const char *name;
     size_t len;
-    int r = walk(cwd, path, 1, 0, &dir, &name, &len);
+    int r = walk(cwd, path, 1, &dir, &name, &len);
     if (r == -EISDIR || (r == 0 && ((len == 1 && name[0] == '.') ||
                                     (len == 2 && name[0] == '.' && name[1] == '.'))))
         return fs_lookup_path(cwd, path, out);
@@ -793,6 +877,8 @@ int fs_rmdir(struct path cwd, const char *path)
         return r;
     if ((r = may_delete(dir, victim)) < 0)
         return r;
+    if (procfs_locked(dir))
+        return -EPERM;
     if (dir->ops) {
         struct inode *ip = victim;
         if ((ip->mode & S_IFMT) != S_IFDIR)
@@ -845,8 +931,10 @@ int fs_link(struct path odir, const char *oldpath, struct path ndir, const char 
         return -EEXIST;
     if (dir->sb != ip->sb || dir->dev != ip->dev || (old.mnt && m && old.mnt != m))
         return -EXDEV;                  /* (another mount: even of the same filesystem) */
-    if ((r = writable(m)) < 0 || (r = may(dir, 3)) < 0)
+    if ((r = writable(m)) < 0 || (r = may(dir, 3)) < 0 || (r = may_hardlink(ip)) < 0)
         return r;
+    if (procfs_locked(dir))
+        return -EPERM;
     if (dir->ops)
         r = dir->ops->link(dir, name, len, ip);
     else if ((r = dir_add(dir, name, len, ip)) == 0)
@@ -944,6 +1032,8 @@ static int do_rename(struct path obase, const char *oldpath, struct path nbase, 
         /* a directory moving to another parent rewrites its ".." */
         if ((src->mode & S_IFMT) == S_IFDIR && odir != ndir && (r = may(src, 2)) < 0)
             return r;
+        if (procfs_locked(odir))
+            return -EPERM;
     }
     if (odir->ops) {
         struct inode *ip, *t;

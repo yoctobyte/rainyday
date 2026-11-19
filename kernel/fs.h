@@ -447,6 +447,7 @@ void procfs_add(struct proc *p);
 void procfs_owner(struct proc *p);              /* after its effective ids changed */
 int procfs_open(struct file *f);                /* /proc/<pid>/mem checked, and bound to its memory */
 long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
+int procfs_locked(struct inode *ip);    /* in /proc, and not the kernel changing it */
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
 
 /* advisory locks (fs/lock.c) */
