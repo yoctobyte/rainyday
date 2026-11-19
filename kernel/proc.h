@@ -548,7 +548,8 @@ void siginfo_user(struct ksiginfo *k, int code);   /* code, and the caller's pid
 void siginfo_out(int sig, const struct ksiginfo *k, void *out);  /* a 128-byte siginfo_t */
 int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info);  /* the lowest; 0: none */
 int signal_send_group(int pgid, int sig);
-long signal_kill_group(int pgid, int sig);      /* a user's: each member checked */
+struct ksiginfo;
+long signal_kill_group(int pgid, int sig, const struct ksiginfo *info); /* a user's: each member checked */
 int signal_pending(struct proc *p);
 int signal_wanted(struct proc *p, int sig);   /* not ignored, not blocked */     /* an unblocked signal waits */
 void signal_deliver(struct trapframe *tf);   /* on the way back to user mode */

@@ -1251,6 +1251,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     c->ngroups = p->ngroups;
     memcpy(c->groups, p->groups, sizeof c->groups);
     cred_fork(c, p);
+    c->dumpable = p->dumpable;
     procfs_owner(c);                    /* (made above, before it had ids: its /proc is its own) */
     seccomp_fork(c, p);
     c->pdeathsig = 0;

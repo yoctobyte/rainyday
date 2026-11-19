@@ -235,10 +235,12 @@ static int eeprom(struct card *c, int addr, uint16_t *out)
     return -1;
 }
 
-/* igb: frames the card has written back, the descriptors armed again */
+/* igb: frames the card has written back, the descriptors armed again;
+   at most a ring's worth per interrupt (a card that keeps setting DD would
+   keep the handler here forever: the rest waits for the next one) */
 static void rx_frames_adv(struct card *c)
 {
-    for (;;) {
+    for (int budget = NRX; budget > 0; budget--) {
         struct rx_adv *a = (struct rx_adv *)&c->rx[c->rx_next];
         uint32_t se = a->status_error;
         if (!(se & DD))
@@ -262,8 +264,8 @@ static void rx_frames(struct card *c)
         rx_frames_adv(c);
         return;
     }
-    while (c->rx[c->rx_next].status & DD) {
-        struct rx_desc *d = &c->rx[c->rx_next];
+    for (int budget = NRX; budget > 0 && (c->rx[c->rx_next].status & DD); budget--) {
+        struct rx_desc *d = &c->rx[c->rx_next];   /* (a ring's worth at most, as igb's) */
         uint16_t len = d->length;
         if ((d->status & 0x02) && !d->errors && len && len <= BUFSZ)   /* (EOP: a whole frame) */
             net_rx(c->dev, rxb(c, c->rx_next), len);

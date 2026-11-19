@@ -1,5 +1,5 @@
-/* Rainyday x86-64: the stack protector's canary (ticket 0030). The gcc
- * build compiles the kernel with -fstack-protector-strong and gcc's global
+/* Rainyday x86-64: the stack protector's canary (ticket 0030). Both
+ * builds (gcc; pxx from latest-4fb6638f1f) compile the kernel with -fstack-protector-strong and gcc's global
  * guard (there is no per-CPU %fs to keep it in): a function with a local
  * array keeps a copy of __stack_chk_guard below its return address and
  * calls __stack_chk_fail if it changed on the way out. So an overflow of
@@ -7,8 +7,7 @@
  * say. boot.S sets the guard before kmain, from the CPU's random source
  * and the time stamp counter: before it, nothing that could return has a
  * frame open. This file itself is built without the protector (arch.mk):
- * its own frame is open while the guard changes. pxx has no stack
- * protector yet; there the guard is set and never read. */
+ * its own frame is open while the guard changes. */
 #include <stdint.h>
 #include "../../panic.h"
 

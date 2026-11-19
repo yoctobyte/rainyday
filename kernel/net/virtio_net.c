@@ -60,9 +60,10 @@ static void net_irq(void)
 {
     if (!vio.msix)
         vio_isr(&vio);                  /* reading acknowledges */
-    /* received frames */
+    /* received frames: a queue's worth at most per interrupt (a device that
+       keeps moving its used index would keep the handler here forever) */
     int posted = 0;
-    for (;;) {
+    for (uint32_t budget = rxq.size; budget > 0; budget--) {
         uint16_t used_idx = *(volatile uint16_t *)(rxq.used + 2);
         if (rxq.last_used == used_idx)
             break;

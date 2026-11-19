@@ -62,6 +62,7 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
         if (a2 > 1)
             return -EINVAL;
         p->dumpable = (int)a2;
+        procfs_owner(p);                /* (root's while not dumpable) */
         return 0;
     case PR_SET_NAME: {
         char name[16];

@@ -216,6 +216,7 @@ static void fs_follow(struct proc *p)
             p->dumpable = 0; \
         p->fsuid = p->euid; \
         cap_fix_setuid(p, o_r, o_e, o_s, o_fs); \
+        procfs_owner(p); \
     } while (0)
 
 /* an id a non-root caller may switch to: one of its real, effective, saved */
@@ -342,6 +343,7 @@ long sys_setfsuid(uint32_t id)
                 p->cap_eff |= p->cap_perm & CAP_FS_MASK;
         }
         (void)o_r, (void)o_e, (void)o_s;
+        procfs_owner(p);
     }
     return old;
 }
@@ -354,6 +356,7 @@ long sys_setfsgid(uint32_t id)
         if (id != p->fsgid)
             p->dumpable = 0;
         p->fsgid = id;
+        procfs_owner(p);
     }
     return old;
 }

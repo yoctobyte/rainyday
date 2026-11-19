@@ -1171,7 +1171,7 @@ static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
         uint64_t pa = uvm_lookup(q, va), e = 0;
         if (pa) {
             pa = PAGE_ROUND_DOWN(pa);
-            e = 1ULL << 63 | (frame_refs(pa) == 1 ? 1ULL << 56 : 0) | (pfns ? pa / PAGE_SIZE : 0);
+            e = 1ULL << 63 | (frame_refs(pa) - frame_pins(pa) == 1 ? 1ULL << 56 : 0) | (pfns ? pa / PAGE_SIZE : 0);
         }
         out[done] = e;
     }
@@ -1189,23 +1189,27 @@ void procfs_add(struct proc *p)
 }
 
 /* /proc/<pid> and what is in it belong to the process's effective ids */
+/* /proc/<pid>'s owner: the process's effective ids, or root's while it is
+   not dumpable (a setuid program, ids changed, PR_SET_DUMPABLE 0), as
+   Linux's task_dump_owner: its files are then not its old user's to open */
 void procfs_owner(struct proc *p)
 {
     char path[48];
     struct inode *dir, *ip;
     ksnprintf(path, sizeof path, "%d", proc_leader(p)->pid);
+    uint32_t uid = p->dumpable ? p->euid : 0, gid = p->dumpable ? p->egid : 0;
     cred_kernel(1);
     if (fs_lookup(fs_ipath(mount_procroot()), path, &dir) == 0) {
-        dir->uid = p->euid;
-        dir->gid = p->egid;
+        dir->uid = uid;
+        dir->gid = gid;
         for (struct dentry *d = dir->children; d; d = d->next) {
-            d->inode->uid = p->euid;
-            d->inode->gid = p->egid;
+            d->inode->uid = uid;
+            d->inode->gid = gid;
         }
         if (fs_lookup(fs_ipath(dir), "fd", &ip) == 0)
-            ip->uid = p->euid, ip->gid = p->egid;
+            ip->uid = uid, ip->gid = gid;
         if (fs_lookup(fs_ipath(dir), "ns", &ip) == 0)
-            ip->uid = p->euid, ip->gid = p->egid;
+            ip->uid = uid, ip->gid = gid;
     }
     cred_kernel(0);
 }

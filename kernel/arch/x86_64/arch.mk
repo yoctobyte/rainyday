@@ -21,7 +21,10 @@ else
 # headers (stdint.h, stddef.h, stdarg.h); --link with it supplies no _start.
 # The kernel must not touch SSE registers (user state lives there) and lives
 # in the top 2 GiB (-mcmodel=kernel); pxx's equivalents are still to come.
-COMPILE  = $(PXX) --emit-obj --freestanding $(INCLUDES) $< $@
+# the stack protector as gcc's (pxx latest-4fb6638f1f and later; canary.c)
+SSPFLAGS := -fstack-protector-strong -mstack-protector-guard=global
+$(BUILD)/arch/x86_64/canary.o: SSPFLAGS := -fno-stack-protector
+COMPILE  = $(PXX) --emit-obj --freestanding $(SSPFLAGS) $(INCLUDES) $< $@
 LINK     = $(PXX) --link --freestanding --image-base=0xFFFFFFFF80100000 --load-offset=0xFFFFFFFF80000000 \
            -e start32 -o $@ $(OBJS)
 endif

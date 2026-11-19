@@ -202,8 +202,8 @@ int signal_send_group(int pgid, int sig)
 /* a user's signal to process group pgid (global): to the members the
    caller may signal, as kill(-pgid) sends; 0 if any was, else -EPERM, or
    -ESRCH if the group is empty (pidfd_send_signal's
-   PIDFD_SIGNAL_PROCESS_GROUP) */
-long signal_kill_group(int pgid, int sig)
+   PIDFD_SIGNAL_PROCESS_GROUP, with its siginfo; 0: kill's) */
+long signal_kill_group(int pgid, int sig, const struct ksiginfo *info)
 {
     int found = 0, sent = 0;
     for (int i = 0; i < NPROC; i++) {
@@ -215,7 +215,10 @@ long signal_kill_group(int pgid, int sig)
             continue;
         sent = 1;
         struct ksiginfo k;
-        siginfo_user(&k, SI_USER);
+        if (info)
+            k = *info;                  /* (pidfd_send_signal's, checked by it) */
+        else
+            siginfo_user(&k, SI_USER);
         if (sig && !signal_init_drops(q, sig))
             signal_send_process_info(q, sig, &k);
     }

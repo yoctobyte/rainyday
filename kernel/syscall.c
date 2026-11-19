@@ -758,10 +758,15 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
         return -EFAULT;
     struct linux_stat st;
     struct inode *ip = 0;
+    uint64_t anon_ino = 0;              /* a pipe's or socket's number, as fstat gives */
     if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
         struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
+        if (!f->inode && f->kind == FILE_PIPE)
+            anon_ino = pipe_id(f->pipe);
+        else if (!f->inode && f->kind == FILE_SOCKET)
+            anon_ino = f->sock->id;
         if (f->kind == FILE_CONSOLE || f->kind == FILE_PTM)
             console_inode.rdev = f->kind == FILE_PTM ? DEV_PTMX : f->tty->rdev;
         ip = f->inode ? f->inode :
@@ -779,6 +784,8 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
             return r;
     }
     fill_stat(ip, &st);
+    if (anon_ino)
+        st.ino = anon_ino;
     uint8_t b[256];
     memset(b, 0, 256);
     *(uint32_t *)(b + 0) = 0x7FF;                    /* STATX_BASIC_STATS */
@@ -2248,9 +2255,6 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
         thread = 1;
     else if (flags & 2)                 /* PIDFD_SIGNAL_THREAD_GROUP */
         thread = 0;
-    if (flags & 4) {                    /* PIDFD_SIGNAL_PROCESS_GROUP */
-        return signal_kill_group(t->pgid, sig);    /* (each member checked, as kill(-pgid)) */
-    }
     struct ksiginfo k;
     if (uinfo) {
         if (u[0] != sig)
@@ -2265,6 +2269,8 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
     } else {
         siginfo_user(&k, thread ? SI_TKILL : SI_USER);  /* (as Linux: a thread's is tkill's) */
     }
+    if (flags & 4)                      /* PIDFD_SIGNAL_PROCESS_GROUP: its siginfo, to each */
+        return signal_kill_group(t->pgid, sig, &k); /* (each member checked, as kill(-pgid)) */
     if (!may_signal(t, sig))
         return -EPERM;
     if (!sig)
