@@ -10,7 +10,10 @@
 #include "kmalloc.h"
 #include "uaccess.h"
 
-/* another thread group, with the same ids throughout, or the capability */
+/* another thread group, with the same ids throughout, dumpable (not a
+   set-id program, nor one that changed its ids since), and no capability
+   the caller lacks; or CAP_SYS_PTRACE. As Linux's __ptrace_may_access and
+   cap_ptrace_access_check, with the real ids. */
 int ptrace_may_attach(struct proc *q)
 {
     struct proc *me = current;
@@ -18,8 +21,14 @@ int ptrace_may_attach(struct proc *q)
         return 0;
     if (capable(CAP_SYS_PTRACE))
         return 1;
-    return q->uid == me->uid && q->euid == me->uid && q->suid == me->uid &&
-           q->gid == me->gid && q->egid == me->gid && q->sgid == me->gid;
+    struct proc *l = proc_leader(q);
+    if (!(q->uid == me->uid && q->euid == me->uid && q->suid == me->uid &&
+          q->gid == me->gid && q->egid == me->gid && q->sgid == me->gid))
+        return 0;
+    for (int i = 0; i < NPROC; i++)     /* (a process's: any of its threads may have set it) */
+        if (procs[i].state != P_UNUSED && procs[i].tgid == q->tgid && !procs[i].dumpable)
+            return 0;
+    return (q->cap_perm & ~me->cap_perm) == 0 && (l->cap_perm & ~me->cap_perm) == 0;
 }
 
 int ptrace_may_access(struct proc *q)

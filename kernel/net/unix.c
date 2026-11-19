@@ -30,9 +30,9 @@ long unix_proc(char *buf, size_t n)
     for (struct socket *s = unix_socks; s && len < (long)n; s = s->unext) {
         int type = s->type == 2 ? 2 : s->type == 5 ? 5 : 1;     /* DGRAM, SEQPACKET, STREAM */
         int st = s->listening ? 1 : s->peer ? 3 : 1;           /* unconnected, connected */
+        /* (Num: no address, as Linux's %pK without CAP_SYSLOG; Inode: its id) */
         len += ksnprintf(buf + len, n - (size_t)len, "%016llx: %08X %08X %08X %04X %02X %5llu",
-                         (uint64_t)(uintptr_t)s, 2, 0, s->listening ? 0x10000 : 0, type, st,
-                         (uint64_t)(uintptr_t)s & 0xFFFFFF);
+                         0ULL, 2, 0, s->listening ? 0x10000 : 0, type, st, s->id);
         if (s->unamelen && len < (long)n) {
             char name[110];
             uint32_t k = s->unamelen < 109 ? s->unamelen : 109;
@@ -64,6 +64,7 @@ struct socket *unix_new(int type)
     struct socket *s = kzalloc(sizeof *s);
     if (!s)
         return 0;
+    s->id = anon_ino_next();
     s->domain = AF_UNIX;
     s->type = type;
     if (type == SOCK_STREAM) {

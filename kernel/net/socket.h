@@ -52,6 +52,7 @@ struct tcb;
 struct inode;
 
 struct socket {
+    uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     int domain;                 /* AF_INET or AF_UNIX */
     int type, proto;
     uint32_t lip, rip;          /* host order; lip 0: any */

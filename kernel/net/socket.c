@@ -28,6 +28,7 @@ struct socket *sock_new(int type, int proto)
     struct socket *s = kzalloc(sizeof *s);
     if (!s)
         return 0;
+    s->id = anon_ino_next();
     s->domain = AF_INET;
     s->type = type;
     s->proto = proto;
@@ -297,7 +298,7 @@ long net_proc_sockets(char *buf, size_t n, int proto)
                          "%4d: %08X:%04X %08X:%04X %02X %08X:%08X 00:00000000 00000000 "
                          "%5d        0 %llu 1 0000000000000000\n",
                          sl++, htonl(lip), lport, htonl(rip), rport, st, 0,
-                         s->rq_count, 0, (uint64_t)(uintptr_t)s & 0xFFFFFF);
+                         s->rq_count, 0, s->id);
     }
     return len < (long)n ? len : (long)n;
 }
