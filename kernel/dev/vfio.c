@@ -12,7 +12,8 @@
                              MSI and MSI-X delivered to eventfds
                              (VFIO_DEVICE_SET_IRQS); VFIO_DEVICE_RESET
 
-   With an IOMMU (iommu.h) the groups are /dev/vfio/N and a container is
+   With an IOMMU (iommu.h) the groups are /dev/vfio/N (N: its isolation
+   group, dev/pci.c, as /sys/kernel/iommu_groups) and a container is
    Linux's type1: a domain of its own, VFIO_IOMMU_MAP_DMA mapping the
    owner's pages (held while mapped) at the addresses it chooses; a gated
    device reaches nothing else, and nothing at all before it is owned.
@@ -125,10 +126,18 @@ static int mmu;                         /* an IOMMU confines the devices (type1)
    device raises any vector it likes (an MSI-X entry, or a DMA write to the
    interrupt window), so its driver must be trusted: CAP_SYS_RAWIO, as
    without an IOMMU (Linux: allow_unsafe_interrupts=0). The design, every
-   state explored: docs/assurance/gate-model.py. */
-static int isolated(void)
+   state explored: docs/assurance/gate-model.py. The device must also be
+   alone in its isolation group (dev/pci.c, ticket 0036): one behind a
+   bridge that aliases it, or one that can reach its peers without ACS,
+   is as unconfined as without an IOMMU. */
+static int alone(const struct gate *g)
 {
-    return mmu && iommu_irq_remapped();
+    return pci_group_size(pci_group(&g->pci)) == 1;
+}
+
+static int isolated(const struct gate *g)
+{
+    return mmu && iommu_irq_remapped() && alone(g);
 }
 
 int vfio_noiommu_param(const char *s)
@@ -345,7 +354,8 @@ static void gate_add(const struct pci_dev *dp)
         quiesce(g);
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
         kprintf("rainyday: vfio: %s (%04x:%04x) kept for a userland driver%s\n", g->name, d.vendor, d.device,
-                isolated() ? "; the IOMMU confines its DMA and interrupts" :
+                isolated(g) ? "; the IOMMU confines its DMA and interrupts" :
+                mmu && !alone(g) ? "; its isolation group holds other devices: trusted users only (CAP_SYS_RAWIO)" :
                 mmu ? "; the IOMMU confines its DMA, not its interrupts (no remapping): trusted users only (CAP_SYS_RAWIO)" :
                 noiommu_ok ? "; no IOMMU: trusted users only (CAP_SYS_RAWIO), its DMA reaches all memory"
                            : "; no IOMMU and vfio.enable_unsafe_noiommu_mode=0: refused");
@@ -362,7 +372,8 @@ void vfio_init(void)
 }
 
 /* /dev/vfio and /dev/vfio/vfio (once), and gate i's group: /dev/vfio/N,
-   or noiommu-N */
+   N its isolation group as in /sys/kernel/iommu_groups (a second gated
+   device in one group, trusted users only: N-i), or noiommu-i */
 static void make_node(int i)
 {
     struct inode *ip, *dev = mount_devroot();
@@ -372,11 +383,16 @@ static void make_node(int i)
     }
     if (!mmu && !noiommu_ok)
         return;
-    char path[32] = "vfio/noiommu-";
-    int at = mmu ? 5 : 13;
-    path[at] = (char)('0' + i);
-    path[at + 1] = 0;
-    fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i));
+    char path[32];
+    int grp = pci_group(&gates[i].pci);
+    if (!mmu)
+        ksnprintf(path, sizeof path, "vfio/noiommu-%d", i);
+    else
+        ksnprintf(path, sizeof path, "vfio/%d", grp >= 0 ? grp : i);
+    if (fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i)) == -EEXIST) {
+        ksnprintf(path, sizeof path, "vfio/%d-%d", grp, i);
+        fs_mknod(fs_ipath(dev), path, S_IFCHR | 0600, DEV(VFIO_GROUP_MAJOR, i));
+    }
 }
 
 void vfio_make_nodes(void)
@@ -395,6 +411,7 @@ int vfio_bind(const struct pci_dev *d)
     if (ngates == NGATE)
         return -ENOSPC;
     gate_add(d);
+    iommu_detach(d);                    /* its DMA blocked until owned, as a device kept at boot */
     pci_claim(d, "vfio-pci");
     make_node(ngates - 1);
     return 0;
@@ -965,9 +982,9 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
     int n = (int)(rdev & 0xFF);
     if (n >= ngates || (!mmu && !noiommu_ok))
         return -ENODEV;
-    if (!isolated() && !capable(CAP_SYS_RAWIO))  /* a trusted driver user only (0033) */
-        return -EPERM;
     struct gate *g = &gates[n];
+    if (!isolated(g) && !capable(CAP_SYS_RAWIO))  /* a trusted driver user only (0033, 0036) */
+        return -EPERM;
     if (g->group_open)
         return -EBUSY;
     if (!(f = file_new(FILE_VFIO_GROUP, flags)))

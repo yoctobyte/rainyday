@@ -1,7 +1,9 @@
-/* confine: a driver process giving up root once it holds its device: the
-   user's ids, no new privileges, and a seccomp filter that lets through
-   only the system calls it names (anything else fails with EPERM; another
-   architecture's calls kill it). */
+/* confine: a driver process giving up root once it holds its device: an
+   empty root in a mount namespace of its own, the user's ids, no new
+   privileges, and a seccomp filter that lets through only the system
+   calls it names (anything else fails with EPERM; another architecture's
+   calls kill it; tgkill, when named, reaches only its own threads, so
+   instances of a driver sharing a user cannot signal each other). */
 #ifndef CONFINE_H
 #define CONFINE_H
 
@@ -14,9 +16,14 @@ int confine_user_ids(const char *user, uid_t *uid, gid_t *gid);
    of the process's threads; -1 and errno set if it could not be installed */
 int confine_syscalls(const int *allowed, int n);
 
-/* both, in order: become user (no supplementary groups), no new
-   privileges, then the filter; -1 with a message on stderr (prefixed
-   with who) on failure */
+/* the calling thread's root and working directory: an empty read-only
+   tmpfs, in a mount namespace of its own (needs root); -1 and errno set */
+int confine_empty_root(void);
+
+/* all, in order: the empty root, become user (no supplementary groups),
+   no new privileges, then the filter; -1 with a message on stderr
+   (prefixed with who) on failure. Everything the driver needs from the
+   filesystem is opened before. */
 int confine_become(const char *who, const char *user, const int *allowed, int n);
 
 #endif

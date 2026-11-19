@@ -64,10 +64,25 @@ most of its devices, a microkernel's arrangement.
    program that already works with those (a desktop, `ip`, `mount`) works
    unchanged.
 3. **Walls around it.** Each driver runs as its own user (per class to
-   start: `drv-usb`, `drv-snd`), able to open only its device's gate and
+   start: `drv-usb`, `drv-net`), able to open only its device's gate and
    the interface it feeds, in its own mount namespace, under seccomp. A
    crash is a process exiting; the gate resets the device and it can be
-   restarted.
+   restarted. Concretely (`drivers/lib/confine.c`, ticket 0037), once a
+   driver holds its device and the handles it will need, it gives up
+   root in this order: a mount namespace of its own with an empty,
+   read-only root (nothing to open: `/etc`, `/dev/vfio`, other groups
+   are not there); the user's ids, no supplementary groups; no new
+   privileges; a seccomp filter of the calls it makes, listed in each
+   driver's header (anything else is EPERM: no `open`, `kill`, `ptrace`,
+   `mremap`, `execve`, `socket`). Instances of one driver share the
+   class's user; the filter lets `tgkill` reach only the driver's own
+   threads, so they cannot signal one another. `tools/vfiotest.sh LIB=1`
+   runs `drivers/lib/confine_test.c`: a confined driver holding a gated
+   device fails to open a file, signal a sibling, `mremap` its BAR or
+   `ptrace`. A rump kernel's threads, started before the driver
+   confines itself, keep the old root (a root is per thread once a
+   namespace is unshared, as on Linux); the filter, on every thread, is
+   their wall.
 
 ## The IOMMU, and honesty about trust
 
@@ -83,6 +98,27 @@ it. So:
 
 Some trust is inherent, IOMMU or not: a keyboard driver can type
 anything, a disk driver sees the disk.
+
+`CAP_SYS_RAWIO` is checked when the group (`/dev/vfio/N`) is opened, as
+Linux checks it, and not again: a trusted driver that opened its group as
+root keeps it after it gives up root and the capability. That is the
+point (the device is opened, then the walls go up), and it means a
+driver started trusted stays trusted for that device: confining it is
+about the code, not about what the device may reach.
+
+The IOMMU tells devices apart only as finely as the bus lets it, so the
+gate works in Linux's isolation groups (ticket 0036;
+`/sys/kernel/iommu_groups/N/devices`, each PCI function's `iommu_group`,
+`/dev/vfio/N` named by group): everything behind a conventional PCI or a
+PCIe-to-PCI bridge (which puts its own requester ID on their DMA) is one
+group; so is everything below a port without ACS on the way to the root
+(peer-to-peer requests that never reach the IOMMU), and the functions of
+a multifunction device without ACS. The kernel turns ACS on where a port
+offers it. A gated device that is not alone in its group (with a bridge,
+a kernel-driven device, another gated one) is treated as if there were
+no IOMMU: trusted driver users only. Linux's per-chipset quirks (ACS
+that some chipsets have without saying so, DMA aliases of some
+controllers) are not modelled: without them groups only come out bigger.
 
 ## Why it is worth doing
 

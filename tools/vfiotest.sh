@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Rainyday device-gate check: an NVMe disk kept for the gate (vfio-pci.ids=
 # 1b36:0010), driven from user space by user/vfiotest (and, with LIB=1,
-# by drivers/build/vfiodev_test through the drivers' library too).
+# by drivers/build/vfiodev_test through the drivers' library too, and
+# drivers/build/confine_test: a driver under the real confinement, ticket 0037).
 #   tools/vfiotest.sh KERNEL.elf [BUSYBOX]
 #   IOMMU=1    q35 with an Intel IOMMU (type1; without: no-IOMMU mode)
 #   IOMMU=ir   the same with interrupt remapping (a forged interrupt refused)
@@ -23,8 +24,10 @@ printf '#!/bin/ash\ncd /\n/bin/vfiotest %s\n' "${ARGS:-}" > "$work/run.sh"
 if [[ -n ${LIB:-} ]]; then
   t=$here/../drivers/${DRIVERS:-build}/vfiodev_test
   [[ -x $t ]] || { echo "vfiotest: make -C drivers first"; exit 1; }
-  extra+=("bin/vfiodev_test=$t")
-  printf '/bin/vfiodev_test\n' >> "$work/run.sh"
+  c=$here/../drivers/${DRIVERS:-build}/confine_test
+  [[ -x $c ]] || { echo "vfiotest: make -C drivers first (no confine_test)"; exit 1; }
+  extra+=("bin/vfiodev_test=$t" "bin/confine_test=$c")
+  printf '/bin/vfiodev_test\n/bin/confine_test\n' >> "$work/run.sh"
 fi
 printf 'echo VFIO-DONE\n' >> "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "${extra[@]}" >/dev/null
@@ -36,12 +39,12 @@ timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kerne
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device nvme,drive=g,serial=gate1 \
   -append "vfio-pci.ids=1b36:0010 vfio.check_bar=1000000,fee00000,bar,b0000000,e0000000 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
-grep -aE 'vfio|iommu|refused|VFIO-DONE|panic|trap' "$work/console"
-want=1; [[ -n ${LIB:-} ]] && want=2
+grep -aE 'vfio|iommu|refused|confine|VFIO-DONE|panic|trap' "$work/console"
+want=1; [[ -n ${LIB:-} ]] && want=3
 ecam=allowed; [[ -n ${IOMMU:-} ]] && ecam=refused        # (q35's ECAM at 0xb0000000; i440fx has none)
 place=$(grep -aoE 'check_bar 0x[0-9a-f]+: [a-z]+' "$work/console" | awk '{print $3}' | tr '\n' ' ')
 if [[ $place != "refused refused refused $ecam allowed " ]]; then
   echo "vfiotest: FAIL BAR placement: $place (want refused refused refused $ecam allowed)"; exit 1
 fi
-ok=$(grep -acE '^(vfiotest|vfiodev_test): ok' "$work/console")
+ok=$(grep -acE '^(vfiotest|vfiodev_test|confine_test): ok' "$work/console")
 if [[ $ok == "$want" ]]; then echo "vfiotest: PASS"; else echo "vfiotest: FAIL ($ok/$want ok)"; exit 1; fi
