@@ -5,7 +5,9 @@
    heap was dropped), mremap with an old_size that wraps (it slipped past
    the region check), munmap, mprotect, madvise, mincore, msync, mlock
    with wrapping lengths, MAP_FIXED across the end of the user half.
-   MAP_FIXED_NOREPLACE: EEXIST on a region, fine in a gap.
+   MAP_FIXED_NOREPLACE: EEXIST on a region, fine in a gap; it, msync and
+   mincore over a 16 TiB PROT_NONE region take no time (they went page by
+   page: 2^32 steps under the kernel's lock; ticket 0031).
    Prints "rangetest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -14,6 +16,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PG 4096UL
@@ -113,6 +116,30 @@ int main(void)
         fail("MAP_FIXED_NOREPLACE in a gap", (long)n);
     if (!intact(m, 12 * PG, 'm'))
         fail("the mapping changed under NOREPLACE", 0);
+
+    /* a huge region: by regions, not page by page */
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    uint64_t big = 1UL << 44;
+    char *h = mmap(0, big, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (h != MAP_FAILED) {
+        unsigned char v;
+        void *x = mmap(h + PG, PG, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (x != MAP_FAILED || errno != EEXIST)
+            fail("MAP_FIXED_NOREPLACE inside a huge region not EEXIST", (long)x);
+        if (msync(h, big, MS_ASYNC))
+            fail("msync of a huge region", -1);
+        if (mincore(h, big, (unsigned char *)8) == 0 || errno != EFAULT)
+            fail("mincore of a huge region into a bad vector not EFAULT", -1);
+        if (mincore(h + big - PG, PG, &v))
+            fail("mincore of a huge region's last page", -1);
+        munmap(h, big);
+    } else {
+        fail("mmap of 16 TiB PROT_NONE", -1);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (t1.tv_sec - t0.tv_sec > 2)
+        fail("a huge region took seconds", t1.tv_sec - t0.tv_sec);
 
     /* and the ordinary calls still work */
     if (mprotect(m, 4 * PG, PROT_READ) || madvise(m, 4 * PG, MADV_DONTNEED) ||

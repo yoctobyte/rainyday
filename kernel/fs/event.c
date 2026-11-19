@@ -6,9 +6,11 @@
 
    epoll: interest is by descriptor and file, as on Linux; an entry whose
    descriptor no longer names its file is passed over (Linux keeps it until
-   the file is closed everywhere). Edge-triggered entries are reported as
-   level-triggered ones: a program that reads until EAGAIN, as the edge-
-   triggered contract asks, sees the same, perhaps with a wakeup to spare. */
+   the file is closed everywhere), and it goes when the file is closed
+   everywhere: a new file at the old one's address is never taken for it.
+   Edge-triggered entries are reported as level-triggered ones: a program
+   that reads until EAGAIN, as the edge-triggered contract asks, sees the
+   same, perhaps with a wakeup to spare. */
 #include <stdint.h>
 #include "asm/layout.h"
 #include "../fs.h"
@@ -92,7 +94,13 @@ struct epitem {
 struct epoll {
     struct epitem *items;
     int depth;                  /* in a poll of itself: epolls nested in a cycle */
+    int linked;                 /* on the list below */
+    struct epoll *link;
 };
+
+/* the epolls that have watched something: a file's last close takes its
+   entries out of them (epoll_forget) */
+static struct epoll *epolls;
 
 /* ---- making them ---- */
 
@@ -481,8 +489,14 @@ void event_close(struct file *f)
         struct epoll *ep = f->priv;
         for (struct epitem *it = ep->items, *nx; it; it = nx) {
             nx = it->next;
+            it->file->watched--;
             kfree(it);
         }
+        for (struct epoll **pp = &epolls; *pp; pp = &(*pp)->link)
+            if (*pp == ep) {
+                *pp = ep->link;
+                break;
+            }
     }
     kfree(f->priv);
 }
@@ -540,6 +554,12 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         it->events = ev->events;
         it->data = ev->data;
         *pp = it;
+        f->watched++;
+        if (!ep->linked) {
+            ep->linked = 1;
+            ep->link = epolls;
+            epolls = ep;
+        }
         wakeup(&poll_chan);
         return 0;
     case EPOLL_CTL_MOD:
@@ -554,10 +574,28 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         if (!it)
             return -ENOENT;
         *pp = it->next;
+        it->file->watched--;
         kfree(it);
         return 0;
     }
     return -EINVAL;
+}
+
+/* f's last close: the entries that name it go (ticket 0023: they matched
+   by address, and a file made later at the same address revived them) */
+void epoll_forget(struct file *f)
+{
+    for (struct epoll *ep = epolls; ep && f->watched; ep = ep->link)
+        for (struct epitem **pp = &ep->items; *pp;) {
+            struct epitem *it = *pp;
+            if (it->file != f) {
+                pp = &it->next;
+                continue;
+            }
+            *pp = it->next;
+            f->watched--;
+            kfree(it);
+        }
 }
 
 /* the entries ready now, at most max, into out (0: just count them) */

@@ -82,6 +82,7 @@ struct kperm {
     uint32_t uid, gid, cuid, cgid;
     uint32_t mode;                      /* the low 9 bits; SHM_DEST */
     uint16_t seq;
+    uint64_t gen;                       /* which object this is, never reused (seq wraps) */
 };
 
 struct shm {
@@ -190,12 +191,18 @@ static int owner(struct kperm *p)
     return capable(CAP_SYS_ADMIN) || current->euid == p->uid || current->euid == p->cuid;
 }
 
+/* a sleeper keeps gen, not seq: seq is 14 bits, and 16,383 removes and
+   creates in the slot while it sleeps would make a new set look like its
+   old one (the audit's: zcnt/ncnt written into the freed sems) */
+static uint64_t ipc_gen;
+
 static void perm_init(struct kperm *p, int32_t key, int flag)
 {
     uint16_t seq = p->seq + 1;
     memset(p, 0, sizeof *p);
     p->used = 1;
     p->seq = seq & 0x3FFF ? seq : 1;
+    p->gen = ++ipc_gen;
     p->key = key;
     p->uid = p->cuid = current->euid;
     p->gid = p->cgid = current->egid;
@@ -583,7 +590,7 @@ long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t 
     }
     if (!allowed(&s->p, alter ? 2 : 4))
         return -EACCES;
-    uint16_t seq = s->p.seq;
+    uint64_t gen = s->p.gen;
     uint64_t deadline = timeout ? ticks + ticks_of(timeout) : 0;
     for (;;) {
         /* would every operation go through? */
@@ -632,7 +639,7 @@ long sys_semtimedop(int id, const struct sembuf_k *ops, int nops, const int64_t 
         else
             k->ncnt++;
         int r = sleep_until(&ipc_chan, deadline);
-        if (!s->p.used || s->p.seq != seq)
+        if (!s->p.used || s->p.gen != gen)
             return -EIDRM;
         if (zero)
             k->zcnt--;
@@ -860,12 +867,12 @@ long sys_msgsnd(int id, const void *msgp, uint64_t size, int flag)
         return -EINVAL;
     if (!allowed(&q->p, 2))
         return -EACCES;
-    uint16_t seq = q->p.seq;
+    uint64_t gen = q->p.gen;
     while (q->cbytes + size > q->qbytes || q->qnum + 1 > q->qbytes) {
         if (flag & IPC_NOWAIT)
             return -EAGAIN;
         int r = sleep_until(&ipc_chan, 0);
-        if (!q->p.used || q->p.seq != seq)
+        if (!q->p.used || q->p.gen != gen)
             return -EIDRM;
         if (r < 0)
             return -EINTR;
@@ -919,7 +926,7 @@ long sys_msgrcv(int id, void *msgp, uint64_t size, int64_t type, int flag)
         return -EINVAL;
     if (!allowed(&q->p, 4))
         return -EACCES;
-    uint16_t seq = q->p.seq;
+    uint64_t gen = q->p.gen;
     for (;;) {
         struct msg **pp = msg_pick(q, type, flag);
         if (pp) {
@@ -946,7 +953,7 @@ long sys_msgrcv(int id, void *msgp, uint64_t size, int64_t type, int flag)
         if (flag & IPC_NOWAIT)
             return -ENOMSG;
         int r = sleep_until(&ipc_chan, 0);
-        if (!q->p.used || q->p.seq != seq)
+        if (!q->p.used || q->p.gen != gen)
             return -EIDRM;
         if (r < 0)
             return -EINTR;

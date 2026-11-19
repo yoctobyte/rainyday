@@ -248,6 +248,8 @@ void file_put(struct file *f)
 {
     if (--f->refs > 0 || f == &console_file)
         return;
+    if (f->watched)
+        epoll_forget(f);                /* (first: no entry outlives the file) */
     if (f->kind == FILE_PIPE)
         pipe_close(f->pipe, f->pipe_write);
     if (f->kind == FILE_SOCKET)

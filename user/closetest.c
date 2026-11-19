@@ -11,7 +11,13 @@
                               ECONNREFUSED or EPIPE, never a crash)
      a FIFO's read           (the FIFO unlinked and its fd closed; a signal)
      a tun device's read     (its fd closed; a signal; if there is a tun)
-   and the main thread closes under it. Best run with kmalloc.poison=1,
+     a loop device's reads   (LOOP_CLR_FD from the main thread: every read
+                              gives the file's bytes, nothing, or an error;
+                              as root, if there are loop devices)
+   and the main thread closes under it. Also: an epoll entry goes with its
+   file's last close, so a new file the kernel happens to make at the old
+   one's address, under the same descriptor, is not taken for it (no event
+   with the old entry's data, and EPOLL_CTL_ADD of it is not EEXIST). Best run with kmalloc.poison=1,
    which fills freed kernel blocks so a use after free shows.
    closetest [SECONDS] (default 3). Prints "closetest: ok". */
 #define _GNU_SOURCE
@@ -26,6 +32,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/loop.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -235,6 +244,123 @@ static int round_tun(void)
     return 1;
 }
 
+/* the entry for a closed pipe end, and a new file in its place */
+static void round_epoll(int i)
+{
+    int ep = epoll_create1(0), p[2];
+    if (ep < 0 || pipe(p) < 0)
+        return fail("epoll", "epoll_create1/pipe", 0);
+    struct epoll_event e = { .events = EPOLLIN | EPOLLOUT, .data.u64 = 0xdead0000u + (unsigned)i };
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &e) < 0)
+        return fail("epoll", "add", 0);
+    int fd = p[0];
+    close(p[0]);                        /* its last close: the entry goes */
+    /* (the kernel's freed file block is the next one handed out: likely at
+       the old address; a readable eventfd, or a pipe's read end, at fd) */
+    int n, q[2] = { -1, -1 };
+    if (i & 1) {
+        n = eventfd(1, 0);
+    } else {
+        n = pipe(q) < 0 ? -1 : q[0];
+        if (n >= 0 && write(q[1], "r", 1) != 1)
+            fail("epoll", "write", 0);
+    }
+    if (n < 0)
+        return fail("epoll", "eventfd/pipe", 0);
+    if (n != fd) {
+        dup2(n, fd);
+        close(n);
+    }
+    struct epoll_event out;
+    int r = epoll_wait(ep, &out, 1, 0);
+    if (r != 0)
+        fail("epoll", "a closed file's entry still reports (a new file at its address?)", 0);
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e) < 0)
+        fail("epoll", "EPOLL_CTL_ADD of the new file", 0);
+    else if (epoll_wait(ep, &out, 1, 0) != 1)
+        fail("epoll", "the new file's own entry", 0);
+    close(fd);
+    if (q[1] >= 0)
+        close(q[1]);
+    close(p[1]);
+    close(ep);
+}
+
+/* reads of a loop device while LOOP_CLR_FD lets its file go */
+static int loop_fd = -2, loop_file = -1;
+static volatile int loop_stop;
+
+static void *loop_reader(void *arg)
+{
+    struct job *j = arg;
+    char b[512];
+    j->r = 0;
+    for (unsigned k = 0; !loop_stop; k++) {
+        /* (a different block each time: past the cache, into the file) */
+        long r = pread(loop_fd, b, sizeof b, (off_t)(k % 128) * 512);
+        if (r == (long)sizeof b) {
+            for (int i = 0; i < (int)sizeof b; i++)
+                if (b[i] != 'L') {
+                    j->r = -3;
+                    break;
+                }
+        } else if (r < 0 && errno != ENXIO && errno != EIO) {
+            j->r = -1;
+            j->err = errno;
+        }
+        if (j->r)
+            break;
+    }
+    j->done = 1;
+    return 0;
+}
+
+static int round_loop(void)
+{
+    if (loop_fd == -2) {                /* once: a free device and a 64 KiB file of 'L' */
+        loop_fd = -1;
+        int ctl = geteuid() == 0 ? open("/dev/loop-control", O_RDWR) : -1;
+        int nr = ctl < 0 ? -1 : ioctl(ctl, LOOP_CTL_GET_FREE);
+        if (ctl >= 0)
+            close(ctl);
+        if (nr < 0)
+            return 0;
+        char name[32];
+        snprintf(name, sizeof name, "/dev/loop%d", nr);
+        loop_fd = open(name, O_RDONLY);
+        loop_file = open("/tmp/closetest.loop", O_RDWR | O_CREAT | O_TRUNC, 0600);
+        char b[4096];
+        memset(b, 'L', sizeof b);
+        for (int i = 0; i < 16 && loop_file >= 0; i++)
+            if (write(loop_file, b, sizeof b) != (long)sizeof b)
+                fail("loop", "file", 0);
+        unlink("/tmp/closetest.loop");
+        if (loop_fd < 0 || loop_file < 0)
+            return 0;
+    }
+    if (loop_fd < 0)
+        return 0;
+    if (ioctl(loop_fd, LOOP_SET_FD, loop_file) < 0) {
+        fail("loop", "LOOP_SET_FD", 0);
+        return 1;
+    }
+    struct job j = { .r = -2 };
+    pthread_t t;
+    loop_stop = 0;
+    pthread_create(&t, 0, loop_reader, &j);
+    pause_a_little();
+    if (ioctl(loop_fd, LOOP_CLR_FD, 0) < 0)
+        fail("loop", "LOOP_CLR_FD under reads", 0);
+    pause_a_little();
+    loop_stop = 1;
+    pthread_join(t, 0);
+    if (j.r == -3)
+        fail("loop", "a read under LOOP_CLR_FD: not the file's bytes", &j);
+    else if (j.r)
+        fail("loop", "a read under LOOP_CLR_FD", &j);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     int seconds = argc > 1 ? atoi(argv[1]) : 3;
@@ -246,7 +372,7 @@ int main(int argc, char **argv)
     seed = (unsigned)getpid();
     lo_up();
     time_t end = time(0) + seconds;
-    int rounds = 0, tun = 0;
+    int rounds = 0, tun = 0, loop = 0;
     while (!bad && time(0) < end) {
         round_pipe();
         round_unix_stream();
@@ -254,10 +380,13 @@ int main(int argc, char **argv)
         round_unix_dgram(rounds);
         round_fifo(rounds);
         tun |= round_tun();
+        round_epoll(rounds);
+        loop |= round_loop();
         rounds++;
     }
     if (bad)
         return 1;
-    printf("closetest: ok (%d rounds%s)\n", rounds, tun ? "" : "; no tun here");
+    printf("closetest: ok (%d rounds%s%s)\n", rounds, tun ? "" : "; no tun here",
+           loop ? "" : "; no loop devices here");
     return 0;
 }

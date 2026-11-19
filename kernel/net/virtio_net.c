@@ -41,10 +41,11 @@ static void rx_post(uint16_t id)
     rxq.avail[1] = (uint16_t)(idx + 1);
 }
 
-/* sent frames: their descriptors are free again */
+/* sent frames: their descriptors are free again (no more than there are:
+   the device's index is not trusted) */
 static void tx_reclaim(void)
 {
-    for (;;) {
+    while (tx_nfree < nbuf) {
         uint16_t used_idx = *(volatile uint16_t *)(txq.used + 2);
         if (txq.last_used == used_idx)
             break;
@@ -66,12 +67,13 @@ static void net_irq(void)
         if (rxq.last_used == used_idx)
             break;
         volatile uint32_t *e = (volatile uint32_t *)(rxq.used + 4 + 8 * (rxq.last_used % rxq.size));
-        uint16_t id = (uint16_t)e[0];
-        uint32_t len = e[1];
+        uint32_t id = e[0], len = e[1];
         rxq.last_used++;
-        if (len > hdrlen && id < nbuf && ndev)
+        if (id >= nbuf)                 /* (the device's word: not one of ours) */
+            continue;
+        if (len > hdrlen && len <= BUFSZ && ndev)
             net_rx(ndev, rxbuf[id] + hdrlen, len - hdrlen);
-        rx_post(id);
+        rx_post((uint16_t)id);
         posted = 1;
     }
     if (posted)

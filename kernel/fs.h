@@ -172,6 +172,7 @@ struct file {
     void *priv;                 /* the event files' state */
     struct inode *held;         /* a device's or FIFO's inode, held while it is open (FILE_INODE: inode) */
     struct mm *mm;              /* /proc/<pid>/mem: the memory it was opened on (held) */
+    int watched;                /* epoll entries that name it (they go with its last close) */
 };
 
 /* device numbers */
@@ -394,6 +395,7 @@ int event_poll(struct file *f);
 long event_read(struct file *f, void *buf, uint64_t n);
 long event_write(struct file *f, const void *buf, uint64_t n);
 void event_close(struct file *f);
+void epoll_forget(struct file *f);
 long event_name(struct file *f, char *buf, size_t n);
 void event_tick(void);                          /* from the timer interrupt */
 long sys_eventfd2(uint64_t initval, int flags);

@@ -156,14 +156,20 @@ long uinput_ioctl(struct file *f, uint64_t req, unsigned long arg)
             return -ENOSPC;
         u->created = 1;
         return 0;
-    case 2:                             /* UI_DEV_DESTROY */
+    case 2: {                           /* UI_DEV_DESTROY */
         if (!u->created)
             return -EINVAL;
+        /* the next one made first (it may set up another): out of memory,
+           the device stays, and u->dev is never 0 */
+        struct input_dev *next = input_new("", BUS_VIRTUAL, 0, 0);
+        if (!next)
+            return -ENOMEM;
         input_unregister(u->dev);
+        u->dev = next;
         u->created = 0;
         u->named = 0;
-        u->dev = input_new("", BUS_VIRTUAL, 0, 0);     /* (it may set up another) */
-        return u->dev ? 0 : -ENOMEM;
+        return 0;
+    }
     case 3: {                           /* UI_DEV_SETUP */
         if (u->created)
             return -EINVAL;
