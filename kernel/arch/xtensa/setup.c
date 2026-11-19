@@ -43,9 +43,9 @@ void arch_init_clock(void)
     clock_init();
 }
 
-long arch_probe(int smep, uint64_t va)
+long arch_probe(int kind, uint64_t va)
 {
-    (void)smep;
+    (void)kind;                         /* (no MMU, no IST, no protector here) */
     (void)va;
     return -19;                         /* -ENODEV: no SMEP, no SMAP here */
 }

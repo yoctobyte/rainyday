@@ -853,7 +853,9 @@ static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
 }
 
 /* /proc/sys/debug/probe (selftest.probe=1 only; uaccess.h): "smap ADDR",
-   "smep ADDR", ADDR in hex */
+   "smep ADDR", ADDR in hex; "smash": a kernel stack buffer overflows (the
+   stack protector's panic), "doublefault": one, on a stack of its own
+   (both end the boot: ticket 0030) */
 static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
@@ -862,6 +864,10 @@ static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     const char *s = buf;
+    if ((n >= 5 && memcmp(s, "smash", 5) == 0) || (n >= 11 && memcmp(s, "doublefault", 11) == 0)) {
+        long r = arch_probe(s[1] == 'm' ? 2 : 3, 0);
+        return r < 0 ? r : (long)n;
+    }
     if (n < 6 || (memcmp(s, "smap ", 5) != 0 && memcmp(s, "smep ", 5) != 0))
         return -EINVAL;
     uint64_t va = 0;

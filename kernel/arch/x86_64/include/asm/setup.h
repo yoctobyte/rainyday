@@ -6,7 +6,11 @@ void arch_init_early(void);     /* after the loader's information: the screen co
 void arch_init_clock(void);     /* before random_init: the clocks run */
 void arch_init_devices(void);   /* interrupts, the keyboard, the FPU, the other CPUs */
 int arch_param(const char *w);
-long arch_probe(int smep, uint64_t va);  /* selftest.probe: 0 never (a fault kills), -ENODEV if off */  /* a command-line word the arch takes: 1, else 0 */
+/* selftest.probe: kind 0 SMAP (read va), 1 SMEP (call va), 2 a stack
+   buffer overflowed (the stack protector panics), 3 a double fault (its
+   own stack: a panic, not a reset); never returns 0 when
+   the protection works, -ENODEV where it is off */
+long arch_probe(int kind, uint64_t va);  /* a command-line word the arch takes: 1, else 0 */
 void machine_halt(int code) __attribute__((noreturn));
 void machine_restart(void);     /* returns if it could not */
 

@@ -12,6 +12,7 @@
 #include "../lib/string.h"
 #include "../fs.h"
 #include "../uaccess.h"
+#include "../cred.h"
 
 /* a copy of v's description (not its pages): the file is held again */
 struct vma *vma_clone(struct vma *v)
@@ -164,7 +165,10 @@ static struct vma *lowest_overlap(struct proc *p, uint64_t lo, uint64_t hi)
     return o;
 }
 
-#define MMAP_MIN_ADDR 0x10000           /* (vm.mmap_min_addr) */
+int uvm_low_ok(uint64_t addr)
+{
+    return addr >= MMAP_MIN_ADDR || capable(CAP_SYS_RAWIO);
+}
 
 /* (start, end) pairs, by start: a heap sort (no recursion, no extra room) */
 static void sift(uint64_t *r, int i, int n)

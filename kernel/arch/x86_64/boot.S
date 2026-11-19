@@ -289,7 +289,9 @@ start64:                                /* the higher half */
         movw %ax, %fs
         movw %ax, %gs
         movq $boot_stack_top, %rsp
-        movl %esi, %edi                 /* zero-extends: the physical information */
+        movl %esi, %r12d                /* (kept across the call: callee-saved) */
+        call stack_canary_init          /* before any C frame that returns (canary.c) */
+        movl %r12d, %edi                /* zero-extends: the physical information */
         movl %ebp, %esi                 /* the magic number */
         call kmain
 3:      cli

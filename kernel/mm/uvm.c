@@ -387,6 +387,8 @@ long uvm_place(struct proc *p, uint64_t addr, uint64_t len, int fixed)
     }
     if ((addr & (PAGE_SIZE - 1)) || addr >= USER_TOP || len > USER_TOP - addr)
         return -EINVAL;
+    if (!uvm_low_ok(addr))
+        return -EPERM;                  /* (below vm.mmap_min_addr) */
     if (fixed == 2) {                   /* MAP_FIXED_NOREPLACE: by regions, not page by page */
         for (struct vma *v = p->mm->vmas; v; v = v->next)
             if (v->start < addr + len && v->end > addr && v->start != v->end)

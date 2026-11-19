@@ -256,6 +256,8 @@ static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struc
            one replaces the earlier's pages there (its file bytes are the
            same ones). */
         uint64_t lo = PAGE_ROUND_DOWN(va), hi = PAGE_ROUND_UP(va + ph[i].p_memsz);
+        if (lo < hi && !uvm_low_ok(lo))
+            return -EPERM;              /* (a segment below vm.mmap_min_addr) */
         uvm_remove(p, lo, hi);
         if (lo < hi && uvm_add(p, lo, hi, prot) < 0)
             return -ENOMEM;

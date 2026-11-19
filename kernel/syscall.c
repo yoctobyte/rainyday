@@ -2369,13 +2369,18 @@ static long sys_sigqueueinfo(int tgid, int tid, int sig, unsigned long uinfo)
 }
 
 
-/* syslog(2), for dmesg: the kernel log (kprintf.c) */
+/* syslog(2), for dmesg: the kernel log (kprintf.c). Reading it takes
+   CAP_SYSLOG (Linux's kernel.dmesg_restrict=1, as Ubuntu and others set
+   it): the log holds kernel addresses (a fault's rip and rsp), which
+   would show an attacker where the kernel is (ticket 0030) */
 size_t klog_copy(char *dst, size_t n, int all);
 size_t klog_unread(void);
 void klog_clear(void);
 
 static long sys_syslog(int type, unsigned long buf, int len)
 {
+    if (type >= 2 && type != 10 && !capable(CAP_SYSLOG))
+        return -EPERM;
     switch (type) {
     case 0: case 1:                     /* close, open */
         return 0;

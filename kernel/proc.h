@@ -294,6 +294,11 @@ void uvm_merge(struct proc *p, struct vma *v);    /* joined with a neighbour lik
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
+/* vm.mmap_min_addr: nothing is mapped below it (MAP_FIXED, mremap, shmat,
+   ELF segments) but by CAP_SYS_RAWIO, so a kernel null dereference faults
+   instead of reading what a program put there (ticket 0030) */
+#define MMAP_MIN_ADDR 0x10000
+int uvm_low_ok(uint64_t addr);          /* 1: addr may be mapped (EPERM else) */
 int uvm_fault(struct proc *p, uint64_t va, int write);
 long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n, int write, int force);
 struct mm *mm_hold(struct proc *p);     /* p's memory, referenced (0: none); for uvm_access */

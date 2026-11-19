@@ -39,6 +39,13 @@ struct table_ptr {
 } __attribute__((packed));
 
 static struct tss tss[MAXCPU];
+
+/* NMI, double fault, machine check: each on a stack of its own per CPU
+   (the TSS's IST 1-3), so a double fault from a kernel stack that ran out,
+   or an NMI on a broken stack, still gets to say so (ticket 0030). They
+   only panic (trap): nothing sleeps or switches on these stacks. */
+#define IST_SIZE 4096
+static uint8_t ist_stack[MAXCPU][3][IST_SIZE] __attribute__((aligned(16)));
 static uint64_t gdt[8 + 2 * MAXCPU];
 static struct idt_gate idt[256];
 
@@ -62,6 +69,8 @@ static void make_gdt(void)
         uint64_t base = (uint64_t)&tss[i];
         uint64_t limit = sizeof tss[i] - 1;
         tss[i].iomap_base = sizeof tss[i];      /* no I/O permission bitmap */
+        for (int k = 0; k < 3; k++)
+            tss[i].ist[k] = (uint64_t)&ist_stack[i][k][IST_SIZE];
         gdt[8 + 2 * i] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40)
                        | (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
         gdt[9 + 2 * i] = base >> 32;
@@ -105,6 +114,9 @@ static void load_idt(void)
 {
     for (int i = 0; i < VEC_MSI0 + NMSI; i++)
         set_gate(i, isr_table[i]);
+    idt[2].ist = 1;                     /* NMI, #DF, #MC: their own stacks */
+    idt[8].ist = 2;
+    idt[18].ist = 3;
     idt[3].type_attr = 0xEE;            /* int3 and into: user mode may raise them */
     idt[4].type_attr = 0xEE;
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
@@ -171,8 +183,30 @@ void cpu_protect(void)
 /* selftest.probe (uaccess.h): the kernel touches a user address the way
    a bug would. With the protection on it faults, and the process that
    asked is killed (stray_user_access); never runs user code without SMEP */
-long arch_probe(int smep, uint64_t va)
+/* sixteen bytes on the stack, n written: past them is the canary */
+static __attribute__((noinline)) void smash(volatile uint64_t n)
 {
+    char b[16];
+    for (uint64_t i = 0; i < n; i++)
+        ((volatile char *)b)[i] = 0x41;
+}
+
+long arch_probe(int kind, uint64_t va)
+{
+    if (kind == 3) {                    /* a double fault: a push on a non-canonical stack */
+        __asm__ volatile("mov %0, %%rsp\n\tpushq $0" : : "r"(0xDEAD000000000000ull) : "memory");
+        return 0;                       /* (not reached) */
+    }
+    if (kind == 2) {
+#ifdef __SSP_STRONG__
+        smash(48);                      /* (returns into __stack_chk_fail: a panic) */
+        return 0;
+#else
+        return -19;                     /* no stack protector in this build: it would
+                                           overwrite a real return address */
+#endif
+    }
+    int smep = kind == 1;
     uint64_t cr4 = read_cr4();
     if (va >= USER_TOP || !(cr4 & (smep ? CR4_SMEP : CR4_SMAP)))
         return -19;                     /* -ENODEV */
@@ -278,6 +312,10 @@ static int stray_user_access(struct trapframe *tf)
 }
 void trap(struct trapframe *tf)
 {
+    if (tf->vector == 2 || tf->vector == 8 || tf->vector == 18) {
+        dump(tf);                       /* (on an IST stack: no lock, no sleep) */
+        panic(tf->vector == 2 ? "NMI" : tf->vector == 8 ? "double fault" : "machine check");
+    }
     if (tf->vector >= 48 && tf->vector < 64) {
         smp_ipi((int)tf->vector);       /* (without the lock: its holder may be waiting) */
         return;
