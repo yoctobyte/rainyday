@@ -1,0 +1,38 @@
+---
+id: 0062
+type: feature
+area: tty
+prio: 25
+parent: 
+blocked-by:
+owner:
+created: 2026-11-21
+summary: Magic SysRq (Alt+SysRq+key on the PS/2 and USB keyboards, BREAK then a key on the serial console, /proc/sysrq-trigger): t tasks and where they sleep, w the blocked ones, b reboot; kernel.sysrq limits as Linux
+---
+
+# 0062 SysRq: t, w and b from the keyboard and a serial BREAK
+
+pixx-cc (2026-11-21): a hang with the shell dead and the CPUs idle (it
+was pixx's own: the shell on a VT with no serial end) had no way in.
+Linux's Magic SysRq is that way in. Wanted: t (each task: pid, name,
+state, what it sleeps on, its kernel stack if cheap), w (only the ones
+in uninterruptible sleep), b (reboot at once), from Alt+SysRq+key on
+the keyboard (arch/x86_64/kbd.c, and usbhid's keyboards through uinput),
+a BREAK and then the key on the serial console (for headless boxes), and
+/proc/sysrq-trigger (root). kernel.sysrq (/proc/sys/kernel/sysrq) gates
+the keyboard and serial ones as Linux's bitmask does (default: Linux's
+distribution default, 176 = sync, remount ro, reboot; t and w need
+debug dumps, bit 8, so a box has to ask for them). Its output goes to the
+kernel log and the console, under the big lock (a dump while another CPU
+holds it: say so and print what is safe).
+
+The H: line of /proc/bus/input/devices said "sysrq kbd" as Linux's does;
+since 2026-11-21 it says "kbd" until this is done.
+
+Done when: t, w and b work from QEMU's PS/2 keyboard (sendkey), the
+serial console (BREAK) and the file; kernel.sysrq refuses what its mask
+leaves out; a test for each, gcc and pxx.
+
+## Log
+
+- 2026-11-21: opened.
