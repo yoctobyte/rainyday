@@ -1318,9 +1318,8 @@ static long sys_brk(uint64_t addr)
     uint64_t end = PAGE_ROUND_UP(addr);
     if (end > h->end) {
         /* the new part must not run into another region */
-        for (struct vma *v = p->mm->vmas; v; v = v->next)
-            if (v != h && v->start < end && v->end > h->end)
-                return (long)p->mm->brk;
+        if (uvm_overlap(p, h->end, end))
+            return (long)p->mm->brk;
         if (uvm_grow(p, h->end, end) < 0)
             return (long)p->mm->brk;
     } else {
@@ -1329,6 +1328,7 @@ static long sys_brk(uint64_t addr)
         uvm_discard(p, end, h->end);
     }
     h->end = end;
+    uvm_resized(p, h);                  /* (empty or not: in the tree or out) */
     p->mm->brk = addr;
     return (long)addr;
 }
@@ -1610,6 +1610,7 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
         if (v->end == old + old_size && range_free(p, v->end, old + new_size) &&
             uvm_grow(p, v->end, old + new_size) == 0) {
             v->end = old + new_size;    /* grow in place */
+            uvm_resized(p, v);
             return (long)old;
         }
         if (!(flags & MREMAP_MAYMOVE))
@@ -1640,6 +1641,7 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     if (uvm_move_pages(p, old, to, keep) < 0)
         return -ENOMEM;
     uvm_remove(p, old, old + old_size); /* the region; its pages have moved */
+    uvm_merge(p, n);                    /* (with neighbours like it, as Linux's copy_vma) */
     return (long)to;
 }
 

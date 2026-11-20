@@ -6,13 +6,15 @@
    parent's page must keep its contents through the children's exits and
    a round of memory churn. Also: a process gets ENOMEM, not more regions,
    past the map limit (/proc/sys/vm/max_map_count: 65530 on Rainyday as
-   on Linux by default), checked by splitting one region page by page:
-   only as "reftest limit" (minutes here: the regions are a list, ticket
-   0045), and skipped where the limit is larger than 100,000.
+   on Linux by default), checked by splitting one region page by page, in
+   under 30 seconds (the regions were a list walked at every step: 16
+   minutes; a tree now, ticket 0045), and skipped where the limit is
+   larger than 100,000.
    Prints "reftest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,9 +86,10 @@ int main(int argc, char **argv)
         fclose(mc);
     }
     size_t i = 0;
-    if (argc < 2 || strcmp(argv[1], "limit") != 0) {
-        printf("reftest: (the map limit: run as \"reftest limit\")\n");
-    } else if (limit <= 100000) {
+    (void)argc, (void)argv;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (limit <= 100000) {
         size_t pages = (size_t)limit + 2000;
         char *r = mmap(0, pages * 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (r == MAP_FAILED)
@@ -99,6 +102,11 @@ int main(int argc, char **argv)
         if (errno != ENOMEM)
             return fail("past the map limit not ENOMEM", errno);
         munmap(r, pages * 4096);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double took = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+        printf("reftest: %ld regions in %.1f s\n", limit, took);
+        if (took > 30)
+            return fail("the map limit took more than 30 s (the regions walked as a list?)", 0);
     } else {
         printf("reftest: (max_map_count %ld: the limit part skipped)\n", limit);
     }

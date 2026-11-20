@@ -118,6 +118,8 @@ static void parse_cmdline(char *s)
             uaccess_strict = 1;
         } else if (strcmp(w, "selftest.probe=1") == 0) {
             selftest_probe = 1;
+        } else if (strcmp(w, "vma.check=1") == 0) {
+            vma_check = 1;
         } else if (arch_param(w)) {
         } else if (memcmp(w, "vfio.check_bar=", 15) == 0) {
             if (vfio_check_bar_param(w + 15) < 0)

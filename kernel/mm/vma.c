@@ -13,6 +13,235 @@
 #include "../fs.h"
 #include "../uaccess.h"
 #include "../cred.h"
+#include "../panic.h"
+#include "../kprintf.h"
+
+/* ---- the tree (ticket 0045) ----
+   The list is in no order and walked by much code; the same regions are
+   also in an AVL tree keyed by start, so finding the region at an address,
+   a region's neighbours, or the regions meeting a range is a walk down
+   the tree, not along the list: a process may have 65,530 regions, and
+   every mm call walked them all under the big lock (splitting one region
+   page by page to the limit took 16 minutes). Starts are unique: regions
+   do not overlap, and the one empty region (the heap before brk) is not
+   in the tree. A region whose start changes is taken out and put back.
+   Depth is at most 1.44 log2(65530) + 1, about 24: the recursion below is
+   bounded by that. */
+
+static int th(const struct vma *v)
+{
+    return v ? v->th : 0;
+}
+
+static void fix_height(struct vma *v)
+{
+    int l = th(v->tl), r = th(v->tr);
+    v->th = (l > r ? l : r) + 1;
+}
+
+static struct vma *rot_right(struct vma *y)
+{
+    struct vma *x = y->tl;
+    y->tl = x->tr;
+    x->tr = y;
+    fix_height(y);
+    fix_height(x);
+    return x;
+}
+
+static struct vma *rot_left(struct vma *x)
+{
+    struct vma *y = x->tr;
+    x->tr = y->tl;
+    y->tl = x;
+    fix_height(x);
+    fix_height(y);
+    return y;
+}
+
+static struct vma *balance(struct vma *n)
+{
+    fix_height(n);
+    int b = th(n->tl) - th(n->tr);
+    if (b > 1) {
+        if (th(n->tl->tl) < th(n->tl->tr))
+            n->tl = rot_left(n->tl);
+        return rot_right(n);
+    }
+    if (b < -1) {
+        if (th(n->tr->tr) < th(n->tr->tl))
+            n->tr = rot_right(n->tr);
+        return rot_left(n);
+    }
+    return n;
+}
+
+static struct vma *tree_ins(struct vma *n, struct vma *v)
+{
+    if (!n) {
+        v->tl = v->tr = 0;
+        v->th = 1;
+        return v;
+    }
+    if (v->start < n->start)
+        n->tl = tree_ins(n->tl, v);
+    else
+        n->tr = tree_ins(n->tr, v);
+    return balance(n);
+}
+
+static struct vma *tree_del_min(struct vma *n, struct vma **min)
+{
+    if (!n->tl) {
+        *min = n;
+        return n->tr;
+    }
+    n->tl = tree_del_min(n->tl, min);
+    return balance(n);
+}
+
+static struct vma *tree_del(struct vma *n, struct vma *v)
+{
+    if (!n)
+        return 0;
+    if (n == v) {
+        if (!n->tl)
+            return n->tr;
+        if (!n->tr)
+            return n->tl;
+        struct vma *m;
+        struct vma *r = tree_del_min(n->tr, &m);
+        m->tr = r;
+        m->tl = n->tl;
+        return balance(m);
+    }
+    if (v->start < n->start)
+        n->tl = tree_del(n->tl, v);
+    else
+        n->tr = tree_del(n->tr, v);
+    return balance(n);
+}
+
+/* v in the tree when it has pages' worth of addresses, out when not */
+static void tree_sync(struct mm *m, struct vma *v)
+{
+    int want = v->start < v->end;
+    if (want == v->in_tree)
+        return;
+    if (want)
+        m->root = tree_ins(m->root, v);
+    else
+        m->root = tree_del(m->root, v);
+    v->in_tree = want;
+}
+
+/* v's start is about to change: out of the tree (tree_sync puts it back) */
+static void tree_out(struct mm *m, struct vma *v)
+{
+    if (v->in_tree) {
+        m->root = tree_del(m->root, v);
+        v->in_tree = 0;
+    }
+}
+
+/* the region with the highest start at or below va (in the tree), or 0 */
+static struct vma *at_or_below(struct mm *m, uint64_t va)
+{
+    struct vma *best = 0;
+    for (struct vma *n = m->root; n;)
+        if (n->start <= va) {
+            best = n;
+            n = n->tr;
+        } else {
+            n = n->tl;
+        }
+    return best;
+}
+
+/* the region with the lowest start above va, or 0 */
+static struct vma *above(struct mm *m, uint64_t va)
+{
+    struct vma *best = 0;
+    for (struct vma *n = m->root; n;)
+        if (n->start > va) {
+            best = n;
+            n = n->tl;
+        } else {
+            n = n->tr;
+        }
+    return best;
+}
+
+/* vma.check=1 on the command line: after each change, the list and the
+   tree agree (the count, every region with addresses in the tree and no
+   other, starts ascending and regions apart, heights and balance right);
+   a disagreement panics. For tests: each check walks everything. */
+int vma_check;
+
+/* in order: each region starts at or past the end of the one before (*last) */
+static int check_tree(struct vma *n, uint64_t *last, uint64_t *count)
+{
+    if (!n)
+        return 0;
+    int l = check_tree(n->tl, last, count);
+    if (l < 0 || !n->in_tree || n->start >= n->end || n->start < *last)
+        return -1;
+    *last = n->end;
+    (*count)++;
+    int r = check_tree(n->tr, last, count);
+    if (r < 0 || n->th != (l > r ? l : r) + 1 || l - r > 1 || r - l > 1)
+        return -1;
+    return n->th;
+}
+
+static void verify(struct mm *m, const char *where)
+{
+    if (!vma_check)
+        return;
+    uint64_t in_list = 0, filled = 0, in_tree = 0, last = 0;
+    struct vma *prev = 0;
+    for (struct vma *v = m->vmas; v; prev = v, v = v->next) {
+        in_list++;
+        if (v->prev != prev || v->in_tree != (v->start < v->end)) {
+            kprintf("vma.check: %s: region %#lx-%#lx\n", where, (unsigned long)v->start, (unsigned long)v->end);
+            panic("vma.check: the list (a back link or tree mark) is wrong");
+        }
+        filled += v->in_tree;
+    }
+    if (in_list != (uint64_t)m->nvmas || check_tree(m->root, &last, &in_tree) < 0 || in_tree != filled) {
+        kprintf("vma.check: %s: list %lu (count %d), %lu with addresses, tree %lu\n", where,
+                (unsigned long)in_list, m->nvmas, (unsigned long)filled, (unsigned long)in_tree);
+        panic("vma.check: the list and the tree disagree");
+    }
+}
+
+/* v into the list (at its head) and the tree */
+static void vma_link(struct mm *m, struct vma *v)
+{
+    v->prev = 0;
+    v->next = m->vmas;
+    if (m->vmas)
+        m->vmas->prev = v;
+    m->vmas = v;
+    m->nvmas++;
+    v->in_tree = 0;
+    tree_sync(m, v);
+}
+
+/* the list built by hand (fork's copy): its back links, count and tree */
+void uvm_index(struct mm *m)
+{
+    m->root = 0;
+    m->nvmas = 0;
+    struct vma *prev = 0;
+    for (struct vma *v = m->vmas; v; prev = v, v = v->next) {
+        v->prev = prev;
+        v->in_tree = 0;
+        tree_sync(m, v);
+        m->nvmas++;
+    }
+    verify(m, "uvm_index");
+}
 
 /* a copy of v's description (not its pages): the file is held again */
 struct vma *vma_clone(struct vma *v)
@@ -65,11 +294,7 @@ void uvm_writeback(struct mm *m, uint64_t lo, uint64_t hi)
 
 static int map_full(struct proc *p)
 {
-    int n = 0;
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (++n >= MAX_MAP_COUNT)
-            return 1;
-    return 0;
+    return p->mm->nvmas >= MAX_MAP_COUNT;
 }
 
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
@@ -92,8 +317,8 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->flags = 0;
     v->mpol = 0;
     v->mpol_nodes = 0;
-    v->next = p->mm->vmas;
-    p->mm->vmas = v;
+    vma_link(p->mm, v);
+    verify(p->mm, "uvm_new");
     return v;
 }
 
@@ -105,11 +330,23 @@ static int plain(struct proc *p, struct vma *v)
 
 static void unlink_vma(struct proc *p, struct vma *v)
 {
-    for (struct vma **l = &p->mm->vmas; *l; l = &(*l)->next)
-        if (*l == v) {
-            *l = v->next;
-            return;
-        }
+    struct mm *m = p->mm;
+    tree_out(m, v);
+    if (v->prev)
+        v->prev->next = v->next;
+    else
+        m->vmas = v->next;
+    if (v->next)
+        v->next->prev = v->prev;
+    m->nvmas--;
+}
+
+/* a region's end changed in place (brk, mremap growing): in the tree or
+   out of it as it is empty or not */
+void uvm_resized(struct proc *p, struct vma *v)
+{
+    tree_sync(p->mm, v);
+    verify(p->mm, "uvm_resized");
 }
 
 /* v, just made: joined with a neighbour like it on either side, as
@@ -121,17 +358,14 @@ void uvm_merge(struct proc *p, struct vma *v)
 {
     if (!plain(p, v))
         return;
-    struct vma *left = 0, *right = 0;
-    for (struct vma *w = p->mm->vmas; w; w = w->next)
-        if (w != v && plain(p, w) && w->prot == v->prot) {
-            if (w->end == v->start)
-                left = w;
-            else if (w->start == v->end)
-                right = w;
-        }
+    struct vma *left = v->start ? uvm_find(p, v->start - 1) : 0, *right = uvm_find(p, v->end);
+    if (left && (left == v || left->end != v->start || !plain(p, left) || left->prot != v->prot))
+        left = 0;
+    if (right && (right == v || right->start != v->end || !plain(p, right) || right->prot != v->prot))
+        right = 0;
     if (left) {
-        left->end = v->end;
         unlink_vma(p, v);
+        left->end = v->end;             /* (its start, its place in the tree, stay) */
         kfree(v);
         v = left;
     }
@@ -140,6 +374,7 @@ void uvm_merge(struct proc *p, struct vma *v)
         unlink_vma(p, right);
         kfree(right);
     }
+    verify(p->mm, "uvm_merge");
 }
 
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
@@ -149,20 +384,26 @@ int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
 
 struct vma *uvm_find(struct proc *p, uint64_t va)
 {
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (va >= v->start && va < v->end)
-            return v;
-    return 0;
+    struct vma *v = at_or_below(p->mm, va);
+    return v && va < v->end ? v : 0;
 }
 
 /* of the regions overlapping [lo, hi), the one that starts lowest */
 static struct vma *lowest_overlap(struct proc *p, uint64_t lo, uint64_t hi)
 {
-    struct vma *o = 0;
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (v->start < v->end && v->start < hi && v->end > lo && (!o || v->start < o->start))
-            o = v;
-    return o;
+    if (lo >= hi)
+        return 0;
+    struct vma *v = at_or_below(p->mm, lo);
+    if (v && v->end > lo)
+        return v;
+    v = above(p->mm, lo);
+    return v && v->start < hi ? v : 0;
+}
+
+/* any region (not the empty heap) meeting [lo, hi)? */
+struct vma *uvm_overlap(struct proc *p, uint64_t lo, uint64_t hi)
+{
+    return lowest_overlap(p, lo, hi);
 }
 
 int uvm_low_ok(uint64_t addr)
@@ -303,13 +544,8 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
         return -1;
     lo = PAGE_ROUND_DOWN(lo);
     hi = PAGE_ROUND_UP(hi);
-    struct vma **link = &p->mm->vmas;
-    while (*link) {
-        struct vma *v = *link;
-        if (v->end <= lo || v->start >= hi || v->start == v->end) {   /* the empty heap stays */
-            link = &v->next;
-            continue;
-        }
+    struct vma *v;                      /* (the empty heap meets nothing: it stays) */
+    while ((v = lowest_overlap(p, lo, hi))) {
         if (v->start < lo && v->end > hi) {         /* split in two */
             struct vma *tail = map_full(p) ? 0 : vma_clone(v);   /* (the only region touched: nothing done yet) */
             if (!tail)
@@ -317,20 +553,20 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             tail->start = hi;
             tail->off = v->off + (hi - v->start);
             v->end = lo;
-            v->next = tail;
-            link = &tail->next;
+            vma_link(p->mm, tail);
         } else if (v->start < lo) {
             v->end = lo;
-            link = &v->next;
         } else if (v->end > hi) {
+            tree_out(p->mm, v);
             v->off += hi - v->start;
             v->start = hi;
-            link = &v->next;
+            tree_sync(p->mm, v);
         } else {
-            *link = v->next;
+            unlink_vma(p, v);
             vma_free(v);
         }
     }
+    verify(p->mm, "uvm_remove");
     uvm_discard(p, lo, hi);
     return 0;
 }
@@ -349,7 +585,8 @@ static int split_at(struct proc *p, uint64_t va)
     tail->start = va;
     tail->off = v->off + (va - v->start);
     v->end = va;
-    v->next = tail;
+    vma_link(p->mm, tail);
+    verify(p->mm, "split_at");
     return 0;
 }
 
@@ -364,8 +601,10 @@ int uvm_split(struct proc *p, uint64_t lo, uint64_t hi)
 /* mseal: is any region meeting [lo, hi) sealed? */
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi)
 {
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if ((v->flags & VMA_SEALED) && v->start < hi && v->end > lo)
+    if (!range_sane(lo, hi))
+        return 0;
+    for (struct vma *v = lowest_overlap(p, lo, hi); v; v = lowest_overlap(p, v->end, hi))
+        if (v->flags & VMA_SEALED)
             return 1;
     return 0;
 }
@@ -388,10 +627,30 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
     }
     if (split_at(p, lo) < 0 || split_at(p, hi) < 0)
         return -2;
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (v->start >= lo && v->end <= hi && v->start < v->end)
-            v->prot = prot;
-    return uvm_protect_pages(p, lo, hi, prot);
+    for (uint64_t va = lo; va < hi;) {  /* (whole regions now, checked above) */
+        struct vma *v = uvm_find(p, va);
+        if (!v)
+            break;
+        v->prot = prot;
+        va = v->end;
+    }
+    int r = uvm_protect_pages(p, lo, hi, prot);
+    /* joined again with neighbours like them, as Linux's mprotect does: a
+       region split and then protected back is one again (else a later
+       mremap of it is EFAULT, as across regions, where Linux's works) */
+    for (uint64_t va = lo; va < hi;) {
+        struct vma *v = uvm_find(p, va);
+        if (!v)
+            break;
+        uint64_t s0, e0;
+        do {                            /* (one neighbour each side a time: until none joins) */
+            s0 = v->start, e0 = v->end;
+            uvm_merge(p, v);
+            v = uvm_find(p, va);
+        } while (v && (v->start != s0 || v->end != e0));
+        va = v ? v->end : hi;
+    }
+    return r;
 }
 
 /* F_SEAL_WRITE: refused while a shared mapping could still write the file */
@@ -412,4 +671,6 @@ void uvm_free_all(struct proc *p)
 {
     uvm_free_list(p->mm->vmas);
     p->mm->vmas = 0;
+    p->mm->root = 0;
+    p->mm->nvmas = 0;
 }

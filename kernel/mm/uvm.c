@@ -252,7 +252,16 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
    and a private page pinned for a device is copied for the child now.
    madvise's marks: a DONTFORK region is left out (the heap, which must be
    there, comes empty), a WIPEONFORK one comes empty. */
+static int copy_regions(struct proc *dst, struct proc *src);
+
 int uvm_copy(struct proc *dst, struct proc *src)
+{
+    int r = copy_regions(dst, src);
+    uvm_index(dst->mm);                 /* (what was copied, failed or not: the tree as the list) */
+    return r;
+}
+
+static int copy_regions(struct proc *dst, struct proc *src)
 {
     struct vma **tail = &dst->mm->vmas;
     for (struct vma *v = src->mm->vmas; v; v = v->next) {

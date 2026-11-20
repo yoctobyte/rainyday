@@ -1,0 +1,181 @@
+/* Rainyday: a process's regions under random changes (ticket 0045: they
+   are a tree now as well as a list). In an arena of 512 pages: 20,000
+   random mmaps (fixed, of 1 to 16 pages), munmaps, mprotects, mremaps
+   (shrinking, growing in place, moving), with a fork now and then (the
+   child checks the same and exits) and brk up and down. A model says
+   which pages are mapped and how; after each step mincore says whether
+   each changed page is mapped (ENOMEM: not), and every 200 steps
+   /proc/self/maps must give each arena page the model's protection. Run
+   with vma.check=1 the kernel checks its list and tree at every change.
+   Prints "vmatest: ok". */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define NP 512
+#define PG 4096UL
+
+static char *arena;
+static signed char model[NP];           /* -1: unmapped, else PROT_* */
+static uint64_t rng = 88172645463325252ULL;
+
+static unsigned rnd(unsigned n)
+{
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return (unsigned)(rng % n);
+}
+
+static int fail(const char *what, int step, int page)
+{
+    printf("vmatest: FAIL %s (step %d, page %d, errno %d)\n", what, step, page, errno);
+    fflush(stdout);
+    return 1;
+}
+
+static int check_mapped(int step, int lo, int hi)
+{
+    unsigned char v;
+    for (int i = lo; i < hi; i++) {
+        int r = mincore(arena + i * PG, PG, &v);
+        if ((r == 0) != (model[i] >= 0))
+            return fail(model[i] >= 0 ? "a page the model maps is not mapped" : "a page the model unmapped is mapped",
+                        step, i);
+    }
+    return 0;
+}
+
+static int check_maps(int step)
+{
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f)
+        return fail("/proc/self/maps", step, -1);
+    static signed char seen[NP];
+    memset(seen, -1, sizeof seen);
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        unsigned long a, b;
+        char perm[8];
+        if (sscanf(line, "%lx-%lx %7s", &a, &b, perm) != 3)
+            continue;
+        int prot = (perm[0] == 'r' ? PROT_READ : 0) | (perm[1] == 'w' ? PROT_WRITE : 0);
+        for (unsigned long x = a; x < b; x += PG)
+            if (x >= (unsigned long)arena && x < (unsigned long)arena + NP * PG)
+                seen[(x - (unsigned long)arena) / PG] = (signed char)prot;
+    }
+    fclose(f);
+    for (int i = 0; i < NP; i++)
+        if (seen[i] != model[i]) {
+            printf("vmatest: page %d: maps %d, model %d\n", i, seen[i], model[i]);
+            return fail("/proc/self/maps disagrees with the model", step, i);
+        }
+    return 0;
+}
+
+static int run(int steps, int forks)
+{
+    for (int step = 0; step < steps; step++) {
+        int lo = (int)rnd(NP), n = 1 + (int)rnd(16);
+        if (lo + n > NP)
+            n = NP - lo;
+        int hi = lo + n, op = (int)rnd(10);
+        int prot = rnd(2) ? PROT_READ : PROT_READ | PROT_WRITE;
+        char *at = arena + lo * PG;
+        if (op < 3) {                   /* map */
+            if (mmap(at, n * PG, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != at)
+                return fail("mmap", step, lo);
+            for (int i = lo; i < hi; i++)
+                model[i] = (signed char)prot;
+        } else if (op < 5) {            /* unmap */
+            if (munmap(at, n * PG) < 0)
+                return fail("munmap", step, lo);
+            for (int i = lo; i < hi; i++)
+                model[i] = -1;
+        } else if (op < 8) {            /* protect: only where all of it is mapped */
+            int all = 1;
+            for (int i = lo; i < hi; i++)
+                all &= model[i] >= 0;
+            if (!all)
+                continue;               /* (over a hole Linux changes the part before it, Rainyday nothing) */
+            if (mprotect(at, n * PG, prot) < 0)
+                return fail("mprotect of mapped pages", step, lo);
+            for (int i = lo; i < hi; i++)
+                model[i] = (signed char)prot;
+        } else if (op < 9) {            /* mremap within one mapping's pages: shrink, grow, move */
+            int all = 1;
+            for (int i = lo; i < hi; i++)
+                all &= model[i] == model[lo];
+            if (!all || model[lo] < 0)
+                continue;
+            int to = (int)rnd(NP - n);
+            int overlap = to < hi && to + n > lo;
+            if (overlap) {               /* shrink by one page instead */
+                if (n > 1 && mremap(at, n * PG, (n - 1) * PG, 0) == MAP_FAILED)
+                    return fail("mremap shrink", step, lo);
+                if (n > 1)
+                    model[hi - 1] = -1;
+            } else {
+                char *dst = arena + to * PG;
+                if (mremap(at, n * PG, n * PG, MREMAP_MAYMOVE | MREMAP_FIXED, dst) != dst) {
+                    FILE *f = fopen("/proc/self/maps", "r");
+                    char line[256];
+                    while (f && fgets(line, sizeof line, f))
+                        if (strtoul(line, 0, 16) >= (unsigned long)arena &&
+                            strtoul(line, 0, 16) < (unsigned long)arena + NP * PG)
+                            printf("vmatest:   %s", line);
+                    printf("vmatest: moving pages %d-%d to %d\n", lo, hi, to);
+                    return fail("mremap move", step, lo);
+                }
+                signed char p = model[lo];
+                for (int i = lo; i < hi; i++)
+                    model[i] = -1;
+                for (int i = to; i < to + n; i++)
+                    model[i] = p;
+                if (check_mapped(step, to, to + n))
+                    return 1;
+            }
+        } else {                        /* brk, or a fork now and then */
+            if (forks && rnd(20) == 0) {
+                pid_t c = fork();
+                if (c < 0)
+                    return fail("fork", step, -1);
+                if (c == 0)
+                    _exit(check_mapped(step, 0, NP) || check_maps(step));
+                int st;
+                if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st))
+                    return fail("the forked child saw other regions", step, -1);
+            } else {
+                void *b = sbrk(0);
+                if (sbrk(rnd(2) ? (intptr_t)(PG * (1 + rnd(4))) : -(intptr_t)PG) == (void *)-1)
+                    (void)b;
+            }
+        }
+        if (check_mapped(step, lo, hi))
+            return 1;
+        if (step % 200 == 199 && check_maps(step))
+            return 1;
+    }
+    return check_mapped(steps, 0, NP) || check_maps(steps);
+}
+
+int main(void)
+{
+    /* far below where mappings are placed (top down from near the top):
+       nothing of libc's lands in the arena's holes */
+    arena = (char *)0x100000000000UL;
+    if (mmap(arena, NP * PG, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != arena ||
+        munmap(arena, NP * PG) < 0)
+        return fail("an arena at 16 TiB", 0, -1);
+    memset(model, -1, sizeof model);
+    if (run(20000, 1))
+        return 1;
+    printf("vmatest: ok\n");
+    return 0;
+}

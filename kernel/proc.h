@@ -44,7 +44,10 @@ struct vma {
     int flags;                  /* VMA_*: madvise's and mseal's marks */
     int mpol;                   /* mbind's memory policy (numa.c) */
     uint64_t mpol_nodes;        /* and its mask as given (nodes 0..63) */
-    struct vma *next;
+    struct vma *next;           /* the process's list (in no order: walk it freely) */
+    struct vma *prev;           /* (mm/vma.c's: unlinking without a walk) */
+    struct vma *tl, *tr;        /* the tree by start (mm/vma.c; ticket 0045) */
+    int th, in_tree;            /* its height there; empty regions (the heap before brk) are not in it */
 };
 
 #define VMA_DONTFORK   1        /* not in a fork's child */
@@ -125,6 +128,8 @@ struct mm {
     uint64_t env_start, env_end;  /* its environment strings (/proc/PID/environ) */
     uint64_t pml4;              /* physical */
     struct vma *vmas;
+    struct vma *root;           /* the same regions (not the empty ones) in a tree by start */
+    int nvmas;                  /* how many there are in the list */
     struct vma *heap;           /* the brk region, grown by brk() */
     uint64_t brk;
     uint64_t mmap_base;         /* mappings are placed in gaps below this (top-down) */
@@ -301,6 +306,10 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /*
 void uvm_merge(struct proc *p, struct vma *v);    /* joined with a neighbour like it (anonymous, private) */
 int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot);
 struct vma *uvm_find(struct proc *p, uint64_t va);
+struct vma *uvm_overlap(struct proc *p, uint64_t lo, uint64_t hi);  /* the lowest region meeting [lo, hi) */
+void uvm_resized(struct proc *p, struct vma *v);    /* its end changed in place (brk, mremap) */
+void uvm_index(struct mm *m);                       /* the list built by hand: its tree and count */
+extern int vma_check;                               /* vma.check=1: list and tree checked at each change */
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
 /* vm.mmap_min_addr: nothing is mapped below it (MAP_FIXED, mremap, shmat,
    ELF segments) but by CAP_SYS_RAWIO, so a kernel null dereference faults
