@@ -403,7 +403,7 @@ static long gen_pid_comm(struct inode *ip, char *buf, size_t n)
 static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
-    if (p && !ptrace_may_access(p))
+    if (p && !ptrace_may_access_fs(p))
         return -EACCES;                 /* (as maps, cwd, fd: only for those who may trace it) */
     return ksnprintf(buf, n, "%s", p ? p->exe : "");
 }
@@ -413,7 +413,7 @@ static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
 static long gen_pid_auxv(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
-    if (!p || !p->mm || !ptrace_may_access(p))
+    if (!p || !p->mm || !ptrace_may_access_fs(p))
         return 0;
     size_t k = (size_t)p->mm->auxv_words * 8;
     if (k > n)
@@ -427,7 +427,7 @@ static long gen_pid_auxv(struct inode *ip, char *buf, size_t n)
 static long gen_pid_environ(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
-    if (!p || p->state == P_ZOMBIE || !p->mm || !ptrace_may_access(p))
+    if (!p || p->state == P_ZOMBIE || !p->mm || !ptrace_may_access_fs(p))
         return 0;
     uint64_t k = p->mm->env_end - p->mm->env_start;
     if (k > n)
@@ -444,7 +444,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
     struct proc *p = proc_find(ip->arg);
     if (!p || !p->mm)
         return 0;
-    if (!ptrace_may_access(p))
+    if (!ptrace_may_access_fs(p))
         return -EACCES;                 /* (its layout: for those who may trace it) */
     long len = 0;
     for (uint64_t after = 0;;) {
@@ -474,7 +474,7 @@ static long gen_pid_maps(struct inode *ip, char *buf, size_t n)
 static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
-    if (p && !ptrace_may_access(p))
+    if (p && !ptrace_may_access_fs(p))
         return -EACCES;
     if (!p || !p->cwd.ip)
         return ksnprintf(buf, n, "/");
@@ -558,7 +558,7 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg >> FD_BITS);
     int fd = ip->arg & (NFILE - 1);
-    if (p && !ptrace_may_access(p))
+    if (p && !ptrace_may_access_fs(p))
         return -EACCES;                 /* (checked when read or followed, not when looked up) */
     struct file *f = p && p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
     if (!f)
@@ -638,7 +638,7 @@ static const struct { const char *name; int kind; } ns_entries[] = {
 static struct ns *nslink_ns(struct inode *ip)
 {
     struct proc *p = proc_find(ip->arg >> 4);
-    if (p && !ptrace_may_access(p))
+    if (p && !ptrace_may_access_fs(p))
         return 0;                       /* (read or followed: for those who may trace it) */
     if (p && strcmp(ns_entries[ip->arg & 15].name, "pid_for_children") == 0)
         return pidns_children(p);
@@ -648,7 +648,7 @@ static struct ns *nslink_ns(struct inode *ip)
 static long gen_nslink(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg >> 4);
-    if (p && !ptrace_may_access(p))
+    if (p && !ptrace_may_access_fs(p))
         return -EACCES;
     struct ns *ns = nslink_ns(ip);
     if (ns && ns->kind == NS_PID && ns->pid.level > 0 && !ns->pid.init)
@@ -960,16 +960,19 @@ static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
     return r < 0 ? r : (long)n;
 }
 
-/* /proc/sys/fs/protected_hardlinks, protected_symlinks (arg 1): 0 or 1 */
+/* /proc/sys/fs/protected_hardlinks (arg 0), protected_symlinks (1): 0 or
+   1; protected_fifos (2), protected_regular (3): 0 to 2 */
 static long sysctl_protected(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
-    int *v = ip->arg ? &protected_symlinks : &protected_hardlinks;
+    int *v = ip->arg == 3 ? &protected_regular : ip->arg == 2 ? &protected_fifos :
+             ip->arg ? &protected_symlinks : &protected_hardlinks;
+    char top = ip->arg >= 2 ? '2' : '1';
     if (write) {
         const char *s = buf;
         uint64_t k = n;
         while (k && (s[k - 1] == '\n' || s[k - 1] == ' '))
             k--;
-        if (off != 0 || k != 1 || (s[0] != '0' && s[0] != '1'))
+        if (off != 0 || k != 1 || s[0] < '0' || s[0] > top)
             return -EINVAL;
         *v = s[0] - '0';
         return (long)n;
@@ -1060,6 +1063,10 @@ void procfs_init(void)
         ip->rw = sysctl_protected, ip->arg = 0;
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_symlinks", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_protected, ip->arg = 1;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_fifos", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_protected, ip->arg = 2;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_regular", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_protected, ip->arg = 3;
     static const char *const mq[] = { "msg_max", "msgsize_max", "queues_max", "msg_default",
                                       "msgsize_default" };
     for (int i = 0; i < 5; i++) {
@@ -1103,7 +1110,7 @@ int procfs_open(struct file *f)
     struct proc *q = proc_find(f->inode->arg);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
         return 0;                       /* (nothing bound: reads find nothing) */
-    if (!ptrace_may_access(q))
+    if (!ptrace_may_access_fs(q))
         return -EACCES;
     f->mm = mm_hold(q);
     return 0;
@@ -1158,7 +1165,7 @@ static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     struct proc *q = proc_find(ip->arg);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
         return 0;
-    if (!ptrace_may_access(q))
+    if (!ptrace_may_access_fs(q))
         return -EACCES;
     if ((off | n) & 7)
         return -EINVAL;
@@ -1344,4 +1351,15 @@ static void remove_entries(int pid)
     }
     ksnprintf(path, sizeof path, "%d", pid);
     fs_rmdir(fs_ipath(mount_procroot()), path);
+}
+
+/* /proc/<pid>/fd of the caller's own process: its to search though the
+   directory is root's while the process is not dumpable (Linux's
+   proc_fd_permission) */
+int procfs_own_fd_dir(struct inode *ip)
+{
+    if (ip->dyn_lookup != fd_lookup || !current)
+        return 0;
+    struct proc *p = proc_find(ip->arg);
+    return p && p->tgid == current->tgid;
 }

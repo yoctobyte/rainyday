@@ -233,8 +233,14 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
     int created = 0;
     struct path at = { 0, 0 };          /* where it was found */
     if (flags & O_CREAT) {
+        ip = 0;                         /* (not set for "." or "..") */
         r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
         created = r == 0;
+        struct inode *pdir;
+        if (r == -EEXIST && !(flags & O_EXCL) && ip && (ip->mode & S_IFMT) != S_IFLNK &&
+            fs_lookup_parent(dir, (const char *)path, &pdir) == 0 &&
+            may_create_in_sticky(pdir, ip) < 0)
+            return -EACCES;             /* (a symlink there: protected_symlinks') */
         if (r == -EEXIST && !(flags & O_EXCL) &&
             (r = fs_lookup_path(dir, (const char *)path, &at)) == 0)   /* follows a symlink */
             ip = at.ip;
@@ -1282,6 +1288,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return net_ioctl(req, arg);     /* the interface and route ioctls */
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
         return -ENOTTY;
+    if (req == TIOCSCTTY && (f->flags & O_ACCMODE) == O_WRONLY && !capable(CAP_SYS_ADMIN))
+        return -EPERM;                  /* (as Linux: not through a write-only descriptor) */
     return tty_ioctl(f->tty, f->kind == FILE_PTM, req, arg);
 }
 

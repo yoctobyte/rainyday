@@ -19,6 +19,10 @@
      symlink    protected_symlinks: in a sticky world-writable directory a
                 link owned by neither the follower nor the directory's
                 owner is not followed (EACCES, root too)
+     sticky     protected_regular, protected_fifos: O_CREAT (no O_EXCL) of
+                a name in a sticky world-writable directory that is a file
+                or FIFO of neither the caller nor the directory's owner is
+                EACCES (root too); without O_CREAT it opens
      access     access() in a set-uid-root program checks the real user,
                 without root's capabilities; AT_EACCESS the effective one
      utimens    utimensat with AT_SYMLINK_NOFOLLOW changes the link
@@ -255,6 +259,29 @@ static int symlink_case(void)
 }
 static int symlink_user(void) { become_user(0); return symlink_case(); }
 
+/* planted, pfifo: 2000's, 0666, in base (root's, 01777) */
+static int sticky_case(void)
+{
+    char path[96];
+    snprintf(path, sizeof path, "%s/planted", base);
+    if (open(path, O_CREAT | O_WRONLY, 0600) >= 0 || errno != EACCES)
+        FAIL("sticky: O_CREAT opened another's file in a sticky directory (uid %d)", (int)getuid());
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        FAIL("sticky: without O_CREAT: %s", strerror(errno));
+    close(fd);
+    snprintf(path, sizeof path, "%s/pfifo", base);
+    if (open(path, O_CREAT | O_RDONLY | O_NONBLOCK, 0600) >= 0 || errno != EACCES)
+        FAIL("sticky: O_CREAT opened another's FIFO in a sticky directory (uid %d)", (int)getuid());
+    snprintf(path, sizeof path, "%s/rootfile", base);   /* the directory owner's: as before */
+    if (getuid() == 0 && (fd = open(path, O_CREAT | O_WRONLY, 0600)) < 0)
+        FAIL("sticky: the directory owner's file: %s", strerror(errno));
+    if (getuid() == 0)
+        close(fd);
+    return 0;
+}
+static int sticky_user(void) { become_user(0); return sticky_case(); }
+
 static int access_case(void)
 {
     char path[96];
@@ -353,6 +380,14 @@ int main(void)
         snprintf(path, sizeof path, "%s/olink", base);
         if (symlink("rootread", path))
             FAIL("setup");
+        snprintf(path, sizeof path, "%s/planted", base);
+        fd = open(path, O_CREAT | O_WRONLY, 0666);
+        close(fd);
+        if (fd < 0 || chown(path, 2000, 2000) || chmod(path, 0666))
+            FAIL("setup");
+        snprintf(path, sizeof path, "%s/pfifo", base);
+        if (mkfifo(path, 0666) || chown(path, 2000, 2000) || chmod(path, 0666))
+            FAIL("setup");
     }
     int bad = 0;
     bad |= run("cwdlink", cwdlink, 0);
@@ -364,6 +399,8 @@ int main(void)
     bad |= run("hardlink", hardlink, 1);
     bad |= run("symlink", symlink_user, 1);
     bad |= run("symlink (root)", symlink_case, 1);
+    bad |= run("sticky", sticky_user, 1);
+    bad |= run("sticky (root)", sticky_case, 1);
     bad |= run("access", access_case, 1);
     bad |= run("utimens", utimens, 0);
     bad |= run("chdir", chdir_case, 0);

@@ -125,7 +125,9 @@ int may(struct inode *ip, int mask)
         bits = (ip->mode >> 3) & 7;
     else
         bits = ip->mode & 7;
-    return (bits & (uint32_t)mask) == (uint32_t)mask ? 0 : -EACCES;
+    if ((bits & (uint32_t)mask) == (uint32_t)mask)
+        return 0;
+    return procfs_own_fd_dir(ip) ? 0 : -EACCES;
 }
 
 /* the owner, or root (chmod, utimes with explicit times...) */
@@ -169,8 +171,8 @@ void cred_new_inode(struct inode *dir, struct inode *ip)
 }
 
 /* /proc/sys/fs/protected_hardlinks, protected_symlinks: on, as Linux's
-   defaults */
-int protected_hardlinks = 1, protected_symlinks = 1;
+   defaults; protected_fifos, protected_regular: 1, as systemd sets them */
+int protected_hardlinks = 1, protected_symlinks = 1, protected_fifos = 1, protected_regular = 1;
 
 /* a hard link to ip: its owner (or CAP_FOWNER) may; others only to a
    regular file, not set-id, they may read and write (EPERM) */
@@ -194,6 +196,23 @@ int may_follow_link(struct inode *dir, struct inode *link)
     if ((dir->mode & (S_ISVTX | 02)) != (S_ISVTX | 02) || dir->uid == link->uid)
         return 0;
     return -EACCES;
+}
+
+/* O_CREAT without O_EXCL finding ip, an existing FIFO or regular file, in
+   dir: in a sticky directory, a file neither the caller's nor the
+   directory owner's is not opened (EACCES; root too). Level 1: when the
+   directory is world-writable; 2: group-writable too. As Linux's
+   may_create_in_sticky: a /tmp file planted under a name a program will
+   create is not taken for its own */
+int may_create_in_sticky(struct inode *dir, struct inode *ip)
+{
+    uint32_t type = ip->mode & S_IFMT;
+    int level = type == S_IFIFO ? protected_fifos : type == S_IFREG ? protected_regular : 0;
+    if (!level || !(dir->mode & S_ISVTX) || dir->uid == ip->uid || current->fsuid == ip->uid)
+        return 0;
+    if ((dir->mode & 02) || (level >= 2 && (dir->mode & 020)))
+        return -EACCES;
+    return 0;
 }
 
 /* ---- the set*id calls ---- */

@@ -835,9 +835,48 @@ static long vt_ioctl(struct tty *t, uint64_t req, unsigned long arg)
     return -ENOTTY;
 }
 
+/* an orphaned process group: no member's parent in another group of the
+   same session (no shell left to continue it after a stop) */
+static int pgrp_orphaned(int pgid, int sid)
+{
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *q = &procs[i];
+        if (q->state == P_UNUSED || q->state == P_ZOMBIE || q->pgid != pgid || !q->parent)
+            continue;
+        if (q->parent->pgid != pgid && q->parent->sid == sid)
+            return 0;
+    }
+    return 1;
+}
+
+/* a background job changing its terminal (TIOCSPGRP, TCSETS*, TCFLSH):
+   stopped by SIGTTOU unless it ignores or blocks that; -EIO from an
+   orphaned group. As Linux's tty_check_change (the slave side only: the
+   master is no one's controlling terminal) */
+static long bg_change(struct tty *t, int master)
+{
+    struct proc *p = current;
+    if (master || !p || p->ctty != t || !t->fg_pgrp || p->pgid == t->fg_pgrp)
+        return 0;
+    if (!signal_wanted(p, SIGTTOU))
+        return 0;
+    if (pgrp_orphaned(p->pgid, p->sid))
+        return -EIO;
+    signal_send_group(p->pgid, SIGTTOU);
+    return -EINTR;
+}
+
 long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
 {
     struct proc *p = current;
+    long r;
+    switch (req) {
+    case TCSETS: case TCSETSW: case TCSETSF: case TCSETS2: case TCSETSW2: case TCSETSF2:
+    case TCFLSH: case TIOCSPGRP:
+        if ((r = bg_change(t, master)) < 0)
+            return r;
+        break;
+    }
     switch (req) {
     case TCGETS:
         return copy_to_user(arg, &t->tio, sizeof t->tio);
