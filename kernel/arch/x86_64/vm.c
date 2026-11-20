@@ -287,6 +287,8 @@ int vm_protect(uint64_t pml4, uint64_t va, uint64_t flags)
     uint64_t *e = walk(pml4, va, 0);
     if (!e || !(*e & PTE_P))
         return 0;
+    if (!nx_supported)
+        flags &= ~PTE_NX;               /* (a reserved bit there: as vm_map) */
     *e = PTE_ADDR(*e) | flags | PTE_P;
     invlpg(va);
     shoot_or_note(pml4);

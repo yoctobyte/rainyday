@@ -11,8 +11,8 @@
    - each address space's regions: list and tree agree, sorted and apart,
      page-aligned, in the user half; the heap one of them (mm/vma.c)
    - each mapped user page inside a region, writable only where the region
-     is, out of user reach in a PROT_NONE region, and on RAM unless the
-     region is device memory
+     is, executable only where it is, out of user reach in a PROT_NONE
+     region, and on RAM unless the region is device memory
    - each frame's users at least the page-table entries pointing at it
      (fewer: it is freed while mapped; the count 0018 had wrap)
    - the gate (with an IOMMU): each gated device blocked, or on its own
@@ -109,6 +109,8 @@ static void check_mm(struct proc *p)
             broke("invariants: a writable page in a region that is not", p, va);
         if (!v->prot && (e & PTE_U))
             broke("invariants: a PROT_NONE region's page reachable from user mode", p, va);
+        if (nx_supported && !(v->prot & PROT_EXEC) && !(e & PTE_NX))
+            broke("invariants: an executable page in a region without PROT_EXEC (0061)", p, va);
         int64_t i = frame_index(PTE_ADDR(e));
         if (i < 0) {
             if (!(v->flags & VMA_IO))

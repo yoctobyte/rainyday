@@ -38,6 +38,13 @@ int uvm_fault(struct proc *p, uint64_t va, int write)
     return fault(p, va, write, 0);
 }
 
+/* a region's pages run as code only if it says PROT_EXEC (ticket 0061;
+   vm_map drops the bit on a CPU without NX) */
+static uint64_t nx(const struct vma *v)
+{
+    return (v->prot & PROT_EXEC) ? 0 : PTE_NX;
+}
+
 /* force: a debugger's read of a PROT_NONE region */
 static int fault(struct proc *p, uint64_t va, int write, int force)
 {
@@ -70,13 +77,13 @@ again:;
         if (!write || (e & PTE_W))
             return 0;                   /* already fine (another thread got here first) */
         if (v->shared) {                /* shared memory is written in place */
-            vm_protect(p->mm->pml4, va, PTE_U | PTE_W);
+            vm_protect(p->mm->pml4, va, PTE_U | PTE_W | nx(v));
             return 0;
         }
         /* copy on write: a page fork left shared, in a writable region */
         uint64_t old = PTE_ADDR(e);
         if (!shared_frame(old)) {
-            vm_protect(p->mm->pml4, va, PTE_U | PTE_W);     /* the last sharer (or a device's) keeps it */
+            vm_protect(p->mm->pml4, va, PTE_U | PTE_W | nx(v));     /* the last sharer (or a device's) keeps it */
             return 0;
         }
         uint64_t npa = frame_alloc();
@@ -85,7 +92,7 @@ again:;
         memcpy(P2V(npa), P2V(old), PAGE_SIZE);
         vm_unmap(p->mm->pml4, va);
         frame_free(old);
-        if (vm_map(p->mm->pml4, va, npa, PTE_U | PTE_W) < 0) {
+        if (vm_map(p->mm->pml4, va, npa, PTE_U | PTE_W | nx(v)) < 0) {
             frame_free(npa);
             return -1;
         }
@@ -93,7 +100,7 @@ again:;
     }
     /* a PROT_NONE region's page, brought in for a debugger (force): there,
        but not for user mode, as mprotect would have it */
-    uint64_t user = v->prot ? PTE_U : 0;
+    uint64_t user = (v->prot ? PTE_U : 0) | nx(v);
     uint64_t flags = user | ((v->prot & PROT_WRITE) ? PTE_W : 0);
     if (v->ip) {
         /* a file's page, from the page cache: a shared mapping uses it
@@ -188,7 +195,7 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
             memcpy(P2V(npa), P2V(pa), PAGE_SIZE);
             vm_unmap(t->mm->pml4, page);
             frame_free(pa);
-            if (vm_map(t->mm->pml4, page, npa, e & (PTE_U | PTE_W | PTE_P)) < 0) {
+            if (vm_map(t->mm->pml4, page, npa, e & (PTE_U | PTE_W | PTE_P | PTE_NX)) < 0) {
                 frame_free(npa);
                 break;
             }
@@ -206,8 +213,8 @@ long uvm_access(struct proc *t, struct mm *m, uint64_t va, void *buf, uint64_t n
 static uint64_t pte_flags(int prot)
 {
     if (prot == 0)
-        return 0;                       /* present, but not for user mode */
-    return PTE_U | ((prot & PROT_WRITE) ? PTE_W : 0);
+        return PTE_NX;                  /* present, but not for user mode */
+    return PTE_U | ((prot & PROT_WRITE) ? PTE_W : 0) | ((prot & PROT_EXEC) ? 0 : PTE_NX);
 }
 
 /* mprotect's pages: [lo, hi) is whole regions, already given prot */
@@ -373,7 +380,8 @@ int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
     uint64_t old = vm_unmap(p->mm->pml4, va);
     if (old)
         frame_free(old);
-    return vm_map(p->mm->pml4, va, pa, PTE_U | (write ? PTE_W : 0)) < 0 ? -ENOMEM : 0;
+    struct vma *v = uvm_find(p, va);
+    return vm_map(p->mm->pml4, va, pa, PTE_U | (write ? PTE_W : 0) | (v ? nx(v) : PTE_NX)) < 0 ? -ENOMEM : 0;
 }
 
 static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);

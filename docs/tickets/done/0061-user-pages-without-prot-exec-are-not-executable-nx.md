@@ -33,3 +33,5 @@ without PROT_EXEC).
 ## Log
 
 - 2026-11-20: opened.
+- 2026-11-20: Done: mm/uvm.c's pages get NX unless their region has PROT_EXEC: pte_flags (mmap, mprotect, fork), the fault path (new, copy-on-write, a shared write, a private file page), uvm_access's copy, uvm_install (elf's partial page, hugetlb); mremap kept NX already. vm_protect drops NX on a CPU without it, as vm_map. The stack: PROT_EXEC only with PT_GNU_STACK PF_X (elf.c) or READ_IMPLIES_EXEC. READ_IMPLIES_EXEC (personality) adds PROT_EXEC to mmap and mprotect with PROT_READ, not for a file on a noexec mount (Linux). The page fault handler (arch/x86_64/cpu.c): an instruction fetch from a present page is SIGSEGV, not another uvm_fault (that returned 'fine' and the fetch faulted for ever). user/nxtest (quick list): the stack, the heap, .data, PROT_READ, PROT_READ|WRITE and mprotected back: SIGSEGV; PROT_EXEC ones, a copy-on-write PROT_EXEC page and READ_IMPLIES_EXEC: run; [stack] rw-p. Same on Linux 6.18 (micetest-linux.sh UNIT=nxtest). 0054's checker: an executable page in a region without PROT_EXEC panics (planted: caught).
+- 2026-11-20: open -> done. done: nxtest on gcc, pxx and Linux; precommit green

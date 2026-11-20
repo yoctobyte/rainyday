@@ -19,6 +19,7 @@ struct ns;
 void kstack_check(struct proc *p);
 #define NFILE       1024        /* descriptors per table: RLIMIT_NOFILE's ceiling */
 #define NRLIMIT     16
+#define READ_IMPLIES_EXEC 0x0400000   /* personality(2): PROT_READ means PROT_EXEC too (mmap, mprotect, the stack) */
 #define PER_CLEAR_ON_SETID 0x0740000  /* personality(2): READ_IMPLIES_EXEC, ADDR_NO_RANDOMIZE,
                                            ADDR_COMPAT_LAYOUT, MMAP_PAGE_ZERO */
 #define NPROC       CONFIG_NPROC  /* the profile's size (Makefile default 128) */

@@ -1344,6 +1344,10 @@ static long map_huge(uint64_t addr, uint64_t len, int prot, int flags, struct in
 static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
 {
     struct inode *ip = 0;
+    int implied = !(prot & PROT_EXEC) && (prot & PROT_READ) &&
+                  (proc_leader(current)->personality & READ_IMPLIES_EXEC);
+    if (implied)
+        prot |= PROT_EXEC;
     if (!(flags & MAP_ANONYMOUS)) {
         struct file *f = fd_get(fd);
         if (!f)
@@ -1372,6 +1376,8 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
         if (ip && ((f->flags & O_ACCMODE) == O_WRONLY ||
                    ((flags & MAP_SHARED) && (prot & PROT_WRITE) && (f->flags & O_ACCMODE) != O_RDWR)))
             return -EACCES;
+        if (ip && implied && (mount_flags(f->mnt) & MNT_NOEXEC))
+            prot &= ~PROT_EXEC;         /* (READ_IMPLIES_EXEC does not reach a noexec mount: Linux) */
         if (ip && (prot & PROT_EXEC) && (mount_flags(f->mnt) & MNT_NOEXEC))
             return -EPERM;              /* code from a noexec mount */
         if (ip && (flags & MAP_SHARED) && (prot & PROT_WRITE) &&
@@ -4880,7 +4886,10 @@ static long dispatch(struct trapframe *tf)
             return 0;
         if (uvm_sealed(current, a0, end))
             return -EPERM;
-        int r = uvm_protect(current, a0, end, (int)a2 & 7);
+        int prot = (int)a2 & 7;
+        if ((prot & PROT_READ) && (proc_leader(current)->personality & READ_IMPLIES_EXEC))
+            prot |= PROT_EXEC;
+        int r = uvm_protect(current, a0, end, prot);
         return r == -3 ? -EACCES : r < 0 ? -ENOMEM : 0;
     }
     case __NR_getrlimit:          return sys_getrlimit((int)a0, a1);

@@ -259,7 +259,9 @@ static const char *const exception_names[32] = {
     "VMM communication", "security", "reserved",
 };
 
+#define PF_PRESENT 1
 #define PF_WRITE 2
+#define PF_FETCH 16                     /* an instruction fetch (an NX page: ticket 0061) */
 
 /* the signal a fault in user mode raises */
 static int fault_signal(uint64_t vector)
@@ -336,7 +338,10 @@ void trap(struct trapframe *tf)
     } else if (tf->vector >= VEC_MSI0 && tf->vector < VEC_MSI0 + NMSI) {
         msi_handle((int)tf->vector - VEC_MSI0);
     } else if (tf->vector == 14 && current && read_cr2() < USER_TOP && !stray_user_access(tf) &&
+               (tf->error & (PF_FETCH | PF_PRESENT)) != (PF_FETCH | PF_PRESENT) &&
                uvm_fault(current, read_cr2(), (tf->error & PF_WRITE) != 0) == 0) {
+        /* (code from a page that is there but not executable: no fault
+           mends that; it goes on to SIGSEGV below, not round again) */
         /* a user page the process may touch, now mapped (the kernel takes
            these too, when a syscall uses a user buffer) */
     } else if (!user && tf->vector == 14 && tf->rip >= (uint64_t)(unsigned long)uaccess_start &&

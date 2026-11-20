@@ -139,6 +139,7 @@ static int load_segment(struct proc *p, struct inode *ip, const Elf64_Phdr *ph, 
 
 #define ET_DYN      3
 #define PT_PHDR     6
+#define PT_GNU_STACK 0x6474e551         /* its flags: PF_X, an executable stack */
 #define PIE_BASE    0x0000555555554000UL   /* where a position-independent program goes */
 #define AT_BASE     7
 #define ADDR_NO_RANDOMIZE 0x0040000         /* personality(2): this process's layout fixed */
@@ -164,6 +165,7 @@ struct span {
 
 struct loaded {
     uint64_t entry, phdr, phnum, bias, end;
+    int exec_stack;                     /* PT_GNU_STACK with PF_X (Linux: no header, no PF_X: not) */
     char interp[128];
 };
 
@@ -232,12 +234,15 @@ static int load_image(struct proc *p, struct inode *ip, uint64_t dyn_base, struc
     out->interp[0] = 0;
     out->phdr = 0;
     out->end = 0;
+    out->exec_stack = 0;
     for (int i = 0; i < eh.e_phnum; i++) {
         if (ph[i].p_type == PT_INTERP) {
             if (ph[i].p_filesz == 0 || ph[i].p_filesz >= sizeof out->interp ||
                 fs_read(ip, ph[i].p_offset, out->interp, ph[i].p_filesz) != (long)ph[i].p_filesz)
                 return -ENOEXEC;
             out->interp[ph[i].p_filesz] = 0;
+        } else if (ph[i].p_type == PT_GNU_STACK) {
+            out->exec_stack = (ph[i].p_flags & PF_X) != 0;
         } else if (ph[i].p_type == PT_PHDR) {
             out->phdr = ph[i].p_vaddr + bias;
         }
@@ -313,7 +318,11 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     p->mm->mmap_base = mmap_top;     /* (the search for a gap steps over the linker) */
     p->mm->stack_top = stack_top;
 
-    if (uvm_add(p, stack_top - USER_STACK_SIZE, stack_top, PROT_READ | PROT_WRITE) < 0)
+    /* the stack runs code only if the program's PT_GNU_STACK says so, or
+       READ_IMPLIES_EXEC (as Linux on x86-64; ticket 0061) */
+    int stack_prot = PROT_READ | PROT_WRITE |
+                     (prog.exec_stack || (p->personality & READ_IMPLIES_EXEC) ? PROT_EXEC : 0);
+    if (uvm_add(p, stack_top - USER_STACK_SIZE, stack_top, stack_prot) < 0)
         return -ENOMEM;
 
     /* strings at the top: the path exec was given (AT_EXECFN), envp, argv,

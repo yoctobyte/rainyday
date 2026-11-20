@@ -38,5 +38,6 @@ void frame_free_flushed(uint64_t pa);
 uint64_t vm_entry(uint64_t pml4, uint64_t va);  /* the page table entry, or 0 */
 void vm_destroy(uint64_t pml4);                   /* free the user half and the PML4 */
 void vm_switch(uint64_t pml4);
+extern int nx_supported;                /* the CPU has the no-execute bit (vm_map and vm_protect drop it otherwise) */
 
 #endif
