@@ -93,6 +93,12 @@ struct vslot {                          /* one interrupt: a vector and its event
     struct file *trigger;
 };
 
+/* Device Control's fields the owner sees but does not set (Linux's
+   vfio-pci virtualises them): Max Payload Size (a size the path does not
+   take breaks traffic for others), Max Read Request Size (host-wide),
+   Phantom Functions (requester ids the IOMMU does not expect) */
+#define DEVCTL_KEPT ((7u << 5) | (1u << 9) | (7u << 12))
+
 struct gate {
     struct pci_dev pci;
     int num;
@@ -111,6 +117,8 @@ struct gate {
     int pm_cap, exp_cap, af_cap;        /* power management, PCI Express, Advanced Features (0035) */
     uint32_t vintx_off;                 /* the command register's INTx disable as the owner set it */
     uint32_t vpower;                    /* the power state the owner asked for (the device stays in D0) */
+    uint16_t devctl_k;                  /* Device Control's MPS, MRRS, phantom functions as the kernel found them */
+    uint16_t vdevctl;                   /* those as the owner wrote them (virtual, as vfio-pci's) */
     int msix_bar;                       /* the BAR the table and the PBA are in */
     uint64_t msix_lo[2], msix_hi[2];    /* the table and the PBA in it: the kernel's (0033) */
     volatile uint8_t *msix_tbl;
@@ -370,6 +378,8 @@ static int gate_add(const struct pci_dev *dp)
         g->pm_cap = pci_cap(&d, 0x01);
         g->exp_cap = pci_cap(&d, 0x10);
         g->af_cap = pci_cap(&d, 0x13);
+        if (g->exp_cap)
+            g->vdevctl = g->devctl_k = (uint16_t)(pci_read32(&d, (uint8_t)(g->exp_cap + 8)) & DEVCTL_KEPT);
         /* quiet until someone owns it (a USB controller the firmware left running: stopped) */
         quiesce(g);
         pci_write32(&d, 0x04, (pci_read32(&d, 0x04) & 0xFFFF & ~7u) | (1u << 10));
@@ -757,6 +767,11 @@ static void reset(struct gate *g)
         if (i != 10 && i != 11 && i != 13 && i != 14)
             pci_write32(&g->pci, (uint8_t)(4 * i), saved[i]);
     pci_write32(&g->pci, 0x0C, saved[3]);    /* cache line size, latency timer */
+    if (g->exp_cap) {                   /* (the payload sizes as they were: the reset's are 128 bytes, 512) */
+        uint32_t dc = pci_read32(&g->pci, (uint8_t)(g->exp_cap + 8)) & 0xFFFF;
+        pci_write32(&g->pci, (uint8_t)(g->exp_cap + 8), (dc & ~DEVCTL_KEPT) | g->devctl_k);
+    }
+    g->vdevctl = g->devctl_k;
     pci_write32(&g->pci, 0x04, (saved[1] & 0xFFFF & ~7u) | (1u << 10));  /* quiet, until its owner says */
 }
 
@@ -874,6 +889,8 @@ static uint32_t virt_read(struct gate *g, uint32_t at4, uint32_t word)
         word = (word & ~(1u << 10)) | g->vintx_off;
     if (g->pm_cap && at4 == (uint32_t)g->pm_cap + 4)
         word = (word & ~3u) | g->vpower;
+    if (g->exp_cap && at4 == (uint32_t)g->exp_cap + 8)
+        word = (word & ~DEVCTL_KEPT) | g->vdevctl;
     return word;
 }
 
@@ -934,6 +951,8 @@ static long config_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int 
         }
         if (g->exp_cap && at4 == (uint32_t)g->exp_cap + 8) {
             word &= 0xFFFF;             /* (Device Status: cleared by writing 1: not by us) */
+            g->vdevctl = (uint16_t)((g->vdevctl & ~(0xFFu << sh)) | (((uint32_t)buf[k] << sh) & DEVCTL_KEPT));
+            word = (word & ~DEVCTL_KEPT) | (phys & DEVCTL_KEPT);
             if (word & (1u << 15)) {
                 pci_write32(&g->pci, (uint8_t)at4, word & ~(1u << 15));
                 owner_flr(g);

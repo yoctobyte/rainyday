@@ -136,6 +136,8 @@ struct ext2_info {
     uint32_t ino;
     int deleted;
     int bad;                            /* damaged on the disk: its operations fail */
+    struct proc *holder;                /* the file's block map is this one's (ilock) */
+    int depth;
 };
 
 static struct fs_ops ext2_ops;
@@ -1650,7 +1652,7 @@ static void free_from(struct inode *ip, uint32_t keep)
 
 /* ---- file data ---- */
 
-static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
+static long ext2_read_unl(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
     struct ext2_fs *fs = ip->sb;
     if (info(ip)->bad)
@@ -1689,9 +1691,41 @@ static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
     return (long)n;
 }
 
+/* A file's block map is one caller's at a time: reading or writing a
+   block sleeps (the big lock dropped), and a truncate or punch meanwhile
+   would free the block that was looked up, for another file to take: a
+   write would land in that file, a read return its bytes. Read, write,
+   truncate, punch, getpage and writeback hold the inode's lock (taken
+   again by its holder: punch writes back, getpage reads). */
+static void ilock(struct inode *ip)
+{
+    struct ext2_info *in = info(ip);
+    while (in->holder && in->holder != current)
+        sleep_nointr(in);
+    in->holder = current;
+    in->depth++;
+}
+
+static void iunlock(struct inode *ip)
+{
+    struct ext2_info *in = info(ip);
+    if (--in->depth == 0) {
+        in->holder = 0;
+        wakeup(in);
+    }
+}
+
+static long ext2_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
+{
+    ilock(ip);
+    long r = ext2_read_unl(ip, off, buf, n);
+    iunlock(ip);
+    return r;
+}
+
 /* ---- the page cache: file pages programs map (the ELF loader) ---- */
 
-static int ext2_getpage(struct inode *ip, uint64_t index, uint64_t *pa)
+static int ext2_getpage_unl(struct inode *ip, uint64_t index, uint64_t *pa)
 {
     *pa = 0;
     if (index * PAGE_SIZE >= ip->size)
@@ -1731,8 +1765,16 @@ static void touch(struct inode *ip)
     ip->mtime = boot_epoch + ticks / HZ;
 }
 
-static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
-                        int to_cache);
+static long write_range_unl(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
+                            int to_cache);
+
+static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_t n, int to_cache)
+{
+    ilock(ip);
+    long r = write_range_unl(ip, off, buf, n, to_cache);
+    iunlock(ip);
+    return r;
+}
 
 static long ext2_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
 {
@@ -1740,7 +1782,7 @@ static long ext2_write(struct inode *ip, uint64_t off, const void *buf, uint64_t
 }
 
 /* shared writable mappings changed cached pages: put them on the disk */
-static int ext2_writeback(struct inode *ip)
+static int ext2_writeback_unl(struct inode *ip)
 {
     struct ext2_fs *fs = ip->sb;
     if (fs->gone || fs->readonly)
@@ -1757,8 +1799,8 @@ static int ext2_writeback(struct inode *ip)
 }
 
 /* write file bytes to their blocks; to_cache: and to a cached page */
-static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
-                        int to_cache)
+static long write_range_unl(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
+                            int to_cache)
 {
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
@@ -1801,7 +1843,7 @@ static long write_range(struct inode *ip, uint64_t off, const void *buf, uint64_
     return done ? (long)done : err;
 }
 
-static int ext2_truncate(struct inode *ip, uint64_t size)
+static int ext2_truncate_unl(struct inode *ip, uint64_t size)
 {
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
@@ -1837,7 +1879,7 @@ static int ext2_truncate(struct inode *ip, uint64_t size)
    of others zeroed. Mapped writes are put on the disk first, and the
    cached pages over the range are dropped, so none of them writes the
    freed blocks back. */
-static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
+static int ext2_punch_unl(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
 {
     struct ext2_fs *fs = ip->sb;
     if (fs->readonly)
@@ -1850,7 +1892,7 @@ static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_ran
     if (off >= ip->size)
         return 0;
     uint64_t end = len > ip->size - off ? ip->size : off + len;
-    int r = ext2_writeback(ip);
+    int r = ext2_writeback_unl(ip);   /* (the lock held) */
     if (r < 0)
         return r;
     static const char zeros[4096];
@@ -3044,6 +3086,38 @@ static void ext2_changed(struct inode *ip)
     struct ext2_fs *fs = ip->sb;
     if (!fs->readonly)
         inode_flush(ip);
+}
+
+static int ext2_getpage(struct inode *ip, uint64_t index, uint64_t *pa)
+{
+    ilock(ip);
+    int r = ext2_getpage_unl(ip, index, pa);
+    iunlock(ip);
+    return r;
+}
+
+static int ext2_writeback(struct inode *ip)
+{
+    ilock(ip);
+    int r = ext2_writeback_unl(ip);
+    iunlock(ip);
+    return r;
+}
+
+static int ext2_truncate(struct inode *ip, uint64_t size)
+{
+    ilock(ip);
+    int r = ext2_truncate_unl(ip, size);
+    iunlock(ip);
+    return r;
+}
+
+static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
+{
+    ilock(ip);
+    int r = ext2_punch_unl(ip, off, len, zero_range);
+    iunlock(ip);
+    return r;
 }
 
 static struct fs_ops ext2_ops = {

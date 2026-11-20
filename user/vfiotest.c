@@ -25,7 +25,8 @@
    disable does not reach the device (a shared line would storm), nor
    D3hot (the device stays in D0, its BARs answering); an FLR asked for
    in Device Control is the kernel's reset (the controller is reset, its
-   BARs where they were), and so is VFIO_DEVICE_RESET.
+   BARs where they were), and so is VFIO_DEVICE_RESET; Device Control's
+   payload sizes and phantom functions are the owner's view only.
 
    On Linux: modprobe vfio-pci, echo 1 >
    /sys/module/vfio/parameters/enable_unsafe_noiommu_mode, bind the NVMe
@@ -532,6 +533,18 @@ int main(int argc, char **argv)
         pwrite(dev, &d3, 2, (off_t)cfg.offset + pm + 4);
     } else {
         printf("vfiotest: (no power management capability: D3 not checked)\n");
+    }
+    if (exp) {                          /* Max Payload/Read Request Size, phantom functions: virtual */
+        uint16_t dc, want, back = 0;
+        uint32_t phys = phys32(name, exp + 8) & 0x72E0;
+        pread(dev, &dc, 2, (off_t)cfg.offset + exp + 8);
+        want = (uint16_t)((dc & ~0x72E0) | (5u << 5) | (1u << 9) | (5u << 12));
+        pwrite(dev, &want, 2, (off_t)cfg.offset + exp + 8);
+        pread(dev, &back, 2, (off_t)cfg.offset + exp + 8);
+        CHECK((back & 0x72E0) == (want & 0x72E0), "Device Control as written: %#x", back);
+        CHECK((phys32(name, exp + 8) & 0x72E0) == phys, "the device's payload sizes set by the owner (%#x, was %#x)",
+              phys32(name, exp + 8) & 0x72E0, phys);
+        pwrite(dev, &dc, 2, (off_t)cfg.offset + exp + 8);
     }
     if (exp && (c256[exp + 4] | c256[exp + 5] << 8 | c256[exp + 6] << 16 | (uint32_t)c256[exp + 7] << 24) & 1u << 28) {
         uint16_t devctl;                /* an FLR through Device Control: the kernel's reset */
