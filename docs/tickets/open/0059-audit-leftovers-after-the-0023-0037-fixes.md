@@ -16,9 +16,9 @@ The agents fixing 0023-0037 (2026-11-20) listed what they saw outside their
 scope. The cheap ones were done at the merge (0031's log). These are left,
 each small, none known to be exploitable as is:
 
-- /proc access checks use the real ids where Linux uses fsuid (procfs.c).
-- protected_fifos / protected_regular (0029 did symlinks and hardlinks).
-- TIOCSPGRP from a background process: no SIGTTOU; TIOCSCTTY: no read check.
+- ~~/proc access checks use the real ids where Linux uses fsuid~~ done.
+- ~~protected_fifos / protected_regular~~ done.
+- ~~TIOCSPGRP from a background process: no SIGTTOU; TIOCSCTTY: no read check~~ done.
 - ext2/4: extent writes against a concurrent truncate (the lock is dropped
   while a block reads); blocks claimed twice and bitmap/count mismatches
   are not cross-checked (0028 checks each structure alone).
@@ -38,3 +38,4 @@ Done when: each item fixed with a test, or rejected here with a reason.
 ## Log
 
 - 2026-11-20: opened.
+- 2026-11-20: /proc/<pid> files check the caller's fsuid/fsgid (ptrace_may_access_fs; ptrace, process_vm_*, pidfd_getfd keep the real ids, as Linux's FSCREDS/REALCREDS). protected_fifos and protected_regular (1, as systemd sets them; 0-2 in /proc/sys/fs): O_CREAT without O_EXCL of another's file or FIFO in a sticky world-writable directory is EACCES (cred.c may_create_in_sticky; fsperm 'sticky'). A background job's TIOCSPGRP, TCSETS*, TCFLSH: SIGTTOU (EINTR) unless ignored or blocked, EIO from an orphaned group (tty.c bg_change); TIOCSCTTY through a write-only descriptor EPERM without CAP_SYS_ADMIN (ttyperm 'background', passes on Linux too). Since /proc/<pid> is root's while not dumpable, a process may still search its own fd directory (procfs_own_fd_dir, as proc_fd_permission): fsperm's proc case caught that.
