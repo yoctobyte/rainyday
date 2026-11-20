@@ -1539,13 +1539,24 @@ static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
     len = end - addr;
     if (!range_mapped(p, addr, len))
         return -ENOMEM;
-    uint8_t k[256];                     /* (a part at a time) */
+    /* a part at a time; page tables that are not there are stepped over
+       whole (uvm_next), and the CPU is given up now and then: a range of
+       terabytes mapped but untouched was billions of lookups under the
+       big lock, everything else stopped meanwhile */
+    uint8_t k[256];
     for (uint64_t i = 0; i < len / PAGE_SIZE; i += sizeof k) {
         uint64_t m = len / PAGE_SIZE - i < sizeof k ? len / PAGE_SIZE - i : sizeof k;
-        for (uint64_t j = 0; j < m; j++)
-            k[j] = uvm_lookup(p, addr + (i + j) * PAGE_SIZE) ? 1 : 0;
+        uint64_t lo = addr + i * PAGE_SIZE, hi = lo + m * PAGE_SIZE;
+        memset(k, 0, m);
+        for (uint64_t va = uvm_next(p, lo, hi); va < hi; va = uvm_next(p, va + PAGE_SIZE, hi))
+            k[(va - lo) / PAGE_SIZE] = 1;
         if (copy_to_user(vec + i, k, m))
             return -EFAULT;
+        if ((i / sizeof k) % 4096 == 4095) {
+            if (p->sig_pending & SIGBIT(SIGKILL))
+                return -EINTR;          /* (killed: its answer goes nowhere) */
+            yield();
+        }
     }
     return 0;
 }

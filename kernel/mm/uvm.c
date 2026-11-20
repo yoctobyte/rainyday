@@ -333,6 +333,12 @@ uint64_t uvm_lookup(struct proc *p, uint64_t va)
     return vm_lookup(p->mm->pml4, va);
 }
 
+/* the first mapped page in [va, end), or end */
+uint64_t uvm_next(struct proc *p, uint64_t va, uint64_t end)
+{
+    return vm_next(p->mm->pml4, va, end);
+}
+
 uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
 {
     uint64_t n = 0;

@@ -128,6 +128,8 @@ struct ext2_fs {
     struct inode *root;
     struct inode **icache;              /* by inode number, grown on demand */
     uint32_t icap;
+    struct zone { uint32_t lo, hi; } *zones;    /* the system zone: [lo, hi), sorted, apart */
+    uint32_t nzones;
 };
 
 /* what struct inode->fsdata holds */
@@ -192,6 +194,31 @@ static int block_ok(const struct ext2_fs *fs, uint64_t b)
     return b >= fs->meta_end && b < fs->blocks_count;
 }
 
+/* the system zone (ext4's block_validity): every group's superblock and
+   descriptor copies, bitmaps and inode table, built at mount. A file's
+   block there (a data block, a tree node, an indirect or xattr block) is
+   damage: written through the file, it would rewrite inodes or bitmaps
+   (another file made set-uid, blocks handed out twice). 1: [b, b+n)
+   touches it */
+static int in_zone(const struct ext2_fs *fs, uint64_t b, uint64_t n)
+{
+    uint32_t lo = 0, hi = fs->nzones;   /* the first zone ending past b */
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (fs->zones[mid].hi <= b)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < fs->nzones && fs->zones[lo].lo < b + n;
+}
+
+/* a block a file may name: inside the disk, outside the system zone */
+static int data_ok(const struct ext2_fs *fs, uint64_t b)
+{
+    return block_ok(fs, b) && !in_zone(fs, b, 1);
+}
+
 /* group descriptor gd: its bitmaps and inode table inside the disk */
 static int gd_check(const struct ext2_fs *fs, const struct ext2_gd *gd)
 {
@@ -236,13 +263,13 @@ static int ext_node_ok(const struct ext2_fs *fs, const struct ext_hdr *h, uint32
     for (uint32_t i = 0; i < h->entries; i++) {
         if (h->depth) {
             const struct ext_idx *x = (const struct ext_idx *)(h + 1) + i;
-            if (x->leaf_hi || !block_ok(fs, x->leaf_lo) || (i && x->block <= x[-1].block))
+            if (x->leaf_hi || !data_ok(fs, x->leaf_lo) || (i && x->block <= x[-1].block))
                 return 0;
         } else {
             const struct ext_leaf *e = (const struct ext_leaf *)(h + 1) + i;
             uint32_t len = e->len > EXT_INIT_MAX ? e->len - EXT_INIT_MAX : e->len;
             if (e->start_hi || len == 0 || !block_ok(fs, e->start_lo) ||
-                (uint64_t)e->start_lo + len > fs->blocks_count ||
+                (uint64_t)e->start_lo + len > fs->blocks_count || in_zone(fs, e->start_lo, len) ||
                 (uint64_t)e->block + len > 0x100000000ull || (i && e->block <= e[-1].block))
                 return 0;
         }
@@ -259,7 +286,7 @@ static int raw_inode_ok(const struct ext2_fs *fs, const struct ext2_inode *r)
         return 0;
     if (r->links == 0)
         return 0;                       /* a free inode a directory still names */
-    if (r->file_acl && !block_ok(fs, r->file_acl))
+    if (r->file_acl && !data_ok(fs, r->file_acl))
         return 0;
     int fast_link = type == S_IFLNK && r->size < 60 &&
                     r->blocks == (r->file_acl ? fs->bsize / 512 : 0);
@@ -267,7 +294,7 @@ static int raw_inode_ok(const struct ext2_fs *fs, const struct ext2_inode *r)
         return ext_node_ok(fs, (const struct ext_hdr *)r->block, 4, -1);
     if (!(r->flags & EXTENTS_FL) && (type == S_IFREG || type == S_IFDIR || (type == S_IFLNK && !fast_link)))
         for (int i = 0; i < 15; i++)
-            if (r->block[i] && !block_ok(fs, r->block[i]))
+            if (r->block[i] && !data_ok(fs, r->block[i]))
                 return 0;
     return 1;
 }
@@ -491,8 +518,8 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
         for (uint32_t k = 0; k < n; k++) {
             uint32_t bit = (start + k) % n;
             if (bm->data[bit / 8] & (1 << (bit % 8)) ||
-                !block_ok(fs, fs->first_data_block + g * fs->bpg + bit))
-                continue;               /* (a damaged bitmap: the superblock's, free) */
+                !data_ok(fs, fs->first_data_block + g * fs->bpg + bit))
+                continue;               /* (a damaged bitmap: the system zone's, free) */
             bm->data[bit / 8] |= (uint8_t)(1 << (bit % 8));
             bitmap_csum(fs, gd, bm, 0);
             bdirty(bm);
@@ -516,7 +543,7 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
 
 static void free_block(struct ext2_fs *fs, uint32_t blk)
 {
-    if (!block_ok(fs, blk))
+    if (!data_ok(fs, blk))
         return;
     uint32_t g = (blk - fs->first_data_block) / fs->bpg;
     uint32_t bit = (blk - fs->first_data_block) % fs->bpg;
@@ -1525,7 +1552,7 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
     }
     uint32_t blk = *slot;
     for (int level = levels; level > 0; level--) {
-        if (!block_ok(fs, blk)) {
+        if (!data_ok(fs, blk)) {
             inode_bad(ip, "indirect block");
             return 0;
         }
@@ -1556,7 +1583,7 @@ static uint32_t bmap(struct inode *ip, uint32_t n, int create)
         blk = *e;
         brelse(b);
     }
-    if (!block_ok(fs, blk)) {
+    if (!data_ok(fs, blk)) {
         inode_bad(ip, "block number");
         return 0;
     }
@@ -1572,7 +1599,7 @@ static int free_tree(struct inode *ip, uint32_t blk, int level, uint64_t first, 
     uint32_t span = 1;
     for (int i = 1; i < level; i++)
         span *= per;
-    if (!block_ok(fs, blk)) {
+    if (!data_ok(fs, blk)) {
         inode_bad(ip, "indirect block");
         return 0;                       /* kept: not ours to free */
     }
@@ -3159,6 +3186,7 @@ static void sb_state(struct ext2_fs *fs, uint16_t state)
 /* a mount that failed: the inodes it read, then the instance */
 static void fs_free(struct ext2_fs *f)
 {
+    kfree(f->zones);
     for (uint32_t i = 0; i < f->icap; i++)
         if (f->icache[i]) {
             kfree(f->icache[i]->fsdata);
@@ -3167,6 +3195,49 @@ static void fs_free(struct ext2_fs *f)
         }
     kfree(f->icache);
     kfree(f);
+}
+
+/* the system zone in order, overlapping and adjoining ranges joined
+   (a heap sort: no recursion, nothing more to allocate) */
+static void zone_sift(struct zone *z, uint32_t at, uint32_t n)
+{
+    for (;;) {
+        uint32_t big = at, l = 2 * at + 1, r = l + 1;
+        if (l < n && z[l].lo > z[big].lo)
+            big = l;
+        if (r < n && z[r].lo > z[big].lo)
+            big = r;
+        if (big == at)
+            return;
+        struct zone t = z[at];
+        z[at] = z[big];
+        z[big] = t;
+        at = big;
+    }
+}
+
+static void zones_sort(struct ext2_fs *f)
+{
+    struct zone *z = f->zones;
+    uint32_t n = f->nzones;
+    for (uint32_t i = n / 2; i-- > 0;)
+        zone_sift(z, i, n);
+    for (uint32_t end = n; end > 1; end--) {
+        struct zone t = z[0];
+        z[0] = z[end - 1];
+        z[end - 1] = t;
+        zone_sift(z, 0, end - 1);
+    }
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (k && z[i].lo <= z[k - 1].hi) {
+            if (z[i].hi > z[k - 1].hi)
+                z[k - 1].hi = z[i].hi;
+        } else {
+            z[k++] = z[i];
+        }
+    }
+    f->nzones = k;
 }
 
 /* mount d's ext2 filesystem: the instance in *out, its root inode in *root */
@@ -3254,16 +3325,32 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
         kfree(f);
         return r;
     }
+    if ((uint64_t)f->ngroups * 4 * sizeof *f->zones > 64ull << 20 ||
+        !(f->zones = kmalloc((uint64_t)f->ngroups * 4 * sizeof *f->zones))) {
+        kfree(f);
+        return -ENOMEM;
+    }
+    uint32_t gdt = (f->ngroups * f->desc_size + f->bsize - 1) / f->bsize;
     for (uint32_t g = 0; g < f->ngroups; g++) {
         struct ext2_gd *gd;
         struct buf *gb = gd_get(f, g, &gd);
         if (!gb) {
             r = f->complained ? -EUCLEAN : -EIO;
+            kfree(f->zones);
             kfree(f);
             return r;
         }
+        struct zone *z = f->zones + f->nzones;
+        uint32_t first = f->first_data_block + g * f->bpg;
+        if (has_super(f, g))
+            *z++ = (struct zone){ g ? first : 0, first + 1 + gdt + f->reserved_gdt };
+        *z++ = (struct zone){ gd->block_bitmap, gd->block_bitmap + 1 };
+        *z++ = (struct zone){ gd->inode_bitmap, gd->inode_bitmap + 1 };
+        *z++ = (struct zone){ gd->inode_table, gd->inode_table + f->itable_blocks };
+        f->nzones = (uint32_t)(z - f->zones);
         brelse(gb);
     }
+    zones_sort(f);
     struct inode *ip = iget_err(f, ROOT_INO, &r);
     if (!ip || (ip->mode & S_IFMT) != S_IFDIR) {
         if (ip)

@@ -101,6 +101,14 @@ uint64_t uvm_lookup(struct proc *p, uint64_t va)
     return uvm_find(p, va) ? PAGE_ROUND_DOWN(va) : 0;
 }
 
+uint64_t uvm_next(struct proc *p, uint64_t va, uint64_t end)
+{
+    for (va = PAGE_ROUND_DOWN(va); va < end; va += PAGE_SIZE)
+        if (uvm_find(p, va))
+            return va;                  /* (what a region covers is there) */
+    return end;
+}
+
 uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi)
 {
     (void)p;

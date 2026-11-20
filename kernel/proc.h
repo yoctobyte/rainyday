@@ -335,6 +335,7 @@ void uvm_switch(struct mm *m);          /* run on m's address space (0: the kern
 void uvm_leave(void);                   /* off any process's address space (it may be freed) */
 uint64_t uvm_lookup(struct proc *p, uint64_t va);   /* the frame in memory at va, or 0 */
 uint64_t uvm_resident(struct proc *p, uint64_t lo, uint64_t hi);   /* pages in memory there */
+uint64_t uvm_next(struct proc *p, uint64_t va, uint64_t end);      /* the first mapped page there, or end */
 void uvm_discard(struct proc *p, uint64_t lo, uint64_t hi);   /* free those pages; the regions stay */
 int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write);   /* frame pa at page va (the old one freed) */
 int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);   /* mremap's: the pages in memory move */

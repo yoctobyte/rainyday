@@ -7,7 +7,8 @@
 # to it and checks the outcome (m-*: the mount fails with EUCLEAN; r-*:
 # it mounts and an operation fails with EUCLEAN); then it mounts FUZZ
 # copies of each ok-fuzz-* image with random bytes changed in its
-# metadata. The kernel must live through all of it.
+# metadata. The kernel must live through all of it. First, user/extrace:
+# a file's blocks are not freed under a write waiting for the disk (0059).
 #   tools/ext-hostile.sh KERNEL.elf
 # FUZZ=N copies per fuzzed image (default 200), SEED=N (default 1),
 # VERBOSE=1 a line per image, KEEP=1 keeps the work dir,
@@ -166,6 +167,11 @@ craft("r-inode-mode", "ext4", lambda i: i.u16(i.inode("/hello.txt"), 0o170644))
 # ext2's block map
 craft("r-ind-block", "ext2", lambda i: i.u32(i.inode("/big.bin") + 40 + 12 * 4, blocks + 10))
 craft("r-ind-entry", "ext2", lambda i: i.u32(i.f["indirect"] * BS, 0xFFFFFF00))
+# the system zone (0059): a file's block on a group's inode table or bitmap
+# (written through the file, it would rewrite inodes or hand blocks out twice)
+craft("r-zone-ext-itable", "ext4", lambda i: i.u32(i.inode("/big.bin") + 40 + 12 + 8, i.u32(desc + 8)))
+craft("r-zone-direct-bitmap", "ext2", lambda i: i.u32(i.inode("/big.bin") + 40, i.u32(desc + 0)))
+craft("r-zone-ind-itable", "ext2", lambda i: i.u32(i.f["indirect"] * BS, i.u32(desc + 8) + 1))
 
 # where the fuzzing changes bytes: the metadata of each fuzzed image
 for kind in ("ext4", "ext2"):
@@ -191,20 +197,23 @@ fi
 ls "$img" | grep -c '\.img$' | sed 's/^/images: /'
 
 gcc -O2 -Wall -static -o "$work/exthostile" "$here/../user/exthostile.c" || exit 1
+gcc -O2 -Wall -static -pthread -o "$work/extrace" "$here/../user/extrace.c" || exit 1
 fuzz=${FUZZ:-200}
 [[ -n ${ONLY:-} && -z ${FUZZ:-} ]] && fuzz=0
 {
   printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\ncd /tmp\n'
+  printf '/bin/extrace /hostile/ok-fuzz-ext2.img\n'
   printf '%s/bin/exthostile /hostile %s %s\necho HOSTILE-DONE\n' "${VERBOSE:+VERBOSE=1 }" "$fuzz" "${SEED:-1}"
 } > "$work/run.sh"
-extra=("bin/exthostile=$work/exthostile")
+extra=("bin/exthostile=$work/exthostile" "bin/extrace=$work/extrace")
 for f in "$img"/*; do extra+=("hostile/$(basename "$f")=$f"); done
 "$here/mkroot-busybox.sh" "$work/h.cpio" "${BUSYBOX:-$HOME/rainyday-payload/busybox}" "$work/run.sh" "${extra[@]}" > /dev/null || exit 1
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -kernel "$kernel" -m 1G \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -initrd "$work/h.cpio" -append "${APPEND-kmalloc.poison=1 uaccess.strict=1}" < /dev/null > /dev/null 2>&1
-grep -aE 'exthostile|panic|trap|rip|HOSTILE-DONE' "$work/console" | grep -av '^/bin' | head -60
+grep -aE 'exthostile|extrace|panic|trap|rip|HOSTILE-DONE' "$work/console" | grep -av '^/bin' | head -60
 echo "kernel: $(grep -ac 'damaged' "$work/console") damaged structures logged (once per mount)"
 grep -aq HOSTILE-DONE "$work/console" || echo "exthostile: did not finish"
-grep -aq '^exthostile: ok' "$work/console"
+grep -aq '^extrace: ok' "$work/console" || echo "extrace: did not pass"
+grep -aq '^exthostile: ok' "$work/console" && grep -aq '^extrace: ok' "$work/console"
