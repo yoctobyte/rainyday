@@ -144,6 +144,7 @@ struct dentry {
 #define FILE_VFIO_GROUP 24         /* /dev/vfio/noiommu-N */
 #define FILE_VFIO_DEV   25         /* a device handed to a process */
 #define FILE_TUN     26            /* /dev/net/tun (net/tun.c) */
+#define FILE_MOUSEDEV 27           /* /dev/input/mice, mouseN, /dev/psaux (dev/input.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -190,10 +191,11 @@ struct file {
 #define DEV_RTC     DEV(252, 0)
 #define DEV_FB0     DEV(29, 0)
 #define DEV_UINPUT  DEV(10, 223)
+#define DEV_PSAUX   DEV(10, 1)
 #define DEV_TUN     DEV(10, 200)
 #define DEV_VFIO    DEV(10, 196)
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
-#define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N */
+#define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */
 #define PTS_MAJOR   136
 
 /* ramfs */

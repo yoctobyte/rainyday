@@ -2,7 +2,11 @@
    64 up), as Linux offers them: each reader has its own queue of
    struct input_event; the EVIOC* ioctls describe the device; a grab
    (EVIOCGRAB) gives one reader all the events. Linux is the reference
-   (include/uapi/linux/input.h, drivers/input/evdev.c). */
+   (include/uapi/linux/input.h, drivers/input/evdev.c). Also Linux's
+   mousedev (drivers/input/mousedev.c, ticket 0047): every mouse, tablet
+   or wheel as PS/2 packets, /dev/input/mouseN (minor 32 + N) for one,
+   /dev/input/mice (minor 63) and /dev/psaux (10,1) for all of them; and
+   /proc/bus/input/devices. */
 #include <stdint.h>
 #include "input.h"
 #include "../fs.h"
@@ -12,6 +16,7 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../uaccess.h"
+#include "../kprintf.h"
 #include "asm/clock.h"
 
 #define NDEV 32                         /* event0 .. event31 */
@@ -30,6 +35,13 @@ struct input_id {
 
 struct evclient;
 
+struct mdpacket {                       /* mousedev: a device's motion since its last report */
+    int dx, dy, dz;
+    int x, y;                           /* (an absolute pointer: where, scaled to XRES x YRES) */
+    int abs_event;
+    unsigned buttons;
+};
+
 struct input_dev {
     char name[80];
     struct input_id id;
@@ -42,6 +54,8 @@ struct input_dev {
     int pending;                        /* events since the last SYN_REPORT */
     int readers;
     struct evclient *clients, *grab;
+    int mnum;                           /* mouseN, or -1: not one for mousedev */
+    struct mdpacket pk;
 };
 
 struct evclient {
@@ -87,6 +101,7 @@ struct input_dev *input_new(const char *name, uint16_t bus, uint16_t vendor, uin
     if (!d)
         return 0;
     d->num = -1;
+    d->mnum = -1;
     input_set_name(d, name, bus, vendor, product, 1);
     set(d->evbit, EV_SYN, 1);
     return d;
@@ -143,20 +158,40 @@ static void node_name(char *s, int num)         /* "input/eventN" */
     s[i] = 0;
 }
 
+static void mouse_name(char *s, int num)        /* "input/mouseN" */
+{
+    memcpy(s, "input/mouse", 11);
+    int i = 11;
+    if (num >= 10)
+        s[i++] = (char)('0' + num / 10);
+    s[i++] = (char)('0' + num % 10);
+    s[i] = 0;
+}
+
 static void make_node(struct input_dev *d)
 {
     char name[16];
     node_name(name, d->num);
     cred_kernel(1);                     /* (a driver process's uinput: the kernel's node, not its) */
     fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(13, 64 + d->num));
+    if (d->mnum >= 0) {
+        mouse_name(name, d->mnum);
+        fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(13, 32 + d->mnum));
+    }
     cred_kernel(0);
 }
+
+static void mousedev_connect(struct input_dev *d);
+static void mousedev_disconnect(struct input_dev *d);
+static void mousedev_event(struct input_dev *d, int type, int code, int value);
 
 void input_make_nodes(void)
 {
     struct inode *ip;
     fs_create(fs_ipath(mount_devroot()), "input", S_IFDIR | 0755, &ip);
     fs_mknod(fs_ipath(mount_devroot()), "uinput", S_IFCHR | 0600, DEV_UINPUT);
+    fs_mknod(fs_ipath(mount_devroot()), "input/mice", S_IFCHR | 0660, DEV(13, 63));
+    fs_mknod(fs_ipath(mount_devroot()), "psaux", S_IFCHR | 0660, DEV_PSAUX);
     nodes_ready = 1;
     for (int i = 0; i < NDEV; i++)
         if (devs[i])
@@ -172,6 +207,7 @@ int input_register(struct input_dev *d)
             devs[i] = d;
             d->num = i;
             d->live = 1;
+            mousedev_connect(d);
             if (nodes_ready)
                 make_node(d);
             return 0;
@@ -188,8 +224,13 @@ void input_unregister(struct input_dev *d)
     if (nodes_ready) {
         cred_kernel(1);
         fs_unlink(fs_ipath(mount_devroot()), name);
+        if (d->mnum >= 0) {
+            mouse_name(name, d->mnum);
+            fs_unlink(fs_ipath(mount_devroot()), name);
+        }
         cred_kernel(0);
     }
+    mousedev_disconnect(d);
     devs[d->num] = 0;
     d->live = 0;
     wakeup(&poll_chan);                 /* readers see it gone */
@@ -260,6 +301,8 @@ void input_event(struct input_dev *d, int type, int code, int value)
     }
     if (type != EV_SYN)
         d->pending++;
+    if (d->mnum >= 0 && !d->grab)       /* (a grab: the grabbing reader's alone, as Linux) */
+        mousedev_event(d, type, code, value);
     int64_t rs, rns;
     realtime_now(&rs, &rns);
     uint64_t mono = clock_ns();
@@ -482,4 +525,427 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         }
     }
     return -EINVAL;
+}
+
+/* ---- mousedev (drivers/input/mousedev.c) ---- */
+
+#define NMOUSE 31                       /* mouse0 .. mouse30; minor 63 is the mix */
+#define MD_MIX NMOUSE
+#define MD_QLEN 16                      /* packets a reader may fall behind (button changes) */
+#define XRES 1024                       /* (Linux's defaults: an absolute pointer's scale) */
+#define YRES 768
+#define BTN_0 0x100
+#define BTN_1 0x101
+#define BTN_2 0x102
+#define BTN_3 0x103
+#define BTN_4 0x104
+#define BTN_SIDE 0x113
+#define BTN_EXTRA 0x114
+#define BTN_FORWARD 0x115
+#define BTN_BACK 0x116
+#define BTN_TRIGGER 0x120
+#define BTN_TOOL_FINGER 0x145
+#define BTN_TOUCH 0x14a
+#define BTN_STYLUS 0x14b
+#define BTN_STYLUS2 0x14c
+#define ABS_X 0
+#define ABS_Y 1
+
+enum { EMUL_PS2, EMUL_IMPS, EMUL_EXPS };
+
+struct motion {
+    int dx, dy, dz;
+    unsigned buttons;
+};
+
+struct mdclient {
+    struct mdclient *next;
+    int target;                         /* mouseN, or MD_MIX */
+    int gone;                           /* its mouse was unplugged */
+    struct motion q[MD_QLEN];
+    unsigned head, tail;
+    int pos_x, pos_y;
+    uint8_t ps2[6];
+    uint8_t ready, buffer, bufsiz, imexseq, impsseq, mode;
+    unsigned last_buttons;
+};
+
+static struct input_dev *mice[NMOUSE];
+static struct mdclient *mdclients;
+static unsigned mix_buttons;
+
+static int has(const uint64_t *b, int bit) { return test(b, bit); }
+
+/* Linux's mousedev_ids: a mouse (a button, X and Y motion), a wheel, a
+   tablet (touch or a button, absolute X and Y). Not a touchpad
+   (BTN_TOOL_FINGER): Linux turns its fingers into motion and taps, not
+   done here; a joystick's axes are ignored as there. */
+static int mousedev_wants(struct input_dev *d)
+{
+    int key = has(d->evbit, EV_KEY), rel = has(d->evbit, EV_REL), abs = has(d->evbit, EV_ABS);
+    if (has(d->keybit, BTN_TOOL_FINGER))
+        return 0;
+    if (key && rel && has(d->keybit, BTN_LEFT) && has(d->relbit, REL_X) && has(d->relbit, REL_Y))
+        return 1;
+    if (key && rel && has(d->relbit, REL_WHEEL))
+        return 1;
+    return key && abs && (has(d->keybit, BTN_TOUCH) || has(d->keybit, BTN_LEFT)) &&
+           has(d->absbit, ABS_X) && has(d->absbit, ABS_Y);
+}
+
+static void mousedev_connect(struct input_dev *d)
+{
+    if (!mousedev_wants(d))
+        return;
+    for (int i = 0; i < NMOUSE; i++)
+        if (!mice[i]) {
+            mice[i] = d;
+            d->mnum = i;
+            memset(&d->pk, 0, sizeof d->pk);
+            return;
+        }
+}
+
+static void mousedev_disconnect(struct input_dev *d)
+{
+    if (d->mnum < 0)
+        return;
+    for (struct mdclient *c = mdclients; c; c = c->next)
+        if (c->target == d->mnum)
+            c->gone = 1;
+    mice[d->mnum] = 0;
+    d->mnum = -1;                       /* (a mix reader keeps the buttons it saw, as Linux) */
+}
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void mousedev_abs(struct input_dev *d, int code, int value)
+{
+    struct input_absinfo *a = &d->abs[code];
+    int res = code == ABS_X ? XRES : YRES;
+    int64_t size = (int64_t)a->maximum - a->minimum;
+    if (size == 0)
+        size = res;
+    value = clampi(value, a->minimum, a->maximum);
+    int v = (int)(((int64_t)value - a->minimum) * res / size);
+    if (code == ABS_X)
+        d->pk.x = v;
+    else
+        d->pk.y = YRES - v;
+    d->pk.abs_event = 1;
+}
+
+static void mousedev_key(struct input_dev *d, int code, int value)
+{
+    int i;
+    switch (code) {
+    case BTN_TOUCH: case BTN_0: case BTN_LEFT:                      i = 0; break;
+    case BTN_STYLUS: case BTN_1: case BTN_RIGHT:                    i = 1; break;
+    case BTN_2: case BTN_FORWARD: case BTN_STYLUS2: case BTN_MIDDLE: i = 2; break;
+    case BTN_3: case BTN_BACK: case BTN_SIDE:                       i = 3; break;
+    case BTN_4: case BTN_EXTRA:                                     i = 4; break;
+    default: return;
+    }
+    if (value) {
+        d->pk.buttons |= 1u << i;
+        mix_buttons |= 1u << i;
+    } else {
+        d->pk.buttons &= ~(1u << i);
+        mix_buttons &= ~(1u << i);
+    }
+}
+
+/* a report to the readers of one mouse (or the mix): motion added to the
+   packet at the head of each one's queue, a new packet where the buttons
+   changed */
+static void notify(int target, unsigned buttons, const struct mdpacket *pk)
+{
+    int woke = 0;
+    for (struct mdclient *c = mdclients; c; c = c->next) {
+        if (c->target != target || c->gone)
+            continue;
+        struct motion *p = &c->q[c->head];
+        if (c->ready && p->buttons != buttons) {
+            unsigned nh = (c->head + 1) % MD_QLEN;
+            if (nh != c->tail) {
+                p = &c->q[c->head = nh];
+                memset(p, 0, sizeof *p);
+            }
+        }
+        if (pk->abs_event) {
+            p->dx += pk->x - c->pos_x;
+            p->dy += pk->y - c->pos_y;
+            c->pos_x = pk->x;
+            c->pos_y = pk->y;
+        }
+        c->pos_x = clampi(c->pos_x + pk->dx, 0, XRES);
+        c->pos_y = clampi(c->pos_y + pk->dy, 0, YRES);
+        p->dx += pk->dx;
+        p->dy += pk->dy;
+        p->dz += pk->dz;
+        p->buttons = buttons;
+        if (p->dx || p->dy || p->dz || p->buttons != c->last_buttons)
+            c->ready = 1;
+        woke |= c->ready;
+    }
+    if (woke)
+        wakeup(&poll_chan);
+}
+
+static void mousedev_event(struct input_dev *d, int type, int code, int value)
+{
+    switch (type) {
+    case EV_ABS:
+        if (!has(d->keybit, BTN_TRIGGER) && (code == ABS_X || code == ABS_Y))
+            mousedev_abs(d, code, value);
+        break;
+    case EV_REL:
+        if (code == REL_X)
+            d->pk.dx += value;
+        else if (code == REL_Y)
+            d->pk.dy -= value;          /* (PS/2: up is positive) */
+        else if (code == REL_WHEEL)
+            d->pk.dz -= value;
+        break;
+    case EV_KEY:
+        if (value != 2)
+            mousedev_key(d, code, value);
+        break;
+    case EV_SYN:
+        if (code == SYN_REPORT) {
+            notify(d->mnum, d->pk.buttons, &d->pk);
+            notify(MD_MIX, mix_buttons, &d->pk);
+            d->pk.dx = d->pk.dy = d->pk.dz = 0;
+            d->pk.abs_event = 0;
+        }
+        break;
+    }
+}
+
+/* the next packet from the reader's queue: at most 127 of motion each way
+   (the rest stays for the next one) */
+static void md_packet(struct mdclient *c, uint8_t *ps2)
+{
+    struct motion *p = &c->q[c->tail];
+    int dx = clampi(p->dx, -127, 127), dy = clampi(p->dy, -127, 127), dz;
+    p->dx -= dx;
+    p->dy -= dy;
+    ps2[0] = (uint8_t)(0x08 | ((dx & 0x80) >> 3) | ((dy & 0x80) >> 2) | (p->buttons & 7));
+    ps2[1] = (uint8_t)dx;
+    ps2[2] = (uint8_t)dy;
+    switch (c->mode) {
+    case EMUL_EXPS:                     /* IntelliMouse Explorer: a wheel of 4 bits, buttons 4 and 5 */
+        dz = clampi(p->dz, -7, 7);
+        p->dz -= dz;
+        ps2[3] = (uint8_t)((dz & 0x0f) | ((p->buttons & 0x18) << 1));
+        c->bufsiz = 4;
+        break;
+    case EMUL_IMPS:                     /* IntelliMouse: a byte of wheel */
+        dz = clampi(p->dz, -127, 127);
+        p->dz -= dz;
+        ps2[0] |= (uint8_t)(((p->buttons & 0x10) >> 3) | ((p->buttons & 0x08) >> 1));
+        ps2[3] = (uint8_t)dz;
+        c->bufsiz = 4;
+        break;
+    default:                            /* plain PS/2 */
+        p->dz = 0;
+        ps2[0] |= (uint8_t)(((p->buttons & 0x10) >> 3) | ((p->buttons & 0x08) >> 1));
+        c->bufsiz = 3;
+        break;
+    }
+    if (!p->dx && !p->dy && !p->dz) {
+        if (c->tail == c->head) {
+            c->ready = 0;
+            c->last_buttons = p->buttons;
+        } else {
+            c->tail = (c->tail + 1) % MD_QLEN;
+        }
+    }
+}
+
+/* a byte the client sent to "the mouse": acknowledged (0xFA), and answered
+   as a PS/2 mouse would */
+static void md_command(struct mdclient *c, uint8_t cmd)
+{
+    static const uint8_t imps[6] = { 0xf3, 200, 0xf3, 100, 0xf3, 80 };
+    static const uint8_t imex[6] = { 0xf3, 200, 0xf3, 200, 0xf3, 80 };
+    if (cmd == imex[c->imexseq]) {
+        if (++c->imexseq == 6) {
+            c->imexseq = 0;
+            c->mode = EMUL_EXPS;
+        }
+    } else {
+        c->imexseq = 0;
+    }
+    if (cmd == imps[c->impsseq]) {
+        if (++c->impsseq == 6) {
+            c->impsseq = 0;
+            c->mode = EMUL_IMPS;
+        }
+    } else {
+        c->impsseq = 0;
+    }
+    c->ps2[0] = 0xfa;
+    switch (cmd) {
+    case 0xeb:                          /* poll */
+        md_packet(c, &c->ps2[1]);
+        c->bufsiz++;
+        break;
+    case 0xf2:                          /* get ID */
+        c->ps2[1] = c->mode == EMUL_EXPS ? 4 : c->mode == EMUL_IMPS ? 3 : 0;
+        c->bufsiz = 2;
+        break;
+    case 0xe9:                          /* get info */
+        c->ps2[1] = 0x60;
+        c->ps2[2] = 3;
+        c->ps2[3] = 200;
+        c->bufsiz = 4;
+        break;
+    case 0xff:                          /* reset */
+        c->impsseq = c->imexseq = 0;
+        c->mode = EMUL_PS2;
+        c->ps2[1] = 0xaa;
+        c->ps2[2] = 0;
+        c->bufsiz = 3;
+        break;
+    default:
+        c->bufsiz = 1;
+        break;
+    }
+    c->buffer = c->bufsiz;
+}
+
+int mousedev_open(uint32_t rdev, struct file **out, int flags)
+{
+    int target;
+    if (rdev == DEV_PSAUX || rdev == DEV(13, 63))
+        target = MD_MIX;
+    else if ((rdev & 0xFF) >= 32 && (rdev & 0xFF) < 32 + NMOUSE && mice[(rdev & 0xFF) - 32])
+        target = (int)(rdev & 0xFF) - 32;
+    else
+        return -ENODEV;
+    struct mdclient *c = kzalloc(sizeof *c);
+    if (!c)
+        return -ENOMEM;
+    struct file *f = file_new(FILE_MOUSEDEV, flags);
+    if (!f) {
+        kfree(c);
+        return -ENOMEM;
+    }
+    c->target = target;
+    c->pos_x = XRES / 2;                /* (a new reader's pointer: the middle of the screen) */
+    c->pos_y = YRES / 2;
+    c->next = mdclients;
+    mdclients = c;
+    f->priv = c;
+    *out = f;
+    return 0;
+}
+
+void mousedev_close(struct file *f)
+{
+    struct mdclient *c = f->priv;
+    for (struct mdclient **pp = &mdclients; *pp; pp = &(*pp)->next)
+        if (*pp == c) {
+            *pp = c->next;
+            break;
+        }
+    kfree(c);
+}
+
+int mousedev_poll(struct file *f)
+{
+    struct mdclient *c = f->priv;
+    if (c->gone)
+        return POLLHUP | POLLERR;
+    return POLLOUT | (c->ready || c->buffer ? POLLIN : 0);
+}
+
+long mousedev_read(struct file *f, void *buf, uint64_t n)
+{
+    struct mdclient *c = f->priv;
+    if (!c->ready && !c->buffer && !c->gone && (f->flags & O_NONBLOCK))
+        return -EAGAIN;
+    while (!c->gone && !c->ready && !c->buffer)
+        if (sleep_until(&poll_chan, 0) < 0)
+            return -EINTR;
+    if (c->gone)
+        return -ENODEV;
+    if (!c->buffer && c->ready) {
+        md_packet(c, c->ps2);
+        c->buffer = c->bufsiz;
+    }
+    if (n > c->buffer)
+        n = c->buffer;
+    memcpy(buf, c->ps2 + c->bufsiz - c->buffer, n);
+    c->buffer = (uint8_t)(c->buffer - n);
+    return (long)n;
+}
+
+long mousedev_write(struct file *f, const void *buf, uint64_t n)
+{
+    struct mdclient *c = f->priv;
+    for (uint64_t i = 0; i < n; i++)
+        md_command(c, ((const uint8_t *)buf)[i]);
+    wakeup(&poll_chan);
+    return (long)n;
+}
+
+/* ---- /proc/bus/input/devices ---- */
+
+static long put_bitmap(char *buf, long len, size_t n, const char *name, const uint64_t *b, int max)
+{
+    int skip = 1;
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "B: %s=", name);
+    for (int i = (max + 63) / 64 - 1; i >= 0; i--) {
+        if (skip && !b[i])
+            continue;
+        skip = 0;
+        if (len < (long)n)
+            len += ksnprintf(buf + len, n - (size_t)len, "%lx%s", (unsigned long)b[i], i > 0 ? " " : "");
+    }
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "%s\n", skip ? "0" : "");
+    return len;
+}
+
+/* Linux's format; the handlers as Linux names them: mouseN (mousedev),
+   kbd (a device with keys, below the buttons), eventN */
+long input_proc_devices(char *buf, size_t n)
+{
+    long len = 0;
+    for (int i = 0; i < NDEV; i++) {
+        struct input_dev *d = devs[i];
+        if (!d)
+            continue;
+        int kbd = 0;
+        for (int k = 1; k < BTN_0 && !kbd; k++)
+            kbd = has(d->keybit, k);
+        char mouse[16] = "";
+        if (d->mnum >= 0)
+            ksnprintf(mouse, sizeof mouse, "mouse%d ", d->mnum);
+        if (len < (long)n)
+            len += ksnprintf(buf + len, n - (size_t)len,
+                             "I: Bus=%04x Vendor=%04x Product=%04x Version=%04x\n"
+                             "N: Name=\"%s\"\nP: Phys=\nS: Sysfs=/devices/virtual/input/input%d\nU: Uniq=\n"
+                             "H: Handlers=%s%s%sevent%d %s\n",
+                             d->id.bustype, d->id.vendor, d->id.product, d->id.version, d->name, i,
+                             kbd ? "sysrq kbd " : "", mouse, "", i, kbd && has(d->evbit, EV_LED) ? "leds " : "");
+        len = put_bitmap(buf, len, n, "PROP", d->propbit, 0x20);
+        len = put_bitmap(buf, len, n, "EV", d->evbit, 0x20);
+        if (has(d->evbit, EV_KEY))
+            len = put_bitmap(buf, len, n, "KEY", d->keybit, KEY_CNT);
+        if (has(d->evbit, EV_REL))
+            len = put_bitmap(buf, len, n, "REL", d->relbit, 0x10);
+        if (has(d->evbit, EV_ABS))
+            len = put_bitmap(buf, len, n, "ABS", d->absbit, 0x40);
+        if (has(d->evbit, EV_MSC))
+            len = put_bitmap(buf, len, n, "MSC", d->mscbit, 0x08);
+        if (has(d->evbit, EV_LED))
+            len = put_bitmap(buf, len, n, "LED", d->ledbit, 0x10);
+        if (len < (long)n)
+            len += ksnprintf(buf + len, n - (size_t)len, "\n");
+    }
+    return len < (long)n ? len : (long)n;
 }

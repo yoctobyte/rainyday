@@ -152,6 +152,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_PSAUX: {
+        struct file *f;
+        if ((*err = mousedev_open(rdev, &f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     case DEV_UINPUT: {
         struct file *f;
         if ((*err = uinput_open(&f, flags)) < 0)
@@ -176,7 +183,7 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         }
         if ((rdev >> 8) == INPUT_MAJOR) {
             struct file *f;
-            if ((*err = evdev_open(rdev, &f, flags)) < 0)
+            if ((*err = ((rdev & 0xFF) < 64 ? mousedev_open : evdev_open)(rdev, &f, flags)) < 0)
                 return 0;
             f->inode = ip;
             return f;
@@ -278,6 +285,8 @@ void file_put(struct file *f)
         event_close(f);
     if (f->kind == FILE_EVDEV)
         evdev_close(f);
+    if (f->kind == FILE_MOUSEDEV)
+        mousedev_close(f);
     if (f->kind == FILE_UINPUT)
         uinput_close(f);
     if (f->kind == FILE_TUN)

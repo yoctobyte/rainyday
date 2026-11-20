@@ -357,6 +357,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 0);
     case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
+    case FILE_MOUSEDEV: return mousedev_read(f, (void *)buf, n);
     case FILE_UINPUT:  return uinput_read(f, (void *)buf, n);
     case FILE_TUN:     return tun_read(f, (void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 0);
@@ -399,6 +400,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     case FILE_RTC:     return -EINVAL;
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 1);
     case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
+    case FILE_MOUSEDEV: return mousedev_write(f, (const void *)buf, n);
     case FILE_UINPUT:  return uinput_write(f, (const void *)buf, n);
     case FILE_TUN:     return tun_write(f, (const void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 1);
@@ -2737,6 +2739,7 @@ int file_poll(struct file *f)
     case FILE_PIPE:    return pipe_poll(f->pipe, f->pipe_write);
     case FILE_SOCKET:  return sock_poll(f->sock);
     case FILE_EVDEV:   return evdev_poll(f);
+    case FILE_MOUSEDEV: return mousedev_poll(f);
     case FILE_UINPUT:  return uinput_poll(f);
     case FILE_TUN:     return tun_poll(f);
     }

@@ -197,12 +197,36 @@ static void devices_part(const char *kname, const char *mname)
     unsigned char keys[KEY_MAX / 8 + 1] = { 0 };
     ioctl(kbd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
     CHECK(TEST_BIT(keys, KEY_A) && TEST_BIT(keys, KEY_UP) && TEST_BIT(keys, KEY_LEFTMETA), "keyboard keys");
+    /* where the pointer has a mousedev handler (mouseN in
+       /proc/bus/input/devices: Rainyday; Linux with mousedev), its motion
+       and click reach /dev/input/mice too, as PS/2 packets */
+    int mice = -1, mmoved = 0, mclicked = 0;
+    FILE *pf = fopen("/proc/bus/input/devices", "r");
+    char line[512];
+    int mine = 0, handler = 0;
+    while (pf && fgets(line, sizeof line, pf)) {
+        if (!strncmp(line, "N: Name=", 8))
+            mine = strstr(line, mname) != 0;
+        if (mine && !strncmp(line, "H: ", 3) && strstr(line, "mouse"))
+            handler = 1;
+    }
+    if (pf)
+        fclose(pf);
+    if (handler) {
+        mice = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
+        CHECK(mice >= 0, "/dev/input/mice: %s", strerror(errno));
+    }
     printf("inputtest: ready\n");
     fflush(stdout);
     struct input_event e;
     int a_down = 0, a_up = 0, moved = 0, clicked = 0;
-    for (int i = 0; i < 400 && !(a_down && a_up && moved && clicked); i++) {
+    for (int i = 0; i < 400 && !(a_down && a_up && moved && clicked && (mice < 0 || (mmoved && mclicked))); i++) {
         struct pollfd p[2] = { { kbd, POLLIN, 0 }, { mouse, POLLIN, 0 } };
+        unsigned char pk[3];
+        while (mice >= 0 && read(mice, pk, 3) == 3) {
+            mmoved |= pk[1] || pk[2];
+            mclicked |= pk[0] & 1;
+        }
         if (poll(p, 2, 100) <= 0)
             continue;
         while (read(kbd, &e, sizeof e) == sizeof e)
@@ -219,6 +243,11 @@ static void devices_part(const char *kname, const char *mname)
     CHECK(a_down && a_up, "key A (down %d up %d)", a_down, a_up);
     CHECK(moved, "mouse motion");
     CHECK(clicked, "mouse click");
+    if (mice >= 0) {
+        CHECK(mmoved && mclicked, "/dev/input/mice: motion %d, click %d", mmoved, mclicked);
+        printf("inputtest: /dev/input/mice: motion and click\n");
+        close(mice);
+    }
 }
 
 /* the console keyboard's modes (KDSKBMODE): K_OFF while a display server

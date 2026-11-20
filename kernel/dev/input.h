@@ -6,6 +6,7 @@
 #ifndef RAINYDAY_DEV_INPUT_H
 #define RAINYDAY_DEV_INPUT_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "config.h"
 
@@ -61,6 +62,12 @@ long evdev_write(struct file *f, const void *buf, uint64_t n);
 long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg);
 int evdev_poll(struct file *f);
 void evdev_close(struct file *f);
+int mousedev_open(uint32_t rdev, struct file **out, int flags);
+long mousedev_read(struct file *f, void *buf, uint64_t n);
+long mousedev_write(struct file *f, const void *buf, uint64_t n);
+int mousedev_poll(struct file *f);
+void mousedev_close(struct file *f);
+long input_proc_devices(char *buf, size_t n);  /* /proc/bus/input/devices */
 int uinput_open(struct file **out, int flags);
 long uinput_read(struct file *f, void *buf, uint64_t n);
 long uinput_write(struct file *f, const void *buf, uint64_t n);
@@ -75,6 +82,13 @@ static inline long evdev_write(struct file *f, const void *buf, uint64_t n) { (v
 static inline long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -19; }
 static inline int evdev_poll(struct file *f) { (void)f; return 0; }
 static inline void evdev_close(struct file *f) { (void)f; }
+static inline int mousedev_open(uint32_t rdev, struct file **out, int flags)
+{ (void)rdev; (void)out; (void)flags; return -19; }
+static inline long mousedev_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
+static inline long mousedev_write(struct file *f, const void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
+static inline int mousedev_poll(struct file *f) { (void)f; return 0; }
+static inline void mousedev_close(struct file *f) { (void)f; }
+static inline long input_proc_devices(char *buf, size_t n) { (void)buf; (void)n; return 0; }
 static inline int uinput_open(struct file **out, int flags) { (void)out; (void)flags; return -19; }
 static inline long uinput_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
 static inline long uinput_write(struct file *f, const void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }

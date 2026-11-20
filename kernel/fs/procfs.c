@@ -2,6 +2,7 @@
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
+#include "../dev/input.h"
 #include "../fs.h"
 #include "../random.h"
 #include "../proc.h"
@@ -152,9 +153,15 @@ static long gen_devices(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     APPEND("Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n"
-           "  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n136 pts\n252 rtc\n\n"
+           "  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n136 pts\n252 rtc\n\n"
            "Block devices:\n  7 loop\n  8 sd\n254 virtblk\n");
     return len;
+}
+
+static long gen_input_devices(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return input_proc_devices(buf, n);
 }
 
 static long gen_net_dev(struct inode *ip, char *buf, size_t n)
@@ -1028,6 +1035,9 @@ void procfs_init(void)
     mkgen("net/raw6", S_IFREG | 0444, gen_net_none, 0);
     mkgen("filesystems", S_IFREG | 0444, gen_filesystems, 0);
     mkgen("devices", S_IFREG | 0444, gen_devices, 0);
+    fs_create(fs_ipath(mount_procroot()), "bus", S_IFDIR | 0555, &ip);
+    fs_create(fs_ipath(mount_procroot()), "bus/input", S_IFDIR | 0555, &ip);
+    mkgen("bus/input/devices", S_IFREG | 0444, gen_input_devices, 0);
     mkgen("cpuinfo", S_IFREG | 0444, gen_cpuinfo, 0);
     mkgen("stat", S_IFREG | 0444, gen_stat, 0);
     mkgen("interrupts", S_IFREG | 0444, gen_interrupts, 0);
