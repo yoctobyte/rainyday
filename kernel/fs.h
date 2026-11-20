@@ -208,6 +208,7 @@ int fs_is_ancestor(struct inode *a, struct inode *b);   /* directory a is b or a
 int fs_path_under(struct path p, struct path top);     /* p is top or below it, mounts crossed */
 int fs_lookup(struct path cwd, const char *path, struct inode **out);
 int fs_lookup_path(struct path cwd, const char *path, struct path *out);
+int fs_lookup_parent(struct path cwd, const char *path, struct inode **dir);
 int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out);
 int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **out);
 int fs_unlink(struct path cwd, const char *path);
@@ -448,6 +449,7 @@ void procfs_owner(struct proc *p);              /* after its effective ids chang
 int procfs_open(struct file *f);                /* /proc/<pid>/mem checked, and bound to its memory */
 long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
 int procfs_locked(struct inode *ip);    /* in /proc, and not the kernel changing it */
+int procfs_own_fd_dir(struct inode *ip);        /* /proc/<the caller's>/fd */
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
 
 /* advisory locks (fs/lock.c) */

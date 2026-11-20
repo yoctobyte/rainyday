@@ -421,6 +421,7 @@ long sys_process_vm(int pid, unsigned long liov, uint64_t lcnt, unsigned long ri
                     uint64_t flags, int write);
 int ptrace_may_access(struct proc *q);         /* (procvm.c) */
 int ptrace_may_attach(struct proc *q);
+int ptrace_may_access_fs(struct proc *q);       /* /proc's: by the caller's fsuid, fsgid */
 #ifdef CONFIG_PTRACE
 long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data);
 void ptrace_notify(struct proc *p, int code, int status);

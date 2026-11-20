@@ -8,7 +8,10 @@
        that does not exist ESRCH, one's own and a new one of the session
        work; through the master the same (EPERM), and from outside the
        session ENOTTY (before: any group, then ^C signalled it)
-     - TIOCSCTTY: another session's terminal is EPERM, with arg 1 too
+     - TIOCSCTTY: another session's terminal is EPERM, with arg 1 too;
+       through a write-only descriptor EPERM
+     - a background group's TIOCSPGRP gets SIGTTOU (EINTR) when it does not
+       ignore it, and works when it does (as Linux's tty_check_change)
    As root, first (skipped when not root, as on the host):
      - TIOCSCTTY with arg 1 takes it, and the old session loses it
      - VT_SETMODE (VT_PROCESS) on /dev/tty4 is let go when its owner exits,
@@ -282,6 +285,53 @@ static void vt_owner(void)
     close(t);
 }
 
+static volatile sig_atomic_t got_ttou;
+static void on_ttou(int s) { (void)s; got_ttou = 1; }
+
+/* a session on a pty (the parent's pgrp in front); a child in a group of
+   its own, in the background, tries TIOCSPGRP */
+static void background(void)
+{
+    char name[64];
+    int m = pty(name, sizeof name);
+    if (m < 0)
+        return;
+    pid_t c = fork();
+    if (c == 0) {
+        setsid();
+        int w = open(name, O_WRONLY | O_NOCTTY);
+        if (w < 0 || ioctl(w, TIOCSCTTY, 0) == 0 || errno != EPERM)
+            _exit(1);                   /* a write-only descriptor: not as a user */
+        close(w);
+        int s = open(name, O_RDWR);
+        if (s < 0 || ioctl(s, TIOCSCTTY, 0) < 0)
+            _exit(2);
+        pid_t g = fork();
+        if (g == 0) {
+            setpgid(0, 0);
+            pid_t me = getpid();
+            struct sigaction sa;
+            memset(&sa, 0, sizeof sa);
+            sa.sa_handler = on_ttou;
+            sigaction(SIGTTOU, &sa, 0);
+            if (tcsetpgrp(s, me) == 0 || errno != EINTR || !got_ttou)
+                _exit(3);               /* stopped: not changed */
+            if (tcgetpgrp(s) == me)
+                _exit(4);
+            signal(SIGTTOU, SIG_IGN);
+            if (tcsetpgrp(s, me) < 0 || tcgetpgrp(s) != me)
+                _exit(5);               /* ignored: as a shell does */
+            _exit(0);
+        }
+        int st;
+        if (g < 0 || waitpid(g, &st, 0) != g || !WIFEXITED(st))
+            _exit(6);
+        _exit(WEXITSTATUS(st) ? 10 + WEXITSTATUS(st) : 0);
+    }
+    reap(c, "background TIOCSPGRP / write-only TIOCSCTTY");
+    close(m);
+}
+
 int main(void)
 {
     if (getuid() == 0) {
@@ -300,6 +350,7 @@ int main(void)
     sockets();
     pty_mode();
     sessions(0);
+    background();
     if (!bad)
         printf("ttyperm: ok\n");
     rmdir("/tmp/ttyperm-u");

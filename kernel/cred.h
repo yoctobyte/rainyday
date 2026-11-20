@@ -57,7 +57,8 @@ int may(struct inode *ip, int mask);    /* 4 read, 2 write, 1 search/execute */
 int owner_or_root(struct inode *ip);
 int may_delete(struct inode *dir, struct inode *victim);
 void cred_new_inode(struct inode *dir, struct inode *ip);
-extern int protected_hardlinks, protected_symlinks;    /* /proc/sys/fs */
+extern int protected_hardlinks, protected_symlinks, protected_fifos, protected_regular; /* /proc/sys/fs */
+int may_create_in_sticky(struct inode *dir, struct inode *ip);
 int may_hardlink(struct inode *ip);     /* 0 or -EPERM */
 int may_follow_link(struct inode *dir, struct inode *link);    /* 0 or -EACCES */
 int cred_exec(struct proc *p, struct inode *ip, int nosuid);   /* 1: a secure exec (AT_SECURE) */

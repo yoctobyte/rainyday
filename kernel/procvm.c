@@ -14,7 +14,7 @@
    set-id program, nor one that changed its ids since), and no capability
    the caller lacks; or CAP_SYS_PTRACE. As Linux's __ptrace_may_access and
    cap_ptrace_access_check, with the real ids. */
-int ptrace_may_attach(struct proc *q)
+static int may_attach_as(struct proc *q, uint32_t uid, uint32_t gid)
 {
     struct proc *me = current;
     if (q->tgid == me->tgid)
@@ -22,8 +22,8 @@ int ptrace_may_attach(struct proc *q)
     if (capable(CAP_SYS_PTRACE))
         return 1;
     struct proc *l = proc_leader(q);
-    if (!(q->uid == me->uid && q->euid == me->uid && q->suid == me->uid &&
-          q->gid == me->gid && q->egid == me->gid && q->sgid == me->gid))
+    if (!(q->uid == uid && q->euid == uid && q->suid == uid &&
+          q->gid == gid && q->egid == gid && q->sgid == gid))
         return 0;
     for (int i = 0; i < NPROC; i++)     /* (a process's: any of its threads may have set it) */
         if (procs[i].state != P_UNUSED && procs[i].tgid == q->tgid && !procs[i].dumpable)
@@ -31,9 +31,23 @@ int ptrace_may_attach(struct proc *q)
     return (q->cap_perm & ~me->cap_perm) == 0 && (l->cap_perm & ~me->cap_perm) == 0;
 }
 
+/* the caller's real ids: ptrace, process_vm_*, pidfd_getfd (Linux's
+   PTRACE_MODE_REALCREDS) */
+int ptrace_may_attach(struct proc *q)
+{
+    return may_attach_as(q, current->uid, current->gid);
+}
+
 int ptrace_may_access(struct proc *q)
 {
     return q == current || q->tgid == current->tgid || ptrace_may_attach(q);
+}
+
+/* the caller's filesystem ids: /proc/<pid>'s files (PTRACE_MODE_FSCREDS),
+   so a server acting for a user with setfsuid looks as that user */
+int ptrace_may_access_fs(struct proc *q)
+{
+    return q == current || q->tgid == current->tgid || may_attach_as(q, current->fsuid, current->fsgid);
 }
 
 /* process_vm_readv, process_vm_writev on iovecs copied in */

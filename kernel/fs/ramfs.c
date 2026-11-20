@@ -369,6 +369,15 @@ static void removed(struct inode *dir, const char *name, size_t len, struct inod
     fsn_child(dir, FSN_DELETE, name, len, victim, 0);
 }
 
+/* the directory path's last name is in (O_CREAT's sticky check) */
+int fs_lookup_parent(struct path cwd, const char *path, struct inode **dir)
+{
+    const char *name;
+    size_t len;
+    struct mount *m;
+    return walk_parent(cwd, path, dir, &name, &len, &m);
+}
+
 int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **out)
 {
     struct inode *dir;
