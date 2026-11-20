@@ -1569,10 +1569,7 @@ static long sys_mincore(uint64_t addr, uint64_t len, unsigned long vec)
 /* is [lo, hi) free of regions? */
 static int range_free(struct proc *p, uint64_t lo, uint64_t hi)
 {
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (v->start < hi && v->end > lo && v->start != v->end)
-            return 0;
-    return lo < hi && hi <= USER_TOP;
+    return lo < hi && hi <= USER_TOP && !uvm_overlap(p, lo, hi);
 }
 
 static uint64_t to_hint(int flags, uint64_t new_addr)

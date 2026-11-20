@@ -7,7 +7,10 @@
    each changed page is mapped (ENOMEM: not), and every 200 steps
    /proc/self/maps must give each arena page the model's protection. Run
    with vma.check=1 the kernel checks its list and tree at every change.
-   Prints "vmatest: ok". */
+   Then the heap: grown by brk, unmapped whole by munmap (and by a
+   MAP_FIXED mmap over it), then brk again; the kernel freed the heap's
+   region and brk used it after (the review of 0045). Prints
+   "vmatest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
@@ -15,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -165,6 +169,50 @@ static int run(int steps, int forks)
     return check_mapped(steps, 0, NP) || check_maps(steps);
 }
 
+/* in a child (its libc's heap is gone after): brk up, the whole heap
+   unmapped (how: 0 munmap, 1 a MAP_FIXED mmap over it), brk up and down
+   again and the new part used. 0: fine. */
+static int heap_gone(int how)
+{
+    pid_t c = fork();
+    if (c == 0) {
+        uint64_t lo = 0, hi = 0;
+        char line[256];
+        FILE *f = fopen("/proc/self/maps", "r");
+        uint64_t b0 = syscall(SYS_brk, 0);
+        if (syscall(SYS_brk, b0 + 65536) != (long)(b0 + 65536))
+            _exit(2);
+        ((volatile char *)b0)[65535] = 1;
+        while (f && fgets(line, sizeof line, f))
+            if (strstr(line, "[heap]"))
+                sscanf(line, "%lx-%lx", &lo, &hi);
+        if (!hi)
+            _exit(3);
+        if (how == 0 ? munmap((void *)lo, hi - lo) < 0
+                     : mmap((void *)lo, hi - lo, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void *)lo)
+            _exit(4);
+        if (how == 1)
+            munmap((void *)lo, hi - lo);
+        for (int k = 0; k < 50; k++) {  /* (a freed region's block reused meanwhile, if it was freed) */
+            void *m = mmap(0, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            uint64_t want = hi + PG * (k % 7 + 1);
+            if (syscall(SYS_brk, want) != (long)want)
+                _exit(5);
+            ((volatile char *)want)[-1] = 2;
+            if (syscall(SYS_brk, hi) != (long)hi)
+                _exit(6);
+            munmap(m, PG);
+        }
+        _exit(0);
+    }
+    int st;
+    if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st)) {
+        printf("vmatest: FAIL the heap unmapped (%s), then brk: status %#x\n", how ? "MAP_FIXED" : "munmap", st);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
     /* far below where mappings are placed (top down from near the top):
@@ -174,7 +222,7 @@ int main(void)
         munmap(arena, NP * PG) < 0)
         return fail("an arena at 16 TiB", 0, -1);
     memset(model, -1, sizeof model);
-    if (run(20000, 1))
+    if (run(20000, 1) || heap_gone(0) || heap_gone(1))
         return 1;
     printf("vmatest: ok\n");
     return 0;

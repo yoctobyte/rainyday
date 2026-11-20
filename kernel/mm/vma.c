@@ -411,40 +411,6 @@ int uvm_low_ok(uint64_t addr)
     return addr >= MMAP_MIN_ADDR || capable(CAP_SYS_RAWIO);
 }
 
-/* (start, end) pairs, by start: a heap sort (no recursion, no extra room) */
-static void sift(uint64_t *r, int i, int n)
-{
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= n)
-            return;
-        if (c + 1 < n && r[2 * (c + 1)] > r[2 * c])
-            c++;
-        if (r[2 * c] <= r[2 * i])
-            return;
-        uint64_t s0 = r[2 * i], s1 = r[2 * i + 1];
-        r[2 * i] = r[2 * c];
-        r[2 * i + 1] = r[2 * c + 1];
-        r[2 * c] = s0;
-        r[2 * c + 1] = s1;
-        i = c;
-    }
-}
-
-static void sort_ranges(uint64_t *r, int n)
-{
-    for (int i = n / 2 - 1; i >= 0; i--)
-        sift(r, i, n);
-    for (int m = n - 1; m > 0; m--) {
-        uint64_t s0 = r[0], s1 = r[1];
-        r[0] = r[2 * m];
-        r[1] = r[2 * m + 1];
-        r[2 * m] = s0;
-        r[2 * m + 1] = s1;
-        sift(r, 0, m);
-    }
-}
-
 /* Where a mapping of len bytes goes (Linux's get_unmapped_area): at the
    hint if that stretch is free, else in the highest gap that fits below
    the mmap base and above the heap. 0: there is none. */
@@ -460,51 +426,21 @@ uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint)
     uint64_t top = p->mm->mmap_base;
     if (top < floor || top - floor < len)
         return 0;
-    /* The regions in [floor, top), sorted by start, then the gaps between
-       them from the top down: once over the list and a sort, where trying
-       below each region in turn walked the whole list at every step (a
-       desktop program's ~400 regions made each small mmap milliseconds) */
-    int n = 0;
-    for (struct vma *v = p->mm->vmas; v; v = v->next)
-        if (v->start < v->end && v->start < top && v->end > floor)
-            n++;
-    if (n == 0)
-        return top - len;
-    uint64_t *r = kmalloc((size_t)n * 2 * sizeof *r);
-    if (!r) {                           /* (no memory for the list: the slow way) */
-        uint64_t end = top;
-        while (end >= floor && end - floor >= len) {
-            struct vma *o = lowest_overlap(p, end - len, end);
-            if (!o)
-                return end - len;
-            end = o->start;
-        }
-        return 0;
-    }
-    int k = 0;
-    for (struct vma *v = p->mm->vmas; v && k < n; v = v->next)
-        if (v->start < v->end && v->start < top && v->end > floor) {
-            r[2 * k] = v->start;
-            r[2 * k + 1] = v->end;
-            k++;
-        }
-    sort_ranges(r, k);
-    uint64_t end = top, found = 0;
-    for (int i = k - 1; i >= 0; i--) {      /* the gap [r[i].end, end) above region i */
-        uint64_t lo = r[2 * i + 1] > floor ? r[2 * i + 1] : floor;
-        if (lo < end && end - lo >= len) {
-            found = end - len;
+    /* the gaps from the top down, region by region through the tree
+       (ticket 0045: no walk over the list, no copy of it) */
+    struct mm *m = p->mm;
+    uint64_t end = top;
+    for (struct vma *v = at_or_below(m, top - 1); v; v = v->start ? at_or_below(m, v->start - 1) : 0) {
+        if (v->end <= floor)
             break;
-        }
-        if (r[2 * i] < end)
-            end = r[2 * i];
+        if (v->end < end && end - v->end >= len)
+            return end - len;           /* the gap [v->end, end) above it */
+        if (v->start < end)
+            end = v->start;
         if (end <= floor)
-            break;
+            return 0;
     }
-    if (!found && end > floor && end - floor >= len)
-        found = end - len;              /* (the gap below the lowest region) */
-    kfree(r);
-    return found;
+    return end - floor >= len ? end - len : 0;   /* (the gap above the floor) */
 }
 
 int uvm_range_ok(struct proc *p, uint64_t va, uint64_t n)
@@ -560,6 +496,11 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             tree_out(p->mm, v);
             v->off += hi - v->start;
             v->start = hi;
+            tree_sync(p->mm, v);
+        } else if (v == p->mm->heap) {
+            /* the heap stays as an empty region (brk's base), out of the
+               tree: freed, mm->heap would dangle and brk use freed memory */
+            v->end = v->start;
             tree_sync(p->mm, v);
         } else {
             unlink_vma(p, v);

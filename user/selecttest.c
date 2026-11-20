@@ -5,8 +5,12 @@
    fds with nfds 256 and FD_SETSIZE; descriptors at 70 and 130, ready and
    reported in their own words; a closed descriptor below nfds is EBADF;
    bits at nfds and above are not looked at; the exception set comes
-   back empty. Prints "selecttest: ok". */
+   back empty. And a pipe poll calls writable takes a 4 KiB write
+   (PIPE_BUF: whole or not at all) at once: full, then 100 bytes read
+   (not writable), then 4 KiB read (writable). Prints "selecttest: ok". */
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/select.h>
@@ -31,8 +35,45 @@ static const char *list(const fd_set *s, int n)
     return b;
 }
 
+/* poll's POLLOUT on the pipe agrees with a 4 KiB write; want: writable or not */
+static void pipe_out(int w, int want, const char *when)
+{
+    static char b[4096];
+    struct pollfd p = {.fd = w, .events = POLLOUT};
+    int ready = poll(&p, 1, 0) == 1 && (p.revents & POLLOUT);
+    if (ready != want) {
+        printf("selecttest: FAIL pipe %s: poll says %swritable\n", when, ready ? "" : "not ");
+        bad = 1;
+    }
+    if (ready && write(w, b, sizeof b) != (ssize_t)sizeof b) {
+        printf("selecttest: FAIL pipe %s: writable, but a 4 KiB write: %s\n", when, strerror(errno));
+        bad = 1;
+    }
+}
+
+static void pipe_poll_out(void)
+{
+    static char b[4096];
+    int p[2];
+    if (pipe(p) < 0)
+        return;
+    fcntl(p[1], F_SETFL, O_NONBLOCK);
+    while (write(p[1], b, sizeof b) == (ssize_t)sizeof b)
+        ;
+    pipe_out(p[1], 0, "full");
+    if (read(p[0], b, 100) != 100)
+        bad = 1;
+    pipe_out(p[1], 0, "100 bytes read");
+    if (read(p[0], b, sizeof b) != (ssize_t)sizeof b)
+        bad = 1;
+    pipe_out(p[1], 1, "4 KiB more read");
+    close(p[0]);
+    close(p[1]);
+}
+
 int main(void)
 {
+    pipe_poll_out();
     int p[2], q[2];
     if (pipe(p) || pipe(q))
         fail("pipe");

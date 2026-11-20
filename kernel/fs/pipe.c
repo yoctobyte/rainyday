@@ -56,9 +56,20 @@ static void ring_in(struct pipe *pp, uint64_t at, const char *src, uint64_t n)
     memcpy(pp->buf, src + first, n - first);
 }
 
+/* a pipe with its fields zeroed but not its ring (64 KiB on a PC: only
+   bytes between r and w are ever read, and those were written) */
+static struct pipe *pipe_alloc(void)
+{
+    struct pipe *pp = kmalloc(sizeof *pp);
+    if (pp)
+        memset((char *)pp + sizeof pp->buf, 0, sizeof *pp - sizeof pp->buf);
+    return pp;
+}
+_Static_assert(__builtin_offsetof(struct pipe, buf) == 0, "the ring first");
+
 int pipe_create(struct file **rd, struct file **wr)
 {
-    struct pipe *pp = kzalloc(sizeof *pp);
+    struct pipe *pp = pipe_alloc();
     struct file *a = kzalloc(sizeof *a);
     struct file *b = kzalloc(sizeof *b);
     if (!pp || !a || !b) {
@@ -227,7 +238,7 @@ struct file *fifo_open(struct inode *ip, int flags, int *err)
     int acc = flags & O_ACCMODE, nonblock = (flags & O_NONBLOCK) != 0;
     struct pipe *pp = ip->fifo;
     if (!pp) {
-        pp = kzalloc(sizeof *pp);
+        pp = pipe_alloc();
         if (!pp) {
             *err = -ENOMEM;
             return 0;
@@ -290,15 +301,15 @@ int pipe_poll(struct pipe *pp, int write_end)
     if (write_end == 2) {               /* a FIFO open both ways */
         if (pp->w != pp->r)
             ev |= POLLIN;
-        if (pp->w - pp->r < PIPE_SIZE)
+        if (PIPE_SIZE - (pp->w - pp->r) >= PIPE_BUF)
             ev |= POLLOUT;
         return ev;
     }
     if (write_end) {
         if (pp->readers == 0)
             ev |= POLLERR;
-        else if (pp->w - pp->r < PIPE_SIZE)
-            ev |= POLLOUT;
+        else if (PIPE_SIZE - (pp->w - pp->r) >= PIPE_BUF)
+            ev |= POLLOUT;                /* (room for a PIPE_BUF write whole, as write takes it: Linux's free slot) */
     } else {
         if (pp->w != pp->r)
             ev |= POLLIN;
