@@ -24,6 +24,7 @@ include config/$(PROFILE).mk
 CONFIG_NPROC    ?= 512      # the process table's slots, threads included (an XFCE desktop peaks near 120; the scheduler scans them all: ticket 0043)
 CONFIG_LOG_SIZE ?= 65536    # the kernel log's ring (dmesg), bytes
 CONFIG_TTY_RING ?= 4096     # a terminal's input and output rings, bytes each
+CONFIG_PIPE_SIZE ?= 65536   # a pipe's buffer, bytes (a power of two, at least 4096: PIPE_BUF)
 CONFIG_NCONS    ?= 12       # consoles (/dev/tty1..N), each made when first used
 CONFIG_PTIMERS  ?= 128      # POSIX timers, all processes together
 CONFIG_BCACHE_HASH ?= 4096  # the block cache's hash buckets
@@ -45,7 +46,8 @@ CORE_SRCS := main.c kprintf.c lib/string.c uaccess.c mm/pmm.c mm/kmalloc.c $(cal
         $(call unit,VIRTIO,dev/virtio.c dev/virtio_blk.c) $(call unit,AHCI,dev/ahci.c) $(call unit,NVME,dev/nvme.c) $(call unit,NBD,dev/nbd.c) dev/bcache.c fs/ext2.c fs/mount.c $(call unit,MMU,elf.c) proc.c signal.c syscall.c cred.c fs/lock.c dev/blkdev.c dev/rtc.c $(call unit,FB,dev/fb.c) $(call unit,INPUT,dev/input.c dev/uinput.c) $(call unit,VFIO,dev/vfio.c) net/netlink.c net/packet.c net/tun.c $(call unit,SYSFS,fs/sysfs.c) fs/event.c fs/inotify.c ptimer.c ipc.c pidfd.c $(call unit,PTRACE,ptrace.c) procvm.c prctl.c bpf.c \
         $(call unit,SECCOMP,seccomp.c) $(call unit,AML,acpi/aml.c acpi/acpi_ns.c acpi/ec.c) mqueue.c timex.c futex.c madvise.c numa.c random.c ns.c
 include arch/$(ARCH)/arch.mk
-SRCS := $(ARCH_SRCS) $(CORE_SRCS)
+MEM_SRCS ?= lib/memcpy.c          # (memset, memcpy: an arch.mk may name its own)
+SRCS := $(ARCH_SRCS) $(CORE_SRCS) $(MEM_SRCS)
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 HDRS := $(wildcard *.h include/*.h lib/*.h mm/*.h arch/$(ARCH)/*.h arch/$(ARCH)/include/asm/*.h net/*.h dev/*.h acpi/*.h) $(CONFIG_H)
 
@@ -113,10 +115,14 @@ selfhost: $(BUILD)/rainyday.elf
 
 # the rule from docs/design.md: no #if on a CONFIG_ in a .c file (units are
 # chosen as whole files; headers give the stubs). An exception carries
-# "unit-ifdef-ok" and a reason on the same line.
+# "unit-ifdef-ok" and a reason on the same line, and its file includes
+# "config.h" itself: else the #ifdef sees nothing defined and quietly takes
+# the "off" side (mm/kmalloc.c's large-block cache was off so, ticket 0060).
 check-units:
 	@bad=$$(grep -nE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif)\b.*CONFIG_' $$(find . -name '*.c' -not -path './build/*') | grep -v unit-ifdef-ok); \
 	 if [ -n "$$bad" ]; then echo "$$bad"; echo 'check-units: #if on CONFIG_ in .c files (see docs/design.md)'; exit 1; fi; \
+	 for f in $$(grep -lE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif)\b.*CONFIG_' $$(find . -name '*.c' -not -path './build/*')); do \
+	   grep -q '^#include "config.h"' $$f || { echo "$$f: a CONFIG_ #if without its own #include \"config.h\""; exit 1; }; done; \
 	 echo 'check-units: ok'
 
 clean:

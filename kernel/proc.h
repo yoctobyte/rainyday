@@ -204,6 +204,8 @@ struct proc {
     struct trapframe *tf;       /* the user frame at the top of the kernel stack */
     struct thread_arch arch;    /* the arch's per-thread state (FPU, TLS) */
     void *chan;                 /* what a sleeping process waits for */
+    struct proc *wnext, *wprev; /* the sleepers hashed by chan (wakeup looks at those alone) */
+    int wlinked;
     uint64_t wake_tick;         /* timed sleep: wake at this tick (0: no timeout) */
     long sys_nr;                /* the syscall being run, for restarts */
 

@@ -6,6 +6,7 @@
  * larger gets pages of its own from kpages_alloc (mm/vmalloc.c).
  */
 #include <stdint.h>
+#include "config.h"                     /* (CONFIG_MMU below: without it the cache was off) */
 #include "../kmalloc.h"
 #include "../mm.h"
 #include "../panic.h"

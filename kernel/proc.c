@@ -403,16 +403,58 @@ void yield(void)
     sched();
 }
 
+/* Sleepers are kept in lists by a hash of what they wait for, so that a
+   wakeup looks at those and not at the whole table (a pipe wakes on
+   every read and write: ticket 0060). A sleeper links itself in before it
+   sleeps and out once it runs again, however it was woken (a wakeup, a
+   signal, its time, a futex): so a list holds only processes inside one
+   of these three functions. */
+#define WAIT_HASH 64
+static struct proc *waitq[WAIT_HASH];
+
+static unsigned whash(void *chan)
+{
+    uintptr_t x = (uintptr_t)chan;
+    return (unsigned)((x >> 3) ^ (x >> 11) ^ (x >> 19)) % WAIT_HASH;
+}
+
+static void wait_link(struct proc *p, void *chan)
+{
+    unsigned h = whash(chan);
+    p->chan = chan;
+    p->wprev = 0;
+    p->wnext = waitq[h];
+    if (waitq[h])
+        waitq[h]->wprev = p;
+    waitq[h] = p;
+    p->wlinked = 1;
+}
+
+static void wait_unlink(struct proc *p)
+{
+    if (p->wlinked) {
+        if (p->wprev)
+            p->wprev->wnext = p->wnext;
+        else
+            waitq[whash(p->chan)] = p->wnext;
+        if (p->wnext)
+            p->wnext->wprev = p->wprev;
+        p->wnext = p->wprev = 0;
+        p->wlinked = 0;
+    }
+    p->chan = 0;
+}
+
 int sleep_until(void *chan, uint64_t tick)
 {
     struct proc *p = current;
     if (signal_pending(p))
         return -EINTR;
-    p->chan = chan;
+    wait_link(p, chan);
     p->wake_tick = tick;
     p->state = P_SLEEPING;
     sched();
-    p->chan = 0;
+    wait_unlink(p);
     p->wake_tick = 0;
     return signal_pending(p) ? -EINTR : 0;
 }
@@ -421,10 +463,10 @@ int sleep_until(void *chan, uint64_t tick)
 void sleep_nointr(void *chan)
 {
     struct proc *p = current;
-    p->chan = chan;
+    wait_link(p, chan);
     p->state = P_SLEEPING;
     sched();
-    p->chan = 0;
+    wait_unlink(p);
 }
 
 /* the same, with a time limit: for a wait the caller must sit out
@@ -432,11 +474,11 @@ void sleep_nointr(void *chan)
 void sleep_nointr_until(void *chan, uint64_t tick)
 {
     struct proc *p = current;
-    p->chan = chan;
+    wait_link(p, chan);
     p->wake_tick = tick;
     p->state = P_SLEEPING;
     sched();
-    p->chan = 0;
+    wait_unlink(p);
     p->wake_tick = 0;
 }
 
@@ -447,9 +489,9 @@ int sleep_on(void *chan)
 
 void wakeup(void *chan)
 {
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state == P_SLEEPING && procs[i].chan == chan)
-            procs[i].state = P_RUNNABLE;
+    for (struct proc *p = waitq[whash(chan)]; p; p = p->wnext)
+        if (p->chan == chan && p->state == P_SLEEPING)
+            p->state = P_RUNNABLE;
 }
 
 /* CPU time, measured with the clock (the cycle counter, once measured)
@@ -768,6 +810,8 @@ static void do_exit(int wstatus, int group)
         l->gone_stime += p->stime;
     }
     p->exit_status = wstatus;
+    if (p->wlinked)                     /* (it exits running: out of every sleep) */
+        panic("an exiting process still on a sleep list");
     p->state = P_ZOMBIE;
     if ((p != l || !p->parent) && !p->tracer)
         p->reap_self = 1;               /* a thread: nobody waits for it (but a tracer) */

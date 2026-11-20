@@ -1,11 +1,20 @@
 /* Rainyday: pipes. A ring buffer with a count of open read and write ends;
-   readers and writers sleep on the pipe. */
+   readers and writers sleep on the pipe. Its size is the profile's
+   (CONFIG_PIPE_SIZE: 64 KiB on a PC, as Linux's default; 4 KiB on a
+   microcontroller), a power of two of at least PIPE_BUF. Data goes in and
+   out in at most two copies, either side of the ring's end. A write of up
+   to PIPE_BUF bytes goes in whole or waits (POSIX: never mixed with
+   another writer's). */
+#include "config.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../kmalloc.h"
 #include "../errno.h"
+#include "../lib/string.h"
 
-#define PIPE_SIZE 16384
+#define PIPE_SIZE CONFIG_PIPE_SIZE
+#define PIPE_BUF 4096
+_Static_assert((PIPE_SIZE & (PIPE_SIZE - 1)) == 0 && PIPE_SIZE >= PIPE_BUF, "CONFIG_PIPE_SIZE");
 
 struct pipe {
     char buf[PIPE_SIZE];
@@ -29,6 +38,22 @@ uint64_t anon_ino_next(void)
 uint64_t pipe_id(struct pipe *pp)
 {
     return pp->id;
+}
+
+/* n bytes from the ring at position at (a count of bytes, as r and w) */
+static void ring_out(const struct pipe *pp, uint64_t at, char *dst, uint64_t n)
+{
+    uint64_t i = at % PIPE_SIZE, first = PIPE_SIZE - i < n ? PIPE_SIZE - i : n;
+    memcpy(dst, pp->buf + i, first);
+    memcpy(dst + first, pp->buf, n - first);
+}
+
+/* n bytes into the ring at position at */
+static void ring_in(struct pipe *pp, uint64_t at, const char *src, uint64_t n)
+{
+    uint64_t i = at % PIPE_SIZE, first = PIPE_SIZE - i < n ? PIPE_SIZE - i : n;
+    memcpy(pp->buf + i, src, first);
+    memcpy(pp->buf, src + first, n - first);
 }
 
 int pipe_create(struct file **rd, struct file **wr)
@@ -65,11 +90,9 @@ long pipe_read(struct pipe *pp, char *buf, uint64_t n, int nonblock)
         if (sleep_on(pp) < 0)
             return -EINTR;
     }
-    uint64_t done = 0;
-    while (done < n && pp->r < pp->w) {
-        buf[done++] = pp->buf[pp->r % PIPE_SIZE];
-        pp->r++;
-    }
+    uint64_t done = pp->w - pp->r < n ? pp->w - pp->r : n;
+    ring_out(pp, pp->r, buf, done);
+    pp->r += done;
     wakeup(pp);
     wakeup(&poll_chan);
     return (long)done;
@@ -83,7 +106,8 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
             signal_send(current, SIGPIPE);
             return done ? (long)done : -EPIPE;
         }
-        if (pp->w - pp->r == PIPE_SIZE) {
+        uint64_t room = PIPE_SIZE - (pp->w - pp->r);
+        if (room == 0 || (n <= PIPE_BUF && room < n)) {     /* (a small write: whole or not yet) */
             if (nonblock)
                 return done ? (long)done : -EAGAIN;
             wakeup(pp);
@@ -91,10 +115,10 @@ long pipe_write(struct pipe *pp, const char *buf, uint64_t n, int nonblock)
                 return done ? (long)done : -EINTR;
             continue;
         }
-        while (done < n && pp->w - pp->r < PIPE_SIZE) {
-            pp->buf[pp->w % PIPE_SIZE] = buf[done++];
-            pp->w++;
-        }
+        uint64_t k = n - done < room ? n - done : room;
+        ring_in(pp, pp->w, buf + done, k);
+        pp->w += k;
+        done += k;
     }
     wakeup(pp);
     wakeup(&poll_chan);
@@ -138,9 +162,8 @@ long pipe_wait_room(struct pipe *pp, int nonblock)
 /* up to n bytes from the front, left there */
 uint64_t pipe_peek(struct pipe *pp, char *buf, uint64_t n)
 {
-    uint64_t k = 0;
-    for (; k < n && pp->r + k < pp->w; k++)
-        buf[k] = pp->buf[(pp->r + k) % PIPE_SIZE];
+    uint64_t k = pp->w - pp->r < n ? pp->w - pp->r : n;
+    ring_out(pp, pp->r, buf, k);
     return k;
 }
 
@@ -161,8 +184,15 @@ long pipe_tee(struct pipe *in, struct pipe *out, uint64_t len, int nonblock)
             n = (uint64_t)room;
         if (!n)
             continue;                   /* taken while this waited for room */
-        for (uint64_t k = 0; k < n; k++)
-            out->buf[(out->w + k) % PIPE_SIZE] = in->buf[(in->r + k) % PIPE_SIZE];
+        for (uint64_t k = 0; k < n;) {   /* (in pieces that wrap in neither ring) */
+            uint64_t i = (in->r + k) % PIPE_SIZE, o = (out->w + k) % PIPE_SIZE, m = n - k;
+            if (m > PIPE_SIZE - i)
+                m = PIPE_SIZE - i;
+            if (m > PIPE_SIZE - o)
+                m = PIPE_SIZE - o;
+            memcpy(out->buf + o, in->buf + i, m);
+            k += m;
+        }
         out->w += n;
         wakeup(out);
         wakeup(&poll_chan);

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # user/micetest under Linux, to compare Rainyday's mousedev with (ticket 0047):
 #   tools/micetest-linux.sh VMLINUZ MODULES [BUSYBOX]
+# UNIT=speedtest (or another user/*.c) runs that instead (ticket 0060).
 # MODULES: that kernel's lib/modules/VERSION (uinput, evdev, mousedev are
 # loaded from it). Alpine's linux-lts (vmlinuz-lts and lib/modules from
 # its linux-lts apk) is what it was checked with. Prints micetest's
@@ -10,7 +11,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") mods=$2 bb=${3:-$HOME/rainyday-payload/busybox-394sh}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-mice.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
-gcc -O2 -Wall -static -o "$work/micetest" "$here/../user/micetest.c" || exit 1
+unit=${UNIT:-micetest}
+gcc -O2 -Wall -static -o "$work/micetest" "$here/../user/$unit.c" || exit 1
 extra=()
 mkdir -p "$work/mod"
 for m in drivers/input/misc/uinput drivers/input/evdev drivers/input/mousedev; do
@@ -37,5 +39,5 @@ EOF
 timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host -machine pc,i8042=off -kernel "$kernel" -m 1G \
   -serial "file:$work/console" -display none -no-reboot -initrd "$work/root.cpio" \
   -append "console=ttyS0 quiet" </dev/null >/dev/null 2>&1
-grep -a "micetest\|insmod\|mousedev\|uinput" "$work/console"
-grep -aq "micetest: ok" "$work/console"
+grep -a "micetest\|insmod\|mousedev\|uinput\|$unit" "$work/console"
+grep -aq "$unit: ok" "$work/console"

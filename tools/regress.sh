@@ -75,6 +75,8 @@ s_units() {
     QEMU_EXTRA="-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on -smp 4" \
       tools/units.sh "$(kname "$k")" > "$work/u.log" 2>&1
     check "units $k, smp 4, IOMMU and interrupt remapping" "$work/u.log" 'units: ([0-9]+)/\1 ok$' 'interrupt remapping on'
+    APPEND="" tools/units.sh "$(kname "$k")" speedtest > "$work/u.log" 2>&1     # (its checks: without the debug options)
+    check "speedtest $k, a plain boot" "$work/u.log" '^speedtest: ok'
   done
 }
 s_suites() {

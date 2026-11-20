@@ -5,6 +5,7 @@ ARCH            := xtensa
 CONFIG_NPROC    := 8        # each slot is a struct proc in SRAM
 CONFIG_LOG_SIZE := 4096
 CONFIG_TTY_RING := 1024
+CONFIG_PIPE_SIZE := 4096    # (PIPE_BUF: the least a pipe may be)
 CONFIG_PTIMERS  := 16
 CONFIG_BCACHE_HASH := 256
 CONFIG_NET_LOOP := 4
