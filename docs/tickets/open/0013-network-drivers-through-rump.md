@@ -77,9 +77,10 @@ gcc and pxx; in regress.
    and DHCP follows. Also `re` (QEMU's rtl8139 is an 8139C+; on real
    boards the 8168/8111), and `rge` and `igc`, linked in but untested
    (QEMU has neither): rump components of ours, as NetBSD has none
-   (drivers/rumpnic/components). Open: the
-   pxx build (the C frontend's list: docs/rump-pxx, sent to its owner
-   2026-11-15); vioif (three local changes to NetBSD's rump tree, for a
+   (drivers/rumpnic/components). The rump
+   kernel built by pxx: done (ticket 0050, tools/rump-pxx-build.sh; wm,
+   pcn, re pass, in regress); rumpnic.c's glue and librumpuser still gcc.
+   Open: vioif (three local changes to NetBSD's rump tree, for a
    card Rainyday drives itself: docs/rump-nic.md; re took its place in the
    check).
 4. **USB network** for real-hardware test boxes (any box with USB gets a
@@ -125,3 +126,4 @@ Qualcomm ath10k/11k, MediaTek mt76.
 ## Log
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
+- 2026-11-20: step 3: the rump kernel built by pxx (0050 done).

@@ -51,20 +51,25 @@ RUMP_LIBS := sys/rump/dev/lib/libpci_if_wm/librumpdev_pci_if_wm.a sys/rump/dev/l
 	sys/rump/net/lib/libnet/librumpnet_net.a \
 	lib/librumpnet/librumpnet.a lib/librumpdev/librumpdev.a sys/rump/fs/lib/libnofifovfs/librumpvfs_nofifofs.a \
 	lib/librumpvfs/librumpvfs.a lib/librump/librump.a
+# RUMPNIC=PATH: where it goes (tools/rump-pxx-build.sh: the one with a pxx-built rump kernel)
+RUMPNIC ?= $(OUT)/rumpnic
 ifdef RUMP
 ifndef PXX
-$(OUT)/rumpnic: rumpnic/rumpnic.c lib/vfiodev.c lib/vfiodev.h lib/confine.c lib/confine.h
-	@mkdir -p $(OUT)
+$(RUMPNIC): rumpnic/rumpnic.c lib/vfiodev.c lib/vfiodev.h lib/confine.c lib/confine.h $(addprefix $(RUMP)/,$(RUMP_LIBS))
+	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/vfiodev.c lib/confine.c \
 	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMP_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
-rumpnic: $(OUT)/rumpnic
+rumpnic: $(RUMPNIC)
 endif
 endif
+# the archives rumpnic links, obj-relative (for tools/rump-pxx-build.sh)
+rump-libs:
+	@echo $(RUMP_LIBS)
 
 all: $(OUT)/vfiodev_test $(OUT)/confine_test $(OUT)/usbhid
 
 clean:
 	rm -r -f build build-pxx
 
-.PHONY: all clean rumpnic
+.PHONY: all clean rumpnic rump-libs
 .DEFAULT_GOAL := all

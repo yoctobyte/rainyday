@@ -141,6 +141,23 @@ s_devices() {
     else
       echo "regress: rumpnic not built (no rump build): skipped"
     fi
+    # the same with its rump kernel compiled by pxx (tools/rump-pxx-build.sh,
+    # from the gcc rump tree RUMP_TREE; built once a run: ~20 minutes)
+    if [[ -f ${RUMP_TREE:=$HOME/rainyday-payload/rump-gcc}/cc-commands.log ]]; then
+      if [[ ! -e $work/rumppxx ]]; then
+        PXX="$PXX" tools/rump-pxx-build.sh "$RUMP_TREE" "$work/rumppxx" > "$work/rpb.log" 2>&1
+        check "rumpnic's rump kernel compiled by pxx (tools/rump-pxx-build.sh)" "$work/rpb.log" '^rump-pxx-build: done'
+      fi
+      if [[ -x $work/rumppxx/rumpnic ]]; then
+        for v in e1000:-:- rtl8139:1:150; do
+          IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
+          NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" "$work/rumppxx/rumpnic" > "$work/r.log" 2>&1
+          check "NetBSD's driver for $nic, its rump kernel by pxx (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'
+        done
+      fi
+    else
+      echo "regress: no gcc rump tree at $RUMP_TREE (tools/rump-build.sh): the pxx rumpnic skipped"
+    fi
     for nic in e1000 e1000e igb; do
       NIC=$nic DISK=ahci SPACE=600 CMDS="$(fetch); echo ALP-DONE" QEMU_EXTRA="-smp 4 -machine q35" WAIT=60 \
         timeout 400 nice tools/alpineboot.sh "$(kname "$k")" > "$work/a.log" 2>&1

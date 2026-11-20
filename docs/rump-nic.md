@@ -79,7 +79,8 @@ igb) and `pcn` (AMD PCnet).
 ## Building it
 
 The rump components come from NetBSD-current, built by buildrump.sh with
-gcc (the pxx route is ticket 0011's work list, `docs/rump-pxx/`). In the
+gcc, and that build is then compiled again by pxx (below, "Built by
+pxx"). In the
 0011 spike: NetBSD 6e3f6e42f352 (a sparse clone: the rump tree, `sys/`,
 the build tools), buildrump.sh 6cccd46. The libraries rumpnic needs, from
 the obj directory:
@@ -163,6 +164,36 @@ the file from the build's compile log:
 
 (LIBDIR: the obj-relative directories of the libraries above.)
 
+## Built by pxx
+
+`tools/rump-pxx-build.sh TREE OUT` (ticket 0050) takes a gcc tree from
+`tools/rump-build.sh` and makes a rumpnic whose rump kernel pxx compiled:
+
+1. every compile in TREE's `cc-commands.log` (471) is replayed through
+   pxx (`tools/rump-pxx/pxxcc.py`), with the shims of
+   `docs/rump-pxx/harness` (`gcc-predef.h`: gcc's predefined macros
+   NetBSD's headers test; `layer-none.h`), kernel objects freestanding,
+   the host-side `rumpcomp_user` objects against the C library's
+   headers (`--system-libs`);
+2. each archive rumpnic links is rebuilt from those objects in gcc's
+   member order, renamed as NetBSD's build renames (every global of a
+   kernel object to `rumpns_*`; a host-side object keeps its libc names)
+   (`tools/rump-pxx/mkarch.py`);
+3. `make -C drivers RUMP=OUT/obj RUMPNIC=OUT/rumpnic rumpnic` links it.
+
+Still gcc's: rumpnic.c with its vfiodev and confine glue, and
+librumpuser (rump's threads, locks and clocks over the C library). The
+method and the two scripts are frank-user's (their harness in
+~/rump-pxx-work, 2026-11-18); getting there took pxx ELF TLS in
+objects, `-fcommon`, block-scope extern lists and initialised flexible
+array members, among others (ticket 0050), and since latest-6cdc4bea7e
+C initialisers in .data, so NetBSD's link sets are filled at load. With
+latest-b2f076bcb7 all 471 compile (about 25 minutes, three at a time,
+on a busy host) and the result passes tools/rumpnictest.sh with wm
+(e1000, igb), pcn and re, also under the IOMMU as uid 150, on the gcc
+and the pxx kernel. regress builds it (when the gcc tree is there) and
+runs it with e1000, and with rtl8139 under the IOMMU as uid 150.
+
 ## Status
 
 Works, built with gcc (18 MB, static), on the gcc and the pxx kernel.
@@ -182,5 +213,5 @@ runs rumpnic for it. rumpnictest's `BIND=1` checks that route.
 `rge` (RealTek 8125/8126 2.5 GbE) and `igc` (Intel I225/I226) are
 linked in but untested: QEMU emulates neither. They are for real boxes.
 
-Not yet: built by pxx (ticket 0011's work list); vioif; MSI-X and
-several queues (rump's PCI has one interrupt).
+Also built by pxx (above). Not yet: rumpnic.c and librumpuser by pxx
+too; vioif; MSI-X and several queues (rump's PCI has one interrupt).
