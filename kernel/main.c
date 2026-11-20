@@ -9,6 +9,7 @@
 #include "mm.h"
 #include "multiboot.h"
 #include "proc.h"
+#include "invariants.h"
 #include "fs.h"
 #include "dev/blk.h"
 #include "dev/virtio.h"
@@ -120,6 +121,9 @@ static void parse_cmdline(char *s)
             selftest_probe = 1;
         } else if (strcmp(w, "vma.check=1") == 0) {
             vma_check = 1;
+        } else if (memcmp(w, "invariants=", 11) == 0) {
+            if (invariants_param(w + 11) < 0)
+                kprintf("rainyday: cannot use '%s' (a number; the unit INVARIANTS left out?)\n", w);
         } else if (arch_param(w)) {
         } else if (memcmp(w, "vfio.check_bar=", 15) == 0) {
             if (vfio_check_bar_param(w + 15) < 0)

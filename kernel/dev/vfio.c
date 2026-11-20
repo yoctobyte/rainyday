@@ -1229,6 +1229,36 @@ void vfio_cont_close(struct file *f)
     kfree(c);
 }
 
+/* the invariants unit's (mm/invariants.c): with an IOMMU, a gated device
+   reaches its container's domain once that is set up, else nothing (not
+   untranslated, not an old domain: a closed driver's device reaches
+   nothing); leaf sees each page every domain maps (they must be pinned).
+   0, or what broke (*bad: the device) */
+const char *vfio_audit(void (*leaf)(uint64_t pa, void *arg), void *arg, const char **bad)
+{
+    for (int i = 0; i < ngates; i++) {
+        struct gate *g = &gates[i];
+        struct vcont *c = g->container ? g->container->priv : 0;
+        *bad = g->name;
+        if (!mmu)
+            continue;                   /* (no IOMMU: the device reaches everything; trusted drivers only) */
+        int is = iommu_context_is(&g->pci, c ? c->dom : 0);
+        if (c && c->dom && c->type) {
+            if (is != 1)
+                return "vfio: a gated device not on its container's domain";
+        } else if (is != 0) {
+            return "vfio: a gated device without a set-up container is not blocked";
+        }
+        int first = 1;                  /* (a container's domain walked once, with its first device) */
+        for (int j = 0; j < i; j++)
+            first &= !(c && gates[j].container && gates[j].container->priv == c);
+        if (c && c->dom && first)
+            iommu_domain_each(c->dom, leaf, arg);
+    }
+    *bad = 0;
+    return 0;
+}
+
 static void unset_container(struct gate *g)
 {
     if (!g->container)

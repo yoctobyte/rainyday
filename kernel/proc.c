@@ -8,6 +8,7 @@
  * mode (user_return calls yield).
  */
 #include "proc.h"
+#include "invariants.h"
 #include "asm/clock.h"
 #include "cred.h"
 #include "mm.h"
@@ -682,6 +683,7 @@ void user_return(struct trapframe *tf)
         proc_kill_self(SIGSEGV);
     }
     acct_kernel(p);                     /* user time from here */
+    invariants_check();                 /* (invariants=N: the core looked at, under the lock) */
     smp_kick();
     bkl_unlock();                       /* (interrupts stay off until iretq) */
 }

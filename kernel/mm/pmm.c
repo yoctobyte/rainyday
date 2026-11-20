@@ -204,6 +204,45 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
     return 0;
 }
 
+const char *pmm_audit(int walk)
+{
+    uint64_t n = 0, without = 0;
+    /* the list itself (a miss per frame: ~0.1 s for a GiB, so only when
+       asked); the count below catches a double free on its own (the frame
+       pushed again: one more on the list, none more without users) */
+    for (struct free_frame *f = walk ? free_list : 0; f; f = f->next) {
+        uint64_t pa = V2P(f);
+        if (!is_ram(pa))
+            return "pmm: a frame on the free list is not RAM";
+        if (refs[fi(pa)])
+            return "pmm: a frame on the free list has users";
+        if (++n > free_count)
+            return "pmm: the free list is longer than its count (a frame on it twice: a double free)";
+    }
+    if (walk && n != free_count)
+        return "pmm: the free list is shorter than its count";
+    for (uint64_t i = 0; i < nframes; i++) {
+        if (!(ram[i / 8] >> (i % 8) & 1))
+            continue;
+        without += refs[i] == 0;
+        if (pins[i] != 0xFFFF && pins[i] > refs[i])
+            return "pmm: a frame has more device pins than users";
+    }
+    if (without != free_count)
+        return "pmm: a frame without users is not on the free list (lost, or freed twice)";
+    return 0;
+}
+
+int64_t frame_index(uint64_t pa)
+{
+    return is_ram(pa) ? (int64_t)fi(pa) : -1;
+}
+
+uint64_t frames_indexed(void)
+{
+    return nframes;
+}
+
 uint64_t frames_free(void)
 {
 #ifdef ARCH_BULK_MEMORY

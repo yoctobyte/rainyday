@@ -311,6 +311,7 @@ struct vma *uvm_find(struct proc *p, uint64_t va);
 struct vma *uvm_overlap(struct proc *p, uint64_t lo, uint64_t hi);  /* the lowest region meeting [lo, hi) */
 void uvm_resized(struct proc *p, struct vma *v);    /* its end changed in place (brk, mremap) */
 void uvm_index(struct mm *m);                       /* the list built by hand: its tree and count */
+const char *vma_audit(struct mm *m, struct vma **bad, int settled);  /* 0, or what is wrong with m's regions */
 extern int vma_check;                               /* vma.check=1: list and tree checked at each change */
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
 /* vm.mmap_min_addr: nothing is mapped below it (MAP_FIXED, mremap, shmat,

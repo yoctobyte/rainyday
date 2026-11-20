@@ -25,6 +25,7 @@
 #   KEEP=1     keep the work directory (console log in it)
 #   GATE=...   the kernel's command line (default vfio-pci.ids=1b36:000d; e.g. the
 #              class form the live image uses, which gates every xHCI)
+#   CMDLINE=...  more for it (e.g. invariants=20)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1") bb=$2
@@ -106,7 +107,7 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$k
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" \
   "${hc[@]}" "${usb[@]}" \
-  -append "${GATE:-vfio-pci.ids=1b36:000d,8086:24cd,8086:7020,106b:003f,8086:293a,8086:2934}" "$@" </dev/null >/dev/null 2>&1 &
+  -append "${GATE:-vfio-pci.ids=1b36:000d,8086:24cd,8086:7020,106b:003f,8086:293a,8086:2934} ${CMDLINE:-}" "$@" </dev/null >/dev/null 2>&1 &
 python3 -I - "$work" <<'EOF'
 import socket, sys, time, json, os
 w = sys.argv[1]

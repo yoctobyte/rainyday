@@ -194,24 +194,51 @@ static int check_tree(struct vma *n, uint64_t *last, uint64_t *count)
     return n->th;
 }
 
+/* m's regions as they must be: 0, or what is wrong (and *bad the region).
+   The list and the tree agree (count, tree marks, back links); in the
+   tree, starts ascend and regions are apart; each region page-aligned, in
+   the user half; the heap in the list; settled (the invariants unit's, at
+   each return to user mode: invariants.c): empty only if it is the heap
+   (in between, a new heap is empty before it is mm->heap). */
+const char *vma_audit(struct mm *m, struct vma **bad, int settled)
+{
+    uint64_t in_list = 0, filled = 0, in_tree = 0, last = 0;
+    struct vma *prev = 0;
+    int heap_seen = 0;
+    *bad = 0;
+    for (struct vma *v = m->vmas; v; prev = v, v = v->next) {
+        *bad = v;
+        if (++in_list > (uint64_t)m->nvmas)
+            return "the list is longer than its count (a loop?)";
+        if (v->prev != prev || v->in_tree != (v->start < v->end))
+            return "the list (a back link or tree mark) is wrong";
+        if ((v->start | v->end) & (PAGE_SIZE - 1) || v->start > v->end || v->end > USER_TOP)
+            return "a region not page-aligned in the user half";
+        if (settled && v->start == v->end && v != m->heap)
+            return "an empty region that is not the heap";
+        heap_seen |= v == m->heap;
+        filled += v->in_tree;
+    }
+    *bad = 0;
+    if (in_list != (uint64_t)m->nvmas || check_tree(m->root, &last, &in_tree) < 0 || in_tree != filled)
+        return "the list and the tree disagree";
+    if (settled && m->heap && !heap_seen)
+        return "the heap is not one of the regions (freed?)";
+    return 0;
+}
+
 static void verify(struct mm *m, const char *where)
 {
     if (!vma_check)
         return;
-    uint64_t in_list = 0, filled = 0, in_tree = 0, last = 0;
-    struct vma *prev = 0;
-    for (struct vma *v = m->vmas; v; prev = v, v = v->next) {
-        in_list++;
-        if (v->prev != prev || v->in_tree != (v->start < v->end)) {
+    struct vma *v;
+    const char *why = vma_audit(m, &v, 0);
+    if (why) {
+        if (v)
             kprintf("vma.check: %s: region %#lx-%#lx\n", where, (unsigned long)v->start, (unsigned long)v->end);
-            panic("vma.check: the list (a back link or tree mark) is wrong");
-        }
-        filled += v->in_tree;
-    }
-    if (in_list != (uint64_t)m->nvmas || check_tree(m->root, &last, &in_tree) < 0 || in_tree != filled) {
-        kprintf("vma.check: %s: list %lu (count %d), %lu with addresses, tree %lu\n", where,
-                (unsigned long)in_list, m->nvmas, (unsigned long)filled, (unsigned long)in_tree);
-        panic("vma.check: the list and the tree disagree");
+        else
+            kprintf("vma.check: %s: %d regions\n", where, m->nvmas);
+        panic(why);
     }
 }
 

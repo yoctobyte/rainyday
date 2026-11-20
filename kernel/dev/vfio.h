@@ -10,6 +10,7 @@ struct file;
 #ifdef CONFIG_VFIO
 int vfio_noiommu_param(const char *s);           /* vfio.enable_unsafe_noiommu_mode= */
 int vfio_check_bar_param(const char *s);         /* vfio.check_bar= (a test: verdicts logged) */
+const char *vfio_audit(void (*leaf)(uint64_t pa, void *arg), void *arg, const char **bad);   /* the invariants unit's */
 void vfio_init(void);                            /* after the kernel's drivers */
 void vfio_make_nodes(void);                      /* /dev/vfio/... */
 struct pci_dev;
@@ -26,6 +27,8 @@ void vfio_dev_close(struct file *f);
 #else
 static inline int vfio_noiommu_param(const char *s) { (void)s; return -1; }
 static inline int vfio_check_bar_param(const char *s) { (void)s; return -1; }
+static inline const char *vfio_audit(void (*leaf)(uint64_t pa, void *arg), void *arg, const char **bad)
+{ (void)leaf; (void)arg; *bad = 0; return 0; }
 static inline void vfio_init(void) {}
 static inline void vfio_make_nodes(void) {}
 struct pci_dev;

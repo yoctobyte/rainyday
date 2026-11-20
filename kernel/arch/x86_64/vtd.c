@@ -366,6 +366,42 @@ void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa))
     kfree(d);
 }
 
+/* for the invariants unit (mm/invariants.c): each page d maps */
+static void each_level(uint64_t pa, int l, void (*leaf)(uint64_t pa, void *arg), void *arg)
+{
+    uint64_t *t = table(pa);
+    for (int i = 0; i < 512; i++) {
+        if (!(t[i] & (SL_R | SL_W)))
+            continue;
+        if (l > 1)
+            each_level(t[i] & ADDR_MASK, l - 1, leaf, arg);
+        else
+            leaf(t[i] & ADDR_MASK, arg);
+    }
+}
+
+void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64_t pa, void *arg), void *arg)
+{
+    if (d)
+        each_level(d->root, levels, leaf, arg);
+}
+
+/* what p's DMA goes through now: 0 blocked (no context), 1 domain d's
+   tables (*d_is: d's), 2 untranslated, -1 something else */
+int iommu_context_is(const struct pci_dev *p, const struct iommu_domain *d)
+{
+    if (!on)
+        return 2;
+    if (!ctx_table[p->bus])
+        return 0;
+    const uint64_t *c = table(ctx_table[p->bus]) + 2 * (p->dev << 3 | p->fn);
+    if (!(c[0] & 1))
+        return 0;
+    if ((c[0] >> 2 & 3) == 2)
+        return 2;
+    return d && (c[0] & ADDR_MASK) == d->root && (c[1] >> 8 & 0xFFFF) == d->id ? 1 : -1;
+}
+
 int iommu_attach(struct iommu_domain *d, const struct pci_dev *p)
 {
     if (!on)

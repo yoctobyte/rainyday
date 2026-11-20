@@ -48,6 +48,12 @@ uint32_t arch_bulk_total_bytes(void);
 uint32_t arch_code_addr(uint32_t va);           /* where code written at va runs */
 void arch_code_sync(uint32_t va, uint32_t len); /* written there: now run it */
 uint64_t frames_total(void);
+/* the allocator's own invariants (the invariants unit's): the free list
+   and the frames without users are the same frames, each once; pins never
+   above users. 0, or what broke. walk: the list itself too (slow) */
+const char *pmm_audit(int walk);
+int64_t frame_index(uint64_t pa);       /* a RAM frame's number (0..frames_indexed()-1), or -1 */
+uint64_t frames_indexed(void);
 void pmm_release(uint64_t lo, uint64_t hi);   /* hand [lo, hi) to the allocator (the initramfs, once unpacked) */
 
 /* Pages of their own for large kernel blocks (kmalloc's): with an MMU

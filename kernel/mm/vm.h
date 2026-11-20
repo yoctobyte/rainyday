@@ -1,6 +1,7 @@
 /* Rainyday: the page tables, as the MMU unit (mm/uvm.c, mm/vmalloc.c) and the
    arch (arch/<arch>/vm.c) use them. Nothing else includes this: the rest
-   of the kernel asks through uvm_* (proc.h) and kpages_* (mm.h). */
+   of the kernel asks through uvm_* (proc.h) and kpages_* (mm.h);
+   mm/invariants.c reads them. */
 #ifndef RAINYDAY_MM_VM_H
 #define RAINYDAY_MM_VM_H
 

@@ -75,6 +75,11 @@ s_units() {
     QEMU_EXTRA="-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on -smp 4" \
       tools/units.sh "$(kname "$k")" > "$work/u.log" 2>&1
     check "units $k, smp 4, IOMMU and interrupt remapping" "$work/u.log" 'units: ([0-9]+)/\1 ok$' 'interrupt remapping on'
+    # the core's invariants checked as it runs (ticket 0054: every 50th return
+    # to user mode all of it, every return the returning process's own)
+    APPEND="kmalloc.poison=1 uaccess.strict=1 selftest.probe=1 invariants=50" QEMU_EXTRA="-smp 4" \
+      tools/units.sh "$(kname "$k")" > "$work/u.log" 2>&1
+    check "units $k, the invariants checked as it runs" "$work/u.log" 'units: ([0-9]+)/\1 ok$'
     APPEND="" tools/units.sh "$(kname "$k")" speedtest > "$work/u.log" 2>&1     # (its checks: without the debug options)
     check "speedtest $k, a plain boot" "$work/u.log" '^speedtest: ok'
   done
