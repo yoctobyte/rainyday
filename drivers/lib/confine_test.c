@@ -26,13 +26,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-#define PTRACE_TRACEME_ 0                /* (raw: pxx's <sys/ptrace.h> clashes with <sys/types.h>) */
-#define PTRACE_ATTACH_ 16
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { printf("confine_test: FAIL " __VA_ARGS__); printf(" (errno %d)\n", errno); fails++; } } while (0)
@@ -126,9 +124,9 @@ static void attacker(pid_t sib)
 
     /* tracing */
     errno = 0;
-    CHECK(syscall(SYS_ptrace, PTRACE_ATTACH_, sib, 0, 0) < 0 && errno == EPERM, "PTRACE_ATTACH to the sibling");
+    CHECK(ptrace(PTRACE_ATTACH, sib, 0, 0) < 0 && errno == EPERM, "PTRACE_ATTACH to the sibling");
     errno = 0;
-    CHECK(syscall(SYS_ptrace, PTRACE_TRACEME_, 0, 0, 0) < 0 && errno == EPERM, "PTRACE_TRACEME");
+    CHECK(ptrace(PTRACE_TRACEME, 0, 0, 0) < 0 && errno == EPERM, "PTRACE_TRACEME");
     char x[8];
     struct iovec mine = { x, sizeof x }, theirs = { (void *)0x400000, sizeof x };
     errno = 0;
