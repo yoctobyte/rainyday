@@ -36,7 +36,7 @@ echo MICE-DONE
 poweroff -f
 EOF
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/micetest=$work/micetest" "${extra[@]}" >/dev/null
-timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host -machine pc,i8042=off -kernel "$kernel" -m 1G \
+timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host -machine pc,i8042=off -kernel "$kernel" -m 1G ${QEMU_EXTRA:-} \
   -serial "file:$work/console" -display none -no-reboot -initrd "$work/root.cpio" \
   -append "console=ttyS0 quiet" </dev/null >/dev/null 2>&1
 grep -a "micetest\|insmod\|mousedev\|uinput\|$unit" "$work/console"
