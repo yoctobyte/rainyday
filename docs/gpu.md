@@ -14,31 +14,42 @@ The owner's order of wants:
 3. 3D through Alpine's Mesa (radeonsi, iris, nouveau/NVK). Speed doesn't
    matter.
 
-The approach, as `docs/design.md` already has it: Linux's drivers unchanged,
-on a compatibility layer, in the kernel.
+The approach: Linux's drivers unchanged, on a compatibility layer. They
+run **in user space first**, as driver processes behind the device gate,
+with the kernel (or loadable modules) kept possible for performance.
+That's the owner's direction, 2026-11-21; `docs/design.md` had them in the
+kernel.
 
 ## In short
 
 - **It can be done, and FreeBSD shows how:** drm-kmod runs i915, amdgpu
   and radeon from Linux 6.14 on LinuxKPI. Its headers cover nearly
   everything those drivers include (see the header table below).
-- **The work is on Rainyday's side.** The kernel has no kernel threads, no
-  timers, no RCU, no write-combining, and it runs with interrupts off,
-  one CPU at a time. DRM's drivers need all of those. Each is a kernel
-  piece that can be built and tested alone, before any DRM code arrives.
+- **One layer, two backends.**
+  - In a process, LinuxKPI sits on pthreads, timerfd and the gate. That
+    avoids what the kernel lacks for in-kernel DRM: kernel threads,
+    timers, RCU, and sleeping locks under the big kernel lock with
+    interrupts off.
+  - A kernel backend for the same layer stays possible.
+- **The kernel work is then smaller and well defined:** `/dev/dri`
+  forwarding, buffer handles mapped into clients, write-combining (PAT),
+  fences, per-call client memory access, and hotplug uevents. It sits in
+  the isolation core.
 - **It's big:** the DRM core and its helpers (with TTM, the GPU scheduler
-  and dma-buf) are about 117k lines, roughly twice the whole Rainyday kernel
-  (58.6k). amdgpu with its display code is over 800k more. All of it would
-  be kernel code with DMA, outside the ~4k-line isolation core (umbrella
-  0051).
-- **Licensing: a kernel with DRM in it is GPL-2.** The large drivers are MIT,
-  but dma-fence, dma-buf and sync_file, the GEM shmem helper, `drm_managed`
-  and `drm_sysfs` are GPL-only, and every GPU driver needs them. FreeBSD
-  keeps those parts in separate modules; Rainyday has no modules (the
-  owner's decision: see below).
+  and dma-buf) are about 117k lines, twice the whole Rainyday kernel
+  (58.6k). amdgpu with its display code is over 800k more. In a process,
+  none of that is kernel code.
+- **Licensing:**
+  - A kernel with DRM in it would be GPL-2 (dma-fence, dma-buf,
+    sync_file, the GEM shmem helper, `drm_managed` and `drm_sysfs` are
+    GPL-only).
+  - The owner's decision: fine for one's own builds, but not in the live
+    image's kernel.
+  - A GPL driver process on the MIT kernel is fine, so the live image can
+    have GPU drivers in user space.
 - **The smallest provable first step** is Linux's `bochs` driver (QEMU's
-  standard VGA): 810 lines on the DRM core and the GEM shmem helper, with
-  no TTM, no firmware and no interrupts.
+  standard VGA), as a process: 810 lines on the DRM core and the GEM shmem
+  helper, with no TTM, no firmware, no IRQs and no DMA.
 
 ## The Pavilion (fordprefect)
 
@@ -104,18 +115,17 @@ On plexus in `~/gpu-ref`, not in this tree:
 `drm_gem_vram_helper.c`, `drm_lease.c`.
 
 **What that means here.** Rainyday is MIT and one static kernel, with no
-modules. A kernel built with DRM is a combined GPL-2 work, and handing it
-to others means offering its source. **The owner's call**, and the choices
-are:
+modules. A kernel built with DRM in it is a combined GPL-2 work, and
+handing it to others means offering its source.
 
-- (a) DRM as a build option. The GPL sources stay outside the MIT tree (as
-  the NetBSD rump sources do, in a payload directory), and a kernel built
-  with them is GPL-2.
-- (b) Loadable kernel modules, as FreeBSD does. Those are a new and large
-  piece of the kernel.
-- (c) MIT rewrites of the GPL-only parts. dma-fence and sync_file are
-  small, but bochs and the GEM helpers would follow. FreeBSD doesn't do
-  this: drm-kmod builds Linux's GPL dma-buf as a module of its own.
+**The owner's decision (2026-11-21): not a problem.** Whoever builds their
+own kernel may put GPL code in it. The live image's kernel stays MIT-only.
+The DRM sources stay outside the MIT tree, as the NetBSD rump sources do,
+and are brought in by a build option.
+
+A GPL driver *process* on the MIT kernel is fine, so with the user-space
+backend (below) the live image can drive GPUs too. Loadable modules
+(FreeBSD's way) stay a possible later piece, mainly for performance.
 
 NVIDIA's closed driver is out of scope, as asked.
 
@@ -332,72 +342,154 @@ Per family, what Rainyday has, what maps onto it, and what's missing:
   objects through `tools/rump-pxx/pxxcc.py`, as for rump, is the way to
   find out.
 
-## Where the layer runs
+## Where the drivers run: user space first, the kernel kept possible
 
-`docs/design.md` puts GPU drivers in the kernel, and the owner chose that
-again. For the record: the same layer could later run DRM in a process,
-as rumpnic does for NetBSD's NIC drivers. That process would get the GPU
-through the device gate, and the kernel would forward `/dev/dri`'s calls
-to it. GEM mmap and dma-buf between processes make that much harder than
-for a NIC, so it isn't the first step. Written against Rainyday's own
-interfaces, a kernel LinuxKPI doesn't rule it out.
+**The owner's direction (2026-11-21):**
 
-**How to build the layer:**
+- User space first. It keeps about 1M lines out of the kernel (a crashed
+  driver is a restartable process; with an IOMMU, the GPU's DMA stays in
+  the driver's memory), and it keeps the kernel MIT.
+- Performance is the other side of that. The drivers may later go into
+  the kernel after all, or into loadable modules. So **the abstraction is
+  kept for both**, as rump's drivers already run in the kernel or as a
+  process.
 
-- Not by porting LinuxKPI's `.c` files as they are. They're written on
-  FreeBSD's kernel (vm_page and vm_object, busdma, taskqueue, sx/mtx,
-  sleepq, callout, devfs, sysctl: 431 calls into `vm_*` alone), so they
-  would need an imitation of FreeBSD's kernel underneath.
-- Instead: LinuxKPI's headers (BSD-2) as the starting point, with the
+### One layer, two backends
+
+- The Linux drivers sit on one LinuxKPI: its headers (BSD-2), plus the
   pure data-structure files as they are (idr, xarray, radix, scatterlist,
-  seq_file, i2c-bitbang, hdmi), and a backend written for Rainyday (slab,
-  page, work, kthread, timers, locks, RCU, PCI, firmware, sysfs).
+  seq_file, i2c-bitbang, hdmi).
+- LinuxKPI's own `.c` files are not ported as they are. They're written on
+  FreeBSD's kernel (vm_page and vm_object, busdma, taskqueue, sx/mtx,
+  sleepq, callout, devfs, sysctl: 431 calls into `vm_*` alone).
+- Under it, one of two backends:
+  - **user** (first): kthreads and workqueues as pthreads, timers through
+    timerfd, locks as pthread mutexes and real spinlocks, RCU as a simple
+    grace period. IRQs come as an eventfd and BARs are mmapped, all
+    through the device gate, as rumpnic does today. Pages come from the
+    gate's DMA memory or memfds. The firmware is a file the process
+    reads.
+  - **kernel** (later, if performance asks for it): the kernel pieces in
+    the step list below (kernel threads, timers, RCU, sleeping locks
+    under the big kernel lock).
+- Moving from one to the other means swapping the backend, not the
+  drivers.
+
+### What the kernel provides the driver process
+
+This is new kernel work in the isolation core. The buffer and fence
+objects in (2) and (3) would serve an in-kernel DRM too.
+
+1. **`/dev/dri/card0` and `renderD128`, forwarded.** open, ioctl, poll,
+   read (DRM's events: vblank, flip done) and close go to the driver
+   process as requests, a bit like CUSE.
+2. **Buffer handles and mmap.**
+   - The driver tells the kernel which pages back each buffer: a memfd
+     (system memory) or a range of the VRAM BAR.
+   - A client's `mmap` of a DRM offset is mapped by the kernel straight to
+     those pages, write-combined where asked. That needs PAT, a kernel
+     piece that also speeds up `/dev/fb0` today.
+   - Pinned at first: no eviction, and no page faults through the driver.
+   - This overlaps with ticket 0058 (opaque buffer handles).
+3. **Fences and dma-buf across processes.**
+   - A dma-buf is the buffer handle as a file, passed over Unix sockets
+     between client and compositor.
+   - A fence is a small kernel object the driver signals (from its IRQ
+     thread) and clients poll, as a `sync_file`.
+4. **Client memory, three ways:**
+   - **Bulk data never goes through an ioctl.** A frame's pixels, a
+     software video decoder's output and a GL app's vertex data are
+     written by the client into a buffer it has mapped (2). Wayland's
+     shm buffers are memfds shared with the compositor. The per-frame
+     ioctls are small ("show buffer 7", "run this command batch").
+   - **Per call:** for ioctls that carry pointers (mode lists, amdgpu's
+     command-submission chunks), the kernel records "this driver is
+     serving client X's call" while the call is open. The driver reads
+     and writes through a `process_vm_readv`-style call that works only
+     on that client, and only then. There's nothing to map or unmap: one
+     flag in the request, then a copy.
+   - **Long-lived, per registered range:** userptr (amdgpu, i915), where
+     the GPU uses memory the client allocated itself. The client
+     registers the range once, and the kernel pins those pages and maps
+     them for the driver and into the GPU's IOMMU domain.
+   - Not given: permanent access to all of each client's memory. That
+     would give a million-line driver read and write over every graphics
+     program's memory. An in-kernel driver has that anyway; user space is
+     where it can be avoided.
+5. **Hotplug uevents** (netlink), needed either way.
+
+**The cost, estimated** (step 3 measures it):
+
+- A forwarded ioctl is two process switches plus a small copy, on the
+  order of 10 µs.
+- A GL frame takes a handful to a few dozen ioctls, since Mesa batches.
+  That's well under 1 ms out of 16.7 ms at 60 fps.
+- Where it would really cost: the extra hop when a GPU interrupt wakes a
+  waiting client, and page faults on buffer mappings, avoided by pinning
+  and mapping up front.
+- If it's too slow: the kernel backend, with the same drivers.
+
+**Rough edges:**
+
+- Once the driver has set its own mode, a kernel panic no longer reaches
+  the screen (the serial line still works).
+- The driver's crash or restart means a GPU reset and a new mode set; the
+  console comes back after that.
 
 ## Steps, smallest first
 
 Each step ends in a test in the regression suite.
 
-0. **Owner's decisions:** the licence question above, and whether amdgpu
-   on the Pavilion is the real-hardware goal. An Intel machine for i915
-   would also be worth having.
-1. **Kernel pieces, no DRM yet,** each useful on its own:
+0. **Owner's decisions, taken 2026-11-21:**
+   - The licence: no GPL in the live image's kernel; own builds may have
+     it.
+   - User space first, the kernel kept possible.
+   - Still open: an Intel machine for i915.
+1. **Kernel pieces for the driver process,** each testable alone:
    - PAT with write-combining, and `/dev/fb0` mapped WC (faster right
      away).
-   - Kernel threads: tasks with no user part that can sleep, giving up
-     the big lock.
-   - Callback timers, a sleeping `msleep`, `jiffies` and `ktime`.
-   - Wait queues and completions on top of those.
+   - `/dev/dri` forwarding.
+   - Buffer handles with mmap into clients.
+   - Per-call client memory access.
    - Netlink hotplug uevents (mdev can use them too).
 
-   Tests: in-kernel self-tests (`selftest.probe`-style).
-2. **A LinuxKPI subset on those pieces:** slab, page, scatterlist, idr and
-   xarray, work, kthread, timer, wait, mutex and ww_mutex, RCU, PCI, IRQ,
-   firmware. Test: a small kernel unit that exercises them.
-3. **The first proof: DRM core + GEM shmem + bochs, in QEMU (`-vga std`).**
-   - `/dev/dri/card0` appears, and libdrm's `modetest` lists the
-     connector and its modes.
-   - A mode set (say 1024×768, then 1280×800) is checked by QMP
+   Tests: a toy driver process serving a fake `/dev/dri`, and a client
+   mapping a buffer.
+2. **The LinuxKPI subset, user backend:** slab, page, scatterlist, idr and
+   xarray, work, kthread, timer, wait, mutex and ww_mutex, RCU, PCI
+   through the gate, IRQ through eventfd, firmware. Test: a unit program
+   that exercises them.
+3. **The first proof: DRM core + GEM shmem + bochs as a process, in QEMU
+   (`-vga std`).**
+   - bochs draws into memfd-backed buffers and copies the damage into the
+     VRAM BAR: no IRQs, no DMA, no fences yet.
+   - `/dev/dri/card0` appears, and libdrm's `modetest` lists the connector
+     and its modes.
+   - Two mode sets (1024×768, then 1280×800), each checked by QMP
      `screendump`.
-   - `/dev/fb0` follows the mode (fbdev-shmem), the console moves over
-     from the boot framebuffer, and `nomodeset` keeps today's path.
-
-   This takes in the DRM core, dma-buf and fences, the GPL files, the
-   mmap path and the handover, but none of TTM, firmware, IRQs or a
-   scheduler.
+   - `/dev/fb0` follows the mode, the console hands over from the boot
+     framebuffer, and `nomodeset` (or no driver process) keeps today's
+     path.
+   - **The ioctl round trip measured** here.
 4. **X and Wayland on bochs:** Xorg's modesetting driver and a Wayland
    compositor (Weston with the pixman renderer), with libudev and seatd.
-   Test: a screendump showing the desktop.
-5. **virtio-gpu in QEMU.** This needs the Linux virtio bus over
-   Rainyday's `dev/virtio.c`. With virgl, Mesa's 3D runs in QEMU, so step
-   3's "3D" can be tested before real hardware.
+   Test: a screendump of the desktop.
+5. **virtio-gpu in QEMU:** the Linux virtio bus in the process, over the
+   gate, and fences. With virgl, Mesa's 3D runs in QEMU, so 3D can be
+   tested before real hardware.
 6. **amdgpu on the Pavilion:**
    - TTM, drm_sched, the 12 Bonaire firmware files, the ATOM BIOS (VFCT),
-     DC display, MSI.
-   - First modesetting only (amdgpu's display alone). Then GL through
-     radeonsi, then Vulkan through RADV.
+     DC display, MSI through the gate.
+   - Modesetting first; then GL through radeonsi; then Vulkan through
+     RADV.
    - Test: fordprefect's `rainyday.run` hook, with a report back.
-7. **i915** (an Intel machine), then **nouveau**, then **xe**. Each is a
-   new driver on the same layer.
+   - Without an IOMMU there, the driver is trusted (CAP_SYS_RAWIO, as
+     rumpnic is now).
+7. **i915** (an Intel machine), then **nouveau**, then **xe**.
+8. **If performance asks for it:** the kernel backend (kernel threads,
+   callback timers, a sleeping `msleep`, RCU, sleeping locks under the big
+   kernel lock), or loadable modules. The drivers stay as they are.
 
-Each step stands on its own. Steps 1 and 2 are kernel work in Rainyday's
-style. Step 3 is the first DRM code.
+Each step stands on its own. Step 1 is kernel work in Rainyday's style
+(and in the isolation core: checked as `vfio.c` is). Step 3 is the first
+DRM code.

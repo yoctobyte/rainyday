@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-11-21
-summary: GPU support as the owner ordered it (display control first, then /dev/dri for X/Wayland/Mesa, then 3D), with Linux's DRM drivers unmodified on a LinuxKPI-style layer in the kernel. The inventory is docs/gpu.md; first proof: bochs in QEMU.
+summary: GPU support as the owner ordered it (display control first, then /dev/dri for X/Wayland/Mesa, then 3D), with Linux's DRM drivers unmodified on a LinuxKPI-style layer, in user space first (a kernel backend kept possible). The inventory is docs/gpu.md; first proof: bochs in QEMU.
 ---
 
 # 0064 Linux's DRM drivers (bochs, then amdgpu, i915, nouveau) through a LinuxKPI-style layer: display control, /dev/dri, Mesa
@@ -17,21 +17,24 @@ control first (set and change the mode, follow the monitor, hotplug, two
 screens; the boot framebuffer stays as the fallback); then `/dev/dri/card0`
 with `/dev/fb0` following the mode; then 3D through Alpine's Mesa. Approach:
 don't reinvent. Linux's DRM drivers unmodified, through a LinuxKPI-style
-layer as FreeBSD's drm-kmod does, in the kernel (`docs/design.md`).
+layer as FreeBSD's drm-kmod does. Where they run (the owner, later the same
+day): **in user space first**, as driver processes behind the device gate,
+with a kernel backend (or loadable modules) kept possible for performance:
+one layer, two backends.
 
 **The inventory, sizes, licences, interfaces against Rainyday, user-space
 ABI, the Pavilion's GPU and the steps: `docs/gpu.md`.** The sources looked
 at are on plexus in `~/gpu-ref` (drm-kmod, FreeBSD's linuxkpi, a sparse
 Linux 6.14), not in this tree.
 
-Blocked on the owner for step 0: a kernel with DRM is GPL-2 (dma-fence,
-dma-buf, sync_file, the GEM shmem helper, drm_managed, drm_sysfs and bochs
-are GPL-only), so choose between a GPL build option, modules, or MIT
-rewrites.
+Licence (the owner, 2026-11-21): GPL in one's own kernel build is fine;
+the live image's kernel stays MIT-only. A GPL driver process is fine
+there too.
 
-Children to open when the work starts: the kernel pieces (PAT/WC, kernel
-threads, timers, wait queues, hotplug uevents), the LinuxKPI subset, and
-bochs.
+Children to open when the work starts: the kernel pieces (PAT/WC,
+`/dev/dri` forwarding, buffer handles with mmap, per-call client memory
+access, fences, hotplug uevents), the LinuxKPI subset's user backend, and
+bochs as a process.
 
 Done when: on the Pavilion (`1002:665F`, Bonaire), amdgpu sets the
 monitor's mode and follows a hotplug, X or Wayland runs on `/dev/dri/card0`,
@@ -41,3 +44,4 @@ each step in the regression suite.
 ## Log
 
 - 2026-11-21: opened.
+- 2026-11-21: 2026-11-21: the owner: user space first, but keep the abstraction for the kernel or modules (performance); the driver may need long-lived client memory access: docs/gpu.md now has per-call access for ioctl pointers and per-range grants (userptr) instead of the whole address space, bulk data through mapped buffers, not ioctls. Licence: GPL fine in own builds, not in the live image's kernel.
