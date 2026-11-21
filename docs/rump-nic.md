@@ -188,8 +188,9 @@ method and the two scripts are frank-user's (their harness in
 objects, `-fcommon`, block-scope extern lists and initialised flexible
 array members, among others (ticket 0050), and since latest-6cdc4bea7e
 C initialisers in .data, so NetBSD's link sets are filled at load. With
-latest-b2f076bcb7 all 471 compile (about 25 minutes, three at a time,
-on a busy host) and the result passes tools/rumpnictest.sh with wm
+latest-b2f076bcb7 all 471 compiled in about 26 minutes (three at a time,
+on a busy host); latest-fdd0f61bb4 takes about 5 (front-end lookups
+made cheap; the whole script 6 minutes) and the result passes tools/rumpnictest.sh with wm
 (e1000, igb), pcn and re, also under the IOMMU as uid 150, on the gcc
 and the pxx kernel. regress builds it (when the gcc tree is there) and
 runs it with e1000, and with rtl8139 under the IOMMU as uid 150.

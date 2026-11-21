@@ -147,7 +147,7 @@ s_devices() {
       echo "regress: rumpnic not built (no rump build): skipped"
     fi
     # the same with its rump kernel compiled by pxx (tools/rump-pxx-build.sh,
-    # from the gcc rump tree RUMP_TREE; built once a run: ~20 minutes)
+    # from the gcc rump tree RUMP_TREE; built once a run: ~6 minutes)
     if [[ -f ${RUMP_TREE:=$HOME/rainyday-payload/rump-gcc}/cc-commands.log ]]; then
       if [[ ! -e $work/rumppxx ]]; then
         PXX="$PXX" tools/rump-pxx-build.sh "$RUMP_TREE" "$work/rumppxx" > "$work/rpb.log" 2>&1
