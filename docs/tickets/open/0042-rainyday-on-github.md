@@ -52,3 +52,4 @@ Done when: https://github.com/yoctobyte/<name> is public with the tree as above,
 ## Log
 
 - 2026-11-18: opened.
+- 2026-11-21: 2026-11-21: private repo https://github.com/yoctobyte/rainyday made by the owner's request, for review before it goes public; remote 'github' (githome: stays primary; push both by hand). Full history pushed (d0f9a20); history scanned for keys and tokens first: none. Steps 1 (the name) and 4 (history, e-mail in commits) still the owner's before it is made public.
