@@ -45,3 +45,4 @@ each step in the regression suite.
 
 - 2026-11-21: opened.
 - 2026-11-21: 2026-11-21: the owner: user space first, but keep the abstraction for the kernel or modules (performance); the driver may need long-lived client memory access: docs/gpu.md now has per-call access for ioctl pointers and per-range grants (userptr) instead of the whole address space, bulk data through mapped buffers, not ioctls. Licence: GPL fine in own builds, not in the live image's kernel.
+- 2026-11-21: 2026-11-21: the owner: GPU drivers with gcc for now; what pxx makes of them is a later question (tokens: this first).

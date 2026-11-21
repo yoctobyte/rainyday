@@ -336,6 +336,9 @@ Per family, what Rainyday has, what maps onto it, and what's missing:
   expressions, `typeof`, `__builtin_*`, `__attribute__((cleanup))`
   (`guard()` in 6.x), `_Generic`, zero-length arrays, and the
   `static_call` and jump labels that LinuxKPI turns into plain calls.
+- **The owner, 2026-11-21: the GPU drivers are built with gcc for now;
+  pxx is a question for another time,** so as not to spend effort there
+  first.
 - **pxx later.** It has compiled NetBSD's rump kernel (471 files) and runs
   it (ticket 0050). DRM's code is similar C, with more of GNU's
   extensions (`cleanup` in particular). A trial compile of drm-kmod's
