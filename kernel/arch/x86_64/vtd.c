@@ -146,6 +146,19 @@ static void cfi(struct unit *u, int on)
 
 /* ---- queued invalidation ---- */
 
+/* power off or restart, the devices' bus mastering off already: the
+   firmware gets the machine as it left it (some hang on a restart with
+   translation on, Linux turns it off too) */
+void iommu_shutdown(void)
+{
+    if (!on)
+        return;
+    for (int i = 0; i < nunits; i++)
+        if (rd32(&units[i], R_GSTS) & GCMD_TE)
+            command(&units[i], GCMD_TE, 0);
+    on = 0;
+}
+
 /* one descriptor, then a wait whose status write says it is done */
 static void qi_submit(struct unit *u, uint64_t lo, uint64_t hi)
 {

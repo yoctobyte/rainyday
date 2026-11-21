@@ -40,6 +40,8 @@ struct acpi_info {
     uint16_t reset_port;
     uint8_t reset_value;
     uint64_t reset_mem;                 /* ... or in memory */
+    int reset_pci;                      /* ... or in bus 0's configuration space: */
+    uint8_t reset_dev, reset_fn, reset_off;
     /* hardware-reduced ACPI (no PM1 blocks: cloud-hypervisor): the sleep
        control register, in I/O space or memory */
     int sleep_io;
@@ -64,6 +66,7 @@ int acpi_init(void);                    /* 0: a MADT was found */
 const void *acpi_find_table(const char sig[4], int nth);   /* the nth with that signature; 0: none */
 void acpi_poweroff(void);               /* returns if it could not */
 void acpi_restart(void);                /* returns if it could not */
+int acpi_reboot_param(const char *v);   /* reboot=acpi|kbd|pci|triple: tried first */
 
 int apic_init(void);                    /* the boot CPU's APICs; 0: in use (PICs off) */
 int apic_active(void);
@@ -75,6 +78,7 @@ void apic_remap_ioapics(void);           /* (interrupt remapping came on: the en
 uint32_t apic_id(void);                 /* this CPU's */
 void apic_send_ipi(uint32_t apic_id, int vector);
 void apic_send_ipi_others(int vector);
+void apic_send_nmi_others(void);        /* (it reaches a CPU with interrupts off) */
 int apic_start_cpu(uint32_t apic_id, uint32_t trampoline_phys);  /* INIT, SIPI, SIPI */
 
 #endif

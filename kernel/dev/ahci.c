@@ -69,7 +69,8 @@
 #define ATA_IDENTIFY     0xEC
 #define ATA_READ_DMA_EXT 0x25
 #define ATA_WRITE_DMA_EXT 0x35
-#define ATA_FLUSH_EXT    0xEA
+#define ATA_FLUSH        0xE7           /* FLUSH CACHE */
+#define ATA_FLUSH_EXT    0xEA           /* FLUSH CACHE EXT */
 
 struct cmd_header {                     /* one of the 32 in the command list */
     uint16_t flags;                     /* 4:0 the FIS's length in dwords, 6 write */
@@ -96,6 +97,7 @@ struct sd {
     int irq;                            /* its interrupt is installed: requests sleep */
     int busy, done_chan;
     uint64_t sectors;
+    uint8_t flush_cmd;                  /* 0: no write cache */
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct cmd_header list[32] __attribute__((aligned(1024)));
     uint8_t fis[256] __attribute__((aligned(256)));
@@ -178,7 +180,9 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         return -EIO;
     wr(s->port, P_IS, 0xFFFFFFFFu);
     wr(s->port, P_CI, 1);
-    for (uint64_t until = clock_ns() + 5000000000ULL; ; ) {
+    /* (a flush may take long: the cache written out, ATA allows 30 s) */
+    uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT ? 30000000000ULL : 5000000000ULL;
+    for (uint64_t until = clock_ns() + limit; ; ) {
         uint32_t is = rd(s->port, P_IS);
         if (is & IS_ERRORS)
             break;
@@ -214,6 +218,18 @@ static int sd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     int r = command(s, write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT, sector, nsect, nsect * 512, write);
     if (r == 0 && !write)
         memcpy(buf, s->bounce, nsect * 512);
+    s->busy = 0;
+    wakeup(&s->busy);
+    return r;
+}
+
+static int sd_flush(struct blkdev *d)
+{
+    struct sd *s = d->priv;
+    while (s->busy)
+        sleep_nointr(&s->busy);
+    s->busy = 1;
+    int r = command(s, s->flush_cmd, 0, 0, 0, 0);
     s->busy = 0;
     wakeup(&s->busy);
     return r;
@@ -256,6 +272,8 @@ static int identify(struct sd *s)
         return -1;
     s->sectors = (uint64_t)w[100] | (uint64_t)w[101] << 16 | (uint64_t)w[102] << 32 |
                  (uint64_t)w[103] << 48;
+    if (w[82] & (1u << 5))              /* a write cache */
+        s->flush_cmd = (w[83] & (1u << 13)) ? ATA_FLUSH_EXT : ATA_FLUSH;
     return s->sectors ? 0 : -1;
 }
 
@@ -301,10 +319,13 @@ static void controller(struct pci_dev *d)
         }
         char name[8];
         ksnprintf(name, sizeof name, "sd%c", 'a' + nsd);
-        if (!blk_add(name, DEV(SD_MAJOR, nsd * SD_MINORS), s->sectors, 0, sd_rw, s))
+        struct blkdev *b = blk_add(name, DEV(SD_MAJOR, nsd * SD_MINORS), s->sectors, 0, sd_rw, s);
+        if (!b)
             continue;
-        kprintf("rainyday: ahci %s at %d:%d.%d port %d, %llu MiB\n", name, d->bus, d->dev, d->fn, i,
-                s->sectors / 2048);
+        if (s->flush_cmd)
+            b->flush = sd_flush;
+        kprintf("rainyday: ahci %s at %d:%d.%d port %d, %llu MiB%s\n", name, d->bus, d->dev, d->fn, i,
+                s->sectors / 2048, s->flush_cmd ? ", a write cache" : "");
         nsd++;
     }
     if (nsd == first)

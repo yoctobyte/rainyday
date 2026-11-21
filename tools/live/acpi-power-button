@@ -1,0 +1,5 @@
+#!/bin/sh
+# The power button (busybox acpid runs this: /etc/acpi/PWRF/00000080 on the
+# live image and on a system rainyday-install made): the machine off the
+# ordinary way, init stopping everything first.
+poweroff

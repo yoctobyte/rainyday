@@ -13,5 +13,6 @@ int arch_param(const char *w);
 long arch_probe(int kind, uint64_t va);  /* a command-line word the arch takes: 1, else 0 */
 void machine_halt(int code) __attribute__((noreturn));
 void machine_restart(void);     /* returns if it could not */
+void machine_stop_others(void); /* power off, restart, panic: the other CPUs halted */
 
 #endif

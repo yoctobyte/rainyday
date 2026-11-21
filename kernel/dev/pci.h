@@ -22,6 +22,7 @@ int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
 int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out);   /* class, subclass, interface */
 void pci_enable_io_and_dma(const struct pci_dev *d);
 void pci_enable_mem_and_dma(const struct pci_dev *d);
+void pci_dma_off_all(void);              /* power off or restart: bus mastering off everywhere */
 int pci_cap(const struct pci_dev *d, uint8_t id);   /* a capability's offset; 0: none */
 int pci_irq(const struct pci_dev *d, void (*fn)(void));   /* MSI if it can, else its line; 1: MSI */
 uint32_t pci_bar(const struct pci_dev *d, int n);
@@ -48,6 +49,7 @@ static inline int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct
 static inline int pci_find_class(uint32_t class_code, int nth, struct pci_dev *out) { (void)class_code; (void)nth; (void)out; return -1; }
 static inline void pci_enable_io_and_dma(const struct pci_dev *d) { (void)d; }
 static inline void pci_enable_mem_and_dma(const struct pci_dev *d) { (void)d; }
+static inline void pci_dma_off_all(void) { }
 static inline int pci_cap(const struct pci_dev *d, uint8_t id) { (void)d; (void)id; return 0; }
 static inline int pci_irq(const struct pci_dev *d, void (*fn)(void)) { (void)d; (void)fn; return -1; }
 static inline uint32_t pci_bar(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }

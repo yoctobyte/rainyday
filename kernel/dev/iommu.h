@@ -19,6 +19,7 @@ struct iommu_domain;
 #ifdef CONFIG_IOMMU
 int iommu_param(const char *s);         /* intel_iommu=off */
 void iommu_init(void);                  /* after the PCI devices are known */
+void iommu_shutdown(void);              /* power off or restart: translation off */
 int iommu_present(void);
 uint64_t iommu_iova_limit(void);        /* the first address a domain cannot map */
 struct iommu_domain *iommu_domain_new(void);
@@ -50,6 +51,7 @@ int iommu_irq_ioapic(int ioapic_id, uint32_t *lo, uint32_t *hi);
 #else
 static inline int iommu_param(const char *s) { (void)s; return -1; }
 static inline void iommu_init(void) {}
+static inline void iommu_shutdown(void) {}
 static inline int iommu_present(void) { return 0; }
 static inline uint64_t iommu_iova_limit(void) { return 0; }
 static inline struct iommu_domain *iommu_domain_new(void) { return 0; }

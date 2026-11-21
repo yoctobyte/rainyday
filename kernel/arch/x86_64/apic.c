@@ -247,6 +247,12 @@ void apic_send_ipi_others(int vector)
         icr(0, (uint32_t)vector | (3u << 18));      /* all excluding self */
 }
 
+void apic_send_nmi_others(void)
+{
+    if (active)
+        icr(0, 4u << 8 | 3u << 18);     /* delivery mode NMI, all excluding self */
+}
+
 /* INIT, then two STARTUPs at the trampoline's page */
 int apic_start_cpu(uint32_t dest, uint32_t trampoline_phys)
 {

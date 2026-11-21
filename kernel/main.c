@@ -25,15 +25,29 @@
 #include "uaccess.h"
 #include "asm/smp.h"
 #include "asm/rtc.h"
+#include "asm/clock.h"
+#include "asm/cpu.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c */
 
 extern char _end[];                     /* the linker: end of the kernel's .bss */
 
+/* panic=N: restart N seconds after a panic (a negative N: at once), as
+   Linux; 0, the default: stay halted */
+static int opt_panic;
+
 void panic(const char *msg)
 {
     kprintf("\nrainyday: panic: %s\n", msg);
+    machine_stop_others();
+    if (opt_panic) {
+        int s = opt_panic < 0 ? 0 : opt_panic;
+        kprintf("rainyday: restarting in %d seconds (panic=)\n", s);
+        for (uint64_t until = clock_ns() + (uint64_t)s * 1000000000ULL; clock_ns() < until; )
+            cpu_relax();
+        machine_restart();
+    }
     machine_halt(0x7F);
 }
 
@@ -121,6 +135,15 @@ static void parse_cmdline(char *s)
             selftest_probe = 1;
         } else if (strcmp(w, "vma.check=1") == 0) {
             vma_check = 1;
+        } else if (memcmp(w, "panic=", 6) == 0) {
+            const char *v = w + 6;
+            int neg = *v == '-', n = 0;
+            for (v += neg; *v >= '0' && *v <= '9' && n < 100000; v++)
+                n = n * 10 + (*v - '0');
+            if (*v)
+                kprintf("rainyday: cannot use '%s' (seconds)\n", w);
+            else
+                opt_panic = neg ? -1 : n;
         } else if (memcmp(w, "invariants=", 11) == 0) {
             if (invariants_param(w + 11) < 0)
                 kprintf("rainyday: cannot use '%s' (a number; the unit INVARIANTS left out?)\n", w);
@@ -221,9 +244,20 @@ static char *first_init(void)
 }
 
 /* QEMU exits with 33 when the first program exits 0, 35 otherwise. */
+/* the disks written and flushed: the other CPUs stopped, the NVMe
+   controllers told, no device's DMA, the IOMMU off */
+static void devices_down(void)
+{
+    machine_stop_others();
+    nvme_shutdown();
+    pci_dma_off_all();
+    iommu_shutdown();
+}
+
 void kernel_restart(void)
 {
     mount_shutdown();
+    devices_down();
     machine_restart();
     machine_halt(0x11);
 }
@@ -233,6 +267,7 @@ void kernel_shutdown(int status)
     mount_shutdown();
     if (opt_export)
         export_file(opt_export);
+    devices_down();
     machine_halt(status == 0 ? 0x10 : 0x11);
 }
 

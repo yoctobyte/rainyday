@@ -5,6 +5,7 @@
 #include "apic.h"
 #include "x86.h"
 #include "tsc.h"
+#include "asm/clock.h"
 #include "asm/trap.h"
 #include "asm/fpu.h"
 #include "../../mm.h"
@@ -111,6 +112,32 @@ void smp_ipi(int vector)
             __asm__ volatile ("cli; hlt");
     if (vector != VEC_SPURIOUS)
         apic_eoi();
+}
+
+/* power off, restart, panic: every other CPU halted for good. By NMI, as
+   one waiting for the big lock has interrupts off; the lock is the only
+   one a CPU holds, and the caller has it or panics, so none is left held. */
+volatile int smp_stopping;
+static volatile int nstopped;
+
+void smp_stop_others(void)
+{
+    if (ncpu <= 1 || smp_stopping)
+        return;
+    smp_stopping = 1;
+    __asm__ volatile ("mfence" ::: "memory");
+    apic_send_nmi_others();
+    for (uint64_t until = clock_ns() + 100000000ULL; nstopped < ncpu - 1 && clock_ns() < until; )
+        __asm__ volatile ("pause");
+    if (nstopped < ncpu - 1)
+        kprintf("rainyday: %d of %d other CPUs did not stop\n", ncpu - 1 - nstopped, ncpu - 1);
+}
+
+void smp_stopped_here(void)
+{
+    __atomic_add_fetch(&nstopped, 1, __ATOMIC_SEQ_CST);
+    for (;;)
+        __asm__ volatile ("cli; hlt");
 }
 
 /* something is runnable and a CPU is halted: wake it */

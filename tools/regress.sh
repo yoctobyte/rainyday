@@ -235,6 +235,8 @@ s_acpi() {
       MACHINE=$m tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "ACPI on $m (routing, power button, soft off) $k" "$work/a.log" '^acpitest: ok'
     done
+    tools/downtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "power off and restart as a PC needs them (caches flushed, CPUs stopped, each way to restart, panic=, the power button) $k" "$work/a.log" '^downtest: PASS'
     VMM=ch tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "ACPI on cloud-hypervisor (hardware-reduced: the GED's power button, soft off) $k" "$work/a.log" '^acpitest: ok'
     for fw in bios uefi; do

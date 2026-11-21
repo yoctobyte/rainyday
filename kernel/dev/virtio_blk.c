@@ -19,9 +19,11 @@
 #include "../fs.h"
 
 #define F_RO               (1u << 5)
+#define F_FLUSH            (1u << 9)    /* it has a write cache, and takes T_FLUSH */
 
-#define T_IN  0
-#define T_OUT 1
+#define T_IN    0
+#define T_OUT   1
+#define T_FLUSH 4
 
 #define DESC_NEXT  VQ_NEXT
 #define DESC_WRITE VQ_WRITE
@@ -65,14 +67,16 @@ static void blk_irq(void)
             wakeup(&vds[i].done_chan);
 }
 
-/* nsect sectors at sector, to or from buf (any kernel memory) */
-static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+/* one request: nsect sectors at sector, to or from buf (any kernel
+   memory); a flush has none */
+static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, uint32_t nsect)
 {
     struct vd *v = d->priv;
+    int write = type == T_OUT;
     while (v->busy)
         sleep_nointr(&v->busy);
     v->busy = 1;
-    v->req.type = write ? T_OUT : T_IN;
+    v->req.type = type;
     v->req.reserved = 0;
     v->req.sector = sector;
     v->status = 0xFF;
@@ -83,14 +87,18 @@ static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     desc[0].len = sizeof v->req;
     desc[0].flags = DESC_NEXT;
     desc[0].next = 1;
-    desc[1].addr = dma_addr(v->bounce);
-    desc[1].len = nsect * 512;
-    desc[1].flags = DESC_NEXT | (write ? 0 : DESC_WRITE);
-    desc[1].next = 2;
-    desc[2].addr = dma_addr((const void *)&v->status);
-    desc[2].len = 1;
-    desc[2].flags = DESC_WRITE;
-    desc[2].next = 0;
+    int k = 1;
+    if (nsect) {
+        desc[1].addr = dma_addr(v->bounce);
+        desc[1].len = nsect * 512;
+        desc[1].flags = DESC_NEXT | (write ? 0 : DESC_WRITE);
+        desc[1].next = 2;
+        k = 2;
+    }
+    desc[k].addr = dma_addr((const void *)&v->status);
+    desc[k].len = 1;
+    desc[k].flags = DESC_WRITE;
+    desc[k].next = 0;
     uint16_t idx = v->q.avail[1];
     v->q.avail[2 + idx % v->q.size] = 0;
     dma_wmb();
@@ -105,17 +113,27 @@ static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     dma_rmb();
     v->q.last_used++;
     int r = v->status == 0 ? 0 : -EIO;
-    if (r == 0 && !write)
+    if (r == 0 && type == T_IN)
         memcpy(buf, v->bounce, nsect * 512);
     v->busy = 0;
     wakeup(&v->busy);
     return r;
 }
 
+static int vd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
+{
+    return request(d, write ? T_OUT : T_IN, sector, buf, nsect);
+}
+
+static int vd_flush(struct blkdev *d)
+{
+    return request(d, T_FLUSH, 0, 0, 0);
+}
+
 /* v->vio opened (on either transport): the disk vd<n> */
 static int vd_init(struct vd *v, int n)
 {
-    int64_t features = vio_negotiate(&v->vio, F_RO);
+    int64_t features = vio_negotiate(&v->vio, F_RO | F_FLUSH);
     if (features < 0)
         return -1;
     int ro = (features & F_RO) != 0;
@@ -126,8 +144,11 @@ static int vd_init(struct vd *v, int n)
     vio_ready(&v->vio);
     char name[8];
     ksnprintf(name, sizeof name, "vd%c", 'a' + n);
-    if (!blk_add(name, DEV(VD_MAJOR, n * VD_MINORS), capacity, ro, vd_rw, v))
+    struct blkdev *d = blk_add(name, DEV(VD_MAJOR, n * VD_MINORS), capacity, ro, vd_rw, v);
+    if (!d)
         return -1;
+    if (features & F_FLUSH)
+        d->flush = vd_flush;
     char where[24];
     vio_where(&v->vio, where, sizeof where);
     kprintf("rainyday: virtio-blk %s at %s (%s, %s), %llu MiB%s\n", name, where,

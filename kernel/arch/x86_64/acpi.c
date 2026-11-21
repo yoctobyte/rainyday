@@ -13,6 +13,7 @@
 #include "../../lib/string.h"
 #include "../../multiboot.h"
 #include "asm/io.h"
+#include "asm/clock.h"
 #include "../../acpi/acpi.h"
 
 struct acpi_info acpi;
@@ -160,14 +161,21 @@ static void read_fadt(const struct sdt *t)
         acpi.facs = P2V(facs);
     acpi.smi_cmd = (uint16_t)*(const uint32_t *)(f + 48);
     acpi.acpi_enable = f[52];
-    acpi.pm1a_cnt = (uint16_t)*(const uint32_t *)(f + 64);
-    acpi.pm1b_cnt = (uint16_t)*(const uint32_t *)(f + 68);
+    acpi.pm1a_cnt = io_block(t, 64, 172);     /* (the 32-bit field, or X_PM1a_CNT_BLK) */
+    acpi.pm1b_cnt = io_block(t, 68, 184);
     if (t->length >= 129 && (*(const uint32_t *)(f + 112) & (1u << 10))) {   /* RESET_REG_SUP */
         if (f[116] == 1) {
             acpi.reset_io = 1;
             acpi.reset_port = (uint16_t)*(const uint64_t *)(f + 120);
         } else if (f[116] == 0)
             acpi.reset_mem = *(const uint64_t *)(f + 120);
+        else if (f[116] == 2) {         /* (its address: device 47:32, function 31:16, offset 15:0) */
+            uint64_t a = *(const uint64_t *)(f + 120);
+            acpi.reset_pci = 1;
+            acpi.reset_dev = (uint8_t)((a >> 32) & 0x1F);
+            acpi.reset_fn = (uint8_t)((a >> 16) & 7);
+            acpi.reset_off = (uint8_t)a;
+        }
         acpi.reset_value = f[128];
     }
     /* the sleep control register (ACPI 5: a generic address at 244) */
@@ -198,6 +206,31 @@ static void reg8(int io, uint64_t addr, uint8_t v)
     }
 }
 
+static void delay_us(uint64_t us)
+{
+    for (uint64_t until = clock_ns() + us * 1000; clock_ns() < until; )
+        __asm__ volatile ("pause");
+}
+
+#define PM1_WAK_STS (1u << 15)
+#define SLP_TYP_MASK (7u << 10)
+#define SLP_EN      (1u << 13)
+
+/* every GPE off and its status cleared: nothing wakes the machine or
+   holds it up on its way down (each block: status bytes, then enables) */
+static void gpes_off(uint16_t blk, uint8_t len)
+{
+    if (!blk || !len)
+        return;
+    for (int i = 0; i < len / 2; i++) {
+        outb((uint16_t)(blk + len / 2 + i), 0);
+        outb((uint16_t)(blk + i), 0xFF);
+    }
+}
+
+/* S5 (ACPI 6.5 7.4.2 and 16.1.7): _PTS(5), interrupts off, the GPEs off,
+   the wake status cleared; SLP_TYP written with the register's other bits
+   kept, then SLP_EN in a second write. Returns if it did not turn off. */
 void acpi_poweroff(void)
 {
     uint8_t a, b;
@@ -206,31 +239,107 @@ void acpi_poweroff(void)
         acpi.slp_typb = b;
         acpi.s5 = 1;
     }
-    if (acpi.s5 && !acpi.pm1a_cnt && acpi.sleep_ctl)        /* SLP_TYP, SLP_EN */
+    __asm__ volatile ("cli");
+    if (acpi.s5 && !acpi.pm1a_cnt && acpi.sleep_ctl) {      /* hardware-reduced: SLP_TYP, SLP_EN */
         reg8(acpi.sleep_io, acpi.sleep_ctl, (uint8_t)((acpi.slp_typa & 7) << 2 | 1u << 5));
+        delay_us(1000000);
+        return;
+    }
     if (!acpi.s5 || !acpi.pm1a_cnt)
         return;
     if (!(inw(acpi.pm1a_cnt) & 1) && acpi.smi_cmd && acpi.acpi_enable) {
         outb(acpi.smi_cmd, acpi.acpi_enable);   /* into ACPI mode first (SCI_EN) */
-        for (int i = 0; i < 1000000 && !(inw(acpi.pm1a_cnt) & 1); i++)
+        for (uint64_t until = clock_ns() + 3000000000ULL; !(inw(acpi.pm1a_cnt) & 1) && clock_ns() < until; )
             __asm__ volatile ("pause");
     }
-    outw(acpi.pm1a_cnt, (uint16_t)(acpi.slp_typa << 10 | 1u << 13));   /* SLP_TYP, SLP_EN */
+    gpes_off(acpi.gpe0_blk, acpi.gpe0_len);
+    gpes_off(acpi.gpe1_blk, acpi.gpe1_len);
+    if (acpi.pm1a_evt)
+        outw(acpi.pm1a_evt, PM1_WAK_STS);       /* (write 1 to clear) */
+    if (acpi.pm1b_evt)
+        outw(acpi.pm1b_evt, PM1_WAK_STS);
+    uint16_t va = (uint16_t)((inw(acpi.pm1a_cnt) & ~(SLP_TYP_MASK | SLP_EN)) | (acpi.slp_typa & 7u) << 10);
+    uint16_t vb = 0;
     if (acpi.pm1b_cnt)
-        outw(acpi.pm1b_cnt, (uint16_t)(acpi.slp_typb << 10 | 1u << 13));
+        vb = (uint16_t)((inw(acpi.pm1b_cnt) & ~(SLP_TYP_MASK | SLP_EN)) | (acpi.slp_typb & 7u) << 10);
+    outw(acpi.pm1a_cnt, va);
+    if (acpi.pm1b_cnt)
+        outw(acpi.pm1b_cnt, vb);
+    outw(acpi.pm1a_cnt, (uint16_t)(va | SLP_EN));
+    if (acpi.pm1b_cnt)
+        outw(acpi.pm1b_cnt, (uint16_t)(vb | SLP_EN));
+    delay_us(1000000);                  /* (the power goes, or it did not work) */
 }
 
-void acpi_restart(void)
+/* the ways to restart, in the order tried, each 50 ms after the one
+   before: the FADT's reset register, the keyboard controller's reset
+   line, the chipset's reset control (port CF9: a cold reset), a triple
+   fault. reboot=acpi|kbd|pci|triple (as Linux's) puts one first. */
+static int reboot_first;
+
+int acpi_reboot_param(const char *v)
+{
+    static const char *const names[] = { "acpi", "kbd", "pci", "triple" };
+    for (int i = 0; i < 4; i++)
+        if (strcmp(v, names[i]) == 0) {
+            reboot_first = i;
+            return 0;
+        }
+    return -1;
+}
+
+static void by_reset_register(void)
 {
     if (acpi.reset_io)
         outb(acpi.reset_port, acpi.reset_value);
     else if (acpi.reset_mem)
         reg8(0, acpi.reset_mem, acpi.reset_value);
-    for (int i = 0; i < 100000 && (inb(0x64) & 2); i++)
-        ;
-    outb(0x64, 0xFE);                   /* the keyboard controller's reset line */
-    outb(0xCF9, 0x02);                  /* the chipset's reset control */
-    outb(0xCF9, 0x06);
+    else if (acpi.reset_pci) {
+        outl(0xCF8, 0x80000000u | (uint32_t)acpi.reset_dev << 11 | (uint32_t)acpi.reset_fn << 8 |
+                        (acpi.reset_off & 0xFCu));
+        outb((uint16_t)(0xCFC + (acpi.reset_off & 3)), acpi.reset_value);
+    }
+}
+
+static void by_keyboard_controller(void)
+{
+    for (int k = 0; k < 10; k++) {
+        for (int i = 0; i < 100000 && (inb(0x64) & 2); i++)
+            __asm__ volatile ("pause");
+        outb(0x64, 0xFE);               /* pulse the reset line */
+        delay_us(50);
+    }
+}
+
+static void by_cf9(void)
+{
+    uint8_t cf9 = inb(0xCF9) & (uint8_t)~0x0E;
+    outb(0xCF9, (uint8_t)(cf9 | 0x02));         /* reset asked for */
+    delay_us(50);
+    outb(0xCF9, (uint8_t)(cf9 | 0x0E));         /* ... done, full (a cold reset) */
+}
+
+static void by_triple_fault(void)
+{
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) none = { 0, 0 };
+    __asm__ volatile ("lidt %0" : : "m"(none) : "memory");
+    *(volatile uint8_t *)0x8000000000000000ULL = 0;     /* (not canonical: a fault, no IDT: the CPU resets) */
+}
+
+void acpi_restart(void)
+{
+    static void (*const ways[])(void) = { by_reset_register, by_keyboard_controller, by_cf9, by_triple_fault };
+    static const char *const said[] = { "the FADT's reset register", "the keyboard controller",
+                                        "the chipset's reset control (CF9)", "a triple fault" };
+    __asm__ volatile ("cli");
+    for (int k = 0; k < 4; k++) {
+        int i = (reboot_first + k) % 4;
+        if (i == 0 && !acpi.reset_io && !acpi.reset_mem && !acpi.reset_pci)
+            continue;
+        kprintf("rainyday: restart: by %s\n", said[i]);
+        ways[i]();
+        delay_us(50000);
+    }
 }
 
 int acpi_init(void)

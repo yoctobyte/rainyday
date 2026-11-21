@@ -43,6 +43,9 @@ static inline int cpu_index(void)
 void smp_start(void);                   /* the other CPUs (after the APICs are set up) */
 void smp_ipi(int vector);               /* a message from another CPU (trap) */
 void smp_kick(void);                    /* work for a halted CPU: wake one */
+void smp_stop_others(void);             /* power off, restart, panic: the others halted (NMI) */
+void smp_stopped_here(void) __attribute__((noreturn));
+extern volatile int smp_stopping;
 
 void bkl_lock(void);
 void bkl_unlock(void);

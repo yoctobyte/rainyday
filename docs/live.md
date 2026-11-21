@@ -39,6 +39,12 @@ the image: Rainyday's own in `/usr/src/rainyday.tar.gz`, and in
 `/usr/share/rainyday/SOURCES` every Alpine package with its version, licence
 and the aports commit it was built from.
 
+The power button turns the machine off: init runs busybox `acpid`, which
+runs `/etc/acpi/PWRF/00000080` (tools/live/acpi-power-button, a
+`poweroff`) when the kernel reports KEY_POWER. A system the installer
+made does the same. On the way down the kernel flushes each disk's
+write cache and names it in the log ("sda: its write cache flushed").
+
 USB keyboards and mice work through a userland driver (see
 `docs/userland-drivers.md`), when `drivers/build/usbhid` was built before
 the image. The kernel keeps every xHCI, EHCI, OHCI and UHCI controller for

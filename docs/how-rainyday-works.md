@@ -115,7 +115,7 @@ VirtualBox's larger ACPI tables is why.)
 5. the frame allocator, then the kernel's own page tables (the identity
    map dropped);
 6. the command line: `root=`, `init=`, `ro`, `vfio-pci.ids=`,
-   `intel_iommu=`, `acpi=noaml`, `pci=off` and a few more; words with a dot
+   `intel_iommu=`, `acpi=noaml`, `pci=off`, `panic=`, `reboot=` and a few more; words with a dot
    (`rainyday.run=`) are left for userland, as Linux does;
 7. the initramfs (a `newc` cpio) is unpacked into the root filesystem and
    its pages freed; `/dev`, `/proc`, `/tmp` are set up;
@@ -309,7 +309,11 @@ their disk (`vda1`, `sda2`, `nvme0n1p1`, `loop0p1`). The **block cache**
 (`dev/bcache.c`, an eighth of RAM) is write-back: dirty blocks stay until
 `sync`, unmount, power off or eviction, and are written in runs of up to
 64 KiB; reads ahead sequentially. `/dev/sdX` and friends read and write
-through it, so `dd` and the filesystem see the same data.
+through it, so `dd` and the filesystem see the same data. `sync` and
+`fsync` also flush each disk written to since its last flush (its
+`flush` callback: FLUSH CACHE EXT on SATA, Flush on NVMe when the drive
+has a volatile write cache, `VIRTIO_BLK_T_FLUSH`), so what a disk said
+it wrote is on its medium.
 
 Drivers in the kernel, because the root filesystem needs them: virtio-blk,
 AHCI (SATA) and NVMe, each one request at a time per disk, sleeping on the
@@ -394,8 +398,25 @@ directly. The AML interpreter (`acpi/aml.c`, written from the ACPI 6.5
 specification, also built as a host tool for testing) runs the firmware's
 code for what the kernel needs from it: device `_STA`/`_INI`, PCI interrupt
 routing, the embedded controller, GPE events, the power button (it becomes
-KEY_POWER on an input device, for userland to act on), and the `\_S5`
-sleep state for power off.
+KEY_POWER on an input device, for userland to act on: on the live image
+busybox `acpid` runs `/etc/acpi/PWRF/00000080`, a `poweroff`), and the
+`\_S5` sleep state for power off.
+
+**Power off and restart** (`kernel_shutdown`, `kernel_restart` in
+`main.c`; ticket 0063). The block cache written and the filesystems
+marked clean; every disk's write cache flushed (its name and "flushed"
+in the log); the other CPUs halted by NMI (one waiting for the big lock
+has interrupts off); each NVMe controller given its shutdown
+notification; bus mastering off on every PCI function, then VT-d's
+translation off (in that order: a driver's device must not DMA with the
+IOMMU off). Power off then follows ACPI 6.5 7.4.2: `_PTS(5)`, the GPEs
+off, the wake status cleared, SLP_TYP written with PM1 control's other
+bits kept, then SLP_EN. Restart tries the FADT's reset register (I/O,
+memory or PCI configuration space), the keyboard controller, port CF9
+(a cold reset) and a triple fault, each 50 ms after the last, saying
+which in the log; `reboot=acpi|kbd|pci|triple` puts one first, as on
+Linux. `panic=N` restarts N seconds after a panic (negative: at once).
+The QEMU exit port is written only under a hypervisor.
 
 **The IOMMU** (Intel VT-d): devices the kernel drives keep pass-through;
 devices handed to the gate start with DMA blocked until their owner maps

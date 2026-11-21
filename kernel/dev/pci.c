@@ -265,6 +265,21 @@ int pci_find_nth(uint16_t vendor, uint16_t device, int nth, struct pci_dev *out)
     return -1;
 }
 
+/* power off or restart: no device may write to memory any more (a
+   driver's, with the IOMMU off next, could write anywhere) */
+void pci_dma_off_all(void)
+{
+    if (!pci_present())
+        return;
+    EACH_FUNC(i) {
+        struct pci_dev d;
+        fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+        uint32_t cmd = pci_read32(&d, 0x04);
+        if (cmd & 0x04)
+            pci_write32(&d, 0x04, (cmd & 0xFFFF) & ~0x04u);   /* (the status half: write 1 clears) */
+    }
+}
+
 void pci_enable_mem_and_dma(const struct pci_dev *d)
 {
     uint32_t cmd = pci_read32(d, 0x04);

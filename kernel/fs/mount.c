@@ -863,7 +863,9 @@ long sys_sync(void)
     for (int i = 0; i < NPROC; i++)
         if (procs[i].state != P_UNUSED && procs[i].mm)
             uvm_writeback(procs[i].mm, 0, USER_TOP);
-    return bsync();
+    int r = bsync();
+    int f = blk_flush_all(0);           /* (and the disks' write caches) */
+    return r ? r : f;
 }
 
 /* at power off: write everything and mark each disk filesystem clean
@@ -874,6 +876,7 @@ void mount_shutdown(void)
     for (struct mount *m = mounts; m; m = m->next)
         if (ext2_of(m))
             ext2_umount(ext2_of(m), 1);
+    blk_flush_all(1);                   /* (what the umounts wrote: every disk, said) */
 }
 
 /* a mount's options, as /proc/mounts shows them */

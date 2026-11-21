@@ -81,6 +81,10 @@ ln -sf /sbin/init "$t/init"
     done
   fi
   echo "::respawn:/etc/rc.netlate"       # (rumpnic's interfaces, USB adapters')
+  if [[ -e $t/sbin/acpid ]]; then        # the power button: busybox acpid, its handler a poweroff
+    install -D -m 755 "$here/live/acpi-power-button" "$t/etc/acpi/PWRF/00000080"
+    echo "::respawn:/sbin/acpid -f"
+  fi
   echo "::once:/etc/rc.run"
   echo "::ctrlaltdel:/sbin/reboot"
   echo "::shutdown:/bin/umount -a -r"

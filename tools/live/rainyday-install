@@ -85,6 +85,8 @@ chmod 1777 /mnt/tmp
         [ -e "/usr/sbin/rumpnic.$i" ] && echo "::respawn:/usr/sbin/rumpnic.$i -w -u drv-net"
     done
     [ -x /etc/rc.netlate ] && echo "::respawn:/etc/rc.netlate"
+    # (the power button: acpid runs /etc/acpi/PWRF/00000080, a poweroff)
+    [ -x /sbin/acpid ] && [ -x /etc/acpi/PWRF/00000080 ] && echo "::respawn:/sbin/acpid -f"
     echo "::ctrlaltdel:/sbin/reboot"
     echo "::shutdown:/bin/umount -a -r"
 } > /mnt/etc/inittab

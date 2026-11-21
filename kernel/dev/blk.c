@@ -95,7 +95,29 @@ int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int wri
         return -EINVAL;
     if (write && d->readonly)
         return -EROFS;
+    if (write)
+        d->disk->unflushed = 1;
     return d->disk->rw(d->disk, d->start + sector, buf, nsect, write);
+}
+
+/* (sync, fsync and power off: what a disk said it wrote is on it) */
+int blk_flush_all(int shutdown)
+{
+    int err = 0;
+    for (int i = 0; i < ndevs; i++) {
+        struct blkdev *d = &devs[i];
+        if (!d->rw || d->disk != d || (!d->unflushed && !shutdown) || !d->flush)
+            continue;
+        d->unflushed = 0;               /* (before: a write while it flushes marks it again) */
+        int r = d->flush(d);
+        if (r < 0) {
+            d->unflushed = 1;
+            err = -EIO;
+        }
+        if (shutdown)
+            kprintf("rainyday: %s: its write cache %s\n", d->name, r < 0 ? "NOT flushed" : "flushed");
+    }
+    return err;
 }
 
 /* ---- /dev ---- */

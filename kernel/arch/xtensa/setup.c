@@ -30,6 +30,11 @@ void machine_restart(void)
     writel(readl(REG(RTC_OPTIONS0)) | SW_SYS_RST, REG(RTC_OPTIONS0));
 }
 
+void machine_stop_others(void)
+{
+    /* (the second core is not started) */
+}
+
 void psram_init(void);
 
 void arch_init_early(void)

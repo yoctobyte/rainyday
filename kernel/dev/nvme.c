@@ -46,6 +46,9 @@
 #define CC_IOCQES   (4u << 20)          /* completion entries of 2^4 = 16 bytes */
 #define CSTS_RDY    1u
 #define CSTS_CFS    2u                  /* controller fatal status */
+#define CC_SHN_NORMAL (1u << 14)        /* shutdown notification: a normal one */
+#define CSTS_SHST_MASK (3u << 2)
+#define CSTS_SHST_DONE (2u << 2)        /* shutdown processing complete */
 
 /* admin commands */
 #define A_CREATE_SQ 0x01
@@ -53,6 +56,7 @@
 #define A_IDENTIFY  0x06
 #define A_SET_FEATURES 0x09
 /* NVM commands */
+#define N_FLUSH     0x00
 #define N_WRITE     0x01
 #define N_READ      0x02
 
@@ -89,6 +93,8 @@ struct ctrl {
     int busy, done_chan;
     int bus, dev, fn;
     uint32_t max_sect;                  /* per command (MDTS), in 512-byte sectors */
+    int vwc;                            /* a volatile write cache: Flush means something */
+    uint64_t shutdown_ms;               /* how long it may take (RTD3E) */
     struct queue admin, io;
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct sqe asq[QSIZE] __attribute__((aligned(4096)));
@@ -225,6 +231,23 @@ static int identify(struct ctrl *c, uint32_t cns, uint32_t nsid)
     return admin(c, A_IDENTIFY, nsid, cns, 0, dma_addr(c->bounce));
 }
 
+static int ns_flush(struct blkdev *d)
+{
+    struct ns *n = d->priv;
+    struct ctrl *c = n->c;
+    while (c->busy)
+        sleep_nointr(&c->busy);
+    c->busy = 1;
+    struct sqe e;
+    memset(&e, 0, sizeof e);
+    e.cdw0 = N_FLUSH;
+    e.nsid = n->nsid;
+    int r = submit(c, &c->io, &e, 1);
+    c->busy = 0;
+    wakeup(&c->busy);
+    return r;
+}
+
 static int ns_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
 {
     struct ns *n = d->priv;
@@ -265,6 +288,13 @@ static void namespaces(struct ctrl *c, int ci)
         return;
     uint32_t nn = *(const uint32_t *)(c->bounce + 516);
     uint8_t mdts = c->bounce[77];
+    c->vwc = c->bounce[525] & 1;
+    uint32_t rtd3e = *(const uint32_t *)(c->bounce + 88);  /* (microseconds; 0: not said) */
+    c->shutdown_ms = rtd3e ? rtd3e / 1000 + 1 : 5000;
+    if (c->shutdown_ms < 1000)
+        c->shutdown_ms = 1000;
+    if (c->shutdown_ms > 60000)
+        c->shutdown_ms = 60000;
     c->max_sect = BLK_MAX_SECTORS;
     if (mdts && mdts < 5 && (4096u << mdts) / 512 < c->max_sect)
         c->max_sect = (4096u << mdts) / 512;  /* (the minimum page size, 4 KiB, is the unit) */
@@ -293,8 +323,11 @@ static void namespaces(struct ctrl *c, int ci)
         }
         nss[nns].c = c;
         nss[nns].nsid = ids[i];
-        if (!blk_add(name, DEV(NVME_MAJOR, nns * NVME_MINORS), nsze, 0, ns_rw, &nss[nns]))
+        struct blkdev *b = blk_add(name, DEV(NVME_MAJOR, nns * NVME_MINORS), nsze, 0, ns_rw, &nss[nns]);
+        if (!b)
             continue;
+        if (c->vwc)
+            b->flush = ns_flush;
         kprintf("rainyday: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
         nns++;
     }
@@ -373,6 +406,27 @@ static void controller(struct pci_dev *d)
     return;
 dead:
     kprintf("rainyday: nvme at %d:%d.%d: no answer (status %#x)\n", d->bus, d->dev, d->fn, rd(c, R_CSTS));
+}
+
+/* the machine goes off or restarts (its caches flushed already): each
+   controller told, so it saves what it keeps and is ready for the power
+   to go (NVMe 2.0 3.6.3). Polled: the other CPUs are stopped. */
+void nvme_shutdown(void)
+{
+    for (int i = 0; i < nctrl; i++) {
+        struct ctrl *c = &ctrls[i];
+        uint32_t cc = rd(c, R_CC);
+        if (!(cc & CC_EN))
+            continue;
+        wr(c, R_CC, (cc & ~(3u << 14)) | CC_SHN_NORMAL);
+        uint64_t keep = c->timeout_ms;
+        c->timeout_ms = c->shutdown_ms;
+        int r = wait_csts(c, CSTS_SHST_MASK, CSTS_SHST_DONE);
+        c->timeout_ms = keep;
+        if (r < 0)
+            kprintf("rainyday: nvme at %d:%d.%d: shutdown not done in %llu ms\n", c->bus, c->dev, c->fn,
+                    c->shutdown_ms);
+    }
 }
 
 /* every NVMe controller (class 01, subclass 08, interface 02) */

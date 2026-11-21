@@ -24,6 +24,10 @@ struct blkdev {
     /* the disk's own transfer: nsect (1..BLK_MAX_SECTORS) sectors at sector */
     int (*rw)(struct blkdev *disk, uint64_t sector, void *buf, uint32_t nsect, int write);
     void *priv;                         /* the driver's */
+    /* the disk's own: what it holds in a volatile write cache to the
+       medium (0: none, or no cache); unflushed: written since */
+    int (*flush)(struct blkdev *disk);
+    int unflushed;
     uint32_t bsize;                     /* the cache's block size for it (bcache_init) */
     uint64_t last_read;                 /* the cache's: the block read last (for read ahead) */
 };
@@ -36,6 +40,7 @@ struct blkdev *blk_named(const char *name);     /* "vda" or "/dev/vda"; 0: none 
 struct blkdev *blk_nth(int i);                  /* in the order added; 0 past the last */
 struct blkdev *blk_by_uuid(const char *uuid);   /* the one with that ext2/3/4 UUID; 0: none */
 int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write);
+int blk_flush_all(int shutdown);                /* each disk written to since (shutdown: each, said): its cache to the medium */
 #ifdef CONFIG_VIRTIO
 int virtio_blk_init(void);                      /* the disks found: vda, vdb, ... */
 #else
@@ -48,8 +53,10 @@ static inline int ahci_init(void) { return 0; }
 #endif
 #ifdef CONFIG_NVME
 int nvme_init(void);                            /* the NVMe namespaces found: nvme0n1, ... */
+void nvme_shutdown(void);                       /* power off or restart: each controller told */
 #else
 static inline int nvme_init(void) { return 0; }
+static inline void nvme_shutdown(void) { }
 #endif
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */

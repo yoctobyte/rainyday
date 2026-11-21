@@ -6,7 +6,9 @@
 #include "asm/fpu.h"
 #include "asm/smp.h"
 #include "../../kprintf.h"
+#include "../../lib/string.h"
 #include "irq.h"
+#include "x86.h"
 #include "tsc.h"
 #include "screen.h"
 #include "apic.h"
@@ -16,11 +18,23 @@
    v makes QEMU exit with status (v << 1) | 1. */
 #define QEMU_EXIT_PORT 0xF4
 
+/* a hypervisor says so (CPUID.1:ECX bit 31): the QEMU exit port may be
+   there; on a real PC port 0xF4 is nobody's to write */
+static int under_hypervisor(void)
+{
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    return (r[2] >> 31) & 1;
+}
+
 void machine_halt(int code)
 {
-    outb(QEMU_EXIT_PORT, (uint8_t)code);        /* (the tests' QEMU: exits there) */
-    if (code == 0x10)
+    if (under_hypervisor())
+        outb(QEMU_EXIT_PORT, (uint8_t)code);    /* (the tests' QEMU: exits there) */
+    if (code == 0x10) {
         acpi_poweroff();
+        kprintf("rainyday: the machine did not turn off: it is safe to turn it off now\n");
+    }
     for (;;)
         cpu_halt();
 }
@@ -28,6 +42,11 @@ void machine_halt(int code)
 void machine_restart(void)
 {
     acpi_restart();
+}
+
+void machine_stop_others(void)
+{
+    smp_stop_others();
 }
 
 void arch_init_early(void)
@@ -52,6 +71,11 @@ void arch_init_clock(void)
 /* nosmep, nosmap: those protections left off (ticket 0030) */
 int arch_param(const char *w)
 {
+    if (memcmp(w, "reboot=", 7) == 0) {
+        if (acpi_reboot_param(w + 7) < 0)
+            kprintf("rainyday: cannot use '%s' (acpi, kbd, pci or triple)\n", w);
+        return 1;
+    }
     return cpu_protect_param(w);
 }
 
