@@ -127,3 +127,4 @@ Qualcomm ath10k/11k, MediaTek mt76.
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
 - 2026-11-20: step 3: the rump kernel built by pxx (0050 done).
+- 2026-11-21: rumpnic all by pxx (the pxx session, 2026-11-21, scratch): the 471 rump objects, librumpuser's 12 files and rumpnic.c/vfiodev.c/confine.c all compile with pxx; pxx --link's link_set sections and -fcommon symbols fixed in 87caca74ef (not yet pushed). Left: ELF TLS (lwproc.o's __thread curlwp, GOTTPOFF): pxx --link has no PT_TLS and its threads set up no fs TLS, a pxx runtime decision (their backlog-decide/feature-a-pxx-link-has-no-elf-tls). Until then rumpnic is linked by gcc, its rump kernel compiled by pxx (tools/rump-pxx-build.sh).
