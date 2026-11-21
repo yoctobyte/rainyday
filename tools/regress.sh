@@ -150,14 +150,20 @@ s_devices() {
     # from the gcc rump tree RUMP_TREE; built once a run: ~6 minutes)
     if [[ -f ${RUMP_TREE:=$HOME/rainyday-payload/rump-gcc}/cc-commands.log ]]; then
       if [[ ! -e $work/rumppxx ]]; then
-        PXX="$PXX" tools/rump-pxx-build.sh "$RUMP_TREE" "$work/rumppxx" > "$work/rpb.log" 2>&1
-        check "rumpnic's rump kernel compiled by pxx (tools/rump-pxx-build.sh)" "$work/rpb.log" '^rump-pxx-build: done'
+        PXX="$PXX" ALLPXX=1 tools/rump-pxx-build.sh "$RUMP_TREE" "$work/rumppxx" > "$work/rpb.log" 2>&1
+        check "rumpnic's rump kernel compiled by pxx, and all of it by pxx (tools/rump-pxx-build.sh)" "$work/rpb.log" '^rump-pxx-build: done: .*/rumpnic.pxx'
       fi
       if [[ -x $work/rumppxx/rumpnic ]]; then
         for v in e1000:-:- rtl8139:1:150; do
           IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
           NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" "$work/rumppxx/rumpnic" > "$work/r.log" 2>&1
           check "NetBSD's driver for $nic, its rump kernel by pxx (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'
+        done
+        # (and with nothing of gcc's: librumpuser and rumpnic's own files by pxx, linked by pxx)
+        for v in e1000:-:- rtl8139:1:150; do
+          IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
+          NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" "$work/rumppxx/rumpnic.pxx" > "$work/r.log" 2>&1
+          check "NetBSD's driver for $nic, all by pxx (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'
         done
       fi
     else

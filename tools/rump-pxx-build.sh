@@ -10,7 +10,7 @@
 #                each rebuilt from pxx's objects in gcc's member order, with
 #                NetBSD's rumpns_ renaming (tools/rump-pxx/mkarch.py)
 #   rumpnic      the driver: make -C drivers RUMP=OUT/obj RUMPNIC=OUT/rumpnic
-# Still gcc's: rumpnic.c and its vfiodev/confine glue, and librumpuser (the
+# In OUT/rumpnic, still gcc's (ALLPXX=1 for none): rumpnic.c and its vfiodev/confine glue, and librumpuser (the
 # host side of rump: threads, memory, clock on the C library), as in
 # frank-user's build this follows. Their harness (~/rump-pxx-work) and the
 # shims (docs/rump-pxx/harness) are the source of the method.
@@ -20,10 +20,9 @@
 #   ALLPXX=1     also OUT/rumpnic.pxx: the same linked by pxx, librumpuser
 #                and rumpnic's own files compiled by pxx too (no gcc in it;
 #                pxx latest-6aead4aca4 or newer: ELF TLS in pxx --link)
-#                It links (latest-c96c6c0f94) but does not run yet: pxx's
-#                __thread in hosted objects is one variable for all threads,
-#                so crtl's pthread keys are too, and librumpuser's curlwp
-#                assertion fails at boot (reported to pxx, 2026-11-21)
+#                Runs from latest-37dc0dfe2d (per-thread __thread in hosted
+#                objects, so pthread keys too); older: librumpuser's curlwp
+#                assertion at boot
 set -euo pipefail
 [[ $# == 2 ]] || { echo "usage: $0 TREE OUT" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
