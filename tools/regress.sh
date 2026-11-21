@@ -251,6 +251,8 @@ s_usb() {
     check "USB (usbhid: hub, hotplug, uid 150, interrupt remapping) $k" "$work/x.log" 'usbtest: PASS'
     timeout 300 nice tools/usbtest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB without an IOMMU $k" "$work/x.log" 'usbtest: PASS'
+    timeout 300 nice tools/consoletest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
+    check "typing into the screen's console: a USB keyboard through usbhid, the PS/2 one $k" "$work/x.log" '^consoletest: PASS'
     IOMMU=ir DRIVER_ARGS="-u 150" timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1
     check "USB storage as nbd (uid 150, interrupt remapping) $k" "$work/x.log" 'usbstoragetest: PASS'
     BSIZE=4096 timeout 300 nice tools/usbstoragetest.sh "$(kname "$k")" "$BB" > "$work/x.log" 2>&1

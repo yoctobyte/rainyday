@@ -1,5 +1,6 @@
 /* Rainyday x86-64: the PS/2 keyboard and mouse (the i8042 controller's two
-   ports). The keyboard types into the console: the controller translates
+   ports), and the console's keyboard: every keyboard's keys (this one's,
+   USB ones' through usbhid's uinput devices) type into it. PS/2: the controller translates
    to scan code set 1; the layout is US. Keys become the bytes a Linux
    console sends: DEL for backspace, ESC [ A for up, ESC [ 3 ~ for delete,
    and so on. Both are input devices too (/dev/input/eventN): the
@@ -37,10 +38,8 @@ static void key_event(uint8_t sc, int ext, int up)
     int code = ext ? (sc < sizeof e0_key ? e0_key[sc] : 0) : (sc <= 0x58 ? sc : 0);
     if (!code)
         return;
-    input_event(kbd_dev, EV_KEY, code, !up);
+    input_event(kbd_dev, EV_KEY, code, !up);    /* (the console takes it from there: console_key) */
     input_sync(kbd_dev);
-    if (tty_kbmode() == K_MEDIUMRAW && screen_active())  /* (codes over 127 do not occur here) */
-        tty_keyboard_input((char)(code | (up ? 0x80 : 0)));
 }
 
 static void send(const char *s)
@@ -59,6 +58,105 @@ static const char *const fkey[12] = {
     "\033[[A", "\033[[B", "\033[[C", "\033[[D", "\033[[E", "\033[17~",
     "\033[18~", "\033[19~", "\033[20~", "\033[21~", "\033[23~", "\033[24~",
 };
+
+/* the grey keys' codes (KEY_HOME .. KEY_DELETE) as the keypad's: nav[] */
+static const int8_t grey_nav[10] = { 0, 1, 2, 4, 6, 8, 9, 10, 11, 12 };
+
+/* a key of any keyboard (the PS/2 one, a USB one through usbhid's uinput
+   device, ...), as a Linux key code: into the console as Linux's does it.
+   The modifiers are shared, as Linux's are. */
+static void console_key(struct input_dev *d, int code, int value)
+{
+    int up = value == 0;
+    if (!screen_active() || tty_kbmode() == K_OFF)
+        return;                         /* no screen (its console is elsewhere), or not wanted */
+    if (tty_kbmode() == K_MEDIUMRAW) {  /* the key codes themselves */
+        if (code < 0x80)
+            tty_keyboard_input((char)(code | (up ? 0x80 : 0)));
+        return;
+    }
+    if (tty_kbmode() == K_RAW) {        /* scan codes: the PS/2 keyboard's own (key()), others' made */
+        if (d == kbd_dev)
+            return;
+        if (code <= 0x58) {
+            tty_keyboard_input((char)(code | (up ? 0x80 : 0)));
+        } else {
+            for (unsigned i = 0; i < sizeof e0_key; i++)
+                if (e0_key[i] == code) {
+                    tty_keyboard_input((char)0xE0);
+                    tty_keyboard_input((char)(i | (up ? 0x80 : 0)));
+                    break;
+                }
+        }
+        return;
+    }
+    switch (code) {
+    case 42: case 54:                   /* KEY_LEFTSHIFT, KEY_RIGHTSHIFT */
+        shift = !up;
+        return;
+    case 29: case 97:                   /* KEY_LEFTCTRL, KEY_RIGHTCTRL */
+        ctrl = !up;
+        return;
+    case 56: case 100:                  /* KEY_LEFTALT, KEY_RIGHTALT */
+        alt = !up;
+        return;
+    case 58:                            /* KEY_CAPSLOCK */
+        caps ^= value == 1;
+        return;
+    case 69:                            /* KEY_NUMLOCK */
+        numlock ^= value == 1;
+        return;
+    }
+    if (up)
+        return;
+    if (code == 96) {                   /* KEY_KPENTER */
+        send("\r");
+        return;
+    }
+    if (code == 98) {                   /* KEY_KPSLASH */
+        send("/");
+        return;
+    }
+    if (code >= 102 && code <= 111) {   /* KEY_HOME .. KEY_DELETE */
+        send(nav[grey_nav[code - 102]]);
+        return;
+    }
+    if (code >= 0x47 && code <= 0x53) { /* the keypad */
+        if (numlock) {
+            char k[2] = {"789-456+1230."[code - 0x47], 0};
+            send(k);
+        } else {
+            send(nav[code - 0x47]);
+        }
+        return;
+    }
+    if ((code >= 0x3B && code <= 0x44) || code == 0x57 || code == 0x58) {
+        int n = code <= 0x44 ? code - 0x3B : code - 0x57 + 10;     /* F1..F12: 0..11 */
+        if (alt)                        /* Alt+Fn (and Ctrl+Alt+Fn): console n + 1 */
+            tty_switch(n + 1);
+        else
+            send(fkey[n]);
+        return;
+    }
+    if (code >= (int)sizeof plain - 1)
+        return;
+    char c = (shift ? shifted : plain)[code];
+    if (!c)
+        return;
+    if (caps && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+        c ^= 0x20;
+    if (ctrl) {
+        if ((c >= '@' && c <= '_') || (c >= 'a' && c <= 'z'))
+            c &= 0x1F;
+        else if (c == ' ' || c == '2')
+            c = 0;
+        else if (c == '/' || c == '?')
+            c = 0x1F;
+    }
+    if (alt)
+        tty_keyboard_input('\033');
+    tty_keyboard_input(c);
+}
 
 static void key(uint8_t sc)
 {
@@ -81,73 +179,6 @@ static void key(uint8_t sc)
     e0 = 0;
     if (!(ext && (sc == 0x2A || sc == 0x36)))       /* (not the made-up shifts) */
         key_event(sc, ext, up);
-    if (!screen_active() || tty_kbmode() == K_RAW || tty_kbmode() == K_MEDIUMRAW || tty_kbmode() == K_OFF)
-        return;                         /* no screen (its console is elsewhere), or not characters */
-    switch (sc) {
-    case 0x2A: case 0x36:
-        if (!ext)                       /* (E0 2A: a shift the controller made up) */
-            shift = !up;
-        return;
-    case 0x1D:
-        ctrl = !up;
-        return;
-    case 0x38:
-        alt = !up;
-        return;
-    case 0x3A:
-        caps ^= !up;
-        return;
-    case 0x45:
-        if (!ext)
-            numlock ^= !up;
-        return;
-    }
-    if (up)
-        return;
-    if (ext) {
-        if (sc == 0x1C)
-            send("\r");
-        else if (sc == 0x35)
-            send("/");
-        else if (sc >= 0x47 && sc <= 0x53)
-            send(nav[sc - 0x47]);
-        return;
-    }
-    if (sc >= 0x47 && sc <= 0x53) {
-        if (numlock) {
-            char s[2] = {"789-456+1230."[sc - 0x47], 0};
-            send(s);
-        } else {
-            send(nav[sc - 0x47]);
-        }
-        return;
-    }
-    if ((sc >= 0x3B && sc <= 0x44) || sc == 0x57 || sc == 0x58) {
-        int n = sc <= 0x44 ? sc - 0x3B : sc - 0x57 + 10;   /* F1..F12: 0..11 */
-        if (alt)                        /* Alt+Fn (and Ctrl+Alt+Fn): console n + 1 */
-            tty_switch(n + 1);
-        else
-            send(fkey[n]);
-        return;
-    }
-    if (sc >= sizeof plain - 1)
-        return;
-    char c = (shift ? shifted : plain)[sc];
-    if (!c)
-        return;
-    if (caps && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
-        c ^= 0x20;
-    if (ctrl) {
-        if ((c >= '@' && c <= '_') || (c >= 'a' && c <= 'z'))
-            c &= 0x1F;
-        else if (c == ' ' || c == '2')
-            c = 0;
-        else if (c == '/' || c == '?')
-            c = 0x1F;
-    }
-    if (alt)
-        tty_keyboard_input('\033');
-    tty_keyboard_input(c);
 }
 
 /* the mouse's 3-byte packets: buttons and signs, then X and Y motion */
@@ -289,6 +320,7 @@ static void mouse_init(void)
 
 void kbd_init(void)
 {
+    input_console(console_key);         /* (every keyboard types into the console, PS/2 or not) */
     if (inb(CTRL) == 0xFF)              /* no controller */
         return;
     for (int i = 0; i < 64 && (inb(CTRL) & 1); i++)

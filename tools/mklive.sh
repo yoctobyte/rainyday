@@ -17,6 +17,10 @@
 # user drv-net under seccomp), and their interfaces get DHCP as they come.
 # NETDIR=DIR: the same system for a network boot too, DIR a TFTP root
 # (tools/mknetboot.sh; docs/netboot.md).
+# SSH_KEYS=FILE: an ssh server too (dropbear, unless the userland has it
+# from DROPBEAR=a bundle, default ~/gibix/payload-hi/dropbear.tgz: the
+# binaries and their libraries), root's authorized_keys FILE; keys only
+# (root has no password on the live system: dropbear refuses that).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 userland=$2 out=$3
@@ -35,6 +39,18 @@ install -m 755 "$here/live/rainyday-screen" "$t/usr/sbin/rainyday-screen"
 for c in install hwreport screen gate-nics; do   # (the names before 2026-11-18)
   ln -sf "rainyday-$c" "$t/usr/sbin/nilix-$c"
 done
+if [[ -n ${SSH_KEYS:-} ]]; then
+  install -D -m 600 "$SSH_KEYS" "$t/root/.ssh/authorized_keys"
+  chmod 700 "$t/root/.ssh"
+  if [[ ! -x $t/usr/sbin/dropbear ]]; then
+    db=$work/dropbear
+    mkdir -p "$db" && tar -xzf "${DROPBEAR:-$HOME/gibix/payload-hi/dropbear.tgz}" -C "$db"
+    install -m 755 "$db/dropbear" "$t/usr/sbin/dropbear"
+    install -m 755 "$db/dropbearkey" "$t/usr/bin/dropbearkey"
+    for l in "$db"/lib/*; do [[ -e $t/usr/lib/${l##*/} || -e $t/lib/${l##*/} ]] || install -m 755 "$l" "$t/usr/lib/"; done
+  fi
+  mkdir -p "$t/etc/dropbear"
+fi
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
 gate=
 if [[ -x $usbhid ]]; then
@@ -81,6 +97,8 @@ ln -sf /sbin/init "$t/init"
     done
   fi
   echo "::respawn:/etc/rc.netlate"       # (rumpnic's interfaces, USB adapters')
+  # ssh (SSH_KEYS=): host keys made at first use (-R), keys only (-s)
+  [[ -n ${SSH_KEYS:-} ]] && echo "::respawn:/usr/sbin/dropbear -F -R -E -s"
   if [[ -e $t/sbin/acpid ]]; then        # the power button: busybox acpid, its handler a poweroff
     install -D -m 755 "$here/live/acpi-power-button" "$t/etc/acpi/PWRF/00000080"
     echo "::respawn:/sbin/acpid -f"

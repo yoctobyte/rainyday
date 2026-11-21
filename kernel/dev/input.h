@@ -34,6 +34,10 @@ struct input_dev;
 
 #ifdef CONFIG_INPUT
 struct input_dev *input_new(const char *name, uint16_t bus, uint16_t vendor, uint16_t product);
+/* the console's keyboard: every device's keys (codes below BTN_MISC, not
+   while a reader holds the device grabbed), as Linux's keyboard handler
+   takes them from every keyboard: value 0 up, 1 down, 2 held */
+void input_console(void (*keys)(struct input_dev *d, int code, int value));
 void input_set(struct input_dev *d, int type, int code);        /* it can send this */
 int input_register(struct input_dev *d);                        /* /dev/input/eventN */
 void input_unregister(struct input_dev *d);                     /* gone; freed when its readers are */
@@ -49,6 +53,7 @@ static inline void input_unregister(struct input_dev *d) { (void)d; }
 static inline void input_event(struct input_dev *d, int type, int code, int value)
 { (void)d; (void)type; (void)code; (void)value; }
 static inline void input_sync(struct input_dev *d) { (void)d; }
+static inline void input_console(void (*keys)(struct input_dev *d, int code, int value)) { (void)keys; }
 static inline void input_make_nodes(void) {}
 #endif
 

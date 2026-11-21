@@ -271,6 +271,13 @@ static void flush_type(struct evclient *c, int type)
     c->head = head;
 }
 
+static void (*console_keys)(struct input_dev *d, int code, int value);
+
+void input_console(void (*keys)(struct input_dev *d, int code, int value))
+{
+    console_keys = keys;
+}
+
 void input_event(struct input_dev *d, int type, int code, int value)
 {
     if (!d || !d->live || !input_has(d, type, code))
@@ -284,6 +291,8 @@ void input_event(struct input_dev *d, int type, int code, int value)
         else if (value == 2 && !down)
             value = 1;
         set(d->key, code, value != 0);
+        if (console_keys && code < 0x100 && !d->grab)       /* (BTN_MISC: buttons, not keys) */
+            console_keys(d, code, value);
     } else if (type == EV_LED) {
         if (test(d->led, code) == (value != 0))
             return;
