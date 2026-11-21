@@ -75,6 +75,7 @@ once the network has a default route):
 - `rainyday.run=URL`: a shell script fetched and run;
 - `rainyday.report=URL`: what it printed, and its exit status, POSTed there;
 - `rainyday.poweroff=1`: then the machine off.
+- `rainyday.reboot=1`: or restarted instead (a test box that goes back to its own system by itself, GRUB's `next_entry` from `grub-reboot`, say).
 
 Each step is a line on the console (`rainyday.run: ...`). The kernel leaves
 dotted words alone, as Linux does a module's parameters.

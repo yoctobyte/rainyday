@@ -125,13 +125,15 @@ EOF
 #   rainyday.run=URL     a shell script fetched, once the network is up, and run
 #   rainyday.report=URL  what it printed, and its exit status, sent there (POST)
 #   rainyday.poweroff=1  then the machine off
+#   rainyday.reboot=1    or restarted (a test box that boots back into its
+#                        own system by itself: GRUB's next_entry, say)
 # (nilix.run= and gibux.run= etc., the names before 2026-11-18 and
 # 2026-11-17, are still taken)
 # and one line on the console for each step, for whoever reads that.
 cat > "$t/etc/rc.run" <<'EOF'
 #!/bin/sh
 arg() { tr ' ' '\n' < /proc/cmdline | sed -En "s/^(rainyday|nilix|gibux)\.$1=//p" | tail -n 1; }   # (nilix.*, gibux.*: the names before)
-run=$(arg run) report=$(arg report) off=$(arg poweroff)
+run=$(arg run) report=$(arg report) off=$(arg poweroff) again=$(arg reboot)
 [ -n "$run" ] || exit 0
 say() { echo "rainyday.run: $*" > /dev/console; }
 t=0; while ! ip route | grep -q '^default' && [ $t -lt 60 ]; do sleep 1; t=$((t + 1)); done
@@ -154,6 +156,7 @@ if [ -n "$report" ]; then
   fi
 fi
 [ "$off" = 1 ] && { say "powering off"; sync; poweroff; }
+[ "$again" = 1 ] && { say "restarting"; sync; reboot; }
 exit 0
 EOF
 chmod 755 "$t/etc/rc.live" "$t/etc/rc.netlate" "$t/etc/rc.run"
