@@ -25,7 +25,13 @@ void screen_vt_putc(int n, char c);
 void screen_show(int n);
 void screen_set_graphics(int n, int on);
 void screen_winsize(uint16_t ws[4]);   /* rows, columns, pixels (unchanged without a screen) */
+/* the device whose memory [pa, pa+len) is was given to a userland driver
+   (the device gate): if the screen is there, the kernel stops drawing on
+   it for good (the driver owns that memory now: a GPU's VRAM holds its
+   own objects, its GART among them) */
+void screen_gated(uint64_t pa, uint64_t len);
 #else
+static inline void screen_gated(uint64_t pa, uint64_t len) { (void)pa; (void)len; }
 static inline int console_screen_present(void) { return 0; }
 static inline void screen_vt_putc(int n, char c) { (void)n; (void)c; }
 static inline void screen_show(int n) { (void)n; }

@@ -47,6 +47,31 @@ unsigned hc_pci_cfg_read(int reg, int width);
 void hc_pci_cfg_write(int reg, unsigned v, int width);
 const char *hc_pci_name(void);
 
+/* DMA memory (host/pci.c): the device's, real bus addresses; zeroed.
+   hc_dma_free: 1 if it was DMA memory (freed), 0 if not; hc_dma_bus: the
+   bus address of a contiguous range of it, 0 if it is not DMA memory;
+   hc_dma_ready: a device is open (allocations come from it) */
+void *hc_dma_alloc(size_t len, size_t align, size_t boundary, unsigned long long *bus);
+int hc_dma_free(void *va, size_t len);
+unsigned long long hc_dma_bus(const void *va, size_t len);
+int hc_dma_ready(void);
+
+/* a device region that is memory of ours (host/pci.c's ROM copy) */
+int hc_devregion_add_mem(unsigned long long pa, unsigned long long len, void *mem);
+/* the device's ROM (its video BIOS), if the host has one: its copy, *len
+   (at least 128 KiB, zero-padded) */
+const void *hc_pci_rom(size_t *len);
+
+/* a firmware image: the file name under GPU_FIRMWARE (default
+   /lib/firmware), loaded (hc_free); 0 if there is none */
+void *hc_firmware(const char *name, size_t *len);
+
+/* the device's interrupt (host/pci.c): there (1) or not; waited for up to
+   ms (1: it fired); handled (hc_pci_irq_done: an INTx pin unmasked) */
+int hc_pci_irq(void);
+int hc_pci_irq_wait(int ms);
+void hc_pci_irq_done(void);
+
 void hc_write(const char *s, size_t n);         /* the log (stderr) */
 void hc_panic(const char *msg) __attribute__((noreturn));
 const char *hc_getenv(const char *name);

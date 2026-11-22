@@ -14,7 +14,7 @@ D := $(DRMKMOD)/drivers/gpu/drm
 # linux_fb.c and vt_drmfb.c), and the fbdev and client files it adds
 CORE := drm_atomic.c drm_atomic_helper.c drm_atomic_state_helper.c drm_atomic_uapi.c drm_aperture.c drm_auth.c drm_buddy.c drm_blend.c drm_bridge.c drm_cache.c drm_color_mgmt.c drm_connector.c drm_crtc.c drm_crtc_helper.c drm_damage_helper.c drm_drv.c drm_dumb_buffers.c drm_edid.c drm_eld.c drm_displayid.c drm_encoder.c drm_file.c drm_flip_work.c drm_fourcc.c drm_framebuffer.c drm_gem.c drm_format_helper.c drm_gpuvm.c drm_hdmi_audio_helper.c drm_hdmi_state_helper.c drm_ioctl.c drm_lease.c drm_managed.c drm_mm.c drm_modes.c drm_mode_config.c drm_mode_object.c drm_modeset_lock.c drm_modeset_helper.c drm_os_freebsd.c drm_panel.c drm_pci.c drm_plane.c drm_plane_helper.c drm_print.c drm_prime.c drm_probe_helper.c drm_property.c drm_rect.c drm_self_refresh_helper.c drm_suballoc.c drm_syncobj.c drm_sysctl_freebsd.c drm_sysfs.c drm_vblank.c drm_vblank_work.c drm_vma_manager.c  \
 	drm_fb_helper.c drm_fbdev_client.c drm_client.c drm_client_modeset.c drm_client_event.c drm_client_setup.c \
-	drm_exec.c drm_hdmi_helper.c drm_writeback.c drm_panel_orientation_quirks.c
+	drm_exec.c drm_hdmi_helper.c drm_writeback.c drm_panel_orientation_quirks.c drm_dp_helper.c drm_dp_mst_topology.c
 # Linux's own where drm-kmod has a public-domain stub that lacks what the
 # drivers call (the shadow-plane helpers, drm_gem_fb_vmap), with their
 # headers (linux-headers-first)
@@ -82,8 +82,11 @@ $(OUT)/ktest: $(OUT)/h/ktest-main.o $(OUT)/t/ktest.o $(OUT)/kernel.a $(OUT)/host
 # patches/NAME.patch)
 DRIVERS ?= bochs
 DOBJ := $(addprefix $(OUT)/drv/,$(DRIVERS:=.o))
-$(OUT)/gputest: $(OUT)/h/gputest.o $(DOBJ) $(OUT)/kernel.a $(OUT)/host.a
-	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+# and drm-kmod's driver modules (KMODS: radeon, with ttm under it)
+KMODS ?= radeon ttm
+KMA := $(addprefix $(OUT)/,$(KMODS:=.a))
+$(OUT)/gputest: $(OUT)/h/gputest.o $(DOBJ) $(KMA) $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
 
 ktest: $(OUT)/ktest
 	timeout 120 ./$(OUT)/ktest
@@ -99,6 +102,9 @@ FBSD_OWN := $(shell find fbsd -name "*.h")
 $(OUT)/k/%.o: %.c kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN)
 	@mkdir -p $(dir $@)
 	MOD=$(if $(filter $(notdir $<),$(LKPI_KEPT)),linuxkpi,$(if $(filter $(notdir $<),$(DMABUF)),dmabuf,$(if $(filter $(notdir $<),$(KERN) $(BSD_KEPT)),kernel,drm))) nice ./kcc.sh $< $@
+	$(if $(filter linux_page.c,$(notdir $<)),objcopy --redefine-sym vmap=lkpi_vmap_unused --redefine-sym vunmap=lkpi_vunmap_unused $@)
+# (linux_page.c's vmap and vunmap: ours instead, kern/vm.c: pages are mapped
+# once, where they are; theirs remaps into kernel VA, which a process lacks)
 
 $(OUT)/l/%.o: $(LINUX)/drivers/gpu/drm/%.c kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN)
 	@mkdir -p $(dir $@)
@@ -114,6 +120,31 @@ $(OUT)/src/%.c: patches/%.patch
 $(OUT)/drv/%.o: $(OUT)/src/%.c kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN) redefine.syms
 	@mkdir -p $(dir $@)
 	MOD=$* nice ./kcc.sh $< $@
+	objcopy --redefine-syms=redefine.syms $@
+
+# drm-kmod's driver modules (radeon, ttm): ported to LinuxKPI already,
+# built as drm-kmod builds them (their sources from its module Makefiles'
+# SRCS, KBUILD_MODNAME the module's), each an archive
+kmodsrcs = $(shell awk '/^SRCS=/{on=1} on{for(i=1;i<=NF;i++) if($$i ~ /\.c$$/) print $$i} on && !/\\$$/{on=0}' $(DRMKMOD)/$(1)/Makefile)
+RADEON := $(call kmodsrcs,radeon)
+TTM := $(call kmodsrcs,ttm)
+KMDEPS := kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN) redefine.syms
+
+$(OUT)/km/radeon/%.o: $(DRMKMOD)/drivers/gpu/drm/radeon/%.c $(KMDEPS)
+	@mkdir -p $(dir $@)
+	MOD=radeonkms nice ./kcc.sh $< $@
+$(OUT)/km/ttm/%.o: $(DRMKMOD)/drivers/gpu/drm/ttm/%.c $(KMDEPS)
+	@mkdir -p $(dir $@)
+	MOD=ttm nice ./kcc.sh $< $@
+$(OUT)/km/ttm/drm_gem_ttm_helper.o: $(DRMKMOD)/drivers/gpu/drm/drm_gem_ttm_helper.c $(KMDEPS)
+	@mkdir -p $(dir $@)
+	MOD=ttm nice ./kcc.sh $< $@
+
+$(OUT)/radeon.a: $(addprefix $(OUT)/km/radeon/,$(RADEON:.c=.o))
+$(OUT)/ttm.a: $(addprefix $(OUT)/km/ttm/,$(TTM:.c=.o))
+$(OUT)/radeon.a $(OUT)/ttm.a:
+	rm -f $@
+	ar rcs $@ $^
 	objcopy --redefine-syms=redefine.syms $@
 
 # the kernel side's names that are also the C library's but mean another

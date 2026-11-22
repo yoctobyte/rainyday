@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 #define CHUNK  (2u << 20)               /* DMA memory comes in 2 MiB pieces */
-#define NCHUNK 32
+#define NCHUNK 128                      /* (256 MiB: a GPU driver's GTT) */
 #define UNIT   64                       /* allocated in 64-byte units */
 #define UNITS  (CHUNK / UNIT)
 #define IOVA0  0x10000000ULL            /* (with an IOMMU: where the pieces go) */

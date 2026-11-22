@@ -68,8 +68,10 @@
 #include "../lib/string.h"
 #include "../uaccess.h"
 #include "../multiboot.h"
+#include "../console.h"
+#include "fb.h"
 
-#define NGATE   8                       /* devices */
+#define NGATE   16                      /* devices (a PC: 7 USB controllers, a NIC, a GPU, ...) */
 #define MAXVEC  32                      /* interrupts a device may ask for */
 
 #define TYPE1_TYPE   VFIO_TYPE1_IOMMU
@@ -373,6 +375,11 @@ static int gate_add(const struct pci_dev *dp)
             }
         }
         vbar_reset(g);
+        for (int i = 0; i < 6; i++)     /* the screen there (a GPU's VRAM): the driver's now */
+            if (g->bar_size[i] && !g->bar_io[i]) {
+                screen_gated(g->bar_pa[i], g->bar_size[i]);
+                fb_gated(g->bar_pa[i], g->bar_size[i]);
+            }
         g->msi_cap = pci_cap(&d, 0x05);
         g->msix_cap = pci_cap(&d, 0x11);
         if (g->msix_cap)

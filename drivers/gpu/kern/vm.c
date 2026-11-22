@@ -2,7 +2,9 @@
    direct map is the process's own address space at 0: a page's "physical"
    address is its address here (PHYS_TO_DMAP is the identity), so a
    page's memory is reached as FreeBSD's DMAP reaches it, and the address
-   is never a real one (DMA memory comes from the device gate, not here).
+   is never the bus's: pages come from the gate's DMA memory once the
+   device is open (bsd_dma_mem), and busdma asks the host for their bus
+   address (kern/busdma.c), refusing anything else.
    Pages: allocated page by page or in runs (an array of struct vm_page
    over one aligned allocation: contig callers step through m[i]), found
    again by address (PHYS_TO_VM_PAGE) through a hash. Fictitious pages
@@ -127,16 +129,40 @@ static void page_init(vm_page_t m, vm_paddr_t pa, int req)
         m->flags |= PG_ZERO;
 }
 
-static vm_page_t run_alloc(int req, u_long n, u_long align)
+/* memory for n pages: the device's DMA memory once it is open (pages are
+   what drivers hand the device: TTM's, the GART's), below high, within
+   boundary; before that (bsd_init) plain memory, which bus_dma refuses */
+void *bsd_dma_mem(size_t len, size_t align, vm_paddr_t high, vm_paddr_t boundary)
+{
+    if (align < PAGE_SIZE)
+        align = PAGE_SIZE;
+    if (!hc_dma_ready())
+        return hc_aligned(align, len);
+    unsigned long long bus;
+    void *va = hc_dma_alloc(len, align, boundary, &bus);
+    if (va && high && bus + len - 1 > high) {
+        hc_dma_free(va, len);           /* (above what the caller's device reaches) */
+        return NULL;
+    }
+    return va;
+}
+
+void bsd_dma_mem_free(void *va, size_t len)
+{
+    if (va && !hc_dma_free(va, len))
+        hc_free(va);
+}
+
+static vm_page_t run_alloc(int req, u_long n, u_long align, vm_paddr_t high, vm_paddr_t boundary)
 {
     struct run *run = hc_malloc(sizeof *run);
     if (!run)
         return NULL;
     run->n = run->live = n;
-    run->mem = hc_aligned(align > PAGE_SIZE ? align : PAGE_SIZE, n * PAGE_SIZE);
+    run->mem = bsd_dma_mem(n * PAGE_SIZE, align, high, boundary);
     run->pages = hc_malloc(n * sizeof(struct vm_page));
     if (!run->mem || !run->pages) {
-        hc_free(run->mem);
+        bsd_dma_mem_free(run->mem, n * PAGE_SIZE);
         hc_free(run->pages);
         hc_free(run);
         if (req & VM_ALLOC_WAITOK)
@@ -152,14 +178,14 @@ static vm_page_t run_alloc(int req, u_long n, u_long align)
     return run->pages;
 }
 
-vm_page_t vm_page_alloc_noobj(int req) { return run_alloc(req, 1, PAGE_SIZE); }
-vm_page_t vm_page_alloc_noobj_domain(int domain, int req) { (void)domain; return run_alloc(req, 1, PAGE_SIZE); }
+vm_page_t vm_page_alloc_noobj(int req) { return run_alloc(req, 1, PAGE_SIZE, 0, 0); }
+vm_page_t vm_page_alloc_noobj_domain(int domain, int req) { (void)domain; return run_alloc(req, 1, PAGE_SIZE, 0, 0); }
 
 vm_page_t vm_page_alloc_noobj_contig(int req, u_long npages, vm_paddr_t low, vm_paddr_t high, u_long alignment,
                                      vm_paddr_t boundary, vm_memattr_t memattr)
 {
-    (void)low; (void)high; (void)boundary; (void)memattr;
-    return run_alloc(req, npages, alignment);
+    (void)low; (void)memattr;
+    return run_alloc(req, npages, alignment, high, boundary);
 }
 
 vm_page_t vm_page_alloc_noobj_contig_domain(int domain, int req, u_long npages, vm_paddr_t low, vm_paddr_t high,
@@ -177,7 +203,7 @@ void vm_page_free(vm_page_t m)
     if (!run)
         panic("vm_page_free: %p is not a page", (void *)m);
     if (--run->live == 0) {
-        hc_free(run->mem);
+        bsd_dma_mem_free(run->mem, run->n * PAGE_SIZE);
         hc_free(run->pages);
         hc_free(run);
     }
@@ -310,8 +336,12 @@ void pmap_unmapdev(void *va, vm_size_t size)
             break;
         }
     mtx_unlock_spin(&plock);
-    if (!d)
+    if (!d) {
+        size_t len;
+        if (va == hc_pci_rom(&len))
+            return;                     /* (pmap_mapbios's: the host's ROM copy, pmap_unmapbios is this) */
         panic("pmap_unmapdev: %p not mapped", va);
+    }
     hc_unmapdev(d->va, d->size);
     hc_free(d);
 }
@@ -335,6 +365,38 @@ void pmap_invalidate_cache(void) {}
 void pmap_remove_all(vm_page_t m) { (void)m; }
 
 /* vmap: no remapping of a process's memory (callers take NULL) */
+void pmap_zero_page(vm_page_t m) { memset((void *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(m)), 0, PAGE_SIZE); }
+void pmap_copy_page(vm_page_t src, vm_page_t dst)
+{
+    memcpy((void *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(dst)), (void *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(src)), PAGE_SIZE);
+}
+/* a mapping's caching: a process cannot change its own pages' (they stay
+   write-back; x86 DMA snoops, so the device still sees what was written) */
+int pmap_change_attr(void *va, vm_size_t size, int mode) { (void)va; (void)size; (void)mode; return 0; }
+void vm_page_reference(vm_page_t m) { (void)m; }
+
+/* Linux's vmap: the pages as one range. Pages here are already mapped,
+   each where it is (the DMA memory's huge pages cannot be mapped again a
+   page at a time), so this works when they are one run, in order, as
+   TTM's pool allocates them (in large orders); otherwise NULL, said
+   aloud (the caller fails cleanly: radeon then runs without that buffer
+   object's CPU mapping). vunmap: nothing to undo. */
+void *vmap(vm_page_t *pages, unsigned int count, unsigned long flags, int prot)   /* (struct page is vm_page in LinuxKPI) */
+{
+    (void)flags; (void)prot;
+    if (!count)
+        return NULL;
+    char *base = (char *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(pages[0]));
+    for (unsigned int i = 1; i < count; i++)
+        if ((char *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(pages[i])) != base + (size_t)i * PAGE_SIZE) {
+            printf("vmap: %u pages not one run (page %u elsewhere): not mapped\n", count, i);
+            return NULL;
+        }
+    return base;
+}
+
+void vunmap(void *addr) { (void)addr; }
+
 void *kva_alloc(vm_size_t size) { (void)size; return NULL; }
 void kva_free(void *addr, vm_size_t size) { (void)addr; (void)size; }
 void pmap_qenter(void *va, vm_page_t *m, int count) { (void)va; (void)m; (void)count; NOTHERE(); }

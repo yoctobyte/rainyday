@@ -223,3 +223,30 @@ static void clock_init(void *arg)
     start_clock();
 }
 SYSINIT(rainyday_clock, SI_SUB_CLOCKS, SI_ORDER_FIRST, clock_init, NULL);
+
+/* timeval arithmetic (kern_time.c's) */
+static void timevalfix(struct timeval *t)
+{
+    if (t->tv_usec < 0) {
+        t->tv_sec--;
+        t->tv_usec += 1000000;
+    }
+    if (t->tv_usec >= 1000000) {
+        t->tv_sec++;
+        t->tv_usec -= 1000000;
+    }
+}
+
+void timevaladd(struct timeval *t1, const struct timeval *t2)
+{
+    t1->tv_sec += t2->tv_sec;
+    t1->tv_usec += t2->tv_usec;
+    timevalfix(t1);
+}
+
+void timevalsub(struct timeval *t1, const struct timeval *t2)
+{
+    t1->tv_sec -= t2->tv_sec;
+    t1->tv_usec -= t2->tv_usec;
+    timevalfix(t1);
+}

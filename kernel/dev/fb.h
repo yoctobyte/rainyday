@@ -11,7 +11,11 @@ uint64_t fb_size(void);                 /* its memory, in bytes */
 long fb_rw(uint64_t *off, void *buf, uint64_t n, int write);
 long fb_ioctl(uint64_t req, unsigned long arg);
 long fb_mmap(uint64_t len, int prot, uint64_t off);   /* its address, or -errno */
+/* the device holding [pa, pa+len) went to the device gate: /dev/fb0 is
+   gone if the framebuffer is there (new opens refused) */
+void fb_gated(uint64_t pa, uint64_t len);
 #else
+static inline void fb_gated(uint64_t pa, uint64_t len) { (void)pa; (void)len; }
 static inline int fb_present(void) { return 0; }
 static inline uint64_t fb_size(void) { return 0; }
 static inline long fb_rw(uint64_t *off, void *buf, uint64_t n, int write)

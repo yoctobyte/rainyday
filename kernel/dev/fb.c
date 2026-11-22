@@ -52,9 +52,17 @@ struct fb_fix_screeninfo {
 static uint8_t *mem;                    /* mapped on first use */
 static uint16_t cmap[4][256];           /* FBIOPUTCMAP's colour map: red, green, blue, transp */
 
+static int gone;                        /* its device went to the gate */
+
+void fb_gated(uint64_t pa, uint64_t len)
+{
+    if (boot.fb_addr >= pa && boot.fb_addr < pa + len)
+        gone = 1;
+}
+
 int fb_present(void)
 {
-    return boot.fb_addr && boot.fb_type == 1 &&
+    return !gone && boot.fb_addr && boot.fb_type == 1 &&
            (boot.fb_bpp == 32 || boot.fb_bpp == 24 || boot.fb_bpp == 16);
 }
 

@@ -6,8 +6,14 @@
    resources come from one rman spanning everything, mapped when activated
    through hc_mapdev (the gate's BAR regions; write-combining when the
    map request asks for it). I/O ports are not mapped: an x86 process has
-   no in/out (bochs-display and later cards use memory BARs). Interrupts:
-   not yet (bochs takes none).
+   no in/out (bochs-display and later cards use memory BARs).
+
+   Interrupts: the gate gives one vector (the host's: MSI, else the INTx
+   pin, an eventfd). It is offered both ways, as MSI (one message) and as
+   the routed pin (RDPCIB_IRQ), so whichever the driver asks for is that
+   one. bus_setup_intr starts an interrupt thread: it waits for the
+   eventfd, runs the filter, then the handler, as FreeBSD's ithreads do,
+   and tells the host it is handled (a pin is unmasked again).
 
    bsd_pci_attach (the host side calls it after bsd_init): the bridge put
    under the root bus and probed, which attaches pci, which finds the
@@ -24,12 +30,17 @@
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcib_private.h>
+#include <sys/kthread.h>
+#include <sys/proc.h>
 #include <vm/vm.h>
 #include "pcib_if.h"
 #include "../host/hc.h"
 #include "kern.h"
 
+#define RDPCIB_IRQ 16                   /* the pin's number, and the message's (MSI): one vector either way */
+
 struct rdpcib_softc {
+    struct rman irq;
     struct rman mem, io, busnum;         /* (busnum: bus numbers, which pci allocates its own from) */
     int domain, bus, slot, func;
 };
@@ -50,7 +61,9 @@ static int rdpcib_attach(device_t dev)
     sc->io.rm_descr = "gated I/O ports";
     sc->busnum.rm_type = RMAN_ARRAY;
     sc->busnum.rm_descr = "PCI bus numbers";
-    if (rman_init(&sc->mem) || rman_manage_region(&sc->mem, 0, ~(rman_res_t)0) || rman_init(&sc->io) ||
+    sc->irq.rm_type = RMAN_ARRAY;
+    sc->irq.rm_descr = "the gated interrupt";
+    if (rman_init(&sc->irq) || rman_manage_region(&sc->irq, RDPCIB_IRQ, RDPCIB_IRQ) || rman_init(&sc->mem) || rman_manage_region(&sc->mem, 0, ~(rman_res_t)0) || rman_init(&sc->io) ||
         rman_manage_region(&sc->io, 0, 0xffff) || rman_init(&sc->busnum) || rman_manage_region(&sc->busnum, 0, PCI_BUSMAX))
         return ENXIO;
     device_printf(dev, "%04x:%02x:%02x.%x\n", sc->domain, sc->bus, sc->slot, sc->func);
@@ -107,13 +120,16 @@ static void rdpcib_write_config(device_t dev, u_int bus, u_int slot, u_int func,
 static int rdpcib_route_interrupt(device_t pcib, device_t dev, int pin)
 {
     (void)pcib; (void)dev; (void)pin;
-    return PCI_INVALID_IRQ;
+    return hc_pci_irq() ? RDPCIB_IRQ : PCI_INVALID_IRQ;
 }
 
 static int rdpcib_alloc_msi(device_t pcib, device_t dev, int count, int maxcount, int *irqs)
 {
-    (void)pcib; (void)dev; (void)count; (void)maxcount; (void)irqs;
-    return ENXIO;
+    (void)pcib; (void)dev; (void)maxcount;
+    if (count != 1 || !hc_pci_irq())
+        return ENXIO;
+    irqs[0] = RDPCIB_IRQ;
+    return 0;
 }
 
 static int rdpcib_alloc_msix(device_t pcib, device_t dev, int *irq)
@@ -122,16 +138,20 @@ static int rdpcib_alloc_msix(device_t pcib, device_t dev, int *irq)
     return ENXIO;
 }
 
+/* (what pci.c writes into the MSI capability: Rainyday's VFIO keeps the
+   real one, the kernel's, so any value does) */
 static int rdpcib_map_msi(device_t pcib, device_t dev, int irq, uint64_t *addr, uint32_t *data)
 {
-    (void)pcib; (void)dev; (void)irq; (void)addr; (void)data;
-    return ENXIO;
+    (void)pcib; (void)dev;
+    *addr = 0xfee00000;
+    *data = (uint32_t)irq;
+    return 0;
 }
 
 static int rdpcib_release_msi(device_t pcib, device_t dev, int count, int *irqs)
 {
     (void)pcib; (void)dev; (void)count; (void)irqs;
-    return ENXIO;
+    return 0;
 }
 
 static int rdpcib_release_msix(device_t pcib, device_t dev, int irq)
@@ -161,6 +181,8 @@ static struct rman *rdpcib_get_rman(device_t dev, int type, u_int flags)
         return &sc->io;
     case PCI_RES_BUS:
         return &sc->busnum;
+    case SYS_RES_IRQ:
+        return &sc->irq;
     }
     return NULL;
 }
@@ -168,8 +190,8 @@ static struct rman *rdpcib_get_rman(device_t dev, int type, u_int flags)
 static struct resource *rdpcib_alloc_resource(device_t dev, device_t child, int type, int rid, rman_res_t start,
                                               rman_res_t end, rman_res_t count, u_int flags)
 {
-    if (type != SYS_RES_MEMORY && type != SYS_RES_IOPORT && type != PCI_RES_BUS)
-        return NULL;                    /* (no IRQs yet) */
+    if (type != SYS_RES_MEMORY && type != SYS_RES_IOPORT && type != PCI_RES_BUS && type != SYS_RES_IRQ)
+        return NULL;
     return bus_generic_rman_alloc_resource(dev, child, type, rid, start, end, count, flags);
 }
 
@@ -202,6 +224,62 @@ static int rdpcib_unmap_resource(device_t dev, device_t child, struct resource *
     return 0;
 }
 
+/* ---- the interrupt thread ---- */
+
+struct rdintr {
+    driver_filter_t *filter;
+    driver_intr_t *handler;
+    void *arg;
+    volatile int stop, stopped;
+    struct thread *td;
+};
+
+static void intr_thread(void *a)
+{
+    struct rdintr *ih = a;
+    while (!ih->stop) {
+        if (!hc_pci_irq_wait(100))
+            continue;
+        int r = ih->filter ? ih->filter(ih->arg) : FILTER_SCHEDULE_THREAD;
+        if ((r & FILTER_SCHEDULE_THREAD) && ih->handler)
+            ih->handler(ih->arg);
+        hc_pci_irq_done();
+    }
+    ih->stopped = 1;
+    wakeup(ih);
+    kthread_exit();
+}
+
+static int rdpcib_setup_intr(device_t dev, device_t child, struct resource *irq, int flags, driver_filter_t *filter,
+                             driver_intr_t *intr, void *arg, void **cookiep)
+{
+    (void)dev; (void)irq; (void)flags;
+    if (!hc_pci_irq())
+        return ENXIO;
+    struct rdintr *ih = malloc(sizeof *ih, M_DEVBUF, M_WAITOK | M_ZERO);
+    ih->filter = filter;
+    ih->handler = intr;
+    ih->arg = arg;
+    int e = kthread_add(intr_thread, ih, NULL, &ih->td, 0, 0, "irq%d: %s", RDPCIB_IRQ, device_get_nameunit(child));
+    if (e) {
+        free(ih, M_DEVBUF);
+        return e;
+    }
+    *cookiep = ih;
+    return 0;
+}
+
+static int rdpcib_teardown_intr(device_t dev, device_t child, struct resource *irq, void *cookie)
+{
+    (void)dev; (void)child; (void)irq;
+    struct rdintr *ih = cookie;
+    ih->stop = 1;
+    while (!ih->stopped)
+        tsleep(ih, 0, "irqstop", hz / 10);
+    free(ih, M_DEVBUF);
+    return 0;
+}
+
 static bus_dma_tag_t rdpcib_get_dma_tag(device_t dev, device_t child)
 {
     (void)dev; (void)child;
@@ -224,6 +302,8 @@ static device_method_t rdpcib_methods[] = {
     DEVMETHOD(bus_map_resource, rdpcib_map_resource),
     DEVMETHOD(bus_unmap_resource, rdpcib_unmap_resource),
     DEVMETHOD(bus_get_dma_tag, rdpcib_get_dma_tag),
+    DEVMETHOD(bus_setup_intr, rdpcib_setup_intr),
+    DEVMETHOD(bus_teardown_intr, rdpcib_teardown_intr),
 
     DEVMETHOD(pcib_maxslots, rdpcib_maxslots),
     DEVMETHOD(pcib_read_config, rdpcib_read_config),

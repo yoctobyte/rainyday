@@ -2,12 +2,14 @@
    malloc(9) (renamed bsd_malloc and the like in build/kernel.a: the
    kernel side's malloc takes a type and flags), uma zones (a size and
    the constructors; no caching), contigmalloc and kmem_alloc_contig
-   (aligned; physical contiguity is the device gate's business, for DMA
-   memory, not these). M_WAITOK never fails: no memory is the end. */
+   (the device's DMA memory once it is open, kern/vm.c's bsd_dma_mem:
+   contiguous for it, below the caller's limit). M_WAITOK never fails: no memory is the end. */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 #include <vm/vm.h>
 #include <vm/uma.h>
 #include <vm/vm_extern.h>
@@ -18,6 +20,56 @@
 
 MALLOC_DEFINE(M_DEVBUF, "devbuf", "device driver memory");
 MALLOC_DEFINE(M_TEMP, "temp", "misc. temporary data buffers");
+
+/* contigmalloc's blocks, by address: FreeBSD's free() takes them too
+   (LinuxKPI's kmalloc of more than a page is a contigmalloc; its kfree
+   is a free()), and the DMA memory's allocator needs their size back */
+struct contig {
+    struct contig *next;
+    void *va;
+    size_t len;
+};
+#define NCONTIG 256
+static struct contig *contigs[NCONTIG];
+static struct mtx contig_lock;
+MTX_SYSINIT(contig_lock, &contig_lock, "contigmalloc", MTX_SPIN);
+
+static unsigned contig_hash(const void *va) { return (unsigned)(((uintptr_t)va >> 12) % NCONTIG); }
+
+static void contig_add(void *va, size_t len)
+{
+    struct contig *c = hc_malloc(sizeof *c);
+    if (!c)
+        panic("contigmalloc: no memory for its record");
+    c->va = va, c->len = len;
+    mtx_lock_spin(&contig_lock);
+    c->next = contigs[contig_hash(va)];
+    contigs[contig_hash(va)] = c;
+    mtx_unlock_spin(&contig_lock);
+}
+
+/* va's block's size if contigmalloc's (removed when take), else 0 */
+static size_t contig_find(const void *va, int take)
+{
+    size_t len = 0;
+    if (!va)
+        return 0;
+    mtx_lock_spin(&contig_lock);
+    for (struct contig **pp = &contigs[contig_hash(va)]; *pp; pp = &(*pp)->next)
+        if ((*pp)->va == va) {
+            struct contig *c = *pp;
+            len = c->len;
+            if (take) {
+                *pp = c->next;
+                mtx_unlock_spin(&contig_lock);
+                hc_free(c);
+                return len;
+            }
+            break;
+        }
+    mtx_unlock_spin(&contig_lock);
+    return len;
+}
 
 static void *got(void *p, int flags, size_t n)
 {
@@ -56,20 +108,37 @@ void *mallocarray(size_t nmemb, size_t size, struct malloc_type *type, int flags
 void free(void *addr, struct malloc_type *type)
 {
     (void)type;
-    hc_free(addr);
+    size_t len = contig_find(addr, 1);
+    if (len)
+        bsd_dma_mem_free(addr, len);
+    else
+        hc_free(addr);
 }
 
 void zfree(void *addr, struct malloc_type *type)
 {
     if (addr)
-        memset(addr, 0, hc_usable(addr));
+        memset(addr, 0, malloc_usable_size(addr));
     free(addr, type);
 }
 
 void *realloc(void *addr, size_t size, struct malloc_type *type, int flags)
 {
     (void)type;
-    size_t old = hc_usable(addr);
+    size_t old = malloc_usable_size(addr);
+    if (contig_find(addr, 0)) {         /* (a contigmalloc block: moved to plain memory) */
+        void *n = hc_malloc(size ? size : 1);
+        if (n) {
+            memcpy(n, addr, MIN(old, size));
+            free(addr, type);
+        }
+        addr = NULL;
+        if (!n && (flags & M_WAITOK))
+            panic("realloc: no memory for %zu bytes", size);
+        if (n && (flags & M_ZERO) && size > old)
+            memset((char *)n + old, 0, size - old);
+        return n;
+    }
     void *p = hc_realloc(addr, size);
     if (!p && (flags & M_WAITOK))
         panic("realloc: no memory for %zu bytes", size);
@@ -86,7 +155,11 @@ void *reallocf(void *addr, size_t size, struct malloc_type *type, int flags)
     return p;
 }
 
-size_t malloc_usable_size(const void *addr) { return hc_usable(addr); }
+size_t malloc_usable_size(const void *addr)
+{
+    size_t len = contig_find(addr, 0);
+    return len ? len : hc_usable(addr);
+}
 size_t malloc_size(size_t size) { return size; }
 void malloc_init(void *data) { (void)data; }
 void malloc_uninit(void *data) { (void)data; }
@@ -122,8 +195,11 @@ char *strndup(const char *s, size_t max, struct malloc_type *type)
 void *contigmalloc(unsigned long size, struct malloc_type *type, int flags, vm_paddr_t low, vm_paddr_t high,
                    unsigned long alignment, vm_paddr_t boundary)
 {
-    (void)type; (void)low; (void)high; (void)boundary;
-    return got(hc_aligned(alignment > PAGE_SIZE ? alignment : PAGE_SIZE, size), flags, size);
+    (void)type; (void)low;
+    void *p = got(bsd_dma_mem(size, alignment, high, boundary), flags, size);
+    if (p)
+        contig_add(p, size);
+    return p;
 }
 
 void *contigmalloc_domainset(unsigned long size, struct malloc_type *type, struct domainset *ds, int flags,
@@ -133,7 +209,13 @@ void *contigmalloc_domainset(unsigned long size, struct malloc_type *type, struc
     return contigmalloc(size, type, flags, low, high, alignment, boundary);
 }
 
-void contigfree(void *addr, unsigned long size, struct malloc_type *type) { (void)size; free(addr, type); }
+void contigfree(void *addr, unsigned long size, struct malloc_type *type)
+{
+    (void)type;
+    if (addr && !contig_find(addr, 1))
+        panic("contigfree: %p is not contigmalloc's", addr);
+    bsd_dma_mem_free(addr, size);
+}
 
 void *kmem_alloc_contig(vm_size_t size, int flags, vm_paddr_t low, vm_paddr_t high, u_long alignment,
                         vm_paddr_t boundary, vm_memattr_t memattr)
@@ -142,7 +224,7 @@ void *kmem_alloc_contig(vm_size_t size, int flags, vm_paddr_t low, vm_paddr_t hi
     return contigmalloc(size, NULL, flags, low, high, alignment, boundary);
 }
 
-void kmem_free(void *addr, vm_size_t size) { (void)size; hc_free(addr); }
+void kmem_free(void *addr, vm_size_t size) { contigfree(addr, size, NULL); }
 
 /* ---- uma: a zone is its item size and the item hooks ---- */
 

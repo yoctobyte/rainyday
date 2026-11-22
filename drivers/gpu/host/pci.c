@@ -13,6 +13,71 @@
 
 static struct vfiodev *dev;
 static int loc[4];
+
+/* the ROM (the video BIOS): GPU_ROM=FILE, a dump of the card's (Linux:
+   echo 1 > /sys/bus/pci/devices/D/rom; cat it), since Rainyday's VFIO
+   offers none. Shown to the driver as a ROM BAR of ours (configuration
+   space 0x30, sized as hardware's) at an address only this process uses,
+   just below the firmware's flash (no BAR is there), mapped as the copy */
+static uint8_t *rom;
+static size_t romlen, romsz;            /* (romsz: the BAR's size, a power of two) */
+static uint32_t rombar;                 /* the register: address, enable bit */
+static uint64_t rompa;
+
+static void rom_load(void)
+{
+    const char *path = hc_getenv("GPU_ROM");
+    if (!path)
+        return;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "gpu: GPU_ROM %s: cannot open\n", path);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > (16 << 20)) {
+        fclose(f);
+        return;
+    }
+    for (romsz = 2048; romsz < (size_t)n || romsz < (128u << 10); romsz <<= 1)
+        ;
+    rom = calloc(1, romsz);
+    if (!rom || fread(rom, 1, (size_t)n, f) != (size_t)n) {
+        free(rom);
+        rom = 0;
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    romlen = (size_t)n;
+    rompa = 0xff000000u - romsz;
+    rombar = (uint32_t)rompa;            /* (decode off until the driver enables it) */
+    hc_devregion_add_mem(rompa, romsz, rom);
+}
+
+const void *hc_pci_rom(size_t *len)
+{
+    *len = romsz;
+    return rom;
+}
+
+/* configuration space 0x30-0x33 when there is a ROM of ours: 1, *v */
+static int rom_cfg(int reg, uint32_t *v, int width, int write)
+{
+    if (!rom || reg < 0x30 || reg + width > 0x34)
+        return 0;
+    int sh = (reg - 0x30) * 8;
+    uint32_t mask = (width == 4 ? 0xffffffffu : ((1u << (width * 8)) - 1)) << sh;
+    if (!write) {
+        *v = (rombar & mask) >> sh;
+        return 1;
+    }
+    uint32_t nv = (rombar & ~mask) | ((*v << sh) & mask);
+    rombar = (nv & ~(uint32_t)(romsz - 1) & 0xfffff800u) | (nv & 1);
+    return 1;
+}
 /* GPU_FAKE_PCI: tests on the host, no device. =1 an empty bus (the
    bridge); =bochs bochs-display's configuration space at 0:2.0 (IDs,
    class, two memory BARs that size as hardware's), its BARs unmapped (the
@@ -52,6 +117,7 @@ int hc_pci_open(const char **why)
 {
     if (dev || fake)
         return 1;
+    rom_load();
     const char *fk = hc_getenv("GPU_FAKE_PCI");
     if (fk) {
         fake = 1;
@@ -88,6 +154,9 @@ void hc_pci_loc(int *domain, int *bus, int *slot, int *func)
 
 unsigned hc_pci_cfg_read(int reg, int width)
 {
+    uint32_t rv;
+    if (rom_cfg(reg, &rv, width, 0))
+        return rv;
     if (dev)
         return vfiodev_cfg_read(dev, reg, width);
     if (reg < 0 || reg + width > (int)sizeof fcfg)
@@ -98,6 +167,9 @@ unsigned hc_pci_cfg_read(int reg, int width)
 
 void hc_pci_cfg_write(int reg, unsigned v, int width)
 {
+    uint32_t wv = v;
+    if (rom_cfg(reg, &wv, width, 1))
+        return;
     if (dev) {
         vfiodev_cfg_write(dev, reg, v, width);
         return;
@@ -123,3 +195,89 @@ void hc_pci_cfg_write(int reg, unsigned v, int width)
     }
 }
 const char *hc_pci_name(void) { return dev ? vfiodev_name(dev) : "none"; }
+
+/* ---- DMA memory: the device's to reach (the gate's: vfiodev's chunks,
+   real bus addresses; without an IOMMU those are physical). The kernel
+   side's pages come from here once the device is open, and bus_dma maps
+   only this: any other address is refused, never passed to the device. A
+   fake device (GPU_FAKE_PCI) gets aligned memory whose "bus address" is
+   its own address: nothing DMAs to it. ---- */
+
+void *hc_dma_alloc(size_t len, size_t align, size_t boundary, unsigned long long *bus)
+{
+    uint64_t b = 0;
+    void *va = 0;
+    if (dev)
+        va = vfiodev_dma_alloc(dev, len, align < 4096 ? 4096 : align, boundary, &b);
+    else if (fake && (va = hc_aligned(align < 4096 ? 4096 : align, len))) {
+        memset(va, 0, len);
+        b = (uintptr_t)va;
+    }
+    if (va && bus)
+        *bus = b;
+    return va;
+}
+
+/* va's DMA memory (hc_dma_alloc's): 1, freed; 0, not DMA memory */
+int hc_dma_free(void *va, size_t len)
+{
+    if (dev) {
+        if (!vfiodev_dma_bus(dev, va))
+            return 0;
+        vfiodev_dma_free(dev, va, len);
+        return 1;
+    }
+    return 0;                           /* (fake: plain memory, the caller frees it) */
+}
+
+/* the bus address of [va, va+len) if it is DMA memory, contiguous for the
+   device; 0 if not */
+unsigned long long hc_dma_bus(const void *va, size_t len)
+{
+    if (!len)
+        return 0;
+    if (!dev)
+        return fake ? (uintptr_t)va : 0;
+    uint64_t b = vfiodev_dma_bus(dev, va), e = vfiodev_dma_bus(dev, (const char *)va + len - 1);
+    return b && e == b + len - 1 ? b : 0;
+}
+
+int hc_dma_ready(void) { return dev || fake; }
+
+/* ---- the interrupt: the one vector the gate gives (vfiodev_irq_single:
+   MSI, else the INTx pin), an eventfd ---- */
+
+#include <poll.h>
+#include <unistd.h>
+
+static int irqfd = -2;                  /* (-2: not asked yet; -1: none) */
+
+/* 1 if the device has an interrupt for us (set up on first ask) */
+int hc_pci_irq(void)
+{
+    if (irqfd == -2) {
+        irqfd = -1;
+        if (dev && vfiodev_irq_single(dev) >= 0)
+            irqfd = vfiodev_irq(dev, 0);
+    }
+    return irqfd >= 0;
+}
+
+/* wait up to ms for it: 1 it fired (consumed), 0 not (or no interrupt) */
+int hc_pci_irq_wait(int ms)
+{
+    if (irqfd < 0)
+        return 0;
+    struct pollfd p = { .fd = irqfd, .events = POLLIN };
+    if (poll(&p, 1, ms) != 1)
+        return 0;
+    uint64_t n;
+    return read(irqfd, &n, sizeof n) == (ssize_t)sizeof n;
+}
+
+/* handled: the pin unmasked again (MSI: nothing) */
+void hc_pci_irq_done(void)
+{
+    if (dev && irqfd >= 0)
+        vfiodev_irq_done(dev, 0);
+}

@@ -6,6 +6,7 @@
    bridge for a client's ioctl): none set, no user memory (EFAULT).
    Preloaded modules, hints, fail points, rendezvous: none. */
 #include <sys/param.h>
+#include <sys/firmware.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
@@ -236,10 +237,27 @@ int sysctl_handle_counter_u64(SYSCTL_HANDLER_ARGS)
 
 /* ---- modules, hints, fail points: none ---- */
 
+/* a "module" asked for is a firmware image (subr_firmware's loadimage:
+   the only caller): the host's file of that name (GPU_FIRMWARE, default
+   /lib/firmware: "radeon/bonaire_mc.bin"), registered as firmware(9)
+   would have it from a module. The file stays loaded. */
+static int fw_token;
+
 int linker_reference_module(const char *modname, struct mod_depend *verinfo, linker_file_t *result)
 {
-    (void)modname; (void)verinfo; (void)result;
-    return ENOENT;
+    (void)verinfo;
+    size_t len;
+    void *data = hc_firmware(modname, &len);
+    if (!data)
+        return ENOENT;
+    if (!firmware_register(modname, data, len, 0, NULL)) {
+        hc_free(data);
+        return ENOENT;
+    }
+    if (bootverbose)
+        printf("firmware: %s, %zu bytes, from the host\n", modname, len);
+    *result = (linker_file_t)&fw_token;
+    return 0;
 }
 int linker_release_module(const char *modname, struct mod_depend *verinfo, linker_file_t lf)
 {

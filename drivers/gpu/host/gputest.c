@@ -22,6 +22,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <signal.h>
+#include <execinfo.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 
@@ -32,6 +34,7 @@ int bsd_dev_open(const char *name, int fflags, void **fpp, int (*ua)(void *, voi
 int bsd_file_ioctl(void *fp, unsigned long cmd, void *data, int (*ua)(void *, void *, void *, size_t, int), void *uctx);
 void bsd_file_close(void *fp);
 int bsd_file_memfd(void *fp, unsigned long long offset, int *fd, size_t *len);
+int bsd_file_vmap(void *fp, unsigned long long offset, void **va, size_t *len);
 
 #define B_FREAD 0x0001
 #define B_FWRITE 0x0002
@@ -92,9 +95,23 @@ static void show(void *arg, const char *name)
         snprintf(card, 64, "%s", name);
 }
 
+/* a crash: where (addresses; addr2line -e gputest resolves them) */
+static void crashed(int sig)
+{
+    void *pc[48];
+    int n = backtrace(pc, 48);
+    dprintf(2, "gpu: signal %d, backtrace:\n", sig);
+    for (int i = 0; i < n; i++)
+        dprintf(2, "gpu:   %p\n", pc[i]);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
+    signal(SIGABRT, crashed);
+    signal(SIGSEGV, crashed);
     bsd_init();
     const char *why = "?";
     int e = bsd_pci_attach(&why);
@@ -144,10 +161,23 @@ int main(void)
     printf("gpu: %u crtcs, %u connectors, %u encoders, max %ux%u\n", res.count_crtcs, res.count_connectors,
            res.count_encoders, res.max_width, res.max_height);
 
+    /* the first connector with a monitor on it (a card has several) */
     struct drm_mode_modeinfo modes[64];
-    struct drm_mode_get_connector c = { .connector_id = conns[0] };
-    if ((e = xioctl(fp, DRM_IOCTL_MODE_GETCONNECTOR, &c))) {
-        FAIL("GETCONNECTOR: %d", e);
+    struct drm_mode_get_connector c;
+    unsigned ci;
+    for (ci = 0; ci < res.count_connectors; ci++) {
+        c = (struct drm_mode_get_connector){ .connector_id = conns[ci] };
+        if ((e = xioctl(fp, DRM_IOCTL_MODE_GETCONNECTOR, &c))) {
+            FAIL("GETCONNECTOR %u: %d", conns[ci], e);
+            return 1;
+        }
+        printf("gpu: connector %u: type %u, %s, %u modes\n", c.connector_id, c.connector_type,
+               c.connection == 1 ? "connected" : c.connection == 2 ? "disconnected" : "unknown", c.count_modes);
+        if (c.connection == 1 && c.count_modes)
+            break;
+    }
+    if (ci == res.count_connectors) {
+        FAIL("no connector with a monitor");
         return 1;
     }
     if (c.count_modes > 64)
@@ -186,14 +216,29 @@ int main(void)
     }
     int mfd;
     size_t mlen;
-    if ((e = bsd_file_memfd(fp, md.offset, &mfd, &mlen)) || mlen < (size_t)cd.pitch * h) {
-        FAIL("memfd for offset %llx: %d", (unsigned long long)md.offset, e);
-        return 1;
+    uint8_t *px;
+    int mapped = 0;                     /* (1: our own mmap of a memfd, to undo) */
+    if ((e = bsd_file_memfd(fp, md.offset, &mfd, &mlen)) == 0) {
+        /* the client's mapping: its own of the same memfd */
+        px = mmap(0, mlen, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+        if (px == MAP_FAILED) {
+            FAIL("mmap the memfd: %d", errno);
+            return 1;
+        }
+        mapped = 1;
+        printf("gpu: buffer mapped from its memfd\n");
+    } else {
+        /* a driver's own object (radeon's, in VRAM): its kernel-side mapping */
+        void *va;
+        if ((e = bsd_file_vmap(fp, md.offset, &va, &mlen))) {
+            FAIL("no mapping for offset %llx: %d", (unsigned long long)md.offset, e);
+            return 1;
+        }
+        px = va;
+        printf("gpu: buffer mapped by the driver (its vmap)\n");
     }
-    /* the client's mapping: its own of the same memfd */
-    uint8_t *px = mmap(0, mlen, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
-    if (px == MAP_FAILED) {
-        FAIL("mmap the memfd: %d", errno);
+    if (mlen < (size_t)cd.pitch * h) {
+        FAIL("buffer %zu bytes, %zu needed", mlen, (size_t)cd.pitch * h);
         return 1;
     }
     /* four bars: red, green, blue, white (XRGB8888) */
@@ -223,7 +268,8 @@ int main(void)
     sleep(hold ? (unsigned)atoi(hold) : 6);
 
     struct drm_mode_destroy_dumb dd = { .handle = cd.handle };
-    munmap(px, mlen);
+    if (mapped)
+        munmap(px, mlen);
     xioctl(fp, DRM_IOCTL_MODE_RMFB, &fb.fb_id);
     if ((e = xioctl(fp, DRM_IOCTL_MODE_DESTROY_DUMB, &dd)))
         FAIL("DESTROY_DUMB: %d", e);

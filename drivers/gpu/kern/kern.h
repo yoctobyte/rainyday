@@ -30,6 +30,10 @@ void bsd_lockwake(volatile uintptr_t *w);
 /* ---- the bridge's entry (kern/file.c): errnos are FreeBSD's; ua and
    uctx: the client's memory for copyin/copyout during the call ---- */
 struct file;
+/* memory the device can reach (kern/vm.c): DMA memory once the device is
+   open, plain before; freed by bsd_dma_mem_free */
+void *bsd_dma_mem(size_t len, size_t align, vm_paddr_t high, vm_paddr_t boundary);
+void bsd_dma_mem_free(void *va, size_t len);
 typedef int (*bsd_ua_t)(void *uctx, void *uaddr, void *kaddr, size_t len, int out);
 void bsd_init(void);
 void bsd_fini(void);

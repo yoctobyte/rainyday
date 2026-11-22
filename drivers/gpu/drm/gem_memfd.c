@@ -141,3 +141,31 @@ int rainyday_gem_memfd(struct drm_file *file, struct drm_device *dev, unsigned l
     drm_vma_offset_unlock_lookup(dev->vma_offset_manager);
     return ret;
 }
+
+/* any object (a driver's own: radeon's TTM objects in VRAM or GTT) behind
+   an mmap offset, mapped for this process (the object's vmap: VRAM through
+   the BAR, write-combining): 0 and *va, *len, or -errno. For a client in
+   this process (host/gputest.c); one in another needs the bridge to map
+   the memory there. The mapping stays while the object lives. */
+int rainyday_gem_vmap(struct drm_file *file, struct drm_device *dev, unsigned long long offset, void **va, size_t *len)
+{
+    struct drm_vma_offset_node *node;
+    struct drm_gem_object *obj = NULL;
+    drm_vma_offset_lock_lookup(dev->vma_offset_manager);
+    node = drm_vma_offset_exact_lookup_locked(dev->vma_offset_manager, offset >> PAGE_SHIFT, 1);
+    if (node && drm_vma_node_is_allowed(node, file)) {
+        obj = container_of(node, struct drm_gem_object, vma_node);
+        drm_gem_object_get(obj);
+    }
+    drm_vma_offset_unlock_lookup(dev->vma_offset_manager);
+    if (!obj)
+        return node ? -EACCES : -EINVAL;
+    struct iosys_map map;
+    int ret = drm_gem_vmap_unlocked(obj, &map);
+    if (!ret) {
+        *va = map.is_iomem ? (void *)map.vaddr_iomem : map.vaddr;
+        *len = obj->size;
+    }
+    drm_gem_object_put(obj);
+    return ret;
+}

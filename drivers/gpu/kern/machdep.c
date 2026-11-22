@@ -23,6 +23,9 @@
 #include <vm/vm_pager.h>
 #include <compat/x86bios/x86bios.h>
 #include <linux/fb.h>
+#include <linux/debugfs.h>
+#include <linux/err.h>
+#include <sys/power.h>
 #include "../host/hc.h"
 #include "kern.h"
 
@@ -39,7 +42,17 @@ int vm_guest;
 u_int first_msi_irq, num_msi_irqs;
 struct cdevsw pcicdev = { .d_version = D_VERSION, .d_name = "pci" };
 caddr_t preload_search_by_type(const char *type) { (void)type; return NULL; }
-void *pmap_mapbios(vm_paddr_t pa, vm_size_t size) { (void)pa; (void)size; return NULL; }
+/* the legacy shadow of the boot display's video BIOS (0xC0000, as vgapci
+   asks for it): the host's copy of the ROM if it has one (GPU_ROM; after
+   a UEFI boot there is no shadow), else none */
+void *pmap_mapbios(vm_paddr_t pa, vm_size_t size)
+{
+    size_t len;
+    const void *rom = hc_pci_rom(&len);
+    if (pa != 0xC0000 || !rom || size > len)
+        return NULL;
+    return (void *)(uintptr_t)rom;
+}
 
 /* real mode: none */
 void x86bios_init_regs(struct x86regs *regs) { memset(regs, 0, sizeof *regs); }
@@ -64,6 +77,42 @@ int linux_register_framebuffer(struct linux_fb_info *fb_info) { (void)fb_info; r
 int linux_unregister_framebuffer(struct linux_fb_info *fb_info) { (void)fb_info; return 0; }
 void vt_freeze_main_vd(unsigned long base, unsigned long size) { (void)base; (void)size; }
 void vt_unfreeze_main_vd(void) {}
+
+/* the fbdev console's drawing (the cfb_* and fb_io ops a driver's fbdev
+   names): no console draws here, so nothing to draw; reads and writes of
+   /dev/fb are not offered */
+void cfb_fillrect(struct linux_fb_info *info, const struct fb_fillrect *rect) { (void)info; (void)rect; }
+void cfb_copyarea(struct linux_fb_info *info, const struct fb_copyarea *area) { (void)info; (void)area; }
+void cfb_imageblit(struct linux_fb_info *info, const struct fb_image *image) { (void)info; (void)image; }
+ssize_t fb_io_read(struct linux_fb_info *info, char *buf, size_t count, loff_t *ppos)
+{
+    (void)info; (void)buf; (void)count; (void)ppos;
+    return -ENODEV;
+}
+ssize_t fb_io_write(struct linux_fb_info *info, const char *buf, size_t count, loff_t *ppos)
+{
+    (void)info; (void)buf; (void)count; (void)ppos;
+    return -ENODEV;
+}
+
+/* the machine: booted by UEFI (Rainyday's PCs are; it only steers where a
+   driver looks for firmware tables, which are not here either way); full
+   power, no profile switching */
+bool efi_boot = true;
+int power_profile_get_state(void) { return POWER_PROFILE_PERFORMANCE; }
+
+/* debugfs: none (Linux's answer without it: an error pointer, which every
+   caller ignores) */
+struct dentry *debugfs_create_dir(const char *name, struct dentry *parent)
+{
+    (void)name; (void)parent;
+    return ERR_PTR(-ENODEV);
+}
+void debugfs_remove(struct dentry *dentry) { (void)dentry; }
+void debugfs_create_atomic_t(const char *name, umode_t mode, struct dentry *parent, atomic_t *value)
+{
+    (void)name; (void)mode; (void)parent; (void)value;
+}
 
 /* VM objects and their pagers: not here */
 vm_object_t cdev_pager_allocate(void *handle, enum obj_type tp, const struct cdev_pager_ops *ops, vm_ooffset_t size,

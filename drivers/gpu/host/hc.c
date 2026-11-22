@@ -121,17 +121,28 @@ const char *hc_getenv(const char *name) { return getenv(name); }
 
 #include <sys/mman.h>
 
-struct devregion { unsigned long long pa, len; int fd; long long off, wcoff; };
+struct devregion { unsigned long long pa, len; int fd; long long off, wcoff; void *mem; };
 static struct devregion regions[32];
 static int nregions;
 static pthread_mutex_t rlock = PTHREAD_MUTEX_INITIALIZER;
+
+/* a region that is memory of ours (a ROM's copy): mapped as itself, read-only by convention */
+int hc_devregion_add_mem(unsigned long long pa, unsigned long long len, void *mem)
+{
+    pthread_mutex_lock(&rlock);
+    int ok = nregions < 32;
+    if (ok)
+        regions[nregions++] = (struct devregion){ pa, len, -1, 0, -1, mem };
+    pthread_mutex_unlock(&rlock);
+    return ok ? 0 : -1;
+}
 
 int hc_devregion_add(unsigned long long pa, unsigned long long len, int fd, long long off, long long wcoff)
 {
     pthread_mutex_lock(&rlock);
     int ok = nregions < 32;
     if (ok)
-        regions[nregions++] = (struct devregion){ pa, len, fd, off, wcoff };
+        regions[nregions++] = (struct devregion){ pa, len, fd, off, wcoff, 0 };
     pthread_mutex_unlock(&rlock);
     return ok ? 0 : -1;
 }
@@ -153,6 +164,8 @@ void *hc_mapdev(unsigned long long pa, size_t len, int wc)
             fprintf(stderr, "hc_mapdev: %#llx+%#zx: in no device region (%d)\n", pa, len, nregions);
         return 0;
     }
+    if (r.mem)
+        return (char *)r.mem + (pa - r.pa);
     long long base = (wc && r.wcoff >= 0) ? r.wcoff : r.off;
     void *va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, base + (long long)(pa - r.pa));
     if (va == MAP_FAILED && base != r.off)     /* (no write-combining alias: Linux's VFIO) */
@@ -163,7 +176,18 @@ void *hc_mapdev(unsigned long long pa, size_t len, int wc)
     return va == MAP_FAILED ? 0 : va;
 }
 
-void hc_unmapdev(void *va, size_t len) { munmap(va, len); }
+void hc_unmapdev(void *va, size_t len)
+{
+    pthread_mutex_lock(&rlock);
+    for (int i = 0; i < nregions; i++)
+        if (regions[i].mem && (char *)va >= (char *)regions[i].mem &&
+            (char *)va < (char *)regions[i].mem + regions[i].len) {
+            pthread_mutex_unlock(&rlock);
+            return;                     /* (a copy: stays) */
+        }
+    pthread_mutex_unlock(&rlock);
+    munmap(va, len);
+}
 
 /* ---- memfds: GEM buffer objects' memory (shared with clients by fd) ---- */
 
@@ -191,4 +215,32 @@ void hc_memfd_free(int fd, void *va, size_t len)
         munmap(va, len);
     if (fd >= 0)
         close(fd);
+}
+
+/* ---- firmware images: files under GPU_FIRMWARE (default /lib/firmware) ---- */
+
+void *hc_firmware(const char *name, size_t *len)
+{
+    const char *dir = getenv("GPU_FIRMWARE");
+    char path[512];
+    if (!name[0] || strstr(name, ".."))
+        return 0;
+    snprintf(path, sizeof path, "%s/%s", dir ? dir : "/lib/firmware", name);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    void *data = 0;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long n = ftell(f);
+        if (n > 0 && n <= (64 << 20) && fseek(f, 0, SEEK_SET) == 0 && (data = malloc((size_t)n))) {
+            if (fread(data, 1, (size_t)n, f) == (size_t)n)
+                *len = (size_t)n;
+            else {
+                free(data);
+                data = 0;
+            }
+        }
+    }
+    fclose(f);
+    return data;
 }

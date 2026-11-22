@@ -620,6 +620,16 @@ int screen_active(void)
     return mode != OFF;
 }
 
+void screen_gated(uint64_t pa, uint64_t len)
+{
+    if (mode != PIXELS || !boot.fb_addr || boot.fb_addr < pa || boot.fb_addr >= pa + len)
+        return;
+    mode = OFF;                         /* (nothing draws once mode is OFF: on_screen's callers check it) */
+    fb = 0;
+    kprintf("rainyday: screen: its memory went to the device gate (%#lx): the console is the serial line's now\n",
+            (unsigned long)boot.fb_addr);
+}
+
 /* KDSETMODE on console n: KD_GRAPHICS (1) leaves the screen to a program
    while it shows n; KD_TEXT (0) takes it back and draws the text again */
 void screen_set_graphics(int n, int on)
