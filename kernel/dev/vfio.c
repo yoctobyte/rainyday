@@ -50,6 +50,7 @@
    fork leave the device the process's page (0056). */
 #include <stdint.h>
 #include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
+#include <rainyday/vfio_wc.h>
 #include "vfio.h"
 #include "../acpi/acpi.h"
 #include "pci.h"
@@ -84,6 +85,7 @@
 #define IRQ_MSIX VFIO_PCI_MSIX_IRQ_INDEX
 #define NIRQS    VFIO_PCI_NUM_IRQS
 #define SHIFT 40                        /* VFIO_PCI_OFFSET_SHIFT */
+#define PCI_BAR_PREFETCH 8              /* a memory BAR's prefetchable bit */
 
 struct gate;
 
@@ -981,32 +983,53 @@ long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write
     return r;
 }
 
-long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
+/* a mappable region offset: its BAR's address, and whether write-combining
+   (Rainyday's WC alias of a prefetchable BAR, include/uapi/rainyday/
+   vfio_wc.h); 0: not mappable */
+static uint64_t bar_region(struct gate *g, uint64_t off, uint64_t len, int *wc)
 {
-    struct gate *g = f->priv;
     int i = (int)(off >> SHIFT);
     uint64_t o = off & ((1ULL << SHIFT) - 1);
-    if (!bar_index(g, i) || !g->bar_mmap[i] || (o & (PAGE_SIZE - 1)))
-        return -EINVAL;
-    if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o)
-        return -EINVAL;
-    return uvm_map_device(current, len, prot, g->bar_pa[i] + o, 0);   /* (registers: uncached) */
-}
-
-/* a region offset's physical address, as vfio_dev_mmap would map it
-   (dev/dri.c: a server's VRAM handed to its clients); 0: not mappable */
-uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len)
-{
-    if (f->kind != FILE_VFIO_DEV)
-        return 0;
-    struct gate *g = f->priv;
-    int i = (int)(off >> SHIFT);
-    uint64_t o = off & ((1ULL << SHIFT) - 1);
+    *wc = 0;
+    if (i >= RAINYDAY_VFIO_WC_INDEX(0) && i <= RAINYDAY_VFIO_WC_INDEX(5)) {
+        i -= RAINYDAY_VFIO_WC_INDEX(0);
+        if (!bar_index(g, i) || !(g->vbar_flags[i] & PCI_BAR_PREFETCH))
+            return 0;                   /* (registers: never write-combining) */
+        *wc = 1;
+    }
     if (!bar_index(g, i) || !g->bar_mmap[i] || (o & (PAGE_SIZE - 1)))
         return 0;
     if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o)
         return 0;
     return g->bar_pa[i] + o;
+}
+
+/* the PCI function a gated device's descriptor is (dev/dri.c: the card a
+   server drives, for sysfs); -1: not one */
+int vfio_dev_pci(struct file *f, struct pci_dev *out)
+{
+    if (f->kind != FILE_VFIO_DEV)
+        return -1;
+    *out = ((struct gate *)f->priv)->pci;
+    return 0;
+}
+
+long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
+{
+    int wc;
+    uint64_t pa = bar_region(f->priv, off, len, &wc);
+    if (!pa)
+        return -EINVAL;
+    return uvm_map_device(current, len, prot, pa, wc);   /* (uncached but for a WC alias) */
+}
+
+/* a region offset's physical address, as vfio_dev_mmap would map it
+   (dev/dri.c: a server's VRAM handed to its clients); 0: not mappable */
+uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len, int *wc)
+{
+    if (f->kind != FILE_VFIO_DEV)
+        return 0;
+    return bar_region(f->priv, off, len, wc);
 }
 
 long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)

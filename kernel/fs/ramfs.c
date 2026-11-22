@@ -654,23 +654,36 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
     return (long)n;
 }
 
+/* the pages from keep on let go: RAM ones freed (a pinned file's, another
+   process's memory: unpinned), read-only memory's left */
+static void drop_pages(struct inode *ip, uint64_t keep)
+{
+    for (uint64_t i = keep; i < ip->npages; i++) {
+        uint64_t pa = ip->pages[i];
+        if (pa && frame_is_ram(pa)) {
+            if (ip->pinned)
+                frame_unpin(pa);
+            else
+                frame_free(pa);
+        }
+        ip->pages[i] = 0;
+    }
+    if (keep < ip->npages)
+        ip->npages = keep;
+}
+
 int fs_truncate(struct inode *ip, uint64_t size)
 {
     if (ip->ops)
         return ip->ops->truncate(ip, size);
     if (((ip->seals & F_SEAL_SHRINK) && size < ip->size) || ((ip->seals & F_SEAL_GROW) && size > ip->size))
         return -EPERM;
+    if (ip->pinned && size != ip->size)
+        return -EPERM;                  /* (its size is the memory it was made of) */
     if (unrom(ip) < 0)
         return -ENOMEM;
     uint64_t keep = PAGE_ROUND_UP(size) / PAGE_SIZE;
-    for (uint64_t i = keep; i < ip->npages; i++) {
-        if (ip->pages[i]) {
-            frame_free(ip->pages[i]);
-            ip->pages[i] = 0;
-        }
-    }
-    if (keep < ip->npages)
-        ip->npages = keep;
+    drop_pages(ip, keep);
     /* zero the tail of the last kept page, so a later extension reads zeros */
     if (size % PAGE_SIZE && keep && keep <= ip->npages && ip->pages[keep - 1])
         memset((char *)P2V(ip->pages[keep - 1]) + size % PAGE_SIZE, 0,
@@ -688,6 +701,8 @@ int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
         return ip->ops->punch ? ip->ops->punch(ip, off, len, zero_range) : -EOPNOTSUPP;
     if (zero_range)
         return -EOPNOTSUPP;
+    if (ip->pinned)
+        return -EPERM;                  /* (another process's memory: not this file's to free) */
     if (off >= ip->size)
         return 0;
     if (unrom(ip) < 0)
@@ -1166,8 +1181,10 @@ int fs_path_under(struct path p, struct path top)
    filesystem's has given its blocks and cached pages back already. */
 void fs_inode_free(struct inode *ip)
 {
+    /* (not fs_truncate: a memfd sealed against shrinking would keep its
+       pages for good, and read-only memory would be copied to be freed) */
     if (!ip->ops)
-        fs_truncate(ip, 0);
+        drop_pages(ip, 0);
     kfree(ip->pages);
     kfree(ip->fsdata);
     kfree(ip->link);

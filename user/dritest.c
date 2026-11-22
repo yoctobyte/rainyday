@@ -21,7 +21,12 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
+#include <linux/netlink.h>
 #include <unistd.h>
 #include <rainyday/drihost.h>
 
@@ -57,11 +62,36 @@ static int put(int h, uint64_t id, char *to, size_t len, const char *s)
     return ioctl(h, DRIHOST_ACCESS, &a);
 }
 
+/* the next hotplug event: its header and two of its strings */
+static void uevent_expect(int ev, const char *head, const char *a, const char *b)
+{
+    char m[1024], ctl[64];
+    struct iovec io = { m, sizeof m - 1 };
+    struct msghdr mh = { .msg_iov = &io, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl };
+    struct pollfd pf = { ev, POLLIN, 0 };
+    poll(&pf, 1, 2000);
+    ssize_t n = recvmsg(ev, &mh, 0);
+    if (n <= 0) {
+        CHECK(0, "no uevent (wanted %s): %s", head, strerror(errno));
+        return;
+    }
+    m[n] = 0;
+    int ha = 0, hb = 0;
+    for (char *p = m + strlen(m) + 1; p < m + n; p += strlen(p) + 1) {
+        ha |= !strcmp(p, a);
+        hb |= !strcmp(p, b);
+    }
+    struct cmsghdr *c = CMSG_FIRSTHDR(&mh);
+    struct ucred *cr = c && c->cmsg_type == SCM_CREDENTIALS ? (struct ucred *)CMSG_DATA(c) : 0;
+    CHECK(!strcmp(m, head) && ha && hb && m[n - 1] == 0, "uevent [%s], wanted [%s] with %s, %s", m, head, a, b);
+    CHECK(cr && cr->pid == 0 && cr->uid == 0, "uevent %s without the kernel's credentials", head);
+}
+
 /* serves until its client says goodbye (a release); 0 on a clean run */
 static int serve(int ready_fd)
 {
     int h = open("/dev/dri-host", O_RDWR);
-    if (h < 0 || ioctl(h, DRIHOST_REGISTER, 0) < 0) {
+    if (h < 0 || ioctl(h, DRIHOST_REGISTER, 0) < 0 || ioctl(h, DRIHOST_HOTPLUG, 0) < 0) {
         printf("dritest: FAIL: server: %s\n", strerror(errno));
         return 1;
     }
@@ -120,7 +150,7 @@ static int serve(int ready_fd)
             }
             break;
         case DRIHOST_MMAP: {
-            struct drihost_map m = { DRIHOST_MAP_FILE, mfd, 0, 0, 0 };
+            struct drihost_map m = { DRIHOST_MAP_FILE, mfd, 0, { 0, 0 } };
             if (q.offset != BUFOFF)
                 m.fd = 999;             /* a descriptor it does not have: refused */
             reply(h, q.id, 0, &m, sizeof m);
@@ -148,7 +178,17 @@ static void onalarm(int sig)
 
 int main(void)
 {
+    mkdir("/sys", 0755);                /* (the units' busybox has no mount: done here) */
+    if (access("/sys/class", F_OK) < 0)
+        mount("sysfs", "/sys", "sysfs", 0, 0);
     int p[2];
+    /* hotplug events, as udevd hears them: group 1, with the sender's
+       credentials (the kernel: pid 0, uid 0) */
+    int ev = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+    struct sockaddr_nl snl = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+    int one = 1;
+    CHECK(ev >= 0 && bind(ev, (struct sockaddr *)&snl, sizeof snl) == 0 &&
+          setsockopt(ev, SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0, "a uevent socket: %s", strerror(errno));
     if (pipe(p) < 0)
         return 1;
     pid_t s = fork();
@@ -163,6 +203,19 @@ int main(void)
     CHECK(fd >= 0, "open card0: %s", strerror(errno));
     int rfd = open("/dev/dri/renderD128", O_RDWR);
     CHECK(rfd >= 0, "open renderD128: %s", strerror(errno));
+
+    uevent_expect(ev, "add@/devices/virtual/drm/card0", "MINOR=0", "DEVNAME=dri/card0");
+    uevent_expect(ev, "add@/devices/virtual/drm/renderD128", "MINOR=128", "DEVTYPE=drm_minor");
+    uevent_expect(ev, "change@/devices/virtual/drm/card0", "HOTPLUG=1", "ACTION=change");
+    char ue[256] = "";
+    int uf = open("/sys/class/drm/card0/uevent", O_RDONLY);
+    CHECK(uf >= 0 && read(uf, ue, sizeof ue - 1) > 0 && strstr(ue, "DEVNAME=dri/card0") && strstr(ue, "DEVTYPE=drm_minor"),
+          "sysfs: card0's uevent [%s]", ue);
+    close(uf);
+    char dv[32] = "";
+    uf = open("/sys/dev/char/226:128/dev", O_RDONLY);
+    CHECK(uf >= 0 && read(uf, dv, sizeof dv - 1) > 0 && !strcmp(dv, "226:128\n"), "sysfs: dev/char/226:128 [%s]", dv);
+    close(uf);
 
     char name[16] = "", date[16] = "", desc[32] = "";
     struct drm_version v = { 0, 0, 0, sizeof name - 1, name, sizeof date - 1, date, sizeof desc - 1, desc };
@@ -187,8 +240,8 @@ int main(void)
     CHECK(ioctl(fd, 0x6401, 0) == 0, "raising an event");
     pf.revents = 0;
     CHECK(poll(&pf, 1, 1000) == 1 && (pf.revents & POLLIN), "poll: no POLLIN after DRIHOST_READY (%x)", pf.revents);
-    char ev[16] = "";
-    CHECK(read(fd, ev, sizeof ev) == 5 && !memcmp(ev, "EVENT", 5), "the event read");
+    char evb[16] = "";
+    CHECK(read(fd, evb, sizeof evb) == 5 && !memcmp(evb, "EVENT", 5), "the event read");
     CHECK(ioctl(fd, 0x6402, 0) == -1 && errno == EINVAL, "an ioctl the server refuses");
 
     /* a call given up (a signal) while the server holds it */
@@ -229,6 +282,24 @@ int main(void)
     CHECK(poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP), "poll once the server is gone (%x)", pf.revents);
     close(fd);
     CHECK(open("/dev/dri/card0", O_RDWR) == -1 && errno == ENXIO, "open with no server (%s)", strerror(errno));
+    /* the first server's add and remove, the second's add and remove */
+    for (int k = 0; k < 2; k++) {
+        uevent_expect(ev, "remove@/devices/virtual/drm/card0", "ACTION=remove", "SUBSYSTEM=drm");
+        uevent_expect(ev, "remove@/devices/virtual/drm/renderD128", "ACTION=remove", "MINOR=128");
+        if (!k) {
+            uevent_expect(ev, "add@/devices/virtual/drm/card0", "ACTION=add", "MAJOR=226");
+            uevent_expect(ev, "add@/devices/virtual/drm/renderD128", "ACTION=add", "MAJOR=226");
+            uevent_expect(ev, "change@/devices/virtual/drm/card0", "HOTPLUG=1", "SUBSYSTEM=drm");
+        }
+    }
+    char junk[16];
+    CHECK(recv(ev, junk, sizeof junk, 0) == -1 && errno == EAGAIN, "a uevent too many");
+    /* to the group, a process's own: root's alone (udevd's) */
+    struct sockaddr_nl to = { .nl_family = AF_NETLINK, .nl_groups = 2 };
+    CHECK(sendto(ev, "x", 1, 0, (struct sockaddr *)&to, sizeof to) == 1, "root's uevent to group 2: %s", strerror(errno));
+    close(ev);
+    CHECK(access("/sys/class/drm/card0", F_OK) == -1 && access("/sys/dev/char/226:0", F_OK) == -1 &&
+          access("/sys/devices/virtual/drm/renderD128", F_OK) == -1, "sysfs: card0 still there with no server");
 
     s = fork();
     if (s == 0) {

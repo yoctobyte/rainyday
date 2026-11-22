@@ -82,6 +82,39 @@ void dgram_deliver(struct socket *s, const struct dgram *meta, const uint8_t *da
     wakeup(&poll_chan);
 }
 
+void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint32_t port, int pid,
+                  uint32_t uid, uint32_t gid)
+{
+    struct dgram meta;
+    memset(&meta, 0, sizeof meta);
+    meta.nl_port = port;
+    meta.cr_pid = pid;
+    meta.cr_uid = uid;
+    meta.cr_gid = gid;
+    if (len > 0xFFFF)
+        return;
+    for (struct socket *o = sockets; o; o = o->next)
+        if (o->domain == AF_NETLINK && o->proto == proto && (o->nl_groups & groups)) {
+            meta.nl_groups = o->nl_groups & groups & -(o->nl_groups & groups);   /* (the lowest it matched) */
+            dgram_deliver(o, &meta, buf, len);
+        }
+}
+
+/* a process's hotplug event (udevd passing on what it made of the
+   kernel's): to the groups its address names, root's only */
+static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen)
+{
+    uint32_t sa[3];
+    if (!addr || alen < 12 || copy_from_user(sa, addr, sizeof sa))
+        return -ECONNREFUSED;           /* (to the kernel: it takes none) */
+    if (!sa[2] || sa[1])
+        return -ECONNREFUSED;           /* (unicast to a process: not offered) */
+    if (!capable(CAP_NET_ADMIN))
+        return -EPERM;
+    nl_broadcast(NETLINK_KOBJECT_UEVENT, sa[2], b, n, s->lip, current->tgid, current->uid, current->gid);
+    return (long)n;
+}
+
 void udp_deliver(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len)
 {
     struct dgram meta;
@@ -401,7 +434,7 @@ long sys_socket(int domain, int type, int proto)
     if (domain == AF_NETLINK) {
         if (type != SOCK_RAW && type != SOCK_DGRAM)
             return -EINVAL;
-        if (proto != 0)                 /* NETLINK_ROUTE only */
+        if (proto != 0 && proto != NETLINK_KOBJECT_UEVENT)     /* NETLINK_ROUTE; hotplug events */
             return -EPROTONOSUPPORT;
         struct socket *s = sock_new(type, proto);
         if (!s)
@@ -529,7 +562,10 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
             return -EFAULT;
         if (sa[1])
             s->lip = sa[1];
-        return 0;                       /* groups: no events are sent */
+        /* groups: the hotplug events (1: the kernel's, 2: udevd's); route's
+           sends none */
+        s->nl_groups = s->proto == NETLINK_KOBJECT_UEVENT ? sa[2] : 0;
+        return 0;
     }
     if (s->domain == AF_PACKET)
         return packet_bind(s, addr, len);
@@ -670,7 +706,7 @@ static long send_k(struct socket *s, const char *b, uint64_t n, int nb, uint64_t
     if (s->domain == AF_UNIX)
         return unix_send(s, b, n, nb, addr, alen);
     if (s->domain == AF_NETLINK)
-        return nl_send(s, b, n);
+        return s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, b, n, addr, alen) : nl_send(s, b, n);
     if (s->domain == AF_PACKET)
         return packet_send(s, b, n, addr, alen);
     return send_to(s, b, n, nb, has_dst, ip, port);
@@ -753,7 +789,12 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     } else if (s->type == SOCK_STREAM) {
         put_addr(addr, lenp, s->rip, s->rport);
     } else if (s->domain == AF_NETLINK) {
-        put_nl_addr(addr, lenp, 0);
+        uint32_t sa[3] = { AF_NETLINK, from.nl_port, from.nl_groups };
+        uint32_t len;
+        if (get_user(len, lenp) == 0 && copy_to_user(addr, sa, len < 12 ? len : 12) == 0) {
+            len = 12;
+            put_user(len, lenp);
+        }
     } else if (s->domain == AF_PACKET) {
         uint32_t len;
         uint8_t sa[32];
@@ -973,7 +1014,7 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
                 put_user(family, m->name);
             m->namelen = 2;
         } else if (named && s->domain == AF_NETLINK) {
-            uint32_t sa[3] = { AF_NETLINK, 0, 0 };
+            uint32_t sa[3] = { AF_NETLINK, from.nl_port, from.nl_groups };
             copy_to_user(m->name, sa, m->namelen < 12 ? m->namelen : 12);
             m->namelen = 12;
         } else if (named && s->domain == AF_PACKET) {
@@ -996,6 +1037,25 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         m->flags = r > 0 && (uint64_t)r > total ? MSG_TRUNC : 0;
         if (rights)
             give_rights(m, m->control ? room : 0, rights, flags);
+        if (r >= 0 && s->domain == AF_NETLINK && s->passcred && m->control) {
+            /* SCM_CREDENTIALS: struct cmsghdr, then struct ucred (pid, uid,
+               gid): 16 + 12, padded to 32. libudev ignores a hotplug event
+               without it */
+            uint8_t c[32];
+            memset(c, 0, sizeof c);
+            uint64_t clen = 28;
+            int32_t level = SOL_SOCKET_K, type = 2;   /* SCM_CREDENTIALS */
+            memcpy(c, &clen, 8);
+            memcpy(c + 8, &level, 4);
+            memcpy(c + 12, &type, 4);
+            memcpy(c + 16, &from.cr_pid, 4);
+            memcpy(c + 20, &from.cr_uid, 4);
+            memcpy(c + 24, &from.cr_gid, 4);
+            if (room >= 32 && copy_to_user(m->control, c, sizeof c) == 0)
+                m->controllen = 32;
+            else
+                m->flags |= 0x08;                   /* MSG_CTRUNC */
+        }
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
             /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
             uint8_t c[40];
@@ -1049,7 +1109,8 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         if (s->domain == AF_UNIX) {
             r = unix_sendmsg(s, tmp, total, nb, m->name, m->namelen, rights);
         } else if (s->domain == AF_NETLINK) {
-            r = nl_send(s, tmp, total);
+            r = s->proto == NETLINK_KOBJECT_UEVENT ? uevent_send(s, tmp, total, m->name, m->namelen)
+                                                    : nl_send(s, tmp, total);
         } else if (s->domain == AF_PACKET) {
             r = packet_send(s, tmp, total, m->name, m->namelen);
         } else if (m->name && s->type != SOCK_STREAM) {
@@ -1133,6 +1194,12 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         if (len < 4)
             return -EINVAL;
         s->hdrincl = v != 0;
+        return 0;
+    }
+    if (level == SOL_SOCKET && opt == 16) {     /* SO_PASSCRED */
+        if (len < 4)
+            return -EINVAL;
+        s->passcred = v != 0;
         return 0;
     }
     if (level == SOL_PACKET) {

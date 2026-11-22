@@ -46,6 +46,9 @@ struct dgram {
     uint8_t mac[6];             /* AF_PACKET: the sender's address, */
     uint8_t pkttype, ifindex;   /* for whom the frame was, the interface */
     uint16_t eproto;            /* and its Ethernet type */
+    uint32_t nl_port, nl_groups;   /* AF_NETLINK: the sender (0: the kernel), the group it went to */
+    int32_t cr_pid;             /* and its credentials (SCM_CREDENTIALS) */
+    uint32_t cr_uid, cr_gid;
     uint8_t data[];
 };
 
@@ -55,6 +58,8 @@ struct inode;
 
 struct socket {
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
+    uint32_t nl_groups;         /* AF_NETLINK: the multicast groups it listens to (bind) */
+    int passcred;               /* SO_PASSCRED: each datagram's sender in SCM_CREDENTIALS */
     int domain;                 /* AF_INET or AF_UNIX */
     int type, proto;
     uint32_t lip, rip;          /* host order; lip 0: any */
@@ -179,4 +184,9 @@ long sys_shutdown(long fd, int how);
 long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned long lenp);
 long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len);
 
+/* netlink multicast: to every socket of that protocol listening to one
+   of groups; port 0 and the kernel's credentials when the kernel sends */
+#define NETLINK_KOBJECT_UEVENT 15
+void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint32_t port, int pid,
+                  uint32_t uid, uint32_t gid);
 #endif

@@ -287,6 +287,8 @@ s_usb() {
     done
     IOMMU=ir ARGS=intx timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
     check "device gate, INTx, interrupt remapping $k" "$work/x.log" 'vfiotest: PASS'
+    QEMU_EXTRA="-device bochs-display" APPEND="invariants=1 vfio-pci.ids=1234:1111" timeout 300 nice tools/units.sh "$(kname "$k")" wctest > "$work/x.log" 2>&1
+    check "a gated display's VRAM write-combining (the WC alias) $k" "$work/x.log" '^wctest: ok (VRAM'
     # the drivers as pxx built them (not built: failed, not run with what was left)
     if ((!pxx_drivers)); then
       echo "not built" > "$work/x.log"

@@ -30,6 +30,7 @@
 #include "../dev/fb.h"
 #include "../multiboot.h"
 #include "../net/net.h"
+#include "../net/socket.h"
 #include "asm/rtc.h"
 #include "asm/smp.h"
 
@@ -347,7 +348,7 @@ void sysfs_net_remove(struct netdev *nd)
 }
 
 /* a PCI function's files: arg = its place in bus order (pci_nth) * 8 + which */
-enum { PCI_UEVENT, PCI_VENDOR, PCI_DEVICE, PCI_CLASS_FILE, PCI_SUBVENDOR, PCI_SUBDEVICE, PCI_FILES };
+enum { PCI_UEVENT, PCI_VENDOR, PCI_DEVICE, PCI_CLASS_FILE, PCI_SUBVENDOR, PCI_SUBDEVICE, PCI_REVISION, PCI_FILES };
 
 static long gen_pci(struct inode *ip, char *buf, size_t n)
 {
@@ -369,6 +370,7 @@ static long gen_pci(struct inode *ip, char *buf, size_t n)
     case PCI_CLASS_FILE: k = ksnprintf(buf, n, "0x%06x\n", cls); break;
     case PCI_SUBVENDOR: k = ksnprintf(buf, n, "0x%04x\n", sub & 0xFFFF); break;
     case PCI_SUBDEVICE: k = ksnprintf(buf, n, "0x%04x\n", sub >> 16); break;
+    case PCI_REVISION: k = ksnprintf(buf, n, "0x%02x\n", pci_read32(&d, 0x08) & 0xFF); break;   /* (libdrm reads it) */
     }
     return k < (int)n ? k : (long)n;
 }
@@ -534,7 +536,7 @@ static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint6
 static void pci_functions(void)
 {
     static const char *const files[PCI_FILES] = { "uevent", "vendor", "device", "class", "subsystem_vendor",
-                                                  "subsystem_device" };
+                                                  "subsystem_device", "revision" };
     struct pci_dev d;
     mkdirs("bus/pci/devices");
     for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++) {
@@ -553,6 +555,8 @@ static void pci_functions(void)
         ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
         ksnprintf(t, sizeof t, "../../../%s", dir);
         mklink(p, t);
+        ksnprintf(p, sizeof p, "%s/subsystem", dir);   /* (libdrm: "pci" names the bus) */
+        mklink(p, "../../../bus/pci");
         int grp = pci_group(&d);        /* its isolation group, with an IOMMU (ticket 0036) */
         if (grp >= 0) {
             ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices", grp);
@@ -569,6 +573,121 @@ static void pci_functions(void)
     rw_file("bus/pci/drivers_probe", 0200, pci_bind, 0);
     mkdirs("bus/pci/drivers/vfio-pci");
     rw_file("bus/pci/drivers/vfio-pci/bind", 0200, pci_bind, 1);
+}
+
+/* ---- DRM devices served by a process (dev/dri.c) ---------------------
+   cardN and renderD(128+N) as Linux lays them out: under their PCI
+   function (devices/pci0000:00/SLOT/drm/NAME, with device -> the function)
+   when the server named its gated device, else under devices/virtual/drm;
+   each with dev, uevent (DEVNAME=dri/NAME, DEVTYPE=drm_minor) and
+   subsystem -> class/drm; and class/drm/NAME, dev/char/226:MINOR. Made
+   when a server registers, gone when it ends (generated files: a server
+   restarted many times uses up nothing). */
+static long gen_drm(struct inode *ip, char *buf, size_t n)
+{
+    uint32_t minor = (uint32_t)ip->arg >> 1;
+    int k;
+    if (ip->arg & 1)
+        k = ksnprintf(buf, n, "MAJOR=226\nMINOR=%u\nDEVNAME=dri/%s%u\nDEVTYPE=drm_minor\n", minor,
+                      minor >= 128 ? "renderD" : "card", minor);
+    else
+        k = ksnprintf(buf, n, "226:%u\n", minor);
+    return k < (int)n ? k : (long)n;
+}
+
+static void drm_paths(uint32_t minor, const char *slot, char *dir, char *name, size_t n)
+{
+    ksnprintf(name, 16, "%s%u", minor >= 128 ? "renderD" : "card", minor);
+    if (slot)
+        ksnprintf(dir, n, "devices/pci0000:00/%s/drm/%s", slot, name);
+    else
+        ksnprintf(dir, n, "devices/virtual/drm/%s", name);
+}
+
+/* the hotplug event for it, as Linux's kobject_uevent sends to netlink
+   (NETLINK_KOBJECT_UEVENT, group 1): "ACTION@DEVPATH", then KEY=VALUE
+   strings, each ended by a NUL. What udevd and libudev (Xorg, Weston,
+   wlroots) listen to for a card coming, going, or a display plugged in
+   (change with HOTPLUG=1). */
+static uint64_t uevent_seq;
+
+static void drm_uevent(const char *action, uint32_t minor, const char *dir, int hotplug)
+{
+    char b[512];
+    int k = ksnprintf(b, sizeof b, "%s@/%s", action, dir) + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "ACTION=%s", action) + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "DEVPATH=/%s", dir) + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "SUBSYSTEM=drm") + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "MAJOR=226") + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "MINOR=%u", minor) + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "DEVNAME=dri/%s%u", minor >= 128 ? "renderD" : "card", minor) + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "DEVTYPE=drm_minor") + 1;
+    if (hotplug)
+        k += ksnprintf(b + k, sizeof b - (size_t)k, "HOTPLUG=1") + 1;
+    k += ksnprintf(b + k, sizeof b - (size_t)k, "SEQNUM=%llu", (unsigned long long)++uevent_seq) + 1;
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+void sysfs_drm_change(uint32_t minor, const char *slot)
+{
+    char dir[96], name[16];
+    drm_paths(minor, slot, dir, name, sizeof dir);
+    drm_uevent("change", minor, dir, 1);
+}
+
+void sysfs_drm_add(uint32_t minor, const char *slot)
+{
+    if (!sysroot)
+        return;
+    char dir[96], name[16], p[160], t[160];
+    drm_paths(minor, slot, dir, name, sizeof dir);
+    cred_kernel(1);
+    mkdirs(dir);
+    ksnprintf(p, sizeof p, "%s/dev", dir);
+    gen_file(p, gen_drm, (int)(minor << 1));
+    ksnprintf(p, sizeof p, "%s/uevent", dir);
+    gen_file(p, gen_drm, (int)(minor << 1 | 1));
+    ksnprintf(p, sizeof p, "%s/subsystem", dir);
+    mklink(p, slot ? "../../../../../class/drm" : "../../../../class/drm");
+    if (slot) {
+        ksnprintf(p, sizeof p, "%s/device", dir);
+        ksnprintf(t, sizeof t, "../../../%s", slot);
+        mklink(p, t);
+    }
+    mkdirs("class/drm");
+    ksnprintf(p, sizeof p, "class/drm/%s", name);
+    ksnprintf(t, sizeof t, "../../%s", dir);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "dev/char/226:%u", minor);
+    mklink(p, t);
+    cred_kernel(0);
+    drm_uevent("add", minor, dir, 0);
+}
+
+void sysfs_drm_remove(uint32_t minor, const char *slot)
+{
+    if (!sysroot)
+        return;
+    char dir[96], name[16], p[160];
+    drm_paths(minor, slot, dir, name, sizeof dir);
+    cred_kernel(1);
+    static const char *const files[] = { "dev", "uevent", "subsystem", "device" };
+    for (unsigned k = 0; k < sizeof files / sizeof files[0]; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", dir, files[k]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    fs_rmdir(fs_ipath(sysroot), dir);
+    if (slot) {
+        ksnprintf(p, sizeof p, "devices/pci0000:00/%s/drm", slot);
+        fs_rmdir(fs_ipath(sysroot), p);         /* (its other node may still be there: then it stays) */
+    }
+    ksnprintf(p, sizeof p, "class/drm/%s", name);
+    fs_unlink(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "dev/char/226:%u", minor);
+    fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
+    drm_uevent("remove", minor, dir, 0);
 }
 
 /* node0/meminfo: the node is all the memory there is */

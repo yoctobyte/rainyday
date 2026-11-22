@@ -20,6 +20,7 @@ for k in gcc pxx; do
   for m in "" 1 ir; do echo -n "vfio $k ${m:-none}: "; IOMMU=$m vm tools/vfiotest.sh $K 2>&1 | grep -a "vfiotest: \(PASS\|FAIL\)" | tail -1; done
   echo -n "vfio lib $k: "; LIB=1 vm tools/vfiotest.sh $K 2>&1 | grep -a "PASS\|FAIL" | tail -1
   echo -n "intx $k: "; IOMMU=ir ARGS=intx vm tools/vfiotest.sh $K 2>&1 | grep -a "vfiotest: \(PASS\|FAIL\)" | tail -1
+  echo "== gated display $k"; QEMU_EXTRA="-device bochs-display" APPEND="invariants=1 vfio-pci.ids=1234:1111" vm tools/units.sh $K wctest 2>&1 | grep -aE "FAIL|panic|units:"
   if [[ -x drivers/build/rumpnic ]]; then
     for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind rtl8139:-:150:bind; do
       IFS=: read -r nic io u bind <<< "$v"

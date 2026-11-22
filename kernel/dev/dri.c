@@ -25,6 +25,7 @@
 #include <rainyday/drihost.h>           /* (include/uapi: shared with the servers) */
 #include "dri.h"
 #include "vfio.h"
+#include "pci.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
@@ -62,6 +63,7 @@ struct dri_req {
     uint32_t outsize;
     struct file *mapf;                  /* mmap: the server's file (held), or 0 */
     uint64_t mappa;                     /* mmap of a gated device: the address */
+    int mapwc;                          /* its WC alias (only a prefetchable BAR has one) */
     struct drihost_map map;
 };
 
@@ -81,6 +83,7 @@ struct dri_host {
     struct dri_req *queue, **qtail;
     struct dri_req *open;
     struct dri_client *clients;
+    char slot[16];                      /* DRIHOST_DEVICE's PCI function ("0000:01:00.0"), or "" */
 };
 
 static struct dri_host *hosts[NHOST];
@@ -336,7 +339,7 @@ long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file 
             *foff = q->map.offset;
         } else {
             *pa = q->mappa;
-            *wc = (q->map.cache & DRIHOST_MAP_WC) != 0;
+            *wc = q->mapwc;
         }
     }
     req_free(q);
@@ -376,8 +379,11 @@ void drihost_close(struct file *f)
 {
     struct dri_host *h = f->priv;
     h->dead = 1;
-    if (h->n >= 0 && hosts[h->n] == h)
+    if (h->n >= 0 && hosts[h->n] == h) {
         hosts[h->n] = 0;
+        sysfs_drm_remove((uint32_t)h->n, h->slot[0] ? h->slot : 0);
+        sysfs_drm_remove(128u + (uint32_t)h->n, h->slot[0] ? h->slot : 0);
+    }
     while (h->queue) {
         struct dri_req *q = h->queue;
         h->queue = q->next;
@@ -459,10 +465,12 @@ static long take_map(struct dri_req *q, const struct drihost_map *m)
         return 0;
     }
     if (m->kind == DRIHOST_MAP_VFIO) {
-        uint64_t pa = vfio_dev_phys(sf, m->offset, q->r.len);
+        int wc;
+        uint64_t pa = vfio_dev_phys(sf, m->offset, q->r.len, &wc);
         if (!pa)
             return -EINVAL;
         q->mappa = pa;
+        q->mapwc = wc;                  /* (the offset says: a BAR, or its WC alias) */
         return 0;
     }
     return -EINVAL;
@@ -585,7 +593,24 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         hosts[arg] = h;
         h->n = (int)arg;
         make_nodes((int)arg);           /* (there already when a server restarts) */
+        sysfs_drm_add((uint32_t)arg, h->slot[0] ? h->slot : 0);
+        sysfs_drm_add(128u + (uint32_t)arg, h->slot[0] ? h->slot : 0);
         kprintf("rainyday: dri: card%d served by pid %d\n", (int)arg, current->tgid);
+        return 0;
+    case DRIHOST_DEVICE: {
+        struct file *g = fd_peek((long)arg);
+        struct pci_dev d;
+        if (!g || vfio_dev_pci(g, &d) < 0)
+            return -EINVAL;             /* (only a device gated to the server itself) */
+        if (h->n >= 0)
+            return -EBUSY;              /* (before DRIHOST_REGISTER) */
+        ksnprintf(h->slot, sizeof h->slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
+        return 0;
+    }
+    case DRIHOST_HOTPLUG:
+        if (h->n < 0)
+            return -EINVAL;
+        sysfs_drm_change((uint32_t)h->n, h->slot[0] ? h->slot : 0);
         return 0;
     case DRIHOST_ACCESS:
         return access_client(h, arg);

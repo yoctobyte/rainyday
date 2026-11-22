@@ -102,6 +102,8 @@ struct inode {
     int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
     int heap;                   /* a block of its own (ramfs, ext2), freed when nothing reaches it */
     uint8_t memfd;              /* made by memfd_create: it can carry seals */
+    uint8_t pinned;             /* its pages are another process's, pinned (a DRM userptr,
+                                   dev/dribuf.c): its size fixed, unpinned when freed */
     uint32_t seals;             /* F_SEAL_*: what may no longer be done to it */
 };
 
@@ -317,11 +319,17 @@ struct netdev;
 void sysfs_init(void);
 void sysfs_net_add(struct netdev *d);       /* an interface made later (a TUN or TAP) */
 void sysfs_net_remove(struct netdev *d);
+void sysfs_drm_add(uint32_t minor, const char *slot);      /* dev/dri.c: cardN or renderD(128+N); slot: its PCI function, or 0 */
+void sysfs_drm_remove(uint32_t minor, const char *slot);
+void sysfs_drm_change(uint32_t minor, const char *slot);   /* a display plugged or unplugged: the uevent */
 #else
 /* no /sys: a sysfs mount is an empty directory */
 static inline void sysfs_init(void) {}
 static inline void sysfs_net_add(struct netdev *d) { (void)d; }
 static inline void sysfs_net_remove(struct netdev *d) { (void)d; }
+static inline void sysfs_drm_add(uint32_t minor, const char *slot) { (void)minor; (void)slot; }
+static inline void sysfs_drm_remove(uint32_t minor, const char *slot) { (void)minor; (void)slot; }
+static inline void sysfs_drm_change(uint32_t minor, const char *slot) { (void)minor; (void)slot; }
 #endif
 void mount_shutdown(void);
 int mount_describe(char *buf, size_t n);

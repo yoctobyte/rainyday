@@ -5,7 +5,11 @@
 
    The server, root or CAP_SYS_ADMIN:
      fd = open("/dev/dri-host", O_RDWR);
-     ioctl(fd, DRIHOST_REGISTER, N);          cardN and renderD(128+N) appear
+     ioctl(fd, DRIHOST_DEVICE, gated_fd);     (optional, first) the card it drives:
+                                              its gated device's descriptor (VFIO)
+     ioctl(fd, DRIHOST_REGISTER, N);          cardN and renderD(128+N) appear, in
+                                              /dev/dri and /sys (class/drm; under
+                                              the card's PCI function, as Linux's)
      loop: read(fd, buf, size) gives one struct drihost_req (and, for an
            ioctl, the argument's in-part after it); write(fd, reply, size)
            answers it with a struct drihost_reply (and the data after it).
@@ -20,10 +24,31 @@
    mmap: the reply's data is a struct drihost_map naming memory the server
    holds itself, by one of its own descriptors: a memfd (or any regular
    file it has open), mapped shared into the client at map.offset; or a
-   gated device (VFIO) whose region offset map.offset is mapped, uncached
-   or write-combining. The client then sees the same pages the server does.
+   gated device (VFIO) whose region offset map.offset is mapped: uncached,
+   or write-combining at a prefetchable BAR's WC alias (rainyday/vfio_wc.h). The client then sees the same pages the server does.
 
-   Closing /dev/dri-host ends the service: requests pending and later ones
+   Fences, buffers, userptr (as Linux's sync_file, dma-buf and userptr
+   BOs; kernel/dev/dribuf.c):
+     DRIHOST_FENCE                 a new fence (a sync_file) for the server,
+                                   unsignaled; the result is its fd
+     DRIHOST_SIGNAL (drihost_signal) signals one of its own (status 0: done)
+     DRIHOST_DMABUF (drihost_dmabuf) a dma-buf of its memfd or gated device
+     DRIHOST_BUFID  (arg: an fd)   which of its buffers that one is (an id)
+     DRIHOST_GIVEFD (drihost_fd)   during an open ioctl: one of its fences or
+                                   buffers given to the client; the result is
+                                   the client's fd (for the ioctl's reply)
+     DRIHOST_TAKEFD (drihost_fd)   during an open ioctl: a fence or buffer of
+                                   the client's, by its fd there, to the server
+     DRIHOST_USERPTR (drihost_userptr) during an open ioctl: that much of
+                                   the client's memory, pinned, as a sealed
+                                   file of the server's (read-only unless
+                                   DRIHOST_USERPTR_WRITE); its pages stay the
+                                   client's too
+   Only fences and buffers pass between them; the fds the kernel makes for
+   the server are close-on-exec.
+
+   Closing /dev/dri-host ends the service: its fences not yet signaled fail
+   (-ENODEV); requests pending and later ones
    fail with ENODEV; a new server may register the same N (a restart). */
 #ifndef _RAINYDAY_DRIHOST_H
 #define _RAINYDAY_DRIHOST_H
@@ -58,14 +83,12 @@ struct drihost_reply {
 
 #define DRIHOST_MAP_FILE  1     /* fd: a regular file (a memfd) the server has open */
 #define DRIHOST_MAP_VFIO  2     /* fd: a gated device; offset: its region offset */
-#define DRIHOST_MAP_WC    1     /* (cache) write-combining; else uncached (VFIO only) */
 
 struct drihost_map {
     __u32 kind;                 /* DRIHOST_MAP_* */
     __s32 fd;                   /* the server's own descriptor */
     __u64 offset;               /* into that file or region */
-    __u32 cache;
-    __u32 pad;
+    __u32 pad[2];               /* (caching: the region offset says it) */
 };
 
 struct drihost_access {
@@ -83,10 +106,48 @@ struct drihost_ready {
     __u32 pad;
 };
 
+struct drihost_signal {
+    __s32 fd;                   /* a fence of the server's */
+    __s32 status;               /* 0: done; -errno: failed */
+};
+
+struct drihost_dmabuf {
+    __u32 kind;                 /* DRIHOST_MAP_FILE or DRIHOST_MAP_VFIO */
+    __s32 fd;                   /* the server's own descriptor */
+    __u64 offset, size;         /* page-aligned */
+};
+
+#define DRIHOST_FD_CLOEXEC 1
+
+struct drihost_fd {
+    __u64 id;                   /* an open ioctl request */
+    __s32 fd;                   /* GIVEFD: the server's; TAKEFD: the client's */
+    __u32 flags;                /* GIVEFD: DRIHOST_FD_CLOEXEC */
+};
+
+#define DRIHOST_USERPTR_WRITE 1
+
+struct drihost_userptr {
+    __u64 id;                   /* an open ioctl request */
+    __u64 addr, size;           /* in the client, page-aligned */
+    __u32 flags;                /* DRIHOST_USERPTR_WRITE */
+    __u32 pad;
+};
+
 /* (_IO and _IOW written out: the kernel has no <linux/ioctl.h>) */
 #define DRIHOST_IOC_(dir, nr, size) (((dir) << 30) | ((size) << 16) | (0xDB << 8) | (nr))
 #define DRIHOST_REGISTER DRIHOST_IOC_(0u, 1, 0)                     /* _IO(0xDB, 1); arg: N (0..63) */
 #define DRIHOST_ACCESS   DRIHOST_IOC_(1u, 2, sizeof(struct drihost_access))   /* _IOW */
 #define DRIHOST_READY    DRIHOST_IOC_(1u, 3, sizeof(struct drihost_ready))    /* _IOW */
+#define DRIHOST_DEVICE   DRIHOST_IOC_(0u, 4, 0)                     /* _IO; arg: a gated device's fd */
+#define DRIHOST_HOTPLUG  DRIHOST_IOC_(0u, 5, 0)                     /* _IO: connectors changed: the
+                                                                       card's "change" uevent, HOTPLUG=1 */
+#define DRIHOST_FENCE    DRIHOST_IOC_(0u, 6, 0)                     /* _IO */
+#define DRIHOST_SIGNAL   DRIHOST_IOC_(1u, 7, sizeof(struct drihost_signal))   /* _IOW */
+#define DRIHOST_DMABUF   DRIHOST_IOC_(1u, 8, sizeof(struct drihost_dmabuf))   /* _IOW */
+#define DRIHOST_BUFID    DRIHOST_IOC_(0u, 9, 0)                     /* _IO; arg: a buffer's fd */
+#define DRIHOST_GIVEFD   DRIHOST_IOC_(1u, 10, sizeof(struct drihost_fd))      /* _IOW */
+#define DRIHOST_TAKEFD   DRIHOST_IOC_(1u, 11, sizeof(struct drihost_fd))      /* _IOW */
+#define DRIHOST_USERPTR  DRIHOST_IOC_(1u, 12, sizeof(struct drihost_userptr)) /* _IOW */
 
 #endif

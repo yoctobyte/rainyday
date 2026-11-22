@@ -21,7 +21,9 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg);
 long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg);
 long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write);
 long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off);
-uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len);   /* a region offset's address; 0: none */
+struct pci_dev;
+int vfio_dev_pci(struct file *f, struct pci_dev *out);   /* the PCI function it is; -1: not a gated device */
+uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len, int *wc);   /* a region offset's address (*wc: its WC alias); 0: none */
 void vfio_cont_close(struct file *f);
 void vfio_group_close(struct file *f);
 void vfio_dev_close(struct file *f);
@@ -40,7 +42,9 @@ static inline long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long 
 static inline long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
 static inline long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write)
 { (void)f; (void)off; (void)buf; (void)n; (void)write; return -19; }
-static inline uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len) { (void)f; (void)off; (void)len; return 0; }
+struct pci_dev;
+static inline int vfio_dev_pci(struct file *f, struct pci_dev *out) { (void)f; (void)out; return -1; }
+static inline uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len, int *wc) { (void)f; (void)off; (void)len; (void)wc; return 0; }
 static inline long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
 { (void)f; (void)len; (void)prot; (void)off; return -19; }
 static inline void vfio_cont_close(struct file *f) { (void)f; }
