@@ -160,6 +160,21 @@ static int fd_limit(void)
     return n < NFILE ? (int)n : NFILE;
 }
 
+int fd_install_in(struct proc *p, struct file *f, int cloexec)
+{
+    uint64_t n = p->rlim[7].cur;
+    int limit = n < NFILE ? (int)n : NFILE;
+    if (!p->fdt)
+        return -EBADF;
+    for (int fd = 0; fd < limit; fd++)
+        if (!p->fdt->files[fd]) {
+            p->fdt->files[fd] = f;
+            p->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
+            return fd;
+        }
+    return -EMFILE;
+}
+
 int fd_install(struct file *f, int lowest, int cloexec)
 {
     int limit = fd_limit();
@@ -674,6 +689,8 @@ static long sys_lseek(long fd, int64_t off, int whence)
         return -EBADF;
     if (f->kind == FILE_NULL || f->kind == FILE_ZERO || f->kind == FILE_RANDOM)
         return 0;
+    if (f->kind == FILE_DMABUF)
+        return dribuf_lseek(f, off, whence);     /* (SEEK_END: its size, as Mesa asks it) */
     if (!seekable(f))
         return -ESPIPE;
     int64_t base;
@@ -1285,6 +1302,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return dri_ioctl(f, req, arg);
     if (f->kind == FILE_DRIHOST)
         return drihost_ioctl(f, req, arg);
+    if (f->kind == FILE_FENCE || f->kind == FILE_DMABUF)
+        return dribuf_ioctl(f, req, arg);
     if (f->kind == FILE_TUN)
         return tun_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
@@ -1374,14 +1393,16 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                 uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;
             return va;
         }
-        if (f->kind == FILE_DRI) {
-            /* a DRM buffer: the server says which of its own memory (dev/dri.c) */
+        if (f->kind == FILE_DRI || f->kind == FILE_DMABUF) {
+            /* a DRM buffer: the server says which of its own memory
+               (dev/dri.c), or a dma-buf says (dev/dribuf.c) */
             if (!(flags & MAP_SHARED))
                 return -EINVAL;
             struct file *mf;
             uint64_t foff = 0, pa;
             int wc = 0;
-            long r = dri_mmap(f, len, prot, off, &mf, &foff, &pa, &wc);
+            long r = f->kind == FILE_DRI ? dri_mmap(f, len, prot, off, &mf, &foff, &pa, &wc)
+                                         : dribuf_mmap(f, len, prot, off, &mf, &foff, &pa, &wc);
             if (r < 0)
                 return r;
             if (!mf)
@@ -2775,6 +2796,8 @@ int file_poll(struct file *f)
     case FILE_UINPUT:  return uinput_poll(f);
     case FILE_DRI:     return dri_poll(f);
     case FILE_DRIHOST: return drihost_poll(f);
+    case FILE_FENCE:
+    case FILE_DMABUF:  return dribuf_poll(f);
     case FILE_TUN:     return tun_poll(f);
     }
     return POLLIN | POLLOUT;

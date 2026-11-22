@@ -395,6 +395,7 @@ void drihost_close(struct file *f)
         h->open = q->next;
         fail(q);
     }
+    dribuf_owner_gone(h);               /* (its fences never signaled: failed) */
     wakeup(&poll_chan);                 /* (its clients' poll: POLLHUP) */
     host_put(h);
 }
@@ -525,6 +526,83 @@ long drihost_write(struct file *f, const void *buf, uint64_t n)
     return ret;
 }
 
+/* an open ioctl of the server's and its client, still waiting */
+static struct dri_req *open_ioctl(struct dri_host *h, uint64_t id)
+{
+    struct dri_req *q = find_open(h, id, 0);
+    return q && q->r.op == DRIHOST_IOCTL && q->caller && q->mm && q->caller->mm == q->mm ? q : 0;
+}
+
+/* fences and buffers only, either way (the server's gate, its other
+   files, are never the client's; the client's other files never the
+   server's) */
+static int passable(struct file *f)
+{
+    return f && (f->kind == FILE_FENCE || f->kind == FILE_DMABUF);
+}
+
+static long give_fd(struct dri_host *h, unsigned long arg)
+{
+    struct drihost_fd a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.flags & ~(uint32_t)DRIHOST_FD_CLOEXEC)
+        return -EINVAL;
+    struct file *f = fd_get(a.fd);
+    if (!passable(f))
+        return -EINVAL;
+    struct dri_req *q = open_ioctl(h, a.id);
+    if (!q)
+        return -ENOENT;
+    f->refs++;
+    int fd = fd_install_in(q->caller, f, (a.flags & DRIHOST_FD_CLOEXEC) != 0);
+    if (fd < 0)
+        file_put(f);
+    return fd;
+}
+
+static long take_fd(struct dri_host *h, unsigned long arg)
+{
+    struct drihost_fd a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.flags)
+        return -EINVAL;
+    struct dri_req *q = open_ioctl(h, a.id);
+    if (!q)
+        return -ENOENT;
+    struct fdtable *t = q->caller->fdt;
+    struct file *f = t && a.fd >= 0 && a.fd < NFILE ? t->files[a.fd] : 0;
+    if (!passable(f))
+        return f ? -EINVAL : -EBADF;
+    f->refs++;
+    int fd = fd_install(f, 0, 1);
+    if (fd < 0)
+        file_put(f);
+    return fd;
+}
+
+static long userptr(struct dri_host *h, unsigned long arg)
+{
+    struct drihost_userptr a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.flags & ~(uint32_t)DRIHOST_USERPTR_WRITE)
+        return -EINVAL;
+    struct dri_req *q = open_ioctl(h, a.id);
+    if (!q)
+        return -ENOENT;
+    /* the client's memory held while its pages are pinned (a fault may
+       sleep: the call may end meanwhile; what was pinned still is the
+       client's, and the server's file of it stands) */
+    struct proc *t = q->caller;
+    struct mm *m = q->mm;
+    m->refs++;
+    long r = dribuf_userptr(t, m, a.addr, a.size, (a.flags & DRIHOST_USERPTR_WRITE) != 0, 1);
+    mm_drop(m);
+    return r;
+}
+
 static long access_client(struct dri_host *h, unsigned long arg)
 {
     struct drihost_access a;
@@ -614,6 +692,30 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         return 0;
     case DRIHOST_ACCESS:
         return access_client(h, arg);
+    case DRIHOST_FENCE:
+        return dribuf_fence_new(h, 1);
+    case DRIHOST_SIGNAL: {
+        struct drihost_signal s;
+        if (copy_from_user(&s, arg, sizeof s))
+            return -EFAULT;
+        return dribuf_fence_signal(h, s.fd, s.status);
+    }
+    case DRIHOST_DMABUF: {
+        struct drihost_dmabuf d;
+        if (copy_from_user(&d, arg, sizeof d))
+            return -EFAULT;
+        return dribuf_dmabuf_new(&d, 1);
+    }
+    case DRIHOST_BUFID: {
+        struct file *b = fd_get((long)arg);
+        return b && b->kind == FILE_DMABUF ? (long)dribuf_id(b) : -EINVAL;
+    }
+    case DRIHOST_GIVEFD:
+        return give_fd(h, arg);
+    case DRIHOST_TAKEFD:
+        return take_fd(h, arg);
+    case DRIHOST_USERPTR:
+        return userptr(h, arg);
     case DRIHOST_READY: {
         struct drihost_ready rd;
         if (copy_from_user(&rd, arg, sizeof rd))

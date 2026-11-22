@@ -458,6 +458,36 @@ Each step ends in a test in the regression suite.
 
    Tests: a toy driver process serving a fake `/dev/dri`, and a client
    mapping a buffer.
+
+   **Done (2026-11-22), all of it in the unit `CONFIG_DRI` (pc only) but
+   the uevent socket:**
+   - PAT (entry 1 WC, as Linux); `/dev/fb0` write-combining; a gated
+     device's prefetchable BAR also at a WC alias (region index 0x20+i,
+     `include/uapi/rainyday/vfio_wc.h`): the driver's own VRAM mapping.
+     The invariants check each mapped page's caching bits. Test: wctest
+     (QEMU's bochs-display gated).
+   - `/dev/dri` forwarding (`kernel/dev/dri.c`, `rainyday/drihost.h`).
+     Test: dritest.
+   - sysfs: `class/drm/cardN`, `renderD(128+N)`, `dev/char/226:N`, under
+     the card's PCI function when the server names its gated device
+     (`DRIHOST_DEVICE`), with `device`, `subsystem`; PCI functions gained
+     `revision` and `subsystem` (libdrm's `drmGetDevice2`).
+   - Hotplug uevents: `NETLINK_KOBJECT_UEVENT` sockets, group 1 from the
+     kernel (with `SCM_CREDENTIALS`, as libudev wants), add and remove
+     for each node, change with `HOTPLUG=1` (`DRIHOST_HOTPLUG`); a root
+     process may send to the groups (udevd).
+   - Fences (sync_file: poll, `SYNC_IOC_FILE_INFO`, `SYNC_IOC_MERGE`),
+     dma-bufs (of the server's memfd or gated device: mmap, lseek,
+     `DMA_BUF_IOCTL_SYNC`), passed between server and client during the
+     client's ioctl (`DRIHOST_GIVEFD`, `DRIHOST_TAKEFD`: these two kinds
+     only); a server's end fails its unsignaled fences.
+   - userptr: `DRIHOST_USERPTR` pins a range the client's call names and
+     gives the server a sealed file of those pages (read-only unless
+     asked). Pinned, a fork of the client does not take the pages from
+     it. Caveat: as with Linux's userptr, a client that unmaps the range
+     and maps something else there keeps the server on the old pages.
+   Tests: dritest, dribuftest, wctest. Syncobjs are the server's own
+   (handles in its ioctls; exported as sync_files).
 2. **The LinuxKPI subset, user backend:** slab, page, scatterlist, idr and
    xarray, work, kthread, timer, wait, mutex and ww_mutex, RCU, PCI
    through the gate, IRQ through eventfd, firmware. Test: a unit program

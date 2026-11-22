@@ -27,6 +27,19 @@ static int fail(const char *what)
     return 1;
 }
 
+static long mem_free_kb(void)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[128];
+    long v = -1;
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "MemFree: %ld kB", &v) == 1)
+            break;
+    if (f)
+        fclose(f);
+    return v;
+}
+
 int main(void)
 {
     int fd = memfd_create("t", MFD_ALLOW_SEALING);
@@ -81,6 +94,28 @@ int main(void)
         return fail("/proc/sys/kernel/overflowgid");
     fclose(f);
 
+    /* a memfd sealed against shrinking gives its pages back when closed
+       (it kept them for good once: freeing went through truncate) */
+    long before = mem_free_kb();
+    for (int i = 0; i < 64; i++) {
+        int m = memfd_create("leak", MFD_ALLOW_SEALING);
+        if (m < 0 || ftruncate(m, 1 << 20) < 0)
+            return fail("memfd for the leak check");
+        char *p = mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+        if (p == MAP_FAILED)
+            return fail("mapping it");
+        for (int k = 0; k < (1 << 20); k += 4096)
+            p[k] = 1;
+        munmap(p, 1 << 20);
+        if (fcntl(m, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0)
+            return fail("sealing it");
+        close(m);
+    }
+    long after = mem_free_kb();
+    if (before > 0 && after > 0 && before - after > 16 * 1024) {
+        printf("sealtest: FAIL: 64 sealed 1 MiB memfds closed, %ld KiB still gone\n", before - after);
+        return 1;
+    }
     printf("sealtest: ok\n");
     return 0;
 }

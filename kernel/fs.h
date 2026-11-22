@@ -149,6 +149,8 @@ struct dentry {
 #define FILE_MOUSEDEV 27           /* /dev/input/mice, mouseN, /dev/psaux (dev/input.c) */
 #define FILE_DRI     28            /* /dev/dri/cardN, renderD(128+N): a client (dev/dri.c) */
 #define FILE_DRIHOST 29            /* /dev/dri-host: the process serving one */
+#define FILE_FENCE   30            /* a sync_file (dev/dribuf.c) */
+#define FILE_DMABUF  31            /* a dma-buf (dev/dribuf.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -375,6 +377,8 @@ struct proc;
 void fd_release_held(struct proc *p);      /* the syscall's end: its files' references dropped */
 void file_put(struct file *f);             /* a reference dropped (file_close: also a close's POSIX locks) */
 int fd_install(struct file *f, int lowest, int cloexec);
+struct proc;
+int fd_install_in(struct proc *p, struct file *f, int cloexec);   /* another process's table (dev/dri.c) */
 
 /* pipes (pipe.c) */
 int pipe_create(struct file **rd, struct file **wr);

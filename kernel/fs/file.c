@@ -310,6 +310,8 @@ void file_put(struct file *f)
         dri_close(f);
     if (f->kind == FILE_DRIHOST)
         drihost_close(f);
+    if (f->kind == FILE_FENCE || f->kind == FILE_DMABUF)
+        dribuf_close(f);
     if (f->kind == FILE_VFIO_CONT)
         vfio_cont_close(f);
     if (f->kind == FILE_VFIO_GROUP)
