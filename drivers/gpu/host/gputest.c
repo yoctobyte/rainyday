@@ -35,6 +35,7 @@ int bsd_file_ioctl(void *fp, unsigned long cmd, void *data, int (*ua)(void *, vo
 void bsd_file_close(void *fp);
 int bsd_file_memfd(void *fp, unsigned long long offset, int *fd, size_t *len);
 int bsd_file_vmap(void *fp, unsigned long long offset, void **va, size_t *len);
+void *pmap_mapdev(unsigned long pa, unsigned long size);
 
 #define B_FREAD 0x0001
 #define B_FWRITE 0x0002
@@ -264,6 +265,35 @@ int main(void)
     if ((e = xioctl(fp, DRM_IOCTL_MODE_DIRTYFB, &dirty)) && e != 38 && e != 78)
         FAIL("DIRTYFB: %d", e);
     printf("gpu: shown %ux%u\n", w, h);
+    /* GPU_REGS=PA (a radeon's register BAR): what the CRTCs scan, and what
+       is there, against what we painted */
+    if (getenv("GPU_REGS")) {
+        unsigned long rpa = strtoul(getenv("GPU_REGS"), 0, 0);
+        unsigned long vram = getenv("GPU_VRAM") ? strtoul(getenv("GPU_VRAM"), 0, 0) : 0xc0000000ul;
+        volatile uint32_t *r = pmap_mapdev(rpa, 0x40000);
+        uint32_t *p32 = (uint32_t *)px;
+        printf("gpu: readback %08x %08x %08x %08x (want %08x %08x %08x %08x)\n", p32[(h / 2) * (cd.pitch / 4) + w / 8],
+               p32[(h / 2) * (cd.pitch / 4) + 3 * w / 8], p32[(h / 2) * (cd.pitch / 4) + 5 * w / 8],
+               p32[(h / 2) * (cd.pitch / 4) + 7 * w / 8], bar[0], bar[1], bar[2], bar[3]);
+        printf("gpu: MC_VM_FB_LOCATION %08x HDP_NONSURFACE_BASE %08x CONFIG_MEMSIZE %08x\n", r[0x2024 / 4],
+               r[0x2c04 / 4], r[0x5428 / 4]);
+        static const unsigned off[6] = { 0, 0xc00, 0x9800, 0xa400, 0xb000, 0xbc00 };
+        for (int i = 0; i < 6; i++) {
+            unsigned o = off[i] / 4;
+            /* (evergreen_reg.h: GRPH_* at 0x68xx, CRTC_* at 0x6exx) */
+            uint32_t crtc = r[0x6e70 / 4 + o], blank = r[0x6e74 / 4 + o], en = r[0x6800 / 4 + o], ctl = r[0x6804 / 4 + o];
+            uint32_t lo = r[0x6810 / 4 + o], hi = r[0x681c / 4 + o], pitch = r[0x6818 / 4 + o];
+            uint32_t xe = r[0x6834 / 4 + o], ye = r[0x6838 / 4 + o], upd = r[0x6844 / 4 + o];
+            printf("gpu: crtc%d: CONTROL %08x BLANK %08x GRPH_ENABLE %08x CONTROL %08x surface %08x:%08x pitch %u end %ux%u update %08x\n",
+                   i, crtc, blank, en, ctl, hi, lo, pitch, xe, ye, upd);
+            if ((crtc & 1) && lo && (unsigned long)lo + cd.pitch * h <= 0x10000000ul) {
+                volatile uint32_t *sv = pmap_mapdev(vram + lo, (size_t)cd.pitch * h);
+                printf("gpu: crtc%d scans %08x %08x %08x %08x (row %u)\n", i, sv[(h / 2) * (pitch) + w / 8],
+                       sv[(h / 2) * pitch + 3 * w / 8], sv[(h / 2) * pitch + 5 * w / 8], sv[(h / 2) * pitch + 7 * w / 8], h / 2);
+                printf("gpu: our buffer at %p, theirs mapped at %p\n", (void *)px, (void *)sv);
+            }
+        }
+    }
     const char *hold = getenv("GPU_HOLD");
     sleep(hold ? (unsigned)atoi(hold) : 6);
 
