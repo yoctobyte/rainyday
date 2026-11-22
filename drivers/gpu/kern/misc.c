@@ -47,7 +47,7 @@ struct tty *constty;
 struct msgbuf consmsgbuf;
 struct mtx msgbuf_lock;
 int log_open;
-int bootverbose;
+int bootverbose;  /* (GPU_VERBOSE: bsd_init sets it) */
 const char osrelease[] = "15.0-rainyday";
 char const hex2ascii_data[] = "0123456789abcdefghijklmnopqrstuvwxyz";
 char static_env[1], static_hints[1];

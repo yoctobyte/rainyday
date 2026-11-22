@@ -12,13 +12,15 @@ D := $(DRMKMOD)/drivers/gpu/drm
 
 # drm-kmod's drm.ko (its drm/Makefile's SRCS, but FreeBSD's console glue,
 # linux_fb.c and vt_drmfb.c), and the fbdev and client files it adds
-CORE := drm_atomic.c drm_atomic_helper.c drm_atomic_state_helper.c drm_atomic_uapi.c drm_aperture.c drm_auth.c drm_buddy.c drm_blend.c drm_bridge.c drm_cache.c drm_color_mgmt.c drm_connector.c drm_crtc.c drm_crtc_helper.c drm_damage_helper.c drm_drv.c drm_dumb_buffers.c drm_edid.c drm_eld.c drm_displayid.c drm_encoder.c drm_file.c drm_flip_work.c drm_fourcc.c drm_framebuffer.c drm_gem.c drm_gem_atomic_helper.c drm_gem_framebuffer_helper.c drm_gpuvm.c drm_hdmi_audio_helper.c drm_hdmi_state_helper.c drm_ioctl.c drm_lease.c drm_managed.c drm_mm.c drm_modes.c drm_mode_config.c drm_mode_object.c drm_modeset_lock.c drm_modeset_helper.c drm_os_freebsd.c drm_panel.c drm_pci.c drm_plane.c drm_plane_helper.c drm_print.c drm_prime.c drm_probe_helper.c drm_property.c drm_rect.c drm_self_refresh_helper.c drm_suballoc.c drm_syncobj.c drm_sysctl_freebsd.c drm_sysfs.c drm_vblank.c drm_vblank_work.c drm_vma_manager.c  \
+CORE := drm_atomic.c drm_atomic_helper.c drm_atomic_state_helper.c drm_atomic_uapi.c drm_aperture.c drm_auth.c drm_buddy.c drm_blend.c drm_bridge.c drm_cache.c drm_color_mgmt.c drm_connector.c drm_crtc.c drm_crtc_helper.c drm_damage_helper.c drm_drv.c drm_dumb_buffers.c drm_edid.c drm_eld.c drm_displayid.c drm_encoder.c drm_file.c drm_flip_work.c drm_fourcc.c drm_framebuffer.c drm_gem.c drm_format_helper.c drm_gpuvm.c drm_hdmi_audio_helper.c drm_hdmi_state_helper.c drm_ioctl.c drm_lease.c drm_managed.c drm_mm.c drm_modes.c drm_mode_config.c drm_mode_object.c drm_modeset_lock.c drm_modeset_helper.c drm_os_freebsd.c drm_panel.c drm_pci.c drm_plane.c drm_plane_helper.c drm_print.c drm_prime.c drm_probe_helper.c drm_property.c drm_rect.c drm_self_refresh_helper.c drm_suballoc.c drm_syncobj.c drm_sysctl_freebsd.c drm_sysfs.c drm_vblank.c drm_vblank_work.c drm_vma_manager.c  \
 	drm_fb_helper.c drm_fbdev_client.c drm_client.c drm_client_modeset.c drm_client_event.c drm_client_setup.c \
 	drm_exec.c drm_hdmi_helper.c drm_writeback.c drm_panel_orientation_quirks.c
-# LinuxKPI's own .c files that build on FreeBSD's primitives (which kern/
-# provides): unchanged. Not here: what is FreeBSD's device and file layer
-# (linux_compat.c, linux_pci.c, linux_aperture.c: ours instead), and what
-# DRM does not need (802.11, USB, netdev, skbuff, i2c for now)
+# Linux's own where drm-kmod has a public-domain stub that lacks what the
+# drivers call (the shadow-plane helpers, drm_gem_fb_vmap), with their
+# headers (linux-headers-first)
+LINUX_DRM := drm_gem_atomic_helper.c drm_gem_framebuffer_helper.c
+# LinuxKPI's own .c files, on FreeBSD's primitives (which kern/ provides):
+# unchanged. Not here: what DRM does not need (802.11, USB, netdev, skbuff)
 FREEBSD ?= $(HOME)/gpu-ref/freebsd-src/sys
 LKPISRC := $(FREEBSD)/compat/linuxkpi/common/src
 LKPI_KEPT := linux_compat.c linux_pci.c linux_aperture.c linux_cmdline.c linux_i2c.c linux_i2cbb.c linux_current.c linux_devres.c linux_dmi.c linux_domain.c linux_eventfd.c linux_firmware.c \
@@ -37,12 +39,16 @@ KOBJIF := device_if.c bus_if.c pci_if.c pcib_if.c pci_iov_if.c iicbus_if.c iicbb
 BSD_KEPT := $(KOBJIF) subr_rman.c subr_pctrie.c subr_sglist.c subr_msgbuf.c subr_hints.c subr_taskqueue.c subr_gtaskqueue.c subr_sbuf.c ck_epoch.c subr_kobj.c subr_bus.c \
 	subr_eventhandler.c kern_sysctl.c subr_firmware.c kern_environment.c subr_prf.c subr_unit.c subr_hash.c subr_uio.c subr_scanf.c asprintf.c pci.c vga_pci.c pcib_support.c iicbus.c iicbb.c iiconf.c backlight.c
 # ours: FreeBSD's primitives in a process (kern/), the hypercalls (host/)
-KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machdep.c busdma.c
-HOST := hc.c
+KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machdep.c busdma.c pcib.c
+HOST := hc.c pci.c vfiodev.c
+# ours on DRM's side: the GEM shmem helper on memfds, and what drm-kmod
+# keeps static (drm/)
+OURDRM := gem_memfd.c compat.c bridge.c
 
-vpath %.c kern $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
+vpath %.c kern drm $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
 
-KOBJ := $(addprefix $(OUT)/k/,$(CORE:.c=.o) $(LKPI_KEPT:.c=.o) $(DMABUF:.c=.o) $(BSD_KEPT:.c=.o) $(KERN:.c=.o))
+KOBJ := $(addprefix $(OUT)/k/,$(CORE:.c=.o) $(LKPI_KEPT:.c=.o) $(DMABUF:.c=.o) $(BSD_KEPT:.c=.o) $(KERN:.c=.o) $(OURDRM:.c=.o)) \
+	$(addprefix $(OUT)/l/,$(LINUX_DRM:.c=.o))
 HOBJ := $(addprefix $(OUT)/h/,$(HOST:.c=.o))
 
 all: $(OUT)/kernel.a $(OUT)/host.a $(OUT)/undefined
@@ -51,6 +57,10 @@ $(addprefix $(GEN)/,$(KOBJIF)):
 	./kflags.sh > /dev/null
 
 $(OUT)/h/%.o: host/%.c host/hc.h
+	@mkdir -p $(dir $@)
+	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi $< -o $@
+
+$(OUT)/h/vfiodev.o: ../lib/vfiodev.c ../lib/vfiodev.h
 	@mkdir -p $(dir $@)
 	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi $< -o $@
 
@@ -67,6 +77,14 @@ $(OUT)/t/ktest.o: test/ktest.c kcc.sh kflags.sh kconfig $(FBSD_OWN)
 $(OUT)/ktest: $(OUT)/h/ktest-main.o $(OUT)/t/ktest.o $(OUT)/kernel.a $(OUT)/host.a
 	$(CC) -no-pie -o $@ $< $(OUT)/t/ktest.o -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
 
+# the kernel side with a driver, driven in-process (host/gputest.c; on the
+# gated device: in a VM, tools/gputest.sh). DRIVERS: which (Linux's,
+# patches/NAME.patch)
+DRIVERS ?= bochs
+DOBJ := $(addprefix $(OUT)/drv/,$(DRIVERS:=.o))
+$(OUT)/gputest: $(OUT)/h/gputest.o $(DOBJ) $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+
 ktest: $(OUT)/ktest
 	timeout 120 ./$(OUT)/ktest
 
@@ -78,9 +96,25 @@ $(OUT)/host.a: $(HOBJ)
 	ar rcs $@ $^
 
 FBSD_OWN := $(shell find fbsd -name "*.h")
-$(OUT)/k/%.o: %.c kcc.sh kflags.sh kconfig linux-headers $(FBSD_OWN)
+$(OUT)/k/%.o: %.c kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN)
 	@mkdir -p $(dir $@)
 	MOD=$(if $(filter $(notdir $<),$(LKPI_KEPT)),linuxkpi,$(if $(filter $(notdir $<),$(DMABUF)),dmabuf,$(if $(filter $(notdir $<),$(KERN) $(BSD_KEPT)),kernel,drm))) nice ./kcc.sh $< $@
+
+$(OUT)/l/%.o: $(LINUX)/drivers/gpu/drm/%.c kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN)
+	@mkdir -p $(dir $@)
+	MOD=drm nice ./kcc.sh $< $@
+
+# the drivers: Linux's, patched where LinuxKPI differs (patches/NAME.patch,
+# applied to a copy in build/src)
+$(OUT)/src/%.c: patches/%.patch
+	@mkdir -p $(dir $@)
+	cp $(LINUX)/$$(sed -n 's/^--- a\/\([^	 ]*\).*/\1/p' $< | head -1) $@
+	patch -s $@ < $<
+
+$(OUT)/drv/%.o: $(OUT)/src/%.c kcc.sh kflags.sh kconfig linux-headers linux-headers-first $(FBSD_OWN) redefine.syms
+	@mkdir -p $(dir $@)
+	MOD=$* nice ./kcc.sh $< $@
+	objcopy --redefine-syms=redefine.syms $@
 
 # the kernel side's names that are also the C library's but mean another
 # thing there (malloc and free with a malloc type, syslog's log): renamed
@@ -98,4 +132,4 @@ $(OUT)/undefined: $(OUT)/kernel.a $(OUT)/host.a
 
 clean:
 	rm -rf $(OUT)
-.PHONY: boot all clean
+.PHONY: boot ktest all clean

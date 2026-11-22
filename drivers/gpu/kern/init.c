@@ -62,6 +62,9 @@ void bsd_init(void)
     if (done)
         return;
     done = 1;
+    extern int bootverbose;
+    if (hc_getenv("GPU_VERBOSE"))
+        bootverbose = 1;
     size_t n;
     struct sysinit **v = sorted(SET_BEGIN(sysinit_set), SET_LIMIT(sysinit_set), &n);
     for (size_t i = 0; i < n; i++)

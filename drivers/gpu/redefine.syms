@@ -15,3 +15,6 @@ vprintf bsd_vprintf
 vsnprintf bsd_vsnprintf
 vsprintf bsd_vsprintf
 vsscanf bsd_vsscanf
+malloc_usable_size bsd_malloc_usable_size
+explicit_bzero bsd_explicit_bzero
+timer_delete bsd_timer_delete

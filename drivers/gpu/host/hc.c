@@ -148,11 +148,47 @@ void *hc_mapdev(unsigned long long pa, size_t len, int wc)
             break;
         }
     pthread_mutex_unlock(&rlock);
-    if (!found)
+    if (!found) {
+        if (hc_getenv("GPU_VERBOSE"))
+            fprintf(stderr, "hc_mapdev: %#llx+%#zx: in no device region (%d)\n", pa, len, nregions);
         return 0;
+    }
     long long base = (wc && r.wcoff >= 0) ? r.wcoff : r.off;
     void *va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, base + (long long)(pa - r.pa));
+    if (va == MAP_FAILED && base != r.off)     /* (no write-combining alias: Linux's VFIO) */
+        va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, r.off + (long long)(pa - r.pa));
+    if (va == MAP_FAILED && hc_getenv("GPU_VERBOSE"))
+        fprintf(stderr, "hc_mapdev: %#llx+%#zx: mmap fd %d at %#llx: %s\n", pa, len, r.fd,
+                base + (long long)(pa - r.pa), strerror(errno));
     return va == MAP_FAILED ? 0 : va;
 }
 
 void hc_unmapdev(void *va, size_t len) { munmap(va, len); }
+
+/* ---- memfds: GEM buffer objects' memory (shared with clients by fd) ---- */
+
+int hc_memfd(size_t len, void **va)
+{
+    int fd = memfd_create("gem", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0)
+        return -1;
+    if (ftruncate(fd, (off_t)len) < 0) {
+        close(fd);
+        return -1;
+    }
+    void *m = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
+    *va = m;
+    return fd;
+}
+
+void hc_memfd_free(int fd, void *va, size_t len)
+{
+    if (va)
+        munmap(va, len);
+    if (fd >= 0)
+        close(fd);
+}

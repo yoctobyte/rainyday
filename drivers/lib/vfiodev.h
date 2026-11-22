@@ -24,6 +24,10 @@ int vfiodev_iommu(struct vfiodev *d);           /* 1: the IOMMU confines it */
 
 uint32_t vfiodev_cfg_read32(struct vfiodev *d, int reg);
 void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v);
+/* the same, width 1, 2 or 4 bytes as asked (a status register's
+   write-one-to-clear bits want the exact width; a failed read: all ones) */
+uint32_t vfiodev_cfg_read(struct vfiodev *d, int reg, int width);
+void vfiodev_cfg_write(struct vfiodev *d, int reg, uint32_t v, int width);
 /* bus mastering (its DMA) on or off. vfiodev_open leaves it off: a driver
    turns it on once it has stopped or reset the device, which may still be
    running on DMA addresses from an owner that died */
@@ -39,6 +43,11 @@ void vfiodev_io_write(struct vfiodev *d, int n, int off, int width, uint32_t v);
    address read from the BAR registers belongs to (-1: none) */
 volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size);
 int vfiodev_bar_of(struct vfiodev *d, uint64_t pa, uint64_t *offset);
+/* BAR n as VFIO has it, for a caller that maps it itself (with other
+   caching: Rainyday's write-combining alias, RAINYDAY_VFIO_WC_OFFSET): its
+   physical address, size, the device fd and the region's offset in it;
+   *io 1 for an I/O BAR. -1: no BAR n */
+int vfiodev_bar_info(struct vfiodev *d, int n, uint64_t *pa, uint64_t *size, int *fd, uint64_t *off, int *io);
 
 /* interrupts: vector i (MSI-X, else MSI, else the INTx pin) raises the returned eventfd;
    -1 if there is no such vector */

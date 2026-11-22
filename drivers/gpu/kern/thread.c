@@ -17,6 +17,7 @@
 #include <sys/smp.h>
 #include <sys/kthread.h>
 #include <sys/unistd.h>
+#include <sys/sysent.h>
 #include <machine/stdarg.h>
 #include "../host/hc.h"
 #include "kern.h"
@@ -36,6 +37,11 @@ const char *panicstr;
 
 static __thread struct thread *cur;
 
+/* the driver's ABI: none of FreeBSD's (LinuxKPI's ioctl then finds the
+   argument at LINUX_IOCTL_MIN_PTR, its remap of the copied-in buffer,
+   rather than in a FreeBSD system call's arguments) */
+static struct sysentvec no_abi = { .sv_name = "rainyday-driver", .sv_flags = SV_ABI_UNDEF };
+
 struct pcpu *bsd_get_pcpu(void)
 {
     return &bsd_pcpu0;
@@ -49,6 +55,7 @@ static void proc0_init(void)
     done = 1;
     mtx_init(&sched_lock, "sched lock", NULL, MTX_SPIN | MTX_RECURSE);
     proc0.p_pid = 1;
+    proc0.p_sysent = &no_abi;
     strlcpy(proc0.p_comm, "drm", sizeof proc0.p_comm);
     TAILQ_INIT(&proc0.p_threads);
     bsd_pcpu0.pc_cpuid = 0;

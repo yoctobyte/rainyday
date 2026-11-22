@@ -1,0 +1,53 @@
+bochs (Linux 6.14):
+- LinuxKPI's struct pci_dev has no resource[]: its pci_resource_flags()
+- a failed probe put the device twice: devm_drm_dev_alloc's release puts it already
+  (the probe's own drm_dev_put on error dropped; a use after free otherwise)
+--- a/drivers/gpu/drm/tiny/bochs.c	2026-11-22 17:31:43.398548976 +0100
++++ b/drivers/gpu/drm/tiny/bochs.c	2026-11-22 17:50:12.133843783 +0100
+@@ -229,7 +229,7 @@
+ 	unsigned long addr, size, mem, ioaddr, iosize;
+ 	u16 id;
+ 
+-	if (pdev->resource[2].flags & IORESOURCE_MEM) {
++	if (pci_resource_flags(pdev, 2) & IORESOURCE_MEM) {
+ 		ioaddr = pci_resource_start(pdev, 2);
+ 		iosize = pci_resource_len(pdev, 2);
+ 		/* mmio bar with vga and bochs registers present */
+@@ -263,7 +263,7 @@
+ 		return -ENODEV;
+ 	}
+ 
+-	if ((pdev->resource[0].flags & IORESOURCE_MEM) == 0)
++	if ((pci_resource_flags(pdev, 0) & IORESOURCE_MEM) == 0)
+ 		return -ENODEV;
+ 	addr = pci_resource_start(pdev, 0);
+ 	size = pci_resource_len(pdev, 0);
+@@ -731,25 +731,21 @@
+ 
+ 	ret = pcim_enable_device(pdev);
+ 	if (ret)
+-		goto err_free_dev;
++		return ret;
+ 
+ 	pci_set_drvdata(pdev, dev);
+ 
+ 	ret = bochs_load(bochs);
+ 	if (ret)
+-		goto err_free_dev;
++		return ret;
+ 
+ 	ret = drm_dev_register(dev, 0);
+ 	if (ret)
+-		goto err_free_dev;
++		return ret;
+ 
+ 	drm_client_setup(dev, NULL);
+ 
+ 	return ret;
+-
+-err_free_dev:
+-	drm_dev_put(dev);
+-	return ret;
+ }
+ 
+ static void bochs_pci_remove(struct pci_dev *pdev)

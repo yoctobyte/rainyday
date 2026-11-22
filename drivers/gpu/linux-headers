@@ -1,2 +1,3 @@
 drm/drm_gem_shmem_helper.h
 drm/drm_fbdev_shmem.h
+drm/drm_simple_kms_helper.h

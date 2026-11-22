@@ -56,11 +56,36 @@ thread must be 32-byte aligned (lock words keep flags in the owner's low
 5 bits: malloc's 16 made an owner look like another); _rw_wowned,
 rw upgrade/downgrade, rm_init, mtx pools were missing.
 
-Next: a host bridge (pcib) driver on VFIO under FreeBSD's pci (config
-space from VFIO's config region, BARs registered for hc_mapdev,
-interrupts by eventfd), bochs (Linux's, patched), our GEM shmem helper on
-memfds, and the bridge to /dev/dri-host (kern/file.c's bsd_dev_* entry:
-open, ioctl, read, poll, close; copyin/copyout to the client's memory).
+State (2026-11-22, later): **bochs runs**. `tools/gputest.sh KERNEL BUSYBOX`
+boots Rainyday in QEMU with `-device bochs-display` gated
+(`vfio-pci.ids=1234:1111`); build/gputest (the kernel side, Linux's bochs,
+host/gputest.c as the client) attaches, reads QEMU's EDID, sets 1280x800,
+paints a dumb buffer and QEMU's screendump shows it. PASS on both kernels
+(gcc, pxx) and with an IOMMU. The chain, all FreeBSD's or Linux's but
+for kern/pcib.c: our host bridge (`pcib`, under root; configuration space
+from VFIO's region, memory BARs mapped through hc_mapdev, uncached or by
+Rainyday's write-combining alias) → FreeBSD's pci → LinuxKPI's linux_pci →
+bochs → DRM. Ours on DRM's side (drm/): the GEM shmem helper on memfds
+(gem_memfd.c: an object's memory is a memfd, the client maps the same
+one: bsd_file_memfd for an mmap offset), devm_ioremap, dma-buf CPU access.
+
+Found on the way: LinuxKPI walks a cdevsw's d_devs (make_dev now fills
+it); DRM finds its minor through the file's vnode (bsd_dev_open gives one);
+the bus pass must be raised (root_bus_configure); pci needs bus numbers
+from its bridge; glibc names the kernel side defines must be renamed
+(malloc_usable_size looped forever; explicit_bzero, timer_delete too);
+Linux 6.14's bochs puts its device twice on a failed probe (patched);
+LinuxKPI's devm_ioremap is a stub returning NULL (ours).
+
+Host-side testing without a device: `GPU_FAKE_PCI=bochs build/gputest`
+(a fake bochs-display: configuration space, BARs as memory with the ID
+registers seeded; the whole client flow runs, nothing is shown);
+`GPU_FAKE_PCI=1` an empty bus. `GPU_VERBOSE=1`: FreeBSD's bootverbose.
+
+Next: /dev/dri-host, the bridge to clients (Linux ioctl numbers to
+FreeBSD's as host/gputest.c's shim does, copyin/copyout to the client's
+memory, mmap offsets to memfds, dma-buf fds); interrupts by eventfd
+(vblank: for drivers that have them); a release test (userptr pins).
 
 Files:
 
@@ -79,6 +104,5 @@ sys/amd64/include, sys/x86/include, sys/dev/pci, sys/net*, sys/bsm,
 sys/security, sys/contrib/ck, sys/tools, sys/dev/{iicbus,backlight,fb,vt,
 iommu}, sys/teken, sys/ddb, ...), drm-kmod, linux-6.14.
 
-bochs (Linux's) needs a small patch (pci_dev->resource, devm regions); the
-GEM shmem helper is to be our own, on memfds (mapped into clients through
-/dev/dri-host).
+Drivers are Linux's, patched where LinuxKPI differs (patches/NAME.patch;
+`make DRIVERS=...`). bochs: pci_dev->resource, and its double put.

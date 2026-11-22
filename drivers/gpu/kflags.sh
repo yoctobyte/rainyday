@@ -21,6 +21,10 @@ done
 LINUX=${LINUX:-$HOME/gpu-ref/linux-6.14}
 extra=$arch/linux-extra
 while read -r h; do [ -n "$h" ] && [ ! -e "$extra/$h" ] && mkdir -p "$extra/$(dirname "$h")" && ln -sfn "$LINUX/include/$h" "$extra/$h"; done < "$here/linux-headers"
+# and Linux's headers that replace drm-kmod's (linux-headers-first: where
+# drm-kmod has a stub, e.g. drm_gem_atomic_helper.h), before drm-kmod's
+first=$arch/linux-first
+while read -r h; do [ -n "$h" ] && [ ! -e "$first/$h" ] && mkdir -p "$first/$(dirname "$h")" && ln -sfn "$LINUX/include/$h" "$first/$h"; done < "$here/linux-headers-first"
 # the kernel options' headers (opt_*.h): none set
 if [ ! -f "$gen/opt.done" ]; then
   for o in $(grep -rhoE '^#include "opt_[a-z0-9_]+\.h"' "$FREEBSD/kern" "$FREEBSD/compat/linuxkpi" "$FREEBSD/sys" "$FREEBSD/vm" "$FREEBSD/dev/pci" "$FREEBSD/net" "$FREEBSD/security" "$FREEBSD/x86" "$FREEBSD/amd64" | sed 's/.*"\(.*\)"/\1/' | sort -u); do
@@ -33,10 +37,10 @@ DRMKMOD=${DRMKMOD:-$HOME/gpu-ref/drm-kmod}
 mod=${MOD:-drm}
 echo -std=gnu11 -ffreestanding -nostdinc -isystem "$(gcc -print-file-name=include)" \
   -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D_KERNEL -DKLD_MODULE -D__FreeBSD__=14 -D__FreeBSD_version=1500000 \
-  $([ "$mod" = linuxkpi ] || echo -DLINUXKPI_VERSION=61400) "-DKBUILD_MODNAME=\"$mod\"" "-DLINUXKPI_PARAM_PREFIX=${mod}_" -DDRM_SYSCTL_PARAM_PREFIX=_dri \
+  $([ "$mod" = linuxkpi ] || echo -DLINUXKPI_VERSION=61400) $([ "$mod" = dmabuf ] && echo -DRAINYDAY_DMABUF_MOD) "-DKBUILD_MODNAME=\"$mod\"" "-DLINUXKPI_PARAM_PREFIX=${mod}_" -DDRM_SYSCTL_PARAM_PREFIX=_dri \
   $(sed 's/^/-DCONFIG_/' "$here/kconfig" | tr '\n' ' ') \
   -include "$LKPI/linux/compiler_types.h" -include "$LKPI/linux/kconfig.h" \
   -I"$here/fbsd" -I"$DRMKMOD/linuxkpi/gplv2/include" -I"$DRMKMOD/linuxkpi/bsd/include" -I"$LKPI" -I"$LKPI/../../dummy/include" \
-  -I"$DRMKMOD/drivers/gpu/drm" -I"$DRMKMOD/include" -I"$DRMKMOD/include/drm" -I"$DRMKMOD/include/uapi" -I"$DRMKMOD/drivers/gpu" -I"$extra" \
+  -I"$first" -I"$DRMKMOD/drivers/gpu/drm" -I"$DRMKMOD/include" -I"$DRMKMOD/include/drm" -I"$DRMKMOD/include/uapi" -I"$DRMKMOD/drivers/gpu" -I"$extra" \
   -I"$arch" -I"$gen" -I"$FREEBSD" -I"$FREEBSD/contrib/ck/include" \
   -Wno-pointer-sign 

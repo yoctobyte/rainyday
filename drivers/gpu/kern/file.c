@@ -14,7 +14,8 @@
    falloc, finstall) get numbers in a table of their own; the bridge
    turns them into the client's descriptors. select and poll wakeups
    (selwakeup) call the bridge's hook, which polls its files again. No
-   kqueue (knotes), no vnodes (a cdev's file has none here). */
+   kqueue (knotes), no vnodes (a cdev's file has a stand-in naming the
+   device, bsd_dev_open's). */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -107,6 +108,13 @@ static int make_va(struct make_dev_args *a, struct cdev **cdev, const char *fmt,
         return e;
     }
     atomic_add_int(&next_unit, 1);
+    /* on its cdevsw's list, as FreeBSD's make_dev puts it (LinuxKPI's
+       linux_find_cdev walks it) */
+    if (d->si_devsw) {
+        dev_lock();
+        LIST_INSERT_HEAD(&d->si_devsw->d_devs, d, si_list);
+        dev_unlock();
+    }
     *cdev = d;
     return 0;
 }
@@ -187,6 +195,10 @@ void destroy_dev(struct cdev *dev)
             hc_free(n);
         } else
             pp = &(*pp)->next;
+    if (dev->si_list.le_prev) {
+        LIST_REMOVE(dev, si_list);
+        dev->si_list.le_prev = NULL;
+    }
     dev_unlock();
     dev->si_flags &= ~SI_NAMED;
     /* (the struct cdev stays: open files may still name it) */
@@ -244,6 +256,7 @@ int _fdrop(struct file *fp, struct thread *td)
     int e = 0;
     if (fp->f_ops != &badops)
         e = fo_close(fp, td);
+    hc_free(fp->f_vnode);               /* (a cdev's, bsd_dev_open's: the file's own) */
     hc_free(fp);
     return e;
 }
@@ -480,6 +493,17 @@ int bsd_dev_open(const char *name, int fflags, struct file **fpp, int (*ua)(void
     if (!fp)
         return ENFILE;
     fp->f_flag = fflags;
+    /* the vnode devfs would give the file: what names the device (DRM
+       finds its minor through v_rdev); nothing else of a vnode here */
+    struct vnode *vp = hc_malloc(sizeof *vp);
+    if (!vp) {
+        hc_free(fp);
+        return ENOMEM;
+    }
+    memset(vp, 0, sizeof *vp);
+    vp->v_type = VCHR;
+    vp->v_rdev = dev;
+    fp->f_vnode = vp;
     set_uaccess(ua, uctx);
     int e = sw->d_fdopen(dev, fflags, curthread, fp);
     set_uaccess(NULL, NULL);
@@ -488,6 +512,7 @@ int bsd_dev_open(const char *name, int fflags, struct file **fpp, int (*ua)(void
     else if (e == 0)
         e = ENODEV;
     if (e) {
+        hc_free(fp->f_vnode);
         hc_free(fp);
         return e;
     }
@@ -538,3 +563,7 @@ void bsd_file_close(struct file *fp)
 {
     fdrop(fp, curthread);
 }
+
+/* the file's f_data (LinuxKPI's linux_file, for drm/bridge.c, which
+   cannot name FreeBSD's struct file) */
+void *bsd_file_data(struct file *fp) { return fp->f_data; }

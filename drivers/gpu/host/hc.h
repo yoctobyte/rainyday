@@ -35,6 +35,18 @@ void hc_unmapdev(void *va, size_t len);
 /* (the PCI side's: a region, 0 or -1 if the table is full; wcoff -1: none) */
 int hc_devregion_add(unsigned long long pa, unsigned long long len, int fd, long long off, long long wcoff);
 
+/* a memfd of len bytes, mapped (*va); the fd, or -1. GEM objects' memory */
+int hc_memfd(size_t len, void **va);
+void hc_memfd_free(int fd, void *va, size_t len);
+
+/* the PCI device (host/pci.c): opened (1, or 0 and *why), its address,
+   its configuration space (width 1, 2 or 4) */
+int hc_pci_open(const char **why);
+void hc_pci_loc(int *domain, int *bus, int *slot, int *func);
+unsigned hc_pci_cfg_read(int reg, int width);
+void hc_pci_cfg_write(int reg, unsigned v, int width);
+const char *hc_pci_name(void);
+
 void hc_write(const char *s, size_t n);         /* the log (stderr) */
 void hc_panic(const char *msg) __attribute__((noreturn));
 const char *hc_getenv(const char *name);

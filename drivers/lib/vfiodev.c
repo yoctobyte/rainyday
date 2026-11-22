@@ -210,6 +210,34 @@ void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v)
         return;
 }
 
+uint32_t vfiodev_cfg_read(struct vfiodev *d, int reg, int width)
+{
+    uint32_t v = 0;
+    if ((width != 1 && width != 2 && width != 4) ||
+        pread(d->dev, &v, (size_t)width, (off_t)(d->cfg_off + (uint64_t)reg)) != width)
+        return width == 1 ? 0xFFu : width == 2 ? 0xFFFFu : 0xFFFFFFFFu;
+    return v;
+}
+
+void vfiodev_cfg_write(struct vfiodev *d, int reg, uint32_t v, int width)
+{
+    if (width == 1 || width == 2 || width == 4)
+        if (pwrite(d->dev, &v, (size_t)width, (off_t)(d->cfg_off + (uint64_t)reg)) != width)
+            return;
+}
+
+int vfiodev_bar_info(struct vfiodev *d, int n, uint64_t *pa, uint64_t *size, int *fd, uint64_t *off, int *io)
+{
+    if (n < 0 || n > 5 || !d->bar[n].size)
+        return -1;
+    *pa = d->bar[n].pa;
+    *size = d->bar[n].size;
+    *fd = d->dev;
+    *off = d->bar[n].off;
+    *io = d->bar[n].io;
+    return 0;
+}
+
 volatile void *vfiodev_bar(struct vfiodev *d, int n, uint64_t *size)
 {
     if (n < 0 || n > 5 || !d->bar[n].size || d->bar[n].io)
