@@ -1,0 +1,17 @@
+asprintf bsd_asprintf
+free bsd_free
+log bsd_log
+malloc bsd_malloc
+printf bsd_printf
+realloc bsd_realloc
+reallocf bsd_reallocf
+snprintf bsd_snprintf
+sprintf bsd_sprintf
+sscanf bsd_sscanf
+strdup bsd_strdup
+strndup bsd_strndup
+vasprintf bsd_vasprintf
+vprintf bsd_vprintf
+vsnprintf bsd_vsnprintf
+vsprintf bsd_vsprintf
+vsscanf bsd_vsscanf

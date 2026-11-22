@@ -13,6 +13,33 @@ Two sides, as rump's:
   that the kernel side calls, in glibc C: pthreads, timerfd, memfds, the
   device gate (VFIO), and /dev/dri-host for the DRM device.
 
+Built so far (`make`: build/kernel.a, build/host.a, and build/undefined,
+what the kernel side still lacks):
+
+- the DRM core (drm-kmod's drm/, 72 files), LinuxKPI's own .c files (37,
+  all of them but its console glue: linux_compat, linux_pci too), the
+  dma-buf module (7), and FreeBSD kernel sources (taskqueue, sbuf,
+  ck_epoch, kobj, newbus (subr_bus.c), eventhandler, sysctl, firmware,
+  printf, uio, rman, pctrie, sglist, hints, scanf, and the generated
+  kobj interfaces), all unchanged. LinuxKPI's sources are built without
+  LINUXKPI_VERSION, as FreeBSD's base kernel builds them; drivers with it.
+- `kern/`: FreeBSD's primitives in a process, ours: threads (a struct
+  thread per host thread, curthread thread-local, one pcpu), locks (mtx,
+  sx, rw, rm, condvars: FreeBSD's word encoding, futex waits), sleep
+  queues and sleep/wakeup, the clock and callouts (one thread), malloc and
+  uma, the VM (the direct map is the process's address space at 0; pages
+  by address; device memory through the host's hc_mapdev), the SYSINIT
+  start (bsd_init), copyin/copyout through a per-thread hook (the
+  client's memory, via the bridge).
+- `host/`: the hypercalls (hc.h), in glibc C.
+- Symbols that would meet glibc's are renamed in kernel.a (redefine.syms:
+  malloc, free, printf, ... to bsd_*); mem*/str* are libc's.
+
+Still undefined (about 85, 2026-11-22): the file and cdev layer (to be
+the bridge to /dev/dri-host), the PCI bus (on VFIO), iic, backlight and
+fb/vt registration, and the VM object and vnode paths LinuxKPI's mmap
+and firmware loading take (not here: stubs that stop loudly).
+
 Files:
 
 - `probe.sh FILE.c`: one file compiled on the kernel side (syntax only;
@@ -27,14 +54,9 @@ Files:
 The trees (`~/gpu-ref`, or FREEBSD=, LKPI=, DRMKMOD=, LINUX=):
 freebsd-src (sparse: sys/compat/linuxkpi, sys/sys, sys/vm, sys/kern,
 sys/amd64/include, sys/x86/include, sys/dev/pci, sys/net*, sys/bsm,
-sys/security, sys/contrib/ck, sys/tools, ...), drm-kmod, linux-6.14.
+sys/security, sys/contrib/ck, sys/tools, sys/dev/{iicbus,backlight,fb,vt,
+iommu}, sys/teken, sys/ddb, ...), drm-kmod, linux-6.14.
 
-State (2026-11-22): all 64 of drm-kmod's DRM core files compile (but
-FreeBSD's console glue, linux_fb.c and vt_drmfb.c, not wanted). They
-leave 307 symbols undefined, the host side's list: about 150 FreeBSD
-kernel functions (mtx, sx, rw, callout, taskqueue, sysctl, newbus,
-malloc, the file layer), 80 of LinuxKPI's own, 33 dma-fence and dma-buf
-(drm-kmod's linuxkpi/gplv2), the rest libc and other DRM files. bochs
-(Linux's) needs a small patch (pci_dev->resource, devm regions); the GEM
-shmem helper is to be our own, on memfds (mapped into clients through
+bochs (Linux's) needs a small patch (pci_dev->resource, devm regions); the
+GEM shmem helper is to be our own, on memfds (mapped into clients through
 /dev/dri-host).

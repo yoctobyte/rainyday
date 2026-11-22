@@ -1,0 +1,386 @@
+/* drivers/gpu/kern: FreeBSD's VM, as much as LinuxKPI's pages need. The
+   direct map is the process's own address space at 0: a page's "physical"
+   address is its address here (PHYS_TO_DMAP is the identity), so a
+   page's memory is reached as FreeBSD's DMAP reaches it, and the address
+   is never a real one (DMA memory comes from the device gate, not here).
+   Pages: allocated page by page or in runs (an array of struct vm_page
+   over one aligned allocation: contig callers step through m[i]), found
+   again by address (PHYS_TO_VM_PAGE) through a hash. Fictitious pages
+   (device memory) the same, their address the device's.
+
+   Device memory (pmap_mapdev_attr): the host maps the gate's region that
+   holds it (hc_mapdev), write-combining if asked; pmap_kextract finds the
+   device address back.
+
+   Not here, and a loud stop if reached: VM objects and pagers (LinuxKPI's
+   mmap of a cdev and its shmem files: the bridge and our GEM helper do
+   those with memfds), user pages (get_user_pages: DRIHOST_USERPTR), vmap
+   of pages (kva_alloc fails: callers handle NULL). */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/kernel.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
+#include <sys/rwlock.h>
+#include <sys/proc.h>
+#include <sys/malloc.h>
+#include <sys/conf.h>
+#include <vm/vm.h>
+#include <vm/vm_param.h>
+#include <vm/pmap.h>
+#include <vm/vm_page.h>
+#include <vm/vm_object.h>
+#include <vm/vm_map.h>
+#include <vm/vm_pager.h>
+#include <vm/vm_extern.h>
+#include <vm/vm_phys.h>
+#include <vm/vm_radix.h>
+#include "../host/hc.h"
+#include "kern.h"
+
+#define NOTHERE() panic("%s: not in a driver process", __func__)
+
+struct kva_layout_s kva_layout = { .kva_min = 0, .kva_max = ~(vm_offset_t)0, .dmap_low = 0,
+                                   .dmap_high = ~(vm_offset_t)0, .km_low = 0, .km_high = ~(vm_offset_t)0 };
+vm_paddr_t dmaplimit = ~(vm_paddr_t)0;
+long physmem;
+struct vm_object kernel_object_store;
+const struct pagerops *pagertab[16];
+
+/* ---- pages by address ---- */
+
+#define NHASH 4096
+
+struct run {
+    void *mem;                          /* its memory (0: fictitious) */
+    vm_page_t pages;
+    u_long n, live;
+};
+
+struct pent {
+    vm_paddr_t pa;
+    vm_page_t m;
+    struct run *run;
+    struct pent *next;
+};
+
+static struct pent *hash[NHASH];
+static struct mtx plock;                /* (zeroed: usable) */
+
+static u_int hix(vm_paddr_t pa) { return (u_int)((pa >> PAGE_SHIFT) * 2654435761u) % NHASH; }
+
+static void padd(vm_page_t m, struct run *run)
+{
+    struct pent *e = hc_malloc(sizeof *e);
+    if (!e)
+        panic("vm: no memory");
+    e->pa = m->phys_addr;
+    e->m = m;
+    e->run = run;
+    mtx_lock_spin(&plock);
+    e->next = hash[hix(e->pa)];
+    hash[hix(e->pa)] = e;
+    mtx_unlock_spin(&plock);
+}
+
+/* the page's entry taken out; its run, or 0 */
+static struct run *pdel(vm_page_t m)
+{
+    struct run *run = NULL;
+    mtx_lock_spin(&plock);
+    for (struct pent **pp = &hash[hix(m->phys_addr)]; *pp; pp = &(*pp)->next)
+        if ((*pp)->m == m) {
+            struct pent *e = *pp;
+            *pp = e->next;
+            run = e->run;
+            hc_free(e);
+            break;
+        }
+    mtx_unlock_spin(&plock);
+    return run;
+}
+
+vm_page_t PHYS_TO_VM_PAGE(vm_paddr_t pa)
+{
+    vm_page_t m = NULL;
+    pa = trunc_page(pa);
+    mtx_lock_spin(&plock);
+    for (struct pent *e = hash[hix(pa)]; e; e = e->next)
+        if (e->pa == pa) {
+            m = e->m;
+            break;
+        }
+    mtx_unlock_spin(&plock);
+    return m;
+}
+
+static void page_init(vm_page_t m, vm_paddr_t pa, int req)
+{
+    memset(m, 0, sizeof *m);
+    m->phys_addr = pa;
+    m->busy_lock = VPB_UNBUSIED;
+    m->oflags = VPO_UNMANAGED;
+    m->md.pat_mode = VM_MEMATTR_DEFAULT;
+    m->ref_count = (req & VM_ALLOC_WIRED) ? 1 : 0;
+    m->valid = VM_PAGE_BITS_ALL;
+    if (req & VM_ALLOC_ZERO)
+        m->flags |= PG_ZERO;
+}
+
+static vm_page_t run_alloc(int req, u_long n, u_long align)
+{
+    struct run *run = hc_malloc(sizeof *run);
+    if (!run)
+        return NULL;
+    run->n = run->live = n;
+    run->mem = hc_aligned(align > PAGE_SIZE ? align : PAGE_SIZE, n * PAGE_SIZE);
+    run->pages = hc_malloc(n * sizeof(struct vm_page));
+    if (!run->mem || !run->pages) {
+        hc_free(run->mem);
+        hc_free(run->pages);
+        hc_free(run);
+        if (req & VM_ALLOC_WAITOK)
+            panic("vm: no memory for %lu pages", n);
+        return NULL;
+    }
+    if (req & VM_ALLOC_ZERO)
+        memset(run->mem, 0, n * PAGE_SIZE);
+    for (u_long i = 0; i < n; i++) {
+        page_init(&run->pages[i], (vm_paddr_t)(uintptr_t)run->mem + i * PAGE_SIZE, req);
+        padd(&run->pages[i], run);
+    }
+    return run->pages;
+}
+
+vm_page_t vm_page_alloc_noobj(int req) { return run_alloc(req, 1, PAGE_SIZE); }
+vm_page_t vm_page_alloc_noobj_domain(int domain, int req) { (void)domain; return run_alloc(req, 1, PAGE_SIZE); }
+
+vm_page_t vm_page_alloc_noobj_contig(int req, u_long npages, vm_paddr_t low, vm_paddr_t high, u_long alignment,
+                                     vm_paddr_t boundary, vm_memattr_t memattr)
+{
+    (void)low; (void)high; (void)boundary; (void)memattr;
+    return run_alloc(req, npages, alignment);
+}
+
+vm_page_t vm_page_alloc_noobj_contig_domain(int domain, int req, u_long npages, vm_paddr_t low, vm_paddr_t high,
+                                            u_long alignment, vm_paddr_t boundary, vm_memattr_t memattr)
+{
+    (void)domain;
+    return vm_page_alloc_noobj_contig(req, npages, low, high, alignment, boundary, memattr);
+}
+
+void vm_page_free(vm_page_t m)
+{
+    if (m->flags & PG_FICTITIOUS)
+        return;                         /* (vm_phys_fictitious_unreg_range's) */
+    struct run *run = pdel(m);
+    if (!run)
+        panic("vm_page_free: %p is not a page", (void *)m);
+    if (--run->live == 0) {
+        hc_free(run->mem);
+        hc_free(run->pages);
+        hc_free(run);
+    }
+}
+
+bool vm_page_unwire_noq(vm_page_t m)
+{
+    u_int old = atomic_fetchadd_int(&m->ref_count, -1);
+    if (VPRC_WIRE_COUNT(old) == 0)
+        panic("vm_page_unwire_noq: %p not wired", (void *)m);
+    return VPRC_WIRE_COUNT(old) == 1;
+}
+
+void vm_page_unwire(vm_page_t m, uint8_t queue)
+{
+    (void)queue;
+    if (vm_page_unwire_noq(m) && !m->object)
+        vm_page_free(m);
+}
+
+int vm_page_reclaim_contig(int req, u_long npages, vm_paddr_t low, vm_paddr_t high, u_long alignment,
+                           vm_paddr_t boundary)
+{
+    (void)req; (void)npages; (void)low; (void)high; (void)alignment; (void)boundary;
+    return ENOMEM;
+}
+
+u_int vm_free_count(void) { return 1u << 20; }
+void vm_wait(vm_object_t obj) { (void)obj; hc_yield(); }
+
+/* ---- fictitious pages: device memory ---- */
+
+void vm_page_initfake(vm_page_t m, vm_paddr_t paddr, vm_memattr_t memattr)
+{
+    page_init(m, paddr, VM_ALLOC_WIRED);
+    m->flags = PG_FICTITIOUS;
+    m->md.pat_mode = memattr;
+}
+
+vm_page_t vm_page_getfake(vm_paddr_t paddr, vm_memattr_t memattr)
+{
+    vm_page_t m = hc_malloc(sizeof *m);
+    if (!m)
+        panic("vm: no memory");
+    vm_page_initfake(m, paddr, memattr);
+    return m;
+}
+
+void vm_page_updatefake(vm_page_t m, vm_paddr_t paddr, vm_memattr_t memattr)
+{
+    m->phys_addr = paddr;
+    m->md.pat_mode = memattr;
+}
+
+int vm_phys_fictitious_reg_range(vm_paddr_t start, vm_paddr_t end, vm_memattr_t memattr)
+{
+    u_long n = (end - start) / PAGE_SIZE;
+    struct run *run = hc_malloc(sizeof *run);
+    vm_page_t pages = hc_malloc(n * sizeof(struct vm_page));
+    if (!run || !pages) {
+        hc_free(run);
+        hc_free(pages);
+        return ENOMEM;
+    }
+    run->mem = NULL;
+    run->pages = pages;
+    run->n = run->live = n;
+    for (u_long i = 0; i < n; i++) {
+        vm_page_initfake(&pages[i], start + i * PAGE_SIZE, memattr);
+        padd(&pages[i], run);
+    }
+    return 0;
+}
+
+void vm_phys_fictitious_unreg_range(vm_paddr_t start, vm_paddr_t end)
+{
+    struct run *run = NULL;
+    for (vm_paddr_t pa = start; pa < end; pa += PAGE_SIZE) {
+        vm_page_t m = PHYS_TO_VM_PAGE(pa);
+        if (m)
+            run = pdel(m);
+    }
+    if (run) {
+        hc_free(run->pages);
+        hc_free(run);
+    }
+}
+
+/* ---- pmap ---- */
+
+struct devmap {
+    void *va;
+    vm_paddr_t pa;
+    vm_size_t size;
+    struct devmap *next;
+};
+static struct devmap *devmaps;
+
+void *pmap_mapdev_attr(vm_paddr_t pa, vm_size_t size, int mode)
+{
+    vm_paddr_t base = trunc_page(pa);
+    vm_size_t len = round_page(pa + size) - base;
+    char *va = hc_mapdev(base, len, mode == VM_MEMATTR_WRITE_COMBINING);
+    if (!va)
+        return NULL;
+    struct devmap *d = hc_malloc(sizeof *d);
+    if (!d)
+        panic("vm: no memory");
+    d->va = va;
+    d->pa = base;
+    d->size = len;
+    mtx_lock_spin(&plock);
+    d->next = devmaps;
+    devmaps = d;
+    mtx_unlock_spin(&plock);
+    return va + (pa - base);
+}
+
+void *pmap_mapdev(vm_paddr_t pa, vm_size_t size) { return pmap_mapdev_attr(pa, size, VM_MEMATTR_UNCACHEABLE); }
+
+void pmap_unmapdev(void *va, vm_size_t size)
+{
+    (void)size;
+    struct devmap *d = NULL;
+    mtx_lock_spin(&plock);
+    for (struct devmap **pp = &devmaps; *pp; pp = &(*pp)->next)
+        if ((char *)va >= (char *)(*pp)->va && (char *)va < (char *)(*pp)->va + (*pp)->size) {
+            d = *pp;
+            *pp = d->next;
+            break;
+        }
+    mtx_unlock_spin(&plock);
+    if (!d)
+        panic("pmap_unmapdev: %p not mapped", va);
+    hc_unmapdev(d->va, d->size);
+    hc_free(d);
+}
+
+vm_paddr_t pmap_kextract(vm_offset_t va)
+{
+    vm_paddr_t pa = va;
+    mtx_lock_spin(&plock);
+    for (struct devmap *d = devmaps; d; d = d->next)
+        if (va >= (vm_offset_t)d->va && va < (vm_offset_t)d->va + d->size) {
+            pa = d->pa + (va - (vm_offset_t)d->va);
+            break;
+        }
+    mtx_unlock_spin(&plock);
+    return pa;
+}
+
+void pmap_page_set_memattr(vm_page_t m, vm_memattr_t ma) { m->md.pat_mode = ma; }
+bool pmap_page_is_mapped(vm_page_t m) { (void)m; return false; }
+void pmap_invalidate_cache(void) {}
+void pmap_remove_all(vm_page_t m) { (void)m; }
+
+/* vmap: no remapping of a process's memory (callers take NULL) */
+void *kva_alloc(vm_size_t size) { (void)size; return NULL; }
+void kva_free(void *addr, vm_size_t size) { (void)addr; (void)size; }
+void pmap_qenter(void *va, vm_page_t *m, int count) { (void)va; (void)m; (void)count; NOTHERE(); }
+void pmap_qremove(void *va, int count) { (void)va; (void)count; NOTHERE(); }
+
+/* ---- user memory and VM objects: not here ---- */
+
+vm_paddr_t pmap_extract(pmap_t pmap, vm_offset_t va) { (void)pmap; (void)va; return 0; }
+vm_page_t pmap_extract_and_hold(pmap_t pmap, vm_offset_t va, vm_prot_t prot) { (void)pmap; (void)va; (void)prot; return NULL; }
+int vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot_t prot, vm_page_t *ma, int max_count)
+{
+    (void)map; (void)addr; (void)len; (void)prot; (void)ma; (void)max_count;
+    return -1;
+}
+bool vm_map_range_valid_KBI(vm_map_t map, vm_offset_t start, vm_offset_t end)
+{
+    (void)map; (void)start; (void)end;
+    return false;
+}
+int vm_fault_disable_pagefaults(void) { return 0; }
+void vm_fault_enable_pagefaults(int save) { (void)save; }
+int vslock(void *addr, size_t len) { (void)addr; (void)len; return EFAULT; }
+void vsunlock(void *addr, size_t len) { (void)addr; (void)len; }
+
+void vm_object_deallocate(vm_object_t object) { (void)object; NOTHERE(); }
+void vm_object_page_remove(vm_object_t object, vm_pindex_t start, vm_pindex_t end, int options)
+{
+    (void)object; (void)start; (void)end; (void)options;
+    NOTHERE();
+}
+int vm_object_set_memattr(vm_object_t object, vm_memattr_t memattr) { (void)object; (void)memattr; NOTHERE(); }
+vm_object_t vm_pager_allocate(objtype_t type, void *handle, vm_ooffset_t size, vm_prot_t prot, vm_ooffset_t off,
+                              struct ucred *cred)
+{
+    (void)type; (void)handle; (void)size; (void)prot; (void)off; (void)cred;
+    NOTHERE();
+}
+int vm_map_remove(vm_map_t map, vm_offset_t start, vm_offset_t end) { (void)map; (void)start; (void)end; NOTHERE(); }
+int vm_mmap_object(vm_map_t map, vm_offset_t *addr, vm_size_t size, vm_prot_t prot, vm_prot_t maxprot, int flags,
+                   vm_object_t object, vm_ooffset_t foff, boolean_t writecounted, struct thread *td)
+{
+    (void)map; (void)addr; (void)size; (void)prot; (void)maxprot; (void)flags; (void)object; (void)foff;
+    (void)writecounted; (void)td;
+    NOTHERE();
+}
+bool vm_page_busy_acquire(vm_page_t m, int allocflags) { (void)m; (void)allocflags; return true; }
+void vm_page_xunbusy_hard(vm_page_t m) { (void)m; }
+void vm_page_dirty_KBI(vm_page_t m) { m->dirty = VM_PAGE_BITS_ALL; }
+void vm_page_valid(vm_page_t m) { m->valid = VM_PAGE_BITS_ALL; }
