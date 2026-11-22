@@ -24,6 +24,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/fb.h"
 #include "dev/input.h"
 #include "dev/vfio.h"
+#include "dev/dri.h"
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
@@ -359,6 +360,8 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
     case FILE_MOUSEDEV: return mousedev_read(f, (void *)buf, n);
     case FILE_UINPUT:  return uinput_read(f, (void *)buf, n);
+    case FILE_DRI:     return dri_read(f, (void *)buf, n);
+    case FILE_DRIHOST: return drihost_read(f, (void *)buf, n);
     case FILE_TUN:     return tun_read(f, (void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 0);
     case FILE_LOOPCTL: return -EINVAL;
@@ -402,6 +405,8 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
     case FILE_MOUSEDEV: return mousedev_write(f, (const void *)buf, n);
     case FILE_UINPUT:  return uinput_write(f, (const void *)buf, n);
+    case FILE_DRI:     return -EINVAL;
+    case FILE_DRIHOST: return drihost_write(f, (const void *)buf, n);
     case FILE_TUN:     return tun_write(f, (const void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 1);
     case FILE_LOOPCTL: return -EINVAL;
@@ -1276,6 +1281,10 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return evdev_ioctl(f, req, arg);
     if (f->kind == FILE_UINPUT)
         return uinput_ioctl(f, req, arg);
+    if (f->kind == FILE_DRI)
+        return dri_ioctl(f, req, arg);
+    if (f->kind == FILE_DRIHOST)
+        return drihost_ioctl(f, req, arg);
     if (f->kind == FILE_TUN)
         return tun_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
@@ -1363,6 +1372,26 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             long va = f->kind == FILE_FB ? fb_mmap(len, prot, off) : vfio_dev_mmap(f, len, prot, off);
             if (va >= 0 && !rw)
                 uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;
+            return va;
+        }
+        if (f->kind == FILE_DRI) {
+            /* a DRM buffer: the server says which of its own memory (dev/dri.c) */
+            if (!(flags & MAP_SHARED))
+                return -EINVAL;
+            struct file *mf;
+            uint64_t foff = 0, pa;
+            int wc = 0;
+            long r = dri_mmap(f, len, prot, off, &mf, &foff, &pa, &wc);
+            if (r < 0)
+                return r;
+            if (!mf)
+                return uvm_map_device(current, len, prot, pa, wc);
+            struct inode *mip = mf->inode;
+            long va = (mip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) && (prot & PROT_WRITE) ? -EPERM
+                    : map_region(addr, len, prot & ~PROT_EXEC, flags, mip, foff);
+            if (va >= 0)
+                uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;   /* (buffers: data, never code) */
+            file_put(mf);
             return va;
         }
         if (f->kind == FILE_ZERO)
@@ -2744,6 +2773,8 @@ int file_poll(struct file *f)
     case FILE_EVDEV:   return evdev_poll(f);
     case FILE_MOUSEDEV: return mousedev_poll(f);
     case FILE_UINPUT:  return uinput_poll(f);
+    case FILE_DRI:     return dri_poll(f);
+    case FILE_DRIHOST: return drihost_poll(f);
     case FILE_TUN:     return tun_poll(f);
     }
     return POLLIN | POLLOUT;

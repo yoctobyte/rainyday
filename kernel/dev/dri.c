@@ -1,0 +1,611 @@
+/* Rainyday: DRM devices served by a process (the unit CONFIG_DRI; ticket
+   0064, docs/gpu.md). A GPU driver runs in user space: it gets its card
+   through the device gate (VFIO) and serves /dev/dri/cardN and
+   /dev/dri/renderD(128+N) through /dev/dri-host (include/uapi/rainyday/
+   drihost.h has the interface). Each client call becomes a request the
+   server reads and answers; the client sleeps until then.
+
+   What the server can reach of a client:
+   - an ioctl's fixed-size argument, copied in and out by the kernel (the
+     size and direction in the command number);
+   - the client's memory, through DRIHOST_ACCESS, only while that client's
+     ioctl is open (read and not yet answered): the pointers inside DRM's
+     arguments. Never at any other time;
+   - a mapping: the client's mmap asks the server, whose answer names
+     memory the server holds itself (a regular file it has open, a memfd;
+     or a region of a device gated to it). The kernel checks that against
+     the server's own descriptors and maps those pages into the client.
+     The server never names a physical address.
+
+   Under the big kernel lock, like the rest; a sleep (a client waiting for
+   its answer, the server for a request) gives it up, so every state is
+   looked at again after one. */
+#include <stdint.h>
+#include <linux/types.h>
+#include <rainyday/drihost.h>           /* (include/uapi: shared with the servers) */
+#include "dri.h"
+#include "vfio.h"
+#include "../fs.h"
+#include "../proc.h"
+#include "../cred.h"
+#include "../mm.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+#include "../uaccess.h"
+
+#ifndef O_ACCMODE
+#define O_ACCMODE 3                     /* (syscall.c's) */
+#define O_RDWR    2
+#endif
+#define NHOST     64                    /* cardN: N below this */
+#define MAXIOC    16383                 /* an ioctl's argument: IOC_SIZE's most */
+#define MAXREAD   65536                 /* a read's most (DRM's events are small) */
+#define MAXACCESS (64u << 20)           /* one DRIHOST_ACCESS's most */
+
+#define Q_QUEUED  0                     /* not yet read by the server */
+#define Q_OPEN    1                     /* read, not yet answered */
+#define Q_DONE    2                     /* answered (or failed): the client takes it */
+
+struct dri_req {
+    struct dri_req *next;
+    struct drihost_req r;
+    void *in;                           /* r.size bytes the server reads after r */
+    int state;
+    int nowait;                         /* a release: nobody waits; freed once read */
+    int abandoned;                      /* its client stopped waiting (a signal): freed when answered */
+    struct proc *caller;                /* while open: whose memory DRIHOST_ACCESS reaches */
+    struct mm *mm;
+    long result;
+    void *out;                          /* the reply's data (an ioctl's out-part, a read's bytes) */
+    uint32_t outsize;
+    struct file *mapf;                  /* mmap: the server's file (held), or 0 */
+    uint64_t mappa;                     /* mmap of a gated device: the address */
+    struct drihost_map map;
+};
+
+struct dri_client {
+    struct dri_client *next;
+    struct dri_host *h;
+    uint64_t id;
+    uint32_t minor;
+    uint32_t events;                    /* DRIHOST_READY's */
+};
+
+struct dri_host {
+    int refs;                           /* its file, and each client */
+    int n;                              /* cardN; -1: not registered */
+    int dead;                           /* its file closed: everything fails ENODEV */
+    uint64_t next_id;
+    struct dri_req *queue, **qtail;
+    struct dri_req *open;
+    struct dri_client *clients;
+};
+
+static struct dri_host *hosts[NHOST];
+static uint64_t next_client = 1;
+
+static void host_put(struct dri_host *h)
+{
+    if (--h->refs == 0)
+        kfree(h);
+}
+
+static void req_free(struct dri_req *q)
+{
+    if (q->mm)
+        mm_drop(q->mm);
+    if (q->mapf)
+        file_put(q->mapf);
+    kfree(q->in);
+    kfree(q->out);
+    kfree(q);
+}
+
+/* ---- the client's side ------------------------------------------------ */
+
+static struct dri_req *req_new(struct dri_client *c, uint32_t op, uint32_t insize)
+{
+    struct dri_req *q = kzalloc(sizeof *q);
+    if (!q)
+        return 0;
+    if (insize && !(q->in = kmalloc(insize))) {
+        kfree(q);
+        return 0;
+    }
+    q->r.client = c->id;
+    q->r.op = op;
+    q->r.size = insize;
+    q->r.minor = c->minor;
+    q->r.pid = current ? current->tgid : 0;
+    q->r.uid = current ? (int32_t)current->uid : 0;
+    return q;
+}
+
+static void enqueue(struct dri_host *h, struct dri_req *q)
+{
+    q->r.id = ++h->next_id;
+    q->state = Q_QUEUED;
+    q->next = 0;
+    *h->qtail = q;
+    h->qtail = &q->next;
+    wakeup(h);
+    wakeup(&poll_chan);
+}
+
+static void unqueue(struct dri_host *h, struct dri_req *q)
+{
+    for (struct dri_req **pp = &h->queue; *pp; pp = &(*pp)->next)
+        if (*pp == q) {
+            *pp = q->next;
+            if (h->qtail == &q->next)
+                h->qtail = pp;
+            return;
+        }
+}
+
+/* send q and wait for its answer; its result (q is the caller's to free
+   unless it returns -EINTR with q left to the server) */
+static long call(struct dri_client *c, struct dri_req *q, int *kept)
+{
+    struct dri_host *h = c->h;
+    *kept = 0;
+    if (h->dead)
+        return -ENODEV;
+    q->caller = current;
+    q->mm = q->r.op == DRIHOST_IOCTL ? mm_hold(current) : 0;
+    enqueue(h, q);
+    while (q->state != Q_DONE) {
+        if (sleep_on(q) < 0 && q->state != Q_DONE) {
+            if (q->state == Q_QUEUED) {
+                unqueue(h, q);          /* (the server never saw it) */
+            } else {
+                q->abandoned = 1;       /* its answer frees it; no more access to us */
+                q->caller = 0;
+                if (q->mm) {
+                    mm_drop(q->mm);
+                    q->mm = 0;
+                }
+                *kept = 1;
+            }
+            return -EINTR;
+        }
+    }
+    return q->result;
+}
+
+static struct dri_client *client_of(struct file *f)
+{
+    return f->priv;
+}
+
+int dri_open(uint32_t rdev, struct file **out, int flags)
+{
+    uint32_t minor = rdev & 0xFF;      /* (DEV(226, minor): fs.h's DEV keeps 8 bits here) */
+    uint32_t n = minor >= 128 ? minor - 128 : minor;
+    if (n >= NHOST || !hosts[n] || hosts[n]->dead)
+        return -ENXIO;
+    struct dri_host *h = hosts[n];
+    struct dri_client *c = kzalloc(sizeof *c);
+    struct file *f = c ? file_new(FILE_DRI, flags) : 0;
+    if (!f) {
+        kfree(c);
+        return -ENOMEM;
+    }
+    c->h = h;
+    c->id = next_client++;
+    c->minor = minor;
+    h->refs++;
+    c->next = h->clients;
+    h->clients = c;
+    f->priv = c;
+    struct dri_req *q = req_new(c, DRIHOST_OPEN, 0);
+    long r = -ENOMEM;
+    int kept = 0;
+    if (q) {
+        q->r.flags = (uint32_t)flags;
+        r = call(c, q, &kept);
+        if (!kept)
+            req_free(q);
+    }
+    if (r < 0) {
+        f->priv = 0;                    /* (dri_close: nothing to tell the server) */
+        file_put(f);
+        for (struct dri_client **pp = &h->clients; *pp; pp = &(*pp)->next)
+            if (*pp == c) {
+                *pp = c->next;
+                break;
+            }
+        kfree(c);
+        host_put(h);
+        return (int)r;
+    }
+    *out = f;
+    return 0;
+}
+
+void dri_close(struct file *f)
+{
+    struct dri_client *c = client_of(f);
+    if (!c)
+        return;
+    struct dri_host *h = c->h;
+    for (struct dri_client **pp = &h->clients; *pp; pp = &(*pp)->next)
+        if (*pp == c) {
+            *pp = c->next;
+            break;
+        }
+    if (!h->dead) {                     /* told, not waited for */
+        struct dri_req *q = req_new(c, DRIHOST_RELEASE, 0);
+        if (q) {
+            q->nowait = 1;
+            enqueue(h, q);
+        }
+    }
+    kfree(c);
+    host_put(h);
+}
+
+#define IOC_DIR(r)  ((uint32_t)(r) >> 30)
+#define IOC_SIZE(r) (((uint32_t)(r) >> 16) & 0x3FFF)
+
+long dri_ioctl(struct file *f, uint64_t req, unsigned long arg)
+{
+    struct dri_client *c = client_of(f);
+    uint32_t dir = IOC_DIR(req), size = IOC_SIZE(req);
+    if (c->h->dead)
+        return -ENODEV;
+    struct dri_req *q = req_new(c, DRIHOST_IOCTL, (dir & 1) ? size : 0);
+    if (!q)
+        return -ENOMEM;
+    q->r.cmd = (uint32_t)req;
+    q->r.arg = arg;
+    if ((dir & 1) && size && copy_from_user(q->in, arg, size)) {
+        req_free(q);
+        return -EFAULT;
+    }
+    int kept;
+    long r = call(c, q, &kept);
+    if (kept)
+        return r;
+    if (r >= 0 && (dir & 2) && q->outsize) {
+        uint32_t n = q->outsize < size ? q->outsize : size;
+        if (copy_to_user(arg, q->out, n))
+            r = -EFAULT;
+    }
+    req_free(q);
+    return r;
+}
+
+long dri_read(struct file *f, void *buf, uint64_t n)
+{
+    struct dri_client *c = client_of(f);
+    if (c->h->dead)
+        return -ENODEV;
+    if ((f->flags & O_NONBLOCK) && !(c->events & POLLIN))
+        return -EAGAIN;
+    struct dri_req *q = req_new(c, DRIHOST_READ, 0);
+    if (!q)
+        return -ENOMEM;
+    q->r.len = n < MAXREAD ? n : MAXREAD;
+    int kept;
+    long r = call(c, q, &kept);
+    if (kept)
+        return r;
+    if (r >= 0) {
+        r = q->outsize < q->r.len ? q->outsize : (long)q->r.len;
+        memcpy(buf, q->out, (uint64_t)r);
+    }
+    req_free(q);
+    return r;
+}
+
+int dri_poll(struct file *f)
+{
+    struct dri_client *c = client_of(f);
+    if (c->h->dead)
+        return POLLERR | POLLHUP;
+    return (int)(c->events & POLLIN) | POLLOUT;
+}
+
+/* the client's mmap: the server says what backs [off, off + len); *mapf
+   (held: the caller drops it) and *foff, or *pa and *wc */
+long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
+              uint64_t *pa, int *wc)
+{
+    struct dri_client *c = client_of(f);
+    *mapf = 0;
+    *pa = 0;
+    if (c->h->dead)
+        return -ENODEV;
+    struct dri_req *q = req_new(c, DRIHOST_MMAP, 0);
+    if (!q)
+        return -ENOMEM;
+    q->r.offset = off;
+    q->r.len = len;
+    q->r.flags = (uint32_t)prot;
+    int kept;
+    long r = call(c, q, &kept);
+    if (kept)
+        return r;
+    if (r >= 0) {
+        if (q->mapf) {
+            *mapf = q->mapf;            /* (the reference passes to the caller) */
+            q->mapf = 0;
+            *foff = q->map.offset;
+        } else {
+            *pa = q->mappa;
+            *wc = (q->map.cache & DRIHOST_MAP_WC) != 0;
+        }
+    }
+    req_free(q);
+    return r < 0 ? r : 0;
+}
+
+/* ---- the server's side ------------------------------------------------ */
+
+int drihost_open(struct file **out, int flags)
+{
+    struct dri_host *h = kzalloc(sizeof *h);
+    struct file *f = h ? file_new(FILE_DRIHOST, flags) : 0;
+    if (!f) {
+        kfree(h);
+        return -ENOMEM;
+    }
+    h->refs = 1;
+    h->n = -1;
+    h->qtail = &h->queue;
+    f->priv = h;
+    *out = f;
+    return 0;
+}
+
+static void fail(struct dri_req *q)
+{
+    if (q->nowait || q->abandoned) {
+        req_free(q);
+        return;
+    }
+    q->result = -ENODEV;
+    q->state = Q_DONE;
+    wakeup(q);
+}
+
+void drihost_close(struct file *f)
+{
+    struct dri_host *h = f->priv;
+    h->dead = 1;
+    if (h->n >= 0 && hosts[h->n] == h)
+        hosts[h->n] = 0;
+    while (h->queue) {
+        struct dri_req *q = h->queue;
+        h->queue = q->next;
+        fail(q);
+    }
+    h->qtail = &h->queue;
+    while (h->open) {
+        struct dri_req *q = h->open;
+        h->open = q->next;
+        fail(q);
+    }
+    wakeup(&poll_chan);                 /* (its clients' poll: POLLHUP) */
+    host_put(h);
+}
+
+int drihost_poll(struct file *f)
+{
+    struct dri_host *h = f->priv;
+    return (h->queue ? POLLIN : 0) | POLLOUT;
+}
+
+long drihost_read(struct file *f, void *buf, uint64_t n)
+{
+    struct dri_host *h = f->priv;
+    if (h->n < 0)
+        return -EINVAL;
+    while (!h->queue) {
+        if (f->flags & O_NONBLOCK)
+            return -EAGAIN;
+        if (sleep_on(h) < 0)
+            return -EINTR;
+    }
+    struct dri_req *q = h->queue;
+    if (n < sizeof q->r + q->r.size)
+        return -EINVAL;                 /* (it stays queued) */
+    unqueue(h, q);
+    memcpy(buf, &q->r, sizeof q->r);
+    if (q->r.size)
+        memcpy((char *)buf + sizeof q->r, q->in, q->r.size);
+    long done = (long)(sizeof q->r + q->r.size);
+    if (q->nowait) {
+        req_free(q);
+    } else {
+        q->state = Q_OPEN;
+        q->next = h->open;
+        h->open = q;
+    }
+    return done;
+}
+
+static struct dri_req *find_open(struct dri_host *h, uint64_t id, int take)
+{
+    for (struct dri_req **pp = &h->open; *pp; pp = &(*pp)->next)
+        if ((*pp)->r.id == id) {
+            struct dri_req *q = *pp;
+            if (take)
+                *pp = q->next;
+            return q;
+        }
+    return 0;
+}
+
+/* the server's answer to an mmap: memory it holds, checked against its
+   own descriptors */
+static long take_map(struct dri_req *q, const struct drihost_map *m)
+{
+    struct file *sf = fd_peek(m->fd);
+    if (!sf)
+        return -EBADF;
+    if (m->kind == DRIHOST_MAP_FILE) {
+        if (sf->kind != FILE_INODE || !sf->inode || (sf->inode->mode & S_IFMT) != S_IFREG)
+            return -EINVAL;
+        if ((m->offset & (PAGE_SIZE - 1)))
+            return -EINVAL;
+        if ((q->r.flags & PROT_WRITE) && (sf->flags & O_ACCMODE) != O_RDWR)
+            return -EACCES;             /* (no more than the server itself may) */
+        sf->refs++;
+        q->mapf = sf;
+        return 0;
+    }
+    if (m->kind == DRIHOST_MAP_VFIO) {
+        uint64_t pa = vfio_dev_phys(sf, m->offset, q->r.len);
+        if (!pa)
+            return -EINVAL;
+        q->mappa = pa;
+        return 0;
+    }
+    return -EINVAL;
+}
+
+long drihost_write(struct file *f, const void *buf, uint64_t n)
+{
+    struct dri_host *h = f->priv;
+    struct drihost_reply rep;
+    if (n < sizeof rep)
+        return -EINVAL;
+    memcpy(&rep, buf, sizeof rep);
+    if (rep.size > n - sizeof rep || rep.size > MAXREAD)
+        return -EINVAL;
+    struct dri_req *q = find_open(h, rep.id, 1);
+    if (!q)
+        return -ENOENT;
+    if (q->abandoned) {                 /* (its client gave up: the answer goes nowhere) */
+        req_free(q);
+        return (long)n;
+    }
+    const char *data = (const char *)buf + sizeof rep;
+    long r = rep.result;
+    long ret = (long)n;
+    if (r >= 0 && q->r.op == DRIHOST_MMAP) {
+        if (rep.size < sizeof q->map) {
+            r = ret = -EINVAL;
+        } else {
+            memcpy(&q->map, data, sizeof q->map);
+            long e = take_map(q, &q->map);
+            if (e < 0)
+                r = ret = e;            /* (the client fails too: it must not wait forever) */
+        }
+    } else if (r >= 0 && rep.size) {
+        if (!(q->out = kmalloc(rep.size))) {
+            r = -ENOMEM;
+        } else {
+            memcpy(q->out, data, rep.size);
+            q->outsize = rep.size;
+        }
+    }
+    if (r < -4095 || r > 0x7FFFFFFF)
+        r = -EINVAL;
+    q->result = r;
+    q->state = Q_DONE;
+    q->caller = 0;                      /* (its memory: out of reach from here on) */
+    if (q->mm) {
+        mm_drop(q->mm);
+        q->mm = 0;
+    }
+    wakeup(q);
+    return ret;
+}
+
+static long access_client(struct dri_host *h, unsigned long arg)
+{
+    struct drihost_access a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.len > MAXACCESS)
+        return -EINVAL;
+    char *bounce = kmalloc(PAGE_SIZE);
+    if (!bounce)
+        return -ENOMEM;
+    long r = 0;
+    for (uint64_t done = 0; done < a.len && r == 0;) {
+        /* looked up each time: a copy can sleep, and the client may give
+           up (a signal) or its answer may come meanwhile */
+        uint64_t k = a.len - done < PAGE_SIZE ? a.len - done : PAGE_SIZE;
+        if (a.write && copy_from_user(bounce, a.buf + done, k)) {
+            r = -EFAULT;
+            break;
+        }
+        struct dri_req *q = find_open(h, a.id, 0);
+        if (!q || q->r.op != DRIHOST_IOCTL || !q->caller || !q->mm) {
+            r = -ENOENT;
+            break;
+        }
+        /* its own hold on the client's memory: the access may sleep (a
+           fault), and another of the server's threads answer meanwhile */
+        struct proc *t = q->caller;
+        struct mm *m = q->mm;
+        m->refs++;
+        long got = uvm_access(t, m, a.addr + done, bounce, k, a.write != 0, 0);
+        mm_drop(m);
+        if (got != (long)k)
+            r = -EFAULT;
+        else if (!a.write && copy_to_user(a.buf + done, bounce, k))
+            r = -EFAULT;
+        done += k;
+    }
+    kfree(bounce);
+    return r;
+}
+
+static void make_nodes(int n)
+{
+    struct inode *ip;
+    char name[24];
+    cred_kernel(1);                     /* (the kernel's nodes, not the server's) */
+    fs_create(fs_ipath(mount_devroot()), "dri", S_IFDIR | 0755, &ip);
+    ksnprintf(name, sizeof name, "dri/card%d", n);
+    fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0660, DEV(DRI_MAJOR, n));
+    ksnprintf(name, sizeof name, "dri/renderD%d", 128 + n);
+    fs_mknod(fs_ipath(mount_devroot()), name, S_IFCHR | 0666, DEV(DRI_MAJOR, 128 + n));
+    cred_kernel(0);
+}
+
+long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
+{
+    struct dri_host *h = f->priv;
+    switch (req) {
+    case DRIHOST_REGISTER:
+        if (!capable(CAP_SYS_ADMIN))
+            return -EPERM;
+        if (h->n >= 0 || arg >= NHOST)
+            return -EINVAL;
+        if (hosts[arg])
+            return -EBUSY;
+        hosts[arg] = h;
+        h->n = (int)arg;
+        make_nodes((int)arg);           /* (there already when a server restarts) */
+        kprintf("rainyday: dri: card%d served by pid %d\n", (int)arg, current->tgid);
+        return 0;
+    case DRIHOST_ACCESS:
+        return access_client(h, arg);
+    case DRIHOST_READY: {
+        struct drihost_ready rd;
+        if (copy_from_user(&rd, arg, sizeof rd))
+            return -EFAULT;
+        for (struct dri_client *c = h->clients; c; c = c->next)
+            if (c->id == rd.client) {
+                c->events = rd.events;
+                wakeup(&poll_chan);
+                return 0;
+            }
+        return -ENOENT;
+    }
+    }
+    return -ENOTTY;
+}
+
+void dri_make_nodes(void)
+{
+    fs_mknod(fs_ipath(mount_devroot()), "dri-host", S_IFCHR | 0600, DEV_DRIHOST);
+}

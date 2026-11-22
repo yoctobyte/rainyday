@@ -61,6 +61,10 @@ void arch_init_early(void)
     if (efi_info.notes[0])
         kprintf("%s", efi_info.notes);
     cpu_init();
+    {
+        extern int pat_wc;              /* (cpu.c) */
+        kprintf("rainyday: PAT: %s\n", pat_wc ? "write-combining for framebuffers" : "none: device memory mapped uncached");
+    }
 }
 
 void arch_init_clock(void)

@@ -9,6 +9,7 @@
 #include "../dev/fb.h"
 #include "../dev/input.h"
 #include "../dev/vfio.h"
+#include "../dev/dri.h"
 #include "../net/net.h"
 
 #define O_NOCTTY 0400
@@ -173,10 +174,24 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_DRIHOST: {
+        struct file *f;
+        if ((*err = drihost_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     default:
         if ((rdev >> 8) == VFIO_GROUP_MAJOR) {
             struct file *f;
             if ((*err = vfio_open(rdev, &f, flags)) < 0)
+                return 0;
+            f->inode = ip;
+            return f;
+        }
+        if ((rdev >> 8) == DRI_MAJOR) {
+            struct file *f;
+            if ((*err = dri_open(rdev, &f, flags)) < 0)
                 return 0;
             f->inode = ip;
             return f;
@@ -291,6 +306,10 @@ void file_put(struct file *f)
         uinput_close(f);
     if (f->kind == FILE_TUN)
         tun_close(f);
+    if (f->kind == FILE_DRI)
+        dri_close(f);
+    if (f->kind == FILE_DRIHOST)
+        drihost_close(f);
     if (f->kind == FILE_VFIO_CONT)
         vfio_cont_close(f);
     if (f->kind == FILE_VFIO_GROUP)

@@ -219,8 +219,28 @@ long arch_probe(int kind, uint64_t va)
     return 0;                           /* (not reached: it faulted) */
 }
 
+/* The PAT as Linux sets it: entries 0-3 WB, WC, UC-, UC (4-7 WB, WP, UC-,
+   WT; PTE bit 7 picks those, unused here). Only entry 1 changes from the
+   reset value (WT to WC), and nothing maps with PWT alone before this
+   runs (ioremap and device mappings use PCD|PWT), so no cache flush is
+   needed. Each CPU's the same (SDM 11.12.4). */
+#define MSR_PAT 0x277
+#define PAT_LINUX 0x0407050600070106UL
+int pat_wc;                             /* entry 1 is write-combining (mm/vm.h pte_device) */
+
+static void pat_setup(void)
+{
+    uint32_t a, b, c, d;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(d & (1u << 16)))
+        return;                         /* no PAT: uncached it stays */
+    wrmsr(MSR_PAT, PAT_LINUX);
+    pat_wc = rdmsr(MSR_PAT) == PAT_LINUX;
+}
+
 void cpu_init(void)
 {
+    pat_setup();
     vm_detect_nx();
     make_gdt();
     load_gdt(0);
@@ -233,6 +253,8 @@ void cpu_init(void)
 /* another CPU, number cpu: the same tables, its own TSS and syscall entry */
 void cpu_init_ap(int cpu)
 {
+    if (pat_wc)
+        wrmsr(MSR_PAT, PAT_LINUX);      /* (the same as the first CPU's) */
     load_gdt(cpu);
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));

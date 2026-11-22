@@ -6,6 +6,10 @@ Headers a program compiles against to talk to Rainyday's kernel: `linux/vfio.h`
 (`kernel/dev/vfio.c`, `kernel/seccomp.c`) both include them, so the two
 cannot disagree.
 
+`rainyday/drihost.h` is Rainyday's own, not Linux's: `/dev/dri-host`, through
+which a process serves a DRM device (`kernel/dev/dri.c`, `docs/gpu.md`). Unit
+tests find it through `-idirafter`, behind the system's own headers.
+
 They are written for Rainyday, not copied: the numbers and structure layouts
 are Linux's, as facts of its ABI (see `PROVENANCE.md`), and must stay equal
 to Linux's. Each holds only what Rainyday implements. What Linux has beyond

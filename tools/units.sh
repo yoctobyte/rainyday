@@ -10,6 +10,7 @@
 #                 which this machine's CPU lacks: every stray user access then shows)
 # TIMEOUT=...     seconds for the whole run (default 300; TCG wants more)
 # BUSYBOX=...     (default ~/rainyday-payload/busybox)
+# ISO=1           booted from an ISO by GRUB (a framebuffer: fbtest maps /dev/fb0)
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +18,7 @@ kernel=$(realpath "$1"); shift
 quick="timextest pivottest mqtest seccomptest captest ptracetest misctest splicetest pidtest ipctest
 inotest timertest sigtest evtest systest memtest locktest credtest limtest threads futextest madvtest
 numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest falloctest xattrtest
-fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest"
+fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest"
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || read -r -a tests <<< "$(echo $quick)"
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")
@@ -25,16 +26,23 @@ trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 extra=()
 for t in "${tests[@]}"; do
-  gcc -O2 -Wall -static -pthread -o "$work/$t" "$here/../user/$t.c" || exit 1
+  gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
   printf '/bin/%s\n' "$t" >> "$work/run.sh"
   extra+=("bin/$t=$work/$t")
 done
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-$HOME/rainyday-payload/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
+cl=${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}
+if [[ ${ISO:-} == 1 ]]; then          # booted by GRUB: a framebuffer, the screen's console
+  "$here/mkiso.sh" "$kernel" "$work/u.cpio" "$work/u.iso" "$cl" >/dev/null || exit 1
+  boot=(-cdrom "$work/u.iso")
+else
+  boot=(-kernel "$kernel" -initrd "$work/u.cpio" -append "$cl")
+fi
 # shellcheck disable=SC2086
-timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -kernel "$kernel" -m 1G ${QEMU_EXTRA:-} \
+timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-  -initrd "$work/u.cpio" -append "${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}" </dev/null >/dev/null 2>&1
+  "${boot[@]}" </dev/null >/dev/null 2>&1
 grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|SMEP|SMAP|uaccess|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
 ok=$(grep -acE '^[a-z0-9]+: ok' "$work/console")
 echo "units: $ok/${#tests[@]} ok$(grep -aq UNITS-DONE "$work/console" || echo ' (did not finish)')"

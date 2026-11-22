@@ -15,6 +15,7 @@
 #include "dev/virtio.h"
 #include "dev/fb.h"
 #include "dev/input.h"
+#include "dev/dri.h"
 #include "dev/vfio.h"
 #include "dev/iommu.h"
 #include "dev/pci.h"
@@ -228,6 +229,7 @@ static void make_dev(void)
         fs_mknod(fs_ipath(dev), "fb0", S_IFCHR | 0660, DEV_FB0);
     input_make_nodes();                 /* input/eventN, uinput */
     tun_make_node();                    /* net/tun */
+    dri_make_nodes();                   /* dri-host (cardN: when a server registers) */
     if (fs_lookup(fs_ipath(dev), "console", &ip) == 0)
         file_console()->inode = ip;     /* what fstat and /proc/self/fd show */
 }

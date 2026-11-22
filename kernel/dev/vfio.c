@@ -990,7 +990,23 @@ long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
         return -EINVAL;
     if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o)
         return -EINVAL;
-    return uvm_map_device(current, len, prot, g->bar_pa[i] + o);
+    return uvm_map_device(current, len, prot, g->bar_pa[i] + o, 0);   /* (registers: uncached) */
+}
+
+/* a region offset's physical address, as vfio_dev_mmap would map it
+   (dev/dri.c: a server's VRAM handed to its clients); 0: not mappable */
+uint64_t vfio_dev_phys(struct file *f, uint64_t off, uint64_t len)
+{
+    if (f->kind != FILE_VFIO_DEV)
+        return 0;
+    struct gate *g = f->priv;
+    int i = (int)(off >> SHIFT);
+    uint64_t o = off & ((1ULL << SHIFT) - 1);
+    if (!bar_index(g, i) || !g->bar_mmap[i] || (o & (PAGE_SIZE - 1)))
+        return 0;
+    if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o)
+        return 0;
+    return g->bar_pa[i] + o;
 }
 
 long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)

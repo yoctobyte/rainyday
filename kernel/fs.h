@@ -145,6 +145,8 @@ struct dentry {
 #define FILE_VFIO_DEV   25         /* a device handed to a process */
 #define FILE_TUN     26            /* /dev/net/tun (net/tun.c) */
 #define FILE_MOUSEDEV 27           /* /dev/input/mice, mouseN, /dev/psaux (dev/input.c) */
+#define FILE_DRI     28            /* /dev/dri/cardN, renderD(128+N): a client (dev/dri.c) */
+#define FILE_DRIHOST 29            /* /dev/dri-host: the process serving one */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -194,6 +196,7 @@ struct file {
 #define DEV_PSAUX   DEV(10, 1)
 #define DEV_TUN     DEV(10, 200)
 #define DEV_VFIO    DEV(10, 196)
+#define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */
 #define PTS_MAJOR   136

@@ -54,12 +54,12 @@ again:;
     if (!v || (v->prot == 0 && !force) || (write && !(v->prot & PROT_WRITE)))
         return -1;
     va = PAGE_ROUND_DOWN(va);
-    if (v->flags & VMA_IO) {            /* device memory: its own page, uncached */
+    if (v->flags & VMA_IO) {            /* device memory: its own page, uncached or write-combining */
         if (!v->prot)
             return -1;                  /* (not even a debugger's: uvm_access leaves it) */
         if (vm_entry(p->mm->pml4, va) & PTE_P)
             return 0;
-        uint64_t f = PTE_U | PTE_NX | PTE_PCD | PTE_PWT | ((v->prot & PROT_WRITE) ? PTE_W : 0);
+        uint64_t f = PTE_U | PTE_NX | pte_device(v->flags & VMA_WC) | ((v->prot & PROT_WRITE) ? PTE_W : 0);
         uint64_t pa = v->off + (va - v->start);
         /* a reference, as for any page: the unmap frees one. Device memory
            has no count (frame_ref, frame_free: nothing); RAM behind such a
@@ -412,7 +412,7 @@ static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
 
 /* a shared region on device memory [pa, pa + len) (a framebuffer), its
    pages faulted in as they are touched; never freed, never copied */
-long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa)
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc)
 {
     len = PAGE_ROUND_UP(len);
     uint64_t va = uvm_unmapped(p, len, 0);
@@ -422,7 +422,7 @@ long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa)
     if (!v)
         return -ENOMEM;
     v->shared = 1;
-    v->flags |= VMA_IO | VMA_DONTDUMP;
+    v->flags |= VMA_IO | VMA_DONTDUMP | (wc ? VMA_WC : 0);
     v->off = pa;
     return (long)va;
 }

@@ -17,6 +17,11 @@
 #define PTE_PS  (1UL << 7)
 #define PTE_NX  (1UL << 63)
 #define PTE_ADDR(e) ((e) & 0x000FFFFFFFFFF000UL)
+/* the PAT (arch/x86_64/cpu.c, as Linux sets it): PWT alone is entry 1,
+   write-combining; PCD|PWT is entry 3, uncached. Without a PAT, entry 1 is
+   write-through, so write-combining falls back to uncached. */
+extern int pat_wc;
+static inline uint64_t pte_device(int wc) { return wc && pat_wc ? PTE_PWT : PTE_PCD | PTE_PWT; }
 
 /* Address spaces: a PML4 (physical). The kernel half (entries 256..511) is
    shared by every address space. */

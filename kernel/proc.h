@@ -59,6 +59,7 @@ struct vma {
 #define VMA_NOWRITE   32        /* never writable: a shared map of a file not open for writing,
                                    a sealed memfd, SHM_RDONLY, a device opened read-only */
 #define VMA_NOEXEC    64        /* never executable: a file on a noexec mount */
+#define VMA_WC       128        /* with VMA_IO: write-combining (a framebuffer, VRAM), not uncached */
 #define MAX_MAP_COUNT 65530     /* regions per process (Linux's vm.max_map_count default):
                                    they are kernel memory, and ways to hold a page (ticket 0018) */
 
@@ -338,7 +339,7 @@ int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1:
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
 struct vma *vma_clone(struct vma *v);   /* its description (the file held again), not its pages */
 int uvm_protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -2: no memory */
-long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa);   /* a shared region on device memory; its address, or -errno */
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc);   /* a shared region on device memory (wc: write-combining, else uncached); its address, or -errno */
 /* pages and address spaces: the rest of the kernel asks through these,
    never the page tables themselves (an MMU-less build has none) */
 void uvm_init(void);                    /* after the frame allocator */

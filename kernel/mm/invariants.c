@@ -111,6 +111,10 @@ static void check_mm(struct proc *p)
             broke("invariants: a PROT_NONE region's page reachable from user mode", p, va);
         if (nx_supported && !(v->prot & PROT_EXEC) && !(e & PTE_NX))
             broke("invariants: an executable page in a region without PROT_EXEC (0061)", p, va);
+        if ((v->flags & VMA_IO) && (e & (PTE_PCD | PTE_PWT)) != pte_device(v->flags & VMA_WC))
+            broke("invariants: a device page neither uncached nor write-combining as its region says", p, va);
+        if (!(v->flags & VMA_IO) && (e & (PTE_PCD | PTE_PWT)))
+            broke("invariants: a page of RAM mapped uncached or write-combining", p, va);
         int64_t i = frame_index(PTE_ADDR(e));
         if (i < 0) {
             if (!(v->flags & VMA_IO))

@@ -165,5 +165,5 @@ long fb_mmap(uint64_t len, int prot, uint64_t off)
 {
     if (off & (PAGE_SIZE - 1) || off >= fb_size() || len > PAGE_ROUND_UP(fb_size()) - off)
         return -EINVAL;
-    return uvm_map_device(current, len, prot, boot.fb_addr + off);
+    return uvm_map_device(current, len, prot, boot.fb_addr + off, 1);   /* write-combining */
 }
