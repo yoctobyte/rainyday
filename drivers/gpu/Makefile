@@ -59,6 +59,17 @@ $(OUT)/h/%.o: host/%.c host/hc.h
 $(OUT)/boot: $(OUT)/h/boot.o $(OUT)/kernel.a $(OUT)/host.a
 	$(CC) -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
 
+# the primitives under load (test/ktest.c, kernel side)
+$(OUT)/t/ktest.o: test/ktest.c kcc.sh kflags.sh kconfig $(FBSD_OWN)
+	@mkdir -p $(dir $@)
+	MOD=ktest nice ./kcc.sh $< $@
+
+$(OUT)/ktest: $(OUT)/h/ktest-main.o $(OUT)/t/ktest.o $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -no-pie -o $@ $< $(OUT)/t/ktest.o -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+
+ktest: $(OUT)/ktest
+	timeout 120 ./$(OUT)/ktest
+
 boot: $(OUT)/boot
 	./$(OUT)/boot
 

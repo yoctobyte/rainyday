@@ -43,6 +43,19 @@ pcpu.h, pcpu_aux.h and atomic.h: amd64's, those parts in C; objdump
 finds none). Also compiled unchanged now: FreeBSD's pci.c, vga_pci.c,
 pcib_support.c, iicbus, iicbb, iiconf, backlight.
 
+`make ktest` (test/ktest.c): the primitives under load, 31 checks:
+FreeBSD's mtx (sleep, spin, recursive), sx and rw (8 threads, readers
+checking writers stay out), condvars, sleep/wakeup and their timeouts,
+callouts (fire, stop, reset, drain, their lock held), taskqueues;
+LinuxKPI's mutex, spinlock, wait queues, completions, kthreads
+(kthread_stop's value), workqueues and delayed work, timers, jiffies.
+Clean in 20 runs on all CPUs and 10 on one (taskset -c 0); with
+BSD_LOCK_SLICE_MS=30000 (a lost lock wakeup would stall 30 s) the same
+3.2 s. It found: sx and rw count sharers from bit 5, not 4; a struct
+thread must be 32-byte aligned (lock words keep flags in the owner's low
+5 bits: malloc's 16 made an owner look like another); _rw_wowned,
+rw upgrade/downgrade, rm_init, mtx pools were missing.
+
 Next: a host bridge (pcib) driver on VFIO under FreeBSD's pci (config
 space from VFIO's config region, BARs registered for hc_mapdev,
 interrupts by eventfd), bochs (Linux's, patched), our GEM shmem helper on

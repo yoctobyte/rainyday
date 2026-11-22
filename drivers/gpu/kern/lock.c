@@ -21,9 +21,25 @@
 
 #define SLICE 10000000LL                /* ns */
 
+volatile u_int bsd_lock_slices;         /* waits that ran out their slice (a lost wakeup's sign) */
+
+static long long slice_ns(void)
+{
+    static long long ns;
+    if (!ns) {
+        const char *e = hc_getenv("BSD_LOCK_SLICE_MS");   /* (tests: a lost wakeup made a stall) */
+        long long ms = 0;
+        for (; e && *e >= '0' && *e <= '9'; e++)
+            ms = ms * 10 + (*e - '0');
+        ns = ms ? ms * 1000000 : SLICE;
+    }
+    return ns;
+}
+
 void bsd_lockwait(volatile uintptr_t *w, uintptr_t val)
 {
-    hc_wait((volatile int *)w, (int)(uint32_t)val, SLICE);
+    if (hc_wait((volatile int *)w, (int)(uint32_t)val, slice_ns()) == 1 && *w == val)
+        atomic_add_int(&bsd_lock_slices, 1);
 }
 
 void bsd_lockwake(volatile uintptr_t *w)
@@ -135,14 +151,19 @@ int __mtx_trylock_spin_flags(volatile uintptr_t *c, int opts, const char *file, 
 void __mtx_assert(const volatile uintptr_t *c, int what, const char *file, int line) { (void)c; (void)what; (void)file; (void)line; }
 
 /* ---- sx and rw: the same scheme. Shared: SX_LOCK_SHARED (1) and the
-   count from bit 4 (SX_SHARERS_SHIFT; RW_ the same). Exclusive: the
-   owner, flags in the low bits. Waiters: one bit, everyone woken. ---- */
+   count from bit 5 (SX_SHARERS_SHIFT; RW_READERS_SHIFT the same).
+   Exclusive: the owner, flags in the low 5 bits, RECURSED (0x10) while
+   recursed (sx_recursed, rw_recursed read it). Waiters: one bit, everyone
+   woken. ---- */
 
 #define SH 1
 #define WAIT 2                          /* (SX_LOCK_SHARED_WAITERS, RW_LOCK_READ_WAITERS) */
-#define ONE (1UL << 4)
+#define RECURSED 0x10                   /* (SX_LOCK_RECURSED, RW_LOCK_WRITER_RECURSED) */
+#define ONE (1UL << 5)
 #define FREE SH                         /* (SX_LOCK_UNLOCKED, RW_UNLOCKED: no sharers, shared) */
-#define OWNER(v) ((v) & ~(uintptr_t)0xF)
+#define OWNER(v) ((v) & ~(uintptr_t)0x1F)
+CTASSERT(ONE == SX_ONE_SHARER && ONE == RW_ONE_READER && RECURSED == SX_LOCK_RECURSED &&
+         RECURSED == RW_LOCK_WRITER_RECURSED && FREE == SX_LOCK_UNLOCKED && FREE == RW_UNLOCKED);
 
 static void x_get(volatile uintptr_t *w, struct lock_object *lo)
 {
@@ -151,6 +172,7 @@ static void x_get(volatile uintptr_t *w, struct lock_object *lo)
         if (!(lo->lo_flags & LO_RECURSABLE))
             panic("lock %s recursed", lo->lo_name);
         lo->lo_data++;
+        atomic_set_ptr(w, RECURSED);
         return;
     }
     for (;;) {
@@ -171,6 +193,7 @@ static int x_try(volatile uintptr_t *w, struct lock_object *lo)
     uintptr_t td = (uintptr_t)curthread;
     if (!(*w & SH) && OWNER(*w) == td && (lo->lo_flags & LO_RECURSABLE)) {
         lo->lo_data++;
+        atomic_set_ptr(w, RECURSED);
         return 1;
     }
     return atomic_cmpset_acq_ptr(w, FREE, td);
@@ -179,7 +202,8 @@ static int x_try(volatile uintptr_t *w, struct lock_object *lo)
 static void x_put(volatile uintptr_t *w, struct lock_object *lo)
 {
     if (lo->lo_data) {
-        lo->lo_data--;
+        if (--lo->lo_data == 0)
+            atomic_clear_ptr(w, RECURSED);
         return;
     }
     uintptr_t v = atomic_swap_ptr(w, FREE);
@@ -212,7 +236,7 @@ static void s_put(volatile uintptr_t *w)
 {
     for (;;) {
         uintptr_t v = *w, n = v - ONE;
-        if ((n & ~(uintptr_t)0xF) == 0)
+        if (OWNER(n) == 0)
             n = FREE;                   /* the last sharer: free, waiters woken */
         if (atomic_cmpset_rel_ptr(w, v, n)) {
             if (n == FREE && (v & WAIT))
@@ -327,3 +351,71 @@ int _cv_timedwait_sig_sbt(struct cv *cvp, struct lock_object *lock, sbintime_t s
 }
 void cv_signal(struct cv *cvp) { atomic_add_int(&cvp->cv_waiters, 1); hc_wake(&cvp->cv_waiters, 1); }
 void cv_broadcastpri(struct cv *cvp, int pri) { (void)pri; atomic_add_int(&cvp->cv_waiters, 1); hc_wake(&cvp->cv_waiters, -1); }
+
+/* ---- the rest of rw, mtx and cv a module can call ---- */
+
+int _rw_wowned(const volatile uintptr_t *c) { return !(*c & SH) && OWNER(*c) == (uintptr_t)curthread; }
+
+int __rw_try_upgrade(volatile uintptr_t *c, const char *file, int line)
+{
+    (void)file; (void)line;
+    /* the only reader: shared, one sharer (waiters bit kept) */
+    uintptr_t v = *c;
+    return (v & SH) && OWNER(v) == ONE && atomic_cmpset_acq_ptr(c, v, (uintptr_t)curthread | (v & WAIT));
+}
+
+void __rw_downgrade(volatile uintptr_t *c, const char *file, int line)
+{
+    (void)file; (void)line;
+    uintptr_t v = atomic_swap_ptr(c, SH | ONE);
+    if (v & WAIT)
+        bsd_lockwake(c);                /* (readers waiting may share now) */
+}
+
+void mtx_wait_unlocked(struct mtx *m)
+{
+    while (m->mtx_lock != MTX_UNOWNED)
+        bsd_lockwait(&m->mtx_lock, m->mtx_lock);
+}
+void mtx_spin_wait_unlocked(struct mtx *m) { mtx_wait_unlocked(m); }
+
+int _cv_wait_sig_unlock(struct cv *cvp, struct lock_object *lock)
+{
+    _cv_wait_unlock(cvp, lock);
+    return 0;
+}
+
+/* pools: mutexes by address, hashed */
+struct mtx_pool {
+    int n, next;
+    struct mtx m[];
+};
+
+struct mtx_pool *mtx_pool_create(const char *mtx_name, int pool_size, int opts)
+{
+    struct mtx_pool *p = hc_malloc(sizeof *p + (size_t)pool_size * sizeof(struct mtx));
+    if (!p)
+        panic("mtx_pool_create: no memory");
+    p->n = pool_size;
+    p->next = 0;
+    for (int i = 0; i < pool_size; i++)
+        mtx_init(&p->m[i], mtx_name, NULL, opts);
+    return p;
+}
+
+void mtx_pool_destroy(struct mtx_pool **poolp)
+{
+    hc_free(*poolp);
+    *poolp = NULL;
+}
+
+struct mtx *mtx_pool_find(struct mtx_pool *pool, void *ptr)
+{
+    uintptr_t h = (uintptr_t)ptr;
+    return &pool->m[((h >> 6) ^ (h >> 12)) % (uintptr_t)pool->n];
+}
+
+struct mtx *mtx_pool_alloc(struct mtx_pool *pool)
+{
+    return &pool->m[(u_int)atomic_fetchadd_int(&pool->next, 1) % (u_int)pool->n];
+}

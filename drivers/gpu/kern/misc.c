@@ -304,3 +304,11 @@ int suword64(volatile void *base, int64_t word)
 {
     return copyout(&word, (void *)(uintptr_t)base, sizeof word) ? -1 : 0;
 }
+
+void rm_init(struct rmlock *rm, const char *name) { rm_init_flags(rm, name, 0); }
+int rm_wowned(const struct rmlock *rm) { return sx_xlocked(&rm->rm_lock_sx); }
+void rm_sysinit(const void *arg)
+{
+    const struct rm_args *a = arg;
+    rm_init_flags(a->ra_rm, a->ra_desc, a->ra_flags);
+}

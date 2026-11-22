@@ -58,7 +58,8 @@ static void proc0_init(void)
 
 static struct thread *thread_new(const char *name)
 {
-    struct thread *td = hc_malloc(sizeof *td + sizeof(struct bsd_tdx));
+    /* aligned: lock words hold the owner with flags in its low 5 bits */
+    struct thread *td = hc_aligned(64, sizeof *td + sizeof(struct bsd_tdx));
     if (!td)
         hc_panic("no memory for a thread");
     memset(td, 0, sizeof *td + sizeof(struct bsd_tdx));
