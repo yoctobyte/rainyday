@@ -26,4 +26,19 @@ struct bsd_tdx *bsd_tdx(struct thread *td);
    while (a lost wakeup costs only that) */
 void bsd_lockwait(volatile uintptr_t *w, uintptr_t val);
 void bsd_lockwake(volatile uintptr_t *w);
+
+/* ---- the bridge's entry (kern/file.c): errnos are FreeBSD's; ua and
+   uctx: the client's memory for copyin/copyout during the call ---- */
+struct file;
+typedef int (*bsd_ua_t)(void *uctx, void *uaddr, void *kaddr, size_t len, int out);
+void bsd_init(void);
+void bsd_fini(void);
+void bsd_dev_names(const char *prefix, void (*fn)(void *arg, const char *name), void *arg);
+int bsd_dev_open(const char *name, int fflags, struct file **fpp, bsd_ua_t ua, void *uctx);
+int bsd_file_ioctl(struct file *fp, unsigned long cmd, void *data, bsd_ua_t ua, void *uctx);
+int bsd_file_read(struct file *fp, void *uaddr, size_t len, size_t *got, bsd_ua_t ua, void *uctx);
+int bsd_file_poll(struct file *fp, int events);
+void bsd_file_close(struct file *fp);
+struct file *bsd_fd_take(int fd);
+void bsd_set_selhook(void (*fn)(void));
 #endif

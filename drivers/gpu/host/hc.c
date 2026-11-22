@@ -114,3 +114,45 @@ void hc_panic(const char *msg)
 }
 
 const char *hc_getenv(const char *name) { return getenv(name); }
+
+/* ---- device memory: the regions the PCI side registers (a VFIO
+   device's BARs: its fd, the region's offset, and the offset of its
+   write-combining alias, or -1) ---- */
+
+#include <sys/mman.h>
+
+struct devregion { unsigned long long pa, len; int fd; long long off, wcoff; };
+static struct devregion regions[32];
+static int nregions;
+static pthread_mutex_t rlock = PTHREAD_MUTEX_INITIALIZER;
+
+int hc_devregion_add(unsigned long long pa, unsigned long long len, int fd, long long off, long long wcoff)
+{
+    pthread_mutex_lock(&rlock);
+    int ok = nregions < 32;
+    if (ok)
+        regions[nregions++] = (struct devregion){ pa, len, fd, off, wcoff };
+    pthread_mutex_unlock(&rlock);
+    return ok ? 0 : -1;
+}
+
+void *hc_mapdev(unsigned long long pa, size_t len, int wc)
+{
+    struct devregion r = { 0 };
+    int found = 0;
+    pthread_mutex_lock(&rlock);
+    for (int i = 0; i < nregions; i++)
+        if (pa >= regions[i].pa && pa + len <= regions[i].pa + regions[i].len) {
+            r = regions[i];
+            found = 1;
+            break;
+        }
+    pthread_mutex_unlock(&rlock);
+    if (!found)
+        return 0;
+    long long base = (wc && r.wcoff >= 0) ? r.wcoff : r.off;
+    void *va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, base + (long long)(pa - r.pa));
+    return va == MAP_FAILED ? 0 : va;
+}
+
+void hc_unmapdev(void *va, size_t len) { munmap(va, len); }

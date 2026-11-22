@@ -35,12 +35,12 @@ DMABUF := dma-buf.c dma-fence-array.c dma-fence-chain.c dma-fence-unwrap.c dma-f
 GEN := $(or $(TMPDIR),/tmp)/rainyday-gpu-arch/gen
 KOBJIF := device_if.c bus_if.c pci_if.c pcib_if.c pci_iov_if.c iicbus_if.c iicbb_if.c backlight_if.c fb_if.c lkpi_iic_if.c
 BSD_KEPT := $(KOBJIF) subr_rman.c subr_pctrie.c subr_sglist.c subr_msgbuf.c subr_hints.c subr_taskqueue.c subr_gtaskqueue.c subr_sbuf.c ck_epoch.c subr_kobj.c subr_bus.c \
-	subr_eventhandler.c kern_sysctl.c subr_firmware.c kern_environment.c subr_prf.c subr_unit.c subr_hash.c subr_uio.c subr_scanf.c asprintf.c
+	subr_eventhandler.c kern_sysctl.c subr_firmware.c kern_environment.c subr_prf.c subr_unit.c subr_hash.c subr_uio.c subr_scanf.c asprintf.c pci.c vga_pci.c pcib_support.c iicbus.c iicbb.c iiconf.c backlight.c
 # ours: FreeBSD's primitives in a process (kern/), the hypercalls (host/)
-KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c
+KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machdep.c busdma.c
 HOST := hc.c
 
-vpath %.c kern $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
+vpath %.c kern $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
 
 KOBJ := $(addprefix $(OUT)/k/,$(CORE:.c=.o) $(LKPI_KEPT:.c=.o) $(DMABUF:.c=.o) $(BSD_KEPT:.c=.o) $(KERN:.c=.o))
 HOBJ := $(addprefix $(OUT)/h/,$(HOST:.c=.o))
@@ -53,6 +53,14 @@ $(addprefix $(GEN)/,$(KOBJIF)):
 $(OUT)/h/%.o: host/%.c host/hc.h
 	@mkdir -p $(dir $@)
 	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi $< -o $@
+
+# the kernel side linked whole (SYSINITs are only reached through their
+# linker set) into a process that starts it
+$(OUT)/boot: $(OUT)/h/boot.o $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+
+boot: $(OUT)/boot
+	./$(OUT)/boot
 
 $(OUT)/host.a: $(HOBJ)
 	rm -f $@
@@ -79,4 +87,4 @@ $(OUT)/undefined: $(OUT)/kernel.a $(OUT)/host.a
 
 clean:
 	rm -rf $(OUT)
-.PHONY: all clean
+.PHONY: boot all clean

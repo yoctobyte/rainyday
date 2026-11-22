@@ -1,0 +1,107 @@
+/* drivers/gpu/kern: the machine's and the console's leftovers. DELAY is
+   a busy wait on the host's clock. No real-mode BIOS (vgapci's POST: a
+   process does not run the video BIOS; the card is posted by the
+   firmware). The framebuffer console (fbdev emulation's registration
+   with vt): taken and ignored, for now (a /dev/fb0 from it is later
+   work). The VM object paths LinuxKPI's cdev mmap takes: not here (the
+   bridge maps memfds), a loud stop. */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/kernel.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
+#include <sys/rwlock.h>
+#include <sys/proc.h>
+#include <sys/malloc.h>
+#include <sys/conf.h>
+#include <sys/linker.h>
+#include <sys/pctrie.h>
+#include <vm/vm.h>
+#include <vm/pmap.h>
+#include <vm/vm_page.h>
+#include <vm/vm_object.h>
+#include <vm/vm_pager.h>
+#include <compat/x86bios/x86bios.h>
+#include <linux/fb.h>
+#include "../host/hc.h"
+#include "kern.h"
+
+#define NOTHERE() panic("%s: not in a driver process", __func__)
+
+void DELAY(int usec)
+{
+    long long end = hc_now_ns() + (long long)usec * 1000;
+    while (hc_now_ns() < end)
+        __asm__ __volatile__("pause");
+}
+
+int vm_guest;
+u_int first_msi_irq, num_msi_irqs;
+struct cdevsw pcicdev = { .d_version = D_VERSION, .d_name = "pci" };
+caddr_t preload_search_by_type(const char *type) { (void)type; return NULL; }
+void *pmap_mapbios(vm_paddr_t pa, vm_size_t size) { (void)pa; (void)size; return NULL; }
+
+/* real mode: none */
+void x86bios_init_regs(struct x86regs *regs) { memset(regs, 0, sizeof *regs); }
+void x86bios_call(struct x86regs *regs, uint16_t seg, uint16_t off) { (void)regs; (void)seg; (void)off; }
+uint32_t x86bios_get_intr(int intno) { (void)intno; return 0; }
+void *x86bios_get_orm(uint32_t offset) { (void)offset; return NULL; }
+
+/* the framebuffer console */
+MALLOC_DEFINE(M_LKPI_FB, "lkpifb", "LinuxKPI framebuffer");
+
+struct linux_fb_info *framebuffer_alloc(size_t size, struct device *dev)
+{
+    struct linux_fb_info *info = malloc(sizeof *info + size, M_LKPI_FB, M_WAITOK | M_ZERO);
+    if (size)
+        info->par = info + 1;
+    info->device = dev;
+    return info;
+}
+
+void framebuffer_release(struct linux_fb_info *info) { free(info, M_LKPI_FB); }
+int linux_register_framebuffer(struct linux_fb_info *fb_info) { (void)fb_info; return 0; }
+int linux_unregister_framebuffer(struct linux_fb_info *fb_info) { (void)fb_info; return 0; }
+void vt_freeze_main_vd(unsigned long base, unsigned long size) { (void)base; (void)size; }
+void vt_unfreeze_main_vd(void) {}
+
+/* VM objects and their pagers: not here */
+vm_object_t cdev_pager_allocate(void *handle, enum obj_type tp, const struct cdev_pager_ops *ops, vm_ooffset_t size,
+                                vm_prot_t prot, vm_ooffset_t foff, struct ucred *cred)
+{
+    (void)handle; (void)tp; (void)ops; (void)size; (void)prot; (void)foff; (void)cred;
+    NOTHERE();
+}
+vm_object_t cdev_pager_lookup(void *handle) { (void)handle; return NULL; }
+void cdev_mgtdev_pager_free_pages(vm_object_t object) { (void)object; NOTHERE(); }
+vm_page_t vm_page_grab_iter(vm_object_t object, vm_pindex_t pindex, int allocflags, struct pctrie_iter *pages)
+{
+    (void)object; (void)pindex; (void)allocflags; (void)pages;
+    NOTHERE();
+}
+int vm_page_grab_valid(vm_page_t *mp, vm_object_t object, vm_pindex_t pindex, int allocflags)
+{
+    (void)mp; (void)object; (void)pindex; (void)allocflags;
+    NOTHERE();
+}
+void vm_page_iter_init(struct pctrie_iter *it, vm_object_t object) { (void)it; (void)object; NOTHERE(); }
+int vm_page_iter_insert(vm_page_t m, vm_object_t object, vm_pindex_t pindex, struct pctrie_iter *it)
+{
+    (void)m; (void)object; (void)pindex; (void)it;
+    NOTHERE();
+}
+void vm_page_iter_limit_init(struct pctrie_iter *it, vm_object_t object, vm_pindex_t limit)
+{
+    (void)it; (void)object; (void)limit;
+    NOTHERE();
+}
+bool vm_page_remove(vm_page_t m) { (void)m; NOTHERE(); }
+void vm_page_replace(vm_page_t mnew, vm_object_t object, vm_pindex_t pindex, vm_page_t mold)
+{
+    (void)mnew; (void)object; (void)pindex; (void)mold;
+    NOTHERE();
+}
+
+/* vnode ops LinuxKPI names (a file's stat): no vnodes here, so never
+   called; the descriptors only need to exist */
+struct vnodeop_desc vop_getattr_desc, vop_stat_desc, vop_unlock_desc;

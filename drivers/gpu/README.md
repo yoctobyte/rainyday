@@ -35,10 +35,19 @@ what the kernel side still lacks):
 - Symbols that would meet glibc's are renamed in kernel.a (redefine.syms:
   malloc, free, printf, ... to bsd_*); mem*/str* are libc's.
 
-Still undefined (about 85, 2026-11-22): the file and cdev layer (to be
-the bridge to /dev/dri-host), the PCI bus (on VFIO), iic, backlight and
-fb/vt registration, and the VM object and vnode paths LinuxKPI's mmap
-and firmware loading take (not here: stubs that stop loudly).
+State (2026-11-22): `make boot` links the kernel side whole into a
+process (build/boot) and starts it: 95 SYSINITs (locks, clock, LinuxKPI,
+the DRM core's module load: its 256 minors registered with our devfs),
+no complaints, exit 0. Nothing in it is %gs-relative (fbsd/machine's
+pcpu.h, pcpu_aux.h and atomic.h: amd64's, those parts in C; objdump
+finds none). Also compiled unchanged now: FreeBSD's pci.c, vga_pci.c,
+pcib_support.c, iicbus, iicbb, iiconf, backlight.
+
+Next: a host bridge (pcib) driver on VFIO under FreeBSD's pci (config
+space from VFIO's config region, BARs registered for hc_mapdev,
+interrupts by eventfd), bochs (Linux's, patched), our GEM shmem helper on
+memfds, and the bridge to /dev/dri-host (kern/file.c's bsd_dev_* entry:
+open, ioctl, read, poll, close; copyin/copyout to the client's memory).
 
 Files:
 

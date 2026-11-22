@@ -220,16 +220,17 @@ void explicit_bzero(void *b, size_t n)
 u_int hc_source_mask;
 void random_harvest_direct_(const void *p, u_int n, enum random_entropy_source s) { (void)p; (void)n; (void)s; }
 
-/* counters: one CPU, a plain word (amd64's counter_u64_add is %gs-relative:
-   never inlined here, checked by the Makefile) */
+/* counters: one CPU, a word as zpcpu memory (an offset from the one pcpu:
+   fbsd/machine/pcpu.h's zpcpu_* in C) */
 counter_u64_t counter_u64_alloc(int flags)
 {
-    return malloc(sizeof(uint64_t), M_DEVBUF, (flags & M_WAITOK) | M_ZERO);
+    void *p = malloc(sizeof(uint64_t), M_DEVBUF, (flags & M_WAITOK) | M_ZERO);
+    return p ? zpcpu_base_to_offset(p) : NULL;
 }
-void counter_u64_free(counter_u64_t c) { free(c, M_DEVBUF); }
+void counter_u64_free(counter_u64_t c) { if (c) free(zpcpu_offset_to_base(c), M_DEVBUF); }
 int sysctl_handle_counter_u64(SYSCTL_HANDLER_ARGS)
 {
-    uint64_t v = *(uint64_t *)arg1;
+    uint64_t v = *zpcpu_get(*(counter_u64_t *)arg1);
     return sysctl_handle_64(oidp, &v, 0, req);
 }
 
@@ -275,7 +276,6 @@ int copyout(const void *kaddr, void *uaddr, size_t len)
     return x->uaccess ? x->uaccess(x->uctx, uaddr, (void *)(uintptr_t)kaddr, len, 1) : EFAULT;
 }
 
-int copyout_nofault(const void *kaddr, void *uaddr, size_t len) { return copyout(kaddr, uaddr, len); }
 
 int copyinstr(const void *uaddr, void *kaddr, size_t len, size_t *done)
 {

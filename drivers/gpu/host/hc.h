@@ -32,6 +32,8 @@ long long hc_realtime_ns(void);                 /* the wall clock */
    [pa, pa + len) mapped, write-combining if wc; 0 if none holds it */
 void *hc_mapdev(unsigned long long pa, size_t len, int wc);
 void hc_unmapdev(void *va, size_t len);
+/* (the PCI side's: a region, 0 or -1 if the table is full; wcoff -1: none) */
+int hc_devregion_add(unsigned long long pa, unsigned long long len, int fd, long long off, long long wcoff);
 
 void hc_write(const char *s, size_t n);         /* the log (stderr) */
 void hc_panic(const char *msg) __attribute__((noreturn));

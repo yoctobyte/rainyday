@@ -18,7 +18,6 @@
 
 MALLOC_DEFINE(M_DEVBUF, "devbuf", "device driver memory");
 MALLOC_DEFINE(M_TEMP, "temp", "misc. temporary data buffers");
-MALLOC_DEFINE(M_KMALLOC, "kmalloc", "LinuxKPI kmalloc");
 
 static void *got(void *p, int flags, size_t n)
 {
@@ -97,6 +96,15 @@ char *strdup(const char *s, struct malloc_type *type)
     size_t n = strlen(s) + 1;
     char *p = malloc(n, type, M_WAITOK);
     memcpy(p, s, n);
+    return p;
+}
+
+char *strdup_flags(const char *s, struct malloc_type *type, int flags)
+{
+    size_t n = strlen(s) + 1;
+    char *p = malloc(n, type, flags);
+    if (p)
+        memcpy(p, s, n);
     return p;
 }
 

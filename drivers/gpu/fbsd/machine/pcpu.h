@@ -146,36 +146,15 @@ struct pcpu *bsd_get_pcpu(void);
 	zpcpu_sub(base, n);						\
 } while (0)
 
+/* rainyday: the one pcpu's, in C (amd64's are %gs-relative) */
 #define zpcpu_set_protected(base, n) do {				\
-	__typeof(*base) __n = (n);					\
 	ZPCPU_ASSERT_PROTECTED();					\
-	switch (sizeof(*base)) {					\
-	case 4:								\
-		__asm __volatile("movl\t%1,%%gs:(%0)"			\
-		    : : "r" (base), "ri" (__n) : "memory", "cc");	\
-		break;							\
-	case 8:								\
-		__asm __volatile("movq\t%1,%%gs:(%0)"			\
-		    : : "r" (base), "ri" (__n) : "memory", "cc");	\
-		break;							\
-	default:							\
-		*zpcpu_get(base) = __n;					\
-	}								\
+	*zpcpu_get(base) = (n);						\
 } while (0);
 
 #define zpcpu_add(base, n) do {						\
-	__typeof(*base) __n = (n);					\
 	CTASSERT(sizeof(*base) == 4 || sizeof(*base) == 8);		\
-	switch (sizeof(*base)) {					\
-	case 4:								\
-		__asm __volatile("addl\t%1,%%gs:(%0)"			\
-		    : : "r" (base), "ri" (__n) : "memory", "cc");	\
-		break;							\
-	case 8:								\
-		__asm __volatile("addq\t%1,%%gs:(%0)"			\
-		    : : "r" (base), "ri" (__n) : "memory", "cc");	\
-		break;							\
-	}								\
+	__atomic_fetch_add(zpcpu_get(base), (n), __ATOMIC_RELAXED);	\
 } while (0)
 
 #define zpcpu_add_protected(base, n) do {				\
@@ -184,18 +163,8 @@ struct pcpu *bsd_get_pcpu(void);
 } while (0)
 
 #define zpcpu_sub(base, n) do {						\
-	__typeof(*base) __n = (n);					\
 	CTASSERT(sizeof(*base) == 4 || sizeof(*base) == 8);		\
-	switch (sizeof(*base)) {					\
-	case 4:								\
-		__asm __volatile("subl\t%1,%%gs:(%0)"			\
-		    : : "r" (base), "ri" (__n) : "memory", "cc");	\
-		break;							\
-	case 8:								\
-		__asm __volatile("subq\t%1,%%gs:(%0)"			\
-		    : : "r" (base), "ri" (__n) : "memory", "cc");	\
-		break;							\
-	}								\
+	__atomic_fetch_sub(zpcpu_get(base), (n), __ATOMIC_RELAXED);	\
 } while (0);
 
 #endif /* _KERNEL */
