@@ -490,3 +490,5 @@ int vfiodev_dma_reserve(struct vfiodev *d, size_t n)
     pthread_mutex_unlock(&d->lock);
     return r;
 }
+
+int vfiodev_device_fd(struct vfiodev *d) { return d->dev; }

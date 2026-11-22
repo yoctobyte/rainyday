@@ -147,6 +147,36 @@ int hc_devregion_add(unsigned long long pa, unsigned long long len, int fd, long
     return ok ? 0 : -1;
 }
 
+/* the mappings hc_mapdev made, by address: which descriptor and offset
+   (a buffer object's mapping in VRAM, named to the kernel for a client's
+   mmap: DRIHOST_MAP_VFIO) */
+struct devmapping { char *va; size_t len; int fd; long long off; };
+static struct devmapping maps[256];
+static int nmaps;
+
+static void map_note(void *va, size_t len, int fd, long long off)
+{
+    pthread_mutex_lock(&rlock);
+    if (nmaps < 256)
+        maps[nmaps++] = (struct devmapping){ va, len, fd, off };
+    pthread_mutex_unlock(&rlock);
+}
+
+int hc_dev_where(const void *va, size_t len, int *fd, long long *off)
+{
+    int r = -1;
+    pthread_mutex_lock(&rlock);
+    for (int i = 0; i < nmaps; i++)
+        if ((const char *)va >= maps[i].va && (const char *)va + len <= maps[i].va + maps[i].len) {
+            *fd = maps[i].fd;
+            *off = maps[i].off + ((const char *)va - maps[i].va);
+            r = 0;
+            break;
+        }
+    pthread_mutex_unlock(&rlock);
+    return r;
+}
+
 void *hc_mapdev(unsigned long long pa, size_t len, int wc)
 {
     struct devregion r = { 0 };
@@ -167,9 +197,14 @@ void *hc_mapdev(unsigned long long pa, size_t len, int wc)
     if (r.mem)
         return (char *)r.mem + (pa - r.pa);
     long long base = (wc && r.wcoff >= 0) ? r.wcoff : r.off;
-    void *va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, base + (long long)(pa - r.pa));
-    if (va == MAP_FAILED && base != r.off)     /* (no write-combining alias: Linux's VFIO) */
-        va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, r.off + (long long)(pa - r.pa));
+    long long at = base + (long long)(pa - r.pa);
+    void *va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, at);
+    if (va == MAP_FAILED && base != r.off) {   /* (no write-combining alias: Linux's VFIO) */
+        at = r.off + (long long)(pa - r.pa);
+        va = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, r.fd, at);
+    }
+    if (va != MAP_FAILED)
+        map_note(va, len, r.fd, at);
     if (va == MAP_FAILED && hc_getenv("GPU_VERBOSE"))
         fprintf(stderr, "hc_mapdev: %#llx+%#zx: mmap fd %d at %#llx: %s\n", pa, len, r.fd,
                 base + (long long)(pa - r.pa), strerror(errno));
@@ -184,6 +219,11 @@ void hc_unmapdev(void *va, size_t len)
             (char *)va < (char *)regions[i].mem + regions[i].len) {
             pthread_mutex_unlock(&rlock);
             return;                     /* (a copy: stays) */
+        }
+    for (int i = 0; i < nmaps; i++)
+        if (maps[i].va == va) {
+            maps[i] = maps[--nmaps];
+            break;
         }
     pthread_mutex_unlock(&rlock);
     munmap(va, len);

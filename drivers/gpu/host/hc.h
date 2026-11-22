@@ -30,6 +30,9 @@ long long hc_realtime_ns(void);                 /* the wall clock */
 /* output, and the end */
 /* device memory: the gate's region (registered by the PCI side) holding
    [pa, pa + len) mapped, write-combining if wc; 0 if none holds it */
+/* va (one of hc_mapdev's mappings): its descriptor and the offset there; 0, or -1 */
+int hc_dev_where(const void *va, size_t len, int *fd, long long *off);
+int hc_pci_devfd(void);
 void *hc_mapdev(unsigned long long pa, size_t len, int wc);
 void hc_unmapdev(void *va, size_t len);
 /* (the PCI side's: a region, 0 or -1 if the table is full; wcoff -1: none) */

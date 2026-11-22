@@ -88,6 +88,10 @@ KMA := $(addprefix $(OUT)/,$(KMODS:=.a))
 $(OUT)/gputest: $(OUT)/h/gputest.o $(DOBJ) $(KMA) $(OUT)/kernel.a $(OUT)/host.a
 	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
 
+# the same, served to other processes: /dev/dri/card0 (host/drmhost.c)
+$(OUT)/drmhost: $(OUT)/h/drmhost.o $(DOBJ) $(KMA) $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+
 ktest: $(OUT)/ktest
 	timeout 120 ./$(OUT)/ktest
 

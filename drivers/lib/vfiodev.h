@@ -20,7 +20,8 @@ struct vfiodev;
 struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why);
 void vfiodev_close(struct vfiodev *d);
 const char *vfiodev_name(struct vfiodev *d);
-int vfiodev_iommu(struct vfiodev *d);           /* 1: the IOMMU confines it */
+int vfiodev_iommu(struct vfiodev *d);
+int vfiodev_device_fd(struct vfiodev *d);       /* its VFIO device descriptor (to name it to the kernel: DRIHOST_DEVICE) */           /* 1: the IOMMU confines it */
 
 uint32_t vfiodev_cfg_read32(struct vfiodev *d, int reg);
 void vfiodev_cfg_write32(struct vfiodev *d, int reg, uint32_t v);

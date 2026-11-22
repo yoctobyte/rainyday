@@ -1,0 +1,463 @@
+/* drmhost: a DRM driver served to other processes (ticket 0064). The
+   kernel side (FreeBSD's LinuxKPI and drm-kmod's DRM, with the driver)
+   takes the gated card as gputest does; this process then registers
+   /dev/dri/card0 and renderD128 on /dev/dri-host (kernel/dev/dri.c,
+   include/uapi/rainyday/drihost.h) and answers the clients' requests:
+
+   - open, release: a file of the kernel side's (bsd_dev_open), one per
+     client open;
+   - ioctl: the command's number from Linux's form to FreeBSD's, the
+     argument copied in and out by the kernel, the pointers inside it
+     (DRM's arrays, names) reached through DRIHOST_ACCESS while the call
+     is open; FreeBSD's errnos back as Linux's;
+   - read: DRM's events, into a buffer here, the bytes in the reply;
+   - mmap: the buffer object's memory, which this process holds: its
+     memfd (DRIHOST_MAP_FILE), or its VRAM, through the gate's region
+     (DRIHOST_MAP_VFIO: the same offset this process mapped it at, the
+     write-combining alias for a prefetchable BAR);
+   - poll: what a client would see (POLLIN: an event to read), told to
+     the kernel when it changes (DRIHOST_READY).
+
+   Each request is answered on a thread of its own: DRM's calls can wait
+   (a vblank, a fence, a read with nothing there yet).
+
+   Environment as gputest's (GPU_VFIO_GROUP, GPU_ROM, GPU_FIRMWARE,
+   GPU_VERBOSE); DRM_CARD: N (0). Not yet: fds through ioctls (PRIME,
+   sync_file: DRIHOST_GIVEFD/TAKEFD), userptr. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <execinfo.h>
+#include <rainyday/drihost.h>
+#include "hc.h"
+
+void bsd_init(void);
+void bsd_dev_names(const char *prefix, void (*fn)(void *arg, const char *name), void *arg);
+int bsd_pci_attach(const char **why);
+int bsd_dev_open(const char *name, int fflags, void **fpp, int (*ua)(void *, void *, void *, size_t, int), void *uctx);
+int bsd_file_ioctl(void *fp, unsigned long cmd, void *data, int (*ua)(void *, void *, void *, size_t, int), void *uctx);
+int bsd_file_read(void *fp, void *uaddr, size_t len, size_t *got, int (*ua)(void *, void *, void *, size_t, int),
+                  void *uctx);
+int bsd_file_poll(void *fp, int events);
+void bsd_file_close(void *fp);
+int bsd_file_memfd(void *fp, unsigned long long offset, int *fd, size_t *len);
+int bsd_file_vmap(void *fp, unsigned long long offset, void **va, size_t *len);
+
+#define B_FREAD 0x0001                  /* FreeBSD's open flags */
+#define B_FWRITE 0x0002
+#define B_NONBLOCK 0x0004
+
+static int host = -1;                   /* /dev/dri-host */
+static int verbose;
+
+/* ---- clients: one per open of the node ---- */
+
+struct client {
+    struct client *next;
+    uint64_t id;
+    void *fp;                           /* the kernel side's open file */
+    int refs;                           /* the open itself, and each request in flight */
+    int released;
+    unsigned events;                    /* what the kernel was last told */
+};
+static struct client *clients;
+static pthread_mutex_t clock_ = PTHREAD_MUTEX_INITIALIZER;
+
+static struct client *client_get(uint64_t id)
+{
+    pthread_mutex_lock(&clock_);
+    struct client *c = clients;
+    while (c && c->id != id)
+        c = c->next;
+    if (c && !c->released)
+        c->refs++;
+    else
+        c = NULL;
+    pthread_mutex_unlock(&clock_);
+    return c;
+}
+
+static void client_put(struct client *c)
+{
+    pthread_mutex_lock(&clock_);
+    int last = --c->refs == 0;
+    if (last)
+        for (struct client **pp = &clients; *pp; pp = &(*pp)->next)
+            if (*pp == c) {
+                *pp = c->next;
+                break;
+            }
+    pthread_mutex_unlock(&clock_);
+    if (last) {
+        bsd_file_close(c->fp);
+        free(c);
+    }
+}
+
+/* ---- the protocol ---- */
+
+static pthread_mutex_t wlock = PTHREAD_MUTEX_INITIALIZER;
+
+static void reply(uint64_t id, long long result, const void *data, size_t size)
+{
+    size_t n = sizeof(struct drihost_reply) + size;
+    char *b = malloc(n);
+    if (!b)
+        return;
+    struct drihost_reply r = { .id = id, .result = result, .size = (uint32_t)size };
+    memcpy(b, &r, sizeof r);
+    if (size)
+        memcpy(b + sizeof r, data, size);
+    pthread_mutex_lock(&wlock);
+    ssize_t w = write(host, b, n);
+    pthread_mutex_unlock(&wlock);
+    if (w != (ssize_t)n && verbose)
+        fprintf(stderr, "drmhost: reply %llu: %s\n", (unsigned long long)id, w < 0 ? strerror(errno) : "short");
+    free(b);
+}
+
+/* FreeBSD's errno as Linux's (the same below 35, where they differ: the
+   ones DRM and LinuxKPI give) */
+static int lx_errno(int e)
+{
+    switch (e) {
+    case 35: return EAGAIN;             /* (FreeBSD's EAGAIN) */
+    case 11: return EDEADLK;
+    case 36: return EINPROGRESS;
+    case 37: return EALREADY;
+    case 40: return EMSGSIZE;
+    case 45: return EOPNOTSUPP;
+    case 55: return ENOBUFS;
+    case 60: return ETIMEDOUT;
+    case 62: return ELOOP;
+    case 63: return ENAMETOOLONG;
+    case 66: return ENOTEMPTY;
+    case 78: return ENOSYS;
+    case 84: return EOVERFLOW;
+    case 85: return ECANCELED;
+    case 86: return EILSEQ;
+    case 87: return ENODATA;
+    case 89: return EBADMSG;
+    case 92: return EPROTO;
+    case -1: return EINTR;              /* (ERESTART: the client's call is not restarted) */
+    case -2: return EINTR;              /* (EJUSTRETURN) */
+    default: return e > 0 && e < 35 ? e : EIO;
+    }
+}
+
+/* Linux's ioctl number to FreeBSD's (the same command; the direction and
+   size in FreeBSD's bits) */
+static unsigned long bsd_cmd(unsigned long lc, size_t *len, int *in, int *out)
+{
+    unsigned dir = (lc >> 30) & 3, size = (lc >> 16) & 0x3fff;
+    *len = size;
+    *in = dir & 1;
+    *out = (dir & 2) != 0;
+    unsigned long b = lc & 0xffff;
+    b |= (unsigned long)(size & 0x1fff) << 16;
+    b |= dir == 0 ? 0x20000000ul : 0;   /* IOC_VOID */
+    b |= *in ? 0x80000000ul : 0;        /* IOC_IN */
+    b |= *out ? 0x40000000ul : 0;       /* IOC_OUT */
+    return b;
+}
+
+/* the client's memory during its open ioctl (ctx: the request's id) */
+static int ua_client(void *ctx, void *uaddr, void *kaddr, size_t len, int out)
+{
+    struct drihost_access a = { .id = *(uint64_t *)ctx, .addr = (uintptr_t)uaddr, .buf = (uintptr_t)kaddr,
+                                .len = len, .write = (uint32_t)out };
+    if (!len)
+        return 0;
+    return ioctl(host, DRIHOST_ACCESS, &a) < 0 ? 14 : 0;   /* EFAULT */
+}
+
+/* this process's memory (a read's buffer here) */
+static int ua_self(void *ctx, void *uaddr, void *kaddr, size_t len, int out)
+{
+    (void)ctx;
+    if (!uaddr)
+        return 14;
+    if (out)
+        memcpy(uaddr, kaddr, len);
+    else
+        memcpy(kaddr, uaddr, len);
+    return 0;
+}
+
+/* the client's poll state, told to the kernel when it changed */
+static void ready(struct client *c)
+{
+    unsigned ev = (unsigned)bsd_file_poll(c->fp, POLLIN | POLLRDNORM) & (POLLIN | POLLRDNORM);
+    if (ev == c->events)
+        return;
+    c->events = ev;
+    struct drihost_ready r = { .client = c->id, .events = ev };
+    ioctl(host, DRIHOST_READY, &r);
+}
+
+static char card[64], render[64];       /* the kernel side's names ("dri/card0") */
+
+static void do_open(struct drihost_req *q)
+{
+    const char *name = q->minor >= 128 ? render : card;
+    if (!name[0]) {
+        reply(q->id, -ENODEV, 0, 0);
+        return;
+    }
+    int ff = 0;
+    switch (q->flags & O_ACCMODE) {
+    case O_RDONLY: ff = B_FREAD; break;
+    case O_WRONLY: ff = B_FWRITE; break;
+    default: ff = B_FREAD | B_FWRITE; break;
+    }
+    if (q->flags & O_NONBLOCK)
+        ff |= B_NONBLOCK;
+    struct client *c = calloc(1, sizeof *c);
+    if (!c) {
+        reply(q->id, -ENOMEM, 0, 0);
+        return;
+    }
+    uint64_t id = q->id;
+    int e = bsd_dev_open(name, ff, &c->fp, ua_client, &id);
+    if (e) {
+        free(c);
+        reply(q->id, -lx_errno(e), 0, 0);
+        return;
+    }
+    c->id = q->client;
+    c->refs = 1;
+    pthread_mutex_lock(&clock_);
+    c->next = clients;
+    clients = c;
+    pthread_mutex_unlock(&clock_);
+    if (verbose)
+        fprintf(stderr, "drmhost: client %llu (pid %d) opened %s\n", (unsigned long long)c->id, q->pid, name);
+    reply(q->id, 0, 0, 0);
+}
+
+static void do_release(struct drihost_req *q)
+{
+    pthread_mutex_lock(&clock_);
+    struct client *c = clients;
+    while (c && c->id != q->client)
+        c = c->next;
+    if (c && !c->released)
+        c->released = 1;
+    else
+        c = NULL;
+    pthread_mutex_unlock(&clock_);
+    if (c)
+        client_put(c);                  /* (the open's reference: closed when the last request is done) */
+}
+
+static void do_ioctl(struct client *c, struct drihost_req *q, const void *in)
+{
+    size_t len;
+    int i, o;
+    unsigned long cmd = bsd_cmd(q->cmd, &len, &i, &o);
+    unsigned char *k = calloc(1, len ? len : 1);
+    if (!k) {
+        reply(q->id, -ENOMEM, 0, 0);
+        return;
+    }
+    if (i)
+        memcpy(k, in, q->size < len ? q->size : len);
+    uint64_t id = q->id;
+    long iarg = (long)q->arg;           /* (no argument struct: FreeBSD passes the integer by pointer) */
+    int e = bsd_file_ioctl(c->fp, cmd, len ? (void *)k : (void *)&iarg, ua_client, &id);
+    if (verbose > 1)
+        fprintf(stderr, "drmhost: ioctl %#x: %d\n", q->cmd, e);
+    reply(q->id, e ? -lx_errno(e) : 0, k, !e && o ? len : 0);
+    free(k);
+    ready(c);
+}
+
+static void do_read(struct client *c, struct drihost_req *q)
+{
+    size_t n = q->len < 65536 ? q->len : 65536, got = 0;
+    char *b = malloc(n ? n : 1);
+    if (!b) {
+        reply(q->id, -ENOMEM, 0, 0);
+        return;
+    }
+    int e = bsd_file_read(c->fp, b, n, &got, ua_self, NULL);
+    reply(q->id, e ? -lx_errno(e) : (long long)got, b, e ? 0 : got);
+    free(b);
+    ready(c);
+}
+
+static void do_mmap(struct client *c, struct drihost_req *q)
+{
+    struct drihost_map m = { 0 };
+    int fd;
+    size_t len;
+    void *va;
+    if (bsd_file_memfd(c->fp, q->offset, &fd, &len) == 0) {
+        m.kind = DRIHOST_MAP_FILE;
+        m.fd = fd;
+        m.offset = 0;
+    } else if (bsd_file_vmap(c->fp, q->offset, &va, &len) == 0) {
+        long long off;
+        if (q->len > len || hc_dev_where(va, q->len, &fd, &off) < 0) {
+            if (verbose)
+                fprintf(stderr, "drmhost: mmap %#llx: the object's mapping is not the device's\n",
+                        (unsigned long long)q->offset);
+            reply(q->id, -EINVAL, 0, 0);
+            return;
+        }
+        m.kind = DRIHOST_MAP_VFIO;
+        m.fd = fd;
+        m.offset = (uint64_t)off;
+    } else {
+        reply(q->id, -EINVAL, 0, 0);
+        return;
+    }
+    if (q->len > len) {
+        reply(q->id, -EINVAL, 0, 0);
+        return;
+    }
+    reply(q->id, 0, &m, sizeof m);
+}
+
+static void *serve(void *arg)
+{
+    struct drihost_req *q = arg;
+    if (q->op == DRIHOST_OPEN)
+        do_open(q);
+    else if (q->op == DRIHOST_RELEASE)
+        do_release(q);
+    else {
+        struct client *c = client_get(q->client);
+        if (!c)
+            reply(q->id, -ENODEV, 0, 0);
+        else {
+            if (q->op == DRIHOST_IOCTL)
+                do_ioctl(c, q, q + 1);
+            else if (q->op == DRIHOST_READ)
+                do_read(c, q);
+            else if (q->op == DRIHOST_MMAP)
+                do_mmap(c, q);
+            else
+                reply(q->id, -EINVAL, 0, 0);
+            client_put(c);
+        }
+    }
+    free(q);
+    return 0;
+}
+
+/* events arrive from the driver's side (a vblank, a flip done): the
+   clients' poll state looked at often (DRM wakes its readers; nothing
+   here hooks that yet) */
+static void *poller(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        usleep(2000);
+        struct client *some[64];
+        int n = 0;
+        pthread_mutex_lock(&clock_);
+        for (struct client *c = clients; c && n < 64; c = c->next)
+            if (!c->released) {
+                c->refs++;
+                some[n++] = c;
+            }
+        pthread_mutex_unlock(&clock_);
+        for (int i = 0; i < n; i++) {
+            ready(some[i]);
+            client_put(some[i]);
+        }
+    }
+    return 0;
+}
+
+static void names(void *arg, const char *name)
+{
+    (void)arg;
+    if (!card[0] && strncmp(name, "dri/card", 8) == 0)
+        snprintf(card, sizeof card, "%s", name);
+    if (!render[0] && strncmp(name, "dri/renderD", 11) == 0)
+        snprintf(render, sizeof render, "%s", name);
+}
+
+static void crashed(int sig)
+{
+    void *pc[48];
+    int n = backtrace(pc, 48);
+    dprintf(2, "drmhost: signal %d, backtrace:\n", sig);
+    for (int i = 0; i < n; i++)
+        dprintf(2, "drmhost:   %p\n", pc[i]);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IOLBF, 0);
+    signal(SIGABRT, crashed);
+    signal(SIGSEGV, crashed);
+    signal(SIGPIPE, SIG_IGN);
+    verbose = getenv("GPU_VERBOSE") ? atoi(getenv("GPU_VERBOSE")) : 0;
+    if (verbose < 1 && getenv("GPU_VERBOSE"))
+        verbose = 1;
+    int n = getenv("DRM_CARD") ? atoi(getenv("DRM_CARD")) : 0;
+    bsd_init();
+    const char *why = "?";
+    int e = bsd_pci_attach(&why);
+    if (e) {
+        printf("drmhost: no device: %s (%d)\n", why, e);
+        return 1;
+    }
+    bsd_dev_names("", names, NULL);
+    if (!card[0]) {
+        printf("drmhost: no dri/card: the driver did not attach\n");
+        return 1;
+    }
+    if ((host = open("/dev/dri-host", O_RDWR | O_CLOEXEC)) < 0) {
+        printf("drmhost: /dev/dri-host: %s\n", strerror(errno));
+        return 1;
+    }
+    int dfd = hc_pci_devfd();
+    if (dfd >= 0 && ioctl(host, DRIHOST_DEVICE, dfd) < 0)
+        printf("drmhost: DRIHOST_DEVICE: %s (the card's sysfs place unnamed)\n", strerror(errno));
+    if (ioctl(host, DRIHOST_REGISTER, n) < 0) {
+        printf("drmhost: register card%d: %s\n", n, strerror(errno));
+        return 1;
+    }
+    printf("drmhost: %s served as /dev/dri/card%d%s%s\n", card, n, render[0] ? ", and " : "",
+           render[0] ? "the render node" : "");
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 256 << 10);
+    pthread_t t;
+    pthread_create(&t, &at, poller, NULL);
+    size_t bufsz = sizeof(struct drihost_req) + 65536;
+    for (;;) {
+        struct drihost_req *q = malloc(bufsz);
+        if (!q)
+            return 1;
+        ssize_t r = read(host, q, bufsz);
+        if (r < 0 && errno == EINTR) {
+            free(q);
+            continue;
+        }
+        if (r < (ssize_t)sizeof *q) {
+            printf("drmhost: read /dev/dri-host: %s\n", r < 0 ? strerror(errno) : "short");
+            return 1;
+        }
+        if (pthread_create(&t, &at, serve, q)) {
+            reply(q->id, -EAGAIN, 0, 0);
+            free(q);
+        }
+    }
+}

@@ -147,6 +147,9 @@ int hc_pci_open(const char **why)
     return 1;
 }
 
+/* the gated device's VFIO descriptor, or -1 (fake, or none) */
+int hc_pci_devfd(void) { return dev ? vfiodev_device_fd(dev) : -1; }
+
 void hc_pci_loc(int *domain, int *bus, int *slot, int *func)
 {
     *domain = loc[0], *bus = loc[1], *slot = loc[2], *func = loc[3];

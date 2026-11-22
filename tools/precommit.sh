@@ -21,6 +21,9 @@ for k in gcc pxx; do
   echo -n "vfio lib $k: "; LIB=1 vm tools/vfiotest.sh $K 2>&1 | grep -a "PASS\|FAIL" | tail -1
   echo -n "intx $k: "; IOMMU=ir ARGS=intx vm tools/vfiotest.sh $K 2>&1 | grep -a "vfiotest: \(PASS\|FAIL\)" | tail -1
   echo "== gated display $k"; QEMU_EXTRA="-device bochs-display" APPEND="invariants=1 vfio-pci.ids=1234:1111" vm tools/units.sh $K wctest 2>&1 | grep -aE "FAIL|panic|units:"
+  if [[ -x drivers/gpu/build/drmhost ]]; then   # (Linux's bochs served by a process; needs ~/gpu-ref to build)
+    echo -n "drm $k: "; vm tools/drmtest.sh $K "${BUSYBOX:-$HOME/rainyday-payload/busybox-pxx2829}" 2>&1 | grep -a "drmtest: \(PASS\|FAIL\)" | tail -1
+  fi
   if [[ -x drivers/build/rumpnic ]]; then
     for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind rtl8139:-:150:bind; do
       IFS=: read -r nic io u bind <<< "$v"
