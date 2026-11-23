@@ -177,6 +177,24 @@ int hc_dev_where(const void *va, size_t len, int *fd, long long *off)
     return r;
 }
 
+/* the gate's region holding [pa, pa+len), as its write-combining alias:
+   0 and its descriptor and offset there, or -1 (none, or no alias) */
+int hc_dev_region_wc(unsigned long long pa, size_t len, int *fd, long long *off)
+{
+    int r = -1;
+    pthread_mutex_lock(&rlock);
+    for (int i = 0; i < nregions; i++)
+        if (!regions[i].mem && regions[i].wcoff >= 0 && pa >= regions[i].pa &&
+            pa + len <= regions[i].pa + regions[i].len) {
+            *fd = regions[i].fd;
+            *off = regions[i].wcoff + (long long)(pa - regions[i].pa);
+            r = 0;
+            break;
+        }
+    pthread_mutex_unlock(&rlock);
+    return r;
+}
+
 void *hc_mapdev(unsigned long long pa, size_t len, int wc)
 {
     struct devregion r = { 0 };

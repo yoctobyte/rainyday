@@ -30,7 +30,15 @@ void screen_winsize(uint16_t ws[4]);   /* rows, columns, pixels (unchanged witho
    it for good (the driver owns that memory now: a GPU's VRAM holds its
    own objects, its GART among them) */
 void screen_gated(uint64_t pa, uint64_t len);
+/* the console on a display driver's buffer at pa (32 bits a pixel): 0, or
+   -1 (the screen is in use, or the format is not one it draws); detach:
+   that driver went */
+int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp);
+void screen_detach(uint64_t pa);
 #else
+static inline int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t pitch, uint32_t bpp)
+{ (void)pa; (void)w; (void)h; (void)pitch; (void)bpp; return -1; }
+static inline void screen_detach(uint64_t pa) { (void)pa; }
 static inline void screen_gated(uint64_t pa, uint64_t len) { (void)pa; (void)len; }
 static inline int console_screen_present(void) { return 0; }
 static inline void screen_vt_putc(int n, char c) { (void)n; (void)c; }

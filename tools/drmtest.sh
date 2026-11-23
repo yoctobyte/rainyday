@@ -64,7 +64,11 @@ need() { grep -aq "$1" "$c" || { echo "drmtest: missing: $1"; ok=0; }; }
 need '^kms: /dev/dri/card0: driver bochs-drm'
 need '^kms: shown [0-9]*x[0-9]*$'
 need '^kms: flipped'
+need '^kms: prime: buffer 0 exported'
 need '^kms: ok$'
+# the flip's event comes through the server's wakeup (DRM's selwakeup), not its once-a-second look
+ms=$(grep -ao '^kms: flipped (event: frame [0-9]*, after [0-9]* ms' "$c" | grep -o '[0-9]* ms' | grep -o '[0-9]*')
+[[ -n $ms && $ms -lt 100 ]] || { echo "drmtest: the flip's event took ${ms:-?} ms"; ok=0; }
 grep -aq '^GPU-DONE' "$c" || { echo "drmtest: did not finish"; ok=0; }
 # the bars: sampled across the middle row of the dump
 if [[ -s $work/screen.ppm ]]; then

@@ -35,6 +35,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../uaccess.h"
+#include "../console.h"
 
 #ifndef O_ACCMODE
 #define O_ACCMODE 3                     /* (syscall.c's) */
@@ -84,6 +85,7 @@ struct dri_host {
     struct dri_req *open;
     struct dri_client *clients;
     char slot[16];                      /* DRIHOST_DEVICE's PCI function ("0000:01:00.0"), or "" */
+    uint64_t console;                   /* DRIHOST_CONSOLE's buffer (its address), or 0 */
 };
 
 static struct dri_host *hosts[NHOST];
@@ -379,6 +381,8 @@ void drihost_close(struct file *f)
 {
     struct dri_host *h = f->priv;
     h->dead = 1;
+    if (h->console)
+        screen_detach(h->console);      /* (its driver goes: the console with it) */
     if (h->n >= 0 && hosts[h->n] == h) {
         hosts[h->n] = 0;
         sysfs_drm_remove((uint32_t)h->n, h->slot[0] ? h->slot : 0);
@@ -694,6 +698,26 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         return access_client(h, arg);
     case DRIHOST_FENCE:
         return dribuf_fence_new(h, 1);
+    case DRIHOST_CONSOLE: {
+        struct drihost_console c;
+        if (copy_from_user(&c, arg, sizeof c))
+            return -EFAULT;
+        struct file *g = fd_peek(c.fd);
+        int wc = 0;
+        if (!g || c.bpp != 32 || !c.height || c.pitch > (1u << 20) || c.height > 16384)
+            return -EINVAL;
+        /* (inside the server's own gated device, a prefetchable BAR's WC
+           alias: VRAM, never its registers) */
+        uint64_t pa = vfio_dev_phys(g, c.offset, (uint64_t)c.pitch * c.height, &wc);
+        if (!pa || !wc)
+            return -EINVAL;
+        if (h->console)
+            return -EBUSY;
+        if (screen_attach(pa, c.width, c.height, c.pitch, c.bpp) < 0)
+            return -EBUSY;              /* (the screen is someone else's, or the format not one it draws) */
+        h->console = pa;
+        return 0;
+    }
     case DRIHOST_SIGNAL: {
         struct drihost_signal s;
         if (copy_from_user(&s, arg, sizeof s))

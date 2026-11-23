@@ -44,6 +44,15 @@
                                    file of the server's (read-only unless
                                    DRIHOST_USERPTR_WRITE); its pages stay the
                                    client's too
+   The console (the kernel's text console, which the device gate took off
+   the screen with the card):
+     DRIHOST_CONSOLE (drihost_console) the driver's console buffer (what
+                                   the card shows while no client sets a
+                                   mode: DRM's fbdev buffer), in its gated
+                                   device (a region offset, as an mmap's);
+                                   32 bits a pixel, x8r8g8b8. The kernel
+                                   draws its console there until the
+                                   server closes /dev/dri-host.
    Only fences and buffers pass between them; the fds the kernel makes for
    the server are close-on-exec.
 
@@ -134,6 +143,15 @@ struct drihost_userptr {
     __u32 pad;
 };
 
+struct drihost_console {
+    __s32 fd;                   /* the server's gated device */
+    __u32 width, height;        /* pixels */
+    __u32 pitch;                /* bytes a row */
+    __u32 bpp;                  /* 32 */
+    __u32 pad;
+    __u64 offset;               /* its region offset (the WC alias: a prefetchable BAR) */
+};
+
 /* (_IO and _IOW written out: the kernel has no <linux/ioctl.h>) */
 #define DRIHOST_IOC_(dir, nr, size) (((dir) << 30) | ((size) << 16) | (0xDB << 8) | (nr))
 #define DRIHOST_REGISTER DRIHOST_IOC_(0u, 1, 0)                     /* _IO(0xDB, 1); arg: N (0..63) */
@@ -149,5 +167,6 @@ struct drihost_userptr {
 #define DRIHOST_GIVEFD   DRIHOST_IOC_(1u, 10, sizeof(struct drihost_fd))      /* _IOW */
 #define DRIHOST_TAKEFD   DRIHOST_IOC_(1u, 11, sizeof(struct drihost_fd))      /* _IOW */
 #define DRIHOST_USERPTR  DRIHOST_IOC_(1u, 12, sizeof(struct drihost_userptr)) /* _IOW */
+#define DRIHOST_CONSOLE  DRIHOST_IOC_(1u, 13, sizeof(struct drihost_console)) /* _IOW */
 
 #endif

@@ -82,10 +82,36 @@ Host-side testing without a device: `GPU_FAKE_PCI=bochs build/gputest`
 registers seeded; the whole client flow runs, nothing is shown);
 `GPU_FAKE_PCI=1` an empty bus. `GPU_VERBOSE=1`: FreeBSD's bootverbose.
 
-Next: /dev/dri-host, the bridge to clients (Linux ioctl numbers to
-FreeBSD's as host/gputest.c's shim does, copyin/copyout to the client's
-memory, mmap offsets to memfds, dma-buf fds); interrupts by eventfd
-(vblank: for drivers that have them); a release test (userptr pins).
+State (2026-11-23): **radeon on real hardware, served to other
+processes**. drm-kmod's radeon and ttm (`KMODS=radeon ttm`, their own
+Makefiles' SRCS) run unchanged on ford's Radeon R7 360 (Bonaire): VBIOS
+(`GPU_ROM`, read from sysfs under Linux), firmware (`GPU_FIRMWARE`, a
+directory with radeon/), GART, all rings, MSI, UVD, VCE. What that took:
+busdma (kern/busdma.c: the gate's DMA memory, bus addresses from the host,
+anything else refused), DMA memory for contigmalloc and page runs
+(kern/vm.c, kern/malloc.c, which records contigmalloc's blocks so free()
+takes them back), the PCI ROM (host/pci.c), firmware
+(linker_reference_module), the gate's interrupt as MSI or INTx with an
+interrupt thread (kern/pcib.c), vmap of runs already mapped.
+
+build/drmhost (host/drmhost.c) serves the card to other processes on
+/dev/dri-host (include/uapi/rainyday/drihost.h): /dev/dri/card0 and
+renderD128; each request on its own thread; ioctl numbers and errnos
+translated; client pointers through DRIHOST_ACCESS; mmap answered with an
+object's memfd or its VRAM through the gate's write-combining alias;
+poll state told to the kernel when DRM wakes its readers (selwakeup's
+hook); PRIME export and import answered with the objects themselves (the
+kernel's dma-bufs of their memory); the driver's fbdev buffer handed to
+the kernel for its text console (DRIHOST_CONSOLE: the console the gate
+took comes back on the card, and DRM returns to it when the last client
+closes). user/kmstest is an ordinary client; `tools/drmtest.sh KERNEL
+BUSYBOX` runs both in QEMU on bochs (in precommit when drmhost is
+built). build/gputest is the same with an in-process client
+(`GPU_REGS=PA` dumps a radeon's CRTCs).
+
+Next (tickets 0064, 0065): fences as fds (sync_file, syncobj, atomic's
+out-fences), foreign dma-bufs, exports freed with their last fd; i915,
+then amdgpu; auto graphics (gpud) with the framebuffer as the fallback.
 
 Files:
 

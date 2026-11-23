@@ -33,6 +33,7 @@ long long hc_realtime_ns(void);                 /* the wall clock */
 /* va (one of hc_mapdev's mappings): its descriptor and the offset there; 0, or -1 */
 int hc_dev_where(const void *va, size_t len, int *fd, long long *off);
 int hc_pci_devfd(void);
+int hc_dev_region_wc(unsigned long long pa, size_t len, int *fd, long long *off);
 void *hc_mapdev(unsigned long long pa, size_t len, int wc);
 void hc_unmapdev(void *va, size_t len);
 /* (the PCI side's: a region, 0 or -1 if the table is full; wcoff -1: none) */

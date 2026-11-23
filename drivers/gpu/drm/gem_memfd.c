@@ -169,3 +169,37 @@ int rainyday_gem_vmap(struct drm_file *file, struct drm_device *dev, unsigned lo
     drm_gem_object_put(obj);
     return ret;
 }
+
+/* PRIME without the kernel side's dma-bufs (drmhost answers it: the
+   kernel's own dma-buf of the object's memory, given to the client):
+   export: the object behind a handle, held (*objp, for import's later),
+   and its memory: its memfd (*memfd, >= 0), or its vmap (*va: VRAM
+   through the BAR, mapped here); 0, or -errno */
+int rainyday_gem_export(struct drm_file *file, u32 handle, void **objp, int *memfd, void **va, size_t *len)
+{
+    struct drm_gem_object *obj = drm_gem_object_lookup(file, handle);
+    if (!obj)
+        return -ENOENT;
+    *len = obj->size;
+    *memfd = -1;
+    *va = NULL;
+    if (obj->funcs == &rd_funcs)
+        *memfd = to_rd(obj)->fd;
+    else {
+        struct iosys_map map;
+        int ret = drm_gem_vmap_unlocked(obj, &map);
+        if (ret) {
+            drm_gem_object_put(obj);
+            return ret;
+        }
+        *va = map.is_iomem ? (void *)map.vaddr_iomem : map.vaddr;
+    }
+    *objp = obj;                        /* (the lookup's reference: the caller's now) */
+    return 0;
+}
+
+/* import: a handle in this file for an object export gave */
+int rainyday_gem_import(struct drm_file *file, void *obj, u32 *handle)
+{
+    return drm_gem_handle_create(file, obj, handle);
+}

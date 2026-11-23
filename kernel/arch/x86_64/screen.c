@@ -24,6 +24,9 @@ enum { OFF, PIXELS, TEXT };
 static int mode;
 static uint8_t *fb;
 static uint32_t pitch, bytespp;
+static uint32_t width, height;          /* in pixels (PIXELS) */
+static uint8_t rpos, gpos, bpos, rsize, gsize, bsize;
+static uint64_t attached;               /* the driver's buffer the screen is on (screen_attach), or 0 */
 static int scale, cellw, cellh;
 static int cols, rows;
 static uint32_t palette[16];
@@ -78,9 +81,7 @@ static uint8_t ega(int c)
 static uint32_t pack_rgb(uint32_t c)
 {
     uint32_t r = c >> 16 & 0xFF, g = c >> 8 & 0xFF, b = c & 0xFF;
-    return (r >> (8 - boot.fb_rsize)) << boot.fb_rpos |
-           (g >> (8 - boot.fb_gsize)) << boot.fb_gpos |
-           (b >> (8 - boot.fb_bsize)) << boot.fb_bpos;
+    return (r >> (8 - rsize)) << rpos | (g >> (8 - gsize)) << gpos | (b >> (8 - bsize)) << bpos;
 }
 
 static void put_pixel(uint8_t *p, uint32_t v)
@@ -557,8 +558,55 @@ void screen_winsize(uint16_t ws[4])
         return;
     ws[0] = (uint16_t)rows;
     ws[1] = (uint16_t)cols;
-    ws[2] = (uint16_t)(mode == PIXELS ? boot.fb_width : 0);
-    ws[3] = (uint16_t)(mode == PIXELS ? boot.fb_height : 0);
+    ws[2] = (uint16_t)(mode == PIXELS ? width : 0);
+    ws[3] = (uint16_t)(mode == PIXELS ? height : 0);
+}
+
+/* a pixel screen of that size: the cell size and the text's */
+static void pixels(uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
+{
+    mode = PIXELS;
+    width = w, height = h, pitch = p;
+    bytespp = bpp / 8;
+    scale = w >= 1920 ? 3 : w >= 960 ? 2 : 1;
+    cellw = (FONT_W + 1) * scale;
+    cellh = (FONT_H + 1) * scale;
+    cols = (int)w / cellw;
+    rows = (int)h / cellh;
+    for (int i = 0; i < 16; i++)
+        palette[i] = pack_rgb(rgb[i]);
+    font_init();
+}
+
+static void clear(void)
+{
+    for (uint32_t y = 0; y < height; y++)
+        for (uint32_t x = 0; x < width; x++)
+            put_pixel(fb + (uint64_t)y * pitch + x * bytespp, palette[0]);
+}
+
+/* every console's text laid out again for cols x rows (from oc x orows):
+   the top left kept, the cursor inside */
+static void reflow(int oc, int orows)
+{
+    static uint16_t tmp[MAXROWS * MAXCOLS];
+    for (int n = 0; n <= NCONS; n++) {
+        struct vtstate *v = vts[n];
+        if (!v)
+            continue;
+        for (int i = 0; i < rows * cols; i++)
+            tmp[i] = 0x0700;
+        for (int y = 0; y < rows && y < orows; y++)
+            for (int x = 0; x < cols && x < oc; x++)
+                tmp[y * cols + x] = v->grid[y * oc + x];
+        memcpy(v->grid, tmp, sizeof(uint16_t) * (size_t)(rows * cols));
+        if (v->cx >= cols)
+            v->cx = cols - 1;
+        if (v->cy >= rows)
+            v->cy = rows - 1;
+        v->top = 0;
+        v->bottom = rows - 1;
+    }
 }
 
 void screen_init(void)
@@ -580,16 +628,9 @@ void screen_init(void)
     } else if (boot.fb_type == 1 && (boot.fb_bpp == 32 || boot.fb_bpp == 24 || boot.fb_bpp == 16)) {
         if (boot.fb_addr + (uint64_t)pitch * boot.fb_height > DIRECT_MAP_SIZE)
             return;
-        mode = PIXELS;
-        bytespp = boot.fb_bpp / 8;
-        scale = boot.fb_width >= 1920 ? 3 : boot.fb_width >= 960 ? 2 : 1;
-        cellw = (FONT_W + 1) * scale;
-        cellh = (FONT_H + 1) * scale;
-        cols = (int)boot.fb_width / cellw;
-        rows = (int)boot.fb_height / cellh;
-        for (int i = 0; i < 16; i++)
-            palette[i] = pack_rgb(rgb[i]);
-        font_init();
+        rpos = boot.fb_rpos, gpos = boot.fb_gpos, bpos = boot.fb_bpos;
+        rsize = boot.fb_rsize, gsize = boot.fb_gsize, bsize = boot.fb_bsize;
+        pixels(boot.fb_width, boot.fb_height, boot.fb_pitch, boot.fb_bpp);
     } else {
         return;
     }
@@ -603,9 +644,7 @@ void screen_init(void)
         return;
     }
     if (mode == PIXELS)                 /* what the loader left there */
-        for (uint32_t y = 0; y < boot.fb_height; y++)
-            for (uint32_t x = 0; x < boot.fb_width; x++)
-                put_pixel(fb + (uint64_t)y * pitch + x * bytespp, palette[0]);
+        clear();
     vt = &vt1;
     vt_reset_state(&vt1);
     if (mode == TEXT)
@@ -628,6 +667,56 @@ void screen_gated(uint64_t pa, uint64_t len)
     fb = 0;
     kprintf("rainyday: screen: its memory went to the device gate (%#lx): the console is the serial line's now\n",
             (unsigned long)boot.fb_addr);
+}
+
+/* the console on a display driver's buffer (dev/dri.c, DRIHOST_CONSOLE):
+   the screen the gate took comes back on the driver's console buffer (its
+   VRAM: what the card shows while no program sets a mode), 32 bits a
+   pixel, x8r8g8b8. Only when the screen is off (taken, or none). */
+int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
+{
+    if (mode != OFF || bpp != 32 || w < 64 || h < 64 || w > 16384 || h > 16384 || p < w * 4)
+        return -1;
+    uint8_t *va = ioremap(pa, (uint64_t)p * h);
+    if (!va)
+        return -1;
+    int oc = cols, orows = rows;
+    fb = va;
+    rpos = 16, gpos = 8, bpos = 0, rsize = gsize = bsize = 8;
+    pixels(w, h, p, bpp);
+    if (cols > MAXCOLS)
+        cols = MAXCOLS;
+    if (rows > MAXROWS)
+        rows = MAXROWS;
+    if (cols < 1 || rows < 2) {
+        mode = OFF;
+        fb = 0;
+        return -1;
+    }
+    if (oc > 0 && orows > 0 && (oc != cols || orows != rows))
+        reflow(oc, orows);
+    attached = pa;
+    clear();
+    if (vts[shown] && !vts[shown]->graphics) {
+        vt = vts[shown];
+        redraw();
+    }
+    cursor(1);
+    screen_winsize(console_tty.winsize);
+    kprintf("rainyday: screen: on the display driver's buffer (%#lx, %ux%u): the console is back\n",
+            (unsigned long)pa, w, h);
+    return 0;
+}
+
+/* that driver went (its server closed /dev/dri-host): the screen is off again */
+void screen_detach(uint64_t pa)
+{
+    if (mode != PIXELS || !attached || attached != pa)
+        return;
+    mode = OFF;
+    fb = 0;
+    attached = 0;
+    kprintf("rainyday: screen: its display driver went: the console is the serial line's\n");
 }
 
 /* KDSETMODE on console n: KD_GRAPHICS (1) leaves the screen to a program

@@ -16,14 +16,19 @@
      (DRIHOST_MAP_VFIO: the same offset this process mapped it at, the
      write-combining alias for a prefetchable BAR);
    - poll: what a client would see (POLLIN: an event to read), told to
-     the kernel when it changes (DRIHOST_READY).
+     the kernel when it changes (DRIHOST_READY), looked at when DRM wakes
+     its readers (selwakeup's hook).
 
    Each request is answered on a thread of its own: DRM's calls can wait
    (a vblank, a fence, a read with nothing there yet).
 
    Environment as gputest's (GPU_VFIO_GROUP, GPU_ROM, GPU_FIRMWARE,
-   GPU_VERBOSE); DRM_CARD: N (0). Not yet: fds through ioctls (PRIME,
-   sync_file: DRIHOST_GIVEFD/TAKEFD), userptr. */
+   GPU_VERBOSE); DRM_CARD: N (0); DRM_NOCONSOLE: the kernel's console
+   not on the driver's fbdev buffer.
+
+   PRIME (dma-buf fds between clients): answered here, below. Not yet:
+   fences as fds (sync_file, syncobj export, atomic's out-fences), foreign
+   dma-bufs imported, userptr. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -36,8 +41,10 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <time.h>
 #include <execinfo.h>
 #include <rainyday/drihost.h>
+#include <drm/drm.h>
 #include "hc.h"
 
 void bsd_init(void);
@@ -51,6 +58,12 @@ int bsd_file_poll(void *fp, int events);
 void bsd_file_close(void *fp);
 int bsd_file_memfd(void *fp, unsigned long long offset, int *fd, size_t *len);
 int bsd_file_vmap(void *fp, unsigned long long offset, void **va, size_t *len);
+int bsd_console_fb(unsigned long long *pa, unsigned *w, unsigned *h, unsigned *pitch, unsigned *bpp);
+void bsd_console_show(void);
+void bsd_set_selhook(void (*fn)(void));
+int bsd_file_export(void *fp, unsigned handle, void **objp, int *memfd, void **va, size_t *len);
+int bsd_file_import(void *fp, void *obj, unsigned *handle);
+void *bsd_console_va(void);
 
 #define B_FREAD 0x0001                  /* FreeBSD's open flags */
 #define B_FWRITE 0x0002
@@ -259,8 +272,123 @@ static void do_release(struct drihost_req *q)
         client_put(c);                  /* (the open's reference: closed when the last request is done) */
 }
 
+/* ---- PRIME: buffers between clients (and processes) ----
+   Export makes the kernel's own dma-buf of the object's memory (its memfd,
+   or its VRAM through the gate) and gives it to the client; import asks
+   the kernel which of this server's buffers a client's fd is, and makes a
+   handle for that object in the importer's file. The kernel side's own
+   dma-bufs are not used. Each export keeps its object and its dma-buf
+   here while the server runs (not yet freed when the last fd closes). */
+struct export {
+    struct export *next;
+    unsigned long long id;              /* the kernel's (DRIHOST_BUFID) */
+    void *obj;
+    int sfd;                            /* the server's fd of it (keeps the id the same) */
+};
+static struct export *exports;
+static pthread_mutex_t xlock = PTHREAD_MUTEX_INITIALIZER;
+
+static void do_export(struct client *c, struct drihost_req *q, const void *in)
+{
+    struct drm_prime_handle a;
+    memset(&a, 0, sizeof a);
+    memcpy(&a, in, q->size < sizeof a ? q->size : sizeof a);
+    void *obj, *va;
+    int memfd;
+    size_t len;
+    int e = bsd_file_export(c->fp, a.handle, &obj, &memfd, &va, &len);
+    if (e) {
+        reply(q->id, -lx_errno(-e), 0, 0);  /* (the kernel side's: FreeBSD's numbers) */
+        return;
+    }
+    struct drihost_dmabuf d = { .size = (len + 4095) & ~4095ull };
+    if (memfd >= 0) {
+        d.kind = DRIHOST_MAP_FILE;
+        d.fd = memfd;
+    } else {
+        long long off;
+        int fd;
+        if (hc_dev_where(va, len, &fd, &off) < 0) {
+            reply(q->id, -EINVAL, 0, 0);    /* (memory the gate does not hold: not shareable) */
+            return;
+        }
+        d.kind = DRIHOST_MAP_VFIO;
+        d.fd = fd;
+        d.offset = (unsigned long long)off;
+    }
+    int sfd = ioctl(host, DRIHOST_DMABUF, &d);
+    if (sfd < 0) {
+        reply(q->id, -errno, 0, 0);
+        return;
+    }
+    long id = ioctl(host, DRIHOST_BUFID, sfd);
+    struct export *x = calloc(1, sizeof *x);
+    if (id < 0 || !x) {
+        close(sfd);
+        free(x);
+        reply(q->id, -EIO, 0, 0);
+        return;
+    }
+    x->id = (unsigned long long)id, x->obj = obj, x->sfd = sfd;
+    pthread_mutex_lock(&xlock);
+    x->next = exports;
+    exports = x;
+    pthread_mutex_unlock(&xlock);
+    struct drihost_fd g = { .id = q->id, .fd = sfd, .flags = (a.flags & DRM_CLOEXEC) ? DRIHOST_FD_CLOEXEC : 0 };
+    int cfd = ioctl(host, DRIHOST_GIVEFD, &g);
+    if (cfd < 0) {
+        reply(q->id, -errno, 0, 0);
+        return;
+    }
+    a.fd = cfd;
+    reply(q->id, 0, &a, sizeof a);
+}
+
+static void do_import(struct client *c, struct drihost_req *q, const void *in)
+{
+    struct drm_prime_handle a;
+    memset(&a, 0, sizeof a);
+    memcpy(&a, in, q->size < sizeof a ? q->size : sizeof a);
+    struct drihost_fd t = { .id = q->id, .fd = a.fd };
+    int sfd = ioctl(host, DRIHOST_TAKEFD, &t);
+    if (sfd < 0) {
+        reply(q->id, -errno, 0, 0);
+        return;
+    }
+    long id = ioctl(host, DRIHOST_BUFID, sfd);
+    close(sfd);
+    void *obj = NULL;
+    pthread_mutex_lock(&xlock);
+    for (struct export *x = exports; x; x = x->next)
+        if (id >= 0 && x->id == (unsigned long long)id) {
+            obj = x->obj;
+            break;
+        }
+    pthread_mutex_unlock(&xlock);
+    if (!obj) {
+        reply(q->id, -EINVAL, 0, 0);    /* (not one of ours: a foreign buffer, not imported yet) */
+        return;
+    }
+    unsigned h;
+    int e = bsd_file_import(c->fp, obj, &h);
+    if (e) {
+        reply(q->id, -lx_errno(-e), 0, 0);  /* (the kernel side's: FreeBSD's numbers) */
+        return;
+    }
+    a.handle = h;
+    reply(q->id, 0, &a, sizeof a);
+}
+
 static void do_ioctl(struct client *c, struct drihost_req *q, const void *in)
 {
+    if (q->cmd == DRM_IOCTL_PRIME_HANDLE_TO_FD) {
+        do_export(c, q, in);
+        return;
+    }
+    if (q->cmd == DRM_IOCTL_PRIME_FD_TO_HANDLE) {
+        do_import(c, q, in);
+        return;
+    }
     size_t len;
     int i, o;
     unsigned long cmd = bsd_cmd(q->cmd, &len, &i, &o);
@@ -355,14 +483,35 @@ static void *serve(void *arg)
     return 0;
 }
 
-/* events arrive from the driver's side (a vblank, a flip done): the
-   clients' poll state looked at often (DRM wakes its readers; nothing
-   here hooks that yet) */
+/* events arrive from the driver's side (a vblank, a flip done): DRM wakes
+   its readers (selwakeup, through LinuxKPI's poll wakeup), and that wakes
+   the poller, which looks at the clients' poll state again (a second at
+   the most between looks, in case a wakeup came another way) */
+static pthread_mutex_t wake_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake_cond = PTHREAD_COND_INITIALIZER;
+static int woken;
+
+static void selhook(void)
+{
+    pthread_mutex_lock(&wake_lock);     /* (short: DRM may hold its event lock here) */
+    woken = 1;
+    pthread_cond_signal(&wake_cond);
+    pthread_mutex_unlock(&wake_lock);
+}
+
 static void *poller(void *arg)
 {
     (void)arg;
     for (;;) {
-        usleep(2000);
+        pthread_mutex_lock(&wake_lock);
+        if (!woken) {
+            struct timespec t;
+            clock_gettime(CLOCK_REALTIME, &t);
+            t.tv_sec += 1;
+            pthread_cond_timedwait(&wake_cond, &wake_lock, &t);
+        }
+        woken = 0;
+        pthread_mutex_unlock(&wake_lock);
         struct client *some[64];
         int n = 0;
         pthread_mutex_lock(&clock_);
@@ -435,11 +584,47 @@ int main(void)
     }
     printf("drmhost: %s served as /dev/dri/card%d%s%s\n", card, n, render[0] ? ", and " : "",
            render[0] ? "the render node" : "");
+    /* the kernel's console on the driver's fbdev buffer (what the card
+       shows while no client sets a mode; DRM goes back to it when the last
+       client closes) */
+    unsigned long long cpa;
+    unsigned cw, ch, cp, cb;
+    int cfd;
+    long long coff;
+    if (getenv("DRM_NOCONSOLE"))
+        ;
+    else if (bsd_console_fb(&cpa, &cw, &ch, &cp, &cb) < 0)
+        printf("drmhost: no console buffer (the driver has no fbdev)\n");
+    else if (hc_dev_region_wc(cpa, (size_t)cp * ch, &cfd, &coff) < 0)
+        printf("drmhost: the console buffer (%#llx) is not in the card's VRAM: no console there\n", cpa);
+    else {
+        bsd_console_show();
+        struct drihost_console con = { .fd = cfd, .width = cw, .height = ch, .pitch = cp, .bpp = cb,
+                                       .offset = (unsigned long long)coff };
+        if (ioctl(host, DRIHOST_CONSOLE, &con) < 0)
+            printf("drmhost: DRIHOST_CONSOLE: %s\n", strerror(errno));
+        else
+{
+            printf("drmhost: the console on the driver's buffer, %ux%u\n", cw, ch);
+            /* (the kernel's text there: lit pixels, looked at through the
+               driver's own mapping) */
+            volatile uint32_t *px = bsd_console_va();
+            if (px && getenv("DRM_CONSOLE_CHECK")) {
+                usleep(500000);
+                unsigned long lit = 0;
+                for (unsigned y = 0; y < ch; y++)
+                    for (unsigned x = 0; x < cw; x++)
+                        lit += (px[(size_t)y * (cp / 4) + x] & 0xffffff) != 0;
+                printf("drmhost: console check: %lu pixels lit\n", lit);
+            }
+        }
+    }
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&at, 256 << 10);
     pthread_t t;
+    bsd_set_selhook(selhook);
     pthread_create(&t, &at, poller, NULL);
     size_t bufsz = sizeof(struct drihost_req) + 65536;
     for (;;) {

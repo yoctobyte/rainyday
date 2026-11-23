@@ -73,8 +73,52 @@ struct linux_fb_info *framebuffer_alloc(size_t size, struct device *dev)
 }
 
 void framebuffer_release(struct linux_fb_info *info) { free(info, M_LKPI_FB); }
-int linux_register_framebuffer(struct linux_fb_info *fb_info) { (void)fb_info; return 0; }
-int linux_unregister_framebuffer(struct linux_fb_info *fb_info) { (void)fb_info; return 0; }
+/* the driver's fbdev (DRM's fbdev emulation): its buffer becomes the
+   kernel's console when the server hands it over (host/drmhost.c,
+   DRIHOST_CONSOLE), as FreeBSD's vt takes it */
+static struct linux_fb_info *console_fb;
+
+int linux_register_framebuffer(struct linux_fb_info *fb_info)
+{
+    if (!console_fb)
+        console_fb = fb_info;
+    return 0;
+}
+
+int linux_unregister_framebuffer(struct linux_fb_info *fb_info)
+{
+    if (console_fb == fb_info)
+        console_fb = NULL;
+    return 0;
+}
+
+/* the console buffer: its bus address and format; 0, or -1 (none) */
+int bsd_console_fb(unsigned long long *pa, unsigned *w, unsigned *h, unsigned *pitch, unsigned *bpp)
+{
+    struct linux_fb_info *f = console_fb;
+    if (!f || !f->fix.smem_start)
+        return -1;
+    *pa = f->fix.smem_start;
+    *w = f->var.xres, *h = f->var.yres;
+    *pitch = f->fix.line_length;
+    *bpp = f->var.bits_per_pixel;
+    return 0;
+}
+
+/* its mapping here (the driver's: VRAM through the BAR), or NULL */
+void *bsd_console_va(void)
+{
+    struct linux_fb_info *f = console_fb;
+    return f ? (void *)f->screen_base : NULL;
+}
+
+/* show it: the fbdev's mode set again (FreeBSD's vt_kms_postswitch) */
+void bsd_console_show(void)
+{
+    struct linux_fb_info *f = console_fb;
+    if (f && f->fbops && f->fbops->fb_set_par)
+        f->fbops->fb_set_par(f);
+}
 void vt_freeze_main_vd(unsigned long base, unsigned long size) { (void)base; (void)size; }
 void vt_unfreeze_main_vd(void) {}
 

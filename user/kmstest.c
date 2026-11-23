@@ -2,7 +2,7 @@
    driver served by a process: drivers/gpu's drmhost), its own mmap of a
    dumb buffer, four bars (red, green, blue, white), the mode set; then
    a page flip with an event, waited for with poll and read (DRM's event
-   from the driver's side). KMS_HOLD: seconds to keep it shown (8).
+   from the driver's side; how long it took: the server's wakeup). KMS_HOLD: seconds to keep it shown (8).
    Prints "kms: ..."; "kms: ok" at the end. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -15,6 +15,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <time.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 
@@ -139,6 +140,45 @@ int main(void)
                (unsigned long long)cd[b].size, cd[b].pitch, fb[b].fb_id);
     }
 
+    /* PRIME: buffer 0 as a dma-buf fd; its pages through that fd; and
+       imported by another client of the card (a second open: its own file) */
+    struct drm_prime_handle ph = { .handle = cd[0].handle, .flags = DRM_CLOEXEC | DRM_RDWR };
+    if ((e = xioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph)))
+        FAIL("PRIME_HANDLE_TO_FD: %s", strerror(e));
+    else {
+        uint32_t *bp = mmap(0, cd[0].size, PROT_READ, MAP_SHARED, ph.fd, 0);
+        if (bp == MAP_FAILED)
+            FAIL("mmap the dma-buf: %s", strerror(errno));
+        else {
+            uint32_t want = bar[3], got = bp[(h / 2) * (cd[0].pitch / 4) + 7 * w / 8];
+            if ((got & 0xffffff) != want)
+                FAIL("the dma-buf shows %08x, not %06x", got, want);
+            munmap(bp, cd[0].size);
+        }
+        int fd2 = open(path, O_RDWR | O_CLOEXEC);
+        struct drm_prime_handle im = { .fd = ph.fd };
+        if (fd2 < 0)
+            FAIL("open %s again: %s", path, strerror(errno));
+        else if ((e = xioctl(fd2, DRM_IOCTL_PRIME_FD_TO_HANDLE, &im)))
+            FAIL("PRIME_FD_TO_HANDLE: %s", strerror(e));
+        else {
+            struct drm_mode_fb_cmd f2 = { .width = w, .height = h, .pitch = cd[0].pitch, .bpp = 32, .depth = 24,
+                                          .handle = im.handle };
+            if ((e = xioctl(fd2, DRM_IOCTL_MODE_ADDFB, &f2)))
+                FAIL("ADDFB of the imported buffer: %s", strerror(e));
+            else {
+                printf("kms: prime: buffer 0 exported (fd %d, its pixels right), imported by another client "
+                       "(handle %u, fb %u)\n", ph.fd, im.handle, f2.fb_id);
+                xioctl(fd2, DRM_IOCTL_MODE_RMFB, &f2.fb_id);
+            }
+            struct drm_gem_close gc = { .handle = im.handle };
+            xioctl(fd2, DRM_IOCTL_GEM_CLOSE, &gc);
+        }
+        if (fd2 >= 0)
+            close(fd2);
+        close(ph.fd);
+    }
+
     uint32_t conn = c.connector_id;
     struct drm_mode_crtc sc = { .crtc_id = crtcs[0], .fb_id = fb[0].fb_id, .set_connectors_ptr = (uintptr_t)&conn,
                                 .count_connectors = 1, .mode = modes[m], .mode_valid = 1 };
@@ -152,6 +192,8 @@ int main(void)
     printf("kms: shown %ux%u\n", w, h);
 
     /* the flip to the second buffer, its event read */
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     struct drm_mode_crtc_page_flip pf = { .crtc_id = crtcs[0], .fb_id = fb[1].fb_id,
                                           .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = 0x1234 };
     if ((e = xioctl(fd, DRM_IOCTL_MODE_PAGE_FLIP, &pf)))
@@ -167,8 +209,11 @@ int main(void)
             struct drm_event_vblank *vb = (void *)ev;
             if (n < (ssize_t)sizeof *vb || vb->base.type != DRM_EVENT_FLIP_COMPLETE || vb->user_data != 0x1234)
                 FAIL("flip event: %zd bytes, type %u", n, n >= 8 ? vb->base.type : 0);
-            else
-                printf("kms: flipped (event: frame %u)\n", vb->sequence);
+            else {
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+                printf("kms: flipped (event: frame %u, after %ld ms)\n", vb->sequence, ms);
+            }
         }
     }
     const char *hold = getenv("KMS_HOLD");
