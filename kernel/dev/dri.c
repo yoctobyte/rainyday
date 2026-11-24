@@ -91,6 +91,8 @@ struct dri_host {
     struct dri_client *clients;
     char slot[16];                      /* DRIHOST_DEVICE's PCI function ("0000:01:00.0"), or "" */
     uint64_t console;                   /* DRIHOST_CONSOLE's buffer (its address), or 0 */
+    void *con_va;                       /* a buffer in memory: mapped here (con_pages pages) */
+    uint64_t con_pages;
 };
 
 static struct dri_host *hosts[NHOST];
@@ -396,12 +398,62 @@ static void fail(struct dri_req *q)
     wakeup(q);
 }
 
+/* DRIHOST_CONSOLE on a buffer in memory: [offset, + pitch * height) of
+   the server's memfd (a driver whose console buffer is system memory,
+   shown by the driver when told it changed: DRIHOST_DRAWN). Its pages
+   mapped here, each held; a mapping given up stays until the next one is
+   made (a CPU may still be drawing through it as its driver goes). */
+static struct { void *va; uint64_t pages; } con_old;
+
+static long console_mem(struct dri_host *h, struct file *g, const struct drihost_console *c)
+{
+    uint64_t len = (uint64_t)c->pitch * c->height;
+    if (!g->inode || !g->inode->memfd || (c->offset & (PAGE_SIZE - 1)) || c->offset + len > g->inode->size)
+        return -EINVAL;
+    if (h->console)
+        return -EBUSY;
+    uint64_t n = PAGE_ROUND_UP(len) / PAGE_SIZE;
+    uint64_t *pa = kmalloc(n * sizeof *pa);
+    if (!pa)
+        return -ENOMEM;
+    for (uint64_t i = 0; i < n; i++)
+        if (fs_page(g->inode, c->offset / PAGE_SIZE + i, &pa[i], 1) < 0 || !pa[i]) {
+            kfree(pa);
+            return -ENOMEM;
+        }
+    if (con_old.va) {
+        kpages_free(con_old.va, con_old.pages);
+        con_old.va = 0;
+    }
+    void *va = kpages_map(pa, n);
+    uint64_t id = pa[0];
+    kfree(pa);
+    if (!va)
+        return -ENOMEM;
+    if (screen_attach_va(va, id, c->width, c->height, c->pitch, c->bpp) < 0) {
+        kpages_free(va, n);
+        return -EBUSY;
+    }
+    h->console = id;
+    h->con_va = va;
+    h->con_pages = n;
+    screen_drawn();                     /* (the server shows it first anyway) */
+    return 0;
+}
+
 void drihost_close(struct file *f)
 {
     struct dri_host *h = f->priv;
     h->dead = 1;
     if (h->console)
         screen_detach(h->console);      /* (its driver goes: the console with it) */
+    if (h->con_va) {                    /* (its pages: freed with the next one's) */
+        if (con_old.va)
+            kpages_free(con_old.va, con_old.pages);
+        con_old.va = h->con_va;
+        con_old.pages = h->con_pages;
+        h->con_va = 0;
+    }
     if (h->n >= 0 && hosts[h->n] == h) {
         hosts[h->n] = 0;
         sysfs_drm_remove((uint32_t)h->n, h->slot[0] ? h->slot : 0);
@@ -809,6 +861,8 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         int wc = 0;
         if (!g || c.bpp != 32 || !c.height || c.pitch > (1u << 20) || c.height > 16384)
             return -EINVAL;
+        if (g->kind == FILE_INODE)      /* a buffer in memory (a memfd's pages) */
+            return console_mem(h, g, &c);
         /* (inside the server's own gated device, a prefetchable BAR's WC
            alias: VRAM, never its registers) */
         uint64_t pa = vfio_dev_phys(g, c.offset, (uint64_t)c.pitch * c.height, &wc);
@@ -821,6 +875,8 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         h->console = pa;
         return 0;
     }
+    case DRIHOST_DRAWN:
+        return h->console && screen_drawn();
     case DRIHOST_SIGNAL: {
         struct drihost_signal s;
         if (copy_from_user(&s, arg, sizeof s))

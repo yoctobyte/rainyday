@@ -157,6 +157,39 @@ a trial left unanswered (back to the firmware's size after a restart), one
 kept, one the firmware does not offer (refused by `rainyday-screen` with the
 stub's list, and falling back without it).
 
+## Display drivers
+
+When drivers/gpu's drmhost binaries were built before the image, the live
+system carries them in /usr/libexec/rainyday. That is Linux's DRM drivers
+as processes (ticket 0064): drmhost-radeon (which also has bochs) and
+drmhost-i915, with more to come. It also carries their firmware in
+/lib/firmware, unpacked from the build host's linux-firmware.
+
+init runs `rainyday-gpud` once. For each display controller no kernel
+driver holds:
+1. It looks the card up in the drivers' own PCI tables
+   (/usr/share/rainyday/gpu/ids, made from each binary's `--ids`).
+2. It gives the card to the device gate.
+3. It starts the matching drmhost, which runs as the user `drv-gpu` once
+   it serves the card.
+4. Once the driver serves /dev/dri/card0, the console moves onto the
+   driver's screen.
+
+If no driver serves the card within 60 s, or the driver exits, gpud stops
+it and gives the card back (vfio-pci's unbind). The console then returns
+to the firmware's screen. That is certain when the driver never touched
+the card; if it had, the picture may be gone, but the serial line still
+has the console.
+
+A card with no driver here keeps the firmware's screen.
+
+GRUB's "Rainyday, safe graphics" entry (`rainyday.graphics=safe`) keeps
+every driver away. Each driver's output goes to /run/gpu/SLOT.log, and
+gpud's verdicts are in /run/gpu/gpud.log and on the console.
+
+Checked by tools/gpudtest.sh (QEMU's VGA through GRUB: auto, safe, and a
+failing driver), which is part of precommit.
+
 ## Consoles
 
 Rainyday has consoles 1 to 12 (`/dev/tty1` to `/dev/tty12`), each a terminal

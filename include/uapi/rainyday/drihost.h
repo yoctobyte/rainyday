@@ -167,12 +167,14 @@ struct drihost_userptr {
 };
 
 struct drihost_console {
-    __s32 fd;                   /* the server's gated device */
+    __s32 fd;                   /* the server's gated device, or its memfd */
     __u32 width, height;        /* pixels */
     __u32 pitch;                /* bytes a row */
     __u32 bpp;                  /* 32 */
     __u32 pad;
-    __u64 offset;               /* its region offset (the WC alias: a prefetchable BAR) */
+    __u64 offset;               /* its region offset (the WC alias: a prefetchable BAR);
+                                   in a memfd: page-aligned, the driver shows it when
+                                   DRIHOST_DRAWN says the kernel drew (1) */
 };
 
 /* (_IO and _IOW written out: the kernel has no <linux/ioctl.h>) */
@@ -193,5 +195,6 @@ struct drihost_console {
 #define DRIHOST_CONSOLE  DRIHOST_IOC_(1u, 13, sizeof(struct drihost_console)) /* _IOW */
 #define DRIHOST_RESERVEFD DRIHOST_IOC_(1u, 14, sizeof(struct drihost_fd))     /* _IOW */
 #define DRIHOST_INSTALLFD DRIHOST_IOC_(1u, 15, sizeof(struct drihost_installfd)) /* _IOW */
+#define DRIHOST_DRAWN    DRIHOST_IOC_(0u, 16, 0)                              /* _IO */
 
 #endif

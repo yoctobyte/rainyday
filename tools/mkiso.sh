@@ -24,6 +24,13 @@ menuentry "Rainyday" {
     module2 /boot/initrd initrd
     boot
 }
+# no display driver: the firmware's screen only (rainyday-gpud leaves the
+# cards alone; for a card whose driver fails it)
+menuentry "Rainyday, safe graphics" {
+    multiboot2 /boot/rainyday.elf $CMDLINE rainyday.graphics=safe
+    module2 /boot/initrd initrd
+    boot
+}
 # another screen size, for this boot (one the firmware does not offer:
 # its own instead); the entry above keeps the firmware's
 submenu "Rainyday, another screen size" {

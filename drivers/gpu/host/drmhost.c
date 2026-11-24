@@ -24,7 +24,8 @@
 
    Environment as gputest's (GPU_VFIO_GROUP, GPU_ROM, GPU_FIRMWARE,
    GPU_VERBOSE); DRM_CARD: N (0); DRM_NOCONSOLE: the kernel's console
-   not on the driver's fbdev buffer.
+   not on the driver's fbdev buffer; DRM_UID, DRM_GID: who it runs as once
+   the card is served. `drmhost --ids`: the driver's PCI table.
 
    PRIME (dma-buf fds between clients): answered here, below. Fences as
    fds: the driver's own way, as in Linux's kernel (kern/file.c's hooks,
@@ -44,6 +45,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <grp.h>
 #include <time.h>
 #include <execinfo.h>
 #include <rainyday/drihost.h>
@@ -690,9 +692,63 @@ static void crashed(int sig)
     raise(sig);
 }
 
-int main(void)
+int bsd_console_mem(int *fd, unsigned *w, unsigned *h, unsigned *pitch, unsigned *bpp);
+void bsd_console_flush(void);
+
+/* the console buffer in memory (a shmem-helper driver's fbdev: a memfd),
+   which the kernel maps and draws on; shown when the kernel says it drew,
+   looked at 25 times a second (the driver copies it to the screen) */
+static void *console_flusher(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        usleep(40000);
+        if (ioctl(host, DRIHOST_DRAWN) > 0)
+            bsd_console_flush();
+    }
+    return NULL;
+}
+
+static void console_mem(void)
+{
+    int fd;
+    unsigned w, h, p, b;
+    if (bsd_console_mem(&fd, &w, &h, &p, &b) < 0) {
+        printf("drmhost: no console buffer (the driver has no fbdev)\n");
+        return;
+    }
+    bsd_console_show();
+    struct drihost_console con = { .fd = fd, .width = w, .height = h, .pitch = p, .bpp = b, .offset = 0 };
+    if (ioctl(host, DRIHOST_CONSOLE, &con) < 0) {
+        printf("drmhost: DRIHOST_CONSOLE (memory): %s\n", strerror(errno));
+        return;
+    }
+    pthread_t t;
+    pthread_create(&t, NULL, console_flusher, NULL);
+    pthread_detach(t);
+    bsd_console_flush();
+    printf("drmhost: the console on the driver's buffer, %ux%u (in memory)\n", w, h);
+}
+
+void bsd_pci_ids(void (*fn)(const char *drv, unsigned v, unsigned d, unsigned sv, unsigned sd, unsigned cls,
+                            unsigned mask));
+
+/* --ids: one line per table entry, "vendor device subvendor subdevice
+   class mask driver" in hex (ffff: any), for rainyday-gpud */
+static void print_id(const char *drv, unsigned v, unsigned d, unsigned sv, unsigned sd, unsigned cls,
+                     unsigned mask)
+{
+    printf("%04x %04x %04x %04x %06x %06x %s\n", v & 0xffff, d & 0xffff, sv & 0xffff, sd & 0xffff, cls, mask, drv);
+}
+
+int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
+    if (argc > 1 && strcmp(argv[1], "--ids") == 0) {
+        bsd_init();
+        bsd_pci_ids(print_id);
+        return 0;
+    }
     signal(SIGABRT, crashed);
     signal(SIGSEGV, crashed);
     signal(SIGPIPE, SIG_IGN);
@@ -735,7 +791,7 @@ int main(void)
     if (getenv("DRM_NOCONSOLE"))
         ;
     else if (bsd_console_fb(&cpa, &cw, &ch, &cp, &cb) < 0)
-        printf("drmhost: no console buffer (the driver has no fbdev)\n");
+        console_mem();
     else if (hc_dev_region_wc(cpa, (size_t)cp * ch, &cfd, &coff) < 0)
         printf("drmhost: the console buffer (%#llx) is not in the card's VRAM: no console there\n", cpa);
     else {
@@ -759,6 +815,18 @@ int main(void)
                 printf("drmhost: console check: %lu pixels lit\n", lit);
             }
         }
+    }
+    /* the card held, the node registered: the rest as an ordinary user
+       (DRM_UID, DRM_GID: rainyday-gpud's drv-gpu), as usbhid and rumpnic
+       do. What it opens later is firmware (/lib/firmware, readable). */
+    if (getenv("DRM_UID")) {
+        uid_t u = (uid_t)atoi(getenv("DRM_UID"));
+        gid_t g = getenv("DRM_GID") ? (gid_t)atoi(getenv("DRM_GID")) : (gid_t)u;
+        if (setgroups(0, 0) < 0 || setresgid(g, g, g) < 0 || setresuid(u, u, u) < 0) {
+            printf("drmhost: cannot become uid %u: %s\n", (unsigned)u, strerror(errno));
+            return 1;
+        }
+        printf("drmhost: running as uid %u\n", (unsigned)u);
     }
     pthread_attr_t at;
     pthread_attr_init(&at);

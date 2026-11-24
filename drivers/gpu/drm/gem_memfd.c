@@ -17,6 +17,10 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_fbdev_shmem.h>
+#include <drm/drm_fb_helper.h>
+#include <drm/drm_client.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_fourcc.h>
 #include <drm/drm_vma_manager.h>
 #include <drm/drm_print.h>
 #include "../host/hc.h"
@@ -112,12 +116,108 @@ struct drm_gem_object *drm_gem_shmem_prime_import_sg_table(struct drm_device *de
     return ERR_PTR(-EOPNOTSUPP);       /* (importing others' buffers: later) */
 }
 
-/* the fbdev emulation's buffer: not yet (a /dev/fb0 from it is later work;
-   DRM's client setup logs the failure and goes on) */
+/* the fbdev emulation's buffer, as Linux's drm_fbdev_shmem.c makes it (a
+   client framebuffer, vmapped), without its deferred I/O: nobody maps the
+   fbdev here. It is the kernel's console buffer (a memfd, which the kernel
+   maps and draws on: drmhost's DRIHOST_CONSOLE), shown when drmhost says
+   it changed (bsd_console_flush: the damage handler, as deferred I/O
+   would). */
+static struct drm_fb_helper *con_helper;
+
+static int rd_fbdev_dirty(struct drm_fb_helper *helper, struct drm_clip_rect *clip)
+{
+    if (!(clip->x1 < clip->x2 && clip->y1 < clip->y2))
+        return 0;
+    if (helper->fb->funcs->dirty)
+        return helper->fb->funcs->dirty(helper->fb, NULL, 0, 0, clip, 1);
+    return 0;
+}
+
+static const struct drm_fb_helper_funcs rd_fbdev_helper_funcs = {
+    .fb_dirty = rd_fbdev_dirty,
+};
+
+static void rd_fbdev_destroy(struct fb_info *info)
+{
+    struct drm_fb_helper *fb_helper = info->par;
+    if (con_helper == fb_helper)
+        con_helper = NULL;
+    if (!fb_helper->dev)
+        return;
+    drm_fb_helper_fini(fb_helper);
+    drm_client_buffer_vunmap(fb_helper->buffer);
+    drm_client_framebuffer_delete(fb_helper->buffer);
+    drm_client_release(&fb_helper->client);
+    drm_fb_helper_unprepare(fb_helper);
+    kfree(fb_helper);
+}
+
+static const struct fb_ops rd_fbdev_ops = {
+    .owner = THIS_MODULE,
+    DRM_FB_HELPER_DEFAULT_OPS,
+    .fb_destroy = rd_fbdev_destroy,
+};
+
 int drm_fbdev_shmem_driver_fbdev_probe(struct drm_fb_helper *fb_helper, struct drm_fb_helper_surface_size *sizes)
 {
-    (void)fb_helper; (void)sizes;
-    return -ENODEV;
+    struct drm_client_dev *client = &fb_helper->client;
+    struct drm_device *dev = fb_helper->dev;
+    u32 format = drm_driver_legacy_fb_format(dev, sizes->surface_bpp, sizes->surface_depth);
+    struct drm_client_buffer *buffer = drm_client_framebuffer_create(client, sizes->surface_width,
+                                                                     sizes->surface_height, format);
+    struct iosys_map map;
+    struct fb_info *info;
+    int ret;
+    if (IS_ERR(buffer))
+        return PTR_ERR(buffer);
+    ret = drm_client_buffer_vmap(buffer, &map);
+    if (ret || map.is_iomem) {
+        drm_client_framebuffer_delete(buffer);
+        return ret ? ret : -ENODEV;
+    }
+    fb_helper->funcs = &rd_fbdev_helper_funcs;
+    fb_helper->buffer = buffer;
+    fb_helper->fb = buffer->fb;
+    info = drm_fb_helper_alloc_info(fb_helper);
+    if (IS_ERR(info)) {
+        fb_helper->fb = NULL;
+        fb_helper->buffer = NULL;
+        drm_client_buffer_vunmap(buffer);
+        drm_client_framebuffer_delete(buffer);
+        return PTR_ERR(info);
+    }
+    drm_fb_helper_fill_info(info, fb_helper, sizes);
+    info->fbops = &rd_fbdev_ops;
+    info->flags |= FBINFO_VIRTFB | FBINFO_READS_FAST;
+    info->screen_size = sizes->surface_height * buffer->fb->pitches[0];
+    info->screen_buffer = map.vaddr;
+    info->fix.smem_len = info->screen_size;
+    con_helper = fb_helper;
+    return 0;
+}
+
+/* the console buffer when it is one of these: its memfd and format; 0, or
+   -1 (none) */
+int bsd_console_mem(int *fd, unsigned *w, unsigned *h, unsigned *pitch, unsigned *bpp)
+{
+    struct drm_fb_helper *fh = con_helper;
+    if (!fh || !fh->buffer || !fh->fb)
+        return -1;
+    *fd = to_rd(fh->buffer->gem)->fd;
+    *w = fh->fb->width;
+    *h = fh->fb->height;
+    *pitch = fh->fb->pitches[0];
+    *bpp = fh->fb->format->cpp[0] * 8;
+    return 0;
+}
+
+/* the kernel drew on it: shown (the whole of it: the driver's damage
+   handler copies it out, as deferred I/O would) */
+void bsd_console_flush(void)
+{
+    struct drm_fb_helper *fh = con_helper;
+    if (fh && fh->info && fh->fb)
+        drm_fb_helper_damage_area(fh->info, 0, 0, fh->fb->width, fh->fb->height);
 }
 
 /* the bridge's: the memfd behind a client's mmap offset (the byte offset

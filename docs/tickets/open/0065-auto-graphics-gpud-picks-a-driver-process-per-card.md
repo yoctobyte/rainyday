@@ -47,8 +47,11 @@ everything on install, so licences mix freely (with thanks).
 
 **The drivers, in this order** (0064): radeon (done, ford's R7 360);
 i915 next (drm-kmod; most laptops); amdgpu (drm-kmod; every AMD card
-after ford's); nouveau last if ever (not in drm-kmod: Linux's own, as
-bochs; weak on newer NVIDIA anyway, the framebuffer is an honest answer).
+after ford's); nouveau after those, a real target (not in drm-kmod:
+Linux's own, as bochs is; open, and mode setting with some acceleration
+on every NVIDIA generation, which is the aim: any acceleration and mode
+setting, not speed). NVIDIA's own open kernel modules: experimental, if
+ever.
 Hardware: the owner has plenty to toss at it over Ethernet (network boot,
 as ford: docs/netboot.md).
 
@@ -59,3 +62,77 @@ withheld or made to fail, and "safe graphics" boots framebuffer only.
 ## Log
 
 - 2026-11-22: opened.
+- 2026-11-24: The owner: the MVP is one ISO that boots in graphics mode
+  anywhere; hardware comes at the owner's pace, so be ready for any card.
+  The work, in order:
+  1. The kernel's way back: vfio-pci's unbind (Linux's sysfs file) for a
+     gated device nobody holds: its command register as before the gate,
+     the console and /dev/fb0 back on the boot framebuffer.
+  2. `drmhost --ids`: the driver's own PCI table (pci_device_id, from its
+     registration), printed; mklive runs it at build time for the table
+     gpud matches against.
+  3. rainyday-gpud (tools/live): rainyday.graphics=safe|auto (auto the
+     default); each display controller matched, gated, its drmhost
+     started as drv-gpu; given up (killed, unbound) when no card is
+     served in time.
+  4. mklive: the drmhost binaries, their firmware (linux-firmware's
+     radeon, amdgpu, i915, nouveau), gpud in inittab, a "safe graphics"
+     GRUB entry. Checked in QEMU: bochs auto, safe, and a driver made to
+     fail (the framebuffer back).
+  5. amdgpu (drm-kmod), then nouveau (Linux's tree, as bochs).
+- 2026-11-24: Steps 1 to 4 done. The kernel's way back:
+  - /sys/bus/pci/drivers/vfio-pci/unbind gives back a gated device that
+    nobody holds (vfio_unbind).
+  - If no driver ever opened it, the device is as it was: its command
+    register, its DMA untranslated again (iommu_pass).
+  - If a driver had it, it is reset, with its DMA kept off.
+  - In both cases the console and /dev/fb0 go back to the loader's screen
+    (screen_ungated, fb_ungated).
+  - A device bound again reuses its gate slot and node.
+  `drmhost --ids` prints the PCI tables the binary's drivers register
+  (wrapped at link time: drm/ids.c). There are 704 entries for bochs plus
+  radeon, and 365 for i915.
+
+  drmhost now runs as DRM_UID/DRM_GID once it serves the card.
+
+  The console also works on a driver whose fbdev is in memory (Linux's
+  shmem fbdev: bochs, ast, mgag200 and the like):
+  - It was a stub in gem_memfd.c and is now ours: a client framebuffer on
+    a memfd.
+  - The kernel maps the memfd's pages (kpages_map) and draws on them
+    (DRIHOST_CONSOLE with a memfd).
+  - drmhost asks DRIHOST_DRAWN 25 times a second and flushes via the
+    damage handler.
+
+  tools/live/rainyday-gpud implements the policy (safe/auto, match, gate,
+  start as drv-gpu, give back on timeout or exit).
+
+  mklive:
+  - installs drivers/gpu/build/drmhost* (drmhost as drmhost-radeon), the
+    table, and the families' firmware (from /lib/firmware, unpacked);
+  - adds the drv-gpu user and starts gpud from inittab.
+  mkiso has a "safe graphics" entry.
+
+  Checked: tools/gpudtest.sh (in precommit), three boots through GRUB
+  with QEMU's VGA:
+  - auto: bochs served, the console live on its buffer, drmhost as uid
+    152;
+  - safe: nothing gated;
+  - fail: a driver that exits; the card is given back untouched and the
+    console returns to the firmware's screen.
+  The full live ISO (172 MB) does the same with -vga std. With -vga
+  virtio (no driver here) it keeps the firmware's screen.
+
+  The VBIOS through the gate: VFIO's ROM region (read only). The kernel
+  takes it from ACPI's VFCT, else the ROM BAR (when the firmware gave it
+  an address), else the legacy shadow at 0xC0000 for the boot display.
+  Each image is checked (0x55AA, PCIR with the device's vendor).
+  drmhost reads the region when GPU_ROM is not set. In gpudtest, QEMU's
+  VGA BIOS comes through the ROM BAR. Not yet checked on ford, where
+  radeon needs it.
+
+  Still to do:
+  - i915's OpRegion and stolen memory;
+  - amdgpu and nouveau;
+  - the initramfs uncompressed in memory (firmware alone is ~100 MB).
+

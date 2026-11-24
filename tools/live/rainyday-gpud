@@ -1,0 +1,129 @@
+#!/bin/sh
+# rainyday-gpud: a display driver for each display controller, as a
+# process (ticket 0065; Linux's DRM drivers through drivers/gpu's
+# drmhost: docs/gpu.md). The policy is here, the mechanism in the kernel:
+#
+#   rainyday.graphics=safe   the firmware's screen only (nothing gated)
+#   rainyday.graphics=auto   (the default) each display controller (PCI
+#                            class 03) no kernel driver holds, matched
+#                            against the drivers' own PCI tables
+#                            ($GPUD_IDS: "vendor device subvendor
+#                            subdevice class mask binary", hex, ffff any;
+#                            made at build time by `drmhost-X --ids`),
+#                            given to the device gate (driver_override,
+#                            drivers_probe) and its drmhost started, as
+#                            drv-gpu once it holds the card.
+#
+# A driver that does not serve its card in time ($GPUD_WAIT seconds), or
+# that exits (now or later), is stopped and the card given back
+# (vfio-pci's unbind): the kernel's console goes back to the firmware's
+# screen. One that never touched the card leaves it as it was; one that
+# did may have left the screen dark: the console is on the serial line
+# too, and rainyday.graphics=safe (the boot menu's "safe graphics") keeps
+# every driver away next time. Each driver's output: /run/gpu/SLOT.log.
+ids=${GPUD_IDS:-/usr/share/rainyday/gpu/ids}
+bin=${GPUD_BIN:-/usr/libexec/rainyday}
+wait=${GPUD_WAIT:-60}
+run=/run/gpu
+mkdir -p "$run"
+say() { echo "rainyday-gpud: $*" > /dev/console; echo "$*" >> "$run/gpud.log"; }
+arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^rainyday\.$1=//p" | tail -n 1; }
+
+mode=$(arg graphics)
+case ${mode:=auto} in
+  safe) say "safe graphics: the firmware's screen, no display driver"; exit 0 ;;
+  auto) ;;
+  *) say "rainyday.graphics=$mode: not known, auto" ;;
+esac
+[ -r "$ids" ] || { say "no driver table ($ids): the firmware's screen"; exit 0; }
+uid=$(id -u drv-gpu 2>/dev/null) gid=$(id -g drv-gpu 2>/dev/null)
+
+# the binary whose table takes vendor $1 device $2 subvendor $3 subdevice $4 class $5
+match() {
+  while read -r iv idv isv isd icls imask ib; do
+    [ "$iv" = ffff ] || [ "$iv" = "$1" ] || continue
+    [ "$idv" = ffff ] || [ "$idv" = "$2" ] || continue
+    [ "$isv" = ffff ] || [ "$isv" = "$3" ] || continue
+    [ "$isd" = ffff ] || [ "$isd" = "$4" ] || continue
+    [ $((0x$5 & 0x$imask)) -eq $((0x$icls & 0x$imask)) ] || continue
+    echo "$ib"
+    return
+  done < "$ids"
+}
+
+hex4() { v=$(cat "$1" 2>/dev/null); v=${v#0x}; echo "$v"; }
+
+card=0
+for d in /sys/bus/pci/devices/*; do
+  [ -e "$d/uevent" ] || continue
+  cls= drv=
+  while IFS='=' read -r k v; do
+    case $k in PCI_CLASS) cls=$v ;; DRIVER) drv=$v ;; esac
+  done < "$d/uevent"
+  case $cls in 3????) ;; *) continue ;; esac      # (PCI_CLASS: hex, no leading zero)
+  slot=${d##*/}
+  [ -z "$drv" ] || { say "$slot: $drv has it"; continue; }
+  v=$(hex4 "$d/vendor") dv=$(hex4 "$d/device") sv=$(hex4 "$d/subsystem_vendor") sd=$(hex4 "$d/subsystem_device")
+  b=$(match "$v" "$dv" "$sv" "$sd" "$cls")
+  if [ -z "$b" ] || [ ! -x "$bin/$b" ]; then
+    say "$slot ($v:$dv): no driver for it here: the firmware's screen"
+    continue
+  fi
+  before=$(ls /dev/vfio 2>/dev/null)
+  if ! { echo vfio-pci > "$d/driver_override" && echo "$slot" > /sys/bus/pci/drivers_probe; } 2>/dev/null; then
+    say "$slot ($v:$dv): the gate refused it: the firmware's screen"
+    continue
+  fi
+  grp=
+  if [ -e "$d/iommu_group" ]; then
+    grp=$(readlink "$d/iommu_group"); grp=${grp##*/}
+    [ -e "/dev/vfio/$grp" ] || grp=
+  fi
+  if [ -z "$grp" ]; then
+    for g in $(ls /dev/vfio); do
+      [ "$g" = vfio ] && continue                 # (the container, made with the first gate)
+      echo "$before" | grep -qx "$g" || grp=$g
+    done
+  fi
+  if [ -z "$grp" ]; then
+    say "$slot: gated, but no group node: given back"
+    echo "$slot" > /sys/bus/pci/drivers/vfio-pci/unbind
+    continue
+  fi
+  lg=$run/$slot.log
+  rm -f "$run/$slot.gone"
+  say "$slot ($v:$dv): $b, as card$card"
+  # the driver, and what follows its end: the card given back
+  (
+    if [ -n "$uid" ]; then
+      DRM_UID=$uid DRM_GID=$gid GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
+    else
+      GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
+    fi
+    p=$!
+    echo "$p" > "$run/$slot.pid"
+    wait "$p"
+    st=$?
+    echo "$slot" > /sys/bus/pci/drivers/vfio-pci/unbind 2>/dev/null
+    say "$slot: $b ended (exit $st): the card given back"
+    : > "$run/$slot.gone"
+  ) &
+  t=0
+  while [ ! -e "$run/$slot.gone" ] && ! grep -q '^drmhost: .* served as /dev/dri/card' "$lg" 2>/dev/null; do
+    if [ "$t" -ge "$wait" ]; then
+      say "$slot: $b did not serve the card in ${wait}s: stopped"
+      kill "$(cat "$run/$slot.pid")" 2>/dev/null
+      while [ ! -e "$run/$slot.gone" ]; do sleep 1; done
+      break
+    fi
+    sleep 1
+    t=$((t + 1))
+  done
+  if [ -e "$run/$slot.gone" ]; then
+    grep -a '^drmhost:' "$lg" | tail -n 3 | while read -r l; do say "$slot: $l"; done
+    continue
+  fi
+  say "$slot: $(grep -a '^drmhost: .* served as' "$lg" | head -n 1 | sed 's/^drmhost: //')"
+  card=$((card + 1))
+done
+exit 0

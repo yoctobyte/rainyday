@@ -44,13 +44,16 @@ KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machd
 HOST := hc.c pci.c vfiodev.c
 # ours on DRM's side: the GEM shmem helper on memfds, and what drm-kmod
 # keeps static (drm/)
-OURDRM := gem_memfd.c compat.c bridge.c fence.c
+OURDRM := gem_memfd.c compat.c bridge.c fence.c ids.c
 
 vpath %.c kern drm $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
 
 KOBJ := $(addprefix $(OUT)/k/,$(CORE:.c=.o) $(LKPI_KEPT:.c=.o) $(DMABUF:.c=.o) $(BSD_KEPT:.c=.o) $(KERN:.c=.o) $(OURDRM:.c=.o)) \
 	$(addprefix $(OUT)/l/,$(LINUX_DRM:.c=.o))
 HOBJ := $(addprefix $(OUT)/h/,$(HOST:.c=.o))
+
+# the PCI drivers each binary registers, kept for `drmhost --ids` (drm/ids.c)
+PCIWRAP := -Wl,--wrap=linux_pci_register_driver -Wl,--wrap=linux_pci_register_drm_driver
 
 all: $(OUT)/kernel.a $(OUT)/host.a $(OUT)/undefined
 
@@ -68,7 +71,7 @@ $(OUT)/h/vfiodev.o: ../lib/vfiodev.c ../lib/vfiodev.h
 # the kernel side linked whole (SYSINITs are only reached through their
 # linker set) into a process that starts it
 $(OUT)/boot: $(OUT)/h/boot.o $(OUT)/kernel.a $(OUT)/host.a
-	$(CC) -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+	$(CC) -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
 
 # the primitives under load (test/ktest.c, kernel side)
 $(OUT)/t/ktest.o: test/ktest.c kcc.sh kflags.sh kconfig $(FBSD_OWN)
@@ -76,7 +79,7 @@ $(OUT)/t/ktest.o: test/ktest.c kcc.sh kflags.sh kconfig $(FBSD_OWN)
 	MOD=ktest nice ./kcc.sh $< $@
 
 $(OUT)/ktest: $(OUT)/h/ktest-main.o $(OUT)/t/ktest.o $(OUT)/kernel.a $(OUT)/host.a
-	$(CC) -no-pie -o $@ $< $(OUT)/t/ktest.o -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+	$(CC) -no-pie -o $@ $< $(OUT)/t/ktest.o -Wl,--whole-archive $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
 
 # the kernel side with a driver, driven in-process (host/gputest.c; on the
 # gated device: in a VM, tools/gputest.sh). DRIVERS: which (Linux's,
@@ -87,15 +90,23 @@ DOBJ := $(addprefix $(OUT)/drv/,$(DRIVERS:=.o))
 KMODS ?= radeon ttm
 KMA := $(addprefix $(OUT)/,$(KMODS:=.a))
 $(OUT)/gputest: $(OUT)/h/gputest.o $(DOBJ) $(KMA) $(OUT)/kernel.a $(OUT)/host.a
-	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
 
 # the same, served to other processes: /dev/dri/card0 (host/drmhost.c)
 $(OUT)/drmhost: $(OUT)/h/drmhost.o $(DOBJ) $(KMA) $(OUT)/kernel.a $(OUT)/host.a
-	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(DOBJ) $(KMA) $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
+
+# AMD's since GCN 1.2 (amdgpu, with ttm)
+$(OUT)/drmhost-amdgpu: $(OUT)/h/drmhost.o $(OUT)/amdgpu.a $(OUT)/ttm.a $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/amdgpu.a $(OUT)/ttm.a $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
+
+# NVIDIA's (nouveau, with ttm)
+$(OUT)/drmhost-nouveau: $(OUT)/h/drmhost.o $(OUT)/nouveau.a $(OUT)/ttm.a $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/nouveau.a $(OUT)/ttm.a $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
 
 # one per driver family: Intel's (i915, with ttm for discrete cards' memory)
 $(OUT)/drmhost-i915: $(OUT)/h/drmhost.o $(OUT)/i915.a $(OUT)/ttm.a $(OUT)/kernel.a $(OUT)/host.a
-	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/i915.a $(OUT)/ttm.a $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a -lpthread
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/i915.a $(OUT)/ttm.a $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
 
 ktest: $(OUT)/ktest
 	timeout 120 ./$(OUT)/ktest
@@ -164,10 +175,39 @@ $(foreach d,$(I915D) $(addprefix $(I915D)/,display gem gt gt/uc oa pxp soc),$(ev
 # stub without CONFIG_ACPI: its own, unused, built as with ACPI)
 $(OUT)/km/i915/intel_freebsd.o: KCFLAGS = -DCONFIG_ACPI
 
+# amdgpu (its Makefile's SRCS, each in the first of its .PATH that has it,
+# with display (DC) and DC's floating-point code: DCN cards' display needs
+# it, and a process may use the FPU; not SI and CIK, which radeon drives)
+AMDM := $(DRMKMOD)/amd/amdgpu/Makefile
+AMDOPTS := DRM_FBDEV_EMULATION DRM_AMD_DC DRM_AMD_DC_FP
+AMDSRC := $(shell ./kmodpaths.sh $(AMDM) src $(AMDOPTS))
+AMDOBJ := $(addprefix $(OUT)/km/amdgpu/,$(notdir $(AMDSRC:.c=.o)))
+AMDINC := $(addprefix -I,$(shell ./kmodpaths.sh $(AMDM) inc $(AMDOPTS)))
+$(foreach s,$(AMDSRC),$(eval $(OUT)/km/amdgpu/$(notdir $(s:.c=.o)): $(s)))
+$(AMDOBJ): $(KMDEPS) kconfig-amdgpu
+	@mkdir -p $(dir $@)
+	MOD=amdgpu KCFLAGS="$(AMDINC) $(KCFLAGS)" nice ./kcc.sh $(filter %.c,$^) $@
+$(OUT)/amdgpu.a: $(AMDOBJ)
+
+# nouveau: Linux's (drm-kmod has none), as Linux's Kbuild lists it,
+# objects kept in its tree's layout (its file names repeat)
+NVD := $(LINUX)/drivers/gpu/drm/nouveau
+NVSRC := $(shell ./kbuildsrcs.sh $(NVD) X86)
+NVOBJ := $(addprefix $(OUT)/nv/,$(NVSRC:.c=.o))
+NVINC := -I$(NVD)/include -I$(NVD)/include/nvkm -I$(NVD)/nvkm -I$(NVD)
+$(OUT)/nv/%.o: $(NVD)/%.c $(KMDEPS) kconfig-nouveau
+	@mkdir -p $(dir $@)
+	MOD=nouveau KCFLAGS="$(NVINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+$(OUT)/nouveau.a: $(NVOBJ)
+
 $(OUT)/i915.a: $(addprefix $(OUT)/km/i915/,$(I915:.c=.o))
 $(OUT)/radeon.a: $(addprefix $(OUT)/km/radeon/,$(RADEON:.c=.o))
 $(OUT)/ttm.a: $(addprefix $(OUT)/km/ttm/,$(TTM:.c=.o))
-$(OUT)/radeon.a $(OUT)/ttm.a $(OUT)/i915.a:
+$(OUT)/nouveau.a:     # (ar q: its members' names repeat, r would replace them)
+	rm -f $@
+	ar qcs $@ $^
+	objcopy --redefine-syms=redefine.syms $@
+$(OUT)/radeon.a $(OUT)/ttm.a $(OUT)/i915.a $(OUT)/amdgpu.a:
 	rm -f $@
 	ar rcs $@ $^
 	objcopy --redefine-syms=redefine.syms $@

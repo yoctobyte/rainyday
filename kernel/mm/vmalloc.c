@@ -85,6 +85,25 @@ void *kpages_alloc(uint64_t pages)
     return (void *)va;
 }
 
+/* frames someone else holds (a memfd's pages), mapped together here, one
+   reference taken on each; kpages_free unmaps them and drops it */
+void *kpages_map(const uint64_t *pa, uint64_t pages)
+{
+    uint64_t va = va_take(pages + 1);
+    if (!va)
+        return 0;
+    for (uint64_t i = 0; i < pages; i++) {
+        if (vm_map(vm_kernel_pml4(), va + i * PAGE_SIZE, pa[i], PTE_W | PTE_NX) < 0) {
+            for (uint64_t j = 0; j < i; j++)
+                frame_free(vm_unmap(vm_kernel_pml4(), va + j * PAGE_SIZE));
+            va_give(va, pages + 1);
+            return 0;
+        }
+        frame_ref(pa[i]);
+    }
+    return (void *)va;
+}
+
 void kpages_free(void *p, uint64_t pages)
 {
     uint64_t va = (uint64_t)p;

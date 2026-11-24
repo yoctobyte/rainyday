@@ -29,6 +29,7 @@ uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova);   /* the page that 
 void iommu_flush(void);                 /* after maps and unmaps, before the device uses them */
 int iommu_attach(struct iommu_domain *d, const struct pci_dev *p);
 void iommu_detach(const struct pci_dev *p);    /* blocked again */
+void iommu_pass(const struct pci_dev *p);      /* untranslated again (a device back from the gate) */
 /* the invariants unit's: each page d maps; what p's DMA goes through
    (0 blocked, 1 d's tables, 2 untranslated, -1 anything else) */
 void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64_t pa, void *arg), void *arg);
@@ -62,6 +63,7 @@ static inline uint64_t iommu_unmap(struct iommu_domain *d, uint64_t iova) { (voi
 static inline void iommu_flush(void) {}
 static inline int iommu_attach(struct iommu_domain *d, const struct pci_dev *p) { (void)d; (void)p; return -19; }
 static inline void iommu_detach(const struct pci_dev *p) { (void)p; }
+static inline void iommu_pass(const struct pci_dev *p) { (void)p; }
 static inline void iommu_domain_each(struct iommu_domain *d, void (*leaf)(uint64_t pa, void *arg), void *arg)
 { (void)d; (void)leaf; (void)arg; }
 static inline int iommu_context_is(const struct pci_dev *p, const struct iommu_domain *d) { (void)p; (void)d; return 2; }

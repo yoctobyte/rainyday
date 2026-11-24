@@ -432,6 +432,16 @@ void iommu_detach(const struct pci_dev *p)
     iommu_flush();
 }
 
+/* a device the gate gave back, never owned: through untranslated again,
+   as the kernel's devices are (pass_through_all) */
+void iommu_pass(const struct pci_dev *p)
+{
+    if (!on)
+        return;
+    set_context(p->bus, (uint8_t)(p->dev << 3 | p->fn), 2 << 2 | 1, (uint64_t)agaw | 1 << 8);
+    iommu_flush();
+}
+
 /* ---- finding and starting them ---- */
 
 struct dmar_head {

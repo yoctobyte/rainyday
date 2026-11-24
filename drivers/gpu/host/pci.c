@@ -7,6 +7,9 @@
 #include "hc.h"
 #include "../../lib/vfiodev.h"
 #include <rainyday/vfio_wc.h>
+#include <linux/vfio.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,14 +18,24 @@ static struct vfiodev *dev;
 static int loc[4];
 
 /* the ROM (the video BIOS): GPU_ROM=FILE, a dump of the card's (Linux:
-   echo 1 > /sys/bus/pci/devices/D/rom; cat it), since Rainyday's VFIO
-   offers none. Shown to the driver as a ROM BAR of ours (configuration
+   echo 1 > /sys/bus/pci/devices/D/rom; cat it), else the gate's ROM
+   region (the kernel's copy: ACPI's VFCT, the ROM BAR, or the legacy
+   shadow of the boot display: kernel/dev/vfio.c). Shown to the driver as a ROM BAR of ours (configuration
    space 0x30, sized as hardware's) at an address only this process uses,
    just below the firmware's flash (no BAR is there), mapped as the copy */
 static uint8_t *rom;
 static size_t romlen, romsz;            /* (romsz: the BAR's size, a power of two) */
 static uint32_t rombar;                 /* the register: address, enable bit */
 static uint64_t rompa;
+
+/* the copy in rom (romsz bytes, n of them the image) shown as a ROM BAR */
+static void rom_set(size_t n)
+{
+    romlen = n;
+    rompa = 0xff000000u - romsz;
+    rombar = (uint32_t)rompa;            /* (decode off until the driver enables it) */
+    hc_devregion_add_mem(rompa, romsz, rom);
+}
 
 static void rom_load(void)
 {
@@ -51,10 +64,25 @@ static void rom_load(void)
         return;
     }
     fclose(f);
-    romlen = (size_t)n;
-    rompa = 0xff000000u - romsz;
-    rombar = (uint32_t)rompa;            /* (decode off until the driver enables it) */
-    hc_devregion_add_mem(rompa, romsz, rom);
+    rom_set((size_t)n);
+}
+
+/* the gate's ROM region, when no file was given */
+static void rom_region(void)
+{
+    int fd = vfiodev_device_fd(dev);
+    struct vfio_region_info ri = { .argsz = sizeof ri, .index = VFIO_PCI_ROM_REGION_INDEX };
+    if (rom || fd < 0 || ioctl(fd, VFIO_DEVICE_GET_REGION_INFO, &ri) < 0 || !ri.size || ri.size > (16u << 20))
+        return;
+    for (romsz = 2048; romsz < ri.size || romsz < (128u << 10); romsz <<= 1)
+        ;
+    rom = calloc(1, romsz);
+    if (!rom || pread(fd, rom, ri.size, (off_t)ri.offset) != (ssize_t)ri.size) {
+        free(rom);
+        rom = 0;
+        return;
+    }
+    rom_set(ri.size);
 }
 
 const void *hc_pci_rom(size_t *len)
@@ -138,6 +166,7 @@ int hc_pci_open(const char **why)
         return 0;
     }
     loc[0] = (int)d, loc[1] = (int)b, loc[2] = (int)s, loc[3] = (int)f;
+    rom_region();
     for (int n = 0; n < 6; n++) {
         uint64_t pa, size, off;
         int fd, io;

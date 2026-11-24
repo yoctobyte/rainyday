@@ -47,6 +47,11 @@ kernel.
     image's kernel.
   - A GPL driver process on the MIT kernel is fine, so the live image can
     have GPU drivers in user space.
+  - The owner's model for distribution (2026-11-24, via pixx's
+    docs/DESIGN.md): everything is compiled on the target. GPL parts
+    travel as source and are compiled there, kept outside the MIT tree as
+    a build option. Prebuilt shortcuts (such as the live image's
+    drmhost binaries) are used only on the user's explicit yes.
 - **The smallest provable first step** is Linux's `bochs` driver (QEMU's
   standard VGA), as a process: 810 lines on the DRM core and the GEM shmem
   helper, with no TTM, no firmware, no IRQs and no DMA.

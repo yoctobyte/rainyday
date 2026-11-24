@@ -60,6 +60,12 @@ void fb_gated(uint64_t pa, uint64_t len)
         gone = 1;
 }
 
+void fb_ungated(uint64_t pa, uint64_t len)
+{
+    if (boot.fb_addr >= pa && boot.fb_addr < pa + len)
+        gone = 0;
+}
+
 int fb_present(void)
 {
     return !gone && boot.fb_addr && boot.fb_type == 1 &&

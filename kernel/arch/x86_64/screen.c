@@ -84,8 +84,11 @@ static uint32_t pack_rgb(uint32_t c)
     return (r >> (8 - rsize)) << rpos | (g >> (8 - gsize)) << gpos | (b >> (8 - bsize)) << bpos;
 }
 
+static int drawn;                       /* drawn on since screen_drawn() last asked */
+
 static void put_pixel(uint8_t *p, uint32_t v)
 {
+    drawn = 1;
     if (bytespp == 4) {
         *(volatile uint32_t *)p = v;
     } else if (bytespp == 3) {
@@ -669,6 +672,42 @@ void screen_gated(uint64_t pa, uint64_t len)
             (unsigned long)boot.fb_addr);
 }
 
+/* that device back from the gate (its driver gave up, or was never
+   started): the loader's screen again, if it was the one taken and the
+   console is on no driver's buffer meanwhile. A driver that set a mode
+   may have left it showing something else: the text goes there anyway
+   (the serial line has it too). */
+void screen_ungated(uint64_t pa, uint64_t len)
+{
+    if (mode != OFF || attached || !boot.fb_addr || boot.fb_addr < pa || boot.fb_addr >= pa + len ||
+        boot.fb_type != 1 || boot.fb_addr + (uint64_t)boot.fb_pitch * boot.fb_height > DIRECT_MAP_SIZE)
+        return;
+    int oc = cols, orows = rows;
+    rpos = boot.fb_rpos, gpos = boot.fb_gpos, bpos = boot.fb_bpos;
+    rsize = boot.fb_rsize, gsize = boot.fb_gsize, bsize = boot.fb_bsize;
+    pixels(boot.fb_width, boot.fb_height, boot.fb_pitch, boot.fb_bpp);
+    if (cols > MAXCOLS)
+        cols = MAXCOLS;
+    if (rows > MAXROWS)
+        rows = MAXROWS;
+    if (cols < 1 || rows < 2) {
+        mode = OFF;
+        return;
+    }
+    if (oc > 0 && orows > 0 && (oc != cols || orows != rows))
+        reflow(oc, orows);
+    fb = P2V(boot.fb_addr);
+    clear();
+    if (vts[shown] && !vts[shown]->graphics) {
+        vt = vts[shown];
+        redraw();
+    }
+    cursor(1);
+    screen_winsize(console_tty.winsize);
+    kprintf("rainyday: screen: back from the device gate (%#lx): the console is on it again\n",
+            (unsigned long)boot.fb_addr);
+}
+
 /* the console on a display driver's buffer (dev/dri.c, DRIHOST_CONSOLE):
    the screen the gate took comes back on the driver's console buffer (its
    VRAM: what the card shows while no program sets a mode), 32 bits a
@@ -679,6 +718,15 @@ int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
         return -1;
     uint8_t *va = ioremap(pa, (uint64_t)p * h);
     if (!va)
+        return -1;
+    return screen_attach_va(va, pa, w, h, p, bpp);
+}
+
+/* the same at va (mapped by the caller: a driver's buffer in memory, a
+   memfd's pages), known as id (screen_detach's) */
+int screen_attach_va(void *va, uint64_t pa, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
+{
+    if (mode != OFF || bpp != 32 || w < 64 || h < 64 || w > 16384 || h > 16384 || p < w * 4 || !pa)
         return -1;
     int oc = cols, orows = rows;
     fb = va;
@@ -706,6 +754,15 @@ int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
     kprintf("rainyday: screen: on the display driver's buffer (%#lx, %ux%u): the console is back\n",
             (unsigned long)pa, w, h);
     return 0;
+}
+
+/* drawn on since last asked (a driver whose buffer is memory shows it
+   when told: DRIHOST_DRAWN) */
+int screen_drawn(void)
+{
+    int d = drawn;
+    drawn = 0;
+    return d;
 }
 
 /* that driver went (its server closed /dev/dri-host): the screen is off again */

@@ -490,6 +490,30 @@ static long pci_bind(struct inode *ip, uint64_t off, void *buf, uint64_t n, int 
     return -ENODEV;
 }
 
+/* vfio-pci's unbind, a slot written: that gated device given back, when
+   nobody holds it (dev/vfio.c: vfio_unbind); no kernel driver takes it */
+static long pci_unbind(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    if (!write)
+        return -EINVAL;
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[32];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0)
+        return -EINVAL;
+    struct pci_dev d;
+    for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++) {
+        char slot[16];
+        ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
+        if (strcmp(slot, want) != 0)
+            continue;
+        long r = vfio_unbind(&d);
+        return r < 0 ? r : (long)n;
+    }
+    return -ENODEV;
+}
+
 /* /sys/class/tty/tty0/active: the console the screen shows ("tty2") */
 static long gen_active(struct inode *ip, char *buf, size_t n)
 {
@@ -573,6 +597,7 @@ static void pci_functions(void)
     rw_file("bus/pci/drivers_probe", 0200, pci_bind, 0);
     mkdirs("bus/pci/drivers/vfio-pci");
     rw_file("bus/pci/drivers/vfio-pci/bind", 0200, pci_bind, 1);
+    rw_file("bus/pci/drivers/vfio-pci/unbind", 0200, pci_unbind, 0);
 }
 
 /* ---- DRM devices served by a process (dev/dri.c) ---------------------

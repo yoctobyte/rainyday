@@ -60,6 +60,7 @@ void pmm_release(uint64_t lo, uint64_t hi);   /* hand [lo, hi) to the allocator 
    mapped in the vmalloc area (mm/vmalloc.c). */
 void *kpages_alloc(uint64_t pages);     /* 0: no memory or no room */
 void kpages_free(void *p, uint64_t pages);
+void *kpages_map(const uint64_t *pa, uint64_t pages);   /* those frames (one more user each), together */
 uint64_t kpages_span(void);             /* the address range used so far */
 extern uint64_t page_tables;            /* frames holding page tables (0 without an MMU) */
 

@@ -127,6 +127,12 @@ struct gate {
     uint64_t msix_lo[2], msix_hi[2];    /* the table and the PBA in it: the kernel's (0033) */
     volatile uint8_t *msix_tbl;
     int group_open, dev_open;
+    int touched;                        /* a driver opened the device (its state may be the driver's now) */
+    int gone;                           /* given back (vfio_unbind): no gate until bound again */
+    uint16_t cmd0;                      /* the command register as the kernel found it */
+    uint8_t *rom;                       /* its ROM's copy (rom_find), rom_len bytes; rom_tried: looked */
+    uint32_t rom_len;
+    int rom_tried;
     struct file *container;             /* its group's container (held) */
     int irq_index;                      /* -1, IRQ_MSI or IRQ_MSIX */
     struct vslot slot[MAXVEC];
@@ -342,9 +348,19 @@ static int gate_add(const struct pci_dev *dp)
         return -EINVAL;
     }
     {
-        struct gate *g = &gates[ngates];
+        int n = ngates;                 /* (a device given back and bound again: its old place) */
+        for (int k = 0; k < ngates; k++)
+            if (gates[k].gone && gates[k].pci.bus == d.bus && gates[k].pci.dev == d.dev && gates[k].pci.fn == d.fn)
+                n = k;
+        struct gate *g = &gates[n];
+        if (n < ngates && g->rom)       /* (bound again: its ROM looked up again) */
+            kfree(g->rom);
+        memset(g, 0, sizeof *g);
         g->pci = d;
-        g->num = ngates++;
+        g->num = n;
+        if (n == ngates)
+            ngates++;
+        g->cmd0 = (uint16_t)pci_read32(&d, 0x04);
         g->irq_index = -1;
         gate_name(g);
         for (int i = 0; i < 6; i++) {
@@ -448,13 +464,55 @@ int vfio_bind(const struct pci_dev *d)
 {
     if (pci_driver(d))
         return -EBUSY;
-    if (ngates == NGATE)
+    int again = -1;
+    for (int k = 0; k < ngates; k++)
+        if (gates[k].gone && gates[k].pci.bus == d->bus && gates[k].pci.dev == d->dev && gates[k].pci.fn == d->fn)
+            again = k;
+    if (again < 0 && ngates == NGATE)
         return -ENOSPC;
     if (gate_add(d) < 0)
         return -EINVAL;
     iommu_detach(d);                    /* its DMA blocked until owned, as a device kept at boot */
     pci_claim(d, "vfio-pci");
-    make_node(ngates - 1);
+    if (again < 0)                      /* (one bound again has its node) */
+        make_node(ngates - 1);
+    return 0;
+}
+
+/* a gated device nobody holds given back (sysfs: vfio-pci's unbind, as
+   Linux unbinds it; rainyday-gpud's way back when a display driver gave
+   up). No kernel driver takes it after boot: it stays driverless. One no
+   driver ever opened is as the kernel found it: its command register
+   (decoding, DMA), its DMA untranslated again, and the loader's screen
+   and /dev/fb0 back if they were in it. One a driver had: reset when it
+   closed (release), its DMA blocked and kept off (what the driver left
+   running there is not the kernel's), its memory decoded again so the
+   screen, if still showing the loader's buffer, can come back. */
+int vfio_unbind(const struct pci_dev *d)
+{
+    struct gate *g = 0;
+    for (int k = 0; k < ngates; k++)
+        if (!gates[k].gone && gates[k].pci.bus == d->bus && gates[k].pci.dev == d->dev && gates[k].pci.fn == d->fn)
+            g = &gates[k];
+    if (!g)
+        return -ENODEV;
+    if (g->group_open || g->dev_open)   /* (its driver's device file outlives the group's) */
+        return -EBUSY;
+    if (!g->touched) {
+        pci_write32(&g->pci, 0x04, g->cmd0);
+        iommu_pass(&g->pci);
+    } else {
+        pci_write32(&g->pci, 0x04, (uint32_t)(g->cmd0 & ~4u) | (1u << 10));
+    }
+    g->gone = 1;
+    pci_claim(&g->pci, 0);
+    for (int i = 0; i < 6; i++)
+        if (g->bar_size[i] && !g->bar_io[i]) {
+            fb_ungated(g->bar_pa[i], g->bar_size[i]);
+            screen_ungated(g->bar_pa[i], g->bar_size[i]);
+        }
+    kprintf("rainyday: vfio: %s given back%s\n", g->name,
+            g->touched ? " (a driver had it: reset, its DMA kept off)" : " (no driver had it: as it was)");
     return 0;
 }
 
@@ -796,6 +854,114 @@ static void release(struct gate *g)
     pci_write32(&g->pci, 0x04, ((pci_read32(&g->pci, 0x04) & 0xFFFF) & ~7u) | (1u << 10));
 }
 
+/* ---- the ROM (a video BIOS: the VFIO ROM region, read only) ----
+   Where the firmware left one, as Linux finds it: ACPI's VFCT (UEFI
+   machines put their AMD cards' VBIOS there; the ROM BAR may be gone),
+   the device's ROM BAR (when the firmware gave it an address), or, for
+   the boot display, the legacy shadow at 0xC0000 (a BIOS boot). Each
+   image checked: 0x55AA, a PCI data structure with the device's vendor. */
+const void *acpi_find_table(const char sig[4], int nth);
+
+#define ROM_MAX (1u << 20)
+
+static int rom_ok(const struct gate *g, const uint8_t *r, uint32_t len)
+{
+    if (len < 0x20 || r[0] != 0x55 || r[1] != 0xAA)
+        return 0;
+    uint32_t pcir = r[0x18] | (uint32_t)r[0x19] << 8;
+    if (pcir + 8 > len || memcmp(r + pcir, "PCIR", 4) != 0)
+        return 0;
+    return (r[pcir + 4] | (uint32_t)r[pcir + 5] << 8) == g->pci.vendor;
+}
+
+static int rom_keep(struct gate *g, const uint8_t *src, uint32_t len, const char *from)
+{
+    if (len > ROM_MAX)
+        len = ROM_MAX;
+    if (!rom_ok(g, src, len) || !(g->rom = kmalloc(len)))
+        return 0;
+    memcpy(g->rom, src, len);
+    g->rom_len = len;
+    kprintf("rainyday: vfio: %s: its ROM (%u KiB) from %s\n", g->name, len >> 10, from);
+    return 1;
+}
+
+static int rom_vfct(struct gate *g)
+{
+    const uint8_t *t = acpi_find_table("VFCT", 0);
+    if (!t)
+        return 0;
+    uint32_t tlen = *(const uint32_t *)(t + 4), off = *(const uint32_t *)(t + 52);
+    while (off + 28 <= tlen) {          /* each: bus, device, function, ids, revision, length; the image */
+        const uint8_t *h = t + off;
+        uint32_t ilen = *(const uint32_t *)(h + 24);
+        if (ilen > tlen - off - 28)
+            return 0;
+        if (*(const uint32_t *)h == g->pci.bus && *(const uint32_t *)(h + 4) == g->pci.dev &&
+            *(const uint32_t *)(h + 8) == g->pci.fn && *(const uint16_t *)(h + 12) == g->pci.vendor &&
+            *(const uint16_t *)(h + 14) == g->pci.device)
+            return rom_keep(g, h + 28, ilen, "ACPI's VFCT");
+        off += 28 + ilen;
+    }
+    return 0;
+}
+
+static int rom_bar(struct gate *g)
+{
+    uint32_t was = pci_read32(&g->pci, 0x30), cmd = pci_read32(&g->pci, 0x04) & 0xFFFF;
+    uint32_t addr = was & 0xFFFFF800u;
+    if (!addr)
+        return 0;
+    pci_write32(&g->pci, 0x30, 0xFFFFF800u);
+    uint32_t size = ~(pci_read32(&g->pci, 0x30) & 0xFFFFF800u) + 1;
+    pci_write32(&g->pci, 0x30, was);
+    if (size < 2048 || size > (16u << 20))
+        return 0;
+    if (size > ROM_MAX)
+        size = ROM_MAX;
+    const uint8_t *m = ioremap(addr, size);
+    int ok = 0;
+    if (m) {
+        pci_write32(&g->pci, 0x04, cmd | 2);            /* memory decode, while it is read */
+        pci_write32(&g->pci, 0x30, addr | 1);
+        uint8_t *tmp = kmalloc(size);
+        if (tmp) {
+            for (uint32_t i = 0; i < size; i += 4)
+                *(uint32_t *)(tmp + i) = *(const volatile uint32_t *)(m + i);
+            ok = rom_keep(g, tmp, size, "its ROM BAR");
+            kfree(tmp);
+        }
+        pci_write32(&g->pci, 0x30, was);
+        pci_write32(&g->pci, 0x04, cmd);
+    }
+    return ok;
+}
+
+static int rom_shadow(struct gate *g)
+{
+    int shown = 0;                      /* the boot display: the loader's screen in one of its BARs */
+    for (int i = 0; i < 6; i++)
+        if (g->bar_size[i] && !g->bar_io[i] && boot.fb_addr >= g->bar_pa[i] &&
+            boot.fb_addr < g->bar_pa[i] + g->bar_size[i])
+            shown = 1;
+    if (!shown)
+        return 0;
+    const uint8_t *r = P2V(0xC0000);
+    return rom_keep(g, r, r[2] ? (uint32_t)r[2] * 512 : 0, "the legacy shadow (0xC0000)");
+}
+
+static void rom_find(struct gate *g)
+{
+    if (g->rom_tried)
+        return;
+    g->rom_tried = 1;
+    if ((pci_read32(&g->pci, 0x08) >> 24) != 0x03)    /* (display controllers' only) */
+        return;
+    if (!rom_vfct(g) && !rom_bar(g) && !rom_shadow(g))
+        kprintf("rainyday: vfio: %s: no ROM found (no VFCT entry, no ROM BAR address, not the boot display)\n",
+                g->name);
+}
+
 static int bar_index(struct gate *g, int i)
 {
     return i >= 0 && i <= IDX_BAR5 && g->bar_size[i];
@@ -983,7 +1149,13 @@ long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write
         r = bar_rw(g, i, o, buf, n, write);
     else if (i == IDX_CONFIG)
         r = config_rw(g, o, buf, n, write);
-    else
+    else if (i == IDX_ROM && !write) {
+        rom_find(g);
+        if (o >= g->rom_len)
+            return 0;
+        r = (long)(n < g->rom_len - o ? n : g->rom_len - o);
+        memcpy(buf, g->rom + o, (size_t)r);
+    } else
         return -EINVAL;
     if (r > 0)
         *off += (uint64_t)r;
@@ -1075,6 +1247,10 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         } else if (i == IDX_CONFIG) {
             u->size = 256;
             u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
+        } else if (i == IDX_ROM) {
+            rom_find(g);
+            u->size = g->rom_len;
+            u->flags = g->rom_len ? VFIO_REGION_INFO_FLAG_READ : 0;
         }
         return copy_to_user(arg, u, min);
     }
@@ -1131,6 +1307,8 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
     if (n >= ngates || (!mmu && !noiommu_ok))
         return -ENODEV;
     struct gate *g = &gates[n];
+    if (g->gone)
+        return -ENODEV;
     if (!isolated(g) && !capable(CAP_SYS_RAWIO))  /* a trusted driver user only (0033, 0036) */
         return -EPERM;
     if (g->group_open)
@@ -1377,6 +1555,7 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
         g->vintx_off = 0;
         g->vpower = 0;
         g->dev_open = 1;
+        g->touched = 1;
         return fd;
     }
     }

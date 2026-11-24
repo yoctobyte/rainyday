@@ -15,6 +15,7 @@ void vfio_init(void);                            /* after the kernel's drivers *
 void vfio_make_nodes(void);                      /* /dev/vfio/... */
 struct pci_dev;
 int vfio_bind(const struct pci_dev *d);          /* after boot: an unclaimed device to the gate */
+int vfio_unbind(const struct pci_dev *d);        /* a gated device nobody holds back to the kernel (no driver) */
 int vfio_open(uint32_t rdev, struct file **out, int flags);
 long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg);
 long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg);
@@ -36,6 +37,7 @@ static inline void vfio_init(void) {}
 static inline void vfio_make_nodes(void) {}
 struct pci_dev;
 static inline int vfio_bind(const struct pci_dev *d) { (void)d; return -19; }
+static inline int vfio_unbind(const struct pci_dev *d) { (void)d; return -19; }
 static inline int vfio_open(uint32_t rdev, struct file **out, int flags) { (void)rdev; (void)out; (void)flags; return -19; }
 static inline long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
 static inline long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }

@@ -77,6 +77,46 @@ if [[ -x $rumpnic ]]; then
     echo 'drv-net:!::0:::::' >> "$t/etc/shadow"
   }
 fi
+# display drivers (ticket 0065): drivers/gpu's drmhost binaries, when
+# built (GPUDIR=... another place), one per driver family: drmhost (bochs
+# and radeon: installed as drmhost-radeon), drmhost-i915, drmhost-amdgpu,
+# ...; their PCI tables (each binary's --ids) in one table for
+# rainyday-gpud, which init runs once; their firmware from FIRMWARE=
+# (default /lib/firmware, the build host's linux-firmware: .zst and .xz
+# unpacked). rainyday.graphics=safe (GRUB's "safe graphics") keeps them
+# off the cards.
+gpudir=${GPUDIR:-$here/../drivers/gpu/build}
+fwsrc=${FIRMWARE:-/lib/firmware}
+gpus=()
+for b in "$gpudir"/drmhost "$gpudir"/drmhost-*; do
+  [[ -x $b && -f $b ]] || continue
+  n=${b##*/}; [[ $n == drmhost ]] && n=drmhost-radeon
+  gpus+=("$n")
+  install -D -m 755 "$b" "$t/usr/libexec/rainyday/$n"
+  "$b" --ids 2>/dev/null | grep -E '^[0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{6} [0-9a-f]{6} ' |
+    awk -v n="$n" '{ $7 = n; print }' >> "$work/gpu-ids"
+  fam=${n#drmhost-}
+  [[ -d $fwsrc/$fam ]] || continue
+  mkdir -p "$t/lib/firmware/$fam"
+  for f in "$fwsrc/$fam"/*; do
+    [[ -f $f ]] || continue
+    g=${f##*/}
+    case $g in
+      *.zst) zstd -q -d -c < "$f" > "$t/lib/firmware/$fam/${g%.zst}" ;;
+      *.xz) xz -d -c < "$f" > "$t/lib/firmware/$fam/${g%.xz}" ;;
+      *) cp "$f" "$t/lib/firmware/$fam/$g" ;;
+    esac
+  done
+done
+if ((${#gpus[@]})); then
+  install -D -m 644 "$work/gpu-ids" "$t/usr/share/rainyday/gpu/ids"
+  install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
+  grep -q '^drv-gpu:' "$t/etc/passwd" || {
+    echo 'drv-gpu:x:152:152:display driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
+    echo 'drv-gpu:x:152:' >> "$t/etc/group"
+    echo 'drv-gpu:!::0:::::' >> "$t/etc/shadow"
+  }
+fi
 ln -sf /sbin/init "$t/init"
 # Each driver instance under its own name (usbhid.1 ... usbhid.8, links
 # to the one program): busybox init keeps one entry per command, so eight
@@ -97,6 +137,7 @@ ln -sf /sbin/init "$t/init"
     done
   fi
   echo "::respawn:/etc/rc.netlate"       # (rumpnic's interfaces, USB adapters')
+  ((${#gpus[@]})) && echo "::once:/usr/sbin/rainyday-gpud"
   # ssh (SSH_KEYS=): host keys made at first use (-R), keys only (-s)
   [[ -n ${SSH_KEYS:-} ]] && echo "::respawn:/usr/sbin/dropbear -F -R -E -s"
   if [[ -e $t/sbin/acpid ]]; then        # the power button: busybox acpid, its handler a poweroff
@@ -212,6 +253,18 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/rainyday.tar.gz" HEAD
     echo "NetBSD (in /usr/sbin/rumpnic): NetBSD-current 6e3f6e42f352, https://github.com/NetBSD/src,"
     echo "built with buildrump.sh 6cccd46 (docs/rump-nic.md in the Rainyday sources); BSD"
     echo "licences, their notices in /usr/share/rainyday/NOTICE.netbsd."
+    echo
+  fi
+  if ((${#gpus[@]})); then
+    echo "Display drivers (in /usr/libexec/rainyday: ${gpus[*]}): FreeBSD's drm-kmod"
+    echo "(https://github.com/freebsd/drm-kmod) and LinuxKPI, and Linux's DRM drivers"
+    echo "(https://kernel.org), built as drivers/gpu in the Rainyday sources says"
+    echo "(drivers/gpu/README.md), from these commits:$(for r in drm-kmod freebsd-src linux-6.14; do
+      printf ' %s %s' "$r" "$(git -C "${GPUREF:-$HOME/gpu-ref}/$r" rev-parse --short HEAD 2>/dev/null || echo '?')"; done);"
+    echo "MIT, BSD and GPL-2.0."
+    echo "Their firmware in /lib/firmware: linux-firmware"
+    echo "(https://gitlab.com/kernel-firmware/linux-firmware), each file under its own"
+    echo "licence (WHENCE there)."
     echo
   fi
   echo "Alpine Linux packages: built from https://gitlab.alpinelinux.org/alpine/aports"
