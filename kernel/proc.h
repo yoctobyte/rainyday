@@ -144,7 +144,11 @@ struct fdtable {
     int refs;
     struct file *files[NFILE];
     uint8_t cloexec[NFILE];
+    uint8_t reserved[NFILE];    /* a number promised, its file still to come
+                                   (a DRM server's: dev/dri.c); no file */
 };
+
+void fdt_put(struct fdtable *t);
 
 struct sighand {
     int refs;

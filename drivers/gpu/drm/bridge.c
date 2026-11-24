@@ -11,6 +11,7 @@ int rainyday_gem_memfd(struct drm_file *file, struct drm_device *dev, unsigned l
 int rainyday_gem_vmap(struct drm_file *file, struct drm_device *dev, unsigned long long offset, void **va, size_t *len);
 int rainyday_gem_export(struct drm_file *file, u32 handle, void **objp, int *memfd, void **va, size_t *len);
 int rainyday_gem_import(struct drm_file *file, void *obj, u32 *handle);
+void rainyday_gem_unexport(void *x);
 
 /* 0 and *fd, *len (the object's whole memfd), or -errno */
 int bsd_file_memfd(void *fp, unsigned long long offset, int *fd, size_t *len)
@@ -51,4 +52,10 @@ int bsd_file_import(void *fp, void *obj, unsigned *handle)
 {
     struct drm_file *priv = drm_file_of(fp);
     return priv ? rainyday_gem_import(priv, obj, handle) : -ENODEV;
+}
+
+/* an export's last descriptor closed (drmhost told by the kernel) */
+void bsd_export_drop(void *x)
+{
+    rainyday_gem_unexport(x);
 }

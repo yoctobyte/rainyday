@@ -43,7 +43,7 @@ KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machd
 HOST := hc.c pci.c vfiodev.c
 # ours on DRM's side: the GEM shmem helper on memfds, and what drm-kmod
 # keeps static (drm/)
-OURDRM := gem_memfd.c compat.c bridge.c
+OURDRM := gem_memfd.c compat.c bridge.c fence.c
 
 vpath %.c kern drm $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
 

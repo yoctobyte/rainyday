@@ -64,6 +64,7 @@ struct syncf {
 };
 
 static struct fence_pt *points;
+static void bufs_forget(const void *owner);
 static uint64_t next_obj = 1;
 
 static void pt_put(struct fence_pt *p)
@@ -148,7 +149,8 @@ long dribuf_fence_signal(const void *owner, long fd, int32_t status)
     return 0;
 }
 
-/* a server gone: what it never signaled fails */
+/* a server gone: what it never signaled fails; its buffers' ends are
+   nobody's news */
 void dribuf_owner_gone(const void *owner)
 {
     int any = 0;
@@ -160,6 +162,7 @@ void dribuf_owner_gone(const void *owner)
             }
             p->owner = 0;
         }
+    bufs_forget(owner);
     if (any)
         wakeup(&poll_chan);
 }
@@ -281,6 +284,8 @@ static long sync_info(struct syncf *s, unsigned long arg)
 /* ---- buffers ----------------------------------------------------------- */
 
 struct dbuf {
+    struct dbuf *next;                  /* all of them (a server's end forgets it owned them) */
+    const void *owner;                  /* the server told when the last reference goes, or 0 */
     struct file *back;                  /* the server's memfd, or its gated device (held) */
     uint64_t off, size;
     int rw;                             /* the server may write it: so may who maps it */
@@ -288,8 +293,19 @@ struct dbuf {
     char name[32];
 };
 
-/* DRIHOST_DMABUF: [off, off + size) of the server's memfd or gated device */
-long dribuf_dmabuf_new(const struct drihost_dmabuf *a, int cloexec)
+static struct dbuf *bufs;
+
+static void bufs_forget(const void *owner)
+{
+    for (struct dbuf *d = bufs; d; d = d->next)
+        if (d->owner == owner)
+            d->owner = 0;
+}
+
+/* DRIHOST_DMABUF: [off, off + size) of the server's memfd or gated device;
+   once its last descriptor closes (the server's own too), the server is
+   told (DRIHOST_BUFGONE) */
+long dribuf_dmabuf_new(const void *owner, const struct drihost_dmabuf *a, int cloexec)
 {
     struct file *sf = fd_get(a->fd);
     if (!sf)
@@ -323,6 +339,9 @@ long dribuf_dmabuf_new(const struct drihost_dmabuf *a, int cloexec)
     d->size = a->size;
     d->rw = rw;
     d->id = next_obj++;
+    d->owner = owner;
+    d->next = bufs;
+    bufs = d;
     f->priv = d;
     return install(f, cloexec);
 }
@@ -420,6 +439,13 @@ void dribuf_close(struct file *f)
         kfree(s);
     } else {
         struct dbuf *d = f->priv;
+        for (struct dbuf **pp = &bufs; *pp; pp = &(*pp)->next)
+            if (*pp == d) {
+                *pp = d->next;
+                break;
+            }
+        if (d->owner)
+            dri_buf_gone(d->owner, d->id);
         file_put(d->back);
         kfree(d);
     }

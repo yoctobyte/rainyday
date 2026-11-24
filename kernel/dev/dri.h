@@ -30,7 +30,8 @@ struct drihost_dmabuf;
 long dribuf_fence_new(const void *owner, int cloexec);
 long dribuf_fence_signal(const void *owner, long fd, int32_t status);
 void dribuf_owner_gone(const void *owner);
-long dribuf_dmabuf_new(const struct drihost_dmabuf *a, int cloexec);
+long dribuf_dmabuf_new(const void *owner, const struct drihost_dmabuf *a, int cloexec);
+void dri_buf_gone(const void *owner, uint64_t id);
 uint64_t dribuf_id(struct file *f);
 long dribuf_lseek(struct file *f, int64_t off, int whence);
 long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,

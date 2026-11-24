@@ -19,6 +19,7 @@ struct bsd_tdx {
        none (EFAULT). out: kernel to user. 0 or an errno */
     int (*uaccess)(void *uctx, void *uaddr, void *kaddr, size_t len, int out);
     void *uctx;
+    struct bsd_call *call;              /* a client's ioctl this thread serves (kern/file.c), or 0 */
 };
 struct bsd_tdx *bsd_tdx(struct thread *td);
 
@@ -45,4 +46,12 @@ int bsd_file_poll(struct file *fp, int events);
 void bsd_file_close(struct file *fp);
 struct file *bsd_fd_take(int fd);
 void bsd_set_selhook(void (*fn)(void));
+/* descriptors in a client's ioctl are the client's (kern/file.c) */
+struct bsd_fdhooks {
+    int (*reserve)(void *uctx, int cloexec);            /* a number of the client's, or -errno (Linux's) */
+    void (*fill)(void *uctx, int n, struct file *fp);   /* fp installed at n (or not: n freed) */
+    void (*unreserve)(void *uctx, int n);
+    struct file *(*take)(void *uctx, int n);            /* the client's n as a file here (held), or 0 */
+};
+void bsd_set_fdhooks(const struct bsd_fdhooks *h);
 #endif

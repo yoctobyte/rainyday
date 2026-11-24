@@ -32,13 +32,27 @@
      DRIHOST_FENCE                 a new fence (a sync_file) for the server,
                                    unsignaled; the result is its fd
      DRIHOST_SIGNAL (drihost_signal) signals one of its own (status 0: done)
-     DRIHOST_DMABUF (drihost_dmabuf) a dma-buf of its memfd or gated device
+     DRIHOST_DMABUF (drihost_dmabuf) a dma-buf of its memfd or gated device;
+                                   when its last descriptor closes (the
+                                   server's own too), a DRIHOST_BUFGONE
+                                   request names it
      DRIHOST_BUFID  (arg: an fd)   which of its buffers that one is (an id)
      DRIHOST_GIVEFD (drihost_fd)   during an open ioctl: one of its fences or
                                    buffers given to the client; the result is
                                    the client's fd (for the ioctl's reply)
      DRIHOST_TAKEFD (drihost_fd)   during an open ioctl: a fence or buffer of
                                    the client's, by its fd there, to the server
+     DRIHOST_RESERVEFD (drihost_fd) during an open ioctl: the client's lowest
+                                   free descriptor number, kept for a file
+                                   to come (Linux's get_unused_fd_flags:
+                                   the driver may write the number into
+                                   the client's memory first); the result
+                                   is the number
+     DRIHOST_INSTALLFD (drihost_installfd) during the same ioctl: one of
+                                   its fences or buffers given to the
+                                   client at that number (fd_install); fd
+                                   -1: the number freed (put_unused_fd).
+                                   Answering the ioctl frees what is left
      DRIHOST_USERPTR (drihost_userptr) during an open ioctl: that much of
                                    the client's memory, pinned, as a sealed
                                    file of the server's (read-only unless
@@ -68,6 +82,8 @@
 #define DRIHOST_IOCTL   3       /* cmd, arg (its address in the client), size bytes of in-data follow */
 #define DRIHOST_READ    4       /* len: the most it wants (DRM's events); reply: the bytes */
 #define DRIHOST_MMAP    5       /* offset, len, prot; reply: a struct drihost_map */
+#define DRIHOST_BUFGONE 6       /* offset: the id (DRIHOST_BUFID's) of one of the server's
+                                   buffers whose last descriptor closed (no reply wanted) */
 
 struct drihost_req {
     __u64 id;                   /* the request's number, for the reply and DRIHOST_ACCESS */
@@ -134,6 +150,13 @@ struct drihost_fd {
     __u32 flags;                /* GIVEFD: DRIHOST_FD_CLOEXEC */
 };
 
+struct drihost_installfd {
+    __u64 id;                   /* an open ioctl request */
+    __s32 fd;                   /* the server's fence or buffer; -1: none */
+    __s32 target;               /* the number DRIHOST_RESERVEFD gave */
+    __u32 pad[2];
+};
+
 #define DRIHOST_USERPTR_WRITE 1
 
 struct drihost_userptr {
@@ -168,5 +191,7 @@ struct drihost_console {
 #define DRIHOST_TAKEFD   DRIHOST_IOC_(1u, 11, sizeof(struct drihost_fd))      /* _IOW */
 #define DRIHOST_USERPTR  DRIHOST_IOC_(1u, 12, sizeof(struct drihost_userptr)) /* _IOW */
 #define DRIHOST_CONSOLE  DRIHOST_IOC_(1u, 13, sizeof(struct drihost_console)) /* _IOW */
+#define DRIHOST_RESERVEFD DRIHOST_IOC_(1u, 14, sizeof(struct drihost_fd))     /* _IOW */
+#define DRIHOST_INSTALLFD DRIHOST_IOC_(1u, 15, sizeof(struct drihost_installfd)) /* _IOW */
 
 #endif

@@ -179,7 +179,7 @@ static struct fdtable *fdt_copy(struct fdtable *src)
     return t;
 }
 
-static void fdt_put(struct fdtable *t)
+void fdt_put(struct fdtable *t)
 {
     if (!t || --t->refs > 0)
         return;

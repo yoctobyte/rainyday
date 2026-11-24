@@ -2,7 +2,11 @@
    driver served by a process: drivers/gpu's drmhost), its own mmap of a
    dumb buffer, four bars (red, green, blue, white), the mode set; then
    a page flip with an event, waited for with poll and read (DRM's event
-   from the driver's side; how long it took: the server's wakeup). KMS_HOLD: seconds to keep it shown (8).
+   from the driver's side; how long it took: the server's wakeup). Then,
+   if the driver is atomic: a commit asked for an out-fence (a sync_file,
+   the client's fd: polled, its status read), and a commit given that
+   fence as its in-fence, with an out-fence again.
+   KMS_HOLD: seconds to keep it shown (8).
    Prints "kms: ..."; "kms: ok" at the end. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -16,6 +20,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <time.h>
+#include <linux/sync_file.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 
@@ -29,6 +34,55 @@ static int xioctl(int fd, unsigned long cmd, void *arg)
         r = ioctl(fd, cmd, arg);
     while (r < 0 && (errno == EINTR || errno == EAGAIN));
     return r < 0 ? errno : 0;
+}
+
+/* an object's property, by name: its id (0: none) */
+static uint32_t prop(int fd, uint32_t obj, uint32_t type, const char *name)
+{
+    uint32_t ids[64];
+    uint64_t vals[64];
+    struct drm_mode_obj_get_properties op = { .obj_id = obj, .obj_type = type };
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) || op.count_props > 64)
+        return 0;
+    op.props_ptr = (uintptr_t)ids;
+    op.prop_values_ptr = (uintptr_t)vals;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op))
+        return 0;
+    for (unsigned i = 0; i < op.count_props; i++) {
+        struct drm_mode_get_property gp = { .prop_id = ids[i] };
+        if (!xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &gp) && !strcmp(gp.name, name))
+            return ids[i];
+    }
+    return 0;
+}
+
+/* a fence's status (1: signaled, 0: not yet, < 0: failed), after up to ms */
+static int fence_wait(int f, int ms)
+{
+    struct pollfd p = { .fd = f, .events = POLLIN };
+    poll(&p, 1, ms);
+    struct sync_file_info in;
+    memset(&in, 0, sizeof in);
+    return ioctl(f, SYNC_IOC_FILE_INFO, &in) < 0 ? -9999 : in.status;
+}
+
+/* an atomic commit: the plane shows fb; in: an in-fence (or -1); the
+   out-fence's fd in *out. 0 or an errno */
+static int commit(int fd, uint32_t crtc, uint32_t plane, uint32_t fb_prop, uint32_t in_prop, uint32_t out_prop,
+                  uint32_t fb, int in, int32_t *out)
+{
+    uint32_t objs[2] = { plane, crtc }, counts[2] = { in >= 0 ? 2 : 1, 1 };
+    uint32_t props[3];
+    uint64_t vals[3];
+    int k = 0;
+    props[k] = fb_prop, vals[k++] = fb;
+    if (in >= 0)
+        props[k] = in_prop, vals[k++] = (uint64_t)in;
+    props[k] = out_prop, vals[k++] = (uintptr_t)out;
+    struct drm_mode_atomic a = { .count_objs = 2, .objs_ptr = (uintptr_t)objs, .count_props_ptr = (uintptr_t)counts,
+                                 .props_ptr = (uintptr_t)props, .prop_values_ptr = (uintptr_t)vals };
+    *out = -1;
+    return xioctl(fd, DRM_IOCTL_MODE_ATOMIC, &a);
 }
 
 int main(void)
@@ -216,6 +270,46 @@ int main(void)
             }
         }
     }
+    /* fences: an atomic commit's out-fence, then that one as the next
+       commit's in-fence */
+    struct drm_set_client_cap cap = { .capability = DRM_CLIENT_CAP_ATOMIC, .value = 1 };
+    if (xioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap))
+        printf("kms: no atomic (a legacy driver): no fences\n");
+    else {
+        uint32_t planes[16], plane = 0;
+        struct drm_mode_get_plane_res pr = { .plane_id_ptr = (uintptr_t)planes, .count_planes = 16 };
+        if (!xioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr))
+            for (unsigned i = 0; i < pr.count_planes && i < 16 && !plane; i++) {
+                struct drm_mode_get_plane gp = { .plane_id = planes[i] };
+                if (!xioctl(fd, DRM_IOCTL_MODE_GETPLANE, &gp) && gp.crtc_id == crtcs[0])
+                    plane = planes[i];
+            }
+        uint32_t fbp = prop(fd, plane, DRM_MODE_OBJECT_PLANE, "FB_ID");
+        uint32_t inp = prop(fd, plane, DRM_MODE_OBJECT_PLANE, "IN_FENCE_FD");
+        uint32_t outp = prop(fd, crtcs[0], DRM_MODE_OBJECT_CRTC, "OUT_FENCE_PTR");
+        int32_t f1 = -1, f2 = -1;
+        int st;
+        if (!plane || !fbp || !inp || !outp)
+            FAIL("atomic: plane %u, props %u %u %u", plane, fbp, inp, outp);
+        else if ((e = commit(fd, crtcs[0], plane, fbp, inp, outp, fb[0].fb_id, -1, &f1)))
+            FAIL("atomic commit with an out-fence: %s", strerror(e));
+        else if (f1 < 0 || fcntl(f1, F_GETFD) < 0)
+            FAIL("the out-fence: fd %d (%s)", f1, strerror(errno));
+        else if ((st = fence_wait(f1, 1000)) != 1)
+            FAIL("the out-fence not signaled (%d)", st);
+        else if ((e = commit(fd, crtcs[0], plane, fbp, inp, outp, fb[1].fb_id, f1, &f2)))
+            FAIL("atomic commit with an in-fence: %s", strerror(e));
+        else if (f2 < 0 || f2 == f1 || (st = fence_wait(f2, 1000)) != 1)
+            FAIL("the second out-fence: fd %d, status %d", f2, f2 >= 0 ? fence_wait(f2, 0) : 0);
+        else
+            printf("kms: fences: an out-fence (fd %d) signaled, given back as an in-fence, out-fence %d signaled\n",
+                   f1, f2);
+        if (f1 >= 0)
+            close(f1);
+        if (f2 >= 0)
+            close(f2);
+    }
+
     const char *hold = getenv("KMS_HOLD");
     sleep(hold ? (unsigned)atoi(hold) : 8);
 

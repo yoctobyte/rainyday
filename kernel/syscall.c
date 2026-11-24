@@ -167,7 +167,7 @@ int fd_install_in(struct proc *p, struct file *f, int cloexec)
     if (!p->fdt)
         return -EBADF;
     for (int fd = 0; fd < limit; fd++)
-        if (!p->fdt->files[fd]) {
+        if (!p->fdt->files[fd] && !p->fdt->reserved[fd]) {
             p->fdt->files[fd] = f;
             p->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
             return fd;
@@ -179,7 +179,7 @@ int fd_install(struct file *f, int lowest, int cloexec)
 {
     int limit = fd_limit();
     for (int fd = lowest; fd < limit; fd++)
-        if (!current->fdt->files[fd]) {
+        if (!current->fdt->files[fd] && !current->fdt->reserved[fd]) {
             current->fdt->files[fd] = f;
             current->fdt->cloexec[fd] = (uint8_t)(cloexec != 0);
             return fd;
@@ -1203,6 +1203,8 @@ static long sys_dup2(long oldfd, long newfd)
         return -EBADF;
     if (oldfd == newfd)
         return newfd;
+    if (current->fdt->reserved[newfd])
+        return -EBUSY;                  /* (Linux's: a number promised, not yet filled) */
     if (current->fdt->files[newfd])
         file_close(current->fdt->files[newfd]);
     current->fdt->files[newfd] = file_dup(f);

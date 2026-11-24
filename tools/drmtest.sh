@@ -65,6 +65,8 @@ need '^kms: /dev/dri/card0: driver bochs-drm'
 need '^kms: shown [0-9]*x[0-9]*$'
 need '^kms: flipped'
 need '^kms: prime: buffer 0 exported'
+need '^kms: fences: an out-fence'
+need '^drmhost: buffer [0-9]*: its last descriptor closed, its export dropped'
 need '^kms: ok$'
 # the flip's event comes through the server's wakeup (DRM's selwakeup), not its once-a-second look
 ms=$(grep -ao '^kms: flipped (event: frame [0-9]*, after [0-9]* ms' "$c" | grep -o '[0-9]* ms' | grep -o '[0-9]*')

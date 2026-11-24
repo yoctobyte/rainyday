@@ -12,7 +12,14 @@
 
    Files the kernel side makes for itself (dma-buf and sync_file fds:
    falloc, finstall) get numbers in a table of their own; the bridge
-   turns them into the client's descriptors. select and poll wakeups
+   turns them into the client's descriptors. Except inside a client's
+   ioctl, where a descriptor is the client's, as in Linux's kernel: a
+   number given out (get_unused_fd_flags: the driver may write it into
+   the client's memory at once) is one the client's kernel keeps free
+   for the file; fd_install fills it as the ioctl ends (the bridge's
+   hooks turn the file into the kernel's kind: a sync_file into a fence
+   of the kernel's); a number looked up (an in-fence's) is the client's
+   descriptor, taken over and made a file here. select and poll wakeups
    (selwakeup) call the bridge's hook, which polls its files again. No
    kqueue (knotes), no vnodes (a cdev's file has a stand-in naming the
    device, bsd_dev_open's). */
@@ -265,6 +272,24 @@ int _fdrop(struct file *fp, struct thread *td)
 #define NFD 256
 static struct file *fds[NFD];
 
+/* a client's ioctl: the numbers of its given out, not yet filled */
+#define NPEND 8
+struct bsd_call {
+    void *uctx;
+    int n;
+    struct { int fd; struct file *fp; } pend[NPEND];
+};
+static struct bsd_fdhooks fdhooks;
+
+void bsd_set_fdhooks(const struct bsd_fdhooks *h) { fdhooks = *h; }
+
+/* the call this thread serves, with the hooks to reach the client (0:
+   descriptors are the table's here); while a hook runs, none */
+static struct bsd_call *call_of(void)
+{
+    return fdhooks.reserve ? bsd_tdx(curthread)->call : NULL;
+}
+
 int _falloc_noinstall(struct thread *td, struct file **resultfp, u_int n)
 {
     (void)td;
@@ -278,7 +303,23 @@ int _falloc_noinstall(struct thread *td, struct file **resultfp, u_int n)
 
 int finstall(struct thread *td, struct file *fp, int *resultfd, int flags, struct filecaps *fcaps)
 {
-    (void)td; (void)flags; (void)fcaps;
+    (void)td; (void)fcaps;
+    struct bsd_call *c = call_of();
+    if (c) {
+        if (c->n == NPEND)
+            return EMFILE;
+        struct bsd_tdx *x = bsd_tdx(curthread);
+        x->call = NULL;
+        int n = fdhooks.reserve(c->uctx, (flags & O_CLOEXEC) != 0);
+        x->call = c;
+        if (n < 0)
+            return EMFILE;
+        fhold(fp);
+        c->pend[c->n].fd = n;
+        c->pend[c->n++].fp = fp;
+        *resultfd = n;
+        return 0;
+    }
     dev_lock();
     for (int i = 0; i < NFD; i++)
         if (!fds[i]) {
@@ -314,6 +355,23 @@ int falloc_caps(struct thread *td, struct file **resultfp, int *resultfd, int fl
 
 static int fd_get(int fd, struct file **fpp)
 {
+    struct bsd_call *c = call_of();
+    if (c) {
+        for (int i = 0; i < c->n; i++)
+            if (c->pend[i].fd == fd) {
+                fhold(c->pend[i].fp);
+                *fpp = c->pend[i].fp;
+                return 0;
+            }
+        struct bsd_tdx *x = bsd_tdx(curthread);
+        x->call = NULL;
+        struct file *fp = fd >= 0 ? fdhooks.take(c->uctx, fd) : NULL;
+        x->call = c;
+        if (!fp)
+            return EBADF;
+        *fpp = fp;
+        return 0;
+    }
     if (fd < 0 || fd >= NFD)
         return EBADF;
     dev_lock();
@@ -341,6 +399,20 @@ int fget_unlocked(struct thread *td, int fd, const cap_rights_t *needrightsp, st
 
 void fdclose(struct thread *td, struct file *fp, int idx)
 {
+    struct bsd_call *c = call_of();
+    if (c) {                            /* (put_unused_fd: a number given back) */
+        for (int i = 0; i < c->n; i++)
+            if (c->pend[i].fd == idx && c->pend[i].fp == fp) {
+                c->pend[i] = c->pend[--c->n];
+                struct bsd_tdx *x = bsd_tdx(td);
+                x->call = NULL;
+                fdhooks.unreserve(c->uctx, idx);
+                x->call = c;
+                fdrop(fp, td);
+                return;
+            }
+        return;
+    }
     dev_lock();
     int mine = idx >= 0 && idx < NFD && fds[idx] == fp;
     if (mine)
@@ -524,10 +596,20 @@ int bsd_file_ioctl(struct file *fp, unsigned long cmd, void *data, int (*ua)(voi
                    void *uctx)
 {
     struct thread *td = curthread;
+    struct bsd_call call = { .uctx = uctx };
     set_uaccess(ua, uctx);
+    bsd_tdx(td)->call = &call;
     td->td_fpop = fp;
     int e = fo_ioctl(fp, cmd, data, fp->f_cred, td);
     td->td_fpop = NULL;
+    bsd_tdx(td)->call = NULL;
+    /* the numbers given out: filled (fd_install made the file LinuxKPI's),
+       or not (the bridge frees them) */
+    for (int i = 0; i < call.n; i++) {
+        if (fdhooks.fill)
+            fdhooks.fill(uctx, call.pend[i].fd, call.pend[i].fp->f_ops != &badops ? call.pend[i].fp : NULL);
+        fdrop(call.pend[i].fp, td);
+    }
     set_uaccess(NULL, NULL);
     return e;
 }

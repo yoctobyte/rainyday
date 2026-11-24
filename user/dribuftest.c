@@ -5,6 +5,9 @@
      its size) and a fence (unsignaled, then signaled by the server; poll,
      SYNC_IOC_FILE_INFO, SYNC_IOC_MERGE);
    - takes the buffer back by the client's fd (DRIHOST_BUFID: its own);
+   - is told when a buffer's last descriptor closes (DRIHOST_BUFGONE);
+   - reserves numbers in the client and fills one with a fence, frees one,
+     leaves one (free again once the call is answered);
    - pins a client's range as a userptr file (both see the same pages,
      also after the client forks; read-only unless asked).
    And refused: giving the client the server's other files, taking the
@@ -37,6 +40,9 @@ struct arg { int64_t a, b; };
 #define USERPTR CMD(0x43)               /* a: an address (2 pages) */
 #define LOOK    CMD(0x44)               /* result: the userptr's page 0 byte 0, page 0 byte 100 */
 #define FENCE2  CMD(0x45)               /* a: a second fence, never signaled */
+#define BUF2    CMD(0x47)               /* a: a second buffer (the server's own fd closed); result: its id */
+#define GONE    CMD(0x48)               /* result: the id DRIHOST_BUFGONE last named */
+#define RESERVE CMD(0x46)               /* a: a number filled with a fence; b: one freed; result: one left */
 
 static int reply(int h, uint64_t id, long result, const void *data, uint32_t size)
 {
@@ -72,6 +78,7 @@ static int serve(int ready)
     struct drihost_userptr early = { 1, 0x10000, 4096, 0, 0 };
     CHECK(ioctl(h, DRIHOST_USERPTR, &early) == -1 && errno == ENOENT, "a userptr outside a call");
     char *up = 0;
+    long gone = 0;
     if (write(ready, "R", 1) != 1)
         return 1;
     char buf[1024];
@@ -83,6 +90,10 @@ static int serve(int ready)
         memcpy(&q, buf, sizeof q);
         if (q.op == DRIHOST_RELEASE)
             break;
+        if (q.op == DRIHOST_BUFGONE) {
+            gone = (long)q.offset;      /* (no reply) */
+            continue;
+        }
         if (q.op != DRIHOST_IOCTL) {
             reply(h, q.id, q.op == DRIHOST_OPEN ? 0 : -EINVAL, 0, 0);
             continue;
@@ -121,6 +132,30 @@ static int serve(int ready)
             close(rfd);
         } else if (q.cmd == LOOK) {
             r = up && up != MAP_FAILED ? (long)up[0] << 8 | up[100] : -1;
+        } else if (q.cmd == BUF2) {
+            struct drihost_dmabuf d2 = { DRIHOST_MAP_FILE, mfd, 4096, 4096 };
+            int b2 = ioctl(h, DRIHOST_DMABUF, &d2);
+            struct drihost_fd g = { q.id, b2, 0 };
+            r = ioctl(h, DRIHOST_BUFID, b2);
+            a.a = ioctl(h, DRIHOST_GIVEFD, &g);
+            close(b2);
+        } else if (q.cmd == GONE) {
+            r = gone;
+        } else if (q.cmd == RESERVE) {
+            struct drihost_fd rv = { q.id, -1, DRIHOST_FD_CLOEXEC };
+            int n1 = ioctl(h, DRIHOST_RESERVEFD, &rv), n2 = ioctl(h, DRIHOST_RESERVEFD, &rv);
+            int n3 = ioctl(h, DRIHOST_RESERVEFD, &rv);
+            CHECK(n1 >= 0 && n2 >= 0 && n3 >= 0 && n1 != n2 && n2 != n3 && n1 != n3, "reserved %d %d %d", n1, n2, n3);
+            int f3 = ioctl(h, DRIHOST_FENCE, 0);
+            struct drihost_installfd in = { q.id, f3, n1, { 0, 0 } }, no = { q.id, -1, n2, { 0, 0 } };
+            struct drihost_installfd bad = { q.id, f3, 999, { 0, 0 } }, mine = { q.id, mfd, n3, { 0, 0 } };
+            CHECK(ioctl(h, DRIHOST_INSTALLFD, &bad) == -1 && errno == EBADF, "a number not reserved filled");
+            CHECK(ioctl(h, DRIHOST_INSTALLFD, &mine) == -1 && errno == EINVAL, "the server's memfd installed");
+            CHECK(ioctl(h, DRIHOST_INSTALLFD, &in) == 0 && ioctl(h, DRIHOST_INSTALLFD, &no) == 0, "install: %s",
+                  strerror(errno));
+            CHECK(ioctl(h, DRIHOST_INSTALLFD, &in) == -1 && errno == EBADF, "a number filled twice");
+            close(f3);
+            a.a = n1, a.b = n2, r = n3;
         } else if (q.cmd == FENCE2) {
             int f2 = ioctl(h, DRIHOST_FENCE, 0);
             struct drihost_fd g = { q.id, f2, 0 };
@@ -196,6 +231,22 @@ int main(void)
     waitpid(k, &st, 0);
     u[100] = 'P';
     CHECK(ioctl(fd, LOOK, &a) == ('U' << 8 | 'P'), "the userptr after a write and a fork (%x)", (unsigned)ioctl(fd, LOOK, &a));
+
+    long id2 = ioctl(fd, BUF2, &a);
+    CHECK(id2 > 0 && a.a >= 0 && ioctl(fd, GONE, &a) == 0, "a second buffer, still open (%ld)", id2);
+    close((int)a.a);
+    CHECK(ioctl(fd, GONE, &a) == id2, "the server told its buffer's last descriptor closed");
+
+    long left = ioctl(fd, RESERVE, &a);
+    pf.fd = (int)a.a;
+    pf.revents = 0;
+    CHECK(left >= 0 && fcntl((int)a.a, F_GETFD) == FD_CLOEXEC && poll(&pf, 1, 0) == 0,
+          "a reserved number filled with a fence");
+    CHECK(fcntl((int)a.b, F_GETFD) == -1 && fcntl((int)left, F_GETFD) == -1, "numbers freed, or left unfilled");
+    int lo = dup(0);
+    CHECK(lo == (int)(a.b < left ? a.b : left), "the lowest free number again (%d)", lo);
+    close(lo);
+    close((int)a.a);
 
     CHECK(ioctl(fd, FENCE2, &a) == 0 && a.a >= 0, "a second fence");
     struct sync_merge_data md;

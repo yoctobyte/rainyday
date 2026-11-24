@@ -44,6 +44,7 @@
 #define NHOST     64                    /* cardN: N below this */
 #define MAXIOC    16383                 /* an ioctl's argument: IOC_SIZE's most */
 #define MAXREAD   65536                 /* a read's most (DRM's events are small) */
+#define MAXRES    8                     /* numbers one ioctl may have promised at once */
 #define MAXACCESS (64u << 20)           /* one DRIHOST_ACCESS's most */
 
 #define Q_QUEUED  0                     /* not yet read by the server */
@@ -66,6 +67,10 @@ struct dri_req {
     uint64_t mappa;                     /* mmap of a gated device: the address */
     int mapwc;                          /* its WC alias (only a prefetchable BAR has one) */
     struct drihost_map map;
+    struct fdtable *rfdt;               /* DRIHOST_RESERVEFD's: the caller's table (held) */
+    int nres;
+    int res[MAXRES];                    /* the numbers promised, not yet filled */
+    uint8_t rcloexec[MAXRES];
 };
 
 struct dri_client {
@@ -97,8 +102,22 @@ static void host_put(struct dri_host *h)
         kfree(h);
 }
 
+/* numbers promised and never filled: free again (the request answered:
+   no more come) */
+static void unreserve_all(struct dri_req *q)
+{
+    for (int i = 0; i < q->nres; i++)
+        q->rfdt->reserved[q->res[i]] = 0;
+    q->nres = 0;
+    if (q->rfdt) {
+        fdt_put(q->rfdt);
+        q->rfdt = 0;
+    }
+}
+
 static void req_free(struct dri_req *q)
 {
+    unreserve_all(q);
     if (q->mm)
         mm_drop(q->mm);
     if (q->mapf)
@@ -404,6 +423,22 @@ void drihost_close(struct file *f)
     host_put(h);
 }
 
+/* one of the server's buffers gone (its last descriptor closed): told,
+   not waited for (dev/dribuf.c) */
+void dri_buf_gone(const void *owner, uint64_t id)
+{
+    struct dri_host *h = (struct dri_host *)owner;
+    if (h->dead)
+        return;
+    struct dri_req *q = kzalloc(sizeof *q);
+    if (!q)
+        return;                         /* (the server keeps what it would have dropped) */
+    q->r.op = DRIHOST_BUFGONE;
+    q->r.offset = id;
+    q->nowait = 1;
+    enqueue(h, q);
+}
+
 int drihost_poll(struct file *f)
 {
     struct dri_host *h = f->priv;
@@ -521,6 +556,7 @@ long drihost_write(struct file *f, const void *buf, uint64_t n)
         r = -EINVAL;
     q->result = r;
     q->state = Q_DONE;
+    unreserve_all(q);
     q->caller = 0;                      /* (its memory: out of reach from here on) */
     if (q->mm) {
         mm_drop(q->mm);
@@ -584,6 +620,73 @@ static long take_fd(struct dri_host *h, unsigned long arg)
     if (fd < 0)
         file_put(f);
     return fd;
+}
+
+/* Linux's get_unused_fd_flags, then fd_install (or put_unused_fd), from
+   the server: the driver writes a fence's number into the client's
+   arguments (an atomic commit's OUT_FENCE_PTR) before the fence is made.
+   The number is the client's lowest free one, kept from everything else
+   (open, dup2: EBUSY) until filled or freed, at the latest when the
+   request is answered. */
+static long reserve_fd(struct dri_host *h, unsigned long arg)
+{
+    struct drihost_fd a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.flags & ~(uint32_t)DRIHOST_FD_CLOEXEC)
+        return -EINVAL;
+    struct dri_req *q = open_ioctl(h, a.id);
+    if (!q)
+        return -ENOENT;
+    struct fdtable *t = q->caller->fdt;
+    if (!t || (q->rfdt && q->rfdt != t))
+        return -EBADF;
+    if (q->nres == MAXRES)
+        return -EMFILE;
+    uint64_t n = q->caller->rlim[7].cur;
+    int limit = n < NFILE ? (int)n : NFILE;
+    for (int fd = 0; fd < limit; fd++)
+        if (!t->files[fd] && !t->reserved[fd]) {
+            t->reserved[fd] = 1;
+            if (!q->rfdt) {
+                q->rfdt = t;
+                t->refs++;
+            }
+            q->rcloexec[q->nres] = (a.flags & DRIHOST_FD_CLOEXEC) != 0;
+            q->res[q->nres++] = fd;
+            return fd;
+        }
+    return -EMFILE;
+}
+
+static long install_fd(struct dri_host *h, unsigned long arg)
+{
+    struct drihost_installfd a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.pad[0] | a.pad[1])
+        return -EINVAL;
+    struct dri_req *q = open_ioctl(h, a.id);
+    if (!q)
+        return -ENOENT;
+    int i = 0;
+    while (i < q->nres && q->res[i] != a.target)
+        i++;
+    if (i == q->nres)
+        return -EBADF;                  /* (not one it promised this call) */
+    struct file *f = 0;
+    if (a.fd >= 0 && !passable(f = fd_get(a.fd)))
+        return -EINVAL;
+    struct fdtable *t = q->rfdt;
+    t->reserved[a.target] = 0;
+    if (f) {
+        f->refs++;
+        t->files[a.target] = f;
+        t->cloexec[a.target] = q->rcloexec[i];
+    }
+    q->res[i] = q->res[--q->nres];
+    q->rcloexec[i] = q->rcloexec[q->nres];
+    return 0;
 }
 
 static long userptr(struct dri_host *h, unsigned long arg)
@@ -728,7 +831,7 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         struct drihost_dmabuf d;
         if (copy_from_user(&d, arg, sizeof d))
             return -EFAULT;
-        return dribuf_dmabuf_new(&d, 1);
+        return dribuf_dmabuf_new(h, &d, 1);
     }
     case DRIHOST_BUFID: {
         struct file *b = fd_get((long)arg);
@@ -738,6 +841,10 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         return give_fd(h, arg);
     case DRIHOST_TAKEFD:
         return take_fd(h, arg);
+    case DRIHOST_RESERVEFD:
+        return reserve_fd(h, arg);
+    case DRIHOST_INSTALLFD:
+        return install_fd(h, arg);
     case DRIHOST_USERPTR:
         return userptr(h, arg);
     case DRIHOST_READY: {

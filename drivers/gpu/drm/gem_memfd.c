@@ -175,31 +175,53 @@ int rainyday_gem_vmap(struct drm_file *file, struct drm_device *dev, unsigned lo
    export: the object behind a handle, held (*objp, for import's later),
    and its memory: its memfd (*memfd, >= 0), or its vmap (*va: VRAM
    through the BAR, mapped here); 0, or -errno */
-int rainyday_gem_export(struct drm_file *file, u32 handle, void **objp, int *memfd, void **va, size_t *len)
+/* an export (PRIME, drmhost's way): the object (the lookup's reference)
+   and, for a driver's own object, its mapping here */
+struct rd_export {
+    struct drm_gem_object *obj;
+    struct iosys_map map;
+};
+
+int rainyday_gem_export(struct drm_file *file, u32 handle, void **xp, int *memfd, void **va, size_t *len)
 {
     struct drm_gem_object *obj = drm_gem_object_lookup(file, handle);
-    if (!obj)
-        return -ENOENT;
+    struct rd_export *x = obj ? kzalloc(sizeof *x, GFP_KERNEL) : NULL;
+    if (!x) {
+        if (obj)
+            drm_gem_object_put(obj);
+        return obj ? -ENOMEM : -ENOENT;
+    }
+    x->obj = obj;
     *len = obj->size;
     *memfd = -1;
     *va = NULL;
     if (obj->funcs == &rd_funcs)
         *memfd = to_rd(obj)->fd;
     else {
-        struct iosys_map map;
-        int ret = drm_gem_vmap_unlocked(obj, &map);
+        int ret = drm_gem_vmap_unlocked(obj, &x->map);
         if (ret) {
             drm_gem_object_put(obj);
+            kfree(x);
             return ret;
         }
-        *va = map.is_iomem ? (void *)map.vaddr_iomem : map.vaddr;
+        *va = x->map.is_iomem ? (void *)x->map.vaddr_iomem : x->map.vaddr;
     }
-    *objp = obj;                        /* (the lookup's reference: the caller's now) */
+    *xp = x;
     return 0;
 }
 
-/* import: a handle in this file for an object export gave */
-int rainyday_gem_import(struct drm_file *file, void *obj, u32 *handle)
+/* the export's last descriptor closed: its mapping and reference dropped */
+void rainyday_gem_unexport(void *xp)
 {
-    return drm_gem_handle_create(file, obj, handle);
+    struct rd_export *x = xp;
+    if (!iosys_map_is_null(&x->map))
+        drm_gem_vunmap_unlocked(x->obj, &x->map);
+    drm_gem_object_put(x->obj);
+    kfree(x);
+}
+
+/* import: a handle in this file for an object export gave */
+int rainyday_gem_import(struct drm_file *file, void *xp, u32 *handle)
+{
+    return drm_gem_handle_create(file, ((struct rd_export *)xp)->obj, handle);
 }

@@ -26,9 +26,12 @@
    GPU_VERBOSE); DRM_CARD: N (0); DRM_NOCONSOLE: the kernel's console
    not on the driver's fbdev buffer.
 
-   PRIME (dma-buf fds between clients): answered here, below. Not yet:
-   fences as fds (sync_file, syncobj export, atomic's out-fences), foreign
-   dma-bufs imported, userptr. */
+   PRIME (dma-buf fds between clients): answered here, below. Fences as
+   fds: the driver's own way, as in Linux's kernel (kern/file.c's hooks,
+   below): a number it gives out is the client's, reserved; a sync_file
+   it installs there becomes a fence of the kernel's, signaled when the
+   driver's is; a client's fence it looks up becomes one here that stands
+   for it. Not yet: foreign dma-bufs imported, userptr. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -44,6 +47,7 @@
 #include <time.h>
 #include <execinfo.h>
 #include <rainyday/drihost.h>
+#include <linux/sync_file.h>
 #include <drm/drm.h>
 #include "hc.h"
 
@@ -63,7 +67,20 @@ void bsd_console_show(void);
 void bsd_set_selhook(void (*fn)(void));
 int bsd_file_export(void *fp, unsigned handle, void **objp, int *memfd, void **va, size_t *len);
 int bsd_file_import(void *fp, void *obj, unsigned *handle);
+void bsd_export_drop(void *x);
 void *bsd_console_va(void);
+void *bsd_fd_take(int fd);
+void *bsd_file_fence(void *fp);
+int bsd_fence_notify(void *fence, void (*fn)(void *arg, int status), void *arg);
+int bsd_fence_stand_in(int *fd, void **fence);
+void bsd_fence_signal(void *fence, int status);
+struct bsd_fdhooks {                    /* (kern/kern.h's) */
+    int (*reserve)(void *uctx, int cloexec);
+    void (*fill)(void *uctx, int n, void *fp);
+    void (*unreserve)(void *uctx, int n);
+    void *(*take)(void *uctx, int n);
+};
+void bsd_set_fdhooks(const struct bsd_fdhooks *h);
 
 #define B_FREAD 0x0001                  /* FreeBSD's open flags */
 #define B_FWRITE 0x0002
@@ -277,13 +294,13 @@ static void do_release(struct drihost_req *q)
    or its VRAM through the gate) and gives it to the client; import asks
    the kernel which of this server's buffers a client's fd is, and makes a
    handle for that object in the importer's file. The kernel side's own
-   dma-bufs are not used. Each export keeps its object and its dma-buf
-   here while the server runs (not yet freed when the last fd closes). */
+   dma-bufs are not used. Each export keeps its object (and its mapping
+   here) until the kernel says the dma-buf's last descriptor closed
+   (DRIHOST_BUFGONE). */
 struct export {
     struct export *next;
     unsigned long long id;              /* the kernel's (DRIHOST_BUFID) */
-    void *obj;
-    int sfd;                            /* the server's fd of it (keeps the id the same) */
+    void *obj;                          /* the export (drm/gem_memfd.c's) */
 };
 static struct export *exports;
 static pthread_mutex_t xlock = PTHREAD_MUTEX_INITIALIZER;
@@ -309,6 +326,7 @@ static void do_export(struct client *c, struct drihost_req *q, const void *in)
         long long off;
         int fd;
         if (hc_dev_where(va, len, &fd, &off) < 0) {
+            bsd_export_drop(obj);
             reply(q->id, -EINVAL, 0, 0);    /* (memory the gate does not hold: not shareable) */
             return;
         }
@@ -318,24 +336,28 @@ static void do_export(struct client *c, struct drihost_req *q, const void *in)
     }
     int sfd = ioctl(host, DRIHOST_DMABUF, &d);
     if (sfd < 0) {
-        reply(q->id, -errno, 0, 0);
+        e = errno;
+        bsd_export_drop(obj);
+        reply(q->id, -e, 0, 0);
         return;
     }
     long id = ioctl(host, DRIHOST_BUFID, sfd);
     struct export *x = calloc(1, sizeof *x);
     if (id < 0 || !x) {
-        close(sfd);
+        close(sfd);                     /* (DRIHOST_BUFGONE comes for an id not kept: ignored) */
+        bsd_export_drop(obj);
         free(x);
         reply(q->id, -EIO, 0, 0);
         return;
     }
-    x->id = (unsigned long long)id, x->obj = obj, x->sfd = sfd;
+    x->id = (unsigned long long)id, x->obj = obj;
     pthread_mutex_lock(&xlock);
     x->next = exports;
     exports = x;
     pthread_mutex_unlock(&xlock);
     struct drihost_fd g = { .id = q->id, .fd = sfd, .flags = (a.flags & DRM_CLOEXEC) ? DRIHOST_FD_CLOEXEC : 0 };
     int cfd = ioctl(host, DRIHOST_GIVEFD, &g);
+    close(sfd);                         /* (the client's now; or nobody's: DRIHOST_BUFGONE comes) */
     if (cfd < 0) {
         reply(q->id, -errno, 0, 0);
         return;
@@ -377,6 +399,26 @@ static void do_import(struct client *c, struct drihost_req *q, const void *in)
     }
     a.handle = h;
     reply(q->id, 0, &a, sizeof a);
+}
+
+/* a dma-buf's last descriptor closed: its export dropped */
+static void do_bufgone(struct drihost_req *q)
+{
+    struct export *x = NULL;
+    pthread_mutex_lock(&xlock);
+    for (struct export **pp = &exports; *pp; pp = &(*pp)->next)
+        if ((*pp)->id == q->offset) {
+            x = *pp;
+            *pp = x->next;
+            break;
+        }
+    pthread_mutex_unlock(&xlock);
+    if (!x)
+        return;
+    if (verbose)
+        fprintf(stderr, "drmhost: buffer %llu: its last descriptor closed, its export dropped\n", x->id);
+    bsd_export_drop(x->obj);
+    free(x);
 }
 
 static void do_ioctl(struct client *c, struct drihost_req *q, const void *in)
@@ -463,6 +505,8 @@ static void *serve(void *arg)
         do_open(q);
     else if (q->op == DRIHOST_RELEASE)
         do_release(q);
+    else if (q->op == DRIHOST_BUFGONE)
+        do_bufgone(q);
     else {
         struct client *c = client_get(q->client);
         if (!c)
@@ -528,6 +572,103 @@ static void *poller(void *arg)
     }
     return 0;
 }
+
+/* ---- descriptors in a client's ioctl (kern/file.c's hooks; ctx: the
+   request's id) ---- */
+
+static int fd_reserve(void *ctx, int cloexec)
+{
+    struct drihost_fd r = { .id = *(uint64_t *)ctx, .fd = -1, .flags = cloexec ? DRIHOST_FD_CLOEXEC : 0 };
+    int n = ioctl(host, DRIHOST_RESERVEFD, &r);
+    return n < 0 ? -errno : n;
+}
+
+static void fd_unreserve(void *ctx, int n)
+{
+    struct drihost_installfd i = { .id = *(uint64_t *)ctx, .fd = -1, .target = n };
+    ioctl(host, DRIHOST_INSTALLFD, &i);
+}
+
+/* the driver's fence done: the kernel's, the client's, signaled */
+static void fence_done(void *arg, int status)
+{
+    int sfd = (int)(intptr_t)arg;
+    struct drihost_signal s = { .fd = sfd, .status = status < 0 ? -lx_errno(-status) : 0 };
+    if (ioctl(host, DRIHOST_SIGNAL, &s) < 0)
+        printf("drmhost: signal a fence: %s\n", strerror(errno));
+    close(sfd);
+}
+
+static void fd_fill(void *ctx, int n, void *fp)
+{
+    void *fence = fp ? bsd_file_fence(fp) : NULL;
+    int sfd = fence ? ioctl(host, DRIHOST_FENCE, 0) : -1;
+    struct drihost_installfd i = { .id = *(uint64_t *)ctx, .fd = sfd, .target = n };
+    if (ioctl(host, DRIHOST_INSTALLFD, &i) < 0 || (fence && sfd < 0))
+        printf("drmhost: the client's descriptor %d not filled: %s\n", n, strerror(errno));
+    else if (fp && !fence)
+        printf("drmhost: the client's descriptor %d: not a fence (not passed yet)\n", n);
+    if (fence && sfd >= 0)
+        bsd_fence_notify(fence, fence_done, (void *)(intptr_t)sfd);
+    else if (fence)
+        bsd_fence_notify(fence, fence_done, (void *)(intptr_t)-1);
+}
+
+/* a client's fence, waited for: the stand-in signaled with it */
+struct waiter {
+    int sfd;
+    void *fence;
+};
+
+static int fence_info(int fd)
+{
+    struct sync_file_info in;
+    memset(&in, 0, sizeof in);
+    return ioctl(fd, SYNC_IOC_FILE_INFO, &in) < 0 ? -9999 : in.status;
+}
+
+static void *wait_fence(void *arg)
+{
+    struct waiter *w = arg;
+    struct pollfd p = { .fd = w->sfd, .events = POLLIN };
+    while (poll(&p, 1, -1) < 0 && errno == EINTR)
+        ;
+    int st = fence_info(w->sfd);
+    bsd_fence_signal(w->fence, st == 1 ? 0 : -5);      /* (EIO: the driver's side's errno, the same) */
+    close(w->sfd);
+    free(w);
+    return 0;
+}
+
+static void *fd_take(void *ctx, int n)
+{
+    struct drihost_fd t = { .id = *(uint64_t *)ctx, .fd = n };
+    int sfd = ioctl(host, DRIHOST_TAKEFD, &t);
+    if (sfd < 0)
+        return NULL;
+    int st = fence_info(sfd);           /* (a fence: a dma-buf comes by PRIME, answered here) */
+    int kfd;
+    void *fence;
+    struct waiter *w = malloc(sizeof *w);
+    if (st == -9999 || !w || bsd_fence_stand_in(&kfd, &fence)) {
+        close(sfd);
+        free(w);
+        return NULL;
+    }
+    void *fp = bsd_fd_take(kfd);
+    w->sfd = sfd, w->fence = fence;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 128 << 10);
+    pthread_t th;
+    if (st != 0 || pthread_create(&th, &at, wait_fence, w))
+        wait_fence(w);                  /* (signaled already; or no thread: waited for here) */
+    pthread_attr_destroy(&at);
+    return fp;
+}
+
+static const struct bsd_fdhooks fdhooks = { fd_reserve, fd_fill, fd_unreserve, fd_take };
 
 static void names(void *arg, const char *name)
 {
@@ -625,6 +766,7 @@ int main(void)
     pthread_attr_setstacksize(&at, 256 << 10);
     pthread_t t;
     bsd_set_selhook(selhook);
+    bsd_set_fdhooks(&fdhooks);
     pthread_create(&t, &at, poller, NULL);
     size_t bufsz = sizeof(struct drihost_req) + 65536;
     for (;;) {

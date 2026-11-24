@@ -104,14 +104,20 @@ hook); PRIME export and import answered with the objects themselves (the
 kernel's dma-bufs of their memory); the driver's fbdev buffer handed to
 the kernel for its text console (DRIHOST_CONSOLE: the console the gate
 took comes back on the card, and DRM returns to it when the last client
-closes). user/kmstest is an ordinary client; `tools/drmtest.sh KERNEL
+closes); descriptors in a client's ioctl are the client's, as in Linux's
+kernel (kern/file.c's hooks: a number the driver gives out is reserved
+in the client, DRIHOST_RESERVEFD, and filled as the ioctl ends; a
+sync_file becomes a kernel fence signaled with the driver's; a client's
+fence looked up becomes a stand-in here); an export is dropped when its
+dma-buf's last descriptor closes (DRIHOST_BUFGONE). user/kmstest is an
+ordinary client; `tools/drmtest.sh KERNEL
 BUSYBOX` runs both in QEMU on bochs (in precommit when drmhost is
 built). build/gputest is the same with an in-process client
 (`GPU_REGS=PA` dumps a radeon's CRTCs).
 
-Next (tickets 0064, 0065): fences as fds (sync_file, syncobj, atomic's
-out-fences), foreign dma-bufs, exports freed with their last fd; i915,
-then amdgpu; auto graphics (gpud) with the framebuffer as the fallback.
+Next (tickets 0064, 0065): i915, then amdgpu (with a second device:
+foreign dma-bufs imported, syncobjs passed as fds); auto graphics (gpud)
+with the framebuffer as the fallback.
 
 Files:
 
