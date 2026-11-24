@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/i2c/bus.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/i2c/bus.c
+@@ -165,7 +165,7 @@
+ 	for (i = 0; info[i].dev.addr; i++) {
+ 		u8 orig_udelay = 0;
+ 
+-		if ((bus->i2c.algo == &i2c_bit_algo) && (info[i].udelay != 0)) {
++		if (0 && info[i].udelay != 0) { /* (Rainyday: LinuxKPI's bit-banging algorithm is not public: its delay stays) */
+ 			struct i2c_algo_bit_data *algo = bus->i2c.algo_data;
+ 			BUS_DBG(bus, "%dms delay instead of %dms",
+ 				     info[i].udelay, algo->udelay);

@@ -52,5 +52,12 @@ menuentry "Rainyday (network)" {
     module2 \$rainyday_initrd initrd
     boot
 }
+# no display driver: the firmware's screen only (rainyday-gpud leaves the cards alone)
+menuentry "Rainyday (network), safe graphics" {
+    multiboot2 /boot/rainyday.elf \$rainyday_cmdline \$rainyday_extra rainyday.graphics=safe
+    if [ -n "\$rainyday_screen" ]; then set gfxpayload="\$rainyday_screen"; fi
+    module2 \$rainyday_initrd initrd
+    boot
+}
 CFG
 echo "$D: BIOS boot/grub/i386-pc/core.0, UEFI boot/grub/x86_64-efi/core.efi"

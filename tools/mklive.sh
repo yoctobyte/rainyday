@@ -87,26 +87,41 @@ fi
 # off the cards.
 gpudir=${GPUDIR:-$here/../drivers/gpu/build}
 fwsrc=${FIRMWARE:-/lib/firmware}
+# a family's firmware (FIRMWARE/radeon, amdgpu, i915; nvidia for nouveau),
+# subdirectories and links kept (nvidia's chips share files by links),
+# decompressed (the kernel's loader reads them as they are); not what the
+# drivers here never load: NVIDIA's own driver's (nvidia/5xx.*, and GSP
+# images other than 535.113.01, nouveau's) and SoCs' (Tegra)
+fwcopy() {
+  local src=$1 dst=$2 f g rel
+  mkdir -p "$dst"
+  for f in "$src"/*; do
+    g=${f##*/}
+    case $g in [0-9][0-9][0-9].*|tegra*|gk20a|gm20b|gp10b|*-5[0-9][0-9].*) [[ $g == *535.113.01* ]] || continue ;; esac
+    if [[ -L $f ]]; then
+      rel=$(readlink "$f"); rel=${rel%.zst}; rel=${rel%.xz}
+      ln -sfn "$rel" "$dst/${g%.zst}"; continue
+    fi
+    if [[ -d $f ]]; then fwcopy "$f" "$dst/$g"; continue; fi
+    case $g in
+      *.zst) zstd -q -d -c < "$f" > "$dst/${g%.zst}" ;;
+      *.xz) xz -d -c < "$f" > "$dst/${g%.xz}" ;;
+      *) cp "$f" "$dst/$g" ;;
+    esac
+  done
+}
 gpus=()
 for b in "$gpudir"/drmhost "$gpudir"/drmhost-*; do
   [[ -x $b && -f $b ]] || continue
   n=${b##*/}; [[ $n == drmhost ]] && n=drmhost-radeon
   gpus+=("$n")
   install -D -m 755 "$b" "$t/usr/libexec/rainyday/$n"
+  strip --strip-debug "$t/usr/libexec/rainyday/$n"   # (its symbols kept: backtraces)
   "$b" --ids 2>/dev/null | grep -E '^[0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{4} [0-9a-f]{6} [0-9a-f]{6} ' |
     awk -v n="$n" '{ $7 = n; print }' >> "$work/gpu-ids"
   fam=${n#drmhost-}
-  [[ -d $fwsrc/$fam ]] || continue
-  mkdir -p "$t/lib/firmware/$fam"
-  for f in "$fwsrc/$fam"/*; do
-    [[ -f $f ]] || continue
-    g=${f##*/}
-    case $g in
-      *.zst) zstd -q -d -c < "$f" > "$t/lib/firmware/$fam/${g%.zst}" ;;
-      *.xz) xz -d -c < "$f" > "$t/lib/firmware/$fam/${g%.xz}" ;;
-      *) cp "$f" "$t/lib/firmware/$fam/$g" ;;
-    esac
-  done
+  case $fam in nouveau) fw=nvidia ;; *) fw=$fam ;; esac
+  [[ -d $fwsrc/$fw ]] && fwcopy "$fwsrc/$fw" "$t/lib/firmware/$fw"
 done
 if ((${#gpus[@]})); then
   install -D -m 644 "$work/gpu-ids" "$t/usr/share/rainyday/gpu/ids"

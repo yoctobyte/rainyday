@@ -1,0 +1,21 @@
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/therm/ic.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/therm/ic.c
+@@ -36,15 +36,12 @@
+ 
+ 	request_module("%s%s", I2C_MODULE_PREFIX, info->type);
+ 
++	/* (Rainyday: no sensor chip drivers here) */
+ 	client = i2c_new_client_device(&bus->i2c, info);
+ 	if (IS_ERR(client))
+ 		return false;
+-
+-	if (!client->dev.driver ||
+-	    to_i2c_driver(client->dev.driver)->detect(client, info)) {
+-		i2c_unregister_device(client);
+-		return false;
+-	}
++	i2c_unregister_device(client);
++	return false;
+ 
+ 	nvkm_debug(&therm->subdev,
+ 		   "Found an %s at address 0x%x (controlled by lm_sensors, "

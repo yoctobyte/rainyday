@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/nouveau/nouveau_ttm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_ttm.c
+@@ -300,7 +300,7 @@
+ 	}
+ 
+ 	ret = ttm_device_init(&drm->ttm.bdev, &nouveau_bo_driver, drm->dev->dev,
+-				  dev->anon_inode->i_mapping,
++				  NULL, /* (Rainyday: as drm-kmod's radeon, no address space) */
+ 				  dev->vma_offset_manager,
+ 				  drm_need_swiotlb(drm->client.mmu.dmabits),
+ 				  drm->client.mmu.dmabits <= 32);

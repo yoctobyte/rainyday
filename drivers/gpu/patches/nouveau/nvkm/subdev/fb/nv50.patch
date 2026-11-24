@@ -1,0 +1,20 @@
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/fb/nv50.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/fb/nv50.c
+@@ -118,7 +118,7 @@
+ 	{}
+ };
+ 
+-static const struct nvkm_enum vm_fault[] = {
++static const struct nvkm_enum nv50_vm_fault[] = {
+ 	{ 0x00000000, "PT_NOT_PRESENT" },
+ 	{ 0x00000001, "PT_TOO_SHORT" },
+ 	{ 0x00000002, "PAGE_NOT_PRESENT" },
+@@ -171,7 +171,7 @@
+ 	inst = ((trap[2] << 16) | trap[1]) << 12;
+ 
+ 	en = nvkm_enum_find(vm_engine, st0);
+-	re = nvkm_enum_find(vm_fault , st1);
++	re = nvkm_enum_find(nv50_vm_fault , st1);
+ 	cl = nvkm_enum_find(vm_client, st2);
+ 	if      (cl && cl->data) sc = nvkm_enum_find(cl->data, st3);
+ 	else if (en && en->data) sc = nvkm_enum_find(en->data, st3);

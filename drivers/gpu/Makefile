@@ -15,7 +15,8 @@ D := $(DRMKMOD)/drivers/gpu/drm
 CORE := drm_atomic.c drm_atomic_helper.c drm_atomic_state_helper.c drm_atomic_uapi.c drm_aperture.c drm_auth.c drm_buddy.c drm_blend.c drm_bridge.c drm_cache.c drm_color_mgmt.c drm_connector.c drm_crtc.c drm_crtc_helper.c drm_damage_helper.c drm_drv.c drm_dumb_buffers.c drm_edid.c drm_eld.c drm_displayid.c drm_encoder.c drm_file.c drm_flip_work.c drm_fourcc.c drm_framebuffer.c drm_gem.c drm_format_helper.c drm_gpuvm.c drm_hdmi_audio_helper.c drm_hdmi_state_helper.c drm_ioctl.c drm_lease.c drm_managed.c drm_mm.c drm_modes.c drm_mode_config.c drm_mode_object.c drm_modeset_lock.c drm_modeset_helper.c drm_os_freebsd.c drm_panel.c drm_pci.c drm_plane.c drm_plane_helper.c drm_print.c drm_prime.c drm_probe_helper.c drm_property.c drm_rect.c drm_self_refresh_helper.c drm_suballoc.c drm_syncobj.c drm_sysctl_freebsd.c drm_sysfs.c drm_vblank.c drm_vblank_work.c drm_vma_manager.c  \
 	drm_fb_helper.c drm_fbdev_client.c drm_client.c drm_client_modeset.c drm_client_event.c drm_client_setup.c \
 	drm_exec.c drm_hdmi_helper.c drm_writeback.c drm_panel_orientation_quirks.c drm_dp_helper.c drm_dp_mst_topology.c \
-	drm_dsc_helper.c drm_scdc_helper.c drm_dp_dual_mode_helper.c drm_hdcp_helper.c drm_mipi_dsi.c
+	drm_dsc_helper.c drm_scdc_helper.c drm_dp_dual_mode_helper.c drm_hdcp_helper.c drm_mipi_dsi.c \
+	drm_panel_backlight_quirks.c sched_main.c sched_entity.c sched_fence.c
 # Linux's own where drm-kmod has a public-domain stub that lacks what the
 # drivers call (the shadow-plane helpers, drm_gem_fb_vmap), with their
 # headers (linux-headers-first)
@@ -38,13 +39,14 @@ DMABUF := dma-buf.c dma-fence-array.c dma-fence-chain.c dma-fence-unwrap.c dma-f
 GEN := $(or $(TMPDIR),/tmp)/rainyday-gpu-arch/gen
 KOBJIF := device_if.c bus_if.c pci_if.c pcib_if.c pci_iov_if.c iicbus_if.c iicbb_if.c backlight_if.c fb_if.c lkpi_iic_if.c
 BSD_KEPT := $(KOBJIF) subr_rman.c subr_pctrie.c subr_sglist.c subr_msgbuf.c subr_hints.c subr_taskqueue.c subr_gtaskqueue.c subr_sbuf.c ck_epoch.c subr_kobj.c subr_bus.c \
-	subr_eventhandler.c kern_sysctl.c subr_firmware.c kern_environment.c subr_prf.c subr_unit.c subr_hash.c subr_uio.c subr_scanf.c asprintf.c pci.c vga_pci.c pcib_support.c iicbus.c iicbb.c iiconf.c backlight.c
+	subr_eventhandler.c kern_sysctl.c subr_firmware.c kern_environment.c subr_prf.c subr_unit.c subr_hash.c subr_uio.c subr_scanf.c asprintf.c pci.c vga_pci.c pcib_support.c iicbus.c iicbb.c iiconf.c backlight.c \
+	kern_sema.c strnstr.c
 # ours: FreeBSD's primitives in a process (kern/), the hypercalls (host/)
 KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machdep.c busdma.c pcib.c
 HOST := hc.c pci.c vfiodev.c
 # ours on DRM's side: the GEM shmem helper on memfds, and what drm-kmod
 # keeps static (drm/)
-OURDRM := gem_memfd.c compat.c bridge.c fence.c ids.c
+OURDRM := gem_memfd.c compat.c bridge.c fence.c ids.c fbdev_ttm.c debugfs.c
 
 vpath %.c kern drm $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
 
@@ -175,27 +177,48 @@ $(foreach d,$(I915D) $(addprefix $(I915D)/,display gem gt gt/uc oa pxp soc),$(ev
 # stub without CONFIG_ACPI: its own, unused, built as with ACPI)
 $(OUT)/km/i915/intel_freebsd.o: KCFLAGS = -DCONFIG_ACPI
 
-# amdgpu (its Makefile's SRCS, each in the first of its .PATH that has it,
-# with display (DC) and DC's floating-point code: DCN cards' display needs
-# it, and a process may use the FPU; not SI and CIK, which radeon drives)
+# amdgpu (its Makefile's SRCS, each in the first of its .PATH that has it),
+# with drm-kmod's options (kconfig-amdgpu): display (DC) and DC's
+# floating-point code (DCN cards' display needs it; a process may use the
+# FPU), SI and CIK too (radeon comes first in rainyday-gpud's table)
 AMDM := $(DRMKMOD)/amd/amdgpu/Makefile
-AMDOPTS := DRM_FBDEV_EMULATION DRM_AMD_DC DRM_AMD_DC_FP
+AMDOPTS := DRM_FBDEV_EMULATION DRM_AMDGPU_CIK DRM_AMDGPU_SI DRM_AMD_DC DRM_AMD_DC_SI DRM_AMD_DC_FP DRM_AMD_ISP DEBUG_FS
 AMDSRC := $(shell ./kmodpaths.sh $(AMDM) src $(AMDOPTS))
 AMDOBJ := $(addprefix $(OUT)/km/amdgpu/,$(notdir $(AMDSRC:.c=.o)))
 AMDINC := $(addprefix -I,$(shell ./kmodpaths.sh $(AMDM) inc $(AMDOPTS)))
 $(foreach s,$(AMDSRC),$(eval $(OUT)/km/amdgpu/$(notdir $(s:.c=.o)): $(s)))
 $(AMDOBJ): $(KMDEPS) kconfig-amdgpu
 	@mkdir -p $(dir $@)
-	MOD=amdgpu KCFLAGS="$(AMDINC) $(KCFLAGS)" nice ./kcc.sh $(filter %.c,$^) $@
+	MOD=amdgpu KCFLAGS="$(AMDINC) -Wno-error=incompatible-pointer-types $(KCFLAGS)" nice ./kcc.sh $(filter %.c,$^) $@
 $(OUT)/amdgpu.a: $(AMDOBJ)
 
 # nouveau: Linux's (drm-kmod has none), as Linux's Kbuild lists it,
 # objects kept in its tree's layout (its file names repeat)
 NVD := $(LINUX)/drivers/gpu/drm/nouveau
 NVSRC := $(shell ./kbuildsrcs.sh $(NVD) X86)
-NVOBJ := $(addprefix $(OUT)/nv/,$(NVSRC:.c=.o))
-NVINC := -I$(NVD)/include -I$(NVD)/include/nvkm -I$(NVD)/nvkm -I$(NVD)
-$(OUT)/nv/%.o: $(NVD)/%.c $(KMDEPS) kconfig-nouveau
+NVOBJ := $(addprefix $(OUT)/nv/,$(NVSRC:.c=.o)) $(OUT)/nv/rd/encoder_slave.o
+$(OUT)/nv/rd/%.o: nouveau/%.c $(KMDEPS) kconfig-nouveau $(NVHDR)
+	@mkdir -p $(dir $@)
+	MOD=nouveau KCFLAGS="$(NVINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+# (its includes: its own, then ours for what LinuxKPI lacks (nouveau/include:
+# empty or minimal, for options not set here), then Linux's i2c encoders')
+# (and nouveau/include/rd-nouveau.h before each file: Linux's constants and
+# no-ops LinuxKPI lacks; where a file needs more, patches/nouveau/NAME.patch,
+# applied to a copy in build/nv-src)
+NVINC := -I$(NVD)/include -I$(NVD)/include/nvkm -I$(NVD)/nvkm -I$(NVD) -Inouveau/include -I$(OUT)/nv-inc -include rd-nouveau.h
+NVHDR := $(wildcard nouveau/include/*.h nouveau/include/*/*.h nouveau/include/*/*/*.h) $(OUT)/nv-inc/drm/i2c/ch7006.h
+NVPATCHED := $(patsubst patches/nouveau/%.patch,%,$(shell find patches/nouveau -name '*.patch' 2>/dev/null))
+$(OUT)/nv-src/%.c: patches/nouveau/%.patch
+	@mkdir -p $(dir $@)
+	cp $(NVD)/$*.c $@
+	patch -s $@ < $<
+$(addprefix $(OUT)/nv/,$(NVPATCHED:=.o)): $(OUT)/nv/%.o: $(OUT)/nv-src/%.c $(KMDEPS) kconfig-nouveau $(NVHDR)
+	@mkdir -p $(dir $@)
+	MOD=nouveau KCFLAGS="-I$(NVD)/$(dir $*) $(NVINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+$(OUT)/nv-inc/drm/i2c/ch7006.h:
+	@mkdir -p $(dir $@)
+	ln -sfn $(LINUX)/include/drm/i2c/ch7006.h $(LINUX)/include/drm/i2c/sil164.h $(dir $@)
+$(OUT)/nv/%.o: $(NVD)/%.c $(KMDEPS) kconfig-nouveau $(NVHDR)
 	@mkdir -p $(dir $@)
 	MOD=nouveau KCFLAGS="$(NVINC) $(KCFLAGS)" nice ./kcc.sh $< $@
 $(OUT)/nouveau.a: $(NVOBJ)

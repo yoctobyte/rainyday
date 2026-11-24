@@ -1,0 +1,30 @@
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -841,8 +841,7 @@
+ 
+ 	switch (bridge->device) {
+ 	case 0x1901:
+-		drm->old_pm_cap = pdev->pm_cap;
+-		pdev->pm_cap = 0;
++		/* (Rainyday: no runtime power management here, so nothing to disable) */
+ 		NV_INFO(drm, "Disabling PCI power management to avoid bug\n");
+ 		break;
+ 	}
+@@ -927,8 +926,6 @@
+ 	struct nouveau_drm *drm = pci_get_drvdata(pdev);
+ 
+ 	/* revert our workaround */
+-	if (drm->old_pm_cap)
+-		pdev->pm_cap = drm->old_pm_cap;
+ 	nouveau_drm_device_remove(drm);
+ 	pci_disable_device(pdev);
+ }
+@@ -1187,7 +1184,7 @@
+ 
+ 	rcu_read_lock();
+ 	snprintf(name, sizeof(name), "%s[%d]",
+-		 current->comm, pid_nr(rcu_dereference(fpriv->pid)));
++		 current->comm, fpriv->pid /* (Rainyday: drm-kmod's is the number) */);
+ 	rcu_read_unlock();
+ 
+ 	if (!(cli = kzalloc(sizeof(*cli), GFP_KERNEL))) {

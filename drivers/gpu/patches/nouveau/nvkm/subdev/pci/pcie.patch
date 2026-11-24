@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/pci/pcie.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/pci/pcie.c
+@@ -133,7 +133,7 @@
+ 	}
+ 
+ 	cur_speed = pci->func->pcie.cur_speed(pci);
+-	max_speed = min(nvkm_pcie_speed(pci->pdev->bus->max_bus_speed),
++	max_speed = min(nvkm_pcie_speed(pcie_get_speed_cap(pci->pdev)) /* (Rainyday: LinuxKPI has the device's cap, not the bus's) */,
+ 			pci->func->pcie.max_speed(pci));
+ 
+ 	nvkm_trace(subdev, "current speed: %s\n", nvkm_pcie_speeds[cur_speed]);

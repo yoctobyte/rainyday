@@ -172,6 +172,50 @@ void debugfs_create_bool(const char *name, umode_t mode, struct dentry *parent, 
 {
     (void)name; (void)mode; (void)parent; (void)value;
 }
+struct dentry *debugfs_create_file_size(const char *name, umode_t mode, struct dentry *parent, void *data,
+                                       const struct file_operations *fops, loff_t file_size)
+{
+    (void)file_size;
+    return debugfs_create_file(name, mode, parent, data, fops);
+}
+struct dentry *debugfs_create_blob(const char *name, umode_t mode, struct dentry *parent,
+                                   struct debugfs_blob_wrapper *value)
+{
+    (void)value;
+    return debugfs_create_file(name, mode, parent, NULL, NULL);
+}
+#define DEBUGFS_NUM(fn, t) \
+    void fn(const char *name, umode_t mode, struct dentry *parent, t *value) \
+    { (void)name; (void)mode; (void)parent; (void)value; }
+DEBUGFS_NUM(debugfs_create_u8, uint8_t)
+DEBUGFS_NUM(debugfs_create_u16, uint16_t)
+DEBUGFS_NUM(debugfs_create_u32, uint32_t)
+DEBUGFS_NUM(debugfs_create_u64, uint64_t)
+DEBUGFS_NUM(debugfs_create_x8, uint8_t)
+DEBUGFS_NUM(debugfs_create_x16, uint16_t)
+DEBUGFS_NUM(debugfs_create_x32, uint32_t)
+DEBUGFS_NUM(debugfs_create_x64, uint64_t)
+DEBUGFS_NUM(debugfs_create_ulong, unsigned long)
+DEBUGFS_NUM(debugfs_create_str, char *)
+
+/* FreeBSD's: the machine's cores (amdgpu's Van Gogh asks), the loader's
+   metadata (none: no loader here), a power-off a driver asks for when
+   overheating (orderly_poweroff: said, not done; the machine's owner is
+   the kernel's) */
+int mp_ncores = 1;
+caddr_t preload_kmdp;
+/* request_module's (nouveau asks for i2c sensor chips' modules): no
+   modules here, everything a driver has is linked in */
+int kern_kldload(struct thread *td, const char *file, int *fileid)
+{
+    (void)td; (void)file; (void)fileid;
+    return ENOENT;
+}
+void shutdown_nice(int howto)
+{
+    printf("gpu: the driver asks for a power-off (%#x): not done here\n", howto);
+}
+
 /* i915's gt/intel_gt_debugfs.c, which drm-kmod builds only with debugfs */
 void intel_gt_debugfs_register(void *gt) { (void)gt; }
 void intel_gt_debugfs_register_files(struct dentry *root, const void *files, unsigned long count, void *data)

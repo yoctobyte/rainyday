@@ -123,6 +123,15 @@ struct drm_gem_object *drm_gem_shmem_prime_import_sg_table(struct drm_device *de
    it changed (bsd_console_flush: the damage handler, as deferred I/O
    would). */
 static struct drm_fb_helper *con_helper;
+static int con_fd = -1;                 /* its memory: a memfd (the object's, or a TTM fbdev's shadow) */
+
+/* the fbdev whose buffer (in fd, from offset 0) is the console's
+   (drm/fbdev_ttm.c's too); NULL: none */
+void rainyday_console_set(struct drm_fb_helper *fb_helper, int fd)
+{
+    con_helper = fb_helper;
+    con_fd = fd;
+}
 
 static int rd_fbdev_dirty(struct drm_fb_helper *helper, struct drm_clip_rect *clip)
 {
@@ -141,7 +150,7 @@ static void rd_fbdev_destroy(struct fb_info *info)
 {
     struct drm_fb_helper *fb_helper = info->par;
     if (con_helper == fb_helper)
-        con_helper = NULL;
+        rainyday_console_set(NULL, -1);
     if (!fb_helper->dev)
         return;
     drm_fb_helper_fini(fb_helper);
@@ -192,7 +201,7 @@ int drm_fbdev_shmem_driver_fbdev_probe(struct drm_fb_helper *fb_helper, struct d
     info->screen_size = sizes->surface_height * buffer->fb->pitches[0];
     info->screen_buffer = map.vaddr;
     info->fix.smem_len = info->screen_size;
-    con_helper = fb_helper;
+    rainyday_console_set(fb_helper, to_rd(buffer->gem)->fd);
     return 0;
 }
 
@@ -201,9 +210,9 @@ int drm_fbdev_shmem_driver_fbdev_probe(struct drm_fb_helper *fb_helper, struct d
 int bsd_console_mem(int *fd, unsigned *w, unsigned *h, unsigned *pitch, unsigned *bpp)
 {
     struct drm_fb_helper *fh = con_helper;
-    if (!fh || !fh->buffer || !fh->fb)
+    if (!fh || !fh->buffer || !fh->fb || con_fd < 0)
         return -1;
-    *fd = to_rd(fh->buffer->gem)->fd;
+    *fd = con_fd;
     *w = fh->fb->width;
     *h = fh->fb->height;
     *pitch = fh->fb->pitches[0];
