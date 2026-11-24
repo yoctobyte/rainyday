@@ -446,3 +446,38 @@ bool vm_page_busy_acquire(vm_page_t m, int allocflags) { (void)m; (void)allocfla
 void vm_page_xunbusy_hard(vm_page_t m) { (void)m; }
 void vm_page_dirty_KBI(vm_page_t m) { m->dirty = VM_PAGE_BITS_ALL; }
 void vm_page_valid(vm_page_t m) { m->valid = VM_PAGE_BITS_ALL; }
+
+/* i915's legacy GEM_MMAP (drm-kmod's: the object mapped straight into
+   the caller's vm_map): never here, the caller being another process.
+   proc0's address space is empty with no room (lim_cur_proc 0), so it
+   fails ENOMEM before these */
+struct vmspace vmspace0;
+rlim_t lim_cur_proc(struct proc *p, int which) { (void)p; (void)which; return 0; }
+void vm_object_reference(vm_object_t object) { (void)object; NOTHERE(); }
+int vm_map_find(vm_map_t map, vm_object_t object, vm_ooffset_t offset, vm_offset_t *addr, vm_size_t length,
+                vm_offset_t max_addr, int find_space, vm_prot_t prot, vm_prot_t max, int cow)
+{
+    (void)map; (void)object; (void)offset; (void)addr; (void)length; (void)max_addr; (void)find_space;
+    (void)prot; (void)max; (void)cow;
+    NOTHERE();
+}
+int vm_mmap_to_errno(int rv) { (void)rv; return ENOMEM; }
+
+/* the shrinker's questions: no pageout daemon, no swap */
+struct proc *pageproc;
+void swap_pager_status(int *total, int *used) { *total = 0, *used = 0; }
+
+/* i915 before Sandy Bridge (gen < 6): its GTT is the chipset's (FreeBSD's
+   agp_i810, the GMCH's), not here */
+void *intel_gtt_get(void) { NOTHERE(); }
+void intel_gtt_install_pte(unsigned int index, vm_paddr_t addr, unsigned int flags)
+{
+    (void)index; (void)addr; (void)flags;
+    NOTHERE();
+}
+uint32_t intel_gtt_read_pte(unsigned int entry) { (void)entry; NOTHERE(); }
+void intel_gtt_clear_range(unsigned int first, unsigned int n) { (void)first; (void)n; NOTHERE(); }
+int intel_gtt_chipset_flush(void) { NOTHERE(); }
+/* i915's stolen memory (FreeBSD's early PCI quirks find it): none yet (the
+   gate gives a process the card's BARs, not RAM the BIOS kept for it) */
+vm_paddr_t intel_graphics_stolen_base, intel_graphics_stolen_size;

@@ -157,6 +157,27 @@ void debugfs_create_atomic_t(const char *name, umode_t mode, struct dentry *pare
 {
     (void)name; (void)mode; (void)parent; (void)value;
 }
+struct dentry *debugfs_create_file(const char *name, umode_t mode, struct dentry *parent, void *data,
+                                   const struct file_operations *fops)
+{
+    (void)name; (void)mode; (void)parent; (void)data; (void)fops;
+    return ERR_PTR(-ENODEV);
+}
+struct dentry *debugfs_create_file_unsafe(const char *name, umode_t mode, struct dentry *parent, void *data,
+                                          const struct file_operations *fops)
+{
+    return debugfs_create_file(name, mode, parent, data, fops);
+}
+void debugfs_create_bool(const char *name, umode_t mode, struct dentry *parent, bool *value)
+{
+    (void)name; (void)mode; (void)parent; (void)value;
+}
+/* i915's gt/intel_gt_debugfs.c, which drm-kmod builds only with debugfs */
+void intel_gt_debugfs_register(void *gt) { (void)gt; }
+void intel_gt_debugfs_register_files(struct dentry *root, const void *files, unsigned long count, void *data)
+{
+    (void)root; (void)files; (void)count; (void)data;
+}
 
 /* VM objects and their pagers: not here */
 vm_object_t cdev_pager_allocate(void *handle, enum obj_type tp, const struct cdev_pager_ops *ops, vm_ooffset_t size,

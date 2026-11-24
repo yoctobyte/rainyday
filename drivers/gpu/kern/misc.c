@@ -69,6 +69,7 @@ int tty_checkoutq(struct tty *tp) { (void)tp; return 0; }
 
 /* ---- the CPU ---- */
 
+uint64_t tsc_freq;
 u_int cpu_feature, cpu_feature2, cpu_stdext_feature, cpu_id, cpu_vendor_id, cpu_clflush_line_size = 64;
 
 static void cpu_init(void *arg)
@@ -84,6 +85,13 @@ static void cpu_init(void *arg)
     cpu_clflush_line_size = ((r[1] >> 8) & 0xff) * 8;
     cpuid_count(7, 0, r);
     cpu_stdext_feature = r[1];
+    /* the TSC's rate (i915 sizes its LLC use by the CPU's clock): counted
+       over 20 ms of the host's clock */
+    long long t0 = hc_now_ns();
+    uint64_t c0 = rdtsc();
+    while (hc_now_ns() - t0 < 20000000)
+        ;
+    tsc_freq = (rdtsc() - c0) * 1000000000ULL / (uint64_t)(hc_now_ns() - t0);
 }
 SYSINIT(rainyday_cpu, SI_SUB_CPU, SI_ORDER_FIRST, cpu_init, NULL);
 

@@ -25,6 +25,7 @@
 struct pcpu bsd_pcpu0;
 struct pcpu *__pcpu = &bsd_pcpu0;
 struct proc proc0;
+extern struct vmspace vmspace0;         /* (kern/vm.c) */
 static struct mtx sched_lock;           /* every thread's td_lock (thread_lock) */
 static int next_tid = 100001;
 
@@ -55,6 +56,7 @@ static void proc0_init(void)
     done = 1;
     mtx_init(&sched_lock, "sched lock", NULL, MTX_SPIN | MTX_RECURSE);
     proc0.p_pid = 1;
+    proc0.p_vmspace = &vmspace0;          /* (empty: kern/vm.c) */
     proc0.p_sysent = &no_abi;
     strlcpy(proc0.p_comm, "drm", sizeof proc0.p_comm);
     TAILQ_INIT(&proc0.p_threads);

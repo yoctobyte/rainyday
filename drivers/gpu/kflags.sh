@@ -5,7 +5,7 @@
 # the headers FreeBSD's build generates (device_if.h, bus_if.h, pci_if.h,
 # vnode_if.h), and the Linux headers drm-kmod lacks (linux-headers).
 # The trees: FREEBSD=, LKPI=, DRMKMOD=, LINUX= (defaults under ~/gpu-ref).
-# MOD=: KBUILD_MODNAME (default drm).
+# MOD=: KBUILD_MODNAME (default drm); kconfig-MOD: that module's options too.
 here=$(cd "$(dirname "$0")" && pwd)
 FREEBSD=${FREEBSD:-$HOME/gpu-ref/freebsd-src/sys}
 arch=${TMPDIR:-/tmp}/rainyday-gpu-arch   # machine/ and x86/: amd64's and x86's headers
@@ -38,7 +38,8 @@ mod=${MOD:-drm}
 echo -std=gnu11 -ffreestanding -nostdinc -isystem "$(gcc -print-file-name=include)" \
   -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -D_KERNEL -DKLD_MODULE -D__FreeBSD__=14 -D__FreeBSD_version=1500000 \
   $([ "$mod" = linuxkpi ] || echo -DLINUXKPI_VERSION=61400) $([ "$mod" = dmabuf ] && echo -DRAINYDAY_DMABUF_MOD) "-DKBUILD_MODNAME=\"$mod\"" "-DLINUXKPI_PARAM_PREFIX=${mod}_" -DDRM_SYSCTL_PARAM_PREFIX=_dri \
-  $(sed 's/^/-DCONFIG_/' "$here/kconfig" | tr '\n' ' ') \
+  $(cat "$here/kconfig" $([ -f "$here/kconfig-$mod" ] && echo "$here/kconfig-$mod") | sed 's/^/-DCONFIG_/' | tr '\n' ' ') \
+  $([ "$mod" = i915kms ] && echo -DI915 -Wno-error=incompatible-pointer-types -I"$DRMKMOD/drivers/gpu/drm/i915" -I"$DRMKMOD/drivers/gpu/drm/i915/display") \
   -include "$LKPI/linux/compiler_types.h" -include "$LKPI/linux/kconfig.h" \
   -I"$here/fbsd" -I"$DRMKMOD/linuxkpi/gplv2/include" -I"$DRMKMOD/linuxkpi/bsd/include" -I"$LKPI" -I"$LKPI/../../dummy/include" \
   -I"$first" -I"$DRMKMOD/drivers/gpu/drm" -I"$DRMKMOD/include" -I"$DRMKMOD/include/drm" -I"$DRMKMOD/include/uapi" -I"$DRMKMOD/drivers/gpu" -I"$extra" \

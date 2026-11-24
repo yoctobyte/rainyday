@@ -115,7 +115,13 @@ BUSYBOX` runs both in QEMU on bochs (in precommit when drmhost is
 built). build/gputest is the same with an in-process client
 (`GPU_REGS=PA` dumps a radeon's CRTCs).
 
-Next (tickets 0064, 0065): i915, then amdgpu (with a second device:
+build/drmhost-i915 is the same with drm-kmod's i915 (and ttm), built
+from its module Makefile's SRCS (kmodsrcs.sh; kconfig-i915kms its
+options); it links, not yet run on Intel hardware. Without ACPI here:
+no OpRegion (the VBT then only from a VBIOS), no stolen memory, no
+pre-Sandy Bridge GMCH (their stubs panic: kern/vm.c).
+
+Next (tickets 0064, 0065): i915 on a real box, then amdgpu (with a second device:
 foreign dma-bufs imported, syncobjs passed as fds); auto graphics (gpud)
 with the framebuffer as the fallback.
 

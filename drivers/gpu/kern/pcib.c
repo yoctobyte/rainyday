@@ -231,8 +231,19 @@ struct rdintr {
     driver_intr_t *handler;
     void *arg;
     volatile int stop, stopped;
+    volatile int running;               /* in the filter or the handler now */
     struct thread *td;
 };
+static struct rdintr *volatile the_intr;    /* (one vector: one handler at a time) */
+
+/* synchronize_irq: until the handler running now (if one is) returns */
+void _intr_drain(int irq)
+{
+    (void)irq;
+    struct rdintr *ih = the_intr;
+    while (ih && ih->running)
+        hc_yield();
+}
 
 static void intr_thread(void *a)
 {
@@ -240,9 +251,11 @@ static void intr_thread(void *a)
     while (!ih->stop) {
         if (!hc_pci_irq_wait(100))
             continue;
+        ih->running = 1;
         int r = ih->filter ? ih->filter(ih->arg) : FILTER_SCHEDULE_THREAD;
         if ((r & FILTER_SCHEDULE_THREAD) && ih->handler)
             ih->handler(ih->arg);
+        ih->running = 0;
         hc_pci_irq_done();
     }
     ih->stopped = 1;
@@ -266,6 +279,7 @@ static int rdpcib_setup_intr(device_t dev, device_t child, struct resource *irq,
         return e;
     }
     *cookiep = ih;
+    the_intr = ih;
     return 0;
 }
 
@@ -273,6 +287,8 @@ static int rdpcib_teardown_intr(device_t dev, device_t child, struct resource *i
 {
     (void)dev; (void)child; (void)irq;
     struct rdintr *ih = cookie;
+    if (the_intr == ih)
+        the_intr = NULL;
     ih->stop = 1;
     while (!ih->stopped)
         tsleep(ih, 0, "irqstop", hz / 10);
