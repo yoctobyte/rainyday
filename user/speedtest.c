@@ -61,6 +61,44 @@ static void pipe_stream(size_t chunk, size_t total)
     free(buf);
 }
 
+/* a file in memory (/tmp) of total bytes, read in chunk pieces, against
+   memcpy of the same (what a read can at best be: one copy; ticket 0058's
+   measure of read's second copy) */
+static void file_stream(size_t chunk, size_t total)
+{
+    char path[] = "/tmp/speedtest.XXXXXX";
+    int fd = mkstemp(path);
+    char *buf = malloc(chunk), *src = malloc(chunk);
+    if (fd < 0 || !buf || !src)
+        return;
+    unlink(path);
+    memset(src, 'x', chunk);
+    for (size_t done = 0; done < total; done += chunk)
+        if (write(fd, src, chunk) != (ssize_t)chunk)
+            return;
+    double rd = 1e9, mc = 1e9;
+    for (int round = 0; round < 3; round++) {
+        double t0 = now();
+        for (size_t done = 0; done < total; done += chunk)
+            if (pread(fd, buf, chunk, (off_t)done) != (ssize_t)chunk)
+                return;
+        double t = now() - t0;
+        if (t < rd) rd = t;
+        t0 = now();
+        for (size_t done = 0; done < total; done += chunk) {
+            memcpy(buf, src, chunk);
+            __asm__ volatile("" : : "r"(buf) : "memory");
+        }
+        t = now() - t0;
+        if (t < mc) mc = t;
+    }
+    printf("speedtest: file in memory, %4zu KiB reads %7.0f MB/s (memcpy %7.0f MB/s: %.0f%%)\n", chunk / 1024,
+           total / rd / 1e6, total / mc / 1e6, 100 * mc / rd);
+    close(fd);
+    free(buf);
+    free(src);
+}
+
 #define BEST(what, n, ...) do { \
         double best = 1e9; \
         for (int round = 0; round < 5; round++) { \
@@ -96,6 +134,8 @@ int main(int argc, char **argv)
         pipe_stream(4096, 200 << 20);
         pipe_stream(65536, 200 << 20);
     }
+    file_stream(65536, 64 << 20);
+    file_stream(1 << 20, 64 << 20);
     BEST("fork + wait", 100, pid_t k = fork(); if (k == 0) _exit(0); waitpid(k, 0, 0));
     BEST("fork + exec + wait", 60, pid_t k = fork(); if (k == 0) { execl("/proc/self/exe", "speedtest", "true", (char *)0); execl(argv[0], "speedtest", "true", (char *)0); _exit(1); } waitpid(k, 0, 0));
     /* against the bare syscall in the same run (so a busy host or a slower

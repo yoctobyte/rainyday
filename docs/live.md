@@ -164,7 +164,8 @@ system carries them in /usr/libexec/rainyday. That is Linux's DRM drivers
 as processes (ticket 0064), one binary per family: drmhost-radeon (which
 also has bochs), drmhost-amdgpu, drmhost-i915 and drmhost-nouveau. Where two
 tables claim a card (AMD's SI and CIK generations), the first in that order
-takes it. The image also carries their firmware in /lib/firmware, unpacked
+takes it, unless the boot line says otherwise (`rainyday.gpu=amdgpu`: amdgpu
+for such a card). The image also carries their firmware in /lib/firmware, unpacked
 from the build host's linux-firmware: radeon/, amdgpu/, i915/, and the part
 of nvidia/ nouveau loads (GSP 535.113.01, no Tegra, nothing of NVIDIA's own
 driver). Those come to some 150 MB of the image's memory; the binaries are

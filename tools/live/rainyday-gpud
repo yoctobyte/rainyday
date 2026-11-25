@@ -13,6 +13,9 @@
 #                            given to the device gate (driver_override,
 #                            drivers_probe) and its drmhost started, as
 #                            drv-gpu once it holds the card.
+#   rainyday.gpu=NAME        drmhost-NAME for a card its table takes too,
+#                            before the first table's: amdgpu for AMD's SI
+#                            and CIK cards (radeon's otherwise)
 #
 # A driver that does not serve its card in time ($GPUD_WAIT seconds), or
 # that exits (now or later), is stopped and the card given back
@@ -38,9 +41,17 @@ esac
 [ -r "$ids" ] || { say "no driver table ($ids): the firmware's screen"; exit 0; }
 uid=$(id -u drv-gpu 2>/dev/null) gid=$(id -g drv-gpu 2>/dev/null)
 
-# the binary whose table takes vendor $1 device $2 subvendor $3 subdevice $4 class $5
+# the binary whose table takes vendor $1 device $2 subvendor $3 subdevice $4
+# class $5 (the first; with rainyday.gpu=NAME, drmhost-NAME's when its table
+# takes the card: amdgpu for AMD's SI and CIK cards, which radeon takes first)
+pref=$(arg gpu)
 match() {
+  [ -n "$pref" ] && { b=$(only="drmhost-$pref" match1 "$@"); [ -n "$b" ] && { echo "$b"; return; }; }
+  only= match1 "$@"
+}
+match1() {
   while read -r iv idv isv isd icls imask ib; do
+    [ -z "$only" ] || [ "$ib" = "$only" ] || continue
     [ "$iv" = ffff ] || [ "$iv" = "$1" ] || continue
     [ "$idv" = ffff ] || [ "$idv" = "$2" ] || continue
     [ "$isv" = ffff ] || [ "$isv" = "$3" ] || continue

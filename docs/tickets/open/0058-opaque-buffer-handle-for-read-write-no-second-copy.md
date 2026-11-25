@@ -34,3 +34,4 @@ shows it was worth it.
 ## Log
 
 - 2026-11-19: opened.
+- 2026-11-25: Measured (user/speedtest: a 64 MB file in /tmp read by pread, against memcpy of the same in the same run): Rainyday in QEMU 3349 MB/s in 64 KiB reads (28% of memcpy), 3717 MB/s in 1 MiB reads (40%); Linux 7.0 on the host 5810 MB/s (34%) and 5881 MB/s (55%). Taking the bounce out might bring Rainyday to Linux's share: some 1.2x for 64 KiB reads, 1.4x for large ones, on files in memory only. Parked: not worth touching the rule the assurance core rests on, unless a real workload says otherwise.
