@@ -65,6 +65,7 @@ struct syncf {
 
 static struct fence_pt *points;
 static void bufs_forget(const void *owner);
+static long dbuf_install(const void *owner, struct file *back, uint64_t off, uint64_t size, int rw, int cloexec);
 static uint64_t next_obj = 1;
 
 static void pt_put(struct fence_pt *p)
@@ -286,7 +287,7 @@ static long sync_info(struct syncf *s, unsigned long arg)
 struct dbuf {
     struct dbuf *next;                  /* all of them (a server's end forgets it owned them) */
     const void *owner;                  /* the server told when the last reference goes, or 0 */
-    struct file *back;                  /* the server's memfd, or its gated device (held) */
+    struct file *back;                  /* the server's memfd, or its gated device (held); 0: an object */
     uint64_t off, size;
     int rw;                             /* the server may write it: so may who maps it */
     uint64_t id;                        /* (DRIHOST_BUFID tells the server which of its own) */
@@ -307,6 +308,8 @@ static void bufs_forget(const void *owner)
    told (DRIHOST_BUFGONE) */
 long dribuf_dmabuf_new(const void *owner, const struct drihost_dmabuf *a, int cloexec)
 {
+    if (a->kind == DRIHOST_OBJECT)
+        return a->fd != -1 || a->offset || a->size ? -EINVAL : dbuf_install(owner, 0, 0, 0, 0, cloexec);
     struct file *sf = fd_get(a->fd);
     if (!sf)
         return -EBADF;
@@ -327,16 +330,24 @@ long dribuf_dmabuf_new(const void *owner, const struct drihost_dmabuf *a, int cl
     } else {
         return -EINVAL;
     }
+    return dbuf_install(owner, sf, a->offset, a->size, rw, cloexec);
+}
+
+/* a dma-buf of [off, off + size) of back (held from here on), or of no
+   memory (back 0: an object of the server's) */
+static long dbuf_install(const void *owner, struct file *back, uint64_t off, uint64_t size, int rw, int cloexec)
+{
     struct dbuf *d = kzalloc(sizeof *d);
     struct file *f = d ? file_new(FILE_DMABUF, O_RDWR) : 0;
     if (!f) {
         kfree(d);
         return -ENOMEM;
     }
-    sf->refs++;
-    d->back = sf;
-    d->off = a->offset;
-    d->size = a->size;
+    if (back)
+        back->refs++;
+    d->back = back;
+    d->off = off;
+    d->size = size;
     d->rw = rw;
     d->id = next_obj++;
     d->owner = owner;
@@ -370,8 +381,8 @@ long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct fi
     *mapf = 0;
     *pa = 0;
     *wc = 0;
-    if (f->kind != FILE_DMABUF)
-        return -ENODEV;
+    if (f->kind != FILE_DMABUF || !d->back)
+        return -ENODEV;                 /* (an object: no memory) */
     if ((off & (PAGE_SIZE - 1)) || !len || off >= d->size || PAGE_ROUND_UP(len) > d->size - off)
         return -EINVAL;
     if ((prot & PROT_WRITE) && !d->rw)
@@ -446,7 +457,8 @@ void dribuf_close(struct file *f)
             }
         if (d->owner)
             dri_buf_gone(d->owner, d->id);
-        file_put(d->back);
+        if (d->back)
+            file_put(d->back);
         kfree(d);
     }
     f->priv = 0;

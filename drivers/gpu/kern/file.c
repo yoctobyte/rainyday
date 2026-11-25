@@ -641,6 +641,12 @@ int bsd_file_poll(struct file *fp, int events)
     return r;
 }
 
+/* another reference to fp (the bridge keeps one: an object passed to a client) */
+void bsd_file_hold(struct file *fp)
+{
+    fhold(fp);
+}
+
 void bsd_file_close(struct file *fp)
 {
     fdrop(fp, curthread);

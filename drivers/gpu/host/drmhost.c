@@ -62,6 +62,7 @@ int bsd_file_read(void *fp, void *uaddr, size_t len, size_t *got, int (*ua)(void
                   void *uctx);
 int bsd_file_poll(void *fp, int events);
 void bsd_file_close(void *fp);
+void bsd_file_hold(void *fp);
 int bsd_file_memfd(void *fp, unsigned long long offset, int *fd, size_t *len);
 int bsd_file_vmap(void *fp, unsigned long long offset, void **va, size_t *len);
 int bsd_console_fb(unsigned long long *pa, unsigned *w, unsigned *h, unsigned *pitch, unsigned *bpp);
@@ -403,9 +404,74 @@ static void do_import(struct client *c, struct drihost_req *q, const void *in)
     reply(q->id, 0, &a, sizeof a);
 }
 
-/* a dma-buf's last descriptor closed: its export dropped */
+/* The driver's other files a client gets (a DRM syncobj's: SYNCOBJ_HANDLE_TO_FD):
+   each an object the kernel stands for in the client (DRIHOST_OBJECT),
+   which clients pass among themselves and give back here (fd_take); the
+   file kept until the kernel says its last descriptor closed
+   (DRIHOST_BUFGONE). */
+struct object {
+    struct object *next;
+    unsigned long long id;              /* the kernel's (DRIHOST_BUFID) */
+    void *fp;                           /* the kernel side's file (held) */
+};
+static struct object *objects;
+
+/* fp (the kernel side's) as an object: the server's fd for it, or -1 */
+static int object_new(void *fp)
+{
+    struct drihost_dmabuf d = { .kind = DRIHOST_OBJECT, .fd = -1 };
+    int sfd = ioctl(host, DRIHOST_DMABUF, &d);
+    long id = sfd >= 0 ? ioctl(host, DRIHOST_BUFID, sfd) : -1;
+    struct object *o = id >= 0 ? calloc(1, sizeof *o) : NULL;
+    if (!o) {
+        if (sfd >= 0)
+            close(sfd);                 /* (DRIHOST_BUFGONE comes for an id not kept: ignored) */
+        return -1;
+    }
+    bsd_file_hold(fp);
+    o->id = (unsigned long long)id, o->fp = fp;
+    pthread_mutex_lock(&xlock);
+    o->next = objects;
+    objects = o;
+    pthread_mutex_unlock(&xlock);
+    return sfd;
+}
+
+/* the object the server's sfd stands for: its file (held), or NULL */
+static void *object_of(int sfd)
+{
+    long id = ioctl(host, DRIHOST_BUFID, sfd);
+    void *fp = NULL;
+    pthread_mutex_lock(&xlock);
+    for (struct object *o = objects; o && id >= 0; o = o->next)
+        if (o->id == (unsigned long long)id) {
+            fp = o->fp;
+            bsd_file_hold(fp);
+            break;
+        }
+    pthread_mutex_unlock(&xlock);
+    return fp;
+}
+
+/* a dma-buf's last descriptor closed: its export (or object) dropped */
 static void do_bufgone(struct drihost_req *q)
 {
+    struct object *o = NULL;
+    pthread_mutex_lock(&xlock);
+    for (struct object **pp = &objects; *pp; pp = &(*pp)->next)
+        if ((*pp)->id == q->offset) {
+            o = *pp;
+            *pp = o->next;
+            break;
+        }
+    pthread_mutex_unlock(&xlock);
+    if (o) {
+        if (verbose)
+            printf("drmhost: object %llu: its last descriptor closed, dropped\n", o->id);
+        bsd_file_close(o->fp);
+        free(o);
+        return;
+    }
     struct export *x = NULL;
     pthread_mutex_lock(&xlock);
     for (struct export **pp = &exports; *pp; pp = &(*pp)->next)
@@ -601,15 +667,17 @@ static void fence_done(void *arg, int status)
     close(sfd);
 }
 
+/* a file the driver gave the client (fd_install): a fence becomes a
+   kernel fence; anything else (a syncobj's file) an object */
 static void fd_fill(void *ctx, int n, void *fp)
 {
     void *fence = fp ? bsd_file_fence(fp) : NULL;
-    int sfd = fence ? ioctl(host, DRIHOST_FENCE, 0) : -1;
+    int sfd = fence ? ioctl(host, DRIHOST_FENCE, 0) : fp ? object_new(fp) : -1;
     struct drihost_installfd i = { .id = *(uint64_t *)ctx, .fd = sfd, .target = n };
-    if (ioctl(host, DRIHOST_INSTALLFD, &i) < 0 || (fence && sfd < 0))
+    if (ioctl(host, DRIHOST_INSTALLFD, &i) < 0 || (fp && sfd < 0))
         printf("drmhost: the client's descriptor %d not filled: %s\n", n, strerror(errno));
-    else if (fp && !fence)
-        printf("drmhost: the client's descriptor %d: not a fence (not passed yet)\n", n);
+    if (!fence && sfd >= 0)
+        close(sfd);                     /* (the client's now; or nobody's: DRIHOST_BUFGONE comes) */
     if (fence && sfd >= 0)
         bsd_fence_notify(fence, fence_done, (void *)(intptr_t)sfd);
     else if (fence)
@@ -648,11 +716,16 @@ static void *fd_take(void *ctx, int n)
     int sfd = ioctl(host, DRIHOST_TAKEFD, &t);
     if (sfd < 0)
         return NULL;
-    int st = fence_info(sfd);           /* (a fence: a dma-buf comes by PRIME, answered here) */
+    int st = fence_info(sfd);           /* (a fence; or an object of ours; a dma-buf comes by PRIME) */
+    if (st == -9999) {
+        void *fp = object_of(sfd);
+        close(sfd);
+        return fp;
+    }
     int kfd;
     void *fence;
     struct waiter *w = malloc(sizeof *w);
-    if (st == -9999 || !w || bsd_fence_stand_in(&kfd, &fence)) {
+    if (!w || bsd_fence_stand_in(&kfd, &fence)) {
         close(sfd);
         free(w);
         return NULL;

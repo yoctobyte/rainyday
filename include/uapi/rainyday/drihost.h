@@ -35,7 +35,11 @@
      DRIHOST_DMABUF (drihost_dmabuf) a dma-buf of its memfd or gated device;
                                    when its last descriptor closes (the
                                    server's own too), a DRIHOST_BUFGONE
-                                   request names it
+                                   request names it. Of kind DRIHOST_OBJECT:
+                                   one with no memory (not mapped, size 0),
+                                   standing for an object of the server's
+                                   that clients pass among themselves and
+                                   give back to it (a DRM syncobj's fd)
      DRIHOST_BUFID  (arg: an fd)   which of its buffers that one is (an id)
      DRIHOST_GIVEFD (drihost_fd)   during an open ioctl: one of its fences or
                                    buffers given to the client; the result is
@@ -67,7 +71,7 @@
                                    32 bits a pixel, x8r8g8b8. The kernel
                                    draws its console there until the
                                    server closes /dev/dri-host.
-   Only fences and buffers pass between them; the fds the kernel makes for
+   Only fences, buffers and objects pass between them; the fds the kernel makes for
    the server are close-on-exec.
 
    Closing /dev/dri-host ends the service: its fences not yet signaled fail
@@ -108,6 +112,9 @@ struct drihost_reply {
 
 #define DRIHOST_MAP_FILE  1     /* fd: a regular file (a memfd) the server has open */
 #define DRIHOST_MAP_VFIO  2     /* fd: a gated device; offset: its region offset */
+#define DRIHOST_OBJECT    3     /* (DRIHOST_DMABUF only) no memory: an object of the server's
+                                   (a DRM syncobj), passed and given back only; fd -1,
+                                   offset and size 0 */
 
 struct drihost_map {
     __u32 kind;                 /* DRIHOST_MAP_* */

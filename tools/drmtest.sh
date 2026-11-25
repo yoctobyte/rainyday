@@ -66,6 +66,8 @@ need '^kms: shown [0-9]*x[0-9]*$'
 need '^kms: flipped'
 need '^kms: prime: buffer 0 exported'
 need '^kms: fences: an out-fence'
+need '^kms: syncobj: its fd imported by another open'
+need '^drmhost: object [0-9]*: its last descriptor closed, dropped'
 need '^drmhost: buffer [0-9]*: its last descriptor closed, its export dropped'
 need '^kms: ok$'
 # the flip's event comes through the server's wakeup (DRM's selwakeup), not its once-a-second look

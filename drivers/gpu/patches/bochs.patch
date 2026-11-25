@@ -2,8 +2,10 @@ bochs (Linux 6.14):
 - LinuxKPI's struct pci_dev has no resource[]: its pci_resource_flags()
 - a failed probe put the device twice: devm_drm_dev_alloc's release puts it already
   (the probe's own drm_dev_put on error dropped; a use after free otherwise)
---- a/drivers/gpu/drm/tiny/bochs.c	2026-11-22 17:31:43.398548976 +0100
-+++ b/drivers/gpu/drm/tiny/bochs.c	2026-11-22 17:50:12.133843783 +0100
+- syncobjs (DRM core's, no part of the driver's): so drmhost's passing of a
+  syncobj's fd (an object, DRIHOST_OBJECT) is tested in QEMU (tools/drmtest.sh)
+--- a/drivers/gpu/drm/tiny/bochs.c	2026-11-25 20:19:12.115713560 +0100
++++ b/drivers/gpu/drm/tiny/bochs.c	2026-11-25 20:19:12.123713696 +0100
 @@ -229,7 +229,7 @@
  	unsigned long addr, size, mem, ioaddr, iosize;
  	u16 id;
@@ -22,7 +24,17 @@ bochs (Linux 6.14):
  		return -ENODEV;
  	addr = pci_resource_start(pdev, 0);
  	size = pci_resource_len(pdev, 0);
-@@ -731,25 +731,21 @@
+@@ -677,7 +677,8 @@
+ DEFINE_DRM_GEM_FOPS(bochs_fops);
+ 
+ static const struct drm_driver bochs_driver = {
+-	.driver_features	= DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
++	.driver_features	= DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC |
++				  DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
+ 	.fops			= &bochs_fops,
+ 	.name			= "bochs-drm",
+ 	.desc			= "bochs dispi vga interface (qemu stdvga)",
+@@ -731,25 +732,21 @@
  
  	ret = pcim_enable_device(pdev);
  	if (ret)

@@ -68,6 +68,56 @@ static int fence_wait(int f, int ms)
 
 /* an atomic commit: the plane shows fb; in: an in-fence (or -1); the
    out-fence's fd in *out. 0 or an errno */
+/* syncobjs, when the driver has them: one made signaled, its fd (an
+   object of the driver's: not mapped) given to a second open of the card
+   and waited for there; and as a sync_file (EXPORT_SYNC_FILE: signaled) */
+static void syncobjs(int fd, const char *path)
+{
+    struct drm_syncobj_create sc = { .flags = DRM_SYNCOBJ_CREATE_SIGNALED };
+    int e = xioctl(fd, DRM_IOCTL_SYNCOBJ_CREATE, &sc);
+    if (e) {
+        printf("kms: no syncobjs (%s)\n", strerror(e));
+        return;
+    }
+    struct drm_syncobj_handle h = { .handle = sc.handle, .flags = 0 };
+    if ((e = xioctl(fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &h))) {
+        FAIL("SYNCOBJ_HANDLE_TO_FD: %s", strerror(e));
+        return;
+    }
+    int ofd = h.fd;
+    if (mmap(NULL, 4096, PROT_READ, MAP_SHARED, ofd, 0) != MAP_FAILED)
+        FAIL("a syncobj's fd mapped");
+    int fd2 = open(path, O_RDWR | O_CLOEXEC);
+    struct drm_syncobj_handle im = { .fd = ofd };
+    if (fd2 < 0)
+        FAIL("a second open: %s", strerror(errno));
+    else if ((e = xioctl(fd2, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &im)))
+        FAIL("SYNCOBJ_FD_TO_HANDLE: %s", strerror(e));
+    else {
+        struct drm_syncobj_wait w = { .handles = (uintptr_t)&im.handle, .count_handles = 1,
+                                      .timeout_nsec = 0 };
+        if ((e = xioctl(fd2, DRM_IOCTL_SYNCOBJ_WAIT, &w)))
+            FAIL("SYNCOBJ_WAIT on the imported one: %s", strerror(e));
+        struct drm_syncobj_destroy d = { .handle = im.handle };
+        xioctl(fd2, DRM_IOCTL_SYNCOBJ_DESTROY, &d);
+    }
+    if (fd2 >= 0)
+        close(fd2);
+    close(ofd);
+    struct drm_syncobj_handle sf = { .handle = sc.handle, .flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE };
+    int st = 0;
+    if ((e = xioctl(fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &sf)))
+        FAIL("SYNCOBJ_HANDLE_TO_FD as a sync_file: %s", strerror(e));
+    else if ((st = fence_wait(sf.fd, 1000)) != 1)
+        FAIL("the syncobj's sync_file not signaled (%d)", st);
+    if (!e)
+        close(sf.fd);
+    struct drm_syncobj_destroy d = { .handle = sc.handle };
+    xioctl(fd, DRM_IOCTL_SYNCOBJ_DESTROY, &d);
+    if (!fails)
+        printf("kms: syncobj: its fd imported by another open and waited for; as a sync_file, signaled\n");
+}
+
 static int commit(int fd, uint32_t crtc, uint32_t plane, uint32_t fb_prop, uint32_t in_prop, uint32_t out_prop,
                   uint32_t fb, int in, int32_t *out)
 {
@@ -232,6 +282,8 @@ int main(void)
             close(fd2);
         close(ph.fd);
     }
+
+    syncobjs(fd, path);
 
     uint32_t conn = c.connector_id;
     struct drm_mode_crtc sc = { .crtc_id = crtcs[0], .fb_id = fb[0].fb_id, .set_connectors_ptr = (uintptr_t)&conn,
