@@ -126,6 +126,10 @@ done
 if ((${#gpus[@]})); then
   install -D -m 644 "$work/gpu-ids" "$t/usr/share/rainyday/gpu/ids"
   install -m 755 "$here/live/rainyday-gpud" "$t/usr/sbin/rainyday-gpud"
+  # and two DRM clients to see a driver work: gfxdemo (moving pictures,
+  # page-flipped, for GFX_SECONDS) and kmstest (bars, flips, fences)
+  gcc -O2 -static -idirafter "$here/../include/uapi" -o "$t/usr/bin/gfxdemo" "$here/../user/gfxdemo.c" -lm
+  gcc -O2 -static -idirafter "$here/../include/uapi" -o "$t/usr/bin/kmstest" "$here/../user/kmstest.c"
   grep -q '^drv-gpu:' "$t/etc/passwd" || {
     echo 'drv-gpu:x:152:152:display driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
     echo 'drv-gpu:x:152:' >> "$t/etc/group"
@@ -138,7 +142,9 @@ ln -sf /sbin/init "$t/init"
 # identical lines would start one usbhid.
 {
   echo "::sysinit:/etc/rc.live"
-  echo "tty1::respawn:/bin/login -f root"
+  # (logged in on tty1..tty6: Alt+F1..F6; busybox init tells these entries
+  # apart by their terminal)
+  for i in 1 2 3 4 5 6; do echo "tty$i::respawn:/bin/login -f root"; done
   if [[ -x $usbhid ]]; then
     for i in 1 2 3 4 5 6 7 8; do
       ln -sf usbhid "$t/usr/sbin/usbhid.$i"
@@ -249,6 +255,7 @@ cat > "$t/etc/motd" <<'EOF'
 Rainyday live. Everything here is in memory.
 To install it on a disk: rainyday-install (it asks before it changes anything).
 What this machine has and what Rainyday drives of it: rainyday-hwreport [FILE].
+Moving pictures on the display driver (when one serves the card): gfxdemo.
 Alpine's packages: apk add ... (needs the network).
 Where the sources are: /usr/share/rainyday/SOURCES.
 
