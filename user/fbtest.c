@@ -1,7 +1,12 @@
 /* fbtest: /dev/fb0 as Linux's fbdev offers it: the screen information,
    a pixel written and read back through write/read and through a shared
    mapping, and the console's KDSETMODE. Without a framebuffer (a text
-   screen, a serial-only machine) there is no /dev/fb0: it says so and passes. */
+   screen, a serial-only machine) there is no /dev/fb0: it says so and passes.
+   FB_FILL=rrggbb (32 bits a pixel only): then the whole screen painted that
+   colour through a mapping, the console kept off it (KD_GRAPHICS), held
+   for FB_HOLD seconds (5) after "fbtest: filled" (tools/drmtest.sh: what
+   a display driver's /dev/fb0 shows). */
+#include <stdlib.h>
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -77,6 +82,23 @@ int main(void)
     }
     CHECK(mmap(0, 4096, PROT_READ, MAP_PRIVATE, fd, 0) == MAP_FAILED, "private mapping allowed");
 
+    const char *fill = getenv("FB_FILL");
+    if (fill && v.bits_per_pixel == 32) {
+        uint32_t c = (uint32_t)strtoul(fill, 0, 16);
+        uint8_t *m = mmap(0, x.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        CHECK(m != MAP_FAILED, "mmap to fill: %s", strerror(errno));
+        if (m != MAP_FAILED) {
+            if (tty >= 0)
+                ioctl(tty, KDSETMODE, KD_GRAPHICS);
+            for (unsigned y = 0; y < v.yres; y++)
+                for (unsigned i = 0; i < v.xres; i++)
+                    *(uint32_t *)(m + y * x.line_length + i * 4) = c;
+            printf("fbtest: filled %06x\n", c);
+            fflush(stdout);
+            sleep(getenv("FB_HOLD") ? (unsigned)atoi(getenv("FB_HOLD")) : 5);
+            munmap(m, x.smem_len);
+        }
+    }
     if (tty >= 0) {
         CHECK(ioctl(tty, KDSETMODE, KD_TEXT) == 0, "KD_TEXT");
         close(tty);

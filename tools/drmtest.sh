@@ -24,6 +24,7 @@ echo "gpu: gate $(ls /dev/vfio | tr '\n' ' ')"
 GPU_VERBOSE=1 /bin/drmhost > /tmp/drmhost.log 2>&1 &
 KMS_HOLD=8 /bin/kmstest
 echo "gpu: exit $?"
+FB_FILL=30a050 FB_HOLD=8 /bin/fbtest
 kill %1 2>/dev/null
 grep -a "^drmhost" /tmp/drmhost.log
 echo GPU-DONE
@@ -31,7 +32,9 @@ poweroff -f
 EOF
 chmod 755 "$work/run.sh"
 gcc -O2 -Wall -static -idirafter "$here/../include/uapi" -o "$work/kmstest" "$here/../user/kmstest.c" || exit 1
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/drmhost=$gt" "bin/kmstest=$work/kmstest" >/dev/null
+gcc -O2 -Wall -static -o "$work/fbtest" "$here/../user/fbtest.c" || exit 1
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/drmhost=$gt" "bin/kmstest=$work/kmstest" \
+  "bin/fbtest=$work/fbtest" >/dev/null
 machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 mon=$work/mon
@@ -55,10 +58,25 @@ time.sleep(0.2); s.recv(4096)
 s.sendall(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(1); s.recv(4096)
 EOF
 fi
+# then /dev/fb0, the driver's console buffer, painted by fbtest: shown
+for _ in $(seq 1 300); do
+  grep -aq '^\(fbtest: filled\|fbtest: FAIL\|GPU-DONE\)' "$work/console" 2>/dev/null && break
+  kill -0 $q 2>/dev/null || break
+  sleep 0.1
+done
+if grep -aq '^fbtest: filled' "$work/console"; then
+  sleep 2                               # (drmhost shows a buffer in memory 25 times a second)
+  python3 -I - "$mon" "$work/fb.ppm" <<'EOF'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(5)
+time.sleep(0.2); s.recv(4096)
+s.sendall(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(1); s.recv(4096)
+EOF
+fi
 wait $q
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
-grep -a '^\(gpu\|kms\|drmhost\):' "$c"
+grep -a '^\(gpu\|kms\|fbtest\|drmhost\):' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "drmtest: missing: $1"; ok=0; }; }
 need '^kms: /dev/dri/card0: driver bochs-drm'
@@ -74,6 +92,18 @@ need '^kms: ok$'
 ms=$(grep -ao '^kms: flipped (event: frame [0-9]*, after [0-9]* ms' "$c" | grep -o '[0-9]* ms' | grep -o '[0-9]*')
 [[ -n $ms && $ms -lt 100 ]] || { echo "drmtest: the flip's event took ${ms:-?} ms"; ok=0; }
 grep -aq '^GPU-DONE' "$c" || { echo "drmtest: did not finish"; ok=0; }
+need '^fbtest: ok (1280x800, 32 bits)'
+if [[ -s $work/fb.ppm ]]; then
+  px=$(python3 -I -c "
+import sys
+d = open(sys.argv[1], 'rb').read(); f = d.split(maxsplit=4); w, h = int(f[1]), int(f[2])
+o = ((h // 3) * w + w // 3) * 3
+print('%02x%02x%02x' % tuple(f[4][o:o + 3]))" "$work/fb.ppm")
+  echo "drmtest: /dev/fb0 painted, the screen shows $px"
+  [[ $px == 30a050 ]] || { echo "drmtest: /dev/fb0's picture not shown"; ok=0; }
+else
+  echo "drmtest: no screen dump of /dev/fb0"; ok=0
+fi
 # the bars: sampled across the middle row of the dump
 if [[ -s $work/screen.ppm ]]; then
   bars=$(python3 -I - "$work/screen.ppm" <<'EOF'

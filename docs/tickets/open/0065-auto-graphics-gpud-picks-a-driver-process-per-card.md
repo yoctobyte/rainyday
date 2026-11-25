@@ -136,3 +136,4 @@ withheld or made to fail, and "safe graphics" boots framebuffer only.
   - amdgpu and nouveau;
   - the initramfs uncompressed in memory (firmware alone is ~100 MB).
 
+- 2026-11-25: /dev/fb0 on the display driver's console buffer (asked by pixx: fbdev programs, Xfbdev, LVGL): kernel/dev/fb.c follows DRIHOST_CONSOLE's buffer, 32 bits x8r8g8b8, in VRAM (mapped WC) or a memfd's pages (DRIHOST_DRAWN also true while it is mapped or written, so drmhost shows it); /dev/fb0 made then if the loader gave none. drmtest: fbtest on it, painted through a mapping, QEMU's screen shows it. Not yet: the VRAM case on ford (radeon); /sys/class/graphics/fb0 still the loader's or absent.

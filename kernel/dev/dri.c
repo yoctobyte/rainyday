@@ -26,6 +26,7 @@
 #include "dri.h"
 #include "vfio.h"
 #include "pci.h"
+#include "fb.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
@@ -405,6 +406,14 @@ static void fail(struct dri_req *q)
    made (a CPU may still be drawing through it as its driver goes). */
 static struct { void *va; uint64_t pages; } con_old;
 
+/* /dev/fb0, made when a driver's buffer is the first framebuffer this boot
+   (no loader's screen: as Linux's fbdev emulation registers fb0); kept,
+   refusing opens (ENXIO) while there is none */
+static void fb_node(void)
+{
+    fs_mknod(fs_ipath(mount_devroot()), "fb0", S_IFCHR | 0660, DEV_FB0);   /* (EEXIST: there) */
+}
+
 static long console_mem(struct dri_host *h, struct file *g, const struct drihost_console *c)
 {
     uint64_t len = (uint64_t)c->pitch * c->height;
@@ -437,6 +446,8 @@ static long console_mem(struct dri_host *h, struct file *g, const struct drihost
     h->console = id;
     h->con_va = va;
     h->con_pages = n;
+    fb_driver_attach(0, g, c->offset, va, c->width, c->height, c->pitch);   /* (/dev/fb0: that buffer) */
+    fb_node();
     screen_drawn();                     /* (the server shows it first anyway) */
     return 0;
 }
@@ -445,8 +456,10 @@ void drihost_close(struct file *f)
 {
     struct dri_host *h = f->priv;
     h->dead = 1;
-    if (h->console)
+    if (h->console) {
         screen_detach(h->console);      /* (its driver goes: the console with it) */
+        fb_driver_detach();             /* (and /dev/fb0: the firmware's again, once the card is back) */
+    }
     if (h->con_va) {                    /* (its pages: freed with the next one's) */
         if (con_old.va)
             kpages_free(con_old.va, con_old.pages);
@@ -873,10 +886,12 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (screen_attach(pa, c.width, c.height, c.pitch, c.bpp) < 0)
             return -EBUSY;              /* (the screen is someone else's, or the format not one it draws) */
         h->console = pa;
+        fb_driver_attach(pa, 0, 0, 0, c.width, c.height, c.pitch);   /* (/dev/fb0: that buffer) */
+        fb_node();
         return 0;
     }
-    case DRIHOST_DRAWN:
-        return h->console && screen_drawn();
+    case DRIHOST_DRAWN:                 /* (the console drew, or a program on /dev/fb0) */
+        return h->console && (screen_drawn() | fb_driver_drawn());
     case DRIHOST_SIGNAL: {
         struct drihost_signal s;
         if (copy_from_user(&s, arg, sizeof s))

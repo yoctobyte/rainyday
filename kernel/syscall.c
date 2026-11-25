@@ -1390,7 +1390,22 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             int rw = (f->flags & O_ACCMODE) == O_RDWR;
             if ((f->flags & O_ACCMODE) == O_WRONLY || ((prot & PROT_WRITE) && !rw))
                 return -EACCES;
-            long va = f->kind == FILE_FB ? fb_mmap(len, prot, off) : vfio_dev_mmap(f, len, prot, off);
+            long va;
+            if (f->kind == FILE_FB) {
+                struct file *mf;
+                uint64_t foff = 0, pa = 0;
+                va = fb_mmap(len, prot, off, &mf, &foff, &pa);
+                if (va >= 0 && mf) {    /* (a display driver's buffer in memory: its memfd's pages) */
+                    va = map_region(addr, len, prot & ~PROT_EXEC, flags, mf->inode, foff);
+                    if (va >= 0)
+                        uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;
+                    file_put(mf);
+                } else if (va >= 0) {
+                    va = uvm_map_device(current, len, prot, pa, 1);     /* write-combining */
+                }
+            } else {
+                va = vfio_dev_mmap(f, len, prot, off);
+            }
             if (va >= 0 && !rw)
                 uvm_find(current, (uint64_t)va)->flags |= VMA_NOWRITE;
             return va;
