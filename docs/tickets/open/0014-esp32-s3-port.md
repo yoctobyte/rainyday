@@ -234,11 +234,18 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
 - 32-bit programs (`uabi.h`, for pxx crtl's Xtensa table): the time64
   calls go to the 64-bit timespec handlers; iovec, rusage, sysinfo,
   pselect6's mask argument and epoll_event (16 bytes) in the program's
-  layout; lseek/truncate offsets sign-extended. The time32 calls and the
-  structures of longs not yet laid out (the old stat family, statfs,
-  sendmsg/recvmsg, itimers, adjtimex, times, get/setrlimit) answer ENOSYS.
-  `tests/xtensa/abi32.c`: QEMU (gcc and pxx kernels) and silicon. Open: 64-bit offsets
-  as register pairs (pread64 etc.), crtl's vfork.
+  layout; lseek/truncate offsets sign-extended. The time32 calls (pxx's
+  crtl makes them: clock_gettime 245, nanosleep, utimensat, ppoll), the
+  timeval and itimer calls, times and get/setrlimit are translated as
+  Linux's compat layer does (each structure widened into a copy below the
+  program's stack pointer, the 64-bit handler run on it, the result
+  narrowed back). 64-bit offsets in register pairs (pread64, pwrite64,
+  truncate64, ftruncate64, fallocate, fadvise64_64, readahead,
+  sync_file_range2) as Linux/Xtensa has them, measured with
+  `qemu-xtensa -strace`. Still ENOSYS: the old stat family and statfs
+  (crtl uses statx), sendmsg/recvmsg, adjtimex, the time32 mq/sem/recvmmsg
+  timeouts. `tests/xtensa/abi32.c`: QEMU (gcc and pxx kernels) and
+  silicon. Open: crtl's vfork.
 
 ### Toward the shell (2026-11-17, evening)
 

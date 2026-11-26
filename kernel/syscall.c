@@ -4618,11 +4618,16 @@ static int64_t pos_lo_hi(uint64_t lo, uint64_t hi)
     return UWORD == 4 ? (int64_t)((uint32_t)lo | (hi << 32)) : (int64_t)lo;
 }
 
+static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5);
+
 #ifdef USER_ILP32
 /* A 32-bit program (asm/layout.h: USER_ILP32). Its time64 calls take the
    64-bit structures the kernel's own handlers already use; the calls with
-   32-bit time, or a structure of longs not yet laid out for it, are
-   refused (ENOSYS: a libc falls back) rather than written past its buffer. */
+   32-bit time and rlimit/tms are translated (ilp32_time32, below); the
+   structures not yet laid out for it (the old stat family, statfs,
+   sendmsg/recvmsg, adjtimex, mq/sem/recvmmsg's timeouts) are refused
+   (ENOSYS: a libc falls back) rather than written past its buffer. */
 static const uint16_t ilp32_time64[][2] = {
     { __NR_clock_gettime64, __NR_clock_gettime },
     { __NR_clock_settime64, __NR_clock_settime },
@@ -4646,34 +4651,13 @@ static const uint16_t ilp32_time64[][2] = {
 };
 
 static const uint16_t ilp32_refused[] = {
-    __NR_clock_gettime,
-    __NR_clock_settime,
     __NR_clock_adjtime,
-    __NR_clock_getres,
-    __NR_clock_nanosleep,
-    __NR_timer_gettime,
-    __NR_timer_settime,
-    __NR_timerfd_gettime,
-    __NR_timerfd_settime,
-    __NR_utimensat,
-    __NR_pselect6,
-    __NR_ppoll,
     __NR_recvmmsg,
     __NR_mq_timedsend,
     __NR_mq_timedreceive,
     __NR_semtimedop,
-    __NR_rt_sigtimedwait,
-    __NR_futex,
-    __NR_sched_rr_get_interval,
-    __NR_nanosleep,
-    __NR_gettimeofday,
-    __NR_settimeofday,
     __NR_utime,
-    __NR_utimes,
     __NR_futimesat,
-    __NR_select,
-    __NR_getitimer,
-    __NR_setitimer,
     __NR_adjtimex,
     __NR_stat,
     __NR_lstat,
@@ -4688,9 +4672,6 @@ static const uint16_t ilp32_refused[] = {
     __NR_fstatfs,
     __NR_statfs64,
     __NR_fstatfs64,
-    __NR_getrlimit,
-    __NR_setrlimit,
-    __NR_times,
 };
 
 /* the number the dispatcher takes, or -1: refused */
@@ -4704,6 +4685,117 @@ static long ilp32_nr(uint64_t nr)
             return ilp32_time64[i][1];
     return (long)nr;
 }
+
+/* The calls with 32-bit time and the structures of longs, as Linux's
+   compat layer has them: each such argument widened into a copy just
+   below the program's stack pointer (its own memory: no user is running
+   while the call is), the 64-bit handler run on the copy, and the result
+   narrowed back into the program's structure. */
+enum { T_TS = 1, T_TS2, T_ITS, T_TV, T_TV2, T_ITV, T_TMS, T_RLIM };
+enum { D_IN = 1, D_OUT = 2, D_INOUT = 3 };
+static const struct { uint16_t nr; uint8_t arg, kind, dir, arg2, kind2, dir2; } ilp32_t32[] = {
+    { __NR_clock_gettime,         1, T_TS,   D_OUT, 0, 0, 0 },
+    { __NR_clock_getres,          1, T_TS,   D_OUT, 0, 0, 0 },
+    { __NR_clock_settime,         1, T_TS,   D_IN, 0, 0, 0 },
+    { __NR_nanosleep,             0, T_TS,   D_IN,    1, T_TS, D_OUT },
+    { __NR_clock_nanosleep,       2, T_TS,   D_IN,    3, T_TS, D_OUT },
+    { __NR_sched_rr_get_interval, 1, T_TS,   D_OUT, 0, 0, 0 },
+    { __NR_utimensat,             2, T_TS2,  D_IN, 0, 0, 0 },
+    { __NR_ppoll,                 2, T_TS,   D_INOUT, 0, 0, 0 },
+    { __NR_pselect6,              4, T_TS,   D_INOUT, 0, 0, 0 },
+    { __NR_rt_sigtimedwait,       2, T_TS,   D_IN, 0, 0, 0 },
+    { __NR_futex,                 3, T_TS,   D_IN, 0, 0, 0 },     /* (only the ops with a timeout) */
+    { __NR_timer_settime,         2, T_ITS,  D_IN,    3, T_ITS, D_OUT },
+    { __NR_timer_gettime,         1, T_ITS,  D_OUT, 0, 0, 0 },
+    { __NR_timerfd_settime,       2, T_ITS,  D_IN,    3, T_ITS, D_OUT },
+    { __NR_timerfd_gettime,       1, T_ITS,  D_OUT, 0, 0, 0 },
+    { __NR_gettimeofday,          0, T_TV,   D_OUT, 0, 0, 0 },
+    { __NR_settimeofday,          0, T_TV,   D_IN, 0, 0, 0 },
+    { __NR_select,                4, T_TV,   D_INOUT, 0, 0, 0 },
+    { __NR_utimes,                1, T_TV2,  D_IN, 0, 0, 0 },
+    { __NR_getitimer,             1, T_ITV,  D_OUT, 0, 0, 0 },
+    { __NR_setitimer,             1, T_ITV,  D_IN,    2, T_ITV, D_OUT },
+    { __NR_times,                 0, T_TMS,  D_OUT, 0, 0, 0 },
+    { __NR_getrlimit,             1, T_RLIM, D_OUT, 0, 0, 0 },
+    { __NR_setrlimit,             1, T_RLIM, D_IN, 0, 0, 0 },
+};
+
+/* the program's words in one structure of kind k, and the kernel's (all 64-bit) */
+static unsigned t32_words(int k)
+{
+    return k == T_TS || k == T_TV || k == T_RLIM ? 2 : 4;
+}
+
+static int64_t t32_widen(int k, uint32_t w)
+{
+    if (k == T_RLIM)                    /* RLIM_INFINITY is ~0UL in both */
+        return w == 0xFFFFFFFFu ? -1 : (int64_t)w;
+    if (k == T_TMS)
+        return (int64_t)w;              /* (clock_t counts up) */
+    return (int64_t)(int32_t)w;         /* time_t, long nsec/usec: signed */
+}
+
+static uint32_t t32_narrow(int k, int64_t v)
+{
+    if (k == T_RLIM)
+        return (uint64_t)v > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)v;
+    return (uint32_t)v;                 /* (32-bit time: Linux's compat truncates too) */
+}
+
+static long ilp32_time32(struct trapframe *tf, uint64_t nr)
+{
+    unsigned e;
+    for (e = 0; e < sizeof ilp32_t32 / sizeof ilp32_t32[0] && ilp32_t32[e].nr != nr; e++)
+        ;
+    if (e == sizeof ilp32_t32 / sizeof ilp32_t32[0])
+        return -ENOSYS;
+    uint64_t a[6];
+    for (int i = 0; i < 6; i++)
+        a[i] = tf_arg(tf, i);
+    if (nr == __NR_futex) {
+        int op = (int)a[1] & 127;       /* (less FUTEX_PRIVATE_FLAG, FUTEX_CLOCK_REALTIME) */
+        if (op != 0 && op != 6 && op != 9 && op != 11 && op != 13)   /* WAIT, LOCK_PI, WAIT_BITSET, WAIT_REQUEUE_PI, LOCK_PI2 */
+            return dispatch_args(tf, nr, a[0], a[1], a[2], a[3], a[4], a[5]);   /* (a3 is a value) */
+    }
+    uint64_t sp = tf_sp(tf) & ~(uint64_t)15;
+    struct { int arg, kind, dir; uint64_t user, shadow; } p[2] = {
+        { ilp32_t32[e].arg, ilp32_t32[e].kind, ilp32_t32[e].dir, 0, 0 },
+        { ilp32_t32[e].arg2, ilp32_t32[e].kind2, ilp32_t32[e].dir2, 0, 0 },
+    };
+    uint64_t below = 128;               /* (past the window ABI's save area) */
+    for (int j = 0; j < 2 && p[j].kind; j++) {
+        p[j].user = a[p[j].arg] & 0xFFFFFFFFu;
+        if (!p[j].user)
+            continue;                   /* NULL stays NULL */
+        unsigned n = t32_words(p[j].kind);
+        uint32_t w[4];
+        int64_t v[4];
+        if (copy_from_user(w, p[j].user, 4 * n) < 0)
+            return -EFAULT;             /* (an output too: the copy back would fail) */
+        for (unsigned i = 0; i < n; i++)
+            v[i] = t32_widen(p[j].kind, w[i]);
+        below += 8 * n;
+        p[j].shadow = sp - below;
+        if (copy_to_user(p[j].shadow, v, 8 * n) < 0)
+            return -EFAULT;             /* (no room below the stack pointer) */
+        a[p[j].arg] = p[j].shadow;
+    }
+    long r = dispatch_args(tf, nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    for (int j = 0; j < 2 && p[j].kind; j++) {
+        if (!p[j].user || !(p[j].dir & D_OUT))
+            continue;
+        unsigned n = t32_words(p[j].kind);
+        uint32_t w[4];
+        int64_t v[4];
+        if (copy_from_user(v, p[j].shadow, 8 * n) < 0)
+            return -EFAULT;
+        for (unsigned i = 0; i < n; i++)
+            w[i] = t32_narrow(p[j].kind, v[i]);
+        if (copy_to_user(p[j].user, w, 4 * n) < 0)
+            return -EFAULT;
+    }
+    return r;
+}
 #endif
 
 static long dispatch(struct trapframe *tf)
@@ -4713,14 +4805,50 @@ static long dispatch(struct trapframe *tf)
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
 #ifdef USER_ILP32
+    long t = ilp32_time32(tf, nr);
+    if (t != -ENOSYS)
+        return t;
     long n32 = ilp32_nr(nr);
     if (n32 < 0)
         return -ENOSYS;
     nr = (uint64_t)n32;
     if (nr == __NR_lseek || nr == __NR_truncate || nr == __NR_ftruncate)
         a1 = (uint64_t)arg_long(a1);    /* off_t: signed, 32 bits */
+    /* loff_t in a register pair: the low word in the next even argument,
+       then the high (Linux/Xtensa's C convention; measured with
+       qemu-xtensa -strace, 2026-11-26). Each onto its 64-bit call. */
+#define PAIR(lo, hi) ((uint32_t)(lo) | (uint64_t)(hi) << 32)
+    switch (nr) {
+    case __NR_pread64: case __NR_pwrite64:          /* fd, buf, count, -, pos */
+        a3 = PAIR(a4, a5);
+        break;
+    case __NR_truncate64:                           /* path, -, len */
+        nr = __NR_truncate, a1 = PAIR(a2, a3);
+        break;
+    case __NR_ftruncate64:
+        nr = __NR_ftruncate, a1 = PAIR(a2, a3);
+        break;
+    case __NR_fallocate:                            /* fd, mode, off, len */
+        a2 = PAIR(a2, a3), a3 = PAIR(a4, a5);
+        break;
+    case __NR_fadvise64_64:                         /* fd, advice, off, len */
+        { uint64_t x = a1, off = PAIR(a2, a3); nr = __NR_fadvise64, a1 = off, a2 = PAIR(a4, a5), a3 = x; }
+        break;
+    case __NR_readahead:                            /* fd, -, off, count */
+        a1 = PAIR(a2, a3), a2 = a4;
+        break;
+    case __NR_sync_file_range2:                     /* fd, flags, off, nbytes */
+        { uint64_t x = a1, off = PAIR(a2, a3); nr = __NR_sync_file_range, a1 = off, a2 = PAIR(a4, a5), a3 = x; }
+        break;
+    }
+#undef PAIR
 #endif
+    return dispatch_args(tf, nr, a0, a1, a2, a3, a4, a5);
+}
 
+static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5)
+{
     switch (nr) {
     case __NR_socket:             return sys_socket((int)a0, (int)a1, (int)a2);
     case __NR_connect:            return sys_connect((long)a0, a1, a2);

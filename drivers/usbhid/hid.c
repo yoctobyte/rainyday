@@ -169,7 +169,7 @@ void hid_report(struct hid *h, const uint8_t *r, int len, void (*emit)(void *, i
             uint8_t now[16];
             for (int k = 0; k < f->count; k++) {        /* the value is an index into the usages */
                 int32_t v = field(r, len, f->bit + f->size * k, f->size, f->min < 0);
-                int32_t u = v < f->min || v > f->max ? 0 : f->usage + (v - f->min);
+                int64_t u = v < f->min || v > f->max ? 0 : (int64_t)f->usage + ((int64_t)v - f->min);   /* (64-bit: 0038) */
                 now[k] = u > 0 && u <= f->usage_max && u < 256 ? (uint8_t)u : 0;
             }
             if (f->count && now[0] == 1)        /* ErrorRollOver: too many keys */

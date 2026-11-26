@@ -1,6 +1,7 @@
 /* Rainyday on the ESP32-S3 (ticket 0014): the 32-bit program's structures,
    as pxx's crtl uses the calls (its Xtensa table): the time64 calls, and
-   the old time32 one refused; lseek's signed 32-bit offset; writev's
+   the old time32 ones in 32-bit structures (timespec, timeval, rlimit,
+   tms: 0014); lseek's signed 32-bit offset; writev's
    8-byte iovec; sysinfo's 64 bytes; wait4's 72-byte rusage; epoll_event's
    16 bytes; statx. Guards after each buffer must stay untouched.
    Build: tools/esp32-hello.sh tests/xtensa/abi32.c */
@@ -24,6 +25,12 @@
 #define NR_ioctl 66
 #define NR_preadv 317
 #define NR_clock_gettime64 403
+#define NR_times 154
+#define NR_setrlimit 188
+#define NR_getrlimit 189
+#define NR_gettimeofday 192
+#define NR_nanosleep 195
+#define NR_pread64 30
 #define AT_FDCWD (-100)
 #define GUARD 0x5a5a5a5au
 
@@ -36,6 +43,19 @@ static long sc(long n, long a, long b, long c, long d, long e)
     register long a5 __asm__("a5") = d;
     register long a8 __asm__("a8") = e;
     __asm__ volatile("syscall" : "+r"(a2) : "r"(a6), "r"(a3), "r"(a4), "r"(a5), "r"(a8) : "memory");
+    return a2;
+}
+
+static long sc6(long n, long a, long b, long c, long d, long e, long f)
+{
+    register long a2 __asm__("a2") = n;
+    register long a6 __asm__("a6") = a;
+    register long a3 __asm__("a3") = b;
+    register long a4 __asm__("a4") = c;
+    register long a5 __asm__("a5") = d;
+    register long a8 __asm__("a8") = e;
+    register long a9 __asm__("a9") = f;
+    __asm__ volatile("syscall" : "+r"(a2) : "r"(a6), "r"(a3), "r"(a4), "r"(a5), "r"(a8), "r"(a9) : "memory");
     return a2;
 }
 
@@ -78,7 +98,34 @@ void _start(void)
     fill(b, 8);
     check(sc(NR_clock_gettime64, 1, (long)b, 0, 0, 0) == 0, "clock_gettime64");
     check(b[1] == 0 && b[3] == 0 && b[2] < 1000000000u && b[4] == GUARD, "timespec64 {sec, nsec}");
-    check(sc(NR_clock_gettime, 1, (long)b, 0, 0, 0) == -38, "clock_gettime (time32) refused");
+    unsigned sec64 = b[0];
+    fill(b, 8);
+    check(sc(NR_clock_gettime, 1, (long)b, 0, 0, 0) == 0, "clock_gettime (time32)");
+    check(b[0] - sec64 < 2 && b[1] < 1000000000u && b[2] == GUARD, "timespec32 {sec, nsec}");
+    fill(b, 8);
+    check(sc(NR_gettimeofday, (long)b, 0, 0, 0, 0) == 0, "gettimeofday");
+    check(b[1] < 1000000u && b[2] == GUARD, "timeval32 {sec, usec}");
+    unsigned t0 = b[0] * 1000u + b[1] / 1000u;
+    unsigned req[2] = { 0, 30000000 }, rem[3] = { GUARD, GUARD, GUARD };
+    check(sc(NR_nanosleep, (long)req, (long)rem, 0, 0, 0) == 0, "nanosleep (time32) 30 ms");
+    check(rem[2] == GUARD, "nanosleep's rem within 8 bytes");
+    sc(NR_gettimeofday, (long)b, 0, 0, 0, 0);
+    unsigned t1 = b[0] * 1000u + b[1] / 1000u;
+    check(t1 - t0 >= 29 && t1 - t0 < 1000, "nanosleep slept 30 ms");
+    /* getrlimit/setrlimit: two longs; RLIM_INFINITY is ~0 in 32 bits */
+    fill(b, 8);
+    check(sc(NR_getrlimit, 7, (long)b, 0, 0, 0) == 0 && b[2] == GUARD, "getrlimit NOFILE: 8 bytes");
+    unsigned lim[2] = { 20, b[1] };
+    check(sc(NR_setrlimit, 7, (long)lim, 0, 0, 0) == 0, "setrlimit NOFILE 20");
+    fill(b, 8);
+    sc(NR_getrlimit, 7, (long)b, 0, 0, 0);
+    check(b[0] == 20 && b[1] == lim[1], "getrlimit reads back 20");
+    fill(b, 8);
+    check(sc(NR_getrlimit, 2, (long)b, 0, 0, 0) == 0 && b[1] == 0xFFFFFFFFu && b[2] == GUARD,
+          "getrlimit DATA: infinity as ~0");
+    /* times: four clock_t of 4 bytes */
+    fill(b, 8);
+    check(sc(NR_times, (long)b, 0, 0, 0, 0) >= 0 && b[4] == GUARD && b[0] != GUARD, "times: 16 bytes");
 
     /* lseek: a negative offset from the current position */
     long fd = sc(NR_openat, AT_FDCWD, (long)"/init", 0, 0, 0);
@@ -102,6 +149,15 @@ void _start(void)
         same &= x[i] == y[i];
     check(same, "preadv's bytes are read's");
     check(sc(NR_preadv, fd, (long)v1, 1, 16, 1) == 0, "preadv at 4 GiB + 16: past the end");
+    /* pread64: (fd, buf, count, -, pos_lo, pos_hi): the pair in an even pair of arguments */
+    for (int i = 0; i < 8; i++)
+        y[i] = 0;
+    check(sc6(NR_pread64, fd, (long)y, 8, 0x7777, 16, 0) == 8, "pread64 at 16");
+    same = 1;
+    for (int i = 0; i < 8; i++)
+        same &= x[i] == y[i];
+    check(same, "pread64's bytes are read's");
+    check(sc6(NR_pread64, fd, (long)y, 8, 16, 16, 1) == 0, "pread64 at 4 GiB + 16: past the end");
     sc(NR_close, fd, 0, 0, 0, 0);
 
     /* writev: two 8-byte iovecs */
