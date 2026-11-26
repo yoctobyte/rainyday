@@ -5,12 +5,14 @@
 #   tools/disktest.sh KERNEL.elf BUSYBOX [BLOCKSIZE]
 # MEMTEST=path/to/memtest also runs it on the mounted disk; so does each of
 # UNITS="built/inotest built/systest ..." (test programs that take a directory).
+# FUSE=1 mounts it through Alpine's fuse2fs (a process; ticket 0057).
 # FSTYPE=ext4 (or ext3) makes the image with mke2fs's defaults for it
 # (ext4: extents, 64-bit descriptors, flex_bg, metadata checksums, a hashed
 # directory index); the default is ext2 without the index.
 # DISK=ahci attaches it as a SATA disk (sda) on an AHCI controller instead;
 # DISK=virtio1 as a virtio disk that has only the 1.x interface;
 # DISK=nvme as an NVMe namespace (nvme0n1);
+# QEMU_EXTRA: more QEMU options.
 # MACHINE=q35 uses that machine (and with DISK=ahci, its built-in ICH9 one).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -64,10 +66,28 @@ truncate -s $((401 * 1024)) "$work/sparse"
 extra=("etc/fstype=$work/fstype" "etc/diskdev=$work/diskdev")
 [[ -n ${MEMTEST:-} ]] && extra+=("bin/memtest=$MEMTEST")     # a built user/memtest.c
 for u in ${UNITS:-}; do extra+=("units/$(basename "$u")=$u"); done
+# FUSE=1: mount through Alpine's fuse2fs (tools/fuse-alpine.sh fetches it)
+# instead of the kernel's ext2: it, its libraries and musl's loader go in
+if [[ ${FUSE:-} == 1 ]]; then
+  echo fuse2fs > "$work/fstype"
+  fr=$work/fuseroot
+  mkdir -p "$fr"
+  for p in fuse2fs-1.47.4-r0 fuse3-libs-3.18.3-r0 e2fsprogs-libs-1.47.4-r0 libblkid-2.42.3-r1 \
+           libcom_err-1.47.4-r0 libuuid-2.42.3-r1 libeconf-0.8.3-r0; do
+    a=${PAYLOAD:-$HOME/rainyday-payload/alpine-fuse}/$p.apk
+    [[ -s $a ]] || { echo "disktest: no $a (run tools/fuse-alpine.sh once)"; exit 1; }
+    tar -xzf "$a" -C "$fr" --exclude='.PKGINFO' --exclude='.SIGN*' 2> /dev/null
+  done
+  musl=${USERLAND:-$HOME/.cache/rainyday-live-userland}/lib/ld-musl-x86_64.so.1
+  extra+=("bin/fuse2fs=$fr/usr/bin/fuse2fs" "lib/ld-musl-x86_64.so.1=$musl")
+  for l in "$fr"/usr/lib/*.so.*; do       # (each by its own name; links resolved)
+    extra+=("usr/lib/$(basename "$l")=$(realpath "$l")")
+  done
+fi
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$here/../tests/disk.sh" "${extra[@]}" > /dev/null
 accel=()
 [[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-enable-kvm -cpu host)
-timeout 180 nice qemu-system-x86_64 "${accel[@]}" "${machine[@]}" -kernel "$kernel" -m "${MEM:-1G}" -serial stdio \
+timeout 180 nice qemu-system-x86_64 "${accel[@]}" "${machine[@]}" -kernel "$kernel" -m "${MEM:-1G}" ${QEMU_EXTRA:-} -serial stdio \
   -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   "${drive[@]}" -initrd "$work/root.cpio" \
   < /dev/null > "$work/console" 2>&1

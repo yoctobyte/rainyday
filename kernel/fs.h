@@ -42,6 +42,9 @@ struct fs_ops {
     long (*listxattr)(struct inode *ip, char *buf, size_t size);
     void (*changed)(struct inode *ip);  /* mode or times changed: write it back */
     void (*released)(struct inode *ip); /* the last open file closed */
+    int (*opened)(struct inode *ip, int write); /* open(2) of a regular file (fuse: the server opens it then) */
+    void (*refresh)(struct inode *ip);  /* stat: the attributes brought up to date (fuse: from the server) */
+    int (*fsync)(struct inode *ip, int datasync); /* fsync(2), after the writeback (fuse: FSYNC to the server) */
     /* the frame holding page index of the file (cached; 0 past the end) */
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
     /* write the cached pages back (shared writable mappings change them) */

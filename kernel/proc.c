@@ -937,10 +937,14 @@ static void do_exit(int wstatus, int group)
         p->ctty = 0;
         tty_proc_exit(p->tgid);         /* (a VT_SETMODE hold goes with it) */
     }
-    /* free the user half from the kernel's own page tables */
-    uvm_switch(0);
-    mm_put(p->mm);
+    /* free the user half from the kernel's own page tables, and with no
+       mm of its own meanwhile: freeing a region may sleep (a file mapping
+       written back to a FUSE server), and the switch back must not load
+       the tables just freed */
+    struct mm *m = p->mm;
     p->mm = 0;
+    uvm_switch(0);
+    mm_put(m);
 
     if (p != l) {                       /* a thread's time stays the process's */
         acct_kernel(p);
@@ -1754,8 +1758,10 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
     uint64_t entry, user_rsp;
     r = p->mm ? elf_exec(p, ip, path, run_argv, envp, &entry, &user_rsp) : -ENOMEM;
     if (r < 0) {
-        mm_put(p->mm);
+        struct mm *nm = p->mm;          /* (the loader left its tables loaded: off them first) */
         p->mm = old;
+        uvm_switch(old);
+        mm_put(nm);
         p->personality = old_pers;
         goto out;
     }

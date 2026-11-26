@@ -325,6 +325,11 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
             file_put(f);
             return r;
         }
+        if (type == S_IFREG && ip->ops && ip->ops->opened &&
+            (r = ip->ops->opened(ip, (flags & O_ACCMODE) != 0)) < 0) {
+            file_put(f);
+            return r;
+        }
     }
     f->mnt = at.mnt;
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
@@ -723,6 +728,8 @@ struct linux_stat {
 
 static void fill_stat(struct inode *ip, struct linux_stat *st)
 {
+    if (ip->ops && ip->ops->refresh)
+        ip->ops->refresh(ip);
     memset(st, 0, sizeof *st);
     st->dev = ip->dev ? ip->dev : 1;
     st->ino = ip->ino;
@@ -3941,7 +3948,28 @@ static long sys_advise(long fd, int64_t off, int64_t len, int advice)
     return 0;
 }
 
+/* fsync, fdatasync: the file's own mapped pages, then every dirty block
+   and the disks' caches. Not sync(2): the other processes' mappings are
+   not this file's (and a FUSE server syncing its disk would otherwise
+   write a mapping of its own filesystem into itself, and wait on itself). */
+static long sys_fsync(long fd, int datasync)
+{
+    struct file *f = fd_get(fd);
+    if (!f)
+        return -EBADF;
+    if (f->kind == FILE_PIPE || f->kind == FILE_SOCKET)
+        return -EINVAL;
+    struct inode *ip = f->kind == FILE_INODE ? f->inode : 0;
+    int w = ip ? fs_writeback(ip) : 0;
+    if (!w && ip && ip->ops && ip->ops->fsync)
+        w = ip->ops->fsync(ip, datasync);       /* (fuse: the server writes its own out) */
+    int r = bsync();
+    int fl = blk_flush_all(0);
+    return w ? w : r ? r : fl;
+}
+
 /* sync_file_range: the file's cached pages go to the disk */
+
 static long sys_sync_file_range(long fd, int64_t off, int64_t n, unsigned flags)
 {
     if (flags & ~7u)
@@ -4831,9 +4859,9 @@ static long dispatch(struct trapframe *tf)
     case __NR_mount:              return sys_mount(a0, a1, a2, a3, a4);
     case __NR_umount2:            return sys_umount(a0, (int)a1);
     case __NR_sync:
-    case __NR_syncfs:
-    case __NR_fsync:
-    case __NR_fdatasync:          return sys_sync();
+    case __NR_syncfs:             return sys_sync();
+    case __NR_fsync:              return sys_fsync((long)a0, 0);
+    case __NR_fdatasync:          return sys_fsync((long)a0, 1);
     case __NR_chown:              return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, 0, -1);
     case __NR_lchown:             return sys_fchownat(AT_FDCWD, a0, (uint32_t)a1, (uint32_t)a2, AT_SYMLINK_NOFOLLOW, -1);
     case __NR_fchown:             return sys_fchownat(AT_FDCWD, 0, (uint32_t)a1, (uint32_t)a2, 0, (long)a0);

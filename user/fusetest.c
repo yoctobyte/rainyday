@@ -424,6 +424,7 @@ int main(int argc, char **argv)
                     (st.st_mode & 0777) == 0640 && st.st_ino == 1002);
     fd = open("/tmp/fz/a", O_WRONLY | O_APPEND);
     check("append", fd >= 0 && write(fd, " world", 6) == 6);
+    check("fsync (the server without FSYNC: done)", fsync(fd) == 0 && fdatasync(fd) == 0);
     close(fd);
     check("appended", file_is("/tmp/fz/a", "hello world"));
     check("create again: EEXIST", open("/tmp/fz/a", O_RDWR | O_CREAT | O_EXCL, 0640) < 0 && errno == EEXIST);

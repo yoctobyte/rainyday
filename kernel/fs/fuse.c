@@ -46,6 +46,7 @@ extern uint64_t boot_epoch;
 /* ---- connections and requests ---- */
 
 enum { R_QUEUED, R_SENT, R_DONE };
+enum { A_INIT = 1, A_ROOT };            /* INIT; the root's attributes (rootmode= gives only its type) */
 
 struct freq {
     struct freq *next;
@@ -54,11 +55,12 @@ struct freq {
     char *in;                           /* the header and the arguments */
     uint32_t inlen;
     void *out;                          /* the answer's result goes here (0: dropped) */
+    const uint64_t *frames;             /* or, if set, across these page frames (outcap their room) */
     uint32_t outcap, outlen;
     int error;
     int state;
     int abandoned;                      /* its caller was killed: freed when answered */
-    int async;                          /* INIT: handled when answered, nobody waits */
+    int async;                          /* handled when answered, nobody waits: A_INIT, A_ROOT */
 };
 
 struct fnode;
@@ -74,8 +76,10 @@ struct fconn {
     struct freq *sent;                  /* read by it, the answers to come */
     struct inode *root;
     uint32_t dev;
+    int server_tgid;                    /* the process that last read requests: the server */
     struct fnode *nodes[NODE_HASH];
     struct fuse_init_out init;
+    struct fuse_attr_out root_attr;
 };
 
 struct fnode {
@@ -86,6 +90,7 @@ struct fnode {
     int hashed;
     uint64_t fh;                        /* open on the server: its handle */
     int open_mode;                      /* 0: not open; O_RDONLY + 1 or O_RDWR + 1 */
+    int stale;                          /* written or punched since: stat asks the server (its blocks) */
     struct proc *holder;                /* the node's lock (the open handle, the cached pages) */
     int depth;
     char *list;                         /* a directory's listing (fuse_dirents), cached */
@@ -135,13 +140,17 @@ static void unlink_req(struct freq **list, struct freq **tail, struct freq *r)
 }
 
 static void init_done(struct fconn *c, struct freq *r);
+static void root_done(struct fconn *c, struct freq *r);
 
 /* an answer arrived (or the connection ended): its caller goes on */
 static void complete(struct fconn *c, struct freq *r)
 {
     r->state = R_DONE;
     if (r->async) {
-        init_done(c, r);
+        if (r->async == A_INIT)
+            init_done(c, r);
+        else
+            root_done(c, r);
         req_free(r);
     } else if (r->abandoned) {
         req_free(r);
@@ -227,21 +236,49 @@ static void enqueue(struct fconn *c, struct freq *r)
     wakeup(&poll_chan);
 }
 
-/* a request and its answer: the result's length (into out, at most outcap), or -errno */
-static long call(struct fconn *c, uint32_t op, uint64_t nodeid, const struct part *in, int nin, void *out,
-                 uint32_t outcap)
+/* INIT answered (requests wait for it), or why not */
+static long conn_ready(struct fconn *c)
 {
     while (!c->initialized && !c->dead) {
         if (killed())
             return -EINTR;
         sleep_nointr(&c->initialized);
     }
-    if (c->dead)
-        return -ENOTCONN;
-    long err;
+    return c->dead ? -ENOTCONN : 0;
+}
+
+static long wait_req(struct fconn *c, struct freq *r);
+
+/* a request and its answer: the result's length (into out, at most outcap), or -errno */
+static long call(struct fconn *c, uint32_t op, uint64_t nodeid, const struct part *in, int nin, void *out,
+                 uint32_t outcap)
+{
+    long err = conn_ready(c);
+    if (err < 0)
+        return err;
     struct freq *r = req_new(c, op, nodeid, in, nin, out, outcap, &err);
     if (!r)
         return err;
+    return wait_req(c, r);
+}
+
+/* the same, the answer into nframes page frames */
+static long call_frames(struct fconn *c, uint32_t op, uint64_t nodeid, const struct part *in, int nin,
+                        const uint64_t *frames, uint32_t nframes)
+{
+    long err = conn_ready(c);
+    if (err < 0)
+        return err;
+    struct freq *r = req_new(c, op, nodeid, in, nin, 0, nframes * PAGE_SIZE, &err);
+    if (!r)
+        return err;
+    r->frames = frames;
+    return wait_req(c, r);
+}
+
+/* r sent, its answer waited for: only SIGKILL ends the wait early */
+static long wait_req(struct fconn *c, struct freq *r)
+{
     enqueue(c, r);
     while (r->state != R_DONE) {
         if (killed()) {
@@ -251,6 +288,7 @@ static long call(struct fconn *c, uint32_t op, uint64_t nodeid, const struct par
             } else {
                 r->abandoned = 1;       /* (its answer is dropped when it comes) */
                 r->out = 0;
+                r->frames = 0;
             }
             return -EINTR;
         }
@@ -303,6 +341,7 @@ int fuse_open(struct file **out, int flags)
 long fuse_dev_read(struct file *f, void *buf, uint64_t n)
 {
     struct fconn *c = f->priv;
+    c->server_tgid = current->tgid;
     while (!c->queue) {
         if (c->dead)
             return -ENODEV;             /* (unmounted: libfuse's loop ends) */
@@ -348,6 +387,10 @@ long fuse_dev_write(struct file *f, const void *buf, uint64_t n)
             len = r->outcap;            /* (more than asked for: the rest dropped) */
         if (r->out)
             memcpy(r->out, (const char *)buf + sizeof h, len);
+        for (uint64_t o = 0, k; r->frames && o < len; o += k) {
+            k = PAGE_SIZE - o % PAGE_SIZE < len - o ? PAGE_SIZE - o % PAGE_SIZE : len - o;
+            memcpy((char *)P2V(r->frames[o / PAGE_SIZE]) + o % PAGE_SIZE, (const char *)buf + sizeof h + o, k);
+        }
         r->outlen = (uint32_t)len;
     }
     complete(c, r);
@@ -388,6 +431,26 @@ static void init_done(struct fconn *c, struct freq *r)
         c->io = 4096;
     c->initialized = 1;
     wakeup(&c->initialized);
+    /* the root's attributes, as Linux asks at once: not waited for (the
+       server is answering this very write) */
+    struct fuse_getattr_in gi;
+    memset(&gi, 0, sizeof gi);
+    struct part p = { &gi, sizeof gi };
+    long e;
+    struct freq *g = req_new(c, FUSE_GETATTR, FUSE_ROOT_ID, &p, 1, &c->root_attr, sizeof c->root_attr, &e);
+    if (g) {
+        g->async = A_ROOT;
+        enqueue(c, g);
+    }
+}
+
+static void attr_set(struct inode *ip, const struct fuse_attr *a);
+
+static void root_done(struct fconn *c, struct freq *r)
+{
+    if (!r->error && r->outlen >= sizeof c->root_attr && c->root &&
+        (c->root_attr.attr.mode & S_IFMT) == (c->root->mode & S_IFMT))
+        attr_set(c->root, &c->root_attr.attr);
 }
 
 /* ---- nodes: the server's nodeids as inodes ---- */
@@ -724,6 +787,13 @@ static int ensure_open(struct inode *ip, int write)
     return (int)r;
 }
 
+/* open(2): the server opens it now, not at the first read, so a file
+   unlinked while open is still open on the server (libfuse hides it) */
+static int fuse_opened(struct inode *ip, int write)
+{
+    return ensure_open(ip, write);
+}
+
 /* ---- the operations ---- */
 
 static long server_read(struct inode *ip, uint64_t off, char *buf, uint64_t n)
@@ -749,8 +819,11 @@ static long server_read(struct inode *ip, uint64_t off, char *buf, uint64_t n)
     return (long)done;
 }
 
+#define READ_PAGES 32                   /* the most pages one read request brings in (128 KiB) */
+
 static long fuse_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
 {
+    struct fnode *fn = node(ip);
     nlock(ip);
     long r = ensure_open(ip, 0);
     uint64_t done = 0;
@@ -769,20 +842,45 @@ static long fuse_read(struct inode *ip, uint64_t off, void *buf, uint64_t n)
             done += chunk;
             continue;
         }
-        /* else from the server, up to the next cached page */
-        uint64_t end = off + n;
-        for (uint64_t q = pg + 1; q < ip->npages && q * PAGE_SIZE < end; q++)
-            if (ip->pages[q]) {
-                end = q * PAGE_SIZE;
-                break;
-            }
-        long got = server_read(ip, pos, (char *)buf + done, end - pos);
+        /* else the pages from here to the next cached one (as many as
+           one request moves), read at once and kept while the file is open:
+           small reads (a byte at a time, as some programs read) are not a
+           round trip each. Read ahead past n, as Linux's cache does. */
+        if (pos >= ip->size)
+            break;
+        uint64_t endpg = (ip->size + PAGE_SIZE - 1) / PAGE_SIZE, frames[READ_PAGES], k = 0;
+        uint64_t most = fn->c->io / PAGE_SIZE < READ_PAGES ? fn->c->io / PAGE_SIZE : READ_PAGES;
+        if (fs_ensure_pages(ip, pg + (most ? most : 1)) < 0) {
+            r = done ? 0 : -ENOMEM;
+            break;
+        }
+        while (pg + k < endpg && k < (most ? most : 1) && !ip->pages[pg + k] && (frames[k] = frame_alloc()))
+            k++;                        /* (zeroed: a tail past the end stays 0) */
+        if (!k) {
+            r = done ? 0 : -ENOMEM;
+            break;
+        }
+        struct fuse_read_in ri;
+        memset(&ri, 0, sizeof ri);
+        ri.fh = fn->fh;
+        ri.offset = pg * PAGE_SIZE;
+        ri.size = (uint32_t)(k * PAGE_SIZE);
+        ri.flags = (uint32_t)(fn->open_mode - 1);
+        struct part p = { &ri, sizeof ri };
+        long got = call_frames(fn->c, FUSE_READ, fn->nodeid, &p, 1, frames, (uint32_t)k);
+        uint64_t want = ip->size - pg * PAGE_SIZE < k * PAGE_SIZE ? ip->size - pg * PAGE_SIZE : k * PAGE_SIZE;
+        for (uint64_t i = 0; i < k; i++)
+            if (got > 0 && i * PAGE_SIZE < (uint64_t)got)
+                ip->pages[pg + i] = frames[i];
+            else
+                frame_free(frames[i]);
         if (got < 0) {
             r = done ? 0 : got;
             break;
         }
-        done += (uint64_t)got;
-        if ((uint64_t)got < end - pos)
+        if ((uint64_t)got < want)       /* the file ends there (the server says): as Linux, so it is */
+            ip->size = pg * PAGE_SIZE + (uint64_t)got;
+        if (!got)
             break;
     }
     nunlock(ip);
@@ -831,6 +929,7 @@ static long fuse_write(struct inode *ip, uint64_t off, const void *buf, uint64_t
         if (off + done > ip->size)
             ip->size = off + done;
         ip->mtime = now_secs();
+        fn->stale = 1;
     }
     nunlock(ip);
     return r < 0 ? r : (long)done;
@@ -905,20 +1004,64 @@ static int fuse_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_ran
         struct part p = { &fa, sizeof fa };
         long c = call(fn->c, FUSE_FALLOCATE, fn->nodeid, &p, 1, 0, 0);
         r = c == -ENOSYS ? -EOPNOTSUPP : c < 0 ? (int)c : 0;
-        if (r == 0)
+        if (r == 0) {
             cache_drop(ip, off / PAGE_SIZE);    /* (read again from the server when mapped) */
+            fn->stale = 1;
+        }
     }
     nunlock(ip);
     return r;
 }
 
+/* stat: what writes and punches did to the file's blocks (and times),
+   from the server, once after them */
+static void fuse_refresh(struct inode *ip)
+{
+    struct fnode *fn = node(ip);
+    if (!fn->stale || fn->c->dead || fn->c->server_tgid == current->tgid)
+        return;
+    nlock(ip);
+    struct fuse_getattr_in gi;
+    memset(&gi, 0, sizeof gi);
+    struct part p = { &gi, sizeof gi };
+    struct fuse_attr_out ao;
+    if (fn->stale && call(fn->c, FUSE_GETATTR, fn->nodeid, &p, 1, &ao, sizeof ao) >= (long)sizeof ao) {
+        attr_set(ip, &ao.attr);
+        fn->stale = 0;
+    }
+    nunlock(ip);
+}
+
+/* fsync: the server writes the file out (fuse2fs: its cache to the disk).
+   Only while it is open there; a server without FSYNC (ENOSYS): done. */
+static int fuse_fsync(struct inode *ip, int datasync)
+{
+    struct fnode *fn = node(ip);
+    if (fn->c->server_tgid == current->tgid)
+        return 0;
+    nlock(ip);
+    long r = 0;
+    if (fn->open_mode) {
+        struct fuse_fsync_in fi;
+        memset(&fi, 0, sizeof fi);
+        fi.fh = fn->fh;
+        fi.fsync_flags = datasync ? 1 : 0;
+        struct part p = { &fi, sizeof fi };
+        r = call(fn->c, (ip->mode & S_IFMT) == S_IFDIR ? FUSE_FSYNCDIR : FUSE_FSYNC, fn->nodeid, &p, 1, 0, 0);
+        if (r == -ENOSYS || r > 0)
+            r = 0;
+    }
+    nunlock(ip);
+    return (int)r;
+}
+
 static void fuse_released(struct inode *ip)
 {
     nlock(ip);
-    if (!ip->opens && !ip->execs)
+    if (!ip->opens && !ip->execs) {
         release_fh(ip);
-    if (!ip->nlink && !ip->opens && !ip->execs)
-        cache_drop(ip, 0);
+        cache_drop(ip, 0);              /* (read again from the server at the next open: others may change it) */
+    }
     nunlock(ip);
 }
 
@@ -1089,6 +1232,11 @@ static int fuse_getpage(struct inode *ip, uint64_t index, uint64_t *pa)
 
 static int fuse_writeback(struct inode *ip)
 {
+    /* the server itself (its sync(2)): writing to it would wait on itself,
+       its other threads perhaps on the lock this one holds. The pages
+       stay; a later writeback takes them. */
+    if (node(ip)->c->server_tgid == current->tgid)
+        return 0;
     nlock(ip);
     int r = 0;
     for (uint64_t i = 0; i < ip->npages && i * PAGE_SIZE < ip->size && r == 0; i++)
@@ -1115,6 +1263,9 @@ static struct fs_ops fuse_ops = {
     .listxattr = fuse_listxattr,
     .changed = fuse_changed,
     .released = fuse_released,
+    .opened = fuse_opened,
+    .refresh = fuse_refresh,
+    .fsync = fuse_fsync,
     .getpage = fuse_getpage,
     .writeback = fuse_writeback,
 };
@@ -1180,7 +1331,7 @@ int fuse_mount(const char *opts, struct inode **root)
     struct freq *r = req_new(c, FUSE_INIT, 0, &p, 1, &c->init, sizeof c->init, &e);
     if (!r)
         return (int)e;                  /* (the root inode stays: harmless, never reached) */
-    r->async = 1;
+    r->async = A_INIT;
     c->mounted = 1;
     c->root = ip;
     enqueue(c, r);
@@ -1191,6 +1342,10 @@ int fuse_mount(const char *opts, struct inode **root)
 void fuse_umount(struct inode *root)
 {
     struct fconn *c = conn(root);
+    /* the server closes its filesystem (fuse2fs writes its image out)
+       before umount returns, as Linux has it for fuseblk: a mount right
+       after then finds it whole. Any answer will do (ENOSYS too). */
+    call(c, FUSE_DESTROY, FUSE_ROOT_ID, 0, 0, 0, 0);
     for (int i = 0; i < NODE_HASH; i++)
         for (struct fnode *fn = c->nodes[i]; fn; fn = fn->hnext)
             if (!fn->ip->opens && !fn->ip->execs)

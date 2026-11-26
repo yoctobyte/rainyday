@@ -4,7 +4,10 @@
 mkdir -p /mnt
 t=$(cat /etc/fstype 2> /dev/null || echo ext2)
 d=$(cat /etc/diskdev 2> /dev/null || echo vda)
-mount -t $t /dev/$d /mnt || { echo "DISK: mount failed"; exit 1; }
+# fstype fuse2fs: the ext image served by Alpine's fuse2fs (a process,
+# ticket 0057), not the kernel's ext2
+mnt() { if [ "$t" = fuse2fs ]; then fuse2fs /dev/$d /mnt 2> /dev/null; else mount -t $t /dev/$d /mnt; fi; }
+mnt || { echo "DISK: mount failed"; exit 1; }
 grep $d /proc/mounts
 cat /mnt/hello.txt
 sha256sum /mnt/big.bin | cut -c1-16
@@ -49,8 +52,8 @@ ls /mnt/bigdir | wc -l
 command -v memtest > /dev/null && memtest /mnt     # file mappings on ext2
 for u in /units/*; do [ -x "$u" ] && "$u" /mnt; done
 umount /mnt && echo "DISK: unmounted"
-mount -t $t /dev/$d /mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
-mount -t $t /dev/$d /mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
+mnt && cat /mnt/new.txt && wc -c < /mnt/newdir/big3m && umount /mnt
+mnt && cat /mnt/memtest.keep 2> /dev/null; umount /mnt
 # the disk itself: its size, and the superblock's magic read raw
 blockdev --getsize64 /dev/$d
 dd if=/dev/$d bs=1 skip=1080 count=2 2> /dev/null | od -An -tx1

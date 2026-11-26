@@ -98,6 +98,12 @@ s_disks() {
       UNITS="$work/falloctest" FSTYPE=$1 timeout 500 nice tools/disktest.sh "$(kname "$k")" "$BB" "$2" > "$work/d.log" 2>&1
       check "disk $k $1/$2" "$work/d.log" DISK-DONE 'falloctest: ok'; fsck_noise "$work/d.log"
     done
+    # the same ext4 disk served by Alpine's fuse2fs, a process (0057); and
+    # fuse2fs and ntfs-3g in Alpine (their packages fetched once)
+    FUSE=1 UNITS="$work/falloctest $work/xattrtest" FSTYPE=ext4 timeout 500 nice tools/disktest.sh "$(kname "$k")" "$BB" 4096 > "$work/d.log" 2>&1
+    check "disk $k ext4/4096 through fuse2fs" "$work/d.log" DISK-DONE 'falloctest: ok' 'xattrtest: ok'; fsck_noise "$work/d.log"
+    timeout 500 nice tools/fuse-alpine.sh "$(kname "$k")" > "$work/f.log" 2>&1
+    check "fuse2fs and ntfs-3g in Alpine $k" "$work/f.log" 'fuse-alpine: PASS'
     timeout 500 nice tools/roottest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
     check "root on disk $k" "$work/r.log" ROOT-DONE; fsck_noise "$work/r.log"
     FUZZ=100 timeout 500 nice tools/ext-hostile.sh "$(kname "$k")" > "$work/h.log" 2>&1

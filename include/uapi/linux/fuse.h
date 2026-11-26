@@ -101,9 +101,11 @@ enum fuse_opcode {
     FUSE_OPENDIR     = 27,
     FUSE_READDIR     = 28,
     FUSE_RELEASEDIR  = 29,
-    /* (FSYNCDIR 30, GETLK 31, SETLK 32, SETLKW 33, ACCESS 34, CREATE 35,
-       INTERRUPT 36, BMAP 37, DESTROY 38, IOCTL 39, POLL 40, NOTIFY_REPLY
-       41, BATCH_FORGET 42: not sent) */
+    FUSE_FSYNCDIR    = 30,
+    /* (GETLK 31, SETLK 32, SETLKW 33, ACCESS 34, CREATE 35, INTERRUPT 36,
+       BMAP 37: not sent) */
+    FUSE_DESTROY     = 38,              /* at umount, waited for: the server closes its filesystem */
+    /* (IOCTL 39, POLL 40, NOTIFY_REPLY 41, BATCH_FORGET 42: not sent) */
     FUSE_FALLOCATE   = 43,
     /* (READDIRPLUS 44, RENAME2 45, LSEEK 46, COPY_FILE_RANGE 47, and on:
        not sent) */
