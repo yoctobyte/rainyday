@@ -43,3 +43,5 @@ belongs to that work.
 ## Log
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
+- 2026-11-26: done: no inline assembly, __sync/__atomic builtins or lock prefixes outside arch/ (grep, 2026-11-26); quick units 81/81 at 4 CPUs on gcc and pxx today. The uniprocessor no-atomics atomic.h comes with such an arch, and the portable spinlock type with splitting the big kernel lock: neither is this ticket's.
+- 2026-11-26: open -> done.
