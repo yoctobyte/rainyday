@@ -2,7 +2,9 @@
 # Rainyday on the ESP32-S3 in QEMU: the tests/xtensa programs, each as /init
 # of its own boot (ticket 0014): the 32-bit ABI, mmap, signals, vfork, alloca,
 # a program reading its own file, vfork + exec, files read in place from
-# flash, programs at fixed addresses run from flash.
+# flash, programs at fixed addresses run from flash; and the shell (BusyBox's
+# hush, NOMMU, built by pxx: BB_S3, default the payload's copy) running a
+# script, in 16 MB of flash (QEMU only).
 #   tools/esp32test.sh            (TOOLCHAIN=pxx PXX=...: the kernel built by pxx)
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +12,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-esp32test.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
 cp kernel/fs/ramfs.c "$work/ramfs.txt"
 export UNTIL='rainyday: halted|panic|pid 1 exited'
-secs=$([ "${TOOLCHAIN:-gcc}" = pxx ] && echo 40 || echo 20)
+secs=$([ "${TOOLCHAIN:-gcc}" = pxx ] && echo 60 || echo 30)
 pass=0 fail=0
 run() {   # NAME, then esp32-exec.sh's arguments
   local t=$1; shift
@@ -27,5 +29,12 @@ done
 run vforkexec init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
 run romfile init=tests/xtensa/romfile.c init2=tests/xtensa/hello.c data="$work/ramfs.txt"
 FIXED=1 run fixed init=tests/xtensa/fixed.c init2=tests/xtensa/fixed.c
+bb=${BB_S3:-$HOME/rainyday-payload/esp32/busybox/busybox-hush-6ee4}
+if [ -f "$bb" ]; then
+  FLASH=16MB PSRAM=16M run shell init=tests/xtensa/shell.c sh="$bb"
+  grep -q '^SHELL-OK' "$work/shell.log" || { echo "esp32test: shell: the script did not finish"; fail=$((fail + 1)); }
+else
+  echo "esp32test: shell skipped (no $bb)"
+fi
 echo "esp32test: $pass passed, $fail failed"
 (( fail == 0 )) && echo "esp32test: PASS" || { echo "esp32test: FAIL"; exit 1; }

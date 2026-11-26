@@ -17,8 +17,10 @@ esptool=$(ls ~/.espressif/python_env/*/bin/esptool | head -1)
 qemu=$(ls ~/.espressif/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa | head -1)
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-esp32.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-"$esptool" --chip esp32s3 elf2image --flash-mode dio --flash-size 4MB -o "$work/app.bin" "$elf" >/dev/null
-"$esptool" --chip esp32s3 merge-bin --fill-flash-size 4MB -o "$work/flash.bin" \
+fl=${FLASH:-4MB}   # (16MB: QEMU only, with the 15 MB app partition of partitions-16m)
+[ "$fl" = 16MB ] && [ -z "${ESP_PARTS:-}" ] && parts=$HOME/rainyday-payload/esp32/partitions-16m/partition-table.bin
+"$esptool" --chip esp32s3 elf2image --flash-mode dio --flash-size "$fl" -o "$work/app.bin" "$elf" >/dev/null
+"$esptool" --chip esp32s3 merge-bin --flash-mode dio --flash-size "$fl" --fill-flash-size "$fl" -o "$work/flash.bin" \
   0x0 "$bl/bootloader.bin" 0x8000 "$parts" 0x10000 "$work/app.bin" >/dev/null
 if [ -n "${UNTIL:-}" ]; then
   # stop as soon as a line matches UNTIL (an extended regex: the kernel's
