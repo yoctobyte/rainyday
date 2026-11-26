@@ -259,7 +259,10 @@ static int td_moved(struct ed *q, int k)
 {
     int i = (q->start + q->first_data + k) % q->ring;
     uint32_t cbp = td(q, i)[1];
-    return cbp ? (int)(cbp - q->tdbus[k]) : q->tdlen[k];
+    if (!cbp)
+        return q->tdlen[k];
+    /* the controller's pointer: within the TD's own bytes, or none moved (0038) */
+    return cbp >= q->tdbus[k] && cbp - q->tdbus[k] <= (uint32_t)q->tdlen[k] ? (int)(cbp - q->tdbus[k]) : 0;
 }
 
 /* nothing more on q: its head moved to its tail (the ED halted or

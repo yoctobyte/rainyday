@@ -192,12 +192,13 @@ static void handle_event(struct xhci *x, volatile uint32_t *e)
         if (code == CC_SUCCESS || code == CC_SHORT) {
             /* which of its buffers: the one the event's TRB points at */
             uint64_t at = (uint64_t)e[0] | (uint64_t)e[1] << 32;
-            if (at < p->ring.bus || at >= p->ring.bus + 16 * RING_TRBS)
-                return;
+            if (at < p->ring.bus || at >= p->ring.bus + 16 * RING_TRBS || (at & 15))
+                return;                 /* (a TRB of the ring, whole: the controller's word is not trusted, 0038) */
             volatile uint32_t *t = p->ring.trb + (at - p->ring.bus) / 4;
             uint64_t b = (uint64_t)t[0] | (uint64_t)t[1] << 32;
-            if (b < p->buf_bus || b >= p->buf_bus + (uint64_t)p->nbuf * (uint64_t)p->len)
-                return;
+            if (b < p->buf_bus || b >= p->buf_bus + (uint64_t)p->nbuf * (uint64_t)p->len ||
+                (b - p->buf_bus) % (uint64_t)p->len)
+                return;                 /* (the start of one of its buffers: the report stays in it) */
             int got = p->len - (int)(e[2] & 0xFFFFFF);
             usbhc_report(&u->b, (dci - 1) / 2 | 0x80, p->buf + (b - p->buf_bus), got);
             ring_put(&p->ring, b, (uint32_t)p->len, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);

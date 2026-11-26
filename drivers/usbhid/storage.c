@@ -350,7 +350,9 @@ int storage_attach(struct usbdev *u)
             ifd = p[0] >= 9 && p[3] == 0 && p[5] == 8 && (p[6] == 6 || p[6] == 2 || p[6] == 5) && p[7] == 0x50 ? p : 0;
             in = out = 0;
         } else if (p[1] == 5 && ifd && p[0] >= 7 && (p[3] & 3) == 2) {
-            const uint8_t *comp = at + p[0] + 2 <= len && c[at + p[0] + 1] == 0x30 ? p + p[0] : 0;
+            /* its SuperSpeed companion: whole (6 bytes at least) and within the configuration (0038) */
+            int k = at + p[0];
+            const uint8_t *comp = k + 2 <= len && c[k + 1] == 0x30 && c[k] >= 6 && k + c[k] <= len ? c + k : 0;
             if (p[2] & 0x80)
                 in = p, in_c = comp;
             else

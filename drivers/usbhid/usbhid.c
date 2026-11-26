@@ -95,11 +95,11 @@ static void attach(struct usbhc *x, struct usbdev *u)
     for (int at = 0; at + 2 <= len && c[at] >= 2 && at + c[at] <= len; at += c[at]) {
         const uint8_t *p = c + at;
         if (p[1] == 4) {
-            ifd = p[5] == 3 ? p : 0;    /* class HID */
+            ifd = p[0] >= 9 && p[5] == 3 ? p : 0;      /* class HID (a whole interface descriptor: 0038) */
             report_len = 0;
         } else if (p[1] == 0x21 && ifd && p[0] >= 9) {
             report_len = p[7] | p[8] << 8;
-        } else if (p[1] == 5 && ifd && report_len && (p[2] & 0x80) && (p[3] & 3) == 3 && v->n < MAX_IFACES) {
+        } else if (p[1] == 5 && p[0] >= 7 && ifd && report_len && (p[2] & 0x80) && (p[3] & 3) == 3 && v->n < MAX_IFACES) {
             struct iface *f = &v->i[v->n];
             int num = ifd[2], boot = ifd[6] == 1;
             ifd = 0;                    /* (one interrupt-IN endpoint per interface) */

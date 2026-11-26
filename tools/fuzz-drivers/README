@@ -1,0 +1,12 @@
+Host-side libFuzzer harnesses for the USB drivers' parsers (ticket 0038):
+each includes the driver's .c and stubs what it calls, so the input is
+what a hostile device would send.
+
+  hid_fuzz     drivers/usbhid/hid.c: a report descriptor, then reports
+  attach_fuzz  storage_attach, ether_attach: the configuration descriptor
+               (every control transfer answered, every endpoint opened:
+               the stubs read the whole descriptor they are handed)
+
+  F="-g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -idirafter ../../include/uapi"
+  clang $F -o hid_fuzz hid_fuzz.c && ./hid_fuzz -max_total_time=3600 -max_len=2048 CORPUS
+  clang $F -o attach_fuzz attach_fuzz.c && ./attach_fuzz -max_total_time=3600 -max_len=1024 CORPUS

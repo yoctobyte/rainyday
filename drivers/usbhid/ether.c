@@ -110,7 +110,7 @@ int ether_attach(struct usbdev *u)
                 in = p;
             else
                 out = p;
-        } else if (in_data && p[1] == 0x30 && last) {
+        } else if (in_data && p[1] == 0x30 && p[0] >= 6 && last) {
             if (last == in)
                 in_c = p;
             else

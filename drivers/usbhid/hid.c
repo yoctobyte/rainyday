@@ -81,7 +81,7 @@ int hid_parse(struct hid *h, const uint8_t *d, int len)
                 g.max = (int32_t)g.umax;
             if (tag == 8) {             /* input */
                 uint16_t at = bits[g.id];
-                bits[g.id] = (uint16_t)(at + g.size * g.count);
+                bits[g.id] = (uint16_t)(at + (uint32_t)g.size * g.count);  /* (unsigned: a device's sizes, 0038) */
                 if (!(u & 1)) {         /* not constant */
                     if (!(u & 2)) {     /* an array: usages that are pressed */
                         uint32_t first = have_range ? umin : nu ? usages[0] : 0;
@@ -108,7 +108,7 @@ int hid_parse(struct hid *h, const uint8_t *d, int len)
                             f->page = (uint16_t)page;
                             f->usage = (uint16_t)usage;
                             f->id = g.id;
-                            f->bit = (uint16_t)(at + g.size * k);
+                            f->bit = (uint16_t)(at + (uint32_t)g.size * (uint32_t)k);
                             f->size = g.size, f->count = 1;
                             f->min = g.min, f->max = g.max, f->relative = (u & 4) != 0;
                             if (page == 7 || page == 9)
@@ -117,8 +117,9 @@ int hid_parse(struct hid *h, const uint8_t *d, int len)
                                 h->rel_xy = 1;
                             else if (usage != 0x38) {
                                 h->abs_xy = 1;
-                                if (g.max - g.min > h->abs_max)
-                                    h->abs_max = g.max - g.min;
+                                int64_t r = (int64_t)g.max - g.min;     /* (any two int32s: 0038) */
+                                if (r > h->abs_max)
+                                    h->abs_max = r > 0x7FFFFFFF ? 0x7FFFFFFF : (int)r;
                             }
                         }
                     }
@@ -140,7 +141,7 @@ static int32_t field(const uint8_t *r, int len, int bit, int size, int sign)
             break;
         v |= (uint32_t)(r[at / 8] >> (at % 8) & 1) << k;
     }
-    if (sign && size < 32 && (v >> (size - 1) & 1))
+    if (sign && size > 0 && size < 32 && (v >> (size - 1) & 1))       /* (a size of 0: no sign bit, 0038) */
         v |= ~0u << size;
     return (int32_t)v;
 }

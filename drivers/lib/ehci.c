@@ -278,6 +278,8 @@ static int td_state(struct qh *q, int *moved, int *stalled)
             return -1;
         }
         int left = (int)(tok >> 16 & 0x7FFF);
+        if (left > q->tdlen[i])
+            left = q->tdlen[i] > 0 ? q->tdlen[i] : 0;   /* (the controller's count, within the qTD: 0038) */
         if (q->tdlen[i] >= 0) {
             n += q->tdlen[i] - left;
             if (left && (q->kind != 0 || i + 1 >= q->ntd))

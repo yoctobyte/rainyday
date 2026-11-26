@@ -129,7 +129,7 @@ void *rumpcomp_pci_map(unsigned long addr, unsigned long len)
     uint64_t off, size;
     int n = vfiodev_bar_of(gate, addr, &off);
     volatile uint8_t *b = n < 0 ? 0 : vfiodev_bar(gate, n, &size);
-    if (!b || off + len > size) {
+    if (!b || off > size || len > size - off) {     /* (no wrap: 0038) */
         fprintf(stderr, "rumpnic: no BAR at %#lx (%lu bytes): BAR %d, offset %#lx, size %#lx\n", addr, len,
                 n, (unsigned long)(n < 0 ? 0 : off), (unsigned long)(b ? size : 0));
         return 0;

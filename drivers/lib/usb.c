@@ -202,8 +202,9 @@ static void hub_setup(struct usbdev *u)
     u->hub_ports = d[2] > USB_HUB_PORTS ? USB_HUB_PORTS : d[2];
     u->hub_tt = (d[3] >> 5) & 3;
     const uint8_t *c = u->config;
-    for (int at = 0; at + 2 <= u->config_len && c[at] >= 2; at += c[at])
-        if (c[at + 1] == 5 && (c[at + 2] & 0x80) && (c[at + 3] & 3) == 3) {
+    for (int at = 0; at + 2 <= u->config_len && c[at] >= 2 && at + c[at] <= u->config_len; at += c[at])
+        if (c[at + 1] == 5 && c[at] >= 7 && (c[at + 2] & 0x80) && (c[at + 3] & 3) == 3) {
+            /* (a whole endpoint descriptor, within the configuration: 0038) */
             u->hub_ep = c[at + 2];
             if (usbdev_interrupt_in(u, c + at) < 0) {
                 fprintf(stderr, "usb: port %d: the hub's status endpoint\n", u->port);
@@ -248,7 +249,7 @@ static uint8_t *read_config(struct usbdev *u, int index, int *len)
         return 0;
     int n = head[2] | head[3] << 8;
     uint8_t *c;
-    if (n < 9 || n > 4096 || !(c = malloc((size_t)n)))
+    if (n < 9 || n > 4096 || !(c = calloc(1, (size_t)n)))     /* (a short answer leaves zeros) */
         return 0;
     if (usbdev_control(u, 0x80, 6, 0x200 | index, 0, c, n) < 0) {
         free(c);

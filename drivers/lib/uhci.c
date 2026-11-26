@@ -214,6 +214,8 @@ static int td_state(struct qh *q, int first_data, int ndata, int *moved, int *pa
         if (i >= first_data && i < first_data + ndata) {
             int got = (int)((st + 1) & 0x7FF);
             int want = (int)(((td(q, i)[2] >> 21) + 1) & 0x7FF);
+            if (got > want)
+                got = want;             /* (the controller's count, not past what the TD asked: 0038) */
             n += got;
             k++;
             if (got < want) {           /* short: the data stage over */
