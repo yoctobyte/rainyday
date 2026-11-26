@@ -557,47 +557,96 @@ static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint6
     ip->arg = arg;
 }
 
+static const char *const pci_files[PCI_FILES] = { "uevent", "vendor", "device", "class", "subsystem_vendor",
+                                                 "subsystem_device", "revision" };
+
+/* the function at place i (pci_nth): devices/pci0000:00/SLOT, its files and links */
+static void pci_function(int i, const struct pci_dev *dp)
+{
+    struct pci_dev d = *dp;
+    char slot[16], dir[64], p[96], t[96];
+    ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
+    ksnprintf(dir, sizeof dir, "devices/pci0000:00/%s", slot);
+    mkdirs(dir);
+    for (int k = 0; k < PCI_FILES; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", dir, pci_files[k]);
+        gen_file(p, gen_pci, i * 8 + k);
+    }
+    ksnprintf(p, sizeof p, "%s/driver_override", dir);
+    rw_file(p, 0644, pci_override, i);
+    ksnprintf(p, sizeof p, "%s/config", dir);
+    rw_file(p, 0444, pci_config, i);
+    ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
+    ksnprintf(t, sizeof t, "../../../%s", dir);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "%s/subsystem", dir);   /* (libdrm: "pci" names the bus) */
+    mklink(p, "../../../bus/pci");
+    int grp = pci_group(&d);            /* its isolation group, with an IOMMU (ticket 0036) */
+    if (grp >= 0) {
+        ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices", grp);
+        mkdirs(p);
+        ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices/%s", grp, slot);
+        ksnprintf(t, sizeof t, "../../../../%s", dir);
+        mklink(p, t);
+        ksnprintf(p, sizeof p, "%s/iommu_group", dir);
+        ksnprintf(t, sizeof t, "../../../kernel/iommu_groups/%d", grp);
+        mklink(p, t);
+    }
+}
+
 static void pci_functions(void)
 {
-    static const char *const files[PCI_FILES] = { "uevent", "vendor", "device", "class", "subsystem_vendor",
-                                                  "subsystem_device", "revision" };
     struct pci_dev d;
     mkdirs("bus/pci/devices");
-    for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++) {
-        char slot[16], dir[64], p[96], t[96];
-        ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
-        ksnprintf(dir, sizeof dir, "devices/pci0000:00/%s", slot);
-        mkdirs(dir);
-        for (int k = 0; k < PCI_FILES; k++) {
-            ksnprintf(p, sizeof p, "%s/%s", dir, files[k]);
-            gen_file(p, gen_pci, i * 8 + k);
-        }
-        ksnprintf(p, sizeof p, "%s/driver_override", dir);
-        rw_file(p, 0644, pci_override, i);
-        ksnprintf(p, sizeof p, "%s/config", dir);
-        rw_file(p, 0444, pci_config, i);
-        ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
-        ksnprintf(t, sizeof t, "../../../%s", dir);
-        mklink(p, t);
-        ksnprintf(p, sizeof p, "%s/subsystem", dir);   /* (libdrm: "pci" names the bus) */
-        mklink(p, "../../../bus/pci");
-        int grp = pci_group(&d);        /* its isolation group, with an IOMMU (ticket 0036) */
-        if (grp >= 0) {
-            ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices", grp);
-            mkdirs(p);
-            ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices/%s", grp, slot);
-            ksnprintf(t, sizeof t, "../../../../%s", dir);
-            mklink(p, t);
-            ksnprintf(p, sizeof p, "%s/iommu_group", dir);
-            ksnprintf(t, sizeof t, "../../../kernel/iommu_groups/%d", grp);
-            mklink(p, t);
-        }
-    }
+    for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++)
+        pci_function(i, &d);
     mkdirs("kernel/iommu_groups");
     rw_file("bus/pci/drivers_probe", 0200, pci_bind, 0);
     mkdirs("bus/pci/drivers/vfio-pci");
     rw_file("bus/pci/drivers/vfio-pci/bind", 0200, pci_bind, 1);
     rw_file("bus/pci/drivers/vfio-pci/unbind", 0200, pci_unbind, 0);
+}
+
+static void pci_uevent(const char *action, const struct pci_dev *d);
+
+/* hotplug (acpi: a slot's Notify): the function at place i came, or is
+   going (its files gone, then the remove uevent); what mdev, udevd and a
+   driver manager (rainyday-gpud, a NIC's) hear */
+void sysfs_pci_add(int i)
+{
+    struct pci_dev d;
+    if (!sysroot || pci_nth(i, &d) < 0)
+        return;
+    cred_kernel(1);
+    pci_function(i, &d);
+    cred_kernel(0);
+    pci_uevent("add", &d);
+}
+
+void sysfs_pci_remove(int i)
+{
+    struct pci_dev d;
+    if (!sysroot || pci_nth(i, &d) < 0)
+        return;
+    char slot[16], dir[64], p[96];
+    ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
+    ksnprintf(dir, sizeof dir, "devices/pci0000:00/%s", slot);
+    cred_kernel(1);
+    static const char *const more[] = { "driver_override", "config", "subsystem", "iommu_group" };
+    for (int k = 0; k < PCI_FILES + 4; k++) {
+        ksnprintf(p, sizeof p, "%s/%s", dir, k < PCI_FILES ? pci_files[k] : more[k - PCI_FILES]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    int grp = pci_group(&d);
+    if (grp >= 0) {
+        ksnprintf(p, sizeof p, "kernel/iommu_groups/%d/devices/%s", grp, slot);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    fs_rmdir(fs_ipath(sysroot), dir);
+    ksnprintf(p, sizeof p, "bus/pci/devices/%s", slot);
+    fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
+    pci_uevent("remove", &d);
 }
 
 /* ---- DRM devices served by a process (dev/dri.c) ---------------------
@@ -664,6 +713,35 @@ static void drm_uevent(const char *action, uint32_t minor, const char *dir, int 
     uev_add(b, sizeof b, &k, "DEVTYPE=drm_minor", 0, 0);
     if (hotplug)
         uev_add(b, sizeof b, &k, "HOTPLUG=1", 0, 0);
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+/* a PCI function's, as Linux's (drivers/pci/pci-driver.c's pci_uevent) */
+static void pci_uevent(const char *action, const struct pci_dev *d)
+{
+    char b[512], v[160];
+    int k = 0;
+    uint32_t cls = pci_read32(d, 0x08) >> 8, sub = pci_read32(d, 0x2C);
+    char dir[64];
+    ksnprintf(dir, sizeof dir, "devices/pci0000:00/0000:%02x:%02x.%x", d->bus, d->dev, d->fn);
+    ksnprintf(v, sizeof v, "%s@/%s", action, dir);
+    uev_add(b, sizeof b, &k, "%s", v, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", dir, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=pci", 0, 0);
+    ksnprintf(v, sizeof v, "PCI_CLASS=%X", cls);
+    uev_add(b, sizeof b, &k, "%s", v, 0);
+    ksnprintf(v, sizeof v, "PCI_ID=%04X:%04X", d->vendor, d->device);
+    uev_add(b, sizeof b, &k, "%s", v, 0);
+    ksnprintf(v, sizeof v, "PCI_SUBSYS_ID=%04X:%04X", sub & 0xFFFF, sub >> 16);
+    uev_add(b, sizeof b, &k, "%s", v, 0);
+    ksnprintf(v, sizeof v, "PCI_SLOT_NAME=0000:%02x:%02x.%x", d->bus, d->dev, d->fn);
+    uev_add(b, sizeof b, &k, "%s", v, 0);
+    ksnprintf(v, sizeof v, "MODALIAS=pci:v%08Xd%08Xsv%08Xsd%08Xbc%02Xsc%02Xi%02X", d->vendor, d->device,
+              sub & 0xFFFF, sub >> 16, cls >> 16, cls >> 8 & 0xFF, cls & 0xFF);
+    uev_add(b, sizeof b, &k, "%s", v, 0);
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
         nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);

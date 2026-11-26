@@ -8,6 +8,8 @@
 #include "asm/io.h"
 #include "../mm.h"
 #include "../acpi/acpi.h"
+#include "../multiboot.h"
+#include "../kprintf.h"
 
 static uint32_t cfg(const struct pci_dev *d, uint8_t off)
 {
@@ -133,6 +135,14 @@ static int reserved(int bus, int dev, int fn, uint32_t id)
 static struct { uint8_t bus, dev, fn; uint32_t id, cls; } funcs[NFUNC];
 static int nfuncs = -1;
 
+static int is_bridge(int bus, int dev, int fn)
+{
+    return (pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x0C) >> 16 & 0x7F) != 0;
+}
+
+static uint64_t mem_lo = 0xFEC00000u, io_end = 0xC000;   /* below every memory BAR (under 4 GiB), past every I/O one: hotplug's go there */
+static void bars_seen(int bus, int dev, int fn);
+
 static void scan(void)
 {
     if (nfuncs >= 0)
@@ -154,6 +164,7 @@ static void scan(void)
                     funcs[nfuncs].id = id;
                     funcs[nfuncs].cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
                     nfuncs++;
+                    bars_seen(bus, dev, fn);
                 }
                 if (fn == 0 && !(pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0x0C) & 0x800000u))
                     break;              /* (header type bit 7 clear: a single function) */
@@ -168,7 +179,7 @@ int pci_find_reserved(int nth, struct pci_dev *out)
     if (!pci_present() || !nreserved)
         return -1;
     EACH_FUNC(i)
-        if (reserved(funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id) && nth-- == 0) {
+        if (funcs[i].id != ANY && reserved(funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id) && nth-- == 0) {
             fill(out, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
             return 0;
         }
@@ -188,6 +199,142 @@ int pci_nth(int nth, struct pci_dev *out)
             return 0;
         }
     return -1;
+}
+
+/* ---- hotplug (ACPI's slot Notify, ticket 0067) ----
+   A function that came is added in bus order's end (or where it was, if
+   it was there before and left), so each one's place (pci_nth, sysfs's
+   files) never moves; one that left keeps its place, its id all ones,
+   which no finder matches. Its BARs are given addresses past every BAR
+   there is (the firmware gave none: QEMU's and real slots alike), memory
+   below the I/O APIC's window, I/O from 0xC000; decoding stays off until
+   a driver turns it on. */
+static int16_t group_of[NFUNC];
+static int ngroups = -1;                /* -1: not made (no IOMMU) */
+
+/* where its BARs end, seen once at the first scan (sizing one turns its
+   decoding off for a moment: not done to a device a driver may be using) */
+static void bars_seen(int bus, int dev, int fn)
+{
+    struct pci_dev d;
+    fill(&d, bus, dev, fn, pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0));
+    int nbars = is_bridge(bus, dev, fn) ? 2 : 6;
+    for (int j = 0; j < nbars; j++) {
+        uint32_t raw = pci_bar(&d, j);
+        int io = raw & 1, wide = !io && (raw & 6) == 4;
+        uint64_t base = io ? (raw & ~3u) : pci_bar_addr(&d, j);
+        if (base) {
+            uint64_t e = base + pci_bar_size(&d, j);
+            if (io && e > io_end && e <= 0x10000)
+                io_end = e;
+            else if (!io && base < mem_lo && base >= 0x10000000u)
+                mem_lo = base;
+        }
+        j += wide;
+    }
+}
+
+/* the lowest a memory BAR may go: past RAM and everything the firmware
+   reserved below 4 GiB (ECAM's window too) */
+static uint64_t mem_floor(void)
+{
+    uint64_t f = 0x10000000u;
+    for (int i = 0; i < boot.nmmap; i++) {
+        uint64_t e = boot.mmap[i].addr + boot.mmap[i].len;
+        if (boot.mmap[i].addr < mem_lo && e > f)
+            f = e;
+    }
+    return f;
+}
+
+static void assign_bars(const struct pci_dev *d)
+{
+    int nbars = is_bridge(d->bus, d->dev, d->fn) ? 0 : 6;   /* (a bridge's windows: not done) */
+    for (int j = 0; j < nbars; j++) {
+        uint32_t raw = pci_bar(d, j);
+        uint64_t size = pci_bar_size(d, j);
+        int io = raw & 1, wide = !io && (raw & 6) == 4;
+        if (!size || (io ? raw & ~3u : pci_bar_addr(d, j))) {
+            j += wide;
+            continue;                   /* (none, or it has one) */
+        }
+        uint64_t at = io ? (io_end + size - 1) & ~(size - 1) : (mem_lo - size) & ~(size - 1);
+        if (io ? at + size > 0x10000 : size > mem_lo || at < mem_floor()) {
+            kprintf("pci: %02x:%02x.%x BAR%d (%llu bytes): no room\n", d->bus, d->dev, d->fn, j,
+                    (unsigned long long)size);
+        } else {
+            pci_write32(d, (uint8_t)(0x10 + 4 * j), (uint32_t)at | (raw & (io ? 3u : 0xFu)));
+            if (wide)
+                pci_write32(d, (uint8_t)(0x14 + 4 * j), 0);
+            if (io)
+                io_end = at + size;
+            else
+                mem_lo = at;
+        }
+        j += wide;
+    }
+}
+
+/* the functions in slot dev of bus that were not there: added, their
+   places in out (at most max); how many */
+int pci_slot_add(int bus, int dev, int *out, int max)
+{
+    int n = 0;
+    if (!pci_present())
+        return 0;
+    scan();
+    for (int fn = 0; fn < 8; fn++) {
+        uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
+        if ((id & 0xFFFF) == 0xFFFF) {
+            if (fn == 0)
+                break;
+            continue;
+        }
+        int at = -1, known = 0;
+        for (int i = 0; i < nfuncs; i++)
+            if (funcs[i].bus == bus && funcs[i].dev == dev && funcs[i].fn == fn) {
+                known = funcs[i].id != ANY;
+                at = i;
+            }
+        if (!known && (at >= 0 || nfuncs < NFUNC) && n < max) {
+            if (at < 0)
+                at = nfuncs++;
+            funcs[at].bus = (uint8_t)bus;
+            funcs[at].dev = (uint8_t)dev;
+            funcs[at].fn = (uint8_t)fn;
+            funcs[at].id = ANY;         /* (its BARs: placed past the others') */
+            struct pci_dev d;
+            fill(&d, bus, dev, fn, id);
+            assign_bars(&d);
+            funcs[at].cls = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x08) >> 8;
+            funcs[at].id = id;
+            group_of[at] = -1;          /* (with an IOMMU: in no group, so not gated) */
+            out[n++] = at;
+        }
+        if (fn == 0 && !(pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0x0C) & 0x800000u))
+            break;
+    }
+    return n;
+}
+
+/* the functions known in slot dev of bus: their places (at most max) */
+int pci_slot_funcs(int bus, int dev, int *out, int max)
+{
+    int n = 0;
+    EACH_FUNC(i)
+        if (funcs[i].bus == bus && funcs[i].dev == dev && funcs[i].id != ANY && n < max)
+            out[n++] = i;
+    return n;
+}
+
+/* the function at place i gone (its slot ejected) */
+void pci_gone(int i)
+{
+    if (i >= 0 && i < nfuncs) {
+        funcs[i].id = ANY;
+        funcs[i].cls = ANY;
+        group_of[i] = -1;
+    }
 }
 
 /* which driver took a device: the kernel's (pci_claim), or the gate's */
@@ -272,6 +419,8 @@ void pci_dma_off_all(void)
     if (!pci_present())
         return;
     EACH_FUNC(i) {
+        if (funcs[i].id == ANY)
+            continue;
         struct pci_dev d;
         fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
         uint32_t cmd = pci_read32(&d, 0x04);
@@ -460,8 +609,6 @@ int pci_flr(const struct pci_dev *d)
 #define ACS_UF 0x10
 #define ACS_WANT (ACS_SV | ACS_RR | ACS_CR | ACS_UF)
 
-static int16_t group_of[NFUNC];
-static int ngroups = -1;                /* -1: not made (no IOMMU) */
 static int16_t bridge_to[256];          /* the function whose secondary bus it is; -1: a root bus */
 
 static uint32_t fcfg(int i, uint16_t off)

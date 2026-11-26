@@ -38,6 +38,9 @@ const char *pci_driver(const struct pci_dev *d); /* its driver's name ("vfio-pci
 void pci_groups_init(void);                      /* isolation groups (the IOMMU's, once it is on) */
 int pci_group(const struct pci_dev *d);          /* its isolation group; -1: none (no IOMMU) */
 int pci_group_size(int group);                   /* the functions in it */
+int pci_slot_add(int bus, int dev, int *out, int max);    /* hotplug: the functions new in a slot (their places, pci_nth's) */
+int pci_slot_funcs(int bus, int dev, int *out, int max);  /* the functions known in it */
+void pci_gone(int i);                            /* the function at place i left */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -65,6 +68,9 @@ static inline const char *pci_driver(const struct pci_dev *d) { (void)d; return 
 static inline void pci_groups_init(void) {}
 static inline int pci_group(const struct pci_dev *d) { (void)d; return -1; }
 static inline int pci_group_size(int group) { (void)group; return 0; }
+static inline int pci_slot_add(int bus, int dev, int *out, int max) { (void)bus; (void)dev; (void)out; (void)max; return 0; }
+static inline int pci_slot_funcs(int bus, int dev, int *out, int max) { (void)bus; (void)dev; (void)out; (void)max; return 0; }
+static inline void pci_gone(int i) { (void)i; }
 #endif
 
 #endif

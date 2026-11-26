@@ -11,6 +11,9 @@
 #include "../../proc.h"
 #include "../../lib/string.h"
 #include "../../dev/input.h"
+#include "../../dev/pci.h"
+#include "../../dev/vfio.h"
+#include "../../fs.h"
 #include "asm/io.h"
 #include "asm/irq.h"
 #include "asm/pci.h"
@@ -64,12 +67,132 @@ static int is_power_button(aml_node *n)
     return yes;
 }
 
+/* ------------------------------------------------------------- hotplug */
+
+/* n's own object name (not one found further up), an integer */
+static int own_int(aml_node *n, const char *name, uint64_t *v)
+{
+    aml_node *h = aml_find(n, name);
+    aml_obj *o = 0;
+    int ok = h && h->parent == n && aml_eval(h, 0, 0, &o) == 0 && o && o->type == AML_INTEGER;
+    if (ok)
+        *v = o->integer;
+    aml_put(o);
+    return ok ? 0 : -1;
+}
+
+/* a PCI root bridge (PNP0A03, PCI Express's PNP0A08): its bus */
+static int root_bus(aml_node *n)
+{
+    uint64_t hid, bbn = 0;
+    if (!n || own_int(n, "_HID", &hid) < 0)
+        return -1;
+    if ((uint32_t)hid != 0x030AD041 && (uint32_t)hid != 0x080AD041) {
+        if (own_int(n, "_CID", &hid) < 0 || ((uint32_t)hid != 0x030AD041 && (uint32_t)hid != 0x080AD041))
+            return -1;
+    }
+    own_int(n, "_BBN", &bbn);
+    return (int)(bbn & 0xFF);
+}
+
+/* a slot's Notify, done after the method that sent it (ACPICA's
+   notify handlers run queued too): device check (1) or bus check (0),
+   the functions new there added, those gone (surprise removal) taken
+   away; eject request (3), each function let go (refused while a kernel
+   driver or a gated device's owner has it), then _EJ0 */
+#define NHOTPLUG 16
+static struct { aml_node *n; uint8_t value; } hotplug_q[NHOTPLUG];
+static int nhotplug;
+
+static void slot_eject(aml_node *n, int bus, int dev, int forced)
+{
+    int at[8];
+    int k = pci_slot_funcs(bus, dev, at, 8);
+    for (int i = 0; i < k; i++) {
+        struct pci_dev d;
+        pci_nth(at[i], &d);
+        const char *drv = pci_driver(&d);
+        if (drv && strcmp(drv, "vfio-pci") == 0 && vfio_unbind(&d) < 0)
+            drv = "a gated device's owner";
+        else if (drv && strcmp(drv, "vfio-pci") == 0)
+            drv = 0;
+        if (drv && !forced) {
+            kprintf("pci: %02x:%02x.%x not ejected: %s has it\n", d.bus, d.dev, d.fn, drv);
+            return;
+        }
+    }
+    for (int i = 0; i < k; i++) {
+        struct pci_dev d;
+        pci_nth(at[i], &d);
+        if (!forced)
+            pci_write32(&d, 0x04, pci_read32(&d, 0x04) & 0xFFF8u);   /* no decoding, no DMA */
+        sysfs_pci_remove(at[i]);
+        pci_gone(at[i]);
+        kprintf("pci: %02x:%02x.%x (%04x:%04x) %s\n", d.bus, d.dev, d.fn, d.vendor, d.device,
+                forced ? "went (surprise removal)" : "ejected");
+    }
+    if (!forced && k) {
+        aml_obj *one = aml_int(1), *r = 0;
+        if (aml_eval_path(n, "_EJ0", &one, 1, &r) < 0)
+            kprintf("pci: %02x:%02x: _EJ0 failed\n", bus, dev);
+        aml_put(r);
+        aml_put(one);
+    }
+}
+
+static void slot_check(aml_node *n, int bus, int dev)
+{
+    int at[8];
+    if ((pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0) & 0xFFFF) == 0xFFFF) {
+        slot_eject(n, bus, dev, 1);
+        return;
+    }
+    int k = pci_slot_add(bus, dev, at, 8);
+    for (int i = 0; i < k; i++) {
+        struct pci_dev d;
+        pci_nth(at[i], &d);
+        kprintf("pci: %02x:%02x.%x (%04x:%04x) came\n", d.bus, d.dev, d.fn, d.vendor, d.device);
+        sysfs_pci_add(at[i]);
+    }
+}
+
+static void hotplug_work(void)
+{
+    for (int q = 0; q < nhotplug; q++) {
+        aml_node *n = hotplug_q[q].n;
+        uint64_t adr;
+        int bus = root_bus(n->parent);
+        if (bus < 0 || own_int(n, "_ADR", &adr) < 0 || ((adr & 0xFFFF) != 0xFFFF && (adr & 0xFFFF) > 7)) {
+            char path[64];
+            aml_path(n, path, sizeof path);
+            kprintf("acpi: Notify(%s, %#x): not a slot on a root bridge\n", path, hotplug_q[q].value);
+            continue;
+        }
+        int dev = (int)(adr >> 16 & 0x1F);
+        if (hotplug_q[q].value == 3)
+            slot_eject(n, bus, dev, 0);
+        else
+            slot_check(n, bus, dev);
+    }
+    nhotplug = 0;
+}
+
 static void notify(aml_node *n, uint64_t value)
 {
     char path[64];
     if (value == 0x80 && is_power_button(n)) {
         power_button();
         return;
+    }
+    if (value <= 1 || value == 3) {
+        for (int q = 0; q < nhotplug; q++)
+            if (hotplug_q[q].n == n && hotplug_q[q].value == value)
+                return;
+        if (nhotplug < NHOTPLUG) {
+            hotplug_q[nhotplug].n = n;
+            hotplug_q[nhotplug++].value = (uint8_t)value;
+            return;
+        }
     }
     aml_path(n, path, sizeof path);
     kprintf("acpi: Notify(%s, %#llx)\n", path, (unsigned long long)value);
@@ -229,6 +352,7 @@ static void acpi_work(void)
             if (bits & 1)
                 run_gpe(32 * w + k);
     }
+    hotplug_work();
 }
 
 /* the GPEs that have a method (\_GPE._Lxx or _Exx): cleared, then on */
