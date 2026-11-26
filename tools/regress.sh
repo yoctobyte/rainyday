@@ -275,6 +275,10 @@ s_acpi() {
     check "AML embedded controller, emulated ($t)" "$work/m.log" '^\\MAIN .* = 0$' '^\\QCHK .* = 0x42$' '^errors: 0'
     tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/routing.aml > "$work/m.log" 2>&1
     check "AML PCI routing, an unset link set by _SRS ($t)" "$work/m.log" '00:01 INTA -> GSI 5 level low' '00:02 INTB -> GSI 18 ' '^\\MAIN .* = 0$'
+    # (a method calling itself twice, 40 deep: 2^40 calls in a shallow stack; stopped
+    #  by the 30 s budget or the stack's, not left to hold the big lock: 0067)
+    timeout 90 tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/explode.aml > "$work/m.log" 2>&1; echo "exit $?" >> "$work/m.log"
+    check "AML: an evaluation that does not end is stopped ($t)" "$work/m.log" '^errors: 1' '^exit 0$'
   done
   for k in $KS; do
     for m in q35 pc; do

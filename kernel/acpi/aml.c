@@ -23,6 +23,10 @@ static aml_notify_fn notify_fn;
 #define ONES (aml_int64 ? ~0ULL : 0xFFFFFFFFULL)
 #define MAX_DEPTH 48                    /* methods within methods */
 #define MAX_LOOP_100NS (5ULL * 10000000)        /* a While running this long is stopped */
+#define MAX_EVAL_100NS (30ULL * 10000000)       /* and an evaluation from outside, all of it
+                                                   (ACPICA's loop timeout): methods that recurse,
+                                                   each with its own While, held the big lock
+                                                   for depth x 5 s (0067) */
 
 /* ================================================================ objects */
 
@@ -2417,12 +2421,34 @@ static aml_obj *call_by_name(struct ctx *c, aml_node *m)
 }
 
 /* the interpreter recurses (terms in terms, methods in methods): what it
-   may take of the kernel stack, measured from where evaluation began, not
+   may take of the stack, measured from where evaluation began, not
    counted in levels (a frame of eval is ~430 bytes: 48 methods deep, or a
-   table's thousand nested Add()s, overflowed the 16 KiB stack; 0032) */
+   table's thousand nested Add()s, overflowed the 16 KiB kernel stack;
+   0032). A method level is several frames (~1.5 KiB), so 8 KiB of the
+   kernel stack was 5 levels: too few for firmware (_STA, _OSI chains).
+   An evaluation from outside therefore runs on a stack of its own (x86-64:
+   aml_stack below), and the budget is that stack less a margin for the
+   OS layer's calls. Sleep and Stall wait in place under the big lock, so
+   no second evaluation from outside starts while one is on it. */
+#if defined(__x86_64__)
+#define AML_OWN_STACK (64 * 1024)
+#define AML_STACK_MAX (AML_OWN_STACK - 8192)
+static uint8_t aml_stack[AML_OWN_STACK] __attribute__((aligned(16)));
+
+long aml_on_stack(void *top, long (*fn)(void *), void *arg);   /* acpi/aml_stack.S */
+#define on_stack aml_on_stack
+#else
 #define AML_STACK_MAX 8192
+static long on_stack(void *top, long (*fn)(void *), void *arg)
+{
+    (void)top;
+    return fn(arg);
+}
+#endif
 static uintptr_t aml_sp0;
 static int aml_entered;
+static uint64_t aml_deadline;           /* (aml_os_ticks_100ns: the outer entry's start + MAX_EVAL) */
+static unsigned aml_terms;
 
 static int stack_left(void)
 {
@@ -2436,6 +2462,8 @@ static aml_obj *eval(struct ctx *c)
         return 0;
     if (!stack_left())
         return fail(c, "terms nested too deep");
+    if (!(++aml_terms & 1023) && aml_deadline && aml_os_ticks_100ns() > aml_deadline)
+        return fail(c, "an evaluation that does not end");
     uint8_t op = next(c);
     if (c->status != ST_OK)
         return 0;
@@ -2912,15 +2940,44 @@ static int aml_eval_1(aml_node *node, aml_obj **args, int nargs, aml_obj **out)
 }
 
 /* (each entry from outside records where the stack stood: the budget's start) */
+struct entry {
+    aml_node *node;
+    aml_obj **args, **out;
+    int nargs;
+    const struct acpi_header *h;
+    aml_node **handle;
+};
+
+static long eval_entry(void *a)
+{
+    struct entry *e = a;
+    aml_sp0 = (uintptr_t)__builtin_frame_address(0);
+    return e->h ? load_table_1(e->h, e->handle) : aml_eval_1(e->node, e->args, e->nargs, e->out);
+}
+
+/* an entry from outside: on the AML stack, with the time budget; a nested
+   one (a Load, a notify handler's evaluation) where it is */
+static int enter(struct entry *e)
+{
+    if (aml_entered++) {
+        int r = e->h ? load_table_1(e->h, e->handle) : aml_eval_1(e->node, e->args, e->nargs, e->out);
+        aml_entered--;
+        return r;
+    }
+    aml_deadline = aml_os_ticks_100ns() + MAX_EVAL_100NS;
+#if defined(__x86_64__)
+    int r = (int)on_stack(aml_stack + sizeof aml_stack, eval_entry, e);
+#else
+    int r = (int)on_stack(0, eval_entry, e);
+#endif
+    aml_entered = 0, aml_sp0 = 0, aml_deadline = 0;
+    return r;
+}
+
 int aml_eval(aml_node *node, aml_obj **args, int nargs, aml_obj **out)
 {
-    int outer = !aml_entered++;
-    if (outer)
-        aml_sp0 = (uintptr_t)__builtin_frame_address(0);
-    int r = aml_eval_1(node, args, nargs, out);
-    if (!--aml_entered)
-        aml_sp0 = 0;
-    return r;
+    struct entry e = { node, args, out, nargs, 0, 0 };
+    return enter(&e);
 }
 
 int aml_eval_path(aml_node *scope, const char *path, aml_obj **args, int nargs, aml_obj **out)
@@ -3058,13 +3115,8 @@ static int load_table(const void *table, uint64_t max, aml_node **handle)
         return -1;
     if (h->length < sizeof *h || h->length > max)
         return -1;
-    int outer = !aml_entered++;
-    if (outer)
-        aml_sp0 = (uintptr_t)__builtin_frame_address(0);
-    int r = load_table_1(h, handle);
-    if (!--aml_entered)
-        aml_sp0 = 0;
-    return r;
+    struct entry e = { 0, 0, 0, 0, h, handle };
+    return enter(&e);
 }
 
 static int load_table_1(const struct acpi_header *h, aml_node **handle)
