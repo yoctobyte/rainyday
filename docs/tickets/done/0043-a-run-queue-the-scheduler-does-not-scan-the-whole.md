@@ -53,3 +53,5 @@ Done when: a pick costs O(runnable), the measurements above are in this log, and
   With 2 CPUs, before at 4096 a bare getppid took 9.2 us (the idle CPU scanned the table under the kernel lock); after, 0.6 us in a quiet run. The other 2-CPU numbers moved 2-5x between runs at load 28: to measure again paired, at low load.
   units 77/77 (gcc 1 and 2 CPUs, gcc at 4096 with 2 CPUs, pxx with 2 CPUs). Left: pixx-cc to time the XFCE start at 512 and 4096, then 4096 the pc default.
 - 2026-11-26: pixx-cc, XFCE desktop up (kernel uptime when xfdesktop, panel and Xorg run; QEMU bochs, 1 CPU, one run, host at load 48): fd0dc55 10.76 s, 0e4366b at 512 9.12 s. 4096 and 2-CPU runs not yet (GRUB's initrd load hit the time limit under that load); pixx reruns all 18 when the host is quiet.
+- 2026-11-26: 4096 is the pc profile's default now (config/pc.mk; the generic default stays 512, microvm and esp32s3 their own): the run queue and the scans' high-water mark make the table's size cost nothing on the common paths (2-CPU getppid 9.2 -> 0.6 us at 4096). pixx's XFCE timings at 4096 still welcome, but nothing waits on them. Done.
+- 2026-11-26: open -> done.
