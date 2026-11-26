@@ -31,3 +31,4 @@ Done when: the children are done, and 0039's hostile-driver tests pass in every 
 ## Log
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
+- 2026-11-26: open -> done. every child done (0033-0039, 0056): the gate's walls, each with a test; hostile devices parsed safely (0038).
