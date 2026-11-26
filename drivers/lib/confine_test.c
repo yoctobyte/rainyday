@@ -131,6 +131,11 @@ static void attacker(pid_t sib)
     struct iovec mine = { x, sizeof x }, theirs = { (void *)0x400000, sizeof x };
     errno = 0;
     CHECK(syscall(SYS_process_vm_readv, sib, &mine, 1, &theirs, 1, 0) < 0 && errno == EPERM, "process_vm_readv");
+    /* the filesystems: no mount of its own (a tmpfs over its root, proc to look around) */
+    errno = 0;
+    CHECK(syscall(SYS_mount, "none", "/", "tmpfs", 0, 0) < 0, "mount allowed");
+    errno = 0;
+    CHECK(syscall(SYS_mount, "proc", "/", "proc", 0, 0) < 0, "mount of proc allowed");
     exit(fails ? 1 : 0);
 }
 

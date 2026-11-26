@@ -37,6 +37,7 @@
 #include <fcntl.h>
 #include <linux/vfio.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -467,6 +468,21 @@ int main(int argc, char **argv)
         c[1] = 1;
         prp1(c, 0x40000000);
         command(1, c);                  /* (blocked: the kernel logs it) */
+        /* nor memory this process has but did not map for it: a page's
+           physical address used as the bus address (what would land there
+           without an IOMMU) leaves the page as it was (0039) */
+        uint8_t *victim = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        memset(victim, 0x55, 4096);
+        memset(c, 0, sizeof c);
+        c[0] = 0x02 | 8 << 16;
+        c[1] = 1;
+        prp1(c, pa_of(victim));
+        command(1, c);
+        int untouched = 1;
+        for (int i = 0; i < 4096; i++)
+            untouched &= victim[i] == 0x55;
+        CHECK(untouched, "the device wrote a page not mapped for it (at its physical address)");
+        munmap(victim, 4096);
         char *log = malloc(1 << 20);
         int n = log ? klogctl(3, log, (1 << 20) - 1) : -1;    /* SYSLOG_ACTION_READ_ALL */
         if (n > 0 && (log[n] = 0, strstr(log, "interrupt remapping on"))) {
@@ -595,6 +611,43 @@ int main(int argc, char **argv)
         close(dev);
         close(group);
         close(container);
+    }
+    /* a driver killed with its device busy: the device is quiet after
+       (bus mastering off in the device itself) and free again (0039) */
+    int ready[2];
+    if (pipe(ready) == 0) {
+        pid_t kid = fork();
+        if (kid == 0) {
+            close(ready[0]);
+            strcpy(again, name);
+            int d = open_device(again);
+            uint16_t on = 0;
+            if (d >= 0 && pread(d, &on, 2, (off_t)cfg.offset + 4) == 2) {
+                on |= 6;                /* memory space and bus mastering */
+                pwrite(d, &on, 2, (off_t)cfg.offset + 4);
+            }
+            write(ready[1], d >= 0 ? "y" : "n", 1);
+            for (;;)
+                pause();
+        }
+        close(ready[1]);
+        char got = 'n';
+        read(ready[0], &got, 1);
+        close(ready[0]);
+        CHECK(got == 'y', "the child did not get the device");
+        if (got == 'y')
+            CHECK(phys32(name, 4) & 4, "bus mastering not on in the child (%#x)", phys32(name, 4));
+        kill(kid, SIGKILL);
+        waitpid(kid, 0, 0);
+        CHECK(!(phys32(name, 4) & 4), "bus mastering left on after the driver was killed (%#x)", phys32(name, 4));
+        strcpy(again, name);
+        dev = open_device(again);
+        CHECK(dev >= 0, "the device after its driver was killed: %s", strerror(errno));
+        if (dev >= 0) {
+            close(dev);
+            close(group);
+            close(container);
+        }
     }
     for (int i = 39; i >= 0 && model[i] == ' '; i--)
         model[i] = 0;
