@@ -295,6 +295,23 @@ propagation flags are accepted and every mount behaves as private.
   and a filesystem whose journal needs recovery mounts read-only. Several
   ext filesystems can be mounted at once. Alpine runs from one, and
   `rainyday-install` puts a system on one.
+- **fuse** (`fs/fuse.c`, `/dev/fuse`): a filesystem served by a process,
+  with Linux's FUSE protocol (7.31; servers down to 7.12), so libfuse 2
+  and 3 programs run unchanged: Alpine's `fuse2fs` (ext2/3/4) and
+  `ntfs-3g` are tested (`tools/fuse-alpine.sh`, `tools/disktest.sh
+  FUSE=1`). A request waits until the server answers; only SIGKILL, or
+  the server's exit (`ENOTCONN`), ends the wait. Reads are cached while a
+  file is open; writes go through to the server. `umount` sends DESTROY
+  and waits, so the server has written its filesystem out when it
+  returns. A filesystem parsing an untrusted image this way can at worst
+  crash its own process (ticket 0057).
+  The cost, 16 MiB with `dd bs=64k` on one CPU under KVM, the same ext4
+  image through `fuse2fs` and through the kernel's ext4 on a loop device:
+  write 22 against 135 MB/s; read after a fresh mount 71 against 840 MB/s;
+  read again 53 MB/s (the cache goes at close) against 2.6 GB/s. Most of
+  it is fuse2fs's own: on Linux (bare metal) the same binary does 64-75
+  MB/s writing and 49 MB/s reading cold. Its writes here go through the
+  root ext2's file writes (26 MB/s), which bound them.
 - **proc** and **sys**: generated, with Linux's layout where programs look
   (`/proc/<pid>/...`, `/proc/self`, `/proc/interrupts`, `/proc/mounts`;
   `/sys/class/net`, `/sys/bus/pci/devices/...`, `driver_override`).

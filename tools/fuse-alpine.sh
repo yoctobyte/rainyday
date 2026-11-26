@@ -5,8 +5,9 @@
 # here read, files and a directory written, a program copied in and run
 # from it, df, umount; NTFS mounted again and read back. Afterwards the
 # ext4 image is taken out of the disk and checked (e2fsck -fn) and its new
-# files compared. Also the cost: 16 MiB written and read back through
-# fuse2fs and through the kernel's own ext2 (the root), dd's times.
+# files compared. Also the cost: 16 MiB written, then read after a fresh
+# mount and again, on the same image through fuse2fs and through the
+# kernel's ext4 (a loop device), dd's rates.
 # The packages (Alpine 3.24, x86_64: fuse2fs, fuse3, ntfs-3g and their
 # libraries) are fetched once into PAYLOAD (default
 # ~/rainyday-payload/alpine-fuse); the Alpine root is USERLAND (default the
@@ -42,11 +43,11 @@ mkntfs -F -Q -q "$root/root/n.img" >/dev/null 2>&1 || { echo "fuse-alpine: mkntf
 CMDS='mkdir -p /mnt/e /mnt/n; fuse2fs /root/e.img /mnt/e 2>/dev/null; echo "fz: fuse2fs $?"; '\
 'echo "fz: read $(cat /mnt/e/hello.txt) $(cat /mnt/e/sub/inner.txt)"; echo written > /mnt/e/new.txt; mkdir /mnt/e/dir2; '\
 'cp /bin/busybox /mnt/e/echo; echo "fz: ran $(/mnt/e/echo from-ext4)"; echo "fz: df $(df /mnt/e | tail -1 | wc -w)"; '\
-'dd if=/dev/zero of=/mnt/e/z bs=64k count=256 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: fuse write /"; '\
-'dd if=/mnt/e/z of=/dev/null bs=64k 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: fuse read /"; rm /mnt/e/z; '\
-'dd if=/dev/zero of=/root/z bs=64k count=256 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: ext2 write /"; sync; '\
-'echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; dd if=/root/z of=/dev/null bs=64k 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: ext2 read /"; rm /root/z; '\
-'umount /mnt/e; echo "fz: umount $?"; ntfs-3g /root/n.img /mnt/n 2>/dev/null; echo "fz: ntfs-3g $?"; '\
+'dd if=/dev/zero of=/mnt/e/z bs=64k count=256 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: fuse write /"; umount /mnt/e; fuse2fs /root/e.img /mnt/e 2>/dev/null; '\
+'dd if=/mnt/e/z of=/dev/null bs=64k 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: fuse read cold /"; dd if=/mnt/e/z of=/dev/null bs=64k 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: fuse read again /"; rm /mnt/e/z; umount /mnt/e; '\
+'mount -o loop /root/e.img /mnt/e; dd if=/dev/zero of=/mnt/e/z bs=64k count=256 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: kernel write /"; umount /mnt/e; mount -o loop /root/e.img /mnt/e; '\
+'dd if=/mnt/e/z of=/dev/null bs=64k 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: kernel read cold /"; dd if=/mnt/e/z of=/dev/null bs=64k 2>&1 | grep -o "[0-9.]* *[KMG]*B/s" | sed "s/^/fz: kernel read again /"; rm /mnt/e/z; umount /mnt/e; '\
+'fuse2fs /root/e.img /mnt/e 2>/dev/null; umount /mnt/e; echo "fz: umount $?"; ntfs-3g /root/n.img /mnt/n 2>/dev/null; echo "fz: ntfs-3g $?"; '\
 'echo ntfs-file > /mnt/n/a.txt; mkdir /mnt/n/d; echo "fz: ntfs root $(stat -c %A /mnt/n)"; umount /mnt/n; '\
 'ntfs-3g /root/n.img /mnt/n 2>/dev/null; echo "fz: ntfs again $(cat /mnt/n/a.txt) $(ls -d /mnt/n/d)"; umount /mnt/n; echo "fz: done"'
 out=$(CMDS="$CMDS" WAIT=${WAIT:-120} KEEP=1 "$here/alpineboot.sh" "$kernel" "$root" 2>&1)
