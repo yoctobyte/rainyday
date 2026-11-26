@@ -1,0 +1,31 @@
+#!/bin/bash
+# Rainyday on the ESP32-S3 in QEMU: the tests/xtensa programs, each as /init
+# of its own boot (ticket 0014): the 32-bit ABI, mmap, signals, vfork, alloca,
+# a program reading its own file, vfork + exec, files read in place from
+# flash, programs at fixed addresses run from flash.
+#   tools/esp32test.sh            (TOOLCHAIN=pxx PXX=...: the kernel built by pxx)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-esp32test.XXXXXX")
+trap 'rm -r -f "$work"' EXIT
+cp kernel/fs/ramfs.c "$work/ramfs.txt"
+export UNTIL='rainyday: halted|panic|pid 1 exited'
+secs=$([ "${TOOLCHAIN:-gcc}" = pxx ] && echo 40 || echo 20)
+pass=0 fail=0
+run() {   # NAME, then esp32-exec.sh's arguments
+  local t=$1; shift
+  SECS=$secs tools/esp32-exec.sh "$@" > "$work/$t.log" 2>&1
+  if grep -q "^$t: ok" "$work/$t.log" && ! grep -q "FAIL" "$work/$t.log"; then
+    echo "esp32test: $t ok"; pass=$((pass + 1))
+  else
+    echo "esp32test: $t FAILED:"; tail -5 "$work/$t.log" | sed 's/^/    /'; fail=$((fail + 1))
+  fi
+}
+for t in abi32 mmap signal vfork alloca selfexe; do
+  run $t init=tests/xtensa/$t.c
+done
+run vforkexec init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
+run romfile init=tests/xtensa/romfile.c init2=tests/xtensa/hello.c data="$work/ramfs.txt"
+FIXED=1 run fixed init=tests/xtensa/fixed.c init2=tests/xtensa/fixed.c
+echo "esp32test: $pass passed, $fail failed"
+(( fail == 0 )) && echo "esp32test: PASS" || { echo "esp32test: FAIL"; exit 1; }

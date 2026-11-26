@@ -8,13 +8,12 @@
 # FIXED=1: the .c programs at fixed addresses, in the user window
 # (tests/xtensa/prog-fixed.ld: code run in place from flash), not PIE.
 # CMDLINE="trace=all": the kernel's command line. BUILD=build/xyz (under kernel/): the build directory, default
-# build/gcc-esp32s3-hello. The pxx-built kernel takes the same initramfs:
-#   make -C kernel TOOLCHAIN=pxx PROFILE=esp32s3 BUILD=build/pxx-esp \
-#        INITRAMFS=build/gcc-esp32s3-hello/hello.cpio
+# build/TOOLCHAIN-esp32s3-hello. TOOLCHAIN=pxx PXX=...: the kernel built by pxx.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cc=$(ls ~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc | head -1)
-bd=${BUILD:-build/gcc-esp32s3-hello}   # (under kernel/; another session: its own, e.g. BUILD=build/pxx2-esp)
+tc=${TOOLCHAIN:-gcc}                   # (pxx, with PXX=...: the kernel built by pxx; the programs stay gcc's)
+bd=${BUILD:-build/$tc-esp32s3-hello}   # (under kernel/; another session: its own, e.g. BUILD=build/pxx2-esp)
 b=kernel/$bd
 mkdir -p "$b/progs"
 args=()
@@ -33,5 +32,5 @@ for a in "$@"; do
     args+=("$name=$file")
 done
 tools/mkcpio.py --page-align "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
-make -s -C kernel -j3 TOOLCHAIN=gcc PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
+make -s -C kernel -j3 TOOLCHAIN="$tc" ${PXX:+PXX="$PXX"} PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
 [ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/rainyday.elf" "${SECS:-10}"

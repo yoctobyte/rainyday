@@ -2,7 +2,7 @@
 # Rainyday on the ESP32-S3 in Espressif's QEMU (ticket 0014). Turns the kernel
 # ELF into an ESP-IDF app image, puts it in a 4 MB flash file after the
 # stock ESP-IDF 2nd-stage bootloader and partition table, and boots it.
-#   tools/esp32run.sh KERNEL.elf [seconds]     (default 20)
+#   tools/esp32run.sh KERNEL.elf [seconds]     (default 20; UNTIL=REGEX: stop at a line matching it)
 # Needs: ESP-IDF's tools (esptool, qemu-xtensa) in ~/.espressif; the
 # bootloader and partition table of an ESP-IDF v6.0.1 S3 build
 # (ESP_BL, default ~/rainyday-payload/esp32/idf-v6.0.1). ESP_PARTS: the
@@ -20,5 +20,20 @@ trap 'rm -rf -- "$work"' EXIT
 "$esptool" --chip esp32s3 elf2image --flash-mode dio --flash-size 4MB -o "$work/app.bin" "$elf" >/dev/null
 "$esptool" --chip esp32s3 merge-bin --fill-flash-size 4MB -o "$work/flash.bin" \
   0x0 "$bl/bootloader.bin" 0x8000 "$parts" 0x10000 "$work/app.bin" >/dev/null
+if [ -n "${UNTIL:-}" ]; then
+  # stop as soon as a line matches UNTIL (an extended regex: the kernel's
+  # halt, a panic), not after all the seconds
+  timeout "$secs" "$qemu" -M esp32s3 -m ${PSRAM:-4M} -drive file="$work/flash.bin",if=mtd,format=raw \
+    -nographic -serial file:"$work/console" -monitor none ${QEMU_EXTRA:-} </dev/null >/dev/null 2>&1 &
+  vm=$!
+  for _ in $(seq $((secs * 10))); do
+    grep -Eq "$UNTIL" "$work/console" 2>/dev/null && break
+    kill -0 "$vm" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill "$vm" 2>/dev/null; wait "$vm" 2>/dev/null || true
+  tr -d '\r' < "$work/console"
+  exit 0
+fi
 timeout "$secs" "$qemu" -M esp32s3 -m ${PSRAM:-4M} -drive file="$work/flash.bin",if=mtd,format=raw \
   -nographic -serial mon:stdio -monitor none ${QEMU_EXTRA:-} 2>&1 | tr -d '\r' || true
