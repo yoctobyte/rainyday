@@ -6,6 +6,7 @@
    and so on. Both are input devices too (/dev/input/eventN): the
    keyboard's keys as Linux key codes, the mouse's motion and buttons. */
 #include <stdint.h>
+#include "../../sysrq.h"
 #include "asm/io.h"
 #include "irq.h"
 #include "screen.h"
@@ -36,6 +37,8 @@ static const uint8_t e0_key[0x5E] = {
 static void key_event(uint8_t sc, int ext, int up)
 {
     int code = ext ? (sc < sizeof e0_key ? e0_key[sc] : 0) : (sc <= 0x58 ? sc : 0);
+    if (!ext && sc == 0x54)
+        code = 99;                      /* Alt+Print Screen's own code: KEY_SYSRQ (Linux's atkbd) */
     if (!code)
         return;
     input_event(kbd_dev, EV_KEY, code, !up);    /* (the console takes it from there: console_key) */
@@ -68,6 +71,8 @@ static const int8_t grey_nav[10] = { 0, 1, 2, 4, 6, 8, 9, 10, 11, 12 };
 static void console_key(struct input_dev *d, int code, int value)
 {
     int up = value == 0;
+    if (sysrq_key(code, value))
+        return;                         /* (Alt+SysRq+key: SysRq's, in any mode) */
     if (!screen_active() || tty_kbmode() == K_OFF)
         return;                         /* no screen (its console is elsewhere), or not wanted */
     if (tty_kbmode() == K_MEDIUMRAW) {  /* the key codes themselves */

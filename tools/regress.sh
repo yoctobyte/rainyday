@@ -3,7 +3,7 @@
 # the quick check is one build and tools/units.sh). Builds the kernels,
 # then boots each test on each, one VM at a time, niced. About 40 boots.
 #   PXX_ALLOW_FULL_SUITE=1 tools/regress.sh [SECTION...]
-# SECTION: uapi model prove fuzz units suites disks alpine blk devices virtio1 vmms nvme profiles
+# SECTION: uapi model prove fuzz sysrq units suites disks alpine blk devices virtio1 vmms nvme profiles
 #          usb acpi (default: all, in that order)
 # KS="gcc pxx"   the kernels (kernel/build/K); PXX=... the pxx compiler
 #                (default ~/pxx-gbx/compiler/pascal26)
@@ -91,6 +91,12 @@ s_fuzz() {
   for k in $KS; do
     tools/fuzz.sh "$seed" 3 "$(kname "$k")" > "$work/fz.log" 2>&1
     check "fuzz $k (seed $seed, 3 min)" "$work/fz.log" '^fuzz: PASS'
+  done
+}
+# Magic SysRq from the PS/2 keyboard and a serial BREAK (tools/sysrqcheck.sh, 0062)
+s_sysrq() {
+  for k in $KS; do
+    tools/sysrqcheck.sh "$(kname "$k")" > "$work/sq.log" 2>&1; check "sysrq $k (keyboard, serial BREAK, mask)" "$work/sq.log" '^sysrqcheck: ok'
   done
 }
 s_units() {
@@ -344,7 +350,7 @@ s_usb() {
 
 [[ ${PXX_ALLOW_FULL_SUITE:-} == 1 ]] || { echo "regress: the full suite; PXX_ALLOW_FULL_SUITE=1 to run it"; exit 2; }
 sections=("$@")
-[[ ${#sections[@]} -gt 0 ]] || sections=(uapi model prove fuzz units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
+[[ ${#sections[@]} -gt 0 ]] || sections=(uapi model prove fuzz sysrq units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
 build
 for s in "${sections[@]}"; do echo "== $s"; "s_$s"; done
 echo "regress: $pass ok, $fail failed"

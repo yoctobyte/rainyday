@@ -3,6 +3,8 @@
 # one busybox initrd (as root, cwd a tmpfs /tmp), their output lines shown.
 #   tools/units.sh KERNEL.elf [TEST...]     (no TEST: the quick list below)
 # QEMU_EXTRA=...  more for QEMU (e.g. "-smp 4", or a q35 with an IOMMU)
+# SERIAL=...      the console's QEMU options instead of a file (it must still log to WORK's console:
+#                 WORK=DIR KEEP=1 to know where; tools/sysrqcheck.sh)
 # APPEND=...      the kernel's command line (default kmalloc.poison=1 uaccess.strict=1
 #                 selftest.probe=1: a use after free shows; so does a kernel access to user
 #                 memory outside uaccess; smaptest gets its probe)
@@ -21,7 +23,7 @@ numatest randtest altstacktest avxtest cputimetest txtbsytest aslrtest maptest f
 fcaptest acltest nstest mnttest looptest nbdtest scmtest newmnttest pidnstest smptest inputtest fbtest vfiotest bigmemtest sealtest vttest peerfdtest spawntest mmaptest mprottest proctabletest panictest stringtest reftest rangetest martiantest selecttest kbmaptest closetest efaulttest smaptest hardentest mincoretest vmatest micetest speedtest tcptest ttyperm accesstest fsperm dmaforktest grouptest nxtest dritest dribuftest fusetest kindrwtest rlimittest dotnametest"
 tests=("$@")
 [[ ${#tests[@]} -gt 0 ]] || read -r -a tests <<< "$(echo $quick)"
-work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")
+work=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/rainyday-units.XXXXXX")}
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 extra=()
@@ -41,7 +43,7 @@ else
 fi
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -m 1G ${QEMU_EXTRA:-} \
-  -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  ${SERIAL:--serial file:$work/console} -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   "${boot[@]}" </dev/null >/dev/null 2>&1
 grep -aE 'test|: ok|UNITS-DONE|panic|FAIL|trap|rip|SMEP|SMAP|uaccess|rainyday: (iommu|APIC)' "$work/console" | grep -av '^/bin'
 ok=$(grep -acE '^[a-z0-9]+: ok' "$work/console")

@@ -213,6 +213,7 @@ struct proc {
     struct trapframe *tf;       /* the user frame at the top of the kernel stack */
     struct thread_arch arch;    /* the arch's per-thread state (FPU, TLS) */
     void *chan;                 /* what a sleeping process waits for */
+    int nointr;                 /* that sleep is one signals do not end (D: SysRq's w) */
     struct proc *wnext, *wprev; /* the sleepers hashed by chan (wakeup looks at those alone) */
     int wlinked;
     /* proc.c's indexes, so that no common path scans the table (0043):

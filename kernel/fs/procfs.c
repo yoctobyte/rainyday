@@ -2,6 +2,7 @@
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
+#include "../sysrq.h"
 #include "../dev/input.h"
 #include "../fs.h"
 #include "../random.h"
@@ -266,7 +267,7 @@ static char state_char(struct proc *p)
     switch (p->state) {
     case P_RUNNING:
     case P_RUNNABLE: return 'R';
-    case P_SLEEPING: return 'S';
+    case P_SLEEPING: return p->nointr ? 'D' : 'S';
     case P_ZOMBIE:   return 'Z';
     case P_STOPPED:  return 'T';
     default:         return 'X';
@@ -899,37 +900,63 @@ static long sysctl_utsname(struct inode *ip, uint64_t off, void *buf, uint64_t n
     return (long)k;
 }
 
-static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+/* an integer sysctl's text: read it, or (a write from the start) set *v
+   from one integer, blanks around it; any other: EINVAL */
+static long sysctl_int(int *v, uint64_t off, void *buf, uint64_t n, int write)
 {
-    (void)ip;
     char text[24];
     if (write) {
         const char *s = buf;
         uint64_t i = 0;
         int neg = 0;
-        long v = 0;
+        long x = 0;
         while (i < n && (s[i] == ' ' || s[i] == '\t'))
             i++;
         if (i < n && (s[i] == '-' || s[i] == '+'))
             neg = s[i++] == '-';
         uint64_t digits = i;
-        while (i < n && s[i] >= '0' && s[i] <= '9' && v <= 0x7FFFFFFF)
-            v = v * 10 + (s[i++] - '0');
-        if (off != 0 || i == digits || v > 0x7FFFFFFF)
+        while (i < n && s[i] >= '0' && s[i] <= '9' && x <= 0x7FFFFFFF)
+            x = x * 10 + (s[i++] - '0');
+        if (off != 0 || i == digits || x > 0x7FFFFFFF)
             return -EINVAL;
         while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'))
             i++;
         if (i < n)
             return -EINVAL;
-        randomize_va_space = neg ? -(int)v : (int)v;
+        *v = neg ? -(int)x : (int)x;
         return (long)n;
     }
-    long len = ksnprintf(text, sizeof text, "%d\n", randomize_va_space);
+    long len = ksnprintf(text, sizeof text, "%d\n", *v);
     if (off >= (uint64_t)len)
         return 0;
     uint64_t k = (uint64_t)len - off < n ? (uint64_t)len - off : n;
     memcpy(buf, text + off, k);
     return (long)k;
+}
+
+/* /proc/sys/kernel/sysrq: the mask for the keyboard's and serial's SysRq */
+static long sysctl_sysrq(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    return sysctl_int(&sysrq_mask, off, buf, n, write);
+}
+
+/* /proc/sysrq-trigger (root: 0200): a write's first byte is a SysRq key,
+   whatever the mask */
+static long sysrq_trigger(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip, (void)off;
+    if (!write)
+        return -EINVAL;
+    if (n)
+        sysrq_handle(((const char *)buf)[0], 0);
+    return (long)n;
+}
+
+static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    return sysctl_int(&randomize_va_space, off, buf, n, write);
 }
 
 /* /proc/sys/debug/probe (selftest.probe=1 only; uaccess.h): "smap ADDR",
@@ -1065,6 +1092,10 @@ void procfs_init(void)
     if (selftest_probe && fs_create(fs_ipath(mount_procroot()), "sys/debug", S_IFDIR | 0555, &ip) == 0 &&
         fs_create(fs_ipath(mount_procroot()), "sys/debug/probe", S_IFREG | 0200, &ip) == 0)
         ip->rw = sysctl_probe;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/sysrq", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_sysrq;
+    if (fs_create(fs_ipath(mount_procroot()), "sysrq-trigger", S_IFREG | 0200, &ip) == 0)
+        ip->rw = sysrq_trigger;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 0;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)

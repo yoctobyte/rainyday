@@ -940,7 +940,7 @@ long input_proc_devices(char *buf, size_t n)
                              "N: Name=\"%s\"\nP: Phys=\nS: Sysfs=/devices/virtual/input/input%d\nU: Uniq=\n"
                              "H: Handlers=%s%s%sevent%d %s\n",
                              d->id.bustype, d->id.vendor, d->id.product, d->id.version, d->name, i,
-                             kbd ? "kbd " : "", mouse, "", i, kbd && has(d->evbit, EV_LED) ? "leds " : "");
+                             kbd ? "sysrq kbd " : "", mouse, "", i, kbd && has(d->evbit, EV_LED) ? "leds " : "");
         len = put_bitmap(buf, len, n, "PROP", d->propbit, 0x20);
         len = put_bitmap(buf, len, n, "EV", d->evbit, 0x20);
         if (has(d->evbit, EV_KEY))

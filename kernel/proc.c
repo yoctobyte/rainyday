@@ -607,7 +607,9 @@ void sleep_nointr(void *chan)
     struct proc *p = current;
     wait_link(p, chan);
     p->state = P_SLEEPING;
+    p->nointr = 1;
     sched();
+    p->nointr = 0;
     wait_unlink(p);
 }
 
@@ -620,7 +622,9 @@ void sleep_nointr_until(void *chan, uint64_t tick)
     p->wake_tick = tick;
     proc_deadline(p);
     p->state = P_SLEEPING;
+    p->nointr = 1;
     sched();
+    p->nointr = 0;
     wait_unlink(p);
     p->wake_tick = 0;
 }

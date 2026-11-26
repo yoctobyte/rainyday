@@ -3,6 +3,7 @@
    Output is polled; input comes by interrupt (COM1, COM3: IRQ 4; COM2,
    COM4: IRQ 3) and goes to the console the port is attached to (tty.c).
    COM2 is also the export line (main.c), while a file is exported. */
+#include "../../sysrq.h"
 #include "asm/io.h"
 #include "../../console.h"
 #include "../../fs.h"
@@ -118,8 +119,12 @@ static void port_input(int k)
 {
     if (!console_serial_present(k))
         return;
-    while (inb(ports[k] + 5) & 0x01)
-        tty_serial_input(k, (char)inb(ports[k]));
+    uint8_t lsr;
+    while ((lsr = inb(ports[k] + 5)) & 0x01) {
+        char c = (char)inb(ports[k]);
+        if (!sysrq_serial(k, lsr & 0x10, c))    /* (bit 4: a BREAK; then SysRq's key) */
+            tty_serial_input(k, c);
+    }
 }
 
 static void irq3(void)                  /* COM2, COM4 */
