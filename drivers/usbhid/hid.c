@@ -205,7 +205,11 @@ void hid_report(struct hid *h, const uint8_t *r, int len, void (*emit)(void *, i
             if (v)
                 emit(arg, EV_REL, f->usage == 0x30 ? REL_X : REL_Y, v);
         } else {
-            emit(arg, EV_ABS, f->usage == 0x30 ? ABS_X : ABS_Y, v - f->min);
+            /* (64-bit, then clamped: a hostile descriptor's minimum and value
+               differ by more than an int holds: 0038's fuzzer) */
+            int64_t d = (int64_t)v - f->min;
+            emit(arg, EV_ABS, f->usage == 0x30 ? ABS_X : ABS_Y,
+                 d < 0 ? 0 : d > INT32_MAX ? INT32_MAX : (int32_t)d);
         }
     }
 }

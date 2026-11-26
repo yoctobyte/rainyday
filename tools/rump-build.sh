@@ -64,6 +64,15 @@ grep -q BUS_ADDR_HI32 "$bus" || sed -i 's|^#endif /\* _SYS_RUMP_BUS_H_ \*/|/* Ra
 &|' "$bus"
 grep -q BUS_ADDR_HI32 "$bus" || { echo "rump-build: the bus.h edit did not apply" >&2; exit 1; }
 
+# 3b. libpci_virtio's Makefile predates virtio_pci.c's split from virtio.c
+#     (the attachment, virtio_pci_ca, is there now): both, for vioif.
+vm=$nb/sys/rump/dev/lib/libpci_virtio/Makefile
+#     (its own module glue off in a rump kernel: the ioconf is virtio.c's;
+#     the attachment, virtio_pci_ca, stays)
+grep -q virtio_pci.c "$vm" || sed -i 's/^SRCS+=\tvirtio.c$/SRCS+=\tvirtio.c virtio_pci.c/' "$vm"
+sed -i 's/^#ifdef _MODULE$/#if 0 \/* Rainyday: in a rump kernel the component'"'"'s ioconf attaches it *\//' "$nb/sys/dev/pci/virtio.c" "$nb/sys/dev/pci/virtio_pci.c" "$nb/sys/dev/pci/if_vioif.c"
+grep -q virtio_pci.c "$vm" || { echo "rump-build: the libpci_virtio edit did not apply" >&2; exit 1; }
+
 # 4. The compiler: gcc, and a line per call in $CCLOG.
 cat > "$out/bin/cc" <<'EOF'
 #!/usr/bin/env bash
@@ -111,6 +120,7 @@ dirs=(lib/librumpuser .WAIT lib/librump .WAIT lib/librumpdev lib/librumpnet lib/
   sys/rump/dev/lib/libpci sys/rump/dev/lib/libmiiphy
   sys/rump/dev/lib/libpci_if_wm sys/rump/dev/lib/libpci_if_pcn
   sys/rump/dev/lib/libpci_if_re sys/rump/dev/lib/libpci_if_rge sys/rump/dev/lib/libpci_if_igc
+  sys/rump/dev/lib/libpci_virtio sys/rump/dev/lib/libvirtio_if_vioif
   sys/rump/net/lib/libnet sys/rump/net/lib/libnetinet sys/rump/net/lib/libbridge
   sys/rump/net/lib/libvirtif sys/rump/net/lib/liblocal
   sys/rump/fs/lib/libnofifovfs)
@@ -125,7 +135,10 @@ dirs=(lib/librumpuser .WAIT lib/librump .WAIT lib/librumpdev lib/librumpnet lib/
   echo "SUBDIR= $nb/sys/rump/include"
   echo ".include <bsd.subdir.mk>"
 } > "$out/obj/Makefile.includes"
-mk() { ( cd "$out/obj" && CC=$out/bin/cc CCLOG=$out/cc-commands.log nice -n 19 "$out/tools/bin/brrumpmake" -j "$jobs" "$@" ); }
+# (virtio.c and if_vioif.c print bus sizes with PRIuBUSSIZE and friends,
+#  which rump's sys/bus.h does not define: bus_size_t is unsigned long)
+mk() { ( cd "$out/obj" && CC=$out/bin/cc CCLOG=$out/cc-commands.log nice -n 19 "$out/tools/bin/brrumpmake" -j "$jobs" \
+  'COPTS=-DPRIuBUSSIZE="\"lu\"" -DPRIxBUSSIZE="\"lx\"" -DPRIxBUSADDR="\"lx\""' "$@" ); }
 for step in obj includes dependall; do
   say "brrumpmake $step"
   {

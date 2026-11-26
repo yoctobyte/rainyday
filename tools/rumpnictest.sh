@@ -5,7 +5,7 @@
 # QEMU's gateway and fetches a file from the host through it.
 #   tools/rumpnictest.sh KERNEL.elf BUSYBOX [RUMPNIC]
 #   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
-#         | rtl8139 (10ec:8139, the 8139C+: NetBSD's re)
+#         | rtl8139 (10ec:8139, the 8139C+: NetBSD's re) | virtio (1af4:1000: NetBSD's vioif)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
 #   CMDLINE=...  more for the kernel's command line (e.g. invariants=20)
 #   DRIVER_ARGS=...  more for rumpnic (e.g. -u 150: as uid 150, under seccomp)
@@ -21,6 +21,7 @@ kernel=$1 bb=$2 rn=${3:-$here/../drivers/build/rumpnic}
 nic=${NIC:-e1000}
 case $nic in
   e1000) id=8086:100e ;; e1000e) id=8086:10d3 ;; igb) id=8086:10c9 ;; pcnet) id=1022:2000 ;; rtl8139) id=10ec:8139 ;;
+  virtio) id=1af4:1000 ;;
   *) echo "rumpnictest: no such NIC $nic" >&2; exit 2 ;;
 esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-rnic.XXXXXX")
@@ -78,13 +79,14 @@ machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 180 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot \
-  -netdev user,id=n0 -device "$nic,netdev=n0" -append "$append ${CMDLINE:-}" </dev/null >/dev/null 2>&1
+  -netdev user,id=n0 -device "${nic/#virtio/virtio-net-pci},netdev=n0" -append "$append ${CMDLINE:-}" </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
 grep -a '^rnic:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rumpnictest: missing: $1"; ok=0; }; }
 need '^rnic: rumpnic: [a-z]*0 (.*) bridged to eth0\(, as .*\)\?$'
+need '^rnic: rumpnic: eth0 has [a-z]*0.s address 52:54:00:12:34:56$'   # (QEMU's default MAC: the card's, on the TAP)
 need '^rnic: eth0 got 10\.0\.2\.'
 need '^rnic: ping ok$'
 need "^rnic: fetched $sum\$"

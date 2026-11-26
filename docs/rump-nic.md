@@ -23,9 +23,12 @@ igb) and `pcn` (AMD PCnet).
   `SIOCSIFNAME`. In the
   rump kernel, `virt0` and the card's interface are members of one
   `bridge0`. That is NetBSD's own bridge, which puts the card in
-  promiscuous mode. Its MAC is the TAP's own (random), not the card's: a
-  frame to the card's address would be the bridge's to keep, for the
-  rump kernel's own stack. Rainyday then uses `eth0` like any card: DHCP, addresses,
+  promiscuous mode. The TAP takes the card's own MAC (read with
+  SIOCGLIFADDR on an AF_LINK socket, set with SIOCSIFHWADDR), so a box is
+  the one it always was to the network: one DHCP lease. The card's
+  interface in the rump kernel gets a random local address in its place
+  (SIOCALIFADDR, active): the bridge keeps for the rump kernel's own
+  stack a frame to a member's active address. Rainyday then uses `eth0` like any card: DHCP, addresses,
   routes. Nothing in the rump kernel is ours. The interfaces are set up
   with NetBSD's ioctls (SIOCIFCREATE, BRDGADD through SIOCSDRVSPEC,
   SIOCSIFFLAGS) on an AF_LOCAL socket in the rump kernel. Their structs
@@ -88,6 +91,7 @@ the obj directory:
     librump librumpdev librumpnet librumpvfs librumpuser
     sys/rump/dev/lib: libpci libpci_if_wm libpci_if_pcn libmiiphy
                       libpci_if_re libpci_if_rge libpci_if_igc (ours, below)
+                      libpci_virtio libvirtio_if_vioif
     sys/rump/net/lib: libnet libnetinet libbridge libvirtif liblocal
     sys/rump/fs/lib:  libnofifovfs
 
@@ -202,7 +206,8 @@ tools/rumpnictest.sh gates QEMU's card with `vfio-pci.ids=`, gives eth0 its
 address by DHCP, pings the gateway and fetches 300 KB from the host
 through it. It passes with wm on e1000, e1000e and igb, with pcn on
 pcnet, with re on QEMU's rtl8139 (an 8139C+, which NetBSD's re drives,
-as it does the 8168/8111 on most boards), and with wm under the IOMMU (the driver confined to its own
+as it does the 8168/8111 on most boards), with vioif on virtio-net
+(`NIC=virtio`), and with wm under the IOMMU (the driver confined to its own
 memory), as root or as a plain user under seccomp (`-u 150`). It is in
 regress when drivers/build/rumpnic was built.
 
@@ -214,5 +219,14 @@ runs rumpnic for it. rumpnictest's `BIND=1` checks that route.
 `rge` (RealTek 8125/8126 2.5 GbE) and `igc` (Intel I225/I226) are
 linked in but untested: QEMU emulates neither. They are for real boxes.
 
-Also built by pxx (above). Not yet: rumpnic.c and librumpuser by pxx
-too; vioif; MSI-X and several queues (rump's PCI has one interrupt).
+Also built by pxx (above), rumpnic.c and librumpuser too (`ALLPXX=1`).
+Not yet: MSI-X and several queues (rump's PCI has one interrupt).
+
+vioif needed three edits of the NetBSD copy (tools/rump-build.sh does
+them): libpci_virtio's Makefile predates `virtio_pci.c`'s split from
+`virtio.c` (the attachment lives there now); virtio.c, virtio_pci.c and
+if_vioif.c each include their ioconf under `_MODULE`, which a rump
+component already has (the module glue is off); and they print bus sizes
+with `PRIuBUSSIZE`, which rump's `sys/bus.h` does not define (given on
+the command line). `paravirt_membar_sync`, NetBSD's per-arch barrier for
+virtio's rings, is a full barrier in rumpnic.c.

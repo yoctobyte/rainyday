@@ -169,12 +169,12 @@ s_devices() {
     check "the link pulled and back: carrier apart from up $k" "$work/c.log" 'carriertest: PASS'
     timeout 200 nice tools/tuntest.sh "$(kname "$k")" "$BB" > "$work/t.log" 2>&1
     check "TUN and TAP made by a process, ping through each $k" "$work/t.log" 'tuntest: PASS'
-    # NetBSD's wm and pcn as a process (drivers/rumpnic: built only with a
+    # NetBSD's wm, pcn, re and vioif as a process (drivers/rumpnic: built only with a
     # rump build, make -C drivers RUMP=..., docs/rump-nic.md)
     if [[ -x drivers/build/rumpnic ]]; then
       # (NIC:IOMMU:USER:BIND; with a user, it gives up root under seccomp;
       # bind: the card gated after boot, through sysfs, as the live image does)
-      for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind rtl8139:-:150:bind; do
+      for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind rtl8139:-:150:bind virtio:1:150:-; do
         IFS=: read -r nic io u b <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=; [[ $b == - ]] && b=
         NIC=$nic IOMMU=$io BIND=$b DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
         check "NetBSD's driver for $nic as a process (IOMMU=${io:-none}${u:+, as $u}${b:+, gated after boot}) $k" "$work/r.log" 'rumpnictest: PASS'
@@ -190,13 +190,13 @@ s_devices() {
         check "rumpnic's rump kernel compiled by pxx, and all of it by pxx (tools/rump-pxx-build.sh)" "$work/rpb.log" '^rump-pxx-build: done: .*/rumpnic.pxx'
       fi
       if [[ -x $work/rumppxx/rumpnic ]]; then
-        for v in e1000:-:- rtl8139:1:150; do
+        for v in e1000:-:- rtl8139:1:150 virtio:-:-; do
           IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
           NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" "$work/rumppxx/rumpnic" > "$work/r.log" 2>&1
           check "NetBSD's driver for $nic, its rump kernel by pxx (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'
         done
         # (and with nothing of gcc's: librumpuser and rumpnic's own files by pxx, linked by pxx)
-        for v in e1000:-:- rtl8139:1:150; do
+        for v in e1000:-:- rtl8139:1:150 virtio:-:-; do
           IFS=: read -r nic io u <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=
           NIC=$nic IOMMU=$io DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" "$work/rumppxx/rumpnic.pxx" > "$work/r.log" 2>&1
           check "NetBSD's driver for $nic, all by pxx (IOMMU=${io:-none}${u:+, as $u}) $k" "$work/r.log" 'rumpnictest: PASS'

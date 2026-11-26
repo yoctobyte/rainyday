@@ -12,10 +12,9 @@ summary: The AML interpreter: PCI interrupt routing, the power button, soft off.
 
 # 0012 ACPI: the AML interpreter
 
-State: in progress. The interpreter, PCI interrupt routing, the power
-button, GPEs and soft off are done (2026-11-15), gcc and pxx; the
-embedded controller, hardware-reduced ACPI (GED) and sleep states other
-than S5 are next.
+State: done. The interpreter, PCI interrupt routing, the power button,
+GPEs and soft off (2026-11-15), gcc and pxx; hardened by 0032. What is
+next is ticket 0067.
 
 Real PCs describe much of their hardware only in AML (the byte code in
 the DSDT and SSDTs): how PCI interrupt pins reach the I/O APICs (`_PRT`),
@@ -98,3 +97,4 @@ reaches user space as `KEY_POWER`, and power-off goes through `_PTS` and
 ## Log
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
+- 2026-11-26: open -> done. done-when met: the X79's tables load with no errors and its INTx routes match Linux's (tools/amltest); QEMU pc and q35 take _PRT's routes, KEY_POWER and _S5 (tools/acpitest.sh). The 'Next' list moved to 0067.

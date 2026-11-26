@@ -137,6 +137,14 @@ void *rumpcomp_pci_map(unsigned long addr, unsigned long len)
     return (void *)(b + off);
 }
 
+/* NetBSD's paravirt_membar_sync (a full barrier against a hypervisor's
+   view, for virtio's rings): its arch code, which rump has none of */
+void rumpns_paravirt_membar_sync(void);
+void rumpns_paravirt_membar_sync(void)
+{
+    __sync_synchronize();
+}
+
 static int (*irq_handler)(void *);
 static void *irq_arg;
 
@@ -255,6 +263,80 @@ struct nb_ifbreq {
 
 static int sock;
 
+/* NetBSD's struct if_laddrreq and sockaddr_dl (amd64), for the card's
+   link-layer address */
+struct nb_sockaddr_dl {
+    uint8_t len, family;
+    uint16_t index;
+    uint8_t type, nlen, alen, slen;
+    uint8_t data[24];
+};
+struct nb_if_laddrreq {
+    char name[16];
+    uint32_t flags, prefixlen;
+    union { struct nb_sockaddr_dl dl; uint8_t space[128]; } addr, dstaddr;
+};
+#define NB_SIOCALIFADDR  NB_IOW(28, sizeof(struct nb_if_laddrreq))
+#define NB_SIOCGLIFADDR  NB_IOWR(29, sizeof(struct nb_if_laddrreq))
+#define NB_AF_LINK       18
+#define NB_IFLR_ACTIVE   0x4000
+
+/* The card's own MAC goes to the TAP, so the machine is the one it always
+   was to the network (one DHCP lease, not a new one each boot); the rump
+   side takes a random local one instead: the bridge keeps for the card's
+   own stack what is sent to the card's active address, and nothing in the
+   rump kernel ever sends. */
+static int card_mac(const char *nic, uint8_t mac[6])
+{
+    int ls = rump_sys_socket(NB_AF_LINK, NB_SOCK_DGRAM, 0);
+    if (ls < 0)
+        return -1;
+    struct nb_if_laddrreq q;
+    memset(&q, 0, sizeof q);
+    snprintf(q.name, sizeof q.name, "%s", nic);
+    q.addr.dl.len = sizeof q.addr.dl;
+    q.addr.dl.family = NB_AF_LINK;
+    q.addr.dl.alen = 6;
+    int r = -1;
+    if (rump_sys_ioctl(ls, NB_SIOCGLIFADDR, &q) == 0 && q.addr.dl.alen == 6 &&
+        q.addr.dl.nlen <= sizeof q.addr.dl.data - 6) {
+        memcpy(mac, q.addr.dl.data + q.addr.dl.nlen, 6);
+        uint8_t other[6];
+        if (getentropy(other, sizeof other) == 0) {
+            other[0] = (uint8_t)((other[0] & 0xFC) | 2);     /* local, unicast */
+            memset(&q.addr, 0, sizeof q.addr);
+            q.addr.dl.len = sizeof q.addr.dl;
+            q.addr.dl.family = NB_AF_LINK;
+            q.addr.dl.alen = 6;
+            memcpy(q.addr.dl.data, other, 6);
+            q.flags = NB_IFLR_ACTIVE;
+            r = rump_sys_ioctl(ls, NB_SIOCALIFADDR, &q) == 0 ? 0 : -1;
+        }
+    }
+    int e = errno;
+    rump_sys_close(ls);
+    errno = e;
+    return r;
+}
+
+/* the TAP's (Rainyday's) address: SIOCSIFHWADDR, before it is up */
+static int set_tap_mac(const char *ifname, const uint8_t mac[6])
+{
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0)
+        return -1;
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    snprintf(r.ifr_name, sizeof r.ifr_name, "%s", ifname);
+    r.ifr_hwaddr.sa_family = 1;         /* ARPHRD_ETHER */
+    memcpy(r.ifr_hwaddr.sa_data, mac, 6);
+    int ok = ioctl(s, SIOCSIFHWADDR, &r) == 0;
+    int e = errno;
+    close(s);
+    errno = e;
+    return ok ? 0 : -1;
+}
+
 static int if_flags(const char *name, short *flags)
 {
     struct nb_ifreq r;
@@ -369,12 +451,12 @@ static void crashed(int sig)
     int n = backtrace(pc, 32);
     char line[64];
     int k = snprintf(line, sizeof line, "rumpnic: signal %d at:", sig);
-    write(2, line, (size_t)k);
+    (void)!write(2, line, (size_t)k);
     for (int i = 0; i < n; i++) {
         k = snprintf(line, sizeof line, " %p", pc[i]);
-        write(2, line, (size_t)k);
+        (void)!write(2, line, (size_t)k);
     }
-    write(2, "\n", 1);
+    (void)!write(2, "\n", 1);
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -456,7 +538,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpnic: a socket in the rump kernel: %d\n", errno);
         return fail();
     }
-    static const char *const names[] = { "wm0", "igc0", "re0", "rge0", "pcn0" };
+    static const char *const names[] = { "wm0", "igc0", "re0", "rge0", "pcn0", "vioif0" };
     const char *nic = 0;
     short f;
     for (unsigned i = 0; i < sizeof names / sizeof names[0] && !nic; i++)
@@ -481,6 +563,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "rumpnic: naming tun0 %s: %s\n", name, strerror(errno));
         return fail();
     }
+    uint8_t mac[6];
+    if (card_mac(nic, mac) < 0 || set_tap_mac(ifname, mac) < 0)
+        fprintf(stderr, "rumpnic: %s keeps a random address (the card's: %s)\n", ifname, strerror(errno));
+    else if (verbose)
+        printf("rumpnic: %s has %s's address %02x:%02x:%02x:%02x:%02x:%02x\n", ifname, nic,
+               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     /* root no longer needed: the rest of the DMA memory taken now (finding
        its addresses without an IOMMU takes privilege), then the user */
     if (user && (vfiodev_dma_reserve(gate, DMA_RESERVE) < 0 ||
