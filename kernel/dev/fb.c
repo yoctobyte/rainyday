@@ -67,6 +67,8 @@ static struct {
     int on;
     uint64_t pa;                        /* in the card's memory: its address; or 0 */
     struct file *mf;                    /* in memory: the server's memfd (held), at moff */
+    struct file *dev;                   /* in the card's memory: the server's gated device (held: a
+                                           mapping of fb0 holds it too, 0053) */
     uint64_t moff;
     uint8_t *va;                        /* mapped in the kernel */
     uint32_t width, height, pitch;
@@ -92,11 +94,12 @@ void fb_driver_attach(uint64_t pa, struct file *mf, uint64_t moff, void *va, uin
         va = vram_maps[i].va;
         if (!va)
             return;
-    } else {
-        mf->refs++;
     }
+    if (mf)
+        mf->refs++;
     drv.pa = pa;
     drv.mf = pa ? 0 : mf;
+    drv.dev = pa ? mf : 0;
     drv.moff = moff;
     drv.va = va;
     drv.width = w, drv.height = h, drv.pitch = pitch;
@@ -111,7 +114,9 @@ void fb_driver_detach(void)
     drv.on = 0;
     if (drv.mf)
         file_put(drv.mf);
-    drv.mf = 0;
+    if (drv.dev)
+        file_put(drv.dev);
+    drv.mf = drv.dev = 0;
 }
 
 int fb_driver_drawn(void)
@@ -263,10 +268,12 @@ long fb_ioctl(uint64_t req, unsigned long arg)
 
 /* its memory for a mapping, as dev/dri.c's dri_mmap answers: a memfd's
    pages (*mapf, held, at *foff) or a physical range (*pa, write-combining) */
-long fb_mmap(uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff, uint64_t *pa)
+long fb_mmap(uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff, uint64_t *pa,
+             struct file **devf)
 {
     (void)prot;
     *mapf = 0;
+    *devf = 0;
     if (off & (PAGE_SIZE - 1) || off >= fb_size() || len > PAGE_ROUND_UP(fb_size()) - off)
         return -EINVAL;
     if (drv.on && drv.mf) {
@@ -277,5 +284,9 @@ long fb_mmap(uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t 
         return 0;
     }
     *pa = (drv.on ? drv.pa : boot.fb_addr) + off;
+    if (drv.on && drv.dev) {
+        drv.dev->refs++;                /* (the mapping holds the card's driver: 0053) */
+        *devf = drv.dev;
+    }
     return 0;
 }

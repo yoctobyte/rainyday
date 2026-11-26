@@ -15,7 +15,7 @@ long dri_ioctl(struct file *f, uint64_t req, unsigned long arg);
 long dri_read(struct file *f, void *buf, uint64_t n);
 int dri_poll(struct file *f);
 long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
-              uint64_t *pa, int *wc);
+              uint64_t *pa, int *wc, struct file **devf);   /* devf: a gated device's memory, its file (held) */
 int drihost_open(struct file **out, int flags);
 void drihost_close(struct file *f);
 long drihost_read(struct file *f, void *buf, uint64_t n);
@@ -35,7 +35,7 @@ void dri_buf_gone(const void *owner, uint64_t id);
 uint64_t dribuf_id(struct file *f);
 long dribuf_lseek(struct file *f, int64_t off, int whence);
 long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
-                 uint64_t *pa, int *wc);
+                 uint64_t *pa, int *wc, struct file **devf);
 long dribuf_ioctl(struct file *f, uint64_t req, unsigned long arg);
 int dribuf_poll(struct file *f);
 void dribuf_close(struct file *f);
@@ -47,8 +47,8 @@ static inline long dri_ioctl(struct file *f, uint64_t req, unsigned long arg) { 
 static inline long dri_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
 static inline int dri_poll(struct file *f) { (void)f; return 0; }
 static inline long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
-                            uint64_t *pa, int *wc)
-{ (void)f; (void)len; (void)prot; (void)off; (void)mapf; (void)foff; (void)pa; (void)wc; return -19; }
+                            uint64_t *pa, int *wc, struct file **devf)
+{ (void)f; (void)len; (void)prot; (void)off; (void)mapf; (void)foff; (void)pa; (void)wc; (void)devf; return -19; }
 static inline int drihost_open(struct file **out, int flags) { (void)out; (void)flags; return -6; }
 static inline void drihost_close(struct file *f) { (void)f; }
 static inline long drihost_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
@@ -59,8 +59,8 @@ static inline void dri_make_nodes(void) {}
 /* (no fences or buffers are ever made: these see none) */
 static inline long dribuf_lseek(struct file *f, int64_t off, int whence) { (void)f; (void)off; (void)whence; return -29; }
 static inline long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
-                               uint64_t *pa, int *wc)
-{ (void)f; (void)len; (void)prot; (void)off; (void)mapf; (void)foff; (void)pa; (void)wc; return -19; }
+                               uint64_t *pa, int *wc, struct file **devf)
+{ (void)f; (void)len; (void)prot; (void)off; (void)mapf; (void)foff; (void)pa; (void)wc; (void)devf; return -19; }
 static inline long dribuf_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
 static inline int dribuf_poll(struct file *f) { (void)f; return 0; }
 static inline void dribuf_close(struct file *f) { (void)f; }

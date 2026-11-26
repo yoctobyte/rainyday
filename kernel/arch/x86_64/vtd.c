@@ -270,12 +270,13 @@ static void set_context(uint8_t bus, uint8_t devfn, uint64_t lo, uint64_t hi)
    pass-through, as other devices behind that bridge send with it too: such
    a device shares its isolation group (dev/pci.c), and the gate gives it
    only to a trusted driver, as without an IOMMU (dev/vfio.c). */
+#define KEPT_MAX 64                     /* (more than the gate takes, NGATE: none past it untranslated) */
 static void pass_through_all(void)
 {
-    uint16_t kept[8];                   /* bus << 8 | devfn */
+    uint16_t kept[KEPT_MAX];            /* bus << 8 | devfn */
     int nkept = 0;
     struct pci_dev d;
-    while (nkept < 8 && pci_find_reserved(nkept, &d) == 0) {
+    while (nkept < KEPT_MAX && pci_find_reserved(nkept, &d) == 0) {
         kept[nkept] = (uint16_t)(d.bus << 8 | d.dev << 3 | d.fn);
         nkept++;
     }

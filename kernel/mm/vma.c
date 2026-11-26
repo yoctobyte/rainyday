@@ -279,6 +279,8 @@ struct vma *vma_clone(struct vma *v)
     *n = *v;
     if (n->ip)
         inode_hold(n->ip);
+    if (n->file)
+        file_dup(n->file);
     return n;
 }
 
@@ -298,6 +300,8 @@ static void vma_free(struct vma *v)
             fs_writeback(v->ip);
         inode_drop(v->ip);
     }
+    if (v->file)
+        file_put(v->file);              /* (the last mapping of a device gone: it may be released now) */
     kfree(v);
 }
 
@@ -340,6 +344,7 @@ struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot)
     v->prot = prot;
     v->shared = 0;
     v->ip = 0;
+    v->file = 0;
     v->off = 0;
     v->flags = 0;
     v->mpol = 0;

@@ -411,8 +411,12 @@ static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
 }
 
 /* a shared region on device memory [pa, pa + len) (a framebuffer), its
-   pages faulted in as they are touched; never freed, never copied */
-long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc)
+   pages faulted in as they are touched; never freed, never copied. hold:
+   the gated device's file the memory is, held by the region (and its
+   copies) so the device is not released, and given to another driver,
+   while it is mapped; 0 for memory that is no driver's (the boot
+   framebuffer) */
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc, struct file *hold)
 {
     len = PAGE_ROUND_UP(len);
     uint64_t va = uvm_unmapped(p, len, 0);
@@ -424,6 +428,7 @@ long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc)
     v->shared = 1;
     v->flags |= VMA_IO | VMA_DONTDUMP | (wc ? VMA_WC : 0);
     v->off = pa;
+    v->file = hold ? file_dup(hold) : 0;
     return (long)va;
 }
 

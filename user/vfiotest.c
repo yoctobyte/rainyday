@@ -608,9 +608,37 @@ int main(int argc, char **argv)
         bar = mmap(0, b0.size, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
         CHECK(bar != MAP_FAILED && (rd32(8) >> 16) >= 1, "its registers gone after the reset (version %#x)", rd32(8));
         CHECK(bar != MAP_FAILED && (rd32(0x14) & 1) == 0, "not reset: CC %#x", rd32(0x14));
+        if (bar != MAP_FAILED)
+            munmap((void *)bar, b0.size);   /* (a mapping keeps the device its driver's) */
         close(dev);
         close(group);
         close(container);
+    }
+    /* the device is its driver's while it is mapped, or while its
+       descriptor is open: until both are gone the group does not open
+       for anyone else (0053) */
+    strcpy(again, name);
+    dev = open_device(again);
+    if (dev >= 0) {
+        volatile uint8_t *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, dev, (off_t)b0.offset);
+        CHECK(m != MAP_FAILED, "BAR 0 mapped again");
+        close(group);                   /* the group alone: its device still open */
+        int g2 = open(group_path, O_RDWR);
+        CHECK(g2 < 0 && errno == EBUSY, "the group opened while its device was still open");
+        if (g2 >= 0)
+            close(g2);
+        close(dev);                     /* the descriptors gone, the mapping left */
+        close(container);
+        g2 = open(group_path, O_RDWR);
+        CHECK(g2 < 0 && errno == EBUSY, "the group opened while its BAR was still mapped");
+        if (g2 >= 0)
+            close(g2);
+        if (m != MAP_FAILED)
+            munmap((void *)m, 4096);
+        g2 = open(group_path, O_RDWR);
+        CHECK(g2 >= 0, "the group after the mapping went: %s", strerror(errno));
+        if (g2 >= 0)
+            close(g2);
     }
     /* a driver killed with its device busy: the device is quiet after
        (bus mastering off in the device itself) and free again (0039) */

@@ -375,12 +375,13 @@ long dribuf_lseek(struct file *f, int64_t off, int whence)
 /* a buffer's mmap: its memfd's pages (*mapf, held, at *foff) or its
    device's (*pa, *wc), as dev/dri.c's dri_mmap answers */
 long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
-                 uint64_t *pa, int *wc)
+                 uint64_t *pa, int *wc, struct file **devf)
 {
     struct dbuf *d = f->priv;
     *mapf = 0;
     *pa = 0;
     *wc = 0;
+    *devf = 0;
     if (f->kind != FILE_DMABUF || !d->back)
         return -ENODEV;                 /* (an object: no memory) */
     if ((off & (PAGE_SIZE - 1)) || !len || off >= d->size || PAGE_ROUND_UP(len) > d->size - off)
@@ -389,7 +390,11 @@ long dribuf_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct fi
         return -EACCES;
     if (d->back->kind == FILE_VFIO_DEV) {
         *pa = vfio_dev_phys(d->back, d->off + off, len, wc);
-        return *pa ? 0 : -ENODEV;
+        if (!*pa)
+            return -ENODEV;
+        d->back->refs++;                /* (the mapping holds the device) */
+        *devf = d->back;
+        return 0;
     }
     d->back->refs++;
     *mapf = d->back;

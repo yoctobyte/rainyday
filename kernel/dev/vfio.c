@@ -1199,7 +1199,7 @@ long vfio_dev_mmap(struct file *f, uint64_t len, int prot, uint64_t off)
     uint64_t pa = bar_region(f->priv, off, len, &wc);
     if (!pa)
         return -EINVAL;
-    return uvm_map_device(current, len, prot, pa, wc);   /* (uncached but for a WC alias) */
+    return uvm_map_device(current, len, prot, pa, wc, f);    /* (uncached but for a WC alias) */
 }
 
 /* a region offset's physical address, as vfio_dev_mmap would map it
@@ -1311,8 +1311,8 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
         return -ENODEV;
     if (!isolated(g) && !capable(CAP_SYS_RAWIO))  /* a trusted driver user only (0033, 0036) */
         return -EPERM;
-    if (g->group_open)
-        return -EBUSY;
+    if (g->group_open || g->dev_open)
+        return -EBUSY;                  /* (its device still someone's, or mapped: 0053) */
     if (!(f = file_new(FILE_VFIO_GROUP, flags)))
         return -ENOMEM;
     g->group_open = 1;

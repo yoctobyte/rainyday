@@ -1404,17 +1404,19 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                 return -EACCES;
             long va;
             if (f->kind == FILE_FB) {
-                struct file *mf;
+                struct file *mf = 0, *devf = 0;
                 uint64_t foff = 0, pa = 0;
-                va = fb_mmap(len, prot, off, &mf, &foff, &pa);
+                va = fb_mmap(len, prot, off, &mf, &foff, &pa, &devf);
                 if (va >= 0 && mf) {    /* (a display driver's buffer in memory: its memfd's pages) */
                     va = map_region(addr, len, prot & ~PROT_EXEC, flags, mf->inode, foff);
                     if (va >= 0)
                         uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;
                     file_put(mf);
                 } else if (va >= 0) {
-                    va = uvm_map_device(current, len, prot, pa, 1);     /* write-combining */
+                    va = uvm_map_device(current, len, prot, pa, 1, devf);   /* write-combining */
                 }
+                if (devf)
+                    file_put(devf);
             } else {
                 va = vfio_dev_mmap(f, len, prot, off);
             }
@@ -1427,15 +1429,19 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
                (dev/dri.c), or a dma-buf says (dev/dribuf.c) */
             if (!(flags & MAP_SHARED))
                 return -EINVAL;
-            struct file *mf;
+            struct file *mf = 0, *devf = 0;
             uint64_t foff = 0, pa;
             int wc = 0;
-            long r = f->kind == FILE_DRI ? dri_mmap(f, len, prot, off, &mf, &foff, &pa, &wc)
-                                         : dribuf_mmap(f, len, prot, off, &mf, &foff, &pa, &wc);
+            long r = f->kind == FILE_DRI ? dri_mmap(f, len, prot, off, &mf, &foff, &pa, &wc, &devf)
+                                         : dribuf_mmap(f, len, prot, off, &mf, &foff, &pa, &wc, &devf);
             if (r < 0)
                 return r;
-            if (!mf)
-                return uvm_map_device(current, len, prot, pa, wc);
+            if (!mf) {                  /* a gated device's memory: the region holds its file */
+                long va = uvm_map_device(current, len, prot, pa, wc, devf);
+                if (devf)
+                    file_put(devf);
+                return va;
+            }
             struct inode *mip = mf->inode;
             long va = (mip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) && (prot & PROT_WRITE) ? -EPERM
                     : map_region(addr, len, prot & ~PROT_EXEC, flags, mip, foff);
@@ -1718,9 +1724,12 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
     n->shared = v->shared;
     n->flags = v->flags;
     n->ip = v->ip;
+    n->file = v->file;
     n->off = v->off + (old - v->start);
     if (n->ip)
         inode_hold(n->ip);
+    if (n->file)
+        file_dup(n->file);
     uint64_t keep = old_size < new_size ? old_size : new_size;
     if (uvm_move_pages(p, old, to, keep) < 0)
         return -ENOMEM;

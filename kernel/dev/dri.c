@@ -66,6 +66,7 @@ struct dri_req {
     uint32_t outsize;
     struct file *mapf;                  /* mmap: the server's file (held), or 0 */
     uint64_t mappa;                     /* mmap of a gated device: the address */
+    struct file *mapdev;                /* and the device's file (held: the mapping holds it) */
     int mapwc;                          /* its WC alias (only a prefetchable BAR has one) */
     struct drihost_map map;
     struct fdtable *rfdt;               /* DRIHOST_RESERVEFD's: the caller's table (held) */
@@ -125,6 +126,8 @@ static void req_free(struct dri_req *q)
         mm_drop(q->mm);
     if (q->mapf)
         file_put(q->mapf);
+    if (q->mapdev)
+        file_put(q->mapdev);
     kfree(q->in);
     kfree(q->out);
     kfree(q);
@@ -339,11 +342,12 @@ int dri_poll(struct file *f)
 /* the client's mmap: the server says what backs [off, off + len); *mapf
    (held: the caller drops it) and *foff, or *pa and *wc */
 long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file **mapf, uint64_t *foff,
-              uint64_t *pa, int *wc)
+              uint64_t *pa, int *wc, struct file **devf)
 {
     struct dri_client *c = client_of(f);
     *mapf = 0;
     *pa = 0;
+    *devf = 0;
     if (c->h->dead)
         return -ENODEV;
     struct dri_req *q = req_new(c, DRIHOST_MMAP, 0);
@@ -364,6 +368,8 @@ long dri_mmap(struct file *f, uint64_t len, int prot, uint64_t off, struct file 
         } else {
             *pa = q->mappa;
             *wc = q->mapwc;
+            *devf = q->mapdev;          /* (the reference passes to the caller) */
+            q->mapdev = 0;
         }
     }
     req_free(q);
@@ -576,6 +582,8 @@ static long take_map(struct dri_req *q, const struct drihost_map *m)
             return -EINVAL;
         q->mappa = pa;
         q->mapwc = wc;                  /* (the offset says: a BAR, or its WC alias) */
+        sf->refs++;
+        q->mapdev = sf;
         return 0;
     }
     return -EINVAL;
@@ -886,7 +894,7 @@ long drihost_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (screen_attach(pa, c.width, c.height, c.pitch, c.bpp) < 0)
             return -EBUSY;              /* (the screen is someone else's, or the format not one it draws) */
         h->console = pa;
-        fb_driver_attach(pa, 0, 0, 0, c.width, c.height, c.pitch);   /* (/dev/fb0: that buffer) */
+        fb_driver_attach(pa, g, 0, 0, c.width, c.height, c.pitch);   /* (/dev/fb0: that buffer; g held) */
         fb_node();
         return 0;
     }

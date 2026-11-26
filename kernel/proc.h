@@ -41,6 +41,8 @@ struct vma {
     int prot;
     int shared;                 /* MAP_SHARED: writes reach the file, fork shares */
     struct inode *ip;           /* a mapped file (held), or 0 */
+    struct file *file;          /* device memory (VMA_IO) a gated device's: its file, held, so the
+                                   device stays its driver's while mapped (0053), or 0 */
     uint64_t off;               /* the file offset at start */
     int flags;                  /* VMA_*: madvise's and mseal's marks */
     int mpol;                   /* mbind's memory policy (numa.c) */
@@ -362,7 +364,7 @@ int uvm_split(struct proc *p, uint64_t lo, uint64_t hi);   /* whole regions; -1:
 int uvm_sealed(struct proc *p, uint64_t lo, uint64_t hi);
 struct vma *vma_clone(struct vma *v);   /* its description (the file held again), not its pages */
 int uvm_protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot);   /* -2: no memory */
-long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc);   /* a shared region on device memory (wc: write-combining, else uncached); its address, or -errno */
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc, struct file *hold);   /* a shared region on device memory (wc: write-combining, else uncached); its address, or -errno */
 /* pages and address spaces: the rest of the kernel asks through these,
    never the page tables themselves (an MMU-less build has none) */
 void uvm_init(void);                    /* after the frame allocator */

@@ -192,9 +192,9 @@ int uvm_move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
     return 0;
 }
 
-long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc)
+long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc, struct file *hold)
 {
-    (void)p; (void)len; (void)prot; (void)pa; (void)wc;
+    (void)p; (void)len; (void)prot; (void)pa; (void)wc; (void)hold;
     return -ENODEV;
 }
 
