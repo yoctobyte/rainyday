@@ -96,7 +96,22 @@ struct epoll {
     int depth;                  /* in a poll of itself: epolls nested in a cycle */
     int linked;                 /* on the list below */
     struct epoll *link;
+    uint64_t gen;               /* the check (ep_gen) its readiness was last found in, */
+    int ready;                  /* and what it was: each epoll looked at once a check */
+    uint64_t wgen;              /* the depth walk (ep_walk) it was last measured in, */
+    int below, above;           /* and what was found (-2: not yet) */
 };
+
+/* epolls in epolls: at most EP_MAX_NESTS deep, as Linux (each level a
+   kernel stack frame chain: a user's chain of a thousand overflowed the
+   kernel stack; 0032). And a check (one epoll_wait, poll or select) looks
+   at each nested epoll once, whatever the number of ways to it (dup'd
+   entries fanned out: 2^n polls under the lock) */
+#define EP_MAX_NESTS 4
+static uint64_t ep_gen, ep_walk;
+static int ep_active;
+static int ep_below(struct epoll *ep, struct epoll *target, int lvl);
+static int ep_above(struct epoll *ep, int lvl);
 
 /* the epolls that have watched something: a file's last close takes its
    entries out of them (epoll_forget) */
@@ -351,9 +366,15 @@ int event_poll(struct file *f)
         return signals_for(f->priv) ? POLLIN : 0;
     case FILE_EPOLL: {
         struct epoll *ep = f->priv;
-        if (ep->depth)                  /* a cycle */
-            return 0;
-        return epoll_ready(ep, 0, 1) ? POLLIN : 0;
+        if (!ep_active)
+            ep_gen++;                   /* (a check begins here: poll, select) */
+        if (ep->gen == ep_gen)
+            return ep->ready ? POLLIN : 0;
+        if (ep->depth || ep_active > EP_MAX_NESTS)
+            return 0;                   /* a cycle; or deeper than may be made */
+        int r = epoll_ready(ep, 0, 1);
+        ep->gen = ep_gen, ep->ready = r;
+        return r ? POLLIN : 0;
     }
     }
     return 0;
@@ -541,10 +562,12 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
     case EPOLL_CTL_ADD:
         if (it)
             return -EEXIST;
-        if (f->kind == FILE_EPOLL) {    /* refuse a loop: f watching ef */
-            for (struct epitem *j = ((struct epoll *)f->priv)->items; j; j = j->next)
-                if (j->file == ef)
-                    return -ELOOP;
+        if (f->kind == FILE_EPOLL) {    /* refuse a loop, and a chain too deep (Linux's ELOOP) */
+            struct epoll *child = f->priv;
+            ep_walk++;
+            int below = child == ep ? -1 : ep_below(child, ep, 0);
+            if (below < 0 || ep_above(ep, 0) + 1 + below > EP_MAX_NESTS)
+                return -ELOOP;
         }
         it = kzalloc(sizeof *it);
         if (!it)
@@ -598,10 +621,66 @@ void epoll_forget(struct file *f)
         }
 }
 
+/* how deep the epolls below ep go (0: none in it); -1 if target is among
+   them (a loop). Stops past EP_MAX_NESTS: the answer is then "too deep" */
+static int ep_mark(struct epoll *ep)
+{
+    if (ep->wgen != ep_walk)
+        ep->wgen = ep_walk, ep->below = ep->above = -2;
+    return 0;
+}
+
+static int ep_below(struct epoll *ep, struct epoll *target, int lvl)
+{
+    ep_mark(ep);
+    if (ep->below != -2)
+        return ep->below;               /* (each once a walk: fanned-out entries cost nothing more) */
+    if (lvl > EP_MAX_NESTS)
+        return lvl;
+    int most = 0;
+    for (struct epitem *j = ep->items; j; j = j->next) {
+        if (j->file->kind != FILE_EPOLL)
+            continue;
+        struct epoll *c = j->file->priv;
+        if (c == target)
+            return -1;
+        int d = ep_below(c, target, lvl + 1);
+        if (d < 0)
+            return -1;
+        if (d + 1 > most)
+            most = d + 1;
+        if (most > EP_MAX_NESTS)
+            break;
+    }
+    return ep->below = most;
+}
+
+/* how many epolls ep is nested in, the longest way up */
+static int ep_above(struct epoll *ep, int lvl)
+{
+    ep_mark(ep);
+    if (ep->above != -2)
+        return ep->above;
+    if (lvl > EP_MAX_NESTS)
+        return lvl;
+    int most = 0;
+    for (struct epoll *e = epolls; e; e = e->link)
+        for (struct epitem *j = e->items; j; j = j->next)
+            if (j->file->kind == FILE_EPOLL && j->file->priv == ep) {
+                int d = ep_above(e, lvl + 1) + 1;
+                if (d > most)
+                    most = d;
+                break;
+            }
+    return ep->above = most;
+}
+
 /* the entries ready now, at most max, into out (0: just count them) */
 static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
 {
     int got = 0;
+    if (!ep_active++)
+        ep_gen++;                       /* (a check begins: epoll_wait) */
     ep->depth++;
     for (struct epitem *it = ep->items; it && got < max; it = it->next) {
         if (it->disabled || fd_peek(it->fd) != it->file)
@@ -622,6 +701,7 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
         got++;
     }
     ep->depth--;
+    ep_active--;
     return got;
 }
 

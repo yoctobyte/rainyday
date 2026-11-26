@@ -98,6 +98,27 @@ aml_obj *aml_get(aml_obj *o)
     return o;
 }
 
+/* a node or a method's frame may outlive its scope while a reference to it
+   does (RefOf a method's Name or Local, returned or stored away): emptied
+   then, freed at the last reference, never dangling (0032) */
+static void node_hold(aml_node *n)
+{
+    if (n)
+        n->refs++;
+}
+
+static void node_drop(aml_node *n)
+{
+    if (n && !--n->refs && n->dead) {
+        aml_obj *o = n->obj;
+        n->obj = 0;
+        aml_os_free(n);
+        aml_put(o);
+    }
+}
+
+static void frame_drop(void *fp);
+
 void aml_put(aml_obj *o)
 {
     if (!o || --o->refs)
@@ -119,9 +140,14 @@ void aml_put(aml_obj *o)
         break;
     case AML_REFERENCE:
         aml_put(o->ref.obj);
+        if (o->ref.kind == AML_REF_NODE)
+            node_drop(o->ref.node);
+        else if (o->ref.kind == AML_REF_SLOT)
+            frame_drop(o->ref.frame);
         break;
     case AML_NAMEREF:
         aml_os_free(o->nameref.path);
+        node_drop(o->nameref.scope);
         break;
     }
     aml_stats.live_objs--;
@@ -218,8 +244,17 @@ static void free_node(aml_node *n)
         if (*pp)
             *pp = n->next;
     }
-    aml_put(n->obj);
     aml_stats.nodes--;
+    if (n->refs) {                      /* still referenced: empty, out of the namespace */
+        n->parent = n->next = 0;
+        n->alias = 0;
+        n->dead = 1;
+        aml_obj *o = n->obj;
+        n->obj = 0;
+        aml_put(o);
+        return;
+    }
+    aml_put(n->obj);
     aml_os_free(n);
 }
 
@@ -337,6 +372,8 @@ struct frame {
     aml_obj *local[8], *arg[7];
     aml_node **temps;                   /* nodes this method made */
     uint32_t ntemps, cap;
+    uint32_t refs;                      /* references to its locals and args: kept while any (0032) */
+    int done;                           /* the method has returned */
 };
 
 enum { ST_OK, ST_RETURN, ST_BREAK, ST_CONTINUE, ST_ERROR };
@@ -809,7 +846,8 @@ static int region_rw(aml_obj *r, int write, uint64_t off, int width, uint64_t *v
                           (uint32_t)addr, width, v);
     case AML_SPACE_TABLE: {
         const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-        if (write)
+        /* a kernel address: only within the table (no table found: no base), 0032 */
+        if (write || !r->region.base || off > r->region.len || (uint64_t)width / 8 > r->region.len - off)
             return -1;
         for (int i = 0; i < width / 8; i++)
             *v |= (uint64_t)p[i] << (8 * i);
@@ -1225,6 +1263,19 @@ static int operand_int(struct ctx *c, uint64_t *v)
     return r;
 }
 
+static aml_obj *new_ref(int kind, aml_node *n, aml_obj *o, uint32_t index, aml_obj **slot);
+
+/* a reference to one of this method's locals or args: it holds the frame */
+static aml_obj *slot_ref(struct ctx *c, aml_obj **slot)
+{
+    aml_obj *r = new_ref(AML_REF_SLOT, 0, 0, 0, slot);
+    if (r && c->f) {
+        r->ref.frame = c->f;
+        c->f->refs++;
+    }
+    return r;
+}
+
 static aml_obj *new_ref(int kind, aml_node *n, aml_obj *o, uint32_t index, aml_obj **slot)
 {
     aml_obj *r = aml_new(AML_REFERENCE);
@@ -1234,6 +1285,8 @@ static aml_obj *new_ref(int kind, aml_node *n, aml_obj *o, uint32_t index, aml_o
     }
     r->ref.kind = (uint8_t)kind;
     r->ref.node = n;
+    if (kind == AML_REF_NODE)
+        node_hold(n);
     r->ref.obj = o;                     /* (owned) */
     r->ref.index = index;
     r->ref.slot = slot;
@@ -1779,6 +1832,7 @@ static aml_obj *package_op(struct ctx *c, int var)
                     if (e->nameref.path)
                         memcpy(e->nameref.path, text, len + 1);
                     e->nameref.scope = c->scope;
+                    node_hold(c->scope);
                 }
             }
         } else
@@ -2085,6 +2139,9 @@ static void method_op(struct ctx *c)
     c->p = end;
 }
 
+static int load_table(const void *table, uint64_t max, aml_node **handle);
+static int load_table_1(const struct acpi_header *h, aml_node **handle);
+
 static aml_obj *load_op(struct ctx *c)
 {
     struct target src, t;
@@ -2095,23 +2152,24 @@ static aml_obj *load_op(struct ctx *c)
         return 0;
     }
     const void *table = 0;
+    uint64_t max = ~0ULL;
     aml_node *n = src.kind == T_NODE ? aml_resolve(src.node) : 0;
     aml_obj *o = n ? n->obj : 0;
     aml_obj *bufv = 0;
     if (o && o->type == AML_REGION && o->region.space == AML_SPACE_MEMORY)
         table = aml_os_map_table(o->region.base);
-    else if (o && o->type == AML_REGION && o->region.space == AML_SPACE_TABLE)
-        table = (const void *)(uintptr_t)o->region.base;
+    else if (o && o->type == AML_REGION && o->region.space == AML_SPACE_TABLE && o->region.base)
+        table = (const void *)(uintptr_t)o->region.base, max = o->region.len;
     else {
         aml_obj *v = target_value(c, &src);
         bufv = v ? to_buffer(v) : 0;
         aml_put(v);
         if (bufv && bufv->buf.len >= sizeof(struct acpi_header))
-            table = bufv->buf.data;
+            table = bufv->buf.data, max = bufv->buf.len;
     }
     target_done(&src);
     aml_node *h = 0;
-    int ok = table && aml_load_table(table, &h) == 0;
+    int ok = table && load_table(table, max, &h) == 0;
     aml_put(bufv);                      /* (the namespace keeps none of its bytes: see below) */
     aml_obj *r = aml_int(ok ? ONES : 0);
     if (!ok)
@@ -2175,7 +2233,7 @@ static aml_obj *ext_op(struct ctx *c)
         else if (r == 0 && t.kind == T_REF)
             ref = aml_get(t.ref);
         else if (r == 0 && (t.kind == T_LOCAL || t.kind == T_ARG) && *t.slot)
-            ref = new_ref(AML_REF_SLOT, 0, 0, 0, t.slot);
+            ref = slot_ref(c, t.slot);
         target_done(&t);
         struct target dst;
         if (parse_target(c, &dst, 0) < 0) {
@@ -2358,10 +2416,26 @@ static aml_obj *call_by_name(struct ctx *c, aml_node *m)
     return r;
 }
 
+/* the interpreter recurses (terms in terms, methods in methods): what it
+   may take of the kernel stack, measured from where evaluation began, not
+   counted in levels (a frame of eval is ~430 bytes: 48 methods deep, or a
+   table's thousand nested Add()s, overflowed the 16 KiB stack; 0032) */
+#define AML_STACK_MAX 8192
+static uintptr_t aml_sp0;
+static int aml_entered;
+
+static int stack_left(void)
+{
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    return aml_sp0 && aml_sp0 > sp && aml_sp0 - sp > AML_STACK_MAX ? 0 : 1;
+}
+
 static aml_obj *eval(struct ctx *c)
 {
     if (c->status != ST_OK)
         return 0;
+    if (!stack_left())
+        return fail(c, "terms nested too deep");
     uint8_t op = next(c);
     if (c->status != ST_OK)
         return 0;
@@ -2452,7 +2526,7 @@ static aml_obj *eval(struct ctx *c)
         else if (t.kind == T_REF)
             o = aml_get(t.ref);
         else if (t.kind == T_LOCAL || t.kind == T_ARG)
-            o = new_ref(AML_REF_SLOT, 0, 0, 0, t.slot);
+            o = slot_ref(c, t.slot);
         else
             o = fail(c, "RefOf of nothing");
         target_done(&t);
@@ -2739,15 +2813,42 @@ static void exec_list(struct ctx *c, const uint8_t *end)
     c->end = saved;
 }
 
+/* the method's end: its locals, args and nodes go (a reference into the
+   frame keeps the frame itself, its slots empty: Uninitialized) */
 static void frame_done(struct frame *f)
 {
-    for (int i = 0; i < 8; i++)
-        aml_put(f->local[i]);
-    for (int i = 0; i < 7; i++)
-        aml_put(f->arg[i]);
+    for (int i = 0; i < 8; i++) {
+        aml_obj *o = f->local[i];
+        f->local[i] = 0;
+        aml_put(o);
+    }
+    for (int i = 0; i < 7; i++) {
+        aml_obj *o = f->arg[i];
+        f->arg[i] = 0;
+        aml_put(o);
+    }
     for (uint32_t i = f->ntemps; i-- > 0;)
         free_node(f->temps[i]);
     aml_os_free(f->temps);
+    f->temps = 0, f->ntemps = 0;
+    f->done = 1;
+}
+
+static void frame_free(void *fp)
+{
+    struct frame *f = fp;
+    for (int i = 0; i < 8; i++)
+        aml_put(f->local[i]);           /* (stored into through a reference after the end) */
+    for (int i = 0; i < 7; i++)
+        aml_put(f->arg[i]);
+    aml_os_free(f);
+}
+
+static void frame_drop(void *fp)
+{
+    struct frame *f = fp;
+    if (f && !--f->refs && f->done)
+        frame_free(f);
 }
 
 static aml_obj *call(struct ctx *c, aml_node *m, aml_obj **args, int nargs)
@@ -2782,14 +2883,15 @@ static aml_obj *call(struct ctx *c, aml_node *m, aml_obj **args, int nargs)
             c->status = ST_ERROR;       /* (the cause is logged already) */
     } else
         r = mc.ret ? mc.ret : aml_int(0);
+    f->refs++;                          /* (the result may hold it too: settled below) */
     frame_done(f);
-    aml_os_free(f);
+    frame_drop(f);
     return r;
 }
 
 /* ============================================================== the API */
 
-int aml_eval(aml_node *node, aml_obj **args, int nargs, aml_obj **out)
+static int aml_eval_1(aml_node *node, aml_obj **args, int nargs, aml_obj **out)
 {
     *out = 0;
     node = aml_resolve(node);
@@ -2807,6 +2909,18 @@ int aml_eval(aml_node *node, aml_obj **args, int nargs, aml_obj **out)
     *out = o->type == AML_FIELD_UNIT ? field_read(o) :
            o->type == AML_BUFFER_FIELD ? bfield_read(o) : aml_get(o);
     return *out ? 0 : -1;
+}
+
+/* (each entry from outside records where the stack stood: the budget's start) */
+int aml_eval(aml_node *node, aml_obj **args, int nargs, aml_obj **out)
+{
+    int outer = !aml_entered++;
+    if (outer)
+        aml_sp0 = (uintptr_t)__builtin_frame_address(0);
+    int r = aml_eval_1(node, args, nargs, out);
+    if (!--aml_entered)
+        aml_sp0 = 0;
+    return r;
 }
 
 int aml_eval_path(aml_node *scope, const char *path, aml_obj **args, int nargs, aml_obj **out)
@@ -2928,13 +3042,34 @@ int aml_init(void)
     return aml_add_native("\\_OSI", 1, osi);
 }
 
+static int load_table(const void *table, uint64_t max, aml_node **handle);
+
 int aml_load_table(const void *table, aml_node **handle)
+{
+    return load_table(table, ~0ULL, handle);
+}
+
+/* max: the bytes there are (a Load from a buffer: its length; the header's
+   own length is the table's word, 0032) */
+static int load_table(const void *table, uint64_t max, aml_node **handle)
 {
     const struct acpi_header *h = table;
     if (aml_init() < 0)
         return -1;
-    if (h->length < sizeof *h)
+    if (h->length < sizeof *h || h->length > max)
         return -1;
+    int outer = !aml_entered++;
+    if (outer)
+        aml_sp0 = (uintptr_t)__builtin_frame_address(0);
+    int r = load_table_1(h, handle);
+    if (!--aml_entered)
+        aml_sp0 = 0;
+    return r;
+}
+
+static int load_table_1(const struct acpi_header *h, aml_node **handle)
+{
+    const void *table = h;
     /* the bytes must stay: methods run from them. A table loaded from a
        buffer is copied. */
     uint8_t *copy = aml_os_alloc(h->length);

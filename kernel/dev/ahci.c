@@ -143,6 +143,18 @@ static void ahci_irq(void)
     }
 }
 
+static int port_start(struct sd *s);
+
+/* after an error or a timeout the port's engine has stopped (or was
+   stopped): started again, or the next command would wait on a dead
+   engine for ever (0032) */
+static void port_recover(struct sd *s)
+{
+    wr(s->port, P_IS, 0xFFFFFFFFu);
+    if (port_start(s) < 0)
+        kprintf("rainyday: ahci: the port did not restart\n");
+}
+
 /* one ATA command in slot 0: count sectors (or bytes, for IDENTIFY) to
    or from the bounce buffer */
 static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write)
@@ -191,18 +203,24 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         if (clock_ns() > until) {
             kprintf("rainyday: ahci: command %#x at %llu: no answer (is %#x tfd %#x)\n", cmd, lba,
                     is, rd(s->port, P_TFD));
-            wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);   /* (stops the slot) */
+            port_recover(s);            /* (stops the slot, starts the engine again) */
             return -EIO;
         }
         if (current && current->state == P_RUNNING && s->irq)
-            sleep_nointr(&s->done_chan);        /* the interrupt wakes us */
+            sleep_nointr_until(&s->done_chan, ticks + 2);   /* the interrupt wakes us; the time limit
+                                                               holds if none comes (a disk's silence: 0032) */
         else
             cpu_relax();
     }
     uint32_t is = rd(s->port, P_IS), tfd = rd(s->port, P_TFD);
     if ((is & IS_ERRORS) || (tfd & TFD_ERR)) {
         kprintf("rainyday: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
+        port_recover(s);                /* (its errors acknowledged: no interrupt storm on INTx) */
         return -EIO;
+    }
+    if (bytes && !write && h->prdbc != bytes) {
+        kprintf("rainyday: ahci: command %#x at %llu: %u of %u bytes\n", cmd, lba, h->prdbc, bytes);
+        return -EIO;                    /* (short: the bounce buffer's old bytes would be passed on) */
     }
     return 0;
 }
@@ -274,6 +292,8 @@ static int identify(struct sd *s)
                  (uint64_t)w[103] << 48;
     if (w[82] & (1u << 5))              /* a write cache */
         s->flush_cmd = (w[83] & (1u << 13)) ? ATA_FLUSH_EXT : ATA_FLUSH;
+    if (s->sectors > 1ULL << 48)        /* (the FIS carries 48 bits: more would wrap onto the start) */
+        s->sectors = 1ULL << 48;
     return s->sectors ? 0 : -1;
 }
 
@@ -315,6 +335,13 @@ static void controller(struct pci_dev *d)
         s->port = p;
         if (port_start(s) < 0 || identify(s) < 0) {
             kprintf("rainyday: ahci port %d: no answer\n", i);
+            /* stopped, and pointed at nothing: its slot is the next disk's, and its interrupts
+               would go unserved (0032) */
+            wr(p, P_IE, 0);
+            wr(p, P_CMD, rd(p, P_CMD) & ~(CMD_ST | CMD_FRE));
+            wait_reg(p, P_CMD, CMD_CR | CMD_FR, 0, 500);
+            wr(p, P_CLB, 0), wr(p, P_CLBU, 0), wr(p, P_FB, 0), wr(p, P_FBU, 0);
+            wr(p, P_IS, 0xFFFFFFFFu);
             continue;
         }
         char name[8];

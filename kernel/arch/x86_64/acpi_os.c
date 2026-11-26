@@ -41,8 +41,10 @@ static struct { uint64_t page; uint8_t *va; } maps[NMAPS];
 
 static volatile uint8_t *mem_at(uint64_t addr, int bytes)
 {
-    if (addr + (uint64_t)bytes <= DIRECT_MAP_SIZE)
-        return P2V(addr);
+    if (addr <= DIRECT_MAP_SIZE && (uint64_t)bytes <= DIRECT_MAP_SIZE - addr)
+        return P2V(addr);               /* (no wrap near 2^64: 0032) */
+    if (addr + (uint64_t)bytes < addr)
+        return 0;
     uint64_t page = addr & ~(uint64_t)(PAGE_SIZE - 1);
     if ((addr + (uint64_t)bytes - 1) / PAGE_SIZE != addr / PAGE_SIZE)
         return 0;

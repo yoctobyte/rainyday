@@ -636,20 +636,35 @@ static void drm_paths(uint32_t minor, const char *slot, char *dir, char *name, s
    (change with HOTPLUG=1). */
 static uint64_t uevent_seq;
 
+/* one "KEY=value" (a NUL after it) at *k, if it fits: *k past the end if
+   not (the message then not sent: never a size that wraps, 0032) */
+static void uev_add(char *b, size_t size, int *k, const char *fmt, const char *s, unsigned long long n)
+{
+    if (*k < 0 || (size_t)*k >= size) {
+        *k = (int)size + 1;
+        return;
+    }
+    int w = s ? ksnprintf(b + *k, size - (size_t)*k, fmt, s, n) : ksnprintf(b + *k, size - (size_t)*k, fmt, n);
+    *k += w + 1;
+}
+
 static void drm_uevent(const char *action, uint32_t minor, const char *dir, int hotplug)
 {
     char b[512];
-    int k = ksnprintf(b, sizeof b, "%s@/%s", action, dir) + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "ACTION=%s", action) + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "DEVPATH=/%s", dir) + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "SUBSYSTEM=drm") + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "MAJOR=226") + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "MINOR=%u", minor) + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "DEVNAME=dri/%s%u", minor >= 128 ? "renderD" : "card", minor) + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "DEVTYPE=drm_minor") + 1;
+    int k = 0;
+    char head[160];
+    ksnprintf(head, sizeof head, "%s@/%s", action, dir);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", dir, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=drm", 0, 0);
+    uev_add(b, sizeof b, &k, "MAJOR=226", 0, 0);
+    uev_add(b, sizeof b, &k, "MINOR=%llu", 0, minor);
+    uev_add(b, sizeof b, &k, minor >= 128 ? "DEVNAME=dri/renderD%llu" : "DEVNAME=dri/card%llu", 0, minor);
+    uev_add(b, sizeof b, &k, "DEVTYPE=drm_minor", 0, 0);
     if (hotplug)
-        k += ksnprintf(b + k, sizeof b - (size_t)k, "HOTPLUG=1") + 1;
-    k += ksnprintf(b + k, sizeof b - (size_t)k, "SEQNUM=%llu", (unsigned long long)++uevent_seq) + 1;
+        uev_add(b, sizeof b, &k, "HOTPLUG=1", 0, 0);
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
         nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
 }

@@ -125,7 +125,7 @@ static int relocate(uint32_t base, const Elf32_Phdr *ph, int nph, const Elf32_Ph
         return 0;
     uint32_t rela = 0, relasz = 0, relaent = sizeof(Elf32_Rela);
     for (const int32_t *d = (const int32_t *)(unsigned long)(base + dyn->p_vaddr);
-         (const char *)d < (const char *)(unsigned long)(base + dyn->p_vaddr + dyn->p_filesz) && d[0] != DT_NULL;
+         (const char *)(d + 2) <= (const char *)(unsigned long)(base + dyn->p_vaddr + dyn->p_filesz) && d[0] != DT_NULL;
          d += 2) {
         if (d[0] == DT_RELA)
             rela = (uint32_t)d[1];
@@ -136,11 +136,11 @@ static int relocate(uint32_t base, const Elf32_Phdr *ph, int nph, const Elf32_Ph
     }
     if (!relasz)
         return 0;
-    if (relaent != sizeof(Elf32_Rela) || rela < lo || rela + relasz > hi)
-        return -ENOEXEC;
+    if (relaent != sizeof(Elf32_Rela) || rela < lo || rela > hi || relasz > hi - rela)
+        return -ENOEXEC;                /* (no 32-bit wrap: 0032) */
     const Elf32_Rela *r = (const Elf32_Rela *)(unsigned long)(base + rela);
     for (uint32_t i = 0; i < relasz / sizeof *r; i++) {
-        if ((r[i].r_info & 0xFF) != R_RELATIVE || r[i].r_offset < lo || r[i].r_offset + 4 > hi ||
+        if ((r[i].r_info & 0xFF) != R_RELATIVE || r[i].r_offset < lo || hi < 4 || r[i].r_offset > hi - 4 ||
             (r[i].r_offset & 3))
             return -ENOEXEC;
         uint32_t *w = (uint32_t *)(unsigned long)(base + r[i].r_offset);

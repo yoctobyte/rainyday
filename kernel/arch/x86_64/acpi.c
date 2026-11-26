@@ -59,9 +59,13 @@ static void read_madt(const struct sdt *t)
     acpi.lapic_phys = *(const uint32_t *)(p + 36);
     for (uint32_t off = 44; off + 2 <= t->length;) {
         uint8_t type = p[off], len = p[off + 1];
-        if (len < 2)
+        if (len < 2 || off + len > t->length)
             break;
         const uint8_t *e = p + off;
+        /* each entry as long as its type's fields (the table's word: 0032) */
+        static const uint8_t need[16] = { [0] = 8, [1] = 12, [2] = 10, [5] = 12, [9] = 16 };
+        if (type < 16 && len < need[type])
+            type = 0xFF;
         switch (type) {
         case 0:                         /* a processor's local APIC */
             if ((*(const uint32_t *)(e + 4) & 1) && acpi.ncpu < MAXCPU)
@@ -101,7 +105,7 @@ static void find_s5(const struct sdt *dsdt)
 {
     const uint8_t *p = (const uint8_t *)dsdt + sizeof *dsdt;
     const uint8_t *end = (const uint8_t *)dsdt + dsdt->length;
-    for (; p + 8 < end; p++) {
+    for (; p + 16 < end; p++) {        /* (what is read below stays in the table: 0032) */
         if (memcmp(p, "_S5_", 4) != 0 || !(p[-1] == 0x08 || (p[-2] == 0x08 && p[-1] == '\\')))
             continue;
         const uint8_t *q = p + 4;
@@ -352,8 +356,8 @@ int acpi_init(void)
     int x = rsdp[15] >= 2 && *(const uint64_t *)(rsdp + 24);
     uint64_t root = x ? *(const uint64_t *)(rsdp + 24) : *(const uint32_t *)(rsdp + 16);
     const struct sdt *r = P2V(root);
-    if (!sum_ok(r, r->length))
-        return -1;
+    if (r->length < sizeof *r || !sum_ok(r, r->length))
+        return -1;                      /* (a length under the header's: the count would wrap, 0032) */
     uint32_t n = (r->length - sizeof *r) / (x ? 8 : 4);
     const uint8_t *entries = (const uint8_t *)r + sizeof *r;
     for (uint32_t i = 0; i < n; i++) {

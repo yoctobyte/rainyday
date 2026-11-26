@@ -79,6 +79,7 @@ struct aml_obj {
             aml_obj *obj;                                       /* PKG, BUF: the package or buffer */
             uint32_t index;
             aml_obj **slot;                                     /* SLOT: a local or argument */
+            void *frame;                                        /* SLOT: its method's frame (held) */
         } ref;
         struct { char *path; aml_node *scope; } nameref;
         struct { uint8_t sync; uint32_t depth; } mutex;
@@ -96,6 +97,8 @@ struct aml_node {
     aml_obj *obj;                       /* 0: a scope (\_SB, \_GPE, ...) */
     aml_node *alias;                    /* an Alias: the node it names */
     uint8_t temp;                       /* made by a running method (gone when it returns) */
+    uint8_t dead;                       /* gone from the namespace, kept while referenced */
+    uint32_t refs;                      /* references (RefOf, a package's names) to it */
 };
 
 /* ---- objects ---- */

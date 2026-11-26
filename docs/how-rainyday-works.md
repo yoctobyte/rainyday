@@ -181,9 +181,13 @@ both sides. Anonymous `MAP_SHARED` memory and SysV shared memory are
 backed by an anonymous RAM file, so they are just shared file mappings.
 Programs (PIE included) and the dynamic linker are placed with ASLR.
 
-The split into MMU and no-MMU units (ticket 0005 (`docs/tickets/open/`)) is half done:
-everything a no-MMU unit would have to provide is now the list of
-`uvm_*` calls; `mm/nommu.c` comes with the first no-MMU port.
+Memory management is two units with one interface (the `uvm_*` calls,
+ticket 0005): `mm/uvm.c` with paging (the PC profiles), `mm/nommu.c`
+without (the ESP32-S3: flat memory, no fork, `vfork` and `CLONE_VM`
+share memory, every address a bus address). The no-MMU build checks user
+pointers against the process's own regions, but the S3 port sets up no
+hardware memory protection: a process can store into kernel memory
+directly. Isolation there is not a promise.
 
 ## 5. Processes, the scheduler and the big lock
 
@@ -562,9 +566,9 @@ Honest notes for whoever reads further:
 - **A system call runs with interrupts off** (under the big lock): a long
   one delays them; the loops that can run long do the timer's work, yield
   and stop at a signal themselves.
-- **`vfork` is a full fork** (correct, slower); the exit signal of `clone`
-  is always SIGCHLD.
+- **`vfork` is a full fork** with an MMU (correct, slower); the exit
+  signal of `clone` is always SIGCHLD.
 - **No cgroups, no user or network namespaces, no io_uring, no eBPF.**
-- **Only x86-64 boots.** The portable code compiles for the ESP32-S3, but
-  the port itself (arch code, the no-MMU memory unit, smaller tables) is
-  not started; see ticket 0004 (`docs/tickets/open/`).
+- **The ESP32-S3 port is young** (ticket 0014): it boots with the no-MMU
+  unit and no memory protection between processes and the kernel; x86-64
+  is where Rainyday is used.

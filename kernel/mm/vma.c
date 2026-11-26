@@ -537,6 +537,9 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
     hi = PAGE_ROUND_UP(hi);
     struct vma *v;                      /* (the empty heap meets nothing: it stays) */
     while ((v = lowest_overlap(p, lo, hi))) {
+        /* what is freed: the part this region had of the range, nothing more (without an
+           MMU, freeing "what no region covers" freed the kernel's and others' memory: 0032) */
+        uint64_t a = v->start > lo ? v->start : lo, b = v->end < hi ? v->end : hi;
         if (v->start < lo && v->end > hi) {         /* split in two */
             struct vma *tail = map_full(p) ? 0 : vma_clone(v);   /* (the only region touched: nothing done yet) */
             if (!tail)
@@ -561,9 +564,9 @@ int uvm_remove(struct proc *p, uint64_t lo, uint64_t hi)
             unlink_vma(p, v);
             vma_free(v);
         }
+        uvm_discard(p, a, b);
     }
     verify(p->mm, "uvm_remove");
-    uvm_discard(p, lo, hi);
     return 0;
 }
 
