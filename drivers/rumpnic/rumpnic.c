@@ -526,6 +526,8 @@ int main(int argc, char **argv)
     vfiodev_bus_master(gate, 1);        /* (the driver resets the card as it attaches) */
     if (!getenv("RUMP_MEMLIMIT"))
         setenv("RUMP_MEMLIMIT", "40m", 1);   /* (within the gate's DMA memory) */
+    if (verbose && !getenv("RUMP_VERBOSE"))
+        setenv("RUMP_VERBOSE", "1", 1);  /* (-v: the rump kernel's autoconf messages too) */
     if (!getenv("RUMP_NCPU"))
         setenv("RUMP_NCPU", "1", 1);
     int e = rump_init();

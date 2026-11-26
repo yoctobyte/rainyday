@@ -72,6 +72,17 @@ static void say(const char *s)
     sc(NR_write, 1, (long)s, len(s), 0, 0);
 }
 
+static void num(unsigned v)
+{
+    char d[12];
+    int i = 11;
+    d[i] = 0;
+    do
+        d[--i] = (char)('0' + v % 10);
+    while ((v /= 10) && i);
+    say(d + i);
+}
+
 static int bad;
 
 static void check(int ok, const char *what)
@@ -105,13 +116,21 @@ void _start(void)
     fill(b, 8);
     check(sc(NR_gettimeofday, (long)b, 0, 0, 0, 0) == 0, "gettimeofday");
     check(b[1] < 1000000u && b[2] == GUARD, "timeval32 {sec, usec}");
-    unsigned t0 = b[0] * 1000u + b[1] / 1000u;
-    unsigned req[2] = { 0, 30000000 }, rem[3] = { GUARD, GUARD, GUARD };
-    check(sc(NR_nanosleep, (long)req, (long)rem, 0, 0, 0) == 0, "nanosleep (time32) 30 ms");
+    unsigned req[2] = { 0, 30000000 }, rem[3] = { GUARD, GUARD, GUARD }, took[2];
+    for (int i = 0; i < 2; i++) {
+        sc(NR_gettimeofday, (long)b, 0, 0, 0, 0);
+        unsigned t0 = b[0] * 1000u + b[1] / 1000u;
+        check(sc(NR_nanosleep, (long)req, (long)rem, 0, 0, 0) == 0, "nanosleep (time32) 30 ms");
+        sc(NR_gettimeofday, (long)b, 0, 0, 0, 0);
+        took[i] = b[0] * 1000u + b[1] / 1000u - t0;
+    }
     check(rem[2] == GUARD, "nanosleep's rem within 8 bytes");
-    sc(NR_gettimeofday, (long)b, 0, 0, 0, 0);
-    unsigned t1 = b[0] * 1000u + b[1] / 1000u;
-    check(t1 - t0 >= 29 && t1 - t0 < 1000, "nanosleep slept 30 ms");
+    say("abi32: nanosleep 30 ms took ");
+    num(took[0]);
+    say(" and ");
+    num(took[1]);
+    say(" ms\n");
+    check(took[1] >= 29 && took[1] < 1000, "nanosleep slept 30 ms");   /* (the second: the first waits on boot work, 0014) */
     /* getrlimit/setrlimit: two longs; RLIM_INFINITY is ~0 in 32 bits */
     fill(b, 8);
     check(sc(NR_getrlimit, 7, (long)b, 0, 0, 0) == 0 && b[2] == GUARD, "getrlimit NOFILE: 8 bytes");

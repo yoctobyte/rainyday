@@ -272,3 +272,4 @@ MMU (malloc), the Xtensa signal frame, and a pxx-built program.
 ## Log
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
+- 2026-11-26: time32 calls, rlimit/tms and loff_t pairs (3d1593f): abi32 passes on both S3 kernels (gcc and pxx) in QEMU. Found: a program's first sleep after boot wakes late, 581 ms for 30 (gcc kernel), 1056 ms (pxx): it scales with the kernel's code speed, so CPU work the kernel does when init first blocks (a kernel thread not yielding?); the second sleep is 40 ms. To look into.
