@@ -209,6 +209,7 @@ static void make_dev(void)
         { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
         { "rtc0",    S_IFCHR | 0600, DEV_RTC },
         { "loop-control", S_IFCHR | 0660, DEV_LOOP_CONTROL },
+        { "fuse",    S_IFCHR | 0666, DEV_FUSE },
     };
     struct inode *ip, *dev = mount_devroot();
     for (unsigned i = 0; i < sizeof nodes / sizeof nodes[0]; i++)

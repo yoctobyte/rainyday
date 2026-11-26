@@ -13,6 +13,7 @@
    several; ".." from a mount's root goes to its mount point first. */
 #include <stdint.h>
 #include "../fs.h"
+#include "../fuse.h"
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
@@ -57,7 +58,7 @@ struct inode *ext2_root(struct ext2_fs *fs);
 int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
-enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS };
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE };
 
 static const struct {
     const char *name;
@@ -69,6 +70,7 @@ static const struct {
     { "devpts", K_DEVPTS, 0x1CD1 }, { "tmpfs", K_TMPFS, 0x01021994 },
     { "ramfs", K_TMPFS, 0x858458F6 }, { "sysfs", K_SYSFS, 0x62656572 },
     { "mqueue", K_MQUEUE, 0x19800202 }, { "rootfs", K_ROOTFS, 0x01021994 },
+    { "fuse", K_FUSE, 0x65735546 }, { "fuseblk", K_FUSE, 0x65735546 },
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
@@ -150,6 +152,11 @@ static int type_of(const char *name)
     for (unsigned i = 0; i < NTYPES; i++)
         if (strcmp(types[i].name, name) == 0)
             return (int)i;
+    /* "fuse.fuse2fs", "fuseblk.ntfs": the server's own name after the dot */
+    if (strncmp(name, "fuseblk.", 8) == 0)
+        return type_of("fuseblk");
+    if (strncmp(name, "fuse.", 5) == 0)
+        return type_of("fuse");
     return -1;
 }
 
@@ -269,6 +276,20 @@ int mount_uses(struct blkdev *d)
         if (ext2_of(m) && ext2_bdev(ext2_of(m)) == d)
             return 1;
     return 0;
+}
+
+/* a served filesystem's last mount gone: its server is told (and its requests end) */
+static void fuse_last(struct mount *m)
+{
+    if (types[m->type].kind != K_FUSE)
+        return;
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c != m && types[c->type].kind == K_FUSE && c->root->sb == m->root->sb)
+            return;
+    struct inode *ip = m->root;
+    while (ip->parent && ip->parent != ip && ip->parent->sb == ip->sb)
+        ip = ip->parent;                /* (a bind mount of a directory in it: its connection is the same) */
+    fuse_umount(ip);
 }
 
 /* the disk instance's last mount gone: it is unmounted */
@@ -673,6 +694,8 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
         *fresh = e;
         return 0;
     }
+    case K_FUSE:
+        return opts ? fuse_mount(opts, root) : -EINVAL;
     case K_TMPFS:
         if (!(*root = fs_instance()))
             return -ENOMEM;
@@ -753,6 +776,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
     if (!attach(where, root, t, (const char *)src, f | (ro ? MNT_RDONLY : 0), &r)) {
         if (fresh)
             ext2_umount(fresh, 1);
+        if (types[t].kind == K_FUSE)
+            fuse_umount(root);
         return r;
     }
     return 0;
@@ -776,6 +801,7 @@ long sys_umount(unsigned long target, int flags)
         return -EBUSY;
     if ((r = ext2_last(m, force)) < 0)  /* the filesystem's last mount: it goes */
         return r;
+    fuse_last(m);
     struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
     if (flags & MNT_DETACH)
         detach_tree(m);
@@ -976,6 +1002,16 @@ int mount_statfs(struct path p, void *out)
         st->f_bsize = st->f_frsize = (int64_t)bsize;
         st->f_blocks = blocks;
         st->f_bfree = st->f_bavail = bfree;
+        st->f_files = files;
+        st->f_ffree = ffree;
+    } else if (types[m->type].kind == K_FUSE) {
+        uint64_t bsize, blocks, bfree, bavail, files, ffree;
+        if (fuse_statfs(m->root, &bsize, &blocks, &bfree, &bavail, &files, &ffree) < 0)
+            return 0;
+        st->f_bsize = st->f_frsize = (int64_t)bsize;
+        st->f_blocks = blocks;
+        st->f_bfree = bfree;
+        st->f_bavail = bavail;
         st->f_files = files;
         st->f_ffree = ffree;
     } else {

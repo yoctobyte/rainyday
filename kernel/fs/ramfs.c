@@ -41,6 +41,12 @@ struct inode *fs_anon_file(uint32_t perm, const char *name)
     return ip;
 }
 
+/* an st_dev of its own, for a filesystem not on a disk (fs/fuse.c) */
+uint32_t fs_new_dev(void)
+{
+    return next_dev++;
+}
+
 /* a new, empty RAM filesystem: its root directory, mounted nowhere yet */
 struct inode *fs_instance(void)
 {

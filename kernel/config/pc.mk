@@ -16,6 +16,7 @@ CONFIG_DRI      := y    # /dev/dri served by a process (a GPU driver in user spa
 CONFIG_AML      := y    # the ACPI namespace (AML): PCI interrupt routing, the power button, sleep states
 CONFIG_IOMMU    := y    # Intel VT-d: gated devices confined to their owner's memory
 CONFIG_MMU      := y    # paging: protected processes, fork with copy-on-write, mmap (off: no MMU, ESP32)
+CONFIG_FUSE     := y    # filesystems served by a process: /dev/fuse (fuse2fs, ntfs-3g; fs/fuse.c)
 CONFIG_SYSFS    := y    # /sys (off: a sysfs mount is empty; it costs a microcontroller ~80 KB)
 CONFIG_PTRACE   := y    # ptrace(2): debuggers, strace
 CONFIG_INVARIANTS := y  # invariants=N: the core's invariants checked as it runs (mm/invariants.c; needs MMU)

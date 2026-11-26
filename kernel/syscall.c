@@ -12,6 +12,7 @@
 #include "cred.h"
 #include "mm.h"
 #include "fs.h"
+#include "fuse.h"
 #include "errno.h"
 #include "kmalloc.h"
 #include "uaccess.h"
@@ -375,6 +376,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
     case FILE_MOUSEDEV: return mousedev_read(f, (void *)buf, n);
     case FILE_UINPUT:  return uinput_read(f, (void *)buf, n);
+    case FILE_FUSE:    return fuse_dev_read(f, (void *)buf, n);
     case FILE_DRI:     return dri_read(f, (void *)buf, n);
     case FILE_DRIHOST: return drihost_read(f, (void *)buf, n);
     case FILE_TUN:     return tun_read(f, (void *)buf, n);
@@ -420,6 +422,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
     case FILE_MOUSEDEV: return mousedev_write(f, (const void *)buf, n);
     case FILE_UINPUT:  return uinput_write(f, (const void *)buf, n);
+    case FILE_FUSE:    return fuse_dev_write(f, (const void *)buf, n);
     case FILE_DRI:     return -EINVAL;
     case FILE_DRIHOST: return drihost_write(f, (const void *)buf, n);
     case FILE_TUN:     return tun_write(f, (const void *)buf, n);
@@ -526,7 +529,9 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
     }
     return done;
 #else
-    uint64_t room = total < RW_BOUNCE ? total : RW_BOUNCE;
+    /* (/dev/fuse moves one message a call, however big: in one piece) */
+    uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : RW_BOUNCE;
+    uint64_t room = total < most ? total : most;
     char *k = kmalloc(room ? room : 1);
     if (!k)
         return -ENOMEM;
@@ -2813,6 +2818,7 @@ int file_poll(struct file *f)
     case FILE_EVDEV:   return evdev_poll(f);
     case FILE_MOUSEDEV: return mousedev_poll(f);
     case FILE_UINPUT:  return uinput_poll(f);
+    case FILE_FUSE:    return fuse_dev_poll(f);
     case FILE_DRI:     return dri_poll(f);
     case FILE_DRIHOST: return drihost_poll(f);
     case FILE_FENCE:

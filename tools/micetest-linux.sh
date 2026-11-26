@@ -15,7 +15,7 @@ unit=${UNIT:-micetest}
 gcc -O2 -Wall -static -o "$work/micetest" "$here/../user/$unit.c" || exit 1
 extra=()
 mkdir -p "$work/mod"
-for m in drivers/input/misc/uinput drivers/input/evdev drivers/input/mousedev; do
+for m in drivers/input/misc/uinput drivers/input/evdev drivers/input/mousedev fs/fuse/fuse; do
   f=$(ls "$mods/kernel/$m".ko* 2>/dev/null | head -1)
   [[ -n $f ]] || continue               # (built in)
   case $f in *.gz) gzip -dc "$f" ;; *.zst) zstd -dcq "$f" ;; *.xz) xz -dc "$f" ;; *) cat "$f" ;; esac > "$work/mod/${m##*/}.ko"
@@ -29,7 +29,7 @@ mount -t devtmpfs dev /dev
 exec </dev/console >/dev/console 2>&1
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-for m in uinput evdev mousedev; do [ -e /mod/$m.ko ] && insmod /mod/$m.ko; done
+for m in uinput evdev mousedev fuse; do [ -e /mod/$m.ko ] && insmod /mod/$m.ko; done
 echo "micetest: Linux $(uname -r): $(ls /dev/uinput /dev/input 2>&1 | tr "\n" " ")"
 /bin/micetest
 echo MICE-DONE

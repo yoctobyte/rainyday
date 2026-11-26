@@ -1,5 +1,6 @@
 /* Rainyday: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
+#include "../fuse.h"
 #include "../proc.h"
 #include "../tty.h"
 #include "../errno.h"
@@ -160,6 +161,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_FUSE: {
+        struct file *f;
+        if ((*err = fuse_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     case DEV_UINPUT: {
         struct file *f;
         if ((*err = uinput_open(&f, flags)) < 0)
@@ -304,6 +312,8 @@ void file_put(struct file *f)
         mousedev_close(f);
     if (f->kind == FILE_UINPUT)
         uinput_close(f);
+    if (f->kind == FILE_FUSE)
+        fuse_dev_close(f);
     if (f->kind == FILE_TUN)
         tun_close(f);
     if (f->kind == FILE_DRI)

@@ -151,6 +151,7 @@ struct dentry {
 #define FILE_DRIHOST 29            /* /dev/dri-host: the process serving one */
 #define FILE_FENCE   30            /* a sync_file (dev/dribuf.c) */
 #define FILE_DMABUF  31            /* a dma-buf (dev/dribuf.c) */
+#define FILE_FUSE    32            /* /dev/fuse: a filesystem's server (fs/fuse.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -200,6 +201,7 @@ struct file {
 #define DEV_PSAUX   DEV(10, 1)
 #define DEV_TUN     DEV(10, 200)
 #define DEV_VFIO    DEV(10, 196)
+#define DEV_FUSE    DEV(10, 229)
 #define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */

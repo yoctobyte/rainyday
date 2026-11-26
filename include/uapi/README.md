@@ -2,7 +2,8 @@
 
 Headers a program compiles against to talk to Rainyday's kernel: `linux/vfio.h`
 (the device gate), `linux/uinput.h`, `linux/seccomp.h`, `linux/audit.h`
-(seccomp's architecture tags). The drivers (`drivers/`) and the kernel
+(seccomp's architecture tags), `linux/fuse.h` (filesystems served by a process,
+`kernel/fs/fuse.c`). The drivers (`drivers/`) and the kernel
 (`kernel/dev/vfio.c`, `kernel/seccomp.c`) both include them, so the two
 cannot disagree.
 

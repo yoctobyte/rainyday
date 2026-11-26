@@ -1763,6 +1763,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
     if (old) {                          /* the old image's robust futexes and joiners, as at exit */
         struct mm *nm = p->mm;
         p->mm = old;
+        uvm_switch(old);                /* (its memory, not the new image's the loader left loaded) */
         robust_exit(p);
         int32_t zero = 0;
         if (p->clear_child_tid && old->refs > 1 && put_user(zero, p->clear_child_tid) == 0)
