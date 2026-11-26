@@ -207,7 +207,8 @@ address by DHCP, pings the gateway and fetches 300 KB from the host
 through it. It passes with wm on e1000, e1000e and igb, with pcn on
 pcnet, with re on QEMU's rtl8139 (an 8139C+, which NetBSD's re drives,
 as it does the 8168/8111 on most boards), with vioif on virtio-net
-(`NIC=virtio`), and with wm under the IOMMU (the driver confined to its own
+1.0 (`NIC=virtio`: `disable-legacy=on`; legacy virtio's BAR0 is I/O
+space, which rump's PCI layer does not map), and with wm under the IOMMU (the driver confined to its own
 memory), as root or as a plain user under seccomp (`-u 150`). It is in
 regress when drivers/build/rumpnic was built.
 

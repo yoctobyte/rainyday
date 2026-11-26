@@ -12,7 +12,7 @@ summary: Several network interfaces, TUN/TAP, and NetBSD's NIC drivers as proces
 
 # 0013 Network drivers: several interfaces, TUN/TAP, NetBSD's drivers through rump
 
-State: open (2026-11-15). Steps 1 and 2 done; step 3 works with gcc.
+State: done (2026-11-26).
 
 Real machines mostly have NICs the kernel does not drive (Realtek
 8111/8168 on most consumer boards, Intel I225/I226 on newer ones), and
@@ -129,3 +129,4 @@ Qualcomm ath10k/11k, MediaTek mt76.
 - 2026-11-20: step 3: the rump kernel built by pxx (0050 done).
 - 2026-11-21: rumpnic all by pxx (the pxx session, 2026-11-21, scratch): the 471 rump objects, librumpuser's 12 files and rumpnic.c/vfiodev.c/confine.c all compile with pxx; pxx --link's link_set sections and -fcommon symbols fixed in 87caca74ef (not yet pushed). Left: ELF TLS (lwproc.o's __thread curlwp, GOTTPOFF): pxx --link has no PT_TLS and its threads set up no fs TLS, a pxx runtime decision (their backlog-decide/feature-a-pxx-link-has-no-elf-tls). Until then rumpnic is linked by gcc, its rump kernel compiled by pxx (tools/rump-pxx-build.sh).
 - 2026-11-21: First real card, 2026-11-21: fordprefect's RTL8168 (10ec:8168 rev 0c) by NetBSD's re in rumpnic (gcc kernel, no IOMMU): link, DHCP, the job fetched and its report posted. Its MAC is the TAP's random one, so the box gets another lease each boot: rumpnic should give the TAP the card's MAC.
+- 2026-11-26: open -> done. done-when met: wm (e1000, igb; IOMMU), pcn (pcnet; IOMMU, gated after boot), re (rtl8139) and now vioif (virtio-net 1.0) each drive QEMU's card as a process, as uid 150 under seccomp, through Rainyday's stack (DHCP, ping, a 300 KB fetch); rumpnic by gcc and all by pxx; in regress. The TAP takes the card's MAC (one DHCP lease on a real box; rumpnictest checks it). rumpnic -v shows the rump kernel's autoconf messages.
