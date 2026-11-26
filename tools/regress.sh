@@ -3,7 +3,7 @@
 # the quick check is one build and tools/units.sh). Builds the kernels,
 # then boots each test on each, one VM at a time, niced. About 40 boots.
 #   PXX_ALLOW_FULL_SUITE=1 tools/regress.sh [SECTION...]
-# SECTION: uapi units suites disks alpine blk devices virtio1 vmms nvme profiles
+# SECTION: uapi model units suites disks alpine blk devices virtio1 vmms nvme profiles
 #          usb acpi (default: all, in that order)
 # KS="gcc pxx"   the kernels (kernel/build/K); PXX=... the pxx compiler
 #                (default ~/pxx-gbx/compiler/pascal26)
@@ -68,6 +68,12 @@ build() {
 s_uapi() {
   PXX="$PXX" tools/uapicheck.sh > "$work/h.log" 2>&1
   check "include/uapi equal to Linux's ABI (gcc and pxx)" "$work/h.log" '^uapicheck: ok'
+}
+# the device gate's model (docs/assurance/gate-model.py, ticket 0053): every
+# state of the code's rules ok, and each bug planted in them found
+s_model() {
+  { python3 -I docs/assurance/gate-model.py && python3 -I docs/assurance/gate-model.py --plant && echo "model: ok"; } > "$work/m.log" 2>&1
+  check "the device gate's model: the rules hold, each planted bug found" "$work/m.log" '^model: ok'
 }
 s_units() {
   for k in $KS; do
@@ -320,7 +326,7 @@ s_usb() {
 
 [[ ${PXX_ALLOW_FULL_SUITE:-} == 1 ]] || { echo "regress: the full suite; PXX_ALLOW_FULL_SUITE=1 to run it"; exit 2; }
 sections=("$@")
-[[ ${#sections[@]} -gt 0 ]] || sections=(uapi units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
+[[ ${#sections[@]} -gt 0 ]] || sections=(uapi model units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
 build
 for s in "${sections[@]}"; do echo "== $s"; "s_$s"; done
 echo "regress: $pass ok, $fail failed"

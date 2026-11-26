@@ -27,22 +27,34 @@ The promise (docs/userland-drivers.md), checked in every state reached:
   holds reaches nothing.
 A trusted driver's device may reach anything.
 
-  gate-model.py            the code as it is, every mode
-  gate-model.py --fixed    with ticket 0033's fix
-  gate-model.py --plant    each bug planted in the fixed code must be found
+Two worlds: the one above (A untrusted with D0, R trusted with D1), and
+one device D0 whose node two untrusted users may open, A and U (a group
+handed to a driver user that several processes share): there the group
+opening once and the device never in two drivers' hands are what is
+checked. A driver may also map its device's BAR (its registers: through
+them it drives the device as well as through the descriptor); a process
+that maps a device it does not hold breaks the promise.
+
+  gate-model.py            the code as it is now, every mode, both worlds
+  gate-model.py --old      as it was when the model was made (before 0033,
+                           and before 0053's: mappings, the group's reopening)
+  gate-model.py --plant    each bug planted in the code as it is must be found
 """
 import sys
 from collections import deque
+from operator import itemgetter
 
-PROCS = ("A", "R")
-TRUSTED = {"A": False, "R": True}
-NODE = {"D0": "A", "D1": "R"}            # whose user may open the group (its node chowned)
-DEVS = ("D0", "D1")
-CONTS = {"A": ("A1", "A2"), "R": ("R1",)}     # (R, trusted, matters only as a bystander)
-ALLCONTS = CONTS["A"] + CONTS["R"]
-FRAMES = ("fA", "fR", "fK")
+TRUSTED = {"A": False, "R": True, "U": False}
 POOL = ("v1", "v2")
 VECS = ("K",) + POOL
+WORLDS = {
+    # A untrusted with D0, R trusted with D1 (R matters only as a bystander)
+    "two drivers": dict(procs=("A", "R"), node={"D0": ("A",), "D1": ("R",)}, devs=("D0", "D1"),
+                        conts={"A": ("A1", "A2"), "R": ("R1",)}),
+    # one device, two untrusted users who may open its node
+    "a shared node": dict(procs=("A", "U"), node={"D0": ("A", "U")}, devs=("D0",),
+                          conts={"A": ("A1",), "U": ("U1",)}),
+}
 
 
 class World:
@@ -50,63 +62,88 @@ class World:
     I/O APIC is named in the DMAR, so its entries check their source).
     code: the gate's rules, as the C has them, fixed, or with a bug planted."""
 
-    def __init__(self, mmu, ir, sid_known, code):
+    def __init__(self, mmu, ir, sid_known, code, world="two drivers"):
         self.mmu, self.ir, self.sid_known, self.code = mmu, ir, sid_known, code
+        w = WORLDS[world]
+        self.PROCS, self.NODE, self.DEVS, self.CONTS = w["procs"], w["node"], w["devs"], w["conts"]
+        self.ALLCONTS = tuple(c for p in self.PROCS for c in self.CONTS[p])
+        self.FRAMES = tuple("f" + p for p in self.PROCS) + ("fK",)
         if ir and not sid_known and code.get("ir_needs_sids"):
             self.ir = False              # (vtd.c: remapping is not turned on at all)
         self.rogue = mmu                 # (devices ignore bus mastering)
 
     def initial(self):
         s = {}
-        for d in DEVS:
+        for d in self.DEVS:
             s["group", d] = None         # the process with the group open
-            s["dev", d] = None           # ... with the device open
+            s["dev", d] = None           # ... holding the device (its descriptor, or a mapping of it)
+            s["fd", d] = False           # the device's descriptor open
+            s["map", d] = None           # the process mapping its BAR (its registers)
             s["cont", d] = None          # its container (the gate holds a reference)
             s["attached", d] = None      # the IOMMU's context: which container's domain
             s["bm", d] = False           # bus mastering
-        for c in ALLCONTS:
+        for c in self.ALLCONTS:
             s["c", c] = "unmade"         # unmade, open (an fd holds it), held (gates only), gone
             s["ctype", c] = False        # VFIO_SET_IOMMU done
             s["dom", c] = False          # its domain exists
             s["iova", c] = None          # the frame mapped at its one IOVA
-        for p in PROCS:
+        for p in self.PROCS:
             s["alive", p] = True
-        for f, o in (("fA", "A"), ("fR", "R"), ("fK", "kernel")):
+        for f in self.FRAMES:
+            o = "kernel" if f == "fK" else f[1:]
             s["owner", f] = o
             s["pte", f] = o != "kernel"  # in its owner's page tables
         s["irte", "K"] = ("kernel", "ioapic" if self.sid_known else None)
         for v in POOL:
             s["irte", v] = None          # (target, source): target ("slot", device, process)
-        return frozenset(s.items())
+        self.KEYS = tuple(s)
+        self.get = itemgetter(*self.KEYS)
+        self.v1, self.v2 = self.KEYS.index(("irte", POOL[0])), self.KEYS.index(("irte", POOL[1]))
+        return self.freeze(s)
+
+    def freeze(self, s):
+        # the pool's vectors are alike (any free one is handed out): a state
+        # and its copy with them swapped are one, kept in one order
+        t = self.get(s)
+        a, b = t[self.v1], t[self.v2]
+        if (a is None and b is not None) or (a is not None and b is not None and repr(a) > repr(b)):
+            t = list(t)
+            t[self.v1], t[self.v2] = b, a
+            t = tuple(t)
+        return t
+
+    def thaw(self, st):
+        return dict(zip(self.KEYS, st))
 
     # ---- helpers ----
     def holders(self, s, c):
-        return int(s["c", c] == "open") + sum(1 for d in DEVS if s["cont", d] == c)
+        return int(s["c", c] == "open") + sum(1 for d in self.DEVS if s["cont", d] == c)
 
     def irq_isolated(self):
         return self.mmu and self.ir
 
     def cont_of(self, s, p):
         """p's open container fd, if any"""
-        for c in CONTS[p]:
+        for c in self.CONTS[p]:
             if s["c", c] == "open":
                 return c
         return None
 
     # ---- a driver's system calls; the kernel taking frames ----
     def steps(self, st):
-        s = dict(st)
+        s = self.thaw(st)
         out = []
 
         def step(name, n):
             out.append((name, n))
 
-        for p in PROCS:
+        for p in self.PROCS:
             if not s["alive", p]:
                 continue
             mycont = self.cont_of(s, p)
-            for d in DEVS:
-                if s["group", d] is None and NODE[d] == p:
+            for d in self.DEVS:
+                busy = s["dev", d] is not None and self.code.get("open_busy")   # 0053: not while held
+                if s["group", d] is None and not busy and p in self.NODE[d]:
                     if TRUSTED[p] or not self.code["open_needs_cap"](self):
                         n = dict(s); n["group", d] = p; step(f"{p} opens {d}'s group", n)
                 if s["group", d] == p:
@@ -117,41 +154,52 @@ class World:
                         step(f"{p} puts {d} in {mycont}", n)
                     c = s["cont", d]
                     if c and s["ctype", c] and s["dev", d] is None:     # GET_DEVICE_FD
-                        n = dict(s); n["dev", d] = p; step(f"{p} gets {d}'s device", n)
+                        n = dict(s); n["dev", d] = p; n["fd", d] = True; step(f"{p} gets {d}'s device", n)
                     if c and s["dev", d] is None:                        # UNSET_CONTAINER
                         n = dict(s); self.unset_container(n, d); step(f"{p} takes {d} out of {c}", n)
                     n = dict(s); n["group", d] = None                   # close the group
                     if s["dev", d] is None:
                         self.unset_container(n, d)
                     step(f"{p} closes {d}'s group", n)
-                if s["dev", d] == p:
-                    n = dict(s); n["bm", d] = True; step(f"{p} turns on {d}'s bus mastering", n)
+                if s["dev", d] == p and s["fd", d]:
+                    if not TRUSTED[p] or not (self.mmu and self.ir):     # (a trusted driver's device is not
+                        # checked while held; after, only where bus mastering still matters: without both
+                        # remappings a device's DMA or messages follow it)
+                        n = dict(s); n["bm", d] = True; step(f"{p} turns on {d}'s bus mastering", n)
+                    if s["map", d] is None and not TRUSTED[p]:           # mmap of a BAR (a trusted one's: nothing to check)
+                        n = dict(s); n["map", d] = p; step(f"{p} maps {d}'s BAR", n)
                     for v in POOL:                                       # SET_IRQS
                         if s["irte", v] is None:
                             n = dict(s); n["irte", v] = (("slot", d, p), d)
                             step(f"{p} gives {d} vector {v}", n)
                     n = dict(s); self.irqs_off(n, d); step(f"{p} turns {d}'s interrupts off", n)
-                    n = dict(s); self.release(n, d); n["dev", d] = None # close the device
-                    if s["group", d] is None:
-                        self.unset_container(n, d)
+                    n = dict(s); n["fd", d] = False                     # close the device
+                    if not (s["map", d] and self.code.get("map_holds")):
+                        self.let_go(n, d)
                     step(f"{p} closes {d}'s device", n)
+                if s["map", d] == p:                                     # munmap of the BAR
+                    n = dict(s); n["map", d] = None
+                    if not n["fd", d] and n["dev", d] == p:
+                        self.let_go(n, d)
+                    step(f"{p} unmaps {d}'s BAR", n)
             if mycont is None:                                           # open a container
-                for c in CONTS[p]:
+                for c in self.CONTS[p]:
                     if s["c", c] == "unmade":
                         n = dict(s); n["c", c] = "open"; step(f"{p} opens container {c}", n)
                         break
             else:
                 c = mycont
-                if not s["ctype", c] and any(s["cont", d] == c for d in DEVS):   # SET_IOMMU
+                if not s["ctype", c] and any(s["cont", d] == c for d in self.DEVS):   # SET_IOMMU
                     n = dict(s); n["ctype", c] = True
                     if self.mmu:
                         n["dom", c] = True
-                        for d in DEVS:
+                        for d in self.DEVS:
                             if s["cont", d] == c:
                                 n["attached", d] = c
                     step(f"{p} sets {c}'s IOMMU", n)
-                if self.mmu and s["ctype", c] and s["iova", c] is None:  # MAP_DMA
-                    for f in FRAMES:
+                if self.mmu and s["ctype", c] and s["iova", c] is None and not TRUSTED[p]:  # MAP_DMA (a trusted
+                    # one's would only keep its frame longer: its device is not checked)
+                    for f in self.FRAMES:
                         if s["owner", f] == p and s["pte", f]:
                             n = dict(s); n["iova", c] = f; step(f"{p} maps {f} for DMA in {c}", n)
                 if s["iova", c] is not None:                             # UNMAP_DMA
@@ -161,23 +209,35 @@ class World:
                 if self.holders(n, c) == 0:
                     self.container_free(n, c)
                 step(f"{p} closes container {c}", n)
-            for f in FRAMES:
+            for f in self.FRAMES:
                 if s["owner", f] == p and s["pte", f]:                   # munmap
                     n = dict(s); n["pte", f] = False; self.maybe_free(n, f)
                     step(f"{p} unmaps {f}", n)
                 if s["owner", f] == "free":
                     n = dict(s); n["owner", f] = p; n["pte", f] = True
                     step(f"{p} is given the free {f}", n)
-            if all(s["group", d] != p and s["dev", d] != p for d in DEVS) and mycont is None:
-                n = dict(s); n["alive", p] = False                       # exit (its files closed)
-                for f in FRAMES:
+            if all(s["group", d] != p and not (s["dev", d] == p and s["fd", d]) for d in self.DEVS) \
+                    and mycont is None:
+                n = dict(s); n["alive", p] = False                       # exit (its files closed, its maps gone)
+                for d in self.DEVS:
+                    if n["map", d] == p:
+                        n["map", d] = None
+                        if n["dev", d] == p:
+                            self.let_go(n, d)
+                for f in self.FRAMES:
                     if s["owner", f] == p and s["pte", f]:
                         n["pte", f] = False; self.maybe_free(n, f)
                 step(f"{p} exits", n)
-        for f in FRAMES:
+        for f in self.FRAMES:
             if s["owner", f] == "free":
                 n = dict(s); n["owner", f] = "kernel"; step(f"the kernel takes {f}", n)
         return out
+
+    def let_go(self, n, d):              # vfio_dev_close: released, and the container if the group is gone
+        self.release(n, d)
+        n["dev", d] = None
+        if n["group", d] is None:
+            self.unset_container(n, d)
 
     # ---- the gate's own paths, as vfio.c has them ----
     def irqs_off(self, n, d):            # irqs_off -> slot_release -> msi_free -> iommu_irq_free
@@ -211,15 +271,18 @@ class World:
             self.maybe_free(n, f)
 
     def maybe_free(self, n, f):
-        held = 0 if self.code.get("no_frame_hold") else sum(1 for c in ALLCONTS if n["iova", c] == f)
+        held = 0 if self.code.get("no_frame_hold") else sum(1 for c in self.ALLCONTS if n["iova", c] == f)
         if not n["pte", f] and not held and n["owner", f] not in ("free", "kernel"):
             n["owner", f] = "free"
 
     # ---- what each device can reach, against the promise ----
     def violations(self, st):
-        s = dict(st)
+        s = self.thaw(st)
         bad = []
-        for d in DEVS:
+        for d in self.DEVS:
+            m = s["map", d]              # its registers in a process's hands: that process drives it
+            if m is not None and m != s["dev", d] and not TRUSTED[m]:
+                bad.append(f"{m} still maps {d}'s BAR, {d} now held by {s['dev', d]}")
             # an obedient device with bus mastering off is silent; a hostile one
             # is stopped by the IOMMU (DMA) and remapping (interrupts) only: with
             # no remapping, nothing stops its messages (a limit of the hardware,
@@ -240,7 +303,7 @@ class World:
                     f = s["iova", c]
                     bad.append(f"{d} (held by {drv}) DMAs to {f}, now {s['owner', f]}'s")
             elif dma_on:
-                for f in FRAMES:
+                for f in self.FRAMES:
                     if not ok(s["owner", f]):
                         bad.append(f"{d} (held by {drv}) DMAs to {f}, {s['owner', f]}'s")
                         break
@@ -275,7 +338,7 @@ def explore(world, limit=3_000_000):
                 path.append(name)
             return len(seen), bad[0], path[::-1]
         for name, n in world.steps(st):
-            fz = frozenset(n.items())
+            fz = world.freeze(n)
             if fz not in seen:
                 seen[fz] = (st, name)
                 q.append(fz)
@@ -284,10 +347,14 @@ def explore(world, limit=3_000_000):
     return len(seen), None, None
 
 
-AS_IS = {"open_needs_cap": lambda w: not w.mmu}                  # vfio_open today
-FIXED = {"open_needs_cap": lambda w: not w.irq_isolated(),      # 0033: the cap rule
-         "ir_needs_sids": True}                                 # 0033: every I/O APIC known
+OLD = {"open_needs_cap": lambda w: not w.mmu}                    # vfio_open when the model was made
+NOW = {"open_needs_cap": lambda w: not w.irq_isolated(),          # 0033: the cap rule
+       "ir_needs_sids": True,                                     # 0033: every I/O APIC known
+       "map_holds": True,                                         # 0053: a mapping holds the device
+       "open_busy": True}                                         # 0053: no group open while it is held
 PLANTS = {
+    "no_map_hold": "a BAR mapping does not hold the device",
+    "no_open_busy": "the group opens again while its device is held",
     "no_frame_hold": "MAP_DMA takes no reference on the frame",
     "no_detach": "a group leaving its container stays attached",
     "no_sid_check": "interrupt entries do not check the source",
@@ -309,23 +376,29 @@ if __name__ == "__main__":
     if arg == "--plant":
         missed = 0
         for p, what in PLANTS.items():
-            code = dict(FIXED)
+            code = dict(NOW)
             code[p] = True
             if p == "ir_without_sids":
                 code["ir_needs_sids"] = False
             if p == "no_cap":
                 code["open_needs_cap"] = lambda w: False
-            hits = [mode_name(m) for m in MODES if explore(World(*m, code))[1]]
+            if p == "no_map_hold":
+                code["map_holds"] = False
+            if p == "no_open_busy":
+                code["open_busy"] = False
+            hits = [mode_name(m) + " / " + w for w in WORLDS for m in MODES if explore(World(*m, code, w))[1]]
             print(f"  {what:58} " + (f"found ({'; '.join(hits)})" if hits else "MISSED"))
             missed += not hits
         sys.exit(1 if missed else 0)
-    code, label = (FIXED, "with 0033's fix") if arg == "--fixed" else (AS_IS, "as the code is")
+    code, label = (OLD, "as it was (before 0033 and 0053)") if arg == "--old" else (NOW, "as the code is")
     print(f"the gate, {label}:")
     broken = 0
-    for m in MODES:
-        n, bad, path = explore(World(*m, code))
-        print(f"  {mode_name(m):38} {n:7} states  " + ("ok" if not bad else "BROKEN: " + bad))
-        for i, name in enumerate(path or [], 1):
-            print(f"      {i}. {name}")
-        broken += bad is not None
+    for w in WORLDS:
+        print(f" {w}:")
+        for m in MODES:
+            n, bad, path = explore(World(*m, code, w))
+            print(f"  {mode_name(m):38} {n:7} states  " + ("ok" if not bad else "BROKEN: " + bad))
+            for i, name in enumerate(path or [], 1):
+                print(f"      {i}. {name}")
+            broken += bad is not None
     sys.exit(1 if broken else 0)
