@@ -115,8 +115,24 @@ for d in /sys/bus/pci/devices/*; do
     echo "$p" > "$run/$slot.pid"
     wait "$p"
     st=$?
-    echo "$slot" > /sys/bus/pci/drivers/vfio-pci/unbind 2>/dev/null
-    say "$slot: $b ended (exit $st): the card given back"
+    say "$slot: $b ended (exit $st)"
+    # the card back to the firmware's console; while a process still maps
+    # its memory (a dri or fb0 client of the driver that went: Xorg) the
+    # gate keeps it that driver's (EBUSY): said once, tried again each
+    # second until they let go
+    n=0
+    until echo "$slot" > /sys/bus/pci/drivers/vfio-pci/unbind 2>/dev/null; do
+      grep -q '^DRIVER=vfio-pci$' "/sys/bus/pci/devices/$slot/uevent" 2>/dev/null || break   # (not gated any more)
+      if [ "$n" = 0 ]; then
+        held=$(grep -l 'anon_inode:\[vfio-device\]' /proc/[0-9]*/maps 2>/dev/null |
+               while read -r m; do q=${m#/proc/}; q=${q%/maps}; echo "$q ($(cat /proc/$q/comm 2>/dev/null))"; done | tr '\n' ' ')
+        held=${held% }
+        say "$slot: card held by pid ${held:-? (a mapping or descriptor of it)}: given back when they let go"
+      fi
+      n=$((n + 1))
+      sleep 1
+    done
+    say "$slot: the card given back"
     : > "$run/$slot.gone"
   ) &
   t=0

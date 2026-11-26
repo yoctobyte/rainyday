@@ -7,6 +7,8 @@
 #   safe   rainyday.graphics=safe: nothing gated, the firmware's screen
 #   fail   the table names a driver that fails at once: the card given
 #          back untouched, the console back on the firmware's screen
+#   held   a driver ends leaving a child that maps the card: the card stays
+#          held, gpud names the child, and gives it back when it exits (0053)
 # Each boot's screen is dumped and must show text (lit pixels).
 #   tools/gpudtest.sh KERNEL.elf BUSYBOX [DRMHOST]
 #   KEEP=1  keep the work directory
@@ -33,8 +35,19 @@ echo 'drv-gpu:x:152:152:display driver:/:/bin/false' >> /etc/passwd
 echo 'drv-gpu:x:152:' >> /etc/group
 case $(cat /proc/cmdline) in
   *gpudtest=fail*) cp /usr/share/rainyday/gpu/ids-broken /usr/share/rainyday/gpu/ids ;;
+  *gpudtest=held*) cp /usr/share/rainyday/gpu/ids-holder /usr/share/rainyday/gpu/ids ;;
 esac
-GPUD_WAIT=30 /usr/sbin/rainyday-gpud
+case $(cat /proc/cmdline) in
+  *gpudtest=held*)
+    # the driver gone, its child still mapping the card: held (gpud says by
+    # whom) until the child lets go (0053)
+    GPUD_WAIT=30 /usr/sbin/rainyday-gpud
+    sleep 2
+    echo "gpu: held $(grep -c 'card held by pid' /run/gpu/gpud.log) $(grep -c 'card given back' /run/gpu/gpud.log)"
+    i=0; while [ $i -lt 30 ] && ! grep -q 'card given back' /run/gpu/gpud.log; do sleep 1; i=$((i + 1)); done   # (whole seconds: busybox's sleep)
+    echo "gpu: let go $(grep -c 'card given back' /run/gpu/gpud.log)" ;;
+  *) GPUD_WAIT=30 /usr/sbin/rainyday-gpud ;;
+esac
 p=$(cat /run/gpu/*.pid 2>/dev/null)
 [ -n "$p" ] && [ -d /proc/$p ] && echo "gpu: drmhost uid $(awk '/^Uid:/ { print $2 }' /proc/$p/status)"
 echo "gpu: card0 $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
@@ -47,10 +60,45 @@ echo GPU-DONE
 poweroff -f
 EOF
 chmod 755 "$work/run.sh"
+# a driver that maps the card's BAR 0, says it serves it, and exits leaving
+# a child that keeps the mapping 12 s
+awk '{ $7 = "drmhost-holder"; print }' "$work/ids" > "$work/ids-holder"
+cat > "$work/holder.c" <<'EOF2'
+#include <fcntl.h>
+#include <linux/vfio.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+int main(void)
+{
+    int c = open("/dev/vfio/vfio", O_RDWR), g = open(getenv("GPU_VFIO_GROUP"), O_RDWR);
+    if (c < 0 || g < 0 || ioctl(g, VFIO_GROUP_SET_CONTAINER, &c) < 0 || ioctl(c, VFIO_SET_IOMMU, VFIO_NOIOMMU_IOMMU) < 0)
+        return printf("drmhost: no device\n"), 3;
+    int d = ioctl(g, VFIO_GROUP_GET_DEVICE_FD, "0000:00:01.0");
+    struct vfio_region_info b0 = { .argsz = sizeof b0, .index = 0 };
+    void *m = d < 0 || ioctl(d, VFIO_DEVICE_GET_REGION_INFO, &b0) < 0 ? MAP_FAILED
+            : mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, d, (off_t)b0.offset);
+    if (m == MAP_FAILED)
+        return printf("drmhost: no mapping\n"), 3;
+    printf("drmhost: dri/card0 served as /dev/dri/card0\n");
+    fflush(stdout);
+    if (fork() == 0) {                  /* (the mapping, held: the descriptors closed) */
+        close(d), close(g), close(c);
+        sleep(12);
+        _exit(0);
+    }
+    sleep(1);
+    return 5;
+}
+EOF2
+gcc -O2 -static -I "$here/../include/uapi" -o "$work/holder" "$work/holder.c" || { echo "gpudtest: no holder"; exit 1; }
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" \
   "usr/sbin/rainyday-gpud=$here/live/rainyday-gpud" "usr/libexec/rainyday/drmhost-radeon=$dh" \
   "usr/libexec/rainyday/drmhost-broken=$work/broken" \
-  "usr/share/rainyday/gpu/ids=$work/ids" "usr/share/rainyday/gpu/ids-broken=$work/ids-broken" >/dev/null
+  "usr/share/rainyday/gpu/ids=$work/ids" "usr/share/rainyday/gpu/ids-broken=$work/ids-broken" \
+  "usr/libexec/rainyday/drmhost-holder=$work/holder" "usr/share/rainyday/gpu/ids-holder=$work/ids-holder" >/dev/null
 ok=1
 boot() {   # NAME CMDLINE
   local n=$1 out=$work/$1
@@ -108,9 +156,17 @@ none safe 'vfio: .* kept for a userland driver'
 need safe '^gpu: fb0 yes'
 
 boot fail "gpudtest=fail"
-need fail 'rainyday-gpud: 0000:00:01.0: drmhost-broken ended (exit 3): the card given back'
+need fail 'rainyday-gpud: 0000:00:01.0: drmhost-broken ended (exit 3)'
+need fail 'rainyday-gpud: 0000:00:01.0: the card given back'
 need fail 'vfio: 0000:00:01.0 given back (no driver had it: as it was)'
 need fail 'screen: back from the device gate'
 need fail '^gpu: fb0 yes'
+
+boot held "gpudtest=held"
+need held 'rainyday-gpud: 0000:00:01.0: drmhost-holder ended (exit 5)'
+need held 'rainyday-gpud: 0000:00:01.0: card held by pid [0-9]* (drmhost-holder)'
+need held '^gpu: held 1 0$'
+need held '^gpu: let go 1$'
+need held 'screen: back from the device gate'
 
 [[ $ok == 1 ]] && echo "gpudtest: PASS" || { echo "gpudtest: FAIL"; exit 1; }
