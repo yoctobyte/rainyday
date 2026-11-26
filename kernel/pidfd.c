@@ -22,7 +22,7 @@ struct pidfd {
 /* is anything of it still running: the thread, or any of the process's */
 static int running(struct pidfd *d)
 {
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED || p->state == P_ZOMBIE)
             continue;
@@ -34,7 +34,7 @@ static int running(struct pidfd *d)
 
 static int reaped(struct pidfd *d)
 {
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].pid == d->pid)
             return 0;
     return 1;
@@ -96,7 +96,7 @@ struct proc *pidfd_proc(int fd, int *thread, long *err)
     }
     if (thread)
         *thread = t;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED || p->state == P_ZOMBIE)
             continue;

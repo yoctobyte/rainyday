@@ -89,6 +89,59 @@ static int get(unsigned long uaddr, uint32_t *v)
 
 /* ---- waiting and waking ---- */
 
+/* The waiters, in lists by a hash of their key (one key: futex_wait,
+   the PI lock), in the order they came, and one list for those waiting
+   on several (futex_waitv), which every wake looks at too: a wake looks
+   at its key's waiters, not at the table (0043). Under the kernel lock. */
+#define FW_HASH 256
+static struct proc *fw_head[FW_HASH + 1], *fw_tail[FW_HASH + 1];
+
+static int fw_index(const struct futex_q *k)
+{
+    uintptr_t x = (uintptr_t)k->mm ^ (uintptr_t)(k->addr >> 2) ^ (uintptr_t)(k->addr >> 12);
+    return (int)((x ^ (x >> 8) ^ (x >> 16)) % FW_HASH);
+}
+
+static void fw_link(struct proc *p)
+{
+    int i = p->nfq == 1 ? fw_index(&p->fq[0]) : FW_HASH;
+    p->fw_next = 0;
+    p->fw_prev = fw_tail[i];
+    if (fw_tail[i])
+        fw_tail[i]->fw_next = p;
+    else
+        fw_head[i] = p;
+    fw_tail[i] = p;
+    p->fw_list = i + 1;
+}
+
+static void fw_unlink(struct proc *p)
+{
+    if (!p->fw_list)
+        return;
+    int i = p->fw_list - 1;
+    if (p->fw_prev)
+        p->fw_prev->fw_next = p->fw_next;
+    else
+        fw_head[i] = p->fw_next;
+    if (p->fw_next)
+        p->fw_next->fw_prev = p->fw_prev;
+    else
+        fw_tail[i] = p->fw_prev;
+    p->fw_next = p->fw_prev = 0;
+    p->fw_list = 0;
+}
+
+void futex_forget(struct proc *p)       /* (proc_free: never on a list by then, but sure) */
+{
+    fw_unlink(p);
+}
+
+/* the waiters that may wait on k: its list, then the several-key ones */
+#define FOR_WAITERS(q, k, nx) \
+    for (int fw_l_ = 0, fw_i_ = fw_index(k); fw_l_ < 2; fw_l_++, fw_i_ = FW_HASH) \
+        for (struct proc *q = fw_head[fw_i_], *nx; q && ((nx = q->fw_next), 1); q = nx)
+
 /* sleep on qs[0..n) until a wake (its index), a signal or the tick */
 static long wait_on(struct futex_q *qs, int n, uint64_t tick)
 {
@@ -96,7 +149,9 @@ static long wait_on(struct futex_q *qs, int n, uint64_t tick)
     p->fq = qs;
     p->nfq = n;
     p->futex_woken = 0;
+    fw_link(p);
     int r = sleep_until(&p->futex_woken, tick);
+    fw_unlink(p);
     p->nfq = 0;
     p->fq = 0;
     if (p->futex_woken)
@@ -109,14 +164,15 @@ static long wait_on(struct futex_q *qs, int n, uint64_t tick)
 static long wake_key(const struct futex_q *k, int n, uint32_t bitset)
 {
     int woken = 0;
-    for (int i = 0; i < NPROC && woken < n; i++) {
-        struct proc *q = &procs[i];
+    FOR_WAITERS(q, k, nx) {
+        if (woken >= n)
+            return woken;
         if (q->state != P_SLEEPING || !q->nfq || q->futex_woken)
             continue;
         for (int j = 0; j < q->nfq; j++)
             if (same(&q->fq[j], k) && (q->fq[j].bitset & bitset)) {
                 q->futex_woken = j + 1;
-                q->state = P_RUNNABLE;
+                proc_runnable(q);
                 woken++;
                 break;
             }
@@ -126,8 +182,7 @@ static long wake_key(const struct futex_q *k, int n, uint32_t bitset)
 
 static struct proc *first_waiter(const struct futex_q *k, struct proc *skip)
 {
-    for (int i = 0; i < NPROC; i++) {
-        struct proc *q = &procs[i];
+    FOR_WAITERS(q, k, nx) {
         if (q == skip || q->state != P_SLEEPING || !q->nfq || q->futex_woken)
             continue;
         for (int j = 0; j < q->nfq; j++)
@@ -173,12 +228,14 @@ static long do_requeue(uint64_t uaddr, int n, uint64_t uaddr2, int n2, int priva
         return r;
     long woken = wake_key(&k1, n, ALL);
     int moved = 0;
-    for (int i = 0; i < NPROC && moved < n2; i++) {
-        struct proc *q = &procs[i];
+    for (struct proc *q = fw_head[fw_index(&k1)], *nx; q && moved < n2; q = nx) {
+        nx = q->fw_next;
         if (q->state != P_SLEEPING || q->nfq != 1 || q->futex_woken || !same(&q->fq[0], &k1))
             continue;
+        fw_unlink(q);                   /* (to its new key's list, at the end) */
         q->fq[0].mm = k2.mm;
         q->fq[0].addr = k2.addr;
+        fw_link(q);
         moved++;
     }
     return woken + moved;
@@ -329,7 +386,7 @@ static long unlock_pi(unsigned long uaddr, int private)
             next->futex_woken = j + 1;
             break;
         }
-    next->state = P_RUNNABLE;
+    proc_runnable(next);
     return 0;
 }
 

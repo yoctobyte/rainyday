@@ -657,7 +657,7 @@ static void pty_maybe_free(struct tty *t)
     cred_kernel(1);
     fs_unlink(fs_ipath(mount_ptsroot()), path);
     cred_kernel(0);
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].ctty == t)
             procs[i].ctty = 0;
     ptys[t->index] = 0;
@@ -839,7 +839,7 @@ static long vt_ioctl(struct tty *t, uint64_t req, unsigned long arg)
    same session (no shell left to continue it after a stop) */
 static int pgrp_orphaned(int pgid, int sid)
 {
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (q->state == P_UNUSED || q->state == P_ZOMBIE || q->pgid != pgid || !q->parent)
             continue;
@@ -998,7 +998,7 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         if (!g)
             return -ESRCH;              /* (no such group the caller can see) */
         int found = 0;
-        for (int i = 0; i < NPROC; i++)
+        for (int i = 0; i < proc_hi; i++)
             if (procs[i].state != P_UNUSED && procs[i].pgid == g) {
                 if (procs[i].sid != p->sid)
                     return -EPERM;
@@ -1040,7 +1040,7 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         if (t->sid) {
             if (arg != 1 || !capable(CAP_SYS_ADMIN))
                 return -EPERM;
-            for (int i = 0; i < NPROC; i++)
+            for (int i = 0; i < proc_hi; i++)
                 if (procs[i].state != P_UNUSED && procs[i].ctty == t)
                     procs[i].ctty = 0;
         }

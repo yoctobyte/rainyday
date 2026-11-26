@@ -2,7 +2,10 @@
    on the same machine: a bare syscall (getppid), 1-byte reads of
    /dev/zero and writes to /dev/null, a 1-byte write and read through a
    pipe in one process, and 200 MB through a pipe to another process in
-   4 KiB and 64 KiB writes; fork + wait, fork + exec + wait. Prints
+   4 KiB and 64 KiB writes; fork + wait, fork + exec + wait; a byte
+   bounced between two processes through two pipes, and a futex word
+   between two processes in shared memory (each round: two switches, a
+   wakeup and a pick: ticket 0043). Prints
    ns per operation (the best of 5 rounds: the host may be busy) and MB/s
    (two rounds each). It fails where a 4 KiB read or a 1-byte pipe round
    costs too many bare syscalls (what 0060 found), unless booted with
@@ -10,6 +13,8 @@
    tools/micetest-linux.sh with UNIT=speedtest. Prints "speedtest: ok". */
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <linux/futex.h>
+#include <sys/mman.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,6 +104,61 @@ static void file_stream(size_t chunk, size_t total)
     free(src);
 }
 
+/* a byte to a child and back, n times (two pipes) */
+static void pingpong_pipe(long n)
+{
+    int a[2], b[2];
+    char c = 0;
+    if (pipe(a) < 0 || pipe(b) < 0)
+        return;
+    pid_t k = fork();
+    if (k == 0) {
+        close(a[1]), close(b[0]);       /* (so its read sees the end) */
+        while (read(a[0], &c, 1) == 1 && write(b[1], &c, 1) == 1)
+            ;
+        _exit(0);
+    }
+    for (long i = 0; i < n; i++)
+        if (write(a[1], &c, 1) != 1 || read(b[0], &c, 1) != 1)
+            break;
+    close(a[1]);
+    waitpid(k, 0, 0);
+    close(a[0]), close(b[0]), close(b[1]);
+}
+
+/* a shared word turned 0 -> 1 by this side, 1 -> 0 by a child, each
+   waking the other (FUTEX_WAIT/WAKE, shared) */
+static long fx(volatile int *w, int op, int v)
+{
+    return syscall(SYS_futex, w, op, v, 0, 0, 0);
+}
+
+static void pingpong_futex(long n)
+{
+    volatile int *w = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (w == MAP_FAILED)
+        return;
+    *w = 0;
+    pid_t k = fork();
+    if (k == 0) {
+        for (long i = 0; i < n; i++) {
+            while (*w != 1)
+                fx(w, FUTEX_WAIT, 0);
+            *w = 0;
+            fx(w, FUTEX_WAKE, 1);
+        }
+        _exit(0);
+    }
+    for (long i = 0; i < n; i++) {
+        *w = 1;
+        fx(w, FUTEX_WAKE, 1);
+        while (*w != 0)
+            fx(w, FUTEX_WAIT, 1);
+    }
+    waitpid(k, 0, 0);
+    munmap((void *)w, 4096);
+}
+
 #define BEST(what, n, ...) do { \
         double best = 1e9; \
         for (int round = 0; round < 5; round++) { \
@@ -136,6 +196,10 @@ int main(int argc, char **argv)
     }
     file_stream(65536, 64 << 20);
     file_stream(1 << 20, 64 << 20);
+    BEST("pipe ping-pong, two processes", 1, pingpong_pipe(20000));
+    printf("speedtest: %-28s %9.0f ns a round\n", "(pipe ping-pong)", last / 20000);
+    BEST("futex ping-pong, two processes", 1, pingpong_futex(20000));
+    printf("speedtest: %-28s %9.0f ns a round\n", "(futex ping-pong)", last / 20000);
     BEST("fork + wait", 100, pid_t k = fork(); if (k == 0) _exit(0); waitpid(k, 0, 0));
     BEST("fork + exec + wait", 60, pid_t k = fork(); if (k == 0) { execl("/proc/self/exe", "speedtest", "true", (char *)0); execl(argv[0], "speedtest", "true", (char *)0); _exit(1); } waitpid(k, 0, 0));
     /* against the bare syscall in the same run (so a busy host or a slower

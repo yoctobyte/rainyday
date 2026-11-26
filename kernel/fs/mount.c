@@ -554,7 +554,7 @@ static int busy(struct mount *m)
     for (struct mount *c = mounts; c; c = c->next)
         if (c != m && beneath(c, m))
             return 1;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED)
             continue;
@@ -827,7 +827,7 @@ long sys_pivot_root(unsigned long unew, unsigned long uold)
     old->parent = put_old.mnt;
     old->where = put_old.ip;
     put_old.ip->mountpoint++;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED)
             continue;
@@ -860,7 +860,7 @@ long sys_chroot(unsigned long path)
 long sys_sync(void)
 {
     /* what shared mappings changed, then every dirty block */
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].mm)
             uvm_writeback(procs[i].mm, 0, USER_TOP);
     int r = bsync();

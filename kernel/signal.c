@@ -127,14 +127,14 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
     if (sig == SIGCONT) {
         p->sig_pending &= ~STOPSIGS;
         if (p->state == P_STOPPED) {
-            p->state = P_RUNNABLE;
+            proc_runnable(p);
             job_notify(p, JOB_CONTINUED);
         }
     }
     if (SIGBIT(sig) & STOPSIGS)
         p->sig_pending &= ~SIGBIT(SIGCONT);
     if (sig == SIGKILL && p->state == P_STOPPED)
-        p->state = P_RUNNABLE;
+        proc_runnable(p);
     /* an ignored signal is dropped, unless blocked: then it waits, for
        sigtimedwait or sigpending, as on Linux */
     uint64_t h = p->sighand->act[sig].handler;
@@ -153,12 +153,15 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
     wakeup(&poll_chan);                 /* a signalfd becomes readable */
     if (p->state == P_SLEEPING &&
         (SIGBIT(sig) & (~p->sig_blocked | UNBLOCKABLE | p->sig_waiting)))
-        p->state = P_RUNNABLE;          /* interrupted: the sleep returns -EINTR */
+        proc_runnable(p);               /* interrupted: the sleep returns -EINTR */
     return 0;
 }
 
 /* a signal for a whole process goes to one of its threads: the first
-   one that does not block it, else any */
+   one that does not block it or waits for it (sigtimedwait), else the
+   leader (the main thread: where a signalfd usually reads, the C
+   library's helper threads blocking everything), else any. (Not by the
+   table's order: slots are reused in any order, 0043.) */
 int signal_send_process(struct proc *p, int sig)
 {
     struct ksiginfo k;
@@ -170,14 +173,14 @@ int signal_send_process(struct proc *p, int sig)
 int signal_send_process_info(struct proc *p, int sig, const struct ksiginfo *info)
 {
     struct proc *any = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (q->tgid != p->tgid || q->state == P_UNUSED || q->state == P_EMBRYO ||
             q->state == P_ZOMBIE)
             continue;
-        if (!(q->sig_blocked & SIGBIT(sig)))
+        if (!(q->sig_blocked & SIGBIT(sig)) || (q->sig_waiting & SIGBIT(sig)))
             return signal_send_info(q, sig, info);
-        if (!any)
+        if (!any || q->pid == q->tgid)
             any = q;
     }
     return any ? signal_send_info(any, sig, info) : -ESRCH;
@@ -191,7 +194,7 @@ static int is_leader(struct proc *q)
 int signal_send_group(int pgid, int sig)
 {
     int found = 0;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (is_leader(&procs[i]) && procs[i].pgid == pgid) {
             found = 1;
             signal_send_process(&procs[i], sig);
@@ -206,7 +209,7 @@ int signal_send_group(int pgid, int sig)
 long signal_kill_group(int pgid, int sig, const struct ksiginfo *info)
 {
     int found = 0, sent = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (!is_leader(q) || q->state == P_ZOMBIE || q->pgid != pgid)
             continue;
@@ -275,7 +278,7 @@ long sys_kill(int pid, int sig)
         return -ESRCH;                  /* (a group the caller cannot see) */
     /* a group, or everyone (-1): those the caller may signal */
     int found = 0, sent = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (!is_leader(q) || q->state == P_ZOMBIE || !pid_vnr(q->tgid) ||
             (pid == -1 ? pid_vnr(q->tgid) == 1 || q->tgid == current->tgid : q->pgid != -pid))

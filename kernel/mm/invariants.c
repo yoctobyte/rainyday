@@ -76,7 +76,7 @@ static int live(struct proc *p)
 /* the first live process using m (the one its pages are looked at through) */
 static struct proc *first_with_mm(struct mm *m)
 {
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (live(&procs[i]) && procs[i].mm == m)
             return &procs[i];
     return 0;
@@ -96,7 +96,7 @@ static void check_mm(struct proc *p)
     if (why)
         broke(why, p, v ? v->start : 0);
     int sharers = 0;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         sharers += live(&procs[i]) && procs[i].mm == m;
     if (m->refs < sharers)
         broke("invariants: an address space counted fewer times than the processes using it", p, 0);
@@ -174,12 +174,12 @@ static struct fslot *fslot(struct file *f)
 static void check_files(void)
 {
     memset(fslots, 0, FSLOTS * sizeof *fslots);
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (!live(p) || !p->fdt)
             continue;
         int first = 1, sharers = 0;
-        for (int j = 0; j < NPROC; j++)
+        for (int j = 0; j < proc_hi; j++)
             if (live(&procs[j]) && procs[j].fdt == p->fdt) {
                 first &= j >= i;
                 sharers++;
@@ -287,7 +287,7 @@ void invariants_tick(void)
     if (why)
         panic(why);
     uint64_t t1 = clock_ns();
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (live(p) && p->mm && p->mm->pml4 && first_with_mm(p->mm) == p)
             check_mm(p);

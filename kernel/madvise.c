@@ -261,7 +261,7 @@ long sys_process_mrelease(int pidfd, unsigned flags)
     int pid = pidfd_target(pidfd, 0);
     if (pid < 0)
         return pid;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED || p->tgid != pid)
             continue;

@@ -78,7 +78,7 @@ static int count_procs(int *running, int *last)
     int n = 0;
     *running = 0;
     *last = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         if (procs[i].state == P_UNUSED || procs[i].state == P_EMBRYO)
             continue;
         n++;
@@ -362,7 +362,7 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
                         (unsigned)p->state < sizeof names / sizeof names[0] ? names[p->state] : "?";
     struct proc *t = p->tracer ? proc_find(p->tracer) : 0;
     int threads = 0;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].tgid == p->tgid)
             threads++;
     APPEND("Name:\t%s\nState:\t%s\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\n", p->name,
@@ -783,7 +783,7 @@ static int task_list(struct inode *dir, uint64_t index, char *name, size_t n, ui
                      uint32_t *mode)
 {
     uint64_t seen = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *t = &procs[i];
         if (t->state == P_UNUSED || t->state == P_EMBRYO || t->tgid != dir->arg)
             continue;
@@ -1131,7 +1131,7 @@ int procfs_open(struct file *f)
 long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write)
 {
     struct proc *q = 0;
-    for (int i = 0; i < NPROC && !q; i++)
+    for (int i = 0; i < proc_hi && !q; i++)
         if (procs[i].state != P_UNUSED && procs[i].state != P_ZOMBIE && procs[i].mm == f->mm)
             q = &procs[i];
     if (!q)
@@ -1303,7 +1303,7 @@ static int held(struct inode *ip)
 {
     if (ip->opens || ip->execs || ip->mountpoint)
         return 1;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && (procs[i].cwd.ip == ip || procs[i].root.ip == ip))
             return 1;
     return 0;

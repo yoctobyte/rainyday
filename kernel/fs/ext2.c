@@ -3392,7 +3392,7 @@ int ext2_umount(struct ext2_fs *fs, int force)
         for (uint32_t i = 0; i < fs->icap; i++)
             if (fs->icache[i] && fs->icache[i]->opens)
                 return -EBUSY;
-        for (int i = 0; i < NPROC; i++)
+        for (int i = 0; i < proc_hi; i++)
             if (procs[i].state != P_UNUSED && ((procs[i].cwd.ip && procs[i].cwd.ip->sb == fs) ||
                                                (procs[i].root.ip && procs[i].root.ip->sb == fs)))
                 return -EBUSY;

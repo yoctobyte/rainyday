@@ -624,7 +624,7 @@ int uvm_protect(struct proc *p, uint64_t lo, uint64_t hi, int prot)
 /* F_SEAL_WRITE: refused while a shared mapping could still write the file */
 int uvm_mapped_writable(struct inode *ip)
 {
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
             continue;

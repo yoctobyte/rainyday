@@ -277,7 +277,7 @@ static long set_filter(unsigned flags, unsigned long uprog)
     f->refs = 1;
     if (flags & SECCOMP_FILTER_FLAG_TSYNC) {
         /* every other thread must be on our path (no filter of its own) */
-        for (int i = 0; i < NPROC; i++) {
+        for (int i = 0; i < proc_hi; i++) {
             struct proc *t = &procs[i];
             if (t == p || t->tgid != p->tgid || t->state == P_UNUSED || t->state == P_ZOMBIE)
                 continue;
@@ -289,7 +289,7 @@ static long set_filter(unsigned flags, unsigned long uprog)
                 return (flags & SECCOMP_FILTER_FLAG_TSYNC_ESRCH) ? -ESRCH : t->pid;
             }
         }
-        for (int i = 0; i < NPROC; i++) {
+        for (int i = 0; i < proc_hi; i++) {
             struct proc *t = &procs[i];
             if (t == p || t->tgid != p->tgid || t->state == P_UNUSED || t->state == P_ZOMBIE)
                 continue;

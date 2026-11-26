@@ -33,3 +33,22 @@ Done when: a pick costs O(runnable), the measurements above are in this log, and
 ## Log
 
 - 2026-11-18: opened.
+- 2026-11-26: indexes instead of scans (kernel/proc.c, futex.c, ns.c):
+  - runnable threads on a queue (proc_runnable; dropped lazily by the pick once not runnable); smp_kick looks at it too;
+  - pids in a hash (proc_find, proc_leader);
+  - free slots on a stack: a new slot only when no freed one is left, so `proc_hi` (the slots ever used) is the most threads at once, and the 45 other table scans (signals, wait, exit, procfs, ...) stop there;
+  - timed sleeps and alarms on a list, looked at on a tick only when the earliest is due;
+  - futex waiters hashed by key (FIFO; futex_waitv's on one more list);
+  - the pid-namespace records likewise stop at the most used (every exit scanned 4 x 4 x NPROC of them).
+  Found on the way: a signal for the whole process, blocked by every thread, went to the first thread in the table; with slots reused in any order that could be glibc's timer thread instead of the main one reading a signalfd (timertest hung after inotest). Now: a thread waiting for it (sigtimedwait), else the leader.
+  speedtest (gained a pipe and a futex ping-pong between two processes), 1 CPU, the host at load 7-28, so a few hundred ns either way is noise:
+
+  | | before, 512 | before, 4096 | after, 512 | after, 4096 |
+  |---|---|---|---|---|
+  | pipe ping-pong round | 10.1 us | 55.7 us | 6.7-13 us | 8.0-8.5 us |
+  | futex ping-pong round | 9.1 us | 54.5 us | 6.3-8.7 us | 6.8-7.3 us |
+  | fork + wait | 124 us | 601 us | 125-131 us | 113 us |
+  | fork + exec + wait | 376 us | 892 us | 452-477 us | 466 us |
+
+  With 2 CPUs, before at 4096 a bare getppid took 9.2 us (the idle CPU scanned the table under the kernel lock); after, 0.6 us in a quiet run. The other 2-CPU numbers moved 2-5x between runs at load 28: to measure again paired, at low load.
+  units 77/77 (gcc 1 and 2 CPUs, gcc at 4096 with 2 CPUs, pxx with 2 CPUs). Left: pixx-cc to time the XFCE start at 512 and 4096, then 4096 the pc default.

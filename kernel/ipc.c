@@ -262,7 +262,7 @@ static struct shm *shm_get(int id)
 static int shm_nattch(struct shm *s)
 {
     int n = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED || !p->mm)
             continue;

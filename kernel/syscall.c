@@ -1755,7 +1755,7 @@ static long sys_prlimit(int pid, int resource, unsigned long new, unsigned long 
     struct rlimit was = { p->rlim[resource].cur, p->rlim[resource].max };
     if (new) {
         /* every thread of the process */
-        for (int i = 0; i < NPROC; i++)
+        for (int i = 0; i < proc_hi; i++)
             if (procs[i].state != P_UNUSED && proc_leader(&procs[i]) == p) {
                 procs[i].rlim[resource].cur = want.cur;
                 procs[i].rlim[resource].max = want.max;
@@ -1784,7 +1784,7 @@ static long sys_priority(int which, int who, int set, int value)
     if (value > 19)
         value = 19;
     int found = 0, best = 40, err = 0;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (q->state == P_UNUSED || q->state == P_ZOMBIE)
             continue;
@@ -2111,6 +2111,7 @@ static long sys_setitimer(int which, unsigned long new, uint64_t old)
     uint64_t value = ticks_from_tv(want + 2);
     l->alarm_interval = value && (want[0] || want[1]) ? ticks_period(want[0], want[1] * 1000) : 0;
     l->alarm_tick = value ? ticks + value : 0;
+    proc_deadline(l);
     return 0;
 }
 
@@ -2291,6 +2292,7 @@ static long sys_alarm(uint64_t sec)
     uint64_t left = l->alarm_tick > ticks ? l->alarm_tick - ticks : 0;
     l->alarm_interval = 0;
     l->alarm_tick = sec ? ticks + sec * HZ : 0;
+    proc_deadline(l);
     return (long)((left + HZ - 1) / HZ);
 }
 
@@ -2630,7 +2632,7 @@ static long sys_sysinfo(unsigned long out)
     put_word(b + 4 * UWORD, frames_total() * PAGE_SIZE);   /* totalram */
     put_word(b + 5 * UWORD, frames_free() * PAGE_SIZE);    /* freeram */
     int n = 0;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED)
             n++;
     uint16_t procs16 = (uint16_t)n;
@@ -4017,7 +4019,7 @@ static long sys_vhangup(void)
         signal_send_process(s, SIGHUP);
         signal_send_process(s, SIGCONT);
     }
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].ctty == t)
             procs[i].ctty = 0;
     t->sid = 0;

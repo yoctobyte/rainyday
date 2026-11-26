@@ -212,6 +212,17 @@ struct proc {
     void *chan;                 /* what a sleeping process waits for */
     struct proc *wnext, *wprev; /* the sleepers hashed by chan (wakeup looks at those alone) */
     int wlinked;
+    /* proc.c's indexes, so that no common path scans the table (0043):
+       the run queue (on it while runnable), the deadlines list (while
+       wake_tick or alarm_tick is set), the pid hash; futex.c's waiters,
+       by key */
+    struct proc *rq_next, *rq_prev;
+    int on_rq;
+    struct proc *tl_next, *tl_prev;
+    int on_tl;
+    struct proc *pid_next;
+    struct proc *fw_next, *fw_prev;
+    int fw_list;                /* its futex list's index, plus one (0: on none) */
     uint64_t wake_tick;         /* timed sleep: wake at this tick (0: no timeout) */
     long sys_nr;                /* the syscall being run, for restarts */
 
@@ -303,6 +314,14 @@ struct proc {
 #include "asm/smp.h"
 #define current (this_cpu->cur)         /* the process running on this CPU */
 extern struct proc procs[NPROC];
+/* the slots ever used: 0..proc_hi-1. Free slots are reused (a stack) before
+   a new one is taken, so this is the most threads there have been at once:
+   a scan of the table stops there (for (i = 0; i < proc_hi; i++)) */
+extern int proc_hi;
+void proc_runnable(struct proc *p);     /* P_RUNNABLE, and on the run queue */
+void proc_deadline(struct proc *p);     /* its wake_tick or alarm_tick was set: watched */
+int proc_any_runnable(uint64_t cpu_mask);   /* one runnable that may run on those CPUs */
+void futex_forget(struct proc *p);      /* futex.c: off its waiters' lists */
 extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
 /* CPU cpu's time (-1: all of them, added up) in user mode, the kernel,
    and idle, in ns */

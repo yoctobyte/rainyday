@@ -151,13 +151,10 @@ void smp_kick(void)
             idle = i;
     if (idle < 0)
         return;
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state == P_RUNNABLE &&
-            (!procs[i].cpus_allowed || (procs[i].cpus_allowed >> idle & 1))) {
-            cpus[idle].idle = 0;        /* (one message is enough) */
-            apic_send_ipi(cpus[idle].apic_id, VEC_RESCHED);
-            return;
-        }
+    if (proc_any_runnable(1ULL << idle)) {
+        cpus[idle].idle = 0;            /* (one message is enough) */
+        apic_send_ipi(cpus[idle].apic_id, VEC_RESCHED);
+    }
 }
 
 /* ---- starting the others ---- */

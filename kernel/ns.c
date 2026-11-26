@@ -442,6 +442,8 @@ struct pidrec {
 };
 
 static struct pidrec recs[4 * NPROC];
+#define NRECS (int)(sizeof recs / sizeof recs[0])
+static int recs_hi;                     /* records 0..recs_hi-1 have been used (scans stop there) */
 
 static void drop_parent(struct ns *ns)
 {
@@ -469,16 +471,18 @@ int pidns_contains(struct ns *outer, struct ns *inner)
 
 static struct pidrec *rec_of(int gpid)
 {
-    for (unsigned i = 0; i < sizeof recs / sizeof recs[0]; i++)
+    for (int i = 0; i < recs_hi; i++)
         if (recs[i].gpid == gpid)
             return &recs[i];
+    if (!gpid && recs_hi < NRECS)
+        return &recs[recs_hi++];        /* (a free one: the next never used) */
     return 0;
 }
 
 /* a number some process still has as its pid, process, group or session */
 static int in_use(int gpid, struct proc *except)
 {
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (q != except && q->state != P_UNUSED &&
             (q->pid == gpid || q->tgid == gpid || q->pgid == gpid || q->sid == gpid))
@@ -497,7 +501,7 @@ int pidns_assign(struct proc *c)
             return -ENOMEM;             /* its init is gone (as Linux) */
     struct pidrec *r = rec_of(0);
     if (!r) {                           /* full: let go of what nobody uses any more */
-        for (unsigned i = 0; i < sizeof recs / sizeof recs[0]; i++)
+        for (int i = 0; i < recs_hi; i++)
             if (recs[i].gpid && !in_use(recs[i].gpid, 0)) {
                 drop(recs[i].ns);
                 recs[i].gpid = 0;
@@ -557,7 +561,7 @@ int pid_global(int vpid)
         return 0;
     if (ns->pid.level == 0)
         return vpid;
-    for (unsigned i = 0; i < sizeof recs / sizeof recs[0]; i++)
+    for (int i = 0; i < recs_hi; i++)
         if (recs[i].gpid && pid_nr_ns(recs[i].gpid, ns) == vpid)
             return recs[i].gpid;
     return 0;

@@ -62,14 +62,129 @@ void kstack_check(struct proc *p)
     }
 }
 
+/* ---- the table's indexes (0043) ----
+   Nothing that runs on every switch, wakeup, tick or fork scans the
+   table: free slots are a stack, pids a hash, runnable threads a queue
+   (in the order they became runnable: the pick takes the first that
+   fits, and a thread that yields goes to the end), and the threads with
+   a deadline (a timed sleep, an alarm) a list, looked at only on a tick
+   when the earliest is due. All under the kernel lock, as the table. */
+
+int proc_hi;                            /* slots 0..proc_hi-1 have been used: scans stop there */
+static int free_top = -1;               /* the free slots: free_slots[0..free_top] */
+static int free_slots[NPROC];
+
+#define PID_HASH 1024
+static struct proc *pid_hash[PID_HASH];
+
+static void pid_hash_remove(struct proc *p)
+{
+    struct proc **pp = &pid_hash[(unsigned)p->pid % PID_HASH];
+    while (*pp && *pp != p)
+        pp = &(*pp)->pid_next;
+    if (*pp)
+        *pp = p->pid_next;
+    p->pid_next = 0;
+}
+
+static struct proc *rq_head, *rq_tail;
+
+static void rq_remove(struct proc *p)
+{
+    if (!p->on_rq)
+        return;
+    if (p->rq_prev)
+        p->rq_prev->rq_next = p->rq_next;
+    else
+        rq_head = p->rq_next;
+    if (p->rq_next)
+        p->rq_next->rq_prev = p->rq_prev;
+    else
+        rq_tail = p->rq_prev;
+    p->rq_next = p->rq_prev = 0;
+    p->on_rq = 0;
+}
+
+/* p may run: queued at the end (unless it still is, from before: a
+   thread leaving the queue's states is dropped from it lazily, by the
+   pick) */
+void proc_runnable(struct proc *p)
+{
+    p->state = P_RUNNABLE;
+    if (p->on_rq)
+        return;
+    p->rq_next = 0;
+    p->rq_prev = rq_tail;
+    if (rq_tail)
+        rq_tail->rq_next = p;
+    else
+        rq_head = p;
+    rq_tail = p;
+    p->on_rq = 1;
+}
+
+int proc_any_runnable(uint64_t mask)
+{
+    for (struct proc *q = rq_head; q; q = q->rq_next)
+        if (q->state == P_RUNNABLE && (!q->cpus_allowed || (q->cpus_allowed & mask)))
+            return 1;
+    return 0;
+}
+
+static struct proc *tl_head;
+static uint64_t next_due = ~0ULL;       /* the earliest deadline on the list (or later) */
+
+static uint64_t due_of(struct proc *p)
+{
+    uint64_t d = p->wake_tick;
+    if (p->alarm_tick && (!d || p->alarm_tick < d))
+        d = p->alarm_tick;
+    return d;
+}
+
+static void tl_remove(struct proc *p)
+{
+    if (!p->on_tl)
+        return;
+    if (p->tl_prev)
+        p->tl_prev->tl_next = p->tl_next;
+    else
+        tl_head = p->tl_next;
+    if (p->tl_next)
+        p->tl_next->tl_prev = p->tl_prev;
+    p->tl_next = p->tl_prev = 0;
+    p->on_tl = 0;
+}
+
+void proc_deadline(struct proc *p)
+{
+    uint64_t d = due_of(p);
+    if (!d)
+        return;                         /* (cleared: dropped by the next look) */
+    if (d < next_due)
+        next_due = d;
+    if (p->on_tl)
+        return;
+    p->tl_prev = 0;
+    p->tl_next = tl_head;
+    if (tl_head)
+        tl_head->tl_prev = p;
+    tl_head = p;
+    p->on_tl = 1;
+}
+
 static struct proc *proc_alloc(void)
 {
     struct proc *p = 0;
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state == P_UNUSED) {
-            p = &procs[i];
-            break;
-        }
+    static int filled;
+    if (!filled++)
+        for (int i = NPROC - 1; i >= 0; i--)
+            free_slots[++free_top] = i;     /* (once, at the first: slot 0 given first) */
+    if (free_top >= 0) {
+        p = &procs[free_slots[free_top--]];
+        if (p - procs >= proc_hi)
+            proc_hi = (int)(p - procs) + 1;
+    }
     if (!p) {
         static int told;                /* (once: a fork bomb would fill the log) */
         if (!told++)
@@ -78,8 +193,10 @@ static struct proc *proc_alloc(void)
     }
     memset(p, 0, sizeof *p);
     p->kstack = kmalloc(KBLOCK);
-    if (!p->kstack)
+    if (!p->kstack) {
+        free_slots[++free_top] = (int)(p - procs);
         return 0;
+    }
     arch_thread_init(p, p->kstack);
     *kstack_end(p) = KSTACK_MAGIC;
     p->kstack_top = ((uint64_t)(unsigned long)p->kstack + KBLOCK) & ~15UL;
@@ -88,6 +205,8 @@ static struct proc *proc_alloc(void)
        the kernel through p->tf */
     p->ctx = arch_initial_ctx(p->tf);
     p->pid = next_pid++;
+    p->pid_next = pid_hash[(unsigned)p->pid % PID_HASH];
+    pid_hash[(unsigned)p->pid % PID_HASH] = p;
     p->umask = 022;
     /* Linux's defaults: what fork does not copy over, init starts with */
     for (int r = 0; r < NRLIMIT; r++)
@@ -210,9 +329,9 @@ struct proc *proc_leader(struct proc *p)
 {
     if (p->tgid == p->pid)
         return p;
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state != P_UNUSED && procs[i].pid == p->tgid)
-            return &procs[i];
+    for (struct proc *q = pid_hash[(unsigned)p->tgid % PID_HASH]; q; q = q->pid_next)
+        if (q->pid == p->tgid && q->state != P_UNUSED)
+            return q;
     return p;
 }
 
@@ -227,7 +346,7 @@ static int live(struct proc *q)
 static int group_alive(int tgid, struct proc *except)
 {
     int n = 0;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (&procs[i] != except && procs[i].tgid == tgid && live(&procs[i]))
             n++;
     return n;
@@ -244,6 +363,10 @@ static void vfork_release(struct proc *p)
 
 static void proc_free(struct proc *p)
 {
+    if (p->state == P_UNUSED) {
+        kprintf("rainyday: pid %d's slot freed twice (left alone)\n", p->pid);
+        return;                         /* (a second time on the free stack: two threads in one slot) */
+    }
     pidns_release(p);
     procfs_remove(p->pid);
     fdt_put(p->fdt);
@@ -261,7 +384,12 @@ static void proc_free(struct proc *p)
     kfree(p->held);
     p->held = 0;
     p->held_max = 0;
+    rq_remove(p);
+    tl_remove(p);
+    pid_hash_remove(p);
+    futex_forget(p);
     p->state = P_UNUSED;
+    free_slots[++free_top] = (int)(p - procs);
 }
 
 /* a pid from user space, as the caller's pid namespace numbers it */
@@ -272,9 +400,9 @@ struct proc *proc_find_user(int vpid)
 
 struct proc *proc_find(int pid)
 {
-    for (int i = 0; i < NPROC; i++)
-        if (procs[i].state != P_UNUSED && procs[i].state != P_EMBRYO && procs[i].pid == pid)
-            return &procs[i];
+    for (struct proc *q = pid_hash[(unsigned)pid % PID_HASH]; q; q = q->pid_next)
+        if (q->pid == pid && q->state != P_UNUSED && q->state != P_EMBRYO)
+            return q;
     return 0;
 }
 
@@ -316,51 +444,45 @@ static void run_deferred(void)
 void scheduler(void)
 {
     struct cpu *c = this_cpu;           /* (the loop stays on its CPU) */
-    int last = 0;
     uint64_t me = 1UL << cpu_index();
     c->cur = 0;
     for (;;) {
         if (deferred_pending)
             run_deferred();
         /* real time first: of the runnable FIFO and RR threads, the
-           highest priority, round robin among equals */
-        struct proc *p = 0, *first = 0;
-        int first_at = 0, best = 0;
-        for (int i = 1; i <= NPROC; i++) {
-            struct proc *q = &procs[(last + i) % NPROC];
-            if (q->state == P_RUNNABLE && q->rt_prio > best &&
-                (!q->cpus_allowed || (q->cpus_allowed & me))) {
+           highest priority, the first queued among equals (round robin:
+           one that yields is queued again at the end); threads no longer
+           runnable leave the queue here */
+        struct proc *p = 0, *first = 0, *n;
+        int best = 0;
+        for (struct proc *q = rq_head; q; q = n) {
+            n = q->rq_next;
+            if (q->state != P_RUNNABLE) {
+                rq_remove(q);
+                continue;
+            }
+            if (q->rt_prio > best && (!q->cpus_allowed || (q->cpus_allowed & me))) {
                 best = q->rt_prio;
                 p = q;
-                first_at = (last + i) % NPROC;
             }
         }
-        if (p)
-            last = first_at;
-        /* round robin; a process with a positive nice passes up to
-           nice / 5 turns (nice 19: it runs one turn in five) while
-           another can run */
-        for (int i = 1; !p && i <= NPROC; i++) {
-            struct proc *q = &procs[(last + i) % NPROC];
-            if (q->state != P_RUNNABLE || (q->cpus_allowed && !(q->cpus_allowed & me)))
+        /* round robin, in the queue's order; a process with a positive
+           nice passes up to nice / 5 turns (nice 19: it runs one turn in
+           five) while another can run */
+        for (struct proc *q = rq_head; !p && q; q = q->rq_next) {
+            if (q->cpus_allowed && !(q->cpus_allowed & me))
                 continue;
-            if (!first) {
+            if (!first)
                 first = q;
-                first_at = (last + i) % NPROC;
-            }
             if (q->nice > 0 && q->sched_skip < q->nice / 5 + 1) {
                 q->sched_skip++;
                 continue;
             }
             q->sched_skip = 0;
             p = q;
-            last = (last + i) % NPROC;
-            break;
         }
-        if (!p && first) {
+        if (!p)
             p = first;
-            last = first_at;
-        }
         if (!p) {
             /* nothing to run: off any process's page tables (they may be
                freed), and the lock free while halted */
@@ -372,6 +494,7 @@ void scheduler(void)
             c->idle = 0;
             continue;
         }
+        rq_remove(p);
         p->state = P_RUNNING;
         c->cur = p;
         c->need_resched = 0;
@@ -400,7 +523,7 @@ void sched(void)
 
 void yield(void)
 {
-    current->state = P_RUNNABLE;
+    proc_runnable(current);
     sched();
 }
 
@@ -453,6 +576,7 @@ int sleep_until(void *chan, uint64_t tick)
         return -EINTR;
     wait_link(p, chan);
     p->wake_tick = tick;
+    proc_deadline(p);
     p->state = P_SLEEPING;
     sched();
     wait_unlink(p);
@@ -477,6 +601,7 @@ void sleep_nointr_until(void *chan, uint64_t tick)
     struct proc *p = current;
     wait_link(p, chan);
     p->wake_tick = tick;
+    proc_deadline(p);
     p->state = P_SLEEPING;
     sched();
     wait_unlink(p);
@@ -492,7 +617,7 @@ void wakeup(void *chan)
 {
     for (struct proc *p = waitq[whash(chan)]; p; p = p->wnext)
         if (p->chan == chan && p->state == P_SLEEPING)
-            p->state = P_RUNNABLE;
+            proc_runnable(p);
 }
 
 /* CPU time, measured with the clock (the cycle counter, once measured)
@@ -641,16 +766,27 @@ void timer_tick(int from_user)
 
 static void ticks_work(uint64_t n)
 {
-    for (int i = 0; i < NPROC; i++) {
-        struct proc *p = &procs[i];
-        if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
-            p->state = P_RUNNABLE;
-        if (p->alarm_tick && ticks >= p->alarm_tick) {
-            p->alarm_tick = p->alarm_interval ? ticks + p->alarm_interval : 0;
-            if (live(p))
-                signal_send_process(p, SIGALRM);
-            else
-                p->alarm_tick = 0;
+    if (ticks >= next_due) {            /* (the earliest deadline: due) */
+        next_due = ~0ULL;
+        struct proc *nx;
+        for (struct proc *p = tl_head; p; p = nx) {
+            nx = p->tl_next;
+            if (p->state == P_SLEEPING && p->wake_tick && ticks >= p->wake_tick)
+                proc_runnable(p);
+            if (p->alarm_tick && ticks >= p->alarm_tick) {
+                p->alarm_tick = p->alarm_interval ? ticks + p->alarm_interval : 0;
+                if (live(p))
+                    signal_send_process(p, SIGALRM);
+                else
+                    p->alarm_tick = 0;
+            }
+            /* still to come: kept (a timeout passed, the sleeper not yet
+               back to clear it: looked at again next tick) */
+            uint64_t d = due_of(p);
+            if (!d)
+                tl_remove(p);
+            else if (d < next_due)
+                next_due = d;
         }
     }
     net_timer();
@@ -760,7 +896,7 @@ static void do_exit(int wstatus, int group)
             l->group_exit = 1;
             l->group_status = wstatus;
         }
-        for (int i = 0; i < NPROC; i++)
+        for (int i = 0; i < proc_hi; i++)
             if (&procs[i] != p && procs[i].tgid == p->tgid && live(&procs[i]))
                 signal_send(&procs[i], SIGKILL);
     }
@@ -832,7 +968,7 @@ static void do_exit(int wstatus, int group)
            may join it any more */
         struct ns *ns = pidns_active(l);
         ns->pid.dead = 1;
-        for (int i = 0; i < NPROC; i++)
+        for (int i = 0; i < proc_hi; i++)
             if (live(&procs[i]) && procs[i].tgid != l->tgid && pidns_contains(ns, pidns_active(&procs[i])))
                 signal_send(&procs[i], SIGKILL);
     }
@@ -850,7 +986,7 @@ static void do_exit(int wstatus, int group)
             break;
         }
     int orphan_zombie = 0;
-    for (int i = 0; i < NPROC; i++)
+    for (int i = 0; i < proc_hi; i++)
         if (procs[i].state != P_UNUSED && procs[i].parent == l) {
             procs[i].parent = heir;
             if (procs[i].pdeathsig && procs[i].state != P_ZOMBIE) {
@@ -945,7 +1081,7 @@ void proc_times(struct proc *l, uint64_t *utime, uint64_t *stime)
 {
     *utime = l->gone_utime;
     *stime = l->gone_stime;
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if ((q == l || (q->tgid == l->tgid && q->state != P_ZOMBIE)) && q->state != P_UNUSED &&
             q->state != P_EMBRYO) {
@@ -1008,7 +1144,7 @@ static long do_wait(int pid, int options, struct waited *w, void *ru)
     struct proc *me = current, *p = proc_leader(current);
     for (;;) {
         int have = 0;
-        for (int i = 0; i < NPROC; i++) {
+        for (int i = 0; i < proc_hi; i++) {
             struct proc *q = &procs[i];
             if (q->state == P_UNUSED || q->state == P_EMBRYO || !wait_match(q, pid, p))
                 continue;
@@ -1362,7 +1498,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         c->vfork_parent = p;
         p->vfork_done = 0;
     }
-    c->state = P_RUNNABLE;
+    proc_runnable(c);
     if (event)
         ptrace_event(event, (uint64_t)vpid);
     if (flags & CLONE_VFORK) {
@@ -1396,7 +1532,7 @@ long proc_unshare(uint64_t flags)
         return -EINVAL;
     if (flags & (CLONE_VM | CLONE_SIGHAND | CLONE_THREAD)) {
         int threads = 0;
-        for (int i = 0; i < NPROC; i++)
+        for (int i = 0; i < proc_hi; i++)
             if (procs[i].tgid == p->tgid && live(&procs[i]))
                 threads++;
         if (threads > 1 || ((flags & CLONE_VM) && p->mm->refs > 1) ||
@@ -1637,7 +1773,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
     uvm_switch(p->mm);
     if (old) {
         /* the other threads go; their process is now this image */
-        for (int i = 0; i < NPROC; i++) {
+        for (int i = 0; i < proc_hi; i++) {
             struct proc *q = &procs[i];
             if (q != p && q->tgid == p->tgid && live(q)) {
                 q->tgid = q->pid;
@@ -1791,7 +1927,7 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd)
         kprintf("rainyday: init: %s: cannot execute (error %ld)\n", path, -r);
         panic("no init program");
     }
-    p->state = P_RUNNABLE;
+    proc_runnable(p);
     boot_stack_check();                 /* (main.c: the boot's deepest point is behind us) */
     kprintf("rainyday: starting %s (pid 1)\n", path);
 }

@@ -258,7 +258,7 @@ void ptrace_exit(struct proc *p, int wstatus)
 {
     if (p->tracer)
         ptrace_event(PTRACE_EVENT_EXIT, (uint64_t)(uint32_t)wstatus);
-    for (int i = 0; i < NPROC; i++) {
+    for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
         if (q->state == P_UNUSED || q->tracer != p->pid)
             continue;
@@ -681,7 +681,7 @@ long sys_ptrace(long req, int pid, unsigned long addr, unsigned long data)
             return -EIO;
         q->pt_flags |= PT_INTERRUPT;
         if (q->state == P_SLEEPING && !q->pt_stopped)
-            q->state = P_RUNNABLE;      /* a blocking call gives up, and runs again */
+            proc_runnable(q);           /* a blocking call gives up, and runs again */
         wakeup(&q->pt_resume);          /* (out of LISTEN) */
         return 0;
     case PTRACE_SETOPTIONS:
