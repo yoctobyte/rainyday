@@ -56,3 +56,5 @@ frames. Programs are loaded by the arch's loader (0014, stage 3);
 ## Log
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
+- 2026-11-26: done: pc uses the MMU unit (mm/uvm.c, vmalloc, elf) unchanged; mm/nommu.c is the unit without, in the esp32s3 profile (the no-MMU profile the ticket's micro became), which builds today (gcc, 2026-11-26) and boots on the S3.
+- 2026-11-26: open -> done.

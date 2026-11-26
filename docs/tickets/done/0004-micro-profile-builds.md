@@ -103,3 +103,5 @@ The same pass after two days of PC work (USB, rump NICs, netboot):
 ## Log
 
 - 2026-11-18: moved into the ticket folders (status was the State line above).
+- 2026-11-26: done: the 32-bit no-MMU profile is esp32s3 (Xtensa LX7; the ticket's micro), and it builds with gcc and pxx, no warnings (2026-11-26); regress's profiles section builds it on both and fails on a warning. RV32 is not a profile yet: it comes with a board.
+- 2026-11-26: open -> done.

@@ -250,6 +250,10 @@ s_profiles() {
   check "kernel check-units" "$work/p.log" '^check-units: ok'
   for k in $KS; do
     if [[ $k == gcc ]]; then a=(TOOLCHAIN=gcc); else a=(TOOLCHAIN=pxx PXX="$PXX"); fi
+    # the 32-bit no-MMU profile (Xtensa, 0004): builds, no warnings
+    (cd kernel && nice make -s -j3 "${a[@]}" PROFILE=esp32s3) > "$work/p.log" 2>&1 && ! grep -qi 'warning' "$work/p.log" &&
+      echo "esp32s3: built" >> "$work/p.log"
+    check "profile esp32s3 $k: 32-bit, no MMU, warnings clean" "$work/p.log" '^esp32s3: built'
     (cd kernel && nice make -s -j3 "${a[@]}" PROFILE=microvm) > "$work/p.log" 2>&1 ||
       { fail=$((fail + 1)); echo "regress: profile microvm $k: build FAIL"; continue; }
     VMM=microvm QEMU_EXTRA="-smp 4" SPACE=600 WAIT=60 CMDS='nproc; echo MVOK' \
