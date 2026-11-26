@@ -398,6 +398,9 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
         return r;
     }
     }
+    if (!f->inode)                      /* a pidfd, vfio container or group, fence, dma-buf: no read of
+                                           their own (Linux: EINVAL), and no inode (ticket 0055) */
+        return -EINVAL;
     if ((f->inode->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
     long r = f->mm ? procfs_mem_rw(f, *off, buf, n, 0) : fs_read(f->inode, *off, (void *)buf, n);
@@ -406,6 +409,17 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
         fsn_inode(f->inode, FSN_ACCESS);
     }
     return r;
+}
+
+/* RLIMIT_FSIZE: may a regular file reach size bytes; if not, SIGXFSZ
+   (Linux's inode_newsize_ok, generic_write_check_limits; ticket 0066) */
+static int fsize_ok(uint64_t size)
+{
+    uint64_t lim = current->rlim[1].cur;
+    if (lim == ~0UL || size <= lim)
+        return 1;
+    signal_send(current, SIGXFSZ);
+    return 0;
 }
 
 static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *off)
@@ -444,8 +458,19 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
         return r;
     }
     }
+    if (!f->inode)                      /* (as in file_read) */
+        return -EINVAL;
     if (f->flags & O_APPEND)
         *off = f->inode->size;
+    if (n && (f->inode->mode & S_IFMT) == S_IFREG && current->rlim[1].cur != ~0UL) {
+        uint64_t lim = current->rlim[1].cur;
+        if (*off >= lim) {              /* (at or past the limit: nothing, and the signal) */
+            fsize_ok(*off + 1);
+            return -EFBIG;
+        }
+        if (n > lim - *off)
+            n = lim - *off;             /* (up to it: what fits) */
+    }
     if (n)
         file_kill_privs(f->inode, 0);
     long r = f->mm ? procfs_mem_rw(f, *off, (void *)buf, n, 1) : fs_write(f->inode, *off, (const void *)buf, n);
@@ -561,6 +586,10 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
         done += (uint64_t)r;
         if ((uint64_t)r < want || done >= total || (!write && !read_on))
             break;
+        int sb = syscall_break();      /* (a long one: others run; a signal ends /dev/zero's and
+                                           urandom's with what was done, a file's only SIGKILL, as Linux) */
+        if (sb == 2 || (sb && (f->kind == FILE_ZERO || f->kind == FILE_RANDOM)))
+            break;
     }
     kfree(k);
     return done ? (long)done : r;
@@ -619,7 +648,7 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
         done += w;
         /* from a stream (tty, pipe, socket), what one read brought: reading
            on would block, or swallow an end of file the caller should see */
-        if (w < r || in->kind != FILE_INODE)
+        if (w < r || in->kind != FILE_INODE || syscall_break() == 2)
             break;
     }
     kfree(buf);
@@ -1155,6 +1184,8 @@ static long sys_ftruncate(long fd, int64_t size)
         return -EINVAL;
     if (size < 0)
         return -EINVAL;
+    if ((uint64_t)size > f->inode->size && !fsize_ok((uint64_t)size))
+        return -EFBIG;
     file_kill_privs(f->inode, 0);
     int r = fs_truncate(f->inode, (uint64_t)size);
     if (r == 0)
@@ -1386,6 +1417,8 @@ static long map_huge(uint64_t addr, uint64_t len, int prot, int flags, struct in
 static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, uint64_t off)
 {
     struct inode *ip = 0;
+    if (!(flags & (MAP_SHARED | MAP_PRIVATE)))      /* neither: Linux's EINVAL (after a bad fd's EBADF) */
+        return !(flags & MAP_ANONYMOUS) && !fd_get(fd) ? -EBADF : -EINVAL;
     int implied = !(prot & PROT_EXEC) && (prot & PROT_READ) &&
                   (proc_leader(current)->personality & READ_IMPLIES_EXEC);
     if (implied)
@@ -1539,6 +1572,13 @@ long map_region(uint64_t addr, uint64_t len, int prot, int flags, struct inode *
         return -EINVAL;
     len = PAGE_ROUND_UP(len);
     struct proc *p = current;
+    /* RLIMIT_AS and RLIMIT_DATA: what it adds (a fixed map over regions
+       replaces them: only the rest counts, as Linux) */
+    int data = !(flags & MAP_SHARED) && (prot & PROT_WRITE);
+    int fixed = (flags & MAP_FIXED) && !(flags & MAP_FIXED_NOREPLACE) && addr < USER_TOP && len <= USER_TOP - addr;
+    uint64_t over = fixed ? uvm_mapped(p, addr, addr + len, 0) : 0;
+    if (!uvm_may_grow(p, len - over, 0) || (data && !uvm_may_grow(p, len - (fixed ? uvm_mapped(p, addr, addr + len, 1) : 0), 1)))
+        return -ENOMEM;
     long placed = uvm_place(p, addr, len, (flags & MAP_FIXED_NOREPLACE) ? 2 : (flags & MAP_FIXED) ? 1 : 0);
     if (placed < 0)
         return placed;
@@ -1712,6 +1752,8 @@ static long sys_mremap(uint64_t old, uint64_t old_size, uint64_t new_size, int f
             (to < old + old_size && to + new_size > old))
             return -EINVAL;
     }
+    if (new_size > old_size && !uvm_may_grow(p, new_size - old_size, !v->shared && (v->prot & PROT_WRITE)))
+        return -ENOMEM;                 /* (RLIMIT_AS, RLIMIT_DATA: the old one goes, so the difference) */
     long placed = uvm_place(p, to_hint(flags, new_addr), new_size, (flags & MREMAP_FIXED) ? 1 : 0);
     if (placed < 0)
         return placed;
@@ -3137,8 +3179,17 @@ static long sys_pselect6(long nfds, uint64_t r, uint64_t w, uint64_t e, uint64_t
 
 /* ---- more files ------------------------------------------------------ */
 
-static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
+/* renameat2's flags: RENAME_NOREPLACE (the new name must be free) and
+   RENAME_EXCHANGE (the two swap); RENAME_WHITEOUT (overlayfs's) and any
+   other: EINVAL (they were dropped, a NOREPLACE replacing: 0055) */
+#define RENAME_NOREPLACE 1
+#define RENAME_EXCHANGE 2
+static long sys_renameat2(long olddir, unsigned long oldp, long newdir, unsigned long newp, unsigned flags)
 {
+    if (flags & ~(unsigned)(RENAME_NOREPLACE | RENAME_EXCHANGE))
+        return -EINVAL;
+    if ((flags & RENAME_NOREPLACE) && (flags & RENAME_EXCHANGE))
+        return -EINVAL;
     if (!(oldp = user_path(oldp, 0)) || !(newp = user_path(newp, 1)))
         return -EFAULT;
     struct path od, nd;
@@ -3148,7 +3199,21 @@ static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned 
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
+    if (flags & RENAME_EXCHANGE)
+        return fs_exchange(od, (const char *)oldp, nd, (const char *)newp);
+    if (flags & RENAME_NOREPLACE) {
+        struct path t;
+        if ((r = fs_lookup_path_nofollow(nd, (const char *)newp, &t)) == 0)
+            return -EEXIST;
+        if (r != -ENOENT)
+            return r;
+    }
     return fs_rename(od, (const char *)oldp, nd, (const char *)newp);
+}
+
+static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
+{
+    return sys_renameat2(olddir, oldp, newdir, newp, 0);
 }
 
 static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
@@ -3279,6 +3344,8 @@ static long sys_truncate(unsigned long path, int64_t size)
         return r;
     if (ip->execs > 0)
         return -ETXTBSY;
+    if ((uint64_t)size > ip->size && !fsize_ok((uint64_t)size))
+        return -EFBIG;
     file_kill_privs(ip, 0);
     if ((r = fs_truncate(ip, (uint64_t)size)) == 0)
         fsn_inode(ip, FSN_MODIFY);
@@ -4145,7 +4212,7 @@ static long sys_copy_file_range(long in_fd, unsigned long in_offp, long out_fd, 
         ioff += (uint64_t)w;
         ooff += (uint64_t)w;
         done += w;
-        if (w < r)
+        if (w < r || syscall_break() == 2)
             break;
     }
     if (done > 0) {
@@ -4224,6 +4291,8 @@ static long sys_fallocate(long fd, int mode, int64_t off, int64_t len)
     uint64_t end = (uint64_t)off + (uint64_t)len;
     if ((ip->seals & F_SEAL_GROW) && !keep && end > ip->size)
         return -EPERM;
+    if (!keep && end > ip->size && !fsize_ok(end))
+        return -EFBIG;
     if ((ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) && (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE)))
         return -EPERM;
     int r = 0;
@@ -4473,6 +4542,8 @@ static long sys_getrandom(uint64_t buf, uint64_t n, unsigned flags)
     uint8_t k[256];                     /* (a part at a time: what was given before a fault counts) */
     uint64_t done = 0;
     while (done < n) {
+        if (done && done % 4096 == 0 && syscall_break())
+            break;                      /* (a signal: what was made so far) */
         uint64_t m = n - done < sizeof k ? n - done : sizeof k;
         random_bytes(k, m);
         if (copy_to_user(buf + done, k, m))
@@ -4817,8 +4888,8 @@ static long dispatch(struct trapframe *tf)
     case __NR_sysinfo:            return sys_sysinfo(a0);
     case __NR_getrusage:          return sys_getrusage((int)a0, a1);
     case __NR_rename:             return sys_renameat(AT_FDCWD, a0, AT_FDCWD, a1);
-    case __NR_renameat:
-    case __NR_renameat2:          return sys_renameat((long)(int)a0, a1, (long)(int)a2, a3);
+    case __NR_renameat:           return sys_renameat((long)(int)a0, a1, (long)(int)a2, a3);
+    case __NR_renameat2:          return sys_renameat2((long)(int)a0, a1, (long)(int)a2, a3, (unsigned)a4);
     case __NR_rmdir:              return sys_unlinkat(AT_FDCWD, a0, AT_REMOVEDIR);
     case __NR_link:               return sys_linkat(AT_FDCWD, a0, AT_FDCWD, a1);
     case __NR_linkat:             return sys_linkat((long)(int)a0, a1, (long)(int)a2, a3);
@@ -5062,7 +5133,8 @@ static long dispatch(struct trapframe *tf)
     long r = arch_dispatch(tf);
     if (r != -ENOSYS)
         return r;
-    kprintf("rainyday: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
-            current->pid, current->name, nr, a0, a1, a2);
+    if (kprintf_ratelimit())
+        kprintf("rainyday: pid %d (%s): unsupported syscall %llu (%#llx, %#llx, %#llx)\n",
+                current->pid, current->name, nr, a0, a1, a2);
     return -ENOSYS;
 }

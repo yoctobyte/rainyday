@@ -381,7 +381,11 @@ int uvm_install(struct proc *p, uint64_t va, uint64_t pa, int write)
     if (old)
         frame_free(old);
     struct vma *v = uvm_find(p, va);
-    return vm_map(p->mm->pml4, va, pa, PTE_U | (write ? PTE_W : 0) | (v ? nx(v) : PTE_NX)) < 0 ? -ENOMEM : 0;
+    /* as the region allows: a PROT_NONE one's page out of user reach (a
+       MAP_HUGETLB PROT_NONE mmap was reachable; ticket 0055), writable
+       only where it may be written */
+    uint64_t fl = !v ? PTE_NX : (v->prot ? PTE_U : 0) | nx(v) | (write && (v->prot & PROT_WRITE) ? PTE_W : 0);
+    return vm_map(p->mm->pml4, va, pa, fl) < 0 ? -ENOMEM : 0;
 }
 
 static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len);
@@ -419,6 +423,8 @@ static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
 long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc, struct file *hold)
 {
     len = PAGE_ROUND_UP(len);
+    if (!uvm_may_grow(p, len, 0))
+        return -ENOMEM;                 /* (RLIMIT_AS; a device's memory is shared: not data) */
     uint64_t va = uvm_unmapped(p, len, 0);
     if (!va)
         return -ENOMEM;
@@ -463,6 +469,11 @@ int uvm_populate(struct proc *p, struct vma *v)
 
 int uvm_grow(struct proc *p, uint64_t from, uint64_t to)
 {
-    (void)p; (void)from; (void)to;
-    return 0;                           /* an address that is free is free */
+    /* the region ending at from grows to to (brk, mremap in place): within
+       RLIMIT_AS, and RLIMIT_DATA if it is private writable (ticket 0066) */
+    struct vma *v = from ? uvm_find(p, from - 1) : 0;
+    int data = !v || (!v->shared && (v->prot & PROT_WRITE));
+    if (p->mm->heap && p->mm->heap->end == from)
+        data = 1;                       /* (the heap, empty at first: no region at from - 1) */
+    return to <= from || uvm_may_grow(p, to - from, data) ? 0 : -1;
 }

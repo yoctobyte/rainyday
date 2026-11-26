@@ -186,6 +186,24 @@ void kvprintf(const char *fmt, va_list ap)
     format(&s, fmt, ap);
 }
 
+int kprintf_ratelimit(void)
+{
+    static uint64_t start;
+    static unsigned printed, missed;
+    uint64_t t = ticks;
+    if (!start || t - start >= 500) {   /* (100 Hz: 5 s) */
+        if (missed)
+            kprintf("rainyday: %u messages suppressed\n", missed);
+        start = t ? t : 1, printed = missed = 0;
+    }
+    if (printed >= 10) {
+        missed++;
+        return 0;
+    }
+    printed++;
+    return 1;
+}
+
 void kprintf(const char *fmt, ...)
 {
     va_list ap;

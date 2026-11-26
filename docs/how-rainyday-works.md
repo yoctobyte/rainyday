@@ -534,6 +534,13 @@ microvm and Firecracker, netboot under BIOS and UEFI. A run takes a bit
 over an hour on the development machine; each change gets a quick check of
 the parts it touches first.
 
+What isolation rests on gets more than tests (docs/assurance.md): small
+functions checked by CBMC against their contracts for every input
+(`tools/prove.sh`), the device gate as a model with every state explored
+(`docs/assurance/gate-model.py`), the core's invariants checked as it runs
+(`invariants=N`), and random system calls under those invariants on both
+compilers' kernels, compared with Linux (`tools/fuzz.sh`).
+
 ## 15. Limits today
 
 Honest notes for whoever reads further:
@@ -548,6 +555,13 @@ Honest notes for whoever reads further:
 - **Disk drivers do one request at a time.**
 - **Fixed tables**: 128 processes, 1024 descriptors per process, 8 network
   interfaces, 64 block devices.
+- **No OOM killer**: when memory runs out, the allocation that finds none
+  fails (a page fault: SIGSEGV for whoever faulted, root's processes too).
+  Resource limits (RLIMIT_AS, NPROC, ...) are what keeps one user from
+  getting there.
+- **A system call runs with interrupts off** (under the big lock): a long
+  one delays them; the loops that can run long do the timer's work, yield
+  and stop at a signal themselves.
 - **`vfork` is a full fork** (correct, slower); the exit signal of `clone`
   is always SIGCHLD.
 - **No cgroups, no user or network namespaces, no io_uring, no eBPF.**

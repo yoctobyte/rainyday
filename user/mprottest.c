@@ -19,12 +19,23 @@
 #include <sys/mount.h>
 #include <sys/shm.h>
 #include <sys/stat.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <unistd.h>
 
 #ifndef F_ADD_SEALS
 #define F_ADD_SEALS 1033
 #define F_SEAL_WRITE 8
 #endif
+
+static sigjmp_buf back;
+static volatile int faulted;
+static void segv(int sig)
+{
+    (void)sig;
+    faulted = 1;
+    siglongjmp(back, 1);
+}
 
 static int fail(const char *what)
 {
@@ -155,6 +166,29 @@ int main(void)
         munmap(f, 4096);
         close(fb);
     }
+
+    /* PROT_NONE is out of reach however the memory comes: MAP_HUGETLB's
+       pages are put in at once (they were user-reachable; ticket 0055).
+       (Linux, with no huge pages set aside: ENOMEM, nothing to check.) */
+    char *h = mmap(0, 2 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+    if (h != MAP_FAILED) {              /* (read here: a fork's child might not have the pages) */
+        struct sigaction sa = { .sa_handler = segv }, old;
+        sigaction(SIGSEGV, &sa, &old);
+        faulted = 0;
+        if (sigsetjmp(back, 1) == 0) {
+            volatile char x = h[4096];
+            (void)x;
+        }
+        sigaction(SIGSEGV, &old, 0);
+        if (!faulted)
+            return fail("a PROT_NONE MAP_HUGETLB page read");
+        munmap(h, 2 << 20);
+    }
+    /* neither MAP_SHARED nor MAP_PRIVATE: EINVAL (a bad fd: EBADF first) */
+    if (mmap(0, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) != MAP_FAILED || errno != EINVAL)
+        return fail("mmap with no type not EINVAL");
+    if (mmap(0, 4096, PROT_READ, 0, 999, 0) != MAP_FAILED || errno != EBADF)
+        return fail("mmap with no type and a bad fd not EBADF");
 
     unlink(path);
     rmdir(dir);

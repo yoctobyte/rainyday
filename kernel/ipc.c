@@ -341,10 +341,12 @@ long sys_shmat(int id, uint64_t addr, int flag)
     int mflags = MAP_SHARED;
     uint64_t len = PAGE_ROUND_UP(s->size);
     if (addr) {
-        if (!(flag & SHM_REMAP))
-            for (uint64_t a = addr; a < addr + len; a += PAGE_SIZE)
-                if (uvm_find(current, a))
-                    return -EINVAL;
+        if (addr >= USER_TOP || len > USER_TOP - addr)
+            return -EINVAL;
+        /* one look at the regions, not one per page: a segment of 2^47
+           bytes was 2^35 lookups under the lock (ticket 0055) */
+        if (!(flag & SHM_REMAP) && uvm_overlap(current, addr, addr + len))
+            return -EINVAL;
         mflags |= MAP_FIXED;
     } else if (flag & SHM_REMAP) {
         return -EINVAL;

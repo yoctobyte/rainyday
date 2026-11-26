@@ -414,6 +414,29 @@ int uvm_add(struct proc *p, uint64_t start, uint64_t end, int prot)
     return start < end && uvm_new(p, start, end, prot) ? 0 : -1;
 }
 
+uint64_t uvm_mapped(struct proc *p, uint64_t lo, uint64_t hi, int data)
+{
+    uint64_t n = 0;
+    for (struct vma *v = p->mm->vmas; v; v = v->next) {
+        if (data && (v->shared || !(v->prot & PROT_WRITE)))
+            continue;
+        uint64_t a = v->start > lo ? v->start : lo, b = v->end < hi ? v->end : hi;
+        if (a < b)
+            n += b - a;
+    }
+    return n;
+}
+
+int uvm_may_grow(struct proc *p, uint64_t n, int data)
+{
+    uint64_t as = p->rlim[9].cur, dl = p->rlim[2].cur;
+    if (as != ~0UL && (n > as || uvm_mapped(p, 0, USER_TOP, 0) > as - n))
+        return 0;
+    if (data && dl != ~0UL && (n > dl || uvm_mapped(p, 0, USER_TOP, 1) > dl - n))
+        return 0;
+    return 1;
+}
+
 struct vma *uvm_find(struct proc *p, uint64_t va)
 {
     struct vma *v = at_or_below(p->mm, va);

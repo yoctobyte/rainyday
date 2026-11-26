@@ -380,7 +380,8 @@ void signal_deliver(struct trapframe *tf)
         }
 #ifndef ARCH_SIGRETURN_TRAMPOLINE
         if (!(a->flags & SA_RESTORER)) {
-            kprintf("rainyday: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
+            if (kprintf_ratelimit())
+                kprintf("rainyday: pid %d: signal %d has a handler but no restorer\n", p->pid, sig);
             proc_kill_self(sig);
         }
 #endif

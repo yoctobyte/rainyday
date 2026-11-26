@@ -56,7 +56,8 @@ _Static_assert(sizeof(struct rt_sigframe) == 8 + 304 + 128, "rt_sigframe");
 /* no room for the frame on the program's stack: as Linux, SIGSEGV */
 static void __attribute__((noreturn)) no_stack(struct proc *p, int sig)
 {
-    kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
+    if (kprintf_ratelimit())
+        kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
     proc_kill_self(SIGSEGV);
 }
 

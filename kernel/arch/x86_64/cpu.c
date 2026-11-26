@@ -383,12 +383,14 @@ void trap(struct trapframe *tf)
             if (a->handler == SIG_IGN)
                 a->handler = SIG_DFL;
         } else if (!user || a->handler <= SIG_IGN || (current->sig_blocked & SIGBIT(sig))) {
-            kprintf("rainyday: pid %d (%s): %s at rip %#llx", current->pid, current->name,
-                    sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
-                    tf->rip);
-            if (tf->vector == 14)
-                kprintf(", address %#llx", read_cr2());
-            kprintf("\n");
+            if (!user || kprintf_ratelimit()) {
+                kprintf("rainyday: pid %d (%s): %s at rip %#llx", current->pid, current->name,
+                        sig == SIGSEGV ? "segmentation fault" : exception_names[tf->vector],
+                        tf->rip);
+                if (tf->vector == 14)
+                    kprintf(", address %#llx", read_cr2());
+                kprintf("\n");
+            }
             proc_kill_self(sig);
         }
         struct ksiginfo k = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };

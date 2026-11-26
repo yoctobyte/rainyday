@@ -50,7 +50,8 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     uint32_t top = (uint32_t)sp - 16;   /* (the caller's save area stays) */
     uint32_t fsp = (top - sizeof(struct rt_sigframe)) & ~15u;
     if (!uvm_range_ok(p, fsp, sp - fsp)) {
-        kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
+        if (kprintf_ratelimit())
+            kprintf("rainyday: pid %d: no stack for signal %d\n", p->pid, sig);
         proc_kill_self(SIGSEGV);
     }
     struct rt_sigframe *f = (struct rt_sigframe *)(unsigned long)fsp;

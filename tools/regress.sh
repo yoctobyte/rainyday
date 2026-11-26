@@ -3,7 +3,7 @@
 # the quick check is one build and tools/units.sh). Builds the kernels,
 # then boots each test on each, one VM at a time, niced. About 40 boots.
 #   PXX_ALLOW_FULL_SUITE=1 tools/regress.sh [SECTION...]
-# SECTION: uapi model units suites disks alpine blk devices virtio1 vmms nvme profiles
+# SECTION: uapi model prove fuzz units suites disks alpine blk devices virtio1 vmms nvme profiles
 #          usb acpi (default: all, in that order)
 # KS="gcc pxx"   the kernels (kernel/build/K); PXX=... the pxx compiler
 #                (default ~/pxx-gbx/compiler/pascal26)
@@ -74,6 +74,24 @@ s_uapi() {
 s_model() {
   { python3 -I docs/assurance/gate-model.py && python3 -I docs/assurance/gate-model.py --plant && echo "model: ok"; } > "$work/m.log" 2>&1
   check "the device gate's model: the rules hold, each planted bug found" "$work/m.log" '^model: ok'
+}
+# the small functions' contracts (tools/prove.sh, ticket 0052; CBMC from
+# ~/rainyday-payload/cbmc): each verified, each planted bug found
+s_prove() {
+  if [[ ! -x ${CBMC:-$HOME/rainyday-payload/cbmc/x/usr/bin/cbmc} ]]; then
+    echo "  (no CBMC: the contracts not checked)"; return
+  fi
+  { nice tools/prove.sh && nice tools/prove.sh --plant && echo "prove: all"; } > "$work/pv.log" 2>&1
+  check "the small functions' contracts: verified, each planted bug found" "$work/pv.log" '^prove: all'
+}
+# random system calls (tools/fuzz.sh, ticket 0055): 3 minutes a kernel, a
+# seed of the day's, under the invariants
+s_fuzz() {
+  local seed=$(( $(date +%s) / 86400 ))
+  for k in $KS; do
+    tools/fuzz.sh "$seed" 3 "$(kname "$k")" > "$work/fz.log" 2>&1
+    check "fuzz $k (seed $seed, 3 min)" "$work/fz.log" '^fuzz: PASS'
+  done
 }
 s_units() {
   for k in $KS; do
@@ -326,7 +344,7 @@ s_usb() {
 
 [[ ${PXX_ALLOW_FULL_SUITE:-} == 1 ]] || { echo "regress: the full suite; PXX_ALLOW_FULL_SUITE=1 to run it"; exit 2; }
 sections=("$@")
-[[ ${#sections[@]} -gt 0 ]] || sections=(uapi model units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
+[[ ${#sections[@]} -gt 0 ]] || sections=(uapi model prove fuzz units suites disks alpine blk devices virtio1 vmms nvme profiles usb acpi)
 build
 for s in "${sections[@]}"; do echo "== $s"; "s_$s"; done
 echo "regress: $pass ok, $fail failed"

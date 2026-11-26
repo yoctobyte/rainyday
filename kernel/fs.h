@@ -283,6 +283,7 @@ int fs_lookup_nofollow(struct path cwd, const char *path, struct inode **out);
 int fs_rmdir(struct path cwd, const char *path);
 int fs_link(struct path odir, const char *oldpath, struct path ndir, const char *newpath);
 int fs_rename(struct path odir, const char *oldpath, struct path ndir, const char *newpath);
+int fs_exchange(struct path odir, const char *oldpath, struct path ndir, const char *newpath);
 int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev);
 void fs_changed(struct inode *ip);              /* after a change to mode or times */
 int fs_ensure_pages(struct inode *ip, uint64_t npages);    /* room in ip->pages */

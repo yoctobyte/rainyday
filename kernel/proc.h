@@ -109,6 +109,7 @@ struct k_sigaction {
 #define SIGTTOU  22
 #define SIGURG   23
 #define SIGXCPU  24
+#define SIGXFSZ  25
 #define SIGVTALRM 26
 #define SIGPROF  27
 #define SIGWINCH 28
@@ -341,6 +342,11 @@ void uvm_index(struct mm *m);                       /* the list built by hand: i
 const char *vma_audit(struct mm *m, struct vma **bad, int settled);  /* 0, or what is wrong with m's regions */
 extern int vma_check;                               /* vma.check=1: list and tree checked at each change */
 uint64_t uvm_unmapped(struct proc *p, uint64_t len, uint64_t hint);    /* 0: no room */
+/* bytes of [lo, hi) in regions (data: only private writable ones) */
+uint64_t uvm_mapped(struct proc *p, uint64_t lo, uint64_t hi, int data);
+/* RLIMIT_AS, and RLIMIT_DATA for private writable memory (data): may the
+   address space grow by n bytes (Linux's may_expand_vm; ticket 0066) */
+int uvm_may_grow(struct proc *p, uint64_t n, int data);
 /* vm.mmap_min_addr: nothing is mapped below it (MAP_FIXED, mremap, shmat,
    ELF segments) but by CAP_SYS_RAWIO, so a kernel null dereference faults
    instead of reading what a program put there (ticket 0030) */
@@ -429,6 +435,12 @@ void proc_start_init(const char *path, char *const argv[], const char *cwd);
 void scheduler(void) __attribute__((noreturn));
 void sched(void);                       /* give up the CPU (state already set) */
 void yield(void);
+/* in a system call that may run long (gigabytes generated or copied): the
+   CPU given up if its time is up; 2 if SIGKILL is pending, 1 another
+   signal, else 0 (stop there, with what was done: Linux's cond_resched and
+   signal checks in such loops; with the one lock, every other process
+   waited; 0055). Regular files stop only for 2, as Linux's. */
+int syscall_break(void);
 int sleep_on(void *chan);               /* -EINTR when a signal is pending */
 void sleep_nointr(void *chan);                 /* until a wakeup (or any signal); loop */
 void sleep_nointr_until(void *chan, uint64_t tick);     /* the same, or until that tick */

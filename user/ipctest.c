@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ipc.h>
+#include <sys/mman.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
@@ -111,6 +112,23 @@ static void test_shm(void)
     shmdt(at);
     check("SHM_RND", shmat(id, want + 4097, SHM_RND) == want + 4096);
     shmdt(want + 4096);
+    shmctl(id, IPC_RMID, 0);
+
+    /* a big segment at a given address: one look at what is there, not one
+       per page (2^32 pages here: the fuzzer's hang, ticket 0055) */
+    id = shmget(IPC_PRIVATE, 1UL << 44, 0600 | SHM_NORESERVE);
+    check("big segment", id >= 0);
+    char *near = (char *)0x100000000000UL, *blk = mmap(near + (1UL << 44) - 4096, 4096, PROT_READ,
+                                                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    check("big, its end occupied", shmat(id, near, 0) == (void *)-1 && errno == EINVAL);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    check("big, quickly", t1.tv_sec - t0.tv_sec < 2);
+    munmap(blk, 4096);
+    check("big, at an address", shmat(id, near, 0) == near);
+    shmdt(near);
+    check("big, past the user half", shmat(id, (char *)0x7ff000000000UL, 0) == (void *)-1 && errno == EINVAL);
     shmctl(id, IPC_RMID, 0);
 
     /* permissions: nobody may not read a 0600 segment */

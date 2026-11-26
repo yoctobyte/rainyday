@@ -10,7 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <signal.h>
+#include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/time.h>
+#include <time.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -48,6 +52,8 @@ static int is_uuid4(const char *s)
     }
     return s[14] == '4' && strchr("89ab", s[19]);
 }
+
+static void nothing(int sig) { (void)sig; }
 
 int main(int argc, char **argv)
 {
@@ -140,6 +146,24 @@ int main(int argc, char **argv)
     }
     check("at_random", strlen(out[0]) == 33 && strcmp(out[0], out[1]) != 0 &&
                        strncmp(out[0], "676962", 6) != 0);
+
+    /* a long getrandom stops at a signal, with what it made: 1 GiB takes
+       seconds, and under the one kernel lock nothing else ran (0055) */
+    size_t huge = 1UL << 30;
+    char *hm = mmap(0, huge, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (hm != MAP_FAILED) {
+        struct sigaction sa = { .sa_handler = nothing };
+        sigaction(SIGALRM, &sa, 0);
+        struct itimerval it = { { 0, 0 }, { 0, 50000 } };
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        setitimer(ITIMER_REAL, &it, 0);
+        long r = getrandom(hm, huge, 0);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double s = (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+        check("getrandom stops at a signal", r > 0 && (size_t)r < huge && s < 1.0);
+        munmap(hm, huge);
+    }
 
     if (!bad)
         printf("randtest: ok\n");

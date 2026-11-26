@@ -1,0 +1,170 @@
+/* Rainyday: resource limits that hold (ticket 0066). Each in a child of
+   its own, as root (units run so):
+   - RLIMIT_NPROC: a user's forks end in EAGAIN at the limit (its own
+     processes counted); root's do not
+   - RLIMIT_AS: mmap, brk and mremap may not take the address space past it
+   - RLIMIT_DATA: private writable memory may not pass it; shared or
+     read-only memory is not data
+   - RLIMIT_FSIZE: a write is cut at the limit, then EFBIG and SIGXFSZ;
+     truncate and fallocate past it EFBIG; shrinking is fine
+   Prints "rlimittest: ok". */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int bad;
+#define FAIL(...) (printf("rlimittest: FAIL " __VA_ARGS__), printf("\n"), _exit(1))
+
+static void lim(int r, rlim_t n)
+{
+    struct rlimit l = { n, n };
+    if (setrlimit(r, &l) < 0)
+        FAIL("setrlimit %d: %s", r, strerror(errno));
+}
+
+static void nproc(void)
+{
+    lim(RLIMIT_NPROC, 4);
+    if (setresgid(1000, 1000, 1000) < 0 || setresuid(1000, 1000, 1000) < 0)
+        FAIL("setuid: %s", strerror(errno));
+    int made = 0, err = 0;
+    pid_t kids[16];
+    for (int i = 0; i < 16; i++) {
+        pid_t c = fork();
+        if (c == 0) {
+            pause();
+            _exit(0);
+        }
+        if (c < 0) {
+            err = errno;
+            break;
+        }
+        kids[made++] = c;
+    }
+    for (int i = 0; i < made; i++)
+        kill(kids[i], SIGKILL);
+    while (wait(0) > 0)
+        ;
+    if (err != EAGAIN || made > 3)
+        FAIL("RLIMIT_NPROC 4: %d forks, then %s", made, strerror(err));
+    _exit(0);
+}
+
+static void nproc_root(void)
+{
+    lim(RLIMIT_NPROC, 1);
+    pid_t c = fork();
+    if (c < 0)
+        FAIL("RLIMIT_NPROC held root to it: %s", strerror(errno));
+    if (c == 0)
+        _exit(0);
+    waitpid(c, 0, 0);
+    _exit(0);
+}
+
+static void as(void)
+{
+    lim(RLIMIT_AS, 256 << 20);
+    void *big = mmap(0, 512 << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (big != MAP_FAILED || errno != ENOMEM)
+        FAIL("RLIMIT_AS: a 512 MiB map in 256 MiB");
+    char *small = mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (small == MAP_FAILED)
+        FAIL("RLIMIT_AS: a 1 MiB map: %s", strerror(errno));
+    if (mremap(small, 1 << 20, 400 << 20, MREMAP_MAYMOVE) != MAP_FAILED || errno != ENOMEM)
+        FAIL("RLIMIT_AS: mremap to 400 MiB");
+    if (sbrk(300 << 20) != (void *)-1 || errno != ENOMEM)
+        FAIL("RLIMIT_AS: brk by 300 MiB");
+    if (sbrk(1 << 20) == (void *)-1)
+        FAIL("RLIMIT_AS: brk by 1 MiB: %s", strerror(errno));
+    _exit(0);
+}
+
+static void data(void)
+{
+    lim(RLIMIT_DATA, 64 << 20);
+    void *w = mmap(0, 128 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (w != MAP_FAILED || errno != ENOMEM)
+        FAIL("RLIMIT_DATA: a private writable 128 MiB map in 64 MiB");
+    void *s = mmap(0, 128 << 20, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (s == MAP_FAILED)
+        FAIL("RLIMIT_DATA: a shared map counted: %s", strerror(errno));
+    void *r = mmap(0, 128 << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (r == MAP_FAILED)
+        FAIL("RLIMIT_DATA: a read-only map counted: %s", strerror(errno));
+    if (sbrk(100 << 20) != (void *)-1)
+        FAIL("RLIMIT_DATA: brk by 100 MiB");
+    _exit(0);
+}
+
+static void fsize(void)
+{
+    signal(SIGXFSZ, SIG_IGN);           /* (then EFBIG shows) */
+    lim(RLIMIT_FSIZE, 10000);
+    char path[] = "/tmp/rlimitXXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0)
+        FAIL("mkstemp: %s", strerror(errno));
+    unlink(path);
+    static char b[20000];
+    long n = write(fd, b, sizeof b);
+    if (n != 10000)
+        FAIL("RLIMIT_FSIZE: a 20000-byte write in 10000 gave %ld", n);
+    if (write(fd, b, 1) != -1 || errno != EFBIG)
+        FAIL("RLIMIT_FSIZE: a write at the limit not EFBIG");
+    if (ftruncate(fd, 20000) != -1 || errno != EFBIG)
+        FAIL("RLIMIT_FSIZE: ftruncate past it not EFBIG");
+    if (ftruncate(fd, 5000) != 0)
+        FAIL("RLIMIT_FSIZE: ftruncate down: %s", strerror(errno));
+    if (fallocate(fd, 0, 0, 30000) != -1 || errno != EFBIG)
+        FAIL("RLIMIT_FSIZE: fallocate past it not EFBIG");
+    signal(SIGXFSZ, SIG_DFL);
+    pid_t c = fork();
+    if (c == 0) {
+        lseek(fd, 0, SEEK_END);
+        (void)!write(fd, b, 1);         /* past it: SIGXFSZ (its default: the end) */
+        lseek(fd, 20000, SEEK_SET);
+        (void)!write(fd, b, 1);
+        _exit(0);
+    }
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGXFSZ)
+        FAIL("RLIMIT_FSIZE: no SIGXFSZ (status %#x)", st);
+    _exit(0);
+}
+
+static void run(const char *what, void (*f)(void))
+{
+    pid_t c = fork();
+    if (c == 0)
+        f();
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        if (!WIFEXITED(st))
+            printf("rlimittest: FAIL %s: status %#x\n", what, st);
+        bad++;
+    }
+}
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IONBF, 0);
+    run("nproc", nproc);
+    run("nproc root", nproc_root);
+    run("as", as);
+    run("data", data);
+    run("fsize", fsize);
+    if (!bad)
+        printf("rlimittest: ok\n");
+    return bad != 0;
+}

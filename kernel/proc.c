@@ -527,6 +527,23 @@ void yield(void)
     sched();
 }
 
+int syscall_break(void)
+{
+    /* a system call runs with interrupts off (SYSCALL masks IF): the
+       timer's work done here instead, from the clock (alarms raised,
+       sleepers woken, this process charged and its slice ended), as its
+       interrupt would; with no fine clock it would count a tick a call */
+    if (clock_fine())
+        timer_tick(0);
+    if (this_cpu->need_resched) {
+        this_cpu->need_resched = 0;
+        yield();
+    }
+    if (!signal_pending(current))
+        return 0;
+    return (current->sig_pending & SIGBIT(SIGKILL)) ? 2 : 1;
+}
+
 /* Sleepers are kept in lists by a hash of what they wait for, so that a
    wakeup looks at those and not at the whole table (a pipe wakes on
    every read and write: ticket 0060). A sleeper links itself in before it
@@ -815,7 +832,8 @@ void user_return(struct trapframe *tf)
     if (!tf_pc_ok(tf)) {
         /* (sigreturn, exec and ptrace check it; this is the backstop:
            a bad one would fault in the kernel on the way out) */
-        kprintf("rainyday: pid %d (%s): return to a bad address\n", p->pid, p->name);
+        if (kprintf_ratelimit())
+            kprintf("rainyday: pid %d (%s): return to a bad address\n", p->pid, p->name);
         proc_kill_self(SIGSEGV);
     }
     acct_kernel(p);                     /* user time from here */
@@ -1375,6 +1393,17 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         return -EINVAL;
     if ((flags & CLONE_PARENT_SETTID) && !uvm_range_ok(p, ptid, 4))
         return -EFAULT;
+    /* RLIMIT_NPROC: the processes and threads of the caller's real user, as
+       Linux counts them; root and CAP_SYS_RESOURCE or CAP_SYS_ADMIN not
+       held to it (ticket 0066: one user could fill the table) */
+    if (p->rlim[6].cur != ~0UL && p->uid != 0 && !capable(CAP_SYS_RESOURCE) && !capable(CAP_SYS_ADMIN)) {
+        uint64_t mine = 0;
+        for (int i = 0; i < proc_hi; i++)
+            if (procs[i].state != P_UNUSED && procs[i].uid == p->uid)
+                mine++;
+        if (mine >= p->rlim[6].cur)
+            return -EAGAIN;
+    }
     struct proc *c = proc_alloc();
     if (!c)
         return -EAGAIN;

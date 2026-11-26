@@ -9,3 +9,4 @@ drivers/build-pxx/
 tools/amltest/build/
 tools/amltest/build-pxx/
 docs/rump-pxx/repros/out/
+__pycache__/

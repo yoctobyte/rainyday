@@ -317,6 +317,12 @@ static int walk(struct path cwd, const char *path, int want_parent, struct path 
 }
 
 /* the directory a path's last name is in; *mnt the mount it is seen through */
+/* "." or "..": a path's last part that names no entry of its own */
+static int dotname(const char *name, size_t len)
+{
+    return (len == 1 && name[0] == '.') || (len == 2 && name[0] == '.' && name[1] == '.');
+}
+
 static int walk_parent(struct path cwd, const char *path, struct inode **dir, const char **last,
                        size_t *last_len, struct mount **mnt)
 {
@@ -957,8 +963,8 @@ int fs_link(struct path odir, const char *oldpath, struct path ndir, const char 
     if (r < 0)
         return r;
     struct inode *found;
-    if (dir_lookup(dir, name, len, &found) == 0)
-        return -EEXIST;
+    if (dotname(name, len) || dir_lookup(dir, name, len, &found) == 0)
+        return -EEXIST;                 /* ("." and "..": there, never made) */
     if (dir->sb != ip->sb || dir->dev != ip->dev || (old.mnt && m && old.mnt != m))
         return -EXDEV;                  /* (another mount: even of the same filesystem) */
     if ((r = writable(m)) < 0 || (r = may(dir, 3)) < 0 || (r = may_hardlink(ip)) < 0)
@@ -1043,6 +1049,8 @@ static int do_rename(struct path obase, const char *oldpath, struct path nbase, 
     r = walk_parent(nbase, newpath, &ndir, &nname, &nlen, &nm);
     if (r < 0)
         return r;
+    if (dotname(oname, olen) || dotname(nname, nlen))
+        return -EBUSY;                  /* (Linux's: "." and ".." are not names to move) */
     if (odir->sb != ndir->sb || odir->dev != ndir->dev || om != nm)
         return -EXDEV;
     if ((r = writable(om)) < 0)
@@ -1126,6 +1134,72 @@ static int do_rename(struct path obase, const char *oldpath, struct path nbase, 
         ndir->nlink++;
         ip->parent = ndir;
     }
+    return 0;
+}
+
+/* renameat2's RENAME_EXCHANGE: the two names swap what they name, at once.
+   Both must be there; a directory may not go below itself; the in-memory
+   filesystem's only (a disk's: EINVAL, as Linux's without support) */
+int fs_exchange(struct path obase, const char *oldpath, struct path nbase, const char *newpath)
+{
+    struct inode *odir, *ndir;
+    struct mount *om, *nm;
+    const char *oname, *nname;
+    size_t olen, nlen;
+    int r = walk_parent(obase, oldpath, &odir, &oname, &olen, &om);
+    if (r < 0 || (r = walk_parent(nbase, newpath, &ndir, &nname, &nlen, &nm)) < 0)
+        return r;
+    if (dotname(oname, olen) || dotname(nname, nlen))
+        return -EBUSY;
+    if (odir->sb != ndir->sb || odir->dev != ndir->dev || om != nm)
+        return -EXDEV;
+    if ((r = writable(om)) < 0)
+        return r;
+    struct inode *a, *b;
+    if ((r = dir_lookup(odir, oname, olen, &a)) < 0 || (r = dir_lookup(ndir, nname, nlen, &b)) < 0)
+        return r;
+    if ((r = may_delete(odir, a)) < 0 || (r = may_delete(ndir, b)) < 0)
+        return r;
+    int adir = (a->mode & S_IFMT) == S_IFDIR, bdir = (b->mode & S_IFMT) == S_IFDIR;
+    if (odir != ndir && ((adir && (r = may(a, 2)) < 0) || (bdir && (r = may(b, 2)) < 0)))
+        return r;                       /* (a directory moving rewrites its "..") */
+    if (procfs_locked(odir) || procfs_locked(ndir))
+        return -EPERM;
+    if (odir->ops || ndir->ops)
+        return -EINVAL;
+    if (a == b)
+        return 0;
+    if ((adir && fs_is_ancestor(a, ndir)) || (bdir && fs_is_ancestor(b, odir)))
+        return -EINVAL;
+    if (a->mountpoint || b->mountpoint)
+        return -EBUSY;
+    struct dentry **al = dir_slot(odir, oname, olen), **bl = dir_slot(ndir, nname, nlen);
+    if (!al || !bl)
+        return -ENOENT;
+    (*al)->inode = b;
+    (*bl)->inode = a;
+    if (odir != ndir) {
+        if (adir) {
+            a->parent = ndir;
+            odir->nlink--, ndir->nlink++;
+        }
+        if (bdir) {
+            b->parent = odir;
+            ndir->nlink--, odir->nlink++;
+        }
+    }
+    struct inode *ap = a->dparent;
+    a->dparent = b->dparent, b->dparent = ap;
+    char *an = a->dname;
+    a->dname = b->dname, b->dname = an;
+    uint32_t cookie = fsn_cookie();
+    fsn_child(odir, FSN_MOVED_FROM, oname, olen, a, cookie);
+    fsn_child(ndir, FSN_MOVED_TO, nname, nlen, a, cookie);
+    cookie = fsn_cookie();
+    fsn_child(ndir, FSN_MOVED_FROM, nname, nlen, b, cookie);
+    fsn_child(odir, FSN_MOVED_TO, oname, olen, b, cookie);
+    fsn_self(a, FSN_MOVE_SELF);
+    fsn_self(b, FSN_MOVE_SELF);
     return 0;
 }
 

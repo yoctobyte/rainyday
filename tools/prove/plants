@@ -1,0 +1,10 @@
+# harness ~~ file under kernel/ ~~ text ~~ replaced by (its first occurrence): each must be found
+uaccess_range ~~ uaccess.c ~~ return va < USER_TOP && n <= USER_TOP - va; ~~ return va + n <= USER_TOP;
+uaccess_range ~~ uaccess.c ~~ return va < USER_TOP && n <= USER_TOP - va; ~~ return va < USER_TOP;
+mem_range ~~ syscall.c ~~ if (addr > USER_TOP || len > USER_TOP - addr) ~~ if (addr > USER_TOP)
+mem_range ~~ syscall.c ~~ if (addr > USER_TOP || len > USER_TOP - addr) ~~ if (addr + len > USER_TOP)
+mem_range ~~ syscall.c ~~ *end = addr + PAGE_ROUND_UP(len); ~~ *end = addr + len;
+bar_region ~~ dev/vfio.c ~~ if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o) ~~ if (o > g->bar_size[i])
+bar_region ~~ dev/vfio.c ~~ if (o >= g->bar_size[i] || len > PAGE_ROUND_UP(g->bar_size[i]) - o) ~~ if (o >= g->bar_size[i] || len > g->bar_size[i] + PAGE_SIZE - o)
+bar_region ~~ dev/vfio.c ~~ if (!bar_index(g, i) || !g->bar_mmap[i] || (o & (PAGE_SIZE - 1))) ~~ if (!bar_index(g, i) || (o & (PAGE_SIZE - 1)))
+bar_region ~~ dev/vfio.c ~~ if (!bar_index(g, i) || !(g->vbar_flags[i] & PCI_BAR_PREFETCH)) ~~ if (!bar_index(g, i))
