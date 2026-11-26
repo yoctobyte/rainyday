@@ -11,6 +11,7 @@
 void clock_init(void);                  /* clock.c */
 void tick_start(void);
 void irq_init(void);                    /* irq.c */
+void openeth_init(void);                /* openeth.c: QEMU's Ethernet */
 
 #define RTC_OPTIONS0    0x60008000u     /* RTC_CNTL_OPTIONS0: SW_SYS_RST is bit 31 */
 #define SW_SYS_RST      (1u << 31)
@@ -65,4 +66,5 @@ void arch_init_devices(void)
 {
     irq_init();
     tick_start();
+    openeth_init();
 }

@@ -4,7 +4,8 @@
 # a program reading its own file, vfork + exec, files read in place from
 # flash, programs at fixed addresses run from flash; and the shell (BusyBox's
 # hush, NOMMU, built by pxx: BB_S3, default the payload's copy) running a
-# script, in 16 MB of flash (QEMU only).
+# script, in 16 MB of flash (QEMU only); the network through QEMU's openeth
+# (tests/xtensa/net.c: TCP and UDP to a server here, on the loopback, 47071/2).
 #   tools/esp32test.sh            (TOOLCHAIN=pxx PXX=...: the kernel built by pxx)
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -29,6 +30,22 @@ done
 run vforkexec init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
 run romfile init=tests/xtensa/romfile.c init2=tests/xtensa/hello.c data="$work/ramfs.txt"
 FIXED=1 run fixed init=tests/xtensa/fixed.c init2=tests/xtensa/fixed.c
+python3 -I -c '
+import socket, threading, sys
+t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.1", 47071)); t.listen(4)
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 47072))
+def tcp():
+    while True:
+        c, _ = t.accept(); c.recv(1000)
+        c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * 1600 + b"RAINYDAY-NET\n"); c.close()
+def udp():
+    while True:
+        d, a = u.recvfrom(2000); u.sendto(d.upper(), a)
+threading.Thread(target=tcp, daemon=True).start(); threading.Thread(target=udp, daemon=True).start()
+sys.stdin.read()' < <(sleep 300) &
+srv=$!
+QEMU_EXTRA="-nic user,model=open_eth" run net init=tests/xtensa/net.c
+kill $srv 2>/dev/null
 bb=${BB_S3:-$HOME/rainyday-payload/esp32/busybox/busybox-hush-6ee4}
 if [ -f "$bb" ]; then
   FLASH=16MB PSRAM=16M run shell init=tests/xtensa/shell.c sh="$bb"

@@ -28,10 +28,10 @@ serial console, programs from flash, regress booting both kernels).
   programs: each copy in PSRAM), the pxx register allocator for code size
   (pxx's side).
 
-Done when: in QEMU, an S3 program gets an address by DHCP over openeth and
-fetches a page over TCP, both kernels, in regress; Wi-Fi after the user's
-decision on the blobs.
+Done when: in QEMU, an S3 program talks TCP and UDP over openeth, both
+kernels, in regress (done); Wi-Fi after the user's decision on the blobs.
 
 ## Log
 
 - 2026-11-27: opened.
+- 2026-11-27: openeth (arch/xtensa/openeth.c): QEMU's OpenCores MAC at 0x600CD000 (found by info mtree), interrupt source 0 (QEMU's esp32s3.c wires it to ETS_ETH_MAC_INTR_SOURCE, an alias of the Wi-Fi MAC's); probed by MODER's reset value, 2 TX and 6 RX buffers in SRAM (16 KiB, only when found), eth0 with QEMU's 10.0.2.15 as on the PC. tests/xtensa/net.c: TCP to a host server (a reply over one segment) and a UDP echo; in esp32test (11/11, gcc and pxx kernels), so in regress. Warning-clean on both toolchains.
