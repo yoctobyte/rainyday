@@ -130,7 +130,9 @@ void _start(void)
     say(" and ");
     num(took[1]);
     say(" ms\n");
-    check(took[1] >= 29 && took[1] < 1000, "nanosleep slept 30 ms");   /* (the second: the first waits on boot work, 0014) */
+    check(took[0] >= 29 && took[0] < 200 && took[1] >= 29 && took[1] < 200, "nanosleep slept 30 ms, twice");
+    /* (the first after boot was 600-1100 ms late: ticks counted from
+       reset, the clock from clock_init, 0014) */
     /* getrlimit/setrlimit: two longs; RLIM_INFINITY is ~0 in 32 bits */
     fill(b, 8);
     check(sc(NR_getrlimit, 7, (long)b, 0, 0, 0) == 0 && b[2] == GUARD, "getrlimit NOFILE: 8 bytes");

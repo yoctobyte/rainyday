@@ -26,10 +26,17 @@ static uint64_t systimer(void)
     return ((uint64_t)hi << 32) | lo;
 }
 
+/* the count time starts from: set by the first look, which may come
+   before clock_init (a timestamp, the kernel lock's tick catch-up): the
+   counter has run since reset, the bootloader's time in it, and ticks
+   counted from there would stay ahead of a clock started again from 0,
+   the first sleep after boot waiting the difference out (0014) */
 static uint64_t boot_count;
 
 uint64_t clock_ns(void)
 {
+    if (!boot_count)
+        boot_count = systimer();
     uint64_t t = systimer() - boot_count;
     return t / 16 * 1000 + t % 16 * 1000 / 16;     /* 62.5 ns a count */
 }
@@ -56,7 +63,8 @@ static void ccompare_next(void)
 
 void clock_init(void)
 {
-    boot_count = systimer();
+    if (!boot_count)
+        boot_count = systimer();
 }
 
 /* the tick: start it (the interrupt unmasked by irq.c) */
