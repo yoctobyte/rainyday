@@ -4,7 +4,7 @@
 # space as KEY_POWER on the "Power Button" device (user/inputtest power);
 # then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
 # no isa-debug-exit here, so nothing else would end it before the timeout).
-#   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default q35;
+#   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35|microvm,acpi=on,rtc=on, default q35;
 #                                              VMM=ch: cloud-hypervisor instead,
 #                                              its power button through the GED)
 set -uo pipefail

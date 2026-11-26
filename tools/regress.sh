@@ -281,7 +281,7 @@ s_acpi() {
     check "AML: an evaluation that does not end is stopped ($t)" "$work/m.log" '^errors: 1' '^exit 0$'
   done
   for k in $KS; do
-    for m in q35 pc; do
+    for m in q35 pc microvm,acpi=on,rtc=on; do   # (microvm: hardware-reduced ACPI, the power button through the GED)
       MACHINE=$m tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "ACPI on $m (routing, power button, soft off) $k" "$work/a.log" '^acpitest: ok'
     done

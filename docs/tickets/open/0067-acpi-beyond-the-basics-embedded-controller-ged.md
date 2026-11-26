@@ -20,7 +20,9 @@ left for later, each on its own:
   interpreter's side is there, acpi/ec.c, tested on an emulated EC:
   tests/acpi/ec.aml; a real laptop's, and battery and lid to user space,
   are not.)
-- Hardware-reduced ACPI (the GED, ACPI0013: cloud-hypervisor, arm64).
+- Hardware-reduced ACPI (the GED, ACPI0013): done for QEMU's microvm
+  (acpi=on): the power button through the GED and soft off, both kernels,
+  in regress. cloud-hypervisor and arm64 not tried (neither is here).
 - Notify handlers for PCIe and ACPI hotplug (device check, eject).
 - `_PRS`/`_SRS` for an interrupt link the firmware left unset: done
   (tests/acpi/routing.aml).
@@ -30,9 +32,10 @@ left for later, each on its own:
 
 Done when: a laptop's battery and lid show in user space through the EC;
 QEMU's ACPI hotplug (pc's PIIX4 slots) adds and removes a device;
-cloud-hypervisor's GED powers off.
+a hardware-reduced machine's GED powers off (microvm: done).
 
 ## Log
 
 - 2026-11-26: opened.
 - 2026-11-26: A time budget and a stack of its own: an evaluation from outside (aml_eval, a table's load) runs on a 64 KiB AML stack (x86-64, acpi/aml_stack.S; budget 56 KiB) and stops after 30 s (ACPICA's loop timeout; checked every 1024 terms). Before, 0032's 8 KiB budget on the kernel stack was ~5 method levels (a level is several eval frames of ~430 bytes): tests/acpi/semantics.aml's recursion failed (a regression of 3c19d4e, now 12 levels and passing, gcc and pxx). tests/acpi/explode.aml (a method calling itself twice, 40 deep: 2^40 calls) is stopped, by the deadline with gcc, by the stack budget with pxx (bigger frames); in regress. acpitest passes on q35 and pc, both kernels.
+- 2026-11-26: GED: QEMU microvm (acpi=on, hardware-reduced ACPI) already works: the event device's interrupt, the power button through it as KEY_POWER, soft off; acpitest passes on both kernels; in regress beside q35 and pc.
