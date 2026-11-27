@@ -11,9 +11,13 @@
 # be running, its results right.
 # IOMMU=1: q35 with VT-d and interrupt remapping (both set up again after
 # the wake: the timer, the serial line's interrupts go through it).
-# NIC=model (e1000, e1000e, virtio-net-pci): a card its driver quiets and
+# NIC=model (e1000, e1000e, virtio-net-pci; virtio1: a 1.x-only one): a card its driver quiets and
 # sets up again; after each wake a TCP connection through it (QEMU's user
 # network reaches a web server on the host as 10.0.2.2) must bring a file back.
+# DISK=virtio|virtio1|ahci|nvme: a disk its driver quiets (the request under way
+# finished first) and sets up again; a reader goes on at it all through the
+# sleep, and after each wake its first sector reads back as written and a
+# new word written reads back.
 #   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,6 +28,18 @@ smp=${SMP:-1}
 port=$((20000 + RANDOM % 20000))
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s3.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
+case ${DISK:-} in
+  virtio) dev=vda; drive=(-drive "file=$work/disk.img,format=raw,if=virtio") ;;
+  virtio1) dev=vda; drive=(-drive "file=$work/disk.img,format=raw,if=none,id=d0" -device virtio-blk-pci,drive=d0,disable-legacy=on) ;;
+  ahci) dev=sda; drive=(-drive "file=$work/disk.img,format=raw,if=none,id=d0" -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0) ;;
+  nvme) dev=nvme0n1; drive=(-drive "file=$work/disk.img,format=raw,if=none,id=d0" -device nvme,serial=s3test,drive=d0) ;;
+  "") dev=; drive=() ;;
+  *) echo "s3test: DISK=virtio|virtio1|ahci|nvme"; exit 2 ;;
+esac
+if [[ -n $dev ]]; then
+  truncate -s 16M "$work/disk.img"
+  printf 'word-0' | dd of="$work/disk.img" conv=notrunc 2>/dev/null
+fi
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 cat > "$work/cpus.c" <<'EOC'
@@ -67,6 +83,10 @@ mkdir -p /sys; mount -t sysfs sysfs /sys
 echo "s3: state [\$(cat /sys/power/state)] mem_sleep [\$(cat /sys/power/mem_sleep)]"
 r=0; ok=1
 if [ $smp -gt 1 ]; then /bin/cpus spin 1 & spin=\$!; fi
+if [ -n "$dev" ]; then
+  while :; do dd if=/dev/$dev of=/dev/null bs=4096 count=256 2>/dev/null; done &
+  reader=\$!
+fi
 if [ -n "${NIC:-}" ]; then
   w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
   echo "s3: network before: [\$w]"
@@ -83,6 +103,15 @@ while [ \$r -lt $rounds ]; do
   echo "s3: sleep 1 took \$(( (b - a) * 10 )) ms"
   [ \$((b - a)) -ge 95 ] && [ \$((b - a)) -le 150 ] || { echo "s3: the timer is off"; ok=0; }
   [ "\$(echo one two three | tr ' ' '\n' | wc -l)" = 3 ] || { echo "s3: pipeline broken"; ok=0; }
+  if [ -n "$dev" ]; then
+    w=\$(dd if=/dev/$dev bs=6 count=1 2>/dev/null)
+    echo "s3: disk: [\$w]"
+    [ "\$w" = "word-\$r" ] || { echo "s3: the disk lost"; ok=0; }
+    printf "word-\$((r + 1))" | dd of=/dev/$dev bs=512 conv=sync 2>/dev/null; sync
+    w=\$(dd if=/dev/$dev bs=6 count=1 2>/dev/null)
+    [ "\$w" = "word-\$((r + 1))" ] || { echo "s3: the disk's write lost [\$w]"; ok=0; }
+    kill -0 \$reader 2>/dev/null || { echo "s3: the reader is gone"; ok=0; }
+  fi
   if [ -n "${NIC:-}" ]; then
     w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
     echo "s3: network: [\$w]"
@@ -99,6 +128,7 @@ while [ \$r -lt $rounds ]; do
   r=\$((r + 1))
 done
 [ $smp -gt 1 ] && kill \$spin
+[ -n "$dev" ] && kill \$reader
 [ \$ok = 1 ] && echo "s3test: guest ok"
 echo S3-DONE
 /bin/off
@@ -109,6 +139,7 @@ machine=(-machine "${MACHINE:-pc}")
 nic=(-nic none)
 if [[ -n ${NIC:-} ]]; then
   nic=(-nic "user,model=$NIC")
+  [[ $NIC == virtio1 ]] && nic=(-netdev user,id=n0 -device virtio-net-pci,netdev=n0,disable-legacy=on)
   mkdir -p "$work/www"; echo through-the-card > "$work/www/ok.txt"
   python3 -I -m http.server --bind 127.0.0.1 --directory "$work/www" "$port" >/dev/null 2>&1 &
   web=$!
@@ -116,7 +147,7 @@ if [[ -n ${NIC:-} ]]; then
 fi
 timeout 180 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
-  -display none -no-reboot "${nic[@]}" \
+  -display none -no-reboot "${nic[@]}" "${drive[@]}" \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 vm=$!
 python3 -I - "$work" "$rounds" <<'EOP' > "$work/qmp.log"

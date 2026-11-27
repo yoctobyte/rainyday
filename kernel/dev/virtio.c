@@ -235,6 +235,33 @@ int vio_open(struct vio *v, const struct pci_dev *d)
     return 0;
 }
 
+/* suspend to RAM: the device reset, so it does nothing more (no DMA) */
+void vio_stop(struct vio *v)
+{
+    set_status(v, 0);
+}
+
+/* after the wake: as vio_open left it (reset, a driver here), the
+   structures already found; the driver negotiates and sets up its queues
+   again. Its MSI-X table came back with its configuration space. */
+void vio_restart(struct vio *v)
+{
+    if (!v->mmio) {
+        if (v->io)
+            pci_enable_io_and_dma(&v->pci);
+        else
+            pci_enable_mem_and_dma(&v->pci);
+    }
+    set_status(v, 0);
+    if (!v->io)
+        for (int i = 0; i < 100000 && status(v); i++)
+            cpu_relax();
+    set_status(v, S_ACK);
+    set_status(v, S_ACK | S_DRIVER);
+    if (v->msix)
+        w16(v, C_MSIX_CONFIG, NO_VECTOR);
+}
+
 int vio_open_mmio(struct vio *v, int type, int nth)
 {
     for (int i = 0; i < nmmio; i++) {

@@ -108,6 +108,40 @@ static int virtio_send(struct netdev *dev, const void *frame, size_t len)
     return 0;
 }
 
+static uint64_t want_features;
+
+/* the queues set up and the receive buffers given (at boot, and after a wake) */
+static int start(void)
+{
+    if (vio_queue(&vio, 0, qmem[0], QMAX, &rxq) < 0 || vio_queue(&vio, 1, qmem[1], QMAX, &txq) < 0)
+        return -1;
+    tx_free_head = 0;
+    tx_nfree = nbuf;
+    for (uint16_t i = 0; i < nbuf; i++)
+        rx_post(i);
+    return 0;
+}
+
+static void net_suspend(void *arg)
+{
+    (void)arg;
+    up = 0;
+    vio_stop(&vio);
+}
+
+static void net_resume(void *arg)
+{
+    (void)arg;
+    vio_restart(&vio);
+    if (vio_negotiate(&vio, want_features) < 0 || start() < 0) {
+        kprintf("virtio-net: not back after the wake\n");
+        return;
+    }
+    up = 1;
+    vio_ready(&vio);
+    vio_kick(&vio, &rxq);
+}
+
 int virtio_net_init(void)
 {
     struct pci_dev d;
@@ -116,7 +150,8 @@ int virtio_net_init(void)
         return -1;
     if (pci)
         pci_claim(&d, "virtio-pci");
-    int64_t features = vio_negotiate(&vio, F_MAC | F_ANY_LAYOUT);
+    want_features = F_MAC | F_ANY_LAYOUT;
+    int64_t features = vio_negotiate(&vio, want_features);
     if (features < 0) {
         kprintf("virtio-net: the device refused the features\n");
         return -1;
@@ -133,6 +168,8 @@ int virtio_net_init(void)
         nbuf = QMAX;
     tx_free_head = 0;
     tx_nfree = nbuf;
+    if (pci)
+        pci_set_pm(&d, net_suspend, net_resume, 0);
     if (!(ndev = netdev_new("eth")))
         return -1;
     for (int i = 0; i < 6; i++)

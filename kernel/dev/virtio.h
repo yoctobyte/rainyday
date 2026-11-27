@@ -54,6 +54,9 @@ int vio_find(int type, int nth, struct pci_dev *out);
 int vio_open(struct vio *v, const struct pci_dev *d);
 /* the same for the nth virtio-mmio device of a kind; -1: there is none */
 int vio_open_mmio(struct vio *v, int type, int nth);
+/* suspend to RAM: reset (quiet); after the wake, as vio_open left it */
+void vio_stop(struct vio *v);
+void vio_restart(struct vio *v);
 /* virtio_mmio.device=SIZE@BASE:IRQ[:ID] from the command line (as
    Linux's); -1: not understood */
 #ifdef CONFIG_VIRTIO

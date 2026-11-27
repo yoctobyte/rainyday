@@ -47,6 +47,7 @@ struct vd {
     struct vio vio;
     struct vq q;
     int busy, done_chan;
+    uint64_t features;                  /* those asked for (again after a wake) */
 };
 
 static struct vd vds[NVD] __attribute__((aligned(4096)));
@@ -130,10 +131,35 @@ static int vd_flush(struct blkdev *d)
     return request(d, T_FLUSH, 0, 0, 0);
 }
 
+/* suspend to RAM: the request under way finished, none after (the disk
+   held busy until the wake), then the device reset */
+static void vd_suspend(void *arg)
+{
+    struct vd *v = arg;
+    while (v->busy)
+        sleep_nointr(&v->busy);
+    v->busy = 1;
+    vio_stop(&v->vio);
+}
+
+static void vd_resume(void *arg)
+{
+    struct vd *v = arg;
+    vio_restart(&v->vio);
+    if (vio_negotiate(&v->vio, v->features) < 0 || vio_queue(&v->vio, 0, v->qmem, QMAX, &v->q) < 0)
+        kprintf("virtio-blk: not back after the wake\n");   /* (held busy: its I/O waits, as it would fail) */
+    else {
+        vio_ready(&v->vio);
+        v->busy = 0;
+    }
+    wakeup(&v->busy);
+}
+
 /* v->vio opened (on either transport): the disk vd<n> */
 static int vd_init(struct vd *v, int n)
 {
-    int64_t features = vio_negotiate(&v->vio, F_RO | F_FLUSH);
+    v->features = F_RO | F_FLUSH;
+    int64_t features = vio_negotiate(&v->vio, v->features);
     if (features < 0)
         return -1;
     int ro = (features & F_RO) != 0;
@@ -164,6 +190,7 @@ int virtio_blk_init(void)
     for (int i = 0; nvd < NVD && vio_find(2, i, &d) == 0; i++)
         if (vio_open(&vds[nvd].vio, &d) == 0 && vd_init(&vds[nvd], nvd) == 0) {
             pci_claim(&d, "virtio-pci");
+            pci_set_pm(&d, vd_suspend, vd_resume, &vds[nvd]);
             nvd++;
         }
     for (int i = 0; nvd < NVD && vio_open_mmio(&vds[nvd].vio, 2, i) == 0; i++)
