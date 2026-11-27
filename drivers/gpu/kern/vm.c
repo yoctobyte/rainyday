@@ -102,20 +102,6 @@ static struct run *pdel(vm_page_t m)
     return run;
 }
 
-vm_page_t PHYS_TO_VM_PAGE(vm_paddr_t pa)
-{
-    vm_page_t m = NULL;
-    pa = trunc_page(pa);
-    mtx_lock_spin(&plock);
-    for (struct pent *e = hash[hix(pa)]; e; e = e->next)
-        if (e->pa == pa) {
-            m = e->m;
-            break;
-        }
-    mtx_unlock_spin(&plock);
-    return m;
-}
-
 static void page_init(vm_page_t m, vm_paddr_t pa, int req)
 {
     memset(m, 0, sizeof *m);
@@ -128,6 +114,42 @@ static void page_init(vm_page_t m, vm_paddr_t pa, int req)
     if (req & VM_ALLOC_ZERO)
         m->flags |= PG_ZERO;
 }
+
+static vm_page_t plookup(vm_paddr_t pa)
+{
+    vm_page_t m = NULL;
+    mtx_lock_spin(&plock);
+    for (struct pent *e = hash[hix(pa)]; e; e = e->next)
+        if (e->pa == pa) {
+            m = e->m;
+            break;
+        }
+    mtx_unlock_spin(&plock);
+    return m;
+}
+
+/* a page by its address. Pages this file made, or else, for ordinary
+   memory of the process (a driver's kmalloc'd buffer that it puts in a
+   scatterlist: sg_init_one, virt_to_page), a shadow page: Linux has a
+   struct page for all memory, and callers go back from it to the address
+   (page_to_phys). Shadows are made once per page and kept (there are no
+   more than the heap's pages); busdma bounces them to the device (it is
+   not DMA memory). */
+vm_page_t PHYS_TO_VM_PAGE(vm_paddr_t pa)
+{
+    vm_page_t m;
+    pa = trunc_page(pa);
+    if ((m = plookup(pa)) || pa < PAGE_SIZE)
+        return m;
+    if (!(m = hc_malloc(sizeof *m)))
+        return NULL;
+    page_init(m, pa, VM_ALLOC_WIRED);
+    m->flags |= PG_FICTITIOUS;          /* (nobody's to free) */
+    m->oflags |= VPO_UNMANAGED;
+    padd(m, NULL);
+    return m;
+}
+
 
 /* memory for n pages: the device's DMA memory once it is open (pages are
    what drivers hand the device: TTM's, the GART's), below high, within
@@ -282,7 +304,7 @@ void vm_phys_fictitious_unreg_range(vm_paddr_t start, vm_paddr_t end)
 {
     struct run *run = NULL;
     for (vm_paddr_t pa = start; pa < end; pa += PAGE_SIZE) {
-        vm_page_t m = PHYS_TO_VM_PAGE(pa);
+        vm_page_t m = plookup(trunc_page(pa));
         if (m)
             run = pdel(m);
     }

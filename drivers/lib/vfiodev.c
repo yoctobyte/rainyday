@@ -492,3 +492,85 @@ int vfiodev_dma_reserve(struct vfiodev *d, size_t n)
 }
 
 int vfiodev_device_fd(struct vfiodev *d) { return d->dev; }
+
+/* ---- user memory for the device (a memfd's shared mapping: memory a
+   client maps too) ---- */
+
+#define IOVA_USER 0x40000000ULL         /* (with an IOMMU: above the pieces; 39-bit space) */
+#define IOVA_END  (1ULL << 39)
+#define NFREE 64
+
+static uint64_t user_next = IOVA_USER;
+static struct { uint64_t bus, len; } user_free[NFREE];   /* ranges given back, for reuse */
+
+static uint64_t user_iova(size_t len)   /* (the lock held) */
+{
+    for (int i = 0; i < NFREE; i++)
+        if (user_free[i].len >= len) {
+            uint64_t b = user_free[i].bus;
+            user_free[i].bus += len;
+            user_free[i].len -= len;
+            return b;
+        }
+    if (user_next + len > IOVA_END)
+        return 0;
+    uint64_t b = user_next;
+    user_next += len;
+    return b;
+}
+
+static void user_iova_put(uint64_t bus, size_t len)
+{
+    for (int i = 0; i < NFREE; i++)
+        if (!user_free[i].len) {
+            user_free[i].bus = bus;
+            user_free[i].len = len;
+            return;
+        }
+    /* (no room to remember it: that range stays unused) */
+}
+
+int vfiodev_dma_map_user(struct vfiodev *d, void *va, size_t n, uint64_t *bus)
+{
+    size_t pages = (n + 4095) / 4096;
+    if (!n || ((uintptr_t)va & 4095))
+        return -1;
+    for (size_t i = 0; i < pages; i++)  /* (each page there before its address is asked for) */
+        (void)*(volatile uint8_t *)((uint8_t *)va + i * 4096);
+    if (d->type1) {
+        pthread_mutex_lock(&d->lock);
+        uint64_t b = user_iova(pages * 4096);
+        if (b) {
+            struct vfio_iommu_type1_dma_map m = { .argsz = sizeof m,
+                .flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE,
+                .vaddr = (uintptr_t)va, .iova = b, .size = pages * 4096 };
+            if (ioctl(d->container, VFIO_IOMMU_MAP_DMA, &m) < 0) {
+                user_iova_put(b, pages * 4096);
+                b = 0;
+            }
+        }
+        pthread_mutex_unlock(&d->lock);
+        if (!b)
+            return -1;
+        for (size_t i = 0; i < pages; i++)
+            bus[i] = b + i * 4096;
+        return 0;
+    }
+    for (size_t i = 0; i < pages; i++)
+        if (!(bus[i] = phys_of((uint8_t *)va + i * 4096)))
+            return -1;
+    return 0;
+}
+
+void vfiodev_dma_unmap_user(struct vfiodev *d, void *va, size_t n, uint64_t bus0)
+{
+    size_t len = (n + 4095) / 4096 * 4096;
+    (void)va;
+    if (!d->type1 || !bus0)
+        return;
+    struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = bus0, .size = len };
+    pthread_mutex_lock(&d->lock);
+    if (ioctl(d->container, VFIO_IOMMU_UNMAP_DMA, &u) == 0)
+        user_iova_put(bus0, len);
+    pthread_mutex_unlock(&d->lock);
+}

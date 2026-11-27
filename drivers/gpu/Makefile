@@ -20,7 +20,7 @@ CORE := drm_atomic.c drm_atomic_helper.c drm_atomic_state_helper.c drm_atomic_ua
 # Linux's own where drm-kmod has a public-domain stub that lacks what the
 # drivers call (the shadow-plane helpers, drm_gem_fb_vmap), with their
 # headers (linux-headers-first)
-LINUX_DRM := drm_gem_atomic_helper.c drm_gem_framebuffer_helper.c
+LINUX_DRM := drm_gem_atomic_helper.c drm_gem_framebuffer_helper.c drm_simple_kms_helper.c
 # LinuxKPI's own .c files, on FreeBSD's primitives (which kern/ provides):
 # unchanged. Not here: what DRM does not need (802.11, USB, netdev, skbuff)
 FREEBSD ?= $(HOME)/gpu-ref/freebsd-src/sys
@@ -105,6 +105,10 @@ $(OUT)/drmhost-amdgpu: $(OUT)/h/drmhost.o $(OUT)/amdgpu.a $(OUT)/ttm.a $(OUT)/ke
 # NVIDIA's (nouveau, with ttm)
 $(OUT)/drmhost-nouveau: $(OUT)/h/drmhost.o $(OUT)/nouveau.a $(OUT)/ttm.a $(OUT)/kernel.a $(OUT)/host.a
 	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/nouveau.a $(OUT)/ttm.a $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
+
+# QEMU's virtio-gpu (virtio-gpu, on Linux's virtio core; no ttm)
+$(OUT)/drmhost-virtio: $(OUT)/h/drmhost.o $(OUT)/virtio.a $(OUT)/kernel.a $(OUT)/host.a
+	$(CC) -static -no-pie -o $@ $< -Wl,--whole-archive $(OUT)/virtio.a $(OUT)/kernel.a -Wl,--no-whole-archive $(OUT)/host.a $(PCIWRAP) -lpthread
 
 # one per driver family: Intel's (i915, with ttm for discrete cards' memory)
 $(OUT)/drmhost-i915: $(OUT)/h/drmhost.o $(OUT)/i915.a $(OUT)/ttm.a $(OUT)/kernel.a $(OUT)/host.a
@@ -223,6 +227,39 @@ $(OUT)/nv/%.o: $(NVD)/%.c $(KMDEPS) kconfig-nouveau $(NVHDR)
 	MOD=nouveau KCFLAGS="$(NVINC) $(KCFLAGS)" nice ./kcc.sh $< $@
 $(OUT)/nouveau.a: $(NVOBJ)
 
+# virtio-gpu: Linux's (drm-kmod has none), with Linux's virtio core under it
+# (the split and packed rings, the PCI transport) and our virtio bus
+# (virtio/virtio_bus.c: Linux's virtio.c without its driver model);
+# virtio/include/rd-virtio.h before each file (what LinuxKPI lacks); where a
+# file needs more, patches/virtio/NAME.patch, applied to a copy in build/vt-src
+VTGPU := virtgpu_debugfs virtgpu_display virtgpu_drv virtgpu_fence virtgpu_gem virtgpu_ioctl virtgpu_kms \
+	virtgpu_object virtgpu_plane virtgpu_prime virtgpu_submit virtgpu_vq virtgpu_vram
+VTCORE := virtio_ring virtio_pci_common virtio_pci_modern virtio_pci_modern_dev virtio_dma_buf
+VTOBJ := $(addprefix $(OUT)/vt/,$(VTGPU:=.o) $(VTCORE:=.o)) $(OUT)/vt/rd/virtio_bus.o
+VTINC := -Ivirtio/include -I$(OUT)/vt-inc -include rd-virtio.h -Wno-error=incompatible-pointer-types
+VTHDR := $(wildcard virtio/include/*.h virtio/include/*/*.h) $(OUT)/vt-inc/.done kconfig-virtio_gpu
+VTPATCHED := $(patsubst patches/virtio/%.patch,%,$(wildcard patches/virtio/*.patch))
+# (Linux's virtio headers, by the names its files include them: virtio/mkinc.sh)
+$(OUT)/vt-inc/.done: virtio/mkinc.sh
+	./virtio/mkinc.sh $(LINUX) $(OUT)/vt-inc && touch $@
+$(OUT)/vt-src/%.c: patches/virtio/%.patch
+	@mkdir -p $(dir $@)
+	cp $(LINUX)/$$(sed -n 's/^--- a\/\([^	 ]*\).*/\1/p' $< | head -1) $@
+	patch -s $@ < $<
+$(OUT)/vt/rd/%.o: virtio/%.c $(KMDEPS) $(VTHDR)
+	@mkdir -p $(dir $@)
+	MOD=virtio_gpu KCFLAGS="$(VTINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+$(addprefix $(OUT)/vt/,$(VTPATCHED:=.o)): $(OUT)/vt/%.o: $(OUT)/vt-src/%.c $(KMDEPS) $(VTHDR)
+	@mkdir -p $(dir $@)
+	MOD=virtio_gpu KCFLAGS="-I$(LINUX)/drivers/virtio $(VTINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+$(OUT)/vt/virtgpu_%.o: $(LINUX)/drivers/gpu/drm/virtio/virtgpu_%.c $(KMDEPS) $(VTHDR)
+	@mkdir -p $(dir $@)
+	MOD=virtio_gpu KCFLAGS="$(VTINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+$(OUT)/vt/virtio_%.o: $(LINUX)/drivers/virtio/virtio_%.c $(KMDEPS) $(VTHDR)
+	@mkdir -p $(dir $@)
+	MOD=virtio_gpu KCFLAGS="$(VTINC) $(KCFLAGS)" nice ./kcc.sh $< $@
+$(OUT)/virtio.a: $(VTOBJ)
+
 $(OUT)/i915.a: $(addprefix $(OUT)/km/i915/,$(I915:.c=.o))
 $(OUT)/radeon.a: $(addprefix $(OUT)/km/radeon/,$(RADEON:.c=.o))
 $(OUT)/ttm.a: $(addprefix $(OUT)/km/ttm/,$(TTM:.c=.o))
@@ -230,7 +267,7 @@ $(OUT)/nouveau.a:     # (ar q: its members' names repeat, r would replace them)
 	rm -f $@
 	ar qcs $@ $^
 	objcopy --redefine-syms=redefine.syms $@
-$(OUT)/radeon.a $(OUT)/ttm.a $(OUT)/i915.a $(OUT)/amdgpu.a:
+$(OUT)/radeon.a $(OUT)/ttm.a $(OUT)/i915.a $(OUT)/amdgpu.a $(OUT)/virtio.a:
 	rm -f $@
 	ar rcs $@ $^
 	objcopy --redefine-syms=redefine.syms $@

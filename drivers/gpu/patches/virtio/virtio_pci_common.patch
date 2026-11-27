@@ -1,0 +1,11 @@
+--- a/drivers/virtio/virtio_pci_common.c	2026-11-27 22:16:13.019443930 +0100
++++ b/drivers/virtio/virtio_pci_common.c	2026-11-27 22:16:13.023572161 +0100
+@@ -842,7 +842,7 @@
+ #ifdef CONFIG_PM_SLEEP
+ 	.driver.pm	= &virtio_pci_pm_ops,
+ #endif
+-	.sriov_configure = virtio_pci_sriov_configure,
++	/* (no SR-IOV: LinuxKPI's pci_driver has no sriov_configure) */
+ 	.err_handler	= &virtio_pci_err_handler,
+ };
+ 

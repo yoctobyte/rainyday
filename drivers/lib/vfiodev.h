@@ -73,5 +73,12 @@ uint64_t vfiodev_dma_bus(struct vfiodev *d, const void *va);   /* 0: not DMA mem
    its privileges (without an IOMMU, finding the memory's addresses takes
    CAP_SYS_ADMIN); -1 if it could not */
 int vfiodev_dma_reserve(struct vfiodev *d, size_t n);
+/* other memory of ours given to the device (a memfd's shared mapping, which
+   a client maps too), n bytes from page-aligned va: bus[] each page's
+   address for the device (with an IOMMU, one range mapped for it; without,
+   the pages' own, which the kernel does not move). 0, or -1. Undone by
+   vfiodev_dma_unmap_user (bus0: bus[0]) before the memory goes. */
+int vfiodev_dma_map_user(struct vfiodev *d, void *va, size_t n, uint64_t *bus);
+void vfiodev_dma_unmap_user(struct vfiodev *d, void *va, size_t n, uint64_t bus0);
 
 #endif

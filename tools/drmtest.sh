@@ -7,11 +7,13 @@
 # QEMU's screendump must show the bars.
 #   tools/drmtest.sh KERNEL.elf BUSYBOX [DRMHOST]
 #   IOMMU=1   q35 with an Intel IOMMU
+#   GPU=virtio  QEMU's virtio-gpu (modern only: 1af4:1050) and drmhost-virtio
+#             (Linux's virtio-gpu on Linux's virtio core) instead of bochs
 #   CMDLINE=...  more for the kernel's command line
 #   KEEP=1    keep the work directory (the console, the screen dump)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$1 bb=$2 gt=${3:-$here/../drivers/gpu/build/drmhost}
+kernel=$1 bb=$2 gt=${3:-$here/../drivers/gpu/build/drmhost$([[ ${GPU:-} == virtio ]] && echo -virtio)}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-drm.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] && echo "drmtest: kept $work" || rm -rf -- "$work"' EXIT
 cat > "$work/run.sh" <<'EOF'
@@ -27,6 +29,7 @@ echo "gpu: exit $?"
 FB_FILL=30a050 FB_HOLD=8 /bin/fbtest
 kill %1 2>/dev/null
 grep -a "^drmhost" /tmp/drmhost.log
+tail -60 /tmp/drmhost.log | sed 's/^/dlog: /'     # (the whole log's end, for KEEP=1)
 echo GPU-DONE
 poweroff -f
 EOF
@@ -38,10 +41,15 @@ gcc -O2 -Wall -static -o "$work/fbtest" "$here/../user/fbtest.c" || exit 1
 machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 mon=$work/mon
+gpudev=bochs-display gpuids=1234:1111 gpudrv=bochs-drm
+if [[ ${GPU:-} == virtio ]]; then
+  # (with an IOMMU the device says so: VIRTIO_F_ACCESS_PLATFORM)
+  gpudev=virtio-gpu-pci,disable-legacy=on${IOMMU:+,iommu_platform=on} gpuids=1af4:1050 gpudrv=virtio_gpu
+fi
 timeout 180 qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot \
-  -vga none -device bochs-display -monitor "unix:$mon,server,nowait" \
-  -append "vfio-pci.ids=1234:1111 ${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+  -vga none -device "$gpudev" -monitor "unix:$mon,server,nowait" \
+  -append "vfio-pci.ids=$gpuids ${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 q=$!
 # the picture up: dump the screen (while gputest holds it)
 for _ in $(seq 1 1500); do
@@ -79,7 +87,7 @@ c=$work/out
 grep -a '^\(gpu\|kms\|fbtest\|drmhost\):' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "drmtest: missing: $1"; ok=0; }; }
-need '^kms: /dev/dri/card0: driver bochs-drm'
+need "^kms: /dev/dri/card0: driver $gpudrv"
 need '^kms: shown [0-9]*x[0-9]*$'
 need '^kms: flipped'
 need '^kms: prime: buffer 0 exported'

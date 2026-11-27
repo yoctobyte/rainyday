@@ -12,9 +12,11 @@
 #   tools/westontest.sh KERNEL.elf [DRMHOST]
 #   GFXROOT=dir   the root (default ~/.cache/rainyday-gfx/root)
 #   KEEP=1        keep the work directory (console, logs, the screen dumps)
+#   GPU=virtio    QEMU's virtio-gpu (modern only) and drmhost-virtio instead of
+#                 bochs (IOMMU=1: q35's VT-d, the device's DMA through it)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$(realpath "$1") host=${2:-$here/../drivers/gpu/build/drmhost}
+kernel=$(realpath "$1") host=${2:-$here/../drivers/gpu/build/drmhost$([[ ${GPU:-} == virtio ]] && echo -virtio)}
 root=${GFXROOT:-$HOME/.cache/rainyday-gfx/root}
 [[ -d $root/usr/bin && -x $root/usr/bin/weston ]] || { echo "westontest: no graphics root at $root (tools/gfxroot.sh)"; exit 2; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-weston.XXXXXX")
@@ -109,10 +111,16 @@ printf 'sif / uid 0\nsif / gid 0\n' >> "$work/chown.dbg"
 debugfs -w -f "$work/chown.dbg" "$work/disk.img" > /dev/null 2>&1
 rm -rf -- "$tree"
 mon=$work/mon
-timeout 420 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 1G -smp 2 -kernel "$kernel" \
+gpudev=bochs-display gpuids=1234:1111 machine=q35
+if [[ ${GPU:-} == virtio ]]; then
+  gpudev=virtio-gpu-pci,disable-legacy=on${IOMMU:+,iommu_platform=on} gpuids=1af4:1050
+fi
+[[ -n ${IOMMU:-} ]] && machine="q35,kernel-irqchip=split -device intel-iommu,intremap=on"
+# shellcheck disable=SC2086
+timeout 420 qemu-system-x86_64 -enable-kvm -cpu host -machine $machine -m 1G -smp 2 -kernel "$kernel" \
   -drive file="$work/disk.img",format=raw,if=virtio -serial "file:$work/console" -display none -no-reboot \
-  -vga none -device bochs-display -monitor "unix:$mon,server,nowait" -nic none \
-  -append "root=/dev/vda init=/sbin/gfxinit vfio-pci.ids=1234:1111 ${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+  -vga none -device "$gpudev" -monitor "unix:$mon,server,nowait" -nic none \
+  -append "root=/dev/vda init=/sbin/gfxinit vfio-pci.ids=$gpuids ${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 q=$!
 n=0
 for _ in $(seq 1 2800); do       # (each "screen please": a screendump; the guest goes on after a while)

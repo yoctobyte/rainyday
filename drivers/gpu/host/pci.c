@@ -276,6 +276,23 @@ unsigned long long hc_dma_bus(const void *va, size_t len)
 
 int hc_dma_ready(void) { return dev || fake; }
 
+int hc_dma_map_user(void *va, size_t len, unsigned long long *bus)
+{
+    if (dev)
+        return vfiodev_dma_map_user(dev, va, len, (uint64_t *)bus);
+    if (!fake)
+        return -1;
+    for (size_t i = 0; i < (len + 4095) / 4096; i++)   /* (fake: the addresses as they are) */
+        bus[i] = (uintptr_t)va + i * 4096;
+    return 0;
+}
+
+void hc_dma_unmap_user(void *va, size_t len, unsigned long long bus0)
+{
+    if (dev)
+        vfiodev_dma_unmap_user(dev, va, len, bus0);
+}
+
 /* ---- the interrupt: the one vector the gate gives (vfiodev_irq_single:
    MSI, else the INTx pin), an eventfd ---- */
 

@@ -2,11 +2,15 @@
    through the tag's impl). The device reaches only the gate's DMA memory
    (host/pci.c): a mapping is that memory's bus address, found by the
    host (hc_dma_bus), checked against the tag (below lowaddr, alignment,
-   boundary, one segment's size). Anything else is refused (EINVAL), never
-   handed to the device: without an IOMMU a wrong address is a write to
-   someone else's RAM. Nothing is bounced; nothing is identity-mapped
-   (a page's "physical" address here is its process address, not the
-   bus's). x86 DMA is cache-coherent: sync is a fence.
+   boundary, one segment's size). Other memory (a driver's kmalloc'd
+   command buffer: virtio-gpu's) is bounced, as Linux's swiotlb does: the
+   device gets a copy in the gate's DMA memory, filled at the load and each
+   PREWRITE sync, copied back at each POSTREAD, freed at the unload; a load
+   without a map to keep the bounce in is refused (EINVAL). Either way the
+   device is never handed an address outside the gate's memory: without an
+   IOMMU a wrong address is a write to someone else's RAM. Nothing is
+   identity-mapped (a page's "physical" address here is its process
+   address, not the bus's). x86 DMA is cache-coherent: sync is a fence.
 
    Used by LinuxKPI's DMA API (linux_pci.c: dma_map_*, dma_alloc_coherent,
    the scatterlist maps) and through it by TTM and the drivers. */
@@ -23,6 +27,8 @@
 
 struct bus_dmamap {
     int loaded;
+    void *orig, *bounce;                /* a bounced load: the driver's memory, its copy */
+    size_t len;
 };
 
 static struct bus_dma_impl rd_impl;
@@ -83,7 +89,7 @@ static int map_create(bus_dma_tag_t dmat, int flags, bus_dmamap_t *mapp)
     *mapp = hc_malloc(sizeof **mapp);
     if (!*mapp)
         return ENOMEM;
-    (*mapp)->loaded = 0;
+    **mapp = (struct bus_dmamap){ 0 };
     return 0;
 }
 
@@ -103,16 +109,30 @@ static int load_phys(bus_dma_tag_t dmat, bus_dmamap_t map, vm_paddr_t buf, bus_s
     struct bus_dma_tag_common *t = (struct bus_dma_tag_common *)dmat;
     (void)flags;
     unsigned long long bus = hc_dma_bus((const void *)(uintptr_t)buf, buflen);
-    if (!bus) {
-        printf("bus_dma: %#jx+%#jx is not the device's DMA memory: refused\n", (uintmax_t)buf, (uintmax_t)buflen);
-        return EINVAL;
+    void *bounce = NULL;
+    if (!bus) {                         /* bounced (above), within the tag's limits */
+        if (!map || map->bounce || !buflen) {
+            printf("bus_dma: %#jx+%#jx is not the device's DMA memory: refused\n", (uintmax_t)buf, (uintmax_t)buflen);
+            return EINVAL;
+        }
+        bounce = hc_dma_alloc(buflen, MAX(t->alignment, 64), t->boundary, &bus);
+        if (!bounce)
+            return ENOMEM;
     }
     if (bus + buflen - 1 > t->lowaddr || (t->alignment > 1 && (bus & (t->alignment - 1))) ||
         (t->boundary && bus / t->boundary != (bus + buflen - 1) / t->boundary) ||
         (t->maxsegsz && buflen > t->maxsegsz) || *segp + 1 >= (int)MAX(t->nsegments, 1u)) {
         printf("bus_dma: %#llx+%#jx outside the tag's limits (low %#jx, align %#jx, boundary %#jx): refused\n",
                bus, (uintmax_t)buflen, (uintmax_t)t->lowaddr, (uintmax_t)t->alignment, (uintmax_t)t->boundary);
+        if (bounce)
+            hc_dma_free(bounce, buflen);
         return EFBIG;
+    }
+    if (bounce) {
+        memcpy(bounce, (const void *)(uintptr_t)buf, buflen);
+        map->orig = (void *)(uintptr_t)buf;
+        map->bounce = bounce;
+        map->len = buflen;
     }
     ++*segp;
     segs[*segp].ds_addr = bus;
@@ -139,14 +159,22 @@ static int load_buffer(bus_dma_tag_t dmat, bus_dmamap_t map, void *buf, bus_size
 static void map_unload(bus_dma_tag_t dmat, bus_dmamap_t map)
 {
     (void)dmat;
-    if (map)
+    if (map) {
+        if (map->bounce)
+            hc_dma_free(map->bounce, map->len);
+        map->bounce = map->orig = NULL;
         map->loaded = 0;
+    }
 }
 
 static void map_sync(bus_dma_tag_t dmat, bus_dmamap_t map, bus_dmasync_op_t op)
 {
-    (void)dmat; (void)map; (void)op;
+    (void)dmat;
+    if (map && map->bounce && (op & BUS_DMASYNC_PREWRITE))
+        memcpy(map->bounce, map->orig, map->len);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (map && map->bounce && (op & BUS_DMASYNC_POSTREAD))
+        memcpy(map->orig, map->bounce, map->len);
 }
 
 static int mem_alloc(bus_dma_tag_t dmat, void **vaddr, int flags, bus_dmamap_t *mapp)

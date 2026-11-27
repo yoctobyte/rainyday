@@ -1,15 +1,26 @@
 /* drivers/gpu/drm: Linux's GEM shmem helper, as much of it as the drivers
    that use it call (DRM_GEM_SHMEM_DRIVER_OPS: dumb buffers; their vmap for
-   the shadow-plane copy), on memfds instead of shmem files. An object's
-   memory is a memfd, mapped here for the driver's own CPU access (vmap is
-   that mapping); a client maps the same memfd, which the bridge hands it
-   for the object's mmap offset (rainyday_gem_memfd). No pages, no
-   scatterlists: no DMA from these (a driver that needs it is not a
-   shmem-helper driver). Ours (Linux's drm_gem_shmem_helper.c is the
-   interface, not the code). */
+   the shadow-plane copy; virtio-gpu's objects, which the device reads and
+   writes), on memfds instead of shmem files. An object's memory is a memfd,
+   mapped here for the driver's own CPU access (vmap is that mapping); a
+   client maps the same memfd, which the bridge hands it for the object's
+   mmap offset (rainyday_gem_memfd). For a device that reaches the object
+   itself (drm_gem_shmem_get_pages_sgt: virtio-gpu's resource backing) the
+   same mapping is given to the device through the gate (hc_dma_map_user:
+   with an IOMMU one range of bus addresses, without one the pages' own),
+   and the scatterlist carries those bus addresses. Ours (Linux's
+   drm_gem_shmem_helper.c is the interface, not the code).
+
+   A driver may make the object itself (drm_driver.gem_create_object: a
+   larger struct with the shmem object first, its own funcs): what this
+   file keeps of an object (its memfd, its device mapping) is a record
+   beside it, found by the object (rd_mem_of). */
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
+#include <linux/scatterlist.h>
 #include <linux/dma-buf.h>
 #include <drm/drm_device.h>
 #include <drm/drm_drv.h>
@@ -25,35 +36,55 @@
 #include <drm/drm_print.h>
 #include "../host/hc.h"
 
-struct rd_gem {
-    struct drm_gem_shmem_object shmem;
-    int fd;
+struct rd_mem {
+    struct list_head link;
+    struct drm_gem_object *obj;
+    int fd;                             /* the memfd */
+    unsigned long long *bus;            /* each page's bus address once the device has it */
 };
 
-static struct rd_gem *to_rd(struct drm_gem_object *obj)
+#define RD_HASH 256
+static struct list_head rd_hash[RD_HASH];
+static DEFINE_MUTEX(rd_lock);
+
+static struct list_head *rd_bucket(const struct drm_gem_object *obj)
 {
-    return container_of(obj, struct rd_gem, shmem.base);
+    static int ready;
+    if (!ready) {
+        for (int i = 0; i < RD_HASH; i++)
+            INIT_LIST_HEAD(&rd_hash[i]);
+        ready = 1;
+    }
+    return &rd_hash[((unsigned long)obj >> 6) % RD_HASH];
+}
+
+/* this file's record of obj; NULL: not one of ours */
+static struct rd_mem *rd_mem_of(const struct drm_gem_object *obj)
+{
+    struct rd_mem *m, *r = NULL;
+    mutex_lock(&rd_lock);
+    list_for_each_entry(m, rd_bucket(obj), link)
+        if (m->obj == obj) {
+            r = m;
+            break;
+        }
+    mutex_unlock(&rd_lock);
+    return r;
 }
 
 static void rd_free(struct drm_gem_object *obj)
 {
-    struct rd_gem *g = to_rd(obj);
-    drm_gem_free_mmap_offset(obj);
-    drm_gem_object_release(obj);
-    hc_memfd_free(g->fd, g->shmem.vaddr, obj->size);
-    kfree(g);
+    drm_gem_shmem_free(to_drm_gem_shmem_obj(obj));
 }
 
 static int rd_vmap(struct drm_gem_object *obj, struct iosys_map *map)
 {
-    iosys_map_set_vaddr(map, to_rd(obj)->shmem.vaddr);
-    return 0;
+    return drm_gem_shmem_vmap(to_drm_gem_shmem_obj(obj), map);
 }
 
 static void rd_vunmap(struct drm_gem_object *obj, struct iosys_map *map)
 {
-    (void)obj;
-    (void)map;
+    drm_gem_shmem_vunmap(to_drm_gem_shmem_obj(obj), map);
 }
 
 static const struct drm_gem_object_funcs rd_funcs = {
@@ -64,29 +95,186 @@ static const struct drm_gem_object_funcs rd_funcs = {
 
 struct drm_gem_shmem_object *drm_gem_shmem_create(struct drm_device *dev, size_t size)
 {
+    struct drm_gem_shmem_object *shmem;
+    struct drm_gem_object *obj;
+    struct rd_mem *m;
+    int ret;
+
     size = PAGE_ALIGN(size);
     if (!size)
         return ERR_PTR(-EINVAL);
-    struct rd_gem *g = kzalloc(sizeof *g, GFP_KERNEL);
-    if (!g)
-        return ERR_PTR(-ENOMEM);
-    struct drm_gem_object *obj = &g->shmem.base;
-    obj->funcs = &rd_funcs;
-    drm_gem_private_object_init(dev, obj, size);
-    g->fd = hc_memfd(size, &g->shmem.vaddr);
-    if (g->fd < 0) {
-        drm_gem_object_release(obj);
-        kfree(g);
+    if (dev->driver->gem_create_object) {       /* the driver's own (above) */
+        obj = dev->driver->gem_create_object(dev, size);
+        if (IS_ERR(obj))
+            return ERR_CAST(obj);
+        shmem = to_drm_gem_shmem_obj(obj);
+    } else {
+        shmem = kzalloc(sizeof *shmem, GFP_KERNEL);
+        if (!shmem)
+            return ERR_PTR(-ENOMEM);
+        obj = &shmem->base;
+    }
+    if (!obj->funcs)
+        obj->funcs = &rd_funcs;
+    m = kzalloc(sizeof *m, GFP_KERNEL);
+    if (!m) {
+        kfree(shmem);
         return ERR_PTR(-ENOMEM);
     }
-    int ret = drm_gem_create_mmap_offset(obj);
-    if (ret) {
-        hc_memfd_free(g->fd, g->shmem.vaddr, size);
+    drm_gem_private_object_init(dev, obj, size);
+    m->obj = obj;
+    m->fd = hc_memfd(size, &shmem->vaddr);
+    if (m->fd < 0) {
         drm_gem_object_release(obj);
-        kfree(g);
+        kfree(m);
+        kfree(shmem);
+        return ERR_PTR(-ENOMEM);
+    }
+    ret = drm_gem_create_mmap_offset(obj);
+    if (ret) {
+        hc_memfd_free(m->fd, shmem->vaddr, size);
+        drm_gem_object_release(obj);
+        kfree(m);
+        kfree(shmem);
         return ERR_PTR(ret);
     }
-    return &g->shmem;
+    mutex_lock(&rd_lock);
+    list_add(&m->link, rd_bucket(obj));
+    mutex_unlock(&rd_lock);
+    return shmem;
+}
+
+/* the object's end: its device mapping, its memfd, the object (Linux's
+   frees the struct too: shmem is the start of the driver's own) */
+void drm_gem_shmem_free(struct drm_gem_shmem_object *shmem)
+{
+    struct drm_gem_object *obj = &shmem->base;
+    struct rd_mem *m = rd_mem_of(obj);
+
+    if (m) {
+        mutex_lock(&rd_lock);
+        list_del(&m->link);
+        mutex_unlock(&rd_lock);
+    }
+    if (shmem->sgt) {
+        sg_free_table(shmem->sgt);
+        kfree(shmem->sgt);
+        shmem->sgt = NULL;
+    }
+    if (m && m->bus) {
+        hc_dma_unmap_user(shmem->vaddr, obj->size, m->bus[0]);
+        kfree(m->bus);
+    }
+    drm_gem_free_mmap_offset(obj);
+    drm_gem_object_release(obj);
+    if (m) {
+        hc_memfd_free(m->fd, shmem->vaddr, obj->size);
+        kfree(m);
+    }
+    kfree(shmem);
+}
+
+/* the memory is mapped here for the object's life: vmap is that mapping */
+int drm_gem_shmem_vmap(struct drm_gem_shmem_object *shmem, struct iosys_map *map)
+{
+    iosys_map_set_vaddr(map, shmem->vaddr);
+    return 0;
+}
+
+void drm_gem_shmem_vunmap(struct drm_gem_shmem_object *shmem, struct iosys_map *map)
+{
+    (void)shmem;
+    (void)map;
+}
+
+/* memfd pages stay where they are: pinning is nothing to do */
+int drm_gem_shmem_pin_locked(struct drm_gem_shmem_object *shmem)
+{
+    (void)shmem;
+    return 0;
+}
+
+void drm_gem_shmem_unpin_locked(struct drm_gem_shmem_object *shmem)
+{
+    (void)shmem;
+}
+
+int drm_gem_shmem_pin(struct drm_gem_shmem_object *shmem) { return drm_gem_shmem_pin_locked(shmem); }
+void drm_gem_shmem_unpin(struct drm_gem_shmem_object *shmem) { drm_gem_shmem_unpin_locked(shmem); }
+
+void drm_gem_shmem_print_info(const struct drm_gem_shmem_object *shmem, struct drm_printer *p, unsigned int indent)
+{
+    drm_printf_indent(p, indent, "vaddr=%p\n", shmem->vaddr);
+}
+
+/* a client's mmap goes through the bridge (the object's memfd, mapped in
+   the client: rainyday_gem_memfd), never through here */
+int drm_gem_shmem_mmap(struct drm_gem_shmem_object *shmem, struct vm_area_struct *vma)
+{
+    (void)shmem;
+    (void)vma;
+    return -EOPNOTSUPP;
+}
+
+const struct vm_operations_struct drm_gem_shmem_vm_ops = { 0 };
+
+/* the object's pages as the device sees them: one scatterlist entry per
+   run of pages whose bus addresses follow on (with an IOMMU, one entry),
+   the bus address its DMA address. Made once, kept with the object. */
+struct sg_table *drm_gem_shmem_get_pages_sgt(struct drm_gem_shmem_object *shmem)
+{
+    struct drm_gem_object *obj = &shmem->base;
+    struct rd_mem *m = rd_mem_of(obj);
+    size_t pages = obj->size >> PAGE_SHIFT, runs = 0, i, r;
+    struct sg_table *sgt;
+    struct scatterlist *sg;
+
+    if (shmem->sgt)
+        return shmem->sgt;
+    if (!m)
+        return ERR_PTR(-EINVAL);
+    if (!m->bus) {
+        unsigned long long *bus = kcalloc(pages, sizeof *bus, GFP_KERNEL);
+        if (!bus)
+            return ERR_PTR(-ENOMEM);
+        if (hc_dma_map_user(shmem->vaddr, obj->size, bus) < 0) {
+            kfree(bus);
+            pr_err("gem: an object's memory could not be given to the device\n");
+            return ERR_PTR(-ENOMEM);
+        }
+        m->bus = bus;
+    }
+    for (i = 0; i < pages; i++)
+        if (i == 0 || m->bus[i] != m->bus[i - 1] + PAGE_SIZE)
+            runs++;
+    sgt = kzalloc(sizeof *sgt, GFP_KERNEL);
+    if (!sgt)
+        return ERR_PTR(-ENOMEM);
+    if (sg_alloc_table(sgt, runs, GFP_KERNEL)) {
+        kfree(sgt);
+        return ERR_PTR(-ENOMEM);
+    }
+    sg = sgt->sgl;
+    for (i = 0; i < pages; i = r) {
+        for (r = i + 1; r < pages && m->bus[r] == m->bus[r - 1] + PAGE_SIZE; r++)
+            ;
+        sg->offset = 0;
+        sg->length = (r - i) << PAGE_SHIFT;
+        sg_dma_address(sg) = m->bus[i];
+        sg_dma_len(sg) = (r - i) << PAGE_SHIFT;
+        sg = sg_next(sg);
+    }
+    sgt->nents = runs;
+    shmem->sgt = sgt;
+    return sgt;
+}
+
+/* a scatterlist of pages for an importer (PRIME): none here (drmhost's
+   PRIME passes the memfd itself) */
+struct sg_table *drm_gem_shmem_get_sg_table(struct drm_gem_shmem_object *shmem)
+{
+    (void)shmem;
+    return ERR_PTR(-EOPNOTSUPP);
 }
 
 int drm_gem_shmem_dumb_create(struct drm_file *file, struct drm_device *dev, struct drm_mode_create_dumb *args)
@@ -201,7 +389,7 @@ int drm_fbdev_shmem_driver_fbdev_probe(struct drm_fb_helper *fb_helper, struct d
     info->screen_size = sizes->surface_height * buffer->fb->pitches[0];
     info->screen_buffer = map.vaddr;
     info->fix.smem_len = info->screen_size;
-    rainyday_console_set(fb_helper, to_rd(buffer->gem)->fd);
+    rainyday_console_set(fb_helper, rd_mem_of(buffer->gem) ? rd_mem_of(buffer->gem)->fd : -1);
     return 0;
 }
 
@@ -240,8 +428,9 @@ int rainyday_gem_memfd(struct drm_file *file, struct drm_device *dev, unsigned l
     node = drm_vma_offset_exact_lookup_locked(dev->vma_offset_manager, offset >> PAGE_SHIFT, 1);
     if (node && drm_vma_node_is_allowed(node, file)) {
         struct drm_gem_object *obj = container_of(node, struct drm_gem_object, vma_node);
-        if (obj->funcs == &rd_funcs) {
-            *fd = to_rd(obj)->fd;
+        struct rd_mem *m = rd_mem_of(obj);
+        if (m) {
+            *fd = m->fd;
             *len = obj->size;
             ret = 0;
         }
@@ -304,8 +493,8 @@ int rainyday_gem_export(struct drm_file *file, u32 handle, void **xp, int *memfd
     *len = obj->size;
     *memfd = -1;
     *va = NULL;
-    if (obj->funcs == &rd_funcs)
-        *memfd = to_rd(obj)->fd;
+    if (rd_mem_of(obj))
+        *memfd = rd_mem_of(obj)->fd;
     else {
         int ret = drm_gem_vmap_unlocked(obj, &x->map);
         if (ret) {

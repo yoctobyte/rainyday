@@ -59,6 +59,11 @@ void *hc_dma_alloc(size_t len, size_t align, size_t boundary, unsigned long long
 int hc_dma_free(void *va, size_t len);
 unsigned long long hc_dma_bus(const void *va, size_t len);
 int hc_dma_ready(void);
+/* other memory given to the device (a GEM object's memfd mapping, which a
+   client maps too): bus[] each page's bus address; 0, or -1.
+   hc_dma_unmap_user before the memory goes (bus0: bus[0]) */
+int hc_dma_map_user(void *va, size_t len, unsigned long long *bus);
+void hc_dma_unmap_user(void *va, size_t len, unsigned long long bus0);
 
 /* a device region that is memory of ours (host/pci.c's ROM copy) */
 int hc_devregion_add_mem(unsigned long long pa, unsigned long long len, void *mem);
