@@ -31,7 +31,7 @@
 #include "asm/cpu.h"
 
 extern uint64_t boot_epoch;            /* syscall.c */
-extern const char *trace_name;         /* syscall.c */
+extern const char *trace_name;         /* syscall.c: trace=NAME (or all) its failed calls on the console, trace=+NAME every call */
 
 extern char _end[];                     /* the linker: end of the kernel's .bss */
 

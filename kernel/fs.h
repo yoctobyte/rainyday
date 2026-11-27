@@ -108,6 +108,7 @@ struct inode {
     uint8_t pinned;             /* its pages are another process's, pinned (a DRM userptr,
                                    dev/dribuf.c): its size fixed, unpinned when freed */
     uint32_t seals;             /* F_SEAL_*: what may no longer be done to it */
+    struct cgroup *cg;          /* a cgroup's directory (cgroup.c) */
 };
 
 #define F_SEAL_SEAL         0x01        /* no more seals */
@@ -229,6 +230,7 @@ int fs_lookup_parent(struct path cwd, const char *path, struct inode **dir);
 int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out);
 int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **out);
 int fs_unlink(struct path cwd, const char *path);
+struct inode *fs_kernel_file(struct inode *dir, const char *name, uint32_t mode);  /* a RAM directory's own file, made by the kernel */
 void fs_inode_free(struct inode *ip);   /* an inode nothing reaches: freed */
 void inode_reclaim(struct inode *ip);   /* freed if nothing names or holds it (not a directory) */
 int fs_symlink(struct path cwd, const char *path, const char *target);
@@ -464,6 +466,7 @@ long pidfd_create(int pid, int flags);
 long sys_pidfd_open(int pid, unsigned flags);
 int pidfd_target(int fd, int *thread);
 struct proc *pidfd_proc(int fd, int *thread, long *err);
+long pidfd_fdinfo(struct file *f, char *buf, size_t n);  /* its fdinfo lines */
 long sys_timerfd_create(int clock, int flags);
 long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old);
 long sys_timerfd_gettime(int fd, int64_t *its);

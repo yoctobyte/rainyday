@@ -2,6 +2,7 @@
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
+#include "../cgroup.h"
 #include "config.h"
 #include "../sysrq.h"
 #include "../dev/input.h"
@@ -144,7 +145,7 @@ static long gen_filesystems(struct inode *ip, char *buf, size_t n)
     (void)ip;
     long len = 0;
     APPEND("nodev\trootfs\nnodev\tramfs\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tproc\n"
-           "nodev\tdevpts\nnodev\tsysfs\n\text2\n\text3\n\text4\n");
+           "nodev\tdevpts\nnodev\tsysfs\nnodev\tcgroup2\n\text2\n\text3\n\text4\n");
     return len;
 }
 
@@ -647,6 +648,63 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
     return 0;
 }
 
+/* /proc/<pid>/fdinfo/<fd>: the descriptor's offset, flags, mount and
+   inode, as Linux; a pidfd's process after them (systemd reads its Pid) */
+static long gen_fdinfo(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg >> FD_BITS);
+    int fd = ip->arg & (NFILE - 1);
+    if (p && !ptrace_may_access_fs(p))
+        return -EACCES;
+    struct file *f = p && p->fdt ? p->fdt->files[fd] : 0;
+    if (!f)
+        return -ENOENT;
+    int root = 0, mnt = f->inode ? mount_id_of((struct path){ f->mnt, f->inode }, &root) : 0;
+    unsigned fl = (unsigned)f->flags | (p->fdt->cloexec[fd] ? 02000000u : 0);
+    char oct[16];                       /* (ksnprintf has no %o) */
+    int k = (int)sizeof oct - 1;
+    oct[k] = 0;
+    do {
+        oct[--k] = (char)('0' + (fl & 7));
+        fl >>= 3;
+    } while (fl && k > 1);
+    oct[--k] = '0';
+    long len = ksnprintf(buf, n, "pos:\t%llu\nflags:\t%s\nmnt_id:\t%d\nino:\t%llu\n",
+                         (unsigned long long)f->off, oct + k, mnt,
+                         (unsigned long long)(f->inode ? f->inode->ino : 0));
+    if (f->kind == FILE_PIDFD && len < (long)n)
+        len += pidfd_fdinfo(f, buf + len, n - (size_t)len);
+    return len;
+}
+
+static int fdinfo_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
+{
+    int fd = 0;
+    if (len == 0 || len > 4)
+        return -ENOENT;
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] < '0' || name[i] > '9')
+            return -ENOENT;
+        fd = fd * 10 + (name[i] - '0');
+    }
+    struct proc *p = proc_find(dir->arg);
+    if (!p || !p->fdt || fd >= NFILE || !p->fdt->files[fd])
+        return -ENOENT;
+    struct inode *ip = dynlink(dir, name, len, 0x30000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd);
+    if (!ip)
+        return -ENOMEM;
+    ip->mode = S_IFREG | 0444;
+    ip->uid = p->euid;
+    ip->gid = p->egid;
+    ip->gen = gen_fdinfo;
+    ip->arg = (dir->arg << FD_BITS) | fd;
+    *out = ip;
+    return 0;
+}
+
+static int fdinfo_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
+                       uint32_t *mode);
+
 static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
                    uint32_t *mode)
 {
@@ -661,6 +719,26 @@ static int fd_list(struct inode *dir, uint64_t index, char *name, size_t n, uint
             ksnprintf(name, n, "%d", fd);
             *ino = 0x10000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
             *mode = S_IFLNK;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int fdinfo_list(struct inode *dir, uint64_t index, char *name, size_t n, uint64_t *ino,
+                       uint32_t *mode)
+{
+    struct proc *p = proc_find(dir->arg);
+    if (!p || !p->fdt)
+        return -1;
+    uint64_t seen = 0;
+    for (int fd = 0; fd < NFILE; fd++) {
+        if (!p->fdt->files[fd])
+            continue;
+        if (seen++ == index) {
+            ksnprintf(name, n, "%d", fd);
+            *ino = 0x30000000 + ((uint64_t)dir->arg << FD_BITS) + (uint64_t)fd;
+            *mode = S_IFREG;
             return 0;
         }
     }
@@ -1155,12 +1233,20 @@ void procfs_init(void)
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
-                                         "pagemap", "environ" };
+                                         "pagemap", "environ", "cgroup" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
 #define PAGEMAP_FILE 13
 #define ENVIRON_FILE 14
+#define CGROUP_FILE 15
+
+/* /proc/<pid>/cgroup: its place in the cgroup v2 hierarchy */
+static long gen_pid_cgroup(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    return p ? cgroup_describe(p, buf, n) : -ESRCH;
+}
 
 /* /proc/<pid>/mem: the process's memory, at the offset that is its address,
    for those who may trace it; writes go through as a debugger's do (to
@@ -1337,6 +1423,10 @@ static void add_entries(struct proc *p)
             }
             continue;
         }
+        if (i == CGROUP_FILE) {
+            mkgen(path, S_IFREG | 0444, gen_pid_cgroup, p->pid);
+            continue;
+        }
         if (i >= MOUNTS_FILE) {
             mkgen(path, S_IFREG | 0444, i == MOUNTS_FILE ? gen_mounts : gen_mountinfo, p->pid);
             continue;
@@ -1347,6 +1437,12 @@ static void add_entries(struct proc *p)
     if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
         ip->dyn_lookup = fd_lookup;
         ip->dyn_list = fd_list;
+        ip->arg = p->pid;
+    }
+    ksnprintf(path, sizeof path, "%d/fdinfo", p->pid);
+    if (fs_create(fs_ipath(mount_procroot()), path, S_IFDIR | 0500, &ip) == 0) {
+        ip->dyn_lookup = fdinfo_lookup;
+        ip->dyn_list = fdinfo_list;
         ip->arg = p->pid;
     }
     ksnprintf(path, sizeof path, "%d/task", p->pid);

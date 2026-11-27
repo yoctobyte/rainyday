@@ -6,6 +6,9 @@
    a bad pointer -EFAULT. Not yet: the data of read, write and kin, which
    goes down to the files and drivers as a user pointer checked against
    the process's regions (user_ok) and then used directly. */
+#include "cgroup.h"
+#define CLONE_INTO_CGROUP 0x200000000ULL
+#define CLONE_CLEAR_SIGHAND 0x100000000ULL
 #include <stdint.h>
 #include "random.h"
 #include "proc.h"
@@ -908,8 +911,19 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
    anyone else (unless SECBIT_NO_SETUID_FIXUP), as Linux */
 static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
 {
+    if (flags & ~(0x200 | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))
+        return -EINVAL;
     if (!(path = user_path(path, 0)))
         return -EFAULT;
+    struct inode *self = 0;             /* AT_EMPTY_PATH: the descriptor's own file */
+    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
+        struct file *f = fd_get_raw(dirfd);
+        if (!f)
+            return -EBADF;
+        if (!f->inode)
+            return 0;                   /* (a pipe, a socket: its owner's, as Linux's anon inodes) */
+        self = f->inode;
+    }
     struct proc *p = current;
     uint32_t fsuid = p->fsuid, fsgid = p->fsgid;
     uint64_t cap_eff = p->cap_eff;
@@ -920,9 +934,9 @@ static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
             p->cap_eff = p->uid == 0 ? p->cap_perm : 0;
     }
     struct path dir;
-    struct inode *ip;
-    int r = at_dir(dirfd, path, &dir);
-    if (r == 0)
+    struct inode *ip = self;
+    int r = self ? 0 : at_dir(dirfd, path, &dir);
+    if (r == 0 && !self)
         r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
                                           : fs_lookup(dir, (const char *)path, &ip);
     if (r == 0 && (mode & 7))
@@ -2526,15 +2540,31 @@ static long sys_clone3(unsigned long uargs, uint64_t size)
     uint64_t flags = a[0], pidfd = a[1], child_tid = a[2], parent_tid = a[3], exit_signal = a[4];
     uint64_t stack = a[5], stack_size = a[6], tls = a[7];
     uint64_t set_tid_size = size >= 80 ? a[9] : 0, cgroup = size >= 88 ? a[10] : 0;
-    (void)cgroup;
-    if ((flags & 0xFF) || (flags >> 32) || exit_signal > NSIG || set_tid_size)
-        return -EINVAL;                 /* the signal is its own field; no cgroups */
+    uint64_t into = flags & CLONE_INTO_CGROUP;
+    flags &= ~CLONE_INTO_CGROUP;
+    if ((flags & 0xFF) || (flags >> 32 & ~1ULL) || exit_signal > NSIG || set_tid_size)
+        return -EINVAL;                 /* the signal is its own field; bit 32: CLONE_CLEAR_SIGHAND */
+    if ((flags & CLONE_CLEAR_SIGHAND) && (flags & 0x00000800))
+        return -EINVAL;                 /* (handlers shared: none to clear) */
     if ((stack == 0) != (stack_size == 0))
         return -EINVAL;
     if ((flags & 0x00010000) && exit_signal)
         return -EINVAL;                 /* threads signal nobody */
-    return proc_fork(flags | exit_signal, stack ? stack + stack_size : 0, parent_tid, child_tid,
-                     tls, pidfd);
+    if (into) {                         /* the child starts in the cgroup the fd names */
+        struct file *f = fd_get_raw((long)(int)cgroup);
+        if (!f || (long)(int)cgroup != (long)cgroup)
+            return -EBADF;
+        if ((flags & 0x00010000) || !f->inode)
+            return (flags & 0x00010000) ? -EINVAL : -EBADF;
+        long r = cgroup_clone_into(f->inode);
+        if (r < 0)
+            return r;
+    }
+    long r = proc_fork(flags | exit_signal, stack ? stack + stack_size : 0, parent_tid, child_tid,
+                       tls, pidfd);
+    if (into)
+        cgroup_clone_done();
+    return r;
 }
 
 /* execveat: path from dirfd, or (AT_EMPTY_PATH, path "") the file dirfd */
@@ -3420,8 +3450,10 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
         if (r < 0)
             return r;
     } else {
-        struct file *f = fd_get(dirfd);
-        if (!f || f->kind != FILE_INODE)
+        /* the descriptor's file: "" with AT_EMPTY_PATH takes an O_PATH one
+           too (a path lookup, as Linux), a NULL path (futimens) does not */
+        struct file *f = path ? fd_get_raw(dirfd) : fd_get(dirfd);
+        if (!f || !f->inode)
             return -EBADF;
         p = (struct path){ f->mnt, f->inode };
     }
@@ -4636,8 +4668,10 @@ long syscall_dispatch(struct trapframe *tf)
     r = dispatch(tf);
     fd_release_held(me);
     kstack_check(me);
-    if (trace_name && r < 0 && r > -4096 && current &&
-        (strcmp(trace_name, "all") == 0 || strcmp(trace_name, current->name) == 0))
+    if (trace_name && ((r < 0 && r > -4096) || *trace_name == '+' || nr == __NR_mount || nr == __NR_move_mount || nr == __NR_pivot_root ||
+                       nr == __NR_umount2 || nr == __NR_unshare || nr == __NR_chroot) && current &&
+        (strcmp(trace_name + (*trace_name == '+'), "all") == 0 ||
+         strcmp(trace_name + (*trace_name == '+'), current->name) == 0))
     {
         /* the path, for the calls that take one */
         uint64_t pa = 0;
@@ -4646,11 +4680,14 @@ long syscall_dispatch(struct trapframe *tf)
             nr == __NR_readlink || nr == __NR_chmod || nr == __NR_chown)
             pa = a0;
         else if (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_readlinkat ||
-                 nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_statx || nr == __NR_mount)
+                 nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_faccessat2 || nr == __NR_statx ||
+                 nr == __NR_mount)
             pa = a1;
+        else if (nr == __NR_umount2 || nr == __NR_chroot)
+            pa = a0;
         if (pa && (pa = user_path(pa, 0)))
-            kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx) = %ld\n", current->pid,
-                    current->name, nr, (const char *)(unsigned long)pa, a1, a2, r);
+            kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx, %#llx) = %ld\n", current->pid,
+                    current->name, nr, (const char *)(unsigned long)pa, a0, a1, a2, r);
         else
             kprintf("trace: %d %s: syscall %llu (%#llx, %#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, a0, a1, a2, r);

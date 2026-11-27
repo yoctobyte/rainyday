@@ -272,6 +272,9 @@ struct proc {
     int seccomp_mode;
     struct sfilter *seccomp;
     struct lldomain *landlock;  /* its Landlock domain (landlock.c); 0: none */
+    struct cgroup *cg;          /* its cgroup (cgroup.c); 0: the root */
+    struct cgroup *clone_cg;    /* clone3 CLONE_INTO_CGROUP: where its next child starts */
+    uint8_t cg_in;              /* counted in its cgroup */
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
     uint32_t groups[32];

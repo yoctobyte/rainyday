@@ -7,6 +7,8 @@
 #include "proc.h"
 #include "ns.h"
 #include "fs.h"
+#include "kprintf.h"
+#include "ns.h"
 #include "errno.h"
 #include "kmalloc.h"
 
@@ -83,6 +85,15 @@ int pidfd_target(int fd, int *thread)
     if (thread)
         *thread = d->thread;
     return d->pid;
+}
+
+/* /proc/<pid>/fdinfo's lines for a pidfd: the process as the reader's pid
+   namespace numbers it (0: not in it), -1 once it has exited, as Linux */
+long pidfd_fdinfo(struct file *f, char *buf, size_t n)
+{
+    struct pidfd *d = f->priv;
+    int vpid = running(d) ? pid_vnr(d->pid) : -1;
+    return ksnprintf(buf, n, "Pid:\t%d\nNSpid:\t%d\n", vpid, vpid);
 }
 
 /* the live thread it names, or the process's first live thread; 0: gone */

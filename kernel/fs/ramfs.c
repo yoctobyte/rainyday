@@ -7,9 +7,12 @@
 #include "../lib/string.h"
 #include "../proc.h"
 #include "../cred.h"
+#include "../cgroup.h"
 
 #define NAME_MAX 255
 
+static struct dentry **dir_slot(struct inode *dir, const char *name, size_t len);
+static int dir_add(struct inode *dir, const char *name, size_t len, struct inode *ip);
 static struct inode *root;            /* the first RAM filesystem: rootfs */
 static uint64_t next_ino = 1;
 static uint32_t next_dev = 1;           /* each RAM filesystem has its own st_dev */
@@ -24,6 +27,20 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
     ip->mode = mode;
     ip->nlink = 1;
     ip->dev = dev;
+    return ip;
+}
+
+/* a file the kernel puts in a RAM directory (cgroup control files),
+   whatever the caller's permissions; 0: no memory or the name is taken */
+struct inode *fs_kernel_file(struct inode *dir, const char *name, uint32_t mode)
+{
+    struct inode *ip = inode_new(mode, dir->dev);
+    if (!ip)
+        return 0;
+    if (dir_add(dir, name, strlen(name), ip) < 0) {
+        kfree(ip);
+        return 0;
+    }
     return ip;
 }
 
@@ -417,6 +434,8 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
     }
     if (dir->dyn_lookup || procfs_locked(dir))
         return -EACCES;                 /* /proc: the kernel's alone */
+    if (dir->cg && (mode & S_IFMT) != S_IFDIR)
+        return -EPERM;                  /* a cgroup holds cgroups and its own files */
     struct inode *ip = inode_new(mode, dir->dev);
     if (!ip)
         return -ENOMEM;
@@ -426,6 +445,15 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
         return r;
     }
     owned(dir, ip, name, len);
+    if (dir->cg && (r = cgroup_mkdir(dir, ip)) < 0) {
+        struct dentry **link = dir_slot(dir, name, len);
+        struct dentry *d = *link;
+        *link = d->next;
+        kfree(d->name);
+        kfree(d);
+        kfree(ip);
+        return r;
+    }
     *out = ip;
     return 0;
 }
@@ -934,6 +962,8 @@ int fs_rmdir(struct path cwd, const char *path)
     struct dentry *d = *link;
     if ((d->inode->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
+    if (d->inode->cg && (r = cgroup_rmdir(d->inode)) < 0)
+        return r;                       /* (its control files gone with it) */
     if (d->inode->children)
         return -ENOTEMPTY;
     if (d->inode->mountpoint)

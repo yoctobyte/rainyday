@@ -11,6 +11,7 @@
    mount and an inode seen through it (fs.h): walking into a mount point
    goes to the root of what is mounted on it, the topmost when there are
    several; ".." from a mount's root goes to its mount point first. */
+#include "../cgroup.h"
 #include <stdint.h>
 #include "../fs.h"
 #include "../fuse.h"
@@ -58,7 +59,7 @@ struct inode *ext2_root(struct ext2_fs *fs);
 int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
-enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE };
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE, K_CGROUP };
 
 static const struct {
     const char *name;
@@ -71,6 +72,7 @@ static const struct {
     { "ramfs", K_TMPFS, 0x858458F6 }, { "sysfs", K_SYSFS, 0x62656572 },
     { "mqueue", K_MQUEUE, 0x19800202 }, { "rootfs", K_ROOTFS, 0x01021994 },
     { "fuse", K_FUSE, 0x65735546 }, { "fuseblk", K_FUSE, 0x65735546 },
+    { "cgroup2", K_CGROUP, 0x63677270 },
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
@@ -355,7 +357,9 @@ static struct mount *attach(struct path where, struct inode *root, int type, con
    tree of its own, with nothing above its root. */
 static void detach(struct mount *m)
 {
-    m->where->mountpoint--;
+    if (m->parent != m)                 /* (a namespace's bottom mount is on nothing: its
+                                           "where" is its own root, another's mount point) */
+        m->where->mountpoint--;
     for (struct mount **pp = &mounts; *pp; pp = &(*pp)->next)
         if (*pp == m) {
             *pp = m->next;
@@ -716,7 +720,8 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
         return 0;
     default:
         *root = types[*t].kind == K_PROC ? procroot : types[*t].kind == K_DEVPTS ? ptsroot :
-                types[*t].kind == K_SYSFS ? sysroot : types[*t].kind == K_MQUEUE ? mqueue_root() : devroot;
+                types[*t].kind == K_SYSFS ? sysroot : types[*t].kind == K_MQUEUE ? mqueue_root() :
+                types[*t].kind == K_CGROUP ? cgroup_root() : devroot;
         return 0;
     }
 }

@@ -7,6 +7,7 @@
  * the next runnable process. The timer preempts a process running in user
  * mode (user_return calls yield).
  */
+#include "cgroup.h"
 #include "proc.h"
 #include "landlock.h"
 #include "invariants.h"
@@ -939,6 +940,7 @@ static void do_exit(int wstatus, int group)
     robust_exit(p);
     seccomp_release(p);
     landlock_release(p);
+    cgroup_exit(p);
     /* a thread's exit wakes whoever joins it */
     int32_t zero = 0;
     if (p->clear_child_tid && p->mm->refs > 1 && put_user(zero, p->clear_child_tid) == 0)
@@ -1374,6 +1376,7 @@ long proc_waitid(int idtype, int id, unsigned long info_va, int options, unsigne
 #define CLONE_CHILD_CLEARTID 0x00200000
 #define CLONE_CHILD_SETTID   0x01000000
 #define CLONE_PIDFD          0x00001000
+#define CLONE_CLEAR_SIGHAND  0x100000000ULL  /* (clone3 only) */
 #define CLONE_SYSVSEM        0x00040000
 /* namespaces: a kernel built without them refuses them, as this one does */
 #define CLONE_NEWS           (0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | \
@@ -1447,6 +1450,10 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         c->sighand->refs++;
     } else {
         c->sighand = sighand_copy(p->sighand);
+        if (c->sighand && (flags & CLONE_CLEAR_SIGHAND))   /* (as exec will: posix_spawn) */
+            for (int s = 1; s <= NSIG; s++)
+                if (c->sighand->act[s].handler != SIG_IGN)
+                    memset(&c->sighand->act[s], 0, sizeof c->sighand->act[s]);
     }
     if (!c->fdt || !c->sighand || ns_fork(c, p, flags) < 0 || pidns_assign(c) < 0) {
         uvm_switch(p->mm);
@@ -1478,6 +1485,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     procfs_owner(c);                    /* (made above, before it had ids: its /proc is its own) */
     seccomp_fork(c, p);
     landlock_fork(c, p);
+    cgroup_fork(c, p);
     c->pdeathsig = 0;
     c->child_subreaper = 0;
     c->no_new_privs = p->no_new_privs;
