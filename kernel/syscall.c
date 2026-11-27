@@ -5251,6 +5251,11 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_process_vm_readv:   return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
     case __NR_process_vm_writev:  return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
     case __NR_rseq:               return -ENOSYS;
+    /* Landlock: not here; programs that sandbox themselves with it (xz)
+       carry on without, so ENOSYS unlogged */
+    case __NR_landlock_create_ruleset:
+    case __NR_landlock_add_rule:
+    case __NR_landlock_restrict_self: return -ENOSYS;
     case __NR_getuid:             return current->uid;
     case __NR_getgid:             return current->gid;
     case __NR_geteuid:            return current->euid;
