@@ -434,7 +434,7 @@ long sys_socket(int domain, int type, int proto)
     if (domain == AF_NETLINK) {
         if (type != SOCK_RAW && type != SOCK_DGRAM)
             return -EINVAL;
-        if (proto != 0 && proto != NETLINK_KOBJECT_UEVENT)     /* NETLINK_ROUTE; hotplug events */
+        if (proto != 0 && proto != NETLINK_KOBJECT_UEVENT && proto != NETLINK_GENERIC)   /* NETLINK_ROUTE; hotplug events; generic (its controller) */
             return -EPROTONOSUPPORT;
         struct socket *s = sock_new(type, proto);
         if (!s)

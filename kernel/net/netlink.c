@@ -506,6 +506,74 @@ static int change(const struct nlmsghdr *h)
 }
 
 /* a request (one or more messages) sent to the kernel */
+/* ---- generic netlink (NETLINK_GENERIC): only its controller, nlctrl.
+   A family looked up by name or id that is not there (nl80211: no Wi-Fi)
+   is ENOENT, as Linux's without the module; dhcpcd asks so at start, to
+   tell a wireless interface, and wpa_supplicant and iw will too. ---- */
+#define GENL_ID_CTRL            0x10
+#define CTRL_CMD_NEWFAMILY      1
+#define CTRL_CMD_GETFAMILY      3
+#define CTRL_ATTR_FAMILY_ID     1
+#define CTRL_ATTR_FAMILY_NAME   2
+#define CTRL_ATTR_VERSION       3
+#define CTRL_ATTR_HDRSIZE       4
+#define CTRL_ATTR_MAXATTR       5
+
+static void ctrl_family(struct out *o, uint16_t flags)
+{
+    uint8_t *g = begin(o, GENL_ID_CTRL, flags, 4);
+    g[0] = CTRL_CMD_NEWFAMILY;
+    g[1] = 2;                           /* (the controller's version) */
+    uint16_t id = GENL_ID_CTRL;
+    attr(o, CTRL_ATTR_FAMILY_ID, &id, 2);
+    attr(o, CTRL_ATTR_FAMILY_NAME, "nlctrl", 7);
+    attr32(o, CTRL_ATTR_VERSION, 2);
+    attr32(o, CTRL_ATTR_HDRSIZE, 0);
+    attr32(o, CTRL_ATTR_MAXATTR, 10);
+    end(o);
+}
+
+static void genl_request(struct out *o, const struct nlmsghdr *h)
+{
+    if (h->type == NLMSG_NOOP)
+        return;
+    if (h->type != GENL_ID_CTRL || h->len < sizeof *h + 4) {
+        reply_error(o, h, -ENOENT);     /* (no such family) */
+        return;
+    }
+    uint8_t cmd = *(const uint8_t *)(h + 1);
+    if (cmd != CTRL_CMD_GETFAMILY) {
+        reply_error(o, h, -EOPNOTSUPP);
+        return;
+    }
+    if ((h->flags & NLM_F_DUMP) == NLM_F_DUMP) {
+        ctrl_family(o, NLM_F_MULTI);
+        done(o);
+        return;
+    }
+    const uint16_t *id = find_attr(h, 4, CTRL_ATTR_FAMILY_ID);
+    const char *name = find_attr(h, 4, CTRL_ATTR_FAMILY_NAME);
+    int ours = 0;
+    if (name) {
+        const struct rtattr *a = (const struct rtattr *)name - 1;
+        uint32_t len = a->len - (uint32_t)sizeof *a;
+        ours = len >= 6 && memcmp(name, "nlctrl", 6) == 0 && (len == 6 || name[6] == 0);
+    } else if (id) {
+        const struct rtattr *a = (const struct rtattr *)id - 1;
+        ours = a->len >= sizeof *a + 2 && *id == GENL_ID_CTRL;
+    } else {
+        reply_error(o, h, -EINVAL);
+        return;
+    }
+    if (!ours) {
+        reply_error(o, h, -ENOENT);
+        return;
+    }
+    ctrl_family(o, 0);
+    if (h->flags & NLM_F_ACK)
+        reply_error(o, h, 0);
+}
+
 long nl_send(struct socket *s, const char *buf, uint64_t n)
 {
     struct out *o = kmalloc(sizeof *o);
@@ -520,7 +588,10 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
         if (h->len < sizeof *h || off + h->len > n)
             break;
         o->seq = h->seq;
-        if (h->flags & NLM_F_REQUEST) {
+        if (s->proto == NETLINK_GENERIC) {
+            if (h->flags & NLM_F_REQUEST)
+                genl_request(o, h);
+        } else if (h->flags & NLM_F_REQUEST) {
             uint8_t family = h->len > sizeof *h ? *(const uint8_t *)(h + 1) : 0;
             switch (h->type) {
             case RTM_GETLINK:

@@ -187,6 +187,7 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
 /* netlink multicast: to every socket of that protocol listening to one
    of groups; port 0 and the kernel's credentials when the kernel sends */
 #define NETLINK_KOBJECT_UEVENT 15
+#define NETLINK_GENERIC 16
 void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint32_t port, int pid,
                   uint32_t uid, uint32_t gid);
 #endif
