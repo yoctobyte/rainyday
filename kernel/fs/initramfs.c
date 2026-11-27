@@ -45,8 +45,15 @@ int initramfs_load(const void *archive, uint64_t size)
         if (data + fsize > size)
             return -EINVAL;
         off = align4(data + fsize);
-        if (strcmp(name, "TRAILER!!!") == 0)
-            break;
+        if (strcmp(name, "TRAILER!!!") == 0) {
+            /* another archive may follow (several concatenated, as Linux
+               takes them), after zero padding */
+            while (off < size && !base[off])
+                off++;
+            if (off + 6 <= size && memcmp(base + off, "070701", 6) == 0)
+                continue;
+            break;                      /* (anything else: the archive's end, flash's 0xff) */
+        }
         while (name[0] == '.' && name[1] == '/')
             name += 2;
         if (strcmp(name, ".") == 0 || !*name)

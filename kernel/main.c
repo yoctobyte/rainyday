@@ -341,10 +341,12 @@ void kmain(uint64_t info_phys, uint64_t magic)
         machine_halt(0x11);
     }
     if (boot.nmods) {
-        int r = initramfs_load(P2V(boot.mods[0].start), boot.mods[0].end - boot.mods[0].start);
-        if (r < 0) {
-            kprintf("rainyday: the initramfs is damaged (error %d)\n", -r);
-            machine_halt(0x11);
+        for (int i = 0; i < boot.nmods; i++) {  /* each module in turn: a later file replaces an earlier */
+            int r = initramfs_load(P2V(boot.mods[i].start), boot.mods[i].end - boot.mods[i].start);
+            if (r < 0) {
+                kprintf("rainyday: the initramfs (module %d) is damaged (error %d)\n", i, -r);
+                machine_halt(0x11);
+            }
         }
         for (int i = 0; i < boot.nmods; i++)
             pmm_release(boot.mods[i].start, boot.mods[i].end);
