@@ -517,6 +517,10 @@ int seccomp_count(struct proc *p);
 int seccomp_enter(struct trapframe *tf);
 long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs);
 long seccomp_prctl(uint64_t mode, uint64_t prog);
+struct file;
+int seccomp_listener_poll(struct file *f);
+void seccomp_listener_close(struct file *f);
+long seccomp_listener_ioctl(struct file *f, uint64_t req, unsigned long arg);
 #else   /* as Linux without CONFIG_SECCOMP: the calls answer EINVAL */
 static inline void seccomp_fork(struct proc *c, struct proc *p) { (void)c; (void)p; }
 static inline void seccomp_release(struct proc *p) { (void)p; }
@@ -524,6 +528,10 @@ static inline int seccomp_count(struct proc *p) { (void)p; return 0; }
 static inline int seccomp_enter(struct trapframe *tf) { (void)tf; return 0; }
 static inline long sys_seccomp(unsigned op, unsigned flags, uint64_t uargs) { (void)op; (void)flags; (void)uargs; return -22; }   /* EINVAL */
 static inline long seccomp_prctl(uint64_t mode, uint64_t prog) { (void)mode; (void)prog; return -22; }   /* EINVAL */
+struct file;
+static inline int seccomp_listener_poll(struct file *f) { (void)f; return 0; }
+static inline void seccomp_listener_close(struct file *f) { (void)f; }
+static inline long seccomp_listener_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
 #endif
 /* mqueue.c */
 struct file;

@@ -24,10 +24,8 @@
 #define SECCOMP_FILTER_FLAG_LOG         (1UL << 1)
 #define SECCOMP_FILTER_FLAG_SPEC_ALLOW  (1UL << 2)
 #define SECCOMP_FILTER_FLAG_TSYNC_ESRCH (1UL << 4)
-/* not in Rainyday: user notification -- SECCOMP_FILTER_FLAG_NEW_LISTENER
-   (bit 3), SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV (bit 5),
-   SECCOMP_RET_USER_NOTIF, struct seccomp_notif, seccomp_notif_resp and
-   seccomp_notif_addfd, and the SECCOMP_IOCTL_NOTIF_* calls */
+#define SECCOMP_FILTER_FLAG_NEW_LISTENER (1UL << 3)    /* seccomp() returns the listener's fd */
+#define SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV (1UL << 5)   /* once received, only a kill ends the wait */
 
 /* what a filter returns: an action (the high 16 bits; the most severe of all
    the filters wins) and its data */
@@ -36,6 +34,7 @@
 #define SECCOMP_RET_KILL         SECCOMP_RET_KILL_THREAD
 #define SECCOMP_RET_TRAP         0x00030000U    /* SIGSYS */
 #define SECCOMP_RET_ERRNO        0x00050000U    /* data: the errno */
+#define SECCOMP_RET_USER_NOTIF   0x7fc00000U    /* to the listener */
 #define SECCOMP_RET_TRACE        0x7ff00000U    /* to the tracer; data: its message */
 #define SECCOMP_RET_LOG          0x7ffc0000U
 #define SECCOMP_RET_ALLOW        0x7fff0000U
@@ -51,8 +50,45 @@ struct seccomp_data {
     __u64 args[6];
 };
 
-/* SECCOMP_GET_NOTIF_SIZES's answer (the notification structures' sizes,
-   though Rainyday has no listener to use them with) */
+/* the listener's: a call waiting (NOTIF_RECV), its answer (NOTIF_SEND),
+   a descriptor put into the waiting process (NOTIF_ADDFD) */
+struct seccomp_notif {
+    __u64 id;
+    __u32 pid;
+    __u32 flags;
+    struct seccomp_data data;
+};
+
+#define SECCOMP_USER_NOTIF_FLAG_CONTINUE (1UL << 0)    /* run the call as it is */
+
+struct seccomp_notif_resp {
+    __u64 id;
+    __s64 val;
+    __s32 error;
+    __u32 flags;
+};
+
+#define SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP (1UL << 0)
+
+#define SECCOMP_ADDFD_FLAG_SETFD (1UL << 0)            /* at newfd */
+#define SECCOMP_ADDFD_FLAG_SEND  (1UL << 1)            /* and the answer: the fd */
+
+struct seccomp_notif_addfd {
+    __u64 id;
+    __u32 flags;
+    __u32 srcfd;
+    __u32 newfd;
+    __u32 newfd_flags;
+};
+
+#define SECCOMP_IOC_MAGIC '!'
+#define SECCOMP_IOCTL_NOTIF_RECV      0xc0502100U      /* _IOWR('!', 0, struct seccomp_notif) */
+#define SECCOMP_IOCTL_NOTIF_SEND      0xc0182101U      /* _IOWR('!', 1, struct seccomp_notif_resp) */
+#define SECCOMP_IOCTL_NOTIF_ID_VALID  0x40082102U      /* _IOW('!', 2, __u64) */
+#define SECCOMP_IOCTL_NOTIF_ADDFD     0x40182103U      /* _IOW('!', 3, struct seccomp_notif_addfd) */
+#define SECCOMP_IOCTL_NOTIF_SET_FLAGS 0x40082104U      /* _IOW('!', 4, __u64) */
+
+/* SECCOMP_GET_NOTIF_SIZES's answer (the notification structures' sizes) */
 struct seccomp_notif_sizes {
     __u16 seccomp_notif;
     __u16 seccomp_notif_resp;

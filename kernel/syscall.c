@@ -1351,6 +1351,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return dribuf_ioctl(f, req, arg);
     if (f->kind == FILE_TUN)
         return tun_ioctl(f, req, arg);
+    if (f->kind == FILE_SECCOMP)
+        return seccomp_listener_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
         return vfio_cont_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_GROUP)
@@ -2877,6 +2879,7 @@ int file_poll(struct file *f)
     case FILE_MOUSEDEV: return mousedev_poll(f);
     case FILE_UINPUT:  return uinput_poll(f);
     case FILE_FUSE:    return fuse_dev_poll(f);
+    case FILE_SECCOMP: return seccomp_listener_poll(f);
     case FILE_DRI:     return dri_poll(f);
     case FILE_DRIHOST: return drihost_poll(f);
     case FILE_FENCE:

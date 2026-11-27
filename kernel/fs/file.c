@@ -314,6 +314,8 @@ void file_put(struct file *f)
         uinput_close(f);
     if (f->kind == FILE_FUSE)
         fuse_dev_close(f);
+    if (f->kind == FILE_SECCOMP)
+        seccomp_listener_close(f);
     if (f->kind == FILE_TUN)
         tun_close(f);
     if (f->kind == FILE_DRI)

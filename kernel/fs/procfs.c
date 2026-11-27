@@ -587,6 +587,8 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     }
     if (FILE_IS_EVENT(f->kind))
         return event_name(f, buf, n);
+    if (f->kind == FILE_SECCOMP)
+        return ksnprintf(buf, n, "anon_inode:seccomp notify");
     if (f->inode && fs_name(f->mnt, f->inode, buf, n) == 0)
         return (long)strlen(buf);
     return ksnprintf(buf, n, "/dev/null");

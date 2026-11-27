@@ -3,10 +3,18 @@
    seccomp_data, stacked (a new one goes on top, all of them run, the
    strictest answer wins), inherited by fork and clone, kept across exec.
    The answers: kill the process or the thread, SIGSYS (SYS_SECCOMP), an
-   errno, the tracer (PTRACE_EVENT_SECCOMP), log, allow.
+   errno, the tracer (PTRACE_EVENT_SECCOMP), the listener (user
+   notification), log, allow.
 
-   Not here: user notification (SECCOMP_FILTER_FLAG_NEW_LISTENER, and so
-   SECCOMP_RET_USER_NOTIF, which then answers ENOSYS as with no listener). */
+   User notification (ticket 0069): a filter installed with NEW_LISTENER
+   comes with a descriptor, its listener. A call the filter answers
+   USER_NOTIF waits until the listener's holder (a container's supervisor)
+   answers it: a result, an errno, or CONTINUE (the call runs as it is);
+   meanwhile the supervisor may put a descriptor of its own into the
+   waiting process (ADDFD). No listener, or one closed: ENOSYS. A signal
+   ends the wait with EINTR (restarted under SA_RESTART); with
+   WAIT_KILLABLE_RECV, once the supervisor has the call, only a kill does.
+   One listener on a process's filters at most (EBUSY), as Linux. */
 #include <stdint.h>
 #include <linux/audit.h>                /* (include/uapi: shared with user space) */
 #include <linux/seccomp.h>
@@ -21,11 +29,14 @@
 #include "asm/trap.h"
 #include "asm/unistd.h"
 
-/* what Rainyday does not offer, so <linux/seccomp.h> does not define, but a
-   program built against Linux's header may still pass: refused (the flag)
-   or answered ENOSYS (the action), as Linux does without a listener */
-#define SECCOMP_FILTER_FLAG_NEW_LISTENER (1UL << 3)
-#define RET_USER_NOTIF   0x7FC00000u
+#include "fs.h"
+#include "kprintf.h"
+#include "ns.h"
+#include "asm/clock.h"
+
+#define RET_USER_NOTIF   SECCOMP_RET_USER_NOTIF
+#define O_NONBLOCK_K 04000
+#define O_CLOEXEC_K  02000000
 
 #define RET_KILL_PROCESS SECCOMP_RET_KILL_PROCESS
 #define RET_KILL_THREAD  SECCOMP_RET_KILL_THREAD
@@ -40,12 +51,37 @@
 #define MAX_INSNS_PER_PATH 32768
 #define PTRACE_EVENT_SECCOMP 7
 
+struct listener;
+
 struct sfilter {
     int refs;
     struct sfilter *prev;
     int n, total;               /* this one's instructions; with those below */
     int log;
+    struct listener *l;         /* its listener (NEW_LISTENER), while open */
     struct sock_filter_k insns[];
+};
+
+/* a call waiting for the supervisor's answer: on the waiting thread's
+   stack, on its listener's list until answered */
+enum { N_INIT, N_SENT, N_REPLIED };
+struct notif {
+    uint64_t id;
+    struct proc *p;
+    int state;
+    int linked;                 /* on the listener's list */
+    struct seccomp_data d;
+    int64_t val;
+    int32_t error;
+    uint32_t flags;
+    struct notif *next;
+};
+
+struct listener {
+    struct sfilter *f;          /* (a reference: the filter outlives it) */
+    struct notif *head;
+    uint64_t next_id;
+    int killable;               /* WAIT_KILLABLE_RECV */
 };
 
 
@@ -116,6 +152,242 @@ static void fill(struct seccomp_data *d, struct trapframe *tf, uint64_t nr)
     d->args[3] = tf->r10, d->args[4] = tf->r8, d->args[5] = tf->r9;
 }
 
+/* ---- user notification ---- */
+
+static void unlink_notif(struct listener *l, struct notif *n)
+{
+    for (struct notif **pp = &l->head; *pp; pp = &(*pp)->next)
+        if (*pp == n) {
+            *pp = n->next;
+            break;
+        }
+    n->linked = 0;
+}
+
+/* the call waits for the listener's answer; as seccomp_enter returns */
+static int notify(struct sfilter *f, const struct seccomp_data *d, struct trapframe *tf)
+{
+    struct listener *l = f ? f->l : 0;
+    if (!l) {
+        tf->rax = (uint64_t)-ENOSYS;    /* no listener (or it is closed) */
+        return 1;
+    }
+    struct notif n;
+    memset(&n, 0, sizeof n);
+    n.id = ++l->next_id;
+    n.p = current;
+    n.d = *d;
+    n.state = N_INIT;
+    n.linked = 1;
+    struct notif **pp = &l->head;
+    while (*pp)
+        pp = &(*pp)->next;
+    *pp = &n;
+    wakeup(l);
+    wakeup(&poll_chan);
+    while (n.state != N_REPLIED) {
+        int killable = n.state == N_SENT && l->killable;
+        if (killable) {
+            sleep_nointr(&n);
+            if (current->sig_pending & SIGBIT(SIGKILL))
+                goto interrupted;
+        } else if (sleep_on(&n) < 0)
+            goto interrupted;
+    }
+    if (n.flags & SECCOMP_USER_NOTIF_FLAG_CONTINUE)
+        return 0;
+    tf->rax = n.error ? (uint64_t)(int64_t)n.error : (uint64_t)n.val;
+    return 1;
+interrupted:
+    if (n.linked)
+        unlink_notif(l, &n);
+    if (n.state == N_REPLIED && !(current->sig_pending & SIGBIT(SIGKILL))) {
+        if (n.flags & SECCOMP_USER_NOTIF_FLAG_CONTINUE)
+            return 0;
+        tf->rax = n.error ? (uint64_t)(int64_t)n.error : (uint64_t)n.val;
+        return 1;
+    }
+    wakeup(&poll_chan);                 /* (an entry the supervisor saw went) */
+    tf->rax = (uint64_t)-EINTR;
+    return 1;
+}
+
+static struct notif *find(struct listener *l, uint64_t id)
+{
+    for (struct notif *n = l->head; n; n = n->next)
+        if (n->id == id)
+            return n;
+    return 0;
+}
+
+/* some thread still runs under the listener's filter */
+static int filter_used(struct sfilter *f)
+{
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *t = &procs[i];
+        if (t->state == P_UNUSED || t->state == P_ZOMBIE)
+            continue;
+        for (struct sfilter *a = t->seccomp; a; a = a->prev)
+            if (a == f)
+                return 1;
+    }
+    return 0;
+}
+
+int seccomp_listener_poll(struct file *file)
+{
+    struct listener *l = file->priv;
+    int r = 0;
+    for (struct notif *n = l->head; n; n = n->next)
+        r |= n->state == N_INIT ? POLLIN : n->state == N_SENT ? POLLOUT : 0;
+    if (!filter_used(l->f))
+        r |= POLLHUP;
+    return r;
+}
+
+void seccomp_listener_close(struct file *file)
+{
+    struct listener *l = file->priv;
+    while (l->head) {                   /* every waiting call: ENOSYS */
+        struct notif *n = l->head;
+        l->head = n->next;
+        n->linked = 0;
+        n->state = N_REPLIED;
+        n->error = -ENOSYS;
+        n->flags = 0;
+        wakeup(n);
+    }
+    l->f->l = 0;
+    put(l->f);
+    kfree(l);
+    file->priv = 0;
+}
+
+/* a descriptor of the supervisor's put in the waiting process: at newfd
+   (closing what was there) or the lowest free */
+static long addfd(struct listener *l, unsigned long arg)
+{
+    struct seccomp_notif_addfd a;
+    if (copy_from_user(&a, arg, sizeof a))
+        return -EFAULT;
+    if (a.flags & ~(uint32_t)(SECCOMP_ADDFD_FLAG_SETFD | SECCOMP_ADDFD_FLAG_SEND) ||
+        a.newfd_flags & ~(uint32_t)O_CLOEXEC_K || (a.newfd && !(a.flags & SECCOMP_ADDFD_FLAG_SETFD)))
+        return -EINVAL;
+    struct notif *n = find(l, a.id);
+    if (!n || n->state != N_SENT)
+        return n ? -EINPROGRESS : -ENOENT;
+    struct proc *t = n->p;
+    if (!t->fdt)
+        return -EBADF;
+    struct file *src = fd_get((long)(int)a.srcfd);
+    if (!src)
+        return -EBADF;
+    int cloexec = (a.newfd_flags & O_CLOEXEC_K) != 0;
+    long fd;
+    if (a.flags & SECCOMP_ADDFD_FLAG_SETFD) {
+        uint64_t lim = t->rlim[7].cur;
+        if (a.newfd >= (lim < NFILE ? lim : NFILE))
+            return -EBADF;
+        if (t->fdt->reserved[a.newfd])
+            return -EBUSY;
+        struct file *old = t->fdt->files[a.newfd];
+        t->fdt->files[a.newfd] = file_dup(src);
+        t->fdt->cloexec[a.newfd] = (uint8_t)cloexec;
+        if (old)
+            file_close(old);
+        fd = a.newfd;
+    } else {
+        struct file *f = file_dup(src);
+        fd = fd_install_in(t, f, cloexec);
+        if (fd < 0) {
+            file_close(f);
+            return fd;
+        }
+    }
+    if (a.flags & SECCOMP_ADDFD_FLAG_SEND) {
+        n->val = fd;
+        n->error = 0;
+        n->flags = 0;
+        n->state = N_REPLIED;
+        unlink_notif(l, n);
+        wakeup(n);
+    }
+    return fd;
+}
+
+long seccomp_listener_ioctl(struct file *file, uint64_t req, unsigned long arg)
+{
+    struct listener *l = file->priv;
+    switch ((uint32_t)req) {
+    case SECCOMP_IOCTL_NOTIF_RECV: {
+        struct seccomp_notif u;
+        if (copy_from_user(&u, arg, sizeof u))
+            return -EFAULT;
+        for (unsigned i = 0; i < sizeof u; i++)
+            if (((uint8_t *)&u)[i])
+                return -EINVAL;         /* (Linux asks for it zeroed) */
+        struct notif *n;
+        for (;;) {
+            for (n = l->head; n && n->state != N_INIT; n = n->next)
+                ;
+            if (n)
+                break;
+            if (file->flags & O_NONBLOCK_K)
+                return -EAGAIN;
+            if (sleep_on(l) < 0)
+                return -EINTR;
+            if (!file->priv)
+                return -ENOENT;
+        }
+        u.id = n->id;
+        u.pid = (uint32_t)pid_vnr(n->p->pid);
+        u.flags = 0;
+        u.data = n->d;
+        if (copy_to_user(arg, &u, sizeof u))
+            return -EFAULT;             /* (still INIT: another RECV gets it) */
+        n->state = N_SENT;
+        wakeup(&poll_chan);
+        return 0;
+    }
+    case SECCOMP_IOCTL_NOTIF_SEND: {
+        struct seccomp_notif_resp r;
+        if (copy_from_user(&r, arg, sizeof r))
+            return -EFAULT;
+        if (r.flags & ~(uint32_t)SECCOMP_USER_NOTIF_FLAG_CONTINUE)
+            return -EINVAL;
+        if ((r.flags & SECCOMP_USER_NOTIF_FLAG_CONTINUE) && (r.error || r.val))
+            return -EINVAL;
+        if (r.error > 0 || r.error < -4095)
+            return -EINVAL;
+        struct notif *n = find(l, r.id);
+        if (!n)
+            return -ENOENT;
+        if (n->state != N_SENT)
+            return -EINPROGRESS;
+        n->val = r.val;
+        n->error = r.error;
+        n->flags = r.flags;
+        n->state = N_REPLIED;
+        unlink_notif(l, n);
+        wakeup(n);
+        return 0;
+    }
+    case SECCOMP_IOCTL_NOTIF_ID_VALID:
+    case 0x80082102U: {                 /* (its first number, _IOR) */
+        uint64_t id;
+        if (copy_from_user(&id, arg, sizeof id))
+            return -EFAULT;
+        struct notif *n = find(l, id);
+        return n && n->state != N_REPLIED ? 0 : -ENOENT;
+    }
+    case SECCOMP_IOCTL_NOTIF_ADDFD:
+        return addfd(l, arg);
+    case SECCOMP_IOCTL_NOTIF_SET_FLAGS:
+        return arg & ~(unsigned long)SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP ? -EINVAL : 0;
+    }
+    return -ENOTTY;
+}
+
 /* at syscall entry: 0 to run the call (as tf now says), 1 to skip it with
    tf->rax the result */
 int seccomp_enter(struct trapframe *tf)
@@ -173,8 +445,7 @@ int seccomp_enter(struct trapframe *tf)
         }
         break;                          /* to the kills below */
     case RET_USER_NOTIF:
-        tf->rax = (uint64_t)-ENOSYS;    /* no listener */
-        return 1;
+        return notify(which, &d, tf);
     case RET_KILL_THREAD:
         proc_kill_thread(SIGSYS);
     }
@@ -237,8 +508,14 @@ static long set_filter(unsigned flags, unsigned long uprog)
 {
     struct proc *p = current;
     if (flags & ~(unsigned)(SECCOMP_FILTER_FLAG_TSYNC | SECCOMP_FILTER_FLAG_LOG |
-                            SECCOMP_FILTER_FLAG_SPEC_ALLOW | SECCOMP_FILTER_FLAG_TSYNC_ESRCH))
+                            SECCOMP_FILTER_FLAG_SPEC_ALLOW | SECCOMP_FILTER_FLAG_TSYNC_ESRCH |
+                            SECCOMP_FILTER_FLAG_NEW_LISTENER | SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV))
         return -EINVAL;
+    int listen = (flags & SECCOMP_FILTER_FLAG_NEW_LISTENER) != 0;
+    if ((flags & SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV) && !listen)
+        return -EINVAL;
+    if (listen && (flags & SECCOMP_FILTER_FLAG_TSYNC) && !(flags & SECCOMP_FILTER_FLAG_TSYNC_ESRCH))
+        return -EINVAL;                 /* (TSYNC's answer would be the fd's: Linux asks for ESRCH) */
     if (!p->no_new_privs && !capable(CAP_SYS_ADMIN))
         return -EACCES;
     uint8_t prog[2 * UWORD];            /* struct sock_fprog */
@@ -273,6 +550,42 @@ static long set_filter(unsigned flags, unsigned long uprog)
     f->n = n;
     f->total = below + n + 4;
     f->log = (flags & SECCOMP_FILTER_FLAG_LOG) != 0;
+    f->l = 0;
+    long lfd = 0;
+    struct file *lf = 0;
+    if (listen) {
+        for (struct sfilter *a = p->seccomp; a; a = a->prev)
+            if (a->l) {
+                kfree(f);
+                return -EBUSY;          /* (one listener on the path) */
+            }
+        struct listener *l = kzalloc(sizeof *l);
+        if (!l) {
+            kfree(f);
+            return -ENOMEM;
+        }
+        l->f = f;
+        l->next_id = (uint64_t)clock_ns() << 16;    /* (ids not guessed from 1) */
+        l->killable = (flags & SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV) != 0;
+        lf = kzalloc(sizeof *lf);
+        if (!lf) {
+            kfree(l);
+            kfree(f);
+            return -ENOMEM;
+        }
+        lf->kind = FILE_SECCOMP;
+        lf->refs = 1;
+        lf->flags = 2;                  /* O_RDWR */
+        lf->priv = l;
+        lfd = fd_install(lf, 0, 1);     /* (close-on-exec, as Linux's) */
+        if (lfd < 0) {
+            kfree(lf);
+            kfree(l);
+            kfree(f);
+            return lfd;
+        }
+        f->l = l;
+    }
     f->prev = p->seccomp;
     f->refs = 1;
     if (flags & SECCOMP_FILTER_FLAG_TSYNC) {
@@ -285,6 +598,11 @@ static long set_filter(unsigned flags, unsigned long uprog)
             for (struct sfilter *a = p->seccomp; a && !on_path; a = a->prev)
                 on_path = a == t->seccomp;
             if (!on_path) {
+                if (lf) {
+                    current->fdt->files[lfd] = 0;
+                    kfree(f->l);
+                    kfree(lf);
+                }
                 kfree(f);
                 return (flags & SECCOMP_FILTER_FLAG_TSYNC_ESRCH) ? -ESRCH : t->pid;
             }
@@ -305,7 +623,9 @@ static long set_filter(unsigned flags, unsigned long uprog)
     put(p->seccomp);
     p->seccomp = f;
     p->seccomp_mode = 2;
-    return 0;
+    if (f->l)
+        f->refs++;                      /* (the listener's) */
+    return lfd;
 }
 
 long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
@@ -322,8 +642,6 @@ long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
     case SECCOMP_SET_MODE_FILTER:
         if (p->seccomp_mode == 1)
             return -EINVAL;
-        if (flags & SECCOMP_FILTER_FLAG_NEW_LISTENER)
-            return -EINVAL;
         return set_filter(flags, uargs);
     case SECCOMP_GET_ACTION_AVAIL: {
         uint32_t a;
@@ -333,7 +651,7 @@ long sys_seccomp(unsigned op, unsigned flags, unsigned long uargs)
             return -EFAULT;
         switch (a) {
         case RET_KILL_PROCESS: case RET_KILL_THREAD: case RET_TRAP: case RET_ERRNO:
-        case RET_TRACE: case RET_LOG: case RET_ALLOW:
+        case RET_TRACE: case RET_LOG: case RET_ALLOW: case RET_USER_NOTIF:
             return 0;
         }
         return -EOPNOTSUPP;
