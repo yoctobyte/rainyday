@@ -95,6 +95,24 @@ static int root_bus(aml_node *n)
     return (int)(bbn & 0xFF);
 }
 
+/* the bus the devices under node p are on: a root bridge's, or a
+   PCI-to-PCI bridge's secondary (p a device with _ADR on its parent's) */
+static int node_bus(aml_node *p, int depth)
+{
+    uint64_t adr;
+    int bus = root_bus(p);
+    if (bus >= 0 || !p || depth > 8 || own_int(p, "_ADR", &adr) < 0)
+        return bus;
+    int up = node_bus(p->parent, depth + 1);
+    if (up < 0)
+        return -1;
+    uint8_t dev = (uint8_t)(adr >> 16 & 0x1F), fn = (uint8_t)(adr & 7);
+    if ((pci_cfg_read32((uint8_t)up, dev, fn, 0) & 0xFFFF) == 0xFFFF ||
+        (pci_cfg_read32((uint8_t)up, dev, fn, 0x0C) >> 16 & 0x7F) != 1)
+        return -1;                      /* (not a PCI-to-PCI bridge there) */
+    return (int)(pci_cfg_read32((uint8_t)up, dev, fn, 0x18) >> 8 & 0xFF);
+}
+
 /* a slot's Notify, done after the method that sent it (ACPICA's
    notify handlers run queued too): device check (1) or bus check (0),
    the functions new there added, those gone (surprise removal) taken
@@ -161,11 +179,11 @@ static void hotplug_work(void)
     for (int q = 0; q < nhotplug; q++) {
         aml_node *n = hotplug_q[q].n;
         uint64_t adr;
-        int bus = root_bus(n->parent);
+        int bus = node_bus(n->parent, 0);
         if (bus < 0 || own_int(n, "_ADR", &adr) < 0 || ((adr & 0xFFFF) != 0xFFFF && (adr & 0xFFFF) > 7)) {
             char path[64];
             aml_path(n, path, sizeof path);
-            kprintf("acpi: Notify(%s, %#x): not a slot on a root bridge\n", path, hotplug_q[q].value);
+            kprintf("acpi: Notify(%s, %#x): not a PCI slot\n", path, hotplug_q[q].value);
             continue;
         }
         int dev = (int)(adr >> 16 & 0x1F);

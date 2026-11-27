@@ -6,7 +6,7 @@
 # device_del asks for it back: Notify (eject request), the remove uevent,
 # _EJ0, and QEMU's DEVICE_DELETED says the slot is empty. Twice: the first
 # time the guest hands it to the device gate (vfio-pci) before.
-#   tools/hotplugtest.sh KERNEL.elf BUSYBOX
+#   tools/hotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=q35: behind a PCIe root port)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: hotplugtest.sh KERNEL BUSYBOX}
@@ -25,12 +25,19 @@ echo HOTPLUG-DONE
 /bin/off
 EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/hotplugtest=$work/hotplugtest" "bin/off=$work/poweroff" >/dev/null
-timeout 90 qemu-system-x86_64 -enable-kvm -machine pc -kernel "$kernel" -m 512M \
+# MACHINE=q35: the slot behind a PCIe root port (QEMU's ACPI hotplug there too)
+if [[ ${MACHINE:-pc} == q35 ]]; then
+  slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1); hp="'bus': 'rp1', 'addr': '0x0'"; nicdev=e1000e
+else
+  slot=(); hp="'bus': 'pci.0', 'addr': '0x6'"; nicdev=e1000
+fi
+export HP_ARGS="{'driver': '$nicdev', 'id': 'hp', $hp}"
+timeout 90 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" "${slot[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -nic none \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 vm=$!
 python3 -I - "$work" <<'EOP' > "$work/qmp.log"
-import socket, sys, time, json
+import socket, sys, time, json, os
 w = sys.argv[1]
 def log():
     try: return open(w + '/console', 'rb').read()
@@ -58,7 +65,7 @@ deleted = 0
 if wait(b'hotplugtest: ready', 600):
     for rnd in range(2):
         time.sleep(0.3)
-        cmd('device_add', driver='e1000', bus='pci.0', addr='0x6', id='hp')
+        cmd('device_add', **eval(os.environ['HP_ARGS']))
         for _ in range(300):
             if log().count(b'hotplugtest: remove it') > rnd or b'HOTPLUG-DONE' in log(): break
             time.sleep(0.1)

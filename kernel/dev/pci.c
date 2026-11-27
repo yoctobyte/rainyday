@@ -247,26 +247,71 @@ static uint64_t mem_floor(void)
     return f;
 }
 
+/* behind a bridge: its windows (the firmware's: hotplug ports get them),
+   filled from their bottom, again from there once the bus is empty */
+static uint64_t win_next[256][2];       /* [bus][io]: 0 until used */
+
+static int bridge_window(int bus, int io, int pref, uint64_t *base, uint64_t *limit)
+{
+    EACH_FUNC(i) {
+        if (funcs[i].id == ANY || !is_bridge(funcs[i].bus, funcs[i].dev, funcs[i].fn) ||
+            (int)(pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x18) >> 8 & 0xFF) != bus)
+            continue;
+        uint32_t v = pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, io ? 0x1C : pref ? 0x24 : 0x20);
+        if (io) {
+            *base = (v & 0xF0u) << 8;
+            *limit = ((v >> 8) & 0xF0u) << 8 | 0xFFF;
+        } else {
+            *base = (uint64_t)(v & 0xFFF0u) << 16;
+            *limit = (uint64_t)(v >> 16 & 0xFFF0u) << 16 | 0xFFFFF;
+        }
+        return *base < *limit ? 0 : -1;
+    }
+    return -2;                          /* (no bridge leads there: the root bus) */
+}
+
+static int bus_in_use(int bus)
+{
+    EACH_FUNC(i)
+        if (funcs[i].bus == bus && funcs[i].id != ANY)
+            return 1;
+    return 0;
+}
+
 static void assign_bars(const struct pci_dev *d)
 {
     int nbars = is_bridge(d->bus, d->dev, d->fn) ? 0 : 6;   /* (a bridge's windows: not done) */
     for (int j = 0; j < nbars; j++) {
         uint32_t raw = pci_bar(d, j);
         uint64_t size = pci_bar_size(d, j);
-        int io = raw & 1, wide = !io && (raw & 6) == 4;
+        int io = raw & 1, wide = !io && (raw & 6) == 4, pref = !io && (raw & 8);
         if (!size || (io ? raw & ~3u : pci_bar_addr(d, j))) {
             j += wide;
             continue;                   /* (none, or it has one) */
         }
-        uint64_t at = io ? (io_end + size - 1) & ~(size - 1) : (mem_lo - size) & ~(size - 1);
-        if (io ? at + size > 0x10000 : size > mem_lo || at < mem_floor()) {
+        uint64_t base, limit, at;
+        int w = bridge_window(d->bus, io, 0, &base, &limit);
+        if (w == -1 && pref)
+            w = bridge_window(d->bus, io, 1, &base, &limit);
+        int room;
+        if (w == -2) {                  /* the root bus: past the firmware's */
+            at = io ? (io_end + size - 1) & ~(size - 1) : (mem_lo - size) & ~(size - 1);
+            room = io ? at + size <= 0x10000 : size <= mem_lo && at >= mem_floor();
+        } else {
+            uint64_t from = win_next[d->bus][io] > base ? win_next[d->bus][io] : base;
+            at = (from + size - 1) & ~(size - 1);
+            room = w == 0 && at + size - 1 <= limit;
+        }
+        if (!room) {
             kprintf("pci: %02x:%02x.%x BAR%d (%llu bytes): no room\n", d->bus, d->dev, d->fn, j,
                     (unsigned long long)size);
         } else {
             pci_write32(d, (uint8_t)(0x10 + 4 * j), (uint32_t)at | (raw & (io ? 3u : 0xFu)));
             if (wide)
-                pci_write32(d, (uint8_t)(0x14 + 4 * j), 0);
-            if (io)
+                pci_write32(d, (uint8_t)(0x14 + 4 * j), (uint32_t)(at >> 32));
+            if (w == 0)
+                win_next[d->bus][io] = at + size;
+            else if (io)
                 io_end = at + size;
             else
                 mem_lo = at;
@@ -280,9 +325,11 @@ static void assign_bars(const struct pci_dev *d)
 int pci_slot_add(int bus, int dev, int *out, int max)
 {
     int n = 0;
-    if (!pci_present())
+    if (!pci_present() || bus < 0 || bus > 255)
         return 0;
     scan();
+    if (!bus_in_use(bus))
+        win_next[bus][0] = win_next[bus][1] = 0;    /* (an empty bus: its windows from the bottom) */
     for (int fn = 0; fn < 8; fn++) {
         uint32_t id = pci_cfg_read32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0);
         if ((id & 0xFFFF) == 0xFFFF) {

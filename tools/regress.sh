@@ -288,8 +288,10 @@ s_acpi() {
       MACHINE=$m tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "ACPI on $m (routing, power button, soft off) $k" "$work/a.log" '^acpitest: ok'
     done
-    tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
-    check "PCI hotplug (pc's ACPI slots: device_add, the uevents and sysfs, handed to the gate, ejected, twice) $k" "$work/a.log" '^hotplugtest: ok'
+    for m in pc q35; do   # (q35: the slot behind a PCIe root port, its BARs in the port's window)
+      MACHINE=$m tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "PCI hotplug on $m (ACPI: device_add, the uevents and sysfs, handed to the gate, ejected, twice) $k" "$work/a.log" '^hotplugtest: ok'
+    done
     tools/downtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "power off and restart as a PC needs them (caches flushed, CPUs stopped, each way to restart, panic=, the power button) $k" "$work/a.log" '^downtest: PASS'
     VMM=ch tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
