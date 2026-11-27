@@ -300,6 +300,8 @@ s_acpi() {
     check "suspend to RAM with virtio-blk and virtio-net (legacy): a reader through the sleep, the disk and a fetch after $k" "$work/a.log" '^s3test: ok'
     DISK=virtio1 NIC=virtio1 IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "suspend to RAM with virtio 1.x disk and card (MSI-X, VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
+    WAKE=rtc MACHINE=q35 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "suspend to RAM woken by the clock's alarm (sysfs wakealarm, then BusyBox's rtcwake: its ioctls) $k" "$work/a.log" '^s3test: ok'
     DISK="nvme ahci virtio1" NIC=e1000e IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "suspend to RAM with every driver at once (NVMe, AHCI, virtio-blk, e1000e: each quieted, readers through the sleep, set up again; VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
     MACHINE=q35 NATIVE=1 tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1

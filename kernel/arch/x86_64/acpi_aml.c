@@ -8,6 +8,7 @@
 #include "../../acpi/acpi_ns.h"
 #include "../../acpi/aml.h"
 #include "../../kprintf.h"
+#include "../../dev/rtc.h"
 #include "../../proc.h"
 #include "../../lib/string.h"
 #include "../../dev/input.h"
@@ -585,6 +586,10 @@ void acpi_aml_suspend(void)
     if (!acpi.pm1a_evt)
         return;
     pm1_en_kept = pm1_read(1);
+    if (rtc_wake_armed()) {             /* the clock's alarm wakes it (RTC_EN; its status cleared first) */
+        pm1_write(0, 1u << 10);
+        pm1_write(1, pm1_en_kept | 1u << 10);
+    }
     for (int g = 0; g < ngpe() && g < 256; g += 8) {
         uint16_t ep;
         uint8_t bit;

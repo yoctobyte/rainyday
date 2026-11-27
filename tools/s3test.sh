@@ -18,6 +18,8 @@
 # finished first) and sets up again; a reader goes on at it all through the
 # sleep, and after each wake its first sector reads back as written and a
 # new word written reads back.
+# WAKE=rtc: no system_wakeup; the guest's own clock alarm wakes it (round 0
+# by sysfs's wakealarm, the others by BusyBox's rtcwake: its ioctls).
 #   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -99,7 +101,14 @@ fi
 while [ \$r -lt $rounds ]; do
   t0=\$(date +%s)
   echo "s3: round \$r: sleeping"
-  if ! echo mem > /sys/power/state; then echo "s3: write failed"; ok=0; break; fi
+  if [ "${WAKE:-}" = rtc ] && [ \$r = 0 ]; then
+    echo +5 > /sys/class/rtc/rtc0/wakealarm || { echo "s3: wakealarm not set"; ok=0; }
+    echo "s3: wakealarm [\$(cat /sys/class/rtc/rtc0/wakealarm)] now [\$(cat /sys/class/rtc/rtc0/since_epoch)]"
+    if ! echo mem > /sys/power/state; then echo "s3: write failed"; ok=0; break; fi
+    [ -z "\$(cat /sys/class/rtc/rtc0/wakealarm)" ] || { echo "s3: the alarm still armed after it went off"; ok=0; }
+  elif [ "${WAKE:-}" = rtc ]; then
+    if ! rtcwake -d rtc0 -u -m mem -s 5; then echo "s3: rtcwake failed"; ok=0; break; fi
+  elif ! echo mem > /sys/power/state; then echo "s3: write failed"; ok=0; break; fi
   t1=\$(date +%s)
   echo "s3: round \$r: back after \$((t1 - t0)) s"
   [ \$((t1 - t0)) -ge 3 ] || { echo "s3: the clock did not move on"; ok=0; }
@@ -155,9 +164,9 @@ timeout 180 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "$smp" -kernel "
   -display none -no-reboot "${nic[@]}" "${drive[@]}" \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 vm=$!
-python3 -I - "$work" "$rounds" <<'EOP' > "$work/qmp.log"
+python3 -I - "$work" "$rounds" "${WAKE:-qmp}" <<'EOP' > "$work/qmp.log"
 import socket, sys, time, json
-w, rounds = sys.argv[1], int(sys.argv[2])
+w, rounds, how = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 def log():
     try: return open(w + '/console', 'rb').read()
     except FileNotFoundError: return b''
@@ -195,8 +204,15 @@ for r in range(rounds):
         if events.count('SUSPEND') > r or b'S3-DONE' in log(): break
     if events.count('SUSPEND') <= r: break
     print('qmp: suspended', r, flush=True)
-    time.sleep(4)
-    cmd('system_wakeup')
+    if how == 'rtc':                    # (its alarm: QEMU says WAKEUP by itself)
+        for _ in range(300):
+            if events.count('WAKEUP') > r: break
+            time.sleep(0.1)
+        if events.count('WAKEUP') <= r:
+            print('qmp: no wakeup by the alarm', flush=True); break
+    else:
+        time.sleep(4)
+        cmd('system_wakeup')
     for _ in range(300):
         if log().count(b's3: type a line') > r or b'S3-DONE' in log(): break
         time.sleep(0.1)

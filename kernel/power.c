@@ -13,6 +13,7 @@
 #include "kprintf.h"
 #include "dev/pci.h"
 #include "dev/vfio.h"
+#include "dev/rtc.h"
 #include "asm/setup.h"
 #include "asm/rtc.h"
 
@@ -47,6 +48,7 @@ long pm_suspend(void)
     r = arch_suspend();
     current->cpus_allowed = allowed;
     pci_pm_resume();                    /* (slept or not: each driver sets its device up again) */
+    rtc_wake_armed();                   /* (an alarm that woke it: no longer armed) */
     if (r < 0) {
         kprintf("rainyday: suspend failed (%ld)\n", r);
         return r;

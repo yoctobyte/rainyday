@@ -499,6 +499,30 @@ void rtc_set(const int t[6])
     cmos_set(0x0B, (uint8_t)(b & ~0x80));
 }
 
+void rtc_alarm_hw(int on, int hour, int min, int sec)
+{
+    if (!rtc_present())
+        return;
+    int b = cmos(0x0B);
+    int bcd = !(b & 0x04);
+    if (on) {
+        int pm = 0;
+        if (!(b & 0x02)) {              /* 12-hour clock */
+            pm = hour >= 12;
+            hour %= 12;
+            if (hour == 0)
+                hour = 12;
+        }
+        cmos_set(0x01, (uint8_t)(bcd ? ((sec / 10) << 4 | sec % 10) : sec));
+        cmos_set(0x03, (uint8_t)(bcd ? ((min / 10) << 4 | min % 10) : min));
+        cmos_set(0x05, (uint8_t)((bcd ? ((hour / 10) << 4 | hour % 10) : hour) | (pm ? 0x80 : 0)));
+        cmos_set(0x0B, (uint8_t)(b | 0x20));    /* AIE */
+    } else {
+        cmos_set(0x0B, (uint8_t)(b & ~0x20));
+    }
+    cmos(0x0C);                         /* (a flag left from before: cleared) */
+}
+
 int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d)
 {
     return days_from_civil(y, m, d);

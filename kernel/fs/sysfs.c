@@ -21,6 +21,7 @@
 #include "../kmalloc.h"
 #include "../kprintf.h"
 #include "../power.h"
+#include "../dev/rtc.h"
 #include "../lib/string.h"
 #include "../errno.h"
 #include "../tty.h"
@@ -574,6 +575,23 @@ static long power_state(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     return r < 0 ? r : (long)n;
 }
 
+/* the clock's wake alarm (rtcwake): seconds since 1970, "+N", 0 */
+static long rtc_alarm_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    char t[32];
+    if (!write) {
+        long k = rtc_wakealarm(0, 0, t, sizeof t);
+        return text_at(k > 0 ? t : "", off, buf, n);
+    }
+    if (!capable(CAP_SYS_TIME))
+        return -EACCES;
+    if (off != 0 || written(buf, n, t, sizeof t) < 0)
+        return -EINVAL;
+    long r = rtc_wakealarm(t, 1, 0, 0);
+    return r < 0 ? r : (long)n;
+}
+
 /* mem_sleep: what "mem" means, only "deep" (S3) */
 static long power_mem_sleep(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -939,6 +957,9 @@ void sysfs_init(void)
     gen_file("devices/virtual/rtc/rtc0/date", gen_rtc, 0);
     gen_file("devices/virtual/rtc/rtc0/time", gen_rtc, 1);
     gen_file("devices/virtual/rtc/rtc0/since_epoch", gen_rtc, 2);
+    rw_file("devices/virtual/rtc/rtc0/wakealarm", 0644, rtc_alarm_file, 0);
+    mkdirs("devices/virtual/rtc/rtc0/device/power");
+    text("devices/virtual/rtc/rtc0/device/power/wakeup", "%s\n", pm_can_suspend() ? "enabled" : "disabled");
 
     if (boot.edid_len)
         gen_file("firmware/edid", gen_edid, 0);
