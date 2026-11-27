@@ -51,6 +51,7 @@
 #include <stdint.h>
 #include <linux/vfio.h>                 /* (include/uapi: shared with the drivers) */
 #include <rainyday/vfio_wc.h>
+#include <rainyday/vfio_pm.h>
 #include "vfio.h"
 #include "../acpi/acpi.h"
 #include "pci.h"
@@ -136,6 +137,15 @@ struct gate {
     struct file *container;             /* its group's container (held) */
     int irq_index;                      /* -1, IRQ_MSI or IRQ_MSIX */
     struct vslot slot[MAXVEC];
+    /* system sleep (rainyday/vfio_pm.h): the driver's eventfd (0: it does
+       not handle sleep), what was last asked of it and its number, the
+       number it last answered; held: asleep, its bus mastering off (cmd:
+       the command register to put back) */
+    struct file *pm_ev;
+    uint32_t pm_event, pm_flags;
+    uint64_t pm_seq, pm_ack;
+    int pm_held;
+    uint16_t pm_cmd;
 };
 
 struct vcont {
@@ -488,13 +498,137 @@ int vfio_bind(const struct pci_dev *d)
    closed (release), its DMA blocked and kept off (what the driver left
    running there is not the kernel's), its memory decoded again so the
    screen, if still showing the loader's buffer, can come back. */
-/* a gated device a driver process has open (suspend to RAM: not yet) */
+/* a gated device a driver process has open */
 int vfio_busy(const struct pci_dev *d)
 {
     for (int i = 0; i < NGATE; i++)
         if (gates[i].dev_open && !gates[i].gone && gates[i].pci.bus == d->bus && gates[i].pci.dev == d->dev &&
             gates[i].pci.fn == d->fn)
             return 1;
+    return 0;
+}
+
+/* ---- system sleep: the driver processes asked (rainyday/vfio_pm.h) ---- */
+
+static int pm_chan;                     /* (an answer, or a device closed) */
+static uint32_t pm_timeout_ms = 20000;
+
+uint32_t vfio_pm_timeout(void) { return pm_timeout_ms; }
+void vfio_pm_set_timeout(uint32_t ms) { pm_timeout_ms = ms; }
+
+static int pm_open(const struct gate *g)
+{
+    return g->dev_open && !g->gone;
+}
+
+static void pm_tell(struct gate *g, uint32_t event, uint32_t flags)
+{
+    g->pm_event = event;
+    g->pm_flags = flags;
+    g->pm_seq++;
+    if (g->pm_ev)
+        eventfd_signal(g->pm_ev);
+}
+
+/* every driver of an open gated device told the machine is going to
+   sleep, and waited for (each its device left quiet); 0, or -EBUSY with
+   the suspend called off (those told, told again: RESUME, not slept) */
+int vfio_pm_suspend(void)
+{
+    for (int i = 0; i < ngates; i++)
+        if (pm_open(&gates[i]) && !gates[i].pm_ev) {
+            kprintf("rainyday: suspend: %s is open by a driver process that does not handle sleep "
+                    "(RAINYDAY_VFIO_PM_SET)\n", gates[i].name);
+            return -EBUSY;
+        }
+    for (int i = 0; i < ngates; i++)
+        if (pm_open(&gates[i]))
+            pm_tell(&gates[i], RAINYDAY_VFIO_PM_SUSPEND, 0);
+    uint64_t until = ticks + (uint64_t)pm_timeout_ms * HZ / 1000 + 1;
+    long r = 0;
+    for (;;) {
+        int waiting = 0;
+        for (int i = 0; i < ngates; i++)
+            waiting += pm_open(&gates[i]) && gates[i].pm_event == RAINYDAY_VFIO_PM_SUSPEND &&
+                       gates[i].pm_ack != gates[i].pm_seq;
+        if (!waiting)
+            break;
+        if (ticks >= until) {
+            r = -EBUSY;
+            break;
+        }
+        if (sleep_until(&pm_chan, until) < 0) {
+            r = -EINTR;
+            break;
+        }
+    }
+    for (int i = 0; i < ngates; i++) {
+        struct gate *g = &gates[i];
+        if (!pm_open(g) || g->pm_event != RAINYDAY_VFIO_PM_SUSPEND)
+            continue;
+        if (r < 0) {
+            if (g->pm_ack != g->pm_seq)
+                kprintf("rainyday: suspend: %s's driver did not leave it quiet in %u ms: not suspending\n",
+                        g->name, pm_timeout_ms);
+            continue;
+        }
+        g->pm_cmd = (uint16_t)pci_read32(&g->pci, 0x04);    /* (no DMA while it is held) */
+        pci_write32(&g->pci, 0x04, g->pm_cmd & ~4u);
+        g->pm_held = 1;
+    }
+    if (r < 0)
+        vfio_pm_resume(0);
+    return (int)r;
+}
+
+/* the machine woke (slept) or the suspend was called off: each driver told
+   its device is its own again */
+void vfio_pm_resume(int slept)
+{
+    for (int i = 0; i < ngates; i++) {
+        struct gate *g = &gates[i];
+        if (g->pm_held) {
+            pci_write32(&g->pci, 0x04, g->pm_cmd);
+            g->pm_held = 0;
+        }
+        if (pm_open(g) && g->pm_event == RAINYDAY_VFIO_PM_SUSPEND)
+            pm_tell(g, RAINYDAY_VFIO_PM_RESUME, slept ? RAINYDAY_VFIO_PM_SLEPT : 0);
+    }
+}
+
+static long pm_ioctl(struct gate *g, uint64_t req, unsigned long arg)
+{
+    struct rainyday_vfio_pm p;
+    if (copy_from_user(&p, arg, sizeof p))
+        return -EFAULT;
+    if (p.argsz < sizeof p)
+        return -EINVAL;
+    if (req == RAINYDAY_VFIO_PM_SET) {
+        struct file *ev = 0;
+        if (p.eventfd >= 0) {
+            struct file *f = fd_get(p.eventfd);
+            if (!f || f->kind != FILE_EVENTFD)
+                return -EINVAL;
+            ev = file_dup(f);
+        }
+        if (g->pm_ev)
+            file_close(g->pm_ev);
+        g->pm_ev = ev;
+        return 0;
+    }
+    if (req == RAINYDAY_VFIO_PM_GET) {
+        p.event = g->pm_event;
+        p.flags = g->pm_flags;
+        p.seq = g->pm_seq;
+        p.eventfd = -1;
+        return copy_to_user(arg, &p, sizeof p);
+    }
+    if (p.seq != g->pm_seq || g->pm_event == RAINYDAY_VFIO_PM_NONE)
+        return -ESTALE;                 /* (not what is asked now) */
+    g->pm_ack = p.seq;
+    if (g->pm_event == RAINYDAY_VFIO_PM_RESUME)
+        g->pm_event = RAINYDAY_VFIO_PM_NONE;
+    wakeup(&pm_chan);
     return 0;
 }
 
@@ -1279,6 +1413,10 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
     }
     case VFIO_DEVICE_SET_IRQS:
         return set_irqs(g, arg);
+    case RAINYDAY_VFIO_PM_SET:
+    case RAINYDAY_VFIO_PM_GET:
+    case RAINYDAY_VFIO_PM_ACK:
+        return pm_ioctl(g, req, arg);
     case VFIO_DEVICE_RESET:             /* (asked, not started: reset saves what it puts back first) */
         if (!can_flr(g))
             return -ENOTTY;
@@ -1292,8 +1430,17 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
 void vfio_dev_close(struct file *f)
 {
     struct gate *g = f->priv;
+    if (g->pm_held) {                   /* (closed asleep: its reset gives the command register back) */
+        pci_write32(&g->pci, 0x04, g->pm_cmd);
+        g->pm_held = 0;
+    }
     release(g);
     g->dev_open = 0;
+    if (g->pm_ev)
+        file_close(g->pm_ev);
+    g->pm_ev = 0;
+    g->pm_event = RAINYDAY_VFIO_PM_NONE;
+    wakeup(&pm_chan);
     if (!g->group_open)                 /* (the group went first) */
         unset_container(g);
 }

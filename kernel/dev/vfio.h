@@ -17,6 +17,10 @@ struct pci_dev;
 int vfio_bind(const struct pci_dev *d);          /* after boot: an unclaimed device to the gate */
 int vfio_unbind(const struct pci_dev *d);        /* a gated device nobody holds back to the kernel (no driver) */
 int vfio_busy(const struct pci_dev *d);          /* a driver process has it open */
+int vfio_pm_suspend(void);                       /* the driver processes asked to leave their devices quiet */
+void vfio_pm_resume(int slept);                  /* ... and told they are theirs again */
+uint32_t vfio_pm_timeout(void);                  /* how long they are waited for (ms) */
+void vfio_pm_set_timeout(uint32_t ms);
 int vfio_open(uint32_t rdev, struct file **out, int flags);
 long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg);
 long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg);
@@ -40,6 +44,10 @@ struct pci_dev;
 static inline int vfio_bind(const struct pci_dev *d) { (void)d; return -19; }
 static inline int vfio_unbind(const struct pci_dev *d) { (void)d; return -19; }
 static inline int vfio_busy(const struct pci_dev *d) { (void)d; return 0; }
+static inline int vfio_pm_suspend(void) { return 0; }
+static inline void vfio_pm_resume(int slept) { (void)slept; }
+static inline uint32_t vfio_pm_timeout(void) { return 20000; }
+static inline void vfio_pm_set_timeout(uint32_t ms) { (void)ms; }
 static inline int vfio_open(uint32_t rdev, struct file **out, int flags) { (void)rdev; (void)out; (void)flags; return -19; }
 static inline long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }
 static inline long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg) { (void)f; (void)req; (void)arg; return -25; }

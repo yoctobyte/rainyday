@@ -2,8 +2,9 @@
    to RAM as the arch does it (x86-64: ACPI S3, arch/x86_64/suspend.c).
    Each kernel driver quiets its device first and sets it up again after
    (pci_set_pm's hooks); refused while a driver without them holds a PCI
-   device, or a driver process has a gated device open (it would find its
-   device reset under it: no way to tell it yet). The time
+   device. A driver process with a gated device open is asked first and
+   waited for (rainyday/vfio_pm.h): one that does not handle sleep, or
+   does not answer in time, calls the suspend off. The time
    asleep goes to the realtime clock (the CMOS clock's seconds, before and
    after); the monotonic clock does not count it, as Linux's does not. */
 #include <stdint.h>
@@ -26,21 +27,18 @@ long pm_suspend(void)
 {
     if (!arch_can_suspend())
         return -EINVAL;
-    struct pci_dev d;
-    for (int i = 0; pci_nth(i, &d) == 0; i++)
-        if (d.vendor != 0xFFFF && vfio_busy(&d)) {
-            kprintf("rainyday: suspend: %02x:%02x.%x is open by its driver process (the gate cannot tell it yet)\n",
-                    d.bus, d.dev, d.fn);
-            return -EBUSY;
-        }
+    long r = vfio_pm_suspend();         /* (the driver processes: each its device left quiet, or none sleeps) */
+    if (r < 0)
+        return r;
     /* on the boot CPU: the one the firmware wakes */
     uint64_t allowed = current->cpus_allowed;
     current->cpus_allowed = 1;
     for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
         yield();
-    long r = pci_pm_suspend();          /* (every driver able to resume: each quiet) */
+    r = pci_pm_suspend();               /* (every driver able to resume: each quiet) */
     if (r < 0) {
         current->cpus_allowed = allowed;
+        vfio_pm_resume(0);
         return r;
     }
     kprintf("rainyday: suspending to RAM\n");
@@ -48,6 +46,7 @@ long pm_suspend(void)
     r = arch_suspend();
     current->cpus_allowed = allowed;
     pci_pm_resume();                    /* (slept or not: each driver sets its device up again) */
+    vfio_pm_resume(r == 0);             /* (then the driver processes, theirs) */
     rtc_wake_armed();                   /* (an alarm that woke it: no longer armed) */
     if (r < 0) {
         kprintf("rainyday: suspend failed (%ld)\n", r);

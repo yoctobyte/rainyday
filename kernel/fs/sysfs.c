@@ -592,6 +592,29 @@ static long rtc_alarm_file(struct inode *ip, uint64_t off, void *buf, uint64_t n
     return r < 0 ? r : (long)n;
 }
 
+/* pm_freeze_timeout: how long the driver processes are waited for (ms) */
+static long power_timeout(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    char t[24];
+    if (!write) {
+        ksnprintf(t, sizeof t, "%u\n", vfio_pm_timeout());
+        return text_at(t, off, buf, n);
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (off != 0 || written(buf, n, t, sizeof t) < 0)
+        return -EINVAL;
+    uint64_t v = 0;
+    const char *c = t;
+    for (; *c >= '0' && *c <= '9' && v < 100000000; c++)
+        v = v * 10 + (uint64_t)(*c - '0');
+    if (*c || c == t || v > 3600000)
+        return -EINVAL;
+    vfio_pm_set_timeout((uint32_t)v);
+    return (long)n;
+}
+
 /* mem_sleep: what "mem" means, only "deep" (S3) */
 static long power_mem_sleep(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -929,6 +952,7 @@ void sysfs_init(void)
     text("kernel/uevent_helper", "\n");
     rw_file("power/state", 0644, power_state, 0);
     rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
+    rw_file("power/pm_freeze_timeout", 0644, power_timeout, 0);
 
     /* character devices, by class */
     device("mem", "null", 0, DEV_NULL, 0);

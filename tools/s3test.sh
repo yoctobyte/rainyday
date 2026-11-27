@@ -21,6 +21,12 @@
 # WAKE=rtc: no system_wakeup; the guest's own clock alarm wakes it (round 0
 # by sysfs's wakealarm, the others by BusyBox's rtcwake: its ioctls); an
 # alarm 2 days ahead refused (QEMU's FADT names no day alarm register).
+# GATE=1: an NVMe controller kept for the device gate, driven from user
+# space by user/gatepm (rainyday/vfio_pm.h): first a driver that does not
+# handle sleep (suspend refused at once), then one that never answers
+# (called off after pm_freeze_timeout, the driver told, its device as it
+# was), then one that does: each round it shuts its controller down, and
+# after the wake sets it up again and reads its block 0.
 #   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -81,6 +87,13 @@ int main(int argc, char **argv)
 }
 EOC
 gcc -O2 -static -o "$work/cpus" "$work/cpus.c" || exit 1
+extra=()
+if [[ -n ${GATE:-} ]]; then
+  gcc -O2 -static -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
+  extra=("bin/gatepm=$work/gatepm")
+  truncate -s 1M "$work/gate.img"; printf 'RAINYDAY-GATE-PM' | dd of="$work/gate.img" conv=notrunc 2>/dev/null
+  drive+=(-drive "file=$work/gate.img,format=raw,if=none,id=gate" -device nvme,serial=gate,drive=gate)
+fi
 cat > "$work/run.sh" <<EOS
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
@@ -98,6 +111,28 @@ if [ -n "${NIC:-}" ]; then
   w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
   echo "s3: network before: [\$w]"
   [ "\$w" = "through-the-card" ] || { echo "s3: no network even before"; ok=0; }
+fi
+if [ -n "${GATE:-}" ]; then
+  ready() { i=0; while [ ! -e /tmp/gatepm.ready ] && [ \$i -lt 100 ]; do sleep 0.1; i=\$((i + 1)); done; [ -e /tmp/gatepm.ready ]; }
+  /bin/gatepm plain & g=\$!
+  ready || { echo "s3: gatepm plain not ready"; ok=0; }
+  if echo mem > /sys/power/state; then echo "s3: slept with a driver not handling sleep"; ok=0; fi
+  dmesg | grep -q "does not handle sleep" || { echo "s3: no word of the driver not handling sleep"; ok=0; }
+  kill \$g; wait \$g 2>/dev/null; rm -f /tmp/gatepm.ready
+  echo 1500 > /sys/power/pm_freeze_timeout
+  [ "\$(cat /sys/power/pm_freeze_timeout)" = 1500 ] || { echo "s3: pm_freeze_timeout not set"; ok=0; }
+  /bin/gatepm noack & g=\$!
+  ready || { echo "s3: gatepm noack not ready"; ok=0; }
+  t0=\$(cat /proc/uptime | cut -d. -f1)
+  if echo mem > /sys/power/state; then echo "s3: slept though a driver did not answer"; ok=0; fi
+  t1=\$(cat /proc/uptime | cut -d. -f1)
+  echo "s3: called off after \$((t1 - t0)) s"
+  sleep 1
+  [ -e /tmp/gatepm.calledoff ] || { echo "s3: the driver not told of the call-off"; ok=0; }
+  dmesg | grep -q "did not leave it quiet" || { echo "s3: no word of the driver not answering"; ok=0; }
+  kill \$g; wait \$g 2>/dev/null; rm -f /tmp/gatepm.ready
+  /bin/gatepm run & gate=\$!
+  ready || { echo "s3: gatepm run not ready"; ok=0; }
 fi
 while [ \$r -lt $rounds ]; do
   t0=\$(date +%s)
@@ -133,6 +168,12 @@ while [ \$r -lt $rounds ]; do
     echo "s3: network: [\$w]"
     [ "\$w" = "through-the-card" ] || { echo "s3: the card lost"; ok=0; }
   fi
+  if [ -n "${GATE:-}" ]; then
+    i=0; while [ "\$(cat /tmp/gatepm.resumed 2>/dev/null)" != \$((r + 1)) ] && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done
+    echo "s3: gatepm resumed [\$(cat /tmp/gatepm.resumed 2>/dev/null)]"
+    [ "\$(cat /tmp/gatepm.resumed 2>/dev/null)" = \$((r + 1)) ] || { echo "s3: the gated device's driver did not set it up again"; ok=0; }
+    kill -0 \$gate 2>/dev/null || { echo "s3: gatepm is gone"; ok=0; }
+  fi
   if [ $smp -gt 1 ]; then
     /bin/cpus check $smp || ok=0
     kill -0 \$spin 2>/dev/null || { echo "s3: the process on CPU 1 is gone"; ok=0; }
@@ -145,11 +186,12 @@ while [ \$r -lt $rounds ]; do
 done
 [ $smp -gt 1 ] && kill \$spin
 [ -n "\$readers" ] && kill \$readers
+[ -n "${GATE:-}" ] && kill \$gate
 [ \$ok = 1 ] && echo "s3test: guest ok"
 echo S3-DONE
 /bin/off
 EOS
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "bin/cpus=$work/cpus" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "bin/cpus=$work/cpus" "${extra[@]}" >/dev/null
 machine=(-machine "${MACHINE:-pc}")
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 nic=(-nic none)
@@ -164,7 +206,7 @@ fi
 timeout 180 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
   -display none -no-reboot "${nic[@]}" "${drive[@]}" \
-  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${GATE:+vfio-pci.ids=1b36:0010 }${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 vm=$!
 python3 -I - "$work" "$rounds" "${WAKE:-qmp}" <<'EOP' > "$work/qmp.log"
 import socket, sys, time, json

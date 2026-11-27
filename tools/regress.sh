@@ -304,6 +304,8 @@ s_acpi() {
     check "suspend to RAM woken by the clock's alarm (sysfs wakealarm, then BusyBox's rtcwake: its ioctls) $k" "$work/a.log" '^s3test: ok'
     DISK="nvme ahci virtio1" NIC=e1000e IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "suspend to RAM with every driver at once (NVMe, AHCI, virtio-blk, e1000e: each quieted, readers through the sleep, set up again; VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
+    GATE=1 IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "suspend to RAM with a user-space driver (the gate's NVMe: one not handling sleep refused, one not answering called off, one shutting down and setting up again; VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
     MACHINE=q35 NATIVE=1 tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "PCIe native hotplug (pciehp: the root port's slot, its MSI, power off to eject) $k" "$work/a.log" '^hotplugtest: ok'
     tools/downtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
