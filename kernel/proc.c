@@ -1430,6 +1430,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
         c->mm->auxv_words = p->mm->auxv_words;
         c->mm->env_start = p->mm->env_start;
         c->mm->env_end = p->mm->env_end;
+        c->mm->arg_start = p->mm->arg_start;
+        c->mm->arg_end = p->mm->arg_end;
         c->mm->mmap_base = p->mm->mmap_base;
         c->mm->stack_top = p->mm->stack_top;
         mm_set_exe(c->mm, p->mm->exe);

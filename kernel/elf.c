@@ -358,6 +358,8 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         r = copy_out(p, sp, argv[i], n);
         argv_va[i] = sp;
     }
+    p->mm->arg_start = sp;
+    p->mm->arg_end = p->mm->env_start;
     argv_va[argc] = 0;
     envp_va[envc] = 0;
     if (rnd)                            /* where in its page the stack starts */

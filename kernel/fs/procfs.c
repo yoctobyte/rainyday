@@ -397,6 +397,33 @@ static long gen_pid_cmdline(struct inode *ip, char *buf, size_t n)
     struct proc *p = proc_find(ip->arg);
     if (!p || p->state == P_ZOMBIE)
         return 0;
+    /* as Linux's: read from its memory, so a program that rewrote its
+       argv (setproctitle) shows that; the arguments' last NUL overwritten,
+       one string, on into the environment's space up to its first NUL */
+    struct mm *m = p->mm ? mm_hold(p) : 0;
+    if (m && m->arg_end > m->arg_start) {
+        uint64_t k = m->arg_end - m->arg_start;
+        long r = -1;
+        char last;
+        if (uvm_access(p, m, m->arg_end - 1, &last, 1, 0, 1) == 1) {
+            if (last != 0 && m->env_end > m->arg_end)
+                k = m->env_end - m->arg_start;
+            if (k > n)
+                k = n;
+            r = uvm_access(p, m, m->arg_start, buf, k, 0, 1);
+            if (r > 0 && last != 0) {
+                size_t l = 0;
+                while (l < (size_t)r && buf[l])
+                    l++;
+                r = (long)(l < (size_t)r ? l + 1 : l);
+            }
+        }
+        mm_drop(m);
+        if (r >= 0)
+            return r;
+    } else if (m) {
+        mm_drop(m);
+    }
     size_t len = (size_t)p->cmdline_len < n ? (size_t)p->cmdline_len : n;
     memcpy(buf, p->cmdline, len);
     return (long)len;
