@@ -4664,12 +4664,13 @@ long syscall_dispatch(struct trapframe *tf)
         me->orig_nr = (uint64_t)-1;
         return r;
     }
-    uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
+    uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2), a3 = tf_arg(tf, 3);
     r = dispatch(tf);
     fd_release_held(me);
     kstack_check(me);
     if (trace_name && ((r < 0 && r > -4096) || *trace_name == '+' || nr == __NR_mount || nr == __NR_move_mount || nr == __NR_pivot_root ||
-                       nr == __NR_umount2 || nr == __NR_unshare || nr == __NR_chroot) && current &&
+                       nr == __NR_umount2 || nr == __NR_unshare || nr == __NR_chroot || nr == __NR_fsopen ||
+                       nr == __NR_fsconfig || nr == __NR_fsmount || nr == __NR_move_mount) && current &&
         (strcmp(trace_name + (*trace_name == '+'), "all") == 0 ||
          strcmp(trace_name + (*trace_name == '+'), current->name) == 0))
     {
@@ -4681,13 +4682,38 @@ long syscall_dispatch(struct trapframe *tf)
             pa = a0;
         else if (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_readlinkat ||
                  nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_faccessat2 || nr == __NR_statx ||
-                 nr == __NR_mount)
+                 nr == __NR_mount || nr == __NR_open_tree || nr == __NR_move_mount)
             pa = a1;
         else if (nr == __NR_umount2 || nr == __NR_chroot)
             pa = a0;
-        if (pa && (pa = user_path(pa, 0)))
-            kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx, %#llx) = %ld\n", current->pid,
-                    current->name, nr, (const char *)(unsigned long)pa, a0, a1, a2, r);
+        uint64_t src = nr == __NR_mount && a0 ? user_string(a0, 256, 1) : 0;   /* (a bind's source) */
+        if (src)
+            kprintf("trace: %d %s: mount source \"%s\" flags %#llx\n", current->pid, current->name,
+                    (const char *)(unsigned long)src, a3);
+        else if (nr == __NR_mount)
+            kprintf("trace: %d %s: mount flags %#llx\n", current->pid, current->name, a3);
+        if (nr == __NR_fsconfig || nr == __NR_fsopen) {    /* (the key and value; fsopen's type) */
+            uint64_t k = user_string(nr == __NR_fsopen ? a0 : a2, 256, 1);
+            uint64_t v = nr == __NR_fsconfig && a1 == 1 && a3 ? user_string(a3, 256, 2) : 0;
+            kprintf("trace: %d %s: %s \"%s\" \"%s\" = %ld\n", current->pid, current->name,
+                    nr == __NR_fsopen ? "fsopen" : "fsconfig", k ? (const char *)(unsigned long)k : "",
+                    v ? (const char *)(unsigned long)v : "", r);
+        }
+        if (pa && (pa = user_path(pa, 0))) {
+            /* "/proc/self/fd/N" (systemd's way of naming a place): what N is */
+            const char *ps = (const char *)(unsigned long)pa;
+            char at[96] = "";
+            if (memcmp(ps, "/proc/self/fd/", 14) == 0) {
+                int fd = 0;
+                for (const char *q = ps + 14; *q >= '0' && *q <= '9'; q++)
+                    fd = fd * 10 + (*q - '0');
+                struct file *tf2 = fd < NFILE && current->fdt ? current->fdt->files[fd] : 0;
+                if (tf2 && tf2->inode && fs_name(tf2->mnt, tf2->inode, at + 4, sizeof at - 4) == 0)
+                    memcpy(at, " -> ", 4);
+            }
+            kprintf("trace: %d %s: syscall %llu \"%s\"%s (%#llx, %#llx, %#llx) = %ld\n", current->pid,
+                    current->name, nr, ps, at, a0, a1, a2, r);
+        }
         else
             kprintf("trace: %d %s: syscall %llu (%#llx, %#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, a0, a1, a2, r);

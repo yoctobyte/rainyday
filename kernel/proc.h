@@ -267,6 +267,8 @@ struct proc {
     uint64_t auxv_va;           /* the new image's auxiliary vector, during exec */
     uint64_t mpol_nodes;        /* and its mask as given (nodes 0..63) */
     uint64_t timerslack;
+    int16_t oom_score_adj;      /* /proc/<pid>/oom_score_adj (the leader's is the process's); no OOM killer reads it yet */
+    int16_t oom_score_adj_min;  /* how low it may go without CAP_SYS_RESOURCE */
     int thp_disable;
     /* seccomp (seccomp.c): 0 off, 1 strict, 2 filters */
     int seccomp_mode;

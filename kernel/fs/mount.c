@@ -947,7 +947,7 @@ static void mount_point(struct mount *m, char *dir, size_t n)
 {
     if (m->parent == m)
         ksnprintf(dir, n, "/");
-    else if (fs_path((struct path){ m->parent, m->where }, dir, n) < 0)
+    else if (fs_name(m->parent, m->where, dir, n) < 0)     /* (a file's mount point too) */
         ksnprintf(dir, n, "?");
 }
 
@@ -1105,6 +1105,8 @@ struct fsctx {
     int ro;                             /* "ro": the filesystem read-only */
     struct mount *anon;                 /* made: the mount fsmount hands out */
     struct mount *pick;                 /* fspick's */
+    uint32_t made_dev;                  /* made and mounted: its RAM filesystem's st_dev (0: none),
+                                           what a reconfiguration after fsmount changes */
 };
 
 int mount_is_top(struct path p)
@@ -1304,8 +1306,18 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
             return -EBUSY;
         /* the filesystem's own options: none here change, but "ro" on a
            disk mounted writable cannot be had */
-        if (!c->ro && ext2_of(c->pick) && ext2_readonly(ext2_of(c->pick)))
+        if (c->pick && !c->ro && ext2_of(c->pick) && ext2_readonly(ext2_of(c->pick)))
             return -EROFS;
+        uint32_t dev = c->pick ? (c->pick->root->sb ? 0 : c->pick->root->dev) : c->made_dev;
+        if (c->ro && dev && types[c->type].kind == K_TMPFS) {
+            /* a RAM filesystem made read-only (systemd's credentials, once
+               written): every mount of it, as Linux's superblock flag is
+               seen through each (there is no flag of the filesystem's own
+               here, so "rw" does not undo it) */
+            for (struct mount *m = mounts; m; m = m->next)
+                if (!m->root->sb && m->root->dev == dev)
+                    m->flags |= MNT_RDONLY;
+        }
         return 0;
     case FSCONFIG_SET_FLAG:
         if (!k || value || aux)
@@ -1330,8 +1342,13 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
     default:
         return -EOPNOTSUPP;
     }
-    if (c->phase == CTX_MADE || c->phase == CTX_MOUNTED)
+    if (c->phase == CTX_MADE)
         return -EBUSY;
+    if (c->phase == CTX_MOUNTED) {      /* mounted: what follows reconfigures it, as Linux */
+        if (!c->made_dev)
+            return -EBUSY;
+        c->phase = CTX_PICKED;
+    }
     if (cmd == FSCONFIG_SET_FLAG) {
         if (strcmp(k, "ro") == 0 || strcmp(k, "rw") == 0) {
             c->ro = k[1] == 'o';
@@ -1424,6 +1441,7 @@ long sys_fsmount(long fd, unsigned flags, unsigned attr)
     m->flags = attr_flags(attr) | at | (c->ro ? MNT_RDONLY : 0);
     long r = tree_fd(m, m->root, 1, flags & FSMOUNT_CLOEXEC);
     if (r >= 0) {
+        c->made_dev = m->root->sb ? 0 : m->root->dev;
         c->anon = 0;                    /* the descriptor's now */
         c->phase = CTX_MOUNTED;
     }

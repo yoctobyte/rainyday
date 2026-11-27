@@ -1233,13 +1233,14 @@ void procfs_init(void)
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
-                                         "pagemap", "environ", "cgroup" };
+                                         "pagemap", "environ", "cgroup", "oom_score_adj" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
 #define PAGEMAP_FILE 13
 #define ENVIRON_FILE 14
 #define CGROUP_FILE 15
+#define OOM_ADJ_FILE 16
 
 /* /proc/<pid>/cgroup: its place in the cgroup v2 hierarchy */
 static long gen_pid_cgroup(struct inode *ip, char *buf, size_t n)
@@ -1319,6 +1320,49 @@ long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int writ
    offset that is (address / 4096) * 8: bit 63 present, bit 56 mapped only
    there, bits 0-54 the frame number, which only CAP_SYS_ADMIN sees (as
    on Linux; a driver without an IOMMU finds its DMA addresses here) */
+/* /proc/<pid>/oom_score_adj: -1000 (never chosen) to 1000; lower than it
+   was set by a privileged writer only with CAP_SYS_RESOURCE, as Linux.
+   Kept and inherited; Rainyday has no OOM killer to weigh it yet. */
+static long pid_oom_adj(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return -ESRCH;
+    struct proc *l = proc_leader(p);
+    if (!write) {
+        char t[16];
+        long len = ksnprintf(t, sizeof t, "%d\n", l->oom_score_adj);
+        if (off >= (uint64_t)len)
+            return 0;
+        if (n > (uint64_t)len - off)
+            n = (uint64_t)len - off;
+        memcpy(buf, t + off, n);
+        return (long)n;
+    }
+    const char *s = buf;
+    uint64_t i = 0;
+    int neg = 0, v = 0, digits = 0;
+    while (i < n && s[i] == ' ')
+        i++;
+    if (i < n && (s[i] == '-' || s[i] == '+'))
+        neg = s[i++] == '-';
+    for (; i < n && s[i] >= '0' && s[i] <= '9' && v <= 1000; i++, digits++)
+        v = v * 10 + (s[i] - '0');
+    while (i < n && (s[i] == '\n' || s[i] == ' '))
+        i++;
+    if (!digits || i != n || v > 1000)
+        return -EINVAL;
+    if (neg)
+        v = -v;
+    int priv = capable(CAP_SYS_RESOURCE);
+    if (v < l->oom_score_adj_min && !priv)
+        return -EACCES;
+    l->oom_score_adj = (int16_t)v;
+    if (priv)
+        l->oom_score_adj_min = (int16_t)v;
+    return (long)n;
+}
+
 static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     if (write)
@@ -1414,6 +1458,13 @@ static void add_entries(struct proc *p)
         }
         if (i == ENVIRON_FILE) {
             mkgen(path, S_IFREG | 0400, gen_pid_environ, p->pid);
+            continue;
+        }
+        if (i == OOM_ADJ_FILE) {
+            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+                ip->rw = pid_oom_adj;
+                ip->arg = p->pid;
+            }
             continue;
         }
         if (i == PAGEMAP_FILE) {

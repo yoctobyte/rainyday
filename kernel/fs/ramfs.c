@@ -887,6 +887,9 @@ int fs_name(struct mount *m, struct inode *ip, char *buf, size_t n)
         int r = fs_path((struct path){ m, ip }, buf, n);    /* (its length: 0 here, as below) */
         return r < 0 ? r : 0;
     }
+    struct path at = { m, ip };
+    if (m && mount_up(&at))             /* a file mounted on a file: named by where it is mounted */
+        return fs_name(at.mnt, at.ip, buf, n);
     struct inode *dir = ip->dparent;
     if (!dir && !ip->ops && ip->dname) {        /* a memfd: "/memfd:NAME (deleted)" */
         size_t k = strlen(ip->dname);

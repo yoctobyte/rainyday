@@ -1491,6 +1491,8 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     c->no_new_privs = p->no_new_privs;
     c->dumpable = p->dumpable;
     c->timerslack = p->timerslack;
+    c->oom_score_adj = proc_leader(p)->oom_score_adj;
+    c->oom_score_adj_min = proc_leader(p)->oom_score_adj_min;
     c->mpol = p->mpol;
     if ((flags & (CLONE_VM | CLONE_VFORK)) != CLONE_VM) {   /* a new thread starts without one */
         c->ss_sp = p->ss_sp;
