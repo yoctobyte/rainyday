@@ -626,6 +626,61 @@ void iommu_irq_init(void)
     kprintf("rainyday: iommu: interrupt remapping on (%d I/O APIC%s known)\n", nioapic_sid, nioapic_sid == 1 ? "" : "s");
 }
 
+/* after suspend to RAM: the units reset, their tables still in memory.
+   As Linux's (init_iommu_hw): whatever the firmware left on off; the
+   invalidation queue, the interrupt remapping table, fault reporting, the
+   root table, everything cached flushed, translation on, then remapping
+   (before the I/O APICs' and the devices' MSI entries come back: they are
+   handles into that table) */
+void iommu_resume(void)
+{
+    if (!on && !ir)
+        return;
+    for (int i = 0; i < nunits; i++) {
+        struct unit *u = &units[i];
+        uint32_t st = rd32(u, R_GSTS);
+        if (st & GCMD_TE)
+            command(u, GCMD_TE, 0);
+        if (st & GCMD_IRE)
+            command(u, GCMD_IRE, 0);
+        if (u->iq) {
+            if (st & GCMD_QIE)
+                command(u, GCMD_QIE, 0);
+            u->iq_tail = 0;
+            wr64(u, R_IQT, 0);
+            wr64(u, R_IQA, u->iq);
+            command(u, GCMD_QIE, 1);
+        }
+        if (ir) {
+            wr64(u, R_IRTA, irt | 7);
+            command(u, GCMD_SIRTP, 1);
+            qi_submit(u, 4, 0);
+        }
+        if (fault_vec >= 0) {
+            uint64_t ma;
+            uint32_t md;
+            pci_msi_message(0, fault_vec, &ma, &md);
+            wr32(u, R_FEDATA, md);
+            wr32(u, R_FEADDR, (uint32_t)ma);
+            wr32(u, R_FEUADDR, (uint32_t)(ma >> 32));
+            wr32(u, R_FECTL, 0);
+        }
+        if (on) {
+            wr64(u, R_RTADDR, root_table);
+            command(u, GCMD_SRTP, 1);
+        }
+    }
+    iommu_flush();
+    for (int i = 0; i < nunits; i++) {
+        if (on)
+            command(&units[i], GCMD_TE, 1);
+        if (ir) {
+            cfi(&units[i], 0);
+            command(&units[i], GCMD_IRE, 1);
+        }
+    }
+}
+
 void iommu_init(void)
 {
     if (!find_units())

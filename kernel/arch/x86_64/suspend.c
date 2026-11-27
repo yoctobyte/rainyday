@@ -14,8 +14,9 @@
    again as at boot (INIT, SIPI) into s3_ap_wake, which sets it up as it
    was and returns from that NMI: whatever it was doing goes on. The call
    runs on the boot CPU (power.c moves it there): the one the firmware
-   wakes. Not yet (each refused, said why): the IOMMU on, a device a driver
-   holds (none has a resume yet). */
+   wakes. The IOMMU (vtd.c): set up again from its tables, before the
+   interrupt sources. Not yet (refused, said why): a device a driver holds
+   (none has a resume yet). */
 #include <stdint.h>
 #include "apic.h"
 #include "irq.h"
@@ -167,10 +168,6 @@ int arch_suspend(void)
         return -ENODEV;
     if (cpu_index() != 0)
         return -EAGAIN;                 /* (power.c moves the call to the boot CPU) */
-    if (iommu_present()) {
-        kprintf("rainyday: S3: not with the IOMMU on (for now)\n");
-        return -EBUSY;
-    }
     if (tramp_setup(s3_wake) < 0)
         return -ENOMEM;
     tramp_stack((uint64_t)(wake_stack + sizeof wake_stack));
@@ -199,6 +196,7 @@ int arch_suspend(void)
     if (suspend_save(&ctx) == 0)
         failed = acpi_suspend_s3(WAKE_VECTOR, a, b) < 0;    /* (returns only if it did not sleep) */
     pic_resume();
+    iommu_resume();                     /* (remapping on before the I/O APICs' entries and MSIs) */
     apic_resume();
     tsc_resume(ns);
     serial_resume();

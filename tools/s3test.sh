@@ -9,6 +9,8 @@
 # wake every CPU runs a check (it is there, the monotonic clock agrees), and
 # a process doing floating point on CPU 1 all through the sleep must still
 # be running, its results right.
+# IOMMU=1: q35 with VT-d and interrupt remapping (both set up again after
+# the wake: the timer, the serial line's interrupts go through it).
 #   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -57,6 +59,7 @@ cat > "$work/run.sh" <<EOS
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
 mkdir -p /sys; mount -t sysfs sysfs /sys
+[ -n "${IOMMU:-}" ] && dmesg | grep -i "iommu" | sed 's/^/s3: /'
 echo "s3: state [\$(cat /sys/power/state)] mem_sleep [\$(cat /sys/power/mem_sleep)]"
 r=0; ok=1
 if [ $smp -gt 1 ]; then /bin/cpus spin 1 & spin=\$!; fi
@@ -87,7 +90,9 @@ echo S3-DONE
 /bin/off
 EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "bin/cpus=$work/cpus" >/dev/null
-timeout 180 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" -smp "$smp" -kernel "$kernel" -m 512M \
+machine=(-machine "${MACHINE:-pc}")
+[[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
+timeout 180 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
   -display none -no-reboot -nic none \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &

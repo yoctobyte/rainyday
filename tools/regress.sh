@@ -296,8 +296,8 @@ s_acpi() {
       MACHINE=$m tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "suspend to RAM on $m (ACPI S3, woken twice by QEMU: the timer, the clock, serial input after) $k" "$work/a.log" '^s3test: ok'
     done
-    SMP=4 MACHINE=q35 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
-    check "suspend to RAM with 4 CPUs (the others parked by NMI, started again after: each runs, a process on CPU 1 goes on) $k" "$work/a.log" '^s3test: ok'
+    IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "suspend to RAM with 4 CPUs and VT-d (the others parked by NMI, started again after: each runs, a process on CPU 1 goes on; the IOMMU and interrupt remapping set up again) $k" "$work/a.log" '^s3test: ok'
     MACHINE=q35 NATIVE=1 tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "PCIe native hotplug (pciehp: the root port's slot, its MSI, power off to eject) $k" "$work/a.log" '^hotplugtest: ok'
     tools/downtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
