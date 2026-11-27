@@ -51,3 +51,11 @@ streams, placed after any SCM_RIGHTS. Without them systemd dropped every
 sd_notify, so READY=1 never arrived. trace=+NAME now also works under seccomp
 and shows the text of a sendmsg. Still failing: dbus-broker, logind, udevd and
 userdbd with their sockets.
+
+2026-11-28: services sandboxed by systemd (userdbd, udevd, dbus-broker) failed
+with 203/EXEC because their new root was empty. systemd binds the root under
+/run/systemd/mount-rootfs, runs pivot_root(".", ".") there, then
+umount2(".", MNT_DETACH). Our umount took the cwd's own mount (the new root)
+and detached its submounts. Linux follows the mounts on the target
+(LOOKUP_MOUNTPOINT), so the old root that pivot_root put on top goes. Fixed in
+sys_umount; pivottest has the case. Still failing: logind, and tmp.mount once.

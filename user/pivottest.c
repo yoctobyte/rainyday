@@ -82,6 +82,39 @@ int main(void)
     }
     int st;
     check("child", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    /* systemd's sandbox: the root bound (with what is on it) on a directory,
+       pivot_root(".", ".") there, the old root (now on top) taken off */
+    char r2[64];
+    snprintf(r2, sizeof r2, "/tmp/pivot2.%d", getpid());
+    mkdir(r2, 0755);
+    pid = fork();
+    if (pid == 0) {
+        if (unshare(CLONE_NEWNS) == 0)
+            mount(0, "/", 0, MS_REC | MS_PRIVATE, 0);
+        check("mount r2", mount("tmpfs", r2, "tmpfs", 0, 0) == 0);
+        char q[128];
+        snprintf(q, sizeof q, "%s/marker", r2);
+        touch(q);
+        snprintf(q, sizeof q, "%s/sub", r2);
+        mkdir(q, 0755);
+        check("mount sub", mount("tmpfs", q, "tmpfs", 0, 0) == 0);
+        snprintf(q, sizeof q, "%s/sub/marker_sub", r2);
+        touch(q);
+        snprintf(q, sizeof q, "%s/b", r2);
+        mkdir(q, 0755);
+        check("chroot r2", chroot(r2) == 0 && chdir("/") == 0);
+        check("bind root", mount("/", "/b", 0, MS_BIND | MS_REC, 0) == 0);
+        check("chdir", chdir("/b") == 0);
+        check("pivot . .", pivot(".", ".") == 0);
+        check("umount .", umount2(".", MNT_DETACH) == 0);
+        check("chdir /", chdir("/") == 0);
+        check("root kept", access("/marker", F_OK) == 0);
+        check("submounts kept", access("/sub/marker_sub", F_OK) == 0);
+        _exit(bad);
+    }
+    check("child 2", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    umount2(r2, MNT_DETACH);
+    rmdir(r2);
     /* (on Rainyday, with no namespaces, the new root shows where r1 was) */
     umount2(r1, MNT_DETACH);
     rmdir(r1);

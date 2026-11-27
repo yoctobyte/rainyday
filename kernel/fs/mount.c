@@ -815,6 +815,10 @@ long sys_umount(unsigned long target, int flags)
     int r = fs_lookup_path(current->cwd, (const char *)target, &p);
     if (r < 0)
         return r;
+    /* the top of what is mounted there, as Linux (LOOKUP_MOUNTPOINT): a
+       "." whose mount has another on it since (pivot_root(".", ".") puts
+       the old root on the new; systemd's umount2(".") takes that off) */
+    p = mount_down(p);
     struct mount *m = p.mnt;
     if (!m || p.ip != m->root || m->parent == m)
         return -EINVAL;
