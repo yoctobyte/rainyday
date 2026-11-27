@@ -300,10 +300,8 @@ s_acpi() {
     check "suspend to RAM with virtio-blk and virtio-net (legacy): a reader through the sleep, the disk and a fetch after $k" "$work/a.log" '^s3test: ok'
     DISK=virtio1 NIC=virtio1 IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "suspend to RAM with virtio 1.x disk and card (MSI-X, VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
-    DISK=ahci IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
-    check "suspend to RAM with an AHCI disk (its cache flushed, the port stopped; the link and engine back after; VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
-    NIC=e1000e IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
-    check "suspend to RAM with 4 CPUs and VT-d (the others parked by NMI, started again after: each runs, a process on CPU 1 goes on; the IOMMU and interrupt remapping set up again; e1000e quieted and set up again, a fetch through it after) $k" "$work/a.log" '^s3test: ok'
+    DISK="nvme ahci virtio1" NIC=e1000e IOMMU=1 SMP=4 tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "suspend to RAM with every driver at once (NVMe, AHCI, virtio-blk, e1000e: each quieted, readers through the sleep, set up again; VT-d, 4 CPUs) $k" "$work/a.log" '^s3test: ok'
     MACHINE=q35 NATIVE=1 tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "PCIe native hotplug (pciehp: the root port's slot, its MSI, power off to eject) $k" "$work/a.log" '^hotplugtest: ok'
     tools/downtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1

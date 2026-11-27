@@ -95,6 +95,7 @@ struct ctrl {
     uint32_t max_sect;                  /* per command (MDTS), in 512-byte sectors */
     int vwc;                            /* a volatile write cache: Flush means something */
     uint64_t shutdown_ms;               /* how long it may take (RTD3E) */
+    struct pci_dev pci;
     struct queue admin, io;
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct sqe asq[QSIZE] __attribute__((aligned(4096)));
@@ -333,38 +334,15 @@ static void namespaces(struct ctrl *c, int ci)
     }
 }
 
-static void controller(struct pci_dev *d)
+/* reset, the admin queues, on, the I/O queue pair: at boot (first: who
+   it is too) and again after a suspend to RAM */
+static int bring_up(struct ctrl *c, int first)
 {
-    uint64_t bar = pci_bar_addr(d, 0);
-    if (!bar || nctrl == NCTRL)
-        return;
-    struct ctrl *c = &ctrls[nctrl];
-    c->regs = ioremap(bar, 0x2000);
-    if (!c->regs)
-        return;
-    c->bus = d->bus;
-    c->dev = d->dev;
-    c->fn = d->fn;
-    pci_enable_mem_and_dma(d);
-    uint64_t cap = rd(c, R_CAP) | (uint64_t)rd(c, R_CAP + 4) << 32;
-    c->dstrd = 4u << ((cap >> 32) & 0xF);
-    c->timeout_ms = ((cap >> 24) & 0xFF) * 500;
-    if (c->timeout_ms < 500)
-        c->timeout_ms = 500;
-    uint32_t mqes = (uint32_t)(cap & 0xFFFF) + 1;
-    if (!((cap >> 37) & 1) || ((cap >> 48) & 0xF) != 0 || mqes < QSIZE) {
-        kprintf("rainyday: nvme at %d:%d.%d: no NVM command set, 4 KiB pages or %d-entry queues\n",
-                d->bus, d->dev, d->fn, QSIZE);
-        return;
-    }
-    /* the interrupt before any queue: a queue's MSI-X vector is taken
-       when the queue is made (QEMU drops messages for one taken earlier) */
-    int how = pci_msix(d, nvme_irq) ? 2 : pci_irq(d, nvme_irq);
     /* reset, then the admin queues, then on */
     if (rd(c, R_CC) & CC_EN) {
         wr(c, R_CC, rd(c, R_CC) & ~CC_EN);
         if (wait_csts(c, CSTS_RDY, 0) < 0)
-            goto dead;
+            return -1;
     }
     memset(c->asq, 0, sizeof c->asq);
     memset(c->acq, 0, sizeof c->acq);
@@ -384,17 +362,54 @@ static void controller(struct pci_dev *d)
     wr64(c, R_ACQ, dma_addr(c->acq));
     wr(c, R_CC, CC_IOCQES | CC_IOSQES | CC_EN);     /* NVM command set, 4 KiB pages */
     if (wait_csts(c, CSTS_RDY | CSTS_CFS, CSTS_RDY) < 0)
-        goto dead;
-    /* who it is, then one I/O queue pair asked for (Set Features, Number
-       of Queues: 0-based counts), then the pair: completions first,
-       raising interrupt vector 0 */
-    if (identify(c, 1, 0) < 0 || admin(c, A_SET_FEATURES, 0, 0x07, 0, 0) < 0)
-        goto dead;
+        return -1;
+    /* who it is (at boot), then one I/O queue pair asked for (Set
+       Features, Number of Queues: 0-based counts), then the pair:
+       completions first, raising interrupt vector 0 */
+    if ((first && identify(c, 1, 0) < 0) || admin(c, A_SET_FEATURES, 0, 0x07, 0, 0) < 0)
+        return -1;
     if (admin(c, A_CREATE_CQ, 0, (QSIZE - 1) << 16 | 1, 1u << 1 | 1, dma_addr(c->iocq)) < 0 ||
         admin(c, A_CREATE_SQ, 0, (QSIZE - 1) << 16 | 1, 1u << 16 | 1, dma_addr(c->iosq)) < 0)
+        return -1;
+    return 0;
+}
+
+static void ctrl_suspend(void *arg);
+static void ctrl_resume(void *arg);
+
+static void controller(struct pci_dev *d)
+{
+    uint64_t bar = pci_bar_addr(d, 0);
+    if (!bar || nctrl == NCTRL)
+        return;
+    struct ctrl *c = &ctrls[nctrl];
+    c->regs = ioremap(bar, 0x2000);
+    if (!c->regs)
+        return;
+    c->bus = d->bus;
+    c->dev = d->dev;
+    c->fn = d->fn;
+    c->pci = *d;
+    pci_enable_mem_and_dma(d);
+    uint64_t cap = rd(c, R_CAP) | (uint64_t)rd(c, R_CAP + 4) << 32;
+    c->dstrd = 4u << ((cap >> 32) & 0xF);
+    c->timeout_ms = ((cap >> 24) & 0xFF) * 500;
+    if (c->timeout_ms < 500)
+        c->timeout_ms = 500;
+    uint32_t mqes = (uint32_t)(cap & 0xFFFF) + 1;
+    if (!((cap >> 37) & 1) || ((cap >> 48) & 0xF) != 0 || mqes < QSIZE) {
+        kprintf("rainyday: nvme at %d:%d.%d: no NVM command set, 4 KiB pages or %d-entry queues\n",
+                d->bus, d->dev, d->fn, QSIZE);
+        return;
+    }
+    /* the interrupt before any queue: a queue's MSI-X vector is taken
+       when the queue is made (QEMU drops messages for one taken earlier) */
+    int how = pci_msix(d, nvme_irq) ? 2 : pci_irq(d, nvme_irq);
+    if (bring_up(c, 1) < 0)
         goto dead;
     int ci = nctrl++;
     pci_claim(d, "nvme");
+    pci_set_pm(d, ctrl_suspend, ctrl_resume, c);
     int first = nns;
     namespaces(c, ci);
     if (nns == first)
@@ -427,6 +442,39 @@ void nvme_shutdown(void)
             kprintf("rainyday: nvme at %d:%d.%d: shutdown not done in %llu ms\n", c->bus, c->dev, c->fn,
                     c->shutdown_ms);
     }
+}
+
+/* suspend to RAM: the command under way finished, none after (held busy
+   until the wake), then the controller told to shut down (it keeps its
+   cache's contents, as for a power off) */
+static void ctrl_suspend(void *arg)
+{
+    struct ctrl *c = arg;
+    while (c->busy)
+        sleep_nointr(&c->busy);
+    c->busy = 1;
+    uint32_t cc = rd(c, R_CC);
+    if (!(cc & CC_EN))
+        return;
+    wr(c, R_CC, (cc & ~(3u << 14)) | CC_SHN_NORMAL);
+    uint64_t keep = c->timeout_ms;
+    c->timeout_ms = c->shutdown_ms;
+    if (wait_csts(c, CSTS_SHST_MASK, CSTS_SHST_DONE) < 0)
+        kprintf("rainyday: nvme at %d:%d.%d: shutdown before the suspend not done\n", c->bus, c->dev, c->fn);
+    c->timeout_ms = keep;
+}
+
+static void ctrl_resume(void *arg)
+{
+    struct ctrl *c = arg;
+    pci_enable_mem_and_dma(&c->pci);
+    if (bring_up(c, 0) < 0) {
+        kprintf("rainyday: nvme at %d:%d.%d: not back after the wake (status %#x)\n", c->bus, c->dev, c->fn,
+                rd(c, R_CSTS));
+        return;                         /* (held busy: its I/O waits) */
+    }
+    c->busy = 0;
+    wakeup(&c->busy);
 }
 
 /* every NVMe controller (class 01, subclass 08, interface 02) */

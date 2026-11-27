@@ -28,18 +28,21 @@ smp=${SMP:-1}
 port=$((20000 + RANDOM % 20000))
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s3.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
-case ${DISK:-} in
-  virtio) dev=vda; drive=(-drive "file=$work/disk.img,format=raw,if=virtio") ;;
-  virtio1) dev=vda; drive=(-drive "file=$work/disk.img,format=raw,if=none,id=d0" -device virtio-blk-pci,drive=d0,disable-legacy=on) ;;
-  ahci) dev=sda; drive=(-drive "file=$work/disk.img,format=raw,if=none,id=d0" -device ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0) ;;
-  nvme) dev=nvme0n1; drive=(-drive "file=$work/disk.img,format=raw,if=none,id=d0" -device nvme,serial=s3test,drive=d0) ;;
-  "") dev=; drive=() ;;
-  *) echo "s3test: DISK=virtio|virtio1|ahci|nvme"; exit 2 ;;
-esac
-if [[ -n $dev ]]; then
-  truncate -s 16M "$work/disk.img"
-  printf 'word-0' | dd of="$work/disk.img" conv=notrunc 2>/dev/null
-fi
+devs=; drive=()
+n=0; nvd=0; letters=abcd
+for d in ${DISK:-}; do       # (several: "nvme ahci virtio")
+  img="$work/disk$n.img"; id=d$n
+  case $d in
+    virtio) devs="$devs vd${letters:nvd++:1}"; drive+=(-drive "file=$img,format=raw,if=virtio") ;;
+    virtio1) devs="$devs vd${letters:nvd++:1}"; drive+=(-drive "file=$img,format=raw,if=none,id=$id" -device virtio-blk-pci,drive=$id,disable-legacy=on) ;;
+    ahci) devs="$devs sda"; drive+=(-drive "file=$img,format=raw,if=none,id=$id" -device ahci,id=ahci -device ide-hd,drive=$id,bus=ahci.0) ;;
+    nvme) devs="$devs nvme0n1"; drive+=(-drive "file=$img,format=raw,if=none,id=$id" -device nvme,serial=s3test,drive=$id) ;;
+    *) echo "s3test: DISK=virtio|virtio1|ahci|nvme (or several)"; exit 2 ;;
+  esac
+  truncate -s 16M "$img"
+  printf 'word-0' | dd of="$img" conv=notrunc 2>/dev/null
+  n=$((n + 1))
+done
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 cat > "$work/cpus.c" <<'EOC'
@@ -83,10 +86,11 @@ mkdir -p /sys; mount -t sysfs sysfs /sys
 echo "s3: state [\$(cat /sys/power/state)] mem_sleep [\$(cat /sys/power/mem_sleep)]"
 r=0; ok=1
 if [ $smp -gt 1 ]; then /bin/cpus spin 1 & spin=\$!; fi
-if [ -n "$dev" ]; then
-  while :; do dd if=/dev/$dev of=/dev/null bs=4096 count=256 2>/dev/null; done &
-  reader=\$!
-fi
+readers=
+for dev in $devs; do
+  while :; do dd if=/dev/\$dev of=/dev/null bs=4096 count=256 2>/dev/null; done &
+  readers="\$readers \$!"
+done
 if [ -n "${NIC:-}" ]; then
   w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
   echo "s3: network before: [\$w]"
@@ -103,16 +107,16 @@ while [ \$r -lt $rounds ]; do
   echo "s3: sleep 1 took \$(( (b - a) * 10 )) ms"
   [ \$((b - a)) -ge 95 ] && [ \$((b - a)) -le 150 ] || { echo "s3: the timer is off"; ok=0; }
   [ "\$(echo one two three | tr ' ' '\n' | wc -l)" = 3 ] || { echo "s3: pipeline broken"; ok=0; }
-  if [ -n "$dev" ]; then
-    w=\$(dd if=/dev/$dev bs=6 count=1 2>/dev/null)
-    echo "s3: disk: [\$w]"
-    [ "\$w" = "word-\$r" ] || { echo "s3: the disk lost"; ok=0; }
+  for dev in $devs; do
+    w=\$(dd if=/dev/\$dev bs=6 count=1 2>/dev/null)
+    echo "s3: disk \$dev: [\$w]"
+    [ "\$w" = "word-\$r" ] || { echo "s3: the disk \$dev lost"; ok=0; }
     printf "word-\$((r + 1))" > /tmp/w    # (from a file: a pipe may hand dd half of it, padded out)
-    dd if=/tmp/w of=/dev/$dev bs=512 conv=sync 2>/dev/null; sync
-    w=\$(dd if=/dev/$dev bs=6 count=1 2>/dev/null)
-    [ "\$w" = "word-\$((r + 1))" ] || { echo "s3: the disk's write lost [\$w]"; ok=0; }
-    kill -0 \$reader 2>/dev/null || { echo "s3: the reader is gone"; ok=0; }
-  fi
+    dd if=/tmp/w of=/dev/\$dev bs=512 conv=sync 2>/dev/null; sync
+    w=\$(dd if=/dev/\$dev bs=6 count=1 2>/dev/null)
+    [ "\$w" = "word-\$((r + 1))" ] || { echo "s3: the disk \$dev's write lost [\$w]"; ok=0; }
+  done
+  for p in \$readers; do kill -0 \$p 2>/dev/null || { echo "s3: a reader is gone"; ok=0; }; done
   if [ -n "${NIC:-}" ]; then
     w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
     echo "s3: network: [\$w]"
@@ -129,7 +133,7 @@ while [ \$r -lt $rounds ]; do
   r=\$((r + 1))
 done
 [ $smp -gt 1 ] && kill \$spin
-[ -n "$dev" ] && kill \$reader
+[ -n "\$readers" ] && kill \$readers
 [ \$ok = 1 ] && echo "s3test: guest ok"
 echo S3-DONE
 /bin/off
