@@ -32,9 +32,15 @@ long pm_suspend(void)
             return -EBUSY;
         }
     }
+    /* on the boot CPU: the one the firmware wakes */
+    uint64_t allowed = current->cpus_allowed;
+    current->cpus_allowed = 1;
+    for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
+        yield();
     kprintf("rainyday: suspending to RAM\n");
     uint64_t t0 = rtc_epoch();
     long r = arch_suspend();
+    current->cpus_allowed = allowed;
     if (r < 0) {
         kprintf("rainyday: suspend failed (%ld)\n", r);
         return r;

@@ -48,6 +48,8 @@ void smp_kick(void);                    /* work for a halted CPU: wake one */
 void smp_stop_others(void);             /* power off, restart, panic: the others halted (NMI) */
 void smp_stopped_here(void) __attribute__((noreturn));
 extern volatile int smp_stopping;
+void smp_park_here(void);               /* (S3, suspend.c: an NMI while parking) */
+extern volatile int smp_parking;
 
 void bkl_lock(void);
 void bkl_unlock(void);

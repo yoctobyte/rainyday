@@ -351,6 +351,10 @@ void trap(struct trapframe *tf)
 {
     if (tf->vector == 2 && smp_stopping)
         smp_stopped_here();             /* (smp_stop_others: power off, restart, panic) */
+    if (tf->vector == 2 && smp_parking) {
+        smp_park_here();                /* (S3: kept, halted, and back after the wake) */
+        return;
+    }
     if (tf->vector == 2 || tf->vector == 8 || tf->vector == 18) {
         dump(tf);                       /* (on an IST stack: no lock, no sleep) */
         panic(tf->vector == 2 ? "NMI" : tf->vector == 8 ? "double fault" : "machine check");

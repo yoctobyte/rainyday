@@ -5,22 +5,61 @@
 # the write returns, and the guest checks it still works: the timer (a
 # sleep), the realtime clock moved on by the time asleep, a pipeline, the
 # serial line's input (a line typed in after the wake), then powers off.
-#   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n: default pc, 2)
+# With SMP=n (default 1) the other CPUs are parked and come back: after each
+# wake every CPU runs a check (it is there, the monotonic clock agrees), and
+# a process doing floating point on CPU 1 all through the sleep must still
+# be running, its results right.
+#   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s3test.sh KERNEL BUSYBOX}
 bb=${2:?busybox}
 rounds=${ROUNDS:-2}
+smp=${SMP:-1}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s3.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+cat > "$work/cpus.c" <<'EOC'
+#define _GNU_SOURCE
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+static void pin(int c) { cpu_set_t s; CPU_ZERO(&s); CPU_SET(c, &s); if (sched_setaffinity(0, sizeof s, &s)) { printf("s3: cpu %d: cannot pin\n", c); exit(1); } }
+static double work(void) { volatile double x = 0; for (int k = 0; k < 200000; k++) x += k * 0.5 + (double)k / 3.0; return x; }
+int main(int argc, char **argv)
+{
+    if (argc == 3 && !strcmp(argv[1], "spin")) {    /* floating point on one CPU, for ever */
+        pin(atoi(argv[2]));
+        double want = work();
+        for (;;)
+            if (work() != want) { printf("s3: spin: wrong result (FPU state lost)\n"); fflush(stdout); return 1; }
+    }
+    int n = atoi(argv[2]), bad = 0;
+    struct timespec prev = { 0, 0 };
+    for (int c = 0; c < n; c++) {
+        pin(c);
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if (sched_getcpu() != c) { printf("s3: cpu %d: running on %d\n", c, sched_getcpu()); bad = 1; }
+        if (t.tv_sec < prev.tv_sec || (t.tv_sec == prev.tv_sec && t.tv_nsec < prev.tv_nsec)) { printf("s3: cpu %d: its clock behind\n", c); bad = 1; }
+        prev = t;
+        work();
+    }
+    printf("s3: %d CPUs %s\n", n, bad ? "NOT ok" : "ok");
+    return bad;
+}
+EOC
+gcc -O2 -static -o "$work/cpus" "$work/cpus.c" || exit 1
 cat > "$work/run.sh" <<EOS
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
 mkdir -p /sys; mount -t sysfs sysfs /sys
 echo "s3: state [\$(cat /sys/power/state)] mem_sleep [\$(cat /sys/power/mem_sleep)]"
 r=0; ok=1
+if [ $smp -gt 1 ]; then /bin/cpus spin 1 & spin=\$!; fi
 while [ \$r -lt $rounds ]; do
   t0=\$(date +%s)
   echo "s3: round \$r: sleeping"
@@ -32,18 +71,23 @@ while [ \$r -lt $rounds ]; do
   echo "s3: sleep 1 took \$(( (b - a) * 10 )) ms"
   [ \$((b - a)) -ge 95 ] && [ \$((b - a)) -le 150 ] || { echo "s3: the timer is off"; ok=0; }
   [ "\$(echo one two three | tr ' ' '\n' | wc -l)" = 3 ] || { echo "s3: pipeline broken"; ok=0; }
+  if [ $smp -gt 1 ]; then
+    /bin/cpus check $smp || ok=0
+    kill -0 \$spin 2>/dev/null || { echo "s3: the process on CPU 1 is gone"; ok=0; }
+  fi
   echo "s3: type a line"
   read -t 20 line || line=
   echo "s3: read [\$line]"
   [ "\$line" = "typed-\$r" ] || { echo "s3: serial input lost"; ok=0; }
   r=\$((r + 1))
 done
+[ $smp -gt 1 ] && kill \$spin
 [ \$ok = 1 ] && echo "s3test: guest ok"
 echo S3-DONE
 /bin/off
 EOS
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
-timeout 180 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" -smp 1 -kernel "$kernel" -m 512M \
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "bin/cpus=$work/cpus" >/dev/null
+timeout 180 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
   -display none -no-reboot -nic none \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
