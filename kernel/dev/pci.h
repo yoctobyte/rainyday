@@ -35,6 +35,10 @@ int pci_flr(const struct pci_dev *d);            /* function-level reset begun; 
 int pci_nth(int nth, struct pci_dev *out);       /* any function, in bus order */
 void pci_claim(const struct pci_dev *d, const char *driver);   /* a kernel driver took it */
 const char *pci_driver(const struct pci_dev *d); /* its driver's name ("vfio-pci": the gate's); 0: none */
+/* suspend to RAM: a kernel driver's hooks for its (claimed) device; arg is theirs */
+void pci_set_pm(const struct pci_dev *d, void (*suspend)(void *), void (*resume)(void *), void *arg);
+int pci_pm_suspend(void);               /* -EBUSY: a driver without a resume */
+void pci_pm_resume(void);
 void pci_groups_init(void);                      /* isolation groups (the IOMMU's, once it is on) */
 int pci_group(const struct pci_dev *d);          /* its isolation group; -1: none (no IOMMU) */
 int pci_group_size(int group);                   /* the functions in it */
@@ -70,6 +74,10 @@ static inline int pci_flr(const struct pci_dev *d) { (void)d; return -1; }
 static inline int pci_nth(int nth, struct pci_dev *out) { (void)nth; (void)out; return -1; }
 static inline void pci_claim(const struct pci_dev *d, const char *driver) { (void)d; (void)driver; }
 static inline const char *pci_driver(const struct pci_dev *d) { (void)d; return 0; }
+static inline void pci_set_pm(const struct pci_dev *d, void (*s)(void *), void (*r)(void *), void *a)
+{ (void)d; (void)s; (void)r; (void)a; }
+static inline int pci_pm_suspend(void) { return 0; }
+static inline void pci_pm_resume(void) {}
 static inline void pci_groups_init(void) {}
 static inline int pci_group(const struct pci_dev *d) { (void)d; return -1; }
 static inline int pci_group_size(int group) { (void)group; return 0; }

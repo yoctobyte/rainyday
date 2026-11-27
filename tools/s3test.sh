@@ -11,6 +11,9 @@
 # be running, its results right.
 # IOMMU=1: q35 with VT-d and interrupt remapping (both set up again after
 # the wake: the timer, the serial line's interrupts go through it).
+# NIC=model (e1000, e1000e, virtio-net-pci): a card its driver quiets and
+# sets up again; after each wake a TCP connection through it (QEMU's user
+# network reaches a web server on the host as 10.0.2.2) must bring a file back.
 #   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,6 +21,7 @@ kernel=${1:?usage: s3test.sh KERNEL BUSYBOX}
 bb=${2:?busybox}
 rounds=${ROUNDS:-2}
 smp=${SMP:-1}
+port=$((20000 + RANDOM % 20000))
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s3.XXXXXX")
 trap 'rm -r -f "$work"' EXIT
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
@@ -63,6 +67,11 @@ mkdir -p /sys; mount -t sysfs sysfs /sys
 echo "s3: state [\$(cat /sys/power/state)] mem_sleep [\$(cat /sys/power/mem_sleep)]"
 r=0; ok=1
 if [ $smp -gt 1 ]; then /bin/cpus spin 1 & spin=\$!; fi
+if [ -n "${NIC:-}" ]; then
+  w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
+  echo "s3: network before: [\$w]"
+  [ "\$w" = "through-the-card" ] || { echo "s3: no network even before"; ok=0; }
+fi
 while [ \$r -lt $rounds ]; do
   t0=\$(date +%s)
   echo "s3: round \$r: sleeping"
@@ -74,6 +83,11 @@ while [ \$r -lt $rounds ]; do
   echo "s3: sleep 1 took \$(( (b - a) * 10 )) ms"
   [ \$((b - a)) -ge 95 ] && [ \$((b - a)) -le 150 ] || { echo "s3: the timer is off"; ok=0; }
   [ "\$(echo one two three | tr ' ' '\n' | wc -l)" = 3 ] || { echo "s3: pipeline broken"; ok=0; }
+  if [ -n "${NIC:-}" ]; then
+    w=\$(wget -O - http://10.0.2.2:$port/ok.txt 2>/dev/null)
+    echo "s3: network: [\$w]"
+    [ "\$w" = "through-the-card" ] || { echo "s3: the card lost"; ok=0; }
+  fi
   if [ $smp -gt 1 ]; then
     /bin/cpus check $smp || ok=0
     kill -0 \$spin 2>/dev/null || { echo "s3: the process on CPU 1 is gone"; ok=0; }
@@ -92,9 +106,17 @@ EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "bin/cpus=$work/cpus" >/dev/null
 machine=(-machine "${MACHINE:-pc}")
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
+nic=(-nic none)
+if [[ -n ${NIC:-} ]]; then
+  nic=(-nic "user,model=$NIC")
+  mkdir -p "$work/www"; echo through-the-card > "$work/www/ok.txt"
+  python3 -I -m http.server --bind 127.0.0.1 --directory "$work/www" "$port" >/dev/null 2>&1 &
+  web=$!
+  trap 'kill $web 2>/dev/null; rm -r -f "$work"' EXIT
+fi
 timeout 180 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "$smp" -kernel "$kernel" -m 512M \
   -chardev "socket,id=ser,path=$work/serial,server=on,wait=off,logfile=$work/console" -serial chardev:ser \
-  -display none -no-reboot -nic none \
+  -display none -no-reboot "${nic[@]}" \
   -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 vm=$!
 python3 -I - "$work" "$rounds" <<'EOP' > "$work/qmp.log"

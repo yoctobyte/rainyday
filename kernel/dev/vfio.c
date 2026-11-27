@@ -488,6 +488,16 @@ int vfio_bind(const struct pci_dev *d)
    closed (release), its DMA blocked and kept off (what the driver left
    running there is not the kernel's), its memory decoded again so the
    screen, if still showing the loader's buffer, can come back. */
+/* a gated device a driver process has open (suspend to RAM: not yet) */
+int vfio_busy(const struct pci_dev *d)
+{
+    for (int i = 0; i < NGATE; i++)
+        if (gates[i].dev_open && !gates[i].gone && gates[i].pci.bus == d->bus && gates[i].pci.dev == d->dev &&
+            gates[i].pci.fn == d->fn)
+            return 1;
+    return 0;
+}
+
 int vfio_unbind(const struct pci_dev *d)
 {
     struct gate *g = 0;

@@ -157,6 +157,8 @@ struct card {
     volatile uint8_t *regs;
     unsigned rx_next, tx_tail;
     int e1000e, igb, pch;
+    uint8_t mac[6];
+    struct pci_dev pci;
     struct netdev *dev;
 };
 
@@ -314,29 +316,15 @@ static int e1000_send(struct netdev *dev, const void *frame, size_t len)
     return 0;
 }
 
-static int card(struct card *c, struct pci_dev *d)
+static uint32_t mac0(struct card *c)
 {
-    uint32_t bar0 = pci_bar(d, 0);
-    if (bar0 & 1)
-        return -1;
-    uint64_t base = bar0 & ~0xFu;
-    if ((bar0 & 6) == 4)
-        base |= (uint64_t)pci_bar(d, 1) << 32;
-    if (!base || !(c->regs = ioremap(base, 0x20000)))  /* (its 128 KiB of registers) */
-        return -1;
-    if (!c->rxbuf) {                    /* (2 buffers a page) */
-        uint64_t rpa = frames_alloc_contig(NRX * BUFSZ / 4096, 4096);
-        uint64_t tpa = rpa ? frames_alloc_contig(NTX * BUFSZ / 4096, 4096) : 0;
-        if (!tpa)
-            return -1;                  /* (a failed card's pages stay for the next to try) */
-        c->rxbuf = P2V(rpa);
-        c->txbuf = P2V(tpa);
-    }
-    c->pch = is_pch(d->device);
-    c->e1000e = d->device == 0x10D3 || c->pch;
-    c->igb = is_igb(d->device);
-    pci_enable_mem_and_dma(d);
+    return c->mac[0] | c->mac[1] << 8 | c->mac[2] << 16 | (uint32_t)c->mac[3] << 24;
+}
 
+/* the card reset and set up: the link, its address, the rings (empty);
+   at boot (first) and again after a suspend to RAM */
+static int hw_setup(struct card *c, int first)
+{
     wr(c, IMC, 0xFFFFFFFFu);
     if (c->pch) {                       /* the PHY ours, not the management engine's, for the reset */
         wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) | SWFLAG);
@@ -362,26 +350,32 @@ static int card(struct card *c, struct pci_dev *d)
     /* the link: up, speed found by itself (clear LRST, PHY reset, ILOS, VME) */
     wr(c, CTRL, (rd(c, CTRL) | CTRL_SLU | CTRL_ASDE) & ~((1u << 3) | (1u << 31) | (1u << 7) | (1u << 30)));
 
-    /* the address: in RAR0 if loaded there (Address Valid), else the EEPROM */
-    uint8_t mac[6];
-    uint32_t ral = rd(c, RAL0), rah = rd(c, RAH0);
-    if (rah & (1u << 31)) {
-        for (int i = 0; i < 4; i++)
-            mac[i] = (uint8_t)(ral >> (8 * i));
-        mac[4] = (uint8_t)rah;
-        mac[5] = (uint8_t)(rah >> 8);
+    /* the address: in RAR0 if loaded there (Address Valid), else the
+       EEPROM; after a suspend, the one found at boot, written back */
+    if (!first) {
+        wr(c, RAL0, mac0(c));
+        wr(c, RAH0, c->mac[4] | c->mac[5] << 8 | (1u << 31));
     } else {
-        if (c->pch)
-            return -1;                  /* (its NVM is not read by EERD: no address, no card) */
-        for (int i = 0; i < 3; i++) {
-            uint16_t w;
-            if (eeprom(c, i, &w) < 0)
-                return -1;
-            mac[2 * i] = (uint8_t)w;
-            mac[2 * i + 1] = (uint8_t)(w >> 8);
+        uint8_t *mac = c->mac;
+        uint32_t ral = rd(c, RAL0), rah = rd(c, RAH0);
+        if (rah & (1u << 31)) {
+            for (int i = 0; i < 4; i++)
+                mac[i] = (uint8_t)(ral >> (8 * i));
+            mac[4] = (uint8_t)rah;
+            mac[5] = (uint8_t)(rah >> 8);
+        } else {
+            if (c->pch)
+                return -1;              /* (its NVM is not read by EERD: no address, no card) */
+            for (int i = 0; i < 3; i++) {
+                uint16_t w;
+                if (eeprom(c, i, &w) < 0)
+                    return -1;
+                mac[2 * i] = (uint8_t)w;
+                mac[2 * i + 1] = (uint8_t)(w >> 8);
+            }
+            wr(c, RAL0, mac0(c));
+            wr(c, RAH0, mac[4] | mac[5] << 8 | (1u << 31));
         }
-        wr(c, RAL0, mac[0] | mac[1] << 8 | mac[2] << 16 | (uint32_t)mac[3] << 24);
-        wr(c, RAH0, mac[4] | mac[5] << 8 | (1u << 31));
     }
     for (int i = 0; i < 128; i++)
         wr(c, MTA + 4 * i, 0);
@@ -420,10 +414,38 @@ static int card(struct card *c, struct pci_dev *d)
     c->tx_tail = 0;
     wr(c, TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);    /* collision threshold, distance */
     wr(c, TIPG, 10 | 8u << 10 | 6u << 20);                         /* the gaps, for copper */
+    return 0;
+}
+
+static int card(struct card *c, struct pci_dev *d)
+{
+    uint32_t bar0 = pci_bar(d, 0);
+    if (bar0 & 1)
+        return -1;
+    uint64_t base = bar0 & ~0xFu;
+    if ((bar0 & 6) == 4)
+        base |= (uint64_t)pci_bar(d, 1) << 32;
+    if (!base || !(c->regs = ioremap(base, 0x20000)))  /* (its 128 KiB of registers) */
+        return -1;
+    if (!c->rxbuf) {                    /* (2 buffers a page) */
+        uint64_t rpa = frames_alloc_contig(NRX * BUFSZ / 4096, 4096);
+        uint64_t tpa = rpa ? frames_alloc_contig(NTX * BUFSZ / 4096, 4096) : 0;
+        if (!tpa)
+            return -1;                  /* (a failed card's pages stay for the next to try) */
+        c->rxbuf = P2V(rpa);
+        c->txbuf = P2V(tpa);
+    }
+    c->pch = is_pch(d->device);
+    c->e1000e = d->device == 0x10D3 || c->pch;
+    c->igb = is_igb(d->device);
+    pci_enable_mem_and_dma(d);
+
+    if (hw_setup(c, 1) < 0)
+        return -1;
 
     if (!(c->dev = netdev_new("eth")))
         return -1;
-    memcpy(c->dev->mac, mac, 6);
+    memcpy(c->dev->mac, c->mac, 6);
     c->dev->send = e1000_send;
     c->dev->priv = c;
     int msi = pci_irq(d, irqs[c - cards]);
@@ -432,9 +454,31 @@ static int card(struct card *c, struct pci_dev *d)
     rd(c, ICR);
     kprintf("rainyday: %s: %s at %d:%d.%d (%s), mac %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", c->dev->name,
             c->igb ? "igb" : c->pch ? "e1000e (PCH)" : c->e1000e ? "e1000e" : "e1000", d->bus, d->dev, d->fn,
-            msi ? "MSI" : "its interrupt line", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+            msi ? "MSI" : "its interrupt line", c->mac[0], c->mac[1], c->mac[2], c->mac[3], c->mac[4], c->mac[5],
             rd(c, STATUS) & STATUS_LU ? "up" : "down");
+    c->pci = *d;
     return 0;
+}
+
+/* suspend to RAM: no more interrupts, nothing received or sent (DMA off) */
+static void card_suspend(void *arg)
+{
+    struct card *c = arg;
+    wr(c, IMC, 0xFFFFFFFFu);
+    wr(c, RCTL, 0);
+    wr(c, TCTL, 0);
+    rd(c, STATUS);
+}
+
+/* after the wake (its configuration space, MSI among it, back already) */
+static void card_resume(void *arg)
+{
+    struct card *c = arg;
+    pci_enable_mem_and_dma(&c->pci);
+    hw_setup(c, 0);
+    c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
+    wr(c, IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
+    rd(c, ICR);
 }
 
 /* every such card, up to NCARD: each an interface; how many */
@@ -445,6 +489,7 @@ int e1000_init(void)
         for (int k = 0; ncards < NCARD && pci_find_nth(INTEL, models[i], k, &d) == 0; k++)
             if (card(&cards[ncards], &d) == 0) {
                 pci_claim(&d, "e1000");
+                pci_set_pm(&d, card_suspend, card_resume, &cards[ncards]);
                 ncards++;
             }
     return ncards ? ncards : -1;

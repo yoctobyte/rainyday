@@ -11,6 +11,8 @@
 #include "../multiboot.h"
 #include "../kprintf.h"
 #include "../kmalloc.h"
+#include "../lib/string.h"
+#include "../errno.h"
 
 static uint32_t cfg(const struct pci_dev *d, uint8_t off)
 {
@@ -387,8 +389,49 @@ void pci_gone(int i)
 
 /* which driver took a device: the kernel's (pci_claim), or the gate's */
 #define NCLAIM 64
-static struct { uint8_t bus, dev, fn; const char *driver; } claims[NCLAIM];
+static struct {
+    uint8_t bus, dev, fn;
+    const char *driver;
+    void (*suspend)(void *);            /* suspend to RAM (pci_set_pm) */
+    void (*resume)(void *);
+    void *arg;
+} claims[NCLAIM];
 static int nclaims;
+
+void pci_set_pm(const struct pci_dev *d, void (*suspend)(void *), void (*resume)(void *), void *arg)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].bus == d->bus && claims[i].dev == d->dev && claims[i].fn == d->fn) {
+            claims[i].suspend = suspend;
+            claims[i].resume = resume;
+            claims[i].arg = arg;
+        }
+}
+
+/* before suspend to RAM: every kernel driver can put its device back
+   (else -EBUSY, said which); then each quiet (its DMA and interrupts off) */
+int pci_pm_suspend(void)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].driver && !claims[i].resume && strcmp(claims[i].driver, "vfio-pci") != 0) {
+            kprintf("rainyday: suspend: %02x:%02x.%x is %s's, which cannot resume it yet\n", claims[i].bus,
+                    claims[i].dev, claims[i].fn, claims[i].driver);
+            return -EBUSY;
+        }
+    for (int i = nclaims - 1; i >= 0; i--)
+        if (claims[i].driver && claims[i].suspend)
+            claims[i].suspend(claims[i].arg);
+    return 0;
+}
+
+/* after the wake (the configuration space is back already): each driver
+   sets its device up again, in the order they were found */
+void pci_pm_resume(void)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].driver && claims[i].resume)
+            claims[i].resume(claims[i].arg);
+}
 
 void pci_claim(const struct pci_dev *d, const char *driver)
 {
