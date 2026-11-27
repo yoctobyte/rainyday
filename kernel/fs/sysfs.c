@@ -29,6 +29,7 @@
 #include "../dev/blk.h"
 #include "../dev/pci.h"
 #include "../dev/vfio.h"
+#include "asm/setup.h"
 #include "../dev/fb.h"
 #include "../multiboot.h"
 #include "../net/net.h"
@@ -592,6 +593,38 @@ static long rtc_alarm_file(struct inode *ip, uint64_t off, void *buf, uint64_t n
     return r < 0 ? r : (long)n;
 }
 
+/* firmware/acpi/tables/NAME: the table, as the firmware gave it (root only) */
+static long acpi_table_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    char name[8];
+    const void *t;
+    uint32_t len;
+    if (write)
+        return -EACCES;
+    if (arch_acpi_table(ip->arg, name, &t, &len) != 0)
+        return -ENOENT;
+    if (off >= len)
+        return 0;
+    if (n > len - off)
+        n = len - off;
+    memcpy(buf, (const char *)t + off, n);
+    return (long)n;
+}
+
+static void acpi_tables(void)
+{
+    char name[8], path[48];
+    const void *t;
+    uint32_t len;
+    int r;
+    for (int i = 0; (r = arch_acpi_table(i, name, &t, &len)) >= 0; i++)
+        if (r == 0) {
+            ksnprintf(path, sizeof path, "firmware/acpi/tables/%s", name);
+            mkdirs("firmware/acpi/tables");
+            rw_file(path, 0400, acpi_table_file, i);
+        }
+}
+
 /* pm_freeze_timeout: how long the driver processes are waited for (ms) */
 static long power_timeout(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -953,6 +986,7 @@ void sysfs_init(void)
     rw_file("power/state", 0644, power_state, 0);
     rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
     rw_file("power/pm_freeze_timeout", 0644, power_timeout, 0);
+    acpi_tables();
 
     /* character devices, by class */
     device("mem", "null", 0, DEV_NULL, 0);

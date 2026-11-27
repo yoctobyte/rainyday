@@ -2,7 +2,8 @@
 # Rainyday ACPI check: the namespace loads (no AML errors), PCI interrupts are
 # routed, and QEMU's power button (system_powerdown over QMP) reaches user
 # space as KEY_POWER on the "Power Button" device (user/inputtest power);
-# then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
+# /sys/firmware/acpi/tables has each table (its name its signature, its
+# checksum good); then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
 # no isa-debug-exit here, so nothing else would end it before the timeout).
 #   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35|microvm,acpi=on,rtc=on, default q35;
 #                                              VMM=ch: cloud-hypervisor instead,
@@ -12,13 +13,24 @@ here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: acpitest.sh KERNEL BUSYBOX}
 bb=${2:?busybox}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-acpi.XXXXXX")
-trap 'rm -r -f "$work"' EXIT
+trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/inputtest" "$here/../user/inputtest.c" || exit 1
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 cat > "$work/run.sh" <<'EOS'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
+mkdir -p /sys; mount -t sysfs sysfs /sys
+bad=0; n=0
+for t in /sys/firmware/acpi/tables/*; do
+  name=${t##*/}; sig=$(dd if=$t bs=4 count=1 2>/dev/null)
+  sum=$(od -An -v -tu1 $t | tr -s ' ' '\n' | awk '{ s += $1 } END { print s % 256 }')   # (no i++: pxx's BusyBox awk miscounts it)
+  echo "tables: $name [$sig] $(wc -c < $t) bytes, sum $sum"
+  case $name in "$sig"*) ;; *) bad=1 ;; esac
+  [ "$sig" = FACS ] || [ "$sum" = 0 ] || bad=1
+  n=$((n + 1))
+done
+[ $n -ge 4 ] && [ $bad = 0 ] && echo "acpitest: tables ok"
 /bin/inputtest power
 echo ACPI-DONE
 /bin/off
@@ -91,6 +103,7 @@ wait "$vm"; rc=$?
 cat "$work/console"
 ok=1
 grep -q '^acpi: .*PCI interrupt routes' "$work/console" || { echo "acpitest: the namespace did not load cleanly"; ok=0; }
+grep -q 'acpitest: tables ok' "$work/console" || { echo "acpitest: /sys/firmware/acpi/tables not as the firmware's"; ok=0; }
 grep -q '^aml: ' "$work/console" && { echo "acpitest: AML errors"; ok=0; }
 grep -q 'acpi: the power button' "$work/console" || { echo "acpitest: no power button event"; ok=0; }
 grep -q 'inputtest: ok' "$work/console" || ok=0

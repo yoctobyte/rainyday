@@ -430,3 +430,38 @@ const void *acpi_find_table(const char sig[4], int nth)
     }
     return 0;
 }
+
+/* /sys/firmware/acpi/tables (acpidump reads them there): the DSDT, the
+   FACS, then each table the RSDT names, by signature; several of one (the
+   SSDTs) numbered from 1, as Linux's; 1: nothing at i (go on) */
+int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len)
+{
+    const struct sdt *t;
+    if (i == 0 || i == 1) {
+        t = i == 0 ? acpi.dsdt : acpi.facs;
+        if (!t)
+            return 1;                   /* (none: nothing at i) */
+        memcpy(name, t->sig, 4);
+        name[4] = 0;
+        *p = t;
+        *len = t->length;
+        return 0;
+    }
+    int k = i - 2;
+    if (k >= acpi.ntables)
+        return -1;
+    t = acpi.tables[k];
+    int nth = 0, all = 0;
+    for (int j = 0; j < acpi.ntables; j++)
+        if (memcmp(((const struct sdt *)acpi.tables[j])->sig, t->sig, 4) == 0) {
+            all++;
+            nth += j <= k;
+        }
+    memcpy(name, t->sig, 4);
+    name[4] = 0;
+    if (all > 1)
+        ksnprintf(name + 4, 4, "%d", nth);
+    *p = t;
+    *len = t->length;
+    return 0;
+}
