@@ -2,6 +2,7 @@
    read (inode->gen): system-wide files at boot, a /proc/<pid> directory per
    process from creation to reaping. What busybox's ps, top, free, uptime,
    df and mount read. */
+#include "config.h"
 #include "../sysrq.h"
 #include "../dev/input.h"
 #include "../fs.h"
@@ -104,7 +105,7 @@ static long gen_version(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     long len = 0;
-    APPEND("Linux version 6.0.0-rainyday (rainyday@rainyday) (pxx and gcc) #1 Rainyday\n");
+    APPEND("Linux version 6.0.0-rainyday (rainyday@rainyday) (built by " RAINYDAY_TOOLCHAIN ") #1 Rainyday\n");
     return len;
 }
 

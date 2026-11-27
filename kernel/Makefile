@@ -58,6 +58,7 @@ all: $(BUILD)/rainyday.elf
 $(CONFIG_H): config/$(PROFILE).mk Makefile
 	@mkdir -p $(dir $@)
 	@{ echo '/* generated from config/$(PROFILE).mk: the units that are on, the sizes */'; \
+	   echo '#define RAINYDAY_TOOLCHAIN "$(TOOLCHAIN)"'; \
 	   $(foreach v,$(sort $(filter CONFIG_%,$(.VARIABLES))),$(if $(filter y,$(strip $($(v)))),echo '#define $(v) 1';,$(if $(filter-out n,$(strip $($(v)))),echo '#define $(v) $(strip $($(v)))';))) } > $@.tmp && mv $@.tmp $@
 
 $(BUILD)/%.o: %.c $(HDRS) $(TOOL)

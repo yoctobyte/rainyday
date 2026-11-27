@@ -1,4 +1,5 @@
 /* Rainyday kernel entry. */
+#include "config.h"
 #include <stdint.h>
 #include "random.h"
 #include "console.h"
@@ -315,6 +316,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     console_init();
     tty_init();
     kprintf("Hello from the Rainyday Kernel.\n");
+    kprintf("rainyday: built by %s\n", RAINYDAY_TOOLCHAIN);
 
     /* the loader's information, before free memory (where the loader may
        have put it) is handed out */
