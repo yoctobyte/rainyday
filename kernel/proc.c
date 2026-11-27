@@ -8,6 +8,7 @@
  * mode (user_return calls yield).
  */
 #include "proc.h"
+#include "landlock.h"
 #include "invariants.h"
 #include "asm/clock.h"
 #include "cred.h"
@@ -937,6 +938,7 @@ static void do_exit(int wstatus, int group)
     ptrace_exit(p, wstatus);
     robust_exit(p);
     seccomp_release(p);
+    landlock_release(p);
     /* a thread's exit wakes whoever joins it */
     int32_t zero = 0;
     if (p->clear_child_tid && p->mm->refs > 1 && put_user(zero, p->clear_child_tid) == 0)
@@ -1473,6 +1475,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     c->dumpable = p->dumpable;
     procfs_owner(c);                    /* (made above, before it had ids: its /proc is its own) */
     seccomp_fork(c, p);
+    landlock_fork(c, p);
     c->pdeathsig = 0;
     c->child_subreaper = 0;
     c->no_new_privs = p->no_new_privs;
@@ -1707,7 +1710,9 @@ static int exec_ok(struct inode *ip, struct mount *m)
     int r = may(ip, 1);
     if (r < 0)
         return r;
-    return mount_flags(m) & MNT_NOEXEC ? -EACCES : 0;
+    if (mount_flags(m) & MNT_NOEXEC)
+        return -EACCES;
+    return landlock_path((struct path){ m, ip }, LL_EXECUTE);
 }
 
 static int find_exec(struct path cwd, const char *path, struct inode **ip, struct mount **m)

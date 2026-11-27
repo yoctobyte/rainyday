@@ -4,6 +4,7 @@
    inode) or, starting with a NUL byte, in the abstract namespace. */
 #include <stdint.h>
 #include "socket.h"
+#include "../landlock.h"
 #include "../kprintf.h"
 #include "../fs.h"
 #include "../proc.h"
@@ -453,6 +454,8 @@ long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
         if (find_name(name, nlen, &err))
             return -EADDRINUSE;
     } else {
+        if ((r = landlock_parent(current->cwd, name, LL_MAKE_SOCK)) < 0)
+            return r;
         r = fs_mknod(current->cwd, name, S_IFSOCK | (0777 & ~current->umask), 0);
         if (r == -EEXIST)
             return -EADDRINUSE;

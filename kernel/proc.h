@@ -270,6 +270,7 @@ struct proc {
     /* seccomp (seccomp.c): 0 off, 1 strict, 2 filters */
     int seccomp_mode;
     struct sfilter *seccomp;
+    struct lldomain *landlock;  /* its Landlock domain (landlock.c); 0: none */
     uint32_t gid, egid, sgid, fsgid;
     int ngroups;
     uint32_t groups[32];

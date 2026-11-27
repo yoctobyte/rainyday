@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
+#include "../landlock.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../ns.h"
@@ -574,6 +575,8 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
     int r = get_addr(addr, len, &ip, &port);
     if (r < 0)
         return r;
+    if (s->type == SOCK_STREAM && (r = landlock_net(LL_BIND_TCP, port)) < 0)
+        return r;                       /* (Landlock: port 0 needs its own rule, as Linux's) */
     if (port && port < 1024 && !capable(CAP_NET_BIND_SERVICE))
         return -EACCES;                 /* the privileged ports */
     if (ip && !net_is_ours(ip))
@@ -658,6 +661,8 @@ long sys_connect(long fd, uint64_t addr, uint64_t len)
         return r;
     if (ip == 0)
         ip = IP4(127, 0, 0, 1);
+    if (s->type == SOCK_STREAM && (r = landlock_net(LL_CONNECT_TCP, port)) < 0)
+        return r;
     if (s->type == SOCK_STREAM)
         return tcp_connect(s, ip, port, nonblocking(fd));
     s->rip = ip;

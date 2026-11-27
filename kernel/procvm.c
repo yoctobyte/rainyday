@@ -4,6 +4,7 @@
    there with or without a debugger interface. */
 #include <stdint.h>
 #include "proc.h"
+#include "landlock.h"
 #include "cred.h"
 #include "errno.h"
 #include "lib/string.h"
@@ -19,6 +20,8 @@ static int may_attach_as(struct proc *q, uint32_t uid, uint32_t gid)
     struct proc *me = current;
     if (q->tgid == me->tgid)
         return 0;
+    if (!landlock_may_trace(q))
+        return 0;                       /* (Landlock: not out of the caller's domain, capability or not) */
     if (capable(CAP_SYS_PTRACE))
         return 1;
     struct proc *l = proc_leader(q);

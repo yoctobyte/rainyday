@@ -156,6 +156,7 @@ struct dentry {
 #define FILE_DMABUF  31            /* a dma-buf (dev/dribuf.c) */
 #define FILE_FUSE    32            /* /dev/fuse: a filesystem's server (fs/fuse.c) */
 #define FILE_SECCOMP 33            /* a seccomp filter's listener (seccomp.c) */
+#define FILE_LANDLOCK 34           /* a Landlock ruleset (landlock.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -184,6 +185,7 @@ struct file {
     void *priv;                 /* the event files' state */
     struct inode *held;         /* a device's or FIFO's inode, held while it is open (FILE_INODE: inode) */
     struct mm *mm;              /* /proc/<pid>/mem: the memory it was opened on (held) */
+    uint8_t ll_notrunc;         /* opened where Landlock denies truncate: ftruncate is EACCES */
     int watched;                /* epoll entries that name it (they go with its last close) */
 };
 

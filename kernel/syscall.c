@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "random.h"
 #include "proc.h"
+#include "landlock.h"
 #include "cred.h"
 #include "mm.h"
 #include "fs.h"
@@ -249,6 +250,12 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
         return open_path(dir, (const char *)path, flags);
     int created = 0;
     struct path at = { 0, 0 };          /* where it was found */
+    if ((flags & O_CREAT) && current->landlock) {   /* (made: Landlock's make-reg where it goes) */
+        struct path t;
+        if (fs_lookup_path(dir, (const char *)path, &t) == -ENOENT &&
+            (r = landlock_parent(dir, (const char *)path, LL_MAKE_REG)) < 0)
+            return r;
+    }
     if (flags & O_CREAT) {
         ip = 0;                         /* (not set for "." or "..") */
         r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
@@ -285,6 +292,15 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
     at.ip = ip;
     if (!at.mnt)
         at.mnt = mount_find(ip);
+    int ll_notrunc = 0;
+    if (current->landlock) {            /* Landlock: the rights this open asks for */
+        uint64_t want = type == S_IFDIR ? LL_READ_DIR :
+                        ((flags & O_ACCMODE) != O_WRONLY ? LL_READ_FILE : 0) |
+                        ((flags & O_ACCMODE) != 0 ? LL_WRITE_FILE : 0) | ((flags & O_TRUNC) ? LL_TRUNCATE : 0);
+        if ((r = landlock_path(at, want)) < 0)
+            return r;
+        ll_notrunc = type == S_IFREG && landlock_path(at, LL_TRUNCATE) < 0;
+    }
     if ((type == S_IFCHR || type == S_IFBLK) && (mount_flags(at.mnt) & MNT_NODEV))
         return -EACCES;                 /* devices on a nodev mount do not open */
     if (type != S_IFCHR && type != S_IFBLK && type != S_IFIFO && type != S_IFSOCK &&
@@ -332,6 +348,7 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
         }
     }
     f->mnt = at.mnt;
+    f->ll_notrunc = (uint8_t)ll_notrunc;
     int fd = fd_install(f, 0, flags & O_CLOEXEC);
     if (fd < 0)
         file_close(f);
@@ -1066,6 +1083,8 @@ static long sys_mkdirat(long dirfd, unsigned long path, uint32_t mode)
         name[--n] = 0;
     if (n == 1 && name[0] == '/')
         return -EEXIST;
+    if ((r = landlock_parent(dir, name, LL_MAKE_DIR)) < 0)
+        return r;
     return fs_create(dir, name, S_IFDIR | (mode & 07777) | S_UMASK, &ip);
 }
 
@@ -1076,6 +1095,8 @@ static long sys_unlinkat(long dirfd, unsigned long path, int flags)
     struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
+        return r;
+    if ((r = landlock_parent(dir, (const char *)path, (flags & AT_REMOVEDIR) ? LL_REMOVE_DIR : LL_REMOVE_FILE)) < 0)
         return r;
     if (flags & AT_REMOVEDIR)
         return fs_rmdir(dir, (const char *)path);
@@ -1184,6 +1205,8 @@ static long sys_ftruncate(long fd, int64_t size)
         return -EINVAL;
     if (size < 0)
         return -EINVAL;
+    if (f->ll_notrunc)
+        return -EACCES;                 /* (opened where Landlock denies truncate) */
     if ((uint64_t)size > f->inode->size && !fsize_ok((uint64_t)size))
         return -EFBIG;
     file_kill_privs(f->inode, 0);
@@ -3202,6 +3225,8 @@ static long sys_renameat2(long olddir, unsigned long oldp, long newdir, unsigned
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
+    if ((r = landlock_move(od, (const char *)oldp, nd, (const char *)newp, 0, (flags & RENAME_EXCHANGE) != 0)) < 0)
+        return r;
     if (flags & RENAME_EXCHANGE)
         return fs_exchange(od, (const char *)oldp, nd, (const char *)newp);
     if (flags & RENAME_NOREPLACE) {
@@ -3230,6 +3255,8 @@ static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned lo
     r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
+    if ((r = landlock_move(od, (const char *)oldp, nd, (const char *)newp, 1, 0)) < 0)
+        return r;
     return fs_link(od, (const char *)oldp, nd, (const char *)newp);
 }
 
@@ -3240,6 +3267,8 @@ static long sys_symlinkat(unsigned long target, long dirfd, unsigned long path)
     struct path dir;
     int r = at_dir(dirfd, path, &dir);
     if (r < 0)
+        return r;
+    if ((r = landlock_parent(dir, (const char *)path, LL_MAKE_SYM)) < 0)
         return r;
     return fs_symlink(dir, (const char *)path, (const char *)target);
 }
@@ -3312,6 +3341,8 @@ static long sys_mknodat(long dirfd, unsigned long path, uint32_t mode, uint64_t 
         return -EPERM;                  /* device nodes are root's to make */
     /* the new encoding: major in bits 8..19, minor in 0..7 and 20..31 */
     uint32_t major = (uint32_t)((dev >> 8) & 0xFFF), minor = (uint32_t)((dev & 0xFF) | ((dev >> 12) & 0xFFF00));
+    if ((r = landlock_parent(dir, (const char *)path, landlock_make_right(type))) < 0)
+        return r;
     return fs_mknod(dir, (const char *)path, type | (mode & 07777) | S_UMASK,
                     DEV(major, minor));
 }
@@ -3343,6 +3374,8 @@ static long sys_truncate(unsigned long path, int64_t size)
         return -EISDIR;
     if (size < 0)
         return -EINVAL;
+    if ((r = landlock_path(p, LL_TRUNCATE)) < 0)
+        return r;
     if ((r = mount_writable(p)) < 0 || (r = may(ip, 2)) < 0)
         return r;
     if (ip->execs > 0)
@@ -5254,11 +5287,9 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_process_vm_readv:   return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
     case __NR_process_vm_writev:  return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
     case __NR_rseq:               return -ENOSYS;
-    /* Landlock: not here; programs that sandbox themselves with it (xz)
-       carry on without, so ENOSYS unlogged */
-    case __NR_landlock_create_ruleset:
-    case __NR_landlock_add_rule:
-    case __NR_landlock_restrict_self: return -ENOSYS;
+    case __NR_landlock_create_ruleset: return sys_landlock_create_ruleset(a0, a1, (uint32_t)a2);
+    case __NR_landlock_add_rule:  return sys_landlock_add_rule((long)(int)a0, (int)a1, a2, (uint32_t)a3);
+    case __NR_landlock_restrict_self: return sys_landlock_restrict_self((long)(int)a0, (uint32_t)a1);
     case __NR_getuid:             return current->uid;
     case __NR_getgid:             return current->gid;
     case __NR_geteuid:            return current->euid;

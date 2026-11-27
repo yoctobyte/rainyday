@@ -2,6 +2,7 @@
 #include "../fs.h"
 #include "../fuse.h"
 #include "../proc.h"
+#include "../landlock.h"
 #include "../tty.h"
 #include "../errno.h"
 #include "../kmalloc.h"
@@ -316,6 +317,8 @@ void file_put(struct file *f)
         fuse_dev_close(f);
     if (f->kind == FILE_SECCOMP)
         seccomp_listener_close(f);
+    if (f->kind == FILE_LANDLOCK)
+        landlock_file_close(f);
     if (f->kind == FILE_TUN)
         tun_close(f);
     if (f->kind == FILE_DRI)

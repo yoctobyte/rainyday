@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "random.h"
 #include "proc.h"
+#include "landlock.h"
 #include "mm.h"
 #include "fs.h"
 #include "errno.h"
@@ -297,6 +298,8 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
         struct inode *iip;
         if (fs_lookup(fs_root_path(), prog.interp, &iip) < 0)
             return -ENOENT;
+        if ((r = landlock_path((struct path){ 0, iip }, LL_EXECUTE)) < 0)
+            return r;                   /* (the dynamic linker runs too: Landlock's execute, as Linux's) */
         /* the dynamic linker at the top of the mmap area, as if mapped */
         uint64_t at = dyn_bias(iip, mmap_top, 0, 1);
         r = load_image(p, iip, at, &interp);
