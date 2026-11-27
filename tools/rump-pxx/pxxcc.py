@@ -21,6 +21,7 @@ os.makedirs(outdir, exist_ok=True)
 
 def translate(cwd, argv):
     args, src, i = [], None, 0
+    incs = []                       # -include files, found once the -I path is known
     a = argv[1:]
     while i < len(a):
         x = a[i]
@@ -37,7 +38,7 @@ def translate(cwd, argv):
             elif x == "-U":
                 args.append("-U" + v)
             elif x in ("-include", "-imacros"):
-                args += ["-include", os.path.normpath(os.path.join(cwd, v))]
+                incs.append(v)
         elif x.startswith("-I"):
             args.append("-I" + os.path.normpath(os.path.join(cwd, x[2:])))
         elif x.startswith("-D") or x.startswith("-U"):
@@ -51,6 +52,14 @@ def translate(cwd, argv):
         elif x.endswith(".c") or x.endswith(".S"):
             src = os.path.normpath(os.path.join(cwd, x))
         i += 1
+    # as gcc: a relative -include from the cwd, else the first -I directory
+    # that has it (drivers/gpu's `-include rd-nouveau.h`; frank-user, 2026-11-27)
+    dirs = [x[2:] for x in args if x.startswith("-I")]
+    for v in incs:
+        p = os.path.normpath(os.path.join(cwd, v))
+        if not os.path.isabs(v) and not os.path.exists(p):
+            p = next((os.path.join(d, v) for d in dirs if os.path.exists(os.path.join(d, v))), p)
+        args += ["-include", p]
     return src, args
 
 jobs = []
