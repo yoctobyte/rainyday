@@ -846,11 +846,14 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
         return -EFAULT;
     struct linux_stat st;
     struct inode *ip = 0;
+    struct path at = { 0, 0 };          /* where it is, for its mount */
     uint64_t anon_ino = 0;              /* a pipe's or socket's number, as fstat gives */
     if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
         struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
+        if (f->inode)
+            at = (struct path){ f->mnt, f->inode };
         if (!f->inode && f->kind == FILE_PIPE)
             anon_ino = pipe_id(f->pipe);
         else if (!f->inode && f->kind == FILE_SOCKET)
@@ -866,19 +869,26 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
             return r;
-        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
-                                          : fs_lookup(dir, (const char *)path, &ip);
+        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, &at)
+                                          : fs_lookup_path(dir, (const char *)path, &at);
         if (r < 0)
             return r;
+        ip = at.ip;
     }
     fill_stat(ip, &st);
+    int mnt_root = 0, mnt_id = at.ip ? mount_id_of(at, &mnt_root) : 0;
     if (anon_ino)
         st.ino = anon_ino;
     uint8_t b[256];
     memset(b, 0, 256);
-    *(uint32_t *)(b + 0) = 0x7FF;                    /* STATX_BASIC_STATS */
+    *(uint32_t *)(b + 0) = 0x7FF | (mnt_id ? 0x1000 : 0);  /* STATX_BASIC_STATS, STATX_MNT_ID */
     *(uint32_t *)(b + 4) = (uint32_t)st.blksize;
+    *(uint64_t *)(b + 8) = mnt_root ? 0x2000 : 0;    /* stx_attributes: STATX_ATTR_MOUNT_ROOT */
     *(uint32_t *)(b + 16) = (uint32_t)st.nlink;
+    *(uint32_t *)(b + 20) = st.uid;
+    *(uint32_t *)(b + 24) = st.gid;
+    *(uint64_t *)(b + 56) = 0x2000;                  /* stx_attributes_mask: what we can say */
+    *(uint64_t *)(b + 144) = (uint64_t)mnt_id;       /* stx_mnt_id */
     *(uint16_t *)(b + 28) = (uint16_t)st.mode;
     *(uint64_t *)(b + 32) = st.ino;
     *(uint64_t *)(b + 40) = (uint64_t)st.size;
@@ -4636,7 +4646,7 @@ long syscall_dispatch(struct trapframe *tf)
             nr == __NR_readlink || nr == __NR_chmod || nr == __NR_chown)
             pa = a0;
         else if (nr == __NR_openat || nr == __NR_newfstatat || nr == __NR_readlinkat ||
-                 nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_statx)
+                 nr == __NR_fchmodat || nr == __NR_faccessat || nr == __NR_statx || nr == __NR_mount)
             pa = a1;
         if (pa && (pa = user_path(pa, 0)))
             kprintf("trace: %d %s: syscall %llu \"%s\" (%#llx, %#llx) = %ld\n", current->pid,

@@ -35,3 +35,4 @@ GNOME session runs on Rainyday, in QEMU and on ford.
 ## Log
 
 - 2026-11-27: opened.
+- 2026-11-27: Step 1 started: tools/systemdtest.sh boots Arch's bootstrap root (systemd 262) unchanged from an ext2 disk. Fixed on the way: statx's STATX_MNT_ID and STATX_ATTR_MOUNT_ROOT (and uid/gid, which it left 0); /proc/self/fd/N of a directory read /dev/null (fs_name gave fs_path's length as an error), so systemd's mounts through /proc/self/fd failed ENOTDIR; trace= shows mount's target. systemd now mounts /proc, /sys, /dev and stops at cgroup2 (ENODEV): child ticket.

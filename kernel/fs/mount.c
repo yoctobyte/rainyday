@@ -222,6 +222,19 @@ struct mount *mount_find(struct inode *ip)
     return best;
 }
 
+/* the mount a path is on (its id, as /proc/self/mountinfo numbers it) and
+   whether the path is that mount's root (statx: STATX_MNT_ID,
+   STATX_ATTR_MOUNT_ROOT); 0: no mount shows it */
+int mount_id_of(struct path p, int *is_root)
+{
+    struct mount *m = p.mnt ? p.mnt : mount_find(p.ip);
+    *is_root = 0;
+    if (!m)
+        return 0;
+    *is_root = m->root == p.ip;
+    return m->id;
+}
+
 struct path mount_ns_root(void)
 {
     if (!rootmnt)

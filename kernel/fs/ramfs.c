@@ -855,8 +855,10 @@ int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out)
 
 int fs_name(struct mount *m, struct inode *ip, char *buf, size_t n)
 {
-    if ((ip->mode & S_IFMT) == S_IFDIR)
-        return fs_path((struct path){ m, ip }, buf, n);
+    if ((ip->mode & S_IFMT) == S_IFDIR) {
+        int r = fs_path((struct path){ m, ip }, buf, n);    /* (its length: 0 here, as below) */
+        return r < 0 ? r : 0;
+    }
     struct inode *dir = ip->dparent;
     if (!dir && !ip->ops && ip->dname) {        /* a memfd: "/memfd:NAME (deleted)" */
         size_t k = strlen(ip->dname);
