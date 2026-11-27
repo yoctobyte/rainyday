@@ -69,6 +69,33 @@ for m in ""; do                  # (legacy page flips: its atomic mode, -A, want
   wait $k; echo "gfx: kmscube $m exit $? at $(cut -d' ' -f1 /proc/uptime)"
   grep -v extensions /tmp/kmscube.log | grep -v '^ \|^=\|^OpenGL' | tail -4 | sed 's/^/kmscube: /'
 done
+echo "gfx: xorg starts at $(cut -d' ' -f1 /proc/uptime)"
+mkdir -p /etc/X11 /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+cat > /etc/X11/xorg.conf <<X
+Section "ServerFlags"
+  Option "AutoAddDevices" "false"
+EndSection
+Section "Device"
+  Identifier "card"
+  Driver "modesetting"
+  Option "kmsdev" "/dev/dri/card0"
+EndSection
+X
+Xorg :0 -nolisten tcp -noreset vt2 -logfile /tmp/Xorg.log > /tmp/Xorg.out 2>&1 &
+x=$!
+i=0; while [ ! -e /tmp/.X11-unix/X0 ] && kill -0 $x 2>/dev/null && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+if [ -e /tmp/.X11-unix/X0 ]; then echo "gfx: xorg up"; else echo "gfx: xorg gone"; tail -20 /tmp/Xorg.out | sed 's/^/xorg: /'; fi
+export DISPLAY=:0
+xterm -geometry 80x20+40+40 -e sh -c 'echo Rainyday; uname -a; sleep 60' > /tmp/xterm.log 2>&1 &
+sleep 40 | glxgears -info -geometry 400x400+600+300 > /tmp/glxgears.log 2>&1 &
+g=$!
+sleep 12
+echo "gfx: screen please 2"
+sleep 10
+if kill -0 $g 2>/dev/null; then echo "gfx: glxgears up"; else echo "gfx: glxgears gone"; fi
+grep -E 'GL_RENDERER|frames in' /tmp/glxgears.log | head -4 | sed 's/^/glxgears: /'
+kill $g 2>/dev/null; kill $x 2>/dev/null; sleep 2
+grep -E '\((EE|WW)\)|modeset\(0\): Output|Using' /tmp/Xorg.log | head -20 | sed 's/^/xorg: /'
 . /etc/drmlog; grep -a '^drmhost' /tmp/drmhost.log | tail -$DRMLOG
 echo GFX-DONE
 poweroff -f
@@ -82,33 +109,35 @@ printf 'sif / uid 0\nsif / gid 0\n' >> "$work/chown.dbg"
 debugfs -w -f "$work/chown.dbg" "$work/disk.img" > /dev/null 2>&1
 rm -rf -- "$tree"
 mon=$work/mon
-timeout 300 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 1G -smp 2 -kernel "$kernel" \
+timeout 420 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 1G -smp 2 -kernel "$kernel" \
   -drive file="$work/disk.img",format=raw,if=virtio -serial "file:$work/console" -display none -no-reboot \
   -vga none -device bochs-display -monitor "unix:$mon,server,nowait" -nic none \
   -append "root=/dev/vda init=/sbin/gfxinit vfio-pci.ids=1234:1111 ${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
 q=$!
-for _ in $(seq 1 1800); do
-  grep -aq '^gfx: screen please\|^GFX-DONE' "$work/console" 2>/dev/null && break
+n=0
+for _ in $(seq 1 2800); do       # (each "screen please": a screendump; the guest goes on after a while)
+  grep -aq '^GFX-DONE' "$work/console" 2>/dev/null && break
   kill -0 $q 2>/dev/null || break
-  sleep 0.1
-done
-if grep -aq '^gfx: screen please' "$work/console"; then
-  python3 -I - "$mon" "$work/screen.ppm" <<'EOP'
+  m=$(grep -ac '^gfx: screen please' "$work/console" 2>/dev/null)
+  if (( m > n )); then
+    n=$((n + 1)); f=$work/screen$n.ppm
+    python3 -I - "$mon" "$f" <<'EOP'
 import socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(5)
 time.sleep(0.2); s.recv(4096)
 s.sendall(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(1); s.recv(4096)
 EOP
-  # (the guest goes on once the dump is taken: a file it cannot see; it waits 10 s at most)
-fi
+  fi
+  sleep 0.1
+done
 wait $q
 tr -d '\r' < "$work/console" > "$work/out"
-grep -a '^\(gfx\|modetest\|udev\|udevd\|weston\|kmscube\|drmhost\):\|panic\|trap' "$work/out" | head -120
+grep -a '^\(gfx\|xorg\|glxgears\|modetest\|udev\|udevd\|weston\|kmscube\|drmhost\):\|panic\|trap' "$work/out" | head -120
 ok=1
 grep -aq '^gfx: weston up' "$work/out" || { echo "westontest: weston did not stay up"; ok=0; }
 grep -aq 'abnormal' "$work/out" && { echo "westontest: weston's repaint timing off (the flip times' clock)"; ok=0; }
 grep -aE '^kmscube: Rendered (1[01][0-9]|120) frames' "$work/out" | grep -qv ' 0 frames' || { echo "westontest: kmscube did not draw its frames"; ok=0; }
-colours=$(python3 -I - "$work/screen.ppm" <<'EOP' 2>/dev/null
+count() { python3 -I - "$1" <<'EOP' 2>/dev/null
 import sys
 d = open(sys.argv[1], 'rb').read()
 parts = d.split(b'\n', 3)                      # P6, w h, 255, pixels
@@ -118,7 +147,13 @@ for i in range(0, len(px) - 2, 3 * 97):
     seen.add(px[i:i + 3])
 print(len(seen), w, h)
 EOP
-)
-echo "westontest: screen: ${colours:-none} (colours seen, width, height)"
-[[ -n $colours && ${colours%% *} -ge 8 ]] || { echo "westontest: no desktop on the screen"; ok=0; }
+}
+for n in 1 2; do
+  what=$([[ $n == 1 ]] && echo weston || echo xorg)
+  colours=$(count "$work/screen$n.ppm")
+  echo "westontest: $what's screen: ${colours:-none} (colours seen, width, height)"
+  [[ -n $colours && ${colours%% *} -ge 8 ]] || { echo "westontest: no $what desktop on the screen"; ok=0; }
+done
+grep -aq '^gfx: xorg up' "$work/out" || { echo "westontest: Xorg did not come up"; ok=0; }
+grep -aq '^gfx: glxgears up' "$work/out" || { echo "westontest: glxgears did not stay up"; ok=0; }
 (( ok )) && echo "westontest: ok" || { echo "westontest: FAIL"; exit 1; }
