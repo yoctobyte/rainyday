@@ -13,12 +13,12 @@
 #   firmware's sizes are known (UEFI stub); tried as without that list
 #   the trial falls back to the firmware's size, nothing kept (BOOT 5);
 #   back to the firmware's size (rainyday-screen firmware); power off
-#   tools/screentest.sh KERNEL.elf      (BUSYBOX=..., default ~/rainyday-payload/busybox-pxx2829)
+#   tools/screentest.sh KERNEL.elf      (BUSYBOX=..., default $RAINYDAY_PAYLOAD/busybox-pxx2829)
 # Prints "screentest: ok" last, or what went wrong.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1")
-bb=${BUSYBOX:-$HOME/rainyday-payload/busybox-pxx2829}   # (a full one: pixx's, as tools/regress.sh)
+bb=${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx2829}   # (a full one: pixx's, as tools/regress.sh)
 ovmf=/usr/share/OVMF
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-screen.XXXXXX")
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT

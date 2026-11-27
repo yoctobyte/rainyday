@@ -6,7 +6,7 @@
 #define __typeof_unqual__ __typeof__
 /* G: __builtin_va_list is not a type (typedef __builtin_va_list __va_list fails) */
 /* and __builtin_va_start/arg need pxx-internal helpers declared only in crtl <stdarg.h> */
-#include "/home/neo/pxx-frozen/latest/lib/crtl/include/stdarg.h"
+#include <stdarg.h>      /* pxx's own (its lib/crtl/include, first on the include path) */
 #undef va_start
 #undef va_arg
 #undef va_end

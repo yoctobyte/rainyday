@@ -97,7 +97,8 @@ test: $(BUILD)/rainyday.elf $(USER_BUILD)/hello.cpio
 	 else echo "rainyday: FAIL ($(TOOLCHAIN), qemu status $$rc)"; exit 1; fi
 
 # busybox ash runs tests/sh-basics.sh as init (BUSYBOX: a static pxx-built one)
-BUSYBOX ?= $(HOME)/rainyday-payload/busybox
+RAINYDAY_PAYLOAD ?= $(HOME)/rainyday-payload   # (the test payloads: busybox builds, Alpine, ESP-IDF parts)
+BUSYBOX ?= $(RAINYDAY_PAYLOAD)/busybox
 $(USER_BUILD)/sh.cpio: $(BUSYBOX) ../tests/sh-basics.sh ../tools/mkroot-busybox.sh
 	@mkdir -p $(dir $@)
 	../tools/mkroot-busybox.sh $@ $(BUSYBOX) ../tests/sh-basics.sh

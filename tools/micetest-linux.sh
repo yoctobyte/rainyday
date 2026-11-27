@@ -8,7 +8,7 @@
 # output; on Rainyday run it as a unit (tools/units.sh KERNEL micetest).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$(realpath "$1") mods=$2 bb=${3:-$HOME/rainyday-payload/busybox-394sh}
+kernel=$(realpath "$1") mods=$2 bb=${3:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-394sh}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-mice.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 unit=${UNIT:-micetest}

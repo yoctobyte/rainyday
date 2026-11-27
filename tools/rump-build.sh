@@ -2,7 +2,7 @@
 # The gcc rump build drivers/rumpnic links against (docs/rump-nic.md "Building it"),
 # rebuilt from scratch into OUT, with every compiler invocation logged.
 #   tools/rump-build.sh OUT
-#   SRC=...  NetBSD tree and buildrump.sh (default ~/rainyday-payload/netbsd-rump:
+#   SRC=...  NetBSD tree and buildrump.sh (default $RAINYDAY_PAYLOAD/netbsd-rump:
 #            netbsd/ at 6e3f6e42f352, buildrump.sh/ at 6cccd46); only read
 #   JOBS=3   make -j
 # OUT afterwards:
@@ -21,7 +21,7 @@
 set -euo pipefail
 [[ $# == 1 ]] || { echo "usage: $0 OUT" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
-src=${SRC:-$HOME/rainyday-payload/netbsd-rump}
+src=${SRC:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/netbsd-rump}
 jobs=${JOBS:-3}
 mkdir -p "$1"
 out=$(cd "$1" && pwd)

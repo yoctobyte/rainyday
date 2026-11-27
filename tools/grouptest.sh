@@ -17,7 +17,7 @@
 #   NVMe behind 00:04.1, and q35's own 00:1f.0/2/3 (one group).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$(realpath "$1") bb=${2:-$HOME/rainyday-payload/busybox}
+kernel=$(realpath "$1") bb=${2:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-group.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/grouptest" "$here/../user/grouptest.c" || exit 1

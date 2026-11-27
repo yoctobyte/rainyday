@@ -80,7 +80,7 @@ From Rainyday's own hardware report (`rainyday.report`, 2026-11-21):
 
 ## Sources looked at
 
-On plexus in `~/gpu-ref`, not in this tree:
+Reference checkouts, kept outside this tree:
 
 - `drm-kmod`: FreeBSD's port (master 98be24d, 2026-11-18), Linux 6.14
   (`LINUXKPI_VERSION 61400`). It has i915, amdgpu, radeon, TTM, the
@@ -93,7 +93,7 @@ On plexus in `~/gpu-ref`, not in this tree:
 - `linux-6.14` (sparse): the drivers drm-kmod doesn't have: **nouveau, xe,
   bochs, virtio-gpu, vmwgfx**.
 - NetBSD's `sys/external/bsd/drm2/linux` is a second reference (not
-  fetched; NetBSD's tree on plexus is the rump one).
+  fetched; the NetBSD tree used here is the rump one).
 
 ## Sizes and licences (Linux 6.14, .c and .h lines)
 

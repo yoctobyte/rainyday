@@ -73,7 +73,7 @@ kernel's inline and `.S` assembly.
 From the top:
 
     tools/nettest.sh kernel/build/gcc/rainyday.elf BUSYBOX-394SH NETTEST   # a busybox with ifconfig
-    tools/sshtest.sh kernel/build/gcc/rainyday.elf     # Alpine + dropbear, ~/gibix/payload-hi
+    tools/sshtest.sh kernel/build/gcc/rainyday.elf     # Alpine + dropbear (DROPBEAR=dropbear.tgz)
     gcc -O2 -static -pthread -o threads user/threads.c
     tools/mkroot-busybox.sh thr.cpio BUSYBOX tests/threads.sh bin/threads=threads
     # then boot thr.cpio as the initrd: "threads: ok"
@@ -141,7 +141,7 @@ CMDS='apk update' tools/alpineboot.sh kernel/build/gcc/rainyday.elf`.
 namespace (`nvme0n1`; QEMU's `-device nvme`).
 
 **VirtualBox.** `tools/vboxtest.sh LIVE.iso [sata|nvme]` (on a machine
-with VirtualBox: borg has 7.2) makes a headless VM `rainyday-test-BUS`, boots
+with VirtualBox; tested with 7.2) makes a headless VM `rainyday-test-BUS`, boots
 the live ISO by UEFI, installs to its AHCI or NVMe disk over the serial
 line (`tools/serdrive.py`), and boots the disk by UEFI and by BIOS
 (VirtualBox's BIOS cannot boot NVMe). VirtualBox's NVMe controller has no

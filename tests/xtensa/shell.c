@@ -1,5 +1,5 @@
 /* Rainyday on the ESP32-S3 (ticket 0014): the shell. /sh is BusyBox's hush
-   (NOMMU, built by pxx: ~/rainyday-payload/esp32/busybox); this init runs
+   (NOMMU, built by pxx: $RAINYDAY_PAYLOAD/esp32/busybox); this init runs
    it with a script (sh -c) of what a session does: arithmetic, a loop, a
    command substitution, a pipeline of three programs (three processes, the
    same program), an applet's exit status, uname. The script's own output

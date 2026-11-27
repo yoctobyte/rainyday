@@ -10,13 +10,13 @@
 # kernel's ext4 (a loop device), dd's rates.
 # The packages (Alpine 3.24, x86_64: fuse2fs, fuse3, ntfs-3g and their
 # libraries) are fetched once into PAYLOAD (default
-# ~/rainyday-payload/alpine-fuse); the Alpine root is USERLAND (default the
+# $RAINYDAY_PAYLOAD/alpine-fuse); the Alpine root is USERLAND (default the
 # live image's, ~/.cache/rainyday-live-userland). Needs mke2fs and mkntfs.
 # Prints "fuse-alpine: PASS" or what failed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1")
-pay=${PAYLOAD:-$HOME/rainyday-payload/alpine-fuse}
+pay=${PAYLOAD:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/alpine-fuse}
 userland=${USERLAND:-$HOME/.cache/rainyday-live-userland}
 mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64
 pkgs="fuse2fs-1.47.4-r0 fuse3-libs-3.18.3-r0 fuse3-3.18.3-r0 fuse-common-3.18.3-r0 ntfs-3g-2026.2.25-r0

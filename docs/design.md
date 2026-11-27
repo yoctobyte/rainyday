@@ -78,7 +78,7 @@ what keeps the boundary honest.
 - **Atomics:** some ESP32 parts have none (the C3 is RV32IMC). Locking
   goes through per-arch helpers, so splitting the big kernel lock does not
   hard-code x86 instructions.
-- **Build and test time:** a second build in the regression; plexus is
+- **Build and test time:** a second build in the regression; the build machine is
   throttled, so `micro` is compile-only until a board runs it.
 - **pxx back ends:** kernel code finds Xtensa and RV32 bugs; they are fixed
   in pxx (lockstep), which slows Rainyday at times and improves pxx.

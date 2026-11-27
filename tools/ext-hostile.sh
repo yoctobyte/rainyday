@@ -14,7 +14,7 @@
 # VERBOSE=1 a line per image, KEEP=1 keeps the work dir,
 # ONLY="name ..." just those crafted images and the sound ones fuzzing starts from
 # (no fuzzing then unless FUZZ is set),
-# TIMEOUT=seconds (default 300), BUSYBOX=... (default ~/rainyday-payload/busybox).
+# TIMEOUT=seconds (default 300), BUSYBOX=... (default $RAINYDAY_PAYLOAD/busybox).
 # Needs mke2fs, debugfs, e2fsck, python3. Prints "exthostile: ok" when all passed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -207,7 +207,7 @@ fuzz=${FUZZ:-200}
 } > "$work/run.sh"
 extra=("bin/exthostile=$work/exthostile" "bin/extrace=$work/extrace")
 for f in "$img"/*; do extra+=("hostile/$(basename "$f")=$f"); done
-"$here/mkroot-busybox.sh" "$work/h.cpio" "${BUSYBOX:-$HOME/rainyday-payload/busybox}" "$work/run.sh" "${extra[@]}" > /dev/null || exit 1
+"$here/mkroot-busybox.sh" "$work/h.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$work/run.sh" "${extra[@]}" > /dev/null || exit 1
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-300}" nice qemu-system-x86_64 ${QEMU_CPU:--enable-kvm -cpu host} -kernel "$kernel" -m 1G \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \

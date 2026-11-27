@@ -17,7 +17,7 @@
 # user/dmaforktest checks DMA-mapped pages across fork (0056; needs IOMMU=).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$(realpath "$1") bb=${2:-$HOME/rainyday-payload/busybox}
+kernel=$(realpath "$1") bb=${2:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-vfio.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 gcc -O2 -static -o "$work/vfiotest" "$here/../user/vfiotest.c" 2>/dev/null || exit 1

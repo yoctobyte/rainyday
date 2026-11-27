@@ -9,7 +9,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-ssh.XXXXXX")
 [[ ${KEEP:-} == 1 ]] || trap 'rm -rf -- "$work"' EXIT
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 mkdir -p "$work/db"
-tar -xzf "$HOME/gibix/payload-hi/dropbear.tgz" -C "$work/db"
+tar -xzf "${DROPBEAR:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/dropbear.tgz}" -C "$work/db"
 "$here/mkcpio.py" "$work/root.cpio" "=$HOME/gibix/alpine-mini/root/" \
   "init=$here/../tests/ssh.sh" "authorized_keys=$work/key.pub" \
   "usr/sbin/dropbear=$work/db/dropbear" "usr/bin/dropbearkey=$work/db/dropbearkey" \

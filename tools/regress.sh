@@ -10,7 +10,7 @@
 # Each check prints "regress: NAME ok" or "regress: NAME FAIL" (with the
 # lines that matter); the last line counts them. Needs the Alpine root
 # tools/alpineboot.sh uses, ~/vmm/{cloud-hypervisor,firecracker}, and
-# ~/rainyday-payload/busybox-pxx2829 (pixx's busybox, built by pxx 28292a07c7;
+# $RAINYDAY_PAYLOAD/busybox-pxx2829 (pixx's busybox, built by pxx 28292a07c7;
 # BB=...: another). No internet: the NIC checks fetch a file from a web
 # server on the host.
 set -uo pipefail
@@ -18,7 +18,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/.."
 PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
 KS=${KS:-gcc pxx}
-BB=${BB:-$HOME/rainyday-payload/busybox-pxx2829}
+BB=${BB:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx2829}
 export TMPDIR=${TMPDIR:-/tmp}
 export LOGIN_WAIT=${LOGIN_WAIT:-120}   # (Alpine's login prompt: generous, for a loaded host)
 work=$(mktemp -d "$TMPDIR/rainyday-regress.XXXXXX")
@@ -76,9 +76,9 @@ s_model() {
   check "the device gate's model: the rules hold, each planted bug found" "$work/m.log" '^model: ok'
 }
 # the small functions' contracts (tools/prove.sh, ticket 0052; CBMC from
-# ~/rainyday-payload/cbmc): each verified, each planted bug found
+# $RAINYDAY_PAYLOAD/cbmc): each verified, each planted bug found
 s_prove() {
-  if [[ ! -x ${CBMC:-$HOME/rainyday-payload/cbmc/x/usr/bin/cbmc} ]]; then
+  if [[ ! -x ${CBMC:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/cbmc/x/usr/bin/cbmc} ]]; then
     echo "  (no CBMC: the contracts not checked)"; return
   fi
   { nice tools/prove.sh && nice tools/prove.sh --plant && echo "prove: all"; } > "$work/pv.log" 2>&1
@@ -184,7 +184,7 @@ s_devices() {
     fi
     # the same with its rump kernel compiled by pxx (tools/rump-pxx-build.sh,
     # from the gcc rump tree RUMP_TREE; built once a run: ~6 minutes)
-    if [[ -f ${RUMP_TREE:=$HOME/rainyday-payload/rump-gcc}/cc-commands.log ]]; then
+    if [[ -f ${RUMP_TREE:=${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/rump-gcc}/cc-commands.log ]]; then
       if [[ ! -e $work/rumppxx ]]; then
         PXX="$PXX" ALLPXX=1 tools/rump-pxx-build.sh "$RUMP_TREE" "$work/rumppxx" > "$work/rpb.log" 2>&1
         check "rumpnic's rump kernel compiled by pxx, and all of it by pxx (tools/rump-pxx-build.sh)" "$work/rpb.log" '^rump-pxx-build: done: .*/rumpnic.pxx'

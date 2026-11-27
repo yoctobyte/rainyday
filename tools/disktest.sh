@@ -74,7 +74,7 @@ if [[ ${FUSE:-} == 1 ]]; then
   mkdir -p "$fr"
   for p in fuse2fs-1.47.4-r0 fuse3-libs-3.18.3-r0 e2fsprogs-libs-1.47.4-r0 libblkid-2.42.3-r1 \
            libcom_err-1.47.4-r0 libuuid-2.42.3-r1 libeconf-0.8.3-r0; do
-    a=${PAYLOAD:-$HOME/rainyday-payload/alpine-fuse}/$p.apk
+    a=${PAYLOAD:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/alpine-fuse}/$p.apk
     [[ -s $a ]] || { echo "disktest: no $a (run tools/fuse-alpine.sh once)"; exit 1; }
     tar -xzf "$a" -C "$fr" --exclude='.PKGINFO' --exclude='.SIGN*' 2> /dev/null
   done

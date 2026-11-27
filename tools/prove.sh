@@ -12,11 +12,11 @@
 # The source is checked as a copy with one rewrite CBMC needs and C does
 # not: "c ? array : 0" becomes "c ? &array[0] : 0" on each line CBMC 6.11
 # rejects for it (it does not let an array decay there; same meaning).
-# CBMC=... (default ~/rainyday-payload/cbmc/x/usr/bin/cbmc: Diffblue's
+# CBMC=... (default $RAINYDAY_PAYLOAD/cbmc/x/usr/bin/cbmc: Diffblue's
 # ubuntu-24.04 .deb, unpacked with dpkg -x). Prints "prove: N/M ok".
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); top=$(dirname "$here")
-cbmc=${CBMC:-$HOME/rainyday-payload/cbmc/x/usr/bin/cbmc}
+cbmc=${CBMC:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/cbmc/x/usr/bin/cbmc}
 [[ -x $cbmc ]] || { echo "prove: no cbmc at $cbmc"; exit 1; }
 plant=0; [[ ${1:-} == --plant ]] && { plant=1; shift; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-prove.XXXXXX")

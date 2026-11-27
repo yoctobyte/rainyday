@@ -98,7 +98,7 @@ the obj directory:
 Then `make -C drivers RUMP=OBJDIR rumpnic` (OBJDIR: buildrump.sh's `-o`).
 
 `tools/rump-build.sh OUT` does all of this from the NetBSD tree and
-buildrump.sh in `~/rainyday-payload/netbsd-rump` (copied, not written to)
+buildrump.sh in `$RAINYDAY_PAYLOAD/netbsd-rump` (copied, not written to)
 into OUT, with every compile in `OUT/cc-commands.log`; then
 `RUMP=OUT/obj`. Besides what is below, it widens the copy's sparse
 checkout by `docs/rump-pxx/harness/sparse.txt` (what build.sh's tools

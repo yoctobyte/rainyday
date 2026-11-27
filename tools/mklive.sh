@@ -18,7 +18,7 @@
 # NETDIR=DIR: the same system for a network boot too, DIR a TFTP root
 # (tools/mknetboot.sh; docs/netboot.md).
 # SSH_KEYS=FILE: an ssh server too (dropbear, unless the userland has it
-# from DROPBEAR=a bundle, default ~/gibix/payload-hi/dropbear.tgz: the
+# from DROPBEAR=a bundle, default $RAINYDAY_PAYLOAD/dropbear.tgz: the
 # binaries and their libraries), root's authorized_keys FILE; keys only
 # (root has no password on the live system: dropbear refuses that).
 set -euo pipefail
@@ -44,7 +44,7 @@ if [[ -n ${SSH_KEYS:-} ]]; then
   chmod 700 "$t/root/.ssh"
   if [[ ! -x $t/usr/sbin/dropbear ]]; then
     db=$work/dropbear
-    mkdir -p "$db" && tar -xzf "${DROPBEAR:-$HOME/gibix/payload-hi/dropbear.tgz}" -C "$db"
+    mkdir -p "$db" && tar -xzf "${DROPBEAR:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/dropbear.tgz}" -C "$db"
     install -m 755 "$db/dropbear" "$t/usr/sbin/dropbear"
     install -m 755 "$db/dropbearkey" "$t/usr/bin/dropbearkey"
     for l in "$db"/lib/*; do [[ -e $t/usr/lib/${l##*/} || -e $t/lib/${l##*/} ]] || install -m 755 "$l" "$t/usr/lib/"; done

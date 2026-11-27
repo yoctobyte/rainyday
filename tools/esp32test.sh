@@ -46,7 +46,7 @@ sys.stdin.read()' < <(sleep 300) &
 srv=$!
 QEMU_EXTRA="-nic user,model=open_eth" run net init=tests/xtensa/net.c
 kill $srv 2>/dev/null
-bb=${BB_S3:-$HOME/rainyday-payload/esp32/busybox/busybox-hush-6ee4}
+bb=${BB_S3:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/esp32/busybox/busybox-hush-6ee4}
 if [ -f "$bb" ]; then
   FLASH=16MB PSRAM=16M run shell init=tests/xtensa/shell.c sh="$bb"
   grep -q '^SHELL-OK' "$work/shell.log" || { echo "esp32test: shell: the script did not finish"; fail=$((fail + 1)); }

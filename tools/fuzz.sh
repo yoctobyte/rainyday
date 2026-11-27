@@ -27,7 +27,7 @@ linux=0; [[ $kernel == *.elf ]] || linux=1
   [[ $linux == 1 ]] && echo 'export PATH=/bin:/sbin; mkdir -p /dev /sys; mount -t devtmpfs dev /dev; exec </dev/console >/dev/console 2>&1'
   printf 'mount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /proc; mount -t proc proc /proc 2>/dev/null\ncd /tmp\n/bin/fuzz\necho FUZZ-DONE\n'
   [[ $linux == 1 ]] && echo 'poweroff -f'; } > "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/f.cpio" "${BUSYBOX:-$HOME/rainyday-payload/busybox}" "$work/run.sh" "bin/fuzz=$work/fuzz" >/dev/null
+"$here/mkroot-busybox.sh" "$work/f.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$work/run.sh" "bin/fuzz=$work/fuzz" >/dev/null
 cl="invariants=${INV:-64} kmalloc.poison=1 uaccess.strict=1 fuzz.seed=$seed fuzz.min=$mins"
 [[ -n ${GEN:-} ]] && cl+=" fuzz.gen=$GEN fuzz.gens=${GENS:-1} fuzz.trace=${TRACE:-0}"
 [[ ${DIFF:-} == 1 ]] && cl+=" fuzz.diff=1"

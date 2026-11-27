@@ -11,7 +11,7 @@
 # QEMU_CPU=...    (default "-enable-kvm -cpu host"; "-accel tcg -cpu max" emulates SMAP,
 #                 which this machine's CPU lacks: every stray user access then shows)
 # TIMEOUT=...     seconds for the whole run (default 300; TCG wants more)
-# BUSYBOX=...     (default ~/rainyday-payload/busybox)
+# BUSYBOX=...     (default $RAINYDAY_PAYLOAD/busybox)
 # ISO=1           booted from an ISO by GRUB (a framebuffer: fbtest maps /dev/fb0)
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
@@ -33,7 +33,7 @@ for t in "${tests[@]}"; do
   extra+=("bin/$t=$work/$t")
 done
 printf 'echo UNITS-DONE\n' >> "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-$HOME/rainyday-payload/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
+"$here/mkroot-busybox.sh" "$work/u.cpio" "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox}" "$work/run.sh" "${extra[@]}" >/dev/null
 cl=${APPEND-kmalloc.poison=1 uaccess.strict=1 selftest.probe=1}
 if [[ ${ISO:-} == 1 ]]; then          # booted by GRUB: a framebuffer, the screen's console
   "$here/mkiso.sh" "$kernel" "$work/u.cpio" "$work/u.iso" "$cl" >/dev/null || exit 1
