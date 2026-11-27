@@ -25,7 +25,11 @@ int hz = 100;
 sbintime_t tick_sbt = SBT_1S / 100;
 volatile int ticks;
 unsigned long jiffies;
-static long long boot_ns;
+/* uptime is the system's (CLOCK_MONOTONIC: since the machine started),
+   not the process's: LinuxKPI's ktime_get is nanouptime, and DRM's vblank
+   and flip event times go to clients, which compare them with their own
+   CLOCK_MONOTONIC (Weston's repaint loop). boot_ns stays 0. */
+static const long long boot_ns;
 
 static void clock_sync(void)
 {
@@ -45,8 +49,6 @@ static void ns2bt(long long ns, struct bintime *bt)
 
 static long long uptime_ns(void)
 {
-    if (!boot_ns)
-        boot_ns = hc_now_ns();
     return hc_now_ns() - boot_ns;
 }
 
@@ -218,8 +220,6 @@ static void clock_thread(void *arg)
 static void clock_init(void *arg)
 {
     (void)arg;
-    if (!boot_ns)
-        boot_ns = hc_now_ns();
     start_clock();
 }
 SYSINIT(rainyday_clock, SI_SUB_CLOCKS, SI_ORDER_FIRST, clock_init, NULL);

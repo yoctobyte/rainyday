@@ -37,7 +37,7 @@ static void tasks(int only_d)
 {
     int n = 0;
     kprintf("sysrq: %s\n", only_d ? "tasks in uninterruptible sleep" : "tasks");
-    kprintf("  pid   ppid  name             state           waits on            deadline\n");
+    kprintf("  pid   ppid  name             state           waits on            syscall  deadline\n");
     for (int i = 0; i < NPROC; i++) {
         struct proc *p = &procs[i];
         if (p->state == P_UNUSED || (only_d && !(p->state == P_SLEEPING && p->nointr)))
@@ -49,6 +49,8 @@ static void tasks(int only_d)
             kprintf(" %p", p->chan);
         else
             kprintf(" %-18s", "-");
+        if (p->state == P_SLEEPING)
+            kprintf("  %-7ld", p->sys_nr);
         if (p->wake_tick)
             kprintf("  in %lu ms", (unsigned long)((p->wake_tick > ticks ? p->wake_tick - ticks : 0) * 1000 / HZ));
         kprintf("\n");

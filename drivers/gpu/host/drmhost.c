@@ -226,15 +226,24 @@ static int ua_self(void *ctx, void *uaddr, void *kaddr, size_t len, int out)
     return 0;
 }
 
-/* the client's poll state, told to the kernel when it changed */
+/* the client's poll state, told to the kernel when it changed. One at a
+   time: a request's thread and the poller each look; unserialised, a look
+   taken before an event arrived could reach the kernel after the poller's
+   newer one while the cached state kept the newer, so the kernel stayed
+   "nothing to read" and no later look saw a change (a client asleep in
+   poll for good: kmscube waiting for a flip's event) */
+static pthread_mutex_t ready_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void ready(struct client *c)
 {
+    pthread_mutex_lock(&ready_lock);
     unsigned ev = (unsigned)bsd_file_poll(c->fp, POLLIN | POLLRDNORM) & (POLLIN | POLLRDNORM);
-    if (ev == c->events)
-        return;
-    c->events = ev;
-    struct drihost_ready r = { .client = c->id, .events = ev };
-    ioctl(host, DRIHOST_READY, &r);
+    if (ev != c->events) {
+        c->events = ev;
+        struct drihost_ready r = { .client = c->id, .events = ev };
+        ioctl(host, DRIHOST_READY, &r);
+    }
+    pthread_mutex_unlock(&ready_lock);
 }
 
 static char card[64], render[64];       /* the kernel side's names ("dri/card0") */
@@ -491,6 +500,8 @@ static void do_bufgone(struct drihost_req *q)
 
 static void do_ioctl(struct client *c, struct drihost_req *q, const void *in)
 {
+    if (verbose > 2)
+        fprintf(stderr, "drmhost: ioctl %#x begins\n", q->cmd);
     if (q->cmd == DRM_IOCTL_PRIME_HANDLE_TO_FD) {
         do_export(c, q, in);
         return;
@@ -528,6 +539,8 @@ static void do_read(struct client *c, struct drihost_req *q)
         return;
     }
     int e = bsd_file_read(c->fp, b, n, &got, ua_self, NULL);
+    if (verbose > 1)
+        fprintf(stderr, "drmhost: read %zu: %d, %zu bytes\n", n, e, got);
     reply(q->id, e ? -lx_errno(e) : (long long)got, b, e ? 0 : got);
     free(b);
     ready(c);

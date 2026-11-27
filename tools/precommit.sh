@@ -23,6 +23,9 @@ for k in gcc pxx; do
   echo "== gated display $k"; QEMU_EXTRA="-device bochs-display" APPEND="invariants=1 vfio-pci.ids=1234:1111" vm tools/units.sh $K wctest 2>&1 | grep -aE "FAIL|panic|units:"
   if [[ -x drivers/gpu/build/drmhost ]]; then   # (Linux's bochs served by a process; needs ~/gpu-ref to build)
     echo -n "drm $k: "; vm tools/drmtest.sh $K "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx2829}" 2>&1 | grep -a "drmtest: \(PASS\|FAIL\)" | tail -1
+    if [[ -x ${GFXROOT:-$HOME/.cache/rainyday-gfx/root}/usr/bin/weston ]]; then   # (tools/gfxroot.sh)
+      echo -n "weston $k: "; vm tools/westontest.sh $K 2>&1 | grep -a "westontest: \(ok\|FAIL\)" | tail -1
+    fi
     echo -n "gpud $k: "; vm tools/gpudtest.sh $K "${BUSYBOX:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx2829}" 2>&1 | grep -a "gpudtest: \(PASS\|FAIL\)" | tail -1
   fi
   if [[ -x drivers/build/rumpnic ]]; then
