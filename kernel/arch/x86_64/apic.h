@@ -65,12 +65,15 @@ extern struct acpi_info acpi;
 int acpi_init(void);                    /* 0: a MADT was found */
 const void *acpi_find_table(const char sig[4], int nth);   /* the nth with that signature; 0: none */
 void acpi_poweroff(void);               /* returns if it could not */
+int acpi_suspend_s3(uint32_t vec, uint8_t typa, uint8_t typb);   /* -1: it did not sleep */
 void acpi_restart(void);                /* returns if it could not */
 int acpi_reboot_param(const char *v);   /* reboot=acpi|kbd|pci|triple: tried first */
 
 int apic_init(void);                    /* the boot CPU's APICs; 0: in use (PICs off) */
 int apic_active(void);
 void apic_ap_init(void);                /* another CPU's local APIC, its timer */
+void apic_suspend(void);                /* S3: the I/O APICs' entries kept */
+void apic_resume(void);                 /* and put back, the local APIC ticking again */
 void apic_eoi(void);
 void apic_unmask(int irq);              /* route ISA/PCI line irq to the boot CPU */
 int apic_route_gsi(uint32_t gsi, int vec, int pci);

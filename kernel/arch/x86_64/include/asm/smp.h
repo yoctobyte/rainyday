@@ -41,6 +41,8 @@ static inline int cpu_index(void)
 #define this_cpu (&cpus[cpu_index()])
 
 void smp_start(void);                   /* the other CPUs (after the APICs are set up) */
+int tramp_setup(void (*entry)(void));   /* the start page at 0x7000 (real mode to 64-bit), going to entry */
+void tramp_stack(uint64_t top);         /* the stack it starts entry on */
 void smp_ipi(int vector);               /* a message from another CPU (trap) */
 void smp_kick(void);                    /* work for a halted CPU: wake one */
 void smp_stop_others(void);             /* power off, restart, panic: the others halted (NMI) */

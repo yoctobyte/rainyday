@@ -23,6 +23,7 @@ mount -t proc proc /proc 2>/dev/null
 mkdir -p /sys; mount -t sysfs sysfs /sys
 /bin/hotplugtest
 echo HOTPLUG-DONE
+sleep 2   # (QEMU says DEVICE_DELETED once the card is gone: not cut short by the power off)
 /bin/off
 EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/hotplugtest=$work/hotplugtest" "bin/off=$work/poweroff" >/dev/null

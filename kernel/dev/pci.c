@@ -10,6 +10,7 @@
 #include "../acpi/acpi.h"
 #include "../multiboot.h"
 #include "../kprintf.h"
+#include "../kmalloc.h"
 
 static uint32_t cfg(const struct pci_dev *d, uint8_t off)
 {
@@ -820,4 +821,101 @@ int pci_group_size(int group)
         EACH_FUNC(i)
             n += group_of[i] == group;
     return n;
+}
+
+/* ---- S3: every function's configuration space kept and put back ----
+   The machine's reset clears what the firmware and the drivers set (the
+   BARs, bridges' bus numbers and windows, the command register, MSI, a
+   PCIe port's slot control); after it the header goes back from the top
+   down with the command register last (Linux's order), then MSI's message,
+   MSI-X's table (in a BAR's memory, so kept apart) and its control, and
+   the PCI Express control registers. */
+#define MSIX_KEPT 64
+static struct saved_cfg { uint32_t cfg[64]; uint32_t (*msix)[4]; int nmsix; } *saved_cfg;
+
+void pci_suspend_all(void)
+{
+    if (!pci_present())
+        return;
+    if (!saved_cfg && !(saved_cfg = kmalloc(sizeof *saved_cfg * NFUNC)))
+        return;
+    EACH_FUNC(i) {
+        struct saved_cfg *c = &saved_cfg[i];
+        c->nmsix = 0;
+        if (funcs[i].id == ANY)
+            continue;
+        struct pci_dev d;
+        fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+        for (int k = 0; k < 64; k++)
+            c->cfg[k] = pci_read32(&d, (uint8_t)(4 * k));
+        int cap = pci_cap(&d, 0x11);
+        if (cap && (c->cfg[cap / 4] >> 31)) {            /* MSI-X on: its table */
+            uint32_t tbl = c->cfg[cap / 4 + 1];
+            uint64_t base = pci_bar_addr(&d, tbl & 7);
+            int n = (int)(c->cfg[cap / 4] >> 16 & 0x7FF) + 1;
+            if (n > MSIX_KEPT)
+                n = MSIX_KEPT;
+            volatile uint32_t *t = base ? ioremap(base + (tbl & ~7u), (uint64_t)n * 16) : 0;
+            if (t && (c->msix || (c->msix = kmalloc(sizeof *c->msix * MSIX_KEPT)))) {
+                for (int e = 0; e < n; e++)
+                    for (int w = 0; w < 4; w++)
+                        c->msix[e][w] = t[4 * e + w];
+                c->nmsix = n;
+            }
+        }
+    }
+}
+
+void pci_resume_all(void)
+{
+    if (!saved_cfg)
+        return;
+    EACH_FUNC(i) {
+        struct saved_cfg *c = &saved_cfg[i];
+        if (funcs[i].id == ANY)
+            continue;
+        struct pci_dev d;
+        fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+        if (pci_read32(&d, 0) != c->cfg[0])
+            continue;                   /* (not there now: its slot emptied while asleep) */
+        uint32_t cls = c->cfg[2] >> 16;
+        if (cls == 0x0600 || cls == 0x0601)
+            for (int k = 16; k < 64; k++)       /* the chipset's own (q35's LPC: the ACPI registers' base, its
+                                                   enable; the MCH's): the firmware does not set them on wake */
+                if (pci_read32(&d, (uint8_t)(4 * k)) != c->cfg[k])
+                    pci_write32(&d, (uint8_t)(4 * k), c->cfg[k]);
+        for (int k = 15; k >= 4; k--)
+            pci_write32(&d, (uint8_t)(4 * k), c->cfg[k]);
+        pci_write32(&d, 0x0C, c->cfg[3] & 0xFFFFu);  /* (cache line, latency: not BIST, which a write starts) */
+        pci_write32(&d, 0x04, c->cfg[1] & 0xFFFF);
+        int cap = pci_cap(&d, 0x05);
+        if (cap) {
+            uint32_t ctl = c->cfg[cap / 4];
+            int is64 = (ctl >> 16) & 0x80;
+            pci_write32(&d, (uint8_t)(cap + 4), c->cfg[cap / 4 + 1]);
+            pci_write32(&d, (uint8_t)(cap + 8), c->cfg[cap / 4 + 2]);
+            if (is64)
+                pci_write32(&d, (uint8_t)(cap + 12), c->cfg[cap / 4 + 3]);
+            pci_write32(&d, (uint8_t)cap, ctl);
+        }
+        if ((cap = pci_cap(&d, 0x11))) {
+            uint32_t ctl = c->cfg[cap / 4];
+            if (c->nmsix) {
+                uint32_t tbl = c->cfg[cap / 4 + 1];
+                pci_write32(&d, (uint8_t)cap, (ctl | 1u << 30) & 0xFFFF0000u);   /* (masked meanwhile) */
+                uint64_t base = pci_bar_addr(&d, tbl & 7);
+                volatile uint32_t *t = base ? ioremap(base + (tbl & ~7u), (uint64_t)c->nmsix * 16) : 0;
+                for (int e = 0; t && e < c->nmsix; e++)
+                    for (int w = 0; w < 4; w++)
+                        t[4 * e + w] = c->msix[e][w];
+            }
+            pci_write32(&d, (uint8_t)cap, ctl & 0xFFFF0000u);
+        }
+        if ((cap = pci_cap(&d, 0x10))) {
+            static const uint8_t regs[] = { 0x08, 0x10, 0x18, 0x28, 0x30 };   /* device, link, slot control; 2s */
+            for (unsigned r = 0; r < sizeof regs; r++)
+                if (cap + regs[r] < 256)
+                    pci_write32(&d, (uint8_t)(cap + regs[r]), c->cfg[(cap + regs[r]) / 4] & 0xFFFFu);
+        }
+    }
 }

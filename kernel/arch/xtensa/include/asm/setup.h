@@ -15,4 +15,6 @@ void machine_halt(int code) __attribute__((noreturn));
 void machine_restart(void);     /* returns if it could not */
 void machine_stop_others(void); /* power off, restart, panic: the other CPUs halted */
 
+static inline int arch_can_suspend(void) { return 0; }
+static inline int arch_suspend(void) { return -19; }   /* (-ENODEV) */
 #endif

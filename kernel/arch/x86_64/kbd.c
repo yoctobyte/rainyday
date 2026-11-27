@@ -323,19 +323,19 @@ static void mouse_init(void)
     irq_register(12, kbd_irq);
 }
 
-void kbd_init(void)
+/* the controller: port 1's interrupts and translation on, its clock
+   running, the keyboard scanning; 0, or -1 when no controller answers */
+static int ctrl_setup(void)
 {
-    input_console(console_key);         /* (every keyboard types into the console, PS/2 or not) */
     if (inb(CTRL) == 0xFF)              /* no controller */
-        return;
+        return -1;
     for (int i = 0; i < 64 && (inb(CTRL) & 1); i++)
         inb(DATA);
-    /* the configuration: port 1 interrupts and translation on, its clock running */
     if (wait_write() < 0)
-        return;
+        return -1;
     outb(CTRL, 0x20);
     if (wait_read() < 0)
-        return;
+        return -1;
     uint8_t cfg = inb(DATA);
     cfg = (uint8_t)((cfg | 0x01 | 0x40) & ~0x10);
     wait_write();
@@ -348,6 +348,21 @@ void kbd_init(void)
     outb(DATA, 0xF4);                   /* the keyboard: scanning on */
     if (wait_read() == 0)
         inb(DATA);                      /* (its acknowledgement) */
+    return 0;
+}
+
+/* after S3: the controller was reset with the machine */
+void kbd_resume(void)
+{
+    if (kbd_dev)
+        ctrl_setup();
+}
+
+void kbd_init(void)
+{
+    input_console(console_key);         /* (every keyboard types into the console, PS/2 or not) */
+    if (ctrl_setup() < 0)
+        return;
     if ((kbd_dev = input_new("AT Translated Set 2 keyboard", BUS_I8042, 1, 1))) {
         for (int c = 1; c <= 0x58; c++)
             input_set(kbd_dev, EV_KEY, c);

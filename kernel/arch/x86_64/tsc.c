@@ -233,6 +233,18 @@ void tsc_init(void)
     kprintf("rainyday: tsc %llu.%03llu MHz\n", best / 1000000, best / 1000 % 1000);
 }
 
+/* after S3 the counter starts again from about 0: the clock goes on from
+   ns, where it stood (time asleep not counted: CLOCK_MONOTONIC's way) */
+void tsc_resume(uint64_t ns)
+{
+    if (!tsc_hz)
+        return;
+    uint64_t t = rdtsc();
+    if (t >= tsc_base && clock_ns() >= ns)
+        return;                         /* (it kept counting: woken in place, or it never slept) */
+    tsc_base = t - (ns / 1000000000 * tsc_hz + ns % 1000000000 * tsc_hz / 1000000000);
+}
+
 uint64_t clock_ns(void)
 {
     if (!tsc_hz)

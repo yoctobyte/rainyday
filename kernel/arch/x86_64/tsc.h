@@ -9,4 +9,5 @@ void tsc_init(void);            /* measure its rate (before interrupts) */
 uint64_t tsc_rate(void);        /* its rate in Hz; 0: not measured */
 uint64_t kvm_wall_epoch(void);  /* KVM's time of day (s since 1970); 0: none */
 
+void tsc_resume(uint64_t ns);           /* after S3: the clock goes on from ns */
 #endif

@@ -19,6 +19,9 @@ void acpi_aml_disable(void);            /* acpi=noaml on the command line */
 int acpi_pci_gsi(uint8_t bus, uint8_t dev, uint8_t pin, uint32_t *gsi);
 /* before entering sleep state (5: soft off): _PTS; and its SLP_TYP values */
 int acpi_aml_sleep(int state, uint8_t *slp_typa, uint8_t *slp_typb);
+int acpi_aml_has_sleep(int state);       /* \_Sx is there (no _PTS run) */
+void acpi_aml_suspend(void);             /* S3: the event enables kept */
+void acpi_aml_resume(int state);         /* back: ACPI mode, the enables, _WAK */
 #else
 static inline void acpi_aml_init(void) {}
 static inline void acpi_aml_disable(void) {}
@@ -26,6 +29,9 @@ static inline int acpi_pci_gsi(uint8_t bus, uint8_t dev, uint8_t pin, uint32_t *
 { (void)bus; (void)dev; (void)pin; (void)gsi; return -1; }
 static inline int acpi_aml_sleep(int state, uint8_t *a, uint8_t *b)
 { (void)state; (void)a; (void)b; return -1; }
+static inline int acpi_aml_has_sleep(int state) { (void)state; return 0; }
+static inline void acpi_aml_suspend(void) {}
+static inline void acpi_aml_resume(int state) { (void)state; }
 #endif
 
 #endif

@@ -275,6 +275,46 @@ void acpi_poweroff(void)
     delay_us(1000000);                  /* (the power goes, or it did not work) */
 }
 
+/* S3 (ACPI 6.5 7.4.2, 16.1.3), after _PTS(3) (acpi_aml_sleep): the
+   firmware's waking vector (FACS + 12: real mode, vec>>4:vec&15; the
+   64-bit one at +24 cleared, so it is that one), every GPE off (the power
+   button, a fixed event, still wakes), the wake status cleared, the
+   caches written back, SLP_TYP then SLP_EN. The CPU stops there; waking,
+   the firmware starts it at vec. Returns -1 if the machine did not sleep. */
+int acpi_suspend_s3(uint32_t vec, uint8_t typa, uint8_t typb)
+{
+    if (!acpi.facs || !acpi.pm1a_cnt)
+        return -1;
+    volatile uint32_t *facs = acpi.facs;
+    facs[3] = vec;
+    if (facs[1] >= 32) {
+        facs[6] = 0;
+        facs[7] = 0;
+    }
+    gpes_off(acpi.gpe0_blk, acpi.gpe0_len);
+    gpes_off(acpi.gpe1_blk, acpi.gpe1_len);
+    if (acpi.pm1a_evt)
+        outw(acpi.pm1a_evt, PM1_WAK_STS);
+    if (acpi.pm1b_evt)
+        outw(acpi.pm1b_evt, PM1_WAK_STS);
+    uint16_t va = (uint16_t)((inw(acpi.pm1a_cnt) & ~(SLP_TYP_MASK | SLP_EN)) | (typa & 7u) << 10);
+    uint16_t vb = 0;
+    if (acpi.pm1b_cnt)
+        vb = (uint16_t)((inw(acpi.pm1b_cnt) & ~(SLP_TYP_MASK | SLP_EN)) | (typb & 7u) << 10);
+    __asm__ volatile ("wbinvd" : : : "memory");
+    outw(acpi.pm1a_cnt, va);
+    if (acpi.pm1b_cnt)
+        outw(acpi.pm1b_cnt, vb);
+    outw(acpi.pm1a_cnt, (uint16_t)(va | SLP_EN));
+    if (acpi.pm1b_cnt)
+        outw(acpi.pm1b_cnt, (uint16_t)(vb | SLP_EN));
+    /* (asleep, or woken already: WAK_STS; else it did not go) */
+    for (uint64_t until = clock_ns() + 1000000000ull; clock_ns() < until; )
+        if (acpi.pm1a_evt && (inw(acpi.pm1a_evt) & PM1_WAK_STS))
+            return 0;
+    return -1;
+}
+
 /* the ways to restart, in the order tried, each 50 ms after the one
    before: the FADT's reset register, the keyboard controller's reset
    line, the chipset's reset control (port CF9: a cold reset), a triple

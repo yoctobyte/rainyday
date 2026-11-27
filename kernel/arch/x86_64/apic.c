@@ -175,6 +175,35 @@ void apic_ap_init(void)
     local_on();
 }
 
+/* S3: the I/O APICs' entries kept (the reset masks them all), the PICs
+   and the local APIC set up again as at boot */
+#define MAXPINS 120
+static uint32_t saved_rte[4][MAXPINS][2];
+
+void apic_suspend(void)
+{
+    for (int n = 0; active && n < acpi.nioapic; n++)
+        for (uint32_t i = 0; i < ioapic_pins(n) && i < MAXPINS; i++) {
+            saved_rte[n][i][0] = ioapic_read(n, 0x10 + 2 * i);
+            saved_rte[n][i][1] = ioapic_read(n, 0x11 + 2 * i);
+        }
+}
+
+void apic_resume(void)
+{
+    if (!active)
+        return;
+    outb(0x21, 0xFF);
+    outb(0xA1, 0xFF);
+    local_on();
+    for (int n = 0; n < acpi.nioapic; n++)
+        for (uint32_t i = 0; i < ioapic_pins(n) && i < MAXPINS; i++) {
+            ioapic_write(n, 0x10 + 2 * i, LVT_MASKED);
+            ioapic_write(n, 0x11 + 2 * i, saved_rte[n][i][1]);
+            ioapic_write(n, 0x10 + 2 * i, saved_rte[n][i][0]);
+        }
+}
+
 /* line irq (an ISA number; PCI lines are given as such too) to the boot
    CPU, at vector 32 + irq, as the MADT's override says it signals */
 void apic_unmask(int irq)

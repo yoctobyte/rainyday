@@ -568,6 +568,60 @@ int acpi_pci_gsi(uint8_t bus, uint8_t dev, uint8_t pin, uint32_t *gsi)
     return -1;
 }
 
+int acpi_aml_has_sleep(int state)
+{
+    uint8_t a, b;
+    return loaded && acpi_ns_sleep_type(state, &a, &b) == 0;
+}
+
+/* S3: the GPE and fixed-event enables kept, as the reset clears them; back
+   from it, ACPI mode again if the firmware left the machine in legacy mode,
+   every status cleared, the enables as they were, then \_WAK */
+static uint8_t gpe_en_kept[32];
+static uint16_t pm1_en_kept;
+
+void acpi_aml_suspend(void)
+{
+    if (!acpi.pm1a_evt)
+        return;
+    pm1_en_kept = pm1_read(1);
+    for (int g = 0; g < ngpe() && g < 256; g += 8) {
+        uint16_t ep;
+        uint8_t bit;
+        if (gpe_port(g, 1, &ep, &bit) == 0)
+            gpe_en_kept[g / 8] = inb(ep);
+    }
+}
+
+void acpi_aml_resume(int state)
+{
+    if (acpi.pm1a_evt) {
+        if (acpi.pm1a_cnt && !(inw(acpi.pm1a_cnt) & 1) && acpi.smi_cmd && acpi.acpi_enable) {
+            outb(acpi.smi_cmd, acpi.acpi_enable);
+            for (int i = 0; i < 1000000 && !(inw(acpi.pm1a_cnt) & 1); i++)
+                __asm__ volatile ("pause");
+        }
+        pm1_write(0, 0xFFFF);
+        pm1_write(1, pm1_en_kept);
+        for (int g = 0; g < ngpe() && g < 256; g += 8) {
+            uint16_t sp, ep;
+            uint8_t bit;
+            if (gpe_port(g, 0, &sp, &bit) == 0 && gpe_port(g, 1, &ep, &bit) == 0) {
+                outb(sp, 0xFF);
+                outb(ep, gpe_en_kept[g / 8]);
+            }
+        }
+    }
+    if (!loaded)
+        return;
+    aml_obj *arg = aml_int((uint64_t)state), *r = 0;
+    aml_node *n = aml_find(0, "\\_WAK");
+    if (n && arg)
+        aml_eval(n, &arg, 1, &r);
+    aml_put(r);
+    aml_put(arg);
+}
+
 int acpi_aml_sleep(int state, uint8_t *a, uint8_t *b)
 {
     if (!loaded)

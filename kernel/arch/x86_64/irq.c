@@ -26,7 +26,7 @@
 #define IRQ_CASCADE 2
 #define IRQ_COM1   4
 
-void irq_init(void)
+static void pic_init(void)
 {
     /* ICW1..ICW4: edge triggered, cascade, vectors 32 and 40, 8086 mode */
     outb(PIC1_CMD, 0x11);
@@ -37,6 +37,17 @@ void irq_init(void)
     outb(PIC2_DATA, 2);
     outb(PIC1_DATA, 0x01);
     outb(PIC2_DATA, 0x01);
+}
+
+/* after S3: the PICs programmed again (the APICs: apic_resume masks them) */
+void pic_resume(void)
+{
+    pic_init();
+}
+
+void irq_init(void)
+{
+    pic_init();
     if (apic_init() == 0) {             /* the APICs: the PICs stay masked */
         console_irq_enable();
         apic_unmask(IRQ_COM1);

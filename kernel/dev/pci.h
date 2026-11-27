@@ -44,6 +44,8 @@ void pci_gone(int i);                            /* the function at place i left
 int pci_hot_add(int bus, int dev);               /* dev/hotplug.c: a slot's new functions found, told to sysfs */
 int pci_hot_remove(int bus, int dev, int forced);    /* its functions let go; -1: a driver holds one */
 void pciehp_init(void);                          /* PCIe ports' own hotplug slots */
+void pci_suspend_all(void);                      /* S3: every function's configuration kept */
+void pci_resume_all(void);                       /* and put back */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -77,6 +79,8 @@ static inline void pci_gone(int i) { (void)i; }
 static inline int pci_hot_add(int bus, int dev) { (void)bus; (void)dev; return 0; }
 static inline int pci_hot_remove(int bus, int dev, int forced) { (void)bus; (void)dev; (void)forced; return 0; }
 static inline void pciehp_init(void) {}
+static inline void pci_suspend_all(void) {}
+static inline void pci_resume_all(void) {}
 #endif
 
 #endif

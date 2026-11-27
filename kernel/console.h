@@ -7,6 +7,7 @@ void console_putc(char c);
 void console_write(const char *s);
 void console_putraw(char c);            /* no newline translation */
 void console_irq_enable(void);          /* receive interrupts: tty_serial_input() */
+void serial_resume(void);               /* after S3: the ports and their interrupts again */
 void console_irq(void);                 /* the receive interrupt handler */
 
 /* The endpoints consoles are shown on (tty.c): serial port k (0: ttyS0,

@@ -250,6 +250,19 @@ void cpu_init(void)
 
 
 
+/* the boot CPU back from S3 (suspend.c): its tables, the TSS's busy bit
+   cleared first (ltr faults on a busy one), the MSRs the reset cleared */
+void cpu_resume(void)
+{
+    if (pat_wc)
+        wrmsr(MSR_PAT, PAT_LINUX);
+    make_gdt();
+    load_gdt(0);
+    struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
+    __asm__ volatile ("lidt %0" : : "m"(ptr));
+    init_syscall(0);
+}
+
 /* another CPU, number cpu: the same tables, its own TSS and syscall entry */
 void cpu_init_ap(int cpu)
 {

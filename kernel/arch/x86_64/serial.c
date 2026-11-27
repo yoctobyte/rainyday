@@ -144,6 +144,17 @@ void console_irq_enable(void)
         irq_register(3, irq3);
 }
 
+/* after S3: the ports set up again, their receive interrupts on */
+void serial_resume(void)
+{
+    for (int k = 0; k < NSERIAL; k++)
+        if (present & (1 << k)) {
+            uart_init(ports[k]);
+            outb(ports[k] + 4, 0x0B);
+            outb(ports[k] + 1, 0x01);
+        }
+}
+
 void console_irq(void)                  /* IRQ 4: COM1, COM3 */
 {
     port_input(0);

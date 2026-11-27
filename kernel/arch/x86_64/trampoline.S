@@ -3,7 +3,10 @@
  * below 1 MiB) and sends the CPU there (INIT, STARTUP): it begins in real
  * mode at TRAMP:0, goes to protected mode, turns paging on with the page
  * tables, control registers and EFER smp.c filled in below, far-jumps to
- * 64-bit code, and calls ap_main on the stack it was given. Until then
+ * 64-bit code, and jumps to its entry (ap_main; or, waking from S3, where
+ * the firmware sends the boot CPU: suspend.c) on the stack it was given.
+ * The firmware's waking vector is TRAMP itself: real mode, CS 0x700, which
+ * nothing here depends on (DS 0, absolute addresses). Until then
  * every address is TRAMP plus the offset in this page.
  */
 #include "asm/layout.h"
@@ -44,7 +47,7 @@ t32:
 t64:
         movq OFF(ap_tramp_stack), %rsp
         pushq $0                        /* (as if called: the ABI's alignment) */
-        movabsq $ap_main, %rax
+        movq OFF(ap_tramp_entry), %rax
         jmp *%rax
         .balign 8
 tgdt:
@@ -56,11 +59,12 @@ tgdt_ptr:
         .word 31
         .long OFF(tgdt)
         .balign 8
-        .globl ap_tramp_cr3, ap_tramp_cr0, ap_tramp_cr4, ap_tramp_efer, ap_tramp_stack
+        .globl ap_tramp_cr3, ap_tramp_cr0, ap_tramp_cr4, ap_tramp_efer, ap_tramp_stack, ap_tramp_entry
 ap_tramp_cr3:   .long 0
 ap_tramp_cr0:   .long 0
 ap_tramp_cr4:   .long 0
 ap_tramp_efer:  .long 0
 ap_tramp_stack: .quad 0
+ap_tramp_entry: .quad 0
         .globl ap_tramp_end
 ap_tramp_end:

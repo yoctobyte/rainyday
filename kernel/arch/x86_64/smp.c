@@ -163,7 +163,7 @@ void smp_kick(void)
 
 extern char ap_tramp_start[], ap_tramp_end[];
 extern uint32_t ap_tramp_cr3, ap_tramp_cr0, ap_tramp_cr4, ap_tramp_efer;
-extern uint64_t ap_tramp_stack;
+extern uint64_t ap_tramp_stack, ap_tramp_entry;
 extern uint64_t boot_pdpt_low[];        /* boot.S: the first GiB, identity mapped */
 
 static volatile int ap_booting;
@@ -193,6 +193,39 @@ void ap_main(void)
     scheduler();
 }
 
+/* the trampoline at TRAMP, its page tables (the kernel's, and the first
+   GiB where it runs while paging goes on) made once; entry where it goes
+   (each CPU's stack: tramp_stack) */
+static uint64_t tramp_pml4;
+
+int tramp_setup(void (*entry)(void))
+{
+    if (!tramp_pml4) {
+        if (!boot_ram(TRAMP, PAGE_SIZE)) {
+            kprintf("rainyday: page %#x is not free RAM: no trampoline (the other CPUs stay off, no S3)\n", TRAMP);
+            return -1;
+        }
+        uint64_t pml4 = vm_create();
+        if (!pml4)
+            return -1;
+        ((uint64_t *)P2V(pml4))[0] = ((uint64_t)boot_pdpt_low - KERNEL_VMA) | PTE_P | PTE_W;
+        tramp_pml4 = pml4;
+    }
+    memcpy(P2V(TRAMP), ap_tramp_start, (size_t)(ap_tramp_end - ap_tramp_start));
+    bsp_cr4 = read_cr4();
+    *(uint32_t *)tramp_var(&ap_tramp_cr3) = (uint32_t)tramp_pml4;
+    *(uint32_t *)tramp_var(&ap_tramp_cr0) = (uint32_t)read_cr0();
+    *(uint32_t *)tramp_var(&ap_tramp_cr4) = (uint32_t)(bsp_cr4 & 0x6A0);   /* PAE, PGE, OSFXSR, OSXMMEXCPT */
+    *(uint32_t *)tramp_var(&ap_tramp_efer) = (uint32_t)(rdmsr(MSR_EFER) & ~0x400UL);   /* (not LMA) */
+    *(uint64_t *)tramp_var(&ap_tramp_entry) = (uint64_t)entry;
+    return 0;
+}
+
+void tramp_stack(uint64_t top)
+{
+    *(uint64_t *)tramp_var(&ap_tramp_stack) = top;
+}
+
 void smp_start(void)
 {
     cpus[0].apic_id = apic_id();
@@ -200,22 +233,8 @@ void smp_start(void)
     cpus[0].cr3 = read_cr3();
     if (!apic_active() || acpi.ncpu < 2)
         return;
-    if (!boot_ram(TRAMP, PAGE_SIZE)) {
-        kprintf("rainyday: page %#x is not free RAM: the other CPUs stay off\n", TRAMP);
+    if (tramp_setup(ap_main) < 0)
         return;
-    }
-    /* the trampoline's page tables: the kernel's, and the first GiB where
-       it is (paging goes on while it runs there) */
-    uint64_t pml4 = vm_create();
-    if (!pml4)
-        return;
-    ((uint64_t *)P2V(pml4))[0] = ((uint64_t)boot_pdpt_low - KERNEL_VMA) | PTE_P | PTE_W;
-    memcpy(P2V(TRAMP), ap_tramp_start, (size_t)(ap_tramp_end - ap_tramp_start));
-    bsp_cr4 = read_cr4();
-    *(uint32_t *)tramp_var(&ap_tramp_cr3) = (uint32_t)pml4;
-    *(uint32_t *)tramp_var(&ap_tramp_cr0) = (uint32_t)read_cr0();
-    *(uint32_t *)tramp_var(&ap_tramp_cr4) = (uint32_t)(bsp_cr4 & 0x6A0);   /* PAE, PGE, OSFXSR, OSXMMEXCPT */
-    *(uint32_t *)tramp_var(&ap_tramp_efer) = (uint32_t)(rdmsr(MSR_EFER) & ~0x400UL);   /* (not LMA) */
     int next = 1;
     for (int k = 0; k < acpi.ncpu && next < MAXCPU; k++) {
         uint32_t id = acpi.apic_id[k];
@@ -224,7 +243,7 @@ void smp_start(void)
         uint8_t *stack = kmalloc(KSTACK_SIZE);
         if (!stack)
             break;
-        *(uint64_t *)tramp_var(&ap_tramp_stack) = (uint64_t)(stack + KSTACK_SIZE);
+        tramp_stack((uint64_t)(stack + KSTACK_SIZE));
         ap_booting = next;
         cpus[next].apic_id = id;
         apic_start_cpu(id, TRAMP);
@@ -240,7 +259,5 @@ void smp_start(void)
         }
         next++;
     }
-    ((uint64_t *)P2V(pml4))[0] = 0;
-    frame_free(pml4);
     kprintf("rainyday: %d CPU%s online\n", ncpu, ncpu == 1 ? "" : "s");
 }

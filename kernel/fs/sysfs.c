@@ -20,6 +20,7 @@
 #include "../cred.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
+#include "../power.h"
 #include "../lib/string.h"
 #include "../errno.h"
 #include "../tty.h"
@@ -557,6 +558,36 @@ static void rw_file(const char *path, int mode, long (*rw)(struct inode *, uint6
     ip->arg = arg;
 }
 
+/* /sys/power/state: the sleep states there are ("mem": S3); "mem"
+   written, the machine sleeps until woken (power.c) */
+static long power_state(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    if (!write)
+        return text_at(pm_can_suspend() ? "mem\n" : "\n", off, buf, n);
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[16];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0 || strcmp(want, "mem") != 0)
+        return -EINVAL;
+    long r = pm_suspend();
+    return r < 0 ? r : (long)n;
+}
+
+/* mem_sleep: what "mem" means, only "deep" (S3) */
+static long power_mem_sleep(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    if (!write)
+        return text_at(pm_can_suspend() ? "[deep]\n" : "\n", off, buf, n);
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    char want[16];
+    if (off != 0 || written(buf, n, want, sizeof want) < 0 || strcmp(want, "deep") != 0 || !pm_can_suspend())
+        return -EINVAL;
+    return (long)n;
+}
+
 static const char *const pci_files[PCI_FILES] = { "uevent", "vendor", "device", "class", "subsystem_vendor",
                                                  "subsystem_device", "revision" };
 
@@ -878,7 +909,8 @@ void sysfs_init(void)
     mklink("devices/system/cpu/cpu0/node0", "../../node/node0");
     pci_functions();
     text("kernel/uevent_helper", "\n");
-    text("power/state", "\n");
+    rw_file("power/state", 0644, power_state, 0);
+    rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
 
     /* character devices, by class */
     device("mem", "null", 0, DEV_NULL, 0);
