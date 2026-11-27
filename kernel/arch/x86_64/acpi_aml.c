@@ -122,55 +122,14 @@ static int node_bus(aml_node *p, int depth)
 static struct { aml_node *n; uint8_t value; } hotplug_q[NHOTPLUG];
 static int nhotplug;
 
-static void slot_eject(aml_node *n, int bus, int dev, int forced)
+static void slot_eject(aml_node *n, int bus, int dev)
 {
-    int at[8];
-    int k = pci_slot_funcs(bus, dev, at, 8);
-    for (int i = 0; i < k; i++) {
-        struct pci_dev d;
-        pci_nth(at[i], &d);
-        const char *drv = pci_driver(&d);
-        if (drv && strcmp(drv, "vfio-pci") == 0 && vfio_unbind(&d) < 0)
-            drv = "a gated device's owner";
-        else if (drv && strcmp(drv, "vfio-pci") == 0)
-            drv = 0;
-        if (drv && !forced) {
-            kprintf("pci: %02x:%02x.%x not ejected: %s has it\n", d.bus, d.dev, d.fn, drv);
-            return;
-        }
-    }
-    for (int i = 0; i < k; i++) {
-        struct pci_dev d;
-        pci_nth(at[i], &d);
-        if (!forced)
-            pci_write32(&d, 0x04, pci_read32(&d, 0x04) & 0xFFF8u);   /* no decoding, no DMA */
-        sysfs_pci_remove(at[i]);
-        pci_gone(at[i]);
-        kprintf("pci: %02x:%02x.%x (%04x:%04x) %s\n", d.bus, d.dev, d.fn, d.vendor, d.device,
-                forced ? "went (surprise removal)" : "ejected");
-    }
-    if (!forced && k) {
+    if (pci_hot_remove(bus, dev, 0) > 0) {
         aml_obj *one = aml_int(1), *r = 0;
         if (aml_eval_path(n, "_EJ0", &one, 1, &r) < 0)
             kprintf("pci: %02x:%02x: _EJ0 failed\n", bus, dev);
         aml_put(r);
         aml_put(one);
-    }
-}
-
-static void slot_check(aml_node *n, int bus, int dev)
-{
-    int at[8];
-    if ((pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0) & 0xFFFF) == 0xFFFF) {
-        slot_eject(n, bus, dev, 1);
-        return;
-    }
-    int k = pci_slot_add(bus, dev, at, 8);
-    for (int i = 0; i < k; i++) {
-        struct pci_dev d;
-        pci_nth(at[i], &d);
-        kprintf("pci: %02x:%02x.%x (%04x:%04x) came\n", d.bus, d.dev, d.fn, d.vendor, d.device);
-        sysfs_pci_add(at[i]);
     }
 }
 
@@ -188,9 +147,9 @@ static void hotplug_work(void)
         }
         int dev = (int)(adr >> 16 & 0x1F);
         if (hotplug_q[q].value == 3)
-            slot_eject(n, bus, dev, 0);
+            slot_eject(n, bus, dev);
         else
-            slot_check(n, bus, dev);
+            pci_hot_add(bus, dev);
     }
     nhotplug = 0;
 }

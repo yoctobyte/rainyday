@@ -41,6 +41,9 @@ int pci_group_size(int group);                   /* the functions in it */
 int pci_slot_add(int bus, int dev, int *out, int max);    /* hotplug: the functions new in a slot (their places, pci_nth's) */
 int pci_slot_funcs(int bus, int dev, int *out, int max);  /* the functions known in it */
 void pci_gone(int i);                            /* the function at place i left */
+int pci_hot_add(int bus, int dev);               /* dev/hotplug.c: a slot's new functions found, told to sysfs */
+int pci_hot_remove(int bus, int dev, int forced);    /* its functions let go; -1: a driver holds one */
+void pciehp_init(void);                          /* PCIe ports' own hotplug slots */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -71,6 +74,9 @@ static inline int pci_group_size(int group) { (void)group; return 0; }
 static inline int pci_slot_add(int bus, int dev, int *out, int max) { (void)bus; (void)dev; (void)out; (void)max; return 0; }
 static inline int pci_slot_funcs(int bus, int dev, int *out, int max) { (void)bus; (void)dev; (void)out; (void)max; return 0; }
 static inline void pci_gone(int i) { (void)i; }
+static inline int pci_hot_add(int bus, int dev) { (void)bus; (void)dev; return 0; }
+static inline int pci_hot_remove(int bus, int dev, int forced) { (void)bus; (void)dev; (void)forced; return 0; }
+static inline void pciehp_init(void) {}
 #endif
 
 #endif

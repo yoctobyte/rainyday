@@ -292,6 +292,8 @@ s_acpi() {
       MACHINE=$m tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "PCI hotplug on $m (ACPI: device_add, the uevents and sysfs, handed to the gate, ejected, twice) $k" "$work/a.log" '^hotplugtest: ok'
     done
+    MACHINE=q35 NATIVE=1 tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "PCIe native hotplug (pciehp: the root port's slot, its MSI, power off to eject) $k" "$work/a.log" '^hotplugtest: ok'
     tools/downtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "power off and restart as a PC needs them (caches flushed, CPUs stopped, each way to restart, panic=, the power button) $k" "$work/a.log" '^downtest: PASS'
     VMM=ch tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1

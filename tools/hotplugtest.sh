@@ -6,7 +6,8 @@
 # device_del asks for it back: Notify (eject request), the remove uevent,
 # _EJ0, and QEMU's DEVICE_DELETED says the slot is empty. Twice: the first
 # time the guest hands it to the device gate (vfio-pci) before.
-#   tools/hotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=q35: behind a PCIe root port)
+#   tools/hotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=q35: behind a PCIe root port;
+#   NATIVE=1 with it: the port's own hotplug, pciehp, ACPI's off)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: hotplugtest.sh KERNEL BUSYBOX}
@@ -27,7 +28,9 @@ EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/hotplugtest=$work/hotplugtest" "bin/off=$work/poweroff" >/dev/null
 # MACHINE=q35: the slot behind a PCIe root port (QEMU's ACPI hotplug there too)
 if [[ ${MACHINE:-pc} == q35 ]]; then
-  slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1); hp="'bus': 'rp1', 'addr': '0x0'"; nicdev=e1000e
+  slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1)
+  [[ ${NATIVE:-0} == 1 ]] && slot+=(-global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off)
+  hp="'bus': 'rp1', 'addr': '0x0'"; nicdev=e1000e
 else
   slot=(); hp="'bus': 'pci.0', 'addr': '0x6'"; nicdev=e1000
 fi
@@ -79,7 +82,7 @@ if wait(b'hotplugtest: ready', 600):
         except Exception: break
         s.settimeout(None)
         deleted += 1
-print('events', events, flush=True)
+print("events", events, flush=True)
 print(deleted == 2 and 'qmp: deleted' or 'qmp: not deleted', flush=True)
 wait(b'HOTPLUG-DONE')
 EOP
