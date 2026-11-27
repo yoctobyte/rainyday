@@ -107,7 +107,8 @@ while [ \$r -lt $rounds ]; do
     w=\$(dd if=/dev/$dev bs=6 count=1 2>/dev/null)
     echo "s3: disk: [\$w]"
     [ "\$w" = "word-\$r" ] || { echo "s3: the disk lost"; ok=0; }
-    printf "word-\$((r + 1))" | dd of=/dev/$dev bs=512 conv=sync 2>/dev/null; sync
+    printf "word-\$((r + 1))" > /tmp/w    # (from a file: a pipe may hand dd half of it, padded out)
+    dd if=/tmp/w of=/dev/$dev bs=512 conv=sync 2>/dev/null; sync
     w=\$(dd if=/dev/$dev bs=6 count=1 2>/dev/null)
     [ "\$w" = "word-\$((r + 1))" ] || { echo "s3: the disk's write lost [\$w]"; ok=0; }
     kill -0 \$reader 2>/dev/null || { echo "s3: the reader is gone"; ok=0; }

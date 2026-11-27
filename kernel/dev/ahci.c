@@ -49,6 +49,7 @@
 #define P_TFD      0x20                 /* the task file: status, error */
 #define P_SIG      0x24
 #define P_SSTS     0x28                 /* SATA status: is a device there */
+#define P_SCTL     0x2C                 /* SATA control: DET 1 is a COMRESET */
 #define P_SERR     0x30
 #define P_CI       0x38                 /* commands issued */
 #define CMD_ST     (1u << 0)
@@ -107,6 +108,17 @@ struct sd {
 
 static struct sd sds[NSD];
 static int nsd;
+
+/* a controller and its disks (sds[first] .. sds[last - 1]), for suspend */
+#define NHBA 4
+static struct hba {
+    struct pci_dev pci;
+    volatile uint8_t *regs;
+    int first, last;
+} hbas[NHBA];
+static int nhba;
+static void hba_suspend(void *arg);
+static void hba_resume(void *arg);
 
 static uint32_t rd(volatile uint8_t *base, int off)
 {
@@ -362,7 +374,63 @@ static void controller(struct pci_dev *d)
     for (int i = first; i < nsd; i++)
         sds[i].irq = 1;
     pci_claim(d, "ahci");
+    if (nhba < NHBA) {
+        hbas[nhba] = (struct hba){ *d, hba, first, nsd };
+        pci_set_pm(d, hba_suspend, hba_resume, &hbas[nhba++]);
+    }
     kprintf("rainyday: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
+}
+
+/* suspend to RAM: each disk's command under way finished, none after (held
+   busy until the wake), its write cache written out (a drive may lose its
+   power), its port stopped; the controller's interrupts off */
+static void hba_suspend(void *arg)
+{
+    struct hba *h = arg;
+    for (int i = h->first; i < h->last; i++) {
+        struct sd *s = &sds[i];
+        while (s->busy)
+            sleep_nointr(&s->busy);
+        s->busy = 1;
+        if (s->flush_cmd && command(s, s->flush_cmd, 0, 0, 0, 0) < 0)
+            kprintf("rainyday: ahci: a cache flush before the suspend failed\n");
+        wr(s->port, P_IE, 0);
+        wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);
+        wait_reg(s->port, P_CMD, CMD_CR, 0, 500);
+        wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_FRE);
+        wait_reg(s->port, P_CMD, CMD_FR, 0, 500);
+    }
+    wr(h->regs, GHC, rd(h->regs, GHC) & ~GHC_IE);
+}
+
+/* after the wake: AHCI on again, each port's link up (a COMRESET if it
+   does not come by itself), its engine given its memory again, then the
+   interrupts; the disks let go */
+static void hba_resume(void *arg)
+{
+    struct hba *h = arg;
+    pci_enable_mem_and_dma(&h->pci);
+    wr(h->regs, GHC, rd(h->regs, GHC) | GHC_AE);
+    for (int i = h->first; i < h->last; i++) {
+        struct sd *s = &sds[i];
+        volatile uint8_t *p = s->port;
+        wr(p, P_CMD, rd(p, P_CMD) | CMD_SUD | CMD_POD);
+        if (wait_reg(p, P_SSTS, 0xF, 3, 1000) < 0) {
+            wr(p, P_SCTL, (rd(p, P_SCTL) & ~0xFu) | 1);
+            for (uint64_t until = clock_ns() + 2000000; clock_ns() < until; )
+                cpu_relax();
+            wr(p, P_SCTL, rd(p, P_SCTL) & ~0xFu);
+            wait_reg(p, P_SSTS, 0xF, 3, 1000);
+        }
+        if ((rd(p, P_SSTS) & 0xF) != 3 || port_start(s) < 0)
+            kprintf("rainyday: ahci sd%c: not back after the wake\n", 'a' + i);
+    }
+    wr(h->regs, HBA_IS, rd(h->regs, HBA_IS));
+    wr(h->regs, GHC, rd(h->regs, GHC) | GHC_IE);
+    for (int i = h->first; i < h->last; i++) {
+        sds[i].busy = 0;
+        wakeup(&sds[i].busy);
+    }
 }
 
 /* every AHCI controller (class 01, subclass 06, interface 01) */
