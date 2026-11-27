@@ -158,6 +158,8 @@ static void read_fadt(const struct sdt *t)
     acpi.gpe1_len = f[93];
     acpi.gpe1_base = f[94];
     acpi.fadt_flags = t->length >= 116 ? *(const uint32_t *)(f + 112) : 0;
+    acpi.day_alrm = t->length >= 108 ? f[106] : 0;      /* the CMOS clock's alarm day and month registers */
+    acpi.mon_alrm = t->length >= 108 ? f[107] : 0;
     uint64_t facs = *(const uint32_t *)(f + 36);
     if (t->length >= 140 && *(const uint64_t *)(f + 132))
         facs = *(const uint64_t *)(f + 132);

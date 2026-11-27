@@ -71,7 +71,17 @@ static void arm(uint64_t at, int on)
 {
     alarm_at = at;
     alarm_on = on;
-    rtc_alarm_hw(on, (int)(at % 86400 / 3600), (int)(at % 3600 / 60), (int)(at % 60));
+    struct rtc_time t;
+    to_tm(at, &t);
+    rtc_alarm_hw(on, t.mon + 1, t.mday, t.hour, t.min, t.sec);
+}
+
+/* a time the alarm can be set for: ahead no further than the clock's
+   registers reach (else it would go off early: EINVAL, as Linux's) */
+static int reachable(uint64_t at)
+{
+    uint64_t now = rtc_epoch();
+    return at <= now || at - now < rtc_alarm_reach() ? 0 : -EINVAL;
 }
 
 /* an alarm set for a time to come (ACPI: the RTC event enabled for the sleep) */
@@ -102,7 +112,10 @@ long rtc_wakealarm(const char *s, int write, char *out, size_t n)
     }
     if (rtc_wake_armed() && !rel)
         return -EBUSY;
-    arm(rel ? rtc_epoch() + v : v, 1);
+    uint64_t at = rel ? rtc_epoch() + v : v;
+    if (reachable(at) < 0)
+        return -EINVAL;
+    arm(at, 1);
     return 0;
 }
 
@@ -147,6 +160,8 @@ static long alarm_ioctl(uint64_t req, unsigned long arg)
         return -EFAULT;
     uint64_t at;
     if (from_tm(&w.time, &at) < 0)
+        return -EINVAL;
+    if (w.enabled && reachable(at) < 0)
         return -EINVAL;
     arm(at, w.enabled != 0);
     return 0;

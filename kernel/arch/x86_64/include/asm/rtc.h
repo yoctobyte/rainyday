@@ -8,9 +8,12 @@ uint64_t rtc_epoch(void);               /* seconds since 1970 */
 void rtc_get(int t[6]);                 /* year, month, day, hour, minute, second */
 void rtc_set(const int t[6]);
 int64_t days_from_civil_k(int64_t y, unsigned m, unsigned d);
-/* the alarm (hour, minute, second: no day register used, so within a
-   day, as Linux's without one); on: armed, its interrupt enabled (what
-   ACPI's RTC wake needs) */
-void rtc_alarm_hw(int on, int hour, int min, int sec);
+/* the alarm: month, day, hour, minute, second (the day and month in the
+   registers the FADT names, when it names them); on: armed, its interrupt
+   enabled (what ACPI's RTC wake needs). rtc_alarm_reach: how far ahead it
+   can be set, in seconds (a day without a day register, as Linux's; with
+   one, within the month; with a month register too, within the year) */
+void rtc_alarm_hw(int on, int mon, int mday, int hour, int min, int sec);
+uint64_t rtc_alarm_reach(void);
 
 #endif

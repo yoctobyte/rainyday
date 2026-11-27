@@ -46,6 +46,7 @@ struct acpi_info {
        control register, in I/O space or memory */
     int sleep_io;
     uint64_t sleep_ctl;
+    uint8_t day_alrm, mon_alrm;         /* the clock's alarm day and month: CMOS registers (0: none) */
     const void *dmar;                   /* the DMAR table (Intel VT-d), or 0 */
     /* for the AML unit: the tables, and the FADT's fixed hardware */
     int ntables;

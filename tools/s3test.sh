@@ -19,7 +19,8 @@
 # sleep, and after each wake its first sector reads back as written and a
 # new word written reads back.
 # WAKE=rtc: no system_wakeup; the guest's own clock alarm wakes it (round 0
-# by sysfs's wakealarm, the others by BusyBox's rtcwake: its ioctls).
+# by sysfs's wakealarm, the others by BusyBox's rtcwake: its ioctls); an
+# alarm 2 days ahead refused (QEMU's FADT names no day alarm register).
 #   tools/s3test.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, ROUNDS=n, SMP=n: default pc, 2, 1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -102,6 +103,7 @@ while [ \$r -lt $rounds ]; do
   t0=\$(date +%s)
   echo "s3: round \$r: sleeping"
   if [ "${WAKE:-}" = rtc ] && [ \$r = 0 ]; then
+    if echo +172800 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null; then echo "s3: an alarm 2 days ahead taken (QEMU's clock: no day alarm)"; ok=0; echo 0 > /sys/class/rtc/rtc0/wakealarm; fi
     echo +5 > /sys/class/rtc/rtc0/wakealarm || { echo "s3: wakealarm not set"; ok=0; }
     echo "s3: wakealarm [\$(cat /sys/class/rtc/rtc0/wakealarm)] now [\$(cat /sys/class/rtc/rtc0/since_epoch)]"
     if ! echo mem > /sys/power/state; then echo "s3: write failed"; ok=0; break; fi
