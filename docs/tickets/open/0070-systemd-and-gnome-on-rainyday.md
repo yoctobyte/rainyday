@@ -1,0 +1,37 @@
+---
+id: 0070
+type: umbrella
+area: proc
+prio: 40
+parent: 
+blocked-by:
+owner:
+created: 2026-11-27
+summary: Kernel and driver stress from a real desktop stack: a systemd distribution's prebuilt userland to multi-user.target, then GNOME (Mutter on atomic KMS); each failure its own ticket, no userland shims
+---
+
+# 0070 systemd and GNOME on Rainyday
+
+"gnome or systemd would be things that challenge the kernel" (the owner,
+2026-11-27, through pixx-cc); GNOME built with gcc "just stresses rainyday
+kernel and drivers, and that's also a goal". Not for now: an umbrella for
+when the kernel's ticket list allows.
+
+1. A systemd distribution's prebuilt userland (Debian or Arch rootfs)
+   boots to multi-user.target. Expect: cgroup v2, namespaces, pidfd, the
+   mount API (fsopen/fsmount/move_mount), autofs, fanotify,
+   signalfd/timerfd, much netlink, seccomp, capabilities, a fuller /proc
+   and /sys, logind.
+2. GNOME on it: first bochs/virtio-gpu in QEMU, then ford's radeon.
+   Mutter needs atomic KMS, GBM/EGL, dma-buf, libinput/evdev, logind seats.
+
+Each failure is its own child ticket, fixed in the kernel: no shims in
+userland. The compiler side is pxx's (umbrella-pxx-compiles-systemd,
+umbrella-pxx-compiles-the-gnome-c-base, pxx c47892bf2c).
+
+Done when: a stock Debian or Arch userland reaches multi-user.target and a
+GNOME session runs on Rainyday, in QEMU and on ford.
+
+## Log
+
+- 2026-11-27: opened.
