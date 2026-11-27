@@ -18,6 +18,14 @@
 
 static struct file console_file = { .kind = FILE_CONSOLE, .refs = 1, .flags = 2, .tty = &console_tty };
 
+uint64_t uts_changes, mount_changes;
+
+void changed(uint64_t *count)
+{
+    (*count)++;
+    wakeup(&poll_chan);
+}
+
 struct file *file_new(int kind, int flags)
 {
     struct file *f = kzalloc(sizeof *f);
@@ -253,6 +261,8 @@ struct file *file_open_inode(struct inode *ip, int flags)
         inode_hold(ip);
         if (file_writes(f))
             ip->writers++;
+        if (ip->changes)
+            f->seen = *ip->changes;     /* (changes from now on are told) */
     }
     return f;
 }

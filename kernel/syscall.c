@@ -1960,6 +1960,7 @@ static long set_name65(int domain, unsigned long name, uint64_t len)
     k[len] = 0;
     char *dst = domain ? ns_of(current, NS_UTS)->uts.domain : ns_of(current, NS_UTS)->uts.host;
     memcpy(dst, k, len + 1);
+    changed(&uts_changes);
     return 0;
 }
 
@@ -2948,6 +2949,14 @@ int file_poll(struct file *f)
     case FILE_FENCE:
     case FILE_DMABUF:  return dribuf_poll(f);
     case FILE_TUN:     return tun_poll(f);
+    }
+    if (f->kind == FILE_INODE && f->inode && f->inode->changes) {
+        int ev = POLLIN | POLLOUT | 0x40 | 0x100;       /* (POLLRDNORM, POLLWRNORM) */
+        if (f->seen != *f->inode->changes) {
+            f->seen = *f->inode->changes;               /* told once, as Linux */
+            ev |= POLLERR | POLLPRI;
+        }
+        return ev;
     }
     return POLLIN | POLLOUT;
 }
@@ -4638,41 +4647,32 @@ const char *trace_name;
 
 static long dispatch(struct trapframe *tf);
 
-long syscall_dispatch(struct trapframe *tf)
+/* trace=NAME (or all): a failed call on the console; trace=+NAME every call */
+static void trace_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, long r)
 {
-    struct proc *me = current;
-    acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
-    bkl_lock();                         /* released on the way out, in user_return */
-    ticks_catch_up();
-    me->orig_nr = tf_nr(tf);
-    long r;
-    int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;
-    if (traced || me->seccomp_mode) {
-        /* the tracer's stop first, then seccomp: either may skip the call,
-           leaving its result in the frame */
-        int skip = traced && ptrace_syscall_enter(tf);
-        if (!skip && me->seccomp_mode)
-            skip = seccomp_enter(tf);
-        r = skip ? (long)tf_ret(tf) : dispatch(tf);
-        fd_release_held(me);
-        kstack_check(me);
-        tf_set_ret(tf, (uint64_t)r);
-        if (traced) {
-            ptrace_syscall_exit(tf);
-            r = (long)tf_ret(tf);
+    if (nr == __NR_sendmsg && *trace_name == '+' && current &&
+        strncmp(trace_name + 1, current->name, 15) == 0) {
+        /* trace=+NAME: what a sendmsg sends (its first piece: sd_notify's
+           STATUS= and ERRNO= say why a service gives up) */
+        uint64_t iov[2], hdr[7];
+        char text[121];
+        if (copy_from_user(hdr, a1, sizeof hdr) == 0 && hdr[3] &&
+            copy_from_user(iov, hdr[2], sizeof iov) == 0) {
+            uint64_t k = iov[1] < 120 ? iov[1] : 120;
+            if (copy_from_user(text, iov[0], k) == 0) {
+                for (uint64_t i = 0; i < k; i++)
+                    if (text[i] < ' ' || text[i] > '~')
+                        text[i] = '.';
+                text[k] = 0;
+                kprintf("trace: %d %s: sendmsg \"%s\"\n", current->pid, current->name, text);
+            }
         }
-        me->orig_nr = (uint64_t)-1;
-        return r;
     }
-    uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2), a3 = tf_arg(tf, 3);
-    r = dispatch(tf);
-    fd_release_held(me);
-    kstack_check(me);
     if (trace_name && ((r < 0 && r > -4096) || *trace_name == '+' || nr == __NR_mount || nr == __NR_move_mount || nr == __NR_pivot_root ||
                        nr == __NR_umount2 || nr == __NR_unshare || nr == __NR_chroot || nr == __NR_fsopen ||
                        nr == __NR_fsconfig || nr == __NR_fsmount || nr == __NR_move_mount) && current &&
         (strcmp(trace_name + (*trace_name == '+'), "all") == 0 ||
-         strcmp(trace_name + (*trace_name == '+'), current->name) == 0))
+         strncmp(trace_name + (*trace_name == '+'), current->name, 15) == 0))  /* (comm's 15) */
     {
         /* the path, for the calls that take one */
         uint64_t pa = 0;
@@ -4718,6 +4718,43 @@ long syscall_dispatch(struct trapframe *tf)
             kprintf("trace: %d %s: syscall %llu (%#llx, %#llx, %#llx) = %ld\n", current->pid,
                     current->name, nr, a0, a1, a2, r);
     }
+}
+
+long syscall_dispatch(struct trapframe *tf)
+{
+    struct proc *me = current;
+    acct_enter(me);                     /* (waiting for the lock is the kernel's time) */
+    bkl_lock();                         /* released on the way out, in user_return */
+    ticks_catch_up();
+    me->orig_nr = tf_nr(tf);
+    long r;
+    int traced = (me->pt_flags & (PT_SYSCALL | PT_STEP)) != 0;
+    if (traced || me->seccomp_mode) {
+        /* the tracer's stop first, then seccomp: either may skip the call,
+           leaving its result in the frame */
+        uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2), a3 = tf_arg(tf, 3);
+        int skip = traced && ptrace_syscall_enter(tf);
+        if (!skip && me->seccomp_mode)
+            skip = seccomp_enter(tf);
+        r = skip ? (long)tf_ret(tf) : dispatch(tf);
+        fd_release_held(me);
+        kstack_check(me);
+        if (trace_name)
+            trace_call(nr, a0, a1, a2, a3, r);
+        tf_set_ret(tf, (uint64_t)r);
+        if (traced) {
+            ptrace_syscall_exit(tf);
+            r = (long)tf_ret(tf);
+        }
+        me->orig_nr = (uint64_t)-1;
+        return r;
+    }
+    uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2), a3 = tf_arg(tf, 3);
+    r = dispatch(tf);
+    fd_release_held(me);
+    kstack_check(me);
+    if (trace_name)
+        trace_call(nr, a0, a1, a2, a3, r);
     return r;
 }
 

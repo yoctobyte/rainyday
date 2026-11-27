@@ -708,6 +708,9 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
     d->sport = 0;
     d->len = (uint16_t)(n > 0xFFFF ? 0xFFFF : n);
     d->from = s;
+    d->cr_pid = current->tgid;          /* (SCM_CREDENTIALS, for a reader with SO_PASSCRED) */
+    d->cr_uid = current->uid;
+    d->cr_gid = current->gid;
     uint64_t serial0 = to ? to->serial : 0;
     int connected0 = to && to == s->peer;
     memcpy(d->data, buf, d->len);
@@ -796,6 +799,9 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
     s->rq_count--;
     poke(s);
     memcpy(buf, d->data, k);
+    s->last_pid = d->cr_pid;
+    s->last_uid = d->cr_uid;
+    s->last_gid = d->cr_gid;
     if (rp)
         *rp = d->rights;
     else

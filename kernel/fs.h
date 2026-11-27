@@ -109,6 +109,9 @@ struct inode {
                                    dev/dribuf.c): its size fixed, unpinned when freed */
     uint32_t seals;             /* F_SEAL_*: what may no longer be done to it */
     struct cgroup *cg;          /* a cgroup's directory (cgroup.c) */
+    /* a /proc file whose change can be waited for (poll: POLLPRI | POLLERR,
+       as Linux's /proc/sys and mountinfo): the count of changes */
+    const uint64_t *changes;
 };
 
 #define F_SEAL_SEAL         0x01        /* no more seals */
@@ -188,6 +191,7 @@ struct file {
     struct mm *mm;              /* /proc/<pid>/mem: the memory it was opened on (held) */
     uint8_t ll_notrunc;         /* opened where Landlock denies truncate: ftruncate is EACCES */
     int watched;                /* epoll entries that name it (they go with its last close) */
+    uint64_t seen;              /* inode->changes: the count it has told of */
 };
 
 /* device numbers */
@@ -369,6 +373,8 @@ void file_close(struct file *f);
 #define O_PATH 010000000                        /* a descriptor that only names a place */
 struct file *file_open_path(struct inode *ip, int flags);   /* an O_PATH one */
 struct file *file_new(int kind, int flags);
+extern uint64_t uts_changes, mount_changes;    /* hostname/domainname; the mount table */
+void changed(uint64_t *count);                  /* one more, and pollers told */
 void mount_ctx_close(void *ctx);
 void mount_anon_close(void *m);
 int mount_is_top(struct path p);

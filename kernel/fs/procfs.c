@@ -30,13 +30,14 @@ extern uint64_t boot_epoch;
             len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
     } while (0)
 
-static void mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
+static struct inode *mkgen(const char *path, uint32_t mode, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip;
     if (fs_create(fs_ipath(mount_procroot()), path, mode, &ip) < 0 && !ip)
-        return;
+        return 0;
     ip->gen = gen;
     ip->arg = arg;
+    return ip;
 }
 
 /* ---- system-wide ---- */
@@ -999,6 +1000,7 @@ static long sysctl_utsname(struct inode *ip, uint64_t off, void *buf, uint64_t n
             return -EINVAL;
         memcpy(name, buf, len);
         name[len] = 0;
+        changed(&uts_changes);
         return (long)n;
     }
     char text[68];
@@ -1207,9 +1209,9 @@ void procfs_init(void)
     if (fs_create(fs_ipath(mount_procroot()), "sysrq-trigger", S_IFREG | 0200, &ip) == 0)
         ip->rw = sysrq_trigger;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
-        ip->rw = sysctl_utsname, ip->arg = 0;
+        ip->rw = sysctl_utsname, ip->arg = 0, ip->changes = &uts_changes;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)
-        ip->rw = sysctl_utsname, ip->arg = 1;
+        ip->rw = sysctl_utsname, ip->arg = 1, ip->changes = &uts_changes;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_hardlinks", S_IFREG | 0644, &ip) == 0)
@@ -1478,8 +1480,10 @@ static void add_entries(struct proc *p)
             mkgen(path, S_IFREG | 0444, gen_pid_cgroup, p->pid);
             continue;
         }
-        if (i >= MOUNTS_FILE) {
-            mkgen(path, S_IFREG | 0444, i == MOUNTS_FILE ? gen_mounts : gen_mountinfo, p->pid);
+        if (i >= MOUNTS_FILE) {         /* (a change of the mounts is told: libmount's monitor) */
+            struct inode *mi = mkgen(path, S_IFREG | 0444, i == MOUNTS_FILE ? gen_mounts : gen_mountinfo, p->pid);
+            if (mi)
+                mi->changes = &mount_changes;
             continue;
         }
         mkgen(path, (i >= FIRST_LINK ? S_IFLNK | 0777 : S_IFREG | 0444), gens[i], p->pid);

@@ -1042,7 +1042,15 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         m->flags = r > 0 && (uint64_t)r > total ? MSG_TRUNC : 0;
         if (rights)
             give_rights(m, m->control ? room : 0, rights, flags);
-        if (r >= 0 && s->domain == AF_NETLINK && s->passcred && m->control) {
+        if (r >= 0 && s->domain == AF_UNIX && s->passcred) {
+            /* a datagram's sender; a stream's peer (as Linux, which marks
+               each piece with its writer: here the one writer) */
+            int dg = s->type != SOCK_STREAM;
+            from.cr_pid = pid_vnr(dg ? s->last_pid : s->peer_pid);
+            from.cr_uid = dg ? s->last_uid : s->peer_uid;
+            from.cr_gid = dg ? s->last_gid : s->peer_gid;
+        }
+        if (r >= 0 && (s->domain == AF_NETLINK || s->domain == AF_UNIX) && s->passcred && m->control) {
             /* SCM_CREDENTIALS: struct cmsghdr, then struct ucred (pid, uid,
                gid): 16 + 12, padded to 32. libudev ignores a hotplug event
                without it */
@@ -1056,8 +1064,9 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             memcpy(c + 16, &from.cr_pid, 4);
             memcpy(c + 20, &from.cr_uid, 4);
             memcpy(c + 24, &from.cr_gid, 4);
-            if (room >= 32 && copy_to_user(m->control, c, sizeof c) == 0)
-                m->controllen = 32;
+            uint64_t at = m->controllen;        /* (after an SCM_RIGHTS) */
+            if (room >= at + 32 && copy_to_user(m->control + at, c, sizeof c) == 0)
+                m->controllen = at + 32;
             else
                 m->flags |= 0x08;                   /* MSG_CTRUNC */
         }

@@ -349,6 +349,7 @@ static struct mount *attach(struct path where, struct inode *root, int type, con
     where.ip->mountpoint++;
     m->next = mounts;
     mounts = m;
+    changed(&mount_changes);
     return m;
 }
 
@@ -367,6 +368,7 @@ static void detach(struct mount *m)
         }
     m->parent = m;
     m->where = m->root;
+    changed(&mount_changes);
 }
 
 static int ext2_last(struct mount *m, int force);
@@ -429,6 +431,7 @@ static int move(struct mount *m, struct path where)
     m->where = where.ip;
     where.ip->mountpoint++;
     resequence(m);
+    changed(&mount_changes);
     return 0;
 }
 
@@ -749,6 +752,7 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
         if (!(flags & MS_BIND) && ext2_of(m) && ext2_readonly(ext2_of(m)))
             f |= MNT_RDONLY;            /* (the disk is read-only) */
         m->flags = f;
+        changed(&mount_changes);
         return 0;
     }
     if (flags & MS_PROPAGATION) {
@@ -1317,6 +1321,7 @@ long sys_fsconfig(long fd, unsigned cmd, unsigned long key, unsigned long value,
             for (struct mount *m = mounts; m; m = m->next)
                 if (!m->root->sb && m->root->dev == dev)
                     m->flags |= MNT_RDONLY;
+            changed(&mount_changes);
         }
         return 0;
     case FSCONFIG_SET_FLAG:
@@ -1590,5 +1595,6 @@ long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long ua
             f = (f & ~MNT_ATIME) | at;
         c->flags = f;
     }
+    changed(&mount_changes);
     return 0;
 }

@@ -88,6 +88,9 @@ struct epitem {
     uint32_t events;            /* what is asked, with EPOLLET and EPOLLONESHOT */
     uint64_t data;
     int disabled;               /* a one-shot entry that has fired */
+    uint32_t told;              /* EPOLLET on a /proc file whose changes are told: what was
+                                   reported and has not dropped since (a rise is news), */
+    uint64_t gen;               /* and the file's count of changes when it was (a change is) */
     struct epitem *next;
 };
 
@@ -551,8 +554,9 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         return -EBADF;
     if (ef->kind != FILE_EPOLL || ef == f)
         return -EINVAL;
-    if (f->kind == FILE_INODE || f->kind == FILE_BLOCK)
-        return -EPERM;                  /* regular files and directories, as on Linux */
+    if ((f->kind == FILE_INODE && !(f->inode && f->inode->changes)) || f->kind == FILE_BLOCK)
+        return -EPERM;                  /* regular files and directories, as on Linux (but
+                                           the /proc files whose changes are told) */
     struct epoll *ep = ef->priv;
     struct epitem **pp = &ep->items;
     while (*pp && !((*pp)->fd == fd && (*pp)->file == f))
@@ -690,6 +694,22 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
         uint32_t r = (uint32_t)ev & want;
         if (ev & POLLHUP)
             r |= it->events & EPOLLRDHUP;
+        if ((it->events & EPOLLET) && it->file->kind == FILE_INODE && it->file->inode &&
+            it->file->inode->changes) {
+            /* edge-triggered on mountinfo or /proc/sys (always readable, as
+               Linux's): news is a change of the file (counted per entry, so
+               a nested epoll's look does not take it) or a bit that rose,
+               told once with what is ready then, as Linux's ready list.
+               (Other files: level, which only tells more often.) */
+            uint64_t now = *it->file->inode->changes;
+            it->told &= r;
+            if (now == it->gen && !(r & ~it->told))
+                r = 0;                  /* nothing new */
+            else if (out) {
+                it->told = r;
+                it->gen = now;
+            }
+        }
         if (!r)
             continue;
         if (out) {
