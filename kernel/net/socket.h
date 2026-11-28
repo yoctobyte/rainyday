@@ -60,6 +60,7 @@ struct socket {
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
     uint32_t nl_groups;         /* AF_NETLINK: the multicast groups it listens to (bind) */
     int passcred;               /* SO_PASSCRED: each datagram's sender in SCM_CREDENTIALS */
+    int nl_pktinfo;             /* NETLINK_PKTINFO: each message's group in a control message */
     int domain;                 /* AF_INET or AF_UNIX */
     int type, proto;
     uint32_t lip, rip;          /* host order; lip 0: any */
@@ -188,6 +189,7 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
 
 /* netlink multicast: to every socket of that protocol listening to one
    of groups; port 0 and the kernel's credentials when the kernel sends */
+#define NETLINK_ROUTE 0
 #define NETLINK_KOBJECT_UEVENT 15
 #define NETLINK_GENERIC 16
 void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint32_t port, int pid,

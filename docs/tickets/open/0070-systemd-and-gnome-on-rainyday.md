@@ -96,3 +96,19 @@ IFA_CACHEINFO in address messages (resolved needs IFA_FLAGS). pacman-key
 for resolved); the /run/systemd directory link count underflows
 (4294967288); syscalls 303 name_to_handle_at and 250 keyctl unsupported.
 Host disk 97% full: GNOME's packages wait for space (owner).
+
+2026-11-28: **pacman works on Rainyday** (sdrun.sh): networkd's DHCP, resolved's DNS,
+HTTPS downloads, signatures, install (nano). Fixed on the way:
+- sysfs uevent files are writable (0644) and a written action sends the device's
+  synthetic uevent, as Linux. udevadm trigger's coldplug had produced nothing.
+- class devices (net, tty, block...) have their "subsystem" link. sd-device takes
+  the subsystem from it, and udevadm trigger enumerated only PCI without it.
+- rtnetlink notifications: address, route and link changes go to the groups'
+  listeners (bind groups and NETLINK_ADD/DROP_MEMBERSHIP). A route is told back
+  as it was asked, since we keep only the gateway and subnets.
+- NETLINK_PKTINFO: sd-netlink drops a message unless it knows the group it came
+  to. networkd had stayed "configuring".
+- getsockopt IP_MTU on a connected socket (resolved sent nothing on MTU 0).
+Open: the /run/systemd link count underflow; name_to_handle_at (303), keyctl
+(250) and bpf (321) unsupported (they fall back). GNOME's packages wait for
+disk space on plexus (97% full).

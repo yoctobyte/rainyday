@@ -564,8 +564,8 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         if (sa[1])
             s->lip = sa[1];
         /* groups: the hotplug events (1: the kernel's, 2: udevd's); route's
-           sends none */
-        s->nl_groups = s->proto == NETLINK_KOBJECT_UEVENT ? sa[2] : 0;
+           (links, addresses, routes changed) */
+        s->nl_groups = s->proto == NETLINK_KOBJECT_UEVENT || s->proto == NETLINK_ROUTE ? sa[2] : 0;
         return 0;
     }
     if (s->domain == AF_PACKET)
@@ -1070,6 +1070,26 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
             else
                 m->flags |= 0x08;                   /* MSG_CTRUNC */
         }
+        if (r >= 0 && s->domain == AF_NETLINK && s->nl_pktinfo && m->control) {
+            /* struct cmsghdr, then struct nl_pktinfo (the group's number,
+               0 for an answer): 16 + 4, padded to 24; after what is there */
+            uint8_t c[24];
+            memset(c, 0, sizeof c);
+            uint64_t clen = 20;
+            int32_t level = 270, type = 3;              /* SOL_NETLINK, NETLINK_PKTINFO */
+            uint32_t g = 0;
+            for (uint32_t b = from.nl_groups; b; b >>= 1)
+                g++;                                    /* (one bit: its number) */
+            memcpy(c, &clen, 8);
+            memcpy(c + 8, &level, 4);
+            memcpy(c + 12, &type, 4);
+            memcpy(c + 16, &g, 4);
+            uint64_t at = m->controllen;
+            if (room >= at + 24 && copy_to_user(m->control + at, c, sizeof c) == 0)
+                m->controllen = at + 24;
+            else
+                m->flags |= 0x08;                       /* MSG_CTRUNC */
+        }
         if (r >= 0 && s->domain == AF_PACKET && s->auxdata && m->control) {
             /* struct cmsghdr, then struct tpacket_auxdata: 16 + 20, padded to 40 */
             uint8_t c[40];
@@ -1194,6 +1214,25 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         return -EFAULT;
     if (level == SOL_SOCKET && opt == SO_ATTACH_FILTER)
         return sock_attach_filter(s, val, len);
+    if (level == 270 && opt == 3 && s->domain == AF_NETLINK) {
+        /* NETLINK_PKTINFO: sd-netlink tells a notification from an answer
+           by the group it came to (without, it drops them) */
+        if (len < 4)
+            return -EINVAL;
+        s->nl_pktinfo = v != 0;
+        return 0;
+    }
+    if (level == 270 && (opt == 1 || opt == 2) && s->domain == AF_NETLINK) {
+        /* SOL_NETLINK, NETLINK_ADD_MEMBERSHIP / DROP: group v (1..32 kept;
+           higher ones have nothing sent to them here) */
+        if (len < 4)
+            return -EINVAL;
+        if (v < 1 || v > 32)
+            return v < 1 ? -EINVAL : 0;
+        uint32_t bit = 1u << (v - 1);
+        s->nl_groups = opt == 1 ? s->nl_groups | bit : s->nl_groups & ~bit;
+        return 0;
+    }
     if (level == SOL_SOCKET && opt == SO_DETACH_FILTER) {
         if (!s->filter)
             return -ENOENT;
@@ -1301,6 +1340,12 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         case SO_RCVBUF:
         case SO_SNDBUF: v = 65536; break;
         }
+    } else if (level == IPPROTO_IP && opt == 14 && s->domain == AF_INET) {
+        /* IP_MTU: the path's (the interface's) for a connected socket;
+           resolved sizes its EDNS0 packets by it */
+        if (!s->rip)
+            return -ENOTCONN;
+        v = (s->rip >> 24) == 127 ? 65536 : 1500;
     } else if (level == IPPROTO_IP && opt == IP_HDRINCL) {
         v = s->hdrincl || (s->type == SOCK_RAW && s->proto == 255);
     } else if (level == SOL_PACKET && opt == PACKET_AUXDATA) {

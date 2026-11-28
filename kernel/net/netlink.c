@@ -108,7 +108,8 @@ struct rtattr {
 /* ---- the reply being built: whole datagrams of up to 4 KiB ---- */
 
 struct out {
-    struct socket *s;
+    struct socket *s;                   /* (0: a notification, to groups) */
+    uint32_t groups;
     uint8_t buf[4096];
     uint32_t len, msg;                  /* the message being built starts at msg */
     uint32_t seq, pid;
@@ -116,8 +117,10 @@ struct out {
 
 static void flush(struct out *o)
 {
-    if (o->len)
+    if (o->len && o->s)
         udp_deliver(o->s, 0, 0, o->buf, o->len);
+    else if (o->len)
+        nl_broadcast(NETLINK_ROUTE, o->groups, o->buf, o->len, 0, 0, 0, 0);
     o->len = 0;
 }
 
@@ -408,6 +411,52 @@ static int set_gateway(uint32_t gw, int index)
     return 0;
 }
 
+/* ---- notifications: what changed, to the listeners of its group (as
+   Linux's rtnetlink: networkd waits for its address and routes to be
+   told before it calls a link configured) ---- */
+#define GRP_LINK  0x01                  /* RTNLGRP_LINK */
+#define GRP_IFADDR 0x10                 /* RTNLGRP_IPV4_IFADDR */
+#define GRP_ROUTE 0x40                  /* RTNLGRP_IPV4_ROUTE */
+
+static struct out *notice(uint32_t groups)
+{
+    struct out *o = kmalloc(sizeof *o);
+    if (o) {
+        o->s = 0;
+        o->groups = groups;
+        o->len = o->msg = o->seq = o->pid = 0;
+    }
+    return o;
+}
+
+static void notice_send(struct out *o, uint16_t type)
+{
+    if (!o)
+        return;
+    if (o->len)
+        ((struct nlmsghdr *)(o->buf + o->msg))->type = type;
+    flush(o);
+    kfree(o);
+}
+
+/* a route asked for, told back as it was asked (the kernel keeps only the
+   gateway and each address's subnet; what it was asked is what was set) */
+static void notice_route(const struct nlmsghdr *h, uint16_t type)
+{
+    struct out *o = notice(GRP_ROUTE);
+    if (!o || h->len > sizeof o->buf - 64) {
+        kfree(o);
+        return;
+    }
+    uint32_t body = h->len - (uint32_t)sizeof *h;
+    void *b = begin(o, type, 0, 0);
+    memcpy(b, h + 1, body);
+    o->len += ALIGN4(body);
+    end(o);
+    flush(o);
+    kfree(o);
+}
+
 /* a change; 0 or a negative errno */
 static int change(const struct nlmsghdr *h)
 {
@@ -637,9 +686,41 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
             case NLMSG_NOOP:
                 break;
             default: {
+                /* what goes is told as it was, before; what comes, after */
+                int index = 0;
+                struct out *gone = 0;
+                if ((h->type == RTM_DELADDR || h->type == RTM_NEWLINK || h->type == RTM_SETLINK) &&
+                    h->len >= sizeof *h + 8)
+                    index = h->type == RTM_DELADDR ? (int)((const struct ifaddrmsg *)(h + 1))->index
+                                                   : ((const struct ifinfomsg *)(h + 1))->index;
+                if (h->type == RTM_DELADDR && (index == LO_INDEX ? netif.lo_addr :
+                                               netdev_by_index(index) && netdev_by_index(index)->ip)) {
+                    gone = notice(GRP_IFADDR);
+                    if (gone)
+                        addr_msg(gone, index, 0);
+                }
                 int err = change(h);
                 if (err || (h->flags & NLM_F_ACK))
                     reply_error(o, h, err);
+                if (err) {
+                    kfree(gone);
+                } else if (h->type == RTM_DELADDR) {
+                    notice_send(gone, RTM_DELADDR);
+                } else if (h->type == RTM_NEWADDR && h->len >= sizeof *h + 8) {
+                    index = (int)((const struct ifaddrmsg *)(h + 1))->index;
+                    struct out *n = notice(GRP_IFADDR);
+                    if (n)
+                        addr_msg(n, index, 0);
+                    notice_send(n, RTM_NEWADDR);
+                } else if (h->type == RTM_NEWROUTE || h->type == RTM_DELROUTE) {
+                    notice_route(h, h->type);
+                } else if ((h->type == RTM_NEWLINK || h->type == RTM_SETLINK) &&
+                           (index == LO_INDEX || netdev_by_index(index))) {
+                    struct out *n = notice(GRP_LINK);
+                    if (n)
+                        link_msg(n, index, 0);
+                    notice_send(n, RTM_NEWLINK);
+                }
             }
             }
         }

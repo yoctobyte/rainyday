@@ -72,6 +72,8 @@ static void mkdirs(const char *path)
         }
 }
 
+static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
+
 static struct inode *gen_file(const char *path, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip = 0;
@@ -79,6 +81,18 @@ static struct inode *gen_file(const char *path, long (*gen)(struct inode *, char
         return 0;                       /* (no memory: the file is not there) */
     ip->gen = gen;
     ip->arg = arg;
+    size_t len = strlen(path);
+    if (len > 7 && strcmp(path + len - 7, "/uevent") == 0 && !ip->priv) {
+        /* a device's uevent: written, it sends the device's event again
+           (udevadm trigger's coldplug). priv: the device's directory */
+        char *dir = kstrdup(path);
+        if (dir) {
+            dir[len - 7] = 0;
+            ip->priv = dir;
+            ip->rw = uevent_rw;
+            ip->mode = S_IFREG | 0644;
+        }
+    }
     return ip;
 }
 
@@ -108,6 +122,22 @@ static void mklink(const char *path, const char *target)
     fs_symlink(fs_ipath(sysroot), path, target);
 }
 
+/* a class device's "subsystem" link (dir: devices/.../NAME) to class/CLASS:
+   what sd-device takes the subsystem from (udevadm trigger enumerates
+   only devices that have one) */
+static void subsystem_link(const char *dir, const char *class)
+{
+    char p[192], t[192];
+    int up = 1, k = 0;
+    for (const char *q = dir; *q; q++)
+        up += *q == '/';
+    for (int i = 0; i < up && k < (int)sizeof t - 4; i++)
+        k += ksnprintf(t + k, sizeof t - (size_t)k, "../");
+    ksnprintf(t + k, sizeof t - (size_t)k, "class/%s", class);
+    ksnprintf(p, sizeof p, "%s/subsystem", dir);
+    mklink(p, t);
+}
+
 /* a device: PARENT/CLASS/NAME (parent: devices/virtual, or the platform
    device it belongs to), with dev and uevent, and its links */
 static void device_in(const char *parent, const char *class, const char *name, int block,
@@ -123,6 +153,7 @@ static void device_in(const char *parent, const char *class, const char *name, i
          devtype ? "DEVTYPE=" : "", devtype ? devtype : "", devtype ? "\n" : "");
     ksnprintf(p, sizeof p, "class/%s", class);
     mkdirs(p);
+    subsystem_link(d, class);
     ksnprintf(p, sizeof p, "class/%s/%s", class, name);
     ksnprintf(t, sizeof t, "../../%s", d);
     mklink(p, t);
@@ -318,6 +349,7 @@ static void net_if(const char *name, int index)
         gen_file(p, gen_net, index * 32 + k);
     }
     mkdirs("class/net");
+    subsystem_link(d, "net");
     ksnprintf(p, sizeof p, "class/net/%s", name);
     ksnprintf(t, sizeof t, "../../%s", d);
     mklink(p, t);
@@ -851,6 +883,95 @@ static void pci_uevent(const char *action, const struct pci_dev *d)
     uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
     if (k <= (int)sizeof b)
         nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+/* a uevent file: read, what gen makes (the device's own KEY=value lines);
+   written with an action ("add", "change"...: Linux's synthetic uevent,
+   kobject_synth_uevent), that event for the device, with those lines.
+   The subsystem: the bus (pci, platform) or the class the device's
+   directory is in (devices/virtual/net/eth0: net) */
+static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    char *t = kmalloc(1024);
+    if (!t)
+        return -ENOMEM;
+    long len = ip->gen ? ip->gen(ip, t, 1023) : 0;
+    if (len < 0)
+        len = 0;
+    if (len > 1023)
+        len = 1023;
+    t[len] = 0;
+    if (!write) {
+        long r = text_at(t, off, buf, n);
+        kfree(t);
+        return r;
+    }
+    char act[16];
+    uint64_t k = 0;
+    const char *in = buf;
+    while (k < n && k < sizeof act - 1 && in[k] > ' ') {
+        act[k] = in[k];
+        k++;
+    }
+    act[k] = 0;
+    static const char *const acts[] = { "add", "remove", "change", "move", "online", "offline", "bind", "unbind" };
+    int ok = 0;
+    for (unsigned i = 0; i < sizeof acts / sizeof *acts; i++)
+        ok |= strcmp(act, acts[i]) == 0;
+    if (!ok) {
+        kfree(t);
+        return -EINVAL;
+    }
+    const char *dir = ip->priv;         /* devices/.../NAME */
+    char sub[32] = "";
+    const char *last = 0, *prev = 0;
+    for (const char *q = dir; *q; q++)
+        if (*q == '/') {
+            prev = last;
+            last = q;
+        }
+    if (strncmp(dir, "devices/platform/", 17) == 0)
+        memcpy(sub, "platform", 9);
+    else if (strncmp(dir, "devices/pci", 11) == 0 && prev && strncmp(prev + 1, "pci", 3) == 0)
+        memcpy(sub, "pci", 4);           /* (a function: right under the host bridge) */
+    else if (last && prev) {
+        size_t m = (size_t)(last - prev - 1);
+        if (m >= sizeof sub)
+            m = sizeof sub - 1;
+        memcpy(sub, prev + 1, m);
+        sub[m] = 0;
+    }
+    char *b = kmalloc(2048), head[192];
+    if (!b) {
+        kfree(t);
+        return -ENOMEM;
+    }
+    int o = 0;
+    ksnprintf(head, sizeof head, "%s@/%s", act, dir);
+    uev_add(b, 2048, &o, "%s", head, 0);
+    uev_add(b, 2048, &o, "ACTION=%s", act, 0);
+    uev_add(b, 2048, &o, "DEVPATH=/%s", dir, 0);
+    if (sub[0])
+        uev_add(b, 2048, &o, "SUBSYSTEM=%s", sub, 0);
+    for (char *line = t; *line;) {      /* the file's own lines */
+        char *e = line;
+        while (*e && *e != '\n')
+            e++;
+        char c = *e;
+        *e = 0;
+        if (*line)
+            uev_add(b, 2048, &o, "%s", line, 0);
+        if (!c)
+            break;
+        line = e + 1;
+    }
+    uev_add(b, 2048, &o, "SYNTH_UUID=0", 0, 0);
+    uev_add(b, 2048, &o, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (o <= 2048)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)o, 0, 0, 0, 0);
+    kfree(b);
+    kfree(t);
+    return (long)n;
 }
 
 void sysfs_drm_change(uint32_t minor, const char *slot)
