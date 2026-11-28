@@ -6,7 +6,7 @@
 # networking (systemd-networkd, DHCP on the virtio NIC), runs CMD as root
 # after network-online.target with its output on the console, and powers off.
 #   tools/sdrun.sh KERNEL.elf 'CMD'
-#   IMG=path      the image (default ~/.cache/rainyday-systemd/sd.img)
+#   IMG=path      the image (default ${TMPDIR:-/tmp}/rainyday-sdimg/sd.img: it can be made again)
 #   SIZE=MiB      its size when made (default 12288; sparse)
 #   SDROOT=dir    the root it is made from (as systemdtest)
 #   WAIT=secs     how long to give it (default 1800)
@@ -16,7 +16,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$(realpath "$1")
 cmd=$2
-img=${IMG:-$HOME/.cache/rainyday-systemd/sd.img}
+img=${IMG:-${TMPDIR:-/tmp}/rainyday-sdimg/sd.img}
 root=${SDROOT:-$HOME/.cache/rainyday-systemd/x/root.x86_64}
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-sdrun.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] && echo "sdrun: kept $work" || rm -rf -- "$work"' EXIT
