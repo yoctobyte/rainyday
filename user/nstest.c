@@ -429,6 +429,65 @@ static void net_part(void)
     }
 }
 
+/* a user namespace (systemd's PrivateUsers=): the same ids inside, a map written once */
+static int put(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    int r = write(fd, text, strlen(text)) == (ssize_t)strlen(text) ? 0 : -1;
+    int e = errno;
+    close(fd);
+    errno = e;
+    return r;
+}
+
+static void user_part(void)
+{
+    unsigned long long u0 = ns_ino("user");
+    char t[128];
+    int fd = open("/proc/self/uid_map", O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, t, sizeof t - 1) : -1;
+    t[n > 0 ? n : 0] = 0;
+    if (fd >= 0)
+        close(fd);
+    check("first uid_map", strstr(t, "4294967295") != 0);
+    pid_t c = fork();
+    if (c == 0) {
+        if (unshare(CLONE_NEWUSER) < 0)
+            _exit(1);
+        if (ns_ino("user") == u0)
+            _exit(2);
+        if (put("/proc/self/uid_map", "0 1000 1\n") != -1 || errno != EPERM)
+            _exit(3);                   /* (translated: refused) */
+        if (put("/proc/self/setgroups", "deny") < 0)
+            _exit(4);
+        if (put("/proc/self/uid_map", "0 0 1\n1000 1000 1\n") < 0 || put("/proc/self/gid_map", "0 0 1\n") < 0)
+            _exit(5);
+        if (put("/proc/self/uid_map", "0 0 1\n") != -1 || errno != EPERM)
+            _exit(6);                   /* (once) */
+        int f = open("/proc/self/uid_map", O_RDONLY);
+        ssize_t k = f >= 0 ? read(f, t, sizeof t - 1) : -1;
+        t[k > 0 ? k : 0] = 0;
+        if (strstr(t, "1000       1000          1") == 0)
+            _exit(7);
+        _exit(getuid() == 0 ? 0 : 8);
+    }
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st))
+        printf("nstest: user child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    check("user unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    c = fork();
+    if (c == 0) {
+        if (setuid(1000) < 0)
+            _exit(1);
+        _exit(unshare(CLONE_NEWUSER) == -1 && errno == EPERM ? 0 : 2);
+    }
+    waitpid(c, &st, 0);
+    check("not for the unprivileged (yet)", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 int main(void)
 {
     if (geteuid() != 0) {
@@ -527,6 +586,7 @@ int main(void)
     ipc_part();
     mnt_part();
     net_part();
+    user_part();
 
     if (!bad)
         printf("nstest: ok\n");

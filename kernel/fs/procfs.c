@@ -1235,7 +1235,8 @@ void procfs_init(void)
 
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
-                                         "pagemap", "environ", "cgroup", "oom_score_adj" };
+                                         "pagemap", "environ", "cgroup", "oom_score_adj",
+                                         "uid_map", "gid_map", "setgroups" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
@@ -1243,6 +1244,7 @@ static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "
 #define ENVIRON_FILE 14
 #define CGROUP_FILE 15
 #define OOM_ADJ_FILE 16
+#define UID_MAP_FILE 17                 /* uid_map, gid_map, setgroups */
 
 /* /proc/<pid>/cgroup: its place in the cgroup v2 hierarchy */
 static long gen_pid_cgroup(struct inode *ip, char *buf, size_t n)
@@ -1365,6 +1367,25 @@ static long pid_oom_adj(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     return (long)n;
 }
 
+/* /proc/<pid>/uid_map, gid_map, setgroups: its user namespace's (ns.c) */
+static long pid_uid_map(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    return p ? userns_map_rw(p, 0, off, buf, n, write) : -ESRCH;
+}
+
+static long pid_gid_map(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    return p ? userns_map_rw(p, 1, off, buf, n, write) : -ESRCH;
+}
+
+static long pid_setgroups(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    return p ? userns_map_rw(p, 2, off, buf, n, write) : -ESRCH;
+}
+
 static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     if (write)
@@ -1465,6 +1486,16 @@ static void add_entries(struct proc *p)
         if (i == OOM_ADJ_FILE) {
             if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
                 ip->rw = pid_oom_adj;
+                ip->arg = p->pid;
+            }
+            continue;
+        }
+        if (i >= UID_MAP_FILE) {
+            static long (*const maps[])(struct inode *, uint64_t, void *, uint64_t, int) = {
+                pid_uid_map, pid_gid_map, pid_setgroups,
+            };
+            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+                ip->rw = maps[i - UID_MAP_FILE];
                 ip->arg = p->pid;
             }
             continue;

@@ -8,6 +8,12 @@
    POSIX message queues), mount namespaces (a copy of the mounts, each
    then on its own) and pid namespaces (below) are made by clone and
    unshare with CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWNS and CLONE_NEWPID.
+   User namespaces (CLONE_NEWUSER: systemd's PrivateUsers=) are made by
+   the privileged only, as every kind here, and map ids as they are: a
+   map may be written once, and only "N N count" lines (the same id
+   inside and out); another mapping is refused (EPERM). An id outside the
+   map is not yet shown as the overflow id. Capabilities are the
+   process's, as they were: none are gained.
    Network namespaces (CLONE_NEWNET) start with a loopback, down, and
    nothing else (net/net.c: a packet's namespace is the work's, net_ctx):
    systemd's PrivateNetwork=. The other kinds have only their first
@@ -136,6 +142,83 @@ static void drop(struct ns *ns)
         ns_free(ns);
 }
 
+/* /proc/<pid>/uid_map, gid_map (which 0, 1) and setgroups (2) */
+long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct ns *ns = ns_of(p, NS_USER);
+    int first_ns = ns == &first[NS_USER];
+    char t[100];
+    if (!write) {
+        long len;
+        if (which == 2)
+            len = ksnprintf(t, sizeof t, "%s\n", ns->user.deny_groups ? "deny" : "allow");
+        else if (first_ns)
+            len = ksnprintf(t, sizeof t, "%10u %10u %10u\n", 0, 0, 0xFFFFFFFFu);
+        else
+            len = ksnprintf(t, sizeof t, "%s", ns->user.map[which]);
+        if (off >= (uint64_t)len)
+            return 0;
+        if (n > (uint64_t)len - off)
+            n = (uint64_t)len - off;
+        memcpy(buf, t + off, n);
+        return (long)n;
+    }
+    if (off != 0 || first_ns)
+        return -EPERM;                  /* (the first namespace's are fixed) */
+    if (!capable(CAP_SETUID) || !capable(CAP_SETGID))
+        return -EPERM;
+    if (which == 2) {
+        if (n >= 4 && memcmp(buf, "deny", 4) == 0)
+            ns->user.deny_groups = 1;
+        else if (n >= 5 && memcmp(buf, "allow", 5) == 0) {
+            if (ns->user.deny_groups)
+                return -EPERM;          /* (no way back, as Linux) */
+        } else
+            return -EINVAL;
+        return (long)n;
+    }
+    if (ns->user.map[which][0])
+        return -EPERM;                  /* written once */
+    if (n == 0 || n >= sizeof ns->user.map[which])
+        return -EINVAL;
+    /* lines "inside outside count": only inside == outside */
+    char out[96];
+    size_t o = 0;
+    const char *s = buf;
+    uint64_t i = 0;
+    int lines = 0;
+    while (i < n) {
+        uint32_t v[3];
+        for (int k = 0; k < 3; k++) {
+            while (i < n && (s[i] == ' ' || s[i] == '\t'))
+                i++;
+            if (i >= n || s[i] < '0' || s[i] > '9')
+                return -EINVAL;
+            uint64_t x = 0;
+            while (i < n && s[i] >= '0' && s[i] <= '9' && x <= 0xFFFFFFFFu)
+                x = x * 10 + (uint64_t)(s[i++] - '0');
+            if (x > 0xFFFFFFFFu)
+                return -EINVAL;
+            v[k] = (uint32_t)x;
+        }
+        while (i < n && (s[i] == ' ' || s[i] == '\t'))
+            i++;
+        if (i < n && s[i] != '\n')
+            return -EINVAL;
+        i++;
+        if (!v[2] || ++lines > 5)
+            return -EINVAL;
+        if (v[0] != v[1])
+            return -EPERM;              /* (ids are not translated: the same only) */
+        int w = ksnprintf(out + o, sizeof out - o, "%10u %10u %10u\n", v[0], v[1], v[2]);
+        if (w < 0 || (size_t)w >= sizeof out - o)
+            return -EINVAL;
+        o += (size_t)w;
+    }
+    memcpy(ns->user.map[which], out, o + 1);
+    return (long)n;
+}
+
 struct ns *net_first(void)
 {
     first_setup();
@@ -209,7 +292,7 @@ static struct ns *copy(struct proc *p, int kind)
 static int check(uint64_t flags)
 {
     uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag |
-                              kinds[NS_PID].flag | kinds[NS_NET].flag;
+                              kinds[NS_PID].flag | kinds[NS_NET].flag | kinds[NS_USER].flag;
     for (int k = 0; k < NS_KINDS; k++)
         asked |= flags & kinds[k].flag;
     if (!asked)

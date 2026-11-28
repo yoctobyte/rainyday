@@ -28,6 +28,10 @@ struct ns {
         } ipc;
         struct { struct mount *root; } mnt;     /* its bottom mount (fs/mount.c) */
         struct {
+            char map[2][96];            /* uid_map, gid_map as written ("" : not yet) */
+            int deny_groups;            /* setgroups: "deny" */
+        } user;
+        struct {
             int lo_up, lo_addr;         /* its loopback (the first's: netif's, net/net.c) */
             int holds;                  /* sockets and packets in it (net_hold) */
         } net;
@@ -51,6 +55,8 @@ void mqueue_root_free(struct inode *root);
 void mqueue_count_gone(int *count);    /* an IPC namespace's count is gone */
 struct ns *ns_of(struct proc *p, int kind);         /* (the first one when p has none of its own) */
 /* network namespaces: a new one has a loopback (down) and nothing else */
+long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t n, int write);
+                                                    /* /proc/<pid>/{uid,gid}_map (0, 1), setgroups (2) */
 struct ns *net_first(void);                         /* the first network namespace */
 void net_hold(struct ns *net);                      /* a socket or a queued packet in it */
 void net_put(struct ns *net);
