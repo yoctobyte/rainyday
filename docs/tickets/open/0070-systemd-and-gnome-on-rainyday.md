@@ -153,3 +153,6 @@ Open:
 - gnome-shell-calendar-server: libecal is missing (a package).
 - "pthread_setname error: Permission denied" was in one run and not seen since.
 - Next: virtio-gpu, then ford's radeon.
+2026-11-28: The same user session runs on virtio-gpu (GPU=virtio, drmhost-virtio):
+gdm, autologin and gnome-shell's overview, with no unit failed. Rendering is
+mesa's software path. Left for this ticket: ford's radeon, which waits for ford.
