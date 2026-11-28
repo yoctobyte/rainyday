@@ -4661,6 +4661,64 @@ const char *trace_name;
 
 static long dispatch(struct trapframe *tf);
 
+/* the bytes a write asked to write (a short write is a full buffer, as
+   EAGAIN: an edge-triggered program waits for EPOLLOUT next); 0: unknown */
+static uint64_t write_asked(uint64_t nr, uint64_t a1, uint64_t a2)
+{
+    uint64_t iov = a1, cnt = a2;
+    if (nr == __NR_write || nr == __NR_sendto)
+        return a2;
+    if (UWORD != 8)
+        return 0;                       /* (the layouts below are the 64-bit ABI's) */
+    if (nr == __NR_sendmsg) {
+        uint64_t m[4];                  /* name, namelen, iov, iovlen */
+        if (copy_from_user(m, a1, sizeof m))
+            return 0;
+        iov = m[2], cnt = m[3];
+    } else if (nr != __NR_writev) {
+        return 0;
+    }
+    if (cnt > 64)
+        return 0;
+    uint64_t sum = 0;
+    for (uint64_t i = 0; i < cnt; i++) {
+        uint64_t v[2];
+        if (copy_from_user(v, iov + i * 16, sizeof v))
+            return 0;
+        sum += v[1];
+    }
+    return sum;
+}
+
+/* a read or write said EAGAIN: counted on its file, for edge-triggered
+   epoll (fs/event.c: the program took all there was, or filled it up) */
+static void note_eagain(uint64_t nr, uint64_t fd)
+{
+    int rd = nr == __NR_read || nr == __NR_readv || nr == __NR_recvfrom || nr == __NR_recvmsg ||
+             nr == __NR_accept4
+#ifdef __NR_accept
+             || nr == __NR_accept
+#endif
+#ifdef __NR_recvmmsg
+             || nr == __NR_recvmmsg
+#endif
+             ;
+    int wr = nr == __NR_write || nr == __NR_writev || nr == __NR_sendto || nr == __NR_sendmsg
+#ifdef __NR_sendmmsg
+             || nr == __NR_sendmmsg
+#endif
+             ;
+    if (!rd && !wr)
+        return;
+    struct file *f = fd_peek((int)fd);
+    if (!f)
+        return;
+    if (rd)
+        f->rblocked++;
+    else
+        f->wblocked++;
+}
+
 /* trace=NAME (or all): a failed call on the console; trace=+NAME every call */
 static void trace_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, long r)
 {
@@ -4769,6 +4827,9 @@ long syscall_dispatch(struct trapframe *tf)
         r = skip ? (long)tf_ret(tf) : dispatch(tf);
         fd_release_held(me);
         kstack_check(me);
+        if (r == -EAGAIN || (r >= 0 && (nr == __NR_write || nr == __NR_writev || nr == __NR_sendto ||
+                                        nr == __NR_sendmsg) && (uint64_t)r < write_asked(nr, a1, a2)))
+            note_eagain(nr, a0);
         if (trace_name)
             trace_call(nr, a0, a1, a2, a3, r);
         tf_set_ret(tf, (uint64_t)r);
@@ -4783,6 +4844,9 @@ long syscall_dispatch(struct trapframe *tf)
     r = dispatch(tf);
     fd_release_held(me);
     kstack_check(me);
+    if (r == -EAGAIN || (r >= 0 && (nr == __NR_write || nr == __NR_writev || nr == __NR_sendto ||
+                                    nr == __NR_sendmsg) && (uint64_t)r < write_asked(nr, a1, a2)))
+        note_eagain(nr, a0);
     if (trace_name)
         trace_call(nr, a0, a1, a2, a3, r);
     return r;

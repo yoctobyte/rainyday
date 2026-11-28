@@ -192,6 +192,8 @@ struct file {
     uint8_t ll_notrunc;         /* opened where Landlock denies truncate: ftruncate is EACCES */
     int watched;                /* epoll entries that name it (they go with its last close) */
     uint64_t seen;              /* inode->changes: the count it has told of */
+    uint32_t rblocked, wblocked;    /* reads and writes it said EAGAIN to: where an
+                                       edge-triggered epoll may tell again (fs/event.c) */
 };
 
 /* device numbers */

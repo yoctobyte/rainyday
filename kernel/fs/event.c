@@ -91,6 +91,7 @@ struct epitem {
     uint32_t told;              /* EPOLLET on a /proc file whose changes are told: what was
                                    reported and has not dropped since (a rise is news), */
     uint64_t gen;               /* and the file's count of changes when it was (a change is) */
+    uint32_t rseen, wseen;      /* EPOLLET on other files: the file's EAGAINs when told */
     struct epitem *next;
 };
 
@@ -581,6 +582,8 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         it->events = ev->events;
         it->data = ev->data;
         it->gen = f->seen;              /* (a changing /proc file: what its open has told) */
+        it->rseen = f->rblocked;
+        it->wseen = f->wblocked;
         *pp = it;
         f->watched++;
         if (!ep->linked) {
@@ -596,6 +599,8 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         it->events = ev->events;
         it->data = ev->data;
         it->disabled = 0;
+        if (!(it->file->kind == FILE_INODE && it->file->inode && it->file->inode->changes))
+            it->told = 0;               /* (looked at afresh, as Linux's: what is ready is told) */
         wakeup(&poll_chan);
         return 0;
     case EPOLL_CTL_DEL:
@@ -717,6 +722,25 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
         } else if (ci && out && r) {
             it->gen = now;              /* level: a change is told once too (Linux:
                                            until the file is read again) */
+        } else if (!ci && (it->events & EPOLLET)) {
+            /* edge-triggered: a bit is news when it rose since it was told,
+               or when the program has met EAGAIN that way since (it took
+               all there was, as an EPOLLET program does: what comes after
+               is the next edge). Level-like before, a socket's EPOLLOUT was
+               news on every wait: dbus-broker spun. */
+            struct file *f = it->file;
+            if (f->rblocked != it->rseen)
+                it->told &= ~(uint32_t)(EPOLLIN | 0x40 | 0x002 | EPOLLRDHUP | EPOLLHUP | EPOLLERR);
+            if (f->wblocked != it->wseen)
+                it->told &= ~(uint32_t)(EPOLLOUT | 0x100 | 0x200 | EPOLLERR);
+            it->told &= r;
+            if (!(r & ~it->told))
+                r = 0;                  /* nothing new */
+            else if (out) {
+                it->told = r;
+                it->rseen = f->rblocked;
+                it->wseen = f->wblocked;
+            }
         }
         if (!r)
             continue;
