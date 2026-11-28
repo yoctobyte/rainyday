@@ -142,3 +142,14 @@ Open:
 - gdm: "no primary GPU" (boot_vga). Non-fatal.
 - Logging in to a user session (a test user), then virtio-gpu, then ford's radeon.
 - Sockets used from another network namespace than their own take the caller's.
+
+2026-11-28: **A GNOME user session runs.** gdm logs in a test user automatically
+(AutomaticLogin=tester in the image's /etc/gdm/custom.conf), and gnome-shell
+shows its overview: dock, search, workspaces. User namespaces now exist, so
+upower runs: the privileged make them, and uid_map/gid_map take the same ids
+inside, once. /proc/<pid>/comm is writable by the process's own threads.
+Open:
+- RTKit is not installed (pipewire asks for it).
+- gnome-shell-calendar-server: libecal is missing (a package).
+- "pthread_setname error: Permission denied" was in one run and not seen since.
+- Next: virtio-gpu, then ford's radeon.
