@@ -1376,3 +1376,34 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     len = 4;
     return put_user(len, lenp);
 }
+
+/* FIONREAD (SIOCINQ) and TIOCOUTQ (SIOCOUTQ) on a socket: what waits to
+   be read (a datagram socket: the next datagram's length) and what was
+   sent and is not yet taken (dbus-broker asks before each write) */
+long sock_ioctl(struct socket *s, uint64_t req, unsigned long arg)
+{
+    int out = req == 0x5411;
+    if (req != 0x541B && !out)
+        return -ENOTTY;
+    if (s->listening)
+        return -EINVAL;                 /* (as Linux) */
+    long n = 0;
+    if (s->domain == AF_UNIX && s->type == SOCK_STREAM) {
+        struct socket *from = out ? s->peer : s;
+        n = from && from->ring ? (long)(from->rtail - from->rhead) : 0;
+    } else if (s->domain == AF_INET && s->type == SOCK_STREAM) {
+        n = tcp_queued(s, out);
+    } else if (!out) {
+        if (s->domain == AF_UNIX && s->type == SOCK_SEQPACKET)
+            for (struct dgram *d = s->rq_head; d; d = d->next)
+                n += d->len;            /* (all of them, as Linux's unix_inq_len) */
+        else
+            n = s->rq_head ? s->rq_head->len : 0;
+    } else if (s->domain == AF_UNIX && s->peer) {
+        for (struct dgram *d = s->peer->rq_head; d; d = d->next)
+            if (d->from == s)
+                n += d->len;            /* (ours, still queued at the peer) */
+    }
+    int32_t v = (int32_t)n;
+    return put_user(v, arg);
+}

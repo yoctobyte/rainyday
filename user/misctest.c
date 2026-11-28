@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -298,6 +299,15 @@ int main(int argc, char **argv)
         fl.l_type = F_UNLCK;
         check("socket fcntl unlock", fcntl(sp[0], F_SETLK, &fl) == 0);
         check("socket flock", flock(sp[1], LOCK_EX | LOCK_NB) == 0 && flock(sp[1], LOCK_UN) == 0);
+        close(sp[0]);
+        close(sp[1]);
+        /* what waits to be read, and what is sent and not yet read (dbus-broker) */
+        int in = -1, out = -1;
+        check("stream pair", socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0 && write(sp[0], "hello", 5) == 5);
+        check("FIONREAD, TIOCOUTQ", ioctl(sp[1], FIONREAD, &in) == 0 && ioctl(sp[0], TIOCOUTQ, &out) == 0 &&
+                                    in == 5 && out == 5);
+        char b5[5];
+        check("read", read(sp[1], b5, 5) == 5 && ioctl(sp[0], TIOCOUTQ, &out) == 0 && out == 0);
         close(sp[0]);
         close(sp[1]);
     }

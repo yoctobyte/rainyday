@@ -1422,6 +1422,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return loop_ctl_ioctl(req, arg);
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
         return net_ioctl(req, arg);     /* the interface and route ioctls */
+    if (f->kind == FILE_SOCKET)
+        return sock_ioctl(f->sock, req, arg);
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
         return -ENOTTY;
     if (req == TIOCSCTTY && (f->flags & O_ACCMODE) == O_WRONLY && !capable(CAP_SYS_ADMIN))

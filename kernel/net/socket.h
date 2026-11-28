@@ -169,6 +169,8 @@ void unix_shutdown(struct socket *s, int how);
 /* netlink (netlink.c) */
 long nl_send(struct socket *s, const char *buf, uint64_t n);
 long net_ioctl(uint64_t req, unsigned long arg);
+long sock_ioctl(struct socket *s, uint64_t req, unsigned long arg);   /* FIONREAD, TIOCOUTQ */
+long tcp_queued(struct socket *s, int out);
 long net_proc_dev(char *buf, size_t n);
 long net_proc_route(char *buf, size_t n);
 long net_proc_sockets(char *buf, size_t n, int proto);  /* /proc/net/tcp, udp */

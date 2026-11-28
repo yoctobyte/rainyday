@@ -1075,3 +1075,12 @@ int tcp_poll(struct socket *s)
         ev |= POLLOUT;
     return ev;
 }
+
+/* SIOCINQ: received, not read; SIOCOUTQ: sent, not yet acknowledged, and unsent */
+long tcp_queued(struct socket *s, int out)
+{
+    struct tcb *t = s->tcb;
+    if (!t)
+        return 0;
+    return out ? (long)t->slen : (long)t->rlen;
+}
