@@ -80,3 +80,6 @@ marked the change as told, so the inner epoll_wait never saw it. epoll now
 counts changes per entry for these files. user/mntwatchtest checks that the
 change is seen no later than the mount helper's exit (in units' quick list).
 Two systemdtest boots, no FAILED lines.
+2026-11-28: "starting" in the report is right: the only pending job is sdreport's
+own (a oneshot after multi-user.target), as on Linux. The report now lists the
+other pending jobs ("sd: job:"); there are none.

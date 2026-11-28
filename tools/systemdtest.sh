@@ -36,7 +36,7 @@ After=multi-user.target
 Type=oneshot
 StandardOutput=tty
 TTYPath=/dev/console
-ExecStart=/bin/sh -c 'echo "sd: running: $(systemctl is-system-running)"; systemctl --no-pager --failed --plain --no-legend | sed "s/^/sd: failed: /"; echo SD-DONE'
+ExecStart=/bin/sh -c 'echo "sd: running: $(systemctl is-system-running)"; systemctl --no-pager --failed --plain --no-legend | sed "s/^/sd: failed: /"; systemctl --no-pager list-jobs --plain --no-legend | grep -v sdreport | sed "s/^/sd: job: /"; echo SD-DONE'
 ExecStartPost=/usr/bin/systemctl poweroff --no-block
 [Install]
 WantedBy=multi-user.target
