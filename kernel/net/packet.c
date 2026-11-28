@@ -28,6 +28,7 @@
 #include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#include "../ns.h"
 
 #define ETH_P_ALL 0x0003
 
@@ -227,8 +228,8 @@ void packet_rx(struct netdev *d, const uint8_t *frame, size_t len, int outgoing)
                   memcmp(frame, d->mac, 6) == 0 ? PACKET_HOST : PACKET_OTHERHOST;
     struct bpf_ctx c = { type, (uint8_t)pkttype, d->index };
     for (struct socket *s = sock_first(); s; s = s->next) {
-        if (s->domain != AF_PACKET || !s->proto)
-            continue;
+        if (s->domain != AF_PACKET || !s->proto || s->net != net_first())
+            continue;                   /* (the devices are the first namespace's) */
         if (s->proto != ETH_P_ALL && (s->proto != type || outgoing))
             continue;
         if (s->ifindex && s->ifindex != d->index)
@@ -313,7 +314,7 @@ void raw_ip_rx(const uint8_t *pkt, size_t len, uint8_t proto, uint32_t src, uint
     struct netdev *d = net_addr_dev(dst);
     struct bpf_ctx c = { ETH_P_IP, PACKET_HOST, d ? d->index : IFINDEX_LO };
     for (struct socket *s = sock_first(); s; s = s->next) {
-        if (s->domain != AF_INET || s->type != SOCK_RAW || s->proto != proto)
+        if (s->domain != AF_INET || s->type != SOCK_RAW || s->proto != proto || s->net != net_now())
             continue;
         if (s->lip && s->lip != dst)
             continue;

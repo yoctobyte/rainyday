@@ -16,6 +16,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../uaccess.h"
+#include "../net/socket.h"
 
 #define F_RDLCK 0
 #define F_WRLCK 1
@@ -35,6 +36,42 @@ struct lock {
 
 static struct lock *locks;
 static int lock_chan;                   /* waiters for a lock to go */
+
+/* what a descriptor's locks are on: its inode, or a socket's own (Linux's
+   sockets have an inode; systemd locks its namespace storage socket),
+   made on its first lock (make) and gone with the socket */
+static struct inode *lock_ip(struct file *f, int make)
+{
+    if (f->inode)
+        return f->inode;
+    if (f->kind != FILE_SOCKET || !f->sock)
+        return 0;
+    struct socket *so = f->sock;
+    if (!so->lock_ip && make) {
+        so->lock_ip = kzalloc(sizeof *so->lock_ip);
+        if (so->lock_ip) {
+            so->lock_ip->ino = so->id;
+            so->lock_ip->mode = 0140777;            /* S_IFSOCK */
+        }
+    }
+    return so->lock_ip;
+}
+
+/* a socket goes: its locks (none should be left: its last close took them) */
+void lock_socket_gone(struct inode *ip)
+{
+    for (struct lock **pp = &locks; *pp;) {
+        struct lock *l = *pp;
+        if (l->ip == ip) {
+            *pp = l->next;
+            kfree(l);
+        } else {
+            pp = &l->next;
+        }
+    }
+    kfree(ip);
+    wakeup(&lock_chan);
+}
 
 static int same_owner(const struct lock *l, int family, uint64_t owner)
 {
@@ -131,8 +168,9 @@ struct flock_k {
 /* fcntl F_GETLK/F_SETLK/F_SETLKW and the F_OFD_ forms */
 long lock_fcntl(struct file *f, int cmd, unsigned long arg)
 {
-    if (!f->inode)
-        return -EBADF;
+    struct inode *ip = lock_ip(f, 1);
+    if (!ip)
+        return f->kind == FILE_SOCKET ? -ENOMEM : -EBADF;
     struct flock_k fl0, *fl = &fl0;     /* (copied in once; F_GETLK's answer copied out) */
     if (copy_from_user(&fl0, arg, sizeof fl0))
         return -EFAULT;
@@ -145,7 +183,7 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
     switch (fl->whence) {
     case 0: base = 0; break;
     case 1: base = (int64_t)f->off; break;
-    case 2: base = (int64_t)f->inode->size; break;
+    case 2: base = (int64_t)ip->size; break;
     default: return -EINVAL;
     }
     int64_t s = base + fl->start, e;
@@ -164,7 +202,7 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
     if (type != F_RDLCK && type != F_WRLCK && type != F_UNLCK)
         return -EINVAL;
     if (cmd == 5 || cmd == 36) {        /* F_GETLK, F_OFD_GETLK */
-        struct lock *l = type == F_UNLCK ? 0 : conflict(f->inode, family, owner, type, start, end);
+        struct lock *l = type == F_UNLCK ? 0 : conflict(ip, family, owner, type, start, end);
         if (!l) {
             fl->type = F_UNLCK;
         } else {
@@ -180,14 +218,15 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg)
     int acc = f->flags & 3;
     if ((type == F_RDLCK && acc == 1) || (type == F_WRLCK && acc == 0))
         return -EBADF;
-    return set_lock(f->inode, family, owner, type, start, end, cmd == 7 || cmd == 38);
+    return set_lock(ip, family, owner, type, start, end, cmd == 7 || cmd == 38);
 }
 
 /* flock(fd, op): LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8 */
 long lock_flock(struct file *f, int op)
 {
-    if (!f->inode)
-        return -EBADF;
+    struct inode *ip = lock_ip(f, 1);
+    if (!ip)
+        return f->kind == FILE_SOCKET ? -ENOMEM : -EBADF;
     int how = op & ~4, type;
     if (how == 1)
         type = F_RDLCK;
@@ -199,15 +238,16 @@ long lock_flock(struct file *f, int op)
         return -EINVAL;
     /* changing a lock's kind is not atomic on Linux either: drop, then take */
     if (type != F_UNLCK)
-        carve(f->inode, FLOCK, (uint64_t)(unsigned long)f, 0, INT64_MAX);
-    return set_lock(f->inode, FLOCK, (uint64_t)(unsigned long)f, type, 0, INT64_MAX, !(op & 4));
+        carve(ip, FLOCK, (uint64_t)(unsigned long)f, 0, INT64_MAX);
+    return set_lock(ip, FLOCK, (uint64_t)(unsigned long)f, type, 0, INT64_MAX, !(op & 4));
 }
 
 /* a process closed a descriptor for ip: its POSIX locks on ip go */
 void lock_close_fd(struct file *f)
 {
-    if (f->inode && current && locks) {
-        carve(f->inode, POSIX, (uint64_t)current->tgid, 0, UINT64_MAX);
+    struct inode *ip = lock_ip(f, 0);
+    if (ip && current && locks) {
+        carve(ip, POSIX, (uint64_t)current->tgid, 0, UINT64_MAX);
         wakeup(&lock_chan);
     }
 }
@@ -215,9 +255,10 @@ void lock_close_fd(struct file *f)
 /* an open file's last close: its OFD and flock locks go */
 void lock_close_file(struct file *f)
 {
-    if (f->inode && locks) {
-        carve(f->inode, OFD, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
-        carve(f->inode, FLOCK, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
+    struct inode *ip = lock_ip(f, 0);
+    if (ip && locks) {
+        carve(ip, OFD, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
+        carve(ip, FLOCK, (uint64_t)(unsigned long)f, 0, UINT64_MAX);
         wakeup(&lock_chan);
     }
 }

@@ -4662,6 +4662,22 @@ static long dispatch(struct trapframe *tf);
 /* trace=NAME (or all): a failed call on the console; trace=+NAME every call */
 static void trace_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, long r)
 {
+    if ((nr == __NR_write || nr == __NR_writev) && a0 == 2 && *trace_name == '+' && current &&
+        strncmp(trace_name + 1, current->name, 15) == 0) {
+        /* trace=+NAME: what it says on stderr (an assertion before abort) */
+        uint64_t iov[2] = { a1, a2 };
+        char text[161];
+        if (nr == __NR_writev && copy_from_user(iov, a1, sizeof iov))
+            iov[1] = 0;
+        uint64_t k = iov[1] < 160 ? iov[1] : 160;
+        if (k && copy_from_user(text, iov[0], k) == 0) {
+            for (uint64_t i = 0; i < k; i++)
+                if (text[i] < ' ' || text[i] > '~')
+                    text[i] = '.';
+            text[k] = 0;
+            kprintf("trace: %d %s: stderr \"%s\"\n", current->pid, current->name, text);
+        }
+    }
     if (nr == __NR_sendmsg && *trace_name == '+' && current &&
         strncmp(trace_name + 1, current->name, 15) == 0) {
         /* trace=+NAME: what a sendmsg sends (its first piece: sd_notify's

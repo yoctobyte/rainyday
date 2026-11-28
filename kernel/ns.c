@@ -8,10 +8,12 @@
    POSIX message queues), mount namespaces (a copy of the mounts, each
    then on its own) and pid namespaces (below) are made by clone and
    unshare with CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWNS and CLONE_NEWPID.
-   The other kinds have only their first namespace so
-   far: they have files and can be named, and joining that one again does
-   nothing; making a new one is refused (EINVAL), as by a kernel built
-   without them. */
+   Network namespaces (CLONE_NEWNET) start with a loopback, down, and
+   nothing else (net/net.c: a packet's namespace is the work's, net_ctx):
+   systemd's PrivateNetwork=. The other kinds have only their first
+   namespace so far: they have files and can be named, and joining that
+   one again does nothing; making a new one is refused (EINVAL), as by a
+   kernel built without them. */
 #include <stdint.h>
 #include "ns.h"
 #include "proc.h"
@@ -71,7 +73,7 @@ static void ns_free(struct ns *ns)
 static void ns_gone(struct inode *ip)
 {
     struct ns *ns = ip->priv;
-    if (ns->refs == 0 && ns != &first[ns->kind])
+    if (ns->refs == 0 && ns != &first[ns->kind] && !(ns->kind == NS_NET && ns->net.holds))
         ns_free(ns);
 }
 
@@ -130,8 +132,29 @@ static void drop(struct ns *ns)
 {
     if (!ns || ns == &first[ns->kind])
         return;
-    if (--ns->refs == 0 && ns->inode.opens == 0)
+    if (--ns->refs == 0 && ns->inode.opens == 0 && !(ns->kind == NS_NET && ns->net.holds))
         ns_free(ns);
+}
+
+struct ns *net_first(void)
+{
+    first_setup();
+    return &first[NS_NET];
+}
+
+/* a network namespace lives while a socket of it or a packet in it does */
+void net_hold(struct ns *net)
+{
+    if (net && net != &first[NS_NET])
+        net->net.holds++;
+}
+
+void net_put(struct ns *net)
+{
+    if (!net || net == &first[NS_NET])
+        return;
+    if (--net->net.holds == 0 && net->refs == 0 && net->inode.opens == 0)
+        ns_free(net);
 }
 
 /* p goes into ns (leaving one: from an IPC namespace, its SEM_UNDO
@@ -186,7 +209,7 @@ static struct ns *copy(struct proc *p, int kind)
 static int check(uint64_t flags)
 {
     uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag |
-                              kinds[NS_PID].flag;
+                              kinds[NS_PID].flag | kinds[NS_NET].flag;
     for (int k = 0; k < NS_KINDS; k++)
         asked |= flags & kinds[k].flag;
     if (!asked)

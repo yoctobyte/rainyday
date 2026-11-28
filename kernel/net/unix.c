@@ -13,6 +13,8 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 #include "../cred.h"
+#include "../ns.h"
+#include "net.h"
 
 #define URING     65536
 #define UQ_MAX    64
@@ -70,6 +72,8 @@ struct socket *unix_new(int type)
     s->id = anon_ino_next();
     s->domain = AF_UNIX;
     s->type = type;
+    s->net = net_now();
+    net_hold(s->net);
     if (type == SOCK_STREAM) {
         s->ring = kmalloc(URING);
         if (!s->ring) {
@@ -358,6 +362,7 @@ static void unix_release(struct socket *s)
     if (s->uinode)
         inode_drop(s->uinode);
     kfree(s->ring);
+    net_put(s->net);
     kfree(s);
 }
 
@@ -416,7 +421,8 @@ static struct socket *find_name(const char *name, uint32_t nlen, int *err)
     *err = -ECONNREFUSED;
     if (name[0] == 0) {
         for (struct socket *o = unix_socks; o; o = o->unext)
-            if (o->unamelen == nlen && memcmp(o->uname, name, nlen) == 0)
+            if (o->unamelen == nlen && memcmp(o->uname, name, nlen) == 0 &&
+                o->net == net_now())    /* (abstract names are the namespace's) */
                 return o;
         return 0;
     }
@@ -789,8 +795,30 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
         if (!c)
             return -ENOMEM;
         memcpy(c, d->data, k);
+        /* the descriptors too, copies (as Linux: systemd's executor peeks
+           its namespace's descriptor out of a storage socket) */
+        struct urights *dr = d->rights, *copy = 0;
+        if (rp && dr && dr->n) {
+            copy = kmalloc(sizeof *copy + (size_t)dr->n * sizeof copy->f[0]);
+            if (!copy) {
+                kfree(c);
+                return -ENOMEM;
+            }
+            copy->next = 0;
+            copy->at = 0;
+            copy->n = dr->n;
+            copy->charged = 0;
+            copy->uid = dr->uid;
+            for (int i = 0; i < dr->n; i++) {
+                copy->f[i] = dr->f[i];
+                if (copy->f[i])
+                    copy->f[i]->refs++;
+            }
+        }
         memcpy(buf, c, k);
         kfree(c);
+        if (rp)
+            *rp = copy;
         return (long)k;
     }
     s->rq_head = d->next;

@@ -28,6 +28,10 @@ struct ns {
         } ipc;
         struct { struct mount *root; } mnt;     /* its bottom mount (fs/mount.c) */
         struct {
+            int lo_up, lo_addr;         /* its loopback (the first's: netif's, net/net.c) */
+            int holds;                  /* sockets and packets in it (net_hold) */
+        } net;
+        struct {
             int level;                  /* 0: the first; a child's is its parent's + 1 */
             struct ns *parent;
             int next;                   /* the number its next process gets */
@@ -46,6 +50,10 @@ struct inode *mqueue_new_root(void);
 void mqueue_root_free(struct inode *root);
 void mqueue_count_gone(int *count);    /* an IPC namespace's count is gone */
 struct ns *ns_of(struct proc *p, int kind);         /* (the first one when p has none of its own) */
+/* network namespaces: a new one has a loopback (down) and nothing else */
+struct ns *net_first(void);                         /* the first network namespace */
+void net_hold(struct ns *net);                      /* a socket or a queued packet in it */
+void net_put(struct ns *net);
 struct ns *ns_of_inode(struct inode *ip);           /* a namespace file's, or 0 */
 const char *ns_kind_name(int kind);
 uint64_t ns_flag(int kind);                         /* its CLONE_NEW* */

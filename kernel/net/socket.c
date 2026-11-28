@@ -33,6 +33,8 @@ struct socket *sock_new(int type, int proto)
     s->domain = AF_INET;
     s->type = type;
     s->proto = proto;
+    s->net = net_now();
+    net_hold(s->net);
     s->next = sockets;
     sockets = s;
     return s;
@@ -40,6 +42,10 @@ struct socket *sock_new(int type, int proto)
 
 void sock_close(struct socket *s)
 {
+    if (s->lock_ip) {
+        lock_socket_gone(s->lock_ip);
+        s->lock_ip = 0;
+    }
     if (s->domain == AF_UNIX) {
         unix_close(s);
         return;
@@ -57,6 +63,7 @@ void sock_close(struct socket *s)
             *pp = s->next;
             break;
         }
+    net_put(s->net);
     kfree(s);
 }
 
@@ -95,7 +102,8 @@ void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint3
     if (len > 0xFFFF)
         return;
     for (struct socket *o = sockets; o; o = o->next)
-        if (o->domain == AF_NETLINK && o->proto == proto && (o->nl_groups & groups)) {
+        if (o->domain == AF_NETLINK && o->proto == proto && (o->nl_groups & groups) &&
+            (proto != NETLINK_ROUTE || o->net == net_now())) {     /* (uevents: everyone's) */
             meta.nl_groups = o->nl_groups & groups & -(o->nl_groups & groups);   /* (the lowest it matched) */
             dgram_deliver(o, &meta, buf, len);
         }
@@ -147,7 +155,7 @@ void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     int best_score = -1;
     for (struct socket *s = sockets; s; s = s->next) {
         if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->proto != IPPROTO_UDP ||
-            s->lport != dport)
+            s->lport != dport || s->net != net_now())
             continue;
         if (s->lip && s->lip != dst)
             continue;
@@ -192,7 +200,7 @@ void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len)
     uint16_t id = (uint16_t)(msg[4] << 8 | msg[5]);
     for (struct socket *s = sockets; s; s = s->next) {
         if (s->domain != AF_INET || s->proto != IPPROTO_ICMP || s->type != SOCK_DGRAM ||
-            s->lport != id)
+            s->lport != id || s->net != net_now())
             continue;
         udp_deliver(s, src, 0, msg, len);
     }
@@ -586,6 +594,7 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
     if (port) {
         for (struct socket *o = sockets; o; o = o->next)
             if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port &&
+                o->net == s->net &&
                 (!o->lip || !ip || o->lip == ip) && (s->type != SOCK_STREAM || o->listening))
                 return -EADDRINUSE;
     } else {
@@ -1316,6 +1325,17 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     }
     if (level == SOL_SOCKET && opt == SO_PEERSEC)
         return -ENOPROTOOPT;            /* (no security module: Linux's answer) */
+    if (level == SOL_SOCKET && opt == 57) {     /* SO_COOKIE: the socket's own u64, never 0 */
+        if (len < 8)
+            return -EINVAL;
+        if (!s->id)
+            s->id = anon_ino_next();
+        uint64_t c = s->id;
+        if (copy_to_user(val, &c, 8))
+            return -EFAULT;
+        len = 8;
+        return put_user(len, lenp);
+    }
     if (level == 270 && opt == 9 && s->domain == AF_NETLINK) {
         /* SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS: the groups' bitmap (32
            here), as much as fits; the length it needs. sd-netlink asks

@@ -7,8 +7,42 @@
 #include "../errno.h"
 #include "../random.h"
 #include "../lib/string.h"
+#include "../ns.h"
 
 struct netif netif;
+
+/* ---- network namespaces ----
+   A packet carries no namespace: the work at hand does. net_ctx is the
+   namespace of the packet being received (a device's: the first; the
+   loopback's: the one it was sent in) or of the socket sending; with
+   none set, the calling process's. The first namespace has the devices;
+   another has only its loopback: nothing goes out of it, nothing from
+   outside comes in, and its sockets, ports and abstract names are its
+   own. */
+struct ns *net_ctx;
+
+struct ns *net_now(void)
+{
+    if (net_ctx)
+        return net_ctx;
+    return current ? ns_of(current, NS_NET) : net_first();
+}
+
+int net_in_first(void)
+{
+    return net_now() == net_first();
+}
+
+/* the loopback's state, the namespace's at hand */
+int *lo_up_of(struct ns *n)
+{
+    return n == net_first() ? &netif.lo_up : &n->net.lo_up;
+}
+
+int *lo_addr_of(struct ns *n)
+{
+    return n == net_first() ? &netif.lo_addr : &n->net.lo_addr;
+}
 struct netdev netdevs[NETDEV_MAX];
 
 static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
@@ -142,13 +176,15 @@ struct netdev *net_addr_dev(uint32_t ip)
 
 int net_is_ours(uint32_t ip)
 {
-    return ((ip >> 24) == 127 && netif.lo_addr) || net_addr_dev(ip);
+    return ((ip >> 24) == 127 && *lo_addr_of(net_now())) || (net_in_first() && net_addr_dev(ip));
 }
 
 uint32_t net_src_for(uint32_t dst)
 {
     if ((dst >> 24) == 127)
         return IP4(127, 0, 0, 1);
+    if (!net_in_first())
+        return 0;                       /* (its loopback alone: no way out) */
     if (net_addr_dev(dst))
         return dst;
     uint32_t hop;
@@ -159,6 +195,8 @@ uint32_t net_src_for(uint32_t dst)
 /* a packet to dst stays here: 127/8, or an up interface's address */
 static int to_us(uint32_t dst)
 {
+    if (!net_in_first())
+        return (dst >> 24) == 127;
     struct netdev *d = net_addr_dev(dst);
     return (dst >> 24) == 127 || (d && d->up);
 }
@@ -439,6 +477,7 @@ static uint16_t ip_ident(uint32_t src, uint32_t dst, uint8_t proto)
 #define LOOP_SLOTS CONFIG_NET_LOOP       /* the profile's (Makefile default 32) */
 static struct {
     size_t len;
+    struct ns *net;                     /* the namespace it was sent in (held) */
     uint8_t data[ETH_MTU];
 } loopq[LOOP_SLOTS];
 static unsigned loop_head, loop_tail;
@@ -459,8 +498,12 @@ static void loop_run(void)
         static uint8_t copy[ETH_MTU];
         unsigned s = loop_head++ % LOOP_SLOTS;
         size_t n = loopq[s].len;
+        struct ns *net = loopq[s].net, *was = net_ctx;
         memcpy(copy, loopq[s].data, n);
+        net_ctx = net;                  /* (received in the namespace it was sent in) */
         net_rx_ip_local(copy, n);
+        net_ctx = was;
+        net_put(net);
     }
     loop_busy = 0;
 }
@@ -472,6 +515,8 @@ static int loop_send(const uint8_t *pkt, size_t len)
     unsigned slot = loop_tail++ % LOOP_SLOTS;
     memcpy(loopq[slot].data, pkt, len);
     loopq[slot].len = len;
+    loopq[slot].net = net_now();
+    net_hold(loopq[slot].net);
     loop_run();
     return 0;
 }
@@ -480,20 +525,24 @@ static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int 
 
 int loopback_ok(void)
 {
-    return netif.lo_up && netif.lo_addr;
+    struct ns *n = net_now();
+    return *lo_up_of(n) && *lo_addr_of(n);
 }
 
 void lo_set_up(int up)
 {
-    netif.lo_up = up != 0;
-    if (up && !netif.lo_addr)
-        netif.lo_addr = 1;              /* Linux's inetdev gives lo 127.0.0.1/8 */
+    struct ns *n = net_now();
+    *lo_up_of(n) = up != 0;
+    if (up && !*lo_addr_of(n))
+        *lo_addr_of(n) = 1;             /* Linux's inetdev gives lo 127.0.0.1/8 */
 }
 
 int ip_send(uint32_t src, uint32_t dst, uint8_t proto, const void *payload, size_t len)
 {
     uint8_t pkt[ETH_MTU];
     int local = to_us(dst);
+    if (!net_in_first() && (dst >> 24) != 127)
+        return -1;                      /* (another namespace: its loopback alone) */
     if ((!local && !any_up()) || len + sizeof(struct ip_hdr) > ETH_MTU)
         return -1;
     if ((dst >> 24) == 127 && !loopback_ok())
@@ -527,6 +576,8 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
     else
         put32(h->dst, dst);
     int local = to_us(dst);
+    if (!net_in_first() && (dst >> 24) != 127)
+        return -1;
     if ((!local && !any_up()) || ((dst >> 24) == 127 && !loopback_ok()))
         return -1;
     if (!get32(h->src))
@@ -685,7 +736,10 @@ void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
 {
     d->rx_packets++;
     d->rx_bytes += len;
+    struct ns *was = net_ctx;
+    net_ctx = net_first();              /* (the devices are the first namespace's) */
     ip_rx_wire(pkt, len);
+    net_ctx = was;
 }
 
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
@@ -694,12 +748,15 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
         return;
     d->rx_packets++;
     d->rx_bytes += len;
+    struct ns *was = net_ctx;
+    net_ctx = net_first();
     packet_rx(d, frame, len, 0);
     uint16_t type = (uint16_t)(frame[12] << 8 | frame[13]);
     if (type == ETH_P_ARP)
         arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
     else if (type == ETH_P_IP)
         ip_rx_wire(frame + ETH_HLEN, len - ETH_HLEN);
+    net_ctx = was;
 }
 
 void net_timer(void)

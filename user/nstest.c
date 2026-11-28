@@ -17,12 +17,18 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <mqueue.h>
 #include <sys/ioctl.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/ipc.h>
 #include <sys/mount.h>
 #include <sys/msg.h>
@@ -329,6 +335,100 @@ static void mnt_part(void)
     close(up[0]), close(up[1]), close(down[0]), close(down[1]);
 }
 
+/* a network namespace (systemd's PrivateNetwork=): a loopback, down, and
+   nothing else; its ports and abstract names its own */
+static int udp_on(int port)
+{
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port),
+                             .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    if (u < 0 || bind(u, (struct sockaddr *)&a, sizeof a) < 0) {
+        if (u >= 0)
+            close(u);
+        return -1;
+    }
+    return u;
+}
+
+static int abstract_on(const char *name)
+{
+    int u = socket(AF_UNIX, SOCK_DGRAM, 0);
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    memcpy(a.sun_path + 1, name, strlen(name));
+    if (u < 0 || bind(u, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 1 + strlen(name)) < 0) {
+        if (u >= 0)
+            close(u);
+        return -1;
+    }
+    return u;
+}
+
+static void net_part(void)
+{
+    unsigned long long net0 = ns_ino("net");
+    struct ifreq ifr = { .ifr_name = "lo" };
+    int c = socket(AF_INET, SOCK_DGRAM, 0);
+    ioctl(c, SIOCGIFFLAGS, &ifr);
+    int lo_was_up = (ifr.ifr_flags & IFF_UP) != 0;
+    ifr.ifr_flags |= IFF_UP;
+    ioctl(c, SIOCSIFFLAGS, &ifr);
+    close(c);
+    int held = udp_on(5353), nm = abstract_on("nstest-net");
+    check("outside: port and name", held >= 0 && nm >= 0);
+    pid_t t = fork();
+    if (t == 0) {
+        if (unshare(CLONE_NEWNET) < 0)
+            _exit(1);
+        if (ns_ino("net") == net0)
+            _exit(2);
+        struct if_nameindex *ni = if_nameindex();
+        int n = 0;
+        for (struct if_nameindex *i = ni; i && i->if_index; i++, n++)
+            if (strcmp(i->if_name, "lo") != 0)
+                _exit(3);               /* (the devices stay outside) */
+        if (n != 1)
+            _exit(4);
+        int s = socket(AF_INET, SOCK_DGRAM, 0);
+        struct ifreq r = { .ifr_name = "lo" };
+        if (ioctl(s, SIOCGIFFLAGS, &r) < 0 || (r.ifr_flags & IFF_UP))
+            _exit(5);                   /* (down at first) */
+        struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(5353),
+                                  .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        if (sendto(s, "x", 1, 0, (struct sockaddr *)&to, sizeof to) != -1)
+            _exit(6);
+        r.ifr_flags |= IFF_UP;
+        if (ioctl(s, SIOCSIFFLAGS, &r) < 0)
+            _exit(7);
+        int u = udp_on(5353);           /* (the outside's port: not this one's) */
+        if (u < 0)
+            _exit(8);
+        if (sendto(s, "hi", 2, 0, (struct sockaddr *)&to, sizeof to) != 2)
+            _exit(9);
+        char b[4];
+        if (recv(u, b, sizeof b, MSG_DONTWAIT) != 2)
+            _exit(10);
+        if (abstract_on("nstest-net") < 0)
+            _exit(11);                  /* (its own abstract names) */
+        _exit(0);
+    }
+    int st;
+    waitpid(t, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st))
+        printf("nstest: net child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    check("net unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    char b[4];
+    check("nothing came out", held >= 0 && recv(held, b, sizeof b, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    close(held);
+    close(nm);
+    if (!lo_was_up) {
+        c = socket(AF_INET, SOCK_DGRAM, 0);
+        ioctl(c, SIOCGIFFLAGS, &ifr);
+        ifr.ifr_flags &= ~IFF_UP;
+        ioctl(c, SIOCSIFFLAGS, &ifr);
+        close(c);
+    }
+}
+
 int main(void)
 {
     if (geteuid() != 0) {
@@ -426,6 +526,7 @@ int main(void)
 
     ipc_part();
     mnt_part();
+    net_part();
 
     if (!bad)
         printf("nstest: ok\n");

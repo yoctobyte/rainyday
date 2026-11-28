@@ -16,6 +16,24 @@
 #include "../kmalloc.h"
 #include "../lib/string.h"
 
+/* another network namespace has its loopback alone: the devices are the first's */
+#define LO_UP   (*lo_up_of(net_now()))
+#define LO_ADDR (*lo_addr_of(net_now()))
+static struct netdev *nl_dev(int index)
+{
+    return net_in_first() ? netdev_by_index(index) : 0;
+}
+
+static struct netdev *nl_dev_name(const char *name)
+{
+    return net_in_first() ? netdev_by_name(name) : 0;
+}
+
+static int nl_used(int i)
+{
+    return net_in_first() && netdevs[i].used;
+}
+
 /* message types and flags */
 #define NLMSG_NOOP  1
 #define NLMSG_ERROR 2
@@ -195,17 +213,17 @@ static void link_msg(struct out *o, int index, uint16_t flags)
 {
     struct ifinfomsg *i = begin(o, RTM_NEWLINK, flags, sizeof *i);
     int lo = index == LO_INDEX;
-    struct netdev *d = lo ? 0 : netdev_by_index(index);
+    struct netdev *d = lo ? 0 : nl_dev(index);
     const char *name = lo ? "lo" : d->name;
     i->type = lo ? ARPHRD_LOOPBACK : d->l3 ? ARPHRD_NONE : ARPHRD_ETHER;
     i->index = index;
-    i->flags = lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0)
+    i->flags = lo ? IFF_LOOPBACK | (LO_UP ? IFF_UP | IFF_RUNNING | IFF_LOWER_UP : 0)
                   : DEV_IFF(d) | (d->up ? IFF_UP : 0) |
                     (d->up && !d->nocarrier ? IFF_RUNNING | IFF_LOWER_UP : 0);
     i->change = 0xFFFFFFFFu;
     attr(o, IFLA_IFNAME, name, (uint32_t)strlen(name) + 1);
     attr32(o, IFLA_TXQLEN, lo ? 1000 : 1000);
-    uint8_t operstate = lo ? (netif.lo_up ? 0 /* unknown */ : 2) : d->up ? 6 /* up */ : 2 /* down */;
+    uint8_t operstate = lo ? (LO_UP ? 0 /* unknown */ : 2) : d->up ? 6 /* up */ : 2 /* down */;
     attr(o, IFLA_OPERSTATE, &operstate, 1);
     uint8_t linkmode = 0;
     attr(o, IFLA_LINKMODE, &linkmode, 1);
@@ -237,7 +255,7 @@ static void link_msg(struct out *o, int index, uint16_t flags)
 static void addr_msg(struct out *o, int index, uint16_t flags)
 {
     int lo = index == LO_INDEX;
-    struct netdev *d = lo ? 0 : netdev_by_index(index);
+    struct netdev *d = lo ? 0 : nl_dev(index);
     const char *name = lo ? "lo" : d->name;
     uint32_t ip = lo ? IP4(127, 0, 0, 1) : d->ip, mask = lo ? IP4(255, 0, 0, 0) : d->mask;
     struct ifaddrmsg *a = begin(o, RTM_NEWADDR, flags, sizeof *a);
@@ -283,26 +301,28 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
     case RTM_GETLINK:
         link_msg(o, LO_INDEX, NLM_F_MULTI);
         for (int i = 0; i < NETDEV_MAX; i++)
-            if (netdevs[i].used)
+            if (nl_used(i))
                 link_msg(o, netdevs[i].index, NLM_F_MULTI);
         break;
     case RTM_GETADDR:
         if (family && family != AF_INET)
             break;
-        if (netif.lo_addr)
+        if (LO_ADDR)
             addr_msg(o, LO_INDEX, NLM_F_MULTI);
         for (int i = 0; i < NETDEV_MAX; i++)
-            if (netdevs[i].used && netdevs[i].ip)
+            if (nl_used(i) && netdevs[i].ip)
                 addr_msg(o, netdevs[i].index, NLM_F_MULTI);
         break;
     case RTM_GETROUTE: {
         if (family && family != AF_INET)
             break;
-        struct netdev *g = netdev_by_index(netif.gw_index);
+        struct netdev *g = nl_dev(netif.gw_index);
         if (g && g->up && netif.gw)
             route_msg(o, g, 0, 0, netif.gw, NLM_F_MULTI);
         for (int i = 0; i < NETDEV_MAX; i++) {
             struct netdev *d = &netdevs[i];
+            if (!nl_used(i))
+                continue;
             if (d->used && d->up && d->ip)
                 route_msg(o, d, d->ip & d->mask, prefix_len(d->mask), 0, NLM_F_MULTI);
         }
@@ -354,7 +374,7 @@ static int ifname_attr(const struct nlmsghdr *h, uint32_t body, char out[16])
    Ethernet interface whose driver can take it */
 static int set_mac(int index, const uint8_t *mac)
 {
-    struct netdev *d = netdev_by_index(index);
+    struct netdev *d = nl_dev(index);
     if (!d)
         return index == LO_INDEX ? -EOPNOTSUPP : -ENODEV;
     if (d->l3 || !d->set_mac)
@@ -372,16 +392,16 @@ static int set_mac(int index, const uint8_t *mac)
    Linux; its /sys entries follow it */
 static int rename_dev(int index, const char *want)
 {
-    struct netdev *d = netdev_by_index(index);
+    struct netdev *d = nl_dev(index);
     if (!d)
-        return index == LO_INDEX ? (netif.lo_up ? -EBUSY : -EOPNOTSUPP) : -ENODEV;
+        return index == LO_INDEX ? (LO_UP ? -EBUSY : -EOPNOTSUPP) : -ENODEV;
     char name[16];
     int err = netdev_name(want, name);
     if (err)
         return err;
     if (strcmp(name, d->name) == 0)
         return 0;
-    if (strcmp(name, "lo") == 0 || netdev_by_name(name))
+    if (strcmp(name, "lo") == 0 || nl_dev_name(name))
         return -EEXIST;
     if (d->up)
         return -EBUSY;
@@ -400,9 +420,9 @@ static uint32_t mask_of(int len)
    subnet gw is on) */
 static int set_gateway(uint32_t gw, int index)
 {
-    struct netdev *d = index ? netdev_by_index(index) : 0;
+    struct netdev *d = index ? nl_dev(index) : 0;
     for (int i = 0; !d && i < NETDEV_MAX; i++)
-        if (netdevs[i].used && netdevs[i].ip && (gw & netdevs[i].mask) == (netdevs[i].ip & netdevs[i].mask))
+        if (nl_used(i) && netdevs[i].ip && (gw & netdevs[i].mask) == (netdevs[i].ip & netdevs[i].mask))
             d = &netdevs[i];
     if (!d)
         return -ENETUNREACH;
@@ -491,7 +511,7 @@ static int change(const struct nlmsghdr *h)
                 lo_set_up(i->flags & IFF_UP);
             return 0;
         }
-        struct netdev *d = netdev_by_index(i->index);
+        struct netdev *d = nl_dev(i->index);
         if (!d)
             return -ENODEV;
         if (i->change & IFF_UP || i->change == 0)
@@ -511,14 +531,14 @@ static int change(const struct nlmsghdr *h)
         if (a->index == LO_INDEX) {
             if (v && ntohl(*v) != IP4(127, 0, 0, 1))
                 return h->type == RTM_NEWADDR ? -EOPNOTSUPP : -EADDRNOTAVAIL;
-            if (h->type == RTM_NEWADDR && netif.lo_addr)
+            if (h->type == RTM_NEWADDR && LO_ADDR)
                 return -EEXIST;
-            if (h->type == RTM_DELADDR && !netif.lo_addr)
+            if (h->type == RTM_DELADDR && !LO_ADDR)
                 return -EADDRNOTAVAIL;
-            netif.lo_addr = h->type == RTM_NEWADDR;
+            LO_ADDR = h->type == RTM_NEWADDR;
             return 0;
         }
-        struct netdev *d = netdev_by_index((int)a->index);
+        struct netdev *d = nl_dev((int)a->index);
         if (!d)
             return -ENODEV;
         if (h->type == RTM_DELADDR) {
@@ -545,6 +565,8 @@ static int change(const struct nlmsghdr *h)
         const uint32_t *gw = find_attr(h, sizeof *r, RTA_GATEWAY);
         const uint32_t *oif = find_attr(h, sizeof *r, RTA_OIF);
         if (h->type == RTM_DELROUTE) {
+            if (!net_in_first())
+                return -ESRCH;          /* (no default route here) */
             netif.gw = 0;
             netif.gw_index = 0;
             return 0;
@@ -660,8 +682,8 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     else if (got && strcmp(name, "lo") == 0)
                         index = LO_INDEX;
                     else if (got)
-                        index = netdev_by_name(name) ? netdev_by_name(name)->index : 0;
-                    if (index == LO_INDEX || netdev_by_index(index))
+                        index = nl_dev_name(name) ? nl_dev_name(name)->index : 0;
+                    if (index == LO_INDEX || nl_dev(index))
                         link_msg(o, index, 0);
                     else
                         reply_error(o, h, -ENODEV);
@@ -693,8 +715,8 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     h->len >= sizeof *h + 8)
                     index = h->type == RTM_DELADDR ? (int)((const struct ifaddrmsg *)(h + 1))->index
                                                    : ((const struct ifinfomsg *)(h + 1))->index;
-                if (h->type == RTM_DELADDR && (index == LO_INDEX ? netif.lo_addr :
-                                               netdev_by_index(index) && netdev_by_index(index)->ip)) {
+                if (h->type == RTM_DELADDR && (index == LO_INDEX ? LO_ADDR :
+                                               nl_dev(index) && nl_dev(index)->ip)) {
                     gone = notice(GRP_IFADDR);
                     if (gone)
                         addr_msg(gone, index, 0);
@@ -715,7 +737,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                 } else if (h->type == RTM_NEWROUTE || h->type == RTM_DELROUTE) {
                     notice_route(h, h->type);
                 } else if ((h->type == RTM_NEWLINK || h->type == RTM_SETLINK) &&
-                           (index == LO_INDEX || netdev_by_index(index))) {
+                           (index == LO_INDEX || nl_dev(index))) {
                     struct out *n = notice(GRP_LINK);
                     if (n)
                         link_msg(n, index, 0);
@@ -776,7 +798,7 @@ static int if_index(const char *name)
 {
     if (strcmp(name, "lo") == 0)
         return LO_INDEX;
-    struct netdev *d = netdev_by_name(name);
+    struct netdev *d = nl_dev_name(name);
     return d ? d->index : 0;
 }
 
@@ -793,9 +815,9 @@ long net_ioctl(uint64_t req, unsigned long arg)
         struct { int32_t len, pad; uint64_t buf; } c;
         if (copy_from_user(&c, arg, sizeof c))
             return -EFAULT;
-        int n = netif.lo_addr ? 1 : 0;
+        int n = LO_ADDR ? 1 : 0;
         for (int i = 0; i < NETDEV_MAX; i++)
-            n += netdevs[i].used && netdevs[i].ip;
+            n += nl_used(i) && netdevs[i].ip;
         if (!c.buf) {
             c.len = n * (int32_t)sizeof(struct ifreq_k);
             return put_user(c.len, arg);
@@ -808,13 +830,13 @@ long net_ioctl(uint64_t req, unsigned long arg)
         struct ifreq_k r[NETDEV_MAX + 1];   /* (made here, copied out whole) */
         memset(r, 0, sizeof r);
         int k = 0;                      /* the interfaces with an address */
-        if (netif.lo_addr && k < fit) {
+        if (LO_ADDR && k < fit) {
             memcpy(r[k].name, "lo", 3);
             put_in(&r[k].u.addr, IP4(127, 0, 0, 1));
             k++;
         }
         for (int i = 0; i < NETDEV_MAX && k < fit; i++)
-            if (netdevs[i].used && netdevs[i].ip) {
+            if (nl_used(i) && netdevs[i].ip) {
                 memcpy(r[k].name, netdevs[i].name, strlen(netdevs[i].name) + 1);
                 put_in(&r[k].u.addr, netdevs[i].ip);
                 k++;
@@ -833,6 +855,8 @@ long net_ioctl(uint64_t req, unsigned long arg)
         if (rt.dst.addr != 0)
             return 0;                   /* only the default route is kept */
         if (req == SIOCDELRT) {
+            if (!net_in_first())
+                return -ESRCH;
             netif.gw = 0;
             netif.gw_index = 0;
             return 0;
@@ -845,7 +869,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
         return -EFAULT;
     if (req == SIOCGIFNAME) {
         int idx = r.u.ivalue;
-        struct netdev *nd = netdev_by_index(idx);
+        struct netdev *nd = nl_dev(idx);
         if (idx != LO_INDEX && !nd)
             return -ENODEV;
         const char *nm = idx == LO_INDEX ? "lo" : nd->name;
@@ -857,8 +881,8 @@ long net_ioctl(uint64_t req, unsigned long arg)
     if (!idx)
         return -ENODEV;
     int lo = idx == LO_INDEX;
-    struct netdev *d = lo ? 0 : netdev_by_index(idx);
-    uint32_t ip = lo ? (netif.lo_addr ? IP4(127, 0, 0, 1) : 0) : d->ip;
+    struct netdev *d = lo ? 0 : nl_dev(idx);
+    uint32_t ip = lo ? (LO_ADDR ? IP4(127, 0, 0, 1) : 0) : d->ip;
     uint32_t mask = lo ? IP4(255, 0, 0, 0) : d->mask;
     switch (req) {
     case SIOCSIFNAME: {
@@ -870,7 +894,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
         return rename_dev(idx, want);
     }
     case SIOCGIFFLAGS:
-        r.u.flags = (int16_t)(lo ? IFF_LOOPBACK | (netif.lo_up ? IFF_UP | IFF_RUNNING : 0)
+        r.u.flags = (int16_t)(lo ? IFF_LOOPBACK | (LO_UP ? IFF_UP | IFF_RUNNING : 0)
                                  : DEV_IFF(d) | (d->up ? IFF_UP : 0) |
                                    (d->up && !d->nocarrier ? IFF_RUNNING : 0));
         break;
@@ -908,7 +932,7 @@ long net_ioctl(uint64_t req, unsigned long arg)
             if (req == SIOCSIFFLAGS)
                 lo_set_up(r.u.flags & IFF_UP);
             else if (req == SIOCSIFADDR)
-                netif.lo_addr = ntohl(r.u.addr.addr) == IP4(127, 0, 0, 1);
+                LO_ADDR = ntohl(r.u.addr.addr) == IP4(127, 0, 0, 1);
             return 0;
         }
         if (req == SIOCSIFFLAGS)
@@ -939,6 +963,8 @@ long net_proc_dev(char *buf, size_t n)
                          "%8d %7d    0    0    0     0       0          0\n", 0, 0, 0, 0);
     for (int i = 0; i < NETDEV_MAX && len < (long)n; i++) {
         struct netdev *d = &netdevs[i];
+        if (!nl_used(i))
+            continue;
         if (d->used)
             len += ksnprintf(buf + len, n - (size_t)len,
                              "%6s: %7llu %7llu    0 %4llu    0     0          0         0 "
@@ -954,12 +980,14 @@ long net_proc_route(char *buf, size_t n)
     long len = ksnprintf(buf, n, "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\t"
                                  "Mask\t\tMTU\tWindow\tIRTT\n");
     /* addresses in network order, printed as the host's %08X of it */
-    struct netdev *g = netdev_by_index(netif.gw_index);
+    struct netdev *g = nl_dev(netif.gw_index);
     if (g && g->up && netif.gw && len < (long)n)
         len += ksnprintf(buf + len, n - (size_t)len,
                          "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", g->name, htonl(netif.gw));
     for (int i = 0; i < NETDEV_MAX && len < (long)n; i++) {
         struct netdev *d = &netdevs[i];
+        if (!nl_used(i))
+            continue;
         if (d->used && d->up && d->ip)
             len += ksnprintf(buf + len, n - (size_t)len,
                              "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n",

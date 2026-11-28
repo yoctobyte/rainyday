@@ -100,6 +100,11 @@ static inline int e1000_init(void) { return -1; }   /* (no such card) */
 
 /* the stack (net.c) */
 void net_init(void);
+struct ns;
+extern struct ns *net_ctx;                              /* the work's namespace (net.c) */
+struct ns *net_now(void);                               /* ... or the caller's */
+int net_in_first(void);                                 /* the work is in the first namespace */
+int *lo_up_of(struct ns *n), *lo_addr_of(struct ns *n); /* a namespace's loopback */
 int loopback_ok(void);                                   /* lo is up, with 127.0.0.1 */
 void lo_set_up(int up);
 void net_rx(struct netdev *d, const uint8_t *frame, size_t len);    /* from the driver */

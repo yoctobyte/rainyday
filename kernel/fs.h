@@ -497,6 +497,7 @@ long lock_fcntl(struct file *f, int cmd, unsigned long arg);
 long lock_flock(struct file *f, int op);
 void lock_close_fd(struct file *f);
 void lock_close_file(struct file *f);
+void lock_socket_gone(struct inode *ip);    /* (a socket's lock inode, and its locks) */
 int lock_describe(char *buf, size_t n);
 
 #endif

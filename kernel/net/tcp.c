@@ -22,6 +22,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "../random.h"
+#include "../ns.h"
 #include "asm/clock.h"
 
 enum {
@@ -70,6 +71,7 @@ struct tcb {
     struct socket *listener;            /* for a connection from a listen socket */
     struct tcb *qnext;                  /* the listener's accept queue */
     struct tcb *next;
+    struct ns *net;                     /* its network namespace (held) */
 };
 
 static struct tcb *tcbs;
@@ -197,6 +199,8 @@ static struct tcb *tcb_new(int bufs)
     }
     t->rto = RTO_INIT;
     t->mss = MSS_DEFAULT;
+    t->net = net_now();
+    net_hold(t->net);
     t->next = tcbs;
     tcbs = t;
     return t;
@@ -277,6 +281,7 @@ static void tcb_free(struct tcb *t)
         }
     kfree(t->sbuf);
     kfree(t->rbuf);
+    net_put(t->net);
     kfree(t);
 }
 
@@ -337,7 +342,7 @@ static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dpo
 {
     struct tcb *listen = 0;
     for (struct tcb *t = tcbs; t; t = t->next) {
-        if (t->lport != dport)
+        if (t->lport != dport || t->net != net_now())
             continue;
         if (t->state == LISTEN) {
             if (t->lip == dst || (!t->lip && !listen))    /* the one bound to dst first */
@@ -695,8 +700,10 @@ synchronized:
 void tcp_timer(void)
 {
     struct tcb *t = tcbs;
+    struct ns *was = net_ctx;
     while (t) {
         struct tcb *next = t->next;
+        net_ctx = t->net;               /* (its segments go out in its namespace) */
         if (t->dead_at && ticks >= t->dead_at &&
             (t->state == TIME_WAIT || (t->state == FIN_WAIT_2 && !t->sock))) {
             to_closed(t);
@@ -741,6 +748,7 @@ void tcp_timer(void)
         }
         t = next;
     }
+    net_ctx = was;
 }
 
 /* ---- the socket side ---- */
@@ -827,7 +835,8 @@ int tcp_listen(struct socket *s, int backlog)
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_STREAM);
     for (struct tcb *o = tcbs; o; o = o->next)
-        if (o->state == LISTEN && o->lport == s->lport && (o->lip == s->lip || !o->lip || !s->lip))
+        if (o->state == LISTEN && o->lport == s->lport && (o->lip == s->lip || !o->lip || !s->lip) &&
+            o->net == s->net)
             return -EADDRINUSE;
     struct tcb *t = tcb_new(0);
     if (!t)

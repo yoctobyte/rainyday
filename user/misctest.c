@@ -15,7 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -281,6 +283,23 @@ int main(int argc, char **argv)
         check("nlink subdir", mkdir(e, 0755) == 0 && stat(d, &st) == 0 && st.st_nlink == 3);
         check("nlink rmdir", rmdir(e) == 0 && stat(d, &st) == 0 && st.st_nlink == 2);
         rmdir(d);
+    }
+    {
+        /* a name is cut at 15, as Linux's comm */
+        char nm[17] = "";
+        check("name 15", prctl(PR_SET_NAME, "(accounts-daemon)") == 0 && prctl(PR_GET_NAME, nm) == 0 &&
+                         strcmp(nm, "(accounts-daemo") == 0);
+        prctl(PR_SET_NAME, "misctest");
+        /* locks on a socket (systemd locks its namespace storage socket) */
+        int sp[2];
+        struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+        check("socket pair", socketpair(AF_UNIX, SOCK_DGRAM, 0, sp) == 0);
+        check("socket fcntl lock", fcntl(sp[0], F_SETLKW, &fl) == 0);
+        fl.l_type = F_UNLCK;
+        check("socket fcntl unlock", fcntl(sp[0], F_SETLK, &fl) == 0);
+        check("socket flock", flock(sp[1], LOCK_EX | LOCK_NB) == 0 && flock(sp[1], LOCK_UN) == 0);
+        close(sp[0]);
+        close(sp[1]);
     }
     if (!bad)
         printf("misctest: ok\n");

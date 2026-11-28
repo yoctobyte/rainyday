@@ -65,13 +65,14 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
         procfs_owner(p);                /* (root's while not dumpable) */
         return 0;
     case PR_SET_NAME: {
-        char name[16];
+        char name[17];
         memset(name, 0, sizeof name);
-        long n = strncpy_from_user(name, a2, sizeof name - 1);     /* (cut at 15, as Linux) */
+        /* (cut at 15, as Linux: a longer one is read 16 far, then cut) */
+        long n = strncpy_from_user(name, a2, 16);
         if (n == -EFAULT)
             return n;
-        name[sizeof name - 1] = 0;
-        memcpy(p->name, name, sizeof name);
+        name[15] = 0;
+        memcpy(p->name, name, 16);
         return 0;
     }
     case PR_GET_NAME:

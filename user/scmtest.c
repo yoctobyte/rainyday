@@ -352,6 +352,29 @@ int main(void)
     close(dv[1]);
     for (int i = 0; i < 3; i++)
         close(ps[i][0]);
+    {
+        /* a peek takes copies of the descriptors, the message staying (as
+           Linux: systemd's executor peeks its namespace's descriptor) */
+        int sp[2], pp[2], got[8], n = 0;
+        char c;
+        check("peek: pair", socketpair(AF_UNIX, SOCK_DGRAM, 0, sp) == 0 && pipe(pp) == 0);
+        check("peek: send", send_fds(sp[0], "p", 1, &pp[1], 1) == 1);
+        check("peek: peeked", recv_fds(sp[1], &c, 1, got, &n, sizeof(char[CMSG_SPACE(sizeof(int) * 8)]),
+                                       MSG_PEEK, 0) == 1 && n == 1);
+        int a = n ? got[0] : -1;
+        n = 0;
+        check("peek: then taken", recv_fds(sp[1], &c, 1, got, &n, sizeof(char[CMSG_SPACE(sizeof(int) * 8)]),
+                                           0, 0) == 1 && n == 1 && got[0] != a);
+        check("peek: the copy works", a >= 0 && write(a, "x", 1) == 1 && read(pp[0], &c, 1) == 1 && c == 'x');
+        if (a >= 0)
+            close(a);
+        if (n)
+            close(got[0]);
+        close(sp[0]);
+        close(sp[1]);
+        close(pp[0]);
+        close(pp[1]);
+    }
     cycles();
     limits();
     if (!bad)
