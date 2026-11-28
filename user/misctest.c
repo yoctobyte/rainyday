@@ -18,6 +18,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -310,6 +311,16 @@ int main(int argc, char **argv)
         check("read", read(sp[1], b5, 5) == 5 && ioctl(sp[0], TIOCOUTQ, &out) == 0 && out == 0);
         close(sp[0]);
         close(sp[1]);
+    }
+    if (geteuid() == 0) {
+        /* tmpfs's uid=, gid=, mode= (logind's /run/user/UID) */
+        struct stat ts;
+        mkdir("/tmp/misc-uid", 0755);
+        check("tmpfs uid=", mount("tmpfs", "/tmp/misc-uid", "tmpfs", 0, "mode=0700,uid=1234,gid=5678") == 0 &&
+                            stat("/tmp/misc-uid", &ts) == 0 && ts.st_uid == 1234 && ts.st_gid == 5678 &&
+                            (ts.st_mode & 07777) == 0700);
+        umount("/tmp/misc-uid");
+        rmdir("/tmp/misc-uid");
     }
     if (!bad)
         printf("misctest: ok\n");

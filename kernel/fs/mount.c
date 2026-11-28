@@ -656,17 +656,19 @@ static int bind(struct path from, struct path where, int rec)
     return 0;
 }
 
-/* tmpfs's "mode=": its root's permissions, in octal */
-static uint32_t opt_mode(const char *data, uint32_t dflt)
+/* a tmpfs option "key=N" (mode= in octal, uid= and gid= in decimal: its
+   root's permissions and owner, as logind's /run/user/UID asks) */
+static uint32_t opt_num(const char *data, const char *key, uint32_t base, uint32_t dflt)
 {
+    size_t kl = strlen(key);
     for (const char *o = data; o && *o;) {
-        if (strncmp(o, "mode=", 5) == 0) {
+        if (strncmp(o, key, kl) == 0 && o[kl] == '=') {
             uint32_t m = 0;
-            const char *d = o + 5;
-            while (*d >= '0' && *d <= '7')
-                m = m * 8 + (uint32_t)(*d++ - '0');
-            if (d > o + 5 && (!*d || *d == ','))
-                return m & 07777;
+            const char *d = o + kl + 1;
+            while (*d >= '0' && *d < (char)('0' + base))
+                m = m * base + (uint32_t)(*d++ - '0');
+            if (d > o + kl + 1 && (!*d || *d == ','))
+                return m;
         }
         while (*o && *o != ',')
             o++;
@@ -719,7 +721,9 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
     case K_TMPFS:
         if (!(*root = fs_instance()))
             return -ENOMEM;
-        (*root)->mode = S_IFDIR | opt_mode(opts, 01777);
+        (*root)->mode = S_IFDIR | (opt_num(opts, "mode", 8, 01777) & 07777);
+        (*root)->uid = opt_num(opts, "uid", 10, current ? current->fsuid : 0);
+        (*root)->gid = opt_num(opts, "gid", 10, current ? current->fsgid : 0);
         return 0;
     default:
         *root = types[*t].kind == K_PROC ? procroot : types[*t].kind == K_DEVPTS ? ptsroot :
