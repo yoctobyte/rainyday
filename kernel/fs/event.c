@@ -580,6 +580,7 @@ long sys_epoll_ctl(int epfd, int op, int fd, const struct epoll_event_k *uev)
         it->file = f;
         it->events = ev->events;
         it->data = ev->data;
+        it->gen = f->seen;              /* (a changing /proc file: what its open has told) */
         *pp = it;
         f->watched++;
         if (!ep->linked) {
@@ -689,19 +690,23 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
     for (struct epitem *it = ep->items; it && got < max; it = it->next) {
         if (it->disabled || fd_peek(it->fd) != it->file)
             continue;
-        int ev = file_poll(it->file);
+        struct inode *ci = it->file->kind == FILE_INODE && it->file->inode &&
+                           it->file->inode->changes ? it->file->inode : 0;
+        uint64_t now = ci ? *ci->changes : 0;
+        /* a /proc file whose changes are told: counted per entry, not
+           through file_poll (whose poll(2) count a nested epoll's look
+           would take before the inner epoll_wait saw it) */
+        int ev = ci ? POLLIN | POLLOUT | 0x40 | 0x100 | (now != it->gen ? POLLERR | POLLPRI : 0)
+                    : file_poll(it->file);
         uint32_t want = (it->events & 0xFFFF) | EPOLLERR | EPOLLHUP;
         uint32_t r = (uint32_t)ev & want;
         if (ev & POLLHUP)
             r |= it->events & EPOLLRDHUP;
-        if ((it->events & EPOLLET) && it->file->kind == FILE_INODE && it->file->inode &&
-            it->file->inode->changes) {
-            /* edge-triggered on mountinfo or /proc/sys (always readable, as
-               Linux's): news is a change of the file (counted per entry, so
-               a nested epoll's look does not take it) or a bit that rose,
-               told once with what is ready then, as Linux's ready list.
-               (Other files: level, which only tells more often.) */
-            uint64_t now = *it->file->inode->changes;
+        if (ci && (it->events & EPOLLET)) {
+            /* edge-triggered (the file is always readable, as Linux's): news
+               is a change or a bit that rose, told once with what is ready
+               then, as Linux's ready list. (Other files: level, which only
+               tells more often.) */
             it->told &= r;
             if (now == it->gen && !(r & ~it->told))
                 r = 0;                  /* nothing new */
@@ -709,6 +714,9 @@ static int epoll_ready(struct epoll *ep, struct epoll_event_k *out, int max)
                 it->told = r;
                 it->gen = now;
             }
+        } else if (ci && out && r) {
+            it->gen = now;              /* level: a change is told once too (Linux:
+                                           until the file is read again) */
         }
         if (!r)
             continue;

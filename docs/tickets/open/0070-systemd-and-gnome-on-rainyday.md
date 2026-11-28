@@ -72,3 +72,11 @@ ordering race between the pidfd/SIGCHLD and the libmount monitor's nested
 epoll. (b) is-system-running still says "starting" when the report runs
 (getty/jobs). (c) minor: /dev/kmsg, fs.file-max/nr_open, NETLINK_LIST_MEMBERSHIPS
 EFAULT, TCGETS2. Next: step 2 (GNOME).
+
+2026-11-28: the mount-unit "protocol" race is fixed. libmount watches
+mountinfo with EPOLLPRI|EPOLLERR|EPOLLET in its own epoll, nested in
+systemd's. The outer epoll's readiness check went through file_poll, which
+marked the change as told, so the inner epoll_wait never saw it. epoll now
+counts changes per entry for these files. user/mntwatchtest checks that the
+change is seen no later than the mount helper's exit (in units' quick list).
+Two systemdtest boots, no FAILED lines.
