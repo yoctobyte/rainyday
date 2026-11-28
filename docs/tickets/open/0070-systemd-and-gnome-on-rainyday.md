@@ -83,3 +83,16 @@ Two systemdtest boots, no FAILED lines.
 2026-11-28: "starting" in the report is right: the only pending job is sdreport's
 own (a oneshot after multi-user.target), as on Linux. The report now lists the
 other pending jobs ("sd: job:"); there are none.
+
+2026-11-28: step 2 groundwork: tools/sdrun.sh keeps a disk image of the Arch root
+(networkd, resolved) and runs one command in it as a service, so pacman can
+install GNOME on Rainyday itself. Fixed: SOL_NETLINK NETLINK_LIST_MEMBERSHIPS
+(sd-netlink asks for the size with no buffer: EFAULT); empty dumps for
+RTM_GETNEXTHOP and other rtnetlink types (networkd quit on EOPNOTSUPP);
+fchownat(fd, "", AT_EMPTY_PATH) on a non-directory or O_PATH descriptor
+(ENOTDIR: the executor's RuntimeDirectory= and tmpfiles); IFA_FLAGS and
+IFA_CACHEINFO in address messages (resolved needs IFA_FLAGS). pacman-key
+--init/--populate works. Open: networkd's DHCP stays "pending" (no DNS server
+for resolved); the /run/systemd directory link count underflows
+(4294967288); syscalls 303 name_to_handle_at and 250 keyctl unsupported.
+Host disk 97% full: GNOME's packages wait for space (owner).

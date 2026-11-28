@@ -1277,6 +1277,16 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
     }
     if (level == SOL_SOCKET && opt == SO_PEERSEC)
         return -ENOPROTOOPT;            /* (no security module: Linux's answer) */
+    if (level == 270 && opt == 9 && s->domain == AF_NETLINK) {
+        /* SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS: the groups' bitmap (32
+           here), as much as fits; the length it needs. sd-netlink asks
+           with no buffer first, for the size */
+        uint32_t g = s->nl_groups;
+        if (len >= 4 && put_user(g, val))
+            return -EFAULT;
+        len = 4;
+        return put_user(len, lenp);
+    }
     int32_t v = 0;
     if (level == SOL_SOCKET) {
         switch (opt) {

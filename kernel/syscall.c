@@ -1182,12 +1182,24 @@ static long sys_fchownat(long dirfd, unsigned long path, uint32_t uid, uint32_t 
         if (!(path = user_path(path, 0)))
             return -EFAULT;
         struct path dir;
-        int r = at_dir(dirfd, path, &dir);
-        if (r < 0)
-            return r;
-        if (!*(const char *)path && (flags & 0x1000)) {          /* AT_EMPTY_PATH */
+        if (!*(const char *)path && (flags & AT_EMPTY_PATH) && dirfd != AT_FDCWD) {
+            /* the descriptor's own file, of any kind, O_PATH too (systemd's
+               executor and tmpfiles chown through one) */
+            struct file *f = fd_get_raw(dirfd);
+            if (!f)
+                return -EBADF;
+            if (!f->inode)
+                return -EPERM;
+            dir = (struct path){ f->mnt, f->inode };
+        } else {
+            int r = at_dir(dirfd, path, &dir);
+            if (r < 0)
+                return r;
+        }
+        if (!*(const char *)path && (flags & AT_EMPTY_PATH)) {
             p = dir;
         } else {
+            int r;
             r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, &p)
                                               : fs_lookup_path(dir, (const char *)path, &p);
             if (r < 0)

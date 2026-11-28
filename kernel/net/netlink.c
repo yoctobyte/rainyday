@@ -248,6 +248,9 @@ static void addr_msg(struct out *o, int index, uint16_t flags)
     if (!lo)
         attr_ip(o, IFA_BROADCAST, ip | ~mask);
     attr(o, IFA_LABEL, name, (uint32_t)strlen(name) + 1);
+    attr32(o, 8, 0x80);                 /* IFA_FLAGS: as Linux, always (resolved needs it) */
+    uint32_t ci[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0, 0 };    /* IFA_CACHEINFO: forever */
+    attr(o, 6, ci, sizeof ci);
     end(o);
 }
 
@@ -620,6 +623,12 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
             case RTM_GETNEIGH:
             case RTM_GETRULE:
             case RTM_GETQDISC:
+            case 42:                    /* RTM_GETTCLASS */
+            case 46:                    /* RTM_GETTFILTER */
+            case 66:                    /* RTM_GETNEIGHTBL */
+            case 74:                    /* RTM_GETADDRLABEL */
+            case 82:                    /* RTM_GETNETCONF */
+            case 106:                   /* RTM_GETNEXTHOP (networkd enumerates them) */
                 if (h->flags & NLM_F_DUMP)
                     done(o);            /* none to show */
                 else
