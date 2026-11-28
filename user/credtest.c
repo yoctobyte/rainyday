@@ -16,6 +16,7 @@
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/fsuid.h>
 
 static int bad;
 
@@ -152,6 +153,12 @@ int main(int argc, char **argv)
     waitpid(pid, &status, 0);
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         bad = 1;
+    /* setfsuid(-1) asks: root keeps fsuid 0 and its file capabilities
+       (gdm's worker asks, then opens a VT) */
+    if (setfsuid(-1) != 0 || setfsuid(-1) != 0 || setfsgid(-1) != 0 || setfsgid(-1) != 0) {
+        printf("credtest: FAIL setfsuid(-1) changed the id\n");
+        bad = 1;
+    }
     if (!bad)
         printf("credtest: ok\n");
     return bad;

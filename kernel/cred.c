@@ -350,6 +350,8 @@ long sys_setfsuid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsuid;
+    if (id == 0xFFFFFFFFu)
+        return old;                     /* (-1: no id; asks for the old one, as Linux) */
     if (has_cap(p, CAP_SETUID) || own_uid(p, id) || id == p->fsuid) {
         OLD_IDS;
         if (id != p->fsuid)
@@ -371,6 +373,8 @@ long sys_setfsgid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsgid;
+    if (id == 0xFFFFFFFFu)
+        return old;
     if (has_cap(p, CAP_SETGID) || own_gid(p, id) || id == p->fsgid) {
         if (id != p->fsgid)
             p->dumpable = 0;
