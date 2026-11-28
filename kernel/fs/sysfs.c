@@ -72,13 +72,14 @@ static void mkdirs(const char *path)
         }
 }
 
-static void gen_file(const char *path, long (*gen)(struct inode *, char *, size_t), int arg)
+static struct inode *gen_file(const char *path, long (*gen)(struct inode *, char *, size_t), int arg)
 {
     struct inode *ip = 0;
     if (fs_create(fs_ipath(sysroot), path, S_IFREG | 0444, &ip) < 0 && !ip)
-        return;                         /* (no memory: the file is not there) */
+        return 0;                       /* (no memory: the file is not there) */
     ip->gen = gen;
     ip->arg = arg;
+    return ip;
 }
 
 static void text(const char *path, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -1001,7 +1002,9 @@ void sysfs_init(void)
         ksnprintf(name, sizeof name, "tty%d", n);
         device("tty", name, 0, DEV(4, n), 0);
     }
-    gen_file("devices/virtual/tty/tty0/active", gen_active, 0);
+    struct inode *act = gen_file("devices/virtual/tty/tty0/active", gen_active, 0);
+    if (act)
+        act->changes = &vt_changes;     /* (a switch is told: logind polls it, as sysfs_notify) */
     for (int k = 0; k < NSERIAL; k++)   /* the serial ports, and the console each is on */
         if (console_serial_present(k)) {
             char name[8], path[64];

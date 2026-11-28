@@ -40,6 +40,9 @@ for k in gcc pxx; do
         vm tools/rumpnictest.sh $K "$BB" 2>&1 | grep -a "rumpnictest: \(PASS\|FAIL\)" | tail -1 )
     done
   fi
+  if [[ -x ${SDROOT:-$HOME/.cache/rainyday-systemd/x/root.x86_64}/usr/lib/systemd/systemd ]]; then   # (Arch's bootstrap root, unpacked)
+    echo -n "systemd $k: "; vm tools/systemdtest.sh $K 2>&1 | grep -a "systemdtest: \(PASS\|FAIL\)" | tail -1
+  fi
   echo -n "smash $k: "; vm tools/smashtest.sh $K 2>&1 | grep -a "smashtest: \(PASS\|FAIL\)" | tail -1
   for hc in "" uhci ohci companion; do echo -n "usb $k ${hc:-xhci}: "; HC=$hc vm tools/usbtest.sh $K "$BB" 2>&1 | grep -a "usbtest: \(PASS\|FAIL\)" | tail -1; done
 done

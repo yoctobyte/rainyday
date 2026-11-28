@@ -59,3 +59,16 @@ umount2(".", MNT_DETACH). Our umount took the cwd's own mount (the new root)
 and detached its submounts. Linux follows the mounts on the target
 (LOOKUP_MOUNTPOINT), so the old root that pivot_root put on top goes. Fixed in
 sys_umount; pivottest has the case. Still failing: logind, and tmp.mount once.
+
+2026-11-28: **systemdtest PASSes** (gcc and pxx): Arch's systemd 262 reaches
+multi-user.target with no unit failed. journald, udevd, dbus-broker, userdbd
+and logind all run. The last fix was /sys/class/tty/tty0/active telling VT
+switches (logind gave up with EPERM when it put it in epoll). systemdtest is now
+in precommit (when the Arch root is unpacked).
+Open: (a) a mount unit (tmp.mount or dev-mqueue.mount) sometimes fails once
+with "Mount process finished, but there is no mount" (protocol), then succeeds
+on retry. systemd saw the mount helper's exit before the mountinfo change; an
+ordering race between the pidfd/SIGCHLD and the libmount monitor's nested
+epoll. (b) is-system-running still says "starting" when the report runs
+(getty/jobs). (c) minor: /dev/kmsg, fs.file-max/nr_open, NETLINK_LIST_MEMBERSHIPS
+EFAULT, TCGETS2. Next: step 2 (GNOME).

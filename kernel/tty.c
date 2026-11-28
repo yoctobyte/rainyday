@@ -256,6 +256,7 @@ int tty_attach(int ep, int n)
     if (ep == EP_SCREEN)
         return n ? tty_switch(n) : -EINVAL;
     ep_cons[ep] = n;
+    changed(&vt_changes);            /* (/sys/class/tty/tty0/active) */
     return 0;
 }
 
@@ -312,6 +313,7 @@ static int vt_complete(int n)
     if (!t)
         return -ENOMEM;
     ep_cons[EP_SCREEN] = n;
+    changed(&vt_changes);            /* (/sys/class/tty/tty0/active) */
     screen_show(n);
     wakeup(&ep_cons[EP_SCREEN]);        /* (VT_WAITACTIVE) */
     if (vt_owner_alive(t) && t->vt.acqsig)
@@ -379,6 +381,7 @@ int console_param(const char *s)
         if (n > NCONS || (*s && *s != ','))
             return -1;
         ep_cons[ep] = n;                /* (consoles are made as they are used) */
+        changed(&vt_changes);            /* (/sys/class/tty/tty0/active) */
         if (*s == ',')
             s++;
     }
