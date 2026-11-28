@@ -25,7 +25,7 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
     ip->ino = next_ino++;
     ip->heap = 1;
     ip->mode = mode;
-    ip->nlink = 1;
+    ip->nlink = (mode & S_IFMT) == S_IFDIR ? 2 : 1;    /* (a directory: its name and its ".") */
     ip->dev = dev;
     return ip;
 }
@@ -454,6 +454,8 @@ int fs_create(struct path cwd, const char *path, uint32_t mode, struct inode **o
         kfree(ip);
         return r;
     }
+    if ((mode & S_IFMT) == S_IFDIR)
+        dir->nlink++;                   /* (its "..": rmdir takes it back) */
     *out = ip;
     return 0;
 }

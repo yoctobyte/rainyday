@@ -270,6 +270,18 @@ int main(int argc, char **argv)
     unlink(path);
     rmdir(sub);
     rmdir(dir);
+    /* a directory's links: 2 (its name, its "."), one more per subdirectory
+       (its ".."); rmdir takes that back (systemd's /run had wrapped to 2^32-8) */
+    {
+        char d[64], e[80];
+        struct stat st;
+        snprintf(d, sizeof d, "/tmp/nlink.%d", getpid());
+        snprintf(e, sizeof e, "%s/sub", d);
+        check("nlink new dir", mkdir(d, 0755) == 0 && stat(d, &st) == 0 && st.st_nlink == 2);
+        check("nlink subdir", mkdir(e, 0755) == 0 && stat(d, &st) == 0 && st.st_nlink == 3);
+        check("nlink rmdir", rmdir(e) == 0 && stat(d, &st) == 0 && st.st_nlink == 2);
+        rmdir(d);
+    }
     if (!bad)
         printf("misctest: ok\n");
     return bad;

@@ -109,6 +109,7 @@ HTTPS downloads, signatures, install (nano). Fixed on the way:
 - NETLINK_PKTINFO: sd-netlink drops a message unless it knows the group it came
   to. networkd had stayed "configuring".
 - getsockopt IP_MTU on a connected socket (resolved sent nothing on MTU 0).
-Open: the /run/systemd link count underflow; name_to_handle_at (303), keyctl
+Open: name_to_handle_at (303), keyctl
 (250) and bpf (321) unsupported (they fall back). GNOME's packages wait for
 disk space on plexus (97% full).
+2026-11-28: RAM directories count their links (2, plus one per subdirectory). mkdir had never added the parent's, but rmdir took it away: /run/systemd wrapped to 2^32-8. Checked in misctest.
