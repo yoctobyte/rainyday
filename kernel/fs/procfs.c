@@ -438,6 +438,32 @@ static long gen_pid_comm(struct inode *ip, char *buf, size_t n)
     return p ? ksnprintf(buf, n, "%s\n", p->name) : 0;
 }
 
+/* /proc/<pid>/comm written: the name, by the process's own threads only
+   (pthread_setname_np), at most 15 bytes taken as they are (Linux's comm_write) */
+static long pid_comm(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (!p)
+        return -ESRCH;
+    if (!write) {
+        char t[24];
+        long len = ksnprintf(t, sizeof t, "%s\n", p->name);
+        if (off >= (uint64_t)len)
+            return 0;
+        if (n > (uint64_t)len - off)
+            n = (uint64_t)len - off;
+        memcpy(buf, t + off, n);
+        return (long)n;
+    }
+    if (!current || current->tgid != p->tgid)
+        return -EINVAL;
+    char name[16];
+    memset(name, 0, sizeof name);
+    memcpy(name, buf, n > 15 ? 15 : n);
+    memcpy(p->name, name, 16);
+    return (long)n;
+}
+
 static long gen_pid_exe(struct inode *ip, char *buf, size_t n)
 {
     struct proc *p = proc_find(ip->arg);
@@ -1496,6 +1522,13 @@ static void add_entries(struct proc *p)
             };
             if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
                 ip->rw = maps[i - UID_MAP_FILE];
+                ip->arg = p->pid;
+            }
+            continue;
+        }
+        if (i == 4) {                   /* comm */
+            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+                ip->rw = pid_comm;
                 ip->arg = p->pid;
             }
             continue;

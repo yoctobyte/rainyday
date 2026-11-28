@@ -291,6 +291,11 @@ int main(int argc, char **argv)
         char nm[17] = "";
         check("name 15", prctl(PR_SET_NAME, "(accounts-daemon)") == 0 && prctl(PR_GET_NAME, nm) == 0 &&
                          strcmp(nm, "(accounts-daemo") == 0);
+        int cf = open("/proc/self/comm", O_WRONLY);
+        check("comm written", cf >= 0 && write(cf, "by-comm", 7) == 7 && prctl(PR_GET_NAME, nm) == 0 &&
+                              strcmp(nm, "by-comm") == 0);
+        if (cf >= 0)
+            close(cf);
         prctl(PR_SET_NAME, "misctest");
         /* locks on a socket (systemd locks its namespace storage socket) */
         int sp[2];
