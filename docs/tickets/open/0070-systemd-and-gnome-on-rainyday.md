@@ -113,3 +113,32 @@ Open: name_to_handle_at (303), keyctl
 (250) and bpf (321) unsupported (they fall back). GNOME's packages wait for
 disk space on plexus (97% full).
 2026-11-28: RAM directories count their links (2, plus one per subdirectory). mkdir had never added the parent's, but rmdir took it away: /run/systemd wrapped to 2^32-8. Checked in misctest.
+
+2026-11-28: **GNOME's login screen runs on Rainyday.** gdm and gnome-shell run
+on Wayland in QEMU, drawn through the bochs display via drmhost (Linux's DRM
+driver as a process, a unit before logind). The image is the sdrun.sh one with
+pacman's gnome and gdm, and the test command is `GPU=bochs tools/sdrun.sh KERNEL
+'systemctl start gdm; ...'` with a screendump. Fixed on the way:
+- journald: SO_COOKIE (it asserts its length).
+- AF_UNIX: MSG_PEEK copies the SCM_RIGHTS descriptors.
+- prctl: PR_SET_NAME keeps 15 characters (it kept 14).
+- fcntl and flock locks work on sockets. systemd locks its namespace storage socket.
+- Network namespaces (CLONE_NEWNET, PrivateNetwork=: accounts-daemon). A new
+  namespace has a loopback, down, and nothing else. Sockets, connections and
+  loopback packets carry their namespace. Ports, abstract names, rtnetlink and
+  lookups are per namespace; the devices stay in the first.
+- setfsuid(-1)/setfsgid(-1) only ask now. gdm's worker had set fsuid to
+  0xFFFFFFFF, lost CAP_DAC_OVERRIDE and could not open tty1.
+- Sockets answer FIONREAD and TIOCOUTQ. dbus-broker asks before each write and
+  exited on ENOTTY, which took the system bus away.
+- tmpfs takes uid= and gid= options. logind's /run/user/UID had been root's, so
+  user@UID failed and the session bus had no systemd1.
+- EPOLLET on ordinary files is a real edge: a rise, or news after EAGAIN or a
+  short write. A socket's EPOLLOUT had been told on every wait, and dbus-broker
+  spun at 100%. Checked in epolledgetest.
+Open:
+- upower: "Failed to set up user namespacing" (CLONE_NEWUSER, PrivateUsers=).
+- "Failed to query network nsid" (RTM_GETNSID).
+- gdm: "no primary GPU" (boot_vga). Non-fatal.
+- Logging in to a user session (a test user), then virtio-gpu, then ford's radeon.
+- Sockets used from another network namespace than their own take the caller's.
