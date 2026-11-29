@@ -716,9 +716,23 @@ int screen_attach(uint64_t pa, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp)
 {
     if (mode != OFF || bpp != 32 || w < 64 || h < 64 || w > 16384 || h > 16384 || p < w * 4)
         return -1;
-    uint8_t *va = ioremap(pa, (uint64_t)p * h);
-    if (!va)
-        return -1;
+    /* ioremap's space is never given back: a driver restarting (its
+       console attached again each time) used it up, and the next device
+       had none (the second audit's low list). The last mapping kept, used
+       again when the buffer lies within it */
+    static uint64_t map_pa, map_len;
+    static uint8_t *map_va;
+    uint64_t len = (uint64_t)p * h;
+    uint8_t *va;
+    if (map_va && pa >= map_pa && pa - map_pa <= map_len && len <= map_len - (pa - map_pa)) {
+        va = map_va + (pa - map_pa);
+    } else {
+        if (!(va = ioremap(pa, len)))
+            return -1;
+        map_pa = pa;
+        map_len = len;
+        map_va = va;
+    }
     return screen_attach_va(va, pa, w, h, p, bpp);
 }
 
