@@ -1,7 +1,7 @@
 #!/bin/bash
 # Rainyday on the ESP32-S3 in QEMU: the tests/xtensa programs, each as /init
 # of its own boot (ticket 0014): the 32-bit ABI, mmap, signals, vfork, alloca,
-# a program reading its own file, vfork + exec, files read in place from
+# a stack overrun caught (SIGSEGV), a program reading its own file, vfork + exec, files read in place from
 # flash, programs at fixed addresses run from flash; and the shell (BusyBox's
 # hush, NOMMU, built by pxx: BB_S3, default the payload's copy) running a
 # script, in 16 MB of flash (QEMU only); the network through QEMU's openeth
@@ -24,7 +24,7 @@ run() {   # NAME, then esp32-exec.sh's arguments
     echo "esp32test: $t FAILED:"; tail -5 "$work/$t.log" | sed 's/^/    /'; fail=$((fail + 1))
   fi
 }
-for t in abi32 mmap signal vfork alloca selfexe; do
+for t in abi32 mmap signal vfork alloca selfexe stackguard; do
   run $t init=tests/xtensa/$t.c
 done
 run vforkexec init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c

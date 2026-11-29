@@ -33,7 +33,7 @@ if [ -n "${UNTIL:-}" ]; then
     kill -0 "$vm" 2>/dev/null || break
     sleep 0.1
   done
-  kill "$vm" 2>/dev/null; wait "$vm" 2>/dev/null || true
+  kill "$vm" 2>/dev/null || true; wait "$vm" 2>/dev/null || true   # (gone already if its time ran out with ours: set -e)
   tr -d '\r' < "$work/console"
   exit 0
 fi

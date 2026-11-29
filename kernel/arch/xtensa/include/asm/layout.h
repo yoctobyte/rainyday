@@ -17,7 +17,7 @@
 /* user addresses: anywhere in RAM or flash's windows (the checks are the
    regions, not a boundary) */
 #define USER_TOP        0x50000000UL
-#define USER_STACK_SIZE (8UL << 10)
+#define USER_STACK_SIZE (32UL << 10)       /* without PT_GNU_STACK (Linux FDPIC: 128 KiB) */
 #define ELF_MACHINE     94                  /* EM_XTENSA: what programs must be */
 #define ELF_PLATFORM    "xtensa"            /* AT_PLATFORM */
 /* PSRAM, when there is some (psram.c): the page allocator's too, once

@@ -4872,6 +4872,7 @@ long syscall_dispatch(struct trapframe *tf)
         fd_release_held(me);
         me->net_use = 0;
         kstack_check(me);
+        ustack_check(me);
         if (r == -EAGAIN || (r >= 0 && (nr == __NR_write || nr == __NR_writev || nr == __NR_sendto ||
                                         nr == __NR_sendmsg) && (uint64_t)r < write_asked(nr, a1, a2)))
             note_eagain(nr, a0);
@@ -4890,6 +4891,7 @@ long syscall_dispatch(struct trapframe *tf)
     fd_release_held(me);
     me->net_use = 0;
     kstack_check(me);
+    ustack_check(me);
     if (r == -EAGAIN || (r >= 0 && (nr == __NR_write || nr == __NR_writev || nr == __NR_sendto ||
                                     nr == __NR_sendmsg) && (uint64_t)r < write_asked(nr, a1, a2)))
         note_eagain(nr, a0);

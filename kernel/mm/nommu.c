@@ -13,6 +13,7 @@
 #include "../errno.h"
 #include "../lib/string.h"
 #include "../fs.h"
+#include "../kprintf.h"
 #include "asm/layout.h"
 #ifdef ARCH_USER_WINDOW
 #include "../window.h"
@@ -54,6 +55,27 @@ int uvm_copy(struct proc *dst, struct proc *src)
 {
     (void)dst; (void)src;
     return -1;                          /* fork: the child would need the parent's addresses */
+}
+
+/* Nothing faults here, so a stack that runs past its end writes over
+   whatever lies below it (a kernel block, another process's memory). Its
+   lowest words hold a pattern (nommu_exec.c); a system call that finds
+   them changed sends SIGSEGV, as a guard page's fault would. Late (the
+   writes were made), but the process stops, and it is said why. */
+void ustack_check(struct proc *p)
+{
+    struct mm *m = p->mm;
+    if (!m || !m->stack_guard)
+        return;
+    const uint32_t *g = (const uint32_t *)(unsigned long)m->stack_guard;
+    for (int i = 0; i < USTACK_GUARD_WORDS; i++)
+        if (g[i] != USTACK_GUARD) {
+            kprintf("rainyday: pid %d (%s): its stack overflowed (%llu KiB: PT_GNU_STACK)\n", p->pid, p->name,
+                    (unsigned long long)((m->stack_top - m->stack_guard) >> 10));
+            m->stack_guard = 0;
+            signal_send(p, SIGSEGV);
+            return;
+        }
 }
 
 void uvm_init(void)

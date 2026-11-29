@@ -56,6 +56,7 @@ typedef struct {
 #define PT_LOAD      1
 #define PT_DYNAMIC   2
 #define PT_INTERP    3
+#define PT_GNU_STACK 0x6474E551
 #define DT_NULL      0
 #define DT_RELA      7
 #define DT_RELASZ    8
@@ -296,10 +297,26 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     if (!p->mm->heap)
         return -ENOMEM;
 
-    uint32_t stack = region_block(p, USER_STACK_SIZE, PROT_READ | PROT_WRITE, 0);
+    /* the stack: the size PT_GNU_STACK asks (Linux FDPIC's rule), else
+       USER_STACK_SIZE; in SRAM when a run of it is free, else in bulk
+       memory. Its lowest words: the guard ustack_check looks at */
+    uint32_t stack_size = USER_STACK_SIZE;
+    for (int i = 0; i < eh.e_phnum; i++)
+        if (ph[i].p_type == PT_GNU_STACK && ph[i].p_memsz)
+            stack_size = (uint32_t)PAGE_ROUND_UP(ph[i].p_memsz);
+    if (stack_size < 2 * PAGE_SIZE)
+        stack_size = 2 * PAGE_SIZE;
+    if (stack_size > (1u << 20))
+        return -ENOMEM;
+    uint32_t stack = region_block(p, stack_size, PROT_READ | PROT_WRITE, 0);
+    if (!stack)
+        stack = region_block(p, stack_size, PROT_READ | PROT_WRITE, 1);
     if (!stack)
         return -ENOMEM;
-    uint32_t stack_top = stack + USER_STACK_SIZE;
+    uint32_t stack_top = stack + stack_size;
+    for (int i = 0; i < USTACK_GUARD_WORDS; i++)
+        ((uint32_t *)(unsigned long)stack)[i] = USTACK_GUARD;
+    p->mm->stack_guard = stack;
     p->mm->stack_top = stack_top;
     p->mm->mmap_base = stack;
 
@@ -321,7 +338,7 @@ int elf_exec(struct proc *p, struct inode *ip, const char *execfn, char *const a
     for (int i = 0; i < envc; i++)
         need += strlen(envp[i]) + 1 + 4;
     need += 2 * 18 * 4;                 /* the auxiliary vector */
-    if (need > USER_STACK_SIZE / 2) {
+    if (need > stack_size / 2) {
         kfree(vec);
         return -E2BIG;
     }

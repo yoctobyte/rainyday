@@ -33,6 +33,11 @@ static int shared_frame(uint64_t pa)
 }
 
 /* Map a zeroed page at va if a region allows the access. */
+void ustack_check(struct proc *p)
+{
+    (void)p;                            /* (a guard page faults instead) */
+}
+
 int uvm_fault(struct proc *p, uint64_t va, int write)
 {
     return fault(p, va, write, 0);

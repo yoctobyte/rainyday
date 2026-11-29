@@ -67,7 +67,7 @@ void cmain(long *sp)
         unsigned long before = 0;
         for (const char *d = argc > 2 ? argv[2] : "0"; *d; d++)
             before = before * 10 + (unsigned long)(*d - '0');
-        if (before - freeram() >= 200 * 1024)
+        if (before - freeram() >= 240 * 1024)  /* (its data's two 64 KiB pages, its 32 KiB stack, the kernel's) */
             sc(NR_exit, 2, 0, 0, 0);    /* its code was copied: two 64 KiB pages more */
         int ok = counter == 100 && big[69999] == 0;
         counter = 7;

@@ -142,6 +142,7 @@ struct mm {
     struct inode *exe;          /* the program it runs (held; ETXTBSY while it does) */
     uint64_t stack_top;         /* the end of the main stack (randomized) */
     struct window *win;         /* no MMU: a fixed-address program's user window (window.h) */
+    uint64_t stack_guard;       /* no MMU: the main stack's lowest words, a pattern checked (0: none) */
 };
 
 struct fdtable {
@@ -394,6 +395,9 @@ long uvm_map_device(struct proc *p, uint64_t len, int prot, uint64_t pa, int wc,
    never the page tables themselves (an MMU-less build has none) */
 void uvm_init(void);                    /* after the frame allocator */
 int uvm_space_new(struct mm *m);        /* m's address space, kernel part only; -ENOMEM */
+void ustack_check(struct proc *p);       /* no MMU: its stack overrun is SIGSEGV (else nothing) */
+#define USTACK_GUARD        0x57AC6A4Du /* (mm->stack_guard's words) */
+#define USTACK_GUARD_WORDS  16
 void uvm_space_free(struct mm *m);      /* its user pages and tables */
 void uvm_switch(struct mm *m);          /* run on m's address space (0: the kernel's) */
 void uvm_leave(void);                   /* off any process's address space (it may be freed) */
