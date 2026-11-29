@@ -44,6 +44,7 @@
 #define EFBIG         27
 #define ENODATA       61
 #define ESTALE        116
+#define EOVERFLOW     75
 #define EUCLEAN       117
 #define ELOOP         40
 #define ELIBBAD       80

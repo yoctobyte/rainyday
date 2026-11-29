@@ -311,6 +311,7 @@ int mount_up(struct path *p);                   /* a mount's root: to its mount 
 struct mount *mount_find(struct inode *ip);     /* a mount that shows ip */
 struct path mount_ns_root(void);                /* the namespace's "/" */
 int mount_id_of(struct path p, int *is_root);   /* its mount's id; whether p is that mount's root */
+struct inode *mount_root_inode(struct mount *m);   /* what it shows (0 for none) */
 int mount_shows(struct inode *root);            /* root is mounted somewhere */
 /* a mount's flags: the ST_ bits statfs reports */
 #define MNT_RDONLY     1

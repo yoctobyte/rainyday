@@ -242,45 +242,12 @@ static long sys_openat(long dirfd, unsigned long path, int flags, uint32_t mode)
 }
 
 /* openat with path already in the kernel (sys_openat's copy, openat2's) */
-static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
+/* the second half of an open: ip found (at), the checks and the file
+   made (open_at's, open_by_handle_at's) */
+static long open_found(struct path at, int flags, int created)
 {
-    struct path dir;
-    struct inode *ip;
-    int r = at_dir(dirfd, path, &dir);
-    if (r < 0)
-        return r;
-    if (flags & O_PATH)
-        return open_path(dir, (const char *)path, flags);
-    int created = 0;
-    struct path at = { 0, 0 };          /* where it was found */
-    if ((flags & O_CREAT) && current->landlock) {   /* (made: Landlock's make-reg where it goes) */
-        struct path t;
-        if (fs_lookup_path(dir, (const char *)path, &t) == -ENOENT &&
-            (r = landlock_parent(dir, (const char *)path, LL_MAKE_REG)) < 0)
-            return r;
-    }
-    if (flags & O_CREAT) {
-        ip = 0;                         /* (not set for "." or "..") */
-        r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
-        created = r == 0;
-        struct inode *pdir;
-        if (r == -EEXIST && !(flags & O_EXCL) && ip && (ip->mode & S_IFMT) != S_IFLNK &&
-            fs_lookup_parent(dir, (const char *)path, &pdir) == 0 &&
-            may_create_in_sticky(pdir, ip) < 0)
-            return -EACCES;             /* (a symlink there: protected_symlinks') */
-        if (r == -EEXIST && !(flags & O_EXCL) &&
-            (r = fs_lookup_path(dir, (const char *)path, &at)) == 0)   /* follows a symlink */
-            ip = at.ip;
-    } else if (flags & O_NOFOLLOW) {
-        if ((r = fs_lookup_path_nofollow(dir, (const char *)path, &at)) == 0)
-            ip = at.ip;
-        if (r == 0 && (ip->mode & S_IFMT) == S_IFLNK)
-            r = -ELOOP;
-    } else if ((r = fs_lookup_path(dir, (const char *)path, &at)) == 0) {
-        ip = at.ip;
-    }
-    if (r < 0)
-        return r;
+    struct inode *ip = at.ip;
+    int r;
     uint32_t type = ip->mode & S_IFMT;
     if ((flags & O_DIRECTORY) && type != S_IFDIR)
         return -ENOTDIR;
@@ -358,6 +325,49 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
     else
         fsn_inode(ip, FSN_OPEN);
     return fd;
+}
+
+static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
+{
+    struct path dir;
+    struct inode *ip;
+    int r = at_dir(dirfd, path, &dir);
+    if (r < 0)
+        return r;
+    if (flags & O_PATH)
+        return open_path(dir, (const char *)path, flags);
+    int created = 0;
+    struct path at = { 0, 0 };          /* where it was found */
+    if ((flags & O_CREAT) && current->landlock) {   /* (made: Landlock's make-reg where it goes) */
+        struct path t;
+        if (fs_lookup_path(dir, (const char *)path, &t) == -ENOENT &&
+            (r = landlock_parent(dir, (const char *)path, LL_MAKE_REG)) < 0)
+            return r;
+    }
+    if (flags & O_CREAT) {
+        ip = 0;                         /* (not set for "." or "..") */
+        r = fs_create(dir, (const char *)path, S_IFREG | (mode & 07777) | S_UMASK, &ip);
+        created = r == 0;
+        struct inode *pdir;
+        if (r == -EEXIST && !(flags & O_EXCL) && ip && (ip->mode & S_IFMT) != S_IFLNK &&
+            fs_lookup_parent(dir, (const char *)path, &pdir) == 0 &&
+            may_create_in_sticky(pdir, ip) < 0)
+            return -EACCES;             /* (a symlink there: protected_symlinks') */
+        if (r == -EEXIST && !(flags & O_EXCL) &&
+            (r = fs_lookup_path(dir, (const char *)path, &at)) == 0)   /* follows a symlink */
+            ip = at.ip;
+    } else if (flags & O_NOFOLLOW) {
+        if ((r = fs_lookup_path_nofollow(dir, (const char *)path, &at)) == 0)
+            ip = at.ip;
+        if (r == 0 && (ip->mode & S_IFMT) == S_IFLNK)
+            r = -ELOOP;
+    } else if ((r = fs_lookup_path(dir, (const char *)path, &at)) == 0) {
+        ip = at.ip;
+    }
+    if (r < 0)
+        return r;
+    at.ip = ip;
+    return open_found(at, flags, created);
 }
 
 static long sys_close(long fd)
@@ -841,6 +851,144 @@ static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int f
     struct linux_stat st;
     fill_stat(ip, &st);
     return copy_to_user(out, &st, sizeof st);
+}
+
+/* name_to_handle_at, open_by_handle_at: a file named by a handle rather
+   than a path (systemd compares files and mounts by them). The handle:
+   the inode number and the filesystem's device, 16 bytes, type
+   HANDLE_TYPE. Opening one looks through what of the mount's tree is in
+   memory (all of a tmpfs; on a disk filesystem the inodes looked up
+   since they were read in): a file not there is ESTALE, as Linux's for a
+   file gone. */
+#define HANDLE_TYPE     0x52            /* (ours; Linux's are its filesystems') */
+#define HANDLE_BYTES    16
+#define AT_HANDLE_FID   0x200
+#define AT_HANDLE_MNT_ID_UNIQUE 0x001
+#define AT_SYMLINK_FOLLOW 0x400
+
+static long sys_name_to_handle_at(long dirfd, unsigned long path, unsigned long handle, unsigned long mnt_out,
+                                  int flags)
+{
+    if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_FOLLOW | AT_HANDLE_FID | AT_HANDLE_MNT_ID_UNIQUE))
+        return -EINVAL;
+    if (!(path = user_path(path, 0)))
+        return -EFAULT;
+    struct path at;
+    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
+        struct file *f = fd_get_raw(dirfd);
+        if (!f)
+            return -EBADF;
+        if (!f->inode)
+            return -EOPNOTSUPP;         /* (a pipe, a socket: no filesystem) */
+        at = (struct path){ f->mnt, f->inode };
+    } else {
+        struct path dir;
+        int r = at_dir(dirfd, path, &dir);
+        if (r < 0)
+            return r;
+        r = (flags & AT_SYMLINK_FOLLOW) ? fs_lookup_path(dir, (const char *)path, &at)
+                                        : fs_lookup_path_nofollow(dir, (const char *)path, &at);
+        if (r < 0)
+            return r;
+    }
+    uint32_t want;
+    if (copy_from_user(&want, handle, 4) < 0)
+        return -EFAULT;
+    if (want > 128)
+        return -EINVAL;                 /* (MAX_HANDLE_SZ) */
+    uint32_t hb = HANDLE_BYTES;
+    if (want < HANDLE_BYTES) {
+        if (copy_to_user(handle, &hb, 4) < 0)
+            return -EFAULT;
+        return -EOVERFLOW;              /* (the size it needs, told) */
+    }
+    uint8_t h[8 + HANDLE_BYTES];
+    int32_t type = HANDLE_TYPE;
+    uint64_t ino = at.ip->ino, dev = at.ip->dev;
+    memcpy(h, &hb, 4);
+    memcpy(h + 4, &type, 4);
+    memcpy(h + 8, &ino, 8);
+    memcpy(h + 16, &dev, 8);
+    int root, id = mount_id_of(at, &root);
+    if (copy_to_user(handle, h, sizeof h) < 0)
+        return -EFAULT;
+    if (flags & AT_HANDLE_MNT_ID_UNIQUE) {
+        uint64_t u = (uint64_t)id;
+        return copy_to_user(mnt_out, &u, 8) < 0 ? -EFAULT : 0;
+    }
+    return copy_to_user(mnt_out, &id, 4) < 0 ? -EFAULT : 0;
+}
+
+static struct inode *find_ino(struct inode *dir, uint64_t ino, uint32_t dev, int depth)
+{
+    if (dir->ino == ino && dir->dev == dev)
+        return dir;
+    if ((dir->mode & S_IFMT) != S_IFDIR || depth > 40)
+        return 0;
+    for (struct dentry *d = dir->children; d; d = d->next) {
+        if (!d->inode)
+            continue;
+        if (d->inode->ino == ino && d->inode->dev == dev)
+            return d->inode;
+        if ((d->inode->mode & S_IFMT) == S_IFDIR) {
+            struct inode *f = find_ino(d->inode, ino, dev, depth + 1);
+            if (f)
+                return f;
+        }
+    }
+    return 0;
+}
+
+static long sys_open_by_handle_at(long mount_fd, unsigned long handle, int flags)
+{
+    if (!capable(CAP_DAC_READ_SEARCH))
+        return -EPERM;
+    uint8_t h[8 + HANDLE_BYTES];
+    if (copy_from_user(h, handle, 8) < 0)
+        return -EFAULT;
+    uint32_t hb;
+    int32_t type;
+    memcpy(&hb, h, 4);
+    memcpy(&type, h + 4, 4);
+    if (hb != HANDLE_BYTES || type != HANDLE_TYPE)
+        return hb > 128 ? -EINVAL : -ESTALE;
+    if (copy_from_user(h + 8, handle + 8, HANDLE_BYTES) < 0)
+        return -EFAULT;
+    uint64_t ino, dev;
+    memcpy(&ino, h + 8, 8);
+    memcpy(&dev, h + 16, 8);
+    struct path m;
+    if (mount_fd == AT_FDCWD) {
+        m = current->cwd;
+    } else {
+        struct file *f = fd_get_raw(mount_fd);
+        if (!f)
+            return -EBADF;
+        if (!f->inode)
+            return -EINVAL;
+        m = (struct path){ f->mnt, f->inode };
+    }
+    struct mount *mt = m.mnt ? m.mnt : mount_find(m.ip);
+    struct inode *root = mount_root_inode(mt);
+    struct inode *ip = root && root->dev == (uint32_t)dev ? find_ino(root, ino, (uint32_t)dev, 0) : 0;
+    if (!ip)
+        return -ESTALE;
+    struct path at = { mt, ip };
+    if (flags & O_PATH) {
+        struct file *f = file_open_path(ip, flags & (O_DIRECTORY | O_NOFOLLOW));
+        if (!f)
+            return -ENOMEM;
+        f->mnt = mt;
+        int fd = fd_install(f, 0, flags & O_CLOEXEC);
+        if (fd < 0)
+            file_close(f);
+        return fd;
+    }
+    if ((ip->mode & S_IFMT) == S_IFLNK)
+        return -ELOOP;
+    if (flags & O_CREAT)
+        return -EINVAL;
+    return open_found(at, flags, 0);
 }
 
 /* statx: the same facts as stat, in struct statx (256 bytes) */
@@ -5331,6 +5479,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
         kprintf("rainyday: %s\n", (uint32_t)a2 == 0x4321fedc ? "power off" : "halt");
         kernel_shutdown(0);
     case __NR_statx:              return sys_statx((long)(int)a0, a1, (int)a2, a4);
+    case __NR_name_to_handle_at:  return sys_name_to_handle_at((long)(int)a0, a1, a2, a3, (int)a4);
+    case __NR_open_by_handle_at:  return sys_open_by_handle_at((long)(int)a0, a1, (int)a2);
     case __NR_faccessat2:         return sys_faccessat((long)(int)a0, a1, (int)a2, (int)a3);
     case __NR_truncate:           return sys_truncate(a0, (int64_t)a1);
     case __NR_utimensat:          return sys_utimensat((long)(int)a0, a1, a2, (int)a3);
