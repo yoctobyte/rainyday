@@ -7,6 +7,7 @@
 #include "errno.h"
 #include "kprintf.h"
 #include "lib/string.h"
+#include "rtos.h"
 
 static const char *which;
 
@@ -40,8 +41,120 @@ static void ping(void *arg)
     }
 }
 
+/* ---- rtos.c's primitives ---- */
+static struct rtos_sem *sem;
+static struct rtos_mutex *mtx;
+static struct rtos_queue *q;
+static struct rtos_events *ev;
+static volatile int helper_step, helper_got, one_shots, periodic_runs;
+static int bad, nap;                    /* (nap: a channel nobody wakes, to sleep a while on) */
+
+#define CHECK(c, what)                                                      \
+    do {                                                                    \
+        if (!(c)) {                                                         \
+            kprintf("ktest: rtos: %s FAILED (line %d)\n", what, __LINE__);  \
+            bad++;                                                          \
+        }                                                                   \
+    } while (0)
+
+static void helper(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 3; i++) {       /* 1: three gives, a tick apart */
+        sleep_nointr_until(&nap, ticks + 1);
+        rtos_sem_give(sem);
+    }
+    while (helper_step != 1)            /* (until the test holds the mutex) */
+        sleep_nointr((void *)&helper_step);
+    helper_got = rtos_mutex_lock(mtx, 2);   /* 2: kept out (the test holds it twice) */
+    helper_step = 2;
+    wakeup((void *)&helper_step);
+    helper_got += 10 * rtos_mutex_lock(mtx, RTOS_FOREVER);   /* 3: let in once it is free */
+    rtos_mutex_unlock(mtx);
+    uint64_t v = 77;                    /* 4: wakes the test's receive */
+    sleep_nointr_until(&nap, ticks + 2);
+    rtos_queue_send(q, &v, RTOS_FOREVER, 0);
+    sleep_nointr_until(&nap, ticks + 2);   /* 5: the events, one bit at a time */
+    rtos_events_set(ev, 1);
+    sleep_nointr_until(&nap, ticks + 2);
+    rtos_events_set(ev, 2);
+}
+
+static void one_shot(void *arg)
+{
+    (void)arg;
+    one_shots++;
+}
+
+static void periodic(void *arg)
+{
+    (void)arg;
+    periodic_runs++;
+}
+
+static void rtos_test(void *arg)
+{
+    (void)arg;
+    sem = rtos_sem_new(3, 0);
+    mtx = rtos_mutex_new();
+    q = rtos_queue_new(4, 8);
+    ev = rtos_events_new();
+    CHECK(sem && mtx && q && ev && rtos_start() == 0, "made");
+    if (bad)
+        goto out;
+    kthread_create(helper, 0, "ktest-help", 0);
+    for (int i = 0; i < 3; i++)
+        CHECK(rtos_sem_take(sem, RTOS_FOREVER) == 1, "semaphore: take (woken by a give)");
+    uint64_t t0 = ticks;
+    CHECK(rtos_sem_take(sem, 5) == 0 && ticks - t0 >= 5, "semaphore: a timed take times out after its time");
+    CHECK(rtos_sem_give(sem) && rtos_sem_give(sem) && rtos_sem_give(sem) && !rtos_sem_give(sem), "semaphore: at its max");
+    CHECK(rtos_mutex_lock(mtx, 0) && rtos_mutex_lock(mtx, 0), "mutex: taken twice by its owner");
+    helper_step = 1;
+    wakeup((void *)&helper_step);
+    while (helper_step != 2)
+        sleep_nointr((void *)&helper_step);
+    CHECK(helper_got == 0, "mutex: another kept out");
+    CHECK(rtos_mutex_unlock(mtx) && rtos_mutex_unlock(mtx), "mutex: given back twice");
+    uint64_t v, a = 1, b = 2, c = 3, d = 4;
+    rtos_queue_recv(q, &v, RTOS_FOREVER);
+    CHECK(v == 77, "queue: a waiting receive woken by a send");
+    CHECK(helper_got == 10, "mutex: the other let in once free");
+    CHECK(rtos_queue_send(q, &b, 0, 0) && rtos_queue_send(q, &c, 0, 0) && rtos_queue_send(q, &a, 0, 1) &&
+              rtos_queue_send(q, &d, 0, 0), "queue: four in (one at the front)");
+    CHECK(!rtos_queue_send(q, &a, 0, 0) && !rtos_queue_send_isr(q, &a, 0) && rtos_queue_waiting(q) == 4,
+          "queue: full");
+    for (uint64_t want = 1; want <= 4; want++)
+        CHECK(rtos_queue_recv(q, &v, 0) && v == want, "queue: in order");
+    CHECK(!rtos_queue_recv(q, &v, 1), "queue: empty");
+    int woke = 0;
+    CHECK(rtos_queue_send_isr(q, &a, &woke) && woke == 0, "queue: an interrupt's send, nobody waiting");
+    rtos_queue_recv(q, &v, 0);
+    uint32_t got = rtos_events_wait(ev, 3, 0, 0, RTOS_FOREVER);
+    CHECK(got == 1, "events: any of two (the first)");
+    got = rtos_events_wait(ev, 3, 1, 1, RTOS_FOREVER);
+    CHECK(got == 3 && rtos_events_wait(ev, 3, 0, 0, 0) == 0, "events: all of two, cleared on the way out");
+    struct rtos_timer t1, t2;
+    rtos_timer_init(&t1, one_shot, 0);
+    rtos_timer_init(&t2, periodic, 0);
+    rtos_timer_arm_us(&t1, 30000, 0);
+    rtos_timer_arm_us(&t2, 20000, 1);
+    sleep_nointr_until(&nap, ticks + 21);
+    rtos_timer_disarm(&t2);
+    int runs = periodic_runs;
+    sleep_nointr_until(&nap, ticks + 10);
+    CHECK(one_shots == 1, "timer: once");
+    CHECK(runs >= 9 && runs <= 11 && periodic_runs == runs, "timer: every 20 ms for 210 ms, then disarmed");
+out:
+    kprintf("ktest: rtos %s\n", bad ? "FAILED" : "ok");
+}
+
 void ktest_start(void)
 {
+    if (which && strcmp(which, "rtos") == 0) {
+        if (!kthread_create(rtos_test, 0, "ktest-rtos", 0))
+            kprintf("ktest: rtos FAILED (not made)\n");
+        return;
+    }
     if (!which)
         return;
     if (strcmp(which, "kthread") == 0) {
