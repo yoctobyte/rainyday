@@ -54,6 +54,7 @@ void pci_pm_resume(void);
 void pci_groups_init(void);                      /* isolation groups (the IOMMU's, once it is on) */
 int pci_group(const struct pci_dev *d);          /* its isolation group; -1: none (no IOMMU) */
 int pci_group_size(int group);                   /* the functions in it */
+int pci_secondary(const struct pci_dev *d);   /* the bus behind a bridge; -1: none */
 int pci_slot_add(int bus, int dev, int *out, int max);    /* hotplug: the functions new in a slot (their places, pci_nth's) */
 int pci_slot_funcs(int bus, int dev, int *out, int max);  /* the functions known in it */
 void pci_gone(int i);                            /* the function at place i left */

@@ -216,7 +216,9 @@ int vio_open(struct vio *v, const struct pci_dev *d)
     memset(v, 0, sizeof *v);
     v->pci = *d;
     uint32_t bar0 = pci_bar(d, 0);
-    if (d->device < 0x1040 && (bar0 & 1)) {
+    if (d->device < 0x1040 && (bar0 & 1) && (bar0 & ~3u)) {   /* (an I/O BAR given no address: behind a
+                                                                bridge without an I/O window; a transitional
+                                                                device then driven by its modern structures) */
         v->io = (uint16_t)(bar0 & ~3u);
         pci_enable_io_and_dma(d);
     } else {

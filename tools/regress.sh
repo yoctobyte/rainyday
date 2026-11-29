@@ -305,6 +305,8 @@ s_acpi() {
       check "disk hotplug on $m, NVMe (the same: shut down at the eject) $k" "$work/a.log" '^diskhotplugtest: ok'
       MACHINE=$m DISK=ahci tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "disk hotplug on $m, AHCI (in the slot from boot: ejected while mounted) $k" "$work/a.log" '^diskhotplugtest: ok'
+      MACHINE=$m BRIDGE=1 tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "bridge hotplug on $m (a bridge and the disk behind it at once: numbered, windows sized, ejected together) $k" "$work/a.log" '^diskhotplugtest: ok'
     done
     for m in pc q35; do   # (q35: the chipset's own registers put back, its ACPI block among them)
       MACHINE=$m tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1

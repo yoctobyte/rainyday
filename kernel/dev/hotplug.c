@@ -30,6 +30,14 @@ int pci_hot_remove(int bus, int dev, int forced)
 {
     int at[8];
     int k = pci_slot_funcs(bus, dev, at, 8);
+    for (int i = 0; i < k; i++) {      /* a bridge: what is behind it first, the deepest first */
+        struct pci_dev d;
+        pci_nth(at[i], &d);
+        int sec = pci_secondary(&d);
+        for (int s = 0; sec > 0 && s < 32; s++)
+            if (pci_slot_funcs(sec, s, (int[8]){ 0 }, 8) && pci_hot_remove(sec, s, forced) < 0)
+                return -1;
+    }
     for (int i = 0; i < k; i++) {
         struct pci_dev d;
         pci_nth(at[i], &d);
@@ -63,12 +71,12 @@ int pci_hot_remove(int bus, int dev, int forced)
 /* the functions new in the slot; an empty slot: those known there went */
 int pci_hot_add(int bus, int dev)
 {
-    int at[8];
+    int at[64];                         /* (a bridge: what is behind it too) */
     if ((pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0) & 0xFFFF) == 0xFFFF) {
         pci_hot_remove(bus, dev, 1);
         return 0;
     }
-    int k = pci_slot_add(bus, dev, at, 8);
+    int k = pci_slot_add(bus, dev, at, 64);
     for (int i = 0; i < k; i++) {
         struct pci_dev d;
         pci_nth(at[i], &d);

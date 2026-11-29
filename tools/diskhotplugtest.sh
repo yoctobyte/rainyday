@@ -11,7 +11,9 @@
 #   tools/diskhotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default pc;
 #   DISK=nvme: an NVMe controller instead, its namespace nvme0n1;
 #   DISK=ahci: an AHCI controller with the disk (sda) in the slot from the
-#   start, as QEMU puts no disk on one hot-added: one round, the eject)
+#   start, as QEMU puts no disk on one hot-added: one round, the eject;
+#   BRIDGE=1: a PCI bridge hot-added first (pci-bridge on pc, pcie-pci-bridge
+#   in q35's root port) and the disk behind it at once; the bridge ejected)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: diskhotplugtest.sh KERNEL BUSYBOX}
@@ -73,7 +75,17 @@ if [[ ${DISK:-} == ahci ]]; then
 else
   export COLD=0
 fi
-export HP_ARGS="{$hpdev, 'drive': 'hd', 'id': 'hp', $bus}"
+if [[ ${BRIDGE:-} == 1 ]]; then
+  if [[ ${MACHINE:-pc} == q35 ]]; then
+    slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1,bus-reserve=2)
+    br="{'driver': 'pcie-pci-bridge', 'id': 'br', 'bus': 'rp1', 'addr': '0x0'}"
+  else
+    br="{'driver': 'pci-bridge', 'id': 'br', 'chassis_nr': 1, 'bus': 'pci.0', 'addr': '0x6'}"
+  fi
+  export HP_LIST="[$br, {$hpdev, 'drive': 'hd', 'id': 'hp', 'bus': 'br', 'addr': '0x1'}]" HP_DEL=br
+else
+  export HP_LIST="[{$hpdev, 'drive': 'hd', 'id': 'hp', $bus}]" HP_DEL=hp
+fi
 timeout 120 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" "${slot[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -nic none \
   -blockdev "driver=file,filename=$work/disk.img,node-name=hd" \
@@ -107,9 +119,12 @@ cmd('qmp_capabilities')
 cold = os.environ['COLD'] == '1'
 if wait(b'disk: ready', 600):
     time.sleep(0.3)
-    if not cold: cmd('device_add', **eval(os.environ['HP_ARGS']))
+    if not cold:
+        cmd('stop')                     # (both at once, as a dock's: the bridge and what is behind it)
+        for a in eval(os.environ['HP_LIST']): cmd('device_add', **a)
+        cmd('cont')
     if wait(b'disk: eject it'):
-        cmd('device_del', id='hp')
+        cmd('device_del', id=os.environ['HP_DEL'])
         s.settimeout(15)
         try:
             while 'DEVICE_DELETED' not in events:
@@ -120,7 +135,9 @@ if wait(b'disk: ready', 600):
         s.settimeout(None)
         if not cold and wait(b'disk: again'):
             time.sleep(0.5)
-            cmd('device_add', **eval(os.environ['HP_ARGS']))
+            cmd('stop')
+            for a in eval(os.environ['HP_LIST']): cmd('device_add', **a)
+            cmd('cont')
 wait(b'DISK-DONE', 600)
 EOP
 wait "$vm"; rc=$?

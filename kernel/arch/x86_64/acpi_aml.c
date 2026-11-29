@@ -564,6 +564,11 @@ int acpi_pci_gsi(uint8_t bus, uint8_t dev, uint8_t pin, uint32_t *gsi)
         int k = 0;
         while (k < nbridges && bridges[k].secondary != bus)
             k++;
+        if (k == nbridges && bus != 0) {
+            find_bridges();             /* (a bridge hot-added since: looked for again) */
+            for (k = 0; k < nbridges && bridges[k].secondary != bus; k++)
+                ;
+        }
         if (k == nbridges || bus == 0)
             return -1;
         p = (uint8_t)((p + dev) % 4);
