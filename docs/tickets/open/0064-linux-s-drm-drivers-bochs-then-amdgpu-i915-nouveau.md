@@ -66,3 +66,4 @@ each step in the regression suite.
 processes), pass -msse2 along with --freestanding (pxx 4450683d47+). pxx's
 --freestanding otherwise refuses all floating point, unlike gcc's
 -ffreestanding, and amdgpu's DC/DML files would fail.
+- 2026-11-29: On ford, the pxx-built kernel and live image (the radeon build), netbooted: radeon (1002:665f) through drmhost-radeon as /dev/dri/card0 and renderD128, rumpnic with DHCP, USB and PS/2 input. pxx (e8fad38eb2) then built toybox, mksh, dropbear and busybox on the machine itself: 4 built, 0 failed, 302 s with JOBS=4. busybox ran, and an ssh login into the pxx-built dropbear worked. This is the ford check before the new radeon build ships. Still open: virgl, speed and amdgpu (pxx with -msse2).
