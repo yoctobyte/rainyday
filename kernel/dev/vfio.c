@@ -83,6 +83,7 @@
 #define IDX_CONFIG VFIO_PCI_CONFIG_REGION_INDEX
 #define IDX_VGA    VFIO_PCI_VGA_REGION_INDEX
 #define NREGIONS   VFIO_PCI_NUM_REGIONS
+#define IDX_OPREGION NREGIONS           /* Intel graphics: the first device-specific region (its OpRegion) */
 #define IRQ_INTX VFIO_PCI_INTX_IRQ_INDEX
 #define IRQ_MSI  VFIO_PCI_MSI_IRQ_INDEX
 #define IRQ_MSIX VFIO_PCI_MSIX_IRQ_INDEX
@@ -131,6 +132,10 @@ struct gate {
     int touched;                        /* a driver opened the device (its state may be the driver's now) */
     int gone;                           /* given back (vfio_unbind): no gate until bound again */
     uint16_t cmd0;                      /* the command register as the kernel found it */
+    uint8_t *opregion;                  /* Intel graphics: its OpRegion's copy (opregion_find), opregion_len */
+    uint32_t opregion_len;
+    int opregion_tried;
+    uint32_t asls;                      /* config 0xFC as firmware left it (Intel: the OpRegion's address) */
     uint8_t *rom;                       /* its ROM's copy (rom_find), rom_len bytes; rom_tried: looked */
     uint32_t rom_len;
     int rom_tried;
@@ -423,6 +428,7 @@ static int gate_add(const struct pci_dev *dp)
         if (n == ngates)
             ngates++;
         g->cmd0 = (uint16_t)pci_read32(&d, 0x04);
+        g->asls = d.vendor == 0x8086 ? pci_read32(&d, 0xFC) : 0;   /* (firmware's, before a driver writes it) */
         g->irq_index = -1;
         gate_name(g);
         for (int i = 0; i < 6; i++) {
@@ -1367,6 +1373,109 @@ static long config_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int 
     return (long)n;
 }
 
+/* ---- Intel graphics' OpRegion ----
+   What i915 reads at boot from the address in config 0xFC (ASLS): ACPI's
+   mailboxes and the video BIOS tables (VBT), which say how the panel and
+   the ports are wired. As Linux's vfio_pci_igd.c gives it: a read-only,
+   device-specific region (VFIO_REGION_SUBTYPE_INTEL_IGD_OPREGION), a copy
+   made at first use; an extended VBT (version 2.0: RVDA absolute, 2.1+:
+   relative) put right after the 8 KiB, said as version 2.1 with RVDA 8 KiB.
+   The address must be firmware's (inside a reserved or ACPI entry of the
+   boot memory map, touching no RAM) and say "IntelGraphicsMem": a driver
+   cannot steer the kernel into copying it any other memory (config 0xFC is
+   the driver's to write: the value read is the one firmware left at boot,
+   kept before the gate opened). Not tried yet on an Intel machine. */
+#define OPREGION_SIZE   0x2000u
+#define OPREGION_VER    0x16            /* (u16: 0x0200 for 2.0) */
+#define OPREGION_RVDA   0x3BA           /* (u64) */
+#define OPREGION_RVDS   0x3C2           /* (u32) */
+#define OPREGION_MAXVBT (1u << 20)
+
+static int firmware_range(uint64_t pa, uint64_t len)
+{
+    int inside = 0;
+    if (!pa || pa + len < pa)
+        return 0;
+    for (int i = 0; i < boot.nmmap; i++) {
+        const struct boot_region *e = &boot.mmap[i];
+        if (e->type == 1 && overlaps(pa, len, e->addr, e->len))
+            return 0;                   /* (RAM: never) */
+        if (e->type != 1 && pa >= e->addr && pa + len <= e->addr + e->len)
+            inside = 1;
+    }
+    return inside;
+}
+
+static int is_intel_display(const struct gate *g)
+{
+    return g->pci.vendor == 0x8086 && (pci_read32(&g->pci, 0x08) >> 24) == 0x03;
+}
+
+static int copy_firmware(uint64_t pa, uint32_t len, uint8_t *to)
+{
+    if (!firmware_range(pa, len))
+        return -1;
+    const volatile uint8_t *m = ioremap(pa, len);
+    if (!m)
+        return -1;
+    for (uint32_t i = 0; i < len; i++)
+        to[i] = m[i];
+    return 0;
+}
+
+static void opregion_find(struct gate *g)
+{
+    if (g->opregion_tried)
+        return;
+    g->opregion_tried = 1;
+    if (!is_intel_display(g) || !g->asls)
+        return;
+    uint8_t *base = kmalloc(OPREGION_SIZE);
+    if (!base)
+        return;
+    if (copy_firmware(g->asls, OPREGION_SIZE, base) < 0 || memcmp(base, "IntelGraphicsMem", 16)) {
+        kprintf("rainyday: vfio: %s: no OpRegion at ASLS %#lx\n", g->name, (unsigned long)g->asls);
+        kfree(base);
+        return;
+    }
+    uint16_t ver;
+    uint64_t rvda = 0;
+    uint32_t rvds = 0;
+    memcpy(&ver, base + OPREGION_VER, 2);
+    if (ver >= 0x0200) {
+        memcpy(&rvda, base + OPREGION_RVDA, 8);
+        memcpy(&rvds, base + OPREGION_RVDS, 4);
+    }
+    uint32_t len = OPREGION_SIZE;
+    if (rvda && rvds && rvds <= OPREGION_MAXVBT) {
+        uint64_t vbt = ver == 0x0200 ? rvda : g->asls + rvda;   /* (2.0: absolute; 2.1 on: from the OpRegion) */
+        uint8_t *all = kmalloc(OPREGION_SIZE + rvds);
+        if (all && copy_firmware(vbt, rvds, all + OPREGION_SIZE) == 0) {
+            memcpy(all, base, OPREGION_SIZE);
+            uint16_t v21 = 0x0201;
+            uint64_t rel = OPREGION_SIZE;
+            if (ver == 0x0200)
+                memcpy(all + OPREGION_VER, &v21, 2);
+            memcpy(all + OPREGION_RVDA, &rel, 8);
+            kfree(base);
+            base = all;
+            len = OPREGION_SIZE + rvds;
+        } else {
+            kfree(all);                 /* (the VBT left out: RVDA and RVDS said none) */
+            memset(base + OPREGION_RVDA, 0, 12);
+        }
+    } else if (rvda || rvds)
+        memset(base + OPREGION_RVDA, 0, 12);
+    g->opregion = base;
+    g->opregion_len = len;
+    kprintf("rainyday: vfio: %s: OpRegion %u.%u, %u bytes\n", g->name, ver >> 8, ver & 0xFF, len);
+}
+
+static int nregions(struct gate *g)
+{
+    return is_intel_display(g) && g->asls ? NREGIONS + 1 : NREGIONS;
+}
+
 long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write)
 {
     struct gate *g = f->priv;
@@ -1383,6 +1492,12 @@ long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write
             return 0;
         r = (long)(n < g->rom_len - o ? n : g->rom_len - o);
         memcpy(buf, g->rom + o, (size_t)r);
+    } else if (i == IDX_OPREGION && i < nregions(g) && !write) {
+        opregion_find(g);
+        if (o >= g->opregion_len)
+            return 0;
+        r = (long)(n < g->opregion_len - o ? n : g->opregion_len - o);
+        memcpy(buf, g->opregion + o, (size_t)r);
     } else
         return -EINVAL;
     if (r > 0)
@@ -1452,7 +1567,7 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
             return -EINVAL;
         u->flags = VFIO_DEVICE_FLAGS_PCI |      /* (RESET: by a function-level reset) */
                    (can_flr(g) ? VFIO_DEVICE_FLAGS_RESET : 0);
-        u->num_regions = NREGIONS;
+        u->num_regions = (uint32_t)nregions(g);
         u->num_irqs = NIRQS;
         return copy_to_user(arg, u, min);
     }
@@ -1461,7 +1576,7 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         struct vfio_region_info ui, *u = &ui;
         if (copy_from_user(u, arg, min))
             return -EFAULT;
-        if (u->argsz < min || u->index >= NREGIONS)
+        if (u->argsz < min || u->index >= (uint32_t)nregions(g))
             return -EINVAL;
         int i = (int)u->index;
         u->offset = (uint64_t)i << SHIFT;
@@ -1479,6 +1594,22 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
             rom_find(g);
             u->size = g->rom_len;
             u->flags = g->rom_len ? VFIO_REGION_INFO_FLAG_READ : 0;
+        } else if (i == IDX_OPREGION) {     /* (its type said as a capability, as Linux) */
+            opregion_find(g);
+            struct vfio_region_info_cap_type ct = {
+                { VFIO_REGION_INFO_CAP_TYPE, 1, 0 },
+                VFIO_REGION_TYPE_PCI_VENDOR_TYPE | 0x8086, VFIO_REGION_SUBTYPE_INTEL_IGD_OPREGION };
+            u->size = g->opregion_len;
+            u->flags = (g->opregion_len ? VFIO_REGION_INFO_FLAG_READ : 0) | VFIO_REGION_INFO_FLAG_CAPS;
+            uint32_t need = (uint32_t)sizeof *u + (uint32_t)sizeof ct;
+            if (u->argsz < need) {      /* (too small: told how big, no chain) */
+                u->argsz = need;
+                return copy_to_user(arg, u, min);
+            }
+            u->cap_offset = sizeof *u;
+            if (copy_to_user(arg + sizeof *u, &ct, sizeof ct))
+                return -EFAULT;
+            return copy_to_user(arg, u, sizeof *u);
         }
         return copy_to_user(arg, u, min);
     }

@@ -69,8 +69,28 @@ struct vfio_region_info {
 #define VFIO_REGION_INFO_FLAG_READ  (1 << 0)
 #define VFIO_REGION_INFO_FLAG_WRITE (1 << 1)
 #define VFIO_REGION_INFO_FLAG_MMAP  (1 << 2)
-/* not in Rainyday: VFIO_REGION_INFO_FLAG_CAPS (bit 3) and the region
-   capabilities (sparse mmap, region types, MSI-X mappable, NVLink) */
+#define VFIO_REGION_INFO_FLAG_CAPS  (1 << 3)   /* capabilities at cap_offset */
+/* the capability chain: each a header, next its offset from the info's start (0: the last) */
+struct vfio_info_cap_header {
+    __u16 id;
+    __u16 version;
+    __u32 next;
+};
+/* a device-specific region's type (Rainyday has only this capability: no
+   sparse mmap, MSI-X mappable or NVLink) */
+#define VFIO_REGION_INFO_CAP_TYPE 1
+struct vfio_region_info_cap_type {
+    struct vfio_info_cap_header header;
+    __u32 type;
+    __u32 subtype;
+};
+#define VFIO_REGION_TYPE_PCI_VENDOR_TYPE (1 << 31)
+#define VFIO_REGION_TYPE_PCI_VENDOR_MASK 0xffff
+/* Intel's (type VFIO_REGION_TYPE_PCI_VENDOR_TYPE | 0x8086): the graphics
+   OpRegion, read-only (ACPI's IGD mailboxes and the VBT, from config 0xFC
+   ASLS); the extended VBT, when there is one, follows the 8 KiB at RVDA
+   8 KiB (version 2.1, as Linux presents it) */
+#define VFIO_REGION_SUBTYPE_INTEL_IGD_OPREGION 1
 #define VFIO_DEVICE_GET_REGION_INFO _IO(VFIO_TYPE, VFIO_BASE + 8)
 
 struct vfio_irq_info {

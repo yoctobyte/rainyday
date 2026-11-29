@@ -333,6 +333,12 @@ int main(int argc, char **argv)
     struct vfio_device_info di = { .argsz = sizeof di };
     CHECK(ioctl(dev, VFIO_DEVICE_GET_INFO, &di) == 0 && (di.flags & VFIO_DEVICE_FLAGS_PCI) &&
           di.num_regions >= 9 && di.num_irqs >= 3, "DEVICE_GET_INFO");
+    {   /* not Intel graphics: no OpRegion (the device-specific region 9) */
+        struct vfio_region_info op = { .argsz = sizeof op, .index = 9 };
+        char b[4];
+        CHECK(di.num_regions == 9 && ioctl(dev, VFIO_DEVICE_GET_REGION_INFO, &op) < 0 && errno == EINVAL &&
+              pread(dev, b, 4, (off_t)9 << 40) < 0, "no region 9 on a device that is not Intel's display");
+    }
     struct vfio_region_info cfg = { .argsz = sizeof cfg, .index = VFIO_PCI_CONFIG_REGION_INDEX };
     struct vfio_region_info b0 = { .argsz = sizeof b0, .index = VFIO_PCI_BAR0_REGION_INDEX };
     CHECK(ioctl(dev, VFIO_DEVICE_GET_REGION_INFO, &cfg) == 0 && cfg.size >= 256, "config region");

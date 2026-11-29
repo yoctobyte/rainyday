@@ -124,7 +124,7 @@ fi
   fi
 } > "$work/put.dbg"
 debugfs -w -f "$work/put.dbg" "$img" > /dev/null 2>&1
-mon=$work/mon
+mon=$(mktemp -u /tmp/sdrun-mon.XXXXXX)   # (a unix socket path: 108 bytes at most, a deep TMPDIR overruns it)
 timeout "${WAIT:-1800}" nice qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m "${MEM:-3G}" -smp 2 -kernel "$kernel" \
   -drive file="$img",format=raw,if=virtio -serial "file:$work/console" -display none -no-reboot \
   -nic user,model=virtio-net-pci "${gpuargs[@]}" -monitor "unix:$mon,server,nowait" \
@@ -149,6 +149,7 @@ EOP
   sleep 0.5
 done
 wait $q
-tr -d '\r' < "$work/console" | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' > "$work/out"
+rm -f -- "$mon"
+tr -d '\r' < "$work/console" | sed 's/\x1b\[[?0-9;]*[a-zA-Z]//g' > "$work/out"   # (pacman's ESC[?25l too)
 grep -a -A100000 'Rainyday.s command\|^sdrun' "$work/out" | grep -av '^rainyday:' | head -400
 grep -aq '^sdrun: exit' "$work/out" || { echo "sdrun: no exit (timeout or hang)"; grep -a 'FAILED\|panic' "$work/out" | head; exit 1; }
