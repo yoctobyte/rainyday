@@ -821,6 +821,9 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
         kfree(c);
         if (rp)
             *rp = copy;
+        s->last_pid = d->cr_pid;        /* (a peek's credentials are its message's, not the last read's) */
+        s->last_uid = d->cr_uid;
+        s->last_gid = d->cr_gid;
         return (long)k;
     }
     s->rq_head = d->next;
@@ -901,6 +904,9 @@ long unix_sendmsg(struct socket *s, const char *buf, uint64_t n, int nonblock, u
             r = err;
         else if (r >= 0 && to->type != SOCK_DGRAM)
             r = -EPROTOTYPE;
+        else if (r >= 0 && to->connected && to->peer != s)
+            r = -EPERM;                 /* (Linux's unix_may_send: one connected elsewhere takes
+                                           only from its peer; anyone could inject, the second audit) */
         if (r < 0) {
             urights_free(rights);
             return r;

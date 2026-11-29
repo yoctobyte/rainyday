@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -264,6 +265,28 @@ static void limits(void)
     check("the limits child", waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+/* a datagram socket connected to its peer takes datagrams from that peer
+   only (Linux's unix_may_send): a third socket sending to its name gets
+   EPERM (the second audit) */
+static void may_send(void)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX }, b = { .sun_family = AF_UNIX };
+    memcpy(a.sun_path, "\0scm-a", 6);
+    memcpy(b.sun_path, "\0scm-b", 6);
+    socklen_t len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 6);
+    int sa = socket(AF_UNIX, SOCK_DGRAM, 0), sb = socket(AF_UNIX, SOCK_DGRAM, 0), sc = socket(AF_UNIX, SOCK_DGRAM, 0);
+    check("may_send: bind", bind(sa, (struct sockaddr *)&a, len) == 0 && bind(sb, (struct sockaddr *)&b, len) == 0);
+    check("may_send: connect", connect(sb, (struct sockaddr *)&a, len) == 0 && connect(sa, (struct sockaddr *)&b, len) == 0);
+    check("may_send: from its peer", send(sa, "p", 1, 0) == 1);
+    check("may_send: not from a third", sendto(sc, "x", 1, 0, (struct sockaddr *)&b, len) == -1 && errno == EPERM);
+    char c[4];
+    check("may_send: what came", recv(sb, c, sizeof c, MSG_DONTWAIT) == 1 && c[0] == 'p' &&
+          recv(sb, c, sizeof c, MSG_DONTWAIT) == -1);
+    close(sa);
+    close(sb);
+    close(sc);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -377,6 +400,7 @@ int main(void)
     }
     cycles();
     limits();
+    may_send();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;
