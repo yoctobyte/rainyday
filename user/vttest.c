@@ -18,6 +18,7 @@
 #include <sys/mount.h>
 
 #define KDSETMODE 0x4B3A
+#define VT_ACTIVATE 0x5606
 #define KDGETMODE 0x4B3B
 #define KDSKBMODE 0x4B45
 #define KDGKBMODE 0x4B44
@@ -94,6 +95,25 @@ int main(void)
     if (a < 0 || ioctl(a, KDGETMODE, &kd) < 0 || kd != 0 || ioctl(a, KDGKBMODE, &kb) < 0 || kb != 3 ||
         ioctl(a, VT_GETMODE, &back) < 0 || back.mode != 0)
         return fail("closing tty2 did not undo KD_GRAPHICS, K_OFF, VT_PROCESS");
+
+    /* a user holding the console's descriptor, not its terminal, changes
+       nothing (the second audit): Linux's CAP_SYS_TTY_CONFIG or ctty */
+    pid_t u = fork();
+    if (u == 0) {
+        if (setgid(1000) < 0 || setuid(1000) < 0)
+            _exit(1);
+        if (ioctl(a, KDSETMODE, 1) != -1 || errno != EPERM || ioctl(a, KDSKBMODE, 4) != -1 || errno != EPERM)
+            _exit(2);
+        struct vt_mode um = { 1, 0, 10, 12, 0 };
+        if (ioctl(a, VT_SETMODE, &um) != -1 || errno != EPERM || ioctl(a, VT_ACTIVATE, 2) != -1 || errno != EPERM)
+            _exit(3);
+        int k = -1;
+        _exit(ioctl(a, KDGETMODE, &k) == 0 ? 0 : 4);    /* (asking: anyone's) */
+    }
+    int ust;
+    waitpid(u, &ust, 0);
+    if (!WIFEXITED(ust) || WEXITSTATUS(ust))
+        return fail("a user's console descriptor changed the console");
 
     /* a second serial port, moved to console 3 */
     if (access("/sys/class", F_OK) != 0 && mount("sysfs", "/sys", "sysfs", 0, 0) < 0)

@@ -868,6 +868,15 @@ static long bg_change(struct tty *t, int master)
     signal_send_group(p->pgid, SIGTTOU);
     return -EINTR;
 }
+/* the screen and keyboard ioctls that change them: the caller's own
+   terminal, or CAP_SYS_TTY_CONFIG, as Linux's vt_ioctl (any open console
+   descriptor was enough: one leaked from a session switched the screen or
+   took the keyboard, the second audit) */
+static int vt_perm(struct tty *t)
+{
+    return current->ctty == t || capable(CAP_SYS_TTY_CONFIG);
+}
+
 
 long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
 {
@@ -910,6 +919,8 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case KDSETMODE:                     /* the console on the screen: text, or a program's graphics */
         if (!t->cons || master)
             return -ENOTTY;
+        if (!vt_perm(t))
+            return -EPERM;
         if (arg > 1)
             return -EINVAL;
         t->graphics = (int)arg;
@@ -922,6 +933,8 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case KDSKBMODE:                     /* the keyboard: characters, codes, or nothing (K_OFF) */
         if (!t->cons || master)
             return -ENOTTY;
+        if (!vt_perm(t))
+            return -EPERM;
         if (arg > K_OFF)
             return -EINVAL;
         t->kbmode = (int)arg;
@@ -965,6 +978,8 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
     case VT_DISALLOCATE:
         if (!t->cons || master)
             return -ENOTTY;
+        if (req != VT_OPENQRY && req != VT_GETSTATE && req != VT_GETMODE && !vt_perm(t))
+            return -EPERM;
         return vt_ioctl(t, req, arg);
     case TIOCGWINSZ:
         return copy_to_user(arg, t->winsize, sizeof t->winsize);
