@@ -993,6 +993,7 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
             break;
         }
         struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
+        memset(e, 0, reclen);              /* (the padding too: kernel heap otherwise) */
         e->d_ino = ino;
         e->d_off = (int64_t)f->off + 1;
         e->d_reclen = (uint16_t)reclen;
@@ -1045,6 +1046,7 @@ static long getdents_k(struct file *f, char *buf, uint64_t n)
             break;
         }
         struct linux_dirent64 *e = (struct linux_dirent64 *)(buf + pos);
+        memset(e, 0, reclen);              /* (the padding too: kernel heap otherwise) */
         e->d_ino = ip->ino;
         e->d_off = (int64_t)f->off + 1;
         e->d_reclen = (uint16_t)reclen;
@@ -3380,7 +3382,12 @@ static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, ui
         k[PATH_MAX - 1] = 0;
         size = strlen(k);
     } else {
-        size = ip->link ? ip->size : 0;
+        /* (the text, not ip->size: a hostile disk or FUSE server says a
+           size the kept text does not have, and the copy ran past it into
+           the heap: the second audit; the text is a C string) */
+        size = 0;
+        while (ip->link && size < ip->size && ip->link[size])
+            size++;
         if (!(k = kmalloc(size ? size : 1)))
             return -ENOMEM;
         memcpy(k, ip->link, size);

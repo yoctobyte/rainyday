@@ -514,6 +514,11 @@ int main(int argc, char **argv)
         struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = 0x200000, .size = 4096 };
         CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &u) == 0 && u.size == 4096, "UNMAP_DMA (%llu)",
               (unsigned long long)u.size);
+    {
+        struct vfio_iommu_type1_dma_unmap huge = { .argsz = sizeof huge, .iova = 0, .size = -4096ULL };
+        CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &huge) == -1 && errno == EINVAL,
+              "UNMAP_DMA past the IOVA space refused");  /* (a 2^52-page walk: the second audit) */
+    }
     }
 
     /* what the kernel keeps of the configuration space (0035) */

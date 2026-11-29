@@ -76,6 +76,41 @@ static void environ_test(void)
 
 /* sysfs: boot_vga on VGA controllers only (mutter's primary GPU), 1 on
    the first; QEMU's pc has its standard VGA */
+/* getdents64: each record's padding, after its name's NUL, is zeros
+   (kernel heap was there: the second audit) */
+static void dirent_pad_test(void)
+{
+    mkdir("/tmp/padtest", 0755);
+    const char *names[] = { "a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg" };
+    for (int i = 0; i < 7; i++) {
+        char p[64];
+        snprintf(p, sizeof p, "/tmp/padtest/%s", names[i]);
+        close(open(p, O_CREAT | O_WRONLY, 0644));
+    }
+    int d = open("/tmp/padtest", O_RDONLY | O_DIRECTORY);
+    char buf[4096];
+    long n = syscall(SYS_getdents64, d, buf, sizeof buf);
+    int dirty = 0;
+    for (long o = 0; o < n;) {
+        unsigned short reclen;
+        memcpy(&reclen, buf + o + 16, 2);
+        const char *name = buf + o + 19;
+        size_t at = 19 + strlen(name) + 1;
+        for (size_t k = at; k < reclen; k++)
+            dirty |= buf[o + k] != 0;
+        o += reclen;
+    }
+    close(d);
+    for (int i = 0; i < 7; i++) {
+        char p[64];
+        snprintf(p, sizeof p, "/tmp/padtest/%s", names[i]);
+        unlink(p);
+    }
+    rmdir("/tmp/padtest");
+    if (n <= 0 || dirty)
+        printf("misctest: FAIL getdents padding (%ld, dirty %d)\n", n, dirty), bad = 1;
+}
+
 static void boot_vga_test(void)
 {
     DIR *dd = opendir("/sys/bus/pci/devices");
@@ -116,6 +151,7 @@ int main(int argc, char **argv)
         return environ_child();
     environ_test();
     boot_vga_test();
+    dirent_pad_test();
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[256], path[300], link[300], sub[300];
     snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());

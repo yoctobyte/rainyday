@@ -677,8 +677,9 @@ static volatile uint8_t *msix_entry(struct gate *g, int i)
 static void slot_release(struct gate *g, int i)
 {
     struct vslot *s = &g->slot[i];
-    if (g->irq_index == IRQ_MSIX && g->msix_tbl)
-        writel(1, msix_entry(g, i) + 12);       /* masked */
+    if (g->irq_index == IRQ_MSIX && g->msix_tbl && i < g->msix_n)
+        writel(1, msix_entry(g, i) + 12);       /* masked (only the table's own entries: past
+                                                   them is another mapping, the second audit) */
     if (s->vec)
         msi_free(s->vec);
     s->vec = 0;
@@ -1542,8 +1543,10 @@ static long unmap_dma(struct vcont *c, unsigned long arg)
     struct vfio_iommu_type1_dma_unmap ui, *u = &ui;
     if (copy_from_user(u, arg, min))
         return -EFAULT;
-    if (u->argsz < min || ((u->iova | u->size) & (PAGE_SIZE - 1)) || u->iova + u->size < u->iova)
-        return -EINVAL;
+    if (u->argsz < min || ((u->iova | u->size) & (PAGE_SIZE - 1)) || u->iova + u->size < u->iova ||
+        u->iova + u->size > iommu_iova_limit())
+        return -EINVAL;                 /* (as MAP_DMA: no more than there may be; 2^64 was a
+                                           2^52-page walk under the big lock, the second audit) */
     uint64_t done = 0;
     unmap_range(c, u->iova, u->size, &done);
     iommu_flush();

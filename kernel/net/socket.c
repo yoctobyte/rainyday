@@ -783,6 +783,7 @@ long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned lo
     if (!tmp)
         return -ENOMEM;
     struct dgram from;
+    memset(&from, 0, sizeof from);     /* (a recv that ends early fills none of it: kernel stack otherwise) */
     long r;
     if (s->domain == AF_UNIX)
         r = unix_recv(s, tmp, room, nb, flags & MSG_PEEK);
