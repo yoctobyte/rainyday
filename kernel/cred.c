@@ -393,7 +393,8 @@ long sys_getgroups(int n, unsigned long list)
         return -EINVAL;
     int ng = p->ngroups;
     uint32_t g[NGROUPS];
-    memcpy(g, p->groups, (size_t)ng * 4);
+    for (int i = 0; i < ng; i++)
+        g[i] = userns_show(1, p->groups[i]);
     if (copy_to_user(list, g, (uint64_t)ng * 4))
         return -EFAULT;
     return ng;
@@ -417,7 +418,8 @@ long sys_setgroups(int n, unsigned long list)
 long sys_getresid(int group, unsigned long a, unsigned long b, unsigned long c)
 {
     struct proc *p = current;
-    uint32_t r = group ? p->gid : p->uid, e = group ? p->egid : p->euid, sv = group ? p->sgid : p->suid;
+    uint32_t r = userns_show(group, group ? p->gid : p->uid), e = userns_show(group, group ? p->egid : p->euid),
+             sv = userns_show(group, group ? p->sgid : p->suid);
     if (put_user(r, a) || put_user(e, b) || put_user(sv, c))
         return -EFAULT;
     return 0;

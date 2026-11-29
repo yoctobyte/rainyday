@@ -57,6 +57,8 @@ struct ns *ns_of(struct proc *p, int kind);         /* (the first one when p has
 /* network namespaces: a new one has a loopback (down) and nothing else */
 long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t n, int write);
                                                     /* /proc/<pid>/{uid,gid}_map (0, 1), setgroups (2) */
+uint32_t userns_show(int which, uint32_t id);       /* an id as current's user namespace shows it:
+                                                       itself inside the map (uid 0, gid 1), else 65534 */
 struct ns *net_first(void);                         /* the first network namespace */
 void net_hold(struct ns *net);                      /* a socket or a queued packet in it */
 void net_put(struct ns *net);

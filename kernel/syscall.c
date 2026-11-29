@@ -784,8 +784,8 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
     st->ino = ip->ino;
     st->nlink = ip->nlink;
     st->mode = ip->mode;
-    st->uid = ip->uid;
-    st->gid = ip->gid;
+    st->uid = userns_show(0, ip->uid);
+    st->gid = userns_show(1, ip->gid);
     st->size = (int64_t)ip->size;
     st->blksize = PAGE_SIZE;
     st->blocks = (int64_t)(ip->sb ? ip->blocks : fs_resident(ip) * (PAGE_SIZE / 512));
@@ -5494,10 +5494,10 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_landlock_create_ruleset: return sys_landlock_create_ruleset(a0, a1, (uint32_t)a2);
     case __NR_landlock_add_rule:  return sys_landlock_add_rule((long)(int)a0, (int)a1, a2, (uint32_t)a3);
     case __NR_landlock_restrict_self: return sys_landlock_restrict_self((long)(int)a0, (uint32_t)a1);
-    case __NR_getuid:             return current->uid;
-    case __NR_getgid:             return current->gid;
-    case __NR_geteuid:            return current->euid;
-    case __NR_getegid:            return current->egid;
+    case __NR_getuid:             return userns_show(0, current->uid);
+    case __NR_getgid:             return userns_show(1, current->gid);
+    case __NR_geteuid:            return userns_show(0, current->euid);
+    case __NR_getegid:            return userns_show(1, current->egid);
     case __NR_exit:               proc_exit((int)a0);
     case __NR_exit_group:         proc_exit_group((int)a0);
     }

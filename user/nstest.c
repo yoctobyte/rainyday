@@ -475,12 +475,17 @@ static void user_part(void)
     if (fd >= 0)
         close(fd);
     check("first uid_map", strstr(t, "4294967295") != 0);
+    close(open("/tmp/nsu-out", O_CREAT | O_WRONLY, 0644));
+    close(open("/tmp/nsu-in", O_CREAT | O_WRONLY, 0644));
+    int chown_ok = chown("/tmp/nsu-out", 1234, 1234) == 0 && chown("/tmp/nsu-in", 1000, 0) == 0;
     pid_t c = fork();
     if (c == 0) {
         if (unshare(CLONE_NEWUSER) < 0)
             _exit(1);
         if (ns_ino("user") == u0)
             _exit(2);
+        if (getuid() != 65534 || getegid() != 65534)
+            _exit(9);                   /* (no map yet: the overflow ids) */
         if (put("/proc/self/uid_map", "0 1000 1\n") != -1 || errno != EPERM)
             _exit(3);                   /* (translated: refused) */
         if (put("/proc/self/setgroups", "deny") < 0)
@@ -494,6 +499,10 @@ static void user_part(void)
         t[k > 0 ? k : 0] = 0;
         if (strstr(t, "1000       1000          1") == 0)
             _exit(7);
+        struct stat so, si;
+        if (stat("/tmp/nsu-out", &so) < 0 || so.st_uid != 65534 || so.st_gid != 65534 ||
+            stat("/tmp/nsu-in", &si) < 0 || si.st_uid != 1000 || si.st_gid != 0)
+            _exit(10);                  /* (outside the map: shown as the overflow ids) */
         _exit(getuid() == 0 ? 0 : 8);
     }
     int st;
@@ -501,6 +510,9 @@ static void user_part(void)
     if (!WIFEXITED(st) || WEXITSTATUS(st))
         printf("nstest: user child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     check("user unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    check("chown for the map test", chown_ok);
+    unlink("/tmp/nsu-out");
+    unlink("/tmp/nsu-in");
     c = fork();
     if (c == 0) {
         if (setuid(1000) < 0)

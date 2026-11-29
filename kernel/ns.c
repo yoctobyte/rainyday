@@ -219,6 +219,31 @@ long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t 
     return (long)n;
 }
 
+uint32_t userns_show(int which, uint32_t id)
+{
+    if (!current)
+        return id;
+    struct ns *ns = ns_of(current, NS_USER);
+    if (ns == &first[NS_USER])
+        return id;
+    const char *m = ns->user.map[which];
+    while (*m) {                        /* lines "inside outside count" (inside == outside) */
+        uint64_t v[3];
+        for (int k = 0; k < 3; k++) {
+            while (*m == ' ')
+                m++;
+            v[k] = 0;
+            while (*m >= '0' && *m <= '9')
+                v[k] = v[k] * 10 + (uint64_t)(*m++ - '0');
+        }
+        if (*m == '\n')
+            m++;
+        if (id >= v[0] && id - v[0] < v[2])
+            return id;
+    }
+    return 65534;                       /* (the overflow ids: not in the map, or none yet) */
+}
+
 struct ns *net_first(void)
 {
     first_setup();
