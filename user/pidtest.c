@@ -134,6 +134,11 @@ int main(int argc, char **argv)
     q.si_signo = SIGUSR2;
     check("signo mismatch", syscall(SYS_pidfd_send_signal, me, SIGUSR1, &q, 0) == -1 && errno == EINVAL);
     check("not a pidfd", syscall(SYS_pidfd_send_signal, 0, SIGUSR1, 0, 0) == -1 && errno == EBADF);
+    /* a made-up sender (si_code >= 0) only to its own process, never to a
+       group (PIDFD_SIGNAL_PROCESS_GROUP, 4): its others would believe it */
+    q.si_signo = SIGUSR1;
+    q.si_code = SI_USER;
+    check("forged info to a group", syscall(SYS_pidfd_send_signal, me, SIGUSR1, &q, 4) == -1 && errno == EPERM);
 
     /* a descriptor out of a process */
     int pp[2];

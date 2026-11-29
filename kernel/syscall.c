@@ -2488,8 +2488,9 @@ static long sys_pidfd_send_signal(int fd, int sig, unsigned long uinfo, unsigned
     if (uinfo) {
         if (u[0] != sig)
             return -EINVAL;
-        if ((u[2] >= 0 || u[2] == SI_TKILL) && t->tgid != current->tgid)
-            return -EPERM;
+        if ((u[2] >= 0 || u[2] == SI_TKILL) && (t->tgid != current->tgid || (flags & 4)))
+            return -EPERM;              /* (a sender's forged siginfo: to itself only; a group's
+                                           others had it, as Linux refuses, the second audit) */
         memset(&k, 0, sizeof k);
         k.code = u[2];
         k.pid = u[4];
