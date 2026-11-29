@@ -34,6 +34,12 @@ marked critical or high was checked again in the code before it was fixed.
 - gate MSI-X masking: ad09fac
 - gate UNMAP_DMA: ad09fac (vfiotest)
 
+- fs openat2 through a plain symlink: the next commit (misctest); still open: the check and the open are two walks (a race)
+- net orphan connections: 5df937b (256 at most, 120 s)
+- net AF_UNIX unix_may_send and peek credentials: aa42574 (scmtest); stream credentials are still connect time's (low)
+- gate hot-plugged device alone: a942fe5
+- gate console_mem: 7953eb9 (dribuftest)
+
 ## Open
 
 High:
@@ -42,13 +48,9 @@ High:
   their table (TAKEFD), not only what the call names.
 
 Medium:
-- fs: openat2 RESOLVE_NO_XDEV/NO_MAGICLINKS not checked on a final
-  symlink's target; prefix check and open are two walks.
+- fs: openat2's resolve check and its open are two walks: a symlink
+  swapped in between (a sleeping ext2 lookup) is not seen (plausible).
 - fs: RESOLVE_IN_ROOT/BENEATH and a rename during a sleeping walk.
-- net: orphan connections have no limit (remote, zero window).
-- net: AF_UNIX: no unix_may_send; SCM_CREDENTIALS on peek and on streams.
-- gate: a hot-plugged device counts as alone in its group.
-- gate: console_mem takes sealed memfds and read-only userptr pages.
 
 Low: get_robust_list and kcmp checks; pidfd_send_signal to a group;
 a stream bind conflicts only with listeners; broadcast without
