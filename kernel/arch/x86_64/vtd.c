@@ -82,7 +82,34 @@ static uint8_t ioapic_ids[NIOAPIC];
 static uint16_t ioapic_sids[NIOAPIC];
 static uint64_t root_table;             /* 256 root entries (physical) */
 static uint64_t ctx_table[256];         /* per bus, its context table (physical), made on use */
-static uint16_t next_id = 2;            /* (1: pass-through) */
+/* domain ids in use (0 and 1 kept: 1 is pass-through's), taken lowest
+   first and given back when a domain goes, so a container opened and
+   closed 65536 times does not wrap onto live domains' cached
+   translations; no more than the smallest unit offers (CAP.ND) (the second
+   audit's gate M6) */
+static uint8_t ids_used[65536 / 8];
+
+static int domain_ids(void)
+{
+    int n = 65536;
+    for (int i = 0; i < nunits; i++) {
+        int k = 1 << (4 + 2 * (int)(units[i].cap & 7));
+        if (k < n)
+            n = k;
+    }
+    return n;
+}
+
+static int id_take(void)
+{
+    int n = domain_ids();
+    for (int id = 2; id < n; id++)
+        if (!(ids_used[id / 8] & (1 << (id % 8)))) {
+            ids_used[id / 8] |= (uint8_t)(1 << (id % 8));
+            return id;
+        }
+    return -1;
+}
 
 int iommu_param(const char *s)
 {
@@ -308,7 +335,13 @@ struct iommu_domain *iommu_domain_new(void)
         kfree(d);
         return 0;
     }
-    d->id = next_id++;
+    int id = id_take();
+    if (id < 0) {
+        frame_free(d->root);
+        kfree(d);
+        return 0;
+    }
+    d->id = (uint16_t)id;
     return d;
 }
 
@@ -377,6 +410,8 @@ void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa))
     if (!d)
         return;
     free_level(d->root, levels, leaf);
+    iommu_flush();                      /* (nothing cached under its id when the id is taken again) */
+    ids_used[d->id / 8] &= (uint8_t)~(1 << (d->id % 8));
     kfree(d);
 }
 
