@@ -1082,16 +1082,22 @@ static int rom_vfct(struct gate *g)
     const uint8_t *t = acpi_find_table("VFCT", 0);
     if (!t)
         return 0;
-    uint32_t tlen = *(const uint32_t *)(t + 4), off = *(const uint32_t *)(t + 52);
+    uint32_t tlen = *(const uint32_t *)(t + 4);
+    if (tlen < 56)
+        return 0;
+    uint64_t off = *(const uint32_t *)(t + 52);   /* (64 bits: the firmware's offset plus 28 wrapped
+                                                     at 32, read outside the table: the second audit) */
+    if (off < 56)
+        return 0;                       /* (into the header) */
     while (off + 28 <= tlen) {          /* each: bus, device, function, ids, revision, length; the image */
         const uint8_t *h = t + off;
-        uint32_t ilen = *(const uint32_t *)(h + 24);
+        uint64_t ilen = *(const uint32_t *)(h + 24);
         if (ilen > tlen - off - 28)
             return 0;
         if (*(const uint32_t *)h == g->pci.bus && *(const uint32_t *)(h + 4) == g->pci.dev &&
             *(const uint32_t *)(h + 8) == g->pci.fn && *(const uint16_t *)(h + 12) == g->pci.vendor &&
             *(const uint16_t *)(h + 14) == g->pci.device)
-            return rom_keep(g, h + 28, ilen, "ACPI's VFCT");
+            return rom_keep(g, h + 28, (uint32_t)ilen, "ACPI's VFCT");
         off += 28 + ilen;
     }
     return 0;
