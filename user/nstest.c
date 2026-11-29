@@ -363,6 +363,28 @@ static int abstract_on(const char *name)
     return u;
 }
 
+/* RTM_GETNSID (systemd asks): NETNSA_NSID, not assigned (-1) */
+static int nsid_query(void)
+{
+    int s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 0);
+    struct { uint32_t len; uint16_t type, flags; uint32_t seq, pid; uint8_t fam[4]; } q =
+        { sizeof q, 90, 1, 7, 0, { 0 } };
+    if (s < 0 || send(s, &q, sizeof q, 0) != sizeof q)
+        return -2;
+    unsigned char r[256];
+    long n = recv(s, r, sizeof r, 0);
+    close(s);
+    uint16_t type, alen, atype;
+    int32_t v;
+    if (n < 28)
+        return -3;
+    memcpy(&type, r + 4, 2);
+    memcpy(&alen, r + 20, 2);
+    memcpy(&atype, r + 22, 2);
+    memcpy(&v, r + 24, 4);
+    return type == 88 && alen == 8 && atype == 1 ? v : -4;
+}
+
 static void net_part(void)
 {
     unsigned long long net0 = ns_ino("net");
@@ -416,6 +438,7 @@ static void net_part(void)
     if (!WIFEXITED(st) || WEXITSTATUS(st))
         printf("nstest: net child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     check("net unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    check("RTM_GETNSID: not assigned", nsid_query() == -1);
     char b[4];
     check("nothing came out", held >= 0 && recv(held, b, sizeof b, MSG_DONTWAIT) == -1 && errno == EAGAIN);
     close(held);

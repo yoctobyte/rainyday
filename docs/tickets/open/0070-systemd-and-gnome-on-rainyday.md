@@ -156,3 +156,4 @@ Open:
 2026-11-28: The same user session runs on virtio-gpu (GPU=virtio, drmhost-virtio):
 gdm, autologin and gnome-shell's overview, with no unit failed. Rendering is
 mesa's software path. Left for this ticket: ford's radeon, which waits for ford.
+2026-11-29: rtnetlink answers RTM_GETNSID with RTM_NEWNSID, NETNSA_NSID -1 (not assigned: no namespace has an id here); a dump is empty. systemd's "Failed to query network nsid" came from this. Checked in nstest.

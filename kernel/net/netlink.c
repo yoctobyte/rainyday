@@ -705,6 +705,15 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                 else
                     reply_error(o, h, -EOPNOTSUPP);
                 break;
+            case 90:                    /* RTM_GETNSID: no namespace has an id here */
+                if (h->flags & NLM_F_DUMP) {
+                    done(o);
+                } else {
+                    begin(o, 88, 0, 4);  /* RTM_NEWNSID, rtgenmsg */
+                    attr32(o, 1, 0xFFFFFFFFu);  /* NETNSA_NSID: NETNSA_NSID_NOT_ASSIGNED */
+                    end(o);
+                }
+                break;
             case NLMSG_NOOP:
                 break;
             default: {
