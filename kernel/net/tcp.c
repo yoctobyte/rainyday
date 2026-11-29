@@ -56,6 +56,7 @@ struct tcb {
     uint32_t irs, rcv_nxt, adv_wnd;
     uint16_t mss;
     int nsyn;                           /* LISTEN: half-open connections (SYN_RCVD) */
+    uint64_t cookie_step;               /* LISTEN: cookie_count() + 1 when it last sent a cookie (0: never) */
     uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent;
                                            with rbuf, 0 while half-open */
     uint32_t slen;
@@ -467,7 +468,10 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             return;
         if (flags & F_ACK) {
             /* the last ACK of a handshake a cookie stood in for? */
-            int mi = (flags & F_SYN) || !l ? -1 : cookie_check(dst, dport, src, sport, seq, ack);
+            /* (only after it sent cookies, this step or the last, as
+               Linux: always, a blind spoofer had a 2^-29 chance an ACK) */
+            int sent = t->cookie_step && cookie_count() - (t->cookie_step - 1) <= 1;
+            int mi = (flags & F_SYN) || !l || !sent ? -1 : cookie_check(dst, dport, src, sport, seq, ack);
             if (mi < 0) {
                 send_rst_for(src, dst, h, dlen);
                 return;
@@ -498,6 +502,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         if (!l || l->nq >= l->backlog)
             return;                     /* the accept queue full: the peer will retry */
         if (t->nsyn >= l->backlog) {    /* too many half-open (a SYN flood?): a cookie */
+            t->cookie_step = cookie_count() + 1;
             send_cookie(src, dst, sport, dport, seq, seg + sizeof *h, hl - sizeof *h);
             return;
         }
