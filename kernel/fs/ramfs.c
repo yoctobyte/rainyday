@@ -206,6 +206,30 @@ static int link_text(struct inode *next, char **out)
    (always in path: a link is not followed there, and links met before it
    end before it). Mounts are crossed: into what is mounted on a directory,
    and by ".." from a mount's root to its mount point. */
+#define WALK_NO_XDEV       0x01         /* (openat2's RESOLVE_ flags) */
+#define WALK_NO_MAGICLINKS 0x02
+#define WALK_NO_SYMLINKS   0x04
+#define WALK_BENEATH       0x08
+#define WALK_IN_ROOT       0x10
+
+/* is ip root, or below it (by its directories' parents and the mounts)? */
+static int under(struct path ip, struct path root)
+{
+    for (int steps = 0; steps < 4096; steps++) {
+        if (same(ip, root))
+            return 1;
+        struct path up = ip;
+        if (mount_up(&up)) {
+            ip = up;
+            continue;
+        }
+        if (!ip.ip->parent || ip.ip->parent == ip.ip || mount_is_top(ip))
+            return 0;
+        ip.ip = ip.ip->parent;
+    }
+    return 0;
+}
+
 static int walk_links(struct path cwd, const char *path, int want_parent, struct linkwalk *lw,
                       struct path *out, const char **last, size_t *last_len)
 {
@@ -216,7 +240,14 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
     if (!ip.mnt)
         ip.mnt = mount_find(ip.ip);     /* (none: no mounts crossed) */
     const char *p = path;
+    /* openat2's flags, checked in this walk, the open's own: a check made
+       in a walk of its own before could be raced (a link swapped in, a
+       directory renamed away, while a lookup slept: the second audit) */
+    uint32_t rf = current ? current->walk_resolve : 0;
+    struct mount *start_mnt = ip.mnt;
     for (;;) {
+        if ((rf & WALK_NO_XDEV) && ip.mnt != start_mnt)
+            return -EXDEV;
         while (*p == '/')
             p++;
         if (!*p && lw->depth > 0) {     /* a link's text done: on with what followed it */
@@ -265,6 +296,8 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
                 continue;               /* (the top of a tree not mounted anywhere) */
             ip.ip = ip.ip->parent;
             ip = mount_down(ip);
+            if ((rf & (WALK_BENEATH | WALK_IN_ROOT)) && !under(ip, proot))
+                return -EXDEV;          /* (moved out from under the root meanwhile) */
             continue;
         }
         struct inode *next;
@@ -288,6 +321,8 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
             int r = may_follow_link(ip.ip, next);
             if (r < 0)
                 return r;
+            if ((rf & WALK_NO_SYMLINKS) || ((rf & WALK_NO_MAGICLINKS) && (next->magic || next->gen)))
+                return -ELOOP;
             if (next->magic) {
                 if (!(next = next->magic(next)))
                     return -ENOENT;

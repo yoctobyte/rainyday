@@ -4055,7 +4055,9 @@ static long sys_openat2(long dirfd, unsigned long path, unsigned long how, uint6
     if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT))
         current->root = dir;
     r = resolve_check(dir, p, resolve);
+    current->walk_resolve = (uint32_t)resolve;   /* (and in the walk itself: the open's own) */
     long fd = r < 0 ? r : open_at(dirfd, path, (int)flags, (uint32_t)mode);
+    current->walk_resolve = 0;
     current->root = saved;
     return fd;
 }
