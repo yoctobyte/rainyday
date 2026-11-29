@@ -228,13 +228,54 @@ static int get_random(uint8_t *buf, size_t len)
 
 static void nothing(void) {}
 
-/* ---- the radio's power and clocks: with the library's start (0068, next) ---- */
-static void phy_disable(void) {}
-static void phy_enable(void) { kprintf("wifi: the PHY is not started yet\n"); }
-static int phy_update_country_info(const char *cc) { (void)cc; return ESP_OK; }
-static void wifi_reset_mac(void) {}
-static void wifi_clock_enable(void) {}
+/* ---- the radio's clocks and resets (ESP-IDF's periph_ctrl.c and the
+   S3's clk_gate_ll.h): SYSCON's Wi-Fi clock and reset registers ---- */
+#define WIFI_CLK_EN     0x60026014u     /* SYSTEM_WIFI_CLK_EN_REG */
+#define WIFI_RST_EN     0x60026018u     /* SYSTEM_CORE_RST_EN_REG */
+#define CLK_COMMON      0x0078078Fu     /* SYSTEM_WIFI_CLK_WIFI_BT_COMMON_M (bit 22: the PHY's calibration) */
+#define CLK_PHY         0x00400000u     /* SYSTEM_WIFI_CLK_PHY_EN_M */
+#define CLK_RNG         0x00008000u     /* SYSTEM_WIFI_CLK_RNG_EN */
+#define RST_WIFIMAC     0x00000004u     /* SYSTEM_WIFIMAC_RST */
+#define RST_BT          0x00003E08u     /* BTBB, RW_BTMAC, RW_BTLP and their registers' */
+
+static int common_refs;
+
+static void set_bits(uint32_t reg, uint32_t m, int on)
+{
+    uint32_t ps = irq_save();
+    uint32_t v = readl(REG(reg));
+    writel(on ? v | m : v & ~m, REG(reg));
+    irq_restore(ps);
+}
+
+void wifi_common_clock(int on)          /* esp_phy_common_clock_enable/disable */
+{
+    if (on ? common_refs++ == 0 : --common_refs == 0)
+        set_bits(WIFI_CLK_EN, CLK_COMMON, on);
+}
+
+/* phy_module_enable/disable: the PHY's calibration clock and the RNG's
+   (both kept on after), the Bluetooth baseband out of reset while the
+   PHY starts (the S3's radio is one, shared; the Wi-Fi module's own mask
+   is empty on the S3) */
+void wifi_phy_module(int on)
+{
+    if (on)
+        set_bits(WIFI_CLK_EN, CLK_PHY | CLK_RNG, 1);
+    set_bits(WIFI_RST_EN, RST_BT, !on);
+}
+
+static void wifi_reset_mac(void)        /* periph_module_reset(PERIPH_WIFI_MODULE) */
+{
+    set_bits(WIFI_RST_EN, RST_WIFIMAC, 1);
+    set_bits(WIFI_RST_EN, RST_WIFIMAC, 0);
+}
+
+static void wifi_clock_enable(void) {}  /* (wifi_module_enable: its S3 mask is 0) */
 static void wifi_clock_disable(void) {}
+static void phy_enable(void) { wifi_phy_enable(); }
+static void phy_disable(void) { wifi_phy_disable(); }
+static int phy_update_country_info(const char *cc) { (void)cc; return ESP_OK; }
 
 /* the eFuse MAC (ESP-IDF's MAC_FACTORY: its bytes the other way round);
    the access point's: the station's + 1 in the last byte, as ESP-IDF's

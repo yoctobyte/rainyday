@@ -25,7 +25,7 @@ SECTIONS
   .iram 0x40378000 : {
     _iram_start = ABSOLUTE(.);
     KEEP(*(.vectors))
-    *(.iram1.literal .iram1.text .iram1.text.* .iram1.*)
+    *(.iram1 .iram1.literal .iram1.text .iram1.text.* .iram1.*)
     *(.entry.literal .entry.text)
     /* the Wi-Fi libraries' (WIFI_BLOBS=, 0068): their interrupt and
        receive paths, as ESP-IDF places them (~45 KB) */

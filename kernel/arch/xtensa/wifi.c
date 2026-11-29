@@ -128,6 +128,88 @@ MESH_NONE(coex_pti_print)
 uint32_t phy_enter_critical(void) { return irq_save(); }
 void phy_exit_critical(uint32_t ps) { irq_restore(ps); }
 
+/* ---- the PHY (ESP-IDF's esp_phy for the S3: esp_phy_enable/disable,
+   esp_phy_load_cal_and_init, the PLL tracking): libphy's start with its
+   init data (wifi_phy_data.c) and a full calibration every boot (no NVS
+   to keep one in), the digital registers kept across a disable, the PLL
+   tracked each second ---- */
+int register_chipv7_phy(const void *init_data, void *cal_data, int cal_mode);
+char *get_phy_version_str(void);
+void phy_init_param_set(uint8_t param);
+void phy_bbpll_en_usb(_Bool en);
+uint8_t phy_dig_reg_backup(_Bool backup, uint32_t *mem);
+void phy_wakeup_init(void);
+void phy_close_rf(void);
+void phy_xpd_tsens(void);
+void phy_param_track_tot(_Bool wifi, _Bool bt);
+extern const uint8_t wifi_phy_init_data[128];
+
+#define CAL_SIZE        1904            /* esp_phy_calibration_data_t (its MAC at 4) */
+#define CAL_FULL        2               /* PHY_RF_CAL_FULL */
+#define DIG_REGS        (21 * 4)        /* SOC_PHY_DIG_REGS_MEM_SIZE */
+
+static int phy_users, phy_calibrated, dig_stored;
+static uint32_t *dig_regs;
+static struct rtos_timer pll_timer;
+
+static void pll_track(void *arg)
+{
+    (void)arg;
+    uint32_t ps = irq_save();
+    phy_param_track_tot(1, 0);
+    irq_restore(ps);
+}
+
+static void phy_calibrate(void)
+{
+    kprintf("wifi: PHY %s, calibrating\n", get_phy_version_str());
+    phy_init_param_set(1);              /* (SOC_PHY_COMBO_MODULE: Wi-Fi and Bluetooth's radio) */
+    uint8_t *cal = kzalloc(CAL_SIZE);
+    if (!cal) {
+        kprintf("wifi: no memory for the PHY's calibration\n");
+        return;
+    }
+    wifi_read_mac(cal + 4, 0);
+    phy_bbpll_en_usb(1);                /* (CONFIG_ESP_PHY_ENABLE_USB: the USB PHY's PLL kept) */
+    int r = register_chipv7_phy(wifi_phy_init_data, cal, CAL_FULL);
+    kfree(cal);                         /* (libphy keeps its own copy) */
+    kprintf("wifi: PHY calibrated (%d)\n", r);
+}
+
+void wifi_phy_enable(void)
+{
+    if (phy_users++)
+        return;
+    wifi_common_clock(1);
+    wifi_phy_module(1);
+    if (!phy_calibrated) {
+        phy_calibrate();
+        phy_calibrated = 1;
+    } else {
+        phy_wakeup_init();
+        if (dig_stored && dig_regs)
+            phy_dig_reg_backup(0, dig_regs);
+    }
+    if (!pll_timer.fn)
+        rtos_timer_init(&pll_timer, pll_track, 0);
+    rtos_timer_arm_us(&pll_timer, 1000000, 1);   /* (CONFIG_ESP_PHY_PLL_TRACK_PERIOD_MS) */
+    wifi_phy_module(0);
+}
+
+void wifi_phy_disable(void)
+{
+    if (phy_users == 0 || --phy_users)
+        return;
+    rtos_timer_disarm(&pll_timer);
+    if (dig_regs) {
+        phy_dig_reg_backup(1, dig_regs);
+        dig_stored = 1;
+    }
+    phy_close_rf();
+    phy_xpd_tsens();
+    wifi_common_clock(0);
+}
+
 /* ---- the start ---- */
 static struct wifi_init_config cfg;
 
@@ -167,6 +249,8 @@ static int wifi_up(void)
         kprintf("wifi: init: error %#x\n", r);
         return -1;
     }
+    if (!dig_regs)                      /* esp_phy_modem_init: DMA-capable, internal */
+        dig_regs = kmalloc(DIG_REGS);
     if ((r = esp_wifi_set_mode(1)) != 0 || (r = esp_wifi_start()) != 0) {   /* WIFI_MODE_STA */
         kprintf("wifi: start: error %#x\n", r);
         return -1;
