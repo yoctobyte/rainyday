@@ -218,6 +218,21 @@ int main(void)
     drain(lo2, got, sizeof got);
     if (strcmp(got, "alive") != 0)
         fail("the loopback after the self-addressed SYN");
+    /* broadcast only with SO_BROADCAST, as Linux (the second audit's low list) */
+    struct sockaddr_in bc = { .sin_family = AF_INET, .sin_port = htons(7004), .sin_addr.s_addr = htonl(0x0A4D00FF) };
+    if (sendto(tx, "b", 1, 0, (struct sockaddr *)&bc, sizeof bc) != -1 || errno != EACCES)
+        fail("a directed broadcast without SO_BROADCAST refused");
+    bc.sin_addr.s_addr = htonl(0xFFFFFFFF);
+    if (sendto(tx, "b", 1, 0, (struct sockaddr *)&bc, sizeof bc) != -1 || errno != EACCES)
+        fail("255.255.255.255 without SO_BROADCAST refused");
+    one = 1;
+    socklen_t ol = sizeof one;
+    if (setsockopt(tx, SOL_SOCKET, SO_BROADCAST, &one, sizeof one) != 0 ||
+        getsockopt(tx, SOL_SOCKET, SO_BROADCAST, &one, &ol) != 0 || !one)
+        fail("SO_BROADCAST set");
+    bc.sin_addr.s_addr = htonl(0x0A4D00FF);
+    if (sendto(tx, "b", 1, 0, (struct sockaddr *)&bc, sizeof bc) != 1)
+        fail("a directed broadcast with SO_BROADCAST");
     if (bad)
         return 1;
     printf("martiantest: ok\n");

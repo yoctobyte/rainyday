@@ -215,6 +215,12 @@ static struct netdev *bcast_dev(uint32_t dst)
     return 0;
 }
 
+/* the limited broadcast, or a directed one of an interface up */
+int net_is_broadcast(uint32_t dst)
+{
+    return dst == 0xFFFFFFFF || bcast_dev(dst) != 0;
+}
+
 /* ---- keyed hashes and rate limits ---- */
 
 /* SipHash-2-4 of three words, under a key made at its first use: what

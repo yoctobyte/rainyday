@@ -177,6 +177,8 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
 {
     if (n > ETH_MTU - 20 - sizeof(struct udp_hdr))
         return -EMSGSIZE;
+    if (!s->broadcast && net_is_broadcast(dst))
+        return -EACCES;                 /* (as Linux: SO_BROADCAST first, the second audit's low list) */
     if (!s->lport)
         s->lport = ephemeral_port(SOCK_DGRAM);
     uint8_t seg[ETH_MTU];
@@ -1265,6 +1267,12 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->hdrincl = v != 0;
         return 0;
     }
+    if (level == SOL_SOCKET && opt == 6) {      /* SO_BROADCAST */
+        if (len < 4)
+            return -EINVAL;
+        s->broadcast = v != 0;
+        return 0;
+    }
     if (level == SOL_SOCKET && opt == 16) {     /* SO_PASSCRED */
         if (len < 4)
             return -EINVAL;
@@ -1360,6 +1368,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         case SO_DOMAIN: v = s->domain; break;
         case SO_PROTOCOL: v = s->domain == AF_UNIX ? 0 : s->proto; break;
         case SO_ACCEPTCONN: v = s->listening; break;
+        case 6: v = s->broadcast; break;            /* SO_BROADCAST */
         case SO_ERROR:
             v = s->err ? s->err : (s->type == SOCK_STREAM ? tcp_error(s) : 0);
             s->err = 0;
