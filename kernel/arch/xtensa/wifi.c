@@ -22,6 +22,7 @@
 #include "../../lib/string.h"
 #include "../../net/net.h"
 #include "../../random.h"
+#include "../../lib/wcrypto.h"
 #include "wifi_osi.h"
 
 /* ---- the libraries' API (esp_wifi.h, esp_private/wifi.h) ---- */
@@ -40,7 +41,7 @@ void esp_wifi_internal_free_rx_buffer(void *eb);
 /* wifi_init_config_t: offsets as ESP-IDF's (checked with its header) */
 struct wifi_init_config {
     void *osi_funcs;
-    uint32_t crypto[11];                /* wpa_crypto_funcs_t: size, version, 9 calls (none: no WPA yet) */
+    const void *crypto[11];             /* wpa_crypto_funcs_t: size, version, 9 calls (wpa_crypto below) */
     int32_t static_rx_buf_num, dynamic_rx_buf_num, tx_buf_type, static_tx_buf_num, dynamic_tx_buf_num;
     int32_t rx_mgmt_buf_type, rx_mgmt_buf_num, cache_tx_buf_num, csi_enable;
     int32_t ampdu_rx_enable, ampdu_tx_enable, amsdu_tx_enable, nvs_enable, nano_enable, rx_ba_win;
@@ -223,6 +224,99 @@ void wifi_phy_disable(void)
     wifi_common_clock(0);
 }
 
+/* ---- the crypto the libraries call (wpa_crypto_funcs_t, ESP-IDF's
+   types; lib/wcrypto.c's work). CCMP's buffers are kmalloc's: the
+   libraries free them with the table's free ---- */
+static int wc_hmac_sha256_vector(const uint8_t *key, int key_len, int n, const uint8_t *addr[], const int *len,
+                                 uint8_t *mac)
+{
+    size_t l[8];
+    if (n < 0 || n > 8 || key_len < 0)
+        return -1;
+    for (int i = 0; i < n; i++)
+        l[i] = (size_t)len[i];
+    hmac_sha256_vector(key, (size_t)key_len, (size_t)n, addr, l, mac);
+    return 0;
+}
+
+static int wc_pbkdf2_sha1(const char *pass, const char *ssid, unsigned ssid_len, int iterations, uint8_t *buf,
+                          unsigned buflen)
+{
+    pbkdf2_sha1(pass, (const uint8_t *)ssid, ssid_len, iterations, buf, buflen);
+    return 0;
+}
+
+static int wc_cbc_encrypt(const uint8_t *key, const uint8_t *iv, uint8_t *data, int len)
+{
+    return len < 0 ? -1 : aes128_cbc_encrypt(key, iv, data, (size_t)len);
+}
+
+static int wc_cbc_decrypt(const uint8_t *key, const uint8_t *iv, uint8_t *data, int len)
+{
+    return len < 0 ? -1 : aes128_cbc_decrypt(key, iv, data, (size_t)len);
+}
+
+static int wc_omac1(const uint8_t *key, const uint8_t *data, size_t len, uint8_t *mic)
+{
+    aes128_cmac(key, data, len, mic);
+    return 0;
+}
+
+static uint8_t *wc_ccmp_decrypt(const uint8_t *tk, const uint8_t *hdr, const uint8_t *data, size_t data_len,
+                                size_t *decrypted_len, _Bool espnow)
+{
+    if (data_len < 16)
+        return 0;
+    uint8_t *plain = kmalloc(data_len);
+    if (!plain)
+        return 0;
+    long n = ccmp_open(tk, hdr, data, data_len, espnow, plain);
+    if (n < 0) {
+        kfree(plain);
+        return 0;
+    }
+    *decrypted_len = (size_t)n;
+    return plain;
+}
+
+static uint8_t *wc_ccmp_encrypt(const uint8_t *tk, uint8_t *frame, size_t len, size_t hdrlen, uint8_t *pn,
+                                int keyid, size_t *encrypted_len)
+{
+    if (len < hdrlen)
+        return 0;
+    uint8_t *crypt = kmalloc(len + 16);
+    if (!crypt)
+        return 0;
+    size_t n = ccmp_seal(tk, frame, len, hdrlen, pn, keyid, crypt);
+    if (!n) {
+        kfree(crypt);
+        return 0;
+    }
+    *encrypted_len = n;
+    return crypt;
+}
+
+static int wc_gmac(const uint8_t *key, size_t keylen, const uint8_t *iv, size_t iv_len, const uint8_t *aad,
+                   size_t aad_len, uint8_t *mic)
+{
+    if (keylen != 16)
+        return -1;                      /* (BIP-GMAC-256: not asked for, feature_caps 0) */
+    aes128_gmac(key, iv, iv_len, aad, aad_len, mic);
+    return 0;
+}
+
+static int wc_sha256_vector(size_t n, const uint8_t *addr[], const size_t *len, uint8_t *buf)
+{
+    sha256_vector(n, addr, len, buf);
+    return 0;
+}
+
+static const void *const wpa_crypto[9] = {
+    (const void *)wc_hmac_sha256_vector, (const void *)wc_pbkdf2_sha1, (const void *)wc_cbc_encrypt,
+    (const void *)wc_cbc_decrypt, (const void *)wc_omac1, (const void *)wc_ccmp_decrypt,
+    (const void *)wc_ccmp_encrypt, (const void *)wc_gmac, (const void *)wc_sha256_vector,
+};
+
 /* ---- the start ---- */
 static struct wifi_init_config cfg;
 
@@ -235,8 +329,10 @@ static int wifi_up(void)
     if (rtos_start() < 0)
         return -1;
     cfg.osi_funcs = &g_wifi_osi_funcs;
-    cfg.crypto[0] = 44;                 /* sizeof(wpa_crypto_funcs_t) */
-    cfg.crypto[1] = 1;                  /* ESP_WIFI_CRYPTO_VERSION */
+    cfg.crypto[0] = (const void *)(uintptr_t)44;   /* sizeof(wpa_crypto_funcs_t) */
+    cfg.crypto[1] = (const void *)(uintptr_t)1;    /* ESP_WIFI_CRYPTO_VERSION */
+    for (int i = 0; i < 9; i++)
+        cfg.crypto[2 + i] = wpa_crypto[i];
     cfg.static_rx_buf_num = 10;
     cfg.dynamic_rx_buf_num = 32;
     cfg.tx_buf_type = 1;                /* dynamic */
@@ -473,6 +569,71 @@ static void scan_main(void *arg)
     }
     kfree(recs);
     kprintf("ktest: wifi ok (%u networks)\n", n);
+}
+
+/* ktest=wcrypto: lib/wcrypto.c as this compiler built it for this CPU,
+   on known answers (tools/wcryptotest.sh checks it at length on the host) */
+static int hexeq(const uint8_t *p, const char *hex)
+{
+    for (size_t i = 0; hex[2 * i]; i++) {
+        unsigned v = 0;
+        for (int k = 0; k < 2; k++) {
+            char c = hex[2 * i + (size_t)k];
+            v = v << 4 | (unsigned)(c <= '9' ? c - '0' : c - 'a' + 10);
+        }
+        if (p[i] != v)
+            return 0;
+    }
+    return 1;
+}
+
+int wcrypto_ktest(void)
+{
+    int bad = 0;
+    uint8_t out[80], key[16];
+    struct sha1 s;
+    sha1_init(&s);
+    sha1_update(&s, "abc", 3);
+    sha1_final(&s, out);
+    if (!hexeq(out, "a9993e364706816aba3e25717850c26c9cd0d89d"))
+        bad |= 1;
+    const uint8_t *a[1] = { (const uint8_t *)"abc" };
+    size_t l[1] = { 3 };
+    sha256_vector(1, a, l, out);
+    if (!hexeq(out, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+        bad |= 2;
+    for (int i = 0; i < 16; i++)
+        key[i] = (uint8_t)i;
+    uint8_t blk[16], iv[16] = { 0 };
+    for (int i = 0; i < 16; i++)
+        blk[i] = (uint8_t)(i * 0x11);
+    aes128_cbc_encrypt(key, iv, blk, 16);
+    if (!hexeq(blk, "69c4e0d86a7b0430d8cdb78070b4c55a"))
+        bad |= 4;
+    aes128_cbc_decrypt(key, iv, blk, 16);
+    if (blk[15] != 0xff)
+        bad |= 8;
+    pbkdf2_sha1("password", (const uint8_t *)"IEEE", 4, 4096, out, 32);
+    if (!hexeq(out, "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"))
+        bad |= 16;
+    uint8_t frame[24 + 8 + 16];
+    frame[0] = 0x08, frame[1] = 0x01;
+    for (int i = 2; i < 24; i++)
+        frame[i] = (uint8_t)(0x1e + i);
+    memcpy(frame + 32, "rainyday wcrypto", 16);
+    const uint8_t pn[6] = { 0, 0, 0, 0, 0, 1 };
+    size_t n = ccmp_seal(key, frame, 24 + 16, 24, pn, 0, out);
+    if (n != 56 || !hexeq(out, "0841202122232425262728292a2b2c2d2e2f303132333435010000200000000073e629d1412002b8"
+                                "9c874fbe503807e4885ac3f45878e8a4"))
+        bad |= 32;
+    uint8_t plain[16];
+    if (ccmp_open(key, out, out + 24, 32, 0, plain) != 16 || memcmp(plain, "rainyday wcrypto", 16))
+        bad |= 64;
+    out[40] ^= 1;
+    if (ccmp_open(key, out, out + 24, 32, 0, plain) != -1)
+        bad |= 128;
+    kprintf("ktest: wcrypto %s (%#x)\n", bad ? "FAILED" : "ok", bad);
+    return 0;
 }
 
 int wifi_ktest(void)

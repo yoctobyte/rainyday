@@ -9,7 +9,7 @@ ARCH_SRCS := arch/xtensa/vectors.S arch/xtensa/entry.S arch/xtensa/start.c arch/
 # prints: Espressif's libraries linked in, their ROM symbols (rom-wifi.ld)
 WIFI_BLOBS ?=
 ifneq ($(WIFI_BLOBS),)
-ARCH_SRCS += arch/xtensa/wifi.c arch/xtensa/wifi_regulatory.c arch/xtensa/wifi_phy_data.c
+ARCH_SRCS += arch/xtensa/wifi.c arch/xtensa/wifi_regulatory.c arch/xtensa/wifi_phy_data.c lib/wcrypto.c
 WIFI_LINK := -L$(WIFI_BLOBS) -Wl,--start-group -lnet80211 -lpp -lcore -lphy -Wl,--end-group $(WIFI_BLOBS)/rom-wifi.ld
 else
 ARCH_SRCS += arch/xtensa/wifi_none.c

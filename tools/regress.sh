@@ -248,6 +248,8 @@ s_nvme() {
 s_profiles() {
   (cd kernel && PXX_ALLOW_FULL_SUITE=1 nice make -s check-units) > "$work/p.log" 2>&1
   check "kernel check-units" "$work/p.log" '^check-units: ok'
+  nice tools/wcryptotest.sh 300 > "$work/p.log" 2>&1
+  check "WPA crypto on the host, against Python's (lib/wcrypto.c)" "$work/p.log" '^wcryptotest: ok'
   for k in $KS; do
     if [[ $k == gcc ]]; then a=(TOOLCHAIN=gcc); else a=(TOOLCHAIN=pxx PXX="$PXX"); fi
     # the 32-bit no-MMU profile (Xtensa, 0004): builds, no warnings
@@ -257,6 +259,12 @@ s_profiles() {
     # booted in Espressif's QEMU: each tests/xtensa program as /init (0014)
     env "${a[@]}" timeout 900 nice tools/esp32test.sh > "$work/p.log" 2>&1
     check "ESP32-S3 in QEMU $k: the 32-bit ABI, mmap, signals, vfork + exec, files and programs from flash" "$work/p.log" '^esp32test: PASS'
+    # Wi-Fi's WPA crypto (lib/wcrypto.c, 0068), on the S3 as this compiler built it (with the libraries, when fetched)
+    if wb=$(tools/esp32-wifi-blobs.sh 2>/dev/null | tail -1) && [[ -d $wb ]]; then
+      env "${a[@]}" WIFI_BLOBS="$wb" CMDLINE=ktest=wcrypto SECS=60 UNTIL='ktest: wcrypto' timeout 300 nice \
+        tools/esp32-exec.sh init=tests/xtensa/idle.c > "$work/p.log" 2>&1
+      check "ESP32-S3 WPA crypto $k" "$work/p.log" 'ktest: wcrypto ok'
+    fi
     (cd kernel && nice make -s -j3 "${a[@]}" PROFILE=microvm) > "$work/p.log" 2>&1 ||
       { fail=$((fail + 1)); echo "regress: profile microvm $k: build FAIL"; continue; }
     VMM=microvm QEMU_EXTRA="-smp 4" SPACE=600 WAIT=60 CMDS='nproc; echo MVOK' \

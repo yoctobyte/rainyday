@@ -18,6 +18,13 @@ void rainyday_wlan_start(void) {}
 void wifi_phy_enable(void) {}
 void wifi_phy_disable(void) {}
 
+int wcrypto_ktest(void);
+
+int wcrypto_ktest(void)
+{
+    return -1;
+}
+
 int wifi_ktest(void)
 {
     return -1;

@@ -619,6 +619,11 @@ int arch_ktest(const char *name)
             kprintf("ktest: wifi FAILED (no Wi-Fi libraries in this kernel: WIFI_BLOBS=)\n");
         return 1;
     }
+    if (strcmp(name, "wcrypto") == 0) {
+        if (wcrypto_ktest() < 0)
+            kprintf("ktest: wcrypto FAILED (built with the Wi-Fi libraries only: WIFI_BLOBS=)\n");
+        return 1;
+    }
     if (strcmp(name, "osi") != 0)
         return 0;
     if (!kthread_create(t_main, 0, "ktest-osi", 0))
