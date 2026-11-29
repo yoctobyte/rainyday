@@ -47,3 +47,4 @@ Done when: every child is done or rejected, and a second audit (a fresh read, no
 
 - 2026-11-18: opened from the first security audit (docs/security-audit-2026-11-18.md).
 - 2026-11-29: the second audit (docs/security-audit-2026-11-29.md): four independent fresh reads. 3 critical and 5 high, all fixed with tests but one (gate H4, a design question: what a DRM driver may reach in its clients). About 20 medium and some low still open there. Not done: H4 and the mediums.
+- 2026-11-29: Second audit (docs/security-audit-2026-11-29.md): every critical, high, medium and low fixed, each with a test failing on the old kernel where QEMU can show it; the one left is H4, a design decision for the owner (what a DRM driver process may reach of its clients' memory and descriptors).
