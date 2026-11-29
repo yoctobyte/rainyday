@@ -79,6 +79,7 @@ struct inode {
     long (*rw)(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
     int hidden;                 /* there by name, not in its directory's listing (/proc/<tid>) */
     void *priv;                 /* what a kernel-made file is (a message queue) */
+    struct autofs_sb *autofs;   /* an autofs root (fs/autofs.c) */
     void (*gone)(struct inode *ip);     /* its last link and last open gone */
     /* a generated directory: entries come from these, not from children */
     int (*dyn_lookup)(struct inode *dir, const char *name, size_t len, struct inode **out);
@@ -161,6 +162,7 @@ struct dentry {
 #define FILE_FUSE    32            /* /dev/fuse: a filesystem's server (fs/fuse.c) */
 #define FILE_SECCOMP 33            /* a seccomp filter's listener (seccomp.c) */
 #define FILE_LANDLOCK 34           /* a Landlock ruleset (landlock.c) */
+#define FILE_AUTOFS  35            /* /dev/autofs (fs/autofs.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -216,6 +218,7 @@ struct file {
 #define DEV_TUN     DEV(10, 200)
 #define DEV_VFIO    DEV(10, 196)
 #define DEV_FUSE    DEV(10, 229)
+#define DEV_AUTOFS  DEV(10, 235)
 #define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */

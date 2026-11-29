@@ -8,6 +8,9 @@
 #include "../proc.h"
 #include "../cred.h"
 #include "../cgroup.h"
+#include "autofs.h"
+
+static int dotname(const char *name, size_t len);
 
 #define NAME_MAX 255
 
@@ -278,6 +281,17 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
         int sr = may(ip.ip, 1);         /* search permission on each directory */
         if (sr < 0)
             return sr;
+        if (ip.ip->autofs && !dotname(name, len)) {    /* into an automount: the daemon mounts it first */
+            int ar = autofs_trigger(ip.ip);
+            if (ar < 0)
+                return ar;
+            struct path np = mount_down(ip);
+            if (np.ip != ip.ip) {       /* (mounted over: this name again, in what is there now) */
+                ip = np;
+                p = name;
+                continue;
+            }
+        }
         if (want_parent && final) {
             *out = ip;
             *last = name;

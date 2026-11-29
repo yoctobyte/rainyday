@@ -1,6 +1,7 @@
 /* Rainyday: open files. Shared by descriptors (dup, fork). */
 #include "../fs.h"
 #include "../fuse.h"
+#include "autofs.h"
 #include "../proc.h"
 #include "../landlock.h"
 #include "../tty.h"
@@ -166,6 +167,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
     case DEV_PSAUX: {
         struct file *f;
         if ((*err = mousedev_open(rdev, &f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
+    case DEV_AUTOFS: {
+        struct file *f;
+        if ((*err = autofs_dev_open(&f, flags)) < 0)
             return 0;
         f->inode = ip;
         return f;

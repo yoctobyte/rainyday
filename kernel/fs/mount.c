@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include "../fs.h"
 #include "../fuse.h"
+#include "autofs.h"
 #include "../proc.h"
 #include "../cred.h"
 #include "../errno.h"
@@ -59,7 +60,8 @@ struct inode *ext2_root(struct ext2_fs *fs);
 int ext2_statfs(struct ext2_fs *fs, uint64_t *bsize, uint64_t *blocks, uint64_t *bfree, uint64_t *files,
                 uint64_t *ffree);
 
-enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE, K_CGROUP };
+enum { K_EXT2 = 1, K_PROC, K_DEVTMPFS, K_DEVPTS, K_TMPFS, K_SYSFS, K_MQUEUE, K_ROOTFS, K_FUSE, K_CGROUP,
+       K_AUTOFS };
 
 static const struct {
     const char *name;
@@ -72,7 +74,7 @@ static const struct {
     { "ramfs", K_TMPFS, 0x858458F6 }, { "sysfs", K_SYSFS, 0x62656572 },
     { "mqueue", K_MQUEUE, 0x19800202 }, { "rootfs", K_ROOTFS, 0x01021994 },
     { "fuse", K_FUSE, 0x65735546 }, { "fuseblk", K_FUSE, 0x65735546 },
-    { "cgroup2", K_CGROUP, 0x63677270 },
+    { "cgroup2", K_CGROUP, 0x63677270 }, { "autofs", K_AUTOFS, 0x0187 },
 };
 #define NTYPES (sizeof types / sizeof types[0])
 
@@ -723,6 +725,8 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
     }
     case K_FUSE:
         return opts ? fuse_mount(opts, root) : -EINVAL;
+    case K_AUTOFS:
+        return autofs_mount(opts, root);
     case K_TMPFS:
         if (!(*root = fs_instance()))
             return -ENOMEM;
@@ -809,6 +813,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
             ext2_umount(fresh, 1);
         if (types[t].kind == K_FUSE)
             fuse_umount(root);
+        if (types[t].kind == K_AUTOFS)
+            autofs_umount(root);
         return r;
     }
     return 0;
@@ -837,6 +843,8 @@ long sys_umount(unsigned long target, int flags)
     if ((r = ext2_last(m, force)) < 0)  /* the filesystem's last mount: it goes */
         return r;
     fuse_last(m);
+    if (types[m->type].kind == K_AUTOFS)
+        autofs_umount(m->root);
     struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
     if (flags & MNT_DETACH)
         detach_tree(m);

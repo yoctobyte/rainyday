@@ -17,6 +17,7 @@
 #include "mm.h"
 #include "fs.h"
 #include "fuse.h"
+#include "fs/autofs.h"
 #include "errno.h"
 #include "kmalloc.h"
 #include "uaccess.h"
@@ -248,6 +249,14 @@ static long open_found(struct path at, int flags, int created)
 {
     struct inode *ip = at.ip;
     int r;
+    if (ip->autofs) {                   /* an automount opened: mounted first (fs/autofs.c) */
+        if ((r = autofs_trigger(ip)) < 0)
+            return r;
+        if (!at.mnt)
+            at.mnt = mount_find(ip);
+        at = mount_down(at);
+        ip = at.ip;
+    }
     uint32_t type = ip->mode & S_IFMT;
     if ((flags & O_DIRECTORY) && type != S_IFDIR)
         return -ENOTDIR;
@@ -370,7 +379,7 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
     return open_found(at, flags, created);
 }
 
-static long sys_close(long fd)
+long sys_close(long fd)
 {
     struct file *f = fd_get_raw(fd);
     if (!f)
@@ -1563,6 +1572,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return tun_ioctl(f, req, arg);
     if (f->kind == FILE_SECCOMP)
         return seccomp_listener_ioctl(f, req, arg);
+    if (f->kind == FILE_AUTOFS)
+        return autofs_dev_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_CONT)
         return vfio_cont_ioctl(f, req, arg);
     if (f->kind == FILE_VFIO_GROUP)

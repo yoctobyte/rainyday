@@ -1299,6 +1299,10 @@ void sysfs_init(void)
     device("tty", "tty", 0, DEV_TTY, 0);
     device("tty", "console", 0, DEV_CONSOLE, 0);
     device("tty", "ptmx", 0, DEV_PTMX, 0);
+    device("misc", "autofs", 0, DEV_AUTOFS, 0);  /* (systemd's sign of autofs: /sys/class/misc/autofs) */
+    device("misc", "fuse", 0, DEV_FUSE, 0);
+    device("misc", "uinput", 0, DEV_UINPUT, 0);
+    device("misc", "tun", 0, DEV_TUN, 0);
     for (int n = 0; n <= NCONS; n++) {  /* the consoles */
         char name[8];
         ksnprintf(name, sizeof name, "tty%d", n);
