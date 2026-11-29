@@ -7,7 +7,8 @@
 # /init would start: the write returns there, the mark is there, the
 # counter goes on, a new process runs; /init never starts a second time.
 # A third boot finds no image (it is used once) and starts afresh.
-#   tools/s4test.sh KERNEL.elf BUSYBOX    (MACHINE=pc|q35, SMP=n, MEM=MiB)
+#   tools/s4test.sh KERNEL.elf BUSYBOX    (MACHINE=pc|q35, SMP=n, MEM=MiB;
+#   IOMMU=1: q35 with VT-d and interrupt remapping, on in both kernels)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -44,15 +45,17 @@ echo S4-DONE
 /bin/off
 EOS
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
+machine=(-machine "${MACHINE:-pc}")
+[[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
-  timeout 120 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
+  timeout 120 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
     -kernel "$kernel" -initrd "$work/root.cpio" -append "resume=/dev/vda" -display none -no-reboot -nic none \
     -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
 qemu 1; rc1=$?
 qemu 2; rc2=$?
 qemu 3; rc3=$?
-for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE' "$work/console$i"; done
+for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE\|DMAR\|VT-d\|iommu' "$work/console$i"; done
 ok=1
 grep -aq 'the image is written' "$work/console1" || { echo "s4test: no image written"; ok=0; }
 grep -aq '^s4: start' "$work/console2" && { echo "s4test: the second boot started afresh"; ok=0; }

@@ -312,6 +312,8 @@ s_acpi() {
       if [[ $m == q35 ]]; then   # (RAM past 4 GiB: the stub's tables over it, the block cache left out)
         MACHINE=$m SMP=4 MEM=6144 tools/s4test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
         check "hibernation on $m with 6 GiB (RAM past 4 GiB) $k" "$work/a.log" '^s4test: ok'
+        IOMMU=1 SMP=4 tools/s4test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+        check "hibernation on $m with VT-d and interrupt remapping on $k" "$work/a.log" '^s4test: ok'
       fi
     done
     for m in pc q35; do   # (q35: the chipset's own registers put back, its ACPI block among them)
