@@ -8,12 +8,13 @@
 # FIXED=1: the .c programs at fixed addresses, in the user window
 # (tests/xtensa/prog-fixed.ld: code run in place from flash), not PIE.
 # CMDLINE="trace=all": the kernel's command line. BUILD=build/xyz (under kernel/): the build directory, default
-# build/TOOLCHAIN-esp32s3-hello. TOOLCHAIN=pxx PXX=...: the kernel built by pxx.
+# build/TOOLCHAIN-esp32s3-hello. WIFI_BLOBS=$(tools/esp32-wifi-blobs.sh): with
+# Espressif's Wi-Fi libraries (0068; build ...-hello-wifi). TOOLCHAIN=pxx PXX=...: the kernel built by pxx.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cc=$(ls ~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc | head -1)
 tc=${TOOLCHAIN:-gcc}                   # (pxx, with PXX=...: the kernel built by pxx; the programs stay gcc's)
-bd=${BUILD:-build/$tc-esp32s3-hello}   # (under kernel/; another session: its own, e.g. BUILD=build/pxx2-esp)
+bd=${BUILD:-build/$tc-esp32s3-hello${WIFI_BLOBS:+-wifi}}   # (under kernel/; another session: its own, e.g. BUILD=build/pxx2-esp)
 b=kernel/$bd
 mkdir -p "$b/progs"
 args=()
@@ -32,5 +33,5 @@ for a in "$@"; do
     args+=("$name=$file")
 done
 tools/mkcpio.py --page-align "$b/hello.cpio" "${args[@]}" tmp/ >/dev/null
-make -s -C kernel -j3 TOOLCHAIN="$tc" ${PXX:+PXX="$PXX"} PROFILE=esp32s3 BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
+make -s -C kernel -j3 TOOLCHAIN="$tc" ${PXX:+PXX="$PXX"} PROFILE=esp32s3 ${WIFI_BLOBS:+WIFI_BLOBS="$WIFI_BLOBS"} BUILD="$bd" INITRAMFS="$bd/hello.cpio" CMDLINE="${CMDLINE:-}"
 [ "${SECS:-10}" = 0 ] || tools/esp32run.sh "$b/rainyday.elf" "${SECS:-10}"

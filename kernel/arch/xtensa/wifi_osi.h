@@ -131,4 +131,5 @@ struct wifi_osi_funcs {
 extern struct wifi_osi_funcs g_wifi_osi_funcs;
 int wifi_read_mac(uint8_t *mac, unsigned int type);     /* 0: the station's, 1: the access point's */
 extern int wifi_log_level;
+int wifi_ktest(void);                    /* wifi.c (WIFI_BLOBS=), else wifi_none.c: -1 */
 #endif

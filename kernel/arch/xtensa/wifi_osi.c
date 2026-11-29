@@ -573,6 +573,11 @@ static void t_main(void *arg)
 
 int arch_ktest(const char *name)
 {
+    if (strcmp(name, "wifi") == 0) {
+        if (wifi_ktest() < 0)
+            kprintf("ktest: wifi FAILED (no Wi-Fi libraries in this kernel: WIFI_BLOBS=)\n");
+        return 1;
+    }
     if (strcmp(name, "osi") != 0)
         return 0;
     if (!kthread_create(t_main, 0, "ktest-osi", 0))

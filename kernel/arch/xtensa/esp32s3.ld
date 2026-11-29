@@ -27,6 +27,10 @@ SECTIONS
     KEEP(*(.vectors))
     *(.iram1.literal .iram1.text .iram1.text.* .iram1.*)
     *(.entry.literal .entry.text)
+    /* the Wi-Fi libraries' (WIFI_BLOBS=, 0068): their interrupt and
+       receive paths, as ESP-IDF places them (~45 KB) */
+    *(.wifi0iram .wifi0iram.* .wifirxiram .wifirxiram.* .wifislprxiram .wifislprxiram.*)
+    *(.wifislpiram .wifislpiram.* .wifiextrairam .wifiextrairam.* .wifiorslpiram .wifiorslpiram.*)
     _iram_end = ABSOLUTE(.);
   }
 
@@ -35,6 +39,7 @@ SECTIONS
     _dram_start = ABSOLUTE(.);
     *(.data .data.* .sdata .sdata.*)
     *(.dram.data .dram.data.*)
+    *(.dram1 .dram1.*)
     . = ALIGN(4);
     _data_end = ABSOLUTE(.);
   }
@@ -62,6 +67,7 @@ SECTIONS
     _drom_start = ABSOLUTE(.);
     KEEP(*(.rodata_desc))
     *(.rodata .rodata.* .srodata .srodata.*)
+    *(.rodata_wlog_*)                   /* (the Wi-Fi libraries' log strings) */
     _drom_end = ABSOLUTE(.);
   }
   /* the user window (window.c) starts at MMU entry 256: code, constants

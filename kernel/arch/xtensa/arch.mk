@@ -5,6 +5,16 @@ ARCH_SRCS := arch/xtensa/vectors.S arch/xtensa/entry.S arch/xtensa/start.c arch/
         arch/xtensa/clock.c arch/xtensa/irq.c arch/xtensa/setup.c arch/xtensa/rtc.c arch/xtensa/thread.c arch/xtensa/signal.c \
         arch/xtensa/boot.c arch/xtensa/cpuinfo.c arch/xtensa/initramfs.S arch/xtensa/psram.c arch/xtensa/window.c arch/xtensa/uaccess.c arch/xtensa/openeth.c arch/xtensa/wifi_osi.c mm/nommu.c mm/nommu_exec.c
 
+# Wi-Fi (0068): WIFI_BLOBS=dir, the directory tools/esp32-wifi-blobs.sh
+# prints: Espressif's libraries linked in, their ROM symbols (rom-wifi.ld)
+WIFI_BLOBS ?=
+ifneq ($(WIFI_BLOBS),)
+ARCH_SRCS += arch/xtensa/wifi.c arch/xtensa/wifi_regulatory.c
+WIFI_LINK := -L$(WIFI_BLOBS) -Wl,--start-group -lnet80211 -lpp -lcore -lphy -Wl,--end-group $(WIFI_BLOBS)/rom-wifi.ld
+else
+ARCH_SRCS += arch/xtensa/wifi_none.c
+endif
+
 # the initramfs goes into the image (INITRAMFS=file.cpio)
 INITRAMFS ?=
 # and the command line (CMDLINE="init=/sh trace=all"): a bootloader that
@@ -27,12 +37,12 @@ ifeq ($(TOOLCHAIN),gcc)
 CFLAGS  := -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-pic -fno-stack-protector \
            -mlongcalls -mtext-section-literals -fno-builtin -g $(INCLUDES)
 COMPILE  = $(XTENSA_CC) $(CFLAGS) $(EXTRA_FLAGS) -c $< -o $@
-LINK     = $(XTENSA_CC) -nostdlib -static -Wl,--gc-sections -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) -lgcc
+LINK     = $(XTENSA_CC) -nostdlib -static -Wl,--gc-sections -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) $(WIFI_LINK) -lgcc
 LINK_DEPS := arch/xtensa/esp32s3.ld
 else
 # (the .S files go through the Xtensa toolchain's assembler until pxx has
 # one for Xtensa)
 COMPILE  = $(if $(filter %.S,$<),$(XTENSA_CC) $(INCLUDES) $(EXTRA_FLAGS) -c $< -o $@,$(PXX) --target=esp32s3 --emit-obj --freestanding $(INCLUDES) $< $@)
-LINK     = $(XTENSA_CC) -nostdlib -static -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) -lgcc
+LINK     = $(XTENSA_CC) -nostdlib -static -Wl,-T,arch/xtensa/esp32s3.ld -o $@ $(OBJS) $(WIFI_LINK) -lgcc
 LINK_DEPS := arch/xtensa/esp32s3.ld
 endif
