@@ -101,6 +101,7 @@ static inline int e1000_init(void) { return -1; }   /* (no such card) */
 /* the stack (net.c) */
 void net_init(void);
 struct ns;
+void net_loop_defer(int on);           /* 1: loopback delivery waits; 0: and now runs (nested) */
 extern struct ns *net_ctx;                              /* the work's namespace (net.c) */
 struct ns *net_now(void);                               /* ... or the caller's */
 int net_in_first(void);                                 /* the work is in the first namespace */

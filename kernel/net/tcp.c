@@ -437,7 +437,7 @@ static void send_cookie(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dpo
     send_seg(&tmp, cookie_make(dst, dport, src, sport, seq, cookie_count(), mi), F_SYN | F_ACK, 0, 0);
 }
 
-void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
+static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
 {
     if (len < sizeof(struct tcp_hdr))
         return;
@@ -697,7 +697,14 @@ synchronized:
     output(t);
 }
 
-void tcp_timer(void)
+void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
+{
+    net_loop_defer(1);
+    tcp_rx_held(src, dst, seg, len);
+    net_loop_defer(0);
+}
+
+static void tcp_timer_held(void)
 {
     struct tcb *t = tcbs;
     struct ns *was = net_ctx;
@@ -749,6 +756,13 @@ void tcp_timer(void)
         t = next;
     }
     net_ctx = was;
+}
+
+void tcp_timer(void)
+{
+    net_loop_defer(1);
+    tcp_timer_held();
+    net_loop_defer(0);
 }
 
 /* ---- the socket side ---- */
@@ -994,7 +1008,7 @@ void tcp_shutdown(struct socket *s, int how)
         wake(t);
 }
 
-void tcp_close(struct socket *s)
+static void tcp_close_held(struct socket *s)
 {
     struct tcb *t = s->tcb;
     s->tcb = 0;
@@ -1008,8 +1022,10 @@ void tcp_close(struct socket *s)
     }
     /* half-open ones: reset now, as Linux does. Left with no listener,
        their last ACK found none (the audit's H4). Looked for from the
-       start each time: the RST, to ourselves, is handled at once, and
-       that may free other connections. */
+       start each time. (What goes to ourselves waits until tcp_close
+       ends: net_loop_defer; handled at once, a RST already queued could
+       free a connection, or t, while this still used it: the second
+       audit's C1.) */
     for (;;) {
         struct tcb *c = tcbs;
         while (c && c->listener != s)
@@ -1045,6 +1061,13 @@ void tcp_close(struct socket *s)
     default:
         return;                         /* finishing on its own */
     }
+}
+
+void tcp_close(struct socket *s)
+{
+    net_loop_defer(1);
+    tcp_close_held(s);
+    net_loop_defer(0);
 }
 
 int tcp_error(struct socket *s)

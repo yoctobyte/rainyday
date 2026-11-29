@@ -491,9 +491,11 @@ static int loop_busy;
    empty never ended when each packet made another (two ends answering
    each other, as a connection to itself does), with the big lock held:
    the machine stopped (ticket 0022, the audit's C6). */
+static int loop_defer;
+
 static void loop_run(void)
 {
-    if (loop_busy)
+    if (loop_busy || loop_defer)
         return;
     loop_busy = 1;
     unsigned end = loop_tail;
@@ -509,6 +511,19 @@ static void loop_run(void)
         net_put(net);
     }
     loop_busy = 0;
+}
+
+/* while TCP works on a connection nobody holds (closing, its timer, a
+   segment for it), what it sends to ourselves waits: handled at once, an
+   answer already queued (a RST) could free the connection under it */
+void net_loop_defer(int on)
+{
+    if (on) {
+        loop_defer++;
+        return;
+    }
+    if (--loop_defer == 0)
+        loop_run();
 }
 
 static int loop_send(const uint8_t *pkt, size_t len)
