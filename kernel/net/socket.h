@@ -58,8 +58,8 @@ struct inode;
 
 struct socket {
     uint64_t id;                /* its number: socket:[id], /proc/net's inode, fstat's st_ino */
-    struct inode *lock_ip;
-    struct ns *net;             /* its network namespace (held): where it was made */      /* what fcntl and flock locks are on (fs/lock.c), once locked */
+    struct inode *lock_ip;      /* what fcntl and flock locks are on (fs/lock.c), once locked */
+    struct ns *net;             /* its network namespace (held): where it was made */
     uint32_t nl_groups;         /* AF_NETLINK: the multicast groups it listens to (bind) */
     int passcred;               /* SO_PASSCRED: each datagram's sender in SCM_CREDENTIALS */
     int nl_pktinfo;             /* NETLINK_PKTINFO: each message's group in a control message */

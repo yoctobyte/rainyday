@@ -15,7 +15,8 @@ struct netif netif;
    A packet carries no namespace: the work at hand does. net_ctx is the
    namespace of the packet being received (a device's: the first; the
    loopback's: the one it was sent in) or of the socket sending; with
-   none set, the calling process's. The first namespace has the devices;
+   none set, that of the socket the syscall is using (net_use), else the
+   calling process's. The first namespace has the devices;
    another has only its loopback: nothing goes out of it, nothing from
    outside comes in, and its sockets, ports and abstract names are its
    own. */
@@ -25,6 +26,8 @@ struct ns *net_now(void)
 {
     if (net_ctx)
         return net_ctx;
+    if (current && current->net_use)    /* (a socket acts in its own namespace, whoever uses it) */
+        return current->net_use;
     return current ? ns_of(current, NS_NET) : net_first();
 }
 

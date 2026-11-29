@@ -439,6 +439,28 @@ static void net_part(void)
         printf("nstest: net child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     check("net unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     check("RTM_GETNSID: not assigned", nsid_query() == -1);
+    /* a socket acts in its own namespace, whoever uses it: made outside,
+       used from inside, it reaches the outside's loopback */
+    int lis = udp_on(5354), old = socket(AF_INET, SOCK_DGRAM, 0);
+    t = fork();
+    if (t == 0) {
+        if (unshare(CLONE_NEWNET) < 0)
+            _exit(1);
+        struct ifreq r = { .ifr_name = "lo" };
+        if (ioctl(old, SIOCGIFFLAGS, &r) < 0 || !(r.ifr_flags & IFF_UP))
+            _exit(2);                   /* (the outside's lo: up) */
+        struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(5354),
+                                  .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        _exit(sendto(old, "out", 3, 0, (struct sockaddr *)&to, sizeof to) == 3 ? 0 : 3);
+    }
+    waitpid(t, &st, 0);
+    char got[8];
+    int k = lis >= 0 ? (int)recv(lis, got, sizeof got, MSG_DONTWAIT) : -1;
+    if (!WIFEXITED(st) || WEXITSTATUS(st) || k != 3)
+        printf("nstest: socket's namespace child %d, got %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1, k);
+    check("a socket's own namespace", WIFEXITED(st) && WEXITSTATUS(st) == 0 && k == 3);
+    close(lis);
+    close(old);
     char b[4];
     check("nothing came out", held >= 0 && recv(held, b, sizeof b, MSG_DONTWAIT) == -1 && errno == EAGAIN);
     close(held);

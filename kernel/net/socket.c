@@ -374,6 +374,8 @@ static struct socket *fd_sock(long fd, int *err)
         *err = -ENOTSOCK;
         return 0;
     }
+    if (current && f->sock)
+        current->net_use = f->sock->net;    /* (cleared when the syscall ends) */
     return f->sock;
 }
 

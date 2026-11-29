@@ -392,7 +392,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_CONSOLE: return tty_read(f->tty, (char *)buf, n, nonblock);
     case FILE_PTM:     return pty_master_read(f->tty, (char *)buf, n, nonblock);
     case FILE_PIPE:    return pipe_read(f->pipe, (char *)buf, n, nonblock);
-    case FILE_SOCKET:  return sock_read(f->sock, (char *)buf, n, nonblock);
+    case FILE_SOCKET:  current->net_use = f->sock->net; return sock_read(f->sock, (char *)buf, n, nonblock);
     case FILE_NULL:    return 0;
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
@@ -450,7 +450,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     case FILE_CONSOLE: return tty_write(f->tty, (const char *)buf, n);
     case FILE_PTM:     return pty_master_write(f->tty, (const char *)buf, n);
     case FILE_PIPE:    return pipe_write(f->pipe, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
-    case FILE_SOCKET:  return sock_write(f->sock, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
+    case FILE_SOCKET:  current->net_use = f->sock->net; return sock_write(f->sock, (const char *)buf, n, (f->flags & O_NONBLOCK) != 0);
     case FILE_NULL:
     case FILE_ZERO:    return (long)n;
     case FILE_RANDOM:                   /* mixed in, credited nothing */
@@ -1420,6 +1420,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return vfio_dev_ioctl(f, req, arg);
     if (f->kind == FILE_LOOPCTL)
         return loop_ctl_ioctl(req, arg);
+    if (f->kind == FILE_SOCKET)
+        current->net_use = f->sock->net;    /* (its namespace's interfaces) */
     if (f->kind == FILE_SOCKET && (req & 0xFF00) == 0x8900)
         return net_ioctl(req, arg);     /* the interface and route ioctls */
     if (f->kind == FILE_SOCKET)
@@ -4826,6 +4828,7 @@ long syscall_dispatch(struct trapframe *tf)
             skip = seccomp_enter(tf);
         r = skip ? (long)tf_ret(tf) : dispatch(tf);
         fd_release_held(me);
+        me->net_use = 0;
         kstack_check(me);
         if (r == -EAGAIN || (r >= 0 && (nr == __NR_write || nr == __NR_writev || nr == __NR_sendto ||
                                         nr == __NR_sendmsg) && (uint64_t)r < write_asked(nr, a1, a2)))
@@ -4843,6 +4846,7 @@ long syscall_dispatch(struct trapframe *tf)
     uint64_t nr = tf_nr(tf), a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2), a3 = tf_arg(tf, 3);
     r = dispatch(tf);
     fd_release_held(me);
+    me->net_use = 0;
     kstack_check(me);
     if (r == -EAGAIN || (r >= 0 && (nr == __NR_write || nr == __NR_writev || nr == __NR_sendto ||
                                     nr == __NR_sendmsg) && (uint64_t)r < write_asked(nr, a1, a2)))
