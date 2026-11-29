@@ -96,6 +96,8 @@ struct ctrl {
     int vwc;                            /* a volatile write cache: Flush means something */
     uint64_t shutdown_ms;               /* how long it may take (RTD3E) */
     struct pci_dev pci;
+    int gone;                           /* let go (an eject): its commands fail, its slot free again */
+    int vec, how;                       /* its MSI-X or MSI vector (-1: its line), how it interrupts */
     struct queue admin, io;
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct sqe asq[QSIZE] __attribute__((aligned(4096)));
@@ -109,6 +111,7 @@ struct ctrl {
 struct ns {
     struct ctrl *c;
     uint32_t nsid;
+    struct blkdev *blk;
 };
 
 static struct ctrl ctrls[NCTRL];
@@ -151,6 +154,8 @@ static int wait_csts(struct ctrl *c, uint32_t mask, uint32_t want)
 static void nvme_irq(void)
 {
     for (int i = 0; i < nctrl; i++) {
+        if (ctrls[i].gone)
+            continue;
         if (ctrls[i].pin)
             wr(&ctrls[i], R_INTMS, 1);
         wakeup(&ctrls[i].done_chan);
@@ -174,6 +179,8 @@ static int submit(struct ctrl *c, struct queue *q, struct sqe *e, int may_sleep)
         wr(c, R_INTMC, 1);
     uint64_t until = clock_ns() + c->timeout_ms * 1000000;
     while (!cq_ready(q)) {
+        if (c->gone)
+            return -EIO;                /* (let go meanwhile: the controller off, nothing more written) */
         if (clock_ns() > until) {
             kprintf("rainyday: nvme at %d:%d.%d: command %#x timed out\n", c->bus, c->dev, c->fn,
                     e->cdw0 & 0xFF);
@@ -238,6 +245,8 @@ static int ns_flush(struct blkdev *d)
     struct ctrl *c = n->c;
     while (c->busy)
         sleep_nointr(&c->busy);
+    if (c->gone)
+        return -EIO;
     c->busy = 1;
     struct sqe e;
     memset(&e, 0, sizeof e);
@@ -255,6 +264,8 @@ static int ns_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     struct ctrl *c = n->c;
     while (c->busy)
         sleep_nointr(&c->busy);
+    if (c->gone)
+        return -EIO;                    /* (its disk went while it waited) */
     c->busy = 1;
     int r = 0;
     uint8_t *p = buf;
@@ -307,7 +318,12 @@ static void namespaces(struct ctrl *c, int ci)
     else
         for (uint32_t i = 1; i <= nn && nid < 64; i++)
             ids[nid++] = i;
-    for (int i = 0; i < nid && nns < NNS; i++) {
+    for (int i = 0; i < nid; i++) {
+        int k = 0;                      /* (a slot: a free one, or a let-go controller's) */
+        while (k < nns && !(nss[k].c && nss[k].c->gone && !nss[k].c->busy))
+            k++;
+        if (k == NNS)
+            break;
         if (identify(c, 0, ids[i]) < 0)
             continue;
         uint64_t nsze = *(const uint64_t *)c->bounce;
@@ -322,15 +338,17 @@ static void namespaces(struct ctrl *c, int ci)
             kprintf("rainyday: nvme %s: blocks of %u bytes (+%u): left alone\n", name, 1u << lbads, ms);
             continue;
         }
-        nss[nns].c = c;
-        nss[nns].nsid = ids[i];
-        struct blkdev *b = blk_add(name, DEV(NVME_MAJOR, nns * NVME_MINORS), nsze, 0, ns_rw, &nss[nns]);
+        nss[k].c = c;
+        nss[k].nsid = ids[i];
+        struct blkdev *b = blk_add(name, DEV(NVME_MAJOR, k * NVME_MINORS), nsze, 0, ns_rw, &nss[k]);
         if (!b)
             continue;
+        nss[k].blk = b;
         if (c->vwc)
             b->flush = ns_flush;
         kprintf("rainyday: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
-        nns++;
+        if (k == nns)
+            nns++;
     }
 }
 
@@ -377,15 +395,21 @@ static int bring_up(struct ctrl *c, int first)
 static void ctrl_suspend(void *arg);
 static void ctrl_resume(void *arg);
 
-static void controller(struct pci_dev *d)
+static int ctrl_release(void *arg);
+
+/* the controller taken, in slot ci (a free one, or one let go): its
+   namespaces added; the number of them (-1: not taken) */
+static int controller(const struct pci_dev *d, int ci)
 {
     uint64_t bar = pci_bar_addr(d, 0);
-    if (!bar || nctrl == NCTRL)
-        return;
-    struct ctrl *c = &ctrls[nctrl];
+    if (!bar || ci == NCTRL)
+        return -1;
+    struct ctrl *c = &ctrls[ci];
+    memset(c, 0, (size_t)((uint8_t *)&c->asq - (uint8_t *)c));
+    c->vec = -1;
     c->regs = ioremap(bar, 0x2000);
     if (!c->regs)
-        return;
+        return -1;
     c->bus = d->bus;
     c->dev = d->dev;
     c->fn = d->fn;
@@ -400,27 +424,34 @@ static void controller(struct pci_dev *d)
     if (!((cap >> 37) & 1) || ((cap >> 48) & 0xF) != 0 || mqes < QSIZE) {
         kprintf("rainyday: nvme at %d:%d.%d: no NVM command set, 4 KiB pages or %d-entry queues\n",
                 d->bus, d->dev, d->fn, QSIZE);
-        return;
+        return -1;
     }
     /* the interrupt before any queue: a queue's MSI-X vector is taken
        when the queue is made (QEMU drops messages for one taken earlier) */
-    int how = pci_msix(d, nvme_irq) ? 2 : pci_irq(d, nvme_irq);
+    int how = pci_msix_vec(d, nvme_irq, &c->vec) ? 2 : pci_irq_vec(d, nvme_irq, &c->vec);
+    c->how = how;
+    if (ci >= nctrl)
+        nctrl = ci + 1;                 /* (counted: the handler looks at it) */
     if (bring_up(c, 1) < 0)
         goto dead;
-    int ci = nctrl++;
     pci_claim(d, "nvme");
     pci_set_pm(d, ctrl_suspend, ctrl_resume, c);
-    int first = nns;
+    pci_set_release(d, ctrl_release, c);
+    int n = 0;
     namespaces(c, ci);
-    if (nns == first)
-        return;
+    for (int k = 0; k < nns; k++)
+        n += nss[k].c == c;
+    if (!n)
+        return 0;
     c->pin = how == 0;
     c->irq = 1;
     kprintf("rainyday: nvme at %d:%d.%d: NVMe %u.%u, %s\n", d->bus, d->dev, d->fn, rd(c, R_VS) >> 16,
             (rd(c, R_VS) >> 8) & 0xFF, how == 2 ? "MSI-X" : how ? "MSI" : "its interrupt line");
-    return;
+    return n;
 dead:
     kprintf("rainyday: nvme at %d:%d.%d: no answer (status %#x)\n", d->bus, d->dev, d->fn, rd(c, R_CSTS));
+    c->gone = 1;
+    return -1;
 }
 
 /* the machine goes off or restarts (its caches flushed already): each
@@ -477,11 +508,66 @@ static void ctrl_resume(void *arg)
     wakeup(&c->busy);
 }
 
+/* let go (an eject, sysfs's unbind; in the deferred work, where nothing
+   may sleep): its write cache flushed when no command is under way, the
+   controller shut down and off (no more DMA), a command under way failed
+   (its sleeper woken), its vector freed, its disks gone (a filesystem
+   still mounted on one reading EIO) */
+static int ctrl_release(void *arg)
+{
+    struct ctrl *c = arg;
+    if (!c->busy && c->vwc)
+        for (int k = 0; k < nns; k++)
+            if (nss[k].c == c && nss[k].blk && nss[k].blk->unflushed)
+                ns_flush(nss[k].blk);   /* (no process here: it polls) */
+    uint32_t cc = rd(c, R_CC);
+    if ((cc & CC_EN) && cc != 0xFFFFFFFFu) {
+        wr(c, R_CC, (cc & ~(3u << 14)) | CC_SHN_NORMAL);
+        uint64_t keep = c->timeout_ms;
+        c->timeout_ms = c->shutdown_ms < 2000 ? c->shutdown_ms : 2000;   /* (the scheduler waits meanwhile) */
+        wait_csts(c, CSTS_SHST_MASK, CSTS_SHST_DONE);
+        c->timeout_ms = keep;
+        wr(c, R_CC, rd(c, R_CC) & ~CC_EN);
+    }
+    c->gone = 1;
+    if (c->how == 2)
+        pci_msix_off(&c->pci, c->vec);
+    else if (c->how == 1)
+        pci_irq_off(&c->pci, c->vec);
+    pci_write32(&c->pci, 0x04, pci_read32(&c->pci, 0x04) & 0xFFF8u);
+    kprintf("rainyday: nvme at %d:%d.%d: let go\n", c->bus, c->dev, c->fn);
+    for (int k = 0; k < nns; k++)
+        if (nss[k].c == c && nss[k].blk) {
+            blk_remove(nss[k].blk);
+            nss[k].blk = 0;
+        }
+    wakeup(&c->done_chan);
+    wakeup(&c->busy);
+    return 0;
+}
+
+/* an NVMe controller hot-added: its disks' partitions read, their nodes made */
+static int hot_probe(const struct pci_dev *d)
+{
+    if (pci_read32(d, 0x08) >> 8 != 0x010802)
+        return -1;
+    int ci = 0;
+    while (ci < nctrl && !(ctrls[ci].gone && !ctrls[ci].busy))
+        ci++;
+    if (controller(d, ci) < 0)
+        return -1;
+    for (int k = 0; k < nns; k++)
+        if (nss[k].c == &ctrls[ci] && nss[k].blk)
+            blk_hot_add(nss[k].blk);
+    return 0;
+}
+
 /* every NVMe controller (class 01, subclass 08, interface 02) */
 int nvme_init(void)
 {
     struct pci_dev d;
+    pci_hot_driver(hot_probe);
     for (int i = 0; pci_find_class(0x010802, i, &d) == 0; i++)
-        controller(&d);
+        controller(&d, nctrl);
     return nns;
 }

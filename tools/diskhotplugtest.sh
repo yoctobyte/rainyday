@@ -2,13 +2,14 @@
 # A disk hot-added and ejected while mounted (ticket 0067): QEMU's
 # device_add puts a virtio-blk disk (an MBR, one partition with ext2
 # holding hello.txt) in a hotplug slot; the kernel's virtio-blk takes it,
-# reads its partition table and makes /dev/vda and /dev/vda1; the guest
+# reads its partition table and makes /dev/NODE and /dev/PART; the guest
 # mounts vda1 and reads the file. device_del then asks for it back while
 # it is mounted: the driver lets go (its request finished, the device
 # reset), the nodes go, a read of a file not yet read fails with EIO, and
 # the filesystem still unmounts. Then the same disk again: back as
-# /dev/vda, mounted and read.
-#   tools/diskhotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default pc)
+# /dev/NODE, mounted and read.
+#   tools/diskhotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default pc;
+#   DISK=nvme: an NVMe controller instead, its namespace nvme0n1)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: diskhotplugtest.sh KERNEL BUSYBOX}
@@ -25,6 +26,10 @@ printf 'label: dos\nstart=2048, size=65536, type=83\n' | sfdisk -q "$work/disk.i
 dd if="$work/fs.img" of="$work/disk.img" bs=512 seek=2048 count=65536 conv=notrunc status=none
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+case ${DISK:-virtio} in
+  nvme) node=nvme0n1; part=nvme0n1p1; hpdev="'driver': 'nvme', 'serial': 'hot1'" ;;
+  *) node=vda; part=vda1; hpdev="'driver': 'virtio-blk-pci'" ;;
+esac
 cat > "$work/run.sh" <<'EOS'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
@@ -32,12 +37,12 @@ mkdir -p /sys /mnt; mount -t sysfs sysfs /sys
 waitfor() { i=0; while [ $i -lt 20 ]; do [ $1 "$2" ] && return 0; sleep 1; i=$((i+1)); done; return 1; }
 echo "disk: ready"
 for r in 0 1; do
-  waitfor -b /dev/vda1 || { echo "disk: FAIL no /dev/vda1 (round $r)"; break; }
-  mount -t ext2 /dev/vda1 /mnt && echo "disk: read $(cat /mnt/hello.txt)"
+  waitfor -b /dev/PART || { echo "disk: FAIL no /dev/PART (round $r)"; break; }
+  mount -t ext2 /dev/PART /mnt && echo "disk: read $(cat /mnt/hello.txt)"
   if [ $r = 0 ]; then
     echo "disk: eject it"
-    i=0; while [ -b /dev/vda ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
-    [ -b /dev/vda ] || [ -b /dev/vda1 ] || echo "disk: the nodes went"
+    i=0; while [ -b /dev/NODE ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+    [ -b /dev/NODE ] || [ -b /dev/PART ] || echo "disk: the nodes went"
     if cat /mnt/later.bin > /dev/null 2> /tmp/err; then echo "disk: FAIL read after the eject"; else echo "disk: read after the eject: $(cat /tmp/err)"; fi
     umount /mnt && echo "disk: unmounted"
     echo "disk: again"
@@ -49,13 +54,14 @@ done
 echo DISK-DONE
 /bin/off
 EOS
+sed -i "s/PART/$part/g; s/NODE/$node/g" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
 if [[ ${MACHINE:-pc} == q35 ]]; then
   slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1); bus="'bus': 'rp1', 'addr': '0x0'"
 else
   slot=(); bus="'bus': 'pci.0', 'addr': '0x6'"
 fi
-export HP_ARGS="{'driver': 'virtio-blk-pci', 'drive': 'hd', 'id': 'hp', $bus}"
+export HP_ARGS="{$hpdev, 'drive': 'hd', 'id': 'hp', $bus}"
 timeout 120 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" "${slot[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -nic none \
   -blockdev "driver=file,filename=$work/disk.img,node-name=hd" \
