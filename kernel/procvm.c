@@ -29,8 +29,8 @@ static int may_attach_as(struct proc *q, uint32_t uid, uint32_t gid)
           q->gid == gid && q->egid == gid && q->sgid == gid))
         return 0;
     for (int i = 0; i < proc_hi; i++)     /* (a process's: any of its threads may have set it) */
-        if (procs[i].state != P_UNUSED && procs[i].tgid == q->tgid && !procs[i].dumpable)
-            return 0;
+        if (procs[i].state != P_UNUSED && procs[i].tgid == q->tgid && (!procs[i].dumpable || procs[i].exec_gains))
+            return 0;                   /* (or is in a set-id exec: do_exec) */
     return (q->cap_perm & ~me->cap_perm) == 0 && (l->cap_perm & ~me->cap_perm) == 0;
 }
 

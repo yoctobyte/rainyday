@@ -237,6 +237,7 @@ struct proc {
     /* files */
     struct fdtable *fdt;        /* descriptors, shared by threads */
     struct ns *ns[8];           /* its namespaces, by NS_* (ns.c); 0: the first one */
+    int exec_gains;             /* in an exec that gains privilege, until its ids are the new ones */
     struct ns *net_use;         /* during a socket's syscall: its network namespace (net_now) */
     struct ns *pidns_child;     /* the pid namespace its children go in (unshare, setns); 0: its own */
     struct { uint64_t cur, max; } rlim[NRLIMIT];    /* getrlimit/setrlimit */

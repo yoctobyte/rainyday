@@ -1799,8 +1799,15 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
        personality flags that would (ADDR_NO_RANDOMIZE...) go, before the
        image is laid out (Linux's PER_CLEAR_ON_SETID); back if it fails */
     uint32_t old_pers = p->personality;
-    if (cred_exec_gains(p, ip, nosuid))
+    if (cred_exec_gains(p, ip, nosuid)) {
         p->personality &= ~PER_CLEAR_ON_SETID;
+        /* until the ids are the new ones, no ptrace, /proc/<pid>/mem or
+           process_vm_* reaches it: its new image is in place, and the
+           loader, the old image's end and the close-on-exec closes may
+           sleep, before cred_exec (Linux's cred_guard_mutex; the second
+           audit's C2) */
+        p->exec_gains = 1;
+    }
     /* build the new image in a fresh address space; keep the old one until
        it has worked */
     struct mm *old = p->mm;
@@ -1813,6 +1820,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         uvm_switch(old);
         mm_put(nm);
         p->personality = old_pers;
+        p->exec_gains = 0;
         goto out;
     }
     mm_set_exe(p->mm, ip);
@@ -1867,6 +1875,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
     elf_auxv_creds(p, cred_exec(p, ip, nosuid));   /* set-user-id and set-group-id programs */
+    p->exec_gains = 0;                  /* (its ids, and dumpable, are the new ones now) */
     p->ss_sp = p->ss_size = 0;          /* no alternate signal stack */
     p->ss_flags = 0;
     set_name(p, path);
