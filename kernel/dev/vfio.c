@@ -400,6 +400,15 @@ static int gate_add(const struct pci_dev *dp)
                 d.bus, d.dev, d.fn, d.vendor, d.device);
         return -EINVAL;
     }
+    uint32_t cls = pci_read32(&d, 0x08) >> 16;     /* (class, subclass) */
+    if ((cls >> 8) == 0x06 || cls == 0x0806) {
+        /* the chipset's: host and ISA/LPC bridges (the firmware's flash,
+           legacy I/O behind them), the IOMMU: never a driver process's
+           (a root-made bind took them: the second audit's low list) */
+        kprintf("rainyday: vfio: %02x:%02x.%x (%04x:%04x) is the chipset's (class %04x): refused\n",
+                d.bus, d.dev, d.fn, d.vendor, d.device, cls);
+        return -EINVAL;
+    }
     {
         int n = ngates;                 /* (a device given back and bound again: its old place) */
         for (int k = 0; k < ngates; k++)

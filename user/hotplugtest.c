@@ -92,6 +92,15 @@ int main(void)
         return 1;
     }
     char act[16], slot[32];
+    /* the chipset's functions are never the gate's: the host bridge at 00:00.0
+       (pc and q35) refused (the second audit's low list) */
+    put("/sys/bus/pci/devices/0000:00:00.0/driver_override", "vfio-pci");
+    put("/sys/bus/pci/drivers_probe", "0000:00:00.0");
+    if (has_driver("0000:00:00.0", "vfio-pci")) {
+        printf("hotplugtest: FAILED: the host bridge handed to the gate\n");
+        return 1;
+    }
+    put("/sys/bus/pci/devices/0000:00:00.0/driver_override", "\n");
     printf("hotplugtest: ready\n");
     for (int round = 0; round < 2; round++) {
         if (next(act, slot) < 0 || strcmp(act, "add")) {
