@@ -122,6 +122,9 @@ void arch_signal_frame(struct proc *p, struct trapframe *tf, int sig, const stru
     tf->rax = 0;
     tf->rip = handler;
     tf->rsp = sp;
+    tf->cs = USER_CS;                   /* (a 64-bit handler, whatever code the signal came in:
+                                           32-bit code's left its handler in compatibility mode) */
+    tf->ss = USER_DS;
     tf->rflags &= ~(uint64_t)(0x400 | 0x100);   /* DF, TF */
     tf->vector = 0;                     /* not a syscall return any more */
     fpu_restore(fpu_clean);             /* the handler starts with a clean FPU */

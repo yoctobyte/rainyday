@@ -131,6 +131,8 @@ static void init_syscall(int cpu)
     wrmsr(MSR_EFER, efer);
     wrmsr(MSR_STAR, ((uint64_t)USER32_CS << 48) | ((uint64_t)KERNEL_CS << 32));
     wrmsr(MSR_LSTAR, syscall_entries[cpu]);
+    extern char syscall32_ignore[];
+    wrmsr(MSR_CSTAR, (uint64_t)syscall32_ignore);  /* (32-bit code's SYSCALL: -ENOSYS) */
     /* clear on entry: IF, TF, DF, AC */
     wrmsr(MSR_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 14) | (1 << 18));
     /* (IF, TF, DF, IOPL, NT, AC: Linux's. NT left set would make the iretq

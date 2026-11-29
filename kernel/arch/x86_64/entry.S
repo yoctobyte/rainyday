@@ -320,6 +320,17 @@ fork_trampoline:                        /* a new process's first way out */
         call user_return                /* its tid (CLONE_CHILD_SETTID), signals */
         jmp trap_exit
 
+/* SYSCALL from 32-bit code (compatibility mode: a far jump to USER32_CS):
+   no such calls here (32-bit programs use int $0x80), so -ENOSYS and back,
+   touching nothing, as Linux's entry_SYSCALL32_ignore. MSR_CSTAR had been
+   left 0: on AMD the CPU entered ring 0 there, on the user's stack (the
+   second audit's H1). Interrupts are off (FMASK); NMI, #DF and #MC have
+   their own stacks. */
+        .globl syscall32_ignore
+syscall32_ignore:
+        movl $-38, %eax                 /* -ENOSYS */
+        .byte 0x0f, 0x07                /* sysretl: to RCX, flags from R11, 32-bit */
+
         .section .rodata
         .balign 8
         .globl syscall_entries
