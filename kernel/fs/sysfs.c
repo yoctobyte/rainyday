@@ -384,7 +384,7 @@ void sysfs_net_remove(struct netdev *nd)
 }
 
 /* a PCI function's files: arg = its place in bus order (pci_nth) * 8 + which */
-enum { PCI_UEVENT, PCI_VENDOR, PCI_DEVICE, PCI_CLASS_FILE, PCI_SUBVENDOR, PCI_SUBDEVICE, PCI_REVISION, PCI_FILES };
+enum { PCI_UEVENT, PCI_VENDOR, PCI_DEVICE, PCI_CLASS_FILE, PCI_SUBVENDOR, PCI_SUBDEVICE, PCI_REVISION, PCI_FILES, PCI_BOOT_VGA = PCI_FILES };
 
 static long gen_pci(struct inode *ip, char *buf, size_t n)
 {
@@ -407,6 +407,15 @@ static long gen_pci(struct inode *ip, char *buf, size_t n)
     case PCI_SUBVENDOR: k = ksnprintf(buf, n, "0x%04x\n", sub & 0xFFFF); break;
     case PCI_SUBDEVICE: k = ksnprintf(buf, n, "0x%04x\n", sub >> 16); break;
     case PCI_REVISION: k = ksnprintf(buf, n, "0x%02x\n", pci_read32(&d, 0x08) & 0xFF); break;   /* (libdrm reads it) */
+    case PCI_BOOT_VGA: {                /* (mutter's primary GPU) the first VGA controller, as Linux's fallback */
+        struct pci_dev v;
+        int j = 0;
+        while (j < 512 && pci_nth(j, &v) == 0 && (pci_read32(&v, 0x08) >> 16) != 0x0300)
+            j++;
+        int first = j == (int)(ip->arg / 8);    /* (gated ones too: the GPU a driver process has) */
+        k = ksnprintf(buf, n, "%d\n", first);
+        break;
+    }
     }
     return k < (int)n ? k : (long)n;
 }
@@ -710,6 +719,10 @@ static void pci_function(int i, const struct pci_dev *dp)
         ksnprintf(p, sizeof p, "%s/%s", dir, pci_files[k]);
         gen_file(p, gen_pci, i * 8 + k);
     }
+    if ((pci_read32(&d, 0x08) >> 16) == 0x0300) {   /* boot_vga: VGA controllers only, as Linux */
+        ksnprintf(p, sizeof p, "%s/boot_vga", dir);
+        gen_file(p, gen_pci, i * 8 + PCI_BOOT_VGA);
+    }
     ksnprintf(p, sizeof p, "%s/driver_override", dir);
     rw_file(p, 0644, pci_override, i);
     ksnprintf(p, sizeof p, "%s/config", dir);
@@ -770,8 +783,8 @@ void sysfs_pci_remove(int i)
     ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
     ksnprintf(dir, sizeof dir, "devices/pci0000:00/%s", slot);
     cred_kernel(1);
-    static const char *const more[] = { "driver_override", "config", "subsystem", "iommu_group" };
-    for (int k = 0; k < PCI_FILES + 4; k++) {
+    static const char *const more[] = { "driver_override", "config", "subsystem", "iommu_group", "boot_vga" };
+    for (int k = 0; k < PCI_FILES + 5; k++) {
         ksnprintf(p, sizeof p, "%s/%s", dir, k < PCI_FILES ? pci_files[k] : more[k - PCI_FILES]);
         fs_unlink(fs_ipath(sysroot), p);
     }

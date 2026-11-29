@@ -74,11 +74,48 @@ static void environ_test(void)
     check("/proc/self/environ", WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+/* sysfs: boot_vga on VGA controllers only (mutter's primary GPU), 1 on
+   the first; QEMU's pc has its standard VGA */
+static void boot_vga_test(void)
+{
+    DIR *dd = opendir("/sys/bus/pci/devices");
+    if (!dd)
+        return;
+    int vgas = 0, ones = 0, stray = 0;
+    struct dirent *e;
+    while ((e = readdir(dd))) {
+        if (e->d_name[0] == '.')
+            continue;
+        char p[300], v[32] = "";
+        snprintf(p, sizeof p, "/sys/bus/pci/devices/%s/class", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+        int vga = strncmp(v, "0x0300", 6) == 0;
+        snprintf(p, sizeof p, "/sys/bus/pci/devices/%s/boot_vga", e->d_name);
+        f = fopen(p, "r");
+        if (!f) {
+            if (vga)
+                stray++;
+            continue;
+        }
+        if (!vga)
+            stray++;
+        vgas++;
+        if (fgets(v, sizeof v, f) && v[0] == '1')
+            ones++;
+        fclose(f);
+    }
+    closedir(dd);
+    if (vgas && (ones != 1 || stray))
+        printf("misctest: FAIL boot_vga (%d VGA, %d say 1, %d wrong)\n", vgas, ones, stray), bad = 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--environ"))
         return environ_child();
     environ_test();
+    boot_vga_test();
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[256], path[300], link[300], sub[300];
     snprintf(dir, sizeof dir, "%s/misc.%d", base, getpid());

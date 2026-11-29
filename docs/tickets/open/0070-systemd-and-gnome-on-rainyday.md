@@ -157,3 +157,4 @@ Open:
 gdm, autologin and gnome-shell's overview, with no unit failed. Rendering is
 mesa's software path. Left for this ticket: ford's radeon, which waits for ford.
 2026-11-29: rtnetlink answers RTM_GETNSID with RTM_NEWNSID, NETNSA_NSID -1 (not assigned: no namespace has an id here); a dump is empty. systemd's "Failed to query network nsid" came from this. Checked in nstest.
+2026-11-29: sysfs gives VGA controllers (class 0x0300) a boot_vga, as Linux does: 1 on the first, gated ones included (mutter's primary GPU; on ford, the radeon). QEMU's bochs-display and virtio-gpu-pci are display class 0x0380, which has no boot_vga on Linux either, so gdm's "no primary GPU" stays in those runs. Checked in misctest, with one VGA card and with two.
