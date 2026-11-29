@@ -73,6 +73,10 @@ void arch_init_clock(void)
 }
 
 /* nosmep, nosmap: those protections left off (ticket 0030) */
+void arch_start_threads(void)
+{
+}
+
 int arch_param(const char *w)
 {
     if (memcmp(w, "reboot=", 7) == 0) {

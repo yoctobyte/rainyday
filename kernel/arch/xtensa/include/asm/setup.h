@@ -6,6 +6,7 @@ void arch_init_early(void);     /* after the loader's information: the screen co
 void arch_init_clock(void);     /* before random_init: the clocks run */
 void arch_init_devices(void);   /* interrupts, the keyboard, the FPU, the other CPUs */
 int arch_param(const char *w);
+void arch_start_threads(void);        /* once init runs: the kernel threads an arch has of its own */
 /* selftest.probe: kind 0 SMAP (read va), 1 SMEP (call va), 2 a stack
    buffer overflowed (the stack protector panics), 3 a double fault (its
    own stack: a panic, not a reset); never returns 0 when

@@ -132,6 +132,9 @@ extern struct wifi_osi_funcs g_wifi_osi_funcs;
 int wifi_read_mac(uint8_t *mac, unsigned int type);     /* 0: the station's, 1: the access point's */
 extern int wifi_log_level;
 int wifi_ktest(void);
+int wifi_param(const char *w);           /* wifi.ssid=: -1 when it cannot be */
+void rainyday_wlan_start(void);           /* wlan0, when wifi.ssid= was given */
+extern void (*wifi_event_hook)(const char *base, int32_t id, void *data, size_t len);   /* wifi_osi.c: the events, told */
 void wifi_phy_enable(void);             /* wifi.c: the PHY started (calibrated the first time); wifi_none.c: nothing */
 void wifi_phy_disable(void);
 void wifi_common_clock(int on);         /* wifi_osi.c: the radio's shared clocks, counted */

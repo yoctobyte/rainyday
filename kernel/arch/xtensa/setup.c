@@ -7,6 +7,8 @@
 #include "asm/smp.h"
 #include "asm/clock.h"
 #include "../../kprintf.h"
+#include "../../lib/string.h"
+#include "wifi_osi.h"
 
 void clock_init(void);                  /* clock.c */
 void tick_start(void);
@@ -58,7 +60,11 @@ long arch_probe(int kind, uint64_t va)
 
 int arch_param(const char *w)
 {
-    (void)w;
+    if (memcmp(w, "wifi.ssid=", 10) == 0) {
+        if (wifi_param(w + 10) < 0)
+            kprintf("rainyday: cannot use '%s' (1..32 bytes; Wi-Fi in this kernel: WIFI_BLOBS=)\n", w);
+        return 1;
+    }
     return 0;
 }
 
@@ -67,4 +73,9 @@ void arch_init_devices(void)
     irq_init();
     tick_start();
     openeth_init();
+}
+
+void arch_start_threads(void)
+{
+    rainyday_wlan_start();              /* (wifi.ssid=: wlan0) */
 }

@@ -4,7 +4,13 @@
    ESP-IDF's open esp_wifi_init does that a scan needs, its init config
    (ESP-IDF v6.0.1's wifi_init_config_t, 152 bytes, with its S3 defaults
    read from its own macro), and what the libraries call outside the OS
-   table. ktest=wifi: start the radio, scan, list what answers. */
+   table. ktest=wifi: start the radio, scan, list what answers.
+   wifi.ssid=NAME: a station on that network (open ones only until the
+   WPA crypto table is filled in), the interface wlan0: its frames from
+   the libraries' rx callback into net_rx, out through esp_wifi_internal_tx
+   (from a thread of its own: a frame can be sent from any context, the
+   tick's too, and the libraries' call may wait), its carrier on while
+   associated, a connect again a few seconds after each disconnect. */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -14,6 +20,8 @@
 #include "../../kmalloc.h"
 #include "../../kprintf.h"
 #include "../../lib/string.h"
+#include "../../net/net.h"
+#include "../../random.h"
 #include "wifi_osi.h"
 
 /* ---- the libraries' API (esp_wifi.h, esp_private/wifi.h) ---- */
@@ -23,6 +31,11 @@ int esp_wifi_start(void);
 int esp_wifi_scan_start(const void *config, _Bool block);
 int esp_wifi_scan_get_ap_num(uint16_t *n);
 int esp_wifi_scan_get_ap_records(uint16_t *n, void *records);
+int esp_wifi_set_config(int ifx, void *conf);
+int esp_wifi_connect_internal(void);
+int esp_wifi_internal_reg_rxcb(int ifx, int (*fn)(void *buffer, uint16_t len, void *eb));
+int esp_wifi_internal_tx(int ifx, void *buffer, uint16_t len);
+void esp_wifi_internal_free_rx_buffer(void *eb);
 
 /* wifi_init_config_t: offsets as ESP-IDF's (checked with its header) */
 struct wifi_init_config {
@@ -213,8 +226,12 @@ void wifi_phy_disable(void)
 /* ---- the start ---- */
 static struct wifi_init_config cfg;
 
+static int wifi_started;
+
 static int wifi_up(void)
 {
+    if (wifi_started)
+        return 0;                       /* (ktest=wifi and wifi.ssid= both) */
     if (rtos_start() < 0)
         return -1;
     cfg.osi_funcs = &g_wifi_osi_funcs;
@@ -255,7 +272,176 @@ static int wifi_up(void)
         kprintf("wifi: start: error %#x\n", r);
         return -1;
     }
+    wifi_started = 1;
     return 0;
+}
+
+/* ---- the station: wlan0 ---- */
+#define WIFI_IF_STA     0
+#define EV_CONNECTED    4               /* WIFI_EVENT_STA_CONNECTED */
+#define EV_DISCONNECTED 5
+#define CONF_SIZE       512             /* (wifi_config_t is smaller: the rest zero) */
+#define TX_SLOTS        4
+#define FRAME_MAX       1600
+
+static char sta_ssid[33];
+static struct netdev *wlan;
+static volatile int associated, lost;
+static uint8_t *tx_slot[TX_SLOTS];
+static volatile uint8_t tx_busy[TX_SLOTS];
+static struct rtos_queue *tx_q;
+static uint16_t tx_len[TX_SLOTS];
+
+int wifi_param(const char *w)
+{
+    size_t n = strlen(w);
+    if (n == 0 || n > 32)
+        return -1;
+    memcpy(sta_ssid, w, n + 1);
+    return 0;
+}
+
+static int sta_rx(void *buffer, uint16_t len, void *eb)
+{
+    if (wlan && len <= FRAME_MAX) {
+        uint32_t ps = irq_save();       /* (as a card's interrupt calls it) */
+        net_rx(wlan, buffer, len);
+        irq_restore(ps);
+    } else if (wlan)
+        wlan->rx_dropped++;
+    if (eb)
+        esp_wifi_internal_free_rx_buffer(eb);
+    return 0;
+}
+
+/* any context: a copy in a free slot, the sender told */
+static int sta_send(struct netdev *d, const void *frame, size_t len)
+{
+    if (!associated || len > FRAME_MAX) {
+        d->tx_dropped++;
+        return -1;
+    }
+    uint32_t ps = irq_save();
+    int s = -1;
+    for (int i = 0; i < TX_SLOTS; i++)
+        if (!tx_busy[i]) {
+            tx_busy[i] = 1;
+            s = i;
+            break;
+        }
+    irq_restore(ps);
+    if (s < 0) {
+        d->tx_dropped++;
+        return -1;
+    }
+    memcpy(tx_slot[s], frame, len);
+    tx_len[s] = (uint16_t)len;
+    uint8_t item = (uint8_t)s;
+    int woke = 0;
+    if (!rtos_queue_send_isr(tx_q, &item, &woke)) {
+        tx_busy[s] = 0;
+        d->tx_dropped++;
+        return -1;
+    }
+    d->tx_packets++;
+    d->tx_bytes += len;
+    return 0;
+}
+
+static void sta_sender(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint8_t s;
+        if (!rtos_queue_recv(tx_q, &s, 0xFFFFFFFFu) || s >= TX_SLOTS)
+            continue;
+        if (associated && esp_wifi_internal_tx(WIFI_IF_STA, tx_slot[s], tx_len[s]) != 0)
+            wlan->tx_dropped++;
+        tx_busy[s] = 0;
+    }
+}
+
+/* (the libraries' task: nothing here may wait on it) */
+static void sta_event(const char *base, int32_t id, void *data, size_t len)
+{
+    (void)base, (void)data, (void)len;
+    if (id == EV_CONNECTED) {
+        associated = 1;
+        if (wlan)
+            wlan->nocarrier = 0;
+        kprintf("wifi: wlan0 associated with \"%s\"\n", sta_ssid);
+    } else if (id == EV_DISCONNECTED) {
+        if (associated)
+            kprintf("wifi: wlan0 lost \"%s\"\n", sta_ssid);
+        associated = 0;
+        lost = 1;
+        if (wlan)
+            wlan->nocarrier = 1;
+    }
+}
+
+static int sta_nap;
+
+static void sta_sleep_ms(uint32_t ms)
+{
+    sleep_nointr_until(&sta_nap, ticks + rtos_ms_to_ticks(ms));
+}
+
+static void sta_main(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < TX_SLOTS; i++)
+        if (!(tx_slot[i] = kmalloc(FRAME_MAX))) {
+            kprintf("wifi: wlan0: no memory\n");
+            return;
+        }
+    if (!(tx_q = rtos_queue_new(TX_SLOTS, 1)) || !(wlan = netdev_new("wlan"))) {
+        kprintf("wifi: wlan0: not made\n");
+        return;
+    }
+    wifi_read_mac(wlan->mac, 0);
+    static const uint8_t none[6];
+    if (!memcmp(wlan->mac, none, 6)) {  /* (a blank efuse, QEMU's: random, locally administered, as Linux's) */
+        random_bytes(wlan->mac, 6);
+        wlan->mac[0] = (uint8_t)((wlan->mac[0] & 0xFE) | 0x02);
+    }
+    wlan->nocarrier = 1;
+    wlan->send = sta_send;
+    wifi_event_hook = sta_event;
+    const uint8_t *m = wlan->mac;
+    kprintf("wifi: %s %02x:%02x:%02x:%02x:%02x:%02x, for \"%s\"\n", wlan->name, m[0], m[1], m[2], m[3], m[4], m[5],
+            sta_ssid);
+    if (wifi_up() < 0)
+        return;
+    if (!kthread_create(sta_sender, 0, "wifi-tx", 0)) {
+        kprintf("wifi: wlan0: no sender\n");
+        return;
+    }
+    uint8_t *conf = kzalloc(CONF_SIZE);
+    if (!conf)
+        return;
+    memcpy(conf, sta_ssid, strlen(sta_ssid));      /* wifi_sta_config_t: ssid[32], password[64] (none), ... */
+    int r = esp_wifi_internal_reg_rxcb(WIFI_IF_STA, sta_rx);
+    if (r || (r = esp_wifi_set_config(WIFI_IF_STA, conf)) != 0) {
+        kprintf("wifi: wlan0: configured: error %#x\n", r);
+        kfree(conf);
+        return;
+    }
+    kfree(conf);
+    for (;;) {                          /* connect; again 5 s after each loss */
+        lost = 0;
+        if ((r = esp_wifi_connect_internal()) != 0)
+            kprintf("wifi: wlan0: connect: error %#x\n", r);
+        while (!lost && r == 0)
+            sta_sleep_ms(1000);
+        sta_sleep_ms(5000);
+    }
+}
+
+void rainyday_wlan_start(void)
+{
+    if (sta_ssid[0] && !kthread_create(sta_main, 0, "wifi-sta", 0))
+        kprintf("wifi: wlan0: no thread\n");
 }
 
 static void scan_main(void *arg)

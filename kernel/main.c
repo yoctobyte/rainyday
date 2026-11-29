@@ -389,6 +389,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     if (opt_root && !init_given)
         init_argv[0] = first_init();
     proc_start_init(init_argv[0], init_argv, opt_cwd);
+    arch_start_threads();
     ktest_start();                      /* (ktest=: the kernel's self-tests) */
     scheduler();
 }
