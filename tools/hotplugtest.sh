@@ -7,7 +7,8 @@
 # _EJ0, and QEMU's DEVICE_DELETED says the slot is empty. Twice: the first
 # time the guest hands it to the device gate (vfio-pci) before.
 #   tools/hotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=q35: behind a PCIe root port;
-#   NATIVE=1 with it: the port's own hotplug, pciehp, ACPI's off)
+#   NATIVE=1 with it: the port's own hotplug, pciehp, ACPI's off;
+#   NIC=virtio-net-pci: that card instead of e1000/e1000e, virtio-pci's)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: hotplugtest.sh KERNEL BUSYBOX}
@@ -17,23 +18,25 @@ trap 'rm -r -f "$work"' EXIT
 gcc -O2 -Wall -static -o "$work/hotplugtest" "$here/../user/hotplugtest.c" || exit 1
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+hpdrv=e1000; [[ ${NIC:-} == virtio* ]] && hpdrv=virtio-pci   # (the kernel driver expected to take it)
 cat > "$work/run.sh" <<'EOS'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
 mkdir -p /sys; mount -t sysfs sysfs /sys
-/bin/hotplugtest
+/bin/hotplugtest $HPDRV
 echo HOTPLUG-DONE
 sleep 2   # (QEMU says DEVICE_DELETED once the card is gone: not cut short by the power off)
 /bin/off
 EOS
+sed -i "s/\$HPDRV/$hpdrv/" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/hotplugtest=$work/hotplugtest" "bin/off=$work/poweroff" >/dev/null
 # MACHINE=q35: the slot behind a PCIe root port (QEMU's ACPI hotplug there too)
 if [[ ${MACHINE:-pc} == q35 ]]; then
   slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1)
   [[ ${NATIVE:-0} == 1 ]] && slot+=(-global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off)
-  hp="'bus': 'rp1', 'addr': '0x0'"; nicdev=e1000e
+  hp="'bus': 'rp1', 'addr': '0x0'"; nicdev=${NIC:-e1000e}
 else
-  slot=(); hp="'bus': 'pci.0', 'addr': '0x6'"; nicdev=e1000
+  slot=(); hp="'bus': 'pci.0', 'addr': '0x6'"; nicdev=${NIC:-e1000}
 fi
 export HP_ARGS="{'driver': '$nicdev', 'id': 'hp', $hp}"
 timeout 90 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" "${slot[@]}" -kernel "$kernel" -m 512M \

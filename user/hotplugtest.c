@@ -99,8 +99,9 @@ static int readhex(const char *slot, const char *file, unsigned long *v)
     return ok ? 0 : -1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *drv = argc > 1 ? argv[1] : "e1000";
     setvbuf(stdout, 0, _IONBF, 0);
     fd = socket(AF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT);
     struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = 1 };
@@ -138,29 +139,40 @@ int main(void)
                 c[0] = c[1] = 0xFF;
             fclose(f);
         }
-        memcpy(&cfg[0], c + 0x10, 4);
-        printf("hotplugtest: added %s %04lx:%04lx, BAR0 %#lx\n", slot, ven, dev, cfg[0]);
-        if ((cfg[0] & 1) == 0 && (cfg[0] & ~0xFUL) == 0) {
-            printf("hotplugtest: FAILED: BAR0 has no address\n");
+        int placed = 0;                 /* (a memory BAR with an address: BAR0 an e1000's, BAR4 a modern virtio's) */
+        for (int b = 0; b < 6; b++) {
+            unsigned bar;
+            memcpy(&bar, c + 0x10 + 4 * b, 4);
+            if (!(bar & 1) && (bar & ~0xFu)) {
+                cfg[0] = bar;
+                placed = 1;
+                break;
+            }
+        }
+        printf("hotplugtest: added %s %04lx:%04lx, a BAR at %#lx\n", slot, ven, dev, cfg[0]);
+        if (!placed) {
+            printf("hotplugtest: FAILED: no memory BAR has an address\n");
             return 1;
         }
         /* a kernel driver takes it, as at boot: an interface comes */
-        for (int t = 0; t < 50 && !has_driver(slot, "e1000"); t++)
+        for (int t = 0; t < 50 && !has_driver(slot, drv); t++)
             usleep(20000);
-        if (!has_driver(slot, "e1000") || !net_ifs()) {
-            printf("hotplugtest: FAILED: %s not taken by e1000 (%d interfaces)\n", slot, net_ifs());
+        if (!has_driver(slot, drv) || !net_ifs()) {
+            printf("hotplugtest: FAILED: %s not taken by %s (%d interfaces)\n", slot, drv, net_ifs());
             return 1;
         }
-        printf("hotplugtest: %s is e1000's, %d interface(s)\n", slot, net_ifs());
+        printf("hotplugtest: %s is %s's, %d interface(s)\n", slot, drv, net_ifs());
         if (round == 0) {
             /* given to the gate as on Linux: the kernel driver's unbind first */
-            int u = put("/sys/bus/pci/drivers/e1000/unbind", slot), ue = errno;
-            if (u < 0 || has_driver(slot, "e1000") || net_ifs()) {
-                printf("hotplugtest: FAILED: e1000 did not let %s go (unbind %d errno %d, %d interfaces)\n", slot, u,
-                       ue, net_ifs());
+            char ub[96];
+            snprintf(ub, sizeof ub, "/sys/bus/pci/drivers/%s/unbind", drv);
+            int u = put(ub, slot), ue = errno;
+            if (u < 0 || has_driver(slot, drv) || net_ifs()) {
+                printf("hotplugtest: FAILED: %s did not let %s go (unbind %d errno %d, %d interfaces)\n", drv, slot,
+                       u, ue, net_ifs());
                 return 1;
             }
-            printf("hotplugtest: e1000 let it go\n");
+            printf("hotplugtest: %s let it go\n", drv);
             char p2[128];
             snprintf(p2, sizeof p2, "/sys/bus/pci/devices/%s/driver_override", slot);
             if (put(p2, "vfio-pci") < 0 || put("/sys/bus/pci/drivers_probe", slot) < 0 || !has_driver(slot, "vfio-pci")) {

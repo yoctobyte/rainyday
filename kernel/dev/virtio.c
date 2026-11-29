@@ -396,12 +396,19 @@ void vio_irq(struct vio *v, void (*fn)(void))
         irq_register_gsi(v->gsi, fn, 0);
         return;
     }
-    if (!v->io && pci_msix(&v->pci, fn)) {
+    if (!v->io && pci_msix_vec(&v->pci, fn, &v->msix_vec)) {
         v->msix = 1;
         w16(v, C_MSIX_CONFIG, NO_VECTOR);              /* (configuration changes: not wanted) */
         return;
     }
     irq_register(v->pci.irq, fn);
+}
+
+void vio_irq_off(struct vio *v)
+{
+    if (v->msix)
+        pci_msix_off(&v->pci, v->msix_vec);
+    v->msix = 0;
 }
 
 void vio_ready(struct vio *v)

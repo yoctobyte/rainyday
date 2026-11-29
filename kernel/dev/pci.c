@@ -647,7 +647,24 @@ int pci_irq_vec(const struct pci_dev *d, void (*fn)(void), int *vecp)
    vector is left) and nothing changed. */
 int pci_msix(const struct pci_dev *d, void (*fn)(void))
 {
+    int vec;
+    return pci_msix_vec(d, fn, &vec);
+}
+
+/* MSI-X off and its vector (pci_msix_vec's) freed */
+void pci_msix_off(const struct pci_dev *d, int vec)
+{
     int cap = pci_cap(d, 0x11);
+    if (cap)
+        pci_write32(d, (uint8_t)cap, pci_read32(d, (uint8_t)cap) & ~(1u << 31));
+    if (vec >= 0)
+        msi_free(vec);
+}
+
+int pci_msix_vec(const struct pci_dev *d, void (*fn)(void), int *vecp)
+{
+    int cap = pci_cap(d, 0x11);
+    *vecp = -1;
     if (!cap)
         return 0;
     uint32_t tbl = pci_read32(d, (uint8_t)(cap + 4));
@@ -660,6 +677,7 @@ int pci_msix(const struct pci_dev *d, void (*fn)(void))
     int vec = msi_alloc(fn);
     if (vec < 0)
         return 0;
+    *vecp = vec;
     uint32_t ctl = pci_read32(d, (uint8_t)cap);
     pci_write32(d, (uint8_t)cap, ctl | (1u << 30));          /* enabled, all masked meanwhile */
     uint64_t ma;

@@ -19,6 +19,7 @@ struct vio {
     volatile uint8_t *common, *notify, *isr, *dev;   /* modern */
     uint32_t notify_mult;
     int msix;                           /* its interrupts come by MSI-X */
+    int msix_vec;                       /* (its vector: vio_irq_off frees it) */
     volatile uint8_t *mmio;             /* virtio-mmio: its registers (else 0) */
     uint64_t mmio_base;
     uint32_t gsi;                       /* ... and its interrupt */
@@ -75,6 +76,7 @@ int64_t vio_negotiate(struct vio *v, uint64_t want);
 int vio_queue(struct vio *v, int index, uint8_t *mem, uint16_t max, struct vq *q);
 /* its interrupt to fn: MSI-X for a modern device that has it, else its line */
 void vio_irq(struct vio *v, void (*fn)(void));
+void vio_irq_off(struct vio *v);         /* (a driver letting go) its MSI-X off and freed */
 void vio_ready(struct vio *v);
 void vio_kick(struct vio *v, struct vq *q);
 uint8_t vio_isr(struct vio *v);         /* (reading acknowledges) */

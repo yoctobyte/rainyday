@@ -762,6 +762,8 @@ static void pci_functions(void)
     rw_file("bus/pci/drivers/vfio-pci/unbind", 0200, pci_unbind, 0);
     mkdirs("bus/pci/drivers/e1000");
     rw_file("bus/pci/drivers/e1000/unbind", 0200, pci_unbind, 1);
+    mkdirs("bus/pci/drivers/virtio-pci");
+    rw_file("bus/pci/drivers/virtio-pci/unbind", 0200, pci_unbind, 1);
 }
 
 static void pci_uevent(const char *action, const struct pci_dev *d);

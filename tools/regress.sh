@@ -296,7 +296,9 @@ s_acpi() {
     check "ACPI power supplies and lid (tests/acpi/power.aml: power_supply BAT0 and AC, SW_LID) $k" "$work/a.log" '^acpitest: ok'
     for m in pc q35; do   # (q35: the slot behind a PCIe root port, its BARs in the port's window)
       MACHINE=$m tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
-      check "PCI hotplug on $m (ACPI: device_add, the uevents and sysfs, handed to the gate, ejected, twice) $k" "$work/a.log" '^hotplugtest: ok'
+      check "PCI hotplug on $m (ACPI: device_add, the uevents and sysfs, e1000 takes it and lets go, handed to the gate, ejected, twice) $k" "$work/a.log" '^hotplugtest: ok'
+      MACHINE=$m NIC=virtio-net-pci tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "PCI hotplug on $m, virtio-net (taken, unbound, released at the eject) $k" "$work/a.log" '^hotplugtest: ok'
     done
     for m in pc q35; do   # (q35: the chipset's own registers put back, its ACPI block among them)
       MACHINE=$m tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1

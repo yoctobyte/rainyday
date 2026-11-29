@@ -11,6 +11,8 @@
 #include "asm/io.h"
 #include "asm/barrier.h"
 #include "asm/cpu.h"
+#include "../dev/pci.h"
+#include "../fs.h"
 
 #define F_MAC              (1u << 5)
 #define F_ANY_LAYOUT       (1u << 27)
@@ -56,7 +58,20 @@ static void tx_reclaim(void)
 
 static struct netdev *ndev;
 
+static int live, in_irq;                /* (a device let go: its handler waited out, a shared line ignored) */
+static int line_irq = -1;               /* the legacy line registered (taken again: not twice) */
+
+static void net_irq_body(void);
+
 static void net_irq(void)
+{
+    __atomic_add_fetch(&in_irq, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&live, __ATOMIC_SEQ_CST))
+        net_irq_body();
+    __atomic_sub_fetch(&in_irq, 1, __ATOMIC_SEQ_CST);
+}
+
+static void net_irq_body(void)
 {
     if (!vio.msix)
         vio_isr(&vio);                  /* reading acknowledges */
@@ -109,6 +124,7 @@ static int virtio_send(struct netdev *dev, const void *frame, size_t len)
 }
 
 static uint64_t want_features;
+static int net_release(void *arg);
 
 /* the queues set up and the receive buffers given (at boot, and after a wake) */
 static int start(void)
@@ -142,14 +158,14 @@ static void net_resume(void *arg)
     vio_kick(&vio, &rxq);
 }
 
-int virtio_net_init(void)
+/* the device driven: its features, interrupt, queues, interface */
+static int take(const struct pci_dev *d)
 {
-    struct pci_dev d;
-    int pci = vio_find(1, 0, &d) == 0 && vio_open(&vio, &d) == 0;
+    int pci = d != 0;
+    if (pci && vio_open(&vio, d) < 0)
+        return -1;
     if (!pci && vio_open_mmio(&vio, 1, 0) < 0)
         return -1;
-    if (pci)
-        pci_claim(&d, "virtio-pci");
     want_features = F_MAC | F_ANY_LAYOUT;
     int64_t features = vio_negotiate(&vio, want_features);
     if (features < 0) {
@@ -157,7 +173,13 @@ int virtio_net_init(void)
         return -1;
     }
     hdrlen = vio.io ? 10 : 12;
-    vio_irq(&vio, net_irq);
+    if (!pci || vio.io || line_irq < 0 || line_irq != vio.pci.irq) {
+        vio_irq(&vio, net_irq);         /* (a line already registered for it: not again) */
+        if (pci && !vio.msix)
+            line_irq = vio.pci.irq;
+    } else if (!vio.io && pci_msix_vec(&vio.pci, net_irq, &vio.msix_vec)) {
+        vio.msix = 1;
+    }
     if (vio_queue(&vio, 0, qmem[0], QMAX, &rxq) < 0 || vio_queue(&vio, 1, qmem[1], QMAX, &txq) < 0) {
         kprintf("virtio-net: bad queue size (more than %d)\n", VQ_MAXSIZE);
         return -1;
@@ -168,16 +190,20 @@ int virtio_net_init(void)
         nbuf = QMAX;
     tx_free_head = 0;
     tx_nfree = nbuf;
-    if (pci)
-        pci_set_pm(&d, net_suspend, net_resume, 0);
     if (!(ndev = netdev_new("eth")))
         return -1;
+    if (pci) {
+        pci_claim(d, "virtio-pci");
+        pci_set_pm(d, net_suspend, net_resume, 0);
+        pci_set_release(d, net_release, 0);
+    }
     for (int i = 0; i < 6; i++)
         ndev->mac[i] = (features & F_MAC) ? vio_cfg8(&vio, i) : (uint8_t)"\x52\x54\x00\x12\x34\x56"[i];
     ndev->send = virtio_send;
     for (uint16_t i = 0; i < nbuf; i++)
         rx_post(i);
     up = 1;
+    __atomic_store_n(&live, 1, __ATOMIC_SEQ_CST);
     vio_ready(&vio);
     vio_kick(&vio, &rxq);
     char where[24];
@@ -187,4 +213,41 @@ int virtio_net_init(void)
             where, vio.io ? "legacy" : "1.x", vio.msix ? "MSI-X" : vio.mmio ? "its GSI" : "its interrupt line",
             m[0], m[1], m[2], m[3], m[4], m[5]);
     return 0;
+}
+
+/* let go (an eject, sysfs's unbind): the device reset (no more DMA), its
+   handler waited out, MSI-X freed, the interface gone */
+static int net_release(void *arg)
+{
+    (void)arg;
+    up = 0;
+    vio_stop(&vio);
+    __atomic_store_n(&live, 0, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&in_irq, __ATOMIC_SEQ_CST))
+        cpu_relax();
+    vio_irq_off(&vio);
+    pci_write32(&vio.pci, 0x04, pci_read32(&vio.pci, 0x04) & 0xFFF8u);
+    kprintf("rainyday: %s: let go\n", ndev->name);
+    sysfs_net_remove(ndev);
+    netdev_free(ndev);
+    ndev = 0;
+    return 0;
+}
+
+/* a virtio-net hot-added: taken when none is (one at a time here) */
+static int hot_probe(const struct pci_dev *d)
+{
+    if (ndev || d->vendor != 0x1AF4 || (d->device != 0x1000 && d->device != 0x1041) || take(d) < 0)
+        return -1;
+    sysfs_net_add(ndev);
+    return 0;
+}
+
+int virtio_net_init(void)
+{
+    struct pci_dev d;
+    pci_hot_driver(hot_probe);
+    if (vio_find(1, 0, &d) == 0 && take(&d) == 0)
+        return 0;
+    return take(0);                     /* (virtio-mmio: microvm's) */
 }
