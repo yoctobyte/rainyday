@@ -261,13 +261,29 @@ uint64_t frames_total(void)
 #endif
 }
 
+static int in_module(uint64_t pa);
+
+/* a page of a boot module (not yet released), the initramfs's file data
+   where it lies: one user, as frame_alloc's, freed as any when that goes
+   (pmm_release then passes it) */
+int frame_adopt(uint64_t pa)
+{
+    uint64_t i = fi(pa);
+    if ((pa & (PAGE_SIZE - 1)) || i >= nframes || is_ram(pa) || !in_module(pa))
+        return -1;
+    ram[i / 8] |= (uint8_t)(1 << (i % 8));
+    refs[i] = 1;
+    total_count++;
+    return 0;
+}
+
 void pmm_release(uint64_t lo, uint64_t hi)
 {
     lo = PAGE_ROUND_UP(lo);
     hi = PAGE_ROUND_DOWN(hi);
     for (uint64_t pa = hi; pa > lo; pa -= PAGE_SIZE) {
-        if (fi(pa - PAGE_SIZE) >= nframes)
-            continue;                   /* (not RAM: a module in flash) */
+        if (fi(pa - PAGE_SIZE) >= nframes || is_ram(pa - PAGE_SIZE))
+            continue;                   /* (not RAM: a module in flash; or adopted, a file's) */
         give(pa - PAGE_SIZE);
         total_count++;
     }

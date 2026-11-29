@@ -30,7 +30,7 @@ static uint64_t align4(uint64_t v)
 int initramfs_load(const void *archive, uint64_t size)
 {
     const char *base = archive;
-    uint64_t off = 0, files = 0, bytes = 0, rom = 0;
+    uint64_t off = 0, files = 0, bytes = 0, rom = 0, adopted = 0;
     while (off + sizeof(struct newc_header) <= size) {
         const struct newc_header *h = (const struct newc_header *)(base + off);
         if (memcmp(h->magic, "070701", 6) != 0) {
@@ -84,7 +84,15 @@ int initramfs_load(const void *archive, uint64_t size)
                     rom += fsize;
             } else
 #endif
-            if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
+            if (r == 0 && fsize >= PAGE_SIZE && !(((unsigned long)(base + data)) & (PAGE_SIZE - 1))) {
+                int a = fs_adopt_pages(ip, base + data, fsize);   /* (mkcpio.py --page-align) */
+                if (a == -ENOMEM)
+                    r = -ENOMEM;
+                else if (a == 0)
+                    adopted += fsize;
+                else if (fs_write(ip, 0, base + data, fsize) != (long)fsize)
+                    r = -ENOMEM;
+            } else if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
                 r = -ENOMEM;
             if (r == 0) {
                 ip->mtime = mtime;
@@ -120,6 +128,9 @@ int initramfs_load(const void *archive, uint64_t size)
     }
     if (rom)
         kprintf("rainyday: initramfs: %llu files, %llu KiB (%llu KiB read in place)\n", files, bytes >> 10, rom >> 10);
+    else if (adopted)
+        kprintf("rainyday: initramfs: %llu files, %llu KiB (%llu KiB kept where they lay)\n", files, bytes >> 10,
+                adopted >> 10);
     else
         kprintf("rainyday: initramfs: %llu files, %llu KiB\n", files, bytes >> 10);
     return 0;

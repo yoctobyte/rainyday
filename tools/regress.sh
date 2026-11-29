@@ -286,6 +286,8 @@ s_acpi() {
   for k in $KS; do
     tools/cpiocattest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
     check "initramfs: several archives one after another, a later file replacing $k" "$work/a.log" '^cpiocattest: PASS'
+    tools/initrdadopttest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+    check "initramfs: page-aligned files kept where they lay (64 MiB in 150 MiB, given back when removed) $k" "$work/a.log" '^initrdadopttest: PASS'
     for m in q35 pc microvm,acpi=on,rtc=on; do   # (microvm: hardware-reduced ACPI, the power button through the GED)
       MACHINE=$m tools/acpitest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "ACPI on $m (routing, power button, soft off) $k" "$work/a.log" '^acpitest: ok'

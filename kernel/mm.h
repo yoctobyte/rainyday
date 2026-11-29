@@ -28,6 +28,7 @@ uint64_t frame_alloc(void);            /* a zeroed 4 KiB frame, or 0 */
 uint64_t frames_alloc_contig(uint64_t n, uint64_t align);  /* n in a row, zeroed; 0: none */
 void frame_free(uint64_t pa);           /* drop one user; freed with the last */
 void frame_ref(uint64_t pa);            /* one more user */
+int frame_adopt(uint64_t pa);           /* a boot module's RAM page taken as allocated (one user); -1: not RAM */
 int frame_refs(uint64_t pa);
 void frame_pin(uint64_t pa);            /* one more user, a device's (DMA): kept from copy on write */
 void frame_unpin(uint64_t pa);          /* that user gone */

@@ -658,6 +658,34 @@ int fs_rom_pages(struct inode *ip, uint64_t pa, uint64_t size)
     return 0;
 }
 
+/* an empty file's contents: the whole pages at data (a boot module's,
+   page-aligned) taken as its own, not copied (the initramfs's firmware
+   alone is ~100 MB: it was there twice until the module went); the last,
+   partial page copied, so nothing past the end shows (the next entry's
+   header lies there). -1: not so taken (the caller copies) */
+int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size)
+{
+    uint64_t pa = V2P((void *)data), whole = size / PAGE_SIZE, n = PAGE_ROUND_UP(size) / PAGE_SIZE;
+    if ((pa & (PAGE_SIZE - 1)) || !whole || ip->ops || ip->npages || ip->rom || fs_ensure_pages(ip, n) < 0)
+        return -1;
+    uint64_t i = 0;
+    for (; i < whole; i++) {
+        if (frame_adopt(pa + i * PAGE_SIZE) < 0)
+            break;
+        ip->pages[i] = pa + i * PAGE_SIZE;
+    }
+    for (; i < n; i++) {                /* (the tail; or the rest, if a page was not the module's) */
+        uint64_t f = frame_alloc();
+        if (!f)
+            return -ENOMEM;             /* (the pages had so far stay the file's, freed with it) */
+        uint64_t k = size - i * PAGE_SIZE < PAGE_SIZE ? size - i * PAGE_SIZE : PAGE_SIZE;
+        memcpy(P2V(f), (const char *)data + i * PAGE_SIZE, k);
+        ip->pages[i] = f;
+    }
+    ip->size = size;
+    return 0;
+}
+
 int fs_ensure_pages(struct inode *ip, uint64_t npages)
 {
     if (npages > ip->cap) {

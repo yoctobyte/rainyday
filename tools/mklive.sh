@@ -297,7 +297,7 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/rainyday.tar.gz" HEAD
     "$t/lib/apk/db/installed" | sort
 } > "$t/usr/share/rainyday/SOURCES"
 [[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"    # (before the cpio: it is the image)
-python3 "$here/mkcpio.py" "$work/live.cpio" "=$t/" > /dev/null
+python3 "$here/mkcpio.py" --page-align-big "$work/live.cpio" "=$t/" > /dev/null   # (the firmware's pages used in place)
 "$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" "$gate" > /dev/null
 [[ -z ${NETDIR:-} ]] || "$here/mknetboot.sh" "$kernel" "$work/live.cpio" "$NETDIR" "$gate"
 ls -la "$out"

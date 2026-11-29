@@ -299,6 +299,7 @@ int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev);
 void fs_changed(struct inode *ip);              /* after a change to mode or times */
 int fs_ensure_pages(struct inode *ip, uint64_t npages);    /* room in ip->pages */
 int fs_rom_pages(struct inode *ip, uint64_t pa, uint64_t size);   /* contents in read-only memory, copied on change */
+int fs_adopt_pages(struct inode *ip, const void *data, uint64_t size);   /* a boot module's pages its own (page-aligned data) */
 /* a file page's frame (0: a hole); create: give a RAM file's hole a page */
 int fs_page(struct inode *ip, uint64_t index, uint64_t *pa, int create);
 int fs_writeback(struct inode *ip);             /* mapped changes to the disk */
