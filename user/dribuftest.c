@@ -94,6 +94,14 @@ static int serve(int ready)
     close(rb);
     close(ro);
     unlink("/tmp/dribuf-ro");
+    /* the console is written by the kernel: not into a sealed memfd */
+    int sealed = memfd_create("sealed", MFD_ALLOW_SEALING);
+    CHECK(sealed >= 0 && ftruncate(sealed, 4096 * 16) == 0 && fcntl(sealed, F_ADD_SEALS, F_SEAL_WRITE) == 0,
+          "a sealed memfd (%s)", strerror(errno));
+    struct drihost_console sc = { sealed, 64, 64, 256, 32, 0, 0 };
+    CHECK(ioctl(h, DRIHOST_CONSOLE, &sc) == -1 && errno == EACCES, "a sealed memfd as the console refused (%s)",
+          strerror(errno));
+    close(sealed);
     struct drihost_signal ss = { ffd, 0 };
     CHECK(ioctl(other, DRIHOST_SIGNAL, &ss) == -1 && errno == EPERM, "a fence signaled by another server");
     struct drihost_userptr early = { 1, 0x10000, 4096, 0, 0 };

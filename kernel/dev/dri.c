@@ -425,6 +425,9 @@ static long console_mem(struct dri_host *h, struct file *g, const struct drihost
     uint64_t len = (uint64_t)c->pitch * c->height;
     if (!g->inode || !g->inode->memfd || (c->offset & (PAGE_SIZE - 1)) || c->offset + len > g->inode->size)
         return -EINVAL;
+    if ((g->flags & O_ACCMODE) != O_RDWR || (g->inode->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)))
+        return -EACCES;                 /* (the console writes it: not a sealed memfd, nor a client's
+                                           pages lent read-only, the second audit) */
     if (h->console)
         return -EBUSY;
     uint64_t n = PAGE_ROUND_UP(len) / PAGE_SIZE;
