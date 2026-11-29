@@ -820,9 +820,13 @@ static void ticks_work(uint64_t n)
 }
 
 /* On every way back to user mode: let others run, then deliver signals. */
+static void kthread_main(struct proc *p) __attribute__((noreturn));
+
 void user_return(struct trapframe *tf)
 {
     struct proc *p = current;
+    if (p->kfn)
+        kthread_main(p);                /* (a kernel thread's first run: its work, never user mode) */
     if (p->set_child_tid) {             /* in its own memory: copy-on-write is resolved here */
         int32_t tid = pid_nr_ns(p->pid, pidns_active(p));
         put_user(tid, p->set_child_tid);        /* (a bad address: not written) */
@@ -1960,6 +1964,46 @@ long proc_execveat(struct path dir, struct inode *ip, const char *kpath, char *c
     kfree(envp);
     kfree(path);
     return r;
+}
+
+/* ---- kernel threads (ticket 0068: the Wi-Fi library's tasks) ----
+   A thread of the kernel's own: its first switch lands in user_return as
+   a new process's does, which runs fn(arg) instead of leaving for user
+   mode. It runs as kernel code does (the big lock held, interrupts
+   masked) and blocks by sleep_nointr. Root's credentials; no memory, no
+   files; no signal table, so no signal reaches it. */
+struct proc *kthread_create(void (*fn)(void *), void *arg, const char *name, int rt_prio)
+{
+    if (!initproc)
+        return 0;                       /* (pid 1 is init's) */
+    struct proc *p = proc_alloc();
+    if (!p)
+        return 0;
+    cred_init(p);
+    p->kfn = fn;
+    p->karg = arg;
+    p->pgid = p->sid = initproc->pid;
+    ksnprintf(p->name, sizeof p->name, "%s", name);
+    if (rt_prio > 0) {
+        p->policy = 1;                  /* SCHED_FIFO */
+        p->rt_prio = rt_prio > 99 ? 99 : rt_prio;
+    }
+    proc_runnable(p);
+    return p;
+}
+
+static int kthread_gone;
+
+void kthread_exit(void)
+{
+    for (;;)
+        sleep_nointr(&kthread_gone);    /* (never woken: the slot stays, a leak of one per ended thread) */
+}
+
+static void kthread_main(struct proc *p)
+{
+    p->kfn(p->karg);
+    kthread_exit();
 }
 
 void proc_start_init(const char *path, char *const argv[], const char *cwd)

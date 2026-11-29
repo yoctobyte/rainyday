@@ -30,6 +30,15 @@ done
 run vforkexec init=tests/xtensa/vforkexec.c init2=tests/xtensa/hello.c
 run romfile init=tests/xtensa/romfile.c init2=tests/xtensa/hello.c data="$work/ramfs.txt"
 FIXED=1 run fixed init=tests/xtensa/fixed.c init2=tests/xtensa/fixed.c
+# the kernel's own self-tests (ktest.c), an idle init meanwhile
+for k in kthread; do
+  if CMDLINE="ktest=$k" UNTIL="ktest: $k|panic|halted" SECS=$secs tools/esp32-exec.sh init=tests/xtensa/idle.c > "$work/k-$k.log" 2>&1 &&
+     grep -q "^ktest: $k ok" "$work/k-$k.log"; then
+    echo "esp32test: ktest $k ok"; pass=$((pass + 1))
+  else
+    echo "esp32test: ktest $k FAILED:"; tail -5 "$work/k-$k.log" | sed 's/^/    /'; fail=$((fail + 1))
+  fi
+done
 python3 -I -c '
 import socket, threading, sys
 t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.1", 47071)); t.listen(4)

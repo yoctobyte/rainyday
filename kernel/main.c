@@ -14,6 +14,7 @@
 #include "fs.h"
 #include "dev/blk.h"
 #include "power.h"
+#include "ktest.h"
 #include "dev/virtio.h"
 #include "dev/fb.h"
 #include "dev/input.h"
@@ -116,6 +117,8 @@ static void parse_cmdline(char *s)
             opt_root = w + 5;
         else if (memcmp(w, "resume=", 7) == 0)
             pm_set_resume(w + 7);
+        else if (memcmp(w, "ktest=", 6) == 0)
+            ktest_param(w + 6);
         else if (strcmp(w, "ro") == 0)
             opt_ro = 1;
         else if (strcmp(w, "rw") == 0)
@@ -386,5 +389,6 @@ void kmain(uint64_t info_phys, uint64_t magic)
     if (opt_root && !init_given)
         init_argv[0] = first_init();
     proc_start_init(init_argv[0], init_argv, opt_cwd);
+    ktest_start();                      /* (ktest=: the kernel's self-tests) */
     scheduler();
 }

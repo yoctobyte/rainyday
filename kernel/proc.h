@@ -249,6 +249,8 @@ struct proc {
     int slice_left;             /* ticks left in this turn (a negative nice) */
     int policy;                 /* SCHED_OTHER 0, FIFO 1, RR 2, BATCH 3, IDLE 5 */
     int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */
+    void (*kfn)(void *);        /* a kernel thread's work (kthread_create); 0: a process */
+    void *karg;
     uint32_t personality;       /* personality(2)'s value, kept */
     int membarrier;             /* membarrier registrations (the leader's) */
     struct path cwd;
@@ -333,6 +335,11 @@ extern struct proc procs[NPROC];
    a scan of the table stops there (for (i = 0; i < proc_hi; i++)) */
 extern int proc_hi;
 void proc_runnable(struct proc *p);     /* P_RUNNABLE, and on the run queue */
+/* a kernel thread: fn(arg) in the kernel, never in user mode (no memory,
+   no files, no signals: kill finds none); rt_prio 1..99 runs it FIFO above
+   every process, 0 as any. Made only once init runs (pid 1 is init's). */
+struct proc *kthread_create(void (*fn)(void *), void *arg, const char *name, int rt_prio);
+void kthread_exit(void) __attribute__((noreturn));   /* the calling kernel thread ends (its slot kept) */
 void proc_deadline(struct proc *p);     /* its wake_tick or alarm_tick was set: watched */
 int proc_any_runnable(uint64_t cpu_mask);   /* one runnable that may run on those CPUs */
 void futex_forget(struct proc *p);      /* futex.c: off its waiters' lists */
