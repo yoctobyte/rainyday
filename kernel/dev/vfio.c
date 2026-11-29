@@ -635,6 +635,24 @@ int vfio_pm_suspend(void)
 
 /* the machine woke (slept) or the suspend was called off: each driver told
    its device is its own again */
+static void reset(struct gate *g);
+
+/* After S3 a device that slept comes back from power-on, reset, as SLEPT
+   tells its driver. After a hibernation the machine booted afresh first,
+   and the firmware may have used it (SeaBIOS starts an NVMe controller to
+   look for a disk): what the driver left quiet is reset here, so SLEPT
+   holds (a device without a function-level reset stays as it is). */
+void vfio_pm_reset_slept(void)
+{
+    for (int i = 0; i < ngates; i++) {
+        struct gate *g = &gates[i];
+        if (pm_open(g) && g->pm_event == RAINYDAY_VFIO_PM_SUSPEND) {
+            reset(g);
+            pci_resume_dev(&g->pci);    /* (its configuration as at suspend: MSI, MSI-X, as S3's wake gives it) */
+        }
+    }
+}
+
 void vfio_pm_resume(int slept)
 {
     for (int i = 0; i < ngates; i++) {

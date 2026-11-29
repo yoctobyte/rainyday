@@ -1144,56 +1144,71 @@ void pci_suspend_all(void)
     }
 }
 
+/* function i's configuration as kept at suspend, put back (if it is still there) */
+static void resume_one(int i)
+{
+    struct saved_cfg *c = &saved_cfg[i];
+    if (funcs[i].id == ANY)
+        return;
+    struct pci_dev d;
+    fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
+    if (pci_read32(&d, 0) != c->cfg[0])
+        return;                         /* (not there now: its slot emptied while asleep) */
+    uint32_t cls = c->cfg[2] >> 16;
+    if (cls == 0x0600 || cls == 0x0601)
+        for (int k = 16; k < 64; k++)       /* the chipset's own (q35's LPC: the ACPI registers' base, its
+                                               enable; the MCH's): the firmware does not set them on wake */
+            if (pci_read32(&d, (uint8_t)(4 * k)) != c->cfg[k])
+                pci_write32(&d, (uint8_t)(4 * k), c->cfg[k]);
+    for (int k = 15; k >= 4; k--)
+        pci_write32(&d, (uint8_t)(4 * k), c->cfg[k]);
+    pci_write32(&d, 0x0C, c->cfg[3] & 0xFFFFu);  /* (cache line, latency: not BIST, which a write starts) */
+    pci_write32(&d, 0x04, c->cfg[1] & 0xFFFF);
+    int cap = pci_cap(&d, 0x05);
+    if (cap) {
+        uint32_t ctl = c->cfg[cap / 4];
+        int is64 = (ctl >> 16) & 0x80;
+        pci_write32(&d, (uint8_t)(cap + 4), c->cfg[cap / 4 + 1]);
+        pci_write32(&d, (uint8_t)(cap + 8), c->cfg[cap / 4 + 2]);
+        if (is64)
+            pci_write32(&d, (uint8_t)(cap + 12), c->cfg[cap / 4 + 3]);
+        pci_write32(&d, (uint8_t)cap, ctl);
+    }
+    if ((cap = pci_cap(&d, 0x11))) {
+        uint32_t ctl = c->cfg[cap / 4];
+        if (c->nmsix) {
+            uint32_t tbl = c->cfg[cap / 4 + 1];
+            pci_write32(&d, (uint8_t)cap, (ctl | 1u << 30) & 0xFFFF0000u);   /* (masked meanwhile) */
+            uint64_t base = pci_bar_addr(&d, tbl & 7);
+            volatile uint32_t *t = base ? ioremap(base + (tbl & ~7u), (uint64_t)c->nmsix * 16) : 0;
+            for (int e = 0; t && e < c->nmsix; e++)
+                for (int w = 0; w < 4; w++)
+                    t[4 * e + w] = c->msix[e][w];
+        }
+        pci_write32(&d, (uint8_t)cap, ctl & 0xFFFF0000u);
+    }
+    if ((cap = pci_cap(&d, 0x10))) {
+        static const uint8_t regs[] = { 0x08, 0x10, 0x18, 0x28, 0x30 };   /* device, link, slot control; 2s */
+        for (unsigned r = 0; r < sizeof regs; r++)
+            if (cap + regs[r] < 256)
+                pci_write32(&d, (uint8_t)(cap + regs[r]), c->cfg[(cap + regs[r]) / 4] & 0xFFFFu);
+    }
+}
+
 void pci_resume_all(void)
 {
     if (!saved_cfg)
         return;
-    EACH_FUNC(i) {
-        struct saved_cfg *c = &saved_cfg[i];
-        if (funcs[i].id == ANY)
-            continue;
-        struct pci_dev d;
-        fill(&d, funcs[i].bus, funcs[i].dev, funcs[i].fn, funcs[i].id);
-        if (pci_read32(&d, 0) != c->cfg[0])
-            continue;                   /* (not there now: its slot emptied while asleep) */
-        uint32_t cls = c->cfg[2] >> 16;
-        if (cls == 0x0600 || cls == 0x0601)
-            for (int k = 16; k < 64; k++)       /* the chipset's own (q35's LPC: the ACPI registers' base, its
-                                                   enable; the MCH's): the firmware does not set them on wake */
-                if (pci_read32(&d, (uint8_t)(4 * k)) != c->cfg[k])
-                    pci_write32(&d, (uint8_t)(4 * k), c->cfg[k]);
-        for (int k = 15; k >= 4; k--)
-            pci_write32(&d, (uint8_t)(4 * k), c->cfg[k]);
-        pci_write32(&d, 0x0C, c->cfg[3] & 0xFFFFu);  /* (cache line, latency: not BIST, which a write starts) */
-        pci_write32(&d, 0x04, c->cfg[1] & 0xFFFF);
-        int cap = pci_cap(&d, 0x05);
-        if (cap) {
-            uint32_t ctl = c->cfg[cap / 4];
-            int is64 = (ctl >> 16) & 0x80;
-            pci_write32(&d, (uint8_t)(cap + 4), c->cfg[cap / 4 + 1]);
-            pci_write32(&d, (uint8_t)(cap + 8), c->cfg[cap / 4 + 2]);
-            if (is64)
-                pci_write32(&d, (uint8_t)(cap + 12), c->cfg[cap / 4 + 3]);
-            pci_write32(&d, (uint8_t)cap, ctl);
-        }
-        if ((cap = pci_cap(&d, 0x11))) {
-            uint32_t ctl = c->cfg[cap / 4];
-            if (c->nmsix) {
-                uint32_t tbl = c->cfg[cap / 4 + 1];
-                pci_write32(&d, (uint8_t)cap, (ctl | 1u << 30) & 0xFFFF0000u);   /* (masked meanwhile) */
-                uint64_t base = pci_bar_addr(&d, tbl & 7);
-                volatile uint32_t *t = base ? ioremap(base + (tbl & ~7u), (uint64_t)c->nmsix * 16) : 0;
-                for (int e = 0; t && e < c->nmsix; e++)
-                    for (int w = 0; w < 4; w++)
-                        t[4 * e + w] = c->msix[e][w];
-            }
-            pci_write32(&d, (uint8_t)cap, ctl & 0xFFFF0000u);
-        }
-        if ((cap = pci_cap(&d, 0x10))) {
-            static const uint8_t regs[] = { 0x08, 0x10, 0x18, 0x28, 0x30 };   /* device, link, slot control; 2s */
-            for (unsigned r = 0; r < sizeof regs; r++)
-                if (cap + regs[r] < 256)
-                    pci_write32(&d, (uint8_t)(cap + regs[r]), c->cfg[(cap + regs[r]) / 4] & 0xFFFFu);
-        }
-    }
+    EACH_FUNC(i)
+        resume_one(i);
+}
+
+/* one function's, again: a gated device reset after a hibernation (vfio.c) */
+void pci_resume_dev(const struct pci_dev *d)
+{
+    if (!saved_cfg)
+        return;
+    EACH_FUNC(i)
+        if (funcs[i].bus == d->bus && funcs[i].dev == d->dev && funcs[i].fn == d->fn)
+            resume_one(i);
 }

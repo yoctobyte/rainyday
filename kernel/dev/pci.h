@@ -64,6 +64,7 @@ int pci_hot_remove(int bus, int dev, int forced);    /* its functions let go; -1
 void pciehp_init(void);                          /* PCIe ports' own hotplug slots */
 void pci_suspend_all(void);                      /* S3: every function's configuration kept */
 void pci_resume_all(void);                       /* and put back */
+void pci_resume_dev(const struct pci_dev *d);    /* one function's, again (after a reset) */
 
 #else   /* no PCI: nothing is ever found */
 static inline int pci_present(void) { return 0; }
@@ -108,6 +109,7 @@ static inline int pci_hot_remove(int bus, int dev, int forced) { (void)bus; (voi
 static inline void pciehp_init(void) {}
 static inline void pci_suspend_all(void) {}
 static inline void pci_resume_all(void) {}
+static inline void pci_resume_dev(const struct pci_dev *d) { (void)d; }
 #endif
 
 #endif

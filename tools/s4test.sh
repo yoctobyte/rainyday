@@ -8,7 +8,11 @@
 # counter goes on, a new process runs; /init never starts a second time.
 # A third boot finds no image (it is used once) and starts afresh.
 #   tools/s4test.sh KERNEL.elf BUSYBOX    (MACHINE=pc|q35, SMP=n, MEM=MiB;
-#   IOMMU=1: q35 with VT-d and interrupt remapping, on in both kernels)
+#   IOMMU=1: q35 with VT-d and interrupt remapping, on in both kernels;
+#   GATE=1: an NVMe controller kept for the device gate, its driver in user
+#   space (user/gatepm run): told SUSPEND before the image, it shuts its
+#   controller down; after the image is back, RESUME (slept): set up again,
+#   block 0 read)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -20,11 +24,23 @@ mkdir "$work/fs"; head -c 300000 /dev/urandom > "$work/fs/data"; sum=$(md5sum < 
 truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.img"
 printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+extra=(); gate=()
+if [[ -n ${GATE:-} ]]; then
+  gcc -O2 -static -I"$here/../include/uapi" -o "$work/gatepm" "$here/../user/gatepm.c" || exit 1
+  extra=("bin/gatepm=$work/gatepm")
+  truncate -s 1M "$work/gate.img"; printf 'RAINYDAY-GATE-PM' | dd of="$work/gate.img" conv=notrunc 2>/dev/null
+  gate=(-drive "file=$work/gate.img,format=raw,if=none,id=gate" -device nvme,serial=gate,drive=gate)
+fi
 cat > "$work/run.sh" <<'EOS'
 #!/bin/ash
 mount -t proc proc /proc 2>/dev/null
 mkdir -p /sys /tmp; mount -t sysfs sysfs /sys
 echo "s4: start"
+if [ -x /bin/gatepm ]; then
+  /bin/gatepm run & gate=$!
+  i=0; while [ ! -e /tmp/gatepm.ready ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+  [ -e /tmp/gatepm.ready ] || echo "s4: FAIL gatepm not ready"
+fi
 echo "s4: states $(cat /sys/power/state), resume $(cat /sys/power/resume)"
 echo "made before" > /tmp/mark
 mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
@@ -38,19 +54,24 @@ if echo disk > /sys/power/state; then
   echo "s4: the disk after: $(md5sum < /mnt/data | cut -c1-32)"
   echo "s4: back, mark '$(cat /tmp/mark)', counter $a then $b, $(echo new process)"
   [ "$b" -gt "$a" ] && echo "s4: the counter went on"
+  if [ -x /bin/gatepm ]; then
+    i=0; while [ "$(cat /tmp/gatepm.resumed 2>/dev/null)" != 1 ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+    if [ "$(cat /tmp/gatepm.resumed 2>/dev/null)" = 1 ] && kill -0 $gate 2>/dev/null; then echo "s4: the gated driver set its device up again"
+    else echo "s4: FAIL the gated device's driver: resumed [$(cat /tmp/gatepm.resumed 2>/dev/null)]"; fi
+  fi
 else
   echo "s4: FAIL the write to /sys/power/state failed"
 fi
 echo S4-DONE
 /bin/off
 EOS
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" "${extra[@]}" >/dev/null
 machine=(-machine "${MACHINE:-pc}")
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 qemu() {
   timeout 120 qemu-system-x86_64 -enable-kvm "${machine[@]}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
-    -kernel "$kernel" -initrd "$work/root.cpio" -append "resume=/dev/vda" -display none -no-reboot -nic none \
-    -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "resume=/dev/vda${GATE:+ vfio-pci.ids=1b36:0010}" -display none -no-reboot -nic none \
+    -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
 qemu 1; rc1=$?
 qemu 2; rc2=$?
@@ -63,6 +84,7 @@ grep -aq "^s4: back, mark 'made before'" "$work/console2" || { echo "s4test: not
 grep -aq '^s4: the counter went on' "$work/console2" || ok=0
 grep -aq "^s4: the disk after: $sum" "$work/console2" || { echo "s4test: the data disk not read right after"; ok=0; }
 grep -aq 'new process' "$work/console2" || ok=0
+[[ -n ${GATE:-} ]] && { grep -aq '^s4: the gated driver set its device up again' "$work/console2" || ok=0; }
 grep -aq '^s4: start' "$work/console3" || { echo "s4test: the third boot did not start afresh (the image used twice?)"; ok=0; }
 grep -aq 'FAIL\|panic' "$work/console1" "$work/console2" && ok=0
 (( rc1 == 0 && rc2 == 0 )) || { echo "s4test: QEMU status $rc1 $rc2 (no soft off)"; ok=0; }

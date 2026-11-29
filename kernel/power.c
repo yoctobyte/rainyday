@@ -82,6 +82,8 @@ long pm_hibernate(void)
     r = arch_hibernate(d);
     current->cpus_allowed = allowed;
     pci_pm_resume();
+    if (r == 0)
+        vfio_pm_reset_slept();
     vfio_pm_resume(r == 0);
     if (r < 0) {
         kprintf("rainyday: hibernation failed (%ld)\n", r);
