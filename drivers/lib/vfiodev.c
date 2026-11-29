@@ -95,6 +95,8 @@ static void pick_irq(struct vfiodev *d, int msix)
         d->irq_count = MAXIRQ;
 }
 
+static void pagemap_open(void);         /* (DMA memory, below) */
+
 struct vfiodev *vfiodev_open(const char *group, const char *name, const char **why)
 {
     char path[256];
@@ -114,6 +116,8 @@ struct vfiodev *vfiodev_open(const char *group, const char *name, const char **w
         group = path;
     }
     d->type1 = strstr(group, "noiommu-") == 0;
+    if (!d->type1)
+        pagemap_open();                 /* (now, as the opener: see phys_of) */
     if ((d->container = open("/dev/vfio/vfio", O_RDWR | O_CLOEXEC)) < 0)
         return fail(d, why, "open /dev/vfio/vfio");
     if ((d->group = open(group, O_RDWR | O_CLOEXEC)) < 0)
@@ -338,15 +342,28 @@ void vfiodev_irq_done(struct vfiodev *d, int i)
 
 /* ---- DMA memory ---- */
 
+/* without an IOMMU, the bus addresses are the frames' (pagemap). It is
+   opened once, with the device, while the driver is still root: frame
+   numbers are shown by the opener's right (Linux's and Rainyday's
+   pagemap), and a driver that gives up root later (drmhost as drv-gpu)
+   cannot open it then (its /proc entries are root's once it is not
+   dumpable) yet still needs its new buffers' addresses */
+static int pagemap_fd = -1;
+
+static void pagemap_open(void)
+{
+    if (pagemap_fd < 0)
+        pagemap_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+}
+
 static uint64_t phys_of(void *va)
 {
-    int fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     uint64_t e = 0;
-    if (fd < 0)
+    pagemap_open();
+    if (pagemap_fd < 0)
         return 0;
-    if (pread(fd, &e, 8, (off_t)((uintptr_t)va / 4096 * 8)) != 8)
+    if (pread(pagemap_fd, &e, 8, (off_t)((uintptr_t)va / 4096 * 8)) != 8)
         e = 0;
-    close(fd);
     if (!(e >> 63) || !(e & ((1ULL << 55) - 1)))
         return 0;                       /* (not there, or no right to see frames) */
     return (e & ((1ULL << 55) - 1)) * 4096;

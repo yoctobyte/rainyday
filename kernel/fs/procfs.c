@@ -1295,8 +1295,14 @@ static long pid_mem(struct inode *ip, uint64_t off, void *buf, uint64_t n, int w
    has now (Linux's mem_open). The descriptor passed on to a set-user-id
    program, or kept across the process's exec of one, reaches only that
    memory: never the new image's (mempodipper). */
+static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write);
+
 int procfs_open(struct file *f)
 {
+    if (f->inode->rw == pid_pagemap) {
+        f->pagemap = capable(CAP_SYS_ADMIN) ? 2 : 1;
+        return 0;
+    }
     if (f->inode->rw != pid_mem)
         return 0;
     struct proc *q = proc_find(f->inode->arg);
@@ -1349,7 +1355,8 @@ long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int writ
 /* /proc/<pid>/pagemap: 8 bytes per page of its address space, at the
    offset that is (address / 4096) * 8: bit 63 present, bit 56 mapped only
    there, bits 0-54 the frame number, which only CAP_SYS_ADMIN sees (as
-   on Linux; a driver without an IOMMU finds its DMA addresses here) */
+   on Linux, judged at the open; a driver without an IOMMU finds its DMA
+   addresses here) */
 /* /proc/<pid>/oom_score_adj: -1000 (never chosen) to 1000; lower than it
    was set by a privileged writer only with CAP_SYS_RESOURCE, as Linux.
    Kept and inherited; Rainyday has no OOM killer to weigh it yet. */
@@ -1412,7 +1419,7 @@ static long pid_setgroups(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     return p ? userns_map_rw(p, 2, off, buf, n, write) : -ESRCH;
 }
 
-static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+static long pagemap_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write, int pfns)
 {
     if (write)
         return -EINVAL;
@@ -1423,7 +1430,6 @@ static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
         return -EACCES;
     if ((off | n) & 7)
         return -EINVAL;
-    int pfns = capable(CAP_SYS_ADMIN);
     uint64_t *out = buf, done = 0;
     for (; done < n / 8; done++) {
         uint64_t va = (off / 8 + done) * PAGE_SIZE;
@@ -1437,6 +1443,22 @@ static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
         out[done] = e;
     }
     return (long)(done * 8);
+}
+
+static long pid_pagemap(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    return pagemap_rw(ip, off, buf, n, write, capable(CAP_SYS_ADMIN));
+}
+
+/* a read through an open pagemap: frame numbers if its opener could see
+   them (Linux's pagemap_open: the opener's CAP_SYS_ADMIN, kept with the
+   file), so a driver that opened it as root and then gave root up still
+   finds its buffers' addresses (0064: X's buffers on a gated GPU with no
+   IOMMU), and a descriptor passed down shows a lesser process nothing
+   more than its opener saw */
+long procfs_pagemap_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write)
+{
+    return pagemap_rw(f->inode, off, buf, n, write, f->pagemap == 2);
 }
 
 #define FIRST_LINK 7                    /* exe and cwd are symlinks */

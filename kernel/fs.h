@@ -189,6 +189,7 @@ struct file {
     void *priv;                 /* the event files' state */
     struct inode *held;         /* a device's or FIFO's inode, held while it is open (FILE_INODE: inode) */
     struct mm *mm;              /* /proc/<pid>/mem: the memory it was opened on (held) */
+    int pagemap;                /* /proc/<pid>/pagemap: 1 opened, 2 with frame numbers (CAP_SYS_ADMIN at the open) */
     uint8_t ll_notrunc;         /* opened where Landlock denies truncate: ftruncate is EACCES */
     int watched;                /* epoll entries that name it (they go with its last close) */
     uint64_t seen;              /* inode->changes: the count it has told of */
@@ -491,6 +492,7 @@ void procfs_add(struct proc *p);
 void procfs_owner(struct proc *p);              /* after its effective ids changed */
 int procfs_open(struct file *f);                /* /proc/<pid>/mem checked, and bound to its memory */
 long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
+long procfs_pagemap_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
 int procfs_locked(struct inode *ip);    /* in /proc, and not the kernel changing it */
 int procfs_own_fd_dir(struct inode *ip);        /* /proc/<the caller's>/fd */
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
