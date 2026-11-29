@@ -30,6 +30,7 @@
 #include "asm/io.h"
 #include "asm/barrier.h"
 #include "asm/cpu.h"
+#include "../fs.h"
 
 #define INTEL 0x8086
 static const uint16_t models[] = {
@@ -160,6 +161,10 @@ struct card {
     uint8_t mac[6];
     struct pci_dev pci;
     struct netdev *dev;
+    int live;                           /* its interface up; 0: free, or let go (an eject) */
+    int in_irq;                         /* its handler running (a release waits it out) */
+    int irq_set, vec;                   /* its interrupt registered; the MSI vector, -1: a line */
+    uint64_t regs_pa;                   /* (its registers' mapping kept: taken again, reused) */
 };
 
 static struct card cards[NCARD];
@@ -280,10 +285,14 @@ static void rx_frames(struct card *c)
 
 static void card_irq(struct card *c)
 {
-    uint32_t cause = rd(c, ICR);        /* (reading acknowledges) */
-    if (cause & INT_LSC)                /* the link, not whether it is up (that is ip link's) */
-        c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
-    rx_frames(c);
+    __atomic_add_fetch(&c->in_irq, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&c->live, __ATOMIC_SEQ_CST)) {   /* (a card let go: its line may be shared) */
+        uint32_t cause = rd(c, ICR);    /* (reading acknowledges) */
+        if (cause & INT_LSC)            /* the link, not whether it is up (that is ip link's) */
+            c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
+        rx_frames(c);
+    }
+    __atomic_sub_fetch(&c->in_irq, 1, __ATOMIC_SEQ_CST);
 }
 
 /* (an interrupt handler takes no argument: one for each card) */
@@ -425,8 +434,13 @@ static int card(struct card *c, struct pci_dev *d)
     uint64_t base = bar0 & ~0xFu;
     if ((bar0 & 6) == 4)
         base |= (uint64_t)pci_bar(d, 1) << 32;
-    if (!base || !(c->regs = ioremap(base, 0x20000)))  /* (its 128 KiB of registers) */
+    if (!base)
         return -1;
+    if (!c->regs || c->regs_pa != base) {       /* (its 128 KiB of registers; ioremap's are never given back) */
+        if (!(c->regs = ioremap(base, 0x20000)))
+            return -1;
+        c->regs_pa = base;
+    }
     if (!c->rxbuf) {                    /* (2 buffers a page) */
         uint64_t rpa = frames_alloc_contig(NRX * BUFSZ / 4096, 4096);
         uint64_t tpa = rpa ? frames_alloc_contig(NTX * BUFSZ / 4096, 4096) : 0;
@@ -448,7 +462,13 @@ static int card(struct card *c, struct pci_dev *d)
     memcpy(c->dev->mac, c->mac, 6);
     c->dev->send = e1000_send;
     c->dev->priv = c;
-    int msi = pci_irq(d, irqs[c - cards]);
+    if (c->irq_set && (c->pci.bus != d->bus || c->pci.dev != d->dev || c->pci.fn != d->fn))
+        c->irq_set = 0;                 /* (a line registered for a card elsewhere: this one's too) */
+    if (!c->irq_set) {
+        pci_irq_vec(d, irqs[c - cards], &c->vec);
+        c->irq_set = 1;
+    }
+    int msi = c->vec >= 0;
     c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
     wr(c, IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
     rd(c, ICR);
@@ -457,6 +477,7 @@ static int card(struct card *c, struct pci_dev *d)
             msi ? "MSI" : "its interrupt line", c->mac[0], c->mac[1], c->mac[2], c->mac[3], c->mac[4], c->mac[5],
             rd(c, STATUS) & STATUS_LU ? "up" : "down");
     c->pci = *d;
+    __atomic_store_n(&c->live, 1, __ATOMIC_SEQ_CST);
     return 0;
 }
 
@@ -481,16 +502,73 @@ static void card_resume(void *arg)
     rd(c, ICR);
 }
 
+/* let go (an eject, sysfs's unbind): no more interrupts, DMA off, its
+   handler waited out, the interface gone (its addresses and routes with
+   it); the card's slot free for the next */
+static int card_release(void *arg)
+{
+    struct card *c = arg;
+    card_suspend(c);
+    pci_write32(&c->pci, 0x04, pci_read32(&c->pci, 0x04) & 0xFFF9u);   /* no memory decoding, no DMA */
+    __atomic_store_n(&c->live, 0, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&c->in_irq, __ATOMIC_SEQ_CST))
+        __asm__ volatile ("pause");
+    if (c->vec >= 0) {
+        pci_irq_off(&c->pci, c->vec);
+        c->vec = -1;
+        c->irq_set = 0;
+    }
+    kprintf("rainyday: %s: let go (%d:%d.%d)\n", c->dev->name, c->pci.bus, c->pci.dev, c->pci.fn);
+    sysfs_net_remove(c->dev);
+    netdev_free(c->dev);
+    c->dev = 0;
+    return 0;
+}
+
+static int is_model(uint16_t id)
+{
+    for (unsigned i = 0; i < sizeof models / sizeof models[0]; i++)
+        if (models[i] == id)
+            return 1;
+    return 0;
+}
+
+static int take(const struct pci_dev *dp)
+{
+    struct pci_dev d = *dp;
+    int k = 0;
+    while (k < ncards && cards[k].live)
+        k++;                            /* (a slot let go, else a new one) */
+    if (k == NCARD || card(&cards[k], &d) < 0)
+        return -1;
+    pci_claim(&d, "e1000");
+    pci_set_pm(&d, card_suspend, card_resume, &cards[k]);
+    pci_set_release(&d, card_release, &cards[k]);
+    if (k == ncards)
+        ncards++;
+    return 0;
+}
+
+/* a card hot-added: taken as at boot, its interface told (sysfs, uevent) */
+static int hot_probe(const struct pci_dev *d)
+{
+    if (d->vendor != INTEL || !is_model(d->device) || take(d) < 0)
+        return -1;
+    for (int k = 0; k < ncards; k++)
+        if (cards[k].live && cards[k].pci.bus == d->bus && cards[k].pci.dev == d->dev && cards[k].pci.fn == d->fn)
+            sysfs_net_add(cards[k].dev);
+    return 0;
+}
+
 /* every such card, up to NCARD: each an interface; how many */
 int e1000_init(void)
 {
     struct pci_dev d;
+    for (int k = 0; k < NCARD; k++)
+        cards[k].vec = -1;
     for (unsigned i = 0; i < sizeof models / sizeof models[0]; i++)
         for (int k = 0; ncards < NCARD && pci_find_nth(INTEL, models[i], k, &d) == 0; k++)
-            if (card(&cards[ncards], &d) == 0) {
-                pci_claim(&d, "e1000");
-                pci_set_pm(&d, card_suspend, card_resume, &cards[ncards]);
-                ncards++;
-            }
+            take(&d);
+    pci_hot_driver(hot_probe);
     return ncards ? ncards : -1;
 }

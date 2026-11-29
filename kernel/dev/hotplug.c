@@ -38,6 +38,10 @@ int pci_hot_remove(int bus, int dev, int forced)
             drv = "a gated device's owner";
         else if (drv && strcmp(drv, "vfio-pci") == 0)
             drv = 0;
+        else if (drv && !forced && pci_release(&d) == 0)
+            drv = 0;                    /* (a kernel driver that let it go: its interface gone) */
+        else if (drv && forced)
+            pci_release(&d);            /* (gone already: its driver told, as far as it can be) */
         if (drv && !forced) {
             kprintf("pci: %02x:%02x.%x not ejected: %s has it\n", d.bus, d.dev, d.fn, drv);
             return -1;
@@ -70,6 +74,7 @@ int pci_hot_add(int bus, int dev)
         pci_nth(at[i], &d);
         kprintf("pci: %02x:%02x.%x (%04x:%04x) came\n", d.bus, d.dev, d.fn, d.vendor, d.device);
         sysfs_pci_add(at[i]);
+        pci_hot_probe(&d);              /* (a kernel driver may take it, as at boot) */
     }
     return k;
 }

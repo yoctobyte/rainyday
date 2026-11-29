@@ -395,6 +395,8 @@ static struct {
     void (*suspend)(void *);            /* suspend to RAM (pci_set_pm) */
     void (*resume)(void *);
     void *arg;
+    int (*release)(void *);             /* it can let go (pci_set_release) */
+    void *rarg;
 } claims[NCLAIM];
 static int nclaims;
 
@@ -406,6 +408,54 @@ void pci_set_pm(const struct pci_dev *d, void (*suspend)(void *), void (*resume)
             claims[i].resume = resume;
             claims[i].arg = arg;
         }
+}
+
+void pci_set_release(const struct pci_dev *d, int (*release)(void *), void *arg)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].bus == d->bus && claims[i].dev == d->dev && claims[i].fn == d->fn) {
+            claims[i].release = release;
+            claims[i].rarg = arg;
+        }
+}
+
+/* a kernel driver's device given up: its release, then no driver */
+int pci_release(const struct pci_dev *d)
+{
+    for (int i = 0; i < nclaims; i++)
+        if (claims[i].bus == d->bus && claims[i].dev == d->dev && claims[i].fn == d->fn && claims[i].driver) {
+            if (strcmp(claims[i].driver, "vfio-pci") == 0 || !claims[i].release ||
+                claims[i].release(claims[i].rarg) < 0)
+                return -EBUSY;
+            claims[i].driver = 0;
+            claims[i].suspend = claims[i].resume = 0;
+            claims[i].release = 0;
+            return 0;
+        }
+    return 0;
+}
+
+#define NHOTDRV 8
+static int (*hot_drivers[NHOTDRV])(const struct pci_dev *d);
+
+void pci_hot_driver(int (*probe)(const struct pci_dev *d))
+{
+    for (int i = 0; i < NHOTDRV; i++)
+        if (!hot_drivers[i]) {
+            hot_drivers[i] = probe;
+            return;
+        }
+}
+
+/* a function that came after boot offered to the kernel's drivers, as at
+   boot (Linux's: the bus's probe); one reserved for the gate is not */
+void pci_hot_probe(const struct pci_dev *d)
+{
+    if (pci_driver(d))
+        return;
+    for (int i = 0; i < NHOTDRV && hot_drivers[i]; i++)
+        if (hot_drivers[i](d) == 0)
+            return;
 }
 
 /* before suspend to RAM: every kernel driver can put its device back
@@ -544,8 +594,24 @@ int pci_cap(const struct pci_dev *d, uint8_t id)
    that needs no routing tables; else its legacy line */
 int pci_irq(const struct pci_dev *d, void (*fn)(void))
 {
+    int vec;
+    return pci_irq_vec(d, fn, &vec);
+}
+
+void pci_irq_off(const struct pci_dev *d, int vec)
+{
+    int cap = pci_cap(d, 0x05);
+    if (vec < 0 || !cap)
+        return;
+    pci_write32(d, (uint8_t)cap, pci_read32(d, (uint8_t)cap) & ~(1u << 16));   /* MSI enable off */
+    msi_free(vec);
+}
+
+int pci_irq_vec(const struct pci_dev *d, void (*fn)(void), int *vecp)
+{
     int cap = pci_cap(d, 0x05);
     int vec = cap ? msi_alloc(fn) : -1;
+    *vecp = vec;
     if (vec < 0) {
         uint32_t cmd = pci_read32(d, 0x04);
         if (cmd & (1u << 10))           /* its line turned off (by the firmware's driver): on */

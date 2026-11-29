@@ -37,6 +37,15 @@ void pci_claim(const struct pci_dev *d, const char *driver);   /* a kernel drive
 const char *pci_driver(const struct pci_dev *d); /* its driver's name ("vfio-pci": the gate's); 0: none */
 /* suspend to RAM: a kernel driver's hooks for its (claimed) device; arg is theirs */
 void pci_set_pm(const struct pci_dev *d, void (*suspend)(void *), void (*resume)(void *), void *arg);
+/* a kernel driver that can let its device go (an eject, sysfs's unbind):
+   release returns 0 when it has (the device quiet, its interface gone) */
+void pci_set_release(const struct pci_dev *d, int (*release)(void *), void *arg);
+int pci_release(const struct pci_dev *d);       /* 0: let go (or no driver); -EBUSY: its driver cannot */
+/* a kernel driver offered each function hot-added: 0 when it took it */
+void pci_hot_driver(int (*probe)(const struct pci_dev *d));
+void pci_hot_probe(const struct pci_dev *d);    /* (hotplug.c: a function came) */
+int pci_irq_vec(const struct pci_dev *d, void (*fn)(void), int *vec);   /* pci_irq; *vec: its MSI vector, -1: a line */
+void pci_irq_off(const struct pci_dev *d, int vec);     /* the MSI pci_irq_vec gave off and freed */
 int pci_pm_suspend(void);               /* -EBUSY: a driver without a resume */
 void pci_pm_resume(void);
 void pci_groups_init(void);                      /* isolation groups (the IOMMU's, once it is on) */
@@ -76,6 +85,10 @@ static inline void pci_claim(const struct pci_dev *d, const char *driver) { (voi
 static inline const char *pci_driver(const struct pci_dev *d) { (void)d; return 0; }
 static inline void pci_set_pm(const struct pci_dev *d, void (*s)(void *), void (*r)(void *), void *a)
 { (void)d; (void)s; (void)r; (void)a; }
+static inline void pci_set_release(const struct pci_dev *d, int (*r)(void *), void *a) { (void)d; (void)r; (void)a; }
+static inline int pci_release(const struct pci_dev *d) { (void)d; return 0; }
+static inline void pci_hot_driver(int (*probe)(const struct pci_dev *d)) { (void)probe; }
+static inline void pci_hot_probe(const struct pci_dev *d) { (void)d; }
 static inline int pci_pm_suspend(void) { return 0; }
 static inline void pci_pm_resume(void) {}
 static inline void pci_groups_init(void) {}

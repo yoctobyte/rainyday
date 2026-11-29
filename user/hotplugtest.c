@@ -1,11 +1,15 @@
+#include <errno.h>
 /* PCI hotplug as user space sees it (tools/hotplugtest.sh, ticket 0067):
    the add and remove uevents (NETLINK_KOBJECT_UEVENT, SUBSYSTEM=pci) of a
    function QEMU's device_add puts in a slot and device_del takes away
    (ACPI: the slot's Notify, then _EJ0), and its sysfs directory there
    while it is, with a memory BAR given an address. Twice in the same
-   slot: the first time handed to the device gate (driver_override
+   slot. Each time the kernel's e1000 driver takes it (an interface comes).
+   The first time it is then unbound (bus/pci/drivers/e1000/unbind: the
+   interface goes) and handed to the device gate (driver_override
    vfio-pci, drivers_probe), as a user-space driver's manager would, and
-   let go of by the eject; the second time left driverless. */
+   let go of by the eject; the second time e1000 keeps it and lets go at
+   the eject. No interface stays after either. */
 #include <dirent.h>
 #include <linux/netlink.h>
 #include <stdio.h>
@@ -15,6 +19,19 @@
 #include <unistd.h>
 
 static int fd;
+
+/* the interfaces other than lo (-nic none: the hot-added card's only) */
+static int net_ifs(void)
+{
+    DIR *d = opendir("/sys/class/net");
+    struct dirent *e;
+    int n = 0;
+    while (d && (e = readdir(d)))
+        n += e->d_name[0] != '.' && strcmp(e->d_name, "lo") != 0;
+    if (d)
+        closedir(d);
+    return n;
+}
 
 /* the next pci event; its action in act, its slot in slot */
 static int next(char *act, char *slot)
@@ -127,7 +144,23 @@ int main(void)
             printf("hotplugtest: FAILED: BAR0 has no address\n");
             return 1;
         }
+        /* a kernel driver takes it, as at boot: an interface comes */
+        for (int t = 0; t < 50 && !has_driver(slot, "e1000"); t++)
+            usleep(20000);
+        if (!has_driver(slot, "e1000") || !net_ifs()) {
+            printf("hotplugtest: FAILED: %s not taken by e1000 (%d interfaces)\n", slot, net_ifs());
+            return 1;
+        }
+        printf("hotplugtest: %s is e1000's, %d interface(s)\n", slot, net_ifs());
         if (round == 0) {
+            /* given to the gate as on Linux: the kernel driver's unbind first */
+            int u = put("/sys/bus/pci/drivers/e1000/unbind", slot), ue = errno;
+            if (u < 0 || has_driver(slot, "e1000") || net_ifs()) {
+                printf("hotplugtest: FAILED: e1000 did not let %s go (unbind %d errno %d, %d interfaces)\n", slot, u,
+                       ue, net_ifs());
+                return 1;
+            }
+            printf("hotplugtest: e1000 let it go\n");
             char p2[128];
             snprintf(p2, sizeof p2, "/sys/bus/pci/devices/%s/driver_override", slot);
             if (put(p2, "vfio-pci") < 0 || put("/sys/bus/pci/drivers_probe", slot) < 0 || !has_driver(slot, "vfio-pci")) {
@@ -149,6 +182,10 @@ int main(void)
             return 1;
         }
 
+        if (net_ifs()) {
+            printf("hotplugtest: FAILED: an interface stayed after the eject\n");
+            return 1;
+        }
         printf("hotplugtest: removed %s\n", gone);
     }
     printf("hotplugtest: ok\n");

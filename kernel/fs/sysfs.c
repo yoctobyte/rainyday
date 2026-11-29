@@ -537,7 +537,8 @@ static long pci_bind(struct inode *ip, uint64_t off, void *buf, uint64_t n, int 
 }
 
 /* vfio-pci's unbind, a slot written: that gated device given back, when
-   nobody holds it (dev/vfio.c: vfio_unbind); no kernel driver takes it */
+   nobody holds it (dev/vfio.c: vfio_unbind); no kernel driver takes it.
+   A kernel driver's (e1000's): it lets the device go, if it can */
 static long pci_unbind(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
@@ -554,8 +555,10 @@ static long pci_unbind(struct inode *ip, uint64_t off, void *buf, uint64_t n, in
         ksnprintf(slot, sizeof slot, "0000:%02x:%02x.%x", d.bus, d.dev, d.fn);
         if (strcmp(slot, want) != 0)
             continue;
-        long r = vfio_unbind(&d);
-        return r < 0 ? r : (long)n;
+        const char *drv = pci_driver(&d);
+        long r = ip->arg == 0 ? (drv && strcmp(drv, "vfio-pci") == 0 ? vfio_unbind(&d) : -ENODEV)
+                              : (drv && strcmp(drv, "vfio-pci") != 0 ? pci_release(&d) : -ENODEV);
+        return r < 0 ? r : (long)n;     /* (arg 1: a kernel driver's unbind: let go if it can) */
     }
     return -ENODEV;
 }
@@ -757,6 +760,8 @@ static void pci_functions(void)
     mkdirs("bus/pci/drivers/vfio-pci");
     rw_file("bus/pci/drivers/vfio-pci/bind", 0200, pci_bind, 1);
     rw_file("bus/pci/drivers/vfio-pci/unbind", 0200, pci_unbind, 0);
+    mkdirs("bus/pci/drivers/e1000");
+    rw_file("bus/pci/drivers/e1000/unbind", 0200, pci_unbind, 1);
 }
 
 static void pci_uevent(const char *action, const struct pci_dev *d);
