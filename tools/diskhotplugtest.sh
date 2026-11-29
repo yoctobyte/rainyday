@@ -9,7 +9,9 @@
 # the filesystem still unmounts. Then the same disk again: back as
 # /dev/NODE, mounted and read.
 #   tools/diskhotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default pc;
-#   DISK=nvme: an NVMe controller instead, its namespace nvme0n1)
+#   DISK=nvme: an NVMe controller instead, its namespace nvme0n1;
+#   DISK=ahci: an AHCI controller with the disk (sda) in the slot from the
+#   start, as QEMU puts no disk on one hot-added: one round, the eject)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: diskhotplugtest.sh KERNEL BUSYBOX}
@@ -28,6 +30,7 @@ printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); r
 gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
 case ${DISK:-virtio} in
   nvme) node=nvme0n1; part=nvme0n1p1; hpdev="'driver': 'nvme', 'serial': 'hot1'" ;;
+  ahci) node=sda; part=sda1; hpdev= ;;
   *) node=vda; part=vda1; hpdev="'driver': 'virtio-blk-pci'" ;;
 esac
 cat > "$work/run.sh" <<'EOS'
@@ -36,7 +39,7 @@ mount -t proc proc /proc 2>/dev/null
 mkdir -p /sys /mnt; mount -t sysfs sysfs /sys
 waitfor() { i=0; while [ $i -lt 20 ]; do [ $1 "$2" ] && return 0; sleep 1; i=$((i+1)); done; return 1; }
 echo "disk: ready"
-for r in 0 1; do
+for r in ROUNDS; do
   waitfor -b /dev/PART || { echo "disk: FAIL no /dev/PART (round $r)"; break; }
   mount -t ext2 /dev/PART /mnt && echo "disk: read $(cat /mnt/hello.txt)"
   if [ $r = 0 ]; then
@@ -51,15 +54,24 @@ for r in 0 1; do
     echo "disk: done"
   fi
 done
+[ ROUNDS = 0 ] && echo "disk: done"
 echo DISK-DONE
 /bin/off
 EOS
-sed -i "s/PART/$part/g; s/NODE/$node/g" "$work/run.sh"
+rounds="0 1"; [[ ${DISK:-} == ahci ]] && rounds=0
+sed -i "s/PART/$part/g; s/NODE/$node/g; s/ROUNDS/$rounds/g" "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
 if [[ ${MACHINE:-pc} == q35 ]]; then
   slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1); bus="'bus': 'rp1', 'addr': '0x0'"
+  cold=(-device ahci,id=hp,bus=rp1,addr=0x0)
 else
   slot=(); bus="'bus': 'pci.0', 'addr': '0x6'"
+  cold=(-device ahci,id=hp,bus=pci.0,addr=0x6)
+fi
+if [[ ${DISK:-} == ahci ]]; then
+  slot+=("${cold[@]}" -device ide-hd,drive=hd,bus=hp.0); export COLD=1
+else
+  export COLD=0
 fi
 export HP_ARGS="{$hpdev, 'drive': 'hd', 'id': 'hp', $bus}"
 timeout 120 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" "${slot[@]}" -kernel "$kernel" -m 512M \
@@ -92,9 +104,10 @@ def wait(what, n=300):
         time.sleep(0.1)
     return False
 cmd('qmp_capabilities')
+cold = os.environ['COLD'] == '1'
 if wait(b'disk: ready', 600):
     time.sleep(0.3)
-    cmd('device_add', **eval(os.environ['HP_ARGS']))
+    if not cold: cmd('device_add', **eval(os.environ['HP_ARGS']))
     if wait(b'disk: eject it'):
         cmd('device_del', id='hp')
         s.settimeout(15)
@@ -105,7 +118,7 @@ if wait(b'disk: ready', 600):
             print('qmp: deleted', flush=True)
         except Exception: pass
         s.settimeout(None)
-        if wait(b'disk: again'):
+        if not cold and wait(b'disk: again'):
             time.sleep(0.5)
             cmd('device_add', **eval(os.environ['HP_ARGS']))
 wait(b'DISK-DONE', 600)
@@ -113,7 +126,8 @@ EOP
 wait "$vm"; rc=$?
 cat "$work/console" "$work/qmp.log"
 ok=1
-[[ $(grep -c '^disk: read hello from the hot disk' "$work/console") == 2 ]] || { echo "diskhotplugtest: the file not read both times"; ok=0; }
+want=2; [[ ${DISK:-} == ahci ]] && want=1
+[[ $(grep -c '^disk: read hello from the hot disk' "$work/console") == "$want" ]] || { echo "diskhotplugtest: the file not read both times"; ok=0; }
 grep -q '^disk: the nodes went' "$work/console" || ok=0
 grep -q '^disk: read after the eject: .*Input/output error' "$work/console" || { echo "diskhotplugtest: no EIO after the eject"; ok=0; }
 grep -q '^disk: unmounted' "$work/console" || ok=0

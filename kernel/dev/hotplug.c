@@ -266,7 +266,12 @@ void pciehp_init(void)
         struct port *p = &ports[i];
         command(p, CTL_HPIE | CTL_CCIE, 0);
         wr16(p, SLTSTA, STA_EVENTS);
-        int present = (rd16(p, SLTSTA) & STA_PDS) != 0;
+        /* (a function answering behind it is there, whatever Presence
+           Detect says: QEMU's port, its hotplug ACPI's, leaves it clear
+           for a card there from the start; powering the slot off would
+           take a disk its driver already has) */
+        int present = (rd16(p, SLTSTA) & STA_PDS) != 0 ||
+                      (pci_cfg_read32(p->sec, 0, 0, 0) & 0xFFFF) != 0xFFFF;
         if (!present)
             power(p, 0);
         else if (!powered(p))

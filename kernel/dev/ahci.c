@@ -99,6 +99,8 @@ struct sd {
     int busy, done_chan;
     uint64_t sectors;
     uint8_t flush_cmd;                  /* 0: no write cache */
+    int gone;                           /* let go (an eject): its commands fail, its slot free again */
+    struct blkdev *blk;
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct cmd_header list[32] __attribute__((aligned(1024)));
     uint8_t fis[256] __attribute__((aligned(256)));
@@ -109,12 +111,14 @@ struct sd {
 static struct sd sds[NSD];
 static int nsd;
 
-/* a controller and its disks (sds[first] .. sds[last - 1]), for suspend */
+/* a controller and its disks (sds[disk[0]] .. sds[disk[ndisk - 1]]), for
+   suspend and for letting go */
 #define NHBA 4
 static struct hba {
     struct pci_dev pci;
     volatile uint8_t *regs;
-    int first, last;
+    int disk[NSD], ndisk;
+    int vec, gone;                      /* its MSI vector (-1: its line); let go */
 } hbas[NHBA];
 static int nhba;
 static void hba_suspend(void *arg);
@@ -146,6 +150,8 @@ static int wait_reg(volatile uint8_t *base, int off, uint32_t mask, uint32_t wan
 static void ahci_irq(void)
 {
     for (int i = 0; i < nsd; i++) {
+        if (sds[i].gone || !sds[i].port)
+            continue;
         uint32_t pis = rd(sds[i].port, P_IS);
         if (pis) {
             wr(sds[i].port, P_IS, pis & ~IS_ERRORS);   /* (errors stay for the waiter) */
@@ -212,6 +218,8 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
             break;
         if (!(rd(s->port, P_CI) & 1))
             break;
+        if (s->gone)
+            return -EIO;                /* (let go meanwhile: the port stopped, nothing more written) */
         if (clock_ns() > until) {
             kprintf("rainyday: ahci: command %#x at %llu: no answer (is %#x tfd %#x)\n", cmd, lba,
                     is, rd(s->port, P_TFD));
@@ -242,6 +250,8 @@ static int sd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     struct sd *s = d->priv;
     while (s->busy)
         sleep_nointr(&s->busy);
+    if (s->gone)
+        return -EIO;                    /* (its disk went while it waited) */
     s->busy = 1;
     if (write)
         memcpy(s->bounce, buf, nsect * 512);
@@ -258,6 +268,8 @@ static int sd_flush(struct blkdev *d)
     struct sd *s = d->priv;
     while (s->busy)
         sleep_nointr(&s->busy);
+    if (s->gone)
+        return -EIO;
     s->busy = 1;
     int r = command(s, s->flush_cmd, 0, 0, 0, 0);
     s->busy = 0;
@@ -309,17 +321,30 @@ static int identify(struct sd *s)
     return s->sectors ? 0 : -1;
 }
 
-static void controller(struct pci_dev *d)
+/* a disk's slot: a free one, or one let go (and not still in use) */
+static int sd_slot(void)
+{
+    for (int i = 0; i < nsd; i++)
+        if (sds[i].gone && !sds[i].busy)
+            return i;
+    return nsd < NSD ? nsd : -1;
+}
+
+static int hba_release(void *arg);
+
+/* the controller taken (its record h): each disk on its ports; the number
+   of them (-1: not taken) */
+static int controller(const struct pci_dev *d, struct hba *h)
 {
     uint32_t bar5 = pci_bar(d, 5);
     if (bar5 & 1)
-        return;                         /* (I/O space: not AHCI) */
+        return -1;                      /* (I/O space: not AHCI) */
     uint64_t abar = bar5 & ~0xFu;
     if ((bar5 & 6) == 4)
         abar |= (uint64_t)pci_bar(d, 6) << 32;
     volatile uint8_t *hba = ioremap(abar, 0x1100);     /* (the registers of 32 ports) */
     if (!hba)
-        return;
+        return -1;
     pci_enable_mem_and_dma(d);
     if ((rd(hba, CAP2) & 1) && (rd(hba, BOHC) & 1)) {  /* the firmware owns it: ask */
         wr(hba, BOHC, rd(hba, BOHC) | 2);
@@ -327,8 +352,9 @@ static void controller(struct pci_dev *d)
     }
     wr(hba, GHC, rd(hba, GHC) | GHC_AE);
     uint32_t pi = rd(hba, PI);
-    int first = nsd;
-    for (int i = 0; i < 32 && nsd < NSD; i++) {
+    memset(h, 0, sizeof *h);
+    h->vec = -1;
+    for (int i = 0; i < 32 && sd_slot() >= 0; i++) {
         if (!(pi & (1u << i)))
             continue;
         volatile uint8_t *p = hba + 0x100 + 0x80 * i;
@@ -342,11 +368,14 @@ static void controller(struct pci_dev *d)
         }
         if (sig != SIG_ATA)
             continue;
-        struct sd *s = &sds[nsd];
+        int k = sd_slot();
+        struct sd *s = &sds[k];
+        memset(s, 0, (size_t)((uint8_t *)&s->list - (uint8_t *)s));
         s->hba = hba;
         s->port = p;
         if (port_start(s) < 0 || identify(s) < 0) {
             kprintf("rainyday: ahci port %d: no answer\n", i);
+            s->gone = 1;                /* (its slot free again; the handler passes it) */
             /* stopped, and pointed at nothing: its slot is the next disk's, and its interrupts
                would go unserved (0032) */
             wr(p, P_IE, 0);
@@ -357,28 +386,105 @@ static void controller(struct pci_dev *d)
             continue;
         }
         char name[8];
-        ksnprintf(name, sizeof name, "sd%c", 'a' + nsd);
-        struct blkdev *b = blk_add(name, DEV(SD_MAJOR, nsd * SD_MINORS), s->sectors, 0, sd_rw, s);
+        ksnprintf(name, sizeof name, "sd%c", 'a' + k);
+        struct blkdev *b = blk_add(name, DEV(SD_MAJOR, k * SD_MINORS), s->sectors, 0, sd_rw, s);
         if (!b)
             continue;
+        s->blk = b;
         if (s->flush_cmd)
             b->flush = sd_flush;
         kprintf("rainyday: ahci %s at %d:%d.%d port %d, %llu MiB%s\n", name, d->bus, d->dev, d->fn, i,
                 s->sectors / 2048, s->flush_cmd ? ", a write cache" : "");
-        nsd++;
+        h->disk[h->ndisk++] = k;
+        if (k == nsd)
+            nsd++;
     }
-    if (nsd == first)
-        return;
-    int msi = pci_irq(d, ahci_irq);
+    if (!h->ndisk)
+        return 0;
+    h->pci = *d;
+    h->regs = hba;
+    int msi = pci_irq_vec(d, ahci_irq, &h->vec);
     wr(hba, GHC, rd(hba, GHC) | GHC_IE);
-    for (int i = first; i < nsd; i++)
-        sds[i].irq = 1;
+    for (int i = 0; i < h->ndisk; i++)
+        sds[h->disk[i]].irq = 1;
     pci_claim(d, "ahci");
-    if (nhba < NHBA) {
-        hbas[nhba] = (struct hba){ *d, hba, first, nsd };
-        pci_set_pm(d, hba_suspend, hba_resume, &hbas[nhba++]);
-    }
+    pci_set_pm(d, hba_suspend, hba_resume, h);
+    pci_set_release(d, hba_release, h);
     kprintf("rainyday: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
+    return h->ndisk;
+}
+
+/* a port's engines stopped, its interrupts off */
+static void port_stop(struct sd *s)
+{
+    wr(s->port, P_IE, 0);
+    wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);
+    wait_reg(s->port, P_CMD, CMD_CR, 0, 500);
+    wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_FRE);
+    wait_reg(s->port, P_CMD, CMD_FR, 0, 500);
+}
+
+/* let go (an eject, sysfs's unbind; in the deferred work, where nothing
+   may sleep): each disk's write cache flushed when no command is under
+   way (polled), its port stopped (no more DMA), a command under way
+   failed (its sleeper woken), the disk gone (a filesystem still mounted
+   on it reading EIO); the controller's interrupts off, its vector freed */
+static int hba_release(void *arg)
+{
+    struct hba *h = arg;
+    for (int i = 0; i < h->ndisk; i++) {
+        struct sd *s = &sds[h->disk[i]];
+        if (!s->busy && s->flush_cmd && s->blk && s->blk->unflushed) {
+            s->busy = 1;
+            int irq = s->irq;
+            s->irq = 0;                 /* (polled: no process may be here) */
+            command(s, s->flush_cmd, 0, 0, 0, 0);
+            s->irq = irq;
+            s->busy = 0;
+        }
+        port_stop(s);
+        s->gone = 1;
+    }
+    wr(h->regs, GHC, rd(h->regs, GHC) & ~GHC_IE);
+    pci_irq_off(&h->pci, h->vec);
+    pci_write32(&h->pci, 0x04, pci_read32(&h->pci, 0x04) & 0xFFF8u);
+    h->gone = 1;
+    kprintf("rainyday: ahci at %d:%d.%d: let go\n", h->pci.bus, h->pci.dev, h->pci.fn);
+    for (int i = 0; i < h->ndisk; i++) {
+        struct sd *s = &sds[h->disk[i]];
+        if (s->blk)
+            blk_remove(s->blk);
+        s->blk = 0;
+        wakeup(&s->done_chan);
+        wakeup(&s->busy);
+    }
+    return 0;
+}
+
+/* a controller record: a free one, or one let go */
+static struct hba *hba_slot(void)
+{
+    for (int i = 0; i < nhba; i++)
+        if (hbas[i].gone)
+            return &hbas[i];
+    return nhba < NHBA ? &hbas[nhba++] : 0;
+}
+
+/* an AHCI controller hot-added: its disks' partitions read, their nodes made */
+static int hot_probe(const struct pci_dev *d)
+{
+    if (pci_read32(d, 0x08) >> 8 != 0x010601)
+        return -1;
+    struct hba *h = hba_slot();
+    if (!h)
+        return -1;
+    if (controller(d, h) <= 0) {
+        h->gone = 1;                    /* (the record free again) */
+        return -1;
+    }
+    for (int i = 0; i < h->ndisk; i++)
+        blk_hot_add(sds[h->disk[i]].blk);
+    return 0;
 }
 
 /* suspend to RAM: each disk's command under way finished, none after (held
@@ -387,18 +493,14 @@ static void controller(struct pci_dev *d)
 static void hba_suspend(void *arg)
 {
     struct hba *h = arg;
-    for (int i = h->first; i < h->last; i++) {
-        struct sd *s = &sds[i];
+    for (int i = 0; i < h->ndisk; i++) {
+        struct sd *s = &sds[h->disk[i]];
         while (s->busy)
             sleep_nointr(&s->busy);
         s->busy = 1;
         if (s->flush_cmd && command(s, s->flush_cmd, 0, 0, 0, 0) < 0)
             kprintf("rainyday: ahci: a cache flush before the suspend failed\n");
-        wr(s->port, P_IE, 0);
-        wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_ST);
-        wait_reg(s->port, P_CMD, CMD_CR, 0, 500);
-        wr(s->port, P_CMD, rd(s->port, P_CMD) & ~CMD_FRE);
-        wait_reg(s->port, P_CMD, CMD_FR, 0, 500);
+        port_stop(s);
     }
     wr(h->regs, GHC, rd(h->regs, GHC) & ~GHC_IE);
 }
@@ -411,8 +513,8 @@ static void hba_resume(void *arg)
     struct hba *h = arg;
     pci_enable_mem_and_dma(&h->pci);
     wr(h->regs, GHC, rd(h->regs, GHC) | GHC_AE);
-    for (int i = h->first; i < h->last; i++) {
-        struct sd *s = &sds[i];
+    for (int i = 0; i < h->ndisk; i++) {
+        struct sd *s = &sds[h->disk[i]];
         volatile uint8_t *p = s->port;
         wr(p, P_CMD, rd(p, P_CMD) | CMD_SUD | CMD_POD);
         if (wait_reg(p, P_SSTS, 0xF, 3, 1000) < 0) {
@@ -423,13 +525,13 @@ static void hba_resume(void *arg)
             wait_reg(p, P_SSTS, 0xF, 3, 1000);
         }
         if ((rd(p, P_SSTS) & 0xF) != 3 || port_start(s) < 0)
-            kprintf("rainyday: ahci sd%c: not back after the wake\n", 'a' + i);
+            kprintf("rainyday: ahci sd%c: not back after the wake\n", 'a' + h->disk[i]);
     }
     wr(h->regs, HBA_IS, rd(h->regs, HBA_IS));
     wr(h->regs, GHC, rd(h->regs, GHC) | GHC_IE);
-    for (int i = h->first; i < h->last; i++) {
-        sds[i].busy = 0;
-        wakeup(&sds[i].busy);
+    for (int i = 0; i < h->ndisk; i++) {
+        sds[h->disk[i]].busy = 0;
+        wakeup(&sds[h->disk[i]].busy);
     }
 }
 
@@ -437,7 +539,11 @@ static void hba_resume(void *arg)
 int ahci_init(void)
 {
     struct pci_dev d;
-    for (int i = 0; pci_find_class(0x010601, i, &d) == 0; i++)
-        controller(&d);
+    pci_hot_driver(hot_probe);
+    for (int i = 0; pci_find_class(0x010601, i, &d) == 0; i++) {
+        struct hba *h = hba_slot();
+        if (h && controller(&d, h) <= 0)
+            h->gone = 1;                /* (no disks: the record free again) */
+    }
     return nsd;
 }

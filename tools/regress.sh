@@ -303,6 +303,8 @@ s_acpi() {
       check "disk hotplug on $m (virtio-blk added, mounted, ejected while mounted: EIO, unmounted, added again) $k" "$work/a.log" '^diskhotplugtest: ok'
       MACHINE=$m DISK=nvme tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "disk hotplug on $m, NVMe (the same: shut down at the eject) $k" "$work/a.log" '^diskhotplugtest: ok'
+      MACHINE=$m DISK=ahci tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "disk hotplug on $m, AHCI (in the slot from boot: ejected while mounted) $k" "$work/a.log" '^diskhotplugtest: ok'
     done
     for m in pc q35; do   # (q35: the chipset's own registers put back, its ACPI block among them)
       MACHINE=$m tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
