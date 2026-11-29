@@ -14,6 +14,7 @@
 #include "../../dev/input.h"
 #include "../../kprintf.h"
 #include "../../lib/string.h"
+#include "asm/clock.h"
 
 #define NSUPPLY 4
 #define SW_LID 0x00
@@ -27,6 +28,7 @@ static struct supply {
 static int nsupplies;
 static aml_node *lid;
 static struct input_dev *lid_dev;
+static void cache_drop(int i);
 
 /* n's own _HID or _CID: hid as a string ("PNP0C0A"), or its EISA id */
 static int own_id(aml_node *n, const char *what, const char *hid, uint32_t eisa)
@@ -104,6 +106,7 @@ int acpi_power_notify(aml_node *n, uint64_t value)
     }
     for (int i = 0; i < nsupplies; i++)
         if (supplies[i].n == n && (value == 0x80 || value == 0x81 || value == 0x82)) {
+            cache_drop(i);              /* (the change's values are the new ones) */
             sysfs_power_changed(i);     /* (status, or the battery's information: 0x81) */
             return 1;
         }
@@ -213,7 +216,34 @@ static const char *technology(const char *type)
 
 /* the supply's attributes, as Linux names them, NAME=value lines (each
    value in Linux's units: µWh, µAh, µW, µA, µV), into buf; its length */
+static long attrs_now(int i, char *buf, size_t n);
+
+/* asked at most once a second a supply (as Linux's battery cache_time):
+   the methods run under the big lock, often reading the embedded
+   controller, waiting in place when they Sleep, and anyone may read the
+   files */
+static struct { uint64_t at; long len; char text[1024]; } cache[NSUPPLY];
+
 long acpi_power_attrs(int i, char *buf, size_t n)
+{
+    if (i < 0 || i >= nsupplies)
+        return 0;
+    uint64_t now = clock_ns();
+    if (!cache[i].at || now - cache[i].at >= 1000000000ull) {
+        cache[i].len = attrs_now(i, cache[i].text, sizeof cache[i].text);
+        cache[i].at = now ? now : 1;
+    }
+    long k = cache[i].len < (long)n ? cache[i].len : (long)n;
+    memcpy(buf, cache[i].text, (size_t)k);
+    return k;
+}
+
+static void cache_drop(int i)
+{
+    cache[i].at = 0;
+}
+
+static long attrs_now(int i, char *buf, size_t n)
 {
     if (i < 0 || i >= nsupplies)
         return 0;
