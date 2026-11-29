@@ -50,12 +50,12 @@ High:
 
 Medium: none.
 
-Low (fixed: get_robust_list and kcmp, 6b711fa; accept4's tcb leak and
-netlink attribute lengths, 5c51db8). Still open: pidfd_send_signal to a
-group; a stream bind conflicts only with listeners; broadcast without
-SO_BROADCAST; stream SCM_CREDENTIALS are connect time's; vfio_bind takes
-chipset functions (admin); screen_attach's ioremap use; rom_vfct's
-offsets.
+Low: all fixed (get_robust_list and kcmp 6b711fa; accept4's tcb and
+netlink attribute lengths 5c51db8; SO_BROADCAST 496a14e; pidfd_send_signal
+to a group 50af637; a stream bind's conflicts and SO_REUSEADDR d3dd212;
+stream SCM_CREDENTIALS cd47c1d; the VFCT walk, screen_attach's ioremap,
+vfio_bind of the chipset's functions: the commits after). The BAR console
+mapping's reuse awaits ford's radeon (QEMU's tests use a memfd console).
 
 Found sound: uaccess and the syscall entry, seccomp and BPF, ptrace
 attach, mmap rules, the ELF loader, credentials, ext2 and FUSE parsing,
