@@ -400,6 +400,11 @@ int main(int argc, char **argv)
               (VFIO_IRQ_INFO_MASKABLE | VFIO_IRQ_INFO_AUTOMASKED), "INTx info (count %u flags %#x)", li.count, li.flags);
         close(ev_io);
         ev_io = ev_admin;
+        struct vfio_irq_set none = { .argsz = sizeof none, .flags = VFIO_IRQ_SET_DATA_EVENTFD |
+                                     VFIO_IRQ_SET_ACTION_TRIGGER, .index = VFIO_PCI_INTX_IRQ_INDEX,
+                                     .start = 0, .count = 0 };
+        CHECK(ioctl(dev, VFIO_DEVICE_SET_IRQS, &none) == -1 && errno == EINVAL,
+              "INTx eventfd with no descriptor refused");  /* (one was read unset: the second audit) */
         set_irq(VFIO_PCI_INTX_IRQ_INDEX, 0, ev_admin);
     } else {
         set_irq(VFIO_PCI_MSIX_IRQ_INDEX, 0, ev_admin);

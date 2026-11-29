@@ -864,6 +864,9 @@ static long set_irqs(struct gate *g, unsigned long arg)
         return 0;
     }
     int32_t fds[MAXVEC];                /* (read once: checked, then used) */
+    if (h.count == 0 || (h.index == IRQ_INTX && (h.start != 0 || h.count != 1)))
+        return -EINVAL;                 /* (none read: fds[0] was used unset, the second audit's
+                                           gate H2; the line: one, at 0, as Linux) */
     if (h.argsz < sizeof h + 4 * h.count || copy_from_user(fds, arg + sizeof h, 4 * (uint64_t)h.count))
         return -EINVAL;
     if (g->irq_index >= 0 && g->irq_index != (int)h.index)
