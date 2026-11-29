@@ -2,7 +2,7 @@
    a line per call, "op hex hex ...", its answer as hex ("-" for a
    refusal). The ops: sha1 sha256 (one argument), hmac1 hmac256 (key,
    data), pbkdf2 (pass, ssid, iterations, length), cbce cbcd (key, iv,
-   data), cmac (key, data), ccme (key, nonce, M, plain, aad: crypt then
+   data), cmac (key, data), unwrap (kek, cipher), ccme (key, nonce, M, plain, aad: crypt then
    tag), ccmd (key, nonce, M, crypt, aad, tag), gmac (key, iv, aad), seal
    (tk, frame, hdrlen, pn, keyid), open (tk, hdr, data). Numbers as
    decimal. */
@@ -91,6 +91,11 @@ int main(void)
                 printf("-\n");
             else
                 out(arg[2], alen[2]);
+        } else if (!strcmp(op, "unwrap")) {
+            if (alen[1] < 16 || alen[1] % 8 || aes128_unwrap(arg[0], alen[1] / 8 - 1, arg[1], r) < 0)
+                printf("-\n");
+            else
+                out(r, alen[1] - 8);
         } else if (!strcmp(op, "cmac")) {
             aes128_cmac(arg[0], arg[1], alen[1], r);
             out(r, 16);

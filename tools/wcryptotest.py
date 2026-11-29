@@ -5,7 +5,7 @@ import hashlib, hmac, os, random, subprocess, sys
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 from cryptography.hazmat.primitives.cmac import CMAC
-from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.keywrap import aes_key_wrap
 
 cli = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 rounds = int(sys.argv[2])
@@ -77,6 +77,10 @@ for i in range(rounds):
     check("cbc enc", ask("cbce", h(key), h(iv), h(blocks)), want.hex() if blocks else "", key.hex())
     check("cbc dec", ask("cbcd", h(key), h(iv), h(want)), blocks.hex(), key.hex())
     check("cbc odd length", ask("cbce", h(key), h(iv), h(rb(17))), "-", "")
+    kw = rb(8 * rnd.randrange(2, 8)); wrapped = aes_key_wrap(key, kw)
+    check("unwrap", ask("unwrap", h(key), h(wrapped)), kw.hex(), len(kw))
+    bw = bytearray(wrapped); bw[rnd.randrange(len(bw))] ^= 1
+    check("unwrap, a bit flipped", ask("unwrap", h(key), h(bytes(bw))), "-", len(kw))
     c = CMAC(algorithms.AES(key)); c.update(d); check("cmac", ask("cmac", h(key), h(d)), c.finalize().hex(), h(d))
     M = rnd.choice([4, 8, 16]); nonce = rb(13); aad = rb(rnd.choice([0, 1, 14, 22, 30, 40])); pl = rb(rnd.randrange(0, 200))
     want = AESCCM(key, tag_length=M).encrypt(nonce, pl, aad or None)

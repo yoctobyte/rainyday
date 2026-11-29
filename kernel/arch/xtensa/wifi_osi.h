@@ -133,7 +133,7 @@ int wifi_read_mac(uint8_t *mac, unsigned int type);     /* 0: the station's, 1: 
 extern int wifi_log_level;
 int wifi_ktest(void);
 int wcrypto_ktest(void);                 /* ktest=wcrypto: -1 without the Wi-Fi libraries */
-int wifi_param(const char *w);           /* wifi.ssid=: -1 when it cannot be */
+int wifi_param(const char *w);           /* "ssid=..." or "psk=..." (wifi.ssid=, wifi.psk=): -1 when it cannot be */
 void rainyday_wlan_start(void);           /* wlan0, when wifi.ssid= was given */
 extern void (*wifi_event_hook)(const char *base, int32_t id, void *data, size_t len);   /* wifi_osi.c: the events, told */
 void wifi_phy_enable(void);             /* wifi.c: the PHY started (calibrated the first time); wifi_none.c: nothing */

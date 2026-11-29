@@ -93,6 +93,26 @@ static int dotted(const char *w)
     return 0;
 }
 
+/* the values of the parameters that are secrets (wifi.psk=), starred
+   where anyone may read the command line again: /proc/cmdline, the log.
+   The kernel's own copy, parsed, keeps them */
+static void hide_secrets(char *c)
+{
+    static const char *const secret[] = { "wifi.psk=" };
+    for (char *w = c; *w;) {
+        while (*w == ' ')
+            w++;
+        for (unsigned i = 0; i < sizeof secret / sizeof secret[0]; i++) {
+            size_t l = strlen(secret[i]);
+            if (strncmp(w, secret[i], l) == 0)
+                for (char *v = w + l; *v && *v != ' '; v++)
+                    *v = '*';
+        }
+        while (*w && *w != ' ')
+            w++;
+    }
+}
+
 static void parse_cmdline(char *s)
 {
     char *w;                            /* (the loader's reader leaves the arguments only) */
@@ -339,8 +359,9 @@ void kmain(uint64_t info_phys, uint64_t magic)
 
     static char cmdline[sizeof boot.cmdline];
     memcpy(cmdline, boot.cmdline, sizeof cmdline);
+    hide_secrets(boot.cmdline);         /* (what /proc/cmdline and the log show: no passphrase) */
     if (cmdline[0]) {
-        kprintf("rainyday: command line: %s\n", cmdline);
+        kprintf("rainyday: command line: %s\n", boot.cmdline);
         parse_cmdline(cmdline);
     }
 

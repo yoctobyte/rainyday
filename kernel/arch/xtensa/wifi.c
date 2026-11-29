@@ -5,8 +5,10 @@
    (ESP-IDF v6.0.1's wifi_init_config_t, 152 bytes, with its S3 defaults
    read from its own macro), and what the libraries call outside the OS
    table. ktest=wifi: start the radio, scan, list what answers.
-   wifi.ssid=NAME: a station on that network (open ones only until the
-   WPA crypto table is filled in), the interface wlan0: its frames from
+   wifi.ssid=NAME: a station on that network, open or (wifi.psk=, a
+   passphrase of 8..63 characters or 64 hex digits) WPA2-PSK with CCMP:
+   our own supplicant, lib/wpa.c, behind the libraries' wpa_funcs; the
+   interface wlan0: its frames from
    the libraries' rx callback into net_rx, out through esp_wifi_internal_tx
    (from a thread of its own: a frame can be sent from any context, the
    tick's too, and the libraries' call may wait), its carrier on while
@@ -23,6 +25,7 @@
 #include "../../net/net.h"
 #include "../../random.h"
 #include "../../lib/wcrypto.h"
+#include "../../lib/wpa.h"
 #include "wifi_osi.h"
 
 /* ---- the libraries' API (esp_wifi.h, esp_private/wifi.h) ---- */
@@ -37,6 +40,19 @@ int esp_wifi_connect_internal(void);
 int esp_wifi_internal_reg_rxcb(int ifx, int (*fn)(void *buffer, uint16_t len, void *eb));
 int esp_wifi_internal_tx(int ifx, void *buffer, uint16_t len);
 void esp_wifi_internal_free_rx_buffer(void *eb);
+/* the supplicant's side (esp_supplicant/src/esp_wifi_driver.h) */
+struct wifi_ssid { int len; uint8_t ssid[32]; };
+int esp_wifi_register_wpa_cb_internal(void *cb);
+int esp_wifi_register_eapol_txdonecb_internal(void (*fn)(uint8_t *payload, size_t len, _Bool failed));
+int esp_wifi_set_appie_internal(uint8_t type, uint8_t *ie, uint16_t len, uint8_t flag);
+int esp_wifi_set_sta_key_internal(int alg, uint8_t *addr, int key_idx, int set_tx, uint8_t *seq, size_t seq_len,
+                                  uint8_t *key, size_t key_len, int key_flag);
+_Bool esp_wifi_auth_done_internal(void);
+void esp_wifi_deauthenticate_internal(uint8_t reason);
+uint8_t esp_wifi_sta_get_pairwise_cipher_internal(void);
+uint8_t esp_wifi_sta_get_group_cipher_internal(void);
+_Bool esp_wifi_sta_prof_is_rsn_internal(void);
+int esp_wifi_get_macaddr_internal(uint8_t if_index, uint8_t *mac);
 
 /* wifi_init_config_t: offsets as ESP-IDF's (checked with its header) */
 struct wifi_init_config {
@@ -321,6 +337,8 @@ static const void *const wpa_crypto[9] = {
 static struct wifi_init_config cfg;
 
 static int wifi_started;
+static char sta_ssid[33], sta_psk[65];
+static int wpa_register(void);
 
 static int wifi_up(void)
 {
@@ -364,6 +382,8 @@ static int wifi_up(void)
     }
     if (!dig_regs)                      /* esp_phy_modem_init: DMA-capable, internal */
         dig_regs = kmalloc(DIG_REGS);
+    if (sta_psk[0] && wpa_register() < 0)   /* (as esp_wifi_init: the supplicant after the libraries' init) */
+        return -1;
     if ((r = esp_wifi_set_mode(1)) != 0 || (r = esp_wifi_start()) != 0) {   /* WIFI_MODE_STA */
         kprintf("wifi: start: error %#x\n", r);
         return -1;
@@ -380,7 +400,6 @@ static int wifi_up(void)
 #define TX_SLOTS        4
 #define FRAME_MAX       1600
 
-static char sta_ssid[33];
 static struct netdev *wlan;
 static volatile int associated, lost;
 static uint8_t *tx_slot[TX_SLOTS];
@@ -390,10 +409,206 @@ static uint16_t tx_len[TX_SLOTS];
 
 int wifi_param(const char *w)
 {
-    size_t n = strlen(w);
-    if (n == 0 || n > 32)
+    char *to = sta_ssid;
+    size_t max = 32;
+    if (memcmp(w, "psk=", 4) == 0) {
+        w += 4;
+        to = sta_psk;
+        max = 64;
+    } else if (memcmp(w, "ssid=", 5) == 0) {
+        w += 5;
+    } else {
         return -1;
-    memcpy(sta_ssid, w, n + 1);
+    }
+    size_t n = strlen(w);
+    if (n == 0 || n > max || (to == sta_psk && n < 8))
+        return -1;
+    memcpy(to, w, n + 1);
+    return 0;
+}
+
+/* ---- WPA2-PSK: lib/wpa.c behind the libraries' struct wpa_funcs ---- */
+#define WPA_FUNCS       27              /* (ESP-IDF v6.0.1's entries, in its order) */
+enum { F_STA_INIT, F_STA_DEINIT, F_STA_CONNECT, F_STA_CONNECTED, F_STA_DISCONNECTED, F_STA_RX_EAPOL,
+       F_STA_IN_4WAY, F_CONFIG_PARSE_STRING = 14, F_PARSE_WPA_IE = 15, F_MICHAEL_MIC_FAILURE = 17,
+       F_CONFIG_DONE = 22, F_CLEAR_PMKSA = 25, F_CONFIG_RELOAD = 26 };
+#define APPIE_RSN       4               /* WIFI_APPIE_RSN */
+#define ALG_CCMP        3               /* WIFI_WPA_ALG_CCMP */
+#define CIPHER_CCMP     4               /* WIFI_CIPHER_TYPE_CCMP (the public numbering) */
+#define CIPHER_TKIP_CCMP 5
+#define KEY_FLAG_RX     (1 << 2)
+#define KEY_FLAG_TX     (1 << 3)
+#define KEY_FLAG_GROUP  (1 << 4)
+#define KEY_FLAG_PAIRWISE (1 << 5)
+#define REASON_4WAY_FAILED 15           /* (4-way handshake timeout: what a refused frame ends in) */
+
+static void *wpa_cb[WPA_FUNCS];
+static struct wpa_sta wsta;
+static uint8_t sta_pmk[32];
+static volatile int wpa_pending;        /* WPA_INSTALL_* to do when our answer is out */
+
+static _Bool w_true(void) { return 1; }
+static void w_nothing(void) {}
+static int w_zero(uint16_t u) { (void)u; return 0; }
+
+static int w_connect(uint8_t *bssid)
+{
+    if (!esp_wifi_sta_prof_is_rsn_internal())
+        return -1;
+    uint8_t pc = esp_wifi_sta_get_pairwise_cipher_internal(), gc = esp_wifi_sta_get_group_cipher_internal();
+    if ((pc != CIPHER_CCMP && pc != CIPHER_TKIP_CCMP) || gc != CIPHER_CCMP) {
+        kprintf("wifi: wlan0: the network's ciphers (%u, group %u): CCMP only here\n", pc, gc);
+        return -1;
+    }
+    uint8_t me[6], ie[WPA_RSN_IE_LEN];
+    esp_wifi_get_macaddr_internal(0, me);
+    wpa_start(&wsta, sta_pmk, bssid, me);
+    wpa_pending = 0;
+    wpa_rsn_ie(ie);
+    return esp_wifi_set_appie_internal(APPIE_RSN, ie, WPA_RSN_IE_LEN, 1) == 0 ? 0 : -1;
+}
+
+static void w_connected(uint8_t *bssid) { (void)bssid; }
+
+static void w_disconnected(uint8_t reason)
+{
+    (void)reason;
+    memset(&wsta, 0, sizeof wsta);      /* (WPA_IDLE: its frames ignored until the next connect) */
+    wpa_pending = 0;
+}
+
+static int w_rx_eapol(uint8_t *src, uint8_t *buf, uint32_t len)
+{
+    uint8_t nonce[32], frame[14 + 256];
+    size_t rl = 0;
+    if (memcmp(src, wsta.aa, 6) != 0)
+        return -1;
+    random_bytes(nonce, sizeof nonce);
+    int r = wpa_rx(&wsta, buf, len, nonce, frame + 14, &rl);
+    if (r < 0) {
+        kprintf("wifi: wlan0: an EAPOL-Key frame refused (a wrong passphrase?)\n");
+        if (wsta.state != WPA_DONE)
+            esp_wifi_deauthenticate_internal(REASON_4WAY_FAILED);
+        return -1;
+    }
+    if (!(r & WPA_SEND))
+        return 0;
+    memcpy(frame, wsta.aa, 6);          /* to the AP, from us, 802.1X */
+    memcpy(frame + 6, wsta.spa, 6);
+    frame[12] = 0x88;
+    frame[13] = 0x8e;
+    wpa_pending = r & (WPA_INSTALL_PTK | WPA_INSTALL_GTK | WPA_COMPLETE);
+    return esp_wifi_internal_tx(WIFI_IF_STA, frame, (uint16_t)(14 + rl)) == 0 ? 0 : -1;
+}
+
+/* our answer out (the keys go in only then, as ESP-IDF's supplicant does:
+   message 4 must leave unencrypted) */
+static void w_txdone(uint8_t *payload, size_t len, _Bool failed)
+{
+    (void)payload, (void)len;
+    int p = wpa_pending;
+    if (!p || failed)
+        return;
+    wpa_pending = 0;
+    uint8_t zero[8] = { 0 };
+    if (p & WPA_INSTALL_PTK)
+        esp_wifi_set_sta_key_internal(ALG_CCMP, wsta.aa, 0, 1, zero, 8, wsta.tk, 16,
+                                      KEY_FLAG_PAIRWISE | KEY_FLAG_RX | KEY_FLAG_TX);
+    if (p & WPA_INSTALL_GTK)
+        esp_wifi_set_sta_key_internal(ALG_CCMP, wsta.aa, wsta.gtk_idx, wsta.gtk_tx, wsta.gtk_rsc, 6, wsta.gtk,
+                                      wsta.gtk_len, KEY_FLAG_GROUP | KEY_FLAG_RX);
+    if (p & WPA_COMPLETE) {
+        esp_wifi_auth_done_internal();
+        kprintf("wifi: wlan0: WPA2 keys in place\n");
+    }
+}
+
+static _Bool w_in_4way(void) { return wsta.state == WPA_PTK_TAKEN; }
+
+/* cipher bits to the public numbering (wifi_cipher_type_t) */
+static int public_cipher(int c)
+{
+    switch (c) {
+    case WPA_CIPHER_NONE: return 0;
+    case WPA_CIPHER_WEP40: return 1;
+    case WPA_CIPHER_WEP104: return 2;
+    case WPA_CIPHER_TKIP: return 3;
+    case WPA_CIPHER_CCMP: return 4;
+    case WPA_CIPHER_CCMP | WPA_CIPHER_TKIP: return 5;
+    case WPA_CIPHER_AES_128_CMAC: return 6;
+    case WPA_CIPHER_SMS4: return 7;
+    case WPA_CIPHER_GCMP: return 8;
+    case WPA_CIPHER_GCMP_256: return 9;
+    case WPA_CIPHER_BIP_GMAC_128: return 10;
+    case WPA_CIPHER_BIP_GMAC_256: return 11;
+    }
+    return 12;                          /* WIFI_CIPHER_TYPE_UNKNOWN */
+}
+
+struct wifi_wpa_ie { int proto, pairwise_cipher, group_cipher, key_mgmt, capabilities; size_t num_pmkid;
+                     const uint8_t *pmkid; int mgmt_group_cipher; uint8_t rsnxe_capa; };
+
+static int w_parse_ie(const uint8_t *ie, size_t len, struct wifi_wpa_ie *d)
+{
+    struct wpa_ie_info i;
+    int r = wpa_parse_rsn(ie, len, &i);
+    memset(d, 0, sizeof *d);
+    d->proto = i.proto;
+    d->pairwise_cipher = public_cipher(i.pairwise);
+    d->group_cipher = public_cipher(i.group);
+    d->key_mgmt = i.key_mgmt;
+    d->capabilities = i.capabilities;
+    d->mgmt_group_cipher = public_cipher(i.mgmt_group);
+    return r;
+}
+
+/* a configuration string: "quoted" or hex, into a new buffer (the
+   libraries free it) */
+static char *w_parse_string(const char *v, size_t *len)
+{
+    size_t n = strlen(v);
+    char *o = kmalloc(n + 1);
+    if (!o)
+        return 0;
+    if (n >= 2 && v[0] == '"' && v[n - 1] == '"') {
+        memcpy(o, v + 1, n - 2);
+        *len = n - 2;
+    } else {
+        if (n % 2 || hexstr2bin(v, (uint8_t *)o, n / 2) < 0) {
+            kfree(o);
+            return 0;
+        }
+        *len = n / 2;
+    }
+    o[*len] = 0;
+    return o;
+}
+
+static int wpa_register(void)
+{
+    kprintf("wifi: wlan0: WPA2-PSK, the key from the passphrase\n");
+    if (wpa_psk(sta_psk, (const uint8_t *)sta_ssid, strlen(sta_ssid), sta_pmk) < 0) {
+        kprintf("wifi: wlan0: wifi.psk: 8..63 printable characters, or 64 hex digits\n");
+        return -1;
+    }
+    wpa_cb[F_STA_INIT] = (void *)w_true;
+    wpa_cb[F_STA_DEINIT] = (void *)w_true;
+    wpa_cb[F_STA_CONNECT] = (void *)w_connect;
+    wpa_cb[F_STA_CONNECTED] = (void *)w_connected;
+    wpa_cb[F_STA_DISCONNECTED] = (void *)w_disconnected;
+    wpa_cb[F_STA_RX_EAPOL] = (void *)w_rx_eapol;
+    wpa_cb[F_STA_IN_4WAY] = (void *)w_in_4way;
+    wpa_cb[F_CONFIG_PARSE_STRING] = (void *)w_parse_string;
+    wpa_cb[F_PARSE_WPA_IE] = (void *)w_parse_ie;
+    wpa_cb[F_MICHAEL_MIC_FAILURE] = (void *)w_zero;
+    wpa_cb[F_CONFIG_DONE] = (void *)w_nothing;
+    wpa_cb[F_CLEAR_PMKSA] = (void *)w_nothing;
+    wpa_cb[F_CONFIG_RELOAD] = (void *)w_nothing;
+    if (esp_wifi_register_eapol_txdonecb_internal(w_txdone) != 0 || esp_wifi_register_wpa_cb_internal(wpa_cb) != 0) {
+        kprintf("wifi: wlan0: the supplicant not registered\n");
+        return -1;
+    }
+    kprintf("wifi: wlan0: the supplicant registered\n");
     return 0;
 }
 
@@ -516,7 +731,8 @@ static void sta_main(void *arg)
     uint8_t *conf = kzalloc(CONF_SIZE);
     if (!conf)
         return;
-    memcpy(conf, sta_ssid, strlen(sta_ssid));      /* wifi_sta_config_t: ssid[32], password[64] (none), ... */
+    memcpy(conf, sta_ssid, strlen(sta_ssid));      /* wifi_sta_config_t: ssid[32], password[64], ... (the rest zero) */
+    memcpy(conf + 32, sta_psk, strlen(sta_psk));
     int r = esp_wifi_internal_reg_rxcb(WIFI_IF_STA, sta_rx);
     if (r || (r = esp_wifi_set_config(WIFI_IF_STA, conf)) != 0) {
         kprintf("wifi: wlan0: configured: error %#x\n", r);

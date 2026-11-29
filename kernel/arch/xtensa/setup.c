@@ -60,9 +60,10 @@ long arch_probe(int kind, uint64_t va)
 
 int arch_param(const char *w)
 {
-    if (memcmp(w, "wifi.ssid=", 10) == 0) {
-        if (wifi_param(w + 10) < 0)
-            kprintf("rainyday: cannot use '%s' (1..32 bytes; Wi-Fi in this kernel: WIFI_BLOBS=)\n", w);
+    if (memcmp(w, "wifi.ssid=", 10) == 0 || memcmp(w, "wifi.psk=", 9) == 0) {
+        if (wifi_param(w + 5) < 0)
+            kprintf("rainyday: cannot use '%s' (an SSID 1..32 bytes, a passphrase 8..64; Wi-Fi in this kernel: "
+                    "WIFI_BLOBS=)\n", w);
         return 1;
     }
     return 0;

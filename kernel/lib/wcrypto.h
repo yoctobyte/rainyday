@@ -33,6 +33,9 @@ void aes128_decrypt(const struct aes128 *a, const uint8_t in[16], uint8_t out[16
 /* in place; len a multiple of 16 (else -1) */
 int aes128_cbc_encrypt(const uint8_t key[16], const uint8_t iv[16], uint8_t *data, size_t len);
 int aes128_cbc_decrypt(const uint8_t key[16], const uint8_t iv[16], uint8_t *data, size_t len);
+/* RFC 3394 key unwrap: cipher (8 * (n + 1) bytes) into plain (8 * n);
+   -1 when its check value is wrong (plain then zeroed) */
+int aes128_unwrap(const uint8_t kek[16], size_t n, const uint8_t *cipher, uint8_t *plain);
 /* CMAC (OMAC1) */
 void aes128_cmac(const uint8_t key[16], const uint8_t *data, size_t len, uint8_t mac[16]);
 /* CCM with a 13-byte nonce (L = 2), an M-byte tag (4..16, even):

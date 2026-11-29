@@ -395,6 +395,37 @@ int aes128_cbc_decrypt(const uint8_t key[16], const uint8_t iv[16], uint8_t *dat
     return 0;
 }
 
+int aes128_unwrap(const uint8_t kek[16], size_t n, const uint8_t *cipher, uint8_t *plain)
+{
+    struct aes128 a;
+    uint8_t A[8], b[16];
+    if (n < 1)
+        return -1;
+    aes128_init(&a, kek);
+    memcpy(A, cipher, 8);
+    memmove(plain, cipher + 8, 8 * n);
+    for (int j = 5; j >= 0; j--)
+        for (size_t i = n; i >= 1; i--) {
+            uint64_t t = (uint64_t)n * (uint64_t)j + i;
+            memcpy(b, A, 8);
+            for (int k = 0; k < 8; k++)
+                b[7 - k] ^= (uint8_t)(t >> (8 * k));
+            memcpy(b + 8, plain + 8 * (i - 1), 8);
+            aes128_decrypt(&a, b, b);
+            memcpy(A, b, 8);
+            memcpy(plain + 8 * (i - 1), b + 8, 8);
+        }
+    wipe(&a, sizeof a);
+    uint8_t diff = 0;
+    for (int k = 0; k < 8; k++)
+        diff |= (uint8_t)(A[k] ^ 0xA6);
+    if (diff) {
+        wipe(plain, 8 * n);
+        return -1;
+    }
+    return 0;
+}
+
 /* ---- CMAC ---- */
 static void dbl(uint8_t b[16])          /* times x in GF(2^128), CMAC's order */
 {
