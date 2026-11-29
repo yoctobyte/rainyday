@@ -319,11 +319,52 @@ static void check_bars(void)
     }
 }
 
+/* an I/O BAR: ports no system device has (below 0x1000: the PICs, the
+   timer, the keyboard, CMOS, serial, PCI configuration at 0xCF8) and no
+   other function's I/O BAR (their bases; the gate's with sizes). Trusted
+   as reported, port 0xCF8 gave a driver every device's configuration
+   (the second audit's gate M5) */
+static int io_clash(uint64_t base, uint64_t size, const struct gate *self, int bar)
+{
+    if (base < 0x1000 || base + size > 0x10000 || base + size < base)
+        return 1;
+    struct pci_dev d;
+    for (int n = 0; pci_nth(n, &d) == 0; n++) {
+        int same = self && d.bus == self->pci.bus && d.dev == self->pci.dev && d.fn == self->pci.fn;
+        int nbars = (pci_read32(&d, 0x0C) >> 16 & 0x7F) == 1 ? 2 : 6;
+        for (int j = 0; j < nbars; j++) {
+            uint32_t raw = pci_bar(&d, j);
+            if (!(raw & 1)) {
+                if ((raw & 6) == 4)
+                    j++;
+                continue;
+            }
+            if (same && j == bar)
+                continue;
+            uint64_t b = raw & 0xFFFCu, sz = 1;
+            for (int k = 0; k < ngates; k++)
+                if (gates[k].pci.bus == d.bus && gates[k].pci.dev == d.dev && gates[k].pci.fn == d.fn &&
+                    gates[k].bar_size[j])
+                    sz = gates[k].bar_size[j];
+            if (b && overlaps(base, size, b, sz))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 /* each memory BAR placed where only it is, or not offered; mmap only where
    its pages hold nothing else (a BAR smaller than a page shares one) */
 static void bars_check(struct gate *g)
 {
     for (int i = 0; i < 6; i++) {
+        if (g->bar_size[i] && g->bar_io[i] && io_clash(g->bar_pa[i], g->bar_size[i], g, i)) {
+            kprintf("rainyday: vfio: %s: I/O BAR %d at %#lx (%lu ports) is not where a device may be: not offered\n",
+                    g->name, i, (unsigned long)g->bar_pa[i], (unsigned long)g->bar_size[i]);
+            g->bar_size[i] = 0;
+            g->bar_pa[i] = 0;
+            continue;
+        }
         if (!g->bar_size[i] || g->bar_io[i])
             continue;
         uint64_t pa = g->bar_pa[i], size = g->bar_size[i];
@@ -1067,6 +1108,10 @@ static int rom_bar(struct gate *g)
         return 0;
     if (size > ROM_MAX)
         size = ROM_MAX;
+    if (clash(addr, size, g, -1))
+        return 0;                       /* (where the device says: not RAM, not another's: a ROM
+                                           BAR over RAM had the kernel copy that RAM to the
+                                           driver, the second audit) */
     const uint8_t *m = ioremap(addr, size);
     int ok = 0;
     if (m) {
