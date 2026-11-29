@@ -910,6 +910,15 @@ struct tcb *tcp_accept(struct socket *s, int nonblock, int *err)
     return t;
 }
 
+/* an accepted connection no socket could be made for: reset and gone */
+void tcp_abandon(struct tcb *t)
+{
+    net_loop_defer(1);
+    send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
+    to_closed(t);
+    net_loop_defer(0);
+}
+
 void tcp_attach(struct tcb *t, struct socket *s)
 {
     t->sock = s;

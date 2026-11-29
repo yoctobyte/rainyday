@@ -134,6 +134,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock);
 int tcp_listen(struct socket *s, int backlog);
 struct tcb *tcp_accept(struct socket *s, int nonblock, int *err);
 void tcp_attach(struct tcb *t, struct socket *s);
+void tcp_abandon(struct tcb *t);       /* an accepted one no socket was made for */
 long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock);
 long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek);
 void tcp_close(struct socket *s);

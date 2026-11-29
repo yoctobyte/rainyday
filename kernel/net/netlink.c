@@ -333,7 +333,10 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
 }
 
 /* the attribute type in a request's attributes, or 0 */
-static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t type)
+/* the payload of the first attribute of that type, if it has need bytes at
+   least (a shorter one is not there: its readers read need bytes; a
+   zero-length one had them read past it, the second audit's low list) */
+static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t type, uint32_t need)
 {
     uint32_t off = (uint32_t)sizeof *h + ALIGN4(body);
     while (off + sizeof(struct rtattr) <= h->len) {
@@ -341,7 +344,7 @@ static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t t
         if (a->len < sizeof *a || off + a->len > h->len)
             break;
         if (a->type == type)
-            return a + 1;
+            return a->len >= sizeof *a + need ? a + 1 : 0;
         off += ALIGN4(a->len);
     }
     return 0;
@@ -352,7 +355,7 @@ static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t t
    lay, unterminated (the audit's low list). */
 static int ifname_attr(const struct nlmsghdr *h, uint32_t body, char out[16])
 {
-    const char *name = find_attr(h, body, IFLA_IFNAME);
+    const char *name = find_attr(h, body, IFLA_IFNAME, 0);
     if (!name)
         return 0;
     const struct rtattr *a = (const struct rtattr *)name - 1;
@@ -497,7 +500,7 @@ static int change(const struct nlmsghdr *h)
             if (err)
                 return err;
         }
-        const uint8_t *mac = find_attr(h, sizeof *i, IFLA_ADDRESS);
+        const uint8_t *mac = find_attr(h, sizeof *i, IFLA_ADDRESS, 6);
         if (mac) {
             const struct rtattr *a = (const struct rtattr *)mac - 1;
             if (a->len - sizeof *a != 6)
@@ -525,9 +528,9 @@ static int change(const struct nlmsghdr *h)
         const struct ifaddrmsg *a = (const void *)(h + 1);
         if (a->family != AF_INET)
             return -EAFNOSUPPORT;
-        const uint32_t *v = find_attr(h, sizeof *a, IFA_LOCAL);
+        const uint32_t *v = find_attr(h, sizeof *a, IFA_LOCAL, 4);
         if (!v)
-            v = find_attr(h, sizeof *a, IFA_ADDRESS);
+            v = find_attr(h, sizeof *a, IFA_ADDRESS, 4);
         if (a->index == LO_INDEX) {
             if (v && ntohl(*v) != IP4(127, 0, 0, 1))
                 return h->type == RTM_NEWADDR ? -EOPNOTSUPP : -EADDRNOTAVAIL;
@@ -562,8 +565,8 @@ static int change(const struct nlmsghdr *h)
             return -EAFNOSUPPORT;
         if (r->dst_len != 0)
             return 0;                   /* the subnet's route is the address's */
-        const uint32_t *gw = find_attr(h, sizeof *r, RTA_GATEWAY);
-        const uint32_t *oif = find_attr(h, sizeof *r, RTA_OIF);
+        const uint32_t *gw = find_attr(h, sizeof *r, RTA_GATEWAY, 4);
+        const uint32_t *oif = find_attr(h, sizeof *r, RTA_OIF, 4);
         if (h->type == RTM_DELROUTE) {
             if (!net_in_first())
                 return -ESRCH;          /* (no default route here) */
@@ -625,8 +628,8 @@ static void genl_request(struct out *o, const struct nlmsghdr *h)
         done(o);
         return;
     }
-    const uint16_t *id = find_attr(h, 4, CTRL_ATTR_FAMILY_ID);
-    const char *name = find_attr(h, 4, CTRL_ATTR_FAMILY_NAME);
+    const uint16_t *id = find_attr(h, 4, CTRL_ATTR_FAMILY_ID, 2);
+    const char *name = find_attr(h, 4, CTRL_ATTR_FAMILY_NAME, 0);
     int ours = 0;
     if (name) {
         const struct rtattr *a = (const struct rtattr *)name - 1;

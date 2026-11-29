@@ -646,8 +646,10 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
     if (!t)
         return -err;
     struct socket *ns = sock_new(SOCK_STREAM, IPPROTO_TCP);
-    if (!ns)
+    if (!ns) {
+        tcp_abandon(t);                 /* (it had stayed, no socket's and no listener's) */
         return -ENOMEM;
+    }
     tcp_attach(t, ns);
     long nfd = install_socket(ns, flags);
     if (nfd >= 0)
