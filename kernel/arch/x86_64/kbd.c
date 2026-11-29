@@ -122,6 +122,10 @@ static void console_key(struct input_dev *d, int code, int value)
         send("/");
         return;
     }
+    if (code == 103 && alt && !ctrl) {  /* Alt+Up: KeyboardSignal (KDSIGACCEPT) */
+        tty_kbrequest();
+        return;
+    }
     if (code >= 102 && code <= 111) {   /* KEY_HOME .. KEY_DELETE */
         send(nav[grey_nav[code - 102]]);
         return;

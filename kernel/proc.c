@@ -1396,6 +1396,9 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     int nr = ns_clone_check(flags);
     if (nr < 0)
         return nr;
+    int cgr = cgroup_can_fork(p);       /* (a pids.max on the way: EAGAIN) */
+    if (cgr < 0)
+        return cgr;
     /* the result words checked before the child is made (it cannot be
        unmade); still written through put_user */
     if ((flags & CLONE_PIDFD) && ((flags & CLONE_THREAD) || !uvm_range_ok(p, pidfd, 4)))

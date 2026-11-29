@@ -68,6 +68,7 @@ void tty_cons_putc(int n, char c);              /* raw output on console n */
 void tty_keyboard_input(char c);
 void tty_serial_input(int k, char c);
 void tty_screen_reply(int n, char c);           /* the screen's answer to a query (ESC [6n) */
+void tty_kbrequest(void);                       /* Alt+Up: KDSIGACCEPT's process signalled */
 int tty_kbmode(void);                           /* the keyboard's console's KDSKBMODE */
 int console_param(const char *s);               /* rainyday.console= */
 

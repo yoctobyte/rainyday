@@ -4,6 +4,7 @@
 #include <stddef.h>
 struct proc;
 struct inode;
+int cgroup_can_fork(struct proc *parent);       /* -EAGAIN: a pids.max on the way */
 void cgroup_fork(struct proc *child, struct proc *parent);
 void cgroup_exit(struct proc *p);
 int cgroup_clone_into(struct inode *dir);       /* clone3's CLONE_INTO_CGROUP, before the fork */

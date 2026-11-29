@@ -1,7 +1,9 @@
 /* inputtest: Linux's input interfaces. A uinput device is made (keys A
    and B, relative X), shows up as /dev/input/eventN with its name, id and
    capabilities, and what is written to it is read from eventN in order;
-   EVIOCGKEY shows a key held; the console keyboard's modes (KDSKBMODE); a grab takes the events from other readers;
+   EVIOCGKEY shows a key held; the console keyboard's modes (KDSKBMODE);
+   KDSIGACCEPT (SIGKILL refused) and Alt+Up from a uinput keyboard sending
+   its signal (when the console has a screen); a grab takes the events from other readers;
    destroying it ends its readers (ENODEV) and its node.
    "inputtest ps2": also the PS/2 keyboard and mouse, by name, and then
    (after "inputtest: ready") an A typed and the mouse moved and clicked by
@@ -14,6 +16,8 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/kd.h>
+#include <linux/keyboard.h>
+#include <signal.h>
 #include <linux/uinput.h>
 #include <poll.h>
 #include <stdio.h>
@@ -270,6 +274,65 @@ static void kbmode_part(void)
     close(t);
 }
 
+/* KDSIGACCEPT: the keyboard's request for a console (Alt+Up) signals the
+   process that asked, as systemd's kbrequest.target wants */
+static volatile sig_atomic_t kbreq;
+static void on_kbreq(int sig) { (void)sig; kbreq = 1; }
+
+static void key(int u, int code, int value)
+{
+    struct input_event e[2] = { { .type = EV_KEY, .code = (unsigned short)code, .value = value },
+                                { .type = EV_SYN, .code = SYN_REPORT } };
+    if (write(u, e, sizeof e) != (ssize_t)sizeof e)
+        fails++;
+}
+
+static void kbrequest_part(void)
+{
+    int t = open("/dev/console", O_RDWR | O_NOCTTY);
+    if (t < 0)
+        return;
+    int mode;
+    if (ioctl(t, KDGKBMODE, &mode) < 0) {
+        close(t);
+        return;                         /* (no keyboard: kbmode_part said so) */
+    }
+    signal(SIGUSR2, on_kbreq);
+    CHECK(ioctl(t, KDSIGACCEPT, SIGKILL) < 0 && errno == EINVAL, "KDSIGACCEPT SIGKILL refused");
+    CHECK(ioctl(t, KDSIGACCEPT, 0) < 0 && errno == EINVAL, "KDSIGACCEPT 0 refused");
+    CHECK(ioctl(t, KDSIGACCEPT, SIGUSR2) == 0, "KDSIGACCEPT %s", strerror(errno));
+    struct kbentry ke = { .kb_table = 8, .kb_index = KEY_UP };
+    CHECK(ioctl(t, KDGKBENT, &ke) == 0 && ke.kb_value == K(KT_SPEC, 11), "Alt+Up in the keymap: %#x", ke.kb_value);
+    int u = open("/dev/uinput", O_RDWR);
+    if (u < 0) {
+        close(t);
+        return;
+    }
+    ioctl(u, UI_SET_EVBIT, EV_KEY);
+    ioctl(u, UI_SET_KEYBIT, KEY_LEFTALT);
+    ioctl(u, UI_SET_KEYBIT, KEY_UP);
+    struct uinput_setup s = { .id = { BUS_VIRTUAL, 0x1234, 0x5679, 1 } };
+    strcpy(s.name, "rainyday kbrequest");
+    if (ioctl(u, UI_DEV_SETUP, &s) == 0 && ioctl(u, UI_DEV_CREATE) == 0) {
+        usleep(50000);
+        key(u, KEY_LEFTALT, 1);
+        key(u, KEY_UP, 1);
+        key(u, KEY_UP, 0);
+        key(u, KEY_LEFTALT, 0);
+        for (int i = 0; i < 50 && !kbreq; i++)
+            usleep(20000);
+        if (kbreq)
+            printf("inputtest: Alt+Up signalled the process that asked\n");
+        else if (access("/dev/fb0", F_OK) == 0)
+            CHECK(0, "no signal for Alt+Up, though the console has a screen");
+        else
+            printf("inputtest: no Alt+Up signal (the console has no screen: keys go nowhere)\n");
+        ioctl(u, UI_DEV_DESTROY);
+    }
+    close(u);
+    close(t);
+}
+
 /* ACPI's power button: QEMU's system_powerdown presses it (the host does,
    once this says it is ready) */
 static void power_part(void)
@@ -318,6 +381,7 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
     kbmode_part();
+    kbrequest_part();
     uinput_part();
     if (argc > 1 && !strcmp(argv[1], "ps2"))
         devices_part("AT Translated Set 2 keyboard", "PS/2 Generic Mouse");

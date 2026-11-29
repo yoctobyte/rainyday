@@ -7,6 +7,9 @@
      read-only memory is not data
    - RLIMIT_FSIZE: a write is cut at the limit, then EFBIG and SIGXFSZ;
      truncate and fallocate past it EFBIG; shrinking is fine
+   - fs.nr_open: RLIMIT_NOFILE's ceiling (past it EPERM), not above the
+     descriptor table's size (EINVAL); fs.file-max kept as written
+   - /proc/self/status's SigIgn and SigCgt: an ignored and a caught signal
    Prints "rlimittest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -142,6 +145,72 @@ static void fsize(void)
     _exit(0);
 }
 
+static long sysctl_get(const char *path)
+{
+    char b[32] = { 0 };
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    return n > 0 ? strtol(b, 0, 10) : -1;
+}
+
+static int sysctl_put(const char *path, const char *v)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    int r = write(fd, v, strlen(v)) == (ssize_t)strlen(v) ? 0 : -1;
+    int e = errno;
+    close(fd);
+    errno = e;
+    return r;
+}
+
+static void nr_open(void)
+{
+    long was = sysctl_get("/proc/sys/fs/nr_open");
+    if (was < 1024)
+        FAIL("fs.nr_open: %ld", was);
+    if (sysctl_put("/proc/sys/fs/nr_open", "1073741816") == 0 || errno != EINVAL)
+        FAIL("fs.nr_open past the table taken (errno %d)", errno);
+    if (sysctl_put("/proc/sys/fs/nr_open", "512") < 0)
+        FAIL("fs.nr_open 512 (errno %d)", errno);
+    struct rlimit rl = { 1024, 1024 };
+    if (setrlimit(RLIMIT_NOFILE, &rl) == 0 || errno != EPERM)
+        FAIL("RLIMIT_NOFILE past fs.nr_open (errno %d)", errno);
+    rl.rlim_cur = rl.rlim_max = 512;
+    if (setrlimit(RLIMIT_NOFILE, &rl) < 0)
+        FAIL("RLIMIT_NOFILE at fs.nr_open (errno %d)", errno);
+    char t[24];
+    snprintf(t, sizeof t, "%ld\n", was);
+    if (sysctl_put("/proc/sys/fs/nr_open", t) < 0)
+        FAIL("fs.nr_open back (errno %d)", errno);
+    if (sysctl_put("/proc/sys/fs/file-max", "9223372036854775807") < 0 ||
+        sysctl_get("/proc/sys/fs/file-max") != 9223372036854775807L)
+        FAIL("fs.file-max (errno %d)", errno);
+    _exit(0);
+}
+
+static void sig_status(void)
+{
+    signal(SIGUSR1, SIG_IGN);
+    signal(SIGHUP, (void (*)(int))nr_open);     /* (any function: caught) */
+    char b[4096] = { 0 };
+    int fd = open("/proc/self/status", O_RDONLY);
+    ssize_t n = fd < 0 ? -1 : read(fd, b, sizeof b - 1);
+    if (n <= 0)
+        FAIL("status (errno %d)", errno);
+    const char *ig = strstr(b, "SigIgn:\t"), *cg = strstr(b, "SigCgt:\t");
+    if (!ig || !cg || !strstr(b, "ShdPnd:\t"))
+        FAIL("status: no SigIgn, SigCgt or ShdPnd");
+    unsigned long long i = strtoull(ig + 8, 0, 16), c = strtoull(cg + 8, 0, 16);
+    if (!(i & (1ull << (SIGUSR1 - 1))) || !(c & (1ull << (SIGHUP - 1))) || (c & (1ull << (SIGUSR1 - 1))))
+        FAIL("status: SigIgn %llx SigCgt %llx", i, c);
+    _exit(0);
+}
+
 static void run(const char *what, void (*f)(void))
 {
     pid_t c = fork();
@@ -164,6 +233,8 @@ int main(void)
     run("as", as);
     run("data", data);
     run("fsize", fsize);
+    run("nr_open", nr_open);
+    run("status signals", sig_status);
     if (!bad)
         printf("rlimittest: ok\n");
     return bad != 0;

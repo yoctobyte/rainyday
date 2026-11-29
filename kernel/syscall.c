@@ -1879,8 +1879,8 @@ static long sys_prlimit(int pid, int resource, unsigned long new, unsigned long 
             return -EINVAL;
         if (want.max > p->rlim[resource].max && !capable(CAP_SYS_RESOURCE))
             return -EPERM;
-        if (resource == 7 && want.max > NFILE)
-            return -EPERM;              /* the descriptor table's size */
+        if (resource == 7 && want.max > (uint64_t)sysctl_nr_open)
+            return -EPERM;              /* fs.nr_open: the descriptor table's size, or less */
     }
     /* the old limit is copied out after the new is set, but a bad buffer
        is refused first: no limit changes with EFAULT */

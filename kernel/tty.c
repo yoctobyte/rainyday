@@ -62,6 +62,7 @@
 #define KDSKBMODE  0x4B45
 #define KDGKBENT   0x4B46
 #define KDGKBSENT  0x4B48
+#define KDSIGACCEPT 0x4B4E
 
 /* ---- the console's keymap, as Linux's KDGKBENT tells it (ticket 0049) ----
    A US layout in Linux's encoding (<linux/keyboard.h>: K(type, value);
@@ -149,6 +150,8 @@ static uint16_t keymap_entry(int table, int code)
             return KV(alt ? KT_META : KT_LATIN, '\t');
         if (table == 12 && code >= 59 && code <= 68)
             return KV(KT_CONS, code - 59);      /* Ctrl+Alt+Fn: that console */
+        if (table == 8 && code == 103)
+            return KV(KT_SPEC, 11);             /* Alt+Up: K_SPAWNCONSOLE (KDSIGACCEPT's) */
         return km_key(code);
     }
     if (table == 2)
@@ -877,6 +880,19 @@ static int vt_perm(struct tty *t)
     return current->ctty == t || capable(CAP_SYS_TTY_CONFIG);
 }
 
+/* KDSIGACCEPT: the process told when the keyboard asks for a console
+   (Alt+Up: the keymap's KeyboardSignal, as Linux's default; systemd's
+   kbrequest.target starts one), with the signal it chose */
+static int kbreq_pid, kbreq_sig;
+static uint64_t kbreq_start;            /* (its start: a reused pid is not it) */
+
+void tty_kbrequest(void)
+{
+    struct proc *p = kbreq_pid ? proc_find(kbreq_pid) : 0;
+    if (p && p->start_tick == kbreq_start)
+        signal_send_process(p, kbreq_sig);
+}
+
 
 long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
 {
@@ -925,6 +941,17 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
             return -EINVAL;
         t->graphics = (int)arg;
         screen_set_graphics(t->cons, (int)arg);
+        return 0;
+    case KDSIGACCEPT:
+        if (!t->cons || master)
+            return -ENOTTY;
+        if (!vt_perm(t) || !capable(CAP_KILL))
+            return -EPERM;
+        if (arg < 1 || arg > NSIG || arg == SIGKILL)
+            return -EINVAL;
+        kbreq_pid = proc_leader(p)->pid;
+        kbreq_start = proc_leader(p)->start_tick;
+        kbreq_sig = (int)arg;
         return 0;
     case KDGETMODE:
         if (!t->cons || master)

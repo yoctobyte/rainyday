@@ -4,7 +4,11 @@
    (chown, systemd's delegation) moves its own processes inside it, and
    cannot pull another user's process in (and then cgroup.kill it), nor
    start a child in a cgroup that is not its (clone3 CLONE_INTO_CGROUP).
-   As root. Prints "cgrouptest: ok". */
+   The pids controller: listed at the root, its files in the children
+   once "+pids" is in the parent's subtree_control (gone with "-pids"); a
+   fork past pids.max fails with EAGAIN, counted in pids.events;
+   pids.current and pids.peak; "+pids" in a cgroup holding processes and
+   an unknown controller refused. As root. Prints "cgrouptest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -56,6 +60,100 @@ static int listed(const char *file, int pid)
     if (f)
         fclose(f);
     return found;
+}
+
+static int put_text(const char *file, const char *t)
+{
+    int fd = open(file, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    int r = write(fd, t, strlen(t)) == (ssize_t)strlen(t) ? 0 : -1;
+    int e = errno;
+    close(fd);
+    errno = e;
+    return r;
+}
+
+static int read_text(const char *file, char *b, size_t n)
+{
+    int fd = open(file, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t k = read(fd, b, n - 1);
+    close(fd);
+    b[k > 0 ? k : 0] = 0;
+    return k < 0 ? -1 : 0;
+}
+
+/* the pids controller */
+static void pids(void)
+{
+    char b[64];
+    check("pids listed at the root", read_text(CG "/cgroup.controllers", b, sizeof b) == 0 && strcmp(b, "pids\n") == 0);
+    check("mkdir p", mkdir(CG "/p", 0755) == 0);
+    check("no pids.max before +pids", access(CG "/p/pids.max", F_OK) < 0 && errno == ENOENT);
+    check("p lists nothing", read_text(CG "/p/cgroup.controllers", b, sizeof b) == 0 && strcmp(b, "\n") == 0);
+    check("an unknown controller", put_text(CG "/cgroup.subtree_control", "+cpu") < 0 && errno == ENOENT);
+    check("+pids at the root", put_text(CG "/cgroup.subtree_control", "+pids") == 0);
+    check("root's subtree_control", read_text(CG "/cgroup.subtree_control", b, sizeof b) == 0 && strcmp(b, "pids\n") == 0);
+    check("p's pids.max", read_text(CG "/p/pids.max", b, sizeof b) == 0 && strcmp(b, "max\n") == 0);
+    check("p lists pids", read_text(CG "/p/cgroup.controllers", b, sizeof b) == 0 && strcmp(b, "pids\n") == 0);
+    check("set pids.max", put_text(CG "/p/pids.max", "3") == 0 && read_text(CG "/p/pids.max", b, sizeof b) == 0 &&
+          strcmp(b, "3\n") == 0);
+    int go[2], res[2];
+    if (pipe(go) < 0 || pipe(res) < 0)
+        return;
+    pid_t c = fork();
+    if (c == 0) {                       /* in p: itself and two children fit, a third does not */
+        char ch;
+        if (read(go[0], &ch, 1) != 1)
+            _exit(9);
+        pid_t k[3];
+        int made = 0, e = 0;
+        for (int i = 0; i < 3; i++) {
+            k[i] = fork();
+            if (k[i] == 0) {
+                pause();
+                _exit(0);
+            }
+            if (k[i] > 0)
+                made++;
+            else
+                e = errno;
+        }
+        char t[64];
+        int n = snprintf(t, sizeof t, "%d %d", made, e);
+        if (write(res[1], t, (size_t)n) != n)
+            _exit(8);
+        if (read(go[0], &ch, 1) != 1)   /* (until the parent has read the counts) */
+            _exit(9);
+        for (int i = 0; i < 3; i++)
+            if (k[i] > 0) {
+                kill(k[i], SIGKILL);
+                waitpid(k[i], 0, 0);
+            }
+        _exit(0);
+    }
+    check("into p", put_pid(CG "/p/cgroup.procs", c) == 0);
+    if (write(go[1], "g", 1) != 1)
+        bad = 1;
+    char t[64] = { 0 };
+    ssize_t n = read(res[0], t, sizeof t - 1);
+    int made = -1, e = 0;
+    if (n > 0)
+        sscanf(t, "%d %d", &made, &e);
+    check("two forks fit, the third EAGAIN", made == 2 && e == EAGAIN);
+    check("pids.current 3", read_text(CG "/p/pids.current", b, sizeof b) == 0 && strcmp(b, "3\n") == 0);
+    check("pids.events max 1", read_text(CG "/p/pids.events", b, sizeof b) == 0 && strcmp(b, "max 1\n") == 0);
+    check("+pids in p with processes", put_text(CG "/p/cgroup.subtree_control", "+pids") < 0 && errno == EBUSY);
+    if (write(go[1], "g", 1) != 1)
+        bad = 1;
+    waitpid(c, 0, 0);
+    check("pids.current 0", read_text(CG "/p/pids.current", b, sizeof b) == 0 && strcmp(b, "0\n") == 0);
+    check("pids.peak 3", read_text(CG "/p/pids.peak", b, sizeof b) == 0 && strcmp(b, "3\n") == 0);
+    check("-pids at the root", put_text(CG "/cgroup.subtree_control", "-pids") == 0);
+    check("pids.max gone", access(CG "/p/pids.max", F_OK) < 0 && errno == ENOENT);
+    check("rmdir p", rmdir(CG "/p") == 0);
 }
 
 struct clone_args_ {
@@ -132,6 +230,7 @@ int main(void)
     check("the root process stayed", !listed(CG "/a/x/cgroup.procs", victim) && !listed(CG "/a/y/cgroup.procs", victim));
     kill(victim, SIGKILL);
     waitpid(victim, 0, 0);
+    pids();
     rmdir(CG "/a/x");
     rmdir(CG "/a/y");
     rmdir(CG "/a");

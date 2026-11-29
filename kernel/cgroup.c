@@ -10,8 +10,15 @@
    fork, all its threads together); writing a pid to cgroup.procs moves it;
    clone3's CLONE_INTO_CGROUP starts a child in another.
 
-   No controllers: cgroup.controllers is empty, so nothing is limited or
-   accounted per cgroup (cpu, memory, io, pids are not here); threaded
+   One controller, pids (systemd's TasksMax=): listed in cgroup.controllers
+   at the root and wherever the parent has it in cgroup.subtree_control;
+   its children then have pids.max, pids.current (the threads in the
+   subtree: the count kept anyway), pids.peak and pids.events, and a fork
+   that would take a cgroup past its pids.max fails with EAGAIN (counted
+   in that cgroup's pids.events, told by inotify). Linux's rules for
+   turning it on: not in a non-root cgroup that holds processes, not off
+   while a child has it on, and no process moves into a cgroup that has
+   it on (EBUSY). The others (cpu, memory, io) are not here; threaded
    cgroups and the freezer are not either (their files absent, which is
    how Linux says a kernel lacks them). Delegation works as Linux's: the
    files are ordinary files, chown gives a subtree to its user. */
@@ -36,6 +43,12 @@ struct cgroup {
     int children;                       /* child cgroups */
     int refs;                           /* the directory and each control file */
     int dead;                           /* removed: its files say nothing more */
+    int pids_on;                        /* pids in its cgroup.subtree_control */
+    int pids_files;                     /* its own pids.* files there (the parent's pids_on) */
+    int pids_max;                       /* -1: max */
+    int pids_peak;
+    int pids_hit;                       /* forks refused at its limit (pids.events) */
+    struct inode *pids_events;
 };
 
 static struct cgroup root_cg;
@@ -59,6 +72,8 @@ static void count(struct cgroup *cg, int n)
     for (struct cgroup *c = cg; c; c = c->parent) {
         int was = c->subtree != 0;
         c->subtree += n;
+        if (c->subtree > c->pids_peak)
+            c->pids_peak = c->subtree;
         if (c->subtree < 0)
             panic("cgroup: count below zero");
         if ((c->subtree != 0) != was && c->events)
@@ -93,6 +108,21 @@ void cgroup_fork(struct proc *child, struct proc *parent)
     child->clone_cg = 0;
     child->cg_in = 0;
     attach(child, cg);
+}
+
+/* before a fork: room for one more thread in every cgroup it will be in
+   (each one's pids.max), else -EAGAIN, told where the limit is */
+int cgroup_can_fork(struct proc *parent)
+{
+    struct cgroup *cg = parent->clone_cg ? parent->clone_cg : cg_of(parent);
+    for (struct cgroup *c = cg; c; c = c->parent)
+        if (c->pids_files && c->pids_max >= 0 && c->subtree + 1 > c->pids_max) {
+            c->pids_hit++;
+            if (c->pids_events)
+                fsn_inode(c->pids_events, FSN_MODIFY);
+            return -EAGAIN;
+        }
+    return 0;
 }
 
 void cgroup_exit(struct proc *p)
@@ -155,8 +185,8 @@ int cgroup_clone_into(struct inode *dir)
     struct cgroup *cg = dir ? dir->cg : 0;
     if (!cg || cg->dead)
         return -EBADF;
-    if (cg->children)
-        return -EBUSY;                  /* (no processes where child cgroups are, as Linux) */
+    if (cg->children || (cg->pids_on && cg != &root_cg))
+        return -EBUSY;                  /* (no processes where child cgroups or controllers are, as Linux) */
     int r = may_move(cg_of(current), cg);
     if (r)
         return r;
@@ -235,7 +265,49 @@ static int number(const char *w, int *out)
 }
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
-       F_DESC, F_STAT };
+       F_DESC, F_STAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS };
+
+static int pids_files(struct cgroup *cg, int on);
+
+static int pids_available(struct cgroup *cg)
+{
+    return cg == &root_cg || (cg->parent && cg->parent->pids_on);
+}
+
+/* "+pids", "-pids" (several words, as Linux takes them) */
+static int subtree_control(struct cgroup *cg, const char *w)
+{
+    int want = cg->pids_on;
+    while (*w) {
+        while (*w == ' ')
+            w++;
+        if (!*w)
+            break;
+        const char *e = w;
+        while (*e && *e != ' ')
+            e++;
+        if ((*w != '+' && *w != '-') || e - w != 5 || memcmp(w + 1, "pids", 4) != 0)
+            return -ENOENT;             /* (a controller this kernel has not got) */
+        want = *w == '+';
+        w = e;
+    }
+    if (want == cg->pids_on)
+        return 0;
+    if (want) {
+        if (!pids_available(cg))
+            return -ENOENT;
+        if (cg != &root_cg && cg->tasks)
+            return -EBUSY;              /* (no internal processes) */
+    } else
+        for (struct dentry *d = cg->dir->children; d; d = d->next)
+            if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg && d->inode->cg->pids_on)
+                return -EBUSY;          /* (a child still has it) */
+    for (struct dentry *d = cg->dir->children; d; d = d->next)
+        if ((d->inode->mode & S_IFMT) == S_IFDIR && d->inode->cg && pids_files(d->inode->cg, want) < 0)
+            return -ENOMEM;
+    cg->pids_on = want;
+    return 0;
+}
 
 /* the processes (or threads) in this cgroup itself, one per line */
 static long list(struct cgroup *cg, int threads, char *s, size_t size)
@@ -276,8 +348,8 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
         case F_PROCS:
             if ((r = number(w, &v)) < 0)
                 return r;
-            if (cg->children && cg != &root_cg)
-                return -EBUSY;          /* only leaves hold processes */
+            if ((cg->children || cg->pids_on) && cg != &root_cg)
+                return -EBUSY;          /* only leaves hold processes (no controllers on in them) */
             struct proc *p = v ? proc_find_user(v) : current;   /* (as the writer's pid namespace numbers it) */
             if (!p || !live(p))
                 return -ESRCH;
@@ -285,8 +357,16 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                 return r;
             r = move(p->tgid, cg);
             return r < 0 ? r : (long)n;
-        case F_SUBTREE:                 /* "+cpu -io": none of them here */
-            return *w ? -ENOENT : (long)n;
+        case F_SUBTREE:                 /* "+pids -pids": the one here */
+            r = subtree_control(cg, w);
+            return r < 0 ? r : (long)n;
+        case F_PIDS_MAX:
+            if (strcmp(w, "max") == 0)
+                v = -1;
+            else if ((r = number(w, &v)) < 0)
+                return r;
+            cg->pids_max = v;
+            return (long)n;
         case F_KILL:
             if (strcmp(w, "1") != 0)
                 return -ERANGE;
@@ -305,8 +385,13 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     switch (ip->arg) {
     case F_PROCS:       len = list(cg, 0, s, sizeof s); break;
     case F_THREADS:     len = list(cg, 1, s, sizeof s); break;
-    case F_CONTROLLERS:
-    case F_SUBTREE:     len = ksnprintf(s, sizeof s, "\n"); break;
+    case F_CONTROLLERS: len = ksnprintf(s, sizeof s, pids_available(cg) ? "pids\n" : "\n"); break;
+    case F_SUBTREE:     len = ksnprintf(s, sizeof s, cg->pids_on ? "pids\n" : "\n"); break;
+    case F_PIDS_MAX:    len = cg->pids_max < 0 ? ksnprintf(s, sizeof s, "max\n") :
+                              ksnprintf(s, sizeof s, "%d\n", cg->pids_max); break;
+    case F_PIDS_CURRENT: len = ksnprintf(s, sizeof s, "%d\n", cg->subtree); break;
+    case F_PIDS_PEAK:   len = ksnprintf(s, sizeof s, "%d\n", cg->pids_peak); break;
+    case F_PIDS_EVENTS: len = ksnprintf(s, sizeof s, "max %d\n", cg->pids_hit); break;
     case F_EVENTS:      len = ksnprintf(s, sizeof s, "populated %d\nfrozen 0\n", cg->subtree != 0); break;
     case F_TYPE:        len = ksnprintf(s, sizeof s, "domain\n"); break;
     case F_DEPTH:
@@ -326,6 +411,8 @@ static void file_gone(struct inode *ip)
         cg->procs = 0;
     if (cg && cg->events == ip)
         cg->events = 0;
+    if (cg && cg->pids_events == ip)
+        cg->pids_events = 0;
     if (cg)
         put(cg);
 }
@@ -343,26 +430,68 @@ static const struct { const char *name; int what; int mode; int root; } files[] 
     { "cgroup.kill", F_KILL, 0200, 0 },
 };
 
+static const struct { const char *name; int what; int mode; } pfiles[] = {
+    { "pids.max", F_PIDS_MAX, 0644 },
+    { "pids.current", F_PIDS_CURRENT, 0444 },
+    { "pids.peak", F_PIDS_PEAK, 0444 },
+    { "pids.events", F_PIDS_EVENTS, 0444 },
+};
+
+static struct inode *add_file(struct cgroup *cg, const char *name, int what, int mode)
+{
+    struct inode *ip = fs_kernel_file(cg->dir, name, S_IFREG | (uint32_t)mode);
+    if (!ip)
+        return 0;
+    ip->uid = cg->dir->uid;
+    ip->gid = cg->dir->gid;
+    ip->rw = rw;
+    ip->arg = what;
+    ip->priv = cg;
+    ip->gone = file_gone;
+    cg->refs++;
+    return ip;
+}
+
 static int add_files(struct cgroup *cg, int is_root)
 {
     for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
         if (is_root && !files[i].root)
             continue;
-        struct inode *ip = fs_kernel_file(cg->dir, files[i].name, S_IFREG | (uint32_t)files[i].mode);
+        struct inode *ip = add_file(cg, files[i].name, files[i].what, files[i].mode);
         if (!ip)
             return -ENOMEM;
-        ip->uid = cg->dir->uid;
-        ip->gid = cg->dir->gid;
-        ip->rw = rw;
-        ip->arg = files[i].what;
-        ip->priv = cg;
-        ip->gone = file_gone;
-        cg->refs++;
         if (files[i].what == F_EVENTS)
             cg->events = ip;
         if (files[i].what == F_PROCS)
             cg->procs = ip;
     }
+    return 0;
+}
+
+/* the pids controller's files in cg, made (on) or taken away; a limit
+   set before goes with them (as Linux's: the controller's state is new
+   each time it is turned on) */
+static int pids_files(struct cgroup *cg, int on)
+{
+    if (on == cg->pids_files)
+        return 0;
+    if (on) {
+        cg->pids_max = -1;
+        for (unsigned i = 0; i < sizeof pfiles / sizeof pfiles[0]; i++) {
+            struct inode *ip = add_file(cg, pfiles[i].name, pfiles[i].what, pfiles[i].mode);
+            if (!ip)
+                return -ENOMEM;
+            if (pfiles[i].what == F_PIDS_EVENTS)
+                cg->pids_events = ip;
+        }
+    } else {
+        cred_kernel(1);
+        for (unsigned i = 0; i < sizeof pfiles / sizeof pfiles[0]; i++)
+            fs_unlink(fs_ipath(cg->dir), pfiles[i].name);
+        cred_kernel(0);
+        cg->pids_events = 0;
+    }
+    cg->pids_files = on;
     return 0;
 }
 
@@ -375,6 +504,7 @@ static void drop_files(struct cgroup *cg)
         fs_unlink(fs_ipath(cg->dir), files[i].name);
     cred_kernel(0);
     cg->events = 0;
+    pids_files(cg, 0);
 }
 
 /* mkdir in the hierarchy: dir is its parent cgroup's directory, ip the new
@@ -390,7 +520,8 @@ int cgroup_mkdir(struct inode *dir, struct inode *ip)
     cg->parent = parent;
     cg->dir = ip;
     cg->refs = 1;
-    if (add_files(cg, 0) < 0) {
+    cg->pids_max = -1;
+    if (add_files(cg, 0) < 0 || (parent->pids_on && pids_files(cg, 1) < 0)) {
         cg->dead = 1;
         drop_files(cg);
         put(cg);

@@ -391,7 +391,16 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
            p->cap_inh, p->cap_perm, p->cap_eff, p->cap_bset, p->cap_amb);
     APPEND("NoNewPrivs:\t%d\nSeccomp:\t%d\nSeccomp_filters:\t%d\n", p->no_new_privs,
            p->seccomp_mode, seccomp_count(p));
-    APPEND("SigPnd:\t%016llx\nSigBlk:\t%016llx\n", p->sig_pending, p->sig_blocked);
+    uint64_t ign = 0, cgt = 0;          /* (systemd reads SigCgt: does the service handle its reload signal) */
+    for (int sig = 1; p->sighand && sig <= NSIG; sig++) {
+        uint64_t h = p->sighand->act[sig].handler;
+        if (h == SIG_IGN)
+            ign |= 1ull << (sig - 1);
+        else if (h != SIG_DFL)
+            cgt |= 1ull << (sig - 1);
+    }
+    APPEND("SigPnd:\t%016llx\nShdPnd:\t%016llx\nSigBlk:\t%016llx\nSigIgn:\t%016llx\nSigCgt:\t%016llx\n",
+           p->sig_pending, 0ull, p->sig_blocked, ign, cgt);
     return len;
 }
 
@@ -1136,6 +1145,47 @@ static long sysctl_probe(struct inode *ip, uint64_t off, void *buf, uint64_t n, 
 
 /* /proc/sys/fs/protected_hardlinks (arg 0), protected_symlinks (1): 0 or
    1; protected_fifos (2), protected_regular (3): 0 to 2 */
+/* /proc/sys/fs/nr_open (arg 0): RLIMIT_NOFILE's ceiling, at most the
+   descriptor table's NFILE (more: EINVAL, as Linux's beyond its own
+   bound; systemd's bump steps down on EINVAL). file-max (1): kept and
+   shown, no limit of its own here (there is no system-wide file table). */
+int sysctl_nr_open = NFILE;
+static uint64_t sysctl_file_max = 9223372036854775807ull;
+
+static long sysctl_fsnum(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    char t[24];
+    if (write) {
+        const char *s = buf;
+        uint64_t v = 0, k = 0;
+        if (off != 0)
+            return -EINVAL;
+        while (k < n && s[k] >= '0' && s[k] <= '9') {
+            if (v > 922337203685477580ull)
+                return -EINVAL;
+            v = v * 10 + (uint64_t)(s[k++] - '0');
+        }
+        while (k < n && (s[k] == '\n' || s[k] == ' '))
+            k++;
+        if (k == 0 || k != n)
+            return -EINVAL;
+        if (ip->arg == 0) {
+            if (v < 64 || v > NFILE)
+                return -EINVAL;
+            sysctl_nr_open = (int)v;
+        } else
+            sysctl_file_max = v;
+        return (long)n;
+    }
+    long len = ksnprintf(t, sizeof t, "%llu\n", ip->arg ? (unsigned long long)sysctl_file_max :
+                                                       (unsigned long long)sysctl_nr_open);
+    if (off >= (uint64_t)len)
+        return 0;
+    uint64_t k = (uint64_t)len - off < n ? (uint64_t)len - off : n;
+    memcpy(buf, t + off, k);
+    return (long)k;
+}
+
 static long sysctl_protected(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     int *v = ip->arg == 3 ? &protected_regular : ip->arg == 2 ? &protected_fifos :
@@ -1240,6 +1290,10 @@ void procfs_init(void)
         ip->rw = sysctl_utsname, ip->arg = 1, ip->changes = &uts_changes;
     fs_create(fs_ipath(mount_procroot()), "sys/fs", S_IFDIR | 0555, &ip);
     fs_create(fs_ipath(mount_procroot()), "sys/fs/mqueue", S_IFDIR | 0555, &ip);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/nr_open", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_fsnum, ip->arg = 0;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/fs/file-max", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_fsnum, ip->arg = 1;
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_hardlinks", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_protected, ip->arg = 0;
     if (fs_create(fs_ipath(mount_procroot()), "sys/fs/protected_symlinks", S_IFREG | 0644, &ip) == 0)
