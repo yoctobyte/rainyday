@@ -28,6 +28,7 @@ int pci_irq(const struct pci_dev *d, void (*fn)(void));   /* MSI if it can, else
 uint32_t pci_bar(const struct pci_dev *d, int n);
 uint64_t pci_bar_addr(const struct pci_dev *d, int n);   /* a memory BAR, 64-bit ones whole; 0: I/O or none */
 int pci_msix(const struct pci_dev *d, void (*fn)(void));   /* MSI-X entry 0 to fn; 1: on */
+void pci_line_irq(const struct pci_dev *d, void (*fn)(void));   /* its INTx line to fn (ACPI's routing; a hot-added one has no line register set) */
 int pci_msix_vec(const struct pci_dev *d, void (*fn)(void), int *vec);   /* the same; *vec its vector */
 void pci_msix_off(const struct pci_dev *d, int vec);     /* MSI-X off, that vector freed */
 int pci_reserve_ids(const char *s);              /* vfio-pci.ids=: kept for the gate */

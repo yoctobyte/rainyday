@@ -14,12 +14,14 @@
 static struct blkdev devs[NBLKDEV];
 static int ndevs;
 
+static struct blkdev *slot_new(void);
+
 struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,
                        int (*rw)(struct blkdev *, uint64_t, void *, uint32_t, int), void *priv)
 {
-    if (ndevs >= NBLKDEV)
+    struct blkdev *d = slot_new();
+    if (!d)
         return 0;
-    struct blkdev *d = &devs[ndevs++];
     memset(d, 0, sizeof *d);
     ksnprintf(d->name, sizeof d->name, "%s", name);
     d->rdev = rdev;
@@ -35,7 +37,7 @@ struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int re
 static struct blkdev *slot_new(void)
 {
     for (int i = 0; i < ndevs; i++)
-        if (!devs[i].rw)
+        if (!devs[i].rw && !devs[i].gone)
             return &devs[i];
     return ndevs < NBLKDEV ? &devs[ndevs++] : 0;
 }
@@ -89,6 +91,8 @@ struct blkdev *blk_nth(int i)
 
 int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int write)
 {
+    if (d && d->disk && d->disk->gone)
+        return -EIO;                    /* (its disk went: a filesystem still mounted on it reads nothing) */
     if (!d || !d->rw)
         return -ENXIO;
     if (nsect == 0 || nsect > BLK_MAX_SECTORS || sector >= d->sectors || nsect > d->sectors - sector)
@@ -253,6 +257,34 @@ int blk_rescan(struct blkdev *disk)
         if (devs[i].rw && devs[i].disk == disk && devs[i].partno)
             blk_publish(&devs[i]);
     return 0;
+}
+
+void blk_hot_add(struct blkdev *disk)
+{
+    scan(disk);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk)
+            blk_publish(&devs[i]);
+}
+
+/* the disk went (an eject): it and its partitions no longer found
+   (lookups pass them), their nodes gone, their cached blocks dropped (no
+   disk to write them to), their I/O failing; the slots kept, never
+   reused, as a filesystem mounted on one still points there */
+void blk_remove(struct blkdev *disk)
+{
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].rw && devs[i].disk == disk && &devs[i] != disk) {
+            unpublish(&devs[i]);
+            devs[i].gone = 1;
+        }
+    unpublish(disk);
+    disk->gone = 1;
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].gone && devs[i].disk == disk) {
+            bcache_forget(&devs[i], 0, devs[i].sectors);
+            devs[i].rw = 0;
+        }
 }
 
 static int hexval(char c)

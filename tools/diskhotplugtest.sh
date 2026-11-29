@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# A disk hot-added and ejected while mounted (ticket 0067): QEMU's
+# device_add puts a virtio-blk disk (an MBR, one partition with ext2
+# holding hello.txt) in a hotplug slot; the kernel's virtio-blk takes it,
+# reads its partition table and makes /dev/vda and /dev/vda1; the guest
+# mounts vda1 and reads the file. device_del then asks for it back while
+# it is mounted: the driver lets go (its request finished, the device
+# reset), the nodes go, a read of a file not yet read fails with EIO, and
+# the filesystem still unmounts. Then the same disk again: back as
+# /dev/vda, mounted and read.
+#   tools/diskhotplugtest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35, default pc)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=${1:?usage: diskhotplugtest.sh KERNEL BUSYBOX}
+bb=${2:?busybox}
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-diskhp.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
+mkdir "$work/fs"
+echo "hello from the hot disk" > "$work/fs/hello.txt"
+head -c 200000 /dev/urandom > "$work/fs/later.bin"
+truncate -s 33M "$work/fs.img"
+mke2fs -q -t ext2 -b 1024 -d "$work/fs" "$work/fs.img" 32M
+truncate -s 34M "$work/disk.img"
+printf 'label: dos\nstart=2048, size=65536, type=83\n' | sfdisk -q "$work/disk.img" >/dev/null
+dd if="$work/fs.img" of="$work/disk.img" bs=512 seek=2048 count=65536 conv=notrunc status=none
+printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
+gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+cat > "$work/run.sh" <<'EOS'
+#!/bin/ash
+mount -t proc proc /proc 2>/dev/null
+mkdir -p /sys /mnt; mount -t sysfs sysfs /sys
+waitfor() { i=0; while [ $i -lt 20 ]; do [ $1 "$2" ] && return 0; sleep 1; i=$((i+1)); done; return 1; }
+echo "disk: ready"
+for r in 0 1; do
+  waitfor -b /dev/vda1 || { echo "disk: FAIL no /dev/vda1 (round $r)"; break; }
+  mount -t ext2 /dev/vda1 /mnt && echo "disk: read $(cat /mnt/hello.txt)"
+  if [ $r = 0 ]; then
+    echo "disk: eject it"
+    i=0; while [ -b /dev/vda ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
+    [ -b /dev/vda ] || [ -b /dev/vda1 ] || echo "disk: the nodes went"
+    if cat /mnt/later.bin > /dev/null 2> /tmp/err; then echo "disk: FAIL read after the eject"; else echo "disk: read after the eject: $(cat /tmp/err)"; fi
+    umount /mnt && echo "disk: unmounted"
+    echo "disk: again"
+  else
+    umount /mnt
+    echo "disk: done"
+  fi
+done
+echo DISK-DONE
+/bin/off
+EOS
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
+if [[ ${MACHINE:-pc} == q35 ]]; then
+  slot=(-device pcie-root-port,id=rp1,bus=pcie.0,addr=0x6,chassis=1,slot=1); bus="'bus': 'rp1', 'addr': '0x0'"
+else
+  slot=(); bus="'bus': 'pci.0', 'addr': '0x6'"
+fi
+export HP_ARGS="{'driver': 'virtio-blk-pci', 'drive': 'hd', 'id': 'hp', $bus}"
+timeout 120 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" "${slot[@]}" -kernel "$kernel" -m 512M \
+  -serial "file:$work/console" -display none -no-reboot -nic none \
+  -blockdev "driver=file,filename=$work/disk.img,node-name=hd" \
+  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+vm=$!
+python3 -I - "$work" <<'EOP' > "$work/qmp.log"
+import socket, sys, time, json, os
+w = sys.argv[1]
+def log():
+    try: return open(w + '/console', 'rb').read()
+    except FileNotFoundError: return b''
+for _ in range(100):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.connect(w + '/qmp'); break
+    except OSError: time.sleep(0.1)
+f = s.makefile('rw'); f.readline()
+events = []
+def cmd(c, **a):
+    f.write(json.dumps({'execute': c, 'arguments': a}) + '\n'); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if 'event' in r: events.append(r['event']); continue
+        print(c, r, flush=True)
+        if 'return' in r or 'error' in r: return r
+def wait(what, n=300):
+    for _ in range(n):
+        if what in log() or b'DISK-DONE' in log(): return what in log()
+        time.sleep(0.1)
+    return False
+cmd('qmp_capabilities')
+if wait(b'disk: ready', 600):
+    time.sleep(0.3)
+    cmd('device_add', **eval(os.environ['HP_ARGS']))
+    if wait(b'disk: eject it'):
+        cmd('device_del', id='hp')
+        s.settimeout(15)
+        try:
+            while 'DEVICE_DELETED' not in events:
+                r = json.loads(f.readline())
+                if 'event' in r: events.append(r['event'])
+            print('qmp: deleted', flush=True)
+        except Exception: pass
+        s.settimeout(None)
+        if wait(b'disk: again'):
+            time.sleep(0.5)
+            cmd('device_add', **eval(os.environ['HP_ARGS']))
+wait(b'DISK-DONE', 600)
+EOP
+wait "$vm"; rc=$?
+cat "$work/console" "$work/qmp.log"
+ok=1
+[[ $(grep -c '^disk: read hello from the hot disk' "$work/console") == 2 ]] || { echo "diskhotplugtest: the file not read both times"; ok=0; }
+grep -q '^disk: the nodes went' "$work/console" || ok=0
+grep -q '^disk: read after the eject: .*Input/output error' "$work/console" || { echo "diskhotplugtest: no EIO after the eject"; ok=0; }
+grep -q '^disk: unmounted' "$work/console" || ok=0
+grep -q '^disk: done' "$work/console" || ok=0
+grep -q '^qmp: deleted' "$work/qmp.log" || { echo "diskhotplugtest: QEMU's slot not emptied"; ok=0; }
+grep -q 'FAIL' "$work/console" && ok=0
+(( rc == 0 )) || { echo "diskhotplugtest: no soft off (QEMU status $rc)"; ok=0; }
+(( ok )) && echo "diskhotplugtest: ok" || { echo "diskhotplugtest: FAIL"; exit 1; }

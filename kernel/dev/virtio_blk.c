@@ -10,6 +10,7 @@
 #include "../kprintf.h"
 #include "../lib/string.h"
 #include "virtio.h"
+#include "pci.h"
 #include "asm/layout.h"
 #include "../mm.h"
 #include "dma.h"
@@ -48,6 +49,8 @@ struct vd {
     struct vq q;
     int busy, done_chan;
     uint64_t features;                  /* those asked for (again after a wake) */
+    int gone;                           /* let go (an eject): its requests fail, its slot free again */
+    struct blkdev *blk;
 };
 
 static struct vd vds[NVD] __attribute__((aligned(4096)));
@@ -64,7 +67,7 @@ static uint16_t used_idx(struct vd *v)
 static void blk_irq(void)
 {
     for (int i = 0; i < nvd; i++)
-        if (vds[i].vio.msix || (vio_isr(&vds[i].vio) & 1))
+        if (!vds[i].gone && (vds[i].vio.msix || (vio_isr(&vds[i].vio) & 1)))
             wakeup(&vds[i].done_chan);
 }
 
@@ -76,6 +79,8 @@ static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, 
     int write = type == T_OUT;
     while (v->busy)
         sleep_nointr(&v->busy);
+    if (v->gone)
+        return -EIO;                    /* (let go while it waited) */
     v->busy = 1;
     v->req.type = type;
     v->req.reserved = 0;
@@ -105,11 +110,16 @@ static int request(struct blkdev *d, uint32_t type, uint64_t sector, void *buf, 
     dma_wmb();
     v->q.avail[1] = (uint16_t)(idx + 1);
     vio_kick(&v->vio, &v->q);
-    while (used_idx(v) == v->q.last_used) {
+    while (used_idx(v) == v->q.last_used && !v->gone) {
         if (current && current->state == P_RUNNING)
             sleep_nointr(&v->done_chan);        /* the interrupt wakes us */
         else
             cpu_relax();
+    }
+    if (v->gone && used_idx(v) == v->q.last_used) {
+        v->busy = 0;                    /* (let go meanwhile: the device reset, nothing more written here) */
+        wakeup(&v->busy);
+        return -EIO;
     }
     dma_rmb();
     v->q.last_used++;
@@ -175,6 +185,7 @@ static int vd_init(struct vd *v, int n)
         return -1;
     if (features & F_FLUSH)
         d->flush = vd_flush;
+    v->blk = d;
     char where[24];
     vio_where(&v->vio, where, sizeof where);
     kprintf("rainyday: virtio-blk %s at %s (%s, %s), %llu MiB%s\n", name, where,
@@ -183,16 +194,73 @@ static int vd_init(struct vd *v, int n)
     return 0;
 }
 
+/* let go (an eject, sysfs's unbind; in the deferred work, where nothing
+   may sleep): the device reset (no more DMA), the disk gone (its
+   partitions with it, a filesystem still mounted on it reading EIO), a
+   request under way failed (its sleeper woken), its MSI-X freed. Its
+   write cache flushed first when nothing else is under way. */
+static int vd_release(void *arg)
+{
+    struct vd *v = arg;
+    if (!v->busy && v->blk && v->blk->unflushed && v->blk->flush)
+        v->blk->flush(v->blk);          /* (in the deferred work, no process: it polls) */
+    vio_stop(&v->vio);
+    v->gone = 1;
+    vio_irq_off(&v->vio);
+    pci_write32(&v->vio.pci, 0x04, pci_read32(&v->vio.pci, 0x04) & 0xFFF8u);
+    kprintf("rainyday: virtio-blk %s: let go\n", v->blk ? v->blk->name : "?");
+    if (v->blk)
+        blk_remove(v->blk);
+    v->blk = 0;
+    wakeup(&v->done_chan);
+    wakeup(&v->busy);
+    return 0;
+}
+
+/* the PCI disk taken: in slot n (a free one, or one let go) */
+static int vd_take(const struct pci_dev *d, int n)
+{
+    vds[n].gone = 1;                    /* (its interrupt not looked at until its structures are found) */
+    if (n >= nvd)
+        nvd = n + 1;                    /* (counted before its interrupt is on: blk_irq looks at it) */
+    if (vio_open(&vds[n].vio, d) < 0)
+        return -1;
+    vds[n].gone = 0;
+    if (vd_init(&vds[n], n) < 0) {
+        vio_stop(&vds[n].vio);
+        vds[n].gone = 1;
+        return -1;
+    }
+    pci_claim(d, "virtio-pci");
+    pci_set_pm(d, vd_suspend, vd_resume, &vds[n]);
+    pci_set_release(d, vd_release, &vds[n]);
+    return 0;
+}
+
+/* a virtio disk hot-added: its partitions read, its nodes made */
+static int hot_probe(const struct pci_dev *d)
+{
+    if (d->vendor != VIRTIO_VENDOR || (d->device != 0x1001 && d->device != 0x1042))
+        return -1;
+    int n = 0;
+    while (n < nvd && !(vds[n].gone && !vds[n].busy))
+        n++;
+    if (n == NVD || vd_take(d, n) < 0)
+        return -1;
+    blk_hot_add(vds[n].blk);
+    return 0;
+}
+
 /* every virtio disk: on PCI in its order, then the virtio-mmio ones */
 int virtio_blk_init(void)
 {
     struct pci_dev d;
-    for (int i = 0; nvd < NVD && vio_find(2, i, &d) == 0; i++)
-        if (vio_open(&vds[nvd].vio, &d) == 0 && vd_init(&vds[nvd], nvd) == 0) {
-            pci_claim(&d, "virtio-pci");
-            pci_set_pm(&d, vd_suspend, vd_resume, &vds[nvd]);
-            nvd++;
-        }
+    pci_hot_driver(hot_probe);
+    int taken = 0;
+    for (int i = 0; taken < NVD && vio_find(2, i, &d) == 0; i++)
+        if (vd_take(&d, taken) == 0)
+            taken++;
+    nvd = taken;                        /* (one that failed: its slot not counted) */
     for (int i = 0; nvd < NVD && vio_open_mmio(&vds[nvd].vio, 2, i) == 0; i++)
         if (vd_init(&vds[nvd], nvd) == 0)
             nvd++;

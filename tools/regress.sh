@@ -299,6 +299,8 @@ s_acpi() {
       check "PCI hotplug on $m (ACPI: device_add, the uevents and sysfs, e1000 takes it and lets go, handed to the gate, ejected, twice) $k" "$work/a.log" '^hotplugtest: ok'
       MACHINE=$m NIC=virtio-net-pci tools/hotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "PCI hotplug on $m, virtio-net (taken, unbound, released at the eject) $k" "$work/a.log" '^hotplugtest: ok'
+      MACHINE=$m tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "disk hotplug on $m (virtio-blk added, mounted, ejected while mounted: EIO, unmounted, added again) $k" "$work/a.log" '^diskhotplugtest: ok'
     done
     for m in pc q35; do   # (q35: the chipset's own registers put back, its ACPI block among them)
       MACHINE=$m tools/s3test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1

@@ -607,20 +607,25 @@ void pci_irq_off(const struct pci_dev *d, int vec)
     msi_free(vec);
 }
 
+void pci_line_irq(const struct pci_dev *d, void (*fn)(void))
+{
+    uint32_t cmd = pci_read32(d, 0x04);
+    if (cmd & (1u << 10))               /* its line turned off (by the firmware's driver): on */
+        pci_write32(d, 0x04, (cmd & 0xFFFF) & ~(1u << 10));
+    uint32_t gsi;
+    uint8_t pin = (uint8_t)(cfg(d, 0x3C) >> 8);
+    if (acpi_pci_gsi(d->bus, d->dev, pin, &gsi) == 0 && irq_register_pci(gsi, fn, 0, 0) == 0)
+        return;                         /* (ACPI's routing: the line register means the PICs) */
+    irq_register(d->irq, fn);
+}
+
 int pci_irq_vec(const struct pci_dev *d, void (*fn)(void), int *vecp)
 {
     int cap = pci_cap(d, 0x05);
     int vec = cap ? msi_alloc(fn) : -1;
     *vecp = vec;
     if (vec < 0) {
-        uint32_t cmd = pci_read32(d, 0x04);
-        if (cmd & (1u << 10))           /* its line turned off (by the firmware's driver): on */
-            pci_write32(d, 0x04, (cmd & 0xFFFF) & ~(1u << 10));
-        uint32_t gsi;
-        uint8_t pin = (uint8_t)(cfg(d, 0x3C) >> 8);
-        if (acpi_pci_gsi(d->bus, d->dev, pin, &gsi) == 0 && irq_register_pci(gsi, fn, 0, 0) == 0)
-            return 0;                   /* (ACPI's routing: the line register means the PICs) */
-        irq_register(d->irq, fn);
+        pci_line_irq(d, fn);
         return 0;
     }
     uint32_t ctl = pci_read32(d, (uint8_t)cap);

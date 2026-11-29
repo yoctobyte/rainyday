@@ -30,6 +30,7 @@ struct blkdev {
     int unflushed;
     uint32_t bsize;                     /* the cache's block size for it (bcache_init) */
     uint64_t last_read;                 /* the cache's: the block read last (for read ahead) */
+    int gone;                           /* its disk was removed: its I/O fails (EIO), its slot never reused */
 };
 
 struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,
@@ -61,6 +62,8 @@ static inline void nvme_shutdown(void) { }
 void blk_scan_all(void);                        /* at boot: partitions, and /dev nodes */
 void blk_publish(struct blkdev *d);             /* its /dev node */
 int blk_rescan(struct blkdev *disk);            /* BLKRRPART */
+void blk_hot_add(struct blkdev *disk);          /* a disk added after boot: its partitions, the nodes */
+void blk_remove(struct blkdev *disk);           /* the disk went: it and its partitions gone, their nodes */
 int mount_uses(struct blkdev *d);               /* (fs/mount.c) a filesystem on it is mounted */
 void loop_init(void);
 long loop_ioctl(struct blkdev *d, uint64_t req, unsigned long arg);     /* -ENOTTY: not a loop's */

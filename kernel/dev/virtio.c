@@ -401,7 +401,10 @@ void vio_irq(struct vio *v, void (*fn)(void))
         w16(v, C_MSIX_CONFIG, NO_VECTOR);              /* (configuration changes: not wanted) */
         return;
     }
-    irq_register(v->pci.irq, fn);
+    if (v->pci.irq == 0 || v->pci.irq == 0xFF)
+        pci_line_irq(&v->pci, fn);      /* (hot-added: no line register set; ACPI's routing) */
+    else
+        irq_register(v->pci.irq, fn);
 }
 
 void vio_irq_off(struct vio *v)
