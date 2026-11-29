@@ -39,6 +39,7 @@ marked critical or high was checked again in the code before it was fixed.
 - net AF_UNIX unix_may_send and peek credentials: aa42574 (scmtest); stream credentials are still connect time's (low)
 - gate hot-plugged device alone: a942fe5
 - gate console_mem: 7953eb9 (dribuftest)
+- fs openat2's two walks and the rename during a sleeping walk: the flags enforced in the open's own walk (this commit's successor)
 
 ## Open
 
@@ -47,10 +48,7 @@ High:
   its clients (DRIHOST_ACCESS, USERPTR), and take any fence or dma-buf in
   their table (TAKEFD), not only what the call names.
 
-Medium:
-- fs: openat2's resolve check and its open are two walks: a symlink
-  swapped in between (a sleeping ext2 lookup) is not seen (plausible).
-- fs: RESOLVE_IN_ROOT/BENEATH and a rename during a sleeping walk.
+Medium: none.
 
 Low: get_robust_list and kcmp checks; pidfd_send_signal to a group;
 a stream bind conflicts only with listeners; broadcast without
