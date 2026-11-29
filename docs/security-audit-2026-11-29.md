@@ -50,11 +50,12 @@ High:
 
 Medium: none.
 
-Low: get_robust_list and kcmp checks; pidfd_send_signal to a group;
-a stream bind conflicts only with listeners; broadcast without
-SO_BROADCAST; accept4 leaks a tcb when sock_new fails; RTM_NEWADDR reads
-past a zero-length attribute (CAP_NET_ADMIN); vfio_bind takes chipset
-functions (admin); screen_attach's ioremap use; rom_vfct's offsets.
+Low (fixed: get_robust_list and kcmp, 6b711fa; accept4's tcb leak and
+netlink attribute lengths, 5c51db8). Still open: pidfd_send_signal to a
+group; a stream bind conflicts only with listeners; broadcast without
+SO_BROADCAST; stream SCM_CREDENTIALS are connect time's; vfio_bind takes
+chipset functions (admin); screen_attach's ioremap use; rom_vfct's
+offsets.
 
 Found sound: uaccess and the syscall entry, seccomp and BPF, ptrace
 attach, mmap rules, the ELF loader, credentials, ext2 and FUSE parsing,
