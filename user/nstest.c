@@ -411,6 +411,30 @@ static void net_part(void)
                 _exit(3);               /* (the devices stay outside) */
         if (n != 1)
             _exit(4);
+        /* the outside's sockets are not listed here, nor its abstract names */
+        char pb[8192];
+        int pf = open("/proc/net/udp", O_RDONLY);
+        ssize_t pn = pf >= 0 ? read(pf, pb, sizeof pb - 1) : -1;
+        pb[pn > 0 ? pn : 0] = 0;
+        if (pf >= 0)
+            close(pf);
+        if (pn < 0 || strstr(pb, ":14E9 "))
+            _exit(12);                  /* (port 5353, held outside) */
+        pf = open("/proc/net/unix", O_RDONLY);
+        pn = pf >= 0 ? read(pf, pb, sizeof pb - 1) : -1;
+        pb[pn > 0 ? pn : 0] = 0;
+        if (pf >= 0)
+            close(pf);
+        if (pn < 0 || strstr(pb, "@nstest-net"))
+            _exit(13);
+        int tf = open("/dev/net/tun", O_RDWR);
+        if (tf >= 0) {
+            struct ifreq tr = { .ifr_name = "nstest%d" };
+            tr.ifr_flags = 0x0002 | 0x1000;     /* IFF_TAP | IFF_NO_PI */
+            if (ioctl(tf, 0x400454ca, &tr) != -1 || errno != EPERM)
+                _exit(14);              /* (TUNSETIFF: no device from here) */
+            close(tf);
+        }
         int s = socket(AF_INET, SOCK_DGRAM, 0);
         struct ifreq r = { .ifr_name = "lo" };
         if (ioctl(s, SIOCGIFFLAGS, &r) < 0 || (r.ifr_flags & IFF_UP))

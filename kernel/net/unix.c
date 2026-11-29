@@ -33,6 +33,8 @@ long unix_proc(char *buf, size_t n)
 {
     long len = ksnprintf(buf, n, "Num       RefCount Protocol Flags    Type St Inode Path\n");
     for (struct socket *s = unix_socks; s && len < (long)n; s = s->unext) {
+        if (s->net != net_now())
+            continue;                   /* (the reader's namespace's, as Linux: the second audit) */
         int type = s->type == 2 ? 2 : s->type == 5 ? 5 : 1;     /* DGRAM, SEQPACKET, STREAM */
         int st = s->listening ? 1 : s->peer ? 3 : 1;           /* unconnected, connected */
         /* (Num: no address, as Linux's %pK without CAP_SYSLOG; Inode: its id) */

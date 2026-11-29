@@ -103,7 +103,9 @@ void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint3
         return;
     for (struct socket *o = sockets; o; o = o->next)
         if (o->domain == AF_NETLINK && o->proto == proto && (o->nl_groups & groups) &&
-            (proto != NETLINK_ROUTE || o->net == net_now())) {     /* (uevents: everyone's) */
+            ((proto != NETLINK_ROUTE && (proto != NETLINK_KOBJECT_UEVENT || !port)) || o->net == net_now())) {
+            /* (the kernel's uevents: everyone's; a process's, and rtnetlink, its namespace's only:
+               a sandbox's forged ones reached the host's, as uid 0, the second audit) */
             meta.nl_groups = o->nl_groups & groups & -(o->nl_groups & groups);   /* (the lowest it matched) */
             dgram_deliver(o, &meta, buf, len);
         }
@@ -328,8 +330,8 @@ long net_proc_sockets(char *buf, size_t n, int proto)
                                  "tm->when retrnsmt   uid  timeout inode\n");
     int sl = 0;
     for (struct socket *s = sockets; s && len < (long)n; s = s->next) {
-        if (s->domain != AF_INET || s->proto != proto)
-            continue;
+        if (s->domain != AF_INET || s->proto != proto || s->net != net_now())
+            continue;                   /* (the reader's namespace's: the second audit) */
         uint32_t lip = s->lip, rip = 0;
         uint16_t lport = s->lport, rport = 0;
         int st;

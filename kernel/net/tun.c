@@ -183,8 +183,9 @@ static long set_iff(struct tun *t, struct ifreq_k *r)
 {
     if (t->dev)
         return -EINVAL;                 /* (one interface per file) */
-    if (!capable(CAP_NET_ADMIN))
-        return -EPERM;
+    if (!capable(CAP_NET_ADMIN) || !net_in_first())
+        return -EPERM;                  /* (devices are the first namespace's: one made from
+                                           another was the host's, the second audit) */
     int kind = r->flags & (IFF_TUN | IFF_TAP);
     if ((kind != IFF_TUN && kind != IFF_TAP) || (r->flags & ~(IFF_TUN | IFF_TAP | IFF_NO_PI)))
         return -EINVAL;
