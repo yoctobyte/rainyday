@@ -75,7 +75,7 @@ static struct {
     int dirty, mapped;                  /* (in memory) written, mapped: to be shown */
 } drv;
 
-static struct { uint64_t pa; uint8_t *va; } vram_maps[4];   /* (ioremap's: kept) */
+static struct { uint64_t pa, len; uint8_t *va; } vram_maps[4];   /* (ioremap's: kept) */
 
 void fb_driver_attach(uint64_t pa, struct file *mf, uint64_t moff, void *va, uint32_t w, uint32_t h,
                       uint32_t pitch)
@@ -87,9 +87,15 @@ void fb_driver_attach(uint64_t pa, struct file *mf, uint64_t moff, void *va, uin
             ;
         if (i == 4)
             i = 0;                      /* (a fifth card's buffer: the first slot's mapping redone) */
-        if (vram_maps[i].pa != pa) {
-            vram_maps[i].va = ioremap(pa, (uint64_t)pitch * h);
+        uint64_t need = (uint64_t)pitch * h;
+        if (vram_maps[i].pa != pa || vram_maps[i].len < need) {
+            /* (kept by address and length: a mapping made smaller, used
+               for a larger buffer at the same address, had fb_rw write
+               past it, into whatever ioremap gave next: the second
+               audit's gate H3) */
+            vram_maps[i].va = ioremap(pa, need);
             vram_maps[i].pa = vram_maps[i].va ? pa : 0;
+            vram_maps[i].len = vram_maps[i].va ? need : 0;
         }
         va = vram_maps[i].va;
         if (!va)
