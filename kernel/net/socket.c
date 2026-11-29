@@ -601,8 +601,11 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
         for (struct socket *o = sockets; o; o = o->next)
             if (o != s && o->type == s->type && o->proto == s->proto && o->lport == port &&
                 o->net == s->net &&
-                (!o->lip || !ip || o->lip == ip) && (s->type != SOCK_STREAM || o->listening))
-                return -EADDRINUSE;
+                (!o->lip || !ip || o->lip == ip) &&
+                (s->type != SOCK_STREAM || o->listening || !s->reuseaddr || !o->reuseaddr))
+                return -EADDRINUSE;     /* (a stream: any holder of the port, as Linux, unless
+                                           both share it by SO_REUSEADDR and it listens not:
+                                           only listeners counted, the second audit's low list) */
     } else {
         port = ephemeral_port(s->type);
     }
@@ -653,6 +656,7 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags)
         return -ENOMEM;
     }
     tcp_attach(t, ns);
+    ns->reuseaddr = s->reuseaddr;       /* (as Linux's: the listener's) */
     long nfd = install_socket(ns, flags);
     if (nfd >= 0)
         put_addr(addr, lenp, ns->rip, ns->rport);
@@ -1267,6 +1271,12 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->hdrincl = v != 0;
         return 0;
     }
+    if (level == SOL_SOCKET && opt == 2) {      /* SO_REUSEADDR */
+        if (len < 4)
+            return -EINVAL;
+        s->reuseaddr = v != 0;
+        return 0;
+    }
     if (level == SOL_SOCKET && opt == 6) {      /* SO_BROADCAST */
         if (len < 4)
             return -EINVAL;
@@ -1369,6 +1379,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         case SO_PROTOCOL: v = s->domain == AF_UNIX ? 0 : s->proto; break;
         case SO_ACCEPTCONN: v = s->listening; break;
         case 6: v = s->broadcast; break;            /* SO_BROADCAST */
+        case 2: v = s->reuseaddr; break;            /* SO_REUSEADDR */
         case SO_ERROR:
             v = s->err ? s->err : (s->type == SOCK_STREAM ? tcp_error(s) : 0);
             s->err = 0;

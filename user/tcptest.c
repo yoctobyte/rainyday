@@ -260,6 +260,33 @@ static uint32_t handshake(int lport, int port, uint32_t seq, int mss)
     return s.seq;
 }
 
+/* a stream bind conflicts with any holder of the port, as Linux; with
+   SO_REUSEADDR on both, only with a listener (the second audit's low list) */
+static void binds(void)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7390), .sin_addr.s_addr = htonl(0x7F000001) };
+    int x = socket(AF_INET, SOCK_STREAM, 0), y = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    if (bind(x, (struct sockaddr *)&a, sizeof a) != 0)
+        fail("binds: the first");
+    if (bind(y, (struct sockaddr *)&a, sizeof a) != -1 || errno != EADDRINUSE)
+        fail("binds: a second to a bound port refused");
+    close(x);
+    close(y);
+    x = socket(AF_INET, SOCK_STREAM, 0);
+    y = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(x, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    setsockopt(y, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(x, (struct sockaddr *)&a, sizeof a) != 0 || bind(y, (struct sockaddr *)&a, sizeof a) != 0)
+        fail("binds: both with SO_REUSEADDR");
+    close(y);
+    y = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(y, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (listen(x, 1) != 0 || bind(y, (struct sockaddr *)&a, sizeof a) != -1 || errno != EADDRINUSE)
+        fail("binds: not to a listener's, SO_REUSEADDR or not");
+    close(x);
+    close(y);
+}
+
 static void isns(void)
 {
     int l = listener(US, 6000, 64);
@@ -577,6 +604,7 @@ int main(void)
     }
     nap(100);
     isns();
+    binds();
     rsts();
     mss0();
     ports();
