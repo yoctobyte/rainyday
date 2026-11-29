@@ -30,6 +30,7 @@ struct cgroup {
     struct cgroup *parent;              /* 0: the root */
     struct inode *dir;
     struct inode *events;               /* cgroup.events, told when populated changes */
+    struct inode *procs;                /* cgroup.procs: who may move processes here (may_move) */
     int tasks;                          /* threads in this cgroup itself */
     int subtree;                        /* in it and below */
     int children;                       /* child cgroups */
@@ -128,6 +129,25 @@ static int move(int tgid, struct cgroup *cg)
     return moved ? 0 : -ESRCH;
 }
 
+static int in_subtree(struct cgroup *c, struct cgroup *top);
+
+/* may current move a process from cgroup a to b? As Linux's cgroup v2:
+   write access to cgroup.procs of their common ancestor (a delegated
+   subtree's user moves only within it; others' processes stay where they
+   are), and to b's own (its open checked that already for a write) */
+static int may_move(struct cgroup *a, struct cgroup *b)
+{
+    struct cgroup *c = a;
+    while (c && !in_subtree(b, c))
+        c = c->parent;
+    if (!c)
+        c = &root_cg;
+    if (!c->procs || !b->procs)
+        return capable(CAP_SYS_ADMIN) ? 0 : -EACCES;
+    int r = may(c->procs, 2);
+    return r ? r : may(b->procs, 2);
+}
+
 /* clone3's CLONE_INTO_CGROUP: the next child of current starts in the
    cgroup that the directory fd names */
 int cgroup_clone_into(struct inode *dir)
@@ -137,6 +157,9 @@ int cgroup_clone_into(struct inode *dir)
         return -EBADF;
     if (cg->children)
         return -EBUSY;                  /* (no processes where child cgroups are, as Linux) */
+    int r = may_move(cg_of(current), cg);
+    if (r)
+        return r;
     if (current->clone_cg)
         put(current->clone_cg);
     cg->refs++;
@@ -255,9 +278,11 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
                 return r;
             if (cg->children && cg != &root_cg)
                 return -EBUSY;          /* only leaves hold processes */
-            struct proc *p = v ? proc_find(v) : current;
+            struct proc *p = v ? proc_find_user(v) : current;   /* (as the writer's pid namespace numbers it) */
             if (!p || !live(p))
                 return -ESRCH;
+            if ((r = may_move(cg_of(p), cg)) < 0)
+                return r;
             r = move(p->tgid, cg);
             return r < 0 ? r : (long)n;
         case F_SUBTREE:                 /* "+cpu -io": none of them here */
@@ -297,6 +322,10 @@ static void file_gone(struct inode *ip)
 {
     struct cgroup *cg = ip->priv;
     ip->priv = 0;
+    if (cg && cg->procs == ip)
+        cg->procs = 0;
+    if (cg && cg->events == ip)
+        cg->events = 0;
     if (cg)
         put(cg);
 }
@@ -331,6 +360,8 @@ static int add_files(struct cgroup *cg, int is_root)
         cg->refs++;
         if (files[i].what == F_EVENTS)
             cg->events = ip;
+        if (files[i].what == F_PROCS)
+            cg->procs = ip;
     }
     return 0;
 }
