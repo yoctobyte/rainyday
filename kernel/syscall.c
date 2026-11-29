@@ -3889,7 +3889,8 @@ static long sys_get_robust_list(int pid, unsigned long head, unsigned long len)
     struct proc *p = pid ? proc_find_user(pid) : current;
     if (!p || p->state == P_UNUSED)
         return -ESRCH;
-    if (p != current && !capable(CAP_SYS_PTRACE) && p->uid != current->euid)
+    if (p != current && !ptrace_may_access(p))     /* (Linux's PTRACE_MODE_READ: a setuid program's
+                                                       real uid is its caller's, the second audit) */
         return -EPERM;
     uint64_t h = p->robust_head, n = 24;
     if (put_user(h, head) || put_user(n, len))
@@ -4286,7 +4287,7 @@ static long sys_kcmp(int pid1, int pid2, int type, uint64_t idx1, uint64_t idx2)
     if (!a || !b || a->state == P_UNUSED || b->state == P_UNUSED ||
         a->state == P_ZOMBIE || b->state == P_ZOMBIE)
         return -ESRCH;
-    if (!capable(CAP_SYS_PTRACE) && (a->uid != current->euid || b->uid != current->euid))
+    if (!ptrace_may_access(a) || !ptrace_may_access(b))   /* (as Linux's: ptrace access to both) */
         return -EPERM;
     const void *x, *y;
     switch (type) {
