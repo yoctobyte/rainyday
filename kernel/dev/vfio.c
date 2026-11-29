@@ -170,7 +170,9 @@ static int mmu;                         /* an IOMMU confines the devices (type1)
    is as unconfined as without an IOMMU. */
 static int alone(const struct gate *g)
 {
-    return pci_group_size(pci_group(&g->pci)) == 1;
+    int grp = pci_group(&g->pci);       /* (-1: hot-added, in no group: never alone; all such
+                                           were counted together as one, the second audit) */
+    return grp >= 0 && pci_group_size(grp) == 1;
 }
 
 static int isolated(const struct gate *g)
