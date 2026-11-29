@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Hibernation (S4, ticket 0067): the machine's state to a disk, off, and
+# back. The first boot leaves a mark in tmpfs, starts a counter in the
+# background and writes "disk" to /sys/power/state: the image goes to the
+# resume disk (resume=/dev/vda) and the machine powers off. The second
+# boot, the same kernel and command line, takes the image back before
+# /init would start: the write returns there, the mark is there, the
+# counter goes on, a new process runs; /init never starts a second time.
+# A third boot finds no image (it is used once) and starts afresh.
+#   tools/s4test.sh KERNEL.elf BUSYBOX    (MACHINE=pc|q35, SMP=n, MEM=MiB)
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
+bb=${2:?busybox}
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-s4.XXXXXX")
+trap '[[ ${KEEP:-} == 1 ]] || rm -r -f "$work"' EXIT
+truncate -s 256M "$work/resume.img"
+mkdir "$work/fs"; head -c 300000 /dev/urandom > "$work/fs/data"; sum=$(md5sum < "$work/fs/data" | cut -c1-32)
+truncate -s 16M "$work/data.img"; mke2fs -q -t ext2 -d "$work/fs" "$work/data.img"
+printf '#include <sys/reboot.h>\n#include <unistd.h>\nint main(void) { sync(); return reboot(RB_POWER_OFF); }\n' > "$work/off.c"
+gcc -O2 -static -o "$work/poweroff" "$work/off.c" || exit 1
+cat > "$work/run.sh" <<'EOS'
+#!/bin/ash
+mount -t proc proc /proc 2>/dev/null
+mkdir -p /sys /tmp; mount -t sysfs sysfs /sys
+echo "s4: start"
+echo "s4: states $(cat /sys/power/state), resume $(cat /sys/power/resume)"
+echo "made before" > /tmp/mark
+mkdir -p /mnt; mount -t ext2 /dev/vdb /mnt
+( i=0; while true; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done ) &
+sleep 2
+a=$(cat /tmp/count)
+if echo disk > /sys/power/state; then
+  sleep 2
+  b=$(cat /tmp/count)
+  echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+  echo "s4: the disk after: $(md5sum < /mnt/data | cut -c1-32)"
+  echo "s4: back, mark '$(cat /tmp/mark)', counter $a then $b, $(echo new process)"
+  [ "$b" -gt "$a" ] && echo "s4: the counter went on"
+else
+  echo "s4: FAIL the write to /sys/power/state failed"
+fi
+echo S4-DONE
+/bin/off
+EOS
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/off=$work/poweroff" >/dev/null
+qemu() {
+  timeout 120 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-pc}" -smp "${SMP:-1}" -m "${MEM:-512}M" \
+    -kernel "$kernel" -initrd "$work/root.cpio" -append "resume=/dev/vda" -display none -no-reboot -nic none \
+    -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
+}
+qemu 1; rc1=$?
+qemu 2; rc2=$?
+qemu 3; rc3=$?
+for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE' "$work/console$i"; done
+ok=1
+grep -aq 'the image is written' "$work/console1" || { echo "s4test: no image written"; ok=0; }
+grep -aq '^s4: start' "$work/console2" && { echo "s4test: the second boot started afresh"; ok=0; }
+grep -aq "^s4: back, mark 'made before'" "$work/console2" || { echo "s4test: not back with the mark"; ok=0; }
+grep -aq '^s4: the counter went on' "$work/console2" || ok=0
+grep -aq "^s4: the disk after: $sum" "$work/console2" || { echo "s4test: the data disk not read right after"; ok=0; }
+grep -aq 'new process' "$work/console2" || ok=0
+grep -aq '^s4: start' "$work/console3" || { echo "s4test: the third boot did not start afresh (the image used twice?)"; ok=0; }
+grep -aq 'FAIL\|panic' "$work/console1" "$work/console2" && ok=0
+(( rc1 == 0 && rc2 == 0 )) || { echo "s4test: QEMU status $rc1 $rc2 (no soft off)"; ok=0; }
+(( ok )) && echo "s4test: ok" || { echo "s4test: FAIL"; exit 1; }

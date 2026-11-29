@@ -612,14 +612,47 @@ static long power_state(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
 {
     (void)ip;
     if (!write)
-        return text_at(pm_can_suspend() ? "mem\n" : "\n", off, buf, n);
+        return text_at(pm_can_suspend() ? (pm_can_hibernate() ? "mem disk\n" : "mem\n")
+                                        : pm_can_hibernate() ? "disk\n" : "\n", off, buf, n);
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     char want[16];
-    if (off != 0 || written(buf, n, want, sizeof want) < 0 || strcmp(want, "mem") != 0)
+    if (off != 0 || written(buf, n, want, sizeof want) < 0 || (strcmp(want, "mem") != 0 && strcmp(want, "disk") != 0))
         return -EINVAL;
-    long r = pm_suspend();
+    long r = strcmp(want, "disk") == 0 ? pm_hibernate() : pm_suspend();
     return r < 0 ? r : (long)n;
+}
+
+/* /sys/power/resume: the disk hibernation goes to, as major:minor (Linux's);
+   written as that or as a name (vdb, /dev/vdb) */
+static long power_resume(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    char t[40];
+    if (!write) {
+        struct blkdev *d = pm_resume_name()[0] ? blk_named(pm_resume_name()) : 0;
+        ksnprintf(t, sizeof t, "%u:%u\n", d ? d->rdev >> 8 : 0, d ? d->rdev & 0xFF : 0);
+        return text_at(t, off, buf, n);
+    }
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (off != 0 || written(buf, n, t, sizeof t) < 0)
+        return -EINVAL;
+    unsigned maj = 0, min = 0;
+    const char *c = t;
+    int colon = 0;
+    for (; *c >= '0' && *c <= '9'; c++)
+        maj = maj * 10 + (unsigned)(*c - '0');
+    if (*c == ':' && c > t) {
+        colon = 1;
+        for (c++; *c >= '0' && *c <= '9'; c++)
+            min = min * 10 + (unsigned)(*c - '0');
+    }
+    struct blkdev *d = colon && !*c ? blk_find(DEV(maj, min)) : blk_named(t);
+    if (!d)
+        return -ENODEV;
+    pm_set_resume(d->name);
+    return (long)n;
 }
 
 /* the clock's wake alarm (rtcwake): seconds since 1970, "+N", 0 */
@@ -1254,6 +1287,7 @@ void sysfs_init(void)
     text("kernel/uevent_helper", "\n");
     rw_file("power/state", 0644, power_state, 0);
     rw_file("power/mem_sleep", 0644, power_mem_sleep, 0);
+    rw_file("power/resume", 0644, power_resume, 0);
     rw_file("power/pm_freeze_timeout", 0644, power_timeout, 0);
     acpi_tables();
 

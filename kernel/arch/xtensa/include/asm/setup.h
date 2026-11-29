@@ -18,4 +18,9 @@ void machine_stop_others(void); /* power off, restart, panic: the other CPUs hal
 static inline int arch_can_suspend(void) { return 0; }
 static inline int arch_suspend_cpu(void) { return 0; }
 static inline int arch_suspend(void) { return -19; }   /* (-ENODEV) */
+struct blkdev;
+static inline int arch_can_hibernate(void) { return 0; }
+static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }
+static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
+static inline void arch_hib_mark(void) {}
 #endif

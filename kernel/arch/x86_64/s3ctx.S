@@ -32,3 +32,39 @@ suspend_jump:
         movq 56(%rdi), %rcx
         movl $1, %eax
         jmp *%rcx
+
+/*
+ * Hibernation's last step (ticket 0067), copied to a frame of its own and
+ * run there through the direct map: page tables made for it (rdi, their
+ * physical address: the direct map, the kernel's mapping, the first GiBs
+ * at 0), then each page of the image that had to wait (its place was the
+ * booting kernel's) copied over it, from the list at rsi (direct-map
+ * addresses: a node is [next, count, then count pairs of dst, src]),
+ * then the stack at rcx and a jump to rdx (the image's s3 wake path).
+ * Position independent; nothing of the kernel's touched while it copies.
+ */
+        .globl hib_stub, hib_stub_end
+hib_stub:
+        movq %rcx, %r12
+        movq %rdx, %r13
+        movq %rdi, %cr3
+        movq %rsi, %r11
+1:      testq %r11, %r11
+        jz 3f
+        movq 8(%r11), %r8
+        leaq 16(%r11), %r9
+2:      testq %r8, %r8
+        jz 4f
+        movq (%r9), %rdi
+        movq 8(%r9), %rsi
+        movl $512, %ecx
+        cld
+        rep movsq
+        addq $16, %r9
+        decq %r8
+        jmp 2b
+4:      movq (%r11), %r11
+        jmp 1b
+3:      movq %r12, %rsp
+        jmp *%r13
+hib_stub_end:

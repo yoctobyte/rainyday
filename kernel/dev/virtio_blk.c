@@ -233,6 +233,7 @@ static int vd_take(const struct pci_dev *d, int n)
     }
     pci_claim(d, "virtio-pci");
     pci_set_pm(d, vd_suspend, vd_resume, &vds[n]);
+    vds[n].blk->pm = &vds[n];
     pci_set_release(d, vd_release, &vds[n]);
     return 0;
 }

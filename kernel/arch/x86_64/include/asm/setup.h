@@ -19,6 +19,11 @@ void machine_stop_others(void); /* power off, restart, panic: the other CPUs hal
 int arch_can_suspend(void);     /* suspend to RAM (ACPI S3) is there */
 int arch_suspend(void);         /* 0: slept and woke; -errno (on CPU 0 only) */
 int arch_suspend_cpu(void);     /* the CPU this runs on (the call must move to 0) */
+struct blkdev;
+int arch_can_hibernate(void);   /* hibernation (an image to disk, then off) is there */
+int arch_hibernate(struct blkdev *d);   /* 0: back from the image; -errno: it did not go */
+void arch_hib_resume(struct blkdev *d); /* at boot: an image on d taken back (no return), else nothing */
+void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an image comes back only into it) */
 /* the firmware's ACPI tables as Linux's /sys/firmware/acpi/tables names
    them (a signature, numbered from 1 when there are several): the i-th; 1 none at i; -1 past the last */
 int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len);
@@ -26,6 +31,11 @@ int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len);
 static inline int arch_can_suspend(void) { return 0; }
 static inline int arch_suspend(void) { return -19; }
 static inline int arch_suspend_cpu(void) { return 0; }
+struct blkdev;
+static inline int arch_can_hibernate(void) { return 0; }
+static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }
+static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
+static inline void arch_hib_mark(void) {}
 static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len)
 { (void)i; (void)name; (void)p; (void)len; return -1; }
 #endif

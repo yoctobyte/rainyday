@@ -17,6 +17,80 @@
 #include "dev/rtc.h"
 #include "asm/setup.h"
 #include "asm/rtc.h"
+#include "dev/blk.h"
+#include "lib/string.h"
+
+/* the disk hibernation writes its image to, and a boot takes one back
+   from: resume= on the command line, or /sys/power/resume */
+static char resume_name[32];
+
+void pm_set_resume(const char *name)
+{
+    if (strncmp(name, "/dev/", 5) == 0)
+        name += 5;
+    size_t n = strlen(name);
+    if (n >= sizeof resume_name)
+        n = sizeof resume_name - 1;
+    memcpy(resume_name, name, n);
+    resume_name[n] = 0;
+}
+
+const char *pm_resume_name(void)
+{
+    return resume_name;
+}
+
+int pm_can_hibernate(void)
+{
+    return arch_can_hibernate() && resume_name[0] && blk_named(resume_name);
+}
+
+/* at boot, the disks found: an image on the resume disk taken back (no
+   return), else the boot goes on */
+void pm_try_resume(void)
+{
+    struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
+    if (d)
+        arch_hib_resume(d);
+}
+
+/* "disk": the machine's state to the resume disk, then off; the call
+   returns in the machine that boots from it (0), or when it could not go */
+long pm_hibernate(void)
+{
+    struct blkdev *d = resume_name[0] ? blk_named(resume_name) : 0;
+    if (!d || !arch_can_hibernate())
+        return -ENODEV;
+    long r = vfio_pm_suspend();
+    if (r < 0)
+        return r;
+    uint64_t allowed = current->cpus_allowed;
+    current->cpus_allowed = 1;
+    for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
+        yield();
+    blk_flush_all(0);                   /* (what the disks hold in their caches: out first) */
+    r = pci_pm_suspend_except(d->disk->pm);   /* (the resume disk's driver goes on: the image goes through it) */
+    if (r < 0) {
+        current->cpus_allowed = allowed;
+        vfio_pm_resume(0);
+        return r;
+    }
+    kprintf("rainyday: hibernating to %s\n", d->name);
+    uint64_t t0 = rtc_epoch();
+    r = arch_hibernate(d);
+    current->cpus_allowed = allowed;
+    pci_pm_resume();
+    vfio_pm_resume(r == 0);
+    if (r < 0) {
+        kprintf("rainyday: hibernation failed (%ld)\n", r);
+        return r;
+    }
+    uint64_t t1 = rtc_epoch();
+    if (t1 > t0)
+        realtime_shift((int64_t)(t1 - t0) * 1000000000);
+    kprintf("rainyday: back from hibernation, %llu s off\n", (unsigned long long)(t1 > t0 ? t1 - t0 : 0));
+    return 0;
+}
 
 int pm_can_suspend(void)
 {

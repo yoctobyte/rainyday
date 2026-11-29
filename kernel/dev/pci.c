@@ -601,6 +601,13 @@ void pci_hot_probe(const struct pci_dev *d)
    (else -EBUSY, said which); then each quiet (its DMA and interrupts off) */
 int pci_pm_suspend(void)
 {
+    return pci_pm_suspend_except(0);
+}
+
+/* the same, but the driver whose suspend argument is keep left going (the
+   disk a hibernation image is written to) */
+int pci_pm_suspend_except(void *keep)
+{
     for (int i = 0; i < nclaims; i++)
         if (claims[i].driver && !claims[i].resume && strcmp(claims[i].driver, "vfio-pci") != 0) {
             kprintf("rainyday: suspend: %02x:%02x.%x is %s's, which cannot resume it yet\n", claims[i].bus,
@@ -608,7 +615,7 @@ int pci_pm_suspend(void)
             return -EBUSY;
         }
     for (int i = nclaims - 1; i >= 0; i--)
-        if (claims[i].driver && claims[i].suspend)
+        if (claims[i].driver && claims[i].suspend && (!keep || claims[i].arg != keep))
             claims[i].suspend(claims[i].arg);
     return 0;
 }

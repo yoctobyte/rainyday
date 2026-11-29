@@ -3,4 +3,9 @@
 #define RAINYDAY_POWER_H
 int pm_can_suspend(void);       /* suspend to RAM is there */
 long pm_suspend(void);          /* 0: slept and woke; -errno */
+int pm_can_hibernate(void);     /* an image to disk can be written (a resume disk given) */
+long pm_hibernate(void);        /* 0: back from the image; -errno */
+void pm_set_resume(const char *name);   /* the resume disk: "vdb", "/dev/vdb" */
+const char *pm_resume_name(void);
+void pm_try_resume(void);       /* at boot: an image there taken back (no return) */
 #endif

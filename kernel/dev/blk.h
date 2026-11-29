@@ -31,6 +31,7 @@ struct blkdev {
     uint32_t bsize;                     /* the cache's block size for it (bcache_init) */
     uint64_t last_read;                 /* the cache's: the block read last (for read ahead) */
     int gone;                           /* its disk was removed: its I/O fails (EIO), its slot never reused */
+    void *pm;                           /* its driver's suspend argument (pci_set_pm's): hibernation keeps it going */
 };
 
 struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,

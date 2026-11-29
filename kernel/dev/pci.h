@@ -50,6 +50,7 @@ void pci_hot_probe(const struct pci_dev *d);    /* (hotplug.c: a function came) 
 int pci_irq_vec(const struct pci_dev *d, void (*fn)(void), int *vec);   /* pci_irq; *vec: its MSI vector, -1: a line */
 void pci_irq_off(const struct pci_dev *d, int vec);     /* the MSI pci_irq_vec gave off and freed */
 int pci_pm_suspend(void);               /* -EBUSY: a driver without a resume */
+int pci_pm_suspend_except(void *keep);   /* the same, but the driver with that suspend argument left going */
 void pci_pm_resume(void);
 void pci_groups_init(void);                      /* isolation groups (the IOMMU's, once it is on) */
 int pci_group(const struct pci_dev *d);          /* its isolation group; -1: none (no IOMMU) */
@@ -94,6 +95,7 @@ static inline int pci_release(const struct pci_dev *d) { (void)d; return 0; }
 static inline void pci_hot_driver(int (*probe)(const struct pci_dev *d)) { (void)probe; }
 static inline void pci_hot_probe(const struct pci_dev *d) { (void)d; }
 static inline int pci_pm_suspend(void) { return 0; }
+static inline int pci_pm_suspend_except(void *keep) { (void)keep; return 0; }
 static inline void pci_pm_resume(void) {}
 static inline void pci_groups_init(void) {}
 static inline int pci_group(const struct pci_dev *d) { (void)d; return -1; }

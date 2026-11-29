@@ -49,6 +49,8 @@ uint32_t arch_bulk_total_bytes(void);
 uint32_t arch_code_addr(uint32_t va);           /* where code written at va runs */
 void arch_code_sync(uint32_t va, uint32_t len); /* written there: now run it */
 uint64_t frames_total(void);
+int frame_in_image(uint64_t pa);        /* hibernation: kept in an image (used, or RAM not the allocator's) */
+void pmm_rebuild(int (*skip)(uint64_t pa));   /* the free list again from the users counts, but skip's frames */
 /* the allocator's own invariants (the invariants unit's): the free list
    and the frames without users are the same frames, each once; pins never
    above users. 0, or what broke. walk: the list itself too (slow) */

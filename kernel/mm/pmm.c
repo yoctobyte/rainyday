@@ -204,6 +204,33 @@ uint64_t frames_alloc_contig(uint64_t n, uint64_t align)
     return 0;
 }
 
+/* hibernation (ticket 0067): is this page of RAM part of the machine's
+   state, for an image to keep: the allocator's with users, or RAM it does
+   not manage (the kernel image, its own arrays, low memory, boot modules).
+   Its free frames are not kept: pmm_rebuild makes their list again. */
+int frame_in_image(uint64_t pa)
+{
+    return !is_ram(pa) || refs[fi(pa)] != 0;
+}
+
+/* the free list made again from the users counts (after an image came
+   back, whose free frames hold anything): every RAM frame without users,
+   but those skip names (0: none), lowest first */
+void pmm_rebuild(int (*skip)(uint64_t pa))
+{
+    free_list = 0;
+    free_count = 0;
+    for (uint64_t i = nframes; i-- > 0; ) {
+        uint64_t pa = RAM_BASE + i * PAGE_SIZE;
+        if (!(ram[i / 8] >> (i % 8) & 1) || refs[i] || (skip && skip(pa)))
+            continue;
+        struct free_frame *f = P2V(pa);
+        f->next = free_list;
+        free_list = f;
+        free_count++;
+    }
+}
+
 const char *pmm_audit(int walk)
 {
     uint64_t n = 0, without = 0;

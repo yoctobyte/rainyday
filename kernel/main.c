@@ -13,6 +13,7 @@
 #include "invariants.h"
 #include "fs.h"
 #include "dev/blk.h"
+#include "power.h"
 #include "dev/virtio.h"
 #include "dev/fb.h"
 #include "dev/input.h"
@@ -113,6 +114,8 @@ static void parse_cmdline(char *s)
             trace_name = w + 6;
         else if (memcmp(w, "root=", 5) == 0)
             opt_root = w + 5;
+        else if (memcmp(w, "resume=", 7) == 0)
+            pm_set_resume(w + 7);
         else if (strcmp(w, "ro") == 0)
             opt_ro = 1;
         else if (strcmp(w, "rw") == 0)
@@ -312,6 +315,7 @@ void boot_stack_check(void)
 
 void kmain(uint64_t info_phys, uint64_t magic)
 {
+    arch_hib_mark();                    /* (the kernel as loaded: before anything in it changes) */
     boot_stack_paint();
     console_init();
     tty_init();
@@ -373,6 +377,7 @@ void kmain(uint64_t info_phys, uint64_t magic)
     loop_init();
     nbd_init();
     blk_scan_all();                     /* partitions; the nodes in /dev */
+    pm_try_resume();                    /* an image on the resume disk: taken back (no return) */
     if (opt_root && mount_root(opt_root, opt_ro) < 0)
         panic("cannot mount the root filesystem");
     net_init();

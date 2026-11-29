@@ -410,6 +410,8 @@ static int controller(const struct pci_dev *d, struct hba *h)
     pci_claim(d, "ahci");
     pci_set_pm(d, hba_suspend, hba_resume, h);
     pci_set_release(d, hba_release, h);
+    for (int i = 0; i < h->ndisk; i++)
+        sds[h->disk[i]].blk->pm = h;
     kprintf("rainyday: ahci at %d:%d.%d: %s\n", d->bus, d->dev, d->fn, msi ? "MSI" : "its interrupt line");
     return h->ndisk;
 }

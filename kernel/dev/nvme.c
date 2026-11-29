@@ -344,6 +344,7 @@ static void namespaces(struct ctrl *c, int ci)
         if (!b)
             continue;
         nss[k].blk = b;
+        b->pm = c;
         if (c->vwc)
             b->flush = ns_flush;
         kprintf("rainyday: nvme %s at %d:%d.%d, %llu MiB\n", name, c->bus, c->dev, c->fn, nsze / 2048);
