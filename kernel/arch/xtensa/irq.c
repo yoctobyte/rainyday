@@ -88,6 +88,41 @@ void irq_unregister_arg(int irq, void (*fn)(void *), void *arg)
         }
 }
 
+/* ---- for code that picks its own CPU interrupt (the Wi-Fi library's
+   OS table, wifi_osi.c: it takes 0 and 4, kept out of free_ints) ---- */
+int xtensa_irq_depth;                   /* > 0: in an interrupt handler */
+
+int xtensa_int_bind(int n, void (*fn)(void *), void *arg)
+{
+    if (n < 0 || n >= NINT || n == tick_line() || ints[n].fn)
+        return -1;
+    ints[n].fn_arg = fn;
+    ints[n].arg = arg;
+    return 0;
+}
+
+void xtensa_int_route(int source, int n)       /* source to CPU interrupt n (not unmasked here) */
+{
+    if (source >= 0 && source < NSOURCE && n >= 0 && n < NINT) {
+        ints[n].source = source;
+        writel((uint32_t)n, REG(MATRIX + 4u * (uint32_t)source));
+    }
+}
+
+void xtensa_ints_on(uint32_t mask)
+{
+    mask &= ~(1u << tick_line());
+    intenable |= mask;
+    __asm__ volatile ("wsr.intenable %0\n\trsync" : : "a"(intenable));
+}
+
+void xtensa_ints_off(uint32_t mask)
+{
+    mask &= ~(1u << tick_line());
+    intenable &= ~mask;
+    __asm__ volatile ("wsr.intenable %0\n\trsync" : : "a"(intenable));
+}
+
 void irq_unmask(int irq)
 {
     for (int n = 0; n < NINT; n++)
@@ -215,6 +250,7 @@ static void interrupts(int user)
             continue;
         counts[cpu_index()][n]++;
         random_add_interrupt(n);
+        xtensa_irq_depth++;
         if (n == tick_line()) {
             tick_interrupt();
             timer_tick(user);
@@ -223,6 +259,7 @@ static void interrupts(int user)
         } else if (ints[n].fn_arg) {
             ints[n].fn_arg(ints[n].arg);
         }
+        xtensa_irq_depth--;
     }
 }
 

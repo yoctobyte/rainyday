@@ -251,6 +251,7 @@ struct proc {
     int rt_prio;                /* 1..99 for FIFO and RR: they run first, highest first */
     void (*kfn)(void *);        /* a kernel thread's work (kthread_create); 0: a process */
     void *karg;
+    void *rtos_tsem;            /* rtos users' per-thread semaphore (wifi_osi.c), made on first use */
     uint32_t personality;       /* personality(2)'s value, kept */
     int membarrier;             /* membarrier registrations (the leader's) */
     struct path cwd;

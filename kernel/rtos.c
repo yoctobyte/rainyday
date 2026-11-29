@@ -332,6 +332,6 @@ int rtos_start(void)
 {
     if (timer_thread)
         return 0;
-    timer_thread = kthread_create(timer_main, 0, "rtos-timer", 50);
+    timer_thread = kthread_create(timer_main, 0, "rtos-timer", 23);
     return timer_thread ? 0 : -1;
 }

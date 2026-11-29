@@ -8,6 +8,7 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "rtos.h"
+#include "asm/setup.h"
 
 static const char *which;
 
@@ -164,5 +165,6 @@ void ktest_start(void)
             kprintf("ktest: kthread FAILED (not made)\n");
         return;
     }
-    kprintf("ktest: no test %s\n", which);
+    if (!arch_ktest(which))
+        kprintf("ktest: no test %s\n", which);
 }

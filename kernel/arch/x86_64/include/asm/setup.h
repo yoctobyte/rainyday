@@ -40,4 +40,5 @@ static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t 
 { (void)i; (void)name; (void)p; (void)len; return -1; }
 #endif
 
+static inline int arch_ktest(const char *name) { (void)name; return 0; }   /* (none of its own) */
 #endif
