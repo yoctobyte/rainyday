@@ -73,6 +73,27 @@ static int serve(int ready)
     CHECK(bfd >= 0 && bid > 0 && ffd >= 0, "a buffer and a fence: %d %ld %d (%s)", bfd, bid, ffd, strerror(errno));
     struct drihost_dmabuf big = { DRIHOST_MAP_FILE, mfd, 0, 3 * 4096 };
     CHECK(ioctl(h, DRIHOST_DMABUF, &big) == -1 && errno == EINVAL, "a buffer past its memfd's end");
+    /* a dma-buf of a file the server may only read: read-only, mprotect
+       cannot make it writable (the second audit's C3) */
+    int tf = open("/tmp/dribuf-ro", O_CREAT | O_TRUNC | O_RDWR, 0644);
+    if (tf < 0 || write(tf, "untouched", 9) != 9 || ftruncate(tf, 4096) < 0)
+        return 1;
+    close(tf);
+    int ro = open("/tmp/dribuf-ro", O_RDONLY);
+    struct drihost_dmabuf rd = { DRIHOST_MAP_FILE, ro, 0, 4096 };
+    int rb = ioctl(h, DRIHOST_DMABUF, &rd);
+    long rbid = rb >= 0 ? ioctl(h, DRIHOST_BUFID, rb) : 0;
+    char *rp = rb >= 0 ? mmap(0, 4096, PROT_READ, MAP_SHARED, rb, 0) : MAP_FAILED;
+    CHECK(rp != MAP_FAILED && !strncmp(rp, "untouched", 9), "a read-only file's dma-buf, mapped to read (%s)",
+          strerror(errno));
+    CHECK(mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, rb, 0) == MAP_FAILED, "... not to write");
+    CHECK(rp != MAP_FAILED && mprotect(rp, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES,
+          "... nor made writable by mprotect");
+    if (rp != MAP_FAILED)
+        munmap(rp, 4096);
+    close(rb);
+    close(ro);
+    unlink("/tmp/dribuf-ro");
     struct drihost_signal ss = { ffd, 0 };
     CHECK(ioctl(other, DRIHOST_SIGNAL, &ss) == -1 && errno == EPERM, "a fence signaled by another server");
     struct drihost_userptr early = { 1, 0x10000, 4096, 0, 0 };
@@ -91,7 +112,8 @@ static int serve(int ready)
         if (q.op == DRIHOST_RELEASE)
             break;
         if (q.op == DRIHOST_BUFGONE) {
-            gone = (long)q.offset;      /* (no reply) */
+            if ((long)q.offset != rbid)
+                gone = (long)q.offset;  /* (no reply; the read-only one's is not the test's) */
             continue;
         }
         if (q.op != DRIHOST_IOCTL) {

@@ -1543,8 +1543,11 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, long fd, 
             struct inode *mip = mf->inode;
             long va = (mip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) && (prot & PROT_WRITE) ? -EPERM
                     : map_region(addr, len, prot & ~PROT_EXEC, flags, mip, foff);
-            if (va >= 0)
-                uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC;   /* (buffers: data, never code) */
+            if (va >= 0)                /* (buffers: data, never code; and never more writable
+                                           than the file behind them: mprotect may not add it) */
+                uvm_find(current, (uint64_t)va)->flags |= VMA_NOEXEC |
+                    ((mf->flags & O_ACCMODE) != O_RDWR || (mip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
+                     ? VMA_NOWRITE : 0);
             file_put(mf);
             return va;
         }
