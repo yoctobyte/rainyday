@@ -28,6 +28,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <netpacket/packet.h>
 #include <sys/un.h>
 #include <sys/ipc.h>
 #include <sys/mount.h>
@@ -459,6 +460,36 @@ static void net_part(void)
     if (!WIFEXITED(st) || WEXITSTATUS(st) || k != 3)
         printf("nstest: socket's namespace child %d, got %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1, k);
     check("a socket's own namespace", WIFEXITED(st) && WEXITSTATUS(st) == 0 && k == 3);
+    /* a packet socket in another namespace: none of the first's devices */
+    int nic = 0;
+    struct if_nameindex *all = if_nameindex();
+    for (struct if_nameindex *i = all; i && i->if_index; i++)
+        if (strcmp(i->if_name, "lo") != 0 && !nic)
+            nic = (int)i->if_index;
+    if (nic) {
+        t = fork();
+        if (t == 0) {
+            if (unshare(CLONE_NEWNET) < 0)
+                _exit(1);
+            int ps = socket(AF_PACKET, SOCK_RAW, htons(0x88b5));
+            if (ps < 0)
+                _exit(2);
+            struct sockaddr_ll ll = { .sll_family = AF_PACKET, .sll_protocol = htons(0x88b5),
+                                      .sll_ifindex = nic, .sll_halen = 6 };
+            if (bind(ps, (struct sockaddr *)&ll, sizeof ll) != -1 || errno != ENODEV)
+                _exit(3);
+            unsigned char frame[60] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+            if (sendto(ps, frame, sizeof frame, 0, (struct sockaddr *)&ll, sizeof ll) != -1 || errno != ENXIO)
+                _exit(4);
+            _exit(0);
+        }
+        waitpid(t, &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st))
+            printf("nstest: packet child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+        check("no device from another namespace", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    } else {
+        printf("nstest: (no NIC: the packet socket check skipped)\n");
+    }
     close(lis);
     close(old);
     char b[4];
