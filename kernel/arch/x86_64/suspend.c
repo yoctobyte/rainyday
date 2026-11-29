@@ -231,6 +231,7 @@ int arch_suspend(void)
    to 512 GiB; past that refused). */
 #include "../../dev/blk.h"
 #include "../../mm.h"
+#include "../../lib/lz.h"
 #include "../../kmalloc.h"
 #include "../../mm/vm.h"
 #include "../../multiboot.h"
@@ -245,7 +246,8 @@ extern char hib_stub[], hib_stub_end[];
 struct hib_ext { uint64_t pa, n; };
 static struct hib_head {
     uint64_t magic, sum, ram_pages, next, npages;
-    uint8_t pad[4096 - 40];
+    uint64_t check;                     /* the page stream's check (stream_check) */
+    uint8_t pad[4096 - 48];
 } hib_head __attribute__((aligned(4096)));
 static struct hib_ext hib_ext[HIB_MAXEXT] __attribute__((aligned(4096)));
 static uint64_t hib_sum;
@@ -333,6 +335,124 @@ static int hib_extents(uint64_t *next, uint64_t *npages)
     return 0;
 }
 
+/* ---- the image's pages as a stream (lib/lz.c): after the extent list,
+   for each page in extent order a 16-bit length, 0 for a page of zeros,
+   4096 for one kept as it is, else that many bytes of LZ4 block; packed
+   into whole requests. Its buffers are static: nothing is allocated while
+   the image is made, and the booting kernel reads through the same. ---- */
+#define HIB_IO      (BLK_MAX_SECTORS * 512)
+static struct {
+    uint8_t io[HIB_IO];
+    uint8_t page[PAGE_SIZE];
+    struct lz_state lz;
+} hib_scratch __attribute__((aligned(4096)));
+#define hib_io   hib_scratch.io
+#define hib_page hib_scratch.page
+#define hib_lz   hib_scratch.lz
+static uint32_t hib_fill;               /* bytes in hib_io: to write, or (reading) the next to take */
+static uint64_t hib_sect, hib_end;      /* the next sector of the stream; the disk's end */
+static struct blkdev *hib_dev;
+/* the stream's check: its bytes as they go to the disk and come back
+   (FNV-1a). Not the pages': some change while the image is written (the
+   writer's stack, these counters, the disk's rings), harmless as they are
+   not used after a resume, but never the same twice. */
+static uint64_t hib_check;
+
+static void stream_check(const uint8_t *b, uint32_t n)
+{
+    uint64_t h = hib_check;
+    for (uint32_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 0x100000001b3ull;
+    hib_check = h;
+}
+
+static int put_bytes(const void *p, uint32_t n)
+{
+    const uint8_t *b = p;
+    while (n) {
+        uint32_t k = HIB_IO - hib_fill < n ? HIB_IO - hib_fill : n;
+        memcpy(hib_io + hib_fill, b, k);
+        stream_check(hib_io + hib_fill, k);
+        hib_fill += k, b += k, n -= k;
+        if (hib_fill == HIB_IO) {
+            if (hib_sect + BLK_MAX_SECTORS > hib_end)
+                return -ENOSPC;
+            if (blk_io(hib_dev, hib_sect, hib_io, BLK_MAX_SECTORS, 1) < 0)
+                return -EIO;
+            hib_sect += BLK_MAX_SECTORS;
+            hib_fill = 0;
+        }
+    }
+    return 0;
+}
+
+static int put_flush(void)
+{
+    if (!hib_fill)
+        return 0;
+    uint32_t ns = (hib_fill + 511) / 512;
+    memset(hib_io + hib_fill, 0, ns * 512 - hib_fill);
+    if (hib_sect + ns > hib_end)
+        return -ENOSPC;
+    if (blk_io(hib_dev, hib_sect, hib_io, ns, 1) < 0)
+        return -EIO;
+    hib_sect += ns;
+    hib_fill = 0;
+    return 0;
+}
+
+static int put_page(const uint8_t *pg)
+{
+    const uint64_t *w = (const uint64_t *)pg;
+    int zero = 1;
+    for (unsigned i = 0; i < PAGE_SIZE / 8; i++)
+        if (w[i]) {
+            zero = 0;
+            break;
+        }
+    uint16_t len = 0;
+    if (zero)
+        return put_bytes(&len, 2);
+    uint32_t n = lz_compress(&hib_lz, pg, PAGE_SIZE, hib_page, PAGE_SIZE - 1);
+    len = n ? (uint16_t)n : PAGE_SIZE;
+    int r = put_bytes(&len, 2);
+    return r < 0 ? r : put_bytes(n ? hib_page : pg, len);
+}
+
+static int get_bytes(void *p, uint32_t n)
+{
+    uint8_t *b = p;
+    while (n) {
+        if (hib_fill == HIB_IO) {
+            if (blk_io(hib_dev, hib_sect, hib_io, BLK_MAX_SECTORS, 0) < 0)
+                return -EIO;
+            hib_sect += BLK_MAX_SECTORS;
+            hib_fill = 0;
+        }
+        uint32_t k = HIB_IO - hib_fill < n ? HIB_IO - hib_fill : n;
+        memcpy(b, hib_io + hib_fill, k);
+        stream_check(hib_io + hib_fill, k);
+        hib_fill += k, b += k, n -= k;
+    }
+    return 0;
+}
+
+/* the next page of the stream into dst: 0, or -1 (a read failed, or it is malformed) */
+static int get_page(uint8_t *dst)
+{
+    uint16_t len;
+    if (get_bytes(&len, 2) < 0 || len > PAGE_SIZE)
+        return -1;
+    if (len == 0)
+        memset(dst, 0, PAGE_SIZE);
+    else if (len == PAGE_SIZE) {
+        if (get_bytes(dst, PAGE_SIZE) < 0)
+            return -1;
+    } else if (get_bytes(hib_page, len) < 0 || lz_decompress(hib_page, len, dst, PAGE_SIZE) < 0)
+        return -1;
+    return 0;
+}
+
 static uint64_t ext_pages(uint64_t next)
 {
     return (next * sizeof(struct hib_ext) + PAGE_SIZE - 1) / PAGE_SIZE;
@@ -348,28 +468,30 @@ static int hib_write(struct blkdev *d)
     if (r < 0)
         return -ENOMEM;
     uint64_t sect = 8 * (1 + ext_pages(next));
-    if ((sect + 8 * np) > d->sectors) {
-        kprintf("rainyday: hibernation: the image is %llu MiB, %s holds %llu\n", (unsigned long long)(np >> 8),
-                d->name, (unsigned long long)(d->sectors >> 11));
+    if (sect >= d->sectors)
         return -ENOSPC;
-    }
     for (uint64_t i = 0; i < ext_pages(next); i++)
         if (blk_io(d, 8 + 8 * i, (uint8_t *)hib_ext + i * PAGE_SIZE, 8, 1) < 0)
             return -EIO;
+    hib_dev = d, hib_sect = sect, hib_end = d->sectors, hib_fill = 0, hib_check = 0xcbf29ce484222325ull;
     for (uint64_t x = 0; x < next; x++)
-        for (uint64_t j = 0; j < hib_ext[x].n; ) {
-            uint64_t k = hib_ext[x].n - j < BLK_MAX_SECTORS / 8 ? hib_ext[x].n - j : BLK_MAX_SECTORS / 8;
-            if (blk_io(d, sect, P2V(hib_ext[x].pa + j * PAGE_SIZE), (uint32_t)(8 * k), 1) < 0)
-                return -EIO;
-            sect += 8 * k;
-            j += k;
-        }
+        for (uint64_t j = 0; j < hib_ext[x].n; j++)
+            if ((r = put_page(P2V(hib_ext[x].pa + j * PAGE_SIZE))) < 0 || (j + 1 == hib_ext[x].n && x + 1 == next &&
+                                                                         (r = put_flush()) < 0)) {
+                if (r == -ENOSPC)
+                    kprintf("rainyday: hibernation: the image (%llu MiB of memory) does not fit in %s's %llu MiB\n",
+                            (unsigned long long)(np >> 8), d->name, (unsigned long long)(d->sectors >> 11));
+                return r;
+            }
+    kprintf("rainyday: hibernation: %llu MiB of memory in %llu MiB\n", (unsigned long long)(np >> 8),
+            (unsigned long long)((hib_sect - sect) >> 11));
     memset(&hib_head, 0, sizeof hib_head);
     hib_head.magic = HIB_MAGIC;
     hib_head.sum = hib_sum;
     hib_head.ram_pages = ram_pages();
     hib_head.next = next;
     hib_head.npages = np;
+    hib_head.check = hib_check;
     if (blk_io(d, 0, &hib_head, 8, 1) < 0)
         return -EIO;
     if (d->disk->flush && d->disk->flush(d->disk) < 0)
@@ -474,20 +596,15 @@ void arch_hib_resume(struct blkdev *d)
     kprintf("rainyday: resuming from %s: %llu MiB in %llu runs\n", d->name,
             (unsigned long long)(hib_head.npages >> 8), (unsigned long long)hib_head.next);
     pmm_rebuild(in_image);              /* (the image's frames kept from the allocator from now) */
-    uint64_t sect = 8 * (1 + ext_pages(hib_head.next));
+    hib_dev = d, hib_sect = 8 * (1 + ext_pages(hib_head.next)), hib_fill = HIB_IO, hib_check = 0xcbf29ce484222325ull;
     struct hib_node *list = 0, *node = 0;
     for (uint64_t x = 0; x < hib_head.next; x++)
         for (uint64_t j = 0; j < hib_ext[x].n; ) {
             uint64_t pa = hib_ext[x].pa + j * PAGE_SIZE;
             if (frame_is_ram(pa) && frame_refs(pa) == 0) {
-                uint64_t k = 1;         /* free here: straight into place, as many in a row as are */
-                while (j + k < hib_ext[x].n && k < BLK_MAX_SECTORS / 8 && frame_refs(pa + k * PAGE_SIZE) == 0 &&
-                       frame_is_ram(pa + k * PAGE_SIZE))
-                    k++;
-                if (blk_io(d, sect, P2V(pa), (uint32_t)(8 * k), 0) < 0)
+                if (get_page(P2V(pa)) < 0)  /* free here: straight into place */
                     goto fail;
-                sect += 8 * k;
-                j += k;
+                j++;
                 continue;
             }
             uint64_t safe = frame_alloc();
@@ -504,13 +621,14 @@ void arch_hib_resume(struct blkdev *d)
             }
             if (!safe)
                 goto nomem;
-            if (blk_io(d, sect, P2V(safe), 8, 0) < 0)
+            if (get_page(P2V(safe)) < 0)
                 goto fail;
             node->pair[node->count][0] = (uint64_t)(unsigned long)P2V(pa);
             node->pair[node->count++][1] = (uint64_t)(unsigned long)P2V(safe);
-            sect += 8;
             j++;
         }
+    if (hib_check != hib_head.check)
+        goto fail;                      /* (damaged where the decoder could not tell) */
     /* the image is used once: a crash from here boots afresh */
     uint64_t magic = hib_head.magic;
     hib_head.magic = 0;
@@ -557,7 +675,7 @@ nomem:
     kprintf("rainyday: resume from %s: no memory to read the image into\n", d->name);
     goto out;
 fail:
-    kprintf("rainyday: resume from %s: a read failed\n", d->name);
+    kprintf("rainyday: resume from %s: a read failed, or the image is damaged\n", d->name);
 out:
     pmm_rebuild(0);                     /* (the boot goes on: every free frame again) */
 }

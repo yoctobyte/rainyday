@@ -317,6 +317,8 @@ s_acpi() {
       else
         GATE=1 MACHINE=$m tools/s4test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
         check "hibernation on $m, a gated NVMe's driver across it (no IOMMU) $k" "$work/a.log" '^s4test: ok'
+        DAMAGE=1 MACHINE=$m tools/s4test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+        check "hibernation on $m, a damaged image refused (a fresh boot) $k" "$work/a.log" '^s4test: ok'
       fi
     done
     for m in pc q35; do   # (q35: the chipset's own registers put back, its ACPI block among them)

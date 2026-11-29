@@ -12,7 +12,8 @@
 #   GATE=1: an NVMe controller kept for the device gate, its driver in user
 #   space (user/gatepm run): told SUSPEND before the image, it shuts its
 #   controller down; after the image is back, RESUME (slept): set up again,
-#   block 0 read)
+#   block 0 read; DAMAGE=1: a byte of the image flipped after the first
+#   boot: the second finds it damaged, says so and starts afresh)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: s4test.sh KERNEL BUSYBOX}
@@ -74,6 +75,15 @@ qemu() {
     -drive "file=$work/resume.img,format=raw,if=virtio" -drive "file=$work/data.img,format=raw,if=virtio" "${gate[@]}" -serial "file:$work/console$1" </dev/null >/dev/null 2>&1
 }
 qemu 1; rc1=$?
+if [[ -n ${DAMAGE:-} ]]; then           # (a byte in the page stream, 64 KiB on: past the header and extent list)
+  python3 -I -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(65536+777); b=f.read(1); f.seek(65536+777); f.write(bytes([b[0]^0x10]))" "$work/resume.img"
+  qemu 2; rc2=$?
+  for i in 1 2; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic' "$work/console$i"; done
+  if grep -aq 'the image is damaged' "$work/console2" && grep -aq '^s4: start' "$work/console2" && ! grep -aq panic "$work/console2"; then
+    echo "s4test: ok (damaged: refused, a fresh boot)"; exit 0
+  fi
+  echo "s4test: FAIL (damaged image)"; exit 1
+fi
 qemu 2; rc2=$?
 qemu 3; rc3=$?
 for i in 1 2 3; do echo "== boot $i"; grep -a '^s4:\|hibernat\|resum\|image\|panic\|S4-DONE\|DMAR\|VT-d\|iommu' "$work/console$i"; done
