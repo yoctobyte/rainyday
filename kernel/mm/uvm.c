@@ -248,7 +248,11 @@ static int protect_pages(struct proc *p, uint64_t lo, uint64_t hi, int prot)
             }
             continue;
         }
-        vm_protect(p->mm->pml4, va, pte_flags(prot));
+        uint64_t fl = pte_flags(prot);
+        if (v && (v->flags & VMA_IO))   /* device memory stays uncached or write-combining, and never
+                                           code (it became cacheable: the second audit) */
+            fl = (fl & ~(uint64_t)(PTE_PCD | PTE_PWT)) | pte_device(v->flags & VMA_WC) | PTE_NX;
+        vm_protect(p->mm->pml4, va, fl);
     }
     return 0;
 }
@@ -406,7 +410,8 @@ static int move_pages(struct proc *p, uint64_t from, uint64_t to, uint64_t len)
         if (!(e & PTE_P))
             continue;
         uint64_t pa = vm_unmap(p->mm->pml4, from + off);
-        if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX)) < 0) {
+        if (vm_map(p->mm->pml4, to + off, pa, e & (PTE_U | PTE_W | PTE_NX | PTE_PCD | PTE_PWT)) < 0) {
+            /* (with its cache type: a device's page moved stays uncached) */
             frame_free_flushed(pa);
             return -ENOMEM;
         }

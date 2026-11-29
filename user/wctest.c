@@ -84,6 +84,16 @@ int main(void)
         CHECK(bad == 0, "%d words written write-combined read back otherwise", bad);
         uc[5] = 0x12345678;
         CHECK(wc[5] == 0x12345678, "the WC mapping does not see the uncached write");
+        /* mprotect and mremap keep the device's cache type (invariants=1
+           checks every entry: they had become cacheable, the second audit) */
+        CHECK(mprotect((void *)uc, 1 << 20, PROT_READ) == 0 && mprotect((void *)uc, 1 << 20, PROT_READ | PROT_WRITE) == 0,
+              "mprotect of VRAM: %s", strerror(errno));
+        uc[6] = 0x5a5a5a5a;
+        volatile uint32_t *mv = mremap((void *)uc, 1 << 20, 1 << 20, MREMAP_MAYMOVE | MREMAP_FIXED,
+                                       (char *)wc + (2 << 20));
+        CHECK(mv != MAP_FAILED && mv[6] == 0x5a5a5a5a && wc[6] == 0x5a5a5a5a, "mremap of VRAM: %s", strerror(errno));
+        if (mv != MAP_FAILED)
+            uc = mv;
     }
     void *regs = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, dev, RAINYDAY_VFIO_WC_OFFSET(2));
     CHECK(regs == MAP_FAILED && errno == EINVAL, "BAR 2 (registers) mapped write-combining");
