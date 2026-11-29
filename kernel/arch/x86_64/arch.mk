@@ -4,7 +4,7 @@
 ARCH_SRCS := arch/x86_64/boot.S arch/x86_64/entry.S arch/x86_64/uaccess.S arch/x86_64/canary.c arch/x86_64/cpu.c arch/x86_64/serial.c arch/x86_64/irq.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/trampoline.S arch/x86_64/s3ctx.S arch/x86_64/tsc.c \
         $(call unit,SCREEN,arch/x86_64/screen.c arch/x86_64/kbd.c) arch/x86_64/setup.c arch/x86_64/multiboot.c arch/x86_64/efi.c arch/x86_64/vm.c \
         $(call unit,PCI,arch/x86_64/pci.c) arch/x86_64/cpuinfo.c arch/x86_64/fpu.c arch/x86_64/thread.c arch/x86_64/signal.c \
-        $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_os.c arch/x86_64/suspend.c)
+        $(call unit,IOMMU,arch/x86_64/vtd.c) $(call unit,AML,arch/x86_64/acpi_aml.c arch/x86_64/acpi_power.c arch/x86_64/acpi_os.c arch/x86_64/suspend.c)
 MEM_SRCS := arch/x86_64/memcpy.S
 
 ifeq ($(TOOLCHAIN),gcc)

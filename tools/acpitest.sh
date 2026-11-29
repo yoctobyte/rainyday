@@ -6,6 +6,8 @@
 # checksum good); then poweroff -f turns the machine off through \_S5 (QEMU exits by itself:
 # no isa-debug-exit here, so nothing else would end it before the timeout).
 #   tools/acpitest.sh KERNEL.elf BUSYBOX      (MACHINE=pc|q35|microvm,acpi=on,rtc=on, default q35;
+#                                              POWER=1: tests/acpi/power.aml as an SSDT too
+#                                              (a battery, AC adapter and shut lid),
 #                                              VMM=ch: cloud-hypervisor instead,
 #                                              its power button through the GED)
 set -uo pipefail
@@ -30,8 +32,17 @@ for t in /sys/firmware/acpi/tables/*; do
   [ "$sig" = FACS ] || [ "$sum" = 0 ] || bad=1
   n=$((n + 1))
 done
-[ $n -ge 4 ] && [ $bad = 0 ] && echo "acpitest: tables ok"
-/bin/inputtest power
+[ $n -ge 3 ] && [ $bad = 0 ] && echo "acpitest: tables ok"   # (3: hardware-reduced, microvm: no FACS)
+if [ -e /sys/class/power_supply/BAT0 ]; then   # (POWER=1: tests/acpi/power.aml)
+  b=/sys/class/power_supply/BAT0
+  echo "power: BAT0 $(cat $b/type) $(cat $b/status) $(cat $b/capacity)% $(cat $b/energy_now) $(cat $b/technology) $(cat $b/model_name); AC online $(cat /sys/class/power_supply/AC/online)"
+  [ "$(cat $b/capacity)" = 75 ] && [ "$(cat $b/status)" = Discharging ] && [ "$(cat $b/energy_now)" = 36000000 ] &&
+    [ "$(cat $b/technology)" = Li-ion ] && [ "$(cat /sys/class/power_supply/AC/online)" = 0 ] &&
+    grep -q '^POWER_SUPPLY_CAPACITY=75$' $b/uevent && echo "acpitest: power supplies ok"
+  /bin/inputtest power lid
+else
+  /bin/inputtest power
+fi
 echo ACPI-DONE
 /bin/off
 EOS
@@ -71,7 +82,8 @@ EOP
 fi
 timeout 90 qemu-system-x86_64 -enable-kvm -machine "${MACHINE:-q35}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot \
-  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" </dev/null >/dev/null 2>&1 &
+  -qmp "unix:$work/qmp,server,nowait" -initrd "$work/root.cpio" -append "${CMDLINE:-}" \
+  ${POWER:+-acpitable file="$here/../tests/acpi/power.aml"} </dev/null >/dev/null 2>&1 &
 vm=$!
 python3 -I - "$work" <<'EOP'
 import socket, sys, time, json
@@ -108,5 +120,6 @@ grep -q '^aml: ' "$work/console" && { echo "acpitest: AML errors"; ok=0; }
 grep -q 'acpi: the power button' "$work/console" || { echo "acpitest: no power button event"; ok=0; }
 grep -q 'inputtest: ok' "$work/console" || ok=0
 grep -q 'ACPI-DONE' "$work/console" || ok=0
+[[ -z ${POWER:-} ]] || grep -q 'acpitest: power supplies ok' "$work/console" || { echo "acpitest: the battery and adapter not as power.asl has them"; ok=0; }
 (( rc == 0 )) || { echo "acpitest: no soft off (QEMU status $rc)"; ok=0; }
 (( ok )) && echo "acpitest: ok" || { echo "acpitest: FAIL"; exit 1; }

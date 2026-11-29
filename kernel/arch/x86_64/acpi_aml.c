@@ -7,6 +7,7 @@
 #include "../../acpi/acpi.h"
 #include "../../acpi/acpi_ns.h"
 #include "../../acpi/aml.h"
+#include "../../acpi/power.h"
 #include "../../kprintf.h"
 #include "../../dev/rtc.h"
 #include "../../proc.h"
@@ -162,6 +163,8 @@ static void notify(aml_node *n, uint64_t value)
         power_button();
         return;
     }
+    if (acpi_power_notify(n, value))
+        return;                         /* (a battery, the adapter, the lid) */
     if (value <= 1 || value == 3) {
         for (int q = 0; q < nhotplug; q++)
             if (hotplug_q[q].n == n && hotplug_q[q].value == value)
@@ -501,6 +504,7 @@ void acpi_aml_init(void)
     aml_set_notify(notify);
     acpi_ns_init_devices();
     acpi_ns_set_pic(apic_active() ? 1 : 0);
+    acpi_power_init();
     struct acpi_prt *r;
     int nr = acpi_ns_pci_routes(&r);
     kprintf("acpi: %u tables, %u objects, %u methods; %d PCI interrupt routes%s\n",

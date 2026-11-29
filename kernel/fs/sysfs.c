@@ -35,6 +35,7 @@
 #include "../net/net.h"
 #include "../net/socket.h"
 #include "asm/rtc.h"
+#include "../acpi/power.h"
 #include "asm/smp.h"
 
 /* fixed text, made at boot: ip->arg indexes it */
@@ -869,6 +870,132 @@ static void drm_uevent(const char *action, uint32_t minor, const char *dir, int 
         nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
 }
 
+/* ---- power supplies: ACPI's batteries and AC adapter (acpi/power.h), as
+   Linux's power_supply class: devices/LNXSYSTM:00/LNXSYBUS:00/HID:NN/
+   power_supply/NAME, one file an attribute, asked of the firmware when
+   read; uevent's POWER_SUPPLY_* lines are what UPower reads */
+#define NPSATTR 24
+static char ps_attr[4][NPSATTR][24];
+
+static void ps_dir(int i, char *d, size_t n)
+{
+    ksnprintf(d, n, "devices/LNXSYSTM:00/LNXSYBUS:00/%s:%02d/power_supply/%s",
+              acpi_power_battery(i) ? "PNP0C0A" : "ACPI0003", i, acpi_power_name(i));
+}
+
+/* attribute j of supply i's value: its line's text after "name=" */
+static long gen_ps(struct inode *ip, char *buf, size_t n)
+{
+    int i = ip->arg / NPSATTR, j = ip->arg % NPSATTR;
+    char *t = kmalloc(1024);
+    if (!t)
+        return -ENOMEM;
+    long len = acpi_power_attrs(i, t, 1023), out = 0;
+    t[len < 0 ? 0 : len] = 0;
+    size_t an = strlen(ps_attr[i][j]);
+    for (char *l = t; *l;) {
+        char *e = l;
+        while (*e && *e != '\n')
+            e++;
+        if ((size_t)(e - l) > an && l[an] == '=' && strncmp(l, ps_attr[i][j], an) == 0) {
+            size_t k = (size_t)(e - l) - an - 1;
+            if (k + 1 > n)
+                k = n ? n - 1 : 0;
+            memcpy(buf, l + an + 1, k);
+            buf[k] = '\n';
+            out = (long)k + 1;
+            break;
+        }
+        l = *e ? e + 1 : e;
+    }
+    kfree(t);
+    return out;
+}
+
+/* the uevent's lines: POWER_SUPPLY_NAME, then each attribute's, the name upper case */
+static long ps_uevent_text(int i, char *buf, size_t n, char sep)
+{
+    char *t = kmalloc(1024);
+    if (!t)
+        return 0;
+    long len = acpi_power_attrs(i, t, 1023);
+    t[len < 0 ? 0 : len] = 0;
+    long k = ksnprintf(buf, n, "POWER_SUPPLY_NAME=%s%c", acpi_power_name(i), sep);
+    for (char *l = t; *l && (size_t)k + 64 < n;) {
+        k += ksnprintf(buf + k, n - (size_t)k, "POWER_SUPPLY_");
+        for (; *l && *l != '=' && (size_t)k + 1 < n; l++)
+            buf[k++] = *l >= 'a' && *l <= 'z' ? (char)(*l - 32) : *l;
+        for (; *l && *l != '\n' && (size_t)k + 1 < n; l++)
+            buf[k++] = *l;
+        buf[k++] = sep;
+        if (*l)
+            l++;
+    }
+    kfree(t);
+    return k;
+}
+
+static long gen_ps_uevent(struct inode *ip, char *buf, size_t n)
+{
+    return ps_uevent_text(ip->arg, buf, n, '\n');
+}
+
+void sysfs_power_changed(int i)
+{
+    if (i < 0 || i >= acpi_power_count() || i >= 4)
+        return;
+    char d[128], *b = kmalloc(1536);
+    if (!b)
+        return;
+    ps_dir(i, d, sizeof d);
+    int k = ksnprintf(b, 1536, "change@/%s", d) + 1;
+    k += ksnprintf(b + k, 1536 - (size_t)k, "ACTION=change") + 1;
+    k += ksnprintf(b + k, 1536 - (size_t)k, "DEVPATH=/%s", d) + 1;
+    k += ksnprintf(b + k, 1536 - (size_t)k, "SUBSYSTEM=power_supply") + 1;
+    k += (int)ps_uevent_text(i, b + k, 1536 - (size_t)k - 64, 0);
+    k += ksnprintf(b + k, 1536 - (size_t)k, "SEQNUM=%llu", (unsigned long long)++uevent_seq) + 1;
+    if (k <= 1536)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+    kfree(b);
+}
+
+static void power_supplies(void)
+{
+    for (int i = 0; i < acpi_power_count() && i < 4; i++) {
+        char d[128], p[192], t[192];
+        ps_dir(i, d, sizeof d);
+        mkdirs(d);
+        ksnprintf(p, sizeof p, "%s/uevent", d);
+        gen_file(p, gen_ps_uevent, i);
+        char *a = kmalloc(1024);
+        if (!a)
+            return;
+        long len = acpi_power_attrs(i, a, 1023);
+        a[len < 0 ? 0 : len] = 0;
+        int j = 0;
+        for (char *l = a; *l && j < NPSATTR;) {
+            int m = 0;
+            while (l[m] && l[m] != '=' && m < 23)
+                m++;
+            memcpy(ps_attr[i][j], l, (size_t)m);
+            ps_attr[i][j][m] = 0;
+            ksnprintf(p, sizeof p, "%s/%s", d, ps_attr[i][j]);
+            gen_file(p, gen_ps, i * NPSATTR + j);
+            j++;
+            while (*l && *l != '\n')
+                l++;
+            if (*l)
+                l++;
+        }
+        kfree(a);
+        mkdirs("class/power_supply");
+        subsystem_link(d, "power_supply");
+        ksnprintf(p, sizeof p, "class/power_supply/%s", acpi_power_name(i));
+        ksnprintf(t, sizeof t, "../../%s", d);
+        mklink(p, t);
+    }
+}
+
 /* a PCI function's, as Linux's (drivers/pci/pci-driver.c's pci_uevent) */
 static void pci_uevent(const char *action, const struct pci_dev *d)
 {
@@ -1147,6 +1274,7 @@ void sysfs_init(void)
             ksnprintf(path, sizeof path, "devices/virtual/tty/%s/rainyday_console", name);
             rw_file(path, 0644, serial_console, k);
         }
+    power_supplies();
     device("rtc", "rtc0", 0, DEV_RTC, 0);
     text("devices/virtual/rtc/rtc0/name", "rtc_cmos\n");
     gen_file("devices/virtual/rtc/rtc0/date", gen_rtc, 0);

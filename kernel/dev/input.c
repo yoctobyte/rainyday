@@ -45,9 +45,11 @@ struct mdpacket {                       /* mousedev: a device's motion since its
 struct input_dev {
     char name[80];
     struct input_id id;
-    uint64_t evbit[1], keybit[KEY_CNT / 64], relbit[1], absbit[1], mscbit[1], ledbit[1], repbit[1], propbit[1];
+    uint64_t evbit[1], keybit[KEY_CNT / 64], relbit[1], absbit[1], mscbit[1], ledbit[1], repbit[1], propbit[1],
+             swbit[1];
     uint64_t key[KEY_CNT / 64];         /* the keys down now */
     uint64_t led[1];
+    uint64_t sw[1];                     /* the switches on now (a lid shut: SW_LID) */
     struct input_absinfo abs[64];
     int num;                            /* eventN; -1 until registered */
     int live;
@@ -89,6 +91,7 @@ static uint64_t *bits(struct input_dev *d, int type, int *max)
     case EV_ABS: *max = 0x40;    return d->absbit;
     case EV_MSC: *max = 0x08;    return d->mscbit;
     case EV_LED: *max = 0x10;    return d->ledbit;
+    case EV_SW:  *max = 0x11;    return d->swbit;
     case EV_REP: *max = 0x02;    return d->repbit;
     }
     *max = 0;
@@ -297,6 +300,10 @@ void input_event(struct input_dev *d, int type, int code, int value)
         if (test(d->led, code) == (value != 0))
             return;
         set(d->led, code, value != 0);
+    } else if (type == EV_SW) {
+        if (test(d->sw, code) == (value != 0))
+            return;
+        set(d->sw, code, value != 0);
     } else if (type == EV_ABS && code < 64) {
         if (d->abs[code].value == value)
             return;
@@ -475,11 +482,12 @@ long evdev_ioctl(struct file *f, uint64_t req, unsigned long arg)
         case 0x09: return out(arg, d->propbit, 8, size);
         case 0x18: flush_type(c, EV_KEY); return out(arg, d->key, sizeof d->key, size);
         case 0x19: flush_type(c, EV_LED); return out(arg, d->led, 8, size);
-        case 0x1a: case 0x1b: {
-            flush_type(c, nr == 0x1a ? EV_SND : EV_SW);
+        case 0x1a: {
+            flush_type(c, EV_SND);
             uint64_t z = 0;
             return out(arg, &z, 8, size);
         }
+        case 0x1b: flush_type(c, EV_SW); return out(arg, d->sw, 8, size);   /* EVIOCGSW */
         case 0x84: { int ff = 0; return out(arg, &ff, 4, size) < 0 ? -EFAULT : 0; }
         }
         if (nr >= 0x20 && nr < 0x40) {          /* EVIOCGBIT(type, len) */
@@ -947,6 +955,8 @@ long input_proc_devices(char *buf, size_t n)
             len = put_bitmap(buf, len, n, "KEY", d->keybit, KEY_CNT);
         if (has(d->evbit, EV_REL))
             len = put_bitmap(buf, len, n, "REL", d->relbit, 0x10);
+        if (has(d->evbit, EV_SW))
+            len = put_bitmap(buf, len, n, "SW", d->swbit, 0x11);
         if (has(d->evbit, EV_ABS))
             len = put_bitmap(buf, len, n, "ABS", d->absbit, 0x40);
         if (has(d->evbit, EV_MSC))

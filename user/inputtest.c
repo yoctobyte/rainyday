@@ -300,6 +300,20 @@ static void power_part(void)
     close(fd);
 }
 
+/* ACPI's lid (tests/acpi/power.asl: shut): a "Lid Switch" with SW_LID, on */
+static void lid_part(void)
+{
+    int fd = find("Lid Switch");
+    CHECK(fd >= 0, "a Lid Switch device");
+    if (fd < 0)
+        return;
+    unsigned char sw[SW_MAX / 8 + 1] = { 0 }, has[SW_MAX / 8 + 1] = { 0 };
+    CHECK(ioctl(fd, EVIOCGBIT(EV_SW, sizeof has), has) >= 0 && (has[0] & 1), "it has SW_LID");
+    CHECK(ioctl(fd, EVIOCGSW(sizeof sw), sw) >= 0 && (sw[0] & 1), "SW_LID on: the lid shut");
+    printf("inputtest: the lid, shut\n");
+    close(fd);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -309,6 +323,8 @@ int main(int argc, char **argv)
         devices_part("AT Translated Set 2 keyboard", "PS/2 Generic Mouse");
     if (argc > 1 && !strcmp(argv[1], "usb"))      /* QEMU's usb-kbd and usb-tablet, through a driver */
         devices_part("QEMU USB Keyboard", "QEMU USB Tablet");
+    if (argc > 2 && !strcmp(argv[2], "lid"))
+        lid_part();
     if (argc > 1 && !strcmp(argv[1], "power"))
         power_part();
     if (!fails)
