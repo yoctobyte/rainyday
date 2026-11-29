@@ -18,6 +18,22 @@ marked critical or high was checked again in the code before it was fixed.
 | gate H2 | high | VFIO SET_IRQS INTx with count 0 used an unset descriptor number | 17e417f | vfiotest intx |
 | gate H3 | high | /dev/fb0 writes past a too-small cached VRAM mapping | fd7cd0c | drmtest, wctest (no reproducer) |
 
+## Mediums fixed
+
+- fs readlinkat size: ad09fac
+- fs getdents padding: ad09fac (misctest)
+- fs VT ioctls: 8342d0b (vttest)
+- net TUNSETIFF: 67acb5d (nstest)
+- net uevents: 67acb5d
+- net SYN cookies: 6e63b71
+- net recvfrom address: ad09fac
+- net /proc/net: 67acb5d (nstest)
+- mm device cache bits: af09fc2 (wctest)
+- gate I/O and ROM BARs: 69e7364
+- gate domain ids: fc78c3b
+- gate MSI-X masking: ad09fac
+- gate UNMAP_DMA: ad09fac (vfiotest)
+
 ## Open
 
 High:
@@ -26,26 +42,12 @@ High:
   their table (TAKEFD), not only what the call names.
 
 Medium:
-- fs: readlinkat copies ip->size bytes when ip->link holds fewer
-  (hostile ext2 or FUSE): heap disclosure.
-- fs: getdents' record padding is uninitialised kmalloc memory.
 - fs: openat2 RESOLVE_NO_XDEV/NO_MAGICLINKS not checked on a final
   symlink's target; prefix check and open are two walks.
 - fs: RESOLVE_IN_ROOT/BENEATH and a rename during a sleeping walk.
-- fs: VT and keyboard ioctls need only an open console fd.
-- net: TUNSETIFF from another namespace makes first-namespace devices.
-- net: uevents sent from another namespace reach all, as uid 0.
-- net: SYN cookies are checked without a recent overflow.
-- net: recvfrom copies an unfilled source address after SHUT_RD.
-- net: /proc/net/{tcp,udp,unix} show every namespace.
 - net: orphan connections have no limit (remote, zero window).
 - net: AF_UNIX: no unix_may_send; SCM_CREDENTIALS on peek and on streams.
-- mm: mprotect and mremap drop a device region's cache bits (PCD/PWT).
-- gate: I/O BARs and the ROM BAR trusted as the device reports them.
-- gate: IOMMU domain ids wrap at 16 bits and are not reused.
-- gate: irqs_off masks 32 MSI-X entries whatever the table's size.
 - gate: a hot-plugged device counts as alone in its group.
-- gate: VFIO_IOMMU_UNMAP_DMA's size is unbounded (a long walk).
 - gate: console_mem takes sealed memfds and read-only userptr pages.
 
 Low: get_robust_list and kcmp checks; pidfd_send_signal to a group;
