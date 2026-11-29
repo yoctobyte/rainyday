@@ -55,11 +55,12 @@ int bcache_init(struct blkdev *d, uint32_t block_size)
         uint64_t want = frames_total() * PAGE_SIZE / 8 / BMAX;
         nbuf = want > NBUF_MIN ? (int)want : NBUF_MIN;
         bufs = kmalloc((uint64_t)nbuf * sizeof *bufs);
-        pool = kmalloc((uint64_t)nbuf * BMAX);
+        pool = kpages_alloc((uint64_t)nbuf * BMAX / PAGE_SIZE);   /* (page-aligned: hibernation leaves empty ones out by page) */
         staging = kmalloc(BLK_MAX_SECTORS * 512);
         if (!bufs || !pool || !staging) {
             kfree(bufs);
-            kfree(pool);
+            if (pool)
+                kpages_free(pool, (uint64_t)nbuf * BMAX / PAGE_SIZE);
             kfree(staging);
             bufs = 0;
             pool = staging = 0;
@@ -353,6 +354,28 @@ static int sync_some(struct blkdev *disk)
 int bsync(void)
 {
     return sync_some(0);
+}
+
+/* Hibernation leaves a clean cache out of its image (an eighth of RAM:
+   768 MiB of 6 GiB): what no one holds and is written is forgotten
+   before, so the image's records say empty, and the pages behind them
+   need not be kept (power.c, arch_hibernate) */
+void bcache_drop_idle(void)
+{
+    for (int i = 0; i < nbuf; i++)
+        if (bufs[i].dev && !bufs[i].refs && !bufs[i].dirty)
+            forget(&bufs[i]);
+}
+
+int bcache_nbuf(void)
+{
+    return pool ? nbuf : 0;
+}
+
+void *bcache_empty_data(int i)
+{
+    struct buf *b = &bufs[i];
+    return !b->valid && !b->refs && !b->dirty && !b->dev ? b->data : 0;
 }
 
 int bsync_dev(struct blkdev *d)

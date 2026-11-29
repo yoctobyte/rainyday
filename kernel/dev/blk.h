@@ -104,6 +104,9 @@ void brelse(struct buf *b);
 int bsync(void);                        /* write every dirty block */
 int bsync_dev(struct blkdev *d);        /* d's, and those of what shares its disk */
 void bcache_forget(struct blkdev *d, uint64_t sector, uint64_t n);
+void bcache_drop_idle(void);            /* every clean block no one holds forgotten (hibernation) */
+int bcache_nbuf(void);
+void *bcache_empty_data(int i);         /* buffer i's data when it holds nothing (no block, no holder), else 0 */
 
 /* a block device as a file (/dev/vda): blkdev.c */
 long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write);

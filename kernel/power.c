@@ -68,6 +68,8 @@ long pm_hibernate(void)
     current->cpus_allowed = 1;
     for (int n = 0; arch_suspend_cpu() != 0 && n < 100; n++)
         yield();
+    bsync();                            /* (the block cache written, and its clean blocks let go: not in the image) */
+    bcache_drop_idle();
     blk_flush_all(0);                   /* (what the disks hold in their caches: out first) */
     r = pci_pm_suspend_except(d->disk->pm);   /* (the resume disk's driver goes on: the image goes through it) */
     if (r < 0) {

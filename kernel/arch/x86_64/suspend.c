@@ -226,10 +226,13 @@ int arch_suspend(void)
    parked, and hib_stub copies those over from a frame of its own on page
    tables of its own, and jumps into s3_wake: the image comes back as from
    S3 (its drivers set their devices up again), and pmm_rebuild makes its
-   free list again (free frames are not in the image). RAM past 4 GiB: not
-   yet (refused). */
+   free list again (free frames are not in the image). The stub's tables
+   cover the RAM to its top (2 MiB pages, one table of 1 GiB directories:
+   to 512 GiB; past that refused). */
 #include "../../dev/blk.h"
 #include "../../mm.h"
+#include "../../kmalloc.h"
+#include "../../mm/vm.h"
 #include "../../multiboot.h"
 
 extern char __executable_start[], _edata[];
@@ -237,7 +240,7 @@ extern char hib_stub[], hib_stub_end[];
 
 #define HIB_MAGIC   0x5341424e52494148ull   /* "HAIRNBAS": its first page */
 #define HIB_MAXEXT  8192
-#define HIB_TOP     0x100000000ull          /* (the stub's page tables: the first 4 GiB) */
+#define HIB_TOP     (512ull << 30)          /* (the stub's page tables: one PDPT of 1 GiB directories) */
 
 struct hib_ext { uint64_t pa, n; };
 static struct hib_head {
@@ -257,6 +260,16 @@ void arch_hib_mark(void)
     hib_sum = h;
 }
 
+/* the end of the highest RAM: what the stub's tables must reach */
+static uint64_t ram_top(void)
+{
+    uint64_t top = 0;
+    for (int i = 0; i < boot.nmmap; i++)
+        if (boot.mmap[i].type == 1 && boot.mmap[i].addr + boot.mmap[i].len > top)
+            top = boot.mmap[i].addr + boot.mmap[i].len;
+    return top;
+}
+
 static uint64_t ram_pages(void)
 {
     uint64_t n = 0;
@@ -264,6 +277,33 @@ static uint64_t ram_pages(void)
         if (boot.mmap[i].type == 1)
             n += boot.mmap[i].len / PAGE_SIZE;
     return n;
+}
+
+/* the block cache's empty buffers (bcache_drop_idle): their frames, a
+   bit each, left out of the image (0: none could be had, all go in) */
+static uint8_t *hib_skip;
+static uint64_t hib_skip_frames;
+
+static void hib_skip_make(void)
+{
+    hib_skip_frames = ram_top() / PAGE_SIZE;
+    hib_skip = kzalloc((hib_skip_frames + 7) / 8);
+    if (!hib_skip)
+        return;
+    for (int i = 0; i < bcache_nbuf(); i++) {
+        void *data = bcache_empty_data(i);
+        if (!data)
+            continue;
+        uint64_t pa = vm_lookup(vm_kernel_pml4(), (uint64_t)(unsigned long)data);
+        if (pa && pa / PAGE_SIZE < hib_skip_frames && !((uint64_t)(unsigned long)data & (PAGE_SIZE - 1)))
+            hib_skip[pa / PAGE_SIZE / 8] |= (uint8_t)(1 << (pa / PAGE_SIZE % 8));
+    }
+}
+
+static int hib_skipped(uint64_t pa)
+{
+    uint64_t f = pa / PAGE_SIZE;
+    return hib_skip && f < hib_skip_frames && (hib_skip[f / 8] >> (f % 8) & 1);
 }
 
 /* the extents of the image (in hib_ext); -1: too many, or RAM past HIB_TOP */
@@ -275,7 +315,7 @@ static int hib_extents(uint64_t *next, uint64_t *npages)
             continue;
         uint64_t a = PAGE_ROUND_UP(boot.mmap[i].addr), e = PAGE_ROUND_DOWN(boot.mmap[i].addr + boot.mmap[i].len);
         for (uint64_t pa = a; pa < e; pa += PAGE_SIZE) {
-            if (!frame_in_image(pa))
+            if (!frame_in_image(pa) || hib_skipped(pa))
                 continue;
             if (pa >= HIB_TOP)
                 return -1;
@@ -302,11 +342,17 @@ static uint64_t ext_pages(uint64_t next)
 static int hib_write(struct blkdev *d)
 {
     uint64_t next, np;
-    if (hib_extents(&next, &np) < 0)
+    int r = hib_extents(&next, &np);
+    kfree(hib_skip);                    /* (its frames were counted in already, or not: no matter now) */
+    hib_skip = 0;
+    if (r < 0)
         return -ENOMEM;
     uint64_t sect = 8 * (1 + ext_pages(next));
-    if ((sect + 8 * np) > d->sectors)
+    if ((sect + 8 * np) > d->sectors) {
+        kprintf("rainyday: hibernation: the image is %llu MiB, %s holds %llu\n", (unsigned long long)(np >> 8),
+                d->name, (unsigned long long)(d->sectors >> 11));
         return -ENOSPC;
+    }
     for (uint64_t i = 0; i < ext_pages(next); i++)
         if (blk_io(d, 8 + 8 * i, (uint8_t *)hib_ext + i * PAGE_SIZE, 8, 1) < 0)
             return -EIO;
@@ -361,6 +407,7 @@ int arch_hibernate(struct blkdev *d)
     kept_gs = rdmsr(MSR_GS_BASE);
     kept_kgs = rdmsr(MSR_KERNEL_GS_BASE);
     int r, back = 0;
+    hib_skip_make();                    /* (before the save: the image's side frees it) */
     if (suspend_save(&ctx) == 0) {
         this_cpu->cur = 0;              /* (its disk polled: nothing may sleep here) */
         r = hib_write(d);
@@ -472,21 +519,27 @@ void arch_hib_resume(struct blkdev *d)
     hib_head.magic = magic;
     if (d->disk->flush)
         d->disk->flush(d->disk);
-    /* page tables of the stub's own: 2 MiB pages over the first 4 GiB, at
-       0, in the direct map, and the kernel's mapping (its first GiB) */
+    /* page tables of the stub's own: 2 MiB pages over the RAM (the first 4
+       GiB at least: the devices' holes are harmless), at 0, in the direct
+       map, and the kernel's mapping (its first GiB) */
     uint64_t pml4 = frame_alloc(), pdpt = frame_alloc(), kpdpt = frame_alloc(), stub = frame_alloc();
-    uint64_t pd[4];
-    for (int i = 0; i < 4; i++)
-        pd[i] = frame_alloc();
-    if (!pml4 || !pdpt || !kpdpt || !stub || !pd[0] || !pd[1] || !pd[2] || !pd[3])
+    if (!pml4 || !pdpt || !kpdpt || !stub)
         goto nomem;
-    for (int i = 0; i < 4; i++) {
-        uint64_t *t = P2V(pd[i]);
+    uint64_t gibs = (ram_top() + (1ull << 30) - 1) >> 30, pd0 = 0;
+    if (gibs < 4)
+        gibs = 4;
+    for (uint64_t i = 0; i < gibs && i < 512; i++) {
+        uint64_t pd = frame_alloc();
+        if (!pd)
+            goto nomem;
+        uint64_t *t = P2V(pd);
         for (int k = 0; k < 512; k++)
-            t[k] = (((uint64_t)i << 30) + ((uint64_t)k << 21)) | 0x83;   /* present, writable, 2 MiB */
-        ((uint64_t *)P2V(pdpt))[i] = pd[i] | 3;
+            t[k] = ((i << 30) + ((uint64_t)k << 21)) | 0x83;   /* present, writable, 2 MiB */
+        ((uint64_t *)P2V(pdpt))[i] = pd | 3;
+        if (i == 0)
+            pd0 = pd;
     }
-    ((uint64_t *)P2V(kpdpt))[510] = pd[0] | 3;
+    ((uint64_t *)P2V(kpdpt))[510] = pd0 | 3;
     ((uint64_t *)P2V(pml4))[0] = pdpt | 3;
     ((uint64_t *)P2V(pml4))[256] = pdpt | 3;   /* (DIRECT_MAP: slot 256) */
     ((uint64_t *)P2V(pml4))[511] = kpdpt | 3;  /* (KERNEL_VMA: slot 511, then 510) */
