@@ -287,6 +287,43 @@ static void may_send(void)
     close(sc);
 }
 
+/* a stream's SCM_CREDENTIALS are its bytes' writer's, a read stopping
+   where the writer changes (as Linux; were the connection's for all: the
+   second audit's low list) */
+static pid_t read_cred(int fd, char *b, int n, int *got)
+{
+    char cb[CMSG_SPACE(sizeof(struct ucred))];
+    struct iovec io = { b, (size_t)n };
+    struct msghdr m = { .msg_iov = &io, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb };
+    *got = (int)recvmsg(fd, &m, 0);
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    if (*got <= 0 || !c || c->cmsg_type != SCM_CREDENTIALS)
+        return -1;
+    struct ucred u;
+    memcpy(&u, CMSG_DATA(c), sizeof u);
+    return u.pid;
+}
+
+static void stream_creds(void)
+{
+    int sv[2], one = 1;
+    check("stream_creds: pair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 &&
+          setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0);
+    check("stream_creds: ours", write(sv[1], "abc", 3) == 3);
+    pid_t c = fork();
+    if (c == 0)
+        _exit(write(sv[1], "xyz", 3) == 3 ? 0 : 1);
+    waitpid(c, 0, 0);
+    char b[16];
+    int n;
+    pid_t who = read_cred(sv[0], b, sizeof b, &n);
+    check("stream_creds: the first writer's bytes", n == 3 && who == getpid() && !memcmp(b, "abc", 3));
+    who = read_cred(sv[0], b, sizeof b, &n);
+    check("stream_creds: the second's, with its pid", n == 3 && who == c && !memcmp(b, "xyz", 3));
+    close(sv[0]);
+    close(sv[1]);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -401,6 +438,7 @@ int main(void)
     cycles();
     limits();
     may_send();
+    stream_creds();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;

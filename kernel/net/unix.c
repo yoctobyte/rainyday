@@ -194,6 +194,53 @@ static void drop_queue(struct socket *s)
     s->rq_count = 0;
     urights_free(s->rights);
     s->rights = 0;
+    while (s->cmarks) {
+        struct credmark *m = s->cmarks;
+        s->cmarks = m->next;
+        kfree(m);
+    }
+    s->ncmarks = 0;
+}
+
+/* a stream's bytes are marked with their writer where it changes (as
+   Linux's skbs carry theirs): the connection's own creds were given for
+   all, whoever had the descriptor since (the second audit's low list).
+   0, or -EAGAIN: MAXCMARKS changes not yet read (the writer waits) */
+#define MAXCMARKS 32
+static int cred_mark(struct socket *p)
+{
+    struct credmark *last = p->cmarks;
+    while (last && last->next)
+        last = last->next;
+    if (last && last->pid == current->tgid && last->uid == current->uid && last->gid == current->gid)
+        return 0;
+    if (p->ncmarks >= MAXCMARKS)
+        return -EAGAIN;
+    struct credmark *m = kmalloc(sizeof *m);
+    if (!m)
+        return -EAGAIN;
+    m->next = 0;
+    m->at = p->rtail;
+    m->pid = current->tgid;
+    m->uid = current->uid;
+    m->gid = current->gid;
+    if (last)
+        last->next = m;
+    else
+        p->cmarks = m;
+    p->ncmarks++;
+    return 0;
+}
+
+/* the marks a read has passed let go (the last kept: it may go on) */
+static void cred_pass(struct socket *s)
+{
+    while (s->cmarks && s->cmarks->next && s->cmarks->next->at <= s->rhead) {
+        struct credmark *m = s->cmarks;
+        s->cmarks = m->next;
+        kfree(m);
+        s->ncmarks--;
+    }
 }
 
 /* ---- the collector of descriptor cycles ----
@@ -635,6 +682,13 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
         memcpy(tmp, buf + done, k);
         if (s->peer != p || p->shut_rd || URING - (p->rtail - p->rhead) < k)
             continue;
+        if (cred_mark(p) < 0) {         /* (too many writers' changes unread: as a full ring) */
+            if (done || nonblock)
+                break;
+            if (sleep_on(p) < 0)
+                return -EINTR;
+            continue;
+        }
         for (uint64_t i = 0; i < k; i++)
             p->ring[(p->rtail + i) % URING] = tmp[i];
         p->rtail += k;
@@ -673,10 +727,20 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
     }
     if (r && r->at > s->rhead && r->at - s->rhead < k)
         k = r->at - s->rhead;
+    cred_pass(s);
+    struct credmark *cm = s->cmarks;
+    if (cm && cm->at <= s->rhead) {     /* the first byte's writer, for SCM_CREDENTIALS */
+        s->last_pid = cm->pid;
+        s->last_uid = cm->uid;
+        s->last_gid = cm->gid;
+        if (s->passcred && cm->next && cm->next->at - s->rhead < k)
+            k = cm->next->at - s->rhead;    /* (as Linux: one writer's bytes a read) */
+    }
     for (uint64_t i = 0; i < k; i++)
         buf[i] = s->ring[(s->rhead + i) % URING];
     if (!peek) {
         s->rhead += k;
+        cred_pass(s);
         while (s->rights && s->rights->at < s->rhead) {     /* passed by a plain read */
             struct urights *gone = s->rights;
             s->rights = gone->next;

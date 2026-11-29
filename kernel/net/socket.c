@@ -1065,9 +1065,9 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
         if (rights)
             give_rights(m, m->control ? room : 0, rights, flags);
         if (r >= 0 && s->domain == AF_UNIX && s->passcred) {
-            /* a datagram's sender; a stream's peer (as Linux, which marks
-               each piece with its writer: here the one writer) */
-            int dg = s->type != SOCK_STREAM;
+            /* a datagram's sender; a stream's bytes' writer (marked where it
+               changed, as Linux's pieces each carry theirs); else its peer */
+            int dg = s->type != SOCK_STREAM || s->cmarks;
             from.cr_pid = pid_vnr(dg ? s->last_pid : s->peer_pid);
             from.cr_uid = dg ? s->last_uid : s->peer_uid;
             from.cr_gid = dg ? s->last_gid : s->peer_gid;

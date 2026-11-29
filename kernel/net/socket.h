@@ -36,6 +36,13 @@ struct urights {
     struct file *f[];
 };
 
+struct credmark {                /* a stream's bytes from offset at on: written by this one */
+    struct credmark *next;
+    uint64_t at;
+    int32_t pid;
+    uint32_t uid, gid;
+};
+
 struct dgram {
     struct dgram *next;
     struct urights *rights;     /* AF_UNIX: what came with it (else unused) */
@@ -90,6 +97,8 @@ struct socket {
     char *ring;                 /* stream: bytes for us to read */
     uint64_t rhead, rtail;
     struct urights *rights;     /* stream: descriptors sent with them, by offset */
+    struct credmark *cmarks;    /* stream: who wrote from each offset on (SCM_CREDENTIALS) */
+    int ncmarks;
     struct socket *acc_head, *acc_tail, *acc_next;  /* connections to accept */
     struct inode *uinode;       /* bound to this socket file */
     char uname[109];            /* the bound name (abstract: starts with NUL) */
