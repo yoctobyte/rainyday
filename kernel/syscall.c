@@ -3930,24 +3930,36 @@ static long sys_close_range(unsigned first, unsigned last, unsigned flags)
 #define RESOLVE_IN_ROOT       0x10
 #define RESOLVE_CACHED        0x20
 
-static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve);
+static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve,
+                            uint32_t dev, int depth);
 
-static int resolve_check(struct path dir, const char *path, uint64_t resolve)
+static int resolve_walk(struct path dir, const char *path, uint64_t resolve, uint32_t dev, int depth)
 {
     size_t n = strlen(path);
     if (n >= PATH_MAX)
         return -ENAMETOOLONG;
+    if (depth > 8)
+        return -ELOOP;
     char *pre = kmalloc(n + 1);         /* (not 4 KiB of a 16 KiB kernel stack) */
     if (!pre)
         return -ENOMEM;
-    int r = resolve_prefixes(dir, path, n, pre, resolve);
+    int r = resolve_prefixes(dir, path, n, pre, resolve, dev, depth);
     kfree(pre);
     return r;
 }
 
-static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve)
+static int resolve_check(struct path dir, const char *path, uint64_t resolve)
 {
-    uint32_t dev = dir.ip->dev;
+    return resolve_walk(dir, path, resolve, dir.ip->dev, 0);
+}
+
+/* each prefix of path, as the open will meet it. A plain symlink's text
+   is walked the same way when NO_XDEV or NO_MAGICLINKS is asked: where it
+   leads counts too (a link to another mount, or to /proc/self/ns/net,
+   had passed: the second audit) */
+static int resolve_prefixes(struct path dir, const char *path, size_t n, char *pre, uint64_t resolve,
+                            uint32_t dev, int depth)
+{
     for (size_t i = 0; i <= n; i++) {
         if (i < n && path[i] != '/')
             continue;
@@ -3958,14 +3970,29 @@ static int resolve_prefixes(struct path dir, const char *path, size_t n, char *p
         struct inode *ip;
         if (fs_lookup_nofollow(dir, pre, &ip) < 0)
             return 0;                   /* the open says what is missing */
+        if ((resolve & RESOLVE_NO_XDEV) && ip->dev != dev)
+            return -EXDEV;
         if ((ip->mode & S_IFMT) == S_IFLNK) {
             if (resolve & RESOLVE_NO_SYMLINKS)
                 return -ELOOP;
             if ((resolve & RESOLVE_NO_MAGICLINKS) && ip->gen)
                 return -ELOOP;          /* /proc's generated links */
+            if ((resolve & (RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS)) && ip->link) {
+                /* the link's own directory: the prefix up to its last '/' */
+                size_t k = i;
+                while (k > 0 && pre[k - 1] != '/')
+                    k--;
+                struct path ld = dir;
+                if (k > 0) {
+                    pre[k] = 0;
+                    if (fs_lookup_path(dir, pre, &ld) < 0)
+                        return 0;
+                }
+                int r = resolve_walk(ip->link[0] == '/' ? current->root : ld, ip->link, resolve, dev, depth + 1);
+                if (r < 0)
+                    return r;
+            }
         }
-        if ((resolve & RESOLVE_NO_XDEV) && ip->dev != dev)
-            return -EXDEV;
     }
     return 0;
 }

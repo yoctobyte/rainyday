@@ -221,6 +221,17 @@ int main(int argc, char **argv)
                      errno == EXDEV);
     check("no magic links", openat2_(root, "proc/self/fd/0", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS) == -1 &&
                             errno == ELOOP);
+    /* through an ordinary symlink: where it leads counts (the second audit) */
+    check("symlinks for openat2", symlinkat("/proc/self/status", d, "toproc") == 0 &&
+                                  symlinkat("/proc/self/fd/0", d, "tomagic") == 0);
+    check("no xdev through a link", openat2_(d, "toproc", O_RDONLY, 0, RESOLVE_NO_XDEV) == -1 && errno == EXDEV);
+    check("no magic links through a link", openat2_(d, "tomagic", O_RDONLY, 0, RESOLVE_NO_MAGICLINKS) == -1 &&
+                                           errno == ELOOP);
+    fd = openat2_(d, "l", O_RDONLY, 0, RESOLVE_NO_XDEV | RESOLVE_NO_MAGICLINKS);
+    check("a link within the mount", fd >= 0);
+    close(fd);
+    unlinkat(d, "toproc", 0);
+    unlinkat(d, "tomagic", 0);
     check("cached creat", openat2_(d, "new", O_CREAT | O_WRONLY, 0600, RESOLVE_CACHED) == -1 &&
                           errno == EAGAIN);
     close(root);
