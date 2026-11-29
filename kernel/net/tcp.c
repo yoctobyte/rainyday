@@ -56,6 +56,7 @@ struct tcb {
     uint32_t irs, rcv_nxt, adv_wnd;
     uint16_t mss;
     int nsyn;                           /* LISTEN: half-open connections (SYN_RCVD) */
+    uint64_t orphan_until;              /* closed by its program and still finishing: aborted then */
     uint64_t cookie_step;               /* LISTEN: cookie_count() + 1 when it last sent a cookie (0: never) */
     uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent;
                                            with rbuf, 0 while half-open */
@@ -287,6 +288,18 @@ static void tcb_free(struct tcb *t)
 }
 
 /* gone to CLOSED: free it if nobody holds it */
+#define MAX_ORPHANS 256
+#define ORPHAN_TIME (120 * HZ)
+
+/* connections their programs closed that are still finishing */
+static int orphans(void)
+{
+    int n = 0;
+    for (struct tcb *c = tcbs; c; c = c->next)
+        n += !c->sock && !c->listener && c->state != CLOSED;
+    return n;
+}
+
 static void to_closed(struct tcb *t)
 {
     t->state = CLOSED;
@@ -719,6 +732,10 @@ static void tcp_timer_held(void)
         if (t->dead_at && ticks >= t->dead_at &&
             (t->state == TIME_WAIT || (t->state == FIN_WAIT_2 && !t->sock))) {
             to_closed(t);
+        } else if (!t->sock && !t->listener && t->orphan_until && ticks >= t->orphan_until &&
+                   t->state != TIME_WAIT && t->state != FIN_WAIT_2) {
+            send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);   /* (still sending after ORPHAN_TIME: given up) */
+            to_closed(t);
         } else if (t->rto_at && ticks >= t->rto_at) {
             t->rto_at = 0;
             if (++t->retries > MAX_RETRIES) {
@@ -1052,12 +1069,17 @@ static void tcp_close_held(struct socket *s)
         return;
     case ESTABLISHED:
     case CLOSE_WAIT:
-        if (t->rlen) {                  /* unread data: abort, as Linux does */
+        if (t->rlen || orphans() >= MAX_ORPHANS) {
+            /* unread data: abort, as Linux does; and past MAX_ORPHANS
+               (Linux's tcp_max_orphans): a remote peer advertising a
+               zero window, taking a byte a probe, kept every closed
+               connection's 128 KiB for ever (the second audit) */
             send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
             to_closed(t);
             return;
         }
         t->fin_wanted = 1;
+        t->orphan_until = ticks + ORPHAN_TIME;
         output(t);
         return;
     case FIN_WAIT_2:
