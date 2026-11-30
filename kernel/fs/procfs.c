@@ -1529,14 +1529,10 @@ void procfs_add(struct proc *p)
 /* /proc/<pid>'s owner: the process's effective ids, or root's while it is
    not dumpable (a setuid program, ids changed, PR_SET_DUMPABLE 0), as
    Linux's task_dump_owner: its files are then not its old user's to open */
-void procfs_owner(struct proc *p)
+static void dir_owner(int pid, uint32_t uid, uint32_t gid)
 {
-    char path[48];
     struct inode *dir, *ip;
-    ksnprintf(path, sizeof path, "%d", proc_leader(p)->pid);
-    uint32_t uid = p->dumpable ? p->euid : 0, gid = p->dumpable ? p->egid : 0;
-    cred_kernel(1);
-    if (fs_lookup(fs_ipath(mount_procroot()), path, &dir) == 0) {
+    if ((dir = pid_dir(pid)) != 0) {    /* (by its dentry: a thread's is there but not listed) */
         dir->uid = uid;
         dir->gid = gid;
         for (struct dentry *d = dir->children; d; d = d->next) {
@@ -1548,6 +1544,19 @@ void procfs_owner(struct proc *p)
         if (fs_lookup(fs_ipath(dir), "ns", &ip) == 0)
             ip->uid = uid, ip->gid = gid;
     }
+}
+
+/* the process's /proc/<pid>, and the thread's own /proc/<tid> (what
+   /proc/self/task/<tid> is): a thread's had stayed root's, made before it
+   had ids, so pthread_setname_np (its comm written) was EACCES for any
+   program not root's (pipewire, wireplumber) */
+void procfs_owner(struct proc *p)
+{
+    uint32_t uid = p->dumpable ? p->euid : 0, gid = p->dumpable ? p->egid : 0;
+    cred_kernel(1);
+    dir_owner(proc_leader(p)->pid, uid, gid);
+    if (proc_leader(p) != p)
+        dir_owner(p->pid, uid, gid);
     cred_kernel(0);
 }
 

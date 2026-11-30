@@ -587,7 +587,9 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             to_closed(t);
             return;
         }
-        t->err = (t->state == CLOSE_WAIT || t->state == ESTABLISHED) ? ECONNRESET : 0;
+        /* (as Linux's tcp_reset: in CLOSE_WAIT the peer had said it was done:
+           EPIPE, the next send's SIGPIPE too) */
+        t->err = t->state == CLOSE_WAIT ? EPIPE : t->state == ESTABLISHED ? ECONNRESET : 0;
         to_closed(t);
         return;
     }
@@ -671,6 +673,14 @@ synchronized:
         break;
     }
 
+    /* data for a connection its program closed (FIN sent, nobody to read
+       it): a RST, and gone, as Linux (tcp_rcv_state_process, RCV_SHUTDOWN).
+       The sender learns at once its data goes nowhere: its next send EPIPE */
+    if (dlen && !t->sock && (t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2)) {
+        send_seg(t, t->snd_nxt, F_RST | F_ACK, 0, 0);
+        to_closed(t);
+        return;
+    }
     int need_ack = 0;
     if (dlen && (t->state == ESTABLISHED || t->state == FIN_WAIT_1 || t->state == FIN_WAIT_2)) {
         uint32_t n = rbuf_free(t);
@@ -959,10 +969,12 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
         if (t->err) {
             int e = t->err;
             t->err = 0;
+            if (e == EPIPE && !done)
+                sock_sigpipe();
             return done ? (long)done : -e;
         }
         if ((t->state != ESTABLISHED && t->state != CLOSE_WAIT) || t->fin_wanted || s->shut_wr) {
-            signal_send(current, SIGPIPE);
+            sock_sigpipe();
             return done ? (long)done : -EPIPE;
         }
         uint32_t room = SBUF - t->slen;

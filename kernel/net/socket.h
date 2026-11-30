@@ -197,6 +197,7 @@ long sys_accept4(long fd, uint64_t addr, uint64_t lenp, int flags);
 long sys_connect(long fd, uint64_t addr, uint64_t len);
 long sys_getname(long fd, uint64_t addr, uint64_t lenp, int peer);
 long sys_sendto(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
+void sock_sigpipe(void);                /* SIGPIPE for a send to a gone peer, unless MSG_NOSIGNAL */
 long sys_recvfrom(long fd, unsigned long buf, uint64_t n, int flags, unsigned long addr, unsigned long lenp);
 long sys_msg(long fd, unsigned long msg, int flags, int recv);
 long sys_shutdown(long fd, int how);

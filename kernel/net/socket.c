@@ -112,16 +112,35 @@ void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint3
 }
 
 /* a process's hotplug event (udevd passing on what it made of the
-   kernel's): to the groups its address names, root's only */
+   kernel's): to the groups its address names, or to one socket by its
+   port (udevd's manager hands a worker its event so: refused before, each
+   handoff had killed the worker and forked another), root's only */
 static long uevent_send(struct socket *s, const char *b, uint64_t n, uint64_t addr, uint64_t alen)
 {
     uint32_t sa[3];
     if (!addr || alen < 12 || copy_from_user(sa, addr, sizeof sa))
         return -ECONNREFUSED;           /* (to the kernel: it takes none) */
-    if (!sa[2] || sa[1])
-        return -ECONNREFUSED;           /* (unicast to a process: not offered) */
     if (!capable(CAP_NET_ADMIN))
         return -EPERM;
+    if (sa[1] && !sa[2]) {              /* unicast to a process's socket (udevd's manager to a worker) */
+        if (n > 0xFFFF)
+            return -EMSGSIZE;
+        for (struct socket *o = sockets; o; o = o->next)
+            if (o->domain == AF_NETLINK && o->proto == NETLINK_KOBJECT_UEVENT && o->lip == sa[1] &&
+                o->net == net_now()) {
+                struct dgram meta;
+                memset(&meta, 0, sizeof meta);
+                meta.nl_port = s->lip;  /* (who sent it: the worker trusts only its manager) */
+                meta.cr_pid = current->tgid;
+                meta.cr_uid = current->uid;
+                meta.cr_gid = current->gid;
+                dgram_deliver(o, &meta, (const uint8_t *)b, n);
+                return (long)n;
+            }
+        return -ECONNREFUSED;           /* (nobody at that port) */
+    }
+    if (!sa[2])
+        return -ECONNREFUSED;
     nl_broadcast(NETLINK_KOBJECT_UEVENT, sa[2], b, n, s->lip, current->tgid, current->uid, current->gid);
     return (long)n;
 }
@@ -738,7 +757,29 @@ static long send_k(struct socket *s, const char *b, uint64_t n, int nb, uint64_t
     return send_to(s, b, n, nb, has_dst, ip, port);
 }
 
+#define MSG_NOSIGNAL 0x4000
+
+/* a send to a peer that is gone: SIGPIPE, unless the call said MSG_NOSIGNAL
+   (sd-varlink's sends do: without it systemd-userdbd's workers died of
+   the signal when a client left, and every user lookup waited it out) */
+void sock_sigpipe(void)
+{
+    if (!current->nosigpipe)
+        signal_send(current, SIGPIPE);
+}
+
+static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen);
+
 long sys_sendto(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
+{
+    int was = current->nosigpipe;
+    current->nosigpipe = (flags & MSG_NOSIGNAL) != 0;
+    long r = sendto_one(fd, buf, n, flags, addr, alen);
+    current->nosigpipe = was;
+    return r;
+}
+
+static long sendto_one(long fd, unsigned long buf, uint64_t n, int flags, uint64_t addr, uint64_t alen)
 {
     int err;
     struct socket *s = fd_sock(fd, &err);
@@ -977,7 +1018,20 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
 /* sendmsg/recvmsg: one datagram from or into the gathered iovecs. The
    msghdr and the iovecs are copied in once; recvmsg's answers (namelen,
    controllen, flags) are written back at the end */
+static long msg_one(long fd, unsigned long msg, int flags, int recv);
+
 long sys_msg(long fd, unsigned long msg, int flags, int recv)
+{
+    if (recv)
+        return msg_one(fd, msg, flags, recv);
+    int was = current->nosigpipe;
+    current->nosigpipe = (flags & MSG_NOSIGNAL) != 0;
+    long r = msg_one(fd, msg, flags, recv);
+    current->nosigpipe = was;
+    return r;
+}
+
+static long msg_one(long fd, unsigned long msg, int flags, int recv)
 {
     struct msghdr_k mh, *m = &mh;
     if (copy_from_user(m, msg, sizeof *m))

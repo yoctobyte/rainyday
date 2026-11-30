@@ -661,7 +661,7 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
         if (!p || s->shut_wr || p->shut_rd) {
             if (done)
                 break;
-            signal_send(current, SIGPIPE);
+            sock_sigpipe();
             return -EPIPE;
         }
         uint64_t room = URING - (p->rtail - p->rhead);
@@ -799,7 +799,7 @@ static long msg_queue(struct socket *s, struct socket *to, const char *buf, uint
                 e = -ENOTCONN;
                 break;
             }
-            signal_send(current, SIGPIPE);
+            sock_sigpipe();
             e = -EPIPE;
             break;
         }

@@ -2069,7 +2069,7 @@ static long sys_priority(int which, int who, int set, int value)
     if (which < 0 || which > 2)
         return -EINVAL;
     if (who == 0)
-        who = which == 0 ? current->tgid : which == 1 ? current->pgid : (int)current->uid;
+        who = which == 0 ? current->pid : which == 1 ? current->pgid : (int)current->uid;
     else if (which != 2 && !(who = pid_global(who)))
         return -ESRCH;                  /* (one the caller cannot see) */
     if (value < -20)
@@ -2081,8 +2081,10 @@ static long sys_priority(int which, int who, int set, int value)
         struct proc *q = &procs[i];
         if (q->state == P_UNUSED || q->state == P_ZOMBIE)
             continue;
-        int match = which == 0 ? q->tgid == who : which == 1 ? q->pgid == who
-                                                              : (int)q->uid == who;
+        /* PRIO_PROCESS names one thread, as Linux (find_task_by_vpid): a
+           thread's id was ESRCH (RTKit raises a thread's priority by it) */
+        int match = which == 0 ? q->pid == who : which == 1 ? q->pgid == who
+                                                             : (int)q->uid == who;
         if (!match)
             continue;
         found = 1;

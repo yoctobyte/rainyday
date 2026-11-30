@@ -256,6 +256,7 @@ struct proc {
     void *rtos_tsem;            /* rtos users' per-thread semaphore (wifi_osi.c), made on first use */
     uint32_t personality;       /* personality(2)'s value, kept */
     int membarrier;             /* membarrier registrations (the leader's) */
+    int nosigpipe;              /* in a send with MSG_NOSIGNAL: EPIPE without the signal (sock_sigpipe) */
     struct path cwd;
     struct path root;           /* chroot; ip 0: the namespace's root */
     /* credentials (cred.c): real, effective, saved, filesystem */

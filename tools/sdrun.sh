@@ -24,7 +24,7 @@ kernel=$(realpath "$1")
 cmd=$2
 img=${IMG:-${TMPDIR:-/tmp}/rainyday-sdimg/sd.img}
 root=${SDROOT:-$HOME/.cache/rainyday-systemd/x/root.x86_64}
-work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-sdrun.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-sdrun.XXXXXX") || { echo "sdrun: no work directory under ${TMPDIR:-/tmp}"; exit 2; }
 trap '[[ ${KEEP:-} == 1 ]] && echo "sdrun: kept $work" || rm -rf -- "$work"' EXIT
 if [[ ! -f $img ]]; then
   [[ -x $root/usr/lib/systemd/systemd ]] || { echo "sdrun: no systemd root at $root"; exit 2; }
@@ -46,12 +46,14 @@ if [[ ! -f $img ]]; then
   # a mirror for pacman (the bootstrap's list is all commented out)
   sed -i 's|^#Server = https://geo.mirror.pkgbuild.com|Server = https://geo.mirror.pkgbuild.com|' "$tree/etc/pacman.d/mirrorlist"
   mkdir -p "$(dirname "$img")"
-  mke2fs -q -t ext2 -O ^dir_index -d "$tree" "$img" "${SIZE:-12288}M"
+  rm -f -- "$img.new"                 # (made aside, renamed when whole: a failed make leaves no image)
+  mke2fs -q -t ext2 -O ^dir_index -d "$tree" "$img.new" "${SIZE:-12288}M" || { echo "sdrun: mke2fs failed"; exit 2; }
   (cd "$tree" && find . -mindepth 1 | sed 's|^\.||') |
     awk '{ printf "sif \"%s\" uid 0\nsif \"%s\" gid 0\n", $0, $0 }' > "$work/chown.dbg"
   printf 'sif / uid 0\nsif / gid 0\n' >> "$work/chown.dbg"
-  debugfs -w -f "$work/chown.dbg" "$img" > /dev/null 2>&1
+  debugfs -w -f "$work/chown.dbg" "$img.new" > /dev/null 2>&1
   chmod -R u+rwX "$tree"; rm -rf -- "$tree"
+  mv -- "$img.new" "$img"
 fi
 # the command, as a service on the console: written into the image
 cat > "$work/sdrun.service" <<'EOF'
@@ -64,7 +66,7 @@ Type=oneshot
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/console
-ExecStart=/bin/sh -c '/bin/sh /root/sdrun.cmd; echo "sdrun: exit $?"'
+ExecStart=/bin/sh -c 'echo "sdrun: start"; /bin/sh /root/sdrun.cmd; echo "sdrun: exit $?"'
 ExecStartPost=/usr/bin/systemctl poweroff --no-block
 EOF
 printf '%s\n' "$cmd" > "$work/sdrun.cmd"
@@ -151,5 +153,5 @@ done
 wait $q
 rm -f -- "$mon"
 tr -d '\r' < "$work/console" | sed 's/\x1b\[[?0-9;]*[a-zA-Z]//g' > "$work/out"   # (pacman's ESC[?25l too)
-grep -a -A100000 'Rainyday.s command\|^sdrun' "$work/out" | grep -av '^rainyday:' | head -400
+sed -n '/^sdrun: start/,/^sdrun: exit/p' "$work/out" | grep -av '^rainyday:\|^sdrun: start'   # (the command's output and its exit)
 grep -aq '^sdrun: exit' "$work/out" || { echo "sdrun: no exit (timeout or hang)"; grep -a 'FAILED\|panic' "$work/out" | head; exit 1; }
