@@ -4,7 +4,8 @@
 # by drivers/build/vfiodev_test through the drivers' library too, and
 # drivers/build/confine_test: a driver under the real confinement, ticket 0037).
 #   tools/vfiotest.sh KERNEL.elf [BUSYBOX]
-#   IOMMU=1    q35 with an Intel IOMMU (type1; without: no-IOMMU mode)
+#   IOMMU=1    q35 with an Intel IOMMU (type1; without: no-IOMMU mode), and an RMRR
+#              for the NVMe (intel_iommu=rmrr:): kept identity, the owner kept off it
 #   IOMMU=ir   the same with interrupt remapping (a forged interrupt refused)
 #   ARGS=intx  vfiotest with the legacy interrupt line instead of MSI-X
 #   DRIVERS=build-pxx  (with LIB=1) the library test as pxx built it
@@ -36,13 +37,15 @@ printf 'echo VFIO-DONE\n' >> "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/u.cpio" "$bb" "$work/run.sh" "${extra[@]}" >/dev/null
 truncate -s 1M "$work/gate.img" && printf 'RAINYDAY-VFIO-TEST' | dd of="$work/gate.img" conv=notrunc status=none
 machine=()
+rmrr=
+[[ -n ${IOMMU:-} ]] && rmrr=intel_iommu=rmrr:00:03.0@0xfeffc000+0x4000   # (an RMRR for the NVMe: QEMU's DMAR has none; the range firmware's)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35 -device intel-iommu,intremap=off)
 [[ ${IOMMU:-} == ir ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 120 nice qemu-system-x86_64 -enable-kvm -cpu host "${machine[@]}" -kernel "$kernel" -m 512M \
   -serial "file:$work/console" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -initrd "$work/u.cpio" -drive "file=$work/gate.img,if=none,id=g,format=raw" -device nvme,drive=g,serial=gate1 \
   -device pci-bridge,chassis_nr=1 \
-  -append "vfio-pci.ids=1b36:0010,1b36:0001 vfio.check_bar=1000000,fee00000,bar,b0000000,e0000000 ${CMDLINE:-}" </dev/null >/dev/null 2>&1
+  -append "vfio-pci.ids=1b36:0010,1b36:0001 vfio.check_bar=1000000,fee00000,bar,b0000000,e0000000 $rmrr ${CMDLINE:-}" </dev/null >/dev/null 2>&1
 grep -aE 'vfio|dmafork|iommu|refused|confine|VFIO-DONE|panic|trap' "$work/console"
 want=2; [[ -n ${LIB:-} ]] && want=4
 ecam=allowed; [[ -n ${IOMMU:-} ]] && ecam=refused        # (q35's ECAM at 0xb0000000; i440fx has none)

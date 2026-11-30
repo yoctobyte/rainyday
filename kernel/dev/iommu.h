@@ -17,7 +17,10 @@ struct iommu_domain;
 #define IOMMU_WRITE 1                   /* the device may write the page (it may always read it) */
 
 #ifdef CONFIG_IOMMU
-int iommu_param(const char *s);         /* intel_iommu=off */
+int iommu_param(const char *s);         /* intel_iommu=off, intel_iommu=rmrr:BB:DD.F@BASE+SIZE */
+/* p's nth reserved memory region (the DMAR's RMRRs): base and last byte;
+   -1 when there is no nth */
+int iommu_rmrr(const struct pci_dev *p, int n, uint64_t *base, uint64_t *limit);
 void iommu_init(void);                  /* after the PCI devices are known */
 void iommu_shutdown(void);              /* power off or restart: translation off */
 void iommu_resume(void);                /* after suspend to RAM: the units set up again */
@@ -56,6 +59,7 @@ static inline void iommu_init(void) {}
 static inline void iommu_shutdown(void) {}
 static inline void iommu_resume(void) {}
 static inline int iommu_present(void) { return 0; }
+static inline int iommu_rmrr(const struct pci_dev *p, int n, uint64_t *base, uint64_t *limit) { (void)p; (void)n; (void)base; (void)limit; return -1; }
 static inline uint64_t iommu_iova_limit(void) { return 0; }
 static inline struct iommu_domain *iommu_domain_new(void) { return 0; }
 static inline void iommu_domain_free(struct iommu_domain *d, void (*leaf)(uint64_t pa)) { (void)d; (void)leaf; }

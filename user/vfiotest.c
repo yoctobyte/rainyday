@@ -383,6 +383,28 @@ int main(int argc, char **argv)
             DIE("MAP_DMA: %s", strerror(errno));
         CHECK(ioctl(container, VFIO_IOMMU_MAP_DMA, &m) < 0 && errno == EEXIST, "mapped twice");
         mem_pa = IOVA;
+        /* an RMRR on the command line (tools/vfiotest.sh: intel_iommu=rmrr:..@BASE+SIZE): identity in
+           the domain, the owner kept off it: no map over it, an unmap leaves it */
+        char cl[1024] = "";
+        int cf = open("/proc/cmdline", O_RDONLY);
+        if (cf >= 0) {
+            ssize_t n = read(cf, cl, sizeof cl - 1);
+            cl[n > 0 ? n : 0] = 0;
+            close(cf);
+        }
+        char *rm = strstr(cl, "rmrr:"), *at = rm ? strchr(rm, '@') : 0;
+        if (at) {
+            unsigned long long base = strtoull(at + 1, 0, 16);
+            struct vfio_iommu_type1_dma_map r = m;
+            r.iova = base;
+            r.size = 0x1000;
+            CHECK(ioctl(container, VFIO_IOMMU_MAP_DMA, &r) < 0 && errno == EINVAL, "MAP_DMA over the RMRR refused");
+            r.iova = base - 0x1000;
+            r.size = 0x2000;
+            CHECK(ioctl(container, VFIO_IOMMU_MAP_DMA, &r) < 0 && errno == EINVAL, "MAP_DMA reaching into the RMRR refused");
+            struct vfio_iommu_type1_dma_unmap u = { .argsz = sizeof u, .iova = base, .size = 0x1000 };
+            CHECK(ioctl(container, VFIO_IOMMU_UNMAP_DMA, &u) == 0 && u.size == 0, "UNMAP_DMA of the RMRR: nothing unmapped");
+        }
     } else {
         mem = mmap(0, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
         if (mem == MAP_FAILED)

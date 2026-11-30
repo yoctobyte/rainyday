@@ -111,13 +111,118 @@ static int id_take(void)
     return -1;
 }
 
+/* ---- reserved memory regions (the DMAR's RMRRs) ----
+   Memory firmware says a device goes on reaching by DMA whoever drives it:
+   Intel graphics' stolen memory and GTT, a USB controller's legacy
+   buffers. A gated device's domain maps each identity (iova = address)
+   while it is attached (dev/vfio.c), as Linux does for graphics.
+   intel_iommu=rmrr:BB:DD.F@BASE+SIZE adds one the firmware left out (and
+   is how one is tried in QEMU, whose DMAR has none). */
+#define NRMRR 8
+#define RMRR_DEVS 8
+static struct rmrr {
+    uint64_t base, limit;               /* limit: the last byte */
+    uint16_t sid[RMRR_DEVS];            /* bus << 8 | dev << 3 | fn */
+    int nsid;
+} rmrrs[NRMRR];
+static int nrmrr;
+
+static long hexnum(const char **s)
+{
+    const char *p = *s;
+    long v = 0;
+    int n = 0;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+        p += 2;
+    for (;; p++, n++) {
+        int c = *p, d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+                        c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0)
+            break;
+        v = v * 16 + d;
+    }
+    *s = p;
+    return n ? v : -1;
+}
+
+/* "BB:DD.F@BASE+SIZE" (hex) */
+static int rmrr_param(const char *s)
+{
+    long bus = hexnum(&s), dev, fn, base, size;
+    if (bus < 0 || *s++ != ':' || (dev = hexnum(&s)) < 0 || *s++ != '.' || (fn = hexnum(&s)) < 0 ||
+        *s++ != '@' || (base = hexnum(&s)) < 0 || *s++ != '+' || (size = hexnum(&s)) <= 0 || *s ||
+        bus > 255 || dev > 31 || fn > 7 || ((base | size) & 0xFFF) || nrmrr == NRMRR)
+        return -1;
+    struct rmrr *r = &rmrrs[nrmrr++];
+    r->base = (uint64_t)base;
+    r->limit = (uint64_t)base + (uint64_t)size - 1;
+    r->sid[0] = (uint16_t)(bus << 8 | dev << 3 | fn);
+    r->nsid = 1;
+    return 0;
+}
+
 int iommu_param(const char *s)
 {
     if (strcmp(s, "off") == 0)
         disabled = 1;
+    else if (strncmp(s, "rmrr:", 5) == 0)
+        return rmrr_param(s + 5);
     else if (strcmp(s, "on") != 0)
         return -1;
     return 0;
+}
+
+int iommu_rmrr(const struct pci_dev *p, int n, uint64_t *base, uint64_t *limit)
+{
+    uint16_t sid = (uint16_t)(p->bus << 8 | p->dev << 3 | p->fn);
+    for (int i = 0; i < nrmrr; i++)
+        for (int k = 0; k < rmrrs[i].nsid; k++)
+            if (rmrrs[i].sid[k] == sid && n-- == 0) {
+                *base = rmrrs[i].base;
+                *limit = rmrrs[i].limit;
+                return 0;
+            }
+    return -1;
+}
+
+/* a device scope's requester id: from its start bus down the bridges on
+   its path (each hop's secondary bus), -1 when a bridge is not there */
+static int scope_sid(const uint8_t *s)
+{
+    int n = (s[1] - 6) / 2, bus = s[5];
+    const uint8_t *path = s + 6;
+    for (int h = 0; h < n - 1; h++) {
+        struct pci_dev b = { (uint8_t)bus, path[2 * h], path[2 * h + 1], 0, 0, 0 };
+        uint32_t id = pci_read32(&b, 0);
+        if ((id & 0xFFFF) == 0xFFFF)
+            return -1;
+        bus = pci_read32(&b, 0x18) >> 8 & 0xFF;
+    }
+    return n < 1 ? -1 : bus << 8 | path[2 * (n - 1)] << 3 | path[2 * (n - 1) + 1];
+}
+
+static void rmrr_found(const uint8_t *p, uint16_t len)
+{
+    if (len < 24 || nrmrr == NRMRR)
+        return;
+    struct rmrr *r = &rmrrs[nrmrr];
+    uint16_t seg;
+    memcpy(&seg, p + 6, 2);
+    memcpy(&r->base, p + 8, 8);
+    memcpy(&r->limit, p + 16, 8);
+    if (seg || r->limit < r->base)
+        return;
+    r->nsid = 0;
+    for (const uint8_t *s = p + 24; s + 6 <= p + len && s[1] >= 8 && s + s[1] <= p + len; s += s[1]) {
+        int sid = s[0] == 1 ? scope_sid(s) : -1;    /* (endpoints: graphics and USB are) */
+        if (sid >= 0 && r->nsid < RMRR_DEVS)
+            r->sid[r->nsid++] = (uint16_t)sid;
+    }
+    if (r->nsid) {
+        kprintf("rainyday: iommu: RMRR %#lx-%#lx for %d device(s)\n", (unsigned long)r->base,
+                (unsigned long)r->limit, r->nsid);
+        nrmrr++;
+    }
 }
 
 int iommu_present(void)
@@ -526,7 +631,8 @@ static int find_units(void)
                     ioapic_ids[nioapic_sid] = s[4];
                     ioapic_sids[nioapic_sid++] = (uint16_t)((s[1] == 8 ? s[5] : 0) << 8 | path[0] << 3 | path[1]);
                 }
-        }
+        } else if (h->type == 1)
+            rmrr_found(p, h->length);   /* reserved memory a device goes on using */
         p += h->length;
     }
     return nunits;

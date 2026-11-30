@@ -157,6 +157,8 @@ struct vcont {
     int type;                           /* 0 until VFIO_SET_IOMMU */
     int groups;
     struct iommu_domain *dom;           /* with an IOMMU: what its devices may reach */
+    struct { uint64_t base, limit; } idmap[8];  /* its devices' RMRRs, mapped identity (rmrr_map) */
+    int nidmap;
 };
 
 static struct gate gates[NGATE];
@@ -1698,9 +1700,75 @@ int vfio_open(uint32_t rdev, struct file **out, int flags)
 #define DMA_READ  VFIO_DMA_MAP_FLAG_READ
 #define DMA_WRITE VFIO_DMA_MAP_FLAG_WRITE
 
+/* in one of c's identity ranges (firmware's memory, not a pinned page) */
+static int in_idmap(const struct vcont *c, uint64_t a)
+{
+    for (int i = 0; i < c->nidmap; i++)
+        if (a >= c->idmap[i].base && a <= c->idmap[i].limit)
+            return 1;
+    return 0;
+}
+
+static int idmap_overlaps(const struct vcont *c, uint64_t iova, uint64_t size)
+{
+    for (int i = 0; i < c->nidmap; i++)
+        if (iova <= c->idmap[i].limit && iova + size - 1 >= c->idmap[i].base)
+            return 1;
+    return 0;
+}
+
+/* g's reserved memory regions (the DMAR's RMRRs: Intel graphics' stolen
+   memory and GTT) mapped identity in c's domain before g is attached, as
+   Linux maps them for graphics: the device goes on reaching them. Only
+   firmware's memory (a reserved or ACPI entry of the boot memory map, no
+   RAM): an RMRR over RAM would hand the device the kernel's pages, and is
+   refused. The owner cannot map over them, nor unmap them (MAP_DMA EINVAL,
+   UNMAP_DMA leaves them); they go with the container. */
+static void rmrr_map(struct vcont *c, struct gate *g)
+{
+    uint64_t base, limit;
+    for (int n = 0; iommu_rmrr(&g->pci, n, &base, &limit) == 0; n++) {
+        uint64_t b = PAGE_ROUND_DOWN(base), size = PAGE_ROUND_DOWN(limit) + PAGE_SIZE - b;
+        if (in_idmap(c, b) && in_idmap(c, b + size - 1))
+            continue;                   /* (another of its devices': there already) */
+        if (!firmware_range(b, size) || c->nidmap == 8) {
+            kprintf("rainyday: vfio: %s: RMRR %#lx-%#lx not firmware's memory (or too many): not mapped\n",
+                    g->name, (unsigned long)base, (unsigned long)limit);
+            continue;
+        }
+        uint64_t o = 0;
+        for (; o < size; o += PAGE_SIZE)
+            if (iommu_map(c->dom, b + o, b + o, IOMMU_WRITE) < 0)
+                break;
+        if (o < size) {                 /* (the owner had mapped there: its pages kept, the range not taken) */
+            for (uint64_t k = 0; k < o; k += PAGE_SIZE)
+                iommu_unmap(c->dom, b + k);
+            kprintf("rainyday: vfio: %s: RMRR %#lx-%#lx already mapped by its owner: not mapped\n",
+                    g->name, (unsigned long)base, (unsigned long)limit);
+            continue;
+        }
+        c->idmap[c->nidmap].base = b;
+        c->idmap[c->nidmap++].limit = b + size - 1;
+        kprintf("rainyday: vfio: %s: RMRR %#lx-%#lx mapped identity\n", g->name, (unsigned long)base,
+                (unsigned long)limit);
+    }
+    iommu_flush();
+}
+
+static void rmrr_unmap_all(struct vcont *c)
+{
+    for (int i = 0; i < c->nidmap; i++)
+        for (uint64_t a = c->idmap[i].base; a < c->idmap[i].limit; a += PAGE_SIZE)
+            iommu_unmap(c->dom, a);     /* (firmware's: nothing to unpin) */
+    c->nidmap = 0;
+    iommu_flush();
+}
+
 static void unmap_range(struct vcont *c, uint64_t iova, uint64_t size, uint64_t *done)
 {
     for (uint64_t o = 0; o < size; o += PAGE_SIZE) {
+        if (in_idmap(c, iova + o))
+            continue;                   /* (an RMRR: stays while the container does) */
         uint64_t pa = iommu_unmap(c->dom, iova + o);
         if (pa) {
             frame_unpin(pa);            /* (the pin MAP_DMA took) */
@@ -1723,8 +1791,9 @@ static long map_dma(struct vcont *c, unsigned long arg)
     int write = (m.flags & DMA_WRITE) != 0;
     if (m.argsz < sizeof m || !(m.flags & (DMA_READ | DMA_WRITE)) || !m.size ||
         ((m.vaddr | m.iova | m.size) & (PAGE_SIZE - 1)) || m.iova + m.size < m.iova ||
-        m.iova + m.size > iommu_iova_limit() || m.vaddr + m.size < m.vaddr || m.vaddr + m.size > USER_TOP)
-        return -EINVAL;
+        m.iova + m.size > iommu_iova_limit() || m.vaddr + m.size < m.vaddr || m.vaddr + m.size > USER_TOP ||
+        idmap_overlaps(c, m.iova, m.size))
+        return -EINVAL;                 /* (over an RMRR: reserved, as Linux's iova ranges say) */
     for (uint64_t o = 0; o < m.size; o += PAGE_SIZE) {
         uint64_t va = m.vaddr + o;
         struct vma *v = uvm_find(current, va);
@@ -1768,8 +1837,10 @@ static long unmap_dma(struct vcont *c, unsigned long arg)
 static void attach_all(struct vcont *c)
 {
     for (int i = 0; i < ngates; i++)
-        if (gates[i].container && gates[i].container->priv == c)
+        if (gates[i].container && gates[i].container->priv == c) {
+            rmrr_map(c, &gates[i]);
             iommu_attach(c->dom, &gates[i].pci);
+        }
 }
 
 long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
@@ -1822,8 +1893,10 @@ long vfio_cont_ioctl(struct file *f, uint64_t req, unsigned long arg)
 void vfio_cont_close(struct file *f)
 {
     struct vcont *c = f->priv;
-    if (c->dom)
+    if (c->dom) {
+        rmrr_unmap_all(c);              /* (not pinned pages: the leaf would unpin them) */
         iommu_domain_free(c->dom, frame_unpin); /* (its devices left already: they held it) */
+    }
     kfree(c);
 }
 
@@ -1832,6 +1905,15 @@ void vfio_cont_close(struct file *f)
    untranslated, not an old domain: a closed driver's device reaches
    nothing); leaf sees each page every domain maps (they must be pinned).
    0, or what broke (*bad: the device) */
+static void (*audit_leaf)(uint64_t pa, void *arg);
+static struct vcont *audit_c;
+
+static void audit_skip_idmap(uint64_t pa, void *arg)
+{
+    if (!in_idmap(audit_c, pa))         /* (an RMRR's page is firmware's, never pinned: checked when mapped) */
+        audit_leaf(pa, arg);
+}
+
 const char *vfio_audit(void (*leaf)(uint64_t pa, void *arg), void *arg, const char **bad)
 {
     for (int i = 0; i < ngates; i++) {
@@ -1850,8 +1932,11 @@ const char *vfio_audit(void (*leaf)(uint64_t pa, void *arg), void *arg, const ch
         int first = 1;                  /* (a container's domain walked once, with its first device) */
         for (int j = 0; j < i; j++)
             first &= !(c && gates[j].container && gates[j].container->priv == c);
-        if (c && c->dom && first)
-            iommu_domain_each(c->dom, leaf, arg);
+        if (c && c->dom && first) {
+            audit_leaf = leaf;
+            audit_c = c;
+            iommu_domain_each(c->dom, audit_skip_idmap, arg);
+        }
     }
     *bad = 0;
     return 0;
@@ -1895,8 +1980,10 @@ long vfio_group_ioctl(struct file *f, uint64_t req, unsigned long arg)
         g->container = file_dup(c);
         struct vcont *vc = c->priv;
         vc->groups++;
-        if (vc->dom && vc->type)        /* (a container already in use: this device joins it) */
+        if (vc->dom && vc->type) {      /* (a container already in use: this device joins it) */
+            rmrr_map(vc, g);
             iommu_attach(vc->dom, &g->pci);
+        }
         return 0;
     }
     case VFIO_GROUP_UNSET_CONTAINER:
