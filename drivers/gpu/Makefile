@@ -43,7 +43,7 @@ BSD_KEPT := $(KOBJIF) subr_rman.c subr_pctrie.c subr_sglist.c subr_msgbuf.c subr
 	kern_sema.c strnstr.c
 # ours: FreeBSD's primitives in a process (kern/), the hypercalls (host/)
 KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machdep.c busdma.c pcib.c
-HOST := hc.c pci.c vfiodev.c
+HOST := hc.c pci.c vfiodev.c istolen.c
 # ours on DRM's side: the GEM shmem helper on memfds, and what drm-kmod
 # keeps static (drm/)
 OURDRM := gem_memfd.c compat.c bridge.c fence.c ids.c fbdev_ttm.c debugfs.c
@@ -65,6 +65,14 @@ $(addprefix $(GEN)/,$(KOBJIF)):
 $(OUT)/h/%.o: host/%.c host/hc.h
 	@mkdir -p $(dir $@)
 	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi $< -o $@
+
+# host/istolen.c's decoding on a fake configuration space (make build/istolentest)
+$(OUT)/istolentest: test/istolentest.c host/istolen.c
+	$(CC) -O2 -Wall -Wextra -I../../include/uapi -idirafter $(FREEBSD) -o $@ $^
+
+$(OUT)/h/istolen.o: host/istolen.c host/hc.h
+	@mkdir -p $(dir $@)
+	nice $(CC) -c -O2 -g -Wall -Wextra -I../../include/uapi -idirafter $(FREEBSD) $< -o $@
 
 $(OUT)/h/vfiodev.o: ../lib/vfiodev.c ../lib/vfiodev.h
 	@mkdir -p $(dir $@)
@@ -168,9 +176,11 @@ $(OUT)/km/ttm/drm_gem_ttm_helper.o: $(DRMKMOD)/drivers/gpu/drm/drm_gem_ttm_helpe
 
 # i915 (its Makefile's SRCS: also those under the options we set)
 I915D := $(DRMKMOD)/drivers/gpu/drm/i915
-# (not intel_acpi.c, intel_opregion.c: no CONFIG_ACPI here, as Linux builds
-# without it; the VBT then comes from the VBIOS)
-I915 := $(filter-out intel_acpi.c intel_opregion.c,$(shell ./kmodsrcs.sh $(DRMKMOD)/i915/Makefile DRM_FBDEV_EMULATION))
+# (CONFIG_ACPI for its OpRegion, intel_opregion.c: an iGPU's VBT is there,
+# host/pci.c registers the gate's copy of it at ASLS; not intel_acpi.c, the
+# firmware's _DSM and video methods, which a driver process cannot reach:
+# drm/i915_noacpi.c has its functions as no-ops)
+I915 := $(filter-out intel_acpi.c,$(shell ./kmodsrcs.sh $(DRMKMOD)/i915/Makefile DRM_FBDEV_EMULATION)) i915_noacpi.c
 define i915dir
 $$(OUT)/km/i915/%.o: $(1)/%.c $$(KMDEPS) kconfig-i915kms
 	@mkdir -p $$(dir $$@)
@@ -179,7 +189,10 @@ endef
 $(foreach d,$(I915D) $(addprefix $(I915D)/,display gem gt gt/uc oa pxp soc),$(eval $(call i915dir,$(d))))
 # (intel_freebsd.c defines the ACPI video registration intel_acpi.h has as a
 # stub without CONFIG_ACPI: its own, unused, built as with ACPI)
-$(OUT)/km/i915/intel_freebsd.o: KCFLAGS = -DCONFIG_ACPI
+$(OUT)/km/i915/%.o: KCFLAGS += -DCONFIG_ACPI
+$(OUT)/km/i915/i915_noacpi.o: drm/i915_noacpi.c $(KMDEPS) kconfig-i915kms
+	@mkdir -p $(dir $@)
+	MOD=i915kms nice ./kcc.sh $< $@
 
 # amdgpu (its Makefile's SRCS, each in the first of its .PATH that has it),
 # with drm-kmod's options (kconfig-amdgpu): display (DC) and DC's

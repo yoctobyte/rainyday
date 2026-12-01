@@ -12,9 +12,11 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 static struct vfiodev *dev;
+void istolen_find(struct vfiodev *dev);
 static int loc[4];
 
 /* the ROM (the video BIOS): GPU_ROM=FILE, a dump of the card's (Linux:
@@ -83,6 +85,63 @@ static void rom_region(void)
         return;
     }
     rom_set(ri.size);
+}
+
+/* Intel graphics' OpRegion (the gate's device-specific region of type
+   VFIO_REGION_TYPE_PCI_VENDOR_TYPE|0x8086, IGD_OPREGION: the kernel's copy
+   of what firmware left at config 0xFC ASLS, the extended VBT after it as
+   version 2.1): copied once and registered at ASLS, so i915's
+   memremap(asls) and memremap(asls + rvda) find it, as on bare metal. Our
+   copy says no SWSCI mailbox: its SMI calls would reach firmware working on
+   the real OpRegion, not this one (the other mailboxes are read only;
+   what i915 writes into them stays here, as in a Linux guest's copy). */
+#define OPREGION_MBOXES 0x58
+#define MBOX_SWSCI      (1u << 1)
+static void opregion_region(void)
+{
+    int fd = vfiodev_device_fd(dev);
+    struct vfio_device_info di = { .argsz = sizeof di };
+    if (fd < 0 || ioctl(fd, VFIO_DEVICE_GET_INFO, &di) < 0)
+        return;
+    for (uint32_t i = VFIO_PCI_NUM_REGIONS; i < di.num_regions; i++) {
+        union { struct vfio_region_info ri; char b[256]; } u;
+        memset(&u, 0, sizeof u);
+        u.ri.argsz = sizeof u;
+        u.ri.index = i;
+        if (ioctl(fd, VFIO_DEVICE_GET_REGION_INFO, &u) < 0 || !(u.ri.flags & VFIO_REGION_INFO_FLAG_CAPS) ||
+            !u.ri.cap_offset || u.ri.cap_offset + sizeof(struct vfio_region_info_cap_type) > sizeof u)
+            continue;
+        struct vfio_region_info_cap_type ct;
+        memcpy(&ct, u.b + u.ri.cap_offset, sizeof ct);
+        if (ct.header.id != VFIO_REGION_INFO_CAP_TYPE || ct.type != (VFIO_REGION_TYPE_PCI_VENDOR_TYPE | 0x8086) ||
+            ct.subtype != VFIO_REGION_SUBTYPE_INTEL_IGD_OPREGION || !u.ri.size || u.ri.size > (2u << 20))
+            continue;
+        uint32_t asls = vfiodev_cfg_read(dev, 0xFC, 4);
+        if (!asls || asls == 0xFFFFFFFFu)
+            return;
+        unsigned long long base = asls & ~0xFFFull, pad = asls - base;
+        size_t len = (size_t)((pad + u.ri.size + 0xFFF) & ~0xFFFull);
+        uint8_t *mem = aligned_alloc(4096, len);
+        if (!mem)
+            return;
+        memset(mem, 0, len);
+        if (pread(fd, mem + pad, u.ri.size, (off_t)u.ri.offset) != (ssize_t)u.ri.size) {
+            free(mem);
+            return;
+        }
+        uint32_t mb;
+        memcpy(&mb, mem + pad + OPREGION_MBOXES, 4);
+        mb &= ~MBOX_SWSCI;
+        memcpy(mem + pad + OPREGION_MBOXES, &mb, 4);
+        if (hc_devregion_add_mem(base, len, mem) < 0) {
+            free(mem);
+            return;
+        }
+        if (hc_getenv("GPU_VERBOSE"))
+            fprintf(stderr, "drmhost: OpRegion at %#x, %llu bytes (the gate's region %u)\n", asls,
+                    (unsigned long long)u.ri.size, i);
+        return;
+    }
 }
 
 const void *hc_pci_rom(size_t *len)
@@ -167,6 +226,8 @@ int hc_pci_open(const char **why)
     }
     loc[0] = (int)d, loc[1] = (int)b, loc[2] = (int)s, loc[3] = (int)f;
     rom_region();
+    opregion_region();
+    istolen_find(dev);                  /* (host/istolen.c: i915's stolen memory, Intel graphics only) */
     for (int n = 0; n < 6; n++) {
         uint64_t pa, size, off;
         int fd, io;

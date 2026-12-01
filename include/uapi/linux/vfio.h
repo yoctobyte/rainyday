@@ -84,7 +84,7 @@ struct vfio_region_info_cap_type {
     __u32 type;
     __u32 subtype;
 };
-#define VFIO_REGION_TYPE_PCI_VENDOR_TYPE (1 << 31)
+#define VFIO_REGION_TYPE_PCI_VENDOR_TYPE (1U << 31)
 #define VFIO_REGION_TYPE_PCI_VENDOR_MASK 0xffff
 /* Intel's (type VFIO_REGION_TYPE_PCI_VENDOR_TYPE | 0x8086): the graphics
    OpRegion, read-only (ACPI's IGD mailboxes and the VBT, from config 0xFC
