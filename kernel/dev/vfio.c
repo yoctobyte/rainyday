@@ -136,6 +136,7 @@ struct gate {
     uint32_t opregion_len;
     int opregion_tried;
     uint32_t asls;                      /* config 0xFC as firmware left it (Intel: the OpRegion's address) */
+    int vga_ok;                         /* it decodes legacy VGA: its ports given (vga_rw) */
     uint8_t *rom;                       /* its ROM's copy (rom_find), rom_len bytes; rom_tried: looked */
     uint32_t rom_len;
     int rom_tried;
@@ -163,6 +164,7 @@ struct vcont {
 
 static struct gate gates[NGATE];
 static int ngates;
+static int vga_decoder(const struct gate *g);    /* (the legacy VGA ports: below) */
 static int noiommu_ok = 1;              /* vfio.enable_unsafe_noiommu_mode= */
 static int mmu;                         /* an IOMMU confines the devices (type1) */
 
@@ -431,6 +433,7 @@ static int gate_add(const struct pci_dev *dp)
             ngates++;
         g->cmd0 = (uint16_t)pci_read32(&d, 0x04);
         g->asls = d.vendor == 0x8086 ? pci_read32(&d, 0xFC) : 0;   /* (firmware's, before a driver writes it) */
+        g->vga_ok = vga_decoder(g);
         g->irq_index = -1;
         gate_name(g);
         for (int i = 0; i < 6; i++) {
@@ -1473,6 +1476,65 @@ static void opregion_find(struct gate *g)
     kprintf("rainyday: vfio: %s: OpRegion %u.%u, %u bytes\n", g->name, ver >> 8, ver & 0xFF, len);
 }
 
+/* ---- the legacy VGA ports (VFIO_PCI_VGA_REGION_INDEX) ----
+   As Linux's vfio-pci gives a VGA device's: the region's offsets are the
+   addresses, the I/O ports 0x3B0-0x3BB and 0x3C0-0x3DF (not the 0xA0000
+   memory window: no driver here wants it). i915 writes the sequencer
+   (0x3C4/0x3C5) to blank the VGA plane before turning it off, and reads
+   and writes back the misc register after a power well comes on. The ports
+   go to whichever device decodes legacy VGA, so only that one is given
+   them: a display device on bus 0 when no bridge forwards VGA, or one below
+   the bridge that does (bridge control bit 3), its I/O decoding asked by
+   its owner. Another's ports (the boot console's card) stay out of reach. */
+#define VGA_IO_LO1 0x3B0
+#define VGA_IO_HI1 0x3BC
+#define VGA_IO_LO2 0x3C0
+#define VGA_IO_HI2 0x3E0
+#define VGA_REGION_SIZE 0xC0000         /* (Linux's: the memory window's end) */
+
+static int vga_decoder(const struct gate *g)
+{
+    if ((pci_read32(&g->pci, 0x08) >> 24) != 0x03)
+        return 0;
+    int forwarded = 0, below = 0;
+    struct pci_dev d;
+    for (int n = 0; pci_nth(n, &d) == 0; n++) {
+        uint32_t hdr = pci_read32(&d, 0x0C) >> 16 & 0x7F;
+        if (hdr != 1 || !(pci_read32(&d, 0x3C) >> 16 & 0x08))
+            continue;                   /* (a bridge forwarding VGA: bridge control's VGA Enable) */
+        uint32_t buses = pci_read32(&d, 0x18);
+        uint8_t sec = (uint8_t)(buses >> 8), sub = (uint8_t)(buses >> 16);
+        forwarded = 1;
+        if (g->pci.bus >= sec && g->pci.bus <= sub)
+            below = 1;
+    }
+    return forwarded ? below : g->pci.bus == 0;
+}
+
+static int vga_port_ok(uint64_t o, uint64_t n)
+{
+    return n && n <= 2 && ((o >= VGA_IO_LO1 && o + n <= VGA_IO_HI1) || (o >= VGA_IO_LO2 && o + n <= VGA_IO_HI2));
+}
+
+static long vga_rw(struct gate *g, uint64_t o, uint8_t *buf, uint64_t n, int write)
+{
+    if (!g->vga_ok || !vga_port_ok(o, n))   /* (bytes and words: VGA's registers) */
+        return -EINVAL;
+    uint16_t port = (uint16_t)o;
+    if (write) {
+        uint32_t v = 0;
+        memcpy(&v, buf, n);
+        if (n == 1)
+            outb(port, (uint8_t)v);
+        else
+            outw(port, (uint16_t)v);
+    } else {
+        uint32_t v = n == 1 ? inb(port) : inw(port);
+        memcpy(buf, &v, n);
+    }
+    return (long)n;
+}
+
 static int nregions(struct gate *g)
 {
     return is_intel_display(g) && g->asls ? NREGIONS + 1 : NREGIONS;
@@ -1494,6 +1556,8 @@ long vfio_dev_rw(struct file *f, uint64_t *off, void *buf, uint64_t n, int write
             return 0;
         r = (long)(n < g->rom_len - o ? n : g->rom_len - o);
         memcpy(buf, g->rom + o, (size_t)r);
+    } else if (i == IDX_VGA) {
+        r = vga_rw(g, o, buf, n, write);
     } else if (i == IDX_OPREGION && i < nregions(g) && !write) {
         opregion_find(g);
         if (o >= g->opregion_len)
@@ -1596,6 +1660,9 @@ long vfio_dev_ioctl(struct file *f, uint64_t req, unsigned long arg)
             rom_find(g);
             u->size = g->rom_len;
             u->flags = g->rom_len ? VFIO_REGION_INFO_FLAG_READ : 0;
+        } else if (i == IDX_VGA && g->vga_ok) {
+            u->size = VGA_REGION_SIZE;  /* (the ports only: the memory window refused) */
+            u->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE;
         } else if (i == IDX_OPREGION) {     /* (its type said as a capability, as Linux) */
             opregion_find(g);
             struct vfio_region_info_cap_type ct = {

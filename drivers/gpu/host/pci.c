@@ -144,6 +144,51 @@ static void opregion_region(void)
     }
 }
 
+/* port I/O for the kernel side (fbsd/machine/cpufunc.h): the legacy VGA
+   ports through the gate's VGA region (the device decoding VGA only: the
+   kernel says so by the region's size), a port in one of the device's I/O
+   BARs through that BAR; anything else reads all ones, takes no writes */
+unsigned int hc_ioport(unsigned int port, int width, int write, unsigned int v)
+{
+    static int said;
+    int fd = dev ? vfiodev_device_fd(dev) : -1;
+    if (fd >= 0 && ((port >= 0x3B0 && port + (unsigned)width <= 0x3BC) || (port >= 0x3C0 && port + (unsigned)width <= 0x3E0)) &&
+        width <= 2) {
+        static struct vfio_region_info vga;
+        static int looked;
+        if (!looked) {
+            vga.argsz = sizeof vga;
+            vga.index = VFIO_PCI_VGA_REGION_INDEX;
+            if (ioctl(fd, VFIO_DEVICE_GET_REGION_INFO, &vga) < 0)
+                vga.size = 0;
+            looked = 1;
+        }
+        if (vga.size) {
+            uint32_t x = write ? v : 0;
+            ssize_t r = write ? pwrite(fd, &x, (size_t)width, (off_t)(vga.offset + port))
+                              : pread(fd, &x, (size_t)width, (off_t)(vga.offset + port));
+            if (r == width)
+                return write ? 0 : x;
+        }
+    }
+    for (int n = 0; dev && n < 6; n++) {
+        uint64_t pa, size, off;
+        int bfd, io;
+        if (vfiodev_bar_info(dev, n, &pa, &size, &bfd, &off, &io) == 0 && io && port >= pa &&
+            port + (uint64_t)width <= pa + size) {
+            if (write) {
+                vfiodev_io_write(dev, n, (int)(port - pa), width, v);
+                return 0;
+            }
+            return vfiodev_io_read(dev, n, (int)(port - pa), width);
+        }
+    }
+    if (!said++)
+        fprintf(stderr, "drmhost: port %#x (%d bytes) is not the device's: %s\n", port, width,
+                write ? "the write dropped" : "read as all ones");
+    return write ? 0 : width == 1 ? 0xFFu : width == 2 ? 0xFFFFu : 0xFFFFFFFFu;
+}
+
 const void *hc_pci_rom(size_t *len)
 {
     *len = romsz;
