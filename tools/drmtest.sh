@@ -29,7 +29,7 @@ echo "gpu: exit $?"
 FB_FILL=30a050 FB_HOLD=8 /bin/fbtest
 kill %1 2>/dev/null
 grep -a "^drmhost" /tmp/drmhost.log
-tail -60 /tmp/drmhost.log | sed 's/^/dlog: /'     # (the whole log's end, for KEEP=1)
+tail -n 60 /tmp/drmhost.log | sed 's/^/dlog: /'     # (the whole log's end, for KEEP=1)
 echo GPU-DONE
 poweroff -f
 EOF
