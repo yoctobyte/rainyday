@@ -146,6 +146,10 @@ $(OUT)/l/%.o: $(LINUX)/drivers/gpu/drm/%.c kcc.sh kflags.sh kconfig linux-header
 
 # the drivers: Linux's, patched where LinuxKPI differs (patches/NAME.patch,
 # applied to a copy in build/src)
+# the patched sources kept after the link (make deletes intermediates; a
+# compiler census, pxx's, wants them)
+.PRECIOUS: $(OUT)/src/%.c $(OUT)/nv-src/%.c $(OUT)/vt-src/%.c
+
 $(OUT)/src/%.c: patches/%.patch
 	@mkdir -p $(dir $@)
 	cp $(LINUX)/$$(sed -n 's/^--- a\/\([^	 ]*\).*/\1/p' $< | head -1) $@
