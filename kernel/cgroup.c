@@ -49,6 +49,7 @@ struct cgroup {
     int pids_peak;
     int pids_hit;                       /* forks refused at its limit (pids.events) */
     struct inode *pids_events;
+    uint64_t gone_user, gone_sys;       /* ns of threads that exited in it and below (cpu.stat) */
 };
 
 static struct cgroup root_cg;
@@ -127,6 +128,12 @@ int cgroup_can_fork(struct proc *parent)
 
 void cgroup_exit(struct proc *p)
 {
+    uint64_t u, k;                      /* (its time stays with the cgroup: cpu.stat) */
+    thread_times(p, &u, &k);
+    for (struct cgroup *c = cg_of(p); c; c = c->parent) {
+        c->gone_user += u;
+        c->gone_sys += k;
+    }
     if (p->cg_in) {
         struct cgroup *cg = cg_of(p);
         count(cg, -1);
@@ -265,7 +272,7 @@ static int number(const char *w, int *out)
 }
 
 enum { F_PROCS, F_THREADS, F_CONTROLLERS, F_SUBTREE, F_EVENTS, F_TYPE, F_KILL, F_DEPTH,
-       F_DESC, F_STAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS };
+       F_DESC, F_STAT, F_CPUSTAT, F_PIDS_MAX, F_PIDS_CURRENT, F_PIDS_PEAK, F_PIDS_EVENTS };
 
 static int pids_files(struct cgroup *cg, int on);
 
@@ -398,6 +405,27 @@ static long rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
     case F_DESC:        len = ksnprintf(s, sizeof s, "max\n"); break;
     case F_STAT:        len = ksnprintf(s, sizeof s, "nr_descendants %d\nnr_dying_descendants 0\n",
                                     descendants(cg->dir)); break;
+    case F_CPUSTAT: {                   /* (systemd's CPU usage of a unit) */
+        uint64_t us = cg->gone_user, sy = cg->gone_sys;
+        for (int i = 0; i < proc_hi; i++) {
+            struct proc *q = &procs[i];
+            if (!live(q))
+                continue;
+            struct cgroup *c = cg_of(q);
+            while (c && c != cg)
+                c = c->parent;
+            if (!c)
+                continue;
+            uint64_t u, k;
+            thread_times(q, &u, &k);
+            us += u;
+            sy += k;
+        }
+        len = ksnprintf(s, sizeof s, "usage_usec %llu\nuser_usec %llu\nsystem_usec %llu\n",
+                        (unsigned long long)((us + sy) / 1000), (unsigned long long)(us / 1000),
+                        (unsigned long long)(sy / 1000));
+        break;
+    }
     default:            return -EINVAL;
     }
     return text(s, len, off, buf, n);
@@ -425,6 +453,7 @@ static const struct { const char *name; int what; int mode; int root; } files[] 
     { "cgroup.max.depth", F_DEPTH, 0644, 1 },
     { "cgroup.max.descendants", F_DESC, 0644, 1 },
     { "cgroup.stat", F_STAT, 0444, 1 },
+    { "cpu.stat", F_CPUSTAT, 0444, 1 },
     { "cgroup.events", F_EVENTS, 0444, 0 },
     { "cgroup.type", F_TYPE, 0644, 0 },
     { "cgroup.kill", F_KILL, 0200, 0 },

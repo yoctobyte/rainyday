@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -86,6 +87,49 @@ static int read_text(const char *file, char *b, size_t n)
 }
 
 /* the pids controller */
+/* cpu.stat: a child's CPU time stays with the cgroup after it exits (and
+   counts in the root's); what systemd shows as a unit's CPU usage */
+static unsigned long long usage(const char *file)
+{
+    char b[256];
+    if (read_text(file, b, sizeof b) < 0)
+        return 0;
+    char *u = strstr(b, "usage_usec ");
+    return u && strstr(b, "user_usec ") && strstr(b, "system_usec ") ? strtoull(u + 11, 0, 10) : 0;
+}
+
+static void cpustat(void)
+{
+    check("mkdir c", mkdir(CG "/c", 0755) == 0);
+    check("cpu.stat at the root", usage(CG "/cpu.stat") > 0);
+    unsigned long long before = usage(CG "/c/cpu.stat");
+    int go[2];
+    check("pipe", pipe(go) == 0);
+    pid_t c = fork();
+    if (c == 0) {
+        char x;
+        close(go[1]);
+        if (read(go[0], &x, 1) != 1)
+            _exit(1);
+        struct timespec t0, t;
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t0);
+        do                              /* (200 ms of CPU) */
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+        while ((t.tv_sec - t0.tv_sec) * 1000000000L + (t.tv_nsec - t0.tv_nsec) < 200000000L);
+        _exit(0);
+    }
+    close(go[0]);
+    check("into c", put_pid(CG "/c/cgroup.procs", c) == 0);
+    check("go", write(go[1], "g", 1) == 1);
+    close(go[1]);
+    waitpid(c, 0, 0);
+    unsigned long long after = usage(CG "/c/cpu.stat");
+    if (after < before + 150000)
+        printf("cgrouptest: cpu.stat usage %llu -> %llu\n", before, after);
+    check("its CPU time stays in cpu.stat", after >= before + 150000);
+    check("rmdir c", rmdir(CG "/c") == 0);
+}
+
 static void pids(void)
 {
     char b[64];
@@ -231,6 +275,7 @@ int main(void)
     kill(victim, SIGKILL);
     waitpid(victim, 0, 0);
     pids();
+    cpustat();
     rmdir(CG "/a/x");
     rmdir(CG "/a/y");
     rmdir(CG "/a");
