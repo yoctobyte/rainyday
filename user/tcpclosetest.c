@@ -5,7 +5,8 @@
    which (unread data) aborts with its own RST. Handled at once, the
    queued RST freed A's connection before close was done with it: a
    double free. Now the kernel lives on, and a new connection works.
-   Takes 62 s. Prints "tcpclosetest: ok". */
+   First, 300 closed connections waiting for their peer's FIN do not turn
+   a later close into a RST. Takes 62 s. Prints "tcpclosetest: ok". */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <net/if.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <sys/resource.h>
 
 static int bad;
 
@@ -50,6 +52,39 @@ int main(void)
     ifr.ifr_flags |= IFF_UP;
     ioctl(c0, SIOCSIFFLAGS, &ifr);
     close(c0);
+    /* 300 closed connections waiting for their peer's FIN (FIN_WAIT_2,
+       all their data acked): they hold nothing, so a close after them is
+       still a FIN, its data delivered (counted, past 256 every close was a
+       RST: the review's finding) */
+    {
+        struct rlimit rl = { 1024, 1024 };
+        setrlimit(RLIMIT_NOFILE, &rl);
+        int l = socket(AF_INET, SOCK_STREAM, 0), one = 1, srv[300], ok = 1;
+        setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in at = { .sin_family = AF_INET, .sin_port = htons(7350),
+                                  .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        ok = bind(l, (struct sockaddr *)&at, sizeof at) == 0 && listen(l, 16) == 0;
+        for (int i = 0; ok && i < 300; i++) {
+            int c = socket(AF_INET, SOCK_STREAM, 0);
+            ok = c >= 0 && connect(c, (struct sockaddr *)&at, sizeof at) == 0 && (srv[i] = accept(l, 0, 0)) >= 0;
+            close(c);                   /* (its side first: FIN_WAIT_2, the peer's still open) */
+        }
+        close(l);
+        check("300 connections", ok);
+        int x, y;
+        char buf[1000], in[1200];
+        memset(buf, 'f', sizeof buf);
+        check("a connection past them", pair(7351, &x, &y) == 0 && write(x, buf, sizeof buf) == (long)sizeof buf);
+        close(x);
+        usleep(100000);
+        long got = 0, r;
+        while ((r = read(y, in + got, sizeof in - (size_t)got)) > 0)
+            got += r;
+        check("past 300 idle closed connections, a close is a FIN: the data and then the end", got == 1000 && r == 0);
+        close(y);
+        for (int i = 0; i < 300; i++)
+            close(srv[i]);
+    }
     int a, b;
     check("connect", pair(7341, &a, &b) == 0);
     check("B writes", write(b, "0123456789", 10) == 10);

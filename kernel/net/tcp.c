@@ -292,11 +292,16 @@ static void tcb_free(struct tcb *t)
 #define ORPHAN_TIME (120 * HZ)
 
 /* connections their programs closed that are still finishing */
+/* closed connections still holding data to send (what MAX_ORPHANS
+   bounds: a peer that never opens its window keeps their buffers); one in
+   TIME_WAIT, or waiting for the peer's FIN with all its data acked, holds
+   nothing, and is not counted (as Linux's tcp_max_orphans leaves
+   TIME_WAIT out), so a busy server's closes stay FINs */
 static int orphans(void)
 {
     int n = 0;
     for (struct tcb *c = tcbs; c; c = c->next)
-        n += !c->sock && !c->listener && c->state != CLOSED;
+        n += !c->sock && !c->listener && c->state != CLOSED && c->state != TIME_WAIT && c->slen > 0;
     return n;
 }
 
