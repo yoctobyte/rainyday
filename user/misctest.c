@@ -411,6 +411,11 @@ int main(int argc, char **argv)
         umount("/tmp/misc-uid");
         rmdir("/tmp/misc-uid");
     }
+    /* I/O ports to a process: refused (EPERM, as Linux in lockdown), not "unsupported" */
+    errno = 0;
+    check("ioperm refused", syscall(SYS_ioperm, 0x378UL, 3UL, 1) == -1 && errno == EPERM);
+    errno = 0;
+    check("iopl refused", syscall(SYS_iopl, 3) == -1 && errno == EPERM);
     if (!bad)
         printf("misctest: ok\n");
     return bad;

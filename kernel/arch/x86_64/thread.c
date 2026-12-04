@@ -97,5 +97,10 @@ long arch_dispatch(struct trapframe *tf)
 {
     if (tf_nr(tf) == __NR_arch_prctl)
         return sys_arch_prctl((int)tf_arg(tf, 0), tf_arg(tf, 1));
+    /* I/O ports straight to a process: never here (a driver gets its
+       device's ports through the gate, VFIO); EPERM, as Linux in
+       lockdown, so SANE's parallel-port probes and the like fall back */
+    if (tf_nr(tf) == __NR_iopl || tf_nr(tf) == __NR_ioperm)
+        return -EPERM;
     return -ENOSYS;
 }
