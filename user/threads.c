@@ -72,7 +72,10 @@ static void on_usr1_info(int sig, siginfo_t *si, void *ctx)
 static void *napper(void *arg)
 {
     (void)arg;
-    sleep(5);                   /* in a blocking call when setuid's signal comes */
+    for (int i = 0; i < 50 && getuid() != 150; i++)
+        usleep(20000);          /* in a blocking call when setuid reaches it (not
+                                   counting on that call being cut short: glibc's
+                                   broadcast signal does, another library's need not) */
     return (void *)(long)getuid();
 }
 
