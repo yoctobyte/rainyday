@@ -425,16 +425,25 @@ static long install_socket(struct socket *s, int flags)
     return fd;
 }
 
-/* netlink sockets' port ids: the process id for its first, then unique */
+/* a netlink port id another socket holds (its protocol's, in its
+   namespace: ids are unique there, as Linux's netlink_insert keeps them;
+   the unicast of uevent_send finds its socket by it) */
+static int nl_taken(const struct socket *s, int proto, struct ns *net, uint32_t port)
+{
+    for (struct socket *o = sockets; o; o = o->next)
+        if (o != s && o->domain == AF_NETLINK && o->lip == port && (!net || (o->proto == proto && o->net == net)))
+            return 1;
+    return 0;
+}
+
+/* netlink sockets' port ids: the process id for its first, then unique
+   (any protocol's: one a socket bound by hand included) */
 static uint32_t nl_port(void)
 {
     static uint32_t next = 0x80000000u;
     uint32_t want = (uint32_t)current->tgid;
-    for (struct socket *o = sockets; o; o = o->next)
-        if (o->domain == AF_NETLINK && o->lip == want) {
-            want = next++;
-            break;
-        }
+    while (nl_taken(0, 0, 0, want))
+        want = next++ | 0x80000000u;
     return want;
 }
 
@@ -594,8 +603,11 @@ long sys_bind(long fd, unsigned long addr, uint64_t len)
             return -EINVAL;
         if (copy_from_user(sa, addr, sizeof sa))
             return -EFAULT;
-        if (sa[1])
+        if (sa[1] && sa[1] != s->lip) {
+            if (nl_taken(s, s->proto, s->net, sa[1]))
+                return -EADDRINUSE;     /* (another socket's: never two with one id) */
             s->lip = sa[1];
+        }
         /* groups: the hotplug events (1: the kernel's, 2: udevd's); route's
            (links, addresses, routes changed) */
         s->nl_groups = s->proto == NETLINK_KOBJECT_UEVENT || s->proto == NETLINK_ROUTE ? sa[2] : 0;

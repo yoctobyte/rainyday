@@ -62,6 +62,18 @@ int main(void)
     CHECK(to(manager, 0, 2, "change@/devices/z") > 0, "to group 2");
     CHECK(got(mon, b, sizeof b, &sp, &sg) > 0 && !strcmp(b, "change@/devices/z") && sg == 2, "the monitor got group 2's");
     CHECK(got(worker, b, sizeof b, &sp, &sg) < 0 && errno == EAGAIN, "a group's reached a socket in no group");
+    /* a port id is one socket's: a second uevent socket cannot take the
+       worker's (it would get the worker's events); another protocol may */
+    int thief = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+    struct sockaddr_nl ta = { .nl_family = AF_NETLINK, .nl_pid = pw };
+    CHECK(thief >= 0 && bind(thief, (void *)&ta, sizeof ta) == -1 && errno == EADDRINUSE,
+          "a second socket bound to the worker's port");
+    CHECK(to(manager, pw, 0, "add@/devices/w") > 0 && got(worker, b, sizeof b, &sp, &sg) > 0 &&
+          !strcmp(b, "add@/devices/w"), "the worker's event went elsewhere");
+    close(thief);
+    int route = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    CHECK(route >= 0 && bind(route, (void *)&ta, sizeof ta) == 0, "another protocol's socket on the same id");
+    close(route);
     pid_t c = fork();
     if (c == 0) {
         if (setuid(1000) < 0)
