@@ -14,6 +14,7 @@
    cycles one after another never reach the limit. Prints "scmtest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <grp.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stddef.h>
@@ -427,6 +428,58 @@ static void autobind(void)
     close(c);
 }
 
+/* SO_PEERGROUPS: the peer's supplementary groups when it connected (a
+   pair: ours), ERANGE with the length wanted for too little room */
+static void peergroups(void)
+{
+    pid_t c = fork();
+    if (c == 0) {
+        if (geteuid() == 0) {
+            gid_t g[3] = { 7, 8, 9 };
+            if (setgroups(3, g) < 0)
+                _exit(1);
+        }
+        gid_t mine[64];
+        int n = getgroups(64, mine);
+        int sv[2];
+        if (n < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0)
+            _exit(2);
+        gid_t got[64];
+        socklen_t l = sizeof got;
+        if (getsockopt(sv[0], SOL_SOCKET, SO_PEERGROUPS, got, &l) < 0)
+            _exit(3);
+        if (l != (socklen_t)(n * sizeof(gid_t)) || memcmp(got, mine, l) != 0)
+            _exit(4);
+        if (n > 0) {
+            l = 0;
+            if (getsockopt(sv[0], SOL_SOCKET, SO_PEERGROUPS, got, &l) == 0 || errno != ERANGE ||
+                l != (socklen_t)(n * sizeof(gid_t)))
+                _exit(5);
+        }
+        /* a listener's: the server's, seen by the client */
+        int ls = socket(AF_UNIX, SOCK_STREAM, 0), cl = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        socklen_t al = sizeof(sa_family_t);
+        if (bind(ls, (struct sockaddr *)&a, al) < 0 || listen(ls, 1) < 0)
+            _exit(6);
+        al = sizeof a;
+        getsockname(ls, (struct sockaddr *)&a, &al);
+        if (connect(cl, (struct sockaddr *)&a, al) < 0)
+            _exit(7);
+        l = sizeof got;
+        if (getsockopt(cl, SOL_SOCKET, SO_PEERGROUPS, got, &l) < 0 || l != (socklen_t)(n * sizeof(gid_t)))
+            _exit(8);
+        _exit(0);
+    }
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st))
+        printf("scmtest: peergroups step %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    check("SO_PEERGROUPS", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -545,6 +598,7 @@ int main(void)
     stream_marks();
     stream_fd_ends();
     autobind();
+    peergroups();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;

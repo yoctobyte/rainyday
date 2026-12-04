@@ -218,6 +218,35 @@ long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t 
     return (long)n;
 }
 
+/* does p's user namespace map uid (gid: 1) id? The first maps all; one
+   whose map is not written yet, none (Linux's make_kuid: setuid there is
+   EINVAL, so a process cannot keep acting as its outside self unmapped) */
+int userns_id_mapped(struct proc *p, int gid, uint32_t id)
+{
+    struct ns *ns = ns_of(p, NS_USER);
+    if (ns == &first[NS_USER])
+        return 1;
+    const char *m = ns->user.map[gid ? 1 : 0];
+    while (*m) {                        /* (lines "%10u %10u %10u\n": inside, outside, count) */
+        uint64_t v[3];
+        for (int k = 0; k < 3; k++) {
+            while (*m == ' ')
+                m++;
+            uint64_t x = 0;
+            while (*m >= '0' && *m <= '9')
+                x = x * 10 + (uint64_t)(*m++ - '0');
+            v[k] = x;
+        }
+        while (*m && *m != '\n')
+            m++;
+        if (*m)
+            m++;
+        if (id >= v[0] && (uint64_t)id < v[0] + v[2])
+            return 1;
+    }
+    return 0;
+}
+
 /* may setgroups(2) run in p's user namespace? Not once "deny" is written
    to its setgroups, nor before its gid_map is (Linux's
    userns_may_setgroups: else a process dropping a group it is denied by
@@ -295,6 +324,7 @@ static struct ns *copy(struct proc *p, int kind)
     if (!ns)
         return 0;
     ns_setup(ns, kind, next_inum++);
+    ns->owner = current ? current->euid : 0;
     struct ns *from = ns_of(p, kind);
     if (kind == NS_UTS)
         ns->uts = from->uts;
@@ -500,7 +530,12 @@ long sys_setns(long fd, uint64_t nstype)
     struct ns *ns = f->kind == FILE_INODE ? ns_of_inode(f->inode) : 0;
     if (!ns || (nstype && nstype != kinds[ns->kind].flag))
         return -EINVAL;
-    if (!capable(CAP_SYS_ADMIN) || (ns->kind == NS_MNT && !capable(CAP_SYS_CHROOT)))
+    /* a user namespace its owner may join without CAP_SYS_ADMIN, as Linux
+       (its owner holds every capability in it there); here joining one
+       gains nothing (ids as they are, capabilities kept), it only maps */
+    int owner_joins = ns->kind == NS_USER && ns != &first[NS_USER] && ns->owner == current->euid &&
+                      ns_of(p, NS_USER) == &first[NS_USER];
+    if ((!owner_joins && !capable(CAP_SYS_ADMIN)) || (ns->kind == NS_MNT && !capable(CAP_SYS_CHROOT)))
         return -EPERM;
     if (ns->kind == NS_PID)
         return enter_pid(p, ns);
@@ -528,7 +563,7 @@ long ns_ioctl(struct file *f, uint64_t req, unsigned long arg)
         if (ns->kind != NS_USER)
             return -EINVAL;
     {
-        uint32_t uid = 0;
+        uint32_t uid = ns->owner;
         return put_user(uid, arg);
     }
     case NS_GET_USERNS: {               /* its owner: the first user namespace */

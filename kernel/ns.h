@@ -21,6 +21,7 @@
 struct ns {
     int kind;
     int refs;                   /* processes and threads in it */
+    uint32_t owner;             /* the euid that made it (a user namespace's owner: NS_GET_OWNER_UID) */
     struct inode inode;         /* its file (nsfs): inode number = the namespace's number */
     union {
         struct { char host[65], domain[65]; } uts;
@@ -57,6 +58,7 @@ struct inode *mqueue_new_root(void);
 void mqueue_root_free(struct inode *root);
 void mqueue_count_gone(int *count);    /* an IPC namespace's count is gone */
 struct ns *ns_of(struct proc *p, int kind);         /* (the first one when p has none of its own) */
+int userns_id_mapped(struct proc *p, int gid, uint32_t id);   /* does p's user namespace map it (the first: all) */
 int userns_may_setgroups(struct proc *p);           /* setgroups not denied, gid_map written (but the first) */
 /* network namespaces: a new one has a loopback (down) and nothing else */
 long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t n, int write);

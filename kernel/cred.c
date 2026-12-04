@@ -251,9 +251,14 @@ static int own_gid(struct proc *p, uint32_t id)
 
 #define KEEP 0xFFFFFFFFu                /* -1: leave this one */
 
+/* an id given (not -1) that p's user namespace does not map: EINVAL */
+#define UNMAPPED(gid, x) ((x) != KEEP && !userns_id_mapped(p, gid, x))
+
 long sys_setresuid(uint32_t r, uint32_t e, uint32_t s)
 {
     struct proc *p = current;
+    if (UNMAPPED(0, r) || UNMAPPED(0, e) || UNMAPPED(0, s))
+        return -EINVAL;
     if (!has_cap(p, CAP_SETUID) && ((r != KEEP && !own_uid(p, r)) || (e != KEEP && !own_uid(p, e)) ||
                                     (s != KEEP && !own_uid(p, s))))
         return -EPERM;
@@ -269,6 +274,8 @@ long sys_setresuid(uint32_t r, uint32_t e, uint32_t s)
 long sys_setresgid(uint32_t r, uint32_t e, uint32_t s)
 {
     struct proc *p = current;
+    if (UNMAPPED(1, r) || UNMAPPED(1, e) || UNMAPPED(1, s))
+        return -EINVAL;
     if (!has_cap(p, CAP_SETGID) && ((r != KEEP && !own_gid(p, r)) || (e != KEEP && !own_gid(p, e)) ||
                                     (s != KEEP && !own_gid(p, s))))
         return -EPERM;
@@ -284,6 +291,8 @@ long sys_setresgid(uint32_t r, uint32_t e, uint32_t s)
 long sys_setuid(uint32_t id)
 {
     struct proc *p = current;
+    if (!userns_id_mapped(p, 0, id))
+        return -EINVAL;
     OLD_IDS;
     if (has_cap(p, CAP_SETUID)) {
         p->uid = p->euid = p->suid = id;
@@ -300,6 +309,8 @@ long sys_setuid(uint32_t id)
 long sys_setgid(uint32_t id)
 {
     struct proc *p = current;
+    if (!userns_id_mapped(p, 1, id))
+        return -EINVAL;
     if (has_cap(p, CAP_SETGID)) {
         p->gid = p->egid = p->sgid = id;
     } else if (id == p->gid || id == p->sgid) {
@@ -316,6 +327,8 @@ long sys_setgid(uint32_t id)
 long sys_setreuid(uint32_t r, uint32_t e)
 {
     struct proc *p = current;
+    if (UNMAPPED(0, r) || UNMAPPED(0, e))
+        return -EINVAL;
     uint32_t old_r = p->uid;
     if (!has_cap(p, CAP_SETUID) && ((r != KEEP && r != p->uid && r != p->euid) ||
                                     (e != KEEP && !own_uid(p, e))))
@@ -333,6 +346,8 @@ long sys_setreuid(uint32_t r, uint32_t e)
 long sys_setregid(uint32_t r, uint32_t e)
 {
     struct proc *p = current;
+    if (UNMAPPED(1, r) || UNMAPPED(1, e))
+        return -EINVAL;
     uint32_t old_r = p->gid;
     if (!has_cap(p, CAP_SETGID) && ((r != KEEP && r != p->gid && r != p->egid) ||
                                     (e != KEEP && !own_gid(p, e))))
@@ -350,8 +365,8 @@ long sys_setfsuid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsuid;
-    if (id == 0xFFFFFFFFu)
-        return old;                     /* (-1: no id; asks for the old one, as Linux) */
+    if (id == 0xFFFFFFFFu || !userns_id_mapped(p, 0, id))
+        return old;                     /* (-1: no id; asks for the old one, as Linux; unmapped: unchanged) */
     if (has_cap(p, CAP_SETUID) || own_uid(p, id) || id == p->fsuid) {
         OLD_IDS;
         if (id != p->fsuid)
@@ -373,7 +388,7 @@ long sys_setfsgid(uint32_t id)
 {
     struct proc *p = current;
     uint32_t old = p->fsgid;
-    if (id == 0xFFFFFFFFu)
+    if (id == 0xFFFFFFFFu || !userns_id_mapped(p, 1, id))
         return old;
     if (has_cap(p, CAP_SETGID) || own_gid(p, id) || id == p->fsgid) {
         if (id != p->fsgid)
@@ -410,6 +425,9 @@ long sys_setgroups(int n, unsigned long list)
     uint32_t g[NGROUPS];                /* (all or nothing) */
     if (copy_from_user(g, list, (uint64_t)n * 4))
         return -EFAULT;
+    for (int i = 0; i < n; i++)
+        if (!userns_id_mapped(p, 1, g[i]))
+            return -EINVAL;
     memcpy(p->groups, g, (size_t)n * 4);
     p->ngroups = n;
     return 0;

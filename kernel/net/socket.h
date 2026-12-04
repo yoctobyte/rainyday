@@ -97,6 +97,8 @@ struct socket {
     int last_pid;               /* AF_UNIX: the sender of the message last read (SCM_CREDENTIALS) */
     uint32_t last_uid, last_gid;
     uint32_t peer_uid, peer_gid, owner_uid, owner_gid;
+    int peer_ngroups, owner_ngroups;    /* (unix) their supplementary groups then: SO_PEERGROUPS */
+    uint32_t peer_groups[32], owner_groups[32];
     char *ring;                 /* stream: bytes for us to read */
     uint64_t rhead, rtail;
     struct urights *rights;     /* stream: descriptors sent with them, by offset */

@@ -1420,6 +1420,18 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         len = 4;
         return put_user(len, lenp);
     }
+    if (level == SOL_SOCKET && opt == 59) {     /* SO_PEERGROUPS: the peer's groups when it connected */
+        if (s->domain != AF_UNIX || !s->peer_pid)
+            return -ENOTCONN;
+        uint32_t need = 4 * (uint32_t)s->peer_ngroups;
+        if (len < need) {
+            put_user(need, lenp);       /* (the room it wants, as Linux) */
+            return -ERANGE;
+        }
+        if (need && copy_to_user(val, s->peer_groups, need))
+            return -EFAULT;
+        return put_user(need, lenp);
+    }
     if (level == SOL_SOCKET && opt == SO_PEERSEC)
         return -ENOPROTOOPT;            /* (no security module: Linux's answer) */
     if (level == SOL_SOCKET && opt == 57) {     /* SO_COOKIE: the socket's own u64, never 0 */

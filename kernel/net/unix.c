@@ -568,6 +568,16 @@ long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
     return 0;
 }
 
+/* the caller's supplementary groups, as SO_PEERGROUPS will tell them */
+static void my_groups(uint32_t *g, int *n)
+{
+    int k = current->ngroups;
+    if (k > 32)
+        k = 32;
+    memcpy(g, current->groups, (size_t)k * 4);
+    *n = k;
+}
+
 long unix_listen(struct socket *s, int backlog)
 {
     if (s->type == SOCK_DGRAM)
@@ -576,6 +586,7 @@ long unix_listen(struct socket *s, int backlog)
     s->owner_pid = current->tgid;
     s->owner_uid = current->euid;
     s->owner_gid = current->egid;
+    my_groups(s->owner_groups, &s->owner_ngroups);
     s->backlog = backlog < 1 ? 1 : backlog > 128 ? 128 : backlog;
     return 0;
 }
@@ -588,6 +599,8 @@ static void pair_up(struct socket *a, struct socket *b)
     b->peer_pid = current->tgid;
     a->peer_uid = b->peer_uid = current->euid;
     a->peer_gid = b->peer_gid = current->egid;
+    my_groups(a->peer_groups, &a->peer_ngroups);
+    my_groups(b->peer_groups, &b->peer_ngroups);
     a->connected = b->connected = 1;
 }
 
@@ -621,9 +634,12 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
     s->peer_pid = t->owner_pid;     /* the client learns the server's ids, */
     s->peer_uid = t->owner_uid;
     s->peer_gid = t->owner_gid;
+    s->peer_ngroups = t->owner_ngroups;
+    memcpy(s->peer_groups, t->owner_groups, sizeof s->peer_groups);
     c->peer_pid = current->tgid;     /* and the server's end the client's */
     c->peer_uid = current->euid;
     c->peer_gid = current->egid;
+    my_groups(c->peer_groups, &c->peer_ngroups);
     memcpy(c->uname, t->uname, t->unamelen);
     c->unamelen = t->unamelen;
     if (t->acc_tail)

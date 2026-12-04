@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <linux/capability.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -564,6 +565,8 @@ static void user_part(void)
             _exit(2);
         if (getuid() != 65534 || getegid() != 65534)
             _exit(9);                   /* (no map yet: the overflow ids) */
+        if (setresuid(0, 0, 0) != -1 || errno != EINVAL)
+            _exit(13);                  /* (no map: no id to become, as Linux) */
         if (put("/proc/self/uid_map", "0 1000 1\n") != -1 || errno != EPERM)
             _exit(3);                   /* (translated: refused) */
         if (setgroups(0, 0) != -1 || errno != EPERM)
@@ -574,6 +577,8 @@ static void user_part(void)
             _exit(5);                   /* (three lines: each 33 bytes once made) */
         if (setgroups(0, 0) != -1 || errno != EPERM)
             _exit(12);                  /* (setgroups "deny": enforced) */
+        if (setresuid(-1, -1, 5) != -1 || errno != EINVAL || setresgid(-1, -1, 7) != -1 || errno != EINVAL)
+            _exit(14);                  /* (ids the maps leave out: EINVAL) */
         if (put("/proc/self/uid_map", "0 0 1\n") != -1 || errno != EPERM)
             _exit(6);                   /* (once) */
         int f = open("/proc/self/uid_map", O_RDONLY);
@@ -593,6 +598,61 @@ static void user_part(void)
         printf("nstest: user child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     check("user unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     check("chown for the map test", chown_ok);
+    /* its owner joins a user namespace without CAP_SYS_ADMIN (as Linux:
+       the owner holds every capability in it); nothing is mapped yet, so
+       becoming root there is EINVAL. Another euid: EPERM */
+    {
+        int pp[2];
+        if (pipe(pp) < 0)
+            pp[0] = pp[1] = -1;
+        pid_t holder = fork();
+        if (holder == 0) {
+            char x;
+            close(pp[1]);
+            if (unshare(CLONE_NEWUSER) < 0)
+                _exit(1);
+            if (read(pp[0], &x, 1) < 0)
+                _exit(2);
+            _exit(0);
+        }
+        close(pp[0]);
+        usleep(200000);
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%d/ns/user", (int)holder);
+        pid_t j = fork();
+        if (j == 0) {
+            struct __user_cap_header_struct h = { _LINUX_CAPABILITY_VERSION_3, 0 };
+            struct __user_cap_data_struct d[2];
+            if (syscall(SYS_capget, &h, d) < 0)
+                _exit(1);
+            d[0].effective &= ~(1u << CAP_SYS_ADMIN);
+            d[0].permitted &= ~(1u << CAP_SYS_ADMIN);
+            if (syscall(SYS_capset, &h, d) < 0)
+                _exit(2);
+            int f = open(path, O_RDONLY);
+            if (f < 0 || setns(f, CLONE_NEWUSER) < 0)
+                _exit(3);
+            if (setresgid(0, 0, 0) != -1 || errno != EINVAL)
+                _exit(4);
+            _exit(0);
+        }
+        int jst;
+        waitpid(j, &jst, 0);
+        if (!WIFEXITED(jst) || WEXITSTATUS(jst))
+            printf("nstest: owner join step %d\n", WIFEXITED(jst) ? WEXITSTATUS(jst) : -1);
+        check("the owner joins its user namespace", WIFEXITED(jst) && WEXITSTATUS(jst) == 0);
+        j = fork();
+        if (j == 0) {
+            int f = open(path, O_RDONLY);
+            if (f < 0 || setresuid(4321, 4321, 4321) < 0)
+                _exit(1);
+            _exit(setns(f, CLONE_NEWUSER) == -1 && errno == EPERM ? 0 : 2);
+        }
+        waitpid(j, &jst, 0);
+        check("another euid may not", WIFEXITED(jst) && WEXITSTATUS(jst) == 0);
+        close(pp[1]);
+        waitpid(holder, 0, 0);
+    }
     c = fork();
     if (c == 0) {                       /* without "deny": setgroups once the gid_map is there */
         if (unshare(CLONE_NEWUSER) < 0 || put("/proc/self/uid_map", "0 0 1\n") < 0 ||
