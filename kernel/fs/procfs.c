@@ -23,6 +23,7 @@ extern uint64_t boot_epoch;
 #include "../net/socket.h"
 #include "../multiboot.h"
 #include "../uaccess.h"
+#include "../keys.h"
 #include "asm/setup.h"
 
 #define APPEND(...) do { \
@@ -133,6 +134,18 @@ static long gen_locks(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
     return lock_describe(buf, n);
+}
+
+static long gen_keys(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return keys_proc_keys(buf, n);
+}
+
+static long gen_key_users(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return keys_proc_users(buf, n);
 }
 
 static long gen_mounts(struct inode *ip, char *buf, size_t n)
@@ -1254,6 +1267,10 @@ void procfs_init(void)
     mkgen("cmdline", S_IFREG | 0444, gen_cmdline, 0);
     mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
     mkgen("locks", S_IFREG | 0444, gen_locks, 0);
+    if (keys_on()) {
+        mkgen("keys", S_IFREG | 0444, gen_keys, 0);
+        mkgen("key-users", S_IFREG | 0444, gen_key_users, 0);
+    }
     mkgen("partitions", S_IFREG | 0444, gen_partitions, 0);
     fs_create(fs_ipath(mount_procroot()), "net", S_IFDIR | 0555, &ip);
     mkgen("net/dev", S_IFREG | 0444, gen_net_dev, 0);

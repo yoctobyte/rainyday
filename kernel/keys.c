@@ -88,6 +88,7 @@ struct kuser {
     int nkeys;
     uint32_t nbytes;
     struct key *user, *user_session;
+    struct key *persistent;             /* _persistent.N (KEYCTL_GET_PERSISTENT), held here */
 };
 
 static struct key *keys;
@@ -984,8 +985,42 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
                         ;
         }
         break;
+    case 22: {                          /* KEYCTL_GET_PERSISTENT (uid, dest) */
+        struct proc *p = current;
+        uint32_t uid = (uint32_t)a2 == (uint32_t)-1 ? p->uid : (uint32_t)a2;
+        if (uid != p->uid && uid != p->euid && !capable(CAP_SETUID))
+            return -EPERM;
+        if (!(ring = lookup((int32_t)a3, 1, &err)))
+            return err;
+        if ((r = check(ring, KP_WRITE)) < 0 || (r = usable(ring)) < 0)
+            break;
+        struct kuser *u = kuser_of(uid, 1);
+        if (!u) {
+            r = -ENOMEM;
+            break;
+        }
+        if (u->persistent && (expired(u->persistent) || (u->persistent->flags & (KF_REVOKED | KF_INVALID)))) {
+            key_put(u->persistent);     /* (lapsed: a new one) */
+            u->persistent = 0;
+        }
+        if (!u->persistent) {
+            char d[32];
+            ksnprintf(d, sizeof d, "_persistent.%u", uid);
+            /* as Linux's: the possessor everything, its uid view and read */
+            u->persistent = new_keyring(d, uid, (uint32_t)-1, POS(KP_ALL) | USR(KP_VIEW | KP_READ), &err);
+            if (!u->persistent) {
+                r = err;
+                break;
+            }
+        }
+        /* kept three days past its last get (Linux's persistent_keyring_expiry) */
+        u->persistent->expiry = ticks + 3ull * 86400 * HZ;
+        if ((r = ring_link(ring, u->persistent)) == 0 || r == -EEXIST)
+            r = u->persistent->serial;
+        break;
+    }
     case 31: {                          /* KEYCTL_CAPABILITIES (buf, len) */
-        uint8_t caps[2] = { 0x01, 0 };  /* (KEYCTL_CAPS0_CAPABILITIES only) */
+        uint8_t caps[2] = { 0x01 | 0x02, 0 };  /* KEYCTL_CAPS0_CAPABILITIES, _PERSISTENT_KEYRINGS */
         return give(a2, a3, caps, sizeof caps);
     }
     default:                            /* (instantiation, DH, public keys, persistent, watches...) */
@@ -994,6 +1029,83 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
     key_put(ring);
     key_put(k);
     return r;
+}
+
+/* ---- /proc/keys and /proc/key-users, in Linux's formats ---- */
+
+#define PUT(...) do { \
+        if (len < (long)n) \
+            len += ksnprintf(buf + len, n - (size_t)len, __VA_ARGS__); \
+    } while (0)
+
+/* each key the reader may view (possessed or not, as Linux), by serial:
+   serial, flags (Instantiated Revoked Dead Quota U N invalidated), usage,
+   timeout, permissions, uid, gid, type, and the description with the
+   payload's length (a keyring: its links, or "empty") */
+long keys_proc_keys(char *buf, size_t n)
+{
+    long len = 0;
+    int32_t last = 0;
+    for (;;) {                          /* (ascending serials; the list is unordered) */
+        struct key *k = 0;
+        for (struct key *x = keys; x; x = x->next)
+            if (x->serial > last && (!k || x->serial < k->serial))
+                k = x;
+        if (!k)
+            break;
+        last = k->serial;
+        if (!(rights(k, possessed(k)) & KP_VIEW))
+            continue;
+        char tmo[16];
+        if (!k->expiry) {
+            memcpy(tmo, "perm", 5);
+        } else if (expired(k)) {
+            memcpy(tmo, "expd", 5);
+        } else {
+            uint64_t s = (k->expiry - ticks + HZ - 1) / HZ;
+            if (s < 60)
+                ksnprintf(tmo, sizeof tmo, "%llus", (unsigned long long)s);
+            else if (s < 3600)
+                ksnprintf(tmo, sizeof tmo, "%llum", (unsigned long long)(s / 60));
+            else if (s < 86400)
+                ksnprintf(tmo, sizeof tmo, "%lluh", (unsigned long long)(s / 3600));
+            else if (s < 86400 * 7)
+                ksnprintf(tmo, sizeof tmo, "%llud", (unsigned long long)(s / 86400));
+            else
+                ksnprintf(tmo, sizeof tmo, "%lluw", (unsigned long long)(s / (86400 * 7)));
+        }
+        char pad[5] = "    ";
+        size_t tl = strlen(tmo);
+        pad[tl < 4 ? 4 - tl : 0] = 0;
+        const char *t = type_name(k->type);
+        char tpad[10] = "         ";
+        tpad[9 - strlen(t)] = 0;
+        PUT("%08x %c%c%c%c%c%c%c %5d %s%s %08x %5d %5d %s%s %s",
+            (unsigned)k->serial, 'I', k->flags & KF_REVOKED ? 'R' : '-', '-', 'Q', '-', '-',
+            k->flags & KF_INVALID ? 'i' : '-', k->refs, pad, tmo, (unsigned)k->perm,
+            (int)k->uid, (int)k->gid, t, tpad, k->desc);
+        if (k->type == KT_KEYRING) {
+            if (k->len)
+                PUT(": %u\n", (unsigned)k->len);
+            else
+                PUT(": empty\n");
+        } else {
+            PUT(": %u\n", (unsigned)k->len);
+        }
+    }
+    return len < (long)n ? len : (long)n;
+}
+
+/* each uid holding keys: uid, usage, keys/instantiated, keys/quota, bytes/quota */
+long keys_proc_users(char *buf, size_t n)
+{
+    long len = 0;
+    for (struct kuser *u = kusers; u; u = u->next) {
+        uint32_t maxk = u->uid ? USER_KEYS : 1000000, maxb = u->uid ? USER_BYTES : 25000000;
+        PUT("%5u: %5d %d/%d %d/%u %u/%u\n", (unsigned)u->uid, 1, u->nkeys, u->nkeys,
+            u->nkeys, (unsigned)maxk, (unsigned)u->nbytes, (unsigned)maxb);
+    }
+    return len < (long)n ? len : (long)n;
 }
 
 void keys_fork(struct proc *c, struct proc *p, int thread)

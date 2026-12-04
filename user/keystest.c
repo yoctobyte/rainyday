@@ -4,7 +4,9 @@
    finding them, ENOKEY for what is not there; a keyring read as serials;
    revoke, invalidate, a timeout; links (a cycle EDEADLK, unlink); the
    thread and process keyrings made on demand and not inherited by fork,
-   the session keyring inherited; a new session joined; another uid in its
+   the session keyring inherited; a new session joined; /proc/keys and
+   /proc/key-users listing them, another uid not seeing them; the
+   persistent keyring (another uid's: EPERM); another uid in its
    own session refused a root key (EACCES) and held to 200 keys (EDQUOT).
    Raw syscalls (no libkeyutils). Runs on Linux the same. */
 #define _GNU_SOURCE
@@ -31,6 +33,24 @@ static long request_key(const char *t, const char *d, int dest)
 static long kc(int op, long a, long b, long c, long d)
 {
     return syscall(SYS_keyctl, op, a, b, c, d);
+}
+
+/* the line of /proc/keys for serial k, or "" */
+static const char *proc_key(long k)
+{
+    static char l[512];
+    char want[16];
+    snprintf(want, sizeof want, "%08lx ", k);
+    FILE *f = fopen("/proc/keys", "r");
+    while (f && fgets(l, sizeof l, f))
+        if (strncmp(l, want, 9) == 0) {
+            fclose(f);
+            return l;
+        }
+    if (f)
+        fclose(f);
+    l[0] = 0;
+    return l;
 }
 
 static int status(pid_t pid)
@@ -127,6 +147,37 @@ int main(void)
     int st = status(pid);
     CHECK(st == 0, "fork's child: session kept, thread and process keyrings not (%d)", st);
 
+    /* /proc/keys: ours, in Linux's format; /proc/key-users: our uid */
+    {
+        const char *l = proc_key(k);
+        CHECK(*l && strstr(l, " user ") && strstr(l, "kt:one: 5\n") && strstr(l, " perm "), "/proc/keys: %s", l);
+        l = proc_key(ses);
+        CHECK(*l && strstr(l, " keyring ") && strstr(l, ": 3\n"), "/proc/keys, the session (two keys, a keyring): %s", l);
+        FILE *f = fopen("/proc/key-users", "r");
+        char u[256];
+        int found = 0;
+        while (f && fgets(u, sizeof u, f))
+            found |= atoi(u) == (int)getuid() && strchr(u, ':');
+        if (f)
+            fclose(f);
+        CHECK(found, "/proc/key-users lists our uid");
+    }
+
+    /* the persistent keyring: one per uid, linked where asked, the same
+       each time, kept three days; another uid's: CAP_SETUID */
+    {
+        long p1 = kc(KEYCTL_GET_PERSISTENT, -1, KEY_SPEC_SESSION_KEYRING, 0, 0);
+        long p2 = kc(KEYCTL_GET_PERSISTENT, getuid(), KEY_SPEC_SESSION_KEYRING, 0, 0);
+        CHECK(p1 > 0 && p1 == p2, "the persistent keyring: %ld %ld", p1, p2);
+        char d[32];
+        snprintf(d, sizeof d, "_persistent.%d", (int)getuid());
+        n = kc(KEYCTL_DESCRIBE, p1, (long)b, sizeof b, 0);
+        CHECK(n > 0 && strstr(b, d), "its name: %.*s", (int)(n > 0 ? n : 0), b);
+        const char *l = proc_key(p1);
+        CHECK(*l && (strstr(l, " 3d ") || strstr(l, " 2d ")) && strstr(l, "    -1 keyring"), "kept three days: %s", l);
+        CHECK(kc(KEYCTL_UNLINK, p1, KEY_SPEC_SESSION_KEYRING, 0, 0) == 0, "unlinked from the session");
+    }
+
     /* revoke, invalidate, timeout */
     long rv = add_key("user", "kt:rev", "r", 1, KEY_SPEC_SESSION_KEYRING);
     CHECK(kc(KEYCTL_REVOKE, rv, 0, 0, 0) == 0, "revoke");
@@ -153,6 +204,11 @@ int main(void)
             errno = 0;
             if (!(kc(KEYCTL_READ, k, (long)b, sizeof b, 0) < 0 && errno == EACCES))
                 _exit(3);
+            if (*proc_key(k))
+                _exit(5);               /* not viewable: not listed */
+            errno = 0;
+            if (!(kc(KEYCTL_GET_PERSISTENT, 0, KEY_SPEC_SESSION_KEYRING, 0, 0) < 0 && errno == EPERM))
+                _exit(6);               /* root's persistent keyring */
             int i;
             for (i = 0; i < 300; i++) {
                 char d[32];

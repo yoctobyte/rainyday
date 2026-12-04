@@ -7,6 +7,7 @@
 #define RAINYDAY_KEYS_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "config.h"
 
 struct proc;
@@ -18,6 +19,9 @@ long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 void keys_fork(struct proc *c, struct proc *p, int thread);    /* the session keyring inherited */
 void keys_exec(struct proc *p);         /* the thread and process keyrings dropped */
 void keys_exit(struct proc *p);
+long keys_proc_keys(char *buf, size_t n);       /* /proc/keys: what the reader may view */
+long keys_proc_users(char *buf, size_t n);      /* /proc/key-users */
+static inline int keys_on(void) { return 1; }
 #else
 #include "errno.h"
 static inline long sys_add_key(uint64_t type, uint64_t desc, uint64_t payload, uint64_t plen, int32_t ring)
@@ -38,6 +42,9 @@ static inline long sys_keyctl(int op, uint64_t a2, uint64_t a3, uint64_t a4, uin
 static inline void keys_fork(struct proc *c, struct proc *p, int thread) { (void)c; (void)p; (void)thread; }
 static inline void keys_exec(struct proc *p) { (void)p; }
 static inline void keys_exit(struct proc *p) { (void)p; }
+static inline long keys_proc_keys(char *buf, size_t n) { (void)buf; (void)n; return 0; }
+static inline long keys_proc_users(char *buf, size_t n) { (void)buf; (void)n; return 0; }
+static inline int keys_on(void) { return 0; }      /* (no /proc/keys, as Linux without CONFIG_KEYS) */
 #endif
 
 #endif

@@ -145,6 +145,15 @@ static void format(struct sink *s, const char *fmt, va_list ap)
         case 'i': {
             int64_t v = longs >= 2 ? va_arg(ap, int64_t) : longs ? va_arg(ap, long) : va_arg(ap, int);
             if (v < 0) {
+                /* space padding goes before the sign ("   -1"), zeros after it ("-0001") */
+                if (!left && pad == ' ') {
+                    int digits = 1;
+                    for (uint64_t m = (uint64_t)-v; m >= 10; m /= 10)
+                        digits++;
+                    while (width-- > digits + 1)
+                        put(s, ' ');
+                    width = 0;
+                }
                 put(s, '-');
                 put_unsigned(s, (uint64_t)-v, 10, width ? width - 1 : 0, pad, 0, left);
             } else {
