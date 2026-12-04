@@ -82,6 +82,9 @@ static inline int pci_irq(const struct pci_dev *d, void (*fn)(void)) { (void)d; 
 static inline uint32_t pci_bar(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
 static inline uint64_t pci_bar_addr(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
 static inline int pci_msix(const struct pci_dev *d, void (*fn)(void)) { (void)d; (void)fn; return 0; }
+static inline int pci_msix_vec(const struct pci_dev *d, void (*fn)(void), int *vec) { (void)d; (void)fn; (void)vec; return 0; }
+static inline void pci_line_irq(const struct pci_dev *d, void (*fn)(void)) { (void)d; (void)fn; }
+static inline void pci_msix_off(const struct pci_dev *d, int vec) { (void)d; (void)vec; }
 static inline int pci_reserve_ids(const char *s) { (void)s; return -1; }
 static inline int pci_find_reserved(int nth, struct pci_dev *out) { (void)nth; (void)out; return -1; }
 static inline uint64_t pci_bar_size(const struct pci_dev *d, int n) { (void)d; (void)n; return 0; }
