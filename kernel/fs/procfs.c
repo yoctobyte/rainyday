@@ -418,7 +418,7 @@ static long gen_pid_cmdline(struct inode *ip, char *buf, size_t n)
         long r = -1;
         char last;
         if (uvm_access(p, m, m->arg_end - 1, &last, 1, 0, 1) == 1) {
-            if (last != 0 && m->env_end > m->arg_end)
+            if (last != 0 && m->env_start == m->arg_end && m->env_end > m->arg_end)   /* (the environment right after: not when PR_SET_MM moved them) */
                 k = m->env_end - m->arg_start;
             if (k > n)
                 k = n;

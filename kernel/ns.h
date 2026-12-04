@@ -15,6 +15,9 @@
 #define NS_UTS    7
 #define NS_KINDS  8
 
+#define NSFS_DEV 4                      /* st_dev of every namespace file (0:4) */
+#define NSFS_MAGIC 0x6e736673           /* (their statfs type: systemd tells namespace files by it) */
+
 struct ns {
     int kind;
     int refs;                   /* processes and threads in it */

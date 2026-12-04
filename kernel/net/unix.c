@@ -12,6 +12,7 @@
 #include "../uaccess.h"
 #include "../kmalloc.h"
 #include "../lib/string.h"
+#include "../random.h"
 #include "../cred.h"
 #include "../ns.h"
 #include "net.h"
@@ -497,10 +498,43 @@ static struct socket *find_name(const char *name, uint32_t nlen, int *err)
     return 0;
 }
 
+/* bind with only the family (its length 2): Linux's autobind, an abstract
+   name of five hex digits no other socket has */
+static long unix_autobind(struct socket *s)
+{
+    if (s->unamelen)
+        return 0;                       /* (bound already: kept, as Linux) */
+    static uint32_t next;
+    if (!next)
+        random_bytes(&next, sizeof next);
+    for (int tries = 0; tries < 0x100000; tries++) {
+        char name[6];
+        name[0] = 0;
+        uint32_t v = next++ & 0xFFFFF;
+        for (int i = 5; i >= 1; i--, v >>= 4)
+            name[i] = "0123456789abcdef"[v & 15];
+        int err;
+        if (find_name(name, 6, &err))
+            continue;
+        memcpy(s->uname, name, 6);
+        s->unamelen = 6;
+        return 0;
+    }
+    return -ENOSPC;                     /* (every name taken: as Linux) */
+}
+
 long unix_bind(struct socket *s, uint64_t addr, uint64_t len)
 {
     char name[UNIX_PATH + 1];
     uint32_t nlen;
+    if (len == 2) {
+        uint16_t fam;
+        if (copy_from_user(&fam, addr, 2))
+            return -EFAULT;
+        if (fam != AF_UNIX)
+            return -EINVAL;
+        return unix_autobind(s);
+    }
     int r = get_name(addr, len, name, &nlen);
     if (r < 0)
         return r;

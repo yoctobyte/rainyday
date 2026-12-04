@@ -31,7 +31,6 @@
 #include "lib/string.h"
 #include "uaccess.h"
 
-#define NSFS_DEV 4                      /* st_dev of every namespace file (0:4) */
 
 static const struct {
     const char *name;

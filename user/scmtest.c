@@ -406,6 +406,27 @@ static void stream_fd_ends(void)
     close(p[1]);
 }
 
+/* bind with only the family: an abstract name of 5 hex digits (Linux's
+   autobind), connectable; a second autobind keeps it */
+static void autobind(void)
+{
+    int l = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    check("autobind", bind(l, (struct sockaddr *)&a, sizeof(sa_family_t)) == 0);
+    struct sockaddr_un got;
+    socklen_t gl = sizeof got;
+    check("autobind: its name", getsockname(l, (struct sockaddr *)&got, &gl) == 0 && gl == 8 && got.sun_path[0] == 0);
+    check("autobind: listen, connect", listen(l, 1) == 0 && connect(c, (struct sockaddr *)&got, gl) == 0);
+    struct sockaddr_un again;
+    socklen_t al = sizeof again;
+    check("autobind again: kept its name", bind(l, (struct sockaddr *)&a, sizeof(sa_family_t)) == 0 &&
+          getsockname(l, (struct sockaddr *)&again, &al) == 0 && al == gl && memcmp(&again, &got, gl) == 0);
+    close(l);
+    close(c);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -523,6 +544,7 @@ int main(void)
     stream_creds();
     stream_marks();
     stream_fd_ends();
+    autobind();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;

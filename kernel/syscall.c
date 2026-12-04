@@ -3694,7 +3694,12 @@ struct statfs_k {
 static long sys_statfs(struct path p, unsigned long out)
 {
     struct statfs_k k, *st = &k;
-    if (!p.ip || !mount_statfs(p, st)) {
+    if (p.ip && p.ip->dev == NSFS_DEV) {
+        memset(st, 0, sizeof *st);      /* a namespace file */
+        st->f_type = NSFS_MAGIC;
+        st->f_bsize = st->f_frsize = PAGE_SIZE;
+        st->f_namelen = 255;
+    } else if (!p.ip || !mount_statfs(p, st)) {
         memset(st, 0, sizeof *st);
         st->f_type = 0x858458f6;        /* RAMFS_MAGIC */
         st->f_bsize = st->f_frsize = PAGE_SIZE;

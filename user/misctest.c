@@ -411,6 +411,29 @@ int main(int argc, char **argv)
         umount("/tmp/misc-uid");
         rmdir("/tmp/misc-uid");
     }
+    /* PR_SET_MM's ARG_START/ARG_END: the arguments elsewhere, as systemd's
+       rename_process (the start first; EINVAL, as a start above the old
+       end is: the end first); /proc/self/cmdline reads them there. Not
+       root: EPERM, nothing to see */
+    {
+        char *pg = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        memcpy(pg, "renamed\0", 8);
+        unsigned long st = (unsigned long)pg, en = st + 8;
+        int r = prctl(35 /* PR_SET_MM */, 8 /* ARG_START */, st, 0, 0);
+        if (r == 0)
+            r = prctl(35, 9 /* ARG_END */, en, 0, 0);
+        else if (errno == EINVAL && (r = prctl(35, 9, en, 0, 0)) == 0)
+            r = prctl(35, 8, st, 0, 0);
+        if (r == 0) {
+            char cl[64] = "";
+            FILE *f = fopen("/proc/self/cmdline", "r");
+            size_t k = f ? fread(cl, 1, sizeof cl - 1, f) : 0;
+            if (f)
+                fclose(f);
+            check("PR_SET_MM: cmdline from the new place", k == 8 && strcmp(cl, "renamed") == 0);
+        } else
+            check("PR_SET_MM: only EPERM unprivileged", errno == EPERM && geteuid() != 0);
+    }
     /* I/O ports to a process: refused (EPERM, as Linux in lockdown), not "unsupported" */
     errno = 0;
     check("ioperm refused", syscall(SYS_ioperm, 0x378UL, 3UL, 1) == -1 && errno == EPERM);

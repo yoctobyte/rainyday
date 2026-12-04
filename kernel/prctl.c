@@ -8,6 +8,7 @@
 #include "errno.h"
 #include "lib/string.h"
 #include "uaccess.h"
+#include "mm.h"
 
 #define PR_SET_PDEATHSIG          1
 #define PR_GET_PDEATHSIG          2
@@ -24,6 +25,9 @@
 #define PR_TASK_PERF_EVENTS_ENABLE  32
 #define PR_MCE_KILL               33
 #define PR_MCE_KILL_GET           34
+#define PR_SET_MM                 35
+#define PR_SET_MM_ARG_START       8
+#define PR_SET_MM_ARG_END         9
 #define PR_SET_CHILD_SUBREAPER    36
 #define PR_GET_CHILD_SUBREAPER    37
 #define PR_SET_NO_NEW_PRIVS       38
@@ -64,6 +68,25 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
         p->dumpable = (int)a2;
         procfs_owner(p);                /* (root's while not dumpable) */
         return 0;
+    case PR_SET_MM: {                   /* (only where the arguments are: systemd's
+                                           rename_process, /proc/PID/cmdline) */
+        if (a2 != PR_SET_MM_ARG_START && a2 != PR_SET_MM_ARG_END)
+            return -EINVAL;
+        if (!capable(CAP_SYS_RESOURCE))
+            return -EPERM;
+        if (a4 || a5)
+            return -EINVAL;
+        struct mm *m = current->mm;
+        if (!m || a3 < PAGE_SIZE || !uvm_find(current, a3 - (a2 == PR_SET_MM_ARG_END)))
+            return -EINVAL;             /* (an address that is mapped; the end may be one past) */
+        uint64_t st = a2 == PR_SET_MM_ARG_START ? a3 : m->arg_start;
+        uint64_t en = a2 == PR_SET_MM_ARG_END ? a3 : m->arg_end;
+        if (st > en)
+            return -EINVAL;             /* (Linux's: start above end; systemd then sets the end first) */
+        m->arg_start = st;
+        m->arg_end = en;
+        return 0;
+    }
     case PR_SET_NAME: {
         char name[17];
         memset(name, 0, sizeof name);
