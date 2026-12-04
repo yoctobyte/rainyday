@@ -5342,6 +5342,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_execveat:           return sys_execveat((long)(int)a0, a1, a2, a3, (int)a4);
     case __NR_pidfd_open:         return sys_pidfd_open((int)a0, (unsigned)a1);
     case __NR_open_tree:          return sys_open_tree((long)(int)a0, a1, (unsigned)a2);
+    case __NR_statmount:          return sys_statmount(a0, a1, a2, (unsigned)a3);
+    case __NR_listmount:          return sys_listmount(a0, a1, a2, (unsigned)a3);
     case __NR_move_mount:         return sys_move_mount((long)(int)a0, a1, (long)(int)a2, a3, (unsigned)a4);
     case __NR_fsopen:             return sys_fsopen(a0, (unsigned)a1);
     case __NR_fsconfig:           return sys_fsconfig((long)(int)a0, (unsigned)a1, a2, a3, (int)a4);

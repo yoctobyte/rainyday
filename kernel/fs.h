@@ -396,6 +396,8 @@ long sys_fspick(long dfd, uint64_t path, unsigned flags);
 long sys_open_tree(long dfd, uint64_t path, unsigned flags);
 long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsigned flags);
 long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long uattr, uint64_t size);
+long sys_statmount(uint64_t req, uint64_t buf, uint64_t bufsize, unsigned flags);
+long sys_listmount(uint64_t req, uint64_t ids, uint64_t nr, unsigned flags);
 void inode_hold(struct inode *ip);              /* an open file or a mapping uses it */
 void inode_drop(struct inode *ip);              /* the last one gone: an unlinked file goes */
 

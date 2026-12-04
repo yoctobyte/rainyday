@@ -1628,3 +1628,248 @@ long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long ua
     changed(&mount_changes);
     return 0;
 }
+
+/* ---- statmount, listmount: the mount table by unique ids (util-linux's
+   libmount and libfuse use them where there, /proc/self/mountinfo else).
+   A mount's unique id: 2^31 + its id (ids are never reused); its
+   namespace's id: the namespace's inode number. Only the caller's
+   namespace; no propagation (every mount private, as mountinfo says) ---- */
+
+#define MNT_UNIQUE_BASE  (1ull << 31)
+#define LSMT_ROOT_       0xffffffffffffffffull
+#define LISTMOUNT_REVERSE_ 1
+#define SM_SB_BASIC      0x0001u
+#define SM_MNT_BASIC     0x0002u
+#define SM_PROPAGATE     0x0004u
+#define SM_MNT_ROOT      0x0008u
+#define SM_MNT_POINT     0x0010u
+#define SM_FS_TYPE       0x0020u
+#define SM_MNT_NS_ID     0x0040u
+#define SM_SB_SOURCE     0x0200u
+#define SM_SUPPORTED     0x1000u
+#define SM_OURS          (SM_SB_BASIC | SM_MNT_BASIC | SM_PROPAGATE | SM_MNT_ROOT | SM_MNT_POINT | \
+                          SM_FS_TYPE | SM_MNT_NS_ID | SM_SB_SOURCE | SM_SUPPORTED)
+
+struct mnt_id_req_k {
+    uint32_t size, mnt_ns_fd;
+    uint64_t mnt_id, param, mnt_ns_id;
+};
+
+/* Linux's struct statmount: 512 bytes, then the strings */
+struct statmount_k {
+    uint32_t size, mnt_opts;
+    uint64_t mask;
+    uint32_t sb_dev_major, sb_dev_minor;
+    uint64_t sb_magic;
+    uint32_t sb_flags, fs_type;
+    uint64_t mnt_id, mnt_parent_id;
+    uint32_t mnt_id_old, mnt_parent_id_old;
+    uint64_t mnt_attr, mnt_propagation, mnt_peer_group, mnt_master, propagate_from;
+    uint32_t mnt_root, mnt_point;
+    uint64_t mnt_ns_id;
+    uint32_t fs_subtype, sb_source, opt_num, opt_array, opt_sec_num, opt_sec_array;
+    uint64_t supported_mask;
+    uint32_t mnt_uidmap_num, mnt_uidmap, mnt_gidmap_num, mnt_gidmap;
+    uint64_t spare2[43];
+};
+_Static_assert(sizeof(struct statmount_k) == 512, "struct statmount is 512 bytes");
+
+static uint64_t unique_id(struct mount *m)
+{
+    return MNT_UNIQUE_BASE + (uint64_t)m->id;
+}
+
+static long take_mnt_id_req(uint64_t u, struct mnt_id_req_k *r)
+{
+    uint32_t size;
+    if (copy_from_user(&size, u, 4))
+        return -EFAULT;
+    if (size > PAGE_SIZE)
+        return -E2BIG;
+    if (size < 24)
+        return -EINVAL;
+    memset(r, 0, sizeof *r);
+    if (copy_from_user(r, u, size < sizeof *r ? size : sizeof *r))
+        return -EFAULT;
+    for (uint32_t i = sizeof *r; i < size; i++) {   /* (a newer struct: its extra bytes 0) */
+        uint8_t c;
+        if (copy_from_user(&c, u + i, 1))
+            return -EFAULT;
+        if (c)
+            return -E2BIG;
+    }
+    if (r->mnt_ns_fd && r->mnt_ns_id)
+        return -EINVAL;
+    if (r->mnt_ns_fd)
+        return -EINVAL;                 /* (another namespace by descriptor: not here) */
+    if (r->mnt_id <= MNT_UNIQUE_BASE)
+        return -EINVAL;
+    if (r->mnt_ns_id && r->mnt_ns_id != cur_ns()->inode.ino)
+        return -ENOENT;                 /* (only the caller's namespace) */
+    return 0;
+}
+
+static struct mount *by_unique(uint64_t id)
+{
+    for (struct mount *m = mounts; m; m = m->next)
+        if (m->ns == cur_ns() && unique_id(m) == id)
+            return m;
+    return 0;
+}
+
+/* (a string appended to the strings part; "" leaves it unset) */
+static int sm_string(char *strs, uint32_t *len, uint32_t room, uint32_t *off, uint64_t *mask,
+                     uint32_t flag, const char *s)
+{
+    size_t n = strlen(s);
+    if (!n)
+        return 0;
+    if (*len == 0)
+        strs[(*len)++] = 0;             /* (the empty string, for offsets not set) */
+    if (sizeof(struct statmount_k) + *len + n + 1 >= room || *len + n + 1 > 3 * 256)
+        return -EOVERFLOW;
+    *off = *len;
+    memcpy(strs + *len, s, n + 1);
+    *len += (uint32_t)n + 1;
+    *mask |= flag;
+    return 0;
+}
+
+long sys_statmount(uint64_t ureq, uint64_t ubuf, uint64_t bufsize, unsigned flags)
+{
+    if (flags)
+        return -EINVAL;                 /* (STATMOUNT_BY_FD: not here) */
+    struct mnt_id_req_k req;
+    long e = take_mnt_id_req(ureq, &req);
+    if (e < 0)
+        return e;
+    if (!uvm_range_ok(current, ubuf, bufsize))
+        return -EFAULT;
+    uint64_t want = req.param;
+    if ((want & (SM_MNT_ROOT | SM_MNT_POINT | SM_FS_TYPE | SM_SB_SOURCE | 0x80 | 0x100 | 0x400 | 0x800 |
+                 0x2000 | 0x4000)) && bufsize <= sizeof(struct statmount_k))
+        return -EOVERFLOW;
+    struct mount *m = by_unique(req.mnt_id);
+    if (!m)
+        return -ENOENT;
+    struct statmount_k *sm = kzalloc(sizeof *sm + 3 * 256);
+    if (!sm)
+        return -ENOMEM;
+    char *strs = (char *)(sm + 1);
+    uint32_t len = 0;
+    if (want & SM_SB_BASIC) {
+        sm->mask |= SM_SB_BASIC;
+        sm->sb_dev_major = (m->root->dev >> 8) & 0xFFF;
+        sm->sb_dev_minor = m->root->dev & 0xFF;
+        sm->sb_magic = (uint64_t)types[m->type].magic;
+        sm->sb_flags = ext2_of(m) && ext2_readonly(ext2_of(m)) ? 1 : 0;    /* SB_RDONLY */
+    }
+    if (want & SM_MNT_BASIC) {
+        sm->mask |= SM_MNT_BASIC;
+        sm->mnt_id = unique_id(m);
+        sm->mnt_parent_id = unique_id(m->parent);
+        sm->mnt_id_old = (uint32_t)m->id;
+        sm->mnt_parent_id_old = (uint32_t)m->parent->id;
+        int f = m->flags;
+        sm->mnt_attr = (f & MNT_RDONLY ? MOUNT_ATTR_RDONLY : 0) | (f & MNT_NOSUID ? MOUNT_ATTR_NOSUID : 0) |
+                       (f & MNT_NODEV ? MOUNT_ATTR_NODEV : 0) | (f & MNT_NOEXEC ? MOUNT_ATTR_NOEXEC : 0) |
+                       (f & MNT_NOATIME ? MOUNT_ATTR_NOATIME : f & MNT_RELATIME ? MOUNT_ATTR_RELATIME
+                                                                               : MOUNT_ATTR_STRICTATIME) |
+                       (f & MNT_NODIRATIME ? MOUNT_ATTR_NODIRATIME : 0) |
+                       (f & MNT_NOSYMFOLLOW ? MOUNT_ATTR_NOSYMFOLLOW : 0);
+        sm->mnt_propagation = 1u << 18;     /* MS_PRIVATE */
+    }
+    if (want & SM_PROPAGATE)
+        sm->mask |= SM_PROPAGATE;           /* (from nowhere: 0) */
+    char s[256];
+    e = 0;
+    if (!e && (want & SM_FS_TYPE))
+        e = sm_string(strs, &len, (uint32_t)(bufsize < 0xFFFFFFFF ? bufsize : 0xFFFFFFFF), &sm->fs_type,
+                      &sm->mask, SM_FS_TYPE, types[m->type].name);
+    if (!e && (want & SM_MNT_ROOT)) {
+        if (fs_inner_path(m->root, s, sizeof s) < 0)
+            ksnprintf(s, sizeof s, "/");
+        e = sm_string(strs, &len, (uint32_t)(bufsize < 0xFFFFFFFF ? bufsize : 0xFFFFFFFF), &sm->mnt_root,
+                      &sm->mask, SM_MNT_ROOT, s);
+    }
+    if (!e && (want & SM_MNT_POINT)) {
+        mount_point(m, s, sizeof s);
+        e = sm_string(strs, &len, (uint32_t)(bufsize < 0xFFFFFFFF ? bufsize : 0xFFFFFFFF), &sm->mnt_point,
+                      &sm->mask, SM_MNT_POINT, s);
+    }
+    if (!e && (want & SM_SB_SOURCE))
+        e = sm_string(strs, &len, (uint32_t)(bufsize < 0xFFFFFFFF ? bufsize : 0xFFFFFFFF), &sm->sb_source,
+                      &sm->mask, SM_SB_SOURCE, m->src);
+    if (!e && (want & SM_MNT_NS_ID)) {
+        sm->mask |= SM_MNT_NS_ID;
+        sm->mnt_ns_id = cur_ns()->inode.ino;
+    }
+    if (!e && (want & SM_SUPPORTED)) {
+        sm->mask |= SM_SUPPORTED;
+        sm->supported_mask = SM_OURS;
+    }
+    if (!e) {
+        uint64_t head = bufsize < sizeof *sm ? bufsize : sizeof *sm;
+        sm->size = (uint32_t)(head + len);
+        if ((len && copy_to_user(ubuf + sizeof *sm, strs, len)) || copy_to_user(ubuf, sm, head))
+            e = -EFAULT;
+    }
+    kfree(sm);
+    return e;
+}
+
+/* is m beneath top (or top itself), by its parents? */
+static int mnt_beneath(struct mount *m, struct mount *top)
+{
+    for (int depth = 0; depth < 1000; depth++) {
+        if (m == top)
+            return 1;
+        if (m->parent == m)
+            return 0;
+        m = m->parent;
+    }
+    return 0;
+}
+
+long sys_listmount(uint64_t ureq, uint64_t uids, uint64_t nr, unsigned flags)
+{
+    if (flags & ~(unsigned)LISTMOUNT_REVERSE_)
+        return -EINVAL;
+    if (nr > 1000000)
+        return -EOVERFLOW;
+    if (!uvm_range_ok(current, uids, nr * 8))
+        return -EFAULT;
+    struct mnt_id_req_k req;
+    long e = take_mnt_id_req(ureq, &req);
+    if (e < 0)
+        return e;
+    struct mount *top;
+    if (req.mnt_id == LSMT_ROOT_) {
+        top = current->root.ip && current->root.mnt ? current->root.mnt : ns_root();
+    } else if (!(top = by_unique(req.mnt_id))) {
+        return -ENOENT;
+    }
+    int rev = flags & LISTMOUNT_REVERSE_;
+    uint64_t last = req.param;
+    long got = 0;
+    while ((uint64_t)got < nr) {
+        /* the next unique id after last (before it, reversed) beneath top */
+        struct mount *best = 0;
+        for (struct mount *m = mounts; m; m = m->next) {
+            if (m->ns != cur_ns() || unique_id(m) == req.mnt_id || !mnt_beneath(m, top))
+                continue;
+            uint64_t id = unique_id(m);
+            if (last && (rev ? id >= last : id <= last))
+                continue;
+            if (!best || (rev ? id > unique_id(best) : id < unique_id(best)))
+                best = m;
+        }
+        if (!best)
+            break;
+        last = unique_id(best);
+        if (copy_to_user(uids + (uint64_t)got * 8, &last, 8))
+            return -EFAULT;
+        got++;
+    }
+    return got;
+}
