@@ -147,6 +147,33 @@ static int as_init(void)
     return bad;
 }
 
+/* systemd's (sd-pidns-child): the namespace's init forks a helper, opens
+   a pidfd on it by the pid it sees, unshares a user namespace and waits
+   for it by the pidfd (a pidfd named the global pid of that number:
+   ECHILD, "Failed to set up user namespacing") */
+static int pidfd_in_ns(void)
+{
+    pid_t h = fork();
+    if (h == 0) {
+        usleep(100000);
+        _exit(7);
+    }
+    if (h != 2)
+        return 1;
+    int fd = (int)syscall(SYS_pidfd_open, h, 0);
+    if (fd < 0)
+        return 2;
+    if (unshare(CLONE_NEWUSER) < 0)
+        return 3;
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    if (waitid((idtype_t)3 /* P_PIDFD */, (id_t)fd, &si, WEXITED) < 0)
+        return 4;
+    if (si.si_pid != h || si.si_status != 7)
+        return 5;
+    return 0;
+}
+
 int main(void)
 {
     if (geteuid() != 0) {
@@ -161,6 +188,10 @@ int main(void)
     check("clone", c > 0);
     int st;
     check("init ok", waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    c = (pid_t)syscall(SYS_clone, CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0);
+    if (c == 0)
+        _exit(pidfd_in_ns());
+    check("a pidfd opened inside, waited for", c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 
     /* unshare: for the children only */
     struct stat own, kids;

@@ -1411,7 +1411,7 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         int pid = pid_vnr(s->peer_pid);
         if (pid <= 0)
             return -ESRCH;
-        long pfd = pidfd_create(pid, 0);
+        long pfd = pidfd_create(s->peer_pid, 0);    /* (the global pid; pid: only that the caller sees it) */
         if (pfd < 0)
             return pfd;
         int32_t v = (int32_t)pfd;

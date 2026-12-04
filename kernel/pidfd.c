@@ -72,7 +72,7 @@ long sys_pidfd_open(int pid, unsigned flags)
         return -ESRCH;
     if (!(flags & PIDFD_THREAD) && p->tgid != p->pid)
         return -ENOENT;                 /* a process is named by its leader */
-    return pidfd_create(pid, (int)flags);
+    return pidfd_create(p->pid, (int)flags);   /* (the global pid: pid is as the caller's namespace numbers it) */
 }
 
 /* what fd names: its pid, and whether it is one thread; -EBADF */
