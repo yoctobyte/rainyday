@@ -209,6 +209,8 @@ static void drop_queue(struct socket *s)
 #define MAXCMARKS 32
 static int cred_mark(struct socket *p)
 {
+    if (!p->passcred)
+        return 0;                       /* (marks are read only with SO_PASSCRED: else its peer's) */
     struct credmark *last = p->cmarks;
     while (last && last->next)
         last = last->next;
@@ -1004,8 +1006,9 @@ int unix_poll(struct socket *s)
     if (is_stream(s)) {
         if (s->rhead != s->rtail)
             ev |= POLLIN;
-        if (s->peer && URING - (s->peer->rtail - s->peer->rhead) > 0 && !s->shut_wr)
-            ev |= POLLOUT;
+        if (s->peer && URING - (s->peer->rtail - s->peer->rhead) > 0 && !s->shut_wr &&
+            (!s->peer->passcred || s->peer->ncmarks < MAXCMARKS))
+            ev |= POLLOUT;              /* (as stream_send: room in the ring, and for a writer's mark) */
     } else {
         if (s->rq_head)
             ev |= POLLIN;

@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -324,6 +325,52 @@ static void stream_creds(void)
     close(sv[1]);
 }
 
+/* one byte from a new process (a writer change each), not waiting: 0 ok */
+static int write_from_child(int fd)
+{
+    pid_t c = fork();
+    if (c == 0)
+        _exit(send(fd, "w", 1, MSG_DONTWAIT) == 1 ? 0 : 1);
+    int st;
+    waitpid(c, &st, 0);
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+}
+
+/* writer marks are kept only for a SO_PASSCRED reader (without it, nobody
+   reads them: 32 writer changes stalled every writer for good); with it,
+   poll says not writable while they are full, as send would wait (that
+   part is Rainyday's: Linux has no such limit) */
+static void stream_marks(void)
+{
+    int sv[2], one = 1, ok = 1;
+    check("stream_marks: pair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    for (int i = 0; i < 40 && ok; i++)
+        ok = write_from_child(sv[1]) == 0;
+    check("stream_marks: 40 writers to a reader without SO_PASSCRED", ok);
+    close(sv[0]);
+    close(sv[1]);
+    check("stream_marks: pair 2", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 &&
+          setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0);
+    int sent = 0;
+    for (int i = 0; i < 40 && write_from_child(sv[1]) == 0; i++)
+        sent++;
+    struct pollfd pf = { sv[1], POLLOUT, 0 };
+    int r = poll(&pf, 1, 0);
+    check("stream_marks: the marks full, poll not writable", sent >= 1 && sent < 40 && r == 0);
+    char b[64];
+    int got = 0;
+    while (got < sent) {
+        long k = recv(sv[0], b, sizeof b, MSG_DONTWAIT);
+        if (k <= 0)
+            break;
+        got += (int)k;
+    }
+    pf.revents = 0;
+    check("stream_marks: read, writable again", got == sent && poll(&pf, 1, 0) == 1 && (pf.revents & POLLOUT));
+    close(sv[0]);
+    close(sv[1]);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -439,6 +486,7 @@ int main(void)
     limits();
     may_send();
     stream_creds();
+    stream_marks();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;
