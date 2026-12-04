@@ -118,6 +118,41 @@ int main(void)
     /* (on Rainyday, with no namespaces, the new root shows where r1 was) */
     umount2(r1, MNT_DETACH);
     rmdir(r1);
+
+    /* /proc/<pid>/root: "/" for us, a directory (pipewire and the portals
+       look for its .flatpak-info), and a chrooted child's root as we name it */
+    char l[128];
+    ssize_t k = readlink("/proc/self/root", l, sizeof l - 1);
+    check("/proc/self/root", k == 1 && l[0] == '/');
+    int rf = open("/proc/self/root", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    check("/proc/self/root a directory", rf >= 0);
+    errno = 0;
+    check("no .flatpak-info", openat(rf, ".flatpak-info", O_RDONLY) < 0 && errno == ENOENT);
+    close(rf);
+    int pp[2];
+    check("pipe", pipe(pp) == 0);
+    mkdir("/tmp/pivot-root", 0755);
+    pid = fork();
+    if (pid == 0) {
+        close(pp[1]);
+        char c;
+        if (chroot("/tmp/pivot-root") < 0)
+            _exit(1);
+        if (read(pp[0], &c, 1) < 0)    /* (until the parent has looked) */
+            _exit(2);
+        _exit(0);
+    }
+    close(pp[0]);
+    usleep(200000);
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/root", (int)pid);
+    k = readlink(path, l, sizeof l - 1);
+    if (k >= 0)
+        l[k] = 0;
+    check("a chrooted child's root", k > 0 && strcmp(l, "/tmp/pivot-root") == 0);
+    close(pp[1]);
+    check("chroot child", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    rmdir("/tmp/pivot-root");
     if (!bad)
         printf("pivottest: ok\n");
     return bad;

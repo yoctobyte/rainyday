@@ -559,6 +559,21 @@ static long gen_pid_cwd(struct inode *ip, char *buf, size_t n)
     return (long)strlen(buf);
 }
 
+/* /proc/<pid>/root: its root (chroot) as the reader names it; pipewire
+   and the portals open it to look for /.flatpak-info */
+static long gen_pid_root(struct inode *ip, char *buf, size_t n)
+{
+    struct proc *p = proc_find(ip->arg);
+    if (p && !ptrace_may_access_fs(p))
+        return -EACCES;
+    if (!p || !p->root.ip)
+        return ksnprintf(buf, n, "/");
+    int r = fs_path(p->root, buf, n);
+    if (r < 0)
+        return r == -ERANGE ? -ENAMETOOLONG : r;
+    return (long)strlen(buf);
+}
+
 /* /proc and what is in it are the kernel's: a process changes nothing
    there (no chmod, no new names, none taken away), root neither */
 int procfs_locked(struct inode *ip)
@@ -1316,7 +1331,7 @@ void procfs_init(void)
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
                                          "pagemap", "environ", "cgroup", "oom_score_adj",
-                                         "uid_map", "gid_map", "setgroups" };
+                                         "uid_map", "gid_map", "setgroups", "root" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
@@ -1325,6 +1340,7 @@ static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "
 #define CGROUP_FILE 15
 #define OOM_ADJ_FILE 16
 #define UID_MAP_FILE 17                 /* uid_map, gid_map, setgroups */
+#define ROOT_FILE 20
 
 /* /proc/<pid>/cgroup: its place in the cgroup v2 hierarchy */
 static long gen_pid_cgroup(struct inode *ip, char *buf, size_t n)
@@ -1599,6 +1615,10 @@ static void add_entries(struct proc *p)
                 ip->rw = pid_oom_adj;
                 ip->arg = p->pid;
             }
+            continue;
+        }
+        if (i == ROOT_FILE) {
+            mkgen(path, S_IFLNK | 0777, gen_pid_root, p->pid);
             continue;
         }
         if (i >= UID_MAP_FILE) {
