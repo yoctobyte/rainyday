@@ -26,9 +26,9 @@
 set -euo pipefail
 [[ $# == 2 ]] || { echo "usage: $0 TREE OUT" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
-tree=$(cd "$1" && pwd)
+tree=$(cd "$1" && pwd -P)          # (physical: the gcc log has real paths, not a symlink's)
 mkdir -p "$2"
-out=$(cd "$2" && pwd)
+out=$(cd "$2" && pwd -P)
 export PXX=${PXX:-$HOME/pxx-frozen/latest/compiler/pascal26}
 export JOBS=${JOBS:-3}
 shims=$here/../docs/rump-pxx/harness
