@@ -5325,7 +5325,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_setsockopt:         return sys_setsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case __NR_getsockopt:         return sys_getsockopt((long)a0, (int)a1, (int)a2, a3, a4);
     case __NR_fork:
-    case __NR_vfork:              return proc_fork(0, 0, 0, 0, 0, 0);
+    case __NR_vfork:              return proc_fork(SIGCHLD, 0, 0, 0, 0, 0);   /* (as Linux's: a tracer
+                                     sees PTRACE_EVENT_FORK, not CLONE; vfork as a fork here) */
     case __NR_clone:              /* CLONE_PIDFD's descriptor goes where the parent's tid would */
         if ((a0 & 0x1000) && (a0 & 0x00100000))
             return -EINVAL;

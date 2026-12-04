@@ -337,8 +337,8 @@ int main(int argc, char **argv)
         char c;
         if (read(go[0], &c, 1) != 1)
             _exit(2);
-        int g = fork();
-        if (g == 0)
+        int g = (int)syscall(SYS_fork); /* (the fork syscall itself, as pxx's library makes it: */
+        if (g == 0)                     /* flags 0 had been reported as a clone, not a fork) */
             _exit(3);
         int gst;
         waitpid(g, &gst, 0);
