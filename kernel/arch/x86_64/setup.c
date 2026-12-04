@@ -1,6 +1,7 @@
 /* Rainyday x86-64: starting and stopping the machine, as kmain asks. */
 #include <stdint.h>
 #include "asm/setup.h"
+#include "sp5100_tco.h"
 #include "asm/io.h"
 #include "asm/trap.h"
 #include "asm/fpu.h"
@@ -29,6 +30,8 @@ static int under_hypervisor(void)
 
 void machine_halt(int code)
 {
+    if (code != 0x7F)
+        sp5100_tco_stop();              /* (halted on purpose: stays so; a panic's 0x7F leaves it to reset) */
     if (under_hypervisor())
         outb(QEMU_EXIT_PORT, (uint8_t)code);    /* (the tests' QEMU: exits there) */
     if (code == 0x10) {
@@ -75,10 +78,16 @@ void arch_init_clock(void)
 /* nosmep, nosmap: those protections left off (ticket 0030) */
 void arch_start_threads(void)
 {
+    sp5100_tco_init();                  /* (the chipset's watchdog, petted by a kernel thread) */
 }
 
 int arch_param(const char *w)
 {
+    if (memcmp(w, "watchdog=", 9) == 0) {
+        if (sp5100_tco_param(w + 9) < 0)
+            kprintf("rainyday: cannot use '%s' (seconds, 10..600; 0: off)\n", w);
+        return 1;
+    }
     if (memcmp(w, "reboot=", 7) == 0) {
         if (acpi_reboot_param(w + 7) < 0)
             kprintf("rainyday: cannot use '%s' (acpi, kbd, pci or triple)\n", w);

@@ -1,6 +1,7 @@
 /* Rainyday: the kernel's own self-tests, at boot (ktest=NAME on the
    command line), once init runs: kernel threads (ticket 0068), and the
-   primitives built on them. Each prints "ktest: NAME ok" or what failed. */
+   primitives built on them. Each prints "ktest: NAME ok" or what failed
+   (but hang, for a hardware watchdog). */
 #include <stdint.h>
 #include "ktest.h"
 #include "proc.h"
@@ -149,6 +150,21 @@ out:
     kprintf("ktest: rtos %s\n", bad ? "FAILED" : "ok");
 }
 
+/* ktest=hang: 10 s after init starts, the kernel stops for good (a
+   kernel thread spins holding the big lock, its interrupts masked: no
+   process, tick work or other CPU gets anywhere). For a hardware
+   watchdog: the machine must reset by itself (sp5100_tco: watchdog=
+   seconds later). Never "ok": the next boot is the answer. */
+static uint64_t hang_chan;
+static void hang(void *a)
+{
+    (void)a;
+    sleep_nointr_until(&hang_chan, ticks + 10 * HZ);
+    kprintf("ktest: hang: the kernel stops now (a watchdog must reset the machine)\n");
+    for (;;)
+        __asm__ volatile("" ::: "memory");
+}
+
 void ktest_start(void)
 {
     if (which && strcmp(which, "rtos") == 0) {
@@ -158,6 +174,11 @@ void ktest_start(void)
     }
     if (!which)
         return;
+    if (strcmp(which, "hang") == 0) {
+        if (!kthread_create(hang, 0, "ktest-hang", 90))
+            kprintf("ktest: hang FAILED (not made)\n");
+        return;
+    }
     if (strcmp(which, "kthread") == 0) {
         ta = kthread_create(ping, (void *)0, "ktest-a", 0);
         tb = kthread_create(ping, (void *)1, "ktest-b", 10);
