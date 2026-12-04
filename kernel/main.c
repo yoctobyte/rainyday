@@ -354,7 +354,14 @@ void kmain(uint64_t info_phys, uint64_t magic)
     bkl_lock();                         /* the boot CPU runs the kernel */
 
     /* free memory: past the kernel image, around the modules */
-    pmm_init((uint64_t)(unsigned long)_end - KERNEL_VMA);          /* (and not the modules) */
+#ifdef ARCH_KERNEL_DELTA
+    if ((uint64_t)(unsigned long)_end - KERNEL_VMA > (64ull << 20))
+        panic("the kernel image is past its 64 MiB window (boot.S KIMAGE_PTS)");
+    if (kernel_delta)
+        kprintf("rainyday: the image at %#llx (the loader moved it from 1 MiB)\n",
+                (unsigned long long)(kernel_delta + 0x100000));
+#endif
+    pmm_init(image_phys(_end));         /* (and not the modules; below a relocated image: left alone) */
     uvm_init();
     print_free("");
 

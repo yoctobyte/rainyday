@@ -3,7 +3,8 @@
 #ifndef RAINYDAY_ASM_LAYOUT_H
 #define RAINYDAY_ASM_LAYOUT_H
 
-#define KERNEL_VMA      0xFFFFFFFF80000000  /* the kernel image: phys 0 maps here */
+#define KERNEL_VMA      0xFFFFFFFF80000000  /* the kernel image: phys kernel_delta maps here */
+#define ARCH_KERNEL_DELTA                   /* (a loader may put the image elsewhere: boot.S's kernel_delta) */
 #define DIRECT_MAP      0xFFFF800000000000  /* all physical memory maps here */
 #define DIRECT_MAP_SIZE 0x100000000         /* 4 GiB, set up by boot.S (devices too) */
 #define RAM_BASE        0x0                 /* the RAM the page allocator manages: */

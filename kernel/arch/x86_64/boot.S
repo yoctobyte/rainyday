@@ -8,12 +8,20 @@
  * 0x336EC578 (PVH, set by pvh_start32), EBX = its information (physical). Both headers are here: QEMU -kernel reads only
  * the first kind, GRUB's multiboot2 the second (which carries the ACPI
  * tables' address under UEFI, where they are not in BIOS memory). The kernel is linked at KERNEL_VMA + 1 MiB,
- * so until paging is on every address here is V2P(symbol).
+ * so until paging is on every address here is V2P(symbol) + the delta.
  *
- * Boot page tables (2 MiB pages):
- *   0x0000000000000000 -> phys 0..1 GiB   identity, only to survive the switch
- *   0xFFFF800000000000 -> phys 0..4 GiB   the direct map (P2V/V2P)
- *   0xFFFFFFFF80000000 -> phys 0..1 GiB   the kernel image (-mcmodel=kernel)
+ * The delta: where the image is less where it was linked (1 MiB). A
+ * Multiboot2 loader may put it elsewhere (the relocatable tag: Limine
+ * has no relocator and under UEFI the firmware often holds 1 MiB up);
+ * start32 finds it with a call, the information's reserved word as a
+ * four-byte stack (efi_start64 RIP-relative). Multiboot 1 and PVH load
+ * at the linked addresses: 0. Kept in kernel_delta for C (image_phys).
+ *
+ * Boot page tables:
+ *   0x0000000000000000 -> phys 0..1 GiB   identity, only to survive the switch (2 MiB pages)
+ *   0xFFFF800000000000 -> phys 0..4 GiB   the direct map (P2V/V2P; 2 MiB pages)
+ *   0xFFFFFFFF80000000 -> phys delta..+64 MiB  the kernel image (-mcmodel=kernel;
+ *                                         4 KiB pages: the delta need not be 2 MiB aligned)
  * kmain drops the identity map once it runs high.
  *
  * GAS syntax: the GNU toolchain (the reference) and pxx build this same file.
@@ -40,6 +48,9 @@
 #define PTE_PS      (1 << 7)
 
 #define V2P(x)      ((x) - KERNEL_VMA)
+#define MB2_BOOT_MAGIC 0x36D76289
+#define KIMAGE_PTS  32                  /* the kernel window: 32 x 2 MiB = 64 MiB of image */
+#define KIMAGE_MAX_END 0x3FF00000       /* (all of it under 1 GiB: the identity map's) */
 
         .section .multiboot, "a"        /* placed first: within the first 8 KiB */
         .balign 4
@@ -71,6 +82,10 @@ mb2_header:
         .word 3, 0
         .long 12
         .long V2P(start32)
+        .balign 8                       /* relocatable: anywhere from 1 MiB, the whole image */
+        .word 10, 0                     /* below 1 GiB (the identity map), 4 KiB aligned, */
+        .long 24                        /* as low as can be */
+        .long 0x100000, KIMAGE_MAX_END, 0x1000, 1
         .balign 8                       /* under UEFI: keep its boot services (optional) */
         .word 7, 1
         .long 8
@@ -113,10 +128,36 @@ start32:
         cli
         movl %ebx, %esi                 /* the loader's information: kmain's arguments */
         movl %eax, %ebp                 /* (its magic number) */
-        movl $V2P(boot_stack_top), %esp
+        xorl %ebx, %ebx                 /* EBX: the delta (0: Multiboot 1, PVH) */
+        cmpl $MB2_BOOT_MAGIC, %eax
+        jne 4f
+        leal 8(%esi), %esp              /* (the information's reserved word, a stack for one call) */
+        call 5f
+5:      popl %ebx
+        movl $0, 4(%esi)
+        subl $V2P(5b), %ebx
+4:      leal V2P(boot_stack_top)(%ebx), %esp
+        movl %ebx, V2P(kernel_delta)(%ebx)
+
+        /* the kernel window: PTs mapping KERNEL_VMA up to phys delta up */
+        leal V2P(boot_pt_kernel)(%ebx), %edi
+        leal (PTE_P | PTE_W)(%ebx), %eax
+        movl $(KIMAGE_PTS * 512), %ecx
+6:      movl %eax, (%edi)
+        movl $0, 4(%edi)
+        addl $4096, %eax
+        addl $8, %edi
+        loop 6b
+        leal V2P(boot_pd_kernel)(%ebx), %edi
+        leal (V2P(boot_pt_kernel) + PTE_P + PTE_W)(%ebx), %eax
+        movl $KIMAGE_PTS, %ecx
+7:      movl %eax, (%edi)
+        addl $4096, %eax
+        addl $8, %edi
+        loop 7b
 
         /* four PDs, 2048 x 2 MiB = phys 0..4 GiB */
-        movl $V2P(boot_pd), %edi
+        leal V2P(boot_pd)(%ebx), %edi
         movl $(PTE_P | PTE_W | PTE_PS), %eax
         movl $2048, %ecx
 1:      movl %eax, (%edi)
@@ -125,37 +166,35 @@ start32:
         loop 1b
 
         /* direct map: PDPT[0..3] -> the four PDs */
-        movl $V2P(boot_pdpt_direct), %edi
-        movl $V2P(boot_pd), %eax
-        orl $(PTE_P | PTE_W), %eax
+        leal V2P(boot_pdpt_direct)(%ebx), %edi
+        leal (V2P(boot_pd) + PTE_P + PTE_W)(%ebx), %eax
         movl $4, %ecx
 2:      movl %eax, (%edi)
         addl $4096, %eax
         addl $8, %edi
         loop 2b
 
-        /* identity and kernel image: one PDPT entry each -> the first PD */
-        movl $V2P(boot_pd), %eax
-        orl $(PTE_P | PTE_W), %eax
-        movl %eax, V2P(boot_pdpt_low)
-        movl %eax, V2P(boot_pdpt_high) + 510 * 8
+        /* identity: the first PD; the kernel image: its own */
+        leal (V2P(boot_pd) + PTE_P + PTE_W)(%ebx), %eax
+        movl %eax, V2P(boot_pdpt_low)(%ebx)
+        leal (V2P(boot_pd_kernel) + PTE_P + PTE_W)(%ebx), %eax
+        movl %eax, V2P(boot_pdpt_high) + 510 * 8(%ebx)
 
-        movl $V2P(boot_pdpt_low), %eax
-        orl $(PTE_P | PTE_W), %eax
-        movl %eax, V2P(boot_pml4)
-        movl $V2P(boot_pdpt_direct), %eax
-        orl $(PTE_P | PTE_W), %eax
-        movl %eax, V2P(boot_pml4) + 256 * 8
-        movl $V2P(boot_pdpt_high), %eax
-        orl $(PTE_P | PTE_W), %eax
-        movl %eax, V2P(boot_pml4) + 511 * 8
+        leal (V2P(boot_pdpt_low) + PTE_P + PTE_W)(%ebx), %eax
+        movl %eax, V2P(boot_pml4)(%ebx)
+        leal (V2P(boot_pdpt_direct) + PTE_P + PTE_W)(%ebx), %eax
+        movl %eax, V2P(boot_pml4) + 256 * 8(%ebx)
+        leal (V2P(boot_pdpt_high) + PTE_P + PTE_W)(%ebx), %eax
+        movl %eax, V2P(boot_pml4) + 511 * 8(%ebx)
 
-        lgdt V2P(boot_gdt_ptr32)
+        leal V2P(boot_gdt)(%ebx), %eax  /* (the pointer's base: where the GDT is) */
+        movl %eax, V2P(boot_gdt_ptr32) + 2(%ebx)
+        lgdt V2P(boot_gdt_ptr32)(%ebx)
 
         movl %cr4, %eax
         orl $(CR4_PAE | CR4_OSFXSR | CR4_OSXMMEXCPT), %eax
         movl %eax, %cr4
-        movl $V2P(boot_pml4), %eax
+        leal V2P(boot_pml4)(%ebx), %eax
         movl %eax, %cr3
 
         movl $MSR_EFER, %ecx
@@ -168,7 +207,10 @@ start32:
         orl $(CR0_PG | CR0_WP | CR0_MP | CR0_PE), %eax
         movl %eax, %cr0
 
-        ljmp $KERNEL_CS, $V2P(start64_low)
+        leal V2P(start64_low)(%ebx), %eax   /* (a far jump to a computed place: through the stack) */
+        pushl $KERNEL_CS
+        pushl %eax
+        lret
 
         .code64
 start64_low:                            /* 64-bit, still at the physical address */
@@ -188,6 +230,25 @@ efi_start64:
         cld
         movq %rax, %r12                 /* (kept across the calls) */
         movq %rbx, %r13
+        leaq efi_start64(%rip), %r14    /* R14: the delta (where we are less where linked) */
+        subq $V2P(efi_start64), %r14
+        movq %r14, kernel_delta(%rip)
+        leaq boot_pt_kernel(%rip), %rdi /* the kernel window, as start32 makes it */
+        leaq (PTE_P | PTE_W)(%r14), %rax
+        movl $(KIMAGE_PTS * 512), %ecx
+4:      movq %rax, (%rdi)
+        addq $4096, %rax
+        addq $8, %rdi
+        decl %ecx
+        jnz 4b
+        leaq boot_pd_kernel(%rip), %rdi
+        leaq (V2P(boot_pt_kernel) + PTE_P + PTE_W)(%r14), %rax
+        movl $KIMAGE_PTS, %ecx
+5:      movq %rax, (%rdi)
+        addq $4096, %rax
+        addq $8, %rdi
+        decl %ecx
+        jnz 5b
         leaq boot_pd(%rip), %rdi        /* four PDs, 2048 x 2 MiB = phys 0..4 GiB */
         movq $(PTE_P | PTE_W | PTE_PS), %rax
         movl $2048, %ecx
@@ -196,7 +257,7 @@ efi_start64:
         addq $8, %rdi
         decl %ecx
         jnz 1b
-        leaq boot_pd(%rip), %rax        /* the kernel image: PDPT_high[510] -> the first PD */
+        leaq boot_pd_kernel(%rip), %rax /* the kernel image: PDPT_high[510] -> its PD */
         orq $(PTE_P | PTE_W), %rax
         leaq boot_pdpt_high(%rip), %rdi
         movq %rax, 510 * 8(%rdi)
@@ -221,27 +282,22 @@ efi_high:
         /* the rest of start32's tables: the direct map (PDPT_direct[0..3]
            -> the four PDs), the identity map (PDPT_low[0] -> the first) */
         movabsq $boot_pdpt_direct, %rdi
-        movl $V2P(boot_pd), %eax
-        orl $(PTE_P | PTE_W), %eax
+        leaq (V2P(boot_pd) + PTE_P + PTE_W)(%r14), %rax
         movl $4, %ecx
 2:      movq %rax, (%rdi)
         addq $4096, %rax
         addq $8, %rdi
         decl %ecx
         jnz 2b
-        movl $V2P(boot_pd), %eax
-        orl $(PTE_P | PTE_W), %eax
+        leaq (V2P(boot_pd) + PTE_P + PTE_W)(%r14), %rax
         movabsq $boot_pdpt_low, %rdi
         movq %rax, (%rdi)
         movabsq $boot_pml4, %rdi
-        movl $V2P(boot_pdpt_low), %eax
-        orl $(PTE_P | PTE_W), %eax
+        leaq (V2P(boot_pdpt_low) + PTE_P + PTE_W)(%r14), %rax
         movq %rax, (%rdi)
-        movl $V2P(boot_pdpt_direct), %eax
-        orl $(PTE_P | PTE_W), %eax
+        leaq (V2P(boot_pdpt_direct) + PTE_P + PTE_W)(%r14), %rax
         movq %rax, 256 * 8(%rdi)
-        movl $V2P(boot_pdpt_high), %eax
-        orl $(PTE_P | PTE_W), %eax
+        leaq (V2P(boot_pdpt_high) + PTE_P + PTE_W)(%r14), %rax
         movq %rax, 511 * 8(%rdi)
         movl $MSR_EFER, %ecx            /* SYSCALL, as start32 has it */
         rdmsr
@@ -252,7 +308,7 @@ efi_high:
         movabsq $3f, %rax
         pushq %rax
         lretq
-3:      movl $V2P(boot_pml4), %eax
+3:      leaq V2P(boot_pml4)(%r14), %rax
         movq %rax, %cr3
         movl %r13d, %esi                /* as start32 leaves them for start64 */
         movl %r12d, %ebp
@@ -312,6 +368,9 @@ boot_gdt_ptr32:
 boot_gdt_ptr64:
         .word boot_gdt_end - boot_gdt - 1
         .quad boot_gdt
+        .balign 8
+        .globl kernel_delta
+kernel_delta:   .quad 0                 /* where the image is less where it was linked */
 
         .bss
         .balign 4096
@@ -331,4 +390,6 @@ boot_pdpt_low:      .skip 4096
 boot_pdpt_direct:   .skip 4096
 boot_pdpt_high:     .skip 4096
 boot_pd:            .skip 4 * 4096
+boot_pd_kernel:     .skip 4096          /* the kernel window: KIMAGE_PTS entries used */
+boot_pt_kernel:     .skip KIMAGE_PTS * 4096
 efi_pml4:           .skip 4096          /* (the firmware's top table and the kernel's slot) */

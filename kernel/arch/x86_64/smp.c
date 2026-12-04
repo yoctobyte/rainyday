@@ -208,7 +208,7 @@ int tramp_setup(void (*entry)(void))
         uint64_t pml4 = vm_create();
         if (!pml4)
             return -1;
-        ((uint64_t *)P2V(pml4))[0] = ((uint64_t)boot_pdpt_low - KERNEL_VMA) | PTE_P | PTE_W;
+        ((uint64_t *)P2V(pml4))[0] = image_phys(boot_pdpt_low) | PTE_P | PTE_W;
         tramp_pml4 = pml4;
     }
     memcpy(P2V(TRAMP), ap_tramp_start, (size_t)(ap_tramp_end - ap_tramp_start));

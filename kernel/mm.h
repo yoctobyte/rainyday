@@ -14,9 +14,14 @@
 #define V2P(va) ((uint64_t)(unsigned long)(va) - DIRECT_MAP)
 /* the physical address of something in the kernel image (its data and
    bss: physically contiguous, for devices' DMA) */
+#ifdef ARCH_KERNEL_DELTA
+extern uint64_t kernel_delta;           /* where the image is less where it was linked (boot.S) */
+#else
+#define kernel_delta 0
+#endif
 static inline uint64_t image_phys(const void *p)
 {
-    return (uint64_t)(unsigned long)p - KERNEL_VMA;
+    return (uint64_t)(unsigned long)p - KERNEL_VMA + kernel_delta;
 }
 
 /* Physical frames. pmm_init is given the first free physical address (past

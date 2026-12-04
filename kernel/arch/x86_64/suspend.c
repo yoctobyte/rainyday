@@ -499,9 +499,12 @@ static int hib_write(struct blkdev *d)
     return 0;
 }
 
+/* (an image is written only by a kernel where it was linked: the resume
+   stub maps the kernel window at physical 0; a relocated one, by a
+   Multiboot2 loader, can still resume an image) */
 int arch_can_hibernate(void)
 {
-    return acpi.pm1a_cnt != 0;
+    return acpi.pm1a_cnt != 0 && kernel_delta == 0;
 }
 
 /* 0: the machine came back from the image (the write's side powered off);

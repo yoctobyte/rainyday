@@ -8,7 +8,7 @@
 
 extern uint64_t boot_pml4[512];         /* boot.S, in the kernel image */
 
-#define KERNEL_IMAGE_TO_PHYS(va) ((uint64_t)(va) - KERNEL_VMA)
+#define KERNEL_IMAGE_TO_PHYS(va) image_phys(va)
 
 uint64_t vm_kernel_pml4(void)
 {
