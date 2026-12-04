@@ -1437,6 +1437,10 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         len = 4;
         return put_user(len, lenp);
     }
+    if (level == IPPROTO_IP && opt == 4 && s->domain == AF_INET) {
+        len = 0;                        /* IP_OPTIONS: none (no IP options are kept or sent); sshd */
+        return put_user(len, lenp);     /* refuses a connection whose answer is not empty */
+    }
     int32_t v = 0;
     if (level == SOL_SOCKET) {
         switch (opt) {

@@ -412,6 +412,10 @@ static void flood(void)
         fail("nothing to accept after 1000 spoofed SYNs");
     else if (write(c, "x", 1) != 1 || (nap(100), read(a, &e, 4)) != 1)
         fail("no data over the connection made through a SYN flood");
+    unsigned char opts[40];
+    socklen_t ol = sizeof opts;
+    if (a >= 0 && (getsockopt(a, IPPROTO_IP, IP_OPTIONS, opts, &ol) || ol != 0))
+        fail("IP_OPTIONS of an accepted connection not empty (sshd drops it)");
     close(a);
     close(c);
     /* and one from the TUN, through a cookie */
