@@ -1730,10 +1730,13 @@ static void remove_entries(int pid)
 
 /* /proc/<pid>/fd of the caller's own process: its to search though the
    directory is root's while the process is not dumpable (Linux's
-   proc_fd_permission) */
+   proc_fd_permission); and a comm file of one of its threads, its to
+   read and write whoever owns that thread (Linux's
+   proc_tid_comm_permission: pthread_setname_np in a non-dumpable
+   process, or on a thread that changed its ids) */
 int procfs_own_fd_dir(struct inode *ip)
 {
-    if (ip->dyn_lookup != fd_lookup || !current)
+    if ((ip->dyn_lookup != fd_lookup && ip->rw != pid_comm) || !current)
         return 0;
     struct proc *p = proc_find(ip->arg);
     return p && p->tgid == current->tgid;

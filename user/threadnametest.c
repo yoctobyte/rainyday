@@ -3,8 +3,9 @@
    written). A thread's /proc/<tid> had stayed root's, made before it had
    ids: EACCES (pipewire's "pthread_setname error"). As root: a child drops
    to uid/gid 1000 first. And setpriority(PRIO_PROCESS, tid): that one
-   thread alone (RTKit's way; a thread's id had been ESRCH). Runs on Linux
-   the same. Prints "threadnametest: ok". */
+   thread alone (RTKit's way; a thread's id had been ESRCH). As root
+   also: a thread that changed its own uid is still named by a sibling of
+   another uid (the thread group's, as Linux). Runs on Linux the same. Prints "threadnametest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -23,7 +24,8 @@ static int tid, quit;
 
 static void *worker(void *a)
 {
-    (void)a;
+    if (a)                              /* (this thread alone to uid 2000: the raw call, not glibc's) */
+        syscall(SYS_setresuid, 2000, 2000, 2000);
     pthread_mutex_lock(&mu);
     tid = (int)syscall(SYS_gettid);
     pthread_cond_broadcast(&cv);
@@ -75,6 +77,43 @@ static int child(void)
     return rc;
 }
 
+/* a thread of another owner (it changed its own ids) is still named by
+   its siblings: its comm is the thread group's (Linux's
+   proc_tid_comm_permission) */
+static int child_other_owner(void)
+{
+    pthread_t t;
+    tid = 0;
+    quit = 0;
+    if (pthread_create(&t, 0, worker, (void *)1))
+        return 20;
+    pthread_mutex_lock(&mu);
+    while (!tid)
+        pthread_cond_wait(&cv, &mu);
+    pthread_mutex_unlock(&mu);
+    int rc = 0;
+    if (syscall(SYS_setresuid, 1000, 1000, 1000) < 0)
+        rc = 21;                        /* (this thread to 1000: neither owner nor root) */
+    char p[64], got[32] = "";
+    snprintf(p, sizeof p, "/proc/self/task/%d/comm", tid);
+    FILE *f = rc ? 0 : fopen(p, "w");
+    if (!f || fputs("other-owner", f) < 0 || fclose(f) != 0) {
+        printf("threadnametest: FAIL a sibling of another owner's comm written (errno %d)\n", errno);
+        rc = rc ? rc : 22;
+    } else if ((f = fopen(p, "r")) == 0 || !fgets(got, sizeof got, f) || strcmp(got, "other-owner\n")) {
+        printf("threadnametest: FAIL its name read back: '%s'\n", got);
+        rc = 23;
+    }
+    if (f)
+        fclose(f);
+    pthread_mutex_lock(&mu);
+    quit = 1;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+    pthread_join(t, 0);
+    return rc;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -86,6 +125,16 @@ int main(void)
     if (!WIFEXITED(st) || WEXITSTATUS(st)) {
         printf("threadnametest: FAIL (child status %#x)\n", st);
         return 1;
+    }
+    if (getuid() == 0) {
+        c = fork();
+        if (c == 0)
+            _exit(child_other_owner());
+        waitpid(c, &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st)) {
+            printf("threadnametest: FAIL another owner's thread (child status %#x)\n", st);
+            return 1;
+        }
     }
     printf("threadnametest: ok\n");
     return 0;

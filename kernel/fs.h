@@ -498,7 +498,7 @@ int procfs_open(struct file *f);                /* /proc/<pid>/mem checked, and 
 long procfs_mem_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
 long procfs_pagemap_rw(struct file *f, uint64_t off, void *buf, uint64_t n, int write);
 int procfs_locked(struct inode *ip);    /* in /proc, and not the kernel changing it */
-int procfs_own_fd_dir(struct inode *ip);        /* /proc/<the caller's>/fd */
+int procfs_own_fd_dir(struct inode *ip);        /* /proc/<the caller's>/fd, its threads' comm */
 void procfs_remove(int pid);           /* woken whenever any file may have become ready */
 
 /* advisory locks (fs/lock.c) */
