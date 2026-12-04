@@ -139,8 +139,10 @@ int main(int argc, char **argv)
             _exit(127);
         }
         close(pfd[1]);
-        int k = (int)read(pfd[0], out[i], sizeof out[i] - 1);
-        out[i][k > 0 ? k : 0] = 0;
+        int k = 0, r;                   /* (to the end: a C library may write it in pieces) */
+        while (k < (int)sizeof out[i] - 1 && (r = (int)read(pfd[0], out[i] + k, sizeof out[i] - 1 - (size_t)k)) > 0)
+            k += r;
+        out[i][k] = 0;
         close(pfd[0]);
         waitpid(pid, 0, 0);
     }

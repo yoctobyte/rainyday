@@ -2358,6 +2358,15 @@ static void tv_from_ns(int64_t *tv, uint64_t ns)
         tv[0]++, tv[1] = 0;
 }
 
+/* what is left of ITIMER_REAL, in ticks: not counting the tick a timer is
+   set with to never fire early (ticks_for's), so a timer read back never
+   shows more than was set (alarm(5), then alarm(0): 5, not 6) */
+static uint64_t alarm_left(const struct proc *l)
+{
+    uint64_t left = l->alarm_tick > ticks ? l->alarm_tick - ticks : 0;
+    return left > 1 ? left - 1 : left;
+}
+
 /* an itimerval of ITIMER_REAL, VIRTUAL or PROF, into v[4] */
 static void itimer_get(int which, int64_t *v)
 {
@@ -2370,7 +2379,7 @@ static void itimer_get(int which, int64_t *v)
         return;
     }
     tv_from_ticks(v, l->alarm_interval);
-    tv_from_ticks(v + 2, l->alarm_tick > ticks ? l->alarm_tick - ticks : 0);
+    tv_from_ticks(v + 2, alarm_left(l));
 }
 
 static long sys_getitimer(int which, unsigned long cur)
@@ -2585,9 +2594,9 @@ static long sys_msgctl_u(int id, int cmd, unsigned long buf)
 static long sys_alarm(uint64_t sec)
 {
     struct proc *l = proc_leader(current);
-    uint64_t left = l->alarm_tick > ticks ? l->alarm_tick - ticks : 0;
+    uint64_t left = alarm_left(l);
     l->alarm_interval = 0;
-    l->alarm_tick = sec ? ticks + sec * HZ : 0;
+    l->alarm_tick = sec ? ticks + sec * HZ + 1 : 0;   /* (+1: never early, as ticks_for) */
     proc_deadline(l);
     return (long)((left + HZ - 1) / HZ);
 }
