@@ -952,6 +952,7 @@ static long take_rights(const struct msghdr_k *m, struct urights **out)
             }
             r->next = 0;
             r->at = 0;
+            r->end = 0;
             r->n = 0;
             r->charged = 0;
             r->uid = 0;
@@ -1006,8 +1007,13 @@ static void give_rights(struct msghdr_k *m, uint64_t room, struct urights *r, in
             r->f[i] = 0;                /* (the descriptor holds it now) */
         }
     }
-    if (k < r->n)
+    if (k < r->n) {
         m->flags |= MSG_CTRUNC_K;
+        if (kprintf_ratelimit())        /* (the receiver loses descriptors: say so, it is rarely meant) */
+            kprintf("rainyday: pid %d (%s): %d of %d passed descriptors given (control room %llu%s)\n",
+                    current->pid, current->name, k, r->n, (unsigned long long)room,
+                    fit < r->n ? "" : ", no descriptor free");
+    }
     if (k) {
         struct { uint64_t len; int32_t level, type; } h = { 16 + 4 * (uint64_t)k, SOL_SOCKET_K, SCM_RIGHTS_K };
         if (copy_to_user(m->control, &h, sizeof h) == 0 &&

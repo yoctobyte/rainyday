@@ -719,6 +719,8 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
     uint64_t avail = s->rtail - s->rhead;
     uint64_t k = n < avail ? n : avail;
     struct urights *r = s->rights;
+    if (r && r->at == s->rhead && r->end > s->rhead && r->end - s->rhead < k)
+        k = r->end - s->rhead;          /* (the read with them ends with their send) */
     if (r && r->at == s->rhead && !peek && rp) {
         s->rights = r->next;
         r->next = 0;
@@ -745,6 +747,10 @@ static long stream_recv(struct socket *s, char *buf, uint64_t n, int nonblock, i
         cred_pass(s);
         while (s->rights && s->rights->at < s->rhead) {     /* passed by a plain read */
             struct urights *gone = s->rights;
+            if (rp && kprintf_ratelimit())  /* (a recvmsg passing them: never meant to happen) */
+                kprintf("rainyday: pid %d (%s): %d descriptors passed by a recvmsg, dropped (at %llu, head %llu)\n",
+                        current->pid, current->name, gone->n, (unsigned long long)gone->at,
+                        (unsigned long long)s->rhead);
             s->rights = gone->next;
             gone->next = 0;
             urights_free(gone);
@@ -874,6 +880,7 @@ static long msg_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int 
             }
             copy->next = 0;
             copy->at = 0;
+            copy->end = 0;
             copy->n = dr->n;
             copy->charged = 0;
             copy->uid = dr->uid;
@@ -920,6 +927,7 @@ static long stream_send_rights(struct socket *s, const char *buf, uint64_t n, in
         return p ? 0 : stream_send(s, buf, n, nonblock);
     }
     r->at = p->rtail;
+    r->end = p->rtail + n;              /* (cut to what was sent, below) */
     r->next = 0;
     struct urights **pp = &p->rights;
     while (*pp)
@@ -929,9 +937,13 @@ static long stream_send_rights(struct socket *s, const char *buf, uint64_t n, in
     long done = stream_send(s, buf, n, nonblock);
     /* (a collection while it slept may have let r go with p's queue: then
        it is not looked for, its memory perhaps another's now) */
-    if (done <= 0 && s->peer == p && gc_freed == freed0) {
+    if ((uint64_t)(done > 0 ? done : 0) < n && s->peer == p && gc_freed == freed0) {
         for (pp = &p->rights; *pp; pp = &(*pp)->next)
             if (*pp == r) {
+                if (done > 0) {         /* (a part sent: the rest, sent again, is another send) */
+                    r->end = r->at + (uint64_t)done;
+                    break;
+                }
                 *pp = r->next;
                 r->next = 0;
                 urights_free(r);

@@ -371,6 +371,41 @@ static void stream_marks(void)
     close(sv[1]);
 }
 
+/* a read that brings descriptors ends where the send that carried them
+   ends, as Linux's (dbus-broker gives them to the message holding the
+   read's last byte: read on into the next message, they went to that one,
+   and it disconnected gnome-shell for "fewer file descriptors than its
+   header declared"); the plain data before them is a read of its own */
+static void stream_fd_ends(void)
+{
+    int sv[2], p[2];
+    check("stream_fd_ends: pair", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(p) == 0);
+    check("stream_fd_ends: sends", write(sv[0], "plain", 5) == 5 &&
+          send_fds(sv[0], "withfd1234", 10, &p[0], 1) == 10 && write(sv[0], "next message", 12) == 12);
+    /* (Linux reads the plain bytes and the send with it together; Rainyday
+       stops before the send too: either way it ends with it) */
+    char b[100];
+    int fds[8], n, fl, total = 0, got = 0, at = -1;
+    while (total < 27) {
+        int r = recv_fds(sv[1], b, sizeof b, fds, &n, CMSG_SPACE(sizeof(int) * 8), MSG_DONTWAIT, &fl);
+        if (r <= 0)
+            break;
+        total += r;
+        if (n) {
+            got += n;
+            at = total;
+            for (int i = 0; i < n; i++)
+                close(fds[i]);
+        }
+    }
+    check("stream_fd_ends: all read, one descriptor", total == 27 && got == 1);
+    check("stream_fd_ends: the read with it ends with its send", at == 15);
+    close(sv[0]);
+    close(sv[1]);
+    close(p[0]);
+    close(p[1]);
+}
+
 int main(void)
 {
     int sv[2], p[2], q[2], fds[8], n, fl;
@@ -487,6 +522,7 @@ int main(void)
     may_send();
     stream_creds();
     stream_marks();
+    stream_fd_ends();
     if (!bad)
         printf("scmtest: ok\n");
     return bad;

@@ -30,6 +30,9 @@ struct file;
 struct urights {
     struct urights *next;
     uint64_t at;
+    uint64_t end;               /* (streams) where the send that carried them ends: a read
+                                   with them stops there, as Linux's (dbus-broker gives
+                                   them to the message the read's last byte is in) */
     int n;
     int charged;                /* counted against uid's descriptors in flight */
     uint32_t uid;               /* the sender's real uid */
