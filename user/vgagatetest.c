@@ -5,7 +5,9 @@
    back, its register 1 read and put back (i915's VGA plane blanking does
    this); other offsets (the memory window, 0x3E0, 0x3BC) and 4-byte access
    refused. A device that is not a display (the NVMe kept beside it) has no
-   VGA region. tools/vgagatetest.sh runs it. Prints "vgagatetest: ok". */
+   VGA region. "none": with a second VGA card (two candidates) and a display
+   that is not VGA-compatible, no gated device has them.
+   tools/vgagatetest.sh runs it. Prints "vgagatetest: ok". */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -62,9 +64,48 @@ static int open_dev(uint32_t vd, int *type1_out)
     return -1;
 }
 
-int main(void)
+/* "none": every gated device (two VGA cards and a display that is not
+   VGA-compatible) without the VGA ports: none is the one decoder */
+static int none(void)
+{
+    DIR *dd = opendir("/dev/vfio");
+    struct dirent *e;
+    int seen = 0;
+    while (dd && (e = readdir(dd))) {
+        int t1 = e->d_name[0] >= '0' && e->d_name[0] <= '9';
+        if (!t1 && strncmp(e->d_name, "noiommu-", 8))
+            continue;
+        char p[300];
+        snprintf(p, sizeof p, "/dev/vfio/%s", e->d_name);
+        int c = open("/dev/vfio/vfio", O_RDWR), g = open(p, O_RDWR);
+        if (c < 0 || g < 0 || ioctl(g, VFIO_GROUP_SET_CONTAINER, &c) < 0 ||
+            ioctl(c, VFIO_SET_IOMMU, t1 ? VFIO_TYPE1v2_IOMMU : VFIO_NOIOMMU_IOMMU) < 0)
+            continue;
+        for (int s = 0; s < 32; s++) {
+            char n[16];
+            snprintf(n, sizeof n, "0000:00:%02x.0", s);
+            int fd = ioctl(g, VFIO_GROUP_GET_DEVICE_FD, n);
+            if (fd < 0)
+                continue;
+            struct vfio_region_info r = { .argsz = sizeof r, .index = VFIO_PCI_VGA_REGION_INDEX };
+            uint8_t v;
+            CHECK(ioctl(fd, VFIO_DEVICE_GET_REGION_INFO, &r) == 0 && r.size == 0, "%s has the VGA ports (%#llx)", n,
+                  (unsigned long long)r.size);
+            CHECK(pread(fd, &v, 1, (off_t)r.offset + 0x3C4) < 0, "%s reached port 0x3C4", n);
+            seen++;
+        }
+    }
+    CHECK(seen >= 3, "only %d gated devices seen", seen);
+    if (!bad)
+        printf("vgagatetest: ok (none of %d has the ports)\n", seen);
+    return bad;
+}
+
+int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "none"))
+        return none();
     int t1, vga = open_dev(0x11111234, &t1);
     if (vga < 0) {
         printf("vgagatetest: FAIL no gated 1234:1111 (errno %d)\n", errno);
@@ -79,7 +120,8 @@ int main(void)
     struct vfio_region_info cfg = { .argsz = sizeof cfg, .index = VFIO_PCI_CONFIG_REGION_INDEX };
     uint16_t cmd = 0;
     ioctl(vga, VFIO_DEVICE_GET_REGION_INFO, &cfg);
-    pread(vga, &cmd, 2, (off_t)cfg.offset + 4);
+    if (pread(vga, &cmd, 2, (off_t)cfg.offset + 4) != 2)
+        cmd = 0;
     cmd |= 1;
     if (pwrite(vga, &cmd, 2, (off_t)cfg.offset + 4) != 2)
         printf("vgagatetest: (the command register not written)\n");

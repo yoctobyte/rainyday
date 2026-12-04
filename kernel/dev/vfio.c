@@ -1492,23 +1492,38 @@ static void opregion_find(struct gate *g)
 #define VGA_IO_HI2 0x3E0
 #define VGA_REGION_SIZE 0xC0000         /* (Linux's: the memory window's end) */
 
+static int vga_compatible(const struct pci_dev *d)
+{
+    return pci_read32(d, 0x08) >> 8 == 0x030000;    /* (VGA-compatible: class 03, subclass 00, prog-if 00) */
+}
+
+/* the one device the legacy VGA ports reach: VGA-compatible, in the range
+   a bridge forwards VGA to (bridge control's VGA Enable), else on bus 0;
+   and the only VGA-compatible device there, gated or not. Two candidates
+   (a second VGA card beside the boot console's): nobody gets the ports */
 static int vga_decoder(const struct gate *g)
 {
-    if ((pci_read32(&g->pci, 0x08) >> 24) != 0x03)
+    if (!vga_compatible(&g->pci))
         return 0;
-    int forwarded = 0, below = 0;
+    int forwarded = 0;
+    uint8_t lo = 0, hi = 0;
     struct pci_dev d;
     for (int n = 0; pci_nth(n, &d) == 0; n++) {
         uint32_t hdr = pci_read32(&d, 0x0C) >> 16 & 0x7F;
         if (hdr != 1 || !(pci_read32(&d, 0x3C) >> 16 & 0x08))
-            continue;                   /* (a bridge forwarding VGA: bridge control's VGA Enable) */
+            continue;
         uint32_t buses = pci_read32(&d, 0x18);
         uint8_t sec = (uint8_t)(buses >> 8), sub = (uint8_t)(buses >> 16);
-        forwarded = 1;
-        if (g->pci.bus >= sec && g->pci.bus <= sub)
-            below = 1;
+        if (forwarded++ == 0 || sub - sec < hi - lo)    /* (nested forwarding: the innermost range) */
+            lo = sec, hi = sub;
     }
-    return forwarded ? below : g->pci.bus == 0;
+    if (g->pci.bus < lo || g->pci.bus > hi)
+        return 0;                       /* (no forwarding: lo = hi = 0, bus 0 only) */
+    int candidates = 0;
+    for (int n = 0; pci_nth(n, &d) == 0; n++)
+        if (d.bus >= lo && d.bus <= hi && vga_compatible(&d))
+            candidates++;
+    return candidates == 1;
 }
 
 static int vga_port_ok(uint64_t o, uint64_t n)
