@@ -7,7 +7,7 @@ parent: 0070
 blocked-by:
 owner:
 created: 2026-11-27
-summary: 
+summary: cgroup v2 for systemd: /sys/fs/cgroup hierarchy, cgroup.procs, events, kill, /proc/pid/cgroup
 ---
 
 # 0071 cgroup v2: systemd's /sys/fs/cgroup (hierarchy, cgroup.procs, events, kill, /proc/pid/cgroup)
