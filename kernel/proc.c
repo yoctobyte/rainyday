@@ -10,6 +10,7 @@
 #include "cgroup.h"
 #include "proc.h"
 #include "landlock.h"
+#include "keys.h"
 #include "invariants.h"
 #include "asm/clock.h"
 #include "cred.h"
@@ -944,6 +945,7 @@ static void do_exit(int wstatus, int group)
     robust_exit(p);
     seccomp_release(p);
     landlock_release(p);
+    keys_exit(p);
     cgroup_exit(p);
     /* a thread's exit wakes whoever joins it */
     int32_t zero = 0;
@@ -1492,6 +1494,7 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
     procfs_owner(c);                    /* (made above, before it had ids: its /proc is its own) */
     seccomp_fork(c, p);
     landlock_fork(c, p);
+    keys_fork(c, p, (flags & CLONE_THREAD) != 0);
     cgroup_fork(c, p);
     c->pdeathsig = 0;
     c->child_subreaper = 0;
@@ -1881,7 +1884,8 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         if (p->sighand->act[s].handler != SIG_IGN)
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
-    elf_auxv_creds(p, cred_exec(p, ip, nosuid));   /* set-user-id and set-group-id programs */
+    elf_auxv_creds(p, cred_exec(p, ip, nosuid));
+    keys_exec(p);   /* set-user-id and set-group-id programs */
     p->exec_gains = 0;                  /* (its ids, and dumpable, are the new ones now) */
     p->ss_sp = p->ss_size = 0;          /* no alternate signal stack */
     p->ss_flags = 0;

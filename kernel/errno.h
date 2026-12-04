@@ -72,5 +72,9 @@
 #define ENOLCK        37
 #define EALREADY      114
 #define EINPROGRESS   115
+#define EDQUOT        122
+#define ENOKEY        126
+#define EKEYEXPIRED   127
+#define EKEYREVOKED   128
 
 #endif

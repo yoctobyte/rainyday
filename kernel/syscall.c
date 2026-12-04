@@ -13,6 +13,7 @@
 #include "random.h"
 #include "proc.h"
 #include "landlock.h"
+#include "keys.h"
 #include "cred.h"
 #include "mm.h"
 #include "fs.h"
@@ -5712,6 +5713,14 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_process_vm_readv:   return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 0);
     case __NR_process_vm_writev:  return sys_process_vm((int)a0, a1, a2, a3, a4, a5, 1);
     case __NR_rseq:               return -ENOSYS;
+    case __NR_add_key:            return sys_add_key(a0, a1, a2, a3, (int32_t)a4);
+    case __NR_request_key:        return sys_request_key(a0, a1, a2, (int32_t)a3);
+    case __NR_keyctl:             return sys_keyctl((int)a0, a1, a2, a3, a4);
+    /* not here, and probed by systemd for every unit (it falls back
+       quietly, as on a Linux built without them): ENOSYS unlogged, so
+       the log's unsupported calls are real gaps */
+    case __NR_bpf:                /* (BPF firewalling, device and bind filters) */
+    case __NR_open_tree_attr:     return -ENOSYS;   /* (it falls back to open_tree + mount_setattr) */
     case __NR_landlock_create_ruleset: return sys_landlock_create_ruleset(a0, a1, (uint32_t)a2);
     case __NR_landlock_add_rule:  return sys_landlock_add_rule((long)(int)a0, (int)a1, a2, (uint32_t)a3);
     case __NR_landlock_restrict_self: return sys_landlock_restrict_self((long)(int)a0, (uint32_t)a1);
