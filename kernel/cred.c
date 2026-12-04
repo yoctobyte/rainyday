@@ -403,7 +403,7 @@ long sys_getgroups(int n, unsigned long list)
 long sys_setgroups(int n, unsigned long list)
 {
     struct proc *p = current;
-    if (!has_cap(p, CAP_SETGID))
+    if (!has_cap(p, CAP_SETGID) || !userns_may_setgroups(p))
         return -EPERM;
     if (n < 0 || n > NGROUPS)
         return -EINVAL;

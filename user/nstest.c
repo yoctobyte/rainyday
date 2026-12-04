@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <grp.h>
 #include <stdlib.h>
 #include <string.h>
 #include <mqueue.h>
@@ -565,10 +566,14 @@ static void user_part(void)
             _exit(9);                   /* (no map yet: the overflow ids) */
         if (put("/proc/self/uid_map", "0 1000 1\n") != -1 || errno != EPERM)
             _exit(3);                   /* (translated: refused) */
+        if (setgroups(0, 0) != -1 || errno != EPERM)
+            _exit(11);                  /* (no gid_map yet: setgroups refused, as Linux) */
         if (put("/proc/self/setgroups", "deny") < 0)
             _exit(4);
-        if (put("/proc/self/uid_map", "0 0 1\n1000 1000 1\n") < 0 || put("/proc/self/gid_map", "0 0 1\n") < 0)
-            _exit(5);
+        if (put("/proc/self/uid_map", "0 0 1\n1000 1000 1\n65534 65534 1\n") < 0 || put("/proc/self/gid_map", "0 0 1\n") < 0)
+            _exit(5);                   /* (three lines: each 33 bytes once made) */
+        if (setgroups(0, 0) != -1 || errno != EPERM)
+            _exit(12);                  /* (setgroups "deny": enforced) */
         if (put("/proc/self/uid_map", "0 0 1\n") != -1 || errno != EPERM)
             _exit(6);                   /* (once) */
         int f = open("/proc/self/uid_map", O_RDONLY);
@@ -588,6 +593,15 @@ static void user_part(void)
         printf("nstest: user child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     check("user unshare", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     check("chown for the map test", chown_ok);
+    c = fork();
+    if (c == 0) {                       /* without "deny": setgroups once the gid_map is there */
+        if (unshare(CLONE_NEWUSER) < 0 || put("/proc/self/uid_map", "0 0 1\n") < 0 ||
+            put("/proc/self/gid_map", "0 0 1\n") < 0)
+            _exit(1);
+        _exit(setgroups(0, 0) == 0 ? 0 : 2);
+    }
+    waitpid(c, &st, 0);
+    check("setgroups allowed in a user namespace with a gid_map", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     unlink("/tmp/nsu-out");
     unlink("/tmp/nsu-in");
     c = fork();

@@ -182,7 +182,7 @@ long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t 
     if (n == 0 || n >= sizeof ns->user.map[which])
         return -EINVAL;
     /* lines "inside outside count": only inside == outside */
-    char out[96];
+    char out[sizeof ns->user.map[0]];  /* (each line made 33 bytes: room for the 5) */
     size_t o = 0;
     const char *s = buf;
     uint64_t i = 0;
@@ -217,6 +217,18 @@ long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t 
     }
     memcpy(ns->user.map[which], out, o + 1);
     return (long)n;
+}
+
+/* may setgroups(2) run in p's user namespace? Not once "deny" is written
+   to its setgroups, nor before its gid_map is (Linux's
+   userns_may_setgroups: else a process dropping a group it is denied by
+   could get past the denial) */
+int userns_may_setgroups(struct proc *p)
+{
+    struct ns *ns = ns_of(p, NS_USER);
+    if (ns == &first[NS_USER])
+        return 1;
+    return !ns->user.deny_groups && ns->user.map[1][0];
 }
 
 uint32_t userns_show(int which, uint32_t id)

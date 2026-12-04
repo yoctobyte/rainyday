@@ -28,7 +28,7 @@ struct ns {
         } ipc;
         struct { struct mount *root; } mnt;     /* its bottom mount (fs/mount.c) */
         struct {
-            char map[2][96];            /* uid_map, gid_map as written ("" : not yet) */
+            char map[2][5 * 33 + 3];    /* uid_map, gid_map as written ("" : not yet): up to 5 lines of 33 */
             int deny_groups;            /* setgroups: "deny" */
         } user;
         struct {
@@ -54,6 +54,7 @@ struct inode *mqueue_new_root(void);
 void mqueue_root_free(struct inode *root);
 void mqueue_count_gone(int *count);    /* an IPC namespace's count is gone */
 struct ns *ns_of(struct proc *p, int kind);         /* (the first one when p has none of its own) */
+int userns_may_setgroups(struct proc *p);           /* setgroups not denied, gid_map written (but the first) */
 /* network namespaces: a new one has a loopback (down) and nothing else */
 long userns_map_rw(struct proc *p, int which, uint64_t off, void *buf, uint64_t n, int write);
                                                     /* /proc/<pid>/{uid,gid}_map (0, 1), setgroups (2) */
