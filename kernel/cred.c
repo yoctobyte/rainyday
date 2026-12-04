@@ -703,12 +703,14 @@ long cap_prctl(int option, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
     return -ENOSYS;
 }
 
-/* may the current process signal q? root, or a real or effective id of the
-   sender matching q's real or saved one; SIGCONT within the session */
+/* may the current process signal q? a thread of its own process (Linux's
+   same_thread_group: whatever either's credentials, which are per thread),
+   root, or a real or effective id of the sender matching q's real or saved
+   one; SIGCONT within the session */
 int may_signal(struct proc *q, int sig)
 {
     struct proc *p = current;
-    if (unchecked() || has_cap(p, CAP_KILL))
+    if (p->tgid == q->tgid || unchecked() || has_cap(p, CAP_KILL))
         return 1;
     if (p->euid == q->uid || p->euid == q->suid || p->uid == q->uid || p->uid == q->suid)
         return 1;

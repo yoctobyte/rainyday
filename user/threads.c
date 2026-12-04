@@ -79,6 +79,22 @@ static void *napper(void *arg)
     return (void *)(long)getuid();
 }
 
+static pid_t sib_main;
+static volatile int usr2_hits;
+static void on_usr2(int s) { (void)s; usr2_hits++; }
+
+static void *dropper(void *arg)
+{
+    (void)arg;
+    if (syscall(SYS_setresuid, 150, 150, 150) != 0)
+        return (void *)1L;
+    if (syscall(SYS_tgkill, getpid(), sib_main, SIGUSR2) != 0)
+        return (void *)2L;
+    for (int i = 0; i < 100 && !usr2_hits; i++)
+        usleep(10000);
+    return 0;
+}
+
 static void *exiter(void *arg)
 {
     (void)arg;
@@ -161,6 +177,25 @@ int main(void)
     }
     waitpid(pid, &st, 0);
     printf("threads: setuid with threads: status %d (want 3)\n",
+           WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st));
+    fails += !WIFEXITED(st) || WEXITSTATUS(st) != 3;
+
+    /* a thread that dropped its uid by the raw system call (credentials are
+       per thread: the others stay root) still signals a sibling (Linux's
+       same thread group, whatever the credentials) */
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        sib_main = (pid_t)syscall(SYS_gettid);
+        signal(SIGUSR2, on_usr2);
+        pthread_t d;
+        pthread_create(&d, 0, dropper, 0);
+        void *r;
+        pthread_join(d, &r);
+        _exit((long)r == 0 && usr2_hits == 1 && getuid() == 0 ? 3 : 4 + (int)(long)r);
+    }
+    waitpid(pid, &st, 0);
+    printf("threads: a dropped thread signals its root sibling: status %d (want 3)\n",
            WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st));
     fails += !WIFEXITED(st) || WEXITSTATUS(st) != 3;
 
