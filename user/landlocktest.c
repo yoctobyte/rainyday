@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <netinet/in.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -300,6 +301,62 @@ int main(int argc, char **argv)
     struct stat st;
     CHECK(stat(D "/rw/sub/mv", &st) == 0 && stat(D "/ro/f", &st) == 0 && stat(D "/rw/mv2", &st) == 0,
           "the moves: not as expected");
+
+    /* root, sandboxed without no_new_privs (as a daemon does itself): the
+       mount tree cannot change (a bind mount would put /etc under a path
+       the rules allow); a domain of TCP rules only leaves mounts alone and
+       has no say in a rename across directories */
+    pid = fork();
+    if (pid == 0) {
+        int bad = 0;
+        if (getuid() != 0)
+            _exit(0);                   /* (root only) */
+        mkdir(D "/rw/sub/bind", 0755);
+        struct landlock_ruleset_attr ra = { .handled_access_fs = FS_ABI3 };
+        int rs = create_ruleset(&ra, sizeof ra, 0);
+        if (rs < 0 || path_rule(rs, D "/rw", FS_ABI3) < 0 || path_rule(rs, "/", A(READ_DIR)) < 0)
+            _exit(10);
+        if (abi >= 4) {                 /* (first a TCP-only layer: renames across still go) */
+            struct landlock_ruleset_attr na = { .handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP };
+            int ns = create_ruleset(&na, sizeof na, 0);
+            if (ns < 0 || restrict_self(ns, 0) < 0)
+                _exit(11);
+            if (mount("/etc", D "/rw/sub/bind", 0, MS_BIND, 0) != 0)
+                bad |= 1;               /* (TCP rules only: mounts are not theirs) */
+            else
+                umount(D "/rw/sub/bind");
+        }
+        if (restrict_self(rs, 0) < 0)
+            _exit(12);
+        if (abi >= 4) {
+            put(D "/rw/xmv", "x");
+            if (rename(D "/rw/xmv", D "/rw/sub/xmv") != 0)
+                bad |= 2;               /* (refer granted on both sides; the TCP layer has no say) */
+            unlink(D "/rw/sub/xmv");
+            unlink(D "/rw/xmv");
+        }
+        errno = 0;
+        if (!(mount("/etc", D "/rw/sub/bind", 0, MS_BIND, 0) == -1 && errno == EPERM))
+            bad |= 4;
+        if (!(umount2("/proc", MNT_DETACH) == -1 && errno == EPERM))
+            bad |= 8;
+        if (!(mount(0, "/", 0, MS_REMOUNT | MS_BIND | MS_RDONLY, 0) == -1 && errno == EPERM))
+            bad |= 16;
+        if (!(syscall(SYS_pivot_root, D "/rw", D "/rw/sub") == -1 && errno == EPERM))
+            bad |= 32;
+        if (!(syscall(SYS_move_mount, AT_FDCWD, "/proc", AT_FDCWD, D "/rw/sub/bind", 0) == -1 && errno == EPERM))
+            bad |= 64;
+        int fd = open(D "/rw/sub/bind/passwd", O_RDONLY);
+        if (fd >= 0)
+            bad |= 128;                 /* (/etc's file under an allowed path) */
+        _exit(bad);
+    }
+    {
+        int st = status(pid);
+        CHECK(st == 0, "a sandboxed root changing the mount tree, or a TCP-only layer in the way (status %d: "
+              "1 bind under TCP rules, 2 rename across, 4 bind, 8 umount, 16 remount, 32 pivot_root, "
+              "64 move_mount, 128 /etc reached)", st);
+    }
 
     /* not root: no no_new_privs, no restrict_self */
     pid = fork();

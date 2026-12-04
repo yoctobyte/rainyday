@@ -38,6 +38,7 @@ int landlock_move(struct path odir, const char *opath, struct path ndir, const c
                   int exchange);
 int landlock_net(uint64_t right, uint16_t port);
 int landlock_may_trace(struct proc *q);
+int landlock_mount(void);                 /* the mount tree changed: -EPERM in a file-handling domain */
 /* (each 0 when allowed, else -EACCES or -EXDEV) */
 
 #endif

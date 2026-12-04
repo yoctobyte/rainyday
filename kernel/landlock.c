@@ -358,6 +358,17 @@ static int handles(struct lldomain *d, uint64_t want)
     return 0;
 }
 
+/* a change of the mount tree (mount, bind, remount, umount, move_mount,
+   pivot_root): refused to any domain that handles file access, as Linux's
+   sb_mount, sb_umount, sb_remount, move_mount and sb_pivotroot hooks do (a
+   bind mount would otherwise put a path the rules never allowed under one
+   they do) */
+int landlock_mount(void)
+{
+    struct lldomain *d = current->landlock;
+    return d && handles(d, FS_ALL) ? -EPERM : 0;
+}
+
 int landlock_path(struct path p, uint64_t want)
 {
     struct lldomain *d = current->landlock;
@@ -432,6 +443,8 @@ int landlock_move(struct path odir, const char *opath, struct path ndir, const c
     walk(d, obj, FS_ALL, gobj);         /* (its own rules travel with it) */
     for (int i = 0; i < d->n; i++) {
         uint64_t h = d->layer[i]->fs;
+        if (!h)
+            continue;                   /* (a layer handling no file access, TCP only: no say here) */
         if (!(go[i] & LL_REFER) || !(gn[i] & LL_REFER))
             return -EXDEV;
         /* what it would be allowed under the new parent, beyond what it has where it is */

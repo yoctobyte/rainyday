@@ -18,6 +18,7 @@
 #include "autofs.h"
 #include "../proc.h"
 #include "../cred.h"
+#include "../landlock.h"
 #include "../errno.h"
 #include "../kmalloc.h"
 #include "../kprintf.h"
@@ -746,6 +747,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
+    if (landlock_mount() < 0)           /* (Landlock: the mount tree stays as the rules saw it) */
+        return -EPERM;
     if (!(target = ustr(target, 4096, 0)))
         return -EFAULT;
     struct path where;
@@ -824,6 +827,8 @@ long sys_umount(unsigned long target, int flags)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
+    if (landlock_mount() < 0)           /* (Landlock: the mount tree stays as the rules saw it) */
+        return -EPERM;
     if (!(target = ustr(target, 4096, 0)))
         return -EFAULT;
     struct path p;
@@ -863,6 +868,8 @@ long sys_umount(unsigned long target, int flags)
 long sys_pivot_root(unsigned long unew, unsigned long uold)
 {
     if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (landlock_mount() < 0)           /* (Landlock: the mount tree stays as the rules saw it) */
         return -EPERM;
     if (!(unew = ustr(unew, 4096, 0)) || !(uold = ustr(uold, 4096, 1)))
         return -EFAULT;
@@ -1508,6 +1515,8 @@ long sys_open_tree(long dfd, uint64_t path, unsigned flags)
 long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsigned flags)
 {
     if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if (landlock_mount() < 0)           /* (Landlock: the mount tree stays as the rules saw it) */
         return -EPERM;
     if (flags & ~(unsigned)(MOVE_MOUNT_F_SYMLINKS | MOVE_MOUNT_F_AUTOMOUNTS | MOVE_MOUNT_F_EMPTY_PATH |
                             MOVE_MOUNT_T_SYMLINKS | MOVE_MOUNT_T_AUTOMOUNTS | MOVE_MOUNT_T_EMPTY_PATH))
