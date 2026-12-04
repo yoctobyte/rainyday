@@ -7,7 +7,7 @@ parent: 0015
 blocked-by:
 owner:
 created: 2026-12-04
-summary: 
+summary: the second cloud review (security core, base 6a7868b): ten findings, all fixed with tests that fail on the old code
 ---
 
 # 0072 Ultrareview 2: the security core's ten findings
@@ -28,3 +28,5 @@ Done when:
 - 2026-12-04: Fixed (8/10): TCP's MAX_ORPHANS (256) counted TIME_WAIT and FIN_WAIT_2 orphans, so on a busy server every close past 256 recent closes became a RST and its unsent data was lost. Only closed connections still holding data to send are counted now (what the cap is for: a zero-window peer pinning buffers); TIME_WAIT never, as Linux. tcpclosetest: 300 FIN_WAIT_2 orphans, then a connection writes 1000 bytes and closes: its peer reads all 1000 and EOF (the old kernel: ECONNRESET).
 - 2026-12-04: Fixed (9/10): Unix stream writer marks (for SCM_CREDENTIALS) were recorded for every reader, and at 32 unread writer changes every writer waited, while poll still said POLLOUT. A reader without SO_PASSCRED never reads them, so 32 short-lived writers (log clients, say) stalled the socket for good. Marks are now kept only for a SO_PASSCRED reader (without, its credentials are the peer's, as before), and poll's POLLOUT matches send (not while the marks are full). Reads already woke writers. scmtest stream_marks: 40 writers to a non-passcred reader (old: the 33rd got EAGAIN), and poll with the marks full, then writable after the read (old: POLLOUT while send waits).
 - 2026-12-04: Fixed (10/10): a hot-added bridge got subordinate = secondary, so a bridge behind it (a dock, a hub of slots) had no bus number left and everything behind it was lost. bridge_setup now opens the subordinate as far as the free numbers in the parent's range go; once the subtree is numbered (pci_slot_add's recursion), bridge_close shrinks it to the highest bus used, leaving the rest to siblings. diskhotplugtest BRIDGE=1 NESTED=1 (a bridge behind a hot-added bridge, the disk behind that, all at once; ejected and back): passes on pc and q35, the old kernel says 'no bus number left' and loses the disk; in regress. All ten findings fixed: each tested, the old code shown failing.
+- 2026-12-04: Gate at ed11c70: precommit on gcc all pass (97/97 units, every VM line). The pxx section first ran on a stale pxx kernel (precommit tests what is in kernel/build/pxx; its make test step rebuilds it only later); rerun on the rebuilt pxx kernel: 97/97 units, vgagatetest NONE, GIVEBACK and IOMMU PASS, the nested bridge ok. Closed.
+- 2026-12-04: open -> done.
