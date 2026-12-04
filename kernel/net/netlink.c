@@ -610,6 +610,85 @@ static void ctrl_family(struct out *o, uint16_t flags)
     end(o);
 }
 
+/* ---- nftables (NETLINK_NETFILTER, subsystem NFNL_SUBSYS_NFTABLES) ----
+   No packet filter here yet, so the ruleset is empty, and says so: dumps
+   of tables, chains, rules, sets, objects and flowtables are empty, the
+   generation is told. Every change is refused (EOPNOTSUPP; deleting what
+   is not there ENOENT): a firewall taken and not enforced would be a lie
+   a system trusts. systemd-networkd opens the socket at start and uses it
+   only for IPMasquerade= and NFTSet=; nft(8) lists an empty ruleset. */
+
+#define NFNL_SUBSYS_NFTABLES 10
+#define NFNL_MSG_BATCH_BEGIN 16
+#define NFNL_MSG_BATCH_END   17
+#define NFT_MSG_GETGEN 16
+#define NFT_MSG_NEWGEN 15
+#define NFTA_GEN_ID 1
+#define NFTA_GEN_PROC_PID 2
+#define NFTA_GEN_PROC_NAME 3
+
+static void nft_gen(struct out *o)
+{
+    uint8_t *g = begin(o, NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWGEN, 0, 4);
+    g[0] = 0;                           /* AF_UNSPEC */
+    g[1] = 0;                           /* NFNETLINK_V0 */
+    g[2] = 0;
+    g[3] = 1;                           /* res_id: the generation's low 16 bits, big-endian */
+    attr32(o, NFTA_GEN_ID, htonl(1));
+    attr32(o, NFTA_GEN_PROC_PID, htonl((uint32_t)current->pid));
+    attr(o, NFTA_GEN_PROC_NAME, current->name, (uint32_t)strlen(current->name) + 1);
+    end(o);
+}
+
+static void nfnl_request(struct out *o, const struct nlmsghdr *h)
+{
+    if (h->type == NLMSG_NOOP)
+        return;
+    if (!capable(CAP_NET_ADMIN)) {      /* (as Linux: every nfnetlink message) */
+        reply_error(o, h, -EPERM);
+        return;
+    }
+    if (h->type == NFNL_MSG_BATCH_BEGIN || h->type == NFNL_MSG_BATCH_END) {
+        uint16_t res = h->len >= sizeof *h + 4 ? (uint16_t)(((const uint8_t *)(h + 1))[2] << 8 |
+                                                            ((const uint8_t *)(h + 1))[3]) : 0;
+        if (h->type == NFNL_MSG_BATCH_BEGIN && res != NFNL_SUBSYS_NFTABLES)
+            reply_error(o, h, -EINVAL);
+        else if (h->flags & NLM_F_ACK)
+            reply_error(o, h, 0);
+        return;
+    }
+    if (h->type >> 8 != NFNL_SUBSYS_NFTABLES || h->len < sizeof *h + 4) {
+        reply_error(o, h, -EINVAL);
+        return;
+    }
+    int msg = h->type & 0xFF;
+    switch (msg) {
+    case NFT_MSG_GETGEN:
+        nft_gen(o);
+        break;
+    case 1: case 4: case 7: case 10: case 13: /* GETTABLE, GETCHAIN, GETRULE, GETSET, GETSETELEM */
+    case 19: case 21: case 23:                /* GETOBJ, GETOBJ_RESET, GETFLOWTABLE */
+        if ((h->flags & NLM_F_DUMP) == NLM_F_DUMP)
+            done(o);                    /* none */
+        else
+            reply_error(o, h, -ENOENT);
+        return;
+    case 2: case 5: case 8: case 11: case 14: /* DELTABLE, DELCHAIN, DELRULE, DELSET, DELSETELEM */
+    case 20: case 24:                         /* DELOBJ, DELFLOWTABLE */
+        reply_error(o, h, -ENOENT);     /* nothing there to delete */
+        return;
+    case 26: case 27: case 28: case 29: case 30: case 31: case 32: /* DESTROY*: absent is fine */
+        if (h->flags & NLM_F_ACK)
+            reply_error(o, h, 0);
+        return;
+    default:                            /* NEW*: no filter to take them */
+        reply_error(o, h, -EOPNOTSUPP);
+        return;
+    }
+    if (h->flags & NLM_F_ACK)
+        reply_error(o, h, 0);
+}
+
 static void genl_request(struct out *o, const struct nlmsghdr *h)
 {
     if (h->type == NLMSG_NOOP)
@@ -668,6 +747,9 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
         if (s->proto == NETLINK_GENERIC) {
             if (h->flags & NLM_F_REQUEST)
                 genl_request(o, h);
+        } else if (s->proto == NETLINK_NETFILTER) {
+            if (h->flags & NLM_F_REQUEST)
+                nfnl_request(o, h);
         } else if (h->flags & NLM_F_REQUEST) {
             uint8_t family = h->len > sizeof *h ? *(const uint8_t *)(h + 1) : 0;
             switch (h->type) {

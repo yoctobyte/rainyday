@@ -214,6 +214,7 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
 #define NETLINK_ROUTE 0
 #define NETLINK_KOBJECT_UEVENT 15
 #define NETLINK_GENERIC 16
+#define NETLINK_NETFILTER 12
 void nl_broadcast(int proto, uint32_t groups, const void *buf, size_t len, uint32_t port, int pid,
                   uint32_t uid, uint32_t gid);
 #endif
