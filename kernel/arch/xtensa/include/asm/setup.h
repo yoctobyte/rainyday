@@ -25,4 +25,5 @@ static inline int arch_hibernate(struct blkdev *d) { (void)d; return -19; }
 static inline void arch_hib_resume(struct blkdev *d) { (void)d; }
 static inline void arch_hib_mark(void) {}
 int arch_ktest(const char *name);       /* ktest=NAME of this arch's (osi: wifi_osi.c); 0: none such */
+static inline int arch_watchdog_running(void) { return 0; }   /* (start.c turns its watchdogs off) */
 #endif

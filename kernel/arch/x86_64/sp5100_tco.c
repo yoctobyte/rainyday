@@ -141,6 +141,11 @@ static void stop(void)
     wdt[0] &= ~WDT_RUN;
 }
 
+int arch_watchdog_running(void)
+{
+    return wdt && running;
+}
+
 void sp5100_tco_stop(void)
 {
     stop();

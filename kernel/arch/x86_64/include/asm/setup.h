@@ -42,4 +42,5 @@ static inline int arch_acpi_table(int i, char name[8], const void **p, uint32_t 
 #endif
 
 static inline int arch_ktest(const char *name) { (void)name; return 0; }   /* (none of its own) */
+int arch_watchdog_running(void);           /* a hardware watchdog started (sp5100_tco.c) */
 #endif

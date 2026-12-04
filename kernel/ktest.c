@@ -154,7 +154,8 @@ out:
    kernel thread spins holding the big lock, its interrupts masked: no
    process, tick work or other CPU gets anywhere). For a hardware
    watchdog: the machine must reset by itself (sp5100_tco: watchdog=
-   seconds later). Never "ok": the next boot is the answer. */
+   seconds later). Only with one running: else nothing would bring the
+   machine back. Never "ok": the next boot is the answer. */
 static uint64_t hang_chan;
 static void hang(void *a)
 {
@@ -175,7 +176,9 @@ void ktest_start(void)
     if (!which)
         return;
     if (strcmp(which, "hang") == 0) {
-        if (!kthread_create(hang, 0, "ktest-hang", 90))
+        if (!arch_watchdog_running())
+            kprintf("ktest: hang not done: no hardware watchdog running (nothing would reset the machine)\n");
+        else if (!kthread_create(hang, 0, "ktest-hang", 90))
             kprintf("ktest: hang FAILED (not made)\n");
         return;
     }
