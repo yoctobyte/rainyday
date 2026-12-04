@@ -315,6 +315,8 @@ s_acpi() {
       check "disk hotplug on $m, AHCI (in the slot from boot: ejected while mounted) $k" "$work/a.log" '^diskhotplugtest: ok'
       MACHINE=$m BRIDGE=1 tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "bridge hotplug on $m (a bridge and the disk behind it at once: numbered, windows sized, ejected together) $k" "$work/a.log" '^diskhotplugtest: ok'
+      MACHINE=$m BRIDGE=1 NESTED=1 tools/diskhotplugtest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
+      check "nested bridge hotplug on $m (a bridge behind a hot-added bridge gets a bus number) $k" "$work/a.log" '^diskhotplugtest: ok'
       MACHINE=$m SMP=$([[ $m == q35 ]] && echo 4 || echo 1) tools/s4test.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
       check "hibernation on $m (an image to disk, off, back: tmpfs, a running counter, a mounted disk; used once) $k" "$work/a.log" '^s4test: ok'
       if [[ $m == q35 ]]; then   # (RAM past 4 GiB: the stub's tables over it, the block cache left out)

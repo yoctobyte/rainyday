@@ -13,7 +13,9 @@
 #   DISK=ahci: an AHCI controller with the disk (sda) in the slot from the
 #   start, as QEMU puts no disk on one hot-added: one round, the eject;
 #   BRIDGE=1: a PCI bridge hot-added first (pci-bridge on pc, pcie-pci-bridge
-#   in q35's root port) and the disk behind it at once; the bridge ejected)
+#   in q35's root port) and the disk behind it at once; the bridge ejected;
+#   with NESTED=1 a second bridge behind the first, the disk behind that:
+#   the first's bus range must leave the second a number)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=${1:?usage: diskhotplugtest.sh KERNEL BUSYBOX}
@@ -82,7 +84,12 @@ if [[ ${BRIDGE:-} == 1 ]]; then
   else
     br="{'driver': 'pci-bridge', 'id': 'br', 'chassis_nr': 1, 'bus': 'pci.0', 'addr': '0x6'}"
   fi
-  export HP_LIST="[$br, {$hpdev, 'drive': 'hd', 'id': 'hp', 'bus': 'br', 'addr': '0x1'}]" HP_DEL=br
+  if [[ ${NESTED:-} == 1 ]]; then        # (a bridge behind the bridge, the disk behind that)
+    br2="{'driver': 'pci-bridge', 'id': 'br2', 'chassis_nr': 2, 'bus': 'br', 'addr': '0x2'}"
+    export HP_LIST="[$br, $br2, {$hpdev, 'drive': 'hd', 'id': 'hp', 'bus': 'br2', 'addr': '0x1'}]" HP_DEL=br
+  else
+    export HP_LIST="[$br, {$hpdev, 'drive': 'hd', 'id': 'hp', 'bus': 'br', 'addr': '0x1'}]" HP_DEL=br
+  fi
 else
   export HP_LIST="[{$hpdev, 'drive': 'hd', 'id': 'hp', $bus}]" HP_DEL=hp
 fi

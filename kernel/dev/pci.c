@@ -433,8 +433,12 @@ static int bridge_setup(const struct pci_dev *d)
                 d->dev, d->fn, bus_limit(d->bus));
         return -1;
     }
+    int sub = sec;                      /* (open as far as the free numbers go: a bridge behind it numbers
+                                           in its range; bridge_close shrinks it to what was used) */
+    while (sub < bus_limit(d->bus) && sub < 255 && !bus_taken(sub + 1, d->bus))
+        sub++;
     uint32_t b = pci_read32(d, 0x18);
-    pci_write32(d, 0x18, (b & 0xFF000000u) | (uint32_t)sec << 16 | (uint32_t)sec << 8 | d->bus);
+    pci_write32(d, 0x18, (b & 0xFF000000u) | (uint32_t)sub << 16 | (uint32_t)sec << 8 | d->bus);
     uint64_t mem, io, mem_size, io_size;
     bus_needs(sec, &mem_size, &io_size);
     if (place(d->bus, 0, 0, mem_size, 1u << 20, &mem) < 0) {
@@ -455,6 +459,23 @@ static int bridge_setup(const struct pci_dev *d)
     kprintf("pci: %02x:%02x.%x: a bridge, bus %02x behind it (memory %llu KiB at %#llx, %s)\n", d->bus, d->dev,
             d->fn, sec, (unsigned long long)mem_size >> 10, (unsigned long long)mem, has_io ? "I/O too" : "no I/O");
     return sec;
+}
+
+/* a hot-added bridge's subtree numbered: its subordinate down to the
+   highest bus behind it (bridges behind it were closed first), leaving
+   the rest to its siblings */
+static void bridge_close(const struct pci_dev *d, int sec)
+{
+    uint32_t r = pci_read32(d, 0x18);
+    int wide = (int)(r >> 16 & 0xFF), used = sec;
+    EACH_FUNC(i)
+        if (funcs[i].id != ANY && is_bridge(funcs[i].bus, funcs[i].dev, funcs[i].fn) &&
+            funcs[i].bus >= sec && funcs[i].bus <= wide) {
+            int sub = (int)(pci_cfg_read32(funcs[i].bus, funcs[i].dev, funcs[i].fn, 0x18) >> 16 & 0xFF);
+            if (sub > used && sub <= wide)
+                used = sub;
+        }
+    pci_write32(d, 0x18, (r & 0xFF00FFFFu) | (uint32_t)used << 16);
 }
 
 /* the functions in slot dev of bus that were not there: added, their
@@ -499,6 +520,8 @@ int pci_slot_add(int bus, int dev, int *out, int max)
                           ? bridge_setup(&d) : -1;
             for (int k = 0; sec > 0 && k < 32 && n < max; k++)
                 n += pci_slot_add(sec, k, out + n, max - n);   /* (what is behind it: added after it) */
+            if (sec > 0)
+                bridge_close(&d, sec);
         }
         if (fn == 0 && !(pci_cfg_read32((uint8_t)bus, (uint8_t)dev, 0, 0x0C) & 0x800000u))
             break;
