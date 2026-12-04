@@ -95,10 +95,10 @@ static void child(int s)
     send_fd(s, lfd);
     close(lfd);
     long r;
-    r = mkdir("/tmp/sn-errno", 0755);
+    r = syscall(SYS_mkdir, "/tmp/sn-errno", 0755);   /* (the system call itself: a C library may take mkdirat) */
     snprintf(line, sizeof line, "errno %ld %d\n", r, r < 0 ? errno : 0);
     say(s, line);
-    r = mkdir("/tmp/sn-continue", 0755);
+    r = syscall(SYS_mkdir, "/tmp/sn-continue", 0755);   /* (the system call itself: a C library may take mkdirat) */
     snprintf(line, sizeof line, "continue %ld\n", r);
     say(s, line);
     r = syscall(SYS_mkdir, "/tmp/sn-value", 0755);
@@ -113,10 +113,10 @@ static void child(int s)
     sa.sa_handler = on_alarm;            /* (no SA_RESTART: EINTR comes back) */
     sigaction(SIGALRM, &sa, 0);
     alarm(1);
-    r = mkdir("/tmp/sn-signal", 0755);
+    r = syscall(SYS_mkdir, "/tmp/sn-signal", 0755);   /* (the system call itself: a C library may take mkdirat) */
     snprintf(line, sizeof line, "signal %ld %d\n", r, r < 0 ? errno : 0);
     say(s, line);
-    r = mkdir("/tmp/sn-closed", 0755);
+    r = syscall(SYS_mkdir, "/tmp/sn-closed", 0755);   /* (the system call itself: a C library may take mkdirat) */
     snprintf(line, sizeof line, "closed %ld %d busy %d %d\n", r, r < 0 ? errno : 0, again, again_errno);
     say(s, line);
     _exit(0);
