@@ -2005,6 +2005,12 @@ const char *vfio_audit(void (*leaf)(uint64_t pa, void *arg), void *arg, const ch
         if (!mmu)
             continue;                   /* (no IOMMU: the device reaches everything; trusted drivers only) */
         int is = iommu_context_is(&g->pci, c ? c->dom : 0);
+        if (g->gone) {                  /* given back (vfio_unbind): as it was, or still blocked */
+            if (is != (g->touched ? 0 : 2))
+                return g->touched ? "vfio: a device given back after a driver had it is not blocked"
+                                  : "vfio: a device given back untouched is not as it was (pass-through)";
+            continue;
+        }
         if (c && c->dom && c->type) {
             if (is != 1)
                 return "vfio: a gated device not on its container's domain";

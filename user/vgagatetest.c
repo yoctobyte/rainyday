@@ -6,7 +6,8 @@
    this); other offsets (the memory window, 0x3E0, 0x3BC) and 4-byte access
    refused. A device that is not a display (the NVMe kept beside it) has no
    VGA region. "none": with a second VGA card (two candidates) and a display
-   that is not VGA-compatible, no gated device has them.
+   that is not VGA-compatible, no gated device has them. "giveback": all
+   given back untouched with the invariants' audit on (invariants=1).
    tools/vgagatetest.sh runs it. Prints "vgagatetest: ok". */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -101,9 +102,37 @@ static int none(void)
     return bad;
 }
 
+/* "giveback": every gated device given back untouched (the way back of
+   rainyday-gpud), then many returns to user mode: with invariants=1 the
+   gate's audit runs on each, and a device given back is not a gated one */
+static int giveback(void)
+{
+    int back = 0;
+    for (int s = 0; s < 32; s++) {
+        char n[16];
+        int len = snprintf(n, sizeof n, "0000:00:%02x.0", s);
+        int fd = open("/sys/bus/pci/drivers/vfio-pci/unbind", O_WRONLY);
+        if (fd >= 0 && write(fd, n, (size_t)len) == len)
+            back++;
+        if (fd >= 0)
+            close(fd);
+    }
+    CHECK(back >= 2, "only %d devices given back", back);
+    for (int i = 0; i < 2000; i++) {
+        getpid();
+        if (i % 100 == 0)
+            usleep(1000);
+    }
+    if (!bad)
+        printf("vgagatetest: ok (%d given back, the audit still content)\n", back);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "giveback"))
+        return giveback();
     if (argc > 1 && !strcmp(argv[1], "none"))
         return none();
     int t1, vga = open_dev(0x11111234, &t1);
