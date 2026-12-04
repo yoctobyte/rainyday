@@ -13,6 +13,8 @@
 # TIMEOUT=...     seconds for the whole run (default 300; TCG wants more)
 # BUSYBOX=...     (default $RAINYDAY_PAYLOAD/busybox)
 # ISO=1           booted from an ISO by GRUB (a framebuffer: fbtest maps /dev/fb0)
+# UNITCC=pxx     the tests built by pxx (its own C library) instead of gcc's
+#                 (PXX=... default ~/pxx-frozen/latest/compiler/pascal26)
 # Prints "units: N/M ok" last; exits 1 unless all passed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,7 +30,12 @@ trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 printf '#!/bin/ash\nmount -t tmpfs tmpfs /tmp 2>/dev/null\nmkdir -p /sys; mount -t sysfs sysfs /sys 2>/dev/null\ncd /tmp\n' > "$work/run.sh"
 extra=()
 for t in "${tests[@]}"; do
-  gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
+  if [[ ${UNITCC:-gcc} == pxx ]]; then
+    "${PXX:-$HOME/pxx-frozen/latest/compiler/pascal26}" --threadsafe -I"$here/../include/uapi" "$here/../user/$t.c" "$work/$t" >"$work/$t.cc" 2>&1 ||
+      { grep -m1 error "$work/$t.cc"; exit 1; }
+  else
+    gcc -O2 -Wall -static -pthread -idirafter "$here/../include/uapi" -o "$work/$t" "$here/../user/$t.c" || exit 1
+  fi
   printf '/bin/%s\n' "$t" >> "$work/run.sh"
   extra+=("bin/$t=$work/$t")
 done
