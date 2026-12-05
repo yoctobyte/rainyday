@@ -211,6 +211,23 @@ static void sig_status(void)
     _exit(0);
 }
 
+/* RLIMIT_NICE: a user without CAP_SYS_NICE lowers its nice value down to
+   20 - the limit, not below (systemd's setpriority_closest) */
+static void nice_lim(void)
+{
+    lim(RLIMIT_NICE, 30);               /* (down to -10) */
+    if (setresgid(1000, 1000, 1000) < 0 || setresuid(1000, 1000, 1000) < 0)
+        FAIL("setuid: %s", strerror(errno));
+    if (setpriority(PRIO_PROCESS, 0, -10) < 0)
+        FAIL("RLIMIT_NICE 30: -10 refused: %s", strerror(errno));
+    errno = 0;
+    if (getpriority(PRIO_PROCESS, 0) != -10 || errno)
+        FAIL("RLIMIT_NICE 30: not -10");
+    if (setpriority(PRIO_PROCESS, 0, -11) == 0 || errno != EACCES)
+        FAIL("RLIMIT_NICE 30: -11 not EACCES");
+    _exit(0);
+}
+
 static void run(const char *what, void (*f)(void))
 {
     pid_t c = fork();
@@ -235,6 +252,7 @@ int main(void)
     run("fsize", fsize);
     run("nr_open", nr_open);
     run("status signals", sig_status);
+    run("nice", nice_lim);
     if (!bad)
         printf("rlimittest: ok\n");
     return bad != 0;

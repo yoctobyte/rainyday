@@ -2178,8 +2178,10 @@ static long sys_priority(int which, int who, int set, int value)
             err = -EPERM;
             continue;
         }
-        if (value < q->nice && !capable(CAP_SYS_NICE)) {
-            err = -EACCES;              /* only root lowers a nice value */
+        /* lowered: within RLIMIT_NICE (20 - nice at most), else only with
+           CAP_SYS_NICE (Linux's can_nice) */
+        if (value < q->nice && (uint64_t)(20 - value) > current->rlim[13].cur && !capable(CAP_SYS_NICE)) {
+            err = -EACCES;
             continue;
         }
         q->nice = value;

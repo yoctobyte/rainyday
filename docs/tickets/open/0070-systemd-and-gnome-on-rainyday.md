@@ -231,3 +231,8 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   copy_file_range of pipes EINVAL (the kinds before the modes, as Linux); O_TMPFILE (RAM,
   ext2/ext4; elsewhere EOPNOTSUPP): made as "#N", unlinked at once, linkable by linkat of
   /proc/self/fd/N unless O_EXCL. tmpfiletest (also on the ext disks), splicetest, misctest.
+- 2026-12-05 (3): test-process-util passes: setpriority honours RLIMIT_NICE (a nice value down
+  to 20 - the limit without CAP_SYS_NICE; was EACCES for any lowering); rlimittest. Batch also
+  passing: test-socket-util, test-capability-util, test-cgroup-util, test-signal-util,
+  test-memfd-util, test-pidref. test-namespace stops at a translated map ("0 1 1", ids are not
+  translated here: known gap, above).
