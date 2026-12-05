@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-05
-summary: 
+summary: On the NUC (I218-V), after the cable is pulled and replugged (100 to 1000 Mb/s) no frame goes out; NIC stuck or system hung unknown.
 ---
 
 # 0079 e1000e (I218-V): no traffic after a cable replug (100 to 1000 Mb/s)
