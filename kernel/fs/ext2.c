@@ -2025,11 +2025,22 @@ typedef int (*dirent_fn)(struct ext2_fs *fs, struct buf *b, struct ext2_dirent *
 #define DIR_TAIL 12
 #define FT_CSUM  0xDE
 
+/* the block ends in a checksum tail: the bytes say so, and the entries
+   from the start stop just there (a hash tree's root or inner block runs
+   to the end, and its last bytes may look like a tail: e2fsck -D's do) */
 static int dir_has_tail(struct ext2_fs *fs, struct buf *b)
 {
     struct ext2_dirent *t = (struct ext2_dirent *)(b->data + fs->bsize - DIR_TAIL);
-    return t->inode == 0 && t->rec_len == DIR_TAIL && t->name_len == 0 &&
-           t->file_type == FT_CSUM;
+    if (!(t->inode == 0 && t->rec_len == DIR_TAIL && t->name_len == 0 && t->file_type == FT_CSUM))
+        return 0;
+    uint32_t off = 0;
+    while (off < fs->bsize - DIR_TAIL) {
+        uint16_t rl = ((struct ext2_dirent *)(b->data + off))->rec_len;
+        if (rl < 12 || (rl & 3))
+            return 1;                   /* (damaged: the walk refuses it) */
+        off += rl;
+    }
+    return off == fs->bsize - DIR_TAIL;
 }
 
 static void dir_set_tail(struct ext2_fs *fs, struct buf *b)
