@@ -778,6 +778,16 @@ static long sys_lseek(long fd, int64_t off, int whence)
     if (!seekable(f))
         return -ESPIPE;
     int64_t base;
+    if (whence == 3 || whence == 4) {   /* SEEK_DATA, SEEK_HOLE: a file's */
+        if (f->kind != FILE_INODE || !f->inode || (f->inode->mode & S_IFMT) != S_IFREG)
+            return -EINVAL;
+        if (off < 0)
+            return -ENXIO;
+        long r = fs_seek_data(f->inode, (uint64_t)off, whence == 4);
+        if (r >= 0)
+            f->off = (uint64_t)r;
+        return r;
+    }
     switch (whence) {
     case 0: base = 0; break;
     case 1: base = (int64_t)f->off; break;

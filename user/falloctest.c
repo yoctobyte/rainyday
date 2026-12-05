@@ -194,6 +194,25 @@ int main(int argc, char **argv)
     check("tail reads", looks_right(fd, 6000, tail, 1));
     close(fd);
     unlink(path);
+
+    /* SEEK_DATA, SEEK_HOLE: a hole of a block, data of two, a hole of two,
+       data of one (systemd's copy_bytes with COPY_HOLES); past the end ENXIO */
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct stat bs;
+    fstat(fd, &bs);
+    long b = bs.st_blksize < 4096 ? 4096 : bs.st_blksize;
+    static char ones[65536];
+    memset(ones, 1, sizeof ones);
+    check("layout", fd >= 0 && pwrite(fd, ones, 2 * b, b) == 2 * b && pwrite(fd, ones, b, 5 * b) == b && fsync(fd) == 0);
+    check("SEEK_DATA from 0", lseek(fd, 0, SEEK_DATA) == b);
+    check("SEEK_HOLE in data", lseek(fd, b, SEEK_HOLE) == 3 * b);
+    check("SEEK_DATA in a hole", lseek(fd, 3 * b, SEEK_DATA) == 5 * b);
+    check("SEEK_HOLE at the last data: the end", lseek(fd, 5 * b, SEEK_HOLE) == 6 * b);
+    check("SEEK_HOLE in a hole: there", lseek(fd, 0, SEEK_HOLE) == 0);
+    errno = 0;
+    check("SEEK_DATA past the end: ENXIO", lseek(fd, 6 * b, SEEK_DATA) == -1 && errno == ENXIO);
+    close(fd);
+    unlink(path);
     if (!bad)
         printf("falloctest: ok\n");
     return bad;

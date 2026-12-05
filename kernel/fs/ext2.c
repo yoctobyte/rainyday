@@ -3145,6 +3145,25 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
     return 0;
 }
 
+/* lseek's SEEK_DATA/SEEK_HOLE: blocks mapped are data, unmapped a hole
+   (mapped writes put on the disk first, as for a punch) */
+static long ext2_seek_data(struct inode *ip, uint64_t off, int hole)
+{
+    struct ext2_fs *fs = ip->sb;
+    ilock(ip);
+    long r = ext2_writeback_unl(ip);
+    if (r >= 0) {
+        uint64_t bs = fs->bsize, size = ip->size, n = off / bs, last = (size + bs - 1) / bs;
+        for (; n < last; n++)
+            if ((bmap(ip, (uint32_t)n, 0) != 0) != hole)
+                break;
+        uint64_t at = n * bs > off ? n * bs : off;
+        r = at < size ? (long)at : hole ? (long)size : -ENXIO;
+    }
+    iunlock(ip);
+    return r;
+}
+
 /* a read: relatime's atime, written back when it moved */
 static void ext2_accessed(struct inode *ip)
 {
@@ -3211,6 +3230,7 @@ static struct fs_ops ext2_ops = {
     .listxattr = ext2_listxattr,
     .changed = ext2_changed,
     .accessed = ext2_accessed,
+    .seek_data = ext2_seek_data,
     .released = ext2_released,
     .getpage = ext2_getpage,
     .writeback = ext2_writeback,

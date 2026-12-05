@@ -214,3 +214,13 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   a link to self/mounts; readlinkat "" of a non-link ENOENT; a hole punched to the end
   of a file frees its last page or block too (ramfs and ext2; st_blocks stayed 1).
   misctest, mnttest, falloctest (ext2/ext4 fsck clean).
+- 2026-12-05: test-fs-util, test-tmpfile-util, test-xattr-util pass. Fixed: an unlinked,
+  still-open file's /proc link reads "/dir/name (deleted)" (ramfs keeps the name; ext2's
+  showed it as if still there); /proc/self/fd/N of an O_PATH symlink is the symlink, not
+  what it names (the magic hook now gives a place with its mount); lseek SEEK_DATA and
+  SEEK_HOLE (were EINVAL: RAM files by their pages, ext2 by its block map, else Linux's
+  generic answer; ENXIO past the end); inode times (0077). Left on purpose: after "/" is
+  bound on "/", "/" here follows the new mount (a process without its own root sees the top
+  of its namespace's root: the boot mounts the root disk over rootfs that way); Linux keeps
+  "/" on the old one until chroot("/.."), so test-fd-util's path_is_root_at case differs.
+  misctest, falloctest (ext2/ext4).

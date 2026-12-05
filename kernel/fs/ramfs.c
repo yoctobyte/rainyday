@@ -34,6 +34,30 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
     return ip;
 }
 
+/* lseek's SEEK_DATA (hole 0) and SEEK_HOLE (hole 1): a RAM file's holes
+   are its pages never written (or punched); a disk's by its own map;
+   anything else all data, with the hole at its end (Linux's generic
+   answer). Past the end: -ENXIO. */
+long fs_seek_data(struct inode *ip, uint64_t off, int hole)
+{
+    if (off >= ip->size)
+        return -ENXIO;
+    if (ip->ops)
+        return ip->ops->seek_data ? ip->ops->seek_data(ip, off, hole) : hole ? (long)ip->size : (long)off;
+    if ((ip->mode & S_IFMT) != S_IFREG || ip->gen || ip->rw || ip->rom)
+        return hole ? (long)ip->size : (long)off;
+    uint64_t pg = off / PAGE_SIZE;
+    for (; pg * PAGE_SIZE < ip->size; pg++) {
+        int present = pg < ip->npages && ip->pages[pg];
+        if (present != hole)
+            break;
+    }
+    uint64_t at = pg * PAGE_SIZE > off ? pg * PAGE_SIZE : off;
+    if (!hole)
+        return at < ip->size ? (long)at : -ENXIO;
+    return at < ip->size ? (long)at : (long)ip->size;
+}
+
 /* ---- times ---- */
 
 void fs_stamp(struct inode *ip, int what)
@@ -371,11 +395,12 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
                 return r;
             if ((rf & WALK_NO_SYMLINKS) || ((rf & WALK_NO_MAGICLINKS) && (next->magic || next->gen)))
                 return -ELOOP;
-            struct inode *to = next->magic ? next->magic(next) : MAGIC_TEXT;
-            if (to != MAGIC_TEXT) {
-                if (!to)
-                    return -ENOENT;
-                ip = fs_ipath(to);
+            struct path to;
+            int mr = next->magic ? next->magic(next, &to) : MAGIC_TEXT;
+            if (mr < 0)
+                return mr;
+            if (mr != MAGIC_TEXT) {
+                ip = to;                /* (the place itself: a symlink there is not followed on) */
                 continue;
             }
             char *text = 0;
@@ -616,7 +641,10 @@ int fs_unlink(struct path cwd, const char *path)
         }
         struct inode *ip = d->inode;
         removed(dir, name, len, ip);
-        kfree(d->name);
+        if (ip->nlink == 0 && ip->opens && !ip->dname)
+            ip->dname = d->name;        /* (still open: "/dir/name (deleted)" in /proc) */
+        else
+            kfree(d->name);
         kfree(d);
         inode_reclaim(ip);
         return 0;
@@ -1022,21 +1050,24 @@ int fs_name(struct mount *m, struct inode *ip, char *buf, size_t n)
     }
     if (!dir)
         return -ENOENT;
-    const char *name = dir->ops ? ip->dname : 0;
-    for (struct dentry *d = dir->children; d; d = d->next)
-        if (d->inode == ip)
-            name = d->name;
+    const char *name = dir->ops || ip->nlink == 0 ? ip->dname : 0;
+    if (ip->nlink)
+        for (struct dentry *d = dir->children; d; d = d->next)
+            if (d->inode == ip)
+                name = d->name;
     if (!name)
-        return -ENOENT;                 /* unlinked */
+        return -ENOENT;                 /* unlinked, its name not kept */
     int r = fs_path((struct path){ m, dir }, buf, n);
     if (r < 0)
         return r;
-    size_t len = strlen(buf), nl = strlen(name);
-    if (len + 1 + nl + 1 > n)
+    const char *gone = ip->nlink == 0 ? " (deleted)" : "";     /* (unlinked, still open: as Linux) */
+    size_t len = strlen(buf), nl = strlen(name), gl = strlen(gone);
+    if (len + 1 + nl + gl + 1 > n)
         return -ERANGE;
     if (len > 1)
         buf[len++] = '/';
-    memcpy(buf + len, name, nl + 1);
+    memcpy(buf + len, name, nl);
+    memcpy(buf + len + nl, gone, gl + 1);
     return 0;
 }
 

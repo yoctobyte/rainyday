@@ -496,6 +496,25 @@ int main(int argc, char **argv)
                   pread(f1, got, 4, 0) == 4 && memcmp(got, "kept", 4) == 0);
             if (w >= 0)
                 close(w);
+            /* its /proc link's text: where it was, " (deleted)" (systemd's test-tmpfile-util) */
+            int u = openat(t, "gone", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+            char want[96], got2[128] = "";
+            snprintf(want, sizeof want, "%s/gone (deleted)", d);
+            snprintf(p, sizeof p, "/proc/self/fd/%d", u);
+            check("an unlinked file's /proc link: \"(deleted)\"", u >= 0 && unlinkat(t, "gone", 0) == 0 &&
+                  readlink(p, got2, sizeof got2 - 1) > 0 && strcmp(got2, want) == 0);
+            if (strcmp(got2, want))
+                printf("misctest: '%s'\n", got2);
+            close(u);
+            /* an O_PATH symlink's /proc link: the symlink, not what it names
+               (systemd's xattrs on a symlink, by /proc/self/fd/N) */
+            symlinkat("nowhere", t, "sl");
+            int sl = openat(t, "sl", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+            struct stat ss;
+            snprintf(p, sizeof p, "/proc/self/fd/%d", sl);
+            check("an O_PATH symlink by /proc/self/fd: the symlink", sl >= 0 && stat(p, &ss) == 0 && S_ISLNK(ss.st_mode));
+            close(sl);
+            unlinkat(t, "sl", 0);
             close(o);
             close(f1);
             close(t);

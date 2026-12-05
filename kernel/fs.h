@@ -29,6 +29,7 @@ struct fs_ops {
     int (*rename)(struct inode *odir, const char *oname, size_t olen, struct inode *ndir,
                   const char *nname, size_t nlen);
     long (*read)(struct inode *ip, uint64_t off, void *buf, uint64_t n);
+    long (*seek_data)(struct inode *ip, uint64_t off, int hole);   /* lseek SEEK_DATA/SEEK_HOLE (0: none) */
     long (*write)(struct inode *ip, uint64_t off, const void *buf, uint64_t n);
     int (*truncate)(struct inode *ip, uint64_t size);
     /* free the blocks wholly inside [off, off + len) and zero the rest of
@@ -52,7 +53,8 @@ struct fs_ops {
     int (*writeback)(struct inode *ip);
 };
 
-#define MAGIC_TEXT ((struct inode *)1)
+#define MAGIC_TEXT 1
+struct path;
 struct inode {
     uint64_t ino;
     uint32_t mode;              /* type and permission bits, as in st_mode */
@@ -106,7 +108,7 @@ struct inode {
     uint8_t acl_known;          /* which of them were read (bit 1 << type) */
     /* a /proc magic link (/proc/<pid>/ns/uts): followed, it is this
        inode, not the path its text says */
-    struct inode *(*magic)(struct inode *link);     /* MAGIC_TEXT: follow its text instead */
+    int (*magic)(struct inode *link, struct path *to);  /* 0: *to; MAGIC_TEXT: its text; < 0: an error */
     int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
     int heap;                   /* a block of its own (ramfs, ext2), freed when nothing reaches it */
     uint8_t memfd;              /* made by memfd_create: it can carry seals */
@@ -462,6 +464,7 @@ long event_install(int kind, void *priv, int flags);   /* a new descriptor for i
 #define FS_MTIME 2
 #define FS_CTIME 4
 void fs_stamp(struct inode *ip, int what);
+long fs_seek_data(struct inode *ip, uint64_t off, int hole);    /* SEEK_DATA (0), SEEK_HOLE (1); -ENXIO */
 void fs_atime(struct inode *ip);        /* a read: relatime's rule */
 #define FSN_ACCESS      0x001
 #define FSN_MODIFY      0x002

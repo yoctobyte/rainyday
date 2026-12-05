@@ -639,10 +639,10 @@ static long gen_gone(struct inode *ip, char *buf, size_t n)
     return -ENOENT;
 }
 
-static struct inode *magic_gone(struct inode *ip)
+static int magic_gone(struct inode *ip, struct path *to)
 {
-    (void)ip;
-    return 0;
+    (void)ip, (void)to;
+    return -ENOENT;
 }
 
 /* the process is gone: so are its links (held ones when let go) */
@@ -699,17 +699,21 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
 
 /* followed: a file with no name left (unlinked, still open) is the file
    itself, as Linux's magic link (systemd's fd_reopen; its text names
-   nothing); anything else by its text */
-static struct inode *fd_magic(struct inode *ip)
+   nothing), and so is a symlink (an O_PATH one: not followed on, systemd
+   reads its attributes so); anything else by its text */
+static int fd_magic(struct inode *ip, struct path *to)
 {
     struct proc *p = proc_find(ip->arg >> FD_BITS);
     int fd = ip->arg & (NFILE - 1);
     if (!p || !ptrace_may_access_fs(p))
         return MAGIC_TEXT;              /* (the text's own refusal) */
     struct file *f = p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
-    if (!f || f->kind != FILE_INODE || !f->inode || f->inode->nlink)
+    if (!f || f->kind != FILE_INODE || !f->inode)
         return MAGIC_TEXT;
-    return f->inode;
+    if (f->inode->nlink && (f->inode->mode & S_IFMT) != S_IFLNK)
+        return MAGIC_TEXT;
+    *to = (struct path){ f->mnt, f->inode };
+    return 0;
 }
 
 static int fd_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
@@ -864,12 +868,13 @@ static long gen_nslink(struct inode *ip, char *buf, size_t n)
     return ns ? ns_link_text(ns, buf, n) : ksnprintf(buf, n, "(gone)");
 }
 
-static struct inode *nslink_target(struct inode *ip)
+static int nslink_target(struct inode *ip, struct path *to)
 {
     struct ns *ns = nslink_ns(ip);
-    if (ns && ns->kind == NS_PID && ns->pid.level > 0 && !ns->pid.init)
-        return 0;                       /* (a pid namespace with no init yet: as Linux) */
-    return ns ? &ns->inode : 0;
+    if (!ns || (ns->kind == NS_PID && ns->pid.level > 0 && !ns->pid.init))
+        return -ENOENT;                 /* (a pid namespace with no init yet: as Linux) */
+    *to = fs_ipath(&ns->inode);
+    return 0;
 }
 
 static int ns_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
