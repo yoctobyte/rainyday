@@ -30,7 +30,34 @@ static struct inode *inode_new(uint32_t mode, uint32_t dev)
     ip->mode = mode;
     ip->nlink = (mode & S_IFMT) == S_IFDIR ? 2 : 1;    /* (a directory: its name and its ".") */
     ip->dev = dev;
+    fs_stamp(ip, FS_ATIME | FS_MTIME | FS_CTIME);
     return ip;
+}
+
+/* ---- times ---- */
+
+void fs_stamp(struct inode *ip, int what)
+{
+    int64_t s, ns;
+    realtime_now(&s, &ns);
+    if (what & FS_ATIME)
+        ip->atime = (uint64_t)s, ip->atime_ns = (uint32_t)ns;
+    if (what & FS_MTIME)
+        ip->mtime = (uint64_t)s, ip->mtime_ns = (uint32_t)ns;
+    if (what & FS_CTIME)
+        ip->ctime = (uint64_t)s, ip->ctime_ns = (uint32_t)ns;
+}
+
+/* a read: the access time moves when it is not after the last change
+   or is a day old (Linux's relatime, its default), so reads seldom
+   write anything */
+void fs_atime(struct inode *ip)
+{
+    int64_t s, ns;
+    realtime_now(&s, &ns);
+    int64_t a = (int64_t)ip->atime;
+    if (a <= (int64_t)ip->mtime || a <= (int64_t)ip->ctime || s - a >= 24 * 3600)
+        ip->atime = (uint64_t)s, ip->atime_ns = (uint32_t)ns;
 }
 
 /* a file the kernel puts in a RAM directory (cgroup control files),
@@ -436,9 +463,12 @@ int fs_lookup(struct path cwd, const char *path, struct inode **out)
 /* a new file belongs to its creator (on disk: written back) */
 static void owned(struct inode *dir, struct inode *ip, const char *name, size_t len)
 {
+    uint32_t mode = ip->mode, uid = ip->uid, gid = ip->gid;
     cred_new_inode(dir, ip);
     acl_inherit(dir, ip);
-    if (ip->ops && ip->ops->changed)
+    /* written back when that changed it (a FUSE server made it its
+       caller's already: a setattr more would move its ctime) */
+    if (ip->ops && ip->ops->changed && (ip->mode != mode || ip->uid != uid || ip->gid != gid))
         ip->ops->changed(ip);
     fsn_child(dir, FSN_CREATE, name, len, ip, 0);
 }
@@ -1367,6 +1397,7 @@ int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev)
 
 void fs_changed(struct inode *ip)
 {
+    fs_stamp(ip, FS_CTIME);             /* (chmod, chown, utimensat, an attribute) */
     if (ip->ops && ip->ops->changed)
         ip->ops->changed(ip);
     fsn_inode(ip, FSN_ATTRIB);

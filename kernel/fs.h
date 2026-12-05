@@ -44,6 +44,7 @@ struct fs_ops {
     void (*released)(struct inode *ip); /* the last open file closed */
     int (*opened)(struct inode *ip, int write); /* open(2) of a regular file (fuse: the server opens it then) */
     void (*refresh)(struct inode *ip);  /* stat: the attributes brought up to date (fuse: from the server) */
+    void (*accessed)(struct inode *ip); /* read: the atime (relatime), kept on the disk */
     int (*fsync)(struct inode *ip, int datasync); /* fsync(2), after the writeback (fuse: FSYNC to the server) */
     /* the frame holding page index of the file (cached; 0 past the end) */
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
@@ -58,7 +59,9 @@ struct inode {
     uint32_t uid, gid;          /* owner */
     uint32_t nlink;
     uint64_t size;
-    uint64_t mtime;
+    uint64_t mtime;             /* seconds (two's complement: before 1970 too) */
+    uint64_t atime, ctime;
+    uint32_t atime_ns, mtime_ns, ctime_ns;
     /* regular file: data in whole pages (physical frames), grown on write;
        on a disk filesystem, the pages read so far (the page cache) */
     uint64_t *pages;
@@ -454,6 +457,12 @@ long sys_eventfd2(uint64_t initval, int flags);
 long event_install(int kind, void *priv, int flags);   /* a new descriptor for it */
 
 /* inotify.c: what happens in the filesystem, for inotify's watches */
+/* an inode's times set to now (fs/ramfs.c): FS_ATIME, FS_MTIME, FS_CTIME */
+#define FS_ATIME 1
+#define FS_MTIME 2
+#define FS_CTIME 4
+void fs_stamp(struct inode *ip, int what);
+void fs_atime(struct inode *ip);        /* a read: relatime's rule */
 #define FSN_ACCESS      0x001
 #define FSN_MODIFY      0x002
 #define FSN_ATTRIB      0x004

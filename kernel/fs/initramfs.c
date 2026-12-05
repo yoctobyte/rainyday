@@ -95,7 +95,8 @@ int initramfs_load(const void *archive, uint64_t size)
             } else if (r == 0 && fs_write(ip, 0, base + data, fsize) != (long)fsize)
                 r = -ENOMEM;
             if (r == 0) {
-                ip->mtime = mtime;
+                ip->atime = ip->mtime = ip->ctime = mtime;     /* (the archive's, as Linux unpacks it) */
+                ip->atime_ns = ip->mtime_ns = ip->ctime_ns = 0;
                 files++;
                 bytes += fsize;
             }

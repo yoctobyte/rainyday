@@ -482,7 +482,12 @@ static void attr_set(struct inode *ip, const struct fuse_attr *a)
     if (a->size < ip->size)
         cache_drop(ip, (a->size + PAGE_SIZE - 1) / PAGE_SIZE);
     ip->size = a->size;
+    ip->atime = a->atime;
+    ip->atime_ns = a->atimensec;
     ip->mtime = a->mtime;
+    ip->mtime_ns = a->mtimensec;
+    ip->ctime = a->ctime;
+    ip->ctime_ns = a->ctimensec;
     ip->blocks = a->blocks;
     ip->rdev = a->rdev;
 }
@@ -928,7 +933,7 @@ static long fuse_write(struct inode *ip, uint64_t off, const void *buf, uint64_t
     if (done) {
         if (off + done > ip->size)
             ip->size = off + done;
-        ip->mtime = now_secs();
+        fs_stamp(ip, FS_MTIME | FS_CTIME);
         fn->stale = 1;
     }
     nunlock(ip);
@@ -974,18 +979,24 @@ static void fuse_changed(struct inode *ip)
 {
     struct fuse_setattr_in si;
     memset(&si, 0, sizeof si);
-    si.valid = FATTR_MODE | FATTR_UID | FATTR_GID | FATTR_MTIME;
+    si.valid = FATTR_MODE | FATTR_UID | FATTR_GID | FATTR_ATIME | FATTR_MTIME;
     si.mode = ip->mode;
     si.uid = ip->uid;
     si.gid = ip->gid;
+    si.atime = ip->atime;
+    si.atimensec = ip->atime_ns;
     si.mtime = ip->mtime;
-    uint32_t mode = ip->mode, uid = ip->uid, gid = ip->gid;
-    uint64_t mtime = ip->mtime;
+    si.mtimensec = ip->mtime_ns;
+    uint32_t mode = ip->mode, uid = ip->uid, gid = ip->gid, ans = ip->atime_ns, mns = ip->mtime_ns;
+    uint64_t atime = ip->atime, mtime = ip->mtime;
     if (setattr(ip, &si) == 0) {        /* (the server's answer may not say all of it back) */
         ip->mode = mode;
         ip->uid = uid;
         ip->gid = gid;
+        ip->atime = atime;
+        ip->atime_ns = ans;
         ip->mtime = mtime;
+        ip->mtime_ns = mns;
     }
 }
 
@@ -1314,7 +1325,7 @@ int fuse_mount(const char *opts, struct inode **root)
     a.uid = (uint32_t)uid;
     a.gid = (uint32_t)gid;
     a.nlink = 2;
-    a.mtime = now_secs();
+    a.atime = a.mtime = a.ctime = now_secs();
     int err;
     struct inode *ip = node_get(c, FUSE_ROOT_ID, &a, &err);
     if (!ip)

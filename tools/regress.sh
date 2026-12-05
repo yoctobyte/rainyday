@@ -62,7 +62,8 @@ build() {
   nice make -s -j3 -C drivers PXX="$PXX" > "$work/pd.log" 2>&1 || pxx_drivers=0
   echo "pxx drivers built: $pxx_drivers" >> "$work/pd.log"
   check "drivers built by pxx" "$work/pd.log" 'pxx drivers built: 1'
-  gcc -O2 -static -o "$work/falloctest" user/falloctest.c && gcc -O2 -static -o "$work/xattrtest" user/xattrtest.c
+  gcc -O2 -static -o "$work/falloctest" user/falloctest.c && gcc -O2 -static -o "$work/xattrtest" user/xattrtest.c &&
+    gcc -O2 -static -o "$work/fstimetest" user/fstimetest.c
 }
 
 s_uapi() {
@@ -125,8 +126,8 @@ s_suites() {
 s_disks() {
   for k in $KS; do
     for cfg in "ext2 1024" "ext4 4096"; do set -- $cfg
-      UNITS="$work/falloctest" FSTYPE=$1 timeout 500 nice tools/disktest.sh "$(kname "$k")" "$BB" "$2" > "$work/d.log" 2>&1
-      check "disk $k $1/$2" "$work/d.log" DISK-DONE 'falloctest: ok'; fsck_noise "$work/d.log"
+      UNITS="$work/falloctest $work/fstimetest" FSTYPE=$1 timeout 500 nice tools/disktest.sh "$(kname "$k")" "$BB" "$2" > "$work/d.log" 2>&1
+      check "disk $k $1/$2" "$work/d.log" DISK-DONE 'falloctest: ok' 'fstimetest: ok'; fsck_noise "$work/d.log"
     done
     # the same ext4 disk served by Alpine's fuse2fs, a process (0057); and
     # fuse2fs and ntfs-3g in Alpine (their packages fetched once)

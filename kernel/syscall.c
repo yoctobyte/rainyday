@@ -814,7 +814,12 @@ static void fill_stat(struct inode *ip, struct linux_stat *st)
     st->size = (int64_t)ip->size;
     st->blksize = PAGE_SIZE;
     st->blocks = (int64_t)(ip->sb ? ip->blocks : fs_resident(ip) * (PAGE_SIZE / 512));
-    st->atime = st->mtime = st->ctime = ip->mtime;
+    st->atime = ip->atime;
+    st->atime_ns = ip->atime_ns;
+    st->mtime = ip->mtime;
+    st->mtime_ns = ip->mtime_ns;
+    st->ctime = ip->ctime;
+    st->ctime_ns = ip->ctime_ns;
     st->rdev = ip->rdev;
 }
 
@@ -1068,8 +1073,11 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     *(uint64_t *)(b + 40) = (uint64_t)st.size;
     *(uint64_t *)(b + 48) = (uint64_t)st.blocks;
     *(int64_t *)(b + 64) = (int64_t)st.atime;
+    *(uint32_t *)(b + 72) = (uint32_t)st.atime_ns;
     *(int64_t *)(b + 96) = (int64_t)st.ctime;
+    *(uint32_t *)(b + 104) = (uint32_t)st.ctime_ns;
     *(int64_t *)(b + 112) = (int64_t)st.mtime;
+    *(uint32_t *)(b + 120) = (uint32_t)st.mtime_ns;
     *(uint32_t *)(b + 128) = st.rdev >> 8;
     *(uint32_t *)(b + 132) = st.rdev & 0xFF;
     *(uint32_t *)(b + 136) = (uint32_t)(st.dev >> 8);  /* the filesystem's device */
@@ -3688,6 +3696,8 @@ static long sys_truncate(unsigned long path, int64_t size)
     return r;
 }
 
+#define UTIME_NOW_  ((1L << 30) - 1)
+#define UTIME_OMIT_ ((1L << 30) - 2)
 static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, int flags)
 {
     int64_t t[4];                       /* atime, mtime: copied in first, as Linux */
@@ -3695,6 +3705,11 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
         return -EINVAL;
     if (times && copy_from_user(t, times, sizeof t))
         return -EFAULT;
+    if (times) {
+        for (int k = 0; k < 4; k += 2)
+            if (t[k + 1] != UTIME_OMIT_ && t[k + 1] != UTIME_NOW_ && (t[k + 1] < 0 || t[k + 1] > 999999999))
+                return -EINVAL;
+    }
     struct path p;
     if (path) {
         if (!(path = user_path(path, 0)))
@@ -3722,6 +3737,8 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
         }
     }
     struct inode *ip = p.ip;
+    if (times && t[1] == UTIME_OMIT_ && t[3] == UTIME_OMIT_)
+        return 0;                       /* (nothing to set: not even the ctime, as Linux) */
     int wr = mount_writable(p);
     if (wr < 0)
         return wr;
@@ -3731,12 +3748,20 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
     struct timespec_k ts;
     now(0, &ts);
     if (times) {
-        if (t[3] != ((1L << 30) - 2)) /* UTIME_OMIT */
-            ip->mtime = t[3] == ((1L << 30) - 1) ? (uint64_t)ts.sec : (uint64_t)t[2];
+        /* atime (t[0], t[1]) and mtime (t[2], t[3]): UTIME_OMIT leaves one, UTIME_NOW is now */
+        if (t[1] != UTIME_OMIT_) {
+            ip->atime = t[1] == UTIME_NOW_ ? (uint64_t)ts.sec : (uint64_t)t[0];
+            ip->atime_ns = (uint32_t)(t[1] == UTIME_NOW_ ? ts.nsec : t[1]);
+        }
+        if (t[3] != UTIME_OMIT_) {
+            ip->mtime = t[3] == UTIME_NOW_ ? (uint64_t)ts.sec : (uint64_t)t[2];
+            ip->mtime_ns = (uint32_t)(t[3] == UTIME_NOW_ ? ts.nsec : t[3]);
+        }
     } else {
-        ip->mtime = (uint64_t)ts.sec;
+        ip->atime = ip->mtime = (uint64_t)ts.sec;
+        ip->atime_ns = ip->mtime_ns = (uint32_t)ts.nsec;
     }
-    fs_changed(ip);
+    fs_changed(ip);                     /* (the ctime: now, as Linux) */
     return 0;
 }
 
@@ -4333,7 +4358,7 @@ static long sys_fchmodat2(long dirfd, unsigned long path, uint32_t mode, int fla
     return do_chmod(p, mode);
 }
 
-/* utime: the modification time (the access time is not kept) */
+/* utime: the access and modification times, in whole seconds */
 static long sys_utime(unsigned long path, unsigned long times)
 {
     if (!(path = user_path(path, 0)))
@@ -4349,13 +4374,16 @@ static long sys_utime(unsigned long path, unsigned long times)
             return -EFAULT;
         if (!owner_or_root(ip))
             return -EPERM;
+        ip->atime = (uint64_t)t[0];
         ip->mtime = (uint64_t)t[1];
+        ip->atime_ns = ip->mtime_ns = 0;
     } else {
         if (!owner_or_root(ip) && may(ip, 2) < 0)
             return -EACCES;
         struct timespec_k ts;
         now(0, &ts);
-        ip->mtime = (uint64_t)ts.sec;
+        ip->atime = ip->mtime = (uint64_t)ts.sec;
+        ip->atime_ns = ip->mtime_ns = (uint32_t)ts.nsec;
     }
     fs_changed(ip);
     return 0;

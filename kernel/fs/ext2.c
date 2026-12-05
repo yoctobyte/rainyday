@@ -695,6 +695,23 @@ static uint32_t dev_from_raw(struct ext2_inode *r)
 #define OSD2_CSUM_LO   8
 #define I_EXTRA_ISIZE  0x80
 #define I_CSUM_HI      0x82
+#define I_CTIME_EXTRA  0x84             /* then mtime's, atime's: (nanoseconds << 2) | epoch bits */
+
+/* a time on the disk: 32 bits of seconds, signed, and in a large inode
+   two more bits of epoch (to 2446) and the nanoseconds, as ext4 */
+static uint64_t time_from(uint32_t sec, uint32_t extra, uint32_t *ns)
+{
+    *ns = extra >> 2;
+    if (*ns > 999999999)
+        *ns = 0;
+    return (uint64_t)((int64_t)(int32_t)sec + ((int64_t)(extra & 3) << 32));
+}
+
+static uint32_t time_extra(uint64_t sec, uint32_t ns)
+{
+    int64_t s = (int64_t)sec;
+    return (ns << 2) | (uint32_t)(((s - (int32_t)s) >> 32) & 3);
+}
 
 /* metadata_csum: the per-inode seed that inode, extent and directory
    block checksums start from */
@@ -737,7 +754,9 @@ static void inode_flush(struct inode *ip)
     r->size = (uint32_t)ip->size;
     if ((ip->mode & S_IFMT) == S_IFREG || fs->extents)
         r->size_high = (uint32_t)(ip->size >> 32);
-    r->mtime = r->ctime = (uint32_t)ip->mtime;
+    r->atime = (uint32_t)ip->atime;
+    r->ctime = (uint32_t)ip->ctime;
+    r->mtime = (uint32_t)ip->mtime;
     r->blocks = (uint32_t)ip->blocks;
     if (fs->huge_file)
         *(uint16_t *)(r->osd2 + OSD2_BLOCKS_HI) = (uint16_t)(ip->blocks >> 32);
@@ -750,6 +769,11 @@ static void inode_flush(struct inode *ip)
     if (!b)
         return;
     memcpy(b->data + off, r, sizeof *r);
+    if (fs->inode_size > 128 && *(uint16_t *)(b->data + off + I_EXTRA_ISIZE) >= 16) {
+        uint32_t extra[3] = { time_extra(ip->ctime, ip->ctime_ns), time_extra(ip->mtime, ip->mtime_ns),
+                              time_extra(ip->atime, ip->atime_ns) };
+        memcpy(b->data + off + I_CTIME_EXTRA, extra, sizeof extra);
+    }
     inode_csum(fs, in->ino, b->data + off);
     bdirty(b);
     brelse(b);
@@ -810,6 +834,9 @@ static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
         return 0;
     }
     memcpy(&in->raw, b->data + off, sizeof in->raw);
+    uint32_t extra[3] = { 0, 0, 0 };    /* ctime, mtime, atime: nanoseconds and epoch bits */
+    if (fs->inode_size > 128 && *(uint16_t *)(b->data + off + I_EXTRA_ISIZE) >= 16)
+        memcpy(extra, b->data + off + I_CTIME_EXTRA, sizeof extra);
     brelse(b);
     if (!raw_inode_ok(fs, &in->raw)) {
         *err = corrupt(fs, ino, "inode");
@@ -829,7 +856,9 @@ static struct inode *iget_err(struct ext2_fs *fs, uint32_t ino, int *err)
     ip->size = r->size;
     if ((r->mode & S_IFMT) == S_IFREG)
         ip->size |= (uint64_t)r->size_high << 32;
-    ip->mtime = r->mtime;
+    ip->ctime = time_from(r->ctime, extra[0], &ip->ctime_ns);
+    ip->mtime = time_from(r->mtime, extra[1], &ip->mtime_ns);
+    ip->atime = time_from(r->atime, extra[2], &ip->atime_ns);
     ip->blocks = r->blocks;
     if (fs->huge_file)
         ip->blocks |= (uint64_t)*(uint16_t *)(r->osd2 + OSD2_BLOCKS_HI) << 32;
@@ -1786,10 +1815,15 @@ static void cache_drop(struct inode *ip, uint64_t from)
         ip->npages = from;
 }
 
+/* its contents changed: mtime and ctime; its own (a link, a rename): the ctime */
 static void touch(struct inode *ip)
 {
-    extern uint64_t boot_epoch;
-    ip->mtime = boot_epoch + ticks / HZ;
+    fs_stamp(ip, FS_MTIME | FS_CTIME);
+}
+
+static void touch_c(struct inode *ip)
+{
+    fs_stamp(ip, FS_CTIME);
 }
 
 static long write_range_unl(struct inode *ip, uint64_t off, const void *buf, uint64_t n,
@@ -2903,7 +2937,7 @@ static void drop_link(struct inode *ip)
 {
     if (ip->nlink)
         ip->nlink--;
-    touch(ip);
+    touch_c(ip);
     if (ip->nlink == 0 && ip->opens == 0)
         inode_delete(ip);
     else
@@ -2960,7 +2994,7 @@ static int ext2_create(struct inode *dir, const char *name, size_t len, uint32_t
     if (!ip)
         return -EIO;
     ip->rdev = rdev;
-    touch(ip);
+    fs_stamp(ip, FS_ATIME | FS_MTIME | FS_CTIME);   /* (made now: all three) */
     int err = 0;
     if (isdir) {
         /* "." and ".." in the first block */
@@ -3060,7 +3094,7 @@ static int ext2_link(struct inode *dir, const char *name, size_t len, struct ino
     if (r < 0)
         return r;
     ip->nlink++;
-    touch(ip);
+    touch_c(ip);
     inode_flush(ip);
     return 0;
 }
@@ -3106,16 +3140,29 @@ static int ext2_rename(struct inode *odir, const char *oname, size_t olen, struc
     }
     struct inode *again;
     dir_lookup(ndir, nname, nlen, &again);  /* the new name */
-    touch(ip);
+    touch_c(ip);
     inode_flush(ip);
     return 0;
+}
+
+/* a read: relatime's atime, written back when it moved */
+static void ext2_accessed(struct inode *ip)
+{
+    struct ext2_fs *fs = ip->sb;
+    if (fs->readonly)
+        return;
+    uint64_t a = ip->atime;
+    uint32_t an = ip->atime_ns;
+    fs_atime(ip);
+    if (ip->atime != a || ip->atime_ns != an)
+        inode_flush(ip);
 }
 
 static void ext2_changed(struct inode *ip)
 {
     struct ext2_fs *fs = ip->sb;
     if (!fs->readonly)
-        inode_flush(ip);
+        inode_flush(ip);                /* (the ctime: stamped by fs_changed) */
 }
 
 static int ext2_getpage(struct inode *ip, uint64_t index, uint64_t *pa)
@@ -3163,6 +3210,7 @@ static struct fs_ops ext2_ops = {
     .setxattr = ext2_setxattr,
     .listxattr = ext2_listxattr,
     .changed = ext2_changed,
+    .accessed = ext2_accessed,
     .released = ext2_released,
     .getpage = ext2_getpage,
     .writeback = ext2_writeback,

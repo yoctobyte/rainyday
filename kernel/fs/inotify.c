@@ -141,6 +141,13 @@ static uint32_t isdir(struct inode *ip)
 void fsn_child(struct inode *dir, uint32_t mask, const char *name, size_t len, struct inode *child,
                uint32_t cookie)
 {
+    /* the times (RAM inodes: a disk's or FUSE's filesystem keeps its own):
+       an entry made, gone or moved changes the directory; a moved one's
+       own ctime too, as Linux */
+    if (dir && !dir->ops && (mask & (FSN_CREATE | FSN_DELETE | FSN_MOVED_FROM | FSN_MOVED_TO)))
+        fs_stamp(dir, FS_MTIME | FS_CTIME);
+    if (child && !child->ops && (mask & FSN_MOVED_TO))
+        fs_stamp(child, FS_CTIME);
     if (nwatches)
         report(dir, mask | isdir(child), cookie, name, len);
 }
@@ -148,6 +155,16 @@ void fsn_child(struct inode *dir, uint32_t mask, const char *name, size_t len, s
 /* something happened to ip itself: to it, and to its directory by name */
 void fsn_inode(struct inode *ip, uint32_t mask)
 {
+    if (ip && !ip->ops) {               /* the times (RAM inodes; see fsn_child) */
+        if (mask & FSN_MODIFY)
+            fs_stamp(ip, FS_MTIME | FS_CTIME);
+        else if (mask & FSN_ATTRIB)
+            fs_stamp(ip, FS_CTIME);
+        else if (mask & FSN_ACCESS)
+            fs_atime(ip);
+    } else if (ip && (mask & FSN_ACCESS) && ip->ops->accessed) {
+        ip->ops->accessed(ip);
+    }
     if (!nwatches || !ip)
         return;
     mask |= isdir(ip);
@@ -174,6 +191,8 @@ void fsn_inode(struct inode *ip, uint32_t mask)
    or DELETE_SELF, after which its watches end */
 void fsn_self(struct inode *ip, uint32_t mask)
 {
+    if (ip && !ip->ops && (mask & FSN_ATTRIB))
+        fs_stamp(ip, FS_CTIME);         /* (its link count changed) */
     if (!nwatches || !ip)
         return;
     report(ip, mask, 0, 0, 0);
