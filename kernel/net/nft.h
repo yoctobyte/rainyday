@@ -1,0 +1,40 @@
+/* Rainyday: nftables, the IPv4 packet filter (the unit CONFIG_NFTABLES,
+   net/nft.c; ticket 0076). Off: netlink.c's NETLINK_NETFILTER answers an
+   empty ruleset and refuses every change, and nothing is filtered. */
+#ifndef RAINYDAY_NFT_H
+#define RAINYDAY_NFT_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include "config.h"
+
+struct socket;
+
+/* the hooks, as Linux's NF_INET_* */
+#define NFT_PREROUTING  0
+#define NFT_INPUT       1
+#define NFT_FORWARD     2
+#define NFT_OUTPUT      3
+#define NFT_POSTROUTING 4
+
+#ifdef CONFIG_NFTABLES
+/* an IPv4 packet at a hook: 1 to let it go on, 0 dropped. iif, oif:
+   interface indexes (lo: 1), 0 for none */
+int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif);
+long nft_send(struct socket *s, const char *buf, uint64_t n);  /* the netlink side */
+static inline int nft_on(void) { return 1; }
+#else
+static inline int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+{
+    (void)hook; (void)ip; (void)len; (void)iif; (void)oif;
+    return 1;
+}
+static inline long nft_send(struct socket *s, const char *buf, uint64_t n)
+{
+    (void)s; (void)buf;
+    return (long)n;
+}
+static inline int nft_on(void) { return 0; }
+#endif
+
+#endif

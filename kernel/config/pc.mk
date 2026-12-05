@@ -20,5 +20,6 @@ CONFIG_FUSE     := y    # filesystems served by a process: /dev/fuse (fuse2fs, n
 CONFIG_SYSFS    := y    # /sys (off: a sysfs mount is empty; it costs a microcontroller ~80 KB)
 CONFIG_PTRACE   := y    # ptrace(2): debuggers, strace
 CONFIG_KEYS     := y    # keyrings: add_key, request_key, keyctl (systemd's session keyrings, cryptsetup; keys.c)
+CONFIG_NFTABLES := y    # nftables: an IPv4 packet filter (nft, firewalls; net/nft.c)
 CONFIG_INVARIANTS := y  # invariants=N: the core's invariants checked as it runs (mm/invariants.c; needs MMU)
 CONFIG_NPROC    := 4096     # the process table: 19.5 MB; scans stop at the most used at once, the run queue keeps scheduling off the table (0043)

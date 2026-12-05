@@ -1,0 +1,1927 @@
+/* Rainyday: nftables, an IPv4 packet filter (the unit CONFIG_NFTABLES;
+   ticket 0076). nft(8) speaks it over NETLINK_NETFILTER: tables (families
+   ip and inet), chains (base chains of type filter on the five IPv4 hooks,
+   with a priority and a policy; regular ones to jump to), and rules made
+   of expressions.
+
+   The rule throughout: what is taken is enforced. A batch is applied
+   whole or not at all, on a copy of the ruleset swapped in at its end;
+   anything the filter does not do -- an expression, an attribute, a
+   chain type, a set (not yet) -- refuses the whole batch (EOPNOTSUPP).
+
+   Expressions: immediate (verdicts: accept, drop, continue, jump, goto,
+   return; data), cmp, range, payload (network and transport header),
+   meta (len, protocol, nfproto, l4proto, iif, oif, iifname, oifname,
+   iiftype, oiftype, mark), bitwise (mask and xor), byteorder, counter.
+   Registers as Linux's: four 128-bit ones (NFT_REG_1..4) over sixteen of
+   32 bits (NFT_REG32_00..15).
+
+   Hooks (net.c): prerouting and input on every IPv4 packet received
+   (lo's too), output and postrouting on every one sent, once its
+   interface is known. Nothing is forwarded here, so a forward chain sees
+   nothing. Base chains of a hook run by priority; a drop in any ends it.
+
+   A rule is kept twice: compiled (its expressions, evaluated) and as nft
+   sent it (dumped back, the counters' values put in). The first network
+   namespace's alone: in another, netlink.c's empty, refusing one answers.
+
+   Everything runs under the big lock: a batch, a dump, a packet. */
+#include <stdint.h>
+#include "net.h"
+#include "nft.h"
+#include "socket.h"
+#include "../proc.h"
+#include "../cred.h"
+#include "../errno.h"
+#include "../kmalloc.h"
+#include "../kprintf.h"
+#include "../lib/string.h"
+
+/* ---- the ABI's numbers (Linux's, facts of its ABI) ---- */
+
+#define NLMSG_NOOP  1
+#define NLMSG_ERROR 2
+#define NLMSG_DONE  3
+#define NLM_F_REQUEST 0x01
+#define NLM_F_MULTI   0x02
+#define NLM_F_ACK     0x04
+#define NLM_F_ECHO    0x08
+#define NLM_F_DUMP    0x300
+#define NLM_F_REPLACE 0x100
+#define NLM_F_EXCL    0x200
+#define NLM_F_CREATE  0x400
+#define NLM_F_APPEND  0x800
+#define NLA_F_NESTED  0x8000
+
+#define SUBSYS 10                       /* NFNL_SUBSYS_NFTABLES */
+#define BATCH_BEGIN 16
+#define BATCH_END   17
+#define BATCH_GENID 1                   /* NFNL_BATCH_GENID */
+
+enum {
+    M_NEWTABLE, M_GETTABLE, M_DELTABLE, M_NEWCHAIN, M_GETCHAIN, M_DELCHAIN,
+    M_NEWRULE, M_GETRULE, M_DELRULE, M_NEWSET, M_GETSET, M_DELSET,
+    M_NEWSETELEM, M_GETSETELEM, M_DELSETELEM, M_NEWGEN, M_GETGEN, M_TRACE,
+    M_NEWOBJ, M_GETOBJ, M_DELOBJ, M_GETOBJ_RESET, M_NEWFLOWTABLE,
+    M_GETFLOWTABLE, M_DELFLOWTABLE, M_GETRULE_RESET, M_DESTROYTABLE,
+    M_DESTROYCHAIN, M_DESTROYRULE, M_DESTROYSET, M_DESTROYSETELEM,
+    M_DESTROYOBJ, M_DESTROYFLOWTABLE,
+};
+
+#define FAM_INET 1                      /* NFPROTO_INET */
+#define FAM_IPV4 2                      /* NFPROTO_IPV4 */
+
+/* table */
+#define TA_NAME 1
+#define TA_FLAGS 2
+#define TA_USE 3
+#define TA_HANDLE 4
+#define TA_PAD 5
+#define TA_USERDATA 6
+#define TA_OWNER 7
+#define TA_MAX 7
+#define TABLE_DORMANT 1
+/* chain */
+#define CA_TABLE 1
+#define CA_HANDLE 2
+#define CA_NAME 3
+#define CA_HOOK 4
+#define CA_POLICY 5
+#define CA_USE 6
+#define CA_TYPE 7
+#define CA_COUNTERS 8
+#define CA_PAD 9
+#define CA_FLAGS 10
+#define CA_ID 11
+#define CA_USERDATA 12
+#define CA_MAX 12
+#define HA_HOOKNUM 1
+#define HA_PRIORITY 2
+#define HA_DEV 3
+#define HA_MAX 4
+#define CHAIN_BASE 1
+/* rule */
+#define RA_TABLE 1
+#define RA_CHAIN 2
+#define RA_HANDLE 3
+#define RA_EXPRESSIONS 4
+#define RA_COMPAT 5
+#define RA_POSITION 6
+#define RA_USERDATA 7
+#define RA_PAD 8
+#define RA_ID 9
+#define RA_POSITION_ID 10
+#define RA_CHAIN_ID 11
+#define RA_MAX 11
+/* generation */
+#define GA_ID 1
+#define GA_PROC_PID 2
+#define GA_PROC_NAME 3
+/* expressions */
+#define LIST_ELEM 1
+#define EA_NAME 1
+#define EA_DATA 2
+#define DATA_VALUE 1
+#define DATA_VERDICT 2
+#define VA_CODE 1
+#define VA_CHAIN 2
+#define VA_CHAIN_ID 3
+
+/* verdicts */
+#define V_DROP 0
+#define V_ACCEPT 1
+#define V_CONTINUE (-1)
+#define V_BREAK (-2)
+#define V_JUMP (-3)
+#define V_GOTO (-4)
+#define V_RETURN (-5)
+
+/* meta keys */
+#define MK_LEN 0
+#define MK_PROTOCOL 1
+#define MK_MARK 3
+#define MK_IIF 4
+#define MK_OIF 5
+#define MK_IIFNAME 6
+#define MK_OIFNAME 7
+#define MK_IIFTYPE 8
+#define MK_OIFTYPE 9
+#define MK_NFPROTO 15
+#define MK_L4PROTO 16
+
+/* ---- limits ---- */
+
+#define NAME_MAX_ 256                   /* NFT_NAME_MAXLEN, with its NUL */
+#define UDATA_MAX 256                   /* NFT_USERDATA_MAXLEN */
+#define TABLES_MAX 64
+#define CHAINS_MAX 1024                 /* in a table */
+#define RULES_MAX 16384                 /* in all */
+#define EXPRS_MAX 64                    /* in a rule */
+#define RAW_MAX 2048                    /* a rule's expressions, as sent */
+#define STACK_MAX 16                    /* jumps deep, as Linux's NFT_JUMP_STACK_SIZE */
+
+/* ---- the ruleset ---- */
+
+struct expr {
+    uint8_t kind;
+    uint8_t op;                         /* cmp's, range's, byteorder's */
+    uint8_t sreg, dreg;                 /* 32-bit word indexes into the registers */
+    uint8_t len, size;
+    uint32_t a, b;                      /* payload: base, offset; meta: key; immediate: verdict */
+    uint64_t jump;                      /* a verdict's chain, by handle */
+    struct chain *to;                   /* ... resolved */
+    uint64_t packets, bytes;            /* counter */
+    uint8_t d1[16], d2[16];             /* cmp, range, immediate data; bitwise mask, xor */
+};
+
+enum { E_IMM = 1, E_CMP, E_RANGE, E_PAYLOAD, E_META, E_BITWISE, E_BYTEORDER, E_COUNTER };
+
+struct rule {
+    struct rule *next;
+    uint64_t handle;
+    uint32_t id;                        /* NFTA_RULE_ID, in its batch */
+    uint16_t nexpr, rawlen, udlen;
+    uint8_t *raw, *udata;
+    struct expr e[];
+};
+
+struct chain {
+    struct chain *next;
+    struct table *table;
+    uint64_t handle;
+    uint32_t id;                        /* NFTA_CHAIN_ID, in its batch */
+    int base;
+    uint32_t hook, policy;
+    int32_t prio;
+    uint16_t udlen;
+    uint8_t *udata;
+    struct rule *rules;
+    int vmark, vdepth;                  /* (the loop and depth check's) */
+    char name[NAME_MAX_];
+};
+
+struct table {
+    struct table *next;
+    int family;
+    uint32_t flags;
+    uint64_t handle;
+    uint16_t udlen;
+    uint8_t *udata;
+    struct chain *chains;
+    char name[NAME_MAX_];
+};
+
+static struct table *tables;            /* the live ruleset */
+static uint32_t genid = 1;
+static uint64_t next_handle = 1;
+
+/* each hook's base chains, by priority (rebuilt at each commit) */
+#define HOOKS 5
+#define HOOK_CHAINS 64
+static struct chain *hooked[HOOKS][HOOK_CHAINS];
+static int nhooked[HOOKS];
+
+/* ---- attributes ---- */
+
+struct nla {
+    uint16_t len, type;
+};
+
+#define NLA_ALIGN(n) (((n) + 3u) & ~3u)
+
+static const void *nla_data(const struct nla *a) { return a + 1; }
+static uint32_t nla_len(const struct nla *a) { return a->len - (uint32_t)sizeof *a; }
+
+/* the attributes of a region by type, 1..max; one beyond max: EOPNOTSUPP
+   (not understood, so not taken) */
+static int parse(const void *p, uint32_t n, const struct nla **tb, int max)
+{
+    for (int i = 0; i <= max; i++)
+        tb[i] = 0;
+    const uint8_t *c = p;
+    while (n >= sizeof(struct nla)) {
+        const struct nla *a = (const struct nla *)c;
+        if (a->len < sizeof *a || a->len > n)
+            return -EINVAL;
+        int t = a->type & 0x3fff;
+        if (t == 0 || t > max)
+            return -EOPNOTSUPP;
+        tb[t] = a;
+        uint32_t step = NLA_ALIGN(a->len);
+        if (step >= n)
+            break;
+        c += step;
+        n -= step;
+    }
+    return 0;
+}
+
+static int nested(const struct nla *a, const struct nla **tb, int max)
+{
+    return parse(nla_data(a), nla_len(a), tb, max);
+}
+
+static int be32(const struct nla *a, uint32_t *v)
+{
+    if (!a || nla_len(a) != 4)
+        return -EINVAL;
+    uint32_t x;
+    memcpy(&x, nla_data(a), 4);
+    *v = ntohl(x);
+    return 0;
+}
+
+static int be64(const struct nla *a, uint64_t *v)
+{
+    if (!a || nla_len(a) != 8)
+        return -EINVAL;
+    const uint8_t *b = nla_data(a);
+    uint64_t x = 0;
+    for (int i = 0; i < 8; i++)
+        x = x << 8 | b[i];
+    *v = x;
+    return 0;
+}
+
+/* a name: NUL-ended (or not) within its attribute, at most 255 bytes */
+static int str(const struct nla *a, char *out)
+{
+    if (!a)
+        return -EINVAL;
+    uint32_t n = nla_len(a);
+    const char *s = nla_data(a);
+    uint32_t k = 0;
+    while (k < n && s[k])
+        k++;
+    if (k == 0 || k >= NAME_MAX_)
+        return -EINVAL;
+    memcpy(out, s, k);
+    out[k] = 0;
+    return 0;
+}
+
+static int str_is(const struct nla *a, const char *want)
+{
+    char s[NAME_MAX_];
+    return str(a, s) == 0 && strcmp(s, want) == 0;
+}
+
+static int udata(const struct nla *a, uint8_t **out, uint16_t *len)
+{
+    *out = 0;
+    *len = 0;
+    if (!a)
+        return 0;
+    uint32_t n = nla_len(a);
+    if (n > UDATA_MAX)
+        return -EINVAL;
+    if (!n)
+        return 0;
+    if (!(*out = kmalloc(n)))
+        return -ENOMEM;
+    memcpy(*out, nla_data(a), n);
+    *len = (uint16_t)n;
+    return 0;
+}
+
+/* ---- the ruleset's objects ---- */
+
+static void rule_free(struct rule *r)
+{
+    kfree(r->raw);
+    kfree(r->udata);
+    kfree(r);
+}
+
+static void chain_free(struct chain *c)
+{
+    while (c->rules) {
+        struct rule *r = c->rules;
+        c->rules = r->next;
+        rule_free(r);
+    }
+    kfree(c->udata);
+    kfree(c);
+}
+
+static void table_free(struct table *t)
+{
+    while (t->chains) {
+        struct chain *c = t->chains;
+        t->chains = c->next;
+        chain_free(c);
+    }
+    kfree(t->udata);
+    kfree(t);
+}
+
+static void all_free(struct table *t)
+{
+    while (t) {
+        struct table *n = t->next;
+        table_free(t);
+        t = n;
+    }
+}
+
+static uint8_t *dup(const uint8_t *p, uint32_t n, int *ok)
+{
+    if (!p || !n)
+        return 0;
+    uint8_t *c = kmalloc(n);
+    if (!c)
+        *ok = 0;
+    else
+        memcpy(c, p, n);
+    return c;
+}
+
+static struct chain *chain_by_handle(struct table *t, uint64_t h)
+{
+    for (struct chain *c = t->chains; c; c = c->next)
+        if (c->handle == h)
+            return c;
+    return 0;
+}
+
+/* a jump's chain pointers, from its handles (after a copy) */
+static void resolve(struct table *all)
+{
+    for (struct table *t = all; t; t = t->next)
+        for (struct chain *c = t->chains; c; c = c->next)
+            for (struct rule *r = c->rules; r; r = r->next)
+                for (int i = 0; i < r->nexpr; i++)
+                    if (r->e[i].kind == E_IMM && (r->e[i].a == (uint32_t)V_JUMP || r->e[i].a == (uint32_t)V_GOTO))
+                        r->e[i].to = chain_by_handle(t, r->e[i].jump);
+}
+
+/* a deep copy of the ruleset (0 and *err: out of memory) */
+static struct table *copy_all(struct table *src, int *err)
+{
+    struct table *head = 0, **tp = &head;
+    int ok = 1;
+    for (struct table *t = src; t && ok; t = t->next) {
+        struct table *nt = kmalloc(sizeof *nt);
+        if (!nt) {
+            ok = 0;
+            break;
+        }
+        *nt = *t;
+        nt->next = 0;
+        nt->chains = 0;
+        nt->udata = dup(t->udata, t->udlen, &ok);
+        *tp = nt;
+        tp = &nt->next;
+        struct chain **cp = &nt->chains;
+        for (struct chain *c = t->chains; c && ok; c = c->next) {
+            struct chain *nc = kmalloc(sizeof *nc);
+            if (!nc) {
+                ok = 0;
+                break;
+            }
+            *nc = *c;
+            nc->next = 0;
+            nc->rules = 0;
+            nc->table = nt;
+            nc->id = 0;
+            nc->udata = dup(c->udata, c->udlen, &ok);
+            *cp = nc;
+            cp = &nc->next;
+            struct rule **rp = &nc->rules;
+            for (struct rule *r = c->rules; r && ok; r = r->next) {
+                size_t sz = sizeof *r + (size_t)r->nexpr * sizeof r->e[0];
+                struct rule *nr = kmalloc(sz);
+                if (!nr) {
+                    ok = 0;
+                    break;
+                }
+                memcpy(nr, r, sz);
+                nr->next = 0;
+                nr->id = 0;
+                nr->raw = dup(r->raw, r->rawlen, &ok);
+                nr->udata = dup(r->udata, r->udlen, &ok);
+                *rp = nr;
+                rp = &nr->next;
+            }
+        }
+    }
+    if (!ok) {
+        all_free(head);
+        *err = -ENOMEM;
+        return 0;
+    }
+    resolve(head);
+    return head;
+}
+
+/* the hooks' chains, by priority (base chains of tables not dormant) */
+static void rehook(void)
+{
+    for (int h = 0; h < HOOKS; h++)
+        nhooked[h] = 0;
+    for (struct table *t = tables; t; t = t->next) {
+        if (t->flags & TABLE_DORMANT)
+            continue;
+        for (struct chain *c = t->chains; c; c = c->next) {
+            if (!c->base || c->hook >= HOOKS || nhooked[c->hook] >= HOOK_CHAINS)
+                continue;
+            struct chain **v = hooked[c->hook];
+            int i = nhooked[c->hook]++;
+            while (i > 0 && v[i - 1]->prio > c->prio) {
+                v[i] = v[i - 1];
+                i--;
+            }
+            v[i] = c;
+        }
+    }
+}
+
+/* ---- evaluation ---- */
+
+struct pkt {
+    const uint8_t *ip;
+    size_t len;
+    int iif, oif;                       /* interface indexes; 0: none */
+};
+
+static int if_name(int index, char out[16])
+{
+    memset(out, 0, 16);
+    if (index == 1) {
+        memcpy(out, "lo", 2);
+        return 1;
+    }
+    struct netdev *d = index ? netdev_by_index(index) : 0;
+    if (!d)
+        return 0;
+    memcpy(out, d->name, 15);
+    return 1;
+}
+
+static int if_type(int index)
+{
+    if (index == 1)
+        return 772;                     /* ARPHRD_LOOPBACK */
+    struct netdev *d = netdev_by_index(index);
+    return d && d->l3 ? 65534 : 1;      /* ARPHRD_NONE (a TUN), ARPHRD_ETHER */
+}
+
+/* one expression: V_CONTINUE, or what it decides (V_BREAK: the rule fails) */
+static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdict, struct chain **to)
+{
+    uint8_t *R = (uint8_t *)regs;
+    switch (e->kind) {
+    case E_IMM:
+        if (e->dreg == 0) {
+            *verdict = (int)e->a;
+            *to = e->to;
+            return (int)e->a;
+        }
+        memcpy(R + e->dreg * 4, e->d1, e->len);
+        return V_CONTINUE;
+    case E_CMP: {
+        int c = memcmp(R + e->sreg * 4, e->d1, e->len);
+        int ok = e->op == 0 ? c == 0 : e->op == 1 ? c != 0 : e->op == 2 ? c < 0 :
+                 e->op == 3 ? c <= 0 : e->op == 4 ? c > 0 : c >= 0;
+        return ok ? V_CONTINUE : V_BREAK;
+    }
+    case E_RANGE: {
+        const uint8_t *v = R + e->sreg * 4;
+        int in = memcmp(e->d1, v, e->len) <= 0 && memcmp(v, e->d2, e->len) <= 0;
+        return (e->op == 0 ? in : !in) ? V_CONTINUE : V_BREAK;
+    }
+    case E_PAYLOAD: {
+        size_t at = e->b;
+        if (e->a == 2) {                /* the transport header: after the IP header, not in a fragment */
+            size_t hl = (size_t)(p->ip[0] & 15) * 4;
+            if ((((size_t)p->ip[6] << 8 | p->ip[7]) & 0x1FFF) != 0)
+                return V_BREAK;
+            at += hl;
+        }
+        size_t total = (size_t)p->ip[2] << 8 | p->ip[3];
+        if (total > p->len)
+            total = p->len;
+        if (at + e->len > total)
+            return V_BREAK;
+        if (e->len % 4)
+            regs[e->dreg + e->len / 4] = 0;
+        memcpy(R + e->dreg * 4, p->ip + at, e->len);
+        return V_CONTINUE;
+    }
+    case E_META: {
+        uint32_t *d = regs + e->dreg;
+        *d = 0;
+        switch (e->a) {
+        case MK_LEN: *d = (uint32_t)p->len; break;
+        case MK_PROTOCOL: R[e->dreg * 4] = 0x08; R[e->dreg * 4 + 1] = 0x00; break;     /* ETH_P_IP, as it is on the wire */
+        case MK_NFPROTO: R[e->dreg * 4] = FAM_IPV4; break;
+        case MK_L4PROTO: R[e->dreg * 4] = p->ip[9]; break;
+        case MK_MARK: break;            /* (no marks here: 0) */
+        case MK_IIF: case MK_IIFTYPE:
+            if (!p->iif)
+                return V_BREAK;
+            *d = e->a == MK_IIF ? (uint32_t)p->iif : (uint32_t)if_type(p->iif);
+            break;
+        case MK_OIF: case MK_OIFTYPE:
+            if (!p->oif)
+                return V_BREAK;
+            *d = e->a == MK_OIF ? (uint32_t)p->oif : (uint32_t)if_type(p->oif);
+            break;
+        case MK_IIFNAME: case MK_OIFNAME: {
+            int idx = e->a == MK_IIFNAME ? p->iif : p->oif;
+            char n[16];
+            if (!idx || !if_name(idx, n))
+                return V_BREAK;
+            memcpy(d, n, 16);
+            break;
+        }
+        }
+        return V_CONTINUE;
+    }
+    case E_BITWISE: {
+        uint32_t *s = regs + e->sreg, *d = regs + e->dreg, m[4], x[4];
+        memcpy(m, e->d1, 16);
+        memcpy(x, e->d2, 16);
+        for (int i = 0; i < (e->len + 3) / 4; i++)
+            d[i] = (s[i] & m[i]) ^ x[i];
+        return V_CONTINUE;
+    }
+    case E_BYTEORDER: {
+        uint8_t t[16];
+        const uint8_t *s = R + e->sreg * 4;
+        for (int i = 0; i + e->size <= e->len; i += e->size)
+            for (int k = 0; k < e->size; k++)
+                t[i + k] = s[i + e->size - 1 - k];     /* (a little-endian machine: either way a swap) */
+        memcpy(R + e->dreg * 4, t, e->len);
+        return V_CONTINUE;
+    }
+    case E_COUNTER:
+        e->packets++;
+        e->bytes += p->len;
+        return V_CONTINUE;
+    }
+    return V_BREAK;
+}
+
+/* a base chain: V_ACCEPT or V_DROP */
+static int run_chain(struct chain *base, const struct pkt *p)
+{
+    struct { struct chain *c; struct rule *r; } stack[STACK_MAX];
+    int sp = 0;
+    struct chain *c = base;
+    struct rule *r = c->rules;
+    uint32_t regs[20];
+    for (;;) {
+        if (!r) {                       /* the chain's end: back, or the policy */
+            if (sp == 0)
+                return (int)base->policy;
+            sp--;
+            c = stack[sp].c;
+            r = stack[sp].r;
+            continue;
+        }
+        int verdict = V_CONTINUE;
+        struct chain *to = 0;
+        memset(regs, 0, sizeof regs);
+        for (int i = 0; i < r->nexpr; i++) {
+            int v = eval(&r->e[i], regs, p, &verdict, &to);
+            if (v == V_BREAK) {
+                verdict = V_BREAK;
+                break;
+            }
+            if (v != V_CONTINUE)
+                break;
+        }
+        struct rule *next = r->next;
+        switch (verdict) {
+        case V_ACCEPT:
+        case V_DROP:
+            return verdict;
+        case V_JUMP:
+            if (sp >= STACK_MAX || !to)
+                return V_DROP;          /* (cannot be: loops and depth refused when taken) */
+            stack[sp].c = c;
+            stack[sp].r = next;
+            sp++;
+            /* fall through */
+        case V_GOTO:
+            if (!to)
+                return V_DROP;
+            c = to;
+            r = to->rules;
+            continue;
+        case V_RETURN:
+            if (sp == 0)
+                return (int)base->policy;
+            sp--;
+            c = stack[sp].c;
+            r = stack[sp].r;
+            continue;
+        default:                        /* continue, break: the next rule */
+            r = next;
+        }
+    }
+}
+
+int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
+{
+    if (hook < 0 || hook >= HOOKS || !nhooked[hook] || !net_in_first())
+        return 1;
+    if (len < 20)
+        return 1;
+    struct pkt p = { ip, len, iif, oif };
+    for (int i = 0; i < nhooked[hook]; i++)
+        if (run_chain(hooked[hook][i], &p) == V_DROP)
+            return 0;
+    return 1;
+}
+
+/* ---- the reply ---- */
+
+struct nlh {
+    uint32_t len;
+    uint16_t type, flags;
+    uint32_t seq, pid;
+};
+
+struct out {
+    struct socket *s;
+    uint32_t len;
+    uint8_t buf[4096];
+};
+
+/* a message being built: whole, then put in the reply */
+struct msg {
+    uint32_t len;
+    int over;
+    uint8_t b[3968];
+};
+
+static void flush(struct out *o)
+{
+    if (o->len)
+        udp_deliver(o->s, 0, 0, o->buf, o->len);
+    o->len = 0;
+}
+
+static void emit(struct out *o, struct msg *m)
+{
+    if (m->over)
+        return;
+    if (o->len + m->len > sizeof o->buf)
+        flush(o);
+    memcpy(o->buf + o->len, m->b, m->len);
+    o->len += NLA_ALIGN(m->len);
+}
+
+static void m_begin(struct msg *m, uint16_t type, uint16_t flags, uint32_t seq, uint32_t pid, int family)
+{
+    m->len = sizeof(struct nlh) + 4;
+    m->over = 0;
+    struct nlh *h = (struct nlh *)m->b;
+    h->type = type;
+    h->flags = flags;
+    h->seq = seq;
+    h->pid = pid;
+    uint8_t *g = m->b + sizeof *h;
+    g[0] = (uint8_t)family;
+    g[1] = 0;                           /* NFNETLINK_V0 */
+    g[2] = (uint8_t)(genid >> 8);       /* res_id: the generation, big-endian */
+    g[3] = (uint8_t)genid;
+}
+
+static void m_end(struct msg *m)
+{
+    ((struct nlh *)m->b)->len = m->len;
+}
+
+static void put(struct msg *m, uint16_t type, const void *d, uint32_t n)
+{
+    if (m->len + NLA_ALIGN(4 + n) > sizeof m->b) {
+        m->over = 1;
+        return;
+    }
+    struct nla *a = (struct nla *)(m->b + m->len);
+    a->len = (uint16_t)(4 + n);
+    a->type = type;
+    memcpy(a + 1, d, n);
+    memset((uint8_t *)(a + 1) + n, 0, NLA_ALIGN(4 + n) - 4 - n);
+    m->len += NLA_ALIGN(4 + n);
+}
+
+static void put32(struct msg *m, uint16_t type, uint32_t v)
+{
+    v = htonl(v);
+    put(m, type, &v, 4);
+}
+
+static void put64(struct msg *m, uint16_t type, uint64_t v)
+{
+    uint8_t b[8];
+    for (int i = 0; i < 8; i++)
+        b[i] = (uint8_t)(v >> (56 - 8 * i));
+    put(m, type, b, 8);
+}
+
+static void putstr(struct msg *m, uint16_t type, const char *s)
+{
+    put(m, type, s, (uint32_t)strlen(s) + 1);
+}
+
+static uint32_t nest(struct msg *m, uint16_t type)
+{
+    uint32_t at = m->len;
+    put(m, type | NLA_F_NESTED, 0, 0);
+    return at;
+}
+
+static void nest_end(struct msg *m, uint32_t at)
+{
+    if (!m->over)
+        ((struct nla *)(m->b + at))->len = (uint16_t)(m->len - at);
+}
+
+static void ack(struct out *o, const struct nlh *req, int err)
+{
+    static struct msg m;
+    m.len = sizeof(struct nlh);
+    m.over = 0;
+    struct nlh *h = (struct nlh *)m.b;
+    h->type = NLMSG_ERROR;
+    h->flags = 0x100;                   /* NLM_F_CAPPED: the request's header alone */
+    h->seq = req->seq;
+    h->pid = o->s->lip;
+    int32_t e = err;
+    memcpy(m.b + m.len, &e, 4);
+    memcpy(m.b + m.len + 4, req, sizeof *req);
+    m.len += 4 + sizeof *req;
+    m_end(&m);
+    emit(o, &m);
+}
+
+static void done(struct out *o, const struct nlh *req)
+{
+    static struct msg m;
+    m.len = sizeof(struct nlh);
+    m.over = 0;
+    struct nlh *h = (struct nlh *)m.b;
+    h->type = NLMSG_DONE;
+    h->flags = NLM_F_MULTI;
+    h->seq = req->seq;
+    h->pid = o->s->lip;
+    memset(m.b + m.len, 0, 4);
+    m.len += 4;
+    m_end(&m);
+    emit(o, &m);
+}
+
+/* ---- the objects, told ---- */
+
+static void table_msg(struct msg *m, struct table *t, uint16_t flags, uint32_t seq, uint32_t pid)
+{
+    m_begin(m, SUBSYS << 8 | M_NEWTABLE, flags, seq, pid, t->family);
+    putstr(m, TA_NAME, t->name);
+    put32(m, TA_FLAGS, t->flags);
+    uint32_t use = 0;
+    for (struct chain *c = t->chains; c; c = c->next)
+        use++;
+    put32(m, TA_USE, use);
+    put64(m, TA_HANDLE, t->handle);
+    if (t->udlen)
+        put(m, TA_USERDATA, t->udata, t->udlen);
+    m_end(m);
+}
+
+static uint32_t chain_use(struct chain *c)
+{
+    uint32_t n = 0;
+    for (struct chain *x = c->table->chains; x; x = x->next)
+        for (struct rule *r = x->rules; r; r = r->next)
+            for (int i = 0; i < r->nexpr; i++)
+                n += r->e[i].kind == E_IMM && r->e[i].to == c;
+    return n;
+}
+
+static void chain_msg(struct msg *m, struct chain *c, uint16_t flags, uint32_t seq, uint32_t pid)
+{
+    m_begin(m, SUBSYS << 8 | M_NEWCHAIN, flags, seq, pid, c->table->family);
+    putstr(m, CA_TABLE, c->table->name);
+    putstr(m, CA_NAME, c->name);
+    put64(m, CA_HANDLE, c->handle);
+    if (c->base) {
+        uint32_t n = nest(m, CA_HOOK);
+        put32(m, HA_HOOKNUM, c->hook);
+        put32(m, HA_PRIORITY, (uint32_t)c->prio);
+        nest_end(m, n);
+        put32(m, CA_POLICY, c->policy);
+        putstr(m, CA_TYPE, "filter");
+    }
+    put32(m, CA_USE, chain_use(c));
+    put32(m, CA_FLAGS, c->base ? CHAIN_BASE : 0);
+    if (c->udlen)
+        put(m, CA_USERDATA, c->udata, c->udlen);
+    m_end(m);
+}
+
+/* a rule's expressions as sent, the counters' values now */
+static void rule_msg(struct msg *m, struct chain *c, struct rule *r, uint16_t flags, uint32_t seq, uint32_t pid)
+{
+    m_begin(m, SUBSYS << 8 | M_NEWRULE, flags, seq, pid, c->table->family);
+    putstr(m, RA_TABLE, c->table->name);
+    putstr(m, RA_CHAIN, c->name);
+    put64(m, RA_HANDLE, r->handle);
+    uint32_t list = nest(m, RA_EXPRESSIONS);
+    const uint8_t *p = r->raw;
+    uint32_t n = r->rawlen;
+    int i = 0;
+    while (n >= 4 && i < r->nexpr) {
+        const struct nla *el = (const struct nla *)p;
+        uint32_t step = NLA_ALIGN(el->len);
+        if (r->e[i].kind == E_COUNTER) {
+            uint32_t a = nest(m, LIST_ELEM);
+            putstr(m, EA_NAME, "counter");
+            uint32_t d = nest(m, EA_DATA);
+            put64(m, 1, r->e[i].bytes);
+            put64(m, 2, r->e[i].packets);
+            nest_end(m, d);
+            nest_end(m, a);
+        } else if (m->len + step <= sizeof m->b) {
+            memcpy(m->b + m->len, p, el->len);
+            memset(m->b + m->len + el->len, 0, step - el->len);
+            m->len += step;
+        } else {
+            m->over = 1;
+        }
+        i++;
+        if (step >= n)
+            break;
+        p += step;
+        n -= step;
+    }
+    nest_end(m, list);
+    if (r->udlen)
+        put(m, RA_USERDATA, r->udata, r->udlen);
+    m_end(m);
+}
+
+/* ---- a batch's work, on the copy ---- */
+
+struct batch {
+    struct table *t;                    /* the copy */
+    int family;                         /* the message's */
+    uint16_t flags;
+    uint64_t last;                      /* the handle of what the message made */
+};
+
+static struct table *table_find(struct table *all, int family, const char *name)
+{
+    for (struct table *t = all; t; t = t->next)
+        if (t->family == family && strcmp(t->name, name) == 0)
+            return t;
+    return 0;
+}
+
+static struct chain *chain_find(struct table *t, const char *name)
+{
+    for (struct chain *c = t->chains; c; c = c->next)
+        if (strcmp(c->name, name) == 0)
+            return c;
+    return 0;
+}
+
+static struct chain *chain_by_id(struct table *t, uint32_t id)
+{
+    for (struct chain *c = t->chains; c; c = c->next)
+        if (c->id == id && id)
+            return c;
+    return 0;
+}
+
+/* the table a message names (NFTA_*_TABLE or the table's own NAME) */
+static int find_table(struct batch *b, const struct nla *name, struct table **out)
+{
+    char n[NAME_MAX_];
+    if (str(name, n) < 0)
+        return -EINVAL;
+    *out = table_find(b->t, b->family, n);
+    return *out ? 0 : -ENOENT;
+}
+
+static int new_table(struct batch *b, const struct nla **tb)
+{
+    if (b->family != FAM_IPV4 && b->family != FAM_INET)
+        return -EOPNOTSUPP;             /* (ip6, arp, bridge, netdev: not here) */
+    char name[NAME_MAX_];
+    if (str(tb[TA_NAME], name) < 0)
+        return -EINVAL;
+    uint32_t flags = 0;
+    if (tb[TA_FLAGS] && be32(tb[TA_FLAGS], &flags) < 0)
+        return -EINVAL;
+    if (flags & ~TABLE_DORMANT)
+        return -EOPNOTSUPP;             /* (owner, persist: not yet) */
+    struct table *t = table_find(b->t, b->family, name);
+    if (t) {
+        if (b->flags & NLM_F_EXCL)
+            return -EEXIST;
+        if (tb[TA_FLAGS])
+            t->flags = flags;
+        return 0;
+    }
+    int n = 0;
+    for (struct table *x = b->t; x; x = x->next)
+        n++;
+    if (n >= TABLES_MAX)
+        return -ENOSPC;
+    if (!(t = kmalloc(sizeof *t)))
+        return -ENOMEM;
+    memset(t, 0, sizeof *t);
+    int err = udata(tb[TA_USERDATA], &t->udata, &t->udlen);
+    if (err < 0) {
+        kfree(t);
+        return err;
+    }
+    t->family = b->family;
+    t->flags = flags;
+    t->handle = next_handle++;
+    memcpy(t->name, name, sizeof name);
+    struct table **tp = &b->t;
+    while (*tp)
+        tp = &(*tp)->next;
+    *tp = t;
+    return 0;
+}
+
+static void unlink_table(struct batch *b, struct table *t)
+{
+    for (struct table **tp = &b->t; *tp; tp = &(*tp)->next)
+        if (*tp == t) {
+            *tp = t->next;
+            table_free(t);
+            return;
+        }
+}
+
+static int del_table(struct batch *b, const struct nla **tb, int destroy)
+{
+    if (!tb[TA_NAME] && !tb[TA_HANDLE]) {      /* (nft flush ruleset): every table of the family */
+        for (struct table *t = b->t, *n; t; t = n) {
+            n = t->next;
+            if (!b->family || t->family == b->family)
+                unlink_table(b, t);
+        }
+        return 0;
+    }
+    struct table *t = 0;
+    if (tb[TA_HANDLE]) {
+        uint64_t h;
+        if (be64(tb[TA_HANDLE], &h) < 0)
+            return -EINVAL;
+        for (struct table *x = b->t; x; x = x->next)
+            if (x->handle == h && x->family == b->family)
+                t = x;
+    } else {
+        char name[NAME_MAX_];
+        if (str(tb[TA_NAME], name) < 0)
+            return -EINVAL;
+        t = table_find(b->t, b->family, name);
+    }
+    if (!t)
+        return destroy ? 0 : -ENOENT;
+    unlink_table(b, t);
+    return 0;
+}
+
+static int base_chains_in(struct table *all)
+{
+    int n = 0;
+    for (struct table *t = all; t; t = t->next)
+        for (struct chain *c = t->chains; c; c = c->next)
+            n += c->base;
+    return n;
+}
+
+static int new_chain(struct batch *b, const struct nla **tb)
+{
+    struct table *t;
+    int err = find_table(b, tb[CA_TABLE], &t);
+    if (err < 0)
+        return err;
+    if (tb[CA_COUNTERS])
+        return -EOPNOTSUPP;
+    uint32_t flags = 0;
+    if (tb[CA_FLAGS] && be32(tb[CA_FLAGS], &flags) < 0)
+        return -EINVAL;
+    if (flags & ~CHAIN_BASE)
+        return -EOPNOTSUPP;             /* (hardware offload, a binding chain) */
+    char name[NAME_MAX_];
+    struct chain *c = 0;
+    if (tb[CA_NAME]) {
+        if (str(tb[CA_NAME], name) < 0)
+            return -EINVAL;
+        c = chain_find(t, name);
+    } else if (tb[CA_HANDLE]) {         /* (a rename or an update by handle) */
+        uint64_t h;
+        if (be64(tb[CA_HANDLE], &h) < 0)
+            return -EINVAL;
+        if (!(c = chain_by_handle(t, h)))
+            return -ENOENT;
+        memcpy(name, c->name, sizeof name);
+    } else {
+        return -EINVAL;
+    }
+    uint32_t hooknum = 0, policy = V_ACCEPT;
+    int32_t prio = 0;
+    int base = tb[CA_HOOK] != 0;
+    if (base) {
+        const struct nla *hb[HA_MAX + 1];
+        if ((err = nested(tb[CA_HOOK], hb, HA_MAX)) < 0)
+            return err;
+        if (hb[HA_DEV] || hb[4])
+            return -EOPNOTSUPP;         /* (a device: netdev's) */
+        uint32_t pr;
+        if (be32(hb[HA_HOOKNUM], &hooknum) < 0 || be32(hb[HA_PRIORITY], &pr) < 0)
+            return -EINVAL;
+        if (hooknum >= HOOKS)
+            return -EOPNOTSUPP;
+        prio = (int32_t)pr;
+        if (tb[CA_TYPE] && !str_is(tb[CA_TYPE], "filter"))
+            return -EOPNOTSUPP;         /* (nat, route: not here) */
+    } else if (tb[CA_TYPE]) {
+        return -EINVAL;
+    }
+    if (tb[CA_POLICY]) {
+        if (be32(tb[CA_POLICY], &policy) < 0)
+            return -EINVAL;
+        if (policy != V_ACCEPT && policy != V_DROP)
+            return -EINVAL;
+        if (!base && !(c && c->base))
+            return -EOPNOTSUPP;
+    }
+    uint32_t id = 0;
+    if (tb[CA_ID] && be32(tb[CA_ID], &id) < 0)
+        return -EINVAL;
+    if (c) {                            /* there: its policy may change, nothing else */
+        if (b->flags & NLM_F_EXCL)
+            return -EEXIST;
+        if (base && (!c->base || c->hook != hooknum || c->prio != prio))
+            return -EOPNOTSUPP;
+        if (tb[CA_POLICY])
+            c->policy = policy;
+        if (id)
+            c->id = id;
+        return 0;
+    }
+    int n = 0;
+    for (struct chain *x = t->chains; x; x = x->next)
+        n++;
+    if (n >= CHAINS_MAX || (base && base_chains_in(b->t) >= HOOK_CHAINS))
+        return -ENOSPC;
+    if (!(c = kmalloc(sizeof *c)))
+        return -ENOMEM;
+    memset(c, 0, sizeof *c);
+    if ((err = udata(tb[CA_USERDATA], &c->udata, &c->udlen)) < 0) {
+        kfree(c);
+        return err;
+    }
+    c->table = t;
+    c->handle = next_handle++;
+    c->id = id;
+    c->base = base;
+    c->hook = hooknum;
+    c->prio = prio;
+    c->policy = policy;
+    memcpy(c->name, name, sizeof name);
+    struct chain **cp = &t->chains;
+    while (*cp)
+        cp = &(*cp)->next;
+    *cp = c;
+    return 0;
+}
+
+static int del_chain(struct batch *b, const struct nla **tb, int destroy)
+{
+    struct table *t;
+    int err = find_table(b, tb[CA_TABLE], &t);
+    if (err < 0)
+        return destroy && err == -ENOENT ? 0 : err;
+    struct chain *c = 0;
+    if (tb[CA_HANDLE]) {
+        uint64_t h;
+        if (be64(tb[CA_HANDLE], &h) < 0)
+            return -EINVAL;
+        c = chain_by_handle(t, h);
+    } else {
+        char name[NAME_MAX_];
+        if (str(tb[CA_NAME], name) < 0)
+            return -EINVAL;
+        c = chain_find(t, name);
+    }
+    if (!c)
+        return destroy ? 0 : -ENOENT;
+    if (chain_use(c))
+        return -EBUSY;                  /* a rule jumps to it */
+    for (struct chain **cp = &t->chains; *cp; cp = &(*cp)->next)
+        if (*cp == c) {
+            *cp = c->next;
+            break;
+        }
+    chain_free(c);
+    return 0;
+}
+
+/* ---- expressions ---- */
+
+/* a data register: its 32-bit word, room for len bytes; -1: no */
+static int data_reg(const struct nla *a, uint32_t len)
+{
+    uint32_t r;
+    if (be32(a, &r) < 0)
+        return -1;
+    int w;
+    if (r >= 1 && r <= 4)
+        w = (int)r * 4;                 /* NFT_REG_1..4: 16 bytes each */
+    else if (r >= 8 && r <= 23)
+        w = (int)r - 8 + 4;             /* NFT_REG32_00..15 */
+    else
+        return -1;
+    if (len == 0 || w * 4 + len > 80)
+        return -1;
+    return w;
+}
+
+/* NFTA_DATA_VALUE: at most 16 bytes */
+static int data_value(const struct nla *a, uint8_t out[16], uint32_t *len)
+{
+    const struct nla *tb[3];
+    if (!a || nested(a, tb, 2) < 0 || !tb[DATA_VALUE] || tb[DATA_VERDICT])
+        return -EINVAL;
+    uint32_t n = nla_len(tb[DATA_VALUE]);
+    if (n == 0 || n > 16)
+        return -EINVAL;
+    memset(out, 0, 16);
+    memcpy(out, nla_data(tb[DATA_VALUE]), n);
+    *len = n;
+    return 0;
+}
+
+static int expr_parse(struct batch *b, struct table *t, const char *name, const struct nla *data, struct expr *e)
+{
+    const struct nla *tb[9];
+    memset(e, 0, sizeof *e);
+    int err;
+    uint32_t v, len;
+    if (strcmp(name, "counter") == 0) {
+        e->kind = E_COUNTER;
+        if (data) {
+            if ((err = nested(data, tb, 3)) < 0)
+                return err;
+            if (tb[1] && be64(tb[1], &e->bytes) < 0)
+                return -EINVAL;
+            if (tb[2] && be64(tb[2], &e->packets) < 0)
+                return -EINVAL;
+        }
+        return 0;
+    }
+    if (!data)
+        return -EINVAL;
+    if (strcmp(name, "immediate") == 0) {
+        if ((err = nested(data, tb, 2)) < 0)
+            return err;
+        e->kind = E_IMM;
+        uint32_t r;
+        if (be32(tb[1], &r) < 0 || !tb[2])
+            return -EINVAL;
+        const struct nla *db[3];
+        if ((err = nested(tb[2], db, 2)) < 0)
+            return err;
+        if (r == 0) {                   /* the verdict */
+            const struct nla *vb[4];
+            if (!db[DATA_VERDICT] || (err = nested(db[DATA_VERDICT], vb, 3)) < 0)
+                return err < 0 ? err : -EINVAL;
+            if (be32(vb[VA_CODE], &v) < 0)
+                return -EINVAL;
+            int code = (int)v;
+            if (code == V_JUMP || code == V_GOTO) {
+                struct chain *to = 0;
+                char cn[NAME_MAX_];
+                if (vb[VA_CHAIN]) {
+                    if (str(vb[VA_CHAIN], cn) < 0)
+                        return -EINVAL;
+                    to = chain_find(t, cn);
+                } else if (vb[VA_CHAIN_ID]) {
+                    uint32_t id;
+                    if (be32(vb[VA_CHAIN_ID], &id) < 0)
+                        return -EINVAL;
+                    to = chain_by_id(t, id);
+                } else {
+                    return -EINVAL;
+                }
+                if (!to)
+                    return -ENOENT;
+                if (to->base)
+                    return -EOPNOTSUPP;     /* (as Linux: never into a base chain) */
+                e->jump = to->handle;
+                e->to = to;
+            } else if (vb[VA_CHAIN] || vb[VA_CHAIN_ID]) {
+                return -EINVAL;
+            } else if (code != V_ACCEPT && code != V_DROP && code != V_CONTINUE && code != V_RETURN) {
+                return -EOPNOTSUPP;         /* (queue, stolen, a drop's errno) */
+            }
+            e->a = (uint32_t)code;
+            e->dreg = 0;
+            return 0;
+        }
+        if ((err = data_value(tb[2], e->d1, &len)) < 0)
+            return err;
+        int w = data_reg(tb[1], len);
+        if (w < 0)
+            return -EINVAL;
+        e->dreg = (uint8_t)w;
+        e->len = (uint8_t)len;
+        return 0;
+    }
+    if (strcmp(name, "cmp") == 0) {
+        if ((err = nested(data, tb, 3)) < 0)
+            return err;
+        e->kind = E_CMP;
+        if (be32(tb[2], &v) < 0 || v > 5 || (err = data_value(tb[3], e->d1, &len)) < 0)
+            return -EINVAL;
+        int w = data_reg(tb[1], len);
+        if (w < 0)
+            return -EINVAL;
+        e->op = (uint8_t)v;
+        e->sreg = (uint8_t)w;
+        e->len = (uint8_t)len;
+        return 0;
+    }
+    if (strcmp(name, "range") == 0) {
+        if ((err = nested(data, tb, 4)) < 0)
+            return err;
+        e->kind = E_RANGE;
+        uint32_t l2;
+        if (be32(tb[2], &v) < 0 || v > 1 || data_value(tb[3], e->d1, &len) < 0 ||
+            data_value(tb[4], e->d2, &l2) < 0 || len != l2)
+            return -EINVAL;
+        int w = data_reg(tb[1], len);
+        if (w < 0)
+            return -EINVAL;
+        e->op = (uint8_t)v;
+        e->sreg = (uint8_t)w;
+        e->len = (uint8_t)len;
+        return 0;
+    }
+    if (strcmp(name, "payload") == 0) {
+        if ((err = nested(data, tb, 8)) < 0)
+            return err;
+        if (tb[5])
+            return -EOPNOTSUPP;         /* (a write: mangling) */
+        for (int i = 6; i <= 8; i++)
+            if (tb[i] && (be32(tb[i], &v) < 0 || v))
+                return -EOPNOTSUPP;
+        e->kind = E_PAYLOAD;
+        uint32_t off;
+        if (be32(tb[2], &e->a) < 0 || be32(tb[3], &off) < 0 || be32(tb[4], &len) < 0)
+            return -EINVAL;
+        if (e->a != 1 && e->a != 2)
+            return -EOPNOTSUPP;         /* (the link layer's, an inner header's) */
+        if (len == 0 || len > 16 || off > 255)
+            return -EINVAL;
+        int w = data_reg(tb[1], len);
+        if (w < 0)
+            return -EINVAL;
+        e->b = off;
+        e->dreg = (uint8_t)w;
+        e->len = (uint8_t)len;
+        return 0;
+    }
+    if (strcmp(name, "meta") == 0) {
+        if ((err = nested(data, tb, 3)) < 0)
+            return err;
+        if (tb[3])
+            return -EOPNOTSUPP;         /* (setting one: a mark, a priority) */
+        e->kind = E_META;
+        if (be32(tb[2], &e->a) < 0)
+            return -EINVAL;
+        switch (e->a) {
+        case MK_LEN: case MK_MARK: case MK_IIF: case MK_OIF: len = 4; break;
+        case MK_PROTOCOL: case MK_IIFTYPE: case MK_OIFTYPE: len = 2; break;
+        case MK_NFPROTO: case MK_L4PROTO: len = 1; break;
+        case MK_IIFNAME: case MK_OIFNAME: len = 16; break;
+        default: return -EOPNOTSUPP;    /* (skuid, cgroup, time...: not yet) */
+        }
+        int w = data_reg(tb[1], len);
+        if (w < 0)
+            return -EINVAL;
+        e->dreg = (uint8_t)w;
+        e->len = (uint8_t)len;
+        return 0;
+    }
+    if (strcmp(name, "bitwise") == 0) {
+        if ((err = nested(data, tb, 7)) < 0)
+            return err;
+        if ((tb[6] && (be32(tb[6], &v) < 0 || v)) || tb[7])
+            return -EOPNOTSUPP;         /* (shifts, and/or/xor of registers) */
+        e->kind = E_BITWISE;
+        uint32_t lm, lx;
+        if (be32(tb[3], &len) < 0 || len == 0 || len > 16 ||
+            data_value(tb[4], e->d1, &lm) < 0 || data_value(tb[5], e->d2, &lx) < 0 || lm != len || lx != len)
+            return -EINVAL;
+        int ws = data_reg(tb[1], len), wd = data_reg(tb[2], len);
+        if (ws < 0 || wd < 0)
+            return -EINVAL;
+        e->sreg = (uint8_t)ws;
+        e->dreg = (uint8_t)wd;
+        e->len = (uint8_t)len;
+        return 0;
+    }
+    if (strcmp(name, "byteorder") == 0) {
+        if ((err = nested(data, tb, 5)) < 0)
+            return err;
+        e->kind = E_BYTEORDER;
+        uint32_t size;
+        if (be32(tb[3], &v) < 0 || v > 1 || be32(tb[4], &len) < 0 || be32(tb[5], &size) < 0)
+            return -EINVAL;
+        if ((size != 2 && size != 4 && size != 8) || len == 0 || len > 16 || len % size)
+            return -EINVAL;
+        int ws = data_reg(tb[1], len), wd = data_reg(tb[2], len);
+        if (ws < 0 || wd < 0)
+            return -EINVAL;
+        e->op = (uint8_t)v;
+        e->sreg = (uint8_t)ws;
+        e->dreg = (uint8_t)wd;
+        e->len = (uint8_t)len;
+        e->size = (uint8_t)size;
+        return 0;
+    }
+    (void)b;
+    return -EOPNOTSUPP;                 /* (lookup, ct, reject, log, nat, ...: not yet) */
+}
+
+/* how deep jumps go from c: > STACK_MAX for a loop or too deep */
+static int depth_of(struct chain *c, int path)
+{
+    if (c->vmark == 1 || path > STACK_MAX)
+        return STACK_MAX + 1;           /* on the path already: a loop */
+    if (c->vmark == 2)
+        return c->vdepth;
+    c->vmark = 1;
+    int d = 0;
+    for (struct rule *r = c->rules; r && d <= STACK_MAX; r = r->next)
+        for (int i = 0; i < r->nexpr; i++)
+            if (r->e[i].kind == E_IMM && r->e[i].to) {
+                int k = 1 + depth_of(r->e[i].to, path + 1);
+                if (k > d)
+                    d = k;
+            }
+    c->vmark = 2;
+    c->vdepth = d;
+    return d;
+}
+
+/* every chain of t: no loop, no deeper than the jump stack */
+static int table_valid(struct table *t)
+{
+    for (struct chain *c = t->chains; c; c = c->next)
+        c->vmark = 0;
+    for (struct chain *c = t->chains; c; c = c->next)
+        if (depth_of(c, 0) > STACK_MAX)
+            return 0;
+    return 1;
+}
+
+static int count_rules(struct table *all)
+{
+    int n = 0;
+    for (struct table *t = all; t; t = t->next)
+        for (struct chain *c = t->chains; c; c = c->next)
+            for (struct rule *r = c->rules; r; r = r->next)
+                n++;
+    return n;
+}
+
+static int find_chain(struct table *t, const struct nla *name, const struct nla *id, struct chain **out)
+{
+    if (name) {
+        char n[NAME_MAX_];
+        if (str(name, n) < 0)
+            return -EINVAL;
+        *out = chain_find(t, n);
+    } else if (id) {
+        uint32_t i;
+        if (be32(id, &i) < 0)
+            return -EINVAL;
+        *out = chain_by_id(t, i);
+    } else {
+        return -EINVAL;
+    }
+    return *out ? 0 : -ENOENT;
+}
+
+static int new_rule(struct batch *b, const struct nla **tb)
+{
+    struct table *t;
+    struct chain *c;
+    int err = find_table(b, tb[RA_TABLE], &t);
+    if (err < 0)
+        return err;
+    if ((err = find_chain(t, tb[RA_CHAIN], tb[RA_CHAIN_ID], &c)) < 0)
+        return err;
+    if (tb[RA_COMPAT] || tb[RA_POSITION_ID])
+        return -EOPNOTSUPP;
+    if (!tb[RA_EXPRESSIONS])
+        return -EINVAL;
+    uint32_t rawlen = nla_len(tb[RA_EXPRESSIONS]);
+    if (rawlen > RAW_MAX)
+        return -E2BIG;
+    if (count_rules(b->t) >= RULES_MAX)
+        return -ENOSPC;
+    /* the expressions: a list of NFTA_LIST_ELEM { NAME, DATA } */
+    struct expr ex[EXPRS_MAX];
+    int n = 0;
+    const uint8_t *p = nla_data(tb[RA_EXPRESSIONS]);
+    uint32_t left = rawlen;
+    while (left >= 4) {
+        const struct nla *el = (const struct nla *)p;
+        if (el->len < 4 || el->len > left || (el->type & 0x3fff) != LIST_ELEM)
+            return -EINVAL;
+        if (n >= EXPRS_MAX)
+            return -E2BIG;
+        const struct nla *eb[3];
+        char name[32];
+        if ((err = nested(el, eb, 2)) < 0)
+            return err;
+        if (!eb[EA_NAME] || nla_len(eb[EA_NAME]) >= sizeof name)
+            return -EINVAL;
+        memset(name, 0, sizeof name);
+        memcpy(name, nla_data(eb[EA_NAME]), nla_len(eb[EA_NAME]));
+        if ((err = expr_parse(b, t, name, eb[EA_DATA], &ex[n])) < 0)
+            return err;
+        n++;
+        uint32_t step = NLA_ALIGN(el->len);
+        if (step >= left)
+            break;
+        p += step;
+        left -= step;
+    }
+    struct rule *r = kmalloc(sizeof *r + (size_t)n * sizeof r->e[0]);
+    if (!r)
+        return -ENOMEM;
+    memset(r, 0, sizeof *r);
+    memcpy(r->e, ex, (size_t)n * sizeof ex[0]);
+    r->nexpr = (uint16_t)n;
+    r->rawlen = (uint16_t)rawlen;
+    if (rawlen && !(r->raw = kmalloc(rawlen))) {
+        kfree(r);
+        return -ENOMEM;
+    }
+    if (rawlen)
+        memcpy(r->raw, nla_data(tb[RA_EXPRESSIONS]), rawlen);
+    if ((err = udata(tb[RA_USERDATA], &r->udata, &r->udlen)) < 0) {
+        kfree(r->raw);
+        kfree(r);
+        return err;
+    }
+    if (tb[RA_ID])
+        be32(tb[RA_ID], &r->id);
+    /* where: replacing a handle; after (append) or before a position; else the end or the start */
+    struct rule **at = &c->rules, *old = 0;
+    if (b->flags & NLM_F_REPLACE) {
+        uint64_t h;
+        if (be64(tb[RA_HANDLE], &h) < 0) {
+            rule_free(r);
+            return -EINVAL;
+        }
+        while (*at && (*at)->handle != h)
+            at = &(*at)->next;
+        if (!*at) {
+            rule_free(r);
+            return -ENOENT;
+        }
+        old = *at;
+        r->next = old->next;
+        r->handle = old->handle;
+        *at = r;
+    } else {
+        if (tb[RA_POSITION]) {
+            uint64_t h;
+            if (be64(tb[RA_POSITION], &h) < 0) {
+                rule_free(r);
+                return -EINVAL;
+            }
+            while (*at && (*at)->handle != h)
+                at = &(*at)->next;
+            if (!*at) {
+                rule_free(r);
+                return -ENOENT;
+            }
+            if (b->flags & NLM_F_APPEND)
+                at = &(*at)->next;
+        } else if (b->flags & NLM_F_APPEND) {
+            while (*at)
+                at = &(*at)->next;
+        }
+        r->handle = next_handle++;
+        r->next = *at;
+        *at = r;
+    }
+    if (!table_valid(t)) {              /* a loop, or deeper than 16 jumps: undone */
+        if (old) {
+            *at = old;
+        } else {
+            *at = r->next;
+        }
+        rule_free(r);
+        return -ELOOP;
+    }
+    if (old)
+        rule_free(old);
+    b->last = r->handle;
+    return 0;
+}
+
+static int del_rule(struct batch *b, const struct nla **tb, int destroy)
+{
+    struct table *t;
+    int err = find_table(b, tb[RA_TABLE], &t);
+    if (err < 0)
+        return destroy && err == -ENOENT ? 0 : err;
+    struct chain *only = 0;
+    if (tb[RA_CHAIN] || tb[RA_CHAIN_ID])
+        if ((err = find_chain(t, tb[RA_CHAIN], tb[RA_CHAIN_ID], &only)) < 0)
+            return destroy && err == -ENOENT ? 0 : err;
+    if (tb[RA_HANDLE]) {
+        uint64_t h;
+        if (be64(tb[RA_HANDLE], &h) < 0 || !only)
+            return -EINVAL;
+        for (struct rule **rp = &only->rules; *rp; rp = &(*rp)->next)
+            if ((*rp)->handle == h) {
+                struct rule *r = *rp;
+                *rp = r->next;
+                rule_free(r);
+                return 0;
+            }
+        return destroy ? 0 : -ENOENT;
+    }
+    /* no handle: the chain's rules, or every chain's in the table (a flush) */
+    for (struct chain *c = t->chains; c; c = c->next) {
+        if (only && c != only)
+            continue;
+        while (c->rules) {
+            struct rule *r = c->rules;
+            c->rules = r->next;
+            rule_free(r);
+        }
+    }
+    return 0;
+}
+
+/* ---- the messages ---- */
+
+static const struct nla **attrs(const struct nlh *h, const struct nla **tb, int max, int *err)
+{
+    *err = parse((const uint8_t *)(h + 1) + 4, h->len - (uint32_t)sizeof *h - 4, tb, max);
+    return tb;
+}
+
+/* one message of a batch, on the copy: 0 or an errno */
+static int apply(struct batch *b, const struct nlh *h)
+{
+    if (h->type >> 8 != SUBSYS)
+        return -EINVAL;
+    if (h->len < sizeof *h + 4)
+        return -EINVAL;
+    b->family = *(const uint8_t *)(h + 1);
+    b->flags = h->flags;
+    b->last = 0;
+    const struct nla *tb[16];
+    int err;
+    switch (h->type & 0xFF) {
+    case M_NEWTABLE:
+        attrs(h, tb, TA_MAX, &err);
+        if (!err && tb[TA_OWNER])
+            err = -EOPNOTSUPP;
+        return err ? err : new_table(b, tb);
+    case M_DELTABLE: case M_DESTROYTABLE:
+        attrs(h, tb, TA_MAX, &err);
+        return err ? err : del_table(b, tb, (h->type & 0xFF) == M_DESTROYTABLE);
+    case M_NEWCHAIN:
+        attrs(h, tb, CA_MAX, &err);
+        return err ? err : new_chain(b, tb);
+    case M_DELCHAIN: case M_DESTROYCHAIN:
+        attrs(h, tb, CA_MAX, &err);
+        return err ? err : del_chain(b, tb, (h->type & 0xFF) == M_DESTROYCHAIN);
+    case M_NEWRULE:
+        attrs(h, tb, RA_MAX, &err);
+        return err ? err : new_rule(b, tb);
+    case M_DELRULE: case M_DESTROYRULE:
+        attrs(h, tb, RA_MAX, &err);
+        return err ? err : del_rule(b, tb, (h->type & 0xFF) == M_DESTROYRULE);
+    case M_DESTROYSET: case M_DESTROYSETELEM: case M_DESTROYOBJ: case M_DESTROYFLOWTABLE:
+        return 0;                       /* none there: nothing to do */
+    case M_DELSET: case M_DELSETELEM: case M_DELOBJ: case M_DELFLOWTABLE:
+        return -ENOENT;
+    default:                            /* sets, objects, flowtables: not yet */
+        return -EOPNOTSUPP;
+    }
+}
+
+static void gen_msg(struct out *o, const struct nlh *h)
+{
+    static struct msg m;
+    m_begin(&m, SUBSYS << 8 | M_NEWGEN, 0, h->seq, o->s->lip, 0);
+    put32(&m, GA_ID, genid);
+    put32(&m, GA_PROC_PID, (uint32_t)current->pid);
+    putstr(&m, GA_PROC_NAME, current->name);
+    m_end(&m);
+    emit(o, &m);
+}
+
+/* a request outside a batch: the generation, a dump, or one object */
+static void get(struct out *o, const struct nlh *h)
+{
+    static struct msg m;
+    int family = h->len >= sizeof *h + 4 ? *(const uint8_t *)(h + 1) : 0;
+    int dump = (h->flags & NLM_F_DUMP) == NLM_F_DUMP;
+    const struct nla *tb[16];
+    int err = 0;
+    char tn[NAME_MAX_], cn[NAME_MAX_];
+    uint32_t pid = o->s->lip;
+    if (h->len < sizeof *h + 4) {
+        ack(o, h, -EINVAL);
+        return;
+    }
+    switch (h->type & 0xFF) {
+    case M_GETGEN:
+        gen_msg(o, h);
+        goto told;
+    case M_GETTABLE:
+        attrs(h, tb, TA_MAX, &err);
+        if (err)
+            break;
+        if (dump) {
+            for (struct table *t = tables; t; t = t->next)
+                if (!family || t->family == family) {
+                    table_msg(&m, t, NLM_F_MULTI, h->seq, pid);
+                    emit(o, &m);
+                }
+            done(o, h);
+            return;
+        }
+        if (str(tb[TA_NAME], tn) < 0) {
+            err = -EINVAL;
+            break;
+        }
+        for (struct table *t = tables; t; t = t->next)
+            if (t->family == family && strcmp(t->name, tn) == 0) {
+                table_msg(&m, t, 0, h->seq, pid);
+                emit(o, &m);
+                goto told;
+            }
+        err = -ENOENT;
+        break;
+    case M_GETCHAIN:
+        attrs(h, tb, CA_MAX, &err);
+        if (err)
+            break;
+        if (tb[CA_TABLE] && str(tb[CA_TABLE], tn) < 0) {
+            err = -EINVAL;
+            break;
+        }
+        if (!dump && (!tb[CA_TABLE] || str(tb[CA_NAME], cn) < 0)) {
+            err = -EINVAL;
+            break;
+        }
+        for (struct table *t = tables; t; t = t->next) {
+            if ((family && t->family != family) || (tb[CA_TABLE] && strcmp(t->name, tn)))
+                continue;
+            for (struct chain *c = t->chains; c; c = c->next) {
+                if (!dump && strcmp(c->name, cn))
+                    continue;
+                chain_msg(&m, c, dump ? NLM_F_MULTI : 0, h->seq, pid);
+                emit(o, &m);
+                if (!dump)
+                    goto told;
+            }
+        }
+        if (dump) {
+            done(o, h);
+            return;
+        }
+        err = -ENOENT;
+        break;
+    case M_GETRULE: {
+        attrs(h, tb, RA_MAX, &err);
+        if (err)
+            break;
+        if ((tb[RA_TABLE] && str(tb[RA_TABLE], tn) < 0) || (tb[RA_CHAIN] && str(tb[RA_CHAIN], cn) < 0)) {
+            err = -EINVAL;
+            break;
+        }
+        uint64_t hd = 0;
+        if (!dump && (!tb[RA_TABLE] || !tb[RA_CHAIN] || be64(tb[RA_HANDLE], &hd) < 0)) {
+            err = -EINVAL;
+            break;
+        }
+        for (struct table *t = tables; t; t = t->next) {
+            if ((family && t->family != family) || (tb[RA_TABLE] && strcmp(t->name, tn)))
+                continue;
+            for (struct chain *c = t->chains; c; c = c->next) {
+                if (tb[RA_CHAIN] && strcmp(c->name, cn))
+                    continue;
+                for (struct rule *r = c->rules; r; r = r->next) {
+                    if (!dump && r->handle != hd)
+                        continue;
+                    rule_msg(&m, c, r, dump ? NLM_F_MULTI : 0, h->seq, pid);
+                    emit(o, &m);
+                    if (!dump)
+                        goto told;
+                }
+            }
+        }
+        if (dump) {
+            done(o, h);
+            return;
+        }
+        err = -ENOENT;
+        break;
+    }
+    case M_GETSET: case M_GETSETELEM: case M_GETOBJ: case M_GETFLOWTABLE:
+        if (dump) {
+            done(o, h);                 /* none */
+            return;
+        }
+        err = -ENOENT;
+        break;
+    default:                            /* (resets; NEW and DEL outside a batch) */
+        err = (h->type & 0xFF) == M_GETRULE_RESET || (h->type & 0xFF) == M_GETOBJ_RESET ? -EOPNOTSUPP : -EINVAL;
+        break;
+    }
+    ack(o, h, err);                     /* (an error, always) */
+    return;
+told:                                   /* one object told: an ack after it, if asked (nft reads to it) */
+    if (h->flags & NLM_F_ACK)
+        ack(o, h, 0);
+}
+
+/* a batch, BATCH_BEGIN .. BATCH_END; returns where it ended */
+#define BATCH_MSGS 1024
+static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t n)
+{
+    const struct nlh *begin = (const struct nlh *)(buf + off);
+    uint64_t at = off + NLA_ALIGN(begin->len);
+    uint16_t res = begin->len >= sizeof *begin + 4 ?
+                   (uint16_t)(((const uint8_t *)(begin + 1))[2] << 8 | ((const uint8_t *)(begin + 1))[3]) : 0;
+    if (res != SUBSYS) {
+        ack(o, begin, -EINVAL);
+        return n;                       /* (as Linux: the rest is not looked at) */
+    }
+    const struct nla *gb[2];
+    if (parse((const uint8_t *)(begin + 1) + 4, begin->len - (uint32_t)sizeof *begin - 4, gb, 1) == 0 && gb[BATCH_GENID]) {
+        uint32_t g;
+        if (be32(gb[BATCH_GENID], &g) == 0 && g != genid) {
+            ack(o, begin, -85);         /* ERESTART: the ruleset changed under it; nft tries again */
+            return n;
+        }
+    }
+    int err = 0;
+    struct batch b;
+    memset(&b, 0, sizeof b);
+    b.t = copy_all(tables, &err);
+    if (err) {
+        ack(o, begin, err);
+        return n;
+    }
+    static struct { const struct nlh *h; int err; uint64_t made; } res_[BATCH_MSGS];
+    int nres = 0, failed = 0, ended = 0;
+    while (at + sizeof(struct nlh) <= n) {
+        const struct nlh *h = (const struct nlh *)(buf + at);
+        if (h->len < sizeof *h || at + h->len > n)
+            break;
+        at += NLA_ALIGN(h->len);
+        if (h->type == BATCH_END) {
+            ended = 1;
+            break;
+        }
+        if (!(h->flags & NLM_F_REQUEST) || h->type == NLMSG_NOOP)
+            continue;
+        int r = apply(&b, h);
+        if (r)
+            failed = 1;
+        if ((r || (h->flags & (NLM_F_ACK | NLM_F_ECHO))) && nres < BATCH_MSGS) {
+            res_[nres].h = h;
+            res_[nres].err = r;
+            res_[nres].made = r ? 0 : b.last;
+            nres++;
+        } else if (nres >= BATCH_MSGS) {
+            failed = 1;
+        }
+    }
+    if (!ended)
+        failed = 1;
+    if (!failed) {
+        struct table *old = tables;
+        tables = b.t;
+        genid++;
+        resolve(tables);
+        rehook();
+        all_free(old);
+        /* the echoes: what was made, as it now is */
+        static struct msg m;
+        for (int i = 0; i < nres; i++) {
+            const struct nlh *h = res_[i].h;
+            if (!(h->flags & NLM_F_ECHO) || (h->type & 0xFF) != M_NEWRULE || !res_[i].made)
+                continue;
+            for (struct table *t = tables; t; t = t->next)
+                for (struct chain *c = t->chains; c; c = c->next)
+                    for (struct rule *r = c->rules; r; r = r->next)
+                        if (r->handle == res_[i].made) {
+                            rule_msg(&m, c, r, 0, h->seq, o->s->lip);
+                            emit(o, &m);
+                        }
+        }
+    } else {
+        all_free(b.t);
+        if (!ended && !nres)
+            ack(o, begin, -EINVAL);
+    }
+    for (int i = 0; i < nres; i++)
+        if (res_[i].err || (res_[i].h->flags & NLM_F_ACK))
+            ack(o, res_[i].h, res_[i].err);
+    return at;
+}
+
+long nft_send(struct socket *s, const char *buf, uint64_t n)
+{
+    static struct out o;
+    o.s = s;
+    o.len = 0;
+    uint64_t off = 0;
+    while (off + sizeof(struct nlh) <= n) {
+        const struct nlh *h = (const struct nlh *)(buf + off);
+        if (h->len < sizeof *h || off + h->len > n)
+            break;
+        if (!(h->flags & NLM_F_REQUEST) || h->type == NLMSG_NOOP) {
+            off += NLA_ALIGN(h->len);
+            continue;
+        }
+        if (!capable(CAP_NET_ADMIN)) {  /* (as Linux: every nfnetlink message) */
+            ack(&o, h, -EPERM);
+            off += NLA_ALIGN(h->len);
+            continue;
+        }
+        if (h->type == BATCH_BEGIN) {
+            off = run_batch(&o, buf, off, n);
+            continue;
+        }
+        if (h->type == BATCH_END) {
+            ack(&o, h, -EINVAL);        /* (an end without a begin) */
+        } else if (h->type >> 8 != SUBSYS) {
+            ack(&o, h, -EINVAL);
+        } else {
+            get(&o, h);
+        }
+        off += NLA_ALIGN(h->len);
+    }
+    flush(&o);
+    return (long)n;
+}

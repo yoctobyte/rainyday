@@ -1,17 +1,27 @@
-/* Rainyday: nftables' netlink (NETLINK_NETFILTER). There is no packet
-   filter yet, so the socket opens (systemd-networkd's check), the
-   generation is told, every dump is empty, and a change in a batch is
-   refused (EOPNOTSUPP), never taken and not enforced; deleting a table
-   that is not there: ENOENT. Without CAP_NET_ADMIN: EPERM. (On Linux the
-   NEWTABLE would succeed: this one is Rainyday's.) Prints "nfttest: ok". */
+/* Rainyday: nftables (NETLINK_NETFILTER, the unit NFTABLES), raw
+   netlink, as nft(8) speaks it. A table, an input and an output chain,
+   rules matching UDP ports (payload, cmp, meta l4proto, counter,
+   immediate): what they drop is dropped, over lo (input: never
+   arrives; output: sendto's EPERM), what they do not is not. The ruleset
+   dumped back, a counter counted. A batch with what the filter does not
+   do (a lookup) refused whole: a chain added before it in that batch is
+   not there. A jump loop: ELOOP. A policy drop with one port accepted.
+   The table deleted: everything passes again. Without CAP_NET_ADMIN:
+   EPERM. Runs on Linux the same (as root, nf_tables loaded).
+   Prints "nfttest: ok". */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <arpa/inet.h>
 #include <linux/netlink.h>
 #include <linux/netfilter.h>
@@ -23,109 +33,440 @@ static void check(const char *what, int ok)
 {
     if (!ok) {
         printf("nfttest: FAIL %s (errno %d)\n", what, errno);
+        fflush(stdout);
         bad = 1;
     }
 }
 
-static char buf[8192];
-static size_t len;
+/* ---- building messages ---- */
 
-static void msg(uint16_t type, uint16_t flags, uint32_t seq, uint16_t res, const char *name)
+static char buf[16384];
+static size_t len;
+static uint32_t seq = 100;
+static size_t msg_at;
+
+static void begin(uint16_t type, uint16_t flags, int family)
 {
+    msg_at = len;
     struct nlmsghdr *h = (struct nlmsghdr *)(buf + len);
-    memset(h, 0, 64);
+    memset(h, 0, NLMSG_HDRLEN + 4);
     h->nlmsg_type = type;
     h->nlmsg_flags = NLM_F_REQUEST | flags;
-    h->nlmsg_seq = seq;
+    h->nlmsg_seq = ++seq;
     struct nfgenmsg *g = NLMSG_DATA(h);
-    g->nfgen_family = NFPROTO_INET;
+    g->nfgen_family = (uint8_t)family;
     g->version = NFNETLINK_V0;
-    g->res_id = htons(res);
-    h->nlmsg_len = NLMSG_LENGTH(sizeof *g);
-    if (name) {
-        struct nlattr *a = (struct nlattr *)((char *)h + h->nlmsg_len);
-        a->nla_type = NFTA_TABLE_NAME;
-        a->nla_len = (uint16_t)(NLA_HDRLEN + strlen(name) + 1);
-        strcpy((char *)a + NLA_HDRLEN, name);
-        h->nlmsg_len += NLA_ALIGN(a->nla_len);
-    }
-    len += NLMSG_ALIGN(h->nlmsg_len);
+    g->res_id = htons(type == NFNL_MSG_BATCH_BEGIN || type == NFNL_MSG_BATCH_END ? NFNL_SUBSYS_NFTABLES : 0);
+    len += NLMSG_HDRLEN + 4;
 }
 
-/* send what is built; the answer to seq: its error (0: an ack or data), types seen */
-static int talk(int fd, uint32_t want, int *types, int *ntypes)
+static void end(void)
 {
-    if (send(fd, buf, len, 0) != (ssize_t)len)
+    ((struct nlmsghdr *)(buf + msg_at))->nlmsg_len = (uint32_t)(len - msg_at);
+    len = NLMSG_ALIGN(len);
+}
+
+static void attr(uint16_t type, const void *d, size_t n)
+{
+    struct nlattr *a = (struct nlattr *)(buf + len);
+    a->nla_type = type;
+    a->nla_len = (uint16_t)(NLA_HDRLEN + n);
+    memcpy(buf + len + NLA_HDRLEN, d, n);
+    memset(buf + len + NLA_HDRLEN + n, 0, NLA_ALIGN(n) - n);
+    len += NLA_HDRLEN + NLA_ALIGN(n);
+}
+
+static void a32(uint16_t type, uint32_t v) { v = htonl(v); attr(type, &v, 4); }
+static void astr(uint16_t type, const char *s) { attr(type, s, strlen(s) + 1); }
+static size_t nest(uint16_t type) { size_t at = len; attr(type | NLA_F_NESTED, 0, 0); return at; }
+static void nest_end(size_t at) { ((struct nlattr *)(buf + at))->nla_len = (uint16_t)(len - at); }
+
+static void value(uint16_t type, const void *d, size_t n)
+{
+    size_t a = nest(type);
+    attr(NFTA_DATA_VALUE, d, n);
+    nest_end(a);
+}
+
+static size_t expr(const char *name)
+{
+    size_t el = nest(NFTA_LIST_ELEM);
+    astr(NFTA_EXPR_NAME, name);
+    return el;
+}
+
+static void e_payload(int base, int off, int n)
+{
+    size_t el = expr("payload"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_PAYLOAD_DREG, NFT_REG_1);
+    a32(NFTA_PAYLOAD_BASE, (uint32_t)base);
+    a32(NFTA_PAYLOAD_OFFSET, (uint32_t)off);
+    a32(NFTA_PAYLOAD_LEN, (uint32_t)n);
+    nest_end(d);
+    nest_end(el);
+}
+
+static void e_meta(int key)
+{
+    size_t el = expr("meta"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_META_DREG, NFT_REG_1);
+    a32(NFTA_META_KEY, (uint32_t)key);
+    nest_end(d);
+    nest_end(el);
+}
+
+static void e_cmp(const void *v, size_t n)
+{
+    size_t el = expr("cmp"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_CMP_SREG, NFT_REG_1);
+    a32(NFTA_CMP_OP, NFT_CMP_EQ);
+    value(NFTA_CMP_DATA, v, n);
+    nest_end(d);
+    nest_end(el);
+}
+
+static void e_counter(void)
+{
+    size_t el = expr("counter"), d = nest(NFTA_EXPR_DATA);
+    uint64_t z = 0;
+    attr(NFTA_COUNTER_BYTES, &z, 8);
+    attr(NFTA_COUNTER_PACKETS, &z, 8);
+    nest_end(d);
+    nest_end(el);
+}
+
+static void e_verdict(int code, const char *chain)
+{
+    size_t el = expr("immediate"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_IMMEDIATE_DREG, NFT_REG_VERDICT);
+    size_t dd = nest(NFTA_IMMEDIATE_DATA), v = nest(NFTA_DATA_VERDICT);
+    a32(NFTA_VERDICT_CODE, (uint32_t)code);
+    if (chain)
+        astr(NFTA_VERDICT_CHAIN, chain);
+    nest_end(v);
+    nest_end(dd);
+    nest_end(d);
+    nest_end(el);
+}
+
+static void batch_begin(void) { begin(NFNL_MSG_BATCH_BEGIN, 0, 0); end(); }
+static void batch_end(void) { begin(NFNL_MSG_BATCH_END, 0, 0); end(); }
+
+static void m_table(int type, const char *name)
+{
+    begin(NFNL_SUBSYS_NFTABLES << 8 | type, NLM_F_ACK | (type == NFT_MSG_NEWTABLE ? NLM_F_CREATE : 0), NFPROTO_INET);
+    astr(NFTA_TABLE_NAME, name);
+    end();
+}
+
+static void m_chain(const char *t, const char *c, int hook, int policy)
+{
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE, NFPROTO_INET);
+    astr(NFTA_CHAIN_TABLE, t);
+    astr(NFTA_CHAIN_NAME, c);
+    if (hook >= 0) {
+        size_t h = nest(NFTA_CHAIN_HOOK);
+        a32(NFTA_HOOK_HOOKNUM, (uint32_t)hook);
+        a32(NFTA_HOOK_PRIORITY, 0);
+        nest_end(h);
+        a32(NFTA_CHAIN_POLICY, (uint32_t)policy);
+        astr(NFTA_CHAIN_TYPE, "filter");
+    }
+    end();
+}
+
+static size_t rule_exprs;
+static void rule_begin(const char *t, const char *c)
+{
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWRULE, NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND, NFPROTO_INET);
+    astr(NFTA_RULE_TABLE, t);
+    astr(NFTA_RULE_CHAIN, c);
+    rule_exprs = nest(NFTA_RULE_EXPRESSIONS);
+}
+static void rule_end(void) { nest_end(rule_exprs); end(); }
+
+/* udp dport P <verdict> */
+static void udp_port_rule(const char *t, const char *c, int port, int verdict, int counter)
+{
+    rule_begin(t, c);
+    uint8_t udp = IPPROTO_UDP;
+    e_meta(NFT_META_L4PROTO);
+    e_cmp(&udp, 1);
+    e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+    uint16_t p = htons((uint16_t)port);
+    e_cmp(&p, 2);
+    if (counter)
+        e_counter();
+    e_verdict(verdict, 0);
+    rule_end();
+}
+
+/* ---- talking ---- */
+
+static int fd;
+static char rbuf[65536];
+
+/* send what is built; every answer read: the first error among them (0: none) */
+static int talk(void)
+{
+    uint32_t first = 0, last = seq;
+    for (size_t at = 0; at < len;) {
+        struct nlmsghdr *h = (struct nlmsghdr *)(buf + at);
+        if (!first)
+            first = h->nlmsg_seq;
+        at += NLMSG_ALIGN(h->nlmsg_len);
+    }
+    if (send(fd, buf, len, 0) != (ssize_t)len) {
+        len = 0;
         return -1000;
+    }
     len = 0;
-    int err = 1, n = 0;
-    for (int round = 0; round < 8 && err == 1; round++) {
-        ssize_t r = recv(fd, buf, sizeof buf, 0);
+    int err = 0;
+    struct pollfd p = { fd, POLLIN, 0 };
+    while (poll(&p, 1, 300) > 0) {
+        ssize_t r = recv(fd, rbuf, sizeof rbuf, 0);
         if (r <= 0)
-            return -1001;
-        for (struct nlmsghdr *h = (struct nlmsghdr *)buf; NLMSG_OK(h, r); h = NLMSG_NEXT(h, r)) {
-            if (h->nlmsg_seq != want)
-                continue;
-            if (types && n < 16)
-                types[n++] = h->nlmsg_type;
-            if (h->nlmsg_type == NLMSG_ERROR)
-                err = ((struct nlmsgerr *)NLMSG_DATA(h))->error;
-            else if (h->nlmsg_type == NLMSG_DONE || !(h->nlmsg_flags & NLM_F_MULTI))
-                err = 0;
+            break;
+        for (struct nlmsghdr *h = (struct nlmsghdr *)rbuf; NLMSG_OK(h, r); h = NLMSG_NEXT(h, r))
+            if (h->nlmsg_type == NLMSG_ERROR && h->nlmsg_seq >= first && h->nlmsg_seq <= last) {
+                int e = ((struct nlmsgerr *)NLMSG_DATA(h))->error;
+                if (e && !err)
+                    err = e;
+            }
+    }
+    return err;
+}
+
+/* a dump: how many messages of type came back, and the text of their attributes */
+static char seen[65536];
+static size_t seen_len;
+static int dump(int type)
+{
+    begin(NFNL_SUBSYS_NFTABLES << 8 | type, NLM_F_DUMP, NFPROTO_UNSPEC);
+    end();
+    if (send(fd, buf, len, 0) != (ssize_t)len)
+        return -1;
+    len = 0;
+    int n = 0, over = 0;
+    seen_len = 0;
+    while (!over) {
+        ssize_t r = recv(fd, rbuf, sizeof rbuf, 0);
+        if (r <= 0)
+            return -1;
+        for (struct nlmsghdr *h = (struct nlmsghdr *)rbuf; NLMSG_OK(h, r); h = NLMSG_NEXT(h, r)) {
+            if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+                over = 1;
+                break;
+            }
+            if ((h->nlmsg_type & 0xFF) == (type == NFT_MSG_GETTABLE ? NFT_MSG_NEWTABLE :
+                                           type == NFT_MSG_GETCHAIN ? NFT_MSG_NEWCHAIN : NFT_MSG_NEWRULE)) {
+                n++;
+                size_t k = h->nlmsg_len;
+                if (seen_len + k < sizeof seen) {
+                    memcpy(seen + seen_len, h, k);
+                    seen_len += k;
+                }
+            }
         }
     }
-    if (ntypes)
-        *ntypes = n;
-    return err;
+    return n;
+}
+
+static int seen_has(const void *d, size_t n)
+{
+    return memmem(seen, seen_len, d, n) != 0;
+}
+
+/* the counter's packets in what a rule dump saw: the first counter's */
+static uint64_t first_counter(void)
+{
+    static const char name[] = "counter";
+    char *p = memmem(seen, seen_len, name, sizeof name);
+    if (!p)
+        return (uint64_t)-1;
+    /* then EXPR_DATA { BYTES be64, PACKETS be64 } */
+    p += 8;                             /* "counter\0" */
+    p += 4;                             /* EXPR_DATA's header */
+    p += 4 + 8;                         /* BYTES */
+    p += 4;                             /* PACKETS' header */
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++)
+        v = v << 8 | (uint8_t)p[i];
+    return v;
+}
+
+/* ---- traffic over lo ---- */
+
+static int udp_bound(int port)
+{
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+/* 1: a datagram to port arrives; 0: it does not; -errno: sendto failed */
+static int reaches(int port)
+{
+    int r = udp_bound(port);
+    if (r < 0)
+        return -1000;
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int out;
+    if (sendto(s, "x", 1, 0, (struct sockaddr *)&a, sizeof a) < 0) {
+        out = -errno;
+    } else {
+        struct pollfd p = { r, POLLIN, 0 };
+        out = poll(&p, 1, 300) > 0;
+    }
+    close(s);
+    close(r);
+    return out;
+}
+
+static void lo_up(void)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq r;
+    memset(&r, 0, sizeof r);
+    strcpy(r.ifr_name, "lo");
+    if (ioctl(s, SIOCGIFFLAGS, &r) == 0 && !(r.ifr_flags & IFF_UP)) {
+        r.ifr_flags |= IFF_UP;
+        ioctl(s, SIOCSIFFLAGS, &r);
+    }
+    close(s);
 }
 
 int main(void)
 {
-    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+    lo_up();
+    fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
     check("the socket opens", fd >= 0);
     if (fd < 0)
         return 1;
     struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
     check("bind", bind(fd, (struct sockaddr *)&sa, sizeof sa) == 0);
+    int rcv = 1 << 20;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);
 
-    int types[16], n = 0;
-    msg(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_GETGEN, 0, 1, 0, 0);
-    int e = talk(fd, 1, types, &n);
-    check("the generation", e == 0 && n >= 1 && types[0] == (NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWGEN));
+    check("before: 7101 reaches", reaches(7101) == 1);
 
-    msg(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_GETTABLE, NLM_F_DUMP, 2, 0, 0);
-    e = talk(fd, 2, types, &n);
-    check("no tables", e == 0 && n == 1 && types[0] == NLMSG_DONE);
+    /* a table; input drops udp 7101 (counted), output drops udp 7102 */
+    batch_begin();
+    m_table(NFT_MSG_NEWTABLE, "nfttest");
+    m_chain("nfttest", "in", NF_INET_LOCAL_IN, NF_ACCEPT);
+    m_chain("nfttest", "out", NF_INET_LOCAL_OUT, NF_ACCEPT);
+    udp_port_rule("nfttest", "in", 7101, NF_DROP, 1);
+    udp_port_rule("nfttest", "out", 7102, NF_DROP, 0);
+    batch_end();
+    int e = talk();
+    check("the ruleset taken", e == 0);
+    if (e)
+        printf("nfttest: batch: %d\n", e);
 
-    /* a batch, as nft sends one: begin, a new table, end */
-    msg(NFNL_MSG_BATCH_BEGIN, 0, 3, NFNL_SUBSYS_NFTABLES, 0);
-    msg(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWTABLE, NLM_F_CREATE | NLM_F_ACK, 4, 0, "nfttest");
-    msg(NFNL_MSG_BATCH_END, 0, 5, NFNL_SUBSYS_NFTABLES, 0);
-    e = talk(fd, 4, 0, 0);
-    check("a new table refused", e == -EOPNOTSUPP);
+    int r = reaches(7101);
+    check("input: 7101 dropped", r == 0);
+    r = reaches(7102);
+    check("output: 7102 refused with EPERM", r == -EPERM);
+    check("7103 untouched", reaches(7103) == 1);
 
-    msg(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_GETTABLE, NLM_F_DUMP, 6, 0, 0);
-    e = talk(fd, 6, types, &n);
-    check("still none", e == 0 && n == 1 && types[0] == NLMSG_DONE);
+    check("one table dumped", dump(NFT_MSG_GETTABLE) == 1 && seen_has("nfttest", 8));
+    check("two chains dumped", dump(NFT_MSG_GETCHAIN) == 2 && seen_has("in", 3) && seen_has("out", 4));
+    check("two rules dumped", dump(NFT_MSG_GETRULE) == 2);
+    uint64_t c = first_counter();
+    check("the counter counted the drop", c == 1);
+    if (c != 1)
+        printf("nfttest: counter %llu\n", (unsigned long long)c);
 
-    msg(NFNL_MSG_BATCH_BEGIN, 0, 7, NFNL_SUBSYS_NFTABLES, 0);
-    msg(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_DELTABLE, NLM_F_ACK, 8, 0, "nfttest");
-    msg(NFNL_MSG_BATCH_END, 0, 9, NFNL_SUBSYS_NFTABLES, 0);
-    check("delete what is not there", talk(fd, 8, 0, 0) == -ENOENT);
+    /* all or nothing: a chain, then a rule with a lookup (a set): refused whole */
+    batch_begin();
+    m_chain("nfttest", "never", -1, 0);
+    rule_begin("nfttest", "in");
+    {
+        size_t el = expr("lookup"), d = nest(NFTA_EXPR_DATA);
+        astr(NFTA_LOOKUP_SET, "nosuchset");
+        a32(NFTA_LOOKUP_SREG, NFT_REG_1);
+        nest_end(d);
+        nest_end(el);
+    }
+    rule_end();
+    batch_end();
+    e = talk();
+    check("a batch with a lookup refused", e != 0);
+    check("... whole: its chain not there", dump(NFT_MSG_GETCHAIN) == 2 && !seen_has("never", 6));
+
+    /* a loop: a jumps to b, b to a */
+    batch_begin();
+    m_chain("nfttest", "a", -1, 0);
+    m_chain("nfttest", "b", -1, 0);
+    rule_begin("nfttest", "a");
+    e_verdict(NFT_JUMP, "b");
+    rule_end();
+    rule_begin("nfttest", "b");
+    e_verdict(NFT_JUMP, "a");
+    rule_end();
+    batch_end();
+    check("a jump loop: ELOOP", talk() == -ELOOP);
+
+    /* a jump that is not a loop: in jumps to sub, which drops 7104 */
+    batch_begin();
+    m_chain("nfttest", "sub", -1, 0);
+    udp_port_rule("nfttest", "sub", 7104, NF_DROP, 0);
+    rule_begin("nfttest", "in");
+    e_verdict(NFT_JUMP, "sub");
+    rule_end();
+    batch_end();
+    check("a jump taken", talk() == 0);
+    check("dropped in the chain jumped to", reaches(7104) == 0);
+    check("... and back: 7103 still", reaches(7103) == 1);
+
+    /* a policy drop with 7105 accepted: 7106 never arrives */
+    batch_begin();
+    m_table(NFT_MSG_NEWTABLE, "nftpol");
+    m_chain("nftpol", "in", NF_INET_LOCAL_IN, NF_DROP);
+    udp_port_rule("nftpol", "in", 7105, NF_ACCEPT, 0);
+    batch_end();
+    check("a policy drop taken", talk() == 0);
+    check("accepted: 7105", reaches(7105) == 1);
+    check("the policy: 7106 dropped", reaches(7106) == 0);
+
+    /* the tables gone: everything passes */
+    batch_begin();
+    m_table(NFT_MSG_DELTABLE, "nftpol");
+    m_table(NFT_MSG_DELTABLE, "nfttest");
+    batch_end();
+    check("the tables deleted", talk() == 0);
+    check("none left", dump(NFT_MSG_GETTABLE) == 0);
+    check("7101 again", reaches(7101) == 1);
+    check("7102 again", reaches(7102) == 1);
+    check("7106 again", reaches(7106) == 1);
+
+    batch_begin();
+    m_table(NFT_MSG_DELTABLE, "nfttest");
+    batch_end();
+    check("delete what is not there: ENOENT", talk() == -ENOENT);
 
     if (geteuid() == 0) {
-        pid_t c = fork();
-        if (c == 0) {
+        pid_t ch = fork();
+        if (ch == 0) {
             if (setuid(65534) < 0)
                 _exit(1);
-            int f = socket(AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER);
-            if (f < 0)
+            fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER);
+            if (fd < 0)
                 _exit(2);
-            msg(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_GETTABLE, NLM_F_DUMP, 10, 0, 0);
-            _exit(talk(f, 10, 0, 0) == -EPERM ? 0 : 3);
+            batch_begin();
+            m_table(NFT_MSG_NEWTABLE, "nope");
+            batch_end();
+            _exit(talk() == -EPERM ? 0 : 3);
         }
         int st;
-        waitpid(c, &st, 0);
+        waitpid(ch, &st, 0);
         check("EPERM without CAP_NET_ADMIN", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     }
     if (!bad)

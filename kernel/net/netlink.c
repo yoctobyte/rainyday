@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include "net.h"
 #include "socket.h"
+#include "nft.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../cred.h"
@@ -611,7 +612,8 @@ static void ctrl_family(struct out *o, uint16_t flags)
 }
 
 /* ---- nftables (NETLINK_NETFILTER, subsystem NFNL_SUBSYS_NFTABLES) ----
-   No packet filter here yet, so the ruleset is empty, and says so: dumps
+   Built without the unit NFTABLES (net/nft.c), or in a network namespace
+   but the first, there is no packet filter, so the ruleset is empty, and says so: dumps
    of tables, chains, rules, sets, objects and flowtables are empty, the
    generation is told. Every change is refused (EOPNOTSUPP; deleting what
    is not there ENOENT): a firewall taken and not enforced would be a lie
@@ -732,6 +734,8 @@ static void genl_request(struct out *o, const struct nlmsghdr *h)
 
 long nl_send(struct socket *s, const char *buf, uint64_t n)
 {
+    if (s->proto == NETLINK_NETFILTER && nft_on() && net_in_first())
+        return nft_send(s, buf, n);     /* (the unit NFTABLES; else, below: empty, refusing) */
     struct out *o = kmalloc(sizeof *o);
     if (!o)
         return -ENOMEM;

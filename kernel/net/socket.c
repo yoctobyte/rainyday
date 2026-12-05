@@ -210,8 +210,9 @@ static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char 
     uint32_t src = s->lip ? s->lip : net_src_for(dst);
     uint16_t sum = inet_checksum(seg, sizeof *h + n, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)(sizeof *h + n)));
     h->sum = sum ? sum : 0xFFFF;
-    if (ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n) < 0)
-        return -ENETUNREACH;
+    int sent = ip_send(src, dst, IPPROTO_UDP, seg, sizeof *h + n);
+    if (sent < 0)
+        return sent == IP_FILTERED ? -EPERM : -ENETUNREACH;     /* (filtered: EPERM, as Linux) */
     return (long)n;
 }
 
@@ -249,7 +250,10 @@ static long icmp_send(struct socket *s, uint32_t dst, const char *buf, uint64_t 
     msg[2] = msg[3] = 0;
     uint16_t sum = inet_checksum(msg, n, 0);
     memcpy(msg + 2, &sum, 2);
-    if (ip_send(0, dst, IPPROTO_ICMP, msg, n) < 0)
+    int sent = ip_send(0, dst, IPPROTO_ICMP, msg, n);
+    if (sent == IP_FILTERED)
+        return -EPERM;
+    if (sent < 0)
         return -ENETUNREACH;
     return (long)n;
 }

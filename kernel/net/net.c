@@ -8,6 +8,7 @@
 #include "../random.h"
 #include "../lib/string.h"
 #include "../ns.h"
+#include "nft.h"
 
 struct netif netif;
 
@@ -512,7 +513,7 @@ static void loop_run(void)
         struct ns *net = loopq[s].net, *was = net_ctx;
         memcpy(copy, loopq[s].data, n);
         net_ctx = net;                  /* (received in the namespace it was sent in) */
-        net_rx_ip_local(copy, n);
+        net_rx_ip_local(copy, n, 1);    /* (in on lo) */
         net_ctx = was;
         net_put(net);
     }
@@ -614,24 +615,35 @@ int ip_send_packet(uint8_t *pkt, size_t len, uint32_t dst)
     return ip_route(pkt, len, get32(h->src), dst, local);
 }
 
-/* a whole packet out: broadcast, loopback, or to the next hop's address */
+/* the filter's output and postrouting hooks, out of interface oif */
+static int out_ok(const uint8_t *pkt, size_t total, int oif)
+{
+    return nft_hook(NFT_OUTPUT, pkt, total, 0, oif) && nft_hook(NFT_POSTROUTING, pkt, total, 0, oif);
+}
+
+/* a whole packet out: broadcast, loopback, or to the next hop's address;
+   IP_FILTERED: the packet filter dropped it */
 static int ip_route(uint8_t *pkt, size_t total, uint32_t src, uint32_t dst, int local)
 {
     if (dst == 0xFFFFFFFF) {            /* out of the source address's interface, else the first up */
         struct netdev *d = net_addr_dev(src);
         if (!d || !d->up)
             d = bcast_dev(dst);
-        return d ? eth_send(d, broadcast, ETH_P_IP, pkt, total) : -1;
+        if (!d)
+            return -1;
+        return out_ok(pkt, total, d->index) ? eth_send(d, broadcast, ETH_P_IP, pkt, total) : IP_FILTERED;
     }
     struct netdev *b = bcast_dev(dst);
     if (b)
-        return eth_send(b, broadcast, ETH_P_IP, pkt, total);
+        return out_ok(pkt, total, b->index) ? eth_send(b, broadcast, ETH_P_IP, pkt, total) : IP_FILTERED;
     if (local)
-        return loop_send(pkt, total);
+        return out_ok(pkt, total, 1) ? loop_send(pkt, total) : IP_FILTERED;
     uint32_t hop;
     struct netdev *d = net_route(dst, &hop);
     if (!d)
         return -1;
+    if (!out_ok(pkt, total, d->index))
+        return IP_FILTERED;
     if (d->l3)
         return eth_send(d, broadcast, ETH_P_IP, pkt, total);
     const uint8_t *mac = arp_lookup(d, hop);
@@ -693,7 +705,7 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
     }
 }
 
-void net_rx_ip_local(const uint8_t *p, size_t len)
+void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
 {
     if (len < sizeof(struct ip_hdr))
         return;
@@ -707,7 +719,11 @@ void net_rx_ip_local(const uint8_t *p, size_t len)
     if (ntohs(h->frag) & 0x3FFF)
         return;                         /* fragments: not reassembled */
     uint32_t src = get32(h->src), dst = get32(h->dst);
+    if (!nft_hook(NFT_PREROUTING, p, total, iif, 0))
+        return;
     if (!to_us(dst) && !bcast_dev(dst))
+        return;
+    if (!nft_hook(NFT_INPUT, p, total, iif, 0))
         return;
     raw_ip_rx(p, total, h->proto, src, dst);
     const uint8_t *payload = p + hl;
@@ -739,10 +755,10 @@ static int martian(const uint8_t *p, size_t len)
 }
 
 /* an IP packet from an interface (not from ourselves: loop_run) */
-static void ip_rx_wire(const uint8_t *p, size_t len)
+static void ip_rx_wire(const uint8_t *p, size_t len, int iif)
 {
     if (!martian(p, len))
-        net_rx_ip_local(p, len);
+        net_rx_ip_local(p, len, iif);
 }
 
 /* an interface's ARP entries and waiting packets, when it goes */
@@ -762,7 +778,7 @@ void net_rx_l3(struct netdev *d, const uint8_t *pkt, size_t len)
     d->rx_bytes += len;
     struct ns *was = net_ctx;
     net_ctx = net_first();              /* (the devices are the first namespace's) */
-    ip_rx_wire(pkt, len);
+    ip_rx_wire(pkt, len, d->index);
     net_ctx = was;
 }
 
@@ -779,7 +795,7 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
     if (type == ETH_P_ARP)
         arp_rx(d, frame + ETH_HLEN, len - ETH_HLEN);
     else if (type == ETH_P_IP)
-        ip_rx_wire(frame + ETH_HLEN, len - ETH_HLEN);
+        ip_rx_wire(frame + ETH_HLEN, len - ETH_HLEN, d->index);
     net_ctx = was;
 }
 
