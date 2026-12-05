@@ -36,3 +36,4 @@ Possible cut: (1) generic device access from userland, usbfs-like, enough for li
 (control, bulk, interrupt; claim/release); (2) isochronous, high-bandwidth (mult 3) IN; (3) a
 benchmark streaming black at 2-8 MS/s for N minutes, gaps and CPU use, Rainyday vs Alpine,
 same box.
+- 2026-12-05: Owner decisions: both routes, B (usbfs in the kernel, unmodified libusb) as the compatible fallback, A (a libusb backend to the USB process, no kernel) as the speed path. The way forward: NetBSD's USB stack as a rump kernel (xhci, ehci, hubs, ugen; libusb's NetBSD backend), as rumpnic; our own drivers/lib/xhci.c + a usbd only if rump falls short (high-bandwidth isochronous, per-transfer cost). First step when the go comes: a short look at NetBSD xhci isochronous, its PCI/interrupt glue on our vfio, and per-transfer cost.
