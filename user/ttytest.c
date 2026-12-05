@@ -21,6 +21,9 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <sys/vfs.h>
 
 /* the kernel's structures (glibc's struct termios is another shape, and
    asm/termbits.h cannot be included beside <termios.h>) */
@@ -153,11 +156,42 @@ int main(void)
     /* TIOCGPTPEER: the slave opened from the master; the same terminal */
     int peer = ioctl(m, 0x5441, O_RDWR | O_NOCTTY | O_CLOEXEC);
     check("TIOCGPTPEER", peer >= 0 && isatty(peer) && (fcntl(peer, F_GETFD) & FD_CLOEXEC));
+    struct statfs pfs;
+    check("TIOCGPTPEER: on devpts", peer >= 0 && fstatfs(peer, &pfs) == 0 && pfs.f_type == 0x1cd1);
     char pn[64], sn[64];
     check("TIOCGPTPEER: the same pty", peer >= 0 && ttyname_r(peer, pn, sizeof pn) == 0 &&
                                        ttyname_r(s, sn, sizeof sn) == 0 && strcmp(pn, sn) == 0);
     if (peer >= 0)
         close(peer);
+
+    /* how systemd tells a pty (terminal_is_pty_fd): the slave on devpts,
+       the master by TIOCGPKT (packet mode: off) */
+    struct statfs sfs;
+    int pkt = -1;
+    check("the slave: on devpts", fstatfs(s, &sfs) == 0 && sfs.f_type == 0x1cd1);
+    check("TIOCGPKT on the master: 0", ioctl(m, TIOCGPKT, &pkt) == 0 && pkt == 0);
+    errno = 0;
+    check("TIOCGPKT on the slave: ENOTTY", ioctl(s, TIOCGPKT, &pkt) == -1 && errno == ENOTTY);
+
+    /* a session leader's TIOCNOTTY frees the terminal: the session has
+       none, and it can be taken again (systemd's terminal_detach_session,
+       then terminal_new_session) */
+    pid_t k = fork();
+    if (k == 0) {
+        signal(SIGHUP, SIG_IGN);
+        int ok = setsid() > 0 && ioctl(s, TIOCSCTTY, 0) == 0 && open("/dev/tty", O_RDWR) >= 0;
+        int dt = open("/dev/tty", O_RDWR | O_NOCTTY);
+        ok = ok && dt >= 0 && ioctl(dt, TIOCNOTTY) == 0;
+        errno = 0;
+        ok = ok && open("/dev/tty", O_RDWR) == -1 && errno == ENXIO;
+        ok = ok && ioctl(s, TIOCSCTTY, 0) == 0 && open("/dev/tty", O_RDWR) >= 0;
+        errno = 0;
+        int other = open("/dev/null", O_RDWR);
+        ok = ok && ioctl(other, TIOCNOTTY) == -1 && errno == ENOTTY;
+        _exit(ok ? 0 : 1);
+    }
+    int st = -1;
+    check("TIOCNOTTY by the session leader: the terminal free again", waitpid(k, &st, 0) == k && st == 0);
 
     if (!bad)
         printf("ttytest: ok\n");

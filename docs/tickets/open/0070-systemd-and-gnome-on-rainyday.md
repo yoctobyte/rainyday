@@ -277,3 +277,7 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   64 KiB ring now made at its first byte, so queued connections cost little. ttytest,
   unixqtest (new, quick list). test-varlink passes; acl-util, journal, loopback, path,
   unit-file, bus-creds, uid-range pass; socket-bind skips (no BPF).
+- 2026-12-05 (13): TIOCNOTTY by a session leader frees the terminal (the session loses it,
+  SIGHUP+SIGCONT to its foreground; ENOTTY when not one's own), as Linux's
+  disassociate_ctty; TIOCGPKT (0) and TIOCPKT (off only) on a pty master; a TIOCGPTPEER
+  slave is on devpts for fstatfs. ttytest. test-terminal-util passes.

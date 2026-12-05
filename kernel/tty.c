@@ -1094,9 +1094,40 @@ long tty_ioctl(struct tty *t, int master, uint64_t req, unsigned long arg)
         t->fg_pgrp = p->pgid;
         return 0;
     case TIOCNOTTY:
-        if (p->ctty == t)
-            p->ctty = 0;
+        if (p->ctty != t)
+            return -ENOTTY;             /* (as Linux: not one's controlling terminal) */
+        if (p->sid == p->pid) {
+            /* the session leader: the session loses it, the terminal is
+               free for another (SIGHUP, SIGCONT to its foreground, as
+               Linux's disassociate_ctty) */
+            if (t->fg_pgrp > 0) {
+                signal_send_group(t->fg_pgrp, SIGHUP);
+                signal_send_group(t->fg_pgrp, SIGCONT);
+            }
+            for (int i = 0; i < proc_hi; i++)
+                if (procs[i].state != P_UNUSED && procs[i].sid == p->sid && procs[i].ctty == t)
+                    procs[i].ctty = 0;
+            t->sid = 0;
+            t->fg_pgrp = 0;
+            return 0;
+        }
+        p->ctty = 0;
         return 0;
+    case 0x80045438:                    /* TIOCGPKT: packet mode, never on here */
+        if (!master)
+            return -ENOTTY;
+        {
+            int32_t off = 0;
+            return put_user(off, arg);
+        }
+    case 0x5420: {                      /* TIOCPKT: only off (no packet mode) */
+        if (!master)
+            return -ENOTTY;
+        int32_t on;
+        if (get_user(on, arg))
+            return -EFAULT;
+        return on ? -EOPNOTSUPP : 0;
+    }
     case TIOCGPTN:
         if (!master)
             return -ENOTTY;

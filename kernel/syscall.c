@@ -1731,6 +1731,7 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         struct file *s = file_open_dev(node, (int)(arg & (O_ACCMODE | 0400 /* O_NOCTTY */ | O_NONBLOCK | O_APPEND)), &err);
         if (!s)
             return err;
+        s->mnt = mount_find(mount_ptsroot());   /* (on devpts, for fstatfs) */
         int fd = fd_install(s, 0, (arg & O_CLOEXEC) != 0);
         if (fd < 0)
             file_close(s);
