@@ -101,6 +101,12 @@ br=(sh "$out/buildrump.sh/buildrump.sh" -s "$nb" -o "$out/obj" -d "$out/dest" -T
 #     pnbuf_cache, which as a common symbol does not assemble.
 echo 'COPTS.net_stub.c+= -fcommon' >> "$out/tools/mk.conf"
 
+# 5a2. rump builds the kernel without _KERNEL_OPT, so usbdi.c does not read
+#     config's usb_dma.h: NUSB_DMA would be 0 and xhci/ehci (ub_usedma) trip
+#     usbdi.c's assertion on the first transfer (drivers/rumpusb, ticket 0080).
+grep -q NUSB_DMA "$nb/sys/rump/dev/lib/libusb/Makefile" ||
+  sed -i 's|^#CPPFLAGS+= -DUHUB_DEBUG|&\nCPPFLAGS+= -DNUSB_DMA=1|' "$nb/sys/rump/dev/lib/libusb/Makefile"
+
 # 5b. rumpuser_dl.c includes <sys/evcnt.h>, which a Linux host lacks: tools'
 #     compat/include gets NetBSD's own, and a sys/stdint.h that picks the host's
 #     <stdint.h> for hosted librumpuser and NetBSD's for the rest (compat/include
@@ -121,6 +127,7 @@ dirs=(lib/librumpuser .WAIT lib/librump .WAIT lib/librumpdev lib/librumpnet lib/
   sys/rump/dev/lib/libpci_if_wm sys/rump/dev/lib/libpci_if_pcn
   sys/rump/dev/lib/libpci_if_re sys/rump/dev/lib/libpci_if_rge sys/rump/dev/lib/libpci_if_igc
   sys/rump/dev/lib/libpci_virtio sys/rump/dev/lib/libvirtio_if_vioif
+  sys/rump/dev/lib/libusb .WAIT sys/rump/dev/lib/libpci_usbhc
   sys/rump/net/lib/libnet sys/rump/net/lib/libnetinet sys/rump/net/lib/libbridge
   sys/rump/net/lib/libvirtif sys/rump/net/lib/liblocal
   sys/rump/fs/lib/libnofifovfs)

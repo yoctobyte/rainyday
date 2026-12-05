@@ -74,7 +74,7 @@ say "done: $out/rumpnic"
 # from above) are taken out and named; the hosted parts compiled hosted
 # (virtif_user.c, a RUMPCOMP_USER file, its freestanding twin left out;
 # librumpuser but for rumpuser_mem.c, whose calls rumpnic makes itself;
-# rumpnic.c, vfiodev.c, confine.c), all --threadsafe (pthreads).
+# rumpnic.c, rumphost.c, vfiodev.c, confine.c), all --threadsafe (pthreads).
 [[ ${ALLPXX:-} == 1 ]] || exit 0
 say "all-pxx: the archives' members"
 ap=$out/allpxx
@@ -99,7 +99,7 @@ for c in "$tree"/netbsd/lib/librumpuser/rumpuser*.c; do
     -I"$tree/tools/compat/include" -I"$inc" -DLIBRUMPUSER -D_REENTRANT
 done
 drv=$here/../drivers
-for c in rumpnic/rumpnic.c lib/vfiodev.c lib/confine.c; do
+for c in rumpnic/rumpnic.c lib/rumphost.c lib/vfiodev.c lib/confine.c; do
   hosted "$drv/$c" "$ap/hosted/$(basename "$c" .c).o" -I"$inc" -I"$drv/../include/uapi"
 done
 say "all-pxx: linking ($(find "$ap/members" -name '*.o' | wc -l) rump objects, $(ls "$ap"/hosted/*.o | wc -l) hosted)"

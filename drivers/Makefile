@@ -56,11 +56,26 @@ RUMP_LIBS := sys/rump/dev/lib/libpci_if_wm/librumpdev_pci_if_wm.a sys/rump/dev/l
 RUMPNIC ?= $(OUT)/rumpnic
 ifdef RUMP
 ifndef PXX
-$(RUMPNIC): rumpnic/rumpnic.c lib/vfiodev.c lib/vfiodev.h lib/confine.c lib/confine.h $(addprefix $(RUMP)/,$(RUMP_LIBS))
+$(RUMPNIC): rumpnic/rumpnic.c lib/rumphost.c lib/rumphost.h lib/vfiodev.c lib/vfiodev.h lib/confine.c lib/confine.h $(addprefix $(RUMP)/,$(RUMP_LIBS))
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/vfiodev.c lib/confine.c \
+	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpnic/rumpnic.c lib/rumphost.c lib/vfiodev.c lib/confine.c \
 	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMP_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
 rumpnic: $(RUMPNIC)
+endif
+endif
+# rumpusb: NetBSD's USB stack (xhci, ehci, ohci, uhci, hubs) in a rump kernel (drivers/rumpusb;
+# ticket 0080), with gcc; RUMP= as for rumpnic, with libusb and libpci_usbhc built
+RUMPUSB_LIBS := sys/rump/dev/lib/libpci_usbhc/librumpdev_pci_usbhc.a sys/rump/dev/lib/libusb/librumpdev_usb.a \
+	sys/rump/dev/lib/libpci/librumpdev_pci.a lib/librumpdev/librumpdev.a \
+	sys/rump/fs/lib/libnofifovfs/librumpvfs_nofifofs.a lib/librumpvfs/librumpvfs.a lib/librump/librump.a
+RUMPUSB ?= $(OUT)/rumpusb
+ifdef RUMP
+ifndef PXX
+$(RUMPUSB): rumpusb/rumpusb.c lib/rumphost.c lib/rumphost.h lib/vfiodev.c lib/vfiodev.h $(addprefix $(RUMP)/,$(RUMPUSB_LIBS))
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I$(RUMP)/dest.stage/usr/include $(UAPI) $(LDFLAGS) -o $@ rumpusb/rumpusb.c lib/rumphost.c lib/vfiodev.c \
+	  -Wl,--whole-archive $(addprefix $(RUMP)/,$(RUMPUSB_LIBS)) -Wl,--no-whole-archive $(RUMP)/lib/librumpuser/librumpuser.a
+rumpusb: $(RUMPUSB)
 endif
 endif
 # the archives rumpnic links, obj-relative (for tools/rump-pxx-build.sh)
@@ -72,5 +87,5 @@ all: $(OUT)/vfiodev_test $(OUT)/confine_test $(OUT)/usbhid
 clean:
 	rm -r -f build build-pxx
 
-.PHONY: all clean rumpnic rump-libs
+.PHONY: all clean rumpnic rumpusb rump-libs
 .DEFAULT_GOAL := all
