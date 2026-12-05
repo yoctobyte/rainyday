@@ -202,3 +202,15 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   was found in, `dparent`; directories by `parent`), so dbus-broker under
   ProtectSystem=full read an empty /etc/machine-id (ENOMEDIUM, five restarts, failed).
   mnttest. Left: machine-id-commit fails with the ro bind (expected).
+- 2026-12-05: systemd's test-vpick, test-stat-util, test-mountpoint-util, test-chase,
+  test-mount-util pass; test-fs-util gets past everything below. Fixed: a trailing '/'
+  wants a directory ("file/": ENOTDIR for every lookup; "link/" follows even for lstat;
+  every such path passed before); linkat's flags (AT_SYMLINK_FOLLOW through
+  /proc/self/fd/N, AT_EMPTY_PATH with CAP_DAC_READ_SEARCH, else ENOENT as Linux before
+  6.10; Landlock: EXDEV for both; an unlinked file ENOENT); /proc/self/fd/N of an
+  unlinked file is the file itself (it went to /dev/null by its text: systemd's
+  fd_reopen would have got the wrong file); a file made by O_CREAT knows its mount
+  (move_mount onto it was EINVAL; a symlink can now be mounted onto it); /proc/mounts
+  a link to self/mounts; readlinkat "" of a non-link ENOENT; a hole punched to the end
+  of a file frees its last page or block too (ramfs and ext2; st_blocks stayed 1).
+  misctest, mnttest, falloctest (ext2/ext4 fsck clean).

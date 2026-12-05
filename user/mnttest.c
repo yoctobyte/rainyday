@@ -19,6 +19,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -187,6 +188,26 @@ int main(int argc, char **argv)
     check("file below, umount copy", umount(at("c/g")) == 0);
     check("file below, umount c", umount(at("c/sub")) == 0 && umount(at("c")) == 0);
     check("file below, umount a/g", umount(at("a/g")) == 0 && has(at("a/g"), "two"));
+    /* a symlink mounted (open_tree, AT_SYMLINK_NOFOLLOW) onto a file just
+       made, by descriptors (systemd's test-mountpoint-util): the file made
+       by O_CREAT knows its mount */
+    {
+        int dfd = open(D, O_DIRECTORY | O_PATH | O_CLOEXEC);
+        int mfd = -1, rfd = -1;
+        check("symlink", symlinkat("/usr", dfd, "sym") == 0);
+        check("open_tree symlink", (mfd = syscall(SYS_open_tree, dfd, "sym", AT_SYMLINK_NOFOLLOW | 1 | O_CLOEXEC)) >= 0);
+        check("made", (rfd = openat(dfd, "reg", O_CLOEXEC | O_CREAT | O_EXCL, 0644)) >= 0);
+        check("move onto it", syscall(SYS_move_mount, mfd, "", rfd, "", 4 | 0x40) == 0);
+        struct stat st;
+        char l[16] = "";
+        check("a symlink there", fstatat(dfd, "reg", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode) &&
+                                 readlinkat(dfd, "reg", l, sizeof l) == 4 && memcmp(l, "/usr", 4) == 0);
+        close(mfd);
+        close(rfd);
+        check("symlink umount", umount2(at("reg"), UMOUNT_NOFOLLOW) == 0 && unlinkat(dfd, "reg", 0) == 0 &&
+                                unlinkat(dfd, "sym", 0) == 0);
+        close(dfd);
+    }
 
     /* MS_MOVE */
     check("move", mount(at("a/sub"), at("b"), 0, MS_MOVE, 0) == 0 && has(at("b/deep"), "D") &&

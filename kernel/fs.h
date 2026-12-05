@@ -51,6 +51,7 @@ struct fs_ops {
     int (*writeback)(struct inode *ip);
 };
 
+#define MAGIC_TEXT ((struct inode *)1)
 struct inode {
     uint64_t ino;
     uint32_t mode;              /* type and permission bits, as in st_mode */
@@ -102,7 +103,7 @@ struct inode {
     uint8_t acl_known;          /* which of them were read (bit 1 << type) */
     /* a /proc magic link (/proc/<pid>/ns/uts): followed, it is this
        inode, not the path its text says */
-    struct inode *(*magic)(struct inode *link);
+    struct inode *(*magic)(struct inode *link);     /* MAGIC_TEXT: follow its text instead */
     int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
     int heap;                   /* a block of its own (ramfs, ext2), freed when nothing reaches it */
     uint8_t memfd;              /* made by memfd_create: it can carry seals */
@@ -297,6 +298,7 @@ int fs_name(struct mount *m, struct inode *ip, char *buf, size_t n);  /* any ino
 int fs_lookup_nofollow(struct path cwd, const char *path, struct inode **out);
 int fs_rmdir(struct path cwd, const char *path);
 int fs_link(struct path odir, const char *oldpath, struct path ndir, const char *newpath);
+int fs_link_path(struct path old, struct path ndir, const char *newpath);
 int fs_rename(struct path odir, const char *oldpath, struct path ndir, const char *newpath);
 int fs_exchange(struct path odir, const char *oldpath, struct path ndir, const char *newpath);
 int fs_mknod(struct path cwd, const char *path, uint32_t mode, uint32_t rdev);

@@ -175,6 +175,25 @@ int main(int argc, char **argv)
     close(fd);
 
     unlink(path);
+
+    /* a small file punched to its end: no blocks left, the size kept
+       (systemd's unlinkat_deallocate; the last page or block is partly
+       past the end, and goes too) */
+    fd = fill(path, 6);
+    check("small file", fd >= 0 && blocks(fd) > 0);
+    check("punched to the end", fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, 4096) == 0);
+    check("no blocks left", fstat(fd, &st) == 0 && st.st_blocks == 0 && st.st_size == 6);
+    if (st.st_blocks)
+        printf("falloctest: %ld blocks left\n", (long)st.st_blocks);
+    close(fd);
+    unlink(path);
+    /* from inside the last block to the end: the data before it stays */
+    fd = fill(path, 6000);
+    check("tail punched", fd >= 0 && fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 5000, 1000) == 0);
+    long tail[][2] = { { 5000, 6000 } };
+    check("tail reads", looks_right(fd, 6000, tail, 1));
+    close(fd);
+    unlink(path);
     if (!bad)
         printf("falloctest: ok\n");
     return bad;

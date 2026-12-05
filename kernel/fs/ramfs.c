@@ -250,6 +250,7 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
        directory renamed away, while a lookup slept: the second audit) */
     uint32_t rf = current ? current->walk_resolve : 0;
     struct mount *start_mnt = ip.mnt;
+    int slash = 0;                      /* the path's last name had a '/' after it: a directory */
     for (;;) {
         if ((rf & WALK_NO_XDEV) && ip.mnt != start_mnt)
             return -EXDEV;
@@ -265,6 +266,8 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
         if (!*p) {
             if (want_parent)
                 return -EISDIR;         /* "/" or "dir/" has no last name */
+            if (slash && (ip.ip->mode & S_IFMT) != S_IFDIR)
+                return -ENOTDIR;        /* ("file/": as Linux) */
             *out = ip;
             return 0;
         }
@@ -278,6 +281,8 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
         while (*rest == '/')
             rest++;
         int final = !*rest && lw->depth == 0 && !lw->text;     /* the path's last name */
+        if (final && *p == '/')
+            slash = 1;
         if ((ip.ip->mode & S_IFMT) != S_IFDIR)
             return -ENOTDIR;
         int sr = may(ip.ip, 1);         /* search permission on each directory */
@@ -339,10 +344,11 @@ static int walk_links(struct path cwd, const char *path, int want_parent, struct
                 return r;
             if ((rf & WALK_NO_SYMLINKS) || ((rf & WALK_NO_MAGICLINKS) && (next->magic || next->gen)))
                 return -ELOOP;
-            if (next->magic) {
-                if (!(next = next->magic(next)))
+            struct inode *to = next->magic ? next->magic(next) : MAGIC_TEXT;
+            if (to != MAGIC_TEXT) {
+                if (!to)
                     return -ENOENT;
-                ip = fs_ipath(next);
+                ip = fs_ipath(to);
                 continue;
             }
             char *text = 0;
@@ -828,12 +834,13 @@ int fs_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_range)
         return 0;
     if (unrom(ip) < 0)
         return -ENOMEM;
-    uint64_t end = len > ip->size - off ? ip->size : off + len;
+    int to_eof = len >= ip->size - off;  /* (the rest of the last page then holds nothing: it goes too) */
+    uint64_t end = to_eof ? ip->size : off + len;
     for (uint64_t pg = off / PAGE_SIZE; pg * PAGE_SIZE < end && pg < ip->npages; pg++) {
         if (!ip->pages[pg])
             continue;
         uint64_t lo = pg * PAGE_SIZE < off ? off - pg * PAGE_SIZE : 0;
-        uint64_t hi = (pg + 1) * PAGE_SIZE > end ? end - pg * PAGE_SIZE : PAGE_SIZE;
+        uint64_t hi = (pg + 1) * PAGE_SIZE > end && !to_eof ? end - pg * PAGE_SIZE : PAGE_SIZE;
         if (lo == 0 && hi == PAGE_SIZE) {
             frame_free(ip->pages[pg]);  /* (a program mapping it keeps its own) */
             ip->pages[pg] = 0;
@@ -946,7 +953,9 @@ int fs_lookup_path_nofollow(struct path cwd, const char *path, struct path *out)
 {
     struct path dir;
     const char *name;
-    size_t len;
+    size_t len = strlen(path);
+    if (len && path[len - 1] == '/')
+        return fs_lookup_path(cwd, path, out);  /* "link/": what it names, a directory (as Linux) */
     int r = walk(cwd, path, 1, &dir, &name, &len);
     if (r == -EISDIR || (r == 0 && ((len == 1 && name[0] == '.') ||
                                     (len == 2 && name[0] == '.' && name[1] == '.'))))
@@ -1064,17 +1073,27 @@ int fs_rmdir(struct path cwd, const char *path)
 /* oldpath from odir, newpath from ndir (each: unless absolute) */
 int fs_link(struct path odir, const char *oldpath, struct path ndir, const char *newpath)
 {
-    struct inode *ip, *dir;
-    struct mount *m;
-    const char *name;
-    size_t len;
     struct path old;
     int r = fs_lookup_path_nofollow(odir, oldpath, &old);
     if (r < 0)
         return r;
+    return fs_link_path(old, ndir, newpath);
+}
+
+/* the file at old linked as newpath (linkat's AT_SYMLINK_FOLLOW and
+   AT_EMPTY_PATH find old their own way) */
+int fs_link_path(struct path old, struct path ndir, const char *newpath)
+{
+    struct inode *ip, *dir;
+    struct mount *m;
+    const char *name;
+    size_t len;
+    int r;
     ip = old.ip;
     if ((ip->mode & S_IFMT) == S_IFDIR)
         return -EPERM;
+    if (ip->nlink == 0)
+        return -ENOENT;                 /* (unlinked, still open: not brought back, as Linux) */
     r = walk_parent(ndir, newpath, &dir, &name, &len, &m);
     if (r < 0)
         return r;

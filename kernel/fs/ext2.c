@@ -1924,7 +1924,10 @@ static int ext2_punch_unl(struct inode *ip, uint64_t off, uint64_t len, int zero
         return r;
     static const char zeros[4096];
     uint64_t bs = fs->bsize;
-    uint64_t first = (off + bs - 1) / bs, last = end / bs;   /* whole blocks: [first, last) */
+    /* whole blocks: [first, last); to the end of the file, its last block
+       too (what follows the end in it holds nothing) */
+    int to_eof = len >= ip->size - off;
+    uint64_t first = (off + bs - 1) / bs, last = to_eof ? (ip->size + bs - 1) / bs : end / bs;
     /* the parts of blocks at the ends, where they are on the disk */
     uint64_t edges[2][2] = { { off, first * bs < end ? first * bs : end },
                              { last * bs > off ? last * bs : off, end } };

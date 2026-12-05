@@ -457,7 +457,95 @@ int main(int argc, char **argv)
         check("name_to_handle_at \"\" from AT_FDCWD",
               syscall(SYS_name_to_handle_at, AT_FDCWD, "", &fh, &mid, AT_EMPTY_PATH) == 0 || errno == EOPNOTSUPP);
         errno = 0;
+        char lb[8];
+        check("readlinkat \"\" of a directory: ENOENT", readlinkat(AT_FDCWD, "", lb, sizeof lb) == -1 && errno == ENOENT);
+        errno = 0;
         check("\"\" without AT_EMPTY_PATH: ENOENT", statx(AT_FDCWD, "", 0, STATX_INO, &sx) == -1 && errno == ENOENT);
+    }
+    /* linkat's flags: AT_EMPTY_PATH links the file a descriptor is open on
+       (ENOENT without CAP_DAC_READ_SEARCH, as Linux before 6.10),
+       AT_SYMLINK_FOLLOW through /proc/self/fd/N (systemd's link_fd, then a
+       rename over the target: linkat_replace); an unlinked file: ENOENT */
+    {
+        char d[] = "/tmp/lkXXXXXX";
+        if (mkdtemp(d)) {
+            int t = open(d, O_DIRECTORY | O_CLOEXEC);
+            int f1 = openat(t, "foo", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+            close(openat(t, "baz", O_CREAT | O_RDWR | O_CLOEXEC, 0600));
+            int o = openat(t, "foo", O_PATH | O_CLOEXEC);
+            errno = 0;
+            int r = linkat(o, "", t, "tmp1", AT_EMPTY_PATH);
+            check("linkat AT_EMPTY_PATH", r == 0 || (errno == ENOENT && geteuid() != 0));
+            char p[64];
+            snprintf(p, sizeof p, "/proc/self/fd/%d", o);
+            check("linkat /proc/self/fd, AT_SYMLINK_FOLLOW", linkat(AT_FDCWD, p, t, "tmp2", AT_SYMLINK_FOLLOW) == 0);
+            check("renamed over", renameat(t, "tmp2", t, "baz") == 0);
+            struct stat a, b;
+            check("the same file", fstat(f1, &a) == 0 && fstatat(t, "baz", &b, 0) == 0 && a.st_ino == b.st_ino);
+            errno = 0;
+            check("linkat bad flags: EINVAL", linkat(t, "foo", t, "x", 0x8000) == -1 && errno == EINVAL);
+            unlinkat(t, "foo", 0);
+            unlinkat(t, "tmp1", 0);
+            unlinkat(t, "baz", 0);
+            errno = 0;
+            check("an unlinked file: ENOENT", linkat(AT_FDCWD, p, t, "back", AT_SYMLINK_FOLLOW) == -1 && errno == ENOENT);
+            /* reopened by its /proc link: the file itself, not what its text names */
+            char got[8] = "";
+            int w = open(p, O_RDWR);
+            check("an unlinked file reopened by /proc/self/fd", w >= 0 && write(w, "kept", 4) == 4 &&
+                  pread(f1, got, 4, 0) == 4 && memcmp(got, "kept", 4) == 0);
+            if (w >= 0)
+                close(w);
+            close(o);
+            close(f1);
+            close(t);
+            rmdir(d);
+        }
+    }
+    /* a trailing '/' wants a directory: "file/" ENOTDIR (stat, lstat,
+       O_PATH, statx), "link/" follows the link even for lstat; and
+       /proc/mounts is a link to self/mounts (O_NOFOLLOW: ELOOP) */
+    {
+        char d[] = "/tmp/tsXXXXXX", f[64], fs[64], l[64], ls[64], dl[64], dls[64];
+        if (mkdtemp(d)) {
+            snprintf(f, sizeof f, "%s/f", d);
+            snprintf(fs, sizeof fs, "%s/f/", d);
+            snprintf(l, sizeof l, "%s/l", d);
+            snprintf(ls, sizeof ls, "%s/l/", d);
+            snprintf(dl, sizeof dl, "%s/dl", d);
+            snprintf(dls, sizeof dls, "%s/dl/", d);
+            close(open(f, O_CREAT | O_WRONLY, 0644));
+            symlink(f, l);
+            symlink(d, dl);
+            struct stat st;
+            struct statx sx;
+            errno = 0;
+            check("stat \"file/\": ENOTDIR", stat(fs, &st) == -1 && errno == ENOTDIR);
+            errno = 0;
+            check("lstat \"file/\": ENOTDIR", lstat(fs, &st) == -1 && errno == ENOTDIR);
+            errno = 0;
+            check("O_PATH \"file/\": ENOTDIR", open(fs, O_PATH) == -1 && errno == ENOTDIR);
+            errno = 0;
+            check("statx \"file/\" nofollow: ENOTDIR",
+                  statx(AT_FDCWD, fs, AT_SYMLINK_NOFOLLOW, STATX_TYPE, &sx) == -1 && errno == ENOTDIR);
+            errno = 0;
+            check("lstat \"link-to-file/\": ENOTDIR", lstat(ls, &st) == -1 && errno == ENOTDIR);
+            check("lstat \"link-to-dir/\": the directory", lstat(dls, &st) == 0 && S_ISDIR(st.st_mode));
+            check("lstat \"link-to-dir\": the link", lstat(dl, &st) == 0 && S_ISLNK(st.st_mode));
+            unlink(dl);
+            unlink(l);
+            unlink(f);
+            rmdir(d);
+        }
+        char t[32] = "";
+        check("/proc/mounts: a link to self/mounts",
+              readlink("/proc/mounts", t, sizeof t - 1) == 11 && strcmp(t, "self/mounts") == 0);
+        errno = 0;
+        check("/proc/mounts O_NOFOLLOW: ELOOP", open("/proc/mounts", O_RDONLY | O_NOFOLLOW) == -1 && errno == ELOOP);
+        int m = open("/proc/mounts", O_RDONLY);
+        check("/proc/mounts read", m >= 0 && read(m, t, 8) > 0);
+        if (m >= 0)
+            close(m);
     }
     if (!bad)
         printf("misctest: ok\n");

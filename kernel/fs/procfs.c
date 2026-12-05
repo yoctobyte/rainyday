@@ -276,6 +276,14 @@ static long gen_self(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d", current ? pid_vnr(current->tgid) : 1);
 }
 
+/* /proc/mounts: a link to self/mounts, as Linux (O_NOFOLLOW on it: ELOOP,
+   systemd's test-fs-util; the reader's own mount namespace) */
+static long gen_mounts_link(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return ksnprintf(buf, n, "self/mounts");
+}
+
 /* ---- per process ---- */
 
 static char state_char(struct proc *p)
@@ -689,6 +697,21 @@ static long gen_fdlink(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "/dev/null");
 }
 
+/* followed: a file with no name left (unlinked, still open) is the file
+   itself, as Linux's magic link (systemd's fd_reopen; its text names
+   nothing); anything else by its text */
+static struct inode *fd_magic(struct inode *ip)
+{
+    struct proc *p = proc_find(ip->arg >> FD_BITS);
+    int fd = ip->arg & (NFILE - 1);
+    if (!p || !ptrace_may_access_fs(p))
+        return MAGIC_TEXT;              /* (the text's own refusal) */
+    struct file *f = p->fdt && fd < NFILE ? p->fdt->files[fd] : 0;
+    if (!f || f->kind != FILE_INODE || !f->inode || f->inode->nlink)
+        return MAGIC_TEXT;
+    return f->inode;
+}
+
 static int fd_lookup(struct inode *dir, const char *name, size_t len, struct inode **out)
 {
     int fd = 0;
@@ -707,6 +730,7 @@ static int fd_lookup(struct inode *dir, const char *name, size_t len, struct ino
         return -ENOMEM;
     ip->mode = S_IFLNK | 0700;
     ip->gen = gen_fdlink;
+    ip->magic = fd_magic;
     ip->arg = (dir->arg << FD_BITS) | fd;
     *out = ip;
     return 0;
@@ -1281,7 +1305,7 @@ void procfs_init(void)
     mkgen("loadavg", S_IFREG | 0444, gen_loadavg, 0);
     mkgen("version", S_IFREG | 0444, gen_version, 0);
     mkgen("cmdline", S_IFREG | 0444, gen_cmdline, 0);
-    mkgen("mounts", S_IFREG | 0444, gen_mounts, 0);
+    mkgen("mounts", S_IFLNK | 0777, gen_mounts_link, 0);
     mkgen("locks", S_IFREG | 0444, gen_locks, 0);
     if (keys_on()) {
         mkgen("keys", S_IFREG | 0444, gen_keys, 0);

@@ -366,6 +366,10 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
         if (r == -EEXIST && !(flags & O_EXCL) &&
             (r = fs_lookup_path(dir, (const char *)path, &at)) == 0)   /* follows a symlink */
             ip = at.ip;
+        /* made: found again for its mount (a file has no parent to find
+           it by: move_mount onto the descriptor, statx's mount id) */
+        if (created && fs_lookup_path_nofollow(dir, (const char *)path, &at) == 0 && at.ip != ip)
+            at.mnt = 0;
     } else if (flags & O_NOFOLLOW) {
         if ((r = fs_lookup_path_nofollow(dir, (const char *)path, &at)) == 0)
             ip = at.ip;
@@ -3503,20 +3507,50 @@ static long sys_renameat(long olddir, unsigned long oldp, long newdir, unsigned 
     return sys_renameat2(olddir, oldp, newdir, newp, 0);
 }
 
-static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned long newp)
+/* linkat: AT_SYMLINK_FOLLOW links what a symlink names (a /proc/self/fd/N
+   too: systemd's link_fd), AT_EMPTY_PATH the file olddir is open on, with
+   CAP_DAC_READ_SEARCH (Linux before 6.10; without it ENOENT, and callers
+   take the /proc way, which needs the descriptor in hand) */
+#define AT_SYMLINK_FOLLOW_  0x400
+static long sys_linkat(long olddir, unsigned long oldp, long newdir, unsigned long newp, int flags)
 {
+    if (flags & ~(AT_SYMLINK_FOLLOW_ | AT_EMPTY_PATH))
+        return -EINVAL;
     if (!(oldp = user_path(oldp, 0)) || !(newp = user_path(newp, 1)))
         return -EFAULT;
-    struct path od, nd;
-    int r = at_dir(olddir, oldp, &od);
+    struct path od, nd, old;
+    int r = at_dir(newdir, newp, &nd);
     if (r < 0)
         return r;
-    r = at_dir(newdir, newp, &nd);
-    if (r < 0)
+    if (!*(const char *)oldp && (flags & AT_EMPTY_PATH)) {
+        if (!capable(CAP_DAC_READ_SEARCH))
+            return -ENOENT;
+        struct file *f = (int)olddir == AT_FDCWD ? 0 : fd_get_raw(olddir);
+        if ((int)olddir == AT_FDCWD)
+            return -EPERM;              /* (the working directory: a directory) */
+        if (!f)
+            return -EBADF;
+        if (!f->inode)
+            return -ENOENT;             /* (a pipe, a socket) */
+        old = (struct path){ f->mnt, f->inode };
+        if (!old.mnt)
+            old.mnt = mount_find(old.ip);
+        if (current->landlock)
+            return -EXDEV;              /* (Landlock: no directory to judge the source by) */
+        return fs_link_path(old, nd, (const char *)newp);
+    }
+    if ((r = at_dir(olddir, oldp, &od)) < 0)
         return r;
     if ((r = landlock_move(od, (const char *)oldp, nd, (const char *)newp, 1, 0)) < 0)
         return r;
-    return fs_link(od, (const char *)oldp, nd, (const char *)newp);
+    if (!(flags & AT_SYMLINK_FOLLOW_))
+        return fs_link(od, (const char *)oldp, nd, (const char *)newp);
+    if ((r = fs_lookup_path(od, (const char *)oldp, &old)) < 0)
+        return r;
+    struct path self;
+    if (current->landlock && (fs_lookup_path_nofollow(od, (const char *)oldp, &self) < 0 || self.ip != old.ip))
+        return -EXDEV;                  /* (Landlock judged the symlink's directory, not the file's) */
+    return fs_link_path(old, nd, (const char *)newp);
 }
 
 static long sys_symlinkat(unsigned long target, long dirfd, unsigned long path)
@@ -3546,6 +3580,8 @@ static long sys_readlinkat(long dirfd, unsigned long path, unsigned long buf, ui
             return -EBADF;
         else if (!(ip = f->kind == FILE_INODE ? f->inode : 0))
             return -EINVAL;
+        if ((ip->mode & S_IFMT) != S_IFLNK)
+            return -ENOENT;             /* ("" names no link: as Linux, not EINVAL) */
     } else {
         int r = at_dir(dirfd, path, &dir);
         if (r < 0)
@@ -5510,8 +5546,8 @@ static long dispatch_args(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64
     case __NR_renameat:           return sys_renameat((long)(int)a0, a1, (long)(int)a2, a3);
     case __NR_renameat2:          return sys_renameat2((long)(int)a0, a1, (long)(int)a2, a3, (unsigned)a4);
     case __NR_rmdir:              return sys_unlinkat(AT_FDCWD, a0, AT_REMOVEDIR);
-    case __NR_link:               return sys_linkat(AT_FDCWD, a0, AT_FDCWD, a1);
-    case __NR_linkat:             return sys_linkat((long)(int)a0, a1, (long)(int)a2, a3);
+    case __NR_link:               return sys_linkat(AT_FDCWD, a0, AT_FDCWD, a1, 0);
+    case __NR_linkat:             return sys_linkat((long)(int)a0, a1, (long)(int)a2, a3, (int)a4);
     case __NR_symlink:            return sys_symlinkat(a0, AT_FDCWD, a1);
     case __NR_symlinkat:          return sys_symlinkat(a0, (long)(int)a1, a2);
     case __NR_readlink:           return sys_readlinkat(AT_FDCWD, a0, a1, a2);
