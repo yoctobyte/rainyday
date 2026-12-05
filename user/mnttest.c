@@ -278,6 +278,9 @@ int main(int argc, char **argv)
         check("sopts: mount", mkdir(at("o"), 0755) == 0 && mount("tmpfs", at("o"), "tmpfs", 0, "mode=700,uid=5") == 0);
         check("sopts: mode=700,uid=5", mountinfo(at("o"), line, sizeof line) &&
                                        strstr(line, " - tmpfs tmpfs rw,") && strstr(line, ",mode=700") && strstr(line, ",uid=5"));
+        check("sopts: the last mode= counts", umount(at("o")) == 0 &&
+                                              mount("tmpfs", at("o"), "tmpfs", 0, "mode=0755,size=1m,mode=0700") == 0 &&
+                                              mountinfo(at("o"), line, sizeof line) && strstr(line, ",mode=700"));
         check("sopts: default", umount(at("o")) == 0 && mount("tmpfs", at("o"), "tmpfs", 0, 0) == 0 &&
                                 mountinfo(at("o"), line, sizeof line) && !strstr(line, "mode=") && !strstr(line, "uid="));
         check("sopts: umount", umount(at("o")) == 0 && rmdir(at("o")) == 0);

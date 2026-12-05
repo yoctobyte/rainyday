@@ -683,6 +683,8 @@ static int bind(struct path from, struct path where, int rec)
 static uint32_t opt_num(const char *data, const char *key, uint32_t base, uint32_t dflt)
 {
     size_t kl = strlen(key);
+    uint32_t v = dflt;                  /* (the last one given counts, as Linux: systemd puts its
+                                           defaults first, "mode=0755,...,mode=0700") */
     for (const char *o = data; o && *o;) {
         if (strncmp(o, key, kl) == 0 && o[kl] == '=') {
             uint32_t m = 0;
@@ -690,14 +692,14 @@ static uint32_t opt_num(const char *data, const char *key, uint32_t base, uint32
             while (*d >= '0' && *d < (char)('0' + base))
                 m = m * base + (uint32_t)(*d++ - '0');
             if (d > o + kl + 1 && (!*d || *d == ','))
-                return m;
+                v = m;
         }
         while (*o && *o != ',')
             o++;
         if (*o == ',')
             o++;
     }
-    return dflt;
+    return v;
 }
 
 /* a filesystem of type *t to mount: its root. ext2 on the block device

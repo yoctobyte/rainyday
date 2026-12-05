@@ -265,3 +265,7 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   the reader's (test-execute's ProtectKernelModules= propagation case). mnttest.
 - 2026-12-05 (9): mountinfo's filesystem options for a tmpfs show mode=, uid=, gid= where not
   the defaults, as Linux (TemporaryFileSystem=/var:mode=0700). mnttest.
+- 2026-12-05 (10): a mount option given twice ("mode=0755,...,mode=0700"): the last counts, as
+  Linux (systemd puts its defaults first). mnttest. Also: ext2/4 refused a clean hash-tree
+  /bin written by Linux 6.18 (its root block's last bytes look like a checksum tail; a block
+  has its tail only when the entries stop there), reported by pixx-7c, checked on their disk.
