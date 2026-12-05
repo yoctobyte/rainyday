@@ -44,3 +44,4 @@ Items, most important first:
 4. CPU: no P-states/turbo (intel_pstate/ACPI _PSS): 1.6 GHz vs 2.7.
 Also: the iTCO watchdog (LPC 8086:9cc3) would self-heal hangs on this headless box: logged
 on 0073. The owner wants the HD 6000 (8086:1626) tested later (gpu-driver-goal: i915).
+- 2026-12-05: The iperf3 -R hang (20:38, 724ff8f+itco): the 90 s receive stopped at exactly 1024 MiB, then the NUC never answered again while the iTCO watchdog (60 s) was running: the kernel lived, the network (rumpnic, wm0) died. A 15 s run (1.62 GB at 928 Mb/s) before it was fine. Added rainyday-netwatch (tools/live; rainyday.netwatch=MIN[:DEV]): MIN minutes without the gateway after it once answered, the state is written to DEV and the box reboots. tools/netwatchtest.sh passes in QEMU. Next: the NUC's cmdline gets rainyday.netwatch=5:/dev/sda6, then repeat to catch rumpnic's state at 1 GiB.
