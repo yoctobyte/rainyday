@@ -236,3 +236,7 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   passing: test-socket-util, test-capability-util, test-cgroup-util, test-signal-util,
   test-memfd-util, test-pidref. test-namespace stops at a translated map ("0 1 1", ids are not
   translated here: known gap, above).
+- 2026-12-05 (4): test-procfs-util passes: /proc/sys/kernel/threads-max (the task table's size;
+  root may lower it, 20 at least; fork and clone EAGAIN past it); rlimittest. Batch also
+  passing: test-time-util, test-user-util, test-env-util, test-conf-files, test-rm-rf,
+  test-dirent-util, test-mkdir, test-sleep-config, test-random-util.

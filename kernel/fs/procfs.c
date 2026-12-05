@@ -1288,6 +1288,21 @@ static long gen_pid_max(struct inode *ip, char *buf, size_t n)
     return ksnprintf(buf, n, "%d\n", 32768);
 }
 
+/* /proc/sys/kernel/threads-max: processes and threads together, at most
+   the table's size; root may lower it (20 at least, as Linux) */
+static long sysctl_threads_max(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    int v = threads_max;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 20 || v > NPROC)
+        return -EINVAL;
+    threads_max = v;
+    return r;
+}
+
 static long gen_mqueue(struct inode *ip, char *buf, size_t n)
 {
     return mqueue_sysctl(ip->arg, buf, n);
@@ -1351,6 +1366,8 @@ void procfs_init(void)
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
     mkgen("sys/vm/max_map_count", S_IFREG | 0444, gen_max_map_count, 0);
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/threads-max", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_threads_max;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);

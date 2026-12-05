@@ -228,6 +228,66 @@ static void nice_lim(void)
     _exit(0);
 }
 
+/* kernel.threads-max: written back the same, lowered (read back so),
+   out of range EINVAL; lowered to 20, forks end in EAGAIN within 20 */
+static int tm_write(int v)
+{
+    int fd = open("/proc/sys/kernel/threads-max", O_WRONLY);
+    char t[16];
+    int len = snprintf(t, sizeof t, "%d\n", v);
+    int r = fd >= 0 && write(fd, t, len) == len ? 0 : -1;
+    if (fd >= 0)
+        close(fd);
+    return r;
+}
+
+static int tm_read(void)
+{
+    char t[16] = { 0 };
+    int fd = open("/proc/sys/kernel/threads-max", O_RDONLY);
+    if (fd < 0 || read(fd, t, sizeof t - 1) <= 0)
+        return -1;
+    close(fd);
+    return atoi(t);
+}
+
+static void threads_max(void)
+{
+    int m = tm_read();
+    if (m < 21)
+        FAIL("threads-max: %d", m);
+    if (tm_write(m) < 0 || tm_write(m - 1) < 0 || tm_read() != m - 1)
+        FAIL("threads-max: lowered by one: %d", tm_read());
+    if (tm_write(19) == 0 || errno != EINVAL)
+        FAIL("threads-max 19: not EINVAL");
+    if (tm_write(20) < 0)
+        FAIL("threads-max 20: %s", strerror(errno));
+    pid_t kids[24];
+    int made = 0, err = 0;
+    for (; made < 24; made++) {
+        pid_t c = fork();
+        if (c == 0) {
+            pause();
+            _exit(0);
+        }
+        if (c < 0) {
+            err = errno;
+            break;
+        }
+        kids[made] = c;
+    }
+    tm_write(m);
+    for (int i = 0; i < made; i++) {
+        kill(kids[i], SIGKILL);
+        waitpid(kids[i], 0, 0);
+    }
+    if (made >= 24 || err != EAGAIN)
+        FAIL("threads-max 20: %d forks, then %s", made, strerror(err));
+    if (tm_read() != m)
+        FAIL("threads-max: not restored");
+    _exit(0);
+}
+
 static void run(const char *what, void (*f)(void))
 {
     pid_t c = fork();
@@ -253,6 +313,7 @@ int main(void)
     run("nr_open", nr_open);
     run("status signals", sig_status);
     run("nice", nice_lim);
+    run("threads-max", threads_max);
     if (!bad)
         printf("rlimittest: ok\n");
     return bad != 0;

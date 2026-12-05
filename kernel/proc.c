@@ -176,6 +176,8 @@ void proc_deadline(struct proc *p)
     p->on_tl = 1;
 }
 
+int threads_max = NPROC;
+
 static struct proc *proc_alloc(void)
 {
     struct proc *p = 0;
@@ -1420,6 +1422,13 @@ long proc_fork(uint64_t flags, uint64_t child_stack, unsigned long ptid, unsigne
             if (procs[i].state != P_UNUSED && procs[i].uid == p->uid)
                 mine++;
         if (mine >= p->rlim[6].cur)
+            return -EAGAIN;
+    }
+    if (threads_max < NPROC) {          /* (kernel.threads-max lowered: every one held to it) */
+        int live = 0;
+        for (int i = 0; i < proc_hi; i++)
+            live += procs[i].state != P_UNUSED;
+        if (live >= threads_max)
             return -EAGAIN;
     }
     struct proc *c = proc_alloc();
