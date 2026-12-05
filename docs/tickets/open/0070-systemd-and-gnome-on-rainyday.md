@@ -286,3 +286,11 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   at most RLIMIT_SIGPENDING or 4096 per process, EAGAIN past it). rtsigtest (new, quick
   list). test-event passes; stat-util, mount-util, mountpoint-util, chase, path-util, fdset,
   io-util, sd-device, ask-password-api pass.
+- 2026-12-05 (15): rtnetlink: RTM_NEWLINK/SETLINK by name (ifindex 0), a new link of a
+  kind (IFLA_LINKINFO) EOPNOTSUPP as Linux without the module (test-local-addresses skips
+  its dummy part), attribute types without NLA_F_NESTED/NET_BYTEORDER. NETLINK_SOCK_DIAG
+  with unix_diag, one socket by inode (af_unix_get_qlen). An abstract name's lookup no
+  longer finds an accepted socket's copy of it (a second connect to an autobound
+  listener was ECONNREFUSED; the name stayed taken after the listener closed).
+  rtnltest, unixdiagtest (new, quick list), unixqtest. test-local-addresses and
+  test-socket-netlink pass; network-tables, in-addr-util, firewall-util pass.

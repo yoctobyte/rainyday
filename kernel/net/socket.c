@@ -482,7 +482,7 @@ long sys_socket(int domain, int type, int proto)
         if (type != SOCK_RAW && type != SOCK_DGRAM)
             return -EINVAL;
         if (proto != 0 && proto != NETLINK_KOBJECT_UEVENT && proto != NETLINK_GENERIC &&
-            proto != NETLINK_NETFILTER)   /* NETLINK_ROUTE; hotplug events; generic (its controller); nftables (netlink.c) */
+            proto != NETLINK_NETFILTER && proto != 4 /* NETLINK_SOCK_DIAG: unix_diag */)   /* NETLINK_ROUTE; hotplug events; generic (its controller); nftables (netlink.c) */
             return -EPROTONOSUPPORT;
         struct socket *s = sock_new(type, proto);
         if (!s)

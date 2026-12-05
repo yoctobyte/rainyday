@@ -108,6 +108,7 @@ struct socket {
     struct inode *uinode;       /* bound to this socket file */
     char uname[109];            /* the bound name (abstract: starts with NUL) */
     uint32_t unamelen;
+    int uname_copy;             /* uname: the listener's, shown by an accepted one (not its own) */
     struct socket *unext;       /* all AF_UNIX sockets */
     uint64_t serial;            /* AF_UNIX: never reused, to find it again after a sleep */
     /* AF_UNIX: the collector of descriptor cycles (unix.c unix_gc) */
@@ -166,6 +167,12 @@ struct socket *unix_new(int type);
 void unix_close(struct socket *s);
 long unix_bind(struct socket *s, uint64_t addr, uint64_t len);
 long unix_listen(struct socket *s, int backlog);
+struct unix_diag_info {
+    uint8_t type, state;
+    uint32_t rq, wq;
+    uint64_t cookie;
+};
+int unix_diag_find(uint32_t ino, uint64_t cookie, struct unix_diag_info *out);
 long unix_connect(struct socket *s, uint64_t addr, uint64_t len);
 struct socket *unix_accept(struct socket *s, int nonblock, int *err);
 long unix_socketpair(int type, struct socket **a, struct socket **b);

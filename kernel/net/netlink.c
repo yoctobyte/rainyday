@@ -344,7 +344,7 @@ static const void *find_attr(const struct nlmsghdr *h, uint32_t body, uint16_t t
         const struct rtattr *a = (const struct rtattr *)((const uint8_t *)h + off);
         if (a->len < sizeof *a || off + a->len > h->len)
             break;
-        if (a->type == type)
+        if ((a->type & 0x3fff) == type)     /* (NLA_F_NESTED, NLA_F_NET_BYTEORDER: flags) */
             return a->len >= sizeof *a + need ? a + 1 : 0;
         off += ALIGN4(a->len);
     }
@@ -491,11 +491,26 @@ static int change(const struct nlmsghdr *h)
     case RTM_SETLINK: {
         if (h->len < sizeof *h + sizeof(struct ifinfomsg))
             return -EINVAL;
-        const struct ifinfomsg *i = (const void *)(h + 1);
+        struct ifinfomsg ic = *(const struct ifinfomsg *)(h + 1), *i = &ic;
         char want[16];
         int got = ifname_attr(h, sizeof *i, want);
         if (got < 0)
             return got;
+        if (i->index == 0) {
+            /* named, not numbered: that one (ip link set NAME ...). None
+               such: a new one, of a kind (IFLA_LINKINFO: dummy, veth,
+               bridge ..) of which there are none here, EOPNOTSUPP as Linux
+               without the kind's module; else ENODEV */
+            struct netdev *d = got ? nl_dev_name(want) : 0;
+            if (got && strcmp(want, "lo") == 0)
+                i->index = LO_INDEX;
+            else if (d)
+                i->index = d->index;
+            else
+                return h->type == RTM_NEWLINK && find_attr(h, sizeof *i, 18 /* IFLA_LINKINFO */, 0) ?
+                       -EOPNOTSUPP : -ENODEV;
+            got = 0;                    /* (the name found it: no rename) */
+        }
         if (got) {                      /* the name first, then the flags (as Linux) */
             int err = rename_dev(i->index, want);
             if (err)
@@ -609,6 +624,59 @@ static void ctrl_family(struct out *o, uint16_t flags)
     attr32(o, CTRL_ATTR_HDRSIZE, 0);
     attr32(o, CTRL_ATTR_MAXATTR, 10);
     end(o);
+}
+
+/* ---- sock_diag (NETLINK_SOCK_DIAG): unix_diag, one socket by its inode
+   (systemd's af_unix_get_qlen: a listener's queue). Other families, and
+   dumps (ss -x), ENOENT/EOPNOTSUPP. ---- */
+#define SOCK_DIAG_BY_FAMILY 20
+#define UDIAG_SHOW_RQLEN    0x10
+#define UNIX_DIAG_RQLEN     4
+
+struct unix_diag_req_k {
+    uint8_t family, protocol;
+    uint16_t pad;
+    uint32_t states, ino, show;
+    uint32_t cookie[2];
+};
+
+static void diag_request(struct out *o, const struct nlmsghdr *h)
+{
+    if (h->type != SOCK_DIAG_BY_FAMILY || h->len < sizeof *h + sizeof(struct unix_diag_req_k)) {
+        reply_error(o, h, -EINVAL);
+        return;
+    }
+    struct unix_diag_req_k q;
+    memcpy(&q, h + 1, sizeof q);
+    if (q.family != AF_UNIX) {
+        reply_error(o, h, -ENOENT);     /* (as Linux without that family's module) */
+        return;
+    }
+    if (h->flags & NLM_F_DUMP) {
+        reply_error(o, h, -EOPNOTSUPP);
+        return;
+    }
+    struct unix_diag_info d;
+    uint64_t cookie = (uint64_t)q.cookie[0] | (uint64_t)q.cookie[1] << 32;
+    int err = unix_diag_find(q.ino, cookie, &d);
+    if (err) {
+        reply_error(o, h, err);
+        return;
+    }
+    uint8_t *m = begin(o, SOCK_DIAG_BY_FAMILY, 0, 16);     /* struct unix_diag_msg */
+    m[0] = AF_UNIX;
+    m[1] = d.type;
+    m[2] = d.state;
+    memcpy(m + 4, &q.ino, 4);
+    uint32_t c[2] = { (uint32_t)d.cookie, (uint32_t)(d.cookie >> 32) };
+    memcpy(m + 8, c, 8);
+    if (q.show & UDIAG_SHOW_RQLEN) {
+        uint32_t rq[2] = { d.rq, d.wq };
+        attr(o, UNIX_DIAG_RQLEN, rq, 8);
+    }
+    end(o);
+    if (h->flags & NLM_F_ACK)
+        reply_error(o, h, 0);
 }
 
 /* ---- nftables (NETLINK_NETFILTER, subsystem NFNL_SUBSYS_NFTABLES) ----
@@ -748,7 +816,10 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
         if (h->len < sizeof *h || off + h->len > n)
             break;
         o->seq = h->seq;
-        if (s->proto == NETLINK_GENERIC) {
+        if (s->proto == 4 /* NETLINK_SOCK_DIAG */) {
+            if (h->flags & NLM_F_REQUEST)
+                diag_request(o, h);
+        } else if (s->proto == NETLINK_GENERIC) {
             if (h->flags & NLM_F_REQUEST)
                 genl_request(o, h);
         } else if (s->proto == NETLINK_NETFILTER) {

@@ -68,6 +68,24 @@ int main(void)
         close(c[i]);
     close(l);
     unlink(a.sun_path);
+    /* an abstract name (autobind): a second client finds the listener,
+       not the first one's queued end (which shows the same name); the
+       listener closed, the name is free though that end lives on */
+    int al = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un aa = { AF_UNIX }, got_a;
+    socklen_t gl = sizeof got_a;
+    check("autobind", bind(al, (void *)&aa, sizeof(sa_family_t)) == 0 && listen(al, 8) == 0 &&
+                      getsockname(al, (void *)&got_a, &gl) == 0 && gl > sizeof(sa_family_t));
+    int k1 = socket(AF_UNIX, SOCK_STREAM, 0), k2 = socket(AF_UNIX, SOCK_STREAM, 0);
+    check("abstract: 1st connect", connect(k1, (void *)&got_a, gl) == 0);
+    check("abstract: 2nd connect", connect(k2, (void *)&got_a, gl) == 0);
+    int acc = accept(al, 0, 0);
+    check("accepted", acc >= 0);
+    close(al);
+    int again = socket(AF_UNIX, SOCK_STREAM, 0);
+    check("the name free again", bind(again, (void *)&got_a, gl) == 0);
+    close(again), close(acc), close(k1), close(k2);
+
     if (!bad)
         printf("unixqtest: ok\n");
     return bad;

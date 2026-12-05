@@ -468,8 +468,9 @@ static struct socket *find_name(const char *name, uint32_t nlen, int *err)
     *err = -ECONNREFUSED;
     if (name[0] == 0) {
         for (struct socket *o = unix_socks; o; o = o->unext)
-            if (o->unamelen == nlen && memcmp(o->uname, name, nlen) == 0 &&
-                o->net == net_now())    /* (abstract names are the namespace's) */
+            if (o->unamelen == nlen && memcmp(o->uname, name, nlen) == 0 && !o->uname_copy &&
+                o->net == net_now())    /* (abstract names are the namespace's; an accepted
+                                           socket's copy of its listener's is not one) */
                 return o;
         return 0;
     }
@@ -637,6 +638,7 @@ long unix_connect(struct socket *s, uint64_t addr, uint64_t len)
     my_groups(c->peer_groups, &c->peer_ngroups);
     memcpy(c->uname, t->uname, t->unamelen);
     c->unamelen = t->unamelen;
+    c->uname_copy = 1;
     if (t->acc_tail)
         t->acc_tail->acc_next = c;
     else
@@ -1097,4 +1099,33 @@ void unix_shutdown(struct socket *s, int how)
     poke(s);
     if (s->peer)
         poke(s->peer);
+}
+
+/* unix_diag (NETLINK_SOCK_DIAG): the socket of inode ino in the caller's
+   network namespace (cookie: its SO_COOKIE, or all ones for any). Its
+   type, state (TCP_LISTEN 10, _ESTABLISHED 1, _CLOSE 7), and queue: a
+   listener's connections waiting and its backlog, else the bytes unread
+   and those its peer has not read yet. 0, -ENOENT, -ESTALE (the cookie) */
+int unix_diag_find(uint32_t ino, uint64_t cookie, struct unix_diag_info *out)
+{
+    for (struct socket *s = unix_socks; s; s = s->unext) {
+        if ((uint32_t)s->id != ino || s->net != net_now())
+            continue;
+        if (cookie != ~0ull && cookie != s->id)
+            return -ESTALE;
+        out->type = (uint8_t)s->type;
+        out->state = s->listening ? 10 : s->connected ? 1 : 7;
+        out->cookie = s->id;
+        if (s->listening) {
+            out->rq = (uint32_t)s->nq;
+            out->wq = (uint32_t)s->backlog;
+        } else if (s->type == SOCK_STREAM) {
+            out->rq = (uint32_t)(s->rtail - s->rhead);
+            out->wq = s->peer ? (uint32_t)(s->peer->rtail - s->peer->rhead) : 0;
+        } else {
+            out->rq = out->wq = 0;
+        }
+        return 0;
+    }
+    return -ENOENT;
 }
