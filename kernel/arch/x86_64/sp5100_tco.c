@@ -28,6 +28,7 @@
 #include "../../proc.h"
 #include "../../lib/string.h"
 #include "sp5100_tco.h"
+#include "itco.h"
 
 #define PM_INDEX 0xCD6
 #define PM_DATA 0xCD7
@@ -143,7 +144,12 @@ static void stop(void)
 
 int arch_watchdog_running(void)
 {
-    return wdt && running;
+    return (wdt && running) || itco_running();      /* (AMD's, or Intel's: itco.c) */
+}
+
+int sp5100_tco_seconds(void)
+{
+    return opt_seconds;
 }
 
 void sp5100_tco_stop(void)
