@@ -1,0 +1,38 @@
+---
+id: 0080
+type: feature
+area: dev
+prio: 40
+parent: 
+blocked-by:
+owner:
+created: 2026-12-05
+summary: libusb-level access to any USB device through the userland xHCI driver, isochronous high-bandwidth IN, and a Rainyday vs Alpine streaming benchmark with the SDR "black" on the NUC. Owner: do not start before the go.
+---
+
+# 0080 Generic USB access from userland (usbfs for libusb), isochronous high-bandwidth IN, SDR streaming benchmark on the NUC
+
+What and why.
+
+Done when: 
+
+## Log
+
+- 2026-12-05: opened.
+
+From the owner via poke-bc, 2026-12-05. NOT TO START until the owner gives the go (weighing
+the cost; tokens limited).
+
+Test device: SDR "black" on the NUC (fleet-notes HOSTS.md nuc row): MSi2500 clone, USB
+1df7:2500, high-speed, xHCI 0000:00:14.0 port 2-2. Isochronous IN high-bandwidth,
+wMaxPacketSize 0x1400 (3 x 1024 B per microframe, up to ~24 MB/s), plus a 1x1024 and a bulk
+512 endpoint. Linux userland: libmirisdr-5 + SoapyMiri (fleet-notes PROJECTS.md, loopantenna).
+
+Today: xHCI 9cb1 and EHCI 9ca6 go to the vfio userland drivers; only usbhid.N runs; no
+/dev/bus/usb or usbfs, so the device is unreachable. Under Alpine (`nuc boot alpine`) it
+enumerates with no kernel driver bound: the reference.
+
+Possible cut: (1) generic device access from userland, usbfs-like, enough for libusb
+(control, bulk, interrupt; claim/release); (2) isochronous, high-bandwidth (mult 3) IN; (3) a
+benchmark streaming black at 2-8 MS/s for N minutes, gaps and CPU use, Rainyday vs Alpine,
+same box.
