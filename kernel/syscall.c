@@ -1191,8 +1191,10 @@ static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
     if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct inode *self = 0;             /* AT_EMPTY_PATH: the descriptor's own file */
+    struct path at = { 0, 0 };          /* (and where it is: a read-only mount's EROFS) */
     if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH) && (int)dirfd == AT_FDCWD) {
-        self = current->cwd.ip;         /* ("" from AT_FDCWD: the working directory) */
+        at = current->cwd;              /* ("" from AT_FDCWD: the working directory) */
+        self = at.ip;
     } else if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
         struct file *f = fd_get_raw(dirfd);
         if (!f)
@@ -1200,6 +1202,7 @@ static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
         if (!f->inode)
             return 0;                   /* (a pipe, a socket: its owner's, as Linux's anon inodes) */
         self = f->inode;
+        at = (struct path){ f->mnt, f->inode };
     }
     struct proc *p = current;
     uint32_t fsuid = p->fsuid, fsgid = p->fsgid;
@@ -1213,9 +1216,16 @@ static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
     struct path dir;
     struct inode *ip = self;
     int r = self ? 0 : at_dir(dirfd, path, &dir);
-    if (r == 0 && !self)
-        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_nofollow(dir, (const char *)path, &ip)
-                                          : fs_lookup(dir, (const char *)path, &ip);
+    if (r == 0 && !self) {
+        r = (flags & AT_SYMLINK_NOFOLLOW) ? fs_lookup_path_nofollow(dir, (const char *)path, &at)
+                                          : fs_lookup_path(dir, (const char *)path, &at);
+        ip = at.ip;
+    }
+    /* W_OK on a read-only mount: EROFS, before the permissions (Linux's
+       inode_permission); a device, FIFO or socket stays writable there */
+    uint32_t t = ip ? ip->mode & S_IFMT : 0;
+    if (r == 0 && (mode & 2) && (t == S_IFREG || t == S_IFDIR || t == S_IFLNK))
+        r = mount_writable(at);
     if (r == 0 && (mode & 7))
         r = may(ip, mode & 7);
     p->fsuid = fsuid;

@@ -997,6 +997,27 @@ static void mount_point(struct mount *m, char *dir, size_t n)
         ksnprintf(dir, n, "?");
 }
 
+/* a field of /proc/mounts or mountinfo: space, tab, newline and backslash
+   as \ooo (Linux's mangle; systemd and libmount unescape them: a path
+   with a space split the line otherwise) */
+static const char *mangle(const char *s, char *out, size_t n)
+{
+    size_t k = 0;
+    for (; *s && k + 5 < n; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\\') {
+            out[k++] = '\\';
+            out[k++] = (char)('0' + (c >> 6));
+            out[k++] = (char)('0' + ((c >> 3) & 7));
+            out[k++] = (char)('0' + (c & 7));
+        } else {
+            out[k++] = (char)c;
+        }
+    }
+    out[k] = 0;
+    return out;
+}
+
 /* /proc/mounts: what is mounted where, as the reader sees it */
 int mount_describe(char *buf, size_t n)
 {
@@ -1006,11 +1027,11 @@ int mount_describe(char *buf, size_t n)
     for (struct mount *m = next_after(0); m && len < (int)n; m = next_after(m->seq)) {
         if (m->ns != cur_ns())
             continue;
-        char dir[256], opts[64];
+        char dir[256], opts[64], md[400], ms[400];
         mount_point(m, dir, sizeof dir);
         mnt_opts(m->flags, opts, sizeof opts);
-        len += ksnprintf(buf + len, n - (size_t)len, "%s %s %s %s 0 0\n", m->src, dir,
-                         types[m->type].name, opts);
+        len += ksnprintf(buf + len, n - (size_t)len, "%s %s %s %s 0 0\n", mangle(m->src, ms, sizeof ms),
+                         mangle(dir, md, sizeof md), types[m->type].name, opts);
     }
     return len < (int)n ? len : (int)n - 1;
 }
@@ -1026,15 +1047,16 @@ int mount_describe_info(char *buf, size_t n)
     for (struct mount *m = next_after(0); m && len < (int)n; m = next_after(m->seq)) {
         if (m->ns != cur_ns())
             continue;
-        char dir[256], root[256], opts[64];
+        char dir[256], root[256], opts[64], md[400], mr[400], ms[400];
         mount_point(m, dir, sizeof dir);
         if (fs_inner_path(m->root, root, sizeof root) < 0)
             ksnprintf(root, sizeof root, "/");
         mnt_opts(m->flags, opts, sizeof opts);
         int sbro = ext2_of(m) && ext2_readonly(ext2_of(m));
         len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s - %s %s %s\n", m->id,
-                         m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF, root, dir,
-                         opts, types[m->type].name, m->src, sbro ? "ro" : "rw");
+                         m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF,
+                         mangle(root, mr, sizeof mr), mangle(dir, md, sizeof md), opts, types[m->type].name,
+                         mangle(m->src, ms, sizeof ms), sbro ? "ro" : "rw");
     }
     return len < (int)n ? len : (int)n - 1;
 }

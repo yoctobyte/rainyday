@@ -235,6 +235,42 @@ int main(int argc, char **argv)
     check("proc twice", mount("proc", at("c"), "proc", 0, 0) == 0 && access(at("c/self/stat"), F_OK) == 0 &&
                         umount(at("c")) == 0);
 
+    /* a mount point with a space and a backslash: \040 and \134 in
+       /proc/self/mountinfo and /proc/mounts, as Linux (systemd's
+       BindPaths= of "a b" looked for it in vain) */
+    {
+        static char tab[65536];
+        check("odd name mkdir", mkdir(at("s p\\q"), 0755) == 0);
+        check("odd name mount", mount("odd src", at("s p\\q"), "tmpfs", 0, 0) == 0);
+        const char *files[2] = { "/proc/self/mountinfo", "/proc/mounts" };
+        for (int i = 0; i < 2; i++) {
+            int fd = open(files[i], O_RDONLY);
+            long n = 0, k;
+            while (fd >= 0 && (k = read(fd, tab + n, sizeof tab - 1 - n)) > 0)
+                n += k;
+            if (fd >= 0)
+                close(fd);
+            tab[n] = 0;
+            check(i ? "/proc/mounts: escaped" : "mountinfo: escaped",
+                  strstr(tab, "/s\\040p\\134q ") != 0 && strstr(tab, "odd\\040src ") != 0);
+        }
+        check("odd name umount", umount(at("s p\\q")) == 0 && rmdir(at("s p\\q")) == 0);
+    }
+
+    /* access(W_OK) on a read-only mount: EROFS for a directory or file, a
+       device node still writable (systemd's PrivateDevices= test: "test
+       ! -w /dev/" as root) */
+    check("ro: mount", mkdir(at("r"), 0755) == 0 && mount("tmpfs", at("r"), "tmpfs", 0, 0) == 0 &&
+                       put(at("r/f"), "x") == 0 && mknod(at("r/null"), S_IFCHR | 0666, makedev(1, 3)) == 0 &&
+                       mount(0, at("r"), 0, MS_REMOUNT | MS_RDONLY, 0) == 0);
+    errno = 0;
+    check("ro: a directory W_OK EROFS", access(at("r"), W_OK) == -1 && errno == EROFS);
+    errno = 0;
+    check("ro: a file W_OK EROFS", access(at("r/f"), W_OK) == -1 && errno == EROFS);
+    check("ro: R_OK still", access(at("r/f"), R_OK) == 0);
+    check("ro: a device node W_OK", access(at("r/null"), W_OK) == 0);
+    check("ro: umount", umount(at("r")) == 0 && rmdir(at("r")) == 0);
+
     check("tmpfs umount", chdir("/") == 0 && umount(D) == 0 && rmdir(D) == 0);
     if (!bad)
         printf("mnttest: ok\n");

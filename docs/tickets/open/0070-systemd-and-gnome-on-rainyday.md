@@ -256,3 +256,8 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   systemd-sysctl sets 4194304 and no unit fails at boot now. rlimittest. The test image
   (/scratch/rainyday/sd.img) got diffutils (test-execute runs /usr/bin/cmp). test-execute's
   unprivileged half passes; next: BindPaths= as root (exit 226).
+- 2026-12-05 (7): /proc/mounts and mountinfo escape space, tab, newline and backslash as \ooo
+  (as Linux; systemd's BindPaths= of a path with a space bound it again and again, never
+  finding it in mountinfo, then gave up with 226/NAMESPACE). access(W_OK) on a read-only mount
+  is EROFS for files, directories and symlinks (devices, FIFOs, sockets still writable), before
+  the permissions. mnttest (checked on Linux too, in a private mount namespace).
