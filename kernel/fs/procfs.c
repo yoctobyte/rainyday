@@ -125,10 +125,14 @@ static long gen_cmdline(struct inode *ip, char *buf, size_t n)
     return len;
 }
 
+/* /proc/PID/mounts, mountinfo: that process's mount namespace's, as
+   Linux (systemd: a service's mounts are not its manager's) */
 static long gen_mountinfo(struct inode *ip, char *buf, size_t n)
 {
-    (void)ip;
-    return mount_describe_info(buf, n);
+    struct proc *p = ip->arg > 0 ? proc_find(ip->arg) : 0;
+    if (ip->arg > 0 && !p)
+        return 0;                       /* (gone) */
+    return mount_describe_info(p, buf, n);
 }
 
 static long gen_locks(struct inode *ip, char *buf, size_t n)
@@ -151,8 +155,10 @@ static long gen_key_users(struct inode *ip, char *buf, size_t n)
 
 static long gen_mounts(struct inode *ip, char *buf, size_t n)
 {
-    (void)ip;
-    return mount_describe(buf, n);
+    struct proc *p = ip->arg > 0 ? proc_find(ip->arg) : 0;
+    if (ip->arg > 0 && !p)
+        return 0;
+    return mount_describe(p, buf, n);
 }
 
 static long gen_filesystems(struct inode *ip, char *buf, size_t n)

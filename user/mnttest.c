@@ -271,6 +271,46 @@ int main(int argc, char **argv)
     check("ro: a device node W_OK", access(at("r/null"), W_OK) == 0);
     check("ro: umount", umount(at("r")) == 0 && rmdir(at("r")) == 0);
 
+    /* /proc/PID/mountinfo: that process's namespace's, not the reader's
+       (systemd's ProtectKernelModules= test: the service's own mount not
+       in its manager's) */
+    {
+        int go[2], done[2];
+        check("ns: pipes", pipe(go) == 0 && pipe(done) == 0 && mkdir(at("n"), 0755) == 0);
+        pid_t c = fork();
+        if (c == 0) {
+            char b;
+            int ok = unshare(CLONE_NEWNS) == 0 && mount(0, "/", 0, MS_REC | MS_PRIVATE, 0) == 0 &&
+                     mount("nsonly", at("n"), "tmpfs", 0, 0) == 0;
+            write(done[1], ok ? "y" : "n", 1);
+            read(go[0], &b, 1);
+            _exit(0);
+        }
+        char b = 0, path[64];
+        read(done[0], &b, 1);
+        static char tab[65536];
+        snprintf(path, sizeof path, "/proc/%d/mountinfo", (int)c);
+        int seen[2] = { 0, 0 };
+        const char *files[2] = { path, "/proc/self/mountinfo" };
+        for (int i = 0; i < 2; i++) {
+            int fd = open(files[i], O_RDONLY);
+            long n = 0, k;
+            while (fd >= 0 && (k = read(fd, tab + n, sizeof tab - 1 - n)) > 0)
+                n += k;
+            if (fd >= 0)
+                close(fd);
+            tab[n] = 0;
+            seen[i] = strstr(tab, " nsonly ") != 0;
+        }
+        write(go[1], "x", 1);
+        waitpid(c, 0, 0);
+        check("ns: the child mounted", b == 'y');
+        check("ns: in the child's mountinfo", seen[0]);
+        check("ns: not in the reader's", !seen[1]);
+        rmdir(at("n"));
+        close(go[0]), close(go[1]), close(done[0]), close(done[1]);
+    }
+
     check("tmpfs umount", chdir("/") == 0 && umount(D) == 0 && rmdir(D) == 0);
     if (!bad)
         printf("mnttest: ok\n");

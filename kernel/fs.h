@@ -56,6 +56,7 @@ struct fs_ops {
 
 #define MAGIC_TEXT 1
 struct path;
+struct proc;
 struct inode {
     uint64_t ino;
     uint32_t mode;              /* type and permission bits, as in st_mode */
@@ -374,9 +375,9 @@ static inline void sysfs_pci_add(int i) { (void)i; }
 static inline void sysfs_pci_remove(int i) { (void)i; }
 #endif
 void mount_shutdown(void);
-int mount_describe(char *buf, size_t n);
+int mount_describe(struct proc *p, char *buf, size_t n);  /* p's namespace's (0: the caller's) */
 int mount_statfs(struct path p, void *out);     /* 1: filled in (a mounted filesystem) */
-int mount_describe_info(char *buf, size_t n);   /* /proc/PID/mountinfo */
+int mount_describe_info(struct proc *p, char *buf, size_t n);   /* /proc/PID/mountinfo */
 
 /* initramfs: a cpio archive in the newc format */
 int initramfs_load(const void *archive, uint64_t size);

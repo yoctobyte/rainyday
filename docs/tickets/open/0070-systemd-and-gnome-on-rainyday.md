@@ -261,3 +261,5 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   finding it in mountinfo, then gave up with 226/NAMESPACE). access(W_OK) on a read-only mount
   is EROFS for files, directories and symlinks (devices, FIFOs, sockets still writable), before
   the permissions. mnttest (checked on Linux too, in a private mount namespace).
+- 2026-12-05 (8): /proc/PID/mounts and mountinfo describe that process's mount namespace, not
+  the reader's (test-execute's ProtectKernelModules= propagation case). mnttest.

@@ -1019,13 +1019,14 @@ static const char *mangle(const char *s, char *out, size_t n)
 }
 
 /* /proc/mounts: what is mounted where, as the reader sees it */
-int mount_describe(char *buf, size_t n)
+int mount_describe(struct proc *p, char *buf, size_t n)
 {
     if (n == 0)
         return 0;
+    struct ns *ns = ns_of(p ? p : current, NS_MNT);
     int len = 0;
     for (struct mount *m = next_after(0); m && len < (int)n; m = next_after(m->seq)) {
-        if (m->ns != cur_ns())
+        if (m->ns != ns)
             continue;
         char dir[256], opts[64], md[400], ms[400];
         mount_point(m, dir, sizeof dir);
@@ -1039,13 +1040,14 @@ int mount_describe(char *buf, size_t n)
 /* /proc/PID/mountinfo: id, parent's id, device, the root of the mount in
    its filesystem, mount point, options; "-", type, source, the
    filesystem's own options */
-int mount_describe_info(char *buf, size_t n)
+int mount_describe_info(struct proc *p, char *buf, size_t n)
 {
     if (n == 0)
         return 0;
+    struct ns *ns = ns_of(p ? p : current, NS_MNT);
     int len = 0;
     for (struct mount *m = next_after(0); m && len < (int)n; m = next_after(m->seq)) {
-        if (m->ns != cur_ns())
+        if (m->ns != ns)
             continue;
         char dir[256], root[256], opts[64], md[400], mr[400], ms[400];
         mount_point(m, dir, sizeof dir);
