@@ -405,6 +405,7 @@ static void proc_free(struct proc *p)
     ns_exit(p);
     sighand_put(p->sighand);
     p->sighand = 0;
+    signal_drop_queued(p, ~0ull);
     kfree(p->kstack);
     p->kstack = 0;
     for (int i = 0; i < 4; i++) {

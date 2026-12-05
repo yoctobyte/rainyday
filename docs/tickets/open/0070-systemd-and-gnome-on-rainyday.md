@@ -281,3 +281,8 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   SIGHUP+SIGCONT to its foreground; ENOTTY when not one's own), as Linux's
   disassociate_ctty; TIOCGPKT (0) and TIOCPKT (off only) on a pty master; a TIOCGPTPEER
   slave is on devpts for fstatfs. ttytest. test-terminal-util passes.
+- 2026-12-05 (14): real-time signals queue (each sigqueue of a signal 32 and up taken once,
+  in order, with its value: sigtimedwait, signalfd, handlers; SIG_IGN drops the queued;
+  at most RLIMIT_SIGPENDING or 4096 per process, EAGAIN past it). rtsigtest (new, quick
+  list). test-event passes; stat-util, mount-util, mountpoint-util, chase, path-util, fdset,
+  io-util, sd-device, ask-password-api pass.

@@ -161,6 +161,8 @@ struct sighand {
     struct k_sigaction act[NSIG + 1];
 };
 
+struct rtsig;
+
 /* what a pending signal carries (siginfo_t's fields, as the code reads them) */
 struct ksiginfo {
     int32_t code;               /* SI_USER 0, SI_KERNEL 0x80, SI_QUEUE -1, SI_TIMER -2, SI_TKILL -6, CLD_* .. */
@@ -296,6 +298,9 @@ struct proc {
     /* signals */
     uint64_t sig_pending, sig_blocked;
     struct ksiginfo siginfo[NSIG + 1];  /* with each pending signal */
+    struct rtsig *rtq;                  /* real-time signals queued behind the one pending, in order */
+    int rtq_n;
+    uint64_t rt_used;                   /* signals whose siginfo was handed out, the next one queued */
     uint64_t saved_mask;        /* rt_sigsuspend: the mask to restore */
     uint64_t sig_waiting;       /* rt_sigtimedwait: signals that end the wait */
     uint64_t alarm_tick;        /* ITIMER_REAL (process leader): SIGALRM at this tick */
@@ -636,6 +641,7 @@ int signal_send_process_info(struct proc *p, int sig, const struct ksiginfo *inf
 void siginfo_user(struct ksiginfo *k, int code);   /* code, and the caller's pid and uid */
 void siginfo_out(int sig, const struct ksiginfo *k, void *out);  /* a 128-byte siginfo_t */
 int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info);  /* the lowest; 0: none */
+void signal_drop_queued(struct proc *p, uint64_t set);    /* queued real-time ones of set: gone */
 int signal_send_group(int pgid, int sig);
 struct ksiginfo;
 long signal_kill_group(int pgid, int sig, const struct ksiginfo *info); /* a user's: each member checked */

@@ -2,6 +2,7 @@
    is delivered and how. The frame a handler is called with is the arch's
    (arch/<arch>/signal.c, arch_signal_frame and rt_sigreturn). */
 #include <stdint.h>
+#include "kmalloc.h"
 #include "proc.h"
 #include "ns.h"
 #include "fs.h"
@@ -84,6 +85,72 @@ void siginfo_out(int sig, const struct ksiginfo *k, void *out)
         put_word(u + 8, k->value);      /* si_value (word-aligned: 8 either way) */
 }
 
+/* ---- real-time signals (32 and up) queue: each sent one is taken once,
+   in order, with its own facts (sigqueue's value). The first waits in
+   siginfo[], the rest on rtq; taking one leaves its siginfo[] as it was
+   (a signal frame, ptrace read it after), the next is moved there at the
+   following take (rt_used). At most RLIMIT_SIGPENDING queued (EAGAIN
+   past it), per process here, Linux's per user. ---- */
+
+#define SIGRT_FIRST 32
+#define RLIMIT_SIGPENDING_ 11
+
+struct rtsig {
+    struct rtsig *next;
+    int sig;
+    struct ksiginfo info;
+};
+
+static int rt_queued(struct proc *p, int sig)
+{
+    for (struct rtsig *q = p->rtq; q; q = q->next)
+        if (q->sig == sig)
+            return 1;
+    return 0;
+}
+
+static void rt_pop(struct proc *p, int sig)
+{
+    for (struct rtsig **pp = &p->rtq; *pp; pp = &(*pp)->next)
+        if ((*pp)->sig == sig) {
+            struct rtsig *q = *pp;
+            *pp = q->next;
+            p->siginfo[sig] = q->info;
+            p->rtq_n--;
+            kfree(q);
+            return;
+        }
+}
+
+/* sig's pending ones all gone (ignored, or the process freed) */
+void signal_drop_queued(struct proc *p, uint64_t set)
+{
+    for (struct rtsig **pp = &p->rtq; *pp;) {
+        struct rtsig *q = *pp;
+        if (set & SIGBIT(q->sig)) {
+            *pp = q->next;
+            p->rtq_n--;
+            kfree(q);
+        } else {
+            pp = &q->next;
+        }
+    }
+    p->rt_used &= ~set;
+}
+
+/* sig, taken: its pending bit goes unless more are queued */
+static void take_one(struct proc *p, int sig)
+{
+    if (p->rt_used & SIGBIT(sig)) {
+        rt_pop(p, sig);
+        p->rt_used &= ~SIGBIT(sig);
+    }
+    if (sig >= SIGRT_FIRST && rt_queued(p, sig))
+        p->rt_used |= SIGBIT(sig);
+    else
+        p->sig_pending &= ~SIGBIT(sig);
+}
+
 /* take the lowest pending signal of set, with its facts */
 int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info)
 {
@@ -93,7 +160,7 @@ int signal_take(struct proc *p, uint64_t set, struct ksiginfo *info)
     int sig = 1;
     while (!(ready & SIGBIT(sig)))
         sig++;
-    p->sig_pending &= ~SIGBIT(sig);
+    take_one(p, sig);
     if (info)
         *info = p->siginfo[sig];
     return sig;
@@ -145,6 +212,24 @@ int signal_send_info(struct proc *p, int sig, const struct ksiginfo *info)
         p->siginfo[sig] = *info;        /* one of each pending: the first's facts */
         if (info->code != SI_TIMER && info->pid > 0)
             p->siginfo[sig].vpid = pid_nr_ns(info->pid, pidns_active(p));
+    }
+    else if (sig >= SIGRT_FIRST && info->code != SI_TIMER) {
+        /* another of a real-time signal: queued behind (as Linux) */
+        uint64_t lim = p->rlim[RLIMIT_SIGPENDING_].cur;
+        if ((uint64_t)p->rtq_n + 1 >= lim || p->rtq_n >= 4096)
+            return -EAGAIN;
+        struct rtsig *q = kzalloc(sizeof *q);
+        if (!q)
+            return -EAGAIN;
+        q->sig = sig;
+        q->info = *info;
+        if (info->pid > 0)
+            q->info.vpid = pid_nr_ns(info->pid, pidns_active(p));
+        struct rtsig **pp = &p->rtq;
+        while (*pp)
+            pp = &(*pp)->next;
+        *pp = q;
+        p->rtq_n++;
     }
     else if (info->code == SI_TIMER && p->siginfo[sig].code == SI_TIMER &&
              p->siginfo[sig].pid == info->pid)
@@ -337,7 +422,7 @@ void signal_deliver(struct trapframe *tf)
             return;
         }
         int sig = lowest(ready);
-        p->sig_pending &= ~SIGBIT(sig);
+        take_one(p, sig);
         if (p->tracer && sig != SIGKILL) {      /* the tracer sees it first */
             sig = ptrace_signal(sig);
             if (!sig) {
@@ -526,8 +611,10 @@ long sys_rt_sigaction(int sig, unsigned long act, unsigned long oact, uint64_t s
     if (act) {
         p->sighand->act[sig] = n;
         uint64_t h = n.handler;
-        if (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig)))
+        if (h == SIG_IGN || (h == SIG_DFL && default_ignored(sig))) {
             p->sig_pending &= ~SIGBIT(sig);
+            signal_drop_queued(p, SIGBIT(sig));
+        }
     }
     if (oact) {
         put_word(b, old.handler);
