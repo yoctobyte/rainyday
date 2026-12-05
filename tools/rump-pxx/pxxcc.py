@@ -47,6 +47,8 @@ def translate(cwd, argv):
             args.append("-nostdinc")
         elif x == "-fcommon":
             args.append("-fcommon")
+        elif x == "-m32":
+            args.append("--target=i386")    # (for .S only: dropped for C below)
         elif x.startswith("-"):
             pass  # -O2 -g -W* -f* -m* -std=* -c : no pxx equivalent, dropped
         elif x.endswith(".c") or x.endswith(".S"):
@@ -88,8 +90,14 @@ def run(job):
     if os.environ.get("ONLY_S") and not src.endswith(".S"):
         return (src, "skip", "", obj, cwd)
     if src.endswith(".S"):
-        cmd = ["nice", "-n", "19", PXX, "--emit-obj"] + args + [src, obj]
+        # the target only from the extra args (GRUB's i386 .S was built as
+        # x86-64 without it; frank-user, 2026-12-05), or gcc's -m32
+        tgt = [x for x in extra if x.startswith("--target")]
+        if tgt:
+            args = [x for x in args if not x.startswith("--target")]
+        cmd = ["nice", "-n", "19", PXX, "--emit-obj"] + tgt + args + [src, obj]
     else:
+        args = [x for x in args if not x.startswith("--target")]
         cmd = ["nice", "-n", "19", PXX, "--emit-obj"] + extra + args + [x for x in post if "-nostdinc" in args or "empty-crtl" not in x] + [src, obj]
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=600)
