@@ -39,6 +39,7 @@
 #include <sys/shm.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -773,6 +774,27 @@ int main(void)
     mnt_part();
     net_part();
     user_part();
+
+    /* statfs: a namespace file is nsfs; /proc is proc, and no other
+       filesystem mounted is taken for nsfs (a RAM filesystem once shared
+       the namespace files' st_dev, and /proc read as nsfs: systemd said
+       "/proc/ is not mounted") */
+    {
+        struct statfs sf;
+        check("a namespace file is nsfs", statfs("/proc/self/ns/user", &sf) == 0 && sf.f_type == 0x6e736673);
+        check("/proc is proc", statfs("/proc/", &sf) == 0 && sf.f_type == 0x9fa0);
+        FILE *m = fopen("/proc/self/mounts", "r");
+        char l[512], where[256];
+        int nsfs = 0;
+        while (m && fgets(l, sizeof l, m))
+            if (sscanf(l, "%*s %255s", where) == 1 && statfs(where, &sf) == 0 && sf.f_type == 0x6e736673) {
+                printf("nstest: %s reads as nsfs\n", where);
+                nsfs = 1;
+            }
+        if (m)
+            fclose(m);
+        check("no mount reads as nsfs", !nsfs);
+    }
 
     if (!bad)
         printf("nstest: ok\n");

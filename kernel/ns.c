@@ -82,6 +82,12 @@ static void ns_gone(struct inode *ip)
         ns_free(ns);
 }
 
+/* a namespace's file (statfs: NSFS_MAGIC) */
+int ns_file(const struct inode *ip)
+{
+    return ip && ip->gone == ns_gone;
+}
+
 static void ns_setup(struct ns *ns, int kind, uint64_t inum)
 {
     ns->kind = kind;

@@ -15,6 +15,7 @@
 #define NS_UTS    7
 #define NS_KINDS  8
 
+int ns_file(const struct inode *ip);   /* a namespace's file (ns.c) */
 #define NSFS_DEV 4                      /* st_dev of every namespace file (0:4) */
 #define NSFS_MAGIC 0x6e736673           /* (their statfs type: systemd tells namespace files by it) */
 

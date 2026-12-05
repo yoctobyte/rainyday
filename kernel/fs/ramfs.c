@@ -64,13 +64,15 @@ struct inode *fs_anon_file(uint32_t perm, const char *name)
 /* an st_dev of its own, for a filesystem not on a disk (fs/fuse.c) */
 uint32_t fs_new_dev(void)
 {
+    if (next_dev == 4)
+        next_dev++;                     /* 0:4 is the namespace files' (ns.h's NSFS_DEV), as Linux's nsfs */
     return next_dev++;
 }
 
 /* a new, empty RAM filesystem: its root directory, mounted nowhere yet */
 struct inode *fs_instance(void)
 {
-    struct inode *ip = inode_new(S_IFDIR | 0755, next_dev++);
+    struct inode *ip = inode_new(S_IFDIR | 0755, fs_new_dev());
     if (ip)
         ip->parent = ip;
     return ip;

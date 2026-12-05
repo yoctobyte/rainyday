@@ -3694,7 +3694,7 @@ struct statfs_k {
 static long sys_statfs(struct path p, unsigned long out)
 {
     struct statfs_k k, *st = &k;
-    if (p.ip && p.ip->dev == NSFS_DEV) {
+    if (ns_file(p.ip)) {
         memset(st, 0, sizeof *st);      /* a namespace file */
         st->f_type = NSFS_MAGIC;
         st->f_bsize = st->f_frsize = PAGE_SIZE;
