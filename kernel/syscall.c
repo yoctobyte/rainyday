@@ -2204,6 +2204,13 @@ static long sys_ioprio(int which, int who, int set, int value)
         return p->ioprio;
     if (!capable(CAP_SYS_NICE) && current->euid != p->uid)
         return -EPERM;
+    /* the class (Linux's ioprio_check_cap): realtime only with CAP_SYS_NICE
+       or CAP_SYS_ADMIN; none with no data; an unknown class EINVAL */
+    int cls = (value >> 13) & 7;
+    if (cls == 1 && !capable(CAP_SYS_NICE) && !capable(CAP_SYS_ADMIN))
+        return -EPERM;
+    if ((cls == 0 && (value & 0x1FFF)) || cls > 3)
+        return -EINVAL;
     p->ioprio = value;
     return 0;
 }

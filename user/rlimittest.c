@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -225,6 +226,11 @@ static void nice_lim(void)
         FAIL("RLIMIT_NICE 30: not -10");
     if (setpriority(PRIO_PROCESS, 0, -11) == 0 || errno != EACCES)
         FAIL("RLIMIT_NICE 30: -11 not EACCES");
+    /* (and the realtime I/O class: CAP_SYS_NICE's; best-effort anyone's) */
+    if (syscall(SYS_ioprio_set, 1, 0, (1 << 13) | 4) == 0 || errno != EPERM)
+        FAIL("ioprio realtime unprivileged: not EPERM");
+    if (syscall(SYS_ioprio_set, 1, 0, (2 << 13) | 4) < 0)
+        FAIL("ioprio best-effort: %s", strerror(errno));
     _exit(0);
 }
 

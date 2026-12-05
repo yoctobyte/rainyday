@@ -24,6 +24,7 @@ extern uint64_t boot_epoch;
 #include "../multiboot.h"
 #include "../uaccess.h"
 #include "../keys.h"
+#include "asm/smp.h"
 #include "asm/setup.h"
 
 #define APPEND(...) do { \
@@ -412,6 +413,38 @@ static long gen_pid_status(struct inode *ip, char *buf, size_t n)
            p->cap_inh, p->cap_perm, p->cap_eff, p->cap_bset, p->cap_amb);
     APPEND("NoNewPrivs:\t%d\nSeccomp:\t%d\nSeccomp_filters:\t%d\n", p->no_new_privs,
            p->seccomp_mode, seccomp_count(p));
+    /* the CPUs it may run on (sched_setaffinity), as Linux prints them:
+       hex in 32-bit groups, as wide as the CPUs there are; then as a list */
+    {
+        int nc = ncpu > 0 && ncpu <= 64 ? ncpu : 64;
+        uint64_t online = nc >= 64 ? ~0ULL : (1ULL << nc) - 1;
+        uint64_t m = p->cpus_allowed ? p->cpus_allowed & online : online;
+        char hx[24];
+        int h = 0;
+        for (int d = (nc + 3) / 4 - 1; d >= 0; d--) {   /* (digit d: bits 4d..4d+3) */
+            hx[h++] = "0123456789abcdef"[m >> (4 * d) & 15];
+            if (d == 8)
+                hx[h++] = ',';          /* (between the 32-bit groups) */
+        }
+        hx[h] = 0;
+        APPEND("Cpus_allowed:\t%s\n", hx);
+        APPEND("Cpus_allowed_list:\t");
+        int first = 1;
+        for (int c = 0; c < nc; c++) {
+            if (!(m >> c & 1))
+                continue;
+            int e = c;
+            while (e + 1 < nc && (m >> (e + 1) & 1))
+                e++;
+            if (e > c)
+                APPEND("%s%d-%d", first ? "" : ",", c, e);
+            else
+                APPEND("%s%d", first ? "" : ",", c);
+            first = 0;
+            c = e;
+        }
+        APPEND("\nMems_allowed:\t1\nMems_allowed_list:\t0\n");
+    }
     uint64_t ign = 0, cgt = 0;          /* (systemd reads SigCgt: does the service handle its reload signal) */
     for (int sig = 1; p->sighand && sig <= NSIG; sig++) {
         uint64_t h = p->sighand->act[sig].handler;
@@ -1303,6 +1336,19 @@ static long sysctl_threads_max(struct inode *ip, uint64_t off, void *buf, uint64
     return r;
 }
 
+/* /proc/sys/net/ipv4/ip_forward, conf/{all,default,lo}/forwarding: 0, as
+   nothing is routed between interfaces here; 0 written is taken, anything
+   else EOPNOTSUPP (not told it is on when it is not) */
+static long sysctl_forwarding(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    int v = 0;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r >= 0 && write && v != 0)
+        return -EOPNOTSUPP;
+    return r;
+}
+
 static long gen_mqueue(struct inode *ip, char *buf, size_t n)
 {
     return mqueue_sysctl(ip->arg, buf, n);
@@ -1368,6 +1414,19 @@ void procfs_init(void)
     mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/threads-max", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_threads_max;
+    {
+        static const char *const fw[] = { "sys/net", "sys/net/ipv4", "sys/net/ipv4/conf",
+                                          "sys/net/ipv4/conf/all", "sys/net/ipv4/conf/default",
+                                          "sys/net/ipv4/conf/lo" };
+        struct inode *d;
+        for (unsigned i = 0; i < sizeof fw / sizeof fw[0]; i++)
+            fs_create(fs_ipath(mount_procroot()), fw[i], S_IFDIR | 0555, &d);
+        static const char *const ff[] = { "sys/net/ipv4/ip_forward", "sys/net/ipv4/conf/all/forwarding",
+                                          "sys/net/ipv4/conf/default/forwarding", "sys/net/ipv4/conf/lo/forwarding" };
+        for (unsigned i = 0; i < sizeof ff / sizeof ff[0]; i++)
+            if (fs_create(fs_ipath(mount_procroot()), ff[i], S_IFREG | 0644, &ip) == 0)
+                ip->rw = sysctl_forwarding;
+    }
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);

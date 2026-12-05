@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sched.h>
 #include <unistd.h>
 #include <utime.h>
 
@@ -572,6 +573,38 @@ int main(int argc, char **argv)
         check("/proc/mounts read", m >= 0 && read(m, t, 8) > 0);
         if (m >= 0)
             close(m);
+    }
+    /* /proc/self/status's Cpus_allowed after sched_setaffinity (systemd's
+       CPUAffinity= test reads its last digit); ip_forward reads 0 or 1, and
+       root writes it back as it was */
+    {
+        cpu_set_t one, was;
+        CPU_ZERO(&one);
+        CPU_SET(0, &one);
+        sched_getaffinity(0, sizeof was, &was);
+        check("sched_setaffinity CPU 0", sched_setaffinity(0, sizeof one, &one) == 0);
+        static char st[4096];
+        int sf = open("/proc/self/status", O_RDONLY);
+        long sn = sf >= 0 ? read(sf, st, sizeof st - 1) : -1;
+        if (sf >= 0)
+            close(sf);
+        st[sn > 0 ? sn : 0] = 0;
+        char *ca = strstr(st, "Cpus_allowed:\t"), *cl = strstr(st, "Cpus_allowed_list:\t");
+        char *nl = ca ? strchr(ca, '\n') : 0;
+        check("Cpus_allowed: ends in 1", ca && nl && nl[-1] == '1' && (nl - ca < 16 || nl[-2] == '0'));
+        check("Cpus_allowed_list: 0", cl && strncmp(cl + 19, "0\n", 2) == 0);
+        sched_setaffinity(0, sizeof was, &was);
+        char fv[8] = { 0 };
+        int ff = open("/proc/sys/net/ipv4/ip_forward", O_RDONLY);
+        check("ip_forward: 0 or 1", ff >= 0 && read(ff, fv, sizeof fv - 1) == 2 && (fv[0] == '0' || fv[0] == '1'));
+        if (ff >= 0)
+            close(ff);
+        if (getuid() == 0) {
+            ff = open("/proc/sys/net/ipv4/conf/lo/forwarding", O_WRONLY);
+            check("lo forwarding written back", ff >= 0 && write(ff, fv, 2) == 2);
+            if (ff >= 0)
+                close(ff);
+        }
     }
     if (!bad)
         printf("misctest: ok\n");
