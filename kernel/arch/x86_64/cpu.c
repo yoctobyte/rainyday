@@ -178,8 +178,20 @@ void cpu_protect(void)
     }
     write_cr4(cr4);
     static int said;
-    if (!said++)
+    if (!said++) {
         kprintf("rainyday: SMEP %s, SMAP %s\n", (cr4 & CR4_SMEP) ? "on" : "off", (cr4 & CR4_SMAP) ? "on" : "off");
+        /* VT-x as the firmware left it: IA32_FEATURE_CONTROL (0x3a; only
+           there when CPUID says VMX): bit 0 lock, bit 2 VMX outside SMX */
+        cpuid(1, 0, r);
+        if (r[2] & (1u << 5)) {
+            uint64_t fc = rdmsr(0x3a);
+            kprintf("rainyday: VT-x: IA32_FEATURE_CONTROL %#llx: %s\n", (unsigned long long)fc,
+                    (fc & 5) == 5 ? "enabled by the firmware" :
+                    (fc & 1) ? "disabled by the firmware (locked)" : "not locked (the firmware left it open)");
+        } else {
+            kprintf("rainyday: VT-x: not offered by the CPU\n");
+        }
+    }
 }
 
 /* selftest.probe (uaccess.h): the kernel touches a user address the way

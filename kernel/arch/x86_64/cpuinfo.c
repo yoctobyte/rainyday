@@ -1,7 +1,8 @@
 /* Rainyday x86-64: /proc/cpuinfo, as Linux writes it, from CPUID. A feature
    is listed only when it can be used: those that need state the kernel
    saves (AVX's, AVX-512's) or a control bit it sets (FSGSBASE) only when
-   it does. */
+   it does; SMEP, SMAP when on; vmx when the firmware left VT-x enabled
+   (IA32_FEATURE_CONTROL locked with VMX on, as Linux). */
 #include <stdint.h>
 #include <stddef.h>
 #include "x86.h"
@@ -10,7 +11,7 @@
 #include "../../kprintf.h"
 #include "../../lib/string.h"
 
-enum { ANY, OSXSAVE, YMM, ZMM, CR4FSGS };
+enum { ANY, OSXSAVE, YMM, ZMM, CR4FSGS, CR4SMEP, CR4SMAP, VMXON };
 enum { EAX, EBX, ECX, EDX };
 
 struct flag {
@@ -30,16 +31,23 @@ static const struct flag flags[] = {
     { 1, 0, EDX, 13, ANY, "pge" },       { 1, 0, EDX, 14, ANY, "mca" },
     { 1, 0, EDX, 15, ANY, "cmov" },      { 1, 0, EDX, 16, ANY, "pat" },
     { 1, 0, EDX, 17, ANY, "pse36" },     { 1, 0, EDX, 19, ANY, "clflush" },
+    { 1, 0, EDX, 21, ANY, "dts" },       { 1, 0, EDX, 22, ANY, "acpi" },
     { 1, 0, EDX, 23, ANY, "mmx" },       { 1, 0, EDX, 24, ANY, "fxsr" },
     { 1, 0, EDX, 25, ANY, "sse" },       { 1, 0, EDX, 26, ANY, "sse2" },
     { 1, 0, EDX, 27, ANY, "ss" },        { 1, 0, EDX, 28, ANY, "ht" },
+    { 1, 0, EDX, 29, ANY, "tm" },        { 1, 0, EDX, 31, ANY, "pbe" },
     { 0x80000001, 0, EDX, 11, ANY, "syscall" }, { 0x80000001, 0, EDX, 20, ANY, "nx" },
     { 0x80000001, 0, EDX, 22, ANY, "mmxext" },  { 0x80000001, 0, EDX, 26, ANY, "pdpe1gb" },
     { 0x80000001, 0, EDX, 27, ANY, "rdtscp" },  { 0x80000001, 0, EDX, 29, ANY, "lm" },
     { 1, 0, ECX, 0, ANY, "pni" },        { 1, 0, ECX, 1, ANY, "pclmulqdq" },
-    { 1, 0, ECX, 3, ANY, "monitor" },    { 1, 0, ECX, 9, ANY, "ssse3" },
+    { 1, 0, ECX, 2, ANY, "dtes64" },     { 1, 0, ECX, 3, ANY, "monitor" },
+    { 1, 0, ECX, 4, ANY, "ds_cpl" },     { 1, 0, ECX, 5, VMXON, "vmx" },
+    { 1, 0, ECX, 6, ANY, "smx" },        { 1, 0, ECX, 7, ANY, "est" },
+    { 1, 0, ECX, 8, ANY, "tm2" },        { 1, 0, ECX, 9, ANY, "ssse3" },
+    { 1, 0, ECX, 11, ANY, "sdbg" },
     { 1, 0, ECX, 12, YMM, "fma" },       { 1, 0, ECX, 13, ANY, "cx16" },
-    { 1, 0, ECX, 17, ANY, "pcid" },      { 1, 0, ECX, 19, ANY, "sse4_1" },
+    { 1, 0, ECX, 14, ANY, "xtpr" },      { 1, 0, ECX, 15, ANY, "pdcm" },
+    { 1, 0, ECX, 17, ANY, "pcid" },      { 1, 0, ECX, 18, ANY, "dca" },      { 1, 0, ECX, 19, ANY, "sse4_1" },
     { 1, 0, ECX, 20, ANY, "sse4_2" },    { 1, 0, ECX, 21, ANY, "x2apic" },
     { 1, 0, ECX, 22, ANY, "movbe" },     { 1, 0, ECX, 23, ANY, "popcnt" },
     { 1, 0, ECX, 24, ANY, "tsc_deadline_timer" }, { 1, 0, ECX, 25, ANY, "aes" },
@@ -48,11 +56,15 @@ static const struct flag flags[] = {
     { 1, 0, ECX, 31, ANY, "hypervisor" },
     { 0x80000001, 0, ECX, 0, ANY, "lahf_lm" },  { 0x80000001, 0, ECX, 5, ANY, "abm" },
     { 0x80000001, 0, ECX, 6, ANY, "sse4a" },    { 0x80000001, 0, ECX, 8, ANY, "3dnowprefetch" },
-    { 7, 0, EBX, 0, CR4FSGS, "fsgsbase" },   { 7, 0, EBX, 3, ANY, "bmi1" },
-    { 7, 0, EBX, 5, YMM, "avx2" },            { 7, 0, EBX, 8, ANY, "bmi2" },
+    { 7, 0, EBX, 0, CR4FSGS, "fsgsbase" },   { 7, 0, EBX, 1, ANY, "tsc_adjust" },
+    { 7, 0, EBX, 3, ANY, "bmi1" },            { 7, 0, EBX, 4, ANY, "hle" },
+    { 7, 0, EBX, 5, YMM, "avx2" },            { 7, 0, EBX, 7, CR4SMEP, "smep" },
+    { 7, 0, EBX, 8, ANY, "bmi2" },
     { 7, 0, EBX, 9, ANY, "erms" },            { 7, 0, EBX, 10, ANY, "invpcid" },
+    { 7, 0, EBX, 11, ANY, "rtm" },            { 7, 0, EBX, 14, ANY, "mpx" },
     { 7, 0, EBX, 16, ZMM, "avx512f" },        { 7, 0, EBX, 17, ZMM, "avx512dq" },
     { 7, 0, EBX, 18, ANY, "rdseed" },         { 7, 0, EBX, 19, ANY, "adx" },
+    { 7, 0, EBX, 20, CR4SMAP, "smap" },
     { 7, 0, EBX, 21, ZMM, "avx512ifma" },     { 7, 0, EBX, 23, ANY, "clflushopt" },
     { 7, 0, EBX, 24, ANY, "clwb" },           { 7, 0, EBX, 28, ZMM, "avx512cd" },
     { 7, 0, EBX, 29, ANY, "sha_ni" },         { 7, 0, EBX, 30, ZMM, "avx512bw" },
@@ -139,7 +151,9 @@ long arch_cpuinfo(char *buf, size_t n)
         if (!((r[f->reg] >> f->bit) & 1))
             continue;
         if ((f->needs == OSXSAVE && !osxsave) || (f->needs == YMM && !ymm) ||
-            (f->needs == ZMM && !zmm) || (f->needs == CR4FSGS && !((cr4 >> 16) & 1)))
+            (f->needs == ZMM && !zmm) || (f->needs == CR4FSGS && !((cr4 >> 16) & 1)) ||
+            (f->needs == CR4SMEP && !((cr4 >> 20) & 1)) || (f->needs == CR4SMAP && !((cr4 >> 21) & 1)) ||
+            (f->needs == VMXON && (rdmsr(0x3a) & 5) != 5))     /* (as Linux: not when the firmware locked it off) */
             continue;
         APPEND(" %s", f->name);
     }
