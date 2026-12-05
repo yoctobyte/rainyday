@@ -4,7 +4,7 @@
    only one, and unmounts what it mounted.
    Bind mounts: a directory seen in a second place (the same inodes; ".."
    and getcwd by the place it is seen at), a file onto a file, MS_REC with
-   the mounts below, read-only by a remount of the bind alone; nosuid,
+   the mounts below (a file bound onto a file too), read-only by a remount of the bind alone; nosuid,
    noexec and nodev; rename and link across mounts (EXDEV); a mount point
    cannot go (EBUSY), nor a mount in use, unless detached (MNT_DETACH);
    MS_MOVE; /proc/self/mountinfo; statfs's flags; propagation flags taken;
@@ -180,6 +180,13 @@ int main(int argc, char **argv)
     /* a file onto a file */
     check("file bind", mount(at("f1"), at("f2"), 0, MS_BIND, 0) == 0 && has(at("f2"), "one"));
     check("file umount", umount(at("f2")) == 0 && has(at("f2"), "two"));
+    /* MS_REC brings a file bound onto a file below along (systemd's
+       ProtectSystem= rebinding an /etc whose machine-id is a bind) */
+    check("file below", put(at("a/g"), "two") == 0 && mount(at("f1"), at("a/g"), 0, MS_BIND, 0) == 0);
+    check("file below, rec", mount(at("a"), at("c"), 0, MS_BIND | MS_REC, 0) == 0 && has(at("c/g"), "one"));
+    check("file below, umount copy", umount(at("c/g")) == 0);
+    check("file below, umount c", umount(at("c/sub")) == 0 && umount(at("c")) == 0);
+    check("file below, umount a/g", umount(at("a/g")) == 0 && has(at("a/g"), "two"));
 
     /* MS_MOVE */
     check("move", mount(at("a/sub"), at("b"), 0, MS_MOVE, 0) == 0 && has(at("b/deep"), "D") &&

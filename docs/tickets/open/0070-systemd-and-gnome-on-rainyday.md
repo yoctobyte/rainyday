@@ -195,3 +195,10 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   cgroup namespaces (CLONE_NEWCGROUP: /proc/<pid>/cgroup from the namespace's
   root with "/.." above it, a cgroup2 mounted inside rooted there); /proc/kmsg;
   devpts's own ptmx (nspawn links /dev/ptmx to pts/ptmx). misctest, cgrouptest.
+- 2026-12-05: systemd-nspawn -b boots a whole systemd in the container to multi-user
+  (logind, dbus-broker; `--volatile=yes --bind-ro=/etc/machine-id`, since an empty /etc
+  is a first boot that prompts, as on Linux). Fixed on the way: MS_BIND|MS_REC lost a
+  file bound onto a file beneath it (a file's mount point is placed by the directory it
+  was found in, `dparent`; directories by `parent`), so dbus-broker under
+  ProtectSystem=full read an empty /etc/machine-id (ENOMEDIUM, five restarts, failed).
+  mnttest. Left: machine-id-commit fails with the ro bind (expected).

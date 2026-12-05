@@ -628,6 +628,16 @@ static int busy(struct mount *m)
     return 0;
 }
 
+/* a mount point beneath root: a directory by its parents, a file (one
+   bound onto a file: systemd-nspawn's /etc/machine-id) by the directory
+   it was found in */
+static int point_in_tree(struct inode *root, struct inode *where)
+{
+    if (in_tree(root, where))
+        return 1;
+    return (where->mode & S_IFMT) != S_IFDIR && where->dparent && in_tree(root, where->dparent);
+}
+
 /* the mounts on src beneath root (MS_REC), copied onto dst, in the order
    they were made; those made from before is the copy's own */
 static int copy_below(struct mount *src, struct inode *root, struct mount *dst, uint64_t before)
@@ -636,7 +646,7 @@ static int copy_below(struct mount *src, struct inode *root, struct mount *dst, 
         struct mount *c = 0;
         for (struct mount *k = mounts; k; k = k->next)
             if (k->parent == src && k != src && k->seq > after && k->seq < before &&
-                in_tree(root, k->where) && (!c || k->seq < c->seq))
+                point_in_tree(root, k->where) && (!c || k->seq < c->seq))
                 c = k;
         if (!c)
             return 0;
