@@ -810,6 +810,8 @@ long fs_write(struct inode *ip, uint64_t off, const void *buf, uint64_t n)
         return ip->ops->write(ip, off, buf, n);
     if (ip->rw)
         return ip->rw(ip, off, (void *)buf, n, 1);
+    if (ip->gen && !(ip->mode & 0222))
+        return -EIO;                    /* (a read-only /proc file, root's open: Linux's EIO) */
     if (ip->seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
         return -EPERM;
     if ((ip->seals & F_SEAL_GROW) && off + n > ip->size)
@@ -1153,7 +1155,7 @@ int fs_link_path(struct path old, struct path ndir, const char *newpath)
     ip = old.ip;
     if ((ip->mode & S_IFMT) == S_IFDIR)
         return -EPERM;
-    if (ip->nlink == 0)
+    if (ip->nlink == 0 && !ip->tmpfile)
         return -ENOENT;                 /* (unlinked, still open: not brought back, as Linux) */
     r = walk_parent(ndir, newpath, &dir, &name, &len, &m);
     if (r < 0)
@@ -1171,6 +1173,8 @@ int fs_link_path(struct path old, struct path ndir, const char *newpath)
         r = dir->ops->link(dir, name, len, ip);
     else if ((r = dir_add(dir, name, len, ip)) == 0)
         ip->nlink++;
+    if (r == 0)
+        ip->tmpfile = 0;                /* (named now: as any file after) */
     if (r == 0) {
         fsn_self(ip, FSN_ATTRIB);
         fsn_child(dir, FSN_CREATE, name, len, ip, 0);

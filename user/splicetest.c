@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/sendfile.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -89,6 +90,20 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     off = 0;
     check("no readers", splice(fd, &off, q[1], 0, 10, 0) == -1 && errno == EPIPE);
+
+    /* an end not open that way: EBADF at once (systemd's copy_bytes with
+       a read end for both, which waited on its own empty pipe); a pipe
+       to copy_file_range: EINVAL */
+    int rp[2];
+    check("pipe", pipe(rp) == 0);
+    errno = 0;
+    check("sendfile into a read end: EBADF", sendfile(rp[0], rp[0], 0, 1) == -1 && errno == EBADF);
+    errno = 0;
+    check("sendfile from a write end: EBADF", sendfile(rp[1], rp[1], 0, 1) == -1 && errno == EBADF);
+    errno = 0;
+    check("copy_file_range of pipes: EINVAL", copy_file_range(rp[0], 0, rp[1], 0, 1, 0) == -1 && errno == EINVAL);
+    close(rp[0]);
+    close(rp[1]);
 
     unlink(path);
     unlink(path2);

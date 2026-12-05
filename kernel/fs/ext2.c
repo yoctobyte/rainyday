@@ -3217,6 +3217,7 @@ static int ext2_punch(struct inode *ip, uint64_t off, uint64_t len, int zero_ran
 }
 
 static struct fs_ops ext2_ops = {
+    .tmpfile = 1,
     .create = ext2_create,
     .unlink = ext2_unlink,
     .link = ext2_link,

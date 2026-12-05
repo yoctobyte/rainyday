@@ -51,6 +51,7 @@ struct fs_ops {
     int (*getpage)(struct inode *ip, uint64_t index, uint64_t *pa);
     /* write the cached pages back (shared writable mappings change them) */
     int (*writeback)(struct inode *ip);
+    int tmpfile;                /* O_TMPFILE can be made here (else EOPNOTSUPP) */
 };
 
 #define MAGIC_TEXT 1
@@ -112,6 +113,7 @@ struct inode {
     int mountpoint;             /* mounts on it (fs/mount.c), in any namespace */
     int heap;                   /* a block of its own (ramfs, ext2), freed when nothing reaches it */
     uint8_t memfd;              /* made by memfd_create: it can carry seals */
+    uint8_t tmpfile;            /* made by O_TMPFILE, no name yet: linkat may give it one */
     uint8_t pinned;             /* its pages are another process's, pinned (a DRM userptr,
                                    dev/dribuf.c): its size fixed, unpinned when freed */
     uint32_t seals;             /* F_SEAL_*: what may no longer be done to it */

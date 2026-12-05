@@ -7,6 +7,7 @@
    moves its directory's mtime and ctime, a link or a rename only the
    file's ctime. Runs on Linux the same. Prints "fstimetest: ok". */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -118,6 +119,24 @@ int main(int argc, char **argv)
     pause_a_little();
     check("unlink", unlink(h) == 0 && stat(d, &ds0) == 0);
     check("an entry removed: the directory's mtime", after(ds0.st_mtim, ds1.st_mtim));
+
+    /* (and a long name, read back whole by readdir: names of 64 or more
+       were cut on a disk's directories) */
+    char longname[201], lp[600];
+    memset(longname, 'n', 200);
+    longname[200] = 0;
+    snprintf(lp, sizeof lp, "%s/%s", d, longname);
+    int lf = open(lp, O_CREAT | O_WRONLY, 0644);
+    int found = 0;
+    DIR *dp = lf >= 0 ? opendir(d) : 0;
+    for (struct dirent *e; dp && (e = readdir(dp));)
+        found |= strcmp(e->d_name, longname) == 0;
+    if (dp)
+        closedir(dp);
+    check("a 200-byte name read back whole", found);
+    if (lf >= 0)
+        close(lf);
+    unlink(lp);
 
     unlink(f);
     rmdir(d);

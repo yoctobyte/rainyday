@@ -517,6 +517,13 @@ int main(int argc, char **argv)
             unlinkat(t, "sl", 0);
             close(o);
             close(f1);
+            /* a read-only /proc file written by root: EIO, as Linux (systemd's
+               write_string_file_verify) */
+            int pv = open("/proc/version", O_WRONLY | O_CLOEXEC);
+            errno = 0;
+            check("/proc/version written by root: EIO", getuid() != 0 || (pv >= 0 && write(pv, "x\n", 2) == -1 && errno == EIO));
+            if (pv >= 0)
+                close(pv);
             close(t);
             rmdir(d);
         }

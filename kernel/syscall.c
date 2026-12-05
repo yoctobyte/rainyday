@@ -337,6 +337,45 @@ static long open_found(struct path at, int flags, int created)
     return fd;
 }
 
+/* O_TMPFILE: a file with no name, in the directory named (its filesystem,
+   its quota); written and then perhaps linked in by linkat (AT_EMPTY_PATH
+   or /proc/self/fd/N, AT_SYMLINK_FOLLOW), unless O_EXCL. Made under a
+   passing name and unlinked at once, still open. Only where the files
+   are the kernel's own (RAM, ext2): elsewhere EOPNOTSUPP, as Linux */
+#define O_TMPFILE_ 020000000
+static long open_tmpfile(struct path dir, const char *path, int flags, uint32_t mode)
+{
+    static uint32_t seq;
+    if (!(flags & O_DIRECTORY) || (flags & O_CREAT) || (flags & O_ACCMODE) == 0)
+        return -EINVAL;
+    struct path d;
+    int r = fs_lookup_path(dir, path, &d);
+    if (r < 0)
+        return r;
+    if ((d.ip->mode & S_IFMT) != S_IFDIR)
+        return -ENOTDIR;
+    if (d.ip->ops ? !d.ip->ops->tmpfile : (d.ip->gen || d.ip->dyn_list || procfs_locked(d.ip)))
+        return -EOPNOTSUPP;
+    if ((r = landlock_parent(d, "#", LL_MAKE_REG)) < 0)
+        return r;
+    char name[24];
+    struct inode *ip = 0;
+    for (int tries = 0;; tries++) {
+        ksnprintf(name, sizeof name, "#%u", ++seq);
+        ip = 0;
+        r = fs_create(d, name, S_IFREG | (mode & 07777) | S_UMASK, &ip);
+        if (r != -EEXIST || tries > 16)
+            break;
+    }
+    if (r < 0)
+        return r;
+    long fd = open_found((struct path){ d.mnt, ip }, flags & ~(O_TMPFILE_ | O_DIRECTORY | O_TRUNC), 1);
+    fs_unlink(d, name);                 /* (open or not: never seen by name for long) */
+    if (fd >= 0)
+        ip->tmpfile = !(flags & O_EXCL);
+    return fd;
+}
+
 static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
 {
     struct path dir;
@@ -346,6 +385,8 @@ static long open_at(long dirfd, unsigned long path, int flags, uint32_t mode)
         return r;
     if (flags & O_PATH)
         return open_path(dir, (const char *)path, flags);
+    if (flags & O_TMPFILE_)
+        return open_tmpfile(dir, (const char *)path, flags, mode);
     int created = 0;
     struct path at = { 0, 0 };          /* where it was found */
     if ((flags & O_CREAT) && current->landlock) {   /* (made: Landlock's make-reg where it goes) */
@@ -666,6 +707,13 @@ static long sys_sendfile(long out_fd, long in_fd, unsigned long offp, uint64_t c
     struct file *in = fd_get(in_fd), *out = fd_get(out_fd);
     if (!in || !out)
         return -EBADF;
+    /* (an end not open that way: EBADF before any read, as Linux; a read
+       end into itself waited on its own empty pipe) */
+#define SF_MODED(f) ((f)->kind == FILE_PIPE || (f)->kind == FILE_INODE)  /* (whose flags say) */
+    if ((SF_MODED(in) && (in->flags & O_ACCMODE) == O_WRONLY) ||
+        (SF_MODED(out) && (out->flags & O_ACCMODE) == 0))
+        return -EBADF;
+#undef SF_MODED
     uint64_t off = 0, *offv = &in->off;
     if (offp) {
         if (get_user(off, offp))
@@ -1164,7 +1212,7 @@ static long getdents_dyn(struct file *f, char *buf, uint64_t n)
     struct inode *dir = f->inode;
     uint64_t pos = 0;
     for (;;) {
-        char name[64];
+        char name[256];                 /* (NAME_MAX and its NUL: a name of 64 or more was cut) */
         uint64_t ino;
         uint32_t mode;
         if (f->off == 0) {
@@ -4593,14 +4641,15 @@ static long sys_copy_file_range(long in_fd, unsigned long in_offp, long out_fd, 
     struct file *in = fd_get(in_fd), *out = fd_get(out_fd);
     if (!in || !out)
         return -EBADF;
-    if ((in->flags & O_ACCMODE) == O_WRONLY || (out->flags & O_ACCMODE) == 0)
-        return -EBADF;
+    /* (the kinds first, then the modes: as Linux, a pipe is EINVAL) */
     if (in->kind != FILE_INODE || out->kind != FILE_INODE)
         return -EINVAL;
     if ((in->inode->mode & S_IFMT) == S_IFDIR || (out->inode->mode & S_IFMT) == S_IFDIR)
         return -EISDIR;
     if ((in->inode->mode & S_IFMT) != S_IFREG || (out->inode->mode & S_IFMT) != S_IFREG)
         return -EINVAL;
+    if ((in->flags & O_ACCMODE) == O_WRONLY || (out->flags & O_ACCMODE) == 0)
+        return -EBADF;
     if (out->flags & O_APPEND)
         return -EBADF;
     uint64_t ioff = in->off, ooff = out->off;

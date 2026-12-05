@@ -224,3 +224,10 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   of its namespace's root: the boot mounts the root disk over rootfs that way); Linux keeps
   "/" on the old one until chroot("/.."), so test-fd-util's path_is_root_at case differs.
   misctest, falloctest (ext2/ext4).
+- 2026-12-05 (2): test-fileio, test-recurse-dir, test-copy (only fs-verity skips) pass.
+  Fixed: names of 64 bytes or more were cut in readdir of ext2 directories (getdents' name
+  buffer); a read-only /proc file written by root is EIO (was taken silently); sendfile with
+  an end not open that way is EBADF at once (a pipe's read end into itself waited forever),
+  copy_file_range of pipes EINVAL (the kinds before the modes, as Linux); O_TMPFILE (RAM,
+  ext2/ext4; elsewhere EOPNOTSUPP): made as "#N", unlinked at once, linkable by linkat of
+  /proc/self/fd/N unless O_EXCL. tmpfiletest (also on the ext disks), splicetest, misctest.
