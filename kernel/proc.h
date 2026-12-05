@@ -335,7 +335,8 @@ struct proc {
 #include "asm/smp.h"
 #define current (this_cpu->cur)         /* the process running on this CPU */
 extern struct proc procs[NPROC];
-extern int threads_max;             /* /proc/sys/kernel/threads-max: NPROC, or lower */
+extern int threads_max;
+extern int pid_max;                 /* /proc/sys/kernel/pid_max: pids wrap there, to 300 */             /* /proc/sys/kernel/threads-max: NPROC, or lower */
 /* the slots ever used: 0..proc_hi-1. Free slots are reused (a stack) before
    a new one is taken, so this is the most threads there have been at once:
    a scan of the table stops there (for (i = 0; i < proc_hi; i++)) */

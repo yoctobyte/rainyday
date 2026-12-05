@@ -245,3 +245,14 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   EOPNOTSUPP). /proc/<pid>/status has Cpus_allowed, Cpus_allowed_list, Mems_allowed(_list)
   (test-execute's CPUAffinity= case). ioprio_set: the realtime class wants CAP_SYS_NICE or
   CAP_SYS_ADMIN, unknown classes EINVAL. misctest, rlimittest.
+- 2026-12-05 (6): /dev/kmsg (1:11): one record a read, "prio,seq,usec,-;text" with the numbers
+  one after another (lines overwritten or cleared still counted), EINVAL for a short buffer,
+  EPIPE once when the reader fell behind, SEEK_SET/END/DATA, poll (the tick wakes readers);
+  "<N>text" written goes into the log (facility 0 made LOG_USER), not onto the console. Reading
+  wants CAP_SYSLOG, as syslog here. journald now has the kernel's messages (journalctl -k).
+  kmsgtest (passes on Linux too, read-only). pid_max is real: writable (301..4194304), pids
+  wrap there to 300 past any still in use (pid, thread group, process group, session), also
+  within a pid namespace (they counted up forever before; the 32768 shown was never true);
+  systemd-sysctl sets 4194304 and no unit fails at boot now. rlimittest. The test image
+  (/scratch/rainyday/sd.img) got diffutils (test-execute runs /usr/bin/cmp). test-execute's
+  unprivileged half passes; next: BindPaths= as root (exit 226).

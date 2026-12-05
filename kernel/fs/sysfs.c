@@ -1295,6 +1295,7 @@ void sysfs_init(void)
     device("mem", "null", 0, DEV_NULL, 0);
     device("mem", "zero", 0, DEV_ZERO, 0);
     device("mem", "random", 0, DEV_RANDOM, 0);
+    device("mem", "kmsg", 0, DEV_KMSG, 0);
     device("mem", "urandom", 0, DEV_URANDOM, 0);
     device("tty", "tty", 0, DEV_TTY, 0);
     device("tty", "console", 0, DEV_CONSOLE, 0);

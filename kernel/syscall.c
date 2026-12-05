@@ -446,6 +446,31 @@ static long random_fill(void *buf, uint64_t n)
     return (long)n;
 }
 
+static long sleep_ticks(uint64_t deadline, unsigned long rem);
+
+/* /dev/kmsg: one record a read (it must fit: EINVAL), waiting for one
+   unless O_NONBLOCK; EPIPE once if the reader's records were overwritten */
+static long kmsg_read(struct file *f, void *buf, uint64_t n, int nonblock)
+{
+    for (;;) {
+        long r = klog_record(&f->off, &f->seen, buf, n);
+        if (r != 0)
+            return r;
+        if (nonblock)
+            return -EAGAIN;
+        if (sleep_ticks(ticks + HZ / 10, 0) < 0)
+            return -EINTR;
+    }
+}
+
+/* a write: one message ("<N>" its priority), as Linux at most 1 KiB of it
+   kept (LOG_LINE_MAX's spirit); the whole write taken */
+static long kmsg_write(const void *buf, uint64_t n)
+{
+    klog_inject(buf, n < 1024 ? n : 1024);
+    return (long)n;
+}
+
 /* a file's read and write: buf is kernel memory, always (the syscalls'
    data comes through rw_user; sendfile, splice and nbd use their own) */
 static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
@@ -462,6 +487,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_ZERO:    memset((void *)buf, 0, n); return (long)n;
     case FILE_RANDOM:  return random_fill(buf, n);
     case FILE_RTC:     return -EINVAL;     /* (its interrupts are not offered) */
+    case FILE_KMSG:    return kmsg_read(f, buf, n, nonblock);
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 0);
     case FILE_EVDEV:   return evdev_read(f, (void *)buf, n);
     case FILE_MOUSEDEV: return mousedev_read(f, (void *)buf, n);
@@ -523,6 +549,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
         random_add((const void *)buf, n);
         return (long)n;
     case FILE_RTC:     return -EINVAL;
+    case FILE_KMSG:    return kmsg_write(buf, n);
     case FILE_FB:      return fb_rw(off, (void *)buf, n, 1);
     case FILE_EVDEV:   return evdev_write(f, (const void *)buf, n);
     case FILE_MOUSEDEV: return mousedev_write(f, (const void *)buf, n);
@@ -823,6 +850,17 @@ static long sys_lseek(long fd, int64_t off, int whence)
         return 0;
     if (f->kind == FILE_DMABUF)
         return dribuf_lseek(f, off, whence);     /* (SEEK_END: its size, as Mesa asks it) */
+    if (f->kind == FILE_KMSG) {         /* (to the first record, past the last; SEEK_DATA: as the end) */
+        if (off != 0)
+            return -ESPIPE;
+        if (whence == 0)
+            klog_first(&f->off, &f->seen);
+        else if (whence == 2 || whence == 3)
+            klog_end(&f->off, &f->seen);
+        else
+            return -EINVAL;
+        return 0;
+    }
     if (!seekable(f))
         return -ESPIPE;
     int64_t base;
@@ -3238,6 +3276,12 @@ int file_poll(struct file *f)
     case FILE_FENCE:
     case FILE_DMABUF:  return dribuf_poll(f);
     case FILE_TUN:     return tun_poll(f);
+    case FILE_KMSG: {
+        uint64_t pos = f->off, seq = f->seen;
+        char one[1];
+        long r = klog_record(&pos, &seq, one, 0);       /* (looked at: f's place kept) */
+        return POLLOUT | (r == -32 ? POLLIN | POLLERR | POLLPRI : r != 0 ? POLLIN | 0x40 : 0);
+    }
     }
     if (f->kind == FILE_INODE && f->inode && f->inode->changes) {
         int ev = POLLIN | POLLOUT | 0x40 | 0x100;       /* (POLLRDNORM, POLLWRNORM) */

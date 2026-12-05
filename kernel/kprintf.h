@@ -5,6 +5,7 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void kvprintf(const char *fmt, va_list ap);
@@ -17,5 +18,15 @@ int kvsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
    slow (a serial line: ~10 KB/s): unlimited, any process could keep the
    kernel writing it (ticket 0055: the fuzzer did). */
 int kprintf_ratelimit(void);
+
+/* /dev/kmsg: the log by records, Linux's "prio,seq,usec,flags;text\n".
+   A reader's place is a byte position and the record number there */
+void klog_first(uint64_t *pos, uint64_t *seq);  /* the oldest whole record kept */
+void klog_end(uint64_t *pos, uint64_t *seq);    /* past the newest */
+/* the record at *pos into out (n bytes): its length, 0 none yet, -EPIPE
+   overwritten (moved to the oldest), -EINVAL n too small */
+long klog_record(uint64_t *pos, uint64_t *seq, char *out, size_t n);
+void klog_inject(const char *s, size_t n);      /* a write: "<N>text", one record per line */
+int klog_grew(void);                            /* new since asked last (the tick wakes pollers) */
 
 #endif

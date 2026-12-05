@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -294,6 +295,83 @@ static void threads_max(void)
     _exit(0);
 }
 
+/* kernel.pid_max: pids wrap there (to 300; forks until they have), never onto one alive; the
+   same in a pid namespace (its 1 never given again); 300 is EINVAL */
+static int pm_rw(int v)                 /* v < 0: read */
+{
+    char t[16] = { 0 };
+    int fd = open("/proc/sys/kernel/pid_max", v < 0 ? O_RDONLY : O_WRONLY);
+    if (fd < 0)
+        return -1;
+    int r;
+    if (v < 0) {
+        r = read(fd, t, sizeof t - 1) > 0 ? atoi(t) : -1;
+    } else {
+        int len = snprintf(t, sizeof t, "%d\n", v);
+        r = write(fd, t, len) == len ? 0 : -1;
+    }
+    close(fd);
+    return r;
+}
+
+static int wrap_forks(pid_t keep, int top, int never)
+{
+    int wrapped = 0;
+    pid_t last = 0;
+    for (int i = 0, after = 0; i < 700 && after < 20; i++) {
+        after += wrapped;
+        pid_t c = fork();
+        if (c == 0)
+            _exit(0);
+        if (c < 0)
+            return 1;
+        waitpid(c, 0, 0);
+        if (c >= top || c == keep || c == never)
+            return 2;
+        if (c < last)
+            wrapped = 1;
+        last = c;
+    }
+    return wrapped ? 0 : 3;
+}
+
+static void pid_wrap(void)
+{
+    int was = pm_rw(-1);
+    if (was < 301)
+        FAIL("pid_max: %d", was);
+    errno = 0;
+    if (pm_rw(300) == 0 || errno != EINVAL)
+        FAIL("pid_max 300: not EINVAL");
+    if (pm_rw(400) < 0)
+        FAIL("pid_max 400: %s", strerror(errno));
+    pid_t keep = fork();
+    if (keep == 0) {
+        pause();
+        _exit(0);
+    }
+    int r = wrap_forks(keep, 400, 0);
+    int rn = -1;
+    if (unshare(CLONE_NEWPID) == 0) {
+        pid_t init = fork();
+        if (init == 0)
+            _exit(wrap_forks(0, 400, 1));
+        int st;
+        waitpid(init, &st, 0);
+        rn = WIFEXITED(st) ? WEXITSTATUS(st) : 9;
+    }
+    pm_rw(was);
+    kill(keep, SIGKILL);
+    waitpid(keep, 0, 0);
+    if (r)
+        FAIL("pid_max 400: forks %d (1 failed, 2 past it or onto one alive, 3 no wrap)", r);
+    if (rn)
+        FAIL("pid_max 400 in a pid namespace: %d", rn);
+    if (pm_rw(-1) != was)
+        FAIL("pid_max: not restored");
+    _exit(0);
+}
+
 static void run(const char *what, void (*f)(void))
 {
     pid_t c = fork();
@@ -320,6 +398,7 @@ int main(void)
     run("status signals", sig_status);
     run("nice", nice_lim);
     run("threads-max", threads_max);
+    run("pid_max", pid_wrap);
     if (!bad)
         printf("rlimittest: ok\n");
     return bad != 0;

@@ -47,6 +47,7 @@ struct ns {
             int level;                  /* 0: the first; a child's is its parent's + 1 */
             struct ns *parent;
             int next;                   /* the number its next process gets */
+            int wrapped;                /* next went past pid_max once: numbers in use skipped */
             int init;                   /* (the global pid of) its process 1; 0: none yet */
             int dead;                   /* its init is gone: nothing new may join */
         } pid;

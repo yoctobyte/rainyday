@@ -232,6 +232,7 @@ static void make_dev(void)
         { "null",    S_IFCHR | 0666, DEV_NULL },
         { "zero",    S_IFCHR | 0666, DEV_ZERO },
         { "random",  S_IFCHR | 0666, DEV_RANDOM },
+        { "kmsg",    S_IFCHR | 0644, DEV_KMSG },
         { "urandom", S_IFCHR | 0666, DEV_URANDOM },
         { "ptmx",    S_IFCHR | 0666, DEV_PTMX },
         { "rtc0",    S_IFCHR | 0600, DEV_RTC },

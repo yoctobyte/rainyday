@@ -680,6 +680,26 @@ static int in_use(int gpid, struct proc *except)
     return 0;
 }
 
+/* a namespace's next number: as pid_next, within it */
+static int ns_next_nr(struct ns *n)
+{
+    for (int tries = 0; tries <= pid_max; tries++) {
+        if (n->pid.next >= pid_max) {
+            n->pid.next = pid_max > 300 ? 300 : 2;
+            n->pid.wrapped = 1;
+        }
+        int v = n->pid.next++;
+        if (!n->pid.wrapped)
+            return v;
+        int taken = 0;
+        for (int i = 0; i < recs_hi && !taken; i++)
+            taken = recs[i].gpid && in_use(recs[i].gpid, 0) && pid_nr_ns(recs[i].gpid, n) == v;
+        if (!taken)
+            return v;
+    }
+    return n->pid.next++;
+}
+
 int pidns_assign(struct proc *c)
 {
     struct ns *ns = pidns_active(c);
@@ -704,7 +724,7 @@ int pidns_assign(struct proc *c)
     hold(ns);
     r->nr[0] = c->pid;
     for (struct ns *n = ns; n->pid.level > 0; n = n->pid.parent)
-        r->nr[n->pid.level] = n->pid.next++;
+        r->nr[n->pid.level] = ns_next_nr(n);
     if (r->nr[ns->pid.level] == 1)
         ns->pid.init = c->pid;
     return 0;

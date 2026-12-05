@@ -6,6 +6,8 @@
 #include "../landlock.h"
 #include "../tty.h"
 #include "../errno.h"
+#include "../cred.h"
+#include "../kprintf.h"
 #include "../kmalloc.h"
 #include "../net/socket.h"
 #include "../dev/blk.h"
@@ -149,6 +151,15 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
     case DEV_RANDOM:
     case DEV_URANDOM: kind = FILE_RANDOM; break;
     case DEV_RTC:     kind = FILE_RTC; break;
+    case DEV_KMSG:
+        /* read: the log holds kernel addresses, CAP_SYSLOG's (as syslog
+           here, Linux's dmesg_restrict=1); written: by the node's mode */
+        if ((flags & 3) != 1 && !capable(CAP_SYSLOG)) {
+            *err = -EPERM;
+            return 0;
+        }
+        kind = FILE_KMSG;
+        break;
     case DEV_FB0:
         if (!fb_present()) {
             *err = -ENXIO;
@@ -237,6 +248,8 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         return 0;
     }
     f->inode = ip;
+    if (kind == FILE_KMSG)
+        klog_first(&f->off, &f->seen);  /* (from the oldest record kept, as Linux) */
     return f;
 }
 

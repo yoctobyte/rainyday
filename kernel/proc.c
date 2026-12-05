@@ -177,6 +177,32 @@ void proc_deadline(struct proc *p)
 }
 
 int threads_max = NPROC;
+int pid_max = 32768;                    /* (Linux's default for a few CPUs; systemd raises it) */
+
+/* the next pid: counting up to pid_max, then from 300 again (Linux's
+   RESERVED_PIDS), past any still in use as a process's, thread group's,
+   process group's or session's id */
+static int pid_next(void)
+{
+    static int wrapped;
+    for (int tries = 0; tries <= pid_max; tries++) {
+        if (next_pid >= pid_max) {
+            next_pid = pid_max > 300 ? 300 : 2;
+            wrapped = 1;
+        }
+        int c = next_pid++;
+        if (!wrapped)
+            return c;
+        int taken = 0;
+        for (int i = 0; i < proc_hi && !taken; i++) {
+            struct proc *q = &procs[i];
+            taken = q->state != P_UNUSED && (q->pid == c || q->tgid == c || q->pgid == c || q->sid == c);
+        }
+        if (!taken)
+            return c;
+    }
+    return next_pid++;                  /* (none free: not reached, the table is far smaller) */
+}
 
 static struct proc *proc_alloc(void)
 {
@@ -209,7 +235,7 @@ static struct proc *proc_alloc(void)
     /* the first switch to p "returns" into fork_trampoline, which leaves
        the kernel through p->tf */
     p->ctx = arch_initial_ctx(p->tf);
-    p->pid = next_pid++;
+    p->pid = pid_next();
     p->pid_next = pid_hash[(unsigned)p->pid % PID_HASH];
     pid_hash[(unsigned)p->pid % PID_HASH] = p;
     p->umask = 022;

@@ -254,6 +254,8 @@ static void timer_update(struct timerfd *t)
 /* from the timer interrupt */
 void event_tick(void)
 {
+    if (klog_grew())
+        wakeup(&poll_chan);             /* (/dev/kmsg's readers: polled, they look again) */
     if (!first_expiry || ticks < first_expiry)
         return;
     for (struct timerfd *t = armed, *nx; t; t = nx) {

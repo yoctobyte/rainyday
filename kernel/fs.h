@@ -171,6 +171,8 @@ struct dentry {
 #define FILE_SECCOMP 33            /* a seccomp filter's listener (seccomp.c) */
 #define FILE_LANDLOCK 34           /* a Landlock ruleset (landlock.c) */
 #define FILE_AUTOFS  35            /* /dev/autofs (fs/autofs.c) */
+#define FILE_KMSG    36            /* /dev/kmsg: the kernel log by records (kprintf.c); off and
+                                      seen: the reader's place and record number */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -212,6 +214,7 @@ struct file {
 #define DEV_NULL    DEV(1, 3)
 #define DEV_ZERO    DEV(1, 5)
 #define DEV_RANDOM  DEV(1, 8)
+#define DEV_KMSG    DEV(1, 11)
 #define DEV_URANDOM DEV(1, 9)
 #define DEV_TTY     DEV(5, 0)
 #define DEV_CONSOLE DEV(5, 1)

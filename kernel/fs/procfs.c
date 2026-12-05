@@ -1315,10 +1315,20 @@ static long sysctl_protected(struct inode *ip, uint64_t off, void *buf, uint64_t
     return (long)k;
 }
 
-static long gen_pid_max(struct inode *ip, char *buf, size_t n)
+
+/* /proc/sys/kernel/pid_max: where pids wrap (proc.c); root may set it,
+   301 to 4194304 as Linux */
+static long sysctl_pid_max(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
-    return ksnprintf(buf, n, "%d\n", 32768);
+    int v = pid_max;
+    long r = sysctl_int(&v, off, buf, n, write);
+    if (r < 0 || !write)
+        return r;
+    if (v < 301 || v > 4194304)
+        return -EINVAL;
+    pid_max = v;
+    return r;
 }
 
 /* /proc/sys/kernel/threads-max: processes and threads together, at most
@@ -1411,7 +1421,8 @@ void procfs_init(void)
     mkgen("sys/kernel/random/write_wakeup_threshold", S_IFREG | 0444, gen_random, 5);
     mkgen("sys/kernel/ngroups_max", S_IFREG | 0444, gen_ngroups_max, 0);
     mkgen("sys/vm/max_map_count", S_IFREG | 0444, gen_max_map_count, 0);
-    mkgen("sys/kernel/pid_max", S_IFREG | 0444, gen_pid_max, 0);
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/pid_max", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_pid_max;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/threads-max", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_threads_max;
     {

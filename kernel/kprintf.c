@@ -15,8 +15,16 @@ static uint64_t log_read;               /* syslog(READ)'s position */
 static int log_midline;
 extern volatile uint64_t ticks;
 
+static uint64_t log_dropped;            /* whole lines overwritten (/dev/kmsg's numbering) */
+static int log_tail_bol = 1;            /* the oldest byte kept starts a line */
+
 static void log_byte(char c)
 {
+    if (log_head >= LOG_SIZE) {         /* (the byte overwritten: the oldest) */
+        char old = log_buf[log_head % LOG_SIZE];
+        log_dropped += old == '\n';
+        log_tail_bol = old == '\n';
+    }
     log_buf[log_head % LOG_SIZE] = c;
     log_head++;
     if (log_head - log_tail > LOG_SIZE)
@@ -25,12 +33,14 @@ static void log_byte(char c)
         log_read = log_tail;
 }
 
+static int log_prio = 6;                /* the next line's (a /dev/kmsg write's own) */
+
 static void log_putc(char c)
 {
     if (!log_midline) {
         char stamp[40];
         uint64_t t = ticks;             /* 100 Hz */
-        int n = ksnprintf(stamp, sizeof stamp, "<6>[%5llu.%06llu] ", t / 100, (t % 100) * 10000);
+        int n = ksnprintf(stamp, sizeof stamp, "<%d>[%5llu.%06llu] ", log_prio, t / 100, (t % 100) * 10000);
         for (int i = 0; i < n; i++)
             log_byte(stamp[i]);
         log_midline = 1;
@@ -62,7 +72,164 @@ size_t klog_unread(void)
 
 void klog_clear(void)
 {
+    for (uint64_t p = log_tail; p < log_head; p++)    /* (cleared: /dev/kmsg's numbering goes on) */
+        log_dropped += log_buf[p % LOG_SIZE] == '\n';
     log_tail = log_read = log_head;
+    log_tail_bol = !log_midline;
+}
+
+/* ---- /dev/kmsg: records ---- */
+
+static char at(uint64_t p)
+{
+    return log_buf[p % LOG_SIZE];
+}
+
+static uint64_t lines_between(uint64_t a, uint64_t b)  /* newlines in [a, b) */
+{
+    uint64_t k = 0;
+    for (; a < b; a++)
+        k += at(a) == '\n';
+    return k;
+}
+
+void klog_first(uint64_t *pos, uint64_t *seq)
+{
+    uint64_t p = log_tail;
+    uint64_t s = log_dropped;
+    if (!log_tail_bol) {                /* (a line cut at the start: skipped) */
+        while (p < log_head && at(p) != '\n')
+            p++;
+        if (p < log_head) {
+            p++;
+            s++;
+        }
+    }
+    *pos = p;
+    *seq = s;
+}
+
+void klog_end(uint64_t *pos, uint64_t *seq)
+{
+    uint64_t p, s;
+    klog_first(&p, &s);
+    uint64_t e = log_head;
+    while (e > p && at(e - 1) != '\n')    /* (a line still being written: not yet) */
+        e--;
+    *pos = e;
+    *seq = s + lines_between(p, e);
+}
+
+static int put_out(char *out, size_t n, size_t *k, char c)
+{
+    if (*k >= n)
+        return -1;
+    out[(*k)++] = c;
+    return 0;
+}
+
+long klog_record(uint64_t *pos, uint64_t *seq, char *out, size_t n)
+{
+    if (*pos < log_tail) {
+        klog_first(pos, seq);
+        return -32;                     /* EPIPE: records were lost, told once */
+    }
+    uint64_t p = *pos, e = p;
+    while (e < log_head && at(e) != '\n')
+        e++;
+    if (e >= log_head)
+        return 0;                       /* none whole yet */
+    /* "<prio>[secs.usecs] text" (each line kprintf keeps) */
+    unsigned prio = 6;
+    uint64_t secs = 0, usecs = 0;
+    uint64_t q = p;
+    if (at(q) == '<') {
+        prio = 0;
+        for (q++; q < e && at(q) >= '0' && at(q) <= '9'; q++)
+            prio = prio * 10 + (unsigned)(at(q) - '0');
+        if (q < e && at(q) == '>')
+            q++;
+    }
+    if (q < e && at(q) == '[') {
+        for (q++; q < e && at(q) == ' '; q++)
+            ;
+        for (; q < e && at(q) >= '0' && at(q) <= '9'; q++)
+            secs = secs * 10 + (uint64_t)(at(q) - '0');
+        if (q < e && at(q) == '.')
+            for (q++; q < e && at(q) >= '0' && at(q) <= '9'; q++)
+                usecs = usecs * 10 + (uint64_t)(at(q) - '0');
+        if (q < e && at(q) == ']')
+            q++;
+        if (q < e && at(q) == ' ')
+            q++;
+    }
+    char head[64];
+    int hn = ksnprintf(head, sizeof head, "%u,%llu,%llu,-;", prio, (unsigned long long)*seq,
+                       (unsigned long long)(secs * 1000000 + usecs));
+    size_t k = 0;
+    for (int i = 0; i < hn; i++)
+        if (put_out(out, n, &k, head[i]) < 0)
+            return -22;
+    for (; q < e; q++) {
+        unsigned char c = (unsigned char)at(q);
+        if (c < ' ' || c == 127 || c == '\\') {      /* (as Linux: \xNN) */
+            char x[5];
+            ksnprintf(x, sizeof x, "\\x%02x", c);
+            for (int i = 0; i < 4; i++)
+                if (put_out(out, n, &k, x[i]) < 0)
+                    return -22;
+        } else if (put_out(out, n, &k, (char)c) < 0) {
+            return -22;                 /* EINVAL: the record does not fit */
+        }
+    }
+    if (put_out(out, n, &k, '\n') < 0)
+        return -22;
+    *pos = e + 1;
+    (*seq)++;
+    return (long)k;
+}
+
+/* a write to /dev/kmsg: "<N>" first sets the priority (a facility of 0
+   made LOG_USER, as Linux), else LOG_USER|LOG_WARNING; kept in the log,
+   not shown on the console */
+void klog_inject(const char *s, size_t n)
+{
+    unsigned prio = 8 | 4;
+    size_t i = 0;
+    if (n > 2 && s[0] == '<') {
+        unsigned v = 0;
+        size_t j = 1;
+        while (j < n && s[j] >= '0' && s[j] <= '9' && v < 10000)
+            v = v * 10 + (unsigned)(s[j++] - '0');
+        if (j > 1 && j < n && s[j] == '>') {
+            prio = (v >> 3) ? v : (8 | (v & 7));
+            i = j + 1;
+        }
+    }
+    if (log_midline)
+        log_putc('\n');                /* (a kernel line half written: ended first) */
+    log_prio = (int)prio;
+    int any = 0;
+    for (; i < n; i++) {
+        if (s[i] == '\n') {
+            if (i + 1 == n)
+                break;                  /* (a newline at the end: the record's own) */
+        }
+        log_putc(s[i]);
+        any = 1;
+    }
+    if (any || !log_midline)
+        log_putc('\n');
+    log_prio = 6;
+}
+
+int klog_grew(void)
+{
+    static uint64_t seen;
+    if (seen == log_head)
+        return 0;
+    seen = log_head;
+    return 1;
 }
 
 struct sink {
