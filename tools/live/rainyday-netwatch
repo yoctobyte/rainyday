@@ -5,51 +5,73 @@
 #   rainyday.netwatch=MINUTES[:DEVICE]
 # Every 30 s the default gateway is pinged; once it has answered, MINUTES
 # without an answer reboot the machine (never before the first answer: a
-# box without a network does not loop). With DEVICE (e.g. /dev/sda6 or
-# LABEL=spool), what the machine looked like is written there first, as
-# netwatch-UPTIME.txt: the log, processes, interrupts, interfaces.
+# box without a network does not loop).
+# With DEVICE (e.g. /dev/sda6 or LABEL=spool), what the machine looks like
+# (the log, processes, interrupts, interfaces, rumpnic's threads) is kept
+# there, for a box without a screen:
+#   netwatch-last.txt   every 2 minutes (so a hard hang, which the
+#                       watchdog resets, leaves its last minutes behind)
+#   netwatch-prev.txt   the last boot's netwatch-last.txt, kept at start
+#   netwatch-UPTIME.txt at the reboot for a dead network
 arg=$(sed -n 's/.*rainyday\.netwatch=\([^ ]*\).*/\1/p' /proc/cmdline)
 [ -n "$arg" ] || exit 0
 min=${arg%%:*}
 dev=
 case $arg in *:*) dev=${arg#*:} ;; esac
 case $min in ''|*[!0-9]*) echo "rainyday-netwatch: '$arg': MINUTES[:DEVICE]" > /dev/console; exit 1 ;; esac
+case $dev in LABEL=*) dev=$(findfs "$dev" 2>/dev/null || blkid -L "${dev#LABEL=}" 2>/dev/null) ;; esac
 limit=$((min * 2))                      # (30 s rounds)
-up=0 missed=0
+up=0 missed=0 round=0 gw=
+
+state() {
+  echo "== $(date) up $(cat /proc/uptime) gateway ${gw:-none} missed $missed"
+  echo "== ps"; ps
+  echo "== interrupts"; cat /proc/interrupts
+  echo "== links"; ip -s link
+  echo "== addresses"; ip addr; ip route
+  echo "== net/dev"; cat /proc/net/dev
+  echo "== meminfo"; cat /proc/meminfo
+  for p in $(pidof rumpnic.1 rumpnic.2 rumpnic 2>/dev/null); do
+    echo "== rumpnic $p"; cat /proc/$p/status
+    for t in /proc/$p/task/*; do echo "$t $(cat $t/stat 2>/dev/null)"; done
+  done
+  echo "== dmesg"; dmesg
+}
+
+# $1: a command run with the device mounted, its directory as $d (the
+# device's own mount if it has one, else mounted for it and let go after)
+on_dev() {
+  [ -n "$dev" ] || return 1
+  d=$(awk -v d="$dev" '$1 == d { print $2; exit }' /proc/mounts)
+  if [ -n "$d" ]; then
+    eval "$1"; sync
+    return 0
+  fi
+  d=/run/netwatch
+  mkdir -p $d
+  mount "$dev" $d 2>/dev/null || return 1
+  eval "$1"; sync
+  umount $d
+}
+
+save() {                                # $1: the file name
+  on_dev 'state > "$d/'"$1"'.new" 2>&1 && mv "$d/'"$1"'.new" "$d/'"$1"'"'
+}
+
+on_dev '[ -f "$d/netwatch-last.txt" ] && mv "$d/netwatch-last.txt" "$d/netwatch-prev.txt"'
 echo "rainyday-netwatch: on, $min min without the gateway reboots${dev:+ (state to $dev)}" > /dev/console
 while :; do
   sleep 30
+  round=$((round + 1))
   gw=$(ip route | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n 1)
   if [ -n "$gw" ] && ping -c 3 -W 2 "$gw" >/dev/null 2>&1; then    # (any of three answered)
     up=1 missed=0
-    continue
+  elif [ $up = 1 ]; then
+    missed=$((missed + 1))
   fi
-  [ $up = 1 ] || continue
-  missed=$((missed + 1))
-  [ $missed -ge $limit ] || continue
+  [ $((round % 4)) = 0 ] && save netwatch-last.txt
+  [ $up = 1 ] && [ $missed -ge $limit ] || continue
   echo "rainyday-netwatch: no gateway (${gw:-none}) for $min min: rebooting" > /dev/console
-  if [ -n "$dev" ]; then
-    case $dev in LABEL=*) dev=$(findfs "$dev" 2>/dev/null || blkid -L "${dev#LABEL=}" 2>/dev/null) ;; esac
-    mkdir -p /run/netwatch
-    if [ -n "$dev" ] && mount "$dev" /run/netwatch 2>/dev/null; then
-      f=/run/netwatch/netwatch-$(cut -d. -f1 /proc/uptime).txt
-      {
-        echo "== $(date) up $(cat /proc/uptime) gateway ${gw:-none}"
-        echo "== ps"; ps
-        echo "== interrupts"; cat /proc/interrupts
-        echo "== links"; ip -s link
-        echo "== addresses"; ip addr; ip route
-        echo "== net/dev"; cat /proc/net/dev
-        echo "== meminfo"; cat /proc/meminfo
-        for p in $(pidof rumpnic.1 rumpnic.2 rumpnic 2>/dev/null); do
-          echo "== rumpnic $p"; cat /proc/$p/status; ls /proc/$p/task
-          for t in /proc/$p/task/*; do echo "$t $(cat $t/stat 2>/dev/null)"; done
-        done
-        echo "== dmesg"; dmesg
-      } > "$f" 2>&1
-      sync
-      umount /run/netwatch
-    fi
-  fi
+  save "netwatch-$(cut -d. -f1 /proc/uptime).txt"
   reboot -f
 done

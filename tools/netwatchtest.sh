@@ -2,7 +2,7 @@
 # rainyday-netwatch (tools/live): a box whose network dies reboots itself.
 # The guest gets DHCP, starts netwatch with rainyday.netwatch=1:/dev/vda,
 # then drops its default route; netwatch must save the state to the disk
-# and reboot (QEMU -no-reboot: exits) within the minute and a half.
+# and reboot (QEMU -no-reboot: exits) within a minute and a half; netwatch-last.txt is written at 2 minutes.
 #   tools/netwatchtest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,7 +22,7 @@ ip link set eth0 up
 udhcpc -i eth0 -n -q -s /bin/dhcp.sh >/dev/null 2>&1
 ip route | sed 's/^/nw: route /'
 /bin/rainyday-netwatch &
-sleep 40
+sleep 130
 echo "nw: gateway gone"
 ip route del default
 sleep 200
@@ -45,5 +45,6 @@ grep -a 'nw:\|netwatch' "$c"
 ok=1
 grep -aq 'rainyday-netwatch: no gateway' "$c" || { echo "netwatchtest: no reboot"; ok=0; }
 grep -aq 'STILL-UP' "$c" && { echo "netwatchtest: stayed up"; ok=0; }
-debugfs -R ls "$work/disk.img" 2>/dev/null | grep -q 'netwatch-' || { echo "netwatchtest: no state file"; ok=0; }
+debugfs -R ls "$work/disk.img" 2>/dev/null | grep -q "netwatch-[0-9]" || { echo "netwatchtest: no state file"; ok=0; }
+debugfs -R ls "$work/disk.img" 2>/dev/null | grep -q "netwatch-last.txt" || { echo "netwatchtest: no periodic state"; ok=0; }
 if [[ $ok == 1 ]]; then echo "netwatchtest: PASS"; else echo "netwatchtest: FAIL"; exit 1; fi
