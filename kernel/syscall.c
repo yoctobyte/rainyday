@@ -1719,6 +1719,23 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return sock_ioctl(f->sock, req, arg);
     if (f->kind != FILE_CONSOLE && f->kind != FILE_PTM)
         return -ENOTTY;
+    if (req == 0x5441 && f->kind == FILE_PTM) {
+        /* TIOCGPTPEER: the slave, opened by the master (arg: its open
+           flags; as Linux, others ignored), without a lookup of /dev/pts/N */
+        char name[16];
+        ksnprintf(name, sizeof name, "%d", f->tty->index);
+        struct inode *node;
+        int err = fs_lookup(fs_ipath(mount_ptsroot()), name, &node);
+        if (err < 0)
+            return -EIO;
+        struct file *s = file_open_dev(node, (int)(arg & (O_ACCMODE | 0400 /* O_NOCTTY */ | O_NONBLOCK | O_APPEND)), &err);
+        if (!s)
+            return err;
+        int fd = fd_install(s, 0, (arg & O_CLOEXEC) != 0);
+        if (fd < 0)
+            file_close(s);
+        return fd;
+    }
     if (req == TIOCSCTTY && (f->flags & O_ACCMODE) == O_WRONLY && !capable(CAP_SYS_ADMIN))
         return -EPERM;                  /* (as Linux: not through a write-only descriptor) */
     return tty_ioctl(f->tty, f->kind == FILE_PTM, req, arg);

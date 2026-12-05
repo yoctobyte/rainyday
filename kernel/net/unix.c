@@ -77,13 +77,8 @@ struct socket *unix_new(int type)
     s->type = type;
     s->net = net_now();
     net_hold(s->net);
-    if (type == SOCK_STREAM) {
-        s->ring = kmalloc(URING);
-        if (!s->ring) {
-            kfree(s);
-            return 0;
-        }
-    }
+    /* (a stream socket's ring: at its first byte, so the connections
+       queued for accept cost little) */
     static uint64_t serials;
     s->serial = ++serials;
     s->unext = unix_socks;
@@ -587,7 +582,7 @@ long unix_listen(struct socket *s, int backlog)
     s->owner_uid = current->euid;
     s->owner_gid = current->egid;
     my_groups(s->owner_groups, &s->owner_ngroups);
-    s->backlog = backlog < 1 ? 1 : backlog > 128 ? 128 : backlog;
+    s->backlog = backlog < 1 ? 1 : backlog > 4096 ? 4096 : backlog;    /* (Linux's somaxconn: 4096) */
     return 0;
 }
 
@@ -740,6 +735,11 @@ static long stream_send(struct socket *s, const char *buf, uint64_t n, int nonbl
             if (sleep_on(p) < 0)
                 return -EINTR;
             continue;
+        }
+        if (!p->ring && !(p->ring = kmalloc(URING))) {
+            if (done)
+                break;
+            return -ENOMEM;
         }
         for (uint64_t i = 0; i < k; i++)
             p->ring[(p->rtail + i) % URING] = tmp[i];

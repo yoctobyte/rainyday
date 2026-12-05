@@ -150,6 +150,15 @@ int main(void)
     errno = 0;
     check("unknown ioctl: ENOTTY", ioctl(s, 0x54FF, 0) == -1 && errno == ENOTTY);
 
+    /* TIOCGPTPEER: the slave opened from the master; the same terminal */
+    int peer = ioctl(m, 0x5441, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    check("TIOCGPTPEER", peer >= 0 && isatty(peer) && (fcntl(peer, F_GETFD) & FD_CLOEXEC));
+    char pn[64], sn[64];
+    check("TIOCGPTPEER: the same pty", peer >= 0 && ttyname_r(peer, pn, sizeof pn) == 0 &&
+                                       ttyname_r(s, sn, sizeof sn) == 0 && strcmp(pn, sn) == 0);
+    if (peer >= 0)
+        close(peer);
+
     if (!bad)
         printf("ttytest: ok\n");
     return bad;

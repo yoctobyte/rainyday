@@ -271,3 +271,9 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   has its tail only when the entries stop there), reported by pixx-7c, checked on their disk.
 - 2026-12-05 (11): mount propagation (0078, done): test-execute passes whole (it stopped at
   TemporaryFileSystem=, reading mountinfo's optional field). Boot: no failed unit; nspawn runs.
+- 2026-12-05 (12): TIOCGPTPEER (a pty's slave opened from its master; test-terminal-util
+  got past pty_open_peer). Unix stream listen queue up to 4096 as Linux's somaxconn (was
+  128: test-varlink's 333-connection overload got EAGAIN and timed out); a stream socket's
+  64 KiB ring now made at its first byte, so queued connections cost little. ttytest,
+  unixqtest (new, quick list). test-varlink passes; acl-util, journal, loopback, path,
+  unit-file, bus-creds, uid-range pass; socket-bind skips (no BPF).
