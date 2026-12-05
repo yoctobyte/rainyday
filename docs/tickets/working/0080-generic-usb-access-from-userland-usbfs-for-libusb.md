@@ -5,7 +5,7 @@ area: dev
 prio: 40
 parent: 
 blocked-by:
-owner:
+owner: kernel session (cddfdf8e)
 created: 2026-12-05
 summary: libusb-level access to any USB device through the userland xHCI driver, isochronous high-bandwidth IN, and a Rainyday vs Alpine streaming benchmark with the SDR "black" on the NUC. Owner: do not start before the go.
 ---
