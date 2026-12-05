@@ -43,3 +43,22 @@ TemporaryFileSystem= case passes.
 ## Log
 
 - 2026-12-05: opened.
+- 2026-12-05: done. Per mount: a peer group, the group it is a slave of, unbindable
+  (fs/mount.c, "propagation"). mount (new filesystem), bind (a bind of a shared mount is
+  its peer, of a slave a slave of the same), MS_MOVE, move_mount and open_tree clones on a
+  shared mount are copied to its peers (peers of the new tree) and its group's slaves
+  (slaves; a shared slave's peers get copies that are peers among themselves, recursively);
+  umount of a copy-able mount takes its unused copies along (lazily: what is on them too).
+  The targets are planned before anything is made, so a copy is never itself a target. A
+  tree put on a shared mount becomes shared. A mount namespace copy keeps the groups (peers
+  across namespaces, as Linux for a privileged copy; only CAP_SYS_ADMIN copies namespaces
+  here). The last of a group to leave hands its slaves to the group's master. MS_REC and
+  mount_setattr's propagation (AT_RECURSIVE) set a subtree; a bind or clone of an
+  unbindable mount is EINVAL, a recursive bind leaves unbindable ones out. Moving a mount
+  off a shared parent is EINVAL, pivot_root with a shared put_old, new_root parent or root
+  parent EINVAL (as Linux). mountinfo prints shared:N, master:N, unbindable; statmount's
+  propagation, peer group and master. Left out: propagate_from:N (a slave's nearest
+  dominating group visible in the reader's namespace; only informational).
+  proptest (passes on Linux, in unshare -m --propagation private), in the quick list.
+  systemd: no unit fails at boot, systemd-nspawn runs, test-execute passes whole.
+- 2026-12-05: open -> done. propagation in; test-execute passes

@@ -269,3 +269,5 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   Linux (systemd puts its defaults first). mnttest. Also: ext2/4 refused a clean hash-tree
   /bin written by Linux 6.18 (its root block's last bytes look like a checksum tail; a block
   has its tail only when the entries stop there), reported by pixx-7c, checked on their disk.
+- 2026-12-05 (11): mount propagation (0078, done): test-execute passes whole (it stopped at
+  TemporaryFileSystem=, reading mountinfo's optional field). Boot: no failed unit; nspawn runs.

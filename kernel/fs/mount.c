@@ -90,6 +90,9 @@ struct mount {
     int flags;                          /* MNT_*: this mount's, not the filesystem's */
     struct ns *ns;                      /* the mount namespace it is in */
     struct mount *copy;                 /* (while a namespace is copied: its copy) */
+    int group;                          /* its peer group (0: not shared; ticket 0078) */
+    int master;                         /* the peer group it is a slave of (0: none) */
+    int unbindable;                     /* MS_UNBINDABLE: no bind of it */
     char src[64];
 };
 
@@ -361,6 +364,8 @@ static struct mount *attach(struct path where, struct inode *root, int type, con
     return m;
 }
 
+static void group_leave(struct mount *m);
+
 /* m is no longer mounted. Its memory stays: an open file, a working
    directory or a root may still name it (umount -l, -f); it is then a
    tree of its own, with nothing above its root. */
@@ -376,6 +381,8 @@ static void detach(struct mount *m)
         }
     m->parent = m;
     m->where = m->root;
+    group_leave(m);                     /* (its slaves to its master, were it the last) */
+    m->master = 0;
     changed(&mount_changes);
 }
 
@@ -424,6 +431,263 @@ static void resequence(struct mount *m)
     }
 }
 
+/* ---- propagation: Linux's shared subtrees (Documentation/filesystems/
+   sharedsubtree.rst; ticket 0078). Peers are the mounts with the same
+   group, in any namespace. A mount made on a shared mount is made on each
+   of its peers too, as a peer of it, and on each slave of the group, as
+   a slave (a slave that is shared passes it on to its own peers, as their
+   peers, and to its own slaves); an unmount goes the same ways. Only
+   CAP_SYS_ADMIN mounts or copies namespaces here (no user namespace gives
+   it), so whoever set up a peer relation could have mounted there. ---- */
+
+static int next_group = 1;
+static int point_in_tree(struct inode *root, struct inode *where);
+
+static int group_has(int g, struct mount *except)
+{
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c != except && c->group == g)
+            return 1;
+    return 0;
+}
+
+/* m leaves its peer group: the last to leave hands the group's slaves to
+   the group's own master (or makes them private) */
+static void group_leave(struct mount *m)
+{
+    if (!m->group)
+        return;
+    int g = m->group;
+    m->group = 0;
+    if (!group_has(g, 0))
+        for (struct mount *c = mounts; c; c = c->next)
+            if (c->master == g)
+                c->master = m->master;
+}
+
+/* mount --make-{shared,slave,private,unbindable} of m (as Linux's
+   change_mnt_propagation) */
+static void make_prop(struct mount *m, uint64_t type)
+{
+    if (type == MS_SHARED) {
+        if (!m->group)
+            m->group = next_group++;
+        m->unbindable = 0;
+    } else if (type == MS_SLAVE) {
+        if (m->group && group_has(m->group, m)) {
+            m->master = m->group;       /* a slave of the peers it leaves */
+            m->group = 0;
+        } else {
+            group_leave(m);             /* alone: a slave of what it was a slave of, if any */
+        }
+        m->unbindable = 0;
+    } else {                            /* MS_PRIVATE, MS_UNBINDABLE */
+        group_leave(m);
+        m->master = 0;
+        m->unbindable = type == MS_UNBINDABLE;
+    }
+}
+
+/* one type, and on m (with rec: what is beneath it in its namespace too) */
+static int set_prop(struct mount *m, uint64_t flags, int rec)
+{
+    uint64_t type = flags & MS_PROPAGATION;
+    if (type != MS_SHARED && type != MS_SLAVE && type != MS_PRIVATE && type != MS_UNBINDABLE)
+        return -EINVAL;
+    make_prop(m, type);
+    if (rec)
+        for (struct mount *c = mounts; c; c = c->next)
+            if (c != m && c->ns == m->ns && beneath(c, m))
+                make_prop(c, type);
+    changed(&mount_changes);
+    return 0;
+}
+
+#define PROP_MAX     64                 /* mounts in a tree that propagates */
+#define PROP_TARGETS 256
+#define PROP_LEVELS  16                 /* slave groups passed through */
+
+struct prop {
+    struct mount *n[PROP_MAX];          /* the tree: its top first, a parent before what is on it */
+    int up[PROP_MAX];                   /* each one's parent's index */
+    int count;
+    int groups[PROP_LEVELS + 1][PROP_MAX];  /* [0]: the tree's own groups; then each slave group's copies' */
+    int masters[PROP_MAX];              /* the tree's own masters (its copies on peers keep them) */
+    struct { struct mount *on; int g, m; } to[PROP_TARGETS];   /* g, m: rows of groups (-1: none);
+                                                                   m == -2: masters[] */
+    int nto;
+};
+
+/* n and what is on it, in the order they were made (parents first) */
+static int prop_collect(struct mount *n, struct prop *t)
+{
+    t->n[0] = n;
+    t->up[0] = -1;
+    t->count = 1;
+    for (uint64_t after = 0;;) {
+        struct mount *c = 0;
+        for (struct mount *k = mounts; k; k = k->next)
+            if (k->seq > after && beneath(k, n) && (!c || k->seq < c->seq))
+                c = k;
+        if (!c)
+            return 0;
+        after = c->seq;
+        int up = -1;
+        for (int i = 0; i < t->count; i++)
+            if (t->n[i] == c->parent)
+                up = i;
+        if (up < 0)
+            continue;                   /* (not reached from n: cannot be) */
+        if (t->count == PROP_MAX)
+            return -ENOMEM;
+        t->n[t->count] = c;
+        t->up[t->count++] = up;
+    }
+}
+
+static int in_prop(struct prop *t, struct mount *m)
+{
+    for (int i = 0; i < t->count; i++)
+        if (t->n[i] == m)
+            return 1;
+    return 0;
+}
+
+static void prop_add(struct prop *t, struct mount *on, int g, int m)
+{
+    if (t->nto < PROP_TARGETS) {
+        t->to[t->nto].on = on;
+        t->to[t->nto].g = g;
+        t->to[t->nto++].m = m;
+    }
+}
+
+/* where events on group g go: its peers (but from), then its slaves,
+   level by level; planned before anything is made (a copy is never
+   itself a target) */
+static void prop_plan(struct prop *t, int g, struct mount *from)
+{
+    for (struct mount *c = mounts; c; c = c->next)
+        if (c->group == g && c != from && !in_prop(t, c))
+            prop_add(t, c, 0, -2);
+    int level[PROP_LEVELS + 1], seen[PROP_LEVELS + 1];
+    int nl = 1;
+    level[0] = g, seen[0] = g;
+    int src[PROP_LEVELS + 1];          /* the row the level's copies are slaves of */
+    src[0] = 0;
+    for (int i = 0; i < nl; i++) {
+        for (struct mount *s = mounts; s; s = s->next) {
+            if (s->master != level[i] || in_prop(t, s))
+                continue;
+            if (!s->group) {
+                prop_add(t, s, -1, src[i]);     /* a plain slave: copies, slaves */
+                continue;
+            }
+            int known = 0;
+            for (int k = 0; k < nl; k++)
+                known |= seen[k] == s->group;
+            if (known || nl > PROP_LEVELS)
+                continue;
+            /* a shared slave: its peers get copies that are peers among
+               themselves (new groups) and slaves of the source */
+            for (int k = 0; k < t->count; k++)
+                t->groups[nl][k] = next_group++;
+            for (struct mount *u = mounts; u; u = u->next)
+                if (u->group == s->group && !in_prop(t, u))
+                    prop_add(t, u, nl, src[i]);
+            seen[nl] = s->group;
+            level[nl] = s->group;
+            src[nl] = nl;
+            nl++;
+        }
+    }
+}
+
+/* t's tree copied onto on (at the tree's mount point), each copy's
+   groups from row g, masters from row m */
+static void prop_copy(struct prop *t, struct mount *on, int g, int mrow)
+{
+    struct mount *made[PROP_MAX];
+    struct inode *where = t->n[0]->where;
+    if (!point_in_tree(on->root, where))
+        return;                         /* (not seen there) */
+    for (int k = 0; k < t->count; k++) {
+        struct mount *c = t->n[k];
+        struct path at = k ? (struct path){ made[t->up[k]], c->where } : (struct path){ on, where };
+        int err = 0;
+        made[k] = attach(at, c->root, c->type, c->src, c->flags, &err);
+        if (!made[k]) {
+            if (k)
+                detach_tree(made[0]);
+            return;
+        }
+        made[k]->group = g >= 0 ? t->groups[g][k] : 0;
+        made[k]->master = mrow == -2 ? t->masters[k] : mrow >= 0 ? t->groups[mrow][k] : 0;
+        made[k]->unbindable = c->unbindable;
+    }
+}
+
+/* n was just put on p (at n->where): made too wherever p's events go. A
+   tree put on a shared mount is shared (a mount in it without a group
+   gets one of its own) */
+static int propagate_mount(struct mount *p, struct mount *n)
+{
+    if (!p->group)
+        return 0;
+    struct prop *t = kzalloc(sizeof *t);
+    if (!t)
+        return -ENOMEM;
+    int r = prop_collect(n, t);
+    if (r == 0) {
+        for (int k = 0; k < t->count; k++) {
+            struct mount *c = t->n[k];
+            if (!c->group)
+                c->group = next_group++;
+            t->groups[0][k] = c->group;
+            t->masters[k] = c->master;
+        }
+        prop_plan(t, p->group, p);
+        for (int i = 0; i < t->nto; i++)
+            prop_copy(t, t->to[i].on, t->to[i].g, t->to[i].m);
+    }
+    kfree(t);
+    return r;
+}
+
+static int busy(struct mount *m);
+
+/* m is coming off its parent: its copies on the parent's peers and slaves
+   (the same thing mounted at the same place, nothing on them, not in
+   use; lazily: whatever is on them goes too) come off as well */
+static void propagate_umount(struct mount *m, int lazy)
+{
+    struct mount *p = m->parent;
+    if (p == m || !p->group)
+        return;
+    struct prop *t = kzalloc(sizeof *t);
+    if (!t)
+        return;
+    t->n[0] = m;
+    t->count = 1;
+    prop_plan(t, p->group, p);
+    for (int i = 0; i < t->nto; i++) {
+        struct mount *on = t->to[i].on, *c = 0;
+        for (struct mount *k = mounts; k; k = k->next)
+            if (k != m && k->parent == on && k->where == m->where && k->root == m->root && k->type == m->type)
+                c = k;
+        if (!c)
+            continue;
+        int above = 0;
+        for (struct mount *k = mounts; k; k = k->next)
+            above |= k != c && k->parent == c;
+        if (lazy)
+            detach_tree(c);
+        else if (!above && !busy(c))
+            detach(c);
+    }
+    kfree(t);
+}
+
 static int move(struct mount *m, struct path where)
 {
     if (!where.mnt)
@@ -434,13 +698,15 @@ static int move(struct mount *m, struct path where)
         return -ELOOP;                  /* into itself */
     if ((where.ip->mode & S_IFMT) != S_IFDIR)
         return -ENOTDIR;
+    if (m->parent->group)
+        return -EINVAL;                 /* off a shared mount: as Linux, no */
     m->where->mountpoint--;
     m->parent = where.mnt;
     m->where = where.ip;
     where.ip->mountpoint++;
     resequence(m);
     changed(&mount_changes);
-    return 0;
+    return propagate_mount(where.mnt, m);
 }
 
 /* ---- mount namespaces ---- */
@@ -479,6 +745,9 @@ struct mount *mount_ns_copy(struct ns *from, struct ns *to)
                 detach_tree(r);
                 return 0;
             }
+            n->group = c->group;        /* peers of the originals, slaves of the same */
+            n->master = c->master;
+            n->unbindable = c->unbindable;
             c->copy = n;
             progress = 1;
         }
@@ -651,10 +920,14 @@ static int copy_below(struct mount *src, struct inode *root, struct mount *dst, 
         if (!c)
             return 0;
         after = c->seq;
+        if (c->unbindable)
+            continue;                   /* (not copied, nor what is on it: as Linux) */
         int err = 0;
         struct mount *n = attach((struct path){ dst, c->where }, c->root, c->type, c->src, c->flags, &err);
         if (!n)
             return err;
+        n->group = c->group;            /* a copy of a shared mount: its peer (as Linux's clone_mnt) */
+        n->master = c->master;
         if ((err = copy_below(c, c->root, n, before)) < 0)
             return err;
     }
@@ -666,16 +939,20 @@ static int bind(struct path from, struct path where, int rec)
 {
     if (!from.mnt)
         return -EINVAL;
+    if (from.mnt->unbindable)
+        return -EINVAL;
     uint64_t before = next_seq;
     int err = 0;
     struct mount *m = attach(where, from.ip, from.mnt->type, from.mnt->src, from.mnt->flags, &err);
     if (!m)
         return err;
+    m->group = from.mnt->group;         /* a peer of a shared source, a slave of its master */
+    m->master = from.mnt->master;
     if (rec && (err = copy_below(from.mnt, from.ip, m, before)) < 0) {
         detach_tree(m);
         return err;
     }
-    return 0;
+    return propagate_mount(where.mnt ? where.mnt : m->parent, m);
 }
 
 /* a tmpfs option "key=N" (mode= in octal, uid= and gid= in decimal: its
@@ -787,12 +1064,10 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
         changed(&mount_changes);
         return 0;
     }
-    if (flags & MS_PROPAGATION) {
-        /* shared, slave, private, unbindable: taken; every mount here is
-           private (nothing propagates) */
+    if (flags & MS_PROPAGATION) {       /* shared, slave, private, unbindable (MS_REC: beneath too) */
         if (!where.mnt || where.ip != where.mnt->root)
             return -EINVAL;
-        return 0;
+        return set_prop(where.mnt, flags, (flags & MS_REC) != 0);
     }
     if (!(src = ustr(src, 4096, 1)))
         return -EFAULT;
@@ -827,7 +1102,8 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
     int ro = f & MNT_RDONLY;
     if ((r = make_root(&t, dev, opts, &ro, 0, &root, &fresh)) < 0)
         return r;
-    if (!attach(where, root, t, (const char *)src, f | (ro ? MNT_RDONLY : 0), &r)) {
+    struct mount *made = attach(where, root, t, (const char *)src, f | (ro ? MNT_RDONLY : 0), &r);
+    if (!made) {
         if (fresh)
             ext2_umount(fresh, 1);
         if (types[t].kind == K_FUSE)
@@ -836,7 +1112,7 @@ long sys_mount(unsigned long src, unsigned long target, unsigned long type, uint
             autofs_umount(root);
         return r;
     }
-    return 0;
+    return propagate_mount(made->parent, made);
 }
 
 long sys_umount(unsigned long target, int flags)
@@ -867,6 +1143,7 @@ long sys_umount(unsigned long target, int flags)
     if (types[m->type].kind == K_AUTOFS)
         autofs_umount(m->root);
     struct blkdev *bd = ext2_of(m) ? ext2_bdev(ext2_of(m)) : 0;
+    propagate_umount(m, (flags & MNT_DETACH) != 0);
     if (flags & MNT_DETACH)
         detach_tree(m);
     else
@@ -910,6 +1187,8 @@ long sys_pivot_root(unsigned long unew, unsigned long uold)
         return -EINVAL;                 /* put_old: under new_root */
     if (!fs_path_under(nroot, root))
         return -EINVAL;                 /* new_root: reachable from the root */
+    if (put_old.mnt->group || nm->parent->group || old->parent->group)
+        return -EINVAL;                 /* shared: as Linux (make them private or slaves first) */
     struct path where = { old->parent, old->where };
     nm->where->mountpoint--;            /* new_root where the root was */
     nm->parent = where.mnt;
@@ -1077,9 +1356,19 @@ int mount_describe_info(struct proc *p, char *buf, size_t n)
             if (top->gid && sl < sizeof sopt)
                 ksnprintf(sopt + sl, sizeof sopt - sl, ",gid=%u", top->gid);
         }
-        len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s - %s %s %s\n", m->id,
+        /* the optional fields: its peer group, the group it is a slave of */
+        char tags[48];
+        int tl = 0;
+        tags[0] = 0;
+        if (m->group)
+            tl += ksnprintf(tags + tl, sizeof tags - (size_t)tl, " shared:%d", m->group);
+        if (m->master)
+            tl += ksnprintf(tags + tl, sizeof tags - (size_t)tl, " master:%d", m->master);
+        if (m->unbindable)
+            ksnprintf(tags + tl, sizeof tags - (size_t)tl, " unbindable");
+        len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s%s - %s %s %s\n", m->id,
                          m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF,
-                         mangle(root, mr, sizeof mr), mangle(dir, md, sizeof md), opts, types[m->type].name,
+                         mangle(root, mr, sizeof mr), mangle(dir, md, sizeof md), opts, tags, types[m->type].name,
                          mangle(m->src, ms, sizeof ms), sopt);
     }
     return len < (int)n ? len : (int)n - 1;
@@ -1559,9 +1848,13 @@ long sys_open_tree(long dfd, uint64_t path, unsigned flags)
         return tree_fd(p.mnt, p.ip, 0, cloexec);        /* (as O_PATH) */
     /* a copy of what is at p (and with AT_RECURSIVE, of the mounts below) */
     uint64_t before = next_seq;
+    if (p.mnt->unbindable)
+        return -EINVAL;
     struct mount *m = anon_new(p.ip, p.mnt->type, p.mnt->src, p.mnt->flags);
     if (!m)
         return -ENOMEM;
+    m->group = p.mnt->group;            /* (a clone of a shared mount: its peer, as a bind) */
+    m->master = p.mnt->master;
     if ((flags & AT_RECURSIVE_) && (r = copy_below(p.mnt, p.ip, m, before)) < 0) {
         detach_tree(m);
         return r;
@@ -1600,14 +1893,14 @@ long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsign
         if (((to.ip->mode & S_IFMT) == S_IFDIR) != ((m->root->mode & S_IFMT) == S_IFDIR))
             return -ENOTDIR;
         if ((m->root->mode & S_IFMT) != S_IFDIR) {      /* a file mounted on a file */
-            if (to.mnt == m || beneath(to.mnt, m))
+            if (to.mnt == m || beneath(to.mnt, m) || m->parent->group)
                 return -EINVAL;
             m->where->mountpoint--;
             m->parent = to.mnt;
             m->where = to.ip;
             to.ip->mountpoint++;
             resequence(m);
-            return 0;
+            return propagate_mount(to.mnt, m);
         }
         return move(m, to);
     }
@@ -1624,7 +1917,7 @@ long sys_move_mount(long fdfd, uint64_t fpath, long tdfd, uint64_t tpath, unsign
         if (c == m || beneath(c, m))
             c->ns = to.mnt->ns;
     resequence(m);
-    return 0;
+    return propagate_mount(to.mnt, m);
 }
 
 struct mount_attr {
@@ -1676,6 +1969,8 @@ long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long ua
         return -EINVAL;
     if (m->ns != cur_ns() && !anon(m))
         return -EINVAL;
+    if (a.propagation && (r = set_prop(m, a.propagation, (flags & AT_RECURSIVE_) != 0)) < 0)
+        return r;
     int set = attr_flags(a.attr_set), clr = attr_flags(a.attr_clr);
     for (struct mount *c = mounts; c; c = c->next) {
         if (c != m && !((flags & AT_RECURSIVE_) && beneath(c, m)))
@@ -1693,7 +1988,7 @@ long sys_mount_setattr(long dfd, uint64_t path, unsigned flags, unsigned long ua
    libmount and libfuse use them where there, /proc/self/mountinfo else).
    A mount's unique id: 2^31 + its id (ids are never reused); its
    namespace's id: the namespace's inode number. Only the caller's
-   namespace; no propagation (every mount private, as mountinfo says) ---- */
+   namespace; propagation as mountinfo shows it (ticket 0078) ---- */
 
 #define MNT_UNIQUE_BASE  (1ull << 31)
 #define LSMT_ROOT_       0xffffffffffffffffull
@@ -1837,7 +2132,12 @@ long sys_statmount(uint64_t ureq, uint64_t ubuf, uint64_t bufsize, unsigned flag
                                                                                : MOUNT_ATTR_STRICTATIME) |
                        (f & MNT_NODIRATIME ? MOUNT_ATTR_NODIRATIME : 0) |
                        (f & MNT_NOSYMFOLLOW ? MOUNT_ATTR_NOSYMFOLLOW : 0);
-        sm->mnt_propagation = 1u << 18;     /* MS_PRIVATE */
+        sm->mnt_propagation = m->unbindable ? MS_UNBINDABLE :
+                              (m->group ? MS_SHARED : 0) | (m->master ? MS_SLAVE : 0);
+        if (!sm->mnt_propagation)
+            sm->mnt_propagation = MS_PRIVATE;
+        sm->mnt_peer_group = (uint64_t)m->group;
+        sm->mnt_master = (uint64_t)m->master;
     }
     if (want & SM_PROPAGATE)
         sm->mask |= SM_PROPAGATE;           /* (from nowhere: 0) */
