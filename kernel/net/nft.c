@@ -168,13 +168,14 @@ struct expr {
     uint8_t sreg, dreg;                 /* 32-bit word indexes into the registers */
     uint8_t len, size;
     uint32_t a, b;                      /* payload: base, offset; meta: key; immediate: verdict */
-    uint64_t jump;                      /* a verdict's chain, by handle */
+    uint64_t jump;                      /* a verdict's chain, a lookup's set, by handle */
     struct chain *to;                   /* ... resolved */
+    struct set *set;
     uint64_t packets, bytes;            /* counter */
     uint8_t d1[16], d2[16];             /* cmp, range, immediate data; bitwise mask, xor */
 };
 
-enum { E_IMM = 1, E_CMP, E_RANGE, E_PAYLOAD, E_META, E_BITWISE, E_BYTEORDER, E_COUNTER };
+enum { E_IMM = 1, E_CMP, E_RANGE, E_PAYLOAD, E_META, E_BITWISE, E_BYTEORDER, E_COUNTER, E_CT, E_LOOKUP, E_REJECT };
 
 struct rule {
     struct rule *next;
@@ -200,6 +201,35 @@ struct chain {
     char name[NAME_MAX_];
 };
 
+/* a set's element: its key (zero-padded), flags (NFT_SET_ELEM_INTERVAL_END) */
+struct elem {
+    uint8_t key[16];
+    uint32_t flags;
+    uint16_t udlen;
+    uint8_t *udata;
+};
+
+#define SET_ANONYMOUS 1
+#define SET_CONSTANT  2
+#define SET_INTERVAL  4
+#define SET_CONCAT    0x80
+#define ELEM_INTERVAL_END 1
+#define ELEMS_MAX 16384
+
+struct set {
+    struct set *next;
+    struct table *table;
+    uint64_t handle;
+    uint32_t id;                        /* NFTA_SET_ID, in its batch */
+    uint32_t flags, ktype, klen;
+    int fresh;                          /* made in this batch (a constant set's elements come with it) */
+    uint16_t udlen;
+    uint8_t *udata;
+    int n, cap;
+    struct elem *e;                     /* by key, ascending */
+    char name[NAME_MAX_];
+};
+
 struct table {
     struct table *next;
     int family;
@@ -208,6 +238,7 @@ struct table {
     uint16_t udlen;
     uint8_t *udata;
     struct chain *chains;
+    struct set *sets;
     char name[NAME_MAX_];
 };
 
@@ -344,8 +375,22 @@ static void chain_free(struct chain *c)
     kfree(c);
 }
 
+static void set_free(struct set *s)
+{
+    for (int i = 0; i < s->n; i++)
+        kfree(s->e[i].udata);
+    kfree(s->e);
+    kfree(s->udata);
+    kfree(s);
+}
+
 static void table_free(struct table *t)
 {
+    while (t->sets) {
+        struct set *s = t->sets;
+        t->sets = s->next;
+        set_free(s);
+    }
     while (t->chains) {
         struct chain *c = t->chains;
         t->chains = c->next;
@@ -384,7 +429,15 @@ static struct chain *chain_by_handle(struct table *t, uint64_t h)
     return 0;
 }
 
-/* a jump's chain pointers, from its handles (after a copy) */
+static struct set *set_by_handle(struct table *t, uint64_t h)
+{
+    for (struct set *s = t->sets; s; s = s->next)
+        if (s->handle == h)
+            return s;
+    return 0;
+}
+
+/* a jump's chain pointers, a lookup's set, from their handles (after a copy) */
 static void resolve(struct table *all)
 {
     for (struct table *t = all; t; t = t->next)
@@ -393,6 +446,8 @@ static void resolve(struct table *all)
                 for (int i = 0; i < r->nexpr; i++)
                     if (r->e[i].kind == E_IMM && (r->e[i].a == (uint32_t)V_JUMP || r->e[i].a == (uint32_t)V_GOTO))
                         r->e[i].to = chain_by_handle(t, r->e[i].jump);
+                    else if (r->e[i].kind == E_LOOKUP)
+                        r->e[i].set = set_by_handle(t, r->e[i].jump);
 }
 
 /* a deep copy of the ruleset (0 and *err: out of memory) */
@@ -410,8 +465,35 @@ static struct table *copy_all(struct table *src, int *err)
         nt->next = 0;
         nt->chains = 0;
         nt->udata = dup(t->udata, t->udlen, &ok);
+        nt->sets = 0;
         *tp = nt;
         tp = &nt->next;
+        struct set **sp = &nt->sets;
+        for (struct set *s = t->sets; s && ok; s = s->next) {
+            struct set *ns = kmalloc(sizeof *ns);
+            if (!ns) {
+                ok = 0;
+                break;
+            }
+            *ns = *s;
+            ns->next = 0;
+            ns->table = nt;
+            ns->id = 0;
+            ns->fresh = 0;
+            ns->udata = dup(s->udata, s->udlen, &ok);
+            ns->e = s->cap ? kmalloc((size_t)s->cap * sizeof *s->e) : 0;
+            if (s->cap && !ns->e) {
+                ns->n = 0;
+                ok = 0;
+            } else {
+                for (int i = 0; i < s->n; i++) {
+                    ns->e[i] = s->e[i];
+                    ns->e[i].udata = dup(s->e[i].udata, s->e[i].udlen, &ok);
+                }
+            }
+            *sp = ns;
+            sp = &ns->next;
+        }
         struct chain **cp = &nt->chains;
         for (struct chain *c = t->chains; c && ok; c = c->next) {
             struct chain *nc = kmalloc(sizeof *nc);
@@ -454,9 +536,36 @@ static struct table *copy_all(struct table *src, int *err)
     return head;
 }
 
+/* connection tracking's flows (below, at the evaluation) */
+#define CT_INVALID     1
+#define CT_ESTABLISHED 2
+#define CT_RELATED     4
+#define CT_NEW         8
+#define CT_BUCKETS 256
+#define CT_WAYS 8
+
+struct flow {
+    uint8_t used, proto, replied, closing;
+    uint32_t src, dst;                  /* the first packet's way */
+    uint16_t sport, dport;              /* (an echo: its identifier in both) */
+    uint64_t expires;
+};
+
+static struct flow flows[CT_BUCKETS][CT_WAYS];
+static int ct_used;                     /* a rule of the live ruleset asks for ct */
+
 /* the hooks' chains, by priority (base chains of tables not dormant) */
 static void rehook(void)
 {
+    int had = ct_used;
+    ct_used = 0;
+    for (struct table *t = tables; t; t = t->next)
+        for (struct chain *c = t->chains; c; c = c->next)
+            for (struct rule *r = c->rules; r; r = r->next)
+                for (int i = 0; i < r->nexpr; i++)
+                    ct_used |= r->e[i].kind == E_CT;
+    if (had && !ct_used)
+        memset(flows, 0, sizeof flows); /* (tracking stops; what it knew goes) */
     for (int h = 0; h < HOOKS; h++)
         nhooked[h] = 0;
     for (struct table *t = tables; t; t = t->next) {
@@ -482,7 +591,183 @@ struct pkt {
     const uint8_t *ip;
     size_t len;
     int iif, oif;                       /* interface indexes; 0: none */
+    uint32_t ct;                        /* its ct state's bit (CT_*) */
 };
+
+/* ---- connection tracking (for ct state), while a rule asks for it ----
+
+   A flow, either way: TCP and UDP by addresses and ports, an ICMP echo by
+   its identifier, anything else by addresses and protocol. Looked up at
+   prerouting and output; a new one kept only once its packet has passed
+   input or postrouting (as Linux's confirmation: a dropped packet leaves
+   nothing). An ICMP error quoting a tracked flow is related. Timeouts:
+   Linux's defaults. */
+
+
+/* the packet being looked at, between its two hooks */
+static struct {
+    int pending;                        /* a new flow, to keep if the packet passes */
+    struct flow f;
+    uint32_t state;
+} cur;
+
+static int ct_key(const uint8_t *ip, size_t len, uint8_t *proto, uint32_t *src, uint32_t *dst,
+                  uint16_t *sport, uint16_t *dport, uint8_t *tflags, int *icmp_err, const uint8_t **inner)
+{
+    size_t hl = (size_t)(ip[0] & 15) * 4;
+    *proto = ip[9];
+    *src = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
+    *dst = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 | (uint32_t)ip[18] << 8 | ip[19];
+    *sport = *dport = 0;
+    *tflags = 0;
+    *icmp_err = 0;
+    if ((((size_t)ip[6] << 8 | ip[7]) & 0x1FFF) != 0)
+        return -1;                      /* a later fragment */
+    const uint8_t *l4 = ip + hl;
+    size_t l4len = len > hl ? len - hl : 0;
+    if (*proto == 6 || *proto == 17) {
+        if (l4len < 4 || (*proto == 6 && l4len < 14))
+            return -1;
+        *sport = (uint16_t)(l4[0] << 8 | l4[1]);
+        *dport = (uint16_t)(l4[2] << 8 | l4[3]);
+        if (*proto == 6)
+            *tflags = l4[13];
+    } else if (*proto == 1) {
+        if (l4len < 8)
+            return -1;
+        uint8_t type = l4[0];
+        if (type == 8 || type == 0) {   /* echo request, reply: by identifier */
+            *sport = *dport = (uint16_t)(l4[4] << 8 | l4[5]);
+        } else if (type == 3 || type == 11 || type == 12) {
+            *icmp_err = 1;              /* an error, quoting the packet it is about */
+            *inner = l4 + 8;
+            if (l4len < 8 + 20 + 8)
+                return -1;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static unsigned ct_bucket(uint8_t proto, uint32_t a, uint32_t b, uint16_t pa, uint16_t pb)
+{
+    if (a > b || (a == b && pa > pb)) { /* the same bucket either way */
+        uint32_t t = a; a = b; b = t;
+        uint16_t u = pa; pa = pb; pb = u;
+    }
+    uint32_t h = a * 2654435761u ^ (b + 0x9e3779b9u) * 40503u ^ ((uint32_t)pa << 16 | pb) * 2246822519u ^ proto;
+    return (h ^ h >> 15) % CT_BUCKETS;
+}
+
+/* the flow of a key, and which way (1: the reply's) */
+static struct flow *ct_find(uint8_t proto, uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, int *reply)
+{
+    struct flow *b = flows[ct_bucket(proto, src, dst, sport, dport)];
+    for (int i = 0; i < CT_WAYS; i++) {
+        struct flow *f = &b[i];
+        if (!f->used || f->proto != proto)
+            continue;
+        if (ticks >= f->expires) {
+            f->used = 0;
+            continue;
+        }
+        if (f->src == src && f->dst == dst && f->sport == sport && f->dport == dport) {
+            *reply = 0;
+            return f;
+        }
+        if (f->src == dst && f->dst == src && f->sport == dport && f->dport == sport) {
+            *reply = 1;
+            return f;
+        }
+    }
+    return 0;
+}
+
+static uint64_t ct_timeout(const struct flow *f)
+{
+    uint64_t s;
+    if (f->proto == 6)
+        s = f->closing ? 10 : f->replied ? 432000 : 120;     /* (close, established, syn sent) */
+    else if (f->proto == 17)
+        s = f->replied ? 120 : 30;
+    else
+        s = 30;
+    return ticks + s * HZ;
+}
+
+/* the state of a packet at prerouting or output */
+static void ct_look(const uint8_t *ip, size_t len)
+{
+    cur.pending = 0;
+    uint8_t proto, tf;
+    uint32_t src, dst;
+    uint16_t sp, dp;
+    int err, reply;
+    const uint8_t *in = 0;
+    if (ct_key(ip, len, &proto, &src, &dst, &sp, &dp, &tf, &err, &in) < 0) {
+        cur.state = CT_INVALID;
+        return;
+    }
+    if (err) {                          /* related, if what it quotes is tracked */
+        uint8_t ip2, tf2;
+        uint32_t s2, d2;
+        uint16_t sp2, dp2;
+        int e2;
+        const uint8_t *x;
+        size_t inlen = len - (size_t)(in - ip);
+        cur.state = CT_INVALID;
+        if ((in[0] >> 4) == 4 && ct_key(in, inlen, &ip2, &s2, &d2, &sp2, &dp2, &tf2, &e2, &x) == 0 && !e2 &&
+            ct_find(ip2, s2, d2, sp2, dp2, &reply))
+            cur.state = CT_RELATED;
+        return;
+    }
+    struct flow *f = ct_find(proto, src, dst, sp, dp, &reply);
+    if (f) {
+        if (reply)
+            f->replied = 1;
+        if (proto == 6 && (tf & 0x05))  /* FIN or RST: closing */
+            f->closing = 1;
+        f->expires = ct_timeout(f);
+        cur.state = f->replied ? CT_ESTABLISHED : CT_NEW;
+        return;
+    }
+    if (proto == 6 && (tf & 0x04)) {    /* a RST of nothing tracked */
+        cur.state = CT_INVALID;
+        return;
+    }
+    memset(&cur.f, 0, sizeof cur.f);
+    cur.f.used = 1;
+    cur.f.proto = proto;
+    cur.f.src = src;
+    cur.f.dst = dst;
+    cur.f.sport = sp;
+    cur.f.dport = dp;
+    cur.f.expires = ct_timeout(&cur.f);
+    cur.pending = 1;
+    cur.state = CT_NEW;
+}
+
+/* the packet passed: a new flow kept (in a full bucket, over the oldest unanswered one) */
+static void ct_confirm(void)
+{
+    if (!cur.pending)
+        return;
+    cur.pending = 0;
+    int reply;
+    if (ct_find(cur.f.proto, cur.f.src, cur.f.dst, cur.f.sport, cur.f.dport, &reply))
+        return;                         /* (over lo: kept on its way out already) */
+    struct flow *b = flows[ct_bucket(cur.f.proto, cur.f.src, cur.f.dst, cur.f.sport, cur.f.dport)];
+    struct flow *slot = 0;
+    for (int i = 0; i < CT_WAYS && !slot; i++)
+        if (!b[i].used || ticks >= b[i].expires)
+            slot = &b[i];
+    for (int i = 0; i < CT_WAYS && !slot; i++)
+        if (!b[i].replied)
+            slot = &b[i];               /* (as Linux's early drop: an unanswered one goes) */
+    if (slot)
+        *slot = cur.f;
+}
 
 static int if_name(int index, char out[16])
 {
@@ -504,6 +789,108 @@ static int if_type(int index)
         return 772;                     /* ARPHRD_LOOPBACK */
     struct netdev *d = netdev_by_index(index);
     return d && d->l3 ? 65534 : 1;      /* ARPHRD_NONE (a TUN), ARPHRD_ETHER */
+}
+
+/* the greatest element whose key is at most k: its index, or -1 */
+static int floor_of(const struct set *s, const uint8_t *k)
+{
+    int lo = 0, hi = s->n - 1, best = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (memcmp(s->e[mid].key, k, s->klen) <= 0) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return best;
+}
+
+/* k in the set: an element of that key; in an interval set, the
+   greatest element at most k a range's start (not its end) */
+static int set_has(const struct set *s, const uint8_t *k)
+{
+    int i = floor_of(s, k);
+    if (i < 0)
+        return 0;
+    if (s->flags & SET_INTERVAL)
+        return !(s->e[i].flags & ELEM_INTERVAL_END);
+    return memcmp(s->e[i].key, k, s->klen) == 0;
+}
+
+/* reject: an ICMP destination unreachable (type 0: its code; 2, nft's
+   icmpx: no route, port, host, administratively prohibited) or a TCP
+   reset back to the sender. Never for an ICMP error, a reset, a
+   broadcast or multicast, a later fragment; at most 1000 a second, as
+   Linux's ICMP. The packet itself is dropped. */
+static struct net_rate reject_rate;
+
+static uint32_t get32b(const uint8_t *b)
+{
+    return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+}
+
+static void reject_send(const struct pkt *p, uint32_t type, uint32_t code)
+{
+    const uint8_t *ip = p->ip;
+    size_t hl = (size_t)(ip[0] & 15) * 4;
+    size_t total = (size_t)ip[2] << 8 | ip[3];
+    if (total > p->len)
+        total = p->len;
+    uint32_t src = get32b(ip + 12), dst = get32b(ip + 16);
+    if ((((size_t)ip[6] << 8 | ip[7]) & 0x1FFF) != 0 || total < hl)
+        return;
+    if (dst == 0xFFFFFFFF || (dst >> 28) == 14 || src == 0 || src == 0xFFFFFFFF || (src >> 28) == 14)
+        return;
+    if (type == 1) {                    /* a TCP reset */
+        if (ip[9] != 6 || total < hl + 20)
+            return;
+        const uint8_t *th = ip + hl;
+        if (th[13] & 0x04)
+            return;                     /* (not to a reset) */
+        uint8_t seg[20];
+        memset(seg, 0, sizeof seg);
+        seg[0] = th[2];
+        seg[1] = th[3];
+        seg[2] = th[0];
+        seg[3] = th[1];
+        if (th[13] & 0x10) {            /* it acked: our sequence is its ack */
+            memcpy(seg + 4, th + 8, 4);
+            seg[13] = 0x04;
+        } else {                        /* else: ack all it sent */
+            size_t thl = (size_t)(th[12] >> 4) * 4;
+            uint32_t ack = get32b(th + 4) + (uint32_t)(total - hl - (thl < total - hl ? thl : total - hl)) +
+                           ((th[13] & 0x02) != 0) + ((th[13] & 0x01) != 0);
+            seg[8] = (uint8_t)(ack >> 24);
+            seg[9] = (uint8_t)(ack >> 16);
+            seg[10] = (uint8_t)(ack >> 8);
+            seg[11] = (uint8_t)ack;
+            seg[13] = 0x14;             /* RST, ACK */
+        }
+        seg[12] = 5 << 4;
+        if (!net_rate_ok(&reject_rate, 1000, 50))
+            return;
+        uint16_t sum = inet_checksum(seg, sizeof seg, pseudo_sum(dst, src, 6, sizeof seg));
+        memcpy(seg + 16, &sum, 2);
+        ip_send(dst, src, 6, seg, sizeof seg);
+        return;
+    }
+    if (ip[9] == 1 && total >= hl + 1 && ip[hl] != 0 && ip[hl] != 8 && ip[hl] != 13 && ip[hl] != 14)
+        return;                         /* (not to an ICMP error) */
+    static const uint8_t icmpx[4] = { 0, 3, 1, 13 };
+    uint8_t c = (uint8_t)(type == 2 ? icmpx[code & 3] : code);
+    uint8_t msg[8 + 60 + 8];
+    size_t quote = hl + 8 < total ? hl + 8 : total;
+    memset(msg, 0, 8);
+    msg[0] = 3;                         /* destination unreachable */
+    msg[1] = c;
+    memcpy(msg + 8, ip, quote);
+    if (!net_rate_ok(&reject_rate, 1000, 50))
+        return;
+    uint16_t sum = inet_checksum(msg, 8 + quote, 0);
+    memcpy(msg + 2, &sum, 2);
+    ip_send(dst, src, 1, msg, 8 + quote);
 }
 
 /* one expression: V_CONTINUE, or what it decides (V_BREAK: the rule fails) */
@@ -599,6 +986,18 @@ static int eval(struct expr *e, uint32_t *regs, const struct pkt *p, int *verdic
         e->packets++;
         e->bytes += p->len;
         return V_CONTINUE;
+    case E_CT:
+        regs[e->dreg] = p->ct;
+        return V_CONTINUE;
+    case E_LOOKUP: {
+        int in = e->set && set_has(e->set, R + e->sreg * 4);
+        return (e->op ? !in : in) ? V_CONTINUE : V_BREAK;
+    }
+    case E_REJECT:
+        reject_send(p, e->a, e->b);
+        *verdict = V_DROP;
+        *to = 0;
+        return V_DROP;
     }
     return V_BREAK;
 }
@@ -665,14 +1064,18 @@ static int run_chain(struct chain *base, const struct pkt *p)
 
 int nft_hook(int hook, const uint8_t *ip, size_t len, int iif, int oif)
 {
-    if (hook < 0 || hook >= HOOKS || !nhooked[hook] || !net_in_first())
+    if (hook < 0 || hook >= HOOKS || !net_in_first() || len < 20)
         return 1;
-    if (len < 20)
-        return 1;
-    struct pkt p = { ip, len, iif, oif };
+    if (ct_used && (hook == NFT_PREROUTING || hook == NFT_OUTPUT))
+        ct_look(ip, len);               /* (where Linux's conntrack looks: before the filter) */
+    struct pkt p = { ip, len, iif, oif, cur.state };
     for (int i = 0; i < nhooked[hook]; i++)
-        if (run_chain(hooked[hook][i], &p) == V_DROP)
+        if (run_chain(hooked[hook][i], &p) == V_DROP) {
+            cur.pending = 0;
             return 0;
+        }
+    if (ct_used && (hook == NFT_INPUT || hook == NFT_POSTROUTING))
+        ct_confirm();
     return 1;
 }
 
@@ -877,12 +1280,37 @@ static void rule_msg(struct msg *m, struct chain *c, struct rule *r, uint16_t fl
     while (n >= 4 && i < r->nexpr) {
         const struct nla *el = (const struct nla *)p;
         uint32_t step = NLA_ALIGN(el->len);
-        if (r->e[i].kind == E_COUNTER) {
+        struct expr *e = &r->e[i];
+        if (e->kind == E_COUNTER) {
             uint32_t a = nest(m, LIST_ELEM);
             putstr(m, EA_NAME, "counter");
             uint32_t d = nest(m, EA_DATA);
-            put64(m, 1, r->e[i].bytes);
-            put64(m, 2, r->e[i].packets);
+            put64(m, 1, e->bytes);
+            put64(m, 2, e->packets);
+            nest_end(m, d);
+            nest_end(m, a);
+        } else if (e->kind == E_LOOKUP && e->set) {
+            /* by the set's name (nft may have named it by its id, or "__set%d") */
+            uint32_t a = nest(m, LIST_ELEM);
+            putstr(m, EA_NAME, "lookup");
+            uint32_t d = nest(m, EA_DATA);
+            putstr(m, 1, e->set->name);
+            put32(m, 2, (uint32_t)e->sreg + 4);         /* (NFT_REG32_00 + word - 4) */
+            if (e->op)
+                put32(m, 5, 1);
+            nest_end(m, d);
+            nest_end(m, a);
+        } else if (e->kind == E_IMM && e->to && (e->a == (uint32_t)V_JUMP || e->a == (uint32_t)V_GOTO)) {
+            /* by the chain's name (nft may have named it by its id) */
+            uint32_t a = nest(m, LIST_ELEM);
+            putstr(m, EA_NAME, "immediate");
+            uint32_t d = nest(m, EA_DATA);
+            put32(m, 1, 0);
+            uint32_t dd = nest(m, 2), v = nest(m, DATA_VERDICT);
+            put32(m, VA_CODE, e->a);
+            putstr(m, VA_CHAIN, e->to->name);
+            nest_end(m, v);
+            nest_end(m, dd);
             nest_end(m, d);
             nest_end(m, a);
         } else if (m->len + step <= sizeof m->b) {
@@ -902,6 +1330,47 @@ static void rule_msg(struct msg *m, struct chain *c, struct rule *r, uint16_t fl
     if (r->udlen)
         put(m, RA_USERDATA, r->udata, r->udlen);
     m_end(m);
+}
+
+static void set_msg(struct msg *m, struct set *s, uint16_t flags, uint32_t seq, uint32_t pid)
+{
+    m_begin(m, SUBSYS << 8 | M_NEWSET, flags, seq, pid, s->table->family);
+    putstr(m, 1, s->table->name);
+    putstr(m, 2, s->name);
+    put64(m, 16, s->handle);
+    put32(m, 3, s->flags);
+    put32(m, 4, s->ktype);
+    put32(m, 5, s->klen);
+    if (s->udlen)
+        put(m, 13, s->udata, s->udlen);
+    m_end(m);
+}
+
+/* a set's elements: as many messages as they take */
+static void elems_msgs(struct out *o, struct set *s, uint32_t seq, uint32_t pid)
+{
+    static struct msg m;
+    int i = 0;
+    do {
+        m_begin(&m, SUBSYS << 8 | M_NEWSETELEM, NLM_F_MULTI, seq, pid, s->table->family);
+        putstr(&m, 1, s->table->name);
+        putstr(&m, 2, s->name);
+        uint32_t list = nest(&m, 3);
+        for (; i < s->n && m.len + 64 + s->e[i].udlen < sizeof m.b; i++) {
+            uint32_t el = nest(&m, LIST_ELEM);
+            uint32_t k = nest(&m, 1);
+            put(&m, DATA_VALUE, s->e[i].key, s->klen);
+            nest_end(&m, k);
+            if (s->e[i].flags)
+                put32(&m, 3, s->e[i].flags);
+            if (s->e[i].udlen)
+                put(&m, 6, s->e[i].udata, s->e[i].udlen);
+            nest_end(&m, el);
+        }
+        nest_end(&m, list);
+        m_end(&m);
+        emit(o, &m);
+    } while (i < s->n);
 }
 
 /* ---- a batch's work, on the copy ---- */
@@ -1393,8 +1862,81 @@ static int expr_parse(struct batch *b, struct table *t, const char *name, const 
         e->size = (uint8_t)size;
         return 0;
     }
+    if (strcmp(name, "lookup") == 0) {
+        if ((err = nested(data, tb, 5)) < 0)
+            return err;
+        if (tb[3])
+            return -EOPNOTSUPP;         /* (a map: not yet) */
+        struct set *s = 0;
+        if (tb[4]) {                    /* (made in this batch: by its id first) */
+            uint32_t id;
+            if (be32(tb[4], &id) < 0)
+                return -EINVAL;
+            for (struct set *x = t->sets; x; x = x->next)
+                if (x->id == id && id)
+                    s = x;
+        }
+        if (!s && tb[1]) {
+            char sn[NAME_MAX_];
+            if (str(tb[1], sn) < 0)
+                return -EINVAL;
+            for (struct set *x = t->sets; x; x = x->next)
+                if (strcmp(x->name, sn) == 0)
+                    s = x;
+        }
+        if (!s)
+            return -ENOENT;
+        uint32_t fl = 0;
+        if (tb[5] && (be32(tb[5], &fl) < 0 || (fl & ~1u)))
+            return -EINVAL;
+        int w = data_reg(tb[2], s->klen);
+        if (w < 0)
+            return -EINVAL;
+        e->kind = E_LOOKUP;
+        e->sreg = (uint8_t)w;
+        e->len = (uint8_t)s->klen;
+        e->op = (uint8_t)(fl & 1);      /* NFT_LOOKUP_F_INV */
+        e->jump = s->handle;
+        e->set = s;
+        return 0;
+    }
+    if (strcmp(name, "reject") == 0) {
+        if ((err = nested(data, tb, 2)) < 0)
+            return err;
+        if (be32(tb[1], &v) < 0 || v > 2)
+            return -EINVAL;
+        uint32_t code = 0;
+        if (tb[2]) {
+            if (nla_len(tb[2]) != 1)
+                return -EINVAL;
+            code = *(const uint8_t *)nla_data(tb[2]);
+        }
+        if ((v == 0 && code > 15) || (v == 2 && code > 3))
+            return -EINVAL;
+        e->kind = E_REJECT;
+        e->a = v;
+        e->b = code;
+        return 0;
+    }
+    if (strcmp(name, "ct") == 0) {
+        if ((err = nested(data, tb, 4)) < 0)
+            return err;
+        if (tb[3] || tb[4])
+            return -EOPNOTSUPP;         /* (a direction's tuple; setting a mark) */
+        if (be32(tb[2], &v) < 0)
+            return -EINVAL;
+        if (v != 0)
+            return -EOPNOTSUPP;         /* (state alone: not status, mark, ...) */
+        int w = data_reg(tb[1], 4);
+        if (w < 0)
+            return -EINVAL;
+        e->kind = E_CT;
+        e->dreg = (uint8_t)w;
+        e->len = 4;
+        return 0;
+    }
     (void)b;
-    return -EOPNOTSUPP;                 /* (lookup, ct, reject, log, nat, ...: not yet) */
+    return -EOPNOTSUPP;                 /* (reject, log, nat, ...: not yet) */
 }
 
 /* how deep jumps go from c: > STACK_MAX for a loop or too deep */
@@ -1615,6 +2157,289 @@ static int del_rule(struct batch *b, const struct nla **tb, int destroy)
     return 0;
 }
 
+/* ---- sets ---- */
+
+#define SA_TABLE 1
+#define SA_NAME 2
+#define SA_FLAGS 3
+#define SA_KEY_TYPE 4
+#define SA_KEY_LEN 5
+#define SA_DATA_TYPE 6
+#define SA_DATA_LEN 7
+#define SA_POLICY 8
+#define SA_DESC 9
+#define SA_ID 10
+#define SA_TIMEOUT 11
+#define SA_GC_INTERVAL 12
+#define SA_USERDATA 13
+#define SA_PAD 14
+#define SA_OBJ_TYPE 15
+#define SA_HANDLE 16
+#define SA_MAX 20
+#define LA_TABLE 1
+#define LA_SET 2
+#define LA_ELEMENTS 3
+#define LA_SET_ID 4
+#define LA_MAX 4
+#define XA_KEY 1
+#define XA_FLAGS 3
+#define XA_USERDATA 6
+#define XA_MAX 11
+
+static struct set *set_find(struct table *t, const struct nla *name, const struct nla *id)
+{
+    if (id) {
+        uint32_t i;
+        if (be32(id, &i) == 0 && i)
+            for (struct set *s = t->sets; s; s = s->next)
+                if (s->id == i)
+                    return s;
+    }
+    char n[NAME_MAX_];
+    if (name && str(name, n) == 0)
+        for (struct set *s = t->sets; s; s = s->next)
+            if (strcmp(s->name, n) == 0)
+                return s;
+    return 0;
+}
+
+static int set_used(struct set *s)
+{
+    for (struct chain *c = s->table->chains; c; c = c->next)
+        for (struct rule *r = c->rules; r; r = r->next)
+            for (int i = 0; i < r->nexpr; i++)
+                if (r->e[i].kind == E_LOOKUP && r->e[i].set == s)
+                    return 1;
+    return 0;
+}
+
+static int new_set(struct batch *b, const struct nla **tb)
+{
+    struct table *t;
+    int err = find_table(b, tb[SA_TABLE], &t);
+    if (err < 0)
+        return err;
+    if (tb[SA_DATA_TYPE] || tb[SA_DATA_LEN] || tb[SA_TIMEOUT] || tb[SA_GC_INTERVAL] || tb[SA_OBJ_TYPE] ||
+        tb[17] || tb[18] || tb[19] || tb[20])
+        return -EOPNOTSUPP;             /* (maps, timeouts, objects, expressions) */
+    char name[NAME_MAX_];
+    uint32_t flags = 0, ktype = 0, klen;
+    if (str(tb[SA_NAME], name) < 0 || be32(tb[SA_KEY_LEN], &klen) < 0)
+        return -EINVAL;
+    if (tb[SA_FLAGS] && be32(tb[SA_FLAGS], &flags) < 0)
+        return -EINVAL;
+    if (tb[SA_KEY_TYPE] && be32(tb[SA_KEY_TYPE], &ktype) < 0)
+        return -EINVAL;
+    if (flags & ~(SET_ANONYMOUS | SET_CONSTANT | SET_INTERVAL | SET_CONCAT))
+        return -EOPNOTSUPP;
+    if ((flags & SET_INTERVAL) && (flags & SET_CONCAT))
+        return -EOPNOTSUPP;             /* (ranges of concatenations: a key's end) */
+    if (klen == 0)
+        return -EINVAL;
+    if (klen > 16)
+        return -EOPNOTSUPP;             /* (longer keys: not yet) */
+    if (tb[SA_DESC]) {
+        const struct nla *db[3];
+        if ((err = nested(tb[SA_DESC], db, 2)) < 0)
+            return err;                 /* (a size hint and a concatenation's parts: taken as hints) */
+    }
+    struct set *s;
+    for (s = t->sets; s; s = s->next)
+        if (strcmp(s->name, name) == 0)
+            break;
+    if (s) {
+        if (b->flags & NLM_F_EXCL)
+            return -EEXIST;
+        if (s->flags != flags || s->klen != klen)
+            return -EEXIST;             /* (as Linux: another kind of set by that name) */
+        return 0;
+    }
+    /* "%d" in the name: the first number free (anonymous sets: __set%d) */
+    char *pct = 0;
+    for (char *c = name; c[0] && c[1]; c++)
+        if (c[0] == '%' && c[1] == 'd')
+            pct = c;
+    if (pct) {
+        char head[NAME_MAX_], tail[NAME_MAX_];
+        size_t h = (size_t)(pct - name);
+        memcpy(head, name, h);
+        head[h] = 0;
+        size_t tl = strlen(pct + 2);
+        memcpy(tail, pct + 2, tl + 1);
+        int found = 0;
+        for (int k = 0; k < 100000 && !found; k++) {
+            char cand[NAME_MAX_];
+            if (ksnprintf(cand, sizeof cand, "%s%d%s", head, k, tail) >= (int)sizeof cand)
+                return -EINVAL;
+            struct set *x;
+            for (x = t->sets; x; x = x->next)
+                if (strcmp(x->name, cand) == 0)
+                    break;
+            if (!x) {
+                memcpy(name, cand, sizeof cand);
+                found = 1;
+            }
+        }
+        if (!found)
+            return -ENFILE;
+    }
+    if (!(s = kmalloc(sizeof *s)))
+        return -ENOMEM;
+    memset(s, 0, sizeof *s);
+    if ((err = udata(tb[SA_USERDATA], &s->udata, &s->udlen)) < 0) {
+        kfree(s);
+        return err;
+    }
+    s->table = t;
+    s->handle = next_handle++;
+    s->flags = flags;
+    s->ktype = ktype;
+    s->klen = klen;
+    s->fresh = 1;
+    if (tb[SA_ID])
+        be32(tb[SA_ID], &s->id);
+    memcpy(s->name, name, sizeof s->name);
+    struct set **sp = &t->sets;
+    while (*sp)
+        sp = &(*sp)->next;
+    *sp = s;
+    b->last = s->handle;
+    return 0;
+}
+
+static int del_set(struct batch *b, const struct nla **tb, int destroy)
+{
+    struct table *t;
+    int err = find_table(b, tb[SA_TABLE], &t);
+    if (err < 0)
+        return destroy && err == -ENOENT ? 0 : err;
+    struct set *s = 0;
+    if (tb[SA_HANDLE]) {
+        uint64_t h;
+        if (be64(tb[SA_HANDLE], &h) < 0)
+            return -EINVAL;
+        s = set_by_handle(t, h);
+    } else {
+        s = set_find(t, tb[SA_NAME], 0);
+    }
+    if (!s)
+        return destroy ? 0 : -ENOENT;
+    if (set_used(s))
+        return -EBUSY;                  /* a rule looks in it */
+    for (struct set **sp = &t->sets; *sp; sp = &(*sp)->next)
+        if (*sp == s) {
+            *sp = s->next;
+            break;
+        }
+    set_free(s);
+    return 0;
+}
+
+/* each element of a NEWSETELEM or DELSETELEM, added or taken out */
+static int set_elems(struct batch *b, const struct nla **tb, int add, int destroy)
+{
+    struct table *t;
+    int err = find_table(b, tb[LA_TABLE], &t);
+    if (err < 0)
+        return destroy && err == -ENOENT ? 0 : err;
+    struct set *s = set_find(t, tb[LA_SET], tb[LA_SET_ID]);
+    if (!s)
+        return destroy ? 0 : -ENOENT;
+    if ((s->flags & SET_CONSTANT) && !s->fresh)
+        return -EBUSY;                  /* (a constant set: its elements came with it) */
+    if (!tb[LA_ELEMENTS]) {
+        if (add)
+            return 0;
+        for (int i = 0; i < s->n; i++)  /* (no list: flush the set) */
+            kfree(s->e[i].udata);
+        s->n = 0;
+        return 0;
+    }
+    const uint8_t *p = nla_data(tb[LA_ELEMENTS]);
+    uint32_t left = nla_len(tb[LA_ELEMENTS]);
+    while (left >= 4) {
+        const struct nla *el = (const struct nla *)p;
+        if (el->len < 4 || el->len > left)
+            return -EINVAL;             /* (any type: libnftnl numbers them 1, 2, ...; Linux does not look) */
+        const struct nla *xb[XA_MAX + 1];
+        if ((err = nested(el, xb, XA_MAX)) < 0)
+            return err;
+        for (int k = 2; k <= XA_MAX; k++)
+            if (xb[k] && k != XA_FLAGS && k != XA_USERDATA && k != 8)
+                return -EOPNOTSUPP;     /* (data, timeouts, expressions, a key's end) */
+        struct elem x;
+        memset(&x, 0, sizeof x);
+        uint32_t klen;
+        if (data_value(xb[XA_KEY], x.key, &klen) < 0 || klen != s->klen)
+            return -EINVAL;
+        if (xb[XA_FLAGS] && be32(xb[XA_FLAGS], &x.flags) < 0)
+            return -EINVAL;
+        if (x.flags & ~(uint32_t)ELEM_INTERVAL_END)
+            return -EOPNOTSUPP;
+        if ((x.flags & ELEM_INTERVAL_END) && !(s->flags & SET_INTERVAL))
+            return -EINVAL;
+        int i = floor_of(s, x.key);
+        int there = i >= 0 && memcmp(s->e[i].key, x.key, s->klen) == 0;
+        if (add) {
+            if (there) {
+                if (b->flags & NLM_F_EXCL)
+                    return -EEXIST;
+                s->e[i].flags = x.flags;
+            } else {
+                if (s->n >= ELEMS_MAX)
+                    return -ENFILE;
+                if (s->n == s->cap) {
+                    int nc = s->cap ? s->cap * 2 : 16;
+                    struct elem *ne = kmalloc((size_t)nc * sizeof *ne);
+                    if (!ne)
+                        return -ENOMEM;
+                    if (s->n)
+                        memcpy(ne, s->e, (size_t)s->n * sizeof *ne);
+                    kfree(s->e);
+                    s->e = ne;
+                    s->cap = nc;
+                }
+                if ((err = udata(xb[XA_USERDATA], &x.udata, &x.udlen)) < 0)
+                    return err;
+                int at = i + 1;
+                memmove(&s->e[at + 1], &s->e[at], (size_t)(s->n - at) * sizeof *s->e);
+                s->e[at] = x;
+                s->n++;
+            }
+        } else {
+            if (!there) {
+                if (!destroy)
+                    return -ENOENT;
+            } else {
+                kfree(s->e[i].udata);
+                memmove(&s->e[i], &s->e[i + 1], (size_t)(s->n - i - 1) * sizeof *s->e);
+                s->n--;
+            }
+        }
+        uint32_t step = NLA_ALIGN(el->len);
+        if (step >= left)
+            break;
+        p += step;
+        left -= step;
+    }
+    return 0;
+}
+
+/* at a commit: anonymous sets no rule looks in go (as Linux's, bound to their rule) */
+static void sets_gc(struct table *all)
+{
+    for (struct table *t = all; t; t = t->next)
+        for (struct set **sp = &t->sets; *sp;) {
+            struct set *s = *sp;
+            if ((s->flags & SET_ANONYMOUS) && !set_used(s)) {
+                *sp = s->next;
+                set_free(s);
+            } else {
+                sp = &s->next;
+            }
+        }
+}
+
 /* ---- the messages ---- */
 
 static const struct nla **attrs(const struct nlh *h, const struct nla **tb, int max, int *err)
@@ -1633,7 +2458,7 @@ static int apply(struct batch *b, const struct nlh *h)
     b->family = *(const uint8_t *)(h + 1);
     b->flags = h->flags;
     b->last = 0;
-    const struct nla *tb[16];
+    const struct nla *tb[24];
     int err;
     switch (h->type & 0xFF) {
     case M_NEWTABLE:
@@ -1656,9 +2481,21 @@ static int apply(struct batch *b, const struct nlh *h)
     case M_DELRULE: case M_DESTROYRULE:
         attrs(h, tb, RA_MAX, &err);
         return err ? err : del_rule(b, tb, (h->type & 0xFF) == M_DESTROYRULE);
-    case M_DESTROYSET: case M_DESTROYSETELEM: case M_DESTROYOBJ: case M_DESTROYFLOWTABLE:
+    case M_NEWSET:
+        attrs(h, tb, SA_MAX, &err);
+        return err ? err : new_set(b, tb);
+    case M_DELSET: case M_DESTROYSET:
+        attrs(h, tb, SA_MAX, &err);
+        return err ? err : del_set(b, tb, (h->type & 0xFF) == M_DESTROYSET);
+    case M_NEWSETELEM:
+        attrs(h, tb, LA_MAX, &err);
+        return err ? err : set_elems(b, tb, 1, 0);
+    case M_DELSETELEM: case M_DESTROYSETELEM:
+        attrs(h, tb, LA_MAX, &err);
+        return err ? err : set_elems(b, tb, 0, (h->type & 0xFF) == M_DESTROYSETELEM);
+    case M_DESTROYOBJ: case M_DESTROYFLOWTABLE:
         return 0;                       /* none there: nothing to do */
-    case M_DELSET: case M_DELSETELEM: case M_DELOBJ: case M_DELFLOWTABLE:
+    case M_DELOBJ: case M_DELFLOWTABLE:
         return -ENOENT;
     default:                            /* sets, objects, flowtables: not yet */
         return -EOPNOTSUPP;
@@ -1682,7 +2519,7 @@ static void get(struct out *o, const struct nlh *h)
     static struct msg m;
     int family = h->len >= sizeof *h + 4 ? *(const uint8_t *)(h + 1) : 0;
     int dump = (h->flags & NLM_F_DUMP) == NLM_F_DUMP;
-    const struct nla *tb[16];
+    const struct nla *tb[24];
     int err = 0;
     char tn[NAME_MAX_], cn[NAME_MAX_];
     uint32_t pid = o->s->lip;
@@ -1785,7 +2622,53 @@ static void get(struct out *o, const struct nlh *h)
         err = -ENOENT;
         break;
     }
-    case M_GETSET: case M_GETSETELEM: case M_GETOBJ: case M_GETFLOWTABLE:
+    case M_GETSET: {
+        attrs(h, tb, SA_MAX, &err);
+        if (err)
+            break;
+        if ((tb[SA_TABLE] && str(tb[SA_TABLE], tn) < 0) || (!dump && str(tb[SA_NAME], cn) < 0)) {
+            err = -EINVAL;
+            break;
+        }
+        for (struct table *t = tables; t; t = t->next) {
+            if ((family && t->family != family) || (tb[SA_TABLE] && strcmp(t->name, tn)))
+                continue;
+            for (struct set *s = t->sets; s; s = s->next) {
+                if (!dump && strcmp(s->name, cn))
+                    continue;
+                set_msg(&m, s, dump ? NLM_F_MULTI : 0, h->seq, pid);
+                emit(o, &m);
+                if (!dump)
+                    goto told;
+            }
+        }
+        if (dump) {
+            done(o, h);
+            return;
+        }
+        err = -ENOENT;
+        break;
+    }
+    case M_GETSETELEM: {
+        attrs(h, tb, LA_MAX, &err);
+        if (err)
+            break;
+        if (str(tb[LA_TABLE], tn) < 0 || str(tb[LA_SET], cn) < 0 || !dump) {
+            err = -EINVAL;              /* (a dump of one set's elements: what nft asks) */
+            break;
+        }
+        for (struct table *t = tables; t; t = t->next)
+            if (t->family == family && strcmp(t->name, tn) == 0)
+                for (struct set *s = t->sets; s; s = s->next)
+                    if (strcmp(s->name, cn) == 0) {
+                        elems_msgs(o, s, h->seq, pid);
+                        done(o, h);
+                        return;
+                    }
+        err = -ENOENT;
+        break;
+    }
+    case M_GETOBJ: case M_GETFLOWTABLE:
         if (dump) {
             done(o, h);                 /* none */
             return;
@@ -1863,6 +2746,7 @@ static uint64_t run_batch(struct out *o, const char *buf, uint64_t off, uint64_t
         tables = b.t;
         genid++;
         resolve(tables);
+        sets_gc(tables);
         rehook();
         all_free(old);
         /* the echoes: what was made, as it now is */

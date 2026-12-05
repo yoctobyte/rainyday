@@ -27,6 +27,7 @@
 #include <linux/netfilter.h>
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
+#include <linux/netfilter/nf_conntrack_common.h>
 
 static int bad;
 static void check(const char *what, int ok)
@@ -125,6 +126,37 @@ static void e_cmp(const void *v, size_t n)
     nest_end(el);
 }
 
+static void e_cmp_op(int op, const void *v, size_t n)
+{
+    size_t el = expr("cmp"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_CMP_SREG, NFT_REG_1);
+    a32(NFTA_CMP_OP, (uint32_t)op);
+    value(NFTA_CMP_DATA, v, n);
+    nest_end(d);
+    nest_end(el);
+}
+
+/* ct state & mask != 0, as nft compiles "ct state established,related" */
+static void e_ct_state(uint32_t mask)
+{
+    size_t el = expr("ct"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_CT_DREG, NFT_REG_1);
+    a32(NFTA_CT_KEY, NFT_CT_STATE);
+    nest_end(d);
+    nest_end(el);
+    el = expr("bitwise");
+    d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_BITWISE_SREG, NFT_REG_1);
+    a32(NFTA_BITWISE_DREG, NFT_REG_1);
+    a32(NFTA_BITWISE_LEN, 4);
+    uint32_t zero = 0;
+    value(NFTA_BITWISE_MASK, &mask, 4);
+    value(NFTA_BITWISE_XOR, &zero, 4);
+    nest_end(d);
+    nest_end(el);
+    e_cmp_op(NFT_CMP_NEQ, &zero, 4);
+}
+
 static void e_counter(void)
 {
     size_t el = expr("counter"), d = nest(NFTA_EXPR_DATA);
@@ -147,6 +179,84 @@ static void e_verdict(int code, const char *chain)
     nest_end(dd);
     nest_end(d);
     nest_end(el);
+}
+
+static void rule_begin(const char *t, const char *c);
+static void rule_end(void);
+
+/* a set of ports (2-byte keys) */
+static void m_set(const char *t, const char *name, uint32_t flags, uint32_t id)
+{
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_NEWSET, NLM_F_ACK | NLM_F_CREATE, NFPROTO_INET);
+    astr(NFTA_SET_TABLE, t);
+    astr(NFTA_SET_NAME, name);
+    a32(NFTA_SET_FLAGS, flags);
+    a32(NFTA_SET_KEY_TYPE, 13);         /* (nft's inet_service) */
+    a32(NFTA_SET_KEY_LEN, 2);
+    a32(NFTA_SET_ID, id);
+    end();
+}
+
+/* elements: ports, each with its flags */
+static void m_elems(int type, const char *t, const char *set, uint32_t id, const int *ports, const int *fl, int n)
+{
+    begin(NFNL_SUBSYS_NFTABLES << 8 | type, NLM_F_ACK | NLM_F_CREATE, NFPROTO_INET);
+    astr(NFTA_SET_ELEM_LIST_TABLE, t);
+    if (set)
+        astr(NFTA_SET_ELEM_LIST_SET, set);
+    if (id)
+        a32(NFTA_SET_ELEM_LIST_SET_ID, id);
+    size_t l = nest(NFTA_SET_ELEM_LIST_ELEMENTS);
+    for (int i = 0; i < n; i++) {
+        size_t el = nest(NFTA_LIST_ELEM);
+        uint16_t k = htons((uint16_t)ports[i]);
+        value(NFTA_SET_ELEM_KEY, &k, 2);
+        if (fl && fl[i])
+            a32(NFTA_SET_ELEM_FLAGS, (uint32_t)fl[i]);
+        nest_end(el);
+    }
+    nest_end(l);
+    end();
+}
+
+/* udp dport [!=] @set drop: the set by name or by its id */
+static void lookup_rule(const char *t, const char *c, const char *set, uint32_t id, int inv)
+{
+    rule_begin(t, c);
+    uint8_t udp = IPPROTO_UDP;
+    e_meta(NFT_META_L4PROTO);
+    e_cmp(&udp, 1);
+    e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+    size_t el = expr("lookup"), d = nest(NFTA_EXPR_DATA);
+    astr(NFTA_LOOKUP_SET, set);
+    if (id)
+        a32(NFTA_LOOKUP_SET_ID, id);
+    a32(NFTA_LOOKUP_SREG, NFT_REG_1);
+    if (inv)
+        a32(NFTA_LOOKUP_FLAGS, NFT_LOOKUP_F_INV);
+    nest_end(d);
+    nest_end(el);
+    e_verdict(NF_DROP, 0);
+    rule_end();
+}
+
+/* proto dport P reject (type, code) */
+static void reject_rule(const char *t, const char *c, int proto, int port, int type, int code)
+{
+    rule_begin(t, c);
+    uint8_t pr = (uint8_t)proto;
+    e_meta(NFT_META_L4PROTO);
+    e_cmp(&pr, 1);
+    e_payload(NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2);
+    uint16_t p = htons((uint16_t)port);
+    e_cmp(&p, 2);
+    size_t el = expr("reject"), d = nest(NFTA_EXPR_DATA);
+    a32(NFTA_REJECT_TYPE, (uint32_t)type);
+    uint8_t cd = (uint8_t)code;
+    attr(NFTA_REJECT_ICMP_CODE, &cd, 1);
+    nest_end(d);
+    nest_end(el);
+    rule_end();
 }
 
 static void batch_begin(void) { begin(NFNL_MSG_BATCH_BEGIN, 0, 0); end(); }
@@ -446,6 +556,181 @@ int main(void)
     check("7101 again", reaches(7101) == 1);
     check("7102 again", reaches(7102) == 1);
     check("7106 again", reaches(7106) == 1);
+
+    /* connection tracking: policy drop, established and related accepted,
+       udp 7300 accepted; a reply to a client's port gets in, a new packet
+       to that port does not */
+    batch_begin();
+    m_table(NFT_MSG_NEWTABLE, "nftct");
+    m_chain("nftct", "in", NF_INET_LOCAL_IN, NF_DROP);
+    rule_begin("nftct", "in");
+    e_ct_state(NF_CT_STATE_BIT(IP_CT_ESTABLISHED) | NF_CT_STATE_BIT(IP_CT_RELATED));
+    e_verdict(NF_ACCEPT, 0);
+    rule_end();
+    udp_port_rule("nftct", "in", 7300, NF_ACCEPT, 0);
+    batch_end();
+    e = talk();
+    check("a ct ruleset taken", e == 0);
+    if (e)
+        printf("nfttest: ct batch: %d\n", e);
+    {
+        int srv = udp_bound(7300), cli = udp_bound(7301);
+        struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(7300), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        struct sockaddr_in back;
+        socklen_t bl = sizeof back;
+        char x[8];
+        struct pollfd p = { srv, POLLIN, 0 };
+        check("ct: the request sent", sendto(cli, "q", 1, 0, (struct sockaddr *)&to, sizeof to) == 1);
+        int got = poll(&p, 1, 300) > 0 && recvfrom(srv, x, sizeof x, 0, (struct sockaddr *)&back, &bl) == 1;
+        check("ct: the new one accepted (7300)", got);
+        if (got) {
+            sendto(srv, "a", 1, 0, (struct sockaddr *)&back, bl);
+            struct pollfd pc = { cli, POLLIN, 0 };
+            check("ct: the reply gets in, established", poll(&pc, 1, 300) > 0);
+        }
+        close(srv);
+        close(cli);
+    }
+    check("ct: a new one to 7301 does not", reaches(7301) == 0);
+    batch_begin();
+    m_table(NFT_MSG_DELTABLE, "nftct");
+    batch_end();
+    check("the ct table deleted", talk() == 0);
+
+    /* sets: an anonymous one { 7400, 7402 } (by its id, as nft does), a
+       named interval one 7410-7419, later 7430 added; an inverted lookup */
+    batch_begin();
+    m_table(NFT_MSG_NEWTABLE, "nftset");
+    m_chain("nftset", "in", NF_INET_LOCAL_IN, NF_ACCEPT);
+    m_set("nftset", "__set%d", NFT_SET_ANONYMOUS | NFT_SET_CONSTANT, 1);
+    {
+        int p[] = { 7400, 7402 };
+        m_elems(NFT_MSG_NEWSETELEM, "nftset", "__set%d", 1, p, 0, 2);
+    }
+    lookup_rule("nftset", "in", "__set%d", 1, 0);
+    m_set("nftset", "range", NFT_SET_INTERVAL, 2);
+    {
+        int p[] = { 0, 7410, 7420 }, f[] = { NFT_SET_ELEM_INTERVAL_END, 0, NFT_SET_ELEM_INTERVAL_END };
+        m_elems(NFT_MSG_NEWSETELEM, "nftset", "range", 0, p, f, 3);
+    }
+    lookup_rule("nftset", "in", "range", 0, 0);
+    m_set("nftset", "keep", 0, 3);
+    {
+        int p[] = { 7440, 7441, 7442, 7443, 7444, 7445, 7446, 7447, 7448, 7449, 7450 };
+        m_elems(NFT_MSG_NEWSETELEM, "nftset", "keep", 0, p, 0, 11);
+    }
+    batch_end();
+    e = talk();
+    check("sets taken", e == 0);
+    if (e)
+        printf("nfttest: set batch: %d\n", e);
+    check("anonymous set: 7400 dropped", reaches(7400) == 0);
+    check("anonymous set: 7401 not", reaches(7401) == 1);
+    check("anonymous set: 7402 dropped", reaches(7402) == 0);
+    check("interval: 7409 not", reaches(7409) == 1);
+    check("interval: 7410 dropped", reaches(7410) == 0);
+    check("interval: 7419 dropped", reaches(7419) == 0);
+    check("interval: 7420 not", reaches(7420) == 1);
+    check("7430 not yet", reaches(7430) == 1);
+    batch_begin();
+    {
+        int p[] = { 7430, 7431 }, f[] = { 0, NFT_SET_ELEM_INTERVAL_END };
+        m_elems(NFT_MSG_NEWSETELEM, "nftset", "range", 0, p, f, 2);
+    }
+    batch_end();
+    check("an element added", talk() == 0);
+    check("7430 now dropped", reaches(7430) == 0);
+    batch_begin();
+    {
+        int p[] = { 7401 };
+        m_elems(NFT_MSG_NEWSETELEM, "nftset", "__set0", 0, p, 0, 1);
+    }
+    batch_end();
+    check("a constant set: EBUSY", talk() == -EBUSY);
+    batch_begin();
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_DELSET, NLM_F_ACK, NFPROTO_INET);
+    astr(NFTA_SET_TABLE, "nftset");
+    astr(NFTA_SET_NAME, "range");
+    end();
+    batch_end();
+    check("a set in use: EBUSY", talk() == -EBUSY);
+    /* not this one: everything but 7440..7450 dropped, in a chain of its own */
+    batch_begin();
+    m_chain("nftset", "inv", NF_INET_LOCAL_IN, NF_ACCEPT);
+    lookup_rule("nftset", "inv", "keep", 0, 1);
+    batch_end();
+    check("an inverted lookup taken", talk() == 0);
+    check("inverted: 7445 passes", reaches(7445) == 1);
+    check("inverted: 7451 dropped", reaches(7451) == 0);
+    /* the anonymous set goes with its rule: flush the chain */
+    batch_begin();
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_DELRULE, NLM_F_ACK, NFPROTO_INET);
+    astr(NFTA_RULE_TABLE, "nftset");
+    astr(NFTA_RULE_CHAIN, "in");
+    end();
+    batch_end();
+    check("the chain flushed", talk() == 0);
+    begin(NFNL_SUBSYS_NFTABLES << 8 | NFT_MSG_GETSET, NLM_F_DUMP, NFPROTO_UNSPEC);
+    end();
+    send(fd, buf, len, 0);
+    len = 0;
+    {
+        ssize_t r = recv(fd, rbuf, sizeof rbuf, 0);
+        int has_anon = r > 0 && memmem(rbuf, (size_t)r, "__set0", 7) != 0;
+        int has_range = r > 0 && memmem(rbuf, (size_t)r, "range", 6) != 0;
+        check("the anonymous set gone with its rule; named ones kept", !has_anon && has_range);
+    }
+    batch_begin();
+    m_table(NFT_MSG_DELTABLE, "nftset");
+    batch_end();
+    check("the set table deleted", talk() == 0);
+
+    /* reject: tcp 7500 with a reset (connect refused at once), udp 7501
+       with an ICMP port unreachable (seen on a raw socket) */
+    batch_begin();
+    m_table(NFT_MSG_NEWTABLE, "nftrej");
+    m_chain("nftrej", "in", NF_INET_LOCAL_IN, NF_ACCEPT);
+    reject_rule("nftrej", "in", IPPROTO_TCP, 7500, NFT_REJECT_TCP_RST, 0);
+    reject_rule("nftrej", "in", IPPROTO_UDP, 7501, NFT_REJECT_ICMPX_UNREACH, NFT_REJECT_ICMPX_PORT_UNREACH);
+    batch_end();
+    e = talk();
+    check("reject rules taken", e == 0);
+    {
+        int l = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), one = 1;
+        setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7500), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        bind(l, (struct sockaddr *)&a, sizeof a);
+        listen(l, 4);
+        int c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        errno = 0;
+        int r = connect(c, (struct sockaddr *)&a, sizeof a);
+        check("reject with tcp reset: ECONNREFUSED", r < 0 && errno == ECONNREFUSED);
+        close(c);
+        close(l);
+        int raw = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP);
+        int u = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        a.sin_port = htons(7501);
+        sendto(u, "x", 1, 0, (struct sockaddr *)&a, sizeof a);
+        int got = 0;
+        struct pollfd p = { raw, POLLIN, 0 };
+        while (!got && poll(&p, 1, 300) > 0) {
+            unsigned char pk[256];
+            ssize_t k = recv(raw, pk, sizeof pk, 0);
+            if (k >= 28) {
+                size_t hl = (size_t)(pk[0] & 15) * 4;
+                got = pk[hl] == 3 && pk[hl + 1] == 3;
+            }
+            if (k <= 0)
+                break;
+        }
+        check("reject with icmpx port-unreachable: type 3 code 3 back", got);
+        close(u);
+        close(raw);
+    }
+    batch_begin();
+    m_table(NFT_MSG_DELTABLE, "nftrej");
+    batch_end();
+    check("the reject table deleted", talk() == 0);
 
     batch_begin();
     m_table(NFT_MSG_DELTABLE, "nfttest");
