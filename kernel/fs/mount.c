@@ -532,6 +532,10 @@ void mount_init(void)
     sysroot->mode = S_IFDIR | 0555;
     mqueue_init();
     fs_create(fs_ipath(devroot), "pts", S_IFDIR | 0755, &ip);
+    /* devpts's own ptmx, as Linux's (containers link /dev/ptmx to it:
+       systemd-nspawn); 0666, as /dev/ptmx (Linux's ptmxmode= default
+       000 is for a /dev that has its own) */
+    fs_mknod(fs_ipath(ptsroot), "ptmx", S_IFCHR | 0666, DEV_PTMX);
     struct mount *dev = 0;
     struct path at;
     int err = 0;
@@ -738,7 +742,7 @@ static int make_root(int *t, struct inode *dev, const char *opts, int *ro, int e
     default:
         *root = types[*t].kind == K_PROC ? procroot : types[*t].kind == K_DEVPTS ? ptsroot :
                 types[*t].kind == K_SYSFS ? sysroot : types[*t].kind == K_MQUEUE ? mqueue_root() :
-                types[*t].kind == K_CGROUP ? cgroup_root() : devroot;
+                types[*t].kind == K_CGROUP ? cgroup_mount_root() : devroot;
         return 0;
     }
 }

@@ -8,8 +8,10 @@
    once "+pids" is in the parent's subtree_control (gone with "-pids"); a
    fork past pids.max fails with EAGAIN, counted in pids.events;
    pids.current and pids.peak; "+pids" in a cgroup holding processes and
-   an unknown controller refused. As root. Prints "cgrouptest: ok". */
+   an unknown controller refused. Cgroup namespaces: paths from the
+   namespace's root, a cgroup2 mounted inside rooted there. As root. Prints "cgrouptest: ok". */
 #define _GNU_SOURCE
+#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -205,6 +207,98 @@ struct clone_args_ {
              set_tid, set_tid_size, cgroup;
 };
 
+/* the first line of /proc/<pid>/cgroup (pid 0: self), its path after "0::" */
+static void cg_line(int pid, char *out, size_t n)
+{
+    char f[64], l[256];
+    snprintf(f, sizeof f, pid ? "/proc/%d/cgroup" : "/proc/self/cgroup", pid);
+    out[0] = 0;
+    FILE *fp = fopen(f, "r");
+    if (fp && fgets(l, sizeof l, fp) && strncmp(l, "0::", 3) == 0) {
+        l[strcspn(l, "\n")] = 0;
+        snprintf(out, n, "%s", l + 3);
+    }
+    if (fp)
+        fclose(fp);
+}
+
+/* cgroup namespaces: a child in ns/a unshares one; it sees itself at "/",
+   a cgroup it moves into as "/sub", its parent's cgroup as "/.."; a
+   cgroup2 it mounts (in a mount namespace of its own) is rooted at ns/a;
+   from outside, its whole path */
+static void cgns(void)
+{
+    check("cgns: mkdir", mkdir(CG "/ns", 0755) == 0 && mkdir(CG "/ns/a", 0755) == 0);
+    int up[2], down[2];
+    if (pipe(up) < 0 || pipe(down) < 0)
+        return;
+    pid_t c = fork();
+    if (c == 0) {
+        char x, got[256];
+        close(up[0]);
+        close(down[1]);
+        if (read(down[0], &x, 1) != 1)
+            _exit(1);
+        if (unshare(CLONE_NEWCGROUP) < 0)
+            _exit(2);
+        cg_line(0, got, sizeof got);
+        if (strcmp(got, "/") != 0) {
+            printf("cgrouptest: in the namespace: '%s'\n", got);
+            _exit(3);
+        }
+        cg_line(getppid(), got, sizeof got);
+        if (strcmp(got, "/../..") != 0) {       /* (the parent: in the root cgroup, two up) */
+            printf("cgrouptest: the parent seen: '%s'\n", got);
+            _exit(4);
+        }
+        if (unshare(CLONE_NEWNS) < 0 || mount(0, "/", 0, MS_REC | MS_PRIVATE, 0) < 0)
+            _exit(5);
+        mkdir("/tmp/cgns", 0755);
+        if (mount("none", "/tmp/cgns", "cgroup2", 0, 0) < 0)
+            _exit(6);
+        if (mkdir("/tmp/cgns/sub", 0755) < 0)
+            _exit(7);
+        struct stat st;
+        if (stat("/tmp/cgns/ns", &st) == 0)
+            _exit(8);                   /* (the whole tree: not rooted at its cgroup) */
+        if (put_pid("/tmp/cgns/sub/cgroup.procs", getpid()) < 0)
+            _exit(9);
+        cg_line(0, got, sizeof got);
+        if (strcmp(got, "/sub") != 0) {
+            printf("cgrouptest: moved: '%s'\n", got);
+            _exit(10);
+        }
+        if (write(up[1], "m", 1) != 1)
+            _exit(11);
+        if (read(down[0], &x, 1) != 1)
+            _exit(12);
+        put_pid("/tmp/cgns/cgroup.procs", getpid());
+        rmdir("/tmp/cgns/sub");
+        umount("/tmp/cgns");
+        _exit(0);
+    }
+    close(up[1]);
+    close(down[0]);
+    check("cgns: into ns/a", put_pid(CG "/ns/a/cgroup.procs", c) == 0);
+    char x, got[256];
+    check("cgns: go", write(down[1], "g", 1) == 1);
+    if (read(up[0], &x, 1) == 1) {
+        cg_line(c, got, sizeof got);
+        check("cgns: from outside, the whole path", strcmp(got, "/ns/a/sub") == 0);
+        if (strcmp(got, "/ns/a/sub"))
+            printf("cgrouptest: outside: '%s'\n", got);
+    }
+    check("cgns: done", write(down[1], "d", 1) == 1);
+    int st;
+    waitpid(c, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st))
+        printf("cgrouptest: cgns child %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    check("cgns: the child", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    rmdir(CG "/ns/a/sub");
+    rmdir(CG "/ns/a");
+    rmdir(CG "/ns");
+}
+
 int main(void)
 {
     mkdir(CG, 0755);
@@ -276,6 +370,7 @@ int main(void)
     waitpid(victim, 0, 0);
     pids();
     cpustat();
+    cgns();
     rmdir(CG "/a/x");
     rmdir(CG "/a/y");
     rmdir(CG "/a");

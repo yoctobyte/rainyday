@@ -439,6 +439,26 @@ int main(int argc, char **argv)
     check("ioperm refused", syscall(SYS_ioperm, 0x378UL, 3UL, 1) == -1 && errno == EPERM);
     errno = 0;
     check("iopl refused", syscall(SYS_iopl, 3) == -1 && errno == EPERM);
+    /* "" with AT_EMPTY_PATH from AT_FDCWD: the working directory, as Linux
+       (systemd's path_pick statx'es so; systemd-nspawn stopped on EBADF) */
+    {
+        struct stat dot, e;
+        struct statx sx;
+        char cwd[512];
+        if (!getcwd(cwd, sizeof cwd))
+            cwd[0] = 0;
+        stat(".", &dot);
+        check("statx \"\" from AT_FDCWD", statx(AT_FDCWD, "", AT_EMPTY_PATH, STATX_INO, &sx) == 0 && sx.stx_ino == dot.st_ino);
+        check("fstatat \"\" from AT_FDCWD", fstatat(AT_FDCWD, "", &e, AT_EMPTY_PATH) == 0 && e.st_ino == dot.st_ino);
+        check("faccessat2 \"\" from AT_FDCWD", syscall(SYS_faccessat2, AT_FDCWD, "", F_OK, AT_EMPTY_PATH) == 0);
+        check("utimensat \"\" from AT_FDCWD", utimensat(AT_FDCWD, "", 0, AT_EMPTY_PATH) == 0 || errno == EACCES || errno == EPERM);
+        struct { unsigned bytes; int type; unsigned char h[128]; } fh = { 128, 0, { 0 } };
+        int mid;
+        check("name_to_handle_at \"\" from AT_FDCWD",
+              syscall(SYS_name_to_handle_at, AT_FDCWD, "", &fh, &mid, AT_EMPTY_PATH) == 0 || errno == EOPNOTSUPP);
+        errno = 0;
+        check("\"\" without AT_EMPTY_PATH: ENOENT", statx(AT_FDCWD, "", 0, STATX_INO, &sx) == -1 && errno == ENOENT);
+    }
     if (!bad)
         printf("misctest: ok\n");
     return bad;

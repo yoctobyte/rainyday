@@ -847,8 +847,11 @@ static long sys_fstatat(long dirfd, unsigned long path, unsigned long out, int f
 {
     if (!(path = user_path(path, 0)))
         return -EFAULT;
-    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH))
-        return sys_fstat(dirfd, out);
+    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
+        if ((int)dirfd != AT_FDCWD)
+            return sys_fstat(dirfd, out);
+        path = (unsigned long)".";      /* "" from AT_FDCWD: the working directory, as Linux */
+    }
     struct path dir;
     struct inode *ip;
     int r = at_dir(dirfd, path, &dir);
@@ -884,7 +887,9 @@ static long sys_name_to_handle_at(long dirfd, unsigned long path, unsigned long 
     if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct path at;
-    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
+    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH) && (int)dirfd == AT_FDCWD) {
+        at = current->cwd;              /* ("" from AT_FDCWD: the working directory) */
+    } else if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
         struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
@@ -1010,7 +1015,10 @@ static long sys_statx(long dirfd, unsigned long path, int flags, unsigned long o
     struct inode *ip = 0;
     struct path at = { 0, 0 };          /* where it is, for its mount */
     uint64_t anon_ino = 0;              /* a pipe's or socket's number, as fstat gives */
-    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
+    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH) && (int)dirfd == AT_FDCWD) {
+        at = current->cwd;              /* "" from AT_FDCWD: the working directory, as Linux (systemd's path_pick) */
+        ip = at.ip;
+    } else if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
         struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
@@ -1075,7 +1083,9 @@ static long sys_faccessat(long dirfd, unsigned long path, int mode, int flags)
     if (!(path = user_path(path, 0)))
         return -EFAULT;
     struct inode *self = 0;             /* AT_EMPTY_PATH: the descriptor's own file */
-    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
+    if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH) && (int)dirfd == AT_FDCWD) {
+        self = current->cwd.ip;         /* ("" from AT_FDCWD: the working directory) */
+    } else if (*(const char *)path == 0 && (flags & AT_EMPTY_PATH)) {
         struct file *f = fd_get_raw(dirfd);
         if (!f)
             return -EBADF;
@@ -2832,6 +2842,15 @@ size_t klog_copy(char *dst, size_t n, int all);
 size_t klog_unread(void);
 void klog_clear(void);
 
+/* wait for something new in the log (/proc/kmsg, syslog 2); -EINTR */
+long klog_wait(void)
+{
+    while (!klog_unread())
+        if (sleep_ticks(ticks + HZ / 10, 0) < 0)
+            return -EINTR;
+    return 0;
+}
+
 static long sys_syslog(int type, unsigned long buf, int len)
 {
     if (type >= 2 && type != 10 && !capable(CAP_SYSLOG))
@@ -2845,11 +2864,8 @@ static long sys_syslog(int type, unsigned long buf, int len)
             return -EINVAL;
         if (type == 4 && !capable(CAP_SYSLOG))
             return -EPERM;
-        if (type == 2) {
-            while (!klog_unread())
-                if (sleep_ticks(ticks + HZ / 10, 0) < 0)
-                    return -EINTR;
-        }
+        if (type == 2 && klog_wait() < 0)
+            return -EINTR;
         size_t kn = len < 65536 ? (size_t)len : 65536;  /* (the log's size) */
         char *k = kmalloc(kn ? kn : 1);
         if (!k)
@@ -3660,10 +3676,14 @@ static long sys_utimensat(long dirfd, unsigned long path, unsigned long times, i
     } else {
         /* the descriptor's file: "" with AT_EMPTY_PATH takes an O_PATH one
            too (a path lookup, as Linux), a NULL path (futimens) does not */
-        struct file *f = path ? fd_get_raw(dirfd) : fd_get(dirfd);
-        if (!f || !f->inode)
-            return -EBADF;
-        p = (struct path){ f->mnt, f->inode };
+        if (path && (int)dirfd == AT_FDCWD) {
+            p = current->cwd;           /* ("" from AT_FDCWD: the working directory) */
+        } else {
+            struct file *f = path ? fd_get_raw(dirfd) : fd_get(dirfd);
+            if (!f || !f->inode)
+                return -EBADF;
+            p = (struct path){ f->mnt, f->inode };
+        }
     }
     struct inode *ip = p.ip;
     int wr = mount_writable(p);
@@ -4252,12 +4272,16 @@ static long sys_fchmodat2(long dirfd, unsigned long path, uint32_t mode, int fla
     if (!*(const char *)path) {
         if (!(flags & AT_EMPTY_PATH))
             return -ENOENT;
-        struct file *f = fd_get_raw(dirfd);
-        if (!f)
-            return -EBADF;
-        if (!f->inode)
-            return -EBADF;
-        p = (struct path){ f->mnt, f->inode };
+        if ((int)dirfd == AT_FDCWD) {
+            p = current->cwd;           /* ("" from AT_FDCWD: the working directory) */
+        } else {
+            struct file *f = fd_get_raw(dirfd);
+            if (!f)
+                return -EBADF;
+            if (!f->inode)
+                return -EBADF;
+            p = (struct path){ f->mnt, f->inode };
+        }
     } else {
         struct path dir;
         int r = at_dir(dirfd, path, &dir);

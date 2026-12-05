@@ -37,6 +37,9 @@ struct ns {
             int deny_groups;            /* setgroups: "deny" */
         } user;
         struct {
+            struct cgroup *root;        /* its root: the creator's cgroup then (cgroup.c); 0: the root */
+        } cgroup;
+        struct {
             int lo_up, lo_addr;         /* its loopback (the first's: netif's, net/net.c) */
             int holds;                  /* sockets and packets in it (net_hold) */
         } net;

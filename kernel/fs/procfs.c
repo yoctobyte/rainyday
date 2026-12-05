@@ -1128,6 +1128,22 @@ static long sysrq_trigger(struct inode *ip, uint64_t off, void *buf, uint64_t n,
     return (long)n;
 }
 
+/* /proc/kmsg (root: 0400): the log as syslog 2 reads it, consumed,
+   waiting for more (systemd-nspawn binds its own over it) */
+size_t klog_copy(char *dst, size_t n, int all);
+long klog_wait(void);
+static long kmsg_read(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip, (void)off;
+    if (write)
+        return -EINVAL;
+    if (!capable(CAP_SYSLOG))
+        return -EPERM;
+    if (klog_wait() < 0)
+        return -EINTR;
+    return (long)klog_copy(buf, n, 0);
+}
+
 static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     (void)ip;
@@ -1316,6 +1332,8 @@ void procfs_init(void)
         ip->rw = sysctl_sysrq;
     if (fs_create(fs_ipath(mount_procroot()), "sysrq-trigger", S_IFREG | 0200, &ip) == 0)
         ip->rw = sysrq_trigger;
+    if (fs_create(fs_ipath(mount_procroot()), "kmsg", S_IFREG | 0400, &ip) == 0)
+        ip->rw = kmsg_read;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/hostname", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_utsname, ip->arg = 0, ip->changes = &uts_changes;
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/domainname", S_IFREG | 0644, &ip) == 0)

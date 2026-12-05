@@ -32,6 +32,7 @@
 #include "panic.h"
 #include "lib/string.h"
 #include "cgroup.h"
+#include "ns.h"
 
 struct cgroup {
     struct cgroup *parent;              /* 0: the root */
@@ -220,14 +221,80 @@ static int in_subtree(struct cgroup *c, struct cgroup *top)
     return 0;
 }
 
-/* /proc/<pid>/cgroup: "0::/path" */
-long cgroup_describe(struct proc *p, char *buf, size_t n)
+/* ---- cgroup namespaces ---- */
+
+struct cgroup *cgroup_ns_take(struct proc *p)
 {
     struct cgroup *cg = cg_of(p);
-    char path[256];
-    if (cg == &root_cg || fs_inner_path(cg->dir, path, sizeof path) < 0)
+    if (cg == &root_cg)
+        return 0;                       /* (the root: as the first namespace) */
+    cg->refs++;
+    return cg;
+}
+
+void cgroup_ns_drop(struct cgroup *cg)
+{
+    if (cg)
+        put(cg);
+}
+
+/* the caller's cgroup namespace's root */
+static struct cgroup *ns_root(void)
+{
+    struct ns *ns = current ? ns_of(current, NS_CGROUP) : 0;
+    return ns && ns->cgroup.root ? ns->cgroup.root : &root_cg;
+}
+
+struct inode *cgroup_mount_root(void)
+{
+    struct inode *r = cgroup_root();
+    struct cgroup *cg = ns_root();
+    return cg == &root_cg || cg->dead || !cg->dir ? r : cg->dir;
+}
+
+/* cg's path from the root of the whole tree */
+static void full_path(struct cgroup *cg, char *path, size_t size)
+{
+    if (cg == &root_cg || fs_inner_path(cg->dir, path, size) < 0)
         memcpy(path, "/", 2);
-    return ksnprintf(buf, n, "0::%s\n", path);
+}
+
+/* /proc/<pid>/cgroup: "0::/path", the path as the reader's cgroup
+   namespace sees it: from its root, and "/.." up to a cgroup outside it */
+long cgroup_describe(struct proc *p, char *buf, size_t n)
+{
+    char path[256], root[256], out[512];
+    full_path(cg_of(p), path, sizeof path);
+    full_path(ns_root(), root, sizeof root);
+    if (strcmp(root, "/") == 0)
+        return ksnprintf(buf, n, "0::%s\n", path);
+    /* the common part, segment by segment */
+    size_t i = 0, last = 0;
+    while (root[i] && path[i] && root[i] == path[i]) {
+        if (root[i] == '/')
+            last = i;
+        i++;
+    }
+    if (!root[i] && (path[i] == '/' || !path[i]))
+        last = i;                       /* the root is an ancestor (or the cgroup itself) */
+    size_t o = 0;
+    for (size_t k = last; root[k]; k++)
+        if (root[k] == '/' && o + 4 < sizeof out) {
+            memcpy(out + o, "/..", 3);
+            o += 3;
+        }
+    const char *rest = path + last;
+    if (o && strcmp(rest, "/") == 0)
+        rest = "";                      /* (the tree's root, seen from below: "/..") */
+    size_t rl = strlen(rest);
+    if (o + rl + 1 < sizeof out) {
+        memcpy(out + o, rest, rl);
+        o += rl;
+    }
+    if (o == 0)
+        out[o++] = '/';
+    out[o] = 0;
+    return ksnprintf(buf, n, "0::%s\n", out);
 }
 
 /* ---- the files ---- */

@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include "ns.h"
 #include "proc.h"
+#include "cgroup.h"
 #include "cred.h"
 #include "fs.h"
 #include "errno.h"
@@ -71,6 +72,8 @@ static void ns_free(struct ns *ns)
         mount_ns_free(ns);
     if (ns->kind == NS_PID)
         drop_parent(ns);
+    if (ns->kind == NS_CGROUP && ns->cgroup.root)
+        cgroup_ns_drop(ns->cgroup.root);
     kfree(ns);
 }
 
@@ -334,6 +337,8 @@ static struct ns *copy(struct proc *p, int kind)
     struct ns *from = ns_of(p, kind);
     if (kind == NS_UTS)
         ns->uts = from->uts;
+    if (kind == NS_CGROUP)              /* its root: where p is now (Linux's copy_cgroup_ns) */
+        ns->cgroup.root = cgroup_ns_take(p);
     if (kind == NS_IPC) {               /* empty */
         ns->ipc.space = ipc_space_new();
         ns->ipc.mqroot = mqueue_new_root();
@@ -364,7 +369,8 @@ static struct ns *copy(struct proc *p, int kind)
 static int check(uint64_t flags)
 {
     uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag |
-                              kinds[NS_PID].flag | kinds[NS_NET].flag | kinds[NS_USER].flag;
+                              kinds[NS_PID].flag | kinds[NS_NET].flag | kinds[NS_USER].flag |
+                              kinds[NS_CGROUP].flag;
     for (int k = 0; k < NS_KINDS; k++)
         asked |= flags & kinds[k].flag;
     if (!asked)
