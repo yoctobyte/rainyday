@@ -1055,10 +1055,30 @@ int mount_describe_info(struct proc *p, char *buf, size_t n)
             ksnprintf(root, sizeof root, "/");
         mnt_opts(m->flags, opts, sizeof opts);
         int sbro = ext2_of(m) && ext2_readonly(ext2_of(m));
+        /* the filesystem's own options: a tmpfs's mode, uid and gid where
+           they are not the defaults (1777, 0, 0), as Linux shows them */
+        char sopt[64];
+        ksnprintf(sopt, sizeof sopt, "%s", sbro ? "ro" : "rw");
+        if (types[m->type].kind == K_TMPFS) {
+            struct inode *top = m->root;
+            for (int i = 0; i < 4096 && top->parent && top->parent != top && top->parent->dev == top->dev; i++)
+                top = top->parent;
+            size_t sl = strlen(sopt);
+            unsigned md = top->mode & 07777;
+            if (md != 01777)                /* (in octal: ksnprintf has no %o) */
+                sl += (size_t)(md >> 9 ? ksnprintf(sopt + sl, sizeof sopt - sl, ",mode=%u%u%u%u", md >> 9,
+                                                   (md >> 6) & 7, (md >> 3) & 7, md & 7)
+                                       : ksnprintf(sopt + sl, sizeof sopt - sl, ",mode=%u%u%u",
+                                                   (md >> 6) & 7, (md >> 3) & 7, md & 7));
+            if (top->uid && sl < sizeof sopt)
+                sl += (size_t)ksnprintf(sopt + sl, sizeof sopt - sl, ",uid=%u", top->uid);
+            if (top->gid && sl < sizeof sopt)
+                ksnprintf(sopt + sl, sizeof sopt - sl, ",gid=%u", top->gid);
+        }
         len += ksnprintf(buf + len, n - (size_t)len, "%d %d %u:%u %s %s %s - %s %s %s\n", m->id,
                          m->parent->id, (m->root->dev >> 8) & 0xFFF, m->root->dev & 0xFF,
                          mangle(root, mr, sizeof mr), mangle(dir, md, sizeof md), opts, types[m->type].name,
-                         mangle(m->src, ms, sizeof ms), sbro ? "ro" : "rw");
+                         mangle(m->src, ms, sizeof ms), sopt);
     }
     return len < (int)n ? len : (int)n - 1;
 }

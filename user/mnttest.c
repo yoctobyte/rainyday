@@ -271,6 +271,18 @@ int main(int argc, char **argv)
     check("ro: a device node W_OK", access(at("r/null"), W_OK) == 0);
     check("ro: umount", umount(at("r")) == 0 && rmdir(at("r")) == 0);
 
+    /* a tmpfs's own options in mountinfo: mode, uid, gid where not the
+       defaults (systemd's TemporaryFileSystem=/var:mode=0700 test) */
+    {
+        char line[512] = "";
+        check("sopts: mount", mkdir(at("o"), 0755) == 0 && mount("tmpfs", at("o"), "tmpfs", 0, "mode=700,uid=5") == 0);
+        check("sopts: mode=700,uid=5", mountinfo(at("o"), line, sizeof line) &&
+                                       strstr(line, " - tmpfs tmpfs rw,") && strstr(line, ",mode=700") && strstr(line, ",uid=5"));
+        check("sopts: default", umount(at("o")) == 0 && mount("tmpfs", at("o"), "tmpfs", 0, 0) == 0 &&
+                                mountinfo(at("o"), line, sizeof line) && !strstr(line, "mode=") && !strstr(line, "uid="));
+        check("sopts: umount", umount(at("o")) == 0 && rmdir(at("o")) == 0);
+    }
+
     /* /proc/PID/mountinfo: that process's namespace's, not the reader's
        (systemd's ProtectKernelModules= test: the service's own mount not
        in its manager's) */

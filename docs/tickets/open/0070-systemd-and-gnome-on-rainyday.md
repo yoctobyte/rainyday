@@ -263,3 +263,5 @@ Open: in one run gnome-shell was gone (gnome-session up without it, no coredump,
   the permissions. mnttest (checked on Linux too, in a private mount namespace).
 - 2026-12-05 (8): /proc/PID/mounts and mountinfo describe that process's mount namespace, not
   the reader's (test-execute's ProtectKernelModules= propagation case). mnttest.
+- 2026-12-05 (9): mountinfo's filesystem options for a tmpfs show mode=, uid=, gid= where not
+  the defaults, as Linux (TemporaryFileSystem=/var:mode=0700). mnttest.
