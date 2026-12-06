@@ -107,14 +107,25 @@ void nt_query_system_information(struct call *c)
 void nt_query_information_thread(struct call *c)
 {
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
+    uint64_t tid = (uint64_t)c->q.tid, teb = c->q.teb;
     if (arg(c, 0) != (uint64_t)-2) {
-        done(c, STATUS_NOT_IMPLEMENTED);        /* (another thread's: later) */
-        return;
+        struct handle *h = handle_get(c->q.pid, arg(c, 0), H_THREAD);
+        if (!h) {
+            done(c, STATUS_INVALID_HANDLE);
+            return;
+        }
+        tid = h->x[0];
+        teb = thread_teb(c->q.pid, tid);
     }
     switch (arg(c, 1)) {
-    case 0: {                           /* ThreadBasicInformation */
-        uint64_t b[6] = { 0, c->q.teb, (uint64_t)c->q.pid, (uint64_t)c->q.tid, 0xFF, 8 };
+    case 0: {                           /* ThreadBasicInformation: ExitStatus, TebBaseAddress, ClientId, Affinity, Priority */
+        uint64_t b[6] = { thread_exit_status(c->q.pid, tid), teb, (uint64_t)c->q.pid, tid, 0xFF, 8 };
         done(c, out(c, info, len, b, 0x30, retlen));
+        return;
+    }
+    case 12: {                          /* ThreadAmILastThread */
+        uint32_t v = thread_count(c->q.pid) <= 1;
+        done(c, out(c, info, len, &v, 4, retlen));
         return;
     }
     }
@@ -143,20 +154,6 @@ void nt_terminate_process(struct call *c)
     }
     process_gone(c->q.pid);
     delegate(c, 0, L_exit_group, (uint32_t)arg(c, 1), 0, 0, 0, 0, 0);     /* (no result comes back) */
-}
-
-/* NtRaiseException(record, context, first chance): no dispatch to the
-   process's handlers yet (M3): told, and the process ends with the code */
-void nt_raise_exception(struct call *c)
-{
-    uint8_t rec[0x20] = { 0 };          /* ExceptionCode, Flags, Record*, Address, NumberParameters */
-    uint64_t ctx_rip = 0;
-    peek(c->q.pid, arg(c, 0), rec, sizeof rec);
-    peek(c->q.pid, arg(c, 1) + 0xF8, &ctx_rip, 8);
-    fprintf(stderr, "nnt: %d: exception %#x at %#llx (context rip %#llx): not dispatched yet; the process ends\n",
-            c->q.pid, *(uint32_t *)rec, (unsigned long long)*(uint64_t *)(rec + 0x10), (unsigned long long)ctx_rip);
-    process_gone(c->q.pid);
-    delegate(c, 0, L_exit_group, *(uint32_t *)rec, 0, 0, 0, 0, 0);
 }
 
 /* NtRaiseHardError(status, nparams, unicode mask, params*, options, response*): told, answered OK */
@@ -204,10 +201,6 @@ void nt_query_debug_filter_state(struct call *c)
     done(c, all || (mask & 1) ? 1 : 0);
 }
 
-void nt_test_alert(struct call *c)
-{
-    done(c, STATUS_SUCCESS);
-}
 
 /* NtQueryPerformanceCounter(counter, frequency): 100 ns ticks */
 void nt_query_performance_counter(struct call *c)

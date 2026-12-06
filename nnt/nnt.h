@@ -11,6 +11,7 @@
 
 #define STATUS_SUCCESS              0x00000000u
 #define STATUS_PENDING              0x00000103u
+#define STATUS_USER_APC             0x000000C0u
 #define STATUS_BUFFER_OVERFLOW      0x80000005u
 #define STATUS_NO_MORE_ENTRIES      0x8000001Au
 #define STATUS_UNSUCCESSFUL         0xC0000001u
@@ -77,7 +78,7 @@ uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -103,6 +104,22 @@ handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
         nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,
         nt_query_directory_file;
 handler nt_open_key, nt_query_value_key, nt_open_key_none;
+handler nt_continue, nt_create_thread, nt_resume_thread, nt_suspend_thread, nt_terminate_thread,
+        nt_queue_apc_thread, nt_get_context_thread, nt_alert_thread;
+handler exception, thread_start;                /* RULSW_NR_EXCEPTION, RULSW_NR_THREAD_START */
+void cont(struct call *c, uint64_t ctx);        /* RULSW_CONTINUE: the thread goes on from that CONTEXT; c freed */
+void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
+void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct call *, int64_t));
+/* threads (nt_thread.c) */
+int thread_exited(int pid, uint64_t tid);       /* 1: gone (a wait on it is satisfied) */
+uint32_t thread_exit_status(int pid, uint64_t tid);
+uint64_t thread_teb(int pid, uint64_t tid);
+int thread_count(int pid);                      /* those not gone */
+int apc_pending(int pid, int tid);
+void apc_deliver(struct call *c, uint32_t status);  /* into its first queued APC; c answered */
+struct call *waits_take(int pid, int tid);      /* its pending alertable wait, out of the list (0: none) */
+void waits_wake(int pid);                       /* its waits that are satisfied now: answered */
+void threads_gone(int pid);
 handler nt_raise_exception, nt_raise_hard_error, nt_open_directory_object, nt_create_directory_object;
 handler nt_create_event, nt_set_event, nt_reset_event, nt_clear_event, nt_wait_for_single_object,
         nt_wait_for_multiple_objects, nt_delay_execution, nt_create_keyed_event, nt_wait_for_keyed_event,

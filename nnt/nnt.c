@@ -209,6 +209,7 @@ void handle_free(int pid, uint64_t h)
 
 void process_gone(int pid)
 {
+    threads_gone(pid);
     struct client *cl = client(pid);
     if (!cl)
         return;
@@ -272,6 +273,41 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
         fprintf(stderr, "nnt: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
 }
 
+/* the other answers: RULSW_CONTINUE (ctx), RULSW_GETCTX (addr, then k), RULSW_THREAD (ctx, gs, then k) */
+void cont(struct call *c, uint64_t ctx)
+{
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_CONTINUE, .tag = c->q.tag, .a = { ctx } };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "nnt: continue %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c)
+            calls[i] = 0;
+    free(c);
+}
+
+static void ask(struct call *c, void (*k)(struct call *, int64_t), uint32_t kind, uint64_t a0, uint64_t a1)
+{
+    int slot = -1;
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c || (!calls[i] && slot < 0))
+            slot = i;
+    if (slot < 0) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    calls[slot] = c;
+    c->k = k;
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = kind, .tag = c->q.tag, .a = { a0, a1 } };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "nnt: ask %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+}
+
+void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t)) { ask(c, k, RULSW_GETCTX, at, 0); }
+void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct call *, int64_t))
+{
+    ask(c, k, RULSW_THREAD, ctx, gs);
+}
+
 static struct call *call_of(uint64_t tag)
 {
     for (int i = 0; i < NCALL; i++)
@@ -288,6 +324,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtSetInformationThread", nt_set_information_thread },
     { "NtTerminateProcess", nt_terminate_process },
     { "NtTestAlert", nt_test_alert },
+    { "NtAlertThread", nt_alert_thread },
     { "NtQueryPerformanceCounter", nt_query_performance_counter },
     { "NtQueryDefaultLocale", nt_query_default_locale },
     { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
@@ -331,6 +368,13 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtCreateDirectoryObject", nt_create_directory_object },
     { "NtRaiseHardError", nt_raise_hard_error },
     { "NtRaiseException", nt_raise_exception },
+    { "NtContinue", nt_continue },
+    { "NtCreateThread", nt_create_thread },
+    { "NtResumeThread", nt_resume_thread },
+    { "NtSuspendThread", nt_suspend_thread },
+    { "NtTerminateThread", nt_terminate_thread },
+    { "NtQueueApcThread", nt_queue_apc_thread },
+    { "NtGetContextThread", nt_get_context_thread },
     { "NtConnectPort", nt_connect_port },
     { "NtSecureConnectPort", nt_secure_connect_port },
     { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
@@ -358,6 +402,14 @@ static void call(struct call *c)
 {
     if (c->q.nr == RULSW_NR_DEBUG_SERVICE) {
         debug_service(c);
+        return;
+    }
+    if (c->q.nr == RULSW_NR_EXCEPTION) {
+        exception(c);
+        return;
+    }
+    if (c->q.nr == RULSW_NR_THREAD_START) {
+        thread_start(c);
         return;
     }
     const char *name = call_name(c->q.nr);

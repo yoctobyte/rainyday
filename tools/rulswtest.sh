@@ -10,7 +10,10 @@
 # kernel32 (unmodified, from its x64 ISO): ntdll's loader, kernel32's
 # init (CSR connects to NNT), GetStdHandle, WriteFile, ExitProcess(3).
 # ReactOS's files: ROS_SYSTEM32 (a directory), else ROS_ISO (7z
-# extracts them); without either M2 is skipped (said so).
+# extracts them); without either M2 is skipped (said so). M3 (with
+# them): user/ntm3.c: exceptions caught by a vectored handler and
+# continued, threads (wait, exit code, a stack grown far), APCs (to
+# itself, to an alertable sleeper); "crash": unhandled, exit 0xC0000005.
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,6 +27,8 @@ $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../nnt/peload.c" || exit 
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -e ntmain \
   -Wl,--subsystem,console -o "$work/ntraw.exe" "$here/../user/ntraw.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.exe" "$here/../user/nthello.c" -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -nostdlib -e start \
+  -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls)
 ros=${ROS_SYSTEM32:-}
 iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
@@ -39,7 +44,7 @@ if [[ -n $ros ]]; then
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$ros/$f")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe")
   if [[ -n $sxs && -d $sxs ]]; then     # (the implicit activation context: systemcompatible.manifest and its assemblies)
     for f in "$sxs"/*.manifest; do m2+=("usr/lib/nnt/c/ReactOS/winsxs/manifests/${f##*/}=$f"); done
   fi
@@ -62,6 +67,8 @@ PELOAD_RELOCATE=1 ntraw.exe > /tmp/pe2.out; echo "rulsw: relocated exit $?"; sed
 if [ -e /bin/nthello.exe ]; then
   timeout 30 nthello.exe | sed "s/^/rulsw: /"
   nthello.exe >/dev/null; echo "rulsw: nthello status $?"
+  timeout 60 ntm3.exe > /tmp/m3.out; echo "rulsw: ntm3 status $?"; sed "s/^/rulsw: /" /tmp/m3.out
+  timeout 30 ntm3.exe crash > /tmp/m3c.out; echo "rulsw: ntm3 crash status $?"; sed "s/^/rulsw: /" /tmp/m3c.out
 fi
 sed 's/^/rulsw: log: /' /tmp/nnt.log
 echo RULSW-DONE
@@ -97,6 +104,14 @@ need '^rulsw: relocated: ntraw: image base ok$'
 if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: nthello: hello from kernel32$'
   need '^rulsw: nthello status 3$'
+  for m in 'access violation caught, registers kept' 'breakpoint caught' 'RaiseException caught' \
+           'thread exit 10' 'deep stack thread exit 0' 'apc to itself ran' 'alertable sleeper exit 11' \
+           'apc to a sleeping thread ran' 'done'; do
+    need "^rulsw: ntm3: $m\$"
+  done
+  need '^rulsw: ntm3 status 0$'
+  need '^rulsw: ntm3 crash status 5$'
+  grep -aq '^rulsw: ntm3: still here' "$c" && { echo "rulswtest: the crash went on"; ok=0; }
   grep -a '^rulsw: log: ros: .*Failed' "$c" && { echo "rulswtest: ReactOS reports a failure"; ok=0; }
 fi
 grep -a '^rulsw: log: nnt: not implemented' "$c" | grep -v 'NtYieldExecution (288)$' && { echo "rulswtest: calls not implemented"; ok=0; }

@@ -10,6 +10,7 @@
    comes first waits for the other (within the process: keys are its
    addresses). */
 #define _GNU_SOURCE
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,7 +29,6 @@ static uint64_t now_ns(int clock)
 
 /* ---- events: H_EVENT, x[0] set, x[1] manual reset ---- */
 
-static void wake(int pid);
 
 /* NtCreateEvent(handle*, access, oa, type (0 notification: manual, 1 synchronization: auto), initial) */
 void nt_create_event(struct call *c)
@@ -69,7 +69,7 @@ static void set_state(struct call *c, int set)
     int pid = c->q.pid;
     done(c, STATUS_SUCCESS);
     if (set)
-        wake(pid);
+        waits_wake(pid);
 }
 
 /* NtSetEvent(handle, prev*), NtResetEvent(handle, prev*), NtClearEvent(handle) */
@@ -83,6 +83,7 @@ struct waiter {
     struct waiter *next;
     struct call *c;
     int keyed;                          /* 0 objects (none: a delay), 1 a keyed wait, 2 a keyed release */
+    int alertable;                      /* an APC queued to the thread ends it (STATUS_USER_APC) */
     uint64_t key;
     int n, all;
     uint64_t h[MAXIMUM_WAIT_OBJECTS];
@@ -96,26 +97,31 @@ static int try_wait(struct waiter *w)
     struct handle *hs[MAXIMUM_WAIT_OBJECTS];
     if (w->keyed || !w->n)              /* (met by their partner, or their deadline, only) */
         return 0;
+    int set[MAXIMUM_WAIT_OBJECTS];
     for (int i = 0; i < w->n; i++) {
-        hs[i] = handle_get(w->c->q.pid, w->h[i], H_EVENT);
-        if (!hs[i]) {
-            done(w->c, STATUS_INVALID_HANDLE);
+        hs[i] = handle_get(w->c->q.pid, w->h[i], -1);
+        if (!hs[i] || (hs[i]->kind != H_EVENT && hs[i]->kind != H_THREAD)) {
+            if (hs[i])
+                fprintf(stderr, "nnt: a wait on a handle of kind %d: not implemented\n", hs[i]->kind);
+            done(w->c, hs[i] ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_HANDLE);
             return 1;
         }
+        /* an event: set; a thread: gone */
+        set[i] = hs[i]->kind == H_EVENT ? hs[i]->x[0] != 0 : thread_exited(w->c->q.pid, hs[i]->x[0]);
     }
     if (w->all) {
         for (int i = 0; i < w->n; i++)
-            if (!hs[i]->x[0])
+            if (!set[i])
                 return 0;
         for (int i = 0; i < w->n; i++)
-            if (!hs[i]->x[1])
+            if (hs[i]->kind == H_EVENT && !hs[i]->x[1])
                 hs[i]->x[0] = 0;
         done(w->c, 0);
         return 1;
     }
     for (int i = 0; i < w->n; i++)
-        if (hs[i]->x[0]) {
-            if (!hs[i]->x[1])
+        if (set[i]) {
+            if (hs[i]->kind == H_EVENT && !hs[i]->x[1])
                 hs[i]->x[0] = 0;
             done(w->c, (uint32_t)i);    /* STATUS_WAIT_0 + i */
             return 1;
@@ -123,7 +129,7 @@ static int try_wait(struct waiter *w)
     return 0;
 }
 
-static void wake(int pid)
+void waits_wake(int pid)
 {
     for (struct waiter **p = &waiters; *p;) {
         struct waiter *w = *p;
@@ -136,8 +142,12 @@ static void wake(int pid)
     }
 }
 
-static void wait_on(struct call *c, int n, const uint64_t *h, int all, uint64_t timeout_p)
+static void wait_on(struct call *c, int n, const uint64_t *h, int all, uint64_t timeout_p, int alertable)
 {
+    if (alertable && apc_pending(c->q.pid, c->q.tid)) {
+        apc_deliver(c, STATUS_USER_APC);
+        return;
+    }
     struct waiter *w = calloc(1, sizeof *w);
     if (!w) {
         done(c, STATUS_NO_MEMORY);
@@ -146,6 +156,7 @@ static void wait_on(struct call *c, int n, const uint64_t *h, int all, uint64_t 
     w->c = c;
     w->n = n;
     w->all = all;
+    w->alertable = alertable;
     memcpy(w->h, h, 8 * (size_t)n);
     int64_t t = 0;
     int has_timeout = timeout_p != 0;
@@ -160,7 +171,9 @@ static void wait_on(struct call *c, int n, const uint64_t *h, int all, uint64_t 
     }
     if (has_timeout) {
         uint64_t mono = now_ns(CLOCK_MONOTONIC), rel;
-        if (t <= 0)                     /* relative, in 100 ns */
+        if (t == INT64_MIN)             /* (the least interval: for ever) */
+            rel = ~0ull / 2;
+        else if (t <= 0)                     /* relative, in 100 ns */
             rel = (uint64_t)-t * 100;
         else {                          /* absolute, NT time */
             uint64_t real = now_ns(CLOCK_REALTIME) / 100 + 116444736000000000ull;
@@ -183,7 +196,7 @@ static void wait_on(struct call *c, int n, const uint64_t *h, int all, uint64_t 
 void nt_wait_for_single_object(struct call *c)
 {
     uint64_t h = arg(c, 0);
-    wait_on(c, 1, &h, 0, arg(c, 2));
+    wait_on(c, 1, &h, 0, arg(c, 2), (uint8_t)arg(c, 1));
 }
 
 /* NtWaitForMultipleObjects(count, handles*, type (0 all, 1 any), alertable, timeout*) */
@@ -199,17 +212,29 @@ void nt_wait_for_multiple_objects(struct call *c)
         done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
-    wait_on(c, (int)n, h, (uint32_t)arg(c, 2) == 0, arg(c, 4));
+    wait_on(c, (int)n, h, (uint32_t)arg(c, 2) == 0, arg(c, 4), (uint8_t)arg(c, 3));
 }
 
 /* NtDelayExecution(alertable, interval*): a wait on nothing */
 void nt_delay_execution(struct call *c)
 {
+    if ((uint8_t)arg(c, 0) && apc_pending(c->q.pid, c->q.tid)) {
+        apc_deliver(c, STATUS_USER_APC);
+        return;
+    }
     struct waiter *w = calloc(1, sizeof *w);
-    int64_t t = 0;
-    if (!w || peek(c->q.pid, arg(c, 1), &t, 8)) {
+    int64_t t = INT64_MIN;              /* (no interval, or the least one: for ever) */
+    if (!w || (arg(c, 1) && peek(c->q.pid, arg(c, 1), &t, 8))) {
         free(w);
         done(c, w ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY);
+        return;
+    }
+    if (t == INT64_MIN) {
+        w->c = c;
+        w->all = 1;
+        w->alertable = (uint8_t)arg(c, 0);
+        w->next = waiters;
+        waiters = w;
         return;
     }
     uint64_t rel = t <= 0 ? (uint64_t)-t * 100 : 0;
@@ -224,7 +249,8 @@ void nt_delay_execution(struct call *c)
     }
     w->c = c;
     w->n = 0;
-    w->all = 1;                         /* (no objects: only the deadline ends it) */
+    w->all = 1;                         /* (no objects: only the deadline ends it, or an APC) */
+    w->alertable = (uint8_t)arg(c, 0);
     w->deadline = now_ns(CLOCK_MONOTONIC) + rel;
     w->next = waiters;
     waiters = w;
@@ -321,6 +347,19 @@ int waits_expire(void)
     if (!next)
         return -1;
     return (int)((next - now + 999999) / 1000000);
+}
+
+struct call *waits_take(int pid, int tid)
+{
+    for (struct waiter **p = &waiters; *p; p = &(*p)->next)
+        if ((*p)->alertable && (*p)->c->q.pid == pid && (*p)->c->q.tid == tid) {
+            struct waiter *w = *p;
+            struct call *c = w->c;
+            *p = w->next;
+            free(w);
+            return c;
+        }
+    return 0;
 }
 
 /* a waiting thread went (RULSW_GONE): 1 if it was one of these */

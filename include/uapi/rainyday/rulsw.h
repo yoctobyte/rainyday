@@ -23,6 +23,15 @@
 
 /* a call's nr beyond NT's own: int 0x2d, NT's debug service (arg: eax rcx rdx r8) */
 #define RULSW_NR_DEBUG_SERVICE 0x2D0000
+/* a CPU exception in the thread (arg: vector, error code, cr2); rip and
+   rsp are where it happened. NNT answers RULSW_CONTINUE (to the
+   process's exception dispatcher), or RULSW_DONE: the thread gets the
+   Linux signal (the process dies) */
+#define RULSW_NR_EXCEPTION     0x2D0001
+/* not from the kernel: NNT starts a new thread on a syscall instruction
+   with this in eax (its first call: NNT holds it while the thread is
+   suspended, then sends it on to its start) */
+#define RULSW_NR_THREAD_START  0x2D0002
 
 /* kernel -> NNT */
 #define RULSW_CALL   1                  /* an NT system call: nr, arg[0..3] (r10 rdx r8 r9), rsp, rip */
@@ -43,6 +52,14 @@ struct rulsw_req {
 /* NNT -> kernel */
 #define RULSW_DONE   1                  /* the call is over: status in rax */
 #define RULSW_LINUX  2                  /* run Linux call nr with a[0..5] in the thread, then RULSW_RESULT */
+#define RULSW_CONTINUE 3                /* the call is over: the thread goes on from the NT CONTEXT at a[0]
+                                           (what its ContextFlags name: control, integer, segments (ignored),
+                                           floating point) */
+#define RULSW_GETCTX 4                  /* write the thread's state as an NT CONTEXT at a[0] (CONTEXT_FULL:
+                                           where it is in the call: rip, rsp, rax as they are), then RULSW_RESULT
+                                           (0 or -EFAULT) */
+#define RULSW_THREAD 5                  /* a new thread of this process, in NT mode, starting from the CONTEXT
+                                           at a[0], gs base a[1]; RULSW_RESULT: its tid, or -errno */
 
 struct rulsw_rep {
     uint32_t magic, kind;
