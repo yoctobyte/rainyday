@@ -17,6 +17,12 @@ Subsystem for [guest programs]". Unix-like because UNIX and POSIX are
 trademarks (and NT's "POSIX subsystem", PSXSS, meant the opposite). Inside
 the kernel it stays the NT personality (abi=nt).
 
+RULSW is the working name; the final name is open. Candidates: RULPES,
+RULSPE (PE as the file format, which avoids the Windows/NT trademarks),
+RUPE, RSPE; word names Awning, Pane, Umbrella, Puddle. Rejected: RULSN and
+RULSNT (unpronounceable), PSW/POSIX (a trademark, and NT's PSXSS meant
+the opposite).
+
 Owner's idea and direction, 2026-12-06 (drafted by poke-bc from a discussion
 with the owner). **Parked: a wish, not scheduled. Don't start it without the
 owner's go.**
@@ -97,3 +103,4 @@ byte-for-byte free of it (make check-units).
 
 - 2026-12-06: opened, parked (the owner's wish, via poke-bc's draft; not scheduled).
 - 2026-12-06: named RULSW by the owner (via poke-bc); the kernel side stays "the NT personality" (abi=nt).
+- 2026-12-06: RULSW is the working name, the final one open; the candidates noted (owner, via poke-bc).
