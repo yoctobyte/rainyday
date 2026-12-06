@@ -1,13 +1,13 @@
 ---
 id: 0081
-type: bug
-area: net
-prio: 70
+type: umbrella
+area: dev
+prio: 50
 parent: 
 blocked-by:
 owner:
 created: 2026-12-05
-summary: poke-bc benchmarked Rainyday 724ff8f against Alpine on the NUC: a TCP receive hangs the NIC or system after ~10.8 s at 925 Mb/s; TCP send is 20 Mb/s (936 on Alpine); raw AHCI read 63 vs 502 MB/s; sha256 22% slower (no turbo/P-states?). Waits for the owner's go.
+summary: Umbrella: performance against Alpine on the NUC (the owner's yardstick). Mostly solved: disk raw 479/502 MB/s, ext4 300/326 write and 475/476 read, TCP 858/936 send and 929/935 receive, no hangs. Open: user code 25-30% slower, pipes half speed, the last TCP send gap.
 ---
 
 # 0081 NUC benchmark vs Alpine: hang after ~1.2 GiB TCP receive, TCP send 20 Mb/s, AHCI read 8x slow, no turbo
@@ -15,6 +15,34 @@ summary: poke-bc benchmarked Rainyday 724ff8f against Alpine on the NUC: a TCP r
 What and why.
 
 Done when: 
+
+
+## State (2026-12-06): what is solved, what is open
+
+Kept open as the general performance umbrella (the owner). The NUC's own
+benchmark: plexus ~/nuc-bench (bench.sh; run it from /tmp, not sda6).
+
+Solved (details in the log below):
+- TCP receive hang after ~1.2 GiB, and TCP send at 20 Mb/s: fixed; now
+  send 858 vs 936 Mb/s, receive 929 vs 935.
+- Raw disk read 61 -> 479 MB/s (Alpine 502): the buffer cache walk on
+  every raw read, 512 KiB AHCI requests, read ahead in the driver.
+- ext4 write+fsync 74 -> ~300 MB/s (326), read 155 -> ~475 (476): crc32c
+  by the CPU, read ahead past extent lookups, 512 KiB runs, AHCI writes
+  left in flight (a failure returned by the next flush).
+- "No turbo": not the cause. Each Intel CPU now asks for its top clock;
+  the NUC already ran at ~2.5 GHz (Alpine ~2.7).
+
+Open:
+- User code 25-30% slower with the same binaries (awk loop 22.8 vs
+  17.7 s, sha256 of a file 101 vs 132 MB/s). The first thing to chase:
+  memory type of user pages (PAT/MTRR), interrupt rate, SMT placement,
+  large pages.
+- Pipes at half speed (dd|cat 900 vs 1923 MB/s).
+- TCP send 858 vs 936 Mb/s.
+- CPU cost itself (TCP receive 27% vs 7% CPU, dd zero->null 4.5 vs 15
+  GB/s): low priority by the owner's word; throughput first.
+- Optional: AHCI step 1 (fewer copies, CPU only), USB items in 0082.
 
 ## Log
 
@@ -56,3 +84,4 @@ on 0073. The owner wants the HD 6000 (8086:1626) tested later (gpu-driver-goal: 
 - 2026-12-06: ext4 on the NUC (poke-bc's test: 1 GiB dd conv=fsync to sda6, remount, read): probes showed write 14 s of which 8.9 s crc32c (byte at a time; 2.3 GB checksummed for 1 GiB written: the 4 KiB block bitmap on every block allocated; rm of the file another 5.3 s) and disk 3.4 s; read: 262k single-block disk reads, read ahead never fired (the extent tree's leaf, read from the cache on every lookup, moved last_read). Fixed: crc32c in lib/ (the CPU's crc32 instruction where CPUID says SSE4.2, arch/x86_64/crc32c.S, general registers only; slicing by 8 elsewhere), read ahead keyed on where the disk's last read ended (cache hits don't count), runs up to the disk's own most (RUN 128 blocks: 512 KiB on AHCI, which then reads ahead in the driver as well). NUC: write+fsync 74 -> 205 MB/s (Alpine 326), read after remount 155 -> 474 (Alpine 476), rm of 512 MiB 0.27 s. disktest ext4 (AHCI 4k, virtio 1k, -cpu qemu64 for the table path, pxx kernel), ext2, blktest pass. Next: the rest of the write gap.
 - 2026-12-06: ext4 write, the rest: probes after the crc fix: of 4.8 s, the disk 2.7 s and the CPU (extent map, allocation, cache) ~1.5 s, one after the other. AHCI now leaves a large write (more than 64 KiB: the block cache's runs) in flight: its data copied into whichever of buf/buf2 the command in flight is not using, issued, and the caller goes on; whoever comes next waits for it first. Only on a disk with a flush command: a failed one is kept (werr, a kprintf) and the next flush returns EIO (fsync, sync, umount make one), as Linux reports writeback errors. NUC: ext4 write+fsync 205 -> 300/286 MB/s (Alpine 326), read 476/474 (Alpine 476); a 300 MB random file copied, synced, remounted: sha256 equal; e2fsck -fn of sda6 from Alpine: clean (only the live mount's orphan_present). disktest ext4 AHCI, blktest pass; pxx builds.
 - 2026-12-06: CPU gap on the NUC (Alpine's own busybox binaries on both): sha256 of a file in tmpfs 101 vs 132 MB/s, awk loop 22.8 vs 17.7 s (pure user code ~25-30% slower), pipe dd|cat 900 vs 1923 MB/s, dd zero->null 4.5 vs 15 GB/s. Not the clock: IA32_PERF_CTL now asks each CPU for its highest ratio (cpu.c cpu_perf, a boot line with APERF/MPERF); it already ran at ratio 25 (~2.5 GHz) and stays there; Alpine's cpuinfo shows 2694 MHz on a busy core (~8%). The rest is still open: suspects for user code slower with no syscalls: memory type of user pages (PAT/MTRR, e.g. not write-back), timer or other interrupt rate, both threads of one core busy (SMT placement), TLB (no large pages; PCID). Next: read MTRRs/PAT of a user page and the interrupt counts on the NUC. Owner: CPU overhead itself is low priority; this is throughput of user code, so it counts.
+- 2026-12-06: made the performance umbrella (the owner): state summarized above.
