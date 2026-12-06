@@ -103,13 +103,31 @@ struct sd {
     uint64_t irq_ns;                    /* ahci.stats: when its last interrupt came */
     uint16_t sata_cap, sata_sup, sata_en;   /* IDENTIFY words 76, 78, 79: its link power management */
     uint64_t st_n, st_bytes, st_irq, st_wake, st_irq_max, st_wake_max, st_slept;
+    uint64_t st_copy, st_gap, st_last;  /* the copy out of buf; last done -> next issued */
     struct blkdev *blk;
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct cmd_header list[32] __attribute__((aligned(1024)));
     uint8_t fis[256] __attribute__((aligned(256)));
     struct cmd_table table __attribute__((aligned(128)));
     uint8_t bounce[BLK_MAX_SECTORS * 512] __attribute__((aligned(4096)));
+    uint8_t *buf;                       /* the transfers' buffer: big (contiguous, AHCI_MAX_SECT), or bounce */
+    uint32_t max_sect;
+    /* a large raw read (more than BLK_MAX_SECTORS: blkdev_rw's, dd of the
+       disk) reads the next as many sectors ahead into buf2 while it copies
+       out (and while the caller copies to its user): the disk never waits
+       for us. One command at a time all the same: whoever comes next
+       settles it first (ra_settle); a write, or any other read, drops it. */
+    uint8_t *buf2;                      /* 0: no read ahead */
+    int ra;                             /* RA_NONE, RA_FLIGHT, RA_READY */
+    uint64_t ra_sector;
+    uint32_t ra_nsect;
+    uint8_t *ra_buf;
+    uint64_t t0;                        /* (ahci.stats: when the command in flight was issued) */
 };
+#define AHCI_MAX_SECT 1024              /* 512 KiB a request: the per-command cost (~50 us) spread */
+#define RA_NONE   0
+#define RA_FLIGHT 1
+#define RA_READY  2
 
 static struct sd sds[NSD];
 static int nsd;
@@ -180,7 +198,8 @@ static void port_recover(struct sd *s)
 
 /* one ATA command in slot 0: count sectors (or bytes, for IDENTIFY) to
    or from the bounce buffer */
-static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write)
+static int cmd_issue(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write,
+                     uint8_t *dbuf)
 {
     struct cmd_header *h = &s->list[0];
     struct cmd_table *t = &s->table;
@@ -198,7 +217,7 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     f[10] = (uint8_t)(lba >> 40);
     f[12] = (uint8_t)count;
     f[13] = (uint8_t)(count >> 8);
-    uint64_t pa = dma_addr(s->bounce);
+    uint64_t pa = dma_addr(dbuf);
     if (bytes) {
         t->prd[0].dba = (uint32_t)pa;
         t->prd[0].dbau = (uint32_t)(pa >> 32);
@@ -214,10 +233,43 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     if (wait_reg(s->port, P_TFD, TFD_BSY | TFD_DRQ, 0, 1000) < 0)
         return -EIO;
     wr(s->port, P_IS, 0xFFFFFFFFu);
-    uint64_t t0 = ahci_stats ? clock_ns() : 0;
-    int slept = 0;
+    s->t0 = ahci_stats ? clock_ns() : 0;
+    if (ahci_stats && s->st_last && bytes > 512)
+        s->st_gap += s->t0 - s->st_last;
     s->irq_ns = 0;
     wr(s->port, P_CI, 1);
+    return 0;
+}
+
+static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int write);
+
+static int command_into(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write,
+                        uint8_t *dbuf)
+{
+    if (cmd_issue(s, cmd, lba, count, bytes, write, dbuf) < 0)
+        return -EIO;
+    return cmd_wait(s, cmd, lba, bytes, write);
+}
+
+static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint32_t bytes, int write)
+{
+    return command_into(s, cmd, lba, count, bytes, write, s->buf);
+}
+
+/* a read ahead in flight: waited for (its data kept if it came whole) */
+static void ra_settle(struct sd *s)
+{
+    if (s->ra != RA_FLIGHT)
+        return;
+    s->ra = cmd_wait(s, ATA_READ_DMA_EXT, s->ra_sector, s->ra_nsect * 512, 0) == 0 ? RA_READY : RA_NONE;
+}
+
+/* the command cmd_issue started: its end (an error: the port restarted) */
+static int cmd_wait(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t bytes, int write)
+{
+    struct cmd_header *h = &s->list[0];
+    uint64_t t0 = s->t0;
+    int slept = 0;
     /* (a flush may take long: the cache written out, ATA allows 30 s) */
     uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT ? 30000000000ULL : 5000000000ULL;
     for (uint64_t until = clock_ns() + limit; ; ) {
@@ -259,12 +311,14 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
             s->st_irq_max = ti - t0;
         if (t1 - ti > s->st_wake_max)
             s->st_wake_max = t1 - ti;
-        if (s->st_n == 4096) {
+        if (s->st_bytes >= 256u << 20) {    /* (a line per 256 MiB) */
             kprintf("rainyday: ahci: %llu commands, %llu KiB: issue->irq avg %llu us max %llu, "
-                    "irq->noticed avg %llu us max %llu, slept %llu\n", s->st_n, s->st_bytes >> 10,
+                    "irq->noticed avg %llu us max %llu, slept %llu, copy avg %llu us, gap avg %llu us\n",
+                    s->st_n, s->st_bytes >> 10,
                     s->st_irq / s->st_n / 1000, s->st_irq_max / 1000, s->st_wake / s->st_n / 1000,
-                    s->st_wake_max / 1000, s->st_slept);
+                    s->st_wake_max / 1000, s->st_slept, s->st_copy / s->st_n / 1000, s->st_gap / s->st_n / 1000);
             s->st_n = s->st_bytes = s->st_irq = s->st_wake = s->st_irq_max = s->st_wake_max = s->st_slept = 0;
+            s->st_copy = s->st_gap = 0;
         }
     }
     if (bytes && !write && h->prdbc != bytes) {
@@ -282,11 +336,35 @@ static int sd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     if (s->gone)
         return -EIO;                    /* (its disk went while it waited) */
     s->busy = 1;
-    if (write)
-        memcpy(s->bounce, buf, nsect * 512);
-    int r = command(s, write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT, sector, nsect, nsect * 512, write);
-    if (r == 0 && !write)
-        memcpy(buf, s->bounce, nsect * 512);
+    ra_settle(s);
+    uint8_t *data = s->buf;
+    int r = 0;
+    if (!write && s->ra == RA_READY && s->ra_sector == sector && s->ra_nsect >= nsect) {
+        data = s->ra_buf;               /* (read ahead: already here) */
+    } else {
+        s->ra = RA_NONE;
+        if (write)
+            memcpy(s->buf, buf, nsect * 512);
+        r = command(s, write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT, sector, nsect, nsect * 512, write);
+    }
+    s->ra = RA_NONE;
+    if (r == 0 && !write && nsect > BLK_MAX_SECTORS && s->buf2 && sector + 2ull * nsect <= s->sectors) {
+        uint8_t *next = data == s->buf ? s->buf2 : s->buf;      /* (the one not being copied out) */
+        if (cmd_issue(s, ATA_READ_DMA_EXT, sector + nsect, nsect, nsect * 512, 0, next) == 0) {
+            s->ra = RA_FLIGHT;
+            s->ra_sector = sector + nsect;
+            s->ra_nsect = nsect;
+            s->ra_buf = next;
+        }
+    }
+    if (r == 0 && !write) {
+        uint64_t c0 = ahci_stats ? clock_ns() : 0;
+        memcpy(buf, data, nsect * 512);
+        if (ahci_stats) {
+            s->st_last = clock_ns();
+            s->st_copy += s->st_last - c0;
+        }
+    }
     s->busy = 0;
     wakeup(&s->busy);
     return r;
@@ -300,6 +378,8 @@ static int sd_flush(struct blkdev *d)
     if (s->gone)
         return -EIO;
     s->busy = 1;
+    ra_settle(s);
+    s->ra = RA_NONE;
     int r = command(s, s->flush_cmd, 0, 0, 0, 0);
     s->busy = 0;
     wakeup(&s->busy);
@@ -338,7 +418,7 @@ static int identify(struct sd *s)
 {
     if (command(s, ATA_IDENTIFY, 0, 0, 512, 0) < 0)
         return -1;
-    const uint16_t *w = (const uint16_t *)s->bounce;
+    const uint16_t *w = (const uint16_t *)s->buf;
     if (!(w[83] & (1u << 10)))          /* (no LBA48: not a disk of this century) */
         return -1;
     s->sectors = (uint64_t)w[100] | (uint64_t)w[101] << 16 | (uint64_t)w[102] << 32 |
@@ -405,6 +485,14 @@ static int controller(const struct pci_dev *d, struct hba *h)
         memset(s, 0, (size_t)((uint8_t *)&s->list - (uint8_t *)s));
         s->hba = hba;
         s->port = p;
+        if (!s->buf) {                  /* (a slot used before keeps its buffer) */
+            uint64_t pa = frames_alloc_contig((uint64_t)AHCI_MAX_SECT * 512 / PAGE_SIZE, PAGE_SIZE);
+            s->buf = pa ? P2V(pa) : s->bounce;
+            s->max_sect = pa ? AHCI_MAX_SECT : BLK_MAX_SECTORS;
+            uint64_t pa2 = pa ? frames_alloc_contig((uint64_t)AHCI_MAX_SECT * 512 / PAGE_SIZE, PAGE_SIZE) : 0;
+            s->buf2 = pa2 ? P2V(pa2) : 0;
+        }
+        s->ra = RA_NONE;
         if (port_start(s) < 0 || identify(s) < 0) {
             kprintf("rainyday: ahci port %d: no answer\n", i);
             s->gone = 1;                /* (its slot free again; the handler passes it) */
@@ -420,6 +508,8 @@ static int controller(const struct pci_dev *d, struct hba *h)
         char name[8];
         ksnprintf(name, sizeof name, "sd%c", 'a' + k);
         struct blkdev *b = blk_add(name, DEV(SD_MAJOR, k * SD_MINORS), s->sectors, 0, sd_rw, s);
+        if (b && s->max_sect > BLK_MAX_SECTORS)
+            b->max_sectors = s->max_sect;
         if (!b)
             continue;
         s->blk = b;
@@ -481,12 +571,14 @@ static int hba_release(void *arg)
             s->busy = 1;
             int irq = s->irq;
             s->irq = 0;                 /* (polled: no process may be here) */
+            ra_settle(s);
             command(s, s->flush_cmd, 0, 0, 0, 0);
             s->irq = irq;
             s->busy = 0;
         }
         port_stop(s);
         s->gone = 1;
+        s->ra = RA_NONE;                /* (a read ahead in flight: stopped with the port) */
     }
     wr(h->regs, GHC, rd(h->regs, GHC) & ~GHC_IE);
     pci_irq_off(&h->pci, h->vec);
@@ -541,6 +633,8 @@ static void hba_suspend(void *arg)
         while (s->busy)
             sleep_nointr(&s->busy);
         s->busy = 1;
+        ra_settle(s);
+        s->ra = RA_NONE;
         if (s->flush_cmd && command(s, s->flush_cmd, 0, 0, 0, 0) < 0)
             kprintf("rainyday: ahci: a cache flush before the suspend failed\n");
         port_stop(s);

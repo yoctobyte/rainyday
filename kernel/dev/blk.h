@@ -6,7 +6,8 @@
 #include <stdint.h>
 #include "config.h"
 
-#define BLK_MAX_SECTORS 128             /* 64 KiB per request */
+#define BLK_MAX_SECTORS 128             /* 64 KiB per request: what every disk takes (some more: max_sectors) */
+#define BLK_RAW_MAX     (1u << 20)      /* a block device read or written as a file: the most per call */
 #define VD_MAJOR        254             /* vda, vdb, ...: 16 minors each */
 #define VD_MINORS       16
 #define LOOP_MAJOR      7               /* loop0 .. loop7 (dev/loop.c) */
@@ -32,7 +33,14 @@ struct blkdev {
     uint64_t last_read;                 /* the cache's: the block read last (for read ahead) */
     int gone;                           /* its disk was removed: its I/O fails (EIO), its slot never reused */
     void *pm;                           /* its driver's suspend argument (pci_set_pm's): hibernation keeps it going */
+    uint32_t max_sectors;               /* the disk's most in one transfer (0: BLK_MAX_SECTORS) */
 };
+
+/* the most sectors one blk_io of d may move (its disk's) */
+static inline uint32_t blk_max(const struct blkdev *d)
+{
+    return d->disk && d->disk->max_sectors > BLK_MAX_SECTORS ? d->disk->max_sectors : BLK_MAX_SECTORS;
+}
 
 struct blkdev *blk_add(const char *name, uint32_t rdev, uint64_t sectors, int readonly,
                        int (*rw)(struct blkdev *, uint64_t, void *, uint32_t, int), void *priv);

@@ -680,7 +680,8 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
 #else
     /* (/dev/fuse and /dev/usb-host move one message a call, however big:
        in one piece) */
-    uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : f->kind == FILE_USBHOST ? RPUSB_HOST_MAX : RW_BOUNCE;
+    uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : f->kind == FILE_USBHOST ? RPUSB_HOST_MAX
+                  : f->kind == FILE_BLOCK ? BLK_RAW_MAX : RW_BOUNCE;     /* (a disk: its large requests) */
     uint64_t room = total < most ? total : most;
     char *k = kmalloc(room ? room : 1);
     if (!k)

@@ -95,7 +95,7 @@ int blk_io(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, int wri
         return -EIO;                    /* (its disk went: a filesystem still mounted on it reads nothing) */
     if (!d || !d->rw)
         return -ENXIO;
-    if (nsect == 0 || nsect > BLK_MAX_SECTORS || sector >= d->sectors || nsect > d->sectors - sector)
+    if (nsect == 0 || nsect > blk_max(d) || sector >= d->sectors || nsect > d->sectors - sector)
         return -EINVAL;
     if (write && d->readonly)
         return -EROFS;

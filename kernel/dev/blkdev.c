@@ -31,14 +31,31 @@ long blkdev_rw(struct blkdev *d, uint64_t off, void *buf, uint64_t n, int write)
     if (n == 0)
         return 0;
     bsync_dev(d);                       /* the filesystem's writes first */
-    uint8_t *bounce = kmalloc(BLK_MAX_SECTORS * SECTOR);
+    uint32_t most = blk_max(d);         /* (AHCI: 512 KiB a request; most others 64) */
+    if (!write && off % SECTOR == 0 && n % SECTOR == 0) {
+        /* a read of whole sectors: straight into buf (a kernel buffer:
+           the driver copies its DMA buffer there), no bounce of our own */
+        uint64_t done = 0;
+        while (done < n) {
+            uint64_t left = (n - done) / SECTOR;
+            uint32_t nsect = left < most ? (uint32_t)left : most;
+            if (blk_io(d, (off + done) / SECTOR, (uint8_t *)buf + done, nsect, 0) < 0)
+                return done ? (long)done : -EIO;
+            done += (uint64_t)nsect * SECTOR;
+        }
+        return (long)done;
+    }
+    if ((uint64_t)most * SECTOR > n + 2 * SECTOR)
+        most = (uint32_t)((n + 2 * SECTOR - 1) / SECTOR);  /* (no bigger than this call: its bounce
+                                                               is allocated per call) */
+    uint8_t *bounce = kmalloc((uint64_t)most * SECTOR);
     if (!bounce)
         return -ENOMEM;
     uint64_t done = 0;
     long err = 0;
     while (done < n) {
         uint64_t pos = off + done, sector = pos / SECTOR, in = pos % SECTOR;
-        uint64_t chunk = BLK_MAX_SECTORS * SECTOR - in;
+        uint64_t chunk = (uint64_t)most * SECTOR - in;
         if (chunk > n - done)
             chunk = n - done;
         uint32_t nsect = (uint32_t)((in + chunk + SECTOR - 1) / SECTOR);
