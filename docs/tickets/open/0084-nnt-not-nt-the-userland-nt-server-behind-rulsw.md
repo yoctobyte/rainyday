@@ -3,8 +3,8 @@ id: 0084
 type: research
 area: proc
 prio: 10
-parent: 0083
-blocked-by:
+parent:
+blocked-by: 0083
 owner:
 created: 2026-12-06
 summary: Parked (owner, not scheduled): NNT, "Not NT": the userland NT server (NT 3.51 style) that RULSW forwards to.
