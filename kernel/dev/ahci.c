@@ -118,7 +118,8 @@ struct sd {
        for us. One command at a time all the same: whoever comes next
        settles it first (ra_settle); a write, or any other read, drops it. */
     uint8_t *buf2;                      /* 0: no read ahead */
-    int ra;                             /* RA_NONE, RA_FLIGHT, RA_READY */
+    int ra;                             /* RA_NONE, RA_FLIGHT, RA_READY, RA_WRITE */
+    int werr;                           /* a write left in flight failed: the next flush says so (EIO) */
     uint64_t ra_sector;
     uint32_t ra_nsect;
     uint8_t *ra_buf;
@@ -128,6 +129,12 @@ struct sd {
 #define RA_NONE   0
 #define RA_FLIGHT 1
 #define RA_READY  2
+/* a large write (a run of the block cache's) is left in flight too: its
+   data is in buf or buf2 already, and the caller goes on (finding and
+   copying the next run) while the disk writes. Only on a disk with a
+   flush command: a failure is kept (werr) and the next flush, which
+   fsync, sync and umount make, returns it. */
+#define RA_WRITE  3
 
 static struct sd sds[NSD];
 static int nsd;
@@ -256,9 +263,19 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     return command_into(s, cmd, lba, count, bytes, write, s->buf);
 }
 
-/* a read ahead in flight: waited for (its data kept if it came whole) */
+/* a read ahead in flight: waited for (its data kept if it came whole);
+   a write left in flight: waited for (a failure kept for the next flush) */
 static void ra_settle(struct sd *s)
 {
+    if (s->ra == RA_WRITE) {
+        if (cmd_wait(s, ATA_WRITE_DMA_EXT, s->ra_sector, s->ra_nsect * 512, 1) < 0) {
+            kprintf("rainyday: ahci: a write at sector %llu failed (the next flush returns EIO)\n",
+                    (unsigned long long)s->ra_sector);
+            s->werr = -EIO;
+        }
+        s->ra = RA_NONE;
+        return;
+    }
     if (s->ra != RA_FLIGHT)
         return;
     s->ra = cmd_wait(s, ATA_READ_DMA_EXT, s->ra_sector, s->ra_nsect * 512, 0) == 0 ? RA_READY : RA_NONE;
@@ -336,6 +353,24 @@ static int sd_rw(struct blkdev *d, uint64_t sector, void *buf, uint32_t nsect, i
     if (s->gone)
         return -EIO;                    /* (its disk went while it waited) */
     s->busy = 1;
+    if (write && nsect > BLK_MAX_SECTORS && s->buf2 && s->flush_cmd) {
+        /* copied into the buffer the command in flight (if any) is not
+           using, while it runs; then issued, and left in flight */
+        uint8_t *into = s->ra != RA_NONE && s->ra_buf == s->buf ? s->buf2 : s->buf;
+        memcpy(into, buf, nsect * 512);
+        ra_settle(s);
+        s->ra = RA_NONE;
+        int r = cmd_issue(s, ATA_WRITE_DMA_EXT, sector, nsect, nsect * 512, 1, into);
+        if (r == 0) {
+            s->ra = RA_WRITE;
+            s->ra_sector = sector;
+            s->ra_nsect = nsect;
+            s->ra_buf = into;
+        }
+        s->busy = 0;
+        wakeup(&s->busy);
+        return r;
+    }
     ra_settle(s);
     uint8_t *data = s->buf;
     int r = 0;
@@ -381,6 +416,10 @@ static int sd_flush(struct blkdev *d)
     ra_settle(s);
     s->ra = RA_NONE;
     int r = command(s, s->flush_cmd, 0, 0, 0, 0);
+    if (s->werr) {
+        r = s->werr;                    /* (a write left in flight failed: said once) */
+        s->werr = 0;
+    }
     s->busy = 0;
     wakeup(&s->busy);
     return r;
