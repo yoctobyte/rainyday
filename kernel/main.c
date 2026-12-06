@@ -33,6 +33,8 @@
 #include "asm/clock.h"
 #include "asm/cpu.h"
 
+int ahci_stats;                         /* ahci.stats=1: each disk's command times logged (dev/ahci.c) */
+
 extern uint64_t boot_epoch;            /* syscall.c */
 extern const char *trace_name;         /* syscall.c: trace=NAME (or all) its failed calls on the console, trace=+NAME every call */
 
@@ -162,6 +164,8 @@ static void parse_cmdline(char *s)
             uaccess_strict = 1;
         } else if (strcmp(w, "selftest.probe=1") == 0) {
             selftest_probe = 1;
+        } else if (strcmp(w, "ahci.stats=1") == 0) {
+            ahci_stats = 1;
         } else if (strcmp(w, "vma.check=1") == 0) {
             vma_check = 1;
         } else if (memcmp(w, "panic=", 6) == 0) {

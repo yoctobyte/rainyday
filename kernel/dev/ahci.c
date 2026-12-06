@@ -100,6 +100,9 @@ struct sd {
     uint64_t sectors;
     uint8_t flush_cmd;                  /* 0: no write cache */
     int gone;                           /* let go (an eject): its commands fail, its slot free again */
+    uint64_t irq_ns;                    /* ahci.stats: when its last interrupt came */
+    uint16_t sata_cap, sata_sup, sata_en;   /* IDENTIFY words 76, 78, 79: its link power management */
+    uint64_t st_n, st_bytes, st_irq, st_wake, st_irq_max, st_wake_max, st_slept;
     struct blkdev *blk;
     /* what the controller reads and writes (in the kernel image: contiguous) */
     struct cmd_header list[32] __attribute__((aligned(1024)));
@@ -154,6 +157,8 @@ static void ahci_irq(void)
             continue;
         uint32_t pis = rd(sds[i].port, P_IS);
         if (pis) {
+            if (ahci_stats)
+                sds[i].irq_ns = clock_ns();
             wr(sds[i].port, P_IS, pis & ~IS_ERRORS);   /* (errors stay for the waiter) */
             wakeup(&sds[i].done_chan);
         }
@@ -209,6 +214,9 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
     if (wait_reg(s->port, P_TFD, TFD_BSY | TFD_DRQ, 0, 1000) < 0)
         return -EIO;
     wr(s->port, P_IS, 0xFFFFFFFFu);
+    uint64_t t0 = ahci_stats ? clock_ns() : 0;
+    int slept = 0;
+    s->irq_ns = 0;
     wr(s->port, P_CI, 1);
     /* (a flush may take long: the cache written out, ATA allows 30 s) */
     uint64_t limit = cmd == ATA_FLUSH || cmd == ATA_FLUSH_EXT ? 30000000000ULL : 5000000000ULL;
@@ -226,8 +234,10 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
             port_recover(s);            /* (stops the slot, starts the engine again) */
             return -EIO;
         }
-        if (current && current->state == P_RUNNING && s->irq)
-            sleep_nointr_until(&s->done_chan, ticks + 2);   /* the interrupt wakes us; the time limit
+        if (current && current->state == P_RUNNING && s->irq) {
+            slept = 1;
+            sleep_nointr_until(&s->done_chan, ticks + 2);
+        }   /* the interrupt wakes us; the time limit
                                                                holds if none comes (a disk's silence: 0032) */
         else
             cpu_relax();
@@ -237,6 +247,25 @@ static int command(struct sd *s, uint8_t cmd, uint64_t lba, uint32_t count, uint
         kprintf("rainyday: ahci: command %#x at %llu failed (is %#x tfd %#x)\n", cmd, lba, is, tfd);
         port_recover(s);                /* (its errors acknowledged: no interrupt storm on INTx) */
         return -EIO;
+    }
+    if (ahci_stats && bytes > 512) {    /* (issue -> interrupt: the disk and link; -> noticed: our wakeup) */
+        uint64_t t1 = clock_ns(), ti = s->irq_ns && s->irq_ns >= t0 ? s->irq_ns : t1;
+        s->st_n++;
+        s->st_bytes += bytes;
+        s->st_irq += ti - t0;
+        s->st_wake += t1 - ti;
+        s->st_slept += slept;
+        if (ti - t0 > s->st_irq_max)
+            s->st_irq_max = ti - t0;
+        if (t1 - ti > s->st_wake_max)
+            s->st_wake_max = t1 - ti;
+        if (s->st_n == 4096) {
+            kprintf("rainyday: ahci: %llu commands, %llu KiB: issue->irq avg %llu us max %llu, "
+                    "irq->noticed avg %llu us max %llu, slept %llu\n", s->st_n, s->st_bytes >> 10,
+                    s->st_irq / s->st_n / 1000, s->st_irq_max / 1000, s->st_wake / s->st_n / 1000,
+                    s->st_wake_max / 1000, s->st_slept);
+            s->st_n = s->st_bytes = s->st_irq = s->st_wake = s->st_irq_max = s->st_wake_max = s->st_slept = 0;
+        }
     }
     if (bytes && !write && h->prdbc != bytes) {
         kprintf("rainyday: ahci: command %#x at %llu: %u of %u bytes\n", cmd, lba, h->prdbc, bytes);
@@ -314,6 +343,9 @@ static int identify(struct sd *s)
         return -1;
     s->sectors = (uint64_t)w[100] | (uint64_t)w[101] << 16 | (uint64_t)w[102] << 32 |
                  (uint64_t)w[103] << 48;
+    s->sata_cap = w[76];
+    s->sata_sup = w[78];
+    s->sata_en = w[79];
     if (w[82] & (1u << 5))              /* a write cache */
         s->flush_cmd = (w[83] & (1u << 13)) ? ATA_FLUSH_EXT : ATA_FLUSH;
     if (s->sectors > 1ULL << 48)        /* (the FIS carries 48 bits: more would wrap onto the start) */
@@ -395,6 +427,15 @@ static int controller(const struct pci_dev *d, struct hba *h)
             b->flush = sd_flush;
         kprintf("rainyday: ahci %s at %d:%d.%d port %d, %llu MiB%s\n", name, d->bus, d->dev, d->fn, i,
                 s->sectors / 2048, s->flush_cmd ? ", a write cache" : "");
+        /* its link's power management, as the firmware left it: the
+           controller's (CAP SALP 26, PxCMD ALPE 26 / ASP 27, PxSCTL IPM
+           11:8 the states not allowed, PxSSTS IPM 11:8 now) and the
+           disk's (HIPM word 76 bit 9; DIPM 78/79 bit 3, DevSleep bit 8) */
+        kprintf("rainyday: ahci %s: link pm: cap salp %u, cmd alpe %u asp %u, sctl ipm %#x, "
+                "ssts ipm %#x; disk hipm %u, dipm %u/%u, devsleep %u/%u\n", name,
+                (rd(hba, CAP) >> 26) & 1, (rd(p, P_CMD) >> 26) & 1, (rd(p, P_CMD) >> 27) & 1,
+                (rd(p, P_SCTL) >> 8) & 15, (rd(p, P_SSTS) >> 8) & 15, (s->sata_cap >> 9) & 1,
+                (s->sata_sup >> 3) & 1, (s->sata_en >> 3) & 1, (s->sata_sup >> 8) & 1, (s->sata_en >> 8) & 1);
         h->disk[h->ndisk++] = k;
         if (k == nsd)
             nsd++;

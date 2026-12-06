@@ -32,6 +32,23 @@ static struct buf lru;                  /* the list head: lru.next is the most r
 static uint8_t *pool;
 static uint8_t *staging;                /* one request's worth of several blocks */
 static int staging_busy;                /* (a request using it sleeps: others go one block at a time) */
+static int ndirty;                      /* buffers dirty: a sync with none walks nothing (a raw device's
+                                           read syncs first, every 64 KiB: the walk of a cache of 256k
+                                           buffers cost 0.9 ms of each 1 ms; 0081) */
+
+static void set_dirty(struct buf *b)
+{
+    if (!b->dirty)
+        ndirty++;
+    b->dirty = 1;
+}
+
+static void clear_dirty(struct buf *b)
+{
+    if (b->dirty)
+        ndirty--;
+    b->dirty = 0;
+}
 
 static uint32_t spb(struct blkdev *d)   /* sectors per block */
 {
@@ -116,7 +133,8 @@ static void forget(struct buf *b)
 {
     if (b->valid)
         unhash(b);
-    b->valid = b->dirty = 0;
+    clear_dirty(b);
+    b->valid = 0;
     b->dev = 0;
 }
 
@@ -158,7 +176,7 @@ static int bwrite(struct buf *b)
     if (k <= 1 || staging_busy) {
         int r = blk_io(d, b->blockno * n, b->data, n, 1);
         if (r == 0)
-            b->dirty = 0;
+            clear_dirty(b);
         return r;
     }
     staging_busy = 1;
@@ -171,7 +189,7 @@ static int bwrite(struct buf *b)
     for (int i = 0; i < k; i++) {
         run[i]->refs--;
         if (r == 0)
-            run[i]->dirty = 0;
+            clear_dirty(run[i]);
     }
     return r;
 }
@@ -299,13 +317,13 @@ struct buf *bget_zero(struct blkdev *d, uint64_t blockno)
         return 0;
     memset(b->data, 0, d->bsize);
     b->valid = 1;
-    b->dirty = 1;
+    set_dirty(b);
     return b;
 }
 
 void bdirty(struct buf *b)
 {
-    b->dirty = 1;
+    set_dirty(b);
 }
 
 void brelse(struct buf *b)
@@ -337,9 +355,9 @@ void bcache_forget(struct blkdev *d, uint64_t sector, uint64_t n)
 static int sync_some(struct blkdev *disk)
 {
     int err = 0;
-    if (!pool)
+    if (!pool || !ndirty)
         return 0;
-    for (int i = 0; i < nbuf; i++) {
+    for (int i = 0; i < nbuf && ndirty; i++) {
         struct buf *b = &bufs[i];
         if (b->valid && b->dirty && (!disk || b->dev->disk == disk)) {
             b->refs++;

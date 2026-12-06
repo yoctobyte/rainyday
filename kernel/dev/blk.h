@@ -50,6 +50,7 @@ static inline int virtio_blk_init(void) { return 0; }
 #endif
 #ifdef CONFIG_AHCI
 int ahci_init(void);                            /* the SATA disks found: sda, sdb, ... */
+extern int ahci_stats;                          /* (main.c: ahci.stats=1) */
 #else
 static inline int ahci_init(void) { return 0; }
 #endif
