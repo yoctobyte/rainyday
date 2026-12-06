@@ -164,8 +164,75 @@ int cpu_protect_param(const char *w)
 
 int cpu_crc32c;                         /* the crc32 instruction (SSE4.2; asm/cpu.h) */
 
+/* The clock an Intel CPU runs at is the OS's to ask for: IA32_PERF_CTL
+   (0x199) takes a ratio of the bus clock. Nobody asking, it stays where
+   the firmware left it (the NUC: some 20% below Alpine, which asks for
+   the most). Each CPU asks for its highest: the 1-core turbo ratio
+   (MSR_TURBO_RATIO_LIMIT, 0x1AD) when turbo is there and not switched
+   off (IA32_MISC_ENABLE bit 38), else the highest without (PLATFORM_INFO,
+   0xCE). The CPU lowers it itself when hot or more cores are busy; idle
+   CPUs halt. Only on Intel family 6 with Enhanced SpeedStep (CPUID 1 ECX
+   bit 7), not under a hypervisor (whose MSRs may fault). Leaf 6 EAX bit
+   7 (HWP, Skylake on) would be the better interface: not used yet. */
+#define MSR_PLATFORM_INFO   0xCE
+#define MSR_APERF           0xE8
+#define MSR_MPERF           0xE7
+#define MSR_PERF_STATUS     0x198
+#define MSR_PERF_CTL        0x199
+#define MSR_MISC_ENABLE     0x1A0
+#define MSR_TURBO_RATIO     0x1AD
+static uint32_t perf_ratio;             /* what each CPU asks for (0: not ours to ask) */
+
+static uint64_t perf_effective_mhz(void)        /* APERF/MPERF over a short busy spell */
+{
+    uint64_t base = (rdmsr(MSR_PLATFORM_INFO) >> 8) & 0xFF;
+    uint64_t a0 = rdmsr(MSR_APERF), m0 = rdmsr(MSR_MPERF);
+    for (volatile uint32_t i = 0; i < 20000000u; i++)
+        ;
+    uint64_t a = rdmsr(MSR_APERF) - a0, m = rdmsr(MSR_MPERF) - m0;
+    return m ? base * 100 * a / m : 0;
+}
+
+static void cpu_perf(void)
+{
+    static int checked;
+    uint32_t r[4];
+    if (!checked) {
+        checked = 1;
+        cpuid(0, 0, r);
+        int intel = r[1] == 0x756E6547 && r[3] == 0x49656E69 && r[2] == 0x6C65746E;  /* GenuineIntel */
+        uint32_t maxleaf = r[0];
+        cpuid(1, 0, r);
+        uint32_t family = (r[0] >> 8) & 0xF;
+        if (!intel || family != 6 || !(r[2] & (1u << 7)) || (r[2] & (1u << 31)) || maxleaf < 6)
+            return;
+        uint64_t misc = rdmsr(MSR_MISC_ENABLE);
+        if (!(misc & (1ull << 16)))
+            return;                     /* (SpeedStep off by the firmware: its choice) */
+        uint32_t base = (uint32_t)(rdmsr(MSR_PLATFORM_INFO) >> 8) & 0xFF;
+        cpuid(6, 0, r);
+        int turbo = (r[0] & 2) && !(misc & (1ull << 38));
+        uint32_t top = turbo ? (uint32_t)(rdmsr(MSR_TURBO_RATIO) & 0xFF) : base;
+        if (top < base)
+            top = base;
+        if (!base)
+            return;
+        uint64_t before = perf_effective_mhz();
+        uint32_t was = (uint32_t)(rdmsr(MSR_PERF_STATUS) >> 8) & 0xFF;
+        perf_ratio = top;
+        wrmsr(MSR_PERF_CTL, (uint64_t)top << 8);
+        kprintf("rainyday: cpu clock: asked for %u MHz (%s; base %u MHz); it ran at ratio %u, ~%llu MHz, now ~%llu MHz\n",
+                top * 100, turbo ? "turbo" : "no turbo", base * 100, was,
+                (unsigned long long)before, (unsigned long long)perf_effective_mhz());
+        return;
+    }
+    if (perf_ratio)
+        wrmsr(MSR_PERF_CTL, (uint64_t)perf_ratio << 8);
+}
+
 void cpu_protect(void)
 {
+    cpu_perf();                         /* (each CPU, and again after S3) */
     uint32_t r[4];
     cpuid(1, 0, r);
     cpu_crc32c = (r[2] >> 20) & 1;
@@ -279,6 +346,7 @@ void cpu_resume(void)
     struct table_ptr ptr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr));
     init_syscall(0);
+    cpu_perf();                         /* (the reset forgot the clock asked for) */
 }
 
 /* another CPU, number cpu: the same tables, its own TSS and syscall entry */

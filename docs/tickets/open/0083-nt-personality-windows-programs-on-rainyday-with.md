@@ -133,3 +133,4 @@ byte-for-byte free of it (make check-units).
 - 2026-12-06: named RULSW by the owner (via poke-bc); the kernel side stays "the NT personality" (abi=nt).
 - 2026-12-06: RULSW is the working name, the final one open; the candidates noted (owner, via poke-bc).
 - 2026-12-06: open design questions added, with the owner's answers (patching ReactOS/Wine is fine; Wine yardstick to test; size estimate pre-AI).
+- 2026-12-06: Owner: build ReactOS's userland and Wine's DLLs with gcc or whatever compiler they prefer; compiling them with pxx is a later note for pxx, not a prerequisite. Not started (tokens short).
