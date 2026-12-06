@@ -27,9 +27,11 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.e
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls)
 ros=${ROS_SYSTEM32:-}
 iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
+sxs=${ROS_SYSTEM32:+$ROS_SYSTEM32/../winsxs/manifests}
 if [[ -z $ros && -n $iso && -f $iso ]] && command -v 7z >/dev/null; then
-  ros=$work/ros
+  ros=$work/ros sxs=$work/sxs
   7z e -y -o"$ros" "$iso" "${ros_files[@]/#/reactos/system32/}" >/dev/null || ros=
+  7z e -y -o"$sxs" "$iso" 'reactos/winsxs/manifests/*' >/dev/null || sxs=
 fi
 m2=()
 if [[ -n $ros ]]; then
@@ -38,6 +40,9 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$ros/$f")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe")
+  if [[ -n $sxs && -d $sxs ]]; then     # (the implicit activation context: systemcompatible.manifest and its assemblies)
+    for f in "$sxs"/*.manifest; do m2+=("usr/lib/nnt/c/ReactOS/winsxs/manifests/${f##*/}=$f"); done
+  fi
 else
   echo "rulswtest: M2 skipped: no ReactOS system32 (ROS_SYSTEM32 or ROS_ISO)"
 fi
@@ -92,7 +97,9 @@ need '^rulsw: relocated: ntraw: image base ok$'
 if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: nthello: hello from kernel32$'
   need '^rulsw: nthello status 3$'
+  grep -a '^rulsw: log: ros: .*Failed' "$c" && { echo "rulswtest: ReactOS reports a failure"; ok=0; }
 fi
+grep -a '^rulsw: log: nnt: not implemented' "$c" | grep -v 'NtYieldExecution (288)$' && { echo "rulswtest: calls not implemented"; ok=0; }
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 [[ $ok == 1 ]] && echo "rulswtest: PASS" || { echo "rulswtest: FAILED"; exit 1; }

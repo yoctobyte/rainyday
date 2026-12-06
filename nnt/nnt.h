@@ -77,7 +77,7 @@ uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -100,11 +100,13 @@ handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_m
         nt_query_virtual_memory, nt_flush_instruction_cache;
 handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
         nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
-        nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section;
+        nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,
+        nt_query_directory_file;
 handler nt_open_key, nt_query_value_key, nt_open_key_none;
 handler nt_raise_exception, nt_raise_hard_error, nt_open_directory_object, nt_create_directory_object;
 handler nt_create_event, nt_set_event, nt_reset_event, nt_clear_event, nt_wait_for_single_object,
-        nt_wait_for_multiple_objects, nt_delay_execution;
+        nt_wait_for_multiple_objects, nt_delay_execution, nt_create_keyed_event, nt_wait_for_keyed_event,
+        nt_release_keyed_event, nt_query_debug_filter_state;
 uint64_t event_new(int pid, int set, int manual);  /* a handle; 0: no room */
 int waits_expire(void);                         /* answers expired waits; ms to the next deadline, -1 none */
 int waits_gone(uint64_t tag);

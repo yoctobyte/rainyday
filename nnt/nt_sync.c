@@ -3,7 +3,12 @@
    thread stays parked in the kernel (RULSW) until an event it waits for
    is set (by another thread's NtSetEvent) or its timeout passes (NNT's
    loop polls /dev/rulsw no longer than the nearest deadline). Events
-   are per process for now (named ones shared between processes: later). */
+   are per process for now (named ones shared between processes: later).
+
+   Keyed events (RTL's condition variables, SRW locks, critical sections
+   short of memory): a wait on a key and a release of it meet; whichever
+   comes first waits for the other (within the process: keys are its
+   addresses). */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +82,8 @@ void nt_clear_event(struct call *c) { c->q.arg[1] = 0; set_state(c, 0); }
 struct waiter {
     struct waiter *next;
     struct call *c;
+    int keyed;                          /* 0 objects (none: a delay), 1 a keyed wait, 2 a keyed release */
+    uint64_t key;
     int n, all;
     uint64_t h[MAXIMUM_WAIT_OBJECTS];
     uint64_t deadline;                  /* CLOCK_MONOTONIC ns; 0: none */
@@ -87,6 +94,8 @@ static struct waiter *waiters;
 static int try_wait(struct waiter *w)
 {
     struct handle *hs[MAXIMUM_WAIT_OBJECTS];
+    if (w->keyed || !w->n)              /* (met by their partner, or their deadline, only) */
+        return 0;
     for (int i = 0; i < w->n; i++) {
         hs[i] = handle_get(w->c->q.pid, w->h[i], H_EVENT);
         if (!hs[i]) {
@@ -221,6 +230,78 @@ void nt_delay_execution(struct call *c)
     waiters = w;
 }
 
+/* ---- keyed events: H_KEYED ---- */
+
+/* NtCreateKeyedEvent(handle*, access, oa, flags), NtOpenKeyedEvent(handle*, access, oa) */
+void nt_create_keyed_event(struct call *c)
+{
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_KEYED, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+static uint64_t deadline_of(struct call *c, uint64_t timeout_p, int *now)
+{
+    int64_t t;
+    *now = 0;
+    if (!timeout_p || peek(c->q.pid, timeout_p, &t, 8))
+        return 0;
+    uint64_t rel;
+    if (t <= 0)
+        rel = (uint64_t)-t * 100;
+    else {
+        uint64_t real = now_ns(CLOCK_REALTIME) / 100 + 116444736000000000ull;
+        rel = (uint64_t)t > real ? ((uint64_t)t - real) * 100 : 0;
+    }
+    if (!rel)
+        *now = 1;
+    return now_ns(CLOCK_MONOTONIC) + rel;
+}
+
+/* NtWaitForKeyedEvent / NtReleaseKeyedEvent(handle, key, alertable, timeout*) */
+static void keyed(struct call *c, int kind)
+{
+    if (arg(c, 0) && !handle_get(c->q.pid, arg(c, 0), H_KEYED)) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint64_t key = arg(c, 1);
+    for (struct waiter **p = &waiters; *p; p = &(*p)->next) {
+        struct waiter *w = *p;
+        if (w->keyed == 3 - kind && w->key == key && w->c->q.pid == c->q.pid) {
+            *p = w->next;
+            done(w->c, STATUS_SUCCESS);
+            free(w);
+            done(c, STATUS_SUCCESS);
+            return;
+        }
+    }
+    int at_once;
+    uint64_t deadline = deadline_of(c, arg(c, 3), &at_once);
+    if (at_once) {
+        done(c, STATUS_TIMEOUT);
+        return;
+    }
+    struct waiter *w = calloc(1, sizeof *w);
+    if (!w) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    w->c = c;
+    w->keyed = kind;
+    w->key = key;
+    w->deadline = deadline;
+    w->next = waiters;
+    waiters = w;
+}
+
+void nt_wait_for_keyed_event(struct call *c) { keyed(c, 1); }
+void nt_release_keyed_event(struct call *c) { keyed(c, 2); }
+
 /* the poll timeout (ms) to the nearest deadline; -1: none. Expired waits answered. */
 int waits_expire(void)
 {
@@ -229,7 +310,7 @@ int waits_expire(void)
         struct waiter *w = *p;
         if (w->deadline && w->deadline <= now) {
             *p = w->next;
-            done(w->c, w->n ? STATUS_TIMEOUT : STATUS_SUCCESS);
+            done(w->c, w->n || w->keyed ? STATUS_TIMEOUT : STATUS_SUCCESS);
             free(w);
             continue;
         }

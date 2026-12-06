@@ -193,6 +193,17 @@ void nt_create_directory_object(struct call *c)
     done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
+/* NtQueryDebugFilterState(component, level): TRUE prints. As NT's
+   defaults: errors (level 0, or mask bit 0) only; NNT_DEBUG=all: all */
+void nt_query_debug_filter_state(struct call *c)
+{
+    static int all = -1;
+    if (all < 0)
+        all = getenv("NNT_DEBUG") && !strcmp(getenv("NNT_DEBUG"), "all");
+    uint32_t level = (uint32_t)arg(c, 1), mask = level < 32 ? 1u << level : level;
+    done(c, all || (mask & 1) ? 1 : 0);
+}
+
 void nt_test_alert(struct call *c)
 {
     done(c, STATUS_SUCCESS);

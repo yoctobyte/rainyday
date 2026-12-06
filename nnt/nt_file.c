@@ -746,3 +746,173 @@ void nt_query_section(struct call *c)
     }
     done(c, STATUS_INVALID_INFO_CLASS);
 }
+
+/* ---- NtQueryDirectoryFile(handle, event, apc, apcctx, iosb, info, length, class, single, name*, restart) ----
+   NNT lists the directory itself (it sees the same tree); the handle
+   keeps the pattern (given on the first call) and how far it got
+   (x[2]: matching entries returned). Synchronous: the event and APC unused. */
+
+#define STATUS_NO_MORE_FILES 0x80000006u
+
+/* NT's wildcards, without regard to case: * ? and the DOS ones < > " */
+static int nt_match(const char *p, const char *s)
+{
+    for (;; p++, s++) {
+        char pc = *p == '<' ? '*' : *p == '>' ? '?' : *p == '"' ? '.' : *p;
+        if (pc == '*') {
+            while (p[1] == '*')
+                p++;
+            if (!p[1])
+                return 1;
+            for (; *s; s++)
+                if (nt_match(p + 1, s))
+                    return 1;
+            return nt_match(p + 1, s);
+        }
+        if (!pc)
+            return !*s;
+        if (!*s)
+            return (*p == '>' || *p == '"') && nt_match(p + 1, s);
+        if (pc != '?' && (pc | 0x20) != (*s | 0x20) && pc != *s)
+            return 0;
+    }
+}
+
+static size_t to_utf16(const char *s, uint16_t *o, size_t max)
+{
+    size_t n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && n + 2 < max) {
+        uint32_t ch = *p++;
+        if (ch >= 0xC0) {
+            int more = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1;
+            ch &= 0x3F >> more;
+            while (more-- && (*p & 0xC0) == 0x80)
+                ch = ch << 6 | (*p++ & 0x3F);
+        }
+        if (ch >= 0x10000) {
+            ch -= 0x10000;
+            o[n++] = (uint16_t)(0xD800 | ch >> 10);
+            o[n++] = (uint16_t)(0xDC00 | (ch & 0x3FF));
+        } else {
+            o[n++] = (uint16_t)ch;
+        }
+    }
+    return n;
+}
+
+void nt_query_directory_file(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (!h || !h->path) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (!h->x[0]) {
+        done(c, STATUS_INVALID_PARAMETER);      /* (not a directory) */
+        return;
+    }
+    uint64_t info = arg(c, 5), len = (uint32_t)arg(c, 6), cls = (uint32_t)arg(c, 7);
+    int single = (uint8_t)arg(c, 8) != 0, restart = (uint8_t)arg(c, 10) != 0;
+    uint32_t name_off;
+    switch (cls) {
+    case 1: name_off = 0x40; break;     /* FileDirectoryInformation */
+    case 2: name_off = 0x44; break;     /* FileFullDirectoryInformation */
+    case 3: name_off = 0x5E; break;     /* FileBothDirectoryInformation */
+    case 12: name_off = 0x0C; break;    /* FileNamesInformation */
+    case 37: name_off = 0x68; break;    /* FileIdBothDirectoryInformation */
+    case 38: name_off = 0x50; break;    /* FileIdFullDirectoryInformation */
+    default:
+        fprintf(stderr, "nnt: NtQueryDirectoryFile: class %#llx not implemented\n", (unsigned long long)cls);
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+    int first = !h->x[3];
+    if (first || restart) {
+        h->x[2] = 0;
+        h->x[3] = 1;
+    }
+    if (arg(c, 9) && (first || restart)) {
+        char pat[512];
+        if (read_ustr(c, arg(c, 9), pat, sizeof pat)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        free(h->name);                  /* (the pattern lives in name; a directory's own name is not needed after its open) */
+        h->name = strdup(pat);
+    } else if (first) {
+        free(h->name);
+        h->name = strdup("*");
+    }
+    DIR *d = opendir(h->path);
+    if (!d) {
+        done(c, iosb(c, arg(c, 4), STATUS_NO_SUCH_FILE, 0));
+        return;
+    }
+    uint8_t *buf = calloc(1, len ? len : 1);
+    if (!buf) {
+        closedir(d);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    uint64_t seen = 0, at = 0, last = (uint64_t)-1;
+    int count = 0, too_small = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!nt_match(h->name ? h->name : "*", e->d_name))
+            continue;
+        if (seen++ < h->x[2])
+            continue;
+        uint16_t w[NAME_MAX + 1];
+        size_t wn = to_utf16(e->d_name, w, NAME_MAX + 1);
+        uint64_t need = name_off + 2 * wn;
+        if (at + need > len) {
+            if (!count)
+                too_small = 1;
+            break;
+        }
+        uint8_t *r = buf + at;
+        char full[PATH_MAX];
+        struct stat st;
+        snprintf(full, sizeof full, "%s/%s", h->path, e->d_name);
+        if (stat(full, &st) < 0)
+            memset(&st, 0, sizeof st);
+        *(uint32_t *)(r + 4) = (uint32_t)seen;                  /* FileIndex */
+        if (cls == 12) {
+            *(uint32_t *)(r + 8) = (uint32_t)(2 * wn);
+        } else {
+            uint8_t bi[0x28];
+            basic_info(&st, bi);
+            memcpy(r + 8, bi, 32);                              /* the four times */
+            *(uint64_t *)(r + 0x28) = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_size;          /* EndOfFile */
+            *(uint64_t *)(r + 0x30) = S_ISDIR(st.st_mode) ? 0 : (uint64_t)st.st_blocks * 512;  /* AllocationSize */
+            *(uint32_t *)(r + 0x38) = *(uint32_t *)(bi + 0x20); /* FileAttributes */
+            *(uint32_t *)(r + 0x3C) = (uint32_t)(2 * wn);       /* FileNameLength */
+            if (cls == 37 || cls == 38)
+                *(uint64_t *)(r + (cls == 37 ? 0x60 : 0x48)) = (uint64_t)st.st_ino;  /* FileId */
+        }
+        memcpy(r + name_off, w, 2 * wn);
+        if (last != (uint64_t)-1)
+            *(uint32_t *)(buf + last) = (uint32_t)(at - last);  /* NextEntryOffset */
+        last = at;
+        at = (at + need + 7) & ~7ull;
+        count++;
+        h->x[2]++;
+        if (single)
+            break;
+    }
+    closedir(d);
+    uint32_t st = STATUS_SUCCESS;
+    uint64_t used = last == (uint64_t)-1 ? 0 : (at > len ? len : at);
+    if (too_small)
+        st = STATUS_BUFFER_OVERFLOW;
+    else if (!count)
+        st = first || restart ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
+    if (used && poke(c->q.pid, info, buf, used)) {
+        free(buf);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    free(buf);
+    done(c, iosb(c, arg(c, 4), st, used));
+}

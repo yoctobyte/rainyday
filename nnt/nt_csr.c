@@ -207,7 +207,13 @@ void nt_request_wait_reply_port(struct call *c)
     uint32_t api = *(uint32_t *)(m + MSG_API), st;
     if (api == 0)                       /* CSRSRV's CsrpClientConnect */
         st = client_connect(c, m);
-    else {
+    else if (api == (BASESRV << 16 | 3)) {      /* BasepExitProcess: noted (the exit is the process's own) */
+        st = STATUS_SUCCESS;
+    } else if (api == (CONSRV << 16 | 593)) {   /* ConsolepGetLangId: ConsoleHandle, LangId (Data + 8): en-US */
+        uint16_t lang = 0x409;
+        uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = poke(c->q.pid, reply + MSG_DATA + 8, &lang, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+    } else {
         fprintf(stderr, "nnt: csr: server %u call %u not implemented\n", api >> 16, api & 0xFFFF);
         st = STATUS_NOT_IMPLEMENTED;
     }
