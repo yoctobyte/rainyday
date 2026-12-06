@@ -103,6 +103,10 @@ static int is_igb(uint16_t id)
 #define TARC0  0x3840
 #define TARC1  0x3940
 #define RFCTL  0x5008
+#define FEXTNVM6 0x0010                 /* bit 8: the PLL clock requested (the I218 hang workaround) */
+#define KMRNCTRLSTA 0x0034              /* the MAC-PHY interface's registers: offset 20:16, read 21, data 15:0 */
+#define KMRN_K1_CONFIG 0x7
+#define KMRN_K1_ENABLE 0x0002
 #define PBECCSTS 0x100C                 /* Lynx Point on: the packet buffer's ECC (bit 16) */
 #define QUEUE_ENABLE (1u << 25)
 #define MTA    0x5200                   /* the multicast table: 128 words */
@@ -115,6 +119,7 @@ static int is_igb(uint16_t id)
 #define CTRL_MEHE   (1u << 19)          /* (with the ECC: memory errors handled) */
 #define TCTL_MULR   (1u << 28)
 #define STATUS_LU   (1u << 1)
+#define STATUS_SPEED_1000 (1u << 7)
 #define STATUS_LAN_INIT_DONE (1u << 9)  /* PCH: the NVM loaded after a reset (cleared by software) */
 #define SWFLAG      (1u << 5)
 #define DRV_LOAD    (1u << 28)          /* CTRL_EXT: a driver has the card (for the firmware) */
@@ -173,7 +178,7 @@ struct card {
     uint8_t *rxbuf, *txbuf;             /* NRX and NTX buffers of BUFSZ */
     volatile uint8_t *regs;
     unsigned rx_next, tx_tail;
-    int e1000e, igb, pch, lpt;
+    int e1000e, igb, pch, lpt, i218_k1;
     uint64_t tx_stuck_since;            /* the ring full and the card's head still since (ns; 0: not) */
     uint32_t tx_stuck_head;
     unsigned tx_resets;
@@ -302,13 +307,17 @@ static void rx_frames(struct card *c)
     }
 }
 
+static void i218_k1_workaround(struct card *c);
+
 static void card_irq(struct card *c)
 {
     __atomic_add_fetch(&c->in_irq, 1, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&c->live, __ATOMIC_SEQ_CST)) {   /* (a card let go: its line may be shared) */
         uint32_t cause = rd(c, ICR);    /* (reading acknowledges) */
-        if (cause & INT_LSC)            /* the link, not whether it is up (that is ip link's) */
+        if (cause & INT_LSC) {          /* the link, not whether it is up (that is ip link's) */
             c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
+            i218_k1_workaround(c);
+        }
         rx_frames(c);
     }
     __atomic_sub_fetch(&c->in_irq, 1, __ATOMIC_SEQ_CST);
@@ -397,6 +406,63 @@ static void pch_hw_bits(struct card *c)
         wr(c, PBECCSTS, rd(c, PBECCSTS) | 1u << 16);
         wr(c, CTRL, rd(c, CTRL) | CTRL_MEHE);
     }
+}
+
+/* PCH: the PHY (and the MAC-PHY interface) ours, not the management
+   engine's, for a moment; 0: had */
+static int swflag_take(struct card *c)
+{
+    wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) | SWFLAG);
+    for (int i = 0; i < 1000 && !(rd(c, EXTCNF_CTRL) & SWFLAG); i++) {
+        delay_us(1000);
+        wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) | SWFLAG);
+    }
+    return rd(c, EXTCNF_CTRL) & SWFLAG ? 0 : -1;
+}
+
+static void swflag_give(struct card *c)
+{
+    wr(c, EXTCNF_CTRL, rd(c, EXTCNF_CTRL) & ~SWFLAG);
+}
+
+static uint16_t kmrn_read(struct card *c, int off)
+{
+    wr(c, KMRNCTRLSTA, ((uint32_t)off << 16 & 0x1F0000u) | 1u << 21);
+    rd(c, STATUS);
+    delay_us(2);
+    return (uint16_t)rd(c, KMRNCTRLSTA);
+}
+
+static void kmrn_write(struct card *c, int off, uint16_t v)
+{
+    wr(c, KMRNCTRLSTA, ((uint32_t)off << 16 & 0x1F0000u) | v);
+    rd(c, STATUS);
+    delay_us(2);
+}
+
+/* the I218 on Lynx and Wildcat Point-LP hangs its send side at a gigabit
+   unless the PLL clock is requested (Linux's e1000_k1_workaround_lpt_lp,
+   "Work-around I218 hang issue"): at each link change, at 1000 Mb/s K1
+   off, FEXTNVM6's PLL request on, K1 back; else the request off */
+static void i218_k1_workaround(struct card *c)
+{
+    if (!c->i218_k1)
+        return;
+    uint32_t st = rd(c, STATUS);
+    uint32_t f6 = rd(c, FEXTNVM6);
+    if ((st & STATUS_LU) && (st & STATUS_SPEED_1000)) {
+        if (swflag_take(c) < 0) {
+            kprintf("rainyday: e1000e: the PHY semaphore stayed the firmware's (K1 workaround not done)\n");
+            return;
+        }
+        uint16_t k1 = kmrn_read(c, KMRN_K1_CONFIG);
+        kmrn_write(c, KMRN_K1_CONFIG, k1 & ~KMRN_K1_ENABLE);
+        delay_us(20);
+        wr(c, FEXTNVM6, f6 | 0x100);
+        kmrn_write(c, KMRN_K1_CONFIG, k1);
+        swflag_give(c);
+    } else
+        wr(c, FEXTNVM6, f6 & ~0x100u);
 }
 
 /* the card reset and set up: the link, its address, the rings (empty);
@@ -495,6 +561,7 @@ static int hw_setup(struct card *c, int first)
         pch_hw_bits(c);
     wr(c, TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);    /* collision threshold, distance */
     wr(c, TIPG, 10 | 8u << 10 | 6u << 20);                         /* the gaps, for copper */
+    i218_k1_workaround(c);              /* (a link already up: no change to be told of) */
     return 0;
 }
 
@@ -523,6 +590,7 @@ static int card(struct card *c, struct pci_dev *d)
     }
     c->pch = is_pch(d->device);
     c->lpt = is_lpt(d->device);
+    c->i218_k1 = d->device == 0x155A || d->device == 0x1559 || d->device == 0x15A2 || d->device == 0x15A3;
     c->e1000e = d->device == 0x10D3 || c->pch;
     c->igb = is_igb(d->device);
     pci_enable_mem_and_dma(d);
