@@ -3,7 +3,8 @@
 # kernel with xhci, ehci, hubs) takes QEMU's USB controller through the
 # device gate; NetBSD finds its root hub and what is plugged in (a keyboard,
 # a tablet, a USB stick: no NetBSD driver for them in this kernel, so each is
-# "not configured", which is the finding).
+# rumpusb's own rdusb, which lists its descriptors: their endpoints are the
+# finding).
 #   tools/rumpusbtest.sh KERNEL.elf BUSYBOX [RUMPUSB]
 #   HC=xhci (qemu-xhci, 1b36:000d, default) | ehci (usb-ehci, 8086:24cd)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
@@ -50,6 +51,8 @@ need() { grep -aq "$1" "$c" || { echo "rumpusbtest: missing: $1"; ok=0; }; }
 need '^rusb: rumpusb: up$'
 need "^rusb: \[ *[0-9.]*\] usb0 at ${hc}0"
 need '^rusb: \[ *[0-9.]*\] uhub0 at usb0'
-[[ $(grep -ac 'not configured' "$c") -ge 3 ]] || { echo "rumpusbtest: fewer than 3 devices found"; ok=0; }
+[[ $(grep -ac '^rusb: \[ *[0-9.]*\] rdusb[0-9]* at uhub' "$c") -ge 3 ]] || { echo "rumpusbtest: fewer than 3 devices taken by rdusb"; ok=0; }
+need '^rusb: \[ *[0-9.]*\] rdusb[0-9]*:    endpoint 81 in interrupt'      # (the keyboard's, or the tablet's)
+need '^rusb: \[ *[0-9.]*\] rdusb[0-9]*:    endpoint [0-9a-f]* out bulk'     # (the stick's)
 grep -aq '^RUSB-DONE' "$c" || { echo "rumpusbtest: did not finish"; ok=0; }
 if [[ $ok == 1 ]]; then echo "rumpusbtest: PASS"; else echo "rumpusbtest: FAIL"; exit 1; fi

@@ -4,9 +4,12 @@
    and what is plugged in are found, and NetBSD's autoconfiguration says so
    (a device with no NetBSD driver in this kernel: "... not configured").
    Later steps serve the devices to programs (libusb; ticket 0080).
-     rumpusb [-v] [GROUP]
+     rumpusb [-v] [-s SECONDS] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller there
    (PCI class 0c03). -v: NetBSD's autoconfiguration messages in full.
+   -s: an MSi2500 SDR found streams for so many seconds, each reported
+   (rdusb.c, the NetBSD side: every device nothing else takes is rdusb's,
+   its descriptors said).
    The host side (the rump kernel's memory, the PCI hypercalls) is
    lib/rumphost.c, as rumpnic's. */
 #define _GNU_SOURCE
@@ -25,6 +28,7 @@
 #include "../lib/rumphost.h"
 
 static int verbose;
+extern int rumpns_rdusb_stream_seconds;     /* (rdusb.c, in the rump kernel) */
 
 /* the first USB host controller in /dev/vfio that we can have */
 static struct vfiodev *find_hc(const char **why)
@@ -77,11 +81,12 @@ int main(int argc, char **argv)
     rumphost_who = "rumpusb";
     signal(SIGSEGV, crashed);
     signal(SIGBUS, crashed);
-    for (int c; (c = getopt(argc, argv, "v")) != -1;)
+    for (int c; (c = getopt(argc, argv, "vs:")) != -1;)
         switch (c) {
         case 'v': verbose = 1; break;
+        case 's': rumpns_rdusb_stream_seconds = atoi(optarg); break;
         default:
-            fprintf(stderr, "usage: rumpusb [-v] [GROUP]\n");
+            fprintf(stderr, "usage: rumpusb [-v] [-s SECONDS] [GROUP]\n");
             return 2;
         }
     const char *why = "";

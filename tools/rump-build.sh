@@ -106,6 +106,11 @@ echo 'COPTS.net_stub.c+= -fcommon' >> "$out/tools/mk.conf"
 #     usbdi.c's assertion on the first transfer (drivers/rumpusb, ticket 0080).
 grep -q NUSB_DMA "$nb/sys/rump/dev/lib/libusb/Makefile" ||
   sed -i 's|^#CPPFLAGS+= -DUHUB_DEBUG|&\nCPPFLAGS+= -DNUSB_DMA=1|' "$nb/sys/rump/dev/lib/libusb/Makefile"
+# 5a3. rumpusb's NetBSD-side driver (drivers/rumpusb/rdusb.c: every device
+#      nothing else takes, its descriptors; an MSi2500's stream) built into
+#      libusb (it registers itself: RUMP_COMPONENT, no ioconf)
+grep -q rdusb.c "$nb/sys/rump/dev/lib/libusb/Makefile" ||
+  sed -i "s|^CPPFLAGS+= -DNUSB_DMA=1|.PATH: $here/../drivers/rumpusb\nSRCS+=\trdusb.c\n&|" "$nb/sys/rump/dev/lib/libusb/Makefile"
 
 # 5b. rumpuser_dl.c includes <sys/evcnt.h>, which a Linux host lacks: tools'
 #     compat/include gets NetBSD's own, and a sys/stdint.h that picks the host's
