@@ -15,6 +15,7 @@
 #include "../dev/input.h"
 #include "../dev/vfio.h"
 #include "../dev/dri.h"
+#include "../dev/usbfs.h"
 #include "../net/net.h"
 
 #define O_NOCTTY 0400
@@ -210,6 +211,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_USBHOST: {
+        struct file *f;
+        if ((*err = usbhost_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     case DEV_DRIHOST: {
         struct file *f;
         if ((*err = drihost_open(&f, flags)) < 0)
@@ -221,6 +229,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         if ((rdev >> 8) == VFIO_GROUP_MAJOR) {
             struct file *f;
             if ((*err = vfio_open(rdev, &f, flags)) < 0)
+                return 0;
+            f->inode = ip;
+            return f;
+        }
+        if ((rdev >> 8) == USBFS_MAJOR) {
+            struct file *f;
+            if ((*err = usbfs_open(rdev, &f, flags)) < 0)
                 return 0;
             f->inode = ip;
             return f;
@@ -356,6 +371,10 @@ void file_put(struct file *f)
         dri_close(f);
     if (f->kind == FILE_DRIHOST)
         drihost_close(f);
+    if (f->kind == FILE_USBFS)
+        usbfs_close(f);
+    if (f->kind == FILE_USBHOST)
+        usbhost_close(f);
     if (f->kind == FILE_FENCE || f->kind == FILE_DMABUF)
         dribuf_close(f);
     if (f->kind == FILE_VFIO_CONT)

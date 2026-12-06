@@ -32,6 +32,8 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/input.h"
 #include "dev/vfio.h"
 #include "dev/dri.h"
+#include "dev/usbfs.h"
+#include <rainyday/rpusb.h>             /* (RPUSB_HOST_MAX) */
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
@@ -495,6 +497,8 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_FUSE:    return fuse_dev_read(f, (void *)buf, n);
     case FILE_DRI:     return dri_read(f, (void *)buf, n);
     case FILE_DRIHOST: return drihost_read(f, (void *)buf, n);
+    case FILE_USBFS:   return usbfs_read(f, off, (void *)buf, n);
+    case FILE_USBHOST: return usbhost_read(f, (void *)buf, n);
     case FILE_TUN:     return tun_read(f, (void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 0);
     case FILE_LOOPCTL: return -EINVAL;
@@ -557,6 +561,8 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     case FILE_FUSE:    return fuse_dev_write(f, (const void *)buf, n);
     case FILE_DRI:     return -EINVAL;
     case FILE_DRIHOST: return drihost_write(f, (const void *)buf, n);
+    case FILE_USBFS:   return -EINVAL;
+    case FILE_USBHOST: return usbhost_write(f, (const void *)buf, n);
     case FILE_TUN:     return tun_write(f, (const void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 1);
     case FILE_LOOPCTL: return -EINVAL;
@@ -672,8 +678,9 @@ static long rw_user(struct file *f, const struct seg *v, long cnt, uint64_t *off
     }
     return done;
 #else
-    /* (/dev/fuse moves one message a call, however big: in one piece) */
-    uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : RW_BOUNCE;
+    /* (/dev/fuse and /dev/usb-host move one message a call, however big:
+       in one piece) */
+    uint64_t most = f->kind == FILE_FUSE ? FUSE_DEV_MAX : f->kind == FILE_USBHOST ? RPUSB_HOST_MAX : RW_BOUNCE;
     uint64_t room = total < most ? total : most;
     char *k = kmalloc(room ? room : 1);
     if (!k)
@@ -1695,6 +1702,8 @@ static long sys_ioctl(long fd, uint64_t req, unsigned long arg)
         return dri_ioctl(f, req, arg);
     if (f->kind == FILE_DRIHOST)
         return drihost_ioctl(f, req, arg);
+    if (f->kind == FILE_USBFS)
+        return usbfs_ioctl(f, req, arg);
     if (f->kind == FILE_FENCE || f->kind == FILE_DMABUF)
         return dribuf_ioctl(f, req, arg);
     if (f->kind == FILE_TUN)
@@ -3301,6 +3310,8 @@ int file_poll(struct file *f)
     case FILE_SECCOMP: return seccomp_listener_poll(f);
     case FILE_DRI:     return dri_poll(f);
     case FILE_DRIHOST: return drihost_poll(f);
+    case FILE_USBFS:   return usbfs_poll(f);
+    case FILE_USBHOST: return usbhost_poll(f);
     case FILE_FENCE:
     case FILE_DMABUF:  return dribuf_poll(f);
     case FILE_TUN:     return tun_poll(f);

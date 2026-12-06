@@ -174,6 +174,8 @@ struct dentry {
 #define FILE_AUTOFS  35            /* /dev/autofs (fs/autofs.c) */
 #define FILE_KMSG    36            /* /dev/kmsg: the kernel log by records (kprintf.c); off and
                                       seen: the reader's place and record number */
+#define FILE_USBFS   37            /* /dev/bus/usb/BBB/DDD: a program's (dev/usbfs.c) */
+#define FILE_USBHOST 38            /* /dev/usb-host: the process serving them (rumpusb) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -232,6 +234,7 @@ struct file {
 #define DEV_FUSE    DEV(10, 229)
 #define DEV_AUTOFS  DEV(10, 235)
 #define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
+#define DEV_USBHOST DEV(10, 251)        /* /dev/usb-host: the process serving usbfs (dev/usbfs.c; Rainyday's own) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */
 #define PTS_MAJOR   136

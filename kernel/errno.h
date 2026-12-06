@@ -43,6 +43,8 @@
 #define ENOTEMPTY     39
 #define EFBIG         27
 #define ENODATA       61
+#define EPROTO        71
+#define EREMOTEIO     121
 #define ESTALE        116
 #define EOVERFLOW     75
 #define EUCLEAN       117

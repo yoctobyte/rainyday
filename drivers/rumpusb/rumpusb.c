@@ -4,7 +4,7 @@
    and what is plugged in are found, and NetBSD's autoconfiguration says so
    (a device with no NetBSD driver in this kernel: "... not configured").
    Later steps serve the devices to programs (libusb; ticket 0080).
-     rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [GROUP]
+     rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [-K] [GROUP]
    GROUP: /dev/vfio/N or noiommu-N; default: the first USB controller there
    (PCI class 0c03). -v: NetBSD's autoconfiguration messages in full.
    -s: an MSi2500 SDR found streams for so many seconds, each reported
@@ -13,7 +13,9 @@
    -S: the socket programs reach its devices by (default /run/rumpusb.sock;
    "-" none), -m its mode (octal, default 600: root's alone). Its clients
    are libusb's programs (drivers/libusb: libusb-1.0's backend for it);
-   drivers/lib/rpusb.h has what is said.
+   drivers/lib/rpusb.h has what is said. And where the kernel has usbfs
+   (/dev/usb-host there; -K: not used), its devices are the kernel's
+   /dev/bus/usb too, for programs that use Linux's libusb unchanged.
    The host side (the rump kernel's memory, the PCI hypercalls) is
    lib/rumphost.c, as rumpnic's. */
 #define _GNU_SOURCE
@@ -110,7 +112,11 @@ struct client {
     int events;                         /* bound to a handle's transfers */
     int dev;                            /* its device (an OPEN's, or the bound handle's); -1 none */
 };
-static struct client clients[NCLIENT];
+static struct client clients[NCLIENT + 1];  /* [NCLIENT]: the kernel's link (/dev/usb-host) */
+#define KCLIENT NCLIENT
+static int kernel_fd = -1;
+static volatile int devchange;          /* rdusb: a device came or went (the kernel told on the next wake) */
+static unsigned char announced[64];     /* the kernel was told of rdusb id N */
 
 /* a transfer under way: whose (client slot and generation) and its tag */
 struct flight { int used, client; unsigned gen; uint64_t tag; };
@@ -122,6 +128,16 @@ struct done { struct done *next; size_t len; struct rpusb_hdr h; };   /* (then h
 static pthread_mutex_t done_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct done *done_head, **done_tail = &done_head;
 static int wake_fd[2];
+
+/* rdusb.c's: a device attached or detached (NetBSD's thread: the server
+   tells the kernel) */
+void rumpcomp_rdusb_devchange(void)
+{
+    devchange = 1;
+    char c = 1;
+    if (wake_fd[1] > 0)
+        (void)!write(wake_fd[1], &c, 1);
+}
 
 /* rdusb.c's completion (rumpcomp_: the name the rump kernel keeps) */
 void rumpcomp_rdusb_complete(uint64_t tag, int status, uint32_t actual,
@@ -381,12 +397,132 @@ static int client_msg(int i)
     return reply(c->fd, &h, st, a0, 0, 0);
 }
 
+/* ---- the kernel's link: /dev/usb-host (route B, kernel/dev/usbfs.c) ---- */
+
+/* the kernel told of the devices there are now: ADD the new, REMOVE the gone */
+static void announce(void)
+{
+    devchange = 0;
+    if (kernel_fd < 0)
+        return;
+    size_t need = 0, cap = 64 * 1024;
+    char *b = malloc(cap);
+    if (!b)
+        return;
+    rump_schedule();
+    rumpns_rdusb_list(b, cap, &need);
+    rump_unschedule();
+    if (need > cap)
+        need = cap;                     /* (the records that fit: the rest on the next change) */
+    unsigned char now[64] = { 0 };
+    for (size_t off = 0; off + sizeof(struct rpusb_dev) <= need;) {
+        struct rpusb_dev d;
+        memcpy(&d, b + off, sizeof d);
+        size_t rl = sizeof d + d.desclen;
+        if (off + rl > need || d.id >= 64)
+            break;
+        now[d.id] = 1;
+        if (!announced[d.id]) {
+            char *m = malloc(sizeof(struct rpusb_hdr) + rl);
+            if (m) {
+                struct rpusb_hdr h = { .magic = RPUSB_MAGIC, .op = RPUSB_ADD, .len = (uint32_t)rl };
+                h.arg[0] = d.id;
+                memcpy(m, &h, sizeof h);
+                memcpy(m + sizeof h, b + off, rl);
+                if (write(kernel_fd, m, sizeof h + rl) == (ssize_t)(sizeof h + rl))
+                    announced[d.id] = 1;
+                else
+                    fprintf(stderr, "rumpusb: /dev/usb-host: ADD %u: %s\n", d.id, strerror(errno));
+                free(m);
+            }
+        }
+        off += rl;
+    }
+    for (int i = 0; i < 64; i++)
+        if (announced[i] && !now[i]) {
+            struct rpusb_hdr h = { .magic = RPUSB_MAGIC, .op = RPUSB_REMOVE };
+            h.arg[0] = (uint32_t)i;
+            (void)!write(kernel_fd, &h, sizeof h);
+            announced[i] = 0;
+        }
+    free(b);
+}
+
+/* one request from the kernel (the device in arg5; its tag the kernel's) */
+static int kernel_msg(void)
+{
+    static char *buf;
+    if (!buf && !(buf = malloc(RPUSB_HOST_MAX)))
+        return -1;
+    ssize_t n = read(kernel_fd, buf, RPUSB_HOST_MAX);
+    if (n < 0)
+        return errno == EINTR || errno == EAGAIN ? 0 : -1;
+    struct rpusb_hdr h;
+    if ((size_t)n < sizeof h)
+        return -1;
+    memcpy(&h, buf, sizeof h);
+    if (h.magic != RPUSB_MAGIC || h.len != (size_t)n - sizeof h)
+        return 0;
+    char *p = buf + sizeof h;
+    uint32_t dev = h.arg[5];
+    int st = 0, answer = 1;
+    rump_schedule();
+    switch (h.op) {
+    case RPUSB_OPEN: st = rumpns_rdusb_open(dev); break;
+    case RPUSB_CLOSE: rumpns_rdusb_close(dev); answer = 0; break;
+    case RPUSB_SET_CONFIG: st = rumpns_rdusb_set_config(dev, (int)h.arg[0]); break;
+    case RPUSB_CLAIM: st = rumpns_rdusb_claim(dev, (int)h.arg[0]); break;
+    case RPUSB_SET_ALT: st = rumpns_rdusb_set_alt(dev, (int)h.arg[0], (int)h.arg[1]); break;
+    case RPUSB_CLEAR_HALT: st = rumpns_rdusb_clear_halt(dev, (int)h.arg[0]); break;
+    case RPUSB_CANCEL: rumpns_rdusb_cancel(dev, (int)h.arg[1]); answer = 0; break;
+    case RPUSB_SUBMIT: {
+        answer = 0;
+        uint32_t type = h.arg[0], ep = h.arg[1], len = h.arg[2], niso = h.arg[3];
+        size_t isob = (size_t)niso * 4, sl = type == RPUSB_T_CONTROL ? 8 : 0;
+        int in = type == RPUSB_T_CONTROL ? h.len >= isob + 8 && ((uint8_t *)p)[isob] & 0x80 : (ep & 0x80) != 0;
+        int f = -1;
+        if (niso <= RPUSB_MAX_ISO && h.len >= isob + sl + (in ? 0 : len))
+            for (int k = 0; k < NFLIGHT && f < 0; k++) {
+                int j = (flight_next + k) % NFLIGHT;
+                if (!flights[j].used)
+                    f = j;
+            }
+        if (f < 0) {
+            st = niso > RPUSB_MAX_ISO ? RPUSB_E_INVAL : RPUSB_E_BUSY;
+        } else {
+            flight_next = (f + 1) % NFLIGHT;
+            flights[f] = (struct flight){ 1, KCLIENT, clients[KCLIENT].gen, h.tag };
+            st = rumpns_rdusb_submit(dev, (uint64_t)f, (int)type, (int)ep, len, niso, (const uint32_t *)p,
+                                     sl ? p + isob : 0, in ? 0 : p + isob + sl, h.arg[4]);
+            if (st)
+                flights[f].used = 0;
+        }
+        if (st) {                       /* refused: its end now, with the reason */
+            rump_unschedule();
+            struct rpusb_hdr d = { .magic = RPUSB_MAGIC, .op = RPUSB_COMPLETE, .status = st, .tag = h.tag };
+            (void)!write(kernel_fd, &d, sizeof d);
+            return 0;
+        }
+        break;
+    }
+    default: st = RPUSB_E_INVAL;
+    }
+    rump_unschedule();
+    if (answer) {
+        struct rpusb_hdr r = { .magic = RPUSB_MAGIC, .op = h.op, .status = st, .tag = h.tag };
+        (void)!write(kernel_fd, &r, sizeof r);
+    }
+    return 0;
+}
+
 /* the completions queued: each to its client, if it is still there */
 static void send_done(void)
 {
     char drain[256];
     while (read(wake_fd[0], drain, sizeof drain) > 0)
         ;
+    if (devchange)
+        announce();
     pthread_mutex_lock(&done_lock);
     struct done *d = done_head;
     done_head = 0;
@@ -400,7 +536,10 @@ static void send_done(void)
             struct client *c = &clients[fl->client];
             d->h.tag = fl->tag;
             fl->used = 0;
-            if (c->fd >= 0 && c->gen == fl->gen && write_full(c->fd, &d->h, sizeof d->h + d->h.len) < 0)
+            if (fl->client == KCLIENT) {
+                if (c->fd >= 0)         /* (one message, one write: the kernel's link) */
+                    (void)!write(c->fd, &d->h, sizeof d->h + d->h.len);
+            } else if (c->fd >= 0 && c->gen == fl->gen && write_full(c->fd, &d->h, sizeof d->h + d->h.len) < 0)
                 client_gone(fl->client);
         }
         free(d);
@@ -412,10 +551,16 @@ static void *server(void *arg)
 {
     int ls = (int)(intptr_t)arg;
     for (;;) {
-        struct pollfd pf[NCLIENT + 2];
-        int map[NCLIENT + 2], n = 0;
-        pf[n] = (struct pollfd){ ls, POLLIN, 0 };
-        map[n++] = -1;
+        struct pollfd pf[NCLIENT + 3];
+        int map[NCLIENT + 3], n = 0;
+        if (ls >= 0) {
+            pf[n] = (struct pollfd){ ls, POLLIN, 0 };
+            map[n++] = -1;
+        }
+        if (kernel_fd >= 0) {
+            pf[n] = (struct pollfd){ kernel_fd, POLLIN, 0 };
+            map[n++] = -3;
+        }
         pf[n] = (struct pollfd){ wake_fd[0], POLLIN, 0 };
         map[n++] = -2;
         for (int i = 0; i < NCLIENT; i++)
@@ -444,18 +589,41 @@ static void *server(void *arg)
                     clients[slot] = (struct client){ fd, clients[slot].gen, 0, -1 };
             } else if (map[k] == -2)
                 send_done();
+            else if (map[k] == -3) {
+                if (kernel_msg() < 0) {
+                    perror("rumpusb: /dev/usb-host");
+                    close(kernel_fd);
+                    kernel_fd = clients[KCLIENT].fd = -1;
+                }
+            }
             else if (clients[map[k]].fd == pf[k].fd && client_msg(map[k]) < 0)
                 client_gone(map[k]);
         }
     }
 }
 
-static int serve(const char *path, mode_t mode)
+/* path: the socket (0: none); kernel: /dev/usb-host too, if it is there */
+static int serve(const char *path, mode_t mode, int kernel)
 {
-    for (int i = 0; i < NCLIENT; i++)
+    for (int i = 0; i <= NCLIENT; i++)
         clients[i].fd = -1;
     if (pipe2(wake_fd, O_CLOEXEC | O_NONBLOCK) < 0)
         return -1;
+    if (kernel) {
+        kernel_fd = open("/dev/usb-host", O_RDWR | O_CLOEXEC);
+        if (kernel_fd >= 0) {
+            clients[KCLIENT] = (struct client){ kernel_fd, 0, 1, -1 };
+            announce();
+            printf("rumpusb: serving /dev/bus/usb (the kernel's usbfs)\n");
+        } else if (errno != ENOENT)
+            fprintf(stderr, "rumpusb: /dev/usb-host: %s\n", strerror(errno));
+    }
+    if (!path) {
+        pthread_t t;
+        if (kernel_fd < 0 || pthread_create(&t, 0, server, (void *)(intptr_t)-1) != 0)
+            return -1;
+        return 0;
+    }
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
@@ -482,14 +650,16 @@ int main(int argc, char **argv)
     signal(SIGBUS, crashed);
     const char *sock = RPUSB_SOCKET;
     mode_t mode = 0600;
-    for (int c; (c = getopt(argc, argv, "vs:S:m:")) != -1;)
+    int kernel = 1;
+    for (int c; (c = getopt(argc, argv, "vs:S:m:K")) != -1;)
         switch (c) {
         case 'v': verbose = 1; break;
         case 's': rumpns_rdusb_stream_seconds = atoi(optarg); break;
         case 'S': sock = optarg; break;
         case 'm': mode = (mode_t)strtoul(optarg, 0, 8) & 0777; break;
+        case 'K': kernel = 0; break;
         default:
-            fprintf(stderr, "usage: rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [GROUP]\n");
+            fprintf(stderr, "usage: rumpusb [-v] [-s SECONDS] [-S SOCKET] [-m MODE] [-K] [GROUP]\n");
             return 2;
         }
     const char *why = "";
@@ -518,7 +688,7 @@ int main(int argc, char **argv)
         return 1;
     }
     printf("rumpusb: up\n");
-    if (strcmp(sock, "-") != 0 && serve(sock, mode) < 0)
+    if ((strcmp(sock, "-") != 0 || kernel) && serve(strcmp(sock, "-") ? sock : 0, mode, kernel) < 0)
         return 1;
     for (;;)
         pause();

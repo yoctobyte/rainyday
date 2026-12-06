@@ -114,6 +114,8 @@ int rdusb_cancel(uint32_t, int);
    (bytes, status); the IN data) */
 void rumpcomp_rdusb_complete(uint64_t tag, int status, uint32_t actual,
     const uint32_t *iso, uint32_t niso, const void *data, uint32_t datalen);
+/* rumpusb.c: a device came or went (the kernel's usbfs is told) */
+void rumpcomp_rdusb_devchange(void);
 
 /* at any uhub port: the usbdevif locators (port, configuration, interface,
    vendor, product, release) all wildcards */
@@ -408,6 +410,7 @@ rdusb_attach(device_t parent, device_t self, void *aux)
 			rdusb_devs[i] = sc;
 			break;
 		}
+	rumpcomp_rdusb_devchange();
 	if (sc->sc_msi2500 && rdusb_stream_seconds > 0 &&
 	    kthread_create(PRI_NONE, 0, NULL, rdusb_stream, sc, NULL, "rdusbsdr") != 0)
 		aprint_error_dev(self, "msi2500: no thread for the stream\n");
@@ -801,6 +804,7 @@ rdusb_detach(device_t self, int flags)
 	rdusb_free_kept(sc, NULL);
 	if (sc->sc_desc)
 		kmem_free(sc->sc_desc, sc->sc_desclen);
+	rumpcomp_rdusb_devchange();
 	return 0;
 }
 

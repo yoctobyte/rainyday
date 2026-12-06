@@ -29,6 +29,7 @@
 #include "../dev/blk.h"
 #include "../dev/pci.h"
 #include "../dev/vfio.h"
+#include "../dev/usbfs.h"
 #include "asm/setup.h"
 #include "../dev/fb.h"
 #include "../multiboot.h"
@@ -786,6 +787,8 @@ static void pci_functions(void)
 {
     struct pci_dev d;
     mkdirs("bus/pci/devices");
+    mkdirs("bus/usb/devices");          /* (libusb's init fails without it, even with no USB at all) */
+    mkdirs("devices/usb");
     for (int i = 0; i < 512 && pci_nth(i, &d) == 0; i++)
         pci_function(i, &d);
     mkdirs("kernel/iommu_groups");
@@ -1213,6 +1216,97 @@ void sysfs_drm_remove(uint32_t minor, const char *slot)
     fs_unlink(fs_ipath(sysroot), p);
     cred_kernel(0);
     drm_uevent("remove", minor, dir, 0);
+}
+
+/* ---- USB devices (dev/usbfs.c: served by rumpusb): devices/usb/NAME
+   (NAME as Linux's: BUS-PORT), listed in bus/usb/devices, each with what
+   libusb's Linux backend reads (busnum, devnum, speed, bConfigurationValue
+   and the binary descriptors) and dev and uevent (DEVNAME bus/usb/BBB/DDD);
+   their values asked of usbfs.c when read (arg: its index << 4 | which) */
+static const char *const usb_attrs[] = {
+    "dev", "uevent", "busnum", "devnum", "speed", "bConfigurationValue", "descriptors",
+    "idVendor", "idProduct", "bcdDevice", "bNumConfigurations", "bDeviceClass", "devpath",
+};
+#define NUSBATTR (sizeof usb_attrs / sizeof usb_attrs[0])
+
+static long gen_usb(struct inode *ip, char *buf, size_t n)
+{
+    return usbfs_sysfs_attr(ip->arg >> 4, ip->arg & 15, buf, n);
+}
+
+static void usb_uevent(const char *action, int idx, const char *name)
+{
+    char b[640], t[400], head[96];
+    int k = 0;
+    long len = usbfs_sysfs_attr(idx, 1, t, sizeof t - 1);
+    t[len > 0 ? len : 0] = 0;
+    ksnprintf(head, sizeof head, "%s@/devices/usb/%s", action, name);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/devices/usb/%s", name, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=usb", 0, 0);
+    for (char *line = t; *line;) {      /* the uevent file's lines */
+        char *e = line;
+        while (*e && *e != '\n')
+            e++;
+        char c = *e;
+        *e = 0;
+        if (*line)
+            uev_add(b, sizeof b, &k, "%s", line, 0);
+        if (!c)
+            break;
+        line = e + 1;
+    }
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+void sysfs_usb_add(int idx, const char *name, uint32_t rdev)
+{
+    if (!sysroot)
+        return;
+    char d[96], p[160], t[160];
+    ksnprintf(d, sizeof d, "devices/usb/%s", name);
+    cred_kernel(1);
+    mkdirs(d);
+    for (unsigned a = 0; a < NUSBATTR; a++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, usb_attrs[a]);
+        gen_file(p, gen_usb, idx << 4 | (int)a);
+    }
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    mklink(p, "../../../bus/usb");
+    ksnprintf(p, sizeof p, "bus/usb/devices/%s", name);
+    ksnprintf(t, sizeof t, "../../../%s", d);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "dev/char/%u:%u", rdev >> 8, rdev & 0xFF);
+    ksnprintf(t, sizeof t, "../../%s", d);
+    mklink(p, t);
+    cred_kernel(0);
+    usb_uevent("add", idx, name);
+}
+
+/* (before usbfs.c lets the device go: its uevent's values are asked) */
+void sysfs_usb_remove(int idx, const char *name, uint32_t rdev)
+{
+    if (!sysroot)
+        return;
+    usb_uevent("remove", idx, name);
+    char d[96], p[160];
+    ksnprintf(d, sizeof d, "devices/usb/%s", name);
+    cred_kernel(1);
+    for (unsigned a = 0; a < NUSBATTR; a++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, usb_attrs[a]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    fs_unlink(fs_ipath(sysroot), p);
+    fs_rmdir(fs_ipath(sysroot), d);
+    ksnprintf(p, sizeof p, "bus/usb/devices/%s", name);
+    fs_unlink(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "dev/char/%u:%u", rdev >> 8, rdev & 0xFF);
+    fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
 }
 
 /* node0/meminfo: the node is all the memory there is */
