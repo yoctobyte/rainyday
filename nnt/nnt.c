@@ -16,9 +16,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include "nnt.h"
+#include "kusd.h"
 #include "ntnames.h"
 
 int verbose;
@@ -203,8 +206,58 @@ void handle_free(int pid, uint64_t h)
     if (x) {
         free(x->name);
         free(x->path);
+        obj_put(x->o);
         memset(x, 0, sizeof *x);
     }
+}
+
+int process_alive(int pid)
+{
+    for (int i = 0; i < NPROC; i++)
+        if (clients[i].pid == pid)
+            return 1;
+    return 0;
+}
+
+/* NtDuplicateObject(source process, source, target process, target*, access, attributes, options):
+   within this process; objects, threads (this one too: -2), directories, keyed events */
+void nt_duplicate_object(struct call *c)
+{
+    uint64_t src = arg(c, 1);
+    uint32_t opts = (uint32_t)arg(c, 6);
+    int pid = c->q.pid;
+    if (arg(c, 0) != (uint64_t)-1 || arg(c, 2) != (uint64_t)-1) {
+        fprintf(stderr, "nnt: NtDuplicateObject between processes: not implemented\n");
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    struct handle tmp = { .kind = H_THREAD, .fd = -1, .x = { (uint64_t)c->q.tid } }, *s = &tmp, *h;
+    if (src != (uint64_t)-2 && !(s = handle_get(pid, src, -1))) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (s->fd >= 0 || (s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && !s->o)) {
+        fprintf(stderr, "nnt: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if (!arg(c, 3)) {                   /* (only closing the source) */
+        if (opts & 1)
+            handle_free(pid, src);
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    uint64_t hv = handle_new(pid, s->kind, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    memcpy(h->x, s->x, sizeof h->x);
+    h->name = s->name ? strdup(s->name) : 0;
+    h->o = obj_get(s->o);
+    if ((opts & 1) && src != (uint64_t)-2)      /* DUPLICATE_CLOSE_SOURCE */
+        handle_free(pid, src);
+    done(c, poke(pid, arg(c, 3), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 void process_gone(int pid)
@@ -216,8 +269,10 @@ void process_gone(int pid)
     for (int i = 0; i < NHANDLE; i++) {
         free(cl->h[i].name);
         free(cl->h[i].path);
+        obj_put(cl->h[i].o);
     }
     memset(cl, 0, sizeof *cl);
+    waits_wake(0);                      /* (its mutants: abandoned) */
 }
 
 /* ---- calls and delegation ---- */
@@ -368,6 +423,24 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtQueryValueKey", nt_query_value_key },
     { "NtYieldExecution", 0 },          /* (M0's test: stays not implemented) */
     { "NtCreateEvent", nt_create_event },
+    { "NtOpenEvent", nt_open_event },
+    { "NtPulseEvent", nt_pulse_event },
+    { "NtQueryEvent", nt_query_event },
+    { "NtCreateMutant", nt_create_mutant },
+    { "NtOpenMutant", nt_open_mutant },
+    { "NtReleaseMutant", nt_release_mutant },
+    { "NtQueryMutant", nt_query_mutant },
+    { "NtCreateSemaphore", nt_create_semaphore },
+    { "NtOpenSemaphore", nt_open_semaphore },
+    { "NtReleaseSemaphore", nt_release_semaphore },
+    { "NtQuerySemaphore", nt_query_semaphore },
+    { "NtCreateTimer", nt_create_timer },
+    { "NtOpenTimer", nt_open_timer },
+    { "NtSetTimer", nt_set_timer },
+    { "NtCancelTimer", nt_cancel_timer },
+    { "NtQueryTimer", nt_query_timer },
+    { "NtSignalAndWaitForSingleObject", nt_signal_and_wait_for_single_object },
+    { "NtDuplicateObject", nt_duplicate_object },
     { "NtSetEvent", nt_set_event },
     { "NtResetEvent", nt_reset_event },
     { "NtClearEvent", nt_clear_event },
@@ -446,6 +519,33 @@ static void call(struct call *c)
     done(c, STATUS_NOT_IMPLEMENTED);
 }
 
+/* the shared time page (kusd.h): made, filled; 0 if it cannot be (then peload's copies are still) */
+static volatile uint8_t *kusd_open(void)
+{
+    const char *path = getenv("NNT_KUSER") ? getenv("NNT_KUSER") : KUSD_PATH;
+    mkdir("/run", 0755);
+    char tmp[256];
+    snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+    int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0 || ftruncate(fd, 0x1000) < 0) {
+        fprintf(stderr, "nnt: %s: %s (the time page: per process, not kept current)\n", tmp, strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+    uint8_t *k = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (k == MAP_FAILED)
+        return 0;
+    kusd_fill(k);
+    if (rename(tmp, path) < 0) {        /* (whole, once there) */
+        unlink(tmp);
+        munmap(k, 0x1000);
+        return 0;
+    }
+    return k;
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -454,11 +554,18 @@ int main(int argc, char **argv)
         perror("nnt: /dev/rulsw");
         return 1;
     }
+    volatile uint8_t *kusd = kusd_open();
     fprintf(stderr, "nnt: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
         struct rulsw_req q;
         struct pollfd pf = { dev, POLLIN, 0 };
-        int r = poll(&pf, 1, waits_expire());
+        int ms = waits_expire();
+        if (kusd) {
+            kusd_update(kusd);
+            if (ms < 0 || ms > 16)
+                ms = 16;                /* (a tick: the time page stays current) */
+        }
+        int r = poll(&pf, 1, ms);
         if (r <= 0) {
             if (r < 0 && errno != EINTR) {
                 perror("nnt: poll");

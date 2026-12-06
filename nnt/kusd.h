@@ -1,0 +1,64 @@
+/* KUSER_SHARED_DATA (0x7FFE0000 in every NT process): the page kernel32
+   and ntdll read the time from without a call (GetTickCount,
+   GetSystemTimeAsFileTime, QueryInterruptTime). NT's kernel updates it
+   every tick; here NNT does (its loop, every 15.625 ms at most) in a
+   shared file every process maps read-only (peload); without NNT
+   (peload's own tests) a private copy, filled once. Ticket 0084. */
+#ifndef NNT_KUSD_H
+#define NNT_KUSD_H
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define KUSD_PATH "/run/nnt-kuser"              /* (NNT_KUSER: another) */
+
+static inline void kusd_w32(volatile uint8_t *k, unsigned off, uint32_t v) { *(volatile uint32_t *)(k + off) = v; }
+
+/* a KSYSTEM_TIME (LowPart, High1Time, High2Time): High2 first, High1
+   last, so a reader that sees them differ reads again */
+static inline void kusd_time(volatile uint8_t *k, unsigned off, uint64_t v)
+{
+    kusd_w32(k, off + 8, (uint32_t)(v >> 32));
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    kusd_w32(k, off, (uint32_t)v);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    kusd_w32(k, off + 4, (uint32_t)(v >> 32));
+}
+
+static inline void kusd_update(volatile uint8_t *k)
+{
+    struct timespec ts, up;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &up);
+    uint64_t now = (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100 + 116444736000000000ull;
+    uint64_t itime = (uint64_t)up.tv_sec * 10000000 + (uint64_t)up.tv_nsec / 100;
+    kusd_time(k, 0x008, itime);                 /* InterruptTime */
+    kusd_time(k, 0x014, now);                   /* SystemTime */
+    kusd_time(k, 0x320, itime / 156250);        /* TickCount (15.625 ms ticks) */
+}
+
+static inline void kusd_fill(uint8_t *k)
+{
+    memset(k, 0, 0x1000);
+    kusd_w32(k, 0x004, 0x0FA00000);             /* TickCountMultiplier: 15.625 ms << 24 */
+    *(uint16_t *)(k + 0x02C) = 0x8664;          /* ImageNumberLow/High */
+    *(uint16_t *)(k + 0x02E) = 0x8664;
+    const char *sr = "C:\\ReactOS";
+    for (int i = 0; sr[i]; i++)
+        *(uint16_t *)(k + 0x030 + 2 * i) = (uint16_t)sr[i];        /* NtSystemRoot */
+    kusd_w32(k, 0x264, 1);                      /* NtProductType: NtProductWinNt */
+    k[0x268] = 1;                               /* ProductTypeIsValid */
+    kusd_w32(k, 0x26C, 5);                      /* NtMajorVersion, NtMinorVersion: 5.2 */
+    kusd_w32(k, 0x270, 2);
+    static const int feats[] = { 2, 3, 6, 8, 9, 10, 12, 13, 14 };    /* cmpxchg8b, MMX, SSE, rdtsc, PAE, SSE2, NX, SSE3, cmpxchg16b */
+    for (unsigned i = 0; i < sizeof feats / sizeof feats[0]; i++)
+        k[0x274 + feats[i]] = 1;                /* ProcessorFeatures */
+    kusd_w32(k, 0x2E8, (uint32_t)sysconf(_SC_PHYS_PAGES));        /* NumberOfPhysicalPages */
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    kusd_w32(k, 0x330, (uint32_t)(ts.tv_nsec ^ ts.tv_sec << 20 ^ (long)getpid() << 8));   /* Cookie */
+    kusd_update(k);
+}
+
+#endif

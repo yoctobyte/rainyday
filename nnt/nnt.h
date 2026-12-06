@@ -79,14 +79,18 @@ uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
     uint64_t x[4];
     char *name;                                 /* its NT name (for names relative to it) */
     char *path;                                 /* its Linux path */
+    struct obj *o;                              /* H_EVENT, H_MUTANT, H_SEMAPHORE, H_TIMER: the object (nt_sync.c) */
 };
+void obj_put(struct obj *o);                    /* a handle's reference dropped */
+struct obj *obj_get(struct obj *o);             /* another one (0: 0) */
+int process_alive(int pid);                     /* NNT knows it (not gone) */
 struct handle *handle_get(int pid, uint64_t h, int kind);   /* 0: none of that kind */
 uint64_t handle_new(int pid, int kind, struct handle **out);/* 0: no room */
 void handle_free(int pid, uint64_t h);
@@ -134,6 +138,11 @@ handler nt_create_event, nt_set_event, nt_reset_event, nt_clear_event, nt_wait_f
         nt_wait_for_multiple_objects, nt_delay_execution, nt_create_keyed_event, nt_wait_for_keyed_event,
         nt_release_keyed_event, nt_query_debug_filter_state;
 uint64_t event_new(int pid, int set, int manual);  /* a handle; 0: no room */
+handler nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_open_event, nt_open_mutant,
+        nt_open_semaphore, nt_open_timer, nt_pulse_event, nt_release_mutant, nt_release_semaphore,
+        nt_set_timer, nt_cancel_timer, nt_query_event, nt_query_mutant, nt_query_semaphore, nt_query_timer,
+        nt_signal_and_wait_for_single_object, nt_duplicate_object;
+void apc_queue(int pid, int tid, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2);   /* (an alertable waiter: woken) */
 int waits_expire(void);                         /* answers expired waits; ms to the next deadline, -1 none */
 int waits_gone(uint64_t tag);
 handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port;

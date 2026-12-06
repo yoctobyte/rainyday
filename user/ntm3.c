@@ -6,7 +6,13 @@
    thread suspended while it spins (no system calls), its context read
    and set (sent to ExitThread(77)), resumed; threads terminated while
    spinning and while waiting; a waiting thread's context read, its wait
-   then ending as usual; ExitProcess with a thread still spinning. "crash":
+   then ending as usual; the waitable objects: a named mutex (recursive,
+   opened by name, blocking another thread, abandoned when its owner
+   exits), a semaphore (its count, its limit), a periodic waitable timer
+   and its APC, a manual one waited on, wait-all, SignalObjectAndWait,
+   PulseEvent, a duplicated handle, a named event opened; the time page
+   moving (GetTickCount, GetSystemTimeAsFileTime); ExitProcess with a
+   thread still spinning. "crash":
    an access violation nobody handles: the process ends with 0xC0000005.
      x86_64-w64-mingw32-gcc -O2 -fno-tree-loop-distribute-patterns -nostdlib -e start -o ntm3.exe ntm3.c
        -lkernel32 -lgcc        (libgcc: ___chkstk_ms, the stack probe of the big array) */
@@ -88,6 +94,36 @@ static void leave_thread(void)
 static DWORD WINAPI waiter(void *p)
 {
     return WaitForSingleObject((HANDLE)p, INFINITE) == WAIT_OBJECT_0 ? 90 : 91;
+}
+
+static HANDLE mtx;
+static volatile LONG timer_apcs;
+
+static DWORD WINAPI mutex_try(void *p)
+{
+    (void)p;
+    return WaitForSingleObject(mtx, 50) == WAIT_TIMEOUT ? 60 : 61;
+}
+
+static DWORD WINAPI mutex_keep(void *p)
+{
+    (void)p;
+    return WaitForSingleObject(mtx, INFINITE) == WAIT_OBJECT_0 ? 62 : 63;   /* (and exits owning it) */
+}
+
+static DWORD WINAPI wait_then_set(void *p)
+{
+    HANDLE *e = p;
+    if (WaitForSingleObject(e[0], 5000) != WAIT_OBJECT_0)
+        return 1;
+    SetEvent(e[1]);
+    return 0;
+}
+
+static void CALLBACK timer_apc(void *ctx, DWORD lo, DWORD hi)
+{
+    (void)ctx; (void)lo; (void)hi;
+    InterlockedIncrement(&timer_apcs);
 }
 
 static void CALLBACK apc(ULONG_PTR v)
@@ -192,6 +228,97 @@ void start(void)
     if (WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &code))
         say_num("ntm3: its wait ended, exit", code);
     CloseHandle(h);
+    /* a named mutex */
+    mtx = CreateMutexA(0, TRUE, "ntm3 mutex");
+    if (mtx && WaitForSingleObject(mtx, 0) == WAIT_OBJECT_0)
+        say("ntm3: mutex taken again by its owner\n");
+    HANDLE m2 = CreateMutexA(0, FALSE, "ntm3 mutex");
+    DWORD le = GetLastError();
+    if (m2 && le == ERROR_ALREADY_EXISTS)
+        say("ntm3: mutex made again: already exists\n");
+    else
+        say_num("ntm3: mutex made again: last error", le);
+    HANDLE m3 = OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, "ntm3 mutex");
+    h = CreateThread(0, 0, mutex_try, 0, 0, &tid);
+    if (WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &code))
+        say_num("ntm3: another thread cannot have it, exit", code);
+    CloseHandle(h);
+    if (ReleaseMutex(m3) && ReleaseMutex(mtx) && !ReleaseMutex(mtx) && GetLastError() == ERROR_NOT_OWNER)
+        say("ntm3: mutex released twice, a third time not owned\n");
+    h = CreateThread(0, 0, mutex_keep, 0, 0, &tid);
+    WaitForSingleObject(h, 5000);
+    if (GetExitCodeThread(h, &code) && code == 62 && WaitForSingleObject(m2, 1000) == WAIT_ABANDONED)
+        say("ntm3: its owner exited: abandoned\n");
+    ReleaseMutex(m2);
+    CloseHandle(h);
+    CloseHandle(m2);
+    CloseHandle(m3);
+    /* a semaphore */
+    HANDLE sem = CreateSemaphoreA(0, 2, 3, 0);
+    LONG prev = -1;
+    if (WaitForSingleObject(sem, 0) == WAIT_OBJECT_0 && WaitForSingleObject(sem, 0) == WAIT_OBJECT_0 &&
+        WaitForSingleObject(sem, 0) == WAIT_TIMEOUT && ReleaseSemaphore(sem, 2, &prev) && prev == 0 &&
+        !ReleaseSemaphore(sem, 2, 0))
+        say("ntm3: semaphore counts, its limit kept\n");
+    /* wait-all: the mutex (free) and the semaphore (2): both taken */
+    HANDLE two[2] = { mtx, sem };
+    if (WaitForMultipleObjects(2, two, TRUE, 1000) == WAIT_OBJECT_0 && ReleaseMutex(mtx) &&
+        ReleaseSemaphore(sem, 1, &prev) && prev == 1)
+        say("ntm3: wait-all took both\n");
+    /* timers: periodic with an APC, and a manual one */
+    HANDLE tm = CreateWaitableTimerA(0, FALSE, 0);
+    LARGE_INTEGER due;
+    due.QuadPart = -500000;             /* 50 ms */
+    if (SetWaitableTimer(tm, &due, 20, timer_apc, 0, FALSE)) {
+        for (int i = 0; i < 50 && timer_apcs < 3; i++)
+            SleepEx(100, TRUE);
+        CancelWaitableTimer(tm);
+        if (timer_apcs >= 3)
+            say("ntm3: periodic timer's APCs ran\n");
+    }
+    HANDLE tm2 = CreateWaitableTimerA(0, TRUE, 0);
+    due.QuadPart = -300000;
+    if (SetWaitableTimer(tm2, &due, 0, 0, 0, FALSE) && WaitForSingleObject(tm2, 0) == WAIT_TIMEOUT &&
+        WaitForSingleObject(tm2, 2000) == WAIT_OBJECT_0 && WaitForSingleObject(tm2, 0) == WAIT_OBJECT_0)
+        say("ntm3: timer signaled when due, stays so\n");
+    /* SignalObjectAndWait; PulseEvent; a duplicate; a named event opened */
+    HANDLE ev2[2] = { CreateEventA(0, FALSE, FALSE, 0), CreateEventA(0, FALSE, FALSE, 0) };
+    h = CreateThread(0, 0, wait_then_set, ev2, 0, &tid);
+    if (SignalObjectAndWait(ev2[0], ev2[1], 5000, FALSE) == WAIT_OBJECT_0)
+        say("ntm3: signal and wait answered\n");
+    WaitForSingleObject(h, 5000);
+    CloseHandle(h);
+    HANDLE pe = CreateEventA(0, TRUE, FALSE, 0);
+    h = CreateThread(0, 0, waiter, pe, 0, &tid);
+    Sleep(30);
+    PulseEvent(pe);
+    if (WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &code) && code == 90 &&
+        WaitForSingleObject(pe, 0) == WAIT_TIMEOUT)
+        say("ntm3: pulse released the waiter, left it reset\n");
+    CloseHandle(h);
+    HANDLE dup = 0;
+    if (DuplicateHandle(GetCurrentProcess(), pe, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS) &&
+        SetEvent(dup) && CloseHandle(dup) && WaitForSingleObject(pe, 0) == WAIT_OBJECT_0)
+        say("ntm3: duplicated handle, same event\n");
+    HANDLE ne = CreateEventA(0, TRUE, FALSE, "ntm3 event"), no = OpenEventA(EVENT_ALL_ACCESS, FALSE, "ntm3 event");
+    if (ne && no && SetEvent(no) && WaitForSingleObject(ne, 0) == WAIT_OBJECT_0 &&
+        !OpenEventA(EVENT_ALL_ACCESS, FALSE, "ntm3 none") && GetLastError() == ERROR_FILE_NOT_FOUND)
+        say("ntm3: named event opened by name\n");
+    /* the time page moves */
+    DWORD t0 = GetTickCount();
+    FILETIME f0, f1;
+    GetSystemTimeAsFileTime(&f0);
+    Sleep(200);
+    DWORD dt = GetTickCount() - t0;
+    GetSystemTimeAsFileTime(&f1);
+    ULONGLONG df = (((ULONGLONG)f1.dwHighDateTime << 32 | f1.dwLowDateTime) -
+                    ((ULONGLONG)f0.dwHighDateTime << 32 | f0.dwLowDateTime)) / 10000;
+    if (dt >= 150 && dt < 1000 && df >= 150 && df < 1000)
+        say("ntm3: tick count and system time move\n");
+    else {
+        say_num("ntm3: ticks moved (ms)", dt);
+        say_num("ntm3: system time moved (ms)", df);
+    }
     CreateThread(0, 0, spinner, 0, 0, &tid);   /* (still spinning at ExitProcess) */
     Sleep(10);
     say("ntm3: done\n");

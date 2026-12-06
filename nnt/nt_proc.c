@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include "nnt.h"
@@ -171,7 +172,26 @@ void nt_raise_hard_error(struct call *c)
    (\KnownDlls: the loader takes system32); NtCreateDirectoryObject: a handle with its name */
 void nt_open_directory_object(struct call *c)
 {
-    done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+    char name[512];
+    struct handle *h;
+    size_t n;
+    if (read_oa_name(c, arg(c, 2), name, sizeof name)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    /* \BaseNamedObjects (and a session's): where kernel32 names its objects */
+    n = strlen(name);
+    if (n < 17 || strcasecmp(name + n - 17, "\\BaseNamedObjects")) {
+        done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+        return;
+    }
+    uint64_t hv = handle_new(c->q.pid, H_DIR, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->name = strdup("\\BaseNamedObjects");
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 void nt_create_directory_object(struct call *c)

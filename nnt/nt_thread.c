@@ -869,24 +869,41 @@ void nt_continue(struct call *c)
 }
 
 /* NtQueueApcThread(thread, routine, arg1, arg2, arg3) */
-void nt_queue_apc_thread(struct call *c)
+static int apc_add(struct thr *t, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2)
 {
-    struct thr *t = thread_of_handle(c, arg(c, 0));
     struct apc *a = malloc(sizeof *a);
-    if (!t || !a) {
-        free(a);
-        done(c, t ? STATUS_NO_MEMORY : STATUS_INVALID_HANDLE);
-        return;
-    }
+    if (!a)
+        return -1;
     a->next = 0;
-    a->routine = arg(c, 1);
-    a->a[0] = arg(c, 2);
-    a->a[1] = arg(c, 3);
-    a->a[2] = arg(c, 4);
+    a->routine = routine;
+    a->a[0] = a0;
+    a->a[1] = a1;
+    a->a[2] = a2;
     struct apc **e = &t->apcs;
     while (*e)
         e = &(*e)->next;
     *e = a;
+    return 0;
+}
+
+/* an APC from NNT (a timer's): queued; an alertable waiter woken to run it */
+void apc_queue(int pid, int tid, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    struct thr *t = thread(pid, tid, process_alive(pid));
+    if (!t || t->gone || apc_add(t, routine, a0, a1, a2))
+        return;
+    struct call *w = waits_take(pid, tid);
+    if (w)
+        apc_deliver(w, STATUS_USER_APC);
+}
+
+void nt_queue_apc_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t || apc_add(t, arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4))) {
+        done(c, t ? STATUS_NO_MEMORY : STATUS_INVALID_HANDLE);
+        return;
+    }
     int pid = c->q.pid, tid = t->tid;
     done(c, STATUS_SUCCESS);
     struct call *w = waits_take(pid, tid);      /* in an alertable wait: it ends, the APC runs */

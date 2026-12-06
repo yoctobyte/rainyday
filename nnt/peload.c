@@ -277,40 +277,25 @@ static void *map_file(const char *path)
 }
 
 #define KUSD 0x7FFE0000ull
+#include "kusd.h"
 
-static uint64_t nt_time_now(void)               /* 100 ns since 1601 */
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100 + 116444736000000000ull;
-}
-
+/* NNT's shared page (kept current by it), read-only; else a private copy */
 static void shared_user_data(void)
 {
+    const char *path = getenv("NNT_KUSER") ? getenv("NNT_KUSER") : KUSD_PATH;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        void *k = mmap((void *)KUSD, 0x1000, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0);
+        close(fd);
+        if (k == (void *)KUSD)
+            return;
+        if (k != MAP_FAILED)
+            munmap(k, 0x1000);
+    }
     uint8_t *k = mmap((void *)KUSD, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (k != (uint8_t *)KUSD)
         die("the shared user data page (0x7FFE0000)", "taken");
-    uint64_t now = nt_time_now();
-    struct timespec up;
-    clock_gettime(CLOCK_MONOTONIC, &up);
-    uint64_t itime = (uint64_t)up.tv_sec * 10000000 + (uint64_t)up.tv_nsec / 100;
-    W32(k, 0x004, 0x0FA00000);                  /* TickCountMultiplier: 15.625 ms << 24 */
-    W32(k, 0x008, itime); W32(k, 0x00C, itime >> 32); W32(k, 0x010, itime >> 32);   /* InterruptTime */
-    W32(k, 0x014, now); W32(k, 0x018, now >> 32); W32(k, 0x01C, now >> 32);         /* SystemTime */
-    W16(k, 0x02C, 0x8664); W16(k, 0x02E, 0x8664);       /* ImageNumberLow/High */
-    const char *sr = "C:\\ReactOS";
-    for (int i = 0; sr[i]; i++)
-        W16(k, 0x030 + 2 * i, sr[i]);           /* NtSystemRoot */
-    W32(k, 0x264, 1);                           /* NtProductType: NtProductWinNt */
-    W8(k, 0x268, 1);                            /* ProductTypeIsValid */
-    W32(k, 0x26C, 5); W32(k, 0x270, 2);         /* NtMajorVersion, NtMinorVersion: 5.2 */
-    static const int feats[] = { 2, 3, 6, 8, 9, 10, 12, 13, 14 };    /* cmpxchg8b, MMX, SSE, rdtsc, PAE, SSE2, NX, SSE3, cmpxchg16b */
-    for (unsigned i = 0; i < sizeof feats / sizeof feats[0]; i++)
-        W8(k, 0x274 + feats[i], 1);             /* ProcessorFeatures */
-    W32(k, 0x2E8, (uint32_t)sysconf(_SC_PHYS_PAGES));   /* NumberOfPhysicalPages */
-    uint64_t ticks = itime / 156250;
-    W32(k, 0x320, ticks); W32(k, 0x324, ticks >> 32); W32(k, 0x328, ticks >> 32);  /* TickCount */
-    W32(k, 0x330, (uint32_t)(now ^ (uint64_t)getpid() << 16));   /* Cookie */
+    kusd_fill(k);
     mprotect(k, 0x1000, PROT_READ);
 }
 

@@ -15,7 +15,8 @@
 # continued, threads (wait, exit code, a stack grown far), APCs (to
 # itself, to an alertable sleeper), another thread suspended, its context
 # read and set, terminated (spinning, waiting), ExitProcess with one still
-# spinning; "crash": unhandled, exit 0xC0000005.
+# spinning, mutexes, semaphores, timers, named objects, the time page
+# moving; "crash": unhandled, exit 0xC0000005.
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -110,7 +111,13 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'thread exit 10' 'deep stack thread exit 0' 'apc to itself ran' 'alertable sleeper exit 11' \
            'apc to a sleeping thread ran' 'suspended thread stays still' 'its context read (rip in its loop)' \
            'context set, resumed, exit 77' 'spinning thread terminated, exit 88' \
-           'waiting thread terminated, exit 89' "waiting thread's context read" 'its wait ended, exit 90' 'done'; do
+           'waiting thread terminated, exit 89' "waiting thread's context read" 'its wait ended, exit 90' \
+           'mutex taken again by its owner' 'mutex made again: already exists' \
+           'another thread cannot have it, exit 60' 'mutex released twice, a third time not owned' \
+           'its owner exited: abandoned' 'semaphore counts, its limit kept' 'wait-all took both' \
+           "periodic timer's APCs ran" 'timer signaled when due, stays so' 'signal and wait answered' \
+           'pulse released the waiter, left it reset' 'duplicated handle, same event' \
+           'named event opened by name' 'tick count and system time move' 'done'; do
     need "^rulsw: ntm3: $m\$"
   done
   need '^rulsw: ntm3 status 0$'
