@@ -5,6 +5,14 @@
 #define RAINYDAY_ASM_CPU_H
 
 #include <stdint.h>
+#include <stddef.h>
+
+/* no crc32c instruction: lib/crc32c.c's tables */
+static inline int arch_crc32c(uint32_t *crc, const void *p, size_t n)
+{
+    (void)crc; (void)p; (void)n;
+    return 0;
+}
 
 #define IRQ_MASK_LEVEL 3                /* the highest level the kernel's handlers serve */
 

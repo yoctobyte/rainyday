@@ -12,6 +12,7 @@
    read-only. Each mounted filesystem is a struct ext2_fs on its own
    block device; a device mounted twice shares its instance. */
 #include <stdint.h>
+#include "../lib/crc32c.h"
 #include "../fs.h"
 #include "../proc.h"
 #include "../errno.h"
@@ -313,27 +314,6 @@ static int corrupt(struct ext2_fs *fs, uint32_t ino, const char *what)
 }
 
 /* ---- checksums ---- */
-
-/* crc32c (Castagnoli), without the final inversion: ext4 chains it */
-static uint32_t crc32c_table[256];
-
-static void crc_init(void)
-{
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; k++)
-            c = (c & 1) ? (c >> 1) ^ 0x82F63B78u : c >> 1;
-        crc32c_table[i] = c;
-    }
-}
-
-static uint32_t crc32c(uint32_t crc, const void *data, size_t n)
-{
-    const uint8_t *p = data;
-    while (n--)
-        crc = crc32c_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
-    return crc;
-}
 
 static uint32_t crc32c_u32(uint32_t crc, uint32_t v)
 {
@@ -3382,7 +3362,6 @@ int ext2_mount(struct blkdev *d, int readonly, struct ext2_fs **out, struct inod
     else if (incompat & INCOMPAT_RECOVER)
         why = "the journal needs recovery";
     f->readonly = readonly || d->readonly || why;
-    crc_init();
     if (f->csum)
         f->seed = (incompat & INCOMPAT_CSUM_SEED) ? *(uint32_t *)(sb + 0x270)
                                                  : crc32c(0xFFFFFFFFu, f->uuid, 16);

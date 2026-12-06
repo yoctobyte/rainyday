@@ -162,9 +162,13 @@ int cpu_protect_param(const char *w)
     return 1;
 }
 
+int cpu_crc32c;                         /* the crc32 instruction (SSE4.2; asm/cpu.h) */
+
 void cpu_protect(void)
 {
     uint32_t r[4];
+    cpuid(1, 0, r);
+    cpu_crc32c = (r[2] >> 20) & 1;
     cpuid(0, 0, r);
     if (r[0] < 7)
         return;

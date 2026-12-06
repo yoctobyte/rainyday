@@ -30,7 +30,7 @@ struct blkdev {
     int (*flush)(struct blkdev *disk);
     int unflushed;
     uint32_t bsize;                     /* the cache's block size for it (bcache_init) */
-    uint64_t last_read;                 /* the cache's: the block read last (for read ahead) */
+    uint64_t last_read;                 /* the cache's: the block after the last read from the disk (read ahead) */
     int gone;                           /* its disk was removed: its I/O fails (EIO), its slot never reused */
     void *pm;                           /* its driver's suspend argument (pci_set_pm's): hibernation keeps it going */
     uint32_t max_sectors;               /* the disk's most in one transfer (0: BLK_MAX_SECTORS) */
