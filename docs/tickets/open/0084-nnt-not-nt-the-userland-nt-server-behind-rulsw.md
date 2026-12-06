@@ -40,8 +40,31 @@ Parked: not to be started without the owner's go.
 Done when (if picked up): a console PE program runs with its NT calls
 served by NNT through RULSW's forwarding.
 
+
+## Estimate (rough, not counted; 2026-12-06)
+
+From scratch: 150,000+ lines, most of it the GUI. Forked: about
+10,000-20,000 lines of our own, because two existing pieces match NNT
+almost exactly (forking and patching them is fine, the owner):
+- **wineserver** (~40k lines of C): already an NT object server in
+  userland: handles, the object namespace, processes, threads, waits,
+  the registry, files, completion ports, the window tree, message queues.
+  NNT's core.
+- **Wine's win32u** (~100k lines): Wine's win32k: window management,
+  GDI, input. NNT's GUI half, with a display-server backend of ours
+  (panorama or any Wayland compositor).
+Our own code: taking calls from RULSW instead of Wine's protocol, the
+remote operations through RULSW, the display backend, glue.
+
+ReactOS's win32ss (~300k lines) and its other servers are the
+alternative source; pick by what runs real apps (0083's question 2).
+
+First milestone with 0083: a console PE that writes "hello" and exits:
+only processes, files and the console from NNT, no GUI.
+
 ## Log
 
 - 2026-12-06: opened.
 - 2026-12-06: split from 0083 by the owner: RULSW the kernel (forwards), NNT the userland server. Parked.
 - 2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NNT the room (userland).
+- 2026-12-06: estimate added: forked from wineserver + win32u, ~10-20k lines of our own (150k+ from scratch).

@@ -136,6 +136,49 @@ byte-for-byte free of it (make check-units).
    GUI). Owner: that was before AI assistance, and built on top of the
    Windows kernel, with its own limits; not a reason to hold back.
 
+
+## Design: the split at the entrance, and nothing on minimal kernels (2026-12-06)
+
+The owner: no Linux syscall gets decorated with conditionals; split
+early. And no ABI machinery at all on minimal kernels (ESP32, small
+profiles): that is the biggest split.
+
+- **A build option, CONFIG_RULSW, a unit** (whole files; stubs in the
+  header; no #if CONFIG_ in .c files, as make check-units enforces).
+- **With it:** each process carries an ABI pointer; the syscall entry
+  makes one indirect call, `current->abi->dispatch(tf)`. The Linux table
+  (324 handlers, the switch in syscall.c) stays as it is.
+- **Without it:** there is no pointer in struct proc (the field exists
+  under the option, in the header) and abi.h's inline stub calls the
+  Linux dispatcher directly: not an indirect call, not a branch, zero
+  bytes. The ESP32 and small x86 profiles build exactly as today.
+- **The other hooks**, each one call through the same header (stubbed to
+  the Linux path without the option): exec (the format table: ELF, #!,
+  PE), fault and exception delivery (signal or NT exception), the
+  asynchronous delivery (signal or APC), process exit. About five spots.
+- **Starting a PE:** exec sees MZ and runs a userland loader (as Linux's
+  binfmt_misc): the kernel never parses PE.
+- **Shared kernel services:** the NT side reaches memory, threads and
+  files through a narrow internal interface: the same functions the
+  Linux syscalls call underneath. Linux code never knows NT exists.
+
+## Estimate (rough, not counted)
+
+RULSW, all in its own files behind the option: about 1,500-2,500 lines.
+- entry split and the ABI table: ~50
+- PE start (MZ at exec, hand-off to the userland loader): ~150
+- forwarding: an NT call becomes a message to NNT (0084), the thread
+  waits for the reply: ~400-600
+- remote operations NNT needs on a client: map memory into it, create a
+  thread in it, get/set a thread's registers, suspend/resume: ~600-1,200
+  (ptrace and process_vm_readv exist already: part of this is there)
+- NT exceptions and APCs into user code (KiUserExceptionDispatcher,
+  KiUserApcDispatcher): ~300
+
+First milestone, with NNT: a console PE that writes "hello" and exits
+(the entry split, PE start, forwarding; from NNT only processes, files,
+the console). Tested together with 0084 throughout.
+
 ## Log
 
 - 2026-12-06: opened, parked (the owner's wish, via poke-bc's draft; not scheduled).
@@ -146,3 +189,4 @@ byte-for-byte free of it (make check-units).
 - 2026-12-06: Owner: likes the userland NT design (NT 3.51 style: the NT services and win32k in userland servers, a minimal kernel part); design question 1 is decided that way. Name: the owner's gut says "Not NT", NNT, as a candidate next to RULSW (final name still open).
 - 2026-12-06: Owner: two distinct projects. RULSW (this ticket) is the kernel side only: PE processes recognised, their NT calls forwarded as messages. NNT ("Not NT", ticket 0084) is the userland server that implements them. Where this ticket describes NT services, they belong to NNT.
 - 2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NNT the room (userland).
+- 2026-12-06: the design of the split (no ABI pointer or indirect call without CONFIG_RULSW: ESP32 and small profiles untouched) and the estimate, ~1.5-2.5k lines.
