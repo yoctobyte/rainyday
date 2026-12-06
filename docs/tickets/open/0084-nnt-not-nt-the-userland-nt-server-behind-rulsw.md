@@ -68,3 +68,4 @@ only processes, files and the console from NNT, no GUI.
 - 2026-12-06: split from 0083 by the owner: RULSW the kernel (forwards), NNT the userland server. Parked.
 - 2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NNT the room (userland).
 - 2026-12-06: estimate added: forked from wineserver + win32u, ~10-20k lines of our own (150k+ from scratch).
+- 2026-12-06: Owner's layering: RULSW kernel, ReactOS's low libraries, Wine's higher DLLs; NNT was meant to be our own, but wineserver + win32u already are that server in userland: reuse them (forked, patched), our own code the glue. NNT must answer ReactOS's ntdll's syscalls (its table), not Wine's protocol.

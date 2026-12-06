@@ -190,3 +190,4 @@ the console). Tested together with 0084 throughout.
 - 2026-12-06: Owner: two distinct projects. RULSW (this ticket) is the kernel side only: PE processes recognised, their NT calls forwarded as messages. NNT ("Not NT", ticket 0084) is the userland server that implements them. Where this ticket describes NT services, they belong to NNT.
 - 2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NNT the room (userland).
 - 2026-12-06: the design of the split (no ABI pointer or indirect call without CONFIG_RULSW: ESP32 and small profiles untouched) and the estimate, ~1.5-2.5k lines.
+- 2026-12-06: Owner's layering (2026-12-06): RULSW the kernel; ReactOS's standard low libraries (ntdll, kernel32 core, ...) as the userland on top of it, unmodified where possible (the truest test of RULSW's syscalls); Wine's higher DLLs on top of those (as ReactOS itself does); NNT the server underneath, built largely from Wine's wineserver + win32u (0084).
