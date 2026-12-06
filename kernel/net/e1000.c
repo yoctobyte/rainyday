@@ -60,6 +60,12 @@ static int is_pch(uint16_t id)
         || (id >= 0x15D6 && id <= 0x15D8) || id == 0x15E3;
 }
 
+/* I217 on (Lynx Point and later): not the 82579 */
+static int is_lpt(uint16_t id)
+{
+    return is_pch(id) && id != 0x1502 && id != 0x1503;
+}
+
 static int is_igb(uint16_t id)
 {
     return ((id >= 0x10C9 && id <= 0x10E8 && id != 0x10D3) || id >= 0x1500) && !is_pch(id);
@@ -90,6 +96,14 @@ static int is_igb(uint16_t id)
 #define SRRCTL 0xC00C                   /* igb: queue 0's receive buffer size and descriptor type */
 #define RXDCTL 0xC028                   /* igb: queue 0 on (bit 25) */
 #define TXDCTL 0xE028
+/* PCH (Linux's e1000_initialize_hw_bits_ich8lan: bits the datasheet wants
+   set, without which the send side may stall) */
+#define TXDCTL0 0x3828
+#define TXDCTL1 0x3928
+#define TARC0  0x3840
+#define TARC1  0x3940
+#define RFCTL  0x5008
+#define PBECCSTS 0x100C                 /* Lynx Point on: the packet buffer's ECC (bit 16) */
 #define QUEUE_ENABLE (1u << 25)
 #define MTA    0x5200                   /* the multicast table: 128 words */
 #define RAL0   0x5400
@@ -98,6 +112,8 @@ static int is_igb(uint16_t id)
 #define CTRL_ASDE   (1u << 5)           /* speed: detect it */
 #define CTRL_SLU    (1u << 6)           /* set link up */
 #define CTRL_RST    (1u << 26)
+#define CTRL_MEHE   (1u << 19)          /* (with the ECC: memory errors handled) */
+#define TCTL_MULR   (1u << 28)
 #define STATUS_LU   (1u << 1)
 #define STATUS_LAN_INIT_DONE (1u << 9)  /* PCH: the NVM loaded after a reset (cleared by software) */
 #define SWFLAG      (1u << 5)
@@ -157,7 +173,10 @@ struct card {
     uint8_t *rxbuf, *txbuf;             /* NRX and NTX buffers of BUFSZ */
     volatile uint8_t *regs;
     unsigned rx_next, tx_tail;
-    int e1000e, igb, pch;
+    int e1000e, igb, pch, lpt;
+    uint64_t tx_stuck_since;            /* the ring full and the card's head still since (ns; 0: not) */
+    uint32_t tx_stuck_head;
+    unsigned tx_resets;
     uint8_t mac[6];
     struct pci_dev pci;
     struct netdev *dev;
@@ -302,14 +321,45 @@ static void irq2(void) { card_irq(&cards[2]); }
 static void irq3(void) { card_irq(&cards[3]); }
 static void (*const irqs[NCARD])(void) = { irq0, irq1, irq2, irq3 };
 
+/* the ring full: a card that has not moved its head for a second while
+   frames wait has hung its send side (Linux: "Detected Hardware Unit
+   Hang"): said, with its registers, and the card set up again (as after
+   a suspend), so the interface comes back by itself */
+static int hw_setup(struct card *c, int first);
+
+static void tx_stuck(struct card *c)
+{
+    uint64_t now = clock_ns();
+    uint32_t head = rd(c, TDH);
+    if (!c->tx_stuck_since || head != c->tx_stuck_head) {
+        c->tx_stuck_since = now;
+        c->tx_stuck_head = head;
+        return;
+    }
+    if (now - c->tx_stuck_since < 1000000000ull)
+        return;
+    c->tx_resets++;
+    kprintf("rainyday: %s: the card's send side hung (head %u tail %u, ours %u; status %#x tctl %#x txdctl %#x tarc %#x %#x): reset %u\n",
+            c->dev->name, head, rd(c, TDT), c->tx_tail, rd(c, STATUS), rd(c, TCTL),
+            c->pch ? rd(c, TXDCTL0) : 0, c->pch ? rd(c, TARC0) : 0, c->pch ? rd(c, TARC1) : 0, c->tx_resets);
+    wr(c, IMC, 0xFFFFFFFFu);
+    hw_setup(c, 0);
+    c->dev->nocarrier = !(rd(c, STATUS) & STATUS_LU);
+    wr(c, IMS, INT_RXT0 | INT_RXO | INT_RXDMT0 | INT_LSC | INT_TXDW);
+    rd(c, ICR);
+}
+
 static int e1000_send(struct netdev *dev, const void *frame, size_t len)
 {
     struct card *c = dev->priv;
     if (len > BUFSZ)
         return -1;
     struct tx_desc *d = &c->tx[c->tx_tail];
-    if (d->cmd && !(d->status & DD))
-        return -1;                      /* the ring is full */
+    if (d->cmd && !(d->status & DD)) {  /* the ring is full */
+        tx_stuck(c);
+        return -1;
+    }
+    c->tx_stuck_since = 0;
     memcpy(txb(c, c->tx_tail), frame, len);
     d->addr = dma_addr(txb(c, c->tx_tail));
     d->length = (uint16_t)len;
@@ -328,6 +378,25 @@ static int e1000_send(struct netdev *dev, const void *frame, size_t len)
 static uint32_t mac0(struct card *c)
 {
     return c->mac[0] | c->mac[1] << 8 | c->mac[2] << 16 | (uint32_t)c->mac[3] << 24;
+}
+
+/* PCH: as Linux's e1000_initialize_hw_bits_ich8lan (the MAC's reserved
+   bits the datasheet asks for: both send queues' descriptor control, the
+   send arbitration, NFS filtering off; ECC on from Lynx Point) */
+static void pch_hw_bits(struct card *c)
+{
+    wr(c, CTRL_EXT, rd(c, CTRL_EXT) | 1u << 22);
+    wr(c, TXDCTL0, rd(c, TXDCTL0) | 1u << 22);
+    wr(c, TXDCTL1, rd(c, TXDCTL1) | 1u << 22);
+    wr(c, TARC0, rd(c, TARC0) | 1u << 23 | 1u << 24 | 1u << 26 | 1u << 27);
+    uint32_t t1 = rd(c, TARC1) | 1u << 24 | 1u << 26 | 1u << 30;
+    t1 = rd(c, TCTL) & TCTL_MULR ? t1 & ~(1u << 28) : t1 | 1u << 28;
+    wr(c, TARC1, t1);
+    wr(c, RFCTL, rd(c, RFCTL) | 0x40 | 0x80);
+    if (c->lpt) {
+        wr(c, PBECCSTS, rd(c, PBECCSTS) | 1u << 16);
+        wr(c, CTRL, rd(c, CTRL) | CTRL_MEHE);
+    }
 }
 
 /* the card reset and set up: the link, its address, the rings (empty);
@@ -421,6 +490,9 @@ static int hw_setup(struct card *c, int first)
     if (c->igb || c->pch)
         wr(c, CTRL_EXT, rd(c, CTRL_EXT) | DRV_LOAD);
     c->tx_tail = 0;
+    c->tx_stuck_since = 0;
+    if (c->pch)
+        pch_hw_bits(c);
     wr(c, TCTL, TCTL_EN | TCTL_PSP | 0x10u << 4 | 0x40u << 12);    /* collision threshold, distance */
     wr(c, TIPG, 10 | 8u << 10 | 6u << 20);                         /* the gaps, for copper */
     return 0;
@@ -450,6 +522,7 @@ static int card(struct card *c, struct pci_dev *d)
         c->txbuf = P2V(tpa);
     }
     c->pch = is_pch(d->device);
+    c->lpt = is_lpt(d->device);
     c->e1000e = d->device == 0x10D3 || c->pch;
     c->igb = is_igb(d->device);
     pci_enable_mem_and_dma(d);
