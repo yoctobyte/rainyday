@@ -30,10 +30,20 @@ then the copies.
 1. **Measure first.** Run perf or rdtsc counters on the NUC while black
    streams: interrupts a second, context switches a second, and time in
    rumpusb, the kernel and the client. That shows which of 2-4 matters.
-2. **Fewer xHCI interrupts per isochronous transfer.** NetBSD's xhci.c
-   asks for an interrupt on every frame (BEI is under #if 0). Set BEI on
-   all but the last TRB of a transfer; it's a small local patch in our
-   tree. Check the IMOD setting too (8000/s, LynxPoint 4000/s).
+2. **Fewer xHCI interrupts per isochronous transfer, without patching
+   NetBSD.** The owner's rule (2026-12-06): don't patch borrowed driver
+   code unless there's no way around it, and then as a clearly marked
+   patch file applied by tools/rump-build.sh, never a silent edit.
+   Packaging is undecided (Alpine for now, maybe Debian). Ways around
+   it first:
+   (a) The interrupter's moderation interval (IMOD), written from our
+       own host glue in rumpusb after attach: rumpusb owns the BAR
+       through vfio.
+   (b) Fewer, larger transfers: more frames per transfer, a client's
+       choice.
+   (c) Coalescing on our side of the vfio interrupt.
+   Only if all of these fall short: a marked patch to set BEI on all but
+   the last TRB (NetBSD's xhci.c has it under #if 0).
 3. **Batching.** The server sends every completion queued since the last
    wake in one go (route A: one writev; route B: one write of several
    COMPLETE messages to /dev/usb-host, which the kernel would then
