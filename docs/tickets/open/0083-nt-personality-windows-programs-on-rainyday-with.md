@@ -7,10 +7,15 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-06
-summary: Parked wish (owner, not scheduled): optional NT personality ("LSW", the reverse of WSL1): PE executables run as native NT processes on Rainyday, with the ReactOS userland (ntdll, kernel32, ...) on top; win32k as a userland server, not in the kernel. A build option, not a fifth wheel.
+summary: Parked wish (owner, not scheduled): RULSW, "Rainyday Unix-Like Subsystem for Windows" (WSL mirrored), an optional NT personality: PE executables run as native NT processes on Rainyday, with the ReactOS userland (ntdll, kernel32, ...) on top; win32k as a userland server, not in the kernel. A build option, not a fifth wheel.
 ---
 
-# 0083 NT personality: Windows programs on Rainyday with the ReactOS userland
+# 0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an NT personality with the ReactOS userland)
+
+The name is the owner's (2026-12-06): the WSL pattern mirrored, "[host]
+Subsystem for [guest programs]". Unix-like because UNIX and POSIX are
+trademarks (and NT's "POSIX subsystem", PSXSS, meant the opposite). Inside
+the kernel it stays the NT personality (abi=nt).
 
 Owner's idea and direction, 2026-12-06 (drafted by poke-bc from a discussion
 with the owner). **Parked: a wish, not scheduled. Don't start it without the
@@ -91,3 +96,4 @@ byte-for-byte free of it (make check-units).
 ## Log
 
 - 2026-12-06: opened, parked (the owner's wish, via poke-bc's draft; not scheduled).
+- 2026-12-06: named RULSW by the owner (via poke-bc); the kernel side stays "the NT personality" (abi=nt).
