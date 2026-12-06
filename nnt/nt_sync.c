@@ -1,0 +1,257 @@
+/* NNT: events and waits (ticket 0084). A wait that cannot be satisfied
+   now stays pending: NNT keeps the call and does not answer, so the
+   thread stays parked in the kernel (RULSW) until an event it waits for
+   is set (by another thread's NtSetEvent) or its timeout passes (NNT's
+   loop polls /dev/rulsw no longer than the nearest deadline). Events
+   are per process for now (named ones shared between processes: later). */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "nnt.h"
+
+#define STATUS_TIMEOUT 0x102u
+#define MAXIMUM_WAIT_OBJECTS 64
+
+static uint64_t now_ns(int clock)
+{
+    struct timespec ts;
+    clock_gettime(clock, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* ---- events: H_EVENT, x[0] set, x[1] manual reset ---- */
+
+static void wake(int pid);
+
+/* NtCreateEvent(handle*, access, oa, type (0 notification: manual, 1 synchronization: auto), initial) */
+void nt_create_event(struct call *c)
+{
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_EVENT, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->x[0] = (uint8_t)arg(c, 4) != 0;
+    h->x[1] = (uint32_t)arg(c, 3) == 0;
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+uint64_t event_new(int pid, int set, int manual)
+{
+    struct handle *h;
+    uint64_t hv = handle_new(pid, H_EVENT, &h);
+    if (hv) {
+        h->x[0] = (uint64_t)set;
+        h->x[1] = (uint64_t)manual;
+    }
+    return hv;
+}
+
+static void set_state(struct call *c, int set)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_EVENT);
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint32_t prev = (uint32_t)h->x[0];
+    h->x[0] = (uint64_t)set;
+    if (arg(c, 1))
+        poke(c->q.pid, arg(c, 1), &prev, 4);
+    int pid = c->q.pid;
+    done(c, STATUS_SUCCESS);
+    if (set)
+        wake(pid);
+}
+
+/* NtSetEvent(handle, prev*), NtResetEvent(handle, prev*), NtClearEvent(handle) */
+void nt_set_event(struct call *c) { set_state(c, 1); }
+void nt_reset_event(struct call *c) { set_state(c, 0); }
+void nt_clear_event(struct call *c) { c->q.arg[1] = 0; set_state(c, 0); }
+
+/* ---- waits ---- */
+
+struct waiter {
+    struct waiter *next;
+    struct call *c;
+    int n, all;
+    uint64_t h[MAXIMUM_WAIT_OBJECTS];
+    uint64_t deadline;                  /* CLOCK_MONOTONIC ns; 0: none */
+};
+static struct waiter *waiters;
+
+/* 1: satisfied (and answered) */
+static int try_wait(struct waiter *w)
+{
+    struct handle *hs[MAXIMUM_WAIT_OBJECTS];
+    for (int i = 0; i < w->n; i++) {
+        hs[i] = handle_get(w->c->q.pid, w->h[i], H_EVENT);
+        if (!hs[i]) {
+            done(w->c, STATUS_INVALID_HANDLE);
+            return 1;
+        }
+    }
+    if (w->all) {
+        for (int i = 0; i < w->n; i++)
+            if (!hs[i]->x[0])
+                return 0;
+        for (int i = 0; i < w->n; i++)
+            if (!hs[i]->x[1])
+                hs[i]->x[0] = 0;
+        done(w->c, 0);
+        return 1;
+    }
+    for (int i = 0; i < w->n; i++)
+        if (hs[i]->x[0]) {
+            if (!hs[i]->x[1])
+                hs[i]->x[0] = 0;
+            done(w->c, (uint32_t)i);    /* STATUS_WAIT_0 + i */
+            return 1;
+        }
+    return 0;
+}
+
+static void wake(int pid)
+{
+    for (struct waiter **p = &waiters; *p;) {
+        struct waiter *w = *p;
+        if (w->c->q.pid == pid && try_wait(w)) {
+            *p = w->next;
+            free(w);
+        } else {
+            p = &w->next;
+        }
+    }
+}
+
+static void wait_on(struct call *c, int n, const uint64_t *h, int all, uint64_t timeout_p)
+{
+    struct waiter *w = calloc(1, sizeof *w);
+    if (!w) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    w->c = c;
+    w->n = n;
+    w->all = all;
+    memcpy(w->h, h, 8 * (size_t)n);
+    int64_t t = 0;
+    int has_timeout = timeout_p != 0;
+    if (has_timeout && peek(c->q.pid, timeout_p, &t, 8)) {
+        free(w);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (try_wait(w)) {
+        free(w);
+        return;
+    }
+    if (has_timeout) {
+        uint64_t mono = now_ns(CLOCK_MONOTONIC), rel;
+        if (t <= 0)                     /* relative, in 100 ns */
+            rel = (uint64_t)-t * 100;
+        else {                          /* absolute, NT time */
+            uint64_t real = now_ns(CLOCK_REALTIME) / 100 + 116444736000000000ull;
+            rel = (uint64_t)t > real ? ((uint64_t)t - real) * 100 : 0;
+        }
+        if (!rel) {
+            free(w);
+            done(c, STATUS_TIMEOUT);
+            return;
+        }
+        w->deadline = mono + rel;
+    }
+    if (verbose)
+        fprintf(stderr, "nnt:   %d/%d waits\n", c->q.pid, c->q.tid);
+    w->next = waiters;
+    waiters = w;
+}
+
+/* NtWaitForSingleObject(handle, alertable, timeout*) */
+void nt_wait_for_single_object(struct call *c)
+{
+    uint64_t h = arg(c, 0);
+    wait_on(c, 1, &h, 0, arg(c, 2));
+}
+
+/* NtWaitForMultipleObjects(count, handles*, type (0 all, 1 any), alertable, timeout*) */
+void nt_wait_for_multiple_objects(struct call *c)
+{
+    uint64_t h[MAXIMUM_WAIT_OBJECTS];
+    uint32_t n = (uint32_t)arg(c, 0);
+    if (!n || n > MAXIMUM_WAIT_OBJECTS) {
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (peek(c->q.pid, arg(c, 1), h, 8 * (size_t)n)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    wait_on(c, (int)n, h, (uint32_t)arg(c, 2) == 0, arg(c, 4));
+}
+
+/* NtDelayExecution(alertable, interval*): a wait on nothing */
+void nt_delay_execution(struct call *c)
+{
+    struct waiter *w = calloc(1, sizeof *w);
+    int64_t t = 0;
+    if (!w || peek(c->q.pid, arg(c, 1), &t, 8)) {
+        free(w);
+        done(c, w ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY);
+        return;
+    }
+    uint64_t rel = t <= 0 ? (uint64_t)-t * 100 : 0;
+    if (t > 0) {
+        uint64_t real = now_ns(CLOCK_REALTIME) / 100 + 116444736000000000ull;
+        rel = (uint64_t)t > real ? ((uint64_t)t - real) * 100 : 0;
+    }
+    if (!rel) {
+        free(w);
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    w->c = c;
+    w->n = 0;
+    w->all = 1;                         /* (no objects: only the deadline ends it) */
+    w->deadline = now_ns(CLOCK_MONOTONIC) + rel;
+    w->next = waiters;
+    waiters = w;
+}
+
+/* the poll timeout (ms) to the nearest deadline; -1: none. Expired waits answered. */
+int waits_expire(void)
+{
+    uint64_t now = now_ns(CLOCK_MONOTONIC), next = 0;
+    for (struct waiter **p = &waiters; *p;) {
+        struct waiter *w = *p;
+        if (w->deadline && w->deadline <= now) {
+            *p = w->next;
+            done(w->c, w->n ? STATUS_TIMEOUT : STATUS_SUCCESS);
+            free(w);
+            continue;
+        }
+        if (w->deadline && (!next || w->deadline < next))
+            next = w->deadline;
+        p = &w->next;
+    }
+    if (!next)
+        return -1;
+    return (int)((next - now + 999999) / 1000000);
+}
+
+/* a waiting thread went (RULSW_GONE): 1 if it was one of these */
+int waits_gone(uint64_t tag)
+{
+    for (struct waiter **p = &waiters; *p; p = &(*p)->next)
+        if ((*p)->c->q.tag == tag) {
+            struct waiter *w = *p;
+            *p = w->next;
+            free(w->c);
+            free(w);
+            return 1;
+        }
+    return 0;
+}

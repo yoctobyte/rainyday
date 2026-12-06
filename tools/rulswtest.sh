@@ -5,7 +5,12 @@
 # unimplemented call, a bad buffer, NtTerminateProcess with 42. Also: no
 # NNT, no entering (ENXIO). M1: a PE (user/ntraw.c, mingw, no imports)
 # run directly (exec sees MZ and runs nnt/peload) and through peload:
-# its TEB (gs), PEB (rcx, gs:0x60), image base, exit status 7.
+# its TEB (gs), PEB (rcx, gs:0x60), image base, exit status 7. M2:
+# user/nthello.c, importing only kernel32, with ReactOS's own ntdll and
+# kernel32 (unmodified, from its x64 ISO): ntdll's loader, kernel32's
+# init (CSR connects to NNT), GetStdHandle, WriteFile, ExitProcess(3).
+# ReactOS's files: ROS_SYSTEM32 (a directory), else ROS_ISO (7z
+# extracts them); without either M2 is skipped (said so).
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,11 +18,29 @@ kernel=$1 bb=$2
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-rulsw.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 CC=${RULSWCC:-gcc -O2 -Wall -static}
-$CC -I"$here/../include/uapi" -o "$work/nnt" "$here/../nnt/nnt.c" || exit 1
+$CC -I"$here/../include/uapi" -o "$work/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c || exit 1
 $CC -I"$here/../include/uapi" -o "$work/rulswtest" "$here/../user/rulswtest.c" || exit 1
 $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../nnt/peload.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -e ntmain \
   -Wl,--subsystem,console -o "$work/ntraw.exe" "$here/../user/ntraw.c" || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.exe" "$here/../user/nthello.c" -lkernel32 || exit 1
+ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls)
+ros=${ROS_SYSTEM32:-}
+iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
+if [[ -z $ros && -n $iso && -f $iso ]] && command -v 7z >/dev/null; then
+  ros=$work/ros
+  7z e -y -o"$ros" "$iso" "${ros_files[@]/#/reactos/system32/}" >/dev/null || ros=
+fi
+m2=()
+if [[ -n $ros ]]; then
+  for f in "${ros_files[@]}"; do
+    [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
+    m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$ros/$f")
+  done
+  m2+=("bin/nthello.exe=$work/nthello.exe")
+else
+  echo "rulswtest: M2 skipped: no ReactOS system32 (ROS_SYSTEM32 or ROS_ISO)"
+fi
 cat > "$work/run.sh" <<'EOS'
 #!/bin/sh
 exec </dev/console >/dev/console 2>&1
@@ -31,13 +54,17 @@ ntraw.exe | sed "s/^/rulsw: /"
 ntraw.exe; echo "rulsw: ntraw.exe direct exit $?"
 /usr/lib/nnt/peload /bin/ntraw.exe > /tmp/pe.out; echo "rulsw: peload exit $?"; sed 's/^/rulsw: via peload: /' /tmp/pe.out
 PELOAD_RELOCATE=1 ntraw.exe > /tmp/pe2.out; echo "rulsw: relocated exit $?"; sed 's/^/rulsw: relocated: /' /tmp/pe2.out
+if [ -e /bin/nthello.exe ]; then
+  timeout 30 nthello.exe | sed "s/^/rulsw: /"
+  nthello.exe >/dev/null; echo "rulsw: nthello status $?"
+fi
 sed 's/^/rulsw: log: /' /tmp/nnt.log
 echo RULSW-DONE
 poweroff -f
 EOS
 chmod 755 "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" >/dev/null
-timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 256M -kernel "$kernel" \
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "${m2[@]}" >/dev/null
+timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
@@ -50,7 +77,7 @@ need '^rulsw: hello from an NT process$'
 need '^rulsw: NtWriteFile status 0, iosb 0 32$'
 need '^rulsw: NtClose of a bad handle 0xc0000008$'
 need '^rulsw: NtYieldExecution 0xc0000002$'
-need '^rulsw: NtWriteFile of a bad buffer 0xc0000185$'
+need '^rulsw: NtWriteFile of a bad buffer 0xc0000005$'
 need '^rulsw: exit 42$'
 need '^rulsw: log: nnt: not implemented: NtYieldExecution (288)$'
 need '^rulsw: ntraw: hello from a PE$'
@@ -62,6 +89,10 @@ need '^rulsw: peload exit 7$'
 need '^rulsw: via peload: ntraw: TEB ok$'
 need '^rulsw: relocated exit 7$'
 need '^rulsw: relocated: ntraw: image base ok$'
+if [[ ${#m2[@]} -gt 0 ]]; then
+  need '^rulsw: nthello: hello from kernel32$'
+  need '^rulsw: nthello status 3$'
+fi
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 [[ $ok == 1 ]] && echo "rulswtest: PASS" || { echo "rulswtest: FAILED"; exit 1; }

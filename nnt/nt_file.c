@@ -1,0 +1,748 @@
+/* NNT: files and sections (ticket 0084).
+
+   Names: an NT file name (\??\C:\ReactOS\system32\kernel32.dll) is a
+   Linux path: drive C: is NNT_ROOT/c, Z: is /; each component found
+   without regard to case, as NT does. NNT finds it (it sees the same
+   tree), the client opens it (a delegated openat, the path put below its
+   stack pointer), so the fd is the client's own and reads and writes go
+   straight to it.
+
+   Sections: an image section (SEC_IMAGE) is a PE file; its view is the
+   image laid out as its headers say (NNT copies the headers and sections
+   into an anonymous mapping of the client, then sets each section's
+   protection). Not relocated, as with NT: a view not at the image's base
+   gets STATUS_IMAGE_NOT_AT_BASE and ntdll's loader relocates it. A data
+   section over a file is mmap of the fd. */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "nnt.h"
+
+static const char *root(void)
+{
+    const char *r = getenv("NNT_ROOT");
+    return r ? r : "/usr/lib/nnt";
+}
+
+/* a component of dir, without regard to case: its real name into out */
+static int find_ci(const char *dir, const char *name, char *out, size_t n)
+{
+    char p[PATH_MAX];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%s", dir, name);
+    if (!lstat(p, &st)) {
+        snprintf(out, n, "%s", name);
+        return 0;
+    }
+    DIR *d = opendir(*dir ? dir : "/");
+    if (!d)
+        return -1;
+    struct dirent *e;
+    int found = -1;
+    while ((e = readdir(d)))
+        if (!strcasecmp(e->d_name, name)) {
+            snprintf(out, n, "%s", e->d_name);
+            found = 0;
+            break;
+        }
+    closedir(d);
+    return found;
+}
+
+/* an NT name to a Linux path; all but the last component must exist */
+static uint32_t nt_to_linux(const char *nt, char *lin, size_t n)
+{
+    const char *p = nt;
+    static const char *prefix[] = { "\\??\\", "\\DosDevices\\", "\\GLOBAL??\\", 0 };
+    char sysroot[PATH_MAX];
+    for (int i = 0; prefix[i]; i++)
+        if (!strncasecmp(p, prefix[i], strlen(prefix[i]))) {
+            p += strlen(prefix[i]);
+            break;
+        }
+    if (!strncasecmp(p, "\\SystemRoot", 11) && (p[11] == '\\' || !p[11])) {
+        snprintf(sysroot, sizeof sysroot, "C:\\ReactOS%s", p + 11);
+        p = sysroot;
+    }
+    if (!p[0] || p[1] != ':' || (p[2] && p[2] != '\\'))
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    char drive = (char)(p[0] | 0x20);
+    size_t at;
+    if (drive == 'c')
+        at = (size_t)snprintf(lin, n, "%s/c", root());
+    else if (drive == 'z')
+        at = (size_t)snprintf(lin, n, "%s", "");
+    else
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    p += 2;
+    size_t top = at;                    /* (.. stops at the drive's root) */
+    while (*p) {
+        while (*p == '\\')
+            p++;
+        if (!*p)
+            break;
+        char comp[NAME_MAX + 1], real[NAME_MAX + 1];
+        size_t k = 0;
+        while (*p && *p != '\\' && k < NAME_MAX)
+            comp[k++] = *p++;
+        comp[k] = 0;
+        if (!strcmp(comp, "."))
+            continue;
+        if (!strcmp(comp, "..")) {
+            char *s = strrchr(lin, '/');
+            if (s && (size_t)(s - lin) >= top) {
+                *s = 0;
+                at = (size_t)(s - lin);
+            }
+            continue;
+        }
+        int last = !*p || !p[strspn(p, "\\")];
+        if (find_ci(lin, comp, real, sizeof real) < 0) {
+            if (!last)
+                return STATUS_OBJECT_PATH_NOT_FOUND;
+            snprintf(real, sizeof real, "%s", comp);
+        }
+        at += (size_t)snprintf(lin + at, at < n ? n - at : 0, "/%s", real);
+        if (at >= n)
+            return STATUS_OBJECT_NAME_INVALID;
+    }
+    if (!*lin)
+        snprintf(lin, n, "/");
+    return 0;
+}
+
+static void basic_info(const struct stat *st, uint8_t b[0x28])
+{
+    memset(b, 0, 0x28);
+    uint64_t t[4] = {
+        (uint64_t)st->st_ctim.tv_sec * 10000000 + (uint64_t)st->st_ctim.tv_nsec / 100,
+        (uint64_t)st->st_atim.tv_sec * 10000000 + (uint64_t)st->st_atim.tv_nsec / 100,
+        (uint64_t)st->st_mtim.tv_sec * 10000000 + (uint64_t)st->st_mtim.tv_nsec / 100,
+        (uint64_t)st->st_ctim.tv_sec * 10000000 + (uint64_t)st->st_ctim.tv_nsec / 100 };
+    for (int i = 0; i < 4; i++)
+        t[i] += 116444736000000000ull;
+    memcpy(b, t, 32);
+    *(uint32_t *)(b + 0x20) = S_ISDIR(st->st_mode) ? 0x10 : 0x80;   /* DIRECTORY : NORMAL */
+}
+
+static uint32_t iosb(struct call *c, uint64_t addr, uint32_t status, uint64_t info)
+{
+    uint64_t b[2] = { status, info };   /* Status (pointer-sized), Information */
+    if (addr && poke(c->q.pid, addr, b, sizeof b))
+        return STATUS_ACCESS_VIOLATION;
+    return status;
+}
+
+/* ---- NtReadFile, NtWriteFile (handle, event, apc, apcctx, iosb, buffer, length, offset*, key) ---- */
+
+static void rw_done(struct call *c, int64_t r)
+{
+    uint32_t st = STATUS_SUCCESS;
+    if (r < 0)
+        st = from_errno(r);
+    else if (r == 0 && c->v[1] && c->v[0] == L_read)
+        st = STATUS_END_OF_FILE;
+    done(c, iosb(c, arg(c, 4), st, r < 0 ? 0 : (uint64_t)r));
+}
+
+static void rw(struct call *c, int write)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint64_t off_p = arg(c, 7), buf = arg(c, 5), len = (uint32_t)arg(c, 6);
+    int64_t off = -2;
+    if (off_p && peek(c->q.pid, off_p, &off, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    c->v[1] = len;
+    if (off >= 0) {
+        c->v[0] = write ? L_pwrite64 : L_pread64;
+        delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, (uint64_t)off, 0, 0);
+    } else {                            /* (-1: at the end; -2: at the file's position) */
+        c->v[0] = write ? L_write : L_read;
+        delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, 0, 0, 0);
+    }
+}
+
+void nt_read_file(struct call *c) { rw(c, 0); }
+void nt_write_file(struct call *c) { rw(c, 1); }
+
+/* ---- NtClose ---- */
+
+static void close_done(struct call *c, int64_t r)
+{
+    (void)r;
+    handle_free(c->q.pid, arg(c, 0));
+    done(c, STATUS_SUCCESS);
+}
+
+void nt_close(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), -1);
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (h->fd >= 0)
+        delegate(c, close_done, L_close, (uint64_t)h->fd, 0, 0, 0, 0, 0);
+    else
+        close_done(c, 0);
+}
+
+/* ---- NtCreateFile, NtOpenFile ---- */
+
+#define FILE_DIRECTORY_FILE     0x1
+#define FILE_NON_DIRECTORY_FILE 0x40
+
+/* v: 0 the disposition's IOSB Information, 1 is a directory; p: the names */
+struct names { char nt[1024], lin[PATH_MAX]; };
+
+static void open_done(struct call *c, int64_t r)
+{
+    struct names *nm = c->p;
+    if (r < 0) {
+        free(nm);
+        done(c, iosb(c, arg(c, 3), from_errno(r), 0));
+        return;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_FILE, &h);
+    if (!hv) {                          /* (the fd stays open in the client: rare, later) */
+        free(nm);
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->fd = (int)r;
+    h->x[0] = c->v[1];
+    h->name = strdup(nm->nt);
+    h->path = strdup(nm->lin);
+    free(nm);
+    if (poke(c->q.pid, arg(c, 0), &hv, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, iosb(c, arg(c, 3), STATUS_SUCCESS, c->v[0]));
+}
+
+static void open_file(struct call *c, uint32_t disposition, uint32_t options)
+{
+    struct names *nm = malloc(sizeof *nm);
+    if (!nm) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    uint32_t st = read_oa_name(c, arg(c, 2), nm->nt, sizeof nm->nt);
+    if (!st)
+        st = nt_to_linux(nm->nt, nm->lin, sizeof nm->lin);
+    if (verbose)
+        fprintf(stderr, "nnt:   %s -> %s\n", nm->nt, st ? "?" : nm->lin);
+    if (st) {
+        free(nm);
+        done(c, iosb(c, arg(c, 3), st, 0));
+        return;
+    }
+    struct stat sb;
+    int exists = !stat(nm->lin, &sb), isdir = exists && S_ISDIR(sb.st_mode);
+    uint32_t access = (uint32_t)arg(c, 1);
+    int writes = (access & (0x40000000u | 0x10000000u | 0x2 | 0x4 | 0x100)) != 0;
+    int flags = O_CLOEXEC;
+    uint64_t info = 1;                  /* FILE_OPENED */
+    switch (disposition) {
+    case 0: flags |= O_CREAT | O_TRUNC; info = exists ? 0 : 2; break;     /* SUPERSEDE */
+    case 1: break;                                                          /* OPEN */
+    case 2: flags |= O_CREAT | O_EXCL; info = 2; break;                     /* CREATE */
+    case 3: flags |= O_CREAT; info = exists ? 1 : 2; break;                 /* OPEN_IF */
+    case 4: flags |= O_TRUNC; info = 3; break;                              /* OVERWRITE */
+    case 5: flags |= O_CREAT | O_TRUNC; info = exists ? 3 : 2; break;       /* OVERWRITE_IF */
+    default:
+        free(nm);
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (isdir && (options & FILE_NON_DIRECTORY_FILE)) {
+        free(nm);
+        done(c, iosb(c, arg(c, 3), STATUS_FILE_IS_A_DIRECTORY, 0));
+        return;
+    }
+    if (exists && !isdir && (options & FILE_DIRECTORY_FILE)) {
+        free(nm);
+        done(c, iosb(c, arg(c, 3), STATUS_NOT_A_DIRECTORY, 0));
+        return;
+    }
+    if (isdir || (options & FILE_DIRECTORY_FILE)) {
+        flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+        if (!exists) {                  /* (creating a directory: later) */
+            free(nm);
+            done(c, iosb(c, arg(c, 3), STATUS_OBJECT_NAME_NOT_FOUND, 0));
+            return;
+        }
+    } else {
+        flags |= writes ? O_RDWR : O_RDONLY;
+    }
+    uint64_t path = scratch(c, 0, nm->lin, strlen(nm->lin) + 1);
+    if (!path) {
+        free(nm);
+        done(c, STATUS_OBJECT_NAME_INVALID);
+        return;
+    }
+    c->v[0] = info;
+    c->v[1] = (uint64_t)isdir;
+    c->p = nm;
+    delegate(c, open_done, L_openat, (uint64_t)-100 /* AT_FDCWD */, path, (uint64_t)flags, 0644, 0, 0);
+}
+
+/* NtCreateFile(handle*, access, oa, iosb, allocsize, attrs, share, disposition, options, ea, ealen) */
+void nt_create_file(struct call *c) { open_file(c, (uint32_t)arg(c, 7), (uint32_t)arg(c, 8)); }
+/* NtOpenFile(handle*, access, oa, iosb, share, options) */
+void nt_open_file(struct call *c) { open_file(c, 1, (uint32_t)arg(c, 5)); }
+
+/* NtQueryAttributesFile(oa, FILE_BASIC_INFORMATION*) */
+void nt_query_attributes_file(struct call *c)
+{
+    char nt[1024], lin[PATH_MAX];
+    struct stat st;
+    uint32_t s = read_oa_name(c, arg(c, 0), nt, sizeof nt);
+    if (!s)
+        s = nt_to_linux(nt, lin, sizeof lin);
+    if (!s && stat(lin, &st) < 0)
+        s = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (verbose)
+        fprintf(stderr, "nnt:   %s -> %s\n", nt, s ? "?" : lin);
+    if (s) {
+        done(c, s);
+        return;
+    }
+    uint8_t b[0x28];
+    basic_info(&st, b);
+    done(c, poke(c->q.pid, arg(c, 1), b, sizeof b) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+/* NtQueryInformationFile(handle, iosb, info, length, class) */
+void nt_query_information_file(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3);
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    struct stat st;
+    memset(&st, 0, sizeof st);
+    st.st_mode = S_IFCHR;
+    if (h->path && stat(h->path, &st) < 0) {
+        done(c, iosb(c, arg(c, 1), STATUS_OBJECT_NAME_NOT_FOUND, 0));
+        return;
+    }
+    uint8_t b[0x40] = { 0 };
+    uint64_t n;
+    switch (arg(c, 4)) {
+    case 4:                             /* FileBasicInformation */
+        basic_info(&st, b);
+        n = 0x28;
+        break;
+    case 5:                             /* FileStandardInformation */
+        *(uint64_t *)(b + 0) = (uint64_t)st.st_blocks * 512;
+        *(uint64_t *)(b + 8) = (uint64_t)st.st_size;
+        *(uint32_t *)(b + 16) = (uint32_t)st.st_nlink;
+        b[21] = S_ISDIR(st.st_mode);
+        n = 0x18;
+        break;
+    case 0x22:                          /* FileNetworkOpenInformation */
+        basic_info(&st, b);
+        *(uint64_t *)(b + 0x20) = (uint64_t)st.st_blocks * 512;
+        *(uint64_t *)(b + 0x28) = (uint64_t)st.st_size;
+        *(uint32_t *)(b + 0x30) = S_ISDIR(st.st_mode) ? 0x10 : 0x80;
+        n = 0x38;
+        break;
+    default:
+        fprintf(stderr, "nnt: NtQueryInformationFile: class %#llx not implemented\n", (unsigned long long)arg(c, 4));
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+    if (len < n) {
+        done(c, STATUS_INFO_LENGTH_MISMATCH);
+        return;
+    }
+    if (poke(c->q.pid, info, b, n)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, iosb(c, arg(c, 1), STATUS_SUCCESS, n));
+}
+
+/* NtQueryVolumeInformationFile(handle, iosb, info, length, class) */
+void nt_query_volume_information_file(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (arg(c, 4) == 4) {               /* FileFsDeviceInformation: DeviceType, Characteristics */
+        uint32_t b[2] = { h->path ? 0x07u /* DISK */ : 0x50u /* CONSOLE */, 0 };
+        if ((uint32_t)arg(c, 3) < 8) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        done(c, poke(c->q.pid, arg(c, 2), b, 8) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 8));
+        return;
+    }
+    fprintf(stderr, "nnt: NtQueryVolumeInformationFile: class %#llx not implemented\n", (unsigned long long)arg(c, 4));
+    done(c, STATUS_INVALID_INFO_CLASS);
+}
+
+/* ---- sections ---- */
+
+#define SEC_IMAGE 0x1000000
+
+/* NtCreateSection(handle*, access, oa, maxsize*, protect, attributes, file) */
+void nt_create_section(struct call *c)
+{
+    uint32_t attrs = (uint32_t)arg(c, 5), prot = (uint32_t)arg(c, 4);
+    struct handle *f = arg(c, 6) ? handle_get(c->q.pid, arg(c, 6), H_FILE) : 0;
+    if (arg(c, 6) && !f) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint64_t size = 0;
+    if (arg(c, 3) && peek(c->q.pid, arg(c, 3), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (!f) {                           /* backed by the pagefile: anonymous memory */
+        if (!size || (attrs & SEC_IMAGE)) {
+            done(c, STATUS_INVALID_PARAMETER);
+            return;
+        }
+    } else if (!f->path) {
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (f && (attrs & SEC_IMAGE)) {
+        uint8_t hdr[0x400];
+        int fd = open(f->path, O_RDONLY | O_CLOEXEC);
+        ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+        if (fd >= 0)
+            close(fd);
+        uint32_t pe = n >= 0x40 ? *(uint32_t *)(hdr + 0x3C) : 0;
+        if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || pe + 0x18 + 2 > (uint32_t)n ||
+            memcmp(hdr + pe, "PE\0\0", 4) || *(uint16_t *)(hdr + pe + 0x18) != 0x20B) {
+            done(c, STATUS_INVALID_IMAGE_FORMAT);
+            return;
+        }
+    } else if (f && !size) {
+        struct stat st;
+        if (stat(f->path, &st) < 0) {
+            done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+            return;
+        }
+        size = (uint64_t)st.st_size;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_SECTION, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->fd = -1;                         /* (a data view maps the file's fd, which the section borrows: x[3]) */
+    h->x[0] = (attrs & SEC_IMAGE) != 0;
+    h->x[1] = size;
+    h->x[2] = prot;
+    h->x[3] = f ? (uint64_t)f->fd : (uint64_t)-1;
+    h->path = f ? strdup(f->path) : 0;
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+/* the views mapped (per process): for NtUnmapViewOfSection */
+#define NVIEW 1024
+static struct view { int pid; uint64_t base, size; } views[NVIEW];
+
+static void view_add(int pid, uint64_t base, uint64_t size)
+{
+    for (int i = 0; i < NVIEW; i++)
+        if (!views[i].pid) {
+            views[i] = (struct view){ pid, base, size };
+            return;
+        }
+}
+
+/* an image's view: p holds its file and layout */
+struct img {
+    char path[PATH_MAX];
+    uint64_t want, size;
+    uint32_t hsize;
+    int nsec, next;
+    struct { uint32_t va, vsize, raw, rawsize, ch; } sec[96];
+};
+
+static int img_parse(const char *path, struct img *im)
+{
+    uint8_t hdr[4096];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+    if (fd >= 0)
+        close(fd);
+    if (n < 0x200)
+        return -1;
+    uint32_t pe = *(uint32_t *)(hdr + 0x3C);
+    if (pe > (uint32_t)n - 0x108)
+        return -1;
+    const uint8_t *fh = hdr + pe + 4, *oh = fh + 20;
+    uint16_t nsec = *(uint16_t *)(fh + 2), ohsize = *(uint16_t *)(fh + 16);
+    const uint8_t *s = oh + ohsize;
+    if (nsec > 96 || s + 40 * nsec > hdr + n)
+        return -1;
+    snprintf(im->path, sizeof im->path, "%s", path);
+    im->want = *(uint64_t *)(oh + 24);
+    im->size = (*(uint32_t *)(oh + 56) + 0xFFFull) & ~0xFFFull;
+    im->hsize = *(uint32_t *)(oh + 60);
+    im->nsec = nsec;
+    im->next = -1;
+    for (int i = 0; i < nsec; i++, s += 40) {
+        im->sec[i].vsize = *(uint32_t *)(s + 8);
+        im->sec[i].va = *(uint32_t *)(s + 12);
+        im->sec[i].rawsize = *(uint32_t *)(s + 16);
+        im->sec[i].raw = *(uint32_t *)(s + 20);
+        im->sec[i].ch = *(uint32_t *)(s + 36);
+    }
+    return 0;
+}
+
+/* copy the headers and sections in (through NNT: the view is NNT's to fill) */
+static int img_fill(struct call *c, struct img *im, uint64_t base)
+{
+    int fd = open(im->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    static uint8_t buf[1 << 20];
+    int bad = 0;
+    struct { uint32_t off, raw, n; } parts[97];
+    int np = 0;
+    parts[np++] = (typeof(parts[0])){ 0, 0, im->hsize };
+    for (int i = 0; i < im->nsec; i++) {
+        uint32_t take = im->sec[i].rawsize;
+        if (im->sec[i].vsize && im->sec[i].vsize < take)
+            take = im->sec[i].vsize;
+        if ((uint64_t)im->sec[i].va + take > im->size)
+            bad = 1;
+        parts[np++] = (typeof(parts[0])){ im->sec[i].va, im->sec[i].raw, take };
+    }
+    for (int i = 0; i < np && !bad; i++)
+        for (uint32_t done_n = 0; done_n < parts[i].n;) {
+            uint32_t k = parts[i].n - done_n > sizeof buf ? (uint32_t)sizeof buf : parts[i].n - done_n;
+            if (pread(fd, buf, k, parts[i].raw + done_n) != (ssize_t)k ||
+                poke(c->q.pid, base + parts[i].off + done_n, buf, k)) {
+                bad = 1;
+                break;
+            }
+            done_n += k;
+        }
+    close(fd);
+    return bad ? -1 : 0;
+}
+
+/* NtMapViewOfSection(section, process, *base, zerobits, commit, *offset, *viewsize, inherit, type, protect)
+   v: 0 the view's base, 1 its size, 2 the status to give */
+static void view_finish(struct call *c)
+{
+    view_add(c->q.pid, c->v[0], c->v[1]);
+    if (poke(c->q.pid, arg(c, 2), &c->v[0], 8) || poke(c->q.pid, arg(c, 6), &c->v[1], 8)) {
+        free(c->p);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    free(c->p);
+    c->p = 0;
+    if (verbose)
+        fprintf(stderr, "nnt:   view at %#llx, %#llx bytes\n", (unsigned long long)c->v[0], (unsigned long long)c->v[1]);
+    done(c, (uint32_t)c->v[2]);
+}
+
+static int prot_of(uint32_t ch)
+{
+    return (ch & 0x40000000 ? PROT_READ : 0) | (ch & 0x80000000 ? PROT_WRITE : 0) | (ch & 0x20000000 ? PROT_EXEC : 0);
+}
+
+static void img_protect_next(struct call *c, int64_t r)
+{
+    struct img *im = c->p;
+    (void)r;
+    for (;;) {
+        int i = ++im->next;
+        if (i > im->nsec) {
+            view_finish(c);
+            return;
+        }
+        uint64_t lo, hi;
+        int prot;
+        if (i == 0) {                   /* the headers */
+            lo = 0;
+            hi = 0x1000;
+            prot = PROT_READ;
+        } else {
+            lo = im->sec[i - 1].va & ~0xFFFull;
+            hi = ((uint64_t)im->sec[i - 1].va + im->sec[i - 1].vsize + 0xFFF) & ~0xFFFull;
+            prot = prot_of(im->sec[i - 1].ch);
+            if (hi > im->size)
+                hi = im->size;
+        }
+        if (hi > lo) {
+            delegate(c, img_protect_next, L_mprotect, c->v[0] + lo, hi - lo, (uint64_t)prot, 0, 0, 0);
+            return;
+        }
+    }
+}
+
+static void img_mapped(struct call *c, int64_t r)
+{
+    struct img *im = c->p;
+    if (r < 0 && r > -4096) {
+        if (c->v[3] == 0 && !c->v[4]) { /* (not at its base: anywhere) */
+            c->v[3] = 1;
+            delegate(c, img_mapped, L_mmap, 0, im->size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+            return;
+        }
+        free(im);
+        done(c, c->v[4] ? STATUS_CONFLICTING_ADDRESSES : STATUS_NO_MEMORY);
+        return;
+    }
+    c->v[0] = (uint64_t)r;
+    c->v[1] = im->size;
+    c->v[2] = (uint64_t)r == im->want ? STATUS_SUCCESS : STATUS_IMAGE_NOT_AT_BASE;
+    if (img_fill(c, im, (uint64_t)r) < 0) {
+        free(im);
+        done(c, STATUS_INVALID_IMAGE_FORMAT);   /* (the client keeps the mapping: rare) */
+        return;
+    }
+    img_protect_next(c, 0);
+}
+
+static void data_mapped(struct call *c, int64_t r)
+{
+    if (r < 0 && r > -4096) {
+        done(c, from_errno(r));
+        return;
+    }
+    c->v[0] = (uint64_t)r;
+    c->v[2] = STATUS_SUCCESS;
+    view_finish(c);
+}
+
+void nt_map_view_of_section(struct call *c)
+{
+    struct handle *s = handle_get(c->q.pid, arg(c, 0), H_SECTION);
+    if (!s) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (arg(c, 1) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);        /* (into another process: later) */
+        return;
+    }
+    uint64_t base = 0, vsize = 0, off = 0;
+    if (peek(c->q.pid, arg(c, 2), &base, 8) || peek(c->q.pid, arg(c, 6), &vsize, 8) ||
+        (arg(c, 5) && peek(c->q.pid, arg(c, 5), &off, 8))) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    c->v[4] = base;
+    if (s->x[0]) {
+        struct img *im = malloc(sizeof *im);
+        if (!im || img_parse(s->path, im) < 0) {
+            free(im);
+            done(c, STATUS_INVALID_IMAGE_FORMAT);
+            return;
+        }
+        c->p = im;
+        c->v[3] = 0;
+        delegate(c, img_mapped, L_mmap, base ? base : im->want, im->size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, (uint64_t)-1, 0);
+        return;
+    }
+    if (!vsize)
+        vsize = s->x[1] > off ? s->x[1] - off : 0;
+    c->v[1] = (vsize + 0xFFF) & ~0xFFFull;
+    uint32_t protect = (uint32_t)arg(c, 9);
+    int prot = protect & 0xCC ? PROT_READ | PROT_WRITE : PROT_READ;
+    if (protect & 0xF0)
+        prot |= PROT_EXEC;
+    int flags = (protect & 0x88 ? MAP_PRIVATE : MAP_SHARED) | (base ? MAP_FIXED_NOREPLACE : 0) |
+                (s->x[3] == (uint64_t)-1 ? MAP_ANONYMOUS : 0);  /* (one view of a pagefile section: not shared with another yet) */
+    delegate(c, data_mapped, L_mmap, base, c->v[1], (uint64_t)prot, (uint64_t)flags, s->x[3], off & ~0xFFFull);
+}
+
+/* NtUnmapViewOfSection(process, base) */
+static void unmap_done(struct call *c, int64_t r)
+{
+    done(c, r < 0 ? from_errno(r) : STATUS_SUCCESS);
+}
+
+void nt_unmap_view_of_section(struct call *c)
+{
+    for (int i = 0; i < NVIEW; i++)
+        if (views[i].pid == c->q.pid && arg(c, 1) >= views[i].base && arg(c, 1) < views[i].base + views[i].size) {
+            uint64_t b = views[i].base, n = views[i].size;
+            views[i].pid = 0;
+            delegate(c, unmap_done, L_munmap, b, n, 0, 0, 0, 0);
+            return;
+        }
+    done(c, STATUS_INVALID_PARAMETER);
+}
+
+/* NtQuerySection(section, class, info, length, retlen): SectionImageInformation */
+void nt_query_section(struct call *c)
+{
+    struct handle *s = handle_get(c->q.pid, arg(c, 0), H_SECTION);
+    if (!s) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (arg(c, 1) == 0) {               /* SectionBasicInformation: BaseAddress, Attributes, Size */
+        uint64_t b[3] = { 0, s->x[0] ? SEC_IMAGE : 0x8000000 /* SEC_COMMIT */, s->x[1] };
+        done(c, out(c, arg(c, 2), (uint32_t)arg(c, 3), b, sizeof b, arg(c, 4)));
+        return;
+    }
+    if (arg(c, 1) == 1 && s->x[0]) {    /* SectionImageInformation */
+        uint8_t hdr[4096], b[0x40] = { 0 };
+        int fd = open(s->path, O_RDONLY | O_CLOEXEC);
+        ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
+        if (fd >= 0)
+            close(fd);
+        if (n < 0x200) {
+            done(c, STATUS_INVALID_IMAGE_FORMAT);
+            return;
+        }
+        const uint8_t *fh = hdr + *(uint32_t *)(hdr + 0x3C) + 4, *oh = fh + 20;
+        *(uint64_t *)(b + 0x00) = *(uint64_t *)(oh + 24) + *(uint32_t *)(oh + 16);  /* TransferAddress */
+        *(uint32_t *)(b + 0x08) = 0;                                                /* ZeroBits */
+        *(uint64_t *)(b + 0x10) = *(uint64_t *)(oh + 72);                           /* MaximumStackSize */
+        *(uint64_t *)(b + 0x18) = *(uint64_t *)(oh + 80);                           /* CommittedStackSize */
+        *(uint32_t *)(b + 0x20) = *(uint16_t *)(oh + 68);                           /* SubSystemType */
+        *(uint16_t *)(b + 0x24) = *(uint16_t *)(oh + 50);                           /* SubSystemMinorVersion */
+        *(uint16_t *)(b + 0x26) = *(uint16_t *)(oh + 48);                           /* SubSystemMajorVersion */
+        *(uint32_t *)(b + 0x28) = 0;                                                /* GpValue */
+        *(uint16_t *)(b + 0x2C) = *(uint16_t *)(fh + 18);                           /* ImageCharacteristics */
+        *(uint16_t *)(b + 0x2E) = *(uint16_t *)(oh + 70);                           /* DllCharacteristics */
+        *(uint16_t *)(b + 0x30) = *(uint16_t *)fh;                                  /* Machine */
+        b[0x32] = 1;                                                                /* ImageContainsCode */
+        *(uint32_t *)(b + 0x34) = *(uint32_t *)(oh + 104);                          /* LoaderFlags */
+        *(uint32_t *)(b + 0x38) = *(uint32_t *)(oh + 56);                           /* ImageFileSize (approx.) */
+        *(uint32_t *)(b + 0x3C) = *(uint32_t *)(oh + 64);                           /* CheckSum */
+        done(c, out(c, arg(c, 2), (uint32_t)arg(c, 3), b, sizeof b, arg(c, 4)));
+        return;
+    }
+    done(c, STATUS_INVALID_INFO_CLASS);
+}

@@ -1,0 +1,230 @@
+/* NNT: processes, threads, the system (ticket 0084). */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "nnt.h"
+
+/* NtQueryInformationProcess(handle, class, info, length, retlen) */
+void nt_query_information_process(struct call *c)
+{
+    uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
+    if (arg(c, 0) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);        /* (another process's: later) */
+        return;
+    }
+    uint32_t v32;
+    uint64_t v64;
+    switch (arg(c, 1)) {
+    case 0: {                           /* ProcessBasicInformation */
+        uint64_t b[6] = { 0, peb_of(c), 0xFF, 8, (uint64_t)c->q.pid, (uint64_t)getppid() };
+        done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 7:                             /* ProcessDebugPort: none */
+    case 0x1A:                          /* ProcessWow64Information: not WOW64 */
+        v64 = 0;
+        done(c, out(c, info, len, &v64, 8, retlen));
+        return;
+    case 0x0C:                          /* ProcessDefaultHardErrorMode */
+    case 0x1F:                          /* ProcessDebugFlags: NoDebugInherit */
+        v32 = 1;
+        done(c, out(c, info, len, &v32, 4, retlen));
+        return;
+    case 0x1E:                          /* ProcessDebugObjectHandle */
+        done(c, STATUS_PORT_NOT_SET);
+        return;
+    case 0x22:                          /* ProcessExecuteFlags: NX on, permanent */
+        v32 = 0x1 | 0x8;
+        done(c, out(c, info, len, &v32, 4, retlen));
+        return;
+    case 0x24:                          /* ProcessCookie */
+        v32 = (uint32_t)c->q.pid * 2654435761u ^ 0x5A17C0DEu;
+        done(c, out(c, info, len, &v32, 4, retlen));
+        return;
+    }
+    fprintf(stderr, "nnt: NtQueryInformationProcess: class %#llx not implemented\n", (unsigned long long)arg(c, 1));
+    done(c, STATUS_INVALID_INFO_CLASS);
+}
+
+/* NtSetInformationProcess(handle, class, info, length): taken note of, nothing more yet */
+void nt_set_information_process(struct call *c)
+{
+    if (verbose)
+        fprintf(stderr, "nnt: NtSetInformationProcess: class %#llx accepted\n", (unsigned long long)arg(c, 1));
+    done(c, STATUS_SUCCESS);
+}
+
+void sys_basic_info(uint8_t b[0x40])
+{
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    memset(b, 0, 0x40);
+    *(uint32_t *)(b + 0x04) = 156250;                       /* TimerResolution (100 ns) */
+    *(uint32_t *)(b + 0x08) = 4096;                         /* PageSize */
+    *(uint32_t *)(b + 0x0C) = (uint32_t)sysconf(_SC_PHYS_PAGES);
+    *(uint32_t *)(b + 0x10) = 1;                            /* LowestPhysicalPageNumber */
+    *(uint32_t *)(b + 0x14) = (uint32_t)sysconf(_SC_PHYS_PAGES);
+    *(uint32_t *)(b + 0x18) = 0x10000;                      /* AllocationGranularity */
+    *(uint64_t *)(b + 0x20) = 0x10000;                      /* MinimumUserModeAddress */
+    *(uint64_t *)(b + 0x28) = 0x7FFFFFFEFFFFull;            /* MaximumUserModeAddress */
+    *(uint64_t *)(b + 0x30) = ncpu >= 64 ? ~0ull : (1ull << ncpu) - 1;
+    b[0x38] = (uint8_t)ncpu;                                /* NumberOfProcessors */
+}
+
+/* NtQuerySystemInformation(class, info, length, retlen) */
+void nt_query_system_information(struct call *c)
+{
+    uint64_t info = arg(c, 1), len = (uint32_t)arg(c, 2), retlen = arg(c, 3);
+    switch (arg(c, 0)) {
+    case 0: {                           /* SystemBasicInformation */
+        uint8_t b[0x40];
+        sys_basic_info(b);
+        done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 0x32: {                        /* SystemRangeStartInformation */
+        uint64_t v = 0xFFFF080000000000ull;
+        done(c, out(c, info, len, &v, 8, retlen));
+        return;
+    }
+    case 1: {                           /* SystemProcessorInformation */
+        uint16_t b[6] = { 9 /* AMD64 */, 6, 0, 0, 0, 0 };
+        uint32_t f = 0;
+        uint8_t o[12];
+        memcpy(o, b, 8);
+        memcpy(o + 8, &f, 4);
+        done(c, out(c, info, len, o, sizeof o, retlen));
+        return;
+    }
+    }
+    fprintf(stderr, "nnt: NtQuerySystemInformation: class %#llx not implemented\n", (unsigned long long)arg(c, 0));
+    done(c, STATUS_INVALID_INFO_CLASS);
+}
+
+/* NtQueryInformationThread(handle, class, info, length, retlen) */
+void nt_query_information_thread(struct call *c)
+{
+    uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
+    if (arg(c, 0) != (uint64_t)-2) {
+        done(c, STATUS_NOT_IMPLEMENTED);        /* (another thread's: later) */
+        return;
+    }
+    switch (arg(c, 1)) {
+    case 0: {                           /* ThreadBasicInformation */
+        uint64_t b[6] = { 0, c->q.teb, (uint64_t)c->q.pid, (uint64_t)c->q.tid, 0xFF, 8 };
+        done(c, out(c, info, len, b, 0x30, retlen));
+        return;
+    }
+    }
+    fprintf(stderr, "nnt: NtQueryInformationThread: class %#llx not implemented\n", (unsigned long long)arg(c, 1));
+    done(c, STATUS_INVALID_INFO_CLASS);
+}
+
+void nt_set_information_thread(struct call *c)
+{
+    if (verbose)
+        fprintf(stderr, "nnt: NtSetInformationThread: class %#llx accepted\n", (unsigned long long)arg(c, 1));
+    done(c, STATUS_SUCCESS);
+}
+
+/* NtTerminateProcess(handle, status): this one (-1, or 0: all but the
+   caller in NT, which here is the same for one thread) */
+void nt_terminate_process(struct call *c)
+{
+    if (arg(c, 0) != (uint64_t)-1 && arg(c, 0) != 0) {
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if (arg(c, 0) == 0) {               /* (the other threads: none yet) */
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    process_gone(c->q.pid);
+    delegate(c, 0, L_exit_group, (uint32_t)arg(c, 1), 0, 0, 0, 0, 0);     /* (no result comes back) */
+}
+
+/* NtRaiseException(record, context, first chance): no dispatch to the
+   process's handlers yet (M3): told, and the process ends with the code */
+void nt_raise_exception(struct call *c)
+{
+    uint8_t rec[0x20] = { 0 };          /* ExceptionCode, Flags, Record*, Address, NumberParameters */
+    uint64_t ctx_rip = 0;
+    peek(c->q.pid, arg(c, 0), rec, sizeof rec);
+    peek(c->q.pid, arg(c, 1) + 0xF8, &ctx_rip, 8);
+    fprintf(stderr, "nnt: %d: exception %#x at %#llx (context rip %#llx): not dispatched yet; the process ends\n",
+            c->q.pid, *(uint32_t *)rec, (unsigned long long)*(uint64_t *)(rec + 0x10), (unsigned long long)ctx_rip);
+    process_gone(c->q.pid);
+    delegate(c, 0, L_exit_group, *(uint32_t *)rec, 0, 0, 0, 0, 0);
+}
+
+/* NtRaiseHardError(status, nparams, unicode mask, params*, options, response*): told, answered OK */
+void nt_raise_hard_error(struct call *c)
+{
+    fprintf(stderr, "nnt: %d: hard error %#x\n", c->q.pid, (uint32_t)arg(c, 0));
+    uint32_t response = 6;              /* ResponseOk */
+    if (arg(c, 5))
+        poke(c->q.pid, arg(c, 5), &response, 4);
+    done(c, STATUS_SUCCESS);
+}
+
+/* the object namespace: only names yet. NtOpenDirectoryObject(handle*, access, oa): none there
+   (\KnownDlls: the loader takes system32); NtCreateDirectoryObject: a handle with its name */
+void nt_open_directory_object(struct call *c)
+{
+    done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+}
+
+void nt_create_directory_object(struct call *c)
+{
+    char name[512];
+    struct handle *h;
+    if (read_oa_name(c, arg(c, 2), name, sizeof name)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint64_t hv = handle_new(c->q.pid, H_DIR, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->name = strdup(name);
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_test_alert(struct call *c)
+{
+    done(c, STATUS_SUCCESS);
+}
+
+/* NtQueryPerformanceCounter(counter, frequency): 100 ns ticks */
+void nt_query_performance_counter(struct call *c)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100, freq = 10000000;
+    if (poke(c->q.pid, arg(c, 0), &now, 8) || (arg(c, 1) && poke(c->q.pid, arg(c, 1), &freq, 8))) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
+/* NtQueryDefaultLocale(user, lcid*), NtQueryDefaultUILanguage(langid*): en-US */
+void nt_query_default_locale(struct call *c)
+{
+    uint32_t v = 0x409;
+    done(c, poke(c->q.pid, arg(c, 1), &v, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_query_default_ui_language(struct call *c)
+{
+    uint16_t v = 0x409;
+    done(c, poke(c->q.pid, arg(c, 0), &v, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_query_install_ui_language(struct call *c)
+{
+    nt_query_default_ui_language(c);
+}

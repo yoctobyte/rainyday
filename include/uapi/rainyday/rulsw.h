@@ -21,6 +21,9 @@
 #define RULSW_MAGIC        0x57534C52u  /* "RLSW" */
 #define PR_RULSW_ENTER     0x52554C53   /* prctl: this process's system calls go to NNT from now on */
 
+/* a call's nr beyond NT's own: int 0x2d, NT's debug service (arg: eax rcx rdx r8) */
+#define RULSW_NR_DEBUG_SERVICE 0x2D0000
+
 /* kernel -> NNT */
 #define RULSW_CALL   1                  /* an NT system call: nr, arg[0..3] (r10 rdx r8 r9), rsp, rip */
 #define RULSW_RESULT 2                  /* the delegated Linux call asked for returned result */
@@ -34,6 +37,7 @@ struct rulsw_req {
     uint64_t arg[4];                    /* r10, rdx, r8, r9: the first four arguments */
     uint64_t rsp, rip;                  /* more arguments at rsp + 0x28 + 8*i (the ntdll stub's frame) */
     int64_t result;                     /* RULSW_RESULT: what the Linux call returned */
+    uint64_t teb;                       /* the thread's gs base: its TEB (and through it the PEB) */
 };
 
 /* NNT -> kernel */

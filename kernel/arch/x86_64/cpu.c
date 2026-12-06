@@ -11,6 +11,7 @@
 #include "apic.h"
 #include "asm/smp.h"
 #include "../../uaccess.h"
+#include "../../rulsw.h"
 #include "../../lib/string.h"
 
 struct tss {
@@ -476,6 +477,8 @@ void trap(struct trapframe *tf)
         /* a copy to or from user memory (uaccess.S) that cannot be made:
            the copy returns -EFAULT, the process lives on (ticket 0024) */
         tf->rip = (uint64_t)(unsigned long)uaccess_fault;
+    } else if (user && tf->vector == 13 && current && rulsw_trap(tf)) {
+        /* an NT process's int 0x2d: answered by NNT (rulsw.c) */
     } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
         int sig = fault_signal(tf->vector);
         struct k_sigaction *a = &current->sighand->act[sig];

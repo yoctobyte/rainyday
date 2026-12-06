@@ -1,0 +1,114 @@
+/* NNT, "Not NT": the userland server of NT processes (ticket 0084).
+   Shared by its files: nnt.c (the loop, calls, delegation), nt_proc.c
+   (processes, threads, the system), nt_mem.c (virtual memory),
+   nt_file.c (files, sections), nt_sync.c (events, waits), nt_csr.c
+   (the CSR server's part: kernel32's connects), nt_reg.c (the registry). */
+#ifndef NNT_H
+#define NNT_H
+#include <stdint.h>
+#include <stddef.h>
+#include <rainyday/rulsw.h>
+
+#define STATUS_SUCCESS              0x00000000u
+#define STATUS_PENDING              0x00000103u
+#define STATUS_BUFFER_OVERFLOW      0x80000005u
+#define STATUS_NO_MORE_ENTRIES      0x8000001Au
+#define STATUS_UNSUCCESSFUL         0xC0000001u
+#define STATUS_NOT_IMPLEMENTED      0xC0000002u
+#define STATUS_INVALID_INFO_CLASS   0xC0000003u
+#define STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
+#define STATUS_ACCESS_VIOLATION     0xC0000005u
+#define STATUS_INVALID_HANDLE       0xC0000008u
+#define STATUS_INVALID_PARAMETER    0xC000000Du
+#define STATUS_NO_SUCH_FILE         0xC000000Fu
+#define STATUS_END_OF_FILE          0xC0000011u
+#define STATUS_NO_MEMORY            0xC0000017u
+#define STATUS_CONFLICTING_ADDRESSES 0xC0000018u
+#define STATUS_MEMORY_NOT_ALLOCATED 0xC00000A0u
+#define STATUS_ACCESS_DENIED        0xC0000022u
+#define STATUS_BUFFER_TOO_SMALL     0xC0000023u
+#define STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
+#define STATUS_OBJECT_NAME_INVALID  0xC0000033u
+#define STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
+#define STATUS_OBJECT_NAME_COLLISION 0xC0000035u
+#define STATUS_OBJECT_PATH_NOT_FOUND 0xC000003Au
+#define STATUS_SECTION_NOT_IMAGE    0xC0000049u
+#define STATUS_INVALID_IMAGE_FORMAT 0xC000007Bu
+#define STATUS_INSUFFICIENT_RESOURCES 0xC000009Au
+#define STATUS_FILE_IS_A_DIRECTORY  0xC00000BAu
+#define STATUS_NOT_A_DIRECTORY      0xC0000103u
+#define STATUS_PORT_NOT_SET         0xC0000353u
+#define STATUS_IO_DEVICE_ERROR      0xC0000185u
+#define STATUS_INVALID_PAGE_PROTECTION 0xC0000045u
+#define STATUS_IMAGE_NOT_AT_BASE    0x40000003u
+
+/* Linux x86-64 system call numbers NNT delegates */
+enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
+       L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
+       L_openat = 257, L_newfstatat = 262 };
+
+/* a call in progress: NNT's state for it until its answer */
+struct call {
+    struct rulsw_req q;
+    void (*k)(struct call *c, int64_t result);  /* where the delegated call's result goes */
+    uint64_t v[12];                             /* the handler's own */
+    void *p;
+};
+
+extern int verbose;
+
+uint64_t arg(struct call *c, int i);            /* the i-th argument (0..), 0 if unreadable */
+int peek(int pid, uint64_t addr, void *buf, size_t n);
+int poke(int pid, uint64_t addr, const void *buf, size_t n);
+void done(struct call *c, uint32_t status);     /* the answer; c is freed */
+/* k 0: a call that does not come back (exit_group); c is freed */
+void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
+              uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
+uint32_t out(struct call *c, uint64_t addr, uint64_t room, const void *data, uint64_t n, uint64_t retlen);
+uint64_t peb_of(struct call *c);
+/* room in the client for data a delegated call reads (a path): below its
+   stack pointer, where nothing lives while it waits (x64 Windows code
+   keeps no red zone); slot 0.. for more than one at a time */
+uint64_t scratch(struct call *c, int slot, const void *data, size_t n);
+uint32_t from_errno(int64_t r);                 /* a failed Linux call's -errno as an NTSTATUS */
+/* a UNICODE_STRING (in the client, at addr) as UTF-8 into buf; 0 or a status */
+uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
+/* an OBJECT_ATTRIBUTES' name (RootDirectory must be 0 for now) */
+uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
+
+/* handles: per process, each a kind and its data */
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR };
+struct handle {
+    int kind;
+    int fd;                                     /* H_FILE, H_SECTION: the client's fd */
+    uint64_t x[4];
+    char *name;                                 /* its NT name (for names relative to it) */
+    char *path;                                 /* its Linux path */
+};
+struct handle *handle_get(int pid, uint64_t h, int kind);   /* 0: none of that kind */
+uint64_t handle_new(int pid, int kind, struct handle **out);/* 0: no room */
+void handle_free(int pid, uint64_t h);
+void process_gone(int pid);
+
+/* the handlers (by name, in nnt.c's table) */
+typedef void handler(struct call *c);
+handler nt_query_information_process, nt_set_information_process, nt_query_system_information,
+        nt_query_information_thread, nt_set_information_thread, nt_terminate_process, nt_test_alert,
+        nt_query_performance_counter, nt_query_default_locale, nt_query_default_ui_language,
+        nt_query_install_ui_language;
+handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_memory,
+        nt_query_virtual_memory, nt_flush_instruction_cache;
+handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
+        nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
+        nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section;
+handler nt_open_key, nt_query_value_key, nt_open_key_none;
+handler nt_raise_exception, nt_raise_hard_error, nt_open_directory_object, nt_create_directory_object;
+handler nt_create_event, nt_set_event, nt_reset_event, nt_clear_event, nt_wait_for_single_object,
+        nt_wait_for_multiple_objects, nt_delay_execution;
+uint64_t event_new(int pid, int set, int manual);  /* a handle; 0: no room */
+int waits_expire(void);                         /* answers expired waits; ms to the next deadline, -1 none */
+int waits_gone(uint64_t tag);
+handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port;
+void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
+
+#endif

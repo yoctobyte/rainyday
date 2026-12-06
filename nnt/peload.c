@@ -1,16 +1,28 @@
-/* peload: the loader of NT programs (RULSW, ticket 0083; M1). The kernel
-   runs it for a file starting with "MZ", as a script's interpreter
-   (/usr/lib/nnt/peload FILE ARGS...). It maps the PE32+ image (at its
-   image base, else elsewhere with its relocations applied), builds a
-   TEB, a PEB and a stack, points gs at the TEB, enters NT mode
-   (prctl PR_RULSW_ENTER: from then on every system call goes to NNT),
-   and jumps to the entry with the PEB in rcx, as NT starts a process.
-   If the entry returns, its eax is the exit status (NtTerminateProcess).
+/* peload: the loader of NT programs (RULSW, ticket 0083). The kernel runs
+   it for a file starting with "MZ", as a script's interpreter
+   (/usr/lib/nnt/peload FILE ARGS...).
 
-   M1: no imports yet (M2 maps ntdll and lets its loader do them). */
+   It does what NT's kernel does when it creates a process: maps the
+   PE32+ image (at its base, else elsewhere, relocated), and for a
+   program that imports DLLs also ReactOS's ntdll, the shared user data
+   page (0x7FFE0000), the code page tables (NLS), the PEB with the
+   process parameters (Windows paths, command line, environment, the
+   standard handles), the TEB and a stack; gs points at the TEB. Then it
+   enters NT mode (prctl PR_RULSW_ENTER: from then on every system call
+   goes to NNT) and starts the program as NT does: ntdll's
+   LdrInitializeThunk (its loader: the imports, the heap, DLL init), then
+   the entry. A program without imports (M1's test) gets its entry
+   directly, the PEB in rcx. The entry's return: NtTerminateProcess.
+
+   Files: NNT_ROOT (default /usr/lib/nnt); drive C: is NNT_ROOT/c, with
+   ReactOS's DLLs in c/ReactOS/system32; drive Z: is /.
+
+   Offsets: ReactOS's sdk/include/ndk (peb_teb.h, ketypes.h, rtltypes.h):
+   the x64 layouts of Windows Server 2003, which ReactOS keeps. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,89 +30,96 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #include <asm/prctl.h>
-#include <sys/syscall.h>
 #include <rainyday/rulsw.h>
 
-#define STACK_SIZE (1u << 20)
-
+extern char **environ;
 static const char *me = "peload";
+static const char *root = "/usr/lib/nnt";
 
-static int fail(const char *what)
+static void die(const char *what, const char *detail)
 {
-    fprintf(stderr, "%s: %s\n", me, what);
-    return 127;
+    fprintf(stderr, "%s: %s%s%s\n", me, what, detail ? ": " : "", detail ? detail : "");
+    exit(127);
 }
 
 static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t u32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t u64(const uint8_t *p) { return u32(p) | (uint64_t)u32(p + 4) << 32; }
+#define W8(b, off, v)  (*(uint8_t *)((uint8_t *)(b) + (off)) = (uint8_t)(v))
+#define W16(b, off, v) (*(uint16_t *)((uint8_t *)(b) + (off)) = (uint16_t)(v))
+#define W32(b, off, v) (*(uint32_t *)((uint8_t *)(b) + (off)) = (uint32_t)(v))
+#define W64(b, off, v) (*(uint64_t *)((uint8_t *)(b) + (off)) = (uint64_t)(v))
 
-/* the entry's return lands here: eax is the exit status */
-__asm__(".text\n.globl pe_returned\npe_returned:\n"
-        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n"     /* NtTerminateProcess(-1, eax) */
-        "  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n");
-/* pe_jump(entry, rsp, peb): no system call after the prctl until the program's own */
-__asm__(".text\n.globl pe_jump\npe_jump:\n"
-        "  mov %rsi, %rsp\n  mov %rdx, %rcx\n  lea pe_returned(%rip), %rax\n  mov %rax, (%rsp)\n"
-        "  xor %ebp, %ebp\n  jmp *%rdi\n");
-extern void pe_jump(uint64_t entry, uint64_t rsp, uint64_t peb) __attribute__((noreturn));
+/* ---- images ---- */
 
-int main(int argc, char **argv)
+struct image {
+    uint8_t *base;
+    uint32_t size, entry, ndir;
+    uint16_t subsystem, submajor, subminor;
+    uint64_t stack_reserve;
+    const uint8_t *dir;                 /* the data directories, in the mapped headers */
+};
+
+static void map_image(const char *path, struct image *im, int relocate_anyway)
 {
-    if (argc < 2)
-        return fail("usage: peload FILE.exe [ARGS...]");
-    me = argv[1];
-    int fd = open(argv[1], O_RDONLY);
+    int fd = open(path, O_RDONLY);
     if (fd < 0)
-        return fail(strerror(errno));
+        die(path, strerror(errno));
     uint8_t hdr[4096];
     ssize_t n = pread(fd, hdr, sizeof hdr, 0);
     if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z')
-        return fail("not an MZ file");
+        die(path, "not an MZ file");
     uint32_t pe = u32(hdr + 0x3C);
     if (pe + 24 + 240 > (uint32_t)n || memcmp(hdr + pe, "PE\0\0", 4))
-        return fail("not a PE file (a DOS program?)");
+        die(path, "not a PE file (a DOS program?)");
     const uint8_t *fh = hdr + pe + 4, *oh = fh + 20;
     if (u16(fh) != 0x8664)
-        return fail("not x86-64 (32-bit PE: not yet)");
+        die(path, "not x86-64 (32-bit PE: not yet)");
     if (u16(oh) != 0x20B)
-        return fail("not PE32+");
+        die(path, "not PE32+");
     uint16_t nsec = u16(fh + 2), ohsize = u16(fh + 16);
-    uint32_t entry = u32(oh + 16), size = u32(oh + 56), hsize = u32(oh + 60);
+    uint32_t size = u32(oh + 56), hsize = u32(oh + 60);
     uint64_t want = u64(oh + 24);
-    uint32_t ndir = u32(oh + 108);
-    const uint8_t *dir = oh + 112;
     const uint8_t *sec = oh + ohsize;
     if (sec + 40 * nsec > hdr + n || hsize > size)
-        return fail("headers beyond the first 4 KiB");
-
-    /* the image: at its base if free, else anywhere (then relocated) */
-    uint8_t *base = getenv("PELOAD_RELOCATE") ? MAP_FAILED       /* (the tests: the relocations' path) */
+        die(path, "headers beyond the first 4 KiB");
+    uint8_t *base = relocate_anyway ? MAP_FAILED
         : mmap((void *)want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (base == MAP_FAILED)
         base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
-        return fail("no room for the image");
+        die(path, "no room for the image");
     memcpy(base, hdr, hsize < (uint32_t)n ? hsize : (uint32_t)n);
     for (int i = 0; i < nsec; i++) {
         const uint8_t *s = sec + 40 * i;
         uint32_t va = u32(s + 12), rawsize = u32(s + 16), raw = u32(s + 20), vsize = u32(s + 8);
         uint32_t take = rawsize < vsize || !vsize ? rawsize : vsize;
         if ((uint64_t)va + take > size)
-            return fail("a section beyond the image");
+            die(path, "a section beyond the image");
         if (take && pread(fd, base + va, take, raw) != (ssize_t)take)
-            return fail("short read of a section");
+            die(path, "short read of a section");
     }
     close(fd);
-
+    const uint8_t *moh = base + (oh - hdr);
+    im->base = base;
+    im->size = size;
+    im->entry = u32(moh + 16);
+    im->subsystem = u16(moh + 68);
+    im->submajor = u16(moh + 48);
+    im->subminor = u16(moh + 50);
+    im->stack_reserve = u64(moh + 72);
+    im->ndir = u32(moh + 108);
+    im->dir = moh + 112;
     /* relocations (directory 5): the difference added where they say */
     int64_t delta = (int64_t)((uint64_t)base - want);
-    if (delta && ndir > 5) {
-        uint32_t rva = u32(dir + 40), rsz = u32(dir + 44);
+    if (delta && im->ndir > 5) {
+        uint32_t rva = u32(im->dir + 40), rsz = u32(im->dir + 44);
         if (!rsz)
-            return fail("not at its base and no relocations");
+            die(path, "not at its base and no relocations");
         for (uint32_t off = 0; off + 8 <= rsz;) {
             uint8_t *blk = base + rva + off;
             uint32_t page = u32(blk), bsz = u32(blk + 4);
@@ -108,21 +127,15 @@ int main(int argc, char **argv)
                 break;
             for (uint32_t k = 8; k + 2 <= bsz; k += 2) {
                 uint16_t e = u16(blk + k);
-                if (e >> 12 == 10) {            /* IMAGE_REL_BASED_DIR64 */
-                    uint64_t *p = (uint64_t *)(base + page + (e & 0xFFF));
-                    *p += (uint64_t)delta;
-                } else if (e >> 12 != 0) {
-                    return fail("a relocation type not handled");
-                }
+                if (e >> 12 == 10)          /* IMAGE_REL_BASED_DIR64 */
+                    *(uint64_t *)(base + page + (e & 0xFFF)) += (uint64_t)delta;
+                else if (e >> 12 != 0)
+                    die(path, "a relocation type not handled");
             }
             off += bsz;
         }
+        W64(base, (oh - hdr) + 24, (uint64_t)base);     /* (the headers say where it is now) */
     }
-
-    /* imports (directory 1): M2's (ntdll's loader) */
-    if (ndir > 1 && u32(dir + 12) && u32(base + u32(dir + 8) + 12))
-        return fail("imports DLLs: not yet (RULSW M2)");
-
     /* sections' protections */
     for (int i = 0; i < nsec; i++) {
         const uint8_t *s = sec + 40 * i;
@@ -131,29 +144,304 @@ int main(int argc, char **argv)
                    (ch & 0x20000000 ? PROT_EXEC : 0);
         uint64_t lo = va & ~0xFFFull, hi = ((uint64_t)va + vsize + 0xFFF) & ~0xFFFull;
         if (vsize && mprotect(base + lo, hi - lo, prot) < 0)
-            return fail("mprotect of a section");
+            die(path, "mprotect of a section");
     }
     mprotect(base, 0x1000, PROT_READ);
+}
 
-    /* TEB, PEB, stack */
-    uint8_t *teb = mmap(0, 0x2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    uint8_t *peb = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    uint8_t *stk = mmap(0, STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (teb == MAP_FAILED || peb == MAP_FAILED || stk == MAP_FAILED)
-        return fail("no memory for TEB, PEB, stack");
-    uint64_t top = (uint64_t)stk + STACK_SIZE;
-    *(uint64_t *)(teb + 0x08) = top;                    /* NtTib.StackBase */
-    *(uint64_t *)(teb + 0x10) = (uint64_t)stk;          /* NtTib.StackLimit */
-    *(uint64_t *)(teb + 0x30) = (uint64_t)teb;          /* NtTib.Self */
-    *(uint64_t *)(teb + 0x40) = (uint64_t)getpid();     /* ClientId.UniqueProcess */
-    *(uint64_t *)(teb + 0x48) = (uint64_t)gettid();     /* ClientId.UniqueThread */
-    *(uint64_t *)(teb + 0x60) = (uint64_t)peb;          /* ProcessEnvironmentBlock */
-    *(uint64_t *)(peb + 0x10) = (uint64_t)base;         /* ImageBaseAddress */
+static int has_imports(const struct image *im)
+{
+    return im->ndir > 1 && u32(im->dir + 12) && u32(im->base + u32(im->dir + 8) + 12);
+}
+
+static uint64_t export(const struct image *im, const char *name)
+{
+    if (im->ndir < 1 || !u32(im->dir + 4))
+        return 0;
+    const uint8_t *ed = im->base + u32(im->dir);
+    uint32_t nn = u32(ed + 24), funcs = u32(ed + 28), names = u32(ed + 32), ords = u32(ed + 36);
+    for (uint32_t i = 0; i < nn; i++)
+        if (!strcmp((const char *)im->base + u32(im->base + names + 4 * i), name))
+            return (uint64_t)im->base + u32(im->base + funcs + 4 * u16(im->base + ords + 2 * i));
+    return 0;
+}
+
+/* ---- Windows strings and paths ---- */
+
+static uint8_t *pool, *pool_at, *pool_end;      /* the process parameters' block */
+
+static uint16_t *wstr_at(const char *s, uint32_t *bytes, int align)  /* UTF-8 -> UTF-16 in the pool, 0-ended */
+{
+    uint16_t *w = (uint16_t *)pool_at, *o = w;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t c = *p++;
+        if (c >= 0xC0 && (*p & 0xC0) == 0x80) {
+            int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1;
+            c &= 0x3F >> more;
+            while (more-- && (*p & 0xC0) == 0x80)
+                c = c << 6 | (*p++ & 0x3F);
+        }
+        if ((uint8_t *)(o + 3) > pool_end)
+            die("process parameters", "too big");
+        if (c >= 0x10000) {
+            c -= 0x10000;
+            *o++ = (uint16_t)(0xD800 | c >> 10);
+            *o++ = (uint16_t)(0xDC00 | (c & 0x3FF));
+        } else {
+            *o++ = (uint16_t)c;
+        }
+    }
+    *o++ = 0;
+    if (bytes)
+        *bytes = (uint32_t)((uint8_t *)(o - 1) - (uint8_t *)w);
+    pool_at = align ? (uint8_t *)(((uint64_t)o + 7) & ~7ull) : (uint8_t *)o;
+    return w;
+}
+
+static uint16_t *wstr(const char *s, uint32_t *bytes)
+{
+    return wstr_at(s, bytes, 1);
+}
+
+/* a UNICODE_STRING (Length, MaximumLength, Buffer) at off of p */
+static void ustr(uint8_t *p, uint32_t off, const char *s)
+{
+    uint32_t n;
+    uint16_t *w = wstr(s, &n);
+    W16(p, off, n);
+    W16(p, off + 2, n + 2);
+    W64(p, off + 8, (uint64_t)w);
+}
+
+/* a Linux path as Windows sees it: C: is NNT_ROOT/c, Z: is / */
+static void win_path(const char *lin, char *out, size_t n, int dir)
+{
+    char c[PATH_MAX];
+    snprintf(c, sizeof c, "%s/c", root);
+    size_t cl = strlen(c);
+    const char *rest = lin;
+    char drive = 'Z';
+    if (!strncmp(lin, c, cl) && (lin[cl] == '/' || !lin[cl])) {
+        drive = 'C';
+        rest = lin + cl;
+    }
+    snprintf(out, n, "%c:%s%s", drive, *rest ? rest : "\\", dir && *rest ? "\\" : "");
+    for (char *q = out; *q; q++)
+        if (*q == '/')
+            *q = '\\';
+}
+
+/* ---- start ---- */
+
+/* the entry's return lands here: eax is the exit status */
+__asm__(".text\n.globl pe_returned\npe_returned:\n"
+        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n"     /* NtTerminateProcess(-1, eax) */
+        "  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n");
+/* M1: pe_jump(entry, rsp, peb) */
+__asm__(".text\n.globl pe_jump\npe_jump:\n"
+        "  mov %rsi, %rsp\n  mov %rdx, %rcx\n  lea pe_returned(%rip), %rax\n  mov %rax, (%rsp)\n"
+        "  xor %ebp, %ebp\n  jmp *%rdi\n");
+/* M2: pe_start(thunk, rsp, context, entry, ntdll): LdrInitializeThunk(0,
+   ntdll's base, 0, context), as NT's thread start queues it (the base is
+   SystemArgument1), returns into pe_after, which calls the entry (its return:
+   pe_returned). No system call after the prctl but the program's own. */
+uint64_t pe_entry;
+__asm__(".text\n.globl pe_start\npe_start:\n"
+        "  mov %rcx, pe_entry(%rip)\n  mov %rsi, %rsp\n  mov %rdx, %r9\n  mov %r8, %rdx\n"
+        "  xor %ecx, %ecx\n  xor %r8d, %r8d\n"
+        "  lea pe_after(%rip), %rax\n  mov %rax, (%rsp)\n  xor %ebp, %ebp\n  jmp *%rdi\n"
+        "pe_after:\n  sub $0x20, %rsp\n  call *pe_entry(%rip)\n  add $0x20, %rsp\n  jmp pe_returned\n");
+extern void pe_jump(uint64_t entry, uint64_t rsp, uint64_t peb) __attribute__((noreturn));
+extern void pe_start(uint64_t thunk, uint64_t rsp, uint64_t ctx, uint64_t entry, uint64_t ntdll) __attribute__((noreturn));
+
+static void *page(uint64_t size)
+{
+    void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+        die("no memory", 0);
+    return p;
+}
+
+static void *map_file(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) < 0)
+        die(path, strerror(errno));
+    void *p = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED)
+        die(path, "mmap");
+    return p;
+}
+
+#define KUSD 0x7FFE0000ull
+
+static uint64_t nt_time_now(void)               /* 100 ns since 1601 */
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100 + 116444736000000000ull;
+}
+
+static void shared_user_data(void)
+{
+    uint8_t *k = mmap((void *)KUSD, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (k != (uint8_t *)KUSD)
+        die("the shared user data page (0x7FFE0000)", "taken");
+    uint64_t now = nt_time_now();
+    struct timespec up;
+    clock_gettime(CLOCK_MONOTONIC, &up);
+    uint64_t itime = (uint64_t)up.tv_sec * 10000000 + (uint64_t)up.tv_nsec / 100;
+    W32(k, 0x004, 0x0FA00000);                  /* TickCountMultiplier: 15.625 ms << 24 */
+    W32(k, 0x008, itime); W32(k, 0x00C, itime >> 32); W32(k, 0x010, itime >> 32);   /* InterruptTime */
+    W32(k, 0x014, now); W32(k, 0x018, now >> 32); W32(k, 0x01C, now >> 32);         /* SystemTime */
+    W16(k, 0x02C, 0x8664); W16(k, 0x02E, 0x8664);       /* ImageNumberLow/High */
+    const char *sr = "C:\\ReactOS";
+    for (int i = 0; sr[i]; i++)
+        W16(k, 0x030 + 2 * i, sr[i]);           /* NtSystemRoot */
+    W32(k, 0x264, 1);                           /* NtProductType: NtProductWinNt */
+    W8(k, 0x268, 1);                            /* ProductTypeIsValid */
+    W32(k, 0x26C, 5); W32(k, 0x270, 2);         /* NtMajorVersion, NtMinorVersion: 5.2 */
+    static const int feats[] = { 2, 3, 6, 8, 9, 10, 12, 13, 14 };    /* cmpxchg8b, MMX, SSE, rdtsc, PAE, SSE2, NX, SSE3, cmpxchg16b */
+    for (unsigned i = 0; i < sizeof feats / sizeof feats[0]; i++)
+        W8(k, 0x274 + feats[i], 1);             /* ProcessorFeatures */
+    W32(k, 0x2E8, (uint32_t)sysconf(_SC_PHYS_PAGES));   /* NumberOfPhysicalPages */
+    uint64_t ticks = itime / 156250;
+    W32(k, 0x320, ticks); W32(k, 0x324, ticks >> 32); W32(k, 0x328, ticks >> 32);  /* TickCount */
+    W32(k, 0x330, (uint32_t)(now ^ (uint64_t)getpid() << 16));   /* Cookie */
+    mprotect(k, 0x1000, PROT_READ);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2)
+        die("usage: peload FILE.exe [ARGS...]", 0);
+    me = argv[1];
+    if (getenv("NNT_ROOT"))
+        root = getenv("NNT_ROOT");
+    struct image exe;
+    map_image(argv[1], &exe, getenv("PELOAD_RELOCATE") != 0);   /* (the tests: the relocations' path) */
+    int full = has_imports(&exe);
+
+    /* the stack (its reserve, at least 1 MiB), TEB, PEB */
+    uint64_t ssize = exe.stack_reserve > (1u << 20) ? (exe.stack_reserve + 0xFFFF) & ~0xFFFFull : 1u << 20;
+    uint8_t *stk = page(ssize), *teb = page(0x2000), *peb = page(0x1000);
+    uint64_t top = (uint64_t)stk + ssize;
+    W64(teb, 0x08, top);                        /* NtTib.StackBase */
+    W64(teb, 0x10, stk);                        /* NtTib.StackLimit */
+    W64(teb, 0x30, teb);                        /* NtTib.Self */
+    W64(teb, 0x40, getpid());                   /* ClientId */
+    W64(teb, 0x48, syscall(SYS_gettid));
+    W64(teb, 0x60, peb);                        /* ProcessEnvironmentBlock */
+    W32(teb, 0x108, 0x409);                     /* CurrentLocale: en-US */
+    W64(teb, 0x7D8, getpid());                  /* RealClientId */
+    W64(teb, 0x7E0, syscall(SYS_gettid));
+    W16(teb, 0x1258, 0);                        /* StaticUnicodeString: empty, over StaticUnicodeBuffer */
+    W16(teb, 0x125A, 261 * 2);
+    W64(teb, 0x1260, teb + 0x1268);
+    W64(teb, 0x1478, stk);                      /* DeallocationStack */
+    W64(peb, 0x10, exe.base);                   /* ImageBaseAddress */
+
+    if (!full) {                                /* M1: no DLLs, the entry gets the PEB */
+        if (syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)teb) < 0)
+            die("arch_prctl(ARCH_SET_GS)", strerror(errno));
+        fflush(0);
+        if (prctl(PR_RULSW_ENTER, 0, 0, 0, 0) < 0)
+            die(errno == ENXIO ? "no NNT running (/dev/rulsw)" : "PR_RULSW_ENTER", strerror(errno));
+        pe_jump((uint64_t)exe.base + exe.entry, top - 0x28, (uint64_t)peb);
+    }
+
+    /* ntdll, the shared user data, the code page tables */
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/c/ReactOS/system32/ntdll.dll", root);
+    struct image ntdll;
+    map_image(path, &ntdll, 0);
+    uint64_t thunk = export(&ntdll, "LdrInitializeThunk");
+    if (!thunk)
+        die(path, "no LdrInitializeThunk");
+    shared_user_data();
+    void *nls[3];
+    static const char *nls_files[3] = { "c_1252.nls", "c_437.nls", "l_intl.nls" };
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s/c/ReactOS/system32/%s", root, nls_files[i]);
+        nls[i] = map_file(path);
+    }
+
+    /* the PEB (what MmCreatePeb sets) */
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    W64(peb, 0xA0, nls[0]);                     /* AnsiCodePageData */
+    W64(peb, 0xA8, nls[1]);                     /* OemCodePageData */
+    W64(peb, 0xB0, nls[2]);                     /* UnicodeCaseTableData */
+    W32(peb, 0xB8, ncpu);                       /* NumberOfProcessors */
+    W64(peb, 0xC0, -25920000000000ll);          /* CriticalSectionTimeout: 30 days */
+    W64(peb, 0xC8, 0x100000);                   /* HeapSegmentReserve */
+    W64(peb, 0xD0, 0x2000);                     /* HeapSegmentCommit */
+    W64(peb, 0xD8, 0x10000);                    /* HeapDeCommitTotalFreeThreshold */
+    W64(peb, 0xE0, 0x1000);                     /* HeapDeCommitFreeBlockThreshold */
+    W32(peb, 0xEC, (0x1000 - 0x400) / 8);       /* MaximumNumberOfHeaps */
+    W64(peb, 0xF0, peb + 0x400);                /* ProcessHeaps */
+    W32(peb, 0x118, 5); W32(peb, 0x11C, 2);     /* OSMajorVersion, OSMinorVersion */
+    W16(peb, 0x120, 3790);                      /* OSBuildNumber */
+    W16(peb, 0x122, 0x200);                     /* OSCSDVersion: SP2 */
+    W32(peb, 0x124, 2);                         /* OSPlatformId: VER_PLATFORM_WIN32_NT */
+    W32(peb, 0x128, exe.subsystem);
+    W32(peb, 0x12C, exe.submajor);
+    W32(peb, 0x130, exe.subminor);
+    W64(peb, 0x138, ncpu >= 64 ? ~0ull : (1ull << ncpu) - 1);   /* ImageProcessAffinityMask */
+
+    /* the process parameters (normalized: pointers, not offsets) */
+    pool = page(0x10000);
+    pool_end = pool + 0x10000;
+    pool_at = pool + 0x400;
+    uint8_t *pp = pool;
+    char lin[PATH_MAX], win[PATH_MAX + 4], cmd[8192];
+    if (!realpath(argv[1], lin))
+        die(argv[1], strerror(errno));
+    win_path(lin, win, sizeof win, 0);
+    ustr(pp, 0x60, win);                        /* ImagePathName */
+    size_t at = (size_t)snprintf(cmd, sizeof cmd, "\"%s\"", win);
+    for (int i = 2; i < argc && at < sizeof cmd; i++)
+        at += (size_t)snprintf(cmd + at, sizeof cmd - at, strpbrk(argv[i], " \t") || !*argv[i] ? " \"%s\"" : " %s", argv[i]);
+    ustr(pp, 0x70, cmd);                        /* CommandLine */
+    if (!getcwd(lin, sizeof lin))
+        strcpy(lin, "/");
+    win_path(lin, win, sizeof win, 1);
+    ustr(pp, 0x38, win);                        /* CurrentDirectory.DosPath */
+    ustr(pp, 0x50, "C:\\ReactOS\\system32;C:\\ReactOS");   /* DllPath */
+    ustr(pp, 0xB0, "");                         /* WindowTitle */
+    ustr(pp, 0xC0, "");                         /* DesktopInfo */
+    ustr(pp, 0xD0, "");                         /* ShellInfo */
+    uint8_t *env = pool_at;                     /* Environment: NAME=VALUE\0 ... \0 */
+    wstr_at("SystemRoot=C:\\ReactOS", 0, 0);       /* (one block: no gaps between the strings) */
+    wstr_at("windir=C:\\ReactOS", 0, 0);
+    for (char **e = environ; *e; e++)
+        if (strncmp(*e, "NNT_ROOT=", 9) && strncmp(*e, "PELOAD_", 7))
+            wstr_at(*e, 0, 0);
+    W16(pool_at, 0, 0);                         /* (the empty string that ends it) */
+    pool_at = (uint8_t *)(((uint64_t)pool_at + 2 + 7) & ~7ull);
+    W64(pp, 0x80, env);
+    W32(pp, 0x00, pool_at - pool);              /* MaximumLength */
+    W32(pp, 0x04, pool_at - pool);              /* Length */
+    W32(pp, 0x08, 1);                           /* Flags: RTL_USER_PROCESS_PARAMETERS_NORMALIZED */
+    W64(pp, 0x20, 4); W64(pp, 0x28, 8); W64(pp, 0x30, 12);     /* StandardInput, Output, Error */
+    W64(peb, 0x20, pp);                         /* ProcessParameters */
+
+    /* the start: a CONTEXT for LdrInitializeThunk (what the thread runs after) */
+    uint64_t ctxa = (top - 0x600) & ~0xFull;
+    uint8_t *ctx = (uint8_t *)ctxa;
+    W32(ctx, 0x30, 0x10000B);                   /* ContextFlags: CONTEXT_FULL (AMD64) */
+    W32(ctx, 0x34, 0x1F80);                     /* MxCsr */
+    W32(ctx, 0x44, 0x202);                      /* EFlags */
+    W64(ctx, 0x80, (uint64_t)exe.base + exe.entry);    /* Rcx: the entry */
+    W64(ctx, 0x98, ctxa - 0x28);                /* Rsp */
+    W64(ctx, 0xF8, (uint64_t)exe.base + exe.entry);    /* Rip */
+
     if (syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)teb) < 0)
-        return fail("arch_prctl(ARCH_SET_GS)");
+        die("arch_prctl(ARCH_SET_GS)", strerror(errno));
     fflush(0);
     if (prctl(PR_RULSW_ENTER, 0, 0, 0, 0) < 0)
-        return fail(errno == ENXIO ? "no NNT running (/dev/rulsw)" : strerror(errno));
-    /* (the entry sees what a call leaves: rsp+8 16-aligned, 32 bytes of home space above) */
-    pe_jump((uint64_t)base + entry, top - 0x28, (uint64_t)peb);
+        die(errno == ENXIO ? "no NNT running (/dev/rulsw)" : "PR_RULSW_ENTER", strerror(errno));
+    pe_start(thunk, ctxa - 0x28, ctxa, (uint64_t)exe.base + exe.entry, (uint64_t)ntdll.base);
 }

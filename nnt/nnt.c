@@ -3,173 +3,369 @@
    process here over /dev/rulsw; NNT answers with the NT status, or has
    the calling thread run a Linux call in its own context (delegation:
    NtWriteFile becomes write() on the client's own buffer, so the data
-   never passes through here). The messages: include/uapi/rainyday/rulsw.h.
-
-   M0 (0083's plan): handles 4, 8, 12 are the client's fds 0, 1, 2;
-   NtWriteFile, NtReadFile, NtClose, NtTerminateProcess. Every other call
-   answers STATUS_NOT_IMPLEMENTED, logged by name.
+   never passes through here), as often as a call needs, each result
+   going to the handler's continuation. The messages:
+   include/uapi/rainyday/rulsw.h. This file: the loop, the call table,
+   delegation, the client's memory, handles.
 
      nnt [-v]          (root: /dev/rulsw is CAP_SYS_ADMIN's) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/uio.h>
 #include <unistd.h>
-#include <rainyday/rulsw.h>
+#include "nnt.h"
 #include "ntnames.h"
 
-#define STATUS_SUCCESS            0x00000000u
-#define STATUS_UNSUCCESSFUL       0xC0000001u
-#define STATUS_NOT_IMPLEMENTED    0xC0000002u
-#define STATUS_INVALID_HANDLE     0xC0000008u
-#define STATUS_ACCESS_VIOLATION   0xC0000005u
-#define STATUS_END_OF_FILE        0xC0000011u
-#define STATUS_IO_DEVICE_ERROR    0xC0000185u
+int verbose;
+static int dev;
 
-static int dev, verbose;
+/* ---- the client's memory ---- */
 
-/* a call waiting for its delegated Linux call's result */
-#define NPEND 256
-static struct pend {
-    uint64_t tag;
-    int pid, op;
-    uint64_t iosb;                      /* the client's IO_STATUS_BLOCK */
-} pend[NPEND];
-enum { OP_NONE, OP_READ, OP_WRITE };
-
-static struct pend *pend_new(uint64_t tag)
+int peek(int pid, uint64_t addr, void *buf, size_t n)
 {
-    for (int i = 0; i < NPEND; i++)
-        if (pend[i].op == OP_NONE) {
-            pend[i].tag = tag;
-            return &pend[i];
+    if (!n)
+        return 0;
+    struct iovec l = { buf, n }, r = { (void *)addr, n };
+    return process_vm_readv(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+}
+
+int poke(int pid, uint64_t addr, const void *buf, size_t n)
+{
+    if (!n)
+        return 0;
+    struct iovec l = { (void *)buf, n }, r = { (void *)addr, n };
+    return process_vm_writev(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+}
+
+/* the i-th argument: four in registers, the rest on the stack above the
+   ntdll stub's return address and home space */
+uint64_t arg(struct call *c, int i)
+{
+    uint64_t v = 0;
+    if (i < 4)
+        return c->q.arg[i];
+    peek(c->q.pid, c->q.rsp + 0x28 + 8 * (uint64_t)(i - 4), &v, 8);
+    return v;
+}
+
+uint32_t out(struct call *c, uint64_t addr, uint64_t room, const void *data, uint64_t n, uint64_t retlen)
+{
+    if (retlen) {
+        uint32_t l = (uint32_t)n;
+        if (poke(c->q.pid, retlen, &l, 4))
+            return STATUS_ACCESS_VIOLATION;
+    }
+    if (room < n)
+        return STATUS_INFO_LENGTH_MISMATCH;
+    return poke(c->q.pid, addr, data, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+}
+
+uint64_t peb_of(struct call *c)
+{
+    uint64_t peb = 0;
+    if (c->q.teb)
+        peek(c->q.pid, c->q.teb + 0x60, &peb, 8);
+    return peb;
+}
+
+uint64_t scratch(struct call *c, int slot, const void *data, size_t n)
+{
+    uint64_t at = (c->q.rsp - 0x800 - 0x1000 * (uint64_t)(slot + 1)) & ~0xFull;
+    return n > 0x1000 || poke(c->q.pid, at, data, n) ? 0 : at;
+}
+
+uint32_t from_errno(int64_t r)
+{
+    switch (-r) {
+    case ENOENT: return STATUS_OBJECT_NAME_NOT_FOUND;
+    case ENOTDIR: return STATUS_OBJECT_PATH_NOT_FOUND;
+    case EACCES: case EPERM: case EROFS: return STATUS_ACCESS_DENIED;
+    case EISDIR: return STATUS_FILE_IS_A_DIRECTORY;
+    case ENOMEM: return STATUS_NO_MEMORY;
+    case EEXIST: return STATUS_OBJECT_NAME_COLLISION;
+    case EFAULT: return STATUS_ACCESS_VIOLATION;
+    case EINVAL: return STATUS_INVALID_PARAMETER;
+    case EBADF: return STATUS_INVALID_HANDLE;
+    }
+    return STATUS_IO_DEVICE_ERROR;
+}
+
+static size_t utf8(uint32_t ch, char *o)
+{
+    if (ch < 0x80) { o[0] = (char)ch; return 1; }
+    if (ch < 0x800) { o[0] = (char)(0xC0 | ch >> 6); o[1] = (char)(0x80 | (ch & 0x3F)); return 2; }
+    if (ch < 0x10000) { o[0] = (char)(0xE0 | ch >> 12); o[1] = (char)(0x80 | (ch >> 6 & 0x3F));
+                        o[2] = (char)(0x80 | (ch & 0x3F)); return 3; }
+    o[0] = (char)(0xF0 | ch >> 18); o[1] = (char)(0x80 | (ch >> 12 & 0x3F));
+    o[2] = (char)(0x80 | (ch >> 6 & 0x3F)); o[3] = (char)(0x80 | (ch & 0x3F)); return 4;
+}
+
+uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n)
+{
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } us;
+    if (peek(c->q.pid, addr, &us, sizeof us))
+        return STATUS_ACCESS_VIOLATION;
+    uint16_t w[2048];
+    if (us.len > sizeof w || (us.len && peek(c->q.pid, us.buf, w, us.len)))
+        return STATUS_OBJECT_NAME_INVALID;
+    size_t o = 0;
+    for (unsigned i = 0; i < us.len / 2u; i++) {
+        uint32_t ch = w[i];
+        if (ch >= 0xD800 && ch < 0xDC00 && i + 1 < us.len / 2u) {
+            ch = 0x10000 + ((ch - 0xD800) << 10) + (w[i + 1] - 0xDC00u);
+            i++;
+        }
+        if (o + 5 >= n)
+            return STATUS_OBJECT_NAME_INVALID;
+        o += utf8(ch, buf + o);
+    }
+    buf[o] = 0;
+    return 0;
+}
+
+uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n)
+{
+    uint64_t root = 0, name = 0;
+    if (!oa || peek(c->q.pid, oa + 8, &root, 8) || peek(c->q.pid, oa + 0x10, &name, 8))
+        return STATUS_ACCESS_VIOLATION;
+    size_t at = 0;
+    if (root) {
+        struct handle *h = handle_get(c->q.pid, root, -1);
+        if (!h || !h->name)
+            return STATUS_INVALID_HANDLE;
+        at = (size_t)snprintf(buf, n, "%s\\", h->name);
+        if (at >= n)
+            return STATUS_OBJECT_NAME_INVALID;
+    }
+    return name ? read_ustr(c, name, buf + at, n - at) : (buf[at] = 0, 0);
+}
+
+/* ---- handles ---- */
+
+#define NPROC 64
+#define NHANDLE 1024
+static struct client {
+    int pid;
+    struct handle h[NHANDLE];
+} clients[NPROC];
+
+static struct client *client(int pid)
+{
+    struct client *free_one = 0;
+    for (int i = 0; i < NPROC; i++) {
+        if (clients[i].pid == pid)
+            return &clients[i];
+        if (!clients[i].pid && !free_one)
+            free_one = &clients[i];
+    }
+    if (!free_one)
+        return 0;
+    memset(free_one, 0, sizeof *free_one);
+    free_one->pid = pid;
+    for (int i = 0; i < 3; i++) {       /* handles 4, 8, 12: its fds 0, 1, 2 */
+        free_one->h[i + 1].kind = H_FILE;
+        free_one->h[i + 1].fd = i;
+    }
+    return free_one;
+}
+
+struct handle *handle_get(int pid, uint64_t h, int kind)
+{
+    struct client *cl = client(pid);
+    if (!cl || h % 4 || h / 4 >= NHANDLE || !h)
+        return 0;
+    struct handle *x = &cl->h[h / 4];
+    return x->kind != H_FREE && (kind < 0 || x->kind == kind) ? x : 0;
+}
+
+uint64_t handle_new(int pid, int kind, struct handle **out_h)
+{
+    struct client *cl = client(pid);
+    for (int i = 8; cl && i < NHANDLE; i++)
+        if (cl->h[i].kind == H_FREE) {
+            memset(&cl->h[i], 0, sizeof cl->h[i]);
+            cl->h[i].kind = kind;
+            cl->h[i].fd = -1;
+            *out_h = &cl->h[i];
+            return (uint64_t)i * 4;
         }
     return 0;
 }
 
-static struct pend *pend_find(uint64_t tag)
+void handle_free(int pid, uint64_t h)
 {
-    for (int i = 0; i < NPEND; i++)
-        if (pend[i].op != OP_NONE && pend[i].tag == tag)
-            return &pend[i];
-    return 0;
+    struct handle *x = handle_get(pid, h, -1);
+    if (x) {
+        free(x->name);
+        free(x->path);
+        memset(x, 0, sizeof *x);
+    }
 }
+
+void process_gone(int pid)
+{
+    struct client *cl = client(pid);
+    if (!cl)
+        return;
+    for (int i = 0; i < NHANDLE; i++) {
+        free(cl->h[i].name);
+        free(cl->h[i].path);
+    }
+    memset(cl, 0, sizeof *cl);
+}
+
+/* ---- calls and delegation ---- */
+
+#define NCALL 256
+static struct call *calls[NCALL];       /* waiting for a delegated call's result */
 
 static const char *call_name(uint64_t nr)
 {
     return nr < NT_NCALLS ? nt_calls[nr].name : "(beyond the table)";
 }
 
-static int peek(int pid, uint64_t addr, void *buf, size_t n)
+void done(struct call *c, uint32_t status)
 {
-    struct iovec l = { buf, n }, r = { (void *)addr, n };
-    return process_vm_readv(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = status };
+    if (verbose && status)
+        fprintf(stderr, "nnt:   -> %#x\n", status);
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "nnt: reply to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c)
+            calls[i] = 0;
+    free(c);
 }
 
-static int poke(int pid, uint64_t addr, const void *buf, size_t n)
+void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
+              uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
-    struct iovec l = { (void *)buf, n }, r = { (void *)addr, n };
-    return process_vm_writev(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
-}
-
-/* the i-th argument (0-based) of the call: four in registers, the rest on
-   the stack above the ntdll stub's return address and home space */
-static int arg(const struct rulsw_req *q, int i, uint64_t *v)
-{
-    if (i < 4) {
-        *v = q->arg[i];
-        return 0;
+    int slot = -1;
+    if (!k) {                           /* no result comes back (exit_group): sent, and forgotten */
+        struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
+                               .a = { a0, a1, a2, a3, a4, a5 } };
+        if (write(dev, &r, sizeof r) != sizeof r && verbose)
+            fprintf(stderr, "nnt: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+        for (int i = 0; i < NCALL; i++)
+            if (calls[i] == c)
+                calls[i] = 0;
+        free(c);
+        return;
     }
-    return peek(q->pid, q->rsp + 0x28 + 8 * (uint64_t)(i - 4), v, 8);
-}
-
-static void reply_done(uint64_t tag, uint32_t status)
-{
-    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = tag, .status = status };
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c || (!calls[i] && slot < 0))
+            slot = i;
+    if (slot < 0) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    calls[slot] = c;
+    c->k = k;
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
+                           .a = { a0, a1, a2, a3, a4, a5 } };
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
-        fprintf(stderr, "nnt: reply to %llx: %s\n", (unsigned long long)tag, strerror(errno));
+        fprintf(stderr, "nnt: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
 }
 
-static void reply_linux(uint64_t tag, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
+static struct call *call_of(uint64_t tag)
 {
-    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = tag, .nr = nr,
-                           .a = { a0, a1, a2 } };
-    if (write(dev, &r, sizeof r) != sizeof r && verbose)
-        fprintf(stderr, "nnt: delegate to %llx: %s\n", (unsigned long long)tag, strerror(errno));
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] && calls[i]->q.tag == tag)
+            return calls[i];
+    return 0;
 }
 
-/* M0's handles: 4, 8, 12 are fds 0, 1, 2 */
-static int handle_fd(uint64_t h)
+static const struct { const char *name; handler *h; } table[] = {
+    { "NtQueryInformationProcess", nt_query_information_process },
+    { "NtSetInformationProcess", nt_set_information_process },
+    { "NtQuerySystemInformation", nt_query_system_information },
+    { "NtQueryInformationThread", nt_query_information_thread },
+    { "NtSetInformationThread", nt_set_information_thread },
+    { "NtTerminateProcess", nt_terminate_process },
+    { "NtTestAlert", nt_test_alert },
+    { "NtQueryPerformanceCounter", nt_query_performance_counter },
+    { "NtQueryDefaultLocale", nt_query_default_locale },
+    { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
+    { "NtQueryInstallUILanguage", nt_query_install_ui_language },
+    { "NtAllocateVirtualMemory", nt_allocate_virtual_memory },
+    { "NtFreeVirtualMemory", nt_free_virtual_memory },
+    { "NtProtectVirtualMemory", nt_protect_virtual_memory },
+    { "NtQueryVirtualMemory", nt_query_virtual_memory },
+    { "NtFlushInstructionCache", nt_flush_instruction_cache },
+    { "NtReadFile", nt_read_file },
+    { "NtWriteFile", nt_write_file },
+    { "NtClose", nt_close },
+    { "NtOpenFile", nt_open_file },
+    { "NtCreateFile", nt_create_file },
+    { "NtQueryAttributesFile", nt_query_attributes_file },
+    { "NtQueryInformationFile", nt_query_information_file },
+    { "NtQueryVolumeInformationFile", nt_query_volume_information_file },
+    { "NtCreateSection", nt_create_section },
+    { "NtMapViewOfSection", nt_map_view_of_section },
+    { "NtUnmapViewOfSection", nt_unmap_view_of_section },
+    { "NtQuerySection", nt_query_section },
+    { "NtOpenKey", nt_open_key },
+    { "NtOpenKeyEx", nt_open_key_none },
+    { "NtCreateKey", nt_open_key_none },
+    { "NtQueryValueKey", nt_query_value_key },
+    { "NtYieldExecution", 0 },          /* (M0's test: stays not implemented) */
+    { "NtCreateEvent", nt_create_event },
+    { "NtSetEvent", nt_set_event },
+    { "NtResetEvent", nt_reset_event },
+    { "NtClearEvent", nt_clear_event },
+    { "NtWaitForSingleObject", nt_wait_for_single_object },
+    { "NtWaitForMultipleObjects", nt_wait_for_multiple_objects },
+    { "NtDelayExecution", nt_delay_execution },
+    { "NtOpenDirectoryObject", nt_open_directory_object },
+    { "NtCreateDirectoryObject", nt_create_directory_object },
+    { "NtRaiseHardError", nt_raise_hard_error },
+    { "NtRaiseException", nt_raise_exception },
+    { "NtConnectPort", nt_connect_port },
+    { "NtSecureConnectPort", nt_secure_connect_port },
+    { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
+    { "NtRegisterThreadTerminatePort", nt_register_thread_terminate_port },
+    { 0, 0 }
+};
+
+/* int 0x2d: NT's debug service. 1: print (rcx the text, edx its length) */
+static void debug_service(struct call *c)
 {
-    return h == 4 || h == 8 || h == 12 ? (int)(h / 4 - 1) : -1;
+    if (c->q.arg[0] == 1) {
+        char text[512];
+        size_t n = (uint32_t)c->q.arg[2] < sizeof text - 1 ? (uint32_t)c->q.arg[2] : sizeof text - 1;
+        if (!peek(c->q.pid, c->q.arg[1], text, n)) {
+            while (n && (text[n - 1] == '\n' || text[n - 1] == '\r'))
+                n--;
+            text[n] = 0;
+            fprintf(stderr, "ros: %d: %s\n", c->q.pid, text);
+        }
+    }
+    done(c, STATUS_SUCCESS);
 }
 
-static void call(const struct rulsw_req *q)
+static void call(struct call *c)
 {
+    if (c->q.nr == RULSW_NR_DEBUG_SERVICE) {
+        debug_service(c);
+        return;
+    }
+    const char *name = call_name(c->q.nr);
     if (verbose)
-        fprintf(stderr, "nnt: %d/%d %s\n", q->pid, q->tid, call_name(q->nr));
-    switch (q->nr) {
-    case NR_NtWriteFile:
-    case NR_NtReadFile: {               /* handle, event, apc, apcctx, iosb, buffer, length, offset, key */
-        uint64_t iosb, buf, len;
-        int fd = handle_fd(q->arg[0]);
-        if (fd < 0) {
-            reply_done(q->tag, STATUS_INVALID_HANDLE);
+        fprintf(stderr, "nnt: %d/%d %s(%#llx, %#llx, %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
+                (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
+                (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3]);
+    for (int i = 0; table[i].name; i++)
+        if (!strcmp(table[i].name, name) && table[i].h) {
+            table[i].h(c);
             return;
         }
-        if (arg(q, 4, &iosb) || arg(q, 5, &buf) || arg(q, 6, &len)) {
-            reply_done(q->tag, STATUS_ACCESS_VIOLATION);
-            return;
-        }
-        struct pend *p = pend_new(q->tag);
-        if (!p) {
-            reply_done(q->tag, STATUS_UNSUCCESSFUL);
-            return;
-        }
-        p->pid = q->pid;
-        p->op = q->nr == NR_NtWriteFile ? OP_WRITE : OP_READ;
-        p->iosb = iosb;
-        reply_linux(q->tag, p->op == OP_WRITE ? 1 : 0, (uint64_t)fd, buf, (uint32_t)len);
-        return;
-    }
-    case NR_NtClose:
-        reply_done(q->tag, handle_fd(q->arg[0]) >= 0 ? STATUS_SUCCESS : STATUS_INVALID_HANDLE);
-        return;
-    case NR_NtTerminateProcess:         /* handle (-1: this one), status */
-        if (q->arg[0] != (uint64_t)-1) {
-            reply_done(q->tag, STATUS_NOT_IMPLEMENTED);
-            return;
-        }
-        reply_linux(q->tag, 231, (uint32_t)q->arg[1], 0, 0);   /* exit_group: no result comes back */
-        return;
-    }
-    fprintf(stderr, "nnt: not implemented: %s (%llu)\n", call_name(q->nr), (unsigned long long)q->nr);
-    reply_done(q->tag, STATUS_NOT_IMPLEMENTED);
-}
-
-static void result(const struct rulsw_req *q)
-{
-    struct pend *p = pend_find(q->tag);
-    if (!p) {
-        reply_done(q->tag, STATUS_UNSUCCESSFUL);
-        return;
-    }
-    uint32_t status = STATUS_SUCCESS;
-    uint64_t info = 0;
-    if (q->result < 0)
-        status = STATUS_IO_DEVICE_ERROR;
-    else if (q->result == 0 && p->op == OP_READ)
-        status = STATUS_END_OF_FILE;
-    else
-        info = (uint64_t)q->result;
-    uint64_t iosb[2] = { status, info };        /* Status (with its pointer-sized padding), Information */
-    if (p->iosb && poke(p->pid, p->iosb, iosb, sizeof iosb))
-        status = STATUS_ACCESS_VIOLATION;
-    p->op = OP_NONE;
-    reply_done(q->tag, status);
+    fprintf(stderr, "nnt: not implemented: %s (%llu)\n", name, (unsigned long long)c->q.nr);
+    done(c, STATUS_NOT_IMPLEMENTED);
 }
 
 int main(int argc, char **argv)
@@ -183,6 +379,15 @@ int main(int argc, char **argv)
     fprintf(stderr, "nnt: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
         struct rulsw_req q;
+        struct pollfd pf = { dev, POLLIN, 0 };
+        int r = poll(&pf, 1, waits_expire());
+        if (r <= 0) {
+            if (r < 0 && errno != EINTR) {
+                perror("nnt: poll");
+                return 1;
+            }
+            continue;
+        }
         ssize_t n = read(dev, &q, sizeof q);
         if (n < 0 && errno == EINTR)
             continue;
@@ -190,14 +395,33 @@ int main(int argc, char **argv)
             perror("nnt: read");
             return 1;
         }
-        if (q.kind == RULSW_CALL)
-            call(&q);
-        else if (q.kind == RULSW_RESULT)
-            result(&q);
-        else if (q.kind == RULSW_GONE) {
-            struct pend *p = pend_find(q.tag);
-            if (p)
-                p->op = OP_NONE;
+        if (q.kind == RULSW_CALL) {
+            struct call *c = calloc(1, sizeof *c);
+            if (!c) {
+                struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = q.tag,
+                                       .status = STATUS_INSUFFICIENT_RESOURCES };
+                if (write(dev, &r, sizeof r) < 0)
+                    perror("nnt: write");
+                continue;
+            }
+            c->q = q;
+            call(c);
+        } else if (q.kind == RULSW_RESULT) {
+            struct call *c = call_of(q.tag);
+            if (!c)
+                continue;
+            c->q.result = q.result;
+            c->k(c, q.result);
+        } else if (q.kind == RULSW_GONE) {
+            if (waits_gone(q.tag))
+                continue;
+            struct call *c = call_of(q.tag);
+            if (c) {
+                for (int i = 0; i < NCALL; i++)
+                    if (calls[i] == c)
+                        calls[i] = 0;
+                free(c);
+            }
         }
     }
 }

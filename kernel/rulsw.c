@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <rainyday/rulsw.h>             /* (include/uapi: shared with NNT) */
 #include "rulsw.h"
+#include "uaccess.h"
 #include "fs.h"
 #include "proc.h"
 #include "cred.h"
@@ -22,6 +23,7 @@
 #include "kprintf.h"
 #include "lib/string.h"
 #include "asm/trap.h"
+#include "asm/cpu.h"
 
 #define STATUS_UNSUCCESSFUL 0xC0000001u
 
@@ -72,7 +74,7 @@ static int not_delegable(uint64_t nr)
     return nr == 15 || nr == 56 || nr == 57 || nr == 58 || nr == 59 || nr == 322 || nr == 435;
 }
 
-long rulsw_syscall(struct trapframe *tf)
+static long forward(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
 {
     struct proc *me = current;
     if (!server_open)
@@ -84,13 +86,14 @@ long rulsw_syscall(struct trapframe *tf)
     w.req.tag = (uint64_t)(uint32_t)me->pid << 32 | (uint32_t)++seq;
     w.req.pid = me->tgid;
     w.req.tid = me->pid;
-    w.req.nr = tf->rax;
-    w.req.arg[0] = tf->r10;
-    w.req.arg[1] = tf->rdx;
-    w.req.arg[2] = tf->r8;
-    w.req.arg[3] = tf->r9;
+    w.req.nr = nr;
+    w.req.arg[0] = a0;
+    w.req.arg[1] = a1;
+    w.req.arg[2] = a2;
+    w.req.arg[3] = a3;
     w.req.rsp = tf->rsp;
     w.req.rip = tf->rip;
+    w.req.teb = cpu_gs_base();
     for (;;) {
         w.answered = 0;
         enqueue(&w);
@@ -122,6 +125,26 @@ long rulsw_syscall(struct trapframe *tf)
         w.req.kind = RULSW_RESULT;
         w.req.result = r;
     }
+}
+
+long rulsw_syscall(struct trapframe *tf)
+{
+    return forward(tf, tf->rax, tf->r10, tf->rdx, tf->r8, tf->r9);
+}
+
+/* NT's debug service, int 0x2d (DbgPrint and friends: eax the service,
+   rcx rdx r8 r9 its arguments): its gate is not open to user mode here,
+   so it comes as a #GP naming vector 0x2d. Forwarded like a system call;
+   then on past the int 0x2d and the int3 that follows it, as NT does. */
+int rulsw_trap(struct trapframe *tf)
+{
+    uint8_t code[2];
+    if (!rulsw_on(current) || tf->vector != 13 || tf->error != (0x2d << 3 | 2) ||
+        copy_from_user(code, tf->rip, 2) || code[0] != 0xCD || code[1] != 0x2D)
+        return 0;
+    tf->rax = (uint64_t)forward(tf, RULSW_NR_DEBUG_SERVICE, tf->rax, tf->rcx, tf->rdx, tf->r8);
+    tf->rip += 3;
+    return 1;
 }
 
 long rulsw_enter(void)
