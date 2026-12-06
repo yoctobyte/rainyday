@@ -5,6 +5,14 @@
    interfaces, alternate settings and endpoints. Later it serves them to
    programs (libusb, route A).
 
+   Serving them (route A): rumpusb.c's socket server calls in here (the
+   rdusb_* below, under rump_schedule) for its clients, libusb's backend
+   (drivers/libusb): the device list with descriptors, configuration,
+   interfaces and alternate settings, and transfers of every kind, their
+   completions handed back out through rumpcomp_rdusb_complete (rumpusb.c;
+   the rumpcomp_ prefix keeps the host's name). drivers/lib/rpusb.h has the
+   protocol.
+
    A first use: streaming from an MSi2500 SDR (1df7:2500, "black"), as
    Linux's drivers/media/usb/msi2500/msi2500.c starts it (its registers by
    vendor requests, alternate setting 1, isochronous IN from endpoint 0x81,
@@ -24,6 +32,9 @@
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
 #include <dev/usb/usbdi_util.h>
+#include <dev/usb/usbdivar.h>
+
+#include "../lib/rpusb.h"
 
 #include <rump-sys/kern.h>
 
@@ -32,10 +43,38 @@ int rdusb_stream_seconds;               /* set by the host program (rumpns_rdusb
 #define NXFER 8                         /* transfers in flight (Linux's msi2500: 8 URBs) */
 #define NFRAME 8                        /* frames (microframes) in each (msi2500: 8 packets) */
 
+#define RDUSB_MAXDEV 16
+#define RDUSB_NEP 32                    /* endpoints: (address & 15) | (IN ? 16 : 0) */
+
+/* a transfer a client submitted (kept, with its usbd_xfer, for the next
+   one on the same pipe: a transfer is not destroyed where it completes) */
+struct rdx {
+	struct rdx *next;
+	struct rdusb_softc *sc;
+	struct usbd_pipe *pipe;
+	struct usbd_xfer *xfer;
+	uint32_t bufsize, nframes;
+	uint64_t tag;
+	int type, in;
+	uint32_t len;
+	uint16_t *frlen;                    /* (isochronous: asked, then moved) */
+	uint32_t *iso;                      /* (isochronous: the completion's pairs) */
+	usb_device_request_t req;
+};
+
 struct rdusb_softc {
 	device_t sc_dev;
 	struct usbd_device *sc_udev;
 	int sc_msi2500;
+	int sc_id;                          /* in rdusb_devs; -1 none */
+	char *sc_desc;                      /* the device descriptor, then every configuration's */
+	int sc_desclen;
+	int sc_open;
+	volatile int sc_gone;
+	struct usbd_pipe *sc_pipe_ep[RDUSB_NEP];
+	struct usbd_interface *sc_pipe_if[RDUSB_NEP];
+	kmutex_t sc_lock;                   /* sc_free */
+	struct rdx *sc_free;
 	/* streaming */
 	struct usbd_interface *sc_iface;
 	struct usbd_pipe *sc_pipe;
@@ -51,9 +90,30 @@ struct rdusb_softc {
 
 static int rdusb_match(device_t, cfdata_t, void *);
 static void rdusb_attach(device_t, device_t, void *);
+static int rdusb_detach(device_t, int);
 
 CFDRIVER_DECL(rdusb, DV_DULL, NULL);
-CFATTACH_DECL_NEW(rdusb, sizeof(struct rdusb_softc), rdusb_match, rdusb_attach, NULL, NULL);
+CFATTACH_DECL_NEW(rdusb, sizeof(struct rdusb_softc), rdusb_match, rdusb_attach, rdusb_detach, NULL);
+
+static struct rdusb_softc *rdusb_devs[RDUSB_MAXDEV];
+
+/* the entry points rumpusb.c's server calls (as rumpns_rdusb_*) */
+int rdusb_list(void *, size_t, size_t *);
+int rdusb_open(uint32_t);
+void rdusb_close(uint32_t);
+int rdusb_set_config(uint32_t, int);
+int rdusb_get_config(uint32_t, int *);
+int rdusb_claim(uint32_t, int);
+int rdusb_set_alt(uint32_t, int, int);
+int rdusb_clear_halt(uint32_t, int);
+int rdusb_submit(uint32_t, uint64_t, int, int, uint32_t, uint32_t, const uint32_t *,
+    const void *, const void *, uint32_t);
+int rdusb_cancel(uint32_t, int);
+
+/* rumpusb.c: a transfer done (tag, status, bytes; isochronous: n pairs of
+   (bytes, status); the IN data) */
+void rumpcomp_rdusb_complete(uint64_t tag, int status, uint32_t actual,
+    const uint32_t *iso, uint32_t niso, const void *data, uint32_t datalen);
 
 /* at any uhub port: the usbdevif locators (port, configuration, interface,
    vendor, product, release) all wildcards */
@@ -301,6 +361,30 @@ out:
 	kthread_exit(0);
 }
 
+/* the device descriptor and every configuration descriptor, whole, for
+   LIST (libusb reads its descriptors from here, not the device) */
+static void
+rdusb_cache_desc(struct rdusb_softc *sc)
+{
+	usb_device_descriptor_t *dd = usbd_get_device_descriptor(sc->sc_udev);
+	int n = dd->bNumConfigurations, total = USB_DEVICE_DESCRIPTOR_SIZE;
+	int lens[8];
+	if (n > 8)
+		n = 8;
+	for (int i = 0; i < n; i++) {
+		usb_config_descriptor_t cd;
+		lens[i] = usbd_get_config_desc(sc->sc_udev, i, &cd) == 0 ? UGETW(cd.wTotalLength) : 0;
+		total += lens[i];
+	}
+	sc->sc_desc = kmem_zalloc(total, KM_SLEEP);
+	memcpy(sc->sc_desc, dd, USB_DEVICE_DESCRIPTOR_SIZE);
+	int off = USB_DEVICE_DESCRIPTOR_SIZE;
+	for (int i = 0; i < n; i++)
+		if (lens[i] && usbd_get_desc(sc->sc_udev, UDESC_CONFIG, i, lens[i], sc->sc_desc + off) == 0)
+			off += lens[i];
+	sc->sc_desclen = off;
+}
+
 static void
 rdusb_attach(device_t parent, device_t self, void *aux)
 {
@@ -315,9 +399,409 @@ rdusb_attach(device_t parent, device_t self, void *aux)
 	if (usbd_set_config_index(sc->sc_udev, 0, 1) != 0)
 		aprint_error_dev(self, "its first configuration: not set\n");
 	rdusb_describe(sc);
+	rdusb_cache_desc(sc);
+	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_SOFTUSB);
+	sc->sc_id = -1;
+	for (int i = 0; i < RDUSB_MAXDEV; i++)
+		if (!rdusb_devs[i]) {
+			sc->sc_id = i;
+			rdusb_devs[i] = sc;
+			break;
+		}
 	if (sc->sc_msi2500 && rdusb_stream_seconds > 0 &&
 	    kthread_create(PRI_NONE, 0, NULL, rdusb_stream, sc, NULL, "rdusbsdr") != 0)
 		aprint_error_dev(self, "msi2500: no thread for the stream\n");
+}
+
+/* ---- serving clients (route A): called by rumpusb.c under rump_schedule ---- */
+
+static int
+rdusb_errno(usbd_status e)
+{
+	switch (e) {
+	case USBD_NORMAL_COMPLETION: case USBD_SHORT_XFER: return 0;
+	case USBD_CANCELLED: return RPUSB_E_CANCELLED;
+	case USBD_STALLED: return RPUSB_E_PIPE;
+	case USBD_TIMEOUT: return RPUSB_E_TIMEOUT;
+	case USBD_NOMEM: return RPUSB_E_NOMEM;
+	case USBD_INVAL: case USBD_BAD_ADDRESS: return RPUSB_E_INVAL;
+	case USBD_IN_USE: return RPUSB_E_BUSY;
+	default: return RPUSB_E_IO;
+	}
+}
+
+static struct rdusb_softc *
+rdusb_get(uint32_t id)
+{
+	struct rdusb_softc *sc = id < RDUSB_MAXDEV ? rdusb_devs[id] : NULL;
+	return sc && !sc->sc_gone ? sc : NULL;
+}
+
+/* the device records (rpusb.h): *outlen the bytes they take (more than len:
+   not all written) */
+int
+rdusb_list(void *buf, size_t len, size_t *outlen)
+{
+	size_t off = 0;
+	for (int i = 0; i < RDUSB_MAXDEV; i++) {
+		struct rdusb_softc *sc = rdusb_get(i);
+		if (!sc || !sc->sc_desc)
+			continue;
+		struct rpusb_dev d;
+		memset(&d, 0, sizeof d);
+		d.id = i;
+		d.bus = device_unit(sc->sc_udev->ud_bus->ub_usbctl);
+		d.addr = sc->sc_udev->ud_addr;
+		d.port = sc->sc_udev->ud_powersrc ? sc->sc_udev->ud_powersrc->up_portno : 0;
+		d.speed = sc->sc_udev->ud_speed;        /* (NetBSD's 1-4: libusb's too) */
+		d.desclen = sc->sc_desclen;
+		usb_config_descriptor_t *cd = usbd_get_config_descriptor(sc->sc_udev);
+		d.config = cd ? cd->bConfigurationValue : 0;
+		if (off + sizeof d + d.desclen <= len) {
+			memcpy((char *)buf + off, &d, sizeof d);
+			memcpy((char *)buf + off + sizeof d, sc->sc_desc, d.desclen);
+		}
+		off += sizeof d + d.desclen;
+	}
+	*outlen = off;
+	return 0;
+}
+
+static int
+ep_index(int ep)
+{
+	return (ep & 15) | (UE_GET_DIR(ep) == UE_DIR_IN ? 16 : 0);
+}
+
+/* the transfers kept for pipe (all: NULL) destroyed (the host's context,
+   never a completion's) */
+static void
+rdusb_free_kept(struct rdusb_softc *sc, struct usbd_pipe *pipe)
+{
+	struct rdx *keep = NULL, *gone = NULL;
+	mutex_enter(&sc->sc_lock);
+	while (sc->sc_free) {
+		struct rdx *x = sc->sc_free;
+		sc->sc_free = x->next;
+		if (!pipe || x->pipe == pipe) {
+			x->next = gone;
+			gone = x;
+		} else {
+			x->next = keep;
+			keep = x;
+		}
+	}
+	sc->sc_free = keep;
+	mutex_exit(&sc->sc_lock);
+	while (gone) {
+		struct rdx *x = gone;
+		gone = x->next;
+		usbd_destroy_xfer(x->xfer);
+		if (x->frlen)
+			kmem_free(x->frlen, x->nframes * sizeof(uint16_t));
+		if (x->iso)
+			kmem_free(x->iso, x->nframes * 2 * sizeof(uint32_t));
+		kmem_free(x, sizeof *x);
+	}
+}
+
+/* one endpoint's pipe (index i) aborted, its transfers ended, closed */
+static void
+rdusb_close_pipe(struct rdusb_softc *sc, int i)
+{
+	struct usbd_pipe *p = sc->sc_pipe_ep[i];
+	if (!p)
+		return;
+	usbd_abort_pipe(p);
+	rdusb_free_kept(sc, p);
+	usbd_close_pipe(p);
+	sc->sc_pipe_ep[i] = NULL;
+	sc->sc_pipe_if[i] = NULL;
+}
+
+static void
+rdusb_close_pipes(struct rdusb_softc *sc, struct usbd_interface *iface)
+{
+	for (int i = 0; i < RDUSB_NEP; i++)
+		if (sc->sc_pipe_ep[i] && (!iface || sc->sc_pipe_if[i] == iface))
+			rdusb_close_pipe(sc, i);
+}
+
+int
+rdusb_open(uint32_t id)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	if (sc->sc_open)
+		return RPUSB_E_BUSY;
+	sc->sc_open = 1;
+	return 0;
+}
+
+void
+rdusb_close(uint32_t id)
+{
+	struct rdusb_softc *sc = id < RDUSB_MAXDEV ? rdusb_devs[id] : NULL;
+	if (!sc)
+		return;
+	rdusb_close_pipes(sc, NULL);
+	usbd_abort_default_pipe(sc->sc_udev);
+	rdusb_free_kept(sc, NULL);
+	sc->sc_open = 0;
+}
+
+int
+rdusb_set_config(uint32_t id, int value)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	rdusb_close_pipes(sc, NULL);
+	return rdusb_errno(usbd_set_config_no(sc->sc_udev, value, 1));
+}
+
+int
+rdusb_get_config(uint32_t id, int *value)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	usb_config_descriptor_t *cd = usbd_get_config_descriptor(sc->sc_udev);
+	*value = cd ? cd->bConfigurationValue : 0;
+	return 0;
+}
+
+static struct usbd_interface *
+rdusb_iface(struct rdusb_softc *sc, int ifno)
+{
+	struct usbd_interface *ifc;
+	return usbd_device2interface_handle(sc->sc_udev, ifno, &ifc) == 0 ? ifc : NULL;
+}
+
+int
+rdusb_claim(uint32_t id, int ifno)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	return rdusb_iface(sc, ifno) ? 0 : RPUSB_E_NOTFOUND;
+}
+
+int
+rdusb_set_alt(uint32_t id, int ifno, int alt)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	struct usbd_interface *ifc = rdusb_iface(sc, ifno);
+	if (!ifc)
+		return RPUSB_E_NOTFOUND;
+	rdusb_close_pipes(sc, ifc);
+	return rdusb_errno(usbd_set_interface(ifc, alt));
+}
+
+/* the pipe for an endpoint: open, or opened now on the interface (in its
+   current alternate setting) that has it */
+static struct usbd_pipe *
+rdusb_pipe(struct rdusb_softc *sc, int ep, int *err)
+{
+	int i = ep_index(ep);
+	if (sc->sc_pipe_ep[i])
+		return sc->sc_pipe_ep[i];
+	usb_config_descriptor_t *cd = usbd_get_config_descriptor(sc->sc_udev);
+	for (int n = 0; cd && n < cd->bNumInterface; n++) {
+		struct usbd_interface *ifc = rdusb_iface(sc, n);
+		usb_interface_descriptor_t *id = ifc ? usbd_get_interface_descriptor(ifc) : NULL;
+		for (int e = 0; id && e < id->bNumEndpoints; e++) {
+			usb_endpoint_descriptor_t *ed = usbd_interface2endpoint_descriptor(ifc, e);
+			if (!ed || ed->bEndpointAddress != ep)
+				continue;
+			usbd_status st = usbd_open_pipe(ifc, ep, USBD_EXCLUSIVE_USE, &sc->sc_pipe_ep[i]);
+			if (st) {
+				*err = rdusb_errno(st);
+				return NULL;
+			}
+			sc->sc_pipe_if[i] = ifc;
+			return sc->sc_pipe_ep[i];
+		}
+	}
+	*err = RPUSB_E_NOTFOUND;
+	return NULL;
+}
+
+int
+rdusb_clear_halt(uint32_t id, int ep)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	int err = 0;
+	struct usbd_pipe *p = rdusb_pipe(sc, ep, &err);
+	if (!p)
+		return err;
+	usbd_clear_endpoint_stall(p);
+	return 0;
+}
+
+static void
+rdusb_xfer_done(struct usbd_xfer *xfer, void *priv, usbd_status status)
+{
+	struct rdx *x = priv;
+	struct rdusb_softc *sc = x->sc;
+	uint32_t actual = 0;
+	void *buf = NULL;
+	usbd_get_xfer_status(xfer, NULL, &buf, &actual, NULL);
+	int st = rdusb_errno(status);
+	if (x->type == RPUSB_T_ISOC) {
+		/* each packet's data stays where its slot began (the lengths
+		   asked for, in turn): libusb's layout too, so the buffer goes
+		   whole */
+		uint32_t *iso = x->iso;
+		uint32_t n = x->nframes, total = 0;
+		for (uint32_t j = 0; j < n; j++) {
+			uint32_t got = st == 0 ? x->frlen[j] : 0;
+			iso[2 * j] = got;
+			iso[2 * j + 1] = st;
+			total += got;
+		}
+		rumpcomp_rdusb_complete(x->tag, st, total, iso, n,
+		    x->in && st == 0 ? usbd_get_buffer(xfer) : NULL, x->in && st == 0 ? x->len : 0);
+	} else {
+		const uint8_t *data = NULL;
+		uint32_t dlen = 0;
+		if (x->in && st == 0) {
+			data = usbd_get_buffer(xfer);
+			dlen = actual;
+		}
+		rumpcomp_rdusb_complete(x->tag, st, actual, NULL, 0, data, dlen);
+	}
+	mutex_enter(&sc->sc_lock);
+	x->next = sc->sc_free;
+	sc->sc_free = x;
+	mutex_exit(&sc->sc_lock);
+}
+
+/* a kept transfer for this pipe that fits (its buffer, its frames), or a
+   new one */
+static struct rdx *
+rdusb_rdx(struct rdusb_softc *sc, struct usbd_pipe *pipe, uint32_t len, uint32_t nframes, int *err)
+{
+	uint32_t want = len ? len : 1;
+	mutex_enter(&sc->sc_lock);
+	for (struct rdx **pp = &sc->sc_free; *pp; pp = &(*pp)->next) {
+		struct rdx *x = *pp;
+		if (x->pipe == pipe && x->nframes == nframes && x->bufsize >= want) {
+			*pp = x->next;
+			mutex_exit(&sc->sc_lock);
+			return x;
+		}
+	}
+	mutex_exit(&sc->sc_lock);
+	struct rdx *x = kmem_zalloc(sizeof *x, KM_SLEEP);
+	x->sc = sc;
+	x->pipe = pipe;
+	x->bufsize = want;
+	x->nframes = nframes;
+	if (usbd_create_xfer(pipe, want, 0, nframes, &x->xfer)) {
+		kmem_free(x, sizeof *x);
+		*err = RPUSB_E_NOMEM;
+		return NULL;
+	}
+	if (nframes) {
+		x->frlen = kmem_zalloc(nframes * sizeof(uint16_t), KM_SLEEP);
+		x->iso = kmem_zalloc(nframes * 2 * sizeof(uint32_t), KM_SLEEP);
+	}
+	return x;
+}
+
+/* a transfer: type, endpoint, length; isochronous: niso packets of the
+   lengths given; control: the setup packet; OUT: its data. Its completion
+   comes through rumpcomp_rdusb_complete with the tag. */
+int
+rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t niso,
+    const uint32_t *isolens, const void *setup, const void *out, uint32_t flags)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	int err = 0;
+	struct usbd_pipe *pipe;
+	if (type == RPUSB_T_CONTROL)
+		pipe = usbd_get_pipe0(sc->sc_udev);
+	else if (!(pipe = rdusb_pipe(sc, ep, &err)))
+		return err;
+	if (type == RPUSB_T_ISOC && (niso == 0 || niso > RPUSB_MAX_ISO))
+		return RPUSB_E_INVAL;
+	struct rdx *x = rdusb_rdx(sc, pipe, len, type == RPUSB_T_ISOC ? niso : 0, &err);
+	if (!x)
+		return err;
+	x->tag = tag;
+	x->type = type;
+	x->len = len;
+	uint8_t *buf = usbd_get_buffer(x->xfer);
+	uint16_t uflags = 0;
+	if (type == RPUSB_T_CONTROL) {
+		memcpy(&x->req, setup, sizeof x->req);
+		x->in = (x->req.bmRequestType & UT_READ) != 0;
+		if (!x->in && len)
+			memcpy(buf, out, len);
+		usbd_setup_default_xfer(x->xfer, sc->sc_udev, x, USBD_DEFAULT_TIMEOUT, &x->req,
+		    len ? buf : NULL, len, x->in ? USBD_SHORT_XFER_OK : 0, rdusb_xfer_done);
+	} else {
+		x->in = UE_GET_DIR(ep) == UE_DIR_IN;
+		if (!x->in && len)
+			memcpy(buf, out, len);
+		if (x->in && !(flags & 1))      /* (rpusb flag 1: a short transfer is an error) */
+			uflags |= USBD_SHORT_XFER_OK;
+		if (!x->in && (flags & 2))      /* (flag 2: end with a zero-length packet) */
+			uflags |= USBD_FORCE_SHORT_XFER;
+		if (type == RPUSB_T_ISOC) {
+			for (uint32_t j = 0; j < niso; j++)
+				x->frlen[j] = isolens[j];
+			usbd_setup_isoc_xfer(x->xfer, x, x->frlen, niso, uflags | USBD_SHORT_XFER_OK, rdusb_xfer_done);
+		} else
+			usbd_setup_xfer(x->xfer, x, buf, len, uflags, USBD_NO_TIMEOUT, rdusb_xfer_done);
+	}
+	usbd_status st = usbd_transfer(x->xfer);
+	if (st != USBD_IN_PROGRESS && st != USBD_NORMAL_COMPLETION) {
+		/* refused at once (an aborting pipe, the controller's no): no
+		   callback runs for it (usbd_transfer), so its end is said here */
+		rumpcomp_rdusb_complete(tag, rdusb_errno(st), 0, NULL, 0, NULL, 0);
+		mutex_enter(&sc->sc_lock);
+		x->next = sc->sc_free;
+		sc->sc_free = x;
+		mutex_exit(&sc->sc_lock);
+	}
+	return 0;
+}
+
+/* what is queued on an endpoint ends (its completions: cancelled) */
+int
+rdusb_cancel(uint32_t id, int ep)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	if ((ep & 15) == 0)
+		usbd_abort_default_pipe(sc->sc_udev);
+	else if (sc->sc_pipe_ep[ep_index(ep)])
+		usbd_abort_pipe(sc->sc_pipe_ep[ep_index(ep)]);
+	return 0;
+}
+
+static int
+rdusb_detach(device_t self, int flags)
+{
+	struct rdusb_softc *sc = device_private(self);
+	sc->sc_gone = 1;
+	if (sc->sc_id >= 0)
+		rdusb_devs[sc->sc_id] = NULL;
+	rdusb_close_pipes(sc, NULL);
+	rdusb_free_kept(sc, NULL);
+	if (sc->sc_desc)
+		kmem_free(sc->sc_desc, sc->sc_desclen);
+	return 0;
 }
 
 RUMP_COMPONENT(RUMP_COMPONENT_DEV)

@@ -5,13 +5,18 @@
 # a tablet, a USB stick: no NetBSD driver for them in this kernel, so each is
 # rumpusb's own rdusb, which lists its descriptors: their endpoints are the
 # finding).
-#   tools/rumpusbtest.sh KERNEL.elf BUSYBOX [RUMPUSB]
+# With LIBUSB (drivers/libusb/build.sh's output directory), route A too:
+# libusb's own examples, built with Rainyday's backend, reach those devices
+# through rumpusb's socket: listdevs lists them, xusb talks to the stick
+# (its strings: control transfers; SCSI INQUIRY, READ CAPACITY and a block
+# read: bulk out and in).
+#   tools/rumpusbtest.sh KERNEL.elf BUSYBOX [RUMPUSB [LIBUSB]]
 #   HC=xhci (qemu-xhci, 1b36:000d, default) | ehci (usb-ehci, 8086:24cd)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
 #   KEEP=1    keep the work directory (console log in it)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-kernel=$1 bb=$2 ru=${3:-$here/../drivers/build/rumpusb}
+kernel=$1 bb=$2 ru=${3:-$here/../drivers/build/rumpusb} lu=${4:-}
 hc=${HC:-xhci}
 case $hc in
   xhci) id=1b36:000d dev=qemu-xhci ;;
@@ -21,21 +26,29 @@ esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-rusb.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 truncate -s 16M "$work/stick.img"
+printf 'RAINYDAY-RPUSB-BLOCK0' | dd of="$work/stick.img" conv=notrunc status=none   # (xusb reads block 0)
 cat > "$work/run.sh" <<'EOF'
 #!/bin/sh
 exec </dev/console >/dev/console 2>&1
-mkdir -p /proc /sys /tmp
+mkdir -p /proc /sys /tmp /run
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 echo "rusb: gate $(ls /dev/vfio | tr '\n' ' ')"
 /bin/rumpusb > /tmp/ru.log 2>&1 &
 i=0; while [ $i -lt 100 ] && kill -0 $! 2>/dev/null; do usleep 100000; i=$((i+1)); done
 sed 's/^/rusb: /' /tmp/ru.log | grep -v '^rusb: *$' | tail -n 60
+if [ -x /bin/listdevs ]; then
+  /bin/listdevs 2>&1 | sed 's/^/lusb: listdevs: /'
+  /bin/xusb 46f4:0001 2>&1 | grep -v '^  000000[1-9a-f]' | sed 's/^/lusb: xusb: /' | tail -n 60
+  echo "lusb: rumpusb still up: $(kill -0 $! 2>/dev/null && echo yes || echo no)"
+fi
 echo RUSB-DONE
 poweroff -f
 EOF
 chmod 755 "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/rumpusb=$ru" >/dev/null
+extra=()
+[[ -n $lu ]] && extra=("bin/listdevs=$lu/listdevs" "bin/xusb=$lu/xusb")
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/rumpusb=$ru" "${extra[@]}" >/dev/null
 machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
 timeout 180 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 "${machine[@]}" -m 512M -kernel "$kernel" \
@@ -45,7 +58,7 @@ timeout 180 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 "${machine[@]}" -m 5
   -append "vfio-pci.ids=$id ${CMDLINE:-}" </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
-grep -a '^rusb:' "$c"
+grep -a '^rusb:\|^lusb:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rumpusbtest: missing: $1"; ok=0; }; }
 need '^rusb: rumpusb: up$'
@@ -54,5 +67,14 @@ need '^rusb: \[ *[0-9.]*\] uhub0 at usb0'
 [[ $(grep -ac '^rusb: \[ *[0-9.]*\] rdusb[0-9]* at uhub' "$c") -ge 3 ]] || { echo "rumpusbtest: fewer than 3 devices taken by rdusb"; ok=0; }
 need '^rusb: \[ *[0-9.]*\] rdusb[0-9]*:    endpoint 81 in interrupt'      # (the keyboard's, or the tablet's)
 need '^rusb: \[ *[0-9.]*\] rdusb[0-9]*:    endpoint [0-9a-f]* out bulk'     # (the stick's)
+if [[ -n $lu ]]; then
+  need '^lusb: listdevs: 46f4:0001'
+  need '^lusb: listdevs: 0627:0001'
+  need '^lusb: xusb: .*VID:PID 46F4:0001\|^lusb: xusb: *Mass Storage'
+  need '^lusb: xusb:.*Max LBA'
+  need '^lusb: xusb:.*Block Size'
+  need '^lusb: xusb: *00000000  52 41 49 4e 59 44 41 59 2d 52 50 55 53 42 2d 42  RAINYDAY-RPUSB-B'
+  grep -aq '^lusb: xusb:.*\(LIBUSB_ERROR\|failed\)' "$c" && { echo "rumpusbtest: xusb reports an error"; ok=0; }
+fi
 grep -aq '^RUSB-DONE' "$c" || { echo "rumpusbtest: did not finish"; ok=0; }
 if [[ $ok == 1 ]]; then echo "rumpusbtest: PASS"; else echo "rumpusbtest: FAIL"; exit 1; fi
