@@ -99,8 +99,37 @@ runs under the NT personality with ReactOS's unmodified ntdll and kernel32,
 on the gcc and pxx kernels; and a kernel built without the option is
 byte-for-byte free of it (make check-units).
 
+## Open design questions (rainyday session, 2026-12-06; the owner's answers inline)
+
+1. **Keep the kernel part small** (the assurance goal: a ~4k-line core,
+   checked twice). In the kernel only: the per-process syscall table, NT
+   sections and mappings, threads and waits, exception delivery. The
+   object namespace, the registry, tokens and ACLs, completion ports,
+   window messages: in a userland "NT server" the kernel forwards to, as
+   win32k already is. Slower per call; CPU cost is not what we optimize.
+2. **Which DLLs.** ReactOS's own low layer (ntdll, kernel32, user32,
+   gdi32, win32k) aims at Server 2003; everyday apps now want Windows 7
+   to 10 APIs. Modern Wine builds its DLLs as PE modules; only ntdll and
+   win32u cross to Unix. A middle route: our own ntdll and win32u on the
+   NT personality and the win32k server, with Wine's PE DLLs above them
+   (Wine's Unix layer unused). ReactOS's DLLs the alternative; pick by
+   which runs real apps. **Owner: forking and patching that code is fine,
+   even a plus** (unlike drivers, where we don't patch unless we must):
+   take the source and patch where needed.
+3. **32-bit.** Plan for WoW64-style 32-bit processes, but start with
+   64-bit console programs (pxx `--os=nt`). Owner: same answer as 2,
+   patch ReactOS/Wine where needed.
+4. **The yardstick: Wine on Rainyday's Linux ABI**, with no kernel work.
+   If this route doesn't, in time, run more apps or run them better,
+   users will pick Wine. Owner: easily tested; to be asked of the
+   session with the Intel SBC.
+5. **Size.** WSL1 took a Microsoft team years (Linux syscalls only, no
+   GUI). Owner: that was before AI assistance, and built on top of the
+   Windows kernel, with its own limits; not a reason to hold back.
+
 ## Log
 
 - 2026-12-06: opened, parked (the owner's wish, via poke-bc's draft; not scheduled).
 - 2026-12-06: named RULSW by the owner (via poke-bc); the kernel side stays "the NT personality" (abi=nt).
 - 2026-12-06: RULSW is the working name, the final one open; the candidates noted (owner, via poke-bc).
+- 2026-12-06: open design questions added, with the owner's answers (patching ReactOS/Wine is fine; Wine yardstick to test; size estimate pre-AI).
