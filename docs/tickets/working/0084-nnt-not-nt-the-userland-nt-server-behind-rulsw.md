@@ -2,12 +2,12 @@
 id: 0084
 type: research
 area: proc
-prio: 10
+prio: 50
 parent:
 blocked-by: 0083
-owner:
+owner: rainyday
 created: 2026-12-06
-summary: Parked (owner, not scheduled): NNT, "Not NT": what Windows runs in its kernel, moved to a userland server. Above all the GUI (win32k: window manager, GDI drawing, input, message queues), plus the NT bookkeeping (handles, object namespace, registry, tokens). RULSW (0083) forwards the calls to it.
+summary: NNT, "Not NT": what Windows runs in its kernel, moved to a userland server. Above all the GUI (win32k: window manager, GDI drawing, input, message queues), plus the NT bookkeeping (handles, object namespace, registry, tokens). RULSW (0083) forwards the calls to it.
 ---
 
 # 0084 NNT (Not NT): the userland NT server behind RULSW
@@ -35,7 +35,7 @@ display server. ntdll and win32u talk to it through RULSW; above them
 ReactOS's or Wine's DLLs (forked and patched freely; built with gcc or
 their own compiler; pxx later).
 
-Parked: not to be started without the owner's go.
+Started 2026-12-06 with 0083 (the owner's go); plan in 0083.
 
 Done when (if picked up): a console PE program runs with its NT calls
 served by NNT through RULSW's forwarding.
@@ -70,3 +70,5 @@ only processes, files and the console from NNT, no GUI.
 - 2026-12-06: estimate added: forked from wineserver + win32u, ~10-20k lines of our own (150k+ from scratch).
 - 2026-12-06: Owner's layering: RULSW kernel, ReactOS's low libraries, Wine's higher DLLs; NNT was meant to be our own, but wineserver + win32u already are that server in userland: reuse them (forked, patched), our own code the glue. NNT must answer ReactOS's ntdll's syscalls (its table), not Wine's protocol.
 - 2026-12-06: Owner: wrapping Wine's server behind a translator is a wrapper around a wrapper. Direction now: NNT our own, lean, built from NT semantics; borrow leaf components only (Wine's DIB engine/rasterizer, region code, FreeType for fonts) as libraries, not wineserver's protocol. Basics small (objects, sync, files, console ~3-5k lines; a basic window manager and messages ~5-10k; GDI basics on a borrowed rasterizer ~5k glue); the compatibility long tail grows per app. DirectX is not NNT's (separate DLLs: Wine's wined3d/DXVK onto Vulkan/GL).
+- 2026-12-06: started with 0083 (plan there): our own lean server in nnt/; M0 serves NtWriteFile and NtTerminateProcess by delegation.
+- 2026-12-06: open -> working. with 0083

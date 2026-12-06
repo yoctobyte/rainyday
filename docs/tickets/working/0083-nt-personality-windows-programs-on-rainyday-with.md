@@ -2,12 +2,12 @@
 id: 0083
 type: research
 area: proc
-prio: 10
+prio: 50
 parent:
 blocked-by:
-owner:
+owner: rainyday
 created: 2026-12-06
-summary: Parked (owner, not scheduled): RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NNT (0084), which does the work. Nothing NT lives in the kernel beyond that.
+summary: RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NNT (0084), which does the work. Nothing NT lives in the kernel beyond that.
 ---
 
 # 0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an NT personality with the ReactOS userland)
@@ -179,6 +179,56 @@ First milestone, with NNT: a console PE that writes "hello" and exits
 (the entry split, PE start, forwarding; from NNT only processes, files,
 the console). Tested together with 0084 throughout.
 
+
+## Plan (2026-12-06, the owner's go: implement)
+
+Layers: Windows apps / Wine's higher DLLs / ReactOS's low libraries
+(ntdll, kernel32...) / RULSW (kernel: recognises, forwards) / NNT (0084:
+our own lean userland server, leaf parts borrowed).
+
+**The mechanism that keeps the kernel small: delegated system calls.**
+An NT process's syscall is a message to NNT (the thread waits). NNT
+answers either "done, status S" or "run this Linux system call in your
+own context, tell me what it returned" (and then answers again). So
+NtWriteFile becomes write(fd, buf, n) on the client's own buffer,
+NtAllocateVirtualMemory an mmap in the client, NtCreateFile an openat
+whose fd lands in the client. Data never passes through NNT; the kernel
+needs no remote mmap, no remote open: only forwarding and delegation.
+
+**The channel:** /dev/rulsw (one NNT server, CAP_SYS_ADMIN to open), read
+for requests and written for replies, as /dev/usb-host is for rumpusb.
+A request: pid, tid, NT syscall number, the argument registers and the
+stack arguments; NNT reads and writes pointed-to memory with
+process_vm_readv/writev.
+
+**Entering NT mode:** a PE never reaches the kernel's ELF loader. exec
+sees MZ and runs the userland loader (an ELF, /usr/lib/nnt/peload: as
+binfmt_misc); it maps the PE and its DLLs, builds TEB/PEB, and makes one
+Linux call, rulsw_enter, that switches the process's ABI to NT (and
+registers it with NNT); from then on its syscalls go to NNT.
+
+Milestones (each: tests on gcc and pxx kernels in QEMU, then the NUC):
+- **M0, the plumbing.** CONFIG_RULSW unit; the ABI split at the entry
+  (nothing without the option); /dev/rulsw; forwarding; delegation;
+  rulsw_enter. Test: user/rulswtest, a Linux program that enters NT mode
+  and makes raw NT syscalls (NtWriteFile to stdout, NtTerminateProcess),
+  served by nnt's first version. No PE yet.
+- **M1, a PE.** peload: maps a PE32+ console program, TEB/PEB minimal,
+  gs base; a test PE making raw syscalls; MZ at exec runs peload.
+- **M2, ReactOS's ntdll and kernel32.** Their x64 DLLs (from the ReactOS
+  x64 image pxx uses) unmodified; KUSER_SHARED_DATA, process parameters,
+  LdrInitializeThunk; NNT grows the calls they make (unimplemented ones
+  logged by name). Done when a console hello (pxx --os=nt, mingw) runs.
+- **M3, threads and exceptions.** NtCreateThreadEx (a delegated clone),
+  waits and events, KiUserExceptionDispatcher, APCs.
+- **M4, GUI basics in NNT.** win32k's calls (NtUser*, NtGdi*): windows,
+  message queues, input, painting on a borrowed rasterizer, shown through
+  the framebuffer or panorama.
+- **M5, apps.** Wine's higher DLLs over ReactOS's low ones; everyday apps.
+
+NT syscall numbers: ReactOS x64's (its ntoskrnl sysfuncs.lst order),
+since its ntdll is what we run unmodified.
+
 ## Log
 
 - 2026-12-06: opened, parked (the owner's wish, via poke-bc's draft; not scheduled).
@@ -191,3 +241,5 @@ the console). Tested together with 0084 throughout.
 - 2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NNT the room (userland).
 - 2026-12-06: the design of the split (no ABI pointer or indirect call without CONFIG_RULSW: ESP32 and small profiles untouched) and the estimate, ~1.5-2.5k lines.
 - 2026-12-06: Owner's layering (2026-12-06): RULSW the kernel; ReactOS's standard low libraries (ntdll, kernel32 core, ...) as the userland on top of it, unmodified where possible (the truest test of RULSW's syscalls); Wine's higher DLLs on top of those (as ReactOS itself does); NNT the server underneath, built largely from Wine's wineserver + win32u (0084).
+- 2026-12-06: the owner: plan it and implement. Plan above (delegated system calls; M0-M5). Working.
+- 2026-12-06: open -> working. the owner's go; plan M0-M5 in the ticket
