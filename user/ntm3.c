@@ -11,12 +11,15 @@
    exits), a semaphore (its count, its limit), a periodic waitable timer
    and its APC, a manual one waited on, wait-all, SignalObjectAndWait,
    PulseEvent, a duplicated handle, a named event opened; the time page
-   moving (GetTickCount, GetSystemTimeAsFileTime); ExitProcess with a
+   moving (GetTickCount, GetSystemTimeAsFileTime), and the time-stamp
+   counter's mapping NNT publishes there (kusd_clock.h) agreeing with
+   QueryPerformanceCounter, never back, finer than 1 ms; ExitProcess with a
    thread still spinning. "crash":
    an access violation nobody handles: the process ends with 0xC0000005.
      x86_64-w64-mingw32-gcc -O2 -fno-tree-loop-distribute-patterns -nostdlib -e start -o ntm3.exe ntm3.c
        -lkernel32 -lgcc        (libgcc: ___chkstk_ms, the stack probe of the big array) */
 #include <windows.h>
+#include "../nnt/kusd_clock.h"
 
 static HANDLE out;
 static volatile LONG caught_av, caught_bp, caught_raise, apcs;
@@ -319,6 +322,54 @@ void start(void)
         say_num("ntm3: ticks moved (ms)", dt);
         say_num("ntm3: system time moved (ms)", df);
     }
+    /* the system time's steps: the page's ticks (ReactOS as it is), or
+       finer (Rainyday's patched kernel32: the counter's time) */
+    ULONGLONG step = ~0ull;
+    for (int i = 0; i < 5; i++) {
+        FILETIME a, b;
+        GetSystemTimeAsFileTime(&a);
+        do
+            GetSystemTimeAsFileTime(&b);
+        while (b.dwLowDateTime == a.dwLowDateTime && b.dwHighDateTime == a.dwHighDateTime);
+        ULONGLONG d = (((ULONGLONG)b.dwHighDateTime << 32 | b.dwLowDateTime) -
+                       ((ULONGLONG)a.dwHighDateTime << 32 | a.dwLowDateTime));
+        if (d < step)
+            step = d;
+    }
+    say(step < 10000 ? "ntm3: system time in steps under 1 ms\n" : "ntm3: system time in ticks\n");
+    /* the counter's mapping: valid (NNT publishes it a second after its start) */
+    const volatile unsigned char *kusd = (const volatile unsigned char *)0x7FFE0000;
+    uint64_t c0, c1, prevns = 0;
+    LARGE_INTEGER q0, q1;
+    int agree = 0, back = 0, fine = 0;
+    for (int i = 0; i < 30 && !kusd_clock_read(kusd, &c0, 0); i++)
+        Sleep(100);
+    for (int i = 0; i < 200; i++) {
+        QueryPerformanceCounter(&q0);           /* (an NT call: CLOCK_MONOTONIC in 100 ns) */
+        kusd_clock_read(kusd, &c0, 0);
+        QueryPerformanceCounter(&q1);
+        if ((LONGLONG)(c0 / 100) >= q0.QuadPart - 500 && (LONGLONG)(c0 / 100) <= q1.QuadPart + 500)
+            agree++;                            /* (within 50 us of the call's window) */
+        if (c0 < prevns)
+            back++;
+        if (prevns && c0 - prevns < 1000000 && c0 != prevns)
+            fine++;
+        prevns = c0;
+    }
+    if (agree == 200 && !back && fine > 100)
+        say("ntm3: counter mapping agrees with the clock, finer than 1 ms\n");
+    else {
+        say_num("ntm3: counter mapping: agreeing", agree);
+        say_num("ntm3: counter mapping: back", back);
+        say_num("ntm3: counter mapping: fine", fine);
+    }
+    kusd_clock_read(kusd, &c0, 0);
+    Sleep(1500);                                /* (across a re-anchoring) */
+    kusd_clock_read(kusd, &c1, 0);
+    if (c1 - c0 >= 1400000000ull && c1 - c0 < 2500000000ull)
+        say("ntm3: counter mapping moves with the clock\n");
+    else
+        say_num("ntm3: counter mapping moved (us)", (c1 - c0) / 1000);
     CreateThread(0, 0, spinner, 0, 0, &tid);   /* (still spinning at ExitProcess) */
     Sleep(10);
     say("ntm3: done\n");

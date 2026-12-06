@@ -3,13 +3,24 @@
    GetSystemTimeAsFileTime, QueryInterruptTime). NT's kernel updates it
    every tick; here NNT does (its loop, every 15.625 ms at most) in a
    shared file every process maps read-only (peload); without NNT
-   (peload's own tests) a private copy, filled once. Ticket 0084. */
+   (peload's own tests) a private copy, filled once. Ticket 0084.
+
+   The fields above are a 1990s design: a timer interrupt rewrites them
+   each tick. A CPU's time-stamp counter gives the time directly, to the
+   nanosecond, so NNT also publishes the counter's mapping to the time
+   (kusd_clock, at 0xF00: a seqlock; Rainyday's own clock is that counter
+   on a fixed scale, so NNT measures the scale and checks it) and
+   Windows 10's QPC fields (QpcFrequency, QpcBias, QpcBypassEnabled).
+   Rainyday's patched ReactOS time functions read the mapping
+   (kusd_clock_read); the unpatched ones read the tick fields, which NNT
+   keeps current all the same. */
 #ifndef NNT_KUSD_H
 #define NNT_KUSD_H
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "kusd_clock.h"
 
 #define KUSD_PATH "/run/nnt-kuser"              /* (NNT_KUSER: another) */
 

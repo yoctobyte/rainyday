@@ -386,6 +386,8 @@ int main(int argc, char **argv)
         die(argv[1], strerror(errno));
     win_path(lin, win, sizeof win, 0);
     ustr(pp, 0x60, win);                        /* ImagePathName */
+    char image_dir[PATH_MAX + 4];
+    snprintf(image_dir, sizeof image_dir, "%s", win);
     size_t at = (size_t)snprintf(cmd, sizeof cmd, "\"%s\"", win);
     for (int i = 2; i < argc && at < sizeof cmd; i++)
         at += (size_t)snprintf(cmd + at, sizeof cmd - at, strpbrk(argv[i], " \t") || !*argv[i] ? " \"%s\"" : " %s", argv[i]);
@@ -394,7 +396,17 @@ int main(int argc, char **argv)
         strcpy(lin, "/");
     win_path(lin, win, sizeof win, 1);
     ustr(pp, 0x38, win);                        /* CurrentDirectory.DosPath */
-    ustr(pp, 0x50, "C:\\ReactOS\\system32;C:\\ReactOS");   /* DllPath */
+    {   /* DllPath: as CreateProcess's (BasepComputeProcessPath): the program's directory
+           first, then the system's, the current one, PATH (here: none) */
+        char dp[PATH_MAX + 64], *slash;
+        snprintf(dp, sizeof dp, "%s", image_dir);
+        slash = strrchr(dp, '\\');
+        if (slash)
+            *slash = 0;
+        size_t l = strlen(dp);
+        snprintf(dp + l, sizeof dp - l, ";C:\\ReactOS\\system32;C:\\ReactOS\\system;C:\\ReactOS;.");
+        ustr(pp, 0x50, dp);
+    }
     ustr(pp, 0xB0, "");                         /* WindowTitle */
     ustr(pp, 0xC0, "");                         /* DesktopInfo */
     ustr(pp, 0xD0, "");                         /* ShellInfo */

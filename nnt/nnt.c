@@ -546,6 +546,95 @@ static volatile uint8_t *kusd_open(void)
     return k;
 }
 
+/* ---- the counter's mapping (kusd.h): measured, checked, published ----
+   A pair is the counter and CLOCK_MONOTONIC read together (of five, the
+   one with the two counter reads closest). The rate: from the first pair
+   to the newest, so it sharpens with time. Each second the mapping is
+   anchored anew where it stands (continuous: the time never steps back)
+   with a slope that makes up the error over the next second; an error
+   over 1 ms (a suspend, a counter not steady) drops it until measured
+   again. */
+
+static uint64_t mono_ns(int clock)
+{
+    struct timespec ts;
+    clock_gettime(clock, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void pair(uint64_t *tsc, uint64_t *ns)
+{
+    uint64_t best = ~0ull;
+    *tsc = *ns = 0;
+    for (int i = 0; i < 5; i++) {
+        uint64_t a = kusd_rdtsc(), n = mono_ns(CLOCK_MONOTONIC), b = kusd_rdtsc();
+        if (b - a < best) {
+            best = b - a;
+            *tsc = a + (b - a) / 2;
+            *ns = n;
+        }
+    }
+}
+
+static void clock_publish(volatile uint8_t *k)
+{
+    static uint64_t t1, n1, last;
+    volatile struct kusd_clock *c = (volatile struct kusd_clock *)(k + KUSD_CLOCK);
+    uint64_t t = 0, n = 0;
+    pair(&t, &n);
+    if (!t1 || n < n1) {                /* (start, or measure again) */
+        t1 = t;
+        n1 = n;
+        last = n;
+        return;
+    }
+    if (n - last < 1000000000ull)
+        return;
+    last = n;
+    if (n - n1 < 1000000000ull || t <= t1)
+        return;
+    uint64_t hz = (uint64_t)((unsigned __int128)(t - t1) * 1000000000ull / (n - n1));
+    int64_t real_off = (int64_t)(mono_ns(CLOCK_REALTIME) - mono_ns(CLOCK_MONOTONIC));
+    uint64_t at = n, ok = 1;
+    if (c->valid) {
+        uint64_t p = n;
+        kusd_clock_read(k, &p, 0);      /* where the mapping stands (now: about t) */
+        int64_t err = (int64_t)(n - p);
+        if (err > 1000000 || err < -1000000)
+            ok = 0;
+        else
+            at = p;                     /* keep on from there, slewed: */
+        if (ok) {
+            /* over the next second (hz counts) cover 1 s + err */
+            int64_t span = 1000000000 + err;
+            uint64_t mult = (uint64_t)(((unsigned __int128)(uint64_t)span << 32) / hz);
+            c->seq++;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            c->tsc0 = t;
+            c->ns0 = at;
+            c->mult = mult;
+            c->real_off = real_off;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            c->seq++;
+            return;
+        }
+    }
+    c->seq++;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    c->valid = ok;
+    c->tsc0 = t;
+    c->ns0 = n;
+    c->mult = (uint64_t)(((unsigned __int128)1000000000ull << 32) / hz);
+    c->real_off = real_off;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    c->seq++;
+    if (!ok) {                          /* measured anew from here */
+        fprintf(stderr, "nnt: the counter strayed from the clock: its mapping dropped, measured again\n");
+        t1 = 0;
+    } else if (verbose)
+        fprintf(stderr, "nnt: time-stamp counter: %llu Hz, published\n", (unsigned long long)hz);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -562,6 +651,7 @@ int main(int argc, char **argv)
         int ms = waits_expire();
         if (kusd) {
             kusd_update(kusd);
+            clock_publish(kusd);
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */
         }

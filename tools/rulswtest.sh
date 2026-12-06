@@ -48,6 +48,12 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$ros/$f")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe")
+  # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
+  # from a directory with it beside (the loader takes the program's own first)
+  patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
+  if [[ -n $patched && -f $patched/kernel32.dll ]]; then
+    m2+=("bin/p/ntm3.exe=$work/ntm3.exe" "bin/p/kernel32.dll=$patched/kernel32.dll")
+  fi
   if [[ -n $sxs && -d $sxs ]]; then     # (the implicit activation context: systemcompatible.manifest and its assemblies)
     for f in "$sxs"/*.manifest; do m2+=("usr/lib/nnt/c/ReactOS/winsxs/manifests/${f##*/}=$f"); done
   fi
@@ -72,6 +78,9 @@ if [ -e /bin/nthello.exe ]; then
   nthello.exe >/dev/null; echo "rulsw: nthello status $?"
   timeout 60 ntm3.exe > /tmp/m3.out; echo "rulsw: ntm3 status $?"; sed "s/^/rulsw: /" /tmp/m3.out
   timeout 30 ntm3.exe crash > /tmp/m3c.out; echo "rulsw: ntm3 crash status $?"; sed "s/^/rulsw: /" /tmp/m3c.out
+  if [ -f /bin/p/kernel32.dll ]; then
+    timeout 60 /bin/p/ntm3.exe > /tmp/m3p.out; echo "rulsw: patched ntm3 status $?"; sed "s/^/rulsw: patched /" /tmp/m3p.out
+  fi
 fi
 sed 's/^/rulsw: log: /' /tmp/nnt.log
 echo RULSW-DONE
@@ -117,9 +126,18 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'its owner exited: abandoned' 'semaphore counts, its limit kept' 'wait-all took both' \
            "periodic timer's APCs ran" 'timer signaled when due, stays so' 'signal and wait answered' \
            'pulse released the waiter, left it reset' 'duplicated handle, same event' \
-           'named event opened by name' 'tick count and system time move' 'done'; do
+           'named event opened by name' 'tick count and system time move' \
+           'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' 'done'; do
     need "^rulsw: ntm3: $m\$"
+    [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
+  need '^rulsw: ntm3: system time in ticks$'      # (ReactOS's own kernel32: the page's ticks)
+  if [[ -n $patched && -f $patched/kernel32.dll ]]; then
+    need '^rulsw: patched ntm3 status 0$'
+    need '^rulsw: patched ntm3: system time in steps under 1 ms$'   # (Rainyday's: the counter)
+  else
+    echo "rulswtest: patched kernel32 not built (tools/ros-build.sh): its run skipped"
+  fi
   need '^rulsw: ntm3 status 0$'
   need '^rulsw: ntm3 crash status 5$'
   grep -aq '^rulsw: ntm3: still here' "$c" && { echo "rulswtest: the crash went on"; ok=0; }
