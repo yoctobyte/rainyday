@@ -8,6 +8,8 @@
 #include "errno.h"
 #include "lib/string.h"
 #include "uaccess.h"
+#include "rulsw.h"
+#include <rainyday/rulsw.h>
 #include "mm.h"
 
 #define PR_SET_PDEATHSIG          1
@@ -87,6 +89,8 @@ long sys_prctl(int option, unsigned long a2, uint64_t a3, uint64_t a4, uint64_t 
         m->arg_end = en;
         return 0;
     }
+    case PR_RULSW_ENTER:
+        return rulsw_enter();
     case PR_SET_NAME: {
         char name[17];
         memset(name, 0, sizeof name);

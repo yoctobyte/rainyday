@@ -33,6 +33,7 @@ long rtc_ioctl(uint64_t req, uint64_t arg);         /* dev/rtc.c */
 #include "dev/vfio.h"
 #include "dev/dri.h"
 #include "dev/usbfs.h"
+#include "rulsw.h"
 #include <rainyday/rpusb.h>             /* (RPUSB_HOST_MAX) */
 #include "kprintf.h"
 #include "lib/string.h"
@@ -499,6 +500,7 @@ static long file_read(struct file *f, void *buf, uint64_t n, uint64_t *off)
     case FILE_DRIHOST: return drihost_read(f, (void *)buf, n);
     case FILE_USBFS:   return usbfs_read(f, off, (void *)buf, n);
     case FILE_USBHOST: return usbhost_read(f, (void *)buf, n);
+    case FILE_RULSW:   return rulsw_read(f, (void *)buf, n);
     case FILE_TUN:     return tun_read(f, (void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 0);
     case FILE_LOOPCTL: return -EINVAL;
@@ -563,6 +565,7 @@ static long file_write(struct file *f, const void *buf, uint64_t n, uint64_t *of
     case FILE_DRIHOST: return drihost_write(f, (const void *)buf, n);
     case FILE_USBFS:   return -EINVAL;
     case FILE_USBHOST: return usbhost_write(f, (const void *)buf, n);
+    case FILE_RULSW:   return rulsw_write(f, (const void *)buf, n);
     case FILE_TUN:     return tun_write(f, (const void *)buf, n);
     case FILE_VFIO_DEV: return vfio_dev_rw(f, off, (void *)buf, n, 1);
     case FILE_LOOPCTL: return -EINVAL;
@@ -3313,6 +3316,7 @@ int file_poll(struct file *f)
     case FILE_DRIHOST: return drihost_poll(f);
     case FILE_USBFS:   return usbfs_poll(f);
     case FILE_USBHOST: return usbhost_poll(f);
+    case FILE_RULSW:   return rulsw_poll(f);
     case FILE_FENCE:
     case FILE_DMABUF:  return dribuf_poll(f);
     case FILE_TUN:     return tun_poll(f);
@@ -5506,6 +5510,8 @@ static long dispatch(struct trapframe *tf)
 {
     uint64_t a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
     uint64_t a3 = tf_arg(tf, 3), a4 = tf_arg(tf, 4), a5 = tf_arg(tf, 5);
+    if (rulsw_on(current))
+        return rulsw_syscall(tf);       /* an NT process: NNT serves it (rulsw.c; 0 without CONFIG_RULSW) */
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
 #ifdef USER_ILP32
@@ -5547,6 +5553,12 @@ static long dispatch(struct trapframe *tf)
     }
 #undef PAIR
 #endif
+    return dispatch_args(tf, nr, a0, a1, a2, a3, a4, a5);
+}
+
+long syscall_run(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                 uint64_t a3, uint64_t a4, uint64_t a5)
+{
     return dispatch_args(tf, nr, a0, a1, a2, a3, a4, a5);
 }
 

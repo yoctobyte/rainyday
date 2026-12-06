@@ -31,6 +31,7 @@ extern const char *trace_name;     /* syscall.c */
 #include "asm/atomic.h"
 #include "asm/cpu.h"
 #include "ns.h"
+#include "rulsw.h"
 
 struct proc procs[NPROC];
 volatile uint64_t ticks;
@@ -1920,6 +1921,7 @@ static long do_exec(struct proc *p, struct path dir, struct inode *given, const 
         if (p->sighand->act[s].handler != SIG_IGN)
             memset(&p->sighand->act[s], 0, sizeof p->sighand->act[s]);
     ptimer_drop(p->tgid);
+    rulsw_exec(p);                      /* (an NT process exec'ing: a Linux one again) */
     elf_auxv_creds(p, cred_exec(p, ip, nosuid));
     keys_exec(p);   /* set-user-id and set-group-id programs */
     p->exec_gains = 0;                  /* (its ids, and dumpable, are the new ones now) */

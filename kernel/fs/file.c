@@ -16,6 +16,7 @@
 #include "../dev/vfio.h"
 #include "../dev/dri.h"
 #include "../dev/usbfs.h"
+#include "../rulsw.h"
 #include "../net/net.h"
 
 #define O_NOCTTY 0400
@@ -211,6 +212,13 @@ static struct file *open_dev(struct inode *ip, int flags, int *err)
         f->inode = ip;
         return f;
     }
+    case DEV_RULSW: {
+        struct file *f;
+        if ((*err = rulsw_open(&f, flags)) < 0)
+            return 0;
+        f->inode = ip;
+        return f;
+    }
     case DEV_USBHOST: {
         struct file *f;
         if ((*err = usbhost_open(&f, flags)) < 0)
@@ -375,6 +383,8 @@ void file_put(struct file *f)
         usbfs_close(f);
     if (f->kind == FILE_USBHOST)
         usbhost_close(f);
+    if (f->kind == FILE_RULSW)
+        rulsw_close(f);
     if (f->kind == FILE_FENCE || f->kind == FILE_DMABUF)
         dribuf_close(f);
     if (f->kind == FILE_VFIO_CONT)
