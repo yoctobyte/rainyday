@@ -7,10 +7,19 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-06
-summary: Parked wish (owner, not scheduled): RULSW, "Rainyday Unix-Like Subsystem for Windows" (WSL mirrored), an optional NT personality: PE executables run as native NT processes on Rainyday, with the ReactOS userland (ntdll, kernel32, ...) on top; win32k as a userland server, not in the kernel. A build option, not a fifth wheel.
+summary: Parked (owner, not scheduled): RULSW, the kernel doorway for Windows programs: recognises a PE executable at exec and forwards its NT system calls as messages to NNT (0084), which does the work. Nothing NT lives in the kernel beyond that.
 ---
 
 # 0083 RULSW: Rainyday Unix-Like Subsystem for Windows (an NT personality with the ReactOS userland)
+
+**In one line: RULSW is the doorway, NNT (0084) is the room.** RULSW is
+the small kernel part: at exec it sees a PE file (MZ + PE\0\0), marks the
+process as an NT process, and forwards that process's NT system calls as
+messages to NNT, a userland server. It implements none of them itself.
+What Windows keeps in its kernel (the GUI, handles, the registry,
+tokens) is NNT's. A bug there crashes NNT, not the kernel: the same deal
+as Rainyday's userland drivers. Sections below written before the split
+(2026-12-06) describe both; the NT services in them are NNT's.
 
 The name is the owner's (2026-12-06): the WSL pattern mirrored, "[host]
 Subsystem for [guest programs]". Unix-like because UNIX and POSIX are
@@ -136,3 +145,4 @@ byte-for-byte free of it (make check-units).
 - 2026-12-06: Owner: build ReactOS's userland and Wine's DLLs with gcc or whatever compiler they prefer; compiling them with pxx is a later note for pxx, not a prerequisite. Not started (tokens short).
 - 2026-12-06: Owner: likes the userland NT design (NT 3.51 style: the NT services and win32k in userland servers, a minimal kernel part); design question 1 is decided that way. Name: the owner's gut says "Not NT", NNT, as a candidate next to RULSW (final name still open).
 - 2026-12-06: Owner: two distinct projects. RULSW (this ticket) is the kernel side only: PE processes recognised, their NT calls forwarded as messages. NNT ("Not NT", ticket 0084) is the userland server that implements them. Where this ticket describes NT services, they belong to NNT.
+- 2026-12-06: summary rewritten with the owner: RULSW the doorway (kernel), NNT the room (userland).
