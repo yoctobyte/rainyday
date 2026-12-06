@@ -1,0 +1,103 @@
+---
+id: 0082
+type: feature
+area: dev
+prio: 60
+parent: 
+blocked-by:
+owner:
+created: 2026-12-06
+summary: optional USB work after 0080, mostly per-transfer cost (CPU 8-11% vs Linux 3% streaming black), plus shared transfer buffers (with their security rules), reset, cancelling one transfer, streams.
+---
+
+# 0082 USB after 0080: per-transfer cost, shared buffers, reset, single-transfer cancel
+
+0080 delivered both routes: libusb over rumpusb's socket (A) and Linux's
+usbfs in the kernel (B). Black streams at the exact rate with 0 lost, but
+the CPU cost is high. Over 4 CPUs, streaming 4.16 MB/s at 2.048 MS/s:
+Alpine's Linux 2.8-3.1%, route A 8.3%, route B 11.0%.
+
+Where the cost is (an estimate, not yet profiled): copies are cheap at
+4 MB/s (well under 1% of a core). The cost is per transfer: about 1000
+transfers a second, each an xHCI interrupt through vfio into rumpusb, a
+softint, a completion queued to the server thread, a write to the
+client (route B: the kernel, then the program's poll and REAPURB), and
+the client's resubmit back down. So lower the number of wakeups first,
+then the copies.
+
+## Items, roughly in order of payoff
+
+1. **Measure first.** Run perf or rdtsc counters on the NUC while black
+   streams: interrupts a second, context switches a second, and time in
+   rumpusb, the kernel and the client. That shows which of 2-4 matters.
+2. **Fewer xHCI interrupts per isochronous transfer.** NetBSD's xhci.c
+   asks for an interrupt on every frame (BEI is under #if 0). Set BEI on
+   all but the last TRB of a transfer; it's a small local patch in our
+   tree. Check the IMOD setting too (8000/s, LynxPoint 4000/s).
+3. **Batching.** The server sends every completion queued since the last
+   wake in one go (route A: one writev; route B: one write of several
+   COMPLETE messages to /dev/usb-host, which the kernel would then
+   accept). The kernel wakes the program once per batch. Submissions
+   get batched the same way (libusb submits 8 at start).
+4. **Route B's extra hop.** program -> kernel -> rumpusb copies the data
+   twice, and rumpusb's read/write wake two processes. The kernel could
+   hand rumpusb the request without a separate read: an io_uring-like
+   ring in a shared page, or one read returning many messages.
+5. **Shared transfer buffers (zero-copy).** Worth it only at high rates
+   (USB 3 storage or video, 40+ MB/s); see the security rules below.
+6. **Reset** (USBDEVFS_RESET / libusb_reset_device). Today it returns an
+   error. Use NetBSD's usbd_reset_device or a port reset plus re-enumerate;
+   the device may come back with another address (REMOVE + ADD).
+7. **Cancelling one transfer.** NetBSD aborts a whole pipe. Recent
+   NetBSD has usbd_xfer_abort; check our tree's usbdi.c. Today
+   DISCARDURB / libusb_cancel_transfer ends everything queued on the
+   endpoint, which is fine for programs that stop all their transfers
+   together but wrong for one that times out a single read.
+8. **Streams** (USB 3 bulk streams, UAS): only if a device needs them.
+9. **Hotplug tested for real.** ADD/REMOVE and uevents are written but
+   untested on a replug; pair it with 0079's replug test.
+10. **rdusb's own counter** counts ~1% fast (kpause ticks); either fix it
+   or remove the -s test mode now that msibench exists.
+
+## Shared buffers: security rules
+
+A USB device is untrusted: anything can be plugged in. But it is not a
+DMA master. The xHCI controller does all DMA, only into the buffers its
+TRBs name, at most the TRB's length, and inside rumpusb's IOMMU domain. A
+device controls only the bytes and lengths it sends. So sharing buffers
+doesn't widen what a device can do; the risks are between the processes
+and the kernel:
+
+- **Opt-in, dedicated memory only.** As Linux's usbfs mmap
+  (USBDEVFS_CAP_MMAP, libusb_dev_mem_alloc): the program asks for buffer
+  memory on its fd. Never map a program's arbitrary pages into rumpusb.
+  A rogue rumpusb then sees only USB data, which it sees anyway.
+- **Metadata never in shared memory.** Lengths, iso packet lengths,
+  status and endpoint go in copied messages and are checked against the
+  buffer's size by whoever acts on them. Shared memory holds only data
+  bytes, so a TOCTOU race only corrupts data the other side could forge
+  anyway.
+- **Pinned for the transfer's life.** Pages stay held (and IOMMU-mapped)
+  until the transfer has completed or been aborted. A program that
+  unmaps or exits mid-transfer must not free pages the controller still
+  writes. The IOMMU unmap comes before the pages are freed.
+- **Zeroed when handed out, per open file.** No data from an earlier
+  user, and none between programs.
+- **Without an IOMMU (noiommu gate)**, DMA is unconfined anyway; shared
+  buffers add nothing new there.
+
+The real exposure from a hostile device stays where it is today:
+descriptor and protocol parsing in rumpusb (NetBSD's code, confined to its
+process and IOMMU domain) and in the client (libusb, the program).
+Shared buffers don't change that.
+
+Compare the GPU (drihost): the card itself is a programmable DMA master,
+so the IOMMU domain is the whole defence. For USB the controller is
+known and the device is not; the device's power is the data alone.
+
+Done when: items 1-3 measured and done, with CPU for black within about
+1.5x Linux's; 6 and 7 working; 9 tested on the NUC.
+
+## Log
+
+- 2026-12-06: opened.
