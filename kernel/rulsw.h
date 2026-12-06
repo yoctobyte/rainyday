@@ -15,6 +15,12 @@ struct trapframe;
 static inline int rulsw_on(const struct proc *p) { return p->rulsw; }
 long rulsw_syscall(struct trapframe *tf);       /* an NT process's system call: to NNT */
 int rulsw_trap(struct trapframe *tf);           /* its int 0x2d (a #GP): to NNT; 0: not that */
+void rulsw_interrupted(struct trapframe *tf);
+static inline void rulsw_user_return(struct trapframe *tf)
+{
+    if (current->rulsw_intr)
+        rulsw_interrupted(tf);
+}
 long rulsw_enter(void);                         /* prctl(PR_RULSW_ENTER) */
 static inline void rulsw_exec(struct proc *p) { p->rulsw = 0; }
 /* exec of a file starting with "MZ": the PE loader runs it, as a script's
@@ -34,6 +40,7 @@ void rulsw_make_node(void);
 static inline int rulsw_on(const struct proc *p) { (void)p; return 0; }
 static inline long rulsw_syscall(struct trapframe *tf) { (void)tf; return -38; }
 static inline int rulsw_trap(struct trapframe *tf) { (void)tf; return 0; }
+static inline void rulsw_user_return(struct trapframe *tf) { (void)tf; }
 static inline long rulsw_enter(void) { return -22; }
 static inline void rulsw_exec(struct proc *p) { (void)p; }
 static inline const char *rulsw_pe_interp(const char *head, long n) { (void)head; (void)n; return 0; }

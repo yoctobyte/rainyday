@@ -245,6 +245,19 @@ static long forward(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1,
                 r = copy_to_user(a[0], ctx, CTX_SIZE) ? -EFAULT : 0;
                 kfree(ctx);
             }
+        } else if (w.rep.kind == RULSW_SETCTX) {
+            uint8_t *ctx = kmalloc(CTX_SIZE);
+            r = -ENOMEM;
+            if (ctx) {
+                r = -EFAULT;
+                if (!copy_from_user(ctx, a[0], CTX_SIZE)) {
+                    fpu_save(me->arch.fx);
+                    ctx_load(tf, me->arch.fx, ctx);
+                    fpu_restore(me->arch.fx);
+                    r = 0;
+                }
+                kfree(ctx);
+            }
         } else if (w.rep.kind == RULSW_THREAD) {
             r = new_thread(a[0], a[1]);
         } else {
@@ -292,6 +305,16 @@ int rulsw_trap(struct trapframe *tf)
     if (!cont)
         tf->rax = rax;
     return cont;
+}
+
+/* on the way back to user mode, NNT asked (RULSW_INTERRUPT): by it, held
+   as long as it says; the registers are what it left (no status) */
+void rulsw_interrupted(struct trapframe *tf)
+{
+    int cont = 0;
+    current->rulsw_intr = 0;
+    if (server_open)
+        forward(tf, RULSW_NR_INTERRUPT, 0, 0, 0, 0, &cont);
 }
 
 long rulsw_enter(void)
@@ -382,8 +405,15 @@ long rulsw_write(struct file *f, const void *buf, uint64_t n)
     if (n != sizeof rep)
         return -EINVAL;
     memcpy(&rep, buf, sizeof rep);
-    if (rep.magic != RULSW_MAGIC || rep.kind < RULSW_DONE || rep.kind > RULSW_THREAD)
+    if (rep.magic != RULSW_MAGIC || rep.kind < RULSW_DONE || rep.kind > RULSW_INTERRUPT)
         return -EINVAL;
+    if (rep.kind == RULSW_INTERRUPT) {
+        struct proc *p = proc_find((int)rep.tag);
+        if (!p || !rulsw_on(p) || p->state == P_ZOMBIE || p->state == P_UNUSED)
+            return -ESRCH;
+        p->rulsw_intr = 1;              /* (running: the next tick brings it in; in a call: after it) */
+        return (long)n;
+    }
     for (struct waiter *w = taken; w; w = w->next)
         if (w->req.tag == rep.tag) {
             unlink_from(&taken, w);

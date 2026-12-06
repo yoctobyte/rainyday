@@ -13,7 +13,9 @@
 # extracts them); without either M2 is skipped (said so). M3 (with
 # them): user/ntm3.c: exceptions caught by a vectored handler and
 # continued, threads (wait, exit code, a stack grown far), APCs (to
-# itself, to an alertable sleeper); "crash": unhandled, exit 0xC0000005.
+# itself, to an alertable sleeper), another thread suspended, its context
+# read and set, terminated (spinning, waiting), ExitProcess with one still
+# spinning; "crash": unhandled, exit 0xC0000005.
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -106,7 +108,9 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: nthello status 3$'
   for m in 'access violation caught, registers kept' 'breakpoint caught' 'RaiseException caught' \
            'thread exit 10' 'deep stack thread exit 0' 'apc to itself ran' 'alertable sleeper exit 11' \
-           'apc to a sleeping thread ran' 'done'; do
+           'apc to a sleeping thread ran' 'suspended thread stays still' 'its context read (rip in its loop)' \
+           'context set, resumed, exit 77' 'spinning thread terminated, exit 88' \
+           'waiting thread terminated, exit 89' "waiting thread's context read" 'its wait ended, exit 90' 'done'; do
     need "^rulsw: ntm3: $m\$"
   done
   need '^rulsw: ntm3 status 0$'

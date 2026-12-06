@@ -32,6 +32,10 @@
    with this in eax (its first call: NNT holds it while the thread is
    suspended, then sends it on to its start) */
 #define RULSW_NR_THREAD_START  0x2D0002
+/* the thread, on its way back to user mode after NNT's RULSW_INTERRUPT:
+   NNT holds it (suspended), reads or sets its registers, ends it, or
+   lets it go on (RULSW_DONE: its registers as they are) */
+#define RULSW_NR_INTERRUPT     0x2D0003
 
 /* kernel -> NNT */
 #define RULSW_CALL   1                  /* an NT system call: nr, arg[0..3] (r10 rdx r8 r9), rsp, rip */
@@ -60,6 +64,11 @@ struct rulsw_req {
                                            (0 or -EFAULT) */
 #define RULSW_THREAD 5                  /* a new thread of this process, in NT mode, starting from the CONTEXT
                                            at a[0], gs base a[1]; RULSW_RESULT: its tid, or -errno */
+#define RULSW_SETCTX 6                  /* load the CONTEXT at a[0] (its flags' parts) into the thread, which
+                                           stays in the call; RULSW_RESULT (0 or -EFAULT) */
+#define RULSW_INTERRUPT 7               /* not an answer: tag is a thread (tid) of an NT process; it comes
+                                           by with RULSW_NR_INTERRUPT on its way back to user mode (at the
+                                           latest at the next tick; after the call it is in, if in one) */
 
 struct rulsw_rep {
     uint32_t magic, kind;

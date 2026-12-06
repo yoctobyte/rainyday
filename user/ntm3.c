@@ -2,7 +2,11 @@
    (a fault, int3, RaiseException) caught by a vectored handler and
    continued (NtContinue); a thread (CreateThread, its wait, its exit
    code); APCs (to itself in SleepEx, and to a thread waiting alertably);
-   a stack grown far (a 512 KiB array on a thread's stack). "crash":
+   a stack grown far (a 512 KiB array on a thread's stack); another
+   thread suspended while it spins (no system calls), its context read
+   and set (sent to ExitThread(77)), resumed; threads terminated while
+   spinning and while waiting; a waiting thread's context read, its wait
+   then ending as usual; ExitProcess with a thread still spinning. "crash":
    an access violation nobody handles: the process ends with 0xC0000005.
      x86_64-w64-mingw32-gcc -O2 -fno-tree-loop-distribute-patterns -nostdlib -e start -o ntm3.exe ntm3.c
        -lkernel32 -lgcc        (libgcc: ___chkstk_ms, the stack probe of the big array) */
@@ -65,6 +69,27 @@ static DWORD WINAPI deep(void *p)
     return big[4096] == 0 ? 0 : 9;
 }
 
+static volatile unsigned long long spins;
+static HANDLE never;
+
+static DWORD WINAPI spinner(void *p)
+{
+    (void)p;
+    for (;;)
+        spins++;
+    return 0;                           /* (never) */
+}
+
+static void leave_thread(void)
+{
+    ExitThread(77);
+}
+
+static DWORD WINAPI waiter(void *p)
+{
+    return WaitForSingleObject((HANDLE)p, INFINITE) == WAIT_OBJECT_0 ? 90 : 91;
+}
+
 static void CALLBACK apc(ULONG_PTR v)
 {
     apcs += (LONG)v;
@@ -124,6 +149,51 @@ void start(void)
         say_num("ntm3: alertable sleeper exit", code);
     if (apcs == 10)
         say("ntm3: apc to a sleeping thread ran\n");
+    /* another thread: suspended, its context read and set, resumed */
+    h = CreateThread(0, 0, spinner, 0, 0, &tid);
+    Sleep(30);
+    SuspendThread(h);
+    Sleep(50);                          /* (it stops at the next tick at the latest) */
+    unsigned long long s1 = spins;
+    Sleep(50);
+    CONTEXT ctx;
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (s1 && spins == s1)
+        say("ntm3: suspended thread stays still\n");
+    if (GetThreadContext(h, &ctx) && ctx.Rip >= (DWORD64)spinner && ctx.Rip < (DWORD64)spinner + 0x40)
+        say("ntm3: its context read (rip in its loop)\n");
+    ctx.Rip = (DWORD64)leave_thread;
+    ctx.Rsp = (ctx.Rsp & ~15ull) - 0x88;
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    if (SetThreadContext(h, &ctx) && ResumeThread(h) == 1 && WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 &&
+        GetExitCodeThread(h, &code))
+        say_num("ntm3: context set, resumed, exit", code);
+    CloseHandle(h);
+    /* terminated: while spinning, while waiting */
+    h = CreateThread(0, 0, spinner, 0, 0, &tid);
+    Sleep(20);
+    if (TerminateThread(h, 88) && WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &code))
+        say_num("ntm3: spinning thread terminated, exit", code);
+    CloseHandle(h);
+    never = CreateEventA(0, TRUE, FALSE, 0);
+    h = CreateThread(0, 0, waiter, never, 0, &tid);
+    Sleep(20);
+    if (TerminateThread(h, 89) && WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &code))
+        say_num("ntm3: waiting thread terminated, exit", code);
+    CloseHandle(h);
+    /* a waiting thread's context, then its wait ends as usual */
+    HANDLE ev = CreateEventA(0, TRUE, FALSE, 0);
+    h = CreateThread(0, 0, waiter, ev, 0, &tid);
+    Sleep(20);
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (GetThreadContext(h, &ctx) && ctx.Rip)
+        say("ntm3: waiting thread's context read\n");
+    SetEvent(ev);
+    if (WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &code))
+        say_num("ntm3: its wait ended, exit", code);
+    CloseHandle(h);
+    CreateThread(0, 0, spinner, 0, 0, &tid);   /* (still spinning at ExitProcess) */
+    Sleep(10);
     say("ntm3: done\n");
     ExitProcess(0);
 }

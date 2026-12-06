@@ -171,6 +171,10 @@ s_devices() {
     check "the link pulled and back: carrier apart from up $k" "$work/c.log" 'carriertest: PASS'
     timeout 200 nice tools/tuntest.sh "$(kname "$k")" "$BB" > "$work/t.log" 2>&1
     check "TUN and TAP made by a process, ping through each $k" "$work/t.log" 'tuntest: PASS'
+    # RULSW (0083): NT calls to NNT, a PE through peload; with ReactOS's
+    # DLLs (its ISO or ROS_SYSTEM32) also M2 and M3, else said skipped
+    timeout 300 nice tools/rulswtest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
+    check "NT processes: RULSW and NNT (rulswtest) $k" "$work/r.log" 'rulswtest: PASS'
     # NetBSD's wm, pcn, re and vioif as a process (drivers/rumpnic: built only with a
     # rump build, make -C drivers RUMP=..., docs/rump-nic.md)
     if [[ -x drivers/build/rumpnic ]]; then

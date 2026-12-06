@@ -188,7 +188,8 @@ struct proc {
     int pid;                    /* the thread id */
     int tgid;                   /* the process id: the first thread's pid */
 #ifdef CONFIG_RULSW
-    int rulsw;                  /* an NT thread: its system calls go to NNT (rulsw.c) */
+    int rulsw;
+    int rulsw_intr;                     /* NNT asked: stop by it on the way back to user mode */                  /* an NT thread: its system calls go to NNT (rulsw.c) */
 #endif
     uint64_t clear_child_tid;   /* zeroed and futex-woken when the thread exits */
     uint64_t robust_head;       /* set_robust_list: its futexes, told when it dies */

@@ -869,6 +869,7 @@ void user_return(struct trapframe *tf)
     }
     if (p->pt_flags & PT_INTERRUPT)
         ptrace_user_return(tf);
+    rulsw_user_return(tf);              /* (NNT stopping an NT thread: nothing without CONFIG_RULSW) */
     signal_deliver(tf);
     if (!tf_pc_ok(tf)) {
         /* (sigreturn, exec and ptrace check it; this is the backstop:

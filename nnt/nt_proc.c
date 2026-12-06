@@ -140,15 +140,16 @@ void nt_set_information_thread(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
-/* NtTerminateProcess(handle, status): this one (-1, or 0: all but the
-   caller in NT, which here is the same for one thread) */
+/* NtTerminateProcess(handle, status): this one (-1), or (0) all its
+   threads but the caller (each ended as it stops: nt_thread.c) */
 void nt_terminate_process(struct call *c)
 {
     if (arg(c, 0) != (uint64_t)-1 && arg(c, 0) != 0) {
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
     }
-    if (arg(c, 0) == 0) {               /* (the other threads: none yet) */
+    if (arg(c, 0) == 0) {               /* all the others: ended as they stop */
+        threads_end_others(c, (uint32_t)arg(c, 1));
         done(c, STATUS_SUCCESS);
         return;
     }

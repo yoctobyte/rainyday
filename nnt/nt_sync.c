@@ -133,7 +133,7 @@ void waits_wake(int pid)
 {
     for (struct waiter **p = &waiters; *p;) {
         struct waiter *w = *p;
-        if (w->c->q.pid == pid && try_wait(w)) {
+        if (w->c->q.pid == pid && !w->c->busy && try_wait(w)) {
             *p = w->next;
             free(w);
         } else {
@@ -334,7 +334,7 @@ int waits_expire(void)
     uint64_t now = now_ns(CLOCK_MONOTONIC), next = 0;
     for (struct waiter **p = &waiters; *p;) {
         struct waiter *w = *p;
-        if (w->deadline && w->deadline <= now) {
+        if (w->deadline && w->deadline <= now && !w->c->busy) {
             *p = w->next;
             done(w->c, w->n || w->keyed ? STATUS_TIMEOUT : STATUS_SUCCESS);
             free(w);
@@ -352,7 +352,7 @@ int waits_expire(void)
 struct call *waits_take(int pid, int tid)
 {
     for (struct waiter **p = &waiters; *p; p = &(*p)->next)
-        if ((*p)->alertable && (*p)->c->q.pid == pid && (*p)->c->q.tid == tid) {
+        if ((*p)->alertable && !(*p)->c->busy && (*p)->c->q.pid == pid && (*p)->c->q.tid == tid) {
             struct waiter *w = *p;
             struct call *c = w->c;
             *p = w->next;
@@ -362,6 +362,25 @@ struct call *waits_take(int pid, int tid)
     return 0;
 }
 
+struct call *waits_find(int pid, int tid)
+{
+    for (struct waiter *w = waiters; w; w = w->next)
+        if (!w->c->busy && w->c->q.pid == pid && w->c->q.tid == tid)
+            return w->c;
+    return 0;
+}
+
+void waits_remove(struct call *c)
+{
+    for (struct waiter **p = &waiters; *p; p = &(*p)->next)
+        if ((*p)->c == c) {
+            struct waiter *w = *p;
+            *p = w->next;
+            free(w);
+            return;
+        }
+}
+
 /* a waiting thread went (RULSW_GONE): 1 if it was one of these */
 int waits_gone(uint64_t tag)
 {
@@ -369,6 +388,8 @@ int waits_gone(uint64_t tag)
         if ((*p)->c->q.tag == tag) {
             struct waiter *w = *p;
             *p = w->next;
+            unask(w->c);
+            thread_forget(w->c);
             free(w->c);
             free(w);
             return 1;

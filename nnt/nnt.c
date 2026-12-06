@@ -303,6 +303,21 @@ static void ask(struct call *c, void (*k)(struct call *, int64_t), uint32_t kind
 }
 
 void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t)) { ask(c, k, RULSW_GETCTX, at, 0); }
+void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t)) { ask(c, k, RULSW_SETCTX, at, 0); }
+
+void unask(struct call *c)
+{
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c)
+            calls[i] = 0;
+}
+
+void interrupt(int tid)
+{
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_INTERRUPT, .tag = (uint64_t)tid };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "nnt: interrupt %d: %s\n", tid, strerror(errno));
+}
 void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct call *, int64_t))
 {
     ask(c, k, RULSW_THREAD, ctx, gs);
@@ -375,6 +390,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtTerminateThread", nt_terminate_thread },
     { "NtQueueApcThread", nt_queue_apc_thread },
     { "NtGetContextThread", nt_get_context_thread },
+    { "NtSetContextThread", nt_set_context_thread },
     { "NtConnectPort", nt_connect_port },
     { "NtSecureConnectPort", nt_secure_connect_port },
     { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
@@ -406,6 +422,10 @@ static void call(struct call *c)
     }
     if (c->q.nr == RULSW_NR_EXCEPTION) {
         exception(c);
+        return;
+    }
+    if (c->q.nr == RULSW_NR_INTERRUPT) {
+        thread_interrupted(c);
         return;
     }
     if (c->q.nr == RULSW_NR_THREAD_START) {
@@ -475,9 +495,8 @@ int main(int argc, char **argv)
                 continue;
             struct call *c = call_of(q.tag);
             if (c) {
-                for (int i = 0; i < NCALL; i++)
-                    if (calls[i] == c)
-                        calls[i] = 0;
+                unask(c);
+                thread_forget(c);
                 free(c);
             }
         }

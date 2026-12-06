@@ -54,6 +54,7 @@ struct call {
     void (*k)(struct call *c, int64_t result);  /* where the delegated call's result goes */
     uint64_t v[12];                             /* the handler's own */
     void *p;
+    int busy;                                   /* a pending wait asked something of: not answered meanwhile */
 };
 
 extern int verbose;
@@ -109,6 +110,14 @@ handler nt_continue, nt_create_thread, nt_resume_thread, nt_suspend_thread, nt_t
 handler exception, thread_start;                /* RULSW_NR_EXCEPTION, RULSW_NR_THREAD_START */
 void cont(struct call *c, uint64_t ctx);        /* RULSW_CONTINUE: the thread goes on from that CONTEXT; c freed */
 void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
+void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
+void unask(struct call *c);                     /* its answer came (or never will): out of the pending table */
+void interrupt(int tid);                        /* RULSW_INTERRUPT: the thread comes by (RULSW_NR_INTERRUPT) */
+struct call *waits_find(int pid, int tid);      /* its pending wait, left in place (0: none, or busy) */
+void waits_remove(struct call *c);              /* out of the wait list, not answered */
+void threads_end_others(struct call *c, uint32_t status);
+void thread_forget(struct call *c);             /* a call that went (RULSW_GONE): no thread holds it any more */
+handler thread_interrupted, nt_set_context_thread;
 void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct call *, int64_t));
 /* threads (nt_thread.c) */
 int thread_exited(int pid, uint64_t tid);       /* 1: gone (a wait on it is satisfied) */

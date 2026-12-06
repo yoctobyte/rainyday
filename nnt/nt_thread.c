@@ -294,8 +294,12 @@ static struct thr {
     uint32_t status;                    /* its exit status (STATUS_PENDING while it runs) */
     uint64_t frame, teb;                /* its start: the APC frame of LdrInitializeThunk */
     struct call *parked;                /* its first call, held while suspended */
+    struct call *held;                  /* stopped: its RULSW_NR_INTERRUPT call, or its own NtSuspendThread */
+    int intr_sent, busy;                /* an interrupt on its way; an operation in flight */
     struct apc { struct apc *next; uint64_t routine, a[3]; } *apcs;
+    struct op { struct op *next; int kind; uint32_t status; struct call *req; } *ops;  /* waiting for it to stop */
 } thr[NTHREAD];
+enum { OP_GET, OP_SET, OP_TERM };
 
 static struct thr *thread(int pid, int tid, int make)
 {
@@ -359,7 +363,17 @@ void threads_gone(int pid)
                 thr[i].apcs = a->next;
                 free(a);
             }
+            while (thr[i].ops) {
+                struct op *o = thr[i].ops;
+                thr[i].ops = o->next;
+                free(o);
+            }
+            if (thr[i].parked)
+                unask(thr[i].parked);
+            if (thr[i].held)
+                unask(thr[i].held);
             free(thr[i].parked);
+            free(thr[i].held);
             memset(&thr[i], 0, sizeof thr[i]);
         }
     for (int i = 0; i < 64; i++)
@@ -519,6 +533,186 @@ void thread_start(struct call *c)
         let_go(t);
 }
 
+/* ---- another thread: operations once it is stopped ----
+
+   Get or set its registers, or end it, when it is held: stopped by
+   RULSW_INTERRUPT on its way back to user mode, or in its own
+   NtSuspendThread; or before its start (on its start CONTEXT in memory);
+   or in a wait NNT holds (on that call: kept busy meanwhile, so the wait
+   is not answered under it). Else NNT interrupts it and the operations
+   wait for it to come by. A thread held and not suspended goes on once
+   its operations are done. */
+
+static void run_ops(struct thr *t);
+
+static void op_pop(struct thr *t, uint32_t st)
+{
+    struct op *o = t->ops;
+    if (!o)
+        return;
+    t->ops = o->next;
+    if (o->req)
+        done(o->req, st);
+    free(o);
+}
+
+static void op_done(struct call *c, int64_t r)
+{
+    struct thr *t = &thr[c->v[11]];
+    int pid = t->pid;
+    unask(c);
+    c->busy = 0;
+    t->busy = 0;
+    op_pop(t, r < 0 ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    run_ops(t);
+    waits_wake(pid);
+    if (t->pid && !t->held && apc_pending(pid, t->tid)) {
+        struct call *w = waits_take(pid, t->tid);
+        if (w)
+            apc_deliver(w, STATUS_USER_APC);
+    }
+}
+
+/* the CONTEXT at src (the requester's) into the start CONTEXT at dst, the parts its flags name */
+static int ctx_merge(struct call *c, uint64_t dst, uint64_t src)
+{
+    uint8_t a[CTX_SIZE], b[CTX_SIZE];
+    if (peek(c->q.pid, dst, a, sizeof a) || peek(c->q.pid, src, b, sizeof b))
+        return -1;
+    uint32_t f = *(uint32_t *)(b + CTX_FLAGS);
+    if (f & 1) {                        /* CONTROL: SegCs, EFlags, Rsp, Rip */
+        memcpy(a + CTX_SEGCS, b + CTX_SEGCS, 2);
+        memcpy(a + CTX_EFLAGS, b + CTX_EFLAGS, 4);
+        memcpy(a + CTX_RSP, b + CTX_RSP, 8);
+        memcpy(a + CTX_RIP, b + CTX_RIP, 8);
+    }
+    if (f & 2) {                        /* INTEGER: rax..r15 but rsp */
+        memcpy(a + CTX_RAX, b + CTX_RAX, CTX_RSP - CTX_RAX);
+        memcpy(a + CTX_RSP + 8, b + CTX_RSP + 8, CTX_RIP - CTX_RSP - 8);
+    }
+    if (f & 8) {                        /* FLOATING_POINT: MxCsr, the FXSAVE area */
+        memcpy(a + 0x34, b + 0x34, 4);
+        memcpy(a + 0x100, b + 0x100, 512);
+    }
+    return poke(c->q.pid, dst, a, sizeof a);
+}
+
+static void end_thread(struct thr *t, struct call *on, uint32_t status)
+{
+    t->gone = 1;
+    t->status = status;
+    if (verbose)
+        fprintf(stderr, "nnt:   thread %d ended (%#x)\n", t->tid, status);
+    delegate(on, 0, 60 /* exit: that thread */, status, 0, 0, 0, 0, 0);
+    while (t->ops)
+        op_pop(t, 0xC000004Bu);         /* STATUS_THREAD_IS_TERMINATING */
+}
+
+static void run_ops(struct thr *t)
+{
+    while (t->ops && !t->busy) {
+        struct op *o = t->ops;
+        uint64_t addr = o->req ? arg(o->req, 1) : 0;
+        if (t->parked && t->frame) {    /* not started: its start CONTEXT */
+            uint8_t ctx[CTX_SIZE];
+            uint32_t st = STATUS_SUCCESS;
+            if (o->kind == OP_GET)
+                st = peek(t->pid, t->frame, ctx, sizeof ctx) || poke(t->pid, addr, ctx, sizeof ctx)
+                     ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+            else if (o->kind == OP_SET)
+                st = ctx_merge(o->req, t->frame, addr) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+            else {
+                struct call *pc = t->parked;
+                t->parked = 0;
+                uint32_t status = o->status;
+                op_pop(t, STATUS_SUCCESS);
+                end_thread(t, pc, status);
+                waits_wake(t->pid);
+                return;
+            }
+            op_pop(t, st);
+            continue;
+        }
+        struct call *tc = t->held;
+        int waiting = 0;
+        if (!tc && (tc = waits_find(t->pid, t->tid)))
+            waiting = 1;
+        if (!tc) {                      /* running (or in a Linux call): stop it */
+            if (!t->intr_sent) {
+                t->intr_sent = 1;
+                interrupt(t->tid);
+            }
+            return;
+        }
+        if (o->kind == OP_TERM) {
+            uint32_t status = o->status;
+            if (waiting)
+                waits_remove(tc);
+            else
+                t->held = 0;
+            op_pop(t, STATUS_SUCCESS);
+            end_thread(t, tc, status);
+            waits_wake(t->pid);
+            return;
+        }
+        t->busy = 1;
+        tc->busy = 1;
+        tc->v[11] = (uint64_t)(t - thr);
+        if (o->kind == OP_GET)
+            get_context(tc, addr, op_done);
+        else
+            set_context(tc, addr, op_done);
+        return;
+    }
+    if (!t->ops && !t->busy && t->held && !t->suspend) {   /* nothing more: it goes on */
+        struct call *h = t->held;
+        t->held = 0;
+        done(h, STATUS_SUCCESS);
+    }
+}
+
+static void op_add(struct thr *t, int kind, struct call *req, uint32_t status)
+{
+    struct op *o = calloc(1, sizeof *o), **e = &t->ops;
+    if (!o) {
+        if (req)
+            done(req, STATUS_NO_MEMORY);
+        return;
+    }
+    o->kind = kind;
+    o->req = req;
+    o->status = status;
+    while (*e)
+        e = &(*e)->next;
+    *e = o;
+    run_ops(t);
+}
+
+void thread_forget(struct call *c)
+{
+    for (int i = 0; i < NTHREAD; i++) {
+        if (thr[i].held == c) {
+            thr[i].held = 0;
+            thr[i].busy = 0;
+        }
+        if (thr[i].parked == c)
+            thr[i].parked = 0;
+    }
+}
+
+/* RULSW_NR_INTERRUPT: a thread NNT stopped comes by */
+void thread_interrupted(struct call *c)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 1);
+    if (!t || t->gone) {
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    t->intr_sent = 0;
+    t->held = c;
+    run_ops(t);
+}
+
 /* NtResumeThread(handle, prev*), NtSuspendThread(handle, prev*) */
 void nt_resume_thread(struct call *c)
 {
@@ -533,29 +727,36 @@ void nt_resume_thread(struct call *c)
     if (arg(c, 1))
         poke(c->q.pid, arg(c, 1), &prev, 4);
     done(c, STATUS_SUCCESS);
-    if (!t->suspend && t->parked)
+    if (t->suspend)
+        return;
+    if (t->parked)
         let_go(t);
+    else
+        run_ops(t);                     /* (held and nothing to do: it goes on) */
 }
 
 void nt_suspend_thread(struct call *c)
 {
     struct thr *t = thread_of_handle(c, arg(c, 0));
-    if (!t) {
-        done(c, STATUS_INVALID_HANDLE);
-        return;
-    }
-    if (!t->frame || !t->parked) {              /* (a running thread stopped: not yet) */
-        fprintf(stderr, "nnt: NtSuspendThread of a running thread: not implemented\n");
-        done(c, STATUS_NOT_IMPLEMENTED);
+    if (!t || t->gone) {
+        done(c, t ? 0xC000004Bu : STATUS_INVALID_HANDLE);
         return;
     }
     uint32_t prev = (uint32_t)t->suspend++;
     if (arg(c, 1))
         poke(c->q.pid, arg(c, 1), &prev, 4);
+    if (t->tid == c->q.tid) {           /* itself: this call is where it stays, until resumed */
+        t->held = c;
+        return;
+    }
     done(c, STATUS_SUCCESS);
+    if (!t->parked && !t->held && !t->intr_sent && !waits_find(t->pid, t->tid)) {
+        t->intr_sent = 1;               /* (running: stopped at the next tick; a wait: after it) */
+        interrupt(t->tid);
+    }
 }
 
-/* NtTerminateThread(handle, status): this thread (0 or -2) */
+/* NtTerminateThread(handle, status): this thread (0 or -2), or another */
 void nt_terminate_thread(struct call *c)
 {
     struct thr *t = arg(c, 0) ? thread_of_handle(c, arg(c, 0)) : thread(c->q.pid, c->q.tid, 1);
@@ -563,9 +764,12 @@ void nt_terminate_thread(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
+    if (t->gone) {
+        done(c, STATUS_SUCCESS);
+        return;
+    }
     if (t->tid != c->q.tid) {
-        fprintf(stderr, "nnt: NtTerminateThread of another thread: not implemented\n");
-        done(c, STATUS_NOT_IMPLEMENTED);
+        op_add(t, OP_TERM, c, (uint32_t)arg(c, 1));
         return;
     }
     t->gone = 1;
@@ -578,6 +782,15 @@ void nt_terminate_thread(struct call *c)
     }
     delegate(c, 0, 60 /* exit: this thread */, t->status, 0, 0, 0, 0, 0);
     waits_wake(pid);
+}
+
+/* NtTerminateProcess(0, status): every thread of the process but the caller */
+void threads_end_others(struct call *c, uint32_t status)
+{
+    thread(c->q.pid, c->q.tid, 1);
+    for (int i = 0; i < NTHREAD; i++)
+        if (thr[i].pid == c->q.pid && thr[i].tid != c->q.tid && !thr[i].gone)
+            op_add(&thr[i], OP_TERM, 0, status);
 }
 
 /* ---- NtContinue, APCs, NtGetContextThread ---- */
@@ -695,7 +908,7 @@ void nt_alert_thread(struct call *c)
     done(c, thread_of_handle(c, arg(c, 0)) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE);
 }
 
-/* NtGetContextThread(thread, context*): this thread's own */
+/* NtGetContextThread(thread, context*), NtSetContextThread(thread, context*) */
 static void got_context(struct call *c, int64_t r)
 {
     done(c, r < 0 ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
@@ -704,14 +917,25 @@ static void got_context(struct call *c, int64_t r)
 void nt_get_context_thread(struct call *c)
 {
     struct thr *t = thread_of_handle(c, arg(c, 0));
-    if (!t) {
-        done(c, STATUS_INVALID_HANDLE);
+    if (!t || t->gone) {
+        done(c, t ? 0xC000004Bu : STATUS_INVALID_HANDLE);
         return;
     }
-    if (t->tid != c->q.tid) {
-        fprintf(stderr, "nnt: NtGetContextThread of another thread: not implemented\n");
-        done(c, STATUS_NOT_IMPLEMENTED);
+    if (t->tid == c->q.tid)
+        get_context(c, arg(c, 1), got_context);
+    else
+        op_add(t, OP_GET, c, 0);
+}
+
+void nt_set_context_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t || t->gone) {
+        done(c, t ? 0xC000004Bu : STATUS_INVALID_HANDLE);
         return;
     }
-    get_context(c, arg(c, 1), got_context);
+    if (t->tid == c->q.tid)
+        cont(c, arg(c, 1));             /* (itself: on from that context, as NtContinue) */
+    else
+        op_add(t, OP_SET, c, 0);
 }
