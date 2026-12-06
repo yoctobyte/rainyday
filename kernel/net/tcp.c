@@ -1,9 +1,14 @@
 /* Rainyday: TCP. A plain RFC 793 state machine: the three-way handshake both
    ways, in-order receive (out-of-order segments are dropped and re-ACKed),
    go-back-N retransmission on a timer with exponential backoff, zero-window
-   probes, FIN in both directions and TIME-WAIT. No congestion control,
-   no window scaling, no SACK: correct, and enough for a LAN or QEMU's
-   user-mode network.
+   probes, FIN in both directions and TIME-WAIT. The timer from the measured
+   round trip (RFC 6298, Karn's rule; 200 ms at least, as Linux), a fast
+   retransmit of the first lost segment on the third duplicate ACK, the
+   sender's side of silly window avoidance (RFC 1122: no segment smaller
+   than an MSS because the window is, while data is in flight), and a frame
+   the card had no room for sent again at the next tick (ticket 0081: on a
+   gigabit link each loss cost a second before). No congestion control, no
+   window scaling, no SACK.
 
    Against a peer that is not one (ticket 0025): initial sequence numbers
    are RFC 6528's (a keyed hash of the address pair plus a clock); a RST
@@ -42,6 +47,7 @@ enum {
 #define MSS_OURS 1460
 #define RTO_INIT (HZ)                   /* one second */
 #define RTO_MAX (30 * HZ)
+#define RTO_MIN (HZ / 5)                /* 200 ms (Linux's TCP_RTO_MIN) */
 #define MAX_RETRIES 10
 #define MSS_MIN 88                      /* a peer's smaller MSS is raised to it (Linux's TCP_MIN_MSS) */
 #define MAX_WINDOW 65535                /* the largest window either end can offer (no scaling) */
@@ -66,6 +72,13 @@ struct tcb {
     int fin_wanted, fin_sent, fin_rcvd;
     uint64_t rto_at;                    /* retransmission deadline, 0: idle */
     uint32_t rto;
+    uint32_t rto_base;                  /* the timer from the round trip, before backoff */
+    uint32_t srtt8, rttvar4;            /* the smoothed round trip (ticks, x8) and its variance (x4); 0: none yet */
+    uint32_t rtt_seq;                   /* a segment being timed: its end */
+    uint64_t rtt_at;                    /* sent then */
+    int rtt_on;
+    int dupacks;
+    int out_blocked;                    /* the card had no room: output again at the next tick */
     int retries;
     uint64_t dead_at;                   /* TIME-WAIT or orphan timeout */
     int err;
@@ -103,7 +116,7 @@ static uint32_t rbuf_free(struct tcb *t)
     return RBUF - t->rlen;
 }
 
-static void send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
+static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
 {
     uint8_t seg[sizeof(struct tcp_hdr) + 4 + MSS_OURS];
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
@@ -131,7 +144,7 @@ static void send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *
         memcpy(seg + hl, data, len);
     uint32_t src = t->lip ? t->lip : net_src_for(t->rip);
     h->sum = inet_checksum(seg, hl + len, pseudo_sum(src, t->rip, IPPROTO_TCP, (uint16_t)(hl + len)));
-    ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
+    return ip_send(src, t->rip, IPPROTO_TCP, seg, hl + len);
 }
 
 /* RSTs for segments nothing here has (to other hosts: 200 a second at most) */
@@ -199,7 +212,7 @@ static struct tcb *tcb_new(int bufs)
         kfree(t);
         return 0;
     }
-    t->rto = RTO_INIT;
+    t->rto = t->rto_base = RTO_INIT;
     t->mss = MSS_DEFAULT;
     t->net = net_now();
     net_hold(t->net);
@@ -335,12 +348,25 @@ static void output(struct tcb *t)
             n = t->mss;
         if (!n)
             break;
-        uint32_t seq = t->snd_nxt;
+        if (n < t->mss && n < unsent && inflight)
+            break;                      /* the window's fault, not the data's: wait for more of it */
+        uint32_t seq = t->snd_nxt, max_was = t->snd_max;
         t->snd_nxt += n;
         if (seq_lt(t->snd_max, t->snd_nxt))
             t->snd_max = t->snd_nxt;
         arm(t);
-        send_seg(t, seq, F_ACK | F_PSH, t->sbuf + inflight, n);
+        int r = send_seg(t, seq, F_ACK | F_PSH, t->sbuf + inflight, n);
+        if (r < 0 && r != IP_FILTERED) {        /* (the card's ring full): not sent; again next tick */
+            t->snd_nxt = seq;
+            t->snd_max = max_was;
+            t->out_blocked = 1;
+            break;
+        }
+        if (!t->rtt_on && seq_le(max_was, seq)) {      /* new data: time it */
+            t->rtt_on = 1;
+            t->rtt_seq = seq + n;
+            t->rtt_at = ticks;
+        }
     }
     if (t->fin_wanted && !t->fin_sent && t->snd_nxt - t->snd_una == t->slen) {
         uint32_t seq = t->snd_nxt;
@@ -396,9 +422,49 @@ static void parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
     }
 }
 
-/* our sent data acknowledged up to ack */
-static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd)
+/* a round trip measured (ticks): RFC 6298's smoothed estimate, the timer
+   from it (Jacobson's scaled arithmetic) */
+static void rtt_sample(struct tcb *t, uint32_t m)
 {
+    if (!m)
+        m = 1;                          /* (a tick's resolution) */
+    if (!t->srtt8) {
+        t->srtt8 = m << 3;
+        t->rttvar4 = m << 1;
+    } else {
+        int32_t err = (int32_t)m - (int32_t)(t->srtt8 >> 3);
+        t->srtt8 += (uint32_t)err;
+        if (err < 0)
+            err = -err;
+        t->rttvar4 += (uint32_t)(err - (int32_t)(t->rttvar4 >> 2));
+    }
+    uint32_t rto = (t->srtt8 >> 3) + t->rttvar4;
+    t->rto_base = rto < RTO_MIN ? RTO_MIN : rto > RTO_MAX ? RTO_MAX : rto;
+}
+
+/* the third duplicate ACK: the segment at snd_una was lost; it alone again
+   (the peer keeps what came after it: its next ACK jumps ahead) */
+static void fast_retransmit(struct tcb *t)
+{
+    uint32_t inflight = t->snd_nxt - t->snd_una;
+    uint32_t n = inflight < t->slen ? inflight : t->slen;
+    if (n > t->mss)
+        n = t->mss;
+    if (!n)
+        return;
+    t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
+    send_seg(t, t->snd_una, F_ACK | F_PSH, t->sbuf, n);
+    t->rto_at = ticks + t->rto;
+}
+
+/* our sent data acknowledged up to ack; pure: the segment had no data,
+   SYN or FIN (a duplicate ACK if it acknowledges nothing new) */
+static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd, int pure)
+{
+    if (pure && ack == t->snd_una && t->snd_nxt != t->snd_una && wnd == t->snd_wnd) {
+        if (++t->dupacks == 3)
+            fast_retransmit(t);
+    }
     if (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_nxt)) {
         uint32_t acked = ack - t->snd_una;
         uint32_t data = acked;
@@ -412,7 +478,12 @@ static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd)
         }
         t->snd_una = ack;
         t->retries = 0;
-        t->rto = RTO_INIT;
+        t->dupacks = 0;
+        if (t->rtt_on && seq_le(t->rtt_seq, ack)) {
+            rtt_sample(t, (uint32_t)(ticks - t->rtt_at));
+            t->rtt_on = 0;
+        }
+        t->rto = t->rto_base;
         t->rto_at = t->snd_una == t->snd_nxt ? 0 : ticks + t->rto;
         wake(t);
     }
@@ -654,7 +725,7 @@ synchronized:
         return;
     }
 
-    take_ack(t, ack, wnd);
+    take_ack(t, ack, wnd, dlen == 0 && !(h->flags & (F_SYN | F_FIN)));
     int fin_acked = t->fin_sent && t->snd_una == t->snd_nxt;
     switch (t->state) {
     case FIN_WAIT_1:
@@ -769,6 +840,8 @@ static void tcp_timer_held(void)
                 } else {
                     /* go back to the oldest unacknowledged byte */
                     t->snd_nxt = t->snd_una;
+                    t->rtt_on = 0;              /* (Karn) */
+                    t->dupacks = 0;
                     if (t->fin_sent) {
                         t->fin_sent = 0;
                         if (t->state == FIN_WAIT_1)
@@ -786,6 +859,9 @@ static void tcp_timer_held(void)
                     arm(t);
                 }
             }
+        } else if (t->out_blocked) {
+            t->out_blocked = 0;
+            output(t);                  /* (what the card had no room for) */
         } else if (!t->rto_at && t->slen > t->snd_nxt - t->snd_una && t->snd_wnd == 0 &&
                    (t->state == ESTABLISHED || t->state == CLOSE_WAIT)) {
             t->rto_at = ticks + t->rto;         /* probe the closed window later */
@@ -984,6 +1060,7 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
         }
         uint32_t room = SBUF - t->slen;
         if (!room) {
+            output(t);                  /* (what is in the buffer goes before we wait for room) */
             if (nonblock)
                 return done ? (long)done : -EAGAIN;
             if (sleep_on(t) < 0)
@@ -1003,8 +1080,8 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
         memcpy(t->sbuf + t->slen, tmp, k);
         t->slen += k;
         done += k;
-        output(t);
     }
+    output(t);                          /* once for the whole write: segments of an MSS, not of the copy's 1 KiB */
     return (long)done;
 }
 
