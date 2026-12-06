@@ -1731,6 +1731,12 @@ fail:
 static int shebang(struct inode *ip, char *buf, size_t bufsz, char **interp, char **arg)
 {
     long n = fs_read(ip, 0, buf, bufsz - 1);
+    const char *pe = rulsw_pe_interp(buf, n);
+    if (pe) {                           /* a PE: its loader runs it (RULSW, 0083) */
+        *interp = (char *)pe;
+        *arg = 0;
+        return 1;
+    }
     if (n < 2 || buf[0] != '#' || buf[1] != '!')
         return 0;
     buf[n] = 0;

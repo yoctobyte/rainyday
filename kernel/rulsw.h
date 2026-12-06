@@ -16,6 +16,13 @@ static inline int rulsw_on(const struct proc *p) { return p->rulsw; }
 long rulsw_syscall(struct trapframe *tf);       /* an NT process's system call: to NNT */
 long rulsw_enter(void);                         /* prctl(PR_RULSW_ENTER) */
 static inline void rulsw_exec(struct proc *p) { p->rulsw = 0; }
+/* exec of a file starting with "MZ": the PE loader runs it, as a script's
+   interpreter (the loader maps it and enters NT mode); else 0 */
+#define RULSW_PELOAD "/usr/lib/nnt/peload"
+static inline const char *rulsw_pe_interp(const char *head, long n)
+{
+    return n >= 2 && head[0] == 'M' && head[1] == 'Z' ? RULSW_PELOAD : 0;
+}
 int rulsw_open(struct file **out, int flags);
 void rulsw_close(struct file *f);
 long rulsw_read(struct file *f, void *buf, uint64_t n);
@@ -27,6 +34,7 @@ static inline int rulsw_on(const struct proc *p) { (void)p; return 0; }
 static inline long rulsw_syscall(struct trapframe *tf) { (void)tf; return -38; }
 static inline long rulsw_enter(void) { return -22; }
 static inline void rulsw_exec(struct proc *p) { (void)p; }
+static inline const char *rulsw_pe_interp(const char *head, long n) { (void)head; (void)n; return 0; }
 static inline int rulsw_open(struct file **out, int flags) { (void)out; (void)flags; return -6; }
 static inline void rulsw_close(struct file *f) { (void)f; }
 static inline long rulsw_read(struct file *f, void *buf, uint64_t n) { (void)f; (void)buf; (void)n; return -19; }
