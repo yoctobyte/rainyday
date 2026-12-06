@@ -134,3 +134,4 @@ byte-for-byte free of it (make check-units).
 - 2026-12-06: RULSW is the working name, the final one open; the candidates noted (owner, via poke-bc).
 - 2026-12-06: open design questions added, with the owner's answers (patching ReactOS/Wine is fine; Wine yardstick to test; size estimate pre-AI).
 - 2026-12-06: Owner: build ReactOS's userland and Wine's DLLs with gcc or whatever compiler they prefer; compiling them with pxx is a later note for pxx, not a prerequisite. Not started (tokens short).
+- 2026-12-06: Owner: likes the userland NT design (NT 3.51 style: the NT services and win32k in userland servers, a minimal kernel part); design question 1 is decided that way. Name: the owner's gut says "Not NT", NNT, as a candidate next to RULSW (final name still open).
