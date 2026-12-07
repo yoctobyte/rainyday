@@ -7,18 +7,10 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-07
-summary: 
+summary: class drivers for USB devices under rumpusb: input, serial, storage, video
 ---
 
 # 0089 USB class drivers under rumpusb (route B): keyboards/mice, serial, storage, video
-
-What and why.
-
-Done when: 
-
-## Log
-
-- 2026-12-07: opened.
 
 ## The problem
 With USBDRIVER=rumpusb (mklive), every device is rdusb's and only reaches programs raw, through usbfs and libusb. Nothing gives /dev/input for keyboards and mice, /dev/ttyACM for CDC-ACM (ESP32-S3), /dev/sdX for mass storage, or video. With usbhid the reverse holds: input works, but nothing else does. The owner expects plugged-in devices to work.
@@ -31,3 +23,9 @@ Class drivers as usbfs clients: separate processes over /dev/bus/usb, each drive
 4. UVC video: later (v4l2 is a big surface).
 Not chosen: NetBSD's class drivers (uhidev/ukbd, umass, ucom) inside rumpusb. They are possible, but every class would then sit in one process with the controller, and each would still need a kernel way in.
 Seen 2026-12-07 on the NUC: the 1908:3272 camera on xHCI port 1 never enumerates under NetBSD's xhci ("uhub1: device problem, disabling port 1"); under Linux it does (uvcvideo + audio). A separate bug to chase.
+
+Done when: a keyboard, an ESP32-S3 (ttyACM) and a USB stick work under USBDRIVER=rumpusb on the NUC.
+
+## Log
+
+- 2026-12-07: opened.

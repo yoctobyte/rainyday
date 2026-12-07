@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-07
-summary: 
+summary: i915 on the NUC through drmhost: GL, Vulkan, VA-API, and what is left to close the gap with Alpine
 ---
 
 # 0087 i915 on the NUC (HD 6000, 8086:1626): bridge device not found, stolen memory 0

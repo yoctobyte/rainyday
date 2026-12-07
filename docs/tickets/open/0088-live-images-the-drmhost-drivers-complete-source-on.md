@@ -7,7 +7,7 @@ parent:
 blocked-by:
 owner:
 created: 2026-12-07
-summary: 
+summary: live images carry the complete source of the GPL drmhost drivers they ship
 ---
 
 # 0088 live images: the drmhost drivers' complete source on the same image (PROVENANCE route 2)
