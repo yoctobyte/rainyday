@@ -12,21 +12,28 @@ different machines: an x86-64 PC and an ESP32.
 
 Status: **private, booting.** The kernel is built by pxx alone (C, `.S`
 and the link) and, as the reference, by gcc; both builds pass the same
-regression of about 127 checks under QEMU. On it: pxx compiles itself
-byte-identical to the host build; Alpine's dynamic musl userland runs from
-an ext4 disk and installs packages over HTTPS; dropbear serves ssh with
-ptys and job control; Xorg and xterm run on the framebuffer (with gaps:
-no virtual terminals yet). Several CPUs, ACPI
-(AML), VT-d, SATA and NVMe disks, Intel and virtio network cards in the
-kernel; USB (keyboards, mice, disks, network adapters) and NetBSD's
-network drivers as **processes** behind the device gate. A live ISO (a hybrid image) boots
-by BIOS and UEFI, from disc or over the network, and installs itself.
-x86-64 only so far; the ESP32 is the other end the portable code is kept
-ready for (ticket 0004 (`docs/tickets/open/`)).
+regression of well over a hundred checks under QEMU. On it: pxx compiles
+itself byte-identical to the host build; Alpine's dynamic musl userland
+runs from an ext4 disk and installs packages over HTTPS; dropbear serves
+ssh with ptys and job control; Xorg, Weston and Mesa run on
+`/dev/dri/card0`, and Arch's systemd reaches `multi-user.target` with a
+GNOME session in QEMU. Several CPUs, ACPI (AML; suspend to RAM,
+hibernation, PCI hotplug), VT-d, SATA and NVMe disks, Intel and virtio
+network cards in the kernel; USB (keyboards, mice, disks, network
+adapters; NetBSD's USB stack for libusb programs), NetBSD's network
+drivers and Linux's DRM drivers (bochs, virtio-gpu, radeon, and i915 on
+an Intel NUC with HD 6000, Vulkan and VA-API included) as **processes**
+behind the device gate. Windows console programs (ReactOS's) run through
+an NT personality whose server, NNT, is a process too (research, tickets
+0083 and 0084). A live ISO (a hybrid image) boots by BIOS and UEFI, from
+disc or over the network, and installs itself. x86-64 is where it is
+used; the ESP32-S3 is the other end the portable code is kept ready for (it boots
+in Espressif's QEMU and runs BusyBox's shell there: ticket 0014).
 
 **How it works:** `docs/how-rainyday-works.md`, a tour of the kernel for
 readers of the code. **Why drivers run as processes, and the credit to
 NetBSD's rump kernels that makes it possible:** `docs/userland-drivers.md`.
+**GPUs:** `docs/gpu.md`.
 
 ## How we got here
 
@@ -53,10 +60,12 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 | `docs/how-rainyday-works.md` | How the kernel works, part by part, with the files to read |
 | `docs/design.md` | Goals, tiers, architecture, first rungs |
 | `docs/userland-drivers.md` | Drivers as processes: the idea, the device gate, NetBSD's rump kernels |
+| `docs/gpu.md`, `docs/rump-nic.md`, `docs/rump-usb.md` | Linux's DRM drivers as processes; NetBSD's network and USB drivers through rump |
 | `docs/live.md`, `docs/netboot.md` | The live image and installer; network boot and unattended test jobs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions, loop devices and network block devices (nbd); bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e/igb network cards (and the chipset's own 82579/I217-I219, not yet run on one), MSI, TCP/IP, AF_UNIX (with descriptor passing) |
-| `drivers/` | userland drivers over the device gate (VFIO): `usbhid` (USB keyboards, mice, tablets, disks and CDC-ECM network adapters on xHCI, EHCI, OHCI and UHCI) and `rumpnic` (NetBSD's wm, igc, re, rge and pcn through a rump kernel; `drivers/lib`: the USB host, vfiodev, confine, nbdkeeper) |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions, loop devices and network block devices (nbd); bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e/igb network cards (and the chipset's own 82579/I217-I219: an I218 on an Intel NUC), MSI, TCP/IP, AF_UNIX (with descriptor passing); cgroup v2, user and network namespaces, nftables; S3 and S4; `/dev/dri` and usbfs served by processes; RULSW (NT processes' calls forwarded to NNT) |
+| `drivers/` | userland drivers over the device gate (VFIO): `usbhid` (USB keyboards, mice, tablets, disks and CDC-ECM network adapters on xHCI, EHCI, OHCI and UHCI), `rumpnic` (NetBSD's wm, igc, re, rge, pcn and vioif through a rump kernel), `rumpusb` (NetBSD's USB stack, for libusb: `drivers/libusb` and the kernel's usbfs) and `gpu` (drmhost: Linux's DRM drivers on FreeBSD's LinuxKPI); `drivers/lib`: the USB host, vfiodev, confine, nbdkeeper, rumphost |
+| `nnt/` | NNT (nilNT, a working name): the userland NT server behind RULSW, and its display helpers `nnt-x11` and `nnt-ppm` |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |
@@ -206,3 +215,7 @@ keeps its Apache-2.0 licence (marked in the file, listed in `NOTICE`).
 clean; `CONTRIBUTING.md` asks contributors for a DCO sign-off and a
 relicensing grant (so that the licence can change again). Third-party
 programs Rainyday runs are not in this repository and keep their own licences.
+GPL code is never built into or for the kernel: Linux's DRM drivers
+(GPL-2.0) run only as processes of their own (drmhost-*), built on the
+machine or shipped built with their complete source on the same image
+(`PROVENANCE.md`; putting that source on the live image is ticket 0088).

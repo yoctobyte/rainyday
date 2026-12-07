@@ -1,8 +1,9 @@
 # The live image and the installer
 
 A Rainyday live image is one ISO file. It boots in a virtual machine (QEMU/KVM
-so far; VirtualBox and VMware are next) by BIOS or by UEFI, or from a USB
-stick it is written to. It runs a whole Alpine userland from memory, and it
+and VirtualBox; VMware is next) by BIOS or by UEFI, from a USB stick it is
+written to, or over the network (`docs/netboot.md`); real PCs (an Intel NUC,
+an AMD desktop) have run it. It runs a whole Alpine userland from memory, and it
 can install itself on the machine's disk.
 
 ## Building it
@@ -30,14 +31,18 @@ itself.
 GRUB (tools/mkiso.sh: a hybrid ISO for BIOS and UEFI) loads the kernel with
 Multiboot2 and the userland as its initramfs. busybox init runs
 `/etc/rc.live`, which mounts /proc, /sys, /dev/pts, /run and /tmp and starts
-the network by DHCP. It then logs root in on tty1. That is the screen and
-keyboard, which are also the serial line, so either can be used. Start one login, not
+the network by DHCP. It then logs root in on tty1 to tty6 (Alt+F1 to
+Alt+F6). tty1 is shown on the screen and on the serial line, so either can
+be used. Start one login, not
 one on tty1 and another on ttyS0: both would read the same input and split
 the keystrokes between them. The kernel
 is in `/boot/rainyday.elf` for the installer to copy. The sources travel with
 the image: Rainyday's own in `/usr/src/rainyday.tar.gz`, and in
 `/usr/share/rainyday/SOURCES` every Alpine package with its version, licence
-and the aports commit it was built from.
+and the aports commit it was built from. For the display drivers (below)
+SOURCES names only the upstream commits so far; their complete source is
+not yet on the image (ticket 0088), so an image that carries drmhost-* is
+not one to hand out until it is (`PROVENANCE.md`).
 
 The power button turns the machine off: init runs busybox `acpid`, which
 runs `/etc/acpi/PWRF/00000080` (tools/live/acpi-power-button, a
@@ -162,14 +167,17 @@ stub's list, and falling back without it).
 When drivers/gpu's drmhost binaries were built before the image, the live
 system carries them in /usr/libexec/rainyday. That is Linux's DRM drivers
 as processes (ticket 0064), one binary per family: drmhost-radeon (which
-also has bochs), drmhost-amdgpu, drmhost-i915 and drmhost-nouveau. Where two
+also has bochs), drmhost-amdgpu, drmhost-i915, drmhost-nouveau and
+drmhost-virtio (QEMU's virtio-gpu). Where two
 tables claim a card (AMD's SI and CIK generations), the first in that order
 takes it, unless the boot line says otherwise (`rainyday.gpu=amdgpu`: amdgpu
 for such a card). The image also carries their firmware in /lib/firmware, unpacked
 from the build host's linux-firmware: radeon/, amdgpu/, i915/, and the part
 of nvidia/ nouveau loads (GSP 535.113.01, no Tegra, nothing of NVIDIA's own
 driver). Those come to some 150 MB of the image's memory; the binaries are
-installed without their debug information (their symbols kept).
+installed without their debug information (their symbols kept). Two
+small DRM clients come along to see a driver work: `gfxdemo` (moving
+pictures, page-flipped on vblank) and `kmstest`.
 
 init runs `rainyday-gpud` once. For each display controller no kernel
 driver holds:
@@ -177,12 +185,18 @@ driver holds:
    (/usr/share/rainyday/gpu/ids, made from each binary's `--ids`).
 2. It gives the card to the device gate.
 3. It starts the matching drmhost, which runs as the user `drv-gpu` once
-   it serves the card.
+   it serves the card. For Intel graphics on bus 0 it first copies the
+   configuration space of the host bridge and the PCH's ISA bridge (256
+   bytes each) to /run/gpu/SLOT.pci, which the driver sees read-only
+   beside its own device (i915 reads them; the gate gives it only the
+   graphics function).
 4. Once the driver serves /dev/dri/card0, the console moves onto the
    driver's screen.
 
 If no driver serves the card within 60 s, or the driver exits, gpud stops
-it and gives the card back (vfio-pci's unbind). The console then returns
+it and gives the card back (vfio-pci's unbind). While some process still
+maps the card's memory (an X server, say) the card stays its driver's:
+gpud names the holder once and gives the card back when it lets go. The console then returns
 to the firmware's screen. That is certain when the driver never touched
 the card; if it had, the picture may be gone, but the serial line still
 has the console.
@@ -193,8 +207,21 @@ GRUB's "Rainyday, safe graphics" entry (`rainyday.graphics=safe`) keeps
 every driver away. Each driver's output goes to /run/gpu/SLOT.log, and
 gpud's verdicts are in /run/gpu/gpud.log and on the console.
 
-Checked by tools/gpudtest.sh (QEMU's VGA through GRUB: auto, safe, and a
-failing driver), which is part of precommit.
+Checked by tools/gpudtest.sh (QEMU's VGA through GRUB: auto, safe, a
+failing driver, and a card held after its driver's end), which is part of
+precommit. On real hardware: radeon on an AMD Bonaire card, and i915 on
+an Intel NUC (HD 6000), where Vulkan (hasvk), VA-API (iHD) and vkmark run
+from Alpine's packages (ticket 0087).
+
+## A network that dies: rainyday-netwatch
+
+For a box nobody watches: with `rainyday.netwatch=MINUTES[:DEVICE]` on
+the command line, init's `rainyday-netwatch` pings the default gateway
+every 30 s and, once it has answered, restarts the machine after MINUTES
+without an answer. With DEVICE (a partition, or `LABEL=...`) it keeps the
+machine's state there (log, processes, interrupts, interfaces) every two
+minutes and at that restart. A hung kernel is the chipset watchdog's
+(Intel's iTCO, AMD's SP5100 TCO), which the kernel pets.
 
 ## Consoles
 

@@ -2,8 +2,10 @@
 
 Ticket 0013, step 3. `rumpnic` is a process that drives one PCI network
 card with NetBSD's own driver for it, in a rump kernel, over the device
-gate. So far: `wm` (Intel 8254x/8257x/82580/I21x: QEMU's e1000, e1000e and
-igb) and `pcn` (AMD PCnet).
+gate. Checked: `wm` (Intel 8254x/8257x/82580/I21x: QEMU's e1000, e1000e and
+igb), `pcn` (AMD PCnet), `re` (QEMU's RealTek 8139C+; the same driver takes
+the 8168/8111 of most boards) and `vioif` (virtio-net 1.0); `rge` and `igc`
+are linked in, untested.
 
 ## How it fits together
 
@@ -34,7 +36,9 @@ igb) and `pcn` (AMD PCnet).
   SIOCSIFFLAGS) on an AF_LOCAL socket in the rump kernel. Their structs
   and numbers are NetBSD's ABI, written out in rumpnic.c, because NetBSD's
   headers cannot be included on a Linux-ABI host.
-- **The host side** that the card needs is rumpnic's own. The PCI
+- **The host side** that the card needs is ours, in
+  `drivers/lib/rumphost.c` since rumpusb (`docs/rump-usb.md`, ticket 0080)
+  shares it. The PCI
   hypercalls (`rumpcomp_pci_*`: configuration space, BARs by their
   address, the interrupt, DMA memory) go over vfiodev. So do **the rump
   kernel's memory hypercalls** (`rumpuser_malloc`, `rumpuser_free`, and
@@ -135,24 +139,21 @@ Found while building:
   thread (SIGSETXID), and virtif's poll returns EINTR, which it reports
   (`virt0: poll error: 4`) and answers by sleeping a second. Once, and
   harmless; poll is never restarted after a signal, on Linux either.
-- **virtio (vioif) does not build** in this NetBSD-current tree:
+- **virtio (vioif) does not build as it is** in this NetBSD-current tree:
   `dev/pci/virtio.c` and `if_vioif.c` use `PRIuBUSSIZE`, which rump's
-  machine headers do not define. With those defined (rump's
-  `sys/bus.h`: `"lu"`, as x86's `bus_defs.h` has them for its own type)
-  both compile, but they do not link: virtio.c calls
-  `paravirt_membar_sync`, which only x86's own kernel has, and both
-  components define their ioconf twice (module and component, as `rge`
-  and `igc` would). Three local changes to NetBSD's tree for a card
-  Rainyday drives itself (virtio-net), so vioif waits; wm, pcn and re show
-  the route.
+  machine headers do not define; virtio.c calls `paravirt_membar_sync`,
+  which only x86's own kernel has; and the components define their
+  ioconf twice (module and component, as `rge` and `igc` would). It now
+  builds with three small edits of the copy (see Status).
 
 ## Credit and licences
 
 The drivers, the network stack around them and the rump kernel itself
 are NetBSD's, unmodified: the rump ("anykernel") architecture is Antti
 Kantee's work in the NetBSD Project, and it is what makes running them in
-a Rainyday process possible at all. Rainyday wrote the host side (rumpnic.c's
-PCI and memory hypercalls over the device gate, the bridge to a TAP) and
+a Rainyday process possible at all. Rainyday wrote the host side (the PCI
+and memory hypercalls over the device gate in drivers/lib/rumphost.c,
+rumpnic.c's bridge to a TAP) and
 the small component Makefiles for re, rge and igc.
 
 The NetBSD code is BSD-licensed: mostly two-clause, some files four-clause
@@ -185,10 +186,11 @@ the file from the build's compile log:
    (`tools/rump-pxx/mkarch.py`);
 3. `make -C drivers RUMP=OUT/obj RUMPNIC=OUT/rumpnic rumpnic` links it.
 
-Still gcc's: rumpnic.c with its vfiodev and confine glue, and
-librumpuser (rump's threads, locks and clocks over the C library). The
-method and the two scripts are frank-user's (their harness in
-~/rump-pxx-work, 2026-11-18); getting there took pxx ELF TLS in
+By default still gcc's: rumpnic.c with its vfiodev and confine glue, and
+librumpuser (rump's threads, locks and clocks over the C library);
+`ALLPXX=1` builds those with pxx too (Status). The method and the two
+scripts came from a harness written on the pxx side (2026-11-18); getting
+there took pxx ELF TLS in
 objects, `-fcommon`, block-scope extern lists and initialised flexible
 array members, among others (ticket 0050), and since latest-6cdc4bea7e
 C initialisers in .data, so NetBSD's link sets are filled at load. With
@@ -219,6 +221,9 @@ runs rumpnic for it. rumpnictest's `BIND=1` checks that route.
 
 `rge` (RealTek 8125/8126 2.5 GbE) and `igc` (Intel I225/I226) are
 linked in but untested: QEMU emulates neither. They are for real boxes.
+
+On real machines rumpnic has run on an Intel NUC (wm) and on an AMD
+desktop test machine.
 
 Also built by pxx (above), rumpnic.c and librumpuser too (`ALLPXX=1`).
 Not yet: MSI-X and several queues (rump's PCI has one interrupt).

@@ -1,7 +1,8 @@
 # USB as a process: NetBSD rump kernels and the alternatives
 
 Research report for ticket 0009 (`docs/tickets/done/`) (recommendation for `0011`).
-Written 2026-11-14. No code was changed. Sources are linked inline. Every
+Written 2026-11-14 (what came of it: the outcomes at the end of section 7).
+No code was changed. Sources are linked inline. Every
 fact is marked **verified** (checked in source or a primary record on
 2026-11-14), **reported** (from a secondary source, not checked), or
 **unverified** (my inference, or something I could not confirm).
@@ -417,6 +418,31 @@ for attempting rump first.
   use libpayload. It now drives keyboards and pointers (`drivers/usbhid`).
 - **What's next.** Rump remains the route for mass storage and the rest.
   The next step there is the vfiodev-backed PCI hypercalls.
+
+**Outcome (2026-12-06, ticket 0080): rump's USB stack runs.**
+`drivers/rumpusb` is NetBSD's `usb`, `uhub` and its xHCI, EHCI, OHCI and
+UHCI drivers in a rump kernel, a process over the device gate, with the
+PCI hypercalls rumpnic already had (now shared as
+`drivers/lib/rumphost.c`; `docs/rump-nic.md`). Two fixes to the build:
+`NUSB_DMA=1` for rump's libusb, and a `bus_dmatag_subregion` stub.
+Instead of HID (usbhid keeps keyboards, mice and storage), a small
+NetBSD-side driver of ours, `rdusb.c`, takes every device nothing else
+does, as ugen would, and serves it to programs two ways:
+
+- **Route A:** a libusb-1.0 backend (`drivers/libusb`) that talks to
+  rumpusb over a socket.
+- **Route B:** Linux's usbfs in the kernel (`kernel/dev/usbfs.c`,
+  `/dev/bus/usb` and sysfs), served by rumpusb through `/dev/usb-host`,
+  so Linux's own libusb runs unchanged. The kernel copies programs' data;
+  rumpusb never reaches their memory.
+
+On an Intel NUC's xHCI an SDR receiver (high-speed, isochronous IN, 3 x
+1024 bytes a microframe) streamed at its exact rate for 60 s with nothing
+lost, by either route, at 8-11% of four CPUs (Linux: about 3%; the
+difference is copies and wakeups). NetBSD's xHCI did isochronous
+high-bandwidth transfers as it is; no patch to NetBSD was needed. Left
+(ticket 0082): per-transfer cost, shared buffers, reset, cancelling one
+transfer alone.
 
 ---
 

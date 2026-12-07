@@ -2,7 +2,10 @@
 
 An inventory, 2026-11-21, of what Linux's DRM drivers would need from
 Rainyday. They would run unmodified, through a LinuxKPI-style layer, as
-FreeBSD runs them (drm-kmod). No code yet; ticket 0064 tracks it.
+FreeBSD runs them (drm-kmod). It was written before the code; where things
+stand now is the next section. Tickets 0064 (the drivers), 0065 (auto
+graphics) and 0087 (i915 on real hardware) track it; `drivers/gpu/README.md`
+is the code's own account.
 
 The owner's order of wants:
 
@@ -19,6 +22,55 @@ run **in user space first**, as driver processes behind the device gate,
 with the kernel (or loadable modules) kept possible for performance.
 That's the owner's direction, 2026-11-21; `docs/design.md` had them in the
 kernel.
+
+## Where it stands (2026-12-07)
+
+Linux's DRM drivers run as processes, unchanged, on FreeBSD's LinuxKPI
+with a user-space backend of ours (`drivers/gpu`), and serve
+`/dev/dri/card0` and `renderD128` through the kernel's `/dev/dri-host`
+(`kernel/dev/dri.c`). One binary per family:
+
+| binary | drivers | state |
+|---|---|---|
+| `drmhost` (`drmhost-radeon` on the live image) | bochs, radeon (drm-kmod) | bochs in QEMU (in precommit); radeon on an AMD Bonaire card: firmware, all rings, MSI, UVD, VCE, mode sets and page flips |
+| `drmhost-virtio` | virtio-gpu (Linux 6.14, on Linux's virtio core) | QEMU, with and without VT-d; 2D only (no virgl yet) |
+| `drmhost-i915` | i915 (drm-kmod) | an Intel NUC with HD 6000 (Broadwell): attaches, clients map its objects, Vulkan (hasvk), VA-API (iHD) and vkmark run (ticket 0087) |
+| `drmhost-amdgpu` | amdgpu with DC (drm-kmod) | builds and links; not run on a card yet |
+| `drmhost-nouveau` | nouveau (Linux 6.14; GSP 535.113.01 firmware) | builds and links; waits for an NVIDIA card |
+
+On them, unchanged from Alpine: Xorg with its modesetting driver, Weston
+(seatd, eudev), Mesa (llvmpipe through GBM and EGL, kmscube, glxgears),
+libdrm's modetest; GNOME's gdm and gnome-shell from Arch in QEMU (ticket
+0070). `tools/drmtest.sh`, `westontest.sh` and `gpudtest.sh` check bochs
+and virtio-gpu in QEMU.
+
+What the kernel gives the driver process (step 1 below, all done): PAT
+and write-combining, `/dev/dri` forwarding with per-call client memory
+access, sysfs and hotplug uevents, fences (`sync_file`), dma-bufs,
+syncobjs and descriptors passed through ioctls, userptr, the console and
+`/dev/fb0` on the driver's console buffer; and in the gate, for display
+devices: a write-combining VRAM alias, the legacy VGA ports (region 8),
+Intel's OpRegion read-only (region 9), and the DMAR's reserved ranges
+(Intel's stolen memory) mapped one to one under VT-d.
+
+What i915 on the NUC needed beyond that: read-only copies of the host
+bridge's and the PCH's configuration space, which `rainyday-gpud` makes
+and drmhost shows on its bus (`GPU_PCI_RO`); the stolen memory found from
+the device before the driver starts; GEM objects as memfds of their own,
+which clients map and PRIME exports; our own RCU (`drivers/gpu/drm/rcu.c`:
+LinuxKPI's assumes one thread per CPU and raced across drmhost's host
+threads); and a pool of worker threads in drmhost instead of a thread per
+request (188 µs a round trip before, 21 µs after).
+
+Measured on the NUC against Alpine on the same machine (ticket 0087):
+vkmark 1296 against 1586 (82%), VA-API H.264 decode 27.3x realtime
+against 29.7x (92%), encode 4.17x against 4.17x. What is left is the
+per-ioctl round trip (about 21 µs; Linux: 1-2 µs), seen only in vkmark's
+fastest scenes.
+
+`rainyday-gpud` picks the driver for each card at boot and falls back to
+the firmware's framebuffer (`docs/live.md`). The licence question is
+settled in `PROVENANCE.md` (below).
 
 ## In short
 
@@ -47,16 +99,16 @@ kernel.
     image's kernel.
   - A GPL driver process on the MIT kernel is fine, so the live image can
     have GPU drivers in user space.
-  - The owner's model for distribution (2026-11-24, via pixx's
-    docs/DESIGN.md): everything is compiled on the target. GPL parts
-    travel as source and are compiled there, kept outside the MIT tree as
-    a build option. Prebuilt shortcuts (such as the live image's
-    drmhost binaries) are used only on the user's explicit yes.
+  - How they reach a machine (the owner, 2026-12-07; `PROVENANCE.md`):
+    built on site from source, or shipped built with their complete
+    corresponding source on the same image, the way distributions ship
+    gcc. Never built into or for the kernel. The live image carries the
+    drmhost binaries but not yet their source (ticket 0088).
 - **The smallest provable first step** is Linux's `bochs` driver (QEMU's
   standard VGA), as a process: 810 lines on the DRM core and the GEM shmem
   helper, with no TTM, no firmware, no IRQs and no DMA.
 
-## The Pavilion (fordprefect)
+## The first AMD test machine (an HP Pavilion)
 
 From Rainyday's own hardware report (`rainyday.report`, 2026-11-21):
 
@@ -157,7 +209,10 @@ migration) can stay off.
 ## The interfaces, against Rainyday
 
 How often each part calls each family (call sites in .c files), and where
-Rainyday stands:
+Rainyday's kernel stood on 2026-11-21. What is "missing" below is what an
+in-kernel backend would need; the user backend (step 2) supplies it inside
+the driver process instead. (The kernel has had threads of its own since,
+for the ESP32-S3's Wi-Fi library.)
 
 | family | core | i915 | xe | amdgpu | radeon | nouveau |
 |---|---|---|---|---|---|---|
@@ -343,7 +398,8 @@ Per family, what Rainyday has, what maps onto it, and what's missing:
   `static_call` and jump labels that LinuxKPI turns into plain calls.
 - **The owner, 2026-11-21: the GPU drivers are built with gcc for now;
   pxx is a question for another time,** so as not to spend effort there
-  first.
+  first. (Still so. pxx needs `-msse2` beside `--freestanding` for
+  amdgpu's display code, which uses floating point.)
 - **pxx later.** It has compiled NetBSD's rump kernel (471 files) and runs
   it (ticket 0050). DRM's code is similar C, with more of GNU's
   extensions (`cleanup` in particular). A trial compile of drm-kmod's
@@ -426,7 +482,8 @@ objects in (2) and (3) would serve an in-kernel DRM too.
      where it can be avoided.
 5. **Hotplug uevents** (netlink), needed either way.
 
-**The cost, estimated** (step 3 measures it):
+**The cost, estimated** (measured since: about 21 µs a forwarded ioctl on
+an Intel NUC, with drmhost's worker pool; see "Where it stands"):
 
 - A forwarded ioctl is two process switches plus a small copy, on the
   order of 10 µs.
@@ -452,7 +509,8 @@ Each step ends in a test in the regression suite.
    - The licence: no GPL in the live image's kernel; own builds may have
      it.
    - User space first, the kernel kept possible.
-   - Still open: an Intel machine for i915.
+   - Then still open: an Intel machine for i915 (since found: an Intel
+     NUC, ticket 0087).
 1. **Kernel pieces for the driver process,** each testable alone:
    - PAT with write-combining, and `/dev/fb0` mapped WC (faster right
      away).
@@ -497,6 +555,9 @@ Each step ends in a test in the regression suite.
    xarray, work, kthread, timer, wait, mutex and ww_mutex, RCU, PCI
    through the gate, IRQ through eventfd, firmware. Test: a unit program
    that exercises them.
+   **Done (2026-11-22):** `drivers/gpu/kern` under drm-kmod and LinuxKPI;
+   `make ktest`, 31 checks under load. RCU replaced by our own
+   (`drm/rcu.c`, 2026-12-07).
 3. **The first proof: DRM core + GEM shmem + bochs as a process, in QEMU
    (`-vga std`).**
    - bochs draws into memfd-backed buffers and copies the damage into the
@@ -509,21 +570,31 @@ Each step ends in a test in the regression suite.
      framebuffer, and `nomodeset` (or no driver process) keeps today's
      path.
    - **The ioctl round trip measured** here.
+   **Done (2026-11-22/23):** bochs as a process; drmhost serves it to
+   ordinary clients (`tools/gputest.sh`, `tools/drmtest.sh`).
 4. **X and Wayland on bochs:** Xorg's modesetting driver and a Wayland
    compositor (Weston with the pixman renderer), with libudev and seatd.
    Test: a screendump of the desktop.
+   **Done (2026-11-27):** Weston, kmscube, Xorg with an xterm and glxgears
+   (`tools/westontest.sh`).
 5. **virtio-gpu in QEMU:** the Linux virtio bus in the process, over the
    gate, and fences. With virgl, Mesa's 3D runs in QEMU, so 3D can be
    tested before real hardware.
+   **Done without virgl (2026-11-27):** `drmhost-virtio`, with and without
+   VT-d; Weston and Xorg on it. virgl is still to do.
 6. **amdgpu on the Pavilion:**
    - TTM, drm_sched, the 12 Bonaire firmware files, the ATOM BIOS (VFCT),
      DC display, MSI through the gate.
    - Modesetting first; then GL through radeonsi; then Vulkan through
      RADV.
-   - Test: fordprefect's `rainyday.run` hook, with a report back.
+   - Test: the test machine's `rainyday.run` hook, with a report back.
    - Without an IOMMU there, the driver is trusted (CAP_SYS_RAWIO, as
      rumpnic is now).
-7. **i915** (an Intel machine), then **nouveau**, then **xe**.
+   **Since:** radeon runs there instead (mode sets, page flips, the
+   console on its screen); amdgpu builds and links but has not run.
+7. **i915** (an Intel machine), then **nouveau**, then **xe**. **Since:**
+   i915 on an Intel NUC (HD 6000), with Vulkan and VA-API; nouveau builds
+   and links; xe not begun.
 8. **If performance asks for it:** the kernel backend (kernel threads,
    callback timers, a sleeping `msleep`, RCU, sleeping locks under the big
    kernel lock), or loadable modules. The drivers stay as they are.

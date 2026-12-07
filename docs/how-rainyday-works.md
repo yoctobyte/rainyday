@@ -1,6 +1,6 @@
 # How Rainyday works
 
-A guided tour of the system as it is (November 2026), for someone who wants
+A guided tour of the system as it is (December 2026), for someone who wants
 to read the code. Each part names the files to open next. The *why* behind
 the shape is in `docs/design.md` and `docs/userland-drivers.md`; this is the
 *how*.
@@ -43,19 +43,21 @@ Three ideas shape it:
 - **Monolithic for programs, a microkernel for drivers.** Processes,
   memory, files, sockets and TCP/IP are in the kernel, where a system call
   is one call. Drivers that are not needed to boot (USB, extra network
-  cards) run as ordinary processes, behind the IOMMU where there is one.
-  Section 12.
+  cards, GPUs) run as ordinary processes, behind the IOMMU where there is
+  one. Section 12.
 - **One tree for very different machines.** An x86-64 PC today; a
   microcontroller (the ESP32-S3, no MMU) is the other end the code is kept
   portable for. Subsystems are whole files switched on or off per machine.
 
-About 48,000 lines in `kernel/` and 6,500 in `drivers/`.
+About 88,000 lines in `kernel/` and 9,000 in `drivers/`, plus about
+10,000 in `drivers/gpu` that seat Linux's and FreeBSD's code in a process.
 
 ```
-   programs (busybox, Alpine, dropbear, pxx)      driver processes
-   ─────────────── Linux system calls ───────────  (usbhid, rumpnic)
+   programs (busybox, Alpine, dropbear, pxx)      driver processes (usbhid,
+   ─────────────── Linux system calls ───────────  rumpnic, rumpusb, drmhost)
    ┌───────────────────────────────────────────────────┐   │ VFIO, uinput,
-   │ processes  memory  VFS + ext4/tmpfs/proc   tty    │◄──┘ tun/tap, NBD
+   │ processes  memory  VFS + ext4/tmpfs/proc   tty    │◄──┘ tun/tap, NBD,
+   │                                                   │     dri-host, usbfs
    │ sockets  TCP/IPv4  netlink  pipes  futex  epoll   │
    │ boot disk + NIC drivers   ACPI   IOMMU   gate     │
    └───────────────────────────────────────────────────┘
@@ -96,7 +98,8 @@ Firecracker), found by the magic number in `%eax`. `start32` builds the
 first page tables with 2 MiB pages: a direct map of physical 0-4 GiB at
 `0xFFFF800000000000`, an identity map for the switch, and the kernel image
 at `0xFFFFFFFF80000000`. It turns on PAE, long mode and paging, jumps to the
-higher half and calls `kmain(info, magic)`.
+higher half and calls `kmain(info, magic)`. The image is relocatable: a
+Multiboot2 loader may put it anywhere from 1 MiB (ticket 0074).
 
 The boot CPU's stack is 64 KiB in `.bss`, deliberately placed *below* the
 page tables. `kmain` paints it first; when `/init` starts the kernel prints
@@ -141,17 +144,19 @@ Files: `arch/x86_64/include/asm/layout.h`, `mm/`, `arch/x86_64/vm.c`.
 | region | where |
 |---|---|
 | user space | `0` to `0x0000800000000000` (stack top `0x7FFFFFFFF000`, 8 MiB) |
-| direct map of physical 0-4 GiB | `0xFFFF800000000000` (`P2V`/`V2P`) |
+| direct map of physical memory (4 GiB from boot, grown over all RAM) | `0xFFFF800000000000` (`P2V`/`V2P`) |
 | vmalloc area | `0xFFFFC00000000000`, 512 GiB |
 | device mappings (`ioremap` above 4 GiB) | `0xFFFFC08000000000`, 512 GiB |
 | the kernel image | `0xFFFFFFFF80100000` |
 
 **Physical frames** (`mm/pmm.c`): a free list threaded through the free
-frames themselves, a 16-bit reference count per frame (copy-on-write and
-the page cache share frames), and a bitmap of which frames are RAM, so a
-framebuffer mapped into a process is never "freed". Contiguous runs (DMA
-rings, 2 MiB huge pages) come from a linear scan. Only the first 4 GiB of
-RAM are used today (section 15).
+frames themselves, a reference count per frame (copy-on-write and the
+page cache share frames), a pin count (pages a device may DMA into stay
+put across fork and copy-on-write: ticket 0056), and a bitmap of which
+frames are RAM, so a framebuffer mapped into a process is never "freed".
+Contiguous runs (DMA rings, 2 MiB huge pages) come from a linear scan.
+RAM past 4 GiB is used too; it is handed out after the memory below, so
+what drivers take at boot stays reachable by devices limited to 32 bits.
 
 **Kernel allocators.** `kmalloc` (`mm/kmalloc.c`): power-of-two classes
 from 32 to 2048 bytes carved from whole frames; anything bigger goes to
@@ -166,13 +171,14 @@ space.
 
 **A process's memory** (`mm/vma.c`, `mm/uvm.c`) is a list of regions
 (`struct vma`: range, protection, shared or private, backing file and
-offset). Nothing is mapped until touched: the page fault handler
+offset), also kept in an AVL tree by start address (ticket 0045). Nothing is mapped until touched: the page fault handler
 (`uvm_fault`) maps
 
 - a zero page for anonymous memory,
 - the page cache's own frame for a file (read-only if the mapping is
   private, so a write makes a private copy),
-- a device's page uncached (`VMA_IO`, framebuffers),
+- a device's page uncached or write-combining (`VMA_IO`, framebuffers,
+  VRAM; PAT set as Linux sets it),
 - or a copy for a write to a copy-on-write page (none if it is the last
   reference).
 
@@ -193,7 +199,9 @@ directly. Isolation there is not a promise.
 
 Files: `proc.h`, `proc.c`, `arch/x86_64/smp.c`, `ns.c`.
 
-**A process** is a `struct proc` in a fixed table of 128. A thread is a
+**A process** is a `struct proc` in a fixed table whose size the profile
+sets (4096 on the PC, 8 on the ESP32-S3); a pid hash and a run queue keep
+common paths off the table (ticket 0043). A thread is a
 `struct proc` that shares its parts: the address space (`struct mm`), the
 descriptor table (`struct fdtable`, 1024 slots) and the signal actions
 (`struct sighand`) are separate, reference-counted objects, so `clone`'s
@@ -203,12 +211,16 @@ the thread id, tgid the process id. Each has a 16 KiB kernel stack.
 **PID namespaces** are a translation layer: inside the kernel every pid is
 global; at the system call boundary it is translated to and from the
 caller's namespace (`pid_vnr`, `ns.c`). When a namespace's init dies, the
-rest of it is killed. Mount, UTS and IPC namespaces exist too (section 7).
+rest of it is killed. Mount, UTS, IPC, user, network and cgroup
+namespaces exist too (`ns.c`); user namespaces are made by the privileged
+only and map ids one to one. cgroup v2 (`cgroup.c`, the hierarchy and the
+pids controller) is what systemd needs to track and stop its units.
 
-**The scheduler** (`scheduler()` in `proc.c`) is one loop per CPU:
-real-time (`SCHED_FIFO`/`SCHED_RR`) processes first by priority, then round
-robin over the table, with `nice` skipping turns or lengthening slices and
-CPU affinity honoured. Time slices are counted in ticks of the 100 Hz
+**The scheduler** (`scheduler()` in `proc.c`) is one loop per CPU over a
+queue of runnable threads: real-time (`SCHED_FIFO`/`SCHED_RR`) ones first
+by priority, then round robin, with `nice` skipping turns or lengthening
+slices and CPU affinity honoured. Kernel threads (`kthread_create`) are
+`struct proc`s with no user mode, scheduled the same way. Time slices are counted in ticks of the 100 Hz
 timer; ticks follow the TSC, so a CPU that halted catches up instead of
 losing time. An idle CPU halts and is woken by an IPI when work appears.
 
@@ -244,9 +256,12 @@ Linux system call numbers. An unknown one returns `ENOSYS` and is printed
 once. The way back is always `iretq`, through `user_return`, which is
 where pending signals are delivered and a reschedule happens.
 
-**User pointers** are checked against the process's regions
-(`user_ok`) and then used directly; a page that is not there yet is
-faulted in by the same handler programs use.
+**User pointers** go through `copy_from_user`, `copy_to_user` and
+`strncpy_from_user` (`uaccess.h`, ticket 0024): a system call copies its
+arguments in once and its results out once, a page that is not there yet
+is faulted in by the same handler programs use, and a bad pointer is
+`EFAULT`, never a kill. SMEP and SMAP keep the kernel from running or
+reading user pages by accident.
 
 **Traps** (`trap()` in `cpu.c`): device interrupts go to `irq_handle` or
 `msi_handle`; a user page fault to `uvm_fault`; any other fault in user
@@ -254,7 +269,7 @@ mode becomes the signal Linux would send (SIGSEGV, SIGFPE, SIGILL,
 SIGTRAP, SIGBUS) with its siginfo.
 
 **Signals** are 64-bit pending and blocked masks per thread, one siginfo
-per signal. Before returning to user mode the kernel builds Linux's
+per standard signal; real-time signals queue, each with its own value. Before returning to user mode the kernel builds Linux's
 `rt_sigframe` (with the FPU state) on the user or alternate stack;
 `rt_sigreturn` restores it. `SA_RESTART` restarts the calls that block on
 I/O. ptrace covers what gdb and strace use: stops on signals, system calls
@@ -263,8 +278,17 @@ and events, single steps, register access.
 **The rest of the Linux toolbox**, each in its own file: futexes (with PI
 and `futex_waitv`), eventfd, timerfd, signalfd and epoll (`fs/event.c`),
 pidfd, POSIX message queues, SysV IPC, inotify, POSIX and OFD locks and
-`flock`, capabilities and file capabilities (`cred.c`), and seccomp with
-classic BPF filters (`seccomp.c`, sharing `bpf.c` with packet sockets).
+`flock`, capabilities and file capabilities (`cred.c`), seccomp with
+classic BPF filters and user notification (`seccomp.c`, sharing `bpf.c`
+with packet sockets), Landlock (`landlock.c`) and keyrings (`keys.c`).
+
+**NT processes** (`rulsw.c`, the unit `CONFIG_RULSW`; tickets 0083,
+0084, research). A Windows PE program is recognised at exec; its NT
+system calls are not served by the kernel but forwarded as messages over
+`/dev/rulsw` to NNT (nilNT, a working name), a userland server in `nnt/`
+that holds handles, the registry and its own window manager, with
+display backends as helper processes (`nnt-x11`, `nnt-ppm`). ReactOS's
+console programs run this way.
 
 ## 7. Files: the VFS and the filesystems
 
@@ -286,8 +310,9 @@ follows up to 8 symbolic links.
 **Mounts** (`fs/mount.c`) are a list of `struct mount` (where, what, flags,
 namespace). A mount namespace is a copy of its parent's list. Bind mounts,
 `MS_MOVE`, remount, `pivot_root` and Linux's newer mount API (`fsopen`,
-`fsmount`, `open_tree`, `move_mount`, `mount_setattr`) are there;
-propagation flags are accepted and every mount behaves as private.
+`fsmount`, `open_tree`, `move_mount`, `mount_setattr`, `statmount`,
+`listmount`) are there, and propagation as Linux's shared subtrees
+(shared, slave, private, unbindable; ticket 0078).
 
 **Filesystems:**
 
@@ -319,6 +344,8 @@ propagation flags are accepted and every mount behaves as private.
 - **proc** and **sys**: generated, with Linux's layout where programs look
   (`/proc/<pid>/...`, `/proc/self`, `/proc/interrupts`, `/proc/mounts`;
   `/sys/class/net`, `/sys/bus/pci/devices/...`, `driver_override`).
+- **cgroup2** (`/sys/fs/cgroup`, section 5) and **autofs** (`fs/autofs.c`,
+  systemd's automount units).
 
 ## 8. Disks
 
@@ -338,7 +365,10 @@ it wrote is on its medium.
 
 Drivers in the kernel, because the root filesystem needs them: virtio-blk,
 AHCI (SATA) and NVMe, each one request at a time per disk, sleeping on the
-device's interrupt (polling before the first process runs). Loop devices
+device's interrupt (polling before the first process runs). AHCI leaves
+a large write or a read ahead in flight while the caller goes on (a
+failed write is reported by the next flush). Each takes a disk hot-added
+and lets it go at an eject, even while mounted. Loop devices
 (`losetup`, including `LOOP_CONFIGURE`) and **network block devices**
 (`/dev/nbdN` served over an AF_UNIX socket) complete the set; NBD is how a
 driver process (USB storage) offers a disk to the kernel.
@@ -360,6 +390,13 @@ small built-in font, scaled for large screens) or the EGA text screen, with
 UTF-8 and VT100 escape handling. The PS/2 keyboard and mouse feed the
 console and evdev. `/dev/fb0` gives the framebuffer to programs (mmap,
 Linux's fbdev ioctls), and the console stops drawing while one owns it.
+Once a display driver process serves the card, the console and `/dev/fb0`
+move onto that driver's console buffer (section 12).
+
+There are twelve consoles (`/dev/tty1` to `/dev/tty12`, `chvt`, Alt+Fn);
+the screen and each serial port are endpoints that show one of them, and
+a display server holds its console with Linux's `KDSETMODE` and
+`VT_SETMODE` (`docs/live.md`).
 `/dev/input/eventN` (evdev) and `/dev/uinput` are Linux's; a USB driver
 process creates its keyboards and mice through uinput (section 12).
 
@@ -379,9 +416,12 @@ family (`net/e1000.c`: 8254x, 82574L, the 82579/I217-I219 built into
 chipsets, and the igb parts 82576, I210, I211, I350).
 
 **The stack** is IPv4: Ethernet, ARP, IP, ICMP echo, UDP, and TCP
-(`net/tcp.c`, RFC 793 with retransmission by backoff, zero-window probes
-and MSS; no congestion control, window scaling or SACK). Routing picks the
-interface by address and default route.
+(`net/tcp.c`, RFC 793 with a retransmission timer from the measured round
+trip, fast retransmit, zero-window probes and MSS-sized segments; no
+congestion control, window scaling or SACK). Routing picks the interface
+by address and default route. Network namespaces each have their own
+interfaces. nftables (`net/nft.c`, the unit `CONFIG_NFTABLES`) is an
+IPv4 packet filter with a small connection tracker.
 
 **Sockets:** AF_INET (stream, datagram, raw, and ping sockets), AF_UNIX
 (stream, datagram, seqpacket; descriptor passing with `SCM_RIGHTS`;
@@ -421,7 +461,22 @@ code for what the kernel needs from it: device `_STA`/`_INI`, PCI interrupt
 routing, the embedded controller, GPE events, the power button (it becomes
 KEY_POWER on an input device, for userland to act on: on the live image
 busybox `acpid` runs `/etc/acpi/PWRF/00000080`, a `poweroff`), and the
-`\_S5` sleep state for power off.
+`\_S5` sleep state for power off, batteries and the AC adapter
+(`/sys/class/power_supply`), and hotplug notifications.
+
+**Sleep.** Suspend to RAM (S3, `/sys/power/state mem`) and hibernation
+(S4, `disk`: a compressed image written to the disk `resume=` names,
+read back by the next boot), with several CPUs and with VT-d. Each kernel
+driver has suspend and resume hooks; a driver process says through the
+gate that it handles sleep and is asked to quiet its device first, and
+a suspend is called off, never forced, when a driver does not
+(`kernel/power.c`, `arch/x86_64/suspend.c`; ticket 0067).
+
+**Hotplug.** PCI functions added and removed through ACPI (QEMU's PIIX4
+and q35's root ports) and PCIe native hotplug (`dev/hotplug.c`); a
+hot-added bridge gets bus numbers and windows. The chipset's watchdog
+(Intel's iTCO, AMD's SP5100 TCO) is petted by the kernel, so a hung
+kernel restarts the machine.
 
 **Power off and restart** (`kernel_shutdown`, `kernel_restart` in
 `main.c`; ticket 0063). The block cache written and the filesystems
@@ -441,8 +496,10 @@ The QEMU exit port is written only under a hypervisor.
 
 **The IOMMU** (Intel VT-d): devices the kernel drives keep pass-through;
 devices handed to the gate start with DMA blocked until their owner maps
-memory for them. With interrupt remapping on (when every unit supports
-it) a device can only raise the interrupts it was given.
+memory for them, but for the firmware's reserved ranges the DMAR names for
+them (RMRRs, such as Intel graphics' stolen memory), mapped one to one.
+With interrupt remapping on (when every unit supports it) a device can
+only raise the interrupts it was given.
 
 ## 12. Drivers outside the kernel
 
@@ -458,13 +515,21 @@ DMA mappings of its own memory, which the IOMMU enforces. A device reaches
 the gate at boot (`vfio-pci.ids=` by ID or class) or later through sysfs
 (`driver_override`, then `drivers_probe`), exactly as on Linux, and only
 if no kernel driver holds it. When the owner exits, the gate stops the
-device (bus mastering off, interrupts off, a function reset).
+device (bus mastering off, interrupts off, a function reset). For display
+devices it also offers what Linux's vfio-pci does: a write-combining
+alias of a prefetchable BAR (VRAM), the legacy VGA ports (region 8), and
+Intel's OpRegion, read-only (region 9).
 
 So a Rainyday driver process is also a Linux VFIO program, and can be
 developed on Linux first.
 
 **The way back** uses interfaces Linux already has: uinput for input,
-tun/tap for networks, NBD for disks.
+tun/tap for networks, NBD for disks. Two are Rainyday's own, each a
+device a server process registers with and the kernel forwards requests
+from: `/dev/dri-host` behind `/dev/dri/cardN` (`dev/dri.c`, the unit
+`CONFIG_DRI`) and `/dev/usb-host` behind Linux's usbfs, `/dev/bus/usb`
+(`dev/usbfs.c`, `CONFIG_USBFS`). Clients' data is copied by the kernel;
+the server reaches a client's memory only during that client's call.
 
 **The driver library** (`drivers/lib/`): `vfiodev.c` (open a device,
 map BARs, pick an interrupt, DMA memory: with an IOMMU mapped by VFIO,
@@ -489,12 +554,12 @@ run on top of a small host interface, `rumpuser`. NetBSD did the hard part
 long ago; Rainyday only had to supply the host side:
 
 ```
-  NetBSD's wm / igc / re / rge / pcn driver        (unmodified NetBSD)
+  NetBSD's wm / igc / re / rge / pcn / vioif      (NetBSD)
   NetBSD's network stack, bridge0 ── virtif ─┐     (unmodified NetBSD)
   NetBSD's rump kernel (librump*)            │     (unmodified NetBSD)
   ───────────── rumpuser hypercalls ─────────┼──────────────────────────
-  rumpnic.c: PCI config, BARs, interrupts,   │     (Rainyday: about 470 lines)
-  DMA memory, all over vfiodev               │
+  rumpnic.c, lib/rumphost.c: PCI config,    │     (Rainyday: about 630 lines)
+  BARs, interrupts, DMA memory, over vfiodev │
   NetBSD's librumpuser: threads, locks, clock│     (NetBSD)
   ───────────── Linux system calls ──────────┼──────────────────────────
   Rainyday: /dev/vfio/N (the card)    /dev/net/tun (a TAP, renamed eth1)
@@ -502,13 +567,42 @@ long ago; Rainyday only had to supply the host side:
 
 Inside the rump kernel the card's interface and a virtual one are bridged;
 the virtual one is a TAP in Rainyday, which gets DHCP like any other card.
-Rainyday wrote `rumpnic.c` and the small component Makefiles NetBSD lacks for
-re, rge and igc; everything else is NetBSD's. NetBSD's notices travel with
-the binary (`drivers/rumpnic/NOTICE.netbsd`, `NOTICE`).
+Rainyday wrote `rumpnic.c`, the shared host side `drivers/lib/rumphost.c`
+and the small component Makefiles NetBSD lacks for re, rge and igc;
+everything else is NetBSD's (vioif needs three small build edits:
+`docs/rump-nic.md`). NetBSD's notices travel with the binary
+(`drivers/rumpnic/NOTICE.netbsd`, `NOTICE`).
+
+**rumpusb** (`drivers/rumpusb`, ticket 0080) is the same idea for USB:
+NetBSD's xHCI, EHCI, OHCI and UHCI drivers, its USB stack and hubs in a
+rump kernel, with `rdusb.c`, a small NetBSD-side driver of ours that takes
+every device nothing else does. Programs reach the devices two ways: a
+libusb-1.0 backend talking to rumpusb over a socket (`drivers/libusb`),
+or Linux's own libusb, unchanged, through the kernel's usbfs. Isochronous
+high-bandwidth transfers work: an SDR receiver streams at its exact rate
+with nothing lost. rumpusb is not yet started by the live image; usbhid
+is the USB driver there.
+
+**drmhost** (`drivers/gpu`, ticket 0064; `docs/gpu.md`) runs **Linux's DRM
+drivers**, unchanged, in a process: FreeBSD's drm-kmod (Linux 6.14's DRM
+core, i915, amdgpu, radeon, TTM) and Linux 6.14's own bochs, virtio-gpu
+and nouveau, on FreeBSD's LinuxKPI headers over a user-space backend of
+ours (`drivers/gpu/kern`: threads, locks, timers, VM, busdma over the
+gate; `drivers/gpu/drm/rcu.c`, our own RCU). It serves `/dev/dri/card0`
+and `renderD128` through `/dev/dri-host`, with a pool of worker threads,
+so Xorg, Weston, Mesa, Vulkan and VA-API run unchanged. One binary per
+family (`drmhost-radeon` with bochs, `-amdgpu`, `-i915`, `-nouveau`,
+`-virtio`). `rainyday-gpud` matches each display controller no kernel
+driver holds against the binaries' PCI tables, gates it and starts the
+driver; if none serves the card in time, it gives the card back and the
+console returns to the firmware's framebuffer (`docs/live.md`). For Intel
+graphics gpud also hands the driver read-only copies of the host bridge's
+and the PCH's configuration space, which i915 reads.
 
 **Confinement.** In the live image init starts each driver as root; once
 it holds its device it becomes its own user (`drv-usb`, `drv-net`), with
-no new privileges and a seccomp list of about 30 system calls. Init
+no new privileges and a seccomp list of about 30 system calls. drmhost
+only changes to its user (`drv-gpu`): no seccomp filter yet. Init
 restarts a driver that dies. Without an IOMMU only trusted users may own a
 DMA-capable device, and the kernel says so.
 
@@ -517,10 +611,14 @@ DMA-capable device, and the kernel says so.
 - **Userland** is not Rainyday's: Alpine Linux's minirootfs and packages
   (musl, busybox, apk), or a pxx-built busybox for the tests.
 - **The live image** (`tools/mklive.sh`, `docs/live.md`): a hybrid ISO
-  (BIOS and UEFI GRUB), Alpine plus the drivers, with init starting usbhid
-  and rumpnic and bringing up every network interface by DHCP. It can
-  install itself (`rainyday-install`: GPT, ext4 root, GRUB for both
-  firmwares).
+  (BIOS and UEFI GRUB), Alpine plus the drivers, with init starting usbhid,
+  rumpnic and rainyday-gpud and bringing up every network interface by
+  DHCP. It can install itself (`rainyday-install`: GPT, ext4 root, GRUB
+  for both firmwares).
+- **On top**, unchanged: Alpine's Xorg, Weston and Mesa (llvmpipe; on
+  i915 Vulkan through hasvk and VA-API through Intel's iHD), and Arch's
+  systemd to `multi-user.target` with a GNOME session in QEMU (ticket
+  0070).
 - **Network boot** (`tools/mknetboot.sh`, `docs/netboot.md`): the same
   system over PXE and HTTP, per-machine settings by MAC, and a test job
   named on the command line whose report is posted back to a server, for
@@ -529,14 +627,17 @@ DMA-capable device, and the kernel says so.
 ## 14. How it is tested
 
 Real programs, not code review. `tools/regress.sh` builds the kernel with
-gcc and with pxx and boots both in QEMU (KVM) for about 127 checks: the
-unit tests, busybox shell scripts as init, Alpine from an ext4 disk, ssh
-sessions, pxx compiling itself, networking on every card model, the
-device gate with and without VT-d, the USB drivers on each host controller,
-NetBSD's drivers through rumpnic, ACPI power off and the power button,
-microvm and Firecracker, netboot under BIOS and UEFI. A run takes a bit
-over an hour on the development machine; each change gets a quick check of
-the parts it touches first.
+gcc and with pxx and boots both in QEMU (KVM) for well over a hundred
+checks: the unit tests, busybox shell scripts as init, Alpine from an
+ext4 disk, ssh sessions, pxx compiling itself, networking on every card
+model, the device gate with and without VT-d, the USB drivers on each
+host controller, NetBSD's drivers through rumpnic, ACPI power off and the
+power button, suspend to RAM and hibernation, PCI and disk hotplug, NT
+processes through RULSW and NNT, microvm and Firecracker, netboot under
+BIOS and UEFI. The display drivers have their own checks in the
+pre-commit set (`drmtest.sh`, `westontest.sh`, `gpudtest.sh`: bochs and
+virtio-gpu in QEMU). A run takes a bit over an hour on the development
+machine; each change gets a quick check of the parts it touches first.
 
 What isolation rests on gets more than tests (docs/assurance.md): small
 functions checked by CBMC against their contracts for every input
@@ -551,14 +652,14 @@ Honest notes for whoever reads further:
 
 - **One big kernel lock**, and the kernel is not preemptible: correct, but
   kernel work does not run in parallel.
-- **Only the first 4 GiB of RAM** are used (the direct map is 4 GiB), and
-  ACPI tables above 4 GiB are skipped.
+- **ACPI tables above 4 GiB are skipped** (the boot direct map is 4 GiB).
 - **IPv4 only**; TCP without congestion control.
 - **ext3/ext4 journals are not used**: a crash can leave an ext4
   filesystem needing `fsck`, as ext2 would.
-- **Disk drivers do one request at a time.**
-- **Fixed tables**: 128 processes, 1024 descriptors per process, 8 network
-  interfaces, 64 block devices.
+- **Disk drivers do one request at a time** (AHCI: plus one write or
+  read ahead left in flight).
+- **Fixed tables**: processes as the profile says (4096 on the PC), 1024
+  descriptors per process, 8 network interfaces, 64 block devices.
 - **No OOM killer**: when memory runs out, the allocation that finds none
   fails (a page fault: SIGSEGV for whoever faulted, root's processes too).
   Resource limits (RLIMIT_AS, NPROC, ...) are what keeps one user from
@@ -568,7 +669,12 @@ Honest notes for whoever reads further:
   and stop at a signal themselves.
 - **`vfork` is a full fork** with an MMU (correct, slower); the exit
   signal of `clone` is always SIGCHLD.
-- **No cgroups, no user or network namespaces, no io_uring, no eBPF.**
+- **cgroup v2 has one controller** (pids); **user namespaces** map ids only
+  one to one and are made by the privileged only.
+- **No io_uring, no eBPF.**
+- **Driver round trips cost**: a forwarded DRM ioctl is about 21 µs on an
+  Intel NUC (Linux: 1-2 µs), which is most of the gap in vkmark (about 82%
+  of Alpine's on the same machine; ticket 0087).
 - **The ESP32-S3 port is young** (ticket 0014): it boots with the no-MMU
   unit and no memory protection between processes and the kernel; x86-64
   is where Rainyday is used.

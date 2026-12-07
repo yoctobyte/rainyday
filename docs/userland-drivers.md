@@ -23,7 +23,7 @@ or open it to an attacker.
 |---|---|---|
 | Processes, memory, scheduler, VFS, filesystems, pipes, sockets, TCP/IP, the system calls | kernel (monolithic) | programs' hot paths: one system call, no IPC; the Linux ABI as it is |
 | What it takes to boot and to reach the machine: the root disk's driver, the console, interrupts, timers, the IOMMU, the device gate | kernel | needed before any process runs, or what keeps the drivers in their place |
-| Everything else: USB, input devices, sound, Wi-Fi, extra NICs and disks, and whatever is reused from NetBSD, FreeBSD or Linux | **processes** | the code with the most bugs and the least review, kept away from the kernel |
+| Everything else: USB, input devices, GPUs, sound, Wi-Fi, extra NICs and disks, and whatever is reused from NetBSD, FreeBSD or Linux | **processes** | the code with the most bugs and the least review, kept away from the kernel |
 
 A program sees a monolithic Unix (Linux) kernel. The hardware sees, for
 most of its devices, a microkernel's arrangement.
@@ -74,7 +74,12 @@ most of its devices, a microkernel's arrangement.
    appear as `/dev/input/eventN`; packets through `tun`/`tap`; blocks
    through NBD or FUSE; sound through CUSE or an ALSA plugin. Every
    program that already works with those (a desktop, `ip`, `mount`) works
-   unchanged.
+   unchanged. Where Linux's interface is a kernel one with no user-space
+   counterpart, programs still see Linux's and only the driver's side is
+   Rainyday's: `/dev/dri/cardN` (DRM) is served through `/dev/dri-host`,
+   and `/dev/bus/usb` (usbfs, for libusb) through `/dev/usb-host`. The
+   kernel copies the clients' data; a driver reaches a client's memory
+   only during that client's own call.
 3. **Walls around it.** Each driver runs as its own user (per class to
    start: `drv-usb`, `drv-net`), able to open only its device's gate and
    the interface it feeds, in its own mount namespace, under seccomp. A
@@ -180,18 +185,31 @@ the copyrights of Wasabi Systems and of Intel).
 
 So the hard part, drivers that work on real hardware and a kernel
 environment to run them in, was done long ago by others. What Rainyday added
-is small: the device gate in its own kernel, and in `drivers/rumpnic` the
-host side of about 470 lines that hands rump the card's registers,
-interrupts and DMA memory through that gate and connects the result to a
-TAP interface. All credit for making it possible goes to NetBSD and to
+is small: the device gate in its own kernel, and in `drivers/rumpnic` and
+`drivers/lib/rumphost.c` a host side of about 630 lines that hands rump
+the card's registers, interrupts and DMA memory through that gate and
+connects the result to a TAP interface. All credit for making it possible goes to NetBSD and to
 rump kernels' author; their notices travel with every binary
 (`NOTICE`, `drivers/rumpnic/NOTICE.netbsd`).
 
-The same route is open for more of NetBSD (USB, sound, other cards; the
-trial in `docs/rump-usb.md` got as far as NetBSD's xHCI driver attaching
-inside a rump kernel), and,
-once pxx can compile NetBSD's sources (`docs/rump-pxx/`), with a driver
-built by the same compiler as the rest of Rainyday.
+The same route now carries NetBSD's USB stack (`drivers/rumpusb`: its
+xHCI, EHCI, OHCI and UHCI drivers and hubs, serving libusb programs;
+ticket 0080, background in `docs/rump-usb.md`) and stays open for sound
+and other cards. pxx compiles NetBSD's rump sources too
+(`docs/rump-pxx/`, ticket 0050), so rumpnic can be built by the same
+compiler as the rest of Rainyday.
+
+## And on FreeBSD's and Linux's
+
+Graphics takes the same approach with a bigger driver collection.
+`drivers/gpu` runs Linux's DRM drivers unchanged in a process, through
+FreeBSD's **LinuxKPI** and **drm-kmod**, the layer and the port the
+FreeBSD developers keep so that Linux's i915, amdgpu and radeon run on
+FreeBSD; Linux's own bochs, virtio-gpu and nouveau go on the same layer.
+What Rainyday wrote is the backend under LinuxKPI (threads, locks,
+timers, memory and DMA over the gate) and the bridge to `/dev/dri`
+(`docs/gpu.md`). The drivers are GPL-2.0: they stay separate programs,
+never in the kernel (`PROVENANCE.md`).
 
 ## Prior art
 
@@ -204,6 +222,8 @@ built by the same compiler as the rest of Rainyday.
   stacks in a process.
 - **L4's DDE** (Device Driver Environment): Linux drivers in user space
   on L4.
+- **FreeBSD's LinuxKPI and drm-kmod**: Linux's DRM drivers on another
+  kernel, in its kernel.
 
 The combination, a monolithic Linux-ABI kernel that runs its
 non-essential drivers as ordinary Linux-API processes, is what Rainyday
@@ -221,9 +241,7 @@ tries out.
   systems init starts it (and restarts it), the kernel keeps every xHCI, EHCI,
   OHCI and UHCI for it (`vfio-pci.ids=` by class), and once it holds the controller it
   runs as its own user `drv-usb`, with no new privileges, under a seccomp
-  filter of about 30 system calls. NetBSD's USB stack through rump
-  builds and boots as a process too (the rump spike in 0011), the route
-  to the rest of USB.
+  filter of about 30 system calls.
 - USB network adapters of the CDC-ECM kind (`drivers/usbhid/ether.c`,
   0013 step 4): usbhid makes each one an Ethernet interface (a TAP that
   its helper nbdkeeper makes, with the adapter's MAC; the link as the
@@ -238,8 +256,27 @@ tries out.
   receives. That is the way out for a network driver process. Checked
   by tools/tuntest.sh.
 - Network cards through NetBSD's drivers (`drivers/rumpnic`, a rump
-  kernel over the gate, bridged to a TAP; 0013, docs/rump-nic.md): wm
-  and pcn so far. In the live image, every network card no kernel driver
-  took goes to the gate at boot (rainyday-gate-nics), init runs rumpnic for
-  it as the user `drv-net` under seccomp, and its interface (eth1, ...)
-  gets DHCP.
+  kernel over the gate, bridged to a TAP; 0013, docs/rump-nic.md): wm,
+  pcn, re and vioif checked in QEMU (rge and igc linked in, untested). In
+  the live image, every network card no kernel driver took goes to the
+  gate at boot (rainyday-gate-nics), init runs rumpnic for it as the user
+  `drv-net` under seccomp, and its interface (eth1, ...) gets DHCP.
+- NetBSD's USB stack as a process (`drivers/rumpusb`, 0080): every USB
+  device to programs through libusb, by a libusb backend of ours or by
+  Linux's own libusb over the kernel's usbfs; isochronous high-bandwidth
+  streaming checked on an Intel NUC with an SDR receiver (its exact rate,
+  nothing lost). Not yet in the live image. Follow-ups (per-transfer
+  cost, reset, cancelling one transfer): 0082.
+- Display drivers (`drivers/gpu`, 0064, 0065; docs/gpu.md): Linux's DRM
+  drivers as processes, `/dev/dri/card0` and `renderD128` served through
+  `/dev/dri-host`; bochs and virtio-gpu in QEMU, radeon on an AMD
+  Bonaire card, i915 on an Intel NUC (HD 6000). In the live image rainyday-gpud
+  gates each display controller and starts the matching driver, which
+  runs as the user `drv-gpu` (no seccomp filter yet); the console falls
+  back to the firmware's framebuffer when no driver serves the card. The
+  gate gives display devices a write-combining VRAM alias, the legacy VGA
+  ports and Intel's OpRegion, and maps the firmware's reserved ranges
+  (RMRRs, Intel's stolen memory) for them under VT-d.
+- Sleep with drivers in processes (0067): a driver tells the gate it
+  handles suspend; it is asked to quiet its device first, and a suspend
+  whose driver does not answer is called off, never forced.
