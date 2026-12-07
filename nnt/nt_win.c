@@ -202,6 +202,18 @@ static void handle_drop(uint64_t h)
     *gen = (uint16_t)(*gen + 1);
 }
 
+/* for nt_menu.c: the desktop's heap and the handle table */
+uint32_t w32k_alloc(uint32_t n) { return heap_alloc(n); }
+void w32k_free(uint32_t off) { heap_free(off); }
+uint64_t w32k_handle_new(int type, uint32_t obj) { return handle_make(type, obj, 0); }
+void w32k_handle_free(uint64_t h) { handle_drop(h); }
+uint32_t w32k_handle_obj(uint64_t h, int type)
+{
+    int64_t i = handle_entry(h, type);
+    return i < 0 ? 0 : OFF(A64(HE(i) + W32K_USER_HANDLE_ENTRY_ptr));
+}
+uint64_t w32k_handle_of(uint32_t obj) { return A64(obj); }     /* (every object's head: its handle first) */
+
 /* ---- GUI threads ---- */
 
 struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time; };
@@ -219,6 +231,7 @@ static struct gthr {
 static struct gproc { int pid; uint32_t ppi; } gproc[64];
 
 static uint32_t desk_info, desk_wnd;    /* DESKTOPINFO, the desktop window: offsets */
+uint32_t w32k_desk_info(void) { return desk_info; }
 static uint64_t desk_hwnd;
 
 static uint32_t ppi_of(int pid)
@@ -531,6 +544,14 @@ static void input_forget(uint32_t w);
 #define SW_STATE_MAX 2
 #define SW_STATE_RESTORE 3
 static void wstate_run(struct call *c, uint32_t w, int what, uint64_t value, int sysc, uint64_t result_at);
+static int32_t bar_height(void);
+static int bar_rect(uint32_t w, int32_t r[4]);
+static void bar_paint(uint32_t w);
+static void ml_start_bar(struct call *c, uint32_t w, int32_t sx, int32_t sy, uint64_t result_at);
+static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t result_at);
+#define HTMENU 5
+static void frame_changed(struct call *c, uint32_t w);
+static void ml_gone(int pid);
 static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
@@ -1247,6 +1268,14 @@ void nt_user_call_hwnd_lock(struct call *c)
         done_value(c, 1);
         return;
     }
+    if (routine == W32K_HWNDLOCK_ROUTINE_DRAWMENUBAR) {    /* (the frame recalculated, the bar drawn anew) */
+        uint32_t w = wnd_of(arg(c, 0));
+        if (w && !(A32(WND(w, style)) & WS_CHILD))
+            frame_changed(c, w);
+        else
+            done_value(c, w != 0);
+        return;
+    }
     fprintf(stderr, "nnt: NtUserCallHwndLock: routine %u not implemented\n", routine);
     done_value(c, 0);
 }
@@ -1616,7 +1645,7 @@ static void nc_edges(uint32_t w, int32_t e[4])
     if ((st & WS_CAPTION) == WS_CAPTION)
         e[1] += (ex & 0x80u /* WS_EX_TOOLWINDOW */) ? met(51) : met(4);    /* SM_CYSMCAPTION, SM_CYCAPTION */
     if (A64(WND(w, IDMenu)) && !(st & WS_CHILD))
-        e[1] += met(15);                /* SM_CYMENU */
+        e[1] += bar_height();           /* (SM_CYMENU, or the menu font's) */
     if (ex & 0x200u) {                  /* WS_EX_CLIENTEDGE */
         e[0] += met(45);
         e[2] += met(45);
@@ -1771,6 +1800,9 @@ static int nc_hit(uint32_t w, int32_t x, int32_t y)
             return g.btn[i].hit;
     if (g.caption && in_rect(g.cap, x, y))
         return HTCAPTION;
+    int32_t bar[4];
+    if (bar_rect(w, bar) && in_rect(bar, x, y))
+        return HTMENU;
     if (!in_rect(g.inner, x, y)) {      /* the border: thick ones size (corners as far as a caption's height) */
         if (g.border != 3)
             return HTBORDER;
@@ -1838,6 +1870,7 @@ static void nc_paint(uint32_t w)
         }
     }
     (void)st;
+    bar_paint(w);
     if (ex & WS_EX_CLIENTEDGE) {        /* (sunken, around the client area) */
         int32_t e[4] = { rcl[0] - rw[0] - 2, rcl[1] - rw[1] - 2, rcl[2] - rw[0] + 2, rcl[3] - rw[1] + 2 };
         ring(w, e, syscolor(C_BTNSHADOW), syscolor(C_BTNHIGHLIGHT));
@@ -2441,6 +2474,14 @@ static void def_window_proc(struct call *c, uint32_t w)
     }
     if (msg == 0x00A1 && track_start(c, w, (int)wp, arg(c, 4)))  /* WM_NCLBUTTONDOWN: the move/size loop */
         return;
+    if (msg == 0x00A1 && wp == HTMENU) {        /* (the menu bar: the menu loop) */
+        ml_start_bar(c, w, (int16_t)(lp & 0xFFFF), (int16_t)(lp >> 16 & 0xFFFF), arg(c, 4));
+        return;
+    }
+    if (msg == 0x0112 && sc == 0xF100) {        /* SC_KEYMENU: Alt and a letter (lParam), the bar's */
+        ml_start_key(c, w, (uint32_t)lp, arg(c, 4));
+        return;
+    }
     if (msg == WM_WINDOWPOSCHANGING || msg == WM_WINDOWPOSCHANGED) {
         pos_msg(c, w, msg, lp);
         return;
@@ -2623,6 +2664,8 @@ void win_gone(int pid)
 {
     if (!w32k_area)
         return;
+    ml_gone(pid);
+    menu_gone(pid);
     /* its threads' windows (the desktop's children, and theirs: later) */
     for (int i = 0; i < NGTHR; i++) {
         struct gthr *t = &gthr[i];
@@ -2760,6 +2803,868 @@ static int mk_state(void)
     return buttons | ((keys[VK_SHIFT] & 0x80) ? 4 : 0) | ((keys[VK_CONTROL] & 0x80) ? 8 : 0);
 }
 
+/* ---- menus: the classic presentation (the menu bar in the frame, popups as NNT's own popup windows)
+   and the menu loop. The model is nt_menu.c's; this only shows it and runs it ---- */
+
+enum { C_MENU = 4, C_MENUTEXT = 7, C_HIGHLIGHT = 13, C_HIGHLIGHTTEXT = 14 };
+
+static void menu_font(struct logfont *lf, int bold)
+{
+    lf_face(lf, "Tahoma", -11, bold ? 700 : 400);   /* (NONCLIENTMETRICS' menu font; NNT's UI face draws it) */
+}
+
+static int32_t menu_text_height(void)
+{
+    static int32_t h;
+    if (!h) {
+        struct logfont lf;
+        uint16_t x = 'X';
+        menu_font(&lf, 0);
+        gdi_frame_text_width(&lf, &x, 1, &h);
+        if (h <= 0)
+            h = 13;
+    }
+    return h;
+}
+
+static int32_t bar_height(void)
+{
+    int32_t h = menu_text_height() + 4;
+    return h > met(15) ? h : met(15);
+}
+
+/* an item's label: '&' taken out (its next character underlined: *ul), the part after a tab apart (acc) */
+static int item_label(uint32_t it, uint16_t *out, int max, int *ul, uint16_t *acc, int *nacc)
+{
+    const uint16_t *s;
+    int n = menu_text(it, &s), o = 0, a = 0, tab = 0;
+    *ul = -1;
+    for (int i = 0; s && i < n; i++) {
+        uint16_t ch = s[i];
+        if (ch == '\t' && !tab) {
+            tab = 1;
+            continue;
+        }
+        if (ch == '&' && i + 1 < n) {
+            if (s[i + 1] != '&' && !tab)
+                *ul = o;
+            ch = s[++i];
+            if (ch != '&' && tab) {
+                if (a < 63)
+                    acc[a++] = ch;
+                continue;
+            }
+        }
+        if (tab) {
+            if (a < 63)
+                acc[a++] = ch;
+        } else if (o < max)
+            out[o++] = ch;
+    }
+    *nacc = a;
+    return o;
+}
+
+static int item_selectable(uint32_t it)
+{
+    return it && !(A32(it + W32K_ITEM_fType) & MFT_SEPARATOR);
+}
+
+static int item_enabled(uint32_t it)
+{
+    return item_selectable(it) && !(A32(it + W32K_ITEM_fState) & MFS_GRAYED);
+}
+
+#define IT32(it, f) A32((it) + W32K_ITEM_##f)
+
+/* the bar's place in the window (window coordinates); 0: none */
+static int bar_rect(uint32_t w, int32_t r[4])
+{
+    uint32_t st = A32(WND(w, style)), ex = A32(WND(w, ExStyle));
+    if ((st & WS_CHILD) || !menu_of(A64(WND(w, IDMenu))))
+        return 0;
+    int32_t e[4] = { 0, 0, 0, 0 };
+    if (st & WS_THICKFRAME)
+        e[0] = met(32), e[1] = met(33);
+    else if ((st & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME))
+        e[0] = met(7), e[1] = met(8);
+    else if (st & WS_BORDER)
+        e[0] = met(5), e[1] = met(6);
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    int32_t top = e[1] + ((st & WS_CAPTION) == WS_CAPTION ? ((ex & WS_EX_TOOLWINDOW) ? met(51) : met(4)) : 0);
+    r[0] = e[0], r[1] = top, r[2] = rw[2] - rw[0] - e[0], r[3] = top + bar_height();
+    return 1;
+}
+
+/* the bar's items laid out in a row (their ITEM rectangles: window coordinates) */
+static void bar_layout(uint32_t w)
+{
+    int32_t b[4];
+    uint32_t m = menu_of(A64(WND(w, IDMenu)));
+    if (!bar_rect(w, b) || !m)
+        return;
+    struct logfont lf;
+    menu_font(&lf, 0);
+    int32_t x = b[0];
+    for (int i = 0; i < menu_count(m); i++) {
+        uint32_t it = menu_item(m, i);
+        uint16_t t[256], acc[64];
+        int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
+        int32_t th = 0, tw = gdi_frame_text_width(&lf, t, n, &th);
+        int32_t cw = item_selectable(it) ? tw + 12 : 6;
+        IT32(it, xItem) = (uint32_t)x, IT32(it, yItem) = (uint32_t)b[1];
+        IT32(it, cxItem) = (uint32_t)cw, IT32(it, cyItem) = (uint32_t)(b[3] - b[1]);
+        x += cw;
+    }
+    A32(m + W32K_MENU_cxMenu) = (uint32_t)(b[2] - b[0]);
+    A32(m + W32K_MENU_cyMenu) = (uint32_t)(b[3] - b[1]);
+}
+
+/* text with its mnemonic underlined; grayed: embossed, as the classic look */
+static void label_draw(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, const uint16_t *t, int n, int ul,
+                       const struct logfont *lf, uint32_t color, int grayed)
+{
+    for (int pass = grayed ? 0 : 1; pass < 2; pass++) {
+        int32_t dx = pass ? 0 : 1;
+        uint32_t col = grayed ? syscolor(pass ? C_BTNSHADOW : C_BTNHIGHLIGHT) : color;
+        gdi_frame_text(w, clip, x + dx, y + dx, t, n, lf, col);
+        if (ul >= 0 && ul < n) {
+            int32_t th = 0, x0 = gdi_frame_text_width(lf, t, ul, &th), x1 = gdi_frame_text_width(lf, t, ul + 1, &th);
+            int32_t line[4] = { x + dx + x0, y + dx + th - 2, x + dx + x1, y + dx + th - 1 };
+            gdi_frame_fill(w, line, col);
+        }
+    }
+}
+
+static struct mloop *ml;
+static int ml_bar_sel(uint32_t w);
+
+static void bar_paint(uint32_t w)
+{
+    int32_t b[4];
+    uint32_t m = menu_of(A64(WND(w, IDMenu)));
+    if (!bar_rect(w, b) || !m)
+        return;
+    bar_layout(w);
+    gdi_frame_fill(w, b, syscolor(C_MENU));
+    struct logfont lf;
+    menu_font(&lf, 0);
+    int sel = ml_bar_sel(w);
+    for (int i = 0; i < menu_count(m); i++) {
+        uint32_t it = menu_item(m, i);
+        if (!item_selectable(it))
+            continue;
+        int32_t r[4] = { (int32_t)IT32(it, xItem), (int32_t)IT32(it, yItem), 0, 0 };
+        r[2] = r[0] + (int32_t)IT32(it, cxItem), r[3] = r[1] + (int32_t)IT32(it, cyItem);
+        if (r[0] >= b[2])
+            break;
+        uint16_t t[256], acc[64];
+        int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
+        int on = i == sel || (IT32(it, fState) & MFS_HILITE);
+        if (on) {                       /* (pushed in, as the classic bar while its popup is open) */
+            int32_t e[4] = { r[0], r[1] + 1, r[2], r[3] - 1 };
+            ring(w, e, syscolor(C_BTNSHADOW), syscolor(C_BTNHIGHLIGHT));
+        }
+        int32_t th = 0;
+        gdi_frame_text_width(&lf, t, n, &th);
+        label_draw(w, r, r[0] + 6 + on, r[1] + (r[3] - r[1] - th) / 2 + on, t, n, ul, &lf, syscolor(C_MENUTEXT),
+                   (IT32(it, fState) & MFS_GRAYED) != 0);
+    }
+}
+
+/* a popup's items laid out in a column (ITEM rectangles: the popup's coordinates); its size */
+#define POPUP_EDGE 3
+static void popup_layout(uint32_t m, int32_t *pw, int32_t *ph)
+{
+    struct logfont lf;
+    menu_font(&lf, 0);
+    int32_t ih = menu_text_height() + 6, y = POPUP_EDGE, lw = 0, aw = 0;
+    for (int i = 0; i < menu_count(m); i++) {
+        uint32_t it = menu_item(m, i);
+        uint16_t t[256], acc[64];
+        int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
+        int32_t th = 0, tw = gdi_frame_text_width(&lf, t, n, &th), at = na ? gdi_frame_text_width(&lf, acc, na, &th) : 0;
+        if (tw > lw)
+            lw = tw;
+        if (at > aw)
+            aw = at;
+        int32_t h = item_selectable(it) ? ih : 8;
+        IT32(it, xItem) = POPUP_EDGE, IT32(it, yItem) = (uint32_t)y, IT32(it, cyItem) = (uint32_t)h;
+        y += h;
+    }
+    int32_t cw = 20 + lw + (aw ? 20 + aw : 0) + 20;
+    for (int i = 0; i < menu_count(m); i++) {
+        uint32_t it = menu_item(m, i);
+        IT32(it, cxItem) = (uint32_t)cw;
+        IT32(it, dxTab) = (uint32_t)(20 + lw + 20);
+    }
+    A32(m + W32K_MENU_cxMenu) = (uint32_t)(cw + 2 * POPUP_EDGE);
+    A32(m + W32K_MENU_cyMenu) = (uint32_t)(y + POPUP_EDGE);
+    *pw = cw + 2 * POPUP_EDGE;
+    *ph = y + POPUP_EDGE;
+}
+
+static void popup_paint(uint32_t p, uint32_t m, int sel)
+{
+    int32_t pw = 0, ph = 0;
+    popup_layout(m, &pw, &ph);
+    int32_t r[4] = { 0, 0, pw, ph };
+    ring(p, r, syscolor(C_3DLIGHT), syscolor(C_3DDKSHADOW));
+    ring(p, r, syscolor(C_BTNHIGHLIGHT), syscolor(C_BTNSHADOW));
+    gdi_frame_fill(p, r, syscolor(C_MENU));
+    struct logfont lf, mf;
+    menu_font(&lf, 0);
+    lf_face(&mf, "Marlett", -(menu_text_height() - 1), 400);
+    for (int i = 0; i < menu_count(m); i++) {
+        uint32_t it = menu_item(m, i);
+        int32_t ir[4] = { (int32_t)IT32(it, xItem), (int32_t)IT32(it, yItem), 0, 0 };
+        ir[2] = ir[0] + (int32_t)IT32(it, cxItem), ir[3] = ir[1] + (int32_t)IT32(it, cyItem);
+        if (!item_selectable(it)) {     /* (a separator: a groove) */
+            int32_t a[4] = { ir[0] + 1, ir[1] + 3, ir[2] - 1, ir[1] + 4 }, b2[4] = { ir[0] + 1, ir[1] + 4, ir[2] - 1, ir[1] + 5 };
+            gdi_frame_fill(p, a, syscolor(C_BTNSHADOW));
+            gdi_frame_fill(p, b2, syscolor(C_BTNHIGHLIGHT));
+            continue;
+        }
+        uint32_t fs = IT32(it, fState);
+        int on = i == sel, grayed = (fs & MFS_GRAYED) != 0;
+        if (on)
+            gdi_frame_fill(p, ir, syscolor(C_HIGHLIGHT));
+        uint32_t col = syscolor(on ? C_HIGHLIGHTTEXT : C_MENUTEXT);
+        uint16_t t[256], acc[64];
+        int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
+        int32_t th = 0;
+        gdi_frame_text_width(&lf, t, n, &th);
+        int32_t ty = ir[1] + (ir[3] - ir[1] - th) / 2;
+        struct logfont bf = lf;
+        if (fs & MFS_DEFAULT)
+            bf.weight = 700;
+        label_draw(p, ir, ir[0] + 20, ty, t, n, ul, &bf, col, grayed && !on);
+        if (na)
+            label_draw(p, ir, ir[0] + (int32_t)IT32(it, dxTab), ty, acc, na, -1, &lf, col, grayed && !on);
+        int32_t mh = 0;
+        if (fs & MFS_CHECKED) {         /* (Marlett: a check, or a bullet for radio items) */
+            uint16_t g = (IT32(it, fType) & MFT_RADIOCHECK) ? 'h' : 'a';
+            int32_t gw = gdi_frame_text_width(&mf, &g, 1, &mh);
+            gdi_frame_text(p, ir, ir[0] + (20 - gw) / 2, ir[1] + (ir[3] - ir[1] - mh) / 2, &g, 1, &mf, col);
+        }
+        if (menu_sub(it)) {
+            uint16_t g = '8';
+            int32_t gw = gdi_frame_text_width(&mf, &g, 1, &mh);
+            gdi_frame_text(p, ir, ir[2] - 4 - gw, ir[1] + (ir[3] - ir[1] - mh) / 2, &g, 1, &mf, col);
+        }
+    }
+    display_flush();
+}
+
+/* a popup's window: NNT's own (no procedure; never sent a message), "#32768" as Windows' */
+static uint32_t popup_make(uint32_t owner, int32_t x, int32_t y, int32_t cx, int32_t cy)
+{
+    uint32_t w = heap_alloc(W32K_WND_SIZE);
+    uint64_t pti = A64(WND(owner, head) + W32K_THRDESKHEAD_pti);
+    uint64_t h = w ? handle_make(TYPE_WINDOW, w, pti) : 0;
+    if (!h) {
+        heap_free(w);
+        return 0;
+    }
+    int32_t sw = met(0), sh = met(1);   /* (on the screen) */
+    if (x + cx > sw)
+        x = sw - cx;
+    if (y + cy > sh)
+        y = sh - cy;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    int32_t r[4] = { x, y, x + cx, y + cy };
+    A64(WND(w, head) + W32K_THRDESKHEAD_h) = h;
+    A64(WND(w, head) + W32K_THRDESKHEAD_pti) = pti;
+    A64(WND(w, head) + W32K_THRDESKHEAD_rpdesk) = SP(desk_info);
+    A64(WND(w, head) + W32K_THRDESKHEAD_pSelf) = SP(w);
+    A32(WND(w, state2)) = WNDS2_WIN31COMPAT | WNDS2_WIN40COMPAT;
+    A32(WND(w, ExStyle)) = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    A32(WND(w, style)) = WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS;
+    A64(WND(w, spwndParent)) = SP(desk_wnd);
+    A64(WND(w, spwndOwner)) = SP(owner);
+    memcpy(AREA(WND(w, rcWindow)), r, 16);
+    memcpy(AREA(WND(w, rcClient)), r, 16);
+    A64(WND(w, pcls)) = A64(WND(desk_wnd, pcls));
+    A64(WND(w, spwndLastActive)) = SP(w);
+    static const uint16_t name[] = { '#', '3', '2', '7', '6', '8' };
+    wnd_set_text(w, name, 6);
+    uint64_t first = A64(WND(desk_wnd, spwndChild));
+    A64(WND(w, spwndNext)) = first;
+    if (first)
+        A64(WND(OFF(first), spwndPrev)) = SP(w);
+    A64(WND(desk_wnd, spwndChild)) = SP(w);
+    display_shown(w, 1);
+    return w;
+}
+
+static void popup_free(uint32_t p)
+{
+    if (!p)
+        return;
+    display_gone(p);
+    wnd_free(p);
+}
+
+/* ---- the menu loop: modal, in the call that started it (DefWindowProc's on the bar, TrackPopupMenuEx);
+   the pointer and the keys go to it meanwhile. WM_INITMENU, WM_INITMENUPOPUP sent in that call; the
+   choice posted (WM_COMMAND) or returned (TPM_RETURNCMD) ---- */
+
+#define ML_DEPTH 8
+#define ML_EVENTS 32
+#define TPM_RIGHTALIGN 0x8u
+#define TPM_BOTTOMALIGN 0x20u
+#define TPM_NONOTIFY 0x80u
+#define TPM_RETURNCMD 0x100u
+enum { EV_PTR, EV_KEY };
+struct mlev { int type, kind, button; int32_t sx, sy; uint32_t vk, ch; };
+struct mloop {
+    struct call *c;                     /* the held call (after a callback: its return's) */
+    uint32_t owner;                     /* its WM_INITMENU*, WM_COMMAND */
+    int bar, flags, n, busy, started, ending, chosen, called, from_dwp, open_pending, kbd;
+    uint32_t result;
+    uint64_t result_at;
+    struct { uint32_t m, p; int sel; int32_t x, y; } lv[ML_DEPTH];     /* level 0: the bar (p 0), or the popup tracked */
+    struct mlev ev[ML_EVENTS];
+    int nev;
+};
+
+static int ml_bar_sel(uint32_t w)
+{
+    return ml && ml->bar && ml->owner == w ? ml->lv[0].sel : -1;
+}
+
+static void ml_go(void);
+
+static void ml_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct mloop *l = state;
+    cbwnd_clear(c);
+    l->c = c;
+    l->busy = 0;
+    ml_go();
+}
+
+/* the screen rectangle of level i (the bar's: the window's bar) */
+static int ml_level_rect(int i, int32_t r[4])
+{
+    if (i == 0 && ml->bar) {
+        int32_t b[4], *rw = (int32_t *)AREA(WND(ml->owner, rcWindow));
+        if (!bar_rect(ml->owner, b))
+            return 0;
+        r[0] = rw[0] + b[0], r[1] = rw[1] + b[1], r[2] = rw[0] + b[2], r[3] = rw[1] + b[3];
+        return 1;
+    }
+    if (!ml->lv[i].p)
+        return 0;
+    memcpy(r, AREA(WND(ml->lv[i].p, rcWindow)), 16);
+    return 1;
+}
+
+/* the item of level i at a screen point; -1: none */
+static int ml_item_at(int i, int32_t sx, int32_t sy)
+{
+    int32_t r[4];
+    if (!ml_level_rect(i, r) || !in_rect(r, sx, sy))
+        return -1;
+    int32_t ox = r[0], oy = r[1];
+    if (i == 0 && ml->bar) {            /* (bar items: window coordinates) */
+        int32_t *rw = (int32_t *)AREA(WND(ml->owner, rcWindow));
+        ox = rw[0], oy = rw[1];
+    }
+    uint32_t m = ml->lv[i].m;
+    for (int k = 0; k < menu_count(m); k++) {
+        uint32_t it = menu_item(m, k);
+        int32_t ir[4] = { ox + (int32_t)IT32(it, xItem), oy + (int32_t)IT32(it, yItem), 0, 0 };
+        ir[2] = ir[0] + (int32_t)IT32(it, cxItem), ir[3] = ir[1] + (int32_t)IT32(it, cyItem);
+        if (in_rect(ir, sx, sy))
+            return k;
+    }
+    return -1;
+}
+
+static void ml_redraw(int i)
+{
+    if (i == 0 && ml->bar)
+        nc_paint(ml->owner);
+    else if (ml->lv[i].p)
+        popup_paint(ml->lv[i].p, ml->lv[i].m, ml->lv[i].sel);
+}
+
+/* levels from i on closed */
+static void ml_close_from(int i)
+{
+    if (i < 1 && ml->bar)
+        i = 1;
+    while (ml->n > i) {
+        ml->n--;
+        popup_free(ml->lv[ml->n].p);
+        ml->lv[ml->n].p = 0;
+    }
+    display_flush();
+}
+
+/* level i's selection; its popup (level i + 1) opened if it has one (and open) */
+static void ml_select(int i, int k, int open)
+{
+    ml_close_from(i + 1);
+    ml->lv[i].sel = k;
+    ml_redraw(i);
+    uint32_t it = k >= 0 ? menu_item(ml->lv[i].m, k) : 0;
+    if (open && it && menu_sub(it) && item_enabled(it) && i + 1 < ML_DEPTH)
+        ml->open_pending = 1;           /* (ml_go opens it: WM_INITMENUPOPUP first) */
+}
+
+static void ml_choose(uint32_t it)
+{
+    ml->result = IT32(it, wID);
+    ml->chosen = 1;
+    ml->ending = 1;
+}
+
+/* the next (dir 1) or previous selectable item of level i from its selection */
+static void ml_step(int i, int dir, int open)
+{
+    uint32_t m = ml->lv[i].m;
+    int n = menu_count(m), k = ml->lv[i].sel;
+    for (int t = 0; t < n; t++) {
+        k = k < 0 ? (dir > 0 ? 0 : n - 1) : (k + dir + n) % n;
+        if (item_selectable(menu_item(m, k))) {
+            ml_select(i, k, open);
+            return;
+        }
+    }
+}
+
+static void ml_pointer(int kind, int button, int32_t sx, int32_t sy)
+{
+    ml->kbd = 0;
+    int lvl = -1, k = -1;
+    for (int i = ml->n - 1; i >= 0 && lvl < 0; i--) {
+        int32_t r[4];
+        if (ml_level_rect(i, r) && in_rect(r, sx, sy))
+            lvl = i, k = ml_item_at(i, sx, sy);
+    }
+    if (lvl < 0) {
+        if (kind == BK_PTR_DOWN)        /* (elsewhere: the menus closed, nothing chosen) */
+            ml->ending = 1;
+        return;
+    }
+    uint32_t it = k >= 0 ? menu_item(ml->lv[lvl].m, k) : 0;
+    int barlvl = lvl == 0 && ml->bar;
+    if (kind == BK_PTR_MOVE) {
+        if (barlvl) {                   /* (along the bar, a popup open: the other's) */
+            if (ml->n > 1 && k >= 0 && k != ml->lv[0].sel && item_selectable(it))
+                ml_select(0, k, 1);
+        } else if (k != ml->lv[lvl].sel)
+            ml_select(lvl, item_selectable(it) ? k : -1, 1);
+        return;
+    }
+    if (kind == BK_PTR_DOWN) {
+        if (barlvl) {
+            if (k >= 0 && k == ml->lv[0].sel && ml->n > 1)
+                ml->ending = 1;         /* (the open one again: closed) */
+            else if (k >= 0 && item_selectable(it))
+                ml_select(0, k, 1);
+        }
+        return;
+    }
+    (void)button;
+    if (it && item_enabled(it) && !menu_sub(it) && (!barlvl || ml->n == 1))
+        ml_choose(it);                  /* (released on an item: chosen) */
+}
+
+static void ml_key(uint32_t vk, uint32_t ch)
+{
+    ml->kbd = 1;
+    int d = ml->n - 1;                  /* (the deepest level) */
+    uint32_t m = ml->lv[d].m;
+    int barlvl = d == 0 && ml->bar;
+    uint32_t it = menu_item(m, ml->lv[d].sel);
+    switch (vk) {
+    case 0x1B:                          /* VK_ESCAPE */
+        if (d > 0 && !(d == 0 && ml->bar))
+            ml_close_from(d), ml_redraw(d - 1);
+        else
+            ml->ending = 1;
+        return;
+    case 0x26: case 0x28:               /* VK_UP, VK_DOWN */
+        if (barlvl) {
+            if (it && menu_sub(it))
+                ml_select(0, ml->lv[0].sel, 1);
+        } else
+            ml_step(d, vk == 0x28 ? 1 : -1, 0);
+        return;
+    case 0x27:                          /* VK_RIGHT: into a popup, or the bar's next */
+        if (!barlvl && it && menu_sub(it) && item_enabled(it)) {
+            ml_select(d, ml->lv[d].sel, 1);
+            return;
+        }
+        if (ml->bar)
+            ml_step(0, 1, ml->n > 1);
+        return;
+    case 0x25:                          /* VK_LEFT */
+        if (d > 1 || (d == 1 && !ml->bar))
+            ml_close_from(d), ml_redraw(d - 1);
+        else if (ml->bar)
+            ml_step(0, -1, ml->n > 1);
+        return;
+    case 0x0D:                          /* VK_RETURN */
+        if (it && item_enabled(it)) {
+            if (menu_sub(it))
+                ml_select(d, ml->lv[d].sel, 1);
+            else
+                ml_choose(it);
+        }
+        return;
+    }
+    if (!ch)
+        return;
+    for (int k = 0; k < menu_count(m); k++) {   /* (a mnemonic) */
+        uint32_t ik = menu_item(m, k);
+        uint16_t t[256], acc[64];
+        int ul, na;
+        item_label(ik, t, 256, &ul, acc, &na);
+        if (ul >= 0 && item_enabled(ik) && (t[ul] | 0x20) == (ch | 0x20)) {
+            if (menu_sub(ik))
+                ml_select(d, k, 1);
+            else
+                ml_choose(ik);
+            return;
+        }
+    }
+}
+
+/* the popup of level i (its menu in lv[i].m) shown: under the bar's item, beside its parent's, or where tracked */
+static void ml_show(int i)
+{
+    int32_t pw, ph, x = ml->lv[i].x, y = ml->lv[i].y;
+    popup_layout(ml->lv[i].m, &pw, &ph);
+    if (i > 0) {
+        uint32_t pit = menu_item(ml->lv[i - 1].m, ml->lv[i - 1].sel);
+        if (i == 1 && ml->bar) {
+            int32_t *rw = (int32_t *)AREA(WND(ml->owner, rcWindow));
+            x = rw[0] + (int32_t)IT32(pit, xItem);
+            y = rw[1] + (int32_t)IT32(pit, yItem) + (int32_t)IT32(pit, cyItem);
+        } else {
+            int32_t *pr = (int32_t *)AREA(WND(ml->lv[i - 1].p, rcWindow));
+            x = pr[2] - POPUP_EDGE;
+            y = pr[1] + (int32_t)IT32(pit, yItem) - POPUP_EDGE;
+        }
+    } else {
+        if (ml->flags & TPM_RIGHTALIGN)
+            x -= pw;
+        if (ml->flags & TPM_BOTTOMALIGN)
+            y -= ph;
+    }
+    ml->lv[i].sel = -1;
+    ml->lv[i].p = popup_make(ml->owner, x, y, pw, ph);
+    if (ml->lv[i].p) {
+        ml->n = i + 1;
+        popup_paint(ml->lv[i].p, ml->lv[i].m, -1);
+    }
+}
+
+static void ml_finish(void)
+{
+    struct mloop *l = ml;
+    ml_close_from(0);
+    if (l->bar)
+        l->lv[0].sel = -1;
+    ml = 0;
+    if (l->bar)
+        nc_paint(l->owner);
+    display_flush();
+    uint64_t value;
+    if (l->from_dwp) {
+        if (l->chosen)
+            post(l->owner, 0x0111 /* WM_COMMAND */, l->result & 0xFFFF, 0);
+        uint64_t zero = 0;
+        if (l->result_at)
+            poke(l->c->q.pid, l->result_at, &zero, 8);
+        value = 1;
+    } else if (l->flags & TPM_RETURNCMD)
+        value = l->chosen ? l->result : 0;
+    else {
+        if (l->chosen)
+            post(l->owner, 0x0111, l->result & 0xFFFF, 0);
+        value = l->chosen;
+    }
+    if (l->c->v[11] == 0xCA11BAC4ull)   /* (a callback made: l is its state, freed with it) */
+        callback_finish(l->c, value);
+    else {
+        struct call *c = l->c;
+        free(l);
+        done_value(c, value);
+    }
+}
+
+static void ml_go(void)
+{
+    while (ml && !ml->busy) {
+        if (!live_wnd(hwnd_of(ml->owner)))
+            ml->ending = 1;
+        if (!ml->started) {             /* WM_INITMENU (not for TPM_NONOTIFY) */
+            ml->started = 1;
+            if (!(ml->flags & TPM_NONOTIFY)) {
+                ml->busy = 1;
+                wnd_call(ml->c, ml->owner, 0x0116 /* WM_INITMENU */, menu_handle(ml->lv[0].m), 0, 0, -1, ml_next, ml);
+                return;
+            }
+            continue;
+        }
+        if (ml->ending) {
+            ml_finish();
+            return;
+        }
+        if (ml->open_pending == 1) {    /* WM_INITMENUPOPUP, then the popup shown */
+            int i = ml->n;
+            uint32_t m;
+            int pos = 0;
+            if (i == 0)
+                m = ml->lv[0].m;
+            else {
+                uint32_t it = menu_item(ml->lv[i - 1].m, ml->lv[i - 1].sel);
+                m = it ? menu_sub(it) : 0;
+                pos = ml->lv[i - 1].sel;
+            }
+            if (!m || i >= ML_DEPTH) {
+                ml->open_pending = 0;
+                continue;
+            }
+            ml->lv[i].m = m;
+            ml->open_pending = 2;
+            if (!(ml->flags & TPM_NONOTIFY)) {
+                ml->busy = 1;
+                wnd_call(ml->c, ml->owner, 0x0117 /* WM_INITMENUPOPUP */, menu_handle(m), (uint64_t)pos, 0, -1,
+                         ml_next, ml);
+                return;
+            }
+            continue;
+        }
+        if (ml->open_pending == 2) {
+            ml->open_pending = 0;
+            ml_show(ml->n);
+            if (ml->kbd && ml->n)       /* (opened by a key: its first item selected) */
+                ml_step(ml->n - 1, 1, 0);
+            ml->kbd = 0;
+            continue;
+        }
+        if (!ml->nev)
+            return;
+        struct mlev e = ml->ev[0];
+        memmove(ml->ev, ml->ev + 1, (size_t)--ml->nev * sizeof ml->ev[0]);
+        if (e.type == EV_PTR)
+            ml_pointer(e.kind, e.button, e.sx, e.sy);
+        else
+            ml_key(e.vk, e.ch);
+        if (ml && ml->open_pending == 0 && ml->n == 0 && !ml->bar)
+            ml->ending = 1;
+    }
+}
+
+static void ml_event(int type, int kind, int button, int32_t sx, int32_t sy, uint32_t vk, uint32_t ch)
+{
+    if (ml->nev < ML_EVENTS) {
+        struct mlev *e = &ml->ev[ml->nev++];
+        e->type = type, e->kind = kind, e->button = button, e->sx = sx, e->sy = sy, e->vk = vk, e->ch = ch;
+    }
+    ml_go();
+}
+
+static struct mloop *ml_new(struct call *c, uint32_t owner, uint32_t m, uint64_t result_at)
+{
+    if (ml || !m)
+        return 0;
+    struct mloop *l = calloc(1, sizeof *l);
+    if (!l)
+        return 0;
+    l->c = c;
+    l->owner = owner;
+    l->result_at = result_at;
+    l->lv[0].m = m;
+    l->lv[0].sel = -1;
+    press.w = 0;                        /* (the pointer is the loop's now) */
+    drag.w = 0;
+    return l;
+}
+
+/* DefWindowProc's WM_NCLBUTTONDOWN on the bar: its item's popup */
+static void ml_start_bar(struct call *c, uint32_t w, int32_t sx, int32_t sy, uint64_t result_at)
+{
+    uint32_t m = menu_of(A64(WND(w, IDMenu)));
+    struct mloop *l = ml_new(c, w, m, result_at);
+    if (!l) {
+        uint64_t zero = 0;
+        if (result_at)
+            poke(c->q.pid, result_at, &zero, 8);
+        done_value(c, 1);
+        return;
+    }
+    ml = l;
+    l->bar = 1, l->from_dwp = 1, l->n = 1;
+    bar_layout(w);
+    int k = ml_item_at(0, sx, sy);
+    uint32_t it = menu_item(m, k);
+    if (it && item_enabled(it) && !menu_sub(it))
+        ml_choose(it);                  /* (a command on the bar itself) */
+    else if (it && item_selectable(it))
+        ml_select(0, k, 1);
+    ml_go();
+}
+
+/* SC_KEYMENU: Alt and a letter, the bar's item with that mnemonic (0: the first, selected) */
+static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t result_at)
+{
+    uint32_t m = menu_of(A64(WND(w, IDMenu)));
+    struct mloop *l = ml_new(c, w, m, result_at);
+    if (!l) {
+        uint64_t zero = 0;
+        if (result_at)
+            poke(c->q.pid, result_at, &zero, 8);
+        done_value(c, 1);
+        return;
+    }
+    ml = l;
+    l->bar = 1, l->from_dwp = 1, l->n = 1;
+    bar_layout(w);
+    if (ch)
+        ml_key(0, ch);
+    if (!ml->ending && ml->lv[0].sel < 0)
+        ml_step(0, 1, 0);
+    ml_go();
+}
+
+/* NtUserTrackPopupMenuEx(hmenu, flags, x, y, hwnd, TPMPARAMS *) */
+void nt_user_track_popup_menu_ex(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 4)), m = menu_of(arg(c, 0));
+    struct mloop *l = w ? ml_new(c, w, m, 0) : 0;
+    if (!l) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    ml = l;
+    l->flags = (int)arg(c, 1);
+    l->lv[0].x = (int32_t)arg(c, 2), l->lv[0].y = (int32_t)arg(c, 3);
+    l->open_pending = 1;
+    ml_go();
+}
+
+/* a process gone: its menu loop with it */
+static void ml_gone(int pid)
+{
+    if (!ml || ml->c->q.pid != pid)
+        return;
+    while (ml->n > 0) {
+        ml->n--;
+        popup_free(ml->lv[ml->n].p);
+    }
+    ml = 0;                             /* (itself: its callback's state, freed with the thread's callbacks) */
+}
+
+/* NtUserEndMenu(): the loop ended, nothing chosen */
+void nt_user_end_menu(struct call *c)
+{
+    if (ml)
+        ml->ending = 1;
+    done_value(c, 1);
+    if (ml)
+        ml_go();
+}
+
+/* the model's news (nt_menu.c) */
+void menu_changed(uint32_t m)
+{
+    for (int i = 0; ml && i < ml->n; i++)
+        if (ml->lv[i].m == m)
+            ml_redraw(i);
+}
+
+void menu_closing(uint32_t m)
+{
+    for (int i = 0; ml && i < ML_DEPTH; i++)
+        if (ml->lv[i].m == m) {
+            ml->ending = 1;
+            ml_go();
+            return;
+        }
+}
+
+/* NtUserSetMenu(hwnd, hmenu, repaint): the bar's menu; the frame recalculated (SWP_FRAMECHANGED) */
+void nt_user_set_menu(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    if (!w || (A32(WND(w, style)) & WS_CHILD) || (arg(c, 1) && !menu_of(arg(c, 1)))) {
+        done_value(c, 0);
+        return;
+    }
+    A64(WND(w, IDMenu)) = arg(c, 1);
+    frame_changed(c, w);
+}
+
+/* SetWindowPos(SWP_FRAMECHANGED) in the caller's thread (WM_NCCALCSIZE: the client area anew); the call returns 1 */
+static void frame_changed(struct call *c, uint32_t w)
+{
+    struct winpos *p = calloc(1, sizeof *p);
+    if (!p) {
+        done_value(c, 1);
+        return;
+    }
+    p->w = w;
+    p->flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    p->value = 1;
+    winpos_run(c, p);
+}
+
+/* NtUserGetMenuItemRect(hwnd, hmenu, item, RECT *): screen coordinates (the bar's, or an open popup's) */
+void nt_user_get_menu_item_rect(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), m = menu_of(arg(c, 1));
+    uint32_t it = menu_item(m, (int)arg(c, 2));
+    if (!it) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t ox = 0, oy = 0;
+    if (w && menu_of(A64(WND(w, IDMenu))) == m) {
+        bar_layout(w);
+        ox = ((int32_t *)AREA(WND(w, rcWindow)))[0], oy = ((int32_t *)AREA(WND(w, rcWindow)))[1];
+    } else
+        for (int i = 0; ml && i < ml->n; i++)
+            if (ml->lv[i].m == m && ml->lv[i].p)
+                ox = ((int32_t *)AREA(WND(ml->lv[i].p, rcWindow)))[0], oy = ((int32_t *)AREA(WND(ml->lv[i].p, rcWindow)))[1];
+    int32_t r[4] = { ox + (int32_t)IT32(it, xItem), oy + (int32_t)IT32(it, yItem), 0, 0 };
+    r[2] = r[0] + (int32_t)IT32(it, cxItem), r[3] = r[1] + (int32_t)IT32(it, cyItem);
+    done_value(c, poke(c->q.pid, arg(c, 3), r, 16) ? 0 : 1);
+}
+
+/* NtUserHiliteMenuItem(hwnd, hmenu, item, flags): MF_HILITE 0x80, MF_BYPOSITION 0x400 */
+void nt_user_hilite_menu_item(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), m = menu_of(arg(c, 1)), f = (uint32_t)arg(c, 3);
+    int k = m ? menu_find(&m, (uint32_t)arg(c, 2), (f & 0x400u) != 0) : -1;
+    if (!w || k < 0) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t it = menu_item(m, k);
+    IT32(it, fState) = (IT32(it, fState) & ~MFS_HILITE) | (f & MFS_HILITE);
+    if (menu_of(A64(WND(w, IDMenu))) == m)
+        nc_paint(w);
+    done_value(c, 1);
+}
+
+/* NtUserGetSystemMenu(hwnd, revert): no system menu yet */
+void nt_user_get_system_menu(struct call *c)
+{
+    done_value(c, 0);
+}
+
 void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
 {
     uint32_t top = live_wnd(hwnd);
@@ -2773,6 +3678,10 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
         buttons |= bit;
     else if (kind == BK_PTR_UP)
         buttons &= ~bit;
+    if (ml) {                           /* (the menu loop's, all of it) */
+        ml_event(EV_PTR, kind, button, sx, sy, 0, 0);
+        return;
+    }
     if (press.w) {                      /* a button went down on a frame: dragging, or a caption button's */
         if (!live_wnd(hwnd_of(press.w)))
             press.w = 0;
@@ -2823,7 +3732,7 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     }
     uint32_t msg = kind == BK_PTR_MOVE ? WM_NCMOUSEMOVE : WM_NCLBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP);
     post(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
-    if (kind == BK_PTR_DOWN && bit == 1) {
+    if (kind == BK_PTR_DOWN && bit == 1 && hit != HTMENU) {
         press.w = w;
         press.hit = hit;
         press.sx = a[2], press.sy = a[3];
@@ -2875,6 +3784,11 @@ void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
         key_char[scan & 0x1FF] = ch;
     } else
         keys[vk] &= (uint8_t)~0x80;
+    if (ml) {
+        if (down)
+            ml_event(EV_KEY, 0, 0, 0, 0, vk, ch);
+        return;
+    }
     uint32_t top = live_wnd(hwnd);
     uint32_t w = focus_wnd && live_wnd(hwnd_of(focus_wnd)) ? focus_wnd : active_wnd ? active_wnd : top;
     if (!w)
@@ -3011,6 +3925,10 @@ static uint64_t thread_wnd(struct gthr *t, uint32_t w)
 void nt_user_call_no_param(struct call *c)
 {
     uint32_t r = (uint32_t)arg(c, 0);
+    if (r == W32K_NOPARAM_ROUTINE_CREATEMENU || r == W32K_NOPARAM_ROUTINE_CREATEMENUPOPUP) {
+        nt_user_create_menu(c, r == W32K_NOPARAM_ROUTINE_CREATEMENUPOPUP);
+        return;
+    }
     if (r == 9) {                       /* NOPARAM_ROUTINE_GETMSESSAGEPOS */
         done_value(c, (uint64_t)(uint16_t)last_sx | (uint64_t)(uint16_t)last_sy << 16);
         return;

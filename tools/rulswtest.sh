@@ -53,6 +53,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/nt
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
@@ -76,7 +77,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe")
   for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/nnt/c/ReactOS/Fonts/$f=$fonts/$f"); done
   for f in "${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}"/fonts/OpenDyslexic-*.otf; do      # (NNT's own face: tools/fetch-fonts.sh)
     [[ -f $f ]] && m2+=("usr/lib/nnt/c/ReactOS/Fonts/${f##*/}=$f")
@@ -163,6 +164,35 @@ if [ -e /bin/nthello.exe ]; then
     wait $ip; echo "rulsw: ntinput status $?"
   fi
   sed "s/^/rulsw: /" /tmp/input.out
+  # menus: the bar's File (a click on its first item), Edit (keys: down, down, right into Sub, return on Deep),
+  # File and its mnemonic x, Edit and escape twice, a right click's context menu (down, return), then closed
+  ntmenu.exe > /tmp/menu.out 2>&1 &
+  mp=$!
+  mw() { i=0; while [ $i -lt 100 ] && [ "$(grep -c "$1" /tmp/menu.out)" -lt "${2:-1}" ]; do usleep 100000; i=$((i+1)); done; usleep 300000; }
+  mw 'ntmenu: ready'
+  set -- $(sed -n 's/^ntmenu: items //p' /tmp/menu.out); FX=${1:-30} FY=${2:-40} EX=${3:-70}
+  W="Menu in NNT"; I=/tmp/disp/input
+  printf 'click 1 %s %s %s\n' $FX $FY "$W" >> $I; mw 'ntmenu: initpopup 4'
+  if [ -n "$SHOT" ]; then for f in "/tmp/disp/$W.ppm" "/tmp/disp/#32768.ppm"; do echo "rulsw-mshot-begin"; base64 "$f"; echo "rulsw-mshot-end"; done; fi
+  printf 'click 1 20 8 #32768\n' >> $I; mw 'ntmenu: command 101'
+  printf 'click 1 %s %s %s\n' $EX $FY "$W" >> $I; mw 'ntmenu: initpopup 2'
+  printf 'key 40 0 %s\nkey 40 0 %s\nkey 39 0 %s\n' "$W" "$W" "$W" >> $I; mw 'ntmenu: initpopup 1'
+  printf 'key 13 0 %s\n' "$W" >> $I; mw 'ntmenu: command 301'
+  printf 'click 1 %s %s %s\n' $FX $FY "$W" >> $I; mw 'ntmenu: initpopup 4' 2
+  printf 'key 88 120 %s\n' "$W" >> $I; mw 'ntmenu: command 102'
+  printf 'click 1 %s %s %s\n' $EX $FY "$W" >> $I; mw 'ntmenu: initpopup 2' 2
+  printf 'key 27 0 %s\nkey 27 0 %s\n' "$W" "$W" >> $I; usleep 500000
+  printf 'click 2 150 120 %s\n' "$W" >> $I; mw 'ntmenu: initpopup 2' 3
+  printf 'key 40 0 %s\nkey 13 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: tracked'
+  printf 'click 1 287 12 %s\n' "$W" >> $I
+  i=0; while [ $i -lt 50 ] && kill -0 $mp 2>/dev/null; do usleep 100000; i=$((i+1)); done
+  if kill -0 $mp 2>/dev/null; then
+    echo "rulsw: ntmenu still running"; kill -9 $mp
+    grep -a 'nnt-ppm\|display\|not implemented' /tmp/nnt.log | tail -n 20 | sed 's/^/rulsw: nnt.log: /'
+  else
+    wait $mp; echo "rulsw: ntmenu status $?"
+  fi
+  sed "s/^/rulsw: /" /tmp/menu.out
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -184,6 +214,10 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
 [[ -n ${SHOT:-} ]] && sed -n '/^rulsw-shot-begin$/,/^rulsw-shot-end$/p' "$c" | sed '1d;$d' | base64 -d > "$SHOT"
+if [[ -n ${SHOT:-} ]]; then   # (the menu: its window, its File popup open)
+  awk -v o="${SHOT%.ppm}" '/^rulsw-mshot-begin/{n++; f=o (n==1 ? ".menu" : ".popup") ".b64"; next} /^rulsw-mshot-end/{f=""} f{print > f}' "$c"
+  for k in menu popup; do [[ -f ${SHOT%.ppm}.$k.b64 ]] && base64 -d < "${SHOT%.ppm}.$k.b64" > "${SHOT%.ppm}.$k.ppm"; rm -f -- "${SHOT%.ppm}.$k.b64"; done
+fi
 grep -a '^rulsw:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rulswtest: missing: $1"; ok=0; }; }
@@ -250,6 +284,11 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \
            'size 0 292 174' 'size 0 312 194' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
+  done
+  need '^rulsw: ntmenu status 0$'
+  for m in 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
+           'command 301' 'command 102' 'tracked 501' 'destroy' 'done'; do
+    need "^rulsw: ntmenu: $m\$"
   done
   need '^rulsw: ntinput: size 2 [0-9]* [0-9]*$'
   need '^rulsw: ntinput: size 1 0 0$'

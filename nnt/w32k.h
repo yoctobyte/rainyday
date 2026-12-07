@@ -49,3 +49,36 @@ int32_t gdi_frame_text_width(const struct logfont *lf, const uint16_t *s, int n,
 uint64_t gdi_stock(int i);                          /* a stock object */
 void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy);    /* gpsi's: TEXTMETRICW, cxSysFontChar, cySysFontChar */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine);    /* nt_win.c's routines (1: answered) */
+
+/* nt_win.c, for nt_menu.c: the desktop's heap, the handle table */
+uint32_t w32k_alloc(uint32_t n);                /* zeroed; 0: none */
+void w32k_free(uint32_t off);
+uint64_t w32k_handle_new(int type, uint32_t obj);
+void w32k_handle_free(uint64_t h);
+uint32_t w32k_handle_obj(uint64_t h, int type); /* the object (offset); 0: no such handle */
+uint64_t w32k_handle_of(uint32_t obj);
+uint32_t w32k_desk_info(void);
+
+/* nt_menu.c: menus, the model (MENU and ITEMs in the desktop's heap, as user32 reads them).
+   What shows them and runs them (the menu bar, popups, the menu loop) is nt_win.c's: a presentation of
+   this model, which another (a host's global menu bar) can replace. */
+#define TYPE_MENU 2
+#define MFT_BITMAP 0x4u
+#define MFT_SEPARATOR 0x800u
+#define MFT_RADIOCHECK 0x200u
+#define MFT_RIGHTJUSTIFY 0x4000u
+#define MFS_GRAYED 0x3u
+#define MFS_CHECKED 0x8u
+#define MFS_HILITE 0x80u
+#define MFS_DEFAULT 0x1000u
+#define MNF_POPUP 0x1u
+uint32_t menu_of(uint64_t hmenu);               /* MENU (offset); 0: none */
+uint64_t menu_handle(uint32_t m);
+int menu_count(uint32_t m);
+uint32_t menu_item(uint32_t m, int i);          /* ITEM (offset); 0: none */
+uint32_t menu_sub(uint32_t item);               /* its popup (MENU offset), 0: none */
+int menu_text(uint32_t item, const uint16_t **s); /* its text (UTF-16): length */
+int menu_find(uint32_t *m, uint32_t id, int bypos); /* the item's index; *m: the menu it is in (by command: also in popups) */
+void menu_gone(int pid);                        /* a process's menus */
+void menu_changed(uint32_t m);                  /* nt_win.c: the presentation told (an open menu redrawn) */
+void menu_closing(uint32_t m);                  /* (one being destroyed: the menu loop ends if it shows it) */

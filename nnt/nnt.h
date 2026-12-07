@@ -178,6 +178,11 @@ handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_exis
         nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
         nt_user_message_call, nt_user_get_thread_state;
 /* painting (nt_win.c), GDI (nt_gdi.c) */
+handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_menu, nt_user_remove_menu,
+    nt_user_check_menu_item, nt_user_enable_menu_item, nt_user_set_menu_default_item, nt_user_thunked_menu_info,
+    nt_user_track_popup_menu_ex, nt_user_end_menu, nt_user_set_menu, nt_user_get_menu_item_rect,
+    nt_user_hilite_menu_item, nt_user_get_system_menu;
+void nt_user_create_menu(struct call *c, int popup);
 handler nt_user_show_window, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
         nt_user_redraw_window, nt_user_get_update_rect, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
         nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;

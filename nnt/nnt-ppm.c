@@ -23,7 +23,8 @@
 #include "backend_proto.h"
 
 #define NWIN 256
-static struct win { uint64_t id; char title[128]; uint32_t *px; int32_t w, h, x, y; } wins[NWIN];
+static struct win { uint64_t id; char title[128]; uint32_t *px; int32_t w, h, x, y; unsigned seq; } wins[NWIN];
+static unsigned seqs;
 static const char *dir = ".";
 
 static struct win *win_of(uint64_t id, int make)
@@ -38,6 +39,7 @@ static struct win *win_of(uint64_t id, int make)
     if (make && f) {
         memset(f, 0, sizeof *f);
         f->id = id;
+        f->seq = ++seqs;
         snprintf(f->title, sizeof f->title, "%llx", (unsigned long long)id);
     }
     return make ? f : 0;
@@ -79,12 +81,14 @@ static void write_ppm(struct win *w)
         unlink(tmp);
 }
 
+/* (several with that title, as menus' popups: the newest) */
 static struct win *win_titled(const char *t)
 {
+    struct win *f = 0;
     for (int i = 0; i < NWIN; i++)
-        if (wins[i].id && !strcmp(wins[i].title, t))
-            return &wins[i];
-    return 0;
+        if (wins[i].id && !strcmp(wins[i].title, t) && (!f || wins[i].seq > f->seq))
+            f = &wins[i];
+    return f;
 }
 
 static void say(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind)
