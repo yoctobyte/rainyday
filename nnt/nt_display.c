@@ -325,3 +325,42 @@ void display_flush(void)
         memset(t->damage, 0, sizeof t->damage);
     }
 }
+
+/* ---- input: what the helper says (backend_proto.h) ---- */
+
+int display_fd(void)
+{
+    return rfd;
+}
+
+/* one message from the helper, read and acted on */
+void display_input(void)
+{
+    struct bkmsg m;
+    char skip[256];
+    ssize_t n = recv(rfd, &m, sizeof m, MSG_WAITALL);
+    if (n != (ssize_t)sizeof m) {
+        remote_lost(n == 0 ? "it ended" : "a short message");
+        return;
+    }
+    for (uint32_t left = m.len; left;) {        /* (a body: none of these has one) */
+        uint32_t k = left < sizeof skip ? left : (uint32_t)sizeof skip;
+        if (recv(rfd, skip, k, MSG_WAITALL) != (ssize_t)k) {
+            remote_lost("a short message");
+            return;
+        }
+        left -= k;
+    }
+    switch (m.type) {
+    case BKM_POINTER:
+        win_pointer(m.id, m.kind, (int)m.owner, m.a);
+        break;
+    case BKM_KEY:
+        win_key(m.id, m.kind != 0, (uint32_t)m.a[0], (uint32_t)m.a[1], (uint32_t)m.a[2]);
+        break;
+    case BKM_CLOSE:
+        win_close(m.id);
+        break;
+    }
+    display_flush();
+}

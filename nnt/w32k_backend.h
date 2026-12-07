@@ -41,3 +41,9 @@ void display_titled(uint32_t top);
 void display_gone(uint32_t top);
 void display_damage(uint32_t top, const int32_t r[4]);  /* its pixels changed (surface coordinates) */
 void display_flush(void);                       /* what changed: presented */
+int display_fd(void);                           /* the helper's socket (-1: none): its input there */
+void display_input(void);                       /* its next message read, acted on */
+/* input (nt_win.c), from the display helper: hwnd its top-level window */
+void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4]);
+void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
+void win_close(uint64_t hwnd);

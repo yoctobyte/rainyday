@@ -23,6 +23,8 @@
 #include "nnt.h"
 void gdi_batch_flush(struct call *c);
 void display_flush(void);
+int display_fd(void);
+void display_input(void);
 #include "kusd.h"
 #include "ntnames.h"
 
@@ -437,6 +439,12 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserFindExistingCursorIcon", nt_user_find_existing_cursor_icon },
     { "NtUserCreateWindowEx", nt_user_create_window_ex },
     { "NtUserDefSetText", nt_user_def_set_text },
+    { "NtUserTranslateMessage", nt_user_translate_message },
+    { "NtUserGetKeyState", nt_user_get_key_state },
+    { "NtUserGetAsyncKeyState", nt_user_get_async_key_state },
+    { "NtUserSetCapture", nt_user_set_capture },
+    { "NtUserSetFocus", nt_user_set_focus },
+    { "NtUserCallNoParam", nt_user_call_no_param },
     { "NtUserDestroyWindow", nt_user_destroy_window },
     { "NtUserSetWindowLongPtr", nt_user_set_window_long_ptr },
     { "NtUserSetWindowLong", nt_user_set_window_long },
@@ -758,7 +766,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "nnt: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
         struct rulsw_req q;
-        struct pollfd pf = { dev, POLLIN, 0 };
+        struct pollfd pf[2] = { { dev, POLLIN, 0 }, { display_fd(), POLLIN, 0 } };
         int ms = waits_expire();
         reg_tick();
         if (kusd) {
@@ -772,7 +780,7 @@ int main(int argc, char **argv)
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */
         }
-        int r = poll(&pf, 1, ms);
+        int r = poll(pf, pf[1].fd >= 0 ? 2 : 1, ms);
         if (r <= 0) {
             if (r < 0 && errno != EINTR) {
                 perror("nnt: poll");
@@ -780,6 +788,10 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        if (pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)))
+            display_input();            /* (the display helper's input: messages queued for the windows) */
+        if (!(pf[0].revents & POLLIN))
+            continue;
         ssize_t n = read(dev, &q, sizeof q);
         if (n < 0 && errno == EINTR)
             continue;

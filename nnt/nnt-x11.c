@@ -118,7 +118,9 @@ static void create(const struct bkmsg *m)
     memset(w, 0, sizeof *w);
     w->id = m->id;
     w->xw = xcb_generate_id(x);
-    uint32_t vals[3] = { scr->black_pixel, m->kind == BK_POPUP, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY };
+    uint32_t vals[3] = { scr->black_pixel, m->kind == BK_POPUP, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_BUTTON_PRESS |
+                           XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_KEY_PRESS |
+                           XCB_EVENT_MASK_KEY_RELEASE };
     xcb_create_window(x, 24, w->xw, scr->root, (int16_t)m->a[0], (int16_t)m->a[1], (uint16_t)(m->a[2] > 0 ? m->a[2] : 1),
                       (uint16_t)(m->a[3] > 0 ? m->a[3] : 1), 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual,
                       XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, vals);
@@ -226,6 +228,107 @@ static int receive(void)
     return 1;
 }
 
+/* the keyboard's map: keycode -> keysyms (the first two levels: plain, shifted) */
+static xcb_keysym_t *keysyms;
+static int min_keycode, keysyms_per;
+
+static void keymap_load(void)
+{
+    const xcb_setup_t *su = xcb_get_setup(x);
+    min_keycode = su->min_keycode;
+    xcb_get_keyboard_mapping_reply_t *r = xcb_get_keyboard_mapping_reply(
+        x, xcb_get_keyboard_mapping(x, su->min_keycode, (uint8_t)(su->max_keycode - su->min_keycode + 1)), 0);
+    if (!r)
+        return;
+    int n = xcb_get_keyboard_mapping_keysyms_length(r);
+    keysyms = malloc((size_t)n * sizeof *keysyms);
+    if (keysyms)
+        memcpy(keysyms, xcb_get_keyboard_mapping_keysyms(r), (size_t)n * sizeof *keysyms);
+    keysyms_per = r->keysyms_per_keycode;
+    free(r);
+}
+
+static xcb_keysym_t keysym_of(xcb_keycode_t k, int level)
+{
+    if (!keysyms || k < min_keycode || keysyms_per < 1)
+        return 0;
+    xcb_keysym_t *e = keysyms + (size_t)(k - min_keycode) * (size_t)keysyms_per;
+    return level && keysyms_per > 1 && e[1] ? e[1] : e[0];
+}
+
+/* an X keysym (the unshifted one) -> Windows' virtual-key code; 0: none */
+static uint32_t vk_of(xcb_keysym_t ks)
+{
+    if (ks >= 'a' && ks <= 'z')
+        return ks - 'a' + 'A';
+    if ((ks >= '0' && ks <= '9') || ks == ' ')
+        return ks;
+    if (ks >= 0xffbe && ks <= 0xffc9)
+        return 0x70 + (ks - 0xffbe);            /* F1..F12 */
+    switch (ks) {
+    case 0xff08: return 0x08;                   /* BackSpace */
+    case 0xff09: return 0x09;                   /* Tab */
+    case 0xff0d: case 0xff8d: return 0x0D;      /* Return, KP_Enter */
+    case 0xff1b: return 0x1B;                   /* Escape */
+    case 0xff50: return 0x24;                   /* Home */
+    case 0xff51: return 0x25;                   /* Left */
+    case 0xff52: return 0x26;
+    case 0xff53: return 0x27;
+    case 0xff54: return 0x28;                   /* Down */
+    case 0xff55: return 0x21;                   /* Prior */
+    case 0xff56: return 0x22;                   /* Next */
+    case 0xff57: return 0x23;                   /* End */
+    case 0xff63: return 0x2D;                   /* Insert */
+    case 0xffff: return 0x2E;                   /* Delete */
+    case 0xffe1: case 0xffe2: return 0x10;      /* Shift */
+    case 0xffe3: case 0xffe4: return 0x11;      /* Control */
+    case 0xffe9: case 0xffea: case 0xfe03: return 0x12;     /* Alt, AltGr */
+    case 0xffe5: return 0x14;                   /* Caps_Lock */
+    case '-': return 0xBD;
+    case '=': return 0xBB;
+    case ',': return 0xBC;
+    case '.': return 0xBE;
+    case '/': return 0xBF;
+    case ';': return 0xBA;
+    case '\'': return 0xDE;
+    case '[': return 0xDB;
+    case ']': return 0xDD;
+    case '\\': return 0xDC;
+    case '`': return 0xC0;
+    }
+    return 0;
+}
+
+/* the character a keysym types (Latin-1 and the few control keys; Unicode keysyms 0x01xxxxxx) */
+static uint32_t char_of(xcb_keysym_t ks)
+{
+    if ((ks >= 0x20 && ks <= 0x7e) || (ks >= 0xa0 && ks <= 0xff))
+        return ks;
+    if ((ks & 0xff000000u) == 0x01000000u)
+        return ks & 0xffffff;
+    switch (ks) {
+    case 0xff08: return 8;
+    case 0xff09: return 9;
+    case 0xff0d: case 0xff8d: return 13;
+    case 0xff1b: return 27;
+    }
+    return 0;
+}
+
+static struct win *win_of_xw(xcb_window_t xw)
+{
+    for (int i = 0; i < NWIN; i++)
+        if (wins[i].xw && wins[i].xw == xw)
+            return &wins[i];
+    return 0;
+}
+
+static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind)
+{
+    struct bkmsg m = { type, 0, id, owner, { a0, a1, a2, a3 }, kind, 0 };
+    say(&m);
+}
+
 static void event(xcb_generic_event_t *e)
 {
     switch (e->response_type & 0x7F) {
@@ -236,7 +339,49 @@ static void event(xcb_generic_event_t *e)
                 put(&wins[i], ex->x, ex->y, ex->x + ex->width, ex->y + ex->height);
         break;
     }
-    /* (input, configure, close, focus: to NNT, with M4's input step) */
+    case XCB_BUTTON_PRESS:
+    case XCB_BUTTON_RELEASE: {
+        xcb_button_press_event_t *b = (xcb_button_press_event_t *)e;
+        struct win *w = win_of_xw(b->event);
+        int button = b->detail == 1 ? 1 : b->detail == 3 ? 2 : b->detail == 2 ? 3 : 0;   /* (X's 2 is the middle) */
+        if (w && button)                /* (the wheel, 4-7: later, WM_MOUSEWHEEL) */
+            tell(BKM_POINTER, w->id, (uint64_t)button, b->event_x, b->event_y, b->root_x, b->root_y,
+                 (e->response_type & 0x7F) == XCB_BUTTON_PRESS ? BK_PTR_DOWN : BK_PTR_UP);
+        break;
+    }
+    case XCB_MOTION_NOTIFY: {
+        xcb_motion_notify_event_t *mv = (xcb_motion_notify_event_t *)e;
+        struct win *w = win_of_xw(mv->event);
+        if (w)
+            tell(BKM_POINTER, w->id, 0, mv->event_x, mv->event_y, mv->root_x, mv->root_y, BK_PTR_MOVE);
+        break;
+    }
+    case XCB_KEY_PRESS:
+    case XCB_KEY_RELEASE: {
+        xcb_key_press_event_t *k = (xcb_key_press_event_t *)e;
+        struct win *w = win_of_xw(k->event);
+        uint32_t vk = vk_of(keysym_of(k->detail, 0));
+        if (!w || !vk)
+            break;
+        int shift = (k->state & XCB_MOD_MASK_SHIFT) != 0, caps = (k->state & XCB_MOD_MASK_LOCK) != 0;
+        uint32_t ch = char_of(keysym_of(k->detail, shift));
+        if (caps && ch >= 'a' && ch <= 'z')
+            ch -= 32;
+        else if (caps && ch >= 'A' && ch <= 'Z' && shift)
+            ch += 32;
+        int down = (e->response_type & 0x7F) == XCB_KEY_PRESS;
+        /* (evdev's keycode less 8: the PC scan code, for the keys that matter here) */
+        tell(BKM_KEY, w->id, 0, (int32_t)vk, k->detail >= 8 ? k->detail - 8 : 0, down ? (int32_t)ch : 0, 0, down);
+        break;
+    }
+    case XCB_CLIENT_MESSAGE: {
+        xcb_client_message_event_t *cm = (xcb_client_message_event_t *)e;
+        struct win *w = win_of_xw(cm->window);
+        if (w && cm->type == a_wm_protocols && cm->data.data32[0] == a_wm_delete)
+            tell(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
+        break;
+    }
+    /* (configure: a window manager's moves and sizes; focus: later) */
     }
 }
 
@@ -268,6 +413,7 @@ int main(int argc, char **argv)
     a_utf8 = atom("UTF8_STRING");
     a_wm_delete = atom("WM_DELETE_WINDOW");
     a_wm_protocols = atom("WM_PROTOCOLS");
+    keymap_load();
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
     say(&hello);
     struct pollfd p[2] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 } };

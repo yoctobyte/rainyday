@@ -2,8 +2,16 @@
    presented window's pixels to DIR/<its title>.ppm (P6): for tests (it runs
    NNT's out-of-process path: the socket, shared memory, fd passing) and
    for looking. NNT_DISPLAY=ppm:DIR.
+   Input, for tests: lines appended to DIR/input (read as they come), each
+   for the window with that title (the rest of the line), coordinates in
+   the window (its top left 0 0):
+     move X Y TITLE | down B X Y TITLE | up B X Y TITLE | click B X Y TITLE
+     key VK CH TITLE (down and up; CH the character typed, decimal, 0 none)
+     close TITLE                         (B: 1 left, 2 right, 3 middle)
      cc -O2 -static -o nnt-ppm nnt-ppm.c */
 #define _GNU_SOURCE
+#include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +22,7 @@
 #include "backend_proto.h"
 
 #define NWIN 256
-static struct win { uint64_t id; char title[128]; uint32_t *px; int32_t w, h; } wins[NWIN];
+static struct win { uint64_t id; char title[128]; uint32_t *px; int32_t w, h, x, y; } wins[NWIN];
 static const char *dir = ".";
 
 static struct win *win_of(uint64_t id, int make)
@@ -70,6 +78,88 @@ static void write_ppm(struct win *w)
         unlink(tmp);
 }
 
+static struct win *win_titled(const char *t)
+{
+    for (int i = 0; i < NWIN; i++)
+        if (wins[i].id && !strcmp(wins[i].title, t))
+            return &wins[i];
+    return 0;
+}
+
+static void say(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind)
+{
+    struct bkmsg m = { type, 0, id, owner, { a0, a1, a2, a3 }, kind, 0 };
+    if (send(3, &m, sizeof m, MSG_NOSIGNAL) != (ssize_t)sizeof m)
+        exit(0);
+}
+
+/* one line of DIR/input */
+static void input_line(char *l)
+{
+    char cmd[16];
+    int b = 0, x = 0, y = 0, n = 0;
+    if (sscanf(l, "%15s %n", cmd, &n) != 1)
+        return;
+    char *rest = l + n;
+    int k = 0;
+    if (!strcmp(cmd, "move") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
+    } else if ((!strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "click")) &&
+               sscanf(rest, "%d %d %d %n", &b, &x, &y, &k) == 3) {
+    } else if (!strcmp(cmd, "key") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
+    } else if (!strcmp(cmd, "close")) {
+    } else {
+        fprintf(stderr, "nnt-ppm: input: %s?\n", l);
+        return;
+    }
+    struct win *w = win_titled(rest + k);
+    fprintf(stderr, "nnt-ppm: input: %s\n", l);
+    if (!w) {
+        fprintf(stderr, "nnt-ppm: input: no window \"%s\"\n", rest + k);
+        return;
+    }
+    if (!strcmp(cmd, "move"))
+        say(BKM_POINTER, w->id, 0, x, y, w->x + x, w->y + y, BK_PTR_MOVE);
+    else if (!strcmp(cmd, "key")) {    /* (x: the virtual key, y: the character; its scan code made up) */
+        say(BKM_KEY, w->id, 0, x, 0x80 + (x & 0x7F), y, 0, 1);
+        say(BKM_KEY, w->id, 0, x, 0x80 + (x & 0x7F), 0, 0, 0);
+    } else if (!strcmp(cmd, "close"))
+        say(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
+    else {
+        say(BKM_POINTER, w->id, 0, x, y, w->x + x, w->y + y, BK_PTR_MOVE);
+        if (strcmp(cmd, "up"))
+            say(BKM_POINTER, w->id, (uint64_t)b, x, y, w->x + x, w->y + y, BK_PTR_DOWN);
+        if (strcmp(cmd, "down"))
+            say(BKM_POINTER, w->id, (uint64_t)b, x, y, w->x + x, w->y + y, BK_PTR_UP);
+    }
+}
+
+/* the lines added to DIR/input since last time */
+static void input_poll(void)
+{
+    static off_t at;
+    static char line[600];
+    static size_t ll;
+    char p[512];
+    snprintf(p, sizeof p, "%s/input", dir);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    char b[1024];
+    ssize_t n;
+    while ((n = pread(fd, b, sizeof b, at)) > 0) {
+        at += n;
+        for (ssize_t i = 0; i < n; i++) {
+            if (b[i] == '\n') {
+                line[ll] = 0;
+                input_line(line);
+                ll = 0;
+            } else if (ll + 1 < sizeof line)
+                line[ll++] = b[i];
+        }
+    }
+    close(fd);
+}
+
 int main(int argc, char **argv)
 {
     static char buf[BKM_MAX];
@@ -79,6 +169,11 @@ int main(int argc, char **argv)
     if (send(3, &hello, sizeof hello, MSG_NOSIGNAL) != (ssize_t)sizeof hello)
         return 1;
     for (;;) {
+        struct pollfd pf = { 3, POLLIN, 0 };
+        int ready = poll(&pf, 1, 50);
+        input_poll();                   /* (the test's input, if any) */
+        if (ready <= 0)
+            continue;
         struct bkmsg m;
         union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
         struct iovec v = { &m, sizeof m };
@@ -95,6 +190,10 @@ int main(int argc, char **argv)
         if (m.len > sizeof buf || (m.len && recv(3, buf, m.len, MSG_WAITALL) != (ssize_t)m.len))
             return 0;
         struct win *w = win_of(m.id, m.type == BKM_CREATE);
+        if (w && (m.type == BKM_CREATE || m.type == BKM_CONFIGURE)) {
+            w->x = m.a[0];
+            w->y = m.a[1];
+        }
         switch (m.type) {
         case BKM_DESTROY:
             if (w) {

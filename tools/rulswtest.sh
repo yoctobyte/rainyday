@@ -52,6 +52,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe"
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
@@ -75,7 +76,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe")
   for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/nnt/c/ReactOS/Fonts/$f=$fonts/$f"); done
   m2+=("var/lib/nnt/machine.reg=$here/../nnt/registry/machine.reg" "var/lib/nnt/user.reg=$here/../nnt/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
@@ -132,6 +133,26 @@ if [ -e /bin/nthello.exe ]; then
   n=$(od -An -v -tx1 -w3 -j $((15 + 3 * (12 * 320 + 7))) -N $((3 * 100)) "$T" | grep -c ' ff ff ff$')   # (one pixel a line; not awk: busybox-pxx's n++ is broken)
   echo "rulsw: frame: title pixels $([ "$n" -gt 5 ] && echo white || echo "none ($n)")"
   if [ -n "$SHOT" ]; then echo "rulsw-shot-begin"; base64 "$T"; echo "rulsw-shot-end"; fi
+  # input (nnt-ppm's input file, as a display helper's events): a click, a key, a drag on the caption, the close button
+  ntinput.exe > /tmp/input.out 2>&1 &
+  ip=$!
+  waitfor() { i=0; while [ $i -lt 100 ] && ! grep -q "$1" /tmp/input.out; do usleep 100000; i=$((i+1)); done; }
+  waitfor 'ntinput: ready'; usleep 500000
+  W="Input in NNT"
+  printf 'click 1 50 60 %s\nkey 65 97 %s\n' "$W" "$W" >> /tmp/disp/input
+  waitfor 'ntinput: char'
+  printf 'down 1 100 10 %s\nmove 150 40 %s\nup 1 150 40 %s\n' "$W" "$W" "$W" >> /tmp/disp/input
+  waitfor 'ntinput: moved'
+  printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input
+  i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
+  if kill -0 $ip 2>/dev/null; then
+    echo "rulsw: ntinput still running"; kill -9 $ip
+    grep -a 'nnt-ppm\|display\|not implemented' /tmp/nnt.log | tail -n 20 | sed 's/^/rulsw: nnt.log: /'
+    ls -la /tmp/disp | sed 's/^/rulsw: disp: /'
+  else
+    wait $ip; echo "rulsw: ntinput status $?"
+  fi
+  sed "s/^/rulsw: /" /tmp/input.out
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -215,6 +236,10 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ppm white ffffff$'
   need '^rulsw: ppm red ff0000$'
   need '^rulsw: nttext status 0$'
+  need '^rulsw: ntinput status 0$'
+  for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' 'close' 'destroy' 'done'; do
+    need "^rulsw: ntinput: $m\$"
+  done
   need '^rulsw: frame: edge d4d0c8 ffffff 404040; caption 0a246a; close button ffffff d4d0c8$'
   need '^rulsw: frame: title pixels white$'
   for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'done'; do

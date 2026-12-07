@@ -173,7 +173,8 @@ handler nt_gdi_open_dcw;
 handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
 /* nt_win.c: windows, classes, messages */
 handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_existing_cursor_icon,
-        nt_user_create_window_ex, nt_user_def_set_text, nt_user_destroy_window, nt_user_set_window_long_ptr,
+        nt_user_create_window_ex, nt_user_def_set_text, nt_user_translate_message, nt_user_get_key_state,
+        nt_user_get_async_key_state, nt_user_set_capture, nt_user_set_focus, nt_user_call_no_param, nt_user_destroy_window, nt_user_set_window_long_ptr,
         nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
         nt_user_message_call, nt_user_get_thread_state;
 /* painting (nt_win.c), GDI (nt_gdi.c) */

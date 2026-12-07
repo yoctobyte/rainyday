@@ -26,6 +26,7 @@
 #include "w32k.h"
 #include "w32k_backend.h"
 #include "nt_font.h"
+#include "backend_proto.h"
 
 #define FIRST_USER_HANDLE 0x0020
 #define TYPE_FREE 0
@@ -524,12 +525,15 @@ static void paint_forget(uint32_t w);
 /* the active top-level window (its frame drawn so): the one shown last (activation proper,
    WM_ACTIVATE and the focus: later) */
 static uint32_t active_wnd;
+static void input_forget(uint32_t w);
+static void activate(uint32_t top);
 
 static void wnd_free(uint32_t w)
 {
     paint_forget(w);
     if (active_wnd == w)
         active_wnd = 0;
+    input_forget(w);
     gdi_window_gone(w);
     uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
     uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));
@@ -869,6 +873,8 @@ void nt_user_create_window_ex(struct call *c)
 }
 
 /* NtUserDefSetText(hwnd, LARGE_STRING *): DefWindowProc's WM_SETTEXT (and WM_NCCREATE's text) */
+static void frame_dirty(uint32_t w);
+
 void nt_user_def_set_text(struct call *c)
 {
     uint32_t w = wnd_of(arg(c, 0));
@@ -878,6 +884,7 @@ void nt_user_def_set_text(struct call *c)
         done_value(c, 0);
         return;
     }
+    frame_dirty(w);                     /* (its caption shows it: WM_SETTEXT's UserPaintCaption) */
     done_value(c, 1);
 }
 
@@ -1142,7 +1149,7 @@ static void show(uint32_t w, int shown)
         A32(WND(w, style)) |= WS_VISIBLE;
         invalidate(w, 0, 1);
         if (top_level(w) == w && (A32(WND(w, style)) & WS_CAPTION) == WS_CAPTION)
-            frame_activate(w);
+            activate(w);
         frame_dirty(w);
     } else {
         A32(WND(w, style)) &= ~WS_VISIBLE;
@@ -1665,6 +1672,108 @@ static void caption_button(uint32_t w, const int32_t b[4], char ch, int enabled)
     gdi_frame_text(w, b, x, y, &g, 1, &lf, syscolor(enabled ? C_BTNTEXT : C_GRAYTEXT));
 }
 
+/* a window's frame, in window coordinates: inside the border, the caption and its buttons */
+#define HTNOWHERE 0
+#define HTCLIENT 1
+#define HTCAPTION 2
+#define HTMINBUTTON 8
+#define HTMAXBUTTON 9
+#define HTLEFT 10
+#define HTBOTTOMRIGHT 17
+#define HTBORDER 18
+#define HTCLOSE 20
+struct ncgeo {
+    int32_t win[4], inner[4];           /* the window; inside its border */
+    int border;                         /* 0 none, 1 thin, 2 dialog, 3 thick (sizing) */
+    int caption;                        /* (cap: valid) */
+    int32_t cap[4];                     /* the caption bar (its line below not in it) */
+    int nbtn;
+    struct { int32_t r[4]; char glyph; int enabled, hit; } btn[3];
+    int32_t text_right;
+};
+
+static void nc_geometry(uint32_t w, struct ncgeo *g)
+{
+    uint32_t st = A32(WND(w, style)), ex = A32(WND(w, ExStyle));
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    memset(g, 0, sizeof *g);
+    g->win[2] = rw[2] - rw[0];
+    g->win[3] = rw[3] - rw[1];
+    memcpy(g->inner, g->win, 16);
+    int32_t b = 0;
+    if (st & WS_THICKFRAME)
+        g->border = 3, b = met(32);
+    else if ((st & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME))
+        g->border = 2, b = met(7);
+    else if (st & WS_BORDER)
+        g->border = 1, b = 1;
+    g->inner[0] += b, g->inner[1] += b, g->inner[2] -= b, g->inner[3] -= b;
+    if ((st & WS_CAPTION) != WS_CAPTION)
+        return;
+    int tool = (ex & WS_EX_TOOLWINDOW) != 0;
+    g->caption = 1;
+    memcpy(g->cap, g->inner, 16);
+    g->cap[3] = g->inner[1] + (tool ? met(51) : met(4)) - 1;
+    g->text_right = g->cap[2] - 2;
+    if (!(st & WS_SYSMENU))
+        return;
+    int32_t bw = (tool ? met(52) : met(30)) - 2, bh = (tool ? met(53) : met(31)) - 4;
+    int32_t top = g->cap[1] + (g->cap[3] - g->cap[1] - bh) / 2, right = g->cap[2] - 2;
+    int32_t x[3] = { right - bw, right - 2 - 2 * bw, right - 2 - 3 * bw };
+    int n = !tool && (st & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) ? 3 : 1;
+    const char glyph[3] = { 'r', (st & WS_MAXIMIZE) ? '2' : '1', '0' };
+    const int en[3] = { 1, (st & WS_MAXIMIZEBOX) != 0, (st & WS_MINIMIZEBOX) != 0 };
+    const int hit[3] = { HTCLOSE, HTMAXBUTTON, HTMINBUTTON };
+    for (int i = 0; i < n; i++) {
+        int32_t r[4] = { x[i], top, x[i] + bw, top + bh };
+        memcpy(g->btn[i].r, r, 16);
+        g->btn[i].glyph = glyph[i];
+        g->btn[i].enabled = en[i];
+        g->btn[i].hit = hit[i];
+    }
+    g->nbtn = n;
+    g->text_right = x[n - 1];
+}
+
+static int in_rect(const int32_t r[4], int32_t x, int32_t y)
+{
+    return x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+}
+
+/* what part of window w a point is (window coordinates): HT* (DefWindowProc's WM_NCHITTEST) */
+static int nc_hit(uint32_t w, int32_t x, int32_t y)
+{
+    struct ncgeo g;
+    nc_geometry(w, &g);
+    if (!in_rect(g.win, x, y))
+        return HTNOWHERE;
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
+    int32_t cl[4] = { rcl[0] - rw[0], rcl[1] - rw[1], rcl[2] - rw[0], rcl[3] - rw[1] };
+    if (in_rect(cl, x, y))
+        return HTCLIENT;
+    for (int i = 0; i < g.nbtn; i++)
+        if (in_rect(g.btn[i].r, x, y))
+            return g.btn[i].hit;
+    if (g.caption && in_rect(g.cap, x, y))
+        return HTCAPTION;
+    if (!in_rect(g.inner, x, y)) {      /* the border: thick ones size (corners as far as a caption's height) */
+        if (g.border != 3)
+            return HTBORDER;
+        int32_t k = met(4);
+        int l = x < g.inner[0], r = x >= g.inner[2], t = y < g.inner[1], b = y >= g.inner[3];
+        if (!l && !r)
+            l = x < k, r = x >= g.win[2] - k;
+        if (!t && !b)
+            t = y < k, b = y >= g.win[3] - k;
+        if (t)
+            return l ? 13 : r ? 14 : 12;     /* HTTOPLEFT, HTTOPRIGHT, HTTOP */
+        if (b)
+            return l ? 16 : r ? HTBOTTOMRIGHT : 15;
+        return l ? HTLEFT : 11;              /* HTLEFT, HTRIGHT */
+    }
+    return HTBORDER;                    /* (menus, scroll bars: later) */
+}
+
 /* the whole frame of window w: border, caption (its text, its buttons), the client edge */
 static void nc_paint(uint32_t w)
 {
@@ -1673,20 +1782,19 @@ static void nc_paint(uint32_t w)
     uint32_t st = A32(WND(w, style)), ex = A32(WND(w, ExStyle));
     int active = (A32(WND(w, state)) & WNDS_ACTIVEFRAME) != 0;
     int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
-    int32_t r[4] = { 0, 0, rw[2] - rw[0], rw[3] - rw[1] };
-    if ((st & WS_THICKFRAME) || (st & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME)) {
+    struct ncgeo g;
+    nc_geometry(w, &g);
+    int32_t r[4] = { 0, 0, g.win[2], g.win[3] };
+    if (g.border >= 2) {
         ring(w, r, syscolor(C_3DLIGHT), syscolor(C_3DDKSHADOW));
         ring(w, r, syscolor(C_BTNHIGHLIGHT), syscolor(C_BTNSHADOW));
-        int thick = (st & WS_THICKFRAME) != 0;
-        uint32_t fc = syscolor(thick ? (active ? C_ACTIVEBORDER : C_INACTIVEBORDER) : C_BTNFACE);
-        for (int k = (thick ? met(32) : met(7)) - 2; k > 0; k--)
+        uint32_t fc = syscolor(g.border == 3 ? (active ? C_ACTIVEBORDER : C_INACTIVEBORDER) : C_BTNFACE);
+        while (r[0] < g.inner[0])
             ring(w, r, fc, fc);
-    } else if (st & WS_BORDER)
+    } else if (g.border == 1)
         ring(w, r, syscolor(C_WINDOWFRAME), syscolor(C_WINDOWFRAME));
-    if ((st & WS_CAPTION) == WS_CAPTION) {
-        int tool = (ex & WS_EX_TOOLWINDOW) != 0;
-        int32_t ch = tool ? met(51) : met(4);
-        int32_t cap[4] = { r[0], r[1], r[2], r[1] + ch - 1 }, line[4] = { r[0], cap[3], r[2], cap[3] + 1 };
+    if (g.caption) {
+        int32_t *cap = g.cap, line[4] = { cap[0], cap[3], cap[2], cap[3] + 1 };
         gdi_frame_fill(w, line, syscolor(C_BTNFACE));
         uint32_t a = syscolor(active ? C_ACTIVECAPTION : C_INACTIVECAPTION);
         uint32_t z = syscolor(active ? C_GRADIENTACTIVECAPTION : C_GRADIENTINACTIVECAPTION);
@@ -1700,33 +1808,21 @@ static void nc_paint(uint32_t w)
             int32_t col[4] = { cap[0] + x, cap[1], cap[0] + x + 1, cap[3] };
             gdi_frame_fill(w, col, c);
         }
-        int32_t text_right = cap[2] - 2;
-        if (st & WS_SYSMENU) {
-            int32_t bw = (tool ? met(52) : met(30)) - 2, bh = (tool ? met(53) : met(31)) - 4;
-            int32_t top = cap[1] + (cap[3] - cap[1] - bh) / 2, right = cap[2] - 2;
-            int32_t close[4] = { right - bw, top, right, top + bh };
-            caption_button(w, close, 'r', 1);
-            text_right = close[0];
-            if (!tool && (st & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))) {
-                int32_t mx[4] = { close[0] - 2 - bw, top, close[0] - 2, top + bh };
-                int32_t mn[4] = { mx[0] - bw, top, mx[0], top + bh };
-                caption_button(w, mx, (st & WS_MAXIMIZE) ? '2' : '1', (st & WS_MAXIMIZEBOX) != 0);
-                caption_button(w, mn, '0', (st & WS_MINIMIZEBOX) != 0);
-                text_right = mn[0];
-            }
-        }
+        for (int i = 0; i < g.nbtn; i++)
+            caption_button(w, g.btn[i].r, g.btn[i].glyph, g.btn[i].enabled);
         uint32_t nb = A32(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Length) / 2;
         uint64_t buf = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
         if (nb && buf) {
             struct logfont lf;
-            lf_face(&lf, "Tahoma", tool ? -10 : -11, 700);      /* (NONCLIENTMETRICS' caption fonts, ReactOS's) */
+            lf_face(&lf, "Tahoma", (ex & WS_EX_TOOLWINDOW) ? -10 : -11, 700);  /* (NONCLIENTMETRICS' caption fonts, ReactOS's) */
             int32_t th = 0;
             gdi_frame_text_width(&lf, (const uint16_t *)AREA(OFF(buf)), (int)nb, &th);
-            int32_t clip[4] = { cap[0] + 2, cap[1], text_right - 2, cap[3] };
+            int32_t clip[4] = { cap[0] + 2, cap[1], g.text_right - 2, cap[3] };
             gdi_frame_text(w, clip, cap[0] + 3, cap[1] + (cap[3] - cap[1] - th) / 2, (const uint16_t *)AREA(OFF(buf)),
                            (int)nb, &lf, syscolor(active ? C_CAPTIONTEXT : C_INACTIVECAPTIONTEXT));
         }
     }
+    (void)st;
     if (ex & WS_EX_CLIENTEDGE) {        /* (sunken, around the client area) */
         int32_t e[4] = { rcl[0] - rw[0] - 2, rcl[1] - rw[1] - 2, rcl[2] - rw[0] + 2, rcl[3] - rw[1] + 2 };
         ring(w, e, syscolor(C_BTNSHADOW), syscolor(C_BTNHIGHLIGHT));
@@ -1736,11 +1832,49 @@ static void nc_paint(uint32_t w)
 }
 
 /* NtUserMessageCall's FNID_DEFWINDOWPROC: what user32's DefWindowProc hands win32k */
+/* WM_SYSCOMMAND's SC_CLOSE: WM_CLOSE sent (its DefWindowProc: DestroyWindow) */
+struct sysclose { uint64_t result_at; };
+
+static void sys_closed(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct sysclose *s = state;
+    uint64_t zero = 0;
+    cbwnd_clear(c);
+    if (s->result_at)
+        poke(c->q.pid, s->result_at, &zero, 8);
+    callback_finish(c, 1);
+}
+
 static void def_window_proc(struct call *c, uint32_t w)
 {
     uint32_t msg = (uint32_t)arg(c, 1);
     uint64_t wp = arg(c, 2), lp = arg(c, 3), result = 0;
-    if (msg == WM_NCCALCSIZE) {         /* lParam: the window's RECT (or NCCALCSIZE_PARAMS: its first) -> the client's */
+    if (msg == 0x0112 /* WM_SYSCOMMAND */ && (wp & 0xFFF0) == 0xF060 /* SC_CLOSE */) {
+        struct sysclose *s = calloc(1, sizeof *s);
+        if (s) {
+            s->result_at = arg(c, 4);
+            wnd_call(c, w, 0x0010 /* WM_CLOSE */, 0, 0, 0, -1, sys_closed, s);
+            return;
+        }
+    } else if (msg == 0x0084 /* WM_NCHITTEST */) {     /* lParam: a screen point */
+        int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+        result = (uint64_t)nc_hit(w, (int16_t)(lp & 0xFFFF) - rw[0], (int16_t)(lp >> 16 & 0xFFFF) - rw[1]);
+    } else if (msg == 0x0112) {
+        if (verbose)
+            fprintf(stderr, "nnt: WM_SYSCOMMAND %#llx: not yet\n", (unsigned long long)(wp & 0xFFF0));
+    } else if (msg == 0x00A1 || msg == 0x00A4 || msg == 0x00A3 || msg == 0x00A6 ||    /* WM_NC[LR]BUTTONDOWN, DBLCLK: */
+               msg == 0x0201 || msg == 0x0204 || msg == 0x0207 || msg == 0x0203 ||    /* the input layer tracks them; */
+               msg == 0x0100 || msg == 0x0101 || msg == 0x0104 || msg == 0x0105 ||    /* keys, mouse, showing, positions, */
+               msg == 0x0106 || msg == 0x0018 || msg == 0x0046 || msg == 0x0047 ||    /* the cursor: nothing more here */
+               msg == 0x0020 || msg == 0x001F || msg == 0x000F || msg == 0x0015) {
+        if (msg == 0x000F) {            /* WM_PAINT reaching win32k (no procedure painted): its frame, validated */
+            struct upd *u = upd_find(w);
+            if (u && u->frame)
+                nc_paint(w);
+            validate(w);
+        }
+    } else if (msg == WM_NCCALCSIZE) {         /* lParam: the window's RECT (or NCCALCSIZE_PARAMS: its first) -> the client's */
         int32_t r[4], e[4];
         if (!lp || peek(c->q.pid, lp, r, 16)) {
             done_value(c, 0);
@@ -1836,6 +1970,10 @@ void nt_user_dispatch_message(struct call *c)
 }
 
 /* NtUserGetThreadState(routine) */
+static uint64_t thread_wnd(struct gthr *t, uint32_t w);
+static uint32_t focus_wnd, capture_wnd;
+static int capture_set;
+
 void nt_user_get_thread_state(struct call *c)
 {
     struct gthr *t = gui_thread(c);
@@ -1854,7 +1992,15 @@ void nt_user_get_thread_state(struct call *c)
     case 11:                            /* THREADSTATE_GETMESSAGETIME */
         done_value(c, now_ms());
         return;
-    case 0: case 1: case 2:             /* focus, active, capture: none yet */
+    case 0:                             /* THREADSTATE_FOCUSWINDOW */
+        done_value(c, thread_wnd(t, focus_wnd));
+        return;
+    case 1:                             /* ACTIVEWINDOW */
+        done_value(c, thread_wnd(t, active_wnd));
+        return;
+    case 2:                             /* CAPTUREWINDOW (SetCapture's: a button held is not one) */
+        done_value(c, capture_set ? thread_wnd(t, capture_wnd) : 0);
+        return;
     case 5:                             /* GETINPUTSTATE */
     case 9:                             /* GETMESSAGEEXTRAINFO */
     case 10:                            /* INSENDMESSAGE */
@@ -1910,4 +2056,335 @@ void win_gone(int pid)
             heap_free(gproc[i].ppi);
             gproc[i].pid = 0;
         }
+}
+
+/* ---- input: the pointer and the keyboard, from the display helper (nt_display.c) ---- */
+
+#define WM_MOUSEMOVE 0x0200
+#define WM_LBUTTONDOWN 0x0201
+#define WM_NCMOUSEMOVE 0x00A0
+#define WM_NCLBUTTONDOWN 0x00A1
+#define WM_KEYDOWN 0x0100
+#define WM_KEYUP 0x0101
+#define WM_CHAR 0x0102
+#define WM_SYSKEYDOWN 0x0104
+#define WM_SYSKEYUP 0x0105
+#define WM_SYSCHAR 0x0106
+#define WM_SYSCOMMAND 0x0112
+#define SC_MINIMIZE 0xF020
+#define SC_MAXIMIZE 0xF030
+#define SC_CLOSE 0xF060
+#define SC_RESTORE 0xF120
+#define VK_SHIFT 0x10
+#define VK_CONTROL 0x11
+#define VK_MENU 0x12
+
+/* (focus_wnd, capture_wnd: declared above; capture_wnd SetCapture's, or the window a button went down in) */
+static int buttons;                       /* MK_LBUTTON 1, MK_RBUTTON 2, MK_MBUTTON 0x10 */
+static uint8_t keys[256];                 /* 0x80 down, 0x01 toggled (GetKeyState's) */
+static uint32_t key_char[512];
+static int32_t last_sx, last_sy;               /* (the pointer's last screen point: GetMessagePos) */            /* the character a scan code typed last (TranslateMessage's) */
+static struct { uint32_t w; int hit; int32_t sx, sy, wx, wy; } press;   /* a button down on a frame */
+
+static void input_forget(uint32_t w)
+{
+    if (focus_wnd == w)
+        focus_wnd = 0;
+    if (capture_wnd == w)
+        capture_wnd = 0, capture_set = 0;
+    if (press.w == w)
+        press.w = 0;
+}
+
+/* a message posted to a window's thread (input's: as PostMessage) */
+static void post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
+{
+    struct gthr *t = thread_of(w);
+    struct qmsg *m = t ? calloc(1, sizeof *m) : 0;
+    if (!m)
+        return;
+    m->hwnd = hwnd_of(w);
+    m->msg = msg;
+    m->wp = wp;
+    m->lp = lp;
+    m->time = now_ms();
+    *t->posted_end = m;
+    t->posted_end = &m->next;
+    wake(t);
+}
+
+static uint32_t live_wnd(uint64_t hwnd)
+{
+    uint32_t w = hwnd ? wnd_of(hwnd) : 0;
+    return w && w != desk_wnd ? w : 0;
+}
+
+/* the window at a screen point in w (its children's, the deepest; Z order: the first child on top) */
+static uint32_t window_at(uint32_t w, int32_t sx, int32_t sy)
+{
+    for (int depth = 0; depth < 32; depth++) {
+        int32_t *rcl = (int32_t *)AREA(WND(w, rcClient));
+        if (!in_rect(rcl, sx, sy))
+            return w;
+        uint32_t found = 0;
+        for (uint64_t ch = A64(WND(w, spwndChild)); ch && !found; ch = A64(WND(OFF(ch), spwndNext))) {
+            uint32_t c = OFF(ch);
+            if ((A32(WND(c, style)) & WS_VISIBLE) && in_rect((int32_t *)AREA(WND(c, rcWindow)), sx, sy))
+                found = c;
+        }
+        if (!found)
+            return w;
+        w = found;
+    }
+    return w;
+}
+
+/* a top-level window and all within it moved to (x, y) on the screen */
+static void offset_tree(uint32_t w, int32_t dx, int32_t dy, int depth)
+{
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
+    rw[0] += dx, rw[2] += dx, rw[1] += dy, rw[3] += dy;
+    rcl[0] += dx, rcl[2] += dx, rcl[1] += dy, rcl[3] += dy;
+    if (depth < 32)
+        for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+            offset_tree(OFF(ch), dx, dy, depth + 1);
+}
+
+static void move_top(uint32_t w, int32_t x, int32_t y)
+{
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    int32_t dx = x - rw[0], dy = y - rw[1];
+    if (!dx && !dy)
+        return;
+    offset_tree(w, dx, dy, 0);
+    display_moved(w);
+    int32_t *rcl = (int32_t *)AREA(WND(w, rcClient));
+    post(w, 0x0003 /* WM_MOVE */, 0, (uint64_t)(uint16_t)rcl[0] | (uint64_t)(uint16_t)rcl[1] << 16);
+}
+
+/* activated: its frame drawn so, the keyboard's (a click on it, or shown) */
+static void activate(uint32_t top)
+{
+    if (!top || top == active_wnd)
+        return;
+    frame_activate(top);
+    if (!focus_wnd || top_level(focus_wnd) != top)
+        focus_wnd = top;
+}
+
+static int mk_state(void)
+{
+    return buttons | ((keys[VK_SHIFT] & 0x80) ? 4 : 0) | ((keys[VK_CONTROL] & 0x80) ? 8 : 0);
+}
+
+void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
+{
+    uint32_t top = live_wnd(hwnd);
+    if (!top)
+        return;
+    int32_t *tr = (int32_t *)AREA(WND(top, rcWindow));
+    int32_t sx = tr[0] + a[0], sy = tr[1] + a[1];      /* (the screen point, as NNT places the window) */
+    last_sx = sx, last_sy = sy;
+    int bit = button == 1 ? 1 : button == 2 ? 2 : button == 3 ? 0x10 : 0;
+    if (kind == BK_PTR_DOWN)
+        buttons |= bit;
+    else if (kind == BK_PTR_UP)
+        buttons &= ~bit;
+    if (press.w) {                      /* a button went down on a frame: dragging, or a caption button's */
+        if (!live_wnd(hwnd_of(press.w)))
+            press.w = 0;
+        else if (kind == BK_PTR_MOVE && press.hit == HTCAPTION)
+            move_top(press.w, press.wx + (a[2] - press.sx), press.wy + (a[3] - press.sy));
+        else if (kind == BK_PTR_UP && bit == 1) {
+            uint32_t w = press.w;
+            int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+            int hit = nc_hit(w, sx - rw[0], sy - rw[1]);
+            post(w, WM_NCLBUTTONDOWN + 1, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
+            if (hit == press.hit && (hit == HTCLOSE || hit == HTMINBUTTON || hit == HTMAXBUTTON)) {
+                uint32_t st = A32(WND(w, style));
+                uint64_t sc = hit == HTCLOSE ? SC_CLOSE : hit == HTMINBUTTON ? SC_MINIMIZE
+                            : (st & WS_MAXIMIZE) ? SC_RESTORE : SC_MAXIMIZE;
+                post(w, WM_SYSCOMMAND, sc, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
+            }
+            press.w = 0;
+        }
+        return;
+    }
+    uint32_t w = capture_wnd && live_wnd(hwnd_of(capture_wnd)) ? capture_wnd : window_at(top, sx, sy);
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
+    int hit = capture_wnd ? HTCLIENT : nc_hit(w, sx - rw[0], sy - rw[1]);
+    if (hit == HTNOWHERE)
+        return;
+    if (kind == BK_PTR_DOWN)
+        activate(top_level(w));
+    int which = button == 2 ? 3 : button == 3 ? 6 : 0;          /* (L, R, M: their messages 3 apart) */
+    if (hit == HTCLIENT) {
+        uint32_t msg = kind == BK_PTR_MOVE ? WM_MOUSEMOVE : WM_LBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP);
+        uint64_t lp = (uint64_t)(uint16_t)(sx - rcl[0]) | (uint64_t)(uint16_t)(sy - rcl[1]) << 16;
+        post(w, msg, (uint64_t)mk_state(), lp);
+        if (kind == BK_PTR_DOWN && !capture_wnd)
+            capture_wnd = w;            /* (a button held: its moves and its release are this window's) */
+        if (!buttons && !capture_set)
+            capture_wnd = 0;
+        return;
+    }
+    uint32_t msg = kind == BK_PTR_MOVE ? WM_NCMOUSEMOVE : WM_NCLBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP);
+    post(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
+    if (kind == BK_PTR_DOWN && bit == 1) {
+        press.w = w;
+        press.hit = hit;
+        press.sx = a[2], press.sy = a[3];
+        press.wx = rw[0], press.wy = rw[1];
+    }
+}
+
+void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
+{
+    vk &= 0xFF;
+    int was = (keys[vk] & 0x80) != 0;
+    if (down) {
+        if (!was)
+            keys[vk] ^= 1;
+        keys[vk] |= 0x80;
+        if (ch && (keys[VK_CONTROL] & 0x80) && ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z'))
+            ch &= 0x1F;                 /* (Ctrl+letter: its control character) */
+        key_char[scan & 0x1FF] = ch;
+    } else
+        keys[vk] &= (uint8_t)~0x80;
+    uint32_t top = live_wnd(hwnd);
+    uint32_t w = focus_wnd && live_wnd(hwnd_of(focus_wnd)) ? focus_wnd : active_wnd ? active_wnd : top;
+    if (!w)
+        return;
+    int alt = (keys[VK_MENU] & 0x80) && !(keys[VK_CONTROL] & 0x80);
+    uint32_t msg = alt || vk == VK_MENU ? (down ? WM_SYSKEYDOWN : WM_SYSKEYUP) : (down ? WM_KEYDOWN : WM_KEYUP);
+    uint64_t lp = 1 | (uint64_t)(scan & 0xFF) << 16 | ((scan & 0x100) ? 1ull << 24 : 0) | (alt ? 1ull << 29 : 0) |
+                  (was ? 1ull << 30 : 0) | (down ? 0 : 1ull << 31);
+    post(w, msg, vk, lp);
+}
+
+void win_close(uint64_t hwnd)
+{
+    uint32_t w = live_wnd(hwnd);
+    if (w)
+        post(w, WM_SYSCOMMAND, SC_CLOSE, 0);
+}
+
+/* NtUserTranslateMessage(MSG *, flags): a key down's character posted (WM_CHAR, WM_SYSCHAR) */
+void nt_user_translate_message(struct call *c)
+{
+    struct { uint64_t hwnd; uint32_t msg, pad; uint64_t wp, lp; } m;
+    uint32_t w;
+    if (peek(c->q.pid, arg(c, 0), &m, sizeof m) || (m.msg != WM_KEYDOWN && m.msg != WM_SYSKEYDOWN) ||
+        !(w = live_wnd(m.hwnd))) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t ch = key_char[(m.lp >> 16) & 0x1FF];
+    if (ch)
+        post(w, m.msg == WM_KEYDOWN ? WM_CHAR : WM_SYSCHAR, ch, m.lp);
+    done_value(c, ch != 0);
+}
+
+/* NtUserGetKeyState(vk), NtUserGetAsyncKeyState(vk): SHORT, the top bit down (and the low, toggled) */
+void nt_user_get_key_state(struct call *c)
+{
+    uint8_t k = keys[(uint32_t)arg(c, 0) & 0xFF];
+    done_value(c, (uint64_t)(int64_t)(int16_t)(((k & 0x80) ? 0xFF80 : 0) | (k & 1)));
+}
+
+void nt_user_get_async_key_state(struct call *c)
+{
+    uint8_t k = keys[(uint32_t)arg(c, 0) & 0xFF];
+    done_value(c, (uint64_t)(int64_t)(int16_t)((k & 0x80) ? 0x8000 : 0));
+}
+
+/* NtUserSetCapture(hwnd): the pointer's, the old one returned */
+void nt_user_set_capture(struct call *c)
+{
+    uint64_t old = capture_wnd ? hwnd_of(capture_wnd) : 0;
+    capture_wnd = live_wnd(arg(c, 0));
+    capture_set = capture_wnd != 0;
+    done_value(c, old);
+}
+
+/* NtUserSetFocus(hwnd): the keyboard's (WM_KILLFOCUS to the old one, WM_SETFOCUS to it, when the caller's), the old one */
+struct focusing { uint32_t old, w; uint64_t old_h; int step, called; };
+
+static void focus_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status);
+
+static void focus_step(struct call *c, struct focusing *s)
+{
+    struct gthr *t = gui_thread(c);
+    for (;;) {
+        int step = s->step++;
+        if (step == 0 && s->old && live_wnd(hwnd_of(s->old)) && thread_of(s->old) == t) {
+            s->called = 1;
+            wnd_call(c, s->old, 0x0008 /* WM_KILLFOCUS */, s->w ? hwnd_of(s->w) : 0, 0, 0, -1, focus_next, s);
+            return;
+        }
+        if (step == 1 && s->w && live_wnd(hwnd_of(s->w)) && thread_of(s->w) == t) {
+            s->called = 1;
+            wnd_call(c, s->w, 0x0007 /* WM_SETFOCUS */, s->old_h, 0, 0, -1, focus_next, s);
+            return;
+        }
+        if (step >= 1)
+            break;
+    }
+    if (s->called)                      /* (within a callback chain: its end; s freed with it) */
+        callback_finish(c, s->old_h);
+    else {
+        uint64_t r = s->old_h;
+        free(s);
+        done_value(c, r);
+    }
+}
+
+static void focus_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    cbwnd_clear(c);
+    focus_step(c, state);
+}
+
+void nt_user_set_focus(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    struct focusing *s = calloc(1, sizeof *s);
+    if (!s || (arg(c, 0) && !w)) {
+        free(s);
+        done_value(c, 0);
+        return;
+    }
+    s->old = focus_wnd;
+    s->old_h = focus_wnd ? hwnd_of(focus_wnd) : 0;
+    s->w = w;
+    focus_wnd = w;
+    if (w && top_level(w) != active_wnd && (A32(WND(top_level(w), style)) & WS_CAPTION) == WS_CAPTION)
+        frame_activate(top_level(w));
+    focus_step(c, s);
+}
+
+/* the window state for NtUserGetThreadState: focus, active, capture (the caller's thread's, else 0) */
+static uint64_t thread_wnd(struct gthr *t, uint32_t w)
+{
+    return w && live_wnd(hwnd_of(w)) && thread_of(w) == t ? hwnd_of(w) : 0;
+}
+
+/* NtUserCallNoParam(routine): GetMessagePos (the pointer's last screen point), ReleaseCapture */
+
+void nt_user_call_no_param(struct call *c)
+{
+    uint32_t r = (uint32_t)arg(c, 0);
+    if (r == 9) {                       /* NOPARAM_ROUTINE_GETMSESSAGEPOS */
+        done_value(c, (uint64_t)(uint16_t)last_sx | (uint64_t)(uint16_t)last_sy << 16);
+        return;
+    }
+    if (r == 13) {                      /* NOPARAM_ROUTINE_RELEASECAPTURE (WM_CAPTURECHANGED: later) */
+        capture_wnd = 0;
+        capture_set = 0;
+        done_value(c, 1);
+        return;
+    }
+    fprintf(stderr, "nnt: NtUserCallNoParam: %u not implemented\n", r);
+    done_value(c, 0);
 }
