@@ -2,6 +2,8 @@
    it: button presses and releases (client coordinates, whether it has the
    focus, and the capture: SetCapture, ReleaseCapture), keys (WM_KEYDOWN, and WM_CHAR through
    TranslateMessage), its moves (WM_MOVE: a drag on the caption) and its
+   sizes (WM_SIZE: maximized by its button, restored by the host's window
+   manager, sized by its corner, minimized by its button, restored) and its
    end (the close button: WM_SYSCOMMAND SC_CLOSE, WM_CLOSE, WM_DESTROY).
    The input comes from the display helper (rulswtest: nnt-ppm's input file).
      x86_64-w64-mingw32-gcc -O2 -o ntinput.exe ntinput.c -luser32 -lgdi32 -lkernel32 */
@@ -28,6 +30,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_MOVE:
         printf("ntinput: moved %d %d\n", (short)LOWORD(l), (short)HIWORD(l));
+        return 0;
+    case WM_SIZE:
+        printf("ntinput: size %u %d %d\n", (unsigned)w, (short)LOWORD(l), (short)HIWORD(l));
         return 0;
     case WM_CLOSE:
         printf("ntinput: close\n");

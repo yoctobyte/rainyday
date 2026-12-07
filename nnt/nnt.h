@@ -178,7 +178,7 @@ handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_exis
         nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
         nt_user_message_call, nt_user_get_thread_state;
 /* painting (nt_win.c), GDI (nt_gdi.c) */
-handler nt_user_show_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
+handler nt_user_show_window, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
         nt_user_redraw_window, nt_user_get_update_rect, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
         nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
 handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,

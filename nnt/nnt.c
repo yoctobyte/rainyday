@@ -455,6 +455,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserGetThreadState", nt_user_get_thread_state },
     { "NtGdiOpenDCW", nt_gdi_open_dcw },
     { "NtUserShowWindow", nt_user_show_window },
+    { "NtUserSetWindowPos", nt_user_set_window_pos },
+    { "NtUserMoveWindow", nt_user_move_window },
     { "NtUserCallHwndLock", nt_user_call_hwnd_lock },
     { "NtUserInvalidateRect", nt_user_invalidate_rect },
     { "NtUserValidateRect", nt_user_validate_rect },

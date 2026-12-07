@@ -136,14 +136,21 @@ if [ -e /bin/nthello.exe ]; then
   # input (nnt-ppm's input file, as a display helper's events): a click, a key, a drag on the caption, the close button
   ntinput.exe > /tmp/input.out 2>&1 &
   ip=$!
-  waitfor() { i=0; while [ $i -lt 100 ] && ! grep -q "$1" /tmp/input.out; do usleep 100000; i=$((i+1)); done; }
+  waitfor() { i=0; while [ $i -lt 100 ] && [ "$(grep -c "$1" /tmp/input.out)" -lt "${2:-1}" ]; do usleep 100000; i=$((i+1)); done; }
   waitfor 'ntinput: ready'; usleep 500000
   W="Input in NNT"
   printf 'click 1 50 60 %s\nkey 65 97 %s\n' "$W" "$W" >> /tmp/disp/input
   waitfor 'ntinput: char'
   printf 'down 1 100 10 %s\nmove 150 40 %s\nup 1 150 40 %s\n' "$W" "$W" "$W" >> /tmp/disp/input
-  waitfor 'ntinput: moved'
-  printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input
+  waitfor 'ntinput: moved 54 52'
+  # maximized by its button, restored by the host, sized by its corner, minimized by its button, restored by the host
+  printf 'click 1 271 12 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 2 '
+  printf 'state 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 292 174' 2
+  printf 'down 1 298 198 %s\nmove 308 208 %s\nmove 318 218 %s\nup 1 318 218 %s\n' "$W" "$W" "$W" "$W" >> /tmp/disp/input
+  waitfor 'ntinput: size 0 312 194'
+  printf 'click 1 277 12 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 1 '
+  printf 'state 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 312 194' 2
+  printf 'click 1 307 12 %s\n' "$W" >> /tmp/disp/input
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $ip 2>/dev/null; then
     echo "rulsw: ntinput still running"; kill -9 $ip
@@ -237,9 +244,13 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ppm red ff0000$'
   need '^rulsw: nttext status 0$'
   need '^rulsw: ntinput status 0$'
-  for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' 'close' 'destroy' 'done'; do
+  for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \
+           'size 0 292 174' 'size 0 312 194' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
   done
+  need '^rulsw: ntinput: size 2 [0-9]* [0-9]*$'
+  need '^rulsw: ntinput: size 1 0 0$'
+  for n in 2 0 1; do need "^rulsw: log: nnt-ppm: state Input in NNT $n\$"; done
   need '^rulsw: frame: edge d4d0c8 ffffff 404040; caption 0a246a; close button ffffff d4d0c8$'
   need '^rulsw: frame: title pixels white$'
   for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'done'; do

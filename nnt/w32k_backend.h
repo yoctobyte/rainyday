@@ -31,6 +31,7 @@ struct backend {
     void (*buffer)(struct bk_window *, const uint32_t *px, int fd, int32_t w, int32_t h);
     /* damage: l t r b, the part of the buffer that changed */
     void (*present)(struct bk_window *, const int32_t damage[4]);
+    void (*state)(struct bk_window *, int state);   /* BK_STATE_* (backend_proto.h) */
 };
 
 /* nt_display.c: what nt_win.c and nt_gdi.c tell it */
@@ -38,6 +39,7 @@ void display_init(void);
 void display_shown(uint32_t top, int shown);    /* a top-level window shown, hidden */
 void display_moved(uint32_t top);               /* its rectangle changed */
 void display_titled(uint32_t top);
+void display_state(uint32_t top, int state);   /* minimized (1), maximized (2), neither (0) */
 void display_gone(uint32_t top);
 void display_damage(uint32_t top, const int32_t r[4]);  /* its pixels changed (surface coordinates) */
 void display_flush(void);                       /* what changed: presented */
@@ -47,3 +49,4 @@ void display_input(void);                       /* its next message read, acted 
 void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4]);
 void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
 void win_close(uint64_t hwnd);
+void win_state(uint64_t hwnd, int state);

@@ -31,7 +31,10 @@ enum {
     BKM_KEY,                /* kind: 1 down, 0 up; a: Windows' virtual-key code, the scan code (0x100: extended),
                                the character it types (UTF-32, shift and the layout applied; 0: none) */
     BKM_CLOSE,              /* the user asked the window to close (a window manager's close) */
+    BKM_STATE,              /* both ways: kind BK_STATE_* (NNT -> helper: what win32k made it;
+                               helper -> NNT: what the user made it with the host's window manager) */
 };
+enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2 };
 
 struct bkmsg {

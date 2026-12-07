@@ -158,9 +158,14 @@ static void remote_present(struct bk_window *b, const int32_t d[4])
     remote_send(BKM_PRESENT, b->hwnd, 0, d, 0, 0, 0, -1);
 }
 
+static void remote_state(struct bk_window *b, int state)
+{
+    remote_send(BKM_STATE, b->hwnd, 0, 0, state, 0, 0, -1);
+}
+
 static struct backend remote = {
     "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
-    remote_present,
+    remote_present, remote_state,
 };
 
 
@@ -276,6 +281,13 @@ void display_titled(uint32_t w)
     bk->title(t->b, title);
 }
 
+void display_state(uint32_t w, int state)
+{
+    struct top *t = top_find(w, 0);
+    if (t && t->b && bk->state)
+        bk->state(t->b, state);
+}
+
 void display_gone(uint32_t w)
 {
     struct top *t = top_find(w, 0);
@@ -360,6 +372,9 @@ void display_input(void)
         break;
     case BKM_CLOSE:
         win_close(m.id);
+        break;
+    case BKM_STATE:
+        win_state(m.id, m.kind);
         break;
     }
     display_flush();

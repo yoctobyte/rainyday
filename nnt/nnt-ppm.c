@@ -8,6 +8,7 @@
      move X Y TITLE | down B X Y TITLE | up B X Y TITLE | click B X Y TITLE
      key VK CH TITLE (down and up; CH the character typed, decimal, 0 none)
      close TITLE                         (B: 1 left, 2 right, 3 middle)
+     state N TITLE (the host's window manager: 0 restored, 1 minimized, 2 maximized)
      cc -O2 -static -o nnt-ppm nnt-ppm.c */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -107,6 +108,7 @@ static void input_line(char *l)
                sscanf(rest, "%d %d %d %n", &b, &x, &y, &k) == 3) {
     } else if (!strcmp(cmd, "key") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
     } else if (!strcmp(cmd, "close")) {
+    } else if (!strcmp(cmd, "state") && sscanf(rest, "%d %n", &x, &k) == 1) {
     } else {
         fprintf(stderr, "nnt-ppm: input: %s?\n", l);
         return;
@@ -124,6 +126,8 @@ static void input_line(char *l)
         say(BKM_KEY, w->id, 0, x, 0x80 + (x & 0x7F), 0, 0, 0);
     } else if (!strcmp(cmd, "close"))
         say(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
+    else if (!strcmp(cmd, "state"))     /* (as the host's window manager would: 0 restored, 1 minimized, 2 maximized) */
+        say(BKM_STATE, w->id, 0, 0, 0, 0, 0, x);
     else {
         say(BKM_POINTER, w->id, 0, x, y, w->x + x, w->y + y, BK_PTR_MOVE);
         if (strcmp(cmd, "up"))
@@ -222,6 +226,10 @@ int main(int argc, char **argv)
                     w->h = m.a[3];
                 }
             }
+            break;
+        case BKM_STATE:
+            if (w)
+                fprintf(stderr, "nnt-ppm: state %s %d\n", w->title, m.kind);
             break;
         case BKM_PRESENT:
             if (w && w->px)

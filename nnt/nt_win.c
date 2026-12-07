@@ -526,6 +526,12 @@ static void paint_forget(uint32_t w);
    WM_ACTIVATE and the focus: later) */
 static uint32_t active_wnd;
 static void input_forget(uint32_t w);
+#define WS_MINIMIZE 0x20000000u
+#define SW_STATE_MIN 1
+#define SW_STATE_MAX 2
+#define SW_STATE_RESTORE 3
+static void wstate_run(struct call *c, uint32_t w, int what, uint64_t value, int sysc, uint64_t result_at);
+static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
 static void wnd_free(uint32_t w)
@@ -1181,7 +1187,16 @@ void nt_user_show_window(struct call *c)
         done_value(c, 0);
         return;
     }
-    int shown = (uint32_t)arg(c, 1) != 0 /* SW_HIDE */, was = (A32(WND(w, style)) & WS_VISIBLE) != 0;
+    uint32_t cmd = (uint32_t)arg(c, 1), st = A32(WND(w, style));
+    int shown = cmd != 0 /* SW_HIDE */, was = (st & WS_VISIBLE) != 0;
+    /* SW_SHOWMINIMIZED, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_FORCEMINIMIZE; SW_MAXIMIZE; SW_RESTORE, SW_SHOWNORMAL */
+    int what = (cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) && !(st & WS_MINIMIZE) ? SW_STATE_MIN
+             : cmd == 3 && !(st & WS_MAXIMIZE) ? SW_STATE_MAX
+             : (cmd == 9 || cmd == 1) && (st & (WS_MINIMIZE | WS_MAXIMIZE)) ? SW_STATE_RESTORE : 0;
+    if (what && top_level(w) == w) {
+        wstate_run(c, w, what, (uint64_t)was, 0, 0);
+        return;
+    }
     struct showing *s = shown != was ? calloc(1, sizeof *s) : 0;
     if (!s) {
         done_value(c, (uint64_t)was);
@@ -1832,6 +1847,571 @@ static void nc_paint(uint32_t w)
 }
 
 /* NtUserMessageCall's FNID_DEFWINDOWPROC: what user32's DefWindowProc hands win32k */
+/* ---- positions: SetWindowPos's sequence, minimized and maximized, the move/size loop ---- */
+
+#define SWP_NOSIZE 0x0001u
+#define SWP_NOMOVE 0x0002u
+#define SWP_NOZORDER 0x0004u
+#define SWP_NOREDRAW 0x0008u
+#define SWP_NOACTIVATE 0x0010u
+#define SWP_FRAMECHANGED 0x0020u
+#define SWP_SHOWWINDOW 0x0040u
+#define SWP_HIDEWINDOW 0x0080u
+#define SWP_NOSENDCHANGING 0x0400u
+#define SWP_STATECHANGED 0x8000u
+#define WM_WINDOWPOSCHANGING 0x0046
+#define WM_WINDOWPOSCHANGED 0x0047
+#define WM_GETMINMAXINFO 0x0024
+#define WS_EX_TOPMOST 0x00000008u
+
+/* one SetWindowPos (x y: in the parent's client area), its messages sent in the calling thread.
+   The state that runs it embeds this first (the callbacks' state: freed when the call ends) */
+struct winpos;
+typedef void winpos_k(struct call *c, struct winpos *p);
+struct winpos {
+    uint32_t w;
+    uint64_t after;
+    int32_t x, y, cx, cy;
+    uint32_t flags;
+    int step, paint;                    /* paint: WM_PAINT sent at the end (the move/size loop) */
+    int32_t client[4];                  /* (WM_NCCALCSIZE's answer, screen coordinates) */
+    int calc;
+    winpos_k *done;                     /* afterwards (0: the call ends, value its result) */
+    uint64_t value;
+};
+
+static void winpos_step(struct call *c, struct winpos *p);
+static void offset_tree(uint32_t w, int32_t dx, int32_t dy, int depth);
+
+static void winpos_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct winpos *p = state;
+    cbwnd_clear(c);
+    const uint8_t *buf = len > W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE && !status
+                             ? (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE : 0;
+    if (p->step == 1 && buf && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 40) {
+        /* WM_WINDOWPOSCHANGING: what the procedure (and DefWindowProc's limits) made of it */
+        p->after = *(const uint64_t *)(buf + 8);
+        p->x = *(const int32_t *)(buf + 16);
+        p->y = *(const int32_t *)(buf + 20);
+        p->cx = *(const int32_t *)(buf + 24);
+        p->cy = *(const int32_t *)(buf + 28);
+        p->flags = *(const uint32_t *)(buf + 32);
+    } else if (p->step == 2 && buf && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 16) {
+        memcpy(p->client, buf, 16);     /* WM_NCCALCSIZE: the client rectangle */
+        p->calc = 1;
+    }
+    winpos_step(c, p);
+}
+
+static void winpos_buf(struct winpos *p, uint8_t b[40])
+{
+    memset(b, 0, 40);
+    *(uint64_t *)b = hwnd_of(p->w);
+    *(uint64_t *)(b + 8) = p->after;
+    memcpy(b + 16, &p->x, 16);          /* x y cx cy */
+    *(uint32_t *)(b + 32) = p->flags;
+}
+
+/* the window moved in its parent's list of children (Z order: the first on top) */
+static void zorder(uint32_t w, uint64_t after)
+{
+    uint64_t pp = A64(WND(w, spwndParent));
+    if (!pp)
+        return;
+    uint32_t parent = OFF(pp);
+    uint32_t ex = A32(WND(w, ExStyle));
+    if (after == (uint64_t)-1)
+        A32(WND(w, ExStyle)) = ex | WS_EX_TOPMOST;
+    else if (after == (uint64_t)-2)
+        A32(WND(w, ExStyle)) = ex & ~WS_EX_TOPMOST;
+    uint32_t a = 0;                     /* (0: first) */
+    if (after == 1) {                   /* HWND_BOTTOM: last */
+        for (uint64_t ch = A64(WND(parent, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+            if (OFF(ch) != w)
+                a = OFF(ch);
+    } else if (after > 1 && after < (uint64_t)-2) {
+        a = live_wnd(after);
+        if (!a || a == w || OFF(A64(WND(a, spwndParent))) != parent)
+            return;
+    }
+    /* out of the list */
+    uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));
+    if (prev)
+        A64(WND(OFF(prev), spwndNext)) = next;
+    else
+        A64(WND(parent, spwndChild)) = next;
+    if (next)
+        A64(WND(OFF(next), spwndPrev)) = prev;
+    /* and in again, after a (0: first) */
+    uint64_t me = SP(w);
+    if (!a) {
+        uint64_t first = A64(WND(parent, spwndChild));
+        A64(WND(w, spwndPrev)) = 0;
+        A64(WND(w, spwndNext)) = first;
+        if (first)
+            A64(WND(OFF(first), spwndPrev)) = me;
+        A64(WND(parent, spwndChild)) = me;
+    } else {
+        uint64_t an = A64(WND(a, spwndNext));
+        A64(WND(w, spwndPrev)) = SP(a);
+        A64(WND(w, spwndNext)) = an;
+        if (an)
+            A64(WND(OFF(an), spwndPrev)) = me;
+        A64(WND(a, spwndNext)) = me;
+    }
+}
+
+static void winpos_apply(struct winpos *p)
+{
+    uint32_t w = p->w;
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
+    int32_t ow[4], oc[4];
+    memcpy(ow, rw, 16);
+    memcpy(oc, rcl, 16);
+    int32_t nw[4];
+    nw[0] = p->x, nw[1] = p->y, nw[2] = p->x + p->cx, nw[3] = p->y + p->cy;
+    int moved = nw[0] != ow[0] || nw[1] != ow[1], sized = nw[2] - nw[0] != ow[2] - ow[0] || nw[3] - nw[1] != ow[3] - ow[1];
+    memcpy(rw, nw, 16);
+    if (A32(WND(w, style)) & WS_MINIMIZE)
+        rcl[0] = rcl[2] = nw[0], rcl[1] = rcl[3] = nw[1];      /* (minimized: no client area) */
+    else if (p->calc)
+        memcpy(rcl, p->client, 16);
+    else {
+        rcl[0] += nw[0] - ow[0], rcl[2] += nw[0] - ow[0];
+        rcl[1] += nw[1] - ow[1], rcl[3] += nw[1] - ow[1];
+    }
+    int32_t dx = rcl[0] - oc[0], dy = rcl[1] - oc[1];
+    if (dx || dy)                       /* (the children go with the client area) */
+        for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+            offset_tree(OFF(ch), dx, dy, 1);
+    if (!(p->flags & SWP_NOZORDER))
+        zorder(w, p->after);
+    int top = top_level(w) == w;
+    if ((p->flags & SWP_SHOWWINDOW) && !(A32(WND(w, style)) & WS_VISIBLE))
+        show(w, 1);
+    else if ((p->flags & SWP_HIDEWINDOW) && (A32(WND(w, style)) & WS_VISIBLE))
+        show(w, 0);
+    if (top && (moved || sized))
+        display_moved(w);
+    if (!(p->flags & SWP_NOREDRAW) && visible(w)) {
+        if (sized || (p->flags & SWP_FRAMECHANGED)) {
+            invalidate(w, 0, 1);
+            frame_dirty(w);
+        }
+        if (!top && (moved || sized)) {  /* (where it was: its parent's to paint) */
+            uint32_t parent = OFF(A64(WND(w, spwndParent)));
+            int32_t *pc = (int32_t *)AREA(WND(parent, rcClient));
+            int32_t r[4] = { ow[0] - pc[0], ow[1] - pc[1], ow[2] - pc[0], ow[3] - pc[1] };
+            invalidate(parent, r, 1);
+        }
+    }
+    if (!(p->flags & SWP_NOACTIVATE) && top && (A32(WND(w, style)) & WS_CAPTION) == WS_CAPTION && visible(w))
+        activate(w);
+    if (!moved)
+        p->flags |= SWP_NOMOVE;
+    if (!sized)
+        p->flags |= SWP_NOSIZE;
+}
+
+static void winpos_step(struct call *c, struct winpos *p)
+{
+    uint32_t w = p->w;
+    if (!live_wnd(hwnd_of(w)) && p->step < 5)
+        p->step = 5;                    /* (gone meanwhile) */
+    switch (p->step++) {
+    case 0: {
+        int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+        int32_t px = 0, py = 0;
+        uint64_t pp = A64(WND(w, spwndParent));
+        if (pp && OFF(pp) != desk_wnd) {
+            px = ((int32_t *)AREA(WND(OFF(pp), rcClient)))[0];
+            py = ((int32_t *)AREA(WND(OFF(pp), rcClient)))[1];
+        }
+        if (p->flags & SWP_NOMOVE)
+            p->x = rw[0] - px, p->y = rw[1] - py;
+        if (p->flags & SWP_NOSIZE)
+            p->cx = rw[2] - rw[0], p->cy = rw[3] - rw[1];
+        if (!(p->flags & SWP_NOSENDCHANGING)) {
+            uint8_t b[40];
+            winpos_buf(p, b);
+            wnd_call(c, w, WM_WINDOWPOSCHANGING, 0, 0, b, 40, winpos_next, p);
+            return;
+        }
+        winpos_step(c, p);
+        return;
+    }
+    case 1: {                           /* (to screen coordinates; the client area asked for if the size changes) */
+        uint64_t pp = A64(WND(w, spwndParent));
+        if (pp && OFF(pp) != desk_wnd) {
+            p->x += ((int32_t *)AREA(WND(OFF(pp), rcClient)))[0];
+            p->y += ((int32_t *)AREA(WND(OFF(pp), rcClient)))[1];
+        }
+        if (p->cx < 0)
+            p->cx = 0;
+        if (p->cy < 0)
+            p->cy = 0;
+        int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+        if (p->cx != rw[2] - rw[0] || p->cy != rw[3] - rw[1] || (p->flags & SWP_FRAMECHANGED)) {
+            int32_t r[4] = { p->x, p->y, p->x + p->cx, p->y + p->cy };
+            wnd_call(c, w, WM_NCCALCSIZE, 0, 0, r, 16, winpos_next, p);
+            return;
+        }
+        winpos_step(c, p);
+        return;
+    }
+    case 2: {
+        winpos_apply(p);
+        uint8_t b[40];
+        int32_t sx = p->x, sy = p->y;   /* (WM_WINDOWPOSCHANGED: in the parent's coordinates again) */
+        uint64_t pp = A64(WND(w, spwndParent));
+        if (pp && OFF(pp) != desk_wnd) {
+            p->x -= ((int32_t *)AREA(WND(OFF(pp), rcClient)))[0];
+            p->y -= ((int32_t *)AREA(WND(OFF(pp), rcClient)))[1];
+        }
+        winpos_buf(p, b);
+        p->x = sx, p->y = sy;
+        wnd_call(c, w, WM_WINDOWPOSCHANGED, 0, 0, b, 40, winpos_next, p);
+        return;
+    }
+    case 3:
+        if (p->paint && upd_find(w) && visible(w)) {
+            wnd_call(c, w, WM_PAINT, 0, 0, 0, -1, winpos_next, p);
+            return;
+        }
+        /* fall through */
+    default:
+        display_flush();
+        if (p->done)
+            p->done(c, p);
+        else
+            callback_finish(c, p->value);
+        return;
+    }
+}
+
+/* SetWindowPos in the calling thread; afterwards done (0: the call returns value) */
+static void winpos_run(struct call *c, struct winpos *p)
+{
+    p->step = 0;
+    p->calc = 0;
+    winpos_step(c, p);
+}
+
+/* NtUserSetWindowPos(hwnd, after, x, y, cx, cy, flags) */
+void nt_user_set_window_pos(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    struct winpos *p = w ? calloc(1, sizeof *p) : 0;
+    if (!p) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    p->w = w;
+    p->after = arg(c, 1);
+    p->x = (int32_t)arg(c, 2), p->y = (int32_t)arg(c, 3), p->cx = (int32_t)arg(c, 4), p->cy = (int32_t)arg(c, 5);
+    p->flags = (uint32_t)arg(c, 6);
+    p->value = 1;
+    winpos_run(c, p);
+}
+
+/* NtUserMoveWindow(hwnd, x, y, cx, cy, repaint) */
+void nt_user_move_window(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    struct winpos *p = w ? calloc(1, sizeof *p) : 0;
+    if (!p) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    p->w = w;
+    p->x = (int32_t)arg(c, 1), p->y = (int32_t)arg(c, 2), p->cx = (int32_t)arg(c, 3), p->cy = (int32_t)arg(c, 4);
+    p->flags = SWP_NOZORDER | SWP_NOACTIVATE | (arg(c, 5) ? 0 : SWP_NOREDRAW);
+    p->value = 1;
+    winpos_run(c, p);
+}
+
+/* ---- minimized, maximized, restored (ShowWindow's, WM_SYSCOMMAND's) ---- */
+
+#define NORMALRECT(w) ((int32_t *)AREA(WND(w, InternalPos)))   /* (INTERNALPOS: NormalRect first) */
+#define RESTORE_MAX(w) (*(uint32_t *)AREA(WND(w, InternalPos) + 32))   /* (its flags: 1 restore to maximized) */
+
+/* MINMAXINFO's defaults (ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize) */
+static void minmax_default(uint32_t w, int32_t mm[10])
+{
+    int32_t e[4];
+    nc_edges(w, e);
+    int32_t bx = 0, by = 0;
+    uint32_t st = A32(WND(w, style));
+    if (st & WS_THICKFRAME)
+        bx = met(32), by = met(33);
+    else if (st & WS_DLGFRAME)
+        bx = met(7), by = met(8);
+    else if (st & WS_BORDER)
+        bx = by = 1;
+    memset(mm, 0, 40);
+    mm[2] = met(0) + 2 * bx, mm[3] = met(1) + 2 * by;      /* (the screen, its border outside) */
+    mm[4] = -bx, mm[5] = -by;
+    mm[6] = met(34) > 0 ? met(34) : 112, mm[7] = met(35) > 0 ? met(35) : 27;
+    mm[8] = met(59) > 0 ? met(59) : met(0) + 2 * bx + 24, mm[9] = met(60) > 0 ? met(60) : met(1) + 2 * by + 24;
+}
+
+/* a state change: its own state (the window, the command, what happens afterwards) embeds the winpos first */
+struct wstate {
+    struct winpos p;
+    int what, step;
+    int32_t mm[10];
+    uint64_t result_at;                 /* (WM_SYSCOMMAND's: its result written there) */
+    int sysc;                           /* from WM_SYSCOMMAND (DefWindowProc's call: it returns 1, its result 0) */
+};
+
+static void wstate_step(struct call *c, struct wstate *s);
+
+static void wstate_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct wstate *s = state;
+    cbwnd_clear(c);
+    if (s->step == 1 && !status && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 40)
+        memcpy(s->mm, (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, 40);
+    wstate_step(c, s);
+}
+
+static void wstate_done(struct call *c, struct winpos *p)
+{
+    struct wstate *s = (struct wstate *)p;
+    if (s->sysc) {
+        uint64_t zero = 0;
+        if (s->result_at)
+            poke(c->q.pid, s->result_at, &zero, 8);
+        callback_finish(c, 1);
+    } else
+        callback_finish(c, s->p.value);
+}
+
+static void wstate_step(struct call *c, struct wstate *s)
+{
+    uint32_t w = s->p.w;
+    uint32_t st = A32(WND(w, style));
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    switch (s->step++) {
+    case 0:
+        if (s->what == SW_STATE_MAX || (s->what == SW_STATE_RESTORE && (st & WS_MINIMIZE) && RESTORE_MAX(w))) {
+            minmax_default(w, s->mm);
+            wnd_call(c, w, WM_GETMINMAXINFO, 0, 0, s->mm, 40, wstate_next, s);
+            return;
+        }
+        /* fall through */
+    case 1: {
+        if (!(st & (WS_MINIMIZE | WS_MAXIMIZE)))
+            memcpy(NORMALRECT(w), rw, 16);      /* (the rectangle to come back to) */
+        int max = s->what == SW_STATE_MAX || (s->what == SW_STATE_RESTORE && (st & WS_MINIMIZE) && RESTORE_MAX(w));
+        uint32_t ns = st & ~(WS_MINIMIZE | WS_MAXIMIZE);
+        struct winpos *p = &s->p;
+        p->flags = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_STATECHANGED | (st & WS_VISIBLE ? 0 : SWP_SHOWWINDOW);
+        if (s->what == SW_STATE_MIN) {
+            RESTORE_MAX(w) = (st & WS_MAXIMIZE) != 0;
+            ns |= WS_MINIMIZE;
+            p->x = p->y = -32000;       /* (as Windows: out of sight, the host shows it minimized) */
+            p->cx = met(57) > 0 ? met(57) : 160;
+            p->cy = met(58) > 0 ? met(58) : 24;
+            p->flags |= SWP_NOACTIVATE;
+        } else if (max) {
+            ns |= WS_MAXIMIZE;
+            p->x = s->mm[4], p->y = s->mm[5], p->cx = s->mm[2], p->cy = s->mm[3];
+        } else {
+            int32_t *nr = NORMALRECT(w);
+            p->x = nr[0], p->y = nr[1], p->cx = nr[2] - nr[0], p->cy = nr[3] - nr[1];
+            if (p->cx <= 0 || p->cy <= 0)
+                p->x = rw[0], p->y = rw[1], p->cx = rw[2] - rw[0], p->cy = rw[3] - rw[1];
+        }
+        A32(WND(w, style)) = ns;
+        if (s->what == SW_STATE_MIN && active_wnd == w)
+            frame_activate(0);
+        display_state(w, (ns & WS_MINIMIZE) ? 1 : (ns & WS_MAXIMIZE) ? 2 : 0);
+        p->done = wstate_done;
+        winpos_run(c, p);
+        return;
+    }
+    }
+}
+
+/* minimize, maximize or restore w in the calling thread; then the call returns value (sysc: as WM_SYSCOMMAND) */
+static void wstate_run(struct call *c, uint32_t w, int what, uint64_t value, int sysc, uint64_t result_at)
+{
+    struct wstate *s = calloc(1, sizeof *s);
+    if (!s) {
+        done_value(c, 0);
+        return;
+    }
+    s->p.w = w;
+    s->p.value = value;
+    s->what = what;
+    s->sysc = sysc;
+    s->result_at = result_at;
+    wstate_step(c, s);
+}
+
+/* ---- the move/size loop: DefWindowProc's WM_NCLBUTTONDOWN on the caption or a border holds the
+   call; the pointer's moves (win_pointer) run SetWindowPos in it, the release ends it ---- */
+
+static struct track {
+    struct winpos p;                    /* (first: the callbacks' state) */
+    struct call *c;                     /* the held call */
+    int hit, busy, up, have;
+    int32_t sx, sy, r0[4];              /* where the button went down; the window then */
+    int32_t px, py;                     /* the pointer now (screen) */
+    uint64_t result_at;
+} *tracking;
+
+static void track_go(void);
+static struct { uint32_t w; int hit, up; int32_t sx, sy, px, py; } drag;   /* a drag's pointer, for the loop */
+
+static void track_ran(struct call *c, struct winpos *p)
+{
+    struct track *t = (struct track *)p;
+    t->c = c;
+    t->busy = 0;
+    track_go();
+}
+
+/* the next step: the window where the pointer says, or the end */
+static void track_go(void)
+{
+    struct track *t = tracking;
+    if (!t || t->busy)
+        return;
+    if (t->have) {
+        t->have = 0;
+        int32_t dx = t->px - t->sx, dy = t->py - t->sy, r[4];
+        memcpy(r, t->r0, 16);
+        int h = t->hit;
+        if (h == HTCAPTION) {
+            r[0] += dx, r[2] += dx, r[1] += dy, r[3] += dy;
+        } else {
+            if (h == HTLEFT || h == 13 || h == 16) r[0] += dx;
+            if (h == 11 || h == 14 || h == HTBOTTOMRIGHT) r[2] += dx;
+            if (h == 12 || h == 13 || h == 14) r[1] += dy;
+            if (h == 15 || h == 16 || h == HTBOTTOMRIGHT) r[3] += dy;
+            if (r[2] - r[0] < 1) r[2] = r[0] + 1;
+            if (r[3] - r[1] < 1) r[3] = r[1] + 1;
+        }
+        struct winpos *p = &t->p;
+        p->x = r[0], p->y = r[1], p->cx = r[2] - r[0], p->cy = r[3] - r[1];
+        p->flags = SWP_NOZORDER | SWP_NOACTIVATE | (h == HTCAPTION ? SWP_NOSIZE : 0);
+        p->paint = h != HTCAPTION;
+        p->done = track_ran;
+        t->busy = 1;
+        winpos_run(t->c, p);
+        return;
+    }
+    if (t->up) {
+        tracking = 0;
+        uint64_t zero = 0;
+        if (t->result_at)
+            poke(t->c->q.pid, t->result_at, &zero, 8);
+        int had = t->c->v[11] == 0xCA11BAC4ull;     /* (a callback made: t is its state, freed with it) */
+        callback_finish(t->c, 1);
+        if (!had)
+            free(t);
+    }
+}
+
+/* DefWindowProc's WM_NCLBUTTONDOWN (hit: wParam): the loop, if the button is still down on that part */
+static int track_start(struct call *c, uint32_t w, int hit, uint64_t result_at);
+
+/* DefWindowProc's WM_WINDOWPOSCHANGING (the size kept within WM_GETMINMAXINFO's) and
+   WM_WINDOWPOSCHANGED (WM_MOVE, WM_SIZE), in the procedure's call */
+struct posmsg { uint32_t w, msg; uint64_t lp, result_at; uint8_t wpos[40]; int32_t mm[10]; int step, called; };
+
+static void pos_step(struct call *c, struct posmsg *s);
+
+static void pos_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct posmsg *s = state;
+    cbwnd_clear(c);
+    if (s->msg == WM_WINDOWPOSCHANGING && !status && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 40)
+        memcpy(s->mm, (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, 40);
+    pos_step(c, s);
+}
+
+static void pos_end(struct call *c, struct posmsg *s)
+{
+    uint64_t zero = 0;
+    if (s->result_at)
+        poke(c->q.pid, s->result_at, &zero, 8);
+    if (s->called)
+        callback_finish(c, 1);          /* (frees s) */
+    else {
+        free(s);
+        done_value(c, 1);
+    }
+}
+
+static void pos_step(struct call *c, struct posmsg *s)
+{
+    uint32_t w = s->w, st = A32(WND(w, style)), flags = *(uint32_t *)(s->wpos + 32);
+    int32_t *rcl = (int32_t *)AREA(WND(w, rcClient));
+    int step = s->step++;
+    if (s->msg == WM_WINDOWPOSCHANGING) {
+        if (step == 0 && !(flags & SWP_NOSIZE) && ((st & WS_THICKFRAME) || !(st & (WS_POPUP | WS_CHILD)))) {
+            minmax_default(w, s->mm);
+            s->called = 1;
+            wnd_call(c, w, WM_GETMINMAXINFO, 0, 0, s->mm, 40, pos_next, s);
+            return;
+        }
+        if (step == 1) {                /* (cx, cy within the tracking sizes) */
+            int32_t *cx = (int32_t *)(s->wpos + 24), *cy = (int32_t *)(s->wpos + 28);
+            if (!(st & (WS_MINIMIZE | WS_MAXIMIZE))) {
+                if (*cx < s->mm[6]) *cx = s->mm[6];
+                if (*cy < s->mm[7]) *cy = s->mm[7];
+                if (*cx > s->mm[8]) *cx = s->mm[8];
+                if (*cy > s->mm[9]) *cy = s->mm[9];
+            }
+            poke(c->q.pid, s->lp, s->wpos, 40);
+        }
+        pos_end(c, s);
+        return;
+    }
+    int32_t px = 0, py = 0;             /* WM_WINDOWPOSCHANGED */
+    uint64_t pp = A64(WND(w, spwndParent));
+    if (pp && OFF(pp) != desk_wnd) {
+        px = ((int32_t *)AREA(WND(OFF(pp), rcClient)))[0];
+        py = ((int32_t *)AREA(WND(OFF(pp), rcClient)))[1];
+    }
+    if (step == 0 && !(flags & SWP_NOMOVE)) {
+        s->called = 1;
+        wnd_call(c, w, 0x0003 /* WM_MOVE */, 0,
+                 (uint64_t)(uint16_t)(rcl[0] - px) | (uint64_t)(uint16_t)(rcl[1] - py) << 16, 0, -1, pos_next, s);
+        return;
+    }
+    if (step <= 1 && !(flags & SWP_NOSIZE)) {
+        s->step = 2;
+        s->called = 1;
+        uint64_t kind = (st & WS_MINIMIZE) ? 1 : (st & WS_MAXIMIZE) ? 2 : 0;   /* SIZE_MINIMIZED, SIZE_MAXIMIZED, SIZE_RESTORED */
+        wnd_call(c, w, 0x0005 /* WM_SIZE */, kind,
+                 (uint64_t)(uint16_t)(rcl[2] - rcl[0]) | (uint64_t)(uint16_t)(rcl[3] - rcl[1]) << 16, 0, -1, pos_next, s);
+        return;
+    }
+    pos_end(c, s);
+}
+
+static void pos_msg(struct call *c, uint32_t w, uint32_t msg, uint64_t lp)
+{
+    struct posmsg *s = calloc(1, sizeof *s);
+    if (!s || !lp || peek(c->q.pid, lp, s->wpos, 40)) {
+        free(s);
+        done_value(c, 1);
+        return;
+    }
+    s->w = w;
+    s->msg = msg;
+    s->lp = lp;
+    s->result_at = arg(c, 4);
+    pos_step(c, s);
+}
+
 /* WM_SYSCOMMAND's SC_CLOSE: WM_CLOSE sent (its DefWindowProc: DestroyWindow) */
 struct sysclose { uint64_t result_at; };
 
@@ -1850,6 +2430,21 @@ static void def_window_proc(struct call *c, uint32_t w)
 {
     uint32_t msg = (uint32_t)arg(c, 1);
     uint64_t wp = arg(c, 2), lp = arg(c, 3), result = 0;
+    uint32_t sc = (uint32_t)wp & 0xFFF0;
+    if (msg == 0x0112 && (sc == 0xF020 || sc == 0xF030 || sc == 0xF120)) {   /* SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE */
+        if (sc == 0xF120 && !(A32(WND(w, style)) & (WS_MINIMIZE | WS_MAXIMIZE))) {
+            done_value(c, 1);
+            return;
+        }
+        wstate_run(c, w, sc == 0xF020 ? SW_STATE_MIN : sc == 0xF030 ? SW_STATE_MAX : SW_STATE_RESTORE, 1, 1, arg(c, 4));
+        return;
+    }
+    if (msg == 0x00A1 && track_start(c, w, (int)wp, arg(c, 4)))  /* WM_NCLBUTTONDOWN: the move/size loop */
+        return;
+    if (msg == WM_WINDOWPOSCHANGING || msg == WM_WINDOWPOSCHANGED) {
+        pos_msg(c, w, msg, lp);
+        return;
+    }
     if (msg == 0x0112 /* WM_SYSCOMMAND */ && (wp & 0xFFF0) == 0xF060 /* SC_CLOSE */) {
         struct sysclose *s = calloc(1, sizeof *s);
         if (s) {
@@ -2150,18 +2745,6 @@ static void offset_tree(uint32_t w, int32_t dx, int32_t dy, int depth)
             offset_tree(OFF(ch), dx, dy, depth + 1);
 }
 
-static void move_top(uint32_t w, int32_t x, int32_t y)
-{
-    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
-    int32_t dx = x - rw[0], dy = y - rw[1];
-    if (!dx && !dy)
-        return;
-    offset_tree(w, dx, dy, 0);
-    display_moved(w);
-    int32_t *rcl = (int32_t *)AREA(WND(w, rcClient));
-    post(w, 0x0003 /* WM_MOVE */, 0, (uint64_t)(uint16_t)rcl[0] | (uint64_t)(uint16_t)rcl[1] << 16);
-}
-
 /* activated: its frame drawn so, the keyboard's (a click on it, or shown) */
 static void activate(uint32_t top)
 {
@@ -2193,9 +2776,19 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     if (press.w) {                      /* a button went down on a frame: dragging, or a caption button's */
         if (!live_wnd(hwnd_of(press.w)))
             press.w = 0;
-        else if (kind == BK_PTR_MOVE && press.hit == HTCAPTION)
-            move_top(press.w, press.wx + (a[2] - press.sx), press.wy + (a[3] - press.sy));
-        else if (kind == BK_PTR_UP && bit == 1) {
+        else if (press.hit == HTCAPTION || (press.hit >= HTLEFT && press.hit <= HTBOTTOMRIGHT)) {
+            /* the move/size loop's (DefWindowProc's WM_NCLBUTTONDOWN: track_start) */
+            drag.px = a[2], drag.py = a[3];
+            if (kind == BK_PTR_UP && bit == 1) {
+                drag.up = 1;
+                press.w = 0;
+            }
+            if (tracking) {
+                tracking->px = drag.px, tracking->py = drag.py, tracking->have = 1;
+                tracking->up = drag.up;
+                track_go();
+            }
+        } else if (kind == BK_PTR_UP && bit == 1) {
             uint32_t w = press.w;
             int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
             int hit = nc_hit(w, sx - rw[0], sy - rw[1]);
@@ -2235,7 +2828,38 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
         press.hit = hit;
         press.sx = a[2], press.sy = a[3];
         press.wx = rw[0], press.wy = rw[1];
+        if (hit == HTCAPTION || (hit >= HTLEFT && hit <= HTBOTTOMRIGHT)) {
+            drag.w = w, drag.hit = hit, drag.up = 0;
+            drag.sx = drag.px = a[2], drag.sy = drag.py = a[3];
+        }
     }
+}
+
+static int track_start(struct call *c, uint32_t w, int hit, uint64_t result_at)
+{
+    if (tracking || drag.w != w || drag.hit != hit)
+        return 0;
+    uint32_t st = A32(WND(w, style));
+    if ((st & (WS_MINIMIZE | WS_MAXIMIZE)) || (hit != HTCAPTION && !(st & WS_THICKFRAME))) {
+        drag.w = 0;
+        return 0;
+    }
+    struct track *t = calloc(1, sizeof *t);
+    if (!t)
+        return 0;
+    t->c = c;
+    t->hit = hit;
+    t->sx = drag.sx, t->sy = drag.sy;
+    t->px = drag.px, t->py = drag.py;
+    t->have = t->px != t->sx || t->py != t->sy;
+    t->up = drag.up;
+    t->result_at = result_at;
+    memcpy(t->r0, AREA(WND(w, rcWindow)), 16);
+    t->p.w = w;
+    drag.w = 0;
+    tracking = t;
+    track_go();
+    return 1;
 }
 
 void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
@@ -2267,6 +2891,18 @@ void win_close(uint64_t hwnd)
     uint32_t w = live_wnd(hwnd);
     if (w)
         post(w, WM_SYSCOMMAND, SC_CLOSE, 0);
+}
+
+/* the host's window manager minimized, maximized or restored it: as the user would in Windows (WM_SYSCOMMAND) */
+void win_state(uint64_t hwnd, int state)
+{
+    uint32_t w = live_wnd(hwnd);
+    if (!w)
+        return;
+    uint32_t st = A32(WND(w, style));
+    int now = (st & WS_MINIMIZE) ? 1 : (st & WS_MAXIMIZE) ? 2 : 0;
+    if (state != now)
+        post(w, WM_SYSCOMMAND, state == 1 ? SC_MINIMIZE : state == 2 ? SC_MAXIMIZE : SC_RESTORE, 0);
 }
 
 /* NtUserTranslateMessage(MSG *, flags): a key down's character posted (WM_CHAR, WM_SYSCHAR) */
