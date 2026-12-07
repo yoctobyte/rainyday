@@ -65,6 +65,14 @@ int hc_ncpus(void)
     return n < 1 ? 1 : n > 64 ? 64 : (int)n;
 }
 
+/* the machine's RAM in pages (FreeBSD's physmem, Linux's totalram_pages:
+   i915 sizes its system memory region by it, and refuses objects larger) */
+long hc_physmem_pages(void)
+{
+    long n = sysconf(_SC_PHYS_PAGES);
+    return n > 0 ? n : 0;
+}
+
 int hc_wait(volatile int *addr, int val, long long timeout_ns)
 {
     struct timespec ts, *tp = 0;

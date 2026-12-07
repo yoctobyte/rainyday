@@ -62,6 +62,8 @@ void bsd_init(void)
     if (done)
         return;
     done = 1;
+    extern long physmem;
+    physmem = hc_physmem_pages();       /* (before the modules' loads: i915's memory regions are sized by it) */
     extern int bootverbose;
     if (hc_getenv("GPU_VERBOSE"))
         bootverbose = 1;

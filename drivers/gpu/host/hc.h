@@ -17,6 +17,7 @@ size_t hc_usable(const void *p);
 int hc_thread(void (*fn)(void *), void *arg);   /* 0, or -1 */
 void hc_yield(void);
 int hc_ncpus(void);
+long hc_physmem_pages(void);
 
 /* waiting on a word (futex): sleeps while *addr == val, at most
    timeout_ns (< 0: no limit); 0 woken (or the value differed), 1 timed out */

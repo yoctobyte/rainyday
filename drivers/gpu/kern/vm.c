@@ -14,7 +14,8 @@
    holds it (hc_mapdev), write-combining if asked; pmap_kextract finds the
    device address back.
 
-   Not here, and a loud stop if reached: VM objects and pagers (LinuxKPI's
+   Anonymous objects (shmem files: below). Not here, and a loud stop if
+   reached: other VM objects and pagers (LinuxKPI's
    mmap of a cdev and its shmem files: the bridge and our GEM helper do
    those with memfds), user pages (get_user_pages: DRIHOST_USERPTR), vmap
    of pages (kva_alloc fails: callers handle NULL). */
@@ -443,19 +444,6 @@ void vm_fault_enable_pagefaults(int save) { (void)save; }
 int vslock(void *addr, size_t len) { (void)addr; (void)len; return EFAULT; }
 void vsunlock(void *addr, size_t len) { (void)addr; (void)len; }
 
-void vm_object_deallocate(vm_object_t object) { (void)object; NOTHERE(); }
-void vm_object_page_remove(vm_object_t object, vm_pindex_t start, vm_pindex_t end, int options)
-{
-    (void)object; (void)start; (void)end; (void)options;
-    NOTHERE();
-}
-int vm_object_set_memattr(vm_object_t object, vm_memattr_t memattr) { (void)object; (void)memattr; NOTHERE(); }
-vm_object_t vm_pager_allocate(objtype_t type, void *handle, vm_ooffset_t size, vm_prot_t prot, vm_ooffset_t off,
-                              struct ucred *cred)
-{
-    (void)type; (void)handle; (void)size; (void)prot; (void)off; (void)cred;
-    NOTHERE();
-}
 int vm_map_remove(vm_map_t map, vm_offset_t start, vm_offset_t end) { (void)map; (void)start; (void)end; NOTHERE(); }
 int vm_mmap_object(vm_map_t map, vm_offset_t *addr, vm_size_t size, vm_prot_t prot, vm_prot_t maxprot, int flags,
                    vm_object_t object, vm_ooffset_t foff, boolean_t writecounted, struct thread *td)
@@ -469,13 +457,152 @@ void vm_page_xunbusy_hard(vm_page_t m) { (void)m; }
 void vm_page_dirty_KBI(vm_page_t m) { m->dirty = VM_PAGE_BITS_ALL; }
 void vm_page_valid(vm_page_t m) { m->valid = VM_PAGE_BITS_ALL; }
 
+/* ---- anonymous objects: LinuxKPI's shmem files (i915's GEM objects) ----
+
+   vm_pager_allocate(OBJT_SWAP or OBJT_DEFAULT, no handle): an object of
+   the size asked, its pages zeroed, from the gate's DMA memory as every
+   page here (so bus_dma finds their bus addresses), kept in an array by
+   index. Made as one run when the object is made: i915 maps whole objects
+   (contexts, rings: i915_gem_object_pin_map's vmap), and vmap here works
+   on one run only; if no run that large is to be had, each page at its
+   first vm_page_grab_valid instead (said once: vmaps of it will fail). Nothing is paged out:
+   no swap, no pageout daemon; a page goes at vm_object_page_remove
+   (shmem's truncate: i915 purging an object it was told it may drop) or
+   with the object (its last vm_object_deallocate). A page still wired
+   then (a driver holding it) leaves the object and is freed at its last
+   unwire (vm_page_unwire: a page with no object is freed). Another
+   process's view of an object (a client's mmap of a GEM object: i915's
+   mmap_offset fault path, vm_page_grab_iter) is not here yet. */
+
+struct anon {
+    struct vm_object o;                 /* (first: the object is the anon) */
+    vm_page_t *pages;                   /* by index; NULL: not made yet */
+};
+
+static struct anon *anon_of(vm_object_t obj)
+{
+    if (!obj || (obj->type != OBJT_SWAP && obj->type != OBJT_DEFAULT))
+        panic("vm: object %p is not an anonymous one", (void *)obj);
+    return (struct anon *)obj;
+}
+
+vm_object_t vm_pager_allocate(objtype_t type, void *handle, vm_ooffset_t size, vm_prot_t prot, vm_ooffset_t off,
+                              struct ucred *cred)
+{
+    (void)prot; (void)cred;
+    if ((type != OBJT_SWAP && type != OBJT_DEFAULT) || handle || off)
+        panic("vm_pager_allocate: type %d with a handle or an offset: not here", (int)type);
+    vm_pindex_t n = OFF_TO_IDX(round_page(size));
+    struct anon *a = hc_malloc(sizeof *a);
+    if (!a)
+        return NULL;
+    memset(a, 0, sizeof *a);
+    a->pages = n ? hc_malloc(n * sizeof(vm_page_t)) : NULL;
+    if (n && !a->pages) {
+        hc_free(a);
+        return NULL;
+    }
+    if (n)
+        memset(a->pages, 0, n * sizeof(vm_page_t));
+    vm_page_t run = n ? run_alloc(VM_ALLOC_ZERO, n, PAGE_SIZE, 0, 0) : NULL;
+    if (n && !run)
+        printf("vm: an anonymous object of %lu pages not made as one run: each page by itself\n", (u_long)n);
+    for (vm_pindex_t i = 0; run && i < n; i++) {
+        run[i].object = &a->o;
+        run[i].pindex = i;
+        run[i].oflags &= ~VPO_UNMANAGED;  /* (managed: LinuxKPI's put_page unwires it, the object keeps it) */
+        a->pages[i] = &run[i];
+    }
+    a->o.resident_page_count = run ? (int)n : 0;
+    rw_init(&a->o.lock, "anon object");
+    a->o.type = type;
+    a->o.size = n;
+    a->o.ref_count = 1;
+    a->o.memattr = VM_MEMATTR_DEFAULT;
+    return &a->o;
+}
+
+int vm_page_grab_valid(vm_page_t *mp, vm_object_t object, vm_pindex_t pindex, int allocflags)
+{
+    struct anon *a = anon_of(object);
+    *mp = NULL;
+    if (pindex >= object->size)
+        return VM_PAGER_FAIL;
+    vm_page_t m = a->pages[pindex];
+    if (!m) {
+        m = run_alloc(VM_ALLOC_ZERO | (allocflags & VM_ALLOC_WAITOK), 1, PAGE_SIZE, 0, 0);
+        if (!m)
+            return VM_PAGER_FAIL;
+        m->object = object;
+        m->pindex = pindex;
+        m->oflags &= ~VPO_UNMANAGED;
+        m->md.pat_mode = object->memattr;
+        a->pages[pindex] = m;
+        object->resident_page_count++;
+    }
+    if (allocflags & VM_ALLOC_WIRED)
+        atomic_add_int(&m->ref_count, 1);
+    *mp = m;
+    return VM_PAGER_OK;
+}
+
+/* a page leaves its object: freed now, or (wired) at its last unwire */
+static void anon_drop(struct anon *a, vm_pindex_t i)
+{
+    vm_page_t m = a->pages[i];
+    a->pages[i] = NULL;
+    a->o.resident_page_count--;
+    m->object = NULL;
+    if (VPRC_WIRE_COUNT(m->ref_count) == 0)
+        vm_page_free(m);
+}
+
+void vm_object_page_remove(vm_object_t object, vm_pindex_t start, vm_pindex_t end, int options)
+{
+    struct anon *a = anon_of(object);
+    if (end == 0 || end > object->size)
+        end = object->size;
+    for (vm_pindex_t i = start; i < end; i++) {
+        vm_page_t m = a->pages[i];
+        if (!m)
+            continue;
+        if (VPRC_WIRE_COUNT(m->ref_count) && (options & OBJPR_CLEANONLY))
+            continue;                   /* (in use: kept, as FreeBSD keeps wired pages) */
+        anon_drop(a, i);
+    }
+}
+
+void vm_object_reference(vm_object_t object)
+{
+    if (object)
+        atomic_add_int(&object->ref_count, 1);
+}
+
+void vm_object_deallocate(vm_object_t object)
+{
+    if (!object || atomic_fetchadd_int(&object->ref_count, -1) != 1)
+        return;
+    struct anon *a = anon_of(object);
+    for (vm_pindex_t i = 0; i < object->size; i++)
+        if (a->pages[i])
+            anon_drop(a, i);
+    rw_destroy(&object->lock);
+    hc_free(a->pages);
+    hc_free(a);
+}
+
+int vm_object_set_memattr(vm_object_t object, vm_memattr_t memattr)
+{
+    object->memattr = memattr;
+    return KERN_SUCCESS;
+}
+
 /* i915's legacy GEM_MMAP (drm-kmod's: the object mapped straight into
    the caller's vm_map): never here, the caller being another process.
    proc0's address space is empty with no room (lim_cur_proc 0), so it
    fails ENOMEM before these */
 struct vmspace vmspace0;
 rlim_t lim_cur_proc(struct proc *p, int which) { (void)p; (void)which; return 0; }
-void vm_object_reference(vm_object_t object) { (void)object; NOTHERE(); }
 int vm_map_find(vm_map_t map, vm_object_t object, vm_ooffset_t offset, vm_offset_t *addr, vm_size_t length,
                 vm_offset_t max_addr, int find_space, vm_prot_t prot, vm_prot_t max, int cow)
 {

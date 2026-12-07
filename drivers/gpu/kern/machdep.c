@@ -237,11 +237,6 @@ vm_page_t vm_page_grab_iter(vm_object_t object, vm_pindex_t pindex, int allocfla
     (void)object; (void)pindex; (void)allocflags; (void)pages;
     NOTHERE();
 }
-int vm_page_grab_valid(vm_page_t *mp, vm_object_t object, vm_pindex_t pindex, int allocflags)
-{
-    (void)mp; (void)object; (void)pindex; (void)allocflags;
-    NOTHERE();
-}
 void vm_page_iter_init(struct pctrie_iter *it, vm_object_t object) { (void)it; (void)object; NOTHERE(); }
 int vm_page_iter_insert(vm_page_t m, vm_object_t object, vm_pindex_t pindex, struct pctrie_iter *it)
 {

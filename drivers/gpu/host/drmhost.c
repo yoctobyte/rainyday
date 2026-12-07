@@ -846,6 +846,9 @@ int main(int argc, char **argv)
        SYSINITs) take from it is known by then (i915: its stolen memory,
        host/istolen.c; it copies the base and size at load). A failure is
        bsd_pci_attach's to report. */
+    extern unsigned long __drm_debug;   /* (DRM_DEBUG=mask: drm's debug categories, as Linux's drm.debug) */
+    if (getenv("DRM_DEBUG"))
+        __drm_debug = strtoul(getenv("DRM_DEBUG"), 0, 0);
     const char *early = "?";
     hc_pci_open(&early);
     bsd_init();
