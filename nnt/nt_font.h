@@ -1,0 +1,27 @@
+/* NNT's win32k: fonts (nt_font.c) */
+#pragma once
+#include <stdint.h>
+
+/* what a logical font asks for (LOGFONTW's fields that matter here) */
+struct logfont {
+    int32_t height, width, escapement, orientation, weight;
+    uint8_t italic, underline, strike_out, char_set, out_precision, clip_precision, quality, pitch_family;
+    uint16_t face[32];                  /* (0-terminated, zero-filled: compared whole) */
+};
+
+/* TEXTMETRICW's numbers */
+struct textmetric {
+    int32_t height, ascent, descent, internal_leading, external_leading, ave_char_width, max_char_width, weight;
+    uint8_t italic, underlined, struck_out, pitch_and_family, char_set;
+    uint16_t first_char, last_char, default_char, break_char;
+    int32_t digitized_aspect;
+};
+
+struct font;
+struct font *font_realize(const struct logfont *lf);    /* 0: no face (no fonts here) */
+const struct textmetric *font_metrics(struct font *f);
+int font_face_name(struct font *f, uint16_t *out, int max);
+int font_advance(struct font *f, uint32_t ch);
+/* a character's coverage (w x h, 0..255), its top left at (x, y) from the pen on the baseline; 0: nothing to draw */
+const uint8_t *font_glyph(struct font *f, uint32_t ch, int *w, int *h, int *x, int *y);
+void font_underline(struct font *f, int *pos, int *size);

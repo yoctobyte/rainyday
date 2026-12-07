@@ -235,24 +235,28 @@ static void win_path(const char *lin, char *out, size_t n, int dir)
 
 /* ---- start ---- */
 
-/* the entry's return lands here: eax is the exit status */
-__asm__(".text\n.globl pe_returned\npe_returned:\n"
-        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n"     /* NtTerminateProcess(-1, eax) */
-        "  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n");
-/* M1: pe_jump(entry, rsp, peb) */
-__asm__(".text\n.globl pe_jump\npe_jump:\n"
-        "  mov %rsi, %rsp\n  mov %rdx, %rcx\n  lea pe_returned(%rip), %rax\n  mov %rax, (%rsp)\n"
-        "  xor %ebp, %ebp\n  jmp *%rdi\n");
-/* M2: pe_start(thunk, rsp, context, entry, ntdll): LdrInitializeThunk(0,
+/* The way into PE code and back, each stub on its own (pxx: asm names only
+   its own labels and C globals; a call over the code that the entry
+   returns into gives that code's address). pe_jump(entry, rsp, peb) (M1);
+   pe_start(thunk, rsp, context, entry, ntdll) (M2): LdrInitializeThunk(0,
    ntdll's base, 0, context), as NT's thread start queues it (the base is
-   SystemArgument1), returns into pe_after, which calls the entry (its return:
-   pe_returned). No system call after the prctl but the program's own. */
+   SystemArgument1), returns into the code after its call, which calls the
+   entry. The entry's return: NtTerminateProcess(-1, eax), eax the exit
+   status. No system call after the prctl but the program's own. */
 uint64_t pe_entry;
-__asm__(".text\n.globl pe_start\npe_start:\n"
-        "  mov %rcx, pe_entry(%rip)\n  mov %rsi, %rsp\n  mov %rdx, %r9\n  mov %r8, %rdx\n"
-        "  xor %ecx, %ecx\n  xor %r8d, %r8d\n"
-        "  lea pe_after(%rip), %rax\n  mov %rax, (%rsp)\n  xor %ebp, %ebp\n  jmp *%rdi\n"
-        "pe_after:\n  sub $0x20, %rsp\n  call *pe_entry(%rip)\n  add $0x20, %rsp\n  jmp pe_returned\n");
+__asm__(".text\n"
+        ".globl pe_jump\npe_jump:\n"
+        "  call 2f\n"
+        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n"
+        "2:\n  pop %rax\n  mov %rsi, %rsp\n  mov %rdx, %rcx\n  mov %rax, (%rsp)\n"
+        "  xor %ebp, %ebp\n  jmp *%rdi\n"
+        ".globl pe_start\npe_start:\n"
+        "  mov %rcx, pe_entry(%rip)\n"
+        "  call 2f\n"
+        "  sub $0x20, %rsp\n  mov pe_entry(%rip), %rax\n  call *%rax\n  add $0x20, %rsp\n"
+        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n"
+        "2:\n  pop %rax\n  mov %rsi, %rsp\n  mov %rdx, %r9\n  mov %r8, %rdx\n"
+        "  xor %ecx, %ecx\n  xor %r8d, %r8d\n  mov %rax, (%rsp)\n  xor %ebp, %ebp\n  jmp *%rdi\n");
 extern void pe_jump(uint64_t entry, uint64_t rsp, uint64_t peb) __attribute__((noreturn));
 extern void pe_start(uint64_t thunk, uint64_t rsp, uint64_t ctx, uint64_t entry, uint64_t ntdll) __attribute__((noreturn));
 

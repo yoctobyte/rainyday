@@ -18,16 +18,29 @@
 # spinning, mutexes, semaphores, timers, named objects, the time page
 # moving; "crash": unhandled, exit 0xC0000005.
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
+#   NNTPXX=pxx's compiler: NNT, peload and nnt-ppm built by pxx
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-rulsw.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 CC=${RULSWCC:-gcc -O2 -Wall -static}
-$CC -I"$here/../include/uapi" -o "$work/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c || exit 1
+if [[ -n ${NNTPXX:-} ]]; then           # (NNT and its helpers built by pxx: NNTPXX=the compiler; each file an object, then linked)
+  mkdir -p "$work/o"
+  for f in "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c; do
+    o=${f##*/}; "$NNTPXX" --threadsafe --emit-obj -I"$here/../include/uapi" "$f" "$work/o/${o%.c}.o" > "$work/o/${o%.c}.log" 2>&1 ||
+      { tail -5 "$work/o/${o%.c}.log"; echo "rulswtest: pxx: $o did not compile"; exit 1; }
+  done
+  "$NNTPXX" --link -o "$work/nnt" "$work"/o/*.o > "$work/o/link.log" 2>&1 || { tail -5 "$work/o/link.log"; exit 1; }
+  "$NNTPXX" --threadsafe -I"$here/../include/uapi" "$here/../nnt/peload.c" "$work/peload" > "$work/o/peload.log" 2>&1 || exit 1
+  "$NNTPXX" --threadsafe "$here/../nnt/nnt-ppm.c" "$work/nnt-ppm" > "$work/o/ppm.log" 2>&1 || exit 1
+  echo "rulswtest: NNT, peload and nnt-ppm built by pxx"
+else
+  $CC -I"$here/../include/uapi" -o "$work/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c -lm || exit 1
+  $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../nnt/peload.c" || exit 1
+  $CC -o "$work/nnt-ppm" "$here/../nnt/nnt-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
+fi
 $CC -I"$here/../include/uapi" -o "$work/rulswtest" "$here/../user/rulswtest.c" || exit 1
-$CC -I"$here/../include/uapi" -o "$work/peload" "$here/../nnt/peload.c" || exit 1
-$CC -o "$work/nnt-ppm" "$here/../nnt/nnt-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -e ntmain \
   -Wl,--subsystem,console -o "$work/ntraw.exe" "$here/../user/ntraw.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.exe" "$here/../user/nthello.c" -lkernel32 || exit 1
@@ -37,6 +50,8 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
+ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
@@ -48,7 +63,9 @@ if [[ -z $ros && -n $iso && -f $iso ]] && command -v 7z >/dev/null; then
   ros=$work/ros sxs=$work/sxs
   7z e -y -o"$ros" "$iso" "${ros_files[@]/#/reactos/system32/}" >/dev/null || ros=
   7z e -y -o"$sxs" "$iso" 'reactos/winsxs/manifests/*' >/dev/null || sxs=
+  7z e -y -o"$work/fonts" "$iso" "${ros_fonts[@]/#/reactos/Fonts/}" >/dev/null || true
 fi
+fonts=${ROS_FONTS:-$work/fonts}
 m2=()
 if [[ -n $ros ]]; then
   for f in "${ros_files[@]}"; do
@@ -57,7 +74,8 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe")
+  for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/nnt/c/ReactOS/Fonts/$f=$fonts/$f"); done
   m2+=("var/lib/nnt/machine.reg=$here/../nnt/registry/machine.reg" "var/lib/nnt/user.reg=$here/../nnt/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
   # from a directory with it beside (the loader takes the program's own first)
@@ -105,6 +123,7 @@ if [ -e /bin/nthello.exe ]; then
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
   echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
+  timeout 60 nttext.exe > /tmp/text.out 2>&1; echo "rulsw: nttext status $?"; sed "s/^/rulsw: /" /tmp/text.out
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -185,6 +204,10 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ppm P6 200 150 255 $'
   need '^rulsw: ppm white ffffff$'
   need '^rulsw: ppm red ff0000$'
+  need '^rulsw: nttext status 0$'
+  for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'done'; do
+    need "^rulsw: nttext: $m\$"
+  done
   for m in 'nested callbacks: 5! = 120, five deep' 'nonvolatile registers kept' "a callback's own return: its status" \
            'fifty in a row' 'no callback: NtCallbackReturn refused' 'done'; do
     need "^rulsw: ntcb: $m\$"

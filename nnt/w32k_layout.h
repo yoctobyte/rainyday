@@ -437,6 +437,23 @@
 #define W32K_PROCDESKHEAD_rpdesk 24   /* (8) */
 #define W32K_PROCDESKHEAD_pSelf 32   /* (8) */
 
+#define W32K_NONCLIENTMETRICSW_SIZE 500
+#define W32K_NONCLIENTMETRICSW_cbSize 0   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iBorderWidth 4   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iScrollWidth 8   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iScrollHeight 12   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iCaptionWidth 16   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iCaptionHeight 20   /* (4) */
+#define W32K_NONCLIENTMETRICSW_lfCaptionFont 24   /* (92) */
+#define W32K_NONCLIENTMETRICSW_iSmCaptionWidth 116   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iSmCaptionHeight 120   /* (4) */
+#define W32K_NONCLIENTMETRICSW_lfSmCaptionFont 124   /* (92) */
+#define W32K_NONCLIENTMETRICSW_iMenuWidth 216   /* (4) */
+#define W32K_NONCLIENTMETRICSW_iMenuHeight 220   /* (4) */
+#define W32K_NONCLIENTMETRICSW_lfMenuFont 224   /* (92) */
+#define W32K_NONCLIENTMETRICSW_lfStatusFont 316   /* (92) */
+#define W32K_NONCLIENTMETRICSW_lfMessageFont 408   /* (92) */
+
 #define W32K_GDI_TABLE_ENTRY_SIZE 24
 #define W32K_GDI_TABLE_ENTRY_KernelData 0   /* (8) */
 #define W32K_GDI_TABLE_ENTRY_ProcessId 8   /* (4) */
@@ -589,3 +606,87 @@
 #define W32K_GDI_TEB_BATCH_Offset 0   /* (4) */
 #define W32K_GDI_TEB_BATCH_HDC 8   /* (8) */
 #define W32K_GDI_TEB_BATCH_Buffer 16   /* (1240) */
+
+#define W32K_GDIBSTEXTOUT_SIZE 88
+#define W32K_GDIBSTEXTOUT_gbHdr 0   /* (4) */
+#define W32K_GDIBSTEXTOUT_crForegroundClr 4   /* (4) */
+#define W32K_GDIBSTEXTOUT_crBackgroundClr 8   /* (4) */
+#define W32K_GDIBSTEXTOUT_lBkMode 12   /* (4) */
+#define W32K_GDIBSTEXTOUT_ulForegroundClr 16   /* (4) */
+#define W32K_GDIBSTEXTOUT_ulBackgroundClr 20   /* (4) */
+#define W32K_GDIBSTEXTOUT_x 24   /* (4) */
+#define W32K_GDIBSTEXTOUT_y 28   /* (4) */
+#define W32K_GDIBSTEXTOUT_Options 32   /* (4) */
+#define W32K_GDIBSTEXTOUT_Rect 36   /* (16) */
+#define W32K_GDIBSTEXTOUT_iCS_CP 52   /* (4) */
+#define W32K_GDIBSTEXTOUT_cbCount 56   /* (4) */
+#define W32K_GDIBSTEXTOUT_Size 60   /* (4) */
+#define W32K_GDIBSTEXTOUT_hlfntNew 64   /* (8) */
+#define W32K_GDIBSTEXTOUT_flTextAlign 72   /* (4) */
+#define W32K_GDIBSTEXTOUT_ptlViewportOrg 76   /* (8) */
+#define W32K_GDIBSTEXTOUT_String 84   /* (4) */
+#define W32K_GDIBSTEXTOUT_Buffer 84   /* (4) */
+
+#define W32K_GDIBSEXTTEXTOUT_SIZE 40
+#define W32K_GDIBSEXTTEXTOUT_gbHdr 0   /* (4) */
+#define W32K_GDIBSEXTTEXTOUT_Count 4   /* (4) */
+#define W32K_GDIBSEXTTEXTOUT_Options 8   /* (4) */
+#define W32K_GDIBSEXTTEXTOUT_Rect 12   /* (16) */
+#define W32K_GDIBSEXTTEXTOUT_ptlViewportOrg 28   /* (8) */
+#define W32K_GDIBSEXTTEXTOUT_ulBackgroundClr 36   /* (4) */
+
+#define W32K_TMW_INTERNAL_SIZE 68
+#define W32K_TMW_INTERNAL_TextMetric 0   /* (60) */
+#define W32K_TMW_INTERNAL_Diff 60   /* (8) */
+
+#define W32K_TEXTMETRICW_SIZE 60
+#define W32K_TEXTMETRICW_tmHeight 0   /* (4) */
+#define W32K_TEXTMETRICW_tmAscent 4   /* (4) */
+#define W32K_TEXTMETRICW_tmDescent 8   /* (4) */
+#define W32K_TEXTMETRICW_tmInternalLeading 12   /* (4) */
+#define W32K_TEXTMETRICW_tmExternalLeading 16   /* (4) */
+#define W32K_TEXTMETRICW_tmAveCharWidth 20   /* (4) */
+#define W32K_TEXTMETRICW_tmMaxCharWidth 24   /* (4) */
+#define W32K_TEXTMETRICW_tmWeight 28   /* (4) */
+#define W32K_TEXTMETRICW_tmOverhang 32   /* (4) */
+#define W32K_TEXTMETRICW_tmDigitizedAspectX 36   /* (4) */
+#define W32K_TEXTMETRICW_tmDigitizedAspectY 40   /* (4) */
+#define W32K_TEXTMETRICW_tmFirstChar 44   /* (2) */
+#define W32K_TEXTMETRICW_tmLastChar 46   /* (2) */
+#define W32K_TEXTMETRICW_tmDefaultChar 48   /* (2) */
+#define W32K_TEXTMETRICW_tmBreakChar 50   /* (2) */
+#define W32K_TEXTMETRICW_tmItalic 52   /* (1) */
+#define W32K_TEXTMETRICW_tmUnderlined 53   /* (1) */
+#define W32K_TEXTMETRICW_tmStruckOut 54   /* (1) */
+#define W32K_TEXTMETRICW_tmPitchAndFamily 55   /* (1) */
+#define W32K_TEXTMETRICW_tmCharSet 56   /* (1) */
+
+#define W32K_LOGFONTW_SIZE 92
+#define W32K_LOGFONTW_lfHeight 0   /* (4) */
+#define W32K_LOGFONTW_lfWidth 4   /* (4) */
+#define W32K_LOGFONTW_lfEscapement 8   /* (4) */
+#define W32K_LOGFONTW_lfOrientation 12   /* (4) */
+#define W32K_LOGFONTW_lfWeight 16   /* (4) */
+#define W32K_LOGFONTW_lfItalic 20   /* (1) */
+#define W32K_LOGFONTW_lfUnderline 21   /* (1) */
+#define W32K_LOGFONTW_lfStrikeOut 22   /* (1) */
+#define W32K_LOGFONTW_lfCharSet 23   /* (1) */
+#define W32K_LOGFONTW_lfOutPrecision 24   /* (1) */
+#define W32K_LOGFONTW_lfClipPrecision 25   /* (1) */
+#define W32K_LOGFONTW_lfQuality 26   /* (1) */
+#define W32K_LOGFONTW_lfPitchAndFamily 27   /* (1) */
+#define W32K_LOGFONTW_lfFaceName 28   /* (64) */
+
+#define W32K_ENUMLOGFONTEXDVW_SIZE 420
+#define W32K_ENUMLOGFONTEXDVW_elfEnumLogfontEx 0   /* (348) */
+#define W32K_ENUMLOGFONTEXDVW_elfDesignVector 348   /* (72) */
+
+#define W32K_RGN_ATTR_SIZE 24
+#define W32K_RGN_ATTR_AttrFlags 0   /* (4) */
+#define W32K_RGN_ATTR_iComplexity 4   /* (4) */
+#define W32K_RGN_ATTR_Rect 8   /* (16) */
+
+#define W32K_GDIBSEXTSELCLPRGN_SIZE 24
+#define W32K_GDIBSEXTSELCLPRGN_gbHdr 0   /* (4) */
+#define W32K_GDIBSEXTSELCLPRGN_fnMode 4   /* (4) */
+#define W32K_GDIBSEXTSELCLPRGN_rcl 8   /* (16) */

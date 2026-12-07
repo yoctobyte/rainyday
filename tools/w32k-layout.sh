@@ -15,7 +15,7 @@ trap 'rm -rf -- "$t"' EXIT
 enums="ONEPARAM_ROUTINE_RELEASEDC ONEPARAM_ROUTINE_POSTQUITMESSAGE ONEPARAM_ROUTINE_WINDOWFROMDC
  HWNDLOCK_ROUTINE_UPDATEWINDOW HWNDLOCK_ROUTINE_REDRAWFRAME
  NOPARAM_ROUTINE_GETMSESSAGEPOS ONEPARAM_ROUTINE_GETCURSORPOS TWOPARAM_ROUTINE_SETCURSORPOS"
-structs="USERCONNECT SHAREDINFO SERVERINFO USER_HANDLE_TABLE USER_HANDLE_ENTRY CLIENTINFO DESKTOPINFO TEB PEB WND CLS CALLBACKWND CLIENTTHREADINFO WINDOWPROC_CALLBACK_ARGUMENTS CLSMENUNAME LARGE_STRING LARGE_UNICODE_STRING HEAD THROBJHEAD THRDESKHEAD PROCDESKHEAD"
+structs="USERCONNECT SHAREDINFO SERVERINFO USER_HANDLE_TABLE USER_HANDLE_ENTRY CLIENTINFO DESKTOPINFO TEB PEB WND CLS CALLBACKWND CLIENTTHREADINFO WINDOWPROC_CALLBACK_ARGUMENTS CLSMENUNAME LARGE_STRING LARGE_UNICODE_STRING HEAD THROBJHEAD THRDESKHEAD PROCDESKHEAD NONCLIENTMETRICSW"
 # (every type of the headers kept: -fno-eliminate-unused-debug-types; user32's and gdi32's own compile lines)
 probe() {   # object, header, name
   printf '#include <%s>\n' "$2" > "$t/$3.c"
@@ -63,5 +63,5 @@ for s in os.environ['W32K_STRUCTS'].split():
     for n, o, z in out:
         print("#define W32K_%s_%s %d   /* (%d) */" % (s, n, o, z))
 P
-(W32K_STRUCTS=$structs W32K_ENUMS=$enums gdb -batch -ex "source $t/dump.py" "$t/u.obj"; W32K_STRUCTS='GDI_TABLE_ENTRY GDI_SHARED_HANDLE_TABLE DEVCAPS DC_ATTR BRUSH_ATTR GDIBATCHHDR GDIBSPATBLT GDIBSOBJECT GDIBSSETBRHORG GDI_TEB_BATCH' gdb -batch -ex "source $t/dump.py" "$t/g.obj" | grep -v "^#pragma\|^/\* generated") 2>&1 >"$t/out" | grep -v "^warning" >&2 || true; grep -v '^warning' "$t/out" > "$here/../nnt/w32k_layout.h"
+(W32K_STRUCTS=$structs W32K_ENUMS=$enums gdb -batch -ex "source $t/dump.py" "$t/u.obj"; W32K_STRUCTS='GDI_TABLE_ENTRY GDI_SHARED_HANDLE_TABLE DEVCAPS DC_ATTR BRUSH_ATTR GDIBATCHHDR GDIBSPATBLT GDIBSOBJECT GDIBSSETBRHORG GDI_TEB_BATCH GDIBSTEXTOUT GDIBSEXTTEXTOUT TMW_INTERNAL TEXTMETRICW LOGFONTW ENUMLOGFONTEXDVW RGN_ATTR GDIBSEXTSELCLPRGN' gdb -batch -ex "source $t/dump.py" "$t/g.obj" | grep -v "^#pragma\|^/\* generated") 2>&1 >"$t/out" | grep -v "^warning" >&2 || true; grep -v '^warning' "$t/out" > "$here/../nnt/w32k_layout.h"
 echo "w32k-layout: $(grep -c SIZE "$here/../nnt/w32k_layout.h") structures, $(wc -l < "$here/../nnt/w32k_layout.h") lines"

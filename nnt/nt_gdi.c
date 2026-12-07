@@ -15,7 +15,12 @@
 
    So far: stock objects, the system colours' brushes, solid brushes,
    window DCs (GetDC, GetDCEx, BeginPaint), PatBlt (batched or not) with
-   PATCOPY, BLACKNESS, WHITENESS, GetPixel. */
+   PATCOPY, BLACKNESS, WHITENESS, GetPixel; fonts (nt_font.c: stock fonts,
+   CreateFont, SelectFont, metrics, extents, widths, the face name) and
+   text (ExtTextOut, batched or not: alignment, opaque and clipped
+   rectangles, background mode, per-character advances); rectangular
+   regions and a DC's clip rectangle (ExtSelectClipRgn, IntersectClipRect,
+   GetRandomRgn), as DrawText uses them. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -27,12 +32,14 @@
 
 #include "w32k.h"
 #include "w32k_backend.h"
+#include "nt_font.h"
 
 #define GDI_HANDLE_STOCK 0x00800000u
 #define LO_DC 0x00010000u
 #define LO_BRUSH 0x00100000u
 #define LO_PEN 0x00300000u
 #define LO_FONT 0x000A0000u
+#define LO_REGION 0x00040000u
 #define LO_PALETTE 0x00080000u
 #define LO_BITMAP 0x00050000u
 #define BASETYPE(t) (((t) >> 16) & 0x1F)
@@ -48,6 +55,9 @@ struct gobj {
     uint32_t color;                     /* brushes, pens: COLORREF; ~0u: a null one */
     uint32_t w;                         /* DCs: the window (offset; 0: the screen) */
     int client;                         /* DCs: its client area (else the whole window) */
+    struct logfont *lf;                 /* fonts: what was asked */
+    int clipped;                        /* DCs: a clip rectangle selected (ExtSelectClipRgn) */
+    int32_t cliprect[4];                /* (the DC's device coordinates) */
 };
 
 #define NGOBJ 0x10000
@@ -163,6 +173,7 @@ static void gobj_free(uint64_t h)
         return;
     attr_free(o->pid, o->attr);
     memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
+    free(o->lf);
     free(o);
     gobjs[i] = 0;
 }
@@ -222,6 +233,8 @@ static uint64_t make_brush(int pid, uint32_t color, int stock_obj, uint32_t type
     return h;
 }
 
+static void stock_fonts(void);
+
 void gdi_init(void)
 {
     static const uint32_t brushes[6] = { 0xFFFFFF, 0xC0C0C0, 0x808080, 0x404040, 0x000000, ~0u };
@@ -232,7 +245,8 @@ void gdi_init(void)
     stock[8] = make_brush(0, ~0u, 1, LO_PEN);           /* NULL_PEN */
     stock[18] = make_brush(0, 0xFFFFFF, 1, LO_BRUSH);   /* DC_BRUSH: (the DC's colour, crBrushClr) */
     stock[19] = make_brush(0, 0x000000, 1, LO_PEN);     /* DC_PEN */
-    /* (fonts 10-14, 16, 17 and the palette 15: later, with text) */
+    stock_fonts();
+    /* (the palette, 15: later) */
     for (int i = 0; i < 31; i++)        /* the system colours' brushes (gpsi->ahbrSystem) */
         A64(OFF_SI + W32K_SERVERINFO_ahbrSystem + 8 * (uint32_t)i) =
             make_brush(0, A32(OFF_SI + W32K_SERVERINFO_argbSystem + 4 * (uint32_t)i), 1, LO_BRUSH);
@@ -376,6 +390,19 @@ static int target_of(struct gobj *dc, struct target *t)
     t->clip[2] = t->ox + (r[2] - r[0]);
     t->clip[3] = t->oy + (r[3] - r[1]);
     /* (clipped to its parents' client areas: later, with children drawn) */
+    if (dc->clipped) {                  /* (its clip region: a rectangle so far) */
+        int32_t c[4] = { t->ox + dc->cliprect[0], t->oy + dc->cliprect[1], t->ox + dc->cliprect[2], t->oy + dc->cliprect[3] };
+        for (int i = 0; i < 2; i++)
+            if (c[i] > t->clip[i])
+                t->clip[i] = c[i];
+        for (int i = 2; i < 4; i++)
+            if (c[i] < t->clip[i])
+                t->clip[i] = c[i];
+        if (t->clip[2] < t->clip[0])
+            t->clip[2] = t->clip[0];
+        if (t->clip[3] < t->clip[1])
+            t->clip[3] = t->clip[1];
+    }
     if (t->clip[0] < 0)
         t->clip[0] = 0;
     if (t->clip[1] < 0)
@@ -471,6 +498,683 @@ void nt_gdi_pat_blt(struct call *c)
                                     *(uint32_t *)(a + W32K_DC_ATTR_crBrushClr), vo[0] - wo[0], vo[1] - wo[1]));
 }
 
+/* ---- fonts and text ---- */
+
+static const struct logfont *lf_of(uint64_t hfont)
+{
+    struct gobj *o = gobj_get(hfont, LO_FONT);
+    if (!o || !o->lf)
+        o = gobj_get(stock[13], LO_FONT);      /* (none, or not a font: the system font) */
+    return o ? o->lf : 0;
+}
+
+static struct font *font_of(uint64_t hfont)
+{
+    const struct logfont *lf = lf_of(hfont);
+    struct font *f = lf ? font_realize(lf) : 0;
+    if (!f && lf && lf != lf_of(stock[13]))
+        f = font_realize(lf_of(stock[13]));
+    return f;
+}
+
+static uint64_t make_font(int pid, const struct logfont *lf, int stock_obj)
+{
+    struct gobj *o;
+    struct logfont *copy = malloc(sizeof *copy);
+    uint64_t h = copy ? gobj_new(LO_FONT, pid, stock_obj, &o) : 0;
+    if (!h) {
+        free(copy);
+        return 0;
+    }
+    *copy = *lf;
+    o->lf = copy;
+    return h;
+}
+
+static void lf_name(struct logfont *lf, const char *name)
+{
+    memset(lf->face, 0, sizeof lf->face);
+    for (int i = 0; name[i] && i < 31; i++)
+        lf->face[i] = (uint16_t)name[i];
+}
+
+static void stock_fonts(void)
+{
+    static const struct { int i; int32_t height, weight; uint8_t pitch; const char *face; } sf[] = {
+        { 10, 12, 400, 1, "Terminal" },         /* OEM_FIXED_FONT */
+        { 11, 12, 400, 1, "Courier" },          /* ANSI_FIXED_FONT */
+        { 12, 12, 400, 2, "MS Sans Serif" },    /* ANSI_VAR_FONT */
+        { 13, 16, 700, 2, "System" },           /* SYSTEM_FONT */
+        { 14, 16, 700, 2, "System" },           /* DEVICE_DEFAULT_FONT */
+        { 16, 15, 400, 1, "Fixedsys" },         /* SYSTEM_FIXED_FONT */
+        { 17, -11, 400, 2, "MS Shell Dlg" },    /* DEFAULT_GUI_FONT */
+    };
+    for (size_t k = 0; k < sizeof sf / sizeof sf[0]; k++) {
+        struct logfont lf = { 0 };
+        lf.height = sf[k].height, lf.weight = sf[k].weight, lf.pitch_family = sf[k].pitch;
+        lf_name(&lf, sf[k].face);
+        stock[sf[k].i] = make_font(0, &lf, 1);
+    }
+}
+
+/* the realised font of a logical one (gdi_text: for nt_win.c's non-client painting, nt_w32k.c's system font) */
+struct font *gdi_font(uint64_t hfont)
+{
+    return font_of(hfont);
+}
+
+uint64_t gdi_stock(int i)
+{
+    return i >= 0 && i < 20 ? stock[i] : 0;
+}
+
+/* a UTF-16 string's next character (surrogate pairs joined) */
+static uint32_t next_char(const uint16_t *s, int n, int *i)
+{
+    uint32_t c = s[(*i)++];
+    if (c >= 0xD800 && c < 0xDC00 && *i < n && s[*i] >= 0xDC00 && s[*i] < 0xE000)
+        c = 0x10000 + ((c - 0xD800) << 10) + (s[(*i)++] - 0xDC00);
+    return c;
+}
+
+static int32_t text_width(struct font *f, const uint16_t *s, int n, int32_t extra)
+{
+    int32_t w = 0;
+    for (int i = 0; i < n;)
+        w += font_advance(f, next_char(s, n, &i)) + extra;
+    return w;
+}
+
+struct text {
+    int32_t x, y;
+    uint32_t options;                   /* ETO_* */
+    int32_t rect[4];
+    int has_rect;
+    const uint16_t *s;
+    int n;
+    const int32_t *dx;                  /* (0: the font's advances) */
+    uint32_t fg, bg;                    /* COLORREFs */
+    int bk_opaque;
+    uint64_t hfont;
+    uint32_t align;                     /* TA_* */
+    int32_t vx, vy;                     /* the viewport's origin less the window's */
+    int32_t extra;                      /* SetTextCharacterExtra's */
+};
+
+#define ETO_OPAQUE 2u
+#define ETO_CLIPPED 4u
+#define ETO_PDY 0x2000u
+
+static void blend(struct target *t, int32_t sx, int32_t sy, const uint8_t *bits, int w, int h, uint32_t px)
+{
+    uint32_t fr = px >> 16 & 0xFF, fg = px >> 8 & 0xFF, fb = px & 0xFF;
+    for (int yy = 0; yy < h; yy++) {
+        int32_t y = sy + yy;
+        if (y < t->clip[1] || y >= t->clip[3])
+            continue;
+        for (int xx = 0; xx < w; xx++) {
+            int32_t x = sx + xx;
+            uint32_t a = bits[yy * w + xx];
+            if (!a || x < t->clip[0] || x >= t->clip[2])
+                continue;
+            uint32_t *d = &t->s->px[(size_t)y * (size_t)t->s->width + (size_t)x];
+            if (a == 255) {
+                *d = px;
+                continue;
+            }
+            uint32_t dr = *d >> 16 & 0xFF, dg = *d >> 8 & 0xFF, db = *d & 0xFF;
+            dr = (fr * a + dr * (255 - a) + 127) / 255;
+            dg = (fg * a + dg * (255 - a) + 127) / 255;
+            db = (fb * a + db * (255 - a) + 127) / 255;
+            *d = dr << 16 | dg << 8 | db;
+        }
+    }
+}
+
+/* ExtTextOut: the rectangle (opaque), the text's background (opaque mode), the glyphs */
+static int text_out(struct gobj *dc, struct text *tx)
+{
+    struct target t;
+    if (target_of(dc, &t))
+        return 0;
+    t.ox += tx->vx;
+    t.oy += tx->vy;
+    if (tx->has_rect && (tx->options & ETO_OPAQUE))
+        fill(&t, tx->rect[0], tx->rect[1], tx->rect[2] - tx->rect[0], tx->rect[3] - tx->rect[1], to_px(tx->bg));
+    if (tx->has_rect && (tx->options & ETO_CLIPPED)) {
+        int32_t c[4] = { t.ox + tx->rect[0], t.oy + tx->rect[1], t.ox + tx->rect[2], t.oy + tx->rect[3] };
+        for (int i = 0; i < 2; i++)
+            if (c[i] > t.clip[i])
+                t.clip[i] = c[i];
+        for (int i = 2; i < 4; i++)
+            if (c[i] < t.clip[i])
+                t.clip[i] = c[i];
+        if (t.clip[0] >= t.clip[2] || t.clip[1] >= t.clip[3])
+            return 1;
+    }
+    if (!tx->n)
+        return 1;
+    struct font *f = font_of(tx->hfont);
+    if (!f) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "nnt: text: no fonts (ReactOS/Fonts): text not drawn\n");
+        return 1;
+    }
+    const struct textmetric *tm = font_metrics(f);
+    int32_t width = 0;
+    if (tx->dx) {
+        int step = (tx->options & ETO_PDY) ? 2 : 1;
+        for (int i = 0, k = 0; i < tx->n; k++) {
+            next_char(tx->s, tx->n, &i);
+            width += tx->dx[k * step];
+        }
+    } else
+        width = text_width(f, tx->s, tx->n, tx->extra);
+    int32_t x = tx->x, base;
+    if ((tx->align & 6) == 6)           /* TA_CENTER */
+        x -= width / 2;
+    else if (tx->align & 2)             /* TA_RIGHT */
+        x -= width;
+    if ((tx->align & 24) == 24)         /* TA_BASELINE */
+        base = tx->y;
+    else if (tx->align & 8)             /* TA_BOTTOM */
+        base = tx->y - tm->descent;
+    else
+        base = tx->y + tm->ascent;
+    if (tx->bk_opaque)
+        fill(&t, x, base - tm->ascent, width, tm->height, to_px(tx->bg));
+    uint32_t px = to_px(tx->fg);
+    int32_t pen = x;
+    for (int i = 0, k = 0; i < tx->n; k++) {
+        uint32_t ch = next_char(tx->s, tx->n, &i);
+        int w, h, gx, gy;
+        const uint8_t *bits = font_glyph(f, ch, &w, &h, &gx, &gy);
+        if (bits)
+            blend(&t, t.ox + pen + gx, t.oy + base + gy, bits, w, h, px);
+        pen += tx->dx ? tx->dx[k * ((tx->options & ETO_PDY) ? 2 : 1)] : font_advance(f, ch) + tx->extra;
+    }
+    if (tm->underlined || tm->struck_out) {
+        int pos, size;
+        font_underline(f, &pos, &size);
+        if (tm->underlined)
+            fill(&t, x, base + pos, width, size, px);
+        if (tm->struck_out)
+            fill(&t, x, base - tm->ascent / 3, width, size, px);
+    }
+    int32_t d[4] = { t.ox + x - 2, t.oy + base - tm->ascent, t.ox + x + width + 4, t.oy + base + tm->descent };
+    for (int i = 0; i < 2; i++)
+        if (d[i] < t.clip[i])
+            d[i] = t.clip[i];
+    for (int i = 2; i < 4; i++)
+        if (d[i] > t.clip[i])
+            d[i] = t.clip[i];
+    if (d[0] < d[2] && d[1] < d[3])
+        display_damage(t.top, d);
+    return 1;
+}
+
+static void batch_text_out(struct gobj *dc, const uint8_t *p, uint32_t size)
+{
+    struct text tx = { 0 };
+    uint32_t n = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_cbCount), dxsize = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_Size);
+    if (W32K_GDIBSTEXTOUT_String + (size_t)dxsize + (size_t)n * 2 > size)
+        return;
+    const int32_t *vo = (const int32_t *)(p + W32K_GDIBSTEXTOUT_ptlViewportOrg);
+    tx.x = *(const int32_t *)(p + W32K_GDIBSTEXTOUT_x);
+    tx.y = *(const int32_t *)(p + W32K_GDIBSTEXTOUT_y);
+    tx.options = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_Options);
+    tx.has_rect = !(tx.options & 0x80000000u);      /* (GDIBS_NORECT) */
+    tx.options &= ~0x80000000u;
+    if (tx.has_rect)
+        memcpy(tx.rect, p + W32K_GDIBSTEXTOUT_Rect, 16);
+    tx.dx = dxsize ? (const int32_t *)(p + W32K_GDIBSTEXTOUT_Buffer) : 0;
+    tx.s = (const uint16_t *)(p + W32K_GDIBSTEXTOUT_String + dxsize);
+    tx.n = (int)n;
+    tx.fg = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_crForegroundClr);
+    tx.bg = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_crBackgroundClr);
+    tx.bk_opaque = *(const int32_t *)(p + W32K_GDIBSTEXTOUT_lBkMode) == 2;
+    tx.hfont = *(const uint64_t *)(p + W32K_GDIBSTEXTOUT_hlfntNew);
+    tx.align = *(const uint32_t *)(p + W32K_GDIBSTEXTOUT_flTextAlign);
+    tx.vx = vo[0], tx.vy = vo[1];
+    text_out(dc, &tx);
+}
+
+/* a DC and its attributes, for the text calls; 0: not a DC of the caller's */
+static uint8_t *dc_attr(struct call *c, uint64_t h, struct gobj **dcp)
+{
+    struct gobj *dc = gobj_get(h, LO_DC);
+    *dcp = dc;
+    return dc ? attr_ptr(dc->pid, dc->attr) : 0;
+}
+
+/* NtGdiExtTextOutW(hdc, x, y, options, RECT *, WCHAR *, count, INT *dx, codepage) */
+void nt_gdi_ext_text_out_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    int32_t n = (int32_t)arg(c, 6);
+    if (!a || n < 0 || n > 0x10000) {
+        done_value(c, 0);
+        return;
+    }
+    struct text tx = { 0 };
+    tx.x = (int32_t)arg(c, 1), tx.y = (int32_t)arg(c, 2);
+    tx.options = (uint32_t)arg(c, 3);
+    if (arg(c, 4)) {
+        if (peek(c->q.pid, arg(c, 4), tx.rect, 16)) {
+            done_value(c, 0);
+            return;
+        }
+        tx.has_rect = 1;
+    }
+    uint16_t *s = n ? malloc((size_t)n * 2) : 0;
+    int step = (tx.options & ETO_PDY) ? 2 : 1;
+    int32_t *dx = n && arg(c, 7) ? malloc((size_t)n * 4 * (size_t)step) : 0;
+    if ((n && !s) || (n && arg(c, 5) && peek(c->q.pid, arg(c, 5), s, (size_t)n * 2)) ||
+        (dx && peek(c->q.pid, arg(c, 7), dx, (size_t)n * 4 * (size_t)step)) || (n && !arg(c, 5))) {
+        free(s);
+        free(dx);
+        done_value(c, 0);
+        return;
+    }
+    tx.s = s, tx.n = n, tx.dx = dx;
+    tx.fg = *(uint32_t *)(a + W32K_DC_ATTR_crForegroundClr);
+    tx.bg = *(uint32_t *)(a + W32K_DC_ATTR_crBackgroundClr);
+    tx.bk_opaque = *(int32_t *)(a + W32K_DC_ATTR_lBkMode) == 2;
+    tx.hfont = *(uint64_t *)(a + W32K_DC_ATTR_hlfntNew);
+    tx.align = *(uint32_t *)(a + W32K_DC_ATTR_lTextAlign);
+    tx.extra = *(int32_t *)(a + W32K_DC_ATTR_lTextExtra);
+    int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
+    tx.vx = vo[0] - wo[0], tx.vy = vo[1] - wo[1];
+    int32_t *cp = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent);
+    if (tx.align & 1) {                 /* TA_UPDATECP: from the current position, which moves on */
+        tx.x = cp[0], tx.y = cp[1];
+        struct font *f = font_of(tx.hfont);
+        if (f && !(tx.align & 6))
+            cp[0] += text_width(f, s, n, tx.extra);
+    }
+    int r = text_out(dc, &tx);
+    free(s);
+    free(dx);
+    done_value(c, (uint64_t)r);
+}
+
+/* NtGdiHfontCreate(ENUMLOGFONTEXDVW *, size, type, flags, client data) */
+void nt_gdi_hfont_create(struct call *c)
+{
+    uint8_t b[W32K_LOGFONTW_SIZE];
+    struct logfont lf = { 0 };
+    if (!arg(c, 0) || peek(c->q.pid, arg(c, 0), b, sizeof b)) {
+        done_value(c, 0);
+        return;
+    }
+    memcpy(&lf, b, 20);                 /* height, width, escapement, orientation, weight */
+    memcpy(&lf.italic, b + 20, 8);
+    memcpy(lf.face, b + 28, 64);
+    lf.face[31] = 0;
+    for (int i = 0, end = 0; i < 32; i++)       /* (after the name's end: zeros, so equal fonts compare equal) */
+        if (end || !lf.face[i])
+            end = 1, lf.face[i] = 0;
+    done_value(c, make_font(c->q.pid, &lf, 0));
+}
+
+/* NtGdiSelectFont(hdc, hfont): the one it had */
+void nt_gdi_select_font(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    if (!a || !gobj_get(arg(c, 1), LO_FONT)) {
+        done_value(c, 0);
+        return;
+    }
+    uint64_t old = *(uint64_t *)(a + W32K_DC_ATTR_hlfntNew);
+    *(uint64_t *)(a + W32K_DC_ATTR_hlfntNew) = arg(c, 1);
+    done_value(c, old);
+}
+
+static void tm_put(struct font *f, uint8_t *o)
+{
+    const struct textmetric *t = font_metrics(f);
+    memset(o, 0, W32K_TMW_INTERNAL_SIZE);
+    int32_t v[11] = { t->height, t->ascent, t->descent, t->internal_leading, t->external_leading, t->ave_char_width,
+                      t->max_char_width, t->weight, 0, t->digitized_aspect, t->digitized_aspect };
+    memcpy(o + W32K_TEXTMETRICW_tmHeight, v, sizeof v);
+    uint16_t ch[4] = { t->first_char, t->last_char, t->default_char, t->break_char };
+    memcpy(o + W32K_TEXTMETRICW_tmFirstChar, ch, sizeof ch);
+    o[W32K_TEXTMETRICW_tmItalic] = t->italic;
+    o[W32K_TEXTMETRICW_tmUnderlined] = t->underlined;
+    o[W32K_TEXTMETRICW_tmStruckOut] = t->struck_out;
+    o[W32K_TEXTMETRICW_tmPitchAndFamily] = t->pitch_and_family;
+    o[W32K_TEXTMETRICW_tmCharSet] = t->char_set;
+    uint8_t *d = o + W32K_TMW_INTERNAL_Diff;    /* TMDIFF: cjotma, then the first, last, default, break as bytes */
+    d[4] = 0x20, d[5] = 0xFF, d[6] = 0x1F, d[7] = 0x20;
+}
+
+/* gpsi's system font (user32's dialog units): its metrics, its average width */
+void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy)
+{
+    struct font *f = font_of(stock[13]);
+    if (!f)
+        return;
+    uint8_t o[W32K_TMW_INTERNAL_SIZE];
+    tm_put(f, o);
+    memcpy(tm60, o, W32K_TEXTMETRICW_SIZE);
+    static const char abc[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    int32_t w = 0;
+    for (int i = 0; abc[i]; i++)
+        w += font_advance(f, (uint8_t)abc[i]);
+    *cx = (w / 26 + 1) / 2;
+    *cy = font_metrics(f)->height;
+}
+
+/* NtGdiGetTextMetricsW(hdc, TMW_INTERNAL *, size) */
+void nt_gdi_get_text_metrics_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    uint32_t size = (uint32_t)arg(c, 2);
+    uint8_t o[W32K_TMW_INTERNAL_SIZE];
+    if (!f || !arg(c, 1)) {
+        done_value(c, 0);
+        return;
+    }
+    tm_put(f, o);
+    if (size > sizeof o)
+        size = sizeof o;
+    done_value(c, poke(c->q.pid, arg(c, 1), o, size) ? 0 : 1);
+}
+
+/* the string argument of the extent calls (n characters at user address u); 0: not read */
+static uint16_t *str_arg(struct call *c, uint64_t u, int32_t n)
+{
+    if (n < 0 || n > 0x10000 || (n && !u))
+        return 0;
+    uint16_t *s = malloc((size_t)(n ? n : 1) * 2);
+    if (s && n && peek(c->q.pid, u, s, (size_t)n * 2)) {
+        free(s);
+        return 0;
+    }
+    return s;
+}
+
+/* NtGdiGetTextExtent(hdc, WCHAR *, count, SIZE *, flags) */
+void nt_gdi_get_text_extent(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    int32_t n = (int32_t)arg(c, 2);
+    uint16_t *s = f ? str_arg(c, arg(c, 1), n) : 0;
+    if (!s) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t sz[2] = { text_width(f, s, n, *(int32_t *)(a + W32K_DC_ATTR_lTextExtra)), font_metrics(f)->height };
+    free(s);
+    done_value(c, poke(c->q.pid, arg(c, 3), sz, 8) ? 0 : 1);
+}
+
+/* NtGdiGetTextExtentExW(hdc, WCHAR *, count, max extent, ULONG *fit, ULONG *dx, SIZE *, flags) */
+void nt_gdi_get_text_extent_ex_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    int32_t n = (int32_t)arg(c, 2);
+    uint16_t *s = f ? str_arg(c, arg(c, 1), n) : 0;
+    uint32_t *dx = s ? malloc((size_t)(n ? n : 1) * 4) : 0;
+    if (!dx) {
+        free(s);
+        done_value(c, 0);
+        return;
+    }
+    int32_t extra = *(int32_t *)(a + W32K_DC_ATTR_lTextExtra), w = 0;
+    uint32_t max = (uint32_t)arg(c, 3), fit = 0;
+    for (int i = 0; i < n;) {
+        int at = i;
+        w += font_advance(f, next_char(s, n, &i)) + extra;
+        for (int k = at; k < i; k++)
+            dx[k] = (uint32_t)w;
+        if ((uint32_t)w <= max)
+            fit = (uint32_t)i;
+    }
+    int32_t sz[2] = { w, font_metrics(f)->height };
+    int bad = (arg(c, 4) && poke(c->q.pid, arg(c, 4), &fit, 4)) ||
+              (arg(c, 5) && n && poke(c->q.pid, arg(c, 5), dx, (size_t)n * 4)) ||
+              (arg(c, 6) && poke(c->q.pid, arg(c, 6), sz, 8));
+    free(s);
+    free(dx);
+    done_value(c, bad ? 0 : 1);
+}
+
+/* NtGdiGetCharWidthW(hdc, first, count, WCHAR *list, flags, buffer): INTs (GCW_NOFLOAT) or FLOATs */
+void nt_gdi_get_char_width_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    int32_t n = (int32_t)arg(c, 2);
+    uint16_t *list = f && arg(c, 3) ? str_arg(c, arg(c, 3), n) : 0;
+    int32_t *out = f && n >= 0 && n <= 0x10000 ? malloc((size_t)(n ? n : 1) * 4) : 0;
+    if (!out || (arg(c, 3) && !list) || !arg(c, 5)) {
+        free(list);
+        free(out);
+        done_value(c, 0);
+        return;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        int adv = font_advance(f, list ? list[i] : (uint32_t)arg(c, 1) + (uint32_t)i);
+        if (arg(c, 4) & 2)              /* GCW_NOFLOAT */
+            out[i] = adv;
+        else {
+            float v = (float)adv;
+            memcpy(&out[i], &v, 4);
+        }
+    }
+    int bad = n && poke(c->q.pid, arg(c, 5), out, (size_t)n * 4);
+    free(list);
+    free(out);
+    done_value(c, bad ? 0 : 1);
+}
+
+/* NtGdiGetCharABCWidthsW(hdc, first, count, WCHAR *list, flags, buffer): ABCs (GCABCW_NOFLOAT) or ABCFLOATs */
+void nt_gdi_get_char_abc_widths_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    int32_t n = (int32_t)arg(c, 2);
+    uint16_t *list = f && arg(c, 3) ? str_arg(c, arg(c, 3), n) : 0;
+    int32_t *out = f && n >= 0 && n <= 0x10000 ? malloc((size_t)(n ? n : 1) * 12) : 0;
+    if (!out || (arg(c, 3) && !list) || !arg(c, 5)) {
+        free(list);
+        free(out);
+        done_value(c, 0);
+        return;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        uint32_t ch = list ? list[i] : (uint32_t)arg(c, 1) + (uint32_t)i;
+        int w = 0, h, gx = 0, gy, adv = font_advance(f, ch);
+        if (!font_glyph(f, ch, &w, &h, &gx, &gy))
+            w = 0, gx = 0;
+        int32_t abc[3] = { gx, w, adv - gx - w };
+        if (arg(c, 4) & 1)              /* GCABCW_NOFLOAT */
+            memcpy(&out[3 * i], abc, 12);
+        else
+            for (int k = 0; k < 3; k++) {
+                float v = (float)abc[k];
+                memcpy(&out[3 * i + k], &v, 4);
+            }
+    }
+    int bad = n && poke(c->q.pid, arg(c, 5), out, (size_t)n * 12);
+    free(list);
+    free(out);
+    done_value(c, bad ? 0 : 1);
+}
+
+/* NtGdiGetTextFaceW(hdc, count, WCHAR *, alias): the characters it took, with the 0 (none given: the length needed) */
+void nt_gdi_get_text_face_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    const struct logfont *lf = a ? lf_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    uint16_t name[32] = { 0 };
+    int len = 0;
+    if (lf && lf->face[0])
+        while (len < 31 && lf->face[len])
+            name[len] = lf->face[len], len++;
+    else if (f)
+        len = font_face_name(f, name, 31);
+    if (!lf) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t max = (int32_t)arg(c, 1);
+    if (!arg(c, 2)) {
+        done_value(c, (uint64_t)(len + 1));
+        return;
+    }
+    if (max <= 0) {
+        done_value(c, 0);
+        return;
+    }
+    int k = len + 1 < max ? len + 1 : max;
+    name[k - 1] = 0;
+    done_value(c, poke(c->q.pid, arg(c, 2), name, (size_t)k * 2) ? 0 : (uint64_t)k);
+}
+
+/* ---- regions (rectangles so far) and clipping ---- */
+
+static void clip_set(struct gobj *dc, const int32_t *r)
+{
+    dc->clipped = r != 0;
+    if (r)
+        memcpy(dc->cliprect, r, 16);
+}
+
+/* a region's rectangle (gdi32 keeps it in the region's RGN_ATTR); its complexity: 1 null, 2 simple, 3 complex */
+static int region_rect(uint64_t h, int32_t r[4])
+{
+    struct gobj *o = gobj_get(h, LO_REGION);
+    uint8_t *a = o ? attr_ptr(o->pid, o->attr) : 0;
+    if (!a)
+        return 0;
+    memcpy(r, a + W32K_RGN_ATTR_Rect, 16);
+    return *(int32_t *)(a + W32K_RGN_ATTR_iComplexity);
+}
+
+/* NtGdiCreateRectRgn(l, t, r, b) */
+void nt_gdi_create_rect_rgn(struct call *c)
+{
+    struct gobj *o;
+    uint32_t a = attr_alloc(c->q.pid, W32K_RGN_ATTR_SIZE);
+    uint64_t h = a ? gobj_new(LO_REGION, c->q.pid, 0, &o) : 0;
+    if (!h) {
+        attr_free(c->q.pid, a);
+        done_value(c, 0);
+        return;
+    }
+    gobj_attr(h, o, a);
+    int32_t r[4] = { (int32_t)arg(c, 0), (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3) }, t;
+    if (r[0] > r[2])
+        t = r[0], r[0] = r[2], r[2] = t;
+    if (r[1] > r[3])
+        t = r[1], r[1] = r[3], r[3] = t;
+    uint8_t *p = attr_ptr(c->q.pid, a);
+    *(uint32_t *)(p + W32K_RGN_ATTR_AttrFlags) = 0x10;      /* ATTR_RGN_VALID */
+    *(uint32_t *)(p + W32K_RGN_ATTR_iComplexity) = r[0] < r[2] && r[1] < r[3] ? 2 : 1;
+    memcpy(p + W32K_RGN_ATTR_Rect, r, 16);
+    done_value(c, h);
+}
+
+/* NtGdiExtSelectClipRgn(hdc, hrgn, mode): RGN_COPY (none: unclipped), RGN_AND; the result's complexity */
+void nt_gdi_ext_select_clip_rgn(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint32_t mode = (uint32_t)arg(c, 2);
+    int32_t r[4];
+    int k = arg(c, 1) ? region_rect(arg(c, 1), r) : 0;
+    if (!dc || (arg(c, 1) && !k) || (mode != 5 /* RGN_COPY */ && mode != 1 /* RGN_AND */) || k == 3) {
+        if (dc)
+            fprintf(stderr, "nnt: ExtSelectClipRgn: mode %u, region kind %d: not implemented\n", mode, k);
+        done_value(c, 0);
+        return;
+    }
+    if (mode == 5)
+        clip_set(dc, k ? r : 0);
+    else if (k) {
+        if (dc->clipped) {
+            int32_t *d = dc->cliprect;
+            r[0] = r[0] > d[0] ? r[0] : d[0], r[1] = r[1] > d[1] ? r[1] : d[1];
+            r[2] = r[2] < d[2] ? r[2] : d[2], r[3] = r[3] < d[3] ? r[3] : d[3];
+        }
+        clip_set(dc, r);
+    }
+    done_value(c, !dc->clipped ? 2 : dc->cliprect[0] < dc->cliprect[2] && dc->cliprect[1] < dc->cliprect[3] ? 2 : 1);
+}
+
+/* NtGdiIntersectClipRect(hdc, l, t, r, b): the clip narrowed to a rectangle (logical coordinates) */
+void nt_gdi_intersect_clip_rect(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    if (!a) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
+    int32_t dx = vo[0] - wo[0], dy = vo[1] - wo[1];
+    int32_t r[4] = { (int32_t)arg(c, 1) + dx, (int32_t)arg(c, 2) + dy, (int32_t)arg(c, 3) + dx, (int32_t)arg(c, 4) + dy };
+    int32_t *v = (int32_t *)(a + W32K_DC_ATTR_VisRectRegion + W32K_RGN_ATTR_Rect);
+    const int32_t *d = dc->clipped ? dc->cliprect : v;
+    r[0] = r[0] > d[0] ? r[0] : d[0], r[1] = r[1] > d[1] ? r[1] : d[1];
+    r[2] = r[2] < d[2] ? r[2] : d[2], r[3] = r[3] < d[3] ? r[3] : d[3];
+    if (r[2] < r[0])
+        r[2] = r[0];
+    if (r[3] < r[1])
+        r[3] = r[1];
+    clip_set(dc, r);
+    done_value(c, r[0] < r[2] && r[1] < r[3] ? 2 : 1);
+}
+
+/* NtGdiGetRandomRgn(hdc, hrgn, which): CLIPRGN (1), APIRGN (3): the DC's clip into hrgn (1; 0: none);
+   SYSRGN (4): its visible rectangle, in screen coordinates */
+void nt_gdi_get_random_rgn(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *rg = gobj_get(arg(c, 1), LO_REGION);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0, *ra = rg ? attr_ptr(rg->pid, rg->attr) : 0;
+    uint32_t which = (uint32_t)arg(c, 2);
+    int32_t r[4];
+    if (!a || !ra) {
+        done_value(c, (uint64_t)-1);
+        return;
+    }
+    if (which == 1 || which == 3) {
+        if (!dc->clipped) {
+            done_value(c, 0);
+            return;
+        }
+        memcpy(r, dc->cliprect, 16);
+    } else if (which == 4) {
+        memcpy(r, a + W32K_DC_ATTR_VisRectRegion + W32K_RGN_ATTR_Rect, 16);
+        if (dc->w) {
+            int32_t *wr = rc(dc->w, dc->client);
+            r[0] += wr[0], r[1] += wr[1], r[2] += wr[0], r[3] += wr[1];
+        }
+    } else {
+        fprintf(stderr, "nnt: GetRandomRgn %u: not implemented\n", which);
+        done_value(c, (uint64_t)-1);
+        return;
+    }
+    memcpy(ra + W32K_RGN_ATTR_Rect, r, 16);
+    *(uint32_t *)(ra + W32K_RGN_ATTR_iComplexity) = r[0] < r[2] && r[1] < r[3] ? 2 : 1;
+    *(uint32_t *)(ra + W32K_RGN_ATTR_AttrFlags) |= 0x10;
+    done_value(c, 1);
+}
+
 /* ---- the TEB's batch: run at the thread's next win32k call ---- */
 
 #define BATCH_BUF 1240
@@ -511,7 +1215,28 @@ void gdi_batch_flush(struct call *c)
                 gobj_free(h);
             break;
         }
-        case 6:                         /* GdiBCSelObj: (fonts: later) */
+        case 5:                         /* GdiBCExtSelClipRgn: RGN_COPY, a rectangle or none */
+            if (dc && size >= W32K_GDIBSEXTSELCLPRGN_SIZE)
+                clip_set(dc, (*(const uint32_t *)(p + W32K_GDIBSEXTSELCLPRGN_fnMode) & 0x80000000u) ? 0 :
+                         (const int32_t *)(p + W32K_GDIBSEXTSELCLPRGN_rcl));
+            break;
+        case 6:                         /* GdiBCSelObj: (a font: gdi32 keeps it in DC_ATTR's hlfntNew) */
+            break;
+        case 2:                         /* GdiBCTextOut */
+            if (dc && size >= W32K_GDIBSTEXTOUT_SIZE)
+                batch_text_out(dc, p, size);
+            break;
+        case 3:                         /* GdiBCExtTextOut: a rectangle filled, no text */
+            if (dc && size >= W32K_GDIBSEXTTEXTOUT_SIZE) {
+                const int32_t *vo = (const int32_t *)(p + W32K_GDIBSEXTTEXTOUT_ptlViewportOrg);
+                struct text tx = { 0 };
+                tx.options = *(const uint32_t *)(p + W32K_GDIBSEXTTEXTOUT_Options) & ~4u;
+                memcpy(tx.rect, p + W32K_GDIBSEXTTEXTOUT_Rect, 16);
+                tx.has_rect = 1;
+                tx.bg = *(const uint32_t *)(p + W32K_GDIBSEXTTEXTOUT_ulBackgroundClr);
+                tx.vx = vo[0], tx.vy = vo[1];
+                text_out(dc, &tx);
+            }
             break;
         default:
             fprintf(stderr, "nnt: gdi batch: command %u not implemented\n", cmd);
@@ -552,6 +1277,12 @@ uint64_t gdi_dc_make(struct call *c, uint32_t w, int client)
     *(uint32_t *)(d + W32K_DC_ATTR_crForegroundClr) = 0;
     *(uint32_t *)(d + W32K_DC_ATTR_crBrushClr) = 0xFFFFFF;
     *(uint32_t *)(d + W32K_DC_ATTR_iMapMode) = 1;               /* MM_TEXT */
+    *(uint64_t *)(d + W32K_DC_ATTR_hlfntNew) = stock[13];       /* SYSTEM_FONT */
+    *(uint32_t *)(d + W32K_DC_ATTR_lBkMode) = 2;                /* OPAQUE */
+    d[W32K_DC_ATTR_jBkMode] = 2;
+    int32_t *wr = rc(w, client);        /* (its visible rectangle, which gdi32 checks clip regions against) */
+    uint32_t vis[6] = { 0, 2 /* SIMPLEREGION */, 0, 0, (uint32_t)(wr[2] - wr[0]), (uint32_t)(wr[3] - wr[1]) };
+    memcpy(d + W32K_DC_ATTR_VisRectRegion, vis, sizeof vis);
     return h;
 }
 
@@ -660,6 +1391,7 @@ void gdi_gone(int pid)
     for (uint32_t i = 0; i < NGOBJ; i++)
         if (gobjs[i] && gobjs[i]->pid == pid) {
             memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
+            free(gobjs[i]->lf);
             free(gobjs[i]);
             gobjs[i] = 0;
         }

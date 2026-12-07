@@ -19,7 +19,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-nntx.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] && echo "nntxtest: kept $work" || { chmod -R u+rwX "$work"; rm -rf -- "$work"; }' EXIT
 CC="gcc -O2 -Wall -static"
 b=$work/b; mkdir -p "$b"
-$CC -I"$here/../include/uapi" -o "$b/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c || exit 1
+$CC -I"$here/../include/uapi" -o "$b/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c -lm || exit 1
 $CC -I"$here/../include/uapi" -o "$b/peload" "$here/../nnt/peload.c" || exit 1
 # (static here: the root has no musl libxcb build; the helper itself is any X client)
 $CC -I"$here/../nnt" -o "$b/nnt-x11" "$here/../nnt/nnt-x11.c" -lxcb-shm -lxcb -lXau -lXdmcp || exit 1

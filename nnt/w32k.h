@@ -39,4 +39,8 @@ uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);
 int gdi_dc_free(struct call *c, uint64_t hdc);
 uint32_t gdi_dc_window(uint64_t hdc);
 void gdi_window_gone(uint32_t w);
+struct font;
+struct font *gdi_font(uint64_t hfont);             /* a font object realised (0: none) */
+uint64_t gdi_stock(int i);                          /* a stock object */
+void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy);    /* gpsi's: TEXTMETRICW, cxSysFontChar, cySysFontChar */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine);    /* nt_win.c's routines (1: answered) */

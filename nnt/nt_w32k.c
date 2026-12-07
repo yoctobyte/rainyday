@@ -145,6 +145,12 @@ void w32k_init(void)
     serverinfo_fill();
     win_init();
     gdi_init();
+    {                                   /* (the system font's own metrics, once its face can be read) */
+        int32_t cx = 7, cy = 16;
+        gdi_system_font_info(area + OFF_SI + W32K_SERVERINFO_tmSysFont, &cx, &cy);
+        A32(OFF_SI + W32K_SERVERINFO_cxSysFontChar) = (uint32_t)cx;
+        A32(OFF_SI + W32K_SERVERINFO_cySysFontChar) = (uint32_t)cy;
+    }
     display_init();
 }
 
