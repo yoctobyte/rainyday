@@ -13,7 +13,7 @@
    source, read by libusb's event loop (handle_events).
 
    Not here (yet): hotplug (the list is read anew at each
-   libusb_get_device_list), reset, kernel-driver detaching (no kernel
+   libusb_get_device_list), kernel-driver detaching (no kernel
    drivers: rumpusb has them all), and cancelling one transfer alone
    (NetBSD aborts the endpoint: all queued there end as cancelled). */
 #include "config.h"
@@ -360,8 +360,7 @@ static int rd_clear_halt(struct libusb_device_handle *handle, unsigned char ep)
 
 static int rd_reset_device(struct libusb_device_handle *handle)
 {
-    (void)handle;
-    return LIBUSB_ERROR_NOT_SUPPORTED;
+    return rd_hcall(handle, RPUSB_RESET, 0, 0, NULL);
 }
 
 static int rd_submit_transfer(struct usbi_transfer *itransfer)

@@ -96,6 +96,9 @@ CFDRIVER_DECL(rdusb, DV_DULL, NULL);
 CFATTACH_DECL_NEW(rdusb, sizeof(struct rdusb_softc), rdusb_match, rdusb_attach, rdusb_detach, NULL);
 
 static struct rdusb_softc *rdusb_devs[RDUSB_MAXDEV];
+/* a reset (rdusb_reset) in progress: the device that comes back on that port takes the old id */
+static struct usbd_port *rdusb_reset_port;
+static volatile int rdusb_reset_id = -1, rdusb_reset_open, rdusb_reset_back;
 
 /* the entry points rumpusb.c's server calls (as rumpns_rdusb_*) */
 int rdusb_list(void *, size_t, size_t *);
@@ -106,6 +109,7 @@ int rdusb_get_config(uint32_t, int *);
 int rdusb_claim(uint32_t, int);
 int rdusb_set_alt(uint32_t, int, int);
 int rdusb_clear_halt(uint32_t, int);
+int rdusb_reset(uint32_t);
 int rdusb_submit(uint32_t, uint64_t, int, int, uint32_t, uint32_t, const uint32_t *,
     const void *, const void *, uint32_t);
 int rdusb_cancel(uint32_t, int);
@@ -404,7 +408,14 @@ rdusb_attach(device_t parent, device_t self, void *aux)
 	rdusb_cache_desc(sc);
 	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_SOFTUSB);
 	sc->sc_id = -1;
-	for (int i = 0; i < RDUSB_MAXDEV; i++)
+	if (rdusb_reset_id >= 0 && sc->sc_udev->ud_powersrc == rdusb_reset_port &&
+	    !rdusb_devs[rdusb_reset_id]) {     /* (back from a reset: the same device to the kernel) */
+		sc->sc_id = rdusb_reset_id;
+		sc->sc_open = rdusb_reset_open;
+		rdusb_devs[sc->sc_id] = sc;
+		rdusb_reset_back = 1;
+	}
+	for (int i = 0; i < RDUSB_MAXDEV && sc->sc_id < 0; i++)
 		if (!rdusb_devs[i]) {
 			sc->sc_id = i;
 			rdusb_devs[i] = sc;
@@ -631,6 +642,41 @@ rdusb_pipe(struct rdusb_softc *sc, int ep, int *err)
 	}
 	*err = RPUSB_E_NOTFOUND;
 	return NULL;
+}
+
+/* a port reset, as Linux's usb_reset_device: the device forgets what it was
+   doing (an MSi2500 stopped once streams nothing until then). On xHCI an
+   addressed device cannot simply be reset in place, so it is enumerated
+   anew, as after a firmware upload: usb_needs_reattach, and the bus's event
+   thread (the only one that may) detaches it, resets its port and attaches
+   it again. rdusb's attach gives it its old id; rumpusb waits here, so it
+   lists the devices only after, and the kernel's usbfs sees the same device
+   throughout. Its transfers end (cancelled); the configuration is the first
+   again, every interface at alternate 0. */
+int
+rdusb_reset(uint32_t id)
+{
+	struct rdusb_softc *sc = rdusb_get(id);
+	if (!sc)
+		return RPUSB_E_NODEV;
+	struct usbd_device *ud = sc->sc_udev;
+	struct usbd_port *up = ud->ud_powersrc;
+	if (!up || !up->up_parent || rdusb_reset_id >= 0)
+		return up && up->up_parent ? RPUSB_E_BUSY : RPUSB_E_IO;
+	int port = up->up_portno;
+	rdusb_reset_port = up;
+	rdusb_reset_open = sc->sc_open;
+	rdusb_reset_back = 0;
+	rdusb_reset_id = (int)id;
+	usb_needs_reattach(ud);             /* (sc is gone once the event thread has been) */
+	for (int ms = 0; !rdusb_reset_back && ms < 10000; ms += 20)
+		kpause("rdusbrst", false, mstohz(20) ? mstohz(20) : 1, NULL);
+	int r = rdusb_reset_back ? 0 : RPUSB_E_NODEV;
+	rdusb_reset_id = -1;
+	rdusb_reset_port = NULL;
+	if (r)
+		printf("rdusb: reset of device %u on port %d: not back\n", id, port);
+	return r;
 }
 
 int

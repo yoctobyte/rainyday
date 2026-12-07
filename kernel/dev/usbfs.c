@@ -22,7 +22,7 @@
    directory removed, what was in flight done with ENODEV and reapable,
    every call after that ENODEV, poll POLLERR | POLLHUP.
 
-   Not offered: reset (EIO), streams, cancelling one transfer alone
+   Not offered: streams, cancelling one transfer alone
    (DISCARDURB ends everything queued on its endpoint: NetBSD aborts
    pipes), signals on completion (signr ignored).
 
@@ -937,8 +937,8 @@ long usbfs_ioctl(struct file *f, uint64_t req, unsigned long arg)
         ci[4] = d->speed == 1;
         return copy_to_user(arg, ci, sizeof ci) ? -EFAULT : 0;
     }
-    case U_RESET:
-        return -EIO;                    /* (not offered yet) */
+    case U_RESET:                       /* (rumpusb enumerates it anew: the same device here) */
+        return hcall(d, RPUSB_RESET, 0, 0, 0);
     case U_CLEAR_HALT: {
         if (copy_from_user(&v, arg, 4))
             return -EFAULT;

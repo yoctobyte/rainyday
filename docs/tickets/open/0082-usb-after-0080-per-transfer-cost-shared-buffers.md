@@ -111,3 +111,4 @@ Done when: items 1-3 measured and done, with CPU for black within about
 ## Log
 
 - 2026-12-06: opened.
+- 2026-12-07: Reset done (both routes): libusb_reset_device / USBDEVFS_RESET -> RPUSB_RESET -> rdusb_reset: usb_needs_reattach, NetBSD's event thread detaches, resets the port and attaches anew (usbd_new_device may only run there), rdusb's attach gives the device its old id, so the kernel's /dev/bus/usb node stays. Needed by the MSi2500: once stopped it streams nothing until a port reset (the NUC soak's 0 B/s after the first msibench; SET_CONFIGURATION does not help). rumpusbtest: drivers/libusb/usbreset (two resets, then the stick reads) on route A and B, xhci and ehci. drivers/libusb/build.sh STOCK=1: stock libusb's Linux backend for the route B programs.

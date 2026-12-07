@@ -5,8 +5,10 @@
 # LIBUSB_SRC: an unpacked libusb release (1.0.29 tested). OUT gets
 # libusb-1.0.a, libusb-1.0.so.0 (the same soname as everyone's, so
 # programs built for Linux load it), libusb.h and the examples listdevs,
-# xusb. CC (default gcc) picks the C library: gcc for Rainyday's own static
-# programs, a musl gcc for Alpine's.
+# xusb, and usbreset (ours, here: a reset, then the device again). CC (default gcc)
+# picks the C library: gcc for Rainyday's own static programs, a musl gcc
+# for Alpine's. STOCK=1: libusb's own Linux backend (linux_usbfs) instead,
+# unchanged: the same programs as everyone's, for route B (usbfs) tests.
 set -e
 src=$(cd "$1" && pwd); out=$2; cc=${3:-gcc}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,8 +25,15 @@ for f in core descriptor hotplug io strerror sync os/events_posix os/threads_pos
   $cc $cflags -c "$src/libusb/$f.c" -o "$o"
   objs="$objs $o"
 done
-$cc $cflags -Wextra -c "$here/rainyday_usb.c" -o "$out/obj/rainyday_usb.o"
-objs="$objs $out/obj/rainyday_usb.o"
+if [ -n "${STOCK:-}" ]; then
+  for f in os/linux_usbfs os/linux_netlink; do
+    $cc $cflags -c "$src/libusb/$f.c" -o "$out/obj/$(basename $f).o"
+    objs="$objs $out/obj/$(basename $f).o"
+  done
+else
+  $cc $cflags -Wextra -c "$here/rainyday_usb.c" -o "$out/obj/rainyday_usb.o"
+  objs="$objs $out/obj/rainyday_usb.o"
+fi
 rm -f "$out/libusb-1.0.a"
 ar rcs "$out/libusb-1.0.a" $objs
 $cc -shared -pthread -Wl,-soname,libusb-1.0.so.0 -o "$out/libusb-1.0.so.0" $objs
@@ -32,4 +41,5 @@ cp "$src/libusb/libusb.h" "$out/"
 for e in listdevs xusb; do
   $cc -O2 -pthread -I"$src/libusb" -static -o "$out/$e" "$src/examples/$e.c" "$out/libusb-1.0.a"
 done
-echo "built $out: libusb-1.0.a libusb-1.0.so.0 listdevs xusb"
+$cc -O2 -pthread -I"$src/libusb" -static -o "$out/usbreset" "$here/usbreset.c" "$out/libusb-1.0.a"
+echo "built $out: libusb-1.0.a libusb-1.0.so.0 listdevs xusb usbreset"

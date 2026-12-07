@@ -13,6 +13,7 @@
 # With LINUXUSB (stock libusb's listdevs and xusb, built for Linux), route
 # B: the same through the kernel's usbfs (/dev/bus/usb, sysfs's
 # bus/usb/devices), served by the same rumpusb over /dev/usb-host.
+# Both: usbreset (drivers/libusb) resets the stick twice, and it still reads.
 #   tools/rumpusbtest.sh KERNEL.elf BUSYBOX [RUMPUSB [LIBUSB [LINUXUSB]]]
 #   HC=xhci (qemu-xhci, 1b36:000d, default) | ehci (usb-ehci, 8086:24cd)
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
@@ -43,6 +44,8 @@ sed 's/^/rusb: /' /tmp/ru.log | grep -v '^rusb: *$' | tail -n 60
 if [ -x /bin/listdevs ]; then
   /bin/listdevs 2>&1 | sed 's/^/lusb: listdevs: /'
   /bin/xusb 46f4:0001 2>&1 | grep -v '^  000000[1-9a-f]' | sed 's/^/lusb: xusb: /' | tail -n 60
+  /bin/usbreset 46f4:0001 2>&1 | sed 's/^/lusb: /'
+  /bin/xusb 46f4:0001 2>&1 | grep -a 'RAINYDAY' | sed 's/^/lusb: after the resets: /'
   echo "lusb: rumpusb still up: $(kill -0 $! 2>/dev/null && echo yes || echo no)"
 fi
 if [ -x /bin/listdevs-linux ]; then
@@ -50,15 +53,19 @@ if [ -x /bin/listdevs-linux ]; then
   echo "kusb: sysfs: $(ls /sys/bus/usb/devices | tr '\n' ' ')"
   /bin/listdevs-linux 2>&1 | sed 's/^/kusb: listdevs: /'
   /bin/xusb-linux 46f4:0001 2>&1 | grep -v '^  000000[1-9a-f]' | sed 's/^/kusb: xusb: /' | tail -n 60
+  /bin/usbreset-linux 46f4:0001 2>&1 | sed 's/^/kusb: /'
+  /bin/xusb-linux 46f4:0001 2>&1 | grep -a 'RAINYDAY' | sed 's/^/kusb: after the resets: /'
+  echo "kusb: nodes after: $(cd /dev/bus/usb 2>/dev/null && ls */* | tr '\n' ' ')"
   echo "kusb: rumpusb still up: $(kill -0 $! 2>/dev/null && echo yes || echo no)"
 fi
+tail -n 15 /tmp/ru.log | sed 's/^/rend: /'      # (its last words)
 echo RUSB-DONE
 poweroff -f
 EOF
 chmod 755 "$work/run.sh"
 extra=()
-[[ -n $lu ]] && extra=("bin/listdevs=$lu/listdevs" "bin/xusb=$lu/xusb")
-[[ -n $ku ]] && extra+=("bin/listdevs-linux=$ku/listdevs" "bin/xusb-linux=$ku/xusb")
+[[ -n $lu ]] && extra=("bin/listdevs=$lu/listdevs" "bin/xusb=$lu/xusb" "bin/usbreset=$lu/usbreset")
+[[ -n $ku ]] && extra+=("bin/listdevs-linux=$ku/listdevs" "bin/xusb-linux=$ku/xusb" "bin/usbreset-linux=$ku/usbreset")
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/rumpusb=$ru" "${extra[@]}" >/dev/null
 machine=(-machine q35)
 [[ -n ${IOMMU:-} ]] && machine=(-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on)
@@ -86,6 +93,9 @@ if [[ -n $lu ]]; then
   need '^lusb: xusb:.*Block Size'
   need '^lusb: xusb: *00000000  52 41 49 4e 59 44 41 59 2d 52 50 55 53 42 2d 42  RAINYDAY-RPUSB-B'
   grep -aq '^lusb: xusb:.*\(LIBUSB_ERROR\|failed\)' "$c" && { echo "rumpusbtest: xusb reports an error"; ok=0; }
+  need '^lusb: usbreset: reset 2: done; product '
+  need '^lusb: usbreset: ok$'
+  need '^lusb: after the resets: .*RAINYDAY-RPUSB-B'
 fi
 if [[ -n $ku ]]; then
   need '^kusb: listdevs: 46f4:0001'
@@ -93,6 +103,12 @@ if [[ -n $ku ]]; then
   need '^kusb: xusb:.*Max LBA'
   need '^kusb: xusb: *00000000  52 41 49 4e 59 44 41 59 2d 52 50 55 53 42 2d 42  RAINYDAY-RPUSB-B'
   grep -aq '^kusb: xusb:.*\(LIBUSB_ERROR\|failed\)' "$c" && { echo "rumpusbtest: xusb (usbfs) reports an error"; ok=0; }
+  need '^kusb: usbreset: reset 2: done; product '
+  need '^kusb: usbreset: ok$'
+  need '^kusb: after the resets: .*RAINYDAY-RPUSB-B'
+  # (a reset keeps the device: the same nodes before and after)
+  [[ $(grep -a '^kusb: nodes:' "$c" | cut -d: -f3-) == $(grep -a '^kusb: nodes after:' "$c" | cut -d: -f3-) ]] ||
+    { echo "rumpusbtest: /dev/bus/usb changed across the resets"; ok=0; }
 fi
 grep -aq '^RUSB-DONE' "$c" || { echo "rumpusbtest: did not finish"; ok=0; }
 if [[ $ok == 1 ]]; then echo "rumpusbtest: PASS"; else echo "rumpusbtest: FAIL"; exit 1; fi

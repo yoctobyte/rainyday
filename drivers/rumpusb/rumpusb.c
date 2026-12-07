@@ -99,6 +99,7 @@ int rumpns_rdusb_get_config(uint32_t id, int *value);
 int rumpns_rdusb_claim(uint32_t id, int ifno);
 int rumpns_rdusb_set_alt(uint32_t id, int ifno, int alt);
 int rumpns_rdusb_clear_halt(uint32_t id, int ep);
+int rumpns_rdusb_reset(uint32_t id);
 int rumpns_rdusb_submit(uint32_t id, uint64_t tag, int type, int ep, uint32_t len, uint32_t niso,
                         const uint32_t *isolens, const void *setup, const void *out, uint32_t flags);
 int rumpns_rdusb_cancel(uint32_t id, int ep);
@@ -336,7 +337,9 @@ static int client_msg(int i)
             rump_unschedule();
             break;
         case RPUSB_RESET:
-            st = -12;                   /* (not done: libusb's NOT_SUPPORTED) */
+            rump_schedule();
+            st = rumpns_rdusb_reset((uint32_t)c->dev);
+            rump_unschedule();
             break;
         case RPUSB_SUBMIT: {
             uint32_t type = h.arg[0], ep = h.arg[1], len = h.arg[2], niso = h.arg[3];
@@ -474,6 +477,7 @@ static int kernel_msg(void)
     case RPUSB_CLAIM: st = rumpns_rdusb_claim(dev, (int)h.arg[0]); break;
     case RPUSB_SET_ALT: st = rumpns_rdusb_set_alt(dev, (int)h.arg[0], (int)h.arg[1]); break;
     case RPUSB_CLEAR_HALT: st = rumpns_rdusb_clear_halt(dev, (int)h.arg[0]); break;
+    case RPUSB_RESET: st = rumpns_rdusb_reset(dev); break;
     case RPUSB_CANCEL: rumpns_rdusb_cancel(dev, (int)h.arg[1]); answer = 0; break;
     case RPUSB_SUBMIT: {
         answer = 0;
