@@ -18,7 +18,7 @@ void nt_query_information_process(struct call *c)
     }
     uint32_t v32;
     uint64_t v64;
-    switch (arg(c, 1)) {
+    switch ((uint32_t)arg(c, 1)) {
     case 0: {                           /* ProcessBasicInformation */
         uint64_t b[6] = { 0, peb_of(c), 0xFF, 8, (uint64_t)c->q.pid, (uint64_t)getppid() };
         done(c, out(c, info, len, b, sizeof b, retlen));
@@ -46,7 +46,7 @@ void nt_query_information_process(struct call *c)
         done(c, out(c, info, len, &v32, 4, retlen));
         return;
     }
-    fprintf(stderr, "nnt: NtQueryInformationProcess: class %#llx not implemented\n", (unsigned long long)arg(c, 1));
+    fprintf(stderr, "nnt: NtQueryInformationProcess: class %#x not implemented\n", (uint32_t)arg(c, 1));
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
@@ -78,7 +78,7 @@ void sys_basic_info(uint8_t b[0x40])
 void nt_query_system_information(struct call *c)
 {
     uint64_t info = arg(c, 1), len = (uint32_t)arg(c, 2), retlen = arg(c, 3);
-    switch (arg(c, 0)) {
+    switch ((uint32_t)arg(c, 0)) {
     case 0: {                           /* SystemBasicInformation */
         uint8_t b[0x40];
         sys_basic_info(b);
@@ -100,7 +100,7 @@ void nt_query_system_information(struct call *c)
         return;
     }
     }
-    fprintf(stderr, "nnt: NtQuerySystemInformation: class %#llx not implemented\n", (unsigned long long)arg(c, 0));
+    fprintf(stderr, "nnt: NtQuerySystemInformation: class %#x not implemented\n", (uint32_t)arg(c, 0));
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
@@ -118,7 +118,7 @@ void nt_query_information_thread(struct call *c)
         tid = h->x[0];
         teb = thread_teb(c->q.pid, tid);
     }
-    switch (arg(c, 1)) {
+    switch ((uint32_t)arg(c, 1)) {
     case 0: {                           /* ThreadBasicInformation: ExitStatus, TebBaseAddress, ClientId, Affinity, Priority */
         uint64_t b[6] = { thread_exit_status(c->q.pid, tid), teb, (uint64_t)c->q.pid, tid, 0xFF, 8 };
         done(c, out(c, info, len, b, 0x30, retlen));
@@ -130,7 +130,7 @@ void nt_query_information_thread(struct call *c)
         return;
     }
     }
-    fprintf(stderr, "nnt: NtQueryInformationThread: class %#llx not implemented\n", (unsigned long long)arg(c, 1));
+    fprintf(stderr, "nnt: NtQueryInformationThread: class %#x not implemented\n", (uint32_t)arg(c, 1));
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
@@ -236,6 +236,15 @@ void nt_query_performance_counter(struct call *c)
     done(c, STATUS_SUCCESS);
 }
 
+/* NtQuerySystemTime(time*): NT time (100 ns since 1601) */
+void nt_query_system_time(struct call *c)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t t = (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100 + 116444736000000000ull;
+    done(c, poke(c->q.pid, arg(c, 0), &t, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
 /* NtQueryDefaultLocale(user, lcid*), NtQueryDefaultUILanguage(langid*): en-US */
 void nt_query_default_locale(struct call *c)
 {
@@ -252,4 +261,59 @@ void nt_query_default_ui_language(struct call *c)
 void nt_query_install_ui_language(struct call *c)
 {
     nt_query_default_ui_language(c);
+}
+
+/* NtOpenSymbolicLinkObject(handle*, access, oa): the drive letters NNT
+   has (C: its root, Z: Linux's /) as \??\X: or \GLOBAL??\X:, to device
+   names; others are not there. NtQuerySymbolicLinkObject(handle, target*, retlen*) */
+void nt_open_symbolic_link_object(struct call *c)
+{
+    char name[512];
+    uint64_t zero = 0;
+    struct handle *h;
+    if (read_oa_name(c, arg(c, 2), name, sizeof name)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    size_t n = strlen(name);
+    char d = n >= 2 && name[n - 1] == ':' ? (char)(name[n - 2] & ~0x20) : 0;
+    int ok = (d == 'C' || d == 'Z') && ((n == 6 && !strncmp(name, "\\??\\", 4)) ||
+                                        (n == 11 && !strncasecmp(name, "\\GLOBAL??\\", 10)));
+    uint64_t hv = ok ? handle_new(c->q.pid, H_LINK, &h) : 0;
+    if (!hv) {
+        poke(c->q.pid, arg(c, 0), &zero, 8);
+        done(c, ok ? STATUS_INSUFFICIENT_RESOURCES : STATUS_OBJECT_NAME_NOT_FOUND);
+        return;
+    }
+    h->name = strdup(name);
+    h->path = strdup(d == 'C' ? "\\Device\\NntRoot" : "\\Device\\NntLinuxRoot");
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_query_symbolic_link_object(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_LINK);
+    uint16_t us[4], w[64];
+    uint64_t buf;
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint32_t len = (uint32_t)to_utf16(h->path, w, 64) * 2;
+    if (peek(c->q.pid, arg(c, 1), us, 8) || peek(c->q.pid, arg(c, 1) + 8, &buf, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (arg(c, 2))
+        poke(c->q.pid, arg(c, 2), &len, 4);
+    if (us[1] < len) {
+        done(c, STATUS_BUFFER_TOO_SMALL);
+        return;
+    }
+    us[0] = (uint16_t)len;
+    if (poke(c->q.pid, buf, w, len) || poke(c->q.pid, arg(c, 1), us, 2)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
 }

@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -411,10 +412,42 @@ int main(int argc, char **argv)
     ustr(pp, 0xC0, "");                         /* DesktopInfo */
     ustr(pp, 0xD0, "");                         /* ShellInfo */
     uint8_t *env = pool_at;                     /* Environment: NAME=VALUE\0 ... \0 */
-    wstr_at("SystemRoot=C:\\ReactOS", 0, 0);       /* (one block: no gaps between the strings) */
-    wstr_at("windir=C:\\ReactOS", 0, 0);
+    /* (one block: no gaps between the strings) Windows' own variables, as
+       a logon gives them (until NNT makes processes: from Session
+       Manager\Environment then), Path with Linux's PATH after the system's
+       (as Z:\...); the rest of Linux's environment as it is */
+    {
+        static const char *const std_env[] = {
+            "SystemRoot=C:\\ReactOS", "windir=C:\\ReactOS", "SystemDrive=C:", "OS=Windows_NT",
+            "ComSpec=C:\\ReactOS\\system32\\cmd.exe", "PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF",
+            "PROCESSOR_ARCHITECTURE=AMD64", "ProgramFiles=C:\\Program Files", "TEMP=Z:\\tmp", "TMP=Z:\\tmp",
+            "USERPROFILE=C:\\Users\\Default", 0 };
+        for (int i = 0; std_env[i]; i++)
+            wstr_at(std_env[i], 0, 0);
+        char ncpu_s[48], wpath[8192], one[PATH_MAX + 4];
+        snprintf(ncpu_s, sizeof ncpu_s, "NUMBER_OF_PROCESSORS=%ld", ncpu);
+        wstr_at(ncpu_s, 0, 0);
+        size_t at = (size_t)snprintf(wpath, sizeof wpath, "Path=C:\\ReactOS\\system32;C:\\ReactOS");
+        const char *lp = getenv("PATH");
+        while (lp && *lp && at < sizeof wpath - 1) {
+            size_t n = strcspn(lp, ":");
+            char d[PATH_MAX];
+            if (n && n < sizeof d) {
+                memcpy(d, lp, n);
+                d[n] = 0;
+                win_path(d, one, sizeof one, 1);
+                size_t ol = strlen(one);
+                if (ol > 1 && one[ol - 1] == '\\')
+                    one[ol - 1] = 0;
+                at += (size_t)snprintf(wpath + at, sizeof wpath - at, ";%s", one);
+            }
+            lp += n + (lp[n] == ':');
+        }
+        wstr_at(wpath, 0, 0);
+    }
     for (char **e = environ; *e; e++)
-        if (strncmp(*e, "NNT_ROOT=", 9) && strncmp(*e, "PELOAD_", 7))
+        if (strncmp(*e, "NNT_ROOT=", 9) && strncmp(*e, "PELOAD_", 7) && strncasecmp(*e, "PATH=", 5) &&
+            strncmp(*e, "TEMP=", 5) && strncmp(*e, "TMP=", 4))
             wstr_at(*e, 0, 0);
     W16(pool_at, 0, 0);                         /* (the empty string that ends it) */
     pool_at = (uint8_t *)(((uint64_t)pool_at + 2 + 7) & ~7ull);

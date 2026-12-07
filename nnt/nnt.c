@@ -155,7 +155,10 @@ uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n)
 static struct client {
     int pid;
     struct handle h[NHANDLE];
+    uint32_t cp_in, cp_out;                     /* its console's code pages (0: not set: 437) */
 } clients[NPROC];
+
+uint32_t *console_cp(int pid, int output);
 
 static struct client *client(int pid)
 {
@@ -209,6 +212,17 @@ void handle_free(int pid, uint64_t h)
         obj_put(x->o);
         memset(x, 0, sizeof *x);
     }
+}
+
+uint32_t *console_cp(int pid, int output)
+{
+    struct client *cl = client(pid);
+    if (!cl)
+        return 0;
+    uint32_t *cp = output ? &cl->cp_out : &cl->cp_in;
+    if (!*cp)
+        *cp = 65001;                    /* (UTF-8: the terminal behind it is Linux's) */
+    return cp;
 }
 
 int process_alive(int pid)
@@ -396,6 +410,9 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtTestAlert", nt_test_alert },
     { "NtAlertThread", nt_alert_thread },
     { "NtQueryPerformanceCounter", nt_query_performance_counter },
+    { "NtQuerySystemTime", nt_query_system_time },
+    { "NtOpenSymbolicLinkObject", nt_open_symbolic_link_object },
+    { "NtQuerySymbolicLinkObject", nt_query_symbolic_link_object },
     { "NtQueryDefaultLocale", nt_query_default_locale },
     { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
     { "NtQueryInstallUILanguage", nt_query_install_ui_language },
@@ -418,9 +435,19 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtQuerySection", nt_query_section },
     { "NtQueryDirectoryFile", nt_query_directory_file },
     { "NtOpenKey", nt_open_key },
-    { "NtOpenKeyEx", nt_open_key_none },
-    { "NtCreateKey", nt_open_key_none },
+    { "NtOpenKeyEx", nt_open_key },
+    { "NtOpenSection", nt_open_section },
+    { "NtCreateKey", nt_create_key },
     { "NtQueryValueKey", nt_query_value_key },
+    { "NtEnumerateValueKey", nt_enumerate_value_key },
+    { "NtSetValueKey", nt_set_value_key },
+    { "NtDeleteValueKey", nt_delete_value_key },
+    { "NtDeleteKey", nt_delete_key },
+    { "NtQueryKey", nt_query_key },
+    { "NtEnumerateKey", nt_enumerate_key },
+    { "NtFlushKey", nt_flush_key },
+    { "NtNotifyChangeKey", nt_notify_change_key },
+    { "NtNotifyChangeMultipleKeys", nt_notify_change_key },
     { "NtYieldExecution", 0 },          /* (M0's test: stays not implemented) */
     { "NtCreateEvent", nt_create_event },
     { "NtOpenEvent", nt_open_event },
@@ -644,13 +671,20 @@ int main(int argc, char **argv)
         return 1;
     }
     volatile uint8_t *kusd = kusd_open();
+    reg_init();
     fprintf(stderr, "nnt: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
         struct rulsw_req q;
         struct pollfd pf = { dev, POLLIN, 0 };
         int ms = waits_expire();
+        reg_tick();
         if (kusd) {
-            kusd_update(kusd);
+            static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NNT serves) */
+            uint64_t now = mono_ns(CLOCK_MONOTONIC);
+            if (now - last_tick >= 15625000) {
+                kusd_update(kusd);
+                last_tick = now;
+            }
             clock_publish(kusd);
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */

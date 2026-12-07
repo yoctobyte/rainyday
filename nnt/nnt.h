@@ -79,7 +79,7 @@ uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -107,8 +107,12 @@ handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_m
 handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
         nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
         nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,
-        nt_query_directory_file;
-handler nt_open_key, nt_query_value_key, nt_open_key_none;
+        nt_query_directory_file, nt_open_section;
+handler nt_open_key, nt_create_key, nt_query_value_key, nt_enumerate_value_key, nt_set_value_key,
+        nt_delete_value_key, nt_delete_key, nt_query_key, nt_enumerate_key, nt_flush_key, nt_notify_change_key;
+void reg_init(void);                            /* the registry read in (nt_reg.c) */
+void reg_tick(void);                            /* changes written, a second after */
+size_t to_utf16(const char *s, uint16_t *o, size_t max);    /* UTF-8 to UTF-16 units (nt_file.c) */
 handler nt_continue, nt_create_thread, nt_resume_thread, nt_suspend_thread, nt_terminate_thread,
         nt_queue_apc_thread, nt_get_context_thread, nt_alert_thread;
 handler exception, thread_start;                /* RULSW_NR_EXCEPTION, RULSW_NR_THREAD_START */
@@ -147,5 +151,7 @@ int waits_expire(void);                         /* answers expired waits; ms to 
 int waits_gone(uint64_t tag);
 handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port;
 void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
+uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
+handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
 
 #endif

@@ -1,0 +1,2106 @@
+WINE REGISTRY Version 2
+;; All keys relative to \\Registry\\User
+
+#arch=win64
+
+[.DEFAULT] 0
+
+[.DEFAULT\\AppEvents] 0
+
+[.DEFAULT\\AppEvents\\EventLabels] 0
+
+[.DEFAULT\\AppEvents\\EventLabels\\.Default] 0
+@="%EVENT_LABEL_0%"
+"DispFileName"="@mmsys.cpl,-5824"
+
+[.DEFAULT\\AppEvents\\EventLabels\\AppGPFault] 0
+@="%EVENT_LABEL_1%"
+"DispFileName"="@mmsys.cpl,-5825"
+
+[.DEFAULT\\AppEvents\\EventLabels\\Close] 0
+@="%EVENT_LABEL_2%"
+"DispFileName"="@mmsys.cpl,-5826"
+
+[.DEFAULT\\AppEvents\\EventLabels\\CriticalBatteryAlarm] 0
+@="%EVENT_LABEL_3%"
+"DispFileName"="@mmsys.cpl,-5827"
+
+[.DEFAULT\\AppEvents\\EventLabels\\DeviceConnect] 0
+@="%EVENT_LABEL_4%"
+"DispFileName"="@mmsys.cpl,-5828"
+
+[.DEFAULT\\AppEvents\\EventLabels\\DeviceDisconnect] 0
+@="%EVENT_LABEL_5%"
+"DispFileName"="@mmsys.cpl,-5829"
+
+[.DEFAULT\\AppEvents\\EventLabels\\DeviceFail] 0
+@="%EVENT_LABEL_6%"
+"DispFileName"="@mmsys.cpl,-5830"
+
+[.DEFAULT\\AppEvents\\EventLabels\\EmptyRecycleBin] 0
+@="%EVENT_LABEL_7%"
+"DispFileName"="@mmsys.cpl,-5831"
+
+[.DEFAULT\\AppEvents\\EventLabels\\LowBatteryAlarm] 0
+@="%EVENT_LABEL_8%"
+"DispFileName"="@mmsys.cpl,-5832"
+
+[.DEFAULT\\AppEvents\\EventLabels\\MailBeep] 0
+@="%EVENT_LABEL_13%"
+"DispFileName"="@mmsys.cpl,-5837"
+
+[.DEFAULT\\AppEvents\\EventLabels\\Maximize] 0
+@="%EVENT_LABEL_9%"
+"DispFileName"="@mmsys.cpl,-5833"
+
+[.DEFAULT\\AppEvents\\EventLabels\\MenuCommand] 0
+@="%EVENT_LABEL_10%"
+"DispFileName"="@mmsys.cpl,-5834"
+
+[.DEFAULT\\AppEvents\\EventLabels\\MenuPopup] 0
+@="%EVENT_LABEL_11%"
+"DispFileName"="@mmsys.cpl,-5835"
+
+[.DEFAULT\\AppEvents\\EventLabels\\Minimize] 0
+@="%EVENT_LABEL_12%"
+"DispFileName"="@mmsys.cpl,-5836"
+
+[.DEFAULT\\AppEvents\\EventLabels\\Navigating] 0
+@="%EVENT_LABEL_14%"
+"DispFileName"="@mmsys.cpl,-5838"
+
+[.DEFAULT\\AppEvents\\EventLabels\\Open] 0
+@="%EVENT_LABEL_15%"
+"DispFileName"="@mmsys.cpl,-5839"
+
+[.DEFAULT\\AppEvents\\EventLabels\\PrintComplete] 0
+@="%EVENT_LABEL_16%"
+"DispFileName"="@mmsys.cpl,-5840"
+
+[.DEFAULT\\AppEvents\\EventLabels\\RestoreDown] 0
+@="%EVENT_LABEL_17%"
+"DispFileName"="@mmsys.cpl,-5841"
+
+[.DEFAULT\\AppEvents\\EventLabels\\RestoreUp] 0
+@="%EVENT_LABEL_18%"
+"DispFileName"="@mmsys.cpl,-5842"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemAsterisk] 0
+@="%EVENT_LABEL_19%"
+"DispFileName"="@mmsys.cpl,-5843"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemExclamation] 0
+@="%EVENT_LABEL_20%"
+"DispFileName"="@mmsys.cpl,-5845"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemExit] 0
+@="%EVENT_LABEL_21%"
+"DispFileName"="@mmsys.cpl,-5846"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemHand] 0
+@="%EVENT_LABEL_22%"
+"DispFileName"="@mmsys.cpl,-5847"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemNotification] 0
+@="%EVENT_LABEL_23%"
+"DispFileName"="@mmsys.cpl,-5848"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemQuestion] 0
+@="%EVENT_LABEL_24%"
+"DispFileName"="@mmsys.cpl,-5849"
+
+[.DEFAULT\\AppEvents\\EventLabels\\SystemStart] 0
+@="%EVENT_LABEL_25%"
+"DispFileName"="@mmsys.cpl,-5850"
+
+[.DEFAULT\\AppEvents\\EventLabels\\WindowsLogoff] 0
+@="%EVENT_LABEL_26%"
+"DispFileName"="@mmsys.cpl,-5852"
+
+[.DEFAULT\\AppEvents\\EventLabels\\WindowsLogon] 0
+@="%EVENT_LABEL_27%"
+"DispFileName"="@mmsys.cpl,-5853"
+
+[.DEFAULT\\AppEvents\\Schemes] 0
+@=".Default"
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default] 0
+@="ReactOS"
+"DispFileName"="@mmsys.cpl,-5856"
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\.Default] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\.Default\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\.Default\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\AppGPFault] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\AppGPFault\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\AppGPFault\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Close] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Close\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Close\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\CriticalBatteryAlarm] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\CriticalBatteryAlarm\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\CriticalBatteryAlarm\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceConnect] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceConnect\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceConnect\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceDisconnect] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceDisconnect\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceDisconnect\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceFail] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceFail\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\DeviceFail\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\LowBatteryAlarm] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\LowBatteryAlarm\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\LowBatteryAlarm\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MailBeep] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MailBeep\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MailBeep\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Maximize] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Maximize\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Maximize\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MenuCommand] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MenuCommand\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MenuCommand\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MenuPopup] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MenuPopup\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\MenuPopup\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Minimize] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Minimize\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Minimize\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Open] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Open\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\Open\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\PrintComplete] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\PrintComplete\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\PrintComplete\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\RestoreDown] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\RestoreDown\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\RestoreDown\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\RestoreUp] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\RestoreUp\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\RestoreUp\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemAsterisk] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemAsterisk\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemAsterisk\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemExclamation] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemExclamation\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemExclamation\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemExit] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemExit\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemExit\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemHand] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemHand\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemHand\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemNotification] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemNotification\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemNotification\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemQuestion] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemQuestion\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemQuestion\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemStart] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemStart\\.Current] 0
+@=str(2):"%SystemRoot%\\media\\ReactOS_Startup.wav"
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\SystemStart\\.Default] 0
+@=str(2):"%SystemRoot%\\media\\ReactOS_Startup.wav"
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\WindowsLogoff] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\WindowsLogoff\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\WindowsLogoff\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\WindowsLogon] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\WindowsLogon\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\.Default\\WindowsLogon\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer] 0
+@="ReactOS Explorer"
+"DispFileName"="@mmsys.cpl,-5854"
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer\\EmptyRecycleBin] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer\\EmptyRecycleBin\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer\\EmptyRecycleBin\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer\\Navigating] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer\\Navigating\\.Current] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Apps\\Explorer\\Navigating\\.Default] 0
+@=str(2):""
+
+[.DEFAULT\\AppEvents\\Schemes\\Names] 0
+
+[.DEFAULT\\AppEvents\\Schemes\\Names\\.Default] 0
+@="ReactOS Default"
+
+[.DEFAULT\\AppEvents\\Schemes\\Names\\.None] 0
+@="No sounds"
+
+[.DEFAULT\\Control Panel] 0
+
+[.DEFAULT\\Control Panel\\Accessibility] 0
+
+[.DEFAULT\\Control Panel\\Accessibility\\Blind Access] 0
+"On"="0"
+
+[.DEFAULT\\Control Panel\\Accessibility\\HighContrast] 0
+"Flags"="126"
+"High Contrast Scheme"="High Contrast Black (large)"
+
+[.DEFAULT\\Control Panel\\Accessibility\\Keyboard Preference] 0
+"On"="0"
+
+[.DEFAULT\\Control Panel\\Accessibility\\Keyboard Response] 0
+"AutoRepeatDelay"="1000"
+"AutoRepeatRate"="500"
+"BounceTime"="0"
+"DelayBeforeAcceptance"="1000"
+"Flags"="126"
+
+[.DEFAULT\\Control Panel\\Accessibility\\MouseKeys] 0
+"Flags"="62"
+"MaximumSpeed"="80"
+"TimeToMaximumSpeed"="3000"
+
+[.DEFAULT\\Control Panel\\Accessibility\\ShowSounds] 0
+"On"="0"
+
+[.DEFAULT\\Control Panel\\Accessibility\\SoundSentry] 0
+"Flags"="2"
+"FSTextEffect"="0"
+"WindowsEffect"="1"
+
+[.DEFAULT\\Control Panel\\Accessibility\\StickyKeys] 0
+"Flags"="510"
+
+[.DEFAULT\\Control Panel\\Accessibility\\TimeOut] 0
+"Flags"="2"
+"TimeToWait"="300000"
+
+[.DEFAULT\\Control Panel\\Accessibility\\ToggleKeys] 0
+"Flags"="62"
+
+[.DEFAULT\\Control Panel\\Appearance] 0
+"Current"=str(2):"%DESKTOP_SCHEME_0%"
+"NewCurrent"=str(2):"%DESKTOP_SCHEME_0%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes] 0
+"SelectedSize"=str(2):"0"
+"SelectedStyle"=str(2):"0"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-883"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_0%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\0\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\0\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_0%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:00c8d0d4
+"Color #1"=dword:00a56e3a
+"Color #2"=dword:006a240a
+"Color #3"=dword:00808080
+"Color #4"=dword:00c8d0d4
+"Color #5"=dword:00ffffff
+"Color #6"=dword:00000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:00c8d0d4
+"Color #11"=dword:00c8d0d4
+"Color #12"=dword:00808080
+"Color #13"=dword:006a240a
+"Color #14"=dword:00ffffff
+"Color #15"=dword:00c8d0d4
+"Color #16"=dword:00808080
+"Color #17"=dword:00808080
+"Color #18"=dword:00000000
+"Color #19"=dword:00c8d0d4
+"Color #20"=dword:00ffffff
+"Color #21"=dword:00404040
+"Color #22"=dword:00c8d0d4
+"Color #23"=dword:00000000
+"Color #24"=dword:00e1ffff
+"Color #25"=dword:00b5b5b5
+"Color #26"=dword:00800000
+"Color #27"=dword:00f0caa6
+"Color #28"=dword:00c0c0c0
+"Color #29"=dword:006a240a
+"Color #30"=dword:00c8d0d4
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\1] 0
+"DisplayName"=str(2):"@themeui.dll,-850"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_1%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\10] 0
+"DisplayName"=str(2):"@themeui.dll,-868"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_10%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\10\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\10\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_10%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d8e0c8
+"Color #1"=dword:00474e2c
+"Color #2"=dword:00800000
+"Color #3"=dword:00889048
+"Color #4"=dword:00b8c088
+"Color #5"=dword:02d8e0c8
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02b8c088
+"Color #11"=dword:02b8c088
+"Color #12"=dword:00848d4b
+"Color #13"=dword:00800000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02b8c088
+"Color #16"=dword:02889048
+"Color #17"=dword:02889048
+"Color #18"=dword:02000000
+"Color #19"=dword:00c0c0c0
+"Color #20"=dword:02d8e0c8
+"Color #21"=dword:02000000
+"Color #22"=dword:02b8c088
+"Color #23"=dword:00000000
+"Color #24"=dword:00d8e0c8
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02800000
+"Color #27"=dword:00c0b418
+"Color #28"=dword:00d8cc78
+"Color #29"=dword:00800000
+"Color #30"=dword:00b8c088
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\11] 0
+"DisplayName"=str(2):"@themeui.dll,-869"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_11%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\11\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\11\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_11%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:00c8d0d8
+"Color #1"=dword:00402840
+"Color #2"=dword:00604048
+"Color #3"=dword:00586078
+"Color #4"=dword:009098a8
+"Color #5"=dword:00c8d0d8
+"Color #6"=dword:00000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:009098a8
+"Color #11"=dword:009098a8
+"Color #12"=dword:005a6374
+"Color #13"=dword:00808000
+"Color #14"=dword:00c8d0d8
+"Color #15"=dword:009098a8
+"Color #16"=dword:00586078
+"Color #17"=dword:00586078
+"Color #18"=dword:00000000
+"Color #19"=dword:009098a8
+"Color #20"=dword:00c8d0d8
+"Color #21"=dword:00000000
+"Color #22"=dword:009098a8
+"Color #23"=dword:00580030
+"Color #24"=dword:00c8ccd5
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:00604048
+"Color #27"=dword:00b884a0
+"Color #28"=dword:007898a8
+"Color #29"=dword:00808000
+"Color #30"=dword:009098a8
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\12] 0
+"DisplayName"=str(2):"@themeui.dll,-870"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_12%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\12\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\12\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_12%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02cfeaf5
+"Color #1"=dword:00420042
+"Color #2"=dword:002fa5d7
+"Color #3"=dword:00a4a0a0
+"Color #4"=dword:009dd5ec
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:029dd5ec
+"Color #11"=dword:029dd5ec
+"Color #12"=dword:02cfeaf5
+"Color #13"=dword:00800080
+"Color #14"=dword:00ffffff
+"Color #15"=dword:029dd5ec
+"Color #16"=dword:022fa5d7
+"Color #17"=dword:022fa5d7
+"Color #18"=dword:02000000
+"Color #19"=dword:00cfeaf5
+"Color #20"=dword:02cfeaf5
+"Color #21"=dword:02000000
+"Color #22"=dword:029dd5ec
+"Color #23"=dword:00800080
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:022fa5d7
+"Color #27"=dword:0088cce0
+"Color #28"=dword:0090ccd0
+"Color #29"=dword:00800080
+"Color #30"=dword:009dd5ec
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\13] 0
+"DisplayName"=str(2):"@themeui.dll,-872"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_13%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\13\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\13\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_13%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d9ccc1
+"Color #1"=dword:02000000
+"Color #2"=dword:007d654f
+"Color #3"=dword:00808080
+"Color #4"=dword:00b19983
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02b19983
+"Color #11"=dword:02b19983
+"Color #12"=dword:02808080
+"Color #13"=dword:007d654f
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02b19983
+"Color #16"=dword:027d654f
+"Color #17"=dword:027d654f
+"Color #18"=dword:02000000
+"Color #19"=dword:00d9ccc1
+"Color #20"=dword:02d9ccc1
+"Color #21"=dword:02000000
+"Color #22"=dword:02b19983
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:027d654f
+"Color #27"=dword:00d0b480
+"Color #28"=dword:00d0bcb0
+"Color #29"=dword:007d654f
+"Color #30"=dword:00b19983
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\14] 0
+"DisplayName"=str(2):"@themeui.dll,-880"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_14%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\14\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\14\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_14%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:00c0c0c0
+"Color #1"=dword:00a56e3a
+"Color #2"=dword:00800000
+"Color #3"=dword:00808080
+"Color #4"=dword:00c0c0c0
+"Color #5"=dword:00ffffff
+"Color #6"=dword:00000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:00c0c0c0
+"Color #11"=dword:00c0c0c0
+"Color #12"=dword:00808080
+"Color #13"=dword:00800000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:00c0c0c0
+"Color #16"=dword:00808080
+"Color #17"=dword:00808080
+"Color #18"=dword:00000000
+"Color #19"=dword:00c0c0c0
+"Color #20"=dword:00ffffff
+"Color #21"=dword:00000000
+"Color #22"=dword:00c0c0c0
+"Color #23"=dword:00000000
+"Color #24"=dword:00e1ffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:00800000
+"Color #27"=dword:00d08410
+"Color #28"=dword:00b5b5b5
+"Color #29"=dword:00800000
+"Color #30"=dword:00c0c0c0
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\15] 0
+"DisplayName"=str(2):"@themeui.dll,-874"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_15%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\15\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\15\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_15%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02b7afcf
+"Color #1"=dword:02808080
+"Color #2"=dword:0070609f
+"Color #3"=dword:00a4a0a0
+"Color #4"=dword:00b7afcf
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02b7afcf
+"Color #11"=dword:02b7afcf
+"Color #12"=dword:0270609f
+"Color #13"=dword:0070609f
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02b7afcf
+"Color #16"=dword:0270609f
+"Color #17"=dword:0270609f
+"Color #18"=dword:02000000
+"Color #19"=dword:007d7d7d
+"Color #20"=dword:02dcd8e7
+"Color #21"=dword:02000000
+"Color #22"=dword:02b7afcf
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:0270609f
+"Color #27"=dword:00d0ccd8
+"Color #28"=dword:00d0d4d0
+"Color #29"=dword:0070609f
+"Color #30"=dword:00b7afcf
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\16] 0
+"DisplayName"=str(2):"@themeui.dll,-851"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_16%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\16\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\16\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_16%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02dde6ea
+"Color #1"=dword:02688da2
+"Color #2"=dword:00808000
+"Color #3"=dword:00688da2
+"Color #4"=dword:00bbccd5
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02bbccd5
+"Color #11"=dword:02bbccd5
+"Color #12"=dword:02688da2
+"Color #13"=dword:00808000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02bbccd5
+"Color #16"=dword:02688da2
+"Color #17"=dword:02688da2
+"Color #18"=dword:02000000
+"Color #19"=dword:00ffffff
+"Color #20"=dword:02dde6ea
+"Color #21"=dword:02000000
+"Color #22"=dword:02bbccd5
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02808000
+"Color #27"=dword:00aabd84
+"Color #28"=dword:0080d0e8
+"Color #29"=dword:00808000
+"Color #30"=dword:00bbccd5
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\17] 0
+"DisplayName"=str(2):"@themeui.dll,-884"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_17%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\17\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\17\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_17%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:00c8d0d4
+"Color #1"=dword:00984e00
+"Color #2"=dword:00e35400
+"Color #3"=dword:00df967a
+"Color #4"=dword:00ffffff
+"Color #5"=dword:00ffffff
+"Color #6"=dword:00000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:00c8d0d4
+"Color #11"=dword:00c8d0d4
+"Color #12"=dword:00808080
+"Color #13"=dword:00c56a31
+"Color #14"=dword:00ffffff
+"Color #15"=dword:00d8e9ec
+"Color #16"=dword:0099a8ac
+"Color #17"=dword:0099a8ac
+"Color #18"=dword:00000000
+"Color #19"=dword:00f8e4d8
+"Color #20"=dword:00ffffff
+"Color #21"=dword:00646f71
+"Color #22"=dword:00e2eff1
+"Color #23"=dword:00000000
+"Color #24"=dword:00e1ffff
+"Color #25"=dword:00b5b5b5
+"Color #26"=dword:00800000
+"Color #27"=dword:00ff953d
+"Color #28"=dword:00ebb99d
+"Color #29"=dword:00c56a31
+"Color #30"=dword:00d8e9ec
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\18] 0
+"DisplayName"=str(2):"@themeui.dll,-876"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_18%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\18\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\18\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_18%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02e3dcce
+"Color #1"=dword:00414141
+"Color #2"=dword:00978055
+"Color #3"=dword:00808080
+"Color #4"=dword:00c8b99d
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02c8b99d
+"Color #11"=dword:02c8b99d
+"Color #12"=dword:00424242
+"Color #13"=dword:00978055
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02c8b99d
+"Color #16"=dword:02978055
+"Color #17"=dword:02978055
+"Color #18"=dword:02000000
+"Color #19"=dword:00c0c0c0
+"Color #20"=dword:02e3dcce
+"Color #21"=dword:02000000
+"Color #22"=dword:02c8b99d
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02978055
+"Color #27"=dword:00d8b888
+"Color #28"=dword:00c8bca0
+"Color #29"=dword:00978055
+"Color #30"=dword:00c8b99d
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\19] 0
+"DisplayName"=str(2):"@themeui.dll,-878"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_19%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\19\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\19\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_19%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02c0c0c0
+"Color #1"=dword:02000000
+"Color #2"=dword:00800080
+"Color #3"=dword:00808080
+"Color #4"=dword:00c0c0c0
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02c0c0c0
+"Color #11"=dword:02c0c0c0
+"Color #12"=dword:02808080
+"Color #13"=dword:00800080
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02c0c0c0
+"Color #16"=dword:02808080
+"Color #17"=dword:02808080
+"Color #18"=dword:02000000
+"Color #19"=dword:00c0c0c0
+"Color #20"=dword:02ffffff
+"Color #21"=dword:02000000
+"Color #22"=dword:02c0c0c0
+"Color #23"=dword:00800080
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02800080
+"Color #27"=dword:00b08c38
+"Color #28"=dword:00a8aca8
+"Color #29"=dword:00800080
+"Color #30"=dword:00c0c0c0
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\1\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\1\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_1%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d2e0e1
+"Color #1"=dword:00000042
+"Color #2"=dword:00000080
+"Color #3"=dword:0061898d
+"Color #4"=dword:00a5bfc2
+"Color #5"=dword:00ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00d2e0e1
+"Color #10"=dword:00a5bfc2
+"Color #11"=dword:00a5bfc2
+"Color #12"=dword:00d2e0e1
+"Color #13"=dword:0061898d
+"Color #14"=dword:00ffffff
+"Color #15"=dword:00a5bfc2
+"Color #16"=dword:0261898d
+"Color #17"=dword:0261898d
+"Color #18"=dword:00000000
+"Color #19"=dword:00d2e0e1
+"Color #20"=dword:02d2e0e1
+"Color #21"=dword:02000000
+"Color #22"=dword:02a5bfc2
+"Color #23"=dword:00000080
+"Color #24"=dword:00d2e0e1
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02000080
+"Color #27"=dword:004074b0
+"Color #28"=dword:0070b8c8
+"Color #29"=dword:00808000
+"Color #30"=dword:00a5bfc2
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\2] 0
+"DisplayName"=str(2):"@themeui.dll,-852"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_2%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\20] 0
+"DisplayName"=str(2):"@themeui.dll,-879"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_20%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\20\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\20\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_20%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02c0c0c0
+"Color #1"=dword:00404000
+"Color #2"=dword:00808000
+"Color #3"=dword:00808080
+"Color #4"=dword:00c0c0c0
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02c0c0c0
+"Color #11"=dword:02c0c0c0
+"Color #12"=dword:02808080
+"Color #13"=dword:00808000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02c0c0c0
+"Color #16"=dword:02808080
+"Color #17"=dword:02808080
+"Color #18"=dword:02000000
+"Color #19"=dword:00f0fbff
+"Color #20"=dword:02ffffff
+"Color #21"=dword:02000000
+"Color #22"=dword:02c0c0c0
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02808000
+"Color #27"=dword:00d8cc00
+"Color #28"=dword:00b8c898
+"Color #29"=dword:00808000
+"Color #30"=dword:00c0c0c0
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\21] 0
+"DisplayName"=str(2):"@themeui.dll,-871"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_21%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\21\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\21\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_21%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d0eeee
+"Color #1"=dword:021d4000
+"Color #2"=dword:00008080
+"Color #3"=dword:0041bcbc
+"Color #4"=dword:00a0dede
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02a0dede
+"Color #11"=dword:02a0dede
+"Color #12"=dword:0241bcbc
+"Color #13"=dword:00008080
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02a0dede
+"Color #16"=dword:0241bcbc
+"Color #17"=dword:0241bcbc
+"Color #18"=dword:02000000
+"Color #19"=dword:00ffffff
+"Color #20"=dword:02d0eeee
+"Color #21"=dword:02000000
+"Color #22"=dword:02a0dede
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:02c0c0c0
+"Color #26"=dword:02008080
+"Color #27"=dword:0048b0c8
+"Color #28"=dword:0080b8b8
+"Color #29"=dword:00008080
+"Color #30"=dword:00a0dede
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\22] 0
+"DisplayName"=str(2):"@themeui.dll,-873"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_22%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\22\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\22\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_22%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02c0c0c0
+"Color #1"=dword:00420000
+"Color #2"=dword:00000080
+"Color #3"=dword:00808080
+"Color #4"=dword:00c0c0c0
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02c0c0c0
+"Color #11"=dword:02c0c0c0
+"Color #12"=dword:02ffffff
+"Color #13"=dword:00000080
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02c0c0c0
+"Color #16"=dword:02808080
+"Color #17"=dword:02808080
+"Color #18"=dword:02000000
+"Color #19"=dword:00c0c0c0
+"Color #20"=dword:02ffffff
+"Color #21"=dword:02000000
+"Color #22"=dword:02c0c0c0
+"Color #23"=dword:00800000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02000080
+"Color #27"=dword:00a81000
+"Color #28"=dword:00c9beba
+"Color #29"=dword:00000080
+"Color #30"=dword:00c0c0c0
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\2\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\2\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_2%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02a8b090
+"Color #1"=dword:00400040
+"Color #2"=dword:00788058
+"Color #3"=dword:00a8b090
+"Color #4"=dword:00a8b090
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02a8b090
+"Color #11"=dword:02a8b090
+"Color #12"=dword:02808080
+"Color #13"=dword:00788058
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02a8b090
+"Color #16"=dword:02788058
+"Color #17"=dword:02788058
+"Color #18"=dword:02000000
+"Color #19"=dword:00788058
+"Color #20"=dword:02d8d8c8
+"Color #21"=dword:02000000
+"Color #22"=dword:02a8b090
+"Color #23"=dword:00800080
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02788058
+"Color #27"=dword:00834b83
+"Color #28"=dword:00d2bdcb
+"Color #29"=dword:00788058
+"Color #30"=dword:00a8b090
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\3] 0
+"DisplayName"=str(2):"@themeui.dll,-877"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_3%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\3\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\3\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_3%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d3e3d0
+"Color #1"=dword:00213f21
+"Color #2"=dword:00649759
+"Color #3"=dword:00808080
+"Color #4"=dword:00a9c8a2
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02a9c8a2
+"Color #11"=dword:02a9c8a2
+"Color #12"=dword:02d3e3d0
+"Color #13"=dword:00649759
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02a9c8a2
+"Color #16"=dword:02649759
+"Color #17"=dword:02649759
+"Color #18"=dword:02000000
+"Color #19"=dword:00d3e3d0
+"Color #20"=dword:02d3e3d0
+"Color #21"=dword:02000000
+"Color #22"=dword:02a9c8a2
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02649759
+"Color #27"=dword:00e8c898
+"Color #28"=dword:00b0cca8
+"Color #29"=dword:00649759
+"Color #30"=dword:00a9c8a2
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\4] 0
+"DisplayName"=str(2):"@themeui.dll,-853"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_4%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\4\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\4\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_4%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02000000
+"Color #1"=dword:02000000
+"Color #2"=dword:00ff0000
+"Color #3"=dword:00ffff00
+"Color #4"=dword:00000000
+"Color #5"=dword:02000000
+"Color #6"=dword:02ffffff
+"Color #7"=dword:00ffffff
+"Color #8"=dword:0000ffff
+"Color #9"=dword:00ffffff
+"Color #10"=dword:00ff0000
+"Color #11"=dword:00ffff00
+"Color #12"=dword:02000000
+"Color #13"=dword:00008000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02000000
+"Color #16"=dword:02808080
+"Color #17"=dword:0200ff00
+"Color #18"=dword:02ffffff
+"Color #19"=dword:00000000
+"Color #20"=dword:02c0c0c0
+"Color #21"=dword:02ffffff
+"Color #22"=dword:02ffffff
+"Color #23"=dword:0000ffff
+"Color #24"=dword:00000000
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02800080
+"Color #27"=dword:00ff0000
+"Color #28"=dword:00ffff00
+"Color #29"=dword:00008000
+"Color #30"=dword:00000000
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\5] 0
+"DisplayName"=str(2):"@themeui.dll,-856"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_5%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\5\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\5\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_5%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02000000
+"Color #1"=dword:02000000
+"Color #2"=dword:00ffff00
+"Color #3"=dword:00ff0000
+"Color #4"=dword:00000000
+"Color #5"=dword:02000000
+"Color #6"=dword:02ffffff
+"Color #7"=dword:0000ff00
+"Color #8"=dword:0000ff00
+"Color #9"=dword:00000000
+"Color #10"=dword:00ffff00
+"Color #11"=dword:00ff0000
+"Color #12"=dword:00ffffff
+"Color #13"=dword:00ff0000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02000000
+"Color #16"=dword:02808080
+"Color #17"=dword:0200ff00
+"Color #18"=dword:0000ff00
+"Color #19"=dword:00ffffff
+"Color #20"=dword:02c0c0c0
+"Color #21"=dword:02ffffff
+"Color #22"=dword:02ffffff
+"Color #23"=dword:00000000
+"Color #24"=dword:0000ffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02800080
+"Color #27"=dword:00ffff00
+"Color #28"=dword:00ff0000
+"Color #29"=dword:00ff0000
+"Color #30"=dword:00000000
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\6] 0
+"DisplayName"=str(2):"@themeui.dll,-859"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_6%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\6\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\6\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_6%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02000000
+"Color #1"=dword:02000000
+"Color #2"=dword:00800080
+"Color #3"=dword:00008000
+"Color #4"=dword:00000000
+"Color #5"=dword:02000000
+"Color #6"=dword:02ffffff
+"Color #7"=dword:00ffffff
+"Color #8"=dword:00ffffff
+"Color #9"=dword:00ffffff
+"Color #10"=dword:0200ffff
+"Color #11"=dword:02008000
+"Color #12"=dword:02000000
+"Color #13"=dword:00800080
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02000000
+"Color #16"=dword:02808080
+"Color #17"=dword:0200ff00
+"Color #18"=dword:02ffffff
+"Color #19"=dword:00ffffff
+"Color #20"=dword:02c0c0c0
+"Color #21"=dword:02ffffff
+"Color #22"=dword:02ffffff
+"Color #23"=dword:00ffffff
+"Color #24"=dword:00000000
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02800080
+"Color #27"=dword:00800080
+"Color #28"=dword:00008000
+"Color #29"=dword:00800080
+"Color #30"=dword:00000000
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\7] 0
+"DisplayName"=str(2):"@themeui.dll,-862"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_7%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\7\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\7\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_7%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02ffffff
+"Color #1"=dword:02ffffff
+"Color #2"=dword:00000000
+"Color #3"=dword:00ffffff
+"Color #4"=dword:00ffffff
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02808080
+"Color #11"=dword:02c0c0c0
+"Color #12"=dword:02808080
+"Color #13"=dword:00000000
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02ffffff
+"Color #16"=dword:02808080
+"Color #17"=dword:0200ff00
+"Color #18"=dword:02000000
+"Color #19"=dword:00000000
+"Color #20"=dword:02c0c0c0
+"Color #21"=dword:02000000
+"Color #22"=dword:02c0c0c0
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02000000
+"Color #27"=dword:00000000
+"Color #28"=dword:00ffffff
+"Color #29"=dword:00000000
+"Color #30"=dword:00ffffff
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\8] 0
+"DisplayName"=str(2):"@themeui.dll,-865"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_8%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\8\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\8\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_8%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d9a8ae
+"Color #1"=dword:02000000
+"Color #2"=dword:00b14e5a
+"Color #3"=dword:00808080
+"Color #4"=dword:00d9a8ae
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02d9a8ae
+"Color #11"=dword:02d9a8ae
+"Color #12"=dword:02b14e5a
+"Color #13"=dword:00b14e5a
+"Color #14"=dword:00ffffff
+"Color #15"=dword:02d9a8ae
+"Color #16"=dword:02b14e5a
+"Color #17"=dword:02b14e5a
+"Color #18"=dword:02000000
+"Color #19"=dword:00ffffff
+"Color #20"=dword:02ecd5d8
+"Color #21"=dword:02000000
+"Color #22"=dword:02d9a8ae
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:00c0c0c0
+"Color #26"=dword:02b14e5a
+"Color #27"=dword:00cb8fb6
+"Color #28"=dword:00d0b4b8
+"Color #29"=dword:00b14e5a
+"Color #30"=dword:00d9a8ae
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\9] 0
+"DisplayName"=str(2):"@themeui.dll,-867"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_9%"
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\9\\Sizes] 0
+
+[.DEFAULT\\Control Panel\\Appearance\\New Schemes\\9\\Sizes\\0] 0
+"DisplayName"=str(2):"@themeui.dll,-2019"
+"LegacyName"=str(2):"%DESKTOP_SCHEME_9%"
+"Flat Menus"=dword:00000000
+"Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #2"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #3"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #4"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Font #5"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"Color #0"=dword:02d7ecf2
+"Color #1"=dword:02000000
+"Color #2"=dword:00000080
+"Color #3"=dword:0046a6c6
+"Color #4"=dword:00aed8e6
+"Color #5"=dword:02ffffff
+"Color #6"=dword:02000000
+"Color #7"=dword:00000000
+"Color #8"=dword:00000000
+"Color #9"=dword:00ffffff
+"Color #10"=dword:02aed8e6
+"Color #11"=dword:02aed8e6
+"Color #12"=dword:0246a6c6
+"Color #13"=dword:0046a6c6
+"Color #14"=dword:00000000
+"Color #15"=dword:02aed8e6
+"Color #16"=dword:0246a6c6
+"Color #17"=dword:0246a6c6
+"Color #18"=dword:02000000
+"Color #19"=dword:00d7ecf2
+"Color #20"=dword:02d7ecf2
+"Color #21"=dword:02000000
+"Color #22"=dword:02aed8e6
+"Color #23"=dword:00000000
+"Color #24"=dword:00ffffff
+"Color #25"=dword:02c0c0c0
+"Color #26"=dword:0246a6c6
+"Color #27"=dword:00389cc0
+"Color #28"=dword:0088c8e0
+"Color #29"=dword:0046a6c6
+"Color #30"=dword:00aed8e6
+"Contrast"=dword:00000000
+"Size #0"=hex(b):01,00,00,00,00,00,00,00
+"Size #1"=hex(b):10,00,00,00,00,00,00,00
+"Size #2"=hex(b):10,00,00,00,00,00,00,00
+"Size #3"=hex(b):12,00,00,00,00,00,00,00
+"Size #4"=hex(b):12,00,00,00,00,00,00,00
+"Size #5"=hex(b):0c,00,00,00,00,00,00,00
+"Size #6"=hex(b):0c,00,00,00,00,00,00,00
+"Size #7"=hex(b):12,00,00,00,00,00,00,00
+"Size #8"=hex(b):12,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Current] 0
+"Color Schemes"=str(2):"%DESKTOP_SCHEME_0%"
+
+[.DEFAULT\\Control Panel\\Cursors] 0
+@="ReactOS Default"
+"Scheme Source"=dword:00000002
+
+[.DEFAULT\\Control Panel\\Desktop] 0
+"ActiveWndTrkTimeout"=dword:00000000
+"AutoEndTasks"="0"
+"CaretWidth"=dword:00000001
+"CoolSwitch"="1"
+"CoolSwitchColumns"="7"
+"CoolSwitchRows"="3"
+"CursorBlinkRate"="530"
+"DragFullWindows"="1"
+"DragHeight"="4"
+"DragWidth"="4"
+"PaintDesktopVersion"=dword:00000000
+"HungAppTimeout"="5000"
+"ScreenSaveActive"="0"
+"ScreenSaverIsSecure"="1"
+"ScreenSaveTimeOut"="600"
+"WaitToKillAppTimeout"="20000"
+"Pattern"="(None)"
+"Wallpaper"=""
+"TileWallpaper"="0"
+"WallpaperStyle"="2"
+"FontSmoothing"="0"
+"FontSmoothingOrientation"=dword:00000001
+"FontSmoothingType"=dword:00000001
+"ForegroundFlashCount"=dword:00000003
+"ForegroundLockTimeout"=dword:00030d40
+"GridGranularity"="0"
+"SmoothScroll"=hex:00,00,00,00
+"UserPreferencesMask"=hex:10,00,00,80
+"LowPowerActive"="0"
+"LowPowerTimeOut"="0"
+"PowerOffActive"="0"
+"PowerOffTimeOut"="0"
+"MenuShowDelay"="400"
+"WheelScrollLines"="3"
+"WheelScrollChars"="3"
+
+[.DEFAULT\\Control Panel\\Desktop\\WindowMetrics] 0
+"AppliedDPI"=dword:00000060
+"ScrollWidth"="16"
+"ScrollHeight"="16"
+"CaptionWidth"="18"
+"CaptionHeight"="18"
+"SmCaptionWidth"="12"
+"SmCaptionHeight"="15"
+"MenuWidth"="18"
+"MenuHeight"="18"
+"BorderWidth"="1"
+"Shell Icon Size"="32"
+"IconSpacing"="75"
+"IconTitleWrap"="1"
+"IconVerticalspacing"="75"
+"CaptionFont"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,01,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"IconFont"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,01,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"MenuFont"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,01,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"MessageFont"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,01,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"SmCaptionFont"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,01,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+"StatusFont"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,90,01,00,00,00,00,00,01,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method] 0
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys] 0
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000010] 0
+"Key Modifiers"=hex:02,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:20,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000011] 0
+"Key Modifiers"=hex:04,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:20,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000012] 0
+"Key Modifiers"=hex:02,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:be,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000070] 0
+"Key Modifiers"=hex:02,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:20,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000071] 0
+"Key Modifiers"=hex:04,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:20,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000072] 0
+"Key Modifiers"=hex:03,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:bc,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000200] 0
+"Key Modifiers"=hex:03,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:47,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000201] 0
+"Key Modifiers"=hex:03,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:4b,00,00,00
+
+[.DEFAULT\\Control Panel\\Input Method\\Hot Keys\\00000202] 0
+"Key Modifiers"=hex:03,c0,00,00
+"Target IME"=hex:00,00,00,00
+"Virtual Key"=hex:4c,00,00,00
+
+[.DEFAULT\\Control Panel\\International] 0
+
+[.DEFAULT\\Control Panel\\International\\Geo] 0
+
+[.DEFAULT\\Control Panel\\Keyboard] 0
+"InitialKeyboardIndicators"="0x80000000"
+"KeyboardDelay"="1"
+"KeyboardSpeed"="31"
+
+[.DEFAULT\\Control Panel\\Mouse] 0
+"MouseTrails"="0"
+"SnapToDefaultButton"="0"
+"MouseSpeed"="1"
+"MouseThreshold1"="6"
+"MouseThreshold2"="10"
+"DoubleClickSpeed"="500"
+"SwapMouseButtons"="0"
+"MouseSensitivity"="10"
+"MouseHoverTime"="400"
+"MouseHoverWidth"="4"
+"MouseHoverHeight"="4"
+"DoubleClickWidth"="4"
+"DoubleClickHeight"="4"
+
+[.DEFAULT\\Control Panel\\PowerCfg] 0
+"CurrentPowerPolicy"="0"
+
+[.DEFAULT\\Control Panel\\PowerCfg\\GlobalPowerPolicy] 0
+"Policies"=hex:01,00,00,00,00,00,00,00,03,00,00,00,10,00,00,00,00,00,00,00,03,00,00,00,10,00,00,00,02,00,00,00,03,00,00,00,00,00,00,00,02,00,00,00,03,00,00,00,00,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,01,00,00,00,03,00,00,00,03,00,00,00,00,00,00,c0,01,00,00,00,05,00,00,00,01,00,00,00,0a,00,00,00,00,00,00,00,03,00,00,00,01,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,16,00,00,00
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies] 0
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\0] 0
+"Name"="%POWERCFG_NAME_0%"
+"Description"="%POWERCFG_DESC_0%"
+"Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,2c,01,00,00,32,32,00,03,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,b0,04,00,00,2c,01,00,00,00,00,00,00,58,02,00,00,01,01,64,50,64,64,00,00
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\1] 0
+"Name"="%POWERCFG_NAME_1%"
+"Description"="%POWERCFG_DESC_1%"
+"Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,b0,04,00,00,2c,01,00,00,32,32,03,03,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,2c,01,00,00,08,07,00,00,2c,01,00,00,01,01,64,50,64,64,00,00
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\2] 0
+"Name"="%POWERCFG_NAME_2%"
+"Description"="%POWERCFG_DESC_2%"
+"Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,32,32,03,02,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,2c,01,00,00,01,01,50,50,64,64,00,00
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\3] 0
+"Name"="%POWERCFG_NAME_3%"
+"Description"="%POWERCFG_DESC_3%"
+"Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,32,32,00,00,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,b0,04,00,00,84,03,00,00,00,00,00,00,08,07,00,00,00,01,64,64,64,64,00,00
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\4] 0
+"Name"="%POWERCFG_NAME_4%"
+"Description"="%POWERCFG_DESC_4%"
+"Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,2c,01,00,00,32,32,03,03,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,2c,01,00,00,00,00,00,00,84,03,00,00,00,01,64,64,64,64,00,00
+
+[.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\5] 0
+"Name"="%POWERCFG_NAME_5%"
+"Description"="%POWERCFG_DESC_5%"
+"Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,05,00,00,00,00,00,00,00,b0,04,00,00,78,00,00,00,32,32,03,02,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,3c,00,00,00,00,00,00,00,b4,00,00,00,01,01,64,32,64,64,00,00
+
+[.DEFAULT\\Control Panel\\Sound] 0
+"Beep"="yes"
+"ExtendedSounds"="yes"
+
+[.DEFAULT\\Environment] 0
+"TEMP"=str(2):"%TEMP_DIR%"
+"TMP"=str(2):"%TEMP_DIR%"
+
+[.DEFAULT\\SOFTWARE] 0
+
+[.DEFAULT\\SOFTWARE\\Classes] 0
+
+[.DEFAULT\\SOFTWARE\\Classes\\Applications] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Calc] 0
+"layout"=dword:00000001
+"UseSep"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Command Processor] 0
+"CompletionChar"=dword:00000009
+"DefaultColor"=dword:00000000
+"EnableExtensions"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\DirectX] 0
+"Debug"=dword:00000000
+"InstalledVersion"=hex:00,00,00,09,00,00,00,00
+"InstallMDX"=dword:00000001
+"RC"=dword:00000000
+"Version"="5.03.2600.2180"
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Internet Explorer] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Internet Explorer\\Main] 0
+"StatusBarOther"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Internet Explorer\\Toolbar] 0
+"Locked"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers\\NT4SP5] 0
+"MajorVersion"=dword:00000004
+"MinorVersion"=dword:00000000
+"BuildNumber"=dword:00000565
+"PlatformId"=dword:00000002
+"SPMajorVersion"=dword:00000005
+"SPMinorVersion"=dword:00000000
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers\\WIN2000] 0
+"MajorVersion"=dword:00000005
+"MinorVersion"=dword:00000000
+"BuildNumber"=dword:00000893
+"PlatformId"=dword:00000002
+"SPMajorVersion"=dword:00000003
+"SPMinorVersion"=dword:00000000
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers\\WIN95] 0
+"MajorVersion"=dword:00000004
+"MinorVersion"=dword:0000000a
+"BuildNumber"=dword:000003b6
+"PlatformId"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers\\WIN98] 0
+"MajorVersion"=dword:00000004
+"MinorVersion"=dword:00000000
+"BuildNumber"=dword:000008ae
+"PlatformId"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers\\WINXP] 0
+"MajorVersion"=dword:00000005
+"MinorVersion"=dword:00000001
+"BuildNumber"=dword:00000a28
+"PlatformId"=dword:00000002
+"SPMajorVersion"=dword:00000001
+"SPMinorVersion"=dword:00000000
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Devices] 0
+"Dummy Printer On LPT1"="winspool,LPT1:"
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Network] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\PrinterPorts] 0
+"Dummy Printer On LPT1"="winspool,LPT1:,15,45"
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Program Manager] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows] 0
+"DebugOptions"="2048"
+"Device"="Dummy Printer On LPT1,winspool,LPT1:"
+"Documents"=""
+"DosPrint"="no"
+"load"=""
+"NetMessage"="no"
+"NullPort"="None"
+"Programs"="com exe bat pif cmd"
+"fPromptOnError"=dword:00000001
+"fPromptOnWarning"=dword:00000001
+"fPromptOnVerbose"=dword:00000001
+"fPrintError"=dword:00000001
+"fPrintWarning"=dword:00000001
+"fPrintVerbose"=dword:00000001
+"fPrintFileLine"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer] 0
+"SearchHidden"=dword:00000000
+"SelectExtOnRename"=dword:00000000
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced] 0
+"ListviewShadow"=dword:00000001
+"HideFileExt"=dword:00000000
+"PreferDateOverWeekday"=dword:00000001
+"StartMenuLogoff"=dword:00000001
+"Hidden"=dword:00000001
+"ShowSuperHidden"=dword:00000000
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CabinetState] 0
+"FullPath"=dword:00000000
+"FullPathAddress"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedMRU] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer] 0
+"NoSimpleStartMenu"=dword:00000001
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run] 0
+"kbswitch.exe"=str(2):"%SystemRoot%\\system32\\kbswitch.exe"
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony] 0
+
+[.DEFAULT\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall] 0
+
+[.DEFAULT\\SOFTWARE\\Policies] 0
+
+[.DEFAULT\\SOFTWARE\\ReactOS] 0
+"ZipCodePage"="65001"
+"UnZipCodePage"="0"
+
+[.DEFAULT\\SOFTWARE\\ReactOS\\Debug] 0
+"SpyInclude"=str(2):"INCLUDEALL"
+
+[.DEFAULT\\SOFTWARE\\Wine] 0
+
+[.DEFAULT\\SOFTWARE\\Wine\\MSHTML] 0
+"GeckoUrl"="http://source.winehq.org/winegecko.php"
+"GeckoCabDir"=str(2):"%SystemRoot%\\"

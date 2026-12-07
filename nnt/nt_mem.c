@@ -323,8 +323,8 @@ void nt_query_virtual_memory(struct call *c)
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
     }
-    if (arg(c, 2) != 0) {               /* (MemoryBasicInformation only) */
-        fprintf(stderr, "nnt: NtQueryVirtualMemory: class %#llx not implemented\n", (unsigned long long)arg(c, 2));
+    if ((uint32_t)arg(c, 2) != 0) {               /* (MemoryBasicInformation only) */
+        fprintf(stderr, "nnt: NtQueryVirtualMemory: class %#x not implemented\n", (uint32_t)arg(c, 2));
         done(c, STATUS_INVALID_INFO_CLASS);
         return;
     }

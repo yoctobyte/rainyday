@@ -211,6 +211,23 @@ void nt_request_wait_reply_port(struct call *c)
         st = STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 3)) {    /* BasepExitProcess: noted (the exit is the process's own) */
         st = STATUS_SUCCESS;
+    } else if (api == (CONSRV << 16 | 575) || api == (CONSRV << 16 | 576)) {
+        /* ConsolepGetCP (575) / ConsolepSetCP (576): ConsoleHandle, CodePage (Data + 8), OutputCP (Data + 12).
+           Kept per process (its console's, later); UTF-8 (65001) at first: the standard handles reach a Linux terminal or pipe */
+        uint8_t d[8];
+        uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = peek(c->q.pid, arg(c, 1) + MSG_DATA + 8, d, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+        int out = *(uint32_t *)(d + 4) != 0;
+        uint32_t *cp = console_cp(c->q.pid, out);
+        if (verbose)
+            fprintf(stderr, "nnt:   csr: %s console %s code page %u\n", (api & 0xFFFF) == 576 ? "set" : "get",
+                    out ? "output" : "input", (api & 0xFFFF) == 576 ? *(uint32_t *)d : cp ? *cp : 0);
+        if (!st && cp) {
+            if ((api & 0xFFFF) == 576)
+                *cp = *(uint32_t *)d;
+            else
+                st = poke(c->q.pid, reply + MSG_DATA + 8, cp, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+        }
     } else if (api == (CONSRV << 16 | 593)) {   /* ConsolepGetLangId: ConsoleHandle, LangId (Data + 8): en-US */
         uint16_t lang = 0x409;
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);

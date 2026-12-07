@@ -1,30 +1,953 @@
-/* NNT: the registry (ticket 0084). None yet: every key is not there, so
-   callers take their defaults (ReactOS's ntdll and kernel32 read
-   Image File Execution Options, NLS and session settings this way and
-   go on without them). */
+/* NNT: the registry (ticket 0084). One tree of keys in NNT's memory,
+   kept in text files in Wine's registry format (the format borrowed,
+   not the code: Wine's files and tools read them, and a person can):
+   $NNT_REG (default /var/lib/nnt)/machine.reg holds \Registry\Machine,
+   user.reg \Registry\User. The first ones come from ReactOS's own hive
+   sources (tools/ros-reg.py). A change is written back about a second
+   later (reg_tick, from NNT's loop), or at once on NtFlushKey; volatile
+   keys are never written.
+
+   Names are kept as given (UTF-8 here) and found case-insensitively;
+   subkeys are kept sorted (enumeration in name order, as NT's); value
+   data is kept as NT has it (strings: UTF-16, as written). A handle
+   holds its key's full path; a key deleted under a handle: the handle
+   finds nothing (STATUS_KEY_DELETED). Not here (yet): security,
+   symbolic links (CurrentControlSet is a plain key), change
+   notifications (accepted, never signaled), transactions. */
+#define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include "nnt.h"
 
-/* NtOpenKey(handle*, access, oa), NtOpenKeyEx, NtCreateKey */
+#define STATUS_KEY_DELETED      0xC000017Cu
+#define STATUS_CANNOT_DELETE    0xC0000121u
+#define REG_OPTION_VOLATILE     1
+#define REG_SZ 1
+#define REG_EXPAND_SZ 2
+#define REG_BINARY 3
+#define REG_DWORD 4
+#define REG_MULTI_SZ 7
+
+struct rval {
+    struct rval *next;
+    char *name;                         /* "": the default value */
+    uint32_t type, len;
+    uint8_t *data;
+};
+
+struct rkey {
+    struct rkey *next, *sub, *parent;   /* siblings (sorted), children, parent */
+    char *name;
+    struct rval *vals;                  /* in the order set */
+    uint64_t mtime;                     /* NT time */
+    int vol;                            /* volatile: not written out */
+};
+
+static struct rkey root = { .name = "REGISTRY" };
+static int dirty;                       /* 1 machine, 2 user */
+static uint64_t dirty_since;
+
+static uint64_t nt_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 10000000 + (uint64_t)ts.tv_nsec / 100 + 116444736000000000ull;
+}
+
+/* ---- the tree ---- */
+
+static struct rkey *child(struct rkey *k, const char *name, size_t n)
+{
+    for (struct rkey *s = k->sub; s; s = s->next)
+        if (strlen(s->name) == n && !strncasecmp(s->name, name, n))
+            return s;
+    return 0;
+}
+
+static struct rkey *add_child(struct rkey *k, const char *name, size_t n, int vol)
+{
+    struct rkey *s = calloc(1, sizeof *s);
+    if (!s || !(s->name = strndup(name, n))) {
+        free(s);
+        return 0;
+    }
+    s->parent = k;
+    s->vol = vol || k->vol;
+    s->mtime = nt_now();
+    struct rkey **p = &k->sub;
+    while (*p && strcasecmp((*p)->name, s->name) < 0)
+        p = &(*p)->next;
+    s->next = *p;
+    *p = s;
+    return s;
+}
+
+/* the hive (1 machine, 2 user) a key is in; 0: neither */
+static int hive_of(struct rkey *k)
+{
+    while (k && k->parent != &root)
+        k = k->parent;
+    return !k ? 0 : !strcasecmp(k->name, "Machine") ? 1 : !strcasecmp(k->name, "User") ? 2 : 0;
+}
+
+static void changed(struct rkey *k)
+{
+    k->mtime = nt_now();
+    if (k->vol)
+        return;
+    if (!dirty)
+        dirty_since = k->mtime;
+    dirty |= hive_of(k);
+}
+
+/* a path (\Registry\..., or from the root's children on) to its key;
+   create: the last part made if missing (*made set), the parents must be there
+   (all: every missing part made: loading) */
+static struct rkey *walk(const char *path, int create, int vol, int *made)
+{
+    const char *p = path;
+    struct rkey *k = &root;
+    if (made)
+        *made = 0;
+    while (*p == '\\')
+        p++;
+    if (!strncasecmp(p, "Registry", 8) && (p[8] == '\\' || !p[8]))
+        p += 8;
+    else if (create != 2)
+        return 0;                       /* (an NT path: \Registry first) */
+    for (;;) {
+        while (*p == '\\')
+            p++;
+        if (!*p)
+            return k;
+        const char *e = strchr(p, '\\');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        struct rkey *s = child(k, p, n);
+        if (!s) {
+            int last = !e || !e[strspn(e, "\\")];
+            if (!create || (create == 1 && !last))
+                return 0;
+            if (k == &root && create == 1)
+                return 0;               /* (no new hives) */
+            s = add_child(k, p, n, vol);
+            if (!s)
+                return 0;
+            if (made)
+                *made = 1;
+        }
+        k = s;
+        p += n;
+    }
+}
+
+static struct rval *value(struct rkey *k, const char *name)
+{
+    for (struct rval *v = k->vals; v; v = v->next)
+        if (!strcasecmp(v->name, name))
+            return v;
+    return 0;
+}
+
+static int set_value(struct rkey *k, const char *name, uint32_t type, const void *data, uint32_t len)
+{
+    struct rval *v = value(k, name);
+    uint8_t *d = malloc(len ? len : 1);
+    if (!d)
+        return -1;
+    memcpy(d, data, len);
+    if (!v) {
+        v = calloc(1, sizeof *v);
+        if (!v || !(v->name = strdup(name))) {
+            free(v);
+            free(d);
+            return -1;
+        }
+        struct rval **e = &k->vals;
+        while (*e)
+            e = &(*e)->next;
+        *e = v;
+    }
+    free(v->data);
+    v->data = d;
+    v->len = len;
+    v->type = type;
+    return 0;
+}
+
+static void free_key(struct rkey *k)
+{
+    while (k->vals) {
+        struct rval *v = k->vals;
+        k->vals = v->next;
+        free(v->name);
+        free(v->data);
+        free(v);
+    }
+    free(k->name);
+    free(k);
+}
+
+/* ---- the files (Wine's format) ---- */
+
+static const char *reg_dir(void)
+{
+    return getenv("NNT_REG") ? getenv("NNT_REG") : "/var/lib/nnt";
+}
+
+static void put_utf8(uint32_t ch, char **o)
+{
+    char *p = *o;
+    if (ch < 0x80) *p++ = (char)ch;
+    else if (ch < 0x800) { *p++ = (char)(0xC0 | ch >> 6); *p++ = (char)(0x80 | (ch & 0x3F)); }
+    else { *p++ = (char)(0xE0 | ch >> 12); *p++ = (char)(0x80 | (ch >> 6 & 0x3F)); *p++ = (char)(0x80 | (ch & 0x3F)); }
+    *o = p;
+}
+
+/* a quoted string at *s (after its quote) to UTF-16 (n16: units) or UTF-8; *s after the closing quote */
+static int unquote(char **s, uint16_t *w, size_t max16, size_t *n16, char *u8, size_t max8)
+{
+    char *p = *s;
+    size_t n = 0;
+    char *o = u8;
+    while (*p && *p != '"') {
+        uint32_t ch;
+        if (*p == '\\') {
+            p++;
+            switch (*p) {
+            case 'n': ch = '\n'; p++; break;
+            case 'r': ch = '\r'; p++; break;
+            case 't': ch = '\t'; p++; break;
+            case '0': ch = 0; p++; break;
+            case 'x': {
+                char *e;
+                ch = (uint32_t)strtoul(p + 1, &e, 16);
+                p = e;
+                break;
+            }
+            default: ch = (unsigned char)*p++; break;
+            }
+        } else {                        /* (UTF-8 in the file too) */
+            ch = (unsigned char)*p++;
+            if (ch >= 0xC0) {
+                int more = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1;
+                ch &= 0x3F >> more;
+                while (more-- && (*p & 0xC0) == 0x80)
+                    ch = ch << 6 | ((unsigned char)*p++ & 0x3F);
+            }
+        }
+        if (w) {
+            if (n + 2 >= max16)
+                return -1;
+            if (ch >= 0x10000) {
+                ch -= 0x10000;
+                w[n++] = (uint16_t)(0xD800 | ch >> 10);
+                w[n++] = (uint16_t)(0xDC00 | (ch & 0x3FF));
+            } else {
+                w[n++] = (uint16_t)ch;
+            }
+        } else {
+            if ((size_t)(o - u8) + 4 >= max8)
+                return -1;
+            put_utf8(ch, &o);
+        }
+    }
+    if (*p != '"')
+        return -1;
+    *s = p + 1;
+    if (n16)
+        *n16 = n;
+    if (u8)
+        *o = 0;
+    return 0;
+}
+
+static void load_file(const char *file, const char *top)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", reg_dir(), file);
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        fprintf(stderr, "nnt: registry %s: %s (it starts empty)\n", path, strerror(errno));
+        return;
+    }
+    char *line = 0, *buf = 0;
+    size_t cap = 0, bcap = 0;
+    ssize_t len;
+    struct rkey *k = 0;
+    int keys = 0, bad = 0;
+    uint16_t *w = malloc(65536 * 2);
+    uint8_t *data = malloc(262144);
+    char *name = malloc(4096);
+    while (w && data && name && (len = getline(&line, &cap, f)) >= 0) {
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = 0;
+        /* a continued line: hex data ending in '\' */
+        size_t blen = (size_t)len;
+        if (blen + 1 > bcap) {
+            bcap = blen + 4096;
+            buf = realloc(buf, bcap);
+        }
+        strcpy(buf, line);
+        while (blen && buf[blen - 1] == '\\' && (len = getline(&line, &cap, f)) >= 0) {
+            buf[--blen] = 0;
+            while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                line[--len] = 0;
+            char *l = line + strspn(line, " \t");
+            size_t ll = strlen(l);
+            if (blen + ll + 1 > bcap) {
+                bcap = blen + ll + 4096;
+                buf = realloc(buf, bcap);
+            }
+            strcpy(buf + blen, l);
+            blen += ll;
+        }
+        char *p = buf;
+        if (*p == '[') {                /* [key\\path] time */
+            char *e = p + 1, *o = name;
+            while (*e && *e != ']' && o - name < 4000) {
+                if (*e == '\\' && e[1] == '\\')
+                    e++;
+                *o++ = *e++;
+            }
+            *o = 0;
+            char full[4200];
+            snprintf(full, sizeof full, "\\Registry\\%s\\%s", top, name);
+            k = walk(full, 2, 0, 0);
+            keys++;
+            continue;
+        }
+        if (!k || (*p != '"' && *p != '@'))
+            continue;                   /* (comments, #arch, blank) */
+        if (*p == '@') {
+            name[0] = 0;
+            p++;
+        } else {
+            p++;
+            if (unquote(&p, 0, 0, 0, name, 4096)) {
+                bad++;
+                continue;
+            }
+        }
+        if (*p++ != '=') {
+            bad++;
+            continue;
+        }
+        uint32_t type, dlen = 0;
+        if (*p == '"' || !strncmp(p, "str(", 4)) {
+            type = REG_SZ;
+            if (*p == 's') {
+                type = (uint32_t)strtoul(p + 4, &p, 16);
+                p += 2;                 /* "):" */
+            }
+            if (*p++ != '"') {
+                bad++;
+                continue;
+            }
+            size_t n16;
+            if (unquote(&p, w, 65536, &n16, 0, 0)) {
+                bad++;
+                continue;
+            }
+            w[n16++] = 0;
+            dlen = (uint32_t)n16 * 2;
+            memcpy(data, w, dlen);
+        } else if (!strncmp(p, "dword:", 6)) {
+            type = REG_DWORD;
+            uint32_t d = (uint32_t)strtoul(p + 6, 0, 16);
+            memcpy(data, &d, 4);
+            dlen = 4;
+        } else if (!strncmp(p, "hex", 3)) {
+            type = REG_BINARY;
+            p += 3;
+            if (*p == '(')
+                type = (uint32_t)strtoul(p + 1, &p, 16), p++;
+            if (*p++ != ':') {
+                bad++;
+                continue;
+            }
+            while (*p && dlen < 262144) {
+                char *e;
+                unsigned long b = strtoul(p, &e, 16);
+                if (e == p)
+                    break;
+                data[dlen++] = (uint8_t)b;
+                p = e + (*e == ',');
+            }
+        } else {
+            bad++;
+            continue;
+        }
+        set_value(k, name, type, data, dlen);
+    }
+    free(line);
+    free(buf);
+    free(w);
+    free(data);
+    free(name);
+    fclose(f);
+    if (verbose || bad)
+        fprintf(stderr, "nnt: registry %s: %d keys%s%d lines not understood\n", path, keys, bad ? ", " : " (", bad);
+}
+
+static void put_str(FILE *f, const char *s)     /* a name (UTF-8), escaped */
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '\\' || *p == '"')
+            fprintf(f, "\\%c", *p);
+        else if (*p == '\n')
+            fputs("\\n", f);
+        else
+            fputc(*p, f);
+    }
+}
+
+static void put_wstr(FILE *f, const uint16_t *w, size_t n)     /* UTF-16 data, escaped */
+{
+    for (size_t i = 0; i < n; i++) {
+        uint16_t c = w[i];
+        if (c == '\\' || c == '"')
+            fprintf(f, "\\%c", c);
+        else if (c == '\n')
+            fputs("\\n", f);
+        else if (c == '\r')
+            fputs("\\r", f);
+        else if (c == '\t')
+            fputs("\\t", f);
+        else if (c == 0)
+            fputs("\\0", f);
+        else if (c >= 0x20 && c < 0x7F)
+            fputc(c, f);
+        else
+            fprintf(f, "\\x%04x", c);
+    }
+}
+
+static void save_key(FILE *f, struct rkey *k, char *path, size_t at)
+{
+    if (k->vol)
+        return;
+    size_t here = at;
+    if (at) {                           /* (the hive's own key: no line) */
+        fputs("\n[", f);
+        put_str(f, path);
+        fprintf(f, "] %llu\n", (unsigned long long)((k->mtime - 116444736000000000ull) / 10000000));
+    }
+    for (struct rval *v = k->vals; v; v = v->next) {
+        if (!*v->name)
+            fputc('@', f);
+        else {
+            fputc('"', f);
+            put_str(f, v->name);
+            fputc('"', f);
+        }
+        fputc('=', f);
+        const uint16_t *w = (const uint16_t *)v->data;
+        size_t n = v->len / 2;
+        int str = (v->type == REG_SZ || v->type == REG_EXPAND_SZ || v->type == REG_MULTI_SZ) &&
+                  !(v->len & 1) && n && !w[n - 1];
+        if (str) {
+            int plain = v->type == REG_SZ;
+            for (size_t i = 0; plain && i + 1 < n; i++)
+                if (!w[i])
+                    plain = 0;          /* (an inner null: kept, as str(1)) */
+            if (plain)
+                fputc('"', f);
+            else
+                fprintf(f, "str(%x):\"", v->type);
+            put_wstr(f, w, n - 1);
+            fputs("\"\n", f);
+        } else if (v->type == REG_DWORD && v->len == 4) {
+            uint32_t d;
+            memcpy(&d, v->data, 4);
+            fprintf(f, "dword:%08x\n", d);
+        } else {
+            if (v->type == REG_BINARY)
+                fputs("hex:", f);
+            else
+                fprintf(f, "hex(%x):", v->type);
+            for (uint32_t i = 0; i < v->len; i++)
+                fprintf(f, "%02x%s", v->data[i], i + 1 < v->len ? (i % 24 == 23 ? ",\\\n  " : ",") : "");
+            fputc('\n', f);
+        }
+    }
+    for (struct rkey *s = k->sub; s; s = s->next) {
+        size_t n = strlen(s->name);
+        if (here + n + 2 >= 8192)
+            continue;
+        size_t a = here;
+        if (a)
+            path[a++] = '\\';
+        memcpy(path + a, s->name, n + 1);
+        save_key(f, s, path, a + n);
+        path[here] = 0;
+    }
+}
+
+static void save_hive(int which)
+{
+    struct rkey *h = walk(which == 1 ? "\\Registry\\Machine" : "\\Registry\\User", 0, 0, 0);
+    const char *file = which == 1 ? "machine.reg" : "user.reg";
+    char path[512], tmp[520];
+    if (!h)
+        return;
+    mkdir(reg_dir(), 0755);
+    snprintf(path, sizeof path, "%s/%s", reg_dir(), file);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        fprintf(stderr, "nnt: registry %s: %s (not saved)\n", tmp, strerror(errno));
+        return;
+    }
+    fprintf(f, "WINE REGISTRY Version 2\n;; All keys relative to \\\\Registry\\\\%s\n\n#arch=win64\n",
+            which == 1 ? "Machine" : "User");
+    char *kp = calloc(1, 8192);
+    if (kp)
+        save_key(f, h, kp, 0);
+    free(kp);
+    if (fclose(f) || rename(tmp, path))
+        fprintf(stderr, "nnt: registry %s: not saved\n", path);
+}
+
+static void set_sz(const char *path, const char *name, const char *s)
+{
+    struct rkey *k = walk(path, 2, 0, 0);
+    uint16_t w[256];
+    size_t n = to_utf16(s, w, 255);
+    w[n++] = 0;
+    if (k)
+        set_value(k, name, REG_SZ, w, (uint32_t)n * 2);
+}
+
+/* the machine's identity, from Linux, in volatile keys (never written:
+   the host's, each start): its name (as NetBIOS: upper case, 15 at
+   most) and DNS host and domain name */
+static void identity(void)
+{
+    char host[256] = "RAINYDAY", nb[16], *dot;
+    if (gethostname(host, sizeof host - 1) || !host[0])
+        strcpy(host, "rainyday");
+    host[sizeof host - 1] = 0;
+    char domain[256] = "";
+    if ((dot = strchr(host, '.'))) {
+        snprintf(domain, sizeof domain, "%s", dot + 1);
+        *dot = 0;
+    }
+    size_t i;
+    for (i = 0; i < 15 && host[i]; i++)
+        nb[i] = (char)(host[i] >= 'a' && host[i] <= 'z' ? host[i] - 32 : host[i]);
+    nb[i] = 0;
+    const char *cn = "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\ComputerName";
+    char p[256];
+    for (int v = 0; v < 2; v++) {
+        snprintf(p, sizeof p, "%s\\%s", cn, v ? "ActiveComputerName" : "ComputerName");
+        struct rkey *k = walk(p, 2, 0, 0);
+        if (k)
+            k->vol = 1;
+        set_sz(p, "ComputerName", nb);
+    }
+    const char *tcp = "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+    struct rkey *t = walk(tcp, 2, 0, 0);
+    if (t && !t->vals)
+        t->vol = 1;                     /* (made here: the host's; a saved one keeps its other values) */
+    set_sz(tcp, "Hostname", host);
+    set_sz(tcp, "NV Hostname", host);
+    set_sz(tcp, "Domain", domain);
+}
+
+void reg_init(void)
+{
+    walk("\\Registry\\Machine", 2, 0, 0);
+    walk("\\Registry\\User", 2, 0, 0);
+    load_file("machine.reg", "Machine");
+    load_file("user.reg", "User");
+    identity();
+}
+
+/* from NNT's loop: changes written about a second after the first */
+void reg_tick(void)
+{
+    if (!dirty || nt_now() - dirty_since < 10000000)
+        return;
+    int d = dirty;
+    dirty = 0;
+    if (d & 1)
+        save_hive(1);
+    if (d & 2)
+        save_hive(2);
+}
+
+/* ---- the calls ---- */
+
+static struct rkey *key_of(struct call *c, uint64_t h, uint32_t *st)
+{
+    struct handle *x = handle_get(c->q.pid, h, H_KEY);
+    struct rkey *k = x && x->name ? walk(x->name, 0, 0, 0) : 0;
+    *st = !x ? STATUS_INVALID_HANDLE : k ? STATUS_SUCCESS : STATUS_KEY_DELETED;
+    return k;
+}
+
+/* a key's full path, as its names are spelled */
+static void path_of(struct rkey *k, char *buf, size_t n)
+{
+    char tmp[4096];
+    tmp[0] = 0;
+    for (; k && k != &root; k = k->parent) {
+        char t[4096];
+        snprintf(t, sizeof t, "\\%s%s", k->name, tmp);
+        snprintf(tmp, sizeof tmp, "%s", t);
+    }
+    snprintf(buf, n, "\\REGISTRY%s", tmp);
+}
+
+static uint32_t new_handle(struct call *c, struct rkey *k, uint64_t out_p)
+{
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_KEY, &h);
+    if (!hv)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    char p[4096];
+    path_of(k, p, sizeof p);
+    h->name = strdup(p);
+    return poke(c->q.pid, out_p, &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+}
+
+/* NtOpenKey(handle*, access, oa), NtOpenKeyEx(handle*, access, oa, options) */
 void nt_open_key(struct call *c)
 {
-    if (verbose) {
-        char name[512];
-        if (!read_oa_name(c, arg(c, 2), name, sizeof name))
-            fprintf(stderr, "nnt:   key %s: none\n", name);
-    }
+    char name[4096];
     uint64_t zero = 0;
-    poke(c->q.pid, arg(c, 0), &zero, 8);
-    done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+    uint32_t st = read_oa_name(c, arg(c, 2), name, sizeof name);
+    struct rkey *k = st ? 0 : walk(name, 0, 0, 0);
+    if (!st && !k) {
+        if (verbose)
+            fprintf(stderr, "nnt:   key %s: none\n", name);
+        st = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    if (!st)
+        st = new_handle(c, k, arg(c, 0));
+    if (st)
+        poke(c->q.pid, arg(c, 0), &zero, 8);
+    done(c, st);
 }
 
-void nt_open_key_none(struct call *c)
+/* NtCreateKey(handle*, access, oa, title index, class, options, disposition*) */
+void nt_create_key(struct call *c)
 {
-    nt_open_key(c);
+    char name[4096];
+    int made;
+    uint32_t st = read_oa_name(c, arg(c, 2), name, sizeof name);
+    struct rkey *k = st ? 0 : walk(name, 1, (uint32_t)arg(c, 5) & REG_OPTION_VOLATILE, &made);
+    if (!st && !k)
+        st = STATUS_OBJECT_NAME_NOT_FOUND;      /* (a parent missing) */
+    if (!st) {
+        if (made) {
+            changed(k);
+            if (verbose)
+                fprintf(stderr, "nnt:   key %s made\n", name);
+        }
+        st = new_handle(c, k, arg(c, 0));
+        uint32_t disp = made ? 1 : 2;           /* REG_CREATED_NEW_KEY, REG_OPENED_EXISTING_KEY */
+        if (!st && arg(c, 6))
+            poke(c->q.pid, arg(c, 6), &disp, 4);
+    }
+    done(c, st);
 }
 
-/* NtQueryValueKey(key, name, class, info, length, retlen): no keys, so no handle is good */
+/* a result: n bytes, of which the first `fixed` are the least a caller's buffer must hold */
+static uint32_t answer(struct call *c, uint64_t buf, uint32_t len, uint64_t retlen, const void *data,
+                       uint32_t n, uint32_t fixed)
+{
+    if (retlen && poke(c->q.pid, retlen, &n, 4))
+        return STATUS_ACCESS_VIOLATION;
+    if (len < fixed)
+        return STATUS_BUFFER_TOO_SMALL;
+    if (poke(c->q.pid, buf, data, len < n ? len : n))
+        return STATUS_ACCESS_VIOLATION;
+    return len < n ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+}
+
+static uint32_t utf16_of(const char *s, uint16_t *w, size_t max)    /* bytes */
+{
+    return (uint32_t)to_utf16(s, w, max) * 2;
+}
+
+/* KEY_VALUE_*_INFORMATION of v, by class */
+static uint32_t value_info(struct call *c, struct rval *v, uint32_t cls, uint64_t buf, uint32_t len, uint64_t retlen)
+{
+    uint16_t nm[1024];
+    uint32_t nl = utf16_of(v->name, nm, 1024);
+    uint32_t n, fixed;
+    uint8_t *b = malloc(64 + nl + v->len);
+    if (!b)
+        return STATUS_NO_MEMORY;
+    memset(b, 0, 64);
+    switch (cls) {
+    case 0:                             /* Basic: TitleIndex, Type, NameLength, Name */
+        *(uint32_t *)(b + 4) = v->type;
+        *(uint32_t *)(b + 8) = nl;
+        memcpy(b + 12, nm, nl);
+        n = 12 + nl;
+        fixed = 12;
+        break;
+    case 1: {                           /* Full: TitleIndex, Type, DataOffset, DataLength, NameLength, Name, Data */
+        uint32_t off = (20 + nl + 7) & ~7u;
+        *(uint32_t *)(b + 4) = v->type;
+        *(uint32_t *)(b + 8) = off;
+        *(uint32_t *)(b + 12) = v->len;
+        *(uint32_t *)(b + 16) = nl;
+        memcpy(b + 20, nm, nl);
+        memset(b + 20 + nl, 0, off - 20 - nl);
+        memcpy(b + off, v->data, v->len);
+        n = off + v->len;
+        fixed = 20;
+        break;
+    }
+    case 2:                             /* Partial: TitleIndex, Type, DataLength, Data */
+        *(uint32_t *)(b + 4) = v->type;
+        *(uint32_t *)(b + 8) = v->len;
+        memcpy(b + 12, v->data, v->len);
+        n = 12 + v->len;
+        fixed = 12;
+        break;
+    case 3:                             /* PartialAlign64: Type, DataLength, Data */
+        *(uint32_t *)b = v->type;
+        *(uint32_t *)(b + 4) = v->len;
+        memcpy(b + 8, v->data, v->len);
+        n = 8 + v->len;
+        fixed = 8;
+        break;
+    default:
+        free(b);
+        return STATUS_INVALID_PARAMETER;
+    }
+    uint32_t st = answer(c, buf, len, retlen, b, n, fixed);
+    free(b);
+    return st;
+}
+
+/* NtQueryValueKey(key, name*, class, info, length, retlen*) */
 void nt_query_value_key(struct call *c)
 {
-    done(c, STATUS_INVALID_HANDLE);
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    char name[1024];
+    if (k && (st = read_ustr(c, arg(c, 1), name, sizeof name)))
+        k = 0;
+    struct rval *v = k ? value(k, name) : 0;
+    if (k && !v) {
+        if (verbose)
+            fprintf(stderr, "nnt:   value \"%s\": none\n", name);
+        st = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    done(c, v ? value_info(c, v, (uint32_t)arg(c, 2), arg(c, 3), (uint32_t)arg(c, 4), arg(c, 5)) : st);
+}
+
+/* NtEnumerateValueKey(key, index, class, info, length, retlen*) */
+void nt_enumerate_value_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    struct rval *v = k ? k->vals : 0;
+    for (uint32_t i = (uint32_t)arg(c, 1); v && i; i--)
+        v = v->next;
+    if (k && !v)
+        st = STATUS_NO_MORE_ENTRIES;
+    done(c, v ? value_info(c, v, (uint32_t)arg(c, 2), arg(c, 3), (uint32_t)arg(c, 4), arg(c, 5)) : st);
+}
+
+/* NtSetValueKey(key, name*, title index, type, data, size) */
+void nt_set_value_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    char name[1024];
+    uint32_t n = (uint32_t)arg(c, 5);
+    uint8_t *d = 0;
+    if (k && (st = read_ustr(c, arg(c, 1), name, sizeof name)))
+        k = 0;
+    if (k && n > (1u << 20))
+        st = STATUS_INSUFFICIENT_RESOURCES, k = 0;
+    if (k && !(d = malloc(n ? n : 1)))
+        st = STATUS_NO_MEMORY, k = 0;
+    if (k && n && peek(c->q.pid, arg(c, 4), d, n))
+        st = STATUS_ACCESS_VIOLATION, k = 0;
+    if (k) {
+        st = set_value(k, name, (uint32_t)arg(c, 3), d, n) ? STATUS_NO_MEMORY : STATUS_SUCCESS;
+        changed(k);
+    }
+    free(d);
+    done(c, st);
+}
+
+/* NtDeleteValueKey(key, name*) */
+void nt_delete_value_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    char name[1024];
+    if (k && (st = read_ustr(c, arg(c, 1), name, sizeof name)))
+        k = 0;
+    if (k) {
+        st = STATUS_OBJECT_NAME_NOT_FOUND;
+        for (struct rval **p = &k->vals; *p; p = &(*p)->next)
+            if (!strcasecmp((*p)->name, name)) {
+                struct rval *v = *p;
+                *p = v->next;
+                free(v->name);
+                free(v->data);
+                free(v);
+                changed(k);
+                st = STATUS_SUCCESS;
+                break;
+            }
+    }
+    done(c, st);
+}
+
+/* NtDeleteKey(key): one without subkeys */
+void nt_delete_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    if (k && (k->sub || k->parent == &root || k == &root))
+        st = STATUS_CANNOT_DELETE, k = 0;
+    if (k) {
+        struct rkey *par = k->parent;
+        for (struct rkey **p = &par->sub; *p; p = &(*p)->next)
+            if (*p == k) {
+                *p = k->next;
+                break;
+            }
+        changed(par);
+        free_key(k);
+    }
+    done(c, st);
+}
+
+/* KEY_*_INFORMATION of k, by class */
+static uint32_t key_info(struct call *c, struct rkey *k, uint32_t cls, uint64_t buf, uint32_t len, uint64_t retlen)
+{
+    uint16_t nm[2048];
+    uint8_t b[64 + 4096 * 2];
+    uint32_t nl, n, fixed;
+    uint32_t subs = 0, maxsub = 0, vals = 0, maxvn = 0, maxvd = 0;
+    for (struct rkey *s = k->sub; s; s = s->next) {
+        subs++;
+        uint32_t l = utf16_of(s->name, nm, 2048);
+        if (l > maxsub)
+            maxsub = l;
+    }
+    for (struct rval *v = k->vals; v; v = v->next) {
+        vals++;
+        uint32_t l = utf16_of(v->name, nm, 2048);
+        if (l > maxvn)
+            maxvn = l;
+        if (v->len > maxvd)
+            maxvd = v->len;
+    }
+    memset(b, 0, 64);
+    switch (cls) {
+    case 0:                             /* Basic: LastWriteTime, TitleIndex, NameLength, Name */
+        nl = utf16_of(k->name, nm, 2048);
+        *(uint64_t *)b = k->mtime;
+        *(uint32_t *)(b + 12) = nl;
+        memcpy(b + 16, nm, nl);
+        n = 16 + nl;
+        fixed = 16;
+        break;
+    case 1:                             /* Node: LastWriteTime, TitleIndex, ClassOffset, ClassLength, NameLength, Name */
+        nl = utf16_of(k->name, nm, 2048);
+        *(uint64_t *)b = k->mtime;
+        *(uint32_t *)(b + 12) = 0xFFFFFFFF;
+        *(uint32_t *)(b + 20) = nl;
+        memcpy(b + 24, nm, nl);
+        n = 24 + nl;
+        fixed = 24;
+        break;
+    case 2:                             /* Full: LastWriteTime, TitleIndex, ClassOffset, ClassLength, SubKeys,
+                                           MaxNameLen, MaxClassLen, Values, MaxValueNameLen, MaxValueDataLen */
+        *(uint64_t *)b = k->mtime;
+        *(uint32_t *)(b + 12) = 0xFFFFFFFF;
+        *(uint32_t *)(b + 20) = subs;
+        *(uint32_t *)(b + 24) = maxsub;
+        *(uint32_t *)(b + 32) = vals;
+        *(uint32_t *)(b + 36) = maxvn;
+        *(uint32_t *)(b + 40) = maxvd;
+        n = fixed = 44;
+        break;
+    case 3: {                           /* Name: NameLength, Name (the full path) */
+        char p[4096];
+        path_of(k, p, sizeof p);
+        nl = utf16_of(p, nm, 2048);
+        *(uint32_t *)b = nl;
+        memcpy(b + 4, nm, nl);
+        n = 4 + nl;
+        fixed = 4;
+        break;
+    }
+    case 4:                             /* Cached: LastWriteTime, TitleIndex, SubKeys, MaxNameLen, Values,
+                                           MaxValueNameLen, MaxValueDataLen, NameLength */
+        *(uint64_t *)b = k->mtime;
+        *(uint32_t *)(b + 12) = subs;
+        *(uint32_t *)(b + 16) = maxsub;
+        *(uint32_t *)(b + 20) = vals;
+        *(uint32_t *)(b + 24) = maxvn;
+        *(uint32_t *)(b + 28) = maxvd;
+        *(uint32_t *)(b + 32) = utf16_of(k->name, nm, 2048);
+        n = fixed = 40;
+        break;
+    default:
+        fprintf(stderr, "nnt: key information class %u: not implemented\n", cls);
+        return STATUS_INVALID_PARAMETER;
+    }
+    return answer(c, buf, len, retlen, b, n, fixed);
+}
+
+/* NtQueryKey(key, class, info, length, retlen*) */
+void nt_query_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    done(c, k ? key_info(c, k, (uint32_t)arg(c, 1), arg(c, 2), (uint32_t)arg(c, 3), arg(c, 4)) : st);
+}
+
+/* NtEnumerateKey(key, index, class, info, length, retlen*) */
+void nt_enumerate_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    struct rkey *s = k ? k->sub : 0;
+    for (uint32_t i = (uint32_t)arg(c, 1); s && i; i--)
+        s = s->next;
+    if (k && !s)
+        st = STATUS_NO_MORE_ENTRIES;
+    done(c, s ? key_info(c, s, (uint32_t)arg(c, 2), arg(c, 3), (uint32_t)arg(c, 4), arg(c, 5)) : st);
+}
+
+/* NtFlushKey(key): written now */
+void nt_flush_key(struct call *c)
+{
+    uint32_t st;
+    struct rkey *k = key_of(c, arg(c, 0), &st);
+    if (k) {
+        int h = hive_of(k);
+        if (dirty & h) {
+            dirty &= ~h;
+            save_hive(h);
+        }
+    }
+    done(c, st);
+}
+
+/* NtNotifyChangeKey(key, event, apc, apc ctx, iosb, filter, subtree, buf, len, async),
+   NtNotifyChangeMultipleKeys: accepted; never signaled (yet) */
+void nt_notify_change_key(struct call *c)
+{
+    done(c, STATUS_PENDING);
 }

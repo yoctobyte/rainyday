@@ -32,7 +32,9 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.exe" "$here/../user/nthello.c" -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -nostdlib -e start \
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
-ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls)
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
+ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
+           hostname.exe sort.exe find.exe tree.com attrib.exe where.exe)   # (ReactOS's own console programs: msvcrt and kernel32 only)
 ros=${ROS_SYSTEM32:-}
 iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
 sxs=${ROS_SYSTEM32:+$ROS_SYSTEM32/../winsxs/manifests}
@@ -45,9 +47,12 @@ m2=()
 if [[ -n $ros ]]; then
   for f in "${ros_files[@]}"; do
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
-    m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$ros/$f")
+    src=$ros/$f
+    case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
+    m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe")
+  m2+=("var/lib/nnt/machine.reg=$here/../nnt/registry/machine.reg" "var/lib/nnt/user.reg=$here/../nnt/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
   # from a directory with it beside (the loader takes the program's own first)
   patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
@@ -78,6 +83,14 @@ if [ -e /bin/nthello.exe ]; then
   nthello.exe >/dev/null; echo "rulsw: nthello status $?"
   timeout 60 ntm3.exe > /tmp/m3.out; echo "rulsw: ntm3 status $?"; sed "s/^/rulsw: /" /tmp/m3.out
   timeout 30 ntm3.exe crash > /tmp/m3c.out; echo "rulsw: ntm3 crash status $?"; sed "s/^/rulsw: /" /tmp/m3c.out
+  # ReactOS's console programs (its own binaries, MSVC-built)
+  mkdir -p /tmp/w/sub/deeper; printf 'pear\r\napple\r\nbanana\r\n' > /tmp/w/t.txt; echo x > /tmp/w/sub/a.txt; echo y > /tmp/w/sub/deeper/b.txt
+  S=/usr/lib/nnt/c/ReactOS/system32
+  (cd /tmp/w; for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe"; do
+     sh -c "timeout 20 $S/$a" > /tmp/app.out 2>&1; echo "rulsw: app $a: status $?"; sed "s|^|rulsw: app ${a%% *}> |" /tmp/app.out; done)
+  timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
+  echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
+  grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
   if [ -f /bin/p/kernel32.dll ]; then
     timeout 60 /bin/p/ntm3.exe > /tmp/m3p.out; echo "rulsw: patched ntm3 status $?"; sed "s/^/rulsw: patched /" /tmp/m3p.out
   fi
@@ -132,6 +145,27 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
   need '^rulsw: ntm3: system time in ticks$'      # (ReactOS's own kernel32: the page's ticks)
+  for m in 'key made' 'made again: opened, any case' 'values read back (sz, dword, binary, multi, default)' \
+           'short buffer: overflow, size told' 'missing value: not found' 'five values enumerated' \
+           'key information counts' "found among SOFTWARE's subkeys" "ReactOS's hive: code page 437 in c_437.nls" \
+           'value deleted' 'key with a subkey: cannot delete' 'key deleted' 'kept key flushed' 'done'; do
+    need "^rulsw: ntreg: $m\$"
+  done
+  need '^rulsw: ntreg status 0$'
+  for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe"; do
+    need "^rulsw: app $a: status 0\$"
+  done
+  need '^rulsw: app hostname.exe> rainyday'
+  [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
+  need '^rulsw: app find.exe> banana'
+  need '^rulsw: app tree.com> Folder PATH Listing'
+  need '^rulsw: app tree.com> └───sub'
+  need '^rulsw: app tree.com>             b.txt'
+  need '^rulsw: app attrib.exe> .*Z:\\tmp\\w\\t.txt'
+  need '^rulsw: app where.exe> C:\\ReactOS\\system32\\sort.exe'
+  need '^rulsw: saved: kept 1 volatile 0 deleted 0$'
+  need '^rulsw: saved: "Note"="kept \\"quoted\\" \\x00e9"$'
+
   if [[ -n $patched && -f $patched/kernel32.dll ]]; then
     need '^rulsw: patched ntm3 status 0$'
     need '^rulsw: patched ntm3: system time in steps under 1 ms$'   # (Rainyday's: the counter)

@@ -23,6 +23,7 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 #include "nnt.h"
 
@@ -167,6 +168,8 @@ static void rw(struct call *c, int write)
         return;
     }
     c->v[1] = len;
+    if (verbose)
+        fprintf(stderr, "nnt:   %s fd %d, %llu bytes\n", write ? "write" : "read", h->fd, (unsigned long long)len);
     if (off >= 0) {
         c->v[0] = write ? L_pwrite64 : L_pread64;
         delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, (uint64_t)off, 0, 0);
@@ -345,9 +348,33 @@ void nt_query_information_file(struct call *c)
         done(c, iosb(c, arg(c, 1), STATUS_OBJECT_NAME_NOT_FOUND, 0));
         return;
     }
+    if ((uint32_t)arg(c, 4) == 9) {     /* FileNameInformation: FileNameLength, FileName (on its volume: no drive) */
+        const char *nm = h->name ? h->name : "\\";
+        if (!strncmp(nm, "\\??\\", 4) && nm[4] && nm[5] == ':')
+            nm += 6;
+        char t[1024];
+        snprintf(t, sizeof t, "%s", *nm ? nm : "\\");
+        size_t tl = strlen(t);
+        if (tl > 1 && t[tl - 1] == '\\')
+            t[tl - 1] = 0;
+        uint8_t fb[4 + 2048];
+        uint32_t wl = (uint32_t)to_utf16(t, (uint16_t *)(fb + 4), 1024) * 2;
+        *(uint32_t *)fb = wl;
+        if (len < 4) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        uint32_t k = 4 + wl <= len ? 4 + wl : (uint32_t)len;
+        if (poke(c->q.pid, info, fb, k)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        done(c, iosb(c, arg(c, 1), k < 4 + wl ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS, k));
+        return;
+    }
     uint8_t b[0x40] = { 0 };
     uint64_t n;
-    switch (arg(c, 4)) {
+    switch ((uint32_t)arg(c, 4)) {
     case 4:                             /* FileBasicInformation */
         basic_info(&st, b);
         n = 0x28;
@@ -367,7 +394,7 @@ void nt_query_information_file(struct call *c)
         n = 0x38;
         break;
     default:
-        fprintf(stderr, "nnt: NtQueryInformationFile: class %#llx not implemented\n", (unsigned long long)arg(c, 4));
+        fprintf(stderr, "nnt: NtQueryInformationFile: class %#x not implemented\n", (uint32_t)arg(c, 4));
         done(c, STATUS_INVALID_INFO_CLASS);
         return;
     }
@@ -383,6 +410,23 @@ void nt_query_information_file(struct call *c)
 }
 
 /* NtQueryVolumeInformationFile(handle, iosb, info, length, class) */
+/* what a client's fd is, as an NT device type (GetFileType's source: DISK
+   a file, NAMED_PIPE a pipe or socket, NULL /dev/null, SCREEN another
+   character device: a terminal) */
+static uint32_t fd_device_type(int pid, int fd)
+{
+    char p[64];
+    struct stat st;
+    snprintf(p, sizeof p, "/proc/%d/fd/%d", pid, fd);
+    if (fd < 0 || stat(p, &st) < 0)
+        return 0x28;                    /* (FILE_DEVICE_SCREEN: a character device) */
+    if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode))
+        return 0x11;                    /* FILE_DEVICE_NAMED_PIPE */
+    if (S_ISCHR(st.st_mode))
+        return st.st_rdev == makedev(1, 3) ? 0x15 /* FILE_DEVICE_NULL */ : 0x28;
+    return 0x07;                        /* FILE_DEVICE_DISK */
+}
+
 void nt_query_volume_information_file(struct call *c)
 {
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
@@ -390,8 +434,8 @@ void nt_query_volume_information_file(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    if (arg(c, 4) == 4) {               /* FileFsDeviceInformation: DeviceType, Characteristics */
-        uint32_t b[2] = { h->path ? 0x07u /* DISK */ : 0x50u /* CONSOLE */, 0 };
+    if ((uint32_t)arg(c, 4) == 4) {               /* FileFsDeviceInformation: DeviceType, Characteristics */
+        uint32_t b[2] = { h->path ? 0x07u /* DISK */ : fd_device_type(c->q.pid, h->fd), 0 };
         if ((uint32_t)arg(c, 3) < 8) {
             done(c, STATUS_INFO_LENGTH_MISMATCH);
             return;
@@ -399,7 +443,22 @@ void nt_query_volume_information_file(struct call *c)
         done(c, poke(c->q.pid, arg(c, 2), b, 8) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 8));
         return;
     }
-    fprintf(stderr, "nnt: NtQueryVolumeInformationFile: class %#llx not implemented\n", (unsigned long long)arg(c, 4));
+    if ((uint32_t)arg(c, 4) == 1) {     /* FileFsVolumeInformation: CreationTime, SerialNumber, LabelLength,
+                                           SupportsObjects, Label (none): the serial from the file system's device */
+        struct stat st;
+        uint8_t b[0x18] = { 0 };
+        char p[64];
+        snprintf(p, sizeof p, "/proc/%d/fd/%d", c->q.pid, h->fd);
+        if (stat(h->path ? h->path : p, &st) == 0)
+            *(uint32_t *)(b + 8) = (uint32_t)(st.st_dev * 2654435761u) ^ 0x52594E44u;
+        if ((uint32_t)arg(c, 3) < 0x12) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        done(c, poke(c->q.pid, arg(c, 2), b, 0x12) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 0x12));
+        return;
+    }
+    fprintf(stderr, "nnt: NtQueryVolumeInformationFile: class %#x not implemented\n", (uint32_t)arg(c, 4));
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
@@ -710,12 +769,12 @@ void nt_query_section(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    if (arg(c, 1) == 0) {               /* SectionBasicInformation: BaseAddress, Attributes, Size */
+    if ((uint32_t)arg(c, 1) == 0) {               /* SectionBasicInformation: BaseAddress, Attributes, Size */
         uint64_t b[3] = { 0, s->x[0] ? SEC_IMAGE : 0x8000000 /* SEC_COMMIT */, s->x[1] };
         done(c, out(c, arg(c, 2), (uint32_t)arg(c, 3), b, sizeof b, arg(c, 4)));
         return;
     }
-    if (arg(c, 1) == 1 && s->x[0]) {    /* SectionImageInformation */
+    if ((uint32_t)arg(c, 1) == 1 && s->x[0]) {    /* SectionImageInformation */
         uint8_t hdr[4096], b[0x40] = { 0 };
         int fd = open(s->path, O_RDONLY | O_CLOEXEC);
         ssize_t n = fd < 0 ? -1 : pread(fd, hdr, sizeof hdr, 0);
@@ -778,7 +837,7 @@ static int nt_match(const char *p, const char *s)
     }
 }
 
-static size_t to_utf16(const char *s, uint16_t *o, size_t max)
+size_t to_utf16(const char *s, uint16_t *o, size_t max)
 {
     size_t n = 0;
     const unsigned char *p = (const unsigned char *)s;
@@ -915,4 +974,16 @@ void nt_query_directory_file(struct call *c)
     }
     free(buf);
     done(c, iosb(c, arg(c, 4), st, used));
+}
+
+/* NtOpenSection(handle*, access, oa): named sections are not kept yet, so
+   none is found (callers then make their own: kernel32's code pages do) */
+void nt_open_section(struct call *c)
+{
+    char name[512];
+    uint64_t zero = 0;
+    if (verbose && !read_oa_name(c, arg(c, 2), name, sizeof name))
+        fprintf(stderr, "nnt:   section %s: none (named sections: not kept yet)\n", name);
+    poke(c->q.pid, arg(c, 0), &zero, 8);
+    done(c, STATUS_OBJECT_NAME_NOT_FOUND);
 }

@@ -381,7 +381,7 @@ static void query(struct call *c, int kind)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    if (arg(c, 1) != 0) {
+    if ((uint32_t)arg(c, 1) != 0) {
         done(c, STATUS_INVALID_INFO_CLASS);
         return;
     }

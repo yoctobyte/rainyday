@@ -1,0 +1,9 @@
+NNT's first registry (ticket 0084), in Wine's text format: machine.reg is
+\Registry\Machine, user.reg \Registry\User (with .DEFAULT). Generated
+from ReactOS's hive sources (boot/bootdata/hive*.inf) at the commit of
+the live CD the tests use (0db2415), by
+
+    tools/ros-reg.py REACTOS_SRC nnt/registry
+
+NNT reads them from $NNT_REG (default /var/lib/nnt) and writes its
+changes back there; these are the starting copies.
