@@ -118,6 +118,14 @@ again:;
             struct inode *ip = v->ip;
             inode_hold(ip);
             int r = fs_page(ip, index, &fpa, v->shared && (v->prot & PROT_WRITE));
+            /* a hole under a shared mapping, read first (a read-only
+               mapping, or a read before the write): the page is made in
+               the file all the same, as Linux's shmem does. A private
+               zero page would never see the file's later writes (another
+               process's through its own mapping: NNT's window buffers,
+               ticket 0084). (Files with their own ops: their getpage) */
+            if (r == 0 && !fpa && v->shared)
+                r = fs_page(ip, index, &fpa, 1);
             if (!p->mm) {               /* (another process's, gone meanwhile: ptrace, /proc/pid/mem) */
                 inode_drop(ip);
                 return -1;
