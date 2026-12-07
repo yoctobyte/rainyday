@@ -609,6 +609,51 @@ static void *serve(void *arg)
     return 0;
 }
 
+/* ---- the workers ----
+   Each request is served on a thread of its own (a driver's ioctl may
+   sleep: a fence wait, a lock; the others go on meanwhile). The threads
+   are kept, not made per request (a thread's making, its stack's mapping
+   and unmapping cost far more than most ioctls: 0087). Idle workers take
+   turns reading the next request; the one that takes it, if no other is
+   left reading, starts one first. A worker done serving goes back to
+   reading, unless IDLE_MAX others already are (then it ends). */
+#define IDLE_MAX 4
+static pthread_mutex_t rlock = PTHREAD_MUTEX_INITIALIZER;
+static int readers;                     /* (workers reading, or waiting to: atomics) */
+static pthread_attr_t wattr;
+
+static void *worker(void *keep)
+{
+    size_t bufsz = sizeof(struct drihost_req) + 65536;
+    for (;;) {
+        struct drihost_req *q = malloc(bufsz);
+        if (!q) {
+            printf("drmhost: no memory for a request\n");
+            exit(1);
+        }
+        ssize_t r;
+        pthread_mutex_lock(&rlock);
+        do
+            r = read(host, q, bufsz);
+        while (r < 0 && errno == EINTR);
+        pthread_mutex_unlock(&rlock);
+        if (r < (ssize_t)sizeof *q) {
+            printf("drmhost: read /dev/dri-host: %s\n", r < 0 ? strerror(errno) : "short");
+            exit(1);
+        }
+        if (__atomic_sub_fetch(&readers, 1, __ATOMIC_SEQ_CST) == 0) {
+            pthread_t t;
+            __atomic_add_fetch(&readers, 1, __ATOMIC_SEQ_CST);
+            if (pthread_create(&t, &wattr, worker, NULL))
+                __atomic_sub_fetch(&readers, 1, __ATOMIC_SEQ_CST);  /* (none: this one reads again when done) */
+        }
+        serve(q);
+        if (!keep && __atomic_load_n(&readers, __ATOMIC_SEQ_CST) >= IDLE_MAX)
+            return 0;
+        __atomic_add_fetch(&readers, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
 /* events arrive from the driver's side (a vblank, a flip done): DRM wakes
    its readers (selwakeup, through LinuxKPI's poll wakeup), and that wakes
    the poller, which looks at the clients' poll state again (a second at
@@ -937,23 +982,8 @@ int main(int argc, char **argv)
     bsd_set_selhook(selhook);
     bsd_set_fdhooks(&fdhooks);
     pthread_create(&t, &at, poller, NULL);
-    size_t bufsz = sizeof(struct drihost_req) + 65536;
-    for (;;) {
-        struct drihost_req *q = malloc(bufsz);
-        if (!q)
-            return 1;
-        ssize_t r = read(host, q, bufsz);
-        if (r < 0 && errno == EINTR) {
-            free(q);
-            continue;
-        }
-        if (r < (ssize_t)sizeof *q) {
-            printf("drmhost: read /dev/dri-host: %s\n", r < 0 ? strerror(errno) : "short");
-            return 1;
-        }
-        if (pthread_create(&t, &at, serve, q)) {
-            reply(q->id, -EAGAIN, 0, 0);
-            free(q);
-        }
-    }
+    wattr = at;
+    readers = 1;
+    worker((void *)1);                  /* (this thread: a worker that stays) */
+    return 1;
 }
