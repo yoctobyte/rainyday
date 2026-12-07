@@ -12,9 +12,12 @@ summary:
 
 # 0087 i915 on the NUC (HD 6000, 8086:1626): bridge device not found, stolen memory 0
 
-What and why.
+First i915 run on real Intel hardware (intel sbc, 2026-12-07; kernel 75a184f, the live initrd's drmhost-i915; log: plexus ~/nuc-bench/2026-12-07-i915/rainyday-first-attach.txt). gpud: "drmhost-i915, as card0" then "exit 1: the card given back". The owner wants i915 working before the NUC is deployed.
+- "*ERROR* bridge device not found": i915 reads the host bridge 0000:00:00.0 (8086:1604) for MCHBAR/GMCH; drmhost's PCI bus holds only the gated 00:02.0. Needs a read-only view of 00:00.0's config space, or a stand-in bridge.
+- "stolen memory base 0x0, size 0x0": BSM (0x5C) and GMCH (0x50) not read from the gated function's config, or read back as zero. The RMRR 0xa3800000-0xa7ffffff (72 MiB) is mapped identity: that is the stolen range.
+- IOMMU: about 17 blocked DMA reads by 00:02.0 at 0xa4000000.. (probably the GOP framebuffer scanout in stolen memory), and DMA writes to 0x0 even before the driver ran.
 
-Done when: 
+Done when: drmhost-i915 serves /dev/dri/card0 on the NUC and Xorg modesetting shows a picture.
 
 ## Log
 
