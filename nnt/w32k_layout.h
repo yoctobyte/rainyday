@@ -8,6 +8,9 @@
 #define W32K_NOPARAM_ROUTINE_GETMSESSAGEPOS 9
 #define W32K_ONEPARAM_ROUTINE_GETCURSORPOS 38
 #define W32K_TWOPARAM_ROUTINE_SETCURSORPOS 111
+#define W32K_NOPARAM_ROUTINE_CREATEMENU 0
+#define W32K_NOPARAM_ROUTINE_CREATEMENUPOPUP 1
+#define W32K_HWNDLOCK_ROUTINE_DRAWMENUBAR 85
 
 #define W32K_USERCONNECT_SIZE 576
 #define W32K_USERCONNECT_ulVersion 0   /* (4) */
@@ -453,6 +456,86 @@
 #define W32K_NONCLIENTMETRICSW_lfMenuFont 224   /* (92) */
 #define W32K_NONCLIENTMETRICSW_lfStatusFont 316   /* (92) */
 #define W32K_NONCLIENTMETRICSW_lfMessageFont 408   /* (92) */
+
+#define W32K_MENU_SIZE 168
+#define W32K_MENU_head 0   /* (40) */
+#define W32K_MENU_fFlags 40   /* (4) */
+#define W32K_MENU_iItem 44   /* (4) */
+#define W32K_MENU_cAlloced 48   /* (4) */
+#define W32K_MENU_cItems 52   /* (4) */
+#define W32K_MENU_cxMenu 56   /* (4) */
+#define W32K_MENU_cyMenu 60   /* (4) */
+#define W32K_MENU_cxTextAlign 64   /* (4) */
+#define W32K_MENU_spwndNotify 72   /* (8) */
+#define W32K_MENU_rgItems 80   /* (8) */
+#define W32K_MENU_pParentMenus 88   /* (8) */
+#define W32K_MENU_dwContextHelpId 96   /* (4) */
+#define W32K_MENU_cyMax 100   /* (4) */
+#define W32K_MENU_dwMenuData 104   /* (8) */
+#define W32K_MENU_hbrBack 112   /* (8) */
+#define W32K_MENU_iTop 120   /* (4) */
+#define W32K_MENU_iMaxTop 124   /* (4) */
+#define W32K_MENU_dwArrowsOn_BIT 1024   /* (2) */
+#define W32K_MENU_ListEntry 136   /* (16) */
+#define W32K_MENU_hWnd 152   /* (8) */
+#define W32K_MENU_TimeToHide 160   /* (4) */
+
+#define W32K_ITEM_SIZE 128
+#define W32K_ITEM_fType 0   /* (4) */
+#define W32K_ITEM_fState 4   /* (4) */
+#define W32K_ITEM_wID 8   /* (4) */
+#define W32K_ITEM_spSubMenu 16   /* (8) */
+#define W32K_ITEM_hbmpChecked 24   /* (8) */
+#define W32K_ITEM_hbmpUnchecked 32   /* (8) */
+#define W32K_ITEM_Xlpstr 40   /* (8) */
+#define W32K_ITEM_cch 48   /* (4) */
+#define W32K_ITEM_dwItemData 56   /* (8) */
+#define W32K_ITEM_xItem 64   /* (4) */
+#define W32K_ITEM_yItem 68   /* (4) */
+#define W32K_ITEM_cxItem 72   /* (4) */
+#define W32K_ITEM_cyItem 76   /* (4) */
+#define W32K_ITEM_dxTab 80   /* (4) */
+#define W32K_ITEM_ulX 84   /* (4) */
+#define W32K_ITEM_ulWidth 88   /* (4) */
+#define W32K_ITEM_hbmp 96   /* (8) */
+#define W32K_ITEM_cxBmp 104   /* (4) */
+#define W32K_ITEM_cyBmp 108   /* (4) */
+#define W32K_ITEM_lpstr 112   /* (16) */
+
+#define W32K_MENUITEMINFOW_SIZE 80
+#define W32K_MENUITEMINFOW_cbSize 0   /* (4) */
+#define W32K_MENUITEMINFOW_fMask 4   /* (4) */
+#define W32K_MENUITEMINFOW_fType 8   /* (4) */
+#define W32K_MENUITEMINFOW_fState 12   /* (4) */
+#define W32K_MENUITEMINFOW_wID 16   /* (4) */
+#define W32K_MENUITEMINFOW_hSubMenu 24   /* (8) */
+#define W32K_MENUITEMINFOW_hbmpChecked 32   /* (8) */
+#define W32K_MENUITEMINFOW_hbmpUnchecked 40   /* (8) */
+#define W32K_MENUITEMINFOW_dwItemData 48   /* (8) */
+#define W32K_MENUITEMINFOW_dwTypeData 56   /* (8) */
+#define W32K_MENUITEMINFOW_cch 64   /* (4) */
+#define W32K_MENUITEMINFOW_hbmpItem 72   /* (8) */
+
+#define W32K_MENUINFO_SIZE 40
+#define W32K_MENUINFO_cbSize 0   /* (4) */
+#define W32K_MENUINFO_fMask 4   /* (4) */
+#define W32K_MENUINFO_dwStyle 8   /* (4) */
+#define W32K_MENUINFO_cyMax 12   /* (4) */
+#define W32K_MENUINFO_hbrBack 16   /* (8) */
+#define W32K_MENUINFO_dwContextHelpID 24   /* (4) */
+#define W32K_MENUINFO_dwMenuData 32   /* (8) */
+
+#define W32K_MENUBARINFO_SIZE 48
+#define W32K_MENUBARINFO_cbSize 0   /* (4) */
+#define W32K_MENUBARINFO_rcBar 4   /* (16) */
+#define W32K_MENUBARINFO_hMenu 24   /* (8) */
+#define W32K_MENUBARINFO_hwndMenu 32   /* (8) */
+#define W32K_MENUBARINFO_fBarFocused_BIT 320   /* (1) */
+#define W32K_MENUBARINFO_fFocused_BIT 321   /* (1) */
+
+#define W32K_TPMPARAMS_SIZE 20
+#define W32K_TPMPARAMS_cbSize 0   /* (4) */
+#define W32K_TPMPARAMS_rcExclude 4   /* (16) */
 
 #define W32K_GDI_TABLE_ENTRY_SIZE 24
 #define W32K_GDI_TABLE_ENTRY_KernelData 0   /* (8) */

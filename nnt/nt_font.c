@@ -61,7 +61,12 @@ static const struct family {
     { "Times New Roman|Times|MS Serif|Georgia", { "times.ttf", "timesbd.ttf", 0, 0 }, 0 },
     { "Marlett", { "Marlett.ttf", 0, 0, 0 }, 0 },
     { "Symbol", { "symbol.ttf", 0, 0, 0 }, 0 },
+    /* NNT's own face (owner, 12-08: a dyslexia-friendly one by default): what the system's faces (the first
+       family's names, and unknown ones) are drawn with when it is there. NNT_UI_FONT=none: ReactOS's Tahoma */
+    { "OpenDyslexic", { "OpenDyslexic-Regular.otf", "OpenDyslexic-Bold.otf", "OpenDyslexic-Italic.otf",
+                        "OpenDyslexic-Bold-Italic.otf" }, 0 },
 };
+#define UI_FAM 6
 #define NFAM (sizeof families / sizeof families[0])
 static struct face faces[NFAM][4];
 
@@ -191,7 +196,17 @@ struct font *font_realize(const struct logfont *lf)
     int fam = family_of(lf->face, (lf->pitch_family & 3) == 1 /* FIXED_PITCH */);
     int bold = lf->weight >= 600, italic = lf->italic != 0;
     int style = bold | italic << 1;
-    struct face *fc = face_load(fam, style);
+    struct face *fc = 0;
+    const char *ui = getenv("NNT_UI_FONT");
+    if (fam == 0 && !(ui && !strcmp(ui, "none"))) {       /* (the system's faces: NNT's own, if there) */
+        if ((fc = face_load(UI_FAM, style)) || (style && (fc = face_load(UI_FAM, style = bold))) ||
+            (style && (fc = face_load(UI_FAM, style = 0))))
+            fam = UI_FAM;
+        else
+            style = bold | italic << 1;
+    }
+    if (!fc)
+        fc = face_load(fam, style);
     if (!fc && style == 3)
         fc = face_load(fam, style = 1);
     if (!fc && style)
