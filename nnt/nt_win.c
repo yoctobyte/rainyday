@@ -24,6 +24,7 @@
 #include <time.h>
 
 #include "w32k.h"
+#include "w32k_backend.h"
 
 #define FIRST_USER_HANDLE 0x0020
 #define TYPE_FREE 0
@@ -60,6 +61,11 @@
 #define WM_NCCREATE 0x0081
 #define WM_NCDESTROY 0x0082
 #define WM_NCCALCSIZE 0x0083
+#define WM_PAINT 0x000F
+#define WM_ERASEBKGND 0x0014
+#define WM_SHOWWINDOW 0x0018
+#define QS_PAINT 0x0020u
+#define HRGN_WINDOW 1u                  /* (WND.hrgnUpdate: "all of it", as ReactOS's win32k) */
 
 #define QS_POSTMESSAGE 0x0008u
 #define QS_ALLPOSTMESSAGE 0x0100u
@@ -277,9 +283,17 @@ static struct gthr *gthr_of(uint64_t ti)
     return 0;
 }
 
+static int paint_pending(struct gthr *t);
+
 /* the queue's bits user32 reads (GetQueueStatus, PeekMessage's shortcut) */
 static void queue_bits(struct gthr *t)
 {
+    uint16_t *wk = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsWakeBits);
+    if (paint_pending(t)) {
+        *wk |= QS_PAINT;
+        *(uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits) |= QS_PAINT;
+    } else
+        *wk &= (uint16_t)~QS_PAINT;
     uint16_t *wake = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsWakeBits);
     uint16_t *change = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits);
     if (t->posted || t->quit) {
@@ -494,8 +508,12 @@ static void desktop_init(void)
 }
 
 /* (the window at w: out of its parent's list, its handle and memory gone) */
+static void paint_forget(uint32_t w);
+
 static void wnd_free(uint32_t w)
 {
+    paint_forget(w);
+    gdi_window_gone(w);
     uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
     uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));
     if (prev)
@@ -577,7 +595,10 @@ struct create {
     uint32_t w, step;
     uint8_t cs[CS_SIZE + 1024];         /* the packed CREATESTRUCTW */
     int32_t cs_size;
+    int show;                           /* WS_VISIBLE asked for: shown at the end */
 };
+
+static void show(uint32_t w, int shown);
 
 static void create_fail(struct call *c, struct create *s)
 {
@@ -612,7 +633,15 @@ static void create_step(struct call *c, struct create *s)
     case 4:
         wnd_call(c, w, WM_MOVE, 0, (uint64_t)(uint16_t)rc[0] | (uint64_t)(uint16_t)rc[1] << 16, 0, -1, create_next, s);
         return;
+    case 5:
+        if (s->show) {
+            wnd_call(c, w, WM_SHOWWINDOW, 1, 0, 0, -1, create_next, s);
+            return;
+        }
+        /* fall through */
     default: {
+        if (s->show)
+            show(w, 1);
         uint64_t h = hwnd_of(w);
         if (verbose)
             fprintf(stderr, "nnt:   window %#llx made\n", (unsigned long long)h);
@@ -766,7 +795,7 @@ void nt_user_create_window_ex(struct call *c)
     A32(WND(w, state)) = (csf & CSF_ANSIPROC) ? WNDS_ANSIWINDOWPROC : 0;
     A32(WND(w, state2)) = WNDS2_WIN31COMPAT | WNDS2_WIN40COMPAT;
     A32(WND(w, ExStyle)) = ex;
-    A32(WND(w, style)) = style & ~WS_VISIBLE;   /* (shown later: painting's step) */
+    A32(WND(w, style)) = style & ~WS_VISIBLE;   /* (shown at the end) */
     A64(WND(w, hModule)) = hinst;
     A32(WND(w, fnid)) = A32(k->off + W32K_CLS_fnid);
     A64(WND(w, spwndParent)) = SP(parent);
@@ -818,6 +847,7 @@ void nt_user_create_window_ex(struct call *c)
     *(uint32_t *)(cs + 72) = ex;
     s->cs_size = (int32_t)at;
     s->w = w;
+    s->show = (style & WS_VISIBLE) != 0;
     create_step(c, s);
 }
 
@@ -932,6 +962,396 @@ static void set_long(struct call *c, int wide)
 void nt_user_set_window_long_ptr(struct call *c) { set_long(c, 1); }
 void nt_user_set_window_long(struct call *c) { set_long(c, 0); }
 
+/* ---- painting: what needs it, WM_PAINT, DCs ---- */
+
+/* the windows that need painting: their update rectangle (client coordinates), whether to erase */
+#define NUPD 1024
+static struct upd { uint32_t w; int erase; int32_t r[4]; } upd[NUPD];
+
+static struct upd *upd_find(uint32_t w)
+{
+    for (int i = 0; i < NUPD; i++)
+        if (upd[i].w == w)
+            return &upd[i];
+    return 0;
+}
+
+static int visible(uint32_t w)
+{
+    for (int n = 0; w && w != desk_wnd && n < 64; n++) {
+        if (!(A32(WND(w, style)) & WS_VISIBLE))
+            return 0;
+        w = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
+    }
+    return 1;
+}
+
+static struct gthr *thread_of(uint32_t w)
+{
+    return gthr_of(A64(WND(w, head) + W32K_THRDESKHEAD_pti));
+}
+
+/* a GetMessage waiting on the thread: it has something now */
+static void wake(struct gthr *t)
+{
+    queue_bits(t);
+    if (t->getting) {
+        struct call *g = t->getting;
+        t->getting = 0;
+        nt_user_get_message(g);
+    }
+}
+
+/* part of a window's client area (r: client coordinates; 0: all of it) to be painted */
+static void invalidate(uint32_t w, const int32_t *r, int erase)
+{
+    int32_t *rc = (int32_t *)AREA(WND(w, rcClient));
+    int32_t a[4] = { 0, 0, rc[2] - rc[0], rc[3] - rc[1] };
+    if (r) {
+        if (r[0] > a[0]) a[0] = r[0];
+        if (r[1] > a[1]) a[1] = r[1];
+        if (r[2] < a[2]) a[2] = r[2];
+        if (r[3] < a[3]) a[3] = r[3];
+    }
+    if (!visible(w) || a[0] >= a[2] || a[1] >= a[3])
+        return;
+    struct upd *u = upd_find(w);
+    if (!u) {
+        if (!(u = upd_find(0)))
+            return;
+        u->w = w;
+        memcpy(u->r, a, 16);
+        u->erase = 0;
+    } else {
+        if (a[0] < u->r[0]) u->r[0] = a[0];
+        if (a[1] < u->r[1]) u->r[1] = a[1];
+        if (a[2] > u->r[2]) u->r[2] = a[2];
+        if (a[3] > u->r[3]) u->r[3] = a[3];
+    }
+    u->erase |= erase;
+    A64(WND(w, hrgnUpdate)) = HRGN_WINDOW;  /* (what user32's UpdateWindow looks at) */
+    struct gthr *t = thread_of(w);
+    if (t)
+        wake(t);
+}
+
+/* painted (or no longer to be): all of it (partial validation: later, with regions) */
+static void validate(uint32_t w)
+{
+    struct upd *u = upd_find(w);
+    if (u)
+        memset(u, 0, sizeof *u);
+    A64(WND(w, hrgnUpdate)) = 0;
+    struct gthr *t = thread_of(w);
+    if (t)
+        queue_bits(t);
+}
+
+static void paint_forget(uint32_t w)
+{
+    struct upd *u = upd_find(w);
+    if (u)
+        memset(u, 0, sizeof *u);
+}
+
+/* a window of the thread's that needs painting (hwnd: that one only), 0: none */
+static uint32_t paint_window(struct gthr *t, uint64_t hwnd)
+{
+    for (int i = 0; i < NUPD; i++) {
+        uint32_t w = upd[i].w;
+        if (w && thread_of(w) == t && (!hwnd || hwnd_of(w) == hwnd) && visible(w))
+            return w;
+    }
+    return 0;
+}
+
+static int paint_pending(struct gthr *t)
+{
+    return paint_window(t, 0) != 0;
+}
+
+static uint32_t top_level(uint32_t w)
+{
+    for (int n = 0; w && n < 64; n++) {
+        uint64_t p = A64(WND(w, spwndParent));
+        if (!p || OFF(p) == desk_wnd)
+            return w;
+        w = OFF(p);
+    }
+    return w;
+}
+
+/* shown or hidden (its style, what needs painting, the backend) */
+static void show(uint32_t w, int shown)
+{
+    if (shown) {
+        A32(WND(w, style)) |= WS_VISIBLE;
+        invalidate(w, 0, 1);
+    } else {
+        A32(WND(w, style)) &= ~WS_VISIBLE;
+        validate(w);
+    }
+    if (top_level(w) == w)
+        display_shown(w, shown);
+}
+
+/* NtUserShowWindow(hwnd, cmd): WM_SHOWWINDOW when it changes; was it visible */
+struct showing { uint32_t w; int shown, was; };
+
+static void show_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct showing *s = state;
+    cbwnd_clear(c);
+    show(s->w, s->shown);
+    callback_finish(c, (uint64_t)s->was);
+}
+
+void nt_user_show_window(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    if (!w || w == desk_wnd) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    int shown = (uint32_t)arg(c, 1) != 0 /* SW_HIDE */, was = (A32(WND(w, style)) & WS_VISIBLE) != 0;
+    struct showing *s = shown != was ? calloc(1, sizeof *s) : 0;
+    if (!s) {
+        done_value(c, (uint64_t)was);
+        return;
+    }
+    s->w = w;
+    s->shown = shown;
+    s->was = was;
+    wnd_call(c, w, WM_SHOWWINDOW, (uint64_t)shown, 0, 0, -1, show_sent, s);
+}
+
+/* WM_PAINT sent now (UpdateWindow, RedrawWindow's RDW_UPDATENOW); the call then returns value */
+struct paint_now { uint64_t value; };
+
+static void painted_now(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct paint_now *s = state;
+    cbwnd_clear(c);
+    callback_finish(c, s->value);
+}
+
+static void paint_now(struct call *c, uint32_t w, uint64_t value)
+{
+    struct paint_now *s = upd_find(w) && visible(w) ? calloc(1, sizeof *s) : 0;
+    if (!s) {
+        done_value(c, value);
+        return;
+    }
+    s->value = value;
+    wnd_call(c, w, WM_PAINT, 0, 0, 0, -1, painted_now, s);
+}
+
+/* NtUserCallHwndLock(hwnd, routine) */
+void nt_user_call_hwnd_lock(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    uint32_t routine = (uint32_t)arg(c, 1);
+    if (!w) {
+        done_value(c, 0);
+        return;
+    }
+    if (routine == W32K_HWNDLOCK_ROUTINE_UPDATEWINDOW) {   /* (its children: later) */
+        paint_now(c, w, 1);
+        return;
+    }
+    if (routine == W32K_HWNDLOCK_ROUTINE_REDRAWFRAME) {    /* (frames: later) */
+        done_value(c, 1);
+        return;
+    }
+    fprintf(stderr, "nnt: NtUserCallHwndLock: routine %u not implemented\n", routine);
+    done_value(c, 0);
+}
+
+/* (r: a RECT read from the caller, 0 if addr is; -1: unreadable) */
+static int read_rect(struct call *c, uint64_t addr, int32_t r[4], int32_t **out)
+{
+    *out = 0;
+    if (!addr)
+        return 0;
+    if (peek(c->q.pid, addr, r, 16))
+        return -1;
+    *out = r;
+    return 0;
+}
+
+/* NtUserInvalidateRect(hwnd, RECT *, erase): hwnd 0: every window */
+void nt_user_invalidate_rect(struct call *c)
+{
+    int32_t b[4], *r;
+    if (read_rect(c, arg(c, 1), b, &r)) {
+        done_value(c, 0);
+        return;
+    }
+    if (!arg(c, 0)) {
+        for (uint32_t e = 0; e < N_HE; e++)
+            if (*AREA(HE(e) + W32K_USER_HANDLE_ENTRY_type) == TYPE_WINDOW)
+                invalidate(OFF(A64(HE(e) + W32K_USER_HANDLE_ENTRY_ptr)), 0, (uint32_t)arg(c, 2) != 0);
+        done_value(c, 1);
+        return;
+    }
+    uint32_t w = wnd_of(arg(c, 0));
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    invalidate(w, r, (uint32_t)arg(c, 2) != 0);
+    done_value(c, 1);
+}
+
+/* NtUserValidateRect(hwnd, RECT *) */
+void nt_user_validate_rect(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    if (w)
+        validate(w);
+    done_value(c, w != 0);
+}
+
+/* NtUserRedrawWindow(hwnd, RECT *, hrgn, flags) (the region: later) */
+#define RDW_INVALIDATE 0x0001u
+#define RDW_ERASE 0x0004u
+#define RDW_VALIDATE 0x0008u
+#define RDW_UPDATENOW 0x0100u
+#define RDW_ERASENOW 0x0200u
+
+void nt_user_redraw_window(struct call *c)
+{
+    uint32_t w = arg(c, 0) ? wnd_of(arg(c, 0)) : desk_wnd, flags = (uint32_t)arg(c, 3);
+    int32_t b[4], *r;
+    if (!w || read_rect(c, arg(c, 1), b, &r)) {
+        done_value(c, 0);
+        return;
+    }
+    if (flags & RDW_INVALIDATE)
+        invalidate(w, r, (flags & RDW_ERASE) != 0);
+    if (flags & RDW_VALIDATE)
+        validate(w);
+    if (flags & (RDW_UPDATENOW | RDW_ERASENOW)) {
+        paint_now(c, w, 1);
+        return;
+    }
+    done_value(c, 1);
+}
+
+/* NtUserGetUpdateRect(hwnd, RECT *, erase): whether it needs painting */
+void nt_user_get_update_rect(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    struct upd *u = w ? upd_find(w) : 0;
+    int32_t z[4] = { 0, 0, 0, 0 };
+    if (arg(c, 1))
+        poke(c->q.pid, arg(c, 1), u ? u->r : z, 16);
+    done_value(c, u != 0);
+}
+
+/* NtUserBeginPaint(hwnd, PAINTSTRUCT *): a DC on the client area; what needs painting validated,
+   erased first if asked (WM_ERASEBKGND: the procedure's, or DefWindowProc's class brush) */
+struct begin { uint64_t ps, hdc; int32_t r[4]; };
+
+static int paintstruct(struct call *c, struct begin *s, int erase_left)
+{
+    uint8_t b[36] = { 0 };              /* hdc, fErase, rcPaint, fRestore, fIncUpdate */
+    *(uint64_t *)(b + 0) = s->hdc;
+    *(uint32_t *)(b + 8) = (uint32_t)erase_left;
+    memcpy(b + 12, s->r, 16);
+    return poke(c->q.pid, s->ps, b, sizeof b);
+}
+
+static void erased(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct begin *s = state;
+    uint64_t r = cb_result(res, len);
+    cbwnd_clear(c);
+    paintstruct(c, s, status || !r);
+    callback_finish(c, s->hdc);
+}
+
+void nt_user_begin_paint(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    uint64_t hdc = w ? gdi_dc_make(c, w, 1) : 0;
+    struct begin *s = hdc ? calloc(1, sizeof *s) : 0;
+    if (!s) {
+        if (hdc)
+            gdi_dc_free(c, hdc);
+        done_value(c, 0);
+        return;
+    }
+    struct upd *u = upd_find(w);
+    int erase = u && u->erase;
+    s->ps = arg(c, 1);
+    s->hdc = hdc;
+    if (u)
+        memcpy(s->r, u->r, 16);
+    validate(w);
+    if (erase) {
+        wnd_call(c, w, WM_ERASEBKGND, hdc, 0, 0, -1, erased, s);
+        return;
+    }
+    int bad = paintstruct(c, s, 0);
+    free(s);
+    done_value(c, bad ? 0 : hdc);
+}
+
+/* NtUserEndPaint(hwnd, PAINTSTRUCT *): its DC gone, what it drew shown */
+void nt_user_end_paint(struct call *c)
+{
+    uint64_t hdc = 0;
+    if (arg(c, 1))
+        peek(c->q.pid, arg(c, 1), &hdc, 8);
+    if (hdc)
+        gdi_dc_free(c, hdc);
+    display_flush();
+    done_value(c, 1);
+}
+
+/* NtUserGetDC(hwnd), NtUserGetDCEx(hwnd, hrgn, flags), NtUserGetWindowDC(hwnd): hwnd 0: the screen */
+#define DCX_WINDOW 0x1u
+
+static void get_dc(struct call *c, int client)
+{
+    uint32_t w = arg(c, 0) ? wnd_of(arg(c, 0)) : desk_wnd;
+    done_value(c, w ? gdi_dc_make(c, w, client) : 0);
+}
+
+void nt_user_get_dc(struct call *c) { get_dc(c, 1); }
+void nt_user_get_window_dc(struct call *c) { get_dc(c, 0); }
+void nt_user_get_dc_ex(struct call *c) { get_dc(c, !((uint32_t)arg(c, 2) & DCX_WINDOW)); }
+
+/* NtUserCallOneParam's routines that are windows' (1: answered) */
+int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
+{
+    if (routine == W32K_ONEPARAM_ROUTINE_RELEASEDC) {
+        done_value(c, (uint64_t)gdi_dc_free(c, param));
+        display_flush();
+        return 1;
+    }
+    if (routine == W32K_ONEPARAM_ROUTINE_WINDOWFROMDC) {
+        done_value(c, hwnd_of(gdi_dc_window(param)));
+        return 1;
+    }
+    if (routine == W32K_ONEPARAM_ROUTINE_POSTQUITMESSAGE) {
+        struct gthr *t = gui_thread(c);
+        if (t) {
+            t->quit = 1;
+            t->quit_code = (uint32_t)param;
+            wake(t);
+        }
+        done_value(c, t != 0);
+        return 1;
+    }
+    return 0;
+}
+
 /* ---- messages ---- */
 
 /* NtUserPostMessage(hwnd, msg, wParam, lParam): to the window's thread's queue (0: the caller's) */
@@ -957,13 +1377,8 @@ void nt_user_post_message(struct call *c)
     m->time = now_ms();
     *t->posted_end = m;
     t->posted_end = &m->next;
-    queue_bits(t);
     done_value(c, 1);
-    if (t->getting) {                   /* (a GetMessage waiting: it has one) */
-        struct call *g = t->getting;
-        t->getting = 0;
-        nt_user_get_message(g);
-    }
+    wake(t);
 }
 
 /* the first message matching (hwnd 0: any; min..max, 0 0: any); removed if asked */
@@ -983,6 +1398,11 @@ static struct qmsg *take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi
         return m;
     }
     return 0;
+}
+
+static int in_range(uint32_t msg, uint32_t lo, uint32_t hi)
+{
+    return (!lo && !hi) || (msg >= lo && msg <= hi);
 }
 
 /* MSG: hwnd, message, wParam, lParam, time, pt, lPrivate */
@@ -1014,13 +1434,16 @@ void nt_user_peek_message(struct call *c)
         if (remove)
             t->quit = 0;
     }
+    struct qmsg paint = { 0, 0, 0, 0, WM_PAINT, now_ms() };   /* (WM_PAINT stays until painted) */
+    if (!m && in_range(WM_PAINT, (uint32_t)arg(c, 2), (uint32_t)arg(c, 3)) && (paint.hwnd = hwnd_of(paint_window(t, arg(c, 1)))))
+        m = &paint;
     if (!m) {
         queue_bits(t);
         done_value(c, 0);
         return;
     }
     int bad = msg_out(c, arg(c, 0), m);
-    if (remove && m != &quit)
+    if (remove && m != &quit && m != &paint)
         free(m);
     queue_bits(t);
     done_value(c, bad ? 0 : 1);
@@ -1040,6 +1463,13 @@ void nt_user_get_message(struct call *c)
         t->quit = 0;
         queue_bits(t);
         done_value(c, msg_out(c, arg(c, 0), &quit) ? (uint64_t)-1 : 0);
+        return;
+    }
+    struct qmsg paint = { 0, 0, 0, 0, WM_PAINT, now_ms() };
+    if (!m && in_range(WM_PAINT, (uint32_t)arg(c, 2), (uint32_t)arg(c, 3)) && (paint.hwnd = hwnd_of(paint_window(t, arg(c, 1))))) {
+        int bad = msg_out(c, arg(c, 0), &paint);
+        queue_bits(t);
+        done_value(c, bad ? (uint64_t)-1 : 1);
         return;
     }
     if (!m) {                           /* (waits: answered when a message comes) */
@@ -1159,6 +1589,30 @@ void nt_user_message_call(struct call *c)
     done_value(c, 0);
 }
 
+/* NtUserDispatchMessage(MSG *): what user32 leaves to win32k (WM_PAINT, server-side procedures): the
+   window's procedure, through the callback; its result */
+static void dispatched(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)state;
+    uint64_t r = status ? 0 : cb_result(res, len);
+    cbwnd_clear(c);
+    callback_finish(c, r);
+}
+
+void nt_user_dispatch_message(struct call *c)
+{
+    struct { uint64_t hwnd; uint32_t msg, pad; uint64_t wp, lp; } m;
+    struct gthr *t = gui_thread(c);
+    uint32_t w = 0;
+    if (!t || peek(c->q.pid, arg(c, 0), &m, sizeof m) || !(w = wnd_of(m.hwnd)) ||
+        A64(WND(w, head) + W32K_THRDESKHEAD_pti) != SP(t->ti)) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    wnd_call(c, w, m.msg, m.wp, m.lp, 0, -1, dispatched, 0);
+}
+
 /* NtUserGetThreadState(routine) */
 void nt_user_get_thread_state(struct call *c)
 {
@@ -1190,6 +1644,11 @@ void nt_user_get_thread_state(struct call *c)
 }
 
 /* ---- start, end ---- */
+
+uint32_t win_desktop(void)
+{
+    return desk_wnd;
+}
 
 void win_init(void)
 {

@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "w32k.h"
+#include "w32k_backend.h"
 
 #define W32K_PATH "/run/nnt-win32k"
 _Static_assert(OFF_HE + N_HE * W32K_USER_HANDLE_ENTRY_SIZE <= OFF_GDI, "USER's handles overlap GDI's");
@@ -143,6 +144,8 @@ void w32k_init(void)
     area = m;
     serverinfo_fill();
     win_init();
+    gdi_init();
+    display_init();
 }
 
 /* ---- each GUI process's view ---- */
@@ -161,6 +164,7 @@ uint64_t w32k_view(int pid)
 void w32k_gone(int pid)
 {
     win_gone(pid);
+    gdi_gone(pid);
     for (int i = 0; i < NPROC; i++)
         if (procs[i].pid == pid)
             procs[i].pid = 0;
@@ -187,6 +191,15 @@ static void attach_mapped(struct call *c, int64_t r)
                 procs[i].base = (uint64_t)r;
                 break;
             }
+        /* the PEB's GdiSharedHandleTable (the client's view) and the batch limit gdi32 takes from
+           GdiDCAttributeList: there from the start, as Windows has them (user32 sets gdi32 up,
+           GdiProcessSetup, before gdi32's own NtGdiInit) */
+        uint64_t peb = peb_of(c), t = (uint64_t)r + OFF_GDI;
+        uint32_t batch = 20;
+        if (peb) {
+            poke(c->q.pid, peb + W32K_PEB_GdiSharedHandleTable, &t, 8);
+            poke(c->q.pid, peb + W32K_PEB_GdiDCAttributeList, &batch, 4);
+        }
     }
     delegate(c, attach_closed, L_close, c->v[10], 0, 0, 0, 0, 0);
 }
@@ -217,22 +230,48 @@ static void attach(struct call *c, then_fn *then)
 
 /* ---- the calls ---- */
 
-/* NtGdiInit(): gdi32's first call. The PEB's GdiSharedHandleTable (the
-   client's view), and the batch limit gdi32 takes from GdiDCAttributeList */
+/* NtGdiInit(): gdi32's first call: the process's attribute file (nt_gdi.c),
+   mapped read-write: v[10] its fd. (The PEB's GDI fields: at attach) */
+static void gdi_file_closed(struct call *c, int64_t r)
+{
+    (void)r;
+    done_value(c, 1);
+}
+
+static void gdi_file_mmapped(struct call *c, int64_t r)
+{
+    if (r < 0 && r > -4096) {
+        fprintf(stderr, "nnt: gdi: mapping into %d: %s\n", c->q.pid, strerror((int)-r));
+        gdi_file_mapped(c->q.pid, 0);
+    } else
+        gdi_file_mapped(c->q.pid, (uint64_t)r);
+    delegate(c, gdi_file_closed, L_close, c->v[10], 0, 0, 0, 0, 0);
+}
+
+static void gdi_file_opened(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        fprintf(stderr, "nnt: gdi: its file in %d: %s\n", c->q.pid, strerror((int)-r));
+        done_value(c, 0);
+        return;
+    }
+    c->v[10] = (uint64_t)r;
+    delegate(c, gdi_file_mmapped, L_mmap, 0, 1u << 20, PROT_READ | PROT_WRITE, MAP_SHARED, (uint64_t)r, 0);
+}
+
 static void gdi_init_attached(struct call *c, uint64_t base)
 {
     if (!base) {
         done_value(c, 0);
         return;
     }
-    uint64_t peb = peb_of(c), t = base + OFF_GDI;
-    uint32_t batch = 20;
-    if (!peb || poke(c->q.pid, peb + W32K_PEB_GdiSharedHandleTable, &t, 8) ||
-        poke(c->q.pid, peb + W32K_PEB_GdiDCAttributeList, &batch, 4)) {
+    const char *f = gdi_file_open(c->q.pid);
+    if (!f) {
         done_value(c, 0);
         return;
     }
-    done_value(c, 1);
+    uint64_t p = scratch(c, 0, f, strlen(f) + 1);
+    delegate(c, gdi_file_opened, L_openat, (uint64_t)-100 /* AT_FDCWD */, p, O_RDWR | O_CLOEXEC, 0, 0, 0);
 }
 
 void nt_gdi_init(struct call *c)
@@ -308,6 +347,8 @@ void nt_user_call_one_param(struct call *c)
         user_callback(c, (uint32_t)(param >> 48), &param, 8, test_back, 0);
         return;
     }
+    if (win_call_one_param(c, param, routine))
+        return;
     fprintf(stderr, "nnt: NtUserCallOneParam: routine %#x not implemented\n", routine);
     done_value(c, 0);
 }

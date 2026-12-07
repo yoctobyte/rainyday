@@ -77,6 +77,8 @@ uint32_t from_errno(int64_t r);                 /* a failed Linux call's -errno 
 /* a UNICODE_STRING (in the client, at addr) as UTF-8 into buf; 0 or a status */
 uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
 /* (the same: bytes of UTF-16 at addr) */
+/* a Linux pid or tid as NT shows ids: multiples of 4, as Windows' (gdi32 masks the low bits) */
+#define NT_ID(id) ((uint64_t)(uint32_t)(id) << 2)
 size_t utf8(uint32_t ch, char *o);              /* a character as UTF-8: its length */
 uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n);
 /* an OBJECT_ATTRIBUTES' name (RootDirectory must be 0 for now) */
@@ -174,6 +176,12 @@ handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_exis
         nt_user_create_window_ex, nt_user_def_set_text, nt_user_destroy_window, nt_user_set_window_long_ptr,
         nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
         nt_user_message_call, nt_user_get_thread_state;
+/* painting (nt_win.c), GDI (nt_gdi.c) */
+handler nt_user_show_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
+        nt_user_redraw_window, nt_user_get_update_rect, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
+        nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
+handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,
+        nt_gdi_get_stock_object, nt_gdi_delete_object_app;
 void w32k_init(void);
 void w32k_gone(int pid);
 

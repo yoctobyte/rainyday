@@ -318,12 +318,12 @@ int main(int argc, char **argv)
     W64(teb, 0x08, top);                        /* NtTib.StackBase */
     W64(teb, 0x10, stk);                        /* NtTib.StackLimit */
     W64(teb, 0x30, teb);                        /* NtTib.Self */
-    W64(teb, 0x40, getpid());                   /* ClientId */
-    W64(teb, 0x48, syscall(SYS_gettid));
+    W64(teb, 0x40, (uint64_t)getpid() << 2);   /* (NT ids: Linux ids x 4, as nnt.h NT_ID) */                   /* ClientId */
+    W64(teb, 0x48, (uint64_t)syscall(SYS_gettid) << 2);
     W64(teb, 0x60, peb);                        /* ProcessEnvironmentBlock */
     W32(teb, 0x108, 0x409);                     /* CurrentLocale: en-US */
-    W64(teb, 0x7D8, getpid());                  /* RealClientId */
-    W64(teb, 0x7E0, syscall(SYS_gettid));
+    W64(teb, 0x7D8, (uint64_t)getpid() << 2);                  /* RealClientId */
+    W64(teb, 0x7E0, (uint64_t)syscall(SYS_gettid) << 2);
     W16(teb, 0x1258, 0);                        /* StaticUnicodeString: empty, over StaticUnicodeBuffer */
     W16(teb, 0x125A, 261 * 2);
     W64(teb, 0x1260, teb + 0x1268);

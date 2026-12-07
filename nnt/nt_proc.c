@@ -20,7 +20,7 @@ void nt_query_information_process(struct call *c)
     uint64_t v64;
     switch ((uint32_t)arg(c, 1)) {
     case 0: {                           /* ProcessBasicInformation */
-        uint64_t b[6] = { 0, peb_of(c), 0xFF, 8, (uint64_t)c->q.pid, (uint64_t)getppid() };
+        uint64_t b[6] = { 0, peb_of(c), 0xFF, 8, NT_ID(c->q.pid), NT_ID(getppid()) };
         done(c, out(c, info, len, b, sizeof b, retlen));
         return;
     }
@@ -120,7 +120,7 @@ void nt_query_information_thread(struct call *c)
     }
     switch ((uint32_t)arg(c, 1)) {
     case 0: {                           /* ThreadBasicInformation: ExitStatus, TebBaseAddress, ClientId, Affinity, Priority */
-        uint64_t b[6] = { thread_exit_status(c->q.pid, tid), teb, (uint64_t)c->q.pid, tid, 0xFF, 8 };
+        uint64_t b[6] = { thread_exit_status(c->q.pid, tid), teb, NT_ID(c->q.pid), NT_ID(tid), 0xFF, 8 };
         done(c, out(c, info, len, b, 0x30, retlen));
         return;
     }

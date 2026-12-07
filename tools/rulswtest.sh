@@ -35,6 +35,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -no
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
@@ -55,7 +56,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe")
   m2+=("var/lib/nnt/machine.reg=$here/../nnt/registry/machine.reg" "var/lib/nnt/user.reg=$here/../nnt/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
   # from a directory with it beside (the loader takes the program's own first)
@@ -75,7 +76,8 @@ exec </dev/console >/dev/console 2>&1
 mkdir -p /proc /tmp
 mount -t proc proc /proc
 rulswtest 2>&1 | sed 's/^/rulsw: without nnt: /'
-NNT_TEST=1 nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb)
+mkdir -p /tmp/disp
+NNT_TEST=1 NNT_DISPLAY=dump:/tmp/disp nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/nnt.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 rulswtest; echo "rulsw: exit $?"
 ntraw.exe | sed "s/^/rulsw: /"
@@ -97,6 +99,11 @@ if [ -e /bin/nthello.exe ]; then
    timeout 20 $S/tree.com < /dev/null)   # (to the terminal: drawn as UTF-8)
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
+  timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
+  # (the dump backend's picture: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
+  echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
+  echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
+  echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -108,6 +115,7 @@ sed 's/^/rulsw: log: /' /tmp/nnt.log
 echo RULSW-DONE
 poweroff -f
 EOS
+[[ ${NNT_VERBOSE:-} == 1 ]] && sed -i 's| nnt > /tmp/nnt.log| nnt -v > /tmp/nnt.log|' "$work/run.sh"   # (debugging: every call logged)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "${m2[@]}" >/dev/null
 timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
@@ -168,6 +176,14 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'destroyed' 'done'; do
     need "^rulsw: ntwin: $m\$"
   done
+  need '^rulsw: ntpaint status 0$'
+  for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
+           'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' 'done'; do
+    need "^rulsw: ntpaint: $m\$"
+  done
+  need '^rulsw: ppm P6 200 150 255 $'
+  need '^rulsw: ppm white ffffff$'
+  need '^rulsw: ppm red ff0000$'
   for m in 'nested callbacks: 5! = 120, five deep' 'nonvolatile registers kept' "a callback's own return: its status" \
            'fifty in a row' 'no callback: NtCallbackReturn refused' 'done'; do
     need "^rulsw: ntcb: $m\$"

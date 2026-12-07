@@ -21,6 +21,8 @@
 #include <sys/uio.h>
 #include <unistd.h>
 #include "nnt.h"
+void gdi_batch_flush(struct call *c);
+void display_flush(void);
 #include "kusd.h"
 #include "ntnames.h"
 
@@ -444,6 +446,26 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserMessageCall", nt_user_message_call },
     { "NtUserGetThreadState", nt_user_get_thread_state },
     { "NtGdiOpenDCW", nt_gdi_open_dcw },
+    { "NtUserShowWindow", nt_user_show_window },
+    { "NtUserCallHwndLock", nt_user_call_hwnd_lock },
+    { "NtUserInvalidateRect", nt_user_invalidate_rect },
+    { "NtUserValidateRect", nt_user_validate_rect },
+    { "NtUserRedrawWindow", nt_user_redraw_window },
+    { "NtUserGetUpdateRect", nt_user_get_update_rect },
+    { "NtUserBeginPaint", nt_user_begin_paint },
+    { "NtUserEndPaint", nt_user_end_paint },
+    { "NtUserGetDC", nt_user_get_dc },
+    { "NtUserGetWindowDC", nt_user_get_window_dc },
+    { "NtUserGetDCEx", nt_user_get_dc_ex },
+    { "NtUserDispatchMessage", nt_user_dispatch_message },
+    { "NtGdiPatBlt", nt_gdi_pat_blt },
+    { "NtGdiFlush", nt_gdi_flush },
+    { "NtGdiFlushUserBatch", nt_gdi_flush },
+    { "NtGdiGetPixel", nt_gdi_get_pixel },
+    { "NtGdiGetAppClipBox", nt_gdi_get_app_clip_box },
+    { "NtGdiCreateSolidBrush", nt_gdi_create_solid_brush },
+    { "NtGdiGetStockObject", nt_gdi_get_stock_object },
+    { "NtGdiDeleteObjectApp", nt_gdi_delete_object_app },
     { "NtSetInformationFile", nt_set_information_file },
     { "NtOpenThreadToken", nt_open_thread_token },
     { "NtOpenThreadTokenEx", nt_open_thread_token },
@@ -576,9 +598,14 @@ static void call(struct call *c)
         fprintf(stderr, "nnt: %d/%d %s(%#llx, %#llx, %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3]);
+    int w32k = c->q.nr >= 0x1000;
+    if (w32k)
+        gdi_batch_flush(c);             /* (what gdi32 batched in the TEB runs first, in order) */
     for (int i = 0; table[i].name; i++)
         if (!strcmp(table[i].name, name) && table[i].h) {
             table[i].h(c);
+            if (w32k)
+                display_flush();
             return;
         }
     fprintf(stderr, "nnt: not implemented: %s (%llu)\n", name, (unsigned long long)c->q.nr);

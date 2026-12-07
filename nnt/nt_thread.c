@@ -421,7 +421,7 @@ static void created(struct call *c, int64_t r)
     t->frame = c->v[1];
     t->teb = c->v[0];
     h->x[0] = (uint64_t)tid;
-    uint64_t id[2] = { (uint64_t)c->q.pid, (uint64_t)tid };
+    uint64_t id[2] = { NT_ID(c->q.pid), NT_ID(tid) };
     poke(c->q.pid, c->v[0] + 0x40, id, 16);            /* ClientId */
     poke(c->q.pid, c->v[0] + 0x7D8, id, 16);           /* RealClientId */
     if (arg(c, 4))
@@ -466,7 +466,7 @@ static void teb_mapped(struct call *c, int64_t r)
     *(uint64_t *)(t + 0x08) = it[2];               /* StackBase */
     *(uint64_t *)(t + 0x10) = it[3];               /* StackLimit */
     *(uint64_t *)(t + 0x30) = teb;                 /* Self */
-    *(uint64_t *)(t + 0x40) = (uint64_t)c->q.pid;  /* ClientId (the thread's id: once made) */
+    *(uint64_t *)(t + 0x40) = NT_ID(c->q.pid);  /* ClientId (the thread's id: once made) */
     *(uint64_t *)(t + 0x60) = peb;
     *(uint32_t *)(t + 0x108) = 0x409;              /* CurrentLocale */
     *(uint16_t *)(t + 0x125A) = 261 * 2;           /* StaticUnicodeString over StaticUnicodeBuffer */

@@ -94,7 +94,7 @@ static void connect_done(struct call *c, int64_t r)
     *(uint64_t *)(ci + 0x08) = (uint64_t)r;
     *(uint64_t *)(ci + 0x10) = (uint64_t)r;
     *(uint32_t *)(ci + 0x2C) = 3;
-    *(uint64_t *)(ci + 0x30) = (uint64_t)getpid();
+    *(uint64_t *)(ci + 0x30) = NT_ID(getpid());
     uint64_t info = arg(c, a_(c, 6)), infolen = arg(c, a_(c, 7));
     if (info && poke(c->q.pid, info, ci, sizeof ci)) {
         done(c, STATUS_ACCESS_VIOLATION);

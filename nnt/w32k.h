@@ -27,3 +27,16 @@ extern uint8_t *w32k_area;                      /* NNT's view; 0: no win32k */
 uint64_t w32k_view(int pid);                    /* the client's view's base (0: none yet) */
 void win_gone(int pid);                         /* nt_win.c: a process's windows, classes, threads */
 void win_init(void);
+uint32_t win_desktop(void);                     /* the desktop window (offset) */
+
+/* nt_gdi.c: GDI objects, DCs, pixels */
+void gdi_init(void);
+const char *gdi_file_open(int pid);             /* the process's attribute file (made): its path; 0 none */
+void gdi_file_mapped(int pid, uint64_t base);   /* the client's view of it */
+void gdi_gone(int pid);
+void gdi_batch_flush(struct call *c);           /* the thread's batched GDI commands run (each win32k call) */
+uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);
+int gdi_dc_free(struct call *c, uint64_t hdc);
+uint32_t gdi_dc_window(uint64_t hdc);
+void gdi_window_gone(uint32_t w);
+int win_call_one_param(struct call *c, uint64_t param, uint32_t routine);    /* nt_win.c's routines (1: answered) */
