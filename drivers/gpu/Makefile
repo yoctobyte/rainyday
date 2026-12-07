@@ -27,7 +27,7 @@ FREEBSD ?= $(HOME)/gpu-ref/freebsd-src/sys
 LKPISRC := $(FREEBSD)/compat/linuxkpi/common/src
 LKPI_KEPT := linux_compat.c linux_pci.c linux_aperture.c linux_cmdline.c linux_i2c.c linux_i2cbb.c linux_current.c linux_devres.c linux_dmi.c linux_domain.c linux_eventfd.c linux_firmware.c \
 	linux_folio.c linux_fpu.c linux_hdmi.c linux_hrtimer.c linux_idr.c linux_interrupt.c linux_kobject.c \
-	linux_kthread.c linux_lock.c linux_math.c linux_page.c linux_radix.c linux_rcu.c linux_schedule.c \
+	linux_kthread.c linux_lock.c linux_math.c linux_page.c linux_radix.c linux_schedule.c \
 	linux_seq_buf.c linux_seq_file.c linux_shmemfs.c linux_shrinker.c linux_simple_attr.c linux_siphash.c \
 	linux_slab.c linux_tasklet.c linux_timesub.c linux_work.c linux_xarray.c
 # drm-kmod's dma-buf module (Linux's drivers/dma-buf, GPL-2: in a process,
@@ -46,7 +46,7 @@ KERN := thread.c lock.c sleep.c clock.c malloc.c misc.c vm.c init.c file.c machd
 HOST := hc.c pci.c vfiodev.c istolen.c
 # ours on DRM's side: the GEM shmem helper on memfds, and what drm-kmod
 # keeps static (drm/)
-OURDRM := gem_memfd.c compat.c bridge.c fence.c ids.c fbdev_ttm.c debugfs.c
+OURDRM := gem_memfd.c compat.c bridge.c fence.c ids.c fbdev_ttm.c debugfs.c rcu.c
 
 vpath %.c kern drm $(GEN) $(FREEBSD)/kern $(FREEBSD)/libkern $(FREEBSD)/dev/pci $(FREEBSD)/dev/iicbus $(FREEBSD)/dev/backlight $(FREEBSD)/contrib/ck/src $(D) $(D)/clients $(D)/display $(D)/scheduler $(LKPISRC) $(DRMKMOD)/drivers/dma-buf
 

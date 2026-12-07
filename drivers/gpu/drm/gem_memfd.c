@@ -528,9 +528,14 @@ int rainyday_gem_export(struct drm_file *file, u32 handle, void **xp, int *memfd
     *len = obj->size;
     *memfd = -1;
     *va = NULL;
+    size_t flen;
     if (rd_mem_of(obj))
         *memfd = rd_mem_of(obj)->fd;
+    else if (obj->filp && obj->filp->f_shmem &&         /* (a shmem file's object, i915's: kern/vm.c's memfd) */
+             bsd_anon_memfd(obj->filp->f_shmem, memfd, &flen) == 0 && flen >= obj->size)
+        ;
     else {
+        *memfd = -1;
         int ret = drm_gem_vmap_unlocked(obj, &x->map);
         if (ret) {
             drm_gem_object_put(obj);
