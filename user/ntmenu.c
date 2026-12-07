@@ -52,6 +52,10 @@ int main(void)
         return 1;
     RECT c0, c1;
     GetClientRect(h, &c0);
+    UpdateWindow(h);
+    HDC dc = GetDC(h);
+    printf("ntmenu: client before %06lx\n", (unsigned long)GetPixel(dc, 100, 50));
+    ReleaseDC(h, dc);
 
     HMENU bar = CreateMenu(), file = CreatePopupMenu(), edit = CreatePopupMenu(), sub = CreatePopupMenu();
     AppendMenuW(file, MF_STRING, 101, L"&Open\tCtrl+O");
@@ -88,6 +92,9 @@ int main(void)
         printf("ntmenu: items %ld %ld %ld\n", (r0.left + r0.right) / 2 - wr.left, (r0.top + r0.bottom) / 2 - wr.top,
                (r1.left + r1.right) / 2 - wr.left);
     UpdateWindow(h);
+    dc = GetDC(h);
+    printf("ntmenu: client %06lx\n", (unsigned long)GetPixel(dc, 100, 50));
+    ReleaseDC(h, dc);
     printf("ntmenu: ready\n");
     MSG msg;
     while (GetMessageW(&msg, 0, 0, 0) > 0) {

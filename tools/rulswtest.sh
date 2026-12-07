@@ -286,7 +286,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntinput: $m\$"
   done
   need '^rulsw: ntmenu status 0$'
-  for m in 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
+  for m in 'client ffffff' 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
            'command 301' 'command 102' 'tracked 501' 'destroy' 'done'; do
     need "^rulsw: ntmenu: $m\$"
   done

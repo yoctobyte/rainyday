@@ -552,6 +552,7 @@ static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t resul
 #define HTMENU 5
 static void frame_changed(struct call *c, uint32_t w);
 static void ml_gone(int pid);
+static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
 static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
@@ -2474,6 +2475,10 @@ static void def_window_proc(struct call *c, uint32_t w)
     }
     if (msg == 0x00A1 && track_start(c, w, (int)wp, arg(c, 4)))  /* WM_NCLBUTTONDOWN: the move/size loop */
         return;
+    if (msg == WM_PAINT) {                      /* (BeginPaint and EndPaint's work: the frame, the background) */
+        dwp_paint(c, w, arg(c, 4));
+        return;
+    }
     if (msg == 0x00A1 && wp == HTMENU) {        /* (the menu bar: the menu loop) */
         ml_start_bar(c, w, (int16_t)(lp & 0xFFFF), (int16_t)(lp >> 16 & 0xFFFF), arg(c, 4));
         return;
@@ -3128,7 +3133,7 @@ struct mloop {
     uint64_t result_at;
     struct { uint32_t m, p; int sel; int32_t x, y; } lv[ML_DEPTH];     /* level 0: the bar (p 0), or the popup tracked */
     struct mlev ev[ML_EVENTS];
-    int nev;
+    int nev, paints;                    /* (paints: WM_PAINTs sent since the last event, at most a few) */
 };
 
 static int ml_bar_sel(uint32_t w)
@@ -3453,8 +3458,17 @@ static void ml_go(void)
             ml->kbd = 0;
             continue;
         }
+        struct gthr *t = thread_of(ml->owner);
+        uint32_t pw = t && ml->paints < 16 ? paint_window(t, 0) : 0;
+        if (pw) {                       /* (the owner's thread's windows painted meanwhile, as Windows' loop does) */
+            ml->paints++;
+            ml->busy = 1;
+            wnd_call(ml->c, pw, WM_PAINT, 0, 0, 0, -1, ml_next, ml);
+            return;
+        }
         if (!ml->nev)
             return;
+        ml->paints = 0;
         struct mlev e = ml->ev[0];
         memmove(ml->ev, ml->ev + 1, (size_t)--ml->nev * sizeof ml->ev[0]);
         if (e.type == EV_PTR)
@@ -3553,6 +3567,45 @@ void nt_user_track_popup_menu_ex(struct call *c)
     l->lv[0].x = (int32_t)arg(c, 2), l->lv[0].y = (int32_t)arg(c, 3);
     l->open_pending = 1;
     ml_go();
+}
+
+/* DefWindowProc's WM_PAINT: what BeginPaint and EndPaint would do for it (WM_NCPAINT's frame, WM_ERASEBKGND
+   with a DC of the client area), then valid */
+struct dwpaint { uint32_t w; uint64_t hdc, result_at; };
+
+static void dwp_painted(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct dwpaint *s = state;
+    cbwnd_clear(c);
+    gdi_batch_flush(c);                 /* (what it drew, batched in its TEB, before its DC goes) */
+    gdi_dc_free(c, s->hdc);
+    display_flush();
+    uint64_t zero = 0;
+    if (s->result_at)
+        poke(c->q.pid, s->result_at, &zero, 8);
+    callback_finish(c, 1);              /* (frees s) */
+}
+
+static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at)
+{
+    struct upd *u = upd_find(w);
+    int erase = u && u->erase;
+    if (u && u->frame)
+        nc_paint(w);
+    validate(w);
+    struct dwpaint *s = erase ? calloc(1, sizeof *s) : 0;
+    uint64_t hdc = s ? gdi_dc_make(c, w, 1) : 0;
+    if (!hdc) {
+        free(s);
+        uint64_t zero = 0;
+        if (result_at)
+            poke(c->q.pid, result_at, &zero, 8);
+        done_value(c, 1);
+        return;
+    }
+    s->w = w, s->hdc = hdc, s->result_at = result_at;
+    wnd_call(c, w, WM_ERASEBKGND, hdc, 0, 0, -1, dwp_painted, s);
 }
 
 /* a process gone: its menu loop with it */
