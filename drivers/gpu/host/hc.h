@@ -43,6 +43,8 @@ int hc_devregion_add(unsigned long long pa, unsigned long long len, int fd, long
 /* a memfd of len bytes, mapped (*va); the fd, or -1. GEM objects' memory */
 int hc_memfd(size_t len, void **va);
 void hc_memfd_free(int fd, void *va, size_t len);
+/* the memfd (made by hc_memfd) holding [va, va+len): 0, *fd and *off; or -1 */
+int hc_memfd_where(const void *va, size_t len, int *fd, long long *off);
 
 /* the PCI device (host/pci.c): opened (1, or 0 and *why), its address,
    its configuration space (width 1, 2 or 4) */

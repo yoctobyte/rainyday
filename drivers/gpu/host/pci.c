@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <pthread.h>
 #include <fcntl.h>
 
 static struct vfiodev *dev;
@@ -429,6 +430,28 @@ int hc_dma_free(void *va, size_t len)
 
 /* the bus address of [va, va+len) if it is DMA memory, contiguous for the
    device; 0 if not */
+/* user memory mapped for the device in one run of bus addresses
+   (hc_dma_map_user's, with an IOMMU): bus_dma finds it here too (an
+   anonymous object's memfd: kern/vm.c). Without an IOMMU a range's pages
+   are not one run: not noted, so bus_dma refuses them. */
+#define NUSER 8192
+static struct { const char *va; size_t len; unsigned long long bus; } users[NUSER];
+static int nusers;
+static pthread_mutex_t ulock = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned long long user_bus(const void *va, size_t len)
+{
+    unsigned long long b = 0;
+    pthread_mutex_lock(&ulock);
+    for (int i = 0; i < nusers; i++)
+        if ((const char *)va >= users[i].va && (const char *)va + len <= users[i].va + users[i].len) {
+            b = users[i].bus + (unsigned long long)((const char *)va - users[i].va);
+            break;
+        }
+    pthread_mutex_unlock(&ulock);
+    return b;
+}
+
 unsigned long long hc_dma_bus(const void *va, size_t len)
 {
     if (!len)
@@ -436,15 +459,27 @@ unsigned long long hc_dma_bus(const void *va, size_t len)
     if (!dev)
         return fake ? (uintptr_t)va : 0;
     uint64_t b = vfiodev_dma_bus(dev, va), e = vfiodev_dma_bus(dev, (const char *)va + len - 1);
-    return b && e == b + len - 1 ? b : 0;
+    if (b && e == b + len - 1)
+        return b;
+    return user_bus(va, len);
 }
 
 int hc_dma_ready(void) { return dev || fake; }
 
 int hc_dma_map_user(void *va, size_t len, unsigned long long *bus)
 {
-    if (dev)
-        return vfiodev_dma_map_user(dev, va, len, (uint64_t *)bus);
+    if (dev) {
+        if (vfiodev_dma_map_user(dev, va, len, (uint64_t *)bus) < 0)
+            return -1;
+        size_t n = (len + 4095) / 4096, i = 1;
+        while (i < n && bus[i] == bus[0] + i * 4096)
+            i++;
+        pthread_mutex_lock(&ulock);
+        if (i == n && nusers < NUSER)
+            users[nusers++] = (typeof(users[0])){ va, n * 4096, bus[0] };
+        pthread_mutex_unlock(&ulock);
+        return 0;
+    }
     if (!fake)
         return -1;
     for (size_t i = 0; i < (len + 4095) / 4096; i++)   /* (fake: the addresses as they are) */
@@ -454,6 +489,13 @@ int hc_dma_map_user(void *va, size_t len, unsigned long long *bus)
 
 void hc_dma_unmap_user(void *va, size_t len, unsigned long long bus0)
 {
+    pthread_mutex_lock(&ulock);
+    for (int i = 0; i < nusers; i++)
+        if (users[i].va == va) {
+            users[i] = users[--nusers];
+            break;
+        }
+    pthread_mutex_unlock(&ulock);
     if (dev)
         vfiodev_dma_unmap_user(dev, va, len, bus0);
 }

@@ -58,6 +58,8 @@ struct run {
     void *mem;                          /* its memory (0: fictitious) */
     vm_page_t pages;
     u_long n, live;
+    int fd;                             /* a memfd's run (an anonymous object's): its descriptor; else -1 */
+    unsigned long long bus0;            /* (and its first page's bus address, for the unmap) */
 };
 
 struct pent {
@@ -182,6 +184,8 @@ static vm_page_t run_alloc(int req, u_long n, u_long align, vm_paddr_t high, vm_
     if (!run)
         return NULL;
     run->n = run->live = n;
+    run->fd = -1;
+    run->bus0 = 0;
     run->mem = bsd_dma_mem(n * PAGE_SIZE, align, high, boundary);
     run->pages = hc_malloc(n * sizeof(struct vm_page));
     if (!run->mem || !run->pages) {
@@ -226,7 +230,11 @@ void vm_page_free(vm_page_t m)
     if (!run)
         panic("vm_page_free: %p is not a page", (void *)m);
     if (--run->live == 0) {
-        bsd_dma_mem_free(run->mem, run->n * PAGE_SIZE);
+        if (run->fd >= 0) {
+            hc_dma_unmap_user(run->mem, run->n * PAGE_SIZE, run->bus0);
+            hc_memfd_free(run->fd, run->mem, run->n * PAGE_SIZE);
+        } else
+            bsd_dma_mem_free(run->mem, run->n * PAGE_SIZE);
         hc_free(run->pages);
         hc_free(run);
     }
@@ -294,6 +302,8 @@ int vm_phys_fictitious_reg_range(vm_paddr_t start, vm_paddr_t end, vm_memattr_t 
     run->mem = NULL;
     run->pages = pages;
     run->n = run->live = n;
+    run->fd = -1;
+    run->bus0 = 0;
     for (u_long i = 0; i < n; i++) {
         vm_page_initfake(&pages[i], start + i * PAGE_SIZE, memattr);
         padd(&pages[i], run);
@@ -457,6 +467,48 @@ void vm_page_xunbusy_hard(vm_page_t m) { (void)m; }
 void vm_page_dirty_KBI(vm_page_t m) { m->dirty = VM_PAGE_BITS_ALL; }
 void vm_page_valid(vm_page_t m) { m->valid = VM_PAGE_BITS_ALL; }
 
+/* a run of n pages on a memfd of their own, mapped for the device in one
+   run of bus addresses (with an IOMMU); NULL if not to be had (no IOMMU:
+   the pages are not one run of bus addresses; or no descriptors left) */
+static vm_page_t run_memfd(u_long n)
+{
+    size_t len = n * PAGE_SIZE;
+    void *va = NULL;
+    unsigned long long *bus = hc_malloc(n * sizeof *bus);
+    int fd = bus ? hc_memfd(len, &va) : -1;
+    if (fd < 0) {
+        hc_free(bus);
+        return NULL;
+    }
+    if (hc_dma_map_user(va, len, bus) < 0 || hc_dma_bus(va, len) != bus[0]) {
+        if (bus[0] && hc_dma_bus(va, PAGE_SIZE) == bus[0])
+            hc_dma_unmap_user(va, len, bus[0]);
+        hc_memfd_free(fd, va, len);
+        hc_free(bus);
+        return NULL;
+    }
+    struct run *run = hc_malloc(sizeof *run);
+    vm_page_t pages = run ? hc_malloc(n * sizeof(struct vm_page)) : NULL;
+    if (!pages) {
+        hc_free(run);
+        hc_dma_unmap_user(va, len, bus[0]);
+        hc_memfd_free(fd, va, len);
+        hc_free(bus);
+        return NULL;
+    }
+    run->n = run->live = n;
+    run->mem = va;
+    run->pages = pages;
+    run->fd = fd;
+    run->bus0 = bus[0];
+    hc_free(bus);
+    for (u_long i = 0; i < n; i++) {    /* (a memfd's pages are zero) */
+        page_init(&pages[i], (vm_paddr_t)(uintptr_t)va + i * PAGE_SIZE, 0);
+        padd(&pages[i], run);
+    }
+    return pages;
+}
+
 /* ---- anonymous objects: LinuxKPI's shmem files (i915's GEM objects) ----
 
    vm_pager_allocate(OBJT_SWAP or OBJT_DEFAULT, no handle): an object of
@@ -465,7 +517,11 @@ void vm_page_valid(vm_page_t m) { m->valid = VM_PAGE_BITS_ALL; }
    index. Made as one run when the object is made: i915 maps whole objects
    (contexts, rings: i915_gem_object_pin_map's vmap), and vmap here works
    on one run only; if no run that large is to be had, each page at its
-   first vm_page_grab_valid instead (said once: vmaps of it will fail). Nothing is paged out:
+   first vm_page_grab_valid instead (said once: vmaps of it will fail).
+   The run is a memfd of the object's own when it can be (with an IOMMU:
+   one run of bus addresses), so a client maps the object itself and
+   nothing beside it (bsd_anon_memfd, the bridge's mmap); else the gate's
+   DMA memory, which no client maps. Nothing is paged out:
    no swap, no pageout daemon; a page goes at vm_object_page_remove
    (shmem's truncate: i915 purging an object it was told it may drop) or
    with the object (its last vm_object_deallocate). A page still wired
@@ -504,7 +560,9 @@ vm_object_t vm_pager_allocate(objtype_t type, void *handle, vm_ooffset_t size, v
     }
     if (n)
         memset(a->pages, 0, n * sizeof(vm_page_t));
-    vm_page_t run = n ? run_alloc(VM_ALLOC_ZERO, n, PAGE_SIZE, 0, 0) : NULL;
+    vm_page_t run = n ? run_memfd(n) : NULL;
+    if (n && !run)
+        run = run_alloc(VM_ALLOC_ZERO, n, PAGE_SIZE, 0, 0);
     if (n && !run)
         printf("vm: an anonymous object of %lu pages not made as one run: each page by itself\n", (u_long)n);
     for (vm_pindex_t i = 0; run && i < n; i++) {
@@ -589,6 +647,22 @@ void vm_object_deallocate(vm_object_t object)
     rw_destroy(&object->lock);
     hc_free(a->pages);
     hc_free(a);
+}
+
+/* an anonymous object's memfd, for a client's mmap: 0, *fd and *len (the
+   object whole); -1 if its memory is not one (the gate's DMA memory) */
+int bsd_anon_memfd(vm_object_t object, int *fd, size_t *len)
+{
+    struct anon *a = anon_of(object);
+    if (!object->size || !a->pages[0])
+        return -1;
+    long long off;
+    size_t n = (size_t)object->size * PAGE_SIZE;
+    void *va = (void *)PHYS_TO_DMAP(VM_PAGE_TO_PHYS(a->pages[0]));
+    if (hc_memfd_where(va, n, fd, &off) < 0 || off)
+        return -1;
+    *len = n;
+    return 0;
 }
 
 int vm_object_set_memattr(vm_object_t object, vm_memattr_t memattr)

@@ -34,6 +34,8 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_vma_manager.h>
 #include <drm/drm_print.h>
+#include <linux/fs.h>
+#include <linux/string.h>
 #include "../host/hc.h"
 
 struct rd_mem {
@@ -420,17 +422,46 @@ void bsd_console_flush(void)
 /* the bridge's: the memfd behind a client's mmap offset (the byte offset
    DRM_IOCTL_MODE_MAP_DUMB gave it) in file's objects. 0 and *fd, *len, or
    -errno. The object is not held: the bridge passes the fd on at once. */
+/* i915's mmap offsets are its own (struct i915_mmap_offset: the node, then
+   the object, whose GEM object comes first; then the mapping's type), not
+   the GEM object's node: the object found so. Its type: GTT (0, through the
+   aperture, detiled) is not served; WC, WB, UC and FIXED all get the
+   object's memory as it is, write-back (i915 here runs on LLC parts, whose
+   GPU snoops the CPU's caches). */
+struct rd_i915_mmo {
+    struct drm_vma_offset_node vma_node;
+    struct drm_gem_object *obj;
+    int mmap_type;
+};
+
+int bsd_anon_memfd(vm_object_t object, int *fd, size_t *len);   /* (kern/vm.c) */
+
+static struct drm_gem_object *rd_obj_of(struct drm_device *dev, struct drm_vma_offset_node *node, int *refuse)
+{
+    *refuse = 0;
+    if (dev->driver->name && strcmp(dev->driver->name, "i915") == 0) {
+        struct rd_i915_mmo *mmo = container_of(node, struct rd_i915_mmo, vma_node);
+        *refuse = mmo->mmap_type == 0;
+        return mmo->obj;
+    }
+    return container_of(node, struct drm_gem_object, vma_node);
+}
+
 int rainyday_gem_memfd(struct drm_file *file, struct drm_device *dev, unsigned long long offset, int *fd, size_t *len)
 {
     struct drm_vma_offset_node *node;
-    int ret = -EINVAL;
+    int ret = -EINVAL, refuse;
     drm_vma_offset_lock_lookup(dev->vma_offset_manager);
     node = drm_vma_offset_exact_lookup_locked(dev->vma_offset_manager, offset >> PAGE_SHIFT, 1);
     if (node && drm_vma_node_is_allowed(node, file)) {
-        struct drm_gem_object *obj = container_of(node, struct drm_gem_object, vma_node);
-        struct rd_mem *m = rd_mem_of(obj);
+        struct drm_gem_object *obj = rd_obj_of(dev, node, &refuse);
+        struct rd_mem *m = obj ? rd_mem_of(obj) : NULL;
         if (m) {
             *fd = m->fd;
+            *len = obj->size;
+            ret = 0;
+        } else if (obj && !refuse && obj->filp && obj->filp->f_shmem &&   /* (a shmem file's object: kern/vm.c's memfd) */
+                   bsd_anon_memfd(obj->filp->f_shmem, fd, len) == 0 && *len >= obj->size) {
             *len = obj->size;
             ret = 0;
         }
@@ -449,11 +480,15 @@ int rainyday_gem_vmap(struct drm_file *file, struct drm_device *dev, unsigned lo
 {
     struct drm_vma_offset_node *node;
     struct drm_gem_object *obj = NULL;
+    int refuse = 0;
     drm_vma_offset_lock_lookup(dev->vma_offset_manager);
     node = drm_vma_offset_exact_lookup_locked(dev->vma_offset_manager, offset >> PAGE_SHIFT, 1);
     if (node && drm_vma_node_is_allowed(node, file)) {
-        obj = container_of(node, struct drm_gem_object, vma_node);
-        drm_gem_object_get(obj);
+        obj = rd_obj_of(dev, node, &refuse);
+        if (refuse)
+            obj = NULL;
+        if (obj)
+            drm_gem_object_get(obj);
     }
     drm_vma_offset_unlock_lookup(dev->vma_offset_manager);
     if (!obj)

@@ -257,6 +257,47 @@ void hc_unmapdev(void *va, size_t len)
 
 /* ---- memfds: GEM buffer objects' memory (shared with clients by fd) ---- */
 
+/* memfds made here, by address (hc_memfd_where: a client's mmap of an
+   object whose memory is one: drivers/gpu/kern/vm.c's anonymous objects) */
+#define NMEMFD 8192
+static struct { void *va; size_t len; int fd; } memfds[NMEMFD];
+static int nmemfds;
+static pthread_mutex_t mflock = PTHREAD_MUTEX_INITIALIZER;
+
+static void memfd_note(int fd, void *va, size_t len)
+{
+    pthread_mutex_lock(&mflock);
+    if (nmemfds < NMEMFD)
+        memfds[nmemfds++] = (typeof(memfds[0])){ va, len, fd };
+    pthread_mutex_unlock(&mflock);
+}
+
+static void memfd_forget(void *va)
+{
+    pthread_mutex_lock(&mflock);
+    for (int i = 0; i < nmemfds; i++)
+        if (memfds[i].va == va) {
+            memfds[i] = memfds[--nmemfds];
+            break;
+        }
+    pthread_mutex_unlock(&mflock);
+}
+
+int hc_memfd_where(const void *va, size_t len, int *fd, long long *off)
+{
+    int r = -1;
+    pthread_mutex_lock(&mflock);
+    for (int i = 0; i < nmemfds; i++)
+        if ((const char *)va >= (char *)memfds[i].va && (const char *)va + len <= (char *)memfds[i].va + memfds[i].len) {
+            *fd = memfds[i].fd;
+            *off = (const char *)va - (char *)memfds[i].va;
+            r = 0;
+            break;
+        }
+    pthread_mutex_unlock(&mflock);
+    return r;
+}
+
 int hc_memfd(size_t len, void **va)
 {
     int fd = memfd_create("gem", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -272,11 +313,14 @@ int hc_memfd(size_t len, void **va)
         return -1;
     }
     *va = m;
+    memfd_note(fd, m, len);
     return fd;
 }
 
 void hc_memfd_free(int fd, void *va, size_t len)
 {
+    if (va)
+        memfd_forget(va);
     if (va)
         munmap(va, len);
     if (fd >= 0)

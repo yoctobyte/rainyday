@@ -45,6 +45,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include <grp.h>
 #include <time.h>
 #include <execinfo.h>
@@ -846,6 +847,11 @@ int main(int argc, char **argv)
        SYSINITs) take from it is known by then (i915: its stolen memory,
        host/istolen.c; it copies the base and size at load). A failure is
        bsd_pci_attach's to report. */
+    struct rlimit nofile;               /* (a memfd per anonymous object, kern/vm.c: as many descriptors as allowed) */
+    if (getrlimit(RLIMIT_NOFILE, &nofile) == 0 && nofile.rlim_cur < nofile.rlim_max) {
+        nofile.rlim_cur = nofile.rlim_max;
+        setrlimit(RLIMIT_NOFILE, &nofile);
+    }
     extern unsigned long __drm_debug;   /* (DRM_DEBUG=mask: drm's debug categories, as Linux's drm.debug) */
     if (getenv("DRM_DEBUG"))
         __drm_debug = strtoul(getenv("DRM_DEBUG"), 0, 0);
