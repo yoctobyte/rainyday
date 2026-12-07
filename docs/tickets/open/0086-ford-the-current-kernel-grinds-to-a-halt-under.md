@@ -26,3 +26,4 @@ Done when: the current kernel runs pixx's XFCE image on ford at ea96fbf's speed.
 ## Log
 
 - 2026-12-07: opened.
+- 2026-12-07: QEMU (pixx's image, virtio-gpu desktop, e1000): the current kernel and pixx's 12-05 kernel alike, 4 MB in 0.3 s, load 0: not reproduced; ford-specific. Baseline correction: pixx's ford kernel is the 12-05 07:17 build (about f2943ef; it already has sp5100_tco, whose petter sleeps 10 s: not it); range f2943ef..c0d12c7, ~16 kernel commits. CPU clock (0e070f8) is Intel-only. Ford-only paths left: rumpnic RTL8168, OHCI USB (usbfs/rumpusb 546a6bf), radeon, no IOMMU; and the TCP rework (73b919f) under ford's timing. Next on ford: an early top + /proc/interrupts report.
