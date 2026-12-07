@@ -7,10 +7,10 @@ parent:
 blocked-by: 0083
 owner: rainyday
 created: 2026-12-06
-summary: NNT, "Not NT": what Windows runs in its kernel, moved to a userland server. Above all the GUI (win32k: window manager, GDI drawing, input, message queues), plus the NT bookkeeping (handles, object namespace, registry, tokens). RULSW (0083) forwards the calls to it.
+summary: NNT (nilNT, a working name): what Windows runs in its kernel, moved to a userland server. Above all the GUI (win32k: window manager, GDI drawing, input, message queues), plus the NT bookkeeping (handles, object namespace, registry, tokens). RULSW (0083) forwards the calls to it.
 ---
 
-# 0084 NNT (Not NT): the userland NT server behind RULSW
+# 0084 NNT (nilNT): the userland NT server behind RULSW
 
 **In one line: NNT is what Windows runs in its kernel, moved out to a
 userland server.** Since NT4 Windows runs its GUI inside the kernel
@@ -87,3 +87,4 @@ only processes, files and the console from NNT, no GUI.
 - 2026-12-07: End to end on a real X server: tools/nntxtest.sh boots Alpine's graphics root (tools/gfxroot.sh) on Rainyday in QEMU, Xorg (modesetting) on drmhost as westontest, then NNT with NNT_DISPLAY=x11 (nnt-x11, here linked static) and ReactOS's DLLs; user/ntpaint.c (now "ntpaint.exe N" holds its window N s) paints, and QEMU's screendump shows the window at 0,0: client area white, the red rectangle pixel-exact. gcc and pxx PASS. Frames are black (non-client painting needs text). Next on hardware: the NUC (owner 12-07: available; ford later), a visible screen.
 - 2026-12-07: On real hardware, the NUC (Rainyday one-shot, kernel 75a184f installed, .prev kept; intel sbc told): Alpine's graphics root plus xf86-video-fbdev/evdev streamed into a tmpfs and chrooted (nothing on disk), Xorg on the firmware framebuffer (/dev/fb0, 800x600; no DRM card there yet), NNT_DISPLAY=x11, ntpaint: the X server's own screenshot (xwd) shows the window pixel-exact, as in QEMU. Back to Alpine after.
 - 2026-12-07: ford try (owner OK 12-07): pixx's XFCE image with this kernel (config nnt-xfce): ford starved before NNT ran (0086); back on pixx-xfce. NUC result stands.
+- 2026-12-07: Owner (via pxx-website, 12-07): NNT stands for nilNT, a working name in the line of nilpy; not "Not NT". (The file name keeps its old slug.)

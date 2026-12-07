@@ -59,15 +59,25 @@ A live or installer image may carry, each under its own licence:
 | the Rainyday kernel (MIT; one ESP32 part Apache-2.0) | yes | `LICENSE` and `NOTICE` on it |
 | drivers and filesystems under BSD, ISC or MIT, built in | yes | their copyright notices kept |
 | GPL userland (BusyBox, Alpine packages) | yes, as separate programs | their source next to the image |
-| GPLv2 kernel code (a Linux driver) as **source** | yes, in its own directory with its licence | built only on the user's machine, see below |
+| GPLv2 kernel code (a Linux driver) as **source** | yes, in its own directory with its licence | see below |
+| a GPLv2 driver **built as its own userland process** (drmhost-*: Linux DRM drivers) | yes, as a separate program | its complete source on the same image, see below |
 | GPLv2 kernel code **built** into or for the kernel | **never** | a distributed kernel with it would be GPLv2 as a whole, not MIT (and the ESP32's Apache-2.0 part does not combine with GPLv2 at all) |
 
-GPLv2 drivers follow the DKMS route (as Debian ships ZFS): the image holds
-their source, the installer asks the user, and pxx builds the driver on
-that machine. The built result is never distributed: not on an image, not
-for download, not shared between machines. The glue that lets such
-drivers run is our own code or BSD-licensed (FreeBSD's LinuxKPI), never
-copied from Linux, so it does not become GPL itself.
+GPLv2 drivers run as userland processes of their own (drmhost-*), never
+in the kernel, and reach a machine one of two ways (the owner's decision,
+2026-12-07):
+
+1. **built on site**: pxx builds the driver on that machine from source
+   fetched over the network (or from the image), the DKMS route as Debian
+   ships ZFS; or
+2. **shipped built**: the driver's binary on the image, with its complete
+   corresponding source on the same image, the way distributions ship
+   gcc.
+
+What never happens is GPLv2 code built into or for the kernel itself (the
+row above). The glue that lets such drivers run is our own code or
+BSD-licensed (FreeBSD's LinuxKPI), never copied from Linux, so it does not
+become GPL itself.
 
 ## Licence
 

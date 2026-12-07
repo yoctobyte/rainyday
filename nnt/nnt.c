@@ -1,4 +1,4 @@
-/* NNT, "Not NT": the userland server of NT processes (ticket 0084). The
+/* NNT (nilNT, a working name): the userland server of NT processes (ticket 0084). The
    kernel (RULSW, ticket 0083) forwards each NT system call of an NT
    process here over /dev/rulsw; NNT answers with the NT status, or has
    the calling thread run a Linux call in its own context (delegation:

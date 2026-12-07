@@ -1,4 +1,4 @@
-/* NNT, "Not NT": the userland server of NT processes (ticket 0084).
+/* NNT (nilNT, a working name): the userland server of NT processes (ticket 0084).
    Shared by its files: nnt.c (the loop, calls, delegation), nt_proc.c
    (processes, threads, the system), nt_mem.c (virtual memory),
    nt_file.c (files, sections), nt_sync.c (events, waits), nt_csr.c
