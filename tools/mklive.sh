@@ -11,6 +11,11 @@
 # (USBHID=... another), when it was built, eight times (each takes the
 # first controller nobody holds; usbhid.1 to .8), as its own user drv-usb under seccomp;
 # without it they are left alone.
+# USBDRIVER=rumpusb: drivers/build/rumpusb (RUMPUSB=... another) instead:
+# NetBSD's USB stack takes the controllers (rumpusb.1 and .2, each the first
+# nobody holds) and serves every device as the kernel's /dev/bus/usb
+# (usbfs: Linux's libusb unchanged), no keyboards or mice of its own (ticket
+# 0080; it runs as root: /dev/usb-host wants CAP_SYS_ADMIN).
 # Network cards no kernel driver takes: when drivers/build/rumpnic was
 # built (RUMPNIC=... another), rc.live gives them to the gate
 # (rainyday-gate-nics), init runs rumpnic for them (NetBSD's drivers, as the
@@ -52,9 +57,19 @@ if [[ -n ${SSH_KEYS:-} ]]; then
   mkdir -p "$t/etc/dropbear"
 fi
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
+rumpusb=
+if [[ ${USBDRIVER:-usbhid} == rumpusb ]]; then
+  rumpusb=${RUMPUSB:-$here/../drivers/build/rumpusb}
+  [[ -x $rumpusb ]] || { echo "mklive: USBDRIVER=rumpusb, but no $rumpusb"; exit 1; }
+  usbhid=/nonexistent
+  install -m 755 "$rumpusb" "$t/usr/sbin/rumpusb"
+  mkdir -p "$t/usr/share/rainyday"
+  install -m 644 "$here/../drivers/rumpusb/NOTICE.netbsd" "$t/usr/share/rainyday/NOTICE.netbsd-usb"
+  install -m 644 "$here/../drivers/rumpnic/NOTICE.netbsd" "$t/usr/share/rainyday/NOTICE.netbsd"
+fi
 gate=
-if [[ -x $usbhid ]]; then
-  install -m 755 "$usbhid" "$t/usr/sbin/usbhid"
+if [[ -x $usbhid || -n $rumpusb ]]; then
+  [[ -n $rumpusb ]] || install -m 755 "$usbhid" "$t/usr/sbin/usbhid"
   # its own user, which it becomes once it holds the controller
   grep -q '^drv-usb:' "$t/etc/passwd" || {
     echo 'drv-usb:x:150:150:USB input driver:/var/empty:/sbin/nologin' >> "$t/etc/passwd"
@@ -150,6 +165,12 @@ ln -sf /sbin/init "$t/init"
     for i in 1 2 3 4 5 6 7 8; do
       ln -sf usbhid "$t/usr/sbin/usbhid.$i"
       echo "::respawn:/usr/sbin/usbhid.$i -w -u drv-usb"
+    done
+  fi
+  if [[ -n $rumpusb ]]; then
+    for i in 1 2; do                    # (one that finds no controller ends: tried again 30 s later, not at once)
+      ln -sf rumpusb "$t/usr/sbin/rumpusb.$i"
+      echo "::respawn:/bin/sh -c '/usr/sbin/rumpusb.$i -S - >> /var/log/rumpusb.$i.log 2>&1; sleep 30'"   # (what took what: its log)
     done
   fi
   if [[ -x $rumpnic ]]; then
@@ -298,7 +319,7 @@ git -C "$here/.." archive --format=tar.gz -o "$t/usr/src/rainyday.tar.gz" HEAD
   awk -F: '/^P:/{p=$2} /^V:/{v=$2} /^o:/{o=$2} /^L:/{l=$2} /^c:/{c=$2} /^$/{ if (p) printf "%s %s %s %s %s\n", p, v, o, l, c; p="" } END { if (p) printf "%s %s %s %s %s\n", p, v, o, l, c }' \
     "$t/lib/apk/db/installed" | sort
 } > "$t/usr/share/rainyday/SOURCES"
-[[ -n $gate ]] || sed -i '/usbhid/d' "$t/etc/inittab"    # (before the cpio: it is the image)
+[[ -n $gate ]] || sed -i '/usbhid\|rumpusb/d' "$t/etc/inittab"    # (before the cpio: it is the image)
 python3 "$here/mkcpio.py" --page-align-big "$work/live.cpio" "=$t/" > /dev/null   # (the firmware's pages used in place)
 "$here/mkiso.sh" "$kernel" "$work/live.cpio" "$out" "$gate" > /dev/null
 [[ -z ${NETDIR:-} ]] || "$here/mknetboot.sh" "$kernel" "$work/live.cpio" "$NETDIR" "$gate"
