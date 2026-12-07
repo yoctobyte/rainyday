@@ -213,7 +213,8 @@ void nt_request_wait_reply_port(struct call *c)
         st = STATUS_SUCCESS;
     } else if (api == (CONSRV << 16 | 575) || api == (CONSRV << 16 | 576)) {
         /* ConsolepGetCP (575) / ConsolepSetCP (576): ConsoleHandle, CodePage (Data + 8), OutputCP (Data + 12).
-           Kept per process (its console's, later); UTF-8 (65001) at first: the standard handles reach a Linux terminal or pipe */
+           Kept per process (its console's, later); OEM's 437 at first, as Windows (UTF-8 would be truer to a Linux terminal, but programs pass
+           WideCharToMultiByte a default character, which it refuses for UTF-8: xcopy printed nothing) */
         uint8_t d[8];
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
         st = peek(c->q.pid, arg(c, 1) + MSG_DATA + 8, d, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
@@ -232,6 +233,14 @@ void nt_request_wait_reply_port(struct call *c)
         uint16_t lang = 0x409;
         uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
         st = poke(c->q.pid, reply + MSG_DATA + 8, &lang, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+    } else if (api == (CONSRV << 16 | 512) || api == (CONSRV << 16 | 520) || api == (CONSRV << 16 | 529) ||
+               api == (CONSRV << 16 | 542)) {
+        /* ConsolepOpenConsole, GetMode, SetMode, WriteConsole: declined while there is no console
+           object (the standard handles are Linux's fds): programs then take them as files and use
+           ReadFile/WriteFile; claiming a console would send them to WriteConsole */
+        if (verbose)
+            fprintf(stderr, "nnt:   csr: console call %u declined (no console object yet)\n", api & 0xFFFF);
+        st = STATUS_INVALID_HANDLE;
     } else {
         fprintf(stderr, "nnt: csr: server %u call %u not implemented\n", api >> 16, api & 0xFFFF);
         st = STATUS_NOT_IMPLEMENTED;

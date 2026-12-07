@@ -34,7 +34,9 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -no
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
-           hostname.exe sort.exe find.exe tree.com attrib.exe where.exe)   # (ReactOS's own console programs: msvcrt and kernel32 only)
+           hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
+           user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
+           fc.exe xcopy.exe reg.exe cmd.exe)                                 # (and those that need user32: its start in NNT's win32k)
 ros=${ROS_SYSTEM32:-}
 iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
 sxs=${ROS_SYSTEM32:+$ROS_SYSTEM32/../winsxs/manifests}
@@ -84,10 +86,13 @@ if [ -e /bin/nthello.exe ]; then
   timeout 60 ntm3.exe > /tmp/m3.out; echo "rulsw: ntm3 status $?"; sed "s/^/rulsw: /" /tmp/m3.out
   timeout 30 ntm3.exe crash > /tmp/m3c.out; echo "rulsw: ntm3 crash status $?"; sed "s/^/rulsw: /" /tmp/m3c.out
   # ReactOS's console programs (its own binaries, MSVC-built)
-  mkdir -p /tmp/w/sub/deeper; printf 'pear\r\napple\r\nbanana\r\n' > /tmp/w/t.txt; echo x > /tmp/w/sub/a.txt; echo y > /tmp/w/sub/deeper/b.txt
+  mkdir -p /tmp/w/sub/deeper; printf 'pear\r\napple\r\nbanana\r\n' > /tmp/w/t.txt; printf 'pear\r\napricot\r\nbanana\r\n' > /tmp/w/u.txt; echo x > /tmp/w/sub/a.txt; echo y > /tmp/w/sub/deeper/b.txt
   S=/usr/lib/nnt/c/ReactOS/system32
-  (cd /tmp/w; for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe"; do
-     sh -c "timeout 20 $S/$a" > /tmp/app.out 2>&1; echo "rulsw: app $a: status $?"; sed "s|^|rulsw: app ${a%% *}> |" /tmp/app.out; done)
+  (cd /tmp/w; for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe" "xcopy.exe t.txt sub" "reg.exe query HKLM\\\\Software" "fc.exe t.txt u.txt"; do
+     sh -c "timeout 20 $S/$a" > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app $a: status $?"; sed "s|^|rulsw: app ${a%% *}> |" /tmp/app.out; done
+   timeout 20 $S/cmd.exe /c "copy t.txt w.txt & ren w.txt x.txt & dir /b & type x.txt & del x.txt & dir /b" > /tmp/app.out 2>&1 < /dev/null
+   echo "rulsw: app cmd.exe: status $?"; sed "s|^|rulsw: app cmd.exe> |" /tmp/app.out
+   timeout 20 $S/tree.com < /dev/null)   # (to the terminal: drawn as UTF-8)
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -152,14 +157,24 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntreg: $m\$"
   done
   need '^rulsw: ntreg status 0$'
-  for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe"; do
+  for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe" "xcopy.exe t.txt sub" "reg.exe query HKLM\\\\\\\\Software" "cmd.exe"; do
     need "^rulsw: app $a: status 0\$"
   done
+  need '^rulsw: app fc.exe t.txt u.txt: status 1$'
+  need '^rulsw: app fc.exe> apricot'
+  need '^rulsw: app fc.exe> FC: File t.txt and u.txt are different'
+  need '^rulsw: app xcopy.exe> 1 file(s) copied'
+  need '^rulsw: app reg.exe> HKEY_LOCAL_MACHINE\\Software\\Microsoft'
+  need '^rulsw: app cmd.exe> *1 file(s) copied'
+  need '^rulsw: app cmd.exe> w.txt -> x.txt'
+  need '^rulsw: app cmd.exe> banana'
+  [[ $(grep -ac '^rulsw: app cmd.exe> x.txt' "$c") == 1 ]] || { echo "rulswtest: cmd's del"; ok=0; }   # (dir: x.txt once, then gone)
   need '^rulsw: app hostname.exe> rainyday'
   [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
   need '^rulsw: app find.exe> banana'
   need '^rulsw: app tree.com> Folder PATH Listing'
-  need '^rulsw: app tree.com> └───sub'
+  LC_ALL=C grep -aq '^rulsw: app tree.com> ....sub' "$c" || { echo "rulswtest: tree's OEM bytes"; ok=0; }   # (to a file: OEM's 4 bytes, as Windows)
+  need '^└───sub'                                    # (to the terminal: drawn)
   need '^rulsw: app tree.com>             b.txt'
   need '^rulsw: app attrib.exe> .*Z:\\tmp\\w\\t.txt'
   need '^rulsw: app where.exe> C:\\ReactOS\\system32\\sort.exe'

@@ -144,9 +144,64 @@ static uint32_t iosb(struct call *c, uint64_t addr, uint32_t status, uint64_t in
 
 /* ---- NtReadFile, NtWriteFile (handle, event, apc, apcctx, iosb, buffer, length, offset*, key) ---- */
 
+/* code page 437's upper half, as Unicode */
+static const uint16_t cp437[128] = {
+    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
+    0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
+    0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+    0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192,
+    0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x00f1, 0x00d1, 0x00aa, 0x00ba,
+    0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+    0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b,
+    0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+    0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4,
+    0x03a6, 0x0398, 0x03a9, 0x03b4, 0x221e, 0x03c6, 0x03b5, 0x2229,
+    0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248,
+    0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0
+};
+
+static uint32_t fd_device_type(int pid, int fd);
+
+/* a write to a terminal, its bytes in the console's code page (437), as
+   UTF-8: what Windows' console does when it draws them. 0: as they are
+   (nothing above 0x7F, too long, not 437); else the UTF-8's length, in out */
+static size_t oem_to_utf8(struct call *c, uint64_t buf, uint64_t len, uint8_t *out, size_t room)
+{
+    uint8_t in[4096];
+    uint32_t *cp = console_cp(c->q.pid, 1);
+    if (len > sizeof in || !cp || *cp != 437 || peek(c->q.pid, buf, in, len))
+        return 0;
+    size_t n = 0;
+    int high = 0;
+    for (uint64_t i = 0; i < len; i++) {
+        uint32_t u = in[i] < 0x80 ? in[i] : cp437[in[i] - 0x80];
+        high |= in[i] >= 0x80;
+        if (n + 3 > room)
+            return 0;
+        if (u < 0x80)
+            out[n++] = (uint8_t)u;
+        else if (u < 0x800) {
+            out[n++] = (uint8_t)(0xC0 | u >> 6);
+            out[n++] = (uint8_t)(0x80 | (u & 0x3F));
+        } else {
+            out[n++] = (uint8_t)(0xE0 | u >> 12);
+            out[n++] = (uint8_t)(0x80 | (u >> 6 & 0x3F));
+            out[n++] = (uint8_t)(0x80 | (u & 0x3F));
+        }
+    }
+    return high ? n : 0;
+}
+
+/* v: 0 the Linux call, 1 the length asked, 2 1: written as UTF-8 (the length asked is the answer) */
 static void rw_done(struct call *c, int64_t r)
 {
     uint32_t st = STATUS_SUCCESS;
+    if (r >= 0 && c->v[2])
+        r = (int64_t)c->v[1];
     if (r < 0)
         st = from_errno(r);
     else if (r == 0 && c->v[1] && c->v[0] == L_read)
@@ -175,6 +230,14 @@ static void rw(struct call *c, int write)
         delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, (uint64_t)off, 0, 0);
     } else {                            /* (-1: at the end; -2: at the file's position) */
         c->v[0] = write ? L_write : L_read;
+        static uint8_t u8[3 * 4096];
+        size_t n;
+        if (write && len && fd_device_type(c->q.pid, h->fd) == 0x28 &&
+            (n = oem_to_utf8(c, buf, len, u8, sizeof u8)) != 0) {
+            c->v[2] = 1;
+            delegate(c, rw_done, L_write, (uint64_t)h->fd, scratch(c, 0, u8, n), n, 0, 0, 0);
+            return;
+        }
         delegate(c, rw_done, c->v[0], (uint64_t)h->fd, buf, len, 0, 0, 0);
     }
 }
@@ -191,6 +254,19 @@ static void close_done(struct call *c, int64_t r)
     done(c, STATUS_SUCCESS);
 }
 
+/* (closed: deleted, if it was to be) */
+static void close_closed(struct call *c, int64_t r)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (h && h->x[1] && h->path) {
+        h->x[1] = 0;
+        delegate(c, close_done, L_unlinkat, (uint64_t)-100, scratch(c, 0, h->path, strlen(h->path) + 1),
+                 h->x[0] ? 0x200 /* AT_REMOVEDIR */ : 0, 0, 0, 0);
+        return;
+    }
+    close_done(c, r);
+}
+
 void nt_close(struct call *c)
 {
     struct handle *h = handle_get(c->q.pid, arg(c, 0), -1);
@@ -198,7 +274,9 @@ void nt_close(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    if (h->fd >= 0)
+    if (h->kind == H_FILE && h->x[1] && h->path)       /* (delete on close) */
+        delegate(c, close_closed, L_close, (uint64_t)h->fd, 0, 0, 0, 0, 0);
+    else if (h->fd >= 0)
         delegate(c, close_done, L_close, (uint64_t)h->fd, 0, 0, 0, 0, 0);
     else
         close_done(c, 0);
@@ -333,6 +411,16 @@ void nt_query_attributes_file(struct call *c)
 }
 
 /* NtQueryInformationFile(handle, iosb, info, length, class) */
+/* (FilePositionInformation: where the fd is) */
+static void position_done(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        done(c, iosb(c, arg(c, 1), from_errno(r), 0));
+        return;
+    }
+    done(c, poke(c->q.pid, arg(c, 2), &r, 8) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 8));
+}
+
 void nt_query_information_file(struct call *c)
 {
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
@@ -341,11 +429,27 @@ void nt_query_information_file(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
+    if ((uint32_t)arg(c, 4) == 0xE) {   /* FilePositionInformation: CurrentByteOffset */
+        if (len < 8)
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+        else
+            delegate(c, position_done, L_lseek, (uint64_t)h->fd, 0, 1 /* SEEK_CUR */, 0, 0, 0);
+        return;
+    }
     struct stat st;
     memset(&st, 0, sizeof st);
     st.st_mode = S_IFCHR;
     if (h->path && stat(h->path, &st) < 0) {
         done(c, iosb(c, arg(c, 1), STATUS_OBJECT_NAME_NOT_FOUND, 0));
+        return;
+    }
+    if ((uint32_t)arg(c, 4) == 0x23) {  /* FileAttributeTagInformation: FileAttributes, ReparseTag */
+        uint32_t b[2] = { S_ISDIR(st.st_mode) ? 0x10u : 0x80u, 0 };
+        if (len < 8) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        done(c, poke(c->q.pid, info, b, 8) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 8));
         return;
     }
     if ((uint32_t)arg(c, 4) == 9) {     /* FileNameInformation: FileNameLength, FileName (on its volume: no drive) */
@@ -986,4 +1090,117 @@ void nt_open_section(struct call *c)
         fprintf(stderr, "nnt:   section %s: none (named sections: not kept yet)\n", name);
     poke(c->q.pid, arg(c, 0), &zero, 8);
     done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+}
+
+/* ---- NtSetInformationFile(handle, iosb, info, length, class) ---- */
+
+static void set_done(struct call *c, int64_t r)
+{
+    done(c, iosb(c, arg(c, 1), r < 0 ? from_errno(r) : STATUS_SUCCESS, 0));
+}
+
+/* (renamed: the handle's names follow) v: 0.. the new NT name's, in p */
+static void renamed(struct call *c, int64_t r)
+{
+    struct names2 { char nt[1024], lin[PATH_MAX]; } *nm = c->p;
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (r >= 0 && h) {
+        free(h->name);
+        free(h->path);
+        h->name = strdup(nm->nt);
+        h->path = strdup(nm->lin);
+    }
+    free(nm);
+    set_done(c, r);
+}
+
+void nt_set_information_file(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3);
+    uint32_t cls = (uint32_t)arg(c, 4);
+    uint8_t b[0x30] = { 0 };
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (peek(c->q.pid, info, b, len < sizeof b ? len : sizeof b)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    switch (cls) {
+    case 4: {                           /* FileBasicInformation: the times (0: unchanged); the attributes: not kept */
+        if (len < 0x24) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        int64_t at = *(int64_t *)(b + 8), mt = *(int64_t *)(b + 16);
+        if ((at <= 0 && mt <= 0) || (!h->path && h->fd < 0)) {
+            set_done(c, 0);
+            return;
+        }
+        struct { int64_t s, ns; } ts[2];
+        int64_t t[2] = { at, mt };
+        for (int i = 0; i < 2; i++) {
+            if (t[i] <= 0) {
+                ts[i].s = 0;
+                ts[i].ns = (1l << 30) - 2;      /* UTIME_OMIT */
+            } else {
+                int64_t u = t[i] - 116444736000000000ll;    /* (from 1601, in 100 ns) */
+                ts[i].s = u / 10000000;
+                ts[i].ns = (u % 10000000) * 100;
+            }
+        }
+        uint64_t tp = scratch(c, 1, ts, sizeof ts);
+        if (h->fd >= 0)
+            delegate(c, set_done, L_utimensat, (uint64_t)h->fd, 0, tp, 0, 0, 0);
+        else
+            delegate(c, set_done, L_utimensat, (uint64_t)-100, scratch(c, 0, h->path, strlen(h->path) + 1), tp, 0, 0, 0);
+        return;
+    }
+    case 0xA: {                         /* FileRenameInformation: ReplaceIfExists, RootDirectory, FileNameLength, FileName */
+        struct names2 { char nt[1024], lin[PATH_MAX]; } *nm = calloc(1, sizeof *nm);
+        uint32_t nl = *(uint32_t *)(b + 16), st;
+        if (!nm || !h->path) {
+            free(nm);
+            done(c, nm ? STATUS_INVALID_PARAMETER : STATUS_INSUFFICIENT_RESOURCES);
+            return;
+        }
+        if (*(uint64_t *)(b + 8) || (st = read_wstr(c, info + 20, nl, nm->nt, sizeof nm->nt)) != 0 ||
+            (st = nt_to_linux(nm->nt, nm->lin, sizeof nm->lin)) != 0) {
+            free(nm);
+            done(c, *(uint64_t *)(b + 8) ? STATUS_NOT_IMPLEMENTED : st);
+            return;
+        }
+        struct stat sb;
+        if (!b[0] && stat(nm->lin, &sb) == 0) {
+            free(nm);
+            done(c, STATUS_OBJECT_NAME_COLLISION);
+            return;
+        }
+        c->p = nm;
+        delegate(c, renamed, L_rename, scratch(c, 0, h->path, strlen(h->path) + 1),
+                 scratch(c, 1, nm->lin, strlen(nm->lin) + 1), 0, 0, 0, 0);
+        return;
+    }
+    case 0xD:                           /* FileDispositionInformation: DeleteFile */
+        h->x[1] = b[0] != 0;
+        set_done(c, 0);
+        return;
+    case 0x40:                          /* FileDispositionInformationEx: Flags (1: delete) */
+        h->x[1] = (*(uint32_t *)b & 1) != 0;
+        set_done(c, 0);
+        return;
+    case 0xE:                           /* FilePositionInformation */
+        delegate(c, set_done, L_lseek, (uint64_t)h->fd, *(uint64_t *)b, 0 /* SEEK_SET */, 0, 0, 0);
+        return;
+    case 0x13:                          /* FileAllocationInformation: (space comes as it is written) */
+        set_done(c, 0);
+        return;
+    case 0x14:                          /* FileEndOfFileInformation */
+        delegate(c, set_done, L_ftruncate, (uint64_t)h->fd, *(uint64_t *)b, 0, 0, 0, 0);
+        return;
+    }
+    fprintf(stderr, "nnt: NtSetInformationFile: class %#x not implemented\n", cls);
+    done(c, STATUS_INVALID_INFO_CLASS);
 }

@@ -46,7 +46,7 @@
 /* Linux x86-64 system call numbers NNT delegates */
 enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
        L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
-       L_openat = 257, L_newfstatat = 262 };
+       L_openat = 257, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
 
 /* a call in progress: NNT's state for it until its answer */
 struct call {
@@ -63,6 +63,7 @@ uint64_t arg(struct call *c, int i);            /* the i-th argument (0..), 0 if
 int peek(int pid, uint64_t addr, void *buf, size_t n);
 int poke(int pid, uint64_t addr, const void *buf, size_t n);
 void done(struct call *c, uint32_t status);     /* the answer; c is freed */
+void done_value(struct call *c, uint64_t value);/* (win32k's calls: a value, 64 bits, not a status) */
 /* k 0: a call that does not come back (exit_group); c is freed */
 void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
               uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
@@ -75,6 +76,8 @@ uint64_t scratch(struct call *c, int slot, const void *data, size_t n);
 uint32_t from_errno(int64_t r);                 /* a failed Linux call's -errno as an NTSTATUS */
 /* a UNICODE_STRING (in the client, at addr) as UTF-8 into buf; 0 or a status */
 uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
+/* (the same: bytes of UTF-16 at addr) */
+uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n);
 /* an OBJECT_ATTRIBUTES' name (RootDirectory must be 0 for now) */
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
@@ -153,5 +156,10 @@ handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_
 void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
 uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
+/* nt_w32k.c: win32k's (M4) */
+handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
+handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays;
+void w32k_init(void);
+void w32k_gone(int pid);
 
 #endif

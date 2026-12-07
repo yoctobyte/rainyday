@@ -113,6 +113,12 @@ uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n)
     struct { uint16_t len, max; uint32_t pad; uint64_t buf; } us;
     if (peek(c->q.pid, addr, &us, sizeof us))
         return STATUS_ACCESS_VIOLATION;
+    return read_wstr(c, us.buf, us.len, buf, n);
+}
+
+uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n)
+{
+    struct { uint32_t len; uint64_t buf; } us = { bytes, addr };
     uint16_t w[2048];
     if (us.len > sizeof w || (us.len && peek(c->q.pid, us.buf, w, us.len)))
         return STATUS_OBJECT_NAME_INVALID;
@@ -221,7 +227,8 @@ uint32_t *console_cp(int pid, int output)
         return 0;
     uint32_t *cp = output ? &cl->cp_out : &cl->cp_in;
     if (!*cp)
-        *cp = 65001;                    /* (UTF-8: the terminal behind it is Linux's) */
+        *cp = 437;                      /* (OEM's, as Windows: programs rely on it; NNT renders it as
+                                           UTF-8 on a terminal, nt_file.c) */
     return cp;
 }
 
@@ -287,6 +294,7 @@ void process_gone(int pid)
     }
     memset(cl, 0, sizeof *cl);
     waits_wake(0);                      /* (its mutants: abandoned) */
+    w32k_gone(pid);
 }
 
 /* ---- calls and delegation ---- */
@@ -296,14 +304,21 @@ static struct call *calls[NCALL];       /* waiting for a delegated call's result
 
 static const char *call_name(uint64_t nr)
 {
+    if (nr >= 0x1000 && nr - 0x1000 < W32K_NCALLS)
+        return w32k_calls[nr - 0x1000].name;  /* (win32k's: from 0x1000) */
     return nr < NT_NCALLS ? nt_calls[nr].name : "(beyond the table)";
 }
 
 void done(struct call *c, uint32_t status)
 {
-    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = status };
-    if (verbose && status)
-        fprintf(stderr, "nnt:   -> %#x\n", status);
+    done_value(c, status);
+}
+
+void done_value(struct call *c, uint64_t value)
+{
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
+    if (verbose && value)
+        fprintf(stderr, "nnt:   -> %#llx\n", (unsigned long long)value);
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "nnt: reply to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
     for (int i = 0; i < NCALL; i++)
@@ -412,6 +427,14 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtQueryPerformanceCounter", nt_query_performance_counter },
     { "NtQuerySystemTime", nt_query_system_time },
     { "NtOpenSymbolicLinkObject", nt_open_symbolic_link_object },
+    { "NtGdiInit", nt_gdi_init },
+    { "NtSetInformationFile", nt_set_information_file },
+    { "NtOpenThreadToken", nt_open_thread_token },
+    { "NtOpenThreadTokenEx", nt_open_thread_token },
+    { "NtOpenProcessToken", nt_open_process_token },
+    { "NtOpenProcessTokenEx", nt_open_process_token },
+    { "NtUserProcessConnect", nt_user_process_connect },
+    { "NtUserInitializeClientPfnArrays", nt_user_initialize_client_pfn_arrays },
     { "NtQuerySymbolicLinkObject", nt_query_symbolic_link_object },
     { "NtQueryDefaultLocale", nt_query_default_locale },
     { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
@@ -672,6 +695,7 @@ int main(int argc, char **argv)
     }
     volatile uint8_t *kusd = kusd_open();
     reg_init();
+    w32k_init();
     fprintf(stderr, "nnt: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
         struct rulsw_req q;

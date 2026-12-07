@@ -317,3 +317,16 @@ void nt_query_symbolic_link_object(struct call *c)
     }
     done(c, STATUS_SUCCESS);
 }
+
+/* NtOpenThreadToken(Ex): no thread impersonates (its process's token is the one) */
+void nt_open_thread_token(struct call *c)
+{
+    done(c, 0xC000007Cu);               /* STATUS_NO_TOKEN */
+}
+
+/* NtOpenProcessToken(Ex): declined until NNT has tokens (0084): callers
+   then do without one (RtlOpenCurrentUser: HKCU is \Registry\User\.DEFAULT) */
+void nt_open_process_token(struct call *c)
+{
+    done(c, STATUS_ACCESS_DENIED);
+}
