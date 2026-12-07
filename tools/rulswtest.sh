@@ -34,6 +34,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-tree-loop-distribute-patterns -no
   -o "$work/ntm3.exe" "$here/../user/ntm3.c" -lkernel32 -lgcc || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe" "$here/../user/ntreg.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lkernel32 || exit 1
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
@@ -54,7 +55,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe")
   m2+=("var/lib/nnt/machine.reg=$here/../nnt/registry/machine.reg" "var/lib/nnt/user.reg=$here/../nnt/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
   # from a directory with it beside (the loader takes the program's own first)
@@ -95,6 +96,7 @@ if [ -e /bin/nthello.exe ]; then
    echo "rulsw: app cmd.exe: status $?"; sed "s|^|rulsw: app cmd.exe> |" /tmp/app.out
    timeout 20 $S/tree.com < /dev/null)   # (to the terminal: drawn as UTF-8)
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
+  timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -160,6 +162,12 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   need '^rulsw: ntreg status 0$'
   need '^rulsw: ntcb status 0$'
+  need '^rulsw: ntwin status 0$'
+  for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
+           'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'destroyed' 'done'; do
+    need "^rulsw: ntwin: $m\$"
+  done
   for m in 'nested callbacks: 5! = 120, five deep' 'nonvolatile registers kept' "a callback's own return: its status" \
            'fifty in a row' 'no callback: NtCallbackReturn refused' 'done'; do
     need "^rulsw: ntcb: $m\$"

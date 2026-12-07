@@ -134,7 +134,7 @@
 #define W32K_DESKTOPINFO_spwndBkGnd 320   /* (8) */
 #define W32K_DESKTOPINFO_ppiShellProcess 328   /* (8) */
 #define W32K_DESKTOPINFO_Dummy 336   /* (4) */
-#define W32K_DESKTOPINFO_LastInputWasKbd 336   /* (4) */
+#define W32K_DESKTOPINFO_LastInputWasKbd_BIT 2688   /* (1) */
 #define W32K_DESKTOPINFO_szDesktopName 340   /* (2) */
 
 #define W32K_TEB_SIZE 6104
@@ -224,8 +224,8 @@
 #define W32K_PEB_ReadImageFileExecOptions 1   /* (1) */
 #define W32K_PEB_BeingDebugged 2   /* (1) */
 #define W32K_PEB_BitField 3   /* (1) */
-#define W32K_PEB_ImageUsesLargePages 3   /* (1) */
-#define W32K_PEB_SpareBits 3   /* (1) */
+#define W32K_PEB_ImageUsesLargePages_BIT 24   /* (1) */
+#define W32K_PEB_SpareBits_BIT 25   /* (7) */
 #define W32K_PEB_Mutant 8   /* (8) */
 #define W32K_PEB_ImageBaseAddress 16   /* (8) */
 #define W32K_PEB_Ldr 24   /* (8) */
@@ -327,10 +327,10 @@
 #define W32K_WND_spwndClipboardListener 288   /* (8) */
 #define W32K_WND_ExStyle2 296   /* (4) */
 #define W32K_WND_InternalPos 300   /* (36) */
-#define W32K_WND_Unicode 336   /* (4) */
-#define W32K_WND_InternalPosInitialized 336   /* (4) */
-#define W32K_WND_HideFocus 336   /* (4) */
-#define W32K_WND_HideAccel 336   /* (4) */
+#define W32K_WND_Unicode_BIT 2688   /* (1) */
+#define W32K_WND_InternalPosInitialized_BIT 2689   /* (1) */
+#define W32K_WND_HideFocus_BIT 2690   /* (1) */
+#define W32K_WND_HideAccel_BIT 2691   /* (1) */
 #define W32K_WND_pSBInfoex 344   /* (8) */
 #define W32K_WND_ThreadListEntry 352   /* (16) */
 #define W32K_WND_DialogPointer 368   /* (8) */
@@ -360,15 +360,74 @@
 #define W32K_CLS_lpszMenuName 136   /* (8) */
 #define W32K_CLS_lpszAnsiClassName 144   /* (8) */
 #define W32K_CLS_spicnSm 152   /* (8) */
-#define W32K_CLS_Unicode 160   /* (4) */
-#define W32K_CLS_Global 160   /* (4) */
-#define W32K_CLS_MenuNameIsString 160   /* (4) */
-#define W32K_CLS_NotUsed 160   /* (4) */
+#define W32K_CLS_Unicode_BIT 1280   /* (1) */
+#define W32K_CLS_Global_BIT 1281   /* (1) */
+#define W32K_CLS_MenuNameIsString_BIT 1282   /* (1) */
+#define W32K_CLS_NotUsed_BIT 1283   /* (29) */
 
 #define W32K_CALLBACKWND_SIZE 24
 #define W32K_CALLBACKWND_hWnd 0   /* (8) */
 #define W32K_CALLBACKWND_pWnd 8   /* (8) */
 #define W32K_CALLBACKWND_pActCtx 16   /* (8) */
+
+#define W32K_CLIENTTHREADINFO_SIZE 20
+#define W32K_CLIENTTHREADINFO_CTI_flags 0   /* (4) */
+#define W32K_CLIENTTHREADINFO_fsChangeBits 4   /* (2) */
+#define W32K_CLIENTTHREADINFO_fsWakeBits 6   /* (2) */
+#define W32K_CLIENTTHREADINFO_fsWakeBitsJournal 8   /* (2) */
+#define W32K_CLIENTTHREADINFO_fsWakeMask 10   /* (2) */
+#define W32K_CLIENTTHREADINFO_timeLastRead 12   /* (4) */
+#define W32K_CLIENTTHREADINFO_dwcPumpHook 16   /* (4) */
+
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE 64
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Proc 0   /* (8) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_IsAnsiProc 8   /* (4) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd 16   /* (8) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Msg 24   /* (4) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_wParam 32   /* (8) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParam 40   /* (8) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParamBufferSize 48   /* (4) */
+#define W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Result 56   /* (8) */
+
+#define W32K_CLSMENUNAME_SIZE 24
+#define W32K_CLSMENUNAME_pszClientAnsiMenuName 0   /* (8) */
+#define W32K_CLSMENUNAME_pwszClientUnicodeMenuName 8   /* (8) */
+#define W32K_CLSMENUNAME_pusMenuName 16   /* (8) */
+
+#define W32K_LARGE_STRING_SIZE 16
+#define W32K_LARGE_STRING_Length 0   /* (4) */
+#define W32K_LARGE_STRING_MaximumLength_BIT 32   /* (31) */
+#define W32K_LARGE_STRING_bAnsi_BIT 63   /* (1) */
+#define W32K_LARGE_STRING_Buffer 8   /* (8) */
+
+#define W32K_LARGE_UNICODE_STRING_SIZE 16
+#define W32K_LARGE_UNICODE_STRING_Length 0   /* (4) */
+#define W32K_LARGE_UNICODE_STRING_MaximumLength_BIT 32   /* (31) */
+#define W32K_LARGE_UNICODE_STRING_bAnsi_BIT 63   /* (1) */
+#define W32K_LARGE_UNICODE_STRING_Buffer 8   /* (8) */
+
+#define W32K_HEAD_SIZE 16
+#define W32K_HEAD_h 0   /* (8) */
+#define W32K_HEAD_cLockObj 8   /* (4) */
+
+#define W32K_THROBJHEAD_SIZE 24
+#define W32K_THROBJHEAD_h 0   /* (8) */
+#define W32K_THROBJHEAD_cLockObj 8   /* (4) */
+#define W32K_THROBJHEAD_pti 16   /* (8) */
+
+#define W32K_THRDESKHEAD_SIZE 40
+#define W32K_THRDESKHEAD_h 0   /* (8) */
+#define W32K_THRDESKHEAD_cLockObj 8   /* (4) */
+#define W32K_THRDESKHEAD_pti 16   /* (8) */
+#define W32K_THRDESKHEAD_rpdesk 24   /* (8) */
+#define W32K_THRDESKHEAD_pSelf 32   /* (8) */
+
+#define W32K_PROCDESKHEAD_SIZE 40
+#define W32K_PROCDESKHEAD_h 0   /* (8) */
+#define W32K_PROCDESKHEAD_cLockObj 8   /* (4) */
+#define W32K_PROCDESKHEAD_hTaskWow 16   /* (8) */
+#define W32K_PROCDESKHEAD_rpdesk 24   /* (8) */
+#define W32K_PROCDESKHEAD_pSelf 32   /* (8) */
 
 #define W32K_GDI_TABLE_ENTRY_SIZE 24
 #define W32K_GDI_TABLE_ENTRY_KernelData 0   /* (8) */

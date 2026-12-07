@@ -25,25 +25,16 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include "nnt.h"
-#include "w32k_layout.h"
+#include "w32k.h"
 
 #define W32K_PATH "/run/nnt-win32k"
-#define W32K_SIZE (4u << 20)
-#define W32K_SERVER 0xFFFFF90000000000ull      /* (where win32k's pointers point: never the client's) */
-
-/* the area's parts, by offset */
-#define OFF_SI 0x0000u                          /* SERVERINFO */
-#define OFF_HT 0x2000u                          /* USER_HANDLE_TABLE */
-#define OFF_HE 0x3000u                          /* its entries */
-#define N_HE 8192u
-#define OFF_GDI 0x40000u                        /* GDI_SHARED_HANDLE_TABLE */
 _Static_assert(OFF_HE + N_HE * W32K_USER_HANDLE_ENTRY_SIZE <= OFF_GDI, "USER's handles overlap GDI's");
-_Static_assert(OFF_GDI + W32K_GDI_SHARED_HANDLE_TABLE_SIZE <= W32K_SIZE, "the area is too small");
+_Static_assert(OFF_GDI + W32K_GDI_SHARED_HANDLE_TABLE_SIZE <= OFF_DESK, "GDI's handles overlap the desktop");
 
 #define USER_VERSION 0x00050000u                /* (MAKELONG(0, 5): ReactOS's, Windows 2003's) */
 
-static uint8_t *area;                           /* NNT's view; 0: no win32k */
+uint8_t *w32k_area;                             /* NNT's view; 0: no win32k */
+#define area w32k_area
 static char area_path[256];
 
 #define SET32(off, v) (*(uint32_t *)(area + (off)) = (uint32_t)(v))
@@ -151,6 +142,7 @@ void w32k_init(void)
     }
     area = m;
     serverinfo_fill();
+    win_init();
 }
 
 /* ---- each GUI process's view ---- */
@@ -158,7 +150,7 @@ void w32k_init(void)
 #define NPROC 64
 static struct { int pid; uint64_t base; } procs[NPROC];
 
-static uint64_t view_of(int pid)
+uint64_t w32k_view(int pid)
 {
     for (int i = 0; i < NPROC; i++)
         if (procs[i].pid == pid)
@@ -168,6 +160,7 @@ static uint64_t view_of(int pid)
 
 void w32k_gone(int pid)
 {
+    win_gone(pid);
     for (int i = 0; i < NPROC; i++)
         if (procs[i].pid == pid)
             procs[i].pid = 0;
@@ -180,7 +173,7 @@ static void attach_closed(struct call *c, int64_t r)
 {
     (void)r;
     then_fn *then = (then_fn *)(uintptr_t)c->v[9];
-    then(c, view_of(c->q.pid));
+    then(c, w32k_view(c->q.pid));
 }
 
 static void attach_mapped(struct call *c, int64_t r)
@@ -212,7 +205,7 @@ static void attach_opened(struct call *c, int64_t r)
 /* the client's view of the area (mapped at its first call), to then; base 0: none */
 static void attach(struct call *c, then_fn *then)
 {
-    uint64_t b = view_of(c->q.pid);
+    uint64_t b = w32k_view(c->q.pid);
     if (b || !area) {
         then(c, b);
         return;
@@ -316,5 +309,14 @@ void nt_user_call_one_param(struct call *c)
         return;
     }
     fprintf(stderr, "nnt: NtUserCallOneParam: routine %#x not implemented\n", routine);
+    done_value(c, 0);
+}
+
+/* NtGdiOpenDCW: declined until NNT's GDI (M4's painting step); user32 does without
+   (the cursors and icons it would make for its classes) */
+void nt_gdi_open_dcw(struct call *c)
+{
+    if (verbose)
+        fprintf(stderr, "nnt:   NtGdiOpenDCW declined (no GDI yet)\n");
     done_value(c, 0);
 }

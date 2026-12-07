@@ -98,7 +98,7 @@ uint32_t from_errno(int64_t r)
     return STATUS_IO_DEVICE_ERROR;
 }
 
-static size_t utf8(uint32_t ch, char *o)
+size_t utf8(uint32_t ch, char *o)
 {
     if (ch < 0x80) { o[0] = (char)ch; return 1; }
     if (ch < 0x800) { o[0] = (char)(0xC0 | ch >> 6); o[1] = (char)(0x80 | (ch & 0x3F)); return 2; }
@@ -430,6 +430,20 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiInit", nt_gdi_init },
     { "NtCallbackReturn", nt_callback_return },
     { "NtUserCallOneParam", nt_user_call_one_param },
+    { "NtUserRegisterClassExWOW", nt_user_register_class_ex_wow },
+    { "NtUserGetClassInfo", nt_user_get_class_info },
+    { "NtUserFindExistingCursorIcon", nt_user_find_existing_cursor_icon },
+    { "NtUserCreateWindowEx", nt_user_create_window_ex },
+    { "NtUserDefSetText", nt_user_def_set_text },
+    { "NtUserDestroyWindow", nt_user_destroy_window },
+    { "NtUserSetWindowLongPtr", nt_user_set_window_long_ptr },
+    { "NtUserSetWindowLong", nt_user_set_window_long },
+    { "NtUserPostMessage", nt_user_post_message },
+    { "NtUserPeekMessage", nt_user_peek_message },
+    { "NtUserGetMessage", nt_user_get_message },
+    { "NtUserMessageCall", nt_user_message_call },
+    { "NtUserGetThreadState", nt_user_get_thread_state },
+    { "NtGdiOpenDCW", nt_gdi_open_dcw },
     { "NtSetInformationFile", nt_set_information_file },
     { "NtOpenThreadToken", nt_open_thread_token },
     { "NtOpenThreadTokenEx", nt_open_thread_token },
@@ -568,7 +582,10 @@ static void call(struct call *c)
             return;
         }
     fprintf(stderr, "nnt: not implemented: %s (%llu)\n", name, (unsigned long long)c->q.nr);
-    done(c, STATUS_NOT_IMPLEMENTED);
+    if (c->q.nr >= 0x1000)
+        done_value(c, 0);               /* (win32k's: a value, 0 its failure: handles, atoms, BOOLs) */
+    else
+        done(c, STATUS_NOT_IMPLEMENTED);
 }
 
 /* the shared time page (kusd.h): made, filled; 0 if it cannot be (then peload's copies are still) */

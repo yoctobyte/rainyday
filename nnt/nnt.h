@@ -77,6 +77,7 @@ uint32_t from_errno(int64_t r);                 /* a failed Linux call's -errno 
 /* a UNICODE_STRING (in the client, at addr) as UTF-8 into buf; 0 or a status */
 uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
 /* (the same: bytes of UTF-16 at addr) */
+size_t utf8(uint32_t ch, char *o);              /* a character as UTF-8: its length */
 uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n);
 /* an OBJECT_ATTRIBUTES' name (RootDirectory must be 0 for now) */
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
@@ -166,7 +167,13 @@ uint32_t *console_cp(int pid, int output);      /* its console's input or output
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
 /* nt_w32k.c: win32k's (M4) */
 handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
+handler nt_gdi_open_dcw;
 handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
+/* nt_win.c: windows, classes, messages */
+handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_existing_cursor_icon,
+        nt_user_create_window_ex, nt_user_def_set_text, nt_user_destroy_window, nt_user_set_window_long_ptr,
+        nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
+        nt_user_message_call, nt_user_get_thread_state;
 void w32k_init(void);
 void w32k_gone(int pid);
 

@@ -1,0 +1,1232 @@
+/* NNT's win32k (ticket 0084, M4): windows, classes, messages, as
+   ReactOS's user32 expects them. Its objects live where user32 reads them
+   directly: the desktop's heap in the shared area (OFF_DESK on), in
+   ReactOS's own layouts (w32k_layout.h), named by win32k's pointers
+   (SP(offset)); the handle table's entries point at them. NNT keeps the
+   rest (who owns what, the message queues) in its own memory.
+
+   Each GUI thread, at its first call that needs it, gets its THREADINFO
+   (only a name: user32 compares it, never reads it), its CLIENTTHREADINFO
+   (the queue's bits user32 does read) and its TEB's CLIENTINFO filled in
+   (the desktop, the deltas). A window procedure runs through win32k's
+   callback (USER32_CALLBACK_WINDOWPROC, nt_thread.c's user_callback),
+   CREATESTRUCT and the like packed after the arguments as ReactOS's
+   win32k packs them (PackParam).
+
+   So far: one desktop; top-level windows (children: linked, not yet
+   clipped or drawn); a thread's own posted messages; SendMessage within
+   the thread (user32 calls the procedure itself); no painting yet. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#include "w32k.h"
+
+#define FIRST_USER_HANDLE 0x0020
+#define TYPE_FREE 0
+#define TYPE_WINDOW 1
+#define FNID_DESKTOP 0x029D
+#define FNID_SENDMESSAGE 0x02B1
+#define FNID_DEFWINDOWPROC 0x029E
+#define FNID_DESTROY 0x4000
+#define WNDS_ANSIWINDOWPROC 0x00080000u
+#define WNDS_ANSICREATOR 0x20000000u
+#define WNDS_DESTROYED 0x80000000u
+#define WNDS2_WIN31COMPAT 0x00000100u
+#define WNDS2_WIN40COMPAT 0x00000200u
+#define CSF_ANSIPROC 0x0002u
+
+#define WS_OVERLAPPED 0x00000000u
+#define WS_POPUP 0x80000000u
+#define WS_CHILD 0x40000000u
+#define WS_VISIBLE 0x10000000u
+#define WS_CLIPSIBLINGS 0x04000000u
+#define WS_CAPTION 0x00C00000u
+#define WS_DLGFRAME 0x00400000u
+#define WS_THICKFRAME 0x00040000u
+#define WS_EX_WINDOWEDGE 0x00000100u
+#define WS_EX_DLGMODALFRAME 0x00000001u
+#define CS_GLOBALCLASS 0x4000u
+#define CW_USEDEFAULT ((int32_t)0x80000000)
+
+#define WM_CREATE 0x0001
+#define WM_DESTROY 0x0002
+#define WM_MOVE 0x0003
+#define WM_SIZE 0x0005
+#define WM_QUIT 0x0012
+#define WM_NCCREATE 0x0081
+#define WM_NCDESTROY 0x0082
+#define WM_NCCALCSIZE 0x0083
+
+#define QS_POSTMESSAGE 0x0008u
+#define QS_ALLPOSTMESSAGE 0x0100u
+
+#define ERROR_INVALID_WINDOW_HANDLE 1400
+#define ERROR_CLASS_ALREADY_EXISTS 1410
+#define ERROR_CLASS_DOES_NOT_EXIST 1411
+#define ERROR_CANNOT_FIND_WND_CLASS 1407
+
+/* CREATESTRUCTW, x64 */
+#define CS_SIZE 80
+
+/* ---- the desktop's heap: first fit, in NNT's own list ---- */
+
+static struct blk { struct blk *next; uint32_t off, size; } *free_list;
+
+static void heap_init(void)
+{
+    free_list = calloc(1, sizeof *free_list);
+    free_list->off = OFF_DESK;
+    free_list->size = W32K_SIZE - OFF_DESK;
+}
+
+/* a block of n bytes, zeroed (0: none); its size kept in the 16 bytes before it (NNT's, not user32's) */
+static uint32_t heap_alloc(uint32_t n)
+{
+    n = (n + 16 + 15) & ~15u;
+    for (struct blk **e = &free_list; *e; e = &(*e)->next) {
+        struct blk *b = *e;
+        if (b->size < n)
+            continue;
+        uint32_t off = b->off;
+        b->off += n;
+        b->size -= n;
+        if (!b->size) {
+            *e = b->next;
+            free(b);
+        }
+        memset(AREA(off), 0, n);
+        A32(off) = n;
+        return off + 16;
+    }
+    return 0;
+}
+
+static void heap_free(uint32_t at)
+{
+    if (!at)
+        return;
+    uint32_t off = at - 16, n = A32(off);
+    memset(AREA(off), 0, n);
+    struct blk **e = &free_list;
+    while (*e && (*e)->off < off)
+        e = &(*e)->next;
+    struct blk *b = malloc(sizeof *b);
+    if (!b)
+        return;                         /* (lost: rare) */
+    b->off = off;
+    b->size = n;
+    b->next = *e;
+    *e = b;
+    /* (merged with its neighbours) */
+    for (struct blk *p = free_list; p && p->next;)
+        if (p->off + p->size == p->next->off) {
+            struct blk *q = p->next;
+            p->size += q->size;
+            p->next = q->next;
+            free(q);
+        } else
+            p = p->next;
+}
+
+/* ---- USER's handle table ---- */
+
+#define HE(i) (OFF_HE + (uint32_t)(i) * W32K_USER_HANDLE_ENTRY_SIZE)
+
+static uint64_t handle_make(int type, uint32_t obj, uint64_t owner)
+{
+    for (uint32_t i = 0; i < N_HE; i++) {
+        uint32_t e = HE(i);
+        if (*AREA(e + W32K_USER_HANDLE_ENTRY_type) != TYPE_FREE || A64(e + W32K_USER_HANDLE_ENTRY_ptr))
+            continue;
+        uint16_t *gen = (uint16_t *)AREA(e + W32K_USER_HANDLE_ENTRY_generation);
+        if (!*gen || *gen == 0xFFFF)
+            *gen = 1;
+        A64(e + W32K_USER_HANDLE_ENTRY_ptr) = SP(obj);
+        A64(e + W32K_USER_HANDLE_ENTRY_pi) = owner;
+        *AREA(e + W32K_USER_HANDLE_ENTRY_flags) = 0;
+        *AREA(e + W32K_USER_HANDLE_ENTRY_type) = (uint8_t)type;
+        uint32_t nb = A32(OFF_HT + W32K_USER_HANDLE_TABLE_nb_handles);
+        if (i + 1 > nb)
+            A32(OFF_HT + W32K_USER_HANDLE_TABLE_nb_handles) = i + 1;
+        return (uint64_t)*gen << 16 | (FIRST_USER_HANDLE + 2 * i);
+    }
+    return 0;
+}
+
+/* the entry of a handle of that type (generation 0 or 0xFFFF: any), else -1 */
+static int64_t handle_entry(uint64_t h, int type)
+{
+    int64_t i = (int64_t)(((h & 0xFFFF) - FIRST_USER_HANDLE) >> 1);
+    if ((h & 0xFFFF) < FIRST_USER_HANDLE || i >= N_HE)
+        return -1;
+    uint32_t e = HE(i);
+    uint16_t g = (uint16_t)(h >> 16), gen = *(uint16_t *)AREA(e + W32K_USER_HANDLE_ENTRY_generation);
+    if (*AREA(e + W32K_USER_HANDLE_ENTRY_type) != type || !A64(e + W32K_USER_HANDLE_ENTRY_ptr) ||
+        (g && g != 0xFFFF && g != gen))
+        return -1;
+    return i;
+}
+
+static void handle_drop(uint64_t h)
+{
+    int64_t i = (int64_t)(((h & 0xFFFF) - FIRST_USER_HANDLE) >> 1);
+    if (i < 0 || i >= N_HE)
+        return;
+    uint32_t e = HE(i);
+    uint16_t *gen = (uint16_t *)AREA(e + W32K_USER_HANDLE_ENTRY_generation);
+    A64(e + W32K_USER_HANDLE_ENTRY_ptr) = 0;
+    A64(e + W32K_USER_HANDLE_ENTRY_pi) = 0;
+    *AREA(e + W32K_USER_HANDLE_ENTRY_type) = TYPE_FREE;
+    *gen = (uint16_t)(*gen + 1);
+}
+
+/* ---- GUI threads ---- */
+
+struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time; };
+
+#define NGTHR 256
+static struct gthr {
+    int pid, tid;
+    uint32_t ti, cti;                   /* THREADINFO (a name), CLIENTTHREADINFO: offsets */
+    struct qmsg *posted, **posted_end;
+    struct call *getting;               /* in NtUserGetMessage, waiting */
+    int quit;
+    uint32_t quit_code;
+} gthr[NGTHR];
+
+static struct gproc { int pid; uint32_t ppi; } gproc[64];
+
+static uint32_t desk_info, desk_wnd;    /* DESKTOPINFO, the desktop window: offsets */
+static uint64_t desk_hwnd;
+
+static uint32_t ppi_of(int pid)
+{
+    struct gproc *f = 0;
+    for (int i = 0; i < 64; i++) {
+        if (gproc[i].pid == pid)
+            return gproc[i].ppi;
+        if (!gproc[i].pid && !f)
+            f = &gproc[i];
+    }
+    if (!f || !(f->ppi = heap_alloc(64)))
+        return 0;
+    f->pid = pid;
+    return f->ppi;
+}
+
+static uint32_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+}
+
+static void set_last_error(struct call *c, uint32_t e)
+{
+    if (c->q.teb)
+        poke(c->q.pid, c->q.teb + W32K_TEB_LastErrorValue, &e, 4);
+}
+
+/* the calling thread as a GUI thread: made at its first such call (its TEB filled in) */
+static struct gthr *gui_thread(struct call *c)
+{
+    struct gthr *f = 0;
+    for (int i = 0; i < NGTHR; i++) {
+        if (gthr[i].pid == c->q.pid && gthr[i].tid == c->q.tid)
+            return &gthr[i];
+        if (!gthr[i].pid && !f)
+            f = &gthr[i];
+    }
+    uint64_t base = w32k_view(c->q.pid);
+    uint32_t ppi = ppi_of(c->q.pid);
+    if (!f || !base || !ppi || !c->q.teb)
+        return 0;
+    memset(f, 0, sizeof *f);
+    if (!(f->ti = heap_alloc(64)) || !(f->cti = heap_alloc(W32K_CLIENTTHREADINFO_SIZE))) {
+        heap_free(f->ti);
+        return 0;
+    }
+    f->pid = c->q.pid;
+    f->tid = c->q.tid;
+    f->posted_end = &f->posted;
+    uint64_t teb = c->q.teb, ci = teb + W32K_TEB_Win32ClientInfo;
+    uint64_t ti = SP(f->ti), deskinfo = base + desk_info, delta = W32K_SERVER - base, cti = base + f->cti;
+    uint64_t pp = SP(ppi), hkl = 0x04090409;
+    uint32_t ver = 0x0600;
+    uint16_t cp = 1252;
+    poke(c->q.pid, teb + W32K_TEB_Win32ThreadInfo, &ti, 8);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_pDeskInfo, &deskinfo, 8);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_ulClientDelta, &delta, 8);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_pClientThreadInfo, &cti, 8);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_ppi, &pp, 8);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_dwExpWinVer, &ver, 4);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_hKL, &hkl, 8);
+    poke(c->q.pid, ci + W32K_CLIENTINFO_CodePage, &cp, 2);
+    return f;
+}
+
+static struct gthr *gthr_of(uint64_t ti)
+{
+    for (int i = 0; i < NGTHR; i++)
+        if (gthr[i].pid && SP(gthr[i].ti) == ti)
+            return &gthr[i];
+    return 0;
+}
+
+/* the queue's bits user32 reads (GetQueueStatus, PeekMessage's shortcut) */
+static void queue_bits(struct gthr *t)
+{
+    uint16_t *wake = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsWakeBits);
+    uint16_t *change = (uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits);
+    if (t->posted || t->quit) {
+        *wake |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
+        *change |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
+    } else
+        *wake &= (uint16_t)~(QS_POSTMESSAGE | QS_ALLPOSTMESSAGE);
+}
+
+/* ---- class names: atoms (win32k's own table) ---- */
+
+#define NATOM 1024
+static char *atoms[NATOM];              /* atom 0xC000 + i */
+
+static uint16_t atom_find(const char *name, int add)
+{
+    for (int i = 0; i < NATOM; i++)
+        if (atoms[i] && !strcasecmp(atoms[i], name))
+            return (uint16_t)(0xC000 + i);
+    if (add)
+        for (int i = 0; i < NATOM; i++)
+            if (!atoms[i]) {
+                atoms[i] = strdup(name);
+                return atoms[i] ? (uint16_t)(0xC000 + i) : 0;
+            }
+    return 0;
+}
+
+/* a class name as user32 passes it (a UNICODE_STRING, or its Buffer an atom): its atom (0: unknown) */
+static uint16_t class_atom(struct call *c, uint64_t us, int add, char *name, size_t n)
+{
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
+    if (!us || peek(c->q.pid, us, &u, sizeof u))
+        return 0;
+    if (!u.len && u.buf < 0x10000) {    /* (IS_ATOM) */
+        if (name)
+            snprintf(name, n, "#%u", (unsigned)u.buf);
+        return (uint16_t)u.buf;
+    }
+    char tmp[512];
+    if (!name) {
+        name = tmp;
+        n = sizeof tmp;
+    }
+    if (read_wstr(c, u.buf, u.len, name, n))
+        return 0;
+    return atom_find(name, add);
+}
+
+/* ---- classes ---- */
+
+#define NCLASS 256
+static struct cls {
+    int pid;                            /* (0: free) */
+    uint16_t atom;
+    uint64_t hmod;
+    int global;
+    uint32_t off;                       /* its CLS (and extra bytes) */
+    uint32_t menu_name;                 /* its menu name's copy (0: none) */
+} classes[NCLASS];
+
+static struct cls *class_find(int pid, uint16_t atom, uint64_t hmod)
+{
+    struct cls *g = 0;
+    for (int i = 0; i < NCLASS; i++) {
+        struct cls *k = &classes[i];
+        if (!k->pid || k->atom != atom || k->pid != pid)
+            continue;
+        if (k->hmod == hmod || !hmod)
+            return k;
+        if (k->global)
+            g = k;
+    }
+    return g;
+}
+
+/* NtUserRegisterClassExWOW(WNDCLASSEXW *, ClassName, ClsVersion, CLSMENUNAME *, fnid, flags, wow *) */
+void nt_user_register_class_ex_wow(struct call *c)
+{
+    uint8_t wc[80];
+    char name[256];
+    if (!gui_thread(c) || peek(c->q.pid, arg(c, 0), wc, sizeof wc)) {
+        done_value(c, 0);
+        return;
+    }
+    uint16_t atom = class_atom(c, arg(c, 1), 1, name, sizeof name);
+    uint64_t hmod = *(uint64_t *)(wc + 24);
+    uint32_t style = *(uint32_t *)(wc + 4), fnid = (uint32_t)arg(c, 4), flags = (uint32_t)arg(c, 5);
+    int32_t cls_extra = *(int32_t *)(wc + 16), wnd_extra = *(int32_t *)(wc + 20);
+    if (!atom || cls_extra < 0 || wnd_extra < 0 || cls_extra > 4096 || wnd_extra > 4096) {
+        done_value(c, 0);
+        return;
+    }
+    struct cls *k = class_find(c->q.pid, atom, hmod);
+    if (k && k->hmod == hmod) {
+        set_last_error(c, ERROR_CLASS_ALREADY_EXISTS);
+        done_value(c, 0);
+        return;
+    }
+    k = 0;
+    for (int i = 0; i < NCLASS && !k; i++)
+        if (!classes[i].pid)
+            k = &classes[i];
+    uint32_t o = k ? heap_alloc(W32K_CLS_SIZE + (uint32_t)cls_extra) : 0;
+    if (!o) {
+        done_value(c, 0);
+        return;
+    }
+    k->pid = c->q.pid;
+    k->atom = atom;
+    k->hmod = hmod;
+    k->global = (style & CS_GLOBALCLASS) != 0;
+    k->off = o;
+    k->menu_name = 0;
+    *(uint16_t *)AREA(o + W32K_CLS_atomClassName) = atom;
+    *(uint16_t *)AREA(o + W32K_CLS_atomNVClassName) = atom;
+    A32(o + W32K_CLS_fnid) = fnid;
+    A64(o + W32K_CLS_rpdeskParent) = SP(desk_info);
+    A32(o + W32K_CLS_CSF_flags) = flags;
+    A64(o + W32K_CLS_pclsBase) = SP(o);
+    A32(o + W32K_CLS_style) = style;
+    A64(o + W32K_CLS_lpfnWndProc) = *(uint64_t *)(wc + 8);
+    A32(o + W32K_CLS_cbclsExtra) = (uint32_t)cls_extra;
+    A32(o + W32K_CLS_cbwndExtra) = (uint32_t)wnd_extra;
+    A64(o + W32K_CLS_hModule) = hmod;
+    A64(o + W32K_CLS_hbrBackground) = *(uint64_t *)(wc + 48);
+    /* (icons and cursors: objects of their own, later) */
+    uint64_t mn = arg(c, 3);
+    uint64_t names[2] = { 0, 0 };
+    if (mn && !peek(c->q.pid, mn, names, sizeof names)) {
+        A64(o + W32K_CLS_lpszClientAnsiMenuName) = names[0];
+        A64(o + W32K_CLS_lpszClientUnicodeMenuName) = names[1];
+    }
+    int unicode = !(flags & CSF_ANSIPROC);
+    AREA(o + W32K_CLS_Unicode_BIT / 8)[0] |= (uint8_t)((unicode ? 1 : 0) << (W32K_CLS_Unicode_BIT % 8));
+    if (k->global)
+        AREA(o + W32K_CLS_Global_BIT / 8)[0] |= (uint8_t)(1 << (W32K_CLS_Global_BIT % 8));
+    if (verbose)
+        fprintf(stderr, "nnt:   class %s (%#x), fnid %#x\n", name, atom, fnid);
+    done_value(c, atom);
+}
+
+/* NtUserGetClassInfo(hInstance, ClassName, WNDCLASSEXW *, LPWSTR *menu name, ansi) */
+void nt_user_get_class_info(struct call *c)
+{
+    uint16_t atom = class_atom(c, arg(c, 1), 0, 0, 0);
+    struct cls *k = atom ? class_find(c->q.pid, atom, arg(c, 0)) : 0;
+    if (!k) {
+        set_last_error(c, ERROR_CLASS_DOES_NOT_EXIST);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t o = k->off;
+    uint8_t wc[80] = { 0 };
+    *(uint32_t *)wc = 80;
+    *(uint32_t *)(wc + 4) = A32(o + W32K_CLS_style);
+    *(uint64_t *)(wc + 8) = A64(o + W32K_CLS_lpfnWndProc);
+    *(uint32_t *)(wc + 16) = A32(o + W32K_CLS_cbclsExtra);
+    *(uint32_t *)(wc + 20) = A32(o + W32K_CLS_cbwndExtra);
+    *(uint64_t *)(wc + 24) = k->hmod;
+    *(uint64_t *)(wc + 48) = A64(o + W32K_CLS_hbrBackground);
+    *(uint64_t *)(wc + 64) = atom;      /* lpszClassName: (user32 puts the caller's back) */
+    uint64_t menu = A64(o + ((uint32_t)arg(c, 4) ? W32K_CLS_lpszClientAnsiMenuName : W32K_CLS_lpszClientUnicodeMenuName));
+    if (poke(c->q.pid, arg(c, 2), wc, sizeof wc) || (arg(c, 3) && poke(c->q.pid, arg(c, 3), &menu, 8))) {
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, atom);
+}
+
+/* NtUserFindExistingCursorIcon: no cursors and icons yet (user32 makes its own then) */
+void nt_user_find_existing_cursor_icon(struct call *c)
+{
+    done_value(c, 0);
+}
+
+/* ---- windows ---- */
+
+#define WND(o, f) ((o) + W32K_WND_##f)
+
+static uint32_t wnd_of(uint64_t hwnd)
+{
+    int64_t i = handle_entry(hwnd, TYPE_WINDOW);
+    return i < 0 ? 0 : OFF(A64(HE(i) + W32K_USER_HANDLE_ENTRY_ptr));
+}
+
+static uint64_t hwnd_of(uint32_t w)
+{
+    return w ? A64(WND(w, head) + W32K_THRDESKHEAD_h) : 0;
+}
+
+static void desktop_init(void)
+{
+    desk_info = heap_alloc(W32K_DESKTOPINFO_SIZE);
+    desk_wnd = heap_alloc(W32K_WND_SIZE);
+    if (!desk_info || !desk_wnd)
+        return;
+    A64(desk_info + W32K_DESKTOPINFO_pvDesktopBase) = SP(OFF_DESK);
+    A64(desk_info + W32K_DESKTOPINFO_pvDesktopLimit) = SP(W32K_SIZE);
+    A64(desk_info + W32K_DESKTOPINFO_spwnd) = SP(desk_wnd);
+    desk_hwnd = handle_make(TYPE_WINDOW, desk_wnd, 0);
+    uint32_t w = desk_wnd;
+    A64(WND(w, head) + W32K_THRDESKHEAD_h) = desk_hwnd;
+    A64(WND(w, head) + W32K_THRDESKHEAD_rpdesk) = SP(desk_info);
+    A64(WND(w, head) + W32K_THRDESKHEAD_pSelf) = SP(w);
+    A32(WND(w, style)) = WS_POPUP | WS_VISIBLE | 0x02000000u /* WS_CLIPCHILDREN */;
+    A32(WND(w, fnid)) = FNID_DESKTOP;
+    int32_t scr[4] = { 0, 0, (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet),
+                       (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4) };
+    memcpy(AREA(WND(w, rcWindow)), scr, 16);
+    memcpy(AREA(WND(w, rcClient)), scr, 16);
+}
+
+/* (the window at w: out of its parent's list, its handle and memory gone) */
+static void wnd_free(uint32_t w)
+{
+    uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
+    uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));
+    if (prev)
+        A64(WND(OFF(prev), spwndNext)) = next;
+    else if (parent)
+        A64(WND(parent, spwndChild)) = next;
+    if (next)
+        A64(WND(OFF(next), spwndPrev)) = prev;
+    uint64_t name = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
+    if (name)
+        heap_free(OFF(name));
+    handle_drop(hwnd_of(w));
+    heap_free(w);
+}
+
+/* a window's text (UTF-16, n characters) as its strName (old one freed); -1: no room */
+static int wnd_set_text(uint32_t w, const uint16_t *s, uint32_t n)
+{
+    uint32_t t = heap_alloc((n + 1) * 2);
+    if (!t)
+        return -1;
+    memcpy(AREA(t), s, n * 2);
+    uint64_t old = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
+    if (old)
+        heap_free(OFF(old));
+    A32(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Length) = n * 2;
+    A32(WND(w, strName) + W32K_LARGE_UNICODE_STRING_MaximumLength_BIT / 8) = (n + 1) * 2;  /* (bAnsi, the top bit: 0) */
+    A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer) = SP(t);
+    return 0;
+}
+
+/* a window procedure called (USER32_CALLBACK_WINDOWPROC); lbuf: lParam's packed contents (-1 size: a value) */
+static void wnd_call(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, const void *lbuf,
+                     int32_t lsize, callback_k *k, void *state)
+{
+    size_t n = W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (lsize > 0 ? (size_t)lsize : 0);
+    uint8_t *a = calloc(1, n);
+    if (!a) {
+        k(c, state, 0, 0, STATUS_NO_MEMORY);
+        return;
+    }
+    uint64_t hwnd = hwnd_of(w), base = w32k_view(c->q.pid);
+    *(uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Proc) = A64(WND(w, lpfnWndProc));
+    *(uint32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_IsAnsiProc) = (A32(WND(w, state)) & WNDS_ANSIWINDOWPROC) != 0;
+    *(uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Wnd) = hwnd;
+    *(uint32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Msg) = msg;
+    *(uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_wParam) = wp;
+    *(uint64_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParam) = lp;
+    *(int32_t *)(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_lParamBufferSize) = lsize;
+    if (lsize > 0)
+        memcpy(a + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, lbuf, (size_t)lsize);
+    /* the CLIENTINFO's CallbackWnd: user32's shortcut to the window being called */
+    uint64_t cw[2] = { hwnd, base + w };
+    if (c->q.teb)
+        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_CallbackWnd, cw, sizeof cw);
+    if (verbose)
+        fprintf(stderr, "nnt:   message %#x to %#llx\n", msg, (unsigned long long)hwnd);
+    user_callback(c, 0 /* USER32_CALLBACK_WINDOWPROC */, a, (uint32_t)n, k, state);
+    free(a);
+}
+
+/* (a window's callback over: user32's shortcut cleared, as win32k does) */
+static void cbwnd_clear(struct call *c)
+{
+    uint64_t cw[2] = { 0, 0 };
+    if (c->q.teb)
+        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_CallbackWnd, cw, sizeof cw);
+}
+
+static uint64_t cb_result(const void *r, uint32_t len)
+{
+    return len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE
+               ? *(const uint64_t *)((const uint8_t *)r + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_Result)
+               : 0;
+}
+
+/* NtUserCreateWindowEx's state through its callbacks */
+struct create {
+    uint32_t w, step;
+    uint8_t cs[CS_SIZE + 1024];         /* the packed CREATESTRUCTW */
+    int32_t cs_size;
+};
+
+static void create_fail(struct call *c, struct create *s)
+{
+    uint32_t w = s->w;
+    wnd_free(w);
+    callback_finish(c, 0);              /* (frees s) */
+}
+
+static void create_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status);
+
+static void create_step(struct call *c, struct create *s)
+{
+    uint32_t w = s->w;
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rc = (int32_t *)AREA(WND(w, rcClient));
+    switch (s->step++) {
+    case 0:
+        wnd_call(c, w, WM_NCCREATE, 0, 0, s->cs, s->cs_size, create_next, s);
+        return;
+    case 1: {                           /* (the window's rectangle in, the client's out) */
+        int32_t r[4];
+        memcpy(r, rw, 16);
+        wnd_call(c, w, WM_NCCALCSIZE, 0, 0, r, 16, create_next, s);
+        return;
+    }
+    case 2:
+        wnd_call(c, w, WM_CREATE, 0, 0, s->cs, s->cs_size, create_next, s);
+        return;
+    case 3:
+        wnd_call(c, w, WM_SIZE, 0 /* SIZE_RESTORED */,
+                 (uint64_t)(uint16_t)(rc[2] - rc[0]) | (uint64_t)(uint16_t)(rc[3] - rc[1]) << 16, 0, -1, create_next, s);
+        return;
+    case 4:
+        wnd_call(c, w, WM_MOVE, 0, (uint64_t)(uint16_t)rc[0] | (uint64_t)(uint16_t)rc[1] << 16, 0, -1, create_next, s);
+        return;
+    default: {
+        uint64_t h = hwnd_of(w);
+        if (verbose)
+            fprintf(stderr, "nnt:   window %#llx made\n", (unsigned long long)h);
+        callback_finish(c, h);
+        return;
+    }
+    }
+}
+
+static void create_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct create *s = state;
+    uint64_t r = cb_result(res, len);
+    cbwnd_clear(c);
+    if (status) {
+        create_fail(c, s);
+        return;
+    }
+    switch (s->step) {
+    case 1:                             /* WM_NCCREATE: FALSE ends it */
+        if (!r) {
+            create_fail(c, s);
+            return;
+        }
+        break;
+    case 2:                             /* WM_NCCALCSIZE: the client rectangle */
+        if (len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 16)
+            memcpy(AREA(WND(s->w, rcClient)), (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE, 16);
+        break;
+    case 3:                             /* WM_CREATE: -1 ends it */
+        if ((int64_t)r == -1) {
+            create_fail(c, s);
+            return;
+        }
+        break;
+    }
+    create_step(c, s);
+}
+
+/* a LARGE_STRING (Length, MaximumLength:31, bAnsi:1, Buffer) as UTF-16 into w (max n chars): its length, -1 bad;
+   *atom: its Buffer, if an atom */
+static int read_large_string(struct call *c, uint64_t ls, uint16_t *w, int n, uint16_t *atom)
+{
+    struct { uint32_t len, max; uint64_t buf; } l;
+    *atom = 0;
+    if (!ls || peek(c->q.pid, ls, &l, sizeof l))
+        return -1;
+    if (!l.len && l.buf < 0x10000) {
+        *atom = (uint16_t)l.buf;
+        return 0;
+    }
+    int ansi = (l.max >> 31) & 1;
+    uint32_t chars = ansi ? l.len : l.len / 2;
+    if (chars > (uint32_t)n)
+        chars = (uint32_t)n;
+    if (!ansi)
+        return chars && peek(c->q.pid, l.buf, w, chars * 2) ? -1 : (int)chars;
+    uint8_t b[1024];
+    if (chars > sizeof b)
+        chars = sizeof b;
+    if (chars && peek(c->q.pid, l.buf, b, chars))
+        return -1;
+    for (uint32_t i = 0; i < chars; i++)
+        w[i] = b[i];                    /* (Latin-1: the ANSI code page's lower half, later the table) */
+    return (int)chars;
+}
+
+/* NtUserCreateWindowEx(exstyle, ClassName, ClsVersion, WindowName, style, x, y, cx, cy, parent, menu,
+                        hInstance, lpParam, flags, acbiBuffer) */
+void nt_user_create_window_ex(struct call *c)
+{
+    struct gthr *t = gui_thread(c);
+    uint32_t ex = (uint32_t)arg(c, 0), style = (uint32_t)arg(c, 4);
+    int32_t x = (int32_t)arg(c, 5), y = (int32_t)arg(c, 6), cx = (int32_t)arg(c, 7), cy = (int32_t)arg(c, 8);
+    uint64_t parent_h = arg(c, 9), menu = arg(c, 10), hinst = arg(c, 11), param = arg(c, 12);
+    uint16_t cname[256], wname[512], catom, natom;
+    int cn = read_large_string(c, arg(c, 1), cname, 255, &catom);
+    int wn = arg(c, 3) ? read_large_string(c, arg(c, 3), wname, 511, &natom) : 0;
+    if (!t || cn < 0 || wn < 0) {
+        done_value(c, 0);
+        return;
+    }
+    if (!catom) {
+        char u8[512];
+        size_t o = 0;
+        for (int i = 0; i < cn && o + 4 < sizeof u8; i++)
+            o += utf8(cname[i], u8 + o);
+        u8[o] = 0;
+        catom = atom_find(u8, 0);
+    }
+    struct cls *k = catom ? class_find(c->q.pid, catom, hinst) : 0;
+    if (!k) {
+        set_last_error(c, ERROR_CANNOT_FIND_WND_CLASS);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t parent = desk_wnd, owner = 0;
+    if (parent_h) {
+        uint32_t p = wnd_of(parent_h);
+        if (!p) {
+            set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+            done_value(c, 0);
+            return;
+        }
+        if (style & WS_CHILD)
+            parent = p;
+        else
+            owner = p;
+    }
+    uint32_t extra = A32(k->off + W32K_CLS_cbwndExtra);
+    uint32_t w = heap_alloc(W32K_WND_SIZE + extra);
+    struct create *s = calloc(1, sizeof *s);
+    uint64_t h = w ? handle_make(TYPE_WINDOW, w, SP(t->ti)) : 0;
+    if (!h || !s) {
+        if (h)
+            handle_drop(h);
+        heap_free(w);
+        free(s);
+        done_value(c, 0);
+        return;
+    }
+    /* the defaults Windows gives (CW_USEDEFAULT: overlapped windows only) */
+    int32_t sw = (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet), sh = (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4);
+    if (!(style & (WS_CHILD | WS_POPUP))) {
+        static int cascade;
+        if (x == CW_USEDEFAULT) {
+            x = y = 26 * (cascade++ % 8);   /* (y as x's) */
+        }
+        if (cx == CW_USEDEFAULT) {
+            cx = sw * 3 / 4;
+            cy = sh * 3 / 4;
+        }
+        style |= WS_CLIPSIBLINGS | WS_CAPTION;
+    } else {
+        if (x == CW_USEDEFAULT)
+            x = y = 0;
+        if (cx == CW_USEDEFAULT)
+            cx = cy = 0;
+    }
+    if ((style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME) || (ex & WS_EX_DLGMODALFRAME))
+        ex |= WS_EX_WINDOWEDGE;
+    int32_t px = parent == desk_wnd ? 0 : ((int32_t *)AREA(WND(parent, rcClient)))[0];
+    int32_t py = parent == desk_wnd ? 0 : ((int32_t *)AREA(WND(parent, rcClient)))[1];
+    int32_t r[4] = { px + x, py + y, px + x + cx, py + y + cy };
+
+    A64(WND(w, head) + W32K_THRDESKHEAD_h) = h;
+    A64(WND(w, head) + W32K_THRDESKHEAD_pti) = SP(t->ti);
+    A64(WND(w, head) + W32K_THRDESKHEAD_rpdesk) = SP(desk_info);
+    A64(WND(w, head) + W32K_THRDESKHEAD_pSelf) = SP(w);
+    uint32_t csf = A32(k->off + W32K_CLS_CSF_flags);
+    A32(WND(w, state)) = (csf & CSF_ANSIPROC) ? WNDS_ANSIWINDOWPROC : 0;
+    A32(WND(w, state2)) = WNDS2_WIN31COMPAT | WNDS2_WIN40COMPAT;
+    A32(WND(w, ExStyle)) = ex;
+    A32(WND(w, style)) = style & ~WS_VISIBLE;   /* (shown later: painting's step) */
+    A64(WND(w, hModule)) = hinst;
+    A32(WND(w, fnid)) = A32(k->off + W32K_CLS_fnid);
+    A64(WND(w, spwndParent)) = SP(parent);
+    A64(WND(w, spwndOwner)) = owner ? SP(owner) : 0;
+    memcpy(AREA(WND(w, rcWindow)), r, 16);
+    memcpy(AREA(WND(w, rcClient)), r, 16);
+    A64(WND(w, lpfnWndProc)) = A64(k->off + W32K_CLS_lpfnWndProc);
+    A64(WND(w, pcls)) = SP(k->off);
+    A64(WND(w, IDMenu)) = menu;
+    A32(WND(w, cbwndExtra)) = extra;
+    A64(WND(w, spwndLastActive)) = SP(w);
+    AREA(W32K_WND_Unicode_BIT / 8 + w)[0] |= (uint8_t)(1 << (W32K_WND_Unicode_BIT % 8));
+    /* first among its parent's children (the top of their order) */
+    uint64_t first = A64(WND(parent, spwndChild));
+    A64(WND(w, spwndNext)) = first;
+    if (first)
+        A64(WND(OFF(first), spwndPrev)) = SP(w);
+    A64(WND(parent, spwndChild)) = SP(w);
+
+    /* CREATESTRUCTW, packed: the strings after it, their offsets in it (PackParam) */
+    uint8_t *cs = s->cs;
+    *(uint64_t *)(cs + 0) = param;
+    *(uint64_t *)(cs + 8) = hinst;
+    *(uint64_t *)(cs + 16) = menu;
+    *(uint64_t *)(cs + 24) = parent_h;
+    *(int32_t *)(cs + 32) = cy;
+    *(int32_t *)(cs + 36) = cx;
+    *(int32_t *)(cs + 40) = y;
+    *(int32_t *)(cs + 44) = x;
+    *(uint32_t *)(cs + 48) = style;
+    *(uint64_t *)(cs + 56) = CS_SIZE;
+    uint32_t at = CS_SIZE;
+    memcpy(cs + at, wname, (size_t)wn * 2);
+    at += (uint32_t)wn * 2;
+    *(uint16_t *)(cs + at) = 0;
+    at += 2;
+    *(uint64_t *)(cs + 64) = at;
+    if (cn > 0) {
+        *(uint16_t *)(cs + at) = 'S';
+        memcpy(cs + at + 2, cname, (size_t)cn * 2);
+        at += 2 + (uint32_t)cn * 2;
+        *(uint16_t *)(cs + at) = 0;
+        at += 2;
+    } else {
+        *(uint16_t *)(cs + at) = 'A';
+        *(uint16_t *)(cs + at + 2) = catom;
+        at += 4;
+    }
+    *(uint32_t *)(cs + 72) = ex;
+    s->cs_size = (int32_t)at;
+    s->w = w;
+    create_step(c, s);
+}
+
+/* NtUserDefSetText(hwnd, LARGE_STRING *): DefWindowProc's WM_SETTEXT (and WM_NCCREATE's text) */
+void nt_user_def_set_text(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    uint16_t s[1024], atom;
+    int n = arg(c, 1) ? read_large_string(c, arg(c, 1), s, 1024, &atom) : 0;
+    if (!w || n < 0 || wnd_set_text(w, s, (uint32_t)n)) {
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, 1);
+}
+
+/* NtUserDestroyWindow(hwnd): WM_DESTROY, WM_NCDESTROY, then gone */
+struct destroy { uint32_t w, step; };
+
+static void destroy_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res;
+    (void)len;
+    (void)status;
+    struct destroy *s = state;
+    uint32_t w = s->w;
+    cbwnd_clear(c);
+    if (s->step++ == 0) {
+        wnd_call(c, w, WM_NCDESTROY, 0, 0, 0, -1, destroy_next, s);
+        return;
+    }
+    wnd_free(w);
+    callback_finish(c, 1);
+}
+
+void nt_user_destroy_window(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    struct destroy *s = w ? calloc(1, sizeof *s) : 0;
+    if (!s || w == desk_wnd) {
+        free(s);
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    s->w = w;
+    A32(WND(w, state)) |= WNDS_DESTROYED;
+    /* (its children first: later, with children) */
+    wnd_call(c, w, WM_DESTROY, 0, 0, 0, -1, destroy_next, s);
+}
+
+/* NtUserSetWindowLongPtr / NtUserSetWindowLong(hwnd, index, value, ansi): the old value */
+static void set_long(struct call *c, int wide)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    int32_t i = (int32_t)arg(c, 1);
+    uint64_t v = arg(c, 2), old = 0;
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    if (i >= 0) {
+        uint32_t extra = A32(WND(w, cbwndExtra)), n = wide ? 8 : 4;
+        if ((uint32_t)i + n > extra) {
+            set_last_error(c, 1413);    /* ERROR_INVALID_INDEX */
+            done_value(c, 0);
+            return;
+        }
+        memcpy(&old, AREA(w + W32K_WND_SIZE + (uint32_t)i), n);
+        memcpy(AREA(w + W32K_WND_SIZE + (uint32_t)i), &v, n);
+        done_value(c, old);
+        return;
+    }
+    switch (i) {
+    case -16:                           /* GWL_STYLE */
+        old = A32(WND(w, style));
+        A32(WND(w, style)) = (uint32_t)v;
+        break;
+    case -20:                           /* GWL_EXSTYLE */
+        old = A32(WND(w, ExStyle));
+        A32(WND(w, ExStyle)) = (uint32_t)v;
+        break;
+    case -4:                            /* GWLP_WNDPROC */
+        old = A64(WND(w, lpfnWndProc));
+        A64(WND(w, lpfnWndProc)) = v;
+        if ((uint32_t)arg(c, 3))
+            A32(WND(w, state)) |= WNDS_ANSIWINDOWPROC;
+        else
+            A32(WND(w, state)) &= ~WNDS_ANSIWINDOWPROC;
+        break;
+    case -6:                            /* GWLP_HINSTANCE */
+        old = A64(WND(w, hModule));
+        A64(WND(w, hModule)) = v;
+        break;
+    case -12:                           /* GWLP_ID */
+        old = A64(WND(w, IDMenu));
+        A64(WND(w, IDMenu)) = v;
+        break;
+    case -21:                           /* GWLP_USERDATA */
+        old = A64(WND(w, dwUserData));
+        A64(WND(w, dwUserData)) = v;
+        break;
+    default:
+        set_last_error(c, 1413);
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, old);
+}
+
+void nt_user_set_window_long_ptr(struct call *c) { set_long(c, 1); }
+void nt_user_set_window_long(struct call *c) { set_long(c, 0); }
+
+/* ---- messages ---- */
+
+/* NtUserPostMessage(hwnd, msg, wParam, lParam): to the window's thread's queue (0: the caller's) */
+void nt_user_post_message(struct call *c)
+{
+    uint64_t hwnd = arg(c, 0);
+    struct gthr *t;
+    if (hwnd) {
+        uint32_t w = wnd_of(hwnd);
+        t = w ? gthr_of(A64(WND(w, head) + W32K_THRDESKHEAD_pti)) : 0;
+    } else
+        t = gui_thread(c);
+    struct qmsg *m = t ? calloc(1, sizeof *m) : 0;
+    if (!m) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    m->hwnd = hwnd;
+    m->msg = (uint32_t)arg(c, 1);
+    m->wp = arg(c, 2);
+    m->lp = arg(c, 3);
+    m->time = now_ms();
+    *t->posted_end = m;
+    t->posted_end = &m->next;
+    queue_bits(t);
+    done_value(c, 1);
+    if (t->getting) {                   /* (a GetMessage waiting: it has one) */
+        struct call *g = t->getting;
+        t->getting = 0;
+        nt_user_get_message(g);
+    }
+}
+
+/* the first message matching (hwnd 0: any; min..max, 0 0: any); removed if asked */
+static struct qmsg *take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove)
+{
+    for (struct qmsg **e = &t->posted; *e; e = &(*e)->next) {
+        struct qmsg *m = *e;
+        if (hwnd && m->hwnd != hwnd)
+            continue;
+        if ((lo || hi) && (m->msg < lo || m->msg > hi))
+            continue;
+        if (remove) {
+            *e = m->next;
+            if (!*e)
+                t->posted_end = e;
+        }
+        return m;
+    }
+    return 0;
+}
+
+/* MSG: hwnd, message, wParam, lParam, time, pt, lPrivate */
+static int msg_out(struct call *c, uint64_t at, struct qmsg *m)
+{
+    uint8_t b[48] = { 0 };
+    *(uint64_t *)(b + 0) = m->hwnd;
+    *(uint32_t *)(b + 8) = m->msg;
+    *(uint64_t *)(b + 16) = m->wp;
+    *(uint64_t *)(b + 24) = m->lp;
+    *(uint32_t *)(b + 32) = m->time;
+    memcpy(b + 36, AREA(OFF_SI + W32K_SERVERINFO_ptCursor), 8);
+    return poke(c->q.pid, at, b, sizeof b);
+}
+
+/* NtUserPeekMessage(MSG *, hwnd, min, max, remove) */
+void nt_user_peek_message(struct call *c)
+{
+    struct gthr *t = gui_thread(c);
+    if (!t) {
+        done_value(c, 0);
+        return;
+    }
+    int remove = ((uint32_t)arg(c, 4) & 1) != 0;   /* PM_REMOVE */
+    struct qmsg *m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove);
+    struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
+    if (!m && t->quit) {
+        m = &quit;
+        if (remove)
+            t->quit = 0;
+    }
+    if (!m) {
+        queue_bits(t);
+        done_value(c, 0);
+        return;
+    }
+    int bad = msg_out(c, arg(c, 0), m);
+    if (remove && m != &quit)
+        free(m);
+    queue_bits(t);
+    done_value(c, bad ? 0 : 1);
+}
+
+/* NtUserGetMessage(MSG *, hwnd, min, max): waits; FALSE for WM_QUIT */
+void nt_user_get_message(struct call *c)
+{
+    struct gthr *t = gui_thread(c);
+    if (!t) {
+        done_value(c, (uint64_t)-1);
+        return;
+    }
+    struct qmsg *m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1);
+    if (!m && t->quit) {
+        struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
+        t->quit = 0;
+        queue_bits(t);
+        done_value(c, msg_out(c, arg(c, 0), &quit) ? (uint64_t)-1 : 0);
+        return;
+    }
+    if (!m) {                           /* (waits: answered when a message comes) */
+        queue_bits(t);
+        t->getting = c;
+        return;
+    }
+    int bad = msg_out(c, arg(c, 0), m);
+    free(m);
+    queue_bits(t);
+    done_value(c, bad ? (uint64_t)-1 : 1);
+}
+
+/* the system's metric i */
+static int32_t met(int i)
+{
+    return (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4 * (uint32_t)i);
+}
+
+/* a window's non-client edges (Windows' classic frame): l, t, r, b inward */
+static void nc_edges(uint32_t w, int32_t e[4])
+{
+    uint32_t st = A32(WND(w, style)), ex = A32(WND(w, ExStyle));
+    int32_t fx = 0, fy = 0;
+    if (st & WS_THICKFRAME) {
+        fx = met(32);                   /* SM_CXFRAME */
+        fy = met(33);
+    } else if ((st & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME)) {
+        fx = met(7);                    /* SM_CXDLGFRAME */
+        fy = met(8);
+    } else if (st & 0x00800000u) {      /* WS_BORDER */
+        fx = met(5);
+        fy = met(6);
+    }
+    e[0] = e[2] = fx;
+    e[1] = e[3] = fy;
+    if ((st & WS_CAPTION) == WS_CAPTION)
+        e[1] += (ex & 0x80u /* WS_EX_TOOLWINDOW */) ? met(51) : met(4);    /* SM_CYSMCAPTION, SM_CYCAPTION */
+    if (A64(WND(w, IDMenu)) && !(st & WS_CHILD))
+        e[1] += met(15);                /* SM_CYMENU */
+    if (ex & 0x200u) {                  /* WS_EX_CLIENTEDGE */
+        e[0] += met(45);
+        e[2] += met(45);
+        e[1] += met(46);
+        e[3] += met(46);
+    }
+    if (st & 0x00200000u)               /* WS_VSCROLL */
+        e[2] += met(2);
+    if (st & 0x00100000u)               /* WS_HSCROLL */
+        e[3] += met(3);
+}
+
+/* NtUserMessageCall's FNID_DEFWINDOWPROC: what user32's DefWindowProc hands win32k */
+static void def_window_proc(struct call *c, uint32_t w)
+{
+    uint32_t msg = (uint32_t)arg(c, 1);
+    uint64_t wp = arg(c, 2), lp = arg(c, 3), result = 0;
+    if (msg == WM_NCCALCSIZE) {         /* lParam: the window's RECT (or NCCALCSIZE_PARAMS: its first) -> the client's */
+        int32_t r[4], e[4];
+        if (!lp || peek(c->q.pid, lp, r, 16)) {
+            done_value(c, 0);
+            return;
+        }
+        nc_edges(w, e);
+        r[0] += e[0];
+        r[1] += e[1];
+        r[2] -= e[2];
+        r[3] -= e[3];
+        if (r[2] < r[0])
+            r[2] = r[0];
+        if (r[3] < r[1])
+            r[3] = r[1];
+        poke(c->q.pid, lp, r, 16);
+        (void)wp;
+    } else {
+        fprintf(stderr, "nnt: DefWindowProc (win32k's part): message %#x not implemented\n", msg);
+    }
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), &result, 8);
+    done_value(c, 1);
+}
+
+/* NtUserMessageCall(hwnd, msg, wParam, lParam, ResultInfo, type, ansi): SendMessage and kin
+   that user32 hands win32k. Within the calling thread: the procedure, through the callback */
+struct send { uint64_t result_at; };
+
+static void send_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct send *s = state;
+    uint64_t r = cb_result(res, len);
+    cbwnd_clear(c);
+    if (s->result_at)
+        poke(c->q.pid, s->result_at, &r, 8);
+    callback_finish(c, status ? 0 : 1);
+}
+
+void nt_user_message_call(struct call *c)
+{
+    uint32_t type = (uint32_t)arg(c, 5);
+    uint32_t w = wnd_of(arg(c, 0));
+    struct gthr *t = gui_thread(c);
+    if (type == FNID_SENDMESSAGE && w && t && A64(WND(w, head) + W32K_THRDESKHEAD_pti) == SP(t->ti)) {
+        struct send *s = calloc(1, sizeof *s);
+        if (!s) {
+            done_value(c, 0);
+            return;
+        }
+        s->result_at = arg(c, 4);
+        wnd_call(c, w, (uint32_t)arg(c, 1), arg(c, 2), arg(c, 3), 0, -1, send_done, s);
+        return;
+    }
+    if (type == FNID_DEFWINDOWPROC && w) {
+        def_window_proc(c, w);
+        return;
+    }
+    fprintf(stderr, "nnt: NtUserMessageCall: type %#x (message %#x) not implemented\n", type, (uint32_t)arg(c, 1));
+    done_value(c, 0);
+}
+
+/* NtUserGetThreadState(routine) */
+void nt_user_get_thread_state(struct call *c)
+{
+    struct gthr *t = gui_thread(c);
+    uint32_t r = (uint32_t)arg(c, 0);
+    if (!t) {
+        done_value(c, 0);
+        return;
+    }
+    switch (r) {
+    case 18:                            /* THREADSTATE_GETTHREADINFO */
+        done_value(c, SP(t->ti));
+        return;
+    case 7:                             /* THREADSTATE_CHANGEBITS */
+        done_value(c, *(uint16_t *)AREA(t->cti + W32K_CLIENTTHREADINFO_fsChangeBits));
+        return;
+    case 11:                            /* THREADSTATE_GETMESSAGETIME */
+        done_value(c, now_ms());
+        return;
+    case 0: case 1: case 2:             /* focus, active, capture: none yet */
+    case 5:                             /* GETINPUTSTATE */
+    case 9:                             /* GETMESSAGEEXTRAINFO */
+    case 10:                            /* INSENDMESSAGE */
+        done_value(c, 0);
+        return;
+    }
+    fprintf(stderr, "nnt: NtUserGetThreadState: %u not implemented\n", r);
+    done_value(c, 0);
+}
+
+/* ---- start, end ---- */
+
+void win_init(void)
+{
+    heap_init();
+    desktop_init();
+}
+
+void win_gone(int pid)
+{
+    if (!w32k_area)
+        return;
+    /* its threads' windows (the desktop's children, and theirs: later) */
+    for (int i = 0; i < NGTHR; i++) {
+        struct gthr *t = &gthr[i];
+        if (t->pid != pid)
+            continue;
+        for (uint32_t e = 0; e < N_HE; e++)
+            if (*AREA(HE(e) + W32K_USER_HANDLE_ENTRY_type) == TYPE_WINDOW &&
+                A64(HE(e) + W32K_USER_HANDLE_ENTRY_pi) == SP(t->ti))
+                wnd_free(OFF(A64(HE(e) + W32K_USER_HANDLE_ENTRY_ptr)));
+        while (t->posted) {
+            struct qmsg *m = t->posted;
+            t->posted = m->next;
+            free(m);
+        }
+        heap_free(t->ti);
+        heap_free(t->cti);
+        memset(t, 0, sizeof *t);
+    }
+    for (int i = 0; i < NCLASS; i++)
+        if (classes[i].pid == pid) {
+            heap_free(classes[i].off);
+            memset(&classes[i], 0, sizeof classes[i]);
+        }
+    for (int i = 0; i < 64; i++)
+        if (gproc[i].pid == pid) {
+            heap_free(gproc[i].ppi);
+            gproc[i].pid = 0;
+        }
+}
