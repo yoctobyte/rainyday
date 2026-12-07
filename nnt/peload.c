@@ -253,10 +253,11 @@ __asm__(".text\n"
         ".globl pe_start\npe_start:\n"
         "  mov %rcx, pe_entry(%rip)\n"
         "  call 2f\n"
-        "  sub $0x20, %rsp\n  mov pe_entry(%rip), %rax\n  call *%rax\n  add $0x20, %rsp\n"
-        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n"
+        "  jmp 3f\n"                   /* (pxx sizes a %rip-relative operand a byte short: none between a label and its use) */
         "2:\n  pop %rax\n  mov %rsi, %rsp\n  mov %rdx, %r9\n  mov %r8, %rdx\n"
-        "  xor %ecx, %ecx\n  xor %r8d, %r8d\n  mov %rax, (%rsp)\n  xor %ebp, %ebp\n  jmp *%rdi\n");
+        "  xor %ecx, %ecx\n  xor %r8d, %r8d\n  mov %rax, (%rsp)\n  xor %ebp, %ebp\n  jmp *%rdi\n"
+        "3:\n  sub $0x20, %rsp\n  mov pe_entry(%rip), %rax\n  call *%rax\n  add $0x20, %rsp\n"
+        "  mov %eax, %edx\n  mov $-1, %r10\n  mov $266, %eax\n  sub $0x28, %rsp\n  syscall\n1: jmp 1b\n");
 extern void pe_jump(uint64_t entry, uint64_t rsp, uint64_t peb) __attribute__((noreturn));
 extern void pe_start(uint64_t thunk, uint64_t rsp, uint64_t ctx, uint64_t entry, uint64_t ntdll) __attribute__((noreturn));
 

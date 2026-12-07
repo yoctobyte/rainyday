@@ -49,12 +49,22 @@ static void write_ppm(struct win *w)
     FILE *f = fopen(tmp, "w");
     if (!f)
         return;
-    fprintf(f, "P6\n%d %d\n255\n", (int)w->w, (int)w->h);
-    for (int32_t i = 0; i < w->w * w->h; i++) {
-        uint8_t rgb[3] = { (uint8_t)(w->px[i] >> 16), (uint8_t)(w->px[i] >> 8), (uint8_t)w->px[i] };
-        fwrite(rgb, 3, 1, f);
+    size_t n = (size_t)w->w * (size_t)w->h;
+    uint8_t *rgb = malloc(n * 3 + 1);           /* (all at once: one write, whatever the C library buffers) */
+    if (!rgb) {
+        fclose(f);
+        unlink(tmp);
+        return;
     }
-    if (fclose(f) == 0)
+    for (size_t i = 0; i < n; i++) {
+        rgb[3 * i] = (uint8_t)(w->px[i] >> 16);
+        rgb[3 * i + 1] = (uint8_t)(w->px[i] >> 8);
+        rgb[3 * i + 2] = (uint8_t)w->px[i];
+    }
+    fprintf(f, "P6\n%d %d\n255\n", (int)w->w, (int)w->h);
+    int bad = fwrite(rgb, 3, n, f) != n;
+    free(rgb);
+    if (fclose(f) == 0 && !bad)
         rename(tmp, p);
     else
         unlink(tmp);
