@@ -27,6 +27,7 @@ CC=${RULSWCC:-gcc -O2 -Wall -static}
 $CC -I"$here/../include/uapi" -o "$work/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c || exit 1
 $CC -I"$here/../include/uapi" -o "$work/rulswtest" "$here/../user/rulswtest.c" || exit 1
 $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../nnt/peload.c" || exit 1
+$CC -o "$work/nnt-ppm" "$here/../nnt/nnt-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -e ntmain \
   -Wl,--subsystem,console -o "$work/ntraw.exe" "$here/../user/ntraw.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/nthello.exe" "$here/../user/nthello.c" -lkernel32 || exit 1
@@ -77,7 +78,7 @@ mkdir -p /proc /tmp
 mount -t proc proc /proc
 rulswtest 2>&1 | sed 's/^/rulsw: without nnt: /'
 mkdir -p /tmp/disp
-NNT_TEST=1 NNT_DISPLAY=dump:/tmp/disp nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+NNT_TEST=1 NNT_DISPLAY=ppm:/tmp/disp nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/nnt.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 rulswtest; echo "rulsw: exit $?"
 ntraw.exe | sed "s/^/rulsw: /"
@@ -100,7 +101,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
-  # (the dump backend's picture: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
+  # (the ppm backend's picture, through NNT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
   echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
@@ -117,7 +118,7 @@ poweroff -f
 EOS
 [[ ${NNT_VERBOSE:-} == 1 ]] && sed -i 's| nnt > /tmp/nnt.log| nnt -v > /tmp/nnt.log|' "$work/run.sh"   # (debugging: every call logged)
 chmod 755 "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "${m2[@]}" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "usr/lib/nnt/nnt-ppm=$work/nnt-ppm" "${m2[@]}" >/dev/null
 timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
   </dev/null >/dev/null 2>&1

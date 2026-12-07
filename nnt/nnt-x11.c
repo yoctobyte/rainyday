@@ -1,0 +1,290 @@
+/* nnt-x11: NNT's X11 display backend (ticket 0084, M4 step 6), a helper
+   process NNT starts (backend_proto.h: its socket is fd 3; argv[1] the X
+   display, empty: $DISPLAY). Each NNT top-level window is an X window
+   (popups override-redirect, placed where win32k says); its pixels are
+   NNT's shared memory, put to the window with MIT-SHM (the fd handed to
+   the X server, no copy here) or, without it, with PutImage from our own
+   mapping. Exposes are redrawn from that memory without asking NNT.
+   Needs a TrueColor visual of depth 24 with 32-bit pixels 0x00RRGGBB (the
+   usual one); other visuals: later.
+     cc -O2 -o nnt-x11 nnt-x11.c $(pkg-config --cflags --libs xcb xcb-shm) */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <xcb/shm.h>
+#include <xcb/xcb.h>
+
+#include "backend_proto.h"
+
+enum { BK_TOPLEVEL, BK_POPUP };
+#define BK_CAN_POSITION 1u
+
+static xcb_connection_t *x;
+static xcb_screen_t *scr;
+static int shm;                         /* MIT-SHM with fds (1.2) */
+static int sock = 3;
+static xcb_atom_t a_net_wm_name, a_utf8, a_wm_delete, a_wm_protocols;
+
+#define NWIN 256
+static struct win {
+    uint64_t id;
+    xcb_window_t xw;
+    xcb_gcontext_t gc;
+    xcb_shm_seg_t seg;                  /* 0: none */
+    uint32_t *px;                       /* our mapping (read only) */
+    int32_t w, h;                       /* the buffer's size */
+} wins[NWIN];
+
+static struct win *win_of(uint64_t id)
+{
+    for (int i = 0; i < NWIN; i++)
+        if (wins[i].xw && wins[i].id == id)
+            return &wins[i];
+    return 0;
+}
+
+static xcb_atom_t atom(const char *n)
+{
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(x, xcb_intern_atom(x, 0, (uint16_t)strlen(n), n), 0);
+    xcb_atom_t a = r ? r->atom : XCB_NONE;
+    free(r);
+    return a;
+}
+
+static void say(const struct bkmsg *m)
+{
+    if (send(sock, m, sizeof *m, MSG_NOSIGNAL) != (ssize_t)sizeof *m)
+        exit(0);                        /* (NNT gone) */
+}
+
+/* buffer pixels l t r b to the window */
+static void put(struct win *w, int32_t l, int32_t t, int32_t r, int32_t b)
+{
+    if (!w->px)
+        return;
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (r > w->w) r = w->w;
+    if (b > w->h) b = w->h;
+    if (l >= r || t >= b)
+        return;
+    if (w->seg) {
+        xcb_shm_put_image(x, w->xw, w->gc, (uint16_t)w->w, (uint16_t)w->h, (uint16_t)l, (uint16_t)t, (uint16_t)(r - l),
+                          (uint16_t)(b - t), (int16_t)l, (int16_t)t, 24, XCB_IMAGE_FORMAT_Z_PIXMAP, 0, w->seg, 0);
+        return;
+    }
+    /* (no MIT-SHM: PutImage, rows in pieces the request size allows) */
+    uint32_t max = xcb_get_maximum_request_length(x) * 4 - 64, row = (uint32_t)(r - l) * 4;
+    int32_t rows = (int32_t)(max / row);
+    if (rows < 1)
+        rows = 1;
+    uint32_t *tmp = malloc((size_t)row * (size_t)rows);
+    if (!tmp)
+        return;
+    for (int32_t y = t; y < b; y += rows) {
+        int32_t n = b - y < rows ? b - y : rows;
+        for (int32_t i = 0; i < n; i++)
+            memcpy(tmp + (size_t)i * (size_t)(r - l), w->px + (size_t)(y + i) * (size_t)w->w + (size_t)l, row);
+        xcb_put_image(x, XCB_IMAGE_FORMAT_Z_PIXMAP, w->xw, w->gc, (uint16_t)(r - l), (uint16_t)n, (int16_t)l, (int16_t)y,
+                      0, 24, row * (uint32_t)n, (const uint8_t *)tmp);
+    }
+    free(tmp);
+}
+
+static void unbuffer(struct win *w)
+{
+    if (w->seg)
+        xcb_shm_detach(x, w->seg);
+    if (w->px)
+        munmap(w->px, (size_t)w->w * (size_t)w->h * 4);
+    w->seg = 0;
+    w->px = 0;
+}
+
+static void create(const struct bkmsg *m)
+{
+    struct win *w = 0;
+    for (int i = 0; i < NWIN && !w; i++)
+        if (!wins[i].xw)
+            w = &wins[i];
+    if (!w || win_of(m->id))
+        return;
+    memset(w, 0, sizeof *w);
+    w->id = m->id;
+    w->xw = xcb_generate_id(x);
+    uint32_t vals[3] = { scr->black_pixel, m->kind == BK_POPUP, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY };
+    xcb_create_window(x, 24, w->xw, scr->root, (int16_t)m->a[0], (int16_t)m->a[1], (uint16_t)(m->a[2] > 0 ? m->a[2] : 1),
+                      (uint16_t)(m->a[3] > 0 ? m->a[3] : 1), 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, vals);
+    /* WM_NORMAL_HINTS: the position and size are the program's (USPosition, USSize) */
+    uint32_t hints[18] = { 1 | 2, (uint32_t)m->a[0], (uint32_t)m->a[1], (uint32_t)m->a[2], (uint32_t)m->a[3] };
+    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, hints);
+    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, a_wm_protocols, XCB_ATOM_ATOM, 32, 1, &a_wm_delete);
+    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8, 8, "nnt\0NNT\0");
+    if (m->owner) {
+        struct win *o = win_of(m->owner);
+        if (o)
+            xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &o->xw);
+    }
+    w->gc = xcb_generate_id(x);
+    uint32_t gv = 0;
+    xcb_create_gc(x, w->gc, w->xw, XCB_GC_GRAPHICS_EXPOSURES, &gv);
+}
+
+static void handle(const struct bkmsg *m, const char *data, int fd)
+{
+    struct win *w = m->type == BKM_CREATE ? 0 : win_of(m->id);
+    switch (m->type) {
+    case BKM_CREATE:
+        create(m);
+        break;
+    case BKM_DESTROY:
+        if (w) {
+            unbuffer(w);
+            xcb_free_gc(x, w->gc);
+            xcb_destroy_window(x, w->xw);
+            memset(w, 0, sizeof *w);
+        }
+        break;
+    case BKM_CONFIGURE:
+        if (w) {
+            uint32_t v[4] = { (uint32_t)m->a[0], (uint32_t)m->a[1], (uint32_t)(m->a[2] > 0 ? m->a[2] : 1),
+                              (uint32_t)(m->a[3] > 0 ? m->a[3] : 1) };
+            xcb_configure_window(x, w->xw, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH |
+                                 XCB_CONFIG_WINDOW_HEIGHT, v);
+        }
+        break;
+    case BKM_SHOW:
+        if (w) {
+            if (m->kind)
+                xcb_map_window(x, w->xw);
+            else
+                xcb_unmap_window(x, w->xw);
+        }
+        break;
+    case BKM_TITLE:
+        if (w) {
+            xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, a_net_wm_name, a_utf8, 8, m->len, data);
+            xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, m->len, data);
+        }
+        break;
+    case BKM_BUFFER:
+        if (w && fd >= 0 && m->a[2] > 0 && m->a[3] > 0) {
+            unbuffer(w);
+            w->w = m->a[2];
+            w->h = m->a[3];
+            void *p = mmap(0, (size_t)w->w * (size_t)w->h * 4, PROT_READ, MAP_SHARED, fd, 0);
+            w->px = p == MAP_FAILED ? 0 : p;
+            if (shm) {
+                w->seg = xcb_generate_id(x);
+                xcb_shm_attach_fd(x, w->seg, fd, 1);    /* (xcb sends the fd and closes it) */
+                fd = -1;
+            }
+        }
+        break;
+    case BKM_PRESENT:
+        if (w)
+            put(w, m->a[0], m->a[1], m->a[2], m->a[3]);
+        break;
+    case BKM_SYNC: {
+        free(xcb_get_input_focus_reply(x, xcb_get_input_focus(x), 0));     /* (a round trip: all before is done) */
+        struct bkmsg r = { BKM_SYNC, 0, m->id, 0, { 0, 0, 0, 0 }, 0, 0 };
+        say(&r);
+        break;
+    }
+    }
+    if (fd >= 0)
+        close(fd);
+}
+
+/* one message from NNT (and its fd, if any); 0: NNT gone */
+static int receive(void)
+{
+    static char buf[BKM_MAX];
+    struct bkmsg m;
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
+    struct iovec v = { &m, sizeof m };
+    struct msghdr h = { 0, 0, &v, 1, cm.b, sizeof cm.b, 0 };
+    ssize_t n = recvmsg(sock, &h, MSG_CMSG_CLOEXEC);
+    if (n <= 0)
+        return 0;
+    int fd = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&h); c; c = CMSG_NXTHDR(&h, c))
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+            memcpy(&fd, CMSG_DATA(c), sizeof fd);
+    if ((size_t)n < sizeof m && recv(sock, (char *)&m + n, sizeof m - (size_t)n, MSG_WAITALL) != (ssize_t)(sizeof m - (size_t)n))
+        return 0;
+    if (m.len > sizeof buf || (m.len && recv(sock, buf, m.len, MSG_WAITALL) != (ssize_t)m.len))
+        return 0;
+    handle(&m, buf, fd);
+    return 1;
+}
+
+static void event(xcb_generic_event_t *e)
+{
+    switch (e->response_type & 0x7F) {
+    case XCB_EXPOSE: {
+        xcb_expose_event_t *ex = (xcb_expose_event_t *)e;
+        for (int i = 0; i < NWIN; i++)
+            if (wins[i].xw && wins[i].xw == ex->window)
+                put(&wins[i], ex->x, ex->y, ex->x + ex->width, ex->y + ex->height);
+        break;
+    }
+    /* (input, configure, close, focus: to NNT, with M4's input step) */
+    }
+}
+
+int main(int argc, char **argv)
+{
+    x = xcb_connect(argc > 1 && argv[1][0] ? argv[1] : 0, 0);
+    if (xcb_connection_has_error(x)) {
+        fprintf(stderr, "nnt-x11: no X display\n");
+        return 1;
+    }
+    scr = xcb_setup_roots_iterator(xcb_get_setup(x)).data;
+    int ok = scr->root_depth == 24;
+    for (xcb_depth_iterator_t d = xcb_screen_allowed_depths_iterator(scr); ok && d.rem; xcb_depth_next(&d))
+        for (xcb_visualtype_iterator_t v = xcb_depth_visuals_iterator(d.data); v.rem; xcb_visualtype_next(&v))
+            if (v.data->visual_id == scr->root_visual)
+                ok = v.data->_class == XCB_VISUAL_CLASS_TRUE_COLOR && v.data->red_mask == 0xFF0000 &&
+                     v.data->green_mask == 0xFF00 && v.data->blue_mask == 0xFF;
+    for (xcb_format_iterator_t f = xcb_setup_pixmap_formats_iterator(xcb_get_setup(x)); f.rem; xcb_format_next(&f))
+        if (f.data->depth == 24 && f.data->bits_per_pixel != 32)
+            ok = 0;
+    if (!ok) {
+        fprintf(stderr, "nnt-x11: the screen is not 24-bit TrueColor 0x00RRGGBB in 32 bits (not yet)\n");
+        return 1;
+    }
+    xcb_shm_query_version_reply_t *sv = xcb_shm_query_version_reply(x, xcb_shm_query_version(x), 0);
+    shm = sv && (sv->major_version > 1 || (sv->major_version == 1 && sv->minor_version >= 2)) && !getenv("NNT_X11_NOSHM");
+    free(sv);
+    a_net_wm_name = atom("_NET_WM_NAME");
+    a_utf8 = atom("UTF8_STRING");
+    a_wm_delete = atom("WM_DELETE_WINDOW");
+    a_wm_protocols = atom("WM_PROTOCOLS");
+    struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
+    say(&hello);
+    struct pollfd p[2] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 } };
+    for (;;) {
+        xcb_generic_event_t *e;
+        while ((e = xcb_poll_for_event(x))) {
+            event(e);
+            free(e);
+        }
+        xcb_flush(x);
+        if (xcb_connection_has_error(x)) {
+            fprintf(stderr, "nnt-x11: the X connection broke\n");
+            return 1;
+        }
+        if (poll(p, 2, -1) < 0 && errno != EINTR)
+            return 1;
+        if ((p[0].revents & (POLLIN | POLLHUP)) && !receive())
+            return 0;
+    }
+}

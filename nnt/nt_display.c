@@ -3,86 +3,170 @@
    backend window; its surface's damage is gathered and presented at
    display_flush (after each win32k call that drew).
 
-   The "dump" backend: NNT_DISPLAY=dump:DIR writes each presented window's
-   pixels to DIR/<its title>.ppm (P6), for tests and for looking. */
+   Every backend is a helper process (owner 12-07: isolation, licences):
+   NNT_DISPLAY=x11 runs nnt-x11 (backend_proto.h), NNT_DISPLAY=x11::1 hands
+   it ":1"; NNT_DISPLAY=ppm:DIR runs nnt-ppm, each window as DIR/<title>.ppm
+   (for tests). */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#include "backend_proto.h"
 
 #include "w32k.h"
 #include "w32k_backend.h"
 
-/* ---- dump ---- */
+/* ---- remote: a helper process (backend_proto.h) ---- */
 
-static char dump_dir[256];
+struct bk_window { uint64_t hwnd; };
 
-struct bk_window { uint64_t hwnd; char title[128]; };
+static int rfd = -1;                    /* the socket to it; -1: gone */
+static pid_t rpid;
+static char rname[64];
 
-static int dump_init(const char *arg)
+static void remote_lost(const char *why)
 {
-    snprintf(dump_dir, sizeof dump_dir, "%s", arg && *arg ? arg : ".");
-    return 0;
+    fprintf(stderr, "nnt: display %s: %s; windows no longer shown\n", rname, why);
+    close(rfd);
+    rfd = -1;
+    if (rpid > 0)
+        waitpid(rpid, 0, WNOHANG);
 }
 
-static struct bk_window *dump_create(uint64_t hwnd, int kind, struct bk_window *owner, int32_t x, int32_t y,
-                                     int32_t w, int32_t h)
+static void remote_send(uint32_t type, uint64_t id, uint64_t owner, const int32_t a[4], int32_t kind,
+                        const void *data, uint32_t len, int fd)
 {
-    (void)kind, (void)owner, (void)x, (void)y, (void)w, (void)h;
-    struct bk_window *b = calloc(1, sizeof *b);
-    if (b) {
-        b->hwnd = hwnd;
-        snprintf(b->title, sizeof b->title, "%llx", (unsigned long long)hwnd);
+    if (rfd < 0)
+        return;
+    struct bkmsg m = { type, len, id, owner, { 0, 0, 0, 0 }, kind, 0 };
+    if (a)
+        memcpy(m.a, a, sizeof m.a);
+    struct iovec v[2] = { { &m, sizeof m }, { (void *)data, len } };
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
+    struct msghdr h = { 0, 0, v, len ? 2 : 1, 0, 0, 0 };
+    if (fd >= 0) {
+        memset(&cm, 0, sizeof cm);
+        h.msg_control = cm.b;
+        h.msg_controllen = sizeof cm.b;
+        struct cmsghdr *c = CMSG_FIRSTHDR(&h);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(c), &fd, sizeof fd);
     }
+    size_t want = sizeof m + len;
+    ssize_t n = sendmsg(rfd, &h, MSG_NOSIGNAL);
+    while (n >= 0 && (size_t)n < want) {        /* (a stream: the rest, without the fd again) */
+        size_t done = (size_t)n;
+        const char *rest = done < sizeof m ? (const char *)&m + done : (const char *)data + (done - sizeof m);
+        size_t left = done < sizeof m ? sizeof m - done : want - done;
+        ssize_t k = send(rfd, rest, left, MSG_NOSIGNAL);
+        if (k < 0)
+            n = k;
+        else
+            n += k;
+    }
+    if (n < 0)
+        remote_lost(strerror(errno));
+}
+
+static int remote_start(const char *name, const char *arg)
+{
+    int sv[2];
+    char path[512];
+    const char *dir = getenv("NNT_LIBEXEC") ? getenv("NNT_LIBEXEC") : "/usr/lib/nnt";
+    snprintf(path, sizeof path, "%s/nnt-%s", dir, name);
+    snprintf(rname, sizeof rname, "%s", name);
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+        return -1;
+    rpid = fork();
+    if (rpid == 0) {
+        dup2(sv[1], 3);                 /* (dup2 clears close-on-exec) */
+        execl(path, path, arg ? arg : "", (char *)0);
+        fprintf(stderr, "nnt: display: %s: %s\n", path, strerror(errno));
+        _exit(127);
+    }
+    close(sv[1]);
+    if (rpid < 0) {
+        close(sv[0]);
+        return -1;
+    }
+    rfd = sv[0];
+    /* its HELLO (5 s at most) */
+    struct bkmsg m;
+    struct pollfd p = { rfd, POLLIN, 0 };
+    if (poll(&p, 1, 5000) != 1 || recv(rfd, &m, sizeof m, MSG_WAITALL) != (ssize_t)sizeof m || m.type != BKM_HELLO) {
+        remote_lost("no hello");
+        return -1;
+    }
+    return m.a[0];                      /* (its capabilities) */
+}
+
+static struct bk_window *remote_create(uint64_t hwnd, int kind, struct bk_window *owner, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    struct bk_window *b = calloc(1, sizeof *b);
+    if (!b)
+        return 0;
+    b->hwnd = hwnd;
+    int32_t a[4] = { x, y, w, h };
+    remote_send(BKM_CREATE, hwnd, owner ? owner->hwnd : 0, a, kind, 0, 0, -1);
     return b;
 }
 
-static void dump_destroy(struct bk_window *b) { free(b); }
-static void dump_configure(struct bk_window *b, int32_t x, int32_t y, int32_t w, int32_t h) { (void)b, (void)x, (void)y, (void)w, (void)h; }
-static void dump_show(struct bk_window *b, int shown) { (void)b, (void)shown; }
-
-static void dump_title(struct bk_window *b, const char *t)
+static void remote_destroy(struct bk_window *b)
 {
-    size_t o = 0;
-    for (; *t && o + 1 < sizeof b->title; t++)  /* (a file name: no slashes, no dots first) */
-    {
-        char ch = (*t == '/' || (*t == '.' && !o) || (unsigned char)*t < 32) ? '_' : *t;
-        b->title[o++] = ch;
-    }
-    if (o)
-        b->title[o] = 0;
+    remote_send(BKM_DESTROY, b->hwnd, 0, 0, 0, 0, 0, -1);
+    free(b);
 }
 
-static void dump_present(struct bk_window *b, const uint32_t *px, int32_t w, int32_t h, const int32_t d[4])
+static void remote_configure(struct bk_window *b, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    (void)d;
-    char p[512], tmp[520];
-    snprintf(p, sizeof p, "%s/%s.ppm", dump_dir, b->title);
-    snprintf(tmp, sizeof tmp, "%s.new", p);
-    FILE *f = fopen(tmp, "w");
-    if (!f)
-        return;
-    fprintf(f, "P6\n%d %d\n255\n", (int)w, (int)h);
-    for (int32_t i = 0; i < w * h; i++) {
-        uint8_t rgb[3] = { (uint8_t)(px[i] >> 16), (uint8_t)(px[i] >> 8), (uint8_t)px[i] };
-        fwrite(rgb, 3, 1, f);
-    }
-    if (fclose(f) == 0)
-        rename(tmp, p);
-    else
-        unlink(tmp);
+    int32_t a[4] = { x, y, w, h };
+    remote_send(BKM_CONFIGURE, b->hwnd, 0, a, 0, 0, 0, -1);
 }
 
-static const struct backend dump = {
-    "dump", BK_CAN_POSITION, dump_init, dump_create, dump_destroy, dump_configure, dump_show, dump_title, dump_present,
+static void remote_show(struct bk_window *b, int shown)
+{
+    remote_send(BKM_SHOW, b->hwnd, 0, 0, shown, 0, 0, -1);
+}
+
+static void remote_title(struct bk_window *b, const char *t)
+{
+    size_t n = strlen(t);
+    if (n > BKM_MAX - sizeof(struct bkmsg))
+        n = BKM_MAX - sizeof(struct bkmsg);
+    remote_send(BKM_TITLE, b->hwnd, 0, 0, 0, t, (uint32_t)n, -1);
+}
+
+static void remote_buffer(struct bk_window *b, const uint32_t *px, int fd, int32_t w, int32_t h)
+{
+    (void)px;
+    int32_t a[4] = { 0, 0, w, h };
+    remote_send(BKM_BUFFER, b->hwnd, 0, a, 0, 0, 0, fd);
+}
+
+static void remote_present(struct bk_window *b, const int32_t d[4])
+{
+    remote_send(BKM_PRESENT, b->hwnd, 0, d, 0, 0, 0, -1);
+}
+
+static struct backend remote = {
+    "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
+    remote_present,
 };
 
-static const struct backend *backends[] = { &dump, 0 };
 
 /* ---- the top-level windows ---- */
 
-static const struct backend *bk;
+static struct backend *bk;
 
 #define NTOP 256
 static struct top {
@@ -90,6 +174,7 @@ static struct top {
     struct bk_window *b;
     int shown;
     int32_t damage[4];                  /* l t r b; empty: l >= r */
+    uint32_t gen;                       /* the surface's buffer the backend has */
 } tops[NTOP];
 
 void display_init(void)
@@ -99,15 +184,15 @@ void display_init(void)
         return;                         /* (none: windows draw, nothing shows) */
     const char *colon = strchr(e, ':');
     size_t n = colon ? (size_t)(colon - e) : strlen(e);
-    for (int i = 0; backends[i]; i++)
-        if (strlen(backends[i]->name) == n && !strncmp(backends[i]->name, e, n)) {
-            if (backends[i]->init(colon ? colon + 1 : 0) == 0)
-                bk = backends[i];
-            else
-                fprintf(stderr, "nnt: display %s: not available\n", e);
-            return;
-        }
-    fprintf(stderr, "nnt: display %s: no such backend\n", e);
+    char name[64];
+    snprintf(name, sizeof name, "%.*s", (int)(n < 63 ? n : 63), e);
+    int caps = remote_start(name, colon ? colon + 1 : 0);
+    if (caps < 0) {
+        fprintf(stderr, "nnt: display %s: its helper did not start\n", e);
+        return;
+    }
+    remote.caps = (unsigned)caps;
+    bk = &remote;
 }
 
 static struct top *top_find(uint32_t w, int make)
@@ -217,7 +302,7 @@ void display_damage(uint32_t w, const int32_t r[4])
     if (r[3] > d[3]) d[3] = r[3];
 }
 
-const uint32_t *gdi_surface(uint32_t top, int *width, int *height);
+const uint32_t *gdi_surface(uint32_t top, int *width, int *height, int *fd, uint32_t *gen);
 
 void display_flush(void)
 {
@@ -227,10 +312,16 @@ void display_flush(void)
         struct top *t = &tops[i];
         if (!t->w || !t->b || !t->shown || t->damage[0] >= t->damage[2])
             continue;
-        int width, height;
-        const uint32_t *px = gdi_surface(t->w, &width, &height);
-        if (px)
-            bk->present(t->b, px, width, height, t->damage);
+        int width, height, fd;
+        uint32_t gen;
+        const uint32_t *px = gdi_surface(t->w, &width, &height, &fd, &gen);
+        if (px) {
+            if (gen != t->gen) {
+                bk->buffer(t->b, px, fd, width, height);
+                t->gen = gen;
+            }
+            bk->present(t->b, t->damage);
+        }
         memset(t->damage, 0, sizeof t->damage);
     }
 }

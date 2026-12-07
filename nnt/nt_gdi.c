@@ -242,7 +242,9 @@ void gdi_init(void)
 /* ---- surfaces ---- */
 
 struct surf { uint32_t w;               /* its window (top-level) */
-              int width, height; uint32_t *px; };
+              int width, height; uint32_t *px;
+              int fd;                   /* the pixels' memory (a memfd: shared with out-of-process backends) */
+              uint32_t gen; };          /* (a new buffer: a new generation) */
 #define NSURF 256
 static struct surf surfs[NSURF];
 
@@ -264,6 +266,43 @@ static uint32_t top_of(uint32_t w)
     return w;
 }
 
+/* a surface's pixels: shared memory (memfd; a file unlinked in $NNT_WIN32K's directory if not), zeroed */
+static uint32_t *surf_mem(int width, int height, int *fd)
+{
+    size_t n = (size_t)width * (size_t)height * 4;
+    int f = memfd_create("nnt-surface", MFD_CLOEXEC);
+    if (f < 0) {
+        if (verbose)
+            fprintf(stderr, "nnt:   memfd_create: %s\n", strerror(errno));
+        char p[300];
+        snprintf(p, sizeof p, "%s-surface-XXXXXX", getenv("NNT_WIN32K") ? getenv("NNT_WIN32K") : "/run/nnt-win32k");
+        f = mkostemp(p, O_CLOEXEC);
+        if (f >= 0)
+            unlink(p);
+    }
+    if (f < 0 || ftruncate(f, (off_t)n) < 0) {
+        if (f >= 0)
+            close(f);
+        return 0;
+    }
+    void *m = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    if (m == MAP_FAILED) {
+        close(f);
+        return 0;
+    }
+    *fd = f;
+    return m;
+}
+
+static void surf_unmem(struct surf *f)
+{
+    if (f->px) {
+        munmap(f->px, (size_t)f->width * (size_t)f->height * 4);
+        close(f->fd);
+    }
+    f->px = 0;
+}
+
 /* a top-level window's surface, (re)made to its size */
 static struct surf *surf_of(uint32_t top, int make)
 {
@@ -283,7 +322,8 @@ static struct surf *surf_of(uint32_t top, int make)
     if (f->w != top || f->width != width || f->height != height) {
         if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
             return 0;
-        uint32_t *px = calloc((size_t)width * (size_t)height, 4);
+        int fd = -1;
+        uint32_t *px = surf_mem(width, height, &fd);
         if (!px)
             return 0;
         if (f->w == top && f->px) {     /* (resized: what fits kept) */
@@ -291,7 +331,10 @@ static struct surf *surf_of(uint32_t top, int make)
                 memcpy(px + (size_t)y * (size_t)width, f->px + (size_t)y * (size_t)f->width,
                        4 * (size_t)(width < f->width ? width : f->width));
         }
-        free(f->px);
+        surf_unmem(f);
+        static uint32_t gens;
+        f->gen = ++gens;
+        f->fd = fd;
         f->w = top;
         f->px = px;
         f->width = width;
@@ -305,7 +348,7 @@ void gdi_window_gone(uint32_t w)
     display_gone(w);
     for (int i = 0; i < NSURF; i++)
         if (surfs[i].w == w) {
-            free(surfs[i].px);
+            surf_unmem(&surfs[i]);
             memset(&surfs[i], 0, sizeof surfs[i]);
         }
     for (uint32_t i = 0; i < NGOBJ; i++)
@@ -632,12 +675,14 @@ void gdi_gone(int pid)
 /* ---- what the backends show ---- */
 
 /* the pixels of a top-level window (0: none yet) */
-const uint32_t *gdi_surface(uint32_t top, int *width, int *height)
+const uint32_t *gdi_surface(uint32_t top, int *width, int *height, int *fd, uint32_t *gen)
 {
     struct surf *s = surf_of(top, 1);
     if (!s)
         return 0;
     *width = s->width;
     *height = s->height;
+    *fd = s->fd;
+    *gen = s->gen;
     return s->px;
 }

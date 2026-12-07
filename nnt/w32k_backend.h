@@ -2,9 +2,10 @@
    keeps every window's pixels itself (nt_gdi.c: one surface per top-level
    window); a backend only shows them: one backend window per top-level
    window (WS_POPUPs included: menus, tooltips), children drawn into their
-   top-level's surface. Backends: "dump" (nt_display.c: each window's
-   pixels as a PPM file, for tests), X11 and Wayland (later in M4), DRM
-   (optional). Chosen by $NNT_DISPLAY: "name" or "name:argument".
+   top-level's surface. Backends: helper processes (nt_display.c's
+   "remote", backend_proto.h): nnt-x11, nnt-ppm (each window as a PPM
+   file, for tests), Wayland next, DRM optional. Chosen by $NNT_DISPLAY:
+   "name" or "name:argument".
 
    What comes back (input, configure, close, focus, screens): later, with
    input; through display_* calls into NNT. */
@@ -26,8 +27,10 @@ struct backend {
     void (*configure)(struct bk_window *, int32_t x, int32_t y, int32_t w, int32_t h);
     void (*show)(struct bk_window *, int shown);
     void (*title)(struct bk_window *, const char *utf8);
-    /* the window's pixels (0x00RRGGBB, w x h), damage: l t r b, the part that changed */
-    void (*present)(struct bk_window *, const uint32_t *px, int32_t w, int32_t h, const int32_t damage[4]);
+    /* the window's pixels (0x00RRGGBB, w x h, stride w * 4): px in NNT, fd its shared memory; until the next */
+    void (*buffer)(struct bk_window *, const uint32_t *px, int fd, int32_t w, int32_t h);
+    /* damage: l t r b, the part of the buffer that changed */
+    void (*present)(struct bk_window *, const int32_t damage[4]);
 };
 
 /* nt_display.c: what nt_win.c and nt_gdi.c tell it */
