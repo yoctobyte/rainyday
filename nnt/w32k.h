@@ -41,6 +41,11 @@ uint32_t gdi_dc_window(uint64_t hdc);
 void gdi_window_gone(uint32_t w);
 struct font;
 struct font *gdi_font(uint64_t hfont);             /* a font object realised (0: none) */
+struct logfont;
+void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref);     /* (window coordinates) */
+int32_t gdi_frame_text(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, const uint16_t *s, int n,
+                       const struct logfont *lf, uint32_t colorref);
+int32_t gdi_frame_text_width(const struct logfont *lf, const uint16_t *s, int n, int32_t *height);
 uint64_t gdi_stock(int i);                          /* a stock object */
 void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy);    /* gpsi's: TEXTMETRICW, cxSysFontChar, cySysFontChar */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine);    /* nt_win.c's routines (1: answered) */

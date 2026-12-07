@@ -1255,6 +1255,67 @@ void nt_gdi_flush(struct call *c)
     done_value(c, 0);
 }
 
+/* ---- a window's frame (nt_win.c draws it: WM_NCPAINT, WM_NCACTIVATE), in window coordinates ---- */
+
+static int frame_target(uint32_t w, const int32_t *clip, struct target *t)
+{
+    struct gobj dc = { .type = LO_DC, .w = w, .client = 0 };
+    if (target_of(&dc, t))
+        return -1;
+    if (clip) {
+        int32_t c[4] = { t->ox + clip[0], t->oy + clip[1], t->ox + clip[2], t->oy + clip[3] };
+        for (int i = 0; i < 2; i++)
+            if (c[i] > t->clip[i])
+                t->clip[i] = c[i];
+        for (int i = 2; i < 4; i++)
+            if (c[i] < t->clip[i])
+                t->clip[i] = c[i];
+        if (t->clip[0] >= t->clip[2] || t->clip[1] >= t->clip[3])
+            return -1;
+    }
+    return 0;
+}
+
+void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref)
+{
+    struct target t;
+    if (r[0] < r[2] && r[1] < r[3] && !frame_target(w, 0, &t))
+        fill(&t, r[0], r[1], r[2] - r[0], r[3] - r[1], to_px(colorref));
+}
+
+int32_t gdi_frame_text_width(const struct logfont *lf, const uint16_t *s, int n, int32_t *height)
+{
+    struct font *f = font_realize(lf);
+    if (!f)
+        return 0;
+    if (height)
+        *height = font_metrics(f)->height;
+    return text_width(f, s, n, 0);
+}
+
+/* text with its cell's top left at (x, y), clipped to clip; its width */
+int32_t gdi_frame_text(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, const uint16_t *s, int n,
+                       const struct logfont *lf, uint32_t colorref)
+{
+    struct target t;
+    struct font *f = font_realize(lf);
+    if (!f || frame_target(w, clip, &t))
+        return 0;
+    int32_t base = y + font_metrics(f)->ascent, pen = x;
+    uint32_t px = to_px(colorref);
+    for (int i = 0; i < n;) {
+        uint32_t ch = next_char(s, n, &i);
+        int gw, gh, gx, gy;
+        const uint8_t *bits = font_glyph(f, ch, &gw, &gh, &gx, &gy);
+        if (bits)
+            blend(&t, t.ox + pen + gx, t.oy + base + gy, bits, gw, gh, px);
+        pen += font_advance(f, ch);
+    }
+    int32_t d[4] = { t.clip[0], t.clip[1], t.clip[2], t.clip[3] };
+    display_damage(t.top, d);
+    return pen - x;
+}
+
 /* ---- DCs ---- */
 
 /* a DC on window w (its client area, or all of it); 0: none */

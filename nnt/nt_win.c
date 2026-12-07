@@ -25,6 +25,7 @@
 
 #include "w32k.h"
 #include "w32k_backend.h"
+#include "nt_font.h"
 
 #define FIRST_USER_HANDLE 0x0020
 #define TYPE_FREE 0
@@ -61,6 +62,16 @@
 #define WM_NCCREATE 0x0081
 #define WM_NCDESTROY 0x0082
 #define WM_NCCALCSIZE 0x0083
+#define WM_NCPAINT 0x0085
+#define WM_NCACTIVATE 0x0086
+#define WS_SYSMENU 0x00080000u
+#define WS_MINIMIZEBOX 0x00020000u
+#define WS_MAXIMIZEBOX 0x00010000u
+#define WS_MAXIMIZE 0x01000000u
+#define WS_BORDER 0x00800000u
+#define WS_EX_TOOLWINDOW 0x00000080u
+#define WS_EX_CLIENTEDGE 0x00000200u
+#define WNDS_ACTIVEFRAME 0x00000040u    /* (WND.state: the frame drawn active) */
 #define WM_PAINT 0x000F
 #define WM_ERASEBKGND 0x0014
 #define WM_SHOWWINDOW 0x0018
@@ -510,9 +521,15 @@ static void desktop_init(void)
 /* (the window at w: out of its parent's list, its handle and memory gone) */
 static void paint_forget(uint32_t w);
 
+/* the active top-level window (its frame drawn so): the one shown last (activation proper,
+   WM_ACTIVATE and the focus: later) */
+static uint32_t active_wnd;
+
 static void wnd_free(uint32_t w)
 {
     paint_forget(w);
+    if (active_wnd == w)
+        active_wnd = 0;
     gdi_window_gone(w);
     uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
     uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));
@@ -966,7 +983,7 @@ void nt_user_set_window_long(struct call *c) { set_long(c, 0); }
 
 /* the windows that need painting: their update rectangle (client coordinates), whether to erase */
 #define NUPD 1024
-static struct upd { uint32_t w; int erase; int32_t r[4]; } upd[NUPD];
+static struct upd { uint32_t w; int erase, frame; int32_t r[4]; } upd[NUPD];    /* (frame: WM_NCPAINT owed; r may be empty then) */
 
 static struct upd *upd_find(uint32_t w)
 {
@@ -1022,6 +1039,8 @@ static void invalidate(uint32_t w, const int32_t *r, int erase)
         u->w = w;
         memcpy(u->r, a, 16);
         u->erase = 0;
+    } else if (u->r[0] >= u->r[2] || u->r[1] >= u->r[3]) {
+        memcpy(u->r, a, 16);            /* (only its frame was owed) */
     } else {
         if (a[0] < u->r[0]) u->r[0] = a[0];
         if (a[1] < u->r[1]) u->r[1] = a[1];
@@ -1045,6 +1064,27 @@ static void validate(uint32_t w)
     struct gthr *t = thread_of(w);
     if (t)
         queue_bits(t);
+}
+
+static int has_frame(uint32_t w);
+
+/* its frame to be drawn anew (WM_NCPAINT, before its next WM_PAINT's erasing) */
+static void frame_dirty(uint32_t w)
+{
+    if (!visible(w) || !has_frame(w))
+        return;
+    struct upd *u = upd_find(w);
+    if (!u) {
+        if (!(u = upd_find(0)))
+            return;
+        memset(u, 0, sizeof *u);
+        u->w = w;
+    }
+    u->frame = 1;
+    A64(WND(w, hrgnUpdate)) = HRGN_WINDOW;
+    struct gthr *t = thread_of(w);
+    if (t)
+        wake(t);
 }
 
 static void paint_forget(uint32_t w)
@@ -1081,15 +1121,34 @@ static uint32_t top_level(uint32_t w)
     return w;
 }
 
+
+static void frame_activate(uint32_t w)
+{
+    if (active_wnd == w)
+        return;
+    if (active_wnd) {
+        A32(WND(active_wnd, state)) &= ~WNDS_ACTIVEFRAME;
+        frame_dirty(active_wnd);
+    }
+    active_wnd = w;
+    if (w)
+        A32(WND(w, state)) |= WNDS_ACTIVEFRAME;
+}
+
 /* shown or hidden (its style, what needs painting, the backend) */
 static void show(uint32_t w, int shown)
 {
     if (shown) {
         A32(WND(w, style)) |= WS_VISIBLE;
         invalidate(w, 0, 1);
+        if (top_level(w) == w && (A32(WND(w, style)) & WS_CAPTION) == WS_CAPTION)
+            frame_activate(w);
+        frame_dirty(w);
     } else {
         A32(WND(w, style)) &= ~WS_VISIBLE;
         validate(w);
+        if (active_wnd == w)
+            frame_activate(0);
     }
     if (top_level(w) == w)
         display_shown(w, shown);
@@ -1221,6 +1280,7 @@ void nt_user_validate_rect(struct call *c)
 #define RDW_ERASE 0x0004u
 #define RDW_VALIDATE 0x0008u
 #define RDW_UPDATENOW 0x0100u
+#define RDW_FRAME 0x0400u
 #define RDW_ERASENOW 0x0200u
 
 void nt_user_redraw_window(struct call *c)
@@ -1233,6 +1293,8 @@ void nt_user_redraw_window(struct call *c)
     }
     if (flags & RDW_INVALIDATE)
         invalidate(w, r, (flags & RDW_ERASE) != 0);
+    if ((flags & (RDW_INVALIDATE | RDW_FRAME)) == (RDW_INVALIDATE | RDW_FRAME))
+        frame_dirty(w);
     if (flags & RDW_VALIDATE)
         validate(w);
     if (flags & (RDW_UPDATENOW | RDW_ERASENOW)) {
@@ -1255,7 +1317,7 @@ void nt_user_get_update_rect(struct call *c)
 
 /* NtUserBeginPaint(hwnd, PAINTSTRUCT *): a DC on the client area; what needs painting validated,
    erased first if asked (WM_ERASEBKGND: the procedure's, or DefWindowProc's class brush) */
-struct begin { uint64_t ps, hdc; int32_t r[4]; };
+struct begin { uint64_t ps, hdc; int32_t r[4]; uint32_t w; int erase; };
 
 static int paintstruct(struct call *c, struct begin *s, int erase_left)
 {
@@ -1275,6 +1337,23 @@ static void erased(struct call *c, void *state, const void *res, uint32_t len, u
     callback_finish(c, s->hdc);
 }
 
+static void begin_erase(struct call *c, struct begin *s)
+{
+    if (s->erase) {
+        wnd_call(c, s->w, WM_ERASEBKGND, s->hdc, 0, 0, -1, erased, s);
+        return;
+    }
+    int bad = paintstruct(c, s, 0);
+    callback_finish(c, bad ? 0 : s->hdc);   /* (frees s) */
+}
+
+static void nc_painted(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    cbwnd_clear(c);
+    begin_erase(c, state);
+}
+
 void nt_user_begin_paint(struct call *c)
 {
     uint32_t w = wnd_of(arg(c, 0));
@@ -1287,12 +1366,18 @@ void nt_user_begin_paint(struct call *c)
         return;
     }
     struct upd *u = upd_find(w);
-    int erase = u && u->erase;
+    int erase = u && u->erase, frame = u && u->frame;
     s->ps = arg(c, 1);
     s->hdc = hdc;
+    s->w = w;
+    s->erase = erase;
     if (u)
         memcpy(s->r, u->r, 16);
     validate(w);
+    if (frame) {                        /* (the frame first, as Windows: WM_NCPAINT, the whole of it) */
+        wnd_call(c, w, WM_NCPAINT, 1, 0, 0, -1, nc_painted, s);
+        return;
+    }
     if (erase) {
         wnd_call(c, w, WM_ERASEBKGND, hdc, 0, 0, -1, erased, s);
         return;
@@ -1522,6 +1607,134 @@ static void nc_edges(uint32_t w, int32_t e[4])
         e[3] += met(3);
 }
 
+static int has_frame(uint32_t w)
+{
+    int32_t e[4];
+    nc_edges(w, e);
+    return e[0] || e[1] || e[2] || e[3];
+}
+
+/* ---- the frame: Windows' classic one, drawn by win32k (WM_NCPAINT, WM_NCACTIVATE) ---- */
+
+static uint32_t syscolor(int i)         /* COLORREF */
+{
+    return A32(OFF_SI + W32K_SERVERINFO_argbSystem + 4 * (uint32_t)i);
+}
+
+enum { C_ACTIVECAPTION = 2, C_INACTIVECAPTION = 3, C_WINDOWFRAME = 6, C_CAPTIONTEXT = 9, C_ACTIVEBORDER = 10,
+       C_INACTIVEBORDER = 11, C_BTNFACE = 15, C_BTNSHADOW = 16, C_GRAYTEXT = 17, C_BTNTEXT = 18,
+       C_INACTIVECAPTIONTEXT = 19, C_BTNHIGHLIGHT = 20, C_3DDKSHADOW = 21, C_3DLIGHT = 22,
+       C_GRADIENTACTIVECAPTION = 27, C_GRADIENTINACTIVECAPTION = 28 };
+
+/* a one-pixel ring inside r (top and left one colour, bottom and right another), r then inside it */
+static void ring(uint32_t w, int32_t r[4], uint32_t tl, uint32_t br)
+{
+    int32_t t[4] = { r[0], r[1], r[2] - 1, r[1] + 1 }, l[4] = { r[0], r[1], r[0] + 1, r[3] - 1 };
+    int32_t b[4] = { r[0], r[3] - 1, r[2], r[3] }, rr[4] = { r[2] - 1, r[1], r[2], r[3] };
+    gdi_frame_fill(w, t, tl);
+    gdi_frame_fill(w, l, tl);
+    gdi_frame_fill(w, b, br);
+    gdi_frame_fill(w, rr, br);
+    r[0]++, r[1]++, r[2]--, r[3]--;
+}
+
+static void lf_face(struct logfont *lf, const char *face, int32_t height, int32_t weight)
+{
+    memset(lf, 0, sizeof *lf);
+    lf->height = height;
+    lf->weight = weight;
+    for (int i = 0; face[i] && i < 31; i++)
+        lf->face[i] = (uint16_t)face[i];
+}
+
+/* a caption button (a raised square, Marlett's glyph ch on it) */
+static void caption_button(uint32_t w, const int32_t b[4], char ch, int enabled)
+{
+    int32_t r[4] = { b[0], b[1], b[2], b[3] };
+    ring(w, r, syscolor(C_BTNHIGHLIGHT), syscolor(C_3DDKSHADOW));
+    ring(w, r, syscolor(C_3DLIGHT), syscolor(C_BTNSHADOW));
+    gdi_frame_fill(w, r, syscolor(C_BTNFACE));
+    int32_t bw = b[2] - b[0], bh = b[3] - b[1], side = bw < bh ? bw : bh, th = 0;
+    struct logfont lf;
+    lf_face(&lf, "Marlett", -(side - 4), 400);
+    uint16_t g = (uint16_t)ch;
+    int32_t tw = gdi_frame_text_width(&lf, &g, 1, &th);
+    int32_t x = b[0] + (bw - tw) / 2, y = b[1] + (bh - th) / 2;
+    if (!enabled)                       /* (greyed: etched, as Windows) */
+        gdi_frame_text(w, b, x + 1, y + 1, &g, 1, &lf, syscolor(C_BTNHIGHLIGHT));
+    gdi_frame_text(w, b, x, y, &g, 1, &lf, syscolor(enabled ? C_BTNTEXT : C_GRAYTEXT));
+}
+
+/* the whole frame of window w: border, caption (its text, its buttons), the client edge */
+static void nc_paint(uint32_t w)
+{
+    if (!visible(w))
+        return;
+    uint32_t st = A32(WND(w, style)), ex = A32(WND(w, ExStyle));
+    int active = (A32(WND(w, state)) & WNDS_ACTIVEFRAME) != 0;
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
+    int32_t r[4] = { 0, 0, rw[2] - rw[0], rw[3] - rw[1] };
+    if ((st & WS_THICKFRAME) || (st & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME)) {
+        ring(w, r, syscolor(C_3DLIGHT), syscolor(C_3DDKSHADOW));
+        ring(w, r, syscolor(C_BTNHIGHLIGHT), syscolor(C_BTNSHADOW));
+        int thick = (st & WS_THICKFRAME) != 0;
+        uint32_t fc = syscolor(thick ? (active ? C_ACTIVEBORDER : C_INACTIVEBORDER) : C_BTNFACE);
+        for (int k = (thick ? met(32) : met(7)) - 2; k > 0; k--)
+            ring(w, r, fc, fc);
+    } else if (st & WS_BORDER)
+        ring(w, r, syscolor(C_WINDOWFRAME), syscolor(C_WINDOWFRAME));
+    if ((st & WS_CAPTION) == WS_CAPTION) {
+        int tool = (ex & WS_EX_TOOLWINDOW) != 0;
+        int32_t ch = tool ? met(51) : met(4);
+        int32_t cap[4] = { r[0], r[1], r[2], r[1] + ch - 1 }, line[4] = { r[0], cap[3], r[2], cap[3] + 1 };
+        gdi_frame_fill(w, line, syscolor(C_BTNFACE));
+        uint32_t a = syscolor(active ? C_ACTIVECAPTION : C_INACTIVECAPTION);
+        uint32_t z = syscolor(active ? C_GRADIENTACTIVECAPTION : C_GRADIENTINACTIVECAPTION);
+        int32_t cw = cap[2] - cap[0];
+        for (int32_t x = 0; x < cw; x++) {  /* (the gradient, left to right) */
+            uint32_t c = 0;
+            for (int sh = 0; sh < 24; sh += 8) {
+                int32_t ca = (int32_t)(a >> sh & 0xFF), cz = (int32_t)(z >> sh & 0xFF);
+                c |= (uint32_t)(ca + (cz - ca) * x / (cw > 1 ? cw - 1 : 1)) << sh;
+            }
+            int32_t col[4] = { cap[0] + x, cap[1], cap[0] + x + 1, cap[3] };
+            gdi_frame_fill(w, col, c);
+        }
+        int32_t text_right = cap[2] - 2;
+        if (st & WS_SYSMENU) {
+            int32_t bw = (tool ? met(52) : met(30)) - 2, bh = (tool ? met(53) : met(31)) - 4;
+            int32_t top = cap[1] + (cap[3] - cap[1] - bh) / 2, right = cap[2] - 2;
+            int32_t close[4] = { right - bw, top, right, top + bh };
+            caption_button(w, close, 'r', 1);
+            text_right = close[0];
+            if (!tool && (st & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))) {
+                int32_t mx[4] = { close[0] - 2 - bw, top, close[0] - 2, top + bh };
+                int32_t mn[4] = { mx[0] - bw, top, mx[0], top + bh };
+                caption_button(w, mx, (st & WS_MAXIMIZE) ? '2' : '1', (st & WS_MAXIMIZEBOX) != 0);
+                caption_button(w, mn, '0', (st & WS_MINIMIZEBOX) != 0);
+                text_right = mn[0];
+            }
+        }
+        uint32_t nb = A32(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Length) / 2;
+        uint64_t buf = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
+        if (nb && buf) {
+            struct logfont lf;
+            lf_face(&lf, "Tahoma", tool ? -10 : -11, 700);      /* (NONCLIENTMETRICS' caption fonts, ReactOS's) */
+            int32_t th = 0;
+            gdi_frame_text_width(&lf, (const uint16_t *)AREA(OFF(buf)), (int)nb, &th);
+            int32_t clip[4] = { cap[0] + 2, cap[1], text_right - 2, cap[3] };
+            gdi_frame_text(w, clip, cap[0] + 3, cap[1] + (cap[3] - cap[1] - th) / 2, (const uint16_t *)AREA(OFF(buf)),
+                           (int)nb, &lf, syscolor(active ? C_CAPTIONTEXT : C_INACTIVECAPTIONTEXT));
+        }
+    }
+    if (ex & WS_EX_CLIENTEDGE) {        /* (sunken, around the client area) */
+        int32_t e[4] = { rcl[0] - rw[0] - 2, rcl[1] - rw[1] - 2, rcl[2] - rw[0] + 2, rcl[3] - rw[1] + 2 };
+        ring(w, e, syscolor(C_BTNSHADOW), syscolor(C_BTNHIGHLIGHT));
+        ring(w, e, syscolor(C_3DDKSHADOW), syscolor(C_3DLIGHT));
+    }
+    display_flush();
+}
+
 /* NtUserMessageCall's FNID_DEFWINDOWPROC: what user32's DefWindowProc hands win32k */
 static void def_window_proc(struct call *c, uint32_t w)
 {
@@ -1544,6 +1757,15 @@ static void def_window_proc(struct call *c, uint32_t w)
             r[3] = r[1];
         poke(c->q.pid, lp, r, 16);
         (void)wp;
+    } else if (msg == WM_NCPAINT) {
+        nc_paint(w);
+    } else if (msg == WM_NCACTIVATE) {  /* (wParam: active; the frame redrawn so; TRUE: go ahead) */
+        if (wp)
+            A32(WND(w, state)) |= WNDS_ACTIVEFRAME;
+        else
+            A32(WND(w, state)) &= ~WNDS_ACTIVEFRAME;
+        nc_paint(w);
+        result = 1;
     } else {
         fprintf(stderr, "nnt: DefWindowProc (win32k's part): message %#x not implemented\n", msg);
     }

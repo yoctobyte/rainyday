@@ -19,6 +19,7 @@
 # moving; "crash": unhandled, exit 0xC0000005.
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
 #   NNTPXX=pxx's compiler: NNT, peload and nnt-ppm built by pxx
+#   SHOT=FILE.ppm: nttext's window (its frame and text) as a picture
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
@@ -124,6 +125,13 @@ if [ -e /bin/nthello.exe ]; then
   echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   timeout 60 nttext.exe > /tmp/text.out 2>&1; echo "rulsw: nttext status $?"; sed "s/^/rulsw: /" /tmp/text.out
+  # (its frame, drawn by NNT (WM_NCPAINT): 320x160, the classic scheme; px X Y: the pixel, rrggbb)
+  T="/tmp/disp/Text in NNT.ppm"
+  px() { od -An -tx1 -j $((15 + 3 * ($2 * 320 + $1))) -N 3 "$T" | tr -d ' '; }
+  echo "rulsw: frame: edge $(px 0 0) $(px 1 1) $(px 319 159); caption $(px 5 5); close button $(px 300 6) $(px 302 8)"
+  n=$(od -An -v -tx1 -w3 -j $((15 + 3 * (12 * 320 + 7))) -N $((3 * 100)) "$T" | grep -c ' ff ff ff$')   # (one pixel a line; not awk: busybox-pxx's n++ is broken)
+  echo "rulsw: frame: title pixels $([ "$n" -gt 5 ] && echo white || echo "none ($n)")"
+  if [ -n "$SHOT" ]; then echo "rulsw-shot-begin"; base64 "$T"; echo "rulsw-shot-end"; fi
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
   grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
@@ -135,6 +143,7 @@ sed 's/^/rulsw: log: /' /tmp/nnt.log
 echo RULSW-DONE
 poweroff -f
 EOS
+[[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"     # (SHOT=FILE.ppm: nttext's window kept there)
 [[ ${NNT_VERBOSE:-} == 1 ]] && sed -i 's| nnt > /tmp/nnt.log| nnt -v > /tmp/nnt.log|' "$work/run.sh"   # (debugging: every call logged)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "usr/lib/nnt/nnt-ppm=$work/nnt-ppm" "${m2[@]}" >/dev/null
@@ -143,6 +152,7 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
+[[ -n ${SHOT:-} ]] && sed -n '/^rulsw-shot-begin$/,/^rulsw-shot-end$/p' "$c" | sed '1d;$d' | base64 -d > "$SHOT"
 grep -a '^rulsw:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rulswtest: missing: $1"; ok=0; }; }
@@ -205,6 +215,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ppm white ffffff$'
   need '^rulsw: ppm red ff0000$'
   need '^rulsw: nttext status 0$'
+  need '^rulsw: frame: edge d4d0c8 ffffff 404040; caption 0a246a; close button ffffff d4d0c8$'
+  need '^rulsw: frame: title pixels white$'
   for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'done'; do
     need "^rulsw: nttext: $m\$"
   done
