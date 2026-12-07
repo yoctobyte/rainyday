@@ -121,6 +121,14 @@ handler nt_continue, nt_create_thread, nt_resume_thread, nt_suspend_thread, nt_t
 handler exception, thread_start;                /* RULSW_NR_EXCEPTION, RULSW_NR_THREAD_START */
 void cont(struct call *c, uint64_t ctx);        /* RULSW_CONTINUE: the thread goes on from that CONTEXT; c freed */
 void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
+/* win32k's callbacks (nt_thread.c): the thread runs PEB->KernelCallbackTable[api](copy of buf, len);
+   at its NtCallbackReturn, k(that call, state, result, length, status), which ends the first call
+   with callback_finish(c, value) (rax) or calls back again with user_callback(c, ..); state is
+   freed with the callback (malloc'd or 0) */
+typedef void callback_k(struct call *c, void *state, const void *result, uint32_t len, uint32_t status);
+void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state);
+void callback_finish(struct call *c, uint64_t value);
+handler nt_callback_return;
 void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
 void unask(struct call *c);                     /* its answer came (or never will): out of the pending table */
 void interrupt(int tid);                        /* RULSW_INTERRUPT: the thread comes by (RULSW_NR_INTERRUPT) */
@@ -158,7 +166,7 @@ uint32_t *console_cp(int pid, int output);      /* its console's input or output
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
 /* nt_w32k.c: win32k's (M4) */
 handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
-handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays;
+handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
 void w32k_init(void);
 void w32k_gone(int pid);
 

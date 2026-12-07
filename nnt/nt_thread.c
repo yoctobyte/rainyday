@@ -298,7 +298,18 @@ static struct thr {
     int intr_sent, busy;                /* an interrupt on its way; an operation in flight */
     struct apc { struct apc *next; uint64_t routine, a[3]; } *apcs;
     struct op { struct op *next; int kind; uint32_t status; struct call *req; } *ops;  /* waiting for it to stop */
+    struct cb *cbs;                     /* win32k's callbacks it is in, innermost first */
 } thr[NTHREAD];
+
+/* a callback in progress: the call it came from (its context, kept here
+   and put back at f when it is over), what goes on after it */
+struct cb {
+    struct cb *next;
+    uint64_t f;                         /* where the context goes back (above the callback's stack) */
+    uint8_t ctx[CTX_SIZE];
+    callback_k *k;
+    void *state;
+};
 enum { OP_GET, OP_SET, OP_TERM };
 
 static struct thr *thread(int pid, int tid, int make)
@@ -367,6 +378,12 @@ void threads_gone(int pid)
                 struct op *o = thr[i].ops;
                 thr[i].ops = o->next;
                 free(o);
+            }
+            while (thr[i].cbs) {
+                struct cb *b = thr[i].cbs;
+                thr[i].cbs = b->next;
+                free(b->state);
+                free(b);
             }
             if (thr[i].parked)
                 unask(thr[i].parked);
@@ -955,4 +972,146 @@ void nt_set_context_thread(struct call *c)
         cont(c, arg(c, 1));             /* (itself: on from that context, as NtContinue) */
     else
         op_add(t, OP_SET, c, 0);
+}
+
+/* ---- win32k's callbacks into user mode (NT's KeUserModeCallback) ----
+
+   The thread, in a call of win32k's, runs PEB->KernelCallbackTable[api]
+   (user32's apfnDispatch) through ntdll's KiUserCallbackDispatcher: below
+   its stack pointer the call's context (a copy kept by NNT: put back when
+   the callback is over), the argument buffer, and the UCALLOUT_FRAME
+   (P1-P4Home, Buffer, Length, ApiNumber, MACHINE_FRAME) the dispatcher
+   starts on. It ends with NtCallbackReturn(result, length, status): a call
+   of its own, which hands the result to what the first call does next
+   (k); that one ends the first call (callback_finish: its context back,
+   with the value in rax) or calls back again (on the same context). A
+   callback may itself make win32k calls that call back: one stack each
+   thread. */
+
+#define UCALLOUT_SIZE 0x58
+#define CB_MAGIC 0xCA11BAC4ull          /* (c->v[11]: c is an NtCallbackReturn, c->p its callback) */
+
+static void cb_run(struct call *c, struct cb *b, uint32_t api, const void *buf, uint32_t len)
+{
+    uint64_t disp = ntdll_sym(c, "KiUserCallbackDispatcher");
+    uint64_t rip = *(uint64_t *)(b->ctx + CTX_RIP), rsp = *(uint64_t *)(b->ctx + CTX_RSP);
+    uint64_t at = (b->f - len) & ~15ull;
+    uint64_t fr = (at - UCALLOUT_SIZE) & ~15ull;
+    uint64_t j = (fr - CTX_SIZE) & ~15ull;
+    struct { uint64_t p[4], buffer; uint32_t length, api; } h = { { 0 }, at, len, api };
+    struct thr *t = thread(c->q.pid, c->q.tid, 1);
+    if (!disp || !t || (len && poke(c->q.pid, at, buf, len)) || poke(c->q.pid, fr, &h, sizeof h) ||
+        machine_frame(c, fr + 0x30, rip, rsp) || jump_ctx(c, j, disp, fr)) {
+        fprintf(stderr, "nnt: %d/%d: callback %u: no room or no dispatcher\n", c->q.pid, c->q.tid, api);
+        /* (the first call fails) */
+        *(uint64_t *)(b->ctx + CTX_RAX) = STATUS_UNSUCCESSFUL;
+        if (!poke(c->q.pid, b->f, b->ctx, CTX_SIZE))
+            cont(c, b->f);
+        else
+            done(c, STATUS_UNSUCCESSFUL);
+        free(b->state);
+        free(b);
+        return;
+    }
+    b->next = t->cbs;
+    t->cbs = b;
+    if (verbose)
+        fprintf(stderr, "nnt:   callback %u (%u bytes)\n", api, len);
+    cont(c, j);
+}
+
+/* (the first call's context saved at v[0]: kept, and on) v: 1 api, 2 len; p: the buffer, then the cb */
+static void cb_saved(struct call *c, int64_t r)
+{
+    struct cb *b = c->p;
+    uint8_t *buf = (uint8_t *)(b + 1);
+    if (r < 0 || peek(c->q.pid, b->f, b->ctx, CTX_SIZE)) {
+        free(b->state);
+        free(b);
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    c->p = 0;
+    struct cb *nb = malloc(sizeof *nb);
+    if (!nb) {
+        free(b->state);
+        free(b);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    memcpy(nb, b, sizeof *nb);
+    cb_run(c, nb, (uint32_t)c->v[1], buf, (uint32_t)c->v[2]);
+    free(b);
+}
+
+void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state)
+{
+    if (c->v[11] == CB_MAGIC && c->p) {   /* again, from the same call: its context as it is */
+        struct cb *b = c->p;
+        c->p = 0;
+        c->v[11] = 0;
+        b->k = k;
+        b->state = state;
+        cb_run(c, b, api, buf, len);
+        return;
+    }
+    struct cb *b = malloc(sizeof *b + len);
+    if (!b) {
+        free(state);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    memset(b, 0, sizeof *b);
+    b->k = k;
+    b->state = state;
+    b->f = (c->q.rsp - CTX_SIZE) & ~15ull;
+    memcpy(b + 1, buf, len);
+    c->p = b;
+    c->v[1] = api;
+    c->v[2] = len;
+    get_context(c, b->f, cb_saved);
+}
+
+void callback_finish(struct call *c, uint64_t value)
+{
+    struct cb *b = c->v[11] == CB_MAGIC ? c->p : 0;
+    c->p = 0;
+    c->v[11] = 0;
+    if (!b) {
+        done_value(c, value);
+        return;
+    }
+    *(uint64_t *)(b->ctx + CTX_RAX) = value;
+    int bad = poke(c->q.pid, b->f, b->ctx, CTX_SIZE);
+    uint64_t f = b->f;
+    free(b->state);
+    free(b);
+    if (bad)
+        done(c, STATUS_ACCESS_VIOLATION);
+    else
+        cont(c, f);
+}
+
+/* NtCallbackReturn(result, length, status) */
+void nt_callback_return(struct call *c)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 0);
+    struct cb *b = t ? t->cbs : 0;
+    if (!b) {
+        done(c, 0xC0000258u);           /* STATUS_NO_CALLBACK_ACTIVE */
+        return;
+    }
+    uint32_t len = (uint32_t)arg(c, 1), st = (uint32_t)arg(c, 2);
+    uint8_t *res = 0;
+    if (len > (1u << 20) || (len && (!(res = malloc(len)) || peek(c->q.pid, arg(c, 0), res, len)))) {
+        free(res);
+        res = 0;
+        len = 0;
+        st = STATUS_ACCESS_VIOLATION;
+    }
+    t->cbs = b->next;
+    c->p = b;
+    c->v[11] = CB_MAGIC;
+    b->k(c, b->state, res, len, st);
+    free(res);
 }

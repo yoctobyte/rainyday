@@ -428,6 +428,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtQuerySystemTime", nt_query_system_time },
     { "NtOpenSymbolicLinkObject", nt_open_symbolic_link_object },
     { "NtGdiInit", nt_gdi_init },
+    { "NtCallbackReturn", nt_callback_return },
+    { "NtUserCallOneParam", nt_user_call_one_param },
     { "NtSetInformationFile", nt_set_information_file },
     { "NtOpenThreadToken", nt_open_thread_token },
     { "NtOpenThreadTokenEx", nt_open_thread_token },

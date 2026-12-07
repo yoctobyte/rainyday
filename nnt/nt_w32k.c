@@ -295,3 +295,26 @@ void nt_user_initialize_client_pfn_arrays(struct call *c)
     }
     done(c, STATUS_SUCCESS);
 }
+
+/* NtUserCallOneParam(param, routine): user32's many small calls, by routine.
+   NNT's own test routine (with NNT_TEST set): a callback, KernelCallbackTable[param >> 48](&param, 8),
+   whose result (its first 8 bytes, else its status) the call returns */
+#define ROUTINE_NNT_TEST 0x7E57
+
+static void test_back(struct call *c, void *state, const void *result, uint32_t len, uint32_t status)
+{
+    (void)state;
+    callback_finish(c, len >= 8 ? *(const uint64_t *)result : status);
+}
+
+void nt_user_call_one_param(struct call *c)
+{
+    uint64_t param = arg(c, 0);
+    uint32_t routine = (uint32_t)arg(c, 1);
+    if (routine == ROUTINE_NNT_TEST && getenv("NNT_TEST")) {
+        user_callback(c, (uint32_t)(param >> 48), &param, 8, test_back, 0);
+        return;
+    }
+    fprintf(stderr, "nnt: NtUserCallOneParam: routine %#x not implemented\n", routine);
+    done_value(c, 0);
+}
