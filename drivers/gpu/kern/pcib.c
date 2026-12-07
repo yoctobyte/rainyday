@@ -93,7 +93,8 @@ static int rdpcib_write_ivar(device_t dev, device_t child, int which, uintptr_t 
     return EINVAL;
 }
 
-/* ---- configuration space: the one device's, all ones elsewhere ---- */
+/* ---- configuration space: the one device's (and, read-only, the few on
+   its bus the host side was given copies of: hc_pci_ro_read), all ones elsewhere ---- */
 
 static int ours(struct rdpcib_softc *sc, u_int bus, u_int slot, u_int func)
 {
@@ -105,6 +106,9 @@ static int rdpcib_maxslots(device_t dev) { (void)dev; return PCI_SLOTMAX; }
 static uint32_t rdpcib_read_config(device_t dev, u_int bus, u_int slot, u_int func, u_int reg, int width)
 {
     struct rdpcib_softc *sc = device_get_softc(dev);
+    unsigned v;
+    if ((int)bus == sc->bus && !ours(sc, bus, slot, func) && hc_pci_ro_read((int)slot, (int)func, (int)reg, width, &v))
+        return v;
     if (!ours(sc, bus, slot, func) || reg + (u_int)width > 4096)
         return width == 1 ? 0xff : width == 2 ? 0xffff : 0xffffffff;
     return hc_pci_cfg_read((int)reg, width);

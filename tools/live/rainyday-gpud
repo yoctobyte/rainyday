@@ -103,13 +103,32 @@ for d in /sys/bus/pci/devices/*; do
   fi
   lg=$run/$slot.log
   rm -f "$run/$slot.gone"
+  # Intel's integrated graphics (bus 0): i915 reads the host bridge's MCHBAR
+  # and GMCH and finds the PCH by its ISA bridge; the gate gives the driver
+  # its own device only, sysfs the first 64 bytes only to a user without
+  # CAP_SYS_ADMIN: read-only copies of all 256 of those two
+  # (drivers/gpu/host/pci.c, GPU_PCI_RO)
+  ro=
+  case $v:$slot in
+    8086:????:00:*)
+      ro=$run/$slot.pci; rm -rf "$ro"; mkdir -p "$ro"
+      dom=${slot%%:*}
+      for f in /sys/bus/pci/devices/$dom:00:*; do
+        c=$(cat "$f/class" 2>/dev/null)
+        case ${f##*/}:$c in
+          $dom:00:00.0:0x0600*|*:0x0601*) s=${f##*/}; s=${s#$dom:00:}
+            cat "$f/config" > "$ro/$s" 2>/dev/null && [ "$(wc -c < "$ro/$s")" -eq 256 ] || rm -f "$ro/$s" ;;
+        esac
+      done
+      chmod -R a+rX,a-w "$ro" ;;
+  esac
   say "$slot ($v:$dv): $b, as card$card"
   # the driver, and what follows its end: the card given back
   (
     if [ -n "$uid" ]; then
-      DRM_UID=$uid DRM_GID=$gid GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
+      GPU_PCI_RO=$ro DRM_UID=$uid DRM_GID=$gid GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
     else
-      GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
+      GPU_PCI_RO=$ro GPU_VFIO_GROUP=/dev/vfio/$grp DRM_CARD=$card "$bin/$b" > "$lg" 2>&1 &
     fi
     p=$!
     echo "$p" > "$run/$slot.pid"

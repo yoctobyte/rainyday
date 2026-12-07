@@ -842,6 +842,12 @@ int main(int argc, char **argv)
     if (verbose < 1 && getenv("GPU_VERBOSE"))
         verbose = 1;
     int n = getenv("DRM_CARD") ? atoi(getenv("DRM_CARD")) : 0;
+    /* the device first: what the drivers' module loads (bsd_init's
+       SYSINITs) take from it is known by then (i915: its stolen memory,
+       host/istolen.c; it copies the base and size at load). A failure is
+       bsd_pci_attach's to report. */
+    const char *early = "?";
+    hc_pci_open(&early);
     bsd_init();
     const char *why = "?";
     int e = bsd_pci_attach(&why);

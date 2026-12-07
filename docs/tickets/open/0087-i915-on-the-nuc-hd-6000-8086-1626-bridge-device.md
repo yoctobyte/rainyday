@@ -22,3 +22,4 @@ Done when: drmhost-i915 serves /dev/dri/card0 on the NUC and Xorg modesetting sh
 ## Log
 
 - 2026-12-07: opened.
+- 2026-12-07: Stolen memory: drmhost ran bsd_init (i915's module load copies the stolen base/size) before it opened the device (istolen_find): now the device first; NUC: 0xa4000000, 64 MiB. Bridge and PCH: gpud copies, as root, the host bridge (00.0) and bus 0's ISA bridge (class 0601) config, 256 bytes each, to /run/gpu/SLOT.pci/; drmhost shows them read-only on its bus (GPU_PCI_RO). NUC: bridge found, PCH found (watermarks, GMBUS, connectors). Next stop: i915's shmem GEM objects (vm_pager_allocate OBJT_SWAP): drmhost's VM has no objects yet. gputest and gpudtest PASS.

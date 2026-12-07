@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <fcntl.h>
 
 static struct vfiodev *dev;
 void istolen_find(struct vfiodev *dev);
@@ -244,6 +245,63 @@ static void fake_bochs(void)
     }
 }
 
+/* Other functions on the gated device's bus, read-only copies: i915 reads
+   the host bridge's MCHBAR and GMCH (0:00.0, soc/intel_gmch.c) and finds
+   the PCH by its ISA bridge (class 0601, soc/intel_pch.c), and the gate
+   gives this process its own device only. The policy is gpud's: as root
+   it copies sysfs's config (all 256 bytes only for CAP_SYS_ADMIN) of
+   those, for Intel's integrated graphics, into the directory
+   $GPU_PCI_RO names, one file each, named by slot and function ("00.0",
+   "1f.0"). Read-only here: writes go nowhere (i915 writes the bridge only
+   to turn on an MCHBAR the firmware left off; on a running machine it is on). */
+#define NRO 4
+static struct { int slot, func; uint8_t cfg[256]; } ro[NRO];
+static int nro;
+
+static void ro_load(void)
+{
+    const char *d = hc_getenv("GPU_PCI_RO");
+    if (!d || !*d)
+        return;
+    for (int slot = 0; slot < 32 && nro < NRO; slot++)
+        for (int func = 0; func < 8 && nro < NRO; func++) {
+            char p[512];
+            snprintf(p, sizeof p, "%s/%02x.%x", d, slot, func);
+            int fd = open(p, O_RDONLY | O_CLOEXEC);
+            if (fd < 0)
+                continue;
+            ssize_t n = read(fd, ro[nro].cfg, sizeof ro[nro].cfg);
+            close(fd);
+            uint8_t *c = ro[nro].cfg;
+            if (n != (ssize_t)sizeof ro[nro].cfg || (c[0] | c[1] << 8) == 0xffff ||
+                (slot == loc[2] && func == loc[3]))
+                continue;
+            ro[nro].slot = slot, ro[nro].func = func;
+            if (hc_getenv("GPU_VERBOSE"))
+                fprintf(stderr, "drmhost: %02x.%x (%04x:%04x, class %02x%02x) shown read-only, from %s\n", slot, func,
+                        c[0] | c[1] << 8, c[2] | c[3] << 8, c[11], c[10], p);
+            nro++;
+        }
+}
+
+int hc_pci_ro_read(int slot, int func, int reg, int width, unsigned *v)
+{
+    for (int k = 0; k < nro; k++) {
+        if (ro[k].slot != slot || ro[k].func != func)
+            continue;
+        if (reg < 0 || reg + width > 256) {
+            *v = width == 1 ? 0xffu : width == 2 ? 0xffffu : 0xffffffffu;
+            return 1;
+        }
+        unsigned r = 0;
+        for (int i = width - 1; i >= 0; i--)
+            r = r << 8 | ro[k].cfg[reg + i];
+        *v = r;
+        return 1;
+    }
+    return 0;
+}
+
 /* the device opened: 1, or 0 (none; *why says) */
 int hc_pci_open(const char **why)
 {
@@ -272,7 +330,8 @@ int hc_pci_open(const char **why)
     loc[0] = (int)d, loc[1] = (int)b, loc[2] = (int)s, loc[3] = (int)f;
     rom_region();
     opregion_region();
-    istolen_find(dev);                  /* (host/istolen.c: i915's stolen memory, Intel graphics only) */
+    istolen_find(dev);
+    ro_load();                  /* (host/istolen.c: i915's stolen memory, Intel graphics only) */
     for (int n = 0; n < 6; n++) {
         uint64_t pa, size, off;
         int fd, io;

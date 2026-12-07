@@ -48,6 +48,9 @@ void hc_memfd_free(int fd, void *va, size_t len);
 int hc_pci_open(const char **why);
 void hc_pci_loc(int *domain, int *bus, int *slot, int *func);
 unsigned hc_pci_cfg_read(int reg, int width);
+/* another function on the gated device's bus, read-only, as gpud copied it
+   (i915: the host bridge, the ISA bridge): 1 and *v, or 0 (not shown) */
+int hc_pci_ro_read(int slot, int func, int reg, int width, unsigned *v);
 void hc_pci_cfg_write(int reg, unsigned v, int width);
 const char *hc_pci_name(void);
 
