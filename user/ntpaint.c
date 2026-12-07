@@ -4,7 +4,8 @@
    and whose handler fills a red rectangle with a brush of its own
    (FillRect: gdi32's batched PatBlt). Then the pixels read back through
    gdi32 (GetPixel on a GetDC): white, red, white at the edges. Nothing
-   needs a display: the window's pixels are NNT's.
+   needs a display: the window's pixels are NNT's. "ntpaint.exe N": the
+   window kept N seconds before it goes (tools/nntxtest.sh: a screenshot).
      x86_64-w64-mingw32-gcc -O2 -o ntpaint.exe ntpaint.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
@@ -29,7 +30,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
     WNDCLASSEXW wc = { sizeof wc };
@@ -64,6 +65,10 @@ int main(void)
         DispatchMessageW(&msg);
     if (paints == 2)
         printf("ntpaint: invalidated: WM_PAINT again through the message loop\n");
+    if (argc > 1) {
+        printf("ntpaint: holding the window %d s\n", atoi(argv[1]));
+        Sleep(1000 * (DWORD)atoi(argv[1]));
+    }
     DestroyWindow(h);
     printf("ntpaint: done\n");
     return 0;
