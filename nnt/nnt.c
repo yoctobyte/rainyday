@@ -542,6 +542,15 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserEndPaint", nt_user_end_paint },
     { "NtUserGetDC", nt_user_get_dc },
     { "NtUserGetWindowDC", nt_user_get_window_dc },
+    { "NtUserSetScrollBarInfo", nt_user_set_scroll_bar_info },
+    { "NtUserScrollWindowEx", nt_user_scroll_window_ex },
+    { "NtUserSetProp", nt_user_set_prop },
+    { "NtGdiGetCharSet", nt_gdi_get_char_set },
+    { "NtGdiRectVisible", nt_gdi_rect_visible },
+    { "NtGdiGetTextCharsetInfo", nt_gdi_get_text_charset_info },
+    { "NtGdiGetCharWidthInfo", nt_gdi_get_char_width_info },
+    { "NtUserRemoveProp", nt_user_remove_prop },
+    { "NtUserBuildPropList", nt_user_build_prop_list },
     { "NtUserGetDCEx", nt_user_get_dc_ex },
     { "NtUserDispatchMessage", nt_user_dispatch_message },
     { "NtGdiPatBlt", nt_gdi_pat_blt },
@@ -694,9 +703,10 @@ static void call(struct call *c)
     }
     const char *name = call_name(c->q.nr);
     if (verbose)
-        fprintf(stderr, "nnt: %d/%d %s(%#llx, %#llx, %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
+        fprintf(stderr, "nnt: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
-                (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3]);
+                (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
+                (unsigned long long)arg(c, 4), (unsigned long long)arg(c, 5));   /* (| the stack's: maybe not args) */
     int w32k = c->q.nr >= 0x1000;
     if (w32k)
         gdi_batch_flush(c);             /* (what gdi32 batched in the TEB runs first, in order) */

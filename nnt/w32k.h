@@ -37,6 +37,8 @@ void gdi_gone(int pid);
 void gdi_batch_flush(struct call *c);           /* the thread's batched GDI commands run (each win32k call) */
 void gdi_invert(uint32_t w, const int32_t *r);
 int gdi_region_rect(uint64_t hrgn, int32_t r[4]);  /* (its bounding box; 1 null 2 simple 3 complex, 0 none) */
+int gdi_region_set_rect(uint64_t hrgn, const int32_t r[4]);
+void gdi_scroll(uint32_t w, const int32_t a[4], int32_t dx, int32_t dy);   /* (client coordinates) */
 uint64_t gdi_ctlcolor_default(uint64_t hdc, uint32_t msg);   /* (DefWindowProc's WM_CTLCOLOR*: the brush) */    /* (client coordinates: the caret) */
 uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);
 int gdi_dc_free(struct call *c, uint64_t hdc);
@@ -46,6 +48,7 @@ struct font;
 struct font *gdi_font(uint64_t hfont);             /* a font object realised (0: none) */
 struct logfont;
 void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref);     /* (window coordinates) */
+void gdi_frame_dither(uint32_t w, const int32_t r[4], uint32_t c0, uint32_t c1);
 int32_t gdi_frame_text(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, const uint16_t *s, int n,
                        const struct logfont *lf, uint32_t colorref);
 int32_t gdi_frame_text_width(const struct logfont *lf, const uint16_t *s, int n, int32_t *height);

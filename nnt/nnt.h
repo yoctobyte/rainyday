@@ -183,10 +183,13 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
         nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
         nt_gdi_create_dibitmap_internal, nt_gdi_create_pen, nt_gdi_ext_create_pen, nt_gdi_line_to, nt_gdi_rectangle,
-        nt_gdi_ellipse, nt_gdi_poly_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data;
+        nt_gdi_ellipse, nt_gdi_poly_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
+        nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
+        nt_gdi_rect_visible;
 handler nt_user_get_control_brush, nt_user_invalidate_rgn;
 handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
-        nt_user_get_scroll_bar_info;
+        nt_user_get_scroll_bar_info, nt_user_set_scroll_bar_info, nt_user_scroll_window_ex,
+        nt_user_set_prop, nt_user_remove_prop, nt_user_build_prop_list;
 handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_from_point, nt_user_get_monitor_info,
         nt_user_get_ancestor, nt_user_get_atom_name;
 handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,

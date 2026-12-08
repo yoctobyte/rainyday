@@ -153,10 +153,50 @@ static void to_dispatcher(struct call *c, uint64_t f)
     cont(c, j);
 }
 
-static void unhandled(struct call *c, uint32_t code, uint64_t addr)
+/* where an address is: "module+offset" from the process's loader list (PEB->Ldr), else "" */
+static void where(struct call *c, uint64_t a, char *out, size_t n)
 {
-    fprintf(stderr, "nnt: %d/%d: unhandled exception %#x at %#llx: the process ends\n", c->q.pid, c->q.tid, code,
-            (unsigned long long)addr);
+    uint64_t peb = 0, ldr = 0, head, e;
+    out[0] = 0;
+    if (peek(c->q.pid, c->q.teb + 0x60, &peb, 8) || !peb || peek(c->q.pid, peb + 0x18, &ldr, 8) || !ldr)
+        return;
+    head = ldr + 0x10;                  /* InLoadOrderModuleList */
+    if (peek(c->q.pid, head, &e, 8))
+        return;
+    for (int i = 0; e && e != head && i < 256; i++) {
+        uint64_t base = 0, name[2] = { 0, 0 };
+        uint32_t size = 0;
+        if (peek(c->q.pid, e + 0x30, &base, 8) || peek(c->q.pid, e + 0x40, &size, 4) ||
+            peek(c->q.pid, e + 0x58, name, 16))
+            return;
+        if (a >= base && a < base + size) {
+            char m[128];
+            if (read_wstr(c, name[1], (uint32_t)(name[0] & 0xFFFF), m, sizeof m))
+                snprintf(m, sizeof m, "?");
+            snprintf(out, n, "%s+%#llx", m, (unsigned long long)(a - base));
+            return;
+        }
+        if (peek(c->q.pid, e, &e, 8))
+            return;
+    }
+}
+
+static void unhandled(struct call *c, uint32_t code, uint64_t addr, uint64_t rsp)
+{
+    char m[160];
+    where(c, addr, m, sizeof m);
+    fprintf(stderr, "nnt: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid, code,
+            (unsigned long long)addr, m);
+    for (int i = 0, k = 0; rsp && i < 1024 && k < 16; i++) {    /* (what looks like return addresses on its stack) */
+        uint64_t v;
+        if (peek(c->q.pid, rsp + 8 * (uint64_t)i, &v, 8))
+            break;
+        where(c, v, m, sizeof m);
+        if (m[0]) {
+            fprintf(stderr, "nnt:   stack +%#x: %s\n", 8 * i, m);
+            k++;
+        }
+    }
     process_gone(c->q.pid);
     delegate(c, 0, L_exit_group, code, 0, 0, 0, 0, 0);
 }
@@ -272,7 +312,7 @@ void nt_raise_exception(struct call *c)
     }
     uint32_t code = *(uint32_t *)rec;
     if (!(uint8_t)arg(c, 2)) {          /* the second chance: none handled it */
-        unhandled(c, code, *(uint64_t *)(rec + 0x10));
+        unhandled(c, code, *(uint64_t *)(rec + 0x10), *(uint64_t *)(ctx + CTX_RSP));
         return;
     }
     if (verbose)

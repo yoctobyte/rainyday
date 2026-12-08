@@ -23,8 +23,8 @@
 #   APP="PROG.EXE [ARGS]": instead of the tests, ReactOS's PROG.EXE (from its
 #     system32, with the DLLs it needs) for APPSECS (default 8) seconds;
 #     APPIN=FILE: nnt-ppm input lines given it after 3 seconds (a line
-#     "sleep N" waits); its windows' pictures to APPSHOT=DIR, the calls NNT
-#     lacks and NNT's log said
+#     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
+#     windows' pictures to APPSHOT=DIR, the calls NNT lacks and NNT's log said
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
@@ -67,14 +67,20 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
   [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
-  todo=("${APP%% *}") seen=" "
+  todo=("${APP%% *}" lpk.dll) seen=" "  # (lpk: user32 and gdi32 load it by name)
+  peimports() {                         # (its imports, delay-loaded ones, and its exports' forwarders' DLLs)
+    x86_64-w64-mingw32-objdump -p "$1" | sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p'
+    "$here/pe-delay-imports.py" "$1"
+  }
+  for f in "$appdir"/../winsxs/*_*/*.dll; do      # (the side-by-side assemblies' DLLs need theirs too)
+    [[ -f $f ]] && for d in $(peimports "$f" | sort -u); do todo+=("$d"); done
+  done
   while ((${#todo[@]})); do
     f=${todo[0]}; todo=("${todo[@]:1}")
     lf=$(ls "$appdir" | grep -ix -- "$f" | head -1)
     [[ -z $lf || $seen == *" $lf "* ]] && continue
     seen+="$lf "
-    for d in $(x86_64-w64-mingw32-objdump -p "$appdir/$lf" |       # (its imports, and its exports' forwarders' DLLs)
-               sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p' | sort -u); do todo+=("$d"); done
+    for d in $(peimports "$appdir/$lf" | sort -u); do todo+=("$d"); done
   done
   for f in $seen; do [[ " ${ros_files[*]} " == *" $f "* ]] || ros_files+=("$f"); done
 fi
@@ -248,7 +254,7 @@ cd /usr/lib/nnt/c/ReactOS/system32
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
 ap=\$!
 sleep 3
-if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) echo "\$l" >> /tmp/disp/input; usleep 300000;; esac; done < /tmp/appin; fi
+if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) echo "\$l" >> /tmp/disp/input; usleep ${APPINDELAY:-300000};; esac; done < /tmp/appin; fi
 wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
@@ -262,7 +268,7 @@ fi
 [[ ${NNT_VERBOSE:-} == 1 ]] && sed -i 's| nnt > /tmp/nnt.log| nnt -v > /tmp/nnt.log|' "$work/run.sh"   # (debugging: every call logged)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "usr/lib/nnt/nnt-ppm=$work/nnt-ppm" "${m2[@]}" >/dev/null
-timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
+timeout $((120 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
