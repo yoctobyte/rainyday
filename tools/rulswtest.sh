@@ -102,7 +102,7 @@ mkdir -p /proc /tmp
 mount -t proc proc /proc
 rulswtest 2>&1 | sed 's/^/rulsw: without nnt: /'
 mkdir -p /tmp/disp
-NNT_TEST=1 NNT_DISPLAY=ppm:/tmp/disp nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+NNT_TEST=1 NNT_DISPLAY=ppm:/tmp/disp NNT_PPM_WORKAREA="0 0 1024 728" nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/nnt.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 rulswtest; echo "rulsw: exit $?"
 ntraw.exe | sed "s/^/rulsw: /"
@@ -154,7 +154,9 @@ if [ -e /bin/nthello.exe ]; then
   waitfor 'ntinput: size 0 312 194'
   printf 'click 1 277 12 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 1 '
   printf 'state 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 312 194' 2
-  printf 'click 1 307 12 %s\n' "$W" >> /tmp/disp/input
+  # moved and sized by the host's window manager (as nnt-x11 tells a ConfigureNotify)
+  printf 'place 100 120 300 180 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 292 154'
+  printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input   # (its close button, 300 wide now)
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $ip 2>/dev/null; then
     echo "rulsw: ntinput still running"; kill -9 $ip
@@ -282,9 +284,11 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: nttext status 0$'
   need '^rulsw: ntinput status 0$'
   for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \
-           'size 0 292 174' 'size 0 312 194' 'close' 'destroy' 'done'; do
+           'size 0 292 174' 'size 0 312 194' 'size 0 292 154' 'moved 104 142' 'workarea 0 0 1024 728' 'menu font Tahoma -11' \
+           'cursor 33 44' 'maximized within the work area yes' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
   done
+  need '^rulsw: log: nnt-ppm: warp 33 44$'
   need '^rulsw: ntmenu status 0$'
   for m in 'client ffffff' 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
            'command 301' 'command 102' 'tracked 501' 'destroy' 'done'; do

@@ -553,6 +553,12 @@ static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t resul
 static void frame_changed(struct call *c, uint32_t w);
 static void ml_gone(int pid);
 static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
+/* NNT's own posted messages (never the program's): run in the thread when its GetMessage/PeekMessage takes them */
+#define NNT_MSG_FIRST 0x80000000u
+#define NNT_MSG_HOSTPOS 0x80000001u     /* the host's window manager moved or sized it: wp x y, lp cx cy */
+static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at);
+static void work_area(int32_t r[4]);
+static int32_t last_sx, last_sy;
 static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
@@ -1467,6 +1473,11 @@ void nt_user_get_dc_ex(struct call *c) { get_dc(c, !((uint32_t)arg(c, 2) & DCX_W
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
+    if (routine == W32K_ONEPARAM_ROUTINE_GETCURSORPOS) {
+        int32_t pt[2] = { last_sx, last_sy };
+        done_value(c, param && !poke(c->q.pid, param, pt, 8));
+        return 1;
+    }
     if (routine == W32K_ONEPARAM_ROUTINE_RELEASEDC) {
         done_value(c, (uint64_t)gdi_dc_free(c, param));
         display_flush();
@@ -1525,9 +1536,10 @@ static struct qmsg *take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi
         struct qmsg *m = *e;
         if (hwnd && m->hwnd != hwnd)
             continue;
-        if ((lo || hi) && (m->msg < lo || m->msg > hi))
+        int internal = m->msg >= NNT_MSG_FIRST;
+        if ((lo || hi) && !internal && (m->msg < lo || m->msg > hi))
             continue;
-        if (remove) {
+        if (remove || internal) {
             *e = m->next;
             if (!*e)
                 t->posted_end = e;
@@ -1564,7 +1576,10 @@ void nt_user_peek_message(struct call *c)
         return;
     }
     int remove = ((uint32_t)arg(c, 4) & 1) != 0;   /* PM_REMOVE */
-    struct qmsg *m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove);
+    struct qmsg *m;
+    while ((m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove)) && m->msg >= NNT_MSG_FIRST)
+        if (host_pos(c, m, arg(c, 0)))
+            return;
     struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
     if (!m && t->quit) {
         m = &quit;
@@ -1594,7 +1609,10 @@ void nt_user_get_message(struct call *c)
         done_value(c, (uint64_t)-1);
         return;
     }
-    struct qmsg *m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1);
+    struct qmsg *m;
+    while ((m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1)) && m->msg >= NNT_MSG_FIRST)
+        if (host_pos(c, m, arg(c, 0)))
+            return;
     if (!m && t->quit) {
         struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
         t->quit = 0;
@@ -1959,6 +1977,8 @@ static void zorder(uint32_t w, uint64_t after)
         A32(WND(w, ExStyle)) = ex | WS_EX_TOPMOST;
     else if (after == (uint64_t)-2)
         A32(WND(w, ExStyle)) = ex & ~WS_EX_TOPMOST;
+    if ((A32(WND(w, ExStyle)) ^ ex) & WS_EX_TOPMOST && parent == desk_wnd)
+        display_above(w, (A32(WND(w, ExStyle)) & WS_EX_TOPMOST) != 0);
     uint32_t a = 0;                     /* (0: first) */
     if (after == 1) {                   /* HWND_BOTTOM: last */
         for (uint64_t ch = A64(WND(parent, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
@@ -2186,8 +2206,10 @@ static void minmax_default(uint32_t w, int32_t mm[10])
     else if (st & WS_BORDER)
         bx = by = 1;
     memset(mm, 0, 40);
-    mm[2] = met(0) + 2 * bx, mm[3] = met(1) + 2 * by;      /* (the screen, its border outside) */
-    mm[4] = -bx, mm[5] = -by;
+    int32_t wa[4];
+    work_area(wa);                      /* (the work area, its border outside: Windows' fit to the monitor's) */
+    mm[2] = wa[2] - wa[0] + 2 * bx, mm[3] = wa[3] - wa[1] + 2 * by;
+    mm[4] = wa[0] - bx, mm[5] = wa[1] - by;
     mm[6] = met(34) > 0 ? met(34) : 112, mm[7] = met(35) > 0 ? met(35) : 27;
     mm[8] = met(59) > 0 ? met(59) : met(0) + 2 * bx + 24, mm[9] = met(60) > 0 ? met(60) : met(1) + 2 * by + 24;
 }
@@ -2726,7 +2748,7 @@ void win_gone(int pid)
 static int buttons;                       /* MK_LBUTTON 1, MK_RBUTTON 2, MK_MBUTTON 0x10 */
 static uint8_t keys[256];                 /* 0x80 down, 0x01 toggled (GetKeyState's) */
 static uint32_t key_char[512];
-static int32_t last_sx, last_sy;               /* (the pointer's last screen point: GetMessagePos) */            /* the character a scan code typed last (TranslateMessage's) */
+                                                 /* (last_sx, last_sy: the pointer's last screen point, GetMessagePos; above) */            /* the character a scan code typed last (TranslateMessage's) */
 static struct { uint32_t w; int hit; int32_t sx, sy, wx, wy; } press;   /* a button down on a frame */
 
 static void input_forget(uint32_t w)
@@ -3994,4 +4016,229 @@ void nt_user_call_no_param(struct call *c)
     }
     fprintf(stderr, "nnt: NtUserCallNoParam: %u not implemented\n", r);
     done_value(c, 0);
+}
+
+/* ---- the screen's work area (the display helper's: EWMH's _NET_WORKAREA), the pointer's position,
+   SystemParametersInfo ---- */
+
+static int32_t workarea[4];             /* l t r b; empty: the whole screen */
+
+static void work_area(int32_t r[4])
+{
+    if (workarea[2] > workarea[0] && workarea[3] > workarea[1])
+        memcpy(r, workarea, 16);
+    else
+        r[0] = r[1] = 0, r[2] = met(0), r[3] = met(1);
+}
+
+void win_workarea(const int32_t r[4])
+{
+    memcpy(workarea, r, 16);
+}
+
+/* NtUserCallTwoParam(a, b, routine) */
+void nt_user_call_two_param(struct call *c)
+{
+    uint32_t routine = (uint32_t)arg(c, 2);
+    if (routine == W32K_TWOPARAM_ROUTINE_SETCURSORPOS) {    /* (the helper moves the host's pointer) */
+        last_sx = (int32_t)arg(c, 0), last_sy = (int32_t)arg(c, 1);
+        display_warp(last_sx, last_sy);
+        display_flush();
+        done_value(c, 1);
+        return;
+    }
+    fprintf(stderr, "nnt: NtUserCallTwoParam: routine %u not implemented\n", routine);
+    done_value(c, 0);
+}
+
+/* a LOGFONTW of the system's face (NNT's UI face draws it: nt_font.c) */
+static void spi_logfont(uint8_t lf[92], int32_t height, int32_t weight)
+{
+    memset(lf, 0, 92);
+    *(int32_t *)lf = height;
+    *(int32_t *)(lf + 16) = weight;
+    lf[23] = 1;                         /* DEFAULT_CHARSET */
+    static const char face[] = "Tahoma";
+    for (int i = 0; face[i]; i++)
+        ((uint16_t *)(lf + 28))[i] = (uint16_t)face[i];
+}
+
+/* NtUserSystemParametersInfo(action, uiParam, pvParam, fWinIni): the SPI_GET*s programs ask, the SET*s taken
+   (and not kept) */
+void nt_user_system_parameters_info(struct call *c)
+{
+    uint32_t act = (uint32_t)arg(c, 0), ui = (uint32_t)arg(c, 1);
+    uint64_t pv = arg(c, 2);
+    static const struct { uint32_t act, value; } u32[] = {
+        { 0x0001, 1 },    /* SPI_GETBEEP */
+        { 0x000A, 31 },   /* SPI_GETKEYBOARDSPEED */
+        { 0x0016, 1 },    /* SPI_GETKEYBOARDDELAY */
+        { 0x0019, 1 },    /* SPI_GETICONTITLEWRAP */
+        { 0x001B, 0 },    /* SPI_GETMENUDROPALIGNMENT */
+        { 0x0026, 1 },    /* SPI_GETDRAGFULLWINDOWS */
+        { 0x0038, 0 },    /* SPI_GETSHOWSOUNDS */
+        { 0x0046, 0 },    /* SPI_GETSCREENREADER */
+        { 0x004A, 1 },    /* SPI_GETFONTSMOOTHING */
+        { 0x005F, 0 },    /* SPI_GETSNAPTODEFBUTTON */
+        { 0x0062, 4 },    /* SPI_GETMOUSEHOVERWIDTH */
+        { 0x0064, 4 },    /* SPI_GETMOUSEHOVERHEIGHT */
+        { 0x0066, 400 },  /* SPI_GETMOUSEHOVERTIME */
+        { 0x0068, 3 },    /* SPI_GETWHEELSCROLLLINES */
+        { 0x006A, 400 },  /* SPI_GETMENUSHOWDELAY */
+        { 0x006C, 3 },    /* SPI_GETWHEELSCROLLCHARS */
+        { 0x0070, 10 },   /* SPI_GETMOUSESPEED */
+        { 0x1002, 0 },    /* SPI_GETMENUANIMATION */
+        { 0x1004, 0 },    /* SPI_GETCOMBOBOXANIMATION */
+        { 0x1006, 0 },    /* SPI_GETLISTBOXSMOOTHSCROLLING */
+        { 0x1008, 1 },    /* SPI_GETGRADIENTCAPTIONS */
+        { 0x100A, 1 },    /* SPI_GETKEYBOARDCUES (mnemonics always underlined, as NNT's menus) */
+        { 0x1012, 0 },    /* SPI_GETMENUFADE */
+        { 0x1014, 0 },    /* SPI_GETSELECTIONFADE */
+        { 0x1016, 0 },    /* SPI_GETTOOLTIPANIMATION */
+        { 0x1018, 0 },    /* SPI_GETTOOLTIPFADE */
+        { 0x101A, 0 },    /* SPI_GETCURSORSHADOW */
+        { 0x1022, 0 },    /* SPI_GETFLATMENU */
+        { 0x1024, 0 },    /* SPI_GETDROPSHADOW */
+        { 0x103E, 0 },    /* SPI_GETUIEFFECTS */
+        { 0x1042, 0 },    /* SPI_GETCLIENTAREAANIMATION */
+        { 0x2000, 200000 }, /* SPI_GETFOREGROUNDLOCKTIMEOUT */
+        { 0x2006, 1 },    /* SPI_GETCARETWIDTH */
+        { 0x200E, 1 },    /* SPI_GETFOCUSBORDERWIDTH */
+        { 0x2010, 1 },    /* SPI_GETFOCUSBORDERHEIGHT */
+    };
+    for (size_t i = 0; i < sizeof u32 / sizeof u32[0]; i++)
+        if (u32[i].act == act) {
+            done_value(c, pv && !poke(c->q.pid, pv, &u32[i].value, 4));
+            return;
+        }
+    switch (act) {
+    case 0x0030: {                      /* SPI_GETWORKAREA */
+        int32_t r[4];
+        work_area(r);
+        done_value(c, pv && !poke(c->q.pid, pv, r, 16));
+        return;
+    }
+    case 0x0029: {                      /* SPI_GETNONCLIENTMETRICS (cbSize: the program's, Vista's 504 or 500) */
+        uint32_t cb = 0;
+        if (!pv || peek(c->q.pid, pv, &cb, 4) || cb < W32K_NONCLIENTMETRICSW_SIZE || cb > 512) {
+            done_value(c, 0);
+            return;
+        }
+        uint8_t m[512];
+        memset(m, 0, sizeof m);
+        *(uint32_t *)m = cb;
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iBorderWidth) = 1;
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iScrollWidth) = met(2);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iScrollHeight) = met(3);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iCaptionWidth) = met(30);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iCaptionHeight) = met(4) - 1;
+        spi_logfont(m + W32K_NONCLIENTMETRICSW_lfCaptionFont, -11, 700);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iSmCaptionWidth) = met(52);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iSmCaptionHeight) = met(51) - 1;
+        spi_logfont(m + W32K_NONCLIENTMETRICSW_lfSmCaptionFont, -11, 700);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iMenuWidth) = met(54);
+        *(int32_t *)(m + W32K_NONCLIENTMETRICSW_iMenuHeight) = bar_height() - 1;
+        spi_logfont(m + W32K_NONCLIENTMETRICSW_lfMenuFont, -11, 400);
+        spi_logfont(m + W32K_NONCLIENTMETRICSW_lfStatusFont, -11, 400);
+        spi_logfont(m + W32K_NONCLIENTMETRICSW_lfMessageFont, -11, 400);
+        done_value(c, !poke(c->q.pid, pv, m, cb));
+        return;
+    }
+    case 0x001F: {                      /* SPI_GETICONTITLELOGFONT */
+        uint8_t lf[92];
+        spi_logfont(lf, -11, 400);
+        done_value(c, pv && !poke(c->q.pid, pv, lf, 92));
+        return;
+    }
+    case 0x002D: {                      /* SPI_GETICONMETRICS: cbSize, spacing, wrap, its font */
+        uint8_t im[108];
+        uint32_t cb = 0;
+        if (!pv || peek(c->q.pid, pv, &cb, 4) || cb != sizeof im) {
+            done_value(c, 0);
+            return;
+        }
+        memset(im, 0, sizeof im);
+        *(uint32_t *)im = cb;
+        *(int32_t *)(im + 4) = 75, *(int32_t *)(im + 8) = 75, *(int32_t *)(im + 12) = 1;
+        spi_logfont(im + 16, -11, 400);
+        done_value(c, !poke(c->q.pid, pv, im, sizeof im));
+        return;
+    }
+    case 0x0042: {                      /* SPI_GETHIGHCONTRAST: off */
+        uint32_t cb = 0, fl = 0;
+        done_value(c, pv && !peek(c->q.pid, pv, &cb, 4) && cb >= 16 && !poke(c->q.pid, pv + 4, &fl, 4));
+        return;
+    }
+    case 0x0073: {                      /* SPI_GETDESKWALLPAPER: none */
+        uint16_t z = 0;
+        done_value(c, pv && ui && !poke(c->q.pid, pv, &z, 2));
+        return;
+    }
+    }
+    int set = act < 0x1000 ? (act & 1) == 0 || act == 0x002F /* SPI_SETWORKAREA */ : (act & 1) == 1;
+    if (set) {                          /* (the SETs: below 0x1000 even, above odd; taken, not kept) */
+        if (verbose)
+            fprintf(stderr, "nnt: SystemParametersInfo %#x set: taken, not kept\n", act);
+        done_value(c, 1);
+        return;
+    }
+    fprintf(stderr, "nnt: SystemParametersInfo %#x not implemented\n", act);
+    done_value(c, 0);
+}
+
+/* ---- the host's moves and sizes (a window manager's: the helper's BKM_CONFIGURE) ---- */
+
+/* queued for the window's thread (a newer one replaces one still queued) */
+void win_host_pos(uint64_t hwnd, const int32_t a[4])
+{
+    uint32_t w = live_wnd(hwnd);
+    struct gthr *t = w ? thread_of(w) : 0;
+    if (!t || a[2] <= 0 || a[3] <= 0)
+        return;
+    uint64_t wp = (uint64_t)(uint32_t)a[0] | (uint64_t)(uint32_t)a[1] << 32;
+    uint64_t lp = (uint64_t)(uint32_t)a[2] | (uint64_t)(uint32_t)a[3] << 32;
+    for (struct qmsg *m = t->posted; m; m = m->next)
+        if (m->msg == NNT_MSG_HOSTPOS && m->hwnd == hwnd) {
+            m->wp = wp, m->lp = lp;
+            return;
+        }
+    post(w, NNT_MSG_HOSTPOS, wp, lp);
+}
+
+struct hostpos {
+    struct winpos p;                    /* (first) */
+    uint64_t msg_at, hwnd;
+};
+
+/* afterwards GetMessage/PeekMessage returns WM_NULL (nothing for the program to do) */
+static void host_pos_done(struct call *c, struct winpos *p)
+{
+    struct hostpos *h = (struct hostpos *)p;
+    struct qmsg null = { 0, h->hwnd, 0, 0, 0 /* WM_NULL */, now_ms() };
+    callback_finish(c, msg_out(c, h->msg_at, &null) ? (uint64_t)-1 : 1);
+}
+
+/* SetWindowPos's sequence for it, in the thread (1: begun, the call held; 0: nothing to do, m freed either way) */
+static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at)
+{
+    uint32_t w = m->msg == NNT_MSG_HOSTPOS ? live_wnd(m->hwnd) : 0;
+    int32_t x = (int32_t)m->wp, y = (int32_t)(m->wp >> 32), cx = (int32_t)m->lp, cy = (int32_t)(m->lp >> 32);
+    uint64_t hwnd = m->hwnd;
+    free(m);
+    if (!w || tracking || (A32(WND(w, style)) & WS_MINIMIZE))
+        return 0;
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    if (rw[0] == x && rw[1] == y && rw[2] - rw[0] == cx && rw[3] - rw[1] == cy)
+        return 0;
+    struct hostpos *h = calloc(1, sizeof *h);
+    if (!h)
+        return 0;
+    h->p.w = w;
+    h->p.x = x, h->p.y = y, h->p.cx = cx, h->p.cy = cy;   /* (a top-level window: screen coordinates) */
+    h->p.flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    h->p.done = host_pos_done;
+    h->msg_at = msg_at;
+    h->hwnd = hwnd;
+    winpos_run(c, &h->p);
+    return 1;
 }

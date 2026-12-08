@@ -7,6 +7,13 @@
    mapping. Exposes are redrawn from that memory without asking NNT.
    Needs a TrueColor visual of depth 24 with 32-bit pixels 0x00RRGGBB (the
    usual one); other visuals: later.
+   Any window manager (or none: then win32k's own positions and states are
+   all there is): plain ICCCM/EWMH both ways. Maximized, minimized and
+   topmost as _NET_WM_STATE (MAXIMIZED_VERT/HORZ, ABOVE) and WM_CHANGE_STATE;
+   the manager's moves, sizes and states told to NNT (BKM_CONFIGURE, once
+   they settle; BKM_STATE); _NET_WORKAREA told as the work area. The
+   pointer warped (SetCursorPos) by Panorama's $PANORAMA_STATE socket when
+   that is there and answers (Wayland-side pointers), else XWarpPointer.
      cc -O2 -o nnt-x11 nnt-x11.c $(pkg-config --cflags --libs xcb xcb-shm) */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -16,6 +23,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <xcb/shm.h>
 #include <xcb/xcb.h>
@@ -30,6 +39,8 @@ static xcb_screen_t *scr;
 static int shm;                         /* MIT-SHM with fds (1.2) */
 static int sock = 3;
 static xcb_atom_t a_net_wm_name, a_utf8, a_wm_delete, a_wm_protocols;
+static xcb_atom_t a_state, a_max_v, a_max_h, a_hidden, a_above, a_change_state, a_wm_state, a_workarea, a_cur_desk;
+static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind);
 
 #define NWIN 256
 static struct win {
@@ -39,7 +50,18 @@ static struct win {
     xcb_shm_seg_t seg;                  /* 0: none */
     uint32_t *px;                       /* our mapping (read only) */
     int32_t w, h;                       /* the buffer's size */
+    int popup, mapped, state, above;    /* state: BK_STATE_* as NNT last knows it */
+    int32_t at[4];                      /* x y w h as NNT last placed it */
+    int64_t asked;                      /* when (ms): the manager's answers to it settle first */
+    int settle;                         /* a ConfigureNotify since: look again once settled */
 } wins[NWIN];
+
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 static struct win *win_of(uint64_t id)
 {
@@ -117,10 +139,13 @@ static void create(const struct bkmsg *m)
         return;
     memset(w, 0, sizeof *w);
     w->id = m->id;
+    w->popup = m->kind == BK_POPUP;
+    memcpy(w->at, m->a, sizeof w->at);
+    w->asked = now_ms();
     w->xw = xcb_generate_id(x);
     uint32_t vals[3] = { scr->black_pixel, m->kind == BK_POPUP, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_BUTTON_PRESS |
                            XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_KEY_PRESS |
-                           XCB_EVENT_MASK_KEY_RELEASE };
+                           XCB_EVENT_MASK_KEY_RELEASE | XCB_EVENT_MASK_PROPERTY_CHANGE };
     xcb_create_window(x, 24, w->xw, scr->root, (int16_t)m->a[0], (int16_t)m->a[1], (uint16_t)(m->a[2] > 0 ? m->a[2] : 1),
                       (uint16_t)(m->a[3] > 0 ? m->a[3] : 1), 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual,
                       XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, vals);
@@ -137,6 +162,163 @@ static void create(const struct bkmsg *m)
     w->gc = xcb_generate_id(x);
     uint32_t gv = 0;
     xcb_create_gc(x, w->gc, w->xw, XCB_GC_GRAPHICS_EXPOSURES, &gv);
+}
+
+/* _NET_WM_STATE: add (1) or remove (0) one or two; asked of the manager once mapped, else the property itself */
+static void net_state(struct win *w, int add, xcb_atom_t a1, xcb_atom_t a2)
+{
+    if (w->mapped) {
+        xcb_client_message_event_t e;
+        memset(&e, 0, sizeof e);
+        e.response_type = XCB_CLIENT_MESSAGE;
+        e.format = 32;
+        e.window = w->xw;
+        e.type = a_state;
+        e.data.data32[0] = (uint32_t)add, e.data.data32[1] = a1, e.data.data32[2] = a2, e.data.data32[3] = 1;
+        xcb_send_event(x, 0, scr->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                       (const char *)&e);
+        return;
+    }
+    xcb_atom_t l[3];
+    int n = 0;
+    if (w->state == BK_STATE_MAXIMIZED)
+        l[n++] = a_max_v, l[n++] = a_max_h;
+    if (w->above)
+        l[n++] = a_above;
+    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, a_state, XCB_ATOM_ATOM, 32, (uint32_t)n, l);
+}
+
+/* WM_HINTS: input (the manager gives focus), initial state normal (1) or iconic (3) */
+static void iconic_hint(struct win *w, int iconic)
+{
+    uint32_t h[9] = { 1 | 2, 1, iconic ? 3u : 1u };
+    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_HINTS, XCB_ATOM_WM_HINTS, 32, 9, h);
+}
+
+/* what win32k made it (NNT has already placed it: the manager's own maximize agrees, or does nothing) */
+static void set_state(struct win *w, int st)
+{
+    int was = w->state;
+    if (st == was)
+        return;
+    w->state = st;
+    if (st == BK_STATE_MINIMIZED) {
+        if (!w->mapped) {
+            iconic_hint(w, 1);
+            return;
+        }
+        xcb_client_message_event_t e;   /* (ICCCM 4.1.4) */
+        memset(&e, 0, sizeof e);
+        e.response_type = XCB_CLIENT_MESSAGE;
+        e.format = 32;
+        e.window = w->xw;
+        e.type = a_change_state;
+        e.data.data32[0] = 3;           /* IconicState */
+        xcb_send_event(x, 0, scr->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                       (const char *)&e);
+        return;
+    }
+    if (was == BK_STATE_MINIMIZED) {
+        iconic_hint(w, 0);
+        if (w->mapped)
+            xcb_map_window(x, w->xw);   /* (normal again: mapped, ICCCM 4.1.4) */
+    }
+    if ((st == BK_STATE_MAXIMIZED) != (was == BK_STATE_MAXIMIZED))
+        net_state(w, st == BK_STATE_MAXIMIZED, a_max_v, a_max_h);
+}
+
+/* the state the manager gave it (WM_STATE, _NET_WM_STATE), told NNT if new */
+static void read_state(struct win *w)
+{
+    int st = BK_STATE_NORMAL, iconic = 0, mv = 0, mh = 0, hidden = 0;
+    xcb_get_property_reply_t *r = xcb_get_property_reply(x, xcb_get_property(x, 0, w->xw, a_wm_state, a_wm_state, 0, 2), 0);
+    if (r && xcb_get_property_value_length(r) >= 4)
+        iconic = *(uint32_t *)xcb_get_property_value(r) == 3;
+    free(r);
+    r = xcb_get_property_reply(x, xcb_get_property(x, 0, w->xw, a_state, XCB_ATOM_ATOM, 0, 32), 0);
+    if (r) {
+        xcb_atom_t *l = xcb_get_property_value(r);
+        for (int i = 0; i < xcb_get_property_value_length(r) / 4; i++)
+            mv |= l[i] == a_max_v, mh |= l[i] == a_max_h, hidden |= l[i] == a_hidden;
+    }
+    free(r);
+    if (iconic || hidden)
+        st = BK_STATE_MINIMIZED;
+    else if (mv && mh)
+        st = BK_STATE_MAXIMIZED;
+    if (!w->mapped || st == w->state)
+        return;
+    w->state = st;
+    tell(BKM_STATE, w->id, 0, 0, 0, 0, 0, st);
+}
+
+/* where the manager put it (the window's own top left on the root, its size): told NNT once it settles */
+static void settle(int64_t now)
+{
+    for (int i = 0; i < NWIN; i++) {
+        struct win *w = &wins[i];
+        if (!w->xw || !w->settle || w->popup || now - w->asked < 150)
+            continue;
+        w->settle = 0;
+        if (!w->mapped || w->state == BK_STATE_MINIMIZED)
+            continue;
+        xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(x, xcb_get_geometry(x, w->xw), 0);
+        xcb_translate_coordinates_reply_t *t =
+            xcb_translate_coordinates_reply(x, xcb_translate_coordinates(x, w->xw, scr->root, 0, 0), 0);
+        if (g && t && (t->dst_x != w->at[0] || t->dst_y != w->at[1] || g->width != w->at[2] || g->height != w->at[3])) {
+            int32_t a[4] = { t->dst_x, t->dst_y, g->width, g->height };
+            memcpy(w->at, a, sizeof a);
+            tell(BKM_CONFIGURE, w->id, 0, a[0], a[1], a[2], a[3], 0);
+        }
+        free(g);
+        free(t);
+    }
+}
+
+static int settling(void)
+{
+    for (int i = 0; i < NWIN; i++)
+        if (wins[i].xw && wins[i].settle)
+            return 1;
+    return 0;
+}
+
+/* _NET_WORKAREA (of the current desktop), told NNT */
+static void workarea(void)
+{
+    uint32_t desk = 0;
+    xcb_get_property_reply_t *r =
+        xcb_get_property_reply(x, xcb_get_property(x, 0, scr->root, a_cur_desk, XCB_ATOM_CARDINAL, 0, 1), 0);
+    if (r && xcb_get_property_value_length(r) >= 4)
+        desk = *(uint32_t *)xcb_get_property_value(r);
+    free(r);
+    r = xcb_get_property_reply(x, xcb_get_property(x, 0, scr->root, a_workarea, XCB_ATOM_CARDINAL, 4 * desk, 4), 0);
+    int32_t a[4] = { 0, 0, 0, 0 };      /* (none: 0 0 0 0, the whole screen) */
+    if (r && xcb_get_property_value_length(r) >= 16) {
+        uint32_t *v = xcb_get_property_value(r);
+        a[0] = (int32_t)v[0], a[1] = (int32_t)v[1], a[2] = (int32_t)(v[0] + v[2]), a[3] = (int32_t)(v[1] + v[3]);
+    }
+    free(r);
+    tell(BKM_WORKAREA, 0, 0, a[0], a[1], a[2], a[3], 0);
+}
+
+/* the pointer to x y on the screen: Panorama's state socket if it answers, else X's warp */
+static void warp(int32_t px, int32_t py)
+{
+    const char *path = getenv("PANORAMA_STATE");
+    if (path && *path && strlen(path) < sizeof ((struct sockaddr_un *)0)->sun_path) {
+        int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        struct sockaddr_un a = { AF_UNIX, { 0 } };
+        strcpy(a.sun_path, path);
+        char line[64];
+        int n = snprintf(line, sizeof line, "pointer warp %d %d\n", px, py);
+        int ok = s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0 && send(s, line, (size_t)n, MSG_NOSIGNAL) == n;
+        if (s >= 0)
+            close(s);
+        if (ok)
+            return;
+    }
+    xcb_warp_pointer(x, XCB_NONE, scr->root, 0, 0, 0, 0, (int16_t)px, (int16_t)py);
 }
 
 static void handle(const struct bkmsg *m, const char *data, int fd)
@@ -156,6 +338,8 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         break;
     case BKM_CONFIGURE:
         if (w) {
+            memcpy(w->at, m->a, sizeof w->at);
+            w->asked = now_ms();
             uint32_t v[4] = { (uint32_t)m->a[0], (uint32_t)m->a[1], (uint32_t)(m->a[2] > 0 ? m->a[2] : 1),
                               (uint32_t)(m->a[3] > 0 ? m->a[3] : 1) };
             xcb_configure_window(x, w->xw, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH |
@@ -164,6 +348,9 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         break;
     case BKM_SHOW:
         if (w) {
+            w->mapped = m->kind != 0;
+            if (m->kind && w->state == BK_STATE_MINIMIZED)
+                iconic_hint(w, 1);      /* (mapped iconic: ICCCM's initial state) */
             if (m->kind)
                 xcb_map_window(x, w->xw);
             else
@@ -189,6 +376,19 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
                 fd = -1;
             }
         }
+        break;
+    case BKM_STATE:
+        if (w && !w->popup)
+            set_state(w, m->kind);
+        break;
+    case BKM_ABOVE:
+        if (w && !w->popup && w->above != (m->kind != 0)) {
+            w->above = m->kind != 0;
+            net_state(w, w->above, a_above, 0);
+        }
+        break;
+    case BKM_WARP:
+        warp(m->a[0], m->a[1]);
         break;
     case BKM_PRESENT:
         if (w)
@@ -381,7 +581,29 @@ static void event(xcb_generic_event_t *e)
             tell(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
         break;
     }
-    /* (configure: a window manager's moves and sizes; focus: later) */
+    case XCB_CONFIGURE_NOTIFY: {        /* (the manager's, or the answer to ours: looked at once settled) */
+        xcb_configure_notify_event_t *ce = (xcb_configure_notify_event_t *)e;
+        struct win *w = win_of_xw(ce->window);
+        if (w)
+            w->settle = 1;
+        break;
+    }
+    case XCB_PROPERTY_NOTIFY: {
+        xcb_property_notify_event_t *pe = (xcb_property_notify_event_t *)e;
+        if (pe->window == scr->root) {
+            if (pe->atom == a_workarea || pe->atom == a_cur_desk)
+                workarea();
+            break;
+        }
+        struct win *w = win_of_xw(pe->window);
+        if (w && !w->popup && (pe->atom == a_state || pe->atom == a_wm_state))
+            read_state(w);
+        break;
+    }
+    case XCB_MAP_NOTIFY:
+    case XCB_UNMAP_NOTIFY:              /* (an iconified window: unmapped by the manager, WM_STATE says) */
+        break;
+    /* (focus: later) */
     }
 }
 
@@ -413,9 +635,21 @@ int main(int argc, char **argv)
     a_utf8 = atom("UTF8_STRING");
     a_wm_delete = atom("WM_DELETE_WINDOW");
     a_wm_protocols = atom("WM_PROTOCOLS");
+    a_state = atom("_NET_WM_STATE");
+    a_max_v = atom("_NET_WM_STATE_MAXIMIZED_VERT");
+    a_max_h = atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+    a_hidden = atom("_NET_WM_STATE_HIDDEN");
+    a_above = atom("_NET_WM_STATE_ABOVE");
+    a_change_state = atom("WM_CHANGE_STATE");
+    a_wm_state = atom("WM_STATE");
+    a_workarea = atom("_NET_WORKAREA");
+    a_cur_desk = atom("_NET_CURRENT_DESKTOP");
     keymap_load();
+    uint32_t rm = XCB_EVENT_MASK_PROPERTY_CHANGE;      /* (the root's: _NET_WORKAREA) */
+    xcb_change_window_attributes(x, scr->root, XCB_CW_EVENT_MASK, &rm);
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
     say(&hello);
+    workarea();
     struct pollfd p[2] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 } };
     for (;;) {
         xcb_generic_event_t *e;
@@ -428,8 +662,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "nnt-x11: the X connection broke\n");
             return 1;
         }
-        if (poll(p, 2, -1) < 0 && errno != EINTR)
+        if (poll(p, 2, settling() ? 50 : -1) < 0 && errno != EINTR)
             return 1;
+        settle(now_ms());
         if ((p[0].revents & (POLLIN | POLLHUP)) && !receive())
             return 0;
     }

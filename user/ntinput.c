@@ -2,6 +2,7 @@
    it: button presses and releases (client coordinates, whether it has the
    focus, and the capture: SetCapture, ReleaseCapture), keys (WM_KEYDOWN, and WM_CHAR through
    TranslateMessage), its moves (WM_MOVE: a drag on the caption) and its
+   SystemParametersInfo (the work area, the menu font), SetCursorPos/GetCursorPos,
    sizes (WM_SIZE: maximized by its button, restored by the host's window
    manager, sized by its corner, minimized by its button, restored) and its
    end (the close button: WM_SYSCOMMAND SC_CLOSE, WM_CLOSE, WM_DESTROY).
@@ -33,6 +34,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_SIZE:
         printf("ntinput: size %u %d %d\n", (unsigned)w, (short)LOWORD(l), (short)HIWORD(l));
+        if (w == SIZE_MAXIMIZED) {      /* (the client within the work area: a host's panels left alone) */
+            RECT wa, c;
+            POINT br;
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+            GetClientRect(h, &c);
+            br.x = c.right, br.y = c.bottom;
+            ClientToScreen(h, &br);
+            printf("ntinput: maximized within the work area %s\n", br.x <= wa.right && br.y <= wa.bottom ? "yes" : "no");
+        }
         return 0;
     case WM_CLOSE:
         printf("ntinput: close\n");
@@ -60,6 +70,15 @@ int main(void)
     if (!h)
         return 1;
     UpdateWindow(h);
+    RECT wa;
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0))
+        printf("ntinput: workarea %ld %ld %ld %ld\n", wa.left, wa.top, wa.right, wa.bottom);
+    NONCLIENTMETRICSW ncm = { sizeof ncm };
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0))
+        printf("ntinput: menu font %ls %ld\n", ncm.lfMenuFont.lfFaceName, ncm.lfMenuFont.lfHeight);
+    POINT pt;
+    if (SetCursorPos(33, 44) && GetCursorPos(&pt))
+        printf("ntinput: cursor %ld %ld\n", pt.x, pt.y);
     printf("ntinput: ready\n");
     MSG msg;
     while (GetMessageW(&msg, 0, 0, 0) > 0) {

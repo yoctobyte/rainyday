@@ -19,7 +19,7 @@ enum {
     BKM_HELLO = 1,          /* helper -> NNT, first: a[0] its capabilities (BK_CAN_POSITION...) */
     BKM_CREATE,             /* id, owner (0: none), a: x y w h, kind (BK_TOPLEVEL, BK_POPUP) */
     BKM_DESTROY,            /* id */
-    BKM_CONFIGURE,          /* id, a: x y w h */
+    BKM_CONFIGURE,          /* both ways: id, a: x y w h (helper -> NNT: the host's window manager moved or sized it) */
     BKM_SHOW,               /* id, kind: shown (1) or hidden (0) */
     BKM_TITLE,              /* id, then len bytes of UTF-8 */
     BKM_BUFFER,             /* id, a: 0 0 w h; its fd attached */
@@ -33,6 +33,9 @@ enum {
     BKM_CLOSE,              /* the user asked the window to close (a window manager's close) */
     BKM_STATE,              /* both ways: kind BK_STATE_* (NNT -> helper: what win32k made it;
                                helper -> NNT: what the user made it with the host's window manager) */
+    BKM_ABOVE,              /* NNT -> helper: kind 1: kept above others (WS_EX_TOPMOST), 0: not */
+    BKM_WARP,               /* NNT -> helper: the pointer moved there (SetCursorPos), a: x y on the screen */
+    BKM_WORKAREA,           /* helper -> NNT: the screen less the host's panels, a: l t r b (EWMH's _NET_WORKAREA) */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2 };

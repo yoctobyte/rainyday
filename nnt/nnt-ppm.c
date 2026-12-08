@@ -9,6 +9,8 @@
      key VK CH TITLE (down and up; CH the character typed, decimal, 0 none)
      close TITLE                         (B: 1 left, 2 right, 3 middle)
      state N TITLE (the host's window manager: 0 restored, 1 minimized, 2 maximized)
+     place X Y W H TITLE (the host's window manager moved and sized it, on the screen)
+   NNT_PPM_WORKAREA="L T R B": the work area told (as a window manager's panels leave it)
      cc -O2 -static -o nnt-ppm nnt-ppm.c */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -102,7 +104,7 @@ static void say(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t 
 static void input_line(char *l)
 {
     char cmd[16];
-    int b = 0, x = 0, y = 0, n = 0;
+    int b = 0, x = 0, y = 0, n = 0, h = 0;
     if (sscanf(l, "%15s %n", cmd, &n) != 1)
         return;
     char *rest = l + n;
@@ -113,6 +115,7 @@ static void input_line(char *l)
     } else if (!strcmp(cmd, "key") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
     } else if (!strcmp(cmd, "close")) {
     } else if (!strcmp(cmd, "state") && sscanf(rest, "%d %n", &x, &k) == 1) {
+    } else if (!strcmp(cmd, "place") && sscanf(rest, "%d %d %d %d %n", &x, &y, &b, &h, &k) == 4) {
     } else {
         fprintf(stderr, "nnt-ppm: input: %s?\n", l);
         return;
@@ -132,6 +135,8 @@ static void input_line(char *l)
         say(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
     else if (!strcmp(cmd, "state"))     /* (as the host's window manager would: 0 restored, 1 minimized, 2 maximized) */
         say(BKM_STATE, w->id, 0, 0, 0, 0, 0, x);
+    else if (!strcmp(cmd, "place"))
+        say(BKM_CONFIGURE, w->id, 0, x, y, b, h, 0);
     else {
         say(BKM_POINTER, w->id, 0, x, y, w->x + x, w->y + y, BK_PTR_MOVE);
         if (strcmp(cmd, "up"))
@@ -176,6 +181,10 @@ int main(int argc, char **argv)
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { 1 /* BK_CAN_POSITION */, 0, 0, 0 }, 0, 0 };
     if (send(3, &hello, sizeof hello, MSG_NOSIGNAL) != (ssize_t)sizeof hello)
         return 1;
+    const char *wa = getenv("NNT_PPM_WORKAREA");   /* "l t r b": the host's panels, as a window manager tells */
+    struct bkmsg area = { BKM_WORKAREA, 0, 0, 0, { 0, 0, 0, 0 }, 0, 0 };
+    if (wa && sscanf(wa, "%d %d %d %d", &area.a[0], &area.a[1], &area.a[2], &area.a[3]) == 4)
+        (void)!send(3, &area, sizeof area, MSG_NOSIGNAL);
     for (;;) {
         struct pollfd pf = { 3, POLLIN, 0 };
         int ready = poll(&pf, 1, 50);
@@ -234,6 +243,13 @@ int main(int argc, char **argv)
         case BKM_STATE:
             if (w)
                 fprintf(stderr, "nnt-ppm: state %s %d\n", w->title, m.kind);
+            break;
+        case BKM_ABOVE:
+            if (w)
+                fprintf(stderr, "nnt-ppm: above %s %d\n", w->title, m.kind);
+            break;
+        case BKM_WARP:
+            fprintf(stderr, "nnt-ppm: warp %d %d\n", m.a[0], m.a[1]);
             break;
         case BKM_PRESENT:
             if (w && w->px)
