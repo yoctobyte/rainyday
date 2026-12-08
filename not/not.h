@@ -194,7 +194,7 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_ellipse, nt_gdi_poly_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
         nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
         nt_gdi_rect_visible;
-handler nt_user_get_control_brush, nt_user_invalidate_rgn;
+handler nt_gdi_create_dib_section, nt_user_get_control_brush, nt_user_get_control_color, nt_user_set_parent, nt_user_invalidate_rgn;
 handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
         nt_user_get_scroll_bar_info, nt_user_set_scroll_bar_info, nt_user_draw_caption, nt_user_call_hwnd_param, nt_user_build_hwnd_list, nt_user_scroll_window_ex,
         nt_user_set_prop, nt_user_remove_prop, nt_user_build_prop_list;
@@ -217,7 +217,7 @@ void nt_user_create_menu(struct call *c, int popup);
 handler nt_user_show_window, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
         nt_user_redraw_window, nt_user_get_update_rect, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
         nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
-handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,
+handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_set_pixel, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,
         nt_gdi_get_stock_object, nt_gdi_delete_object_app;
 handler nt_gdi_ext_text_out_w, nt_gdi_hfont_create, nt_gdi_select_font, nt_gdi_get_text_metrics_w, nt_gdi_get_outline_text_metrics_internal_w, nt_gdi_get_transform,
         nt_gdi_get_text_extent, nt_gdi_get_text_extent_ex_w, nt_gdi_get_char_width_w, nt_gdi_get_char_abc_widths_w,

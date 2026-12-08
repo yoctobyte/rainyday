@@ -6251,6 +6251,79 @@ void nt_user_get_control_brush(struct call *c)
     wnd_call(c, to, msg, arg(c, 1), hwnd_of(w), 0, -1, ctlbrush_got, s);
 }
 
+/* NtUserSetParent(child, parent (0: the desktop)): the old parent's; the window keeps its place in its parent's
+   client area, first among its new siblings, hidden while it moves (as win32k: co_IntSetParent) */
+void nt_user_set_parent(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), np = arg(c, 1) ? live_wnd(arg(c, 1)) : desk_wnd;
+    if (!w || !np || w == desk_wnd) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    for (uint32_t p = np, n = 0; p && n < 64; n++) {      /* (not into itself or below it) */
+        if (p == w) {
+            set_last_error(c, 87 /* ERROR_INVALID_PARAMETER */);
+            done_value(c, 0);
+            return;
+        }
+        uint64_t pp = A64(WND(p, spwndParent));
+        p = pp ? OFF(pp) : 0;
+    }
+    uint64_t op = A64(WND(w, spwndParent));
+    uint32_t old = op ? OFF(op) : desk_wnd;
+    uint64_t was = old == desk_wnd ? hwnd_of(desk_wnd) : hwnd_of(old);
+    if (old == np) {
+        done_value(c, was);
+        return;
+    }
+    int visible = (A32(WND(w, style)) & WS_VISIBLE) != 0;
+    if (visible) {
+        show(w, 0);
+        invalidate(old, 0, 1);
+    }
+    const int32_t *oc = (const int32_t *)AREA(WND(old, rcClient)), *nc = (const int32_t *)AREA(WND(np, rcClient));
+    int32_t dx = old == desk_wnd ? 0 : oc[0], dy = old == desk_wnd ? 0 : oc[1];
+    int32_t nx = np == desk_wnd ? 0 : nc[0], ny = np == desk_wnd ? 0 : nc[1];
+    uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));     /* (out of the old list) */
+    if (prev)
+        A64(WND(OFF(prev), spwndNext)) = next;
+    else
+        A64(WND(old, spwndChild)) = next;
+    if (next)
+        A64(WND(OFF(next), spwndPrev)) = prev;
+    uint64_t first = A64(WND(np, spwndChild));                                  /* (first in the new) */
+    A64(WND(w, spwndPrev)) = 0;
+    A64(WND(w, spwndNext)) = first;
+    if (first)
+        A64(WND(OFF(first), spwndPrev)) = SP(w);
+    A64(WND(np, spwndChild)) = SP(w);
+    A64(WND(w, spwndParent)) = SP(np);
+    offset_tree(w, nx - dx, ny - dy, 0);
+    if (visible)
+        show(w, 1);
+    done_value(c, was);
+}
+
+/* NtUserGetControlColor(parent, hwnd, hdc, WM_CTLCOLOR*): the parent asked (its answer, else the default), as
+   GetControlBrush but for a given parent (user32's dialog code and its controls) */
+void nt_user_get_control_color(struct call *c)
+{
+    uint32_t to = live_wnd(arg(c, 0)), w = live_wnd(arg(c, 1)), msg = (uint32_t)arg(c, 3);
+    struct gthr *t = gui_thread(c);
+    if (!w || msg < 0x132 || msg > 0x138) {
+        done_value(c, 0);
+        return;
+    }
+    struct ctlbrush *s = to && t && A64(WND(to, head) + W32K_THRDESKHEAD_pti) == SP(t->ti) ? calloc(1, sizeof *s) : 0;
+    if (!s) {                           /* (none, or another thread's: the default) */
+        done_value(c, gdi_ctlcolor_default(arg(c, 2), msg));
+        return;
+    }
+    s->hdc = arg(c, 2), s->msg = msg;
+    wnd_call(c, to, msg, arg(c, 2), hwnd_of(w), 0, -1, ctlbrush_got, s);
+}
+
 /* NtUserInvalidateRgn(hwnd, hrgn, erase): (regions as their bounding rectangle so far) none: the whole client */
 void nt_user_invalidate_rgn(struct call *c)
 {

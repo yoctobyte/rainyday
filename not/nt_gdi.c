@@ -69,7 +69,15 @@ struct gobj {
     int memory;                         /* DCs: a memory DC (CreateCompatibleDC); the display's (OpenDC): neither */
     uint32_t *pat;                      /* pattern brushes: their 8x8 pixels (0x00RRGGBB) */
     int pat_mono;                       /* (a monochrome one: 0 the DC's text colour, 1 its background colour) */
+    struct dib *dib;                    /* DIB sections: their bits in the client (bm: NOT's copy, synced) */
 };
+
+struct dib;
+static void dib_pull(struct gobj *o);
+static void dib_free(struct gobj *o);
+void gdi_dibs_push(void);
+static uint64_t dib_memory(struct gobj *o, uint64_t *size);
+static uint32_t mono_of(uint32_t px, uint32_t bg);
 
 #define NGOBJ 0x10000
 static struct gobj *gobjs[NGOBJ];       /* by the handle's index */
@@ -109,6 +117,8 @@ static struct gobj *gobj_get(uint64_t h, uint32_t type)
     struct gobj *o = gobjs[i];
     if (!o || ((h >> 16) & 0x7F) != (type >> 16) || (uint16_t)(h >> 16) != *(uint16_t *)AREA(GE(i) + W32K_GDI_TABLE_ENTRY_FullUnique))
         return 0;
+    if (o->dib)
+        dib_pull(o);                    /* (a DIB section: the client's bits first, once a call) */
     return o;
 }
 
@@ -189,6 +199,7 @@ static void gobj_free(uint64_t h)
     free(o->lf);
     free(o->pat);
     bm_free(o->bm);
+    dib_free(o);
     free(o);
     gobjs[i] = 0;
 }
@@ -1618,6 +1629,32 @@ void nt_gdi_get_pixel(struct call *c)
     done_value(c, (p & 0xFF) << 16 | (p & 0xFF00) | (p >> 16 & 0xFF));
 }
 
+/* NtGdiSetPixel(hdc, x, y, colour): the colour set (as the device has it), CLR_INVALID outside */
+void nt_gdi_set_pixel(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct target t;
+    int32_t x = (int32_t)arg(c, 1), y = (int32_t)arg(c, 2);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    if (!a || target_of(dc, &t)) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
+    x += vo[0] - wo[0];
+    y += vo[1] - wo[1];
+    if (x + t.ox < t.clip[0] || y + t.oy < t.clip[1] || x + t.ox >= t.clip[2] || y + t.oy >= t.clip[3]) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    uint32_t p = to_px((uint32_t)arg(c, 3) & 0xFFFFFF);
+    struct gobj *bm = dc->memory ? dc_bitmap(dc) : 0;
+    if (bm && bm->bpp == 1)
+        p = mono_of(p, 0xFFFFFF);
+    fill(&t, x, y, 1, 1, p);
+    done_value(c, to_px(p));            /* (0x00RRGGBB and COLORREF: the same swap) */
+}
+
 /* NtGdiGetAppClipBox(hdc, RECT *): the DC's clip, in its coordinates; SIMPLEREGION */
 void nt_gdi_get_app_clip_box(struct call *c)
 {
@@ -1665,6 +1702,12 @@ void nt_gdi_get_stock_object(struct call *c)
 }
 
 /* NtGdiDeleteObjectApp(h): the caller's own (stock objects stay) */
+static void deleted_unmapped(struct call *c, int64_t r)
+{
+    (void)r;
+    done_value(c, 1);
+}
+
 void nt_gdi_delete_object_app(struct call *c)
 {
     uint64_t h = arg(c, 0);
@@ -1674,7 +1717,13 @@ void nt_gdi_delete_object_app(struct call *c)
         done_value(c, (h & GDI_HANDLE_STOCK) ? 1 : 0);
         return;
     }
+    uint64_t size, bits = dib_memory(o, &size);
     gobj_free(h);
+    if (bits) {                         /* (a DIB section's memory: the client's, given back) */
+        c->v[0] = 1;
+        delegate(c, deleted_unmapped, L_munmap, bits, size, 0, 0, 0, 0);
+        return;
+    }
     done_value(c, 1);
 }
 
@@ -1685,6 +1734,7 @@ void gdi_gone(int pid)
         if (gobjs[i] && gobjs[i]->pid == pid) {
             memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
             free(gobjs[i]->lf);
+            dib_free(gobjs[i]);
             free(gobjs[i]);
             gobjs[i] = 0;
         }
@@ -1834,7 +1884,7 @@ struct img {
     const uint8_t *bits;                /* a DIB's */
     size_t stride;
     int bpp, topdown, bitfields;
-    uint32_t pal[256], masks[3];
+    uint32_t pal[256], masks[3], ncolors;
 };
 
 static uint32_t mask_chan(uint32_t v, uint32_t m)
@@ -1960,11 +2010,11 @@ void nt_gdi_stretch_blt(struct call *c)
 }
 
 /* a DIB the caller holds (BITMAPINFO at info, its bits at bits): read in (free g->bits after) */
-static int dib_read(struct call *c, uint64_t info, uint64_t bits, uint32_t max_bits, struct img *g)
+static int dib_header(struct call *c, uint64_t info, struct img *g)
 {
     uint8_t hd[40];
     memset(g, 0, sizeof *g);
-    if (!info || !bits || peek(c->q.pid, info, hd, sizeof hd))
+    if (!info || peek(c->q.pid, info, hd, sizeof hd))
         return -1;
     uint32_t size = *(uint32_t *)hd, comp = *(uint32_t *)(hd + 16), used = *(uint32_t *)(hd + 32);
     int32_t w = *(int32_t *)(hd + 4), h = *(int32_t *)(hd + 8);
@@ -1983,7 +2033,15 @@ static int dib_read(struct call *c, uint64_t info, uint64_t bits, uint32_t max_b
             return -1;
         for (uint32_t i = 0; i < n; i++)
             g->pal[i] = q[i] & 0xFFFFFF;    /* (RGBQUAD: blue, green, red, 0: 0x00RRGGBB as it lies) */
+        g->ncolors = n;
     }
+    return 0;
+}
+
+static int dib_read(struct call *c, uint64_t info, uint64_t bits, uint32_t max_bits, struct img *g)
+{
+    if (!bits || dib_header(c, info, g))
+        return -1;
     size_t n = g->stride * (size_t)g->h;
     if (max_bits && n > max_bits)
         n = max_bits;
@@ -1994,6 +2052,190 @@ static int dib_read(struct call *c, uint64_t info, uint64_t bits, uint32_t max_b
     }
     g->bits = b;
     return 0;
+}
+
+/* ---- DIB sections: the bits in the client's memory (it writes them itself), NOT's 32-bit copy in bm; at a
+   call's first use (gobj_get) the client's bits are read in, before any client thread goes on
+   (gdi_dibs_push, from not.c) what NOT changed is written back, in the DIB's own format ---- */
+
+struct dib {
+    int pid;
+    uint64_t bits;                      /* the client's */
+    size_t size;                        /* its bytes (stride * height) */
+    struct img g;                       /* its format; g.bits: the bytes as last read (raw, while touched) */
+    int touched;                        /* read in this call: written back before the client goes on */
+    int32_t height;                     /* as created (negative: top-down) */
+    uint64_t section;                   /* (an application's section: not yet) */
+};
+
+#define NTOUCH 256
+static struct gobj *touched[NTOUCH];
+static int ntouched;
+
+static void dib_pull(struct gobj *o)
+{
+    struct dib *d = o->dib;
+    if (d->touched)
+        return;
+    uint8_t *raw = malloc(d->size);
+    if (!raw || peek(d->pid, d->bits, raw, d->size)) {
+        free(raw);
+        return;
+    }
+    d->g.bits = raw;
+    for (int y = 0; y < d->g.h; y++)
+        for (int x = 0; x < d->g.w; x++)
+            o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] = img_px(&d->g, x, y);
+    if (ntouched == NTOUCH)
+        gdi_dibs_push();
+    d->touched = 1;
+    touched[ntouched++] = o;
+}
+
+/* a colour's nearest in a palette */
+static uint32_t pal_index(const struct img *g, uint32_t p)
+{
+    uint32_t best = 0, bd = ~0u, n = g->ncolors ? g->ncolors : 1u << g->bpp;
+    for (uint32_t i = 0; i < n && bd; i++) {
+        int dr = (int)(g->pal[i] >> 16 & 255) - (int)(p >> 16 & 255), dg = (int)(g->pal[i] >> 8 & 255) - (int)(p >> 8 & 255),
+            db = (int)(g->pal[i] & 255) - (int)(p & 255);
+        uint32_t dd = (uint32_t)(dr * dr + dg * dg + db * db);
+        if (dd < bd)
+            bd = dd, best = i;
+    }
+    return best;
+}
+
+static uint32_t mask_put(uint32_t c8, uint32_t m)
+{
+    if (!m)
+        return 0;
+    int sh = __builtin_ctz(m);
+    uint32_t max = m >> sh;
+    return ((c8 * max + 127) / 255) << sh & m;
+}
+
+/* pixel x,y of the raw bytes set to p (0x00RRGGBB) */
+static void raw_put(struct img *g, uint8_t *row, int x, uint32_t p)
+{
+    uint32_t r = p >> 16 & 255, gr = p >> 8 & 255, b = p & 255, v;
+    switch (g->bpp) {
+    case 1: v = pal_index(g, p); row[x >> 3] = (uint8_t)((row[x >> 3] & ~(0x80 >> (x & 7))) | (v & 1) << (7 - (x & 7))); break;
+    case 4: v = pal_index(g, p);
+        row[x >> 1] = (uint8_t)((x & 1) ? (row[x >> 1] & 0xF0) | (v & 15) : (row[x >> 1] & 0x0F) | (v & 15) << 4);
+        break;
+    case 8: row[x] = (uint8_t)pal_index(g, p); break;
+    case 16:
+        v = g->bitfields ? mask_put(r, g->masks[0]) | mask_put(gr, g->masks[1]) | mask_put(b, g->masks[2])
+                         : mask_put(r, 0x7C00) | mask_put(gr, 0x3E0) | mask_put(b, 0x1F);
+        row[2 * x] = (uint8_t)v, row[2 * x + 1] = (uint8_t)(v >> 8);
+        break;
+    case 24: row[3 * x] = (uint8_t)b, row[3 * x + 1] = (uint8_t)gr, row[3 * x + 2] = (uint8_t)r; break;
+    case 32:
+        if (g->bitfields) {
+            v = mask_put(r, g->masks[0]) | mask_put(gr, g->masks[1]) | mask_put(b, g->masks[2]);
+            memcpy(row + 4 * x, &v, 4);
+        } else              /* (its fourth byte, alpha or nothing, as the client left it) */
+            row[4 * x] = (uint8_t)b, row[4 * x + 1] = (uint8_t)gr, row[4 * x + 2] = (uint8_t)r;
+        break;
+    }
+}
+
+/* what NOT drew into the touched DIB sections: written back (only what changed) */
+void gdi_dibs_push(void)
+{
+    for (int i = 0; i < ntouched; i++) {
+        struct gobj *o = touched[i];
+        struct dib *d = o->dib;
+        uint8_t *raw = (uint8_t *)d->g.bits;
+        int changed = 0;
+        for (int y = 0; y < d->g.h && raw; y++) {
+            uint8_t *row = raw + (size_t)(d->g.topdown ? y : d->g.h - 1 - y) * d->g.stride;
+            for (int x = 0; x < d->g.w; x++) {
+                uint32_t p = o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] & 0xFFFFFF;
+                if (img_px(&d->g, x, y) != p)
+                    raw_put(&d->g, row, x, p), changed = 1;
+            }
+        }
+        if (changed)
+            poke(d->pid, d->bits, raw, d->size);
+        free(raw);
+        d->g.bits = 0;
+        d->touched = 0;
+    }
+    ntouched = 0;
+}
+
+/* a DIB section's memory in the client (0: none), its mapped size */
+static uint64_t dib_memory(struct gobj *o, uint64_t *size)
+{
+    *size = o->dib ? (o->dib->size + 0xFFF) & ~(uint64_t)0xFFF : 0;
+    return o->dib ? o->dib->bits : 0;
+}
+
+static void dib_free(struct gobj *o)
+{
+    if (!o->dib)
+        return;
+    for (int i = 0; i < ntouched; i++)
+        if (touched[i] == o) {
+            touched[i] = touched[--ntouched];
+            break;
+        }
+    free((void *)o->dib->g.bits);
+    free(o->dib);
+    o->dib = 0;
+}
+
+static void dibsection_failed(struct call *c, int64_t r)
+{
+    (void)r;
+    done_value(c, 0);
+}
+
+/* NtGdiCreateDIBSection(hdc, section, offset, bmi, usage, header size, fl, colour space, void **bits): its memory
+   mapped in the client (anonymous: the application's own sections not yet) */
+static void dibsection_mapped(struct call *c, int64_t r)
+{
+    struct dib *d = c->p;
+    c->p = 0;
+    if (r < 0 || (uint64_t)r >= (uint64_t)-4096) {
+        free(d);
+        done_value(c, 0);
+        return;
+    }
+    uint64_t hb = bitmap_make(c->q.pid, d->g.w, d->g.h, 32, 0);
+    struct gobj *b = hb ? gobjs[hb & 0xFFFF] : 0;
+    if (!b) {
+        free(d);
+        delegate(c, dibsection_failed, L_munmap, (uint64_t)r, c->v[0], 0, 0, 0, 0);
+        return;
+    }
+    d->bits = (uint64_t)r;
+    b->dib = d;
+    if (arg(c, 8))
+        poke(c->q.pid, arg(c, 8), &d->bits, 8);
+    done_value(c, hb);
+}
+
+void nt_gdi_create_dib_section(struct call *c)
+{
+    struct dib *d = calloc(1, sizeof *d);
+    int32_t hd[3];
+    if (!d || dib_header(c, arg(c, 3), &d->g) || peek(c->q.pid, arg(c, 3), hd, sizeof hd) || arg(c, 1)) {
+        if (d && arg(c, 1) && verbose)
+            fprintf(stderr, "not:   CreateDIBSection: an application's section: not yet\n");
+        free(d);
+        done_value(c, 0);
+        return;
+    }
+    d->pid = c->q.pid;
+    d->size = d->g.stride * (size_t)d->g.h;
+    d->height = hd[2];
+    c->p = d;
+    c->v[0] = (d->size + 0xFFF) & ~(uint64_t)0xFFF;
+    delegate(c, dibsection_mapped, L_mmap, 0, c->v[0], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+             (uint64_t)-1, 0);
 }
 
 /* NtGdiStretchDIBitsInternal(hdc, xd, yd, cxd, cyd, xs, ys, cxs, cys, bits, bmi, usage, rop, maxinfo, maxbits, xform):
@@ -2126,18 +2368,37 @@ void nt_gdi_ext_get_object_w(struct call *c)
         done_value(c, 0);
         return;
     }
-    uint8_t bm[32] = { 0 };
+    uint8_t bm[104] = { 0 };            /* BITMAP, then (a DIB section's) DIBSECTION's rest */
+    size_t full = 32;
     *(int32_t *)(bm + 4) = b->bm->width;
     *(int32_t *)(bm + 8) = b->bm->height;
     *(int32_t *)(bm + 12) = ((b->bm->width * b->bpp + 15) / 16) * 2;
     *(uint16_t *)(bm + 16) = 1;
     *(uint16_t *)(bm + 18) = (uint16_t)b->bpp;
+    if (b->dib) {
+        struct dib *d = b->dib;
+        *(int32_t *)(bm + 12) = (int32_t)d->g.stride;
+        *(uint16_t *)(bm + 18) = (uint16_t)d->g.bpp;
+        *(uint64_t *)(bm + 24) = d->bits;
+        *(uint32_t *)(bm + 32) = 40;    /* dsBmih */
+        *(int32_t *)(bm + 36) = d->g.w;
+        *(int32_t *)(bm + 40) = d->height;
+        *(uint16_t *)(bm + 44) = 1;
+        *(uint16_t *)(bm + 46) = (uint16_t)d->g.bpp;
+        *(uint32_t *)(bm + 48) = d->g.bitfields ? 3 : 0;
+        *(uint32_t *)(bm + 52) = (uint32_t)d->size;
+        *(uint32_t *)(bm + 64) = d->g.bpp <= 8 ? d->g.ncolors : 0;
+        if (d->g.bitfields)
+            memcpy(bm + 72, d->g.masks, 12);
+        if (n >= sizeof bm)             /* (DIBSECTION asked for: all of it; else BITMAP) */
+            full = sizeof bm;
+    }
     if (!arg(c, 2)) {
-        done_value(c, sizeof bm);
+        done_value(c, full);
         return;
     }
-    if (n > sizeof bm)
-        n = sizeof bm;
+    if (n > full)
+        n = (uint32_t)full;
     done_value(c, poke(c->q.pid, arg(c, 2), bm, n) ? 0 : n);
 }
 

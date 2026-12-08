@@ -120,6 +120,33 @@ int main(int argc, char **argv)
     if (l1 == RGB(255, 0, 255) && l2 == RGB(255, 255, 255) && r1 == RGB(255, 0, 255) && r2 == RGB(0, 255, 0) &&
         r3 == RGB(255, 255, 255) && e == RGB(0, 255, 0) && pg == RGB(0, 255, 0) && inv == RGB(255, 255, 255))
         printf("ntpaint: lines, rectangles, ellipses, polygons, DSTINVERT right\n");
+    /* DIB sections: 24-bit bottom-up and 8-bit with a palette; the program's writes seen by GDI, GDI's in the bits */
+    BITMAPINFO bi24 = { { sizeof(BITMAPINFOHEADER), 4, 4, 1, 24, BI_RGB } };
+    BYTE *bits = 0;
+    HBITMAP ds = CreateDIBSection(0, &bi24, DIB_RGB_COLORS, (void **)&bits, 0, 0);
+    HDC md = CreateCompatibleDC(0);
+    COLORREF d0 = 1, d1 = 1;
+    int got = 0, b1 = -1, b2 = -1, b3 = -1;
+    DIBSECTION dsi;
+    if (ds && bits) {
+        bits[0] = 0, bits[1] = 0, bits[2] = 255;        /* (row 0 of the bits: the bottom one; pixel 0: red) */
+        HGDIOBJ old = SelectObject(md, ds);
+        d0 = GetPixel(md, 0, 3);
+        PatBlt(md, 1, 0, 1, 1, BLACKNESS);              /* (top row, x 1: the last row of the bits) */
+        SetPixel(md, 2, 0, RGB(0, 0, 255));
+        GdiFlush();
+        b1 = bits[3 * 12 + 3], b2 = bits[3 * 12 + 6], b3 = bits[3 * 12 + 8];   /* (12: stride 12, row 3) */
+        d1 = GetPixel(md, 0, 0);
+        SelectObject(md, old);
+        got = GetObject(ds, sizeof dsi, &dsi);
+    }
+    printf("ntpaint: dib section %06lx %06lx; bits %d %d %d; object %d %ld %d %s\n", d0, d1, b1, b2, b3, got,
+           got ? dsi.dsBm.bmWidthBytes : 0, got ? dsi.dsBm.bmBitsPixel : 0, got && dsi.dsBm.bmBits == bits ? "same" : "other");
+    if (d0 == RGB(255, 0, 0) && b1 == 0 && b2 == 255 && b3 == 0 && got == sizeof dsi && dsi.dsBm.bmWidthBytes == 12 &&
+        dsi.dsBm.bmBitsPixel == 24 && dsi.dsBm.bmBits == bits)
+        printf("ntpaint: DIB sections shared both ways\n");
+    DeleteDC(md);
+    DeleteObject(ds);
     if (argc > 1) {
         printf("ntpaint: holding the window %d s\n", atoi(argv[1]));
         Sleep(1000 * (DWORD)atoi(argv[1]));

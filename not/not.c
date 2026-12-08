@@ -21,6 +21,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 #include "not.h"
+#include "w32k.h"
 void gdi_batch_flush(struct call *c);
 void display_flush(void);
 int display_fd(void);
@@ -323,6 +324,7 @@ void done_value(struct call *c, uint64_t value)
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
     if (verbose && value)
         fprintf(stderr, "not:   -> %#llx\n", (unsigned long long)value);
+    gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: reply to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
     for (int i = 0; i < NCALL; i++)
@@ -338,7 +340,8 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
     if (!k) {                           /* no result comes back (exit_group): sent, and forgotten */
         struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
                                .a = { a0, a1, a2, a3, a4, a5 } };
-        if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
             fprintf(stderr, "not: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
         for (int i = 0; i < NCALL; i++)
             if (calls[i] == c)
@@ -357,6 +360,7 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
     c->k = k;
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
                            .a = { a0, a1, a2, a3, a4, a5 } };
+    gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
 }
@@ -365,6 +369,7 @@ void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
 void cont(struct call *c, uint64_t ctx)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_CONTINUE, .tag = c->q.tag, .a = { ctx } };
+    gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: continue %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
     for (int i = 0; i < NCALL; i++)
@@ -386,6 +391,7 @@ static void ask(struct call *c, void (*k)(struct call *, int64_t), uint32_t kind
     calls[slot] = c;
     c->k = k;
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = kind, .tag = c->q.tag, .a = { a0, a1 } };
+    gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: ask %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
 }
@@ -403,6 +409,7 @@ void unask(struct call *c)
 void interrupt(int tid)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_INTERRUPT, .tag = (uint64_t)tid };
+    gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */
     if (write(dev, &r, sizeof r) != sizeof r && verbose)
         fprintf(stderr, "not: interrupt %d: %s\n", tid, strerror(errno));
 }
@@ -461,6 +468,9 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserRegisterWindowMessage", nt_user_register_window_message },
     { "NtUserCreateCaret", nt_user_create_caret },
     { "NtUserGetControlBrush", nt_user_get_control_brush },
+    { "NtUserGetControlColor", nt_user_get_control_color },
+    { "NtUserSetParent", nt_user_set_parent },
+    { "NtGdiCreateDIBSection", nt_gdi_create_dib_section },
     { "NtUserInvalidateRgn", nt_user_invalidate_rgn },
     { "NtUserSetScrollInfo", nt_user_set_scroll_info },
     { "NtUserSBGetParms", nt_user_sb_get_parms },
@@ -561,6 +571,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiFlush", nt_gdi_flush },
     { "NtGdiFlushUserBatch", nt_gdi_flush },
     { "NtGdiGetPixel", nt_gdi_get_pixel },
+    { "NtGdiSetPixel", nt_gdi_set_pixel },
     { "NtGdiGetAppClipBox", nt_gdi_get_app_clip_box },
     { "NtGdiCreateSolidBrush", nt_gdi_create_solid_brush },
     { "NtGdiGetStockObject", nt_gdi_get_stock_object },

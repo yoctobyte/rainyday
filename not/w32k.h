@@ -100,3 +100,4 @@ void menu_system_enable(uint32_t m, uint32_t id, int on);
 void menu_system_free(uint32_t m);
 void menu_changed(uint32_t m);                  /* nt_win.c: the presentation told (an open menu redrawn) */
 void menu_closing(uint32_t m);                  /* (one being destroyed: the menu loop ends if it shows it) */
+void gdi_dibs_push(void);                       /* DIB sections NOT drew into: their bits back in the client (nt_gdi.c) */
