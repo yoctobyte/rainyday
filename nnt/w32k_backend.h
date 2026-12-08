@@ -34,6 +34,7 @@ struct backend {
     void (*state)(struct bk_window *, int state);   /* BK_STATE_* (backend_proto.h) */
     void (*above)(struct bk_window *, int on);
     void (*warp)(int32_t x, int32_t y);
+    void (*activate)(struct bk_window *);
 };
 
 /* nt_display.c: what nt_win.c and nt_gdi.c tell it */
@@ -44,6 +45,7 @@ void display_titled(uint32_t top);
 void display_state(uint32_t top, int state);   /* minimized (1), maximized (2), neither (0) */
 void display_above(uint32_t top, int on);       /* WS_EX_TOPMOST */
 void display_warp(int32_t x, int32_t y);        /* SetCursorPos */
+void display_activate(uint32_t top);            /* asked of the host */
 void display_gone(uint32_t top);
 void display_damage(uint32_t top, const int32_t r[4]);  /* its pixels changed (surface coordinates) */
 void display_flush(void);                       /* what changed: presented */
@@ -55,4 +57,5 @@ void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
 void win_close(uint64_t hwnd);
 void win_state(uint64_t hwnd, int state);
 void win_workarea(const int32_t r[4]);
+void win_focus(uint64_t hwnd, int on);          /* the host's focus came (1) or went (0) */
 void win_host_pos(uint64_t hwnd, const int32_t a[4]);   /* the host moved or sized it: x y w h */         /* l t r b; 0 0 0 0: the whole screen */

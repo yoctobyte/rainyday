@@ -3,8 +3,8 @@
    socketpair; this makes one top-level window (title "Drive", white,
    100,150 300x200), shows it, then takes commands on stdin and prints what
    nnt-x11 tells, a line each:
-     stdin:  state N | above N | warp X Y | place X Y W H | quit
-     stdout: hello CAPS | workarea L T R B | configure X Y W H | state N | close
+     stdin:  state N | above N | warp X Y | place X Y W H | activate | quit
+     stdout: hello CAPS | workarea L T R B | configure X Y W H | state N | focus N | close
      cc -O1 -o nntx11drive nntx11drive.c */
 #define _GNU_SOURCE
 #include <poll.h>
@@ -84,6 +84,7 @@ int main(int argc, char **argv)
             case BKM_CONFIGURE: printf("configure %d %d %d %d\n", m.a[0], m.a[1], m.a[2], m.a[3]); break;
             case BKM_STATE: printf("state %d\n", m.kind); break;
             case BKM_CLOSE: printf("close\n"); break;
+            case BKM_FOCUS: printf("focus %d\n", m.kind); break;
             default: break;             /* (pointer, keys, syncs) */
             }
         }
@@ -96,6 +97,8 @@ int main(int argc, char **argv)
                 say(BKM_STATE, 0, 0, 0, 0, a, 0, 0, -1);
             else if (sscanf(l, "above %d", &a) == 1)
                 say(BKM_ABOVE, 0, 0, 0, 0, a, 0, 0, -1);
+            else if (!strncmp(l, "activate", 8))
+                say(BKM_FOCUS, 0, 0, 0, 0, 1, 0, 0, -1);
             else if (sscanf(l, "warp %d %d", &a, &b) == 2)
                 say(BKM_WARP, a, b, 0, 0, 0, 0, 0, -1);
             else if (sscanf(l, "place %d %d %d %d", &a, &b, &c, &d) == 4)

@@ -556,7 +556,13 @@ static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
 /* NNT's own posted messages (never the program's): run in the thread when its GetMessage/PeekMessage takes them */
 #define NNT_MSG_FIRST 0x80000000u
 #define NNT_MSG_HOSTPOS 0x80000001u     /* the host's window manager moved or sized it: wp x y, lp cx cy */
+#define NNT_MSG_ACTIVATE 0x80000002u    /* wp: the other window, bit 32 active, 33 another process, 34-35 WA_*;
+                                           lp: the focus it had (deactivated) */
 static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at);
+static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at);
+static void activate_how(uint32_t top, int how);
+static void activate_other(uint32_t w);
+static void focus_begin(struct call *c, uint32_t w, int dwp, uint64_t result_at);
 static void work_area(int32_t r[4]);
 static int32_t last_sx, last_sy;
 static uint32_t live_wnd(uint64_t hwnd);
@@ -1188,8 +1194,7 @@ static void show(uint32_t w, int shown)
     } else {
         A32(WND(w, style)) &= ~WS_VISIBLE;
         validate(w);
-        if (active_wnd == w)
-            frame_activate(0);
+        activate_other(w);
     }
     if (top_level(w) == w)
         display_shown(w, shown);
@@ -1273,6 +1278,13 @@ void nt_user_call_hwnd_lock(struct call *c)
     }
     if (routine == W32K_HWNDLOCK_ROUTINE_REDRAWFRAME) {    /* (frames: later) */
         done_value(c, 1);
+        return;
+    }
+    if (routine == W32K_HWNDLOCK_ROUTINE_SETFOREGROUNDWINDOW || routine == 0xfffd0052u /* ..MOUSE */) {
+        uint32_t w = live_wnd(arg(c, 0));
+        if (w)
+            activate(top_level(w));
+        done_value(c, w != 0);
         return;
     }
     if (routine == W32K_HWNDLOCK_ROUTINE_DRAWMENUBAR) {    /* (the frame recalculated, the bar drawn anew) */
@@ -1578,7 +1590,7 @@ void nt_user_peek_message(struct call *c)
     int remove = ((uint32_t)arg(c, 4) & 1) != 0;   /* PM_REMOVE */
     struct qmsg *m;
     while ((m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove)) && m->msg >= NNT_MSG_FIRST)
-        if (host_pos(c, m, arg(c, 0)))
+        if (m->msg == NNT_MSG_ACTIVATE ? act_run(c, m, arg(c, 0)) : host_pos(c, m, arg(c, 0)))
             return;
     struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
     if (!m && t->quit) {
@@ -1611,7 +1623,7 @@ void nt_user_get_message(struct call *c)
     }
     struct qmsg *m;
     while ((m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1)) && m->msg >= NNT_MSG_FIRST)
-        if (host_pos(c, m, arg(c, 0)))
+        if (m->msg == NNT_MSG_ACTIVATE ? act_run(c, m, arg(c, 0)) : host_pos(c, m, arg(c, 0)))
             return;
     if (!m && t->quit) {
         struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
@@ -2283,8 +2295,8 @@ static void wstate_step(struct call *c, struct wstate *s)
                 p->x = rw[0], p->y = rw[1], p->cx = rw[2] - rw[0], p->cy = rw[3] - rw[1];
         }
         A32(WND(w, style)) = ns;
-        if (s->what == SW_STATE_MIN && active_wnd == w)
-            frame_activate(0);
+        if (s->what == SW_STATE_MIN)
+            activate_other(w);
         display_state(w, (ns & WS_MINIMIZE) ? 1 : (ns & WS_MAXIMIZE) ? 2 : 0);
         p->done = wstate_done;
         winpos_run(c, p);
@@ -2497,6 +2509,15 @@ static void def_window_proc(struct call *c, uint32_t w)
     }
     if (msg == 0x00A1 && track_start(c, w, (int)wp, arg(c, 4)))  /* WM_NCLBUTTONDOWN: the move/size loop */
         return;
+    if ((msg == 0x00A3 && wp == HTCAPTION) && (A32(WND(w, style)) & WS_MAXIMIZEBOX)) {   /* WM_NCLBUTTONDBLCLK */
+        int st = (A32(WND(w, style)) & (WS_MINIMIZE | WS_MAXIMIZE)) ? SW_STATE_RESTORE : SW_STATE_MAX;
+        wstate_run(c, w, st, 1, 1, arg(c, 4));
+        return;
+    }
+    if (msg == 0x0006 && (wp & 0xFFFF) && !(A32(WND(w, style)) & WS_MINIMIZE)) {   /* WM_ACTIVATE: the focus to it */
+        focus_begin(c, w, 1, arg(c, 4));
+        return;
+    }
     if (msg == WM_PAINT) {                      /* (BeginPaint and EndPaint's work: the frame, the background) */
         dwp_paint(c, w, arg(c, 4));
         return;
@@ -2818,11 +2839,143 @@ static void offset_tree(uint32_t w, int32_t dx, int32_t dy, int depth)
 /* activated: its frame drawn so, the keyboard's (a click on it, or shown) */
 static void activate(uint32_t top)
 {
-    if (!top || top == active_wnd)
+    activate_how(top, 1 /* WA_ACTIVE */);
+}
+
+/* activation: the frames at once; the messages in each thread (its NNT_MSG_ACTIVATE: WM_ACTIVATEAPP if the
+   process changes, WM_NCACTIVATE, WM_ACTIVATE; DefWindowProc's WM_ACTIVATE sets the focus; the old one's
+   focus loses it, WM_KILLFOCUS). top 0: none active (the host's focus went elsewhere) */
+static int host_activating;             /* (from the host: not asked of it again) */
+
+static void activate_how(uint32_t top, int how)
+{
+    uint32_t old = active_wnd;
+    if (top == old || (top && !live_wnd(hwnd_of(top))))
         return;
     frame_activate(top);
-    if (!focus_wnd || top_level(focus_wnd) != top)
-        focus_wnd = top;
+    uint32_t of = focus_wnd && live_wnd(hwnd_of(focus_wnd)) ? focus_wnd : 0;
+    if (of && (!top || top_level(of) != top))
+        focus_wnd = 0;
+    struct gthr *to = top ? thread_of(top) : 0, *from = old && live_wnd(hwnd_of(old)) ? thread_of(old) : 0;
+    uint64_t other_app = !to || !from || to->pid != from->pid;
+    if (from)
+        post(old, NNT_MSG_ACTIVATE, (uint64_t)(uint32_t)hwnd_of(top) | other_app << 33,
+             of && top_level(of) == old ? hwnd_of(of) : 0);
+    if (to) {
+        post(top, NNT_MSG_ACTIVATE, (uint64_t)(uint32_t)hwnd_of(old) | 1ull << 32 | other_app << 33 | (uint64_t)how << 34, 0);
+        if (!host_activating)
+            display_activate(top);
+    }
+}
+
+/* the host's focus: on an NNT window (on 1) or elsewhere (0, from w) */
+void win_focus(uint64_t hwnd, int on)
+{
+    uint32_t w = live_wnd(hwnd);
+    if (!w || (!on && active_wnd != w))
+        return;
+    host_activating = 1;
+    activate_how(on ? w : 0, 1);
+    host_activating = 0;
+}
+
+/* the window active instead of w (hidden, minimized): the next visible, normal top-level one, if any */
+static void activate_other(uint32_t w)
+{
+    if (active_wnd != w)
+        return;
+    uint32_t n = 0;
+    for (uint64_t ch = A64(WND(desk_wnd, spwndChild)); ch && !n; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t o = OFF(ch), st = A32(WND(o, style));
+        if (o != w && (st & WS_VISIBLE) && !(st & WS_MINIMIZE) && (st & WS_CAPTION) == WS_CAPTION)
+            n = o;
+    }
+    activate_how(n, 1);
+}
+
+struct actseq {
+    uint32_t w;
+    uint64_t hwnd, other, oldfocus, msg_at;
+    int active, other_app, how, step, called;
+};
+
+static void act_step(struct call *c, struct actseq *a);
+
+static void act_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    cbwnd_clear(c);
+    act_step(c, state);
+}
+
+static void act_step(struct call *c, struct actseq *a)
+{
+    for (;;) {
+        uint32_t w = live_wnd(a->hwnd);
+        int step = w ? a->step++ : 9;
+        switch (step) {
+        case 0:
+            if (a->active && a->other_app) {
+                a->called = 1, wnd_call(c, w, 0x001C /* WM_ACTIVATEAPP */, 1, 0, 0, -1, act_next, a);
+                return;
+            }
+            break;
+        case 1:
+            a->called = 1, wnd_call(c, w, 0x0086 /* WM_NCACTIVATE */, (uint64_t)a->active, 0, 0, -1, act_next, a);
+            return;
+        case 2: {
+            uint64_t wp = (uint64_t)(a->active ? a->how : 0) | ((A32(WND(w, style)) & WS_MINIMIZE) ? 1u << 16 : 0);
+            a->called = 1, wnd_call(c, w, 0x0006 /* WM_ACTIVATE */, wp, a->other, 0, -1, act_next, a);
+            return;
+        }
+        case 3:
+            if (!a->active && a->other_app) {
+                a->called = 1, wnd_call(c, w, 0x001C /* WM_ACTIVATEAPP */, 0, 0, 0, -1, act_next, a);
+                return;
+            }
+            break;
+        case 4: {
+            uint32_t f = a->oldfocus ? live_wnd(a->oldfocus) : 0;
+            if (!a->active && f && f != focus_wnd && thread_of(f) == gui_thread(c)) {
+                a->called = 1, wnd_call(c, f, 0x0008 /* WM_KILLFOCUS */, focus_wnd ? hwnd_of(focus_wnd) : 0, 0, 0, -1, act_next, a);
+                return;
+            }
+            break;
+        }
+        default: {
+            struct qmsg null = { 0, a->hwnd, 0, 0, 0 /* WM_NULL */, now_ms() };
+            int bad = msg_out(c, a->msg_at, &null);
+            if (a->called) {            /* (callbacks ran: their chain's end frees a) */
+                callback_finish(c, bad ? (uint64_t)-1 : 1);
+                return;
+            }
+            free(a);
+            done_value(c, bad ? (uint64_t)-1 : 1);
+            return;
+        }
+        }
+    }
+}
+
+/* NNT_MSG_ACTIVATE taken by GetMessage/PeekMessage: its sequence in the thread (1: begun) */
+static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at)
+{
+    struct actseq *a = calloc(1, sizeof *a);
+    if (!a || !live_wnd(m->hwnd)) {
+        free(a);
+        free(m);
+        return 0;
+    }
+    a->hwnd = m->hwnd;
+    a->other = (uint32_t)m->wp;
+    a->active = (m->wp >> 32) & 1;
+    a->other_app = (m->wp >> 33) & 1;
+    a->how = (int)((m->wp >> 34) & 3);
+    a->oldfocus = m->lp;
+    a->msg_at = msg_at;
+    free(m);
+    act_step(c, a);
+    return 1;
 }
 
 static int mk_state(void)
@@ -3753,6 +3906,14 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
         buttons |= bit;
     else if (kind == BK_PTR_UP)
         buttons &= ~bit;
+    if (kind == BK_PTR_WHEEL || kind == BK_PTR_HWHEEL) {   /* (to the focus; user32's DefWindowProc: on to the parent) */
+        uint32_t f = focus_wnd && live_wnd(hwnd_of(focus_wnd)) ? focus_wnd : top;
+        if (!ml)
+            post(f, kind == BK_PTR_WHEEL ? 0x020A /* WM_MOUSEWHEEL */ : 0x020E /* WM_MOUSEHWHEEL */,
+                 (uint64_t)(uint16_t)mk_state() | (uint64_t)(uint16_t)(int16_t)button << 16,
+                 (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
+        return;
+    }
     if (ml) {                           /* (the menu loop's, all of it) */
         ml_event(EV_PTR, kind, button, sx, sy, 0, 0);
         return;
@@ -3793,10 +3954,24 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     if (hit == HTNOWHERE)
         return;
     if (kind == BK_PTR_DOWN)
-        activate(top_level(w));
+        activate_how(top_level(w), 2 /* WA_CLICKACTIVE */);
     int which = button == 2 ? 3 : button == 3 ? 6 : 0;          /* (L, R, M: their messages 3 apart) */
+    /* a double click: the same button on the same window soon again, near the first (SM_CXDOUBLECLK's box);
+       in the client only for a class with CS_DBLCLKS; the third down a plain one again */
+    static struct { uint32_t w, t; int button, nc; int32_t x, y; } first;
+    int dbl = 0;
+    if (kind == BK_PTR_DOWN) {
+        uint32_t t = (uint32_t)now_ms();
+        dbl = first.w == w && first.button == button && first.nc == (hit != HTCLIENT) && t - first.t <= 500 &&
+              abs(sx - first.x) <= 2 && abs(sy - first.y) <= 2 &&
+              (hit != HTCLIENT || (A32(OFF(A64(WND(w, pcls))) + W32K_CLS_style) & 0x0008 /* CS_DBLCLKS */));
+        if (dbl)
+            first.w = 0;
+        else
+            first.w = w, first.t = t, first.button = button, first.nc = hit != HTCLIENT, first.x = sx, first.y = sy;
+    }
     if (hit == HTCLIENT) {
-        uint32_t msg = kind == BK_PTR_MOVE ? WM_MOUSEMOVE : WM_LBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP);
+        uint32_t msg = kind == BK_PTR_MOVE ? WM_MOUSEMOVE : WM_LBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP) + 2u * dbl;
         uint64_t lp = (uint64_t)(uint16_t)(sx - rcl[0]) | (uint64_t)(uint16_t)(sy - rcl[1]) << 16;
         post(w, msg, (uint64_t)mk_state(), lp);
         if (kind == BK_PTR_DOWN && !capture_wnd)
@@ -3805,9 +3980,9 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
             capture_wnd = 0;
         return;
     }
-    uint32_t msg = kind == BK_PTR_MOVE ? WM_NCMOUSEMOVE : WM_NCLBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP);
+    uint32_t msg = kind == BK_PTR_MOVE ? WM_NCMOUSEMOVE : WM_NCLBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP) + 2u * dbl;
     post(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
-    if (kind == BK_PTR_DOWN && bit == 1 && hit != HTMENU) {
+    if (kind == BK_PTR_DOWN && bit == 1 && hit != HTMENU && !dbl) {
         press.w = w;
         press.hit = hit;
         press.sx = a[2], press.sy = a[3];
@@ -3933,7 +4108,7 @@ void nt_user_set_capture(struct call *c)
 }
 
 /* NtUserSetFocus(hwnd): the keyboard's (WM_KILLFOCUS to the old one, WM_SETFOCUS to it, when the caller's), the old one */
-struct focusing { uint32_t old, w; uint64_t old_h; int step, called; };
+struct focusing { uint32_t old, w; uint64_t old_h, result_at; int step, called, dwp; };
 
 static void focus_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status);
 
@@ -3955,10 +4130,16 @@ static void focus_step(struct call *c, struct focusing *s)
         if (step >= 1)
             break;
     }
+    uint64_t r = s->old_h;
+    if (s->dwp) {                       /* (DefWindowProc's: its result 0, the call's 1) */
+        uint64_t zero = 0;
+        if (s->result_at)
+            poke(c->q.pid, s->result_at, &zero, 8);
+        r = 1;
+    }
     if (s->called)                      /* (within a callback chain: its end; s freed with it) */
-        callback_finish(c, s->old_h);
+        callback_finish(c, r);
     else {
-        uint64_t r = s->old_h;
         free(s);
         done_value(c, r);
     }
@@ -3971,13 +4152,17 @@ static void focus_next(struct call *c, void *state, const void *res, uint32_t le
     focus_step(c, state);
 }
 
-void nt_user_set_focus(struct call *c)
+static void focus_begin(struct call *c, uint32_t w, int dwp, uint64_t result_at)
 {
-    uint32_t w = live_wnd(arg(c, 0));
     struct focusing *s = calloc(1, sizeof *s);
-    if (!s || (arg(c, 0) && !w)) {
-        free(s);
+    if (!s) {
         done_value(c, 0);
+        return;
+    }
+    s->dwp = dwp;
+    s->result_at = result_at;
+    if (w && dwp && focus_wnd == w) {   /* (has it: nothing sent) */
+        focus_step(c, s);
         return;
     }
     s->old = focus_wnd;
@@ -3985,8 +4170,34 @@ void nt_user_set_focus(struct call *c)
     s->w = w;
     focus_wnd = w;
     if (w && top_level(w) != active_wnd && (A32(WND(top_level(w), style)) & WS_CAPTION) == WS_CAPTION)
-        frame_activate(top_level(w));
+        activate(top_level(w));
     focus_step(c, s);
+}
+
+void nt_user_set_focus(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    if (arg(c, 0) && !w) {
+        done_value(c, 0);
+        return;
+    }
+    focus_begin(c, w, 0, 0);
+}
+
+/* NtUserSetActiveWindow(hwnd): the old one (the caller's thread's) */
+void nt_user_set_active_window(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    uint64_t old = thread_wnd(gui_thread(c), active_wnd);
+    if (w)
+        activate(top_level(w));
+    done_value(c, old);
+}
+
+/* NtUserGetForegroundWindow: the active one, whoever's */
+void nt_user_get_foreground_window(struct call *c)
+{
+    done_value(c, active_wnd ? hwnd_of(active_wnd) : 0);
 }
 
 /* the window state for NtUserGetThreadState: focus, active, capture (the caller's thread's, else 0) */

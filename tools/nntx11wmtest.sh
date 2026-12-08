@@ -11,7 +11,7 @@
 here=$(cd "$(dirname "$0")" && pwd)
 P=${PANORAMA:-$HOME/panorama}
 bin=$P/work/build/ref/panorama
-for t in "$bin" Xwayland xdotool xprop nc; do command -v "$t" >/dev/null || [ -x "$t" ] || { echo "nntx11wmtest: skip: no $t"; exit 0; }; done
+for t in "$bin" Xwayland xdotool xprop nc foot; do command -v "$t" >/dev/null || [ -x "$t" ] || { echo "nntx11wmtest: skip: no $t"; exit 0; }; done
 T=$(mktemp -d); trap '[ -n "$KEEP" ] || rm -rf "$T"' EXIT; [ -n "$KEEP" ] && echo "keeping $T"
 cc -O1 -Wall -o "$T/nnt-x11" "$here/../nnt/nnt-x11.c" $(pkg-config --cflags --libs xcb xcb-shm) || exit 1
 cc -O1 -Wall -o "$T/drive" "$here/nntx11drive.c" || exit 1
@@ -28,6 +28,8 @@ PANORAMA_NO_HELP=1 PANORAMA_NO_CLOCK=1 timeout 60 "$bin" -s "
 	echo 'above 0' >&3; xdotool windowactivate $id; sleep 0.7; echo 'warp 340 300' >&3; sleep 1; xdotool getmouselocation --shell > $T/warp
 	xdotool windowmove $id 500 400; sleep 1.5
 	xdotool windowminimize $id; sleep 1; xdotool windowactivate $id; sleep 1
+	foot --app-id=other & sleep 2; xdotool getwindowfocus > $T/f0; echo activate >&3; sleep 1; xdotool getwindowfocus > $T/f1
+	echo $id > $T/id
 	echo quit >&3; sleep 0.5; kill \$PANORAMA_PID" > "$T/log" 2>&1
 fail=0
 ok() { echo "ok   $1"; }; no() { echo "FAIL $1"; fail=1; }
@@ -43,5 +45,9 @@ grep -q '^X=340$' "$T/warp" && grep -q '^Y=300$' "$T/warp" && ok "pointer warped
 grep -q '^configure 500 400 300 200$' "$T/out" && ok "the manager's move told" || no "move: $(grep ^configure "$T/out" | tr '\n' ' ')"
 grep -q '^state 1$' "$T/out" && ok "the manager's minimize told" || no "minimize: $(grep ^state "$T/out" | tr '\n' ' ')"
 sed -n '/^state 1$/,$p' "$T/out" | grep -q '^state 0$' && ok "the manager's restore told" || no "activate: $(grep ^state "$T/out" | tr '\n' ' ')"
+grep -q '^focus 1$' "$T/out" && ok "the host's focus told" || no "focus in: $(grep ^focus "$T/out" | tr '\n' ' ')"
+grep -q '^focus 0$' "$T/out" && ok "the host's focus elsewhere told" || no "focus out: $(grep ^focus "$T/out" | tr '\n' ' ')"
+[ "$(cat "$T/f1")" = "$(cat "$T/id")" ] && [ "$(cat "$T/f0")" != "$(cat "$T/id")" ] && ok "activation asked of the manager" \
+  || no "activate: focus before $(cat "$T/f0"), after $(cat "$T/f1"), the window $(cat "$T/id")"
 [ $fail = 0 ] && echo "nntx11wmtest: PASS" || { sed 's/^/out: /' "$T/out"; sed 's/^/err: /' "$T/err"; echo "nntx11wmtest: FAIL"; }
 exit $fail

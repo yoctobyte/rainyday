@@ -156,6 +156,13 @@ if [ -e /bin/nthello.exe ]; then
   printf 'state 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 312 194' 2
   # moved and sized by the host's window manager (as nnt-x11 tells a ConfigureNotify)
   printf 'place 100 120 300 180 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 292 154'
+  # the wheel, a double click in the client (CS_DBLCLKS), double clicks on the caption: maximized, restored
+  printf 'wheel 120 50 60 %s\nclick 1 50 60 %s\nclick 1 50 60 %s\n' "$W" "$W" "$W" >> /tmp/disp/input; waitfor 'ntinput: dblclk'
+  printf 'click 1 100 10 %s\nclick 1 100 10 %s\n' "$W" "$W" >> /tmp/disp/input; waitfor 'ntinput: size 2 ' 2
+  printf 'click 1 100 10 %s\nclick 1 100 10 %s\n' "$W" "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 292 154' 2
+  # the host's focus away (another program's window) and back: deactivated, the focus lost; activated, the focus back
+  printf 'focus 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: killfocus'
+  printf 'focus 1 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: setfocus' 2
   printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input   # (its close button, 300 wide now)
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $ip 2>/dev/null; then
@@ -285,7 +292,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput status 0$'
   for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \
            'size 0 292 174' 'size 0 312 194' 'size 0 292 154' 'moved 104 142' 'workarea 0 0 1024 728' 'menu font Tahoma -11' \
-           'cursor 33 44' 'maximized within the work area yes' 'close' 'destroy' 'done'; do
+           'cursor 33 44' 'maximized within the work area yes' 'wheel 120' 'dblclk 46 38' 'activateapp 1' 'activate 1' 'setfocus' 'activate 0' 'activateapp 0' \
+           'killfocus' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
   done
   need '^rulsw: log: nnt-ppm: warp 33 44$'
@@ -296,6 +304,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   need '^rulsw: ntinput: size 2 [0-9]* [0-9]*$'
   need '^rulsw: ntinput: size 1 0 0$'
+  [ "$(grep -ac '^rulsw: ntinput: size 2 ' "$c")" -ge 2 ] && [ "$(grep -ac '^rulsw: ntinput: size 0 292 154$' "$c")" -ge 2 ] \
+    || { echo "rulswtest: the caption's double clicks did not maximize and restore"; ok=0; }
   for n in 2 0 1; do need "^rulsw: log: nnt-ppm: state Input in NNT $n\$"; done
   need '^rulsw: frame: edge d4d0c8 ffffff 404040; caption 0a246a; close button ffffff d4d0c8$'
   need '^rulsw: frame: title pixels white$'

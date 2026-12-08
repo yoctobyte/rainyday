@@ -174,9 +174,14 @@ static void remote_warp(int32_t x, int32_t y)
     remote_send(BKM_WARP, 0, 0, a, 0, 0, 0, -1);
 }
 
+static void remote_activate(struct bk_window *b)
+{
+    remote_send(BKM_FOCUS, b->hwnd, 0, 0, 1, 0, 0, -1);
+}
+
 static struct backend remote = {
     "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
-    remote_present, remote_state, remote_above, remote_warp,
+    remote_present, remote_state, remote_above, remote_warp, remote_activate,
 };
 
 
@@ -308,6 +313,13 @@ void display_above(uint32_t w, int on)
         bk->above(t->b, on);
 }
 
+void display_activate(uint32_t w)
+{
+    struct top *t = top_find(w, 0);
+    if (t && t->b && bk->activate)
+        bk->activate(t->b);
+}
+
 void display_warp(int32_t x, int32_t y)
 {
     if (bk && bk->warp)
@@ -404,6 +416,9 @@ void display_input(void)
         break;
     case BKM_CONFIGURE:             /* (the host's window manager: x y w h on the screen) */
         win_host_pos(m.id, m.a);
+        break;
+    case BKM_FOCUS:
+        win_focus(m.id, m.kind);
         break;
     case BKM_WORKAREA:
         win_workarea(m.a);

@@ -14,6 +14,8 @@
    they settle; BKM_STATE); _NET_WORKAREA told as the work area. The
    pointer warped (SetCursorPos) by Panorama's $PANORAMA_STATE socket when
    that is there and answers (Wayland-side pointers), else XWarpPointer.
+   Activation both ways: the host's focus told (BKM_FOCUS), win32k's asked
+   as _NET_ACTIVE_WINDOW (no manager: SetInputFocus).
      cc -O2 -o nnt-x11 nnt-x11.c $(pkg-config --cflags --libs xcb xcb-shm) */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -39,7 +41,7 @@ static xcb_screen_t *scr;
 static int shm;                         /* MIT-SHM with fds (1.2) */
 static int sock = 3;
 static xcb_atom_t a_net_wm_name, a_utf8, a_wm_delete, a_wm_protocols;
-static xcb_atom_t a_state, a_max_v, a_max_h, a_hidden, a_above, a_change_state, a_wm_state, a_workarea, a_cur_desk;
+static xcb_atom_t a_active, a_state, a_max_v, a_max_h, a_hidden, a_above, a_change_state, a_wm_state, a_workarea, a_cur_desk;
 static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind);
 
 #define NWIN 256
@@ -145,7 +147,8 @@ static void create(const struct bkmsg *m)
     w->xw = xcb_generate_id(x);
     uint32_t vals[3] = { scr->black_pixel, m->kind == BK_POPUP, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_BUTTON_PRESS |
                            XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_KEY_PRESS |
-                           XCB_EVENT_MASK_KEY_RELEASE | XCB_EVENT_MASK_PROPERTY_CHANGE };
+                           XCB_EVENT_MASK_KEY_RELEASE | XCB_EVENT_MASK_PROPERTY_CHANGE |
+                           XCB_EVENT_MASK_FOCUS_CHANGE };
     xcb_create_window(x, 24, w->xw, scr->root, (int16_t)m->a[0], (int16_t)m->a[1], (uint16_t)(m->a[2] > 0 ? m->a[2] : 1),
                       (uint16_t)(m->a[3] > 0 ? m->a[3] : 1), 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual,
                       XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, vals);
@@ -321,6 +324,24 @@ static void warp(int32_t px, int32_t py)
     xcb_warp_pointer(x, XCB_NONE, scr->root, 0, 0, 0, 0, (int16_t)px, (int16_t)py);
 }
 
+static xcb_window_t focused(void)
+{
+    xcb_get_input_focus_reply_t *r = xcb_get_input_focus_reply(x, xcb_get_input_focus(x), 0);
+    xcb_window_t f = r ? r->focus : XCB_NONE;
+    free(r);
+    return f;
+}
+
+/* a window manager there (EWMH's _NET_SUPPORTING_WM_CHECK on the root) */
+static int wm_present(void)
+{
+    xcb_get_property_reply_t *r =
+        xcb_get_property_reply(x, xcb_get_property(x, 0, scr->root, atom("_NET_SUPPORTING_WM_CHECK"), XCB_ATOM_WINDOW, 0, 1), 0);
+    int yes = r && xcb_get_property_value_length(r) >= 4;
+    free(r);
+    return yes;
+}
+
 static void handle(const struct bkmsg *m, const char *data, int fd)
 {
     struct win *w = m->type == BKM_CREATE ? 0 : win_of(m->id);
@@ -389,6 +410,22 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         break;
     case BKM_WARP:
         warp(m->a[0], m->a[1]);
+        break;
+    case BKM_FOCUS:                     /* (win32k activated it: asked of the manager, EWMH's way; none: X's) */
+        if (w && !w->popup && w->mapped && focused() != w->xw) {
+            xcb_client_message_event_t e;
+            memset(&e, 0, sizeof e);
+            e.response_type = XCB_CLIENT_MESSAGE;
+            e.format = 32;
+            e.window = w->xw;
+            e.type = a_active;
+            e.data.data32[0] = 1;       /* (an application's request) */
+            e.data.data32[1] = XCB_CURRENT_TIME;
+            xcb_send_event(x, 0, scr->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                           (const char *)&e);
+            if (!wm_present())
+                xcb_set_input_focus(x, XCB_INPUT_FOCUS_POINTER_ROOT, w->xw, XCB_CURRENT_TIME);
+        }
         break;
     case BKM_PRESENT:
         if (w)
@@ -544,7 +581,10 @@ static void event(xcb_generic_event_t *e)
         xcb_button_press_event_t *b = (xcb_button_press_event_t *)e;
         struct win *w = win_of_xw(b->event);
         int button = b->detail == 1 ? 1 : b->detail == 3 ? 2 : b->detail == 2 ? 3 : 0;   /* (X's 2 is the middle) */
-        if (w && button)                /* (the wheel, 4-7: later, WM_MOUSEWHEEL) */
+        if (w && b->detail >= 4 && b->detail <= 7 && (e->response_type & 0x7F) == XCB_BUTTON_PRESS)
+            tell(BKM_POINTER, w->id, (uint64_t)(int64_t)(b->detail == 4 || b->detail == 7 ? 120 : -120), b->event_x,
+                 b->event_y, b->root_x, b->root_y, b->detail <= 5 ? BK_PTR_WHEEL : BK_PTR_HWHEEL);   /* (4 up, 5 down, 6 left, 7 right) */
+        if (w && button)
             tell(BKM_POINTER, w->id, (uint64_t)button, b->event_x, b->event_y, b->root_x, b->root_y,
                  (e->response_type & 0x7F) == XCB_BUTTON_PRESS ? BK_PTR_DOWN : BK_PTR_UP);
         break;
@@ -600,6 +640,19 @@ static void event(xcb_generic_event_t *e)
             read_state(w);
         break;
     }
+    case XCB_FOCUS_IN:
+    case XCB_FOCUS_OUT: {               /* (the host's focus: activation; not the pointer's or a child's) */
+        xcb_focus_in_event_t *fe = (xcb_focus_in_event_t *)e;
+        struct win *w = win_of_xw(fe->event);
+        if (!w || w->popup || fe->detail == XCB_NOTIFY_DETAIL_INFERIOR || fe->detail == XCB_NOTIFY_DETAIL_POINTER ||
+            fe->mode == XCB_NOTIFY_MODE_GRAB || fe->mode == XCB_NOTIFY_MODE_UNGRAB)
+            break;
+        if ((e->response_type & 0x7F) == XCB_FOCUS_IN)
+            tell(BKM_FOCUS, w->id, 0, 0, 0, 0, 0, 1);
+        else if (!win_of_xw(focused()))     /* (to another NNT window: its FocusIn says so) */
+            tell(BKM_FOCUS, w->id, 0, 0, 0, 0, 0, 0);
+        break;
+    }
     case XCB_MAP_NOTIFY:
     case XCB_UNMAP_NOTIFY:              /* (an iconified window: unmapped by the manager, WM_STATE says) */
         break;
@@ -635,6 +688,7 @@ int main(int argc, char **argv)
     a_utf8 = atom("UTF8_STRING");
     a_wm_delete = atom("WM_DELETE_WINDOW");
     a_wm_protocols = atom("WM_PROTOCOLS");
+    a_active = atom("_NET_ACTIVE_WINDOW");
     a_state = atom("_NET_WM_STATE");
     a_max_v = atom("_NET_WM_STATE_MAXIMIZED_VERT");
     a_max_h = atom("_NET_WM_STATE_MAXIMIZED_HORZ");

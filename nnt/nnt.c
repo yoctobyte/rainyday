@@ -457,6 +457,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserShowWindow", nt_user_show_window },
     { "NtUserSetWindowPos", nt_user_set_window_pos },
     { "NtUserCallTwoParam", nt_user_call_two_param },
+    { "NtUserSetActiveWindow", nt_user_set_active_window },
+    { "NtUserGetForegroundWindow", nt_user_get_foreground_window },
     { "NtUserSystemParametersInfo", nt_user_system_parameters_info },
     { "NtUserThunkedMenuItemInfo", nt_user_thunked_menu_item_info },
     { "NtUserDestroyMenu", nt_user_destroy_menu },

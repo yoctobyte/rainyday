@@ -26,7 +26,8 @@ enum {
     BKM_PRESENT,            /* id, a: l t r b (pixels of the buffer that changed) */
     BKM_SYNC,               /* id: a cookie; answered with BKM_SYNC and the same id once all before it is done */
     /* helper -> NNT: input (id: the window it happened in) */
-    BKM_POINTER,            /* kind: BK_PTR_*, owner: the button (1 left, 2 right, 3 middle; 0 a move),
+    BKM_POINTER,            /* kind: BK_PTR_*, owner: the button (1 left, 2 right, 3 middle; 0 a move;
+                               the wheels: the turn, signed, 120 a notch, up and right positive),
                                a: x y in the window (its top left 0 0), x y on the screen */
     BKM_KEY,                /* kind: 1 down, 0 up; a: Windows' virtual-key code, the scan code (0x100: extended),
                                the character it types (UTF-32, shift and the layout applied; 0: none) */
@@ -36,9 +37,11 @@ enum {
     BKM_ABOVE,              /* NNT -> helper: kind 1: kept above others (WS_EX_TOPMOST), 0: not */
     BKM_WARP,               /* NNT -> helper: the pointer moved there (SetCursorPos), a: x y on the screen */
     BKM_WORKAREA,           /* helper -> NNT: the screen less the host's panels, a: l t r b (EWMH's _NET_WORKAREA) */
+    BKM_FOCUS,              /* both ways: kind 1 (NNT -> helper: activated, asked of the manager; helper -> NNT:
+                               the host's focus came to it), 0 (helper -> NNT: went to no NNT window) */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
-enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2 };
+enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2, BK_PTR_WHEEL = 3, BK_PTR_HWHEEL = 4 };
 
 struct bkmsg {
     uint32_t type, len;     /* len: bytes after the header */

@@ -10,6 +10,8 @@
      close TITLE                         (B: 1 left, 2 right, 3 middle)
      state N TITLE (the host's window manager: 0 restored, 1 minimized, 2 maximized)
      place X Y W H TITLE (the host's window manager moved and sized it, on the screen)
+     wheel D X Y TITLE (D: the turn, 120 a notch up)
+     focus N TITLE (the host's focus came to it: 1, went elsewhere: 0)
    NNT_PPM_WORKAREA="L T R B": the work area told (as a window manager's panels leave it)
      cc -O2 -static -o nnt-ppm nnt-ppm.c */
 #define _GNU_SOURCE
@@ -115,6 +117,8 @@ static void input_line(char *l)
     } else if (!strcmp(cmd, "key") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
     } else if (!strcmp(cmd, "close")) {
     } else if (!strcmp(cmd, "state") && sscanf(rest, "%d %n", &x, &k) == 1) {
+    } else if (!strcmp(cmd, "focus") && sscanf(rest, "%d %n", &x, &k) == 1) {
+    } else if (!strcmp(cmd, "wheel") && sscanf(rest, "%d %d %d %n", &b, &x, &y, &k) == 3) {
     } else if (!strcmp(cmd, "place") && sscanf(rest, "%d %d %d %d %n", &x, &y, &b, &h, &k) == 4) {
     } else {
         fprintf(stderr, "nnt-ppm: input: %s?\n", l);
@@ -135,6 +139,10 @@ static void input_line(char *l)
         say(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
     else if (!strcmp(cmd, "state"))     /* (as the host's window manager would: 0 restored, 1 minimized, 2 maximized) */
         say(BKM_STATE, w->id, 0, 0, 0, 0, 0, x);
+    else if (!strcmp(cmd, "focus"))
+        say(BKM_FOCUS, w->id, 0, 0, 0, 0, 0, x);
+    else if (!strcmp(cmd, "wheel"))
+        say(BKM_POINTER, w->id, (uint64_t)(int64_t)b, x, y, w->x + x, w->y + y, BK_PTR_WHEEL);
     else if (!strcmp(cmd, "place"))
         say(BKM_CONFIGURE, w->id, 0, x, y, b, h, 0);
     else {
@@ -247,6 +255,10 @@ int main(int argc, char **argv)
         case BKM_ABOVE:
             if (w)
                 fprintf(stderr, "nnt-ppm: above %s %d\n", w->title, m.kind);
+            break;
+        case BKM_FOCUS:
+            if (w)
+                fprintf(stderr, "nnt-ppm: activate %s\n", w->title);
             break;
         case BKM_WARP:
             fprintf(stderr, "nnt-ppm: warp %d %d\n", m.a[0], m.a[1]);

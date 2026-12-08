@@ -29,6 +29,24 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CHAR:
         printf("ntinput: char %c\n", (char)w);
         return 0;
+    case WM_ACTIVATEAPP:
+        printf("ntinput: activateapp %d\n", (int)w);
+        break;
+    case WM_ACTIVATE:
+        printf("ntinput: activate %d\n", (int)LOWORD(w));
+        break;                          /* (DefWindowProc: the focus) */
+    case WM_SETFOCUS:
+        printf("ntinput: setfocus\n");
+        return 0;
+    case WM_KILLFOCUS:
+        printf("ntinput: killfocus\n");
+        return 0;
+    case WM_LBUTTONDBLCLK:
+        printf("ntinput: dblclk %d %d\n", (short)LOWORD(l), (short)HIWORD(l));
+        return 0;
+    case WM_MOUSEWHEEL:
+        printf("ntinput: wheel %d\n", (short)HIWORD(w));
+        return 0;
     case WM_MOVE:
         printf("ntinput: moved %d %d\n", (short)LOWORD(l), (short)HIWORD(l));
         return 0;
@@ -60,6 +78,7 @@ int main(void)
     setvbuf(stdout, 0, _IONBF, 0);
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
+    wc.style = CS_DBLCLKS;
     wc.hInstance = GetModuleHandleW(0);
     wc.lpszClassName = L"NntInput";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
