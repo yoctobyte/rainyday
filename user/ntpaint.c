@@ -99,6 +99,27 @@ int main(int argc, char **argv)
     if (blue == RGB(0, 0, 255) && black == 0 && info.bmWidth == 20 && info.bmBitsPixel == 32 && q[0] == RGB(255, 0, 0) &&
         q[1] == RGB(0, 255, 0) && q[2] == RGB(0, 0, 255) && q[3] == RGB(255, 255, 255) && fg == RGB(0, 128, 0))
         printf("ntpaint: memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right\n");
+    /* lines and shapes: a magenta pen, a green brush; the line's last point not drawn; DSTINVERT */
+    dc = GetDC(h);
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 0, 255));
+    HGDIOBJ op = SelectObject(dc, pen), ob = SelectObject(dc, CreateSolidBrush(RGB(0, 255, 0)));
+    MoveToEx(dc, 10, 100, 0);
+    LineTo(dc, 60, 100);
+    Rectangle(dc, 70, 100, 90, 120);
+    Ellipse(dc, 150, 95, 180, 121);
+    POINT tri[3] = { { 10, 105 }, { 40, 105 }, { 25, 120 } };
+    Polygon(dc, tri, 3);
+    PatBlt(dc, 100, 60, 1, 1, DSTINVERT);
+    COLORREF l1 = GetPixel(dc, 30, 100), l2 = GetPixel(dc, 60, 100), r1 = GetPixel(dc, 70, 110), r2 = GetPixel(dc, 80, 110),
+             r3 = GetPixel(dc, 90, 110), e = GetPixel(dc, 165, 108), pg = GetPixel(dc, 25, 109), inv = GetPixel(dc, 100, 60);
+    DeleteObject(SelectObject(dc, ob));
+    SelectObject(dc, op);
+    DeleteObject(pen);
+    ReleaseDC(h, dc);
+    printf("ntpaint: shapes %06lx %06lx %06lx %06lx %06lx %06lx %06lx %06lx\n", l1, l2, r1, r2, r3, e, pg, inv);
+    if (l1 == RGB(255, 0, 255) && l2 == RGB(255, 255, 255) && r1 == RGB(255, 0, 255) && r2 == RGB(0, 255, 0) &&
+        r3 == RGB(255, 255, 255) && e == RGB(0, 255, 0) && pg == RGB(0, 255, 0) && inv == RGB(255, 255, 255))
+        printf("ntpaint: lines, rectangles, ellipses, polygons, DSTINVERT right\n");
     if (argc > 1) {
         printf("ntpaint: holding the window %d s\n", atoi(argv[1]));
         Sleep(1000 * (DWORD)atoi(argv[1]));

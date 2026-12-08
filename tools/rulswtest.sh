@@ -283,7 +283,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntpaint status 0$'
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
-           'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'done'; do
+           'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' 'done'; do
     need "^rulsw: ntpaint: $m\$"
   done
   need '^rulsw: ppm P6 200 150 255 $'

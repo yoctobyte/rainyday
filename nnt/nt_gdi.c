@@ -65,6 +65,7 @@ struct gobj {
     struct surf *bm;                    /* bitmaps: their pixels (0x00RRGGBB; monochrome ones 0 or 0xFFFFFF) */
     int bpp;                            /* bitmaps: 1 or 32 (what GetObject tells; the pixels are 32 bits) */
     uint64_t hbm;                       /* memory DCs: the bitmap selected (draws into it, not a window) */
+    int pen_style, pen_width;           /* pens: PS_* (its low 4 bits), its width (0: 1, cosmetic) */
     int memory;                         /* DCs: a memory DC (CreateCompatibleDC); the display's (OpenDC): neither */
 };
 
@@ -498,6 +499,8 @@ static uint32_t brush_color(uint64_t hbr, uint32_t dc_brush)
     return b ? b->color : ~0u;
 }
 
+static uint32_t rop3(uint8_t r, uint32_t p, uint32_t s, uint32_t d);
+
 static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rop, uint64_t hbr,
                    uint32_t dc_brush, int32_t vx, int32_t vy)
 {
@@ -515,9 +518,27 @@ static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, 
         color = 0;
     else if (rop == WHITENESS)
         color = 0xFFFFFF;
-    else {
-        fprintf(stderr, "nnt: PatBlt: raster operation %#x not implemented\n", rop);
-        return 0;
+    else {                              /* (any other: the pattern and the destination, bit by bit) */
+        uint32_t b = brush_color(hbr, dc_brush), pc = b == ~0u ? 0 : to_px(b);
+        uint8_t r = (uint8_t)(rop >> 16);
+        if (w < 0)
+            x += w, w = -w;
+        if (h < 0)
+            y += h, h = -h;
+        int32_t x0 = t.ox + vx + x, y0 = t.oy + vy + y, x1 = x0 + w, y1 = y0 + h;
+        if (x0 < t.clip[0]) x0 = t.clip[0];
+        if (y0 < t.clip[1]) y0 = t.clip[1];
+        if (x1 > t.clip[2]) x1 = t.clip[2];
+        if (y1 > t.clip[3]) y1 = t.clip[3];
+        for (int32_t yy = y0; yy < y1; yy++)
+            for (int32_t xx = x0; xx < x1; xx++) {
+                uint32_t *d = &t.s->px[(size_t)yy * (size_t)t.s->width + (size_t)xx];
+                *d = rop3(r, pc, 0, *d & 0xFFFFFF);
+            }
+        int32_t dm[4] = { x0, y0, x1, y1 };
+        if (x0 < x1 && y0 < y1)
+            display_damage(t.top, dm);
+        return 1;
     }
     t.ox += vx;
     t.oy += vy;
@@ -1984,4 +2005,331 @@ void nt_gdi_create_dibitmap_internal(struct call *c)
         free((void *)g.bits);
     }
     done_value(c, hb);
+}
+
+/* ---- lines and shapes: pens (CreatePen, ExtCreatePen), LineTo (from DC_ATTR's current position, which gdi32's
+   MoveToEx sets), Rectangle, Ellipse, PolyPolyDraw (polylines, polygons: ALTERNATE or WINDING), with the DC's
+   ROP2 ---- */
+
+/* NtGdiCreatePen(style, width, colour, brush) */
+void nt_gdi_create_pen(struct call *c)
+{
+    struct gobj *o;
+    uint64_t h = gobj_new(LO_PEN, c->q.pid, 0, &o);
+    if (h) {
+        o->pen_style = (int)(arg(c, 0) & 0xF);
+        o->pen_width = (int)(int32_t)arg(c, 1);
+        o->color = o->pen_style == 5 /* PS_NULL */ ? ~0u : (uint32_t)arg(c, 2) & 0xFFFFFF;
+    }
+    done_value(c, h);
+}
+
+/* NtGdiExtCreatePen(style, width, brush style, colour, hatch, client hatch, user styles, styles, DIB size,
+   old style, brush): a solid colour's pen (the geometric ones' brushes: their colour) */
+void nt_gdi_ext_create_pen(struct call *c)
+{
+    struct gobj *o;
+    uint64_t h = gobj_new(LO_PEN, c->q.pid, 0, &o);
+    if (h) {
+        o->pen_style = (int)(arg(c, 0) & 0xF);
+        o->pen_width = (int)(int32_t)arg(c, 1);
+        o->color = o->pen_style == 5 || arg(c, 2) == 1 /* BS_NULL */ ? ~0u : (uint32_t)arg(c, 3) & 0xFFFFFF;
+    }
+    done_value(c, h);
+}
+
+struct pen { uint32_t color; int style, width, rop2; };
+
+/* a DC's pen (null: color ~0u) and brush (~0u: none), its ROP2 */
+static int dc_tools(struct gobj *dc, struct pen *p, uint32_t *brush, struct dcinfo *di)
+{
+    uint8_t *a = attr_ptr(dc->pid, dc->attr);
+    if (!a || dc_info(dc, di))
+        return -1;
+    uint64_t hp = *(uint64_t *)(a + W32K_DC_ATTR_hpen);
+    struct gobj *po = gobj_get(hp, LO_PEN);
+    p->color = hp == stock[19] ? *(uint32_t *)(a + W32K_DC_ATTR_crPenClr) : po ? po->color : 0;
+    p->style = po ? po->pen_style : 0;
+    p->width = po && po->pen_width > 1 ? po->pen_width : 1;
+    p->rop2 = a[W32K_DC_ATTR_jROP2] ? a[W32K_DC_ATTR_jROP2] : 13 /* R2_COPYPEN */;
+    if (p->color != ~0u)
+        p->color = to_px(p->color);
+    uint32_t b = brush_color(*(uint64_t *)(a + W32K_DC_ATTR_hbrush), *(uint32_t *)(a + W32K_DC_ATTR_crBrushClr));
+    *brush = b == ~0u ? ~0u : to_px(b);
+    if (di->mono) {
+        if (p->color != ~0u)
+            p->color = mono_of(p->color, 0xFFFFFF);
+        if (*brush != ~0u)
+            *brush = mono_of(*brush, 0xFFFFFF);
+    }
+    return 0;
+}
+
+static uint32_t rop2(int r, uint32_t p, uint32_t d)
+{
+    if (r == 13)
+        return p;
+    uint32_t res = 0, k = (uint32_t)(r - 1) & 15;
+    for (int i = 0; i < 4; i++)
+        if (k >> i & 1)
+            res |= ((i & 2) ? p : ~p) & ((i & 1) ? d : ~d);
+    return res & 0xFFFFFF;
+}
+
+struct canvas { struct target t; int32_t ox, oy, box[4]; };    /* (box: what changed, for the backend) */
+
+static void plot(struct canvas *v, int32_t x, int32_t y, uint32_t color, int r2)
+{
+    x += v->ox, y += v->oy;
+    if (x < v->t.clip[0] || y < v->t.clip[1] || x >= v->t.clip[2] || y >= v->t.clip[3])
+        return;
+    uint32_t *d = &v->t.s->px[(size_t)y * (size_t)v->t.s->width + (size_t)x];
+    *d = rop2(r2, color, *d & 0xFFFFFF);
+    if (x < v->box[0]) v->box[0] = x;
+    if (y < v->box[1]) v->box[1] = y;
+    if (x + 1 > v->box[2]) v->box[2] = x + 1;
+    if (y + 1 > v->box[3]) v->box[3] = y + 1;
+}
+
+static void hspan(struct canvas *v, int32_t x0, int32_t x1, int32_t y, uint32_t color, int r2)
+{
+    for (int32_t x = x0; x < x1; x++)
+        plot(v, x, y, color, r2);
+}
+
+static int canvas_of(struct gobj *dc, struct canvas *v, struct dcinfo *di)
+{
+    if (target_of(dc, &v->t))
+        return -1;
+    v->ox = v->t.ox + di->ox, v->oy = v->t.oy + di->oy;
+    v->box[0] = v->box[1] = INT32_MAX, v->box[2] = v->box[3] = INT32_MIN;
+    return 0;
+}
+
+static void canvas_done(struct canvas *v)
+{
+    if (v->box[0] < v->box[2])
+        display_damage(v->t.top, v->box);
+}
+
+/* a line, its last point not drawn (as Windows); the pen's dashes (cosmetic: by pixel), its width (squares) */
+static void line(struct canvas *v, int32_t x0, int32_t y0, int32_t x1, int32_t y1, const struct pen *p, int *phase)
+{
+    static const uint8_t pat[][6] = { { 0 }, { 18, 6 }, { 3, 3 }, { 9, 6, 3, 6 }, { 9, 3, 3, 3, 3, 3 } };
+    if (p->color == ~0u)
+        return;
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int32_t err = dx - dy, x = x0, y = y0;
+    int dashed = p->style >= 1 && p->style <= 4 && p->width <= 1, alt = p->style == 8;
+    while (x != x1 || y != y1) {
+        int on = 1;
+        if (dashed) {
+            const uint8_t *q = pat[p->style];
+            int len = 0, k;
+            for (k = 0; k < 6 && q[k]; k++)
+                len += q[k];
+            int ph = *phase % len, acc = 0;
+            for (k = 0; k < 6 && q[k]; k++) {
+                acc += q[k];
+                if (ph < acc)
+                    break;
+            }
+            on = (k & 1) == 0;
+        } else if (alt)
+            on = (*phase & 1) == 0;
+        ++*phase;
+        if (on) {
+            if (p->width <= 1)
+                plot(v, x, y, p->color, p->rop2);
+            else
+                for (int32_t yy = y - p->width / 2; yy < y - p->width / 2 + p->width; yy++)
+                    for (int32_t xx = x - p->width / 2; xx < x - p->width / 2 + p->width; xx++)
+                        plot(v, xx, yy, p->color, p->rop2);
+        }
+        int32_t e2 = 2 * err;
+        if (e2 > -dy)
+            err -= dy, x += sx;
+        if (e2 < dx)
+            err += dx, y += sy;
+    }
+}
+
+/* NtGdiLineTo(hdc, x, y): from the current position, which becomes x y */
+void nt_gdi_line_to(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!a || dc_tools(dc, &p, &br, &di)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t *cur = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent), x = (int32_t)arg(c, 1), y = (int32_t)arg(c, 2);
+    if (!canvas_of(dc, &v, &di)) {
+        int phase = 0;
+        line(&v, cur[0], cur[1], x, y, &p, &phase);
+        canvas_done(&v);
+    }
+    cur[0] = x, cur[1] = y;
+    done_value(c, 1);
+}
+
+/* NtGdiRectangle(hdc, l, t, r, b): the brush inside, the pen's outline on its edge (r and b not included) */
+void nt_gdi_rectangle(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!dc || dc_tools(dc, &p, &br, &di) || canvas_of(dc, &v, &di)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t l = (int32_t)arg(c, 1), t = (int32_t)arg(c, 2), r = (int32_t)arg(c, 3), b = (int32_t)arg(c, 4);
+    if (l > r) { int32_t k = l; l = r; r = k; }
+    if (t > b) { int32_t k = t; t = b; b = k; }
+    int pen = p.color != ~0u;
+    if (!pen)
+        r--, b--;                       /* (a null pen: one smaller, as Windows) */
+    if (br != ~0u)
+        for (int32_t y = t + pen; y < b - pen; y++)
+            hspan(&v, l + pen, r - pen, y, br, p.rop2);
+    if (pen && r > l && b > t) {
+        int phase = 0;
+        line(&v, l, t, r - 1, t, &p, &phase);
+        line(&v, r - 1, t, r - 1, b - 1, &p, &phase);
+        line(&v, r - 1, b - 1, l, b - 1, &p, &phase);
+        line(&v, l, b - 1, l, t, &p, &phase);
+    }
+    canvas_done(&v);
+    done_value(c, 1);
+}
+
+/* NtGdiEllipse(hdc, l, t, r, b): in that rectangle, the brush inside, the pen's outline */
+void nt_gdi_ellipse(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!dc || dc_tools(dc, &p, &br, &di) || canvas_of(dc, &v, &di)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t l = (int32_t)arg(c, 1), t = (int32_t)arg(c, 2), r = (int32_t)arg(c, 3), b = (int32_t)arg(c, 4);
+    if (l > r) { int32_t k = l; l = r; r = k; }
+    if (t > b) { int32_t k = t; t = b; b = k; }
+    double cx = (l + r - 1) / 2.0, cy = (t + b - 1) / 2.0, ax = (r - l) / 2.0, ay = (b - t) / 2.0;
+    if (ax < 0.5 || ay < 0.5) {
+        done_value(c, 1);
+        return;
+    }
+#define IN(x, y) ((((x) - cx) / ax) * (((x) - cx) / ax) + (((y) - cy) / ay) * (((y) - cy) / ay) <= 1.0)
+    for (int32_t y = t; y < b; y++)
+        for (int32_t x = l; x < r; x++) {
+            if (!IN(x, y))
+                continue;
+            int edge = !IN(x - 1, y) || !IN(x + 1, y) || !IN(x, y - 1) || !IN(x, y + 1);
+            if (edge && p.color != ~0u)
+                plot(&v, x, y, p.color, p.rop2);
+            else if (br != ~0u)
+                plot(&v, x, y, br, p.rop2);
+        }
+#undef IN
+    canvas_done(&v);
+    done_value(c, 1);
+}
+
+/* a polygon's inside (points pt, n of them), the brush, by the fill mode (1 ALTERNATE, 2 WINDING) */
+static void poly_fill(struct canvas *v, const int32_t *pt, uint32_t n, uint32_t color, int r2, int winding)
+{
+    if (n < 3 || color == ~0u)
+        return;
+    int32_t ymin = INT32_MAX, ymax = INT32_MIN;
+    for (uint32_t i = 0; i < n; i++) {
+        if (pt[2 * i + 1] < ymin) ymin = pt[2 * i + 1];
+        if (pt[2 * i + 1] > ymax) ymax = pt[2 * i + 1];
+    }
+    double *xs = malloc(sizeof *xs * n);
+    int *dir = malloc(sizeof *dir * n);
+    for (int32_t y = ymin; xs && dir && y < ymax; y++) {
+        double sy = y + 0.5;
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            double x0 = pt[2 * i], y0 = pt[2 * i + 1], x1 = pt[2 * ((i + 1) % n)], y1 = pt[2 * ((i + 1) % n) + 1];
+            if ((y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy)) {
+                xs[k] = x0 + (sy - y0) * (x1 - x0) / (y1 - y0);
+                dir[k++] = y1 > y0 ? 1 : -1;
+            }
+        }
+        for (uint32_t i = 1; i < k; i++)    /* (a few: insertion) */
+            for (uint32_t j = i; j > 0 && xs[j - 1] > xs[j]; j--) {
+                double t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t;
+                int d = dir[j]; dir[j] = dir[j - 1]; dir[j - 1] = d;
+            }
+        int wind = 0;
+        for (uint32_t i = 0; i + 1 < k; i++) {
+            wind += dir[i];
+            int in = winding ? wind != 0 : (i & 1) == 0;
+            if (in)
+                hspan(v, (int32_t)(xs[i] + 0.5), (int32_t)(xs[i + 1] + 0.5), y, color, r2);
+        }
+    }
+    free(xs);
+    free(dir);
+}
+
+/* NtGdiPolyPolyDraw(hdc, points, counts, ncounts, type): polygons (1), polylines (2), PolylineTo (4) */
+void nt_gdi_poly_poly_draw(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    uint32_t nc = (uint32_t)arg(c, 3), type = (uint32_t)arg(c, 4), counts[256], total = 0;
+    struct pen p;
+    uint32_t br;
+    struct dcinfo di;
+    struct canvas v;
+    if (!a || !nc || nc > 256 || peek(c->q.pid, arg(c, 2), counts, nc * 4) || dc_tools(dc, &p, &br, &di) ||
+        (type != 1 && type != 2 && type != 4)) {
+        done_value(c, 0);
+        return;
+    }
+    for (uint32_t i = 0; i < nc; i++)
+        total += counts[i] < 65536 ? counts[i] : 65536;
+    int32_t *pt = total && total <= 65536 ? malloc(8 * (size_t)total) : 0;
+    if (!pt || peek(c->q.pid, arg(c, 1), pt, 8 * (size_t)total) || canvas_of(dc, &v, &di)) {
+        free(pt);
+        done_value(c, 0);
+        return;
+    }
+    int32_t *cur = (int32_t *)(a + W32K_DC_ATTR_ptlCurrent);
+    uint32_t at = 0;
+    for (uint32_t k = 0; k < nc; k++) {
+        const int32_t *q = pt + 2 * at;
+        uint32_t n = counts[k];
+        int phase = 0;
+        if (type == 1) {
+            poly_fill(&v, q, n, br, p.rop2, a[W32K_DC_ATTR_jFillMode] == 2);
+            for (uint32_t i = 0; i < n && n > 1; i++)
+                line(&v, q[2 * i], q[2 * i + 1], q[2 * ((i + 1) % n)], q[2 * ((i + 1) % n) + 1], &p, &phase);
+        } else if (type == 2) {
+            for (uint32_t i = 0; i + 1 < n; i++)
+                line(&v, q[2 * i], q[2 * i + 1], q[2 * i + 2], q[2 * i + 3], &p, &phase);
+        } else {
+            for (uint32_t i = 0; i < n; i++) {
+                line(&v, cur[0], cur[1], q[2 * i], q[2 * i + 1], &p, &phase);
+                cur[0] = q[2 * i], cur[1] = q[2 * i + 1];
+            }
+        }
+        at += n;
+    }
+    canvas_done(&v);
+    free(pt);
+    done_value(c, 1);
 }

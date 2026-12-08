@@ -181,7 +181,8 @@ handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_exis
 handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gdi_stretch_blt,
         nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
         nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
-        nt_gdi_create_dibitmap_internal;
+        nt_gdi_create_dibitmap_internal, nt_gdi_create_pen, nt_gdi_ext_create_pen, nt_gdi_line_to, nt_gdi_rectangle,
+        nt_gdi_ellipse, nt_gdi_poly_poly_draw;
 handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
 handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
         nt_user_get_cursor_frame_info, nt_user_set_cursor;
