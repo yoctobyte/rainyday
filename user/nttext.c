@@ -1,4 +1,4 @@
-/* NNT's win32k (ticket 0084, M4): text. A white window whose WM_PAINT
+/* NOT's win32k (ticket 0084, M4): text. A white window whose WM_PAINT
    writes in red with the GUI font (TextOut: gdi32's batched text), white
    on a blue rectangle (ExtTextOut, ETO_OPAQUE), and centred with a font
    of its own (CreateFont, DrawText: extents, then text). Then the metrics
@@ -22,7 +22,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
         SetTextColor(dc, RGB(255, 0, 0));
         SetBkMode(dc, TRANSPARENT);
-        TextOutW(dc, 10, 10, L"Hello, NNT", 10);
+        TextOutW(dc, 10, 10, L"Hello, NOT", 10);
         SetTextColor(dc, RGB(255, 255, 255));
         SetBkColor(dc, RGB(0, 0, 255));
         RECT o = { 10, 40, 150, 60 };
@@ -47,11 +47,11 @@ int main(int argc, char **argv)
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(0);
-    wc.lpszClassName = L"NntText";
+    wc.lpszClassName = L"NotText";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     if (!RegisterClassExW(&wc))
         return 1;
-    HWND h = CreateWindowExW(0, L"NntText", L"Text in NNT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 160, 0, 0,
+    HWND h = CreateWindowExW(0, L"NotText", L"Text in NOT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 160, 0, 0,
                              wc.hInstance, 0);
     if (!h)
         return 1;
@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     if (GetTextMetricsW(dc, &tm))
         printf("nttext: GUI font: height %ld ascent %ld descent %ld average %ld weight %ld\n", tm.tmHeight, tm.tmAscent,
                tm.tmDescent, tm.tmAveCharWidth, tm.tmWeight);
-    if (GetTextExtentPoint32W(dc, L"Hello, NNT", 10, &ext))
+    if (GetTextExtentPoint32W(dc, L"Hello, NOT", 10, &ext))
         printf("nttext: extent of the greeting %ldx%ld\n", ext.cx, ext.cy);
     int n = GetTextFaceW(dc, 64, face);
     printf("nttext: face %ls (%d)\n", face, n);

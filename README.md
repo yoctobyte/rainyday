@@ -24,7 +24,7 @@ adapters; NetBSD's USB stack for libusb programs), NetBSD's network
 drivers and Linux's DRM drivers (bochs, virtio-gpu, radeon, and i915 on
 an Intel NUC with HD 6000, Vulkan and VA-API included) as **processes**
 behind the device gate. Windows console programs (ReactOS's) run through
-an NT personality whose server, NNT, is a process too (research, tickets
+an OT personality (OT, "old technology": what we call the NT interface) whose server, NOT, is a process too (research, tickets
 0083 and 0084). A live ISO (a hybrid image) boots by BIOS and UEFI, from
 disc or over the network, and installs itself. x86-64 is where it is
 used; the ESP32-S3 is the other end the portable code is kept ready for (it boots
@@ -63,9 +63,9 @@ of distilled design knowledge rather than code. See `docs/design.md`.
 | `docs/gpu.md`, `docs/rump-nic.md`, `docs/rump-usb.md` | Linux's DRM drivers as processes; NetBSD's network and USB drivers through rump |
 | `docs/live.md`, `docs/netboot.md` | The live image and installer; network boot and unattended test jobs |
 | `prototype/` | The Gibix-on-Ginux scripts, notes and screenshots |
-| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions, loop devices and network block devices (nbd); bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e/igb network cards (and the chipset's own 82579/I217-I219: an I218 on an Intel NUC), MSI, TCP/IP, AF_UNIX (with descriptor passing); cgroup v2, user and network namespaces, nftables; S3 and S4; `/dev/dri` and usbfs served by processes; RULSW (NT processes' calls forwarded to NNT) |
+| `kernel/` | the kernel: x86-64, higher half, processes and threads, signals, ttys and ptys, ramfs, tmpfs, devtmpfs, devpts, /proc and ext2/ext3/ext4 (several at once, on virtio disks, their MBR or GPT partitions, loop devices and network block devices (nbd); bind mounts, mount and pid namespaces, the new mount API (fsopen, fsmount, open_tree, move_mount, mount_setattr); root on disk), virtio-net and virtio-blk (legacy and virtio 1.x, MSI-X), AHCI (SATA) and NVMe disks, Intel e1000/e1000e/igb network cards (and the chipset's own 82579/I217-I219: an I218 on an Intel NUC), MSI, TCP/IP, AF_UNIX (with descriptor passing); cgroup v2, user and network namespaces, nftables; S3 and S4; `/dev/dri` and usbfs served by processes; RULSW (NT processes' calls forwarded to NOT) |
 | `drivers/` | userland drivers over the device gate (VFIO): `usbhid` (USB keyboards, mice, tablets, disks and CDC-ECM network adapters on xHCI, EHCI, OHCI and UHCI), `rumpnic` (NetBSD's wm, igc, re, rge, pcn and vioif through a rump kernel), `rumpusb` (NetBSD's USB stack, for libusb: `drivers/libusb` and the kernel's usbfs) and `gpu` (drmhost: Linux's DRM drivers on FreeBSD's LinuxKPI); `drivers/lib`: the USB host, vfiodev, confine, nbdkeeper, rumphost |
-| `nnt/` | NNT (nilNT, a working name): the userland NT server behind RULSW, and its display helpers `nnt-x11` and `nnt-ppm` |
+| `not/` | NOT (nilOT: OT, "old technology", is our name for the NT interface): the userland NT server behind RULSW, and its display helpers `not-x11` and `not-ppm` |
 | `user/` | test programs (`hello.pas`, `nettest.c`) |
 | `tests/` | init scripts the test runs boot with |
 | `tools/` | `mkcpio.py`, root builders, and the test runners `nettest.sh`, `sshtest.sh`, `selfhost.sh` |

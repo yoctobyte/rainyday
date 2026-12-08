@@ -12,10 +12,10 @@ summary: on ford (AMD A10, RTL8168 via rumpnic, pixx's Alpine XFCE image) the ke
 
 # 0086 ford: the current kernel grinds to a halt under pixx's XFCE image (ea96fbf was fine)
 
-Seen 2026-12-07 (0084's NNT-on-X test on ford; netboot config nnt-xfce = pixx-xfce with only the kernel swapped: the pxx build at c0d12c7):
+Seen 2026-12-07 (0084's NOT-on-X test on ford; netboot config not-xfce = pixx-xfce with only the kernel swapped: the pxx build at c0d12c7):
 - pixx's run loop polls pixx-cmd.sh every 6-7 s on ea96fbf; on c0d12c7 every 20-40 s from the start, then not at all (~4 min after it began a download).
 - ping 400-1200 ms with loss, then 75% loss. Plexus's TCP view of a 4 MB HTTP download to ford: rtt 6 s (min 0.64 s), receive-window limited 72% of the time, ~7 KB/s: ford's receiving side starved, not the wire.
-- Before NNT ran: the bundle never finished, so neither nnt nor a Windows program ran. Both boots the same (the first one hung the same way at the same step).
+- Before NOT ran: the bundle never finished, so neither not nor a Windows program ran. Both boots the same (the first one hung the same way at the same step).
 - The NUC (Intel, Alpine graphics root in a tmpfs, Xorg on fbdev) on the same kernel source: fine all day. So: AMD/ford hardware, or pixx's desktop stack (drmhost/amdgpu, usbhid, the XFCE session) on the newer kernel.
 - 68 kernel commits in ea96fbf..c0d12c7.
 

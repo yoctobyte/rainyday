@@ -7,19 +7,19 @@ parent:
 blocked-by: 0084
 owner:
 created: 2026-12-06
-summary: NT's waitable objects (events, mutants, semaphores, wait-for-multiple) in the kernel, Linux's /dev/ntsync interface, as an optional build unit (CONFIG_NTSYNC); only if NNT's userland waits prove too slow. Off by default; never in esp32s3 or microvm.
+summary: NT's waitable objects (events, mutants, semaphores, wait-for-multiple) in the kernel, Linux's /dev/ntsync interface, as an optional build unit (CONFIG_NTSYNC); only if NOT's userland waits prove too slow. Off by default; never in esp32s3 or microvm.
 ---
 
 # 0085 ntsync: NT sync objects in the kernel, an optional build unit
 
-Related: 0084 (NNT), 0083 (RULSW).
+Related: 0084 (NOT), 0083 (RULSW).
 
-NNT keeps NT's waitable objects in userland (nnt/nt_sync.c): a wait is
-an NT call NNT holds unanswered until its object is signaled. That is
+NOT keeps NT's waitable objects in userland (not/nt_sync.c): a wait is
+an NT call NOT holds unanswered until its object is signaled. That is
 the default and stays so: Rainyday is a Unix kernel first (the owner,
 2026-12-06). This ticket is the possible later step, if programs that
 wait a lot prove slow (each wait and each signal is a round trip
-through NNT):
+through NOT):
 
 - A kernel unit, `CONFIG_NTSYNC` in `kernel/config/*.mk` (as
   `CONFIG_RULSW`), built through `$(call unit,NTSYNC,ntsync.c)`; off by
@@ -29,14 +29,14 @@ through NNT):
   _WAIT_ALL, the per-object release/set/reset/pulse/read/kill; merged in
   Linux 6.14, Documentation/userspace-api/ntsync.rst). Wine already uses
   it, so Wine on Rainyday gets it unchanged.
-- NNT then hands its objects' waits to it when the device is there, and
+- NOT then hands its objects' waits to it when the device is there, and
   keeps its own waits when not (the same programs, either way).
 
 Not in it: anything else of NT (handles, names, the registry): those
-stay in NNT.
+stay in NOT.
 
 Done when: the unit builds and is off by default; Linux's ntsync
-selftests (tools/testing/selftests/drivers/ntsync) pass on it; NNT uses
+selftests (tools/testing/selftests/drivers/ntsync) pass on it; NOT uses
 it when present and rulswtest passes both with and without it; a
 measurement shows the gain (a wait-heavy program, with and without). 
 

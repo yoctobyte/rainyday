@@ -1,11 +1,11 @@
-/* NNT's win32k (ticket 0084, M4): painting. A visible window, its class
+/* NOT's win32k (ticket 0084, M4): painting. A visible window, its class
    background white (COLOR_WINDOW): UpdateWindow sends WM_PAINT, whose
    BeginPaint erases (WM_ERASEBKGND: DefWindowProc fills the class brush)
    and whose handler fills a red rectangle with a brush of its own
    (FillRect: gdi32's batched PatBlt). Then the pixels read back through
    gdi32 (GetPixel on a GetDC): white, red, white at the edges. Nothing
-   needs a display: the window's pixels are NNT's. "ntpaint.exe N": the
-   window kept N seconds before it goes (tools/nntxtest.sh: a screenshot).
+   needs a display: the window's pixels are NOT's. "ntpaint.exe N": the
+   window kept N seconds before it goes (tools/notxtest.sh: a screenshot).
      x86_64-w64-mingw32-gcc -O2 -o ntpaint.exe ntpaint.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
@@ -36,11 +36,11 @@ int main(int argc, char **argv)
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(0);
-    wc.lpszClassName = L"NntPaint";
+    wc.lpszClassName = L"NotPaint";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     if (!RegisterClassExW(&wc))
         return 1;
-    HWND h = CreateWindowExW(0, L"NntPaint", L"paint", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 150, 0, 0,
+    HWND h = CreateWindowExW(0, L"NotPaint", L"paint", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 150, 0, 0,
                              wc.hInstance, 0);
     if (!h)
         return 1;

@@ -1,12 +1,12 @@
 /* RULSW M1's test PE (ticket 0083): a Windows console program with no
    imports at all, built with mingw (-nostdlib); it makes raw NT system
    calls (ReactOS's numbers) as ntdll's stubs do, and checks what the
-   loader (nnt/peload) set up: the TEB through gs (Self at gs:0x30, the
+   loader (not/peload) set up: the TEB through gs (Self at gs:0x30, the
    PEB at gs:0x60), the PEB handed to the entry in rcx, the image base
    in the PEB. Exits with 7 through NtTerminateProcess.
      x86_64-w64-mingw32-gcc -O2 -fno-builtin -nostdlib -e ntmain -Wl,--subsystem,console -o ntraw.exe ntraw.c */
 #include <stdint.h>
-#include "../nnt/ntnames.h"
+#include "../not/ntnames.h"
 
 uint32_t nt_nr;
 __asm__(".text\n.globl nt_stub\nnt_stub:\n  mov %rcx, %r10\n  mov nt_nr(%rip), %eax\n  syscall\n  ret\n");

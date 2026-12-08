@@ -13,8 +13,8 @@ struct trapframe;
 
 #ifdef CONFIG_RULSW
 static inline int rulsw_on(const struct proc *p) { return p->rulsw; }
-long rulsw_syscall(struct trapframe *tf);       /* an NT process's system call: to NNT */
-int rulsw_trap(struct trapframe *tf);           /* its int 0x2d (a #GP): to NNT; 0: not that */
+long rulsw_syscall(struct trapframe *tf);       /* an NT process's system call: to NOT */
+int rulsw_trap(struct trapframe *tf);           /* its int 0x2d (a #GP): to NOT; 0: not that */
 void rulsw_interrupted(struct trapframe *tf);
 static inline void rulsw_user_return(struct trapframe *tf)
 {
@@ -25,7 +25,7 @@ long rulsw_enter(void);                         /* prctl(PR_RULSW_ENTER) */
 static inline void rulsw_exec(struct proc *p) { p->rulsw = 0; }
 /* exec of a file starting with "MZ": the PE loader runs it, as a script's
    interpreter (the loader maps it and enters NT mode); else 0 */
-#define RULSW_PELOAD "/usr/lib/nnt/peload"
+#define RULSW_PELOAD "/usr/lib/not/peload"
 static inline const char *rulsw_pe_interp(const char *head, long n)
 {
     return n >= 2 && head[0] == 'M' && head[1] == 'Z' ? RULSW_PELOAD : 0;

@@ -1,12 +1,12 @@
 /* Rainyday: RULSW, NT processes on Rainyday (ticket 0083). The kernel
-   forwards an NT process's system calls to one userland server, NNT
+   forwards an NT process's system calls to one userland server, NOT
    (ticket 0084), over /dev/rulsw: a read gives one request, a write
-   takes one reply. NNT answers a call either with its NT status, or by
+   takes one reply. NOT answers a call either with its NT status, or by
    asking the calling thread to run one Linux system call in its own
    context (a delegated call: NtWriteFile becomes write() on the
    client's own buffer); the result comes back as a new request with
-   the same tag, and NNT answers again. Pointers in a call are the
-   client's: NNT reads and writes them with process_vm_readv/writev.
+   the same tag, and NOT answers again. Pointers in a call are the
+   client's: NOT reads and writes them with process_vm_readv/writev.
 
    A process enters NT mode with prctl(PR_RULSW_ENTER) (the PE loader,
    once the image is mapped); exec leaves it. */
@@ -19,25 +19,25 @@
 #endif
 
 #define RULSW_MAGIC        0x57534C52u  /* "RLSW" */
-#define PR_RULSW_ENTER     0x52554C53   /* prctl: this process's system calls go to NNT from now on */
+#define PR_RULSW_ENTER     0x52554C53   /* prctl: this process's system calls go to NOT from now on */
 
 /* a call's nr beyond NT's own: int 0x2d, NT's debug service (arg: eax rcx rdx r8) */
 #define RULSW_NR_DEBUG_SERVICE 0x2D0000
 /* a CPU exception in the thread (arg: vector, error code, cr2); rip and
-   rsp are where it happened. NNT answers RULSW_CONTINUE (to the
+   rsp are where it happened. NOT answers RULSW_CONTINUE (to the
    process's exception dispatcher), or RULSW_DONE: the thread gets the
    Linux signal (the process dies) */
 #define RULSW_NR_EXCEPTION     0x2D0001
-/* not from the kernel: NNT starts a new thread on a syscall instruction
-   with this in eax (its first call: NNT holds it while the thread is
+/* not from the kernel: NOT starts a new thread on a syscall instruction
+   with this in eax (its first call: NOT holds it while the thread is
    suspended, then sends it on to its start) */
 #define RULSW_NR_THREAD_START  0x2D0002
-/* the thread, on its way back to user mode after NNT's RULSW_INTERRUPT:
-   NNT holds it (suspended), reads or sets its registers, ends it, or
+/* the thread, on its way back to user mode after NOT's RULSW_INTERRUPT:
+   NOT holds it (suspended), reads or sets its registers, ends it, or
    lets it go on (RULSW_DONE: its registers as they are) */
 #define RULSW_NR_INTERRUPT     0x2D0003
 
-/* kernel -> NNT */
+/* kernel -> NOT */
 #define RULSW_CALL   1                  /* an NT system call: nr, arg[0..3] (r10 rdx r8 r9), rsp, rip */
 #define RULSW_RESULT 2                  /* the delegated Linux call asked for returned result */
 #define RULSW_GONE   3                  /* the thread went (killed while waiting): forget the tag */
@@ -53,7 +53,7 @@ struct rulsw_req {
     uint64_t teb;                       /* the thread's gs base: its TEB (and through it the PEB) */
 };
 
-/* NNT -> kernel */
+/* NOT -> kernel */
 #define RULSW_DONE   1                  /* the call is over: status in rax */
 #define RULSW_LINUX  2                  /* run Linux call nr with a[0..5] in the thread, then RULSW_RESULT */
 #define RULSW_CONTINUE 3                /* the call is over: the thread goes on from the NT CONTEXT at a[0]

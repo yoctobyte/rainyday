@@ -1,8 +1,8 @@
-/* win32k's callbacks into user mode (ticket 0084, M4): NNT runs the
+/* win32k's callbacks into user mode (ticket 0084, M4): NOT runs the
    thread's PEB->KernelCallbackTable[api] through ntdll's
    KiUserCallbackDispatcher while a win32k call waits, and the call goes on
-   at NtCallbackReturn. Through NNT's test routine (NtUserCallOneParam,
-   routine 0x7E57, with NNT_TEST set: table[param >> 48](&param, 8), the
+   at NtCallbackReturn. Through NOT's test routine (NtUserCallOneParam,
+   routine 0x7E57, with NOT_TEST set: table[param >> 48](&param, 8), the
    call returns the result's first 8 bytes, else the status):
    - nested: table[0] computes n! by calling back for (n-1)! inside itself
    - a callback that only returns: its status comes back (the dispatcher's

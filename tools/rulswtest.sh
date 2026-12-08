@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# RULSW M0 (ticket 0083): NNT (nnt/nnt.c) holds /dev/rulsw; user/rulswtest
+# RULSW M0 (ticket 0083): NOT (not/not.c) holds /dev/rulsw; user/rulswtest
 # enters NT mode and makes raw NT system calls (ReactOS's numbers):
 # NtWriteFile delegated to write() on its own buffer, a bad handle, an
 # unimplemented call, a bad buffer, NtTerminateProcess with 42. Also: no
-# NNT, no entering (ENXIO). M1: a PE (user/ntraw.c, mingw, no imports)
-# run directly (exec sees MZ and runs nnt/peload) and through peload:
+# NOT, no entering (ENXIO). M1: a PE (user/ntraw.c, mingw, no imports)
+# run directly (exec sees MZ and runs not/peload) and through peload:
 # its TEB (gs), PEB (rcx, gs:0x60), image base, exit status 7. M2:
 # user/nthello.c, importing only kernel32, with ReactOS's own ntdll and
 # kernel32 (unmodified, from its x64 ISO): ntdll's loader, kernel32's
-# init (CSR connects to NNT), GetStdHandle, WriteFile, ExitProcess(3).
+# init (CSR connects to NOT), GetStdHandle, WriteFile, ExitProcess(3).
 # ReactOS's files: ROS_SYSTEM32 (a directory), else ROS_ISO (7z
 # extracts them); without either M2 is skipped (said so). M3 (with
 # them): user/ntm3.c: exceptions caught by a vectored handler and
@@ -18,33 +18,34 @@
 # spinning, mutexes, semaphores, timers, named objects, the time page
 # moving; "crash": unhandled, exit 0xC0000005.
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
-#   NNTPXX=pxx's compiler: NNT, peload and nnt-ppm built by pxx
+#   NOTPXX=pxx's compiler: NOT, peload and not-ppm built by pxx
 #   SHOT=FILE.ppm: nttext's window (its frame and text) as a picture
 #   APP="PROG.EXE [ARGS]": instead of the tests, ReactOS's PROG.EXE (from its
 #     system32, with the DLLs it needs) for APPSECS (default 8) seconds;
-#     APPIN=FILE: nnt-ppm input lines given it after 3 seconds (a line
+#     APPIN=FILE: not-ppm input lines given it after 3 seconds (a line
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
-#     windows' pictures to APPSHOT=DIR, the calls NNT lacks and NNT's log said
+#     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 set -uo pipefail
+for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
 work=$(mktemp -d "${TMPDIR:-/tmp}/rainyday-rulsw.XXXXXX")
 trap '[[ ${KEEP:-} == 1 ]] || rm -rf -- "$work"' EXIT
 CC=${RULSWCC:-gcc -O2 -Wall -static}
-if [[ -n ${NNTPXX:-} ]]; then           # (NNT and its helpers built by pxx: NNTPXX=the compiler; each file an object, then linked)
+if [[ -n ${NOTPXX:-} ]]; then           # (NOT and its helpers built by pxx: NOTPXX=the compiler; each file an object, then linked)
   mkdir -p "$work/o"
-  for f in "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c; do
-    o=${f##*/}; "$NNTPXX" --threadsafe --emit-obj -I"$here/../include/uapi" "$f" "$work/o/${o%.c}.o" > "$work/o/${o%.c}.log" 2>&1 ||
+  for f in "$here"/../not/not.c "$here"/../not/nt_*.c; do
+    o=${f##*/}; "$NOTPXX" --threadsafe --emit-obj -I"$here/../include/uapi" "$f" "$work/o/${o%.c}.o" > "$work/o/${o%.c}.log" 2>&1 ||
       { tail -5 "$work/o/${o%.c}.log"; echo "rulswtest: pxx: $o did not compile"; exit 1; }
   done
-  "$NNTPXX" --link -o "$work/nnt" "$work"/o/*.o > "$work/o/link.log" 2>&1 || { tail -5 "$work/o/link.log"; exit 1; }
-  "$NNTPXX" --threadsafe -I"$here/../include/uapi" "$here/../nnt/peload.c" "$work/peload" > "$work/o/peload.log" 2>&1 || exit 1
-  "$NNTPXX" --threadsafe "$here/../nnt/nnt-ppm.c" "$work/nnt-ppm" > "$work/o/ppm.log" 2>&1 || exit 1
-  echo "rulswtest: NNT, peload and nnt-ppm built by pxx"
+  "$NOTPXX" --link -o "$work/not" "$work"/o/*.o > "$work/o/link.log" 2>&1 || { tail -5 "$work/o/link.log"; exit 1; }
+  "$NOTPXX" --threadsafe -I"$here/../include/uapi" "$here/../not/peload.c" "$work/peload" > "$work/o/peload.log" 2>&1 || exit 1
+  "$NOTPXX" --threadsafe "$here/../not/not-ppm.c" "$work/not-ppm" > "$work/o/ppm.log" 2>&1 || exit 1
+  echo "rulswtest: NOT, peload and not-ppm built by pxx"
 else
-  $CC -I"$here/../include/uapi" -o "$work/nnt" "$here"/../nnt/nnt.c "$here"/../nnt/nt_*.c -lm || exit 1
-  $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../nnt/peload.c" || exit 1
-  $CC -o "$work/nnt-ppm" "$here/../nnt/nnt-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
+  $CC -I"$here/../include/uapi" -o "$work/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
+  $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../not/peload.c" || exit 1
+  $CC -o "$work/not-ppm" "$here/../not/not-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
 fi
 $CC -I"$here/../include/uapi" -o "$work/rulswtest" "$here/../user/rulswtest.c" || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -e ntmain \
@@ -63,7 +64,7 @@ ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)  
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
-           fc.exe xcopy.exe reg.exe cmd.exe)                                 # (and those that need user32: its start in NNT's win32k)
+           fc.exe xcopy.exe reg.exe cmd.exe)                                 # (and those that need user32: its start in NOT's win32k)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
   [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
@@ -87,7 +88,7 @@ fi
 appsxs=()                               # (APP: the side-by-side assemblies too, comctl32 v6: m2 below)
 if [[ -n ${APP:-} ]]; then
   for f in "$appdir"/../winsxs/*_*/*; do
-    [[ -f $f ]] && appsxs+=("usr/lib/nnt/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$f")
+    [[ -f $f ]] && appsxs+=("usr/lib/not/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$f")
   done
 fi
 ros=${ROS_SYSTEM32:-}
@@ -106,14 +107,14 @@ if [[ -n $ros ]]; then
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
     src=$ros/$f
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
-    m2+=("usr/lib/nnt/c/ReactOS/system32/$f=$src")
+    m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe")
-  for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/nnt/c/ReactOS/Fonts/$f=$fonts/$f"); done
-  for f in "${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}"/fonts/OpenDyslexic-*.otf; do      # (NNT's own face: tools/fetch-fonts.sh)
-    [[ -f $f ]] && m2+=("usr/lib/nnt/c/ReactOS/Fonts/${f##*/}=$f")
+  for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/$f=$fonts/$f"); done
+  for f in "${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}"/fonts/OpenDyslexic-*.otf; do      # (NOT's own face: tools/fetch-fonts.sh)
+    [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f")
   done
-  m2+=("var/lib/nnt/machine.reg=$here/../nnt/registry/machine.reg" "var/lib/nnt/user.reg=$here/../nnt/registry/user.reg")
+  m2+=("var/lib/not/machine.reg=$here/../not/registry/machine.reg" "var/lib/not/user.reg=$here/../not/registry/user.reg")
   # Rainyday's patched kernel32 (tools/ros-build.sh), if built: ntm3 again
   # from a directory with it beside (the loader takes the program's own first)
   patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
@@ -122,7 +123,7 @@ if [[ -n $ros ]]; then
   fi
   m2+=("${appsxs[@]}")
   if [[ -n $sxs && -d $sxs ]]; then     # (the implicit activation context: systemcompatible.manifest and its assemblies)
-    for f in "$sxs"/*.manifest; do m2+=("usr/lib/nnt/c/ReactOS/winsxs/manifests/${f##*/}=$f"); done
+    for f in "$sxs"/*.manifest; do m2+=("usr/lib/not/c/ReactOS/winsxs/manifests/${f##*/}=$f"); done
   fi
 else
   echo "rulswtest: M2 skipped: no ReactOS system32 (ROS_SYSTEM32 or ROS_ISO)"
@@ -132,15 +133,15 @@ cat > "$work/run.sh" <<'EOS'
 exec </dev/console >/dev/console 2>&1
 mkdir -p /proc /tmp
 mount -t proc proc /proc
-rulswtest 2>&1 | sed 's/^/rulsw: without nnt: /'
+rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp
-NNT_TEST=1 NNT_DISPLAY=ppm:/tmp/disp NNT_PPM_WORKAREA="0 0 1024 728" nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
-i=0; while ! grep -q ready /tmp/nnt.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
+NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 true # APP
 rulswtest; echo "rulsw: exit $?"
 ntraw.exe | sed "s/^/rulsw: /"
 ntraw.exe; echo "rulsw: ntraw.exe direct exit $?"
-/usr/lib/nnt/peload /bin/ntraw.exe > /tmp/pe.out; echo "rulsw: peload exit $?"; sed 's/^/rulsw: via peload: /' /tmp/pe.out
+/usr/lib/not/peload /bin/ntraw.exe > /tmp/pe.out; echo "rulsw: peload exit $?"; sed 's/^/rulsw: via peload: /' /tmp/pe.out
 PELOAD_RELOCATE=1 ntraw.exe > /tmp/pe2.out; echo "rulsw: relocated exit $?"; sed 's/^/rulsw: relocated: /' /tmp/pe2.out
 if [ -e /bin/nthello.exe ]; then
   timeout 30 nthello.exe | sed "s/^/rulsw: /"
@@ -149,7 +150,7 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntm3.exe crash > /tmp/m3c.out; echo "rulsw: ntm3 crash status $?"; sed "s/^/rulsw: /" /tmp/m3c.out
   # ReactOS's console programs (its own binaries, MSVC-built)
   mkdir -p /tmp/w/sub/deeper; printf 'pear\r\napple\r\nbanana\r\n' > /tmp/w/t.txt; printf 'pear\r\napricot\r\nbanana\r\n' > /tmp/w/u.txt; echo x > /tmp/w/sub/a.txt; echo y > /tmp/w/sub/deeper/b.txt
-  S=/usr/lib/nnt/c/ReactOS/system32
+  S=/usr/lib/not/c/ReactOS/system32
   (cd /tmp/w; for a in "hostname.exe" "sort.exe < t.txt" "find.exe an t.txt" "tree.com /f" "attrib.exe t.txt" "where.exe sort.exe" "xcopy.exe t.txt sub" "reg.exe query HKLM\\\\Software" "fc.exe t.txt u.txt"; do
      sh -c "timeout 20 $S/$a" > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app $a: status $?"; sed "s|^|rulsw: app ${a%% *}> |" /tmp/app.out; done
    timeout 20 $S/cmd.exe /c "copy t.txt w.txt & ren w.txt x.txt & dir /b & type x.txt & del x.txt & dir /b" > /tmp/app.out 2>&1 < /dev/null
@@ -158,24 +159,24 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
-  # (the ppm backend's picture, through NNT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
+  # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
   echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   echo "rulsw: ppm red $(od -An -tx1 -j $((15 + 3 * (42 * 200 + 24))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
   timeout 60 nttext.exe > /tmp/text.out 2>&1; echo "rulsw: nttext status $?"; sed "s/^/rulsw: /" /tmp/text.out
-  # (its frame, drawn by NNT (WM_NCPAINT): 320x160, the classic scheme; px X Y: the pixel, rrggbb)
-  T="/tmp/disp/Text in NNT.ppm"
+  # (its frame, drawn by NOT (WM_NCPAINT): 320x160, the classic scheme; px X Y: the pixel, rrggbb)
+  T="/tmp/disp/Text in NOT.ppm"
   px() { od -An -tx1 -j $((15 + 3 * ($2 * 320 + $1))) -N 3 "$T" | tr -d ' '; }
   echo "rulsw: frame: edge $(px 0 0) $(px 1 1) $(px 319 159); caption $(px 5 5); close button $(px 300 6) $(px 302 8)"
   n=$(od -An -v -tx1 -w3 -j $((15 + 3 * (12 * 320 + 7))) -N $((3 * 100)) "$T" | grep -c ' ff ff ff$')   # (one pixel a line; not awk: busybox-pxx's n++ is broken)
   echo "rulsw: frame: title pixels $([ "$n" -gt 5 ] && echo white || echo "none ($n)")"
   if [ -n "$SHOT" ]; then echo "rulsw-shot-begin"; base64 "$T"; echo "rulsw-shot-end"; fi
-  # input (nnt-ppm's input file, as a display helper's events): a click, a key, a drag on the caption, the close button
+  # input (not-ppm's input file, as a display helper's events): a click, a key, a drag on the caption, the close button
   ntinput.exe > /tmp/input.out 2>&1 &
   ip=$!
   waitfor() { i=0; while [ $i -lt 100 ] && [ "$(grep -c "$1" /tmp/input.out)" -lt "${2:-1}" ]; do usleep 100000; i=$((i+1)); done; }
   waitfor 'ntinput: ready'; usleep 500000
-  W="Input in NNT"
+  W="Input in NOT"
   printf 'click 1 50 60 %s\nkey 65 97 %s\n' "$W" "$W" >> /tmp/disp/input
   waitfor 'ntinput: char'
   printf 'down 1 100 10 %s\nmove 150 40 %s\nup 1 150 40 %s\n' "$W" "$W" "$W" >> /tmp/disp/input
@@ -187,7 +188,7 @@ if [ -e /bin/nthello.exe ]; then
   waitfor 'ntinput: size 0 312 194'
   printf 'click 1 277 12 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 1 '
   printf 'state 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 312 194' 2
-  # moved and sized by the host's window manager (as nnt-x11 tells a ConfigureNotify)
+  # moved and sized by the host's window manager (as not-x11 tells a ConfigureNotify)
   printf 'place 100 120 300 180 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 292 154'
   # the wheel, a double click in the client (CS_DBLCLKS), double clicks on the caption: maximized, restored
   printf 'wheel 120 50 60 %s\nclick 1 50 60 %s\nclick 1 50 60 %s\n' "$W" "$W" "$W" >> /tmp/disp/input; waitfor 'ntinput: dblclk'
@@ -200,7 +201,7 @@ if [ -e /bin/nthello.exe ]; then
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $ip 2>/dev/null; then
     echo "rulsw: ntinput still running"; kill -9 $ip
-    grep -a 'nnt-ppm\|display\|not implemented' /tmp/nnt.log | tail -n 20 | sed 's/^/rulsw: nnt.log: /'
+    grep -a 'not-ppm\|display\|not implemented' /tmp/not.log | tail -n 20 | sed 's/^/rulsw: not.log: /'
     ls -la /tmp/disp | sed 's/^/rulsw: disp: /'
   else
     wait $ip; echo "rulsw: ntinput status $?"
@@ -213,7 +214,7 @@ if [ -e /bin/nthello.exe ]; then
   mw() { i=0; while [ $i -lt 100 ] && [ "$(grep -c "$1" /tmp/menu.out)" -lt "${2:-1}" ]; do usleep 100000; i=$((i+1)); done; usleep 300000; }
   mw 'ntmenu: ready'
   set -- $(sed -n 's/^ntmenu: items //p' /tmp/menu.out); FX=${1:-30} FY=${2:-40} EX=${3:-70}
-  W="Menu in NNT"; I=/tmp/disp/input
+  W="Menu in NOT"; I=/tmp/disp/input
   printf 'click 1 %s %s %s\n' $FX $FY "$W" >> $I; mw 'ntmenu: initpopup 4'
   if [ -n "$SHOT" ]; then for f in "/tmp/disp/$W.ppm" "/tmp/disp/#32768.ppm"; do echo "rulsw-mshot-begin"; base64 "$f"; echo "rulsw-mshot-end"; done; fi
   printf 'click 1 20 8 #32768\n' >> $I; mw 'ntmenu: command 101'
@@ -230,27 +231,27 @@ if [ -e /bin/nthello.exe ]; then
   i=0; while [ $i -lt 50 ] && kill -0 $mp 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $mp 2>/dev/null; then
     echo "rulsw: ntmenu still running"; kill -9 $mp
-    grep -a 'nnt-ppm\|display\|not implemented' /tmp/nnt.log | tail -n 20 | sed 's/^/rulsw: nnt.log: /'
+    grep -a 'not-ppm\|display\|not implemented' /tmp/not.log | tail -n 20 | sed 's/^/rulsw: not.log: /'
   else
     wait $mp; echo "rulsw: ntmenu status $?"
   fi
   sed "s/^/rulsw: /" /tmp/menu.out
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
-  echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/nnt/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/nnt/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/nnt/machine.reg)"
-  grep -F '"Note"=' /var/lib/nnt/machine.reg | sed 's/^/rulsw: saved: /'
+  echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/not/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/not/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/not/machine.reg)"
+  grep -F '"Note"=' /var/lib/not/machine.reg | sed 's/^/rulsw: saved: /'
   if [ -f /bin/p/kernel32.dll ]; then
     timeout 60 /bin/p/ntm3.exe > /tmp/m3p.out; echo "rulsw: patched ntm3 status $?"; sed "s/^/rulsw: patched /" /tmp/m3p.out
   fi
 fi
-sed 's/^/rulsw: log: /' /tmp/nnt.log
+sed 's/^/rulsw: log: /' /tmp/not.log
 echo RULSW-DONE
 poweroff -f
 EOS
 [[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"     # (SHOT=FILE.ppm: nttext's window kept there)
-if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NNT's log)
+if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NOT's log)
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   cat > "$work/app.sh" <<EOA
-cd /usr/lib/nnt/c/ReactOS/system32
+cd /usr/lib/not/c/ReactOS/system32
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
 ap=\$!
 sleep 3
@@ -259,15 +260,15 @@ wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
 for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; base64 "\$f"; echo "rulsw-app-shot-end"; done
-sed 's/^/rulsw: log: /' /tmp/nnt.log
+sed 's/^/rulsw: log: /' /tmp/not.log
 echo RULSW-DONE
 poweroff -f
 EOA
   sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
 fi
-[[ ${NNT_VERBOSE:-} == [12] ]] && sed -i "s| nnt > /tmp/nnt.log| nnt -$( ((NNT_VERBOSE == 2)) && echo vv || echo v) > /tmp/nnt.log|" "$work/run.sh"   # (debugging: every call logged; 2: NNT's own drawing too)
+[[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 chmod 755 "$work/run.sh"
-"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "usr/lib/nnt/nnt-ppm=$work/nnt-ppm" "${m2[@]}" >/dev/null
+"$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
 timeout $((120 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
   </dev/null >/dev/null 2>&1
@@ -281,8 +282,8 @@ if [[ -n ${APP:-} ]]; then
   fi
   grep -a '^rulsw: app' "$c"
   grep -a '^rulsw: log: ' "$c" | grep -aiE 'ros:|exception|hard error|fail|denied' | tail -n 30
-  [[ -n ${APPLOG:-} ]] && grep -a '^rulsw: log: ' "$c" | sed 's/^rulsw: log: //' > "$APPLOG"   # (APPLOG=FILE: NNT's whole log kept)
-  echo "rulswtest: calls NNT lacks:"; grep -a 'not implemented\|declined' "$c" | sed 's/^rulsw: log: //' | sort | uniq -c | sort -rn | head -40
+  [[ -n ${APPLOG:-} ]] && grep -a '^rulsw: log: ' "$c" | sed 's/^rulsw: log: //' > "$APPLOG"   # (APPLOG=FILE: NOT's whole log kept)
+  echo "rulswtest: calls NOT lacks:"; grep -a 'not implemented\|declined' "$c" | sed 's/^rulsw: log: //' | sort | uniq -c | sort -rn | head -40
   exit 0
 fi
 [[ -n ${SHOT:-} ]] && sed -n '/^rulsw-shot-begin$/,/^rulsw-shot-end$/p' "$c" | sed '1d;$d' | base64 -d > "$SHOT"
@@ -293,14 +294,14 @@ fi
 grep -a '^rulsw:' "$c"
 ok=1
 need() { grep -aq "$1" "$c" || { echo "rulswtest: missing: $1"; ok=0; }; }
-need '^rulsw: without nnt: rulsw: PR_RULSW_ENTER: No such device or address$'
+need '^rulsw: without not: rulsw: PR_RULSW_ENTER: No such device or address$'
 need '^rulsw: hello from an NT process$'
 need '^rulsw: NtWriteFile status 0, iosb 0 32$'
 need '^rulsw: NtClose of a bad handle 0xc0000008$'
 need '^rulsw: NtYieldExecution 0xc0000002$'
 need '^rulsw: NtWriteFile of a bad buffer 0xc0000005$'
 need '^rulsw: exit 42$'
-need '^rulsw: log: nnt: not implemented: NtYieldExecution (288)$'
+need '^rulsw: log: not: not implemented: NtYieldExecution (288)$'
 need '^rulsw: ntraw: hello from a PE$'
 need '^rulsw: ntraw: TEB ok$'
 need '^rulsw: ntraw: PEB in rcx and gs:0x60 ok$'
@@ -360,10 +361,10 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'killfocus' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
   done
-  need '^rulsw: log: nnt-ppm: warp 33 44$'
+  need '^rulsw: log: not-ppm: warp 33 44$'
   need '^rulsw: ntinput: cursor loaded, the class.s it, shared yes$'
-  need '^rulsw: log: nnt-ppm: cursor Input in NNT xterm$'
-  need '^rulsw: log: nnt-ppm: cursor Input in NNT bottom_right_corner$'
+  need '^rulsw: log: not-ppm: cursor Input in NOT xterm$'
+  need '^rulsw: log: not-ppm: cursor Input in NOT bottom_right_corner$'
   need '^rulsw: ntmenu status 0$'
   for m in 'client ffffff' 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
            'command 301' 'command 102' 'tracked 501' 'destroy' 'done'; do
@@ -373,7 +374,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: size 1 0 0$'
   [ "$(grep -ac '^rulsw: ntinput: size 2 ' "$c")" -ge 2 ] && [ "$(grep -ac '^rulsw: ntinput: size 0 292 154$' "$c")" -ge 2 ] \
     || { echo "rulswtest: the caption's double clicks did not maximize and restore"; ok=0; }
-  for n in 2 0 1; do need "^rulsw: log: nnt-ppm: state Input in NNT $n\$"; done
+  for n in 2 0 1; do need "^rulsw: log: not-ppm: state Input in NOT $n\$"; done
   need '^rulsw: frame: edge d4d0c8 ffffff 404040; caption 0a246a; close button ffffff d4d0c8$'
   need '^rulsw: frame: title pixels white$'
   for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'done'; do
@@ -418,7 +419,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   grep -aq '^rulsw: ntm3: still here' "$c" && { echo "rulswtest: the crash went on"; ok=0; }
   grep -a '^rulsw: log: ros: .*Failed' "$c" && { echo "rulswtest: ReactOS reports a failure"; ok=0; }
 fi
-grep -a '^rulsw: log: nnt: not implemented' "$c" | grep -v 'NtYieldExecution (288)$' && { echo "rulswtest: calls not implemented"; ok=0; }
+grep -a '^rulsw: log: not: not implemented' "$c" | grep -v 'NtYieldExecution (288)$' && { echo "rulswtest: calls not implemented"; ok=0; }
 need '^RULSW-DONE'
 grep -aq 'NtTerminateProcess returned' "$c" && { echo "rulswtest: NtTerminateProcess returned"; ok=0; }
 [[ $ok == 1 ]] && echo "rulswtest: PASS" || { echo "rulswtest: FAILED"; exit 1; }

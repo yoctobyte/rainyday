@@ -285,9 +285,9 @@ with packet sockets), Landlock (`landlock.c`) and keyrings (`keys.c`).
 **NT processes** (`rulsw.c`, the unit `CONFIG_RULSW`; tickets 0083,
 0084, research). A Windows PE program is recognised at exec; its NT
 system calls are not served by the kernel but forwarded as messages over
-`/dev/rulsw` to NNT (nilNT, a working name), a userland server in `nnt/`
+`/dev/rulsw` to NOT (nilOT: OT, "old technology", is our name for the NT interface), a userland server in `not/`
 that holds handles, the registry and its own window manager, with
-display backends as helper processes (`nnt-x11`, `nnt-ppm`). ReactOS's
+display backends as helper processes (`not-x11`, `not-ppm`). ReactOS's
 console programs run this way.
 
 ## 7. Files: the VFS and the filesystems
@@ -633,7 +633,7 @@ ext4 disk, ssh sessions, pxx compiling itself, networking on every card
 model, the device gate with and without VT-d, the USB drivers on each
 host controller, NetBSD's drivers through rumpnic, ACPI power off and the
 power button, suspend to RAM and hibernation, PCI and disk hotplug, NT
-processes through RULSW and NNT, microvm and Firecracker, netboot under
+processes through RULSW and NOT, microvm and Firecracker, netboot under
 BIOS and UEFI. The display drivers have their own checks in the
 pre-commit set (`drmtest.sh`, `westontest.sh`, `gpudtest.sh`: bochs and
 virtio-gpu in QEMU). A run takes a bit over an hour on the development

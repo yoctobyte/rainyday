@@ -1,4 +1,4 @@
-/* Rainyday: shared memory between processes, as NNT's display backends use
+/* Rainyday: shared memory between processes, as NOT's display backends use
    it (ticket 0084): one process writes through its MAP_SHARED mapping,
    another reads through its own, and the other way. Cases: a memfd
    inherited over fork, a memfd passed with SCM_RIGHTS, a memfd mapped

@@ -1,0 +1,459 @@
+/* NOT's win32k (ticket 0084, M4): the top-level windows as the display
+   backend sees them (w32k_backend.h). Each shown top-level window gets a
+   backend window; its surface's damage is gathered and presented at
+   display_flush (after each win32k call that drew).
+
+   Every backend is a helper process (owner 12-07: isolation, licences):
+   NOT_DISPLAY=x11 runs not-x11 (backend_proto.h), NOT_DISPLAY=x11::1 hands
+   it ":1"; NOT_DISPLAY=ppm:DIR runs not-ppm, each window as DIR/<title>.ppm
+   (for tests). */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "backend_proto.h"
+
+#include "w32k.h"
+#include "w32k_backend.h"
+
+/* ---- remote: a helper process (backend_proto.h) ---- */
+
+struct bk_window { uint64_t hwnd; };
+
+static int rfd = -1;                    /* the socket to it; -1: gone */
+static pid_t rpid;
+static char rname[64];
+
+static void remote_lost(const char *why)
+{
+    fprintf(stderr, "not: display %s: %s; windows no longer shown\n", rname, why);
+    close(rfd);
+    rfd = -1;
+    if (rpid > 0)
+        waitpid(rpid, 0, WNOHANG);
+}
+
+static void remote_send(uint32_t type, uint64_t id, uint64_t owner, const int32_t a[4], int32_t kind,
+                        const void *data, uint32_t len, int fd)
+{
+    if (rfd < 0)
+        return;
+    struct bkmsg m = { type, len, id, owner, { 0, 0, 0, 0 }, kind, 0 };
+    if (a)
+        memcpy(m.a, a, sizeof m.a);
+    struct iovec v[2] = { { &m, sizeof m }, { (void *)data, len } };
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
+    struct msghdr h = { 0, 0, v, len ? 2 : 1, 0, 0, 0 };
+    if (fd >= 0) {
+        memset(&cm, 0, sizeof cm);
+        h.msg_control = cm.b;
+        h.msg_controllen = sizeof cm.b;
+        struct cmsghdr *c = CMSG_FIRSTHDR(&h);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(c), &fd, sizeof fd);
+    }
+    size_t want = sizeof m + len;
+    ssize_t n = sendmsg(rfd, &h, MSG_NOSIGNAL);
+    while (n >= 0 && (size_t)n < want) {        /* (a stream: the rest, without the fd again) */
+        size_t done = (size_t)n;
+        const char *rest = done < sizeof m ? (const char *)&m + done : (const char *)data + (done - sizeof m);
+        size_t left = done < sizeof m ? sizeof m - done : want - done;
+        ssize_t k = send(rfd, rest, left, MSG_NOSIGNAL);
+        if (k < 0)
+            n = k;
+        else
+            n += k;
+    }
+    if (n < 0)
+        remote_lost(strerror(errno));
+}
+
+static int remote_start(const char *name, const char *arg)
+{
+    int sv[2];
+    char path[512];
+    const char *dir = getenv("NOT_LIBEXEC") ? getenv("NOT_LIBEXEC") : "/usr/lib/not";
+    snprintf(path, sizeof path, "%s/not-%s", dir, name);
+    snprintf(rname, sizeof rname, "%s", name);
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+        return -1;
+    rpid = fork();
+    if (rpid == 0) {
+        dup2(sv[1], 3);                 /* (dup2 clears close-on-exec) */
+        execl(path, path, arg ? arg : "", (char *)0);
+        fprintf(stderr, "not: display: %s: %s\n", path, strerror(errno));
+        _exit(127);
+    }
+    close(sv[1]);
+    if (rpid < 0) {
+        close(sv[0]);
+        return -1;
+    }
+    rfd = sv[0];
+    /* its HELLO (5 s at most) */
+    struct bkmsg m;
+    struct pollfd p = { rfd, POLLIN, 0 };
+    if (poll(&p, 1, 5000) != 1 || recv(rfd, &m, sizeof m, MSG_WAITALL) != (ssize_t)sizeof m || m.type != BKM_HELLO) {
+        remote_lost("no hello");
+        return -1;
+    }
+    return m.a[0];                      /* (its capabilities) */
+}
+
+static struct bk_window *remote_create(uint64_t hwnd, int kind, struct bk_window *owner, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    struct bk_window *b = calloc(1, sizeof *b);
+    if (!b)
+        return 0;
+    b->hwnd = hwnd;
+    int32_t a[4] = { x, y, w, h };
+    remote_send(BKM_CREATE, hwnd, owner ? owner->hwnd : 0, a, kind, 0, 0, -1);
+    return b;
+}
+
+static void remote_destroy(struct bk_window *b)
+{
+    remote_send(BKM_DESTROY, b->hwnd, 0, 0, 0, 0, 0, -1);
+    free(b);
+}
+
+static void remote_configure(struct bk_window *b, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    int32_t a[4] = { x, y, w, h };
+    remote_send(BKM_CONFIGURE, b->hwnd, 0, a, 0, 0, 0, -1);
+}
+
+static void remote_show(struct bk_window *b, int shown)
+{
+    remote_send(BKM_SHOW, b->hwnd, 0, 0, shown, 0, 0, -1);
+}
+
+static void remote_title(struct bk_window *b, const char *t)
+{
+    size_t n = strlen(t);
+    if (n > BKM_MAX - sizeof(struct bkmsg))
+        n = BKM_MAX - sizeof(struct bkmsg);
+    remote_send(BKM_TITLE, b->hwnd, 0, 0, 0, t, (uint32_t)n, -1);
+}
+
+static void remote_buffer(struct bk_window *b, const uint32_t *px, int fd, int32_t w, int32_t h)
+{
+    (void)px;
+    int32_t a[4] = { 0, 0, w, h };
+    remote_send(BKM_BUFFER, b->hwnd, 0, a, 0, 0, 0, fd);
+}
+
+static void remote_present(struct bk_window *b, const int32_t d[4])
+{
+    remote_send(BKM_PRESENT, b->hwnd, 0, d, 0, 0, 0, -1);
+}
+
+static void remote_state(struct bk_window *b, int state)
+{
+    remote_send(BKM_STATE, b->hwnd, 0, 0, state, 0, 0, -1);
+}
+
+static void remote_above(struct bk_window *b, int on)
+{
+    remote_send(BKM_ABOVE, b->hwnd, 0, 0, on, 0, 0, -1);
+}
+
+static void remote_warp(int32_t x, int32_t y)
+{
+    int32_t a[4] = { x, y, 0, 0 };
+    remote_send(BKM_WARP, 0, 0, a, 0, 0, 0, -1);
+}
+
+static void remote_activate(struct bk_window *b)
+{
+    remote_send(BKM_FOCUS, b->hwnd, 0, 0, 1, 0, 0, -1);
+}
+
+static void remote_cursor(struct bk_window *b, const char *name)
+{
+    remote_send(BKM_CURSOR, b->hwnd, 0, 0, 0, name, (uint32_t)strlen(name), -1);
+}
+
+static struct backend remote = {
+    "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
+    remote_present, remote_state, remote_above, remote_warp, remote_activate, remote_cursor,
+};
+
+
+/* ---- the top-level windows ---- */
+
+static struct backend *bk;
+
+#define NTOP 256
+static struct top {
+    uint32_t w;                         /* the window (offset) */
+    struct bk_window *b;
+    int shown;
+    int32_t damage[4];                  /* l t r b; empty: l >= r */
+    uint32_t gen;                       /* the surface's buffer the backend has */
+} tops[NTOP];
+
+void display_init(void)
+{
+    const char *e = getenv("NOT_DISPLAY");
+    if (!e || !*e)
+        return;                         /* (none: windows draw, nothing shows) */
+    const char *colon = strchr(e, ':');
+    size_t n = colon ? (size_t)(colon - e) : strlen(e);
+    char name[64];
+    snprintf(name, sizeof name, "%.*s", (int)(n < 63 ? n : 63), e);
+    int caps = remote_start(name, colon ? colon + 1 : 0);
+    if (caps < 0) {
+        fprintf(stderr, "not: display %s: its helper did not start\n", e);
+        return;
+    }
+    remote.caps = (unsigned)caps;
+    bk = &remote;
+}
+
+static struct top *top_find(uint32_t w, int make)
+{
+    struct top *f = 0;
+    for (int i = 0; i < NTOP; i++) {
+        if (tops[i].w == w)
+            return &tops[i];
+        if (!tops[i].w && !f)
+            f = &tops[i];
+    }
+    if (!make || !f)
+        return 0;
+    memset(f, 0, sizeof *f);
+    f->w = w;
+    return f;
+}
+
+static void rect_of(uint32_t w, int32_t r[4])
+{
+    memcpy(r, AREA(w + W32K_WND_rcWindow), 16);
+}
+
+static void title_of(uint32_t w, char *out, size_t n)
+{
+    uint32_t len = A32(w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Length) / 2;
+    uint64_t buf = A64(w + W32K_WND_strName + W32K_LARGE_UNICODE_STRING_Buffer);
+    size_t o = 0;
+    for (uint32_t i = 0; buf && i < len && o + 5 < n; i++)
+        o += utf8(((uint16_t *)AREA(OFF(buf)))[i], out + o);
+    out[o] = 0;
+}
+
+void display_shown(uint32_t w, int shown)
+{
+    struct top *t = top_find(w, shown);
+    if (!t || !bk)
+        return;
+    if (shown && !t->b) {
+        int32_t r[4];
+        char title[256];
+        rect_of(w, r);
+        uint32_t style = A32(w + W32K_WND_style);
+        uint64_t owner = A64(w + W32K_WND_spwndOwner);
+        struct top *o = owner ? top_find(OFF(owner), 0) : 0;
+        t->b = bk->create(A64(w + W32K_WND_head + W32K_THRDESKHEAD_h), (style & 0x80000000u) ? BK_POPUP : BK_TOPLEVEL,
+                          o ? o->b : 0, r[0], r[1], r[2] - r[0], r[3] - r[1]);
+        if (!t->b)
+            return;
+        title_of(w, title, sizeof title);
+        bk->title(t->b, title);
+        if ((A32(w + W32K_WND_ExStyle) & 0x8u /* WS_EX_TOPMOST */) && bk->above)
+            bk->above(t->b, 1);
+    }
+    if (t->b && t->shown != shown)
+        bk->show(t->b, shown);
+    t->shown = shown;
+    if (shown) {                        /* (all of it, once shown) */
+        int32_t r[4];
+        rect_of(w, r);
+        int32_t all[4] = { 0, 0, r[2] - r[0], r[3] - r[1] };
+        display_damage(w, all);
+    }
+}
+
+void display_moved(uint32_t w)
+{
+    struct top *t = top_find(w, 0);
+    if (!t || !t->b)
+        return;
+    int32_t r[4];
+    rect_of(w, r);
+    bk->configure(t->b, r[0], r[1], r[2] - r[0], r[3] - r[1]);
+}
+
+void display_titled(uint32_t w)
+{
+    struct top *t = top_find(w, 0);
+    char title[256];
+    if (!t || !t->b)
+        return;
+    title_of(w, title, sizeof title);
+    bk->title(t->b, title);
+}
+
+void display_state(uint32_t w, int state)
+{
+    struct top *t = top_find(w, 0);
+    if (t && t->b && bk->state)
+        bk->state(t->b, state);
+}
+
+void display_above(uint32_t w, int on)
+{
+    struct top *t = top_find(w, 0);
+    if (t && t->b && bk->above)
+        bk->above(t->b, on);
+}
+
+void display_activate(uint32_t w)
+{
+    struct top *t = top_find(w, 0);
+    if (t && t->b && bk->activate)
+        bk->activate(t->b);
+}
+
+/* the cursor: told the window the pointer is over, when either changes */
+static uint32_t ptr_top, shown_top;
+static char cur_name[32], shown_name[32];
+
+static void cursor_tell(void)
+{
+    struct top *t = ptr_top ? top_find(ptr_top, 0) : 0;
+    if (!t || !t->b || !bk->cursor || !cur_name[0] || (shown_top == ptr_top && !strcmp(shown_name, cur_name)))
+        return;
+    bk->cursor(t->b, cur_name);
+    shown_top = ptr_top;
+    snprintf(shown_name, sizeof shown_name, "%s", cur_name);
+}
+
+void display_cursor(const char *name)
+{
+    snprintf(cur_name, sizeof cur_name, "%s", name);
+    cursor_tell();
+}
+
+void display_pointer_in(uint32_t top)
+{
+    ptr_top = top;
+    cursor_tell();
+}
+
+void display_warp(int32_t x, int32_t y)
+{
+    if (bk && bk->warp)
+        bk->warp(x, y);
+}
+
+void display_gone(uint32_t w)
+{
+    struct top *t = top_find(w, 0);
+    if (!t)
+        return;
+    if (t->b)
+        bk->destroy(t->b);
+    memset(t, 0, sizeof *t);
+}
+
+void display_damage(uint32_t w, const int32_t r[4])
+{
+    struct top *t = w ? top_find(w, 0) : 0;   /* (0: a bitmap's pixels) */
+    if (!t || !t->shown || r[0] >= r[2] || r[1] >= r[3])
+        return;
+    int32_t *d = t->damage;
+    if (d[0] >= d[2]) {
+        memcpy(d, r, 16);
+        return;
+    }
+    if (r[0] < d[0]) d[0] = r[0];
+    if (r[1] < d[1]) d[1] = r[1];
+    if (r[2] > d[2]) d[2] = r[2];
+    if (r[3] > d[3]) d[3] = r[3];
+}
+
+const uint32_t *gdi_surface(uint32_t top, int *width, int *height, int *fd, uint32_t *gen);
+
+void display_flush(void)
+{
+    if (!bk)
+        return;
+    for (int i = 0; i < NTOP; i++) {
+        struct top *t = &tops[i];
+        if (!t->w || !t->b || !t->shown || t->damage[0] >= t->damage[2])
+            continue;
+        int width, height, fd;
+        uint32_t gen;
+        const uint32_t *px = gdi_surface(t->w, &width, &height, &fd, &gen);
+        if (px) {
+            if (gen != t->gen) {
+                bk->buffer(t->b, px, fd, width, height);
+                t->gen = gen;
+            }
+            bk->present(t->b, t->damage);
+        }
+        memset(t->damage, 0, sizeof t->damage);
+    }
+}
+
+/* ---- input: what the helper says (backend_proto.h) ---- */
+
+int display_fd(void)
+{
+    return rfd;
+}
+
+/* one message from the helper, read and acted on */
+void display_input(void)
+{
+    struct bkmsg m;
+    char skip[256];
+    ssize_t n = recv(rfd, &m, sizeof m, MSG_WAITALL);
+    if (n != (ssize_t)sizeof m) {
+        remote_lost(n == 0 ? "it ended" : "a short message");
+        return;
+    }
+    for (uint32_t left = m.len; left;) {        /* (a body: none of these has one) */
+        uint32_t k = left < sizeof skip ? left : (uint32_t)sizeof skip;
+        if (recv(rfd, skip, k, MSG_WAITALL) != (ssize_t)k) {
+            remote_lost("a short message");
+            return;
+        }
+        left -= k;
+    }
+    switch (m.type) {
+    case BKM_POINTER:
+        win_pointer(m.id, m.kind, (int)m.owner, m.a);
+        break;
+    case BKM_KEY:
+        win_key(m.id, m.kind != 0, (uint32_t)m.a[0], (uint32_t)m.a[1], (uint32_t)m.a[2]);
+        break;
+    case BKM_CLOSE:
+        win_close(m.id);
+        break;
+    case BKM_STATE:
+        win_state(m.id, m.kind);
+        break;
+    case BKM_CONFIGURE:             /* (the host's window manager: x y w h on the screen) */
+        win_host_pos(m.id, m.a);
+        break;
+    case BKM_FOCUS:
+        win_focus(m.id, m.kind);
+        break;
+    case BKM_WORKAREA:
+        win_workarea(m.a);
+        break;
+    }
+    display_flush();
+}

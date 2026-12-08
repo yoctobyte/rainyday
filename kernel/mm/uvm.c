@@ -122,7 +122,7 @@ again:;
                mapping, or a read before the write): the page is made in
                the file all the same, as Linux's shmem does. A private
                zero page would never see the file's later writes (another
-               process's through its own mapping: NNT's window buffers,
+               process's through its own mapping: NOT's window buffers,
                ticket 0084). (Files with their own ops: their getpage) */
             if (r == 0 && !fpa && v->shared)
                 r = fs_page(ip, index, &fpa, 1);

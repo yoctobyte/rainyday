@@ -1,0 +1,363 @@
+/* NOT: virtual memory (ticket 0084). NT reserves and commits; here a
+   reservation is a mapping without access (mmap PROT_NONE, NORESERVE),
+   committing is mprotect over it, decommitting maps it anew without
+   access (the contents go), releasing unmaps it; all delegated, so they
+   happen in the client. Reservations land on 64 KiB, as NT's do (a
+   larger mapping, its ends cut off). What a range is now: the client's
+   /proc/PID/maps, and NOT's own record of reservations. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include "not.h"
+
+#define MEM_COMMIT   0x1000
+#define MEM_RESERVE  0x2000
+#define MEM_DECOMMIT 0x4000
+#define MEM_RELEASE  0x8000
+#define MEM_FREE     0x10000
+#define MEM_PRIVATE  0x20000
+#define MEM_MAPPED   0x40000
+#define MEM_IMAGE    0x1000000
+#define GRAN         0x10000ull
+
+/* the reservations NOT made (per process) */
+#define NRES 4096
+static struct res { int pid; uint64_t base, size; uint32_t prot; } res[NRES];
+
+static void res_add(int pid, uint64_t base, uint64_t size, uint32_t prot)
+{
+    for (int i = 0; i < NRES; i++)
+        if (!res[i].pid) {
+            res[i] = (struct res){ pid, base, size, prot };
+            return;
+        }
+}
+
+static struct res *res_find(int pid, uint64_t addr)
+{
+    for (int i = 0; i < NRES; i++)
+        if (res[i].pid == pid && addr >= res[i].base && addr < res[i].base + res[i].size)
+            return &res[i];
+    return 0;
+}
+
+static int linux_prot(uint32_t p)
+{
+    switch (p & 0xFF) {
+    case 0x01: return PROT_NONE;                                /* PAGE_NOACCESS */
+    case 0x02: return PROT_READ;                                /* PAGE_READONLY */
+    case 0x04: case 0x08: return PROT_READ | PROT_WRITE;        /* READWRITE, WRITECOPY */
+    case 0x10: return PROT_EXEC;                                /* PAGE_EXECUTE */
+    case 0x20: return PROT_READ | PROT_EXEC;                    /* EXECUTE_READ */
+    case 0x40: case 0x80: return PROT_READ | PROT_WRITE | PROT_EXEC;
+    }
+    return -1;
+}
+
+static uint32_t nt_prot(const char *perms)                      /* "rwxp" */
+{
+    int r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
+    if (x)
+        return w ? 0x40 : r ? 0x20 : 0x10;
+    return w ? 0x04 : r ? 0x02 : 0x01;
+}
+
+/* the mapping of pid holding addr (else: the gap it is in, *mapped 0) */
+static int region(int pid, uint64_t addr, uint64_t *lo, uint64_t *hi, char perms[5], int *mapped, int *file)
+{
+    char path[64], line[512];
+    snprintf(path, sizeof path, "/proc/%d/maps", pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -1;
+    uint64_t prev_end = 0x10000;
+    *mapped = 0;
+    *lo = prev_end;
+    *hi = 0x7FFFFFFF0000ull;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long a, b, off, ino;
+        char p[5] = { 0 };
+        unsigned dmaj, dmin;
+        if (sscanf(line, "%llx-%llx %4s %llx %x:%x %llu", &a, &b, p, &off, &dmaj, &dmin, &ino) < 7)
+            continue;
+        if (addr < a) {
+            *lo = prev_end > addr ? addr & ~0xFFFull : prev_end;
+            *hi = a;
+            break;
+        }
+        if (addr < b) {
+            *lo = a;
+            *hi = b;
+            memcpy(perms, p, 5);
+            *mapped = 1;
+            *file = ino != 0;
+            break;
+        }
+        prev_end = b;
+        *lo = b;
+    }
+    fclose(f);
+    return 0;
+}
+
+/* ---- NtAllocateVirtualMemory(process, *base, zerobits, *size, type, protect) ---- */
+
+static void alloc_finish(struct call *c, uint64_t base, uint64_t size)
+{
+    if (poke(c->q.pid, arg(c, 1), &base, 8) || poke(c->q.pid, arg(c, 3), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
+/* v: 0 base asked, 1 size, 2 type, 3 protect, 4 the big mapping, 5 its size, 6 aligned base */
+static void alloc_tail_cut(struct call *c, int64_t r)
+{
+    (void)r;
+    res_add(c->q.pid, c->v[6], c->v[1], (uint32_t)c->v[3]);
+    alloc_finish(c, c->v[6], c->v[1]);
+}
+
+static void alloc_head_cut(struct call *c, int64_t r)
+{
+    (void)r;
+    uint64_t end = c->v[6] + c->v[1], big_end = c->v[4] + c->v[5];
+    if (big_end > end)
+        delegate(c, alloc_tail_cut, L_munmap, end, big_end - end, 0, 0, 0, 0);
+    else
+        alloc_tail_cut(c, 0);
+}
+
+static void alloc_mapped_anywhere(struct call *c, int64_t r)
+{
+    if (r < 0 && r > -4096) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    c->v[4] = (uint64_t)r;
+    c->v[6] = ((uint64_t)r + GRAN - 1) & ~(GRAN - 1);
+    if (c->v[6] > c->v[4])
+        delegate(c, alloc_head_cut, L_munmap, c->v[4], c->v[6] - c->v[4], 0, 0, 0, 0);
+    else
+        alloc_head_cut(c, 0);
+}
+
+static void alloc_mapped_at(struct call *c, int64_t r)
+{
+    if (r < 0 && r > -4096) {
+        done(c, STATUS_CONFLICTING_ADDRESSES);
+        return;
+    }
+    if (c->v[2] & MEM_RESERVE)
+        res_add(c->q.pid, c->v[0], c->v[1], (uint32_t)c->v[3]);
+    alloc_finish(c, c->v[0], c->v[1]);
+}
+
+static void alloc_committed(struct call *c, int64_t r)
+{
+    if (r == -12) {                     /* (ENOMEM: not mapped there: a new mapping, if the place is free) */
+        delegate(c, alloc_mapped_at, L_mmap, c->v[0], c->v[1], (uint64_t)linux_prot((uint32_t)c->v[3]),
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, (uint64_t)-1, 0);
+        return;
+    }
+    if (r < 0) {
+        done(c, from_errno(r));
+        return;
+    }
+    alloc_finish(c, c->v[0], c->v[1]);
+}
+
+void nt_allocate_virtual_memory(struct call *c)
+{
+    if (arg(c, 0) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);        /* (another process's: later) */
+        return;
+    }
+    uint64_t base = 0, size = 0;
+    if (peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, 3), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint32_t type = (uint32_t)arg(c, 4), protect = (uint32_t)arg(c, 5);
+    int lp = linux_prot(protect);
+    if (lp < 0 || !size || !(type & (MEM_COMMIT | MEM_RESERVE))) {
+        done(c, lp < 0 ? STATUS_INVALID_PAGE_PROTECTION : STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (type & MEM_RESERVE) {           /* (a reservation starts on 64 KiB) */
+        uint64_t end = base + size;
+        base &= ~(GRAN - 1);
+        size = ((end - base) + 0xFFF) & ~0xFFFull;
+    } else {
+        uint64_t end = (base + size + 0xFFF) & ~0xFFFull;
+        base &= ~0xFFFull;
+        size = end - base;
+    }
+    int prot = type & MEM_COMMIT ? lp : PROT_NONE;
+    c->v[0] = base;
+    c->v[1] = size;
+    c->v[2] = type;
+    c->v[3] = protect;
+    if (!base) {
+        c->v[5] = size + GRAN;
+        delegate(c, alloc_mapped_anywhere, L_mmap, 0, c->v[5], (uint64_t)prot,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, (uint64_t)-1, 0);
+    } else if (type & MEM_RESERVE) {
+        delegate(c, alloc_mapped_at, L_mmap, base, size, (uint64_t)prot,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, (uint64_t)-1, 0);
+    } else {                            /* commit inside a reservation */
+        delegate(c, alloc_committed, L_mprotect, base, size, (uint64_t)prot, 0, 0, 0);
+    }
+}
+
+/* ---- NtFreeVirtualMemory(process, *base, *size, type) ---- */
+
+static void free_done(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        done(c, from_errno(r));
+        return;
+    }
+    if (c->v[2] & MEM_RELEASE) {
+        struct res *x = res_find(c->q.pid, c->v[0]);
+        if (x && x->base == c->v[0])
+            x->pid = 0;
+    }
+    alloc_finish(c, c->v[0], c->v[1]);
+}
+
+void nt_free_virtual_memory(struct call *c)
+{
+    uint64_t base = 0, size = 0;
+    if (arg(c, 0) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if (peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, 2), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint32_t type = (uint32_t)arg(c, 3);
+    c->v[2] = type;
+    if (type & MEM_RELEASE) {
+        struct res *x = res_find(c->q.pid, base);
+        if (!x || (size == 0 && x->base != base)) {
+            done(c, STATUS_MEMORY_NOT_ALLOCATED);
+            return;
+        }
+        if (!size) {
+            base = x->base;
+            size = x->size;
+        }
+        c->v[0] = base & ~0xFFFull;
+        c->v[1] = (size + 0xFFF) & ~0xFFFull;
+        /* (alloc_finish writes base and size back through arguments 1 and 3: point 3 at 2) */
+        c->q.arg[3] = c->q.arg[2];
+        delegate(c, free_done, L_munmap, c->v[0], c->v[1], 0, 0, 0, 0);
+        return;
+    }
+    if (type & MEM_DECOMMIT) {
+        uint64_t end = (base + size + 0xFFF) & ~0xFFFull;
+        c->v[0] = base & ~0xFFFull;
+        c->v[1] = end - c->v[0];
+        c->q.arg[3] = c->q.arg[2];
+        delegate(c, free_done, L_mmap, c->v[0], c->v[1], PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, (uint64_t)-1, 0);
+        return;
+    }
+    done(c, STATUS_INVALID_PARAMETER);
+}
+
+/* ---- NtProtectVirtualMemory(process, *base, *size, new, *old) ---- */
+
+static void protect_done(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        done(c, r == -12 ? STATUS_MEMORY_NOT_ALLOCATED : from_errno(r));
+        return;
+    }
+    uint32_t old = (uint32_t)c->v[2];
+    if (poke(c->q.pid, arg(c, 4), &old, 4)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    alloc_finish(c, c->v[0], c->v[1]);
+}
+
+void nt_protect_virtual_memory(struct call *c)
+{
+    uint64_t base = 0, size = 0;
+    if (arg(c, 0) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if (peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, 2), &size, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    int lp = linux_prot((uint32_t)arg(c, 3));
+    if (lp < 0) {
+        done(c, STATUS_INVALID_PAGE_PROTECTION);
+        return;
+    }
+    uint64_t end = (base + size + 0xFFF) & ~0xFFFull, lo, hi;
+    c->v[0] = base & ~0xFFFull;
+    c->v[1] = end - c->v[0];
+    char perms[5] = "---p";
+    int mapped = 0, file = 0;
+    region(c->q.pid, c->v[0], &lo, &hi, perms, &mapped, &file);
+    c->v[2] = mapped ? nt_prot(perms) : 0x01;
+    c->q.arg[3] = c->q.arg[2];          /* (alloc_finish: base through 1, size through 3) */
+    delegate(c, protect_done, L_mprotect, c->v[0], c->v[1], (uint64_t)lp, 0, 0, 0);
+}
+
+/* ---- NtQueryVirtualMemory(process, base, class, info, length, retlen) ---- */
+
+void nt_query_virtual_memory(struct call *c)
+{
+    uint64_t addr = arg(c, 1), info = arg(c, 3), len = arg(c, 4), retlen = arg(c, 5);
+    if (arg(c, 0) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if ((uint32_t)arg(c, 2) != 0) {               /* (MemoryBasicInformation only) */
+        fprintf(stderr, "not: NtQueryVirtualMemory: class %#x not implemented\n", (uint32_t)arg(c, 2));
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+    uint64_t lo, hi;
+    char perms[5] = "---p";
+    int mapped = 0, file = 0;
+    if (region(c->q.pid, addr, &lo, &hi, perms, &mapped, &file) < 0) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    uint8_t b[0x30] = { 0 };
+    uint64_t page = addr & ~0xFFFull;
+    struct res *x = res_find(c->q.pid, addr);
+    *(uint64_t *)(b + 0x00) = page;                             /* BaseAddress */
+    *(uint64_t *)(b + 0x18) = hi - page;                        /* RegionSize */
+    if (!mapped) {
+        *(uint32_t *)(b + 0x20) = MEM_FREE;                     /* State */
+        *(uint32_t *)(b + 0x24) = 0x01;                         /* Protect: PAGE_NOACCESS */
+    } else {
+        uint32_t prot = nt_prot(perms);
+        *(uint64_t *)(b + 0x08) = x ? x->base : lo;             /* AllocationBase */
+        *(uint32_t *)(b + 0x10) = x ? x->prot : prot;           /* AllocationProtect */
+        int reserved = x && !strncmp(perms, "---", 3);
+        *(uint32_t *)(b + 0x20) = reserved ? MEM_RESERVE : MEM_COMMIT;
+        *(uint32_t *)(b + 0x24) = reserved ? 0 : prot;
+        *(uint32_t *)(b + 0x28) = file ? MEM_MAPPED : MEM_PRIVATE;
+        if (x && x->base + x->size < hi)
+            *(uint64_t *)(b + 0x18) = x->base + x->size - page;
+    }
+    done(c, out(c, info, len, b, sizeof b, retlen ? retlen : 0));
+}
+
+void nt_flush_instruction_cache(struct call *c)
+{
+    done(c, STATUS_SUCCESS);
+}

@@ -1,18 +1,18 @@
 /* Rainyday: RULSW, the kernel side of NT processes (ticket 0083; the
    messages: include/uapi/rainyday/rulsw.h). An NT process's system call
-   is not served here: it becomes a request to NNT, the one userland
+   is not served here: it becomes a request to NOT, the one userland
    server holding /dev/rulsw, and the calling thread waits for the reply.
-   NNT answers with the NT status, or asks the thread to run one Linux
+   NOT answers with the NT status, or asks the thread to run one Linux
    call in its own context (delegation: the data stays in the client);
    the result goes back as a new request with the same tag.
 
    Each waiting thread's request lives on its own kernel stack (it
-   sleeps there): a queue of them not yet read, a list of those NNT has
-   read and not answered. NNT gone: every waiter gets
+   sleeps there): a queue of them not yet read, a list of those NOT has
+   read and not answered. NOT gone: every waiter gets
    STATUS_UNSUCCESSFUL, and new calls too until another one opens. A
-   thread killed while it waits leaves; NNT is told (RULSW_GONE). */
+   thread killed while it waits leaves; NOT is told (RULSW_GONE). */
 #include <stdint.h>
-#include <rainyday/rulsw.h>             /* (include/uapi: shared with NNT) */
+#include <rainyday/rulsw.h>             /* (include/uapi: shared with NOT) */
 #include "rulsw.h"
 #include "uaccess.h"
 #include "fs.h"
@@ -139,7 +139,7 @@ struct waiter {
 };
 
 static int server_open;
-static struct waiter *queue, **qtail = &queue;   /* not yet read by NNT */
+static struct waiter *queue, **qtail = &queue;   /* not yet read by NOT */
 static struct waiter *taken;                      /* read, not yet answered */
 static uint64_t seq;
 
@@ -177,7 +177,7 @@ static int not_delegable(uint64_t nr)
     return nr == 15 || nr == 56 || nr == 57 || nr == 58 || nr == 59 || nr == 322 || nr == 435;
 }
 
-/* *cont: set when NNT's answer was RULSW_CONTINUE (the registers are the context's) */
+/* *cont: set when NOT's answer was RULSW_CONTINUE (the registers are the context's) */
 static long forward(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
                     int *cont)
 {
@@ -205,7 +205,7 @@ static long forward(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1,
         while (!w.answered) {
             sleep_nointr(&w);
             if (!w.answered && syscall_break() == 2) {
-                /* killed: out of the queue, or NNT is told */
+                /* killed: out of the queue, or NOT is told */
                 if (!unlink_from(&taken, &w)) {
                     unqueue(&w);
                 } else if (server_open) {
@@ -296,7 +296,7 @@ int rulsw_trap(struct trapframe *tf)
         }
         return 1;
     }
-    /* any other exception: NNT dispatches it to the process (its
+    /* any other exception: NOT dispatches it to the process (its
        KiUserExceptionDispatcher), or says no and the signal follows */
     if (!server_open)
         return 0;
@@ -307,7 +307,7 @@ int rulsw_trap(struct trapframe *tf)
     return cont;
 }
 
-/* on the way back to user mode, NNT asked (RULSW_INTERRUPT): by it, held
+/* on the way back to user mode, NOT asked (RULSW_INTERRUPT): by it, held
    as long as it says; the registers are what it left (no status) */
 void rulsw_interrupted(struct trapframe *tf)
 {
@@ -320,19 +320,19 @@ void rulsw_interrupted(struct trapframe *tf)
 long rulsw_enter(void)
 {
     if (!server_open)
-        return -ENXIO;                  /* (no NNT: nobody would answer) */
+        return -ENXIO;                  /* (no NOT: nobody would answer) */
     current->rulsw = 1;
     return 0;
 }
 
-/* ---- NNT's side: /dev/rulsw ---- */
+/* ---- NOT's side: /dev/rulsw ---- */
 
 int rulsw_open(struct file **out, int flags)
 {
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (server_open)
-        return -EBUSY;                  /* (one NNT) */
+        return -EBUSY;                  /* (one NOT) */
     struct file *f = file_new(FILE_RULSW, flags);
     if (!f)
         return -ENOMEM;

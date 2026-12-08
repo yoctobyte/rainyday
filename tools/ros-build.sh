@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Rainyday's patched ReactOS DLLs (ticket 0084): ReactOS at the commit of
 # the live CD the tests take their DLLs from, Rainyday's patches
-# (nnt/reactos/*.patch) on top, built with gcc (mingw-w64); the DLLs that
+# (not/reactos/*.patch) on top, built with gcc (mingw-w64); the DLLs that
 # change are copied to OUT. The other DLLs stay the ISO's: the patched
 # ones replace them file for file (the same exports, the same ABI).
 #   tools/ros-build.sh [OUT]    (default /scratch/rainyday/ros-patched)
 # Needs: git, cmake, ninja, bison, flex, x86_64-w64-mingw32-gcc and -g++.
 # The patches keep ReactOS working unpatched as well: each change falls
-# back to ReactOS's own way when Rainyday's NNT is not there.
+# back to ReactOS's own way when Rainyday's NOT is not there.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 commit=${ROS_COMMIT:-0db2415442da18342be8a834c3b97a2ea4be1740}   # (reactos-livecd-0.4.17-dev-1354-g0db2415)
@@ -21,8 +21,8 @@ if [[ ! -d $src/.git ]]; then
 fi
 git -C "$src" checkout -q -f -B rainyday-patched "$commit"   # (a clean tree: the patches anew)
 git -C "$src" clean -qfd dll
-for p in "$here"/../nnt/reactos/*.patch; do git -C "$src" apply "$p"; done
-cp "$here/../nnt/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
+for p in "$here"/../not/reactos/*.patch; do git -C "$src" apply "$p"; done
+cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
 [[ -f $src/output-MinGW-amd64/build.ninja ]] || (cd "$src" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
 nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 kernel32
 mkdir -p "$out"

@@ -1,9 +1,9 @@
 #!/bin/bash
-# NNT's win32k (ticket 0084, M4): the layouts of the structures ReactOS's
+# NOT's win32k (ticket 0084, M4): the layouts of the structures ReactOS's
 # user32 and gdi32 share with win32k (SERVERINFO, the handle table,
 # CLIENTINFO, ...), as offsets, from ReactOS's own headers: a probe built
 # with user32's compile line plus -g, read back with gdb. Writes
-# nnt/w32k_layout.h. Needs a configured ReactOS gcc build (tools/ros-build.sh).
+# not/w32k_layout.h. Needs a configured ReactOS gcc build (tools/ros-build.sh).
 #   tools/w32k-layout.sh [ROS_SRC]   (W32K_DUMP_ENUM=TYPE: that enum's values listed, to look one up)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -76,5 +76,5 @@ for s in os.environ['W32K_STRUCTS'].split():
         print("#define W32K_%s_%s %d   /* (%d) */" % (s, n, o, z))
 P
 (W32K_STRUCTS=$structs W32K_ENUMS=$enums gdb -batch -ex "source $t/dump.py" "$t/u.obj"; W32K_STRUCTS='GDI_TABLE_ENTRY GDI_SHARED_HANDLE_TABLE DEVCAPS DC_ATTR BRUSH_ATTR GDIBATCHHDR GDIBSPATBLT GDIBSOBJECT GDIBSSETBRHORG GDI_TEB_BATCH GDIBSTEXTOUT GDIBSEXTTEXTOUT TMW_INTERNAL TEXTMETRICW LOGFONTW ENUMLOGFONTEXDVW RGN_ATTR GDIBSEXTSELCLPRGN' gdb -batch -ex "source $t/dump.py" "$t/g.obj" | grep -v "^#pragma\|^/\* generated") 2>&1 >"$t/out" | grep -v "^warning" >&2 || true; [[ -n ${W32K_DUMP_ENUM:-} ]] && exit 0
-grep -v '^warning' "$t/out" > "$here/../nnt/w32k_layout.h"
-echo "w32k-layout: $(grep -c SIZE "$here/../nnt/w32k_layout.h") structures, $(wc -l < "$here/../nnt/w32k_layout.h") lines"
+grep -v '^warning' "$t/out" > "$here/../not/w32k_layout.h"
+echo "w32k-layout: $(grep -c SIZE "$here/../not/w32k_layout.h") structures, $(wc -l < "$here/../not/w32k_layout.h") lines"

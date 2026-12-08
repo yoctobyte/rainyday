@@ -176,7 +176,7 @@ struct dentry {
                                       seen: the reader's place and record number */
 #define FILE_USBFS   37            /* /dev/bus/usb/BBB/DDD: a program's (dev/usbfs.c) */
 #define FILE_USBHOST 38            /* /dev/usb-host: the process serving them (rumpusb) */
-#define FILE_RULSW   39            /* /dev/rulsw: NNT, the server of NT processes' calls (rulsw.c) */
+#define FILE_RULSW   39            /* /dev/rulsw: NOT, the server of NT processes' calls (rulsw.c) */
 #define FILE_IS_EVENT(k) ((k) >= FILE_EVENTFD && (k) <= FILE_MQUEUE)
 
 struct pipe;
@@ -235,7 +235,7 @@ struct file {
 #define DEV_FUSE    DEV(10, 229)
 #define DEV_AUTOFS  DEV(10, 235)
 #define DEV_DRIHOST DEV(10, 250)        /* (Rainyday's own: a misc minor Linux leaves free) */
-#define DEV_RULSW   DEV(10, 249)        /* /dev/rulsw: NNT (rulsw.c; Rainyday's own) */
+#define DEV_RULSW   DEV(10, 249)        /* /dev/rulsw: NOT (rulsw.c; Rainyday's own) */
 #define DEV_USBHOST DEV(10, 251)        /* /dev/usb-host: the process serving usbfs (dev/usbfs.c; Rainyday's own) */
 #define VFIO_GROUP_MAJOR 241       /* /dev/vfio/noiommu-N: minor N */
 #define INPUT_MAJOR 13             /* /dev/input/eventN: minor 64 + N; mouseN 32 + N; mice 63 */

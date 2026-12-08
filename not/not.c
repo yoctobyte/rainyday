@@ -1,0 +1,940 @@
+/* NOT (nilOT: OT, "old technology", is our name for the NT interface): the userland server of NT processes (ticket 0084). The
+   kernel (RULSW, ticket 0083) forwards each NT system call of an NT
+   process here over /dev/rulsw; NOT answers with the NT status, or has
+   the calling thread run a Linux call in its own context (delegation:
+   NtWriteFile becomes write() on the client's own buffer, so the data
+   never passes through here), as often as a call needs, each result
+   going to the handler's continuation. The messages:
+   include/uapi/rainyday/rulsw.h. This file: the loop, the call table,
+   delegation, the client's memory, handles.
+
+     not [-v]          (root: /dev/rulsw is CAP_SYS_ADMIN's) */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#include "not.h"
+void gdi_batch_flush(struct call *c);
+void display_flush(void);
+int display_fd(void);
+void display_input(void);
+#include "kusd.h"
+#include "ntnames.h"
+
+int verbose;
+static int dev;
+
+/* ---- the client's memory ---- */
+
+int peek(int pid, uint64_t addr, void *buf, size_t n)
+{
+    if (!n)
+        return 0;
+    struct iovec l = { buf, n }, r = { (void *)addr, n };
+    return process_vm_readv(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+}
+
+int poke(int pid, uint64_t addr, const void *buf, size_t n)
+{
+    if (!n)
+        return 0;
+    struct iovec l = { (void *)buf, n }, r = { (void *)addr, n };
+    return process_vm_writev(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+}
+
+/* the i-th argument: four in registers, the rest on the stack above the
+   ntdll stub's return address and home space */
+uint64_t arg(struct call *c, int i)
+{
+    uint64_t v = 0;
+    if (i < 4)
+        return c->q.arg[i];
+    peek(c->q.pid, c->q.rsp + 0x28 + 8 * (uint64_t)(i - 4), &v, 8);
+    return v;
+}
+
+uint32_t out(struct call *c, uint64_t addr, uint64_t room, const void *data, uint64_t n, uint64_t retlen)
+{
+    if (retlen) {
+        uint32_t l = (uint32_t)n;
+        if (poke(c->q.pid, retlen, &l, 4))
+            return STATUS_ACCESS_VIOLATION;
+    }
+    if (room < n)
+        return STATUS_INFO_LENGTH_MISMATCH;
+    return poke(c->q.pid, addr, data, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+}
+
+uint64_t peb_of(struct call *c)
+{
+    uint64_t peb = 0;
+    if (c->q.teb)
+        peek(c->q.pid, c->q.teb + 0x60, &peb, 8);
+    return peb;
+}
+
+uint64_t scratch(struct call *c, int slot, const void *data, size_t n)
+{
+    uint64_t at = (c->q.rsp - 0x800 - 0x1000 * (uint64_t)(slot + 1)) & ~0xFull;
+    return n > 0x1000 || poke(c->q.pid, at, data, n) ? 0 : at;
+}
+
+uint32_t from_errno(int64_t r)
+{
+    switch (-r) {
+    case ENOENT: return STATUS_OBJECT_NAME_NOT_FOUND;
+    case ENOTDIR: return STATUS_OBJECT_PATH_NOT_FOUND;
+    case EACCES: case EPERM: case EROFS: return STATUS_ACCESS_DENIED;
+    case EISDIR: return STATUS_FILE_IS_A_DIRECTORY;
+    case ENOMEM: return STATUS_NO_MEMORY;
+    case EEXIST: return STATUS_OBJECT_NAME_COLLISION;
+    case EFAULT: return STATUS_ACCESS_VIOLATION;
+    case EINVAL: return STATUS_INVALID_PARAMETER;
+    case EBADF: return STATUS_INVALID_HANDLE;
+    }
+    return STATUS_IO_DEVICE_ERROR;
+}
+
+size_t utf8(uint32_t ch, char *o)
+{
+    if (ch < 0x80) { o[0] = (char)ch; return 1; }
+    if (ch < 0x800) { o[0] = (char)(0xC0 | ch >> 6); o[1] = (char)(0x80 | (ch & 0x3F)); return 2; }
+    if (ch < 0x10000) { o[0] = (char)(0xE0 | ch >> 12); o[1] = (char)(0x80 | (ch >> 6 & 0x3F));
+                        o[2] = (char)(0x80 | (ch & 0x3F)); return 3; }
+    o[0] = (char)(0xF0 | ch >> 18); o[1] = (char)(0x80 | (ch >> 12 & 0x3F));
+    o[2] = (char)(0x80 | (ch >> 6 & 0x3F)); o[3] = (char)(0x80 | (ch & 0x3F)); return 4;
+}
+
+uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n)
+{
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } us;
+    if (peek(c->q.pid, addr, &us, sizeof us))
+        return STATUS_ACCESS_VIOLATION;
+    return read_wstr(c, us.buf, us.len, buf, n);
+}
+
+uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n)
+{
+    struct { uint32_t len; uint64_t buf; } us = { bytes, addr };
+    uint16_t w[2048];
+    if (us.len > sizeof w || (us.len && peek(c->q.pid, us.buf, w, us.len)))
+        return STATUS_OBJECT_NAME_INVALID;
+    size_t o = 0;
+    for (unsigned i = 0; i < us.len / 2u; i++) {
+        uint32_t ch = w[i];
+        if (ch >= 0xD800 && ch < 0xDC00 && i + 1 < us.len / 2u) {
+            ch = 0x10000 + ((ch - 0xD800) << 10) + (w[i + 1] - 0xDC00u);
+            i++;
+        }
+        if (o + 5 >= n)
+            return STATUS_OBJECT_NAME_INVALID;
+        o += utf8(ch, buf + o);
+    }
+    buf[o] = 0;
+    return 0;
+}
+
+uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n)
+{
+    uint64_t root = 0, name = 0;
+    if (!oa || peek(c->q.pid, oa + 8, &root, 8) || peek(c->q.pid, oa + 0x10, &name, 8))
+        return STATUS_ACCESS_VIOLATION;
+    size_t at = 0;
+    if (root) {
+        struct handle *h = handle_get(c->q.pid, root, -1);
+        if (!h || !h->name)
+            return STATUS_INVALID_HANDLE;
+        at = (size_t)snprintf(buf, n, "%s\\", h->name);
+        if (at >= n)
+            return STATUS_OBJECT_NAME_INVALID;
+    }
+    return name ? read_ustr(c, name, buf + at, n - at) : (buf[at] = 0, 0);
+}
+
+/* ---- handles ---- */
+
+#define NPROC 64
+#define NHANDLE 1024
+static struct client {
+    int pid;
+    struct handle h[NHANDLE];
+    uint32_t cp_in, cp_out;                     /* its console's code pages (0: not set: 437) */
+} clients[NPROC];
+
+uint32_t *console_cp(int pid, int output);
+
+static struct client *client(int pid)
+{
+    struct client *free_one = 0;
+    for (int i = 0; i < NPROC; i++) {
+        if (clients[i].pid == pid)
+            return &clients[i];
+        if (!clients[i].pid && !free_one)
+            free_one = &clients[i];
+    }
+    if (!free_one)
+        return 0;
+    memset(free_one, 0, sizeof *free_one);
+    free_one->pid = pid;
+    for (int i = 0; i < 3; i++) {       /* handles 4, 8, 12: its fds 0, 1, 2 */
+        free_one->h[i + 1].kind = H_FILE;
+        free_one->h[i + 1].fd = i;
+    }
+    return free_one;
+}
+
+struct handle *handle_get(int pid, uint64_t h, int kind)
+{
+    struct client *cl = client(pid);
+    if (!cl || h % 4 || h / 4 >= NHANDLE || !h)
+        return 0;
+    struct handle *x = &cl->h[h / 4];
+    return x->kind != H_FREE && (kind < 0 || x->kind == kind) ? x : 0;
+}
+
+uint64_t handle_new(int pid, int kind, struct handle **out_h)
+{
+    struct client *cl = client(pid);
+    for (int i = 8; cl && i < NHANDLE; i++)
+        if (cl->h[i].kind == H_FREE) {
+            memset(&cl->h[i], 0, sizeof cl->h[i]);
+            cl->h[i].kind = kind;
+            cl->h[i].fd = -1;
+            *out_h = &cl->h[i];
+            return (uint64_t)i * 4;
+        }
+    return 0;
+}
+
+void handle_free(int pid, uint64_t h)
+{
+    struct handle *x = handle_get(pid, h, -1);
+    if (x) {
+        free(x->name);
+        free(x->path);
+        obj_put(x->o);
+        memset(x, 0, sizeof *x);
+    }
+}
+
+uint32_t *console_cp(int pid, int output)
+{
+    struct client *cl = client(pid);
+    if (!cl)
+        return 0;
+    uint32_t *cp = output ? &cl->cp_out : &cl->cp_in;
+    if (!*cp)
+        *cp = 437;                      /* (OEM's, as Windows: programs rely on it; NOT renders it as
+                                           UTF-8 on a terminal, nt_file.c) */
+    return cp;
+}
+
+int process_alive(int pid)
+{
+    for (int i = 0; i < NPROC; i++)
+        if (clients[i].pid == pid)
+            return 1;
+    return 0;
+}
+
+/* NtDuplicateObject(source process, source, target process, target*, access, attributes, options):
+   within this process; objects, threads (this one too: -2), directories, keyed events */
+void nt_duplicate_object(struct call *c)
+{
+    uint64_t src = arg(c, 1);
+    uint32_t opts = (uint32_t)arg(c, 6);
+    int pid = c->q.pid;
+    if (arg(c, 0) != (uint64_t)-1 || arg(c, 2) != (uint64_t)-1) {
+        fprintf(stderr, "not: NtDuplicateObject between processes: not implemented\n");
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    struct handle tmp = { .kind = H_THREAD, .fd = -1, .x = { (uint64_t)c->q.tid } }, *s = &tmp, *h;
+    if (src != (uint64_t)-2 && !(s = handle_get(pid, src, -1))) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (s->fd >= 0 || (s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && !s->o)) {
+        fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
+        done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if (!arg(c, 3)) {                   /* (only closing the source) */
+        if (opts & 1)
+            handle_free(pid, src);
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    uint64_t hv = handle_new(pid, s->kind, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    memcpy(h->x, s->x, sizeof h->x);
+    h->name = s->name ? strdup(s->name) : 0;
+    h->o = obj_get(s->o);
+    if ((opts & 1) && src != (uint64_t)-2)      /* DUPLICATE_CLOSE_SOURCE */
+        handle_free(pid, src);
+    done(c, poke(pid, arg(c, 3), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void process_gone(int pid)
+{
+    threads_gone(pid);
+    struct client *cl = client(pid);
+    if (!cl)
+        return;
+    for (int i = 0; i < NHANDLE; i++) {
+        free(cl->h[i].name);
+        free(cl->h[i].path);
+        obj_put(cl->h[i].o);
+    }
+    memset(cl, 0, sizeof *cl);
+    waits_wake(0);                      /* (its mutants: abandoned) */
+    w32k_gone(pid);
+}
+
+/* ---- calls and delegation ---- */
+
+#define NCALL 256
+static struct call *calls[NCALL];       /* waiting for a delegated call's result */
+
+static const char *call_name(uint64_t nr)
+{
+    if (nr >= 0x1000 && nr - 0x1000 < W32K_NCALLS)
+        return w32k_calls[nr - 0x1000].name;  /* (win32k's: from 0x1000) */
+    return nr < NT_NCALLS ? nt_calls[nr].name : "(beyond the table)";
+}
+
+void done(struct call *c, uint32_t status)
+{
+    done_value(c, status);
+}
+
+void done_value(struct call *c, uint64_t value)
+{
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
+    if (verbose && value)
+        fprintf(stderr, "not:   -> %#llx\n", (unsigned long long)value);
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "not: reply to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c)
+            calls[i] = 0;
+    free(c);
+}
+
+void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
+              uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    int slot = -1;
+    if (!k) {                           /* no result comes back (exit_group): sent, and forgotten */
+        struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
+                               .a = { a0, a1, a2, a3, a4, a5 } };
+        if (write(dev, &r, sizeof r) != sizeof r && verbose)
+            fprintf(stderr, "not: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+        for (int i = 0; i < NCALL; i++)
+            if (calls[i] == c)
+                calls[i] = 0;
+        free(c);
+        return;
+    }
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c || (!calls[i] && slot < 0))
+            slot = i;
+    if (slot < 0) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    calls[slot] = c;
+    c->k = k;
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_LINUX, .tag = c->q.tag, .nr = nr,
+                           .a = { a0, a1, a2, a3, a4, a5 } };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "not: delegate to %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+}
+
+/* the other answers: RULSW_CONTINUE (ctx), RULSW_GETCTX (addr, then k), RULSW_THREAD (ctx, gs, then k) */
+void cont(struct call *c, uint64_t ctx)
+{
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_CONTINUE, .tag = c->q.tag, .a = { ctx } };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "not: continue %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c)
+            calls[i] = 0;
+    free(c);
+}
+
+static void ask(struct call *c, void (*k)(struct call *, int64_t), uint32_t kind, uint64_t a0, uint64_t a1)
+{
+    int slot = -1;
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c || (!calls[i] && slot < 0))
+            slot = i;
+    if (slot < 0) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    calls[slot] = c;
+    c->k = k;
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = kind, .tag = c->q.tag, .a = { a0, a1 } };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "not: ask %llx: %s\n", (unsigned long long)c->q.tag, strerror(errno));
+}
+
+void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t)) { ask(c, k, RULSW_GETCTX, at, 0); }
+void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t)) { ask(c, k, RULSW_SETCTX, at, 0); }
+
+void unask(struct call *c)
+{
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] == c)
+            calls[i] = 0;
+}
+
+void interrupt(int tid)
+{
+    struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_INTERRUPT, .tag = (uint64_t)tid };
+    if (write(dev, &r, sizeof r) != sizeof r && verbose)
+        fprintf(stderr, "not: interrupt %d: %s\n", tid, strerror(errno));
+}
+void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct call *, int64_t))
+{
+    ask(c, k, RULSW_THREAD, ctx, gs);
+}
+
+static struct call *call_of(uint64_t tag)
+{
+    for (int i = 0; i < NCALL; i++)
+        if (calls[i] && calls[i]->q.tag == tag)
+            return calls[i];
+    return 0;
+}
+
+static const struct { const char *name; handler *h; } table[] = {
+    { "NtQueryInformationProcess", nt_query_information_process },
+    { "NtSetInformationProcess", nt_set_information_process },
+    { "NtQuerySystemInformation", nt_query_system_information },
+    { "NtQueryInformationThread", nt_query_information_thread },
+    { "NtSetInformationThread", nt_set_information_thread },
+    { "NtTerminateProcess", nt_terminate_process },
+    { "NtTestAlert", nt_test_alert },
+    { "NtAlertThread", nt_alert_thread },
+    { "NtQueryPerformanceCounter", nt_query_performance_counter },
+    { "NtQuerySystemTime", nt_query_system_time },
+    { "NtOpenSymbolicLinkObject", nt_open_symbolic_link_object },
+    { "NtGdiInit", nt_gdi_init },
+    { "NtCallbackReturn", nt_callback_return },
+    { "NtUserCallOneParam", nt_user_call_one_param },
+    { "NtUserRegisterClassExWOW", nt_user_register_class_ex_wow },
+    { "NtUserGetClassInfo", nt_user_get_class_info },
+    { "NtUserFindExistingCursorIcon", nt_user_find_existing_cursor_icon },
+    { "NtUserCreateWindowEx", nt_user_create_window_ex },
+    { "NtUserDefSetText", nt_user_def_set_text },
+    { "NtUserTranslateMessage", nt_user_translate_message },
+    { "NtUserGetKeyState", nt_user_get_key_state },
+    { "NtUserGetAsyncKeyState", nt_user_get_async_key_state },
+    { "NtUserSetCapture", nt_user_set_capture },
+    { "NtUserSetFocus", nt_user_set_focus },
+    { "NtUserCallNoParam", nt_user_call_no_param },
+    { "NtUserDestroyWindow", nt_user_destroy_window },
+    { "NtUserSetWindowLongPtr", nt_user_set_window_long_ptr },
+    { "NtUserSetWindowLong", nt_user_set_window_long },
+    { "NtUserPostMessage", nt_user_post_message },
+    { "NtUserPeekMessage", nt_user_peek_message },
+    { "NtUserGetMessage", nt_user_get_message },
+    { "NtUserMessageCall", nt_user_message_call },
+    { "NtUserGetThreadState", nt_user_get_thread_state },
+    { "NtGdiOpenDCW", nt_gdi_open_dcw },
+    { "NtUserShowWindow", nt_user_show_window },
+    { "NtUserSetWindowPos", nt_user_set_window_pos },
+    { "NtUserCallTwoParam", nt_user_call_two_param },
+    { "NtUserSetTimer", nt_user_set_timer },
+    { "NtUserRegisterWindowMessage", nt_user_register_window_message },
+    { "NtUserCreateCaret", nt_user_create_caret },
+    { "NtUserGetControlBrush", nt_user_get_control_brush },
+    { "NtUserInvalidateRgn", nt_user_invalidate_rgn },
+    { "NtUserSetScrollInfo", nt_user_set_scroll_info },
+    { "NtUserSBGetParms", nt_user_sb_get_parms },
+    { "NtUserShowScrollBar", nt_user_show_scroll_bar },
+    { "NtUserEnableScrollBar", nt_user_enable_scroll_bar },
+    { "NtUserGetScrollBarInfo", nt_user_get_scroll_bar_info },
+    { "NtUserMonitorFromWindow", nt_user_monitor_from_window },
+    { "NtUserMonitorFromRect", nt_user_monitor_from_rect },
+    { "NtUserMonitorFromPoint", nt_user_monitor_from_point },
+    { "NtUserGetMonitorInfo", nt_user_get_monitor_info },
+    { "NtUserGetAncestor", nt_user_get_ancestor },
+    { "NtUserGetAtomName", nt_user_get_atom_name },
+    { "NtUserCreateAcceleratorTable", nt_user_create_accelerator_table },
+    { "NtUserCopyAcceleratorTable", nt_user_copy_accelerator_table },
+    { "NtUserDestroyAcceleratorTable", nt_user_destroy_accelerator_table },
+    { "NtUserTranslateAccelerator", nt_user_translate_accelerator },
+    { "NtUserGetWindowPlacement", nt_user_get_window_placement },
+    { "NtUserSetWindowPlacement", nt_user_set_window_placement },
+    { "NtUserShowCaret", nt_user_show_caret },
+    { "NtUserHideCaret", nt_user_hide_caret },
+    { "NtAddAtom", nt_add_atom },
+    { "NtFindAtom", nt_find_atom },
+    { "NtDeleteAtom", nt_delete_atom },
+    { "NtQueryInformationAtom", nt_query_information_atom },
+    { "NtUserSetSystemTimer", nt_user_set_system_timer },
+    { "NtUserKillTimer", nt_user_kill_timer },
+    { "NtUserValidateTimerCallback", nt_user_validate_timer_callback },
+    { "NtUserSetCursorIconData", nt_user_set_cursor_icon_data },
+    { "NtGdiCreateCompatibleDC", nt_gdi_create_compatible_dc },
+    { "NtGdiSelectBitmap", nt_gdi_select_bitmap },
+    { "NtGdiBitBlt", nt_gdi_bit_blt },
+    { "NtGdiStretchBlt", nt_gdi_stretch_blt },
+    { "NtGdiStretchDIBitsInternal", nt_gdi_stretch_dibits_internal },
+    { "NtGdiSetDIBitsToDeviceInternal", nt_gdi_set_dibits_to_device_internal },
+    { "NtGdiCreateBitmap", nt_gdi_create_bitmap },
+    { "NtGdiCreateCompatibleBitmap", nt_gdi_create_compatible_bitmap },
+    { "NtGdiExtGetObjectW", nt_gdi_ext_get_object_w },
+    { "NtGdiGetDeviceCaps", nt_gdi_get_device_caps },
+    { "NtGdiCreateDIBitmapInternal", nt_gdi_create_dibitmap_internal },
+    { "NtGdiCreatePen", nt_gdi_create_pen },
+    { "NtGdiExtCreatePen", nt_gdi_ext_create_pen },
+    { "NtGdiLineTo", nt_gdi_line_to },
+    { "NtGdiRectangle", nt_gdi_rectangle },
+    { "NtGdiEllipse", nt_gdi_ellipse },
+    { "NtGdiPolyPolyDraw", nt_gdi_poly_poly_draw },
+    { "NtGdiCreatePatternBrushInternal", nt_gdi_create_pattern_brush_internal },
+    { "NtGdiGetDCObject", nt_gdi_get_dc_object },
+    { "NtGdiGetGlyphIndicesW", nt_gdi_get_glyph_indices_w },
+    { "NtGdiGetFontData", nt_gdi_get_font_data },
+    { "NtUserDestroyCursor", nt_user_destroy_cursor },
+    { "NtUserGetIconSize", nt_user_get_icon_size },
+    { "NtUserGetIconInfo", nt_user_get_icon_info },
+    { "NtUserGetCursorFrameInfo", nt_user_get_cursor_frame_info },
+    { "NtUserSetCursor", nt_user_set_cursor },
+    { "NtUserSetActiveWindow", nt_user_set_active_window },
+    { "NtUserGetForegroundWindow", nt_user_get_foreground_window },
+    { "NtUserSystemParametersInfo", nt_user_system_parameters_info },
+    { "NtUserThunkedMenuItemInfo", nt_user_thunked_menu_item_info },
+    { "NtUserDestroyMenu", nt_user_destroy_menu },
+    { "NtUserDeleteMenu", nt_user_delete_menu },
+    { "NtUserRemoveMenu", nt_user_remove_menu },
+    { "NtUserCheckMenuItem", nt_user_check_menu_item },
+    { "NtUserEnableMenuItem", nt_user_enable_menu_item },
+    { "NtUserSetMenuDefaultItem", nt_user_set_menu_default_item },
+    { "NtUserThunkedMenuInfo", nt_user_thunked_menu_info },
+    { "NtUserTrackPopupMenuEx", nt_user_track_popup_menu_ex },
+    { "NtUserEndMenu", nt_user_end_menu },
+    { "NtUserSetMenu", nt_user_set_menu },
+    { "NtUserGetMenuItemRect", nt_user_get_menu_item_rect },
+    { "NtUserHiliteMenuItem", nt_user_hilite_menu_item },
+    { "NtUserGetSystemMenu", nt_user_get_system_menu },
+    { "NtUserMoveWindow", nt_user_move_window },
+    { "NtUserCallHwndLock", nt_user_call_hwnd_lock },
+    { "NtUserInvalidateRect", nt_user_invalidate_rect },
+    { "NtUserValidateRect", nt_user_validate_rect },
+    { "NtUserRedrawWindow", nt_user_redraw_window },
+    { "NtUserGetUpdateRect", nt_user_get_update_rect },
+    { "NtUserBeginPaint", nt_user_begin_paint },
+    { "NtUserEndPaint", nt_user_end_paint },
+    { "NtUserGetDC", nt_user_get_dc },
+    { "NtUserGetWindowDC", nt_user_get_window_dc },
+    { "NtUserDrawCaption", nt_user_draw_caption },
+    { "NtUserSetScrollBarInfo", nt_user_set_scroll_bar_info },
+    { "NtUserScrollWindowEx", nt_user_scroll_window_ex },
+    { "NtUserSetProp", nt_user_set_prop },
+    { "NtGdiGetCharSet", nt_gdi_get_char_set },
+    { "NtGdiRectVisible", nt_gdi_rect_visible },
+    { "NtGdiGetTextCharsetInfo", nt_gdi_get_text_charset_info },
+    { "NtGdiGetCharWidthInfo", nt_gdi_get_char_width_info },
+    { "NtUserRemoveProp", nt_user_remove_prop },
+    { "NtUserBuildPropList", nt_user_build_prop_list },
+    { "NtUserGetDCEx", nt_user_get_dc_ex },
+    { "NtUserDispatchMessage", nt_user_dispatch_message },
+    { "NtGdiPatBlt", nt_gdi_pat_blt },
+    { "NtGdiFlush", nt_gdi_flush },
+    { "NtGdiFlushUserBatch", nt_gdi_flush },
+    { "NtGdiGetPixel", nt_gdi_get_pixel },
+    { "NtGdiGetAppClipBox", nt_gdi_get_app_clip_box },
+    { "NtGdiCreateSolidBrush", nt_gdi_create_solid_brush },
+    { "NtGdiGetStockObject", nt_gdi_get_stock_object },
+    { "NtGdiDeleteObjectApp", nt_gdi_delete_object_app },
+    { "NtGdiExtTextOutW", nt_gdi_ext_text_out_w },
+    { "NtGdiHfontCreate", nt_gdi_hfont_create },
+    { "NtGdiSelectFont", nt_gdi_select_font },
+    { "NtGdiGetTextMetricsW", nt_gdi_get_text_metrics_w },
+    { "NtGdiGetOutlineTextMetricsInternalW", nt_gdi_get_outline_text_metrics_internal_w },
+    { "NtGdiGetTransform", nt_gdi_get_transform },
+    { "NtGdiGetTextExtent", nt_gdi_get_text_extent },
+    { "NtGdiGetTextExtentExW", nt_gdi_get_text_extent_ex_w },
+    { "NtGdiGetCharWidthW", nt_gdi_get_char_width_w },
+    { "NtGdiGetCharABCWidthsW", nt_gdi_get_char_abc_widths_w },
+    { "NtGdiGetTextFaceW", nt_gdi_get_text_face_w },
+    { "NtGdiCreateRectRgn", nt_gdi_create_rect_rgn },
+    { "NtGdiExtSelectClipRgn", nt_gdi_ext_select_clip_rgn },
+    { "NtGdiIntersectClipRect", nt_gdi_intersect_clip_rect },
+    { "NtGdiGetRandomRgn", nt_gdi_get_random_rgn },
+    { "NtSetInformationFile", nt_set_information_file },
+    { "NtOpenThreadToken", nt_open_thread_token },
+    { "NtOpenThreadTokenEx", nt_open_thread_token },
+    { "NtOpenProcessToken", nt_open_process_token },
+    { "NtOpenProcessTokenEx", nt_open_process_token },
+    { "NtUserProcessConnect", nt_user_process_connect },
+    { "NtUserInitializeClientPfnArrays", nt_user_initialize_client_pfn_arrays },
+    { "NtQuerySymbolicLinkObject", nt_query_symbolic_link_object },
+    { "NtQueryDefaultLocale", nt_query_default_locale },
+    { "NtQueryDefaultUILanguage", nt_query_default_ui_language },
+    { "NtQueryInstallUILanguage", nt_query_install_ui_language },
+    { "NtAllocateVirtualMemory", nt_allocate_virtual_memory },
+    { "NtFreeVirtualMemory", nt_free_virtual_memory },
+    { "NtProtectVirtualMemory", nt_protect_virtual_memory },
+    { "NtQueryVirtualMemory", nt_query_virtual_memory },
+    { "NtFlushInstructionCache", nt_flush_instruction_cache },
+    { "NtReadFile", nt_read_file },
+    { "NtWriteFile", nt_write_file },
+    { "NtClose", nt_close },
+    { "NtOpenFile", nt_open_file },
+    { "NtCreateFile", nt_create_file },
+    { "NtQueryAttributesFile", nt_query_attributes_file },
+    { "NtQueryInformationFile", nt_query_information_file },
+    { "NtQueryVolumeInformationFile", nt_query_volume_information_file },
+    { "NtCreateSection", nt_create_section },
+    { "NtMapViewOfSection", nt_map_view_of_section },
+    { "NtUnmapViewOfSection", nt_unmap_view_of_section },
+    { "NtQuerySection", nt_query_section },
+    { "NtQueryDirectoryFile", nt_query_directory_file },
+    { "NtOpenKey", nt_open_key },
+    { "NtOpenKeyEx", nt_open_key },
+    { "NtOpenSection", nt_open_section },
+    { "NtCreateKey", nt_create_key },
+    { "NtQueryValueKey", nt_query_value_key },
+    { "NtEnumerateValueKey", nt_enumerate_value_key },
+    { "NtSetValueKey", nt_set_value_key },
+    { "NtDeleteValueKey", nt_delete_value_key },
+    { "NtDeleteKey", nt_delete_key },
+    { "NtQueryKey", nt_query_key },
+    { "NtEnumerateKey", nt_enumerate_key },
+    { "NtFlushKey", nt_flush_key },
+    { "NtNotifyChangeKey", nt_notify_change_key },
+    { "NtNotifyChangeMultipleKeys", nt_notify_change_key },
+    { "NtYieldExecution", 0 },          /* (M0's test: stays not implemented) */
+    { "NtCreateEvent", nt_create_event },
+    { "NtOpenEvent", nt_open_event },
+    { "NtPulseEvent", nt_pulse_event },
+    { "NtQueryEvent", nt_query_event },
+    { "NtCreateMutant", nt_create_mutant },
+    { "NtOpenMutant", nt_open_mutant },
+    { "NtReleaseMutant", nt_release_mutant },
+    { "NtQueryMutant", nt_query_mutant },
+    { "NtCreateSemaphore", nt_create_semaphore },
+    { "NtOpenSemaphore", nt_open_semaphore },
+    { "NtReleaseSemaphore", nt_release_semaphore },
+    { "NtQuerySemaphore", nt_query_semaphore },
+    { "NtCreateTimer", nt_create_timer },
+    { "NtOpenTimer", nt_open_timer },
+    { "NtSetTimer", nt_set_timer },
+    { "NtCancelTimer", nt_cancel_timer },
+    { "NtQueryTimer", nt_query_timer },
+    { "NtSignalAndWaitForSingleObject", nt_signal_and_wait_for_single_object },
+    { "NtDuplicateObject", nt_duplicate_object },
+    { "NtSetEvent", nt_set_event },
+    { "NtResetEvent", nt_reset_event },
+    { "NtClearEvent", nt_clear_event },
+    { "NtWaitForSingleObject", nt_wait_for_single_object },
+    { "NtWaitForMultipleObjects", nt_wait_for_multiple_objects },
+    { "NtDelayExecution", nt_delay_execution },
+    { "NtCreateKeyedEvent", nt_create_keyed_event },
+    { "NtOpenKeyedEvent", nt_create_keyed_event },
+    { "NtWaitForKeyedEvent", nt_wait_for_keyed_event },
+    { "NtReleaseKeyedEvent", nt_release_keyed_event },
+    { "NtQueryDebugFilterState", nt_query_debug_filter_state },
+    { "NtOpenDirectoryObject", nt_open_directory_object },
+    { "NtCreateDirectoryObject", nt_create_directory_object },
+    { "NtRaiseHardError", nt_raise_hard_error },
+    { "NtRaiseException", nt_raise_exception },
+    { "NtContinue", nt_continue },
+    { "NtCreateThread", nt_create_thread },
+    { "NtResumeThread", nt_resume_thread },
+    { "NtSuspendThread", nt_suspend_thread },
+    { "NtTerminateThread", nt_terminate_thread },
+    { "NtQueueApcThread", nt_queue_apc_thread },
+    { "NtGetContextThread", nt_get_context_thread },
+    { "NtSetContextThread", nt_set_context_thread },
+    { "NtConnectPort", nt_connect_port },
+    { "NtSecureConnectPort", nt_secure_connect_port },
+    { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
+    { "NtRegisterThreadTerminatePort", nt_register_thread_terminate_port },
+    { 0, 0 }
+};
+
+/* int 0x2d: NT's debug service. 1: print (rcx the text, edx its length) */
+static void debug_service(struct call *c)
+{
+    if (c->q.arg[0] == 1) {
+        char text[512];
+        size_t n = (uint32_t)c->q.arg[2] < sizeof text - 1 ? (uint32_t)c->q.arg[2] : sizeof text - 1;
+        if (!peek(c->q.pid, c->q.arg[1], text, n)) {
+            while (n && (text[n - 1] == '\n' || text[n - 1] == '\r'))
+                n--;
+            text[n] = 0;
+            fprintf(stderr, "ros: %d: %s\n", c->q.pid, text);
+        }
+    }
+    done(c, STATUS_SUCCESS);
+}
+
+static void call(struct call *c)
+{
+    if (c->q.nr == RULSW_NR_DEBUG_SERVICE) {
+        debug_service(c);
+        return;
+    }
+    if (c->q.nr == RULSW_NR_EXCEPTION) {
+        exception(c);
+        return;
+    }
+    if (c->q.nr == RULSW_NR_INTERRUPT) {
+        thread_interrupted(c);
+        return;
+    }
+    if (c->q.nr == RULSW_NR_THREAD_START) {
+        thread_start(c);
+        return;
+    }
+    const char *name = call_name(c->q.nr);
+    if (verbose)
+        fprintf(stderr, "not: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
+                (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
+                (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],
+                (unsigned long long)arg(c, 4), (unsigned long long)arg(c, 5));   /* (| the stack's: maybe not args) */
+    int w32k = c->q.nr >= 0x1000;
+    if (w32k)
+        gdi_batch_flush(c);             /* (what gdi32 batched in the TEB runs first, in order) */
+    for (int i = 0; table[i].name; i++)
+        if (!strcmp(table[i].name, name) && table[i].h) {
+            table[i].h(c);
+            if (w32k)
+                display_flush();
+            return;
+        }
+    fprintf(stderr, "not: not implemented: %s (%llu)\n", name, (unsigned long long)c->q.nr);
+    if (c->q.nr >= 0x1000)
+        done_value(c, 0);               /* (win32k's: a value, 0 its failure: handles, atoms, BOOLs) */
+    else
+        done(c, STATUS_NOT_IMPLEMENTED);
+}
+
+/* the shared time page (kusd.h): made, filled; 0 if it cannot be (then peload's copies are still) */
+static volatile uint8_t *kusd_open(void)
+{
+    const char *path = getenv("NOT_KUSER") ? getenv("NOT_KUSER") : KUSD_PATH;
+    mkdir("/run", 0755);
+    char tmp[256];
+    snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+    int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0 || ftruncate(fd, 0x1000) < 0) {
+        fprintf(stderr, "not: %s: %s (the time page: per process, not kept current)\n", tmp, strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+    uint8_t *k = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (k == MAP_FAILED)
+        return 0;
+    kusd_fill(k);
+    if (rename(tmp, path) < 0) {        /* (whole, once there) */
+        unlink(tmp);
+        munmap(k, 0x1000);
+        return 0;
+    }
+    return k;
+}
+
+/* ---- the counter's mapping (kusd.h): measured, checked, published ----
+   A pair is the counter and CLOCK_MONOTONIC read together (of five, the
+   one with the two counter reads closest). The rate: from the first pair
+   to the newest, so it sharpens with time. Each second the mapping is
+   anchored anew where it stands (continuous: the time never steps back)
+   with a slope that makes up the error over the next second; an error
+   over 1 ms (a suspend, a counter not steady) drops it until measured
+   again. */
+
+static uint64_t mono_ns(int clock)
+{
+    struct timespec ts;
+    clock_gettime(clock, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void pair(uint64_t *tsc, uint64_t *ns)
+{
+    uint64_t best = ~0ull;
+    *tsc = *ns = 0;
+    for (int i = 0; i < 5; i++) {
+        uint64_t a = kusd_rdtsc(), n = mono_ns(CLOCK_MONOTONIC), b = kusd_rdtsc();
+        if (b - a < best) {
+            best = b - a;
+            *tsc = a + (b - a) / 2;
+            *ns = n;
+        }
+    }
+}
+
+static void clock_publish(volatile uint8_t *k)
+{
+    static uint64_t t1, n1, last;
+    volatile struct kusd_clock *c = (volatile struct kusd_clock *)(k + KUSD_CLOCK);
+    uint64_t t = 0, n = 0;
+    pair(&t, &n);
+    if (!t1 || n < n1) {                /* (start, or measure again) */
+        t1 = t;
+        n1 = n;
+        last = n;
+        return;
+    }
+    if (n - last < 1000000000ull)
+        return;
+    last = n;
+    if (n - n1 < 1000000000ull || t <= t1)
+        return;
+    uint64_t hz = (uint64_t)((unsigned __int128)(t - t1) * 1000000000ull / (n - n1));
+    int64_t real_off = (int64_t)(mono_ns(CLOCK_REALTIME) - mono_ns(CLOCK_MONOTONIC));
+    uint64_t at = n, ok = 1;
+    if (c->valid) {
+        uint64_t p = n;
+        kusd_clock_read(k, &p, 0);      /* where the mapping stands (now: about t) */
+        int64_t err = (int64_t)(n - p);
+        if (err > 1000000 || err < -1000000)
+            ok = 0;
+        else
+            at = p;                     /* keep on from there, slewed: */
+        if (ok) {
+            /* over the next second (hz counts) cover 1 s + err */
+            int64_t span = 1000000000 + err;
+            uint64_t mult = (uint64_t)(((unsigned __int128)(uint64_t)span << 32) / hz);
+            c->seq++;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            c->tsc0 = t;
+            c->ns0 = at;
+            c->mult = mult;
+            c->real_off = real_off;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            c->seq++;
+            return;
+        }
+    }
+    c->seq++;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    c->valid = ok;
+    c->tsc0 = t;
+    c->ns0 = n;
+    c->mult = (uint64_t)(((unsigned __int128)1000000000ull << 32) / hz);
+    c->real_off = real_off;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    c->seq++;
+    if (!ok) {                          /* measured anew from here */
+        fprintf(stderr, "not: the counter strayed from the clock: its mapping dropped, measured again\n");
+        t1 = 0;
+    } else if (verbose)
+        fprintf(stderr, "not: time-stamp counter: %llu Hz, published\n", (unsigned long long)hz);
+}
+
+int main(int argc, char **argv)
+{
+    {                                   /* (the names before 2026-12-08, NNT_*: as NOT_*, unless those are set) */
+        extern char **environ;
+        char *old[32];
+        int n = 0;
+        for (char **e = environ; *e && n < 32; e++)
+            if (!strncmp(*e, "NNT_", 4) && strchr(*e, '='))
+                old[n++] = strdup(*e);
+        for (int i = 0; i < n; i++) {
+            if (!old[i])
+                continue;
+            char *eq = strchr(old[i], '=');
+            *eq = 0;
+            char name[128];
+            snprintf(name, sizeof name, "NOT_%s", old[i] + 4);
+            setenv(name, eq + 1, 0);
+            free(old[i]);
+        }
+    }
+    verbose = argc > 1 && !strcmp(argv[1], "-v") ? 1 : argc > 1 && !strcmp(argv[1], "-vv") ? 2 : 0;
+    dev = open("/dev/rulsw", O_RDWR);
+    if (dev < 0) {
+        perror("not: /dev/rulsw");
+        return 1;
+    }
+    volatile uint8_t *kusd = kusd_open();
+    reg_init();
+    w32k_init();
+    fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
+    for (;;) {
+        struct rulsw_req q;
+        struct pollfd pf[2] = { { dev, POLLIN, 0 }, { display_fd(), POLLIN, 0 } };
+        int ms = waits_expire();
+        reg_tick();
+        win_timers();
+        if (kusd) {
+            static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NOT serves) */
+            uint64_t now = mono_ns(CLOCK_MONOTONIC);
+            if (now - last_tick >= 15625000) {
+                kusd_update(kusd);
+                last_tick = now;
+            }
+            clock_publish(kusd);
+            if (ms < 0 || ms > 16)
+                ms = 16;                /* (a tick: the time page stays current) */
+        }
+        int r = poll(pf, pf[1].fd >= 0 ? 2 : 1, ms);
+        if (r <= 0) {
+            if (r < 0 && errno != EINTR) {
+                perror("not: poll");
+                return 1;
+            }
+            continue;
+        }
+        if (pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)))
+            display_input();            /* (the display helper's input: messages queued for the windows) */
+        if (!(pf[0].revents & POLLIN))
+            continue;
+        ssize_t n = read(dev, &q, sizeof q);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n != sizeof q || q.magic != RULSW_MAGIC) {
+            perror("not: read");
+            return 1;
+        }
+        if (q.kind == RULSW_CALL) {
+            struct call *c = calloc(1, sizeof *c);
+            if (!c) {
+                struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = q.tag,
+                                       .status = STATUS_INSUFFICIENT_RESOURCES };
+                if (write(dev, &r, sizeof r) < 0)
+                    perror("not: write");
+                continue;
+            }
+            c->q = q;
+            call(c);
+        } else if (q.kind == RULSW_RESULT) {
+            struct call *c = call_of(q.tag);
+            if (!c)
+                continue;
+            c->q.result = q.result;
+            c->k(c, q.result);
+        } else if (q.kind == RULSW_GONE) {
+            if (waits_gone(q.tag))
+                continue;
+            struct call *c = call_of(q.tag);
+            if (c) {
+                unask(c);
+                thread_forget(c);
+                free(c);
+            }
+        }
+    }
+}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""NNT's first registry (ticket 0084): ReactOS's hive sources (its
+"""NOT's first registry (ticket 0084): ReactOS's hive sources (its
 boot/bootdata/hive*.inf, the text its mkhive builds the binary hives
-from) to NNT's registry files, in Wine's text format (REGEDIT-like:
-[key] lines, "name"=data lines). NNT keeps its registry in these
-(nnt/nt_reg.c): machine.reg (\\Registry\\Machine) and user.reg
+from) to NOT's registry files, in Wine's text format (REGEDIT-like:
+[key] lines, "name"=data lines). NOT keeps its registry in these
+(not/nt_reg.c): machine.reg (\\Registry\\Machine) and user.reg
 (\\Registry\\User).
 
   tools/ros-reg.py REACTOS_SRC OUTDIR

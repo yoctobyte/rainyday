@@ -478,7 +478,7 @@ void trap(struct trapframe *tf)
            the copy returns -EFAULT, the process lives on (ticket 0024) */
         tf->rip = (uint64_t)(unsigned long)uaccess_fault;
     } else if (user && current && rulsw_trap(tf)) {
-        /* an NT process's exception or int 0x2d: answered by NNT (rulsw.c) */
+        /* an NT process's exception or int 0x2d: answered by NOT (rulsw.c) */
     } else if (current && (user || (tf->vector == 14 && read_cr2() < USER_TOP))) {
         int sig = fault_signal(tf->vector);
         struct k_sigaction *a = &current->sighand->act[sig];

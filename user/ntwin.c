@@ -1,4 +1,4 @@
-/* NNT's win32k (ticket 0084, M4): a window, through ReactOS's own user32.
+/* NOT's win32k (ticket 0084, M4): a window, through ReactOS's own user32.
    A class registered, a window made (WM_NCCREATE and WM_CREATE seen in its
    procedure, through win32k's callbacks), its handle, text, rectangles
    and extra bytes read back (user32 reads most of them straight from the
@@ -39,13 +39,13 @@ int main(void)
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(0);
-    wc.lpszClassName = L"NntTest";
+    wc.lpszClassName = L"NotTest";
     wc.cbWndExtra = 16;
     ATOM a = RegisterClassExW(&wc);
     printf("ntwin: class %s\n", a ? "registered" : "failed");
     if (!a)
         return 1;
-    HWND h = CreateWindowExW(0, L"NntTest", L"Hello NNT", WS_OVERLAPPEDWINDOW, 100, 50, 320, 200, 0, 0,
+    HWND h = CreateWindowExW(0, L"NotTest", L"Hello NOT", WS_OVERLAPPEDWINDOW, 100, 50, 320, 200, 0, 0,
                              wc.hInstance, (LPVOID)0x1234);
     printf("ntwin: window %s\n", h ? "made" : "failed");
     if (!h)
@@ -55,7 +55,7 @@ int main(void)
     if (IsWindow(h))
         printf("ntwin: IsWindow\n");
     WCHAR t[64];
-    if (GetWindowTextW(h, t, 64) == 9 && !lstrcmpW(t, L"Hello NNT"))
+    if (GetWindowTextW(h, t, 64) == 9 && !lstrcmpW(t, L"Hello NOT"))
         printf("ntwin: its text\n");
     RECT r;
     if (GetWindowRect(h, &r) && r.left == 100 && r.top == 50 && r.right == 420 && r.bottom == 250)

@@ -1,4 +1,4 @@
-/* NNT's win32k (ticket 0084, M4): input. A window that says what reaches
+/* NOT's win32k (ticket 0084, M4): input. A window that says what reaches
    it: button presses and releases (client coordinates, whether it has the
    focus, and the capture: SetCapture, ReleaseCapture), keys (WM_KEYDOWN, and WM_CHAR through
    TranslateMessage), its moves (WM_MOVE: a drag on the caption) and its
@@ -6,7 +6,7 @@
    sizes (WM_SIZE: maximized by its button, restored by the host's window
    manager, sized by its corner, minimized by its button, restored) and its
    end (the close button: WM_SYSCOMMAND SC_CLOSE, WM_CLOSE, WM_DESTROY).
-   The input comes from the display helper (rulswtest: nnt-ppm's input file).
+   The input comes from the display helper (rulswtest: not-ppm's input file).
      x86_64-w64-mingw32-gcc -O2 -o ntinput.exe ntinput.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
@@ -99,11 +99,11 @@ int main(void)
     wc.style = CS_DBLCLKS;
     wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_IBEAM);  /* (the host's text cursor over its client) */
     wc.hInstance = GetModuleHandleW(0);
-    wc.lpszClassName = L"NntInput";
+    wc.lpszClassName = L"NotInput";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     if (!RegisterClassExW(&wc))
         return 1;
-    HWND h = CreateWindowExW(0, L"NntInput", L"Input in NNT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, 0, 0,
+    HWND h = CreateWindowExW(0, L"NotInput", L"Input in NOT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, 0, 0,
                              wc.hInstance, 0);
     if (!h)
         return 1;

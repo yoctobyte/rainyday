@@ -12,14 +12,14 @@
    and its APC, a manual one waited on, wait-all, SignalObjectAndWait,
    PulseEvent, a duplicated handle, a named event opened; the time page
    moving (GetTickCount, GetSystemTimeAsFileTime), and the time-stamp
-   counter's mapping NNT publishes there (kusd_clock.h) agreeing with
+   counter's mapping NOT publishes there (kusd_clock.h) agreeing with
    QueryPerformanceCounter, never back, finer than 1 ms; ExitProcess with a
    thread still spinning. "crash":
    an access violation nobody handles: the process ends with 0xC0000005.
      x86_64-w64-mingw32-gcc -O2 -fno-tree-loop-distribute-patterns -nostdlib -e start -o ntm3.exe ntm3.c
        -lkernel32 -lgcc        (libgcc: ___chkstk_ms, the stack probe of the big array) */
 #include <windows.h>
-#include "../nnt/kusd_clock.h"
+#include "../not/kusd_clock.h"
 
 static HANDLE out;
 static volatile LONG caught_av, caught_bp, caught_raise, apcs;
@@ -337,7 +337,7 @@ void start(void)
             step = d;
     }
     say(step < 10000 ? "ntm3: system time in steps under 1 ms\n" : "ntm3: system time in ticks\n");
-    /* the counter's mapping: valid (NNT publishes it a second after its start) */
+    /* the counter's mapping: valid (NOT publishes it a second after its start) */
     const volatile unsigned char *kusd = (const volatile unsigned char *)0x7FFE0000;
     uint64_t c0, c1, prevns = 0;
     LARGE_INTEGER q0, q1;

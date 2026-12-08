@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# NNT's own face (owner 12-08: a dyslexia-friendly font for what NNT draws and the
+# NOT's own face (owner 12-08: a dyslexia-friendly font for what NOT draws and the
 # system's default faces): OpenDyslexic 0.91.12 (SIL OFL 1.1), fetched into
 # $RAINYDAY_PAYLOAD/fonts (default ~/rainyday-payload/fonts) with its licence.
-# NNT finds it in its Fonts directory (usr/lib/nnt/c/ReactOS/Fonts).
+# NOT finds it in its Fonts directory (usr/lib/not/c/ReactOS/Fonts).
 #   tools/fetch-fonts.sh
 set -euo pipefail
 out=${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/fonts

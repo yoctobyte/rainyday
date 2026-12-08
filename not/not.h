@@ -1,0 +1,222 @@
+/* NOT (nilOT: OT, "old technology", is our name for the NT interface): the userland server of NT processes (ticket 0084).
+   Shared by its files: not.c (the loop, calls, delegation), nt_proc.c
+   (processes, threads, the system), nt_mem.c (virtual memory),
+   nt_file.c (files, sections), nt_sync.c (events, waits), nt_csr.c
+   (the CSR server's part: kernel32's connects), nt_reg.c (the registry). */
+#ifndef NOT_H
+#define NOT_H
+#include <stdint.h>
+#include <stddef.h>
+#include <rainyday/rulsw.h>
+
+#define STATUS_SUCCESS              0x00000000u
+#define STATUS_PENDING              0x00000103u
+#define STATUS_USER_APC             0x000000C0u
+#define STATUS_BUFFER_OVERFLOW      0x80000005u
+#define STATUS_NO_MORE_ENTRIES      0x8000001Au
+#define STATUS_UNSUCCESSFUL         0xC0000001u
+#define STATUS_NOT_IMPLEMENTED      0xC0000002u
+#define STATUS_INVALID_INFO_CLASS   0xC0000003u
+#define STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
+#define STATUS_ACCESS_VIOLATION     0xC0000005u
+#define STATUS_INVALID_HANDLE       0xC0000008u
+#define STATUS_INVALID_PARAMETER    0xC000000Du
+#define STATUS_NO_SUCH_FILE         0xC000000Fu
+#define STATUS_END_OF_FILE          0xC0000011u
+#define STATUS_NO_MEMORY            0xC0000017u
+#define STATUS_CONFLICTING_ADDRESSES 0xC0000018u
+#define STATUS_MEMORY_NOT_ALLOCATED 0xC00000A0u
+#define STATUS_ACCESS_DENIED        0xC0000022u
+#define STATUS_BUFFER_TOO_SMALL     0xC0000023u
+#define STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
+#define STATUS_OBJECT_NAME_INVALID  0xC0000033u
+#define STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
+#define STATUS_OBJECT_NAME_COLLISION 0xC0000035u
+#define STATUS_OBJECT_PATH_NOT_FOUND 0xC000003Au
+#define STATUS_SECTION_NOT_IMAGE    0xC0000049u
+#define STATUS_INVALID_IMAGE_FORMAT 0xC000007Bu
+#define STATUS_INSUFFICIENT_RESOURCES 0xC000009Au
+#define STATUS_FILE_IS_A_DIRECTORY  0xC00000BAu
+#define STATUS_NOT_A_DIRECTORY      0xC0000103u
+#define STATUS_PORT_NOT_SET         0xC0000353u
+#define STATUS_IO_DEVICE_ERROR      0xC0000185u
+#define STATUS_INVALID_PAGE_PROTECTION 0xC0000045u
+#define STATUS_IMAGE_NOT_AT_BASE    0x40000003u
+
+/* Linux x86-64 system call numbers NOT delegates */
+enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
+       L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
+       L_openat = 257, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
+
+/* a call in progress: NOT's state for it until its answer */
+struct call {
+    struct rulsw_req q;
+    void (*k)(struct call *c, int64_t result);  /* where the delegated call's result goes */
+    uint64_t v[12];                             /* the handler's own */
+    void *p;
+    int busy;                                   /* a pending wait asked something of: not answered meanwhile */
+};
+
+extern int verbose;
+
+uint64_t arg(struct call *c, int i);            /* the i-th argument (0..), 0 if unreadable */
+int peek(int pid, uint64_t addr, void *buf, size_t n);
+int poke(int pid, uint64_t addr, const void *buf, size_t n);
+void done(struct call *c, uint32_t status);     /* the answer; c is freed */
+void done_value(struct call *c, uint64_t value);/* (win32k's calls: a value, 64 bits, not a status) */
+/* k 0: a call that does not come back (exit_group); c is freed */
+void delegate(struct call *c, void (*k)(struct call *, int64_t), uint64_t nr,
+              uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
+uint32_t out(struct call *c, uint64_t addr, uint64_t room, const void *data, uint64_t n, uint64_t retlen);
+uint64_t peb_of(struct call *c);
+/* room in the client for data a delegated call reads (a path): below its
+   stack pointer, where nothing lives while it waits (x64 Windows code
+   keeps no red zone); slot 0.. for more than one at a time */
+uint64_t scratch(struct call *c, int slot, const void *data, size_t n);
+uint32_t from_errno(int64_t r);                 /* a failed Linux call's -errno as an NTSTATUS */
+/* a UNICODE_STRING (in the client, at addr) as UTF-8 into buf; 0 or a status */
+uint32_t read_ustr(struct call *c, uint64_t addr, char *buf, size_t n);
+/* (the same: bytes of UTF-16 at addr) */
+/* a Linux pid or tid as NT shows ids: multiples of 4, as Windows' (gdi32 masks the low bits) */
+#define NT_ID(id) ((uint64_t)(uint32_t)(id) << 2)
+size_t utf8(uint32_t ch, char *o);              /* a character as UTF-8: its length */
+uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, size_t n);
+/* an OBJECT_ATTRIBUTES' name (RootDirectory must be 0 for now) */
+uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
+
+/* handles: per process, each a kind and its data */
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK };
+struct handle {
+    int kind;
+    int fd;                                     /* H_FILE, H_SECTION: the client's fd */
+    uint64_t x[4];
+    char *name;                                 /* its NT name (for names relative to it) */
+    char *path;                                 /* its Linux path */
+    struct obj *o;                              /* H_EVENT, H_MUTANT, H_SEMAPHORE, H_TIMER: the object (nt_sync.c) */
+};
+void obj_put(struct obj *o);                    /* a handle's reference dropped */
+struct obj *obj_get(struct obj *o);             /* another one (0: 0) */
+int process_alive(int pid);                     /* NOT knows it (not gone) */
+struct handle *handle_get(int pid, uint64_t h, int kind);   /* 0: none of that kind */
+uint64_t handle_new(int pid, int kind, struct handle **out);/* 0: no room */
+void handle_free(int pid, uint64_t h);
+void process_gone(int pid);
+
+/* the handlers (by name, in not.c's table) */
+typedef void handler(struct call *c);
+handler nt_query_information_process, nt_set_information_process, nt_query_system_information,
+        nt_query_information_thread, nt_set_information_thread, nt_terminate_process, nt_test_alert,
+        nt_query_performance_counter, nt_query_default_locale, nt_query_default_ui_language,
+        nt_query_install_ui_language;
+handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_memory,
+        nt_query_virtual_memory, nt_flush_instruction_cache;
+handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
+        nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
+        nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,
+        nt_query_directory_file, nt_open_section;
+handler nt_open_key, nt_create_key, nt_query_value_key, nt_enumerate_value_key, nt_set_value_key,
+        nt_delete_value_key, nt_delete_key, nt_query_key, nt_enumerate_key, nt_flush_key, nt_notify_change_key;
+void reg_init(void);                            /* the registry read in (nt_reg.c) */
+void reg_tick(void);                            /* changes written, a second after */
+size_t to_utf16(const char *s, uint16_t *o, size_t max);    /* UTF-8 to UTF-16 units (nt_file.c) */
+handler nt_continue, nt_create_thread, nt_resume_thread, nt_suspend_thread, nt_terminate_thread,
+        nt_queue_apc_thread, nt_get_context_thread, nt_alert_thread;
+handler exception, thread_start;                /* RULSW_NR_EXCEPTION, RULSW_NR_THREAD_START */
+void cont(struct call *c, uint64_t ctx);        /* RULSW_CONTINUE: the thread goes on from that CONTEXT; c freed */
+void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
+/* win32k's callbacks (nt_thread.c): the thread runs PEB->KernelCallbackTable[api](copy of buf, len);
+   at its NtCallbackReturn, k(that call, state, result, length, status), which ends the first call
+   with callback_finish(c, value) (rax) or calls back again with user_callback(c, ..); state is
+   freed with the callback (malloc'd or 0) */
+typedef void callback_k(struct call *c, void *state, const void *result, uint32_t len, uint32_t status);
+void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state);
+void callback_finish(struct call *c, uint64_t value);
+void callback_state_drop(struct call *c);   /* (the running callback's state freed: a chained step's own follows) */
+handler nt_callback_return;
+void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
+void unask(struct call *c);                     /* its answer came (or never will): out of the pending table */
+void interrupt(int tid);                        /* RULSW_INTERRUPT: the thread comes by (RULSW_NR_INTERRUPT) */
+struct call *waits_find(int pid, int tid);      /* its pending wait, left in place (0: none, or busy) */
+void waits_remove(struct call *c);              /* out of the wait list, not answered */
+void threads_end_others(struct call *c, uint32_t status);
+void thread_forget(struct call *c);             /* a call that went (RULSW_GONE): no thread holds it any more */
+handler thread_interrupted, nt_set_context_thread;
+void start_thread(struct call *c, uint64_t ctx, uint64_t gs, void (*k)(struct call *, int64_t));
+/* threads (nt_thread.c) */
+int thread_exited(int pid, uint64_t tid);       /* 1: gone (a wait on it is satisfied) */
+uint32_t thread_exit_status(int pid, uint64_t tid);
+uint64_t thread_teb(int pid, uint64_t tid);
+int thread_count(int pid);                      /* those not gone */
+int apc_pending(int pid, int tid);
+void apc_deliver(struct call *c, uint32_t status);  /* into its first queued APC; c answered */
+struct call *waits_take(int pid, int tid);      /* its pending alertable wait, out of the list (0: none) */
+void waits_wake(int pid);                       /* its waits that are satisfied now: answered */
+void threads_gone(int pid);
+handler nt_raise_exception, nt_raise_hard_error, nt_open_directory_object, nt_create_directory_object;
+handler nt_create_event, nt_set_event, nt_reset_event, nt_clear_event, nt_wait_for_single_object,
+        nt_wait_for_multiple_objects, nt_delay_execution, nt_create_keyed_event, nt_wait_for_keyed_event,
+        nt_release_keyed_event, nt_query_debug_filter_state;
+uint64_t event_new(int pid, int set, int manual);  /* a handle; 0: no room */
+handler nt_create_mutant, nt_create_semaphore, nt_create_timer, nt_open_event, nt_open_mutant,
+        nt_open_semaphore, nt_open_timer, nt_pulse_event, nt_release_mutant, nt_release_semaphore,
+        nt_set_timer, nt_cancel_timer, nt_query_event, nt_query_mutant, nt_query_semaphore, nt_query_timer,
+        nt_signal_and_wait_for_single_object, nt_duplicate_object;
+void apc_queue(int pid, int tid, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2);   /* (an alertable waiter: woken) */
+int waits_expire(void);                         /* answers expired waits; ms to the next deadline, -1 none */
+int waits_gone(uint64_t tag);
+handler nt_connect_port, nt_secure_connect_port, nt_request_wait_reply_port, nt_register_thread_terminate_port;
+void sys_basic_info(uint8_t b[0x40]);           /* SYSTEM_BASIC_INFORMATION */
+uint32_t *console_cp(int pid, int output);      /* its console's input or output code page (0: no room) */
+handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
+/* nt_w32k.c: win32k's (M4) */
+handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
+handler nt_gdi_open_dcw;
+handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
+/* nt_win.c: windows, classes, messages */
+handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_existing_cursor_icon,
+        nt_user_create_window_ex, nt_user_def_set_text, nt_user_translate_message, nt_user_get_key_state,
+        nt_user_get_async_key_state, nt_user_set_capture, nt_user_set_focus, nt_user_call_no_param, nt_user_destroy_window, nt_user_set_window_long_ptr,
+        nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
+        nt_user_message_call, nt_user_get_thread_state;
+/* painting (nt_win.c), GDI (nt_gdi.c) */
+handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gdi_stretch_blt,
+        nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
+        nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
+        nt_gdi_create_dibitmap_internal, nt_gdi_create_pen, nt_gdi_ext_create_pen, nt_gdi_line_to, nt_gdi_rectangle,
+        nt_gdi_ellipse, nt_gdi_poly_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
+        nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
+        nt_gdi_rect_visible;
+handler nt_user_get_control_brush, nt_user_invalidate_rgn;
+handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
+        nt_user_get_scroll_bar_info, nt_user_set_scroll_bar_info, nt_user_draw_caption, nt_user_scroll_window_ex,
+        nt_user_set_prop, nt_user_remove_prop, nt_user_build_prop_list;
+handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_from_point, nt_user_get_monitor_info,
+        nt_user_get_ancestor, nt_user_get_atom_name;
+handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,
+        nt_user_translate_accelerator;
+handler nt_user_get_window_placement, nt_user_set_window_placement;
+handler nt_user_create_caret, nt_user_show_caret, nt_user_hide_caret;
+handler nt_user_register_window_message, nt_add_atom, nt_find_atom, nt_delete_atom, nt_query_information_atom;
+handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
+handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
+        nt_user_get_cursor_frame_info, nt_user_set_cursor;
+handler nt_user_call_two_param, nt_user_system_parameters_info, nt_user_set_active_window, nt_user_get_foreground_window;
+handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_menu, nt_user_remove_menu,
+    nt_user_check_menu_item, nt_user_enable_menu_item, nt_user_set_menu_default_item, nt_user_thunked_menu_info,
+    nt_user_track_popup_menu_ex, nt_user_end_menu, nt_user_set_menu, nt_user_get_menu_item_rect,
+    nt_user_hilite_menu_item, nt_user_get_system_menu;
+void nt_user_create_menu(struct call *c, int popup);
+handler nt_user_show_window, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
+        nt_user_redraw_window, nt_user_get_update_rect, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
+        nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
+handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,
+        nt_gdi_get_stock_object, nt_gdi_delete_object_app;
+handler nt_gdi_ext_text_out_w, nt_gdi_hfont_create, nt_gdi_select_font, nt_gdi_get_text_metrics_w, nt_gdi_get_outline_text_metrics_internal_w, nt_gdi_get_transform,
+        nt_gdi_get_text_extent, nt_gdi_get_text_extent_ex_w, nt_gdi_get_char_width_w, nt_gdi_get_char_abc_widths_w,
+        nt_gdi_get_text_face_w, nt_gdi_create_rect_rgn, nt_gdi_ext_select_clip_rgn,
+        nt_gdi_intersect_clip_rect, nt_gdi_get_random_rgn;
+void w32k_init(void);
+void win_timers(void);                          /* the main loop's tick: SetTimer's timers due */
+void w32k_gone(int pid);
+
+#endif

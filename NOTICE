@@ -51,11 +51,11 @@ the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). That part stays under the
 Apache License 2.0; the rest of Rainyday is MIT.
 
-stb_truetype. NNT's font rasteriser (nnt/stb_truetype.h, v1.28, used by
-nnt/nt_font.c) is Sean Barrett's stb_truetype, Copyright (c) 2017 Sean
+stb_truetype. NOT's font rasteriser (not/stb_truetype.h, v1.28, used by
+not/nt_font.c) is Sean Barrett's stb_truetype, Copyright (c) 2017 Sean
 Barrett, used under its MIT licence (its alternative is public domain);
 the file is unmodified and carries its licence at its end. The fonts it
-draws are ReactOS's, read from the ReactOS installation NNT runs, not part
+draws are ReactOS's, read from the ReactOS installation NOT runs, not part
 of this repository.
 
 Third-party software that Rainyday runs (BusyBox, Alpine Linux and its

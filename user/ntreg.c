@@ -1,8 +1,8 @@
-/* NNT's registry (ticket 0084), through ntdll's own calls (advapi32
+/* NOT's registry (ticket 0084), through ntdll's own calls (advapi32
    needs user32, which waits for M4): a key made under HKLM\SOFTWARE,
    values of each kind set and read back (a short buffer: the size and
    STATUS_BUFFER_OVERFLOW), the key found among SOFTWARE's subkeys, its
-   values enumerated, ReactOS's code page table found (the hive NNT
+   values enumerated, ReactOS's code page table found (the hive NOT
    loaded), a value and the key deleted (the open handle then finds a
    deleted key), a volatile key, and a key kept (NtFlushKey: on disk at
    once, which the harness checks in the file).

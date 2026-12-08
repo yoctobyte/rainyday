@@ -1,0 +1,1167 @@
+/* NOT: threads, exceptions, APCs, NtContinue (RULSW M3; ticket 0084).
+
+   The kernel gives NOT three tools for a thread's registers (rulsw.h):
+   RULSW_GETCTX writes them as an NT CONTEXT into its memory, RULSW_CONTINUE
+   loads them from one (the call is over, the thread goes on from there),
+   RULSW_THREAD makes a new thread from one. With those NOT does what NT's
+   kernel does in user mode's name:
+
+   - an exception (a CPU fault the kernel forwards, or NtRaiseException):
+     below the thread's stack pointer the frame ntdll's
+     KiUserExceptionDispatcher expects (CONTEXT, EXCEPTION_RECORD, 8 bytes,
+     MACHINE_FRAME), then on to the dispatcher (a small "jump" CONTEXT:
+     rip the dispatcher, rsp the frame). A second chance (unhandled): the
+     process ends with the code.
+   - an APC: the frame of KiUserApcDispatcher (CONTEXT with P1-P4Home the
+     routine's arguments and the routine, MACHINE_FRAME); it calls the
+     routine, then NtContinue(frame, TRUE) back to where the thread was.
+     Delivered at NtTestAlert, NtContinue(.., TRUE) and alertable waits.
+   - a thread (NtCreateThread): a TEB, the APC frame of NT's thread start
+     (LdrInitializeThunk with ntdll's base, the caller's CONTEXT to
+     continue to) on its stack, and the clone started parked: on the
+     syscall instruction of an ntdll stub with RULSW_NR_THREAD_START in
+     eax. That first call NOT holds while the thread is suspended.
+   - stack growth: a fault in the thread's reserved stack below its
+     committed part commits down to it (NT's guard page, without the guard). */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "not.h"
+
+#define CTX_SIZE   0x4D0
+#define CTX_P1     0x00                 /* P1Home .. P4Home: 8 apart */
+#define CTX_FLAGS  0x30
+#define CTX_SEGCS  0x38
+#define CTX_SEGSS  0x42
+#define CTX_EFLAGS 0x44
+#define CTX_RAX    0x78
+#define CTX_RCX    0x80
+#define CTX_RDX    0x88
+#define CTX_RSP    0x98
+#define CTX_RIP    0xF8
+#define REC_SIZE   0x98
+#define MF_SIZE    0x28                 /* MACHINE_FRAME: Rip, SegCs, EFlags, Rsp, SegSs */
+#define EXC_FRAME  (CTX_SIZE + REC_SIZE + 8 + MF_SIZE)
+#define APC_FRAME  (CTX_SIZE + MF_SIZE + 8)
+#define CONTEXT_CONTROL 0x100001u
+#define STATUS_SINGLE_STEP 0x80000004u
+#define STATUS_BREAKPOINT 0x80000003u
+
+/* ---- ntdll's exports, found through the PEB's loader list ---- */
+
+static struct { int pid; uint64_t base; } ntdll_cache[64];
+
+static uint64_t ntdll_base(struct call *c)
+{
+    for (int i = 0; i < 64; i++)
+        if (ntdll_cache[i].pid == c->q.pid)
+            return ntdll_cache[i].base;
+    uint64_t peb = peb_of(c), ldr = 0, head, e;
+    if (!peb || peek(c->q.pid, peb + 0x18, &ldr, 8) || !ldr)
+        return 0;
+    head = ldr + 0x10;                  /* PEB_LDR_DATA.InLoadOrderModuleList */
+    if (peek(c->q.pid, head, &e, 8))
+        return 0;
+    for (int n = 0; e && e != head && n < 256; n++) {
+        struct { uint16_t len, max; uint32_t pad; uint64_t buf; } name;
+        uint16_t w[16];
+        uint64_t base = 0;
+        /* LDR_DATA_TABLE_ENTRY: DllBase 0x30, BaseDllName 0x58 */
+        if (peek(c->q.pid, e + 0x30, &base, 8) || peek(c->q.pid, e + 0x58, &name, sizeof name))
+            return 0;
+        if (name.len == 18 && !peek(c->q.pid, name.buf, w, 18)) {
+            char a[10];
+            for (int i = 0; i < 9; i++)
+                a[i] = (char)(w[i] | 0x20);
+            a[9] = 0;
+            if (!strcmp(a, "ntdll.dll")) {
+                for (int i = 0; i < 64; i++)
+                    if (!ntdll_cache[i].pid || i == 63) {
+                        ntdll_cache[i].pid = c->q.pid;
+                        ntdll_cache[i].base = base;
+                        break;
+                    }
+                return base;
+            }
+        }
+        if (peek(c->q.pid, e, &e, 8))
+            return 0;
+    }
+    return 0;
+}
+
+static uint64_t ntdll_sym(struct call *c, const char *sym)
+{
+    uint64_t b = ntdll_base(c);
+    uint32_t pe, dir[2], ed[10];
+    if (!b || peek(c->q.pid, b + 0x3C, &pe, 4) || peek(c->q.pid, b + pe + 24 + 112, dir, 8) ||
+        !dir[0] || peek(c->q.pid, b + dir[0], ed, sizeof ed))
+        return 0;
+    uint32_t n = ed[6], funcs = ed[7], names = ed[8], ords = ed[9];
+    size_t want = strlen(sym) + 1;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t nrva;
+        char s[64];
+        if (peek(c->q.pid, b + names + 4 * i, &nrva, 4) || peek(c->q.pid, b + nrva, s, want))
+            return 0;
+        if (!memcmp(s, sym, want)) {
+            uint16_t o;
+            uint32_t f;
+            if (peek(c->q.pid, b + ords + 2 * i, &o, 2) || peek(c->q.pid, b + funcs + 4 * o, &f, 4))
+                return 0;
+            return b + f;
+        }
+    }
+    return 0;
+}
+
+/* a jump CONTEXT (control only: rip, rsp, eflags) written at at */
+static int jump_ctx(struct call *c, uint64_t at, uint64_t rip, uint64_t rsp)
+{
+    uint8_t j[CTX_SIZE] = { 0 };
+    *(uint32_t *)(j + CTX_FLAGS) = CONTEXT_CONTROL;
+    *(uint32_t *)(j + CTX_EFLAGS) = 0x202;
+    *(uint64_t *)(j + CTX_RSP) = rsp;
+    *(uint64_t *)(j + CTX_RIP) = rip;
+    return poke(c->q.pid, at, j, sizeof j);
+}
+
+static int machine_frame(struct call *c, uint64_t at, uint64_t rip, uint64_t rsp)
+{
+    uint64_t mf[5] = { rip, 0x33, 0x202, rsp, 0x2B };
+    return poke(c->q.pid, at, mf, sizeof mf);
+}
+
+/* ---- exceptions ---- */
+
+/* the frame at f (CONTEXT there, the record after it) is written: on to the dispatcher */
+static void to_dispatcher(struct call *c, uint64_t f)
+{
+    uint64_t disp = ntdll_sym(c, "KiUserExceptionDispatcher"), rip = 0, rsp = 0;
+    peek(c->q.pid, f + CTX_RIP, &rip, 8);
+    peek(c->q.pid, f + CTX_RSP, &rsp, 8);
+    uint64_t j = (f - CTX_SIZE) & ~15ull;
+    if (!disp || machine_frame(c, f + CTX_SIZE + REC_SIZE + 8, rip, rsp) || jump_ctx(c, j, disp, f)) {
+        fprintf(stderr, "not: %d/%d: no exception dispatch (dispatcher %#llx)\n", c->q.pid, c->q.tid,
+                (unsigned long long)disp);
+        done(c, STATUS_UNSUCCESSFUL);   /* (a fault: the signal; a raise: the call fails) */
+        return;
+    }
+    cont(c, j);
+}
+
+/* where an address is: "module+offset" from the process's loader list (PEB->Ldr), else "" */
+static void where(struct call *c, uint64_t a, char *out, size_t n)
+{
+    uint64_t peb = 0, ldr = 0, head, e;
+    out[0] = 0;
+    if (peek(c->q.pid, c->q.teb + 0x60, &peb, 8) || !peb || peek(c->q.pid, peb + 0x18, &ldr, 8) || !ldr)
+        return;
+    head = ldr + 0x10;                  /* InLoadOrderModuleList */
+    if (peek(c->q.pid, head, &e, 8))
+        return;
+    for (int i = 0; e && e != head && i < 256; i++) {
+        uint64_t base = 0, name[2] = { 0, 0 };
+        uint32_t size = 0;
+        if (peek(c->q.pid, e + 0x30, &base, 8) || peek(c->q.pid, e + 0x40, &size, 4) ||
+            peek(c->q.pid, e + 0x58, name, 16))
+            return;
+        if (a >= base && a < base + size) {
+            char m[128];
+            if (read_wstr(c, name[1], (uint32_t)(name[0] & 0xFFFF), m, sizeof m))
+                snprintf(m, sizeof m, "?");
+            snprintf(out, n, "%s+%#llx", m, (unsigned long long)(a - base));
+            return;
+        }
+        if (peek(c->q.pid, e, &e, 8))
+            return;
+    }
+}
+
+static void unhandled(struct call *c, uint32_t code, uint64_t addr, uint64_t rsp)
+{
+    char m[160];
+    where(c, addr, m, sizeof m);
+    fprintf(stderr, "not: %d/%d: unhandled exception %#x at %#llx %s: the process ends\n", c->q.pid, c->q.tid, code,
+            (unsigned long long)addr, m);
+    for (int i = 0, k = 0; rsp && i < 1024 && k < 16; i++) {    /* (what looks like return addresses on its stack) */
+        uint64_t v;
+        if (peek(c->q.pid, rsp + 8 * (uint64_t)i, &v, 8))
+            break;
+        where(c, v, m, sizeof m);
+        if (m[0]) {
+            fprintf(stderr, "not:   stack +%#x: %s\n", 8 * i, m);
+            k++;
+        }
+    }
+    process_gone(c->q.pid);
+    delegate(c, 0, L_exit_group, code, 0, 0, 0, 0, 0);
+}
+
+/* v: 0 vector, 1 error, 2 cr2, 3 the frame */
+static void fault_saved(struct call *c, int64_t r)
+{
+    uint64_t f = c->v[3];
+    if (r < 0) {                        /* (no room on its stack: the signal) */
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    uint8_t rec[REC_SIZE] = { 0 };
+    uint32_t code;
+    uint64_t rip = c->q.rip, *info = (uint64_t *)(rec + 0x20);
+    uint32_t np = 0;
+    switch (c->v[0]) {
+    case 0: code = 0xC0000094; break;                   /* STATUS_INTEGER_DIVIDE_BY_ZERO */
+    case 1: code = STATUS_SINGLE_STEP; break;
+    case 3: {                                           /* int3: at the instruction, as NT */
+        uint8_t b = 0;
+        code = STATUS_BREAKPOINT;
+        if (!peek(c->q.pid, rip - 1, &b, 1) && b == 0xCC) {
+            rip--;
+            poke(c->q.pid, f + CTX_RIP, &rip, 8);
+        }
+        np = 1;
+        break;
+    }
+    case 4: code = 0xC0000095; break;                   /* STATUS_INTEGER_OVERFLOW */
+    case 5: code = 0xC000008C; break;                   /* STATUS_ARRAY_BOUNDS_EXCEEDED */
+    case 6: code = 0xC000001D; break;                   /* STATUS_ILLEGAL_INSTRUCTION */
+    case 13:                                            /* #GP: an access violation, address unknown */
+        code = 0xC0000005;
+        info[0] = 0;
+        info[1] = ~0ull;
+        np = 2;
+        break;
+    case 14:
+        code = 0xC0000005;                              /* STATUS_ACCESS_VIOLATION: read 0, write 1, execute 8 */
+        info[0] = c->v[1] & 0x10 ? 8 : c->v[1] & 2 ? 1 : 0;
+        info[1] = c->v[2];
+        np = 2;
+        break;
+    case 16: code = 0xC0000090; break;                  /* STATUS_FLOAT_INVALID_OPERATION */
+    case 17: code = 0x80000002; break;                  /* STATUS_DATATYPE_MISALIGNMENT */
+    case 19: code = 0xC00002B5; break;                  /* STATUS_FLOAT_MULTIPLE_TRAPS */
+    default: code = 0xC000001D; break;
+    }
+    *(uint32_t *)(rec + 0) = code;
+    *(uint64_t *)(rec + 0x10) = rip;
+    *(uint32_t *)(rec + 0x18) = np;
+    if (verbose)
+        fprintf(stderr, "not:   %d/%d: exception %#x at %#llx\n", c->q.pid, c->q.tid, code, (unsigned long long)rip);
+    if (poke(c->q.pid, f + CTX_SIZE, rec, sizeof rec)) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    to_dispatcher(c, f);
+}
+
+static void retry_saved(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    cont(c, c->v[3]);                   /* the same instruction again */
+}
+
+static void grown_then_retry(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    poke(c->q.pid, c->q.teb + 0x10, &c->v[4], 8);
+    get_context(c, c->v[3], retry_saved);
+}
+
+/* RULSW_NR_EXCEPTION(vector, error, cr2) */
+void exception(struct call *c)
+{
+    c->v[0] = c->q.arg[0];
+    c->v[1] = c->q.arg[1];
+    c->v[2] = c->q.arg[2];
+    c->v[3] = (c->q.rsp - EXC_FRAME) & ~15ull;
+    if (c->v[0] == 14 && c->q.teb) {    /* its stack, reserved but not committed: grow it */
+        uint64_t limit = 0, bottom = 0, a = c->v[2];
+        peek(c->q.pid, c->q.teb + 0x10, &limit, 8);
+        peek(c->q.pid, c->q.teb + 0x1478, &bottom, 8);
+        if (bottom && a >= bottom && a < limit && limit - (a & ~0xFFFull) <= (64u << 20)) {
+            /* (16 KiB more than the fault needs: room for the CONTEXT the retry goes through) */
+            uint64_t lo = (a & ~0xFFFull) > bottom + 0x4000 ? (a & ~0xFFFull) - 0x4000 : bottom;
+            c->v[4] = lo;
+            c->v[3] = (c->q.rsp - CTX_SIZE - 0x100) & ~15ull;
+            if (verbose)
+                fprintf(stderr, "not:   %d/%d: stack grows to %#llx\n", c->q.pid, c->q.tid, (unsigned long long)lo);
+            delegate(c, grown_then_retry, L_mprotect, lo, limit - lo, PROT_READ | PROT_WRITE, 0, 0, 0);
+            return;
+        }
+    }
+    get_context(c, c->v[3], fault_saved);
+}
+
+/* NtRaiseException(record, context, first chance) */
+void nt_raise_exception(struct call *c)
+{
+    uint8_t ctx[CTX_SIZE], rec[REC_SIZE];
+    if (peek(c->q.pid, arg(c, 0), rec, sizeof rec) || peek(c->q.pid, arg(c, 1), ctx, sizeof ctx)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint32_t code = *(uint32_t *)rec;
+    if (!(uint8_t)arg(c, 2)) {          /* the second chance: none handled it */
+        unhandled(c, code, *(uint64_t *)(rec + 0x10), *(uint64_t *)(ctx + CTX_RSP));
+        return;
+    }
+    if (verbose)
+        fprintf(stderr, "not:   %d/%d: raised %#x\n", c->q.pid, c->q.tid, code);
+    uint64_t f = (*(uint64_t *)(ctx + CTX_RSP) - EXC_FRAME) & ~15ull;
+    if (poke(c->q.pid, f, ctx, sizeof ctx) || poke(c->q.pid, f + CTX_SIZE, rec, sizeof rec)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    to_dispatcher(c, f);
+}
+
+/* ---- threads ---- */
+
+#define NTHREAD 512
+static struct thr {
+    int pid, tid;
+    int suspend, gone;
+    uint32_t status;                    /* its exit status (STATUS_PENDING while it runs) */
+    uint64_t frame, teb;                /* its start: the APC frame of LdrInitializeThunk */
+    struct call *parked;                /* its first call, held while suspended */
+    struct call *held;                  /* stopped: its RULSW_NR_INTERRUPT call, or its own NtSuspendThread */
+    int intr_sent, busy;                /* an interrupt on its way; an operation in flight */
+    struct apc { struct apc *next; uint64_t routine, a[3]; } *apcs;
+    struct op { struct op *next; int kind; uint32_t status; struct call *req; } *ops;  /* waiting for it to stop */
+    struct cb *cbs;                     /* win32k's callbacks it is in, innermost first */
+} thr[NTHREAD];
+
+/* a callback in progress: the call it came from (its context, kept here
+   and put back at f when it is over), what goes on after it */
+struct cb {
+    struct cb *next;
+    uint64_t f;                         /* where the context goes back (above the callback's stack) */
+    uint8_t ctx[CTX_SIZE];
+    callback_k *k;
+    void *state;
+};
+enum { OP_GET, OP_SET, OP_TERM };
+
+static struct thr *thread(int pid, int tid, int make)
+{
+    struct thr *free_one = 0;
+    for (int i = 0; i < NTHREAD; i++) {
+        if (thr[i].pid == pid && thr[i].tid == tid)
+            return &thr[i];
+        if (!thr[i].pid && !free_one)
+            free_one = &thr[i];
+    }
+    if (!make || !free_one)
+        return 0;
+    memset(free_one, 0, sizeof *free_one);
+    free_one->pid = pid;
+    free_one->tid = tid;
+    free_one->status = STATUS_PENDING;
+    return free_one;
+}
+
+/* a thread handle (or -2, this thread) to its record */
+static struct thr *thread_of_handle(struct call *c, uint64_t h)
+{
+    if (h == (uint64_t)-2)
+        return thread(c->q.pid, c->q.tid, 1);
+    struct handle *x = handle_get(c->q.pid, h, H_THREAD);
+    return x ? thread(c->q.pid, (int)x->x[0], 1) : 0;
+}
+
+int thread_exited(int pid, uint64_t tid)
+{
+    struct thr *t = thread(pid, (int)tid, 0);
+    return t && t->gone;
+}
+
+uint32_t thread_exit_status(int pid, uint64_t tid)
+{
+    struct thr *t = thread(pid, (int)tid, 0);
+    return t ? t->status : STATUS_PENDING;
+}
+
+uint64_t thread_teb(int pid, uint64_t tid)
+{
+    struct thr *t = thread(pid, (int)tid, 0);
+    return t ? t->teb : 0;
+}
+
+int thread_count(int pid)
+{
+    int n = 0;
+    for (int i = 0; i < NTHREAD; i++)
+        n += thr[i].pid == pid && !thr[i].gone;
+    return n;
+}
+
+void threads_gone(int pid)
+{
+    for (int i = 0; i < NTHREAD; i++)
+        if (thr[i].pid == pid) {
+            while (thr[i].apcs) {
+                struct apc *a = thr[i].apcs;
+                thr[i].apcs = a->next;
+                free(a);
+            }
+            while (thr[i].ops) {
+                struct op *o = thr[i].ops;
+                thr[i].ops = o->next;
+                free(o);
+            }
+            while (thr[i].cbs) {
+                struct cb *b = thr[i].cbs;
+                thr[i].cbs = b->next;
+                free(b->state);
+                free(b);
+            }
+            if (thr[i].parked)
+                unask(thr[i].parked);
+            if (thr[i].held)
+                unask(thr[i].held);
+            free(thr[i].parked);
+            free(thr[i].held);
+            memset(&thr[i], 0, sizeof thr[i]);
+        }
+    for (int i = 0; i < 64; i++)
+        if (ntdll_cache[i].pid == pid)
+            ntdll_cache[i].pid = 0;
+}
+
+/* NtCreateThread(handle*, access, oa, process, clientid*, context*, initialteb*, suspended)
+   p: the caller's CONTEXT; v: 0 the TEB, 1 the frame, 2 the parking CONTEXT, 3 suspended */
+static void created(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        free(c->p);
+        done(c, from_errno(r));
+        return;
+    }
+    int tid = (int)r;
+    struct thr *t = thread(c->q.pid, tid, 1);
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_THREAD, &h);
+    free(c->p);
+    c->p = 0;
+    if (!t || !hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);    /* (the thread is parked for good: rare) */
+        return;
+    }
+    t->suspend = (int)c->v[3];
+    t->frame = c->v[1];
+    t->teb = c->v[0];
+    h->x[0] = (uint64_t)tid;
+    uint64_t id[2] = { NT_ID(c->q.pid), NT_ID(tid) };
+    poke(c->q.pid, c->v[0] + 0x40, id, 16);            /* ClientId */
+    poke(c->q.pid, c->v[0] + 0x7D8, id, 16);           /* RealClientId */
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), id, 16);
+    if (verbose)
+        fprintf(stderr, "not:   thread %d made%s\n", tid, t->suspend ? ", suspended" : "");
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+static void teb_mapped(struct call *c, int64_t r)
+{
+    uint8_t *ctx = c->p;
+    if (r < 0 && r > -4096) {
+        free(ctx);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    uint64_t teb = (uint64_t)r, it[5];             /* INITIAL_TEB: OldStackBase, OldStackLimit, StackBase, StackLimit, AllocatedStackBase */
+    c->v[0] = teb;
+    if (peek(c->q.pid, arg(c, 6), it, sizeof it)) {
+        free(ctx);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint64_t peb = peb_of(c), thunk = ntdll_sym(c, "LdrInitializeThunk"), apc = ntdll_sym(c, "KiUserApcDispatcher"),
+             testalert = ntdll_sym(c, "NtTestAlert"), nbase = ntdll_base(c);
+    uint8_t stub[10] = { 0 };
+    if (!thunk || !apc || !testalert || peek(c->q.pid, testalert, stub, sizeof stub) || stub[8] != 0x0F ||
+        stub[9] != 0x05) {
+        fprintf(stderr, "not: NtCreateThread: ntdll's thread start not found\n");
+        free(ctx);
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    /* the TEB */
+    uint8_t *t = calloc(1, 0x2000);
+    if (!t) {
+        free(ctx);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    *(uint64_t *)(t + 0x08) = it[2];               /* StackBase */
+    *(uint64_t *)(t + 0x10) = it[3];               /* StackLimit */
+    *(uint64_t *)(t + 0x30) = teb;                 /* Self */
+    *(uint64_t *)(t + 0x40) = NT_ID(c->q.pid);  /* ClientId (the thread's id: once made) */
+    *(uint64_t *)(t + 0x60) = peb;
+    *(uint32_t *)(t + 0x108) = 0x409;              /* CurrentLocale */
+    *(uint16_t *)(t + 0x125A) = 261 * 2;           /* StaticUnicodeString over StaticUnicodeBuffer */
+    *(uint64_t *)(t + 0x1260) = teb + 0x1268;
+    *(uint64_t *)(t + 0x1478) = it[4];             /* DeallocationStack */
+    int bad = poke(c->q.pid, teb, t, 0x2000);
+    free(t);
+    /* NT's thread start: an APC to LdrInitializeThunk(0, ntdll's base, 0), the CONTEXT the caller gave
+       to go on with afterwards (KiUserApcDispatcher's NtContinue) */
+    uint64_t rsp = *(uint64_t *)(ctx + CTX_RSP), rip = *(uint64_t *)(ctx + CTX_RIP);
+    uint64_t f = (rsp - APC_FRAME) & ~15ull;
+    *(uint64_t *)(ctx + CTX_P1) = 0;
+    *(uint64_t *)(ctx + CTX_P1 + 8) = nbase;
+    *(uint64_t *)(ctx + CTX_P1 + 16) = 0;
+    *(uint64_t *)(ctx + CTX_P1 + 24) = thunk;
+    bad |= poke(c->q.pid, f, ctx, CTX_SIZE) || machine_frame(c, f + CTX_SIZE, rip, rsp);
+    /* where the clone starts: parked on NtTestAlert's syscall, RULSW_NR_THREAD_START in eax,
+       on to KiUserApcDispatcher (rsp the frame) when let go */
+    uint8_t p[CTX_SIZE] = { 0 };
+    *(uint32_t *)(p + CTX_FLAGS) = 0x100003;       /* CONTEXT_AMD64 | CONTROL | INTEGER */
+    *(uint32_t *)(p + CTX_EFLAGS) = 0x202;
+    *(uint64_t *)(p + CTX_RAX) = RULSW_NR_THREAD_START;
+    *(uint64_t *)(p + CTX_RSP) = f;
+    *(uint64_t *)(p + CTX_RIP) = testalert + 8;
+    uint64_t pa = (f - CTX_SIZE) & ~15ull;
+    bad |= poke(c->q.pid, pa, p, sizeof p);
+    if (bad) {
+        free(ctx);
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    c->v[1] = f;
+    c->v[2] = pa;
+    c->v[4] = apc;
+    start_thread(c, pa, teb, created);
+}
+
+void nt_create_thread(struct call *c)
+{
+    if (arg(c, 3) != (uint64_t)-1) {
+        done(c, STATUS_NOT_IMPLEMENTED);           /* (into another process: later) */
+        return;
+    }
+    uint8_t *ctx = malloc(CTX_SIZE);
+    if (!ctx || peek(c->q.pid, arg(c, 5), ctx, CTX_SIZE)) {
+        free(ctx);
+        done(c, ctx ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY);
+        return;
+    }
+    thread(c->q.pid, c->q.tid, 1);                 /* (the caller has a record too: counts) */
+    c->p = ctx;
+    c->v[3] = (uint8_t)arg(c, 7) != 0;
+    delegate(c, teb_mapped, L_mmap, 0, 0x2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+}
+
+/* the parked first call: on to KiUserApcDispatcher with the start frame */
+static void let_go(struct thr *t)
+{
+    struct call *c = t->parked;
+    t->parked = 0;
+    uint64_t apc = ntdll_sym(c, "KiUserApcDispatcher");
+    uint64_t j = (t->frame - CTX_SIZE - 0x10) & ~15ull;
+    if (!apc || jump_ctx(c, j, apc, t->frame)) {
+        fprintf(stderr, "not: thread %d: cannot start\n", t->tid);
+        delegate(c, 0, 60 /* exit */, STATUS_UNSUCCESSFUL, 0, 0, 0, 0, 0);
+        return;
+    }
+    cont(c, j);
+}
+
+/* RULSW_NR_THREAD_START: a new thread's first call */
+void thread_start(struct call *c)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 0);
+    if (!t || !t->frame) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    t->parked = c;
+    if (!t->suspend)
+        let_go(t);
+}
+
+/* ---- another thread: operations once it is stopped ----
+
+   Get or set its registers, or end it, when it is held: stopped by
+   RULSW_INTERRUPT on its way back to user mode, or in its own
+   NtSuspendThread; or before its start (on its start CONTEXT in memory);
+   or in a wait NOT holds (on that call: kept busy meanwhile, so the wait
+   is not answered under it). Else NOT interrupts it and the operations
+   wait for it to come by. A thread held and not suspended goes on once
+   its operations are done. */
+
+static void run_ops(struct thr *t);
+
+static void op_pop(struct thr *t, uint32_t st)
+{
+    struct op *o = t->ops;
+    if (!o)
+        return;
+    t->ops = o->next;
+    if (o->req)
+        done(o->req, st);
+    free(o);
+}
+
+static void op_done(struct call *c, int64_t r)
+{
+    struct thr *t = &thr[c->v[11]];
+    int pid = t->pid;
+    unask(c);
+    c->busy = 0;
+    t->busy = 0;
+    op_pop(t, r < 0 ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    run_ops(t);
+    waits_wake(pid);
+    if (t->pid && !t->held && apc_pending(pid, t->tid)) {
+        struct call *w = waits_take(pid, t->tid);
+        if (w)
+            apc_deliver(w, STATUS_USER_APC);
+    }
+}
+
+/* the CONTEXT at src (the requester's) into the start CONTEXT at dst, the parts its flags name */
+static int ctx_merge(struct call *c, uint64_t dst, uint64_t src)
+{
+    uint8_t a[CTX_SIZE], b[CTX_SIZE];
+    if (peek(c->q.pid, dst, a, sizeof a) || peek(c->q.pid, src, b, sizeof b))
+        return -1;
+    uint32_t f = *(uint32_t *)(b + CTX_FLAGS);
+    if (f & 1) {                        /* CONTROL: SegCs, EFlags, Rsp, Rip */
+        memcpy(a + CTX_SEGCS, b + CTX_SEGCS, 2);
+        memcpy(a + CTX_EFLAGS, b + CTX_EFLAGS, 4);
+        memcpy(a + CTX_RSP, b + CTX_RSP, 8);
+        memcpy(a + CTX_RIP, b + CTX_RIP, 8);
+    }
+    if (f & 2) {                        /* INTEGER: rax..r15 but rsp */
+        memcpy(a + CTX_RAX, b + CTX_RAX, CTX_RSP - CTX_RAX);
+        memcpy(a + CTX_RSP + 8, b + CTX_RSP + 8, CTX_RIP - CTX_RSP - 8);
+    }
+    if (f & 8) {                        /* FLOATING_POINT: MxCsr, the FXSAVE area */
+        memcpy(a + 0x34, b + 0x34, 4);
+        memcpy(a + 0x100, b + 0x100, 512);
+    }
+    return poke(c->q.pid, dst, a, sizeof a);
+}
+
+static void end_thread(struct thr *t, struct call *on, uint32_t status)
+{
+    t->gone = 1;
+    t->status = status;
+    if (verbose)
+        fprintf(stderr, "not:   thread %d ended (%#x)\n", t->tid, status);
+    delegate(on, 0, 60 /* exit: that thread */, status, 0, 0, 0, 0, 0);
+    while (t->ops)
+        op_pop(t, 0xC000004Bu);         /* STATUS_THREAD_IS_TERMINATING */
+}
+
+static void run_ops(struct thr *t)
+{
+    while (t->ops && !t->busy) {
+        struct op *o = t->ops;
+        uint64_t addr = o->req ? arg(o->req, 1) : 0;
+        if (t->parked && t->frame) {    /* not started: its start CONTEXT */
+            uint8_t ctx[CTX_SIZE];
+            uint32_t st = STATUS_SUCCESS;
+            if (o->kind == OP_GET)
+                st = peek(t->pid, t->frame, ctx, sizeof ctx) || poke(t->pid, addr, ctx, sizeof ctx)
+                     ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+            else if (o->kind == OP_SET)
+                st = ctx_merge(o->req, t->frame, addr) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+            else {
+                struct call *pc = t->parked;
+                t->parked = 0;
+                uint32_t status = o->status;
+                op_pop(t, STATUS_SUCCESS);
+                end_thread(t, pc, status);
+                waits_wake(t->pid);
+                return;
+            }
+            op_pop(t, st);
+            continue;
+        }
+        struct call *tc = t->held;
+        int waiting = 0;
+        if (!tc && (tc = waits_find(t->pid, t->tid)))
+            waiting = 1;
+        if (!tc) {                      /* running (or in a Linux call): stop it */
+            if (!t->intr_sent) {
+                t->intr_sent = 1;
+                interrupt(t->tid);
+            }
+            return;
+        }
+        if (o->kind == OP_TERM) {
+            uint32_t status = o->status;
+            if (waiting)
+                waits_remove(tc);
+            else
+                t->held = 0;
+            op_pop(t, STATUS_SUCCESS);
+            end_thread(t, tc, status);
+            waits_wake(t->pid);
+            return;
+        }
+        t->busy = 1;
+        tc->busy = 1;
+        tc->v[11] = (uint64_t)(t - thr);
+        if (o->kind == OP_GET)
+            get_context(tc, addr, op_done);
+        else
+            set_context(tc, addr, op_done);
+        return;
+    }
+    if (!t->ops && !t->busy && t->held && !t->suspend) {   /* nothing more: it goes on */
+        struct call *h = t->held;
+        t->held = 0;
+        done(h, STATUS_SUCCESS);
+    }
+}
+
+static void op_add(struct thr *t, int kind, struct call *req, uint32_t status)
+{
+    struct op *o = calloc(1, sizeof *o), **e = &t->ops;
+    if (!o) {
+        if (req)
+            done(req, STATUS_NO_MEMORY);
+        return;
+    }
+    o->kind = kind;
+    o->req = req;
+    o->status = status;
+    while (*e)
+        e = &(*e)->next;
+    *e = o;
+    run_ops(t);
+}
+
+void thread_forget(struct call *c)
+{
+    for (int i = 0; i < NTHREAD; i++) {
+        if (thr[i].held == c) {
+            thr[i].held = 0;
+            thr[i].busy = 0;
+        }
+        if (thr[i].parked == c)
+            thr[i].parked = 0;
+    }
+}
+
+/* RULSW_NR_INTERRUPT: a thread NOT stopped comes by */
+void thread_interrupted(struct call *c)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 1);
+    if (!t || t->gone) {
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    t->intr_sent = 0;
+    t->held = c;
+    run_ops(t);
+}
+
+/* NtResumeThread(handle, prev*), NtSuspendThread(handle, prev*) */
+void nt_resume_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint32_t prev = (uint32_t)t->suspend;
+    if (t->suspend > 0)
+        t->suspend--;
+    if (arg(c, 1))
+        poke(c->q.pid, arg(c, 1), &prev, 4);
+    done(c, STATUS_SUCCESS);
+    if (t->suspend)
+        return;
+    if (t->parked)
+        let_go(t);
+    else
+        run_ops(t);                     /* (held and nothing to do: it goes on) */
+}
+
+void nt_suspend_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t || t->gone) {
+        done(c, t ? 0xC000004Bu : STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint32_t prev = (uint32_t)t->suspend++;
+    if (arg(c, 1))
+        poke(c->q.pid, arg(c, 1), &prev, 4);
+    if (t->tid == c->q.tid) {           /* itself: this call is where it stays, until resumed */
+        t->held = c;
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+    if (!t->parked && !t->held && !t->intr_sent && !waits_find(t->pid, t->tid)) {
+        t->intr_sent = 1;               /* (running: stopped at the next tick; a wait: after it) */
+        interrupt(t->tid);
+    }
+}
+
+/* NtTerminateThread(handle, status): this thread (0 or -2), or another */
+void nt_terminate_thread(struct call *c)
+{
+    struct thr *t = arg(c, 0) ? thread_of_handle(c, arg(c, 0)) : thread(c->q.pid, c->q.tid, 1);
+    if (!t) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (t->gone) {
+        done(c, STATUS_SUCCESS);
+        return;
+    }
+    if (t->tid != c->q.tid) {
+        op_add(t, OP_TERM, c, (uint32_t)arg(c, 1));
+        return;
+    }
+    t->gone = 1;
+    t->status = (uint32_t)arg(c, 1);
+    int pid = c->q.pid;
+    if (thread_count(pid) == 0) {               /* the last one: the process ends (as NT) */
+        process_gone(pid);
+        delegate(c, 0, L_exit_group, t->status, 0, 0, 0, 0, 0);
+        return;
+    }
+    delegate(c, 0, 60 /* exit: this thread */, t->status, 0, 0, 0, 0, 0);
+    waits_wake(pid);
+}
+
+/* NtTerminateProcess(0, status): every thread of the process but the caller */
+void threads_end_others(struct call *c, uint32_t status)
+{
+    thread(c->q.pid, c->q.tid, 1);
+    for (int i = 0; i < NTHREAD; i++)
+        if (thr[i].pid == c->q.pid && thr[i].tid != c->q.tid && !thr[i].gone)
+            op_add(&thr[i], OP_TERM, 0, status);
+}
+
+/* ---- NtContinue, APCs, NtGetContextThread ---- */
+
+int apc_pending(int pid, int tid)
+{
+    struct thr *t = thread(pid, tid, 0);
+    return t && t->apcs;
+}
+
+/* the APC's frame at f: the CONTEXT there is where the thread goes after;
+   P1-P4Home the routine's three arguments and the routine */
+static void apc_into(struct call *c, uint64_t f)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 0);
+    struct apc *a = t ? t->apcs : 0;
+    uint64_t disp = ntdll_sym(c, "KiUserApcDispatcher"), rip = 0, rsp = 0;
+    if (!a || !disp) {
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    t->apcs = a->next;
+    uint64_t p[4] = { a->a[0], a->a[1], a->a[2], a->routine };
+    free(a);
+    peek(c->q.pid, f + CTX_RIP, &rip, 8);
+    peek(c->q.pid, f + CTX_RSP, &rsp, 8);
+    uint64_t j = (f - CTX_SIZE - 0x10) & ~15ull;
+    if (poke(c->q.pid, f + CTX_P1, p, sizeof p) || machine_frame(c, f + CTX_SIZE, rip, rsp) ||
+        jump_ctx(c, j, disp, f)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    cont(c, j);
+}
+
+/* v: 0 the status the interrupted call returns, 1 the frame */
+static void apc_saved(struct call *c, int64_t r)
+{
+    if (r < 0) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    uint64_t rax = (uint32_t)c->v[0];
+    poke(c->q.pid, c->v[1] + CTX_RAX, &rax, 8);
+    apc_into(c, c->v[1]);
+}
+
+void apc_deliver(struct call *c, uint32_t status)
+{
+    c->v[0] = status;
+    c->v[1] = (c->q.rsp - APC_FRAME) & ~15ull;
+    get_context(c, c->v[1], apc_saved);
+}
+
+/* NtContinue(context*, test alert) */
+void nt_continue(struct call *c)
+{
+    if ((uint8_t)arg(c, 1) && apc_pending(c->q.pid, c->q.tid)) {
+        /* the next APC first; the frame holds the context to go on with */
+        uint8_t ctx[CTX_SIZE];
+        if (peek(c->q.pid, arg(c, 0), ctx, sizeof ctx)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        uint64_t f = (*(uint64_t *)(ctx + CTX_RSP) - APC_FRAME) & ~15ull;
+        if (f + APC_FRAME > arg(c, 0) && f < arg(c, 0) + CTX_SIZE)
+            f = (arg(c, 0) - APC_FRAME) & ~15ull;   /* (not over the context it reads from) */
+        if (poke(c->q.pid, f, ctx, sizeof ctx)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        apc_into(c, f);
+        return;
+    }
+    cont(c, arg(c, 0));
+}
+
+/* NtQueueApcThread(thread, routine, arg1, arg2, arg3) */
+static int apc_add(struct thr *t, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    struct apc *a = malloc(sizeof *a);
+    if (!a)
+        return -1;
+    a->next = 0;
+    a->routine = routine;
+    a->a[0] = a0;
+    a->a[1] = a1;
+    a->a[2] = a2;
+    struct apc **e = &t->apcs;
+    while (*e)
+        e = &(*e)->next;
+    *e = a;
+    return 0;
+}
+
+/* an APC from NOT (a timer's): queued; an alertable waiter woken to run it */
+void apc_queue(int pid, int tid, uint64_t routine, uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    struct thr *t = thread(pid, tid, process_alive(pid));
+    if (!t || t->gone || apc_add(t, routine, a0, a1, a2))
+        return;
+    struct call *w = waits_take(pid, tid);
+    if (w)
+        apc_deliver(w, STATUS_USER_APC);
+}
+
+void nt_queue_apc_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t || apc_add(t, arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4))) {
+        done(c, t ? STATUS_NO_MEMORY : STATUS_INVALID_HANDLE);
+        return;
+    }
+    int pid = c->q.pid, tid = t->tid;
+    done(c, STATUS_SUCCESS);
+    struct call *w = waits_take(pid, tid);      /* in an alertable wait: it ends, the APC runs */
+    if (w)
+        apc_deliver(w, STATUS_USER_APC);
+}
+
+/* NtTestAlert(): the APCs queued run now */
+void nt_test_alert(struct call *c)
+{
+    if (apc_pending(c->q.pid, c->q.tid))
+        apc_deliver(c, STATUS_SUCCESS);
+    else
+        done(c, STATUS_SUCCESS);
+}
+
+void nt_alert_thread(struct call *c)
+{
+    done(c, thread_of_handle(c, arg(c, 0)) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE);
+}
+
+/* NtGetContextThread(thread, context*), NtSetContextThread(thread, context*) */
+static void got_context(struct call *c, int64_t r)
+{
+    done(c, r < 0 ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_get_context_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t || t->gone) {
+        done(c, t ? 0xC000004Bu : STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (t->tid == c->q.tid)
+        get_context(c, arg(c, 1), got_context);
+    else
+        op_add(t, OP_GET, c, 0);
+}
+
+void nt_set_context_thread(struct call *c)
+{
+    struct thr *t = thread_of_handle(c, arg(c, 0));
+    if (!t || t->gone) {
+        done(c, t ? 0xC000004Bu : STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (t->tid == c->q.tid)
+        cont(c, arg(c, 1));             /* (itself: on from that context, as NtContinue) */
+    else
+        op_add(t, OP_SET, c, 0);
+}
+
+/* ---- win32k's callbacks into user mode (NT's KeUserModeCallback) ----
+
+   The thread, in a call of win32k's, runs PEB->KernelCallbackTable[api]
+   (user32's apfnDispatch) through ntdll's KiUserCallbackDispatcher: below
+   its stack pointer the call's context (a copy kept by NOT: put back when
+   the callback is over), the argument buffer, and the UCALLOUT_FRAME
+   (P1-P4Home, Buffer, Length, ApiNumber, MACHINE_FRAME) the dispatcher
+   starts on. It ends with NtCallbackReturn(result, length, status): a call
+   of its own, which hands the result to what the first call does next
+   (k); that one ends the first call (callback_finish: its context back,
+   with the value in rax) or calls back again (on the same context). A
+   callback may itself make win32k calls that call back: one stack each
+   thread. */
+
+#define UCALLOUT_SIZE 0x58
+#define CB_MAGIC 0xCA11BAC4ull          /* (c->v[11]: c is an NtCallbackReturn, c->p its callback) */
+
+static void cb_run(struct call *c, struct cb *b, uint32_t api, const void *buf, uint32_t len)
+{
+    uint64_t disp = ntdll_sym(c, "KiUserCallbackDispatcher");
+    uint64_t rip = *(uint64_t *)(b->ctx + CTX_RIP), rsp = *(uint64_t *)(b->ctx + CTX_RSP);
+    uint64_t at = (b->f - len) & ~15ull;
+    uint64_t fr = (at - UCALLOUT_SIZE) & ~15ull;
+    uint64_t j = (fr - CTX_SIZE) & ~15ull;
+    struct { uint64_t p[4], buffer; uint32_t length, api; } h = { { 0 }, at, len, api };
+    struct thr *t = thread(c->q.pid, c->q.tid, 1);
+    if (!disp || !t || (len && poke(c->q.pid, at, buf, len)) || poke(c->q.pid, fr, &h, sizeof h) ||
+        machine_frame(c, fr + 0x30, rip, rsp) || jump_ctx(c, j, disp, fr)) {
+        fprintf(stderr, "not: %d/%d: callback %u: no room or no dispatcher\n", c->q.pid, c->q.tid, api);
+        /* (the first call fails) */
+        *(uint64_t *)(b->ctx + CTX_RAX) = STATUS_UNSUCCESSFUL;
+        if (!poke(c->q.pid, b->f, b->ctx, CTX_SIZE))
+            cont(c, b->f);
+        else
+            done(c, STATUS_UNSUCCESSFUL);
+        free(b->state);
+        free(b);
+        return;
+    }
+    b->next = t->cbs;
+    t->cbs = b;
+    if (verbose)
+        fprintf(stderr, "not:   callback %u (%u bytes)\n", api, len);
+    cont(c, j);
+}
+
+/* (the first call's context saved at v[0]: kept, and on) v: 1 api, 2 len; p: the buffer, then the cb */
+static void cb_saved(struct call *c, int64_t r)
+{
+    struct cb *b = c->p;
+    uint8_t *buf = (uint8_t *)(b + 1);
+    if (r < 0 || peek(c->q.pid, b->f, b->ctx, CTX_SIZE)) {
+        free(b->state);
+        free(b);
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    c->p = 0;
+    struct cb *nb = malloc(sizeof *nb);
+    if (!nb) {
+        free(b->state);
+        free(b);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    memcpy(nb, b, sizeof *nb);
+    cb_run(c, nb, (uint32_t)c->v[1], buf, (uint32_t)c->v[2]);
+    free(b);
+}
+
+void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state)
+{
+    if (c->v[11] == CB_MAGIC && c->p) {   /* again, from the same call: its context as it is */
+        struct cb *b = c->p;
+        c->p = 0;
+        c->v[11] = 0;
+        b->k = k;
+        b->state = state;
+        cb_run(c, b, api, buf, len);
+        return;
+    }
+    struct cb *b = malloc(sizeof *b + len);
+    if (!b) {
+        free(state);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    memset(b, 0, sizeof *b);
+    b->k = k;
+    b->state = state;
+    b->f = (c->q.rsp - CTX_SIZE) & ~15ull;
+    memcpy(b + 1, buf, len);
+    c->p = b;
+    c->v[1] = api;
+    c->v[2] = len;
+    get_context(c, b->f, cb_saved);
+}
+
+/* the running callback's state freed (a chained operation's next step: its own state follows) */
+void callback_state_drop(struct call *c)
+{
+    struct cb *b = c->v[11] == CB_MAGIC ? c->p : 0;
+    if (b) {
+        free(b->state);
+        b->state = 0;
+    }
+}
+
+void callback_finish(struct call *c, uint64_t value)
+{
+    struct cb *b = c->v[11] == CB_MAGIC ? c->p : 0;
+    c->p = 0;
+    c->v[11] = 0;
+    if (!b) {
+        done_value(c, value);
+        return;
+    }
+    *(uint64_t *)(b->ctx + CTX_RAX) = value;
+    int bad = poke(c->q.pid, b->f, b->ctx, CTX_SIZE);
+    uint64_t f = b->f;
+    free(b->state);
+    free(b);
+    if (bad)
+        done(c, STATUS_ACCESS_VIOLATION);
+    else
+        cont(c, f);
+}
+
+/* NtCallbackReturn(result, length, status) */
+void nt_callback_return(struct call *c)
+{
+    struct thr *t = thread(c->q.pid, c->q.tid, 0);
+    struct cb *b = t ? t->cbs : 0;
+    if (!b) {
+        done(c, 0xC0000258u);           /* STATUS_NO_CALLBACK_ACTIVE */
+        return;
+    }
+    uint32_t len = (uint32_t)arg(c, 1), st = (uint32_t)arg(c, 2);
+    uint8_t *res = 0;
+    if (len > (1u << 20) || (len && (!(res = malloc(len)) || peek(c->q.pid, arg(c, 0), res, len)))) {
+        free(res);
+        res = 0;
+        len = 0;
+        st = STATUS_ACCESS_VIOLATION;
+    }
+    t->cbs = b->next;
+    c->p = b;
+    c->v[11] = CB_MAGIC;
+    b->k(c, b->state, res, len, st);
+    free(res);
+}

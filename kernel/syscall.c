@@ -5511,7 +5511,7 @@ static long dispatch(struct trapframe *tf)
     uint64_t a0 = tf_arg(tf, 0), a1 = tf_arg(tf, 1), a2 = tf_arg(tf, 2);
     uint64_t a3 = tf_arg(tf, 3), a4 = tf_arg(tf, 4), a5 = tf_arg(tf, 5);
     if (rulsw_on(current))
-        return rulsw_syscall(tf);       /* an NT process: NNT serves it (rulsw.c; 0 without CONFIG_RULSW) */
+        return rulsw_syscall(tf);       /* an NT process: NOT serves it (rulsw.c; 0 without CONFIG_RULSW) */
     uint64_t nr = tf_nr(tf);
     current->sys_nr = (long)nr;
 #ifdef USER_ILP32

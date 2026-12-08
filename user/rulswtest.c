@@ -1,16 +1,16 @@
 /* RULSW's M0 test (ticket 0083): a Linux program that enters NT mode
    (prctl PR_RULSW_ENTER) and then makes raw NT system calls the way
-   ntdll's stubs do (mov r10, rcx; mov eax, N; syscall), served by NNT
-   (nnt/nnt.c). After the prctl every system call is an NT one: output
+   ntdll's stubs do (mov r10, rcx; mov eax, N; syscall), served by NOT
+   (not/not.c). After the prctl every system call is an NT one: output
    only through NtWriteFile. Exits through NtTerminateProcess with 42.
 
-     rulswtest          (nnt running) */
+     rulswtest          (not running) */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <rainyday/rulsw.h>
-#include "../nnt/ntnames.h"
+#include "../not/ntnames.h"
 
 uint32_t nt_nr;
 __asm__(".text\n.globl nt_stub\nnt_stub:\n"

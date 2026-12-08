@@ -1,10 +1,10 @@
-/* NNT's win32k (ticket 0084, M4): menus. A window with a menu bar (File:
+/* NOT's win32k (ticket 0084, M4): menus. A window with a menu bar (File:
    Open, a separator, Check (checked), Exit; Edit: Gray (grayed), Sub with
    Deep) and a context menu (TrackPopupMenuEx, TPM_RETURNCMD, on a right
    click). The model as user32 reads it (counts, strings, states,
    CheckMenuItem's and EnableMenuItem's old states, GetSubMenu), the client
    area made smaller by the bar, the bar's items' places (GetMenuItemRect),
-   then what the input does (the display helper's; rulswtest: nnt-ppm's
+   then what the input does (the display helper's; rulswtest: not-ppm's
    input file): WM_INITMENUPOPUP, WM_COMMAND, TrackPopupMenuEx's answer.
      x86_64-w64-mingw32-gcc -O2 -o ntmenu.exe ntmenu.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
@@ -42,11 +42,11 @@ int main(void)
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(0);
-    wc.lpszClassName = L"NntMenu";
+    wc.lpszClassName = L"NotMenu";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     if (!RegisterClassExW(&wc))
         return 1;
-    HWND h = CreateWindowExW(0, L"NntMenu", L"Menu in NNT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, 0, 0,
+    HWND h = CreateWindowExW(0, L"NotMenu", L"Menu in NOT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, 0, 0,
                              wc.hInstance, 0);
     if (!h)
         return 1;
