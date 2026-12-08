@@ -1383,6 +1383,16 @@ static void frame_activate(uint32_t w)
         A32(WND(w, state)) |= WNDS_ACTIVEFRAME;
 }
 
+/* the frames of w and its children, theirs too: drawn anew (shown: what was laid out hidden had none drawn) */
+static void frames_dirty(uint32_t w, int depth)
+{
+    if (depth > 32 || !(A32(WND(w, style)) & WS_VISIBLE))
+        return;
+    frame_dirty(w);
+    for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+        frames_dirty(OFF(ch), depth + 1);
+}
+
 /* shown or hidden (its style, what needs painting, the backend) */
 static void show(uint32_t w, int shown)
 {
@@ -1391,7 +1401,7 @@ static void show(uint32_t w, int shown)
         invalidate(w, 0, 1);
         if (top_level(w) == w && (A32(WND(w, style)) & WS_CAPTION) == WS_CAPTION)
             activate(w);
-        frame_dirty(w);
+        frames_dirty(w, 0);
     } else {
         A32(WND(w, style)) &= ~WS_VISIBLE;
         validate(w);
@@ -2390,7 +2400,8 @@ static void winpos_apply(struct winpos *p)
     if (top && (moved || sized))
         display_moved(w);
     if (!(p->flags & SWP_NOREDRAW) && visible(w)) {
-        if (sized || (p->flags & SWP_FRAMECHANGED)) {
+        if (sized || (!top && moved) || (p->flags & SWP_FRAMECHANGED)) {     /* (a child moved: its old bits not
+                                                                                  carried along; drawn again) */
             invalidate(w, 0, 1);
             frame_dirty(w);
         }
@@ -6050,4 +6061,14 @@ void nt_user_invalidate_rgn(struct call *c)
     }
     invalidate(w, k >= 2 ? r : 0, (uint32_t)arg(c, 2) != 0);
     done_value(c, 1);
+}
+
+/* NtUserDrawCaption(hwnd, hdc, rect, flags): user32 asks for it when a title changes (DC_DRAWCAPTIONMD);
+   ours: the window's frame drawn again, its caption with it */
+void nt_user_draw_caption(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    if (w)
+        frame_dirty(w);
+    done_value(c, w != 0);
 }

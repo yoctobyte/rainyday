@@ -265,7 +265,7 @@ poweroff -f
 EOA
   sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
 fi
-[[ ${NNT_VERBOSE:-} == 1 ]] && sed -i 's| nnt > /tmp/nnt.log| nnt -v > /tmp/nnt.log|' "$work/run.sh"   # (debugging: every call logged)
+[[ ${NNT_VERBOSE:-} == [12] ]] && sed -i "s| nnt > /tmp/nnt.log| nnt -$( ((NNT_VERBOSE == 2)) && echo vv || echo v) > /tmp/nnt.log|" "$work/run.sh"   # (debugging: every call logged; 2: NNT's own drawing too)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "usr/lib/nnt/nnt-ppm=$work/nnt-ppm" "${m2[@]}" >/dev/null
 timeout $((120 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \

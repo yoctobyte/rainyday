@@ -542,6 +542,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserEndPaint", nt_user_end_paint },
     { "NtUserGetDC", nt_user_get_dc },
     { "NtUserGetWindowDC", nt_user_get_window_dc },
+    { "NtUserDrawCaption", nt_user_draw_caption },
     { "NtUserSetScrollBarInfo", nt_user_set_scroll_bar_info },
     { "NtUserScrollWindowEx", nt_user_scroll_window_ex },
     { "NtUserSetProp", nt_user_set_prop },
@@ -565,6 +566,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiHfontCreate", nt_gdi_hfont_create },
     { "NtGdiSelectFont", nt_gdi_select_font },
     { "NtGdiGetTextMetricsW", nt_gdi_get_text_metrics_w },
+    { "NtGdiGetOutlineTextMetricsInternalW", nt_gdi_get_outline_text_metrics_internal_w },
+    { "NtGdiGetTransform", nt_gdi_get_transform },
     { "NtGdiGetTextExtent", nt_gdi_get_text_extent },
     { "NtGdiGetTextExtentExW", nt_gdi_get_text_extent_ex_w },
     { "NtGdiGetCharWidthW", nt_gdi_get_char_width_w },
@@ -842,7 +845,7 @@ static void clock_publish(volatile uint8_t *k)
 
 int main(int argc, char **argv)
 {
-    verbose = argc > 1 && !strcmp(argv[1], "-v");
+    verbose = argc > 1 && !strcmp(argv[1], "-v") ? 1 : argc > 1 && !strcmp(argv[1], "-vv") ? 2 : 0;
     dev = open("/dev/rulsw", O_RDWR);
     if (dev < 0) {
         perror("nnt: /dev/rulsw");

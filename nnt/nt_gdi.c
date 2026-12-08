@@ -537,10 +537,11 @@ static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, 
                    uint32_t dc_brush, int32_t vx, int32_t vy)
 {
     struct target t;
-    if (verbose)
-        fprintf(stderr, "nnt:   PatBlt %d,%d %dx%d rop %#x brush %#llx\n", x, y, w, h, rop, (unsigned long long)hbr);
     if (target_of(dc, &t))
         return 0;
+    if (verbose)
+        fprintf(stderr, "nnt:   PatBlt w %#x %d,%d %dx%d rop %#x brush %#llx (vp %d,%d at %d,%d clip %d,%d-%d,%d)\n", dc->w, x, y, w, h, rop,
+                (unsigned long long)hbr, vx, vy, t.ox, t.oy, t.clip[0], t.clip[1], t.clip[2], t.clip[3]);
     uint32_t color;
     struct pattern pt;
     int patterned = (rop != BLACKNESS && rop != WHITENESS) && pattern_of(hbr, dc, &pt);
@@ -749,6 +750,9 @@ static int text_out(struct gobj *dc, struct text *tx)
         return 0;
     t.ox += tx->vx;
     t.oy += tx->vy;
+    if (verbose)
+        fprintf(stderr, "nnt:   TextOut w %#x %d,%d n %d opts %#x rect %d,%d-%d,%d bg %#x opaque %d\n", dc->w, tx->x, tx->y, tx->n,
+                tx->options, tx->rect[0], tx->rect[1], tx->rect[2], tx->rect[3], tx->bg, tx->bk_opaque);
     if (tx->has_rect && (tx->options & ETO_OPAQUE))
         fill(&t, tx->rect[0], tx->rect[1], tx->rect[2] - tx->rect[0], tx->rect[3] - tx->rect[1], to_px(tx->bg));
     if (tx->has_rect && (tx->options & ETO_CLIPPED)) {
@@ -995,6 +999,87 @@ void nt_gdi_get_text_metrics_w(struct call *c)
     if (size > sizeof o)
         size = sizeof o;
     done_value(c, poke(c->q.pid, arg(c, 1), o, size) ? 0 : 1);
+}
+
+/* NtGdiGetOutlineTextMetricsInternalW(hdc, size, OUTLINETEXTMETRICW *, TMDIFF *): the metrics and their four
+   names (their offsets from the start in the otmp fields), the size they need; 0: no font. Ours: TrueType's
+   em square from the font's head table, the rest from its text metrics */
+void nt_gdi_get_outline_text_metrics_internal_w(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    struct font *f = a ? font_of(*(uint64_t *)(a + W32K_DC_ATTR_hlfntNew)) : 0;
+    if (!f) {
+        done_value(c, 0);
+        return;
+    }
+    const struct textmetric *t = font_metrics(f);
+    uint16_t face[64];
+    int n = font_face_name(f, face, 63);
+    if (n < 0)
+        n = 0;
+    face[n] = 0;
+    static const uint16_t regular[] = { 'R', 'e', 'g', 'u', 'l', 'a', 'r', 0 };
+    enum { OTM = 232 };                         /* sizeof (OUTLINETEXTMETRICW), x64 */
+    uint32_t fs = (uint32_t)(n + 1) * 2, need = OTM + 3 * fs + sizeof regular;
+    uint8_t *o = calloc(1, need);
+    uint8_t tm[W32K_TMW_INTERNAL_SIZE];
+    tm_put(f, tm);
+    memcpy(o + 4, tm, W32K_TEXTMETRICW_SIZE);
+    uint8_t head[20];
+    uint32_t em = 2048;
+    if (font_data(f, 'h' | 'e' << 8 | 'a' << 16 | (uint32_t)'d' << 24, 0, head, 20) == 20)
+        em = (uint32_t)head[18] << 8 | head[19];
+    int32_t ul = 0, us = 1;
+    font_underline(f, &ul, &us);
+    int32_t asc = t->ascent, desc = t->descent, h = t->height;
+    int32_t v[] = { (int32_t)need, 0 };
+    memcpy(o, v, 4);
+#define P(off, x) do { int32_t x_ = (x); memcpy(o + (off), &x_, 4); } while (0)
+    P(76, t->italic ? 1 : (t->weight >= 700 ? 0x20 : 0x40));   /* fsSelection: italic, bold, regular */
+    P(84, 1);                                   /* slope rise, run 0: upright */
+    P(92, t->italic ? -120 : 0);
+    P(96, (int32_t)em);
+    P(100, asc);
+    P(104, -desc);
+    P(108, t->external_leading);
+    P(112, asc * 7 / 10);                       /* cap height, x height: Latin faces' proportions */
+    P(116, asc / 2);
+    P(120, 0); P(124, asc); P(128, t->max_char_width); P(132, -desc);    /* font box */
+    P(136, asc); P(140, -desc); P(144, t->external_leading); P(148, 9);
+    P(152, h * 6 / 10); P(156, h * 6 / 10); P(160, 0); P(164, desc);        /* subscript */
+    P(168, h * 6 / 10); P(172, h * 6 / 10); P(176, 0); P(180, asc / 2);     /* superscript */
+    P(184, us); P(188, asc * 3 / 10); P(192, us); P(196, -ul);
+#undef P
+    uint64_t off = OTM;
+    memcpy(o + OTM, face, fs);                  /* family, face, full: the face's name; style: Regular */
+    memcpy(o + OTM + fs, face, fs);
+    memcpy(o + OTM + 2 * fs, regular, sizeof regular);
+    memcpy(o + OTM + 2 * fs + sizeof regular, face, fs);
+    uint64_t p[4] = { off, off + fs, off + 2 * fs, off + 2 * fs + sizeof regular };
+    memcpy(o + 200, p, sizeof p);
+    if (arg(c, 3)) {
+        uint8_t d[8];
+        memcpy(d, tm + W32K_TMW_INTERNAL_Diff, 8);
+        poke(c->q.pid, arg(c, 3), d, 8);
+    }
+    uint32_t size = (uint32_t)arg(c, 1);
+    if (arg(c, 2) && size) {
+        if (size > need)
+            size = need;
+        if (poke(c->q.pid, arg(c, 2), o, size))
+            need = 0;
+    }
+    free(o);
+    done_value(c, need);
+}
+
+/* NtGdiGetTransform(hdc, which, XFORM *): ours has no transforms: the identity */
+void nt_gdi_get_transform(struct call *c)
+{
+    struct gobj *dc;
+    float x[6] = { 1, 0, 0, 1, 0, 0 };
+    done_value(c, dc_attr(c, arg(c, 0), &dc) && arg(c, 2) && !poke(c->q.pid, arg(c, 2), x, sizeof x));
 }
 
 /* the string argument of the extent calls (n characters at user address u); 0: not read */
@@ -1315,7 +1400,13 @@ void gdi_batch_flush(struct call *c)
         switch (cmd) {
         case 0:                         /* GdiBCPatBlt */
             if (dc && size >= W32K_GDIBSPATBLT_SIZE) {
-                const int32_t *vo = (const int32_t *)(p + W32K_GDIBSPATBLT_ptlViewportOrg);
+                /* (the DC's viewport, as win32k takes it: gdi32 leaves the command's ptlViewportOrg unset) */
+                const uint8_t *da = attr_ptr(dc->pid, dc->attr);
+                int32_t vo[2] = { 0, 0 };
+                if (da) {
+                    const int32_t *v = (const int32_t *)(da + W32K_DC_ATTR_ptlViewportOrg), *wo = (const int32_t *)(da + W32K_DC_ATTR_ptlWindowOrg);
+                    vo[0] = v[0] - wo[0], vo[1] = v[1] - wo[1];
+                }
                 pat_blt(dc, *(const int32_t *)(p + W32K_GDIBSPATBLT_nXLeft), *(const int32_t *)(p + W32K_GDIBSPATBLT_nYLeft),
                         *(const int32_t *)(p + W32K_GDIBSPATBLT_nWidth), *(const int32_t *)(p + W32K_GDIBSPATBLT_nHeight),
                         *(const uint32_t *)(p + W32K_GDIBSPATBLT_dwRop), *(const uint64_t *)(p + W32K_GDIBSPATBLT_hbrush),
@@ -1394,13 +1485,18 @@ static int frame_target(uint32_t w, const int32_t *clip, struct target *t)
 void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref)
 {
     struct target t;
-    if (r[0] < r[2] && r[1] < r[3] && !frame_target(w, 0, &t))
+    if (r[0] < r[2] && r[1] < r[3] && !frame_target(w, 0, &t)) {
+        if (verbose > 1)
+            fprintf(stderr, "nnt:   frame fill w %#x %d,%d-%d,%d %#x\n", w, r[0], r[1], r[2], r[3], colorref);
         fill(&t, r[0], r[1], r[2] - r[0], r[3] - r[1], to_px(colorref));
+    }
 }
 
 /* every other pixel one colour, the rest the other (as the 0x55AA brush): window coordinates */
 void gdi_frame_dither(uint32_t w, const int32_t r[4], uint32_t c0, uint32_t c1)
 {
+    if (verbose > 1)
+        fprintf(stderr, "nnt:   gdi_frame_dither w %#x %d,%d-%d,%d %d %d\n", w, r[0], r[1], r[2], r[3], 0, 0);
     struct target t;
     if (r[0] >= r[2] || r[1] >= r[3] || frame_target(w, 0, &t))
         return;
@@ -2442,6 +2538,8 @@ void nt_gdi_poly_poly_draw(struct call *c)
 /* a window's client rectangle (l t r b, client coordinates) inverted, where it shows: the caret */
 void gdi_invert(uint32_t w, const int32_t *r)
 {
+    if (verbose > 1)
+        fprintf(stderr, "nnt:   gdi_invert w %#x %d,%d-%d,%d %d %d\n", w, r[0], r[1], r[2], r[3], 0, 0);
     uint32_t top = top_of(w);
     struct surf *s = surf_of(top, 1);
     if (!s)
@@ -2658,6 +2756,8 @@ int gdi_region_set_rect(uint64_t hrgn, const int32_t r[4])
 /* the pixels of a window's client rectangle a (client coordinates) moved by dx, dy, kept within a */
 void gdi_scroll(uint32_t w, const int32_t a[4], int32_t dx, int32_t dy)
 {
+    if (verbose > 1)
+        fprintf(stderr, "nnt:   gdi_scroll w %#x %d,%d-%d,%d %d %d\n", w, a[0], a[1], a[2], a[3], dx, dy);
     uint32_t top = top_of(w);
     struct surf *s = surf_of(top, 1);
     if (!s)
