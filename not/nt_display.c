@@ -22,6 +22,7 @@
 #include "backend_proto.h"
 
 #include "w32k.h"
+#include "not.h"
 #include "w32k_backend.h"
 
 /* ---- remote: a helper process (backend_proto.h) ---- */
@@ -407,6 +408,16 @@ void display_flush(void)
     }
 }
 
+int display_file_dialog(uint64_t cookie, uint64_t owner, int save, uint32_t flags, uint32_t index,
+                        const char *body, uint32_t len)
+{
+    if (!bk || rfd < 0 || len > BKM_MAX - sizeof(struct bkmsg))
+        return -1;
+    int32_t a[4] = { (int32_t)flags, (int32_t)index, 0, 0 };
+    remote_send(BKM_FILEDIALOG, cookie, owner, a, save, body, len, -1);
+    return 0;
+}
+
 /* ---- input: what the helper says (backend_proto.h) ---- */
 
 int display_fd(void)
@@ -419,12 +430,21 @@ void display_input(void)
 {
     struct bkmsg m;
     char skip[256];
+    static char body[BKM_MAX];
     ssize_t n = recv(rfd, &m, sizeof m, MSG_WAITALL);
     if (n != (ssize_t)sizeof m) {
         remote_lost(n == 0 ? "it ended" : "a short message");
         return;
     }
-    for (uint32_t left = m.len; left;) {        /* (a body: none of these has one) */
+    if (m.type == BKM_FILEDIALOG && m.len <= sizeof body) {    /* (the chooser's answer: its paths) */
+        if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
+            remote_lost("a short message");
+            return;
+        }
+        host_answer(m.id, m.kind, m.a[0], body, m.len);
+        return;
+    }
+    for (uint32_t left = m.len; left;) {        /* (a body: none of the others has one) */
         uint32_t k = left < sizeof skip ? left : (uint32_t)sizeof skip;
         if (recv(rfd, skip, k, MSG_WAITALL) != (ssize_t)k) {
             remote_lost("a short message");

@@ -85,7 +85,7 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -116,6 +116,14 @@ handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
         nt_query_directory_file, nt_open_section;
 handler nt_open_key, nt_create_key, nt_query_value_key, nt_enumerate_value_key, nt_set_value_key,
         nt_delete_value_key, nt_delete_key, nt_query_key, nt_enumerate_key, nt_flush_key, nt_notify_change_key;
+/* paths (nt_file.c): an NT name as a Linux path (all but the last component must exist); a Linux path as DOS */
+uint32_t nt_to_linux(const char *nt, char *lin, size_t n);
+void linux_to_dos(const char *lin, char *dos, size_t n);
+/* the host device (nt_host.c): \\.\\NotHost, the host desktop's dialogs for comdlg32 */
+void host_device_open(struct call *c);
+handler nt_device_io_control_file;
+int host_gone(uint64_t tag);                    /* a call it holds went (RULSW_GONE): freed, 1 */
+void host_answer(uint64_t cookie, int kind, int32_t index, const char *body, uint32_t len);
 void reg_init(void);                            /* the registry read in (nt_reg.c) */
 void reg_tick(void);                            /* changes written, a second after */
 size_t to_utf16(const char *s, uint16_t *o, size_t max);    /* UTF-8 to UTF-16 units (nt_file.c) */

@@ -59,7 +59,7 @@ static int find_ci(const char *dir, const char *name, char *out, size_t n)
 }
 
 /* an NT name to a Linux path; all but the last component must exist */
-static uint32_t nt_to_linux(const char *nt, char *lin, size_t n)
+uint32_t nt_to_linux(const char *nt, char *lin, size_t n)
 {
     const char *p = nt;
     static const char *prefix[] = { "\\??\\", "\\DosDevices\\", "\\GLOBAL??\\", 0 };
@@ -132,6 +132,24 @@ static void basic_info(const struct stat *st, uint8_t b[0x28])
         t[i] += 116444736000000000ull;
     memcpy(b, t, 32);
     *(uint32_t *)(b + 0x20) = S_ISDIR(st->st_mode) ? 0x10 : 0x80;   /* DIRECTORY : NORMAL */
+}
+
+/* a Linux path as a DOS one: NOT's root's c/ is C:, the rest Z: (the whole Linux tree) */
+void linux_to_dos(const char *lin, char *dos, size_t n)
+{
+    char c[PATH_MAX];
+    snprintf(c, sizeof c, "%s/c", root());
+    size_t k = strlen(c);
+    const char *p = lin;
+    char d = 'Z';
+    if (!strncmp(lin, c, k) && (lin[k] == '/' || !lin[k]))
+        p = lin + k, d = 'C';
+    size_t o = (size_t)snprintf(dos, n, "%c:", d);
+    if (*p != '/' && o + 1 < n)
+        dos[o++] = '\\';
+    for (; *p && o + 1 < n; p++)
+        dos[o++] = *p == '/' ? '\\' : *p;
+    dos[o < n ? o : n - 1] = 0;
 }
 
 static uint32_t iosb(struct call *c, uint64_t addr, uint32_t status, uint64_t info)
@@ -325,6 +343,11 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options)
         return;
     }
     uint32_t st = read_oa_name(c, arg(c, 2), nm->nt, sizeof nm->nt);
+    if (!st && (!strcasecmp(nm->nt, "\\??\\NotHost") || !strcasecmp(nm->nt, "\\Device\\NotHost"))) {
+        free(nm);                       /* (NOT's host device: the host desktop's dialogs, nt_host.c) */
+        host_device_open(c);
+        return;
+    }
     if (!st)
         st = nt_to_linux(nm->nt, nm->lin, sizeof nm->lin);
     if (verbose)

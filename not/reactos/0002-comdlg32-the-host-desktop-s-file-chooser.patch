@@ -1,0 +1,214 @@
+diff --git a/dll/win32/comdlg32/filedlg.c b/dll/win32/comdlg32/filedlg.c
+index ea877d3154..dfdfcb7568 100644
+--- a/dll/win32/comdlg32/filedlg.c
++++ b/dll/win32/comdlg32/filedlg.c
+@@ -632,6 +632,198 @@ static void init_filedlg_infoA(OPENFILENAMEA *ofn, FileOpenDlgInfos *info)
+     heap_free(ofnW.lpstrFile);
+ }
+ 
++/* Rainyday: the host desktop's file chooser, asked of NOT (Rainyday's
++   userland OT server) through its device \\.\NotHost (Rainyday's
++   not/nt_host.c has the request's layout). Without that device (ReactOS
++   itself), with no display helper or no chooser on the host, and when
++   the application brings its own controls (a hook, a template), the
++   dialog below, as before. */
++#include <winioctl.h>
++#define RAINYDAY_IOCTL_FILE_DIALOG CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
++#define RAINYDAY_IN_CHARS 16384
++#define RAINYDAY_OUT_CHARS 65536
++typedef struct { DWORD Size, Save, Flags, FilterIndex; ULONGLONG Owner; DWORD Bytes, Reserved; } RAINYDAY_FD_IN;
++typedef struct { DWORD Result, FilterIndex, Bytes, Reserved; } RAINYDAY_FD_OUT;
++
++/* s (and its 0) at *at in buf; FALSE: no room */
++static BOOL RainydayPut(WCHAR *buf, DWORD *at, LPCWSTR s)
++{
++    DWORD n = s ? lstrlenW(s) : 0;
++    if (*at + n + 1 > RAINYDAY_IN_CHARS)
++        return FALSE;
++    if (n)
++        memcpy(buf + *at, s, n * sizeof(WCHAR));
++    buf[*at + n] = 0;
++    *at += n + 1;
++    return TRUE;
++}
++
++/* the chosen file(s) (paths: each ending in 0, an empty one last) into the application's OPENFILENAME */
++static BOOL RainydayStore(FileOpenDlgInfos *info, BOOL save, WCHAR *paths)
++{
++    LPOPENFILENAMEW ofn = info->ofnInfos;
++    WCHAR *result, *p, *name, *dot;
++    DWORD count = 0, n, len, max = ofn->nMaxFile;
++    for (p = paths; *p; p += lstrlenW(p) + 1)
++        count++;
++    if (!count)
++        return FALSE;
++    if (!ofn->lpstrFile || !max)
++    {
++        COMDLG32_SetCommDlgExtendedError(FNERR_BUFFERTOOSMALL);
++        return FALSE;
++    }
++    result = heap_alloc((RAINYDAY_OUT_CHARS + MAX_PATH) * sizeof(WCHAR));
++    if (!result)
++        return FALSE;
++    if (count == 1)
++    {
++        lstrcpynW(result, paths, RAINYDAY_OUT_CHARS);
++        name = PathFindFileNameW(result);
++        /* a name without an extension: the default one, saving (as the dialog does) */
++        if (save && info->defext && *info->defext && !wcschr(name, '.') &&
++            lstrlenW(result) + lstrlenW(info->defext) + 2 < RAINYDAY_OUT_CHARS)
++        {
++            lstrcatW(result, L".");
++            lstrcatW(result, info->defext);
++        }
++        len = lstrlenW(result);
++        ofn->nFileOffset = (WORD)(PathFindFileNameW(result) - result);
++        dot = wcsrchr(result + ofn->nFileOffset, '.');
++        ofn->nFileExtension = dot ? (WORD)(dot + 1 - result) : 0;
++    }
++    else
++    {
++        /* several: the directory, then the names (OFN_EXPLORER's way), the directory the first's */
++        WCHAR *last = PathFindFileNameW(paths);
++        DWORD dirlen = (DWORD)(last - paths);
++        if (dirlen > 3)
++            dirlen--;                   /* (C:\a\ b: C:\a; C:\ stays) */
++        memcpy(result, paths, dirlen * sizeof(WCHAR));
++        result[dirlen] = 0;
++        len = dirlen + 1;
++        for (p = paths; *p; p += lstrlenW(p) + 1)
++        {
++            name = PathFindFileNameW(p);
++            n = lstrlenW(name) + 1;
++            if (len + n + 1 > RAINYDAY_OUT_CHARS)
++                break;
++            memcpy(result + len, name, n * sizeof(WCHAR));
++            len += n;
++        }
++        result[len] = 0;
++        ofn->nFileOffset = (WORD)(dirlen + 1);
++        ofn->nFileExtension = 0;
++    }
++    /* len: the characters with the 0s, but the last */
++    if (info->unicode)
++    {
++        if (len + 1 > max)
++        {
++            if (max >= 2)
++                *(WORD *)ofn->lpstrFile = (WORD)(len + 1);
++            COMDLG32_SetCommDlgExtendedError(FNERR_BUFFERTOOSMALL);
++            heap_free(result);
++            return FALSE;
++        }
++        memcpy(ofn->lpstrFile, result, (len + 1) * sizeof(WCHAR));
++    }
++    else
++    {
++        LPOPENFILENAMEA ofna = (LPOPENFILENAMEA)ofn;
++        int need = WideCharToMultiByte(CP_ACP, 0, result, len + 1, NULL, 0, NULL, NULL);
++        if (need <= 0 || (DWORD)need > max)
++        {
++            if (max >= 2)
++                *(WORD *)ofna->lpstrFile = (WORD)need;
++            COMDLG32_SetCommDlgExtendedError(FNERR_BUFFERTOOSMALL);
++            heap_free(result);
++            return FALSE;
++        }
++        WideCharToMultiByte(CP_ACP, 0, result, len + 1, ofna->lpstrFile, max, NULL, NULL);
++        ofna->nFileOffset = (WORD)WideCharToMultiByte(CP_ACP, 0, result, ofn->nFileOffset, NULL, 0, NULL, NULL);
++        if (ofn->nFileExtension)
++            ofna->nFileExtension = (WORD)WideCharToMultiByte(CP_ACP, 0, result, ofn->nFileExtension, NULL, 0, NULL, NULL);
++    }
++    /* the current directory: the chosen one's, unless asked not to (GetFileDialog95 puts it back then) */
++    if (!(ofn->Flags & OFN_NOCHANGEDIR))
++    {
++        WCHAR *dir = heap_alloc((lstrlenW(paths) + 1) * sizeof(WCHAR));
++        if (dir)
++        {
++            lstrcpyW(dir, paths);
++            PathRemoveFileSpecW(dir);
++            SetCurrentDirectoryW(dir);
++            heap_free(dir);
++        }
++    }
++    heap_free(result);
++    return TRUE;
++}
++
++/* TRUE: the host's chooser answered (*ret the answer); FALSE: the dialog below */
++static BOOL RainydayHostFileDialog(FileOpenDlgInfos *info, BOOL save, BOOL *ret)
++{
++    LPOPENFILENAMEW ofn = info->ofnInfos;
++    RAINYDAY_FD_IN *in;
++    RAINYDAY_FD_OUT *out;
++    WCHAR *s, cwd[MAX_PATH];
++    LPCWSTR f;
++    DWORD at = 0, got = 0;
++    HANDLE dev;
++    BOOL ok, handled = FALSE;
++
++    if (ofn->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE))
++        return FALSE;
++    dev = CreateFileW(L"\\\\.\\NotHost", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++    if (dev == INVALID_HANDLE_VALUE)
++        return FALSE;
++    in = heap_alloc(sizeof(*in) + RAINYDAY_IN_CHARS * sizeof(WCHAR));
++    out = heap_alloc(sizeof(*out) + (RAINYDAY_OUT_CHARS + 2) * sizeof(WCHAR));
++    if (!in || !out)
++        goto end;
++    s = (WCHAR *)(in + 1);
++    if (!info->initdir)
++        GetCurrentDirectoryW(MAX_PATH, cwd);
++    ok = RainydayPut(s, &at, info->title) &&
++         RainydayPut(s, &at, info->initdir ? info->initdir : cwd) &&
++         RainydayPut(s, &at, info->filename);
++    for (f = info->filter; ok && f && *f; f += lstrlenW(f) + 1)
++        ok = RainydayPut(s, &at, f);    /* (the pairs: names, patterns, in turn) */
++    ok = ok && RainydayPut(s, &at, NULL);
++    if (!ok)
++        goto end;
++    in->Size = sizeof(*in);
++    in->Save = save;
++    in->Flags = ofn->Flags;
++    in->FilterIndex = ofn->nFilterIndex;
++    in->Owner = (ULONG_PTR)ofn->hwndOwner;
++    in->Bytes = at * sizeof(WCHAR);
++    in->Reserved = 0;
++    if (!DeviceIoControl(dev, RAINYDAY_IOCTL_FILE_DIALOG, in, sizeof(*in) + in->Bytes,
++                         out, sizeof(*out) + RAINYDAY_OUT_CHARS * sizeof(WCHAR), &got, NULL) ||
++        got < sizeof(*out) || out->Result > 1)
++        goto end;                       /* (no chooser on the host: the dialog below) */
++    handled = TRUE;
++    *ret = FALSE;
++    if (out->Result == 0 && out->Bytes <= got - sizeof(*out))
++    {
++        s = (WCHAR *)(out + 1);
++        s[out->Bytes / sizeof(WCHAR)] = 0;
++        s[out->Bytes / sizeof(WCHAR) + 1] = 0;
++        if (out->FilterIndex)
++            ofn->nFilterIndex = out->FilterIndex;
++        *ret = RainydayStore(info, save, s);
++    }
++    else if (out->Result == 0)
++        COMDLG32_SetCommDlgExtendedError(FNERR_BUFFERTOOSMALL);
++end:
++    heap_free(in);
++    heap_free(out);
++    CloseHandle(dev);
++    return handled;
++}
++
+ /***********************************************************************
+  *      GetFileDialog95
+  *
+@@ -650,7 +842,9 @@ static BOOL GetFileDialog95(FileOpenDlgInfos *info, UINT dlg_type)
+         GetCurrentDirectoryW(MAX_PATH, current_dir);
+     }
+ 
+-    switch (dlg_type)
++    if (RainydayHostFileDialog(info, dlg_type == SAVE_DIALOG, &ret))
++        ;                               /* (Rainyday: the host's chooser answered) */
++    else switch (dlg_type)
+     {
+     case OPEN_DIALOG:
+         ret = GetFileName95(info);

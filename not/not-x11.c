@@ -19,6 +19,8 @@
      cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm) */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +28,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <xcb/shm.h>
@@ -370,6 +373,208 @@ static int wm_present(void)
     return yes;
 }
 
+/* ---- the host's file chooser (BKM_FILEDIALOG): a program run as a child, its answer on its stdout; tried in
+   turn: $NOT_FILE_CHOOSER, zenity, kdialog (one missing, or refusing its options: the next; none: kind 2,
+   comdlg32's own dialog). $NOT_FILE_CHOOSER's contract: argv[1] open, open-multiple or save, then the title,
+   the directory, the name proposed, then the filters, each "Name|*.txt *.log", the one first shown first;
+   the paths chosen on stdout, one a line; exit 0 chosen, 1 cancelled, anything else: no chooser here ---- */
+
+static struct {
+    uint64_t cookie;                    /* 0: none asked */
+    int kind, flags, index, tried;      /* kind 0 open, 1 save; tried: the programs gone through */
+    char req[BKM_MAX];                  /* the request's body (title, directory, name, filters) */
+    uint32_t reqlen;
+    pid_t pid;
+    int fd;                             /* its stdout */
+    char out[BKM_MAX - sizeof(struct bkmsg)];
+    uint32_t outlen;
+} ch = { .fd = -1 };
+
+static void chooser_answer(int kind)
+{
+    char body[sizeof ch.out];
+    uint32_t n = 0;
+    for (uint32_t at = 0; kind == 0 && at < ch.outlen;) {      /* (lines: the paths, absolute ones) */
+        uint32_t k = 0;
+        while (at + k < ch.outlen && ch.out[at + k] != '\n')
+            k++;
+        if (k && ch.out[at] == '/' && n + k + 1 <= sizeof body) {
+            memcpy(body + n, ch.out + at, k);
+            n += k;
+            body[n++] = 0;
+        }
+        at += k + 1;
+    }
+    if (kind == 0 && !n)
+        kind = 1;
+    struct bkmsg m = { BKM_FILEDIALOG, n, ch.cookie, 0, { 0, 0, 0, 0 }, kind, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { body, n } };
+    struct msghdr h = { 0, 0, v, n ? 2 : 1, 0, 0, 0 };
+    if (sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
+        exit(0);
+    ch.cookie = 0;
+}
+
+/* a Windows pattern list ("*.txt;*.log", "*.*") as the host's ("*.txt *.log", "*") */
+static void patterns(const char *w, char *o, size_t n)
+{
+    size_t k = 0;
+    for (const char *p = w; *p && k + 2 < n;) {
+        size_t m = strcspn(p, ";");
+        if (m == 3 && !strncmp(p, "*.*", 3))
+            m = 1;
+        if (m && k + m + 2 < n) {
+            if (k)
+                o[k++] = ' ';
+            memcpy(o + k, p, m);
+            k += m;
+        }
+        p += m;
+        p += *p == ';';
+    }
+    o[k] = 0;
+}
+
+/* the next program tried; 0: one runs, -1: none left */
+static int chooser_run(void)
+{
+    static const char *progs[] = { "custom", "zenity", "kdialog" };
+    const char *f[64];
+    int nf = 0;
+    for (uint32_t at = 0; at < ch.reqlen && nf < 64; at += (uint32_t)strlen(ch.req + at) + 1)
+        f[nf++] = ch.req + at;
+    const char *title = nf > 0 ? f[0] : "", *dir = nf > 1 && f[1][0] ? f[1] : getenv("HOME"), *name = nf > 2 ? f[2] : "";
+    if (!dir)
+        dir = "/";
+    int pairs = nf > 3 ? (nf - 3) / 2 : 0, first = ch.index >= 1 && ch.index <= pairs ? ch.index - 1 : 0;
+    static char args[64][1024];
+    char *av[80];
+    for (; ch.tried < 3; ch.tried++) {
+        const char *prog = progs[ch.tried];
+        int na = 0, multi = ch.kind == 0 && (ch.flags & 1);
+        if (ch.tried == 0) {
+            const char *e = getenv("NOT_FILE_CHOOSER");
+            if (!e || !*e)
+                continue;
+            snprintf(args[63], sizeof args[63], "%s \"$@\"", e);    /* (a command line: the arguments after it) */
+            av[na++] = "sh", av[na++] = "-c", av[na++] = args[63], av[na++] = "not-chooser";
+            av[na++] = ch.kind ? "save" : multi ? "open-multiple" : "open";
+            av[na++] = (char *)title, av[na++] = (char *)dir, av[na++] = (char *)name;
+        } else if (ch.tried == 1) {
+            av[na++] = "zenity", av[na++] = "--file-selection";
+            snprintf(args[0], sizeof args[0], "--title=%s", title);
+            av[na++] = args[0];
+            if (ch.kind)
+                av[na++] = "--save", av[na++] = "--confirm-overwrite";
+            if (multi)
+                av[na++] = "--multiple", av[na++] = "--separator=\n";
+            snprintf(args[1], sizeof args[1], "--filename=%s/%s", dir, name);
+            av[na++] = args[1];
+        } else {
+            av[na++] = "kdialog", av[na++] = "--title", av[na++] = (char *)title;
+            av[na++] = ch.kind ? "--getsavefilename" : "--getopenfilename";
+            snprintf(args[0], sizeof args[0], "%s/%s", dir, name);
+            av[na++] = args[0];
+            args[1][0] = 0;             /* (its filter: "*.txt *.log|Name" lines) */
+            for (int i = 0; i < pairs; i++) {
+                int j = (first + i) % pairs;
+                char pat[512];
+                patterns(f[4 + 2 * j], pat, sizeof pat);
+                size_t k = strlen(args[1]);
+                snprintf(args[1] + k, sizeof args[1] - k, "%s%s|%s", k ? "\n" : "", pat, f[3 + 2 * j]);
+            }
+            if (args[1][0])
+                av[na++] = args[1];
+            if (multi)
+                av[na++] = "--multiple", av[na++] = "--separate-output";
+        }
+        for (int i = 0; i < pairs && ch.tried != 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
+            int j = (first + i) % pairs;
+            char pat[512];
+            patterns(f[4 + 2 * j], pat, sizeof pat);
+            snprintf(args[2 + i], sizeof args[2 + i], ch.tried == 1 ? "--file-filter=%s | %s" : "%s|%s",
+                     f[3 + 2 * j], pat);
+            av[na++] = args[2 + i];
+        }
+        av[na] = 0;
+        int p[2];
+        if (pipe2(p, O_CLOEXEC) < 0)
+            return -1;
+        pid_t pid = fork();
+        if (pid < 0) {
+            close(p[0]);
+            close(p[1]);
+            return -1;
+        }
+        if (!pid) {                     /* (on our X display, whatever else the session has: GTK, Qt told so; no
+                                           portal: that is the D-Bus session's desktop, maybe another screen) */
+            unsetenv("WAYLAND_DISPLAY");
+            setenv("GDK_DEBUG", "no-portals", 1);
+            setenv("GTK_USE_PORTAL", "0", 1);
+            setenv("GDK_BACKEND", "x11", 1);
+            setenv("QT_QPA_PLATFORM", "xcb", 1);
+            dup2(p[1], 1);
+            int null = open("/dev/null", O_RDONLY);
+            if (null >= 0)
+                dup2(null, 0);
+            execvp(av[0], av);
+            _exit(127);
+        }
+        close(p[1]);
+        ch.pid = pid;
+        ch.fd = p[0];
+        ch.outlen = 0;
+        fprintf(stderr, "not-x11: file chooser: %s\n", prog);
+        return 0;
+    }
+    return -1;
+}
+
+/* its stdout readable: read; at its end, the answer (or the next program) */
+static void chooser_read(void)
+{
+    size_t room = ch.outlen < sizeof ch.out ? sizeof ch.out - ch.outlen : 0;
+    ssize_t n = room ? read(ch.fd, ch.out + ch.outlen, room) : 0;  /* (full: as its end) */
+    if (n > 0) {
+        ch.outlen += (uint32_t)n;
+        return;
+    }
+    if (n < 0 && errno == EINTR)
+        return;
+    close(ch.fd);
+    ch.fd = -1;
+    int st = 0;
+    while (waitpid(ch.pid, &st, 0) < 0 && errno == EINTR)
+        ;
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    if (code == 0 || code == 1) {
+        chooser_answer(code);
+        return;
+    }
+    ch.tried++;                         /* (not there, or not like that: the next) */
+    if (chooser_run() < 0)
+        chooser_answer(2);
+}
+
+static void chooser_ask(const struct bkmsg *m, const char *data)
+{
+    if (ch.cookie) {                    /* (one at a time: the other's answer first) */
+        struct bkmsg r = { BKM_FILEDIALOG, 0, m->id, 0, { 0, 0, 0, 0 }, 2, 0 };
+        say(&r);
+        return;
+    }
+    ch.cookie = m->id;
+    ch.kind = m->kind;
+    ch.flags = m->a[0];
+    ch.index = m->a[1];
+    ch.tried = 0;
+    ch.reqlen = m->len < sizeof ch.req ? m->len : (uint32_t)sizeof ch.req - 1;
+    memcpy(ch.req, data, ch.reqlen);
+    ch.req[ch.reqlen] = 0;
+    if (chooser_run() < 0)
+        chooser_answer(2);
+}
+
 static void handle(const struct bkmsg *m, const char *data, int fd)
 {
     struct win *w = m->type == BKM_CREATE ? 0 : win_of(m->id);
@@ -465,6 +670,9 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
     case BKM_PRESENT:
         if (w)
             put(w, m->a[0], m->a[1], m->a[2], m->a[3]);
+        break;
+    case BKM_FILEDIALOG:
+        chooser_ask(m, data);
         break;
     case BKM_SYNC: {
         free(xcb_get_input_focus_reply(x, xcb_get_input_focus(x), 0));     /* (a round trip: all before is done) */
@@ -697,6 +905,7 @@ static void event(xcb_generic_event_t *e)
 
 int main(int argc, char **argv)
 {
+    signal(SIGCHLD, SIG_DFL);           /* (the file chooser's exit status: ours to wait for) */
     x = xcb_connect(argc > 1 && argv[1][0] ? argv[1] : 0, 0);
     if (xcb_connection_has_error(x)) {
         fprintf(stderr, "not-x11: no X display\n");
@@ -739,7 +948,9 @@ int main(int argc, char **argv)
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
     say(&hello);
     workarea();
-    struct pollfd p[2] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 } };
+    struct pollfd p[3] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 }, { -1, POLLIN, 0 } };
+    if (argc > 1 && argv[1][0])
+        setenv("DISPLAY", argv[1], 1);  /* (the file chooser's display: ours) */
     for (;;) {
         xcb_generic_event_t *e;
         while ((e = xcb_poll_for_event(x))) {
@@ -751,9 +962,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "not-x11: the X connection broke\n");
             return 1;
         }
-        if (poll(p, 2, settling() ? 50 : -1) < 0 && errno != EINTR)
+        p[2].fd = ch.fd;
+        if (poll(p, 3, settling() ? 50 : -1) < 0 && errno != EINTR)
             return 1;
         settle(now_ms());
+        if (ch.fd >= 0 && (p[2].revents & (POLLIN | POLLHUP | POLLERR)))
+            chooser_read();
         if ((p[0].revents & (POLLIN | POLLHUP)) && !receive())
             return 0;
     }

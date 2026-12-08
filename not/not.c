@@ -544,6 +544,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserGetWindowDC", nt_user_get_window_dc },
     { "NtUserDrawCaption", nt_user_draw_caption },
     { "NtUserCallHwndParam", nt_user_call_hwnd_param },
+    { "NtDeviceIoControlFile", nt_device_io_control_file },
     { "NtUserBuildHwndList", nt_user_build_hwnd_list },
     { "NtUserSetScrollBarInfo", nt_user_set_scroll_bar_info },
     { "NtUserScrollWindowEx", nt_user_scroll_window_ex },
@@ -929,7 +930,7 @@ int main(int argc, char **argv)
             c->q.result = q.result;
             c->k(c, q.result);
         } else if (q.kind == RULSW_GONE) {
-            if (waits_gone(q.tag))
+            if (waits_gone(q.tag) || host_gone(q.tag))
                 continue;
             struct call *c = call_of(q.tag);
             if (c) {

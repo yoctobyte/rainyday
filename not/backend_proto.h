@@ -41,6 +41,15 @@ enum {
                                left_ptr, xterm, watch, crosshair, sb_h_double_arrow, hand2...) */
     BKM_FOCUS,              /* both ways: kind 1 (NOT -> helper: activated, asked of the manager; helper -> NOT:
                                the host's focus came to it), 0 (helper -> NOT: went to no NOT window) */
+    BKM_FILEDIALOG,         /* NOT -> helper: the host's file chooser, for comdlg32 (nt_host.c): id a cookie, owner
+                               the window it belongs to (0: none), kind 0 open, 1 save, a: flags (1 several files,
+                               2 they must exist, 4 ask before overwriting), the filter shown first (1..); body,
+                               UTF-8, each ending in 0: the title, the directory (Linux; empty: the helper's
+                               choice), the name proposed, then the filter's pairs (a name, its patterns,
+                               ";"-separated, Windows' "*.txt;*.log")
+                               helper -> NOT: the same cookie; kind 0 chosen, 1 cancelled, 2 no chooser on the
+                               host (comdlg32's own dialog then); a[0] the filter chosen (0: not known); body
+                               the paths chosen (Linux, absolute), each ending in 0 */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2, BK_PTR_WHEEL = 3, BK_PTR_HWHEEL = 4 };

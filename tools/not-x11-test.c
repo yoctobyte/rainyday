@@ -41,15 +41,67 @@ static void sendm(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_
     }
 }
 
+/* the helper's next message of that type (others, the helper's own say (WORKAREA, FOCUS, CONFIGURE): skipped);
+   its body into body (n bytes room); its length */
+static uint32_t wait_for(uint32_t type, struct bkmsg *r, char *body, size_t n)
+{
+    char skip[BKM_MAX];
+    for (;;) {
+        if (recv(sock, r, sizeof *r, MSG_WAITALL) != (ssize_t)sizeof *r || r->len > sizeof skip ||
+            (r->len && recv(sock, skip, r->len, MSG_WAITALL) != (ssize_t)r->len)) {
+            fprintf(stderr, "not-x11-test: the helper went\n");
+            exit(1);
+        }
+        if (r->type == type) {
+            if (body && n)
+                memcpy(body, skip, r->len < n ? r->len : n);
+            return r->len;
+        }
+    }
+}
+
 static void sync_(void)
 {
     static uint64_t cookie;
     sendm(BKM_SYNC, ++cookie, 0, 0, 0, 0, 0, 0, 0, -1);
     struct bkmsg r;
-    if (recv(sock, &r, sizeof r, MSG_WAITALL) != (ssize_t)sizeof r || r.type != BKM_SYNC || r.id != cookie) {
+    wait_for(BKM_SYNC, &r, 0, 0);
+    if (r.id != cookie) {
         fprintf(stderr, "not-x11-test: no SYNC answer\n");
         exit(1);
     }
+}
+
+/* a file chooser asked for (BKM_FILEDIALOG: title, directory, name, filters) and its answer: kind, the paths
+   (each ending in 0, as one string with "|" between) */
+static int choose(int save, const char *title, const char *dir, const char *drive, char *paths, size_t n)
+{
+    static uint64_t cookie = 100;
+    char body[512];
+    int k = snprintf(body, sizeof body, "%s%c%s%c%c%s%c%s%c", title, 0, dir, 0, 0, "Text files (*.txt)", 0,
+                     "*.txt;*.log", 0);
+    struct bkmsg m = { BKM_FILEDIALOG, (uint32_t)k, ++cookie, 0, { 0, 1, 0, 0 }, save, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { body, (size_t)k } };
+    struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
+    if (drive)
+        if (system(drive)) {            /* (the chooser's user, in the background) */
+        }
+    if (sendmsg(sock, &h, 0) != (ssize_t)(sizeof m + (size_t)k))
+        exit(1);
+    struct bkmsg r;
+    char got[BKM_MAX] = "";
+    uint32_t len = wait_for(BKM_FILEDIALOG, &r, got, sizeof got - 1);
+    size_t o = 0;
+    for (uint32_t at = 0; at < len && o + 2 < n; at += (uint32_t)strlen(got + at) + 1)
+        o += (size_t)snprintf(paths + o, n - o, "%s%s", o ? "|" : "", got + at);
+    paths[o] = 0;
+    return r.id == cookie ? r.kind : -1;
+}
+
+static void check(const char *what, int ok)
+{
+    printf("not-x11-test: %s%s\n", ok ? "" : "FAIL ", what);
+    fails += !ok;
 }
 
 /* the screen's pixel at x,y as RRGGBB, waiting up to 2 s for want */
@@ -145,6 +197,40 @@ int main(int argc, char **argv)
     expect("hidden: the root shows", 50 + 5, 40 + 5, "000000");
     sendm(BKM_SHOW, 0x10022, 0, 0, 0, 0, 0, 1, 0, -1);
     expect("shown again, redrawn from memory (Expose)", 50 + 120, 40 + 75, "0000FF");
+    /* the file chooser: $NOT_FILE_CHOOSER (not-x11-test.sh's script: its answer from $CHOOSER_MODE's file) */
+    const char *mode = getenv("CHOOSER_MODE"), *argsf = getenv("CHOOSER_ARGS");
+    if (mode && argsf) {
+        char paths[1024], args[1024] = "";
+        FILE *f = fopen(mode, "w");
+        fputs("/etc/hostname\n/etc/passwd\n", f);
+        fclose(f);
+        int k = choose(0, "Pick", "/etc", 0, paths, sizeof paths);
+        check("file chooser: its answer, the paths", k == 0 && !strcmp(paths, "/etc/hostname|/etc/passwd"));
+        f = fopen(argsf, "r");
+        size_t got = f ? fread(args, 1, sizeof args - 1, f) : 0;
+        args[got] = 0;
+        if (f)
+            fclose(f);
+        check("file chooser: asked as its contract says (open, title, directory, name, the filter)",
+              !strcmp(args, "open\nPick\n/etc\n\nText files (*.txt)|*.txt *.log\n"));
+        f = fopen(mode, "w");
+        fputs("cancel\n", f);
+        fclose(f);
+        k = choose(1, "Save it", "/tmp", 0, paths, sizeof paths);
+        check("file chooser: cancelled", k == 1 && !paths[0]);
+        f = fopen(mode, "w");
+        fputs("pass\n", f);
+        fclose(f);
+        if (!system("command -v zenity >/dev/null && command -v xdotool >/dev/null")) {
+            /* (zenity: the next one tried; its user types a path into GTK's location bar) */
+            k = choose(0, "Zenity pick", "/etc", "(w=$(xdotool search --sync --onlyvisible --name '^Zenity pick$' | head -1); "
+                       "sleep 1; xdotool windowfocus --sync $w; xdotool key --window $w ctrl+l; "
+                       "xdotool type --window $w --delay 30 /etc/hostname; sleep 0.5; xdotool key --window $w Return) "
+                       ">/dev/null 2>&1 &", paths, sizeof paths);
+            check("file chooser: zenity, when the first declines", k == 0 && !strcmp(paths, "/etc/hostname"));
+        } else
+            printf("not-x11-test: (no zenity or xdotool: that part skipped)\n");
+    }
     sendm(BKM_DESTROY, 0x10022, 0, 0, 0, 0, 0, 0, 0, -1);
     sendm(BKM_DESTROY, 0x10024, 0, 0, 0, 0, 0, 0, 0, -1);
     expect("destroyed: the root shows", 50 + 20, 40 + 30, "000000");

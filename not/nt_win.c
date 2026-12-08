@@ -1377,6 +1377,12 @@ static uint32_t top_level(uint32_t w)
     return w;
 }
 
+uint64_t wnd_top_hwnd(uint64_t hwnd)
+{
+    uint32_t w = live_wnd(hwnd);
+    return w ? hwnd_of(top_level(w)) : 0;
+}
+
 
 static void frame_activate(uint32_t w)
 {

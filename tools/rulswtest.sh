@@ -60,6 +60,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
@@ -106,10 +107,12 @@ if [[ -n $ros ]]; then
   for f in "${ros_files[@]}"; do
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
     src=$ros/$f
+    p=${ROS_PATCHED-/scratch/rainyday/ros-patched}/$f       # (Rainyday's patched DLLs but kernel32, tried apart below)
+    [[ $f != kernel32.dll && -f $p ]] && src=$p
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe")
   for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/$f=$fonts/$f"); done
   for f in "${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}"/fonts/OpenDyslexic-*.otf; do      # (NOT's own face: tools/fetch-fonts.sh)
     [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f")
@@ -135,7 +138,7 @@ mkdir -p /proc /tmp
 mount -t proc proc /proc
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp
-NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
+NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 true # APP
 rulswtest; echo "rulsw: exit $?"
@@ -242,6 +245,17 @@ if [ -e /bin/nthello.exe ]; then
     wait $mp; echo "rulsw: ntmenu status $?"
   fi
   sed "s/^/rulsw: /" /tmp/menu.out
+  # the host's file chooser (\\.\\NotHost): a Linux file; cancelled; two (one in NOT's root); none on the host
+  ntdlg.exe > /tmp/dlg.out 2>&1 &
+  dp=$!
+  dw() { i=0; while [ $i -lt 100 ] && ! grep -q "$1" /tmp/dlg.out; do usleep 100000; i=$((i+1)); done; usleep 300000; }
+  dw 'ntdlg: asking 1'; echo 'choose /var/lib/not/machine.reg' >> /tmp/disp/input
+  dw 'ntdlg: asking 2'; echo 'choose-cancel' >> /tmp/disp/input
+  dw 'ntdlg: asking 3'; echo 'choose /var/lib/not/machine.reg /usr/lib/not/c/ReactOS/system32/ntdll.dll' >> /tmp/disp/input
+  dw 'ntdlg: asking 4'; echo 'choose-none' >> /tmp/disp/input
+  i=0; while [ $i -lt 50 ] && kill -0 $dp 2>/dev/null; do usleep 100000; i=$((i+1)); done
+  if kill -0 $dp 2>/dev/null; then echo "rulsw: ntdlg still running"; kill -9 $dp; else wait $dp; echo "rulsw: ntdlg status $?"; fi
+  sed "s/^/rulsw: /" /tmp/dlg.out
   timeout 30 ntreg.exe > /tmp/reg.out; echo "rulsw: ntreg status $?"; sed "s/^/rulsw: /" /tmp/reg.out
   echo "rulsw: saved: kept $(grep -c 'RainydayKept' /var/lib/not/machine.reg) volatile $(grep -c 'RainydayVolatile' /var/lib/not/machine.reg) deleted $(grep -c 'RainydayTest' /var/lib/not/machine.reg)"
   grep -F '"Note"=' /var/lib/not/machine.reg | sed 's/^/rulsw: saved: /'
@@ -273,6 +287,7 @@ EOA
   sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
 fi
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
+sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
 timeout $((180 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
@@ -376,6 +391,13 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'command 301' 'command 102' 'tracked 501' 'sysinitpopup 7, restore grayed' 'syscommand f010' 'moved' 'destroy' 'done'; do
     need "^rulsw: ntmenu: $m\$"
   done
+  need '^rulsw: ntdlg status 0$'
+  for m in 'device open' 'other code refused 1' '1 result 0 bytes [0-9]* Z:\\var\\lib\\not\\machine.reg' '2 result 1 bytes 0' \
+           '3 result 0 bytes [0-9]* Z:\\var\\lib\\not\\machine.reg C:\\ReactOS\\system32\\ntdll.dll' '4 result 2 bytes 0' 'done'; do
+    need "^rulsw: ntdlg: $m\$"
+  done
+  need '^rulsw: log: not-ppm: file dialog open flags 2 filter 2: "Pick" "/usr/lib/not/c/ReactOS" "" "Text (\*.txt)" "\*.txt" "All" "\*.\*"$'
+  need '^rulsw: log: not-ppm: file dialog save flags 4 filter 0: "" "/usr/lib/not/c/ReactOS/system32" "notes.txt"$'
   need '^rulsw: ntinput: size 2 [0-9]* [0-9]*$'
   need '^rulsw: ntinput: size 1 0 0$'
   [ "$(grep -ac '^rulsw: ntinput: size 2 ' "$c")" -ge 2 ] && [ "$(grep -ac '^rulsw: ntinput: size 0 292 154$' "$c")" -ge 2 ] \
