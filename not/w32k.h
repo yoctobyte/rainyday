@@ -95,5 +95,8 @@ uint32_t menu_sub(uint32_t item);               /* its popup (MENU offset), 0: n
 int menu_text(uint32_t item, const uint16_t **s); /* its text (UTF-16): length */
 int menu_find(uint32_t *m, uint32_t id, int bypos); /* the item's index; *m: the menu it is in (by command: also in popups) */
 void menu_gone(int pid);                        /* a process's menus */
+uint32_t menu_system_new(int pid);               /* a window's system menu (Restore ... Close) */
+void menu_system_enable(uint32_t m, uint32_t id, int on);
+void menu_system_free(uint32_t m);
 void menu_changed(uint32_t m);                  /* nt_win.c: the presentation told (an open menu redrawn) */
 void menu_closing(uint32_t m);                  /* (one being destroyed: the menu loop ends if it shows it) */

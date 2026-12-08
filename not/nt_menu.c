@@ -416,3 +416,49 @@ void nt_user_thunked_menu_info(struct call *c)
     menu_info_set(m, mi, 0);
     done_value(c, 1);
 }
+
+/* a window's system menu, for process pid: Windows' items (their SC_* ids; Close the default). Win32k enables
+   them as the window's state allows when it opens (menu_system_states) */
+uint32_t menu_system_new(int pid)
+{
+    static const struct { const char *s; uint32_t id; } items[] = {
+        { "&Restore", 0xF120 }, { "&Move", 0xF010 }, { "&Size", 0xF000 }, { "Mi&nimize", 0xF020 },
+        { "Ma&ximize", 0xF030 }, { 0, 0 }, { "&Close\tAlt+F4", 0xF060 },
+    };
+    uint32_t m = menu_new(pid, 1);
+    if (!m)
+        return 0;
+    for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
+        uint32_t it = item_insert(m, -1);
+        if (!it)
+            break;
+        if (!items[i].s) {
+            A32(I(it, fType)) = MFT_SEPARATOR;
+            continue;
+        }
+        uint16_t w[32];
+        uint32_t n = 0;
+        for (const char *p = items[i].s; *p && n < 31; p++)
+            w[n++] = (uint8_t)*p;
+        text_set(it, w, n);
+        A32(I(it, wID)) = items[i].id;
+        if (items[i].id == 0xF060)
+            A32(I(it, fState)) = MFS_DEFAULT;
+    }
+    return m;
+}
+
+/* item id's state in m: grayed or not (the default flag kept) */
+void menu_system_enable(uint32_t m, uint32_t id, int on)
+{
+    for (int k = 0; k < menu_count(m); k++) {
+        uint32_t it = menu_item(m, k);
+        if (A32(I(it, wID)) == id && !(A32(I(it, fType)) & MFT_SEPARATOR))
+            A32(I(it, fState)) = (A32(I(it, fState)) & ~MFS_GRAYED) | (on ? 0 : MFS_GRAYED);
+    }
+}
+
+void menu_system_free(uint32_t m)
+{
+    menu_destroy(m, 0);
+}

@@ -680,11 +680,14 @@ static int bar_rect(uint32_t w, int32_t r[4]);
 static void bar_paint(uint32_t w);
 static void ml_start_bar(struct call *c, uint32_t w, int32_t sx, int32_t sy, uint64_t result_at);
 static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t result_at);
+static void ml_start_sys(struct call *c, uint32_t w, int32_t sx, int32_t sy, int kbd, uint64_t result_at);
+static void ml_start_sys_key(struct call *c, uint32_t w, uint64_t result_at);
 #define HTMENU 5
 static void frame_changed(struct call *c, uint32_t w);
 static void frame_changed_v(struct call *c, uint32_t w, uint64_t value);
 static void scrollbars_paint(uint32_t w);
 static void sbstate_gone(uint32_t w);
+static void sysmenu_gone(uint32_t w);
 static int sb_rect(uint32_t w, int bar, int32_t r[4], int32_t *arrow);
 static void ml_gone(int pid);
 static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
@@ -712,6 +715,7 @@ static void wnd_free(uint32_t w)
     if (A64(WND(w, pSBInfo)))           /* (its scroll bars' SBINFO) */
         heap_free(OFF(A64(WND(w, pSBInfo))));
     sbstate_gone(w);
+    sysmenu_gone(w);
     props_free(w);
     timers_forget(0, w);
     paint_forget(w);
@@ -2667,7 +2671,7 @@ static void wstate_run(struct call *c, uint32_t w, int what, uint64_t value, int
 static struct track {
     struct winpos p;                    /* (first: the callbacks' state) */
     struct call *c;                     /* the held call */
-    int hit, busy, up, have;
+    int hit, busy, up, have, kbd;       /* (kbd: SC_MOVE, SC_SIZE from the system menu: no button held) */
     int32_t sx, sy, r0[4];              /* where the button went down; the window then */
     int32_t px, py;                     /* the pointer now (screen) */
     uint64_t result_at;
@@ -2728,6 +2732,7 @@ static void track_go(void)
 
 /* DefWindowProc's WM_NCLBUTTONDOWN (hit: wParam): the loop, if the button is still down on that part */
 static int track_start(struct call *c, uint32_t w, int hit, uint64_t result_at);
+static int track_kbd(struct call *c, uint32_t w, int hit, uint64_t result_at);
 
 /* DefWindowProc's WM_WINDOWPOSCHANGING (the size kept within WM_GETMINMAXINFO's) and
    WM_WINDOWPOSCHANGED (WM_MOVE, WM_SIZE), in the procedure's call */
@@ -2878,9 +2883,48 @@ static void def_window_proc(struct call *c, uint32_t w)
             return;
         }
     }
+    if (msg == 0x0112 && sc == 0xF100 && lp == ' ' && (A32(WND(w, style)) & WS_SYSMENU)) {   /* Alt+Space */
+        ml_start_sys_key(c, w, arg(c, 4));
+        return;
+    }
     if (msg == 0x0112 && sc == 0xF100) {        /* SC_KEYMENU: Alt and a letter (lParam), the bar's */
         ml_start_key(c, w, (uint32_t)lp, arg(c, 4));
         return;
+    }
+    if (msg == 0x0112 && (sc == 0xF010 || sc == 0xF000) && track_kbd(c, w, sc == 0xF010 ? HTCAPTION : HTBOTTOMRIGHT, arg(c, 4)))
+        return;                         /* SC_MOVE, SC_SIZE: the loop, by keys or the pointer without a button */
+    if (msg == 0x0112 && sc == 0xF090) {        /* SC_MOUSEMENU: at the pointer */
+        ml_start_sys(c, w, (int16_t)(lp & 0xFFFF), (int16_t)(lp >> 16 & 0xFFFF), 0, arg(c, 4));
+        return;
+    }
+    if (msg == 0x00A4 /* WM_NCRBUTTONDOWN */ && (wp == 2 || wp == 3) && !(A32(WND(w, style)) & WS_CHILD)) {
+        struct sysclose *s = calloc(1, sizeof *s);    /* (on the caption: WM_CONTEXTMENU, as win32k's) */
+        if (s) {
+            s->result_at = arg(c, 4);
+            wnd_call(c, w, 0x007B /* WM_CONTEXTMENU */, hwnd_of(w), lp, 0, -1, sys_closed, s);
+            return;
+        }
+    }
+    if (msg == 0x007B /* WM_CONTEXTMENU */ && !(A32(WND(w, style)) & WS_CHILD)) {
+        int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+        int32_t sx = (int16_t)(lp & 0xFFFF), sy = (int16_t)(lp >> 16 & 0xFFFF);
+        int hit = nc_hit(w, sx - rw[0], sy - rw[1]);
+        if ((hit == 2 || hit == 3) && (A32(WND(w, style)) & WS_SYSMENU)) {
+            ml_start_sys(c, w, sx, sy, 0, arg(c, 4));
+            return;
+        }
+    }
+    if (msg == 0x0106 /* WM_SYSCHAR */ && (lp >> 29 & 1) && wp && wp != 9 && wp != 27) {   /* (Alt and a key) */
+        struct sysclose *s = calloc(1, sizeof *s);
+        uint32_t p = OFF(A64(WND(w, spwndParent)));
+        if (s) {                        /* (as win32k's: Alt+Space in a child goes up to its parent) */
+            s->result_at = arg(c, 4);
+            if (wp == ' ' && (A32(WND(w, style)) & WS_CHILD) && p && p != desk_wnd)
+                wnd_call(c, p, 0x0106, wp, lp, 0, -1, sys_closed, s);
+            else
+                wnd_call(c, w, 0x0112, 0xF100 /* SC_KEYMENU */, wp, 0, -1, sys_closed, s);
+            return;
+        }
     }
     if (msg == WM_WINDOWPOSCHANGING || msg == WM_WINDOWPOSCHANGED) {
         pos_msg(c, w, msg, lp);
@@ -3668,7 +3712,7 @@ struct mlev { int type, kind, button; int32_t sx, sy; uint32_t vk, ch; };
 struct mloop {
     struct call *c;                     /* the held call (after a callback: its return's) */
     uint32_t owner;                     /* its WM_INITMENU*, WM_COMMAND */
-    int bar, flags, n, busy, started, ending, chosen, called, from_dwp, open_pending, kbd;
+    int bar, flags, n, busy, started, ending, chosen, called, from_dwp, open_pending, kbd, sys;    /* (sys: the system menu's: WM_SYSCOMMAND) */
     uint32_t result;
     uint64_t result_at;
     struct { uint32_t m, p; int sel; int32_t x, y; } lv[ML_DEPTH];     /* level 0: the bar (p 0), or the popup tracked */
@@ -3925,7 +3969,9 @@ static void ml_finish(void)
     display_flush();
     uint64_t value;
     if (l->from_dwp) {
-        if (l->chosen)
+        if (l->chosen && l->sys)        /* (the system menu's: WM_SYSCOMMAND, where the pointer is) */
+            post(l->owner, 0x0112, l->result & 0xFFF0, (uint64_t)(uint16_t)last_sx | (uint64_t)(uint16_t)last_sy << 16);
+        else if (l->chosen)
             post(l->owner, 0x0111 /* WM_COMMAND */, l->result & 0xFFFF, 0);
         uint64_t zero = 0;
         if (l->result_at)
@@ -3984,7 +4030,7 @@ static void ml_go(void)
             ml->open_pending = 2;
             if (!(ml->flags & TPM_NONOTIFY)) {
                 ml->busy = 1;
-                wnd_call(ml->c, ml->owner, 0x0117 /* WM_INITMENUPOPUP */, menu_handle(m), (uint64_t)pos, 0, -1,
+                wnd_call(ml->c, ml->owner, 0x0117 /* WM_INITMENUPOPUP */, menu_handle(m), (uint64_t)pos | (ml->sys && !i ? 1u << 16 : 0), 0, -1,
                          ml_next, ml);
                 return;
             }
@@ -4090,6 +4136,88 @@ static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t resul
     if (!ml->ending && ml->lv[0].sel < 0)
         ml_step(0, 1, 0);
     ml_go();
+}
+
+/* ---- the system menu: one per window, made when first asked for (GetSystemMenu, Alt+Space, a right click on
+   the caption); its items enabled as the window's state allows when it opens ---- */
+static struct { uint32_t w; uint64_t h; } sysm[64];
+
+static uint32_t sysmenu_of(uint32_t w, int make)
+{
+    int free_slot = -1;
+    for (int i = 0; i < 64; i++) {
+        if (sysm[i].w == w) {
+            uint32_t m = menu_of(sysm[i].h);
+            if (m)
+                return m;
+            sysm[i].w = 0;              /* (gone with its process's menus) */
+        }
+        if (!sysm[i].w && free_slot < 0)
+            free_slot = i;
+    }
+    struct gthr *t = thread_of(w);
+    if (!make || free_slot < 0 || !t || !(A32(WND(w, style)) & WS_SYSMENU))
+        return 0;
+    uint32_t m = menu_system_new(t->pid);
+    if (m)
+        sysm[free_slot].w = w, sysm[free_slot].h = menu_handle(m);
+    return m;
+}
+
+static void sysmenu_gone(uint32_t w)
+{
+    for (int i = 0; i < 64; i++)
+        if (sysm[i].w == w) {
+            uint32_t m = menu_of(sysm[i].h);
+            if (m)
+                menu_system_free(m);
+            sysm[i].w = 0;
+        }
+}
+
+/* as win32k's MENU_InitSysMenuPopup: what the window's style and state allow */
+static void sysmenu_states(uint32_t w, uint32_t m)
+{
+    uint32_t st = A32(WND(w, style));
+    int mn = (st & WS_MINIMIZE) != 0, mx = (st & WS_MAXIMIZE) != 0;
+    menu_system_enable(m, 0xF120, mn || mx);                            /* Restore */
+    menu_system_enable(m, 0xF010, !mx);                                 /* Move */
+    menu_system_enable(m, 0xF000, (st & WS_THICKFRAME) && !mn && !mx);  /* Size */
+    menu_system_enable(m, 0xF020, (st & WS_MINIMIZEBOX) && !mn);        /* Minimize */
+    menu_system_enable(m, 0xF030, (st & WS_MAXIMIZEBOX) && !mx);        /* Maximize */
+    uint32_t cls = OFF(A64(WND(w, pcls)));
+    menu_system_enable(m, 0xF060, !cls || !(A32(cls + W32K_CLS_style) & 0x200u /* CS_NOCLOSE */));
+}
+
+/* the system menu tracked at the screen point (sx, sy); kbd: from a key, its first item selected */
+static void ml_start_sys(struct call *c, uint32_t w, int32_t sx, int32_t sy, int kbd, uint64_t result_at)
+{
+    uint32_t m = sysmenu_of(w, 1);
+    struct mloop *l = m ? ml_new(c, w, m, result_at) : 0;
+    if (!l) {
+        uint64_t zero = 0;
+        if (result_at)
+            poke(c->q.pid, result_at, &zero, 8);
+        done_value(c, 1);
+        return;
+    }
+    sysmenu_states(w, m);
+    ml = l;
+    l->sys = 1, l->from_dwp = 1, l->kbd = kbd;
+    l->flags = 0x0002 /* TPM_RIGHTBUTTON */;
+    l->lv[0].x = sx, l->lv[0].y = sy;
+    l->open_pending = 1;
+    ml_go();
+}
+
+/* Alt+Space: the system menu under the caption's left end */
+static void ml_start_sys_key(struct call *c, uint32_t w, uint64_t result_at)
+{
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    struct ncgeo g;
+    nc_geometry(w, &g);
+    int32_t x = rw[0] + (g.caption ? g.cap[0] : 0), y = rw[1] + (g.caption ? g.cap[3] : 0);
+    ml_start_sys(c, w, x, y, 1, result_at);
 }
 
 /* NtUserTrackPopupMenuEx(hmenu, flags, x, y, hwnd, TPMPARAMS *) */
@@ -4257,10 +4385,18 @@ void nt_user_hilite_menu_item(struct call *c)
     done_value(c, 1);
 }
 
-/* NtUserGetSystemMenu(hwnd, revert): no system menu yet */
+/* NtUserGetSystemMenu(hwnd, revert): its system menu (made now if it had none); revert: back to the
+   standard one, 0 returned */
 void nt_user_get_system_menu(struct call *c)
 {
-    done_value(c, 0);
+    uint32_t w = live_wnd(arg(c, 0));
+    if (w && arg(c, 1)) {
+        sysmenu_gone(w);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t m = w ? sysmenu_of(w, 1) : 0;
+    done_value(c, menu_handle(m));
 }
 
 void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
@@ -4287,6 +4423,13 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     }
     if (ml) {                           /* (the menu loop's, all of it) */
         ml_event(EV_PTR, kind, button, sx, sy, 0, 0);
+        return;
+    }
+    if (tracking && tracking->kbd) {    /* (the keyboard loop's: the pointer moves it, a button ends it) */
+        tracking->px = sx, tracking->py = sy, tracking->have = 1;
+        if (kind == BK_PTR_DOWN || kind == BK_PTR_UP)
+            tracking->up = 1;
+        track_go();
         return;
     }
     if (press.w) {                      /* a button went down on a frame: dragging, or a caption button's */
@@ -4392,6 +4535,49 @@ static int track_start(struct call *c, uint32_t w, int hit, uint64_t result_at)
     return 1;
 }
 
+/* SC_MOVE (hit HTCAPTION), SC_SIZE (its bottom right corner): the loop from where the pointer is; the
+   pointer's moves or the arrow keys move it, a click or Enter ends it, Escape puts the window back */
+static int track_kbd(struct call *c, uint32_t w, int hit, uint64_t result_at)
+{
+    uint32_t st = A32(WND(w, style));
+    if (tracking || (st & (WS_MINIMIZE | WS_MAXIMIZE)) || (hit != HTCAPTION && !(st & WS_THICKFRAME)))
+        return 0;
+    struct track *t = calloc(1, sizeof *t);
+    if (!t)
+        return 0;
+    t->c = c;
+    t->hit = hit;
+    t->kbd = 1;
+    t->sx = t->px = last_sx, t->sy = t->py = last_sy;
+    t->result_at = result_at;
+    memcpy(t->r0, AREA(WND(w, rcWindow)), 16);
+    t->p.w = w;
+    press.w = 0;
+    drag.w = 0;
+    tracking = t;
+    track_go();
+    return 1;
+}
+
+/* a key in the keyboard loop: 1 taken */
+static int track_key(uint32_t vk)
+{
+    struct track *t = tracking;
+    if (!t || !t->kbd)
+        return 0;
+    if (vk == 0x25) t->px -= 8;         /* (left, up, right, down: 8 pixels) */
+    else if (vk == 0x26) t->py -= 8;
+    else if (vk == 0x27) t->px += 8;
+    else if (vk == 0x28) t->py += 8;
+    else if (vk == 0x0D) t->up = 1;     /* Enter: where it is */
+    else if (vk == 0x1B) t->px = t->sx, t->py = t->sy, t->up = 1;   /* Escape: back */
+    else
+        return 1;
+    t->have = 1;
+    track_go();
+    return 1;
+}
+
 void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
 {
     vk &= 0xFF;
@@ -4408,6 +4594,11 @@ void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
     if (ml) {
         if (down)
             ml_event(EV_KEY, 0, 0, 0, 0, vk, ch);
+        return;
+    }
+    if (tracking && tracking->kbd) {
+        if (down)
+            track_key(vk);
         return;
     }
     uint32_t top = live_wnd(hwnd);

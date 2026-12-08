@@ -227,6 +227,12 @@ if [ -e /bin/nthello.exe ]; then
   printf 'key 27 0 %s\nkey 27 0 %s\n' "$W" "$W" >> $I; usleep 500000
   printf 'click 2 150 120 %s\n' "$W" >> $I; mw 'ntmenu: initpopup 2' 3
   printf 'key 40 0 %s\nkey 13 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: tracked'
+  # the system menu: Alt+Space, Move (m) and a step right, Enter; a right click on the caption, Escape
+  printf 'keydown 18 0 %s\nkey 32 32 %s\nkeyup 18 0 %s\n' "$W" "$W" "$W" >> $I; mw 'ntmenu: sysinitpopup'
+  printf 'key 77 109 #32768\n' >> $I; mw 'ntmenu: syscommand f010'
+  printf 'key 39 0 %s\nkey 13 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: moved'
+  printf 'click 2 150 8 %s\n' "$W" >> $I; mw 'ntmenu: sysinitpopup' 2
+  printf 'key 27 0 #32768\n' >> $I; usleep 500000
   printf 'click 1 287 12 %s\n' "$W" >> $I
   i=0; while [ $i -lt 50 ] && kill -0 $mp 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $mp 2>/dev/null; then
@@ -367,7 +373,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: log: not-ppm: cursor Input in NOT bottom_right_corner$'
   need '^rulsw: ntmenu status 0$'
   for m in 'client ffffff' 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
-           'command 301' 'command 102' 'tracked 501' 'destroy' 'done'; do
+           'command 301' 'command 102' 'tracked 501' 'sysinitpopup 7, restore grayed' 'syscommand f010' 'moved' 'destroy' 'done'; do
     need "^rulsw: ntmenu: $m\$"
   done
   need '^rulsw: ntinput: size 2 [0-9]* [0-9]*$'

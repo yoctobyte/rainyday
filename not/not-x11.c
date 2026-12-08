@@ -156,8 +156,7 @@ static void create(const struct bkmsg *m)
     uint32_t hints[18] = { 1 | 2, (uint32_t)m->a[0], (uint32_t)m->a[1], (uint32_t)m->a[2], (uint32_t)m->a[3] };
     xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, hints);
     xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, a_wm_protocols, XCB_ATOM_ATOM, 32, 1, &a_wm_delete);
-    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8, 8, "nnt\0NOT\0");   /* (instance: the name before 2026-12-08, what
-                                                                        Panorama knows NOT's windows by, until it knows "not") */
+    xcb_change_property(x, XCB_PROP_MODE_REPLACE, w->xw, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8, 8, "not\0NOT\0");
     if (m->owner) {
         struct win *o = win_of(m->owner);
         if (o)

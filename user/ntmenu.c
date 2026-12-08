@@ -12,12 +12,25 @@
 
 static HMENU ctx;
 
+static int moving;                      /* (after SC_MOVE: its WM_MOVEs said) */
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_INITMENUPOPUP:
-        printf("ntmenu: initpopup %d\n", GetMenuItemCount((HMENU)w));
+        if (HIWORD(l))                  /* (the system menu's) */
+            printf("ntmenu: sysinitpopup %d, restore %s\n", GetMenuItemCount((HMENU)w),
+                   (GetMenuState((HMENU)w, SC_RESTORE, MF_BYCOMMAND) & MF_GRAYED) ? "grayed" : "enabled");
+        else
+            printf("ntmenu: initpopup %d\n", GetMenuItemCount((HMENU)w));
         return 0;
+    case WM_SYSCOMMAND:
+        printf("ntmenu: syscommand %x\n", (unsigned)(w & 0xFFF0));
+        moving = (w & 0xFFF0) == SC_MOVE;
+        break;
+    case WM_MOVE:
+        if (moving)
+            printf("ntmenu: moved\n");
+        break;
     case WM_COMMAND:
         printf("ntmenu: command %u\n", (unsigned)LOWORD(w));
         return 0;

@@ -118,7 +118,8 @@ static void input_line(char *l)
     if (!strcmp(cmd, "move") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
     } else if ((!strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "click")) &&
                sscanf(rest, "%d %d %d %n", &b, &x, &y, &k) == 3) {
-    } else if (!strcmp(cmd, "key") && sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
+    } else if ((!strcmp(cmd, "key") || !strcmp(cmd, "keydown") || !strcmp(cmd, "keyup")) &&
+               sscanf(rest, "%d %d %n", &x, &y, &k) == 2) {
     } else if (!strcmp(cmd, "close")) {
     } else if (!strcmp(cmd, "state") && sscanf(rest, "%d %n", &x, &k) == 1) {
     } else if (!strcmp(cmd, "focus") && sscanf(rest, "%d %n", &x, &k) == 1) {
@@ -139,7 +140,9 @@ static void input_line(char *l)
     else if (!strcmp(cmd, "key")) {    /* (x: the virtual key, y: the character; its scan code made up) */
         say(BKM_KEY, w->id, 0, x, 0x80 + (x & 0x7F), y, 0, 1);
         say(BKM_KEY, w->id, 0, x, 0x80 + (x & 0x7F), 0, 0, 0);
-    } else if (!strcmp(cmd, "close"))
+    } else if (!strcmp(cmd, "keydown") || !strcmp(cmd, "keyup"))      /* (one of them: a key held, Alt say) */
+        say(BKM_KEY, w->id, 0, x, 0x80 + (x & 0x7F), y, 0, cmd[3] == 'd');
+    else if (!strcmp(cmd, "close"))
         say(BKM_CLOSE, w->id, 0, 0, 0, 0, 0, 0);
     else if (!strcmp(cmd, "state"))     /* (as the host's window manager would: 0 restored, 1 minimized, 2 maximized) */
         say(BKM_STATE, w->id, 0, 0, 0, 0, 0, x);
