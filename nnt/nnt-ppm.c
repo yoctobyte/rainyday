@@ -86,11 +86,15 @@ static void write_ppm(struct win *w)
 }
 
 /* (several with that title, as menus' popups: the newest) */
+/* the window titled t (the newest), else the newest whose title has t in it (a program's "*" for changes) */
 static struct win *win_titled(const char *t)
 {
     struct win *f = 0;
     for (int i = 0; i < NWIN; i++)
         if (wins[i].id && !strcmp(wins[i].title, t) && (!f || wins[i].seq > f->seq))
+            f = &wins[i];
+    for (int i = 0; !f && *t && i < NWIN; i++)
+        if (wins[i].id && strstr(wins[i].title, t) && (!f || wins[i].seq > f->seq))
             f = &wins[i];
     return f;
 }

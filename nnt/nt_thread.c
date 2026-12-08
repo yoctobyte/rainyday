@@ -1072,6 +1072,16 @@ void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, 
     get_context(c, b->f, cb_saved);
 }
 
+/* the running callback's state freed (a chained operation's next step: its own state follows) */
+void callback_state_drop(struct call *c)
+{
+    struct cb *b = c->v[11] == CB_MAGIC ? c->p : 0;
+    if (b) {
+        free(b->state);
+        b->state = 0;
+    }
+}
+
 void callback_finish(struct call *c, uint64_t value)
 {
     struct cb *b = c->v[11] == CB_MAGIC ? c->p : 0;

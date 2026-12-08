@@ -25,3 +25,9 @@ int font_advance(struct font *f, uint32_t ch);
 /* a character's coverage (w x h, 0..255), its top left at (x, y) from the pen on the baseline; 0: nothing to draw */
 const uint8_t *font_glyph(struct font *f, uint32_t ch, int *w, int *h, int *x, int *y);
 void font_underline(struct font *f, int *pos, int *size);
+/* glyph indices (ETO_GLYPH_INDEX, Uniscribe's): font_advance and font_glyph take one as FONT_GLYPH_INDEX | index */
+#define FONT_GLYPH_INDEX 0x80000000u
+int font_glyph_index(struct font *f, uint32_t ch);      /* 0: the font has none */
+/* GetFontData: table (its tag as GDI's DWORD, 0: the whole file) from offset, n bytes into buf (0: its size);
+   the bytes given, -1: no such table */
+long font_data(struct font *f, uint32_t tag, uint32_t offset, uint8_t *buf, uint32_t n);

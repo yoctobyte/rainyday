@@ -35,6 +35,9 @@ const char *gdi_file_open(int pid);             /* the process's attribute file 
 void gdi_file_mapped(int pid, uint64_t base);   /* the client's view of it */
 void gdi_gone(int pid);
 void gdi_batch_flush(struct call *c);           /* the thread's batched GDI commands run (each win32k call) */
+void gdi_invert(uint32_t w, const int32_t *r);
+int gdi_region_rect(uint64_t hrgn, int32_t r[4]);  /* (its bounding box; 1 null 2 simple 3 complex, 0 none) */
+uint64_t gdi_ctlcolor_default(uint64_t hdc, uint32_t msg);   /* (DefWindowProc's WM_CTLCOLOR*: the brush) */    /* (client coordinates: the caret) */
 uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);
 int gdi_dc_free(struct call *c, uint64_t hdc);
 uint32_t gdi_dc_window(uint64_t hdc);

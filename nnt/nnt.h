@@ -131,6 +131,7 @@ void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t))
 typedef void callback_k(struct call *c, void *state, const void *result, uint32_t len, uint32_t status);
 void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state);
 void callback_finish(struct call *c, uint64_t value);
+void callback_state_drop(struct call *c);   /* (the running callback's state freed: a chained step's own follows) */
 handler nt_callback_return;
 void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));
 void unask(struct call *c);                     /* its answer came (or never will): out of the pending table */
@@ -182,7 +183,17 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
         nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
         nt_gdi_create_dibitmap_internal, nt_gdi_create_pen, nt_gdi_ext_create_pen, nt_gdi_line_to, nt_gdi_rectangle,
-        nt_gdi_ellipse, nt_gdi_poly_poly_draw;
+        nt_gdi_ellipse, nt_gdi_poly_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data;
+handler nt_user_get_control_brush, nt_user_invalidate_rgn;
+handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
+        nt_user_get_scroll_bar_info;
+handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_from_point, nt_user_get_monitor_info,
+        nt_user_get_ancestor, nt_user_get_atom_name;
+handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,
+        nt_user_translate_accelerator;
+handler nt_user_get_window_placement, nt_user_set_window_placement;
+handler nt_user_create_caret, nt_user_show_caret, nt_user_hide_caret;
+handler nt_user_register_window_message, nt_add_atom, nt_find_atom, nt_delete_atom, nt_query_information_atom;
 handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
 handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
         nt_user_get_cursor_frame_info, nt_user_set_cursor;

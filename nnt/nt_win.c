@@ -226,9 +226,21 @@ static struct gthr {
     struct call *getting;               /* in NtUserGetMessage, waiting */
     int quit;
     uint32_t quit_code;
+    struct caret {                      /* its caret (hwnd 0: none): where, shown (hidden 0), drawn now (on) */
+        uint64_t hwnd, next;
+        int32_t r[4];
+        int hidden, on;
+    } caret;
 } gthr[NGTHR];
 
 static struct gproc { int pid; uint32_t ppi; } gproc[64];
+
+static void caret_off_in(uint32_t w);
+static void accel_process_gone(int pid);
+static void enable_window(struct call *c, uint32_t w, int enable);
+static void caret_tick(uint64_t now);
+static int caret_pos(struct call *c, int32_t x, int32_t y);
+static int caret_destroy(struct call *c);
 
 static uint32_t desk_info, desk_wnd;    /* DESKTOPINFO, the desktop window: offsets */
 uint32_t w32k_desk_info(void) { return desk_info; }
@@ -551,6 +563,8 @@ static void ml_start_bar(struct call *c, uint32_t w, int32_t sx, int32_t sy, uin
 static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t result_at);
 #define HTMENU 5
 static void frame_changed(struct call *c, uint32_t w);
+static void frame_changed_v(struct call *c, uint32_t w, uint64_t value);
+static void scrollbars_paint(uint32_t w);
 static void ml_gone(int pid);
 static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
 /* NNT's own posted messages (never the program's): run in the thread when its GetMessage/PeekMessage takes them */
@@ -574,6 +588,8 @@ static void activate(uint32_t top);
 
 static void wnd_free(uint32_t w)
 {
+    if (A64(WND(w, pSBInfo)))           /* (its scroll bars' SBINFO) */
+        heap_free(OFF(A64(WND(w, pSBInfo))));
     timers_forget(0, w);
     paint_forget(w);
     if (active_wnd == w)
@@ -674,6 +690,21 @@ static void create_fail(struct call *c, struct create *s)
 }
 
 static void create_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status);
+
+static void create_step(struct call *c, struct create *s);
+
+static void create_menu_loaded(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct create *s = state;
+    uint64_t m = 0;                     /* (the reply: an LRESULT alone, not a window procedure's arguments) */
+    if (!status && len >= 8)
+        memcpy(&m, res, 8);
+    if (verbose)
+        fprintf(stderr, "nnt:   the class's menu: %#llx\n", (unsigned long long)m);
+    if (m && menu_of(m))
+        A64(WND(s->w, IDMenu)) = m;
+    create_step(c, s);
+}
 
 static void create_step(struct call *c, struct create *s)
 {
@@ -914,6 +945,21 @@ void nt_user_create_window_ex(struct call *c)
     s->cs_size = (int32_t)at;
     s->w = w;
     s->show = (style & WS_VISIBLE) != 0;
+    uint64_t mname = A64(k->off + W32K_CLS_lpszClientUnicodeMenuName);
+    if (!menu && mname && (style & (WS_CHILD | WS_POPUP)) != WS_CHILD) {
+        /* the class's menu: user32 loads it (USER32_CALLBACK_LOADMENU: hModule, an integer id, or the name) */
+        uint8_t a[16 + 2 * 256];
+        uint32_t n = 0;
+        memset(a, 0, sizeof a);
+        *(uint64_t *)a = A64(k->off + W32K_CLS_hModule);
+        if (mname < 0x10000)            /* (IS_INTRESOURCE) */
+            *(uint64_t *)(a + 8) = mname;
+        else
+            while (n < 255 && !peek(c->q.pid, mname + 2 * n, a + 16 + 2 * n, 2) && *(uint16_t *)(a + 16 + 2 * n))
+                n++;
+        user_callback(c, 6 /* USER32_CALLBACK_LOADMENU */, a, 16 + 2 * n + 2, create_menu_loaded, s);
+        return;
+    }
     create_step(c, s);
 }
 
@@ -1206,7 +1252,7 @@ static void show(uint32_t w, int shown)
 }
 
 /* NtUserShowWindow(hwnd, cmd): WM_SHOWWINDOW when it changes; was it visible */
-struct showing { uint32_t w; int shown, was; };
+struct showing { uint32_t w; int shown; uint64_t value; };
 
 static void show_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
@@ -1214,7 +1260,34 @@ static void show_sent(struct call *c, void *state, const void *res, uint32_t len
     struct showing *s = state;
     cbwnd_clear(c);
     show(s->w, s->shown);
-    callback_finish(c, (uint64_t)s->was);
+    callback_finish(c, s->value);
+}
+
+/* ShowWindow's command on w; the call then returns value (~0: was it visible). (Ends by callback_finish: also
+   as a chained operation's last step.) */
+static void show_cmd(struct call *c, uint32_t w, uint32_t cmd, uint64_t value)
+{
+    uint32_t st = A32(WND(w, style));
+    int shown = cmd != 0 /* SW_HIDE */, was = (st & WS_VISIBLE) != 0;
+    /* SW_SHOWMINIMIZED, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_FORCEMINIMIZE; SW_MAXIMIZE; SW_RESTORE, SW_SHOWNORMAL */
+    int what = (cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) && !(st & WS_MINIMIZE) ? SW_STATE_MIN
+             : cmd == 3 && !(st & WS_MAXIMIZE) ? SW_STATE_MAX
+             : (cmd == 9 || cmd == 1) && (st & (WS_MINIMIZE | WS_MAXIMIZE)) ? SW_STATE_RESTORE : 0;
+    if (value == ~0ull)
+        value = (uint64_t)was;
+    if (what && top_level(w) == w) {
+        wstate_run(c, w, what, value, 0, 0);
+        return;
+    }
+    struct showing *s = shown != was ? calloc(1, sizeof *s) : 0;
+    if (!s) {
+        callback_finish(c, value);
+        return;
+    }
+    s->w = w;
+    s->shown = shown;
+    s->value = value;
+    wnd_call(c, w, WM_SHOWWINDOW, (uint64_t)shown, 0, 0, -1, show_sent, s);
 }
 
 void nt_user_show_window(struct call *c)
@@ -1225,25 +1298,7 @@ void nt_user_show_window(struct call *c)
         done_value(c, 0);
         return;
     }
-    uint32_t cmd = (uint32_t)arg(c, 1), st = A32(WND(w, style));
-    int shown = cmd != 0 /* SW_HIDE */, was = (st & WS_VISIBLE) != 0;
-    /* SW_SHOWMINIMIZED, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_FORCEMINIMIZE; SW_MAXIMIZE; SW_RESTORE, SW_SHOWNORMAL */
-    int what = (cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) && !(st & WS_MINIMIZE) ? SW_STATE_MIN
-             : cmd == 3 && !(st & WS_MAXIMIZE) ? SW_STATE_MAX
-             : (cmd == 9 || cmd == 1) && (st & (WS_MINIMIZE | WS_MAXIMIZE)) ? SW_STATE_RESTORE : 0;
-    if (what && top_level(w) == w) {
-        wstate_run(c, w, what, (uint64_t)was, 0, 0);
-        return;
-    }
-    struct showing *s = shown != was ? calloc(1, sizeof *s) : 0;
-    if (!s) {
-        done_value(c, (uint64_t)was);
-        return;
-    }
-    s->w = w;
-    s->shown = shown;
-    s->was = was;
-    wnd_call(c, w, WM_SHOWWINDOW, (uint64_t)shown, 0, 0, -1, show_sent, s);
+    show_cmd(c, w, (uint32_t)arg(c, 1), ~0ull);
 }
 
 /* WM_PAINT sent now (UpdateWindow, RedrawWindow's RDW_UPDATENOW); the call then returns value */
@@ -1442,6 +1497,7 @@ void nt_user_begin_paint(struct call *c)
     }
     struct upd *u = upd_find(w);
     int erase = u && u->erase, frame = u && u->frame;
+    caret_off_in(w);                    /* (as Windows: not drawn over; it comes back blinking) */
     s->ps = arg(c, 1);
     s->hdc = hdc;
     s->w = w;
@@ -1490,6 +1546,14 @@ void nt_user_get_dc_ex(struct call *c) { get_dc(c, !((uint32_t)arg(c, 2) & DCX_W
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
+    if (routine == W32K_ONEPARAM_ROUTINE_MESSAGEBEEP) {    /* (no sound yet: done) */
+        done_value(c, 1);
+        return 1;
+    }
+    if (routine == W32K_ONEPARAM_ROUTINE_GETKEYBOARDLAYOUT) {  /* (US English: the layout the helpers' keys are) */
+        done_value(c, 0x04090409);
+        return 1;
+    }
     if (routine == W32K_ONEPARAM_ROUTINE_CREATEEMPTYCUROBJECT) {
         done_value(c, cursor_create_empty(c));
         return 1;
@@ -1929,10 +1993,14 @@ static void nc_paint(uint32_t w)
                            (int)nb, &lf, syscolor(active ? C_CAPTIONTEXT : C_INACTIVECAPTIONTEXT));
         }
     }
-    (void)st;
     bar_paint(w);
-    if (ex & WS_EX_CLIENTEDGE) {        /* (sunken, around the client area) */
+    scrollbars_paint(w);
+    if (ex & WS_EX_CLIENTEDGE) {        /* (sunken, around the client area and its scroll bars) */
         int32_t e[4] = { rcl[0] - rw[0] - 2, rcl[1] - rw[1] - 2, rcl[2] - rw[0] + 2, rcl[3] - rw[1] + 2 };
+        if (st & 0x00200000u)
+            e[2] += met(2);
+        if (st & 0x00100000u)
+            e[3] += met(3);
         ring(w, e, syscolor(C_BTNSHADOW), syscolor(C_BTNHIGHLIGHT));
         ring(w, e, syscolor(C_3DDKSHADOW), syscolor(C_3DLIGHT));
     }
@@ -2574,6 +2642,8 @@ static void def_window_proc(struct call *c, uint32_t w)
             wnd_call(c, w, 0x0010 /* WM_CLOSE */, 0, 0, 0, -1, sys_closed, s);
             return;
         }
+    } else if (msg >= 0x0132 && msg <= 0x0138) {      /* WM_CTLCOLOR*: the system's colours */
+        result = gdi_ctlcolor_default(wp, msg);
     } else if (msg == 0x0084 /* WM_NCHITTEST */) {     /* lParam: a screen point */
         int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
         result = (uint64_t)nc_hit(w, (int16_t)(lp & 0xFFFF) - rw[0], (int16_t)(lp >> 16 & 0xFFFF) - rw[1]);
@@ -2656,6 +2726,10 @@ void nt_user_message_call(struct call *c)
     }
     if (type == FNID_DEFWINDOWPROC && w) {
         def_window_proc(c, w);
+        return;
+    }
+    if (!w && (type == FNID_SENDMESSAGE || type == FNID_DEFWINDOWPROC)) {    /* (no such window: 0, as Windows) */
+        done_value(c, 0);
         return;
     }
     fprintf(stderr, "nnt: NtUserMessageCall: type %#x (message %#x) not implemented\n", type, (uint32_t)arg(c, 1));
@@ -2751,6 +2825,7 @@ void win_gone(int pid)
     ml_gone(pid);
     menu_gone(pid);
     cursor_process_gone(pid);
+    accel_process_gone(pid);
     /* its threads' windows (the desktop's children, and theirs: later) */
     for (int i = 0; i < NGTHR; i++) {
         struct gthr *t = &gthr[i];
@@ -3874,17 +3949,22 @@ void nt_user_set_menu(struct call *c)
 }
 
 /* SetWindowPos(SWP_FRAMECHANGED) in the caller's thread (WM_NCCALCSIZE: the client area anew); the call returns 1 */
-static void frame_changed(struct call *c, uint32_t w)
+static void frame_changed_v(struct call *c, uint32_t w, uint64_t value)
 {
     struct winpos *p = calloc(1, sizeof *p);
     if (!p) {
-        done_value(c, 1);
+        done_value(c, value);
         return;
     }
     p->w = w;
     p->flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
-    p->value = 1;
+    p->value = value;
     winpos_run(c, p);
+}
+
+static void frame_changed(struct call *c, uint32_t w)
+{
+    frame_changed_v(c, w, 1);
 }
 
 /* NtUserGetMenuItemRect(hwnd, hmenu, item, RECT *): screen coordinates (the bar's, or an open popup's) */
@@ -4258,6 +4338,10 @@ void nt_user_call_no_param(struct call *c)
         done_value(c, (uint64_t)(uint16_t)last_sx | (uint64_t)(uint16_t)last_sy << 16);
         return;
     }
+    if (r == W32K_NOPARAM_ROUTINE_DESTROY_CARET) {
+        done_value(c, caret_destroy(c));
+        return;
+    }
     if (r == 13) {                      /* NOPARAM_ROUTINE_RELEASECAPTURE (WM_CAPTURECHANGED: later) */
         capture_wnd = 0;
         capture_set = 0;
@@ -4290,6 +4374,18 @@ void win_workarea(const int32_t r[4])
 void nt_user_call_two_param(struct call *c)
 {
     uint32_t routine = (uint32_t)arg(c, 2);
+    if (routine == W32K_TWOPARAM_ROUTINE_ENABLEWINDOW) {
+        uint32_t w = live_wnd(arg(c, 0));
+        if (!w)
+            done_value(c, 0);
+        else
+            enable_window(c, w, arg(c, 1) != 0);
+        return;
+    }
+    if (routine == W32K_TWOPARAM_ROUTINE_SETCARETPOS) {
+        done_value(c, caret_pos(c, (int32_t)arg(c, 0), (int32_t)arg(c, 1)));
+        return;
+    }
     if (routine == W32K_TWOPARAM_ROUTINE_SETCURSORPOS) {    /* (the helper moves the host's pointer) */
         last_sx = (int32_t)arg(c, 0), last_sy = (int32_t)arg(c, 1);
         display_warp(last_sx, last_sy);
@@ -4712,13 +4808,911 @@ static void timers_forget(struct gthr *t, uint32_t w)
             memset(&timers[i], 0, sizeof timers[i]);
 }
 
-/* the main loop's tick: threads waiting in GetMessage with a timer due woken */
+/* the main loop's tick: threads waiting in GetMessage with a timer due woken; carets blink */
 void win_timers(void)
 {
     uint64_t now = now_ms();
+    caret_tick(now);
     for (int i = 0; i < NTIMER; i++) {
         struct utimer *u = &timers[i];
         if (u->used && u->due <= now && u->t && u->t->getting)
             wake(u->t);
     }
+}
+
+/* ---- atoms: one table (0xC000 up: class names, RegisterWindowMessage's, GlobalAddAtom's NtAddAtom; "#N" and
+   below 0xC000: integer atoms) ---- */
+
+/* NtUserRegisterWindowMessage(UNICODE_STRING *): its message (0xC000 up), the same for the same name */
+void nt_user_register_window_message(struct call *c)
+{
+    char name[256];
+    done_value(c, class_atom(c, arg(c, 0), 1, name, sizeof name));
+}
+
+static uint16_t atom_named(struct call *c, uint64_t at, uint32_t bytes, int add, uint32_t *st)
+{
+    char name[256];
+    *st = 0;
+    if (!at || !bytes || bytes > 510 || read_wstr(c, at, bytes, name, sizeof name)) {
+        *st = STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (name[0] == '#') {               /* (an integer atom: "#123") */
+        unsigned long v = strtoul(name + 1, 0, 10);
+        if (v && v < 0xC000)
+            return (uint16_t)v;
+        *st = STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    uint16_t a = atom_find(name, add);
+    if (!a)
+        *st = add ? 0xC0000017u /* STATUS_NO_MEMORY */ : STATUS_OBJECT_NAME_NOT_FOUND;
+    return a;
+}
+
+/* NtAddAtom(name, length in bytes, ATOM *), NtFindAtom(same) */
+static void add_find_atom(struct call *c, int add)
+{
+    uint32_t st;
+    uint16_t a = atom_named(c, arg(c, 0), (uint32_t)arg(c, 1), add, &st);
+    if (!st && arg(c, 2) && poke(c->q.pid, arg(c, 2), &a, 2))
+        st = 0xC0000005u;
+    done(c, st);
+}
+
+void nt_add_atom(struct call *c)
+{
+    add_find_atom(c, 1);
+}
+
+void nt_find_atom(struct call *c)
+{
+    add_find_atom(c, 0);
+}
+
+/* NtDeleteAtom(atom): (atoms stay; no counts kept) */
+void nt_delete_atom(struct call *c)
+{
+    done(c, 0);
+}
+
+/* NtQueryInformationAtom(atom, class (0: basic), buffer, length, return length): its count, flags, name */
+void nt_query_information_atom(struct call *c)
+{
+    uint16_t a = (uint16_t)arg(c, 0);
+    uint32_t len = (uint32_t)arg(c, 3);
+    char name[256];
+    if (arg(c, 1) != 0) {
+        done(c, 0xC0000003u /* STATUS_INVALID_INFO_CLASS */);
+        return;
+    }
+    if (a >= 0xC000 && a - 0xC000 < NATOM && atoms[a - 0xC000])
+        snprintf(name, sizeof name, "%s", atoms[a - 0xC000]);
+    else if (a && a < 0xC000)
+        snprintf(name, sizeof name, "#%u", a);
+    else {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint8_t b[6 + 2 * 256];
+    size_t n = strlen(name);
+    *(uint16_t *)b = 1, *(uint16_t *)(b + 2) = a < 0xC000, *(uint16_t *)(b + 4) = (uint16_t)(2 * n);
+    for (size_t i = 0; i <= n; i++)
+        ((uint16_t *)(b + 6))[i] = (uint8_t)name[i];
+    uint32_t need = (uint32_t)(6 + 2 * (n + 1));
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), &need, 4);
+    if (len < need) {
+        done(c, STATUS_BUFFER_TOO_SMALL);
+        return;
+    }
+    done(c, poke(c->q.pid, arg(c, 2), b, need) ? 0xC0000005u : 0);
+}
+
+/* ---- the caret: one a thread, drawn by inverting its rectangle, blinking (530 ms, GetCaretBlinkTime's) ---- */
+
+#define CARET_BLINK 530
+
+static void caret_flip(struct caret *k)
+{
+    uint32_t w = wnd_of(k->hwnd);
+    if (w)
+        gdi_invert(w, k->r);
+    k->on = !k->on;
+}
+
+static void caret_show_now(struct caret *k)
+{
+    if (k->hwnd && !k->hidden && !k->on)
+        caret_flip(k);
+    k->next = now_ms() + CARET_BLINK;
+    display_flush();
+}
+
+static void caret_hide_now(struct caret *k)
+{
+    if (k->on) {
+        caret_flip(k);
+        display_flush();
+    }
+}
+
+static void caret_off_in(uint32_t w)
+{
+    for (int i = 0; i < NGTHR; i++)
+        if (gthr[i].pid && gthr[i].caret.on && wnd_of(gthr[i].caret.hwnd) == w) {
+            caret_flip(&gthr[i].caret);
+            gthr[i].caret.next = now_ms() + CARET_BLINK;
+        }
+}
+
+static void caret_tick(uint64_t now)
+{
+    int any = 0;
+    for (int i = 0; i < NGTHR; i++) {
+        struct caret *k = &gthr[i].caret;
+        if (!gthr[i].pid || !k->hwnd || k->hidden || k->next > now)
+            continue;
+        if (!wnd_of(k->hwnd)) {         /* (its window gone) */
+            memset(k, 0, sizeof *k);
+            continue;
+        }
+        caret_flip(k);
+        k->next = now + CARET_BLINK;
+        any = 1;
+    }
+    if (any)
+        display_flush();
+}
+
+/* NtUserCreateCaret(hwnd, bitmap, width, height): hidden until ShowCaret (a bitmap's shape: its size) */
+void nt_user_create_caret(struct call *c)
+{
+    struct gthr *t = gui_thread(c);
+    uint32_t w = wnd_of(arg(c, 0));
+    if (!t || !w) {
+        done_value(c, 0);
+        return;
+    }
+    caret_hide_now(&t->caret);
+    int32_t cx = (int32_t)arg(c, 2), cy = (int32_t)arg(c, 3);
+    memset(&t->caret, 0, sizeof t->caret);
+    t->caret.hwnd = hwnd_of(w);
+    t->caret.r[2] = cx > 0 ? cx : 1;    /* (0: the border's width, height) */
+    t->caret.r[3] = cy > 0 ? cy : 1;
+    t->caret.hidden = 1;
+    done_value(c, 1);
+}
+
+static struct caret *caret_of(struct call *c, uint64_t hwnd)
+{
+    struct gthr *t = gui_thread(c);
+    if (!t || !t->caret.hwnd || (hwnd && wnd_of(hwnd) != wnd_of(t->caret.hwnd)))
+        return 0;
+    return &t->caret;
+}
+
+/* NtUserShowCaret(hwnd), NtUserHideCaret(hwnd): counted, as Windows */
+void nt_user_show_caret(struct call *c)
+{
+    struct caret *k = caret_of(c, arg(c, 0));
+    if (!k) {
+        done_value(c, 0);
+        return;
+    }
+    if (k->hidden > 0 && !--k->hidden)
+        caret_show_now(k);
+    done_value(c, 1);
+}
+
+void nt_user_hide_caret(struct call *c)
+{
+    struct caret *k = caret_of(c, arg(c, 0));
+    if (!k) {
+        done_value(c, 0);
+        return;
+    }
+    if (!k->hidden++)
+        caret_hide_now(k);
+    done_value(c, 1);
+}
+
+/* SetCaretPos (TWOPARAM_ROUTINE_SETCARETPOS), DestroyCaret (NOPARAM_ROUTINE_DESTROY_CARET) */
+static int caret_pos(struct call *c, int32_t x, int32_t y)
+{
+    struct caret *k = caret_of(c, 0);
+    if (!k)
+        return 0;
+    int was = k->on;
+    caret_hide_now(k);
+    k->r[2] += x - k->r[0], k->r[3] += y - k->r[1];
+    k->r[0] = x, k->r[1] = y;
+    if (was || !k->hidden)
+        caret_show_now(k);
+    return 1;
+}
+
+static int caret_destroy(struct call *c)
+{
+    struct caret *k = caret_of(c, 0);
+    if (!k)
+        return 0;
+    caret_hide_now(k);
+    memset(k, 0, sizeof *k);
+    return 1;
+}
+
+/* ---- window placement: GetWindowPlacement, SetWindowPlacement (top-level windows: workspace coordinates, the
+   work area's origin 0 0) ---- */
+
+struct wplace { uint32_t length, flags, show; int32_t minpos[2], maxpos[2], normal[4]; };
+
+/* NtUserGetWindowPlacement(hwnd, WINDOWPLACEMENT *) */
+void nt_user_get_window_placement(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    struct wplace p;
+    if (!w || peek(c->q.pid, arg(c, 1), &p, sizeof p) || p.length != sizeof p) {
+        set_last_error(c, w ? 87 /* ERROR_INVALID_PARAMETER */ : ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t st = A32(WND(w, style));
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), wa[4] = { 0, 0, 0, 0 };
+    p.flags = (st & WS_MINIMIZE) && RESTORE_MAX(w) ? 2 /* WPF_RESTORETOMAXIMIZED */ : 0;
+    p.show = st & WS_MINIMIZE ? 2 : st & WS_MAXIMIZE ? 3 : 1;
+    p.minpos[0] = p.minpos[1] = p.maxpos[0] = p.maxpos[1] = -1;
+    memcpy(p.normal, st & (WS_MINIMIZE | WS_MAXIMIZE) ? NORMALRECT(w) : rw, 16);
+    if (top_level(w) == w && !(A32(WND(w, ExStyle)) & 0x80 /* WS_EX_TOOLWINDOW */))
+        work_area(wa);
+    p.normal[0] -= wa[0], p.normal[2] -= wa[0], p.normal[1] -= wa[1], p.normal[3] -= wa[1];
+    done_value(c, poke(c->q.pid, arg(c, 1), &p, sizeof p) ? 0 : 1);
+}
+
+struct placing { struct winpos p; uint32_t show; };    /* (the winpos first: its callbacks' state) */
+
+static void placed(struct call *c, struct winpos *p)
+{
+    uint32_t w = p->w, cmd = ((struct placing *)p)->show;
+    callback_state_drop(c);             /* (p freed: the show's own state follows) */
+    show_cmd(c, w, cmd, 1);
+}
+
+/* NtUserSetWindowPlacement(hwnd, WINDOWPLACEMENT *): the normal rectangle (where it is now, if normal), then
+   ShowWindow(showCmd) */
+void nt_user_set_window_placement(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    struct wplace p;
+    if (!w || peek(c->q.pid, arg(c, 1), &p, sizeof p) || p.length != sizeof p) {
+        set_last_error(c, w ? 87 : ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    int32_t wa[4] = { 0, 0, 0, 0 };
+    if (top_level(w) == w && !(A32(WND(w, ExStyle)) & 0x80))
+        work_area(wa);
+    p.normal[0] += wa[0], p.normal[2] += wa[0], p.normal[1] += wa[1], p.normal[3] += wa[1];
+    uint32_t st = A32(WND(w, style));
+    if (st & (WS_MINIMIZE | WS_MAXIMIZE)) {
+        memcpy(NORMALRECT(w), p.normal, 16);
+        if (st & WS_MINIMIZE)
+            RESTORE_MAX(w) = (p.flags & 2) != 0;
+        show_cmd(c, w, p.show, 1);
+        return;
+    }
+    struct placing *s = calloc(1, sizeof *s);
+    if (!s) {
+        done_value(c, 0);
+        return;
+    }
+    s->p.w = w;
+    s->p.x = p.normal[0], s->p.y = p.normal[1];
+    s->p.cx = p.normal[2] - p.normal[0], s->p.cy = p.normal[3] - p.normal[1];
+    s->p.flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    s->p.value = 1;
+    s->p.done = placed;
+    s->show = p.show;
+    winpos_run(c, &s->p);
+}
+
+/* ---- accelerator tables (ACCEL: fVirt, key, cmd; 6 bytes): TranslateAccelerator's WM_COMMAND ---- */
+
+#define NACCEL 64
+static struct accel { int pid, n; uint8_t *e; } accels[NACCEL];
+#define ACCEL_HANDLE(i) (0x00A60000u + (uint32_t)(i))
+
+static struct accel *accel_of(uint64_t h)
+{
+    uint64_t i = h - ACCEL_HANDLE(0);
+    return h >= ACCEL_HANDLE(0) && i < NACCEL && accels[i].e ? &accels[i] : 0;
+}
+
+/* NtUserCreateAcceleratorTable(entries, count) */
+void nt_user_create_accelerator_table(struct call *c)
+{
+    uint32_t n = (uint32_t)arg(c, 1);
+    for (int i = 0; i < NACCEL; i++)
+        if (!accels[i].e) {
+            uint8_t *e = n && n <= 4096 ? malloc(6 * (size_t)n) : 0;
+            if (!e || peek(c->q.pid, arg(c, 0), e, 6 * (size_t)n)) {
+                free(e);
+                break;
+            }
+            accels[i].e = e, accels[i].n = (int)n, accels[i].pid = c->q.pid;
+            done_value(c, ACCEL_HANDLE(i));
+            return;
+        }
+    set_last_error(c, 87);
+    done_value(c, 0);
+}
+
+/* NtUserCopyAcceleratorTable(table, entries, count): its entries (count 0 or no buffer: how many) */
+void nt_user_copy_accelerator_table(struct call *c)
+{
+    struct accel *a = accel_of(arg(c, 0));
+    uint32_t n = (uint32_t)arg(c, 2);
+    if (!a) {
+        done_value(c, 0);
+        return;
+    }
+    if (!arg(c, 1) || !n) {
+        done_value(c, (uint64_t)a->n);
+        return;
+    }
+    if (n > (uint32_t)a->n)
+        n = (uint32_t)a->n;
+    done_value(c, poke(c->q.pid, arg(c, 1), a->e, 6 * (size_t)n) ? 0 : n);
+}
+
+/* NtUserDestroyAcceleratorTable(table) */
+void nt_user_destroy_accelerator_table(struct call *c)
+{
+    struct accel *a = accel_of(arg(c, 0));
+    if (a) {
+        free(a->e);
+        memset(a, 0, sizeof *a);
+    }
+    done_value(c, a != 0);
+}
+
+static void accel_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)state, (void)res, (void)len, (void)status;
+    cbwnd_clear(c);
+    callback_finish(c, 1);
+}
+
+/* NtUserTranslateAccelerator(hwnd, table, MSG *): a key down (virtual keys, the modifiers exactly) or a
+   character matching an entry: WM_COMMAND (its command, 1) sent to hwnd; did one */
+void nt_user_translate_accelerator(struct call *c)
+{
+    struct { uint64_t hwnd; uint32_t msg, pad; uint64_t wp, lp; } m;
+    struct accel *a = accel_of(arg(c, 1));
+    uint32_t w = wnd_of(arg(c, 0));
+    if (!a || !w || peek(c->q.pid, arg(c, 2), &m, sizeof m) ||
+        (m.msg != 0x100 && m.msg != 0x104 && m.msg != 0x102 && m.msg != 0x106)) {
+        done_value(c, 0);
+        return;
+    }
+    int down = m.msg == 0x100 || m.msg == 0x104;
+    uint8_t mods = (keys[0x10] & 0x80 ? 0x04 : 0) | (keys[0x11] & 0x80 ? 0x08 : 0) | (keys[0x12] & 0x80 ? 0x10 : 0);
+    for (int i = 0; i < a->n; i++) {
+        const uint8_t *e = a->e + 6 * i;
+        uint8_t fv = e[0];
+        uint16_t key = (uint16_t)(e[2] | e[3] << 8), cmd = (uint16_t)(e[4] | e[5] << 8);
+        int hit;
+        if (fv & 0x01)                  /* FVIRTKEY: the key, the modifiers as given */
+            hit = down && key == (uint16_t)m.wp && (fv & 0x1C) == mods;
+        else                            /* a character: Alt as given (WM_SYSCHAR) */
+            hit = !down && key == (uint16_t)m.wp && ((fv & 0x10) != 0) == (m.msg == 0x106);
+        if (hit) {
+            wnd_call(c, w, 0x0111 /* WM_COMMAND */, (uint64_t)cmd | 1u << 16, 0, 0, -1, accel_sent, 0);
+            return;
+        }
+    }
+    done_value(c, 0);
+}
+
+static void accel_process_gone(int pid)
+{
+    for (int i = 0; i < NACCEL; i++)
+        if (accels[i].e && accels[i].pid == pid) {
+            free(accels[i].e);
+            memset(&accels[i], 0, sizeof accels[i]);
+        }
+}
+
+/* ---- monitors: one, the screen (the work area: the host's) ---- */
+
+#define MONITOR_HANDLE 0x00A70001u
+
+/* NtUserMonitorFromWindow(hwnd, flags), NtUserMonitorFromRect(RECT *, flags), NtUserMonitorFromPoint(POINT,
+   flags): the one (MONITOR_DEFAULTTONULL and outside the screen: 0) */
+static int on_screen(int32_t l, int32_t t, int32_t r, int32_t b)
+{
+    return r > 0 && b > 0 && l < met(0) && t < met(1);
+}
+
+void nt_user_monitor_from_window(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int32_t *rw = w ? (int32_t *)AREA(WND(w, rcWindow)) : 0;
+    int in = !rw || on_screen(rw[0], rw[1], rw[2], rw[3]);
+    done_value(c, in || arg(c, 1) ? MONITOR_HANDLE : 0);
+}
+
+void nt_user_monitor_from_rect(struct call *c)
+{
+    int32_t r[4];
+    int in = !peek(c->q.pid, arg(c, 0), r, 16) && on_screen(r[0], r[1], r[2], r[3]);
+    done_value(c, in || arg(c, 1) ? MONITOR_HANDLE : 0);
+}
+
+void nt_user_monitor_from_point(struct call *c)
+{
+    int32_t x = (int32_t)arg(c, 0), y = (int32_t)(arg(c, 0) >> 32);
+    int in = on_screen(x, y, x + 1, y + 1);
+    done_value(c, in || arg(c, 1) ? MONITOR_HANDLE : 0);
+}
+
+/* NtUserGetMonitorInfo(monitor, MONITORINFO(EX) *): the screen, the work area, primary */
+void nt_user_get_monitor_info(struct call *c)
+{
+    uint8_t b[104];
+    if (arg(c, 0) != MONITOR_HANDLE || peek(c->q.pid, arg(c, 1), b, 4) ||
+        (*(uint32_t *)b != 40 && *(uint32_t *)b != 104)) {
+        set_last_error(c, 87);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t n = *(uint32_t *)b;
+    memset(b + 4, 0, sizeof b - 4);
+    int32_t *r = (int32_t *)(b + 4);
+    r[2] = met(0), r[3] = met(1);
+    work_area(r + 4);
+    *(uint32_t *)(b + 36) = 1;          /* MONITORINFOF_PRIMARY */
+    const char *dev = "\\\\.\\DISPLAY1";
+    for (int i = 0; n == 104 && dev[i]; i++)
+        ((uint16_t *)(b + 40))[i] = (uint8_t)dev[i];
+    done_value(c, poke(c->q.pid, arg(c, 1), b, n) ? 0 : 1);
+}
+
+/* NtUserGetAncestor(hwnd, GA_PARENT 1, GA_ROOT 2, GA_ROOTOWNER 3) */
+void nt_user_get_ancestor(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), how = (uint32_t)arg(c, 1);
+    if (!w || w == desk_wnd || how < 1 || how > 3) {
+        done_value(c, 0);
+        return;
+    }
+    if (how == 1) {
+        uint64_t p = A64(WND(w, spwndParent));
+        done_value(c, p ? hwnd_of(OFF(p)) : 0);
+        return;
+    }
+    w = top_level(w);
+    for (int n = 0; how == 3 && n < 64; n++) {
+        uint64_t o = A64(WND(w, spwndOwner));
+        if (!o)
+            break;
+        w = OFF(o);
+    }
+    done_value(c, hwnd_of(w));
+}
+
+/* NtUserGetAtomName(atom, UNICODE_STRING *): its name into the string's buffer; its length in characters */
+void nt_user_get_atom_name(struct call *c)
+{
+    uint16_t a = (uint16_t)arg(c, 0);
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
+    const char *name = a >= 0xC000 && a - 0xC000 < NATOM ? atoms[a - 0xC000] : 0;
+    if (!name || peek(c->q.pid, arg(c, 1), &u, sizeof u) || !u.buf || u.max < 2) {
+        done_value(c, 0);
+        return;
+    }
+    size_t n = strlen(name), room = u.max / 2 - 1;
+    if (n > room)
+        n = room;
+    uint16_t wb[256];
+    for (size_t i = 0; i < n && i < 255; i++)
+        wb[i] = (uint8_t)name[i];
+    wb[n] = 0;
+    u.len = (uint16_t)(2 * n);
+    if (poke(c->q.pid, u.buf, wb, 2 * (n + 1)) || poke(c->q.pid, arg(c, 1), &u, 4)) {
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, n);
+}
+
+/* ---- scroll bars: the window's (SB_HORZ, SB_VERT: its SBINFO in the desktop heap, user32 reads it; drawn in
+   the frame) and the controls' (SB_CTL: SBWND's SBCALC, in the window's extra bytes; they draw themselves) ---- */
+
+#define WS_VSCROLL 0x00200000u
+#define WS_HSCROLL 0x00100000u
+#define SIF_RANGE 0x1u
+#define SIF_PAGE 0x2u
+#define SIF_POS 0x4u
+#define SIF_DISABLENOSCROLL 0x8u
+#define SIF_TRACKPOS 0x10u
+
+/* a bar's SBDATA (posMin, posMax, page, pos): its offset (0: none; make: the window's SBINFO made, 0-100) */
+static uint32_t sbdata(uint32_t w, int bar, int make)
+{
+    if (bar == 2)                       /* SB_CTL: SBWND (fVert, wDisableFlags, then SBCALC) */
+        return A32(WND(w, cbwndExtra)) >= 8 + 16 ? w + W32K_WND_SIZE + 8 : 0;
+    if (bar != 0 && bar != 1)
+        return 0;
+    uint64_t sb = A64(WND(w, pSBInfo));
+    if (!sb) {
+        uint32_t o = make ? heap_alloc(36) : 0;
+        if (!o)
+            return 0;
+        A32(o + 8) = A32(o + 24) = 100; /* (posMax: Windows' default range) */
+        A64(WND(w, pSBInfo)) = sb = SP(o);
+    }
+    return OFF(sb) + 4 + 16 * (uint32_t)bar;
+}
+
+static int sb_scrollable(uint32_t d)
+{
+    int32_t mn = (int32_t)A32(d), mx = (int32_t)A32(d + 4), pg = (int32_t)A32(d + 8);
+    return mn < mx - (pg > 1 ? pg - 1 : 0);
+}
+
+/* the bar's rectangle (window coordinates), its arrows' size; 0: not shown */
+static int sb_rect(uint32_t w, int bar, int32_t r[4], int32_t *arrow)
+{
+    uint32_t st = A32(WND(w, style));
+    if (!(st & (bar ? WS_VSCROLL : WS_HSCROLL)))
+        return 0;
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
+    if (bar) {
+        r[0] = rcl[2] - rw[0], r[1] = rcl[1] - rw[1], r[2] = r[0] + met(2), r[3] = rcl[3] - rw[1];
+        *arrow = met(20);               /* SM_CYVSCROLL */
+    } else {
+        r[0] = rcl[0] - rw[0], r[1] = rcl[3] - rw[1], r[2] = rcl[2] - rw[0], r[3] = r[1] + met(3);
+        *arrow = met(21);               /* SM_CXHSCROLL */
+    }
+    int32_t len = bar ? r[3] - r[1] : r[2] - r[0];
+    if (*arrow > len / 2)
+        *arrow = len / 2;
+    return r[2] > r[0] && r[3] > r[1];
+}
+
+/* the thumb, from the track's start (0 size: none) */
+static void sb_thumb(uint32_t d, int32_t track, int32_t thick, int32_t *at, int32_t *size)
+{
+    int32_t mn = (int32_t)A32(d), mx = (int32_t)A32(d + 4), pg = (int32_t)A32(d + 8), pos = (int32_t)A32(d + 12);
+    int64_t range = (int64_t)mx - mn + 1;
+    *at = *size = 0;
+    if (!sb_scrollable(d) || track < 8)
+        return;
+    int32_t sz = pg > 0 ? (int32_t)(track * (int64_t)pg / range) : thick;
+    int32_t least = thick / 2 > 8 ? thick / 2 : 8;
+    if (sz < least)
+        sz = least;
+    if (sz > track)
+        sz = track;
+    int64_t span = range - (pg > 0 ? pg : 1);
+    *size = sz;
+    *at = span > 0 ? (int32_t)((track - sz) * ((int64_t)pos - mn) / span) : 0;
+    if (*at < 0)
+        *at = 0;
+    if (*at > track - sz)
+        *at = track - sz;
+}
+
+static void sb_paint_one(uint32_t w, int bar)
+{
+    int32_t r[4], arrow;
+    uint32_t d = sbdata(w, bar, 0);
+    if (!sb_rect(w, bar, r, &arrow))
+        return;
+    int on = d && sb_scrollable(d) && !(d && (A32(OFF(A64(WND(w, pSBInfo)))) & (bar ? 0xC : 0x3)) == (bar ? 0xCu : 0x3u));
+    int32_t a[4], b[4], t[4];
+    if (bar) {
+        int32_t aa[4] = { r[0], r[1], r[2], r[1] + arrow }, bb[4] = { r[0], r[3] - arrow, r[2], r[3] };
+        int32_t tt[4] = { r[0], r[1] + arrow, r[2], r[3] - arrow };
+        memcpy(a, aa, 16), memcpy(b, bb, 16), memcpy(t, tt, 16);
+    } else {
+        int32_t aa[4] = { r[0], r[1], r[0] + arrow, r[3] }, bb[4] = { r[2] - arrow, r[1], r[2], r[3] };
+        int32_t tt[4] = { r[0] + arrow, r[1], r[2] - arrow, r[3] };
+        memcpy(a, aa, 16), memcpy(b, bb, 16), memcpy(t, tt, 16);
+    }
+    caption_button(w, a, bar ? '5' : '3', on);
+    caption_button(w, b, bar ? '6' : '4', on);
+    if (t[2] <= t[0] || t[3] <= t[1])
+        return;
+    gdi_frame_fill(w, t, syscolor(0 /* COLOR_SCROLLBAR */));
+    int32_t at, size;
+    if (!on)
+        return;
+    sb_thumb(d, bar ? t[3] - t[1] : t[2] - t[0], bar ? t[2] - t[0] : t[3] - t[1], &at, &size);
+    if (!size)
+        return;
+    int32_t th[4] = { t[0], t[1], t[2], t[3] };
+    if (bar)
+        th[1] = t[1] + at, th[3] = th[1] + size;
+    else
+        th[0] = t[0] + at, th[2] = th[0] + size;
+    ring(w, th, syscolor(C_3DLIGHT), syscolor(C_3DDKSHADOW));
+    ring(w, th, syscolor(C_BTNHIGHLIGHT), syscolor(C_BTNSHADOW));
+    gdi_frame_fill(w, th, syscolor(C_BTNFACE));
+}
+
+static void scrollbars_paint(uint32_t w)
+{
+    sb_paint_one(w, 0);
+    sb_paint_one(w, 1);
+    uint32_t st = A32(WND(w, style));
+    if ((st & WS_VSCROLL) && (st & WS_HSCROLL)) {   /* (the corner between them) */
+        int32_t v[4], h[4], a;
+        if (sb_rect(w, 1, v, &a) && sb_rect(w, 0, h, &a)) {
+            int32_t k[4] = { v[0], h[1], v[2], h[3] };
+            gdi_frame_fill(w, k, syscolor(C_BTNFACE));
+        }
+    }
+}
+
+/* SCROLLINFO (cbSize, fMask, nMin, nMax, nPage, nPos, nTrackPos) into a bar's SBDATA, clamped as Windows */
+static void sb_set(uint32_t d, const uint32_t *si)
+{
+    uint32_t m = si[1];
+    if (m & SIF_RANGE)
+        A32(d) = si[2], A32(d + 4) = si[3];
+    int32_t mn = (int32_t)A32(d), mx = (int32_t)A32(d + 4);
+    if (mx < mn)
+        A32(d + 4) = (uint32_t)(mx = mn);
+    if (m & SIF_PAGE)
+        A32(d + 8) = si[4];
+    int64_t pg = (int32_t)A32(d + 8), range = (int64_t)mx - mn + 1;
+    if (pg < 0)
+        pg = 0;
+    if (pg > range)
+        pg = range;
+    A32(d + 8) = (uint32_t)pg;
+    if (m & SIF_POS)
+        A32(d + 12) = si[5];
+    int64_t pos = (int32_t)A32(d + 12), top = (int64_t)mx - (pg > 1 ? pg - 1 : 0);
+    if (pos > top)
+        pos = top;
+    if (pos < mn)
+        pos = mn;
+    A32(d + 12) = (uint32_t)pos;
+}
+
+/* NtUserSetScrollInfo(hwnd, bar, SCROLLINFO *, redraw): the bar's position; a window's bar shown or hidden
+   with its range (SIF_DISABLENOSCROLL: kept, disabled), its frame anew */
+void nt_user_set_scroll_info(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int bar = (int)arg(c, 1);
+    uint32_t si[7];
+    uint32_t d = w ? sbdata(w, bar, 1) : 0;
+    if (!d || peek(c->q.pid, arg(c, 2), si, sizeof si) || (si[0] != 28 && si[0] != 24)) {
+        set_last_error(c, 87);
+        done_value(c, 0);
+        return;
+    }
+    sb_set(d, si);
+    uint64_t pos = (uint64_t)(int64_t)(int32_t)A32(d + 12);
+    if (bar == 2) {                     /* (the control draws itself) */
+        if (arg(c, 3))
+            invalidate(w, 0, 0);
+        done_value(c, pos);
+        return;
+    }
+    if (si[1] & (SIF_RANGE | SIF_PAGE)) {
+        uint32_t st = A32(WND(w, style)), f = bar ? WS_VSCROLL : WS_HSCROLL;
+        int want = sb_scrollable(d) || (si[1] & SIF_DISABLENOSCROLL);
+        if (want != ((st & f) != 0)) {
+            A32(WND(w, style)) = want ? st | f : st & ~f;
+            frame_changed_v(c, w, pos);
+            return;
+        }
+    }
+    if (arg(c, 3))
+        nc_paint(w);
+    done_value(c, pos);
+}
+
+/* NtUserSBGetParms(hwnd, bar, SBDATA *, SCROLLINFO *): the bar's, as its mask asks */
+void nt_user_sb_get_parms(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    uint32_t si[7];
+    uint32_t d = w ? sbdata(w, (int)arg(c, 1), 0) : 0;
+    if (!d || peek(c->q.pid, arg(c, 3), si, sizeof si)) {
+        done_value(c, 0);
+        return;
+    }
+    if (si[1] & SIF_RANGE)
+        si[2] = A32(d), si[3] = A32(d + 4);
+    if (si[1] & SIF_PAGE)
+        si[4] = A32(d + 8);
+    if (si[1] & SIF_POS)
+        si[5] = A32(d + 12);
+    if (si[1] & SIF_TRACKPOS)
+        si[6] = A32(d + 12);
+    done_value(c, poke(c->q.pid, arg(c, 3), si, si[0] == 24 ? 24 : 28) ? 0 : 1);
+}
+
+/* NtUserShowScrollBar(hwnd, bar (SB_BOTH 3), show) */
+void nt_user_show_scroll_bar(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int bar = (int)arg(c, 1);
+    if (!w || bar < 0 || bar > 3) {
+        done_value(c, 0);
+        return;
+    }
+    if (bar == 2) {                     /* (a control: shown or hidden itself) */
+        show_cmd(c, w, arg(c, 2) ? 8 /* SW_SHOWNA */ : 0, 1);
+        return;
+    }
+    uint32_t f = (bar == 0 ? WS_HSCROLL : bar == 1 ? WS_VSCROLL : WS_HSCROLL | WS_VSCROLL);
+    uint32_t st = A32(WND(w, style)), ns = arg(c, 2) ? st | f : st & ~f;
+    sbdata(w, 1, 1);
+    if (ns == st) {
+        done_value(c, 1);
+        return;
+    }
+    A32(WND(w, style)) = ns;
+    frame_changed(c, w);
+}
+
+/* NtUserEnableScrollBar(hwnd, bar, ESB_* arrows): SBINFO's WSBflags (Horz's two bits, Vert's two above) */
+void nt_user_enable_scroll_bar(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int bar = (int)arg(c, 1);
+    uint32_t fl = (uint32_t)arg(c, 2) & 3;
+    if (!w || bar < 0 || bar > 3) {
+        done_value(c, 0);
+        return;
+    }
+    if (bar == 2) {
+        if (A32(WND(w, cbwndExtra)) >= 8)
+            A32(w + W32K_WND_SIZE + 4) = fl;
+        invalidate(w, 0, 0);
+        done_value(c, 1);
+        return;
+    }
+    if (!sbdata(w, 1, 1)) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t sb = OFF(A64(WND(w, pSBInfo))), old = A32(sb);
+    if (bar == 0 || bar == 3)
+        A32(sb) = (A32(sb) & ~3u) | fl;
+    if (bar == 1 || bar == 3)
+        A32(sb) = (A32(sb) & ~0xCu) | fl << 2;
+    if (A32(sb) != old)
+        nc_paint(w);
+    done_value(c, A32(sb) != old);
+}
+
+/* NtUserGetScrollBarInfo(hwnd, OBJID_HSCROLL -6 / OBJID_VSCROLL -5 / OBJID_CLIENT -4, SCROLLBARINFO *) */
+void nt_user_get_scroll_bar_info(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int32_t id = (int32_t)arg(c, 1);
+    uint8_t b[60];
+    if (!w || (id != -4 && id != -5 && id != -6) || peek(c->q.pid, arg(c, 2), b, 4) || *(uint32_t *)b != 60) {
+        set_last_error(c, 87);
+        done_value(c, 0);
+        return;
+    }
+    memset(b + 4, 0, 56);
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), r[4] = { 0, 0, 0, 0 }, arrow = 0, at = 0, size = 0;
+    int bar = id == -6 ? 0 : id == -5 ? 1 : 2;
+    uint32_t d = sbdata(w, bar, 0);
+    int vert = bar == 2 ? (A32(WND(w, style)) & 1 /* SBS_VERT */) != 0 : bar == 1;
+    if (bar == 2) {
+        int32_t *rcl = (int32_t *)AREA(WND(w, rcClient));
+        r[0] = rcl[0] - rw[0], r[1] = rcl[1] - rw[1], r[2] = rcl[2] - rw[0], r[3] = rcl[3] - rw[1];
+        int32_t len = vert ? r[3] - r[1] : r[2] - r[0], thick = vert ? r[2] - r[0] : r[3] - r[1];
+        arrow = thick < len / 2 ? thick : len / 2;
+    } else if (!sb_rect(w, bar, r, &arrow))
+        *(uint32_t *)(b + 36) = 0x8000;  /* STATE_SYSTEM_INVISIBLE */
+    if (d) {
+        int32_t track = (vert ? r[3] - r[1] : r[2] - r[0]) - 2 * arrow;
+        sb_thumb(d, track, vert ? r[2] - r[0] : r[3] - r[1], &at, &size);
+        if (!sb_scrollable(d))
+            *(uint32_t *)(b + 36) |= 0x1;   /* STATE_SYSTEM_UNAVAILABLE */
+    }
+    int32_t *o = (int32_t *)(b + 4);
+    o[0] = r[0] + rw[0], o[1] = r[1] + rw[1], o[2] = r[2] + rw[0], o[3] = r[3] + rw[1];
+    *(int32_t *)(b + 20) = arrow;
+    *(int32_t *)(b + 24) = arrow + at;
+    *(int32_t *)(b + 28) = arrow + at + size;
+    done_value(c, poke(c->q.pid, arg(c, 2), b, 60) ? 0 : 1);
+}
+
+/* ---- EnableWindow, GetControlBrush ---- */
+
+#define WS_DISABLED 0x08000000u
+
+static void enabled_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    cbwnd_clear(c);
+    callback_finish(c, (uint64_t)*(int *)state);     /* (was it disabled; the state freed by it) */
+}
+
+/* EnableWindow (TWOPARAM_ROUTINE_ENABLEWINDOW: hwnd, enable): WS_DISABLED; WM_ENABLE when it changes (a
+   window disabled: the focus off it); was it disabled */
+static void enable_window(struct call *c, uint32_t w, int enable)
+{
+    uint32_t st = A32(WND(w, style));
+    int was = (st & WS_DISABLED) != 0;
+    if (was == !enable) {
+        done_value(c, (uint64_t)was);
+        return;
+    }
+    A32(WND(w, style)) = enable ? st & ~WS_DISABLED : st | WS_DISABLED;
+    if (!enable && capture_wnd == w)
+        capture_wnd = 0;
+    int *s = malloc(sizeof *s);
+    if (!s) {
+        done_value(c, (uint64_t)was);
+        return;
+    }
+    *s = was;
+    wnd_call(c, w, 0x000A /* WM_ENABLE */, (uint64_t)enable, 0, 0, -1, enabled_sent, s);
+}
+
+struct ctlbrush { uint64_t hdc; uint32_t msg; };
+
+static void ctlbrush_got(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct ctlbrush *s = state;
+    uint64_t b = status ? 0 : cb_result(res, len);
+    cbwnd_clear(c);
+    if (!b)
+        b = gdi_ctlcolor_default(s->hdc, s->msg);
+    callback_finish(c, b);
+}
+
+/* NtUserGetControlBrush(hwnd, hdc, WM_CTLCOLOR*): the parent's answer (the window's own, top-level), else the
+   default */
+void nt_user_get_control_brush(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), msg = (uint32_t)arg(c, 2);
+    struct gthr *t = gui_thread(c);
+    if (!w || msg < 0x132 || msg > 0x138) {
+        done_value(c, 0);
+        return;
+    }
+    uint64_t p = A64(WND(w, spwndParent));
+    uint32_t to = p && OFF(p) != desk_wnd ? OFF(p) : w;
+    struct ctlbrush *s = t && A64(WND(to, head) + W32K_THRDESKHEAD_pti) == SP(t->ti) ? calloc(1, sizeof *s) : 0;
+    if (!s) {                           /* (another thread's parent: the default, for now) */
+        done_value(c, gdi_ctlcolor_default(arg(c, 1), msg));
+        return;
+    }
+    s->hdc = arg(c, 1), s->msg = msg;
+    wnd_call(c, to, msg, arg(c, 1), hwnd_of(w), 0, -1, ctlbrush_got, s);
+}
+
+/* NtUserInvalidateRgn(hwnd, hrgn, erase): (regions as their bounding rectangle so far) none: the whole client */
+void nt_user_invalidate_rgn(struct call *c)
+{
+    uint32_t w = wnd_of(arg(c, 0));
+    int32_t r[4];
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    int k = arg(c, 1) ? gdi_region_rect(arg(c, 1), r) : 0;
+    if (arg(c, 1) && k == 1) {          /* (empty: nothing) */
+        done_value(c, 1);
+        return;
+    }
+    invalidate(w, k >= 2 ? r : 0, (uint32_t)arg(c, 2) != 0);
+    done_value(c, 1);
 }

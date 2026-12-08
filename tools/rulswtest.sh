@@ -20,6 +20,11 @@
 #   tools/rulswtest.sh KERNEL.elf BUSYBOX
 #   NNTPXX=pxx's compiler: NNT, peload and nnt-ppm built by pxx
 #   SHOT=FILE.ppm: nttext's window (its frame and text) as a picture
+#   APP="PROG.EXE [ARGS]": instead of the tests, ReactOS's PROG.EXE (from its
+#     system32, with the DLLs it needs) for APPSECS (default 8) seconds;
+#     APPIN=FILE: nnt-ppm input lines given it after 3 seconds (a line
+#     "sleep N" waits); its windows' pictures to APPSHOT=DIR, the calls NNT
+#     lacks and NNT's log said
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kernel=$1 bb=$2
@@ -59,6 +64,26 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
            fc.exe xcopy.exe reg.exe cmd.exe)                                 # (and those that need user32: its start in NNT's win32k)
+if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
+  appdir=${ROS_SYSTEM32:-}
+  [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
+  todo=("${APP%% *}") seen=" "
+  while ((${#todo[@]})); do
+    f=${todo[0]}; todo=("${todo[@]:1}")
+    lf=$(ls "$appdir" | grep -ix -- "$f" | head -1)
+    [[ -z $lf || $seen == *" $lf "* ]] && continue
+    seen+="$lf "
+    for d in $(x86_64-w64-mingw32-objdump -p "$appdir/$lf" |       # (its imports, and its exports' forwarders' DLLs)
+               sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p' | sort -u); do todo+=("$d"); done
+  done
+  for f in $seen; do [[ " ${ros_files[*]} " == *" $f "* ]] || ros_files+=("$f"); done
+fi
+appsxs=()                               # (APP: the side-by-side assemblies too, comctl32 v6: m2 below)
+if [[ -n ${APP:-} ]]; then
+  for f in "$appdir"/../winsxs/*_*/*; do
+    [[ -f $f ]] && appsxs+=("usr/lib/nnt/c/ReactOS/winsxs/$(basename "$(dirname "$f")")/${f##*/}=$f")
+  done
+fi
 ros=${ROS_SYSTEM32:-}
 iso=${ROS_ISO:-$(ls /data/vm/reactos/reactos-livecd-*-x64-*.iso 2>/dev/null | head -1)}
 sxs=${ROS_SYSTEM32:+$ROS_SYSTEM32/../winsxs/manifests}
@@ -89,6 +114,7 @@ if [[ -n $ros ]]; then
   if [[ -n $patched && -f $patched/kernel32.dll ]]; then
     m2+=("bin/p/ntm3.exe=$work/ntm3.exe" "bin/p/kernel32.dll=$patched/kernel32.dll")
   fi
+  m2+=("${appsxs[@]}")
   if [[ -n $sxs && -d $sxs ]]; then     # (the implicit activation context: systemcompatible.manifest and its assemblies)
     for f in "$sxs"/*.manifest; do m2+=("usr/lib/nnt/c/ReactOS/winsxs/manifests/${f##*/}=$f"); done
   fi
@@ -104,6 +130,7 @@ rulswtest 2>&1 | sed 's/^/rulsw: without nnt: /'
 mkdir -p /tmp/disp
 NNT_TEST=1 NNT_DISPLAY=ppm:/tmp/disp NNT_PPM_WORKAREA="0 0 1024 728" nnt > /tmp/nnt.log 2>&1 &    # (NNT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/nnt.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
+true # APP
 rulswtest; echo "rulsw: exit $?"
 ntraw.exe | sed "s/^/rulsw: /"
 ntraw.exe; echo "rulsw: ntraw.exe direct exit $?"
@@ -214,6 +241,24 @@ echo RULSW-DONE
 poweroff -f
 EOS
 [[ -n ${SHOT:-} ]] && sed -i '2i SHOT=1' "$work/run.sh"     # (SHOT=FILE.ppm: nttext's window kept there)
+if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pictures and NNT's log)
+  [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
+  cat > "$work/app.sh" <<EOA
+cd /usr/lib/nnt/c/ReactOS/system32
+timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
+ap=\$!
+sleep 3
+if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) echo "\$l" >> /tmp/disp/input; usleep 300000;; esac; done < /tmp/appin; fi
+wait \$ap; echo "rulsw: app status \$?"
+sed 's/^/rulsw: app> /' /tmp/app.out
+ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
+for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; base64 "\$f"; echo "rulsw-app-shot-end"; done
+sed 's/^/rulsw: log: /' /tmp/nnt.log
+echo RULSW-DONE
+poweroff -f
+EOA
+  sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
+fi
 [[ ${NNT_VERBOSE:-} == 1 ]] && sed -i 's| nnt > /tmp/nnt.log| nnt -v > /tmp/nnt.log|' "$work/run.sh"   # (debugging: every call logged)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/nnt=$work/nnt" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/nnt/peload=$work/peload" "usr/lib/nnt/nnt-ppm=$work/nnt-ppm" "${m2[@]}" >/dev/null
@@ -222,6 +267,18 @@ timeout 120 qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
+if [[ -n ${APP:-} ]]; then
+  if [[ -n ${APPSHOT:-} ]]; then
+    mkdir -p "$APPSHOT"
+    awk -v d="$APPSHOT" '/^rulsw-app-shot /{f=d "/" substr($0, 16) ".b64"; next} /^rulsw-app-shot-end/{f=""} f{print > f}' "$c"
+    for f in "$APPSHOT"/*.b64; do [[ -f $f ]] && base64 -d < "$f" > "${f%.b64}" && rm -f -- "$f"; done
+  fi
+  grep -a '^rulsw: app' "$c"
+  grep -a '^rulsw: log: ' "$c" | grep -aiE 'ros:|exception|hard error|fail|denied' | tail -n 30
+  [[ -n ${APPLOG:-} ]] && grep -a '^rulsw: log: ' "$c" | sed 's/^rulsw: log: //' > "$APPLOG"   # (APPLOG=FILE: NNT's whole log kept)
+  echo "rulswtest: calls NNT lacks:"; grep -a 'not implemented\|declined' "$c" | sed 's/^rulsw: log: //' | sort | uniq -c | sort -rn | head -40
+  exit 0
+fi
 [[ -n ${SHOT:-} ]] && sed -n '/^rulsw-shot-begin$/,/^rulsw-shot-end$/p' "$c" | sed '1d;$d' | base64 -d > "$SHOT"
 if [[ -n ${SHOT:-} ]]; then   # (the menu: its window, its File popup open)
   awk -v o="${SHOT%.ppm}" '/^rulsw-mshot-begin/{n++; f=o (n==1 ? ".menu" : ".popup") ".b64"; next} /^rulsw-mshot-end/{f=""} f{print > f}' "$c"

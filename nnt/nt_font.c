@@ -43,6 +43,7 @@ struct face {
     const char *file;                   /* in ReactOS/Fonts */
     int tried;
     unsigned char *data;
+    size_t len;                         /* (the file's: GetFontData's whole) */
     stbtt_fontinfo info;
     int em, win_ascent, win_descent, line_gap, avg_width, max_width;
 };
@@ -113,6 +114,7 @@ static struct face *face_load(int fam, int style)
     size_t len;
     if (!f->file || !(f->data = map_font(f->file, &len)))
         return 0;
+    f->len = len;
     if (!stbtt_InitFont(&f->info, f->data, stbtt_GetFontOffsetForIndex(f->data, 0))) {
         fprintf(stderr, "nnt: font %s: not one stb_truetype reads\n", f->file);
         munmap(f->data, len);
@@ -291,11 +293,16 @@ static struct glyph *glyph(struct font *f, uint32_t ch)
         return 0;
     g->ch = ch;
     stbtt_fontinfo *in = &f->face->info;
-    int gi = stbtt_FindGlyphIndex(in, (int)ch);
-    if (!gi && f->tm.char_set == 2)                 /* (symbol fonts: their characters at U+F000 and up too) */
-        gi = stbtt_FindGlyphIndex(in, (int)(0xF000 | (ch & 0xFF)));
-    if (!gi && ch != ' ')
-        gi = stbtt_FindGlyphIndex(in, '?');         /* (a missing character: drawn as its stand-in) */
+    int gi;
+    if (ch & FONT_GLYPH_INDEX)                      /* (an index already: Uniscribe's) */
+        gi = (int)(ch & 0xFFFF);
+    else {
+        gi = stbtt_FindGlyphIndex(in, (int)ch);
+        if (!gi && f->tm.char_set == 2)             /* (symbol fonts: their characters at U+F000 and up too) */
+            gi = stbtt_FindGlyphIndex(in, (int)(0xF000 | (ch & 0xFF)));
+        if (!gi && ch != ' ')
+            gi = stbtt_FindGlyphIndex(in, '?');     /* (a missing character: drawn as its stand-in) */
+    }
     int adv, lsb, x0, y0, x1, y1;
     stbtt_GetGlyphHMetrics(in, gi, &adv, &lsb);
     g->advance = iround((float)adv * f->scale);
@@ -332,4 +339,46 @@ void font_underline(struct font *f, int *pos, int *size)
 {
     *pos = f->underline_pos;
     *size = f->underline_size;
+}
+
+int font_glyph_index(struct font *f, uint32_t ch)
+{
+    stbtt_fontinfo *in = &f->face->info;
+    int gi = stbtt_FindGlyphIndex(in, (int)ch);
+    if (!gi && f->tm.char_set == 2)
+        gi = stbtt_FindGlyphIndex(in, (int)(0xF000 | (ch & 0xFF)));
+    return gi;
+}
+
+long font_data(struct font *f, uint32_t tag, uint32_t offset, uint8_t *buf, uint32_t n)
+{
+    struct face *fc = f->face;
+    const uint8_t *at = fc->data;
+    size_t size = fc->len;
+    if (tag) {                          /* (GDI's DWORD: the tag's bytes in order, as in the file's directory) */
+        const uint8_t *d = fc->data + fc->info.fontstart;
+        int nt = be16(d + 4), found = 0;
+        for (int i = 0; i < nt && (size_t)(fc->info.fontstart + 12 + 16 * (i + 1)) <= fc->len; i++) {
+            const uint8_t *e = d + 12 + 16 * i;
+            if (e[0] != (uint8_t)tag || e[1] != (uint8_t)(tag >> 8) || e[2] != (uint8_t)(tag >> 16) ||
+                e[3] != (uint8_t)(tag >> 24))
+                continue;
+            uint32_t start = (uint32_t)e[8] << 24 | (uint32_t)e[9] << 16 | (uint32_t)e[10] << 8 | e[11];
+            uint32_t length = (uint32_t)e[12] << 24 | (uint32_t)e[13] << 16 | (uint32_t)e[14] << 8 | e[15];
+            if ((size_t)start + length > fc->len)
+                return -1;
+            at = fc->data + start, size = length, found = 1;
+            break;
+        }
+        if (!found)
+            return -1;
+    }
+    if (offset > size)
+        return -1;
+    if (!buf)
+        return (long)(size - offset);
+    if (n > size - offset)
+        n = (uint32_t)(size - offset);
+    memcpy(buf, at + offset, n);
+    return n;
 }
