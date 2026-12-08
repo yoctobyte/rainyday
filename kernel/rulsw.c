@@ -223,7 +223,7 @@ static long forward(struct trapframe *tf, uint64_t nr, uint64_t a0, uint64_t a1,
         uint64_t *a = w.rep.a;
         long r;
         if (w.rep.kind == RULSW_DONE)
-            return (long)(uint32_t)w.rep.status;    /* (an NTSTATUS: 32 bits) */
+            return (long)w.rep.status;  /* (all 64 bits: an NTSTATUS, or win32k's pointers and LONG_PTRs) */
         if (w.rep.kind == RULSW_CONTINUE) {
             uint8_t *ctx = kmalloc(CTX_SIZE);
             if (!ctx || copy_from_user(ctx, a[0], CTX_SIZE)) {

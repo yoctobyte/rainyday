@@ -73,7 +73,7 @@ struct rulsw_req {
 struct rulsw_rep {
     uint32_t magic, kind;
     uint64_t tag;
-    uint64_t status;                    /* RULSW_DONE: the NTSTATUS */
+    uint64_t status;                    /* RULSW_DONE: the call's result, rax (an NTSTATUS, or win32k's 64-bit values) */
     uint64_t nr;                        /* RULSW_LINUX: the Linux x86-64 call */
     uint64_t a[6];
 };
