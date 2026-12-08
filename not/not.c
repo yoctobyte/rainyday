@@ -572,6 +572,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiFlushUserBatch", nt_gdi_flush },
     { "NtGdiGetPixel", nt_gdi_get_pixel },
     { "NtGdiSetPixel", nt_gdi_set_pixel },
+    { "NtGdiTransformPoints", nt_gdi_transform_points },
+    { "NtGdiGetDIBitsInternal", nt_gdi_get_dibits_internal },
     { "NtGdiGetAppClipBox", nt_gdi_get_app_clip_box },
     { "NtGdiCreateSolidBrush", nt_gdi_create_solid_brush },
     { "NtGdiGetStockObject", nt_gdi_get_stock_object },

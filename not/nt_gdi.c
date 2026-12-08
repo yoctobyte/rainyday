@@ -1655,6 +1655,31 @@ void nt_gdi_set_pixel(struct call *c)
     done_value(c, to_px(p));            /* (0x00RRGGBB and COLORREF: the same swap) */
 }
 
+/* NtGdiTransformPoints(hdc, in, out, count, mode): GdiDpToLp (0), GdiLpToDp (1), by the DC's origins (MM_TEXT) */
+void nt_gdi_transform_points(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    int32_t n = (int32_t)arg(c, 3), mode = (int32_t)arg(c, 4);
+    if (!a || n < 0 || n > 4096 || (mode != 0 && mode != 1)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t *pt = malloc((size_t)(n ? n : 1) * 8);
+    if (!pt || (n && peek(c->q.pid, arg(c, 1), pt, (size_t)n * 8))) {
+        free(pt);
+        done_value(c, 0);
+        return;
+    }
+    int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
+    int32_t dx = vo[0] - wo[0], dy = vo[1] - wo[1];
+    for (int32_t i = 0; i < n; i++)
+        pt[2 * i] += mode ? dx : -dx, pt[2 * i + 1] += mode ? dy : -dy;
+    int bad = n && poke(c->q.pid, arg(c, 2), pt, (size_t)n * 8);
+    free(pt);
+    done_value(c, !bad);
+}
+
 /* NtGdiGetAppClipBox(hdc, RECT *): the DC's clip, in its coordinates; SIMPLEREGION */
 void nt_gdi_get_app_clip_box(struct call *c)
 {
@@ -2171,6 +2196,99 @@ static uint64_t dib_memory(struct gobj *o, uint64_t *size)
 {
     *size = o->dib ? (o->dib->size + 0xFFF) & ~(uint64_t)0xFFF : 0;
     return o->dib ? o->dib->bits : 0;
+}
+
+/* NtGdiGetDIBitsInternal(hdc, hbm, start scan, scans, bits, bmi, usage, max bits, max info): the bitmap's pixels
+   in the format bmi asks for (its biBitCount 0: only the header filled in; no bits: the header and the colours) */
+void nt_gdi_get_dibits_internal(struct call *c)
+{
+    struct gobj *b = gobj_get(arg(c, 1), LO_BITMAP);
+    uint64_t info = arg(c, 5), bits = arg(c, 4);
+    uint32_t start = (uint32_t)arg(c, 2), scans = (uint32_t)arg(c, 3), maxbits = (uint32_t)arg(c, 7);
+    uint8_t hd[40];
+    if (!b || !b->bm || !info || peek(c->q.pid, info, hd, sizeof hd) || *(uint32_t *)hd < 12) {
+        done_value(c, 0);
+        return;
+    }
+    int W = b->bm->width, H = b->bm->height;
+    int bpp = *(uint16_t *)(hd + 14);
+    uint32_t comp = *(uint32_t *)(hd + 16);
+    if (!bpp) {                         /* (the bitmap's own format, told) */
+        bpp = b->dib ? b->dib->g.bpp : b->bpp;
+        *(int32_t *)(hd + 4) = W;
+        *(int32_t *)(hd + 8) = H;
+        *(uint16_t *)(hd + 12) = 1;
+        *(uint16_t *)(hd + 14) = (uint16_t)bpp;
+        *(uint32_t *)(hd + 16) = 0;
+        *(uint32_t *)(hd + 20) = (uint32_t)((((size_t)W * (size_t)bpp + 31) / 32) * 4 * (size_t)H);
+        *(uint32_t *)(hd + 32) = 0;
+        done_value(c, poke(c->q.pid, info, hd, *(uint32_t *)hd < 40 ? 12 : 40) ? 0 : 1);
+        return;
+    }
+    if ((bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) || (comp != 0 && comp != 3)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t hh = *(int32_t *)(hd + 8);
+    struct img g;
+    memset(&g, 0, sizeof g);
+    g.w = W, g.h = H, g.bpp = bpp, g.topdown = hh < 0, g.bitfields = comp == 3;
+    g.stride = (((size_t)W * (size_t)bpp + 31) / 32) * 4;
+    if (g.bitfields) {
+        uint32_t m16[3] = { 0xF800, 0x7E0, 0x1F }, m32[3] = { 0xFF0000, 0xFF00, 0xFF };
+        memcpy(g.masks, bpp == 16 ? m16 : m32, 12);
+    }
+    if (bpp <= 8) {                     /* (the colours: the DIB section's own, else the standard ones) */
+        g.ncolors = 1u << bpp;
+        if (b->dib && b->dib->g.bpp == bpp)
+            memcpy(g.pal, b->dib->g.pal, sizeof g.pal), g.ncolors = b->dib->g.ncolors ? b->dib->g.ncolors : g.ncolors;
+        else if (bpp == 1)
+            g.pal[0] = 0, g.pal[1] = 0xFFFFFF;
+        else if (bpp == 4) {
+            static const uint32_t vga[16] = { 0, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0x808080,
+                                              0xC0C0C0, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF };
+            memcpy(g.pal, vga, sizeof vga);
+        } else
+            for (uint32_t i = 0; i < 256; i++)  /* (a 6x6x6 cube, then greys) */
+                g.pal[i] = i < 216 ? (i / 36 * 51) << 16 | (i / 6 % 6 * 51) << 8 | (i % 6 * 51)
+                                   : ((i - 216) * 255 / 39) * 0x010101u;
+    }
+    *(uint32_t *)(hd + 20) = (uint32_t)(g.stride * (size_t)H);
+    if (*(uint32_t *)hd >= 40)
+        poke(c->q.pid, info, hd, 40);
+    uint32_t hs = *(uint32_t *)hd;
+    if (bpp <= 8 && (uint32_t)arg(c, 6) == 0) {    /* DIB_RGB_COLORS: the table after the header */
+        uint32_t q[256];
+        for (uint32_t i = 0; i < g.ncolors; i++)
+            q[i] = g.pal[i];
+        poke(c->q.pid, info + hs, q, g.ncolors * 4);
+    } else if (g.bitfields && hs == 40)
+        poke(c->q.pid, info + 40, g.masks, 12);
+    if (!bits) {
+        done_value(c, (uint64_t)H);
+        return;
+    }
+    if (start >= (uint32_t)H) {
+        done_value(c, 0);
+        return;
+    }
+    if (scans > (uint32_t)H - start)
+        scans = (uint32_t)H - start;
+    if (maxbits && (size_t)scans * g.stride > maxbits)
+        scans = (uint32_t)(maxbits / g.stride);
+    uint8_t *out = calloc(scans ? scans : 1, g.stride);
+    if (!out) {
+        done_value(c, 0);
+        return;
+    }
+    for (uint32_t i = 0; i < scans; i++) {      /* (buffer row i: scan start+i, from the bottom unless top-down) */
+        int y = g.topdown ? (int)(start + i) : H - 1 - (int)(start + i);
+        for (int x = 0; x < W; x++)
+            raw_put(&g, out + (size_t)i * g.stride, x, b->bm->px[(size_t)y * (size_t)W + (size_t)x] & 0xFFFFFF);
+    }
+    int bad = scans && poke(c->q.pid, bits, out, (size_t)scans * g.stride);
+    free(out);
+    done_value(c, bad ? 0 : scans);
 }
 
 static void dib_free(struct gobj *o)

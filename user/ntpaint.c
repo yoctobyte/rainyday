@@ -145,6 +145,24 @@ int main(int argc, char **argv)
     if (d0 == RGB(255, 0, 0) && b1 == 0 && b2 == 255 && b3 == 0 && got == sizeof dsi && dsi.dsBm.bmWidthBytes == 12 &&
         dsi.dsBm.bmBitsPixel == 24 && dsi.dsBm.bmBits == bits)
         printf("ntpaint: DIB sections shared both ways\n");
+    /* GetDIBits: a 2x2 bitmap's red (0,0) and green (1,1) as 24-bit bottom-up rows; its format asked first */
+    HDC sdc = GetDC(0);
+    HBITMAP cb = CreateCompatibleBitmap(sdc, 2, 2);
+    ReleaseDC(0, sdc);
+    HGDIOBJ oc = SelectObject(md, cb);
+    SetPixel(md, 0, 0, RGB(255, 0, 0));
+    SetPixel(md, 1, 1, RGB(0, 255, 0));
+    SelectObject(md, oc);
+    BITMAPINFO gq = { { sizeof(BITMAPINFOHEADER) } };
+    int f0 = GetDIBits(md, cb, 0, 2, 0, &gq, DIB_RGB_COLORS), qbpp = gq.bmiHeader.biBitCount;
+    BYTE gpx[16] = { 0 };
+    gq.bmiHeader.biBitCount = 24;
+    gq.bmiHeader.biCompression = BI_RGB;
+    int f1 = GetDIBits(md, cb, 0, 2, gpx, &gq, DIB_RGB_COLORS);
+    printf("ntpaint: getdibits %d %d bits %d; rows %d %d %d / %d %d %d\n", f0, f1, qbpp, gpx[3], gpx[4], gpx[5], gpx[8], gpx[9], gpx[10]);
+    if (f0 && qbpp == 32 && f1 == 2 && gpx[3] == 0 && gpx[4] == 255 && gpx[5] == 0 && gpx[8] == 0 && gpx[9] == 0 && gpx[10] == 255)
+        printf("ntpaint: GetDIBits right\n");
+    DeleteObject(cb);
     DeleteDC(md);
     DeleteObject(ds);
     if (argc > 1) {
