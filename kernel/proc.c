@@ -249,6 +249,7 @@ static struct proc *proc_alloc(void)
     p->rlim[7].max = NFILE;
     p->rlim[8].cur = p->rlim[8].max = 8 << 20;      /* RLIMIT_MEMLOCK */
     p->rlim[12].cur = p->rlim[12].max = 819200;     /* RLIMIT_MSGQUEUE */
+    p->rlim[13].cur = p->rlim[13].max = 0;          /* RLIMIT_NICE: raised by a user only (as Linux) */
     p->rlim[14].cur = p->rlim[14].max = 0;          /* RLIMIT_RTPRIO */
     p->start_tick = ticks;
     p->tgid = p->pid;

@@ -1,0 +1,29 @@
+---
+id: 0090
+type: bug
+area: dev
+prio: 2
+parent: 
+blocked-by:
+owner:
+created: 2026-12-08
+summary: full regress on pxx's busybox-pxx53fd (12-08) 219 ok / 20 failed; none from the busybox; the kernel/test bugs fixed, three left
+---
+
+# 0090 Regress 12-08 with busybox-pxx53fd: rumpnic virtio and rtl8139 as a user hang after virt0; sysrq serial BREAK; timertest getoverrun EINTR
+
+The first full regress with pxx's new busybox (busybox-pxx53fd, pxx 53fd5717c0) found 20 failures; none came from the busybox (each failure repeats with busybox-pxx2829, and units do not use BB). Fixed at once:
+- limtest (5 units runs): 197a91f made setpriority honour RLIMIT_NICE but init's RLIMIT_NICE was infinite, so a user could lower its nice; now 0 as Linux.
+- falloctest through fuse2fs: 7ed7e25's SEEK_DATA/SEEK_HOLE checks cannot hold where the filesystem does not report holes (fuse2fs has no lseek; Linux then answers all-data); the test now checks the generic answer there.
+- regress.sh's own bugs: the AML check wanted exit 0 where amltest exits 1 on the error it is meant to count; the host's grep is now ugrep, which rejects wctest's unbalanced '(' in an ERE; "downtest panic: ok" tripped the panic filter.
+
+Left:
+- rumpnic with NetBSD's vioif (virtio, IOMMU=1, as 150) and re (rtl8139, gated after boot, as 150) hangs after "virt0: Ethernet address" (no "bridged to", tun0 never renamed), gcc and pxx kernels. Also without -u 150; also on a 12-06 kernel (0e070f8); also with rumpnic built from before ae984f1 (rumphost.c split). e1000, igb, pcnet pass with the same binary. Suspect: the rump obj tree (only librumpdev_usb.a changed 12-07) or older; never seen passing in a log on record.
+- sysrq: "serial BREAK then w" fails (gcc and pxx).
+- timertest getoverrun EINTR once (units pxx with invariants): flaky?
+
+Done when: the three are understood and the full regress passes on busybox-pxx53fd.
+
+## Log
+
+- 2026-12-08: opened.

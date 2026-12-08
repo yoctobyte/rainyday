@@ -204,11 +204,19 @@ int main(int argc, char **argv)
     static char ones[65536];
     memset(ones, 1, sizeof ones);
     check("layout", fd >= 0 && pwrite(fd, ones, 2 * b, b) == 2 * b && pwrite(fd, ones, b, 5 * b) == b && fsync(fd) == 0);
-    check("SEEK_DATA from 0", lseek(fd, 0, SEEK_DATA) == b);
-    check("SEEK_HOLE in data", lseek(fd, b, SEEK_HOLE) == 3 * b);
-    check("SEEK_DATA in a hole", lseek(fd, 3 * b, SEEK_DATA) == 5 * b);
-    check("SEEK_HOLE at the last data: the end", lseek(fd, 5 * b, SEEK_HOLE) == 6 * b);
-    check("SEEK_HOLE in a hole: there", lseek(fd, 0, SEEK_HOLE) == 0);
+    if (lseek(fd, 0, SEEK_HOLE) == 6 * b) {
+        /* a filesystem that does not tell its holes (a FUSE server without lseek, as fuse2fs): Linux's
+           generic answer, all of it data */
+        printf("falloctest: holes not told here: the whole file data\n");
+        check("SEEK_DATA from 0: 0", lseek(fd, 0, SEEK_DATA) == 0);
+        check("SEEK_HOLE in data: the end", lseek(fd, b, SEEK_HOLE) == 6 * b);
+    } else {
+        check("SEEK_DATA from 0", lseek(fd, 0, SEEK_DATA) == b);
+        check("SEEK_HOLE in data", lseek(fd, b, SEEK_HOLE) == 3 * b);
+        check("SEEK_DATA in a hole", lseek(fd, 3 * b, SEEK_DATA) == 5 * b);
+        check("SEEK_HOLE at the last data: the end", lseek(fd, 5 * b, SEEK_HOLE) == 6 * b);
+        check("SEEK_HOLE in a hole: there", lseek(fd, 0, SEEK_HOLE) == 0);
+    }
     errno = 0;
     check("SEEK_DATA past the end: ENXIO", lseek(fd, 6 * b, SEEK_DATA) == -1 && errno == ENXIO);
     close(fd);

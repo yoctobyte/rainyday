@@ -18,7 +18,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/.."
 PXX=${PXX:-$HOME/pxx-gbx/compiler/pascal26}
 KS=${KS:-gcc pxx}
-BB=${BB:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx2829}
+BB=${BB:-${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/busybox-pxx53fd}
 export TMPDIR=${TMPDIR:-/tmp}
 export LOGIN_WAIT=${LOGIN_WAIT:-120}   # (Alpine's login prompt: generous, for a loaded host)
 work=$(mktemp -d "$TMPDIR/rainyday-regress.XXXXXX")
@@ -30,7 +30,7 @@ check() {
   local name=$1 log=$2 ok=1 m
   shift 2
   for m in "$@"; do grep -aqE -- "$m" "$log" || ok=0; done
-  grep -aqE '(^|[^a-z])panic[:(]|Kernel panic|trap [0-9]+ at|timed out' "$log" && ok=0   # (not "panictest: ok")
+  grep -av ': ok$' "$log" | grep -aqE '(^|[^a-z])panic[:(]|Kernel panic|trap [0-9]+ at|timed out' && ok=0   # (not "panictest: ok", "downtest panic: ok")
   if [[ $ok == 1 ]]; then pass=$((pass + 1)); echo "regress: $name ok"
   else fail=$((fail + 1)); echo "regress: $name FAIL (log: $TMPDIR/regress-fail-$fail.log)"
     cp "$log" "$TMPDIR/regress-fail-$fail.log"; grep -aE 'FAIL|(^|[^a-z])panic[:(]|trap|timed out|error' "$log" | head -5 | sed 's/^/    /'; fi
@@ -295,7 +295,7 @@ s_acpi() {
     # (a method calling itself twice, 40 deep: 2^40 calls in a shallow stack; stopped
     #  by the 30 s budget or the stack's, not left to hold the big lock: 0067)
     timeout 90 tools/amltest/$t/amltest -q -e '\MAIN' tests/acpi/explode.aml > "$work/m.log" 2>&1; echo "exit $?" >> "$work/m.log"
-    check "AML: an evaluation that does not end is stopped ($t)" "$work/m.log" '^errors: 1' '^exit 0$'
+    check "AML: an evaluation that does not end is stopped ($t)" "$work/m.log" '^errors: 1' '^exit 1$'   # (amltest exits 1 when it counted errors; 124 would be the timeout)
   done
   for k in $KS; do
     tools/cpiocattest.sh "$(kname "$k")" "$BB" > "$work/a.log" 2>&1
@@ -400,7 +400,7 @@ s_usb() {
     IOMMU=ir ARGS=intx timeout 300 nice tools/vfiotest.sh "$(kname "$k")" > "$work/x.log" 2>&1
     check "device gate, INTx, interrupt remapping $k" "$work/x.log" 'vfiotest: PASS'
     QEMU_EXTRA="-device bochs-display" APPEND="invariants=1 vfio-pci.ids=1234:1111" timeout 300 nice tools/units.sh "$(kname "$k")" wctest > "$work/x.log" 2>&1
-    check "a gated display's VRAM write-combining (the WC alias) $k" "$work/x.log" '^wctest: ok (VRAM'
+    check "a gated display's VRAM write-combining (the WC alias) $k" "$work/x.log" '^wctest: ok \(VRAM'
     # the drivers as pxx built them (not built: failed, not run with what was left)
     if ((!pxx_drivers)); then
       echo "not built" > "$work/x.log"
