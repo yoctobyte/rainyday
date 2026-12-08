@@ -179,9 +179,14 @@ static void remote_activate(struct bk_window *b)
     remote_send(BKM_FOCUS, b->hwnd, 0, 0, 1, 0, 0, -1);
 }
 
+static void remote_cursor(struct bk_window *b, const char *name)
+{
+    remote_send(BKM_CURSOR, b->hwnd, 0, 0, 0, name, (uint32_t)strlen(name), -1);
+}
+
 static struct backend remote = {
     "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
-    remote_present, remote_state, remote_above, remote_warp, remote_activate,
+    remote_present, remote_state, remote_above, remote_warp, remote_activate, remote_cursor,
 };
 
 
@@ -320,6 +325,32 @@ void display_activate(uint32_t w)
         bk->activate(t->b);
 }
 
+/* the cursor: told the window the pointer is over, when either changes */
+static uint32_t ptr_top, shown_top;
+static char cur_name[32], shown_name[32];
+
+static void cursor_tell(void)
+{
+    struct top *t = ptr_top ? top_find(ptr_top, 0) : 0;
+    if (!t || !t->b || !bk->cursor || !cur_name[0] || (shown_top == ptr_top && !strcmp(shown_name, cur_name)))
+        return;
+    bk->cursor(t->b, cur_name);
+    shown_top = ptr_top;
+    snprintf(shown_name, sizeof shown_name, "%s", cur_name);
+}
+
+void display_cursor(const char *name)
+{
+    snprintf(cur_name, sizeof cur_name, "%s", name);
+    cursor_tell();
+}
+
+void display_pointer_in(uint32_t top)
+{
+    ptr_top = top;
+    cursor_tell();
+}
+
 void display_warp(int32_t x, int32_t y)
 {
     if (bk && bk->warp)
@@ -338,7 +369,7 @@ void display_gone(uint32_t w)
 
 void display_damage(uint32_t w, const int32_t r[4])
 {
-    struct top *t = top_find(w, 0);
+    struct top *t = w ? top_find(w, 0) : 0;   /* (0: a bitmap's pixels) */
     if (!t || !t->shown || r[0] >= r[2] || r[1] >= r[3])
         return;
     int32_t *d = t->damage;

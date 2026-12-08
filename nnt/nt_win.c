@@ -445,7 +445,9 @@ void nt_user_register_class_ex_wow(struct call *c)
     A32(o + W32K_CLS_cbwndExtra) = (uint32_t)wnd_extra;
     A64(o + W32K_CLS_hModule) = hmod;
     A64(o + W32K_CLS_hbrBackground) = *(uint64_t *)(wc + 48);
-    /* (icons and cursors: objects of their own, later) */
+    A64(o + W32K_CLS_spicn) = cursor_obj(*(uint64_t *)(wc + 32));       /* (icons and cursors: nt_cursor.c's) */
+    A64(o + W32K_CLS_spcur) = cursor_obj(*(uint64_t *)(wc + 40));
+    A64(o + W32K_CLS_spicnSm) = cursor_obj(*(uint64_t *)(wc + 72));
     uint64_t mn = arg(c, 3);
     uint64_t names[2] = { 0, 0 };
     if (mn && !peek(c->q.pid, mn, names, sizeof names)) {
@@ -479,8 +481,11 @@ void nt_user_get_class_info(struct call *c)
     *(uint32_t *)(wc + 16) = A32(o + W32K_CLS_cbclsExtra);
     *(uint32_t *)(wc + 20) = A32(o + W32K_CLS_cbwndExtra);
     *(uint64_t *)(wc + 24) = k->hmod;
+    *(uint64_t *)(wc + 32) = cursor_handle(A64(o + W32K_CLS_spicn));
+    *(uint64_t *)(wc + 40) = cursor_handle(A64(o + W32K_CLS_spcur));
     *(uint64_t *)(wc + 48) = A64(o + W32K_CLS_hbrBackground);
-    *(uint64_t *)(wc + 64) = atom;      /* lpszClassName: (user32 puts the caller's back) */
+    *(uint64_t *)(wc + 64) = atom;
+    *(uint64_t *)(wc + 72) = cursor_handle(A64(o + W32K_CLS_spicnSm));      /* lpszClassName: (user32 puts the caller's back) */
     uint64_t menu = A64(o + ((uint32_t)arg(c, 4) ? W32K_CLS_lpszClientAnsiMenuName : W32K_CLS_lpszClientUnicodeMenuName));
     if (poke(c->q.pid, arg(c, 2), wc, sizeof wc) || (arg(c, 3) && poke(c->q.pid, arg(c, 3), &menu, 8))) {
         done_value(c, 0);
@@ -489,11 +494,6 @@ void nt_user_get_class_info(struct call *c)
     done_value(c, atom);
 }
 
-/* NtUserFindExistingCursorIcon: no cursors and icons yet (user32 makes its own then) */
-void nt_user_find_existing_cursor_icon(struct call *c)
-{
-    done_value(c, 0);
-}
 
 /* ---- windows ---- */
 
@@ -560,6 +560,8 @@ static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
                                            lp: the focus it had (deactivated) */
 static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at);
 static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at);
+static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at);
+static void dwp_setcursor(struct call *c, uint32_t w, uint64_t wp, uint64_t lp, uint64_t result_at);
 static void activate_how(uint32_t top, int how);
 static void activate_other(uint32_t w);
 static void focus_begin(struct call *c, uint32_t w, int dwp, uint64_t result_at);
@@ -1485,6 +1487,10 @@ void nt_user_get_dc_ex(struct call *c) { get_dc(c, !((uint32_t)arg(c, 2) & DCX_W
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
+    if (routine == W32K_ONEPARAM_ROUTINE_CREATEEMPTYCUROBJECT) {
+        done_value(c, cursor_create_empty(c));
+        return 1;
+    }
     if (routine == W32K_ONEPARAM_ROUTINE_GETCURSORPOS) {
         int32_t pt[2] = { last_sx, last_sy };
         done_value(c, param && !poke(c->q.pid, param, pt, 8));
@@ -1606,6 +1612,8 @@ void nt_user_peek_message(struct call *c)
         done_value(c, 0);
         return;
     }
+    if (remove && m != &quit && m != &paint && setcursor_first(c, m, arg(c, 0)))
+        return;
     int bad = msg_out(c, arg(c, 0), m);
     if (remove && m != &quit && m != &paint)
         free(m);
@@ -1644,6 +1652,8 @@ void nt_user_get_message(struct call *c)
         t->getting = c;
         return;
     }
+    if (setcursor_first(c, m, arg(c, 0)))
+        return;
     int bad = msg_out(c, arg(c, 0), m);
     free(m);
     queue_bits(t);
@@ -1755,6 +1765,12 @@ static void caption_button(uint32_t w, const int32_t b[4], char ch, int enabled)
 #define HTMAXBUTTON 9
 #define HTLEFT 10
 #define HTBOTTOMRIGHT 17
+#define HTRIGHT 11
+#define HTTOP 12
+#define HTTOPLEFT 13
+#define HTTOPRIGHT 14
+#define HTBOTTOM 15
+#define HTBOTTOMLEFT 16
 #define HTBORDER 18
 #define HTCLOSE 20
 struct ncgeo {
@@ -2518,6 +2534,10 @@ static void def_window_proc(struct call *c, uint32_t w)
         focus_begin(c, w, 1, arg(c, 4));
         return;
     }
+    if (msg == 0x0020) {                        /* WM_SETCURSOR */
+        dwp_setcursor(c, w, wp, lp, arg(c, 4));
+        return;
+    }
     if (msg == WM_PAINT) {                      /* (BeginPaint and EndPaint's work: the frame, the background) */
         dwp_paint(c, w, arg(c, 4));
         return;
@@ -2679,6 +2699,9 @@ void nt_user_get_thread_state(struct call *c)
     case 0:                             /* THREADSTATE_FOCUSWINDOW */
         done_value(c, thread_wnd(t, focus_wnd));
         return;
+    case W32K_THREADSTATE_GETCURSOR:
+        done_value(c, cursor_current());
+        return;
     case 1:                             /* ACTIVEWINDOW */
         done_value(c, thread_wnd(t, active_wnd));
         return;
@@ -2714,6 +2737,7 @@ void win_gone(int pid)
         return;
     ml_gone(pid);
     menu_gone(pid);
+    cursor_process_gone(pid);
     /* its threads' windows (the desktop's children, and theirs: later) */
     for (int i = 0; i < NGTHR; i++) {
         struct gthr *t = &gthr[i];
@@ -3901,6 +3925,7 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     int32_t *tr = (int32_t *)AREA(WND(top, rcWindow));
     int32_t sx = tr[0] + a[0], sy = tr[1] + a[1];      /* (the screen point, as NNT places the window) */
     last_sx = sx, last_sy = sy;
+    display_pointer_in(top);            /* (the cursor shown there) */
     int bit = button == 1 ? 1 : button == 2 ? 2 : button == 3 ? 0x10 : 0;
     if (kind == BK_PTR_DOWN)
         buttons |= bit;
@@ -4452,4 +4477,110 @@ static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at)
     h->hwnd = hwnd;
     winpos_run(c, &h->p);
     return 1;
+}
+
+/* ---- WM_SETCURSOR: sent before each mouse message (not under SetCapture's capture) in the thread that
+   takes it; DefWindowProc's: a child's parent first, then the class's cursor in the client, the sizes on the
+   borders, the arrow elsewhere ---- */
+
+struct setcur { struct qmsg *m; uint64_t msg_at; };
+
+static void setcursor_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct setcur *s = state;
+    cbwnd_clear(c);
+    int bad = msg_out(c, s->msg_at, s->m);
+    free(s->m);
+    s->m = 0;
+    struct gthr *t = gui_thread(c);
+    if (t)
+        queue_bits(t);
+    callback_finish(c, bad ? (uint64_t)-1 : 1);   /* (frees s) */
+}
+
+static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at)
+{
+    int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209, nc = m->msg >= WM_NCMOUSEMOVE && m->msg <= 0x00A9;
+    uint32_t w = (client || nc) && !capture_set ? live_wnd(m->hwnd) : 0;
+    struct setcur *s = w ? calloc(1, sizeof *s) : 0;
+    if (!s)
+        return 0;
+    s->m = m;
+    s->msg_at = msg_at;
+    uint64_t hit = client ? HTCLIENT : (uint16_t)m->wp;
+    wnd_call(c, w, 0x0020, m->hwnd, hit | (uint64_t)(m->msg & 0xFFFF) << 16, 0, -1, setcursor_sent, s);
+    return 1;
+}
+
+struct dwpcur { uint32_t w; uint64_t wp, lp, result_at; };
+
+static uint64_t dwp_cursor_pick(uint32_t w, uint64_t lp)
+{
+    int hit = (int16_t)(lp & 0xFFFF);
+    switch (hit) {
+    case HTCLIENT: {
+        uint64_t cur = cursor_handle(A64(OFF(A64(WND(w, pcls))) + W32K_CLS_spcur));
+        if (!cur)
+            return 0;                   /* (no class cursor: the program sets its own) */
+        cursor_set(cur);
+        return 1;
+    }
+    case HTLEFT: case HTRIGHT:
+        cursor_set(cursor_system(32644));   /* OCR_SIZEWE */
+        return 1;
+    case HTTOP: case HTBOTTOM:
+        cursor_set(cursor_system(32645));   /* OCR_SIZENS */
+        return 1;
+    case HTTOPLEFT: case HTBOTTOMRIGHT:
+        cursor_set(cursor_system(32642));   /* OCR_SIZENWSE */
+        return 1;
+    case HTTOPRIGHT: case HTBOTTOMLEFT:
+        cursor_set(cursor_system(32643));   /* OCR_SIZENESW */
+        return 1;
+    case -2:                            /* HTERROR */
+        return 0;
+    default:
+        cursor_set(cursor_system(32512));   /* OCR_NORMAL */
+        return 1;
+    }
+}
+
+static void dwp_cursor_done(struct call *c, struct dwpcur *d, uint64_t r, int called)
+{
+    if (d->result_at)
+        poke(c->q.pid, d->result_at, &r, 8);
+    display_flush();
+    if (called)
+        callback_finish(c, 1);
+    else {
+        free(d);
+        done_value(c, 1);
+    }
+}
+
+static void dwp_cursor_parent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct dwpcur *d = state;
+    cbwnd_clear(c);
+    uint64_t r = !status ? cb_result(res, len) : 0;
+    if (!r && live_wnd(hwnd_of(d->w)))
+        r = dwp_cursor_pick(d->w, d->lp);
+    dwp_cursor_done(c, d, r, 1);
+}
+
+static void dwp_setcursor(struct call *c, uint32_t w, uint64_t wp, uint64_t lp, uint64_t result_at)
+{
+    struct dwpcur *d = calloc(1, sizeof *d);
+    if (!d) {
+        done_value(c, 0);
+        return;
+    }
+    d->w = w, d->wp = wp, d->lp = lp, d->result_at = result_at;
+    uint64_t pp = A64(WND(w, spwndParent));
+    if ((A32(WND(w, style)) & WS_CHILD) && pp && OFF(pp) != desk_wnd) {
+        wnd_call(c, OFF(pp), 0x0020, wp, lp, 0, -1, dwp_cursor_parent, d);
+        return;
+    }
+    dwp_cursor_done(c, d, dwp_cursor_pick(w, lp), 0);
 }

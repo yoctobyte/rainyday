@@ -359,11 +359,3 @@ void nt_user_call_one_param(struct call *c)
     done_value(c, 0);
 }
 
-/* NtGdiOpenDCW: declined until NNT's GDI (M4's painting step); user32 does without
-   (the cursors and icons it would make for its classes) */
-void nt_gdi_open_dcw(struct call *c)
-{
-    if (verbose)
-        fprintf(stderr, "nnt:   NtGdiOpenDCW declined (no GDI yet)\n");
-    done_value(c, 0);
-}

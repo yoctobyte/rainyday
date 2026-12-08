@@ -35,6 +35,7 @@ struct backend {
     void (*above)(struct bk_window *, int on);
     void (*warp)(int32_t x, int32_t y);
     void (*activate)(struct bk_window *);
+    void (*cursor)(struct bk_window *, const char *name);   /* the host's cursor of that name, over it */
 };
 
 /* nt_display.c: what nt_win.c and nt_gdi.c tell it */
@@ -46,6 +47,8 @@ void display_state(uint32_t top, int state);   /* minimized (1), maximized (2), 
 void display_above(uint32_t top, int on);       /* WS_EX_TOPMOST */
 void display_warp(int32_t x, int32_t y);        /* SetCursorPos */
 void display_activate(uint32_t top);            /* asked of the host */
+void display_cursor(const char *name);          /* the cursor (X's cursor font names: left_ptr, xterm...) */
+void display_pointer_in(uint32_t top);          /* the pointer is over it (the cursor shown there)  */
 void display_gone(uint32_t top);
 void display_damage(uint32_t top, const int32_t r[4]);  /* its pixels changed (surface coordinates) */
 void display_flush(void);                       /* what changed: presented */

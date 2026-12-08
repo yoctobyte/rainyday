@@ -12,6 +12,8 @@
 #define W32K_NOPARAM_ROUTINE_CREATEMENUPOPUP 1
 #define W32K_HWNDLOCK_ROUTINE_DRAWMENUBAR 85
 #define W32K_HWNDLOCK_ROUTINE_SETFOREGROUNDWINDOW 91
+#define W32K_ONEPARAM_ROUTINE_CREATEEMPTYCUROBJECT 33
+#define W32K_THREADSTATE_GETCURSOR 6
 
 #define W32K_USERCONNECT_SIZE 576
 #define W32K_USERCONNECT_ulVersion 0   /* (4) */
@@ -537,6 +539,34 @@
 #define W32K_TPMPARAMS_SIZE 20
 #define W32K_TPMPARAMS_cbSize 0   /* (4) */
 #define W32K_TPMPARAMS_rcExclude 4   /* (16) */
+
+#define W32K_CURSORDATA_SIZE 136
+#define W32K_CURSORDATA_lpName 0   /* (8) */
+#define W32K_CURSORDATA_lpModName 8   /* (8) */
+#define W32K_CURSORDATA_rt 16   /* (2) */
+#define W32K_CURSORDATA_dummy 18   /* (2) */
+#define W32K_CURSORDATA_CURSORF_flags 20   /* (4) */
+#define W32K_CURSORDATA_xHotspot 24   /* (2) */
+#define W32K_CURSORDATA_yHotspot 26   /* (2) */
+#define W32K_CURSORDATA_hbmMask 32   /* (8) */
+#define W32K_CURSORDATA_hbmColor 40   /* (8) */
+#define W32K_CURSORDATA_hbmAlpha 48   /* (8) */
+#define W32K_CURSORDATA_rcBounds 56   /* (16) */
+#define W32K_CURSORDATA_hbmUserAlpha 72   /* (8) */
+#define W32K_CURSORDATA_bpp 80   /* (4) */
+#define W32K_CURSORDATA_cx 84   /* (4) */
+#define W32K_CURSORDATA_cy 88   /* (4) */
+#define W32K_CURSORDATA_cpcur 92   /* (4) */
+#define W32K_CURSORDATA_cicur 96   /* (4) */
+#define W32K_CURSORDATA_aspcur 104   /* (8) */
+#define W32K_CURSORDATA_aicur 112   /* (8) */
+#define W32K_CURSORDATA_ajifRate 120   /* (8) */
+#define W32K_CURSORDATA_iicur 128   /* (4) */
+
+#define W32K_FINDEXISTINGCURICONPARAM_SIZE 12
+#define W32K_FINDEXISTINGCURICONPARAM_bIcon 0   /* (4) */
+#define W32K_FINDEXISTINGCURICONPARAM_cx 4   /* (4) */
+#define W32K_FINDEXISTINGCURICONPARAM_cy 8   /* (4) */
 
 #define W32K_GDI_TABLE_ENTRY_SIZE 24
 #define W32K_GDI_TABLE_ENTRY_KernelData 0   /* (8) */

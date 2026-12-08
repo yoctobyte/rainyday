@@ -63,6 +63,15 @@ uint32_t w32k_desk_info(void);
    What shows them and runs them (the menu bar, popups, the menu loop) is nt_win.c's: a presentation of
    this model, which another (a host's global menu bar) can replace. */
 #define TYPE_MENU 2
+
+/* cursors and icons (nt_cursor.c) */
+uint64_t cursor_create_empty(struct call *c);
+uint64_t cursor_system(uint32_t id);     /* OCR_*: the shared one */
+uint64_t cursor_set(uint64_t h);         /* SetCursor's: the old one */
+uint64_t cursor_current(void);
+uint64_t cursor_obj(uint64_t h);         /* its object (a class's spcur), 0: none */
+uint64_t cursor_handle(uint64_t sp);
+void cursor_process_gone(int pid);
 #define MFT_BITMAP 0x4u
 #define MFT_SEPARATOR 0x800u
 #define MFT_RADIOCHECK 0x200u

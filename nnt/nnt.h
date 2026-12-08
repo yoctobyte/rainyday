@@ -178,6 +178,12 @@ handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_exis
         nt_user_set_window_long, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
         nt_user_message_call, nt_user_get_thread_state;
 /* painting (nt_win.c), GDI (nt_gdi.c) */
+handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gdi_stretch_blt,
+        nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
+        nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
+        nt_gdi_create_dibitmap_internal;
+handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
+        nt_user_get_cursor_frame_info, nt_user_set_cursor;
 handler nt_user_call_two_param, nt_user_system_parameters_info, nt_user_set_active_window, nt_user_get_foreground_window;
 handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_menu, nt_user_remove_menu,
     nt_user_check_menu_item, nt_user_enable_menu_item, nt_user_set_menu_default_item, nt_user_thunked_menu_info,

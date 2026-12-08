@@ -65,6 +65,40 @@ int main(int argc, char **argv)
         DispatchMessageW(&msg);
     if (paints == 2)
         printf("ntpaint: invalidated: WM_PAINT again through the message loop\n");
+    /* bitmaps: a memory DC filled blue, blitted (SRCCOPY, then SRCINVERT over itself: black); a 2x2 DIB
+       stretched to 20x20; a monochrome bitmap's 0s in the destination's text colour */
+    dc = GetDC(h);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bm = CreateCompatibleBitmap(dc, 20, 20);
+    HGDIOBJ old = SelectObject(mem, bm);
+    RECT r20 = { 0, 0, 20, 20 };
+    FillRect(mem, &r20, CreateSolidBrush(RGB(0, 0, 255)));
+    BitBlt(dc, 100, 60, 20, 20, mem, 0, 0, SRCCOPY);
+    COLORREF blue = GetPixel(dc, 110, 70);
+    BitBlt(dc, 100, 60, 20, 20, mem, 0, 0, SRCINVERT);
+    COLORREF black = GetPixel(dc, 110, 70);
+    BITMAP info = { 0 };
+    GetObjectW(bm, sizeof info, &info);
+    static const DWORD px[4] = { 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF };   /* (BGRX: red, green; blue, white) */
+    BITMAPINFO bi = { { sizeof bi.bmiHeader, 2, -2, 1, 32, BI_RGB } };
+    StretchDIBits(dc, 130, 60, 20, 20, 0, 0, 2, 2, px, &bi, DIB_RGB_COLORS, SRCCOPY);
+    COLORREF q[4] = { GetPixel(dc, 135, 65), GetPixel(dc, 145, 65), GetPixel(dc, 135, 75), GetPixel(dc, 145, 75) };
+    static const WORD zeros[8] = { 0 };
+    HBITMAP mono = CreateBitmap(8, 8, 1, 1, zeros);
+    SelectObject(mem, mono);
+    SetTextColor(dc, RGB(0, 128, 0));
+    BitBlt(dc, 100, 90, 8, 8, mem, 0, 0, SRCCOPY);
+    COLORREF fg = GetPixel(dc, 104, 94);
+    SelectObject(mem, old);
+    DeleteObject(mono);
+    DeleteObject(bm);
+    DeleteDC(mem);
+    ReleaseDC(h, dc);
+    printf("ntpaint: blits %06lx %06lx; bitmap %ldx%ld %d bits; dib %06lx %06lx %06lx %06lx; mono %06lx\n", blue, black,
+           info.bmWidth, info.bmHeight, info.bmBitsPixel, q[0], q[1], q[2], q[3], fg);
+    if (blue == RGB(0, 0, 255) && black == 0 && info.bmWidth == 20 && info.bmBitsPixel == 32 && q[0] == RGB(255, 0, 0) &&
+        q[1] == RGB(0, 255, 0) && q[2] == RGB(0, 0, 255) && q[3] == RGB(255, 255, 255) && fg == RGB(0, 128, 0))
+        printf("ntpaint: memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right\n");
     if (argc > 1) {
         printf("ntpaint: holding the window %d s\n", atoi(argv[1]));
         Sleep(1000 * (DWORD)atoi(argv[1]));

@@ -79,6 +79,7 @@ int main(void)
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.style = CS_DBLCLKS;
+    wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_IBEAM);  /* (the host's text cursor over its client) */
     wc.hInstance = GetModuleHandleW(0);
     wc.lpszClassName = L"NntInput";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
@@ -95,6 +96,9 @@ int main(void)
     NONCLIENTMETRICSW ncm = { sizeof ncm };
     if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0))
         printf("ntinput: menu font %ls %ld\n", ncm.lfMenuFont.lfFaceName, ncm.lfMenuFont.lfHeight);
+    printf("ntinput: cursor %s, the class's %s, shared %s\n", wc.hCursor ? "loaded" : "none",
+           (HCURSOR)GetClassLongPtrW(h, GCLP_HCURSOR) == wc.hCursor ? "it" : "another",
+           LoadCursorW(0, (LPCWSTR)IDC_IBEAM) == wc.hCursor ? "yes" : "no");
     POINT pt;
     if (SetCursorPos(33, 44) && GetCursorPos(&pt))
         printf("ntinput: cursor %ld %ld\n", pt.x, pt.y);

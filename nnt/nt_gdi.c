@@ -20,7 +20,11 @@
    text (ExtTextOut, batched or not: alignment, opaque and clipped
    rectangles, background mode, per-character advances); rectangular
    regions and a DC's clip rectangle (ExtSelectClipRgn, IntersectClipRect,
-   GetRandomRgn), as DrawText uses them. */
+   GetRandomRgn), as DrawText uses them; bitmaps (CreateBitmap,
+   CreateCompatibleBitmap, CreateDIBitmap, GetObject), memory DCs and the
+   display's DC, BitBlt and StretchBlt with any raster operation,
+   StretchDIBits and SetDIBitsToDevice (uncompressed DIBs), monochrome
+   conversions as Windows', GetDeviceCaps. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -58,6 +62,10 @@ struct gobj {
     struct logfont *lf;                 /* fonts: what was asked */
     int clipped;                        /* DCs: a clip rectangle selected (ExtSelectClipRgn) */
     int32_t cliprect[4];                /* (the DC's device coordinates) */
+    struct surf *bm;                    /* bitmaps: their pixels (0x00RRGGBB; monochrome ones 0 or 0xFFFFFF) */
+    int bpp;                            /* bitmaps: 1 or 32 (what GetObject tells; the pixels are 32 bits) */
+    uint64_t hbm;                       /* memory DCs: the bitmap selected (draws into it, not a window) */
+    int memory;                         /* DCs: a memory DC (CreateCompatibleDC); the display's (OpenDC): neither */
 };
 
 #define NGOBJ 0x10000
@@ -165,6 +173,8 @@ static void gobj_attr(uint64_t h, struct gobj *o, uint32_t off)
     A64(GE(h & 0xFFFF) + W32K_GDI_TABLE_ENTRY_UserData) = g && off ? g->client + off : 0;
 }
 
+static void bm_free(struct surf *s);
+
 static void gobj_free(uint64_t h)
 {
     uint32_t i = (uint32_t)(h & 0xFFFF);
@@ -174,6 +184,7 @@ static void gobj_free(uint64_t h)
     attr_free(o->pid, o->attr);
     memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
     free(o->lf);
+    bm_free(o->bm);
     free(o);
     gobjs[i] = 0;
 }
@@ -222,7 +233,7 @@ void gdi_file_mapped(int pid, uint64_t base)
 
 /* ---- the system's objects: stock objects, the system colours' brushes ---- */
 
-static uint64_t stock[20];
+static uint64_t stock[21];   /* (20: DEFAULT_BITMAP, a memory DC's first: 1x1 monochrome) */
 
 static uint64_t make_brush(int pid, uint32_t color, int stock_obj, uint32_t type)
 {
@@ -234,6 +245,7 @@ static uint64_t make_brush(int pid, uint32_t color, int stock_obj, uint32_t type
 }
 
 static void stock_fonts(void);
+static uint64_t bitmap_make(int pid, int32_t w, int32_t h, int bpp, int stock_obj);
 
 void gdi_init(void)
 {
@@ -246,6 +258,7 @@ void gdi_init(void)
     stock[18] = make_brush(0, 0xFFFFFF, 1, LO_BRUSH);   /* DC_BRUSH: (the DC's colour, crBrushClr) */
     stock[19] = make_brush(0, 0x000000, 1, LO_PEN);     /* DC_PEN */
     stock_fonts();
+    stock[20] = bitmap_make(0, 1, 1, 1, 1);
     /* (the palette, 15: later) */
     for (int i = 0; i < 31; i++)        /* the system colours' brushes (gpsi->ahbrSystem) */
         A64(OFF_SI + W32K_SERVERINFO_ahbrSystem + 8 * (uint32_t)i) =
@@ -261,6 +274,14 @@ struct surf { uint32_t w;               /* its window (top-level) */
               uint32_t gen; };          /* (a new buffer: a new generation) */
 #define NSURF 256
 static struct surf surfs[NSURF];
+
+static void bm_free(struct surf *s)
+{
+    if (s) {
+        free(s->px);
+        free(s);
+    }
+}
 
 static int32_t *rc(uint32_t w, int client)
 {
@@ -373,8 +394,29 @@ void gdi_window_gone(uint32_t w)
 /* a DC's target: the surface, the DC's origin on it, its clip (on the surface) */
 struct target { uint32_t top; struct surf *s; int32_t ox, oy, clip[4]; };
 
+static struct gobj *dc_bitmap(struct gobj *dc);
+
 static int target_of(struct gobj *dc, struct target *t)
 {
+    struct gobj *bm = dc->memory ? dc_bitmap(dc) : 0;
+    if (bm) {                           /* (a memory DC: its bitmap, whole, less its clip rectangle) */
+        memset(t, 0, sizeof *t);
+        t->s = bm->bm;
+        t->clip[2] = bm->bm->width, t->clip[3] = bm->bm->height;
+        if (dc->clipped) {
+            for (int i = 0; i < 2; i++)
+                if (dc->cliprect[i] > t->clip[i])
+                    t->clip[i] = dc->cliprect[i];
+            for (int i = 2; i < 4; i++)
+                if (dc->cliprect[i] < t->clip[i])
+                    t->clip[i] = dc->cliprect[i];
+            if (t->clip[2] < t->clip[0])
+                t->clip[2] = t->clip[0];
+            if (t->clip[3] < t->clip[1])
+                t->clip[3] = t->clip[1];
+        }
+        return 0;
+    }
     if (!dc->w)
         return -1;
     uint32_t top = top_of(dc->w);
@@ -1429,7 +1471,7 @@ void nt_gdi_create_solid_brush(struct call *c)
 void nt_gdi_get_stock_object(struct call *c)
 {
     uint32_t i = (uint32_t)arg(c, 0);
-    done_value(c, i < 20 ? stock[i] : 0);
+    done_value(c, i < 21 ? stock[i] : 0);
 }
 
 /* NtGdiDeleteObjectApp(h): the caller's own (stock objects stay) */
@@ -1465,6 +1507,418 @@ void gdi_gone(int pid)
     }
 }
 
+/* ---- bitmaps, memory DCs, blits (BitBlt, StretchBlt, StretchDIBits, SetDIBitsToDevice) ----
+   A bitmap's pixels are 32 bits (0x00RRGGBB) whatever it is; a monochrome one's are 0 or 0xFFFFFF, and
+   blits convert as Windows does: monochrome to colour with the destination's text (0) and background (1)
+   colours, colour to monochrome by the source's background colour (that colour 1, all else 0). */
+
+static uint64_t bitmap_make(int pid, int32_t w, int32_t h, int bpp, int stock_obj)
+{
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || (int64_t)w * h > (1 << 26))
+        return 0;
+    struct surf *s = calloc(1, sizeof *s);
+    uint32_t *px = s ? calloc((size_t)w * (size_t)h, 4) : 0;
+    struct gobj *o;
+    uint64_t hb = px ? gobj_new(LO_BITMAP, pid, stock_obj, &o) : 0;
+    if (!hb) {
+        free(px);
+        free(s);
+        return 0;
+    }
+    s->width = w, s->height = h, s->px = px, s->fd = -1;
+    o->bm = s;
+    o->bpp = bpp == 1 ? 1 : 32;
+    return hb;
+}
+
+static struct gobj *dc_bitmap(struct gobj *dc)
+{
+    struct gobj *b = dc->hbm ? gobj_get(dc->hbm, LO_BITMAP) : 0;
+    return b && b->bm ? b : gobj_get(stock[20], LO_BITMAP);
+}
+
+static void dc_vis(struct gobj *dc, int32_t w, int32_t h)
+{
+    uint8_t *d = attr_ptr(dc->pid, dc->attr);
+    uint32_t vis[6] = { 0, 2 /* SIMPLEREGION */, 0, 0, (uint32_t)w, (uint32_t)h };
+    if (d)
+        memcpy(d + W32K_DC_ATTR_VisRectRegion, vis, sizeof vis);
+}
+
+/* a DC on no window: the display's (OpenDC: draws nowhere) or a memory DC (its bitmap) */
+static uint64_t dc_plain(struct call *c, int memory)
+{
+    struct gobj *o;
+    uint32_t a = attr_alloc(c->q.pid, W32K_DC_ATTR_SIZE);
+    uint64_t h = a ? gobj_new(LO_DC, c->q.pid, 0, &o) : 0;
+    if (!h) {
+        attr_free(c->q.pid, a);
+        return 0;
+    }
+    o->memory = memory;
+    gobj_attr(h, o, a);
+    uint8_t *d = attr_ptr(c->q.pid, a);
+    *(uint64_t *)(d + W32K_DC_ATTR_hbrush) = stock[0];
+    *(uint64_t *)(d + W32K_DC_ATTR_hpen) = stock[7];
+    *(uint32_t *)(d + W32K_DC_ATTR_crBackgroundClr) = 0xFFFFFF;
+    *(uint32_t *)(d + W32K_DC_ATTR_crForegroundClr) = 0;
+    *(uint32_t *)(d + W32K_DC_ATTR_crBrushClr) = 0xFFFFFF;
+    *(uint32_t *)(d + W32K_DC_ATTR_iMapMode) = 1;
+    *(uint64_t *)(d + W32K_DC_ATTR_hlfntNew) = stock[13];
+    *(uint32_t *)(d + W32K_DC_ATTR_lBkMode) = 2;
+    d[W32K_DC_ATTR_jBkMode] = 2;
+    if (memory)
+        dc_vis(o, 1, 1);
+    else
+        dc_vis(o, (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet), (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4));
+    return h;
+}
+
+/* NtGdiOpenDCW(device, devmode, ...): the display's DC (user32's cursors and icons are made against it) */
+void nt_gdi_open_dcw(struct call *c)
+{
+    done_value(c, dc_plain(c, 0));
+}
+
+/* NtGdiCreateCompatibleDC(hdc): a memory DC, the 1x1 monochrome bitmap in it */
+void nt_gdi_create_compatible_dc(struct call *c)
+{
+    done_value(c, dc_plain(c, 1));
+}
+
+/* NtGdiSelectBitmap(hdc, hbm): the one it had */
+void nt_gdi_select_bitmap(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *b = gobj_get(arg(c, 1), LO_BITMAP);
+    if (!dc || !dc->memory || !b || !b->bm || (b->pid && b->pid != c->q.pid)) {
+        done_value(c, 0);
+        return;
+    }
+    uint64_t old = dc->hbm ? dc->hbm : stock[20];
+    dc->hbm = arg(c, 1) == stock[20] ? 0 : arg(c, 1);
+    dc_vis(dc, b->bm->width, b->bm->height);
+    done_value(c, old);
+}
+
+/* NtGdiGetDCObject-like: a DC's colours and origin */
+struct dcinfo { int32_t ox, oy; uint32_t fg, bg, brush; int mono; };
+
+static uint32_t mono_of(uint32_t px, uint32_t bg)
+{
+    return px == bg ? 0xFFFFFF : 0;
+}
+
+static int dc_info(struct gobj *dc, struct dcinfo *i)
+{
+    uint8_t *a = attr_ptr(dc->pid, dc->attr);
+    if (!a)
+        return -1;
+    int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
+    i->ox = vo[0] - wo[0], i->oy = vo[1] - wo[1];
+    i->fg = to_px(*(uint32_t *)(a + W32K_DC_ATTR_crForegroundClr));
+    i->bg = to_px(*(uint32_t *)(a + W32K_DC_ATTR_crBackgroundClr));
+    uint32_t br = brush_color(*(uint64_t *)(a + W32K_DC_ATTR_hbrush), *(uint32_t *)(a + W32K_DC_ATTR_crBrushClr));
+    i->brush = br == ~0u ? 0 : to_px(br);
+    struct gobj *bm = dc->memory ? dc_bitmap(dc) : 0;
+    i->mono = bm && bm->bpp == 1;
+    return 0;
+}
+
+/* a raster operation's result (rop3: its index byte) on pattern, source and destination, bit by bit */
+static uint32_t rop3(uint8_t r, uint32_t p, uint32_t s, uint32_t d)
+{
+    if (r == 0xCC)
+        return s;
+    uint32_t res = 0;
+    for (int i = 0; i < 8; i++)
+        if (r >> i & 1)
+            res |= ((i & 4) ? p : ~p) & ((i & 2) ? s : ~s) & ((i & 1) ? d : ~d);
+    return res & 0xFFFFFF;
+}
+
+/* a source of pixels: a bitmap (mono: convert it) or a DIB decoded */
+struct img {
+    const uint32_t *px;                 /* a bitmap's (else 0) */
+    int w, h, mono;
+    uint32_t bg;                        /* (a colour source's background: to monochrome by it) */
+    const uint8_t *bits;                /* a DIB's */
+    size_t stride;
+    int bpp, topdown, bitfields;
+    uint32_t pal[256], masks[3];
+};
+
+static uint32_t mask_chan(uint32_t v, uint32_t m)
+{
+    if (!m)
+        return 0;
+    int sh = __builtin_ctz(m);
+    uint32_t x = (v & m) >> sh, max = m >> sh;
+    return max ? x * 255 / max : 0;
+}
+
+static uint32_t img_px(const struct img *g, int x, int y)
+{
+    if (g->px)
+        return g->px[(size_t)y * (size_t)g->w + (size_t)x] & 0xFFFFFF;
+    const uint8_t *row = g->bits + (size_t)(g->topdown ? y : g->h - 1 - y) * g->stride;
+    switch (g->bpp) {
+    case 1: return g->pal[row[x >> 3] >> (7 - (x & 7)) & 1];
+    case 4: return g->pal[row[x >> 1] >> ((x & 1) ? 0 : 4) & 15];
+    case 8: return g->pal[row[x]];
+    case 16: {
+        uint32_t v = row[2 * x] | (uint32_t)row[2 * x + 1] << 8;
+        if (g->bitfields)
+            return mask_chan(v, g->masks[0]) << 16 | mask_chan(v, g->masks[1]) << 8 | mask_chan(v, g->masks[2]);
+        return mask_chan(v, 0x7C00) << 16 | mask_chan(v, 0x3E0) << 8 | mask_chan(v, 0x1F);
+    }
+    case 24: return (uint32_t)row[3 * x + 2] << 16 | (uint32_t)row[3 * x + 1] << 8 | row[3 * x];
+    case 32: {
+        uint32_t v = row[4 * x] | (uint32_t)row[4 * x + 1] << 8 | (uint32_t)row[4 * x + 2] << 16 | (uint32_t)row[4 * x + 3] << 24;
+        if (g->bitfields)
+            return mask_chan(v, g->masks[0]) << 16 | mask_chan(v, g->masks[1]) << 8 | mask_chan(v, g->masks[2]);
+        return v & 0xFFFFFF;
+    }
+    }
+    return 0;
+}
+
+/* the blit: destination rectangle (logical, the DC's origin applied) from the source rectangle, stretched
+   (nearest), through rop; sdc: the source DC's info (0: a DIB's own colours) */
+static int blit(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src, int32_t sx,
+                int32_t sy, int32_t sw, int32_t sh, uint32_t rop, const struct dcinfo *sdc)
+{
+    struct target t;
+    struct dcinfo di;
+    if (dc_info(dc, &di) || target_of(dc, &t))
+        return 0;
+    if (dw < 0)
+        dx += dw, dw = -dw;
+    if (dh < 0)
+        dy += dh, dh = -dh;
+    if (!dw || !dh)
+        return 1;
+    uint8_t r = (uint8_t)(rop >> 16);
+    int uses_s = ((r >> 2) ^ r) & 0x33, uses_p = ((r >> 4) ^ r) & 0x0F;
+    if (uses_s && (!src || sw <= 0 || sh <= 0))
+        return 0;
+    uint32_t p = di.mono ? mono_of(di.brush, 0xFFFFFF) : di.brush;
+    int32_t x0 = t.ox + di.ox + dx, y0 = t.oy + di.oy + dy, x1 = x0 + dw, y1 = y0 + dh;
+    int32_t cx0 = x0 < t.clip[0] ? t.clip[0] : x0, cy0 = y0 < t.clip[1] ? t.clip[1] : y0;
+    int32_t cx1 = x1 > t.clip[2] ? t.clip[2] : x1, cy1 = y1 > t.clip[3] ? t.clip[3] : y1;
+    for (int32_t y = cy0; y < cy1; y++) {
+        int32_t yy = sy + (int32_t)((int64_t)(y - y0) * sh / dh);
+        uint32_t *row = t.s->px + (size_t)y * (size_t)t.s->width;
+        for (int32_t x = cx0; x < cx1; x++) {
+            uint32_t s = 0;
+            if (uses_s) {
+                int32_t xx = sx + (int32_t)((int64_t)(x - x0) * sw / dw);
+                if (xx < 0 || yy < 0 || xx >= src->w || yy >= src->h)
+                    continue;               /* (outside the source: left as it is) */
+                s = img_px(src, xx, yy);
+                if (src->mono && !di.mono)
+                    s = s ? di.bg : di.fg;
+                else if (!src->mono && di.mono)
+                    s = mono_of(s, sdc ? sdc->bg : 0xFFFFFF);
+            }
+            (void)uses_p;
+            row[x] = rop3(r, p, s, row[x] & 0xFFFFFF);
+        }
+    }
+    int32_t d[4] = { cx0, cy0, cx1, cy1 };
+    if (cx0 < cx1 && cy0 < cy1)
+        display_damage(t.top, d);
+    return 1;
+}
+
+/* a DC as a source: its pixels (a memory DC's bitmap, a window's surface at its origin) */
+static int dc_source(struct gobj *dc, struct img *g, int32_t *ox, int32_t *oy, struct dcinfo *si)
+{
+    struct target t;
+    memset(g, 0, sizeof *g);
+    if (dc_info(dc, si) || target_of(dc, &t))
+        return -1;
+    g->px = t.s->px, g->w = t.s->width, g->h = t.s->height, g->mono = si->mono;
+    *ox = t.ox + si->ox, *oy = t.oy + si->oy;
+    return 0;
+}
+
+/* NtGdiBitBlt(hdcDst, x, y, cx, cy, hdcSrc, xs, ys, rop, crBack, fl) */
+void nt_gdi_bit_blt(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *sdc = arg(c, 5) ? gobj_get(arg(c, 5), LO_DC) : 0;
+    struct img g;
+    struct dcinfo si;
+    int32_t ox = 0, oy = 0;
+    int have = sdc && !dc_source(sdc, &g, &ox, &oy, &si);
+    int32_t w = (int32_t)arg(c, 3), h = (int32_t)arg(c, 4);
+    done_value(c, dc && (uint64_t)blit(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), w, h, have ? &g : 0,
+                                       ox + (int32_t)arg(c, 6), oy + (int32_t)arg(c, 7), w, h, (uint32_t)arg(c, 8),
+                                       have ? &si : 0));
+}
+
+/* NtGdiStretchBlt(hdcDst, x, y, cx, cy, hdcSrc, xs, ys, cxs, cys, rop, crBack) */
+void nt_gdi_stretch_blt(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *sdc = arg(c, 5) ? gobj_get(arg(c, 5), LO_DC) : 0;
+    struct img g;
+    struct dcinfo si;
+    int32_t ox = 0, oy = 0;
+    int have = sdc && !dc_source(sdc, &g, &ox, &oy, &si);
+    done_value(c, dc && (uint64_t)blit(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3), (int32_t)arg(c, 4),
+                                       have ? &g : 0, ox + (int32_t)arg(c, 6), oy + (int32_t)arg(c, 7), (int32_t)arg(c, 8),
+                                       (int32_t)arg(c, 9), (uint32_t)arg(c, 10), have ? &si : 0));
+}
+
+/* a DIB the caller holds (BITMAPINFO at info, its bits at bits): read in (free g->bits after) */
+static int dib_read(struct call *c, uint64_t info, uint64_t bits, uint32_t max_bits, struct img *g)
+{
+    uint8_t hd[40];
+    memset(g, 0, sizeof *g);
+    if (!info || !bits || peek(c->q.pid, info, hd, sizeof hd))
+        return -1;
+    uint32_t size = *(uint32_t *)hd, comp = *(uint32_t *)(hd + 16), used = *(uint32_t *)(hd + 32);
+    int32_t w = *(int32_t *)(hd + 4), h = *(int32_t *)(hd + 8);
+    int bpp = *(uint16_t *)(hd + 14);
+    if (size < 40 || w <= 0 || !h || w > 16384 || h > 16384 || h < -16384 ||
+        (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) ||
+        (comp != 0 && !(comp == 3 && (bpp == 16 || bpp == 32))))
+        return -1;                      /* (RLE, JPEG, PNG: not here) */
+    g->w = w, g->h = h < 0 ? -h : h, g->topdown = h < 0, g->bpp = bpp, g->bitfields = comp == 3;
+    g->stride = (((size_t)w * (size_t)bpp + 31) / 32) * 4;
+    if (g->bitfields && peek(c->q.pid, info + size, g->masks, 12) && peek(c->q.pid, info + 40, g->masks, 12))
+        return -1;
+    if (bpp <= 8) {
+        uint32_t n = used && used <= (1u << bpp) ? used : 1u << bpp, q[256];
+        if (peek(c->q.pid, info + size, q, n * 4))
+            return -1;
+        for (uint32_t i = 0; i < n; i++)
+            g->pal[i] = q[i] & 0xFFFFFF;    /* (RGBQUAD: blue, green, red, 0: 0x00RRGGBB as it lies) */
+    }
+    size_t n = g->stride * (size_t)g->h;
+    if (max_bits && n > max_bits)
+        n = max_bits;
+    uint8_t *b = calloc(1, g->stride * (size_t)g->h);
+    if (!b || peek(c->q.pid, bits, b, n)) {
+        free(b);
+        return -1;
+    }
+    g->bits = b;
+    return 0;
+}
+
+/* NtGdiStretchDIBitsInternal(hdc, xd, yd, cxd, cyd, xs, ys, cxs, cys, bits, bmi, usage, rop, maxinfo, maxbits, xform):
+   the scan lines drawn */
+void nt_gdi_stretch_dibits_internal(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct img g;
+    if (!dc || dib_read(c, arg(c, 10), arg(c, 9), (uint32_t)arg(c, 14), &g)) {
+        done_value(c, 0);
+        return;
+    }
+    /* (the source rectangle counts from the DIB's bottom left, as Windows: a bottom-up DIB's ys is from below) */
+    int32_t ys = (int32_t)arg(c, 6), cys = (int32_t)arg(c, 8);
+    if (!g.topdown)
+        ys = g.h - ys - cys;
+    int ok = blit(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3), (int32_t)arg(c, 4), &g,
+                  (int32_t)arg(c, 5), ys, (int32_t)arg(c, 7), cys, (uint32_t)arg(c, 12), 0);
+    free((void *)g.bits);
+    done_value(c, ok ? (uint64_t)(cys < 0 ? -cys : cys) : 0);
+}
+
+/* NtGdiSetDIBitsToDeviceInternal(hdc, xd, yd, cx, cy, xs, ys, start scan, scans, bits, bmi, usage, maxbits, maxinfo,
+   transform, xform): the scans set */
+void nt_gdi_set_dibits_to_device_internal(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct img g;
+    if (!dc || dib_read(c, arg(c, 10), arg(c, 9), (uint32_t)arg(c, 12), &g)) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t cx = (int32_t)arg(c, 3), cy = (int32_t)arg(c, 4), ys = (int32_t)arg(c, 6);
+    uint32_t start = (uint32_t)arg(c, 7), scans = (uint32_t)arg(c, 8);
+    if (!g.topdown) {                   /* (the scans given: start..start+scans from the bottom) */
+        int32_t full = g.h;
+        g.h = (int32_t)scans < full ? (int32_t)scans : full;
+        ys = g.h - (ys - (int32_t)start) - cy;
+    }
+    int ok = blit(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), cx, cy, &g, (int32_t)arg(c, 5), ys, cx, cy,
+                  0x00CC0020u /* SRCCOPY */, 0);
+    free((void *)g.bits);
+    done_value(c, ok ? scans : 0);
+}
+
+/* NtGdiCreateBitmap(cx, cy, planes, bpp, bits): its rows WORD-aligned, top-down */
+void nt_gdi_create_bitmap(struct call *c)
+{
+    int32_t w = (int32_t)arg(c, 0), h = (int32_t)arg(c, 1);
+    int bpp = (int)((uint32_t)arg(c, 2) * (uint32_t)arg(c, 3));
+    if (w == 0 || h == 0) {
+        done_value(c, stock[20]);
+        return;
+    }
+    uint64_t hb = bitmap_make(c->q.pid, w, h, bpp, 0);
+    struct gobj *b = hb ? gobj_get(hb, LO_BITMAP) : 0;
+    if (b && arg(c, 4) && (bpp == 1 || bpp == 16 || bpp == 24 || bpp == 32)) {
+        struct img g;
+        memset(&g, 0, sizeof g);
+        g.w = w, g.h = h, g.topdown = 1, g.bpp = bpp;
+        g.stride = (((size_t)w * (size_t)bpp + 15) / 16) * 2;
+        g.pal[0] = 0, g.pal[1] = 0xFFFFFF;
+        uint8_t *bits = malloc(g.stride * (size_t)h);
+        if (bits && !peek(c->q.pid, arg(c, 4), bits, g.stride * (size_t)h)) {
+            g.bits = bits;
+            for (int32_t y = 0; y < h; y++)
+                for (int32_t x = 0; x < w; x++)
+                    b->bm->px[(size_t)y * (size_t)w + (size_t)x] = img_px(&g, x, y);
+        }
+        free(bits);
+    }
+    done_value(c, hb);
+}
+
+/* NtGdiCreateCompatibleBitmap(hdc, cx, cy): as the DC's (a memory DC with a monochrome bitmap in it: monochrome) */
+void nt_gdi_create_compatible_bitmap(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    int32_t w = (int32_t)arg(c, 1), h = (int32_t)arg(c, 2);
+    if (!dc) {
+        done_value(c, 0);
+        return;
+    }
+    if (!w || !h) {
+        done_value(c, stock[20]);
+        return;
+    }
+    struct gobj *cur = dc->memory ? dc_bitmap(dc) : 0;
+    done_value(c, bitmap_make(c->q.pid, w, h, cur && cur->bpp == 1 ? 1 : 32, 0));
+}
+
+/* NtGdiExtGetObjectW(h, count, buffer): a bitmap's BITMAP (bmType, size, bytes a row, planes, bits a pixel, bmBits) */
+void nt_gdi_ext_get_object_w(struct call *c)
+{
+    struct gobj *b = gobj_get(arg(c, 0), LO_BITMAP);
+    uint32_t n = (uint32_t)arg(c, 1);
+    if (!b || !b->bm) {
+        done_value(c, 0);
+        return;
+    }
+    uint8_t bm[32] = { 0 };
+    *(int32_t *)(bm + 4) = b->bm->width;
+    *(int32_t *)(bm + 8) = b->bm->height;
+    *(int32_t *)(bm + 12) = ((b->bm->width * b->bpp + 15) / 16) * 2;
+    *(uint16_t *)(bm + 16) = 1;
+    *(uint16_t *)(bm + 18) = (uint16_t)b->bpp;
+    if (!arg(c, 2)) {
+        done_value(c, sizeof bm);
+        return;
+    }
+    if (n > sizeof bm)
+        n = sizeof bm;
+    done_value(c, poke(c->q.pid, arg(c, 2), bm, n) ? 0 : n);
+}
+
 /* ---- what the backends show ---- */
 
 /* the pixels of a top-level window (0: none yet) */
@@ -1478,4 +1932,56 @@ const uint32_t *gdi_surface(uint32_t top, int *width, int *height, int *fd, uint
     *fd = s->fd;
     *gen = s->gen;
     return s->px;
+}
+
+/* NtGdiGetDeviceCaps(hdc, index): the display's (a memory DC with a monochrome bitmap: 1 bit a pixel) */
+void nt_gdi_get_device_caps(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    int32_t i = (int32_t)arg(c, 1), sx = (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet),
+            sy = (int32_t)A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4);
+    struct gobj *bm = dc && dc->memory ? dc_bitmap(dc) : 0;
+    int64_t v = 0;
+    switch (i) {
+    case 0: v = 0x4000; break;          /* DRIVERVERSION */
+    case 2: v = 1; break;               /* TECHNOLOGY: DT_RASDISPLAY */
+    case 4: v = sx * 254 / 960; break;  /* HORZSIZE (mm, at 96 dpi) */
+    case 6: v = sy * 254 / 960; break;  /* VERTSIZE */
+    case 8: case 118: v = sx; break;    /* HORZRES, DESKTOPHORZRES */
+    case 10: case 117: v = sy; break;   /* VERTRES, DESKTOPVERTRES */
+    case 12: v = bm && bm->bpp == 1 ? 1 : 32; break;   /* BITSPIXEL */
+    case 14: v = 1; break;              /* PLANES */
+    case 24: v = -1; break;             /* NUMCOLORS (more than a palette) */
+    case 38: v = 0x1 | 0x8 | 0x80 | 0x200 | 0x800 | 0x2000; break;   /* RASTERCAPS: BITBLT, BITMAP64, DI_BITMAP, DIBTODEV, STRETCHBLT, STRETCHDIB */
+    case 40: case 42: v = 36; break;    /* ASPECTX, ASPECTY */
+    case 44: v = 51; break;             /* ASPECTXY */
+    case 88: case 90: v = 96; break;    /* LOGPIXELSX, LOGPIXELSY */
+    case 108: v = 24; break;            /* COLORRES */
+    case 116: v = 60; break;            /* VREFRESH */
+    case 26: case 28: case 30: case 32: case 34: case 36:   /* the curve, line, polygon, text, clip caps: (later) */
+    default: v = 0; break;
+    }
+    done_value(c, dc ? (uint64_t)v : 0);
+}
+
+/* NtGdiCreateDIBitmapInternal(hdc, cx, cy, init, bits, bmi, usage, maxinfo, maxbits, fl, xform): a bitmap as the
+   DC's (none, or monochrome: monochrome), set from the DIB if init (CBM_INIT) */
+void nt_gdi_create_dibitmap_internal(struct call *c)
+{
+    struct gobj *dc = arg(c, 0) ? gobj_get(arg(c, 0), LO_DC) : 0;
+    struct gobj *cur = dc && dc->memory ? dc_bitmap(dc) : 0;
+    int32_t w = (int32_t)arg(c, 1), h = (int32_t)arg(c, 2);
+    int mono = !dc || (cur && cur->bpp == 1);
+    uint64_t hb = bitmap_make(c->q.pid, w, h, mono ? 1 : 32, 0);
+    struct gobj *b = hb ? gobj_get(hb, LO_BITMAP) : 0;
+    struct img g;
+    if (b && (arg(c, 3) & 4 /* CBM_INIT */) && !dib_read(c, arg(c, 5), arg(c, 4), (uint32_t)arg(c, 8), &g)) {
+        for (int32_t y = 0; y < h && y < g.h; y++)
+            for (int32_t x = 0; x < w && x < g.w; x++) {
+                uint32_t p = img_px(&g, x, y);
+                b->bm->px[(size_t)y * (size_t)w + (size_t)x] = mono ? mono_of(p, 0xFFFFFF) : p;
+            }
+        free((void *)g.bits);
+    }
+    done_value(c, hb);
 }

@@ -282,7 +282,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   need '^rulsw: ntpaint status 0$'
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
-           'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' 'done'; do
+           'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
+           'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'done'; do
     need "^rulsw: ntpaint: $m\$"
   done
   need '^rulsw: ppm P6 200 150 255 $'
@@ -297,6 +298,9 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntinput: $m\$"
   done
   need '^rulsw: log: nnt-ppm: warp 33 44$'
+  need '^rulsw: ntinput: cursor loaded, the class.s it, shared yes$'
+  need '^rulsw: log: nnt-ppm: cursor Input in NNT xterm$'
+  need '^rulsw: log: nnt-ppm: cursor Input in NNT bottom_right_corner$'
   need '^rulsw: ntmenu status 0$'
   for m in 'client ffffff' 'model ok' 'check was 8, enable was 1' 'menu set' 'bar made the client smaller' 'command 101' 'initpopup 1' \
            'command 301' 'command 102' 'tracked 501' 'destroy' 'done'; do

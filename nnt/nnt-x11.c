@@ -324,6 +324,34 @@ static void warp(int32_t px, int32_t py)
     xcb_warp_pointer(x, XCB_NONE, scr->root, 0, 0, 0, 0, (int16_t)px, (int16_t)py);
 }
 
+/* the cursor font's cursors by name (the glyph: its shape, the next its mask), made once each */
+static const struct { const char *name; uint16_t glyph; } glyphs[] = {
+    { "left_ptr", 68 }, { "xterm", 152 }, { "watch", 150 }, { "crosshair", 34 }, { "sb_up_arrow", 114 },
+    { "bottom_right_corner", 14 }, { "bottom_left_corner", 12 }, { "sb_h_double_arrow", 108 },
+    { "sb_v_double_arrow", 116 }, { "fleur", 52 }, { "circle", 24 }, { "hand2", 60 }, { "question_arrow", 92 },
+};
+static xcb_cursor_t cursors[sizeof glyphs / sizeof glyphs[0]];
+
+static xcb_cursor_t cursor_named(const char *name, uint32_t len)
+{
+    static xcb_font_t font;
+    for (size_t i = 0; i < sizeof glyphs / sizeof glyphs[0]; i++) {
+        if (strlen(glyphs[i].name) != len || memcmp(glyphs[i].name, name, len))
+            continue;
+        if (!cursors[i]) {
+            if (!font) {
+                font = xcb_generate_id(x);
+                xcb_open_font(x, font, 6, "cursor");
+            }
+            cursors[i] = xcb_generate_id(x);
+            xcb_create_glyph_cursor(x, cursors[i], font, font, glyphs[i].glyph, glyphs[i].glyph + 1, 0, 0, 0, 0xFFFF,
+                                    0xFFFF, 0xFFFF);
+        }
+        return cursors[i];
+    }
+    return 0;
+}
+
 static xcb_window_t focused(void)
 {
     xcb_get_input_focus_reply_t *r = xcb_get_input_focus_reply(x, xcb_get_input_focus(x), 0);
@@ -410,6 +438,13 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         break;
     case BKM_WARP:
         warp(m->a[0], m->a[1]);
+        break;
+    case BKM_CURSOR:
+        if (w) {
+            xcb_cursor_t cu = cursor_named(data, m->len);
+            if (cu)
+                xcb_change_window_attributes(x, w->xw, XCB_CW_CURSOR, &cu);
+        }
         break;
     case BKM_FOCUS:                     /* (win32k activated it: asked of the manager, EWMH's way; none: X's) */
         if (w && !w->popup && w->mapped && focused() != w->xw) {

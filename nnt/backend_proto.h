@@ -37,6 +37,8 @@ enum {
     BKM_ABOVE,              /* NNT -> helper: kind 1: kept above others (WS_EX_TOPMOST), 0: not */
     BKM_WARP,               /* NNT -> helper: the pointer moved there (SetCursorPos), a: x y on the screen */
     BKM_WORKAREA,           /* helper -> NNT: the screen less the host's panels, a: l t r b (EWMH's _NET_WORKAREA) */
+    BKM_CURSOR,             /* NNT -> helper: the cursor over the window: len bytes, its name (X's cursor font's:
+                               left_ptr, xterm, watch, crosshair, sb_h_double_arrow, hand2...) */
     BKM_FOCUS,              /* both ways: kind 1 (NNT -> helper: activated, asked of the manager; helper -> NNT:
                                the host's focus came to it), 0 (helper -> NNT: went to no NNT window) */
 };

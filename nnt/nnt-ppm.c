@@ -256,6 +256,10 @@ int main(int argc, char **argv)
             if (w)
                 fprintf(stderr, "nnt-ppm: above %s %d\n", w->title, m.kind);
             break;
+        case BKM_CURSOR:
+            if (w)
+                fprintf(stderr, "nnt-ppm: cursor %s %.*s\n", w->title, (int)m.len, buf);
+            break;
         case BKM_FOCUS:
             if (w)
                 fprintf(stderr, "nnt-ppm: activate %s\n", w->title);
