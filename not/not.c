@@ -543,6 +543,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserGetDC", nt_user_get_dc },
     { "NtUserGetWindowDC", nt_user_get_window_dc },
     { "NtUserDrawCaption", nt_user_draw_caption },
+    { "NtUserCallHwndParam", nt_user_call_hwnd_param },
+    { "NtUserBuildHwndList", nt_user_build_hwnd_list },
     { "NtUserSetScrollBarInfo", nt_user_set_scroll_bar_info },
     { "NtUserScrollWindowEx", nt_user_scroll_window_ex },
     { "NtUserSetProp", nt_user_set_prop },

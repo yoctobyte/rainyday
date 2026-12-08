@@ -913,6 +913,10 @@ static int read_large_string(struct call *c, uint64_t ls, uint16_t *w, int n, ui
 {
     struct { uint32_t len, max; uint64_t buf; } l;
     *atom = 0;
+    if (ls && ls < 0x10000) {           /* (an atom itself, as IS_ATOM: the dialogs' class #32770 so) */
+        *atom = (uint16_t)ls;
+        return 0;
+    }
     if (!ls || peek(c->q.pid, ls, &l, sizeof l))
         return -1;
     if (!l.len && l.buf < 0x10000) {
@@ -3069,6 +3073,9 @@ void nt_user_get_thread_state(struct call *c)
         return;
     }
     switch (r) {
+    case 12:                            /* THREADSTATE_FOREGROUNDTHREAD: is the active window this thread's */
+        done_value(c, active_wnd && thread_of(active_wnd) == t);
+        return;
     case 18:                            /* THREADSTATE_GETTHREADINFO */
         done_value(c, SP(t->ti));
         return;
@@ -5791,7 +5798,10 @@ void nt_user_get_atom_name(struct call *c)
 {
     uint16_t a = (uint16_t)arg(c, 0);
     struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
+    char num[8];
     const char *name = a >= 0xC000 && a - 0xC000 < NATOM ? atoms[a - 0xC000] : 0;
+    if (a && a < 0xC000)                /* (an integer atom: "#" and its number, #32770 the dialogs' class) */
+        snprintf(num, sizeof num, "#%u", a), name = num;
     if (!name || peek(c->q.pid, arg(c, 1), &u, sizeof u) || !u.buf || u.max < 2) {
         done_value(c, 0);
         return;
@@ -6262,4 +6272,96 @@ void nt_user_draw_caption(struct call *c)
     if (w)
         frame_dirty(w);
     done_value(c, w != 0);
+}
+
+/* NtUserCallHwndParam(hwnd, param, routine) */
+void nt_user_call_hwnd_param(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), routine = (uint32_t)arg(c, 2);
+    uint64_t p = arg(c, 1);
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    switch (routine) {
+    case W32K_HWNDPARAM_ROUTINE_SETDIALOGPOINTER:     /* (user32's DIALOGINFO; the window a dialog's then) */
+        A64(WND(w, DialogPointer)) = p;
+        if (p) {
+            if (!A32(WND(w, fnid)))
+                A32(WND(w, fnid)) = 0x02A4;     /* FNID_DIALOG */
+            A32(WND(w, state)) |= 0x00010000u;  /* WNDS_DIALOGWINDOW */
+        } else
+            A32(WND(w, state)) &= ~0x00010000u;
+        done_value(c, 1);
+        return;
+    case W32K_HWNDPARAM_ROUTINE_SETWNDCONTEXTHLPID:   /* (help ids: none kept) */
+    case W32K_HWNDPARAM_ROUTINE_KILLSYSTEMTIMER:
+        done_value(c, 1);
+        return;
+    case W32K_HWNDPARAM_ROUTINE_SETWINDOWSTATE:
+        A32(WND(w, state)) |= (uint32_t)p;
+        done_value(c, 1);
+        return;
+    case W32K_HWNDPARAM_ROUTINE_CLEARWINDOWSTATE:
+        A32(WND(w, state)) &= ~(uint32_t)p;
+        done_value(c, 1);
+        return;
+    case W32K_HWNDPARAM_ROUTINE_SETVISIBLE:           /* (its style only: no painting, as win32k's) */
+        if (p)
+            A32(WND(w, style)) |= WS_VISIBLE;
+        else
+            A32(WND(w, style)) &= ~WS_VISIBLE;
+        done_value(c, 1);
+        return;
+    }
+    fprintf(stderr, "not: NtUserCallHwndParam: routine %u not implemented\n", routine);
+    done_value(c, 0);
+}
+
+/* the windows under w (all of them, depth first, if deep; in Z order) into list (up to max), their count */
+static uint32_t hwnd_list(uint32_t w, int deep, int tid, uint64_t *list, uint32_t max, uint32_t n, int depth)
+{
+    for (uint64_t ch = A64(WND(w, spwndChild)); ch && depth < 64; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t k = OFF(ch);
+        struct gthr *t = thread_of(k);
+        if (!tid || (t && t->tid == tid)) {
+            if (list && n < max)
+                list[n] = hwnd_of(k);
+            n++;
+        }
+        if (deep)
+            n = hwnd_list(k, 1, tid, list, max, n, depth + 1);
+    }
+    return n;
+}
+
+/* NtUserBuildHwndList(hdesk, parent, children, thread, count, HWND *, ULONG *needed): a parent's children (all
+   below it, if children), or the top-level windows (a thread's, if given) */
+void nt_user_build_hwnd_list(struct call *c)
+{
+    uint32_t parent = arg(c, 1) ? live_wnd(arg(c, 1)) : desk_wnd, max = (uint32_t)arg(c, 4);
+    int tid = arg(c, 1) ? 0 : (int)arg(c, 3);
+    if (!parent) {
+        done_value(c, 0xC0000008);      /* STATUS_INVALID_HANDLE */
+        return;
+    }
+    uint32_t n = hwnd_list(parent, arg(c, 1) && (arg(c, 2) & 0xFF), tid, 0, 0, 0, 0);
+    uint64_t *list = n ? calloc(n, 8) : 0;
+    if (n && !list) {
+        done_value(c, 0xC0000017);      /* STATUS_NO_MEMORY */
+        return;
+    }
+    hwnd_list(parent, arg(c, 1) && (arg(c, 2) & 0xFF), tid, list, n, 0, 0);
+    uint32_t status = 0;
+    if (arg(c, 5)) {
+        if (max < n)
+            status = 0xC0000023;        /* STATUS_BUFFER_TOO_SMALL */
+        else if (n && poke(c->q.pid, arg(c, 5), list, (size_t)n * 8))
+            status = 0xC0000005;
+    }
+    free(list);
+    if (arg(c, 6))
+        poke(c->q.pid, arg(c, 6), &n, 4);
+    done_value(c, status);
 }

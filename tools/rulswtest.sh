@@ -265,8 +265,8 @@ if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) ec
 wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
-for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; base64 "\$f"; echo "rulsw-app-shot-end"; done
 sed 's/^/rulsw: log: /' /tmp/not.log
+for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; base64 "\$f"; echo "rulsw-app-shot-end"; done
 echo RULSW-DONE
 poweroff -f
 EOA
@@ -275,7 +275,7 @@ fi
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
-timeout $((120 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
+timeout $((180 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
   -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
