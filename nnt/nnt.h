@@ -182,6 +182,7 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_stretch_dibits_internal, nt_gdi_set_dibits_to_device_internal, nt_gdi_create_bitmap,
         nt_gdi_create_compatible_bitmap, nt_gdi_ext_get_object_w, nt_gdi_get_device_caps,
         nt_gdi_create_dibitmap_internal;
+handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
 handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
         nt_user_get_cursor_frame_info, nt_user_set_cursor;
 handler nt_user_call_two_param, nt_user_system_parameters_info, nt_user_set_active_window, nt_user_get_foreground_window;
@@ -200,6 +201,7 @@ handler nt_gdi_ext_text_out_w, nt_gdi_hfont_create, nt_gdi_select_font, nt_gdi_g
         nt_gdi_get_text_face_w, nt_gdi_create_rect_rgn, nt_gdi_ext_select_clip_rgn,
         nt_gdi_intersect_clip_rect, nt_gdi_get_random_rgn;
 void w32k_init(void);
+void win_timers(void);                          /* the main loop's tick: SetTimer's timers due */
 void w32k_gone(int pid);
 
 #endif

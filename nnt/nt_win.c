@@ -561,6 +561,8 @@ static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
 static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at);
 static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at);
 static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at);
+static int timer_take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove, struct qmsg *out);
+static void timers_forget(struct gthr *t, uint32_t w);
 static void dwp_setcursor(struct call *c, uint32_t w, uint64_t wp, uint64_t lp, uint64_t result_at);
 static void activate_how(uint32_t top, int how);
 static void activate_other(uint32_t w);
@@ -572,6 +574,7 @@ static void activate(uint32_t top);
 
 static void wnd_free(uint32_t w)
 {
+    timers_forget(0, w);
     paint_forget(w);
     if (active_wnd == w)
         active_wnd = 0;
@@ -1607,6 +1610,9 @@ void nt_user_peek_message(struct call *c)
     struct qmsg paint = { 0, 0, 0, 0, WM_PAINT, now_ms() };   /* (WM_PAINT stays until painted) */
     if (!m && in_range(WM_PAINT, (uint32_t)arg(c, 2), (uint32_t)arg(c, 3)) && (paint.hwnd = hwnd_of(paint_window(t, arg(c, 1)))))
         m = &paint;
+    struct qmsg tm;                     /* (a timer due: the last, as Windows) */
+    if (!m && timer_take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove, &tm))
+        m = &paint, paint = tm;
     if (!m) {
         queue_bits(t);
         done_value(c, 0);
@@ -1647,7 +1653,14 @@ void nt_user_get_message(struct call *c)
         done_value(c, bad ? (uint64_t)-1 : 1);
         return;
     }
-    if (!m) {                           /* (waits: answered when a message comes) */
+    struct qmsg tm;
+    if (!m && timer_take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1, &tm)) {
+        int bad = msg_out(c, arg(c, 0), &tm);
+        queue_bits(t);
+        done_value(c, bad ? (uint64_t)-1 : 1);
+        return;
+    }
+    if (!m) {                           /* (waits: answered when a message comes, or a timer's due) */
         queue_bits(t);
         t->getting = c;
         return;
@@ -2752,6 +2765,7 @@ void win_gone(int pid)
             t->posted = m->next;
             free(m);
         }
+        timers_forget(t, 0);
         heap_free(t->ti);
         heap_free(t->cti);
         memset(t, 0, sizeof *t);
@@ -4583,4 +4597,128 @@ static void dwp_setcursor(struct call *c, uint32_t w, uint64_t wp, uint64_t lp, 
         return;
     }
     dwp_cursor_done(c, d, dwp_cursor_pick(w, lp), 0);
+}
+
+/* ---- timers (SetTimer, SetSystemTimer): WM_TIMER (WM_SYSTIMER) when a thread's queue has nothing else, each
+   due one once, then due again elapse later (the main loop's tick, win_timers: a waiting GetMessage woken) ---- */
+
+#define NTIMER 512
+static struct utimer {
+    struct gthr *t;
+    uint32_t w;                         /* (0: the thread's own, hwnd 0) */
+    uint64_t hwnd, id, proc;
+    uint32_t elapse;
+    uint64_t due;                       /* ms */
+    int sys, used;
+} timers[NTIMER];
+
+static struct utimer *timer_find(struct gthr *t, uint64_t hwnd, uint64_t id, int sys)
+{
+    for (int i = 0; i < NTIMER; i++)
+        if (timers[i].used && timers[i].hwnd == hwnd && timers[i].id == id && timers[i].sys == sys &&
+            (hwnd || timers[i].t == t))
+            return &timers[i];
+    return 0;
+}
+
+static void timer_set(struct call *c, int sys)
+{
+    uint64_t hwnd = arg(c, 0), id = arg(c, 1), proc = arg(c, 3);
+    uint32_t elapse = (uint32_t)arg(c, 2);
+    uint32_t w = hwnd ? live_wnd(hwnd) : 0;
+    struct gthr *t = w ? thread_of(w) : gui_thread(c);
+    if ((hwnd && !w) || !t || (w && thread_of(w) != gui_thread(c))) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    if (!hwnd) {                        /* (no window: an ID of its own, unless the caller's is one of its) */
+        if (!id || !timer_find(t, 0, id, sys)) {
+            static uint64_t next = 0x7FFF;
+            for (int k = 0; k < 0x7000 && (!id || timer_find(t, 0, id, sys)); k++)
+                id = next = next > 0x100 ? next - 1 : 0x7FFF;
+        }
+    }
+    if (elapse < 10)
+        elapse = 10;                    /* USER_TIMER_MINIMUM */
+    if (elapse > 0x7FFFFFFF)
+        elapse = 0x7FFFFFFF;
+    struct utimer *u = timer_find(t, hwnd, id, sys);
+    for (int i = 0; i < NTIMER && !u; i++)
+        if (!timers[i].used)
+            u = &timers[i];
+    if (!u) {
+        done_value(c, 0);
+        return;
+    }
+    u->used = 1, u->t = t, u->w = w, u->hwnd = hwnd, u->id = id, u->proc = proc, u->elapse = elapse, u->sys = sys;
+    u->due = now_ms() + elapse;
+    done_value(c, id ? id : 1);
+}
+
+/* NtUserSetTimer(hwnd, id, elapse, proc): the ID */
+void nt_user_set_timer(struct call *c)
+{
+    timer_set(c, 0);
+}
+
+/* NtUserSetSystemTimer(hwnd, id, elapse, proc): WM_SYSTIMER's (the caret's blink) */
+void nt_user_set_system_timer(struct call *c)
+{
+    timer_set(c, 1);
+}
+
+/* NtUserKillTimer(hwnd, id) */
+void nt_user_kill_timer(struct call *c)
+{
+    struct utimer *u = timer_find(gui_thread(c), arg(c, 0), arg(c, 1), 0);
+    if (u)
+        memset(u, 0, sizeof *u);
+    done_value(c, u != 0);
+}
+
+/* NtUserValidateTimerCallback(lParam): DispatchMessage asks before calling a WM_TIMER's procedure */
+void nt_user_validate_timer_callback(struct call *c)
+{
+    for (int i = 0; i < NTIMER; i++)
+        if (timers[i].used && timers[i].proc && timers[i].proc == arg(c, 0)) {
+            done_value(c, 1);
+            return;
+        }
+    done_value(c, 0);
+}
+
+static int timer_take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove, struct qmsg *out)
+{
+    uint64_t now = now_ms();
+    for (int i = 0; i < NTIMER; i++) {
+        struct utimer *u = &timers[i];
+        uint32_t msg = u->sys ? 0x0118 /* WM_SYSTIMER */ : 0x0113 /* WM_TIMER */;
+        if (!u->used || u->t != t || u->due > now || (hwnd && u->hwnd != hwnd) || !in_range(msg, lo, hi))
+            continue;
+        memset(out, 0, sizeof *out);
+        out->hwnd = u->hwnd, out->msg = msg, out->wp = u->id, out->lp = u->proc, out->time = (uint32_t)now;
+        if (remove)
+            u->due = now + u->elapse;   /* (not caught up: one WM_TIMER however late) */
+        return 1;
+    }
+    return 0;
+}
+
+static void timers_forget(struct gthr *t, uint32_t w)
+{
+    for (int i = 0; i < NTIMER; i++)
+        if (timers[i].used && ((t && timers[i].t == t) || (w && timers[i].w == w)))
+            memset(&timers[i], 0, sizeof timers[i]);
+}
+
+/* the main loop's tick: threads waiting in GetMessage with a timer due woken */
+void win_timers(void)
+{
+    uint64_t now = now_ms();
+    for (int i = 0; i < NTIMER; i++) {
+        struct utimer *u = &timers[i];
+        if (u->used && u->due <= now && u->t && u->t->getting)
+            wake(u->t);
+    }
 }

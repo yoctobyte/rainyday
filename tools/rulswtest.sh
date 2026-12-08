@@ -293,7 +293,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput status 0$'
   for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \
            'size 0 292 174' 'size 0 312 194' 'size 0 292 154' 'moved 104 142' 'workarea 0 0 1024 728' 'menu font Tahoma -11' \
-           'cursor 33 44' 'maximized within the work area yes' 'wheel 120' 'dblclk 46 38' 'activateapp 1' 'activate 1' 'setfocus' 'activate 0' 'activateapp 0' \
+           'cursor 33 44' 'maximized within the work area yes' 'wheel 120' 'dblclk 46 38' 'timers set, the thread.s has an ID' 'timer 7 three times, killed' 'timer procedure called' 'activateapp 1' 'activate 1' 'setfocus' 'activate 0' 'activateapp 0' \
            'killfocus' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
   done

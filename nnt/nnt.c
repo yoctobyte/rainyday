@@ -457,6 +457,10 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserShowWindow", nt_user_show_window },
     { "NtUserSetWindowPos", nt_user_set_window_pos },
     { "NtUserCallTwoParam", nt_user_call_two_param },
+    { "NtUserSetTimer", nt_user_set_timer },
+    { "NtUserSetSystemTimer", nt_user_set_system_timer },
+    { "NtUserKillTimer", nt_user_kill_timer },
+    { "NtUserValidateTimerCallback", nt_user_validate_timer_callback },
     { "NtUserSetCursorIconData", nt_user_set_cursor_icon_data },
     { "NtGdiCreateCompatibleDC", nt_gdi_create_compatible_dc },
     { "NtGdiSelectBitmap", nt_gdi_select_bitmap },
@@ -806,6 +810,7 @@ int main(int argc, char **argv)
         struct pollfd pf[2] = { { dev, POLLIN, 0 }, { display_fd(), POLLIN, 0 } };
         int ms = waits_expire();
         reg_tick();
+        win_timers();
         if (kusd) {
             static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NNT serves) */
             uint64_t now = mono_ns(CLOCK_MONOTONIC);

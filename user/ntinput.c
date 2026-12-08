@@ -29,6 +29,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CHAR:
         printf("ntinput: char %c\n", (char)w);
         return 0;
+    case WM_TIMER: {                    /* (SetTimer's: three, then killed) */
+        static int n;
+        if (w == 7 && ++n == 3) {
+            KillTimer(h, 7);
+            printf("ntinput: timer 7 three times, killed\n");
+        }
+        return 0;
+    }
     case WM_ACTIVATEAPP:
         printf("ntinput: activateapp %d\n", (int)w);
         break;
@@ -73,6 +81,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+static void CALLBACK timer_proc(HWND h, UINT m, UINT_PTR id, DWORD t)
+{
+    (void)h, (void)t;
+    static int once;
+    if (m == WM_TIMER && !once++) {
+        KillTimer(0, id);
+        printf("ntinput: timer procedure called\n");
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -102,6 +120,9 @@ int main(void)
     POINT pt;
     if (SetCursorPos(33, 44) && GetCursorPos(&pt))
         printf("ntinput: cursor %ld %ld\n", pt.x, pt.y);
+    SetTimer(h, 7, 50, 0);
+    UINT_PTR tid = SetTimer(0, 0, 30, timer_proc);   /* (a thread's own, with a procedure: DispatchMessage calls it) */
+    printf("ntinput: timers set, the thread's %s\n", tid ? "has an ID" : "failed");
     printf("ntinput: ready\n");
     MSG msg;
     while (GetMessageW(&msg, 0, 0, 0) > 0) {
