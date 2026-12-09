@@ -221,6 +221,8 @@ int host_gone(uint64_t tag)
 {
     for (int i = 0; i < NHOST; i++)
         if (asks[i].c && asks[i].c->q.tag == tag) {
+            unask(asks[i].c);
+            thread_forget(asks[i].c);
             free(asks[i].c);
             asks[i].c = 0;
             return 1;

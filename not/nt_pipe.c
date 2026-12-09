@@ -848,6 +848,8 @@ int pipes_gone(uint64_t tag)
         if (o->c && o->c->q.tag == tag) {
             struct pinst *in = o->in;
             op_unlink(o);
+            unask(o->c);
+            thread_forget(o->c);
             free(o->c);
             if (o->event)
                 obj_put(o->event);

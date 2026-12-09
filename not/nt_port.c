@@ -693,12 +693,16 @@ int ports_gone(uint64_t tag)
 {
     for (struct lwait *w = lwaits; w; w = w->next)
         if (w->c && w->c->q.tag == tag) {
+            unask(w->c);
+            thread_forget(w->c);
             free(w->c);
             wait_free(w);
             return 1;
         }
     for (struct lport *p = ports; p; p = p->next)
         if (p->connecting && p->connecting->q.tag == tag) {
+            unask(p->connecting);
+            thread_forget(p->connecting);
             free(p->connecting);
             p->connecting = 0;
             p->held--;

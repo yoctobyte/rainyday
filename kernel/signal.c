@@ -273,6 +273,20 @@ int signal_send_process_info(struct proc *p, int sig, const struct ksiginfo *inf
     return any ? signal_send_info(any, sig, info) : -ESRCH;
 }
 
+/* a zombie leader whose threads live on (it ended with a thread's exit): its process is still there, and
+   a signal for it goes to them, as on Linux */
+static int zombie_group(struct proc *l)
+{
+    if (l->state != P_ZOMBIE)
+        return 0;
+    for (int i = 0; i < proc_hi; i++) {
+        struct proc *q = &procs[i];
+        if (q != l && q->tgid == l->tgid && q->state != P_UNUSED && q->state != P_EMBRYO && q->state != P_ZOMBIE)
+            return 0;
+    }
+    return 1;
+}
+
 static int is_leader(struct proc *q)
 {
     return q->pid == q->tgid && q->state != P_UNUSED && q->state != P_EMBRYO;
@@ -298,7 +312,7 @@ long signal_kill_group(int pgid, int sig, const struct ksiginfo *info)
     int found = 0, sent = 0;
     for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
-        if (!is_leader(q) || q->state == P_ZOMBIE || q->pgid != pgid)
+        if (!is_leader(q) || zombie_group(q) || q->pgid != pgid)
             continue;
         found = 1;
         if (!may_signal(q, sig))
@@ -351,7 +365,7 @@ long sys_kill(int pid, int sig)
         p = proc_leader(p);
         if (!may_signal(p, sig))
             return -EPERM;
-        if (p->state == P_ZOMBIE)       /* (not reaped yet: there, as on Linux, though nothing to signal) */
+        if (zombie_group(p))            /* (not reaped yet: there, as on Linux, though nothing to signal) */
             return 0;
         if (signal_init_drops(p, sig))
             return 0;
@@ -367,7 +381,7 @@ long sys_kill(int pid, int sig)
     int found = 0, sent = 0;
     for (int i = 0; i < proc_hi; i++) {
         struct proc *q = &procs[i];
-        if (!is_leader(q) || q->state == P_ZOMBIE || !pid_vnr(q->tgid) ||
+        if (!is_leader(q) || zombie_group(q) || !pid_vnr(q->tgid) ||
             (pid == -1 ? pid_vnr(q->tgid) == 1 || q->tgid == current->tgid : q->pgid != -pid))
             continue;                   /* (-1: all the caller sees but its init and itself) */
         found = 1;

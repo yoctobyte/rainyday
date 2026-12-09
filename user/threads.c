@@ -102,6 +102,14 @@ static void *exiter(void *arg)
     exit(7);                    /* the whole process, with status 7 */
 }
 
+static void *lone_sleeper(void *arg)
+{
+    (void)!write((int)(long)arg, "u", 1);
+    for (;;)
+        pause();
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -211,6 +219,30 @@ int main(void)
     waitpid(pid, &st, 0);
     printf("threads: exit from a thread: status %d (want 7)\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     fails += !WIFEXITED(st) || WEXITSTATUS(st) != 7;
+
+    /* the main thread ends alone (pthread_exit); the process lives on in its other thread, and a kill of its
+       pid still reaches that one (the leader a zombie meanwhile, as on Linux) */
+    fflush(stdout);
+    int pp[2];
+    if (pipe(pp))
+        return 1;
+    pid = fork();
+    if (pid == 0) {
+        pthread_t e;
+        close(pp[0]);
+        pthread_create(&e, 0, lone_sleeper, (void *)(long)pp[1]);
+        pthread_exit(0);
+    }
+    close(pp[1]);
+    char b;
+    int up = read(pp[0], &b, 1) == 1;   /* (the sleeper is there) */
+    usleep(100000);                     /* (and the main thread gone) */
+    int kr = kill(pid, SIGKILL);
+    waitpid(pid, &st, 0);
+    close(pp[0]);
+    printf("threads: main thread gone, killed: up %d kill %d signal %d (want 1 0 9)\n", up, kr,
+           WIFSIGNALED(st) ? WTERMSIG(st) : -1);
+    fails += !up || kr || !WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL;
 
     printf("threads: %s\n", fails ? "FAIL" : "ok");
     return fails != 0;
