@@ -406,6 +406,10 @@ void start(void)
         if (!*(ULONG *)p)
             break;
     }
+    DWORD sl = 0, sf = 0;
+    BOOL sps = SetProcessShutdownParameters(0x3FF, SHUTDOWN_NORETRY), gps = GetProcessShutdownParameters(&sl, &sf);
+    if (sps && gps && sl == 0x3FF && sf == SHUTDOWN_NORETRY)
+        say("ntm3: shutdown parameters kept\n");
     IO_COUNTERS ioc;
     BOOL gio = GetProcessIoCounters(GetCurrentProcess(), &ioc);
     if (!gio)                           /* (its counts: Linux's /proc/PID/io, where the kernel keeps them) */

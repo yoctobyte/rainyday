@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include "not.h"
@@ -211,6 +212,29 @@ void nt_request_wait_reply_port(struct call *c)
         st = STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 3)) {    /* BasepExitProcess: noted (the exit is the process's own) */
         st = STATUS_SUCCESS;
+    } else if (api == (BASESRV << 16 | 12) || api == (BASESRV << 16 | 13)) {
+        /* BasepSetProcessShutdownParam / BasepGetProcessShutdownParam: ShutdownLevel, ShutdownFlags (Data + 0, + 4),
+           kept per process (Windows' default 0x280, 0); nothing shuts processes down in this order here yet */
+        static struct { int pid; uint32_t v[2]; } sd[64];
+        int k = -1, fr = -1;
+        for (int i = 0; i < 64; i++) {
+            if (sd[i].pid == c->q.pid)
+                k = i;
+            if (fr < 0 && (!sd[i].pid || kill(sd[i].pid, 0)))
+                fr = i;
+        }
+        uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        uint32_t v[2] = { 0x280, 0 };
+        if (k >= 0)
+            memcpy(v, sd[k].v, sizeof v);
+        if ((api & 0xFFFF) == 12) {
+            st = peek(c->q.pid, arg(c, 1) + MSG_DATA, v, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+            if (!st && (k >= 0 || (k = fr) >= 0)) {
+                sd[k].pid = c->q.pid;
+                memcpy(sd[k].v, v, sizeof v);
+            }
+        } else
+            st = poke(c->q.pid, reply + MSG_DATA, v, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     } else if (api == (CONSRV << 16 | 575) || api == (CONSRV << 16 | 576)) {
         /* ConsolepGetCP (575) / ConsolepSetCP (576): ConsoleHandle, CodePage (Data + 8), OutputCP (Data + 12).
            Kept per process (its console's, later); OEM's 437 at first, as Windows (UTF-8 would be truer to a Linux terminal, but programs pass
