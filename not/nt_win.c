@@ -2231,6 +2231,10 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
         done_value(c, gdi_realize_palette(param));
         return 1;
     }
+    if (routine == 41) {                /* ONEPARAM_ROUTINE_GETKEYBOARDTYPE: an enhanced 101/102-key, 12 F keys */
+        done_value(c, param == 0 ? 4 : param == 2 ? 12 : 0);
+        return 1;
+    }
     if (routine == 37) {                /* ONEPARAM_ROUTINE_ENUMCLIPBOARDFORMATS (CREATEEMPTYCUROBJECT 33 + 4) */
         done_value(c, clip_enum(c, (uint32_t)param));
         return 1;
@@ -6055,6 +6059,116 @@ void nt_user_map_virtual_key_ex(struct call *c)
         break;
     }
     done_value(c, r);
+}
+
+/* NtUserGetKeyNameText(lParam (scan code bits 16-23, extended 24, "don't care" 25), buffer, chars): the US
+   layout's key names (kbdus's), else the key's character, capital; its length */
+static const struct { uint16_t sc; const char *name; } key_names[] = {
+    { 0x01, "Esc" }, { 0x0e, "Backspace" }, { 0x0f, "Tab" }, { 0x1c, "Enter" }, { 0x1d, "Ctrl" }, { 0x2a, "Shift" },
+    { 0x36, "Right Shift" }, { 0x37, "Num *" }, { 0x38, "Alt" }, { 0x39, "Space" }, { 0x3a, "Caps Lock" },
+    { 0x3b, "F1" }, { 0x3c, "F2" }, { 0x3d, "F3" }, { 0x3e, "F4" }, { 0x3f, "F5" }, { 0x40, "F6" }, { 0x41, "F7" },
+    { 0x42, "F8" }, { 0x43, "F9" }, { 0x44, "F10" }, { 0x45, "Pause" }, { 0x46, "Scroll Lock" }, { 0x47, "Num 7" },
+    { 0x48, "Num 8" }, { 0x49, "Num 9" }, { 0x4a, "Num -" }, { 0x4b, "Num 4" }, { 0x4c, "Num 5" }, { 0x4d, "Num 6" },
+    { 0x4e, "Num +" }, { 0x4f, "Num 1" }, { 0x50, "Num 2" }, { 0x51, "Num 3" }, { 0x52, "Num 0" }, { 0x53, "Num Del" },
+    { 0x54, "Sys Req" }, { 0x57, "F11" }, { 0x58, "F12" }, { 0x7c, "F13" },
+    { 0x11c, "Num Enter" }, { 0x11d, "Right Ctrl" }, { 0x135, "Num /" }, { 0x137, "Prnt Scrn" }, { 0x138, "Right Alt" },
+    { 0x145, "Num Lock" }, { 0x146, "Break" }, { 0x147, "Home" }, { 0x148, "Up" }, { 0x149, "Page Up" },
+    { 0x14b, "Left" }, { 0x14c, "Center" }, { 0x14d, "Right" }, { 0x14f, "End" }, { 0x150, "Down" },
+    { 0x151, "Page Down" }, { 0x152, "Insert" }, { 0x153, "Delete" }, { 0x154, "Windows" }, { 0x156, "Help" },
+    { 0x15b, "Left Windows" }, { 0x15c, "Right Windows" }, { 0x15d, "Application" },
+};
+
+void nt_user_get_key_name_text(struct call *c)
+{
+    uint32_t lp = (uint32_t)arg(c, 0), sc = (lp >> 16) & 0xFF, ext = (lp >> 24) & 1;
+    int n = (int)arg(c, 2);
+    if (n < 1 || !arg(c, 1)) {
+        done_value(c, 0);
+        return;
+    }
+    if (lp & (1u << 25)) {              /* (don't care: no left or right) */
+        if (sc == 0x36 && !ext)
+            sc = 0x2A;
+        else if (sc == 0x1D || sc == 0x38)
+            ext = 0;
+    }
+    uint32_t key = sc | ext << 8;
+    const char *name = 0;
+    char one[2] = { 0, 0 };
+    for (size_t i = 0; i < sizeof key_names / sizeof key_names[0] && !name; i++)
+        if (key_names[i].sc == key)
+            name = key_names[i].name;
+    if (!name) {
+        const struct uskey *k = uskey_sc(key, 0);
+        if (k && k->ch && k->ch >= 0x20) {
+            one[0] = (char)(k->ch >= 'a' && k->ch <= 'z' ? k->ch - 32 : k->ch);
+            name = one;
+        }
+    }
+    if (!name) {
+        done_value(c, 0);
+        return;
+    }
+    uint16_t w[64];
+    int len = (int)strlen(name);
+    if (len > n - 1)
+        len = n - 1;
+    for (int i = 0; i < len; i++)
+        w[i] = (uint8_t)name[i];
+    w[len] = 0;
+    done_value(c, poke(c->q.pid, arg(c, 1), w, (size_t)(len + 1) * 2) ? 0 : len);
+}
+
+/* NtUserEnumDisplayDevices(device (0: the adapters), number, DISPLAY_DEVICEW *, flags): one adapter, the
+   primary, with one monitor */
+void nt_user_enum_display_devices(struct call *c)
+{
+    uint8_t dd[840];
+    uint32_t cb = 0;
+    if (peek(c->q.pid, arg(c, 2), &cb, 4)) {
+        done_value(c, 0);
+        return;
+    }
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } us = { 0 };
+    if (arg(c, 0))
+        peek(c->q.pid, arg(c, 0), &us, sizeof us);
+    uint32_t num = (uint32_t)arg(c, 1);
+    if (num) {
+        done_value(c, 0);
+        return;
+    }
+    const char *name, *str, *id;
+    uint32_t flags;
+    if (!us.len) {
+        name = "\\\\.\\DISPLAY1", str = "NOT display", id = "NOT\\DISPLAY", flags = 1 | 4;   /* ATTACHED_TO_DESKTOP, PRIMARY */
+    } else {
+        uint16_t d[32] = { 0 };
+        int l = us.len / 2 < 31 ? us.len / 2 : 31;
+        char a[32];
+        peek(c->q.pid, us.buf, d, (size_t)l * 2);
+        for (int i = 0; i < l; i++)
+            a[i] = (char)d[i];
+        a[l] = 0;
+        if (strcasecmp(a, "\\\\.\\DISPLAY1")) {
+            done_value(c, 0);
+            return;
+        }
+        name = "\\\\.\\DISPLAY1\\Monitor0", str = "Default Monitor", id = "MONITOR\\Default_Monitor", flags = 1 | 2;
+    }
+    memset(dd, 0, sizeof dd);
+    *(uint32_t *)dd = sizeof dd;
+    for (int i = 0; name[i] && i < 31; i++)
+        ((uint16_t *)(dd + 4))[i] = (uint8_t)name[i];
+    for (int i = 0; str[i] && i < 127; i++)
+        ((uint16_t *)(dd + 68))[i] = (uint8_t)str[i];
+    *(uint32_t *)(dd + 324) = flags;
+    for (int i = 0; id[i] && i < 127; i++)
+        ((uint16_t *)(dd + 328))[i] = (uint8_t)id[i];
+    if (cb > sizeof dd)
+        cb = sizeof dd;
+    if (cb)
+        *(uint32_t *)dd = cb;
+    done_value(c, !cb || !poke(c->q.pid, arg(c, 2), dd, cb));
 }
 
 /* the character vk types with this key state (0: none) */

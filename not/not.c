@@ -623,6 +623,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserGetGUIThreadInfo", nt_user_get_gui_thread_info },
     { "NtUserGetCursorInfo", nt_user_get_cursor_info },
     { "NtUserGetDoubleClickTime", nt_user_get_double_click_time },
+    { "NtUserGetKeyNameText", nt_user_get_key_name_text },
+    { "NtUserEnumDisplayDevices", nt_user_enum_display_devices },
     { "NtUserSetCursor", nt_user_set_cursor },
     { "NtUserSetActiveWindow", nt_user_set_active_window },
     { "NtUserGetForegroundWindow", nt_user_get_foreground_window },

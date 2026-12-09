@@ -237,6 +237,22 @@ int main(void)
         else
             printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\"\n", wt, at);
     }
+    {   /* key names, the keyboard type, the display devices */
+        WCHAR k1[16] = L"", k2[16] = L"", k3[16] = L"", k4[4] = L"";
+        GetKeyNameTextW(0x1E << 16, k1, 16);
+        GetKeyNameTextW(0x1C << 16 | 1 << 24, k2, 16);
+        GetKeyNameTextW(0x01 << 16, k3, 16);
+        int cut = GetKeyNameTextW(0x39 << 16, k4, 4);   /* ("Space" into 4: 3 and the 0) */
+        DISPLAY_DEVICEW dd = { sizeof dd }, mon = { sizeof mon }, none = { sizeof none };
+        BOOL e0 = EnumDisplayDevicesW(0, 0, &dd, 0), e1 = EnumDisplayDevicesW(0, 1, &none, 0);
+        BOOL em = EnumDisplayDevicesW(dd.DeviceName, 0, &mon, 0);
+        printf("ntwin: keys \"%ls\" \"%ls\" \"%ls\" \"%ls\" %d; type %d %d; display %d %d %d \"%ls\" %lx \"%ls\"\n", k1, k2, k3, k4,
+               cut, GetKeyboardType(0), GetKeyboardType(2), e0, e1, em, dd.DeviceName, dd.StateFlags, mon.DeviceName);
+        if (!wcscmp(k1, L"A") && !wcscmp(k2, L"Num Enter") && !wcscmp(k3, L"Esc") && !wcscmp(k4, L"Spa") && cut == 3 &&
+            GetKeyboardType(0) == 4 && GetKeyboardType(2) == 12 && e0 && !e1 && em && !wcscmp(dd.DeviceName, L"\\\\.\\DISPLAY1") &&
+            (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) && !wcsncmp(mon.DeviceName, dd.DeviceName, 11))
+            printf("ntwin: key names, keyboard type, display devices right\n");
+    }
     if (SetWindowContextHelpId(h, 4242) && GetWindowContextHelpId(h) == 4242 && !GetPropW(h, L"SysCH"))
         printf("ntwin: context help id kept\n");
     {   /* the clipboard: text in as Unicode, out as ANSI too (synthesized); a registered format's bytes, its name */
