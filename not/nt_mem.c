@@ -172,6 +172,8 @@ static void alloc_committed(struct call *c, int64_t r)
 
 void nt_allocate_virtual_memory(struct call *c)
 {
+    if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 0))      /* (a process made, not started yet) */
+        return;
     if (arg(c, 0) != (uint64_t)-1) {
         done(c, STATUS_NOT_IMPLEMENTED);        /* (another process's: later) */
         return;
@@ -232,6 +234,8 @@ static void free_done(struct call *c, int64_t r)
 void nt_free_virtual_memory(struct call *c)
 {
     uint64_t base = 0, size = 0;
+    if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 1))      /* (a process made, not started yet) */
+        return;
     if (arg(c, 0) != (uint64_t)-1) {
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -290,6 +294,8 @@ static void protect_done(struct call *c, int64_t r)
 void nt_protect_virtual_memory(struct call *c)
 {
     uint64_t base = 0, size = 0;
+    if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 2))      /* (a process made, not started yet) */
+        return;
     if (arg(c, 0) != (uint64_t)-1) {
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -319,6 +325,8 @@ void nt_protect_virtual_memory(struct call *c)
 void nt_query_virtual_memory(struct call *c)
 {
     uint64_t addr = arg(c, 1), info = arg(c, 3), len = arg(c, 4), retlen = arg(c, 5);
+    if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 3))      /* (a process made, not started yet) */
+        return;
     if (arg(c, 0) != (uint64_t)-1) {
         done(c, STATUS_NOT_IMPLEMENTED);
         return;

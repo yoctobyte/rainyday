@@ -102,9 +102,14 @@ static DWORD WINAPI work_item(void *p)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    if (argc > 2 && !strcmp(argv[1], "child")) {        /* (CreateProcess's: see below) */
+        const char *v = getenv("NOTSPAWN");
+        printf("ntpipe: child: %s %s\n", argv[2], v ? v : "-");
+        ExitProcess(42);
+    }
     char buf[64];
     DWORD n = 0, avail = 0;
     /* CreatePipe: bytes written read back; after the writer closes, ERROR_BROKEN_PIPE */
@@ -234,6 +239,29 @@ int main(void)
         printf("ntpipe: handle waited: listen %d %lu; before %lu after %lu result %d\n", lc, le, w0, w1, gr);
         if (!lc && le == ERROR_IO_PENDING && w0 == WAIT_TIMEOUT && w1 == WAIT_OBJECT_0 && gr)
             printf("ntpipe: pipe handle waited on\n");
+    }
+    {   /* CreateProcess: this program again ("child"), the environment as set here, its output to ours (the
+           standard handle duplicated into it); its process and thread waited on, its exit status */
+        WCHAR me[MAX_PATH], cmd[MAX_PATH + 32];
+        GetModuleFileNameW(0, me, MAX_PATH);
+        wsprintfW(cmd, L"\"%s\" child \"two words\"", me);
+        SetEnvironmentVariableW(L"NOTSPAWN", L"inherited");
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi = { 0 };
+        BOOL ok = CreateProcessW(0, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi);
+        DWORD ce = GetLastError(), pw = WAIT_FAILED, tw = WAIT_FAILED, code = 0, tcode = 0;
+        if (ok) {
+            pw = WaitForSingleObject(pi.hProcess, 10000);
+            tw = WaitForSingleObject(pi.hThread, 1000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            GetExitCodeThread(pi.hThread, &tcode);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        printf("ntpipe: create process %d %lu id %d; waited %lu %lu; exit %lu %lu\n", ok, ce, pi.dwProcessId != 0, pw,
+               tw, code, tcode);
+        if (ok && pi.dwProcessId && pw == WAIT_OBJECT_0 && tw == WAIT_OBJECT_0 && code == 42 && tcode == 42)
+            printf("ntpipe: process made, waited, its status\n");
     }
     {   /* I/O completion ports: a packet posted and taken; none: a timeout; a thread waiting woken by one; the
            thread pool's work item run */

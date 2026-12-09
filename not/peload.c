@@ -400,7 +400,37 @@ int main(int argc, char **argv)
     W32(peb, 0x130, exe.subminor);
     W64(peb, 0x138, ncpu >= 64 ? ~0ull : (1ull << ncpu) - 1);   /* ImageProcessAffinityMask */
 
-    /* the process parameters (normalized: pointers, not offsets) */
+    /* the process parameters (normalized: pointers, not offsets): CreateProcess's, as kernel32 wrote them for
+       the process (NOT keeps them till it starts: PELOAD_PARAMS, the file; its Environment the offset of the
+       block after them), else made here */
+    const char *ppf = getenv("PELOAD_PARAMS");
+    if (ppf && *ppf) {
+        int fd = open(ppf, O_RDONLY | O_CLOEXEC);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 0x100 || st.st_size > 0x400000)
+            die(ppf, "the process parameters: unreadable");
+        uint64_t sz = ((uint64_t)st.st_size + 0x1000 + 0xFFF) & ~0xFFFull;
+        uint8_t *pp = page(sz);
+        if (read(fd, pp, (size_t)st.st_size) != st.st_size)
+            die(ppf, "the process parameters: short");
+        close(fd);
+        unlink(ppf);
+        static const uint16_t strs[] = { 0x38, 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+        for (unsigned i = 0; i < sizeof strs / sizeof *strs; i++) {
+            uint64_t o = *(uint64_t *)(pp + strs[i] + 8);
+            *(uint64_t *)(pp + strs[i] + 8) = o && o < (uint64_t)st.st_size ? (uint64_t)pp + o : 0;
+            if (!*(uint64_t *)(pp + strs[i] + 8))
+                W16(pp, strs[i], 0);
+        }
+        uint64_t eo = *(uint64_t *)(pp + 0x80);
+        W64(pp, 0x80, eo && eo < (uint64_t)st.st_size ? (uint64_t)pp + eo : 0);
+        W64(pp, 0x48, 0);                       /* CurrentDirectory.Handle: none here */
+        W32(pp, 0x00, (uint32_t)sz);            /* MaximumLength */
+        W32(pp, 0x08, *(uint32_t *)(pp + 0x08) | 1);   /* Flags: NORMALIZED */
+        W64(peb, 0x20, pp);                     /* ProcessParameters */
+        unsetenv("PELOAD_PARAMS");
+        goto params_done;
+    }
     pool = page(0x10000);
     pool_end = pool + 0x10000;
     pool_at = pool + 0x400;
@@ -480,6 +510,7 @@ int main(int argc, char **argv)
     W32(pp, 0x08, 1);                           /* Flags: RTL_USER_PROCESS_PARAMETERS_NORMALIZED */
     W64(pp, 0x20, 4); W64(pp, 0x28, 8); W64(pp, 0x30, 12);     /* StandardInput, Output, Error */
     W64(peb, 0x20, pp);                         /* ProcessParameters */
+params_done:
 
     /* the start: a CONTEXT for LdrInitializeThunk (what the thread runs after) */
     uint64_t ctxa = (top - 0x600) & ~0xFull;

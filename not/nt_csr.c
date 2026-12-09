@@ -212,7 +212,9 @@ void nt_request_wait_reply_port(struct call *c)
     uint32_t api = *(uint32_t *)(m + MSG_API), st;
     if (api == 0)                       /* CSRSRV's CsrpClientConnect */
         st = client_connect(c, m);
-    else if (api == (BASESRV << 16 | 1)) {      /* BasepCreateThread: NOT made it already */
+    else if (api == (BASESRV << 16 | 0)) {      /* BasepCreateProcess: NOT made it already (nt_spawn.c) */
+        st = STATUS_SUCCESS;
+    } else if (api == (BASESRV << 16 | 1)) {      /* BasepCreateThread: NOT made it already */
         st = STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 3)) {    /* BasepExitProcess: noted (the exit is the process's own) */
         st = STATUS_SUCCESS;

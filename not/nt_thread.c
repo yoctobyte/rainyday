@@ -546,6 +546,8 @@ static void teb_mapped(struct call *c, int64_t r)
 
 void nt_create_thread(struct call *c)
 {
+    if (arg(c, 3) != (uint64_t)-1 && proc_create_thread(c))
+        return;
     if (arg(c, 3) != (uint64_t)-1) {
         done(c, STATUS_NOT_IMPLEMENTED);           /* (into another process: later) */
         return;
@@ -773,6 +775,8 @@ void thread_interrupted(struct call *c)
 /* NtResumeThread(handle, prev*), NtSuspendThread(handle, prev*) */
 void nt_resume_thread(struct call *c)
 {
+    if (proc_resume(c))                 /* (a process's first thread: the process starts) */
+        return;
     struct thr *t = thread_of_handle(c, arg(c, 0));
     if (!t) {
         done(c, STATUS_INVALID_HANDLE);

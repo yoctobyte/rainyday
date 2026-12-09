@@ -222,6 +222,24 @@ struct handle *handle_get(int pid, uint64_t h, int kind)
     return x->kind != H_FREE && (kind < 0 || x->kind == kind) ? x : 0;
 }
 
+/* a process's handles whose fds are another's (duplicated into it before it started): the moves told (from
+   that process's fd to the next of its own, from 3), the handles renumbered */
+void handles_take_fds(int pid, struct fdmove *f, int *n, int max)
+{
+    struct client *cl = client(pid);
+    int to = 3;
+    for (int i = 0; cl && i < NHANDLE && *n < max; i++) {
+        struct handle *x = &cl->h[i];
+        if (x->kind == H_FREE || x->fd < 0 || !x->fd_pid)
+            continue;
+        f[*n].pid = x->fd_pid, f[*n].fd = x->fd, f[*n].to = to;
+        (*n)++;
+        x->fd = to++, x->fd_pid = 0;
+        if (x->kind == H_SECTION)
+            x->x[3] = (uint64_t)x->fd;
+    }
+}
+
 uint64_t handle_new(int pid, int kind, struct handle **out_h)
 {
     struct client *cl = client(pid);
@@ -246,6 +264,8 @@ void handle_free(int pid, uint64_t h)
             port_handle_close(x);
         if (x->kind == H_IOCP)
             iocp_handle_close(x);
+        if (x->kind == H_PROCESS || x->kind == H_THREAD)
+            proc_handle_close(x);
         if (x->kind == H_FILE)
             file_locks_drop(pid, h);
         free(x->name);
@@ -296,15 +316,20 @@ static void duplicated_fd(struct call *c, int64_t r)
 }
 
 /* NtDuplicateObject(source process, source, target process, target*, access, attributes, options):
-   within this process; objects, threads (this one too: -2), directories, keyed events */
+   from this process, into it or one it made (a file's fd: into one not started yet); objects, threads (this
+   one too: -2), directories, keyed events, processes */
 void nt_duplicate_object(struct call *c)
 {
     uint64_t src = arg(c, 1);
     uint32_t opts = (uint32_t)arg(c, 6);
-    int pid = c->q.pid;
-    if (arg(c, 0) != (uint64_t)-1 || arg(c, 2) != (uint64_t)-1) {
-        fprintf(stderr, "not: NtDuplicateObject between processes: not implemented\n");
+    int pid = c->q.pid, tpid = arg(c, 3) ? proc_handle_pid(pid, arg(c, 2)) : pid;
+    if (arg(c, 0) != (uint64_t)-1) {
+        fprintf(stderr, "not: NtDuplicateObject from another process: not implemented\n");
         done(c, STATUS_NOT_IMPLEMENTED);
+        return;
+    }
+    if (!tpid) {
+        done(c, STATUS_INVALID_HANDLE);
         return;
     }
     struct handle tmp = { .kind = H_THREAD, .fd = -1, .x = { (uint64_t)c->q.tid } }, *s = &tmp, *h;
@@ -314,7 +339,9 @@ void nt_duplicate_object(struct call *c)
     }
     int fdk = s->kind == H_FILE || s->kind == H_SECTION;   /* (files, sections: an fd of the client's, if any) */
     if ((s->fd >= 0 && !fdk) ||
-        (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE && !s->o)) {
+        (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE &&
+         s->kind != H_PROCESS && s->kind != H_IOCP && !s->o) ||
+        (tpid != pid && ((s->kind == H_THREAD && !s->x[2]) || (s->fd >= 0 && !proc_is_pending(tpid))))) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -325,7 +352,7 @@ void nt_duplicate_object(struct call *c)
         done(c, STATUS_SUCCESS);
         return;
     }
-    uint64_t hv = handle_new(pid, s->kind, &h);
+    uint64_t hv = handle_new(tpid, s->kind, &h);
     if (!hv) {
         done(c, STATUS_INSUFFICIENT_RESOURCES);
         return;
@@ -342,7 +369,11 @@ void nt_duplicate_object(struct call *c)
         port_handle_dup(h);
     if (h->kind == H_IOCP)
         iocp_handle_dup(h);
-    if (s->fd >= 0) {                   /* (the fd duplicated in the process: the same open file, as NT's object) */
+    if (h->kind == H_PROCESS || h->kind == H_THREAD)
+        proc_handle_dup(h);
+    if (s->fd >= 0 && tpid != pid) {    /* (into a process not started: its fd taken as it starts) */
+        h->fd = s->fd, h->fd_pid = s->fd_pid ? s->fd_pid : pid;
+    } else if (s->fd >= 0) {            /* (the fd duplicated in the process: the same open file, as NT's object) */
         c->v[5] = hv, c->v[6] = (uint64_t)s->fd;
         delegate(c, duplicated_fd, L_dup, (uint64_t)s->fd, 0, 0, 0, 0, 0);
         return;
@@ -366,6 +397,8 @@ void process_gone(int pid)
             port_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_IOCP)
             iocp_handle_close(&cl->h[i]);
+        if (cl->h[i].kind == H_PROCESS || cl->h[i].kind == H_THREAD)
+            proc_handle_close(&cl->h[i]);
         free(cl->h[i].name);
         free(cl->h[i].path);
         obj_put(cl->h[i].o);
@@ -843,6 +876,11 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtSecureConnectPort", nt_secure_connect_port },
     { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
     { "NtCreatePort", nt_create_port },
+    { "NtCreateProcessEx", nt_create_process_ex },
+    { "NtApphelpCacheControl", nt_apphelp_cache_control },
+    { "NtCreateProcess", nt_create_process },
+    { "NtReadVirtualMemory", nt_read_virtual_memory },
+    { "NtWriteVirtualMemory", nt_write_virtual_memory },
     { "NtCreateIoCompletion", nt_create_io_completion },
     { "NtOpenIoCompletion", nt_open_io_completion },
     { "NtSetIoCompletion", nt_set_io_completion },
@@ -1100,6 +1138,7 @@ int main(int argc, char **argv)
         win_timers();
         pipes_tick();
         ports_tick();
+        procs_tick();
         if (kusd) {
             static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NOT serves) */
             uint64_t now = mono_ns(CLOCK_MONOTONIC);

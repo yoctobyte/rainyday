@@ -419,6 +419,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntpipe: cancel and flush right'
   need '^rulsw: ntpipe: completion port right'
   need '^rulsw: ntpipe: pipe handle waited on'
+  need '^rulsw: ntpipe: child: two words inherited'
+  need '^rulsw: ntpipe: process made, waited, its status'
   need '^rulsw: ntxproc: server done, its text from the client$'
   need '^rulsw: ntinput: char b$'
   need '^rulsw: ntinput: mouse hook saw a click at 50 [0-9]*, hit 1$'

@@ -15,6 +15,8 @@ static uint64_t status_kb(int pid, const char *key);
 void nt_query_information_process(struct call *c)
 {
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
+    if (arg(c, 0) != (uint64_t)-1 && proc_query(c))     /* (one it made) */
+        return;
     if (arg(c, 0) != (uint64_t)-1) {
         done(c, STATUS_NOT_IMPLEMENTED);        /* (another process's: later) */
         return;
@@ -476,6 +478,8 @@ void nt_query_information_thread(struct call *c)
 {
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
     uint64_t tid = (uint64_t)c->q.tid, teb = c->q.teb;
+    if (proc_query_thread(c))           /* (another process's main thread) */
+        return;
     if (arg(c, 0) != (uint64_t)-2) {
         struct handle *h = handle_get(c->q.pid, arg(c, 0), H_THREAD);
         if (!h) {
@@ -512,6 +516,8 @@ void nt_set_information_thread(struct call *c)
    threads but the caller (each ended as it stops: nt_thread.c) */
 void nt_terminate_process(struct call *c)
 {
+    if (arg(c, 0) != (uint64_t)-1 && arg(c, 0) != 0 && proc_terminate(c))      /* (one it made) */
+        return;
     if (arg(c, 0) != (uint64_t)-1 && arg(c, 0) != 0) {
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -521,6 +527,7 @@ void nt_terminate_process(struct call *c)
         done(c, STATUS_SUCCESS);
         return;
     }
+    proc_exiting(c->q.pid, (uint32_t)arg(c, 1));       /* (its status: for who made it) */
     process_gone(c->q.pid);
     delegate(c, 0, L_exit_group, (uint32_t)arg(c, 1), 0, 0, 0, 0, 0);     /* (no result comes back) */
 }
@@ -696,4 +703,11 @@ void nt_open_thread_token(struct call *c)
 void nt_open_process_token(struct call *c)
 {
     done(c, STATUS_ACCESS_DENIED);
+}
+
+/* NtApphelpCacheControl(service, data): the shim cache, empty (a lookup: not found; the rest: done) */
+void nt_apphelp_cache_control(struct call *c)
+{
+    uint32_t svc = (uint32_t)arg(c, 0);
+    done(c, svc == 0 /* ApphelpCacheServiceLookup */ ? 0xC0000225u /* STATUS_NOT_FOUND */ : STATUS_SUCCESS);
 }

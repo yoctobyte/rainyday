@@ -85,10 +85,12 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
+    int fd_pid;                                 /* (0: fd is the handle's process's; else that process's, till
+                                                   its own: a handle duplicated into a process not started) */
     uint64_t x[4];
     char *name;                                 /* its NT name (for names relative to it) */
     char *path;                                 /* its Linux path */
@@ -134,6 +136,24 @@ void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */
 typedef void handler(struct call *c);
+/* nt_spawn.c: processes made by others */
+struct fdmove { int pid, fd, to; };
+void handles_take_fds(int pid, struct fdmove *f, int *n, int max);     /* not.c: fds from others: told, renumbered */
+handler nt_apphelp_cache_control;
+handler nt_create_process_ex, nt_create_process, nt_read_virtual_memory, nt_write_virtual_memory;
+void proc_handle_close(struct handle *h);
+void proc_handle_dup(struct handle *h);
+int proc_handle_signaled(struct handle *h);
+int proc_handle_pid(int pid, uint64_t h);
+int proc_is_pending(int pid);                   /* made, not started yet */
+void proc_exiting(int pid, uint32_t code);
+void procs_tick(void);
+int proc_mem(struct call *c, int op);           /* 0 allocate, 1 free, 2 protect, 3 query; 1: answered */
+int proc_create_thread(struct call *c);
+int proc_resume(struct call *c);
+int proc_query(struct call *c);
+int proc_query_thread(struct call *c);
+int proc_terminate(struct call *c);
 handler nt_create_io_completion, nt_open_io_completion, nt_set_io_completion, nt_remove_io_completion,
         nt_query_io_completion;
 handler nt_flush_buffers_file, nt_cancel_io_file, nt_cancel_io_file_ex;

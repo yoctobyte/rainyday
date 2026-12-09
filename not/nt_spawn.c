@@ -1,0 +1,612 @@
+/* NOT: processes made by others (CreateProcess; ticket 0084 M4). ReactOS's kernel32 makes one as NT's
+   kernel lets it: NtCreateProcessEx (from an image section), then into the new process its parameters, its
+   environment and PEB fields (NtAllocateVirtualMemory, NtWriteVirtualMemory), its standard handles
+   (NtDuplicateObject), a stack and its first thread (NtCreateThread, suspended), CSR told, NtResumeThread.
+
+   Here: NtCreateProcessEx forks NOT; the child waits on a pipe. What kernel32 writes into the process
+   meanwhile NOT keeps (its memory: regions at stand-in addresses, the PEB's among them); handles duplicated
+   into it are in its own handle table already (its pid is its own from the start: ClientId is right). The
+   resume: its parameters (with the environment after them) to a file, the files its handles name (the
+   parent's descriptors, pidfd_getfd) and its standard ones (the parent's 0, 1, 2) told the child, which
+   takes them and execs the image: peload builds the process from those parameters (PELOAD_PARAMS).
+
+   A process handle: waited on (signaled when it is gone), its exit status (NtTerminateProcess's, else from
+   Linux's wait), terminated (SIGKILL), its memory read and written while it runs (peek, poke). The main
+   thread's handle: as the process's (x[2] the record). Not yet: handle inheritance (bInheritHandles: the
+   standard handles only), memory allocated in a running process, jobs. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "not.h"
+
+#define STATUS_PROCESS_IS_TERMINATING 0xC000010Au
+#define STATUS_INVALID_PARAMETER_ 0xC000000Du
+#define PEB_AT 0x7FFDF000ull            /* (the PEB's stand-in address, while the process waits) */
+#define MEM_AT 0x10000000ull            /* (its allocations' from here) */
+#define NGO 64
+
+enum { PR_PENDING, PR_RUNNING, PR_GONE };
+struct rgn {
+    struct rgn *next;
+    uint64_t base, size;
+    uint8_t *data;                      /* (0 till written: zeros) */
+};
+struct nproc {
+    struct nproc *next;
+    int refs;                           /* handles: the process's, its main thread's */
+    int pid, parent, state;
+    int go;                             /* (pending: the pipe the child waits on) */
+    uint32_t code;                      /* its exit status (STATUS_PENDING while it runs) */
+    int coded;                          /* (told by its NtTerminateProcess) */
+    char *image;                        /* the image's Linux path */
+    struct rgn *mem;
+    uint64_t next_at;
+};
+static struct nproc *procs;
+
+/* what the child is told: the parameters' file, the descriptors it takes (process, its fd, the child's) */
+struct go {
+    char params[96];
+    int n;
+    struct fdmove f[NGO];
+};
+
+static void proc_put(struct nproc *p)
+{
+    if (--p->refs > 0)
+        return;
+    if (p->state == PR_PENDING) {       /* (never started: the waiting child ended) */
+        kill(p->pid, SIGKILL);
+        waitpid(p->pid, 0, 0);
+        close(p->go);
+        process_gone(p->pid);
+    }
+    if (p->state == PR_RUNNING)         /* (it runs on: reaped by no one here then; Linux's init does) */
+        return;                         /* (kept, refs 0, till it is gone: procs_tick) */
+    while (p->mem) {
+        struct rgn *r = p->mem;
+        p->mem = r->next;
+        free(r->data);
+        free(r);
+    }
+    for (struct nproc **pp = &procs; *pp; pp = &(*pp)->next)
+        if (*pp == p) {
+            *pp = p->next;
+            break;
+        }
+    free(p->image);
+    free(p);
+}
+
+/* a handle's process record (a process handle, or its main thread's); 0: neither */
+static struct nproc *rec_of(struct handle *h)
+{
+    if (h && h->kind == H_PROCESS)
+        return (struct nproc *)(uintptr_t)h->x[0];
+    if (h && h->kind == H_THREAD && h->x[2])
+        return (struct nproc *)(uintptr_t)h->x[2];
+    return 0;
+}
+
+static struct nproc *proc_of(struct call *c, uint64_t h)
+{
+    return h == (uint64_t)-1 ? 0 : rec_of(handle_get(c->q.pid, h, H_PROCESS));
+}
+
+void proc_handle_close(struct handle *h)
+{
+    struct nproc *p = rec_of(h);
+    h->x[0] = h->kind == H_PROCESS ? 0 : h->x[0];
+    h->x[2] = 0;
+    if (p)
+        proc_put(p);
+}
+
+void proc_handle_dup(struct handle *h)
+{
+    struct nproc *p = rec_of(h);
+    if (p)
+        p->refs++;
+}
+
+int proc_handle_signaled(struct handle *h)
+{
+    struct nproc *p = rec_of(h);
+    return p && p->state == PR_GONE;
+}
+
+/* the pid a process handle names (-1: the caller's; pending ones too: the child's); 0: not a process */
+int proc_handle_pid(int pid, uint64_t h)
+{
+    if (h == (uint64_t)-1)
+        return pid;
+    struct nproc *p = rec_of(handle_get(pid, h, H_PROCESS));
+    return p && p->state != PR_GONE ? p->pid : 0;
+}
+
+int proc_is_pending(int pid)
+{
+    for (struct nproc *p = procs; p; p = p->next)
+        if (p->pid == pid && p->state == PR_PENDING)
+            return 1;
+    return 0;
+}
+
+/* ---- the end: its own NtTerminateProcess (its status), Linux's wait ---- */
+
+static void ended(struct nproc *p, uint32_t code)
+{
+    if (p->state == PR_GONE)
+        return;
+    if (!p->coded)
+        p->code = code;
+    p->state = PR_GONE;
+    if (p->go >= 0)
+        close(p->go), p->go = -1;
+    waits_wake(0);
+}
+
+void proc_exiting(int pid, uint32_t code)
+{
+    for (struct nproc *p = procs; p; p = p->next)
+        if (p->pid == pid && p->state == PR_RUNNING)
+            p->code = code, p->coded = 1;
+}
+
+void procs_tick(void)
+{
+    for (struct nproc *p = procs, *nx; p; p = nx) {
+        nx = p->next;
+        if (p->state != PR_RUNNING)
+            continue;
+        int st;
+        if (waitpid(p->pid, &st, WNOHANG) != p->pid)
+            continue;
+        process_gone(p->pid);           /* (its handles: as NtTerminateProcess's; again: nothing) */
+        ended(p, WIFEXITED(st) ? (uint32_t)WEXITSTATUS(st) : 0xC000013Au /* STATUS_CONTROL_C_EXIT */);
+        if (p->refs <= 0) {
+            p->refs = 1;
+            proc_put(p);
+        }
+    }
+}
+
+/* ---- NtCreateProcessEx(handle*, access, oa, parent, flags, section, debug port, exception port, in job);
+   NtCreateProcess(handle*, access, oa, parent, inherit handles, section, debug port, exception port) ---- */
+
+static void child_wait(int rfd, const char *image)
+{
+    struct go g;
+    size_t got = 0;
+    while (got < sizeof g) {
+        ssize_t n = read(rfd, (char *)&g + got, sizeof g - got);
+        if (n <= 0)
+            _exit(127);
+        got += (size_t)n;
+    }
+    int tmp[NGO];
+    for (int k = 0; k < g.n && k < NGO; k++) {
+        int pf = (int)syscall(SYS_pidfd_open, g.f[k].pid, 0);
+        int x = pf < 0 ? -1 : (int)syscall(SYS_pidfd_getfd, pf, g.f[k].fd, 0);
+        if (pf >= 0)
+            close(pf);
+        if (x < 0)
+            x = open("/dev/null", O_RDWR);
+        tmp[k] = fcntl(x, F_DUPFD, 3 + NGO);    /* (above every target: none overwritten before it is moved) */
+        close(x);
+    }
+    for (int k = 0; k < g.n && k < NGO; k++)
+        dup2(tmp[k], g.f[k].to);
+    struct rlimit rl;
+    int top = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 65536 ? (int)rl.rlim_cur : 65536;
+    for (int fd = 0; fd < top; fd++) {  /* (NOT's own: not the program's) */
+        int keep = 0;
+        for (int k = 0; k < g.n && !keep; k++)
+            keep = g.f[k].to == fd;
+        if (!keep)
+            close(fd);
+    }
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, 0);
+    signal(SIGPIPE, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    setenv("PELOAD_PARAMS", g.params, 1);
+    char *argv[] = { (char *)image, 0 };
+    execv(image, argv);
+    _exit(127);
+}
+
+static void create(struct call *c, int inherit)
+{
+    struct handle *s = handle_get(c->q.pid, arg(c, 5), H_SECTION);
+    if (!s || !s->x[0] || !s->path) {
+        done(c, s ? STATUS_INVALID_PARAMETER_ : STATUS_INVALID_HANDLE);
+        return;
+    }
+    (void)inherit;                      /* (handle inheritance: not yet; the standard ones come by the resume) */
+    struct nproc *p = calloc(1, sizeof *p);
+    struct rgn *peb = calloc(1, sizeof *peb);
+    int pf[2] = { -1, -1 };
+    if (!p || !peb || !(p->image = strdup(s->path)) || pipe2(pf, O_CLOEXEC) < 0) {
+        if (p)
+            free(p->image);
+        free(p);
+        free(peb);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    fflush(0);
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pf[0]), close(pf[1]);
+        free(p->image), free(p), free(peb);
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    if (pid == 0) {
+        close(pf[1]);
+        child_wait(pf[0], p->image);
+    }
+    close(pf[0]);
+    p->pid = pid, p->parent = c->q.pid, p->state = PR_PENDING, p->go = pf[1];
+    p->code = STATUS_PENDING;
+    p->next_at = MEM_AT;
+    peb->base = PEB_AT, peb->size = 0x1000;
+    p->mem = peb;
+    p->next = procs;
+    procs = p;
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_PROCESS, &h);
+    if (!hv) {
+        p->refs = 1;
+        proc_put(p);
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->x[0] = (uint64_t)(uintptr_t)p;
+    h->access = (uint32_t)arg(c, 1);
+    p->refs = 1;
+    uint64_t pa = PEB_AT;               /* (the PEB's address: kernel32 finds it in its TEB's ArbitraryUserPointer) */
+    if (c->q.teb)
+        poke(c->q.pid, c->q.teb + 0x28, &pa, 8);
+    if (verbose)
+        fprintf(stderr, "not: process %d made (%s), waiting\n", pid, p->image);
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_create_process_ex(struct call *c) { create(c, ((uint32_t)arg(c, 4) & 4) != 0); }
+void nt_create_process(struct call *c) { create(c, (uint8_t)arg(c, 4) != 0); }
+
+/* ---- its memory while it waits ---- */
+
+static struct rgn *rgn_at(struct nproc *p, uint64_t a, uint64_t n)
+{
+    for (struct rgn *r = p->mem; r; r = r->next)
+        if (a >= r->base && a - r->base <= r->size && n <= r->size - (a - r->base))
+            return r;
+    return 0;
+}
+
+static int mem_write(struct nproc *p, uint64_t a, const void *buf, uint64_t n)
+{
+    struct rgn *r = rgn_at(p, a, n);
+    if (!r)
+        return -1;
+    if (!r->data && !(r->data = calloc(1, r->size)))
+        return -1;
+    memcpy(r->data + (a - r->base), buf, n);
+    return 0;
+}
+
+static int mem_read(struct nproc *p, uint64_t a, void *buf, uint64_t n)
+{
+    struct rgn *r = rgn_at(p, a, n);
+    if (!r)
+        return -1;
+    if (r->data)
+        memcpy(buf, r->data + (a - r->base), n);
+    else
+        memset(buf, 0, n);
+    return 0;
+}
+
+/* NtAllocateVirtualMemory(process, *base, zerobits, *size, type, protect), NtFreeVirtualMemory(process, *base,
+   *size, type), NtProtectVirtualMemory(process, *base, *size, new, *old), NtQueryVirtualMemory: a waiting
+   process's (1: answered) */
+int proc_mem(struct call *c, int op)
+{
+    struct nproc *p = proc_of(c, arg(c, 0));
+    if (!p)
+        return 0;
+    if (p->state != PR_PENDING) {
+        done(c, p->state == PR_GONE ? STATUS_PROCESS_IS_TERMINATING : STATUS_NOT_IMPLEMENTED);
+        return 1;
+    }
+    uint64_t base = 0, size = 0;
+    if (op != 3 && (peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, op == 0 ? 3 : 2), &size, 8))) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return 1;
+    }
+    if (op == 0) {                      /* allocate: a new region, or one (part of one) it has */
+        size = (size + 0xFFF) & ~0xFFFull;
+        if (!size) {
+            done(c, STATUS_INVALID_PARAMETER_);
+            return 1;
+        }
+        if (base) {
+            uint64_t b = base & ~0xFFFull;
+            if (!rgn_at(p, b, size)) {
+                struct rgn *r = calloc(1, sizeof *r);
+                if (!r) {
+                    done(c, STATUS_NO_MEMORY);
+                    return 1;
+                }
+                r->base = b, r->size = size, r->next = p->mem, p->mem = r;
+            }
+            base = b;
+        } else {
+            struct rgn *r = calloc(1, sizeof *r);
+            if (!r) {
+                done(c, STATUS_NO_MEMORY);
+                return 1;
+            }
+            r->base = p->next_at, r->size = size, r->next = p->mem, p->mem = r;
+            base = r->base;
+            p->next_at = (p->next_at + size + 0xFFFF) & ~0xFFFFull;
+        }
+        if (poke(c->q.pid, arg(c, 1), &base, 8) || poke(c->q.pid, arg(c, 3), &size, 8)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return 1;
+        }
+        done(c, STATUS_SUCCESS);
+        return 1;
+    }
+    if (op == 1) {                      /* free: its region dropped, if it is one */
+        for (struct rgn **pp = &p->mem; *pp; pp = &(*pp)->next)
+            if ((*pp)->base == base && base != PEB_AT) {
+                struct rgn *r = *pp;
+                *pp = r->next;
+                free(r->data);
+                free(r);
+                break;
+            }
+        done(c, STATUS_SUCCESS);
+        return 1;
+    }
+    if (op == 2) {                      /* protect: as asked; it was read-write */
+        uint32_t old = 4;               /* PAGE_READWRITE */
+        done(c, !rgn_at(p, base, 1) ? 0xC0000045u /* STATUS_INVALID_PAGE_PROTECTION */
+                : arg(c, 4) && poke(c->q.pid, arg(c, 4), &old, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        return 1;
+    }
+    done(c, STATUS_NOT_IMPLEMENTED);    /* (query) */
+    return 1;
+}
+
+/* NtReadVirtualMemory / NtWriteVirtualMemory(process, base, buffer, size, *done) */
+static void rw(struct call *c, int write)
+{
+    uint64_t a = arg(c, 1), buf = arg(c, 2), n = arg(c, 3);
+    int pid = c->q.pid;
+    struct nproc *p = proc_of(c, arg(c, 0));
+    if (arg(c, 0) != (uint64_t)-1 && !p) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (p && p->state == PR_GONE) {
+        done(c, STATUS_PROCESS_IS_TERMINATING);
+        return;
+    }
+    if (n > 0x1000000) {
+        done(c, STATUS_INVALID_PARAMETER_);
+        return;
+    }
+    uint8_t *tmp = malloc(n ? n : 1);
+    if (!tmp) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    int bad;
+    if (write)
+        bad = peek(pid, buf, tmp, n) ||
+              (p && p->state == PR_PENDING ? mem_write(p, a, tmp, n) : poke(p ? p->pid : pid, a, tmp, n));
+    else
+        bad = (p && p->state == PR_PENDING ? mem_read(p, a, tmp, n) : peek(p ? p->pid : pid, a, tmp, n)) ||
+              poke(pid, buf, tmp, n);
+    free(tmp);
+    uint64_t did = bad ? 0 : n;
+    if (arg(c, 4))
+        poke(pid, arg(c, 4), &did, 8);
+    done(c, bad ? 0x8000000Du /* STATUS_PARTIAL_COPY */ : STATUS_SUCCESS);
+}
+
+void nt_read_virtual_memory(struct call *c) { rw(c, 0); }
+void nt_write_virtual_memory(struct call *c) { rw(c, 1); }
+
+/* ---- its first thread: NtCreateThread(handle*, access, oa, process, *client id, context, initial teb,
+   suspended) into a waiting process: recorded (it runs as the image's start, by peload) ---- */
+int proc_create_thread(struct call *c)
+{
+    struct nproc *p = proc_of(c, arg(c, 3));
+    if (!p)
+        return 0;
+    if (p->state != PR_PENDING) {
+        done(c, STATUS_NOT_IMPLEMENTED);        /* (a thread into a running process: later) */
+        return 1;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_THREAD, &h);
+    if (!hv) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return 1;
+    }
+    h->x[0] = (uint64_t)p->pid;         /* (its main thread: the process's pid) */
+    h->x[2] = (uint64_t)(uintptr_t)p;
+    p->refs++;
+    uint64_t cid[2] = { NT_ID(p->pid), NT_ID(p->pid) };
+    if ((arg(c, 4) && poke(c->q.pid, arg(c, 4), cid, 16)) || poke(c->q.pid, arg(c, 0), &hv, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return 1;
+    }
+    done(c, STATUS_SUCCESS);
+    return 1;
+}
+
+/* the parameters (the PEB's, as kernel32 wrote them: offsets, the environment apart) to a file, offsets
+   throughout; 0, or an NTSTATUS */
+static uint32_t params_file(struct nproc *p, char *path, size_t n)
+{
+    uint64_t pa = 0;
+    uint8_t head[0x100];
+    if (mem_read(p, PEB_AT + 0x20, &pa, 8) || !pa || mem_read(p, pa, head, sizeof head))
+        return STATUS_INVALID_PARAMETER_;
+    uint32_t len = *(uint32_t *)(head + 4), flags = *(uint32_t *)(head + 8);
+    if (len < sizeof head || len > 0x100000)
+        return STATUS_INVALID_PARAMETER_;
+    uint8_t *b = malloc(len);
+    if (!b || mem_read(p, pa, b, len)) {
+        free(b);
+        return STATUS_INVALID_PARAMETER_;
+    }
+    static const uint16_t strs[] = { 0x38, 0x50, 0x60, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+    if (flags & 1)                      /* (normalized: pointers; offsets made) */
+        for (unsigned i = 0; i < sizeof strs / sizeof *strs; i++) {
+            uint64_t *q = (uint64_t *)(b + strs[i] + 8);
+            *q = *q >= pa && *q < pa + len ? *q - pa : 0;
+        }
+    *(uint32_t *)(b + 8) = flags & ~1u;
+    /* the environment: its block (to the empty string), after the parameters */
+    uint64_t ea = *(uint64_t *)(b + 0x80);
+    struct rgn *er = ea ? rgn_at(p, ea, 2) : 0;
+    uint64_t elen = 0;
+    if (er && er->data) {
+        uint64_t max = er->size - (ea - er->base);
+        const uint16_t *w = (const uint16_t *)(er->data + (ea - er->base));
+        while (elen + 4 <= max && (w[elen / 2] || w[elen / 2 + 1]))
+            elen += 2;
+        elen = elen + 4 <= max ? elen + 4 : 0;
+    }
+    uint32_t eoff = (len + 7) & ~7u;
+    *(uint64_t *)(b + 0x80) = elen ? eoff : 0;
+    static unsigned seq;
+    snprintf(path, n, "/tmp/not-params-%d-%u", (int)getpid(), ++seq);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    static const uint8_t zero[8];
+    int bad = fd < 0 || write(fd, b, len) != (ssize_t)len || write(fd, zero, eoff - len) != (ssize_t)(eoff - len) ||
+              (elen && write(fd, er->data + (ea - er->base), elen) != (ssize_t)elen);
+    if (fd >= 0)
+        close(fd);
+    free(b);
+    if (bad) {
+        unlink(path);
+        return STATUS_NO_MEMORY;
+    }
+    return 0;
+}
+
+/* NtResumeThread on a waiting process's first thread: it starts (1: answered) */
+int proc_resume(struct call *c)
+{
+    struct handle *th = handle_get(c->q.pid, arg(c, 0), H_THREAD);
+    struct nproc *p = th ? rec_of(th) : 0;
+    if (!p)
+        return 0;
+    uint32_t prev = p->state == PR_PENDING ? 1 : 0;
+    if (p->state == PR_PENDING) {
+        struct go g;
+        memset(&g, 0, sizeof g);
+        uint32_t st = params_file(p, g.params, sizeof g.params);
+        if (st) {
+            done(c, st);
+            return 1;
+        }
+        for (int i = 0; i < 3; i++)     /* its standard descriptors: its parent's */
+            g.f[g.n].pid = p->parent, g.f[g.n].fd = i, g.f[g.n].to = i, g.n++;
+        handles_take_fds(p->pid, g.f, &g.n, NGO);   /* (its handles' files: the processes' they came from) */
+        if (write(p->go, &g, sizeof g) != (ssize_t)sizeof g) {
+            unlink(g.params);
+            done(c, STATUS_NO_MEMORY);
+            return 1;
+        }
+        close(p->go);
+        p->go = -1;
+        p->state = PR_RUNNING;
+        while (p->mem) {                /* (what it was given: its own now) */
+            struct rgn *r = p->mem;
+            p->mem = r->next;
+            free(r->data);
+            free(r);
+        }
+        if (verbose)
+            fprintf(stderr, "not: process %d started\n", p->pid);
+    }
+    done(c, arg(c, 1) && poke(c->q.pid, arg(c, 1), &prev, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    return 1;
+}
+
+/* ---- NtQueryInformationProcess, NtTerminateProcess on another one (1: answered) ---- */
+int proc_query(struct call *c)
+{
+    struct nproc *p = proc_of(c, arg(c, 0));
+    if (!p)
+        return 0;
+    if ((uint32_t)arg(c, 1) != 0) {     /* (ProcessBasicInformation only) */
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return 1;
+    }
+    uint64_t peb = p->state == PR_PENDING ? PEB_AT : 0, teb = thread_teb(p->pid, (uint64_t)p->pid);
+    if (p->state == PR_RUNNING && teb)
+        peek(p->pid, teb + 0x60, &peb, 8);
+    uint64_t b[6] = { p->state == PR_GONE ? p->code : STATUS_PENDING, peb, 0xFF, 8, NT_ID(p->pid), NT_ID(p->parent) };
+    uint32_t len = (uint32_t)arg(c, 3), n = sizeof b;
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), &n, 4);
+    done(c, len < n ? 0xC0000004u : poke(c->q.pid, arg(c, 2), b, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    return 1;
+}
+
+/* a thread handle's of another process (its main thread): ThreadBasicInformation (1: answered) */
+int proc_query_thread(struct call *c)
+{
+    struct handle *th = arg(c, 0) == (uint64_t)-2 ? 0 : handle_get(c->q.pid, arg(c, 0), H_THREAD);
+    struct nproc *p = th ? rec_of(th) : 0;
+    if (!p)
+        return 0;
+    if ((uint32_t)arg(c, 1) != 0) {
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return 1;
+    }
+    uint64_t b[6] = { p->state == PR_GONE ? p->code : STATUS_PENDING, 0, NT_ID(p->pid), NT_ID(p->pid), 0xFF, 8 };
+    uint32_t len = (uint32_t)arg(c, 3), n = 0x30;
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), &n, 4);
+    done(c, len < n ? 0xC0000004u : poke(c->q.pid, arg(c, 2), b, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    return 1;
+}
+
+int proc_terminate(struct call *c)
+{
+    struct nproc *p = proc_of(c, arg(c, 0));
+    if (!p)
+        return 0;
+    if (p->state != PR_GONE) {
+        p->code = (uint32_t)arg(c, 1), p->coded = 1;
+        kill(p->pid, SIGKILL);
+        if (p->state == PR_PENDING) {
+            waitpid(p->pid, 0, 0);
+            process_gone(p->pid);
+            ended(p, p->code);
+        }                               /* (a running one: gone as procs_tick reaps it) */
+    }
+    done(c, STATUS_SUCCESS);
+    return 1;
+}

@@ -513,14 +513,16 @@ static int try_wait(struct waiter *w)
     int set[MAXIMUM_WAIT_OBJECTS];
     for (int i = 0; i < w->n; i++) {
         hs[i] = handle_get(pid, w->h[i], -1);
-        if (!hs[i] || (hs[i]->kind != H_THREAD && !hs[i]->o)) {
+        if (!hs[i] || (hs[i]->kind != H_THREAD && hs[i]->kind != H_PROCESS && !hs[i]->o)) {
             if (hs[i])
                 fprintf(stderr, "not: a wait on a handle of kind %d: not implemented\n", hs[i]->kind);
             done(w->c, hs[i] ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_HANDLE);
             return 1;
         }
         /* an object: signaled (for this thread); a thread: gone */
-        set[i] = hs[i]->o ? ready(hs[i]->o, pid, tid) : thread_exited(pid, hs[i]->x[0]);
+        set[i] = hs[i]->o ? ready(hs[i]->o, pid, tid)
+                 : hs[i]->kind == H_PROCESS || hs[i]->x[2] ? proc_handle_signaled(hs[i])    /* (one it made) */
+                 : thread_exited(pid, hs[i]->x[0]);
     }
     if (w->all) {
         for (int i = 0; i < w->n; i++)
