@@ -491,6 +491,7 @@ long ptimer_create(int clock, const uint8_t *sev, int *idp);    /* ptimer.c */
 long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old);
 long ptimer_gettime(int id, int64_t *its);
 long ptimer_getoverrun(int id);
+void ptimer_taken(int tgid, int id, int32_t overrun);
 long ptimer_delete(int id);
 void ptimer_drop(int tgid);
 void ptimer_tick(void);

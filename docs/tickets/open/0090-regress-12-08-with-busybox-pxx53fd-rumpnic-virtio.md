@@ -27,3 +27,4 @@ Done when: the three are understood and the full regress passes on busybox-pxx53
 ## Log
 
 - 2026-12-08: opened.
+- 2026-12-09: timertest getoverrun: not EINTR (the errno printed was stale) but a race: the timer (10 ms) fired again between sigtimedwait and timer_getoverrun, and the new expiry reset the count. timer_getoverrun now reports the last taken signal's overruns (set when the signal is taken, as Linux's it_overrun_last). timertest gcc x3, pxx ok. sysrq serial BREAK: the kernel of ba437a4 passes today's sysrqcheck, so a kernel regression; bisecting.

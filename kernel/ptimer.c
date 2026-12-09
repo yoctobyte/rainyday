@@ -4,7 +4,8 @@
    CPU time used, in ticks. On expiry it sends its signal, with SI_TIMER
    facts, to the process or to one of its threads (SIGEV_THREAD_ID), or
    nothing (SIGEV_NONE). An expiry whose signal is still pending counts as an
-   overrun of that signal, as timer_getoverrun reports.
+   overrun of that signal; timer_getoverrun reports the last taken signal's
+   (as Linux: later expiries do not change it until the next is taken).
 
    The timers live in one table; the tick looks only when one is armed. */
 #include <stdint.h>
@@ -84,7 +85,7 @@ struct ptimer {
     uint64_t value;                     /* sigval */
     uint64_t next;                      /* the tick (or CPU tick) it fires at; 0: disarmed */
     uint64_t interval;
-    int32_t overrun;
+    int32_t overrun;                    /* the last taken signal's overruns */
 };
 
 static struct ptimer timers[NPTIMER];
@@ -247,6 +248,16 @@ long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
     return 0;
 }
 
+/* a timer's signal taken (signal.c), with its overruns: what timer_getoverrun says from now */
+void ptimer_taken(int tgid, int id, int32_t overrun)
+{
+    for (int i = 0; i < NPTIMER; i++)
+        if (timers[i].owner && timers[i].id == id && timers[i].tgid == tgid) {
+            timers[i].overrun = overrun;
+            return;
+        }
+}
+
 long ptimer_getoverrun(int id)
 {
     struct ptimer *t = lookup(id);
@@ -283,11 +294,9 @@ static void fire(struct ptimer *t, uint64_t n)
     struct ksiginfo *k = &to->siginfo[t->signo];
     int still = (to->sig_pending & SIGBIT(t->signo)) && k->code == SI_TIMER && k->pid == t->id;
     if (still) {                        /* not taken yet: overruns */
-        t->overrun += (int32_t)n;
         k->uid += (int32_t)n;
         return;
     }
-    t->overrun = (int32_t)(n - 1);
     struct ksiginfo s = { SI_TIMER, t->id, (int32_t)(n - 1), 0, t->value, 0, 0, 0, 0 };
     if (t->notify == SIGEV_THREAD_ID)
         signal_send_info(to, t->signo, &s);

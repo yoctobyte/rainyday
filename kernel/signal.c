@@ -149,6 +149,8 @@ static void take_one(struct proc *p, int sig)
         p->rt_used |= SIGBIT(sig);
     else
         p->sig_pending &= ~SIGBIT(sig);
+    if (p->siginfo[sig].code == SI_TIMER)   /* (its overruns: timer_getoverrun's answer now) */
+        ptimer_taken(p->tgid, p->siginfo[sig].pid, p->siginfo[sig].uid);
 }
 
 /* take the lowest pending signal of set, with its facts */
