@@ -6,7 +6,9 @@
 #   tools/rumpnictest.sh KERNEL.elf BUSYBOX [RUMPNIC]
 #   NIC=e1000 (8086:100e, default) | e1000e (8086:10d3) | igb (8086:10c9) | pcnet (1022:2000)
 #         | rtl8139 (10ec:8139, the 8139C+: NetBSD's re) | virtio (1af4:1041, virtio 1.0 only: NetBSD's vioif;
-#         legacy virtio's BAR0 is I/O space, which rump's PCI does not map)
+#         legacy virtio's BAR0 is I/O space, which rump's PCI does not map; not with IOMMU=1: QEMU's virtio
+#         bypasses a vIOMMU (the driver's bus addresses wrong for it) unless iommu_platform=on, and NetBSD's
+#         virtio does not negotiate VIRTIO_F_ACCESS_PLATFORM: "feature negotiation failed")
 #   IOMMU=1   q35 with an Intel IOMMU: the driver confined to its own memory
 #   CMDLINE=...  more for the kernel's command line (e.g. invariants=20)
 #   DRIVER_ARGS=...  more for rumpnic (e.g. -u 150: as uid 150, under seccomp)
@@ -54,6 +56,7 @@ true # HOLD
 /bin/rumpnic -v ${DRIVER_ARGS:-} > /tmp/rn.log 2>&1 &
 i=0; while ! grep -q 'bridged to' /tmp/rn.log && [ \$i -lt 300 ] && kill -0 \$! 2>/dev/null; do usleep 100000; i=\$((i+1)); done
 sed 's/^/rnic: /' /tmp/rn.log | grep -v '^rnic: *\$' | tail -n 40
+grep -q 'bridged to' /tmp/rn.log || { echo t > /proc/sysrq-trigger; for t in /proc/[0-9]*/task/*; do echo "rnic: task \$t \$(cat \$t/comm) \$(cut -d' ' -f3 \$t/stat) \$(cat \$t/syscall 2>/dev/null)"; done 2>/dev/null | grep -i rump; dmesg | grep -i 'vt-d\|dmar\|fault\|iommu\|vfio' | tail -n 20 | sed 's/^/rnic: dmesg: /'; }   # (stuck: where its threads wait)
 ifc=\$(sed -n 's/.* bridged to \([a-z0-9]*\).*/\1/p' /tmp/rn.log)
 ip link set \$ifc up
 udhcpc -i \$ifc -n -q -t 8 -s /bin/dhcp.sh 2>&1 | grep -v "^udhcpc: \(started\|broadcasting\|sending\|selecting\|lease\)"

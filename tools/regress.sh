@@ -179,8 +179,10 @@ s_devices() {
     # rump build, make -C drivers RUMP=..., docs/rump-nic.md)
     if [[ -x drivers/build/rumpnic ]]; then
       # (NIC:IOMMU:USER:BIND; with a user, it gives up root under seccomp;
-      # bind: the card gated after boot, through sysfs, as the live image does)
-      for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind rtl8139:-:150:bind virtio:1:150:-; do
+      # bind: the card gated after boot, through sysfs, as the live image does;
+      # virtio without the IOMMU: QEMU's virtio passes by a vIOMMU unless
+      # iommu_platform=on, which NetBSD's virtio does not negotiate: 0090)
+      for v in e1000:-:-:- igb:-:150:- pcnet:-:-:- e1000:1:150:- pcnet:1:150:bind rtl8139:-:150:bind virtio:-:150:-; do
         IFS=: read -r nic io u b <<< "$v"; [[ $io == - ]] && io=; [[ $u == - ]] && u=; [[ $b == - ]] && b=
         NIC=$nic IOMMU=$io BIND=$b DRIVER_ARGS=${u:+"-u $u"} timeout 300 nice tools/rumpnictest.sh "$(kname "$k")" "$BB" > "$work/r.log" 2>&1
         check "NetBSD's driver for $nic as a process (IOMMU=${io:-none}${u:+, as $u}${b:+, gated after boot}) $k" "$work/r.log" 'rumpnictest: PASS'
