@@ -901,7 +901,7 @@ static struct win *win_of_xw(xcb_window_t xw)
 
 static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind)
 {
-    struct bkmsg m = { type, 0, id, owner, { a0, a1, a2, a3 }, kind, 0 };
+    struct bkmsg m = { type, 0, id, owner, { a0, a1, a2, a3 }, kind, type == BKM_POINTER ? (int32_t)(now_ms() | 1) : 0 };
     say(&m);
 }
 

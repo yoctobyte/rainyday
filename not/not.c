@@ -1006,7 +1006,20 @@ static void call(struct call *c)
         return;
     }
     const char *name = call_name(c->q.nr);
-    if (verbose)
+    static struct rulsw_req last;       /* (verbose: the same call again from the same thread, a polling loop:
+                                           counted, not logged each time) */
+    static unsigned again;
+    int same = verbose && c->q.pid == last.pid && c->q.tid == last.tid && c->q.nr == last.nr &&
+               !memcmp(c->q.arg, last.arg, sizeof last.arg);
+    if (verbose && !same && again) {
+        fprintf(stderr, "not:   (%u more)\n", again);
+        again = 0;
+    }
+    if (same)
+        again++;
+    else if (verbose)
+        last = c->q;
+    if (verbose && !same)
         fprintf(stderr, "not: %d/%d %s(%#llx, %#llx, %#llx, %#llx | %#llx, %#llx)\n", c->q.pid, c->q.tid, name,
                 (unsigned long long)c->q.arg[0], (unsigned long long)c->q.arg[1],
                 (unsigned long long)c->q.arg[2], (unsigned long long)c->q.arg[3],

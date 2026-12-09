@@ -1046,7 +1046,11 @@ static void cb_run(struct call *c, struct cb *b, uint32_t api, const void *buf, 
     struct thr *t = thread(c->q.pid, c->q.tid, 1);
     if (!disp || !t || (len && poke(c->q.pid, at, buf, len)) || poke(c->q.pid, fr, &h, sizeof h) ||
         machine_frame(c, fr + 0x30, rip, rsp) || jump_ctx(c, j, disp, fr)) {
-        fprintf(stderr, "not: %d/%d: callback %u: no room or no dispatcher\n", c->q.pid, c->q.tid, api);
+        uint64_t lim = 0, bot = 0;
+        peek(c->q.pid, c->q.teb + 0x10, &lim, 8);
+        peek(c->q.pid, c->q.teb + 0x1478, &bot, 8);
+        fprintf(stderr, "not: %d/%d: callback %u: no room or no dispatcher (frame %#llx, len %u, stack %#llx..%#llx)\n",
+                c->q.pid, c->q.tid, api, (unsigned long long)j, len, (unsigned long long)bot, (unsigned long long)lim);
         /* (the first call fails) */
         *(uint64_t *)(b->ctx + CTX_RAX) = STATUS_UNSUCCESSFUL;
         if (!poke(c->q.pid, b->f, b->ctx, CTX_SIZE))
@@ -1088,6 +1092,21 @@ static void cb_saved(struct call *c, int64_t r)
     free(b);
 }
 
+/* (the stack grown for it: StackLimit there, on to the context) */
+static void cb_grown(struct call *c, int64_t r)
+{
+    struct cb *b = c->p;
+    if (r < 0) {
+        free(b->state);
+        free(b);
+        c->p = 0;
+        done(c, STATUS_UNSUCCESSFUL);
+        return;
+    }
+    poke(c->q.pid, c->q.teb + 0x10, &c->v[3], 8);
+    get_context(c, b->f, cb_saved);
+}
+
 void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state)
 {
     if (c->v[11] == CB_MAGIC && c->p) {   /* again, from the same call: its context as it is */
@@ -1113,6 +1132,21 @@ void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, 
     c->p = b;
     c->v[1] = api;
     c->v[2] = len;
+    /* its stack committed down to what the callback's frames need (the context twice, the buffer, the
+       UCALLOUT_FRAME) and 16 KiB for the callback: NOT's writes there do not fault into the stack's growth as
+       the thread's own do */
+    uint64_t limit = 0, bottom = 0, low = (c->q.rsp - 2 * CTX_SIZE - len - UCALLOUT_SIZE - 0x4000) & ~0xFFFull;
+    if (c->q.teb) {
+        peek(c->q.pid, c->q.teb + 0x10, &limit, 8);
+        peek(c->q.pid, c->q.teb + 0x1478, &bottom, 8);
+    }
+    if (bottom && low < limit && c->q.rsp > bottom && c->q.rsp <= limit + 0x10000) {
+        if (low < bottom)
+            low = bottom;
+        c->v[3] = low;
+        delegate(c, cb_grown, L_mprotect, low, limit - low, PROT_READ | PROT_WRITE, 0, 0, 0);
+        return;
+    }
     get_context(c, b->f, cb_saved);
 }
 

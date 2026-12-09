@@ -60,7 +60,8 @@ struct bkmsg {
     uint32_t type, len;     /* len: bytes after the header */
     uint64_t id, owner;
     int32_t a[4];
-    int32_t kind, pad;
+    int32_t kind, pad;      /* pad: BKM_POINTER's time, the helper's CLOCK_MONOTONIC milliseconds (0: not told):
+                               a double click told by when it happened, not by when NOT got to it */
 };
 
 #define BKM_MAX 4096        /* the largest message, header included */

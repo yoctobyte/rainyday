@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -101,7 +102,10 @@ static struct win *win_titled(const char *t)
 
 static void say(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind)
 {
-    struct bkmsg m = { type, 0, id, owner, { a0, a1, a2, a3 }, kind, 0 };
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int32_t ms = (int32_t)((uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000) | 1);
+    struct bkmsg m = { type, 0, id, owner, { a0, a1, a2, a3 }, kind, type == BKM_POINTER ? ms : 0 };
     if (send(3, &m, sizeof m, MSG_NOSIGNAL) != (ssize_t)sizeof m)
         exit(0);
 }

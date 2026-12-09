@@ -494,7 +494,7 @@ void display_input(void)
     }
     switch (m.type) {
     case BKM_POINTER:
-        win_pointer(m.id, m.kind, (int)m.owner, m.a);
+        win_pointer(m.id, m.kind, (int)m.owner, m.a, (uint32_t)m.pad);
         break;
     case BKM_KEY:
         win_key(m.id, m.kind != 0, (uint32_t)m.a[0], (uint32_t)m.a[1], (uint32_t)m.a[2]);

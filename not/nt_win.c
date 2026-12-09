@@ -5821,13 +5821,13 @@ void nt_user_get_system_menu(struct call *c)
     done_value(c, menu_handle(m));
 }
 
-static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4]);
+static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when);
 static int ll_take_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
 
-void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
+void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when)
 {
     uint32_t top = live_wnd(hwnd);
-    if (!top || ll_take_pointer(hwnd, kind, button, a))
+    if (!top || ll_take_pointer(hwnd, kind, button, a, when))
         return;
     int32_t *tr = (int32_t *)AREA(WND(top, rcWindow));
     int32_t sx = tr[0] + a[0], sy = tr[1] + a[1];      /* (the screen point, as NOT places the window) */
@@ -5906,7 +5906,7 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     static struct { uint32_t w, t; int button, nc; int32_t x, y; } first;
     int dbl = 0;
     if (kind == BK_PTR_DOWN) {
-        uint32_t t = (uint32_t)now_ms();
+        uint32_t t = when ? when : now_ms();    /* (the helper's time when it tells one: see backend_proto.h) */
         dbl = first.w == w && first.button == button && first.nc == (hit != HTCLIENT) && t - first.t <= 500 &&
               abs(sx - first.x) <= 2 && abs(sy - first.y) <= 2 &&
               (hit != HTCLIENT || (A32(OFF(A64(WND(w, pcls))) + W32K_CLS_style) & 0x0008 /* CS_DBLCLKS */));
@@ -6842,7 +6842,9 @@ static void focus_begin(struct call *c, uint32_t w, int dwp, uint64_t result_at)
     }
     s->dwp = dwp;
     s->result_at = result_at;
-    if (w && dwp && focus_wnd == w) {   /* (has it: nothing sent) */
+    if (w && focus_wnd == w) {          /* (has it: nothing sent, it the old one; as win32k's co_UserSetFocus: a
+                                           WM_SETFOCUS handler setting the focus to itself again, explorer's) */
+        s->old_h = hwnd_of(w);
         focus_step(c, s);
         return;
     }
@@ -8368,7 +8370,7 @@ struct llev {
     int key;
     uint64_t hwnd;
     int down, kind, button;
-    uint32_t vk, scan, ch;
+    uint32_t vk, scan, ch, when;
     int32_t a[4];
     int hooks[NHOOK], n, at;
     uint64_t deadline;
@@ -8415,7 +8417,7 @@ static void ll_pop(int keep)
         if (ev->key)
             win_key(ev->hwnd, ev->down, ev->vk, ev->scan, ev->ch);
         else
-            win_pointer(ev->hwnd, ev->kind, ev->button, ev->a);
+            win_pointer(ev->hwnd, ev->kind, ev->button, ev->a, ev->when);
         ll_replaying = 0;
     }
     free(ev);
@@ -8505,9 +8507,9 @@ static int ll_take(struct llev *proto, int id)
     return 1;
 }
 
-static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
+static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when)
 {
-    struct llev p = { .key = 0, .hwnd = hwnd, .kind = kind, .button = button };
+    struct llev p = { .key = 0, .hwnd = hwnd, .kind = kind, .button = button, .when = when };
     memcpy(p.a, a, 16);
     return ll_take(&p, WH_MOUSE_LL);
 }

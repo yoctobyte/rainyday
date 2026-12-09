@@ -60,6 +60,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+static int sf_sets, sf_kills;
+static LRESULT CALLBACK sfproc(HWND h, UINT m, WPARAM w, LPARAM l)  /* (WM_SETFOCUS: the focus set to itself again) */
+{
+    if (m == WM_SETFOCUS) {
+        if (++sf_sets < 50)
+            SetFocus(h);
+        return 0;
+    }
+    if (m == WM_KILLFOCUS)
+        sf_kills++;
+    return DefWindowProcW(h, m, w, l);
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -380,6 +393,20 @@ int main(void)
                u1, e1, u2, u3, e3);
         if (named && res && was == at && now && now != at && !u1 && e1 == 1412 && u2 && !u3 && e3 == 1411)
             printf("ntwin: class menu name and atom set, unregistered\n");
+    }
+    {   /* SetFocus to the window that has it: nothing sent, it returned (a WM_SETFOCUS handler doing so: no loop) */
+        WNDCLASSW sc = { 0, sfproc, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NotSetFocus" };
+        RegisterClassW(&sc);
+        HWND f = CreateWindowExW(0, L"NotSetFocus", L"sf", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 100, 60, 0, 0,
+                                 GetModuleHandleW(0), 0);
+        sf_sets = sf_kills = 0;
+        HWND before = SetFocus(f), again = SetFocus(f);
+        printf("ntwin: focus to itself: %d WM_SETFOCUS, %d WM_KILLFOCUS, again gives %s\n", sf_sets, sf_kills,
+               again == f ? "it" : "other");
+        if (sf_sets == 1 && sf_kills == 0 && again == f && GetFocus() == f)
+            printf("ntwin: focus set to itself again: nothing sent\n");
+        (void)before;
+        DestroyWindow(f);
     }
     printf("ntwin: done\n");
     return 0;
