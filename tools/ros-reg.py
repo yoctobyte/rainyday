@@ -316,6 +316,8 @@ def main():
                         lines += parse_rgs(path, "C:\\ReactOS\\system32\\" + mod)
                     except (AssertionError, IndexError, ValueError) as e:
                         print("ros-reg: %s: not taken (%r)" % (path, e), file=sys.stderr)
+    # the SAM and SECURITY hives' roots (setup makes them empty; samsrv and lsass fill them on their first start)
+    lines += [("HKLM", "SAM", None, None, None), ("HKLM", "SECURITY", None, None, None)]
     # the live CD's own: CLSID_Internet (not implemented, CORE-18625) named and its desktop icon hidden
     ie = "{871C5380-42A0-1069-A2EA-08002B30309D}"
     hdi = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\"

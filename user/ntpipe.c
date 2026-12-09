@@ -166,6 +166,44 @@ int main(void)
     CloseHandle(c2);
     CloseHandle(s2);
     CloseHandle(ov.hEvent);
+    {   /* an overlapped listen clears its (set) event as it starts; an overlapped read cancelled (CancelIo:
+           ERROR_OPERATION_ABORTED); a file's buffers flushed */
+        HANDLE ps = CreateNamedPipeW(L"\\\\.\\pipe\\notpipe-cancel", PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                     PIPE_TYPE_BYTE, 1, 512, 512, 0, 0);
+        OVERLAPPED o = { 0 };
+        o.hEvent = CreateEventW(0, TRUE, TRUE, 0);
+        BOOL lc = ConnectNamedPipe(ps, &o);
+        DWORD le = GetLastError(), lw = WaitForSingleObject(o.hEvent, 0);
+        HANDLE pc = CreateFileW(L"\\\\.\\pipe\\notpipe-cancel", GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        WaitForSingleObject(o.hEvent, 2000);
+        char cb[8];
+        OVERLAPPED ro = { 0 };
+        ro.hEvent = CreateEventW(0, TRUE, FALSE, 0);
+        BOOL rr = ReadFile(ps, cb, sizeof cb, 0, &ro);
+        DWORD re = GetLastError();
+        BOOL cx = CancelIo(ps);
+        DWORD n2 = 0;
+        BOOL gr = GetOverlappedResult(ps, &ro, &n2, TRUE);
+        DWORD ge = GetLastError();
+        WCHAR tmp[MAX_PATH], tf[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        GetTempFileNameW(tmp, L"nfl", 0, tf);
+        HANDLE fh = CreateFileW(tf, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        DWORD fw;
+        WriteFile(fh, "data", 4, &fw, 0);
+        BOOL fl = FlushFileBuffers(fh);
+        CloseHandle(fh);
+        DeleteFileW(tf);
+        CloseHandle(pc);
+        CloseHandle(ps);
+        CloseHandle(o.hEvent);
+        CloseHandle(ro.hEvent);
+        printf("ntpipe: cancel: listen %d %lu event %lu; read %d %lu cancel %d result %d %lu; flush %d\n", lc, le, lw, rr, re,
+               cx, gr, ge, fl);
+        if (!lc && le == ERROR_IO_PENDING && lw == WAIT_TIMEOUT && !rr && re == ERROR_IO_PENDING && cx && !gr &&
+            ge == ERROR_OPERATION_ABORTED && fl)
+            printf("ntpipe: cancel and flush right\n");
+    }
     {   /* LPC: a port served by a thread: the connection's information changed by the server, a request answered
            (the server's context with it), the client's close told; an unknown port's name not found */
         HMODULE nt = GetModuleHandleW(L"ntdll.dll");

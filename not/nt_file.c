@@ -1451,3 +1451,43 @@ void nt_unlock_file(struct call *c)
         }
     done(c, iosb(c, arg(c, 1), 0xC000007E /* STATUS_RANGE_NOT_LOCKED */, 0));
 }
+
+/* ---- NtFlushBuffersFile(handle, iosb): a file's data to its disk (fsync); a pipe's: at once ---- */
+
+static void flushed(struct call *c, int64_t r)
+{
+    uint32_t st = r < 0 ? from_errno(r) : STATUS_SUCCESS;
+    done(c, iosb(c, arg(c, 1), st, 0));
+}
+
+void nt_flush_buffers_file(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), -1);
+    if (!h || (h->kind != H_FILE && h->kind != H_PIPE && h->kind != H_DEVICE)) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (h->kind == H_FILE && h->fd >= 0) {
+        delegate(c, flushed, L_fsync, (uint64_t)h->fd, 0, 0, 0, 0, 0);
+        return;
+    }
+    flushed(c, 0);
+}
+
+/* ---- NtCancelIoFile(handle, iosb), NtCancelIoFileEx(handle, the I/O's iosb, iosb): its pending operations
+   (overlapped pipe reads and listens) answered STATUS_CANCELLED ---- */
+
+static void cancel(struct call *c, uint64_t out)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), -1);
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    int n = h->kind == H_PIPE ? pipe_cancel(c->q.pid, h) : 0;
+    uint32_t st = n || out == arg(c, 1) ? STATUS_SUCCESS : 0xC0000225u;    /* (Ex, nothing: STATUS_NOT_FOUND) */
+    done(c, iosb(c, out, st, 0));
+}
+
+void nt_cancel_io_file(struct call *c) { cancel(c, arg(c, 1)); }
+void nt_cancel_io_file_ex(struct call *c) { cancel(c, arg(c, 2)); }

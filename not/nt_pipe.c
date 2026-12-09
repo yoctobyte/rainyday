@@ -331,6 +331,9 @@ static void op_keep(struct call *c, struct pop *o, int sync, uint64_t event, uin
         o->pid = c->q.pid, o->iosb = iosb;
         if (event)
             o->event = event_ref(c->q.pid, event);
+        if (o->event)                   /* (cleared as the operation starts, as NT's I/O manager does: a reused
+                                           event set by an earlier one would say this one is over) */
+            event_obj_set(o->event, 0);
     }
     o->next = 0;
     struct pop **pp = &ops;
@@ -859,6 +862,25 @@ int pipes_gone(uint64_t tag)
             return 1;
         }
     return 0;
+}
+
+/* NtCancelIoFile: the handle's end's overlapped operations of the process, answered STATUS_CANCELLED */
+int pipe_cancel(int pid, struct handle *h)
+{
+    struct pinst *in = inst_of(h);
+    int n = 0;
+    for (struct pop *o = ops, *nx; o; o = nx) {
+        nx = o->next;
+        if (!o->c && o->pid == pid && o->in == in && in && o->end == (int)h->x[1]) {
+            op_unlink(o);
+            op_answer(o, 0xC0000120u /* STATUS_CANCELLED */, 0);
+            free(o);
+            n++;
+        }
+    }
+    if (n)
+        inst_maybe_free(in);
+    return n;
 }
 
 /* a process gone: its overlapped operations dropped (its handles close by handle_free) */

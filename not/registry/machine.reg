@@ -3,6 +3,10 @@ WINE REGISTRY Version 2
 
 #arch=win64
 
+[SAM] 0
+
+[SECURITY] 0
+
 [SOFTWARE] 0
 
 [SOFTWARE\\Classes] 0

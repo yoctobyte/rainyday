@@ -46,7 +46,7 @@
 /* Linux x86-64 system call numbers NOT delegates */
 enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
        L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
-       L_dup = 32, L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
+       L_dup = 32, L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_fsync = 74, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
 
 /* a call in progress: NOT's state for it until its answer */
 struct call {
@@ -114,6 +114,7 @@ void pipe_handle_close(struct handle *h);
 int pipes_gone(uint64_t tag);
 void pipes_process_gone(int pid);
 void pipes_tick(void);
+int pipe_cancel(int pid, struct handle *h);     /* its overlapped operations: cancelled; how many */
 /* LPC ports (nt_port.c) */
 void lpc_connect(struct call *c, const char *name, int secure);
 int port_handle_is_lpc(int pid, uint64_t h);
@@ -130,6 +131,7 @@ void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */
 typedef void handler(struct call *c);
+handler nt_flush_buffers_file, nt_cancel_io_file, nt_cancel_io_file_ex;
 handler nt_create_port, nt_listen_port, nt_accept_connect_port, nt_complete_connect_port, nt_request_port,
         nt_reply_port, nt_reply_wait_receive_port, nt_reply_wait_receive_port_ex;
 handler nt_query_information_process, nt_open_process, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
