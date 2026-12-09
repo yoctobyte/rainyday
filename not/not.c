@@ -242,6 +242,8 @@ void handle_free(int pid, uint64_t h)
     if (x) {
         if (x->kind == H_PIPE)
             pipe_handle_close(x);
+        if (x->kind == H_PORT)
+            port_handle_close(x);
         if (x->kind == H_FILE)
             file_locks_drop(pid, h);
         free(x->name);
@@ -334,6 +336,8 @@ void nt_duplicate_object(struct call *c)
     h->fd = -1;
     if (h->kind == H_PIPE)
         pipe_handle_dup(h);
+    if (h->kind == H_PORT)
+        port_handle_dup(h);
     if (s->fd >= 0) {                   /* (the fd duplicated in the process: the same open file, as NT's object) */
         c->v[5] = hv, c->v[6] = (uint64_t)s->fd;
         delegate(c, duplicated_fd, L_dup, (uint64_t)s->fd, 0, 0, 0, 0, 0);
@@ -354,6 +358,8 @@ void process_gone(int pid)
     for (int i = 0; i < NHANDLE; i++) {
         if (cl->h[i].kind == H_PIPE)
             pipe_handle_close(&cl->h[i]);
+        if (cl->h[i].kind == H_PORT)
+            port_handle_close(&cl->h[i]);
         free(cl->h[i].name);
         free(cl->h[i].path);
         obj_put(cl->h[i].o);
@@ -830,6 +836,15 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtConnectPort", nt_connect_port },
     { "NtSecureConnectPort", nt_secure_connect_port },
     { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
+    { "NtCreatePort", nt_create_port },
+    { "NtCreateWaitablePort", nt_create_port },
+    { "NtListenPort", nt_listen_port },
+    { "NtAcceptConnectPort", nt_accept_connect_port },
+    { "NtCompleteConnectPort", nt_complete_connect_port },
+    { "NtRequestPort", nt_request_port },
+    { "NtReplyPort", nt_reply_port },
+    { "NtReplyWaitReceivePort", nt_reply_wait_receive_port },
+    { "NtReplyWaitReceivePortEx", nt_reply_wait_receive_port_ex },
     { "NtRegisterThreadTerminatePort", nt_register_thread_terminate_port },
     { 0, 0 }
 };
@@ -1060,6 +1075,7 @@ int main(int argc, char **argv)
     }
     volatile uint8_t *kusd = kusd_open();
     reg_init();
+    ports_init();
     w32k_init();
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
@@ -1069,6 +1085,7 @@ int main(int argc, char **argv)
         reg_tick();
         win_timers();
         pipes_tick();
+        ports_tick();
         if (kusd) {
             static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NOT serves) */
             uint64_t now = mono_ns(CLOCK_MONOTONIC);
@@ -1118,7 +1135,7 @@ int main(int argc, char **argv)
             c->k(c, q.result);
         } else if (q.kind == RULSW_GONE) {
             w32k_call_gone(q.tag);
-            if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag))
+            if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag) || ports_gone(q.tag))
                 continue;
             struct call *c = call_of(q.tag);
             if (c) {

@@ -143,9 +143,8 @@ static void connect_port(struct call *c, int secure)
         return;
     }
     size_t n = strlen(name);
-    if (n < 8 || strcmp(name + n - 8, "\\ApiPort")) {
-        fprintf(stderr, "not: connect to port %s: none\n", name);
-        done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+    if (n < 8 || strcmp(name + n - 8, "\\ApiPort")) {     /* (any other: an LPC port, nt_port.c's) */
+        lpc_connect(c, name, secure);
         return;
     }
     /* the client's view of its section: PORT_VIEW Length 0, SectionHandle 8, SectionOffset 0x10, ViewSize 0x18 */
@@ -196,6 +195,10 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
 
 void nt_request_wait_reply_port(struct call *c)
 {
+    if (port_handle_is_lpc(c->q.pid, arg(c, 0))) {
+        nt_request_wait_reply_port_lpc(c);
+        return;
+    }
     if (!handle_get(c->q.pid, arg(c, 0), H_PORT)) {
         done(c, STATUS_INVALID_HANDLE);
         return;

@@ -2,6 +2,7 @@
    WaitNamedPipe, TransactNamedPipe, message bounds, DisconnectNamedPipe); overlapped ConnectNamedPipe and
    ReadFile. Prints "ntpipe: ... right" for each part that behaves as Windows does. */
 #include <windows.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,6 +25,64 @@ static DWORD WINAPI server(void *p)
     BOOL r2 = ReadFile(srv, buf, sizeof buf, &n, 0);    /* (the client's "bye") */
     printf("ntpipe: server connect %d read %d write %d %d bye %d\n", c, r, w, w2, r2 && n == 3);
     DisconnectNamedPipe(srv);
+    return 0;
+}
+
+/* LPC: ntdll's port calls (not in the SDK's headers) */
+typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } USTR;
+typedef struct { ULONG Length; HANDLE RootDirectory; USTR *ObjectName; ULONG Attributes; PVOID SD, SQOS; } OATTR;
+typedef struct {
+    USHORT DataLength, TotalLength, Type, DataInfoOffset;
+    ULONG_PTR Process, Thread;
+    ULONG MessageId;
+    SIZE_T ClientViewSize;
+    ULONG Data[16];
+} LPCMSG;
+typedef LONG (NTAPI *create_port_t)(HANDLE *, OATTR *, ULONG, ULONG, ULONG);
+typedef LONG (NTAPI *listen_t)(HANDLE, LPCMSG *);
+typedef LONG (NTAPI *accept_t)(HANDLE *, PVOID, LPCMSG *, BOOLEAN, PVOID, PVOID);
+typedef LONG (NTAPI *complete_t)(HANDLE);
+typedef LONG (NTAPI *connect_t)(HANDLE *, USTR *, PVOID, PVOID, PVOID, ULONG *, PVOID, ULONG *);
+typedef LONG (NTAPI *rwr_t)(HANDLE, PVOID *, LPCMSG *, LPCMSG *);
+typedef LONG (NTAPI *req_t)(HANDLE, LPCMSG *, LPCMSG *);
+typedef LONG (NTAPI *close_t)(HANDLE);
+static listen_t p_listen;
+static accept_t p_accept;
+static complete_t p_complete;
+static rwr_t p_rwr;
+static HANDLE lpc_srv;
+static int lpc_seen[4];                 /* the request's context right, its value, the close seen, info seen */
+
+static DWORD WINAPI lpc_server(void *p)
+{
+    (void)p;
+    LPCMSG m = { 0 };
+    if (p_listen(lpc_srv, &m) || m.Type != 10 || memcmp(m.Data, "hello", 5))
+        return 1;
+    lpc_seen[3] = 1;
+    memcpy(m.Data, "HELLO", 5);
+    HANDLE comm = 0;
+    if (p_accept(&comm, (PVOID)0x1234, &m, TRUE, 0, 0) || p_complete(comm))
+        return 2;
+    LPCMSG *reply = 0, r;
+    for (int i = 0; i < 4; i++) {
+        PVOID ctx = 0;
+        LPCMSG in = { 0 };
+        if (p_rwr(lpc_srv, &ctx, reply, &in))
+            return 3;
+        if (in.Type == 1) {             /* LPC_REQUEST: its number doubled */
+            lpc_seen[0] = ctx == (PVOID)0x1234;
+            lpc_seen[1] = (int)in.Data[0];
+            r = in;
+            r.Data[0] = in.Data[0] * 2;
+            reply = &r;
+        } else if (in.Type == 5) {      /* LPC_PORT_CLOSED */
+            lpc_seen[2] = ctx == (PVOID)0x1234;
+            break;
+        } else
+            reply = 0;
+    }
+    CloseHandle(comm);
     return 0;
 }
 
@@ -107,5 +166,42 @@ int main(void)
     CloseHandle(c2);
     CloseHandle(s2);
     CloseHandle(ov.hEvent);
+    {   /* LPC: a port served by a thread: the connection's information changed by the server, a request answered
+           (the server's context with it), the client's close told; an unknown port's name not found */
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        create_port_t p_create = (create_port_t)GetProcAddress(nt, "NtCreatePort");
+        connect_t p_connect = (connect_t)GetProcAddress(nt, "NtConnectPort");
+        req_t p_req = (req_t)GetProcAddress(nt, "NtRequestWaitReplyPort");
+        close_t p_close = (close_t)GetProcAddress(nt, "NtClose");
+        p_listen = (listen_t)GetProcAddress(nt, "NtListenPort");
+        p_accept = (accept_t)GetProcAddress(nt, "NtAcceptConnectPort");
+        p_complete = (complete_t)GetProcAddress(nt, "NtCompleteConnectPort");
+        p_rwr = (rwr_t)GetProcAddress(nt, "NtReplyWaitReceivePort");
+        WCHAR pn[] = L"\\NotTestPort", bad[] = L"\\NotNoSuchPort";
+        USTR name = { sizeof pn - 2, sizeof pn, pn }, bname = { sizeof bad - 2, sizeof bad, bad };
+        OATTR oa = { sizeof oa, 0, &name, 0, 0, 0 };
+        LONG cs = p_create(&lpc_srv, &oa, 64, sizeof(LPCMSG), 0);
+        HANDLE t = CreateThread(0, 0, lpc_server, 0, 0, 0);
+        char info[8] = "hello";
+        ULONG il = 5, ml = 0;
+        SECURITY_QUALITY_OF_SERVICE q = { sizeof q, SecurityImpersonation, SECURITY_DYNAMIC_TRACKING, TRUE };
+        HANDLE cl = 0, cl2 = 0;
+        LONG cn = p_connect(&cl, &name, &q, 0, 0, &ml, info, &il);
+        LPCMSG req = { 0 }, rep = { 0 };
+        req.DataLength = 4;
+        req.TotalLength = (USHORT)(offsetof(LPCMSG, Data) + 4);
+        req.Data[0] = 21;
+        LONG rq = p_req(cl, &req, &rep);
+        p_close(cl);
+        DWORD tw = WaitForSingleObject(t, 5000), tx = 99;
+        GetExitCodeThread(t, &tx);
+        LONG nf = p_connect(&cl2, &bname, &q, 0, 0, 0, 0, 0);
+        p_close(lpc_srv);
+        printf("ntpipe: lpc %lx %lx %.5s %lu %lx %lu %d %d %d %d; %lu %lu; %lx\n", (unsigned long)cs, (unsigned long)cn, info, il,
+               (unsigned long)rq, rep.Data[0], lpc_seen[0], lpc_seen[1], lpc_seen[2], lpc_seen[3], tw, tx, (unsigned long)nf);
+        if (!cs && !cn && !memcmp(info, "HELLO", 5) && !rq && rep.Data[0] == 42 && rep.Type == 2 && lpc_seen[0] &&
+            lpc_seen[1] == 21 && lpc_seen[2] && lpc_seen[3] && tw == WAIT_OBJECT_0 && tx == 0 && nf == (LONG)0xC0000034)
+            printf("ntpipe: lpc port right\n");
+    }
     return 0;
 }

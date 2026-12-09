@@ -114,12 +114,24 @@ void pipe_handle_close(struct handle *h);
 int pipes_gone(uint64_t tag);
 void pipes_process_gone(int pid);
 void pipes_tick(void);
+/* LPC ports (nt_port.c) */
+void lpc_connect(struct call *c, const char *name, int secure);
+int port_handle_is_lpc(int pid, uint64_t h);
+void nt_request_wait_reply_port_lpc(struct call *c);
+void port_handle_close(struct handle *h);
+void port_handle_dup(struct handle *h);
+int ports_gone(uint64_t tag);
+void ports_tick(void);
+void ports_init(void);
+struct obj *event_named_new(const char *name, int set, int manual);   /* NOT's own, kept (nt_sync.c) */
 struct obj *event_ref(int pid, uint64_t h);     /* an event's object, referenced (0: not an event) */
 void event_obj_set(struct obj *o, int set);
 void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */
 typedef void handler(struct call *c);
+handler nt_create_port, nt_listen_port, nt_accept_connect_port, nt_complete_connect_port, nt_request_port,
+        nt_reply_port, nt_reply_wait_receive_port, nt_reply_wait_receive_port_ex;
 handler nt_query_information_process, nt_open_process, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
         nt_query_information_thread, nt_set_information_thread, nt_terminate_process, nt_test_alert,
         nt_query_performance_counter, nt_query_default_locale, nt_query_default_ui_language,
