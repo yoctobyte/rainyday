@@ -556,6 +556,47 @@ int main(int argc, char **argv)
         if (l1 == 1 && l2 == 2 && r2 && t2 == RGB(4, 5, 6) && cb2.right == 5 && r1 && t1 == RGB(1, 2, 3) && cb1.right == 10 &&
             cur == b1 && !bad)
             printf("ntpaint: savedc right\n");
+        /* palettes: made, their entries read back and changed, selected, realized (true colour: none) */
+        struct { WORD ver, n; PALETTEENTRY e[4]; } lp = { 0x300, 4, { { 1, 2, 3, 0 }, { 10, 20, 30, 0 }, { 255, 0, 0, 0 },
+                                                                      { 0, 0, 255, 0 } } };
+        HPALETTE pal = CreatePalette((LOGPALETTE *)&lp);
+        PALETTEENTRY got[4] = { 0 };
+        UINT ng = pal ? GetPaletteEntries(pal, 1, 4, got) : 0, cnt = pal ? GetPaletteEntries(pal, 0, 0, 0) : 0;
+        PALETTEENTRY nw = { 9, 8, 7, 0 };
+        UINT ns = pal ? SetPaletteEntries(pal, 3, 1, &nw) : 0;
+        PALETTEENTRY back = { 0 };
+        GetPaletteEntries(pal, 3, 1, &back);
+        HPALETTE old = SelectPalette(sd, pal, FALSE);
+        UINT real = RealizePalette(sd);
+        HGDIOBJ curp = GetCurrentObject(sd, OBJ_PAL);
+        HPALETTE again = SelectPalette(sd, old, FALSE);
+        printf("ntpaint: palette %d got %u (%d %d) count %u set %u (%d) old %d real %u cur %d again %d\n", pal != 0, ng,
+               got[0].peGreen, got[2].peBlue, cnt, ns, back.peRed, old == GetStockObject(DEFAULT_PALETTE), real,
+               curp == pal, again == pal);
+        if (pal && ng == 3 && got[0].peGreen == 20 && got[2].peBlue == 255 && cnt == 4 && ns == 1 && back.peRed == 9 &&
+            old == GetStockObject(DEFAULT_PALETTE) && real != GDI_ERROR && curp == pal && again == pal)
+            printf("ntpaint: palette right\n");
+        DeleteObject(pal);
+        /* a monochrome pattern brush: its colours the DC's when PatBlt was called (even if set back right after,
+           before the batch went), its pattern from the brush origin */
+        {
+            static WORD chk[8] = { 0xaaaa, 0x5555, 0xaaaa, 0x5555, 0xaaaa, 0x5555, 0xaaaa, 0x5555 };
+            HDC pd = CreateCompatibleDC(0);
+            HBITMAP pb = CreateCompatibleBitmap(GetDC(0), 16, 8), pob = (HBITMAP)SelectObject(pd, pb);
+            HBITMAP mono = CreateBitmap(8, 8, 1, 1, chk);
+            HBRUSH hb = CreatePatternBrush(mono), obr = (HBRUSH)SelectObject(pd, hb);
+            COLORREF ot = SetTextColor(pd, 0x02000080), ob = SetBkColor(pd, RGB(0, 200, 0));
+            PatBlt(pd, 0, 0, 8, 8, PATCOPY);
+            SetBrushOrgEx(pd, 1, 0, 0);
+            PatBlt(pd, 8, 0, 8, 8, PATCOPY);
+            SetTextColor(pd, ot), SetBkColor(pd, ob);
+            COLORREF p00 = GetPixel(pd, 0, 0), p10 = GetPixel(pd, 1, 0), q8 = GetPixel(pd, 8, 0);
+            printf("ntpaint: pattern %06lx %06lx shifted %06lx\n", p00, p10, q8);
+            if (p00 == RGB(0, 200, 0) && p10 == RGB(128, 0, 0) && q8 == RGB(128, 0, 0))
+                printf("ntpaint: pattern colours right\n");
+            SelectObject(pd, obr), SelectObject(pd, pob);
+            DeleteObject(hb), DeleteObject(mono), DeleteObject(pb), DeleteDC(pd);
+        }
         SelectObject(sd, so);
         DeleteDC(sd);
         DeleteObject(b1);

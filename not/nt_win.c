@@ -2139,6 +2139,10 @@ static uint64_t dwp_begin(struct call *c, uint64_t count);
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
+    if (routine == 0x35) {              /* ONEPARAM_ROUTINE_REALIZEPALETTE (after POSTQUITMESSAGE 51, PREPAREFORLOGOFF) */
+        done_value(c, gdi_realize_palette(param));
+        return 1;
+    }
     if (routine == 0x1e) {              /* ONEPARAM_ROUTINE_BEGINDEFERWNDPOS (just before WINDOWFROMDC, 31) */
         done_value(c, dwp_begin(c, param));
         return 1;

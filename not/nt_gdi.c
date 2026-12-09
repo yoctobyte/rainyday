@@ -76,6 +76,10 @@ struct gobj {
     struct dcsave *saves;               /* DCs: SaveDC's, the latest first */
     int nsaves;
     uint32_t dcx;                       /* window DCs: GetDCEx's flags (0: GetDC's, BeginPaint's: by the style) */
+    uint32_t *pe;                       /* palettes: their entries (PALETTEENTRY: R, G, B, flags) */
+    int npe;
+    uint64_t hpal;                      /* DCs: the palette selected (0: the default) */
+    int32_t brush_org[2];               /* DCs: the brush origin, as the batch has it (DC_ATTR's is ahead of it) */
     struct rset *vis;                   /* (GetDCEx's region or update, device coordinates: SelectClipRgn's
                                            NULL does not take it away) */
 };
@@ -233,6 +237,7 @@ static void gobj_free(uint64_t h)
     memset(AREA(GE(i)), 0, W32K_GDI_TABLE_ENTRY_SIZE);
     free(o->lf);
     free(o->pat);
+    free(o->pe);
     bm_free(o->bm);
     dib_free(o);
     rs_free(o->rs);
@@ -316,7 +321,17 @@ void gdi_init(void)
     stock[19] = make_brush(0, 0x000000, 1, LO_PEN);     /* DC_PEN */
     stock_fonts();
     stock[20] = bitmap_make(0, 1, 1, 1, 1);
-    /* (the palette, 15: later) */
+    {                                   /* DEFAULT_PALETTE: the 20 static colours */
+        static const uint32_t vga[20] = { 0x000000, 0x000080, 0x008000, 0x008080, 0x800000, 0x800080, 0x808000, 0xC0C0C0,
+                                          0xC0DCC0, 0xF0CAA6, 0xF0FBFF, 0xA4A0A0, 0x808080, 0x0000FF, 0x00FF00, 0x00FFFF,
+                                          0xFF0000, 0xFF00FF, 0xFFFF00, 0xFFFFFF };   /* (as PALETTEENTRY: R low) */
+        struct gobj *p;
+        stock[15] = gobj_new(LO_PALETTE, 0, 1, &p);
+        if (stock[15] && (p->pe = malloc(sizeof vga))) {
+            memcpy(p->pe, vga, sizeof vga);
+            p->npe = 20;
+        }
+    }
     for (int i = 0; i < 31; i++)        /* the system colours' brushes (gpsi->ahbrSystem) */
         A64(OFF_SI + W32K_SERVERINFO_ahbrSystem + 8 * (uint32_t)i) =
             make_brush(0, A32(OFF_SI + W32K_SERVERINFO_argbSystem + 4 * (uint32_t)i), 1, LO_BRUSH);
@@ -707,7 +722,7 @@ static uint32_t brush_color(uint64_t hbr, uint32_t dc_brush)
 static uint32_t rop3(uint8_t r, uint32_t p, uint32_t s, uint32_t d);
 
 /* a pattern brush's pixel at a point of the surface (as the pattern repeats from its corner), in a DC's colours */
-struct pattern { const uint32_t *px; uint32_t fg, bg; int mono; };
+struct pattern { const uint32_t *px; uint32_t fg, bg; int mono; int32_t ox, oy; };   /* (ox, oy: the brush origin) */
 
 static int pattern_of(uint64_t hbr, struct gobj *dc, struct pattern *p)
 {
@@ -719,12 +734,14 @@ static int pattern_of(uint64_t hbr, struct gobj *dc, struct pattern *p)
     p->mono = b->pat_mono;
     p->fg = a ? to_px(*(uint32_t *)(a + W32K_DC_ATTR_crForegroundClr)) : 0;
     p->bg = a ? to_px(*(uint32_t *)(a + W32K_DC_ATTR_crBackgroundClr)) : 0xFFFFFF;
+    p->ox = dc->brush_org[0];
+    p->oy = dc->brush_org[1];
     return 1;
 }
 
 static inline uint32_t pattern_at(const struct pattern *p, int32_t x, int32_t y)
 {
-    uint32_t v = p->px[(y & 7) * 8 + (x & 7)];
+    uint32_t v = p->px[((y - p->oy) & 7) * 8 + ((x - p->ox) & 7)];
     return p->mono ? (v ? p->bg : p->fg) : v;
 }
 
@@ -2039,16 +2056,26 @@ void gdi_batch_flush(struct call *c)
         case 0:                         /* GdiBCPatBlt */
             if (dc && size >= W32K_GDIBSPATBLT_SIZE) {
                 /* (the DC's viewport, as win32k takes it: gdi32 leaves the command's ptlViewportOrg unset) */
-                const uint8_t *da = attr_ptr(dc->pid, dc->attr);
+                uint8_t *da = attr_ptr(dc->pid, dc->attr);
                 int32_t vo[2] = { 0, 0 };
+                uint32_t keep[2] = { 0, 0 };
                 if (da) {
                     const int32_t *v = (const int32_t *)(da + W32K_DC_ATTR_ptlViewportOrg), *wo = (const int32_t *)(da + W32K_DC_ATTR_ptlWindowOrg);
                     vo[0] = v[0] - wo[0], vo[1] = v[1] - wo[1];
+                    /* (the text and background colours of its moment, a pattern's two: they may be set back since) */
+                    keep[0] = *(uint32_t *)(da + W32K_DC_ATTR_crForegroundClr);
+                    keep[1] = *(uint32_t *)(da + W32K_DC_ATTR_crBackgroundClr);
+                    *(uint32_t *)(da + W32K_DC_ATTR_crForegroundClr) = *(const uint32_t *)(p + W32K_GDIBSPATBLT_crForegroundClr);
+                    *(uint32_t *)(da + W32K_DC_ATTR_crBackgroundClr) = *(const uint32_t *)(p + W32K_GDIBSPATBLT_crBackgroundClr);
                 }
                 pat_blt(dc, *(const int32_t *)(p + W32K_GDIBSPATBLT_nXLeft), *(const int32_t *)(p + W32K_GDIBSPATBLT_nYLeft),
                         *(const int32_t *)(p + W32K_GDIBSPATBLT_nWidth), *(const int32_t *)(p + W32K_GDIBSPATBLT_nHeight),
                         *(const uint32_t *)(p + W32K_GDIBSPATBLT_dwRop), *(const uint64_t *)(p + W32K_GDIBSPATBLT_hbrush),
                         *(const uint32_t *)(p + W32K_GDIBSPATBLT_crBrushClr), vo[0], vo[1]);
+                if (da) {
+                    *(uint32_t *)(da + W32K_DC_ATTR_crForegroundClr) = keep[0];
+                    *(uint32_t *)(da + W32K_DC_ATTR_crBackgroundClr) = keep[1];
+                }
             }
             break;
         case 7:                         /* GdiBCDelObj */
@@ -2063,6 +2090,10 @@ void gdi_batch_flush(struct call *c)
             if (dc && size >= W32K_GDIBSEXTSELCLPRGN_SIZE)
                 clip_set(dc, (*(const uint32_t *)(p + W32K_GDIBSEXTSELCLPRGN_fnMode) & 0x80000000u) ? 0 :
                          (const int32_t *)(p + W32K_GDIBSEXTSELCLPRGN_rcl));
+            break;
+        case 4:                         /* GdiBCSetBrushOrg: patterns repeat from there */
+            if (dc && size >= W32K_GDIBSSETBRHORG_ptlBrushOrigin + 8)    /* (gdi32 set DC_ATTR's already) */
+                memcpy(dc->brush_org, p + W32K_GDIBSSETBRHORG_ptlBrushOrigin, 8);
             break;
         case 6:                         /* GdiBCSelObj: (a font: gdi32 keeps it in DC_ATTR's hlfntNew) */
             break;
@@ -3967,6 +3998,76 @@ uint64_t gdi_ctlcolor_default(uint64_t hdc, uint32_t msg)
     return A64(OFF_SI + W32K_SERVERINFO_ahbrSystem + 8 * bg);
 }
 
+/* ---- palettes: kept and given back; the display is true colour, so nothing is realized into it ---- */
+
+/* NtGdiCreatePaletteInternal(LOGPALETTE *, entries) */
+void nt_gdi_create_palette_internal(struct call *c)
+{
+    uint32_t n = (uint32_t)arg(c, 1);
+    uint32_t *pe = n && n <= 65536 ? malloc(4 * (size_t)n) : 0;
+    struct gobj *o;
+    uint64_t h = 0;
+    if (pe && !peek(c->q.pid, arg(c, 0) + 4, pe, 4 * n) && (h = gobj_new(LO_PALETTE, c->q.pid, 0, &o))) {
+        o->pe = pe;
+        o->npe = (int)n;
+        pe = 0;
+    }
+    free(pe);
+    done_value(c, h);
+}
+
+static struct gobj *palette_get(uint64_t h)
+{
+    return h == stock[15] ? gobjs[h & 0xFFFF] : gobj_get(h, LO_PALETTE);
+}
+
+/* NtGdiDoPalette(hpal, start, count, PALETTEENTRY *, function, inbound): GdiPalAnimate 0, SetEntries 1,
+   GetEntries 2 (no buffer: how many), GetSystemEntries 3 (the default's); colour tables (4, 5) not here: 0 */
+void nt_gdi_do_palette(struct call *c)
+{
+    uint32_t fn = (uint32_t)arg(c, 4), start = (uint32_t)arg(c, 1), n = (uint32_t)arg(c, 2);
+    struct gobj *p = palette_get(fn == 3 ? stock[15] : arg(c, 0));
+    if (!p || !p->pe || fn > 3) {
+        done_value(c, 0);
+        return;
+    }
+    if (fn == 2 && !arg(c, 3)) {
+        done_value(c, (uint64_t)p->npe);
+        return;
+    }
+    if (start >= (uint32_t)p->npe) {
+        done_value(c, 0);
+        return;
+    }
+    if (n > (uint32_t)p->npe - start)
+        n = (uint32_t)p->npe - start;
+    int bad = fn <= 1 ? (p->pid ? peek(c->q.pid, arg(c, 3), p->pe + start, 4 * n) : 1)
+                      : poke(c->q.pid, arg(c, 3), p->pe + start, 4 * n);
+    done_value(c, bad ? 0 : n);
+}
+
+/* NtUserSelectPalette(hdc, hpal, force background): the palette before */
+uint64_t gdi_select_palette(uint64_t hdc, uint64_t hpal)
+{
+    struct gobj *dc = gobj_get(hdc, LO_DC);
+    if (!dc || !palette_get(hpal))
+        return 0;
+    uint64_t old = dc->hpal ? dc->hpal : stock[15];
+    dc->hpal = hpal == stock[15] ? 0 : hpal;
+    return old;
+}
+
+void nt_user_select_palette(struct call *c)
+{
+    done_value(c, gdi_select_palette(arg(c, 0), arg(c, 1)));
+}
+
+/* RealizePalette (NtUserCallOneParam): entries mapped into the system palette: none, a true colour display */
+uint32_t gdi_realize_palette(uint64_t hdc)
+{
+    return gobj_get(hdc, LO_DC) ? 0 : 0xFFFFFFFFu;
+}
+
 /* NtGdiGetDCObject(hdc, GDI_OBJECT_TYPE_*): GetCurrentObject's font, bitmap, palette (gdi32 reads the pen and the
    brush from DC_ATTR itself) */
 void nt_gdi_get_dc_object(struct call *c)
@@ -3981,8 +4082,8 @@ void nt_gdi_get_dc_object(struct call *c)
         h = *(uint64_t *)(a + W32K_DC_ATTR_hlfntNew);
     else if (type == 0x00050000)        /* GDI_OBJECT_TYPE_BITMAP: a memory DC's, else the 1x1 default */
         h = dc->memory && dc->hbm ? dc->hbm : stock[20];
-    else if (type == 0x00080000)        /* GDI_OBJECT_TYPE_PALETTE: the default */
-        h = stock[15];
+    else if (type == 0x00080000)        /* GDI_OBJECT_TYPE_PALETTE: the one selected, else the default */
+        h = dc->hpal ? dc->hpal : stock[15];
     else if (type == 0x00100000)
         h = *(uint64_t *)(a + W32K_DC_ATTR_hbrush);
     else if (type == 0x00300000 || type == 0x00500000)
