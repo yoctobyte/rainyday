@@ -522,7 +522,7 @@ static int try_wait(struct waiter *w)
         /* an object: signaled (for this thread); a thread: gone */
         set[i] = hs[i]->o ? ready(hs[i]->o, pid, tid)
                  : hs[i]->kind == H_PROCESS || hs[i]->x[2] ? proc_handle_signaled(hs[i])    /* (one it made) */
-                 : thread_exited(pid, hs[i]->x[0]);
+                 : thread_exited(hs[i]->x[3] ? (int)hs[i]->x[3] : pid, hs[i]->x[0]);
     }
     if (w->all) {
         for (int i = 0; i < w->n; i++)

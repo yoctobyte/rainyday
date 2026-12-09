@@ -70,6 +70,13 @@ static int region(int pid, uint64_t addr, uint64_t *lo, uint64_t *hi, char perms
     char path[64], line[512];
     snprintf(path, sizeof path, "/proc/%d/maps", pid);
     FILE *f = fopen(path, "r");
+    int t;
+    if (f && fgetc(f) == EOF && (t = thread_live_tid(pid))) {  /* (its first thread gone: its maps by another) */
+        fclose(f);
+        snprintf(path, sizeof path, "/proc/%d/maps", t);
+        f = fopen(path, "r");
+    } else if (f)
+        rewind(f);
     if (!f)
         return -1;
     uint64_t prev_end = 0x10000;
@@ -170,12 +177,146 @@ static void alloc_committed(struct call *c, int64_t r)
     alloc_finish(c, c->v[0], c->v[1]);
 }
 
+/* ---- another running process's memory (VirtualAllocEx, VirtualFreeEx, VirtualProtectEx): the Linux calls
+   run by one of its threads (remote_run), the answer the requester's. Requester's v as above, 7 the process,
+   8 the step, 9 what: 0 anywhere, 1 a reservation at base, 2 a commit ---- */
+
+static void remote_fin(struct call *held, struct call *c, uint32_t st, uint64_t base, uint64_t size)
+{
+    remote_end(held);
+    if (st)
+        done(c, st);
+    else
+        alloc_finish(c, base, size);
+}
+
+static void ralloc_k(struct call *held, int64_t r)
+{
+    struct call *c = remote_req(held);
+    int pid = (int)c->v[7];
+    switch (c->v[8]) {
+    case 0:                             /* anywhere: the big mapping, then its head and tail cut */
+        if (r < 0 && r > -4096) {
+            remote_fin(held, c, STATUS_NO_MEMORY, 0, 0);
+            return;
+        }
+        c->v[4] = (uint64_t)r;
+        c->v[6] = ((uint64_t)r + GRAN - 1) & ~(GRAN - 1);
+        c->v[8] = 1;
+        if (c->v[6] > c->v[4]) {
+            delegate(held, ralloc_k, L_munmap, c->v[4], c->v[6] - c->v[4], 0, 0, 0, 0);
+            return;
+        }
+        /* fall through */
+    case 1: {
+        uint64_t end = c->v[6] + c->v[1], big_end = c->v[4] + c->v[5];
+        c->v[8] = 2;
+        if (big_end > end) {
+            delegate(held, ralloc_k, L_munmap, end, big_end - end, 0, 0, 0, 0);
+            return;
+        }
+    }
+        /* fall through */
+    case 2:
+        res_add(pid, c->v[6], c->v[1], (uint32_t)c->v[3]);
+        remote_fin(held, c, 0, c->v[6], c->v[1]);
+        return;
+    case 3:                             /* a mapping at base */
+        if (r < 0 && r > -4096) {
+            remote_fin(held, c, STATUS_CONFLICTING_ADDRESSES, 0, 0);
+            return;
+        }
+        if (c->v[2] & MEM_RESERVE)
+            res_add(pid, c->v[0], c->v[1], (uint32_t)c->v[3]);
+        remote_fin(held, c, 0, c->v[0], c->v[1]);
+        return;
+    case 4:                             /* a commit: not mapped there yet, a new mapping */
+        if (r == -12) {
+            c->v[8] = 3;
+            delegate(held, ralloc_k, L_mmap, c->v[0], c->v[1], (uint64_t)linux_prot((uint32_t)c->v[3]),
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, (uint64_t)-1, 0);
+            return;
+        }
+        remote_fin(held, c, r < 0 ? from_errno(r) : 0, c->v[0], c->v[1]);
+        return;
+    }
+}
+
+static void ralloc_go(struct call *c, struct call *held)
+{
+    int prot = c->v[2] & MEM_COMMIT ? linux_prot((uint32_t)c->v[3]) : PROT_NONE;
+    if (c->v[9] == 0) {
+        c->v[8] = 0;
+        delegate(held, ralloc_k, L_mmap, 0, c->v[5], (uint64_t)prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                 (uint64_t)-1, 0);
+    } else if (c->v[9] == 1) {
+        c->v[8] = 3;
+        delegate(held, ralloc_k, L_mmap, c->v[0], c->v[1], (uint64_t)prot,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, (uint64_t)-1, 0);
+    } else {
+        c->v[8] = 4;
+        delegate(held, ralloc_k, L_mprotect, c->v[0], c->v[1], (uint64_t)prot, 0, 0, 0);
+    }
+}
+
+/* VirtualFreeEx: v 0 base, 1 size, 2 type, 7 the process */
+static void rfree_k(struct call *held, int64_t r)
+{
+    struct call *c = remote_req(held);
+    if (r >= 0 && (c->v[2] & MEM_RELEASE)) {
+        struct res *x = res_find((int)c->v[7], c->v[0]);
+        if (x && x->base == c->v[0])
+            x->pid = 0;
+    }
+    remote_fin(held, c, r < 0 ? from_errno(r) : 0, c->v[0], c->v[1]);
+}
+
+static void rfree_go(struct call *c, struct call *held)
+{
+    if (c->v[2] & MEM_RELEASE)
+        delegate(held, rfree_k, L_munmap, c->v[0], c->v[1], 0, 0, 0, 0);
+    else
+        delegate(held, rfree_k, L_mmap, c->v[0], c->v[1], PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, (uint64_t)-1, 0);
+}
+
+/* VirtualProtectEx: v 0 base, 1 size, 2 the old protection, 3 the Linux one */
+static void rprot_k(struct call *held, int64_t r)
+{
+    struct call *c = remote_req(held);
+    if (r < 0) {
+        remote_fin(held, c, r == -12 ? STATUS_MEMORY_NOT_ALLOCATED : from_errno(r), 0, 0);
+        return;
+    }
+    uint32_t old = (uint32_t)c->v[2];
+    if (poke(c->q.pid, arg(c, 4), &old, 4)) {
+        remote_fin(held, c, STATUS_ACCESS_VIOLATION, 0, 0);
+        return;
+    }
+    remote_fin(held, c, 0, c->v[0], c->v[1]);
+}
+
+static void rprot_go(struct call *c, struct call *held)
+{
+    delegate(held, rprot_k, L_mprotect, c->v[0], c->v[1], c->v[3], 0, 0, 0);
+}
+
+/* the running process a handle names, other than the caller (0: the caller's own; -1: not a process) */
+static int other_process(struct call *c)
+{
+    if (arg(c, 0) == (uint64_t)-1)
+        return 0;
+    int pid = proc_handle_pid(c->q.pid, arg(c, 0));
+    return !pid ? -1 : pid == c->q.pid ? 0 : pid;
+}
+
 void nt_allocate_virtual_memory(struct call *c)
 {
     if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 0))      /* (a process made, not started yet) */
         return;
-    if (arg(c, 0) != (uint64_t)-1) {
-        done(c, STATUS_NOT_IMPLEMENTED);        /* (another process's: later) */
+    int other = other_process(c);
+    if (other < 0) {
+        done(c, STATUS_INVALID_HANDLE);
         return;
     }
     uint64_t base = 0, size = 0;
@@ -203,6 +344,13 @@ void nt_allocate_virtual_memory(struct call *c)
     c->v[1] = size;
     c->v[2] = type;
     c->v[3] = protect;
+    if (other) {
+        c->v[5] = size + GRAN;
+        c->v[7] = (uint64_t)other;
+        c->v[9] = !base ? 0 : (type & MEM_RESERVE) ? 1 : 2;
+        remote_run(other, c, ralloc_go);
+        return;
+    }
     if (!base) {
         c->v[5] = size + GRAN;
         delegate(c, alloc_mapped_anywhere, L_mmap, 0, c->v[5], (uint64_t)prot,
@@ -236,10 +384,12 @@ void nt_free_virtual_memory(struct call *c)
     uint64_t base = 0, size = 0;
     if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 1))      /* (a process made, not started yet) */
         return;
-    if (arg(c, 0) != (uint64_t)-1) {
-        done(c, STATUS_NOT_IMPLEMENTED);
+    int other = other_process(c), pid = other > 0 ? other : c->q.pid;
+    if (other < 0) {
+        done(c, STATUS_INVALID_HANDLE);
         return;
     }
+    c->v[7] = (uint64_t)pid;
     if (peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, 2), &size, 8)) {
         done(c, STATUS_ACCESS_VIOLATION);
         return;
@@ -247,7 +397,7 @@ void nt_free_virtual_memory(struct call *c)
     uint32_t type = (uint32_t)arg(c, 3);
     c->v[2] = type;
     if (type & MEM_RELEASE) {
-        struct res *x = res_find(c->q.pid, base);
+        struct res *x = res_find(pid, base);
         if (!x || (size == 0 && x->base != base)) {
             done(c, STATUS_MEMORY_NOT_ALLOCATED);
             return;
@@ -260,6 +410,10 @@ void nt_free_virtual_memory(struct call *c)
         c->v[1] = (size + 0xFFF) & ~0xFFFull;
         /* (alloc_finish writes base and size back through arguments 1 and 3: point 3 at 2) */
         c->q.arg[3] = c->q.arg[2];
+        if (other) {
+            remote_run(other, c, rfree_go);
+            return;
+        }
         delegate(c, free_done, L_munmap, c->v[0], c->v[1], 0, 0, 0, 0);
         return;
     }
@@ -268,6 +422,10 @@ void nt_free_virtual_memory(struct call *c)
         c->v[0] = base & ~0xFFFull;
         c->v[1] = end - c->v[0];
         c->q.arg[3] = c->q.arg[2];
+        if (other) {
+            remote_run(other, c, rfree_go);
+            return;
+        }
         delegate(c, free_done, L_mmap, c->v[0], c->v[1], PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, (uint64_t)-1, 0);
         return;
@@ -296,8 +454,9 @@ void nt_protect_virtual_memory(struct call *c)
     uint64_t base = 0, size = 0;
     if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 2))      /* (a process made, not started yet) */
         return;
-    if (arg(c, 0) != (uint64_t)-1) {
-        done(c, STATUS_NOT_IMPLEMENTED);
+    int other = other_process(c), pid = other > 0 ? other : c->q.pid;
+    if (other < 0) {
+        done(c, STATUS_INVALID_HANDLE);
         return;
     }
     if (peek(c->q.pid, arg(c, 1), &base, 8) || peek(c->q.pid, arg(c, 2), &size, 8)) {
@@ -314,9 +473,14 @@ void nt_protect_virtual_memory(struct call *c)
     c->v[1] = end - c->v[0];
     char perms[5] = "---p";
     int mapped = 0, file = 0;
-    region(c->q.pid, c->v[0], &lo, &hi, perms, &mapped, &file);
+    region(pid, c->v[0], &lo, &hi, perms, &mapped, &file);
     c->v[2] = mapped ? nt_prot(perms) : 0x01;
     c->q.arg[3] = c->q.arg[2];          /* (alloc_finish: base through 1, size through 3) */
+    if (other) {
+        c->v[3] = (uint64_t)lp;
+        remote_run(other, c, rprot_go);
+        return;
+    }
     delegate(c, protect_done, L_mprotect, c->v[0], c->v[1], (uint64_t)lp, 0, 0, 0);
 }
 
@@ -327,8 +491,9 @@ void nt_query_virtual_memory(struct call *c)
     uint64_t addr = arg(c, 1), info = arg(c, 3), len = arg(c, 4), retlen = arg(c, 5);
     if (arg(c, 0) != (uint64_t)-1 && proc_mem(c, 3))      /* (a process made, not started yet) */
         return;
-    if (arg(c, 0) != (uint64_t)-1) {
-        done(c, STATUS_NOT_IMPLEMENTED);
+    int other = other_process(c), pid = other > 0 ? other : c->q.pid;
+    if (other < 0) {
+        done(c, STATUS_INVALID_HANDLE);
         return;
     }
     if ((uint32_t)arg(c, 2) != 0) {               /* (MemoryBasicInformation only) */
@@ -339,13 +504,13 @@ void nt_query_virtual_memory(struct call *c)
     uint64_t lo, hi;
     char perms[5] = "---p";
     int mapped = 0, file = 0;
-    if (region(c->q.pid, addr, &lo, &hi, perms, &mapped, &file) < 0) {
+    if (region(pid, addr, &lo, &hi, perms, &mapped, &file) < 0) {
         done(c, STATUS_UNSUCCESSFUL);
         return;
     }
     uint8_t b[0x30] = { 0 };
     uint64_t page = addr & ~0xFFFull;
-    struct res *x = res_find(c->q.pid, addr);
+    struct res *x = res_find(pid, addr);
     *(uint64_t *)(b + 0x00) = page;                             /* BaseAddress */
     *(uint64_t *)(b + 0x18) = hi - page;                        /* RegionSize */
     if (!mapped) {

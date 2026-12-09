@@ -329,8 +329,10 @@ int proc_mem(struct call *c, int op)
     struct nproc *p = proc_of(c, arg(c, 0));
     if (!p)
         return 0;
-    if (p->state != PR_PENDING) {
-        done(c, p->state == PR_GONE ? STATUS_PROCESS_IS_TERMINATING : STATUS_NOT_IMPLEMENTED);
+    if (p->state != PR_PENDING) {       /* (running: its own threads do it, nt_mem.c) */
+        if (p->state != PR_GONE)
+            return 0;
+        done(c, STATUS_PROCESS_IS_TERMINATING);
         return 1;
     }
     uint64_t base = 0, size = 0;
@@ -441,10 +443,8 @@ int proc_create_thread(struct call *c)
     struct nproc *p = proc_of(c, arg(c, 3));
     if (!p)
         return 0;
-    if (p->state != PR_PENDING) {
-        done(c, STATUS_NOT_IMPLEMENTED);        /* (a thread into a running process: later) */
-        return 1;
-    }
+    if (p->state != PR_PENDING)         /* (a running process: one of its threads makes it, nt_thread.c) */
+        return 0;
     struct handle *h;
     uint64_t hv = handle_new(c->q.pid, H_THREAD, &h);
     if (!hv) {

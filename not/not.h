@@ -62,7 +62,13 @@ extern int verbose;
 
 uint64_t arg(struct call *c, int i);            /* the i-th argument (0..), 0 if unreadable */
 int peek(int pid, uint64_t addr, void *buf, size_t n);
-int thread_live_tid(int pid);                   /* nt_thread.c: a running thread's tid, not pid's (0: none) */
+int thread_live_tid(int pid);
+/* work in another process: go(req, held) runs once a thread of pid is held; its Linux calls delegated on held
+   (their results to the continuations with held: remote_req gives req); remote_end(held) when done */
+typedef void remote_fn(struct call *req, struct call *held);
+void remote_run(int pid, struct call *req, remote_fn *go);
+struct call *remote_req(struct call *held);
+void remote_end(struct call *held);                   /* nt_thread.c: a running thread's tid, not pid's (0: none) */
 int poke(int pid, uint64_t addr, const void *buf, size_t n);
 void done(struct call *c, uint32_t status);     /* the answer; c is freed */
 void done_value(struct call *c, uint64_t value);/* (win32k's calls: a value, 64 bits, not a status) */

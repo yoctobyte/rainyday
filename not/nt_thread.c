@@ -337,7 +337,7 @@ static struct thr {
     struct call *held;                  /* stopped: its RULSW_NR_INTERRUPT call, or its own NtSuspendThread */
     int intr_sent, busy;                /* an interrupt on its way; an operation in flight */
     struct apc { struct apc *next; uint64_t routine, a[3]; } *apcs;
-    struct op { struct op *next; int kind; uint32_t status; struct call *req; } *ops;  /* waiting for it to stop */
+    struct op { struct op *next; int kind; uint32_t status; struct call *req; void *run; } *ops;  /* waiting for it to stop */
     struct cb *cbs;                     /* win32k's callbacks it is in, innermost first */
 } thr[NTHREAD];
 
@@ -350,7 +350,15 @@ struct cb {
     callback_k *k;
     void *state;
 };
-enum { OP_GET, OP_SET, OP_TERM };
+enum { OP_GET, OP_SET, OP_TERM, OP_RUN };
+
+/* work in another process (remote_run): on one of its threads, held; the held call's own state kept aside */
+struct rop {
+    struct call *req;
+    remote_fn *go;
+    uint64_t v[12];
+    void *p;
+};
 
 static struct thr *thread(int pid, int tid, int make)
 {
@@ -376,7 +384,7 @@ static struct thr *thread_of_handle(struct call *c, uint64_t h)
     if (h == (uint64_t)-2)
         return thread(c->q.pid, c->q.tid, 1);
     struct handle *x = handle_get(c->q.pid, h, H_THREAD);
-    return x ? thread(c->q.pid, (int)x->x[0], 1) : 0;
+    return x ? thread(x->x[3] ? (int)x->x[3] : c->q.pid, (int)x->x[0], 1) : 0;
 }
 
 int thread_exited(int pid, uint64_t tid)
@@ -448,36 +456,52 @@ void threads_gone(int pid)
 }
 
 /* NtCreateThread(handle*, access, oa, process, clientid*, context*, initialteb*, suspended)
-   p: the caller's CONTEXT; v: 0 the TEB, 1 the frame, 2 the parking CONTEXT, 3 suspended */
+   p: the caller's CONTEXT, the INITIAL_TEB after it; v: 0 the TEB, 1 the frame, 2 the parking CONTEXT,
+   3 suspended, 6 another process's (the call: one of its threads, held) */
+/* NtCreateThread's answer: the caller's, or (v[6]: made on a thread of another process, remote_run) the requester's */
+static void ct_done(struct call *c, uint32_t st)
+{
+    if (!c->v[6]) {
+        done(c, st);
+        return;
+    }
+    struct call *rq = remote_req(c);
+    remote_end(c);
+    done(rq, st);
+}
+
 static void created(struct call *c, int64_t r)
 {
     if (r < 0) {
         free(c->p);
-        done(c, from_errno(r));
+        ct_done(c, from_errno(r));
         return;
     }
     int tid = (int)r;
     struct thr *t = thread(c->q.pid, tid, 1);
+    struct call *rq = c->v[6] ? remote_req(c) : c;  /* (the requester: another process's thread made) */
     struct handle *h;
-    uint64_t hv = handle_new(c->q.pid, H_THREAD, &h);
+    uint64_t hv = handle_new(rq->q.pid, H_THREAD, &h);
     free(c->p);
     c->p = 0;
     if (!t || !hv) {
-        done(c, STATUS_INSUFFICIENT_RESOURCES);    /* (the thread is parked for good: rare) */
+        ct_done(c, STATUS_INSUFFICIENT_RESOURCES);    /* (the thread is parked for good: rare) */
         return;
     }
     t->suspend = (int)c->v[3];
     t->frame = c->v[1];
     t->teb = c->v[0];
     h->x[0] = (uint64_t)tid;
+    if (rq != c)
+        h->x[3] = (uint64_t)c->q.pid;
     uint64_t id[2] = { NT_ID(c->q.pid), NT_ID(tid) };
     poke(c->q.pid, c->v[0] + 0x40, id, 16);            /* ClientId */
     poke(c->q.pid, c->v[0] + 0x7D8, id, 16);           /* RealClientId */
-    if (arg(c, 4))
-        poke(c->q.pid, arg(c, 4), id, 16);
+    if (arg(rq, 4))
+        poke(rq->q.pid, arg(rq, 4), id, 16);
     if (verbose)
         fprintf(stderr, "not:   thread %d made%s\n", tid, t->suspend ? ", suspended" : "");
-    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    ct_done(c, poke(rq->q.pid, arg(rq, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 static void teb_mapped(struct call *c, int64_t r)
@@ -485,16 +509,12 @@ static void teb_mapped(struct call *c, int64_t r)
     uint8_t *ctx = c->p;
     if (r < 0 && r > -4096) {
         free(ctx);
-        done(c, STATUS_NO_MEMORY);
+        ct_done(c, STATUS_NO_MEMORY);
         return;
     }
     uint64_t teb = (uint64_t)r, it[5];             /* INITIAL_TEB: OldStackBase, OldStackLimit, StackBase, StackLimit, AllocatedStackBase */
     c->v[0] = teb;
-    if (peek(c->q.pid, arg(c, 6), it, sizeof it)) {
-        free(ctx);
-        done(c, STATUS_ACCESS_VIOLATION);
-        return;
-    }
+    memcpy(it, ctx + CTX_SIZE, sizeof it);
     uint64_t peb = peb_of(c), thunk = ntdll_sym(c, "LdrInitializeThunk"), apc = ntdll_sym(c, "KiUserApcDispatcher"),
              testalert = ntdll_sym(c, "NtTestAlert"), nbase = ntdll_base(c);
     uint8_t stub[10] = { 0 };
@@ -502,14 +522,14 @@ static void teb_mapped(struct call *c, int64_t r)
         stub[9] != 0x05) {
         fprintf(stderr, "not: NtCreateThread: ntdll's thread start not found\n");
         free(ctx);
-        done(c, STATUS_UNSUCCESSFUL);
+        ct_done(c, STATUS_UNSUCCESSFUL);
         return;
     }
     /* the TEB */
     uint8_t *t = calloc(1, 0x2000);
     if (!t) {
         free(ctx);
-        done(c, STATUS_NO_MEMORY);
+        ct_done(c, STATUS_NO_MEMORY);
         return;
     }
     *(uint64_t *)(t + 0x08) = it[2];               /* StackBase */
@@ -544,7 +564,7 @@ static void teb_mapped(struct call *c, int64_t r)
     bad |= poke(c->q.pid, pa, p, sizeof p);
     if (bad) {
         free(ctx);
-        done(c, STATUS_ACCESS_VIOLATION);
+        ct_done(c, STATUS_ACCESS_VIOLATION);
         return;
     }
     c->v[1] = f;
@@ -553,23 +573,41 @@ static void teb_mapped(struct call *c, int64_t r)
     start_thread(c, pa, teb, created);
 }
 
+static void remote_thread_go(struct call *c, struct call *held)
+{
+    held->p = c->p;
+    c->p = 0;
+    held->v[3] = (uint8_t)arg(c, 7) != 0;
+    held->v[6] = 1;
+    delegate(held, teb_mapped, L_mmap, 0, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+}
+
 void nt_create_thread(struct call *c)
 {
     if (arg(c, 3) != (uint64_t)-1 && proc_create_thread(c))
         return;
-    if (arg(c, 3) != (uint64_t)-1) {
-        done(c, STATUS_NOT_IMPLEMENTED);           /* (into another process: later) */
+    int other = 0;
+    if (arg(c, 3) != (uint64_t)-1 && (other = proc_handle_pid(c->q.pid, arg(c, 3))) == c->q.pid)
+        other = 0;
+    else if (arg(c, 3) != (uint64_t)-1 && !other) {
+        done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    uint8_t *ctx = malloc(CTX_SIZE);
-    if (!ctx || peek(c->q.pid, arg(c, 5), ctx, CTX_SIZE)) {
+    uint8_t *ctx = malloc(CTX_SIZE + 40);
+    if (!ctx || peek(c->q.pid, arg(c, 5), ctx, CTX_SIZE) || peek(c->q.pid, arg(c, 6), ctx + CTX_SIZE, 40)) {
         free(ctx);
         done(c, ctx ? STATUS_ACCESS_VIOLATION : STATUS_NO_MEMORY);
         return;
     }
     thread(c->q.pid, c->q.tid, 1);                 /* (the caller has a record too: counts) */
+    if (other) {                                   /* (CreateRemoteThread: made by one of its threads) */
+        c->p = ctx;
+        remote_run(other, c, remote_thread_go);
+        return;
+    }
     c->p = ctx;
     c->v[3] = (uint8_t)arg(c, 7) != 0;
+    c->v[6] = 0;
     delegate(c, teb_mapped, L_mmap, 0, 0x4000 /* (the TEB, NOT's scratch pages) */, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
 }
 
@@ -681,7 +719,7 @@ static void run_ops(struct thr *t)
     while (t->ops && !t->busy) {
         struct op *o = t->ops;
         uint64_t addr = o->req ? arg(o->req, 1) : 0;
-        if (t->parked && t->frame) {    /* not started: its start CONTEXT */
+        if (t->parked && t->frame && o->kind != OP_RUN) {    /* not started: its start CONTEXT */
             uint8_t ctx[CTX_SIZE];
             uint32_t st = STATUS_SUCCESS;
             if (o->kind == OP_GET)
@@ -701,7 +739,7 @@ static void run_ops(struct thr *t)
             op_pop(t, st);
             continue;
         }
-        struct call *tc = t->held;
+        struct call *tc = t->held ? t->held : o->kind == OP_RUN && t->parked && t->frame ? t->parked : 0;
         int waiting = 0;
         if (!tc && (tc = waits_find(t->pid, t->tid)))
             waiting = 1;
@@ -710,6 +748,20 @@ static void run_ops(struct thr *t)
                 t->intr_sent = 1;
                 interrupt(t->tid);
             }
+            return;
+        }
+        if (o->kind == OP_RUN) {        /* (its Linux calls delegated on tc, the requester answered by go's end) */
+            struct rop *ro = o->run;
+            o->run = 0;
+            o->req = 0;
+            t->busy = 1;
+            tc->busy = 1;
+            memcpy(ro->v, tc->v, sizeof ro->v);
+            ro->p = tc->p;
+            tc->p = 0;
+            tc->v[11] = (uint64_t)(t - thr);
+            tc->v[10] = (uint64_t)(uintptr_t)ro;
+            ro->go(ro->req, tc);
             return;
         }
         if (o->kind == OP_TERM) {
@@ -754,6 +806,60 @@ static void op_add(struct thr *t, int kind, struct call *req, uint32_t status)
         e = &(*e)->next;
     *e = o;
     run_ops(t);
+}
+
+/* the requester of the work running on held (remote_run) */
+struct call *remote_req(struct call *held)
+{
+    return ((struct rop *)(uintptr_t)held->v[10])->req;
+}
+
+/* that work done: the held call's state back, the thread on as it was */
+void remote_end(struct call *held)
+{
+    struct rop *ro = (struct rop *)(uintptr_t)held->v[10];
+    uint64_t idx = held->v[11];
+    memcpy(held->v, ro->v, sizeof ro->v);
+    held->p = ro->p;
+    free(ro);
+    held->v[11] = idx;
+    op_done(held, 0);                   /* (v[11] stays the thread's index, as get_context leaves it) */
+}
+
+/* go(req, held) on a thread of pid once it is held (one waiting in NOT first; else one interrupted) */
+void remote_run(int pid, struct call *req, remote_fn *go)
+{
+    struct thr *pick = 0;
+    for (int i = 0; i < NTHREAD; i++) {
+        struct thr *t = &thr[i];
+        if (t->pid != pid || t->gone || (t->parked && t->frame))
+            continue;
+        if (t->held || waits_find(pid, t->tid)) {
+            pick = t;
+            break;
+        }
+        if (!pick)
+            pick = t;
+    }
+    if (!pick && process_alive(pid))
+        pick = thread(pid, pid, 1);     /* (its first thread, not known here yet) */
+    struct rop *ro = pick ? calloc(1, sizeof *ro) : 0;
+    struct op *o = ro ? calloc(1, sizeof *o) : 0;
+    if (!o) {
+        free(ro);
+        done(req, pick ? STATUS_NO_MEMORY : 0xC000010Au /* STATUS_PROCESS_IS_TERMINATING */);
+        return;
+    }
+    ro->req = req;
+    ro->go = go;
+    o->kind = OP_RUN;
+    o->run = ro;
+    o->req = req;                       /* (the thread ending first: answered so) */
+    struct op **e = &pick->ops;
+    while (*e)
+        e = &(*e)->next;
+    *e = o;
+    run_ops(pick);
 }
 
 void thread_forget(struct call *c)

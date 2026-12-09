@@ -431,6 +431,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntpipe: cancel and flush right'
   need '^rulsw: ntpipe: token right'
   need '^rulsw: ntpipe: first thread gone, the other one served'
+  need '^rulsw: ntpipe: another process.s memory and a thread in it'
   need '^rulsw: ntpipe: completion port right'
   need '^rulsw: ntpipe: pipe handle waited on'
   need '^rulsw: ntpipe: child: two words inherited'

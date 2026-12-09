@@ -120,6 +120,14 @@ static DWORD WINAPI leaderless(void *p)
     ExitProcess(f != INVALID_HANDLE_VALUE && type == FILE_TYPE_DISK && rd && mz[0] == 'M' && vi && serial && df && m ? 9 : 8);
 }
 
+/* run in the "target" child by the parent's CreateRemoteThread: the string the parent wrote, an answer after it */
+static DWORD WINAPI remote_fn(void *p)
+{
+    char *s = p;
+    strcpy(s + 64, "remote ran");
+    return (DWORD)strlen(s);
+}
+
 static DWORD WINAPI work_item(void *p)
 {
     SetEvent((HANDLE)p);
@@ -137,6 +145,10 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "leaderless")) {
         CloseHandle(CreateThread(0, 0, leaderless, 0, 0, 0));
         ExitThread(0);
+    }
+    if (argc > 1 && !strcmp(argv[1], "target")) {     /* waits till ended (its memory and a thread made by the parent) */
+        WaitForSingleObject(CreateEventA(0, TRUE, FALSE, 0), 20000);
+        ExitProcess(3);
     }
     if (argc > 2 && !strcmp(argv[1], "child")) {        /* (CreateProcess's: see below) */
         const char *v = getenv("NOTSPAWN");
@@ -306,6 +318,38 @@ int main(int argc, char **argv)
             CloseHandle(li.hProcess);
         }
         printf("ntpipe: leaderless child exit %lu\n", lc);
+        /* another running process's memory and a thread in it: VirtualAllocEx, WriteProcessMemory,
+           VirtualProtectEx, VirtualQueryEx, CreateRemoteThread, ReadProcessMemory, VirtualFreeEx */
+        wsprintfW(cmd, L"\"%s\" target", me);
+        PROCESS_INFORMATION ti = { 0 };
+        if (CreateProcessW(0, cmd, 0, 0, FALSE, 0, 0, 0, &si, &ti)) {
+            Sleep(500);
+            char *ra = VirtualAllocEx(ti.hProcess, 0, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), back[80] = "";
+            SIZE_T wn = 0, rn = 0;
+            DWORD old = 0, rc = 0, tw = WAIT_FAILED, tid = 0;
+            MEMORY_BASIC_INFORMATION mbi = { 0 };
+            BOOL wm = ra && WriteProcessMemory(ti.hProcess, ra, "written from outside", 21, &wn);
+            BOOL vp = ra && VirtualProtectEx(ti.hProcess, ra, 4096, PAGE_EXECUTE_READWRITE, &old);
+            SIZE_T vq = ra ? VirtualQueryEx(ti.hProcess, ra, &mbi, sizeof mbi) : 0;
+            HANDLE th = ra ? CreateRemoteThread(ti.hProcess, 0, 0, remote_fn, ra, 0, &tid) : 0;
+            if (th) {
+                tw = WaitForSingleObject(th, 10000);
+                GetExitCodeThread(th, &rc);
+                CloseHandle(th);
+            }
+            BOOL rm = ra && ReadProcessMemory(ti.hProcess, ra + 64, back, 11, &rn);
+            BOOL vf = ra && VirtualFreeEx(ti.hProcess, ra, 0, MEM_RELEASE);
+            printf("ntpipe: remote: alloc %d write %d protect %d old %#lx query %d %#lx %#lx thread %d %lu exit %lu "
+                   "read %d %s free %d\n", ra != 0, wm, vp, old, vq != 0, mbi.State, mbi.Protect, th != 0, tw, rc, rm,
+                   back, vf);
+            if (ra && wm && vp && old == PAGE_READWRITE && vq && mbi.State == MEM_COMMIT &&
+                mbi.Protect == PAGE_EXECUTE_READWRITE && th && tw == WAIT_OBJECT_0 && rc == 20 && rm &&
+                !strcmp(back, "remote ran") && vf)
+                printf("ntpipe: another process's memory and a thread in it\n");
+            TerminateProcess(ti.hProcess, 1);
+            CloseHandle(ti.hThread);
+            CloseHandle(ti.hProcess);
+        }
         if (lc == 9)
             printf("ntpipe: first thread gone, the other one served\n");
     }

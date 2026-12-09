@@ -620,6 +620,7 @@ void nt_query_information_thread(struct call *c)
 {
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3), retlen = arg(c, 4);
     uint64_t tid = (uint64_t)c->q.tid, teb = c->q.teb;
+    int tpid = c->q.pid;
     if (proc_query_thread(c))           /* (another process's main thread) */
         return;
     if (arg(c, 0) != (uint64_t)-2) {
@@ -629,11 +630,12 @@ void nt_query_information_thread(struct call *c)
             return;
         }
         tid = h->x[0];
-        teb = thread_teb(c->q.pid, tid);
+        tpid = h->x[3] ? (int)h->x[3] : c->q.pid;
+        teb = thread_teb(tpid, tid);
     }
     switch ((uint32_t)arg(c, 1)) {
     case 0: {                           /* ThreadBasicInformation: ExitStatus, TebBaseAddress, ClientId, Affinity, Priority */
-        uint64_t b[6] = { thread_exit_status(c->q.pid, tid), teb, NT_ID(c->q.pid), NT_ID(tid), 0xFF, 8 };
+        uint64_t b[6] = { thread_exit_status(tpid, tid), teb, NT_ID(tpid), NT_ID(tid), 0xFF, 8 };
         done(c, out(c, info, len, b, 0x30, retlen));
         return;
     }
