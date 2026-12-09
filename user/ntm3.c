@@ -428,6 +428,18 @@ void start(void)
             say("ntm3: temp file names unique\n");
         else
             say_num("ntm3: temp file ids", (unsigned long long)u1 << 16 | u2);
+        /* byte-range locks between two handles of one file */
+        HANDLE a = CreateFileW(t1, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+        HANDLE b = CreateFileW(t1, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+        BOOL l1 = LockFile(a, 0, 0, 100, 0), l2 = LockFile(b, 50, 0, 10, 0), l3 = LockFile(b, 200, 0, 10, 0);
+        BOOL k1 = UnlockFile(a, 0, 0, 100, 0), l4 = LockFile(b, 50, 0, 10, 0), k2 = UnlockFile(a, 0, 0, 100, 0);
+        CloseHandle(b);                 /* (its locks go with it) */
+        BOOL l5 = LockFile(a, 55, 0, 1, 0);
+        CloseHandle(a);
+        if (l1 && !l2 && l3 && k1 && l4 && !k2 && l5)
+            say("ntm3: byte-range locks right\n");
+        else
+            say_num("ntm3: locks", (unsigned long long)l1 << 6 | l2 << 5 | l3 << 4 | k1 << 3 | l4 << 2 | k2 << 1 | l5);
         DeleteFileW(t1);
         DeleteFileW(t2);
     }

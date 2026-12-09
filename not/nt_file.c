@@ -1364,3 +1364,90 @@ void nt_set_information_file(struct call *c)
     fprintf(stderr, "not: NtSetInformationFile: class %#x not implemented\n", cls);
     done(c, STATUS_INVALID_INFO_CLASS);
 }
+
+/* ---- byte-range locks (NtLockFile, NtUnlockFile): between handles, of any of NOT's processes, so kept here (by
+   the file's device and inode); a closed handle's go with it, a gone process's are skipped ---- */
+
+#define NLOCK 256
+static struct flock_nt { int pid; uint64_t h; dev_t dev; ino_t ino; uint64_t off, len; int excl; } flocks[NLOCK];
+
+static int lock_key(struct handle *f, dev_t *dev, ino_t *ino)
+{
+    struct stat st;
+    if (!f->path || stat(f->path, &st) < 0)
+        return -1;
+    *dev = st.st_dev, *ino = st.st_ino;
+    return 0;
+}
+
+/* (a handle closed: its locks dropped) */
+void file_locks_drop(int pid, uint64_t h)
+{
+    for (int i = 0; i < NLOCK; i++)
+        if (flocks[i].pid == pid && flocks[i].h == h)
+            flocks[i].pid = 0;
+}
+
+/* NtLockFile(file, event, apc, apc context, IOSB, offset *, length *, key, fail immediately, exclusive) */
+void nt_lock_file(struct call *c)
+{
+    struct handle *f = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    uint64_t off, len;
+    dev_t dev;
+    ino_t ino;
+    if (!f) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (peek(c->q.pid, arg(c, 5), &off, 8) || peek(c->q.pid, arg(c, 6), &len, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (lock_key(f, &dev, &ino)) {
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    int excl = (uint8_t)arg(c, 9) != 0, fr = -1;
+    for (int i = 0; i < NLOCK; i++) {
+        struct flock_nt *l = &flocks[i];
+        if (!l->pid || !process_alive(l->pid)) {
+            l->pid = 0;
+            if (fr < 0)
+                fr = i;
+            continue;
+        }
+        if (l->dev != dev || l->ino != ino || !len || !l->len || off >= l->off + l->len || l->off >= off + len)
+            continue;
+        if (l->excl || excl) {          /* (a wait for it: not yet; refused now, as FailImmediately would be) */
+            done(c, iosb(c, arg(c, 4), 0xC0000055 /* STATUS_LOCK_NOT_GRANTED */, 0));
+            return;
+        }
+    }
+    if (fr < 0) {
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    flocks[fr] = (struct flock_nt){ c->q.pid, arg(c, 0), dev, ino, off, len, excl };
+    done(c, iosb(c, arg(c, 4), STATUS_SUCCESS, 0));
+}
+
+/* NtUnlockFile(file, IOSB, offset *, length *, key): that very range */
+void nt_unlock_file(struct call *c)
+{
+    uint64_t off, len;
+    if (!handle_get(c->q.pid, arg(c, 0), H_FILE)) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if (peek(c->q.pid, arg(c, 2), &off, 8) || peek(c->q.pid, arg(c, 3), &len, 8)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    for (int i = 0; i < NLOCK; i++)
+        if (flocks[i].pid == c->q.pid && flocks[i].h == arg(c, 0) && flocks[i].off == off && flocks[i].len == len) {
+            flocks[i].pid = 0;
+            done(c, iosb(c, arg(c, 1), STATUS_SUCCESS, 0));
+            return;
+        }
+    done(c, iosb(c, arg(c, 1), 0xC000007E /* STATUS_RANGE_NOT_LOCKED */, 0));
+}

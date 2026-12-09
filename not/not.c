@@ -240,6 +240,8 @@ void handle_free(int pid, uint64_t h)
     if (x) {
         if (x->kind == H_PIPE)
             pipe_handle_close(x);
+        if (x->kind == H_FILE)
+            file_locks_drop(pid, h);
         free(x->name);
         free(x->path);
         obj_put(x->o);
@@ -488,6 +490,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserSetWindowLong", nt_user_set_window_long },
     { "NtUserPostMessage", nt_user_post_message },
     { "NtUserGetGuiResources", nt_user_get_gui_resources },
+    { "NtLockFile", nt_lock_file },
+    { "NtUnlockFile", nt_unlock_file },
     { "NtUserMapVirtualKeyEx", nt_user_map_virtual_key_ex },
     { "NtUserToUnicodeEx", nt_user_to_unicode_ex },
     { "NtUserVkKeyScanEx", nt_user_vk_key_scan_ex },

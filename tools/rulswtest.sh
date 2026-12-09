@@ -364,7 +364,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'pulse released the waiter, left it reset' 'duplicated handle, same event' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
-           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'temp file names unique' 'done'; do
+           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'temp file names unique' 'byte-range locks right' 'done'; do
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
