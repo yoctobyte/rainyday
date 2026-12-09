@@ -2085,9 +2085,14 @@ void nt_user_get_dc_ex(struct call *c)
     done_value(c, hdc);
 }
 
+static uint64_t dwp_begin(struct call *c, uint64_t count);
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
+    if (routine == 0x1e) {              /* ONEPARAM_ROUTINE_BEGINDEFERWNDPOS (just before WINDOWFROMDC, 31) */
+        done_value(c, dwp_begin(c, param));
+        return 1;
+    }
     if (routine == W32K_ONEPARAM_ROUTINE_MESSAGEBEEP) {    /* (no sound yet: done) */
         done_value(c, 1);
         return 1;
@@ -2929,6 +2934,141 @@ void nt_user_set_window_pos(struct call *c)
     p->flags = (uint32_t)arg(c, 6);
     p->value = 1;
     winpos_run(c, p);
+}
+
+/* ---- BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos: the moves kept, then made one by one ---- */
+
+#define NDWP 64
+struct dwp {
+    int pid, n, cap;
+    struct winpos *e;                   /* (w, after, x, y, cx, cy, flags of each) */
+};
+static struct dwp *dwps[NDWP];
+#define DWP_HANDLE(i) (0x7D0000u + (uint64_t)(i) + 1)
+
+static struct dwp *dwp_get(int pid, uint64_t h)
+{
+    uint64_t i = h - 0x7D0001u;
+    return i < NDWP && dwps[i] && dwps[i]->pid == pid ? dwps[i] : 0;
+}
+
+static void dwp_free(struct dwp *d)
+{
+    for (int i = 0; i < NDWP; i++)
+        if (dwps[i] == d)
+            dwps[i] = 0;
+    free(d->e);
+    free(d);
+}
+
+/* BeginDeferWindowPos(count) (NtUserCallOneParam): its handle */
+static uint64_t dwp_begin(struct call *c, uint64_t count)
+{
+    if ((int64_t)count < 0) {
+        set_last_error(c, 87);
+        return 0;
+    }
+    for (int i = 0; i < NDWP; i++)
+        if (!dwps[i]) {
+            struct dwp *d = calloc(1, sizeof *d);
+            if (!d)
+                break;
+            d->pid = c->q.pid;
+            dwps[i] = d;
+            return DWP_HANDLE(i);
+        }
+    set_last_error(c, 8);               /* ERROR_NOT_ENOUGH_MEMORY */
+    return 0;
+}
+
+/* NtUserDeferWindowPos(hdwp, hwnd, after, x, y, cx, cy, flags): hdwp (a second one for the same window merged in) */
+void nt_user_defer_window_pos(struct call *c)
+{
+    struct dwp *d = dwp_get(c->q.pid, arg(c, 0));
+    uint32_t w = live_wnd(arg(c, 1)), fl = (uint32_t)arg(c, 7);
+    if (!d || !w || w == desk_wnd) {
+        set_last_error(c, d ? ERROR_INVALID_WINDOW_HANDLE : 6);
+        done_value(c, 0);
+        return;
+    }
+    struct winpos *p = 0;
+    for (int i = 0; i < d->n; i++)
+        if (d->e[i].w == w)
+            p = &d->e[i];
+    if (!p) {
+        if (d->n == d->cap) {
+            int cap = d->cap ? d->cap * 2 : 8;
+            struct winpos *e = realloc(d->e, (size_t)cap * sizeof *e);
+            if (!e) {
+                set_last_error(c, 8);
+                done_value(c, 0);
+                return;
+            }
+            d->e = e, d->cap = cap;
+        }
+        p = &d->e[d->n++];
+        memset(p, 0, sizeof *p);
+        p->w = w;
+        p->value = arg(c, 1);           /* (its handle, until it runs: is it still there then) */
+        p->flags = fl | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+    }
+    if (!(fl & SWP_NOMOVE))
+        p->x = (int32_t)arg(c, 3), p->y = (int32_t)arg(c, 4), p->flags &= ~SWP_NOMOVE;
+    if (!(fl & SWP_NOSIZE))
+        p->cx = (int32_t)arg(c, 5), p->cy = (int32_t)arg(c, 6), p->flags &= ~SWP_NOSIZE;
+    if (!(fl & SWP_NOZORDER))
+        p->after = arg(c, 2), p->flags &= ~SWP_NOZORDER;
+    p->flags |= fl & ~(SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+    p->flags &= fl | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED;
+    done_value(c, arg(c, 0));
+}
+
+struct dwprun {
+    struct winpos p;                    /* (first: winpos's done gets it) */
+    struct dwp *d;
+    int i;
+};
+/* (struct dwp's e[].value: the window's handle) */
+
+static void dwp_next(struct call *c, struct dwp *d, int i);
+
+static void dwp_ran(struct call *c, struct winpos *p)
+{
+    struct dwprun *r = (struct dwprun *)p;
+    struct dwp *d = r->d;
+    int i = r->i + 1;
+    if (callback_state(c) != r)         /* (no callback ran for it: it is not the call's state, which frees its own) */
+        free(r);
+    dwp_next(c, d, i);
+}
+
+static void dwp_next(struct call *c, struct dwp *d, int i)
+{
+    for (; i < d->n && live_wnd(d->e[i].value) != d->e[i].w; i++)
+        ;
+    struct dwprun *r = i < d->n ? calloc(1, sizeof *r) : 0;
+    if (!r) {
+        dwp_free(d);
+        callback_finish(c, 1);
+        return;
+    }
+    r->p = d->e[i];
+    r->p.value = 1;
+    r->p.done = dwp_ran;
+    r->d = d, r->i = i;
+    winpos_run(c, &r->p);
+}
+
+/* NtUserEndDeferWindowPosEx(hdwp, async) */
+void nt_user_end_defer_window_pos_ex(struct call *c)
+{
+    struct dwp *d = dwp_get(c->q.pid, arg(c, 0));
+    if (!d) {
+        set_last_error(c, 6);
+        done_value(c, 0);
+        return;
+    }
+    dwp_next(c, d, 0);
 }
 
 /* NtUserMoveWindow(hwnd, x, y, cx, cy, repaint) */
@@ -3957,6 +4097,9 @@ void win_gone(int pid)
 {
     if (!w32k_area)
         return;
+    for (int i = 0; i < NDWP; i++)
+        if (dwps[i] && dwps[i]->pid == pid)
+            dwp_free(dwps[i]);
     ml_gone(pid);
     menu_gone(pid);
     hooks_process_gone(pid);

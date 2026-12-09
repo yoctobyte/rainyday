@@ -71,7 +71,8 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
   [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
-  todo=("${APP%% *}" lpk.dll) seen=" "  # (lpk: user32 and gdi32 load it by name)
+  todo=("${APP%% *}" lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
+                                        #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
   peimports() {                         # (its imports, delay-loaded ones, and its exports' forwarders' DLLs)
     x86_64-w64-mingw32-objdump -p "$1" | sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p'
     "$here/pe-delay-imports.py" "$1"
@@ -378,7 +379,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
-           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'destroyed' 'done'; do
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'destroyed' 'done'; do
     need "^rulsw: ntwin: $m\$"
   done
   need '^rulsw: ntpaint status 0$'

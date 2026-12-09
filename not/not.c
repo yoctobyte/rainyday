@@ -471,6 +471,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiOpenDCW", nt_gdi_open_dcw },
     { "NtUserShowWindow", nt_user_show_window },
     { "NtUserSetWindowPos", nt_user_set_window_pos },
+    { "NtUserDeferWindowPos", nt_user_defer_window_pos },
+    { "NtUserEndDeferWindowPosEx", nt_user_end_defer_window_pos_ex },
     { "NtUserCallTwoParam", nt_user_call_two_param },
     { "NtUserSetTimer", nt_user_set_timer },
     { "NtUserRegisterWindowMessage", nt_user_register_window_message },

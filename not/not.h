@@ -238,7 +238,7 @@ handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_men
     nt_user_track_popup_menu_ex, nt_user_end_menu, nt_user_set_menu, nt_user_get_menu_item_rect,
     nt_user_hilite_menu_item, nt_user_get_system_menu;
 void nt_user_create_menu(struct call *c, int popup);
-handler nt_user_show_window, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
+handler nt_user_show_window, nt_user_defer_window_pos, nt_user_end_defer_window_pos_ex, nt_user_set_window_pos, nt_user_move_window, nt_user_call_hwnd_lock, nt_user_invalidate_rect, nt_user_validate_rect,
         nt_user_redraw_window, nt_user_get_update_rect, nt_user_begin_paint, nt_user_end_paint, nt_user_get_dc,
         nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
 handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_set_pixel, nt_gdi_transform_points, nt_gdi_get_dibits_internal, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,

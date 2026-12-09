@@ -81,6 +81,23 @@ int main(void)
         if (seen_user == 5)
             printf("ntwin: PostMessage, PeekMessage, DispatchMessage\n");
     }
+    /* DeferWindowPos: two children moved at once; a second defer of the same one merged (its size, the first's place) */
+    HWND k1 = CreateWindowExW(0, L"STATIC", 0, WS_CHILD, 0, 0, 10, 10, h, 0, 0, 0),
+         k2 = CreateWindowExW(0, L"STATIC", 0, WS_CHILD, 0, 0, 10, 10, h, 0, 0, 0);
+    HDWP dw = BeginDeferWindowPos(2);
+    dw = dw ? DeferWindowPos(dw, k1, 0, 5, 6, 0, 0, SWP_NOSIZE | SWP_NOZORDER) : 0;
+    dw = dw ? DeferWindowPos(dw, k2, 0, 30, 40, 50, 60, SWP_NOZORDER) : 0;
+    dw = dw ? DeferWindowPos(dw, k1, 0, 0, 0, 20, 21, SWP_NOMOVE | SWP_NOZORDER) : 0;
+    BOOL ed = dw && EndDeferWindowPos(dw);
+    RECT r1, r2;
+    GetWindowRect(k1, &r1), GetWindowRect(k2, &r2);
+    MapWindowPoints(0, h, (POINT *)&r1, 2), MapWindowPoints(0, h, (POINT *)&r2, 2);
+    if (ed && r1.left == 5 && r1.top == 6 && r1.right == 25 && r1.bottom == 27 && r2.left == 30 && r2.top == 40 &&
+        r2.right == 80 && r2.bottom == 100)
+        printf("ntwin: DeferWindowPos\n");
+    else
+        printf("ntwin: defer %d %ld,%ld %ld,%ld; %ld,%ld %ld,%ld\n", ed, r1.left, r1.top, r1.right, r1.bottom, r2.left,
+               r2.top, r2.right, r2.bottom);
     if (DestroyWindow(h) && seen_destroy == 1 && !IsWindow(h))
         printf("ntwin: destroyed\n");
     printf("ntwin: done\n");
