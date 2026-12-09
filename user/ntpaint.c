@@ -188,6 +188,34 @@ static LRESULT CALLBACK upproc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 /* a parent without WS_CLIPCHILDREN that updates its child in its WM_PAINT before painting itself white over
    it all (as comctl32's list view its header); the child red */
+static LRESULT CALLBACK tr_none(HWND h, UINT m, WPARAM w, LPARAM l)    /* (paints nothing, erases nothing) */
+{
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if (m == WM_ERASEBKGND)
+        return 1;
+    return DefWindowProcW(h, m, w, l);
+}
+static LRESULT CALLBACK tr_parent(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        RECT r;
+        HDC d = BeginPaint(h, &ps);
+        GetClientRect(h, &r);
+        HBRUSH red = CreateSolidBrush(RGB(200, 0, 0));
+        FillRect(d, &r, red);
+        DeleteObject(red);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 static HWND oc_child;
 static LRESULT CALLBACK oc_parent(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -940,6 +968,31 @@ int main(int argc, char **argv)
         printf("ntpaint: over children %06lx %06lx; again %06lx\n", k1, o1, k2);
         if (k1 == RGB(200, 0, 0) && o1 == RGB(255, 255, 255) && k2 == RGB(200, 0, 0))
             printf("ntpaint: children painted after a parent that covers them\n");
+    }
+    {   /* a WS_EX_TRANSPARENT child is not clipped out of its WS_CLIPCHILDREN parent's painting (msconfig's group
+           boxes over its pages); an ordinary one is */
+        WNDCLASSW pc = { 0, tr_parent, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NotTrParent" },
+                  kc = { 0, tr_none, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NotTrKid" };
+        RegisterClassW(&pc);
+        RegisterClassW(&kc);
+        HWND p = CreateWindowExW(0, L"NotTrParent", L"tr", WS_POPUP | WS_CLIPCHILDREN, 300, 300, 120, 80, 0, 0,
+                                 GetModuleHandleW(0), 0);
+        CreateWindowExW(WS_EX_TRANSPARENT, L"NotTrKid", L"", WS_CHILD | WS_VISIBLE, 5, 5, 40, 40, p, 0, GetModuleHandleW(0), 0);
+        CreateWindowExW(0, L"NotTrKid", L"", WS_CHILD | WS_VISIBLE, 60, 5, 40, 40, p, 0, GetModuleHandleW(0), 0);
+        ShowWindow(p, SW_SHOWNOACTIVATE);
+        MSG pm;
+        for (int i = 0; i < 5; i++) {
+            while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+                DispatchMessageW(&pm);
+            Sleep(10);
+        }
+        HDC d = GetDC(p);
+        COLORREF in_tr = GetPixel(d, 20, 20), in_plain = GetPixel(d, 80, 20), out = GetPixel(d, 110, 70);
+        ReleaseDC(p, d);
+        DestroyWindow(p);
+        printf("ntpaint: transparent child %06lx, plain %06lx, parent %06lx\n", in_tr, in_plain, out);
+        if (in_tr == RGB(200, 0, 0) && in_plain != RGB(200, 0, 0) && out == RGB(200, 0, 0))
+            printf("ntpaint: transparent children painted over by their parent\n");
     }
     printf("ntpaint: done\n");
     return 0;

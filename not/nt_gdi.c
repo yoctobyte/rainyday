@@ -650,9 +650,12 @@ static void guard_on(struct gobj *dc, struct guard *g)
     int siblings = x ? (x & DCX_CLIPSIBLINGS) || ((x & DCX_USESTYLE) && (style & WS_CLIPSIBLINGS_)) : (style & WS_CLIPSIBLINGS_) != 0;
     if (x & DCX_PARENTCLIP)
         children = siblings = 0;
+    /* (WS_EX_TRANSPARENT ones are not clipped out, children or siblings: drawn over, as win32k's visible
+       regions; msconfig's group boxes) */
     if (children)
         for (uint64_t ch = A64(w + W32K_WND_spwndChild); ch; ch = A64(OFF(ch) + W32K_WND_spwndNext))
-            guard_add(g, &t, OFF(ch), tr);
+            if (!(A32(OFF(ch) + W32K_WND_ExStyle) & 0x20u /* WS_EX_TRANSPARENT */))
+                guard_add(g, &t, OFF(ch), tr);
     /* (the siblings before it, above it; and so its ancestors' with WS_CLIPSIBLINGS, up to the top-level one) */
     for (uint32_t a = w, n = 0; a != t.top && n < 64; n++) {
         uint64_t p = A64(a + W32K_WND_spwndParent);
@@ -660,7 +663,8 @@ static void guard_on(struct gobj *dc, struct guard *g)
             break;
         if (a == w ? siblings : (A32(a + W32K_WND_style) & WS_CLIPSIBLINGS_) != 0)
             for (uint64_t sb = A64(OFF(p) + W32K_WND_spwndChild); sb && OFF(sb) != a; sb = A64(OFF(sb) + W32K_WND_spwndNext))
-                guard_add(g, &t, OFF(sb), tr);
+                if (!(A32(OFF(sb) + W32K_WND_ExStyle) & 0x20u /* WS_EX_TRANSPARENT */))
+                    guard_add(g, &t, OFF(sb), tr);
         a = OFF(p);
     }
 }
