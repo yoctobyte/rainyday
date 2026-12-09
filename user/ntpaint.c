@@ -141,6 +141,22 @@ static DWORD WINAPI xt_thread(void *p)
     return 0;
 }
 
+static HWND cr_no;
+static int cr_act, cr_focus, cr_minmax;
+
+static LRESULT CALLBACK cbt_refuse(int code, WPARAM w, LPARAM l)
+{
+    if (code == HCBT_ACTIVATE)
+        cr_act++;
+    if (code == HCBT_SETFOCUS)
+        cr_focus++;
+    if (code == HCBT_MINMAX)
+        cr_minmax++;
+    if ((code == HCBT_ACTIVATE || code == HCBT_SETFOCUS || code == HCBT_MINMAX) && cr_no && (HWND)w == cr_no)
+        return 1;
+    return CallNextHookEx(0, code, w, l);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -430,6 +446,30 @@ int main(int argc, char **argv)
         DeleteObject(db);
         DeleteObject(sb);
         DeleteObject(mk);
+    }
+    {                                   /* WH_CBT refusing: HCBT_ACTIVATE, HCBT_SETFOCUS, HCBT_MINMAX */
+        HWND a = CreateWindowExW(0, L"Static", L"a", WS_OVERLAPPEDWINDOW, 0, 0, 50, 50, 0, 0, GetModuleHandleW(0), 0);
+        HWND b = CreateWindowExW(0, L"Static", L"b", WS_OVERLAPPEDWINDOW, 0, 0, 50, 50, 0, 0, GetModuleHandleW(0), 0);
+        HHOOK hk = SetWindowsHookExW(WH_CBT, cbt_refuse, 0, GetCurrentThreadId());
+        SetActiveWindow(a);
+        HWND act1 = GetActiveWindow();
+        cr_no = b;
+        HWND r1 = SetActiveWindow(b);
+        HWND act2 = GetActiveWindow();
+        HWND r2 = SetFocus(b);
+        HWND f2 = GetFocus();
+        ShowWindow(b, SW_MINIMIZE);
+        BOOL ic1 = IsIconic(b);
+        cr_no = 0;
+        ShowWindow(b, SW_MINIMIZE);
+        BOOL ic2 = IsIconic(b);
+        UnhookWindowsHookEx(hk);
+        printf("ntpaint: cbt refusing: active %d %d (%d) focus %d %d; minimized %d %d; seen act %d focus %d minmax %d\n",
+               act1 == a, act2 == a, r1 == 0, r2 == 0, f2 != b, ic1, ic2, cr_act, cr_focus, cr_minmax);
+        if (act1 == a && act2 == a && !r1 && !r2 && f2 != b && !ic1 && ic2 && cr_act >= 2 && cr_focus >= 1 && cr_minmax == 2)
+            printf("ntpaint: cbt refusing right\n");
+        DestroyWindow(a);
+        DestroyWindow(b);
     }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");

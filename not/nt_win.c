@@ -102,6 +102,8 @@
 #define WH_MOUSE 7
 #define WH_CALLWNDPROCRET 12
 #define HCBT_MOVESIZE 0
+#define HCBT_MINMAX 1
+#define HCBT_SETFOCUS 9
 #define HCBT_CREATEWND 3
 #define HCBT_DESTROYWND 4
 #define HCBT_ACTIVATE 5
@@ -267,6 +269,11 @@ static int sent_first(struct call *c, struct gthr *t, const struct rq *r);
 static void sent_deliver(struct gthr *t);
 
 static void caret_off_in(uint32_t w);
+static void show_cmd_go(struct call *c, uint32_t w, uint32_t cmd, uint64_t value);
+enum { CBT_FOCUS = 1, CBT_ACTIVE, CBT_FOREGROUND, CBT_MINMAX };
+struct cbtgo;
+static void cbt_go(struct call *c, struct cbtgo *g);
+static void cbt_begin(struct call *c, int kind, uint32_t w, uint32_t cmd, int dwp, uint64_t result_at, uint64_t value);
 static int hooked(struct call *c, int id);
 static int hook_first(struct call *c, int id, int code, uint64_t wp, uint64_t lp, int lp_off, const void *extra,
                       uint32_t esize, callback_k *k, void *state);
@@ -1668,6 +1675,20 @@ static void show_sent(struct call *c, void *state, const void *res, uint32_t len
 static void show_cmd(struct call *c, uint32_t w, uint32_t cmd, uint64_t value)
 {
     uint32_t st = A32(WND(w, style));
+    if (value == ~0ull)
+        value = (st & WS_VISIBLE) != 0;
+    int what = (cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) && !(st & WS_MINIMIZE) ? 1
+             : cmd == 3 && !(st & WS_MAXIMIZE) ? 1 : (cmd == 9 || cmd == 1) && (st & (WS_MINIMIZE | WS_MAXIMIZE)) ? 1 : 0;
+    if (what && hooked(c, WH_CBT)) {
+        cbt_begin(c, CBT_MINMAX, w, cmd, 0, 0, value);
+        return;
+    }
+    show_cmd_go(c, w, cmd, value);
+}
+
+static void show_cmd_go(struct call *c, uint32_t w, uint32_t cmd, uint64_t value)
+{
+    uint32_t st = A32(WND(w, style));
     int shown = cmd != 0 /* SW_HIDE */, was = (st & WS_VISIBLE) != 0;
     /* SW_SHOWMINIMIZED, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_FORCEMINIMIZE; SW_MAXIMIZE; SW_RESTORE, SW_SHOWNORMAL */
     int what = (cmd == 2 || cmd == 6 || cmd == 7 || cmd == 11) && !(st & WS_MINIMIZE) ? SW_STATE_MIN
@@ -1743,8 +1764,9 @@ void nt_user_call_hwnd_lock(struct call *c)
     if (routine == W32K_HWNDLOCK_ROUTINE_SETFOREGROUNDWINDOW || routine == 0xfffd0052u /* ..MOUSE */) {
         uint32_t w = live_wnd(arg(c, 0));
         if (w)
-            activate(top_level(w));
-        done_value(c, w != 0);
+            cbt_begin(c, CBT_FOREGROUND, w, 0, 0, 0, 0);
+        else
+            done_value(c, 0);
         return;
     }
     if (routine == W32K_HWNDLOCK_ROUTINE_DRAWMENUBAR) {    /* (the frame recalculated, the bar drawn anew) */
@@ -3166,7 +3188,7 @@ static void def_window_proc(struct call *c, uint32_t w)
         return;
     }
     if (msg == 0x0006 && (wp & 0xFFFF) && !(A32(WND(w, style)) & WS_MINIMIZE)) {   /* WM_ACTIVATE: the focus to it */
-        focus_begin(c, w, 1, arg(c, 4));
+        cbt_begin(c, CBT_FOCUS, w, 0, 1, arg(c, 4), 0);
         return;
     }
     if (msg == 0x0020) {                        /* WM_SETCURSOR */
@@ -5388,6 +5410,85 @@ void nt_user_set_capture(struct call *c)
     done_value(c, old);
 }
 
+/* WH_CBT before a change the hook may refuse (nonzero: not done, the call's refusal value): HCBT_SETFOCUS then
+   HCBT_ACTIVATE (SetFocus into another top-level window), HCBT_ACTIVATE (SetActiveWindow,
+   SetForegroundWindow), HCBT_MINMAX (ShowWindow's minimize, maximize, restore) */
+struct cbtgo {
+    int kind, stage;
+    uint32_t w, cmd;
+    int dwp;
+    uint64_t result_at, value;
+};
+
+static void cbt_back(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct cbtgo *g = state;
+    if (!status && hook_result(res, len)) {     /* (refused) */
+        callback_finish(c, g->kind == CBT_MINMAX ? g->value : 0);
+        return;
+    }
+    cbt_go(c, g);
+}
+
+/* g's next hook, or (all passed) the change itself; g freed */
+static void cbt_go(struct call *c, struct cbtgo *g)
+{
+    uint32_t w = g->w && live_wnd(hwnd_of(g->w)) ? g->w : 0;
+    if (g->w && !w) {                   /* (gone meanwhile) */
+        callback_finish(c, 0);
+        return;
+    }
+    if (g->stage == 0) {
+        g->stage = 1;
+        if (g->kind == CBT_FOCUS && w != focus_wnd &&
+            hook_first(c, WH_CBT, HCBT_SETFOCUS, w ? hwnd_of(w) : 0, focus_wnd ? hwnd_of(focus_wnd) : 0, 0, 0, 0, cbt_back, g))
+            return;
+        if (g->kind == CBT_MINMAX && hook_first(c, WH_CBT, HCBT_MINMAX, hwnd_of(w), g->cmd, 0, 0, 0, cbt_back, g))
+            return;
+    }
+    if (g->stage == 1) {
+        g->stage = 2;
+        uint32_t tl = w ? top_level(w) : 0;
+        int act = g->kind == CBT_FOCUS ? w && tl != active_wnd && (A32(WND(tl, style)) & WS_CAPTION) == WS_CAPTION
+                : g->kind == CBT_ACTIVE || g->kind == CBT_FOREGROUND ? w && tl != active_wnd : 0;
+        uint64_t cas[2] = { 0, active_wnd ? hwnd_of(active_wnd) : 0 };     /* CBTACTIVATESTRUCT: fMouse, hWndActive */
+        if (act && hook_first(c, WH_CBT, HCBT_ACTIVATE, hwnd_of(tl), 0, 1, cas, sizeof cas, cbt_back, g))
+            return;
+    }
+    struct cbtgo x = *g;
+    if (callback_running(c) && callback_state(c) == g)
+        callback_state_drop(c);
+    else
+        free(g);
+    switch (x.kind) {
+    case CBT_FOCUS:
+        focus_begin(c, w, x.dwp, x.result_at);
+        break;
+    case CBT_ACTIVE:
+        if (w)
+            activate(top_level(w));
+        callback_finish(c, x.value);
+        break;
+    case CBT_FOREGROUND:
+        activate(top_level(w));
+        callback_finish(c, 1);
+        break;
+    default:
+        show_cmd_go(c, w, x.cmd, x.value);
+    }
+}
+
+static void cbt_begin(struct call *c, int kind, uint32_t w, uint32_t cmd, int dwp, uint64_t result_at, uint64_t value)
+{
+    struct cbtgo *g = calloc(1, sizeof *g);
+    if (!g) {
+        callback_finish(c, 0);
+        return;
+    }
+    g->kind = kind, g->w = w, g->cmd = cmd, g->dwp = dwp, g->result_at = result_at, g->value = value;
+    cbt_go(c, g);
+}
+
 /* NtUserSetFocus(hwnd): the keyboard's (WM_KILLFOCUS to the old one, WM_SETFOCUS to it, when the caller's), the old one */
 struct focusing { uint32_t old, w; uint64_t old_h, result_at; int step, called, dwp; };
 
@@ -5418,12 +5519,9 @@ static void focus_step(struct call *c, struct focusing *s)
             poke(c->q.pid, s->result_at, &zero, 8);
         r = 1;
     }
-    if (s->called)                      /* (within a callback chain: its end; s freed with it) */
-        callback_finish(c, r);
-    else {
+    if (!s->called)                     /* (else within a callback chain: s freed with its end) */
         free(s);
-        done_value(c, r);
-    }
+    callback_finish(c, r);
 }
 
 static void focus_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
@@ -5437,7 +5535,7 @@ static void focus_begin(struct call *c, uint32_t w, int dwp, uint64_t result_at)
 {
     struct focusing *s = calloc(1, sizeof *s);
     if (!s) {
-        done_value(c, 0);
+        callback_finish(c, 0);
         return;
     }
     s->dwp = dwp;
@@ -5462,7 +5560,7 @@ void nt_user_set_focus(struct call *c)
         done_value(c, 0);
         return;
     }
-    focus_begin(c, w, 0, 0);
+    cbt_begin(c, CBT_FOCUS, w, 0, 0, 0, 0);
 }
 
 /* NtUserSetActiveWindow(hwnd): the old one (the caller's thread's) */
@@ -5470,9 +5568,7 @@ void nt_user_set_active_window(struct call *c)
 {
     uint32_t w = live_wnd(arg(c, 0));
     uint64_t old = thread_wnd(gui_thread(c), active_wnd);
-    if (w)
-        activate(top_level(w));
-    done_value(c, old);
+    cbt_begin(c, CBT_ACTIVE, w, 0, 0, 0, old);
 }
 
 /* NtUserGetForegroundWindow: the active one, whoever's */
