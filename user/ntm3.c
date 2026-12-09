@@ -370,6 +370,21 @@ void start(void)
         say("ntm3: counter mapping moves with the clock\n");
     else
         say_num("ntm3: counter mapping moved (us)", (c1 - c0) / 1000);
+    /* drives and volumes: ProcessDeviceMap, FileFsAttributeInformation; no job */
+    DWORD drives = GetLogicalDrives();
+    WCHAR fsname[16] = { 0 };
+    DWORD serial, maxlen, fsflags;
+    BOOL vol = GetVolumeInformationW(L"C:\\", 0, 0, &serial, &maxlen, &fsflags, fsname, 16);
+    BOOL injob = TRUE, ij = IsProcessInJob(GetCurrentProcess(), 0, &injob);
+    if (drives == (1u << 2 | 1u << 25) && GetDriveTypeW(L"C:\\") == DRIVE_FIXED && vol && !lstrcmpW(fsname, L"NTFS") &&
+        maxlen == 255 && ij && !injob)
+        say("ntm3: drives C: and Z:, an NTFS volume, no job\n");
+    else {
+        say_num("ntm3: drives", drives);
+        say_num("ntm3: drive type", GetDriveTypeW(L"C:\\"));
+        say_num("ntm3: volume", (unsigned long long)vol * 1000 + maxlen);
+        say_num("ntm3: job", (unsigned long long)ij * 10 + (unsigned long long)injob);
+    }
     CreateThread(0, 0, spinner, 0, 0, &tid);   /* (still spinning at ExitProcess) */
     Sleep(10);
     say("ntm3: done\n");

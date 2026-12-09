@@ -437,6 +437,7 @@ static struct call *call_of(uint64_t tag)
 static const struct { const char *name; handler *h; } table[] = {
     { "NtQueryInformationProcess", nt_query_information_process },
     { "NtSetInformationProcess", nt_set_information_process },
+    { "NtIsProcessInJob", nt_is_process_in_job },
     { "NtQuerySystemInformation", nt_query_system_information },
     { "NtQueryInformationThread", nt_query_information_thread },
     { "NtSetInformationThread", nt_set_information_thread },

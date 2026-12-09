@@ -41,6 +41,17 @@ void nt_query_information_process(struct call *c)
         v32 = 0x1 | 0x8;
         done(c, out(c, info, len, &v32, 4, retlen));
         return;
+    case 0x17: {                        /* ProcessDeviceMap: DriveMap, DriveType[32] (x64: 40 bytes; _EX: Flags, 48) */
+        if (len != 36 && len != 40 && len != 48) {    /* (36: the Query part alone, as ReactOS's kernel32 asks) */
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        uint8_t b[48] = { 0 };
+        *(uint32_t *)b = 1u << 2 | 1u << 25;   /* C: and Z: */
+        b[4 + 2] = b[4 + 25] = 3;           /* DRIVE_FIXED */
+        done(c, out(c, info, len, b, (uint32_t)len, retlen));
+        return;
+    }
     case 0x24:                          /* ProcessCookie */
         v32 = (uint32_t)c->q.pid * 2654435761u ^ 0x5A17C0DEu;
         done(c, out(c, info, len, &v32, 4, retlen));
@@ -48,6 +59,12 @@ void nt_query_information_process(struct call *c)
     }
     fprintf(stderr, "not: NtQueryInformationProcess: class %#x not implemented\n", (uint32_t)arg(c, 1));
     done(c, STATUS_INVALID_INFO_CLASS);
+}
+
+/* NtIsProcessInJob(process, job): no jobs here */
+void nt_is_process_in_job(struct call *c)
+{
+    done(c, 0x00000123u);               /* STATUS_PROCESS_NOT_IN_JOB */
 }
 
 /* NtSetInformationProcess(handle, class, info, length): taken note of, nothing more yet */

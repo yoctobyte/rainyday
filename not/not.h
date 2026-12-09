@@ -117,7 +117,7 @@ void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */
 typedef void handler(struct call *c);
-handler nt_query_information_process, nt_set_information_process, nt_query_system_information,
+handler nt_query_information_process, nt_is_process_in_job, nt_set_information_process, nt_query_system_information,
         nt_query_information_thread, nt_set_information_thread, nt_terminate_process, nt_test_alert,
         nt_query_performance_counter, nt_query_default_locale, nt_query_default_ui_language,
         nt_query_install_ui_language;

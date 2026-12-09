@@ -564,6 +564,10 @@ void nt_fs_control_file(struct call *c)
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_PIPE);
     uint32_t code = (uint32_t)arg(c, 5), inlen = (uint32_t)arg(c, 7), outlen = (uint32_t)arg(c, 9);
     uint64_t event = arg(c, 1), iosb = arg(c, 4), ib = arg(c, 6), ob = arg(c, 8);
+    if (!h && code == 0x900A8 && handle_get(c->q.pid, arg(c, 0), -1)) {    /* FSCTL_GET_REPARSE_POINT: (none here) */
+        done(c, 0xC0000275u);           /* STATUS_NOT_A_REPARSE_POINT */
+        return;
+    }
     if (!h) {
         if (handle_get(c->q.pid, arg(c, 0), -1))
             fprintf(stderr, "not: NtFsControlFile %#x on a file: not implemented\n", code);

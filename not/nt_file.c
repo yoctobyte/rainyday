@@ -678,6 +678,23 @@ void nt_query_volume_information_file(struct call *c)
         done(c, poke(c->q.pid, arg(c, 2), b, 0x12) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 0x12));
         return;
     }
+    if ((uint32_t)arg(c, 4) == 5) {     /* FileFsAttributeInformation: attributes, MaximumComponentNameLength, the
+                                           name's length, the name: as NTFS (what programs look for), case kept */
+        uint8_t b[20] = { 0 };
+        *(uint32_t *)b = 0x1 | 0x2 | 0x4;   /* FILE_CASE_SENSITIVE_SEARCH, _CASE_PRESERVED_NAMES, _UNICODE_ON_DISK */
+        *(uint32_t *)(b + 4) = 255;
+        *(uint32_t *)(b + 8) = 8;
+        memcpy(b + 12, (const uint16_t[]){ 'N', 'T', 'F', 'S' }, 8);
+        uint32_t len = (uint32_t)arg(c, 3);
+        if (len < 12) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        uint32_t n = len < 20 ? len : 20;
+        done(c, poke(c->q.pid, arg(c, 2), b, n) ? STATUS_ACCESS_VIOLATION
+                                                 : iosb(c, arg(c, 1), n < 20 ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS, n));
+        return;
+    }
     fprintf(stderr, "not: NtQueryVolumeInformationFile: class %#x not implemented\n", (uint32_t)arg(c, 4));
     done(c, STATUS_INVALID_INFO_CLASS);
 }
