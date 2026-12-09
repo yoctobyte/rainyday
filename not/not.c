@@ -465,6 +465,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserSetWindowLongPtr", nt_user_set_window_long_ptr },
     { "NtUserSetWindowLong", nt_user_set_window_long },
     { "NtUserPostMessage", nt_user_post_message },
+    { "NtUserFindWindowEx", nt_user_find_window_ex },
+    { "NtUserPostThreadMessage", nt_user_post_thread_message },
     { "NtUserPeekMessage", nt_user_peek_message },
     { "NtUserGetMessage", nt_user_get_message },
     { "NtUserMessageCall", nt_user_message_call },

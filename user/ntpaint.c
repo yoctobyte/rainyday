@@ -637,7 +637,7 @@ int main(int argc, char **argv)
         ReleaseDC(lowc, d4);
         HDC pd = GetDCEx(P, 0, 0);
         COLORREF kid = GetPixel(pd, 35, 30), out = GetPixel(pd, 10, 10), rin = GetPixel(pd, 110, 60), rout = GetPixel(pd, 90, 60);
-        COLORREF lap = GetPixel(pd, 55, 105), own = upper == B ? GetPixel(pd, 20, 85) : GetPixel(pd, 90, 125);
+        COLORREF lap = GetPixel(pd, 55, 105), own = upper == B ? GetPixel(pd, 20, 85) : GetPixel(pd, 90, 100);
         ReleaseDC(P, pd);
         printf("ntpaint: dcx: children %06lx %06lx; region %06lx %06lx; ancestor's siblings %06lx %06lx\n", (unsigned long)kid,
                (unsigned long)out, (unsigned long)rin, (unsigned long)rout, (unsigned long)lap, (unsigned long)own);

@@ -98,6 +98,17 @@ int main(void)
     else
         printf("ntwin: defer %d %ld,%ld %ld,%ld; %ld,%ld %ld,%ld\n", ed, r1.left, r1.top, r1.right, r1.bottom, r2.left,
                r2.top, r2.right, r2.bottom);
+    /* FindWindow(Ex): by class and title (case ignored), children after one; PostThreadMessage: no window */
+    HWND f1 = FindWindowW(L"NotTest", L"hello not"), f2 = FindWindowExW(h, 0, L"STATIC", 0), f3 = FindWindowExW(h, f2, L"STATIC", 0),
+         f4 = FindWindowExW(h, f3, L"STATIC", 0), f5 = FindWindowW(L"NoSuchClassHere", 0);
+    BOOL pt = PostThreadMessageW(GetCurrentThreadId(), WM_USER + 9, 4, 5), ptbad = PostThreadMessageW(0x7FFFFFF0, WM_USER, 0, 0);
+    MSG tm;
+    BOOL got = PeekMessageW(&tm, (HWND)-1, WM_USER + 9, WM_USER + 9, PM_REMOVE);
+    if (f1 == h && f2 == k1 && f3 == k2 && !f4 && !f5 && pt && !ptbad && got && !tm.hwnd && tm.wParam == 4 && tm.lParam == 5)
+        printf("ntwin: FindWindowEx, PostThreadMessage\n");
+    else
+        printf("ntwin: find %d %p %p (k %p %p) %p %d post %d %d got %d %p\n", f1 == h, (void *)f2, (void *)f3, (void *)k1,
+               (void *)k2, (void *)f4, f5 == 0, pt, ptbad, got, (void *)tm.hwnd);
     /* win32k's own classes: ScrollBar (a control: SB_CTL) */
     WNDCLASSEXW sc = { sizeof sc };
     BOOL gci = GetClassInfoExW(0, L"ScrollBar", &sc);

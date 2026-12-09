@@ -1329,12 +1329,21 @@ void nt_user_create_window_ex(struct call *c)
     A64(WND(w, spwndLastActive)) = SP(w);
     props_init(w);
     AREA(W32K_WND_Unicode_BIT / 8 + w)[0] |= (uint8_t)(1 << (W32K_WND_Unicode_BIT % 8));
-    /* first among its parent's children (the top of their order) */
+    /* among its parent's children: a child window last (the bottom: creation order, a dialog's tab order), others
+       first (the top), as win32k */
     uint64_t first = A64(WND(parent, spwndChild));
-    A64(WND(w, spwndNext)) = first;
-    if (first)
-        A64(WND(OFF(first), spwndPrev)) = SP(w);
-    A64(WND(parent, spwndChild)) = SP(w);
+    if ((style & (WS_CHILD | WS_MAXIMIZE)) == WS_CHILD && first) {
+        uint64_t last = first;
+        while (A64(WND(OFF(last), spwndNext)))
+            last = A64(WND(OFF(last), spwndNext));
+        A64(WND(OFF(last), spwndNext)) = SP(w);
+        A64(WND(w, spwndPrev)) = last;
+    } else {
+        A64(WND(w, spwndNext)) = first;
+        if (first)
+            A64(WND(OFF(first), spwndPrev)) = SP(w);
+        A64(WND(parent, spwndChild)) = SP(w);
+    }
 
     /* CREATESTRUCTW, packed: the strings after it, their offsets in it (PackParam) */
     uint8_t *cs = s->cs;
@@ -2215,12 +2224,105 @@ void nt_user_post_message(struct call *c)
     wake(t);
 }
 
+/* NtUserFindWindowEx(parent, child after, UNICODE_STRING *class, UNICODE_STRING *name, type): the next of parent's
+   children (0 or HWND_MESSAGE: top-level windows) after that one whose class (an atom as Buffer, or a name) and
+   title (case ignored; none given: any) match; 0: none */
+void nt_user_find_window_ex(struct call *c)
+{
+    uint64_t ph = arg(c, 0);
+    uint32_t parent = ph && ph != (uint64_t)-3 ? live_wnd(ph) : desk_wnd;
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } cu = { 0 }, nu = { 0 };
+    if (!parent || (arg(c, 2) && peek(c->q.pid, arg(c, 2), &cu, sizeof cu)) ||
+        (arg(c, 3) && peek(c->q.pid, arg(c, 3), &nu, sizeof nu))) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    uint16_t atom = 0;
+    if (cu.buf) {
+        atom = class_atom(c, arg(c, 2), 0, 0, 0);
+        if (!atom) {                    /* (a class nobody registered: nothing is of it) */
+            done_value(c, 0);
+            return;
+        }
+    }
+    uint16_t name[256];
+    uint32_t nn = 0;
+    if (nu.buf) {
+        nn = nu.len / 2u;
+        if (nn > 255 || peek(c->q.pid, nu.buf, name, 2 * nn)) {
+            done_value(c, 0);
+            return;
+        }
+    }
+    uint64_t ch = A64(WND(parent, spwndChild));
+    if (arg(c, 1)) {
+        uint32_t after = live_wnd(arg(c, 1));
+        if (!after || OFF(A64(WND(after, spwndParent))) != parent) {
+            done_value(c, 0);
+            return;
+        }
+        ch = A64(WND(after, spwndNext));
+    }
+    for (; ch; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t w = OFF(ch);
+        if (atom) {
+            uint32_t k = OFF(A64(WND(w, pcls)));
+            if (*(uint16_t *)AREA(k + W32K_CLS_atomClassName) != atom && *(uint16_t *)AREA(k + W32K_CLS_atomNVClassName) != atom)
+                continue;
+        }
+        if (nu.buf) {
+            uint32_t tl = A32(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Length) / 2;
+            uint64_t tb = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
+            if (tl != nn)
+                continue;
+            const uint16_t *t = tb ? (const uint16_t *)AREA(OFF(tb)) : 0;
+            uint32_t i = 0;
+            for (; i < nn && t; i++) {
+                uint16_t a = t[i], b = name[i];
+                if (a < 128 && b < 128 && (a | 0x20) >= 'a' && (a | 0x20) <= 'z')
+                    a |= 0x20, b |= 0x20;
+                if (a != b)
+                    break;
+            }
+            if (i != nn)
+                continue;
+        }
+        done_value(c, hwnd_of(w));
+        return;
+    }
+    done_value(c, 0);
+}
+
+/* NtUserPostThreadMessage(thread id, msg, wParam, lParam): onto that thread's queue, no window */
+void nt_user_post_thread_message(struct call *c)
+{
+    struct gthr *t = 0;
+    for (int i = 0; i < NGTHR && !t; i++)
+        if (gthr[i].pid && NT_ID(gthr[i].tid) == (uint32_t)arg(c, 0))
+            t = &gthr[i];
+    struct qmsg *m = t ? calloc(1, sizeof *m) : 0;
+    if (!m) {
+        set_last_error(c, 1444);        /* ERROR_INVALID_THREAD_ID: (no such thread, or no queue) */
+        done_value(c, 0);
+        return;
+    }
+    m->msg = (uint32_t)arg(c, 1);
+    m->wp = arg(c, 2);
+    m->lp = arg(c, 3);
+    m->time = now_ms();
+    *t->posted_end = m;
+    t->posted_end = &m->next;
+    done_value(c, 1);
+    wake(t);
+}
+
 /* the first message matching (hwnd 0: any; min..max, 0 0: any); removed if asked */
 static struct qmsg *take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove)
 {
     for (struct qmsg **e = &t->posted; *e; e = &(*e)->next) {
         struct qmsg *m = *e;
-        if (hwnd && m->hwnd != hwnd)
+        if (hwnd == (uint64_t)-1 ? m->hwnd != 0 : hwnd && m->hwnd != hwnd)   /* (-1: the thread's own, no window) */
             continue;
         int internal = m->msg >= NOT_MSG_FIRST;
         if ((lo || hi) && !internal && (m->msg < lo || m->msg > hi))
