@@ -205,6 +205,42 @@ def parse_rgs(path, module):
     return out
 
 
+def module_rgs(d):
+    """the .rgs scripts a module's DllRegisterServer runs: an ATL module's (OBJECT_ENTRY classes, each its
+    DECLARE_REGISTRY_RESOURCEID's script), else Wine's __wine_register_resources (every REGISTRY resource)"""
+    res, code = {}, ""
+    for dp, _, fs in os.walk(d):
+        for f in sorted(fs):
+            p = os.path.join(dp, f)
+            if f.endswith(".rc"):
+                for m in re.finditer(r'^\s*(\w+)\s+REGISTRY\s+"([^"]+)"', open(p, errors="replace").read(), re.M):
+                    q = os.path.normpath(os.path.join(dp, m.group(2)))
+                    if os.path.exists(q):
+                        res[m.group(1)] = q
+            elif f.endswith((".cpp", ".h", ".hpp", ".c")):
+                code += "\n" + re.sub(r"//[^\n]*", "", open(p, errors="replace").read())
+    entries = re.findall(r"OBJECT_ENTRY\s*\(\s*\w+\s*,\s*(\w+)\s*\)", code)
+    if not entries:
+        return sorted(set(res.values()))
+    out = []
+    for m in re.finditer(r"UpdateRegistryFromResource\s*\(", code):     # (DllRegisterServer's own: by name, or a list)
+        if code[max(0, m.start() - 40):m.start()].rstrip().endswith(("DECLARE", "virtual")):
+            continue
+        for idr in re.findall(r"\b(IDR_\w+)\b", code[max(0, m.start() - 400):m.end() + 80]):
+            if idr in res and res[idr] not in out:
+                out.append(res[idr])
+    for cls in entries:
+        m = re.search(r"\bclass\s+(?:DECLSPEC_\w+\s+)?" + cls + r"\b[^;{]*\{", code)
+        if not m:
+            continue
+        nxt = re.search(r"\n\s*class\s+\w", code[m.end():])
+        body = code[m.end():m.end() + (nxt.start() if nxt else len(code))]
+        r = re.search(r"DECLARE_REGISTRY_RESOURCEID\s*\(\s*(\w+)\s*\)", body)
+        if r and r.group(1) in res and res[r.group(1)] not in out:
+            out.append(res[r.group(1)])
+    return out
+
+
 def esc(s):
     o = []
     for ch in s:
@@ -263,11 +299,29 @@ def main():
     lines = []
     for inf in ("hivesys.inf", "hivesft.inf", "hivecls.inf", "hivedef.inf"):
         lines += parse(os.path.join(bd, inf), strings)
-    # shell32's DllRegisterServer (setup runs it): its .rgs scripts, the shell's namespace (My Computer, ...)
-    rgs = os.path.join(src, "dll", "win32", "shell32", "res", "rgs")
-    for r in sorted(os.listdir(rgs)):
-        if r.endswith(".rgs"):
-            lines += parse_rgs(os.path.join(rgs, r), "C:\\ReactOS\\system32\\shell32.dll")
+    # what setup's DllRegisterServer calls make (syssetup.inf's OLE control list): each listed module's .rgs
+    # scripts in the source (shell32's namespace, browseui's band site and start menu bits, ...). %MODULE% its path.
+    mods = []
+    for line in open(os.path.join(src, "media", "inf", "syssetup.inf"), encoding="utf-8-sig", errors="replace"):
+        m = re.match(r"\s*11\s*,\s*,\s*([A-Za-z0-9_.]+\.(?:dll|ocx))\s*,", line, re.I)
+        if m and m.group(1).lower() not in mods:
+            mods.append(m.group(1).lower())
+    for mod in mods:
+        base = mod.rsplit(".", 1)[0]
+        for top in ("win32", "shellext"):
+            d = os.path.join(src, "dll", top, base)
+            if os.path.isdir(d):
+                for path in module_rgs(d):
+                    try:
+                        lines += parse_rgs(path, "C:\\ReactOS\\system32\\" + mod)
+                    except (AssertionError, IndexError, ValueError) as e:
+                        print("ros-reg: %s: not taken (%r)" % (path, e), file=sys.stderr)
+    # the live CD's own: CLSID_Internet (not implemented, CORE-18625) named and its desktop icon hidden
+    ie = "{871C5380-42A0-1069-A2EA-08002B30309D}"
+    hdi = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\"
+    lines += [("HKCR", "CLSID\\" + ie, "", REG_SZ, "Internet Browser\0".encode("utf-16-le")),
+              ("HKLM", hdi + "ClassicStartMenu", ie, REG_DWORD, (1).to_bytes(4, "little")),
+              ("HKLM", hdi + "NewStartPanel", ie, REG_DWORD, (1).to_bytes(4, "little"))]
     # NOT's own: the profiles' folder names (userenv's, as setup writes them)
     pl = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
     lines += [("HKLM", pl, "AllUsersProfile", REG_SZ, "All Users\0".encode("utf-16-le")),

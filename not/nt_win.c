@@ -449,17 +449,32 @@ static void sys_classes(int pid);
 static struct cls *class_find(int pid, uint16_t atom, uint64_t hmod)
 {
     sys_classes(pid);
-    struct cls *g = 0;
+    struct cls *g = 0, *m = 0;          /* (win32k's: the module's local class, then a global one: of the
+                                           module, or any) */
     for (int i = 0; i < NCLASS; i++) {
         struct cls *k = &classes[i];
         if (!k->pid || k->atom != atom || k->pid != pid)
             continue;
-        if (k->hmod == hmod || !hmod)
-            return k;
-        if (k->global)
+        if (k->hmod == hmod || !hmod) {
+            if (!k->global)
+                return k;
+            m = k;
+        } else if (k->global)
             g = k;
     }
-    return g;
+    return m ? m : g;
+}
+
+/* a class of the name in the way of a new one (UserRegisterClass's): a local one of the module, for a global one
+   any global one */
+static struct cls *class_clash(int pid, uint16_t atom, uint64_t hmod, int global)
+{
+    for (int i = 0; i < NCLASS; i++) {
+        struct cls *k = &classes[i];
+        if (k->pid == pid && k->atom == atom && ((!k->global && k->hmod == hmod) || (global && k->global)))
+            return k;
+    }
+    return 0;
 }
 
 /* win32k's own classes, each process's (ReactOS's DefaultServerClasses that NOT does not keep itself): their
@@ -530,8 +545,10 @@ void nt_user_register_class_ex_wow(struct call *c)
         done_value(c, 0);
         return;
     }
-    struct cls *k = class_find(c->q.pid, vatom, hmod);
-    if (k && k->hmod == hmod) {
+    struct cls *k = class_clash(c->q.pid, vatom, hmod, (style & CS_GLOBALCLASS) != 0);
+    if (k) {
+        if (verbose)
+            fprintf(stderr, "not:   class %s (%#x) exists (module %#lx, its %#lx)\n", name, vatom, (unsigned long)hmod, (unsigned long)k->hmod);
         set_last_error(c, ERROR_CLASS_ALREADY_EXISTS);
         done_value(c, 0);
         return;
@@ -542,6 +559,7 @@ void nt_user_register_class_ex_wow(struct call *c)
             k = &classes[i];
     uint32_t o = k ? heap_alloc(W32K_CLS_SIZE + (uint32_t)cls_extra) : 0;
     if (!o) {
+        fprintf(stderr, "not: class %s: %s\n", name, k ? "no shared heap left" : "class table full");
         done_value(c, 0);
         return;
     }
@@ -577,7 +595,7 @@ void nt_user_register_class_ex_wow(struct call *c)
     if (k->global)
         AREA(o + W32K_CLS_Global_BIT / 8)[0] |= (uint8_t)(1 << (W32K_CLS_Global_BIT % 8));
     if (verbose)
-        fprintf(stderr, "not:   class %s (%#x, version's %#x), fnid %#x\n", name, atom, vatom, fnid);
+        fprintf(stderr, "not:   class %s (%#x, version's %#x), fnid %#x, module %#lx\n", name, atom, vatom, fnid, (unsigned long)hmod);
     done_value(c, atom);
 }
 
@@ -4375,6 +4393,12 @@ void nt_user_get_thread_state(struct call *c)
     case 12:                            /* THREADSTATE_FOREGROUNDTHREAD: is the active window this thread's */
         done_value(c, active_wnd && thread_of(active_wnd) == t);
         return;
+    case 19:                            /* THREADSTATE_PROGMANWINDOW, TASKMANWINDOW: the desktop's */
+        done_value(c, A64(desk_info + W32K_DESKTOPINFO_hProgmanWindow));
+        return;
+    case 20:
+        done_value(c, A64(desk_info + W32K_DESKTOPINFO_hTaskManWindow));
+        return;
     case 18:                            /* THREADSTATE_GETTHREADINFO */
         done_value(c, SP(t->ti));
         return;
@@ -7658,6 +7682,57 @@ void nt_user_monitor_from_point(struct call *c)
     int32_t x = (int32_t)arg(c, 0), y = (int32_t)(arg(c, 0) >> 32);
     int in = on_screen(x, y, x + 1, y + 1);
     done_value(c, in || arg(c, 1) ? MONITOR_HANDLE : 0);
+}
+
+/* NtUserEnumDisplayMonitors(hdc, RECT *, HMONITOR list, RECT list, list size): the monitors meeting the area (the
+   rectangle, in the DC's coordinates with one; the DC's area alone; neither: everything), each with that part of
+   it: the one; its count (user32 asks for the count first) */
+void nt_user_enum_display_monitors(struct call *c)
+{
+    int32_t rc[4], scr[4] = { 0, 0, met(0), met(1) }, *area = scr;
+    uint32_t w = arg(c, 0) ? gdi_dc_window(arg(c, 0)) : 0;
+    int32_t dcr[4] = { 0, 0, met(0), met(1) };
+    if (w) {
+        int32_t *cr = (int32_t *)AREA(WND(w, rcClient));
+        memcpy(dcr, cr, 16);
+    }
+    if (arg(c, 1)) {
+        if (peek(c->q.pid, arg(c, 1), rc, 16)) {
+            done_value(c, (uint64_t)-1);
+            return;
+        }
+        if (arg(c, 0))
+            rc[0] += dcr[0], rc[2] += dcr[0], rc[1] += dcr[1], rc[3] += dcr[1];
+        area = rc;
+    } else if (arg(c, 0))
+        area = dcr;
+    int32_t is[4] = { area[0] > 0 ? area[0] : 0, area[1] > 0 ? area[1] : 0,
+                      area[2] < scr[2] ? area[2] : scr[2], area[3] < scr[3] ? area[3] : scr[3] };
+    if (is[0] >= is[2] || is[1] >= is[3]) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t n = (uint32_t)arg(c, 4);
+    if (n) {
+        uint64_t hm = MONITOR_HANDLE;
+        if ((arg(c, 2) && poke(c->q.pid, arg(c, 2), &hm, 8)) || (arg(c, 3) && poke(c->q.pid, arg(c, 3), is, 16))) {
+            done_value(c, (uint64_t)-1);
+            return;
+        }
+    }
+    done_value(c, 1);
+}
+
+/* NtUserCallHwndOpt(hwnd, routine): SETPROGMANWINDOW 74, SETTASKMANWINDOW 75 (DESKTOPINFO's); the window back */
+void nt_user_call_hwnd_opt(struct call *c)
+{
+    uint64_t h = arg(c, 0);
+    uint32_t r = (uint32_t)arg(c, 1);
+    if (r == 74)
+        A64(desk_info + W32K_DESKTOPINFO_hProgmanWindow) = h;
+    else if (r == 75)
+        A64(desk_info + W32K_DESKTOPINFO_hTaskManWindow) = h;
+    done_value(c, h);
 }
 
 /* NtUserGetMonitorInfo(monitor, MONITORINFO(EX) *): the screen, the work area, primary */

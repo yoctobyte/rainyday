@@ -311,6 +311,30 @@ int main(void)
         printf("ntwin: scrollbar %d %p %d %d\n", gci, (void *)sb, sbpos, sc.cbWndExtra);
     if (DestroyWindow(h) && seen_destroy == 1 && !IsWindow(h))
         printf("ntwin: destroyed\n");
+    {   /* a local class beside a global one of the name (win32k's: only a local one of the module clashes; for a
+           global one any global one); the local one found first */
+        WNDCLASSEXW g = { sizeof g }, l;
+        g.lpfnWndProc = DefWindowProcW;
+        g.hInstance = GetModuleHandleW(0);
+        g.lpszClassName = L"NtClash";
+        g.style = CS_GLOBALCLASS;
+        l = g;
+        l.style = 0;
+        l.cbWndExtra = 24;
+        ATOM ag = RegisterClassExW(&g), al = RegisterClassExW(&l);
+        SetLastError(0);
+        ATOM al2 = RegisterClassExW(&l);
+        DWORD e1 = GetLastError();
+        SetLastError(0);
+        ATOM ag2 = RegisterClassExW(&g);
+        DWORD e2 = GetLastError();
+        WNDCLASSEXW q = { sizeof q };
+        BOOL gi = GetClassInfoExW(GetModuleHandleW(0), L"NtClash", &q);
+        printf("ntwin: class clash %d %d %d %lu %d %lu %d %d\n", !!ag, !!al, !!al2, e1, !!ag2, e2, gi, q.cbWndExtra);
+        if (ag && al && !al2 && e1 == ERROR_CLASS_ALREADY_EXISTS && !ag2 && e2 == ERROR_CLASS_ALREADY_EXISTS && gi &&
+            q.cbWndExtra == 24)
+            printf("ntwin: local class beside a global one\n");
+    }
     printf("ntwin: done\n");
     return 0;
 }

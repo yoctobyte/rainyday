@@ -654,6 +654,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserGetDoubleClickTime", nt_user_get_double_click_time },
     { "NtUserGetKeyNameText", nt_user_get_key_name_text },
     { "NtUserPaintDesktop", nt_user_paint_desktop },
+    { "NtUserEnumDisplayMonitors", nt_user_enum_display_monitors },
+    { "NtUserCallHwndOpt", nt_user_call_hwnd_opt },
     { "NtUserSetShellWindowEx", nt_user_set_shell_window_ex },
     { "NtUserSetWindowRgn", nt_user_set_window_rgn },
     { "NtUserEnumDisplayDevices", nt_user_enum_display_devices },

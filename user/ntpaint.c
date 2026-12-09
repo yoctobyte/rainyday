@@ -161,6 +161,15 @@ static LRESULT CALLBACK cbt_refuse(int code, WPARAM w, LPARAM l)
 
 BOOL WINAPI SetShellWindow(HWND);     /* (user32's, undocumented: not in the headers) */
 
+static int mon_n;
+static RECT mon_r;
+static BOOL CALLBACK mon_cb(HMONITOR m, HDC d, LPRECT r, LPARAM l)
+{
+    mon_n++;
+    mon_r = *r;
+    return TRUE;
+}
+
 /* WM_PAINT filling its whole client area: BeginPaint's DC is clipped to the update area */
 static HBRUSH up_brush;
 static LRESULT CALLBACK upproc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -824,6 +833,25 @@ int main(int argc, char **argv)
         printf("ntpaint: icon spacing %d x %d (spi %d x %d), title line %ld\n", cx, cy, hs, vs, tm.tmHeight);
         if (cy >= 4 + GetSystemMetrics(SM_CYICON) + 4 + 2 * tm.tmHeight && cx >= 75 && vs == cy && hs == cx)
             printf("ntpaint: icon spacing fits two title lines\n");
+    }
+    {   /* EnumDisplayMonitors: the one, the screen; none for an area off it. The task manager's window kept */
+        BOOL e1 = EnumDisplayMonitors(0, 0, mon_cb, 0);
+        int n1 = mon_n;
+        RECT r1 = mon_r, off = { -100, -100, -50, -50 };
+        mon_n = 0;
+        BOOL e2 = EnumDisplayMonitors(0, &off, mon_cb, 0);
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        BOOL (WINAPI *set_tm)(HWND) = (void *)GetProcAddress(u, "SetTaskmanWindow");
+        HWND (WINAPI *get_tm)(void) = (void *)GetProcAddress(u, "GetTaskmanWindow");
+        HWND t = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        int tm = set_tm && get_tm && set_tm(t) && get_tm() == t;
+        if (set_tm)
+            set_tm(0);
+        DestroyWindow(t);
+        printf("ntpaint: monitors %d %d %ld,%ld-%ld,%ld; %d %d; taskman %d\n", e1, n1, r1.left, r1.top, r1.right, r1.bottom, e2, mon_n, tm);
+        if (e1 && n1 == 1 && r1.left == 0 && r1.top == 0 && r1.right == GetSystemMetrics(SM_CXSCREEN) &&
+            r1.bottom == GetSystemMetrics(SM_CYSCREEN) && e2 && mon_n == 0 && tm)
+            printf("ntpaint: monitors enumerated, task manager window kept\n");
     }
     printf("ntpaint: done\n");
     return 0;
