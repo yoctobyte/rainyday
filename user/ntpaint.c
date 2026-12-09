@@ -471,6 +471,55 @@ int main(int argc, char **argv)
         DestroyWindow(a);
         DestroyWindow(b);
     }
+    {                                   /* regions: complex clips (ExcludeClipRect, a combined region), FillRgn, data */
+        HDC rd = CreateCompatibleDC(0);
+        HBITMAP rb = CreateBitmap(40, 40, 1, 32, 0);
+        HGDIOBJ ro = SelectObject(rd, rb);
+        RECT all = { 0, 0, 40, 40 };
+        HBRUSH red = CreateSolidBrush(RGB(200, 0, 0));
+        FillRect(rd, &all, GetStockObject(WHITE_BRUSH));
+        int ex = ExcludeClipRect(rd, 10, 10, 20, 20);           /* (a ring: complex) */
+        FillRect(rd, &all, red);
+        COLORREF ring = GetPixel(rd, 5, 5), hole = GetPixel(rd, 15, 15);
+        SelectClipRgn(rd, 0);
+        HRGN e = CreateEllipticRgn(0, 0, 40, 40), sq = CreateRectRgn(0, 0, 20, 40), both = CreateRectRgn(0, 0, 0, 0);
+        int ck = CombineRgn(both, e, sq, RGN_AND);              /* (the ellipse's left half) */
+        FillRect(rd, &all, GetStockObject(WHITE_BRUSH));
+        int sk = SelectClipRgn(rd, both);
+        FillRect(rd, &all, red);
+        COLORREF in = GetPixel(rd, 10, 20), corner = GetPixel(rd, 1, 1), right = GetPixel(rd, 30, 20);
+        OffsetClipRgn(rd, 20, 0);                               /* (moved right: the right half's left part) */
+        FillRect(rd, &all, GetStockObject(BLACK_BRUSH));
+        COLORREF moved = GetPixel(rd, 30, 20);
+        SelectClipRgn(rd, 0);
+        DWORD nd = GetRegionData(both, 0, 0);
+        RECT box;
+        int bk = GetRgnBox(both, &box);
+        BOOL pin = PtInRegion(both, 10, 20), pout = PtInRegion(both, 1, 1);
+        HRGN tri;
+        POINT tp[3] = { { 0, 0 }, { 30, 0 }, { 0, 30 } };
+        tri = CreatePolygonRgn(tp, 3, ALTERNATE);
+        FillRect(rd, &all, GetStockObject(WHITE_BRUSH));
+        BOOL fr = FillRgn(rd, tri, red);
+        COLORREF tin = GetPixel(rd, 5, 5), tout = GetPixel(rd, 25, 25);
+        printf("ntpaint: regions: ring %d %06lx %06lx; ellipse %d %d %06lx %06lx %06lx moved %06lx; data %lu box %d %ld,%ld-%ld,%ld pt %d %d; "
+               "polygon %d %06lx %06lx\n", ex, (unsigned long)ring, (unsigned long)hole, ck, sk, (unsigned long)in,
+               (unsigned long)corner, (unsigned long)right, (unsigned long)moved, (unsigned long)nd, bk, box.left, box.top,
+               box.right, box.bottom, pin, pout, fr, (unsigned long)tin, (unsigned long)tout);
+        COLORREF R = RGB(200, 0, 0), W = RGB(255, 255, 255);
+        if (ex == COMPLEXREGION && ring == R && hole == W && ck == COMPLEXREGION && sk == COMPLEXREGION && in == R &&
+            corner == W && right == CLR_INVALID && moved == 0 && nd > 32 + 16 && bk == COMPLEXREGION && box.left == 0 &&
+            box.right == 20 && box.bottom == 40 && pin && !pout && fr && tin == R && tout == W)
+            printf("ntpaint: regions right\n");
+        SelectObject(rd, ro);
+        DeleteObject(rb);
+        DeleteDC(rd);
+        DeleteObject(red);
+        DeleteObject(e);
+        DeleteObject(sq);
+        DeleteObject(both);
+        DeleteObject(tri);
+    }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);

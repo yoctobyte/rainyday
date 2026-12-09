@@ -37,6 +37,7 @@
 #include "w32k.h"
 #include "w32k_backend.h"
 #include "nt_font.h"
+#include "nt_rgn.h"
 
 #define GDI_HANDLE_STOCK 0x00800000u
 #define LO_DC 0x00010000u
@@ -70,6 +71,8 @@ struct gobj {
     uint32_t *pat;                      /* pattern brushes: their 8x8 pixels (0x00RRGGBB) */
     int pat_mono;                       /* (a monochrome one: 0 the DC's text colour, 1 its background colour) */
     struct dib *dib;                    /* DIB sections: their bits in the client (bm: NOT's copy, synced) */
+    struct rset *rs;                    /* complex regions: their rectangles (RGN_ATTR has the bounding box);
+                                           DCs: a complex clip region (device coordinates; cliprect its box) */
 };
 
 struct dib;
@@ -200,6 +203,7 @@ static void gobj_free(uint64_t h)
     free(o->pat);
     bm_free(o->bm);
     dib_free(o);
+    rs_free(o->rs);
     free(o);
     gobjs[i] = 0;
 }
@@ -505,15 +509,15 @@ static int target_of(struct gobj *dc, struct target *t)
 #define WS_VISIBLE_ 0x10000000u
 #define WS_CLIPCHILDREN_ 0x02000000u
 #define WS_CLIPSIBLINGS_ 0x04000000u
-#define NGUARD 32
+#define NGUARD 256
 
 struct guard { struct surf *s; int n; int32_t r[NGUARD][4]; uint32_t *px[NGUARD]; };
 
-static int guard_add(struct guard *g, const struct target *t, uint32_t w, const int32_t *tr)
+static int guard_rect(struct guard *g, const struct target *t, const int32_t *in)
 {
-    if (g->n >= NGUARD || !(A32(w + W32K_WND_style) & WS_VISIBLE_))
+    int32_t a[4] = { in[0], in[1], in[2], in[3] };
+    if (g->n >= NGUARD)
         return 0;
-    int32_t *r = rc(w, 0), a[4] = { r[0] - tr[0], r[1] - tr[1], r[2] - tr[0], r[3] - tr[1] };
     for (int i = 0; i < 2; i++)
         if (a[i] < t->clip[i])
             a[i] = t->clip[i];
@@ -533,14 +537,36 @@ static int guard_add(struct guard *g, const struct target *t, uint32_t w, const 
     return 0;
 }
 
+static int guard_add(struct guard *g, const struct target *t, uint32_t w, const int32_t *tr)
+{
+    if (!(A32(w + W32K_WND_style) & WS_VISIBLE_))
+        return 0;
+    int32_t *r = rc(w, 0), a[4] = { r[0] - tr[0], r[1] - tr[1], r[2] - tr[0], r[3] - tr[1] };
+    return guard_rect(g, t, a);
+}
+
 static void guard_on(struct gobj *dc, struct guard *g)
 {
     struct target t;
     g->n = 0;
     g->s = 0;
-    if (dc->memory || !dc->w || target_of(dc, &t) || !t.top)
+    if (target_of(dc, &t))
         return;
     g->s = t.s;
+    if (dc->clipped && dc->rs) {        /* (a complex clip region: the rest of its box kept aside too) */
+        struct rset *in = rs_copy(dc->rs), *box = rs_rect(t.clip), *out = 0;
+        if (in && box) {
+            rs_offset(in, t.ox, t.oy);
+            out = rs_combine(box, in, RS_DIFF);
+        }
+        for (int i = 0; out && i < out->n; i++)
+            guard_rect(g, &t, out->r[i]);
+        rs_free(in);
+        rs_free(box);
+        rs_free(out);
+    }
+    if (dc->memory || !dc->w || !t.top)
+        return;
     int32_t *tr = rc(t.top, 0);
     uint32_t w = dc->w, style = A32(w + W32K_WND_style);
     if (style & WS_CLIPCHILDREN_)
@@ -1371,6 +1397,58 @@ static void clip_set(struct gobj *dc, const int32_t *r)
     dc->clipped = r != 0;
     if (r)
         memcpy(dc->cliprect, r, 16);
+    rs_free(dc->rs);
+    dc->rs = 0;
+}
+
+/* the DC's clip now the set rs (taken); its complexity */
+static int clip_set_rs(struct gobj *dc, struct rset *rs)
+{
+    int k = rs_kind(rs);
+    int32_t b[4];
+    rs_box(rs, b);
+    clip_set(dc, b);
+    if (k == 3)
+        dc->rs = rs;
+    else
+        rs_free(rs);
+    return k;
+}
+
+/* all a DC can draw on (device coordinates): a memory DC's bitmap, else its visible rectangle */
+static struct gobj *dc_bitmap(struct gobj *dc);
+static void dc_full(struct gobj *dc, int32_t r[4])
+{
+    struct gobj *bm = dc->memory ? dc_bitmap(dc) : 0;
+    uint8_t *a = attr_ptr(dc->pid, dc->attr);
+    memset(r, 0, 16);
+    if (bm)
+        r[2] = bm->bm->width, r[3] = bm->bm->height;
+    else if (a)
+        memcpy(r, a + W32K_DC_ATTR_VisRectRegion + W32K_RGN_ATTR_Rect, 16);
+}
+
+/* the DC's clip as a set (none: all it can draw on) */
+static struct rset *clip_get(struct gobj *dc)
+{
+    int32_t r[4];
+    if (dc->clipped && dc->rs)
+        return rs_copy(dc->rs);
+    if (dc->clipped)
+        return rs_rect(dc->cliprect);
+    dc_full(dc, r);
+    return rs_rect(r);
+}
+
+/* the DC's logical to device offset (its viewport less its window origin) */
+static void dc_org(struct gobj *dc, int32_t *dx, int32_t *dy)
+{
+    uint8_t *a = attr_ptr(dc->pid, dc->attr);
+    *dx = *dy = 0;
+    if (a) {
+        int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
+        *dx = vo[0] - wo[0], *dy = vo[1] - wo[1];
+    }
 }
 
 /* a region's rectangle (gdi32 keeps it in the region's RGN_ATTR); its complexity: 1 null, 2 simple, 3 complex */
@@ -1384,18 +1462,264 @@ static int region_rect(uint64_t h, int32_t r[4])
     return *(int32_t *)(a + W32K_RGN_ATTR_iComplexity);
 }
 
-/* NtGdiCreateRectRgn(l, t, r, b) */
-void nt_gdi_create_rect_rgn(struct call *c)
+/* a region's rectangles: complex ones NOT's, the rest RGN_ATTR's (gdi32 changes simple ones itself) */
+static struct rset *region_get(uint64_t h)
+{
+    struct gobj *o = gobj_get(h, LO_REGION);
+    uint8_t *a = o ? attr_ptr(o->pid, o->attr) : 0;
+    if (!a)
+        return 0;
+    int k = *(int32_t *)(a + W32K_RGN_ATTR_iComplexity);
+    if (k == 3 && o->rs)
+        return rs_copy(o->rs);
+    return k >= 2 ? rs_rect((const int32_t *)(a + W32K_RGN_ATTR_Rect)) : rs_new();
+}
+
+/* region h now the set rs (taken); its complexity (0: no region) */
+static int region_put(uint64_t h, struct rset *rs)
+{
+    struct gobj *o = gobj_get(h, LO_REGION);
+    uint8_t *a = o ? attr_ptr(o->pid, o->attr) : 0;
+    if (!a || !rs) {
+        rs_free(rs);
+        return 0;
+    }
+    int k = rs_kind(rs);
+    int32_t b[4];
+    rs_box(rs, b);
+    rs_free(o->rs);
+    o->rs = k == 3 ? rs : 0;
+    if (k != 3)
+        rs_free(rs);
+    memcpy(a + W32K_RGN_ATTR_Rect, b, 16);
+    *(uint32_t *)(a + W32K_RGN_ATTR_iComplexity) = (uint32_t)k;
+    *(uint32_t *)(a + W32K_RGN_ATTR_AttrFlags) = 0x10;      /* ATTR_RGN_VALID */
+    return k;
+}
+
+static uint64_t region_make(int pid)
 {
     struct gobj *o;
-    uint32_t a = attr_alloc(c->q.pid, W32K_RGN_ATTR_SIZE);
-    uint64_t h = a ? gobj_new(LO_REGION, c->q.pid, 0, &o) : 0;
+    uint32_t a = attr_alloc(pid, W32K_RGN_ATTR_SIZE);
+    uint64_t h = a ? gobj_new(LO_REGION, pid, 0, &o) : 0;
     if (!h) {
-        attr_free(c->q.pid, a);
+        attr_free(pid, a);
+        return 0;
+    }
+    gobj_attr(h, o, a);
+    return h;
+}
+
+/* a new region of the set rs (taken) */
+static void region_new_done(struct call *c, struct rset *rs)
+{
+    uint64_t h = rs ? region_make(c->q.pid) : 0;
+    if (h)
+        region_put(h, rs);
+    else
+        rs_free(rs);
+    done_value(c, h);
+}
+
+/* NtGdiCreateEllipticRgn(l, t, r, b), NtGdiCreateRoundRectRgn(l, t, r, b, w, h) */
+void nt_gdi_create_elliptic_rgn(struct call *c)
+{
+    region_new_done(c, rs_ellipse((int32_t)arg(c, 0), (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3)));
+}
+
+void nt_gdi_create_round_rect_rgn(struct call *c)
+{
+    region_new_done(c, rs_round_rect((int32_t)arg(c, 0), (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3),
+                                     (int32_t)arg(c, 4), (int32_t)arg(c, 5)));
+}
+
+/* NtGdiExtCreateRegion(XFORM *, bytes, RGNDATA *): (a transform: not applied) */
+void nt_gdi_ext_create_region(struct call *c)
+{
+    uint32_t hd[8], size = (uint32_t)arg(c, 1);
+    if (size < 32 || peek(c->q.pid, arg(c, 2), hd, 32) || hd[0] < 32 || hd[1] != 1 /* RDH_RECTANGLES */ ||
+        hd[2] > (size - hd[0]) / 16 || hd[2] > 65536) {
         done_value(c, 0);
         return;
     }
-    gobj_attr(h, o, a);
+    int32_t (*r)[4] = malloc((size_t)hd[2] * 16 + 16);
+    struct rset *rs = r && !peek(c->q.pid, arg(c, 2) + hd[0], r, (size_t)hd[2] * 16) ? rs_new() : 0;
+    for (uint32_t i = 0; rs && i < hd[2]; i++) {
+        int32_t *q = r[i];
+        rs_add(rs, q[0] < q[2] ? q[0] : q[2], q[1] < q[3] ? q[1] : q[3], q[0] < q[2] ? q[2] : q[0], q[1] < q[3] ? q[3] : q[1]);
+    }
+    free(r);
+    struct rset *n = rs ? rs_norm(rs) : 0;
+    rs_free(rs);
+    region_new_done(c, n);
+}
+
+/* NtGdiGetRegionData(h, bytes, RGNDATA *): the bytes it needs (no buffer); bytes when it fit; 0 too small */
+void nt_gdi_get_region_data(struct call *c)
+{
+    struct rset *rs = region_get(arg(c, 0));
+    if (!rs) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t need = 32 + 16 * (uint32_t)rs->n, size = (uint32_t)arg(c, 1);
+    uint64_t v = need;
+    if (arg(c, 2)) {
+        uint8_t *b = size >= need ? calloc(1, need) : 0;
+        v = 0;
+        if (b) {
+            uint32_t hd[4] = { 32, 1, (uint32_t)rs->n, 16 * (uint32_t)rs->n };
+            memcpy(b, hd, 16);
+            rs_box(rs, (int32_t *)(b + 16));
+            if (rs->n)
+                memcpy(b + 32, rs->r, 16 * (size_t)rs->n);
+            v = poke(c->q.pid, arg(c, 2), b, need) ? 0 : size;
+            free(b);
+        }
+    }
+    rs_free(rs);
+    done_value(c, v);
+}
+
+/* NtGdiCombineRgn(dest, src1, src2, mode): RGN_AND 1, OR 2, XOR 3, DIFF 4, COPY 5; the result's complexity */
+void nt_gdi_combine_rgn(struct call *c)
+{
+    uint32_t mode = (uint32_t)arg(c, 3);
+    struct rset *a = region_get(arg(c, 1)), *b = mode != 5 ? region_get(arg(c, 2)) : 0;
+    int ok = a && (mode == 5 || b) && mode >= 1 && mode <= 5 && gobj_get(arg(c, 0), LO_REGION);
+    struct rset *r = ok ? rs_combine(a, b, (int)mode) : 0;
+    rs_free(a);
+    rs_free(b);
+    done_value(c, (uint64_t)region_put(arg(c, 0), r));
+}
+
+/* NtGdiGetRgnBox(h, RECT *): its complexity */
+void nt_gdi_get_rgn_box(struct call *c)
+{
+    struct rset *rs = region_get(arg(c, 0));
+    int32_t b[4];
+    rs_box(rs, b);
+    int k = rs && !poke(c->q.pid, arg(c, 1), b, 16) ? rs_kind(rs) : 0;
+    rs_free(rs);
+    done_value(c, (uint64_t)k);
+}
+
+/* NtGdiOffsetRgn(h, dx, dy): its complexity */
+void nt_gdi_offset_rgn(struct call *c)
+{
+    struct rset *rs = region_get(arg(c, 0));
+    rs_offset(rs, (int32_t)arg(c, 1), (int32_t)arg(c, 2));
+    done_value(c, (uint64_t)region_put(arg(c, 0), rs));
+}
+
+/* NtGdiPtInRegion(h, x, y), NtGdiRectInRegion(h, RECT *) */
+void nt_gdi_pt_in_region(struct call *c)
+{
+    struct rset *rs = region_get(arg(c, 0));
+    int in = rs_has(rs, (int32_t)arg(c, 1), (int32_t)arg(c, 2));
+    rs_free(rs);
+    done_value(c, (uint64_t)in);
+}
+
+void nt_gdi_rect_in_region(struct call *c)
+{
+    struct rset *rs = region_get(arg(c, 0));
+    int32_t r[4], t;
+    int in = 0;
+    if (rs && !peek(c->q.pid, arg(c, 1), r, 16)) {
+        if (r[0] > r[2])
+            t = r[0], r[0] = r[2], r[2] = t;
+        if (r[1] > r[3])
+            t = r[1], r[1] = r[3], r[3] = t;
+        in = rs_touches(rs, r);
+    }
+    rs_free(rs);
+    done_value(c, (uint64_t)in);
+}
+
+/* NtGdiSetRectRgn(h, l, t, r, b) */
+void nt_gdi_set_rect_rgn(struct call *c)
+{
+    int32_t r[4] = { (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3), (int32_t)arg(c, 4) }, t;
+    if (r[0] > r[2])
+        t = r[0], r[0] = r[2], r[2] = t;
+    if (r[1] > r[3])
+        t = r[1], r[1] = r[3], r[3] = t;
+    done_value(c, region_put(arg(c, 0), rs_rect(r)) != 0);
+}
+
+/* NtGdiEqualRgn(a, b) */
+void nt_gdi_equal_rgn(struct call *c)
+{
+    struct rset *a = region_get(arg(c, 0)), *b = region_get(arg(c, 1));
+    int eq = a && b && rs_equal(a, b);
+    rs_free(a);
+    rs_free(b);
+    done_value(c, (uint64_t)eq);
+}
+
+static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rop, uint64_t hbr,
+                   uint32_t dc_brush, int32_t vx, int32_t vy);
+
+/* a set's rectangles patterned (logical coordinates) */
+static int rs_pat(struct gobj *dc, const struct rset *rs, uint32_t rop, uint64_t hbr)
+{
+    int32_t dx, dy;
+    dc_org(dc, &dx, &dy);
+    for (int i = 0; rs && i < rs->n; i++)
+        pat_blt(dc, rs->r[i][0], rs->r[i][1], rs->r[i][2] - rs->r[i][0], rs->r[i][3] - rs->r[i][1], rop, hbr, 0, dx, dy);
+    return rs != 0;
+}
+
+/* NtGdiFillRgn(hdc, hrgn, hbr), NtGdiInvertRgn(hdc, hrgn), NtGdiFrameRgn(hdc, hrgn, hbr, w, h) */
+void nt_gdi_fill_rgn(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct rset *rs = dc ? region_get(arg(c, 1)) : 0;
+    done_value(c, (uint64_t)rs_pat(dc, rs, 0xF00021 /* PATCOPY */, arg(c, 2)));
+    rs_free(rs);
+}
+
+void nt_gdi_invert_rgn(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct rset *rs = dc ? region_get(arg(c, 1)) : 0;
+    done_value(c, (uint64_t)rs_pat(dc, rs, 0x550009 /* DSTINVERT */, 0));
+    rs_free(rs);
+}
+
+void nt_gdi_frame_rgn(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    struct rset *rs = dc ? region_get(arg(c, 1)) : 0, *in = rs_copy(rs), *frame = 0;
+    int32_t w = (int32_t)arg(c, 3), h = (int32_t)arg(c, 4);
+    int32_t off[4][2] = { { w, 0 }, { -w, 0 }, { 0, h }, { 0, -h } };
+    for (int i = 0; in && i < 4; i++) {         /* (the inside: what stays in when moved w or h any way) */
+        struct rset *m = rs_copy(rs), *n = 0;
+        if (m) {
+            rs_offset(m, off[i][0], off[i][1]);
+            n = rs_combine(in, m, RS_AND);
+        }
+        rs_free(m);
+        rs_free(in);
+        in = n;
+    }
+    frame = in ? rs_combine(rs, in, RS_DIFF) : 0;
+    done_value(c, (uint64_t)rs_pat(dc, frame, 0xF00021, arg(c, 2)));
+    rs_free(rs);
+    rs_free(in);
+    rs_free(frame);
+}
+
+/* NtGdiCreateRectRgn(l, t, r, b) */
+void nt_gdi_create_rect_rgn(struct call *c)
+{
+    uint64_t h = region_make(c->q.pid);
+    if (!h) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t a = gobj_get(h, LO_REGION)->attr;
     int32_t r[4] = { (int32_t)arg(c, 0), (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3) }, t;
     if (r[0] > r[2])
         t = r[0], r[0] = r[2], r[2] = t;
@@ -1408,54 +1732,75 @@ void nt_gdi_create_rect_rgn(struct call *c)
     done_value(c, h);
 }
 
-/* NtGdiExtSelectClipRgn(hdc, hrgn, mode): RGN_COPY (none: unclipped), RGN_AND; the result's complexity */
+/* NtGdiExtSelectClipRgn(hdc, hrgn, mode): the clip combined with the region (device coordinates): RGN_AND,
+   OR, XOR, DIFF, COPY (no region: none, unclipped); the result's complexity */
 void nt_gdi_ext_select_clip_rgn(struct call *c)
 {
     struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
     uint32_t mode = (uint32_t)arg(c, 2);
-    int32_t r[4];
-    int k = arg(c, 1) ? region_rect(arg(c, 1), r) : 0;
-    if (!dc || (arg(c, 1) && !k) || (mode != 5 /* RGN_COPY */ && mode != 1 /* RGN_AND */) || k == 3) {
-        if (dc)
-            fprintf(stderr, "not: ExtSelectClipRgn: mode %u, region kind %d: not implemented\n", mode, k);
+    if (!dc || mode < 1 || mode > 5 || (!arg(c, 1) && mode != 5)) {
         done_value(c, 0);
         return;
     }
-    if (mode == 5)
-        clip_set(dc, k ? r : 0);
-    else if (k) {
-        if (dc->clipped) {
-            int32_t *d = dc->cliprect;
-            r[0] = r[0] > d[0] ? r[0] : d[0], r[1] = r[1] > d[1] ? r[1] : d[1];
-            r[2] = r[2] < d[2] ? r[2] : d[2], r[3] = r[3] < d[3] ? r[3] : d[3];
-        }
-        clip_set(dc, r);
+    if (!arg(c, 1)) {
+        clip_set(dc, 0);
+        done_value(c, 2);
+        return;
     }
-    done_value(c, !dc->clipped ? 2 : dc->cliprect[0] < dc->cliprect[2] && dc->cliprect[1] < dc->cliprect[3] ? 2 : 1);
+    struct rset *r = region_get(arg(c, 1)), *cur = mode != 5 ? clip_get(dc) : 0;
+    struct rset *n = r && (mode == 5 || cur) ? rs_combine(mode == 5 ? r : cur, mode == 5 ? 0 : r, (int)mode) : 0;
+    rs_free(r);
+    rs_free(cur);
+    done_value(c, n ? (uint64_t)clip_set_rs(dc, n) : 0);
 }
 
-/* NtGdiIntersectClipRect(hdc, l, t, r, b): the clip narrowed to a rectangle (logical coordinates) */
-void nt_gdi_intersect_clip_rect(struct call *c)
+/* the clip combined with a rectangle in logical coordinates (IntersectClipRect: AND, ExcludeClipRect: DIFF) */
+static void clip_rect_op(struct call *c, int mode)
 {
     struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
-    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
-    if (!a) {
+    if (!dc) {
         done_value(c, 0);
         return;
     }
-    int32_t *vo = (int32_t *)(a + W32K_DC_ATTR_ptlViewportOrg), *wo = (int32_t *)(a + W32K_DC_ATTR_ptlWindowOrg);
-    int32_t dx = vo[0] - wo[0], dy = vo[1] - wo[1];
+    int32_t dx, dy, t;
+    dc_org(dc, &dx, &dy);
     int32_t r[4] = { (int32_t)arg(c, 1) + dx, (int32_t)arg(c, 2) + dy, (int32_t)arg(c, 3) + dx, (int32_t)arg(c, 4) + dy };
-    int32_t *v = (int32_t *)(a + W32K_DC_ATTR_VisRectRegion + W32K_RGN_ATTR_Rect);
-    const int32_t *d = dc->clipped ? dc->cliprect : v;
-    r[0] = r[0] > d[0] ? r[0] : d[0], r[1] = r[1] > d[1] ? r[1] : d[1];
-    r[2] = r[2] < d[2] ? r[2] : d[2], r[3] = r[3] < d[3] ? r[3] : d[3];
-    if (r[2] < r[0])
-        r[2] = r[0];
-    if (r[3] < r[1])
-        r[3] = r[1];
-    clip_set(dc, r);
-    done_value(c, r[0] < r[2] && r[1] < r[3] ? 2 : 1);
+    if (r[0] > r[2])
+        t = r[0], r[0] = r[2], r[2] = t;
+    if (r[1] > r[3])
+        t = r[1], r[1] = r[3], r[3] = t;
+    struct rset *cur = clip_get(dc), *q = rs_rect(r), *n = cur && q ? rs_combine(cur, q, mode) : 0;
+    rs_free(cur);
+    rs_free(q);
+    done_value(c, n ? (uint64_t)clip_set_rs(dc, n) : 0);
+}
+
+/* NtGdiIntersectClipRect(hdc, l, t, r, b), NtGdiExcludeClipRect(hdc, l, t, r, b) */
+void nt_gdi_intersect_clip_rect(struct call *c)
+{
+    clip_rect_op(c, RS_AND);
+}
+
+void nt_gdi_exclude_clip_rect(struct call *c)
+{
+    clip_rect_op(c, RS_DIFF);
+}
+
+/* NtGdiOffsetClipRgn(hdc, dx, dy): (logical units; none: nothing moves) */
+void nt_gdi_offset_clip_rgn(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    if (!dc) {
+        done_value(c, 0);
+        return;
+    }
+    if (!dc->clipped) {
+        done_value(c, 2);
+        return;
+    }
+    struct rset *cur = clip_get(dc);
+    rs_offset(cur, (int32_t)arg(c, 1), (int32_t)arg(c, 2));
+    done_value(c, cur ? (uint64_t)clip_set_rs(dc, cur) : 0);
 }
 
 /* NtGdiGetRandomRgn(hdc, hrgn, which): CLIPRGN (1), APIRGN (3): the DC's clip into hrgn (1; 0: none);
@@ -1475,7 +1820,9 @@ void nt_gdi_get_random_rgn(struct call *c)
             done_value(c, 0);
             return;
         }
-        memcpy(r, dc->cliprect, 16);
+        region_put(arg(c, 1), clip_get(dc));
+        done_value(c, 1);
+        return;
     } else if (which == 4) {
         memcpy(r, a + W32K_DC_ATTR_VisRectRegion + W32K_RGN_ATTR_Rect, 16);
         if (dc->w) {
@@ -1809,7 +2156,7 @@ void nt_gdi_get_app_clip_box(struct call *c)
         done_value(c, 0);
         return;
     }
-    done_value(c, r[0] < r[2] && r[1] < r[3] ? 2 /* SIMPLEREGION */ : 1 /* NULLREGION */);
+    done_value(c, !(r[0] < r[2] && r[1] < r[3]) ? 1 /* NULLREGION */ : dc->rs ? 3 /* COMPLEXREGION */ : 2 /* SIMPLEREGION */);
 }
 
 /* ---- brushes, objects ---- */
@@ -2270,8 +2617,11 @@ int gdi_draw_icon(uint64_t hdc, int32_t x, int32_t y, int32_t cx, int32_t cy, ui
     struct gobj *ab = alpha ? gobj_get(alpha, LO_BITMAP) : 0;
     if (!dc || (!mb && !ab && !cb))
         return 0;
-    if (hbr)
-        pat_blt(dc, x, y, cx, cy, PATCOPY, hbr, 0, 0, 0);
+    if (hbr) {
+        int32_t dx, dy;
+        dc_org(dc, &dx, &dy);
+        pat_blt(dc, x, y, cx, cy, PATCOPY, hbr, 0, dx, dy);
+    }
     struct img g;
     if ((flags & 2) && ab && ab->bm->a && !(flags & 1 && !(flags & 2))) {
         memset(&g, 0, sizeof g);
@@ -3204,9 +3554,32 @@ static void poly_fill(struct canvas *v, const int32_t *pt, uint32_t n, uint32_t 
     free(dir);
 }
 
-/* NtGdiPolyPolyDraw(hdc, points, counts, ncounts, type): polygons (1), polylines (2), PolylineTo (4) */
+/* NtGdiPolyPolyDraw(hdc, points, counts, ncounts, type): polygons (1), polylines (2), PolylineTo (4), a region (6) */
+static void poly_rgn(struct call *c)
+{
+    uint32_t nc = (uint32_t)arg(c, 3), counts[256], total = 0;
+    if (!nc || nc > 256 || peek(c->q.pid, arg(c, 2), counts, nc * 4)) {
+        done_value(c, 0);
+        return;
+    }
+    for (uint32_t i = 0; i < nc; i++)
+        total += counts[i] < 65536 ? counts[i] : 65536;
+    int32_t *pt = total && total <= 65536 ? malloc(8 * (size_t)total) : 0;
+    if (!pt || peek(c->q.pid, arg(c, 1), pt, 8 * (size_t)total)) {
+        free(pt);
+        done_value(c, 0);
+        return;
+    }
+    region_new_done(c, rs_polygons(pt, counts, nc, (uint32_t)arg(c, 0) == 2 /* WINDING */));
+    free(pt);
+}
+
 void nt_gdi_poly_poly_draw(struct call *c)
 {
+    if ((uint32_t)arg(c, 4) == 6) {     /* GdiPolyPolyRgn: CreatePolyPolygonRgn (hdc: the fill mode) */
+        poly_rgn(c);
+        return;
+    }
     struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
     uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
     uint32_t nc = (uint32_t)arg(c, 3), type = (uint32_t)arg(c, 4), counts[256], total = 0;
@@ -3465,6 +3838,8 @@ int gdi_region_set_rect(uint64_t hrgn, const int32_t r[4])
         return 0;
     int empty = r[0] >= r[2] || r[1] >= r[3];
     int32_t z[4] = { 0, 0, 0, 0 };
+    rs_free(o->rs);
+    o->rs = 0;
     memcpy(ra + W32K_RGN_ATTR_Rect, empty ? z : r, 16);
     *(uint32_t *)(ra + W32K_RGN_ATTR_iComplexity) = empty ? 1 : 2;
     *(uint32_t *)(ra + W32K_RGN_ATTR_AttrFlags) |= 0x10;

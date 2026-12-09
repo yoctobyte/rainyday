@@ -205,7 +205,11 @@ handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, 
 handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_from_point, nt_user_get_monitor_info,
         nt_user_get_ancestor, nt_user_get_atom_name, nt_user_get_class_name, nt_user_set_windows_hook_ex,
         nt_user_unhook_windows_hook_ex, nt_user_call_next_hook_ex, nt_user_call_msg_filter,
-        nt_user_draw_icon_ex, nt_gdi_alpha_blend;
+        nt_user_draw_icon_ex, nt_gdi_alpha_blend,
+        nt_gdi_create_elliptic_rgn, nt_gdi_create_round_rect_rgn, nt_gdi_ext_create_region, nt_gdi_get_region_data,
+        nt_gdi_combine_rgn, nt_gdi_get_rgn_box, nt_gdi_offset_rgn, nt_gdi_pt_in_region, nt_gdi_rect_in_region,
+        nt_gdi_set_rect_rgn, nt_gdi_equal_rgn, nt_gdi_fill_rgn, nt_gdi_invert_rgn, nt_gdi_frame_rgn,
+        nt_gdi_exclude_clip_rect, nt_gdi_offset_clip_rgn;
 handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,
         nt_user_translate_accelerator;
 handler nt_user_get_window_placement, nt_user_set_window_placement;
