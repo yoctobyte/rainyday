@@ -172,6 +172,13 @@ int main(int argc, char **argv)
     COLORREF v4c = GetPixel(md, 0, 0);
     SelectObject(md, oc);
     printf("ntpaint: v4 bitfields %06lx\n", v4c);
+    WCHAR cn[16];
+    int cnl = GetClassNameW(h, cn, 16), cns = GetClassNameW(h, cn, 4);     /* (the short one: "Not", 3) */
+    HHOOK hk = SetWindowsHookExW(WH_GETMESSAGE, (HOOKPROC)DefWindowProcW, 0, GetCurrentThreadId());
+    BOOL unh = hk && UnhookWindowsHookEx(hk);
+    printf("ntpaint: class name %d %d; hook %d %d\n", cnl, cns, hk != 0, unh);
+    if (cnl == 8 && cns == 3 && !lstrcmpW(cn, L"Not") && hk && unh)
+        printf("ntpaint: GetClassName, hooks right\n");
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);

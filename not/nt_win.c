@@ -5833,15 +5833,62 @@ void nt_user_get_ancestor(struct call *c)
 }
 
 /* NtUserGetAtomName(atom, UNICODE_STRING *): its name into the string's buffer; its length in characters */
-void nt_user_get_atom_name(struct call *c)
+static void atom_reply(struct call *c, uint16_t a, uint64_t ustr);
+
+void nt_user_get_atom_name(struct call *c) { atom_reply(c, (uint16_t)arg(c, 0), arg(c, 1)); }
+
+/* NtUserGetClassName(hwnd, real, UNICODE_STRING*): its class's name (the one without a version, as Windows) */
+void nt_user_get_class_name(struct call *c)
 {
-    uint16_t a = (uint16_t)arg(c, 0);
+    uint32_t w = wnd_of(arg(c, 0));
+    if (!w || !A64(WND(w, pcls))) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    atom_reply(c, *(uint16_t *)AREA(OFF(A64(WND(w, pcls))) + W32K_CLS_atomNVClassName), arg(c, 2));
+}
+
+/* NtUserSetWindowsHookEx(module, name*, thread, id, proc, ansi): kept (a handle given), not called yet (0084:
+   hooks run with cross-thread messages); NtUserUnhookWindowsHookEx(hook): dropped */
+#define NHOOK 64
+static struct hook { uint64_t h; int pid, id; uint64_t proc; } hooks[NHOOK];
+static uint32_t hook_seq;
+
+void nt_user_set_windows_hook_ex(struct call *c)
+{
+    for (int i = 0; i < NHOOK; i++)
+        if (!hooks[i].h) {
+            hooks[i].h = 0x00F00000ull + (uint64_t)++hook_seq * NHOOK + (uint64_t)i;
+            hooks[i].pid = c->q.pid, hooks[i].id = (int)arg(c, 3), hooks[i].proc = arg(c, 4);
+            done_value(c, hooks[i].h);
+            return;
+        }
+    set_last_error(c, 8);               /* ERROR_NOT_ENOUGH_MEMORY */
+    done_value(c, 0);
+}
+
+void nt_user_unhook_windows_hook_ex(struct call *c)
+{
+    for (int i = 0; i < NHOOK; i++)
+        if (hooks[i].h && hooks[i].h == arg(c, 0) && hooks[i].pid == c->q.pid) {
+            hooks[i].h = 0;
+            done_value(c, 1);
+            return;
+        }
+    set_last_error(c, 1404);            /* ERROR_INVALID_HOOK_HANDLE */
+    done_value(c, 0);
+}
+
+/* an atom's name into the caller's UNICODE_STRING (truncated to fit, terminated): its length in characters */
+static void atom_reply(struct call *c, uint16_t a, uint64_t ustr)
+{
     struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
     char num[8];
     const char *name = a >= 0xC000 && a - 0xC000 < NATOM ? atoms[a - 0xC000] : 0;
     if (a && a < 0xC000)                /* (an integer atom: "#" and its number, #32770 the dialogs' class) */
         snprintf(num, sizeof num, "#%u", a), name = num;
-    if (!name || peek(c->q.pid, arg(c, 1), &u, sizeof u) || !u.buf || u.max < 2) {
+    if (!name || peek(c->q.pid, ustr, &u, sizeof u) || !u.buf || u.max < 2) {
         done_value(c, 0);
         return;
     }
@@ -5853,7 +5900,7 @@ void nt_user_get_atom_name(struct call *c)
         wb[i] = (uint8_t)name[i];
     wb[n] = 0;
     u.len = (uint16_t)(2 * n);
-    if (poke(c->q.pid, u.buf, wb, 2 * (n + 1)) || poke(c->q.pid, arg(c, 1), &u, 4)) {
+    if (poke(c->q.pid, u.buf, wb, 2 * (n + 1)) || poke(c->q.pid, ustr, &u, 4)) {
         done_value(c, 0);
         return;
     }

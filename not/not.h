@@ -200,7 +200,8 @@ handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, 
         nt_user_get_scroll_bar_info, nt_user_set_scroll_bar_info, nt_user_draw_caption, nt_user_call_hwnd_param, nt_user_build_hwnd_list, nt_user_scroll_window_ex,
         nt_user_set_prop, nt_user_remove_prop, nt_user_build_prop_list;
 handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_from_point, nt_user_get_monitor_info,
-        nt_user_get_ancestor, nt_user_get_atom_name;
+        nt_user_get_ancestor, nt_user_get_atom_name, nt_user_get_class_name, nt_user_set_windows_hook_ex,
+        nt_user_unhook_windows_hook_ex;
 handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,
         nt_user_translate_accelerator;
 handler nt_user_get_window_placement, nt_user_set_window_placement;
