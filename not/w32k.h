@@ -52,6 +52,7 @@ void gdi_frame_dither(uint32_t w, const int32_t r[4], uint32_t c0, uint32_t c1);
 int32_t gdi_frame_text(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, const uint16_t *s, int n,
                        const struct logfont *lf, uint32_t colorref);
 int32_t gdi_frame_text_width(const struct logfont *lf, const uint16_t *s, int n, int32_t *height);
+int w32k_call_gone(uint64_t tag);                   /* a call gone (RULSW_GONE): its references dropped */
 uint64_t gdi_stock(int i);                          /* a stock object */
 uint64_t gdi_bitmap_copy(int pid, uint64_t h);      /* a new bitmap, pid's, with h's pixels (0: none) */
 void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy);    /* gpsi's: TEXTMETRICW, cxSysFontChar, cySysFontChar */

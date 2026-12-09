@@ -140,6 +140,7 @@ void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t))
 typedef void callback_k(struct call *c, void *state, const void *result, uint32_t len, uint32_t status);
 void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state);
 void callback_finish(struct call *c, uint64_t value);
+int callback_running(struct call *c);           /* c an NtCallbackReturn standing in for its call */
 void callback_state_drop(struct call *c);   /* (the running callback's state freed: a chained step's own follows) */
 handler nt_callback_return;
 void set_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t));

@@ -1122,6 +1122,12 @@ void callback_state_drop(struct call *c)
     }
 }
 
+/* c an NtCallbackReturn standing in for the call a callback came from */
+int callback_running(struct call *c)
+{
+    return c->v[11] == CB_MAGIC && c->p;
+}
+
 void callback_finish(struct call *c, uint64_t value)
 {
     struct cb *b = c->v[11] == CB_MAGIC ? c->p : 0;

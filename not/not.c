@@ -948,6 +948,7 @@ int main(int argc, char **argv)
             c->q.result = q.result;
             c->k(c, q.result);
         } else if (q.kind == RULSW_GONE) {
+            w32k_call_gone(q.tag);
             if (waits_gone(q.tag) || host_gone(q.tag))
                 continue;
             struct call *c = call_of(q.tag);

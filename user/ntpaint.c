@@ -12,10 +12,16 @@
 
 static int paints, erases;
 
+static int xt_back;
+
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_ERASEBKGND)
         erases++;
+    if (m == WM_USER + 3) {
+        xt_back++;
+        return (LRESULT)(w + 100);
+    }
     if (m == WM_PAINT) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
@@ -28,6 +34,40 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     return DefWindowProcW(h, m, w, l);
+}
+
+/* cross-thread SendMessage: a worker thread's window; the main thread sends to it, and it sends back to the
+   main thread's window while the main thread still waits in its send (run there, nested) */
+static HWND xt_main, xt_win;
+static HANDLE xt_ready;
+
+static LRESULT CALLBACK xt_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_USER + 1)
+        return (LRESULT)(w * 3);
+    if (m == WM_USER + 2)            /* (back to the main thread, while it waits in its send) */
+        return SendMessageW(xt_main, WM_USER + 3, w, 0) + 1;
+    if (m == WM_USER + 4) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static DWORD WINAPI xt_thread(void *p)
+{
+    (void)p;
+    WNDCLASSW wc = { 0 };
+    wc.lpfnWndProc = xt_proc;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.lpszClassName = L"NotXT";
+    RegisterClassW(&wc);
+    xt_win = CreateWindowExW(0, L"NotXT", L"xt", 0, 0, 0, 10, 10, HWND_MESSAGE, 0, wc.hInstance, 0);
+    SetEvent(xt_ready);
+    MSG msg;
+    while (GetMessageW(&msg, 0, 0, 0) > 0)
+        DispatchMessageW(&msg);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -179,6 +219,22 @@ int main(int argc, char **argv)
     printf("ntpaint: class name %d %d; hook %d %d\n", cnl, cns, hk != 0, unh);
     if (cnl == 8 && cns == 3 && !lstrcmpW(cn, L"Not") && hk && unh)
         printf("ntpaint: GetClassName, hooks right\n");
+    xt_main = h;
+    xt_ready = CreateEvent(0, TRUE, FALSE, 0);
+    HANDLE xth = CreateThread(0, 0, xt_thread, 0, 0, 0);
+    if (xth && WaitForSingleObject(xt_ready, 5000) == WAIT_OBJECT_0 && xt_win) {
+        LRESULT r1 = SendMessageW(xt_win, WM_USER + 1, 7, 0);
+        LRESULT r2 = SendMessageW(xt_win, WM_USER + 2, 5, 0);   /* (105, plus 1) */
+        DWORD_PTR r3 = 0;
+        LRESULT ok3 = SendMessageTimeoutW(xt_win, WM_USER + 1, 4, 0, SMTO_NORMAL, 2000, &r3);
+        BOOL n4 = SendNotifyMessageW(xt_win, WM_USER + 4, 0, 0);
+        DWORD wt = WaitForSingleObject(xth, 5000);
+        printf("ntpaint: cross-thread %ld %ld %ld %lu %d back %d end %lu\n", (long)r1, (long)r2, (long)ok3,
+               (unsigned long)r3, n4, xt_back, (unsigned long)wt);
+        if (r1 == 21 && r2 == 106 && ok3 && r3 == 12 && n4 && xt_back == 1 && wt == WAIT_OBJECT_0)
+            printf("ntpaint: cross-thread sends right\n");
+    } else
+        printf("ntpaint: cross-thread: no worker window\n");
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);
