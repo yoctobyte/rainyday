@@ -92,6 +92,21 @@
 
 /* CREATESTRUCTW, x64 */
 #define CS_SIZE 80
+#define NHOOK 64
+#define TYPE_HOOK 5
+#define WH_MSGFILTER (-1)
+#define WH_GETMESSAGE 3
+#define WH_CALLWNDPROC 4
+#define WH_CBT 5
+#define WH_SYSMSGFILTER 6
+#define WH_MOUSE 7
+#define WH_CALLWNDPROCRET 12
+#define HCBT_MOVESIZE 0
+#define HCBT_CREATEWND 3
+#define HCBT_DESTROYWND 4
+#define HCBT_ACTIVATE 5
+#define HCBT_CLICKSKIPPED 6
+#define HA W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE   /* (what follows the arguments: lParam's contents) */
 
 /* ---- the desktop's heap: first fit, in NOT's own list ---- */
 
@@ -223,6 +238,8 @@ struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time;
               int hittest; int32_t sx, sy, hx, hy; };   /* (hx hy: the host's point then) */    /* (a mouse message NOT aimed by the point: its window's WM_NCHITTEST
                                                     decides, in its thread, when taken; sx sy the screen point) */
 
+/* a GetMessage/PeekMessage: where its MSG goes, its window, range, PeekMessage's flags */
+struct rq { uint64_t at, hwnd; uint32_t lo, hi, flags; int peek; };
 struct sentmsg;
 struct waiter;
 
@@ -232,6 +249,7 @@ static struct gthr {
     uint32_t ti, cti;                   /* THREADINFO (a name), CLIENTTHREADINFO: offsets */
     struct qmsg *posted, **posted_end;
     struct call *getting;               /* in NtUserGetMessage, waiting */
+    struct rq getting_rq;
     struct sentmsg *sent, **sent_end;   /* messages other threads sent it, waiting for it */
     struct waiter *waiting;             /* its own sends to other threads, waiting for their answers (the last on top) */
     struct waiter *asyncs, **asyncs_end;    /* its SendMessageCallback's answers: its callbacks to call */
@@ -245,10 +263,15 @@ static struct gthr {
 } gthr[NGTHR];
 
 static struct gproc { int pid; uint32_t ppi; } gproc[64];
-static int sent_first(struct call *c, struct gthr *t);
+static int sent_first(struct call *c, struct gthr *t, const struct rq *r);
 static void sent_deliver(struct gthr *t);
 
 static void caret_off_in(uint32_t w);
+static int hooked(struct call *c, int id);
+static int hook_first(struct call *c, int id, int code, uint64_t wp, uint64_t lp, int lp_off, const void *extra,
+                      uint32_t esize, callback_k *k, void *state);
+static uint64_t hook_result(const void *res, uint32_t len);
+static void hooks_process_gone(int pid);
 static void caret_scrolled(uint32_t w, const int32_t a[4], int32_t dx, int32_t dy);
 static void accel_process_gone(int pid);
 static void enable_window(struct call *c, uint32_t w, int enable);
@@ -714,9 +737,13 @@ static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
 #define NOT_MSG_HOSTPOS 0x80000001u     /* the host's window manager moved or sized it: wp x y, lp cx cy */
 #define NOT_MSG_ACTIVATE 0x80000002u    /* wp: the other window, bit 32 active, 33 another process, 34-35 WA_*;
                                            lp: the focus it had (deactivated) */
-static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at);
-static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at);
-static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at);
+/* a GetMessage/PeekMessage: where its MSG goes, its window and range, PeekMessage's flags; what it took first (sent
+   messages, an activation, the host's move, a mouse message's aim) done, it goes on looking: restart() */
+static void retrieve(struct call *c, const struct rq *r);
+static void restart(struct call *c, const struct rq *r, void *st);
+static int host_pos(struct call *c, struct qmsg *m, const struct rq *r);
+static int act_run(struct call *c, struct qmsg *m, const struct rq *r);
+static int setcursor_first(struct call *c, struct qmsg *m, const struct rq *r);
 static int timer_take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove, struct qmsg *out);
 static void timers_forget(struct gthr *t, uint32_t w);
 static void dwp_setcursor(struct call *c, uint32_t w, uint64_t wp, uint64_t lp, uint64_t result_at);
@@ -773,8 +800,8 @@ static int wnd_set_text(uint32_t w, const uint16_t *s, uint32_t n)
 }
 
 /* a window procedure called (USER32_CALLBACK_WINDOWPROC); lbuf: lParam's packed contents (-1 size: a value) */
-static void wnd_call(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, const void *lbuf,
-                     int32_t lsize, callback_k *k, void *state)
+static void wnd_call_raw(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, const void *lbuf,
+                         int32_t lsize, callback_k *k, void *state)
 {
     size_t n = W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (lsize > 0 ? (size_t)lsize : 0);
     uint8_t *a = calloc(1, n);
@@ -802,6 +829,107 @@ static void wnd_call(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, uint
     free(a);
 }
 
+/* WH_CALLWNDPROC before a sent message, WH_CALLWNDPROCRET after (CWPSTRUCT, CWPRETSTRUCT; lParam's contents after) */
+struct wcall {
+    uint32_t w, msg;
+    uint64_t wp, lp;
+    int32_t lsize;
+    callback_k *k;
+    void *state;
+    uint8_t *res;                       /* (the procedure's reply, kept through WH_CALLWNDPROCRET) */
+    uint32_t len, status;
+    uint8_t lbuf[];
+};
+
+static void wcall_after(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct wcall *x = state;
+    callback_k *k = x->k;
+    void *st = x->state;
+    uint8_t *r = x->res;
+    uint32_t rl = x->len, rs = x->status;
+    callback_state_set(c, st);          /* (frees x) */
+    k(c, st, r, rl, rs);
+    free(r);
+}
+
+static uint64_t cb_result(const void *r, uint32_t len);
+
+static void wcall_ret(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct wcall *x = state;
+    x->res = len ? malloc(len) : 0;
+    if (len && !x->res)
+        len = 0;
+    if (len)
+        memcpy(x->res, res, len);
+    x->len = len, x->status = status;
+    size_t ls = x->lsize > 0 ? (size_t)x->lsize : 0;
+    uint8_t *e = malloc(40 + ls);
+    if (e) {                            /* CWPRETSTRUCT: lResult, lParam, wParam, message, hwnd */
+        uint64_t v[5] = { cb_result(res, len), x->lp, x->wp, x->msg, hwnd_of(x->w) };
+        memcpy(e, v, 40);
+        if (ls)
+            memcpy(e + 40, x->lbuf, ls);
+        if (hook_first(c, WH_CALLWNDPROCRET, 0, 1, 0, 0, e, (uint32_t)(40 + ls), wcall_after, x)) {
+            free(e);
+            return;
+        }
+        free(e);
+    }
+    wcall_after(c, x, 0, 0, 0);
+}
+
+static void wcall_go(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct wcall *x = state;
+    if (hooked(c, WH_CALLWNDPROCRET)) {
+        wnd_call_raw(c, x->w, x->msg, x->wp, x->lp, x->lsize > 0 ? x->lbuf : 0, x->lsize, wcall_ret, x);
+        return;
+    }
+    callback_k *k = x->k;
+    void *st = x->state;
+    uint32_t w = x->w, msg = x->msg;
+    uint64_t wp = x->wp, lp = x->lp;
+    int32_t ls = x->lsize;
+    uint8_t *lb = ls > 0 ? malloc((size_t)ls) : 0;
+    if (lb)
+        memcpy(lb, x->lbuf, (size_t)ls);
+    callback_state_set(c, st);          /* (frees x) */
+    wnd_call_raw(c, w, msg, wp, lp, lb, lb ? ls : -1, k, st);
+    free(lb);
+}
+
+static void wnd_call(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, const void *lbuf,
+                     int32_t lsize, callback_k *k, void *state)
+{
+    int pre = hooked(c, WH_CALLWNDPROC), post = hooked(c, WH_CALLWNDPROCRET);
+    size_t ls = lsize > 0 ? (size_t)lsize : 0;
+    struct wcall *x = pre || post ? calloc(1, sizeof *x + ls) : 0;
+    if (!x) {
+        wnd_call_raw(c, w, msg, wp, lp, lbuf, lsize, k, state);
+        return;
+    }
+    x->w = w, x->msg = msg, x->wp = wp, x->lp = lp, x->lsize = lsize, x->k = k, x->state = state;
+    if (ls)
+        memcpy(x->lbuf, lbuf, ls);
+    if (pre) {
+        uint8_t *e = malloc(32 + ls);   /* CWPSTRUCT: lParam, wParam, message, hwnd */
+        if (e) {
+            uint64_t v[4] = { lp, wp, msg, hwnd_of(w) };
+            memcpy(e, v, 32);
+            if (ls)
+                memcpy(e + 32, lbuf, ls);
+            hook_first(c, WH_CALLWNDPROC, 0, 1, 0, 0, e, (uint32_t)(32 + ls), wcall_go, x);
+            free(e);
+            return;
+        }
+    }
+    wnd_call_raw(c, w, msg, wp, lp, lbuf, lsize, wcall_ret, x);   /* (x the callback's state now; the caller's in it) */
+}
+
 /* (a window's callback over: user32's shortcut cleared, as win32k does) */
 static void cbwnd_clear(struct call *c)
 {
@@ -823,6 +951,8 @@ struct create {
     uint8_t cs[CS_SIZE + 1024];         /* the packed CREATESTRUCTW */
     int32_t cs_size;
     int show;                           /* WS_VISIBLE asked for: shown at the end */
+    int cbt;                            /* (WH_CBT's HCBT_CREATEWND asked) */
+    uint64_t name_p, class_p;           /* (the caller's strings, for the hook's CREATESTRUCT) */
 };
 
 static void show(uint32_t w, int shown);
@@ -851,10 +981,30 @@ static void create_menu_loaded(struct call *c, void *state, const void *res, uin
     create_step(c, s);
 }
 
+static void create_cbt(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct create *s = state;
+    if (!status && hook_result(res, len)) {     /* (the hook says no) */
+        create_fail(c, s);
+        return;
+    }
+    create_step(c, s);
+}
+
 static void create_step(struct call *c, struct create *s)
 {
     uint32_t w = s->w;
     int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rc = (int32_t *)AREA(WND(w, rcClient));
+    if (!s->step && !s->cbt) {          /* WH_CBT, HCBT_CREATEWND: CBT_CREATEWND (its CREATESTRUCT, hwndInsertAfter) */
+        uint8_t e[CS_SIZE + 8];
+        s->cbt = 1;
+        memcpy(e, s->cs, CS_SIZE);
+        memcpy(e + 56, &s->name_p, 8);
+        memcpy(e + 64, &s->class_p, 8);
+        memset(e + CS_SIZE, 0, 8);
+        if (hook_first(c, WH_CBT, HCBT_CREATEWND, hwnd_of(w), 0, 1, e, sizeof e, create_cbt, s))
+            return;
+    }
     switch (s->step++) {
     case 0:
         wnd_call(c, w, WM_NCCREATE, 0, 0, s->cs, s->cs_size, create_next, s);
@@ -1135,6 +1285,14 @@ void nt_user_create_window_ex(struct call *c)
     *(uint32_t *)(cs + 72) = ex;
     s->cs_size = (int32_t)at;
     s->w = w;
+    for (int i = 0; i < 2; i++) {       /* (lpszName, lpszClass as the caller has them: a Buffer, or an atom) */
+        uint64_t ls = arg(c, i ? 1 : 3), *p = i ? &s->class_p : &s->name_p;
+        struct { uint32_t len, max; uint64_t buf; } l;
+        if (ls && ls < 0x10000)
+            *p = ls;
+        else if (ls && !peek(c->q.pid, ls, &l, sizeof l))
+            *p = l.buf;
+    }
     s->show = (style & WS_VISIBLE) != 0;
     uint64_t mname = A64(k->off + W32K_CLS_lpszClientUnicodeMenuName);
     if (!menu && mname && (style & (WS_CHILD | WS_POPUP)) != WS_CHILD) {
@@ -1189,6 +1347,28 @@ static void destroy_next(struct call *c, void *state, const void *res, uint32_t 
     callback_finish(c, 1);
 }
 
+static void destroy_go(struct call *c, struct destroy *s)
+{
+    uint32_t w = s->w;
+    A32(WND(w, state)) |= WNDS_DESTROYED;
+    /* (its children first: later, with children) */
+    wnd_call(c, w, WM_DESTROY, 0, 0, 0, -1, destroy_next, s);
+}
+
+static void destroy_cbt(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct destroy *s = state;
+    if (!status && hook_result(res, len)) {     /* (the hook says no: it stays) */
+        callback_finish(c, 0);
+        return;
+    }
+    if (!live_wnd(hwnd_of(s->w))) {
+        callback_finish(c, 0);
+        return;
+    }
+    destroy_go(c, s);
+}
+
 void nt_user_destroy_window(struct call *c)
 {
     uint32_t w = wnd_of(arg(c, 0));
@@ -1200,9 +1380,9 @@ void nt_user_destroy_window(struct call *c)
         return;
     }
     s->w = w;
-    A32(WND(w, state)) |= WNDS_DESTROYED;
-    /* (its children first: later, with children) */
-    wnd_call(c, w, WM_DESTROY, 0, 0, 0, -1, destroy_next, s);
+    if (hook_first(c, WH_CBT, HCBT_DESTROYWND, hwnd_of(w), 0, 0, 0, 0, destroy_cbt, s))
+        return;
+    destroy_go(c, s);
 }
 
 /* NtUserSetWindowLongPtr / NtUserSetWindowLong(hwnd, index, value, ansi): the old value */
@@ -1303,8 +1483,9 @@ static void wake(struct gthr *t)
     queue_bits(t);
     if (t->getting) {
         struct call *g = t->getting;
+        struct rq r = t->getting_rq;
         t->getting = 0;
-        nt_user_get_message(g);
+        retrieve(g, &r);
     }
 }
 
@@ -1947,20 +2128,46 @@ static int msg_out(struct call *c, uint64_t at, struct qmsg *m)
     return poke(c->q.pid, at, b, sizeof b);
 }
 
-/* NtUserPeekMessage(MSG *, hwnd, min, max, remove) */
-void nt_user_peek_message(struct call *c)
+/* the message given (MSG at at): WH_GETMESSAGE sees it first (and may change it); then the call's value */
+struct getmsg { uint64_t at, v; };
+
+static void getmsg_after(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
-    struct gthr *t = gui_thread(c);
-    if (!t) {
-        done_value(c, 0);
+    struct getmsg *g = state;
+    if (!status && len >= HA + 48)
+        poke(c->q.pid, g->at, (const uint8_t *)res + HA, 48);
+    callback_finish(c, g->v);
+}
+
+static void getmsg_done(struct call *c, uint64_t at, int bad, uint64_t ok_v, uint64_t bad_v, int removed)
+{
+    uint8_t msg[48];
+    struct getmsg *g;
+    if (!bad && hooked(c, WH_GETMESSAGE) && !peek(c->q.pid, at, msg, 48) && (g = calloc(1, sizeof *g))) {
+        g->at = at, g->v = ok_v;
+        hook_first(c, WH_GETMESSAGE, 0 /* HC_ACTION */, (uint64_t)removed, 0, 1, msg, 48, getmsg_after, g);
         return;
     }
-    int remove = ((uint32_t)arg(c, 4) & 1) != 0;   /* PM_REMOVE */
-    if (sent_first(c, t))
+    callback_finish(c, bad ? bad_v : ok_v);
+}
+
+/* NtUserPeekMessage(MSG *, hwnd, min, max, remove), NtUserGetMessage(MSG *, hwnd, min, max): one search; GetMessage
+   waits (FALSE for WM_QUIT). Messages sent to the thread run first; the call's value by callback_finish (the call
+   may be a callback's return by then) */
+static void retrieve(struct call *c, const struct rq *r)
+{
+    struct gthr *t = gui_thread(c);
+    uint64_t bad_v = r->peek ? 0 : (uint64_t)-1;
+    if (!t) {
+        callback_finish(c, bad_v);
+        return;
+    }
+    int remove = r->peek ? (r->flags & 1) != 0 : 1;   /* (PM_REMOVE) */
+    if (sent_first(c, t, r))
         return;
     struct qmsg *m;
-    while ((m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove)) && m->msg >= NOT_MSG_FIRST)
-        if (m->msg == NOT_MSG_ACTIVATE ? act_run(c, m, arg(c, 0)) : host_pos(c, m, arg(c, 0)))
+    while ((m = take(t, r->hwnd, r->lo, r->hi, remove)) && m->msg >= NOT_MSG_FIRST)
+        if (m->msg == NOT_MSG_ACTIVATE ? act_run(c, m, r) : host_pos(c, m, r))
             return;
     struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
     if (!m && t->quit) {
@@ -1969,71 +2176,51 @@ void nt_user_peek_message(struct call *c)
             t->quit = 0;
     }
     struct qmsg paint = { 0, 0, 0, 0, WM_PAINT, now_ms() };   /* (WM_PAINT stays until painted) */
-    if (!m && in_range(WM_PAINT, (uint32_t)arg(c, 2), (uint32_t)arg(c, 3)) && (paint.hwnd = hwnd_of(paint_window(t, arg(c, 1)))))
+    if (!m && in_range(WM_PAINT, r->lo, r->hi) && (paint.hwnd = hwnd_of(paint_window(t, r->hwnd))))
         m = &paint;
     struct qmsg tm;                     /* (a timer due: the last, as Windows) */
-    if (!m && timer_take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), remove, &tm))
+    if (!m && timer_take(t, r->hwnd, r->lo, r->hi, remove, &tm))
         m = &paint, paint = tm;
     if (!m) {
         queue_bits(t);
-        done_value(c, 0);
+        if (r->peek) {
+            callback_finish(c, 0);
+            return;
+        }
+        t->getting = c;                 /* (waits: answered when a message comes, or a timer's due) */
+        t->getting_rq = *r;
         return;
     }
-    if (remove && m != &quit && m != &paint && setcursor_first(c, m, arg(c, 0)))
+    if (remove && m != &quit && m != &paint && setcursor_first(c, m, r))
         return;
-    int bad = msg_out(c, arg(c, 0), m);
+    int bad = msg_out(c, r->at, m);
     if (remove && m != &quit && m != &paint)
         free(m);
     queue_bits(t);
-    done_value(c, bad ? 0 : 1);
+    getmsg_done(c, r->at, bad, m == &quit && !r->peek ? 0 : 1, bad_v, remove);
 }
 
-/* NtUserGetMessage(MSG *, hwnd, min, max): waits; FALSE for WM_QUIT */
+/* what took the call first is done (st its state, freed): the search again */
+static void restart(struct call *c, const struct rq *r, void *st)
+{
+    struct rq rr = *r;
+    if (callback_running(c) && callback_state(c) == st)
+        callback_state_set(c, 0);       /* (frees st) */
+    else
+        free(st);
+    retrieve(c, &rr);
+}
+
+void nt_user_peek_message(struct call *c)
+{
+    struct rq r = { arg(c, 0), arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), (uint32_t)arg(c, 4), 1 };
+    retrieve(c, &r);
+}
+
 void nt_user_get_message(struct call *c)
 {
-    struct gthr *t = gui_thread(c);
-    if (!t) {
-        done_value(c, (uint64_t)-1);
-        return;
-    }
-    if (sent_first(c, t))
-        return;
-    struct qmsg *m;
-    while ((m = take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1)) && m->msg >= NOT_MSG_FIRST)
-        if (m->msg == NOT_MSG_ACTIVATE ? act_run(c, m, arg(c, 0)) : host_pos(c, m, arg(c, 0)))
-            return;
-    if (!m && t->quit) {
-        struct qmsg quit = { 0, 0, t->quit_code, 0, WM_QUIT, now_ms() };
-        t->quit = 0;
-        queue_bits(t);
-        done_value(c, msg_out(c, arg(c, 0), &quit) ? (uint64_t)-1 : 0);
-        return;
-    }
-    struct qmsg paint = { 0, 0, 0, 0, WM_PAINT, now_ms() };
-    if (!m && in_range(WM_PAINT, (uint32_t)arg(c, 2), (uint32_t)arg(c, 3)) && (paint.hwnd = hwnd_of(paint_window(t, arg(c, 1))))) {
-        int bad = msg_out(c, arg(c, 0), &paint);
-        queue_bits(t);
-        done_value(c, bad ? (uint64_t)-1 : 1);
-        return;
-    }
-    struct qmsg tm;
-    if (!m && timer_take(t, arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 1, &tm)) {
-        int bad = msg_out(c, arg(c, 0), &tm);
-        queue_bits(t);
-        done_value(c, bad ? (uint64_t)-1 : 1);
-        return;
-    }
-    if (!m) {                           /* (waits: answered when a message comes, or a timer's due) */
-        queue_bits(t);
-        t->getting = c;
-        return;
-    }
-    if (setcursor_first(c, m, arg(c, 0)))
-        return;
-    int bad = msg_out(c, arg(c, 0), m);
-    free(m);
-    queue_bits(t);
-    done_value(c, bad ? (uint64_t)-1 : 1);
+    struct rq r = { arg(c, 0), arg(c, 1), (uint32_t)arg(c, 2), (uint32_t)arg(c, 3), 0, 0 };
+    retrieve(c, &r);
 }
 
 /* the system's metric i */
@@ -3068,7 +3255,7 @@ struct waiter {
 
 struct sentmsg { struct sentmsg *next; uint64_t hwnd, wp, lp; uint32_t msg; struct waiter *wt; };
 
-struct sentctx { struct sentmsg *sm; struct gthr *t; int mode; uint64_t msg_at; struct waiter *self; };
+struct sentctx { struct sentmsg *sm; struct gthr *t; int mode; struct rq rq; struct waiter *self; };
 
 static void sent_run(struct call *c, struct sentctx *x);
 
@@ -3163,16 +3350,8 @@ static void sent_run(struct call *c, struct sentctx *x)
         return;
     }
     int in_cb = callback_running(c);    /* (a callback ran: the call is its return now) */
-    if (x->mode == 0) {
-        struct qmsg null = { 0, 0, 0, 0, 0 /* WM_NULL */, now_ms() };
-        int bad = msg_out(c, x->msg_at, &null);
-        queue_bits(x->t);
-        if (in_cb)
-            callback_finish(c, bad ? (uint64_t)-1 : 1);    /* (frees x) */
-        else {
-            free(x);
-            done_value(c, bad ? (uint64_t)-1 : 1);
-        }
+    if (x->mode == 0) {                 /* (GetMessage/PeekMessage: on to what it looks for) */
+        restart(c, &x->rq, x);
         return;
     }
     struct waiter *wt = x->self;        /* (a waiting SendMessage's call: waits on, as this call now) */
@@ -3197,7 +3376,7 @@ static void sent_deliver(struct gthr *t)
         if (!(x = calloc(1, sizeof *x)))
             return;
         t->getting = 0;
-        x->t = t, x->mode = 0, x->msg_at = arg(g, 0);
+        x->t = t, x->mode = 0, x->rq = t->getting_rq;
         sent_run(g, x);
     } else if (t->waiting && !t->waiting->busy && !t->waiting->replied) {
         if (!(x = calloc(1, sizeof *x)))
@@ -3208,12 +3387,12 @@ static void sent_deliver(struct gthr *t)
 }
 
 /* GetMessage/PeekMessage: the messages sent to the thread first (1: they run, the call answered after) */
-static int sent_first(struct call *c, struct gthr *t)
+static int sent_first(struct call *c, struct gthr *t, const struct rq *r)
 {
     struct sentctx *x = t->sent || t->asyncs ? calloc(1, sizeof *x) : 0;
     if (!x)
         return 0;
-    x->t = t, x->mode = 0, x->msg_at = arg(c, 0);
+    x->t = t, x->mode = 0, x->rq = *r;
     sent_run(c, x);
     return 1;
 }
@@ -3461,6 +3640,7 @@ void win_gone(int pid)
         return;
     ml_gone(pid);
     menu_gone(pid);
+    hooks_process_gone(pid);
     cursor_process_gone(pid);
     accel_process_gone(pid);
     /* its threads' windows (the desktop's children, and theirs: later) */
@@ -3655,7 +3835,8 @@ static void activate_other(uint32_t w)
 
 struct actseq {
     uint32_t w;
-    uint64_t hwnd, other, oldfocus, msg_at;
+    uint64_t hwnd, other, oldfocus;
+    struct rq rq;
     int active, other_app, how, step, called;
 };
 
@@ -3703,14 +3884,7 @@ static void act_step(struct call *c, struct actseq *a)
             break;
         }
         default: {
-            struct qmsg null = { 0, a->hwnd, 0, 0, 0 /* WM_NULL */, now_ms() };
-            int bad = msg_out(c, a->msg_at, &null);
-            if (a->called) {            /* (callbacks ran: their chain's end frees a) */
-                callback_finish(c, bad ? (uint64_t)-1 : 1);
-                return;
-            }
-            free(a);
-            done_value(c, bad ? (uint64_t)-1 : 1);
+            restart(c, &a->rq, a);
             return;
         }
         }
@@ -3718,7 +3892,7 @@ static void act_step(struct call *c, struct actseq *a)
 }
 
 /* NOT_MSG_ACTIVATE taken by GetMessage/PeekMessage: its sequence in the thread (1: begun) */
-static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at)
+static int act_run(struct call *c, struct qmsg *m, const struct rq *r)
 {
     struct actseq *a = calloc(1, sizeof *a);
     if (!a || !live_wnd(m->hwnd)) {
@@ -3732,7 +3906,7 @@ static int act_run(struct call *c, struct qmsg *m, uint64_t msg_at)
     a->other_app = (m->wp >> 33) & 1;
     a->how = (int)((m->wp >> 34) & 3);
     a->oldfocus = m->lp;
-    a->msg_at = msg_at;
+    a->rq = *r;
     free(m);
     act_step(c, a);
     return 1;
@@ -5384,19 +5558,19 @@ void win_host_pos(uint64_t hwnd, const int32_t a[4])
 
 struct hostpos {
     struct winpos p;                    /* (first) */
-    uint64_t msg_at, hwnd;
+    struct rq rq;
+    uint64_t hwnd;
 };
 
 /* afterwards GetMessage/PeekMessage returns WM_NULL (nothing for the program to do) */
 static void host_pos_done(struct call *c, struct winpos *p)
 {
     struct hostpos *h = (struct hostpos *)p;
-    struct qmsg null = { 0, h->hwnd, 0, 0, 0 /* WM_NULL */, now_ms() };
-    callback_finish(c, msg_out(c, h->msg_at, &null) ? (uint64_t)-1 : 1);
+    restart(c, &h->rq, h);
 }
 
 /* SetWindowPos's sequence for it, in the thread (1: begun, the call held; 0: nothing to do, m freed either way) */
-static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at)
+static int host_pos(struct call *c, struct qmsg *m, const struct rq *r)
 {
     uint32_t w = m->msg == NOT_MSG_HOSTPOS ? live_wnd(m->hwnd) : 0;
     int32_t x = (int32_t)m->wp, y = (int32_t)(m->wp >> 32), cx = (int32_t)m->lp, cy = (int32_t)(m->lp >> 32);
@@ -5414,7 +5588,7 @@ static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at)
     h->p.x = x, h->p.y = y, h->p.cx = cx, h->p.cy = cy;   /* (a top-level window: screen coordinates) */
     h->p.flags = SWP_NOZORDER | SWP_NOACTIVATE;
     h->p.done = host_pos_done;
-    h->msg_at = msg_at;
+    h->rq = *r;
     h->hwnd = hwnd;
     winpos_run(c, &h->p);
     return 1;
@@ -5424,20 +5598,33 @@ static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at)
    takes it; DefWindowProc's: a child's parent first, then the class's cursor in the client, the sizes on the
    borders, the arrow elsewhere ---- */
 
-struct setcur { struct qmsg *m; uint64_t msg_at; int moved; };   /* (moved: passed on by an HTTRANSPARENT) */
+struct setcur { struct qmsg *m; struct rq rq; int moved; };   /* (moved: passed on by an HTTRANSPARENT) */
+
+static void getmsg_done(struct call *c, uint64_t at, int bad, uint64_t ok_v, uint64_t bad_v, int removed);
+
+/* the mouse message given at last (s freed with the callback's end) */
+static void setcursor_give(struct call *c, struct setcur *s)
+{
+    int bad = msg_out(c, s->rq.at, s->m);
+    free(s->m);
+    s->m = 0;
+    struct gthr *t = gui_thread(c);
+    if (t)
+        queue_bits(t);
+    struct rq r = s->rq;
+    if (callback_running(c) && callback_state(c) == s)
+        callback_state_set(c, 0);       /* (frees s: what follows has its own state) */
+    else
+        free(s);
+    getmsg_done(c, r.at, bad, 1, r.peek ? 0 : (uint64_t)-1, 1);
+}
 
 static void setcursor_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
     (void)res, (void)len, (void)status;
     struct setcur *s = state;
     cbwnd_clear(c);
-    int bad = msg_out(c, s->msg_at, s->m);
-    free(s->m);
-    s->m = 0;
-    struct gthr *t = gui_thread(c);
-    if (t)
-        queue_bits(t);
-    callback_finish(c, bad ? (uint64_t)-1 : 1);   /* (frees s) */
+    setcursor_give(c, s);
 }
 
 static void setcursor_send(struct call *c, struct setcur *s)
@@ -5497,15 +5684,10 @@ static void hittest_sent(struct call *c, void *state, const void *res, uint32_t 
                 f->hittest = 1, f->sx = m->sx, f->sy = m->sy, f->hx = m->hx, f->hy = m->hy;
             b = 0;
         }
-        if (!b) {                       /* (nothing of this thread's beneath: a WM_NULL taken instead) */
-            struct qmsg null = { 0, 0, 0, 0, 0 /* WM_NULL */, now_ms() };
-            int bad = msg_out(c, s->msg_at, &null);
+        if (!b) {                       /* (nothing of this thread's beneath: on to the next message) */
             free(m);
             s->m = 0;
-            struct gthr *t = gui_thread(c);
-            if (t)
-                queue_bits(t);
-            callback_finish(c, bad ? (uint64_t)-1 : 1);
+            restart(c, &s->rq, s);
             return;
         }
         m->hwnd = hwnd_of(b);           /* (this thread's: asked in turn) */
@@ -5536,19 +5718,13 @@ static void hittest_sent(struct call *c, void *state, const void *res, uint32_t 
         }
     }
     if (!w || capture_set) {            /* (gone, or captured meanwhile: as it is) */
-        int bad = msg_out(c, s->msg_at, m);
-        free(m);
-        s->m = 0;
-        struct gthr *t = gui_thread(c);
-        if (t)
-            queue_bits(t);
-        callback_finish(c, bad ? (uint64_t)-1 : 1);
+        setcursor_give(c, s);
         return;
     }
     setcursor_send(c, s);
 }
 
-static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at)
+static int setcursor_first(struct call *c, struct qmsg *m, const struct rq *r)
 {
     int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209, nc = m->msg >= WM_NCMOUSEMOVE && m->msg <= 0x00A9;
     uint32_t w = (client || nc) && !capture_set ? live_wnd(m->hwnd) : 0;
@@ -5556,7 +5732,7 @@ static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at)
     if (!s)
         return 0;
     s->m = m;
-    s->msg_at = msg_at;
+    s->rq = *r;
     if (m->hittest) {                   /* (the window's own answer first, in its thread: Windows' order) */
         m->hittest = 0;
         wnd_call(c, w, 0x0084 /* WM_NCHITTEST */, 0, (uint64_t)(uint16_t)m->sx | (uint64_t)(uint16_t)m->sy << 16, 0, -1,
@@ -6287,32 +6463,301 @@ void nt_user_get_class_name(struct call *c)
 
 /* NtUserSetWindowsHookEx(module, name*, thread, id, proc, ansi): kept (a handle given), not called yet (0084:
    hooks run with cross-thread messages); NtUserUnhookWindowsHookEx(hook): dropped */
-#define NHOOK 64
-static struct hook { uint64_t h; int pid, id; uint64_t proc; } hooks[NHOOK];
+/* ---- hooks (SetWindowsHookEx): HOOK objects in the desktop heap under USER handles, user32 walks their phkNext
+   (CallNextHookEx); a thread's own hooks first, then the global ones, the newest first. Called (USER32_CALLBACK_HOOKPROC)
+   in the thread the event is in: WH_CBT (HCBT_CREATEWND, HCBT_DESTROYWND), WH_CALLWNDPROC(RET) around sent
+   messages, WH_GETMESSAGE, WH_MSGFILTER and WH_SYSMSGFILTER (CallMsgFilter). Another process's global hook: its
+   module named, user32 loads it. Not yet: WH_KEYBOARD, WH_MOUSE, the low-level ones, journal hooks ---- */
+
+static struct hook {
+    uint64_t h;                         /* (0: free) */
+    uint32_t obj, seq;
+    int pid, id, ansi;
+    uint64_t ntid, proc, hmod;          /* (ntid 0: global) */
+    uint16_t mod[260];
+    int modlen;
+} hooks[NHOOK];
 static uint32_t hook_seq;
 
+static void hooks_flags(void)            /* DESKTOPINFO's fsHooks: user32 asks win32k only when hooked */
+{
+    uint32_t f = 0;
+    for (int i = 0; i < NHOOK; i++)
+        if (hooks[i].h)
+            f |= 1u << (hooks[i].id + 1);
+    if (desk_info)
+        A32(desk_info + W32K_DESKTOPINFO_fsHooks) = f;
+}
+
+/* the chain for a thread and hook: indexes into hooks[], their phkNext linked so */
+static int hook_chain(int pid, uint64_t ntid, int id, int *out)
+{
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int from = n;
+        for (int i = 0; i < NHOOK; i++) {
+            struct hook *k = &hooks[i];
+            if (!k->h || k->id != id || (pass ? k->ntid != 0 : k->ntid != ntid || k->pid != pid))
+                continue;
+            int at = n++;
+            while (at > from && hooks[out[at - 1]].seq < k->seq)    /* (newest first) */
+                out[at] = out[at - 1], at--;
+            out[at] = i;
+        }
+    }
+    for (int i = 0; i < n; i++)
+        A64(hooks[out[i]].obj + W32K_HOOK_phkNext) = i + 1 < n ? SP(hooks[out[i + 1]].obj) : 0;
+    return n;
+}
+
+static int hooked(struct call *c, int id)
+{
+    int ch[NHOOK];
+    return c && hook_chain(c->q.pid, NT_ID(c->q.tid), id, ch) > 0;
+}
+
+struct hookcall { callback_k *k; void *state; uint64_t prev; };
+
+static void hook_ran(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct hookcall *hc = state;
+    callback_k *k = hc->k;
+    void *st = hc->state;
+    if (c->q.teb)
+        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &hc->prev, 8);
+    callback_state_set(c, st);          /* (frees hc) */
+    k(c, st, res, len, status);
+}
+
+static uint64_t hook_result(const void *res, uint32_t len)
+{
+    return len >= HA ? *(const uint64_t *)((const uint8_t *)res + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Result) : 0;
+}
+
+/* hook i called in c's thread: code, wParam, lParam (lp_off: lParam the offset of extra, which follows the
+   arguments); k(state) with the callback's reply (the arguments, extra after them) */
+static void hook_call(struct call *c, int i, int code, uint64_t wp, uint64_t lp, int lp_off, const void *extra,
+                      uint32_t esize, callback_k *k, void *state)
+{
+    struct hook *hk = &hooks[i];
+    uint8_t *a = calloc(1, HA + esize);
+    struct hookcall *hc = a ? calloc(1, sizeof *hc) : 0;
+    if (!hc) {
+        free(a);
+        k(c, state, 0, 0, STATUS_NO_MEMORY);
+        return;
+    }
+    *(int32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_HookId) = hk->id;
+    *(int32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Code) = code;
+    *(uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_wParam) = wp;
+    *(uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_lParam) = lp_off ? HA : lp;
+    *(uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Proc) = hk->proc;
+    if (hk->pid != c->q.pid && hk->hmod) {  /* (another process's: by its module, loaded there) */
+        *(int32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Mod) = 1;
+        *(uint64_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_offPfn) = hk->proc - hk->hmod;
+        memcpy(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_ModuleName, hk->mod, (size_t)hk->modlen * 2);
+    }
+    *(uint8_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_Ansi) = (uint8_t)hk->ansi;
+    *(uint32_t *)(a + W32K_HOOKPROC_CALLBACK_ARGUMENTS_lParamSize) =
+        hk->id == WH_CALLWNDPROC || hk->id == WH_CALLWNDPROCRET ? (esize > 40 ? esize - (hk->id == WH_CALLWNDPROC ? 32 : 40) : 0) : 0;
+    if (esize)
+        memcpy(a + HA, extra, esize);
+    hc->k = k, hc->state = state;
+    uint64_t cur = SP(hk->obj);
+    if (c->q.teb) {
+        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &hc->prev, 8);
+        poke(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &cur, 8);
+    }
+    if (verbose)
+        fprintf(stderr, "not:   hook %d code %d\n", hk->id, code);
+    user_callback(c, 4 /* USER32_CALLBACK_HOOKPROC */, a, HA + esize, hook_ran, hc);
+    free(a);
+}
+
+/* the first hook of a chain for c's thread (0: none, k not called) */
+static int hook_first(struct call *c, int id, int code, uint64_t wp, uint64_t lp, int lp_off, const void *extra,
+                      uint32_t esize, callback_k *k, void *state)
+{
+    int ch[NHOOK];
+    if (!c || hook_chain(c->q.pid, NT_ID(c->q.tid), id, ch) == 0)
+        return 0;
+    hook_call(c, ch[0], code, wp, lp, lp_off, extra, esize, k, state);
+    return 1;
+}
+
+/* NtUserSetWindowsHookEx(hmod, ModuleName, ThreadId, HookId, Proc, Ansi) */
 void nt_user_set_windows_hook_ex(struct call *c)
 {
-    for (int i = 0; i < NHOOK; i++)
-        if (!hooks[i].h) {
-            hooks[i].h = 0x00F00000ull + (uint64_t)++hook_seq * NHOOK + (uint64_t)i;
-            hooks[i].pid = c->q.pid, hooks[i].id = (int)arg(c, 3), hooks[i].proc = arg(c, 4);
-            done_value(c, hooks[i].h);
-            return;
+    int id = (int)arg(c, 3);
+    if (id < -1 || id > 14 || !arg(c, 4)) {
+        set_last_error(c, 1426);        /* ERROR_INVALID_HOOK_FILTER */
+        done_value(c, 0);
+        return;
+    }
+    for (int i = 0; i < NHOOK; i++) {
+        struct hook *k = &hooks[i];
+        if (k->h)
+            continue;
+        uint32_t o = heap_alloc(W32K_HOOK_SIZE);
+        uint64_t h = o ? handle_make(TYPE_HOOK, o, 0) : 0;
+        if (!h) {
+            if (o)
+                heap_free(o);
+            break;
         }
+        memset(k, 0, sizeof *k);
+        k->h = h, k->obj = o, k->seq = ++hook_seq, k->pid = c->q.pid, k->id = id;
+        k->ntid = (uint32_t)arg(c, 2), k->proc = arg(c, 4), k->hmod = arg(c, 0), k->ansi = arg(c, 5) != 0;
+        struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
+        if (arg(c, 1) && !peek(c->q.pid, arg(c, 1), &u, sizeof u) && u.buf && u.len) {
+            k->modlen = u.len / 2 < 259 ? u.len / 2 : 259;
+            if (peek(c->q.pid, u.buf, k->mod, (size_t)k->modlen * 2))
+                k->modlen = 0;
+        }
+        memset(AREA(o), 0, W32K_HOOK_SIZE);
+        A64(o) = h;                     /* (head.h) */
+        A32(o + W32K_HOOK_HookId) = (uint32_t)id;
+        A64(o + W32K_HOOK_Proc) = k->proc;
+        A64(o + W32K_HOOK_ihmod) = k->hmod;
+        *AREA(o + W32K_HOOK_Ansi) = (uint8_t)k->ansi;
+        struct gthr *t = gui_thread(c);
+        if (t)
+            A64(o + W32K_THRDESKHEAD_pti) = SP(t->ti);
+        hooks_flags();
+        done_value(c, h);
+        return;
+    }
     set_last_error(c, 8);               /* ERROR_NOT_ENOUGH_MEMORY */
     done_value(c, 0);
+}
+
+static void hook_drop(int i)
+{
+    handle_drop(hooks[i].h);
+    heap_free(hooks[i].obj);
+    memset(&hooks[i], 0, sizeof hooks[i]);
 }
 
 void nt_user_unhook_windows_hook_ex(struct call *c)
 {
     for (int i = 0; i < NHOOK; i++)
         if (hooks[i].h && hooks[i].h == arg(c, 0) && hooks[i].pid == c->q.pid) {
-            hooks[i].h = 0;
+            hook_drop(i);
+            hooks_flags();
             done_value(c, 1);
             return;
         }
     set_last_error(c, 1404);            /* ERROR_INVALID_HOOK_HANDLE */
+    done_value(c, 0);
+}
+
+static void hooks_process_gone(int pid)
+{
+    for (int i = 0; i < NHOOK; i++)
+        if (hooks[i].h && hooks[i].pid == pid)
+            hook_drop(i);
+    hooks_flags();
+}
+
+/* what lParam points at, for a hook and code: its size (0: lParam a value) */
+static uint32_t hook_lp_size(int id, int code)
+{
+    switch (id) {
+    case WH_MSGFILTER: case WH_SYSMSGFILTER: case WH_GETMESSAGE: return 48;    /* MSG */
+    case WH_MOUSE: return 40;           /* MOUSEHOOKSTRUCTEX */
+    case 13: case 14: return 32;        /* KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT */
+    case WH_CALLWNDPROC: return 32;     /* CWPSTRUCT */
+    case WH_CALLWNDPROCRET: return 40;  /* CWPRETSTRUCT */
+    case WH_CBT:
+        return code == HCBT_MOVESIZE || code == HCBT_ACTIVATE ? 16 : code == HCBT_CLICKSKIPPED ? 40
+             : code == HCBT_CREATEWND ? CS_SIZE + 8 : 0;
+    }
+    return 0;
+}
+
+/* NtUserCallNextHookEx(code, wParam, lParam, ansi): the hook after the one running (ClientInfo's phkCurrent) */
+struct nexthook { int id, code; uint64_t lp, lpcs; uint32_t size; };
+
+static void next_hook_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct nexthook *n = state;
+    uint64_t r = status ? 0 : hook_result(res, len);
+    if (!status && n->size && len >= HA + n->size) {   /* (what the hook changed: back where it came from) */
+        const uint8_t *x = (const uint8_t *)res + HA;
+        if (n->id == WH_CBT && n->code == HCBT_CREATEWND) {
+            poke(c->q.pid, n->lpcs + 32, x + 32, 16);           /* (cy cx y x) */
+            poke(c->q.pid, n->lp + 8, x + CS_SIZE, 8);          /* (hwndInsertAfter) */
+        } else if (n->id != WH_CALLWNDPROC && n->id != WH_CALLWNDPROCRET)
+            poke(c->q.pid, n->lp, x, n->size);
+    }
+    callback_finish(c, r);
+}
+
+void nt_user_call_next_hook_ex(struct call *c)
+{
+    uint64_t cur = 0;
+    int at = -1;
+    if (c->q.teb)
+        peek(c->q.pid, c->q.teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_phkCurrent, &cur, 8);
+    for (int i = 0; i < NHOOK && cur; i++)
+        if (hooks[i].h && SP(hooks[i].obj) == cur)
+            at = i;
+    int ch[NHOOK], n = at < 0 ? 0 : hook_chain(c->q.pid, NT_ID(c->q.tid), hooks[at].id, ch), next = -1;
+    for (int i = 0; i + 1 < n; i++)
+        if (ch[i] == at)
+            next = ch[i + 1];
+    struct nexthook *nh = next >= 0 ? calloc(1, sizeof *nh) : 0;
+    if (!nh) {
+        done_value(c, 0);
+        return;
+    }
+    nh->id = hooks[at].id, nh->code = (int)arg(c, 0), nh->lp = arg(c, 2);
+    nh->size = hook_lp_size(nh->id, nh->code);
+    uint8_t x[CS_SIZE + 8 + 1024];
+    memset(x, 0, sizeof x);
+    if (nh->size && nh->id == WH_CBT && nh->code == HCBT_CREATEWND) {   /* (CBT_CREATEWND: lpcs, hwndInsertAfter) */
+        uint64_t cw[2];
+        if (peek(c->q.pid, nh->lp, cw, 16) || peek(c->q.pid, cw[0], x, CS_SIZE))
+            nh->size = 0;
+        else
+            nh->lpcs = cw[0], memcpy(x + CS_SIZE, &cw[1], 8);
+    } else if (nh->size && peek(c->q.pid, nh->lp, x, nh->size))
+        nh->size = 0;
+    hook_call(c, next, nh->code, arg(c, 1), nh->lp, nh->size != 0, x, nh->size, next_hook_done, nh);
+}
+
+/* NtUserCallMsgFilter(MSG *, code): WH_SYSMSGFILTER, then WH_MSGFILTER (TRUE: a hook took it) */
+struct msgfilter { uint64_t at; int code, step; uint8_t msg[48]; };
+
+static void msg_filter_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct msgfilter *f = state;
+    if (!status && hook_result(res, len)) {
+        callback_finish(c, 1);
+        return;
+    }
+    if (f->step++ == 0 && hooked(c, WH_MSGFILTER)) {
+        hook_first(c, WH_MSGFILTER, f->code, 0, 0, 1, f->msg, 48, msg_filter_done, f);
+        return;
+    }
+    callback_finish(c, 0);
+}
+
+void nt_user_call_msg_filter(struct call *c)
+{
+    struct msgfilter *f = calloc(1, sizeof *f);
+    if (!f || peek(c->q.pid, arg(c, 0), f->msg, 48)) {
+        free(f);
+        done_value(c, 0);
+        return;
+    }
+    f->at = arg(c, 0), f->code = (int)arg(c, 1);
+    if (hook_first(c, WH_SYSMSGFILTER, f->code, 0, 0, 1, f->msg, 48, msg_filter_done, f))
+        return;
+    f->step = 1;
+    if (hook_first(c, WH_MSGFILTER, f->code, 0, 0, 1, f->msg, 48, msg_filter_done, f))
+        return;
+    free(f);
     done_value(c, 0);
 }
 

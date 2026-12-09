@@ -579,6 +579,47 @@
 #define W32K_FINDEXISTINGCURICONPARAM_cx 4   /* (4) */
 #define W32K_FINDEXISTINGCURICONPARAM_cy 8   /* (4) */
 
+#define W32K_HOOK_SIZE 144
+#define W32K_HOOK_head 0   /* (40) */
+#define W32K_HOOK_phkNext 40   /* (8) */
+#define W32K_HOOK_HookId 48   /* (4) */
+#define W32K_HOOK_offPfn 56   /* (8) */
+#define W32K_HOOK_flags 64   /* (4) */
+#define W32K_HOOK_ihmod 72   /* (8) */
+#define W32K_HOOK_ptiHooked 80   /* (8) */
+#define W32K_HOOK_rpdesk 88   /* (8) */
+#define W32K_HOOK_Chain 96   /* (16) */
+#define W32K_HOOK_Proc 112   /* (8) */
+#define W32K_HOOK_Ansi 120   /* (1) */
+#define W32K_HOOK_ModuleName 128   /* (16) */
+
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_SIZE 1096
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_HookId 0   /* (4) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_Code 4   /* (4) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_wParam 8   /* (8) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_lParam 16   /* (8) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_Proc 24   /* (8) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_Mod 32   /* (4) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_offPfn 40   /* (8) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_Ansi 48   /* (1) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_Result 56   /* (8) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_lParamSize 64   /* (4) */
+#define W32K_HOOKPROC_CALLBACK_ARGUMENTS_ModuleName 68   /* (1024) */
+
+#define W32K_HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS_SIZE 88
+#define W32K_HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS_Cs 0   /* (80) */
+#define W32K_HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS_WndInsertAfter 80   /* (8) */
+
+#define W32K_CWP_Struct_SIZE 1160
+#define W32K_CWP_Struct_hpca 0   /* (1096) */
+#define W32K_CWP_Struct_cwps 1096   /* (32) */
+#define W32K_CWP_Struct_Extra 1128   /* (32) */
+
+#define W32K_CWPR_Struct_SIZE 1168
+#define W32K_CWPR_Struct_hpca 0   /* (1096) */
+#define W32K_CWPR_Struct_cwprs 1096   /* (40) */
+#define W32K_CWPR_Struct_Extra 1136   /* (32) */
+
 #define W32K_GDI_TABLE_ENTRY_SIZE 24
 #define W32K_GDI_TABLE_ENTRY_KernelData 0   /* (8) */
 #define W32K_GDI_TABLE_ENTRY_ProcessId 8   /* (4) */

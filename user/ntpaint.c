@@ -13,6 +13,63 @@
 static int paints, erases;
 
 static int xt_back;
+static int hk_create, hk_create_old, hk_destroy, hk_cwp, hk_msgfilter;
+static LRESULT hk_ret;
+static HHOOK hk_cbt_old;
+
+static LRESULT CALLBACK cbt_old(int code, WPARAM w, LPARAM l)     /* (the older: reached by CallNextHookEx) */
+{
+    if (code == HCBT_CREATEWND)
+        hk_create_old++;
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK cbt_new(int code, WPARAM w, LPARAM l)
+{
+    if (code == HCBT_CREATEWND) {
+        CBT_CREATEWNDW *cw = (CBT_CREATEWNDW *)l;
+        hk_create++;
+        if (cw->lpcs->lpszName && !lstrcmpW(cw->lpcs->lpszName, L"veto"))
+            return 1;
+    }
+    if (code == HCBT_DESTROYWND)
+        hk_destroy++;
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK cwp_hook(int code, WPARAM w, LPARAM l)
+{
+    CWPSTRUCT *p = (CWPSTRUCT *)l;
+    if (p->message == WM_USER + 3 && p->wParam == 7)
+        hk_cwp++;
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK cwpr_hook(int code, WPARAM w, LPARAM l)
+{
+    CWPRETSTRUCT *p = (CWPRETSTRUCT *)l;
+    if (p->message == WM_USER + 3 && p->wParam == 7)
+        hk_ret = p->lResult;
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK getmsg_hook(int code, WPARAM w, LPARAM l)
+{
+    MSG *m = (MSG *)l;
+    if (m->message == WM_USER + 6)
+        m->wParam = 6;                  /* (changed on its way) */
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK msgfilter_hook(int code, WPARAM w, LPARAM l)
+{
+    MSG *m = (MSG *)l;
+    if (code == 42 && m->message == WM_USER + 7) {
+        hk_msgfilter++;
+        return 1;
+    }
+    return CallNextHookEx(0, code, w, l);
+}
 static LRESULT xt_cb_res[2];
 static ULONG_PTR xt_cb_ctx[2];
 
@@ -302,6 +359,37 @@ int main(int argc, char **argv)
         DeleteObject(green);
         DeleteObject(blue);
         DestroyWindow(cp);
+    }
+    {                                   /* hooks called: WH_CBT (two, chained), WH_CALLWNDPROC(RET), WH_GETMESSAGE, WH_MSGFILTER */
+        DWORD me = GetCurrentThreadId();
+        hk_cbt_old = SetWindowsHookExW(WH_CBT, cbt_old, 0, me);
+        HHOOK hn = SetWindowsHookExW(WH_CBT, cbt_new, 0, me);
+        HWND a = CreateWindowExW(0, L"Static", L"fine", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        HWND v = CreateWindowExW(0, L"Static", L"veto", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        BOOL d = a && DestroyWindow(a);
+        UnhookWindowsHookEx(hn);
+        UnhookWindowsHookEx(hk_cbt_old);
+        HHOOK c1 = SetWindowsHookExW(WH_CALLWNDPROC, cwp_hook, 0, me);
+        HHOOK c2 = SetWindowsHookExW(WH_CALLWNDPROCRET, cwpr_hook, 0, me);
+        LRESULT sr = SendMessageW(h, WM_USER + 3, 7, 0);
+        UnhookWindowsHookEx(c1);
+        UnhookWindowsHookEx(c2);
+        HHOOK g = SetWindowsHookExW(WH_GETMESSAGE, getmsg_hook, 0, me);
+        PostMessageW(h, WM_USER + 6, 5, 0);
+        MSG gm = { 0 };
+        BOOL got = PeekMessageW(&gm, h, WM_USER + 6, WM_USER + 6, PM_REMOVE);
+        UnhookWindowsHookEx(g);
+        HHOOK mf = SetWindowsHookExW(WH_MSGFILTER, msgfilter_hook, 0, me);
+        MSG fm = { h, WM_USER + 7, 0, 0 };
+        BOOL took = CallMsgFilterW(&fm, 42);
+        UnhookWindowsHookEx(mf);
+        BOOL after = CallMsgFilterW(&fm, 42);
+        printf("ntpaint: hooks: create %d/%d veto %d destroy %d/%d; cwp %d ret %ld (%ld); getmsg %d %lu; filter %d %d %d\n",
+               hk_create, hk_create_old, v == 0, d, hk_destroy, hk_cwp, (long)hk_ret, (long)sr, got, (unsigned long)gm.wParam,
+               took, hk_msgfilter, after);
+        if (hk_create == 2 && hk_create_old == 1 && a && !v && d && hk_destroy == 1 && hk_cwp == 1 && hk_ret == 107 &&
+            sr == 107 && got && gm.wParam == 6 && took && hk_msgfilter == 1 && !after)
+            printf("ntpaint: hooks called right\n");
     }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");

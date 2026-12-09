@@ -140,6 +140,8 @@ void get_context(struct call *c, uint64_t at, void (*k)(struct call *, int64_t))
 typedef void callback_k(struct call *c, void *state, const void *result, uint32_t len, uint32_t status);
 void user_callback(struct call *c, uint32_t api, const void *buf, uint32_t len, callback_k *k, void *state);
 void callback_finish(struct call *c, uint64_t value);
+void *callback_state(struct call *c);
+void callback_state_set(struct call *c, void *st);   /* the running callback's state replaced (the old freed) */
 int callback_running(struct call *c);           /* c an NtCallbackReturn standing in for its call */
 void callback_state_drop(struct call *c);   /* (the running callback's state freed: a chained step's own follows) */
 handler nt_callback_return;
@@ -202,7 +204,7 @@ handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, 
         nt_user_set_prop, nt_user_remove_prop, nt_user_build_prop_list;
 handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_from_point, nt_user_get_monitor_info,
         nt_user_get_ancestor, nt_user_get_atom_name, nt_user_get_class_name, nt_user_set_windows_hook_ex,
-        nt_user_unhook_windows_hook_ex;
+        nt_user_unhook_windows_hook_ex, nt_user_call_next_hook_ex, nt_user_call_msg_filter;
 handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,
         nt_user_translate_accelerator;
 handler nt_user_get_window_placement, nt_user_set_window_placement;
