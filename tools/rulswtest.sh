@@ -163,7 +163,7 @@ if [ -e /bin/nthello.exe ]; then
      sh -c "timeout 20 $S/$a" > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app $a: status $?"; sed "s|^|rulsw: app ${a%% *}> |" /tmp/app.out; done
    timeout 20 $S/cmd.exe /c "copy t.txt w.txt & ren w.txt x.txt & dir /b & type x.txt & del x.txt & dir /b" > /tmp/app.out 2>&1 < /dev/null
    echo "rulsw: app cmd.exe: status $?"; sed "s|^|rulsw: app cmd.exe> |" /tmp/app.out
-   timeout 20 $S/cmd.exe /c "type t.txt | sort | find /n \"a\" & sort /R < t.txt > s.txt & find /n \"e\" s.txt & hostname > h.txt & type h.txt" > /tmp/app.out 2>&1 < /dev/null
+   timeout 20 $S/cmd.exe /c "type t.txt | sort | find /n \"a\" & sort /R < t.txt > s.txt & find /n \"e\" s.txt & hostname > h.txt & type h.txt & start /wait hostname.exe && echo started & for /f %i in ('hostname') do @echo got %i" > /tmp/app.out 2>&1 < /dev/null
    echo "rulsw: app cmd.exe programs: status $?"; sed "s|^|rulsw: app cmd programs> |" /tmp/app.out
    timeout 20 $S/tree.com < /dev/null)   # (to the terminal: drawn as UTF-8)
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
@@ -473,7 +473,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: app cmd.exe> *1 file(s) copied'
   need '^rulsw: app cmd.exe> w.txt -> x.txt'
   need '^rulsw: app cmd.exe> banana'
-  for m in '\[1\]apple' '\[2\]banana' '\[3\]pear' '\[1\]pear' '\[3\]apple' 'rainyday'; do    # (cmd's pipes, redirections: programs it starts)
+  for m in '\[1\]apple' '\[2\]banana' '\[3\]pear' '\[1\]pear' '\[3\]apple' 'rainyday' 'started' 'got rainyday'; do    # (cmd's pipes, redirections: programs it starts)
     need "^rulsw: app cmd programs> $m"
   done
   [[ $(grep -ac '^rulsw: app cmd.exe> x.txt' "$c") == 1 ]] || { echo "rulswtest: cmd's del"; ok=0; }   # (dir: x.txt once, then gone)
