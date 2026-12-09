@@ -101,6 +101,8 @@
 #define WH_SYSMSGFILTER 6
 #define WH_MOUSE 7
 #define WH_CALLWNDPROCRET 12
+#define WH_KEYBOARD_LL 13
+#define WH_MOUSE_LL 14
 #define HCBT_MOVESIZE 0
 #define HCBT_MINMAX 1
 #define HCBT_SETFOCUS 9
@@ -237,7 +239,7 @@ uint64_t w32k_handle_of(uint32_t obj) { return A64(obj); }     /* (every object'
 /* ---- GUI threads ---- */
 
 struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time;
-              int hittest; int32_t sx, sy, hx, hy; };   /* (hx hy: the host's point then) */    /* (a mouse message NOT aimed by the point: its window's WM_NCHITTEST
+              int hittest, has_pt; int32_t sx, sy, hx, hy; };   /* (hx hy: the host's point then) */    /* (a mouse message NOT aimed by the point: its window's WM_NCHITTEST
                                                     decides, in its thread, when taken; sx sy the screen point) */
 
 /* a GetMessage/PeekMessage: where its MSG goes, its window, range, PeekMessage's flags */
@@ -2304,7 +2306,7 @@ static int input_hooked(struct call *c, struct qmsg *m, const struct rq *r)
     memset(e, 0, sizeof e);
     int32_t pt[2];
     memcpy(pt, AREA(OFF_SI + W32K_SERVERINFO_ptCursor), 8);
-    if (m->hittest)
+    if (m->has_pt)                      /* (its own point: kept after its WM_NCHITTEST was asked) */
         pt[0] = m->sx, pt[1] = m->sy;
     memcpy(e, pt, 8);
     memcpy(e + 8, &m->hwnd, 8);
@@ -3375,10 +3377,31 @@ struct sentmsg {
     struct waiter *wt;
     uint8_t *lbuf;                      /* (another process's: what lParam points at, copied; the receiver's user32
                                            points lParam at it) */
+    int hook1;                          /* (a low-level hook to call instead, its index + 1: code, ext its lParam) */
+    uint32_t code;
+    uint8_t ext[32];
+    struct llev *ll;                    /* (whose answer it is; 0: nobody waits any more) */
     int32_t lsize;
     int out, out_pid;                   /* (copied back after: 1 all of it, 2 WM_GETTEXT's text) */
     uint64_t out_at;
 };
+
+static void ll_result(struct llev *ev, uint64_t r);
+static int hook_live(int i);
+static void ll_tick(uint32_t now);
+static void hook_call(struct call *c, int i, int code, uint64_t wp, uint64_t lp, int lp_off, const void *extra,
+                      uint32_t esize, callback_k *k, void *state);
+static void waiter_reply(struct waiter *wt, uint64_t r);
+
+/* a sent message's answer (a hook's: to the input event it asked about) */
+static void sm_done(struct sentmsg *sm, uint64_t r)
+{
+    if (sm->hook1) {
+        if (sm->ll)
+            ll_result(sm->ll, r);
+    } else
+        waiter_reply(sm->wt, r);
+}
 
 static void sm_free(struct sentmsg *sm)
 {
@@ -3527,13 +3550,36 @@ static void sent_ran(struct call *c, void *state, const void *res, uint32_t len,
     sent_run(c, x);
 }
 
+static void sent_hook_ran(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct sentctx *x = state;
+    struct sentmsg *sm = x->sm;
+    x->sm = 0;
+    sm_done(sm, status ? 0 : hook_result(res, len));
+    sm_free(sm);
+    sent_run(c, x);
+}
+
 static void sent_run(struct call *c, struct sentctx *x)
 {
     struct sentmsg *sm;
     while ((sm = sent_take(x->t))) {
+        if (sm->hook1) {                /* (a low-level hook asked about an input event) */
+            int i = sm->hook1 - 1;
+            if (!hook_live(i)) {
+                sm_done(sm, 0);
+                sm_free(sm);
+                continue;
+            }
+            x->sm = sm;
+            if (x->self)
+                x->self->busy = 1;
+            hook_call(c, i, sm->code, sm->wp, 0, 1, sm->ext, sizeof sm->ext, sent_hook_ran, x);
+            return;
+        }
         uint32_t w = live_wnd(sm->hwnd);
         if (!w) {                       /* (its window gone: 0) */
-            waiter_reply(sm->wt, 0);
+            sm_done(sm, 0);
             sm_free(sm);
             continue;
         }
@@ -3622,7 +3668,7 @@ static void sent_gone(struct gthr *t)
 {
     struct sentmsg *sm;
     while ((sm = sent_take(t))) {
-        waiter_reply(sm->wt, 0);
+        sm_done(sm, 0);
         sm_free(sm);
     }
     for (struct waiter *wt = t->waiting, *p; wt; wt = p) {
@@ -3947,7 +3993,7 @@ static void post_hit(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, int32_t
 {
     struct qmsg *m = post(w, msg, wp, lp);
     if (m)
-        m->hittest = 1, m->sx = sx, m->sy = sy, m->hx = last_hx, m->hy = last_hy;
+        m->hittest = m->has_pt = 1, m->sx = sx, m->sy = sy, m->hx = last_hx, m->hy = last_hy;
 }
 
 static uint32_t live_wnd(uint64_t hwnd)
@@ -5136,15 +5182,20 @@ void nt_user_get_system_menu(struct call *c)
     done_value(c, menu_handle(m));
 }
 
+static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4]);
+static int ll_take_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
+
 void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
 {
     uint32_t top = live_wnd(hwnd);
-    if (!top)
+    if (!top || ll_take_pointer(hwnd, kind, button, a))
         return;
     int32_t *tr = (int32_t *)AREA(WND(top, rcWindow));
     int32_t sx = tr[0] + a[0], sy = tr[1] + a[1];      /* (the screen point, as NOT places the window) */
     last_sx = sx, last_sy = sy;
     last_hx = a[2], last_hy = a[3];
+    memcpy(AREA(OFF_SI + W32K_SERVERINFO_ptCursor), &last_sx, 4);     /* (the shared ptCursor: user32 reads it) */
+    memcpy(AREA(OFF_SI + W32K_SERVERINFO_ptCursor) + 4, &last_sy, 4);
     display_pointer_in(top);            /* (the cursor shown there) */
     int bit = button == 1 ? 1 : button == 2 ? 2 : button == 3 ? 0x10 : 0;
     if (kind == BK_PTR_DOWN)
@@ -5324,6 +5375,8 @@ static int track_key(uint32_t vk)
 
 void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
 {
+    if (ll_take_key(hwnd, down, vk, scan, ch))
+        return;
     vk &= 0xFF;
     int was = (keys[vk] & 0x80) != 0;
     if (down) {
@@ -5678,6 +5731,8 @@ void nt_user_call_two_param(struct call *c)
     }
     if (routine == W32K_TWOPARAM_ROUTINE_SETCURSORPOS) {    /* (the helper moves the host's pointer) */
         last_sx = (int32_t)arg(c, 0), last_sy = (int32_t)arg(c, 1);
+        memcpy(AREA(OFF_SI + W32K_SERVERINFO_ptCursor), &last_sx, 4);
+        memcpy(AREA(OFF_SI + W32K_SERVERINFO_ptCursor) + 4, &last_sy, 4);
         display_warp(last_sx, last_sy);
         display_flush();
         done_value(c, 1);
@@ -5966,7 +6021,7 @@ static void hittest_sent(struct call *c, void *state, const void *res, uint32_t 
         if (b && thread_of(b) != gui_thread(c)) {   /* (another thread's: it asks there) */
             struct qmsg *f = post(b, m->msg, m->wp, m->lp);
             if (f)
-                f->hittest = 1, f->sx = m->sx, f->sy = m->sy, f->hx = m->hx, f->hy = m->hy;
+                f->hittest = f->has_pt = 1, f->sx = m->sx, f->sy = m->sy, f->hx = m->hx, f->hy = m->hy;
             b = 0;
         }
         if (!b) {                       /* (nothing of this thread's beneath: on to the next message) */
@@ -6218,6 +6273,7 @@ void win_timers(void)
 {
     uint64_t now = now_ms();
     caret_tick(now);
+    ll_tick((uint32_t)now);
     for (int i = 0; i < NGTHR; i++) {   /* SendMessageTimeout's out of time: 0, ERROR_TIMEOUT (answered later: dropped) */
         struct waiter *wt = gthr[i].pid ? gthr[i].waiting : 0;
         if (!wt || !wt->deadline || wt->deadline > now || wt->busy || wt->replied || !wt->c)
@@ -6759,6 +6815,7 @@ static struct hook {
     uint32_t obj, seq;
     int pid, id, ansi;
     uint64_t ntid, proc, hmod;          /* (ntid 0: global) */
+    struct gthr *owner;                 /* (the thread that set it: low-level hooks run in it) */
     uint16_t mod[260];
     int modlen;
 } hooks[NHOOK];
@@ -6793,6 +6850,11 @@ static int hook_chain(int pid, uint64_t ntid, int id, int *out)
     for (int i = 0; i < n; i++)
         A64(hooks[out[i]].obj + W32K_HOOK_phkNext) = i + 1 < n ? SP(hooks[out[i + 1]].obj) : 0;
     return n;
+}
+
+static int hook_live(int i)
+{
+    return hooks[i].h != 0;
 }
 
 static int hooked(struct call *c, int id)
@@ -6893,6 +6955,7 @@ void nt_user_set_windows_hook_ex(struct call *c)
         memset(k, 0, sizeof *k);
         k->h = h, k->obj = o, k->seq = ++hook_seq, k->pid = c->q.pid, k->id = id;
         k->ntid = (uint32_t)arg(c, 2), k->proc = arg(c, 4), k->hmod = arg(c, 0), k->ansi = arg(c, 5) != 0;
+        k->owner = gui_thread(c);
         struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
         if (arg(c, 1) && !peek(c->q.pid, arg(c, 1), &u, sizeof u) && u.buf && u.len) {
             k->modlen = u.len / 2 < 259 ? u.len / 2 : 259;
@@ -6960,6 +7023,167 @@ static uint32_t hook_lp_size(int id, int code)
     return 0;
 }
 
+/* ---- low-level hooks (WH_KEYBOARD_LL, WH_MOUSE_LL): an input event, as it comes, first to each such hook in
+   the thread that set it (as a message sent to it, the newest hook first); nonzero from one: thrown away. Events
+   wait their turn behind one being asked; a hook not answering in LL_TIMEOUT ms: as if 0 ---- */
+
+#define LL_TIMEOUT 500
+
+struct llev {
+    struct llev *next;
+    int key;
+    uint64_t hwnd;
+    int down, kind, button;
+    uint32_t vk, scan, ch;
+    int32_t a[4];
+    int hooks[NHOOK], n, at;
+    uint64_t deadline;
+    struct sentmsg *sm;                 /* (asking now) */
+};
+static struct llev *llq, **llq_end = &llq;
+static int ll_replaying;
+
+static void ll_next(struct llev *ev);
+
+static int ll_chain(int id, int *out)
+{
+    int n = 0;
+    for (int i = 0; i < NHOOK; i++) {
+        if (!hooks[i].h || hooks[i].id != id || !hooks[i].owner || hooks[i].owner->pid != hooks[i].pid)
+            continue;
+        int at = n++;
+        while (at > 0 && hooks[out[at - 1]].seq < hooks[i].seq)
+            out[at] = out[at - 1], at--;
+        out[at] = i;
+    }
+    return n;
+}
+
+static void ll_queue(struct llev *ev)
+{
+    ev->next = 0;
+    *llq_end = ev;
+    llq_end = &ev->next;
+    if (llq == ev)
+        ll_next(ev);
+}
+
+/* the head event done (kept: given to NOT's input as it came), the next one's turn */
+static void ll_pop(int keep)
+{
+    struct llev *ev = llq;
+    if (!ev)
+        return;
+    if (!(llq = ev->next))
+        llq_end = &llq;
+    if (keep) {
+        ll_replaying = 1;
+        if (ev->key)
+            win_key(ev->hwnd, ev->down, ev->vk, ev->scan, ev->ch);
+        else
+            win_pointer(ev->hwnd, ev->kind, ev->button, ev->a);
+        ll_replaying = 0;
+    }
+    free(ev);
+    if (llq)
+        ll_next(llq);
+}
+
+/* the event's next hook asked (in its thread), or the event on its way */
+static void ll_next(struct llev *ev)
+{
+    while (ev->at < ev->n) {
+        int i = ev->hooks[ev->at];
+        struct gthr *t = hooks[i].h ? hooks[i].owner : 0;
+        struct sentmsg *sm = t && t->pid == hooks[i].pid ? calloc(1, sizeof *sm) : 0;
+        if (!sm) {
+            ev->at++;
+            continue;
+        }
+        sm->hook1 = i + 1, sm->code = 0 /* HC_ACTION */, sm->ll = ev;
+        uint32_t now = now_ms();
+        if (ev->key) {
+            int alt = (keys[VK_MENU] & 0x80) && !(keys[VK_CONTROL] & 0x80);
+            uint32_t ll[4] = { ev->vk & 0xFF, ev->scan & 0xFF,
+                               ((ev->scan & 0x100) ? 1u : 0) | (alt ? 0x20u : 0) | (ev->down ? 0 : 0x80u), now };
+            sm->wp = alt || (ev->vk & 0xFF) == VK_MENU ? (ev->down ? WM_SYSKEYDOWN : WM_SYSKEYUP) : (ev->down ? WM_KEYDOWN : WM_KEYUP);
+            memcpy(sm->ext, ll, sizeof ll);             /* KBDLLHOOKSTRUCT (dwExtraInfo 0) */
+        } else {
+            uint32_t top = live_wnd(ev->hwnd);
+            int32_t *tr = top ? (int32_t *)AREA(WND(top, rcWindow)) : 0;
+            int32_t pt[2] = { (tr ? tr[0] : 0) + ev->a[0], (tr ? tr[1] : 0) + ev->a[1] };
+            static const uint32_t down[4] = { 0, 0x0201, 0x0204, 0x0207 }, up[4] = { 0, 0x0202, 0x0205, 0x0208 };
+            int b = ev->button >= 1 && ev->button <= 3 ? ev->button : 0;
+            sm->wp = ev->kind == BK_PTR_DOWN ? down[b] : ev->kind == BK_PTR_UP ? up[b] : ev->kind == BK_PTR_WHEEL ? 0x020A
+                   : ev->kind == BK_PTR_HWHEEL ? 0x020E : 0x0200;
+            uint32_t data = ev->kind == BK_PTR_WHEEL || ev->kind == BK_PTR_HWHEEL ? (uint32_t)(uint16_t)(int16_t)ev->button << 16 : 0;
+            uint32_t ms[5] = { (uint32_t)pt[0], (uint32_t)pt[1], data, 0, now };
+            memcpy(sm->ext, ms, sizeof ms);             /* MSLLHOOKSTRUCT */
+        }
+        ev->sm = sm;
+        ev->deadline = (uint64_t)now + LL_TIMEOUT;
+        if (!t->sent)
+            t->sent_end = &t->sent;
+        *t->sent_end = sm;
+        t->sent_end = &sm->next;
+        queue_bits(t);
+        sent_deliver(t);
+        return;
+    }
+    ll_pop(1);
+}
+
+static void ll_result(struct llev *ev, uint64_t r)
+{
+    if (llq != ev)
+        return;
+    ev->sm = 0;
+    if (r) {
+        ll_pop(0);
+        return;
+    }
+    ev->at++;
+    ll_next(ev);
+}
+
+/* (win_timers': a hook too slow: its answer no longer waited for) */
+static void ll_tick(uint32_t now)
+{
+    struct llev *ev = llq;
+    if (ev && ev->sm && (int32_t)(now - (uint32_t)ev->deadline) >= 0) {
+        ev->sm->ll = 0;
+        ll_result(ev, 0);
+    }
+}
+
+static int ll_take(struct llev *proto, int id)
+{
+    int ch[NHOOK], n = ll_replaying ? 0 : ll_chain(id, ch);
+    if (ll_replaying || (!n && !llq))
+        return 0;
+    struct llev *ev = malloc(sizeof *ev);
+    if (!ev)
+        return 0;
+    *ev = *proto;
+    memcpy(ev->hooks, ch, sizeof ch);
+    ev->n = n, ev->at = 0, ev->sm = 0;
+    ll_queue(ev);
+    return 1;
+}
+
+static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
+{
+    struct llev p = { .key = 0, .hwnd = hwnd, .kind = kind, .button = button };
+    memcpy(p.a, a, 16);
+    return ll_take(&p, WH_MOUSE_LL);
+}
+
+static int ll_take_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
+{
+    struct llev p = { .key = 1, .hwnd = hwnd, .down = down, .vk = vk, .scan = scan, .ch = ch };
+    return ll_take(&p, WH_KEYBOARD_LL);
+}
+
 /* NtUserCallNextHookEx(code, wParam, lParam, ansi): the hook after the one running (ClientInfo's phkCurrent) */
 struct nexthook { int id, code; uint64_t lp, lpcs; uint32_t size; };
 
@@ -6987,6 +7211,10 @@ void nt_user_call_next_hook_ex(struct call *c)
     for (int i = 0; i < NHOOK && cur; i++)
         if (hooks[i].h && SP(hooks[i].obj) == cur)
             at = i;
+    if (at >= 0 && (hooks[at].id == WH_KEYBOARD_LL || hooks[at].id == WH_MOUSE_LL)) {
+        done_value(c, 0);               /* (low-level ones: NOT asks each in its own thread, in turn) */
+        return;
+    }
     int ch[NHOOK], n = at < 0 ? 0 : hook_chain(c->q.pid, NT_ID(c->q.tid), hooks[at].id, ch), next = -1;
     for (int i = 0; i + 1 < n; i++)
         if (ch[i] == at)

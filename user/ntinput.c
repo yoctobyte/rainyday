@@ -137,6 +137,40 @@ static LRESULT CALLBACK mouse_hook(int code, WPARAM w, LPARAM l)
     return CallNextHookEx(0, code, w, l);
 }
 
+/* WH_KEYBOARD_LL, WH_MOUSE_LL, in a thread of their own: Q thrown away, the first button down seen */
+static int ll_seen;
+
+static LRESULT CALLBACK ll_kbd(int code, WPARAM w, LPARAM l)
+{
+    KBDLLHOOKSTRUCT *k = (KBDLLHOOKSTRUCT *)l;
+    if (code == HC_ACTION && k->vkCode == 'Q') {
+        if (w == WM_KEYDOWN)
+            printf("ntinput: low-level keyboard hook took Q\n");
+        return 1;
+    }
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK ll_mouse(int code, WPARAM w, LPARAM l)
+{
+    MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)l;
+    if (code == HC_ACTION && w == WM_LBUTTONDOWN && !ll_seen++)
+        printf("ntinput: low-level mouse hook saw a down at %ld %ld\n", m->pt.x, m->pt.y);
+    return CallNextHookEx(0, code, w, l);
+}
+
+static DWORD WINAPI ll_thread(void *p)
+{
+    (void)p;
+    HHOOK k = SetWindowsHookExW(WH_KEYBOARD_LL, ll_kbd, GetModuleHandleW(0), 0);
+    HHOOK m = SetWindowsHookExW(WH_MOUSE_LL, ll_mouse, GetModuleHandleW(0), 0);
+    printf("ntinput: low-level hooks %s\n", k && m ? "set" : "failed");
+    MSG msg;
+    while (GetMessageW(&msg, 0, 0, 0) > 0)
+        DispatchMessageW(&msg);
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -177,6 +211,7 @@ int main(void)
     SetTimer(h, 7, 50, 0);
     UINT_PTR tid = SetTimer(0, 0, 30, timer_proc);   /* (a thread's own, with a procedure: DispatchMessage calls it) */
     printf("ntinput: timers set, the thread's %s\n", tid ? "has an ID" : "failed");
+    CloseHandle(CreateThread(0, 0, ll_thread, 0, 0, 0));
     SetWindowsHookExW(WH_KEYBOARD, kbd_hook, 0, GetCurrentThreadId());
     SetWindowsHookExW(WH_MOUSE, mouse_hook, 0, GetCurrentThreadId());
     printf("ntinput: ready\n");
