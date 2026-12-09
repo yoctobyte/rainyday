@@ -2040,7 +2040,25 @@ static void get_dc(struct call *c, int client)
 
 void nt_user_get_dc(struct call *c) { get_dc(c, 1); }
 void nt_user_get_window_dc(struct call *c) { get_dc(c, 0); }
-void nt_user_get_dc_ex(struct call *c) { get_dc(c, !((uint32_t)arg(c, 2) & DCX_WINDOW)); }
+
+/* GetDCEx: DCX_CLIPCHILDREN, DCX_CLIPSIBLINGS, DCX_USESTYLE (CS_PARENTDC with it: DCX_PARENTCLIP),
+   DCX_PARENTCLIP, DCX_INTERSECTRGN, DCX_EXCLUDERGN, DCX_INTERSECTUPDATE, DCX_EXCLUDEUPDATE */
+void nt_user_get_dc_ex(struct call *c)
+{
+    uint32_t flags = (uint32_t)arg(c, 2), w = arg(c, 0) ? wnd_of(arg(c, 0)) : desk_wnd;
+    uint64_t hdc = w ? gdi_dc_make(c, w, !(flags & DCX_WINDOW)) : 0;
+    if (hdc && w != desk_wnd) {
+        uint64_t cls = A64(WND(w, pcls));
+        if ((flags & 0x10000u /* DCX_USESTYLE */) && cls && (A32(OFF(cls) + W32K_CLS_style) & 0x80u /* CS_PARENTDC */))
+            flags |= 0x20u;
+        struct upd *u = upd_find(w);
+        int32_t *cr = (int32_t *)AREA(WND(w, rcClient)), us[4];
+        if (u)
+            us[0] = u->r[0] + cr[0], us[1] = u->r[1] + cr[1], us[2] = u->r[2] + cr[0], us[3] = u->r[3] + cr[1];
+        gdi_dc_flags(hdc, flags, arg(c, 1), u ? us : 0);
+    }
+    done_value(c, hdc);
+}
 
 /* NtUserCallOneParam's routines that are windows' (1: answered) */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)

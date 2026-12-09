@@ -42,6 +42,7 @@ void gdi_scroll(uint32_t w, const int32_t a[4], int32_t dx, int32_t dy);   /* (c
 uint64_t gdi_ctlcolor_default(uint64_t hdc, uint32_t msg);   /* (DefWindowProc's WM_CTLCOLOR*: the brush) */    /* (client coordinates: the caret) */
 uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);
 int gdi_dc_free(struct call *c, uint64_t hdc);
+void gdi_dc_flags(uint64_t hdc, uint32_t flags, uint64_t hrgn, const int32_t *upd);   /* (GetDCEx's) */
 uint32_t gdi_dc_window(uint64_t hdc);
 void gdi_window_gone(uint32_t w);
 struct font;

@@ -75,7 +75,19 @@ struct gobj {
                                            DCs: a complex clip region (device coordinates; cliprect its box) */
     struct dcsave *saves;               /* DCs: SaveDC's, the latest first */
     int nsaves;
+    uint32_t dcx;                       /* window DCs: GetDCEx's flags (0: GetDC's, BeginPaint's: by the style) */
+    struct rset *vis;                   /* (GetDCEx's region or update, device coordinates: SelectClipRgn's
+                                           NULL does not take it away) */
 };
+
+#define DCX_CLIPCHILDREN 0x8u
+#define DCX_CLIPSIBLINGS 0x10u
+#define DCX_PARENTCLIP 0x20u
+#define DCX_EXCLUDERGN 0x40u
+#define DCX_INTERSECTRGN 0x80u
+#define DCX_EXCLUDEUPDATE 0x100u
+#define DCX_INTERSECTUPDATE 0x200u
+#define DCX_USESTYLE 0x10000u
 
 /* a DC's state kept by SaveDC: its DC_ATTR (colours, modes, objects, origins), its clip, its bitmap */
 struct dcsave {
@@ -224,6 +236,7 @@ static void gobj_free(uint64_t h)
     bm_free(o->bm);
     dib_free(o);
     rs_free(o->rs);
+    rs_free(o->vis);
     while (o->saves) {
         struct dcsave *d = o->saves;
         o->saves = d->next;
@@ -484,6 +497,8 @@ static int target_of(struct gobj *dc, struct target *t)
     t->clip[1] = t->oy;
     t->clip[2] = t->ox + (r[2] - r[0]);
     t->clip[3] = t->oy + (r[3] - r[1]);
+    if ((dc->dcx & DCX_PARENTCLIP) && dc->w != top)     /* (its parent's client area: below) */
+        t->clip[0] = t->clip[1] = -(1 << 30), t->clip[2] = t->clip[3] = 1 << 30;
     for (uint32_t p = dc->w, n = 0; p != top && n < 64; n++) {   /* (within its parents' client areas) */
         uint64_t pp = A64(p + W32K_WND_spwndParent);
         if (!pp)
@@ -503,7 +518,22 @@ static int target_of(struct gobj *dc, struct target *t)
         t->clip[2] = t->clip[0];
     if (t->clip[3] < t->clip[1])
         t->clip[3] = t->clip[1];
-    if (dc->clipped) {                  /* (its clip region: a rectangle so far) */
+    if (dc->vis) {                      /* (GetDCEx's region: its box here, the rest by the guard) */
+        int32_t b[4];
+        rs_box(dc->vis, b);
+        int32_t c[4] = { t->ox + b[0], t->oy + b[1], t->ox + b[2], t->oy + b[3] };
+        for (int i = 0; i < 2; i++)
+            if (c[i] > t->clip[i])
+                t->clip[i] = c[i];
+        for (int i = 2; i < 4; i++)
+            if (c[i] < t->clip[i])
+                t->clip[i] = c[i];
+        if (t->clip[2] < t->clip[0])
+            t->clip[2] = t->clip[0];
+        if (t->clip[3] < t->clip[1])
+            t->clip[3] = t->clip[1];
+    }
+    if (dc->clipped) {                  /* (its clip region's box; a complex one's rest by the guard) */
         int32_t c[4] = { t->ox + dc->cliprect[0], t->oy + dc->cliprect[1], t->ox + dc->cliprect[2], t->oy + dc->cliprect[3] };
         for (int i = 0; i < 2; i++)
             if (c[i] > t->clip[i])
@@ -578,8 +608,13 @@ static void guard_on(struct gobj *dc, struct guard *g)
     if (target_of(dc, &t))
         return;
     g->s = t.s;
-    if (dc->clipped && dc->rs) {        /* (a complex clip region: the rest of its box kept aside too) */
-        struct rset *in = rs_copy(dc->rs), *box = rs_rect(t.clip), *out = 0;
+    if ((dc->clipped && dc->rs) || dc->vis) {   /* (a complex clip or GetDCEx region: the rest of the box aside) */
+        struct rset *in = dc->clipped && dc->rs ? rs_copy(dc->rs) : rs_copy(dc->vis), *box = rs_rect(t.clip), *out = 0;
+        if (in && dc->vis && dc->clipped && dc->rs) {
+            struct rset *both = rs_combine(in, dc->vis, RS_AND);
+            rs_free(in);
+            in = both;
+        }
         if (in && box) {
             rs_offset(in, t.ox, t.oy);
             out = rs_combine(box, in, RS_DIFF);
@@ -593,14 +628,25 @@ static void guard_on(struct gobj *dc, struct guard *g)
     if (dc->memory || !dc->w || !t.top)
         return;
     int32_t *tr = rc(t.top, 0);
-    uint32_t w = dc->w, style = A32(w + W32K_WND_style);
-    if (style & WS_CLIPCHILDREN_)
+    uint32_t w = dc->w, style = A32(w + W32K_WND_style), x = dc->dcx;
+    /* (GetDCEx: its flags, or with DCX_USESTYLE the style's too; GetDC, BeginPaint: the style's) */
+    int children = x ? (x & DCX_CLIPCHILDREN) || ((x & DCX_USESTYLE) && (style & WS_CLIPCHILDREN_)) : (style & WS_CLIPCHILDREN_) != 0;
+    int siblings = x ? (x & DCX_CLIPSIBLINGS) || ((x & DCX_USESTYLE) && (style & WS_CLIPSIBLINGS_)) : (style & WS_CLIPSIBLINGS_) != 0;
+    if (x & DCX_PARENTCLIP)
+        children = siblings = 0;
+    if (children)
         for (uint64_t ch = A64(w + W32K_WND_spwndChild); ch; ch = A64(OFF(ch) + W32K_WND_spwndNext))
             guard_add(g, &t, OFF(ch), tr);
-    uint64_t p = A64(w + W32K_WND_spwndParent);
-    if ((style & WS_CLIPSIBLINGS_) && w != t.top && p)  /* (the siblings before it: above it) */
-        for (uint64_t sb = A64(OFF(p) + W32K_WND_spwndChild); sb && OFF(sb) != w; sb = A64(OFF(sb) + W32K_WND_spwndNext))
-            guard_add(g, &t, OFF(sb), tr);
+    /* (the siblings before it, above it; and so its ancestors' with WS_CLIPSIBLINGS, up to the top-level one) */
+    for (uint32_t a = w, n = 0; a != t.top && n < 64; n++) {
+        uint64_t p = A64(a + W32K_WND_spwndParent);
+        if (!p)
+            break;
+        if (a == w ? siblings : (A32(a + W32K_WND_style) & WS_CLIPSIBLINGS_) != 0)
+            for (uint64_t sb = A64(OFF(p) + W32K_WND_spwndChild); sb && OFF(sb) != a; sb = A64(OFF(sb) + W32K_WND_spwndNext))
+                guard_add(g, &t, OFF(sb), tr);
+        a = OFF(p);
+    }
 }
 
 static void guard_off(struct guard *g)
@@ -2067,6 +2113,39 @@ uint64_t gdi_dc_make(struct call *c, uint32_t w, int client)
     uint32_t vis[6] = { 0, 2 /* SIMPLEREGION */, 0, 0, (uint32_t)(wr[2] - wr[0]), (uint32_t)(wr[3] - wr[1]) };
     memcpy(d + W32K_DC_ATTR_VisRectRegion, vis, sizeof vis);
     return h;
+}
+
+/* GetDCEx's flags on a DC just made: its region (screen coordinates; 1: none) or update rectangle (screen
+   coordinates; 0: none) intersected or excluded */
+void gdi_dc_flags(uint64_t hdc, uint32_t flags, uint64_t hrgn, const int32_t *upd)
+{
+    struct gobj *dc = gobj_get(hdc, LO_DC);
+    if (!dc || !dc->w)
+        return;
+    dc->dcx = flags | 0x80000000u;      /* (nonzero: GetDCEx's) */
+    int32_t full[4], *wr = rc(dc->w, dc->client);
+    dc_full(dc, full);
+    struct rset *v = 0;
+    if ((flags & (DCX_INTERSECTRGN | DCX_EXCLUDERGN)) && hrgn > 1) {
+        struct rset *r = region_get(hrgn);
+        rs_offset(r, -wr[0], -wr[1]);
+        struct rset *f = rs_rect(full);
+        v = r && f ? rs_combine(f, r, (flags & DCX_INTERSECTRGN) ? RS_AND : RS_DIFF) : 0;
+        rs_free(r);
+        rs_free(f);
+    }
+    if (flags & (DCX_INTERSECTUPDATE | DCX_EXCLUDEUPDATE)) {
+        int32_t u[4] = { 0, 0, 0, 0 };
+        if (upd)
+            u[0] = upd[0] - wr[0], u[1] = upd[1] - wr[1], u[2] = upd[2] - wr[0], u[3] = upd[3] - wr[1];
+        struct rset *r = rs_rect(u), *f = v ? v : rs_rect(full);
+        struct rset *n = r && f ? rs_combine(f, r, (flags & DCX_INTERSECTUPDATE) ? RS_AND : RS_DIFF) : 0;
+        rs_free(r);
+        rs_free(f);
+        v = n;
+    }
+    rs_free(dc->vis);
+    dc->vis = v;
 }
 
 int gdi_dc_free(struct call *c, uint64_t h)

@@ -551,6 +551,55 @@ int main(int argc, char **argv)
         DeleteObject(b1);
         DeleteObject(b2);
     }
+    {                                   /* GetDCEx's flags; an ancestor's WS_CLIPSIBLINGS */
+        HWND P = CreateWindowExW(0, L"NotPaint", L"dcx", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 220, 0, 200, 150, 0, 0,
+                                 GetModuleHandleW(0), 0);
+        HWND K = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 20, 20, 40, 30, P, 0, GetModuleHandleW(0), 0);
+        HWND A = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 10, 80, 60, 40, P, 0, GetModuleHandleW(0), 0);
+        HWND B = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 40, 90, 60, 40, P, 0, GetModuleHandleW(0), 0);
+        HWND C = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 0, 60, 40, A, 0, GetModuleHandleW(0), 0);
+        HWND D = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 0, 60, 40, B, 0, GetModuleHandleW(0), 0);
+        MSG pm;
+        UpdateWindow(P);
+        while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+            DispatchMessageW(&pm);
+        HBRUSH gr = CreateSolidBrush(RGB(0, 200, 0)), bl = CreateSolidBrush(RGB(0, 0, 200)), rd = CreateSolidBrush(RGB(200, 0, 0)),
+               ye = CreateSolidBrush(RGB(200, 200, 0));
+        RECT all = { 0, 0, 200, 150 };
+        HDC d1 = GetDC(P);
+        FillRect(d1, &all, gr);
+        ReleaseDC(P, d1);
+        HDC d2 = GetDCEx(P, 0, DCX_CLIPCHILDREN);
+        FillRect(d2, &all, bl);
+        ReleaseDC(P, d2);
+        POINT org = { 0, 0 };
+        ClientToScreen(P, &org);
+        HRGN ir = CreateRectRgn(org.x + 100, org.y + 50, org.x + 120, org.y + 70);
+        HDC d3 = GetDCEx(P, ir, DCX_INTERSECTRGN | DCX_CLIPCHILDREN);
+        SelectClipRgn(d3, 0);           /* (its own clip only: the GetDCEx region stays) */
+        FillRect(d3, &all, rd);
+        ReleaseDC(P, d3);
+        HWND upper = GetWindow(A, GW_HWNDPREV) == B ? B : A, lowc = upper == B ? C : D;
+        HDC d4 = GetDC(lowc);
+        RECT ca = { 0, 0, 60, 40 };
+        FillRect(d4, &ca, ye);
+        ReleaseDC(lowc, d4);
+        HDC pd = GetDCEx(P, 0, 0);
+        COLORREF kid = GetPixel(pd, 35, 30), out = GetPixel(pd, 10, 10), rin = GetPixel(pd, 110, 60), rout = GetPixel(pd, 90, 60);
+        COLORREF lap = GetPixel(pd, 55, 105), own = upper == B ? GetPixel(pd, 20, 85) : GetPixel(pd, 90, 125);
+        ReleaseDC(P, pd);
+        printf("ntpaint: dcx: children %06lx %06lx; region %06lx %06lx; ancestor's siblings %06lx %06lx\n", (unsigned long)kid,
+               (unsigned long)out, (unsigned long)rin, (unsigned long)rout, (unsigned long)lap, (unsigned long)own);
+        if (kid == RGB(0, 200, 0) && out == RGB(0, 0, 200) && rin == RGB(200, 0, 0) && rout == RGB(0, 0, 200) &&
+            lap != RGB(200, 200, 0) && own == RGB(200, 200, 0))
+            printf("ntpaint: dcx right\n");
+        (void)K;
+        DestroyWindow(P);
+        DeleteObject(gr);
+        DeleteObject(bl);
+        DeleteObject(rd);
+        DeleteObject(ye);
+    }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);
