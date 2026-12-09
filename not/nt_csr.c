@@ -186,8 +186,14 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
            NOT is the console server: no console object yet; the standard
            handles are the process's fds 0, 1, 2 (handles 4, 8, 12); its
            start is over at once (INIT_SUCCESS set) */
-        uint64_t h[7] = { 0, 0, 4, 8, 12, event_new(c->q.pid, 1, 1), event_new(c->q.pid, 0, 1) };   /* InitEvents: success set */
-        if (size < sizeof h || poke(c->q.pid, info, h, sizeof h))
+        /* ConsoleHandle: the parent's (inherited: kernel32 then keeps the standard handles it was given), else a
+           new one (a handle of its own: kernel32 then takes 4, 8, 12 as its standard handles) */
+        uint64_t had = 0;
+        if (size < 7 * 8 || peek(c->q.pid, info, &had, 8))
+            return STATUS_INVALID_PARAMETER;
+        uint64_t h[7] = { had ? had : event_new(c->q.pid, 0, 1), 0, 4, 8, 12, event_new(c->q.pid, 1, 1),
+                          event_new(c->q.pid, 0, 1) };      /* InitEvents: success set */
+        if (poke(c->q.pid, info, h, sizeof h))
             return STATUS_INVALID_PARAMETER;
         return STATUS_SUCCESS;
     }
