@@ -343,6 +343,7 @@ void start(void)
     uint64_t c0, c1, prevns = 0;
     LARGE_INTEGER q0, q1;
     int agree = 0, back = 0, fine = 0;
+    LONGLONG worst = 0;                         /* (the farthest outside the window, 100 ns units: for the log) */
     for (int i = 0; i < 30 && !kusd_clock_read(kusd, &c0, 0); i++)
         Sleep(100);
     for (int i = 0; i < 200; i++) {
@@ -351,6 +352,11 @@ void start(void)
         QueryPerformanceCounter(&q1);
         if ((LONGLONG)(c0 / 100) >= q0.QuadPart - 500 && (LONGLONG)(c0 / 100) <= q1.QuadPart + 500)
             agree++;                            /* (within 50 us of the call's window) */
+        else {
+            LONGLONG v = (LONGLONG)(c0 / 100), off = v < q0.QuadPart ? v - q0.QuadPart : v - q1.QuadPart;
+            if ((off < 0 ? -off : off) > (worst < 0 ? -worst : worst))
+                worst = off;
+        }
         if (c0 < prevns)
             back++;
         if (prevns && c0 - prevns < 1000000 && c0 != prevns)
@@ -363,6 +369,9 @@ void start(void)
         say_num("ntm3: counter mapping: agreeing", agree);
         say_num("ntm3: counter mapping: back", back);
         say_num("ntm3: counter mapping: fine", fine);
+        say_num(worst < 0 ? "ntm3: counter mapping: worst behind the clock by (us)"
+                          : "ntm3: counter mapping: worst ahead of the clock by (us)",
+                (unsigned long long)((worst < 0 ? -worst : worst) / 10));
     }
     kusd_clock_read(kusd, &c0, 0);
     Sleep(1500);                                /* (across a re-anchoring) */

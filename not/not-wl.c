@@ -11,12 +11,15 @@
 
    Input: wl_pointer (surface-local points; the screen's as NOT places the window: a toplevel's place is not
    known to a Wayland client), wl_keyboard (evdev codes to Windows' virtual keys and scan codes; the characters
-   from the US layout: the compositor's keymap not read yet). The host's focus (xdg_toplevel's "activated")
-   told as BKM_FOCUS; its maximize and close as BKM_STATE and BKM_CLOSE; a size it asks for as BKM_CONFIGURE.
-   Cursors by name through cursor-shape-v1 where the compositor has it. BKM_MOVESIZE (a caption or a border
-   pressed, NOT's move/size loop not run: BK_CAN_POSITION not told) starts the compositor's interactive move or
-   resize. The work area: the first output's size. Not here: SetCursorPos (BKM_WARP), window shapes, keeping
-   a window above (Wayland's clients cannot), the host's file chooser (comdlg32's own dialog then).
+   from the compositor's keymap, XKB's text: levels 1-4 of the first group, dead keys none; else the US
+   layout's). The host's focus (xdg_toplevel's "activated") told as BKM_FOCUS; its maximize and close as
+   BKM_STATE and BKM_CLOSE; a size it asks for as BKM_CONFIGURE. Cursors by name through cursor-shape-v1 where
+   the compositor has it. BKM_MOVESIZE (a caption or a border pressed, NOT's move/size loop not run:
+   BK_CAN_POSITION not told) starts the compositor's interactive move or resize. The work area: the first
+   output's size. SetCursorPos (BKM_WARP) within the window the pointer is in: a pointer lock's position hint
+   (pointer-constraints), the one way Wayland has. Window shapes (SetWindowRgn) as the input region: the
+   pixels outside still drawn. The host's file chooser as not-x11's (zenity, kdialog: a program). Not here:
+   keeping a window above (Wayland's clients cannot).
      cc -O2 -static -o not-wl not-wl.c */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -30,6 +33,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -138,7 +142,10 @@ static uint32_t new_id(void)
 
 /* ---- the globals ---- */
 
-static uint32_t registry, compositor, subcompositor, shm, wm_base, seat, output, cursor_mgr;
+static uint32_t registry, compositor, subcompositor, shm, wm_base, seat, output, cursor_mgr, constraints;
+static uint32_t lock;                   /* a pointer lock for SetCursorPos: its hint set once locked, then let go */
+static int32_t lock_x, lock_y;          /* (surface-local) */
+static uint32_t lock_surface;
 static uint32_t pointer, keyboard, cursor_dev;
 static uint32_t ptr_serial, key_serial, enter_serial, last_serial;
 static int32_t out_w, out_h;
@@ -156,7 +163,27 @@ static struct win {
     int32_t dmg[4];                     /* what changed since the last commit (l t r b; l >= r none) */
     char title[256];
     char cursor[48];
+    int shaped, shape_n;
+    int32_t shape[64][4];               /* l t r b (the window's top left 0 0) */
 } win[NWIN];
+
+static void shape_apply(struct win *w)
+{
+    if (!w->surface)
+        return;
+    if (!w->shaped) {
+        req(w->surface, 5, "o", 0);                                     /* set_input_region: all */
+    } else {
+        uint32_t r = new_id();
+        req(compositor, 1, "n", r);                                     /* create_region */
+        for (int i = 0; i < w->shape_n; i++)
+            req(r, 1, "iiii", w->shape[i][0], w->shape[i][1], w->shape[i][2] - w->shape[i][0],
+                w->shape[i][3] - w->shape[i][1]);                      /* add */
+        req(w->surface, 5, "o", r);
+        req(r, 0, "");
+    }
+    req(w->surface, 6, "");
+}
 
 static struct win *win_of(uint64_t id)
 {
@@ -209,6 +236,8 @@ static void map_window(struct win *w)
         return;
     w->surface = new_id();
     req(compositor, 0, "n", w->surface);                                /* create_surface */
+    if (w->shaped)
+        shape_apply(w);         /* (its commit before the role: harmless, the state is kept) */
     struct win *h = w->popup ? host_of(w) : 0;
     if (h && subcompositor) {           /* (a popup: on its owner, where win32k put it relative to it) */
         w->subsurface = new_id();
@@ -314,9 +343,156 @@ static const char us_hi[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~
 static uint32_t mods;                   /* depressed | latched; locked apart */
 static uint32_t locked;
 
+/* ---- the compositor's keymap (XKB's text form): each key's first group, levels 1-4, as characters ----
+   Read: xkb_keycodes' <NAME> = code (and aliases), xkb_symbols' key <NAME> { ... [ sym, sym, ... ] }. The
+   symbols by name: letters, digits, ASCII's and Latin-1's names, Unnnn, 0xNNNN; others (dead keys, functions)
+   none. Levels: 1, 2 shift, 3 AltGr (Mod5), 4 both. */
+
+static uint32_t kmap[256][4];           /* by evdev code: the levels' characters (0 none) */
+static uint8_t kmap_known[256];         /* the keymap has the key (its characters, or none: dead keys) */
+static int kmap_have;
+
+static const char *const latin1[] = {   /* 0xA0.. 0xFF */
+    "nobreakspace", "exclamdown", "cent", "sterling", "currency", "yen", "brokenbar", "section", "diaeresis",
+    "copyright", "ordfeminine", "guillemotleft", "notsign", "hyphen", "registered", "macron", "degree",
+    "plusminus", "twosuperior", "threesuperior", "acute", "mu", "paragraph", "periodcentered", "cedilla",
+    "onesuperior", "masculine", "guillemotright", "onequarter", "onehalf", "threequarters", "questiondown",
+    "Agrave", "Aacute", "Acircumflex", "Atilde", "Adiaeresis", "Aring", "AE", "Ccedilla", "Egrave", "Eacute",
+    "Ecircumflex", "Ediaeresis", "Igrave", "Iacute", "Icircumflex", "Idiaeresis", "ETH", "Ntilde", "Ograve",
+    "Oacute", "Ocircumflex", "Otilde", "Odiaeresis", "multiply", "Oslash", "Ugrave", "Uacute", "Ucircumflex",
+    "Udiaeresis", "Yacute", "THORN", "ssharp", "agrave", "aacute", "acircumflex", "atilde", "adiaeresis",
+    "aring", "ae", "ccedilla", "egrave", "eacute", "ecircumflex", "ediaeresis", "igrave", "iacute",
+    "icircumflex", "idiaeresis", "eth", "ntilde", "ograve", "oacute", "ocircumflex", "otilde", "odiaeresis",
+    "division", "oslash", "ugrave", "uacute", "ucircumflex", "udiaeresis", "yacute", "thorn", "ydiaeresis" };
+static const char *const ascii[] = {    /* 0x20.. 0x7E */
+    "space", "exclam", "quotedbl", "numbersign", "dollar", "percent", "ampersand", "apostrophe", "parenleft",
+    "parenright", "asterisk", "plus", "comma", "minus", "period", "slash", "0", "1", "2", "3", "4", "5", "6",
+    "7", "8", "9", "colon", "semicolon", "less", "equal", "greater", "question", "at" };
+static const struct { const char *n; uint32_t c; } ascii2[] = {
+    { "bracketleft", '[' }, { "backslash", '\\' }, { "bracketright", ']' }, { "asciicircum", '^' },
+    { "underscore", '_' }, { "grave", '`' }, { "braceleft", '{' }, { "bar", '|' }, { "braceright", '}' },
+    { "asciitilde", '~' }, { "EuroSign", 0x20AC }, { "Return", '\r' }, { "BackSpace", 8 }, { "Tab", 9 },
+    { "Escape", 27 }, { "KP_Enter", '\r' }, { "KP_Divide", '/' }, { "KP_Multiply", '*' },
+    { "KP_Subtract", '-' }, { "KP_Add", '+' } };
+
+static uint32_t sym_char(const char *s, size_t n)
+{
+    char b[48];
+    if (!n || n >= sizeof b)
+        return 0;
+    memcpy(b, s, n);
+    b[n] = 0;
+    if (n == 1 && ((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z')))
+        return (uint8_t)b[0];
+    for (unsigned i = 0; i < sizeof ascii / sizeof ascii[0]; i++)
+        if (!strcmp(b, ascii[i]))
+            return 0x20 + i;
+    for (unsigned i = 0; i < sizeof ascii2 / sizeof ascii2[0]; i++)
+        if (!strcmp(b, ascii2[i].n))
+            return ascii2[i].c;
+    for (unsigned i = 0; i < sizeof latin1 / sizeof latin1[0]; i++)
+        if (!strcmp(b, latin1[i]))
+            return 0xA0 + i;
+    if (b[0] == 'U' && n >= 5 && n <= 7)
+        return (uint32_t)strtoul(b + 1, 0, 16);
+    if (b[0] == '0' && b[1] == 'x') {   /* (a keysym by number: Unicode's 0x100XXXX, Latin-1's as is) */
+        uint32_t k = (uint32_t)strtoul(b, 0, 16);
+        return k >= 0x1000000 ? k - 0x1000000 : k >= 0x20 && k <= 0xFF ? k : 0;
+    }
+    return 0;
+}
+
+static void kmap_read(const char *t, size_t len)
+{
+    static struct { char name[8]; int code; } kc[512];
+    int nkc = 0;
+    const char *end = t + len;
+    const char *p = strstr(t, "xkb_keycodes");
+    const char *sy = strstr(t, "xkb_symbols");
+    if (!p || !sy)
+        return;
+    while (p < sy && nkc < 512) {       /* <NAME> = N;  alias <A> = <B>; */
+        const char *lt = memchr(p, '<', (size_t)(sy - p));
+        if (!lt)
+            break;
+        const char *gt = memchr(lt, '>', (size_t)(sy - lt));
+        if (!gt || gt - lt - 1 >= 8)
+            break;
+        const char *q = gt + 1;
+        while (q < sy && (*q == ' ' || *q == '\t'))
+            q++;
+        if (q < sy && *q == '=') {
+            q++;
+            while (q < sy && *q == ' ')
+                q++;
+            int code = -1;
+            if (*q >= '0' && *q <= '9')
+                code = atoi(q);
+            else if (*q == '<') {       /* (an alias: the other's code) */
+                const char *g2 = memchr(q, '>', (size_t)(sy - q));
+                for (int i = 0; g2 && i < nkc; i++)
+                    if ((size_t)(g2 - q - 1) == strlen(kc[i].name) && !memcmp(q + 1, kc[i].name, (size_t)(g2 - q - 1)))
+                        code = kc[i].code;
+            }
+            if (code >= 8 && code < 256 + 8) {
+                memcpy(kc[nkc].name, lt + 1, (size_t)(gt - lt - 1));
+                kc[nkc].name[gt - lt - 1] = 0;
+                kc[nkc++].code = code - 8;
+            }
+        }
+        p = gt + 1;
+    }
+    memset(kmap, 0, sizeof kmap);
+    memset(kmap_known, 0, sizeof kmap_known);
+    for (p = sy; (p = strstr(p, "key <")) && p < end;) {
+        const char *gt = strchr(p + 5, '>');
+        if (!gt)
+            break;
+        int code = -1;
+        for (int i = 0; i < nkc; i++)
+            if ((size_t)(gt - p - 5) == strlen(kc[i].name) && !memcmp(p + 5, kc[i].name, (size_t)(gt - p - 5)))
+                code = kc[i].code;
+        const char *br = strchr(gt, '['), *close = strchr(gt, '}');
+        p = gt + 1;
+        if (code < 0 || code >= 256 || !br || !close || br > close)
+            continue;
+        const char *sg = strstr(gt, "symbols[");    /* (symbols[Group1]= [ ... ]: past the group's brackets) */
+        if (sg && sg < close) {
+            const char *eq = strchr(sg, '=');
+            br = eq && eq < close ? strchr(eq, '[') : 0;
+            if (!br || br > close)
+                continue;
+        }
+        const char *q = br + 1;
+        kmap_known[code] = 1;
+        const char *rb = q ? strchr(q, ']') : 0;
+        for (int lv = 0; rb && lv < 4 && q < rb; lv++) {
+            while (q < rb && (*q == ' ' || *q == ','))
+                q++;
+            const char *s = q;
+            while (q < rb && *q != ',' && *q != ' ')
+                q++;
+            kmap[code][lv] = sym_char(s, (size_t)(q - s));
+        }
+    }
+    kmap_have = 1;
+}
+
 static uint32_t char_of(uint32_t key)
 {
     int shift = (mods & 1) != 0, caps = (locked & 2) != 0, ctrl = (mods & 4) != 0;
+    if (kmap_have && key < 256 && kmap_known[key] && !(key >= 71 && key <= 83) && key != 96 && key != 98) {
+        int altgr = (mods & 0x80) != 0;
+        int lv = (altgr ? 2 : 0) + shift;
+        uint32_t c = kmap[key][lv] ? kmap[key][lv] : lv == 3 ? kmap[key][2] : altgr ? 0 : kmap[key][0];
+        uint32_t lo = kmap[key][0], hi = kmap[key][1];
+        if (caps && !altgr && lo != hi && (c == lo || c == hi))     /* (Caps Lock: a letter's other case) */
+            if ((lo >= 'a' && lo <= 'z') || (lo >= 0xE0 && lo <= 0xFE && lo != 0xF7))
+                c = c == lo ? hi : lo;
+        if (ctrl && !altgr && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+            c &= 0x1F;
+        return c;
+    }
     if (key >= 71 && key <= 83 && (locked & 0x10)) {                    /* (the keypad, Num Lock on) */
         static const char kp[] = "789-456+1230.";
         return (uint8_t)kp[key - 71];
@@ -362,6 +538,8 @@ static void global(uint32_t name, const char *iface, uint32_t ver)
         BIND(output, 2);
     else if (!strcmp(iface, "wp_cursor_shape_manager_v1") && !cursor_mgr)
         BIND(cursor_mgr, 1);
+    else if (!strcmp(iface, "zwp_pointer_constraints_v1") && !constraints)
+        BIND(constraints, 1);
 #undef BIND
 }
 
@@ -412,6 +590,15 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
             sync_cb[i] = 0;
             return;
         }
+    if (lock && obj == lock) {          /* locked: the hint, committed, then the lock let go (the pointer goes there) */
+        if (op == 0) {
+            req(lock, 1, "ii", lock_x * 256, lock_y * 256);             /* set_cursor_position_hint */
+            req(lock_surface, 6, "");
+        }
+        req(lock, 0, "");
+        lock = 0;
+        return;
+    }
     if (obj == wm_base && op == 0) {    /* ping */
         req(wm_base, 3, "u", uval(a));
         return;
@@ -516,7 +703,15 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
     if (obj == keyboard) {
         static struct win *key_win;
         switch (op) {
-        case 0:                                         /* keymap (not read: the US layout's characters) */
+        case 0:                                         /* keymap: format 1 (XKB v1 text), the fd, its size */
+            if (uval(a) == 1 && fd >= 0) {
+                size_t sz = uval(a + 4);
+                void *mp = mmap(0, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+                if (mp != MAP_FAILED) {
+                    kmap_read(mp, strnlen(mp, sz));
+                    munmap(mp, sz);
+                }
+            }
             break;
         case 1:                                         /* enter */
             key_win = win_of_surface(uval(a + 4));
@@ -528,6 +723,11 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
             key_serial = last_serial = uval(a);
             uint32_t key = uval(a + 8), down = uval(a + 12) != 0;
             uint32_t vk = key < 128 ? vk_tab[key] : 0;
+            if (kmap_have && key >= 2 && key <= 53) {   /* (a letter's key by what it types: AZERTY's A, M) */
+                uint32_t l = kmap[key][0];
+                if (l >= 'a' && l <= 'z')
+                    vk = l - 32;
+            }
             struct win *kw = key_win ? key_win : ptr_win;
             if (kw && vk) {
                 int32_t scan = key < 128 && ext_scan[key] ? ext_scan[key] | 0x100 : (int32_t)key;
@@ -597,6 +797,214 @@ static void roundtrip(void)
         }
         read_events();
     }
+}
+
+/* ---- the host's file chooser (BKM_FILEDIALOG), as not-x11's: a program run as a child, its answer on its
+   stdout; tried in turn: $NOT_FILE_CHOOSER (its contract: not-x11.c's), zenity, kdialog (one missing, or
+   refusing its options: the next; none: kind 2, comdlg32's own dialog). On our Wayland display; not kept over
+   its owner (Wayland has no transient-for across clients without xdg-foreign) ---- */
+
+static char display_name[108];          /* (the display connected to: the chooser's too) */
+
+static struct {
+    uint64_t cookie;                    /* 0: none asked */
+    int kind, flags, index, tried;      /* kind 0 open, 1 save; tried: the programs gone through */
+    char req[BKM_MAX];                  /* the request's body (title, directory, name, filters) */
+    uint32_t reqlen;
+    pid_t pid;
+    int fd;                             /* its stdout */
+    char out[BKM_MAX - sizeof(struct bkmsg)];
+    uint32_t outlen;
+} ch = { .fd = -1 };
+
+static void chooser_answer(int kind)
+{
+    char body[sizeof ch.out];
+    uint32_t n = 0;
+    for (uint32_t at = 0; kind == 0 && at < ch.outlen;) {      /* (lines: the paths, absolute ones) */
+        uint32_t k = 0;
+        while (at + k < ch.outlen && ch.out[at + k] != '\n')
+            k++;
+        if (k && ch.out[at] == '/' && n + k + 1 <= sizeof body) {
+            memcpy(body + n, ch.out + at, k);
+            n += k;
+            body[n++] = 0;
+        }
+        at += k + 1;
+    }
+    if (kind == 0 && !n)
+        kind = 1;
+    struct bkmsg m = { BKM_FILEDIALOG, n, ch.cookie, 0, { 0, 0, 0, 0 }, kind, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { body, n } };
+    struct msghdr h = { 0, 0, v, n ? 2 : 1, 0, 0, 0 };
+    if (sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
+        exit(0);
+    ch.cookie = 0;
+    ch.pid = 0;
+}
+
+/* a Windows pattern list ("*.txt;*.log", "*.*") as the host's ("*.txt *.log", "*") */
+static void patterns(const char *w, char *o, size_t n)
+{
+    size_t k = 0;
+    for (const char *p = w; *p && k + 2 < n;) {
+        size_t m = strcspn(p, ";");
+        if (m == 3 && !strncmp(p, "*.*", 3))
+            m = 1;
+        if (m && k + m + 2 < n) {
+            if (k)
+                o[k++] = ' ';
+            memcpy(o + k, p, m);
+            k += m;
+        }
+        p += m;
+        p += *p == ';';
+    }
+    o[k] = 0;
+}
+
+/* the next program tried; 0: one runs, -1: none left */
+static int chooser_run(void)
+{
+    static const char *progs[] = { "custom", "zenity", "kdialog" };
+    const char *f[64];
+    int nf = 0;
+    for (uint32_t at = 0; at < ch.reqlen && nf < 64; at += (uint32_t)strlen(ch.req + at) + 1)
+        f[nf++] = ch.req + at;
+    const char *title = nf > 0 ? f[0] : "", *dir = nf > 1 && f[1][0] ? f[1] : getenv("HOME"), *name = nf > 2 ? f[2] : "";
+    if (!dir)
+        dir = "/";
+    int pairs = nf > 3 ? (nf - 3) / 2 : 0, first = ch.index >= 1 && ch.index <= pairs ? ch.index - 1 : 0;
+    static char args[64][1024];
+    char *av[80];
+    for (; ch.tried < 3; ch.tried++) {
+        const char *prog = progs[ch.tried];
+        int na = 0, multi = ch.kind == 0 && (ch.flags & 1);
+        if (ch.tried == 0) {
+            const char *e = getenv("NOT_FILE_CHOOSER");
+            if (!e || !*e)
+                continue;
+            snprintf(args[63], sizeof args[63], "%s \"$@\"", e);    /* (a command line: the arguments after it) */
+            av[na++] = "sh", av[na++] = "-c", av[na++] = args[63], av[na++] = "not-chooser";
+            av[na++] = ch.kind ? "save" : multi ? "open-multiple" : "open";
+            av[na++] = (char *)title, av[na++] = (char *)dir, av[na++] = (char *)name;
+        } else if (ch.tried == 1) {
+            av[na++] = "zenity", av[na++] = "--file-selection";
+            snprintf(args[0], sizeof args[0], "--title=%s", title);
+            av[na++] = args[0];
+            if (ch.kind)
+                av[na++] = "--save", av[na++] = "--confirm-overwrite";
+            if (multi)
+                av[na++] = "--multiple", av[na++] = "--separator=\n";
+            snprintf(args[1], sizeof args[1], "--filename=%s/%s", dir, name);
+            av[na++] = args[1];
+            /* (no --attach: zenity 4 ignores it and means to drop it; NOT's own WM_TRANSIENT_FOR does it) */
+        } else {
+            av[na++] = "kdialog", av[na++] = "--title", av[na++] = (char *)title;
+            av[na++] = ch.kind ? "--getsavefilename" : "--getopenfilename";
+            snprintf(args[0], sizeof args[0], "%s/%s", dir, name);
+            av[na++] = args[0];
+            args[1][0] = 0;             /* (its filter: "*.txt *.log|Name" lines) */
+            for (int i = 0; i < pairs; i++) {
+                int j = (first + i) % pairs;
+                char pat[512];
+                patterns(f[4 + 2 * j], pat, sizeof pat);
+                size_t k = strlen(args[1]);
+                snprintf(args[1] + k, sizeof args[1] - k, "%s%s|%s", k ? "\n" : "", pat, f[3 + 2 * j]);
+            }
+            if (args[1][0])
+                av[na++] = args[1];
+            if (multi)
+                av[na++] = "--multiple", av[na++] = "--separate-output";
+        }
+        for (int i = 0; i < pairs && ch.tried != 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
+            int j = (first + i) % pairs;
+            char pat[512];
+            patterns(f[4 + 2 * j], pat, sizeof pat);
+            snprintf(args[2 + i], sizeof args[2 + i], ch.tried == 1 ? "--file-filter=%s | %s" : "%s|%s",
+                     f[3 + 2 * j], pat);
+            av[na++] = args[2 + i];
+        }
+        av[na] = 0;
+        int p[2];
+        if (pipe2(p, O_CLOEXEC) < 0)
+            return -1;
+        pid_t pid = fork();
+        if (pid < 0) {
+            close(p[0]);
+            close(p[1]);
+            return -1;
+        }
+        if (!pid) {                     /* (on our Wayland display, whatever else the session has: GTK, Qt told so;
+                                           no portal: that is the D-Bus session's desktop, maybe another screen) */
+            if (display_name[0])
+                setenv("WAYLAND_DISPLAY", display_name, 1);
+            unsetenv("DISPLAY");
+            setenv("GDK_DEBUG", "no-portals", 1);
+            setenv("GTK_USE_PORTAL", "0", 1);
+            setenv("GDK_BACKEND", "wayland", 1);
+            setenv("QT_QPA_PLATFORM", "wayland", 1);
+            unsetenv("NOT_PARENT_WINDOW");
+            dup2(p[1], 1);
+            int null = open("/dev/null", O_RDONLY);
+            if (null >= 0)
+                dup2(null, 0);
+            execvp(av[0], av);
+            _exit(127);
+        }
+        close(p[1]);
+        ch.pid = pid;
+        ch.fd = p[0];
+        ch.outlen = 0;
+        fprintf(stderr, "not-wl: file chooser: %s\n", prog);
+        return 0;
+    }
+    return -1;
+}
+
+/* its stdout readable: read; at its end, the answer (or the next program) */
+static void chooser_read(void)
+{
+    size_t room = ch.outlen < sizeof ch.out ? sizeof ch.out - ch.outlen : 0;
+    ssize_t n = room ? read(ch.fd, ch.out + ch.outlen, room) : 0;  /* (full: as its end) */
+    if (n > 0) {
+        ch.outlen += (uint32_t)n;
+        return;
+    }
+    if (n < 0 && errno == EINTR)
+        return;
+    close(ch.fd);
+    ch.fd = -1;
+    int st = 0;
+    while (waitpid(ch.pid, &st, 0) < 0 && errno == EINTR)
+        ;
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    if (code == 0 || code == 1) {
+        chooser_answer(code);
+        return;
+    }
+    ch.tried++;                         /* (not there, or not like that: the next) */
+    if (chooser_run() < 0)
+        chooser_answer(2);
+}
+
+static void chooser_ask(const struct bkmsg *m, const char *data)
+{
+    if (ch.cookie) {                    /* (one at a time: the other's answer first) */
+        struct bkmsg r = { BKM_FILEDIALOG, 0, m->id, 0, { 0, 0, 0, 0 }, 2, 0 };
+        send(sock, &r, sizeof r, MSG_NOSIGNAL);
+        return;
+    }
+    ch.cookie = m->id;
+    ch.kind = m->kind;
+    ch.flags = m->a[0];
+    ch.index = m->a[1];
+    ch.tried = 0;
+    ch.reqlen = m->len < sizeof ch.req ? m->len : (uint32_t)sizeof ch.req - 1;
+    memcpy(ch.req, data, ch.reqlen);
+    ch.req[ch.reqlen] = 0;
+    if (chooser_run() < 0)
+        chooser_answer(2);
 }
 
 /* ---- NOT's messages ---- */
@@ -718,11 +1126,9 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
             cursor_show();
         break;
     }
-    case BKM_FILEDIALOG: {              /* (no chooser here: comdlg32's own) */
-        struct bkmsg r = { BKM_FILEDIALOG, 0, m->id, m->owner, { 0, 0, 0, 0 }, 2, 0 };
-        send(sock, &r, sizeof r, MSG_NOSIGNAL);
+    case BKM_FILEDIALOG:
+        chooser_ask(m, data);
         break;
-    }
     case BKM_SYNC: {
         int i = 0;
         while (i < 64 && sync_cb[i])
@@ -736,7 +1142,28 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         req(1, 0, "n", sync_cb[i]);
         break;
     }
-    default:                            /* (BKM_ABOVE, BKM_WARP, BKM_SHAPE, BKM_FOCUS: not a Wayland client's) */
+    case BKM_SHAPE: {                   /* SetWindowRgn: where it takes input (its pixels stay whole: no alpha in NOT's) */
+        if (!w)
+            break;
+        w->shape_n = 0;
+        for (uint32_t k = 0; k + 16 <= m->len && w->shape_n < 64; k += 16)
+            memcpy(w->shape[w->shape_n++], data + k, 16);
+        w->shaped = m->len != 0;
+        shape_apply(w);
+        break;
+    }
+    case BKM_WARP: {                    /* SetCursorPos: within the window the pointer is in, by a pointer lock's
+                                           hint (Wayland lets a client move the pointer no other way) */
+        struct win *pw = ptr_win;
+        int32_t lx = m->a[0] - (pw ? pw->x : 0), ly = m->a[1] - (pw ? pw->y : 0);
+        if (!pw || !pw->surface || !constraints || !pointer || lock || lx < 0 || ly < 0 || lx >= pw->w || ly >= pw->h)
+            break;
+        lock = new_id();
+        lock_x = lx, lock_y = ly, lock_surface = pw->surface;
+        req(constraints, 1, "nooou", lock, pw->surface, pointer, 0, 1u /* oneshot */);
+        break;
+    }
+    default:                            /* (BKM_ABOVE, BKM_SHAPE, BKM_FOCUS: not a Wayland client's) */
         break;
     }
     if (fd >= 0)
@@ -776,6 +1203,7 @@ static int connect_display(const char *name)
         snprintf(a.sun_path, sizeof a.sun_path, "%s/%s", dir, name);
     else
         return -1;
+    snprintf(display_name, sizeof display_name, "%s", name);
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a) < 0) {
         if (s >= 0)
@@ -788,6 +1216,7 @@ static int connect_display(const char *name)
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_DFL);           /* (the file chooser's exit status: ours to wait for) */
     wl = connect_display(argc > 1 ? argv[1] : 0);
     if (wl < 0) {
         fprintf(stderr, "not-wl: no Wayland display\n");
@@ -806,8 +1235,8 @@ int main(int argc, char **argv)
         tell(BKM_WORKAREA, 0, 0, 0, 0, out_w, out_h, 0);
     for (;;) {
         flush_out();
-        struct pollfd p[2] = { { sock, POLLIN, 0 }, { wl, POLLIN, 0 } };
-        if (poll(p, 2, -1) < 0) {
+        struct pollfd p[3] = { { sock, POLLIN, 0 }, { wl, POLLIN, 0 }, { ch.fd, POLLIN, 0 } };
+        if (poll(p, ch.fd >= 0 ? 3 : 2, -1) < 0) {
             if (errno == EINTR)
                 continue;
             return 1;
@@ -816,5 +1245,7 @@ int main(int argc, char **argv)
             read_not();
         if (p[1].revents & (POLLIN | POLLHUP | POLLERR))
             read_events();
+        if (ch.fd >= 0 && (p[2].revents & (POLLIN | POLLHUP | POLLERR)))
+            chooser_read();
     }
 }
