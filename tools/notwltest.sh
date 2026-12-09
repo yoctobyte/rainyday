@@ -66,6 +66,9 @@ export XDG_RUNTIME_DIR=/run/xdg
 fc-cache -f >/dev/null 2>&1
 /bin/drmhost > /tmp/drmhost.log 2>&1 &
 i=0; while [ ! -e /dev/dri/card0 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+udevd --daemon > /dev/null 2>&1; udevadm trigger --action=add > /dev/null 2>&1; udevadm settle -t 10   # (libinput's devices: the PS/2 keyboard, so a seat with a keyboard: the clipboard's selection goes to its focus)
+ls /dev/input 2>&1 | tr '\n' ' ' | sed 's/^/notwl: input: /'; echo
+for e in /dev/input/event0 /dev/input/event1; do udevadm info "$e" 2>&1 | head -12 | tr '\n' ' ' | sed "s|^|notwl: input: $e: |"; echo; done
 seatd -g video > /tmp/seatd.log 2>&1 &
 sleep 1
 export LIBSEAT_BACKEND=seatd
@@ -77,7 +80,7 @@ if [ -e /run/xdg/wayland-1 ]; then echo "notwl: weston up"; else echo "notwl: we
 export WAYLAND_DISPLAY=wayland-1
 NOT_DISPLAY=wl not > /tmp/not.log 2>&1 &
 echo $! > /tmp/not.pid
-i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 250 ]; do sleep 0.1; i=$((i + 1)); done
 ps | grep -q '[n]ot-wl' && echo "notwl: not-wl running"
 timeout 60 ntpaint.exe 25 > /tmp/paint.out 2>&1 &
 p=$!
@@ -93,6 +96,7 @@ echo "notwl: the helper alone"
 NOT_FILE_CHOOSER=/bin/test-chooser CHOOSER_MODE=/tmp/mode not-wl-test /usr/lib/not/not-wl; echo "notwl: helper test status $?"
 grep -a 'not-wl\|not: display' /tmp/not.log | head -10 | sed 's/^/notwl: log: /'
 grep -v 'WINSPOOL\|WinSpooler\|NtYieldExecution' /tmp/not.log | tail -8 | sed 's/^/notwl: log: /'
+grep -i 'input\|keyboard' /tmp/weston.log | head -5 | sed 's/^/weston: /'
 tail -15 /tmp/weston.log | sed 's/^/weston: /'
 echo NOTWL-DONE
 poweroff -f
@@ -136,7 +140,8 @@ need '^notwl: not-wl running'
 need '^notwl: ntpaint: the background white, the rectangle red, its edges exact'
 need '^notwl: ntpaint status 0'
 for l in 'hello, positions the compositor.s' 'window shown, synced' 'shape, warp, cursor taken' \
-         'file chooser: a path chosen' 'file chooser: cancelled' 'window gone, the helper answers' 'the helper ends with NOT'; do
+         'file chooser: a path chosen' 'file chooser: cancelled' 'clipboard: offered' 'clipboard: ours read by another program (its focus)' \
+         'clipboard: the other.s read back (focus ours again)' 'window gone, the helper answers' 'the helper ends with NOT'; do
   need "^notwl: helper: $l\$"
 done
 need '^notwl: helper test status 0'

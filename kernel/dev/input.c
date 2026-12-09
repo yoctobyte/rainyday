@@ -213,6 +213,7 @@ int input_register(struct input_dev *d)
             mousedev_connect(d);
             if (nodes_ready)
                 make_node(d);
+            sysfs_input_add(i);         /* (before sysfs is up: sysfs_init adds it) */
             return 0;
         }
     return -ENOSPC;
@@ -234,6 +235,7 @@ void input_unregister(struct input_dev *d)
         cred_kernel(0);
     }
     mousedev_disconnect(d);
+    sysfs_input_remove(d->num);
     devs[d->num] = 0;
     d->live = 0;
     wakeup(&poll_chan);                 /* readers see it gone */
@@ -925,6 +927,100 @@ static long put_bitmap(char *buf, long len, size_t n, const char *name, const ui
     if (len < (long)n)
         len += ksnprintf(buf + len, n - (size_t)len, "%s\n", skip ? "0" : "");
     return len;
+}
+
+/* ---- sysfs (fs/sysfs.c): devices/virtual/input/inputN and its eventN, as Linux's input core lays them out
+   (what udev's input_id reads: the capabilities, properties and id files; and inputN's uevent) ---- */
+
+static long sbits(char *buf, long len, size_t n, const uint64_t *b, int max)    /* Linux's: words, highest first */
+{
+    int skip = 1;
+    for (int i = (max + 63) / 64 - 1; i >= 0; i--) {
+        if (skip && !b[i])
+            continue;
+        skip = 0;
+        if (len < (long)n)
+            len += ksnprintf(buf + len, n - (size_t)len, "%lx%s", (unsigned long)b[i], i > 0 ? " " : "");
+    }
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "%s", skip ? "0" : "");
+    return len;
+}
+
+static long line_bits(char *buf, long len, size_t n, const char *name, const uint64_t *b, int max)
+{
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "%s=", name);
+    len = sbits(buf, len, n, b, max);
+    if (len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "\n");
+    return len;
+}
+
+int input_exists(int i)
+{
+    return i >= 0 && i < NDEV && devs[i];
+}
+
+long input_sysfs(int i, int what, char *buf, size_t n)
+{
+    struct input_dev *d = input_exists(i) ? devs[i] : 0;
+    if (!d)
+        return -ENODEV;
+    long len = 0;
+    switch (what) {
+    case INSYS_NAME:
+        len = ksnprintf(buf, n, "%s\n", d->name);
+        break;
+    case INSYS_UEVENT:
+        len = ksnprintf(buf, n, "PRODUCT=%x/%x/%x/%x\nNAME=\"%s\"\nPHYS=\"\"\nUNIQ=\"\"\n", d->id.bustype, d->id.vendor,
+                        d->id.product, d->id.version, d->name);
+        len = line_bits(buf, len, n, "PROP", d->propbit, 0x20);
+        len = line_bits(buf, len, n, "EV", d->evbit, 0x20);
+        if (has(d->evbit, EV_KEY))
+            len = line_bits(buf, len, n, "KEY", d->keybit, KEY_CNT);
+        if (has(d->evbit, EV_REL))
+            len = line_bits(buf, len, n, "REL", d->relbit, 0x10);
+        if (has(d->evbit, EV_ABS))
+            len = line_bits(buf, len, n, "ABS", d->absbit, 0x40);
+        if (has(d->evbit, EV_MSC))
+            len = line_bits(buf, len, n, "MSC", d->mscbit, 0x08);
+        if (has(d->evbit, EV_LED))
+            len = line_bits(buf, len, n, "LED", d->ledbit, 0x10);
+        if (has(d->evbit, EV_SW))
+            len = line_bits(buf, len, n, "SW", d->swbit, 0x11);
+        break;
+    case INSYS_PROPERTIES:
+        len = sbits(buf, 0, n, d->propbit, 0x20);
+        break;
+    case INSYS_CAP_EV: case INSYS_CAP_KEY: case INSYS_CAP_REL: case INSYS_CAP_ABS: case INSYS_CAP_MSC:
+    case INSYS_CAP_LED: case INSYS_CAP_SW: {
+        static const int max[] = { 0x20, KEY_CNT, 0x10, 0x40, 0x08, 0x10, 0x11 };
+        const uint64_t *b[] = { d->evbit, d->keybit, d->relbit, d->absbit, d->mscbit, d->ledbit, d->swbit };
+        len = sbits(buf, 0, n, b[what - INSYS_CAP_EV], max[what - INSYS_CAP_EV]);
+        break;
+    }
+    case INSYS_BUSTYPE: case INSYS_VENDOR: case INSYS_PRODUCT: case INSYS_VERSION: {
+        uint16_t v[] = { d->id.bustype, d->id.vendor, d->id.product, d->id.version };
+        len = ksnprintf(buf, n, "%04x", v[what - INSYS_BUSTYPE]);
+        break;
+    }
+    case INSYS_EV_UEVENT:
+        len = ksnprintf(buf, n, "MAJOR=13\nMINOR=%d\nDEVNAME=input/event%d\n", 64 + i, i);
+        return len < (long)n ? len : (long)n;
+    case INSYS_EV_DEV:
+        len = ksnprintf(buf, n, "13:%d\n", 64 + i);
+        return len < (long)n ? len : (long)n;
+    case INSYS_PHYS:
+    case INSYS_UNIQ:
+        len = ksnprintf(buf, n, "\n");
+        return len < (long)n ? len : (long)n;
+    default:
+        return -EINVAL;
+    }
+    if (what != INSYS_UEVENT && what != INSYS_NAME && len < (long)n)
+        len += ksnprintf(buf + len, n - (size_t)len, "\n");
+    return len < (long)n ? len : (long)n;
 }
 
 /* Linux's format; the handlers as Linux names them: mouseN (mousedev),

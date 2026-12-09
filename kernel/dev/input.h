@@ -44,6 +44,12 @@ void input_unregister(struct input_dev *d);                     /* gone; freed w
 void input_event(struct input_dev *d, int type, int code, int value);
 static inline void input_sync(struct input_dev *d) { input_event(d, EV_SYN, SYN_REPORT, 0); }
 void input_make_nodes(void);                    /* main.c, once /dev is there: also /dev/uinput */
+/* sysfs's input files (fs/sysfs.c): device i's attribute what, as Linux's; -ENODEV: no such device */
+enum { INSYS_NAME, INSYS_UEVENT, INSYS_PROPERTIES, INSYS_CAP_EV, INSYS_CAP_KEY, INSYS_CAP_REL, INSYS_CAP_ABS,
+       INSYS_CAP_MSC, INSYS_CAP_LED, INSYS_CAP_SW, INSYS_BUSTYPE, INSYS_VENDOR, INSYS_PRODUCT, INSYS_VERSION,
+       INSYS_EV_UEVENT, INSYS_EV_DEV, INSYS_PHYS, INSYS_UNIQ, INSYS_COUNT };
+long input_sysfs(int i, int what, char *buf, size_t n);
+int input_exists(int i);
 #else
 static inline struct input_dev *input_new(const char *name, uint16_t bus, uint16_t vendor, uint16_t product)
 { (void)name; (void)bus; (void)vendor; (void)product; return 0; }
@@ -55,6 +61,7 @@ static inline void input_event(struct input_dev *d, int type, int code, int valu
 static inline void input_sync(struct input_dev *d) { (void)d; }
 static inline void input_console(void (*keys)(struct input_dev *d, int code, int value)) { (void)keys; }
 static inline void input_make_nodes(void) {}
+static inline int input_exists(int i) { (void)i; return 0; }
 #endif
 
 /* the files (fs/file.c, syscall.c). Without the unit nothing opens them,

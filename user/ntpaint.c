@@ -735,8 +735,13 @@ int main(int argc, char **argv)
         HWND D = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 0, 60, 40, B, 0, GetModuleHandleW(0), 0);
         MSG pm;
         UpdateWindow(P);
-        while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+        int drained = 0;
+        while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE) && drained++ < 2000) {
+            if (drained > 1990)
+                printf("ntpaint: dcx: message %#x to %p (%s) never ends\n", pm.message, (void *)pm.hwnd,
+                       pm.hwnd == P ? "the window" : "another");
             DispatchMessageW(&pm);
+        }
         HBRUSH gr = CreateSolidBrush(RGB(0, 200, 0)), bl = CreateSolidBrush(RGB(0, 0, 200)), rd = CreateSolidBrush(RGB(200, 0, 0)),
                ye = CreateSolidBrush(RGB(200, 200, 0));
         RECT all = { 0, 0, 200, 150 };

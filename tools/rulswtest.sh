@@ -170,9 +170,9 @@ if [ -e /bin/nthello.exe ]; then
    timeout 20 $S/cmd.exe /c "type t.txt | sort | find /n \"a\" & sort /R < t.txt > s.txt & find /n \"e\" s.txt & hostname > h.txt & type h.txt & start /wait hostname.exe && echo started & for /f %i in ('hostname') do @echo got %i" > /tmp/app.out 2>&1 < /dev/null
    echo "rulsw: app cmd.exe programs: status $?"; sed "s|^|rulsw: app cmd programs> |" /tmp/app.out
    timeout 20 $S/tree.com < /dev/null   # (to the terminal: drawn as UTF-8)
-   timeout 30 $S/lsass.exe > /tmp/lsass.out 2>&1 & ls=$!; sleep 4   # (its SAM set up, the account domain the machine's)
+   timeout -s KILL 15 $S/lsass.exe > /tmp/lsass.out 2>&1 & sleep 4   # (its SAM set up, the account domain the machine's; gone by itself)
    timeout 20 $S/whoami.exe /user > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app whoami.exe: status $?"; sed "s|^|rulsw: app whoami> |" /tmp/app.out
-   kill $ls 2>/dev/null; wait $ls 2>/dev/null)
+   )
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out

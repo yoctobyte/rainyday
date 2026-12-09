@@ -4800,6 +4800,9 @@ static void activate_how(uint32_t top, int how)
 void win_focus(uint64_t hwnd, int on)
 {
     uint32_t w = live_wnd(hwnd);
+    if (verbose)
+        fprintf(stderr, "not:   the host's focus %s %#llx (active %#llx)\n", on ? "to" : "from", (unsigned long long)hwnd,
+                (unsigned long long)(active_wnd ? hwnd_of(active_wnd) : 0));
     if (!w || (!on && active_wnd != w))
         return;
     host_activating = 1;
@@ -4883,7 +4886,12 @@ static void act_step(struct call *c, struct actseq *a)
 static int act_run(struct call *c, struct qmsg *m, const struct rq *r)
 {
     struct actseq *a = calloc(1, sizeof *a);
-    if (!a || !live_wnd(m->hwnd)) {
+    uint32_t mw = live_wnd(m->hwnd);
+    int act = (m->wp >> 32) & 1;
+    if (!a || !mw || act != (active_wnd == mw)) {
+        /* (gone; or stale: another activation came after it, the window active again or not any more. Its
+           WM_ACTIVATE now would undo the later one (DefWindowProc's SetFocus), and that one's this: two
+           windows activating each other for ever, as two host focus changes queued close together did) */
         free(a);
         free(m);
         return 0;

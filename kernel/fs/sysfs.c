@@ -32,6 +32,7 @@
 #include "../dev/usbfs.h"
 #include "asm/setup.h"
 #include "../dev/fb.h"
+#include "../dev/input.h"
 #include "../multiboot.h"
 #include "../net/net.h"
 #include "../net/socket.h"
@@ -1195,6 +1196,8 @@ static long uevent_rw(struct inode *ip, uint64_t off, void *buf, uint64_t n, int
         }
     if (strncmp(dir, "devices/platform/", 17) == 0)
         memcpy(sub, "platform", 9);
+    else if (strncmp(dir, "devices/virtual/input/", 22) == 0)
+        memcpy(sub, "input", 6);        /* (inputN, and its eventN under it) */
     else if (strncmp(dir, "devices/pci", 11) == 0 && prev && strncmp(prev + 1, "pci", 3) == 0)
         memcpy(sub, "pci", 4);           /* (a function: right under the host bridge) */
     else if (last && prev) {
@@ -1297,6 +1300,137 @@ void sysfs_drm_remove(uint32_t minor, const char *slot)
     cred_kernel(0);
     drm_uevent("remove", minor, dir, 0);
 }
+
+/* ---- input devices (dev/input.c): devices/virtual/input/inputN (name, phys, uniq, properties, the id files,
+   the capabilities files, uevent: PRODUCT, NAME, EV, KEY...) and its eventN (dev, uevent: DEVNAME=input/eventN), each
+   with subsystem -> class/input; class/input/{inputN,eventN}, dev/char/13:(64+N). What udev's input_id makes
+   ID_INPUT_KEYBOARD and the like of, so libinput (Weston, Xorg) finds them. Values asked of input.c when read
+   (arg: N << 5 | the attribute); made when a device registers, gone with it ---- */
+#ifdef CONFIG_INPUT
+static long gen_input(struct inode *ip, char *buf, size_t n)
+{
+    long r = input_sysfs(ip->arg >> 5, ip->arg & 31, buf, n);
+    return r < 0 ? 0 : r;
+}
+
+static const struct { const char *name; int what; } input_files[] = {
+    { "name", INSYS_NAME }, { "phys", INSYS_PHYS }, { "uniq", INSYS_UNIQ }, { "uevent", INSYS_UEVENT },
+    { "properties", INSYS_PROPERTIES }, { "capabilities/ev", INSYS_CAP_EV }, { "capabilities/key", INSYS_CAP_KEY },
+    { "capabilities/rel", INSYS_CAP_REL }, { "capabilities/abs", INSYS_CAP_ABS }, { "capabilities/msc", INSYS_CAP_MSC },
+    { "capabilities/led", INSYS_CAP_LED }, { "capabilities/sw", INSYS_CAP_SW }, { "id/bustype", INSYS_BUSTYPE },
+    { "id/vendor", INSYS_VENDOR }, { "id/product", INSYS_PRODUCT }, { "id/version", INSYS_VERSION } };
+
+static void input_uevent(const char *action, int num, int event)
+{
+    char t[1024], b[1536], head[128], dir[96];
+    long len = input_sysfs(num, event ? INSYS_EV_UEVENT : INSYS_UEVENT, t, sizeof t - 1);
+    if (len < 0)
+        return;
+    t[len] = 0;
+    if (event)
+        ksnprintf(dir, sizeof dir, "devices/virtual/input/input%d/event%d", num, num);
+    else
+        ksnprintf(dir, sizeof dir, "devices/virtual/input/input%d", num);
+    int k = 0;
+    ksnprintf(head, sizeof head, "%s@/%s", action, dir);
+    uev_add(b, sizeof b, &k, "%s", head, 0);
+    uev_add(b, sizeof b, &k, "ACTION=%s", action, 0);
+    uev_add(b, sizeof b, &k, "DEVPATH=/%s", dir, 0);
+    uev_add(b, sizeof b, &k, "SUBSYSTEM=input", 0, 0);
+    for (char *line = t; *line;) {
+        char *e = line;
+        while (*e && *e != '\n')
+            e++;
+        char c = *e;
+        *e = 0;
+        if (*line)
+            uev_add(b, sizeof b, &k, "%s", line, 0);
+        if (!c)
+            break;
+        line = e + 1;
+    }
+    uev_add(b, sizeof b, &k, "SEQNUM=%llu", 0, ++uevent_seq);
+    if (k <= (int)sizeof b)
+        nl_broadcast(NETLINK_KOBJECT_UEVENT, 1, b, (size_t)k, 0, 0, 0, 0);
+}
+
+void sysfs_input_add(int num)
+{
+    if (!sysroot || !input_exists(num))
+        return;
+    char d[96], p[160], t[160];
+    ksnprintf(d, sizeof d, "devices/virtual/input/input%d", num);
+    cred_kernel(1);
+    ksnprintf(p, sizeof p, "%s/capabilities", d);
+    mkdirs(p);
+    ksnprintf(p, sizeof p, "%s/id", d);
+    mkdirs(p);
+    ksnprintf(p, sizeof p, "%s/event%d", d, num);
+    mkdirs(p);
+    for (unsigned i = 0; i < sizeof input_files / sizeof input_files[0]; i++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, input_files[i].name);
+        gen_file(p, gen_input, num << 5 | input_files[i].what);
+    }
+    ksnprintf(p, sizeof p, "%s/event%d/uevent", d, num);
+    gen_file(p, gen_input, num << 5 | INSYS_EV_UEVENT);
+    ksnprintf(p, sizeof p, "%s/event%d/dev", d, num);
+    gen_file(p, gen_input, num << 5 | INSYS_EV_DEV);
+    mkdirs("class/input");
+    subsystem_link(d, "input");
+    ksnprintf(p, sizeof p, "%s/event%d", d, num);
+    subsystem_link(p, "input");
+    ksnprintf(p, sizeof p, "%s/event%d/device", d, num);
+    ksnprintf(t, sizeof t, "../../input%d", num);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "class/input/input%d", num);
+    ksnprintf(t, sizeof t, "../../%s", d);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "class/input/event%d", num);
+    ksnprintf(t, sizeof t, "../../%s/event%d", d, num);
+    mklink(p, t);
+    ksnprintf(p, sizeof p, "dev/char/13:%d", 64 + num);
+    mklink(p, t);
+    cred_kernel(0);
+    input_uevent("add", num, 0);
+    input_uevent("add", num, 1);
+}
+
+void sysfs_input_remove(int num)
+{
+    if (!sysroot)
+        return;
+    input_uevent("remove", num, 1);
+    input_uevent("remove", num, 0);
+    char d[96], p[160];
+    ksnprintf(d, sizeof d, "devices/virtual/input/input%d", num);
+    cred_kernel(1);
+    static const char *const ev[] = { "uevent", "dev", "subsystem", "device" };
+    for (unsigned i = 0; i < sizeof ev / sizeof ev[0]; i++) {
+        ksnprintf(p, sizeof p, "%s/event%d/%s", d, num, ev[i]);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    ksnprintf(p, sizeof p, "%s/event%d", d, num);
+    fs_rmdir(fs_ipath(sysroot), p);
+    for (unsigned i = 0; i < sizeof input_files / sizeof input_files[0]; i++) {
+        ksnprintf(p, sizeof p, "%s/%s", d, input_files[i].name);
+        fs_unlink(fs_ipath(sysroot), p);
+    }
+    ksnprintf(p, sizeof p, "%s/subsystem", d);
+    fs_unlink(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "%s/capabilities", d);
+    fs_rmdir(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "%s/id", d);
+    fs_rmdir(fs_ipath(sysroot), p);
+    fs_rmdir(fs_ipath(sysroot), d);
+    ksnprintf(p, sizeof p, "class/input/input%d", num);
+    fs_unlink(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "class/input/event%d", num);
+    fs_unlink(fs_ipath(sysroot), p);
+    ksnprintf(p, sizeof p, "dev/char/13:%d", 64 + num);
+    fs_unlink(fs_ipath(sysroot), p);
+    cred_kernel(0);
+}
+#endif
 
 /* ---- USB devices (dev/usbfs.c: served by rumpusb): devices/usb/NAME
    (NAME as Linux's: BUS-PORT), listed in bus/usb/devices, each with what
@@ -1534,4 +1668,8 @@ void sysfs_init(void)
         if (netdevs[i].used)
             net_if(netdevs[i].name, netdevs[i].index);
     cred_kernel(0);
+#ifdef CONFIG_INPUT
+    for (int i = 0; i < 32; i++)        /* (the input devices made before: the PS/2 keyboard and mouse) */
+        sysfs_input_add(i);
+#endif
 }
