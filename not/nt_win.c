@@ -996,6 +996,20 @@ static void create_cbt(struct call *c, void *state, const void *res, uint32_t le
         create_fail(c, s);
         return;
     }
+    if (!status && len >= HA + CS_SIZE) {       /* (where and how big, as the hook left them: applied) */
+        const uint8_t *e = (const uint8_t *)res + HA;
+        int32_t ncy = *(const int32_t *)(e + 32), ncx = *(const int32_t *)(e + 36);
+        int32_t ny = *(const int32_t *)(e + 40), nx = *(const int32_t *)(e + 44);
+        int32_t ocy = *(int32_t *)(s->cs + 32), ocx = *(int32_t *)(s->cs + 36);
+        int32_t oy = *(int32_t *)(s->cs + 40), ox = *(int32_t *)(s->cs + 44);
+        if ((nx != ox || ny != oy || ncx != ocx || ncy != ocy) && ncx >= 0 && ncy >= 0) {
+            int32_t *rw = (int32_t *)AREA(WND(s->w, rcWindow)), *rcl = (int32_t *)AREA(WND(s->w, rcClient));
+            int32_t dx = nx - ox, dy = ny - oy, dw = ncx - ocx, dh = ncy - ocy;
+            rw[0] += dx, rw[1] += dy, rw[2] += dx + dw, rw[3] += dy + dh;
+            rcl[0] += dx, rcl[1] += dy, rcl[2] += dx + dw, rcl[3] += dy + dh;
+            memcpy(s->cs + 32, e + 32, 16);
+        }
+    }
     create_step(c, s);
 }
 

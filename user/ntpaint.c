@@ -31,6 +31,8 @@ static LRESULT CALLBACK cbt_new(int code, WPARAM w, LPARAM l)
         hk_create++;
         if (cw->lpcs->lpszName && !lstrcmpW(cw->lpcs->lpszName, L"veto"))
             return 1;
+        if (cw->lpcs->lpszName && !lstrcmpW(cw->lpcs->lpszName, L"moved"))
+            cw->lpcs->x = 33, cw->lpcs->cy = 21;
     }
     if (code == HCBT_DESTROYWND)
         hk_destroy++;
@@ -383,6 +385,14 @@ int main(int argc, char **argv)
         HWND a = CreateWindowExW(0, L"Static", L"fine", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
         HWND v = CreateWindowExW(0, L"Static", L"veto", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
         BOOL d = a && DestroyWindow(a);
+        HWND mv = CreateWindowExW(0, L"Static", L"moved", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        RECT mr = { 0 };
+        GetWindowRect(mv, &mr);
+        printf("ntpaint: cbt moved %ld,%ld %ldx%ld\n", mr.left, mr.top, mr.right - mr.left, mr.bottom - mr.top);
+        if (mv && mr.left == 33 && mr.top == 0 && mr.right - mr.left == 10 && mr.bottom - mr.top == 21)
+            printf("ntpaint: cbt moved right\n");
+        DestroyWindow(mv);
+        hk_create--, hk_create_old--, hk_destroy--;     /* (its own: not counted below) */
         UnhookWindowsHookEx(hn);
         UnhookWindowsHookEx(hk_cbt_old);
         HHOOK c1 = SetWindowsHookExW(WH_CALLWNDPROC, cwp_hook, 0, me);
