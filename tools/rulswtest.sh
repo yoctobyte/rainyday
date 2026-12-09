@@ -68,7 +68,9 @@ ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)  
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
-           fc.exe xcopy.exe reg.exe cmd.exe)                                 # (and those that need user32: its start in NOT's win32k)
+           fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
+           lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe)
+                                                                          # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
   [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
@@ -167,7 +169,10 @@ if [ -e /bin/nthello.exe ]; then
    echo "rulsw: app cmd.exe: status $?"; sed "s|^|rulsw: app cmd.exe> |" /tmp/app.out
    timeout 20 $S/cmd.exe /c "type t.txt | sort | find /n \"a\" & sort /R < t.txt > s.txt & find /n \"e\" s.txt & hostname > h.txt & type h.txt & start /wait hostname.exe && echo started & for /f %i in ('hostname') do @echo got %i" > /tmp/app.out 2>&1 < /dev/null
    echo "rulsw: app cmd.exe programs: status $?"; sed "s|^|rulsw: app cmd programs> |" /tmp/app.out
-   timeout 20 $S/tree.com < /dev/null)   # (to the terminal: drawn as UTF-8)
+   timeout 20 $S/tree.com < /dev/null   # (to the terminal: drawn as UTF-8)
+   timeout 30 $S/lsass.exe > /tmp/lsass.out 2>&1 & ls=$!; sleep 4   # (its SAM set up, the account domain the machine's)
+   timeout 20 $S/whoami.exe /user > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app whoami.exe: status $?"; sed "s|^|rulsw: app whoami> |" /tmp/app.out
+   kill $ls 2>/dev/null; wait $ls 2>/dev/null)
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
@@ -492,6 +497,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   [[ $(grep -ac '^rulsw: app cmd.exe> x.txt' "$c") == 1 ]] || { echo "rulswtest: cmd's del"; ok=0; }   # (dir: x.txt once, then gone)
   need '^rulsw: app hostname.exe> rainyday'
+  need '^rulsw: app whoami> rainyday.administrator *S-1-5-21-[0-9]*-[0-9]*-[0-9]*-500'   # (GetUserName: lsass's SAM, the token's SID)
   [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
   need '^rulsw: app find.exe> banana'
   need '^rulsw: app tree.com> Folder PATH Listing'

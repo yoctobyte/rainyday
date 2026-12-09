@@ -90,6 +90,14 @@ static void sids_init(void)
     sidlen[S_HIGH] = sid_make(sids[S_HIGH], 16, 1, &high);
 }
 
+/* the account domain's SID (S-1-5-21-a-b-c, 24 bytes) written at d */
+void token_domain_sid(uint8_t *d)
+{
+    identity_init();
+    uint32_t sub[4] = { 21, mach[0], mach[1], mach[2] };
+    sid_make(d, 5, 4, sub);
+}
+
 /* the user's SID as text (S-1-5-21-...), for the registry and profiles */
 const char *token_user_sid(void)
 {
@@ -109,9 +117,10 @@ static const struct { int sid; uint32_t attr; } groups[] = {
 #define NGROUPS (int)(sizeof groups / sizeof groups[0])
 
 /* the privileges held (their LUIDs): all of them, as the one identity is also what runs the services (lsass
-   enables SeCreateToken, SeTcb...); enabled by default: Change Notify, Impersonate, Create Global */
+   enables SeCreateToken, SeTcb...), those ReactOS's lsass has names for (2..30: Vista's 31..35 not); enabled by
+   default: Change Notify, Impersonate, Create Global */
 static const uint8_t privs[] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                                 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35 };
+                                 24, 25, 26, 27, 28, 29, 30 };
 #define NPRIVS (int)(sizeof privs / sizeof privs[0])
 #define PRIV_DEFAULT ((1ull << 23) | (1ull << 29) | (1ull << 30))
 

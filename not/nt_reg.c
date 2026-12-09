@@ -740,6 +740,32 @@ static void user_keys(void)
     }
 }
 
+/* no SAM database yet: SYSTEM\Setup's SetupType says setup is running till lsass has made it (samsrv makes
+   its accounts only then: SamIInitialize), then 0 (NOT runs no setup of its own) */
+static int sam_setup;
+
+static void sam_setup_start(void)
+{
+    struct rkey *s = walk("\\Registry\\Machine\\SYSTEM\\Setup", 2, 0, 0);
+    if (walk("\\Registry\\Machine\\SAM\\SAM\\Domains\\Account\\Users", 0, 0, 0) || !s)
+        return;
+    uint32_t one = 1;
+    set_value(s, "SetupType", REG_DWORD, &one, 4);
+    sam_setup = 1;
+}
+
+static void sam_setup_check(void)
+{
+    struct rkey *s;
+    if (!sam_setup || !walk("\\Registry\\Machine\\SAM\\SAM\\Domains\\Account\\Users\\Names", 0, 0, 0) ||
+        !(s = walk("\\Registry\\Machine\\SYSTEM\\Setup", 0, 0, 0)))
+        return;
+    uint32_t zero = 0;
+    sam_setup = 0;
+    set_value(s, "SetupType", REG_DWORD, &zero, 4);
+    changed(s);
+}
+
 void reg_init(void)
 {
     walk("\\Registry\\Machine", 2, 0, 0);
@@ -747,6 +773,7 @@ void reg_init(void)
     load_file("machine.reg", "Machine");
     load_file("user.reg", "User");
     control_sets();
+    sam_setup_start();
     user_keys();
     identity();
     hardware();
@@ -755,6 +782,7 @@ void reg_init(void)
 /* from NOT's loop: changes written about a second after the first */
 void reg_tick(void)
 {
+    sam_setup_check();
     if (!dirty || nt_now() - dirty_since < 10000000)
         return;
     int d = dirty;
@@ -946,6 +974,16 @@ void nt_enumerate_value_key(struct call *c)
 }
 
 /* NtSetValueKey(key, name*, title index, type, data, size) */
+/* k is \REGISTRY\MACHINE\SECURITY\Policy\PolAcDmS: the account domain's SID (lsass's policy database) */
+static int account_domain_key(const struct rkey *k)
+{
+    static const char *const up[] = { "PolAcDmS", "Policy", "SECURITY", "MACHINE", "REGISTRY" };
+    for (int i = 0; i < 5; i++, k = k->parent)
+        if (!k || strcasecmp(k->name, up[i]))
+            return 0;
+    return !k;
+}
+
 void nt_set_value_key(struct call *c)
 {
     uint32_t st;
@@ -961,6 +999,9 @@ void nt_set_value_key(struct call *c)
         st = STATUS_NO_MEMORY, k = 0;
     if (k && n && peek(c->q.pid, arg(c, 4), d, n))
         st = STATUS_ACCESS_VIOLATION, k = 0;
+    if (k && !name[0] && n == 24 && d[0] == 1 && d[1] == 4 && account_domain_key(k))
+        token_domain_sid(d);            /* (the one lsass makes at random when it sets its database up: the
+                                           machine's instead, the one NOT's tokens carry and HKU is keyed by) */
     if (k) {
         st = set_value(k, name, (uint32_t)arg(c, 3), d, n) ? STATUS_NO_MEMORY : STATUS_SUCCESS;
         changed(k);

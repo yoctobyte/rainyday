@@ -254,7 +254,8 @@ handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
 /* access tokens (nt_token.c) */
 handler nt_open_process_token_ex, nt_duplicate_token, nt_query_information_token, nt_set_information_token,
     nt_adjust_privileges_token, nt_privilege_check, nt_access_check;
-const char *token_user_sid(void);               /* S-1-5-21-...: the one user's SID */
+const char *token_user_sid(void);
+void token_domain_sid(uint8_t *d);               /* S-1-5-21-...: the one user's SID */
 void token_process_gone(int pid);
 handler nt_gdi_open_dcw;
 handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
