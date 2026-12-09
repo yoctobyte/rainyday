@@ -309,6 +309,15 @@ void nt_query_object(struct call *c)
     uint8_t out[1024];
     uint32_t n = 0;
     memset(out, 0, sizeof out);
+    if (cls == 4) {                     /* ObjectHandleFlagInformation: Inherit, ProtectFromClose */
+        uint8_t f[2] = { h && h->inherit, 0 };
+        if (arg(c, 4)) {
+            uint32_t two = 2;
+            poke(c->q.pid, arg(c, 4), &two, 4);
+        }
+        done(c, len < 2 ? 0xC0000004u : poke(c->q.pid, buf, f, 2) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        return;
+    }
     if (cls == 0) {                     /* OBJECT_BASIC_INFORMATION */
         *(uint32_t *)(out + 4) = h && h->access ? h->access : 0x1FFFFF;
         *(uint32_t *)(out + 8) = 1, *(uint32_t *)(out + 12) = 1;

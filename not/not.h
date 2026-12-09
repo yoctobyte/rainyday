@@ -55,6 +55,7 @@ struct call {
     uint64_t v[12];                             /* the handler's own */
     void *p;
     int busy;                                   /* a pending wait asked something of: not answered meanwhile */
+    int inherit;                                /* its OBJECT_ATTRIBUTES ask OBJ_INHERIT: the handles it makes */
 };
 
 extern int verbose;
@@ -96,6 +97,7 @@ struct handle {
     char *path;                                 /* its Linux path */
     struct obj *o;                              /* H_EVENT, H_MUTANT, H_SEMAPHORE, H_TIMER: the object (nt_sync.c) */
     uint32_t access;                            /* granted (as asked; 0: not recorded, everything) */
+    int inherit;                                /* OBJ_INHERIT: a child made with bInheritHandles gets it */
 };
 void obj_put(struct obj *o);                    /* a handle's reference dropped */
 struct obj *obj_get(struct obj *o);             /* another one (0: 0) */
@@ -138,7 +140,9 @@ void process_gone(int pid);
 typedef void handler(struct call *c);
 /* nt_spawn.c: processes made by others */
 struct fdmove { int pid, fd, to; };
-void handles_take_fds(int pid, struct fdmove *f, int *n, int max);     /* not.c: fds from others: told, renumbered */
+void handles_take_fds(int pid, struct fdmove *f, int *n, int max);
+void handles_inherit(int from, int to);         /* not.c: the inheritable ones, at the same values */
+handler nt_set_information_object;     /* not.c: fds from others: told, renumbered */
 handler nt_apphelp_cache_control, nt_allocate_locally_unique_id, nt_set_uuid_seed;
 handler nt_create_process_ex, nt_create_process, nt_read_virtual_memory, nt_write_virtual_memory;
 void proc_handle_close(struct handle *h);

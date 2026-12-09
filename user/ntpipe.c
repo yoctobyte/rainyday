@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define NAME L"\\\\.\\pipe\\notpipe"
 #define NAME2 L"\\\\.\\pipe\\notpipe-overlapped"
@@ -105,6 +106,11 @@ static DWORD WINAPI work_item(void *p)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    if (argc > 2 && !strcmp(argv[1], "pipechild")) {   /* (bInheritHandles: an event at its parent's value) */
+        HANDLE ev = (HANDLE)(ULONG_PTR)strtoull(argv[2], 0, 0);
+        printf("ntpipe: piped child: event %lu\n", WaitForSingleObject(ev, 0));
+        ExitProcess(7);
+    }
     if (argc > 2 && !strcmp(argv[1], "child")) {        /* (CreateProcess's: see below) */
         const char *v = getenv("NOTSPAWN");
         printf("ntpipe: child: %s %s\n", argv[2], v ? v : "-");
@@ -262,6 +268,48 @@ int main(int argc, char **argv)
                tw, code, tcode);
         if (ok && pi.dwProcessId && pw == WAIT_OBJECT_0 && tw == WAIT_OBJECT_0 && code == 42 && tcode == 42)
             printf("ntpipe: process made, waited, its status\n");
+    }
+    {   /* bInheritHandles: an inheritable pipe's write end as the child's output (STARTF_USESTDHANDLES), its read
+           end kept back (SetHandleInformation), an inheritable event at the same value in the child; EOF when
+           the child is gone */
+        SECURITY_ATTRIBUTES sa = { sizeof sa, 0, TRUE };
+        HANDLE r = 0, w = 0, ev = CreateEventW(&sa, TRUE, TRUE, 0);
+        BOOL cp = CreatePipe(&r, &w, &sa, 0);
+        SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0);
+        DWORD fr = 9, fw = 9;
+        GetHandleInformation(r, &fr);
+        GetHandleInformation(w, &fw);
+        WCHAR me[MAX_PATH], cmd[MAX_PATH + 48];
+        GetModuleFileNameW(0, me, MAX_PATH);
+        wsprintfW(cmd, L"\"%s\" pipechild %Iu", me, (ULONG_PTR)ev);
+        STARTUPINFOW si = { sizeof si };
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE), si.hStdOutput = w, si.hStdError = w;
+        PROCESS_INFORMATION pi = { 0 };
+        BOOL ok = CreateProcessW(0, cmd, 0, 0, TRUE, 0, 0, 0, &si, &pi);
+        CloseHandle(w);
+        char got[256];
+        DWORD n = 0, at = 0;
+        while (ok && at < sizeof got - 1 && ReadFile(r, got + at, sizeof got - 1 - at, &n, 0) && n)
+            at += n;
+        DWORD eof = GetLastError(), code = 0;
+        got[at] = 0;
+        if (ok) {
+            WaitForSingleObject(pi.hProcess, 5000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+        CloseHandle(r);
+        CloseHandle(ev);
+        char *nl = strchr(got, '\r') ? strchr(got, '\r') : strchr(got, '\n');
+        if (nl)
+            *nl = 0;
+        printf("ntpipe: inherited: pipe %d flags %lu %lu; made %d; read \"%s\" then %lu; exit %lu\n", cp, fr, fw, ok, got, eof,
+               code);
+        if (cp && fr == 0 && fw == 1 && ok && !strcmp(got, "ntpipe: piped child: event 0") && eof == ERROR_BROKEN_PIPE &&
+            code == 7)
+            printf("ntpipe: handles inherited, the pipe's end at the child's exit\n");
     }
     {   /* the volume's size (GetDiskFreeSpaceEx: FileFsFullSizeInformation), locally unique ids */
         ULARGE_INTEGER avail, total, freeb;

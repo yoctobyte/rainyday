@@ -12,8 +12,9 @@
 
    A process handle: waited on (signaled when it is gone), its exit status (NtTerminateProcess's, else from
    Linux's wait), terminated (SIGKILL), its memory read and written while it runs (peek, poke). The main
-   thread's handle: as the process's (x[2] the record). Not yet: handle inheritance (bInheritHandles: the
-   standard handles only), memory allocated in a running process, jobs. */
+   thread's handle: as the process's (x[2] the record). bInheritHandles: the parent's handles marked OBJ_INHERIT
+   copied in at their values (files: their fds taken as it starts). Not yet: memory allocated in a running
+   process, jobs. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -232,7 +233,6 @@ static void create(struct call *c, int inherit)
         done(c, s ? STATUS_INVALID_PARAMETER_ : STATUS_INVALID_HANDLE);
         return;
     }
-    (void)inherit;                      /* (handle inheritance: not yet; the standard ones come by the resume) */
     struct nproc *p = calloc(1, sizeof *p);
     struct rgn *peb = calloc(1, sizeof *peb);
     int pf[2] = { -1, -1 };
@@ -257,6 +257,8 @@ static void create(struct call *c, int inherit)
         child_wait(pf[0], p->image);
     }
     close(pf[0]);
+    if (inherit)                        /* (bInheritHandles: its inheritable handles, at their values) */
+        handles_inherit(c->q.pid, pid);
     p->pid = pid, p->parent = c->q.pid, p->state = PR_PENDING, p->go = pf[1];
     p->code = STATUS_PENDING;
     p->next_at = MEM_AT;

@@ -226,6 +226,65 @@ struct handle *handle_get(int pid, uint64_t h, int kind)
     return x->kind != H_FREE && (kind < 0 || x->kind == kind) ? x : 0;
 }
 
+/* d a copy of s (another reference to the same object), into process to; s's fd, if any, is from's */
+static void handle_copy(struct handle *d, const struct handle *s, int from, int to)
+{
+    d->kind = s->kind;
+    memcpy(d->x, s->x, sizeof d->x);
+    d->name = s->name ? strdup(s->name) : 0;
+    d->path = s->path ? strdup(s->path) : 0;
+    d->o = obj_get(s->o);
+    d->access = s->access;
+    d->inherit = s->inherit;
+    d->fd = -1, d->fd_pid = 0;
+    if (s->fd >= 0 && from != to)
+        d->fd = s->fd, d->fd_pid = s->fd_pid ? s->fd_pid : from;
+    if (d->kind == H_PIPE)
+        pipe_handle_dup(d);
+    if (d->kind == H_PORT)
+        port_handle_dup(d);
+    if (d->kind == H_IOCP)
+        iocp_handle_dup(d);
+    if (d->kind == H_PROCESS || d->kind == H_THREAD)
+        proc_handle_dup(d);
+}
+
+/* CreateProcess's bInheritHandles: from's inheritable handles into to (not started yet), at the same values
+   (what was there: its own standard ones, dropped); its threads' handles not (they name from's threads) */
+void handles_inherit(int from, int to)
+{
+    struct client *f = client(from), *t = client(to);
+    for (int i = 1; f && t && i < NHANDLE; i++) {
+        struct handle *s = &f->h[i];
+        if (s->kind == H_FREE || !s->inherit || (s->kind == H_THREAD && !s->x[2]))
+            continue;
+        if (t->h[i].kind != H_FREE)
+            handle_free(to, (uint64_t)i * 4);
+        handle_copy(&t->h[i], s, from, to);
+    }
+}
+
+/* NtSetInformationObject(handle, ObjectHandleFlagInformation 4, {Inherit, ProtectFromClose}, 2) */
+void nt_set_information_object(struct call *c)
+{
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), -1);
+    uint8_t f[2] = { 0, 0 };
+    if (!h) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    if ((uint32_t)arg(c, 1) != 4) {
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+    if ((uint32_t)arg(c, 3) < 2 || peek(c->q.pid, arg(c, 2), f, 2)) {
+        done(c, (uint32_t)arg(c, 3) < 2 ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    h->inherit = f[0] != 0;
+    done(c, STATUS_SUCCESS);
+}
+
 /* a process's handles whose fds are another's (duplicated into it before it started): the moves told (from
    that process's fd to the next of its own, from 3), the handles renumbered */
 void handles_take_fds(int pid, struct fdmove *f, int *n, int max)
@@ -244,6 +303,8 @@ void handles_take_fds(int pid, struct fdmove *f, int *n, int max)
     }
 }
 
+static struct call *serving;            /* the call being served (its handler, its delegated calls' results) */
+
 uint64_t handle_new(int pid, int kind, struct handle **out_h)
 {
     struct client *cl = client(pid);
@@ -252,6 +313,7 @@ uint64_t handle_new(int pid, int kind, struct handle **out_h)
             memset(&cl->h[i], 0, sizeof cl->h[i]);
             cl->h[i].kind = kind;
             cl->h[i].fd = -1;
+            cl->h[i].inherit = serving && serving->q.pid == pid && serving->inherit;
             *out_h = &cl->h[i];
             return (uint64_t)i * 4;
         }
@@ -362,6 +424,7 @@ void nt_duplicate_object(struct call *c)
         return;
     }
     memcpy(h->x, s->x, sizeof h->x);
+    h->inherit = (opts & 4) /* DUPLICATE_SAME_ATTRIBUTES */ ? s->inherit : ((uint32_t)arg(c, 5) & 2) != 0;
     h->name = s->name ? strdup(s->name) : 0;
     h->o = obj_get(s->o);
     h->access = s->access;
@@ -881,6 +944,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
     { "NtCreatePort", nt_create_port },
     { "NtCreateProcessEx", nt_create_process_ex },
+    { "NtSetInformationObject", nt_set_information_object },
     { "NtApphelpCacheControl", nt_apphelp_cache_control },
     { "NtAllocateLocallyUniqueId", nt_allocate_locally_unique_id },
     { "NtSetUuidSeed", nt_set_uuid_seed },
@@ -950,13 +1014,22 @@ static void call(struct call *c)
     int w32k = c->q.nr >= 0x1000;
     if (w32k)
         gdi_batch_flush(c);             /* (what gdi32 batched in the TEB runs first, in order) */
+    if (!w32k && (!strncmp(name, "NtCreate", 8) || !strncmp(name, "NtOpen", 6)) && !strstr(name, "Token") &&
+        strcmp(name, "NtCreateUserProcess")) {      /* (OBJECT_ATTRIBUTES: their third, a port's second) */
+        uint64_t oa = arg(c, strstr(name, "Port") ? 1 : 2);
+        uint32_t attrs = 0;
+        c->inherit = oa && !peek(c->q.pid, oa + 0x18, &attrs, 4) && (attrs & 2 /* OBJ_INHERIT */);
+    }
+    serving = c;
     for (int i = 0; table[i].name; i++)
         if (!strcmp(table[i].name, name) && table[i].h) {
             table[i].h(c);
+            serving = 0;                /* (c may be gone: answered) */
             if (w32k)
                 display_flush();
             return;
         }
+    serving = 0;
     fprintf(stderr, "not: not implemented: %s (%llu)\n", name, (unsigned long long)c->q.nr);
     if (c->q.nr >= 0x1000)
         done_value(c, 0);               /* (win32k's: a value, 0 its failure: handles, atoms, BOOLs) */
@@ -1191,7 +1264,9 @@ int main(int argc, char **argv)
             if (!c)
                 continue;
             c->q.result = q.result;
+            serving = c;
             c->k(c, q.result);
+            serving = 0;
         } else if (q.kind == RULSW_GONE) {
             w32k_call_gone(q.tag);
             if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag) || ports_gone(q.tag))
