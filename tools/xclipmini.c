@@ -1,0 +1,83 @@
+/* xclipmini: a host program's side of X's CLIPBOARD, for not-x11's test
+   (tools/not-x11-test.sh): "set TEXT" owns it and serves TEXT as
+   UTF8_STRING until another takes it (then ends); "get [TARGET]" prints
+   what its owner gives as TARGET (UTF8_STRING; or STRING), "none" when
+   there is no owner or it refuses.
+     cc -O2 -o xclipmini tools/xclipmini.c $(pkg-config --cflags --libs xcb) */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <xcb/xcb.h>
+
+static xcb_connection_t *x;
+
+static xcb_atom_t atom(const char *n)
+{
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(x, xcb_intern_atom(x, 0, (uint16_t)strlen(n), n), 0);
+    xcb_atom_t a = r ? r->atom : 0;
+    free(r);
+    return a;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2 || (strcmp(argv[1], "set") && strcmp(argv[1], "get")) || (!strcmp(argv[1], "set") && argc < 3)) {
+        fprintf(stderr, "usage: xclipmini set TEXT | get [TARGET]\n");
+        return 2;
+    }
+    x = xcb_connect(0, 0);
+    if (xcb_connection_has_error(x))
+        return 1;
+    xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(x)).data;
+    xcb_window_t w = xcb_generate_id(x);
+    uint32_t ev = XCB_EVENT_MASK_PROPERTY_CHANGE;
+    xcb_create_window(x, 0, w, s->root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, 0, XCB_CW_EVENT_MASK, &ev);
+    xcb_atom_t clip = atom("CLIPBOARD"), utf8 = atom("UTF8_STRING"), prop = atom("XCLIPMINI");
+    if (!strcmp(argv[1], "set")) {
+        const char *t = argv[2];
+        xcb_set_selection_owner(x, w, clip, XCB_CURRENT_TIME);
+        xcb_flush(x);
+        printf("set\n");
+        fflush(stdout);
+        xcb_generic_event_t *e;
+        while ((e = xcb_wait_for_event(x))) {
+            int type = e->response_type & 0x7F;
+            if (type == XCB_SELECTION_CLEAR)
+                return 0;
+            if (type == XCB_SELECTION_REQUEST) {
+                xcb_selection_request_event_t *r = (xcb_selection_request_event_t *)e;
+                xcb_selection_notify_event_t n = { XCB_SELECTION_NOTIFY, 0, 0, r->time, r->requestor, r->selection,
+                                                   r->target, r->property };
+                if (r->target == utf8)
+                    xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, r->property, utf8, 8,
+                                        (uint32_t)strlen(t), t);
+                else
+                    n.property = XCB_NONE;
+                xcb_send_event(x, 0, r->requestor, 0, (const char *)&n);
+                xcb_flush(x);
+            }
+            free(e);
+        }
+        return 1;
+    }
+    xcb_atom_t target = argc > 2 ? atom(argv[2]) : utf8;
+    xcb_convert_selection(x, w, clip, target, prop, XCB_CURRENT_TIME);
+    xcb_flush(x);
+    xcb_generic_event_t *e;
+    while ((e = xcb_wait_for_event(x))) {
+        if ((e->response_type & 0x7F) == XCB_SELECTION_NOTIFY) {
+            xcb_selection_notify_event_t *n = (xcb_selection_notify_event_t *)e;
+            if (n->property == XCB_NONE) {
+                printf("none\n");
+                return 0;
+            }
+            xcb_get_property_reply_t *p = xcb_get_property_reply(x, xcb_get_property(x, 1, w, prop, XCB_GET_PROPERTY_TYPE_ANY, 0, 1 << 20), 0);
+            if (p)
+                fwrite(xcb_get_property_value(p), 1, (size_t)xcb_get_property_value_length(p), stdout);
+            printf("\n");
+            return 0;
+        }
+        free(e);
+    }
+    return 1;
+}

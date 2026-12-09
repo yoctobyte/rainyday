@@ -9,8 +9,10 @@ for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || expo
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/not-x11.XXXXXX")
 trap '[[ -n ${xvfb:-} ]] && kill "$xvfb" 2>/dev/null; rm -rf -- "$work"' EXIT
-cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/not-x11" "$here/../not/not-x11.c" $(pkg-config --cflags --libs xcb xcb-shm) || exit 1
+cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/not-x11" "$here/../not/not-x11.c" $(pkg-config --cflags --libs xcb xcb-shm xcb-shape xcb-xfixes) || exit 1
 cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/test" "$here/not-x11-test.c" || exit 1
+cc -O2 -Wall -Wextra -o "$work/xclipmini" "$here/xclipmini.c" $(pkg-config --cflags --libs xcb) || exit 1
+export XCLIPMINI=$work/xclipmini         # (the clipboard's part: a host program's side)
 d=${NOT_X11_DISPLAY:-:93}
 unset WAYLAND_DISPLAY                   # (all of it on Xvfb, the file chooser too, never the session's desktop)
 Xvfb "$d" -screen 0 640x480x24 -br -nolisten tcp > "$work/xvfb.log" 2>&1 &

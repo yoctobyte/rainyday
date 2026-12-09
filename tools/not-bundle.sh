@@ -20,7 +20,7 @@ trap 'rm -rf -- "$b"' EXIT
 $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm
 $CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c"
 $CC -I"$here/../include/uapi" -I"$here/../not" -o "$b/not-ppm" "$here/../not/not-ppm.c"
-[[ ${X11:-1} == 0 ]] || $CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb -lXau -lXdmcp
+[[ ${X11:-1} == 0 ]] || $CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb-xfixes -lxcb -lXau -lXdmcp
 install -D -m 755 "$b/not" "$root/bin/not"
 for f in peload not-ppm not-x11; do [[ -f $b/$f ]] && install -D -m 755 "$b/$f" "$root/usr/lib/not/$f"; done
 d=$root/usr/lib/not/c/ReactOS

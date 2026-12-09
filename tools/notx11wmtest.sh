@@ -14,7 +14,7 @@ P=${PANORAMA:-$HOME/panorama}
 bin=$P/work/build/ref/panorama
 for t in "$bin" Xwayland xdotool xprop nc foot; do command -v "$t" >/dev/null || [ -x "$t" ] || { echo "notx11wmtest: skip: no $t"; exit 0; }; done
 T=$(mktemp -d); trap '[ -n "$KEEP" ] || rm -rf "$T"' EXIT; [ -n "$KEEP" ] && echo "keeping $T"
-cc -O1 -Wall -o "$T/not-x11" "$here/../not/not-x11.c" $(pkg-config --cflags --libs xcb xcb-shm) || exit 1
+cc -O1 -Wall -o "$T/not-x11" "$here/../not/not-x11.c" $(pkg-config --cflags --libs xcb xcb-shm xcb-shape xcb-xfixes) || exit 1
 cc -O1 -Wall -o "$T/drive" "$here/notx11drive.c" || exit 1
 mkdir -p "$T/cfg"
 mkfifo "$T/in"

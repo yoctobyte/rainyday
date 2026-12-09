@@ -73,5 +73,7 @@ uint64_t wnd_top_hwnd(uint64_t hwnd);           /* a window's top-level window (
    comes to host_answer (nt_host.c) */
 int display_file_dialog(uint64_t cookie, uint64_t owner, int save, uint32_t flags, uint32_t index,
                         const char *body, uint32_t len);
+void display_clip_offer(const char *utf8, size_t n);   /* the clipboard's text to the host's (utf8 0: none) */
+void win_clip_host(const char *utf8, size_t n); /* the host's clipboard's text came (nt_win.c) */
 void win_focus(uint64_t hwnd, int on);          /* the host's focus came (1) or went (0) */
 void win_host_pos(uint64_t hwnd, const int32_t a[4]);   /* the host moved or sized it: x y w h */         /* l t r b; 0 0 0 0: the whole screen */

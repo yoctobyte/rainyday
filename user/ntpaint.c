@@ -247,9 +247,44 @@ static LRESULT CALLBACK oc_kid(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+/* "clip": the clipboard's text shown (\r \n as such, UTF-8), then its own put there (the host's clipboard, with a
+   display helper: tools/notxtest.sh) */
+static int clip_mode(void)
+{
+    char got[256] = "", show[512];
+    if (!OpenClipboard(0))
+        return 1;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    const WCHAR *w = h ? GlobalLock(h) : 0;
+    if (w) {
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, got, sizeof got, 0, 0);
+        GlobalUnlock(h);
+    }
+    size_t k = 0;
+    for (const char *p = got; *p && k + 3 < sizeof show; p++) {
+        if (*p == '\r' || *p == '\n')
+            show[k++] = '\\', show[k++] = *p == '\r' ? 'r' : 'n';
+        else
+            show[k++] = *p;
+    }
+    show[k] = 0;
+    printf("ntpaint: clip got [%s]\n", show);
+    static const WCHAR mine[] = L"from windows\r\nzwei \x00fc";
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof mine);
+    memcpy(GlobalLock(g), mine, sizeof mine);
+    GlobalUnlock(g);
+    EmptyClipboard();
+    BOOL set = SetClipboardData(CF_UNICODETEXT, g) != 0;
+    CloseClipboard();
+    printf("ntpaint: clip set %d\n", set);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "clip"))
+        return clip_mode();
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(0);

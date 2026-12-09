@@ -9027,6 +9027,105 @@ static void clip_process_gone(int pid)
         clip_open_t = 0, clip_open_w = 0;
 }
 
+/* ---- the host desktop's clipboard (its text), through the display helper (BKM_CLIP) ---- */
+
+static char *clip_host_pending;         /* (the host's text, come while a program had the clipboard open) */
+static size_t clip_host_pending_n;
+
+/* the clipboard's text as UTF-8 with \n lines (a Windows program's: CF_UNICODETEXT, else CF_TEXT as Latin-1);
+   0: none, or not rendered yet (delayed) */
+static char *clip_text_utf8(size_t *n)
+{
+    struct clipel *e = clip_find(CF_UNICODETEXT);
+    struct cdata *d = e && e->global ? cdata_get(e->data) : 0;
+    int wide = d != 0;
+    if (!d) {
+        e = clip_find(CF_TEXT);
+        d = e && e->global ? cdata_get(e->data) : 0;
+    }
+    if (!d)
+        return 0;
+    size_t units = wide ? d->size / 2 : d->size;
+    char *o = malloc(units * 3 + 1);
+    if (!o)
+        return 0;
+    size_t k = 0;
+    const uint16_t *w = (const uint16_t *)d->bytes;
+    for (size_t i = 0; i < units; i++) {
+        uint32_t ch = wide ? w[i] : d->bytes[i];
+        if (!ch)
+            break;
+        if (wide && ch >= 0xD800 && ch < 0xDC00 && i + 1 < units && w[i + 1] >= 0xDC00 && w[i + 1] < 0xE000)
+            ch = 0x10000 + ((ch - 0xD800) << 10) + (w[++i] - 0xDC00u);
+        if (ch == '\r' && (wide ? (i + 1 < units && w[i + 1] == '\n') : (i + 1 < units && d->bytes[i + 1] == '\n')))
+            continue;                   /* (CR LF: the host's \n) */
+        k += utf8(ch, o + k);
+    }
+    o[k] = 0;
+    *n = k;
+    return o;
+}
+
+static void clip_host_apply(const char *u8, size_t n)
+{
+    uint16_t *w = malloc((2 * n + 1) * 2);
+    if (!w)
+        return;
+    size_t k = 0;
+    const unsigned char *p = (const unsigned char *)u8, *end = p + n;
+    while (p < end) {                   /* (UTF-8 to UTF-16, \n to CR LF) */
+        uint32_t ch = *p++;
+        if (ch >= 0xC0) {
+            int more = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1;
+            ch &= 0x3Fu >> more;
+            while (more-- && p < end && (*p & 0xC0) == 0x80)
+                ch = ch << 6 | (*p++ & 0x3F);
+        }
+        if (!ch)
+            break;
+        if (ch == '\n' && !(k && w[k - 1] == '\r'))
+            w[k++] = '\r';
+        if (ch >= 0x10000) {
+            ch -= 0x10000;
+            w[k++] = (uint16_t)(0xD800 | ch >> 10);
+            w[k++] = (uint16_t)(0xDC00 | (ch & 0x3FF));
+        } else
+            w[k++] = (uint16_t)ch;
+    }
+    w[k++] = 0;
+    uint64_t h = cdata_new(w, (uint32_t)(k * 2));
+    free(w);
+    if (!h)
+        return;
+    if (clip_owner_w)
+        clip_notify(clip_owner_w, WM_DESTROYCLIPBOARD, 0, 0);
+    clip_empty_data();
+    clip_owner_w = 0;
+    clip_put(CF_UNICODETEXT, h, 1);
+    uint32_t lcid = 0x409;
+    uint64_t lh = cdata_new(&lcid, 4);
+    if (lh)
+        clip_put(CF_LOCALE, lh, 1);
+    clip_put(CF_TEXT, CLIP_SYNTH, 0);
+    clip_put(CF_OEMTEXT, CLIP_SYNTH, 0);
+    clip_seq++;
+    clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
+}
+
+/* the host's clipboard changed to this text: NOT's now (once nobody has it open) */
+void win_clip_host(const char *u8, size_t n)
+{
+    if (clip_open_t) {
+        free(clip_host_pending);
+        clip_host_pending = malloc(n ? n : 1);
+        clip_host_pending_n = clip_host_pending ? n : 0;
+        if (clip_host_pending)
+            memcpy(clip_host_pending, u8, n);
+        return;
+    }
+    clip_host_apply(u8, n);
+}
+
 /* NtUserOpenClipboard(hwnd, unused) */
 void nt_user_open_clipboard(struct call *c)
 {
@@ -9073,6 +9172,16 @@ void nt_user_close_clipboard(struct call *c)
         if (!uni && (text || oem))
             clip_put(CF_UNICODETEXT, CLIP_SYNTH, 0);
         clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
+        size_t n = 0;
+        char *t = clip_text_utf8(&n);   /* (the host's clipboard offers it; no text: not ours there any more) */
+        display_clip_offer(t, n);
+        free(t);
+        free(clip_host_pending);        /* (the program's change came after the host's) */
+        clip_host_pending = 0;
+    } else if (clip_host_pending) {
+        clip_host_apply(clip_host_pending, clip_host_pending_n);
+        free(clip_host_pending);
+        clip_host_pending = 0;
     }
     done_value(c, 1);
 }

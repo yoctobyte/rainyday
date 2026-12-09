@@ -60,6 +60,64 @@ static uint32_t wait_for(uint32_t type, struct bkmsg *r, char *body, size_t n)
     }
 }
 
+/* the helper's next BKM_CLIP: its text (from the fd) into t; its length (-1: none, or no fd) */
+static int wait_clip(char *t, size_t n)
+{
+    for (;;) {
+        struct bkmsg r;
+        char skip[BKM_MAX];
+        union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
+        struct iovec v = { &r, sizeof r };
+        struct msghdr h = { 0, 0, &v, 1, cm.b, sizeof cm.b, 0 };
+        if (recvmsg(sock, &h, MSG_WAITALL) != (ssize_t)sizeof r || r.len > sizeof skip ||
+            (r.len && recv(sock, skip, r.len, MSG_WAITALL) != (ssize_t)r.len)) {
+            fprintf(stderr, "not-x11-test: the helper went\n");
+            exit(1);
+        }
+        int fd = -1;
+        for (struct cmsghdr *c = CMSG_FIRSTHDR(&h); c; c = CMSG_NXTHDR(&h, c))
+            if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+                memcpy(&fd, CMSG_DATA(c), sizeof fd);
+        if (r.type != BKM_CLIP) {
+            if (fd >= 0)
+                close(fd);
+            continue;
+        }
+        int len = fd >= 0 && r.a[0] >= 0 && (size_t)r.a[0] < n ? (int)pread(fd, t, (size_t)r.a[0], 0) : -1;
+        if (fd >= 0)
+            close(fd);
+        if (len >= 0)
+            t[len] = 0;
+        return len;
+    }
+}
+
+/* NOT's clipboard text offered (0: none any more) */
+static void clip_offer(const char *t)
+{
+    int fd = t ? memfd_create("clip", 0) : -1;
+    if (t && (fd < 0 || write(fd, t, strlen(t)) != (ssize_t)strlen(t))) {
+        perror("memfd");
+        exit(1);
+    }
+    sendm(BKM_CLIP, 0, 0, t ? (int32_t)strlen(t) : 0, 0, 0, 0, t ? 1 : 0, 0, fd);
+    if (fd >= 0)
+        close(fd);
+}
+
+/* a command's output's first line (its \n cut) */
+static void run_line(const char *cmd, char *o, size_t n)
+{
+    FILE *p = popen(cmd, "r");
+    o[0] = 0;
+    if (p) {
+        if (!fgets(o, (int)n, p))
+            o[0] = 0;
+        pclose(p);
+    }
+    o[strcspn(o, "\n")] = 0;
+}
+
 static void sync_(void)
 {
     static uint64_t cookie;
@@ -241,6 +299,35 @@ int main(int argc, char **argv)
             check("file chooser: kept over its owner (WM_TRANSIENT_FOR: NOT's window)", strstr(tc, "\"not\"") != 0);
         } else
             printf("not-x11-test: (no zenity or xdotool: that part skipped)\n");
+    }
+    const char *xc = getenv("XCLIPMINI");     /* the clipboard both ways, xclipmini the host's program */
+    if (xc) {
+        char cmd[512], got[256], line[256];
+        snprintf(cmd, sizeof cmd, "%s set 'from the host ä' &", xc);
+        if (system(cmd) != 0)
+            fails++;
+        int n = wait_clip(got, sizeof got);
+        check("clipboard: the host's text came (XFIXES: its owner changed)", n >= 0 && !strcmp(got, "from the host ä"));
+        clip_offer("from NOT é\nline two");
+        sync_();
+        snprintf(cmd, sizeof cmd, "%s get | head -c 200 | tr '\\n' '|'", xc);
+        run_line(cmd, line, sizeof line);
+        check("clipboard: NOT's text given to a host program (UTF8_STRING)", !strcmp(line, "from NOT é|line two|"));
+        snprintf(cmd, sizeof cmd, "%s get STRING | head -1 | od -An -tx1 | tr -d ' \\n'", xc);
+        run_line(cmd, line, sizeof line);
+        check("clipboard: as STRING, Latin-1", !strcmp(line, "66726f6d204e4f5420e90a"));
+        snprintf(cmd, sizeof cmd, "%s get TARGETS >/dev/null && %s set 'second' &", xc, xc);
+        if (system(cmd) != 0)
+            fails++;
+        n = wait_clip(got, sizeof got);
+        check("clipboard: ours taken by the host: its text came", n >= 0 && !strcmp(got, "second"));
+        clip_offer("again");
+        sync_();
+        clip_offer(0);
+        sync_();
+        snprintf(cmd, sizeof cmd, "%s get", xc);
+        run_line(cmd, line, sizeof line);
+        check("clipboard: no text any more: no owner", !strcmp(line, "none"));
     }
     sendm(BKM_DESTROY, 0x10022, 0, 0, 0, 0, 0, 0, 0, -1);
     sendm(BKM_DESTROY, 0x10024, 0, 0, 0, 0, 0, 0, 0, -1);

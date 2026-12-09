@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -101,10 +102,10 @@ static int remote_start(const char *name, const char *arg)
         return -1;
     }
     rfd = sv[0];
-    /* its HELLO (5 s at most) */
+    /* its HELLO (15 s at most: a loaded machine, a slow X server) */
     struct bkmsg m;
     struct pollfd p = { rfd, POLLIN, 0 };
-    if (poll(&p, 1, 5000) != 1 || recv(rfd, &m, sizeof m, MSG_WAITALL) != (ssize_t)sizeof m || m.type != BKM_HELLO) {
+    if (poll(&p, 1, 15000) != 1 || recv(rfd, &m, sizeof m, MSG_WAITALL) != (ssize_t)sizeof m || m.type != BKM_HELLO) {
         remote_lost("no hello");
         return -1;
     }
@@ -467,6 +468,30 @@ void display_flush(void)
     }
 }
 
+void display_clip_offer(const char *utf8, size_t n)
+{
+    if (!bk || rfd < 0)
+        return;
+    int32_t a[4] = { (int32_t)n, 0, 0, 0 };
+    if (!utf8) {
+        remote_send(BKM_CLIP, 0, 0, a, 0, 0, 0, -1);
+        return;
+    }
+    int fd = memfd_create("not-clip", MFD_CLOEXEC);
+    if (fd < 0)
+        return;
+    for (size_t at = 0; at < n;) {
+        ssize_t k = write(fd, utf8 + at, n - at);
+        if (k <= 0) {
+            close(fd);
+            return;
+        }
+        at += (size_t)k;
+    }
+    remote_send(BKM_CLIP, 0, 0, a, 1, 0, 0, fd);
+    close(fd);
+}
+
 int display_file_dialog(uint64_t cookie, uint64_t owner, int save, uint32_t flags, uint32_t index,
                         const char *body, uint32_t len)
 {
@@ -490,11 +515,35 @@ void display_input(void)
     struct bkmsg m;
     char skip[256];
     static char body[BKM_MAX];
-    ssize_t n = recv(rfd, &m, sizeof m, MSG_WAITALL);
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
+    struct iovec v = { &m, sizeof m };
+    struct msghdr mh = { 0, 0, &v, 1, cm.b, sizeof cm.b, 0 };
+    ssize_t n = recvmsg(rfd, &mh, MSG_CMSG_CLOEXEC);
+    int fd = -1;
+    for (struct cmsghdr *c = n > 0 ? CMSG_FIRSTHDR(&mh) : 0; c; c = CMSG_NXTHDR(&mh, c))
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+            memcpy(&fd, CMSG_DATA(c), sizeof fd);
+    if (n > 0 && (size_t)n < sizeof m && recv(rfd, (char *)&m + n, sizeof m - (size_t)n, MSG_WAITALL) == (ssize_t)(sizeof m - (size_t)n))
+        n = sizeof m;
     if (n != (ssize_t)sizeof m) {
+        if (fd >= 0)
+            close(fd);
         remote_lost(n == 0 ? "it ended" : "a short message");
         return;
     }
+    if (m.type == BKM_CLIP && !m.len) {     /* (the host's clipboard's text: in the fd) */
+        uint32_t len = (uint32_t)m.a[0];
+        char *t = fd >= 0 && m.kind == 1 && len <= (16u << 20) ? malloc(len + 1) : 0;
+        if (t && pread(fd, t, len, 0) == (ssize_t)len)
+            win_clip_host(t, len);
+        free(t);
+        if (fd >= 0)
+            close(fd);
+        display_flush();
+        return;
+    }
+    if (fd >= 0)
+        close(fd);
     if (m.type == BKM_FILEDIALOG && m.len <= sizeof body) {    /* (the chooser's answer: its paths) */
         if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
             remote_lost("a short message");

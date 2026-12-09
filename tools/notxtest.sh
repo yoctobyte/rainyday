@@ -23,7 +23,8 @@ b=$work/b; mkdir -p "$b"
 $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
 $CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c" || exit 1
 # (static here: the root has no musl libxcb build; the helper itself is any X client)
-$CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb -lXau -lXdmcp || exit 1
+$CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb-xfixes -lxcb -lXau -lXdmcp || exit 1
+$CC -o "$b/xclipmini" "$here/xclipmini.c" -lxcb -lXau -lXdmcp || exit 1
 x86_64-w64-mingw32-gcc -O2 -Wall -o "$b/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll)
@@ -43,6 +44,7 @@ install -D -m 755 "$b/not" "$tree/bin/not"
 install -D -m 755 "$b/peload" "$tree/usr/lib/not/peload"
 install -D -m 755 "$b/not-x11" "$tree/usr/lib/not/not-x11"
 install -D -m 755 "$b/ntpaint.exe" "$tree/bin/ntpaint.exe"
+install -D -m 755 "$b/xclipmini" "$tree/bin/xclipmini"
 s32=$tree/usr/lib/not/c/ReactOS/system32; mkdir -p "$s32" "$tree/var/lib/not"
 for f in "${ros_files[@]}"; do cp "$ros/$f" "$s32/" || exit 1; done
 [[ -n ${sxs:-} && -d $sxs ]] && { mkdir -p "$tree/usr/lib/not/c/ReactOS/winsxs/manifests"; cp "$sxs"/*.manifest "$tree/usr/lib/not/c/ReactOS/winsxs/manifests/"; }
@@ -75,7 +77,7 @@ i=0; while [ ! -e /tmp/.X11-unix/X0 ] && kill -0 $x 2>/dev/null && [ $i -lt 200 
 if [ -e /tmp/.X11-unix/X0 ]; then echo "notx: xorg up"; else echo "notx: xorg gone"; tail -20 /tmp/Xorg.out | sed 's/^/xorg: /'; fi
 export DISPLAY=:0
 NOT_DISPLAY=x11 not > /tmp/not.log 2>&1 &
-i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 250 ]; do sleep 0.1; i=$((i + 1)); done
 ps | grep -q '[n]ot-x11' && echo "notx: not-x11 running"
 timeout 60 ntpaint.exe 25 > /tmp/paint.out 2>&1 &
 p=$!
@@ -86,7 +88,12 @@ echo "notx: screen please"
 i=0; while [ ! -e /tmp/dumped ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 sleep 5
 wait $p; echo "notx: ntpaint status $?"
-sed 's/^/notx: log: /' /tmp/not.log | grep -v 'NtYieldExecution' | tail -20
+xclipmini set "$(printf 'from the host\nline 2 \303\244')" > /dev/null &   # (the clipboard both ways: a host program's text)
+sleep 1
+timeout 30 ntpaint.exe clip > /tmp/clip.out 2>&1; sed 's/^/notx: /' /tmp/clip.out
+sleep 1
+echo "notx: host clip [$(xclipmini get | tr '\n' '|')]"
+grep -v 'ros: ' /tmp/not.log | sed 's/^/notx: log: /' | tail -30   # (NOT's own lines; ReactOS's debug output left out)
 grep -E '\(EE\)' /tmp/Xorg.log | head -5 | sed 's/^/xorg: /'
 echo NOTX-DONE
 poweroff -f
@@ -127,6 +134,8 @@ need '^notx: xorg up'
 need '^notx: not-x11 running'
 need '^notx: ntpaint: the background white, the rectangle red, its edges exact'
 need '^notx: ntpaint status 0'
+need '^notx: ntpaint: clip got \[from the host\\r\\nline 2 ä\]'   # (the host's text in a Windows program, CR LF lines)
+need '^notx: host clip \[from windows|zwei ü|\]'                  # (and its text in the host's clipboard)
 # the screen: client area at 4,22 (the window at 0,0); white at client 5,5, red at 20,20 and 49,29, white at 50,30
 if [[ -f $shot ]]; then
   r=$(python3 -I - "$shot" <<'EOP'

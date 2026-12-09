@@ -18,7 +18,12 @@
    as _NET_ACTIVE_WINDOW (no manager: SetInputFocus).
    Window regions (SetWindowRgn, BKM_SHAPE) as the SHAPE extension's
    bounding shape, where the server has it.
-     cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm xcb-shape) */
+   The clipboard's text both ways (BKM_CLIP): NOT's offered as the
+   CLIPBOARD selection's owner (UTF8_STRING, STRING, TEXT; no INCR: up to
+   the server's request size); the host's fetched as UTF8_STRING (else
+   STRING) when its owner changes, which XFIXES tells (without it: when
+   ours is taken).
+     cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm xcb-shape xcb-xfixes) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -36,6 +41,7 @@
 #include <xcb/shape.h>
 #include <xcb/shm.h>
 #include <xcb/xcb.h>
+#include <xcb/xfixes.h>
 
 #include "backend_proto.h"
 
@@ -91,6 +97,25 @@ static void say(const struct bkmsg *m)
 {
     if (send(sock, m, sizeof *m, MSG_NOSIGNAL) != (ssize_t)sizeof *m)
         exit(0);                        /* (NOT gone) */
+}
+
+/* a message with an fd attached */
+static void say_fd(const struct bkmsg *m, int fd)
+{
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
+    memset(&cm, 0, sizeof cm);
+    struct iovec v = { (void *)m, sizeof *m };
+    struct msghdr h = { 0, 0, &v, 1, cm.b, sizeof cm.b, 0 };
+    struct cmsghdr *c = CMSG_FIRSTHDR(&h);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fd, sizeof fd);
+    ssize_t n = sendmsg(sock, &h, MSG_NOSIGNAL);
+    if (n >= 0 && (size_t)n < sizeof *m && send(sock, (const char *)m + n, sizeof *m - (size_t)n, MSG_NOSIGNAL) < 0)
+        n = -1;
+    if (n < 0)
+        exit(0);
 }
 
 /* buffer pixels l t r b to the window */
@@ -649,6 +674,159 @@ static void chooser_ask(const struct bkmsg *m, const char *data)
         chooser_answer(2);
 }
 
+/* ---- the clipboard (BKM_CLIP) ---- */
+
+static xcb_window_t clipw;              /* ours: owns CLIPBOARD for NOT, gets the host's into a property */
+static xcb_atom_t a_clipboard, a_targets, a_text, a_incr, a_not_clip;
+static char *clip_text;                 /* NOT's, while we own CLIPBOARD */
+static uint32_t clip_len;
+static int clip_fixes;                  /* XFIXES tells the owner's changes */
+static int clip_asking;                 /* 1: UTF8_STRING asked of the host's owner, 2: STRING */
+
+static void clip_fetch(xcb_window_t owner, xcb_timestamp_t t);
+
+static void clip_init(void)
+{
+    a_clipboard = atom("CLIPBOARD");
+    a_targets = atom("TARGETS");
+    a_text = atom("TEXT");
+    a_incr = atom("INCR");
+    a_not_clip = atom("NOT_CLIPBOARD");
+    clipw = xcb_generate_id(x);
+    uint32_t ev = XCB_EVENT_MASK_PROPERTY_CHANGE;
+    xcb_create_window(x, 0, clipw, scr->root, -10, -10, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, 0, XCB_CW_EVENT_MASK, &ev);
+    const xcb_query_extension_reply_t *e = xcb_get_extension_data(x, &xcb_xfixes_id);
+    if (e && e->present) {
+        xcb_xfixes_query_version_reply_t *v = xcb_xfixes_query_version_reply(x, xcb_xfixes_query_version(x, 5, 0), 0);
+        clip_fixes = v != 0;
+        free(v);
+        if (clip_fixes)
+            xcb_xfixes_select_selection_input(x, clipw, a_clipboard, XCB_XFIXES_SELECTION_EVENT_MASK_SET_SELECTION_OWNER |
+                                              XCB_XFIXES_SELECTION_EVENT_MASK_SELECTION_WINDOW_DESTROY |
+                                              XCB_XFIXES_SELECTION_EVENT_MASK_SELECTION_CLIENT_CLOSE);
+    }
+    xcb_get_selection_owner_reply_t *o = xcb_get_selection_owner_reply(x, xcb_get_selection_owner(x, a_clipboard), 0);
+    if (o)                              /* (what the host's clipboard has now: NOT's from the start) */
+        clip_fetch(o->owner, XCB_CURRENT_TIME);
+    free(o);
+}
+
+/* NOT's text: ours to offer (kind 1, the fd's), or not any more (kind 0) */
+static void clip_offer(const struct bkmsg *m, int fd)
+{
+    free(clip_text);
+    clip_text = 0;
+    clip_len = 0;
+    if (m->kind == 1 && fd >= 0 && m->a[0] >= 0 && (clip_text = malloc((size_t)m->a[0] + 1))) {
+        clip_len = (uint32_t)m->a[0];
+        if (pread(fd, clip_text, clip_len, 0) != (ssize_t)clip_len) {
+            free(clip_text);
+            clip_text = 0;
+            clip_len = 0;
+        }
+    }
+    if (clip_text)
+        xcb_set_selection_owner(x, clipw, a_clipboard, XCB_CURRENT_TIME);
+    else {
+        xcb_get_selection_owner_reply_t *o = xcb_get_selection_owner_reply(x, xcb_get_selection_owner(x, a_clipboard), 0);
+        if (o && o->owner == clipw)
+            xcb_set_selection_owner(x, XCB_NONE, a_clipboard, XCB_CURRENT_TIME);
+        free(o);
+    }
+}
+
+/* a host program asks for ours */
+static void clip_request(const xcb_selection_request_event_t *r)
+{
+    xcb_selection_notify_event_t n = { XCB_SELECTION_NOTIFY, 0, 0, r->time, r->requestor, r->selection, r->target,
+                                       r->property ? r->property : r->target };
+    uint32_t max = xcb_get_maximum_request_length(x) * 4u - 64;
+    if (r->selection != a_clipboard || !clip_text || r->owner != clipw)
+        n.property = XCB_NONE;
+    else if (r->target == a_targets) {
+        xcb_atom_t t[4] = { a_targets, a_utf8, XCB_ATOM_STRING, a_text };
+        xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, XCB_ATOM_ATOM, 32, 4, t);
+    } else if ((r->target == a_utf8 || r->target == a_text) && clip_len <= max)
+        xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, a_utf8, 8, clip_len, clip_text);
+    else if (r->target == XCB_ATOM_STRING && clip_len <= max) {
+        char *l = malloc(clip_len + 1);         /* (Latin-1: what it can't hold, '?') */
+        uint32_t k = 0;
+        const unsigned char *p = (const unsigned char *)clip_text, *end = p + clip_len;
+        while (l && p < end) {
+            uint32_t ch = *p++;
+            if (ch >= 0xC0) {
+                int more = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1;
+                ch &= 0x3Fu >> more;
+                while (more-- && p < end && (*p & 0xC0) == 0x80)
+                    ch = ch << 6 | (*p++ & 0x3F);
+            }
+            l[k++] = ch < 0x100 ? (char)ch : '?';
+        }
+        if (l)
+            xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, XCB_ATOM_STRING, 8, k, l);
+        else
+            n.property = XCB_NONE;
+        free(l);
+    } else
+        n.property = XCB_NONE;
+    xcb_send_event(x, 0, r->requestor, 0, (const char *)&n);
+}
+
+/* the host's owner changed: its text asked for (UTF8_STRING first) */
+static void clip_fetch(xcb_window_t owner, xcb_timestamp_t t)
+{
+    if (owner == clipw || owner == XCB_NONE)
+        return;
+    clip_asking = 1;
+    xcb_convert_selection(x, clipw, a_clipboard, a_utf8, a_not_clip, t);
+}
+
+/* its answer: the text to NOT */
+static void clip_got(const xcb_selection_notify_event_t *n)
+{
+    if (n->requestor != clipw || n->selection != a_clipboard || !clip_asking)
+        return;
+    if (n->property == XCB_NONE) {
+        if (clip_asking == 1) {         /* (no UTF8_STRING: STRING) */
+            clip_asking = 2;
+            xcb_convert_selection(x, clipw, a_clipboard, XCB_ATOM_STRING, a_not_clip, n->time);
+        } else
+            clip_asking = 0;
+        return;
+    }
+    int latin1 = clip_asking == 2;
+    clip_asking = 0;
+    xcb_get_property_reply_t *p = xcb_get_property_reply(x, xcb_get_property(x, 1, clipw, a_not_clip, XCB_GET_PROPERTY_TYPE_ANY,
+                                                                           0, 16u << 20 >> 2), 0);
+    if (!p)
+        return;
+    if (p->type == a_incr || p->format != 8) {
+        if (p->type == a_incr)
+            fprintf(stderr, "not-x11: the host's clipboard: too big (INCR: not yet)\n");
+        free(p);
+        return;
+    }
+    uint32_t len = (uint32_t)xcb_get_property_value_length(p);
+    const unsigned char *v = xcb_get_property_value(p);
+    char *u = malloc(len * 2 + 1);
+    uint32_t k = 0;
+    for (uint32_t i = 0; u && i < len; i++) {
+        if (latin1 && v[i] >= 0x80)
+            u[k++] = (char)(0xC0 | v[i] >> 6), u[k++] = (char)(0x80 | (v[i] & 0x3F));
+        else
+            u[k++] = (char)v[i];
+    }
+    free(p);
+    int fd = u ? memfd_create("not-x11-clip", MFD_CLOEXEC) : -1;
+    if (fd >= 0 && write(fd, u, k) == (ssize_t)k) {
+        struct bkmsg m = { BKM_CLIP, 0, 0, 0, { (int32_t)k, 0, 0, 0 }, 1, 0 };
+        say_fd(&m, fd);
+    }
+    if (fd >= 0)
+        close(fd);
+    free(u);
+}
+
 static void handle(const struct bkmsg *m, const char *data, int fd)
 {
     struct win *w = m->type == BKM_CREATE ? 0 : win_of(m->id);
@@ -769,6 +947,9 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         break;
     case BKM_FILEDIALOG:
         chooser_ask(m, data);
+        break;
+    case BKM_CLIP:
+        clip_offer(m, fd);
         break;
     case BKM_SYNC: {
         free(xcb_get_input_focus_reply(x, xcb_get_input_focus(x), 0));     /* (a round trip: all before is done) */
@@ -907,7 +1088,35 @@ static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t
 
 static void event(xcb_generic_event_t *e)
 {
+    const xcb_query_extension_reply_t *fx = clip_fixes ? xcb_get_extension_data(x, &xcb_xfixes_id) : 0;
+    if (fx && (e->response_type & 0x7F) == fx->first_event + XCB_XFIXES_SELECTION_NOTIFY) {
+        xcb_xfixes_selection_notify_event_t *s = (xcb_xfixes_selection_notify_event_t *)e;
+        if (s->selection == a_clipboard)
+            clip_fetch(s->owner, s->selection_timestamp);
+        return;
+    }
     switch (e->response_type & 0x7F) {
+    case XCB_SELECTION_REQUEST:
+        clip_request((xcb_selection_request_event_t *)e);
+        break;
+    case XCB_SELECTION_NOTIFY:
+        clip_got((xcb_selection_notify_event_t *)e);
+        break;
+    case XCB_SELECTION_CLEAR: {         /* (ours taken: the new owner's text, if XFIXES won't tell) */
+        xcb_selection_clear_event_t *c = (xcb_selection_clear_event_t *)e;
+        if (c->selection == a_clipboard && c->owner == clipw) {
+            free(clip_text);
+            clip_text = 0;
+            clip_len = 0;
+            if (!clip_fixes) {
+                xcb_get_selection_owner_reply_t *o = xcb_get_selection_owner_reply(x, xcb_get_selection_owner(x, a_clipboard), 0);
+                if (o)
+                    clip_fetch(o->owner, c->time);
+                free(o);
+            }
+        }
+        break;
+    }
     case XCB_EXPOSE: {
         xcb_expose_event_t *ex = (xcb_expose_event_t *)e;
         for (int i = 0; i < NWIN; i++)
@@ -1051,6 +1260,7 @@ int main(int argc, char **argv)
     keymap_load();
     a_net_pid = atom("_NET_WM_PID");
     root_watch(0);                      /* (the root's: _NET_WORKAREA) */
+    clip_init();
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
     say(&hello);
     workarea();
