@@ -22,6 +22,10 @@
 # user drv-net under seccomp), and their interfaces get DHCP as they come.
 # NETDIR=DIR: the same system for a network boot too, DIR a TFTP root
 # (tools/mknetboot.sh; docs/netboot.md).
+# NOT_PROGS="notepad.exe ...": NOT (ticket 0084) and those ReactOS programs with
+# all they need (tools/not-bundle.sh: ROS_SYSTEM32 ReactOS's system32, its
+# Fonts and winsxs beside it; Rainyday's patched DLLs), NOT's own face
+# OpenDyslexic with its licence (tools/fetch-fonts.sh into the payload first).
 # SSH_KEYS=FILE: an ssh server too (dropbear, unless the userland has it
 # from DROPBEAR=a bundle, default $RAINYDAY_PAYLOAD/dropbear.tgz: the
 # binaries and their libraries), root's authorized_keys FILE; keys only
@@ -55,6 +59,11 @@ if [[ -n ${SSH_KEYS:-} ]]; then
     for l in "$db"/lib/*; do [[ -e $t/usr/lib/${l##*/} || -e $t/lib/${l##*/} ]] || install -m 755 "$l" "$t/usr/lib/"; done
   fi
   mkdir -p "$t/etc/dropbear"
+fi
+if [[ -n ${NOT_PROGS:-} ]]; then
+  : "${ROS_SYSTEM32:?mklive: NOT_PROGS needs ROS_SYSTEM32, the system32 of a ReactOS tree}"
+  # shellcheck disable=SC2086
+  "$here/not-bundle.sh" "$t" $NOT_PROGS
 fi
 usbhid=${USBHID:-$here/../drivers/build/usbhid}
 rumpusb=

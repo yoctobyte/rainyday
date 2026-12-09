@@ -47,7 +47,13 @@ chmod 755 "$d"/system32/*.exe "$d"/system32/*.EXE 2>/dev/null || true    # (run 
 for a in "$s32"/../winsxs/*_*; do [[ -d $a ]] && cp -r "$a" "$d/winsxs/"; done
 cp "$s32"/../winsxs/manifests/*.manifest "$d/winsxs/manifests/" 2>/dev/null || true
 cp "$s32"/../Fonts/*.ttf "$d/Fonts/" 2>/dev/null || true
-cp "${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}"/fonts/OpenDyslexic-*.otf "$d/Fonts/" 2>/dev/null || true
+od=${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}/fonts   # (NOT's own face, tools/fetch-fonts.sh; its licence with it: the OFL's terms)
+if ls "$od"/OpenDyslexic-*.otf >/dev/null 2>&1; then
+  cp "$od"/OpenDyslexic-*.otf "$d/Fonts/"
+  cp "$od/OpenDyslexic-OFL.txt" "$d/Fonts/" 2>/dev/null || echo "not-bundle: OpenDyslexic without its licence (tools/fetch-fonts.sh)" >&2
+else
+  echo "not-bundle: no OpenDyslexic in $od (tools/fetch-fonts.sh): NOT draws its UI in Tahoma" >&2
+fi
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
 for f in "$patched"/*.dll; do        # (only those the closure took)
