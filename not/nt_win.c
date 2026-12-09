@@ -8846,6 +8846,92 @@ void nt_user_call_hwnd_param(struct call *c)
     done_value(c, 0);
 }
 
+/* NtUserSetClassLong(Ptr)(hwnd, index, value, ansi): its window's class's field (user32 reads them from the CLS
+   itself); the old value. Its extra bytes (index 0 up), GCL_CBWNDEXTRA, GCLP_HBRBACKGROUND, GCLP_HCURSOR,
+   GCLP_HICON, GCLP_HICONSM, GCL_STYLE, GCLP_WNDPROC, GCLP_HMODULE; GCLP_MENUNAME and GCW_ATOM: not yet */
+static uint64_t curobj_handle(uint64_t p) { return p ? A64(OFF(p)) : 0; }
+
+static void set_class_long(struct call *c, uint32_t size)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int32_t idx = (int32_t)arg(c, 1);
+    uint64_t v = arg(c, 2), old = 0;
+    if (!w || !A64(WND(w, pcls))) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t o = OFF(A64(WND(w, pcls)));
+    if (size == 4)
+        v &= 0xFFFFFFFFu;
+    if (idx >= 0) {
+        if ((uint32_t)idx + size > A32(o + W32K_CLS_cbclsExtra)) {
+            set_last_error(c, 87);
+            done_value(c, 0);
+            return;
+        }
+        uint8_t *x = AREA(o + W32K_CLS_SIZE + (uint32_t)idx);
+        memcpy(&old, x, size);
+        memcpy(x, &v, size);
+        done_value(c, old);
+        return;
+    }
+    uint32_t f = 0, f4 = 0, cur = 0;
+    switch (idx) {
+    case -18: f4 = W32K_CLS_cbwndExtra; break;      /* GCL_CBWNDEXTRA */
+    case -26: f4 = W32K_CLS_style; break;           /* GCL_STYLE */
+    case -10: f = W32K_CLS_hbrBackground; break;    /* GCLP_HBRBACKGROUND */
+    case -24: f = W32K_CLS_lpfnWndProc; break;      /* GCLP_WNDPROC (the client's procedure, as registered) */
+    case -16: f = W32K_CLS_hModule; break;          /* GCLP_HMODULE */
+    case -12: f = W32K_CLS_spcur, cur = 1; break;   /* GCLP_HCURSOR */
+    case -14: f = W32K_CLS_spicn, cur = 1; break;   /* GCLP_HICON */
+    case -34: f = W32K_CLS_spicnSm, cur = 1; break; /* GCLP_HICONSM */
+    default:
+        fprintf(stderr, "not: SetClassLong: index %d not yet\n", idx);
+        set_last_error(c, 87);
+        done_value(c, 0);
+        return;
+    }
+    if (f4) {
+        old = A32(o + f4);
+        A32(o + f4) = (uint32_t)v;
+    } else if (cur) {
+        uint64_t obj = v ? cursor_obj(v) : 0;
+        if (v && !obj) {
+            set_last_error(c, idx == -12 ? 1402 /* ERROR_INVALID_CURSOR_HANDLE */ : 1414 /* ..ICON_HANDLE */);
+            done_value(c, 0);
+            return;
+        }
+        old = curobj_handle(A64(o + f));
+        A64(o + f) = obj;
+    } else {
+        old = A64(o + f);
+        A64(o + f) = v;
+    }
+    done_value(c, old);
+}
+
+void nt_user_set_class_long(struct call *c) { set_class_long(c, 4); }
+void nt_user_set_class_long_ptr(struct call *c) { set_class_long(c, 8); }
+
+/* NtUserSetWindowFNID(hwnd, fnid): user32's controls mark their windows (FNID_DESTROY: on their way out) */
+void nt_user_set_window_fnid(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    uint32_t fnid = (uint32_t)arg(c, 1) & 0xFFFF;
+    if (!w) {
+        done_value(c, 0);
+        return;
+    }
+    if (fnid != 0x4000 /* FNID_DESTROY */ && (fnid < 0x029A || fnid > 0x02AA /* FNID_GHOST */ || (A32(WND(w, fnid)) & 0xFFFF))) {
+        set_last_error(c, 87);
+        done_value(c, 0);
+        return;
+    }
+    A32(WND(w, fnid)) |= fnid;
+    done_value(c, 1);
+}
+
 /* NtUserCallHwnd(hwnd, routine): DEREGISTERSHELLHOOKWINDOW 69, DWP_GETENABLEDPOPUP 70, GETWNDCONTEXTHLPID 71,
    REGISTERSHELLHOOKWINDOW 72, SETMSGBOX 73 (counted back from HWNDPARAM's CLEARWINDOWSTATE, 77) */
 void nt_user_call_hwnd(struct call *c)

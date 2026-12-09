@@ -174,6 +174,20 @@ int main(void)
         if (g1 && s1 && tog && (GetKeyState(VK_SCROLL) & 1) == (ks[VK_SCROLL] & 1))
             printf("ntwin: keyboard state read and set\n");
     }
+    {   /* SetClassLongPtr: the class's fields as GetClassLongPtr reads them (user32: from the class itself) */
+        HBRUSH br = GetSysColorBrush(COLOR_BTNSHADOW);   /* (a handle: user32 reads values under 0x4000 as COLOR_ indexes) */
+        HCURSOR cr = LoadCursorW(0, (LPCWSTR)IDC_CROSS);
+        ULONG_PTR ob = SetClassLongPtrW(h, GCLP_HBRBACKGROUND, (LONG_PTR)br);
+        ULONG_PTR os = SetClassLongPtrW(h, GCL_STYLE, GetClassLongPtrW(h, GCL_STYLE) | CS_DBLCLKS);
+        ULONG_PTR oc = SetClassLongPtrW(h, GCLP_HCURSOR, (LONG_PTR)cr);
+        int ok = GetClassLongPtrW(h, GCLP_HBRBACKGROUND) == (ULONG_PTR)br && (GetClassLongPtrW(h, GCL_STYLE) & CS_DBLCLKS) &&
+                 GetClassLongPtrW(h, GCLP_HCURSOR) == (ULONG_PTR)cr;
+        SetClassLongPtrW(h, GCLP_HBRBACKGROUND, ob);
+        SetClassLongPtrW(h, GCL_STYLE, os);
+        SetClassLongPtrW(h, GCLP_HCURSOR, oc);
+        if (ok && GetClassLongPtrW(h, GCLP_HBRBACKGROUND) == ob && GetClassLongPtrW(h, GCL_STYLE) == os)
+            printf("ntwin: class longs set\n");
+    }
     if (SetWindowContextHelpId(h, 4242) && GetWindowContextHelpId(h) == 4242 && !GetPropW(h, L"SysCH"))
         printf("ntwin: context help id kept\n");
     {   /* the clipboard: text in as Unicode, out as ANSI too (synthesized); a registered format's bytes, its name */
