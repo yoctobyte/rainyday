@@ -18,6 +18,7 @@ struct textmetric {
 };
 
 struct font;
+int font_has_family(const char *name);                 /* (its regular face found) */
 struct font *font_realize(const struct logfont *lf);    /* 0: no face (no fonts here) */
 const struct textmetric *font_metrics(struct font *f);
 int font_face_name(struct font *f, uint16_t *out, int max);

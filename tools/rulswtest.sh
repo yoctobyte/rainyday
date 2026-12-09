@@ -104,6 +104,7 @@ if [[ -z $ros && -n $iso && -f $iso ]] && command -v 7z >/dev/null; then
   7z e -y -o"$work/fonts" "$iso" "${ros_fonts[@]/#/reactos/Fonts/}" >/dev/null || true
 fi
 fonts=${ROS_FONTS:-$work/fonts}
+[[ -z ${ROS_FONTS:-} && -n ${ROS_SYSTEM32:-} && -d $ROS_SYSTEM32/../Fonts ]] && fonts=$ROS_SYSTEM32/../Fonts   # (beside it, as not-bundle.sh)
 m2=()
 if [[ -n $ros ]]; then
   for f in "${ros_files[@]}"; do

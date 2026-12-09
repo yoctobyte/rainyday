@@ -2018,6 +2018,11 @@ static int frame_target(uint32_t w, const int32_t *clip, struct target *t)
     return 0;
 }
 
+int gdi_has_family(const char *name)
+{
+    return font_has_family(name);
+}
+
 void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref)
 {
     struct target t;

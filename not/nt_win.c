@@ -590,14 +590,42 @@ static void props_init(uint32_t w)      /* (an empty list: user32 reads its head
     A32(WND(w, PropListItems)) = 0;
 }
 
-static uint32_t prop_find(uint32_t w, uint16_t atom)
+static uint32_t prop_find_as(uint32_t w, uint16_t atom, int sys)
 {
     uint32_t head = WND(w, PropListHead);
     uint64_t e = A64(head);
     for (uint32_t i = 0; e && OFF(e) != head && i < A32(WND(w, PropListItems)); i++, e = A64(OFF(e)))
-        if (*(uint16_t *)AREA(OFF(e) + 24) == atom && !(*(uint16_t *)AREA(OFF(e) + 26) & 1 /* PROPERTY_FLAG_SYSTEM */))
+        if (*(uint16_t *)AREA(OFF(e) + 24) == atom && !(*(uint16_t *)AREA(OFF(e) + 26) & 1 /* PROPERTY_FLAG_SYSTEM */) == !sys)
             return OFF(e);
     return 0;
+}
+
+static uint32_t prop_find(uint32_t w, uint16_t atom)
+{
+    return prop_find_as(w, atom, 0);
+}
+
+/* a property set (sys: the system's, which GetProp does not see); 0: no room */
+static int prop_set(uint32_t w, uint16_t atom, uint64_t data, int sys)
+{
+    uint32_t p = prop_find_as(w, atom, sys);
+    if (!p) {
+        uint32_t head = WND(w, PropListHead);
+        if (!(p = heap_alloc(PROP_SIZE)))
+            return 0;
+        if (!A64(head))
+            props_init(w);
+        uint64_t first = A64(head);     /* (first on the list) */
+        A64(p) = first;
+        A64(p + 8) = SP(head);
+        A64(OFF(first) + 8) = SP(p);
+        A64(head) = SP(p);
+        *(uint16_t *)AREA(p + 24) = atom;
+        *(uint16_t *)AREA(p + 26) = sys ? 1 : 0;
+        A32(WND(w, PropListItems))++;
+    }
+    A64(p + 16) = data;
+    return 1;
 }
 
 static void prop_unlink(uint32_t w, uint32_t p)
@@ -628,26 +656,7 @@ void nt_user_set_prop(struct call *c)
         done_value(c, 0);
         return;
     }
-    uint32_t p = prop_find(w, atom);
-    if (!p) {
-        uint32_t head = WND(w, PropListHead);
-        if (!(p = heap_alloc(PROP_SIZE))) {
-            done_value(c, 0);
-            return;
-        }
-        if (!A64(head))
-            props_init(w);
-        uint64_t first = A64(head);     /* (first on the list) */
-        A64(p) = first;
-        A64(p + 8) = SP(head);
-        A64(OFF(first) + 8) = SP(p);
-        A64(head) = SP(p);
-        *(uint16_t *)AREA(p + 24) = atom;
-        *(uint16_t *)AREA(p + 26) = 0;
-        A32(WND(w, PropListItems))++;
-    }
-    A64(p + 16) = arg(c, 2);
-    done_value(c, 1);
+    done_value(c, (uint64_t)prop_set(w, atom, arg(c, 2), 0));
 }
 
 /* NtUserRemoveProp(hwnd, atom): its data */
@@ -2427,6 +2436,40 @@ static void caption_button(uint32_t w, const int32_t b[4], char ch, int enabled)
     ring(w, r, syscolor(C_3DLIGHT), syscolor(C_BTNSHADOW));
     gdi_frame_fill(w, r, syscolor(C_BTNFACE));
     int32_t bw = b[2] - b[0], bh = b[3] - b[1], side = bw < bh ? bw : bh, th = 0;
+    static int marlett = -1;
+    if (marlett < 0)
+        marlett = gdi_has_family("Marlett");
+    if (!marlett) {                     /* (no Marlett here: the glyphs drawn as lines, as near as that goes) */
+        uint32_t col = syscolor(enabled ? C_BTNTEXT : C_GRAYTEXT);
+        int32_t s = side * 9 / 16, x0 = b[0] + (bw - s) / 2, y0 = b[1] + (bh - s) / 2, x1 = x0 + s, y1 = y0 + s;
+        if (ch == 'r')                  /* close: a cross */
+            for (int32_t i = 0; i < s - 1; i++) {
+                int32_t a[4] = { x0 + i, y0 + i, x0 + i + 2, y0 + i + 1 }, d[4] = { x1 - i - 2, y0 + i, x1 - i, y0 + i + 1 };
+                gdi_frame_fill(w, a, col);
+                gdi_frame_fill(w, d, col);
+            }
+        else if (ch == '0') {           /* minimize: a bar at the bottom */
+            int32_t a[4] = { x0, y1 - 2, x0 + s * 2 / 3, y1 };
+            gdi_frame_fill(w, a, col);
+        } else {                        /* maximize: a box, its top thick; restore: two of them */
+            int n = ch == '2' ? 2 : 1;
+            for (int k = 0; k < n; k++) {
+                int32_t o = n == 2 ? (k ? 0 : s / 3) : 0, e = n == 2 ? s * 2 / 3 : s;
+                int32_t bx0 = x0 + o, by0 = y0 + (n == 2 ? (k ? s / 3 : 0) : 0), bx1 = bx0 + e, by1 = by0 + e;
+                int32_t t[4] = { bx0, by0, bx1, by0 + 2 }, l[4] = { bx0, by0, bx0 + 1, by1 }, r[4] = { bx1 - 1, by0, bx1, by1 },
+                        bo[4] = { bx0, by1 - 1, bx1, by1 };
+                if (k == 1) {           /* (the front one hides the back one's lines) */
+                    int32_t in[4] = { bx0 + 1, by0 + 2, bx1 - 1, by1 - 1 };
+                    gdi_frame_fill(w, in, syscolor(C_BTNFACE));
+                }
+                gdi_frame_fill(w, t, col);
+                gdi_frame_fill(w, l, col);
+                gdi_frame_fill(w, r, col);
+                gdi_frame_fill(w, bo, col);
+            }
+        }
+        return;
+    }
     struct logfont lf;
     lf_face(&lf, "Marlett", -(side - 4), 400);
     uint16_t g = (uint16_t)ch;
@@ -3335,6 +3378,21 @@ static void def_window_proc(struct call *c, uint32_t w)
             r[3] = r[1];
         poke(c->q.pid, lp, r, 16);
         (void)wp;
+    } else if (msg == 0x0080 || msg == 0x007F) {   /* WM_SETICON, WM_GETICON: the icons kept as system properties */
+        uint16_t big = *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomIconProp),
+                 small = *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomIconSmProp);
+        if (wp > 2 /* ICON_SMALL2 */) {
+            set_last_error(c, 87);
+        } else {
+            uint32_t pb = prop_find_as(w, big, 1), ps = prop_find_as(w, small, 1);
+            uint64_t ib = pb ? A64(pb + 16) : 0, is = ps ? A64(ps + 16) : 0;
+            result = wp == 1 /* ICON_BIG */ ? ib : is;
+            if (msg == 0x0080 && wp != 2) {
+                prop_set(w, wp == 1 ? big : small, lp, 1);
+                if ((A32(WND(w, style)) & WS_CAPTION) == WS_CAPTION)
+                    nc_paint(w);
+            }
+        }
     } else if (msg == WM_NCPAINT) {
         nc_paint(w);
     } else if (msg == WM_NCACTIVATE) {  /* (wParam: active; the frame redrawn so; TRUE: go ahead) */
@@ -3889,6 +3947,10 @@ void win_init(void)
 {
     heap_init();
     desktop_init();
+    /* (the system properties' atoms, as win32k's: the icons DefWindowProc keeps, the help context) */
+    *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomIconSmProp) = atom_find("SysICS", 1);
+    *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomIconProp) = atom_find("SysIC", 1);
+    *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomContextHelpIdProp) = atom_find("SysCH", 1);
 }
 
 void win_gone(int pid)

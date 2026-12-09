@@ -190,6 +190,16 @@ static struct font *fonts;
 
 static int iround(float v) { return v < 0 ? -(int)(-v + 0.5f) : (int)(v + 0.5f); }
 
+/* a family's regular face there (its first name exactly, case ignored) */
+int font_has_family(const char *name)
+{
+    size_t n = strlen(name);
+    for (size_t i = 0; i < NFAM; i++)
+        if (!strncasecmp(families[i].names, name, n) && (!families[i].names[n] || families[i].names[n] == '|'))
+            return face_load((int)i, 0) != 0;
+    return 0;
+}
+
 struct font *font_realize(const struct logfont *lf)
 {
     for (struct font *f = fonts; f; f = f->next)
