@@ -19,6 +19,7 @@
      x86_64-w64-mingw32-gcc -O2 -fno-tree-loop-distribute-patterns -nostdlib -e start -o ntm3.exe ntm3.c
        -lkernel32 -lgcc        (libgcc: ___chkstk_ms, the stack probe of the big array) */
 #include <windows.h>
+#include <winternl.h>
 #include "../not/kusd_clock.h"
 
 static HANDLE out;
@@ -384,6 +385,39 @@ void start(void)
         say_num("ntm3: drive type", GetDriveTypeW(L"C:\\"));
         say_num("ntm3: volume", (unsigned long long)vol * 1000 + maxlen);
         say_num("ntm3: job", (unsigned long long)ij * 10 + (unsigned long long)injob);
+    }
+    /* the system's numbers: memory (SystemPerformanceInformation), CPU times (processors'), the process list */
+    MEMORYSTATUSEX ms = { sizeof ms };
+    BOOL gms = GlobalMemoryStatusEx(&ms);
+    FILETIME fi, fk, fu;
+    BOOL gst = GetSystemTimes(&fi, &fk, &fu);
+    typedef LONG (WINAPI *qsi_t)(ULONG, PVOID, ULONG, PULONG);
+    qsi_t qsi = (qsi_t)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQuerySystemInformation");
+    static BYTE pl[0x20000];
+    ULONG got = 0;
+    LONG qs = qsi ? qsi(5, pl, sizeof pl, &got) : -1;
+    int me = 0, procs = 0;
+    for (BYTE *p = pl; qs == 0; p += *(ULONG *)p) {
+        procs++;
+        UNICODE_STRING *nm = (UNICODE_STRING *)(p + 0x38);
+        if (*(ULONG_PTR *)(p + 0x50) == GetCurrentProcessId() && *(ULONG *)(p + 4) >= 1 && nm->Buffer &&
+            !lstrcmpiW(nm->Buffer, L"ntm3.exe"))
+            me = 1;
+        if (!*(ULONG *)p)
+            break;
+    }
+    IO_COUNTERS ioc;
+    BOOL gio = GetProcessIoCounters(GetCurrentProcess(), &ioc);
+    if (!gio)                           /* (its counts: Linux's /proc/PID/io, where the kernel keeps them) */
+        say_num("ntm3: io counters", (unsigned long long)gio);
+    else if (gms && ms.ullTotalPhys && ms.ullAvailPhys && ms.ullTotalPageFile && gst && (fi.dwLowDateTime | fi.dwHighDateTime) &&
+        (fk.dwLowDateTime | fk.dwHighDateTime) && me)
+        say("ntm3: memory status, system times, the process list\n");
+    else {
+        say_num("ntm3: memory status", (unsigned long long)gms * 10 + (ms.ullAvailPhys != 0));
+        say_num("ntm3: system times", (unsigned long long)gst);
+        say_num("ntm3: process list status", (unsigned long long)(ULONG)qs);
+        say_num("ntm3: processes", (unsigned long long)procs * 10 + (unsigned long long)me);
     }
     CreateThread(0, 0, spinner, 0, 0, &tid);   /* (still spinning at ExitProcess) */
     Sleep(10);

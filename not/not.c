@@ -171,6 +171,26 @@ static struct client {
 
 uint32_t *console_cp(int pid, int output);
 
+/* the processes NOT serves (their pids, as many as fit; how many) and a process's open handles */
+int client_pids(int *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < NPROC && n < max; i++)
+        if (clients[i].pid > 0)
+            out[n++] = clients[i].pid;
+    return n;
+}
+
+int client_handles(int pid)
+{
+    int n = 0;
+    for (int i = 0; i < NPROC; i++)
+        if (clients[i].pid == pid)
+            for (int k = 0; k < NHANDLE; k++)
+                n += clients[i].h[k].kind != H_FREE;
+    return n;
+}
+
 static struct client *client(int pid)
 {
     struct client *free_one = 0;
@@ -465,6 +485,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserSetWindowLongPtr", nt_user_set_window_long_ptr },
     { "NtUserSetWindowLong", nt_user_set_window_long },
     { "NtUserPostMessage", nt_user_post_message },
+    { "NtUserGetGuiResources", nt_user_get_gui_resources },
     { "NtUserEnumDisplaySettings", nt_user_enum_display_settings },
     { "NtUserQueryWindow", nt_user_query_window },
     { "NtUserFindWindowEx", nt_user_find_window_ex },

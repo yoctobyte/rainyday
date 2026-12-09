@@ -6,7 +6,10 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
 #include "not.h"
+
+static uint64_t status_kb(int pid, const char *key);
 
 /* NtQueryInformationProcess(handle, class, info, length, retlen) */
 void nt_query_information_process(struct call *c)
@@ -22,6 +25,42 @@ void nt_query_information_process(struct call *c)
     case 0: {                           /* ProcessBasicInformation */
         uint64_t b[6] = { 0, peb_of(c), 0xFF, 8, NT_ID(c->q.pid), NT_ID(getppid()) };
         done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 1: {                           /* ProcessQuotaLimits: none (the working set's Windows' defaults) */
+        uint64_t q[6] = { ~0ull, ~0ull, 204800, 1413120, ~0ull, 0 };
+        done(c, out(c, info, len, q, sizeof q, retlen));
+        return;
+    }
+    case 3: {                           /* ProcessVmCounters (88; _EX 96, PrivateUsage): from Linux's numbers */
+        uint64_t v[12] = { 0 };
+        int pid = c->q.pid;
+        v[0] = status_kb(pid, "VmPeak") * 1024, v[1] = status_kb(pid, "VmSize") * 1024;
+        v[3] = status_kb(pid, "VmHWM") * 1024, v[4] = status_kb(pid, "VmRSS") * 1024;
+        v[9] = v[10] = v[11] = status_kb(pid, "RssAnon") * 1024;
+        uint64_t n = len >= 96 ? 96 : 88;
+        done(c, out(c, info, len, v, n, retlen));
+        return;
+    }
+    case 2: {                           /* ProcessIoCounters: reads, writes (system calls), other 0; their bytes */
+        uint64_t v[6] = { 0 };
+        char path[64], line[96];
+        snprintf(path, sizeof path, "/proc/%d/io", c->q.pid);
+        FILE *f = fopen(path, "r");
+        while (f && fgets(line, sizeof line, f)) {
+            unsigned long long x;
+            if (sscanf(line, "syscr: %llu", &x) == 1)
+                v[0] = x;
+            else if (sscanf(line, "syscw: %llu", &x) == 1)
+                v[1] = x;
+            else if (sscanf(line, "rchar: %llu", &x) == 1)
+                v[3] = x;
+            else if (sscanf(line, "wchar: %llu", &x) == 1)
+                v[4] = x;
+        }
+        if (f)
+            fclose(f);
+        done(c, out(c, info, len, v, sizeof v, retlen));
         return;
     }
     case 7:                             /* ProcessDebugPort: none */
@@ -112,6 +151,214 @@ void sys_basic_info(uint8_t b[0x40])
     b[0x38] = (uint8_t)ncpu;                                /* NumberOfProcessors */
 }
 
+/* ---- the system's numbers, from Linux's /proc ---- */
+
+#define TICK100NS (10000000ull / (uint64_t)sysconf(_SC_CLK_TCK))     /* (a clock tick in 100 ns) */
+
+static uint64_t meminfo(const char *key)        /* its value in kB (0: none) */
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[128];
+    uint64_t v = 0;
+    size_t n = strlen(key);
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, n) && line[n] == ':') {
+            v = strtoull(line + n + 1, 0, 10);
+            break;
+        }
+    if (f)
+        fclose(f);
+    return v;
+}
+
+/* /proc/stat's cpu line (cpu -1: all of them): user, nice, system, idle, iowait, irq, softirq; 0: none */
+static int cpu_ticks(int cpu, uint64_t t[7])
+{
+    FILE *f = fopen("/proc/stat", "r");
+    char line[256], want[16];
+    int ok = 0;
+    if (cpu < 0)
+        snprintf(want, sizeof want, "cpu ");
+    else
+        snprintf(want, sizeof want, "cpu%d ", cpu);
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, want, strlen(want))) {
+            memset(t, 0, 7 * sizeof *t);
+            sscanf(line + strlen(want), "%lu %lu %lu %lu %lu %lu %lu", &t[0], &t[1], &t[2], &t[3], &t[4], &t[5], &t[6]);
+            ok = 1;
+            break;
+        }
+    if (f)
+        fclose(f);
+    return ok;
+}
+
+static uint64_t boot_nt(void)                   /* the boot's NT time */
+{
+    struct timespec rt, bt;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    clock_gettime(CLOCK_BOOTTIME, &bt);
+    return ((uint64_t)rt.tv_sec - (uint64_t)bt.tv_sec) * 10000000 + 116444736000000000ull;
+}
+
+/* /proc/PID[/task/TID]/stat's numbers after the name: state, ppid, utime, stime, num_threads, starttime, vsize, rss */
+struct pstat { char state; int ppid; uint64_t utime, stime, start, vsize, rss; int threads; };
+
+static int pstat_read(const char *path, struct pstat *p)
+{
+    char b[1024];
+    FILE *f = fopen(path, "r");
+    size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+    if (f)
+        fclose(f);
+    b[n] = 0;
+    char *e = strrchr(b, ')');
+    if (!e)
+        return -1;
+    unsigned long long v[24] = { 0 };
+    char st = '?';
+    /* after ") ": state(3) ppid(4) pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime(14) stime(15)
+       cutime cstime priority nice num_threads(20) itrealvalue starttime(22) vsize(23) rss(24) */
+    if (sscanf(e + 2, "%c %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+               &st, &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16],
+               &v[17], &v[18], &v[19], &v[20], &v[21], &v[22], &v[23], &v[0]) < 22)
+        return -1;
+    p->state = st, p->ppid = (int)v[4], p->utime = v[14], p->stime = v[15], p->threads = (int)v[20];
+    p->start = v[22], p->vsize = v[23], p->rss = v[0];
+    return 0;
+}
+
+static uint64_t status_kb(int pid, const char *key)    /* /proc/PID/status's value in kB */
+{
+    char path[64], line[128];
+    snprintf(path, sizeof path, "/proc/%d/status", pid);
+    FILE *f = fopen(path, "r");
+    uint64_t v = 0;
+    size_t n = strlen(key);
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, n) && line[n] == ':') {
+            v = strtoull(line + n + 1, 0, 10);
+            break;
+        }
+    if (f)
+        fclose(f);
+    return v;
+}
+
+/* a process's image name: its command line's first word ending in .exe (its file name), else its comm */
+static int image_name(int pid, char *out, size_t n)
+{
+    char path[64], b[4096];
+    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    FILE *f = fopen(path, "r");
+    size_t len = f ? fread(b, 1, sizeof b - 1, f) : 0;
+    if (f)
+        fclose(f);
+    b[len] = 0;
+    for (size_t at = 0; at < len; at += strlen(b + at) + 1) {
+        size_t l = strlen(b + at);
+        if (l > 4 && !strcasecmp(b + at + l - 4, ".exe")) {
+            const char *s = b + at, *base = s;
+            for (; *s; s++)
+                if (*s == '/' || *s == '\\')
+                    base = s + 1;
+            snprintf(out, n, "%s", base);
+            return 0;
+        }
+    }
+    snprintf(path, sizeof path, "/proc/%d/comm", pid);
+    f = fopen(path, "r");
+    len = f && fgets(out, (int)n, f) ? strlen(out) : 0;
+    if (f)
+        fclose(f);
+    if (len && out[len - 1] == '\n')
+        out[--len] = 0;
+    return len ? 0 : -1;
+}
+
+/* SystemProcessInformation: SYSTEM_PROCESS_INFORMATION (x64 0x100) each, its threads' SYSTEM_THREAD_INFORMATION (0x50
+   each) after it, then its image name; NOT's processes (the Windows programs it serves) */
+static void sys_processes(struct call *c, uint64_t info, uint64_t len, uint64_t retlen)
+{
+    int pids[64], np = client_pids(pids, 64);
+    size_t cap = 0x10000, used = 0;
+    uint8_t *b = calloc(1, cap);
+    uint64_t boot = boot_nt(), tick = TICK100NS, page = (uint64_t)sysconf(_SC_PAGESIZE);
+    size_t last = (size_t)-1;
+    for (int i = 0; b && i < np; i++) {
+        char path[64];
+        struct pstat ps;
+        snprintf(path, sizeof path, "/proc/%d/stat", pids[i]);
+        if (pstat_read(path, &ps))
+            continue;
+        char name[256];
+        if (image_name(pids[i], name, sizeof name))
+            name[0] = 0;
+        int tids[256], nt = 0;
+        snprintf(path, sizeof path, "/proc/%d/task", pids[i]);
+        DIR *d = opendir(path);
+        for (struct dirent *e; d && nt < 256 && (e = readdir(d));)
+            if (e->d_name[0] >= '0' && e->d_name[0] <= '9')
+                tids[nt++] = atoi(e->d_name);
+        if (d)
+            closedir(d);
+        size_t nl = strlen(name), size = 0x100 + 0x50 * (size_t)nt + ((2 * nl + 2 + 7) & ~(size_t)7);
+        if (used + size > cap) {
+            uint8_t *nb = realloc(b, cap * 2 + size);
+            if (!nb)
+                break;
+            memset(nb + cap, 0, cap + size);
+            b = nb, cap = cap * 2 + size;
+        }
+        uint8_t *p = b + used;
+        if (last != (size_t)-1)
+            *(uint32_t *)(b + last) = (uint32_t)(used - last);
+        last = used;
+        *(uint32_t *)(p + 0x04) = (uint32_t)nt;
+        *(uint64_t *)(p + 0x20) = boot + ps.start * tick;
+        *(uint64_t *)(p + 0x28) = ps.utime * tick;
+        *(uint64_t *)(p + 0x30) = ps.stime * tick;
+        uint64_t sname = 0x100 + 0x50 * (uint64_t)nt;
+        *(uint16_t *)(p + 0x38) = (uint16_t)(2 * nl);
+        *(uint16_t *)(p + 0x3A) = (uint16_t)(2 * nl + 2);
+        *(uint64_t *)(p + 0x40) = nl ? info + used + sname : 0;
+        *(int32_t *)(p + 0x48) = 8;                     /* BasePriority: normal */
+        *(uint64_t *)(p + 0x50) = NT_ID(pids[i]);
+        *(uint64_t *)(p + 0x58) = NT_ID(ps.ppid);
+        *(uint32_t *)(p + 0x60) = (uint32_t)client_handles(pids[i]);
+        *(uint64_t *)(p + 0x70) = status_kb(pids[i], "VmPeak") * 1024;
+        *(uint64_t *)(p + 0x78) = ps.vsize;
+        *(uint64_t *)(p + 0x88) = status_kb(pids[i], "VmHWM") * 1024;
+        *(uint64_t *)(p + 0x90) = ps.rss * page;
+        *(uint64_t *)(p + 0xB8) = status_kb(pids[i], "RssAnon") * 1024;      /* PagefileUsage: its private memory */
+        *(uint64_t *)(p + 0xC0) = *(uint64_t *)(p + 0xB8);
+        *(uint64_t *)(p + 0xC8) = *(uint64_t *)(p + 0xB8);
+        for (int k = 0; k < nt; k++) {
+            uint8_t *t = p + 0x100 + 0x50 * k;
+            struct pstat ts = { 0 };
+            snprintf(path, sizeof path, "/proc/%d/task/%d/stat", pids[i], tids[k]);
+            pstat_read(path, &ts);
+            *(uint64_t *)(t + 0x00) = ts.stime * tick;
+            *(uint64_t *)(t + 0x08) = ts.utime * tick;
+            *(uint64_t *)(t + 0x10) = boot + ts.start * tick;
+            *(uint64_t *)(t + 0x28) = NT_ID(pids[i]);
+            *(uint64_t *)(t + 0x30) = NT_ID(tids[k]);
+            *(int32_t *)(t + 0x38) = 8, *(int32_t *)(t + 0x3C) = 8;
+            *(uint32_t *)(t + 0x44) = ts.state == 'R' ? 2 /* Running */ : 5 /* Waiting */;
+            *(uint32_t *)(t + 0x48) = 6;                /* WaitReason: UserRequest */
+        }
+        for (size_t k = 0; k < nl; k++)
+            *(uint16_t *)(p + sname + 2 * k) = (uint8_t)name[k];
+        used += size;
+    }
+    if (!b) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    done(c, out(c, info, len, b, used, retlen));
+    free(b);
+}
+
 /* NtQuerySystemInformation(class, info, length, retlen) */
 void nt_query_system_information(struct call *c)
 {
@@ -138,6 +385,73 @@ void nt_query_system_information(struct call *c)
         done(c, out(c, info, len, b, len, retlen));
         return;
     }
+    case 2: {                           /* SystemPerformanceInformation (0x138: up to SystemCalls): the idle time,
+                                           the memory's pages (available, committed, the commit limit) */
+        if (len < 0x138 || len > 0x200) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        uint8_t b[0x200] = { 0 };
+        uint64_t t[7] = { 0 };
+        cpu_ticks(-1, t);
+        *(uint64_t *)b = (t[3] + t[4]) * TICK100NS;
+        uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE) / 1024;
+        *(uint32_t *)(b + 0x2C) = (uint32_t)(meminfo("MemAvailable") / pg);
+        *(uint32_t *)(b + 0x30) = (uint32_t)(meminfo("Committed_AS") / pg);
+        *(uint32_t *)(b + 0x34) = (uint32_t)((meminfo("MemTotal") + meminfo("SwapTotal")) / pg);
+        *(uint32_t *)(b + 0x38) = *(uint32_t *)(b + 0x30);
+        done(c, out(c, info, len, b, len, retlen));
+        return;
+    }
+    case 8: {                           /* SystemProcessorPerformanceInformation: each CPU's idle, kernel (idle in
+                                           it, as NT), user, DPC, interrupt times, as many CPUs as fit */
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        uint64_t n = len / 48 < (uint64_t)ncpu ? len / 48 : (uint64_t)ncpu;
+        if (!n) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        uint8_t *b = calloc(n, 48);
+        for (uint64_t i = 0; b && i < n; i++) {
+            uint64_t t[7] = { 0 }, k = TICK100NS;
+            cpu_ticks((int)i, t);
+            uint64_t *o = (uint64_t *)(b + 48 * i);
+            o[0] = (t[3] + t[4]) * k;
+            o[1] = (t[2] + t[3] + t[4]) * k;
+            o[2] = (t[0] + t[1]) * k;
+            o[3] = t[6] * k;
+            o[4] = t[5] * k;
+        }
+        done(c, b ? out(c, info, len, b, 48 * n, retlen) : STATUS_NO_MEMORY);
+        free(b);
+        return;
+    }
+    case 0x10: {                        /* SystemHandleInformation: NumberOfHandles (their entries not given: as
+                                           too small a buffer is told) */
+        int pids[64], np = client_pids(pids, 64);
+        uint32_t nh = 0;
+        for (int i = 0; i < np; i++)
+            nh += (uint32_t)client_handles(pids[i]);
+        uint32_t need = 8 + 24 * nh;
+        if (len >= 4 && poke(c->q.pid, info, &nh, 4)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        if (retlen)
+            poke(c->q.pid, retlen, &need, 4);
+        done(c, STATUS_INFO_LENGTH_MISMATCH);
+        return;
+    }
+    case 0x15: {                        /* SystemFileCacheInformation: the page cache's size */
+        uint64_t b[8] = { 0 };
+        b[0] = b[1] = meminfo("Cached") * 1024;
+        b[5] = b[6] = b[0] / (uint64_t)sysconf(_SC_PAGESIZE);
+        done(c, len < sizeof b ? STATUS_INFO_LENGTH_MISMATCH : out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 5:                             /* SystemProcessInformation */
+        sys_processes(c, info, len, retlen);
+        return;
     case 0x32: {                        /* SystemRangeStartInformation */
         uint64_t v = 0xFFFF080000000000ull;
         done(c, out(c, info, len, &v, 8, retlen));

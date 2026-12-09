@@ -2356,6 +2356,29 @@ void nt_user_enum_display_settings(struct call *c)
     done(c, poke(c->q.pid, arg(c, 2), dm, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
+/* NtUserGetGuiResources(process, what): its GDI objects (0, and the peak 2: the same) or its windows (1: the
+   user objects NOT counts); only the caller's own process (-1) */
+void nt_user_get_gui_resources(struct call *c)
+{
+    if (arg(c, 0) != (uint64_t)-1) {
+        set_last_error(c, 6);           /* ERROR_INVALID_HANDLE: (no other processes' handles in NOT) */
+        done_value(c, 0);
+        return;
+    }
+    uint32_t what = (uint32_t)arg(c, 1), n = 0;
+    if (what == 0 || what == 2)
+        n = (uint32_t)gdi_count(c->q.pid);
+    else if (what == 1 || what == 4)
+        for (int64_t i = 0; i < N_HE; i++) {
+            uint32_t e = HE(i);
+            if (*AREA(e + W32K_USER_HANDLE_ENTRY_type) != TYPE_WINDOW || !A64(e + W32K_USER_HANDLE_ENTRY_ptr))
+                continue;
+            struct gthr *t = gthr_of(A64(WND(OFF(A64(e + W32K_USER_HANDLE_ENTRY_ptr)), head) + W32K_THRDESKHEAD_pti));
+            n += t && t->pid == c->q.pid;
+        }
+    done_value(c, n);
+}
+
 /* NtUserPostThreadMessage(thread id, msg, wParam, lParam): onto that thread's queue, no window */
 void nt_user_post_thread_message(struct call *c)
 {

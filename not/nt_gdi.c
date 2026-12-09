@@ -4068,6 +4068,15 @@ uint32_t gdi_realize_palette(uint64_t hdc)
     return gobj_get(hdc, LO_DC) ? 0 : 0xFFFFFFFFu;
 }
 
+/* a process's GDI objects (GetGuiResources' GR_GDIOBJECTS) */
+int gdi_count(int pid)
+{
+    int n = 0;
+    for (uint32_t i = 16; i < NGOBJ; i++)
+        n += gobjs[i] && gobjs[i]->pid == pid;
+    return n;
+}
+
 /* NtGdiGetDCObject(hdc, GDI_OBJECT_TYPE_*): GetCurrentObject's font, bitmap, palette (gdi32 reads the pen and the
    brush from DC_ATTR itself) */
 void nt_gdi_get_dc_object(struct call *c)

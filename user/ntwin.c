@@ -116,6 +116,10 @@ int main(void)
     DEVMODEW dm1 = { .dmSize = sizeof dm1 };
     BOOL eds1 = EnumDisplaySettingsW(0, 1, &dm1);
     HANDLE me = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, GetCurrentProcessId());
+    DWORD gdi_n = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), user_n = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    printf("ntwin: gui resources %lu gdi, %lu user\n", gdi_n, user_n);
+    if (gdi_n >= 1 && user_n >= 3)      /* (h, k1, k2 at least) */
+        printf("ntwin: GetGuiResources\n");
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)
         printf("ntwin: window's ids, display mode, own process opened\n");
