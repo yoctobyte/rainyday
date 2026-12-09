@@ -116,6 +116,27 @@ static void CALLBACK timer_proc(HWND h, UINT m, UINT_PTR id, DWORD t)
     }
 }
 
+/* WH_KEYBOARD: Z thrown away (its keydown, its char never come); WH_MOUSE: the first click seen */
+static int mouse_seen;
+
+static LRESULT CALLBACK kbd_hook(int code, WPARAM w, LPARAM l)
+{
+    if (code == HC_ACTION && w == 'Z') {
+        if (!(l & 0x80000000))
+            printf("ntinput: keyboard hook took Z\n");
+        return 1;
+    }
+    return CallNextHookEx(0, code, w, l);
+}
+
+static LRESULT CALLBACK mouse_hook(int code, WPARAM w, LPARAM l)
+{
+    MOUSEHOOKSTRUCT *m = (MOUSEHOOKSTRUCT *)l;
+    if (code == HC_ACTION && w == WM_LBUTTONDOWN && !mouse_seen++)
+        printf("ntinput: mouse hook saw a click at %ld %ld, hit %u\n", m->pt.x, m->pt.y, m->wHitTestCode);
+    return CallNextHookEx(0, code, w, l);
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -156,6 +177,8 @@ int main(void)
     SetTimer(h, 7, 50, 0);
     UINT_PTR tid = SetTimer(0, 0, 30, timer_proc);   /* (a thread's own, with a procedure: DispatchMessage calls it) */
     printf("ntinput: timers set, the thread's %s\n", tid ? "has an ID" : "failed");
+    SetWindowsHookExW(WH_KEYBOARD, kbd_hook, 0, GetCurrentThreadId());
+    SetWindowsHookExW(WH_MOUSE, mouse_hook, 0, GetCurrentThreadId());
     printf("ntinput: ready\n");
     MSG msg;
     while (GetMessageW(&msg, 0, 0, 0) > 0) {

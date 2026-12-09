@@ -182,6 +182,7 @@ if [ -e /bin/nthello.exe ]; then
   W="Input in NOT"
   printf 'click 1 50 60 %s\nkey 65 97 %s\n' "$W" "$W" >> /tmp/disp/input
   waitfor 'ntinput: char'
+  printf 'key 90 122 %s\nkey 66 98 %s\n' "$W" "$W" >> /tmp/disp/input; waitfor 'ntinput: char b'   # (Z: the keyboard hook's)
   printf 'down 1 100 10 %s\nmove 150 40 %s\nup 1 150 40 %s\n' "$W" "$W" "$W" >> /tmp/disp/input
   waitfor 'ntinput: moved 54 52'
   # its own hit testing: a click on its HTTRANSPARENT child is its own; a drag on the band it calls HTCAPTION
@@ -389,6 +390,10 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntinput: $m\$"
   done
   grep -aq '^rulsw: ntinput: the glass clicked' "$c" && { echo "rulswtest: the HTTRANSPARENT child took a click"; ok=0; }
+  need '^rulsw: ntinput: keyboard hook took Z$'
+  need '^rulsw: ntinput: char b$'
+  need '^rulsw: ntinput: mouse hook saw a click at 50 [0-9]*, hit 1$'
+  grep -aq '^rulsw: ntinput: char z' "$c" && { echo "rulswtest: the keyboard hook's Z came through"; ok=0; }
   need '^rulsw: log: not-ppm: warp 33 44$'
   need '^rulsw: ntinput: cursor loaded, the class.s it, shared yes$'
   need '^rulsw: log: not-ppm: cursor Input in NOT xterm$'

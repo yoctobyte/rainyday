@@ -741,6 +741,7 @@ static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
    messages, an activation, the host's move, a mouse message's aim) done, it goes on looking: restart() */
 static void retrieve(struct call *c, const struct rq *r);
 static void restart(struct call *c, const struct rq *r, void *st);
+static int input_hooked(struct call *c, struct qmsg *m, const struct rq *r);
 static int host_pos(struct call *c, struct qmsg *m, const struct rq *r);
 static int act_run(struct call *c, struct qmsg *m, const struct rq *r);
 static int setcursor_first(struct call *c, struct qmsg *m, const struct rq *r);
@@ -2191,6 +2192,8 @@ static void retrieve(struct call *c, const struct rq *r)
         t->getting_rq = *r;
         return;
     }
+    if (remove && m != &quit && m != &paint && input_hooked(c, m, r))
+        return;
     if (remove && m != &quit && m != &paint && setcursor_first(c, m, r))
         return;
     int bad = msg_out(c, r->at, m);
@@ -2198,6 +2201,64 @@ static void retrieve(struct call *c, const struct rq *r)
         free(m);
     queue_bits(t);
     getmsg_done(c, r->at, bad, m == &quit && !r->peek ? 0 : 1, bad_v, remove);
+}
+
+/* a message taken, on its way out (m freed): the mouse's first (WM_NCHITTEST, WM_SETCURSOR), else as it is */
+static void deliver(struct call *c, struct qmsg *m, const struct rq *r)
+{
+    struct gthr *t = gui_thread(c);
+    if (setcursor_first(c, m, r))
+        return;
+    int bad = msg_out(c, r->at, m);
+    free(m);
+    if (t)
+        queue_bits(t);
+    getmsg_done(c, r->at, bad, 1, r->peek ? 0 : (uint64_t)-1, 1);
+}
+
+/* WH_KEYBOARD, WH_MOUSE: a keyboard or mouse message taken goes by them first; nonzero: thrown away, on to
+   the next (1: a hook runs, the call held) */
+struct inhook { struct qmsg *m; struct rq rq; };
+
+static void input_hook_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct inhook *h = state;
+    struct qmsg *m = h->m;
+    struct rq r = h->rq;
+    if (!status && hook_result(res, len)) {
+        free(m);
+        restart(c, &r, h);
+        return;
+    }
+    callback_state_set(c, 0);           /* (frees h) */
+    deliver(c, m, &r);
+}
+
+static int input_hooked(struct call *c, struct qmsg *m, const struct rq *r)
+{
+    int key = m->msg >= 0x0100 && m->msg <= 0x0109;
+    int mouse = (m->msg >= 0x0200 && m->msg <= 0x020E) || (m->msg >= 0x00A0 && m->msg <= 0x00AD);
+    if (!(key && hooked(c, 2 /* WH_KEYBOARD */)) && !(mouse && hooked(c, WH_MOUSE)))
+        return 0;
+    struct inhook *h = calloc(1, sizeof *h);
+    if (!h)
+        return 0;
+    h->m = m, h->rq = *r;
+    if (key)                            /* (the key, the keystroke's flags: as WM_KEYDOWN's) */
+        return hook_first(c, 2, 0 /* HC_ACTION */, m->wp, m->lp, 0, 0, 0, input_hook_done, h) || (free(h), 0);
+    uint8_t e[40];                      /* MOUSEHOOKSTRUCTEX: pt, hwnd, wHitTestCode, dwExtraInfo, mouseData */
+    memset(e, 0, sizeof e);
+    int32_t pt[2];
+    memcpy(pt, AREA(OFF_SI + W32K_SERVERINFO_ptCursor), 8);
+    if (m->hittest)
+        pt[0] = m->sx, pt[1] = m->sy;
+    memcpy(e, pt, 8);
+    memcpy(e + 8, &m->hwnd, 8);
+    uint32_t hit = m->msg >= 0x0200 ? 1 /* HTCLIENT */ : (uint32_t)m->wp;
+    memcpy(e + 16, &hit, 4);
+    uint32_t md = m->msg == 0x020A || m->msg == 0x020E ? (uint32_t)(m->wp >> 16) << 16 : 0;   /* (the wheel's delta) */
+    memcpy(e + 32, &md, 4);
+    return hook_first(c, WH_MOUSE, 0, m->msg, 0, 1, e, sizeof e, input_hook_done, h) || (free(h), 0);
 }
 
 /* what took the call first is done (st its state, freed): the search again */
