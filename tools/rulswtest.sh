@@ -439,7 +439,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   for n in 2 0 1; do need "^rulsw: log: not-ppm: state Input in NOT $n\$"; done
   need '^rulsw: frame: edge d4d0c8 ffffff 404040; caption 0a246a; close button ffffff d4d0c8$'
   need '^rulsw: frame: title pixels white$'
-  for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'done'; do
+  for m in '1 paint' 'red pixels: many inside the box, 0 outside' 'opaque rectangle ff0000 ff0000' 'big text: drawn' 'font families right' 'done'; do
     need "^rulsw: nttext: $m\$"
   done
   for m in 'nested callbacks: 5! = 120, five deep' 'nonvolatile registers kept' "a callback's own return: its status" \

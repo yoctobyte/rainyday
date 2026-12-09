@@ -41,6 +41,21 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+static int fam_all, fam_tahoma, fam_courier, fam_bad;
+
+static int CALLBACK fam_cb(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM l)
+{
+    const ENUMLOGFONTEXW *e = (const ENUMLOGFONTEXW *)lf;
+    if (type != TRUETYPE_FONTTYPE || tm->tmHeight <= 0 || lstrcmpW(e->elfFullName, lf->lfFaceName))
+        fam_bad++;
+    if (l == 0) {
+        fam_all++;
+        fam_tahoma += !lstrcmpW(lf->lfFaceName, L"Tahoma");
+    } else
+        fam_courier += !lstrcmpW(lf->lfFaceName, L"Courier New") && (lf->lfPitchAndFamily & 3) == FIXED_PITCH;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -94,6 +109,15 @@ int main(int argc, char **argv)
             if (GetPixel(dc, x, y) == RGB(0, 0, 0))
                 dark++;
     printf("nttext: big text: %s\n", dark > 40 ? "drawn" : "missing");
+    LOGFONTW q = { .lfCharSet = DEFAULT_CHARSET };
+    EnumFontFamiliesExW(dc, &q, fam_cb, 0, 0);
+    lstrcpyW(q.lfFaceName, L"Courier New");
+    EnumFontFamiliesExW(dc, &q, fam_cb, 1, 0);
+    lstrcpyW(q.lfFaceName, L"No Such Face");
+    int none = EnumFontFamiliesExW(dc, &q, fam_cb, 2, 0);
+    printf("nttext: families %d tahoma %d courier %d bad %d none %d\n", fam_all, fam_tahoma, fam_courier, fam_bad, none);
+    if (fam_all >= 4 && fam_tahoma == 1 && fam_courier == 1 && !fam_bad)
+        printf("nttext: font families right\n");
     ReleaseDC(h, dc);
     if (argc > 1) {
         printf("nttext: holding the window %d s\n", atoi(argv[1]));

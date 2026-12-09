@@ -190,6 +190,23 @@ static struct font *fonts;
 
 static int iround(float v) { return v < 0 ? -(int)(-v + 0.5f) : (int)(v + 0.5f); }
 
+/* family i's first name, if its regular face is there (1; *fixed its pitch); 0: not there; -1: no such family */
+int font_family(int i, char *out, int max, int *fixed)
+{
+    if (i < 0 || (size_t)i >= NFAM)
+        return -1;
+    if (!face_load(i, 0))
+        return 0;
+    const char *p = families[i].names, *bar = strchr(p, '|');
+    int l = bar ? (int)(bar - p) : (int)strlen(p);
+    if (l >= max)
+        l = max - 1;
+    memcpy(out, p, (size_t)l);
+    out[l] = 0;
+    *fixed = families[i].fixed;
+    return 1;
+}
+
 /* a family's regular face there (its first name exactly, case ignored) */
 int font_has_family(const char *name)
 {

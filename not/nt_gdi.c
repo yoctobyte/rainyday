@@ -1198,6 +1198,83 @@ void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy)
     *cy = font_metrics(f)->height;
 }
 
+/* NtGdiGetFontFamilyInfo(hdc, LOGFONTW *, FONTFAMILYINFO *, LONG *count): the families there (lfFaceName empty:
+   all, else that one; lfCharSet DEFAULT_CHARSET or theirs), one entry each, as many as *count; *count: how many there
+   are, the result how many were given (-1: bad arguments). FONTFAMILYINFO (x64): ENUMLOGFONTEXW (LOGFONTW, full
+   name, style, script) at 0, NEWTEXTMETRICEXW at 348 (TEXTMETRICW, ntmFlags, ntmSizeEM, ntmCellHeight, ntmAvgWidth,
+   FONTSIGNATURE), FontType at 448 */
+#define FFI_SIZE 452
+void nt_gdi_get_font_family_info(struct call *c)
+{
+    uint8_t lfw[92];
+    int32_t want = 0;
+    if (!arg(c, 1) || !arg(c, 2) || !arg(c, 3) || peek(c->q.pid, arg(c, 1), lfw, sizeof lfw) ||
+        peek(c->q.pid, arg(c, 3), &want, 4) || want <= 0) {
+        done_value(c, (uint64_t)-1);
+        return;
+    }
+    uint16_t *face = (uint16_t *)(lfw + 28);
+    char asked[33];
+    int an = 0;
+    for (; an < 32 && face[an]; an++)
+        asked[an] = face[an] < 128 ? (char)face[an] : '?';
+    asked[an] = 0;
+    uint8_t cs = lfw[23];
+    int32_t got = 0, avail = 0;
+    char name[64];
+    int fixed, r;
+    for (int i = 0; (r = font_family(i, name, sizeof name, &fixed)) >= 0; i++) {
+        if (!r || (an && strcasecmp(name, asked)))
+            continue;
+        struct logfont lf = { .height = -16, .weight = 400 };
+        for (int k = 0; k < 31 && name[k]; k++)
+            lf.face[k] = (uint8_t)name[k];
+        struct font *f = font_realize(&lf);
+        if (!f)
+            continue;
+        const struct textmetric *t = font_metrics(f);
+        if (cs != 1 /* DEFAULT_CHARSET */ && cs != t->char_set)
+            continue;
+        avail++;
+        if (got >= want)
+            continue;
+        uint8_t o[FFI_SIZE] = { 0 }, tm[W32K_TMW_INTERNAL_SIZE];
+        *(int32_t *)(o + 0) = t->height;
+        *(int32_t *)(o + 4) = t->ave_char_width;
+        *(int32_t *)(o + 16) = 400;
+        o[23] = t->char_set;
+        o[24] = 3 /* OUT_STROKE_PRECIS */, o[25] = 2 /* CLIP_STROKE_PRECIS */, o[26] = 1 /* DRAFT_QUALITY */;
+        o[27] = (uint8_t)((t->pitch_and_family & 0xF0) | (fixed ? 1 : 2));
+        static const char regular[] = "Regular", western[] = "Western";
+        for (int k = 0; k < 31 && name[k]; k++) {
+            *(uint16_t *)(o + 28 + 2 * k) = (uint8_t)name[k];       /* lfFaceName */
+            *(uint16_t *)(o + 92 + 2 * k) = (uint8_t)name[k];       /* elfFullName */
+        }
+        for (int k = 0; regular[k]; k++)
+            *(uint16_t *)(o + 220 + 2 * k) = (uint8_t)regular[k];
+        for (int k = 0; western[k] && t->char_set == 0; k++)
+            *(uint16_t *)(o + 284 + 2 * k) = (uint8_t)western[k];
+        tm_put(f, tm);
+        memcpy(o + 348, tm, 60);                                    /* TEXTMETRICW */
+        *(uint32_t *)(o + 408) = 0x40;                              /* ntmFlags: NTM_REGULAR */
+        *(uint32_t *)(o + 412) = 2048;                              /* ntmSizeEM */
+        *(uint32_t *)(o + 416) = (uint32_t)t->height;
+        *(uint32_t *)(o + 420) = (uint32_t)t->ave_char_width;
+        *(uint32_t *)(o + 440) = t->char_set == 2 ? 0x80000000u : 1; /* fsCsb[0]: symbol, else Latin 1 */
+        *(uint32_t *)(o + 448) = 4;                                 /* TRUETYPE_FONTTYPE */
+        if (poke(c->q.pid, arg(c, 2) + (uint64_t)got * FFI_SIZE, o, FFI_SIZE)) {
+            done_value(c, (uint64_t)-1);
+            return;
+        }
+        got++;
+    }
+    if (got > 0 && poke(c->q.pid, arg(c, 3), &avail, 4)) {
+        done_value(c, (uint64_t)-1);
+        return;
+    }
+    done_value(c, (uint64_t)(int64_t)got);
+}
+
 /* NtGdiGetTextMetricsW(hdc, TMW_INTERNAL *, size) */
 void nt_gdi_get_text_metrics_w(struct call *c)
 {
