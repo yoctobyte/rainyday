@@ -622,6 +622,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserDefSetText", nt_user_def_set_text },
     { "NtUserTranslateMessage", nt_user_translate_message },
     { "NtUserGetKeyState", nt_user_get_key_state },
+    { "NtUserTrackMouseEvent", nt_user_track_mouse_event },
     { "NtUserGetAsyncKeyState", nt_user_get_async_key_state },
     { "NtUserGetKeyboardState", nt_user_get_keyboard_state },
     { "NtUserSetKeyboardState", nt_user_set_keyboard_state },
@@ -948,6 +949,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtApphelpCacheControl", nt_apphelp_cache_control },
     { "NtAllocateLocallyUniqueId", nt_allocate_locally_unique_id },
     { "NtSetUuidSeed", nt_set_uuid_seed },
+    { "NtPowerInformation", nt_power_information },
     { "NtCreateProcess", nt_create_process },
     { "NtReadVirtualMemory", nt_read_virtual_memory },
     { "NtWriteVirtualMemory", nt_write_virtual_memory },
@@ -1219,6 +1221,7 @@ int main(int argc, char **argv)
     }
     volatile uint8_t *kusd = kusd_open();
     reg_init();
+    profiles_init();
     ports_init();
     w32k_init();
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);

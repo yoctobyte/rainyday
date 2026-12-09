@@ -744,3 +744,44 @@ void nt_set_uuid_seed(struct call *c)
 {
     done(c, peek(c->q.pid, arg(c, 0), uuid_seed, 6) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
+
+/* NtPowerInformation(level, in, in length, out, out length): a machine on AC with no sleep states (what
+   powrprof's callers ask for: capabilities, battery state, the policies, processors; zeros but AC) */
+void nt_power_information(struct call *c)
+{
+    uint32_t level = (uint32_t)arg(c, 0), len = (uint32_t)arg(c, 4);
+    uint64_t outp = arg(c, 3);
+    uint8_t b[512];
+    uint32_t need;
+    memset(b, 0, sizeof b);
+    switch (level) {
+    case 0: case 1: case 8: need = 232; break;              /* SystemPowerPolicyAc, Dc, Current */
+    case 4: need = 76; break;                               /* SystemPowerCapabilities: none */
+    case 5: need = 32; b[0] = 1; break;                     /* SystemBatteryState: AcOnLine */
+    case 11: {                                              /* ProcessorInformation: one each, 1000 MHz */
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        if (n < 1) n = 1;
+        if (n > 20) n = 20;
+        need = (uint32_t)n * 24;
+        for (long i = 0; i < n; i++) {
+            uint32_t *p = (uint32_t *)(b + i * 24);
+            p[0] = (uint32_t)i, p[1] = 1000, p[2] = 1000, p[3] = 1000;
+        }
+        break;
+    }
+    case 12: need = 16; break;                              /* SystemPowerInformation */
+    case 14: case 15: need = 8; break;                      /* LastWakeTime, LastSleepTime */
+    default:
+        done(c, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    if (!outp) {
+        done(c, STATUS_SUCCESS);    /* (a set, or a level asked with no buffer: taken) */
+        return;
+    }
+    if (len < need) {
+        done(c, 0xC0000023u);       /* STATUS_BUFFER_TOO_SMALL */
+        return;
+    }
+    done(c, poke(c->q.pid, outp, b, need) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}

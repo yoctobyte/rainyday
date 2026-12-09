@@ -141,7 +141,9 @@ typedef void handler(struct call *c);
 /* nt_spawn.c: processes made by others */
 struct fdmove { int pid, fd, to; };
 void handles_take_fds(int pid, struct fdmove *f, int *n, int max);
-void handles_inherit(int from, int to);         /* not.c: the inheritable ones, at the same values */
+void handles_inherit(int from, int to);
+void profiles_init(void);
+handler nt_power_information;                       /* nt_file.c: the profiles' folders, made when missing */         /* not.c: the inheritable ones, at the same values */
 handler nt_set_information_object;     /* not.c: fds from others: told, renumbered */
 handler nt_apphelp_cache_control, nt_allocate_locally_unique_id, nt_set_uuid_seed;
 handler nt_create_process_ex, nt_create_process, nt_read_virtual_memory, nt_write_virtual_memory;
@@ -245,7 +247,7 @@ handler nt_gdi_open_dcw;
 handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
 /* nt_win.c: windows, classes, messages */
 handler nt_user_register_class_ex_wow, nt_user_get_class_info, nt_user_find_existing_cursor_icon,
-        nt_user_create_window_ex, nt_user_def_set_text, nt_user_translate_message, nt_user_get_key_state,
+        nt_user_create_window_ex, nt_user_def_set_text, nt_user_translate_message, nt_user_get_key_state, nt_user_track_mouse_event,
         nt_user_get_async_key_state, nt_user_set_capture, nt_user_set_focus, nt_user_call_no_param, nt_user_destroy_window, nt_user_set_window_long_ptr,
         nt_user_set_window_long, nt_user_post_thread_message, nt_user_find_window_ex, nt_user_query_window, nt_user_enum_display_settings, nt_user_open_clipboard, nt_user_close_clipboard, nt_user_empty_clipboard, nt_user_set_clipboard_data, nt_user_get_clipboard_data, nt_user_count_clipboard_formats, nt_user_is_clipboard_format_available, nt_user_get_clipboard_sequence_number, nt_user_get_clipboard_owner, nt_user_get_open_clipboard_window, nt_user_get_clipboard_viewer, nt_user_get_priority_clipboard_format, nt_user_set_clipboard_viewer, nt_user_change_clipboard_chain, nt_user_convert_mem_handle, nt_user_create_local_mem_handle, nt_user_get_clipboard_format_name, nt_user_call_hwnd, nt_user_get_keyboard_state, nt_user_set_keyboard_state, nt_user_set_class_long, nt_user_set_class_long_ptr, nt_user_set_window_fnid, nt_user_map_virtual_key_ex, nt_user_to_unicode_ex, nt_user_vk_key_scan_ex, nt_user_activate_keyboard_layout, nt_lock_file, nt_unlock_file, nt_user_get_gui_resources, nt_user_post_message, nt_user_peek_message, nt_user_get_message,
         nt_user_message_call, nt_user_get_thread_state;

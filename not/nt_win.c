@@ -5822,6 +5822,116 @@ void nt_user_get_system_menu(struct call *c)
 }
 
 static int ll_take_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when);
+
+/* ---- TrackMouseEvent: the window the pointer is over (its client or not), as win32k's spwndTrack; the one
+   tracked (TME_LEAVE: WM_MOUSELEAVE, or WM_NCMOUSELEAVE with TME_NONCLIENT, when the pointer leaves it or that
+   part; TME_HOVER: WM_MOUSEHOVER / WM_NCMOUSEHOVER once it rests in the hover rectangle the hover time, then
+   hover tracking over) ---- */
+#define TME_HOVER 0x1u
+#define TME_LEAVE 0x2u
+#define TME_NONCLIENT 0x10u
+#define TME_QUERY 0x40000000u
+#define TME_CANCEL 0x80000000u
+static uint32_t ptr_w;                  /* (the pointer's window, 0 none) */
+static int ptr_nc, ptr_hit;
+static struct { uint32_t w, flags, hover_ms; uint64_t since; int32_t r[4]; } tme;
+
+static void tme_hover_from_here(void)
+{
+    tme.since = now_ms();
+    tme.r[0] = last_sx - 2, tme.r[1] = last_sy - 2, tme.r[2] = last_sx + 2, tme.r[3] = last_sy + 2;  /* (SM_CXMOUSEHOVER 4) */
+}
+
+static void tme_leave(void)
+{
+    if (tme.w && (tme.flags & TME_LEAVE) && live_wnd(hwnd_of(tme.w)))
+        post(tme.w, tme.flags & TME_NONCLIENT ? 0x02A2 /* WM_NCMOUSELEAVE */ : 0x02A3 /* WM_MOUSELEAVE */, 0, 0);
+    tme.w = 0, tme.flags = 0;
+}
+
+/* the pointer now over w (0: nothing), hit its part */
+static void tme_moved(uint32_t w, int hit)
+{
+    int nc = w && hit != HTCLIENT;
+    ptr_w = w, ptr_nc = nc, ptr_hit = hit;
+    if (tme.w && (tme.w != w || nc != !!(tme.flags & TME_NONCLIENT))) {
+        tme_leave();
+        return;
+    }
+    if (tme.w && (tme.flags & TME_HOVER) &&
+        (last_sx < tme.r[0] || last_sx > tme.r[2] || last_sy < tme.r[1] || last_sy > tme.r[3]))
+        tme_hover_from_here();
+}
+
+static void tme_tick(uint64_t now)
+{
+    if (!tme.w || !(tme.flags & TME_HOVER) || now - tme.since < tme.hover_ms)
+        return;
+    if (!live_wnd(hwnd_of(tme.w))) {
+        tme.w = 0, tme.flags = 0;
+        return;
+    }
+    tme.flags &= ~TME_HOVER;
+    if (tme.flags & TME_NONCLIENT)
+        post(tme.w, 0x02A0 /* WM_NCMOUSEHOVER */, (uint64_t)ptr_hit, (uint64_t)(uint16_t)last_sx | (uint64_t)(uint16_t)last_sy << 16);
+    else {
+        int32_t *rcl = (int32_t *)AREA(WND(tme.w, rcClient));
+        post(tme.w, 0x02A1 /* WM_MOUSEHOVER */, (uint64_t)mk_state(),
+             (uint64_t)(uint16_t)(last_sx - rcl[0]) | (uint64_t)(uint16_t)(last_sy - rcl[1]) << 16);
+    }
+    if (!(tme.flags & TME_LEAVE))
+        tme.w = 0, tme.flags = 0;
+}
+
+/* NtUserTrackMouseEvent(TRACKMOUSEEVENT *: cbSize, dwFlags, hwndTrack, dwHoverTime) */
+void nt_user_track_mouse_event(struct call *c)
+{
+    struct { uint32_t size, flags; uint64_t hwnd; uint32_t time, pad; } t;
+    if (peek(c->q.pid, arg(c, 0), &t, sizeof t) || t.size != 24) {
+        set_last_error(c, 87);          /* ERROR_INVALID_PARAMETER */
+        done_value(c, 0);
+        return;
+    }
+    if (t.flags & TME_QUERY) {
+        int live = tme.w && live_wnd(hwnd_of(tme.w));
+        t.flags = live ? tme.flags : 0;
+        t.hwnd = live ? hwnd_of(tme.w) : 0;
+        t.time = live ? tme.hover_ms : 0;
+        done_value(c, !poke(c->q.pid, arg(c, 0), &t, 24));
+        return;
+    }
+    uint32_t w = live_wnd(t.hwnd);
+    if (!w) {
+        set_last_error(c, 1400);        /* ERROR_INVALID_WINDOW_HANDLE */
+        done_value(c, 0);
+        return;
+    }
+    uint32_t nc = t.flags & TME_NONCLIENT;
+    if (t.flags & TME_CANCEL) {
+        if (tme.w == w && nc == (tme.flags & TME_NONCLIENT)) {
+            tme.flags &= ~(t.flags & (TME_HOVER | TME_LEAVE));
+            if (!(tme.flags & (TME_HOVER | TME_LEAVE)))
+                tme.w = 0, tme.flags = 0;
+        }
+        done_value(c, 1);
+        return;
+    }
+    if (w != ptr_w || !!nc != ptr_nc) { /* (not over it, that part: left already) */
+        if (t.flags & TME_LEAVE)
+            post(w, nc ? 0x02A2 : 0x02A3, 0, 0);
+        done_value(c, 1);
+        return;
+    }
+    if (tme.w != w || (tme.flags & TME_NONCLIENT) != nc)
+        tme.flags = 0;
+    tme.w = w;
+    tme.flags |= (t.flags & (TME_HOVER | TME_LEAVE)) | nc;
+    if (t.flags & TME_HOVER) {
+        tme.hover_ms = t.time == 0xFFFFFFFFu /* HOVER_DEFAULT */ ? 400 : t.time;
+        tme_hover_from_here();
+    }
+    done_value(c, 1);
+}
 static int ll_take_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
 
 void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when)
@@ -5896,6 +6006,7 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32
     uint32_t w = aimed ? window_at(top, sx, sy) : capture_wnd;
     int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
     int hit = capture_wnd ? HTCLIENT : nc_hit(w, sx - rw[0], sy - rw[1]);
+    tme_moved(hit == HTNOWHERE ? 0 : w, hit);
     if (hit == HTNOWHERE)
         return;
     if (kind == BK_PTR_DOWN)
@@ -7559,6 +7670,7 @@ void win_timers(void)
     uint64_t now = now_ms();
     caret_tick(now);
     ll_tick((uint32_t)now);
+    tme_tick(now);
     for (int i = 0; i < NGTHR; i++) {   /* SendMessageTimeout's out of time: 0, ERROR_TIMEOUT (answered later: dropped) */
         struct waiter *wt = gthr[i].pid ? gthr[i].waiting : 0;
         if (!wt || !wt->deadline || wt->deadline > now || wt->busy || wt->replied || !wt->c)

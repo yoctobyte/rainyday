@@ -35,6 +35,32 @@ static const char *root(void)
     return r ? r : "/usr/lib/not";
 }
 
+/* the profiles' folders, as setup and a first logon make them (userenv's CreateUserProfile): the Default and All
+   Users ones, under C:\Users (ProfileList's names), with the names shell32 gives its special folders when no
+   User Shell Folders are written (XP's); made when missing (a read-only root: left as it is). explorer's Start
+   menu is its folders: without them none. */
+void profiles_init(void)
+{
+    static const char *const user[] = { "Desktop", "Favorites", "My Documents", "My Documents/My Music",
+        "My Documents/My Pictures", "My Documents/My Videos", "Start Menu", "Start Menu/Programs",
+        "Start Menu/Programs/Startup", "Start Menu/Programs/Administrative Tools", "Application Data",
+        "Local Settings", "Local Settings/Application Data", "Local Settings/Temp", "Local Settings/History",
+        "Local Settings/Temporary Internet Files", "Templates", "SendTo", "Recent", "NetHood", "PrintHood", "Cookies", 0 };
+    static const char *const profile[] = { "Default", "All Users", 0 };
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s/c/Users", root());
+    if (mkdir(p, 0755) && errno != EEXIST)
+        return;
+    for (int i = 0; profile[i]; i++) {
+        snprintf(p, sizeof p, "%s/c/Users/%s", root(), profile[i]);
+        mkdir(p, 0755);
+        for (int k = 0; user[k]; k++) {
+            snprintf(p, sizeof p, "%s/c/Users/%s/%s", root(), profile[i], user[k]);
+            mkdir(p, 0755);
+        }
+    }
+}
+
 /* a component of dir, without regard to case: its real name into out */
 static int find_ci(const char *dir, const char *name, char *out, size_t n)
 {
