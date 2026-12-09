@@ -234,7 +234,8 @@ handler nt_user_create_caret, nt_user_show_caret, nt_user_hide_caret;
 handler nt_user_register_window_message, nt_add_atom, nt_find_atom, nt_delete_atom, nt_query_information_atom;
 handler nt_user_set_timer, nt_user_set_system_timer, nt_user_kill_timer, nt_user_validate_timer_callback;
 handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_size, nt_user_get_icon_info,
-        nt_user_get_cursor_frame_info, nt_user_set_cursor;
+        nt_user_get_cursor_frame_info, nt_user_set_cursor, nt_user_get_gui_thread_info, nt_user_get_cursor_info,
+        nt_user_get_double_click_time;
 handler nt_user_call_two_param, nt_user_system_parameters_info, nt_user_set_active_window, nt_user_get_foreground_window;
 handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_menu, nt_user_remove_menu,
     nt_user_check_menu_item, nt_user_enable_menu_item, nt_user_set_menu_default_item, nt_user_thunked_menu_info,

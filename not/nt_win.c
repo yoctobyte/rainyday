@@ -1220,7 +1220,9 @@ void nt_user_create_window_ex(struct call *c)
     uint64_t parent_h = arg(c, 9), menu = arg(c, 10), hinst = arg(c, 11), param = arg(c, 12);
     uint16_t cname[256], wname[512], catom, natom;
     int cn = read_large_string(c, arg(c, 1), cname, 255 | LS_UTF16, &catom);
-    int wn = arg(c, 3) ? read_large_string(c, arg(c, 3), wname, 511, &natom) : 0;
+    /* (the window name UTF-16 too: user32's CreateWindowExA converts it but leaves bAnsi set, and win32k's
+       NtUserCreateWindowEx takes it as Unicode; NtUserDefSetText's is honoured) */
+    int wn = arg(c, 3) ? read_large_string(c, arg(c, 3), wname, 511 | LS_UTF16, &natom) : 0;
     if (!t || cn < 0 || wn < 0) {
         done_value(c, 0);
         return;
@@ -6372,6 +6374,61 @@ void nt_user_get_foreground_window(struct call *c)
 static uint64_t thread_wnd(struct gthr *t, uint32_t w)
 {
     return w && live_wnd(hwnd_of(w)) && thread_of(w) == t ? hwnd_of(w) : 0;
+}
+
+/* NtUserGetGUIThreadInfo(thread id (0: the foreground thread), GUITHREADINFO *): its active, focus, capture
+   windows, its caret (GUI_CARETBLINKING shown). Menu and move-size modes: not told (0). */
+void nt_user_get_gui_thread_info(struct call *c)
+{
+    uint8_t g[72];
+    uint32_t id = (uint32_t)arg(c, 0);
+    if (peek(c->q.pid, arg(c, 1), g, 4) || *(uint32_t *)g != sizeof g) {
+        set_last_error(c, 87);          /* ERROR_INVALID_PARAMETER */
+        done_value(c, 0);
+        return;
+    }
+    struct gthr *t = 0;
+    if (id) {
+        for (int i = 0; i < NGTHR && !t; i++)
+            if (gthr[i].pid && NT_ID(gthr[i].tid) == id)
+                t = &gthr[i];
+    } else
+        t = active_wnd ? thread_of(active_wnd) : 0;
+    if (!t) {
+        set_last_error(c, 5);           /* ERROR_ACCESS_DENIED, as win32k */
+        done_value(c, 0);
+        return;
+    }
+    memset(g + 4, 0, sizeof g - 4);
+    uint64_t caret = t->caret.hwnd && live_wnd(t->caret.hwnd) ? t->caret.hwnd : 0;
+    *(uint32_t *)(g + 4) = caret && !t->caret.hidden ? 1u /* GUI_CARETBLINKING */ : 0;
+    *(uint64_t *)(g + 8) = thread_wnd(t, active_wnd);
+    *(uint64_t *)(g + 16) = thread_wnd(t, focus_wnd);
+    *(uint64_t *)(g + 24) = capture_set ? thread_wnd(t, capture_wnd) : 0;
+    *(uint64_t *)(g + 48) = caret;
+    if (caret)
+        memcpy(g + 56, t->caret.r, 16);
+    done_value(c, !poke(c->q.pid, arg(c, 1), g, sizeof g));
+}
+
+/* NtUserGetCursorInfo(CURSORINFO *): shown, the cursor, the pointer's screen point */
+void nt_user_get_cursor_info(struct call *c)
+{
+    uint8_t ci[24];
+    if (peek(c->q.pid, arg(c, 0), ci, 4)) {
+        done_value(c, 0);
+        return;
+    }
+    *(uint32_t *)(ci + 4) = 1;          /* CURSOR_SHOWING */
+    *(uint64_t *)(ci + 8) = cursor_current();
+    memcpy(ci + 16, AREA(OFF_SI + W32K_SERVERINFO_ptCursor), 8);
+    done_value(c, !poke(c->q.pid, arg(c, 0), ci, sizeof ci));
+}
+
+/* NtUserGetDoubleClickTime(): the 500 ms clicks pair within */
+void nt_user_get_double_click_time(struct call *c)
+{
+    done_value(c, 500);
 }
 
 /* NtUserCallNoParam(routine): GetMessagePos (the pointer's last screen point), ReleaseCapture */

@@ -758,6 +758,32 @@ int main(int argc, char **argv)
         else
             printf("ntpaint: update clip: %06lx %06lx\n", in, out);
     }
+    {   /* the screen as a source: top-level windows composed, the upper over the lower */
+        HWND g1 = CreateWindowExW(0, L"Static", L"", WS_POPUP | WS_VISIBLE, 500, 300, 40, 40, 0, 0, GetModuleHandleW(0), 0);
+        HWND g2 = CreateWindowExW(0, L"Static", L"", WS_POPUP | WS_VISIBLE, 520, 320, 40, 40, 0, 0, GetModuleHandleW(0), 0);
+        HBRUSH gb = CreateSolidBrush(RGB(0, 160, 0)), rb = CreateSolidBrush(RGB(160, 0, 0));
+        RECT fr = { 0, 0, 40, 40 };
+        HDC d1 = GetDC(g1), d2 = GetDC(g2);
+        FillRect(d1, &fr, gb);
+        FillRect(d2, &fr, rb);
+        ReleaseDC(g1, d1);
+        ReleaseDC(g2, d2);
+        HDC sd = GetDC(0), md = CreateCompatibleDC(sd);
+        HBITMAP mb = CreateCompatibleBitmap(sd, 60, 60);
+        HGDIOBJ mo = SelectObject(md, mb);
+        BitBlt(md, 0, 0, 60, 60, sd, 500, 300, SRCCOPY);
+        COLORREF lo = GetPixel(md, 5, 5), hi = GetPixel(md, 30, 30), hi2 = GetPixel(md, 55, 55);
+        SelectObject(md, mo);
+        DeleteObject(mb);
+        DeleteDC(md);
+        ReleaseDC(0, sd);
+        DestroyWindow(g2);
+        DestroyWindow(g1);
+        if (lo == RGB(0, 160, 0) && hi == RGB(160, 0, 0) && hi2 == RGB(160, 0, 0))
+            printf("ntpaint: the screen read composed\n");
+        else
+            printf("ntpaint: screen read %06lx %06lx %06lx\n", lo, hi, hi2);
+    }
     printf("ntpaint: done\n");
     return 0;
 }

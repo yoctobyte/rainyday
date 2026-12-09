@@ -204,6 +204,39 @@ int main(void)
         if (t1 && t2 && t3 && m && v)
             printf("ntwin: keyboard layout right\n");
     }
+    {   /* GetGUIThreadInfo: this thread's windows and caret; GetCursorInfo; GetDoubleClickTime */
+        CreateCaret(h, 0, 2, 10);
+        SetCaretPos(3, 4);
+        ShowCaret(h);
+        GUITHREADINFO gi = { sizeof gi };
+        BOOL got = GetGUIThreadInfo(GetCurrentThreadId(), &gi);
+        GUITHREADINFO bad = { 1 };
+        BOOL refused = !GetGUIThreadInfo(GetCurrentThreadId(), &bad);
+        CURSORINFO ci = { sizeof ci };
+        BOOL cur = GetCursorInfo(&ci);
+        POINT pt;
+        GetCursorPos(&pt);
+        DestroyCaret();
+        printf("ntwin: gui info %d %d %p/%p %p/%p %p %ld,%ld %lx; cursor %d %lx %ld,%ld; dbl %u\n", got, refused,
+               gi.hwndActive, GetActiveWindow(), gi.hwndFocus, GetFocus(), gi.hwndCaret, gi.rcCaret.left, gi.rcCaret.top,
+               gi.flags, cur, ci.flags, ci.ptScreenPos.x, ci.ptScreenPos.y, GetDoubleClickTime());
+        if (got && refused && gi.hwndActive == GetActiveWindow() && gi.hwndFocus == GetFocus() && gi.hwndCaret == h &&
+            gi.rcCaret.left == 3 && gi.rcCaret.top == 4 && (gi.flags & GUI_CARETBLINKING) && cur && (ci.flags & CURSOR_SHOWING) &&
+            ci.ptScreenPos.x == pt.x && ci.ptScreenPos.y == pt.y && GetDoubleClickTime() == 500)
+            printf("ntwin: gui thread info, cursor info right\n");
+    }
+    {   /* CreateWindowExA's title (user32 hands it converted, bAnsi still set) */
+        HWND an = CreateWindowExA(0, "Static", "Ansi title", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+        WCHAR wt[32] = L"";
+        char at[32] = "";
+        GetWindowTextW(an, wt, 32);
+        GetWindowTextA(an, at, 32);
+        DestroyWindow(an);
+        if (!wcscmp(wt, L"Ansi title") && !strcmp(at, "Ansi title"))
+            printf("ntwin: CreateWindowExA's title whole\n");
+        else
+            printf("ntwin: CreateWindowExA's title \"%ls\" \"%s\"\n", wt, at);
+    }
     if (SetWindowContextHelpId(h, 4242) && GetWindowContextHelpId(h) == 4242 && !GetPropW(h, L"SysCH"))
         printf("ntwin: context help id kept\n");
     {   /* the clipboard: text in as Unicode, out as ANSI too (synthesized); a registered format's bytes, its name */

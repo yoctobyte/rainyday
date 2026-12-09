@@ -2839,7 +2839,46 @@ static int blit(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
     return r;
 }
 
-/* a DC as a source: its pixels (a memory DC's bitmap, a window's surface at its origin) */
+/* the screen as a source (the desktop window's DC: GetDC(0)): NOT's visible top-level windows over the
+   desktop's own pixels, bottom to top, as they stand in NOT (the host's own windows aren't NOT's to read) */
+static uint32_t *screen_px;
+static size_t screen_n;
+
+static const uint32_t *screen_compose(uint32_t desk, const struct surf *base)
+{
+    size_t n = (size_t)base->width * (size_t)base->height;
+    if (n > screen_n) {
+        uint32_t *p = realloc(screen_px, n * 4);
+        if (!p)
+            return base->px;
+        screen_px = p, screen_n = n;
+    }
+    memcpy(screen_px, base->px, n * 4);
+    uint32_t list[512];
+    int k = 0;
+    for (uint64_t ch = A64(desk + W32K_WND_spwndChild); ch && k < 512; ch = A64(OFF(ch) + W32K_WND_spwndNext))
+        list[k++] = OFF(ch);
+    int32_t *dr = rc(desk, 0);
+    while (k--) {                       /* (the list is topmost first: drawn last) */
+        uint32_t w = list[k];
+        struct surf *f = (A32(w + W32K_WND_style) & WS_VISIBLE_) ? surf_of(w, 0) : 0;
+        if (!f || !f->px)
+            continue;
+        int32_t *r = rc(w, 0), x0 = r[0] - dr[0], y0 = r[1] - dr[1];
+        for (int y = 0; y < f->height; y++) {
+            int sy = y0 + y, a = x0 < 0 ? -x0 : 0, b = f->width;
+            if (sy < 0 || sy >= base->height)
+                continue;
+            if (x0 + b > base->width)
+                b = base->width - x0;
+            if (a < b)
+                memcpy(screen_px + (size_t)sy * base->width + x0 + a, f->px + (size_t)y * f->width + a, (size_t)(b - a) * 4);
+        }
+    }
+    return screen_px;
+}
+
+/* a DC as a source: its pixels (a memory DC's bitmap, a window's surface at its origin; the screen's composed) */
 static int dc_source(struct gobj *dc, struct img *g, int32_t *ox, int32_t *oy, struct dcinfo *si)
 {
     struct target t;
@@ -2847,6 +2886,8 @@ static int dc_source(struct gobj *dc, struct img *g, int32_t *ox, int32_t *oy, s
     if (dc_info(dc, si) || target_of(dc, &t))
         return -1;
     g->px = t.s->px, g->w = t.s->width, g->h = t.s->height, g->mono = si->mono, g->a = t.s->a;
+    if (!dc->memory && dc->w && !A64(dc->w + W32K_WND_spwndParent))
+        g->px = screen_compose(dc->w, t.s), g->a = 0;
     *ox = t.ox + si->ox, *oy = t.oy + si->oy;
     return 0;
 }

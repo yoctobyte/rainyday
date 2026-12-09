@@ -380,14 +380,14 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
-           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'ScrollBar control' 'destroyed' 'done'; do
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'gui thread info, cursor info right' 'CreateWindowExA'"'"'s title whole' 'ScrollBar control' 'destroyed' 'done'; do
     need "^rulsw: ntwin: $m\$"
   done
   need '^rulsw: ntpaint status 0$'
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \
-           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'a selected bitmap deleted lives till let go' 'BeginPaint clipped to the update area' 'done'; do
+           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'a selected bitmap deleted lives till let go' 'BeginPaint clipped to the update area' 'the screen read composed' 'done'; do
     need "^rulsw: ntpaint: $m\$"
   done
   need '^rulsw: ppm P6 200 150 255 $'
