@@ -623,6 +623,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserTranslateMessage", nt_user_translate_message },
     { "NtUserGetKeyState", nt_user_get_key_state },
     { "NtUserTrackMouseEvent", nt_user_track_mouse_event },
+    { "NtUserGetComboBoxInfo", nt_user_get_combo_box_info },
     { "NtUserGetAsyncKeyState", nt_user_get_async_key_state },
     { "NtUserGetKeyboardState", nt_user_get_keyboard_state },
     { "NtUserSetKeyboardState", nt_user_set_keyboard_state },

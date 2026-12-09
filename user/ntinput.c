@@ -159,6 +159,37 @@ static LRESULT CALLBACK ll_mouse(int code, WPARAM w, LPARAM l)
     return CallNextHookEx(0, code, w, l);
 }
 
+/* NoAct: a popup that will not be activated by a click (MA_NOACTIVATE, as the shell's menus); what it posts on
+   a move comes before the press after it (posted before input); TME_LEAVE: told when the pointer goes */
+static HWND main_wnd;
+static int na_posted, na_tracked;
+static LRESULT CALLBACK noact_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_MOUSEACTIVATE:
+        printf("ntinput: noact asked, top %s\n", (HWND)w == h ? "itself" : "other");
+        return MA_NOACTIVATE;
+    case WM_MOUSEMOVE:
+        if (!na_tracked) {
+            TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+            na_tracked = TrackMouseEvent(&t);
+            PostMessageW(h, WM_APP, 0, 0);
+        }
+        break;
+    case WM_APP:
+        na_posted = 1;
+        break;
+    case WM_LBUTTONDOWN:
+        printf("ntinput: noact down, posted %s, active %s\n", na_posted ? "first" : "after",
+               GetActiveWindow() == main_wnd ? "main" : GetActiveWindow() == h ? "noact" : "other");
+        break;
+    case WM_MOUSELEAVE:
+        printf("ntinput: noact left\n");
+        break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 static DWORD WINAPI ll_thread(void *p)
 {
     (void)p;
@@ -196,6 +227,17 @@ int main(void)
                                                    wc.hInstance, 0))
         return 1;
     UpdateWindow(h);
+    main_wnd = h;
+    WNDCLASSEXW nc = { sizeof nc };
+    nc.lpfnWndProc = noact_proc;
+    nc.hInstance = wc.hInstance;
+    nc.lpszClassName = L"NotNoAct";
+    nc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    HWND na = RegisterClassExW(&nc) ? CreateWindowExW(WS_EX_TOPMOST, L"NotNoAct", L"NoAct", WS_POPUP | WS_BORDER, 500, 400,
+                                                      80, 60, 0, 0, wc.hInstance, 0) : 0;
+    if (!na)
+        return 1;
+    ShowWindow(na, SW_SHOWNOACTIVATE);
     RECT wa;
     if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0))
         printf("ntinput: workarea %ld %ld %ld %ld\n", wa.left, wa.top, wa.right, wa.bottom);

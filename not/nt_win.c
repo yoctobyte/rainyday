@@ -241,7 +241,7 @@ uint64_t w32k_handle_of(uint32_t obj) { return A64(obj); }     /* (every object'
 /* ---- GUI threads ---- */
 
 struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time;
-              int hittest, has_pt; int32_t sx, sy, hx, hy; };   /* (hx hy: the host's point then) */    /* (a mouse message NOT aimed by the point: its window's WM_NCHITTEST
+              int hittest, has_pt, mact, input; int32_t sx, sy, hx, hy; };   /* (input: the mouse's or keyboard's) */     /* (mact: a button down, WM_MOUSEACTIVATE first) */   /* (hx hy: the host's point then) */    /* (a mouse message NOT aimed by the point: its window's WM_NCHITTEST
                                                     decides, in its thread, when taken; sx sy the screen point) */
 
 /* a GetMessage/PeekMessage: where its MSG goes, its window, range, PeekMessage's flags */
@@ -1390,7 +1390,8 @@ void nt_user_create_window_ex(struct call *c)
     A32(WND(w, ExStyle)) = ex;
     A32(WND(w, style)) = style & ~WS_VISIBLE;   /* (shown at the end) */
     A64(WND(w, hModule)) = hinst;
-    A32(WND(w, fnid)) = A32(k->off + W32K_CLS_fnid);
+    A32(WND(w, fnid)) = 0;              /* (as win32k's: the control's procedure claims its own, NtUserSetWindowFNID;
+                                           a ComboLBox's is the listbox's, not its class's) */
     A64(WND(w, spwndParent)) = SP(parent);
     A64(WND(w, spwndOwner)) = owner ? SP(owner) : 0;
     memcpy(AREA(WND(w, rcWindow)), r, 16);
@@ -2585,11 +2586,18 @@ void nt_user_post_thread_message(struct call *c)
     wake(t);
 }
 
-/* the first message matching (hwnd 0: any; min..max, 0 0: any); removed if asked */
+/* the first message matching (hwnd 0: any; min..max, 0 0: any); removed if asked. Posted ones before the
+   input's (the mouse's, the keyboard's), as Windows' two queues: what a hook posts on a pointer move is taken
+   before the button pressed after it (the shell menus' tracked item) */
 static struct qmsg *take(struct gthr *t, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove)
 {
+    for (int pass = 0; pass < 2; pass++)
     for (struct qmsg **e = &t->posted; *e; e = &(*e)->next) {
         struct qmsg *m = *e;
+        if (m->input != pass && m->msg < NOT_MSG_FIRST)
+            continue;
+        if (pass && m->msg >= NOT_MSG_FIRST)
+            continue;                   /* (NOT's own: seen in the first pass) */
         if (hwnd == (uint64_t)-1 ? m->hwnd != 0 : hwnd && m->hwnd != hwnd)   /* (-1: the thread's own, no window) */
             continue;
         int internal = m->msg >= NOT_MSG_FIRST;
@@ -4610,12 +4618,15 @@ static void input_forget(uint32_t w)
 }
 
 /* a message posted to a window's thread (input's: as PostMessage) */
+static int posting_input;               /* (win_pointer, win_key running: what they post is input) */
+
 static struct qmsg *post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
 {
     struct gthr *t = thread_of(w);
     struct qmsg *m = t ? calloc(1, sizeof *m) : 0;
     if (!m)
         return 0;
+    m->input = posting_input;
     m->hwnd = hwnd_of(w);
     m->msg = msg;
     m->wp = wp;
@@ -4628,11 +4639,12 @@ static struct qmsg *post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
 }
 
 /* a mouse message aimed by the point (not captured): its WM_NCHITTEST asked when it is taken */
-static void post_hit(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, int32_t sx, int32_t sy)
+static struct qmsg *post_hit(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, int32_t sx, int32_t sy)
 {
     struct qmsg *m = post(w, msg, wp, lp);
     if (m)
         m->hittest = m->has_pt = 1, m->sx = sx, m->sy = sy, m->hx = last_hx, m->hy = last_hy;
+    return m;
 }
 
 static uint32_t live_wnd(uint64_t hwnd)
@@ -5934,7 +5946,16 @@ void nt_user_track_mouse_event(struct call *c)
 }
 static int ll_take_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
 
+static void pointer_in(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when);
+
 void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when)
+{
+    posting_input++;
+    pointer_in(hwnd, kind, button, a, when);
+    posting_input--;
+}
+
+static void pointer_in(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32_t when)
 {
     uint32_t top = live_wnd(hwnd);
     if (!top || ll_take_pointer(hwnd, kind, button, a, when))
@@ -6007,10 +6028,15 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32
     int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
     int hit = capture_wnd ? HTCLIENT : nc_hit(w, sx - rw[0], sy - rw[1]);
     tme_moved(hit == HTNOWHERE ? 0 : w, hit);
+    if (kind == BK_PTR_DOWN && getenv("NOT_VERBOSE_AT")) {     /* (debugging: every call logged from the Nth press on) */
+        static int presses;
+        if (++presses == atoi(getenv("NOT_VERBOSE_AT")) && !verbose)
+            verbose = 1, fprintf(stderr, "not: verbose from press %d\n", presses);
+    }
     if (hit == HTNOWHERE)
         return;
-    if (kind == BK_PTR_DOWN)
-        activate_how(top_level(w), 2 /* WA_CLICKACTIVE */);
+    /* (a button down activates when its thread takes it: WM_MOUSEACTIVATE's answer, as win32k's
+       co_IntProcessMouseMessage; a shell menu's popup answers MA_NOACTIVATE) */
     int which = button == 2 ? 3 : button == 3 ? 6 : 0;          /* (L, R, M: their messages 3 apart) */
     /* a double click: the same button on the same window soon again, near the first (SM_CXDOUBLECLK's box);
        in the client only for a class with CS_DBLCLKS; the third down a plain one again */
@@ -6029,10 +6055,9 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32
     if (hit == HTCLIENT) {
         uint32_t msg = kind == BK_PTR_MOVE ? WM_MOUSEMOVE : WM_LBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP) + 2u * dbl;
         uint64_t lp = (uint64_t)(uint16_t)(sx - rcl[0]) | (uint64_t)(uint16_t)(sy - rcl[1]) << 16;
-        if (aimed)
-            post_hit(w, msg, (uint64_t)mk_state(), lp, sx, sy);
-        else
-            post(w, msg, (uint64_t)mk_state(), lp);
+        struct qmsg *q = aimed ? post_hit(w, msg, (uint64_t)mk_state(), lp, sx, sy) : post(w, msg, (uint64_t)mk_state(), lp);
+        if (q && kind == BK_PTR_DOWN)
+            q->mact = 1;
         if (kind == BK_PTR_DOWN && !capture_wnd)
             capture_wnd = w;            /* (a button held: its moves and its release are this window's) */
         if (!buttons && !capture_set)
@@ -6040,7 +6065,9 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4], uint32
         return;
     }
     uint32_t msg = kind == BK_PTR_MOVE ? WM_NCMOUSEMOVE : WM_NCLBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP) + 2u * dbl;
-    post_hit(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16, sx, sy);
+    struct qmsg *q = post_hit(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16, sx, sy);
+    if (q && kind == BK_PTR_DOWN)
+        q->mact = 1;
     if (kind == BK_PTR_DOWN && bit == 1 && hit != HTMENU && hit != 6 && hit != 7 && !dbl) {   /* (bars: user32's loop) */
         press.w = w;
         press.hit = hit;
@@ -6232,7 +6259,16 @@ static int hotkey_take(uint32_t vk)
     return 0;
 }
 
+static void key_in(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch);
+
 void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
+{
+    posting_input++;
+    key_in(hwnd, down, vk, scan, ch);
+    posting_input--;
+}
+
+static void key_in(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
 {
     if (ll_take_key(hwnd, down, vk, scan, ch))
         return;
@@ -7363,12 +7399,43 @@ static void setcursor_sent(struct call *c, void *state, const void *res, uint32_
     setcursor_give(c, s);
 }
 
+static void setcursor_send(struct call *c, struct setcur *s);
+
+/* WM_MOUSEACTIVATE's answer: MA_ACTIVATE 1 (0 too), MA_ACTIVATEANDEAT 2, MA_NOACTIVATE 3, MA_NOACTIVATEANDEAT 4;
+   the top-level window activated (WA_CLICKACTIVE) unless WS_EX_NOACTIVATE; eaten: the button down dropped */
+static void mact_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct setcur *s = state;
+    uint64_t ma = status ? 1 : cb_result(res, len);
+    cbwnd_clear(c);
+    uint32_t w = s->m ? live_wnd(s->m->hwnd) : 0, top = w ? top_level(w) : 0;
+    int eat = ma == 2 || ma == 4;
+    if (top && ma != 3 && ma != 4 && !(A32(WND(top, ExStyle)) & 0x08000000u /* WS_EX_NOACTIVATE */))
+        activate_how(top, 2 /* WA_CLICKACTIVE */);
+    if (!w || eat) {
+        free(s->m);
+        s->m = 0;
+        restart(c, &s->rq, s);
+        return;
+    }
+    setcursor_send(c, s);
+}
+
 static void setcursor_send(struct call *c, struct setcur *s)
 {
     struct qmsg *m = s->m;
     int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209;
     uint32_t w = live_wnd(m->hwnd);
     uint64_t hit = client ? HTCLIENT : (uint16_t)m->wp;
+    if (m->mact) {                      /* (a button down: WM_MOUSEACTIVATE first, the window not the active one) */
+        m->mact = 0;
+        uint32_t top = top_level(w);
+        if (w != active_wnd && top && top != desk_wnd) {
+            wnd_call(c, w, 0x0021 /* WM_MOUSEACTIVATE */, hwnd_of(top), hit | (uint64_t)(m->msg & 0xFFFF) << 16, 0, -1,
+                     mact_sent, s);
+            return;
+        }
+    }
     wnd_call(c, w, 0x0020, m->hwnd, hit | (uint64_t)(m->msg & 0xFFFF) << 16, 0, -1, setcursor_sent, s);
 }
 
@@ -7417,7 +7484,7 @@ static void hittest_sent(struct call *c, void *state, const void *res, uint32_t 
         if (b && thread_of(b) != gui_thread(c)) {   /* (another thread's: it asks there) */
             struct qmsg *f = post(b, m->msg, m->wp, m->lp);
             if (f)
-                f->hittest = f->has_pt = 1, f->sx = m->sx, f->sy = m->sy, f->hx = m->hx, f->hy = m->hy;
+                f->input = m->input, f->mact = m->mact, f->hittest = f->has_pt = 1, f->sx = m->sx, f->sy = m->sy, f->hx = m->hx, f->hy = m->hy;
             b = 0;
         }
         if (!b) {                       /* (nothing of this thread's beneath: on to the next message) */
@@ -7465,8 +7532,13 @@ static int setcursor_first(struct call *c, struct qmsg *m, const struct rq *r)
     int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209, nc = m->msg >= WM_NCMOUSEMOVE && m->msg <= 0x00A9;
     uint32_t w = (client || nc) && !capture_set ? live_wnd(m->hwnd) : 0;
     struct setcur *s = w ? calloc(1, sizeof *s) : 0;
-    if (!s)
+    if (!s) {
+        uint32_t cw = m->mact ? live_wnd(m->hwnd) : 0;  /* (captured: activated as it is, nothing asked) */
+        m->mact = 0;
+        if (cw && top_level(cw) != active_wnd && !(A32(WND(top_level(cw), ExStyle)) & 0x08000000u))
+            activate_how(top_level(cw), 2);
         return 0;
+    }
     s->m = m;
     s->rq = *r;
     if (m->hittest) {                   /* (the window's own answer first, in its thread: Windows' order) */
@@ -9993,4 +10065,31 @@ void nt_user_build_hwnd_list(struct call *c)
     if (arg(c, 6))
         poke(c->q.pid, arg(c, 6), &n, 4);
     done_value(c, status);
+}
+
+/* NtUserGetComboBoxInfo(hwnd, COMBOBOXINFO *): the combo box's own answer to CB_GETCOMBOBOXINFO (user32's and
+   comctl32's both give it), as win32k asks a combo that is not its own; the caller's thread's windows (the
+   structure is in its process) */
+static void combo_info_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)state;
+    uint64_t r = status ? 0 : cb_result(res, len);
+    cbwnd_clear(c);
+    callback_finish(c, r);
+}
+
+void nt_user_get_combo_box_info(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), size = 0;
+    if (!w || peek(c->q.pid, arg(c, 1), &size, 4) || size != 64 /* sizeof(COMBOBOXINFO) */) {
+        set_last_error(c, w ? 87 : 1400);
+        done_value(c, 0);
+        return;
+    }
+    if (thread_of(w) != gui_thread(c)) {
+        set_last_error(c, 5);           /* ERROR_ACCESS_DENIED: (another thread's: not asked across) */
+        done_value(c, 0);
+        return;
+    }
+    wnd_call(c, w, 0x0164 /* CB_GETCOMBOBOXINFO */, 0, arg(c, 1), 0, -1, combo_info_sent, 0);
 }

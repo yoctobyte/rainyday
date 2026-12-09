@@ -67,7 +67,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/nt
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
-           user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll
+           user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
            fc.exe xcopy.exe reg.exe cmd.exe)                                 # (and those that need user32: its start in NOT's win32k)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -220,6 +220,9 @@ if [ -e /bin/nthello.exe ]; then
   # the host's focus away (another program's window) and back: deactivated, the focus lost; activated, the focus back
   printf 'focus 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: killfocus'
   printf 'focus 1 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: setfocus' 2
+  # a popup answering MA_NOACTIVATE clicked: not activated; what it posted on the move before the press; its TME_LEAVE
+  printf 'click 1 20 20 NoAct\n' >> /tmp/disp/input; waitfor 'ntinput: noact down'
+  printf 'move 60 60 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: noact left'
   printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input   # (its close button, 300 wide now)
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $ip 2>/dev/null; then
@@ -308,6 +311,7 @@ poweroff -f
 EOA
   sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
 fi
+[[ -n ${NOT_VERBOSE_AT:-} ]] && sed -i "s| not > /tmp/not.log| NOT_VERBOSE_AT=$NOT_VERBOSE_AT not > /tmp/not.log|" "$work/run.sh"   # (verbose from the Nth button press on)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"
@@ -385,7 +389,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
-           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'gui thread info, cursor info right' 'CreateWindowExA'"'"'s title whole' 'key names, keyboard type, display devices right' 'ScrollBar control' 'destroyed' 'local class beside a global one' 'hot keys registered' 'class menu name and atom set, unregistered' 'done' 'focus set to itself again: nothing sent'; do
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'context help id kept' 'keyboard state read and set' 'class longs set' 'keyboard layout right' 'gui thread info, cursor info right' 'CreateWindowExA'"'"'s title whole' 'key names, keyboard type, display devices right' 'ScrollBar control' 'destroyed' 'local class beside a global one' 'hot keys registered' 'class menu name and atom set, unregistered' 'done' 'focus set to itself again: nothing sent' 'GetComboBoxInfo'; do
     need "^rulsw: ntwin: $m\$"
   done
   need '^rulsw: ntpaint status 0$'
@@ -412,6 +416,9 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: low-level keyboard hook took Q$'
   need '^rulsw: ntinput: low-level mouse hook saw a down at [0-9]* [0-9]*$'
   need '^rulsw: ntinput: char c$'
+  need '^rulsw: ntinput: noact asked, top itself$'
+  need '^rulsw: ntinput: noact down, posted first, active main$'
+  need '^rulsw: ntinput: noact left$'
   need '^rulsw: ntxproc: server copydata 42 5 hello$'
   need '^rulsw: ntxproc: cross-process sends right$'
   need '^rulsw: ntpipe: anonymous pipe right'

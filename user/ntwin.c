@@ -408,6 +408,19 @@ int main(void)
         (void)before;
         DestroyWindow(f);
     }
+    {   /* GetComboBoxInfo: the combo's own answer (its edit, its list) */
+        HWND cp = CreateWindowExW(0, L"Static", L"", WS_POPUP, 10, 10, 200, 150, 0, 0, GetModuleHandleW(0), 0);
+        HWND cb = CreateWindowExW(0, L"ComboBox", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN, 5, 5, 120, 100, cp, 0,
+                                  GetModuleHandleW(0), 0);
+        COMBOBOXINFO ci = { sizeof ci };
+        printf("ntwin: combo %s\n", cb ? "made" : "not made");
+        BOOL ok = cb && GetComboBoxInfo(cb, &ci);
+        printf("ntwin: combo info %d (%lu), edit %s, list %s\n", ok, GetLastError(), ok && IsWindow(ci.hwndItem) ? "a window" : "none",
+               ok && IsWindow(ci.hwndList) ? "a window" : "none");
+        if (ok && IsWindow(ci.hwndItem) && IsWindow(ci.hwndList) && ci.hwndCombo == cb)
+            printf("ntwin: GetComboBoxInfo\n");
+        DestroyWindow(cp);
+    }
     printf("ntwin: done\n");
     return 0;
 }
