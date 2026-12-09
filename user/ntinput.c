@@ -13,6 +13,23 @@
      x86_64-w64-mingw32-gcc -O2 -o ntinput.exe ntinput.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
+#include <stdarg.h>
+
+/* a line in one write: msvcrt's printf on an unbuffered stdout writes a byte at a time, and two threads' lines
+   (the low-level hooks' thread, the window's) came out mixed */
+static int say(const char *f, ...)
+{
+    char b[512];
+    va_list ap;
+    va_start(ap, f);
+    int n = vsnprintf(b, sizeof b, f, ap);
+    va_end(ap);
+    if (n > (int)sizeof b - 1)
+        n = sizeof b - 1;
+    DWORD w;
+    return n > 0 && WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), b, n, &w, 0) ? n : 0;
+}
+#define printf say
 
 /* the glass: at 120,60 in the client, 60x40; transparent to the pointer */
 static LRESULT CALLBACK glass_proc(HWND h, UINT m, WPARAM w, LPARAM l)

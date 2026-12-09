@@ -199,7 +199,7 @@ if [ -e /bin/nthello.exe ]; then
   ntinput.exe > /tmp/input.out 2>&1 &
   ip=$!
   waitfor() { i=0; while [ $i -lt 100 ] && [ "$(grep -c "$1" /tmp/input.out)" -lt "${2:-1}" ]; do usleep 100000; i=$((i+1)); done; }
-  waitfor 'ntinput: ready'; usleep 500000
+  waitfor 'ntinput: ready'; waitfor 'ntinput: low-level hooks set'; usleep 500000
   W="Input in NOT"
   printf 'click 1 50 60 %s\nkey 65 97 %s\n' "$W" "$W" >> /tmp/disp/input
   waitfor 'ntinput: char'
