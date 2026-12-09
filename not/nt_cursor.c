@@ -211,10 +211,13 @@ void nt_user_get_icon_info(struct call *c)
     }
     *(uint32_t *)ii = k->rt != 1;       /* fIcon (RT_CURSOR is 1) */
     *(uint32_t *)(ii + 4) = (uint32_t)k->hx, *(uint32_t *)(ii + 8) = (uint32_t)k->hy;
-    *(uint64_t *)(ii + 16) = k->mask, *(uint64_t *)(ii + 24) = k->color;
-    if (arg(c, 1) && poke(c->q.pid, arg(c, 1), ii, sizeof ii)) {
-        done_value(c, 0);
-        return;
+    if (arg(c, 1)) {                    /* (the bitmaps: copies, the caller's to delete, as win32k's) */
+        *(uint64_t *)(ii + 16) = gdi_bitmap_copy(c->q.pid, k->mask);
+        *(uint64_t *)(ii + 24) = gdi_bitmap_copy(c->q.pid, k->color);
+        if (poke(c->q.pid, arg(c, 1), ii, sizeof ii)) {
+            done_value(c, 0);
+            return;
+        }
     }
     if (arg(c, 4)) {                    /* the colour bitmap's bpp (NOT's: 32) */
         uint32_t bpp = 32;

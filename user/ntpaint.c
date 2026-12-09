@@ -162,6 +162,18 @@ int main(int argc, char **argv)
     printf("ntpaint: getdibits %d %d bits %d; rows %d %d %d / %d %d %d\n", f0, f1, qbpp, gpx[3], gpx[4], gpx[5], gpx[8], gpx[9], gpx[10]);
     if (f0 && qbpp == 32 && f1 == 2 && gpx[3] == 0 && gpx[4] == 255 && gpx[5] == 0 && gpx[8] == 0 && gpx[9] == 0 && gpx[10] == 255)
         printf("ntpaint: GetDIBits right\n");
+    /* a V4 header's BI_BITFIELDS masks: inside the header (decoys after it, the wrong way round) */
+    struct { BITMAPV4HEADER h; DWORD decoy[3]; } v4 = { { sizeof(BITMAPV4HEADER), 1, -1, 1, 32, BI_BITFIELDS } };
+    v4.h.bV4RedMask = 0xFF0000, v4.h.bV4GreenMask = 0xFF00, v4.h.bV4BlueMask = 0xFF, v4.h.bV4AlphaMask = 0xFF000000;
+    v4.decoy[0] = 0xFF, v4.decoy[1] = 0xFF00, v4.decoy[2] = 0xFF0000;
+    DWORD v4px = 0xFF336699;
+    oc = SelectObject(md, cb);
+    StretchDIBits(md, 0, 0, 1, 1, 0, 0, 1, 1, &v4px, (BITMAPINFO *)&v4, DIB_RGB_COLORS, SRCCOPY);
+    COLORREF v4c = GetPixel(md, 0, 0);
+    SelectObject(md, oc);
+    printf("ntpaint: v4 bitfields %06lx\n", v4c);
+    if (v4c == RGB(0x33, 0x66, 0x99))
+        printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);
     DeleteDC(md);
     DeleteObject(ds);

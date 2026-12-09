@@ -2017,6 +2017,15 @@ void nt_gdi_bit_blt(struct call *c)
     int32_t ox = 0, oy = 0;
     int have = sdc && !dc_source(sdc, &g, &ox, &oy, &si);
     int32_t w = (int32_t)arg(c, 3), h = (int32_t)arg(c, 4);
+    if (verbose) {
+        struct dcinfo di;
+        int dok = dc && !dc_info(dc, &di);
+        int32_t cx = ox + (int32_t)arg(c, 6) + w / 2, cy = oy + (int32_t)arg(c, 7) + h / 2;
+        fprintf(stderr, "not:   BitBlt %#llx <- %#llx rop %#x %dx%d dst mono %d fg %#x bg %#x brush %#x; src %s mono %d bg %#x %dx%d centre %#x\n",
+                (unsigned long long)(dc ? dc->hbm : 0), (unsigned long long)(sdc ? sdc->hbm : 0), (uint32_t)arg(c, 8), w, h, dok ? di.mono : -1, dok ? di.fg : 0, dok ? di.bg : 0, dok ? di.brush : 0,
+                have ? "yes" : "no", have ? si.mono : -1, have ? si.bg : 0, have ? g.w : 0, have ? g.h : 0,
+                have && cx >= 0 && cy >= 0 && cx < g.w && cy < g.h ? g.px[(size_t)cy * (size_t)g.w + (size_t)cx] : 0xDEAD);
+    }
     done_value(c, dc && (uint64_t)blit(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), w, h, have ? &g : 0,
                                        ox + (int32_t)arg(c, 6), oy + (int32_t)arg(c, 7), w, h, (uint32_t)arg(c, 8),
                                        have ? &si : 0));
@@ -2051,7 +2060,8 @@ static int dib_header(struct call *c, uint64_t info, struct img *g)
         return -1;                      /* (RLE, JPEG, PNG: not here) */
     g->w = w, g->h = h < 0 ? -h : h, g->topdown = h < 0, g->bpp = bpp, g->bitfields = comp == 3;
     g->stride = (((size_t)w * (size_t)bpp + 31) / 32) * 4;
-    if (g->bitfields && peek(c->q.pid, info + size, g->masks, 12) && peek(c->q.pid, info + 40, g->masks, 12))
+    /* (the masks: after a BITMAPINFOHEADER, inside a V4/V5 header: at 40 either way) */
+    if (g->bitfields && peek(c->q.pid, info + 40, g->masks, 12))
         return -1;
     if (bpp <= 8) {
         uint32_t n = used && used <= (1u << bpp) ? used : 1u << bpp, q[256];
@@ -2185,6 +2195,8 @@ void gdi_dibs_push(void)
         }
         if (changed)
             poke(d->pid, d->bits, raw, d->size);
+        if (verbose && changed)
+            fprintf(stderr, "not:   DIB section %dx%d pushed\n", d->g.w, d->g.h);
         free(raw);
         d->g.bits = 0;
         d->touched = 0;
@@ -2373,6 +2385,16 @@ void nt_gdi_stretch_dibits_internal(struct call *c)
         ys = g.h - ys - cys;
     int ok = blit(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3), (int32_t)arg(c, 4), &g,
                   (int32_t)arg(c, 5), ys, (int32_t)arg(c, 7), cys, (uint32_t)arg(c, 12), 0);
+    if (verbose) {
+        struct gobj *b = dc->memory ? dc_bitmap(dc) : 0;
+        int32_t sx = (int32_t)arg(c, 5) + (int32_t)arg(c, 7) / 2, sy = ys + cys / 2;
+        int32_t dx = (int32_t)arg(c, 1) + (int32_t)arg(c, 3) / 2, dy = (int32_t)arg(c, 2) + (int32_t)arg(c, 4) / 2;
+        fprintf(stderr, "not:   StretchDIBits -> %#llx %dx%d (dib %d) at %d,%d %dx%d rop %#x: src %dbpp %dx%d centre %#x, dst centre %#x\n",
+                (unsigned long long)dc->hbm, b ? b->bm->width : 0, b ? b->bm->height : 0, b && b->dib ? 1 : 0,
+                (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3), (int32_t)arg(c, 4), (uint32_t)arg(c, 12),
+                g.bpp, g.w, g.h, sx >= 0 && sy >= 0 && sx < g.w && sy < g.h ? img_px(&g, sx, sy) : 0xDEAD,
+                b && dx >= 0 && dy >= 0 && dx < b->bm->width && dy < b->bm->height ? b->bm->px[(size_t)dy * (size_t)b->bm->width + (size_t)dx] : 0xDEAD);
+    }
     free((void *)g.bits);
     done_value(c, ok ? (uint64_t)(cys < 0 ? -cys : cys) : 0);
 }
@@ -2398,6 +2420,19 @@ void nt_gdi_set_dibits_to_device_internal(struct call *c)
                   0x00CC0020u /* SRCCOPY */, 0);
     free((void *)g.bits);
     done_value(c, ok ? scans : 0);
+}
+
+/* a copy of a bitmap (GetIconInfo's: win32k hands out copies, the caller deletes them) */
+uint64_t gdi_bitmap_copy(int pid, uint64_t h)
+{
+    struct gobj *o = h ? gobj_get(h, LO_BITMAP) : 0;
+    if (!o || !o->bm)
+        return 0;
+    uint64_t hc = bitmap_make(pid, o->bm->width, o->bm->height, o->bpp, 0);
+    struct gobj *n = hc ? gobj_get(hc, LO_BITMAP) : 0;
+    if (n && n->bm)
+        memcpy(n->bm->px, o->bm->px, (size_t)o->bm->width * (size_t)o->bm->height * 4);
+    return hc;
 }
 
 /* NtGdiCreateBitmap(cx, cy, planes, bpp, bits): its rows WORD-aligned, top-down */
