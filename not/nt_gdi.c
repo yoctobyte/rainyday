@@ -453,7 +453,25 @@ static int target_of(struct gobj *dc, struct target *t)
     t->clip[1] = t->oy;
     t->clip[2] = t->ox + (r[2] - r[0]);
     t->clip[3] = t->oy + (r[3] - r[1]);
-    /* (clipped to its parents' client areas: later, with children drawn) */
+    for (uint32_t p = dc->w, n = 0; p != top && n < 64; n++) {   /* (within its parents' client areas) */
+        uint64_t pp = A64(p + W32K_WND_spwndParent);
+        if (!pp)
+            break;
+        p = OFF(pp);
+        int32_t *pc = rc(p, 1), c[4] = { pc[0] - tr[0], pc[1] - tr[1], pc[2] - tr[0], pc[3] - tr[1] };
+        if (p == top && !c[0] && !c[1] && c[2] == tr[2] - tr[0])
+            break;
+        for (int i = 0; i < 2; i++)
+            if (c[i] > t->clip[i])
+                t->clip[i] = c[i];
+        for (int i = 2; i < 4; i++)
+            if (c[i] < t->clip[i])
+                t->clip[i] = c[i];
+    }
+    if (t->clip[2] < t->clip[0])
+        t->clip[2] = t->clip[0];
+    if (t->clip[3] < t->clip[1])
+        t->clip[3] = t->clip[1];
     if (dc->clipped) {                  /* (its clip region: a rectangle so far) */
         int32_t c[4] = { t->ox + dc->cliprect[0], t->oy + dc->cliprect[1], t->ox + dc->cliprect[2], t->oy + dc->cliprect[3] };
         for (int i = 0; i < 2; i++)
@@ -476,6 +494,73 @@ static int target_of(struct gobj *dc, struct target *t)
     if (t->clip[3] > t->s->height)
         t->clip[3] = t->s->height;
     return 0;
+}
+
+/* ---- WS_CLIPCHILDREN, WS_CLIPSIBLINGS: a window and its children share their top-level window's surface;
+   what a DC must not draw over (its visible children's rectangles, and its visible siblings' above it) is
+   kept aside before a drawing and put back after (every drawing is within the target's clip rectangle) ---- */
+
+#define WS_VISIBLE_ 0x10000000u
+#define WS_CLIPCHILDREN_ 0x02000000u
+#define WS_CLIPSIBLINGS_ 0x04000000u
+#define NGUARD 32
+
+struct guard { struct surf *s; int n; int32_t r[NGUARD][4]; uint32_t *px[NGUARD]; };
+
+static int guard_add(struct guard *g, const struct target *t, uint32_t w, const int32_t *tr)
+{
+    if (g->n >= NGUARD || !(A32(w + W32K_WND_style) & WS_VISIBLE_))
+        return 0;
+    int32_t *r = rc(w, 0), a[4] = { r[0] - tr[0], r[1] - tr[1], r[2] - tr[0], r[3] - tr[1] };
+    for (int i = 0; i < 2; i++)
+        if (a[i] < t->clip[i])
+            a[i] = t->clip[i];
+    for (int i = 2; i < 4; i++)
+        if (a[i] > t->clip[i])
+            a[i] = t->clip[i];
+    if (a[0] >= a[2] || a[1] >= a[3])
+        return 0;
+    size_t rw = (size_t)(a[2] - a[0]);
+    uint32_t *px = malloc(rw * (size_t)(a[3] - a[1]) * 4);
+    if (!px)
+        return -1;
+    for (int32_t y = a[1]; y < a[3]; y++)
+        memcpy(px + (size_t)(y - a[1]) * rw, t->s->px + (size_t)y * (size_t)t->s->width + (size_t)a[0], rw * 4);
+    memcpy(g->r[g->n], a, 16);
+    g->px[g->n++] = px;
+    return 0;
+}
+
+static void guard_on(struct gobj *dc, struct guard *g)
+{
+    struct target t;
+    g->n = 0;
+    g->s = 0;
+    if (dc->memory || !dc->w || target_of(dc, &t) || !t.top)
+        return;
+    g->s = t.s;
+    int32_t *tr = rc(t.top, 0);
+    uint32_t w = dc->w, style = A32(w + W32K_WND_style);
+    if (style & WS_CLIPCHILDREN_)
+        for (uint64_t ch = A64(w + W32K_WND_spwndChild); ch; ch = A64(OFF(ch) + W32K_WND_spwndNext))
+            guard_add(g, &t, OFF(ch), tr);
+    uint64_t p = A64(w + W32K_WND_spwndParent);
+    if ((style & WS_CLIPSIBLINGS_) && w != t.top && p)  /* (the siblings before it: above it) */
+        for (uint64_t sb = A64(OFF(p) + W32K_WND_spwndChild); sb && OFF(sb) != w; sb = A64(OFF(sb) + W32K_WND_spwndNext))
+            guard_add(g, &t, OFF(sb), tr);
+}
+
+static void guard_off(struct guard *g)
+{
+    for (int i = 0; i < g->n; i++) {
+        int32_t *a = g->r[i];
+        size_t rw = (size_t)(a[2] - a[0]);
+        if (g->s && g->s->px && a[2] <= g->s->width && a[3] <= g->s->height)
+            for (int32_t y = a[1]; y < a[3]; y++)
+                memcpy(g->s->px + (size_t)y * (size_t)g->s->width + (size_t)a[0], g->px[i] + (size_t)(y - a[1]) * rw, rw * 4);
+        free(g->px[i]);
+    }
+    g->n = 0;
 }
 
 static uint32_t to_px(uint32_t colorref)      /* 0x00BBGGRR -> 0x00RRGGBB */
@@ -544,8 +629,8 @@ static inline uint32_t pattern_at(const struct pattern *p, int32_t x, int32_t y)
     return p->mono ? (v ? p->bg : p->fg) : v;
 }
 
-static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rop, uint64_t hbr,
-                   uint32_t dc_brush, int32_t vx, int32_t vy)
+static int pat_blt_in(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rop, uint64_t hbr,
+                      uint32_t dc_brush, int32_t vx, int32_t vy)
 {
     struct target t;
     if (target_of(dc, &t))
@@ -592,6 +677,16 @@ static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, 
     t.oy += vy;
     fill(&t, x, y, w, h, to_px(color));
     return 1;
+}
+
+static int pat_blt(struct gobj *dc, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rop, uint64_t hbr,
+                   uint32_t dc_brush, int32_t vx, int32_t vy)
+{
+    struct guard g;
+    guard_on(dc, &g);
+    int r = pat_blt_in(dc, x, y, w, h, rop, hbr, dc_brush, vx, vy);
+    guard_off(&g);
+    return r;
 }
 
 /* NtGdiPatBlt(hdc, x, y, w, h, rop) */
@@ -754,7 +849,7 @@ static void blend(struct target *t, int32_t sx, int32_t sy, const uint8_t *bits,
 }
 
 /* ExtTextOut: the rectangle (opaque), the text's background (opaque mode), the glyphs */
-static int text_out(struct gobj *dc, struct text *tx)
+static int text_out_in(struct gobj *dc, struct text *tx)
 {
     struct target t;
     if (target_of(dc, &t))
@@ -839,6 +934,15 @@ static int text_out(struct gobj *dc, struct text *tx)
     if (d[0] < d[2] && d[1] < d[3])
         display_damage(t.top, d);
     return 1;
+}
+
+static int text_out(struct gobj *dc, struct text *tx)
+{
+    struct guard g;
+    guard_on(dc, &g);
+    int r = text_out_in(dc, tx);
+    guard_off(&g);
+    return r;
 }
 
 static void batch_text_out(struct gobj *dc, const uint8_t *p, uint32_t size)
@@ -1652,7 +1756,10 @@ void nt_gdi_set_pixel(struct call *c)
     struct gobj *bm = dc->memory ? dc_bitmap(dc) : 0;
     if (bm && bm->bpp == 1)
         p = mono_of(p, 0xFFFFFF);
+    struct guard g;
+    guard_on(dc, &g);
     fill(&t, x, y, 1, 1, p);
+    guard_off(&g);
     done_value(c, to_px(p));            /* (0x00RRGGBB and COLORREF: the same swap) */
 }
 
@@ -1950,8 +2057,8 @@ static uint32_t img_px(const struct img *g, int x, int y)
 
 /* the blit: destination rectangle (logical, the DC's origin applied) from the source rectangle, stretched
    (nearest), through rop; sdc: the source DC's info (0: a DIB's own colours) */
-static int blit(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src, int32_t sx,
-                int32_t sy, int32_t sw, int32_t sh, uint32_t rop, const struct dcinfo *sdc)
+static int blit_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src, int32_t sx,
+                   int32_t sy, int32_t sw, int32_t sh, uint32_t rop, const struct dcinfo *sdc)
 {
     struct target t;
     struct dcinfo di;
@@ -1994,6 +2101,16 @@ static int blit(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
     if (cx0 < cx1 && cy0 < cy1)
         display_damage(t.top, d);
     return 1;
+}
+
+static int blit(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src, int32_t sx,
+                int32_t sy, int32_t sw, int32_t sh, uint32_t rop, const struct dcinfo *sdc)
+{
+    struct guard g;
+    guard_on(dc, &g);
+    int r = blit_in(dc, dx, dy, dw, dh, src, sx, sy, sw, sh, rop, sdc);
+    guard_off(&g);
+    return r;
 }
 
 /* a DC as a source: its pixels (a memory DC's bitmap, a window's surface at its origin) */
@@ -2692,7 +2809,7 @@ static uint32_t rop2(int r, uint32_t p, uint32_t d)
     return res & 0xFFFFFF;
 }
 
-struct canvas { struct target t; int32_t ox, oy, box[4]; };    /* (box: what changed, for the backend) */
+struct canvas { struct target t; int32_t ox, oy, box[4]; struct guard g; };    /* (box: what changed, for the backend) */
 
 static void plot(struct canvas *v, int32_t x, int32_t y, uint32_t color, int r2)
 {
@@ -2717,6 +2834,7 @@ static int canvas_of(struct gobj *dc, struct canvas *v, struct dcinfo *di)
 {
     if (target_of(dc, &v->t))
         return -1;
+    guard_on(dc, &v->g);
     v->ox = v->t.ox + di->ox, v->oy = v->t.oy + di->oy;
     v->box[0] = v->box[1] = INT32_MAX, v->box[2] = v->box[3] = INT32_MIN;
     return 0;
@@ -2724,6 +2842,7 @@ static int canvas_of(struct gobj *dc, struct canvas *v, struct dcinfo *di)
 
 static void canvas_done(struct canvas *v)
 {
+    guard_off(&v->g);
     if (v->box[0] < v->box[2])
         display_damage(v->t.top, v->box);
 }
@@ -2843,6 +2962,7 @@ void nt_gdi_ellipse(struct call *c)
     if (t > b) { int32_t k = t; t = b; b = k; }
     double cx = (l + r - 1) / 2.0, cy = (t + b - 1) / 2.0, ax = (r - l) / 2.0, ay = (b - t) / 2.0;
     if (ax < 0.5 || ay < 0.5) {
+        canvas_done(&v);
         done_value(c, 1);
         return;
     }

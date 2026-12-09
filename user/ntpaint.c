@@ -235,6 +235,42 @@ int main(int argc, char **argv)
             printf("ntpaint: cross-thread sends right\n");
     } else
         printf("ntpaint: cross-thread: no worker window\n");
+    {                                   /* WS_CLIPCHILDREN; a child within its parent's client area */
+        HWND cp = CreateWindowExW(0, L"NotPaint", L"clip", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 220, 0, 200, 150,
+                                  0, 0, GetModuleHandleW(0), 0);
+        HWND ck = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 20, 20, 40, 30, cp, 0, GetModuleHandleW(0), 0);
+        HWND co = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 150, 100, 100, 100, cp, 0, GetModuleHandleW(0), 0);
+        RECT pr;
+        GetClientRect(cp, &pr);
+        HDC kd = GetDC(ck);
+        HBRUSH green = CreateSolidBrush(RGB(0, 200, 0)), blue = CreateSolidBrush(RGB(0, 0, 200));
+        RECT kr = { 0, 0, 40, 30 };
+        FillRect(kd, &kr, green);
+        ReleaseDC(ck, kd);
+        HDC pd = GetDC(cp);
+        FillRect(pd, &pr, blue);
+        COLORREF in = GetPixel(pd, 35, 30), out = GetPixel(pd, 10, 10);
+        HDC od = GetDC(co);             /* (it reaches past its parent's client area) */
+        RECT orr = { 0, 0, 100, 100 };
+        FillRect(od, &orr, green);
+        ReleaseDC(co, od);
+        COLORREF edge = GetPixel(pd, pr.right - 2, pr.bottom - 2);
+        HDC wd = GetWindowDC(cp);
+        RECT wr;
+        GetWindowRect(cp, &wr);
+        POINT cl = { 0, 0 };
+        ClientToScreen(cp, &cl);
+        COLORREF past = GetPixel(wd, cl.x - wr.left + pr.right - 2, cl.y - wr.top + pr.bottom + 1);   /* (below it: the frame) */
+        ReleaseDC(cp, wd);
+        ReleaseDC(cp, pd);
+        printf("ntpaint: clip children %06lx %06lx; clipped to parent %06lx %06lx\n", (unsigned long)in,
+               (unsigned long)out, (unsigned long)edge, (unsigned long)past);
+        if (in == RGB(0, 200, 0) && out == RGB(0, 0, 200) && edge == RGB(0, 200, 0) && past != RGB(0, 200, 0))
+            printf("ntpaint: children clipped right\n");
+        DeleteObject(green);
+        DeleteObject(blue);
+        DestroyWindow(cp);
+    }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);
