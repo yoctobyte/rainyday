@@ -57,6 +57,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntreg.exe
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -nostdlib -e start -o "$work/ntcb.exe" "$here/../user/ntcb.c" -lntdll -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/ntwin.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
@@ -112,7 +113,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe")
   for f in "${ros_fonts[@]}"; do [[ -f $fonts/$f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/$f=$fonts/$f"); done
   for f in "${RAINYDAY_PAYLOAD:-$HOME/rainyday-payload}"/fonts/OpenDyslexic-*.otf; do      # (NOT's own face: tools/fetch-fonts.sh)
     [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f")
@@ -162,6 +163,12 @@ if [ -e /bin/nthello.exe ]; then
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
   timeout 30 ntpaint.exe > /tmp/paint.out 2>&1; echo "rulsw: ntpaint status $?"; sed "s/^/rulsw: /" /tmp/paint.out
+  # two processes: the client's sends to the server's window (lParam's contents copied between them)
+  ntxproc.exe server > /tmp/xps.out 2>&1 &
+  xps=$!; i=0; while ! grep -q 'ntxproc: server [0-9a-f]' /tmp/xps.out && [ $i -lt 100 ]; do usleep 100000; i=$((i+1)); done
+  timeout 30 ntxproc.exe client "$(sed -n 's/^ntxproc: server \([0-9a-f]*\).*/\1/p' /tmp/xps.out)" > /tmp/xpc.out 2>&1; echo "rulsw: ntxproc client status $?"
+  i=0; while kill -0 $xps 2>/dev/null && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
+  sed "s/^/rulsw: /" /tmp/xps.out /tmp/xpc.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
   echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
@@ -391,6 +398,9 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   grep -aq '^rulsw: ntinput: the glass clicked' "$c" && { echo "rulswtest: the HTTRANSPARENT child took a click"; ok=0; }
   need '^rulsw: ntinput: keyboard hook took Z$'
+  need '^rulsw: ntxproc: server copydata 42 5 hello$'
+  need '^rulsw: ntxproc: cross-process sends right$'
+  need '^rulsw: ntxproc: server done, its text from the client$'
   need '^rulsw: ntinput: char b$'
   need '^rulsw: ntinput: mouse hook saw a click at 50 [0-9]*, hit 1$'
   grep -aq '^rulsw: ntinput: char z' "$c" && { echo "rulswtest: the keyboard hook's Z came through"; ok=0; }

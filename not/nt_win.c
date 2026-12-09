@@ -3314,7 +3314,88 @@ struct waiter {
     uint32_t msg;
 };
 
-struct sentmsg { struct sentmsg *next; uint64_t hwnd, wp, lp; uint32_t msg; struct waiter *wt; };
+struct sentmsg {
+    struct sentmsg *next;
+    uint64_t hwnd, wp, lp;
+    uint32_t msg;
+    struct waiter *wt;
+    uint8_t *lbuf;                      /* (another process's: what lParam points at, copied; the receiver's user32
+                                           points lParam at it) */
+    int32_t lsize;
+    int out, out_pid;                   /* (copied back after: 1 all of it, 2 WM_GETTEXT's text) */
+    uint64_t out_at;
+};
+
+static void sm_free(struct sentmsg *sm)
+{
+    free(sm->lbuf);
+    free(sm);
+}
+
+/* a message between processes: what its lParam points at, as win32k copies it (0: a value, or not known: as
+   it is, which only a process's own pointers survive). out: copied back after (1 the whole, 2 text) */
+static int marshal(struct call *c, struct sentmsg *sm)
+{
+    uint32_t m = sm->msg;
+    uint64_t lp = sm->lp;
+    uint32_t size = 0;
+    int out = 0;
+    if (!lp)
+        return 0;
+    switch (m) {
+    case 0x000C: case 0x001A: case 0x00C2:          /* WM_SETTEXT, WM_SETTINGCHANGE, EM_REPLACESEL */
+    case 0x0143: case 0x014A: case 0x014C: case 0x014D: case 0x0158:   /* CB_ADDSTRING ... CB_FINDSTRINGEXACT */
+    case 0x0180: case 0x0181: case 0x018C: case 0x018F: case 0x01A2: { /* LB_ADDSTRING ... LB_FINDSTRINGEXACT */
+        uint16_t ch = 1;                            /* (a string: to its NUL) */
+        while (size < 65536 && !peek(c->q.pid, lp + size, &ch, 2) && ch)
+            size += 2;
+        if (ch)
+            return -1;
+        size += 2;
+        break;
+    }
+    case 0x000D:                                    /* WM_GETTEXT: wParam characters back */
+        size = (uint32_t)(sm->wp > 32768 ? 32768 : sm->wp) * 2, out = 2;
+        break;
+    case 0x004A: {                                  /* WM_COPYDATA: COPYDATASTRUCT, its data after it */
+        uint64_t cd[3];
+        if (peek(c->q.pid, lp, cd, 24))
+            return -1;
+        cd[1] = (uint32_t)cd[1];                    /* (cbData a DWORD: its padding left as it is) */
+        if (cd[1] > (1u << 20))
+            return -1;
+        uint8_t *b = malloc(24 + cd[1]);
+        if (!b || (cd[1] && peek(c->q.pid, cd[2], b + 24, cd[1]))) {
+            free(b);
+            return -1;
+        }
+        memcpy(b, cd, 24);
+        sm->lbuf = b, sm->lsize = (int32_t)(24 + cd[1]);
+        return 0;
+    }
+    case 0x0024: size = 40, out = 1; break;         /* WM_GETMINMAXINFO */
+    case 0x0046: case 0x0047: size = 40, out = 1; break;    /* WM_WINDOWPOSCHANGING, -CHANGED */
+    case 0x007C: case 0x007D: size = 8; break;      /* WM_STYLECHANGING, -CHANGED */
+    case 0x0214: case 0x0216: size = 16, out = 1; break;    /* WM_SIZING, WM_MOVING */
+    case 0x002B: size = 64; break;                  /* WM_DRAWITEM */
+    case 0x002C: size = 32, out = 1; break;         /* WM_MEASUREITEM */
+    case 0x002D: size = 32; break;                  /* WM_DELETEITEM */
+    case 0x0039: size = 56; break;                  /* WM_COMPAREITEM */
+    case 0x00B2: size = 16, out = 1; break;         /* EM_GETRECT */
+    case 0x00B3: case 0x00B4: size = 16; break;     /* EM_SETRECT, EM_SETRECTNP */
+    default:
+        return 0;
+    }
+    sm->lbuf = calloc(1, size ? size : 1);
+    if (!sm->lbuf)
+        return -1;
+    if (out != 2 && peek(c->q.pid, lp, sm->lbuf, size))
+        return -1;
+    sm->lsize = (int32_t)size;
+    if (out)
+        sm->out = out, sm->out_pid = c->q.pid, sm->out_at = lp;
+    return 0;
+}
 
 struct sentctx { struct sentmsg *sm; struct gthr *t; int mode; struct rq rq; struct waiter *self; };
 
@@ -3378,8 +3459,16 @@ static void sent_ran(struct call *c, void *state, const void *res, uint32_t len,
     struct sentctx *x = state;
     uint64_t r = status ? 0 : cb_result(res, len);
     cbwnd_clear(c);
-    waiter_reply(x->sm->wt, r);
-    free(x->sm);
+    struct sentmsg *sm = x->sm;
+    if (sm->out && !status && sm->wt && !sm->wt->dead && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + (uint32_t)sm->lsize) {
+        const uint8_t *b = (const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE;
+        uint32_t n = (uint32_t)sm->lsize;
+        if (sm->out == 2)                           /* (the text and its NUL, as much as fits) */
+            n = r * 2 + 2 < n ? (uint32_t)r * 2 + 2 : n;
+        poke(sm->out_pid, sm->out_at, b, n);
+    }
+    waiter_reply(sm->wt, r);
+    sm_free(sm);
     x->sm = 0;
     sent_run(c, x);
 }
@@ -3391,13 +3480,13 @@ static void sent_run(struct call *c, struct sentctx *x)
         uint32_t w = live_wnd(sm->hwnd);
         if (!w) {                       /* (its window gone: 0) */
             waiter_reply(sm->wt, 0);
-            free(sm);
+            sm_free(sm);
             continue;
         }
         x->sm = sm;
         if (x->self)
             x->self->busy = 1;
-        wnd_call(c, w, sm->msg, sm->wp, sm->lp, 0, -1, sent_ran, x);
+        wnd_call(c, w, sm->msg, sm->wp, sm->lp, sm->lbuf, sm->lbuf ? sm->lsize : -1, sent_ran, x);
         return;
     }
     struct waiter *as = x->t->asyncs;
@@ -3480,7 +3569,7 @@ static void sent_gone(struct gthr *t)
     struct sentmsg *sm;
     while ((sm = sent_take(t))) {
         waiter_reply(sm->wt, 0);
-        free(sm);
+        sm_free(sm);
     }
     for (struct waiter *wt = t->waiting, *p; wt; wt = p) {
         p = wt->prev;
@@ -3510,6 +3599,13 @@ static void send_other(struct call *c, struct gthr *t, uint32_t w, uint32_t type
         return;
     }
     sm->hwnd = hwnd_of(w), sm->msg = (uint32_t)arg(c, 1), sm->wp = arg(c, 2), sm->lp = arg(c, 3), sm->wt = wt;
+    if (tt->pid != c->q.pid && marshal(c, sm) < 0) {    /* (another process's window: lParam's contents copied) */
+        free(wt);
+        sm_free(sm);
+        set_last_error(c, 87);          /* ERROR_INVALID_PARAMETER */
+        done_value(c, 0);
+        return;
+    }
     if (wt && type == FNID_SENDMESSAGECALLBACK) {   /* (CALL_BACK_INFO: CallBack, Context) */
         uint64_t cbi[2] = { 0, 0 };
         if (arg(c, 4))
