@@ -408,6 +408,21 @@ int main(void)
         (void)before;
         DestroyWindow(f);
     }
+    {   /* a window destroyed while a child of it has the caret (an edit focused: the Run dialog closed by Enter):
+           the caret's blinking goes on without it, NOT still answering after some blinks */
+        HWND p = CreateWindowExW(0, L"Static", L"", WS_POPUP | WS_VISIBLE, 60, 60, 200, 80, 0, 0, GetModuleHandleW(0), 0);
+        HWND e = CreateWindowExW(0, L"Edit", L"text", WS_CHILD | WS_VISIBLE, 5, 5, 150, 22, p, 0, GetModuleHandleW(0), 0);
+        SetFocus(e);
+        Sleep(600);
+        BOOL d = DestroyWindow(p);
+        Sleep(1300);                    /* (two blinks and more) */
+        MSG m;
+        while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE))
+            DispatchMessageW(&m);
+        printf("ntwin: caret parent destroyed %d, edit still a window %d, focus on it %d\n", d, IsWindow(e), GetFocus() == e);
+        if (d && !IsWindow(e) && GetFocus() != e && IsWindow(GetDesktopWindow()))
+            printf("ntwin: caret's window destroyed with its parent\n");
+    }
     {   /* GetComboBoxInfo: the combo's own answer (its edit, its list) */
         HWND cp = CreateWindowExW(0, L"Static", L"", WS_POPUP, 10, 10, 200, 150, 0, 0, GetModuleHandleW(0), 0);
         HWND cb = CreateWindowExW(0, L"ComboBox", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN, 5, 5, 120, 100, cp, 0,

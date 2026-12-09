@@ -376,7 +376,7 @@ static uint32_t top_of(uint32_t w)
     uint32_t desk = win_desktop();
     for (int n = 0; w && n < 64; n++) {
         uint64_t p = A64(w + W32K_WND_spwndParent);
-        if (!p || OFF(p) == desk)
+        if (!p || OFF(p) == desk || OFF(p) < OFF_DESK || OFF(p) >= W32K_SIZE - W32K_WND_SIZE)
             return w;
         w = OFF(p);
     }

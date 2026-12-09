@@ -896,6 +896,11 @@ static void wnd_free(uint32_t w)
             A64(desk_info + W32K_DESKTOPINFO_hProgmanWindow) = 0;
     input_forget(w);
     gdi_window_gone(w);
+    for (int i = 0; i < NGTHR; i++)     /* (a caret in it: gone with it) */
+        if (gthr[i].pid && gthr[i].caret.hwnd == hwnd_of(w))
+            memset(&gthr[i].caret, 0, sizeof gthr[i].caret);
+    for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+        A64(WND(OFF(ch), spwndParent)) = 0;     /* (children outliving it, on their way out: no parent to walk to) */
     uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
     uint64_t next = A64(WND(w, spwndNext)), prev = A64(WND(w, spwndPrev));
     if (prev)
@@ -1494,8 +1499,29 @@ void nt_user_def_set_text(struct call *c)
     done_value(c, 1);
 }
 
-/* NtUserDestroyWindow(hwnd): WM_DESTROY, WM_NCDESTROY, then gone */
-struct destroy { uint32_t w, step; };
+/* NtUserDestroyWindow(hwnd), as Windows' co_UserDestroyWindow: the windows it owns first (each, and its
+   children, wholly), then its own: WM_DESTROY to it, then to its children (parents first), then WM_NCDESTROY
+   to each the other way (children first), each freed as it has had it. A window gone meanwhile (its procedure
+   destroying a child itself) skipped. NOT's own popups (menus: no procedure) are the menus' to end. */
+#define DESTROY_MAX 512
+struct destroy {
+    uint32_t w;
+    int n, at, gs, ge, phase, ngroups, group;
+    uint64_t freeing;                   /* (the window whose WM_NCDESTROY is out: freed after it) */
+    uint64_t h[DESTROY_MAX];            /* the windows, by group, each group its tree in preorder */
+    int gend[64];                       /* each group's end in h */
+};
+
+static void destroy_tree(struct destroy *s, uint32_t w, int depth)
+{
+    if (s->n >= DESTROY_MAX || depth > 64)
+        return;
+    s->h[s->n++] = hwnd_of(w);
+    for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+        destroy_tree(s, OFF(ch), depth + 1);
+}
+
+static void destroy_step(struct call *c, struct destroy *s);
 
 static void destroy_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
@@ -1503,22 +1529,72 @@ static void destroy_next(struct call *c, void *state, const void *res, uint32_t 
     (void)len;
     (void)status;
     struct destroy *s = state;
-    uint32_t w = s->w;
     cbwnd_clear(c);
-    if (s->step++ == 0) {
-        wnd_call(c, w, WM_NCDESTROY, 0, 0, 0, -1, destroy_next, s);
-        return;
+    if (s->freeing) {
+        uint32_t x = live_wnd(s->freeing);
+        s->freeing = 0;
+        if (x)
+            wnd_free(x);
     }
-    wnd_free(w);
-    callback_finish(c, 1);
+    destroy_step(c, s);
+}
+
+static void destroy_step(struct call *c, struct destroy *s)
+{
+    for (;;) {
+        if (s->phase == 0) {            /* WM_DESTROY, parents first */
+            while (s->at < s->ge) {
+                uint32_t x = live_wnd(s->h[s->at++]);
+                if (!x)
+                    continue;
+                A32(WND(x, state)) |= WNDS_DESTROYED;
+                wnd_call(c, x, WM_DESTROY, 0, 0, 0, -1, destroy_next, s);
+                return;
+            }
+            s->phase = 1;
+            s->at = s->ge;
+        }
+        while (s->at > s->gs) {         /* WM_NCDESTROY, children first; each then freed */
+            uint64_t hw = s->h[--s->at];
+            uint32_t x = live_wnd(hw);
+            if (!x)
+                continue;
+            s->freeing = hw;
+            wnd_call(c, x, WM_NCDESTROY, 0, 0, 0, -1, destroy_next, s);
+            return;
+        }
+        if (++s->group >= s->ngroups) {     /* (s: the callbacks' state, freed with them) */
+            callback_finish(c, 1);
+            return;
+        }
+        s->gs = s->ge;
+        s->ge = s->gend[s->group];
+        s->at = s->gs;
+        s->phase = 0;
+    }
 }
 
 static void destroy_go(struct call *c, struct destroy *s)
 {
     uint32_t w = s->w;
-    A32(WND(w, state)) |= WNDS_DESTROYED;
-    /* (its children first: later, with children) */
-    wnd_call(c, w, WM_DESTROY, 0, 0, 0, -1, destroy_next, s);
+    s->n = s->ngroups = 0;
+    /* the windows it owns (top-level ones with a procedure), each a group, then its own tree */
+    for (uint64_t t = A64(WND(desk_wnd, spwndChild)); t && s->ngroups < 63; t = A64(WND(OFF(t), spwndNext))) {
+        uint32_t o = OFF(t);
+        if (o != w && A64(WND(o, spwndOwner)) == SP(w) && A64(WND(o, lpfnWndProc)) &&
+            !(A32(WND(o, state)) & WNDS_DESTROYED)) {
+            destroy_tree(s, o, 0);
+            s->gend[s->ngroups++] = s->n;
+        }
+    }
+    destroy_tree(s, w, 0);
+    s->gend[s->ngroups++] = s->n;
+    s->group = 0;
+    s->gs = 0;
+    s->ge = s->gend[0];
+    s->at = 0;
+    s->phase = 0;
+    destroy_step(c, s);
 }
 
 static void destroy_cbt(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
@@ -1538,6 +1614,10 @@ static void destroy_cbt(struct call *c, void *state, const void *res, uint32_t l
 void nt_user_destroy_window(struct call *c)
 {
     uint32_t w = wnd_of(arg(c, 0));
+    if (w && w != desk_wnd && (A32(WND(w, state)) & WNDS_DESTROYED)) {
+        done_value(c, 1);               /* (being destroyed already: its own WM_DESTROY, a parent's) */
+        return;
+    }
     struct destroy *s = w ? calloc(1, sizeof *s) : 0;
     if (!s || w == desk_wnd) {
         free(s);
