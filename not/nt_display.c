@@ -211,9 +211,15 @@ static void remote_cursor(struct bk_window *b, const char *name)
     remote_send(BKM_CURSOR, b->hwnd, 0, 0, 0, name, (uint32_t)strlen(name), -1);
 }
 
+static void remote_movesize(struct bk_window *b, int edges)
+{
+    remote_send(BKM_MOVESIZE, b->hwnd, 0, 0, edges, 0, 0, -1);
+}
+
 static struct backend remote = {
     "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
     remote_present, remote_state, remote_above, remote_warp, remote_activate, remote_cursor, remote_shape,
+    remote_movesize,
 };
 
 
@@ -357,6 +363,19 @@ void display_above(uint32_t w, int on)
     struct top *t = top_find(w, 0);
     if (t && t->b && bk->above)
         bk->above(t->b, on);
+}
+
+int display_movesize(uint32_t w, int hit)
+{
+    struct top *t = top_find(w, 0);
+    if (!t || !t->b || (bk->caps & BK_CAN_POSITION) || !bk->movesize)
+        return 0;
+    /* HTCAPTION 2; HTLEFT 10, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT 17 */
+    static const int8_t edges[8] = { 4, 8, 1, 5, 9, 2, 6, 10 };
+    if (hit != 2 && (hit < 10 || hit > 17))
+        return 0;
+    bk->movesize(t->b, hit == 2 ? 0 : edges[hit - 10]);
+    return 1;
 }
 
 void display_activate(uint32_t w)

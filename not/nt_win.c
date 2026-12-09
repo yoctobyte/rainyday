@@ -6089,6 +6089,10 @@ static int track_start(struct call *c, uint32_t w, int hit, uint64_t result_at)
         drag.w = 0;
         return 0;
     }
+    if (display_movesize(top_level(w), hit)) {  /* (the host's move or resize: Wayland's, positions its own) */
+        drag.w = 0;
+        return 0;
+    }
     struct track *t = calloc(1, sizeof *t);
     if (!t)
         return 0;

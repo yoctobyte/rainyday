@@ -38,6 +38,7 @@ struct backend {
     void (*cursor)(struct bk_window *, const char *name);   /* the host's cursor of that name, over it */
     void (*shape)(struct bk_window *, const int32_t (*r)[4], int n);    /* SetWindowRgn's (window coordinates;
                                                                            n < 0: none) */
+    void (*movesize)(struct bk_window *, int edges);    /* the host moves (0) or sizes it, from the press */
 };
 
 /* nt_display.c: what nt_win.c and nt_gdi.c tell it */
@@ -52,6 +53,8 @@ void display_activate(uint32_t top);            /* asked of the host */
 void display_cursor(const char *name);          /* the cursor (X's cursor font names: left_ptr, xterm...) */
 void display_pointer_in(uint32_t top);          /* the pointer is over it (the cursor shown there)  */
 void display_gone(uint32_t top);
+int display_movesize(uint32_t top, int hit);    /* a caption or border pressed: 1 when the host moves or sizes
+                                                   it (no BK_CAN_POSITION), NOT's loop not run */
 void display_shape(uint32_t top);               /* its window region changed (win_shape: what it is) */
 int win_shape(uint32_t top, const int32_t (**r)[4]);   /* nt_win.c: its region's rectangles, window coordinates
                                                            (-1: none) */
