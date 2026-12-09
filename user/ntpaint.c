@@ -391,6 +391,46 @@ int main(int argc, char **argv)
             sr == 107 && got && gm.wParam == 6 && took && hk_msgfilter == 1 && !after)
             printf("ntpaint: hooks called right\n");
     }
+    {                                   /* alpha: AlphaBlend (per pixel and constant), a 32-bit icon drawn by its alpha */
+        BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), 4, -4, 1, 32, BI_RGB } };
+        DWORD *sp;
+        HBITMAP sb = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&sp, 0, 0);
+        for (int i = 0; i < 16; i++)    /* (top half: blue, premultiplied, alpha 128; bottom: transparent) */
+            sp[i] = i < 8 ? 0x80000080 : 0;
+        HDC sd = CreateCompatibleDC(0), dd = CreateCompatibleDC(0);
+        HBITMAP db = CreateBitmap(8, 4, 1, 32, 0);
+        HGDIOBJ so = SelectObject(sd, sb), dold = SelectObject(dd, db);
+        RECT all = { 0, 0, 8, 4 };
+        FillRect(dd, &all, GetStockObject(WHITE_BRUSH));
+        BLENDFUNCTION px = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA }, half = { AC_SRC_OVER, 0, 128, 0 };
+        BOOL b1 = GdiAlphaBlend(dd, 0, 0, 4, 4, sd, 0, 0, 4, 4, px);
+        BOOL b2 = GdiAlphaBlend(dd, 4, 0, 4, 4, sd, 0, 0, 4, 4, half);
+        COLORREF a1 = GetPixel(dd, 1, 1), a2 = GetPixel(dd, 1, 3), a3 = GetPixel(dd, 5, 3);
+        SelectObject(sd, so);
+        GdiFlush();
+        for (int i = 0; i < 8; i++)     /* (an icon's colours not premultiplied: user32 does it) */
+            sp[i] = 0x800000FF;
+        HBITMAP mk = CreateBitmap(4, 4, 1, 1, 0);
+        ICONINFO ii = { TRUE, 0, 0, mk, sb };
+        HICON ic = CreateIconIndirect(&ii);
+        FillRect(dd, &all, GetStockObject(WHITE_BRUSH));
+        BOOL di = ic && DrawIconEx(dd, 0, 0, ic, 4, 4, 0, 0, DI_NORMAL);
+        COLORREF i1 = GetPixel(dd, 1, 1), i2 = GetPixel(dd, 1, 3);
+        printf("ntpaint: alpha %d %d %06lx %06lx %06lx; icon %d %06lx %06lx\n", b1, b2, (unsigned long)a1, (unsigned long)a2,
+               (unsigned long)a3, di, (unsigned long)i1, (unsigned long)i2);
+        /* (blue 128 over white: 127,127,255; the constant 128: the transparent pixels' black half over white) */
+        if (b1 && b2 && a1 == RGB(127, 127, 255) && a2 == RGB(255, 255, 255) && a3 == RGB(127, 127, 127) && di &&
+            i1 == RGB(127, 127, 255) && i2 == RGB(255, 255, 255))
+            printf("ntpaint: alpha right\n");
+        if (ic)
+            DestroyIcon(ic);
+        SelectObject(dd, dold);
+        DeleteDC(sd);
+        DeleteDC(dd);
+        DeleteObject(db);
+        DeleteObject(sb);
+        DeleteObject(mk);
+    }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);

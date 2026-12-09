@@ -293,13 +293,15 @@ void gdi_init(void)
 struct surf { uint32_t w;               /* its window (top-level) */
               int width, height; uint32_t *px;
               int fd;                   /* the pixels' memory (a memfd: shared with out-of-process backends) */
-              uint32_t gen; };          /* (a new buffer: a new generation) */
+              uint32_t gen;             /* (a new buffer: a new generation) */
+              uint8_t *a; };            /* bitmaps from 32-bit DIBs with alpha: theirs (0: opaque), for AlphaBlend */
 #define NSURF 256
 static struct surf surfs[NSURF];
 
 static void bm_free(struct surf *s)
 {
     if (s) {
+        free(s->a);
         free(s->px);
         free(s);
     }
@@ -2012,6 +2014,7 @@ static uint32_t rop3(uint8_t r, uint32_t p, uint32_t s, uint32_t d)
 /* a source of pixels: a bitmap (mono: convert it) or a DIB decoded */
 struct img {
     const uint32_t *px;                 /* a bitmap's (else 0) */
+    const uint8_t *a;                   /* (its alpha, if it has: AlphaBlend's) */
     int w, h, mono;
     uint32_t bg;                        /* (a colour source's background: to monochrome by it) */
     const uint8_t *bits;                /* a DIB's */
@@ -2057,6 +2060,29 @@ static uint32_t img_px(const struct img *g, int x, int y)
 
 /* the blit: destination rectangle (logical, the DC's origin applied) from the source rectangle, stretched
    (nearest), through rop; sdc: the source DC's info (0: a DIB's own colours) */
+/* a source's alpha: has it any (a bitmap's plane; a 32-bit DIB's fourth bytes, not all 0), and at x,y */
+static int img_has_alpha(const struct img *g)
+{
+    if (g->px)
+        return g->a != 0;
+    if (!g->bits || g->bpp != 32 || g->bitfields)
+        return 0;
+    for (int y = 0; y < g->h; y++) {
+        const uint8_t *row = g->bits + (size_t)y * g->stride;
+        for (int x = 0; x < g->w; x++)
+            if (row[4 * x + 3])
+                return 1;
+    }
+    return 0;
+}
+
+static uint8_t img_alpha(const struct img *g, int x, int y)
+{
+    if (g->px)
+        return g->a[(size_t)y * (size_t)g->w + (size_t)x];
+    return g->bits[(size_t)(g->topdown ? y : g->h - 1 - y) * g->stride + 4 * (size_t)x + 3];
+}
+
 static int blit_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src, int32_t sx,
                    int32_t sy, int32_t sw, int32_t sh, uint32_t rop, const struct dcinfo *sdc)
 {
@@ -2075,6 +2101,14 @@ static int blit_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t 
     if (uses_s && (!src || sw <= 0 || sh <= 0))
         return 0;
     uint32_t p = di.mono ? mono_of(di.brush, 0xFFFFFF) : di.brush;
+    /* (SRCCOPY into a bitmap: the source's alpha with it, as Windows keeps a 32-bit pixel's fourth byte) */
+    int alpha = 0;
+    if (rop == 0xCC0020 && dc->memory && !di.mono && src && !src->mono) {
+        if (img_has_alpha(src))
+            alpha = t.s->a || (t.s->a = calloc((size_t)t.s->width * (size_t)t.s->height, 1)) ? 1 : 0;
+        else if (t.s->a)
+            alpha = 2;                  /* (opaque over it) */
+    }
     int32_t x0 = t.ox + di.ox + dx, y0 = t.oy + di.oy + dy, x1 = x0 + dw, y1 = y0 + dh;
     int32_t cx0 = x0 < t.clip[0] ? t.clip[0] : x0, cy0 = y0 < t.clip[1] ? t.clip[1] : y0;
     int32_t cx1 = x1 > t.clip[2] ? t.clip[2] : x1, cy1 = y1 > t.clip[3] ? t.clip[3] : y1;
@@ -2095,6 +2129,9 @@ static int blit_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t 
             }
             (void)uses_p;
             row[x] = rop3(r, p, s, row[x] & 0xFFFFFF);
+            if (alpha)
+                t.s->a[(size_t)y * (size_t)t.s->width + (size_t)x] =
+                    alpha == 1 ? img_alpha(src, sx + (int32_t)((int64_t)(x - x0) * sw / dw), yy) : 255;
         }
     }
     int32_t d[4] = { cx0, cy0, cx1, cy1 };
@@ -2120,9 +2157,145 @@ static int dc_source(struct gobj *dc, struct img *g, int32_t *ox, int32_t *oy, s
     memset(g, 0, sizeof *g);
     if (dc_info(dc, si) || target_of(dc, &t))
         return -1;
-    g->px = t.s->px, g->w = t.s->width, g->h = t.s->height, g->mono = si->mono;
+    g->px = t.s->px, g->w = t.s->width, g->h = t.s->height, g->mono = si->mono, g->a = t.s->a;
     *ox = t.ox + si->ox, *oy = t.oy + si->oy;
     return 0;
+}
+
+/* a 32-bit DIB's fourth bytes kept as the bitmap's alpha, when any is not 0 (premultiplied, as AlphaBlend's
+   AC_SRC_ALPHA has them); else none: opaque */
+static void alpha_take(struct surf *s, const struct img *g)
+{
+    if (!g->bits || g->bpp != 32 || g->bitfields)
+        return;
+    int any = 0;
+    for (int y = 0; y < g->h && !any; y++) {
+        const uint8_t *row = g->bits + (size_t)(g->topdown ? y : g->h - 1 - y) * g->stride;
+        for (int x = 0; x < g->w && !any; x++)
+            any = row[4 * x + 3] != 0;
+    }
+    if (!any) {
+        free(s->a);
+        s->a = 0;
+        return;
+    }
+    if (!s->a && !(s->a = calloc((size_t)s->width * (size_t)s->height, 1)))
+        return;
+    for (int y = 0; y < g->h && y < s->height; y++) {
+        const uint8_t *row = g->bits + (size_t)(g->topdown ? y : g->h - 1 - y) * g->stride;
+        for (int x = 0; x < g->w && x < s->width; x++)
+            s->a[(size_t)y * (size_t)s->width + (size_t)x] = row[4 * x + 3];
+    }
+}
+
+/* ---- AlphaBlend: the source over the destination by BLENDFUNCTION (SourceConstantAlpha; AC_SRC_ALPHA: the
+   source's own alpha, premultiplied), stretched as StretchBlt; a destination with alpha gets the result's ---- */
+static int alpha_in(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src, int32_t sx,
+                    int32_t sy, int32_t sw, int32_t sh, uint32_t bf)
+{
+    struct target t;
+    struct dcinfo di;
+    if (dc_info(dc, &di) || target_of(dc, &t) || !src || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0)
+        return 0;
+    uint32_t sca = bf >> 16 & 255;
+    int per_px = (bf >> 24 & 1) != 0;   /* (AC_SRC_ALPHA) */
+    int32_t x0 = t.ox + di.ox + dx, y0 = t.oy + di.oy + dy, x1 = x0 + dw, y1 = y0 + dh;
+    int32_t cx0 = x0 < t.clip[0] ? t.clip[0] : x0, cy0 = y0 < t.clip[1] ? t.clip[1] : y0;
+    int32_t cx1 = x1 > t.clip[2] ? t.clip[2] : x1, cy1 = y1 > t.clip[3] ? t.clip[3] : y1;
+    for (int32_t y = cy0; y < cy1; y++) {
+        int32_t yy = sy + (int32_t)((int64_t)(y - y0) * sh / dh);
+        if (yy < 0 || yy >= src->h)
+            continue;
+        uint32_t *row = t.s->px + (size_t)y * (size_t)t.s->width;
+        uint8_t *arow = t.s->a ? t.s->a + (size_t)y * (size_t)t.s->width : 0;
+        for (int32_t x = cx0; x < cx1; x++) {
+            int32_t xx = sx + (int32_t)((int64_t)(x - x0) * sw / dw);
+            if (xx < 0 || xx >= src->w)
+                continue;
+            uint32_t s = img_px(src, xx, yy), d = row[x] & 0xFFFFFF, out = 0;
+            uint32_t sa = per_px && src->a ? src->a[(size_t)yy * (size_t)src->w + (size_t)xx] : 255;
+            uint32_t a = per_px ? sa * sca / 255 : sca;
+            for (int k = 0; k < 24; k += 8) {
+                uint32_t sc = s >> k & 255, dcc = d >> k & 255, v;
+                if (per_px)                     /* (premultiplied: the source's colour already times its alpha) */
+                    v = sc * sca / 255 + dcc * (255 - a) / 255;
+                else
+                    v = (sc * sca + dcc * (255 - sca)) / 255;
+                out |= (v > 255 ? 255 : v) << k;
+            }
+            row[x] = out;
+            if (arow)
+                arow[x] = (uint8_t)(a + arow[x] * (255 - a) / 255);
+        }
+    }
+    int32_t d[4] = { cx0, cy0, cx1, cy1 };
+    if (cx0 < cx1 && cy0 < cy1)
+        display_damage(t.top, d);
+    return 1;
+}
+
+static int alpha_blend(struct gobj *dc, int32_t dx, int32_t dy, int32_t dw, int32_t dh, const struct img *src,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh, uint32_t bf)
+{
+    struct guard g;
+    guard_on(dc, &g);
+    int r = alpha_in(dc, dx, dy, dw, dh, src, sx, sy, sw, sh, bf);
+    guard_off(&g);
+    return r;
+}
+
+/* NtGdiAlphaBlend(hdcDst, x, y, cx, cy, hdcSrc, xs, ys, cxs, cys, BLENDFUNCTION, hcmXform) */
+void nt_gdi_alpha_blend(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC), *sdc = gobj_get(arg(c, 5), LO_DC);
+    struct img g;
+    struct dcinfo si;
+    int32_t ox = 0, oy = 0;
+    if (!dc || !sdc || dc_source(sdc, &g, &ox, &oy, &si) || (uint8_t)arg(c, 10) != 0 /* AC_SRC_OVER */) {
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, (uint64_t)alpha_blend(dc, (int32_t)arg(c, 1), (int32_t)arg(c, 2), (int32_t)arg(c, 3), (int32_t)arg(c, 4),
+                                        &g, ox + (int32_t)arg(c, 6), oy + (int32_t)arg(c, 7), (int32_t)arg(c, 8),
+                                        (int32_t)arg(c, 9), (uint32_t)arg(c, 10)));
+}
+
+/* an icon or cursor drawn (NtUserDrawIconEx's): its bitmaps (the alpha one, else the mask ANDed and the colour,
+   or the mask's lower half, XORed), flags DI_MASK 1, DI_IMAGE 2; a brush first if given (flicker-free) */
+int gdi_draw_icon(uint64_t hdc, int32_t x, int32_t y, int32_t cx, int32_t cy, uint64_t color, uint64_t mask,
+                  uint64_t alpha, uint32_t flags, uint64_t hbr)
+{
+    struct gobj *dc = gobj_get(hdc, LO_DC);
+    struct gobj *cb = color ? gobj_get(color, LO_BITMAP) : 0, *mb = mask ? gobj_get(mask, LO_BITMAP) : 0;
+    struct gobj *ab = alpha ? gobj_get(alpha, LO_BITMAP) : 0;
+    if (!dc || (!mb && !ab && !cb))
+        return 0;
+    if (hbr)
+        pat_blt(dc, x, y, cx, cy, PATCOPY, hbr, 0, 0, 0);
+    struct img g;
+    if ((flags & 2) && ab && ab->bm->a && !(flags & 1 && !(flags & 2))) {
+        memset(&g, 0, sizeof g);
+        g.px = ab->bm->px, g.a = ab->bm->a, g.w = ab->bm->width, g.h = ab->bm->height;
+        return alpha_blend(dc, x, y, cx, cy, &g, 0, 0, g.w, g.h, 255u << 16 | 1u << 24);
+    }
+    int32_t ih = mb ? (cb ? mb->bm->height : mb->bm->height / 2) : cb->bm->height;   /* (a monochrome icon: AND over XOR) */
+    if ((flags & 1) && mb) {
+        memset(&g, 0, sizeof g);        /* (its pixels black and white as they are: no colour conversion) */
+        g.px = mb->bm->px, g.w = mb->bm->width, g.h = mb->bm->height;
+        blit(dc, x, y, cx, cy, &g, 0, 0, g.w, ih, (flags & 2) ? 0x8800C6 /* SRCAND */ : 0xCC0020, 0);
+    }
+    if (flags & 2) {
+        uint32_t rop = (flags & 1) && mb ? 0x660046 /* SRCINVERT */ : 0xCC0020 /* SRCCOPY */;
+        memset(&g, 0, sizeof g);
+        if (cb) {
+            g.px = cb->bm->px, g.w = cb->bm->width, g.h = cb->bm->height;
+            blit(dc, x, y, cx, cy, &g, 0, 0, g.w, g.h, rop, 0);
+        } else if (mb) {
+            g.px = mb->bm->px, g.w = mb->bm->width, g.h = mb->bm->height;
+            blit(dc, x, y, cx, cy, &g, 0, ih, g.w, ih, rop, 0);
+        }
+    }
+    return 1;
 }
 
 /* NtGdiBitBlt(hdcDst, x, y, cx, cy, hdcSrc, xs, ys, rop, crBack, fl) */
@@ -2239,6 +2412,7 @@ static void dib_pull(struct gobj *o)
     for (int y = 0; y < d->g.h; y++)
         for (int x = 0; x < d->g.w; x++)
             o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] = img_px(&d->g, x, y);
+    alpha_take(o->bm, &d->g);
     if (ntouched == NTOUCH)
         gdi_dibs_push();
     d->touched = 1;
@@ -2415,6 +2589,9 @@ void nt_gdi_get_dibits_internal(struct call *c)
         int y = g.topdown ? (int)(start + i) : H - 1 - (int)(start + i);
         for (int x = 0; x < W; x++)
             raw_put(&g, out + (size_t)i * g.stride, x, b->bm->px[(size_t)y * (size_t)W + (size_t)x] & 0xFFFFFF);
+        if (b->bm->a && g.bpp == 32 && !g.bitfields)    /* (its alpha in the fourth bytes) */
+            for (int x = 0; x < W; x++)
+                out[(size_t)i * g.stride + 4 * (size_t)x + 3] = b->bm->a[(size_t)y * (size_t)W + (size_t)x];
     }
     int bad = scans && poke(c->q.pid, bits, out, (size_t)scans * g.stride);
     free(out);
@@ -2547,8 +2724,11 @@ uint64_t gdi_bitmap_copy(int pid, uint64_t h)
         return 0;
     uint64_t hc = bitmap_make(pid, o->bm->width, o->bm->height, o->bpp, 0);
     struct gobj *n = hc ? gobj_get(hc, LO_BITMAP) : 0;
-    if (n && n->bm)
+    if (n && n->bm) {
         memcpy(n->bm->px, o->bm->px, (size_t)o->bm->width * (size_t)o->bm->height * 4);
+        if (o->bm->a && (n->bm->a = malloc((size_t)o->bm->width * (size_t)o->bm->height)))
+            memcpy(n->bm->a, o->bm->a, (size_t)o->bm->width * (size_t)o->bm->height);
+    }
     return hc;
 }
 
@@ -2575,6 +2755,7 @@ void nt_gdi_create_bitmap(struct call *c)
             for (int32_t y = 0; y < h; y++)
                 for (int32_t x = 0; x < w; x++)
                     b->bm->px[(size_t)y * (size_t)w + (size_t)x] = img_px(&g, x, y);
+            alpha_take(b->bm, &g);
         }
         free(bits);
     }
@@ -2725,7 +2906,7 @@ void nt_gdi_create_dibitmap_internal(struct call *c)
     struct gobj *dc = arg(c, 0) ? gobj_get(arg(c, 0), LO_DC) : 0;
     struct gobj *cur = dc && dc->memory ? dc_bitmap(dc) : 0;
     int32_t w = (int32_t)arg(c, 1), h = (int32_t)arg(c, 2);
-    int mono = !dc || (cur && cur->bpp == 1);
+    int mono = !(arg(c, 3) & 2) && (!dc || (cur && cur->bpp == 1));     /* (flag 2: a 32-bit one whatever the DC) */
     uint64_t hb = bitmap_make(c->q.pid, w, h, mono ? 1 : 32, 0);
     struct gobj *b = hb ? gobj_get(hb, LO_BITMAP) : 0;
     struct img g;
@@ -2735,6 +2916,8 @@ void nt_gdi_create_dibitmap_internal(struct call *c)
                 uint32_t p = img_px(&g, x, y);
                 b->bm->px[(size_t)y * (size_t)w + (size_t)x] = mono ? mono_of(p, 0xFFFFFF) : p;
             }
+        if (!mono)
+            alpha_take(b->bm, &g);
         free((void *)g.bits);
     }
     done_value(c, hb);

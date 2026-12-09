@@ -488,6 +488,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserSetWindowsHookEx", nt_user_set_windows_hook_ex },
     { "NtUserCallNextHookEx", nt_user_call_next_hook_ex },
     { "NtUserCallMsgFilter", nt_user_call_msg_filter },
+    { "NtUserDrawIconEx", nt_user_draw_icon_ex },
+    { "NtGdiAlphaBlend", nt_gdi_alpha_blend },
     { "NtUserUnhookWindowsHookEx", nt_user_unhook_windows_hook_ex },
     { "NtUserCreateAcceleratorTable", nt_user_create_accelerator_table },
     { "NtUserCopyAcceleratorTable", nt_user_copy_accelerator_table },

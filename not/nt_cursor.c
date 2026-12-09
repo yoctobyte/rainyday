@@ -33,7 +33,7 @@ static struct cur {
     char rname[64];
     int16_t hx, hy;
     uint32_t cx, cy, rt;
-    uint64_t mask, color;
+    uint64_t mask, color, alpha;        /* (alpha: a 32-bit icon's, premultiplied) */
     const char *std;                    /* the host's cursor of that name; 0: not a standard one */
 } curs[NCUR];
 
@@ -149,10 +149,11 @@ void nt_user_set_cursor_icon_data(struct call *c)
     k->cy = *(uint32_t *)(d + W32K_CURSORDATA_cy);
     k->mask = *(uint64_t *)(d + W32K_CURSORDATA_hbmMask);
     k->color = *(uint64_t *)(d + W32K_CURSORDATA_hbmColor);
+    k->alpha = *(uint64_t *)(d + W32K_CURSORDATA_hbmAlpha);
     k->std = !strcmp(k->module, "user32.dll") || !k->module[0] ? std_name(k->rsrc) : 0;
     if (verbose)
-        fprintf(stderr, "not: cursor %#llx: %s %u%s %ux%u hot %d %d%s\n", (unsigned long long)k->h, k->module, k->rsrc,
-                k->rname, k->cx, k->cy, k->hx, k->hy, k->std ? " (standard)" : "");
+        fprintf(stderr, "not: cursor %#llx: %s %u%s %ux%u hot %d %d alpha %#llx%s\n", (unsigned long long)k->h, k->module, k->rsrc,
+                k->rname, k->cx, k->cy, k->hx, k->hy, (unsigned long long)k->alpha, k->std ? " (standard)" : "");
     done_value(c, 1);
 }
 
@@ -366,4 +367,23 @@ void cursor_process_gone(int pid)
     for (int i = 0; i < NCUR; i++)
         if (curs[i].h && curs[i].pid == pid && !(curs[i].flags & CURSORF_LRSHARED))
             cur_free(&curs[i]);
+}
+
+/* NtUserDrawIconEx(hdc, x, y, hIcon, cx, cy, step, hbrFlickerFreeDraw, flags, bMetaHDC, pDIXData): drawn by its
+   bitmaps; cx, cy 0: its own size (DI_DEFAULTSIZE: the system's icon size) */
+void nt_user_draw_icon_ex(struct call *c)
+{
+    struct cur *k = cur_of(arg(c, 3));
+    uint32_t flags = (uint32_t)arg(c, 8);
+    int32_t cx = (int32_t)arg(c, 4), cy = (int32_t)arg(c, 5);
+    if (!k || !(flags & 3)) {
+        done_value(c, 0);
+        return;
+    }
+    if (!cx)
+        cx = flags & 8 /* DI_DEFAULTSIZE */ ? 32 : (int32_t)k->cx;
+    if (!cy)
+        cy = flags & 8 ? 32 : (int32_t)k->cy;
+    done_value(c, (uint64_t)gdi_draw_icon(arg(c, 0), (int32_t)arg(c, 1), (int32_t)arg(c, 2), cx, cy, k->color, k->mask,
+                                          k->alpha, flags, arg(c, 7)));
 }
