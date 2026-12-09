@@ -12,6 +12,8 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <execinfo.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -657,6 +659,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserEnumDisplayMonitors", nt_user_enum_display_monitors },
     { "NtUserCallHwndOpt", nt_user_call_hwnd_opt },
     { "NtUserRegisterHotKey", nt_user_register_hot_key },
+    { "NtUserWindowFromPoint", nt_user_window_from_point },
+    { "NtUserChildWindowFromPointEx", nt_user_child_window_from_point_ex },
     { "NtUserUnregisterHotKey", nt_user_unregister_hot_key },
     { "NtUserSetShellWindowEx", nt_user_set_shell_window_ex },
     { "NtUserSetWindowRgn", nt_user_set_window_rgn },
@@ -1002,8 +1006,33 @@ static void clock_publish(volatile uint8_t *k)
         fprintf(stderr, "not: time-stamp counter: %llu Hz, published\n", (unsigned long long)hz);
 }
 
+/* NOT's own fault: where (the address, the call chain: addr2line -e not), then the default (a core, the status) */
+static void fault(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    void *pcs[32];
+    char line[64];
+    int n = backtrace(pcs, 32);
+    int k = snprintf(line, sizeof line, "not: signal %d at %p; chain:\n", sig, si->si_addr);
+    if (write(2, line, (size_t)k) < 0)
+        _exit(128 + sig);
+    backtrace_symbols_fd(pcs, n, 2);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 int main(int argc, char **argv)
 {
+    {
+        struct sigaction sa = { 0 };
+        sa.sa_sigaction = fault;
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        sigaction(SIGSEGV, &sa, 0);
+        sigaction(SIGBUS, &sa, 0);
+        sigaction(SIGFPE, &sa, 0);
+        sigaction(SIGILL, &sa, 0);
+        sigaction(SIGABRT, &sa, 0);
+    }
     {                                   /* (the names before 2026-12-08, NNT_*: as NOT_*, unless those are set) */
         extern char **environ;
         char *old[32];

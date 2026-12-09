@@ -26,6 +26,7 @@
 #include "w32k.h"
 #include "w32k_backend.h"
 #include "nt_font.h"
+#include "nt_rgn.h"
 #include "backend_proto.h"
 
 #define FIRST_USER_HANDLE 0x0020
@@ -848,10 +849,13 @@ static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
 static void hotkeys_drop(struct gthr *t, uint64_t hwnd);
+static void shape_gone(uint32_t w);
+static int in_window(uint32_t w, int32_t sx, int32_t sy);
 
 static void wnd_free(uint32_t w)
 {
     hotkeys_drop(0, hwnd_of(w));
+    shape_gone(w);
     if (A64(WND(w, pSBInfo)))           /* (its scroll bars' SBINFO) */
         heap_free(OFF(A64(WND(w, pSBInfo))));
     sbstate_gone(w);
@@ -4576,7 +4580,7 @@ static uint32_t window_at(uint32_t w, int32_t sx, int32_t sy)
         uint32_t found = 0;
         for (uint64_t ch = A64(WND(w, spwndChild)); ch && !found; ch = A64(WND(OFF(ch), spwndNext))) {
             uint32_t c = OFF(ch);
-            if ((A32(WND(c, style)) & WS_VISIBLE) && in_rect((int32_t *)AREA(WND(c, rcWindow)), sx, sy))
+            if ((A32(WND(c, style)) & WS_VISIBLE) && in_window(c, sx, sy))
                 found = c;
         }
         if (!found)
@@ -6225,11 +6229,160 @@ void nt_user_set_shell_window_ex(struct call *c)
     done_value(c, 1);
 }
 
-/* NtUserSetWindowRgn(hwnd, hrgn, redraw): taken (the system owns the region after), the window drawn and hit
-   rectangular still: shaped windows not yet */
+/* ---- window regions (SetWindowRgn): the window's shape, kept in window coordinates; WND.hrgnClip a region of
+   the window's process, the same ---- */
+
+#define NSHAPE 64
+static struct shape {
+    uint32_t w;                         /* (0: free) */
+    struct rset *rs;
+} shapes[NSHAPE];
+
+static struct shape *shape_of(uint32_t w)
+{
+    for (int i = 0; i < NSHAPE; i++)
+        if (shapes[i].w == w)
+            return &shapes[i];
+    return 0;
+}
+
+int win_shape(uint32_t w, const int32_t (**r)[4])
+{
+    struct shape *s = shape_of(w);
+    if (!s)
+        return -1;
+    *r = (const int32_t (*)[4])s->rs->r;
+    return s->rs->n;
+}
+
+/* the point (screen) in the window's shape (none: its rectangle) */
+static int in_window(uint32_t w, int32_t sx, int32_t sy)
+{
+    int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+    if (!in_rect(rw, sx, sy))
+        return 0;
+    struct shape *s = shape_of(w);
+    return !s || rs_has(s->rs, sx - rw[0], sy - rw[1]);
+}
+
+/* WND.hrgnClip made the shape (window coordinates, as ReactOS keeps it: user32's GetWindowRgn copies it as is) */
+static void shape_sync(uint32_t w)
+{
+    struct shape *s = shape_of(w);
+    uint64_t h = A64(WND(w, hrgnClip));
+    if (!s) {
+        if (h)
+            gdi_region_drop(h);
+        A64(WND(w, hrgnClip)) = 0;
+        return;
+    }
+    struct rset *on = rs_copy(s->rs);
+    if (!on)
+        return;
+    if (h) {                            /* (replaced; the set taken either way) */
+        if (!gdi_region_replace(h, on))
+            A64(WND(w, hrgnClip)) = 0;
+        return;
+    }
+    struct gthr *t = thread_of(w);
+    if (t)
+        A64(WND(w, hrgnClip)) = gdi_region_new(t->pid, on);
+    else
+        rs_free(on);
+}
+
+static void shape_gone(uint32_t w)
+{
+    struct shape *s = shape_of(w);
+    if (s) {
+        rs_free(s->rs);
+        s->w = 0;
+    }
+    if (A64(WND(w, hrgnClip)))
+        gdi_region_drop(A64(WND(w, hrgnClip)));
+    A64(WND(w, hrgnClip)) = 0;
+}
+
+/* NtUserWindowFromPoint(x, y): the deepest visible window at the screen point (shapes kept to; Z order) */
+void nt_user_window_from_point(struct call *c)
+{
+    int32_t x = (int32_t)arg(c, 0), y = (int32_t)arg(c, 1);
+    uint32_t f = 0;
+    for (uint64_t ch = A64(WND(desk_wnd, spwndChild)); ch && !f; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t t = OFF(ch);
+        if ((A32(WND(t, style)) & WS_VISIBLE) && in_window(t, x, y))
+            f = window_at(t, x, y);
+    }
+    done_value(c, f ? hwnd_of(f) : 0);
+}
+
+/* NtUserChildWindowFromPointEx(parent, x, y, CWP_ flags): the child at the point (the parent's client
+   coordinates; skipping invisible 1, disabled 2, WS_EX_TRANSPARENT 4 ones), else the parent; outside it 0 */
+void nt_user_child_window_from_point_ex(struct call *c)
+{
+    uint32_t p = arg(c, 0) ? wnd_of(arg(c, 0)) : 0;
+    uint32_t fl = (uint32_t)arg(c, 3);
+    if (!p) {
+        done_value(c, 0);
+        return;
+    }
+    int32_t *rcl = (int32_t *)AREA(WND(p, rcClient));
+    int32_t sx = rcl[0] + (int32_t)arg(c, 1), sy = rcl[1] + (int32_t)arg(c, 2);
+    if (p != desk_wnd && !in_rect(rcl, sx, sy)) {
+        done_value(c, 0);
+        return;
+    }
+    for (uint64_t ch = A64(WND(p, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t w = OFF(ch), st = A32(WND(w, style));
+        if (((fl & 1) && !(st & WS_VISIBLE)) || ((fl & 2) && (st & 0x08000000u /* WS_DISABLED */)) ||
+            ((fl & 4) && (A32(WND(w, ExStyle)) & 0x20 /* WS_EX_TRANSPARENT */)))
+            continue;
+        if (in_window(w, sx, sy)) {
+            done_value(c, hwnd_of(w));
+            return;
+        }
+    }
+    done_value(c, hwnd_of(p));
+}
+
+/* NtUserSetWindowRgn(hwnd, hrgn, redraw): the window's shape that region (window coordinates; 0: none); the
+   region the system's then (user32 deletes the caller's handle) */
 void nt_user_set_window_rgn(struct call *c)
 {
-    done_value(c, arg(c, 0) && wnd_of(arg(c, 0)) ? 1 : 0);
+    uint32_t w = live_wnd(arg(c, 0));
+    uint64_t h = arg(c, 1);
+    struct rset *rs = w && h ? gdi_region_rects(h) : 0;
+    if (!w || (h && !rs)) {
+        set_last_error(c, w ? 87 : ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    struct shape *s = shape_of(w);
+    for (int i = 0; i < NSHAPE && rs && !s; i++)
+        if (!shapes[i].w)
+            s = &shapes[i];
+    if (rs && !s) {
+        rs_free(rs);
+        set_last_error(c, 8);           /* ERROR_NOT_ENOUGH_MEMORY */
+        done_value(c, 0);
+        return;
+    }
+    if (rs) {
+        if (s->w)
+            rs_free(s->rs);
+        s->w = w, s->rs = rs;           /* (the caller's region: user32 deletes it once this succeeds) */
+    } else if (s) {
+        rs_free(s->rs);
+        s->w = 0;
+    }
+    shape_sync(w);
+    if (top_level(w) == w)
+        display_shape(w);
+    if (arg(c, 2) && visible(w)) {
+        invalidate_tree(w, 0);
+        frames_dirty(w, 0);
+    }
+    done_value(c, 1);
 }
 
 /* NtUserGetKeyNameText(lParam (scan code bits 16-23, extended 24, "don't care" 25), buffer, chars): the US
@@ -7042,7 +7195,7 @@ static uint32_t window_beneath(uint32_t w, int32_t sx, int32_t sy)
     uint64_t p = A64(WND(w, spwndParent));
     for (uint64_t ch = A64(WND(w, spwndNext)); ch; ch = A64(WND(OFF(ch), spwndNext))) {
         uint32_t o = OFF(ch);
-        if ((A32(WND(o, style)) & WS_VISIBLE) && in_rect((int32_t *)AREA(WND(o, rcWindow)), sx, sy))
+        if ((A32(WND(o, style)) & WS_VISIBLE) && in_window(o, sx, sy))
             return window_at(o, sx, sy);
     }
     return p && OFF(p) != desk_wnd ? OFF(p) : 0;

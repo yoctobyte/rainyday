@@ -169,6 +169,32 @@ static void remote_above(struct bk_window *b, int on)
     remote_send(BKM_ABOVE, b->hwnd, 0, 0, on, 0, 0, -1);
 }
 
+static void remote_shape(struct bk_window *b, const int32_t (*r)[4], int n)
+{
+    enum { CAP = (BKM_MAX - sizeof(struct bkmsg)) / 16 };
+    int32_t (*v)[4] = n > CAP ? malloc((size_t)n * 16) : 0;
+    if (v) {                            /* (too many: neighbours merged into their bounding boxes until they fit) */
+        memcpy(v, r, (size_t)n * 16);
+        while (n > CAP) {
+            int m = 0;
+            for (int i = 0; i < n; i += 2) {
+                int32_t *a = v[i], *c = i + 1 < n ? v[i + 1] : v[i];
+                int32_t u[4] = { a[0] < c[0] ? a[0] : c[0], a[1] < c[1] ? a[1] : c[1],
+                                 a[2] > c[2] ? a[2] : c[2], a[3] > c[3] ? a[3] : c[3] };
+                memcpy(v[m++], u, 16);
+            }
+            n = m;
+        }
+        r = (const int32_t (*)[4])v;
+    } else if (n > CAP)
+        n = -1;                         /* (no memory: unshaped) */
+    static const int32_t none[4];      /* (an empty region: one empty rectangle, nothing shown) */
+    if (n == 0)
+        r = (const int32_t (*)[4])none, n = 1;
+    remote_send(BKM_SHAPE, b->hwnd, 0, 0, 0, n > 0 ? (const void *)r : 0, n > 0 ? (uint32_t)n * 16 : 0, -1);
+    free(v);
+}
+
 static void remote_warp(int32_t x, int32_t y)
 {
     int32_t a[4] = { x, y, 0, 0 };
@@ -187,7 +213,7 @@ static void remote_cursor(struct bk_window *b, const char *name)
 
 static struct backend remote = {
     "remote", 0, 0, remote_create, remote_destroy, remote_configure, remote_show, remote_title, remote_buffer,
-    remote_present, remote_state, remote_above, remote_warp, remote_activate, remote_cursor,
+    remote_present, remote_state, remote_above, remote_warp, remote_activate, remote_cursor, remote_shape,
 };
 
 
@@ -273,6 +299,10 @@ void display_shown(uint32_t w, int shown)
         bk->title(t->b, title);
         if ((A32(w + W32K_WND_ExStyle) & 0x8u /* WS_EX_TOPMOST */) && bk->above)
             bk->above(t->b, 1);
+        const int32_t (*sr)[4];
+        int sn = win_shape(w, &sr);
+        if (sn >= 0 && bk->shape)
+            bk->shape(t->b, sr, sn);
     }
     if (t->b && t->shown != shown)
         bk->show(t->b, shown);
@@ -293,6 +323,16 @@ void display_moved(uint32_t w)
     int32_t r[4];
     rect_of(w, r);
     bk->configure(t->b, r[0], r[1], r[2] - r[0], r[3] - r[1]);
+}
+
+void display_shape(uint32_t w)
+{
+    struct top *t = top_find(w, 0);
+    const int32_t (*r)[4];
+    if (t && t->b && bk->shape) {
+        int n = win_shape(w, &r);
+        bk->shape(t->b, r, n);
+    }
 }
 
 void display_titled(uint32_t w)

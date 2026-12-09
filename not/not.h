@@ -238,7 +238,8 @@ handler nt_user_set_cursor_icon_data, nt_user_destroy_cursor, nt_user_get_icon_s
         nt_user_get_double_click_time, nt_user_get_key_name_text, nt_user_enum_display_devices,
         nt_user_paint_desktop, nt_user_set_shell_window_ex, nt_user_set_window_rgn,
         nt_user_enum_display_monitors, nt_user_call_hwnd_opt,
-        nt_user_register_hot_key, nt_user_unregister_hot_key;
+        nt_user_register_hot_key, nt_user_unregister_hot_key,
+        nt_user_window_from_point, nt_user_child_window_from_point_ex;
 handler nt_user_call_two_param, nt_user_system_parameters_info, nt_user_set_active_window, nt_user_get_foreground_window;
 handler nt_user_thunked_menu_item_info, nt_user_destroy_menu, nt_user_delete_menu, nt_user_remove_menu,
     nt_user_check_menu_item, nt_user_enable_menu_item, nt_user_set_menu_default_item, nt_user_thunked_menu_info,

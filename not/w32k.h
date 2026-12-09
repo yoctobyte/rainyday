@@ -38,6 +38,11 @@ void gdi_batch_flush(struct call *c);           /* the thread's batched GDI comm
 void gdi_invert(uint32_t w, const int32_t *r);
 int gdi_region_rect(uint64_t hrgn, int32_t r[4]);  /* (its bounding box; 1 null 2 simple 3 complex, 0 none) */
 int gdi_region_set_rect(uint64_t hrgn, const int32_t r[4]);
+struct rset;
+struct rset *gdi_region_rects(uint64_t hrgn);
+uint64_t gdi_region_new(int pid, struct rset *rs);
+int gdi_region_replace(uint64_t hrgn, struct rset *rs);
+void gdi_region_drop(uint64_t hrgn);
 void gdi_scroll(uint32_t w, const int32_t a[4], int32_t dx, int32_t dy);   /* (client coordinates) */
 uint64_t gdi_ctlcolor_default(uint64_t hdc, uint32_t msg);   /* (DefWindowProc's WM_CTLCOLOR*: the brush) */    /* (client coordinates: the caret) */
 uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);

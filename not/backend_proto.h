@@ -50,6 +50,8 @@ enum {
                                helper -> NOT: the same cookie; kind 0 chosen, 1 cancelled, 2 no chooser on the
                                host (comdlg32's own dialog then); a[0] the filter chosen (0: not known); body
                                the paths chosen (Linux, absolute), each ending in 0 */
+    BKM_SHAPE,              /* NOT -> helper: the window's shape (SetWindowRgn): len bytes of int32 l t r b
+                               rectangles in the window (its top left 0 0); len 0: none, all of it */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2, BK_PTR_WHEEL = 3, BK_PTR_HWHEEL = 4 };

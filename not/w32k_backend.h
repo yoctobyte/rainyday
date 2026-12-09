@@ -36,6 +36,8 @@ struct backend {
     void (*warp)(int32_t x, int32_t y);
     void (*activate)(struct bk_window *);
     void (*cursor)(struct bk_window *, const char *name);   /* the host's cursor of that name, over it */
+    void (*shape)(struct bk_window *, const int32_t (*r)[4], int n);    /* SetWindowRgn's (window coordinates;
+                                                                           n < 0: none) */
 };
 
 /* nt_display.c: what nt_win.c and nt_gdi.c tell it */
@@ -50,6 +52,9 @@ void display_activate(uint32_t top);            /* asked of the host */
 void display_cursor(const char *name);          /* the cursor (X's cursor font names: left_ptr, xterm...) */
 void display_pointer_in(uint32_t top);          /* the pointer is over it (the cursor shown there)  */
 void display_gone(uint32_t top);
+void display_shape(uint32_t top);               /* its window region changed (win_shape: what it is) */
+int win_shape(uint32_t top, const int32_t (**r)[4]);   /* nt_win.c: its region's rectangles, window coordinates
+                                                           (-1: none) */
 void display_damage(uint32_t top, const int32_t r[4]);  /* its pixels changed (surface coordinates) */
 void display_flush(void);                       /* what changed: presented */
 int display_fd(void);                           /* the helper's socket (-1: none): its input there */

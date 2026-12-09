@@ -23,7 +23,7 @@ b=$work/b; mkdir -p "$b"
 $CC -I"$here/../include/uapi" -o "$b/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
 $CC -I"$here/../include/uapi" -o "$b/peload" "$here/../not/peload.c" || exit 1
 # (static here: the root has no musl libxcb build; the helper itself is any X client)
-$CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shm -lxcb -lXau -lXdmcp || exit 1
+$CC -I"$here/../not" -o "$b/not-x11" "$here/../not/not-x11.c" -lxcb-shape -lxcb-shm -lxcb -lXau -lXdmcp || exit 1
 x86_64-w64-mingw32-gcc -O2 -Wall -o "$b/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll)

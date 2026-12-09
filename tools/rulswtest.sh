@@ -387,7 +387,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \
-           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'a selected bitmap deleted lives till let go' 'BeginPaint clipped to the update area' 'the screen read composed' 'shell window, desktop paint, window region, minimized metrics right' 'icon spacing fits two title lines' 'monitors enumerated, task manager window kept' 'done'; do
+           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'a selected bitmap deleted lives till let go' 'BeginPaint clipped to the update area' 'the screen read composed' 'shell window, desktop paint, window region, minimized metrics right' 'icon spacing fits two title lines' 'monitors enumerated, task manager window kept' 'window region kept, hit tests keep to it' 'done'; do
     need "^rulsw: ntpaint: $m\$"
   done
   need '^rulsw: ppm P6 200 150 255 $'
@@ -418,6 +418,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   grep -aq '^rulsw: ntinput: char z' "$c" && { echo "rulswtest: the keyboard hook's Z came through"; ok=0; }
   grep -aq '^rulsw: ntinput: char q' "$c" && { echo "rulswtest: the low-level hook's Q came through"; ok=0; }
   need '^rulsw: log: not-ppm: warp 33 44$'
+  need '^rulsw: log: not-ppm: shape Shaped in NOT [0-9]* 0,0-100,80$'
+  need '^rulsw: log: not-ppm: shape Shaped in NOT 0 0,0-0,0$'
   need '^rulsw: ntinput: cursor loaded, the class.s it, shared yes$'
   need '^rulsw: log: not-ppm: cursor Input in NOT xterm$'
   need '^rulsw: log: not-ppm: cursor Input in NOT bottom_right_corner$'

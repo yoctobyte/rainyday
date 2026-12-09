@@ -853,6 +853,31 @@ int main(int argc, char **argv)
             r1.bottom == GetSystemMetrics(SM_CYSCREEN) && e2 && mon_n == 0 && tm)
             printf("ntpaint: monitors enumerated, task manager window kept\n");
     }
+    {   /* SetWindowRgn: an ellipse; GetWindowRgn's copy (window coordinates) after a move; hit tests keep to it (a
+           corner not the child's); none again */
+        HWND h = CreateWindowExW(0, L"Static", L"Shaped in NOT", WS_POPUP | WS_VISIBLE, 200, 150, 100, 80, 0, 0,
+                                 GetModuleHandleW(0), 0);
+        HWND k = CreateWindowExW(0, L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 80, h, 0, GetModuleHandleW(0), 0);
+        HRGN e = CreateEllipticRgn(0, 0, 100, 80), ke = CreateEllipticRgn(0, 0, 100, 80);
+        BOOL s1 = SetWindowRgn(h, e, TRUE), s2 = SetWindowRgn(k, ke, FALSE);
+        SetWindowPos(h, 0, 230, 190, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        HRGN q = CreateRectRgn(0, 0, 0, 0);
+        int kind = GetWindowRgn(h, q);
+        RECT b = { 0 };
+        GetRgnBox(q, &b);
+        BOOL in = PtInRegion(q, 50, 40), corner = PtInRegion(q, 2, 2);
+        HWND at_mid = WindowFromPoint((POINT){ 280, 230 }), at_corner = ChildWindowFromPoint(h, (POINT){ 2, 2 }),
+             at_cmid = ChildWindowFromPoint(h, (POINT){ 50, 40 });
+        BOOL s3 = SetWindowRgn(h, 0, TRUE);
+        int after = GetWindowRgn(h, q);
+        DeleteObject(q);
+        DestroyWindow(h);
+        printf("ntpaint: window region %d %d %d %ld,%ld-%ld,%ld %d %d; %d %d %d; %d %d\n", s1, s2, kind, b.left, b.top,
+               b.right, b.bottom, in, corner, at_mid == k, at_corner == h, at_cmid == k, s3, after);
+        if (s1 && s2 && kind == COMPLEXREGION && b.left == 0 && b.top == 0 && b.right == 100 && b.bottom == 80 && in &&
+            !corner && at_mid == k && at_corner == h && at_cmid == k && s3 && after == ERROR)
+            printf("ntpaint: window region kept, hit tests keep to it\n");
+    }
     printf("ntpaint: done\n");
     return 0;
 }

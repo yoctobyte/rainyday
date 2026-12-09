@@ -290,6 +290,20 @@ int main(int argc, char **argv)
             if (w)
                 fprintf(stderr, "not-ppm: state %s %d\n", w->title, m.kind);
             break;
+        case BKM_SHAPE:                 /* (logged: the rectangles' count, their bounding box) */
+            if (w) {
+                int32_t b[4] = { 0, 0, 0, 0 };
+                uint32_t n = m.len / 16;
+                for (uint32_t i = 0; i < n; i++) {
+                    const int32_t *r = (const int32_t *)(buf + i * 16);
+                    if (!i || r[0] < b[0]) b[0] = r[0];
+                    if (!i || r[1] < b[1]) b[1] = r[1];
+                    if (!i || r[2] > b[2]) b[2] = r[2];
+                    if (!i || r[3] > b[3]) b[3] = r[3];
+                }
+                fprintf(stderr, "not-ppm: shape %s %u %d,%d-%d,%d\n", w->title, n, b[0], b[1], b[2], b[3]);
+            }
+            break;
         case BKM_ABOVE:
             if (w)
                 fprintf(stderr, "not-ppm: above %s %d\n", w->title, m.kind);

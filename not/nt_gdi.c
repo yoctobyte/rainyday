@@ -4307,6 +4307,34 @@ int gdi_region_rect(uint64_t hrgn, int32_t r[4])
     return region_rect(hrgn, r);
 }
 
+/* window regions (SetWindowRgn): a region's rectangles (a copy; 0: no region), a new region of the process
+   with a set (taken), a region's set replaced (taken), a region gone (the system's to delete) */
+struct rset *gdi_region_rects(uint64_t h)
+{
+    return region_get(h);
+}
+
+uint64_t gdi_region_new(int pid, struct rset *rs)
+{
+    uint64_t h = rs ? region_make(pid) : 0;
+    if (h)
+        region_put(h, rs);
+    else
+        rs_free(rs);
+    return h;
+}
+
+int gdi_region_replace(uint64_t h, struct rset *rs)
+{
+    return region_put(h, rs);
+}
+
+void gdi_region_drop(uint64_t h)
+{
+    if (gobj_get(h, LO_REGION))
+        gobj_free(h);
+}
+
 /* a region made the rectangle r (empty: a null region); 0: no region */
 int gdi_region_set_rect(uint64_t hrgn, const int32_t r[4])
 {

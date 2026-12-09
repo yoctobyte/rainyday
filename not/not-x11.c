@@ -16,7 +16,9 @@
    that is there and answers (Wayland-side pointers), else XWarpPointer.
    Activation both ways: the host's focus told (BKM_FOCUS), win32k's asked
    as _NET_ACTIVE_WINDOW (no manager: SetInputFocus).
-     cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm) */
+   Window regions (SetWindowRgn, BKM_SHAPE) as the SHAPE extension's
+   bounding shape, where the server has it.
+     cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm xcb-shape) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -31,6 +33,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <xcb/shape.h>
 #include <xcb/shm.h>
 #include <xcb/xcb.h>
 
@@ -705,6 +708,28 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
     case BKM_STATE:
         if (w && !w->popup)
             set_state(w, m->kind);
+        break;
+    case BKM_SHAPE:                     /* (the bounding shape: the rectangles; none: unshaped) */
+        if (w) {
+            const xcb_query_extension_reply_t *e = xcb_get_extension_data(x, &xcb_shape_id);
+            if (!e || !e->present)
+                break;
+            uint32_t n = m->len / 16;
+            if (!n) {
+                xcb_shape_mask(x, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, w->xw, 0, 0, XCB_NONE);
+                break;
+            }
+            xcb_rectangle_t *xr = calloc(n, sizeof *xr);
+            if (!xr)
+                break;
+            for (uint32_t i = 0; i < n; i++) {
+                const int32_t *r = (const int32_t *)(data + i * 16);
+                int32_t wd = r[2] - r[0], ht = r[3] - r[1];
+                xr[i] = (xcb_rectangle_t){ (int16_t)r[0], (int16_t)r[1], (uint16_t)(wd > 0 ? wd : 0), (uint16_t)(ht > 0 ? ht : 0) };
+            }
+            xcb_shape_rectangles(x, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED, w->xw, 0, 0, n, xr);
+            free(xr);
+        }
         break;
     case BKM_ABOVE:
         if (w && !w->popup && w->above != (m->kind != 0)) {
