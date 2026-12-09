@@ -24,6 +24,7 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include "not.h"
@@ -693,6 +694,28 @@ void nt_query_volume_information_file(struct call *c)
         uint32_t n = len < 20 ? len : 20;
         done(c, poke(c->q.pid, arg(c, 2), b, n) ? STATUS_ACCESS_VIOLATION
                                                  : iosb(c, arg(c, 1), n < 20 ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS, n));
+        return;
+    }
+    if ((uint32_t)arg(c, 4) == 3 || (uint32_t)arg(c, 4) == 7) {
+        /* FileFsSizeInformation: TotalAllocationUnits, AvailableAllocationUnits, SectorsPerAllocationUnit,
+           BytesPerSector; FileFsFullSizeInformation: the available twice (the caller's, the volume's) */
+        struct statvfs vs;
+        char p[64];
+        snprintf(p, sizeof p, "/proc/%d/fd/%d", c->q.pid, h->fd);
+        if (statvfs(h->path ? h->path : p, &vs) < 0)
+            memset(&vs, 0, sizeof vs);
+        uint64_t unit = vs.f_frsize ? vs.f_frsize : 4096, b[4];
+        uint32_t full = (uint32_t)arg(c, 4) == 7, n = full ? 32 : 24;
+        b[0] = vs.f_blocks, b[1] = vs.f_bavail, b[2] = full ? vs.f_bfree : 0;
+        uint8_t out[32];
+        memcpy(out, b, full ? 24 : 16);
+        *(uint32_t *)(out + n - 8) = (uint32_t)(unit / 512 ? unit / 512 : 1);
+        *(uint32_t *)(out + n - 4) = 512;
+        if ((uint32_t)arg(c, 3) < n) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        done(c, poke(c->q.pid, arg(c, 2), out, n) ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, n));
         return;
     }
     fprintf(stderr, "not: NtQueryVolumeInformationFile: class %#x not implemented\n", (uint32_t)arg(c, 4));

@@ -263,6 +263,21 @@ int main(int argc, char **argv)
         if (ok && pi.dwProcessId && pw == WAIT_OBJECT_0 && tw == WAIT_OBJECT_0 && code == 42 && tcode == 42)
             printf("ntpipe: process made, waited, its status\n");
     }
+    {   /* the volume's size (GetDiskFreeSpaceEx: FileFsFullSizeInformation), locally unique ids */
+        ULARGE_INTEGER avail, total, freeb;
+        BOOL ds = GetDiskFreeSpaceExW(L"C:\\", &avail, &total, &freeb);
+        DWORD spc = 0, bps = 0, fc = 0, tc = 0;
+        BOOL d2 = GetDiskFreeSpaceW(L"C:\\", &spc, &bps, &fc, &tc);
+        LONG (WINAPI *luid)(LARGE_INTEGER *) =
+            (LONG (WINAPI *)(LARGE_INTEGER *))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtAllocateLocallyUniqueId");
+        LARGE_INTEGER l1 = { 0 }, l2 = { 0 };
+        LONG s1 = luid ? luid(&l1) : -1, s2 = luid ? luid(&l2) : -1;
+        printf("ntpipe: disk %d %d %d; %d %lu %lu; luid %ld %ld %d\n", ds, total.QuadPart > 0, avail.QuadPart <= total.QuadPart,
+               d2, bps, tc, s1, s2, l1.QuadPart != l2.QuadPart);
+        if (ds && total.QuadPart > 0 && avail.QuadPart <= total.QuadPart && d2 && bps == 512 && tc && !s1 && !s2 &&
+            l1.QuadPart != l2.QuadPart)
+            printf("ntpipe: disk space, unique ids\n");
+    }
     {   /* I/O completion ports: a packet posted and taken; none: a timeout; a thread waiting woken by one; the
            thread pool's work item run */
         iocp_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);

@@ -729,3 +729,18 @@ void nt_apphelp_cache_control(struct call *c)
     uint32_t svc = (uint32_t)arg(c, 0);
     done(c, svc == 0 /* ApphelpCacheServiceLookup */ ? 0xC0000225u /* STATUS_NOT_FOUND */ : STATUS_SUCCESS);
 }
+
+/* NtAllocateLocallyUniqueId(LUID*): NOT's counter (above the well-known ones) */
+void nt_allocate_locally_unique_id(struct call *c)
+{
+    static uint64_t next = 0x10000;
+    uint64_t v = next++;
+    done(c, poke(c->q.pid, arg(c, 0), &v, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+/* NtSetUuidSeed(seed[6]): kept (the node part of the UUIDs NtAllocateUuids would give) */
+static uint8_t uuid_seed[6];
+void nt_set_uuid_seed(struct call *c)
+{
+    done(c, peek(c->q.pid, arg(c, 0), uuid_seed, 6) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}

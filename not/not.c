@@ -882,6 +882,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtCreatePort", nt_create_port },
     { "NtCreateProcessEx", nt_create_process_ex },
     { "NtApphelpCacheControl", nt_apphelp_cache_control },
+    { "NtAllocateLocallyUniqueId", nt_allocate_locally_unique_id },
+    { "NtSetUuidSeed", nt_set_uuid_seed },
     { "NtCreateProcess", nt_create_process },
     { "NtReadVirtualMemory", nt_read_virtual_memory },
     { "NtWriteVirtualMemory", nt_write_virtual_memory },

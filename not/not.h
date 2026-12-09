@@ -139,7 +139,7 @@ typedef void handler(struct call *c);
 /* nt_spawn.c: processes made by others */
 struct fdmove { int pid, fd, to; };
 void handles_take_fds(int pid, struct fdmove *f, int *n, int max);     /* not.c: fds from others: told, renumbered */
-handler nt_apphelp_cache_control;
+handler nt_apphelp_cache_control, nt_allocate_locally_unique_id, nt_set_uuid_seed;
 handler nt_create_process_ex, nt_create_process, nt_read_virtual_memory, nt_write_virtual_memory;
 void proc_handle_close(struct handle *h);
 void proc_handle_dup(struct handle *h);
