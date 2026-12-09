@@ -762,8 +762,9 @@ static int text_out(struct gobj *dc, struct text *tx)
     t.ox += tx->vx;
     t.oy += tx->vy;
     if (verbose)
-        fprintf(stderr, "not:   TextOut w %#x %d,%d n %d opts %#x rect %d,%d-%d,%d bg %#x opaque %d\n", dc->w, tx->x, tx->y, tx->n,
-                tx->options, tx->rect[0], tx->rect[1], tx->rect[2], tx->rect[3], tx->bg, tx->bk_opaque);
+        fprintf(stderr, "not:   TextOut w %#x %d,%d n %d opts %#x rect %d,%d-%d,%d fg %#x bg %#x opaque %d align %#x font %#llx\n",
+                dc->w, tx->x, tx->y, tx->n, tx->options, tx->rect[0], tx->rect[1], tx->rect[2], tx->rect[3], tx->fg, tx->bg,
+                tx->bk_opaque, tx->align, (unsigned long long)tx->hfont);
     if (tx->has_rect && (tx->options & ETO_OPAQUE))
         fill(&t, tx->rect[0], tx->rect[1], tx->rect[2] - tx->rect[0], tx->rect[3] - tx->rect[1], to_px(tx->bg));
     if (tx->has_rect && (tx->options & ETO_CLIPPED)) {

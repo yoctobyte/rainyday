@@ -15,6 +15,7 @@
    section over a file is mmap of the fd. */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -285,6 +286,51 @@ static void close_closed(struct call *c, int64_t r)
     close_done(c, r);
 }
 
+/* NtQueryObject(h, class, buf, len, retlen*): 0 basic (the access granted),
+   1 the name (as NOT has it: keys \\REGISTRY\\..., files as opened), 2 the type's name */
+void nt_query_object(struct call *c)
+{
+    static const char *const types[] = { "", "File", "Key", "Section", "Event", "ALPC Port", "Directory",
+                                         "KeyedEvent", "Thread", "Mutant", "Semaphore", "Timer", "SymbolicLink",
+                                         "File" };
+    uint64_t hv = arg(c, 0), buf = arg(c, 2);
+    uint32_t cls = (uint32_t)arg(c, 1), len = (uint32_t)arg(c, 3);
+    int pseudo = hv >= (uint64_t)-6;
+    struct handle *h = pseudo ? 0 : handle_get(c->q.pid, hv, -1);
+    if (!h && !pseudo) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint8_t out[1024];
+    uint32_t n = 0;
+    memset(out, 0, sizeof out);
+    if (cls == 0) {                     /* OBJECT_BASIC_INFORMATION */
+        *(uint32_t *)(out + 4) = h && h->access ? h->access : 0x1FFFFF;
+        *(uint32_t *)(out + 8) = 1, *(uint32_t *)(out + 12) = 1;
+        n = 56;
+    } else if (cls == 1 || cls == 2) {  /* OBJECT_NAME_INFORMATION; OBJECT_TYPE_INFORMATION (its name first) */
+        const char *nm = cls == 1 ? (h && h->name ? h->name : "")
+                         : h ? (h->kind < (int)(sizeof types / sizeof *types) ? types[h->kind] : "")
+                         : hv == (uint64_t)-1 ? "Process" : "Thread";
+        uint32_t head = cls == 1 ? 16 : 104;
+        size_t u = to_utf16(nm, (uint16_t *)(out + head), (sizeof out - head) / 2 - 1);
+        *(uint16_t *)out = (uint16_t)(u * 2);
+        *(uint16_t *)(out + 2) = (uint16_t)(u * 2 + 2);
+        *(uint64_t *)(out + 8) = u ? buf + head : 0;
+        n = head + (uint32_t)u * 2 + 2;
+    } else {
+        done(c, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), &n, 4);
+    if (len < n) {
+        done(c, 0xC0000004u);           /* STATUS_INFO_LENGTH_MISMATCH */
+        return;
+    }
+    done(c, poke(c->q.pid, buf, out, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
 void nt_close(struct call *c)
 {
     struct handle *h = handle_get(c->q.pid, arg(c, 0), -1);
@@ -333,6 +379,18 @@ static void open_done(struct call *c, int64_t r)
         return;
     }
     done(c, iosb(c, arg(c, 3), STATUS_SUCCESS, c->v[0]));
+}
+
+/* a directory made (NtCreateFile with FILE_DIRECTORY_FILE): now opened */
+static void mkdir_done(struct call *c, int64_t r)
+{
+    struct names *nm = c->p;
+    if (r < 0 && r != -EEXIST) {
+        free(nm);
+        done(c, iosb(c, arg(c, 3), from_errno(r), 0));
+        return;
+    }
+    delegate(c, open_done, L_openat, (uint64_t)-100, c->v[2], (uint64_t)(O_RDONLY | O_DIRECTORY | O_CLOEXEC), 0, 0, 0);
 }
 
 static void open_file(struct call *c, uint32_t disposition, uint32_t options)
@@ -387,9 +445,23 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options)
     }
     if (isdir || (options & FILE_DIRECTORY_FILE)) {
         flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-        if (!exists) {                  /* (creating a directory: later) */
+        if (!exists && disposition != 2 && disposition != 3) {     /* (only CREATE and OPEN_IF make one) */
             free(nm);
             done(c, iosb(c, arg(c, 3), STATUS_OBJECT_NAME_NOT_FOUND, 0));
+            return;
+        }
+        if (!exists) {                  /* (made, by the client, then opened as any) */
+            uint64_t path = scratch(c, 0, nm->lin, strlen(nm->lin) + 1);
+            if (!path) {
+                free(nm);
+                done(c, STATUS_OBJECT_NAME_INVALID);
+                return;
+            }
+            c->v[0] = 2;                /* FILE_CREATED */
+            c->v[1] = 1;
+            c->v[2] = path;
+            c->p = nm;
+            delegate(c, mkdir_done, L_mkdirat, (uint64_t)-100 /* AT_FDCWD */, path, 0755, 0, 0, 0);
             return;
         }
     } else {

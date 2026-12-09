@@ -46,7 +46,7 @@
 /* Linux x86-64 system call numbers NOT delegates */
 enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
        L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
-       L_openat = 257, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
+       L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
 
 /* a call in progress: NOT's state for it until its answer */
 struct call {
@@ -93,6 +93,7 @@ struct handle {
     char *name;                                 /* its NT name (for names relative to it) */
     char *path;                                 /* its Linux path */
     struct obj *o;                              /* H_EVENT, H_MUTANT, H_SEMAPHORE, H_TIMER: the object (nt_sync.c) */
+    uint32_t access;                            /* granted (as asked; 0: not recorded, everything) */
 };
 void obj_put(struct obj *o);                    /* a handle's reference dropped */
 struct obj *obj_get(struct obj *o);             /* another one (0: 0) */
@@ -110,7 +111,7 @@ handler nt_query_information_process, nt_set_information_process, nt_query_syste
         nt_query_install_ui_language;
 handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_memory,
         nt_query_virtual_memory, nt_flush_instruction_cache;
-handler nt_read_file, nt_write_file, nt_close, nt_open_file, nt_create_file,
+handler nt_read_file, nt_write_file, nt_close, nt_query_object, nt_open_file, nt_create_file,
         nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
         nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,
         nt_query_directory_file, nt_open_section;
@@ -194,7 +195,7 @@ handler nt_gdi_create_compatible_dc, nt_gdi_select_bitmap, nt_gdi_bit_blt, nt_gd
         nt_gdi_ellipse, nt_gdi_poly_poly_draw, nt_gdi_create_pattern_brush_internal, nt_gdi_get_dc_object, nt_gdi_get_glyph_indices_w, nt_gdi_get_font_data,
         nt_gdi_get_char_set, nt_gdi_get_text_charset_info, nt_gdi_get_char_width_info,
         nt_gdi_rect_visible;
-handler nt_gdi_create_dib_section, nt_user_get_control_brush, nt_user_get_control_color, nt_user_set_parent, nt_user_invalidate_rgn;
+handler nt_gdi_create_dib_section, nt_user_get_control_brush, nt_user_get_control_color, nt_user_set_parent, nt_user_internal_get_window_text, nt_user_invalidate_rgn;
 handler nt_user_set_scroll_info, nt_user_sb_get_parms, nt_user_show_scroll_bar, nt_user_enable_scroll_bar,
         nt_user_get_scroll_bar_info, nt_user_set_scroll_bar_info, nt_user_draw_caption, nt_user_call_hwnd_param, nt_user_build_hwnd_list, nt_user_scroll_window_ex,
         nt_user_set_prop, nt_user_remove_prop, nt_user_build_prop_list;

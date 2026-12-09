@@ -2317,6 +2317,8 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList] 0
 "Default"="%SystemDrive%\\Users\\Default"
+"AllUsersProfile"="All Users"
+"DefaultUserProfile"="Default"
 "ProfilesDirectory"=str(2):"%SystemDrive%\\Users"
 "ProgramData"=str(2):"%SystemDrive%\\ProgramData"
 "Public"=str(2):"%SystemDrive%\\Users\\Public"

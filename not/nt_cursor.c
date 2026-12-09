@@ -216,6 +216,72 @@ void nt_user_get_icon_info(struct call *c)
         done_value(c, 0);
         return;
     }
+    if (arg(c, 4)) {                    /* the colour bitmap's bpp (NOT's: 32) */
+        uint32_t bpp = 32;
+        poke(c->q.pid, arg(c, 4), &bpp, 4);
+    }
+    /* the module's name, as win32k: too small a buffer gets the size needed
+       (Length 0, MaximumLength the bytes with the terminator); none: FALSE */
+    struct { uint16_t len, max; uint32_t pad; uint64_t p; } u;
+    if (arg(c, 2)) {
+        size_t n = strlen(k->module);
+        if (!n || peek(c->q.pid, arg(c, 2), &u, sizeof u)) {
+            done_value(c, 0);
+            return;
+        }
+        uint16_t need = (uint16_t)((n + 1) * 2), w[65];
+        if (u.max < need) {
+            u.len = 0, u.max = need;
+        } else {
+            for (size_t i = 0; i <= n; i++)
+                w[i] = (uint8_t)k->module[i];
+            if (poke(c->q.pid, u.p, w, need)) {
+                done_value(c, 0);
+                return;
+            }
+            u.len = (uint16_t)(n * 2);
+        }
+        if (poke(c->q.pid, arg(c, 2), &u, 4)) {
+            done_value(c, 0);
+            return;
+        }
+    }
+    /* the resource's name: an integer one in Buffer itself, a string one as the module's */
+    if (arg(c, 3)) {
+        size_t n = strlen(k->rname);
+        if (!k->rsrc && !n) {
+            done_value(c, 0);
+            return;
+        }
+        if (peek(c->q.pid, arg(c, 3), &u, sizeof u)) {
+            done_value(c, 0);
+            return;
+        }
+        if (k->rsrc) {
+            u.len = u.max = 0, u.p = k->rsrc;
+            if (poke(c->q.pid, arg(c, 3), &u, sizeof u)) {
+                done_value(c, 0);
+                return;
+            }
+        } else {
+            uint16_t need = (uint16_t)((n + 1) * 2), w[65];
+            if (u.max < need) {
+                u.len = 0, u.max = need;
+            } else {
+                for (size_t i = 0; i <= n; i++)
+                    w[i] = (uint8_t)k->rname[i];
+                if (poke(c->q.pid, u.p, w, need)) {
+                    done_value(c, 0);
+                    return;
+                }
+                u.len = (uint16_t)(n * 2);
+            }
+            if (poke(c->q.pid, arg(c, 3), &u, 4)) {
+                done_value(c, 0);
+                return;
+            }
+        }
+    }
     done_value(c, 1);
 }
 

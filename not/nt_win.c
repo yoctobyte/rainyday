@@ -992,7 +992,22 @@ void nt_user_create_window_ex(struct call *c)
         done_value(c, 0);
         return;
     }
+    if (verbose) {
+        char cu[256], wu[256];
+        size_t o = 0, p = 0;
+        for (int i = 0; i < cn && o + 4 < sizeof cu; i++)
+            o += utf8(cname[i], cu + o);
+        cu[o] = 0;
+        for (int i = 0; i < wn && p + 4 < sizeof wu; i++)
+            p += utf8(wname[i], wu + p);
+        wu[p] = 0;
+        fprintf(stderr, "not:   create \"%s\" (atom %#x) \"%s\" style %#x ex %#x parent %#llx\n", cu, vatom, wu, style, ex,
+                (unsigned long long)parent_h);
+    }
     uint32_t parent = desk_wnd, owner = 0;
+    if (parent_h == (uint64_t)-3)       /* HWND_MESSAGE: a message-only window (OLE's apartment's): a top-level one
+                                           nobody shows */
+        parent_h = 0;
     if (parent_h) {
         uint32_t p = wnd_of(parent_h);
         if (!p) {
@@ -1407,12 +1422,23 @@ static void frames_dirty(uint32_t w, int depth)
         frames_dirty(OFF(ch), depth + 1);
 }
 
+/* w and its visible children, theirs too: to be painted (shown: as win32k, RDW_ALLCHILDREN; children made while
+   it was hidden were never painted) */
+static void invalidate_tree(uint32_t w, int depth)
+{
+    if (depth > 32 || !(A32(WND(w, style)) & WS_VISIBLE))
+        return;
+    invalidate(w, 0, 1);
+    for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
+        invalidate_tree(OFF(ch), depth + 1);
+}
+
 /* shown or hidden (its style, what needs painting, the backend) */
 static void show(uint32_t w, int shown)
 {
     if (shown) {
         A32(WND(w, style)) |= WS_VISIBLE;
-        invalidate(w, 0, 1);
+        invalidate_tree(w, 0);
         if (top_level(w) == w && (A32(WND(w, style)) & WS_CAPTION) == WS_CAPTION)
             activate(w);
         frames_dirty(w, 0);
@@ -3034,10 +3060,17 @@ void nt_user_message_call(struct call *c)
         return;
     }
     if (!w && (type == FNID_SENDMESSAGE || type == FNID_DEFWINDOWPROC)) {    /* (no such window: 0, as Windows) */
-        done_value(c, 0);
+        uint64_t zero = 0;              /* (win32k writes its result back whatever happened: user32 returns it) */
+        if (arg(c, 4))
+            poke(c->q.pid, arg(c, 4), &zero, 8);
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, type == FNID_SENDMESSAGE);
         return;
     }
     fprintf(stderr, "not: NtUserMessageCall: type %#x (message %#x) not implemented\n", type, (uint32_t)arg(c, 1));
+    uint64_t zero = 0;
+    if (arg(c, 4))
+        poke(c->q.pid, arg(c, 4), &zero, 8);
     done_value(c, 0);
 }
 
@@ -6303,6 +6336,32 @@ void nt_user_set_parent(struct call *c)
     if (visible)
         show(w, 1);
     done_value(c, was);
+}
+
+/* NtUserInternalGetWindowText(hwnd, buffer, max chars): the window's text as win32k keeps it (no message), its
+   length; ended with 0 */
+void nt_user_internal_get_window_text(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    int32_t max = (int32_t)arg(c, 2);
+    if (!w || !arg(c, 1) || max <= 0) {
+        if (!w)
+            set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    uint32_t n = A32(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Length) / 2;
+    uint64_t buf = A64(WND(w, strName) + W32K_LARGE_UNICODE_STRING_Buffer);
+    if (!buf)
+        n = 0;
+    if (n > (uint32_t)max - 1)
+        n = (uint32_t)max - 1;
+    uint16_t zero = 0;
+    if ((n && poke(c->q.pid, arg(c, 1), AREA(OFF(buf)), n * 2)) || poke(c->q.pid, arg(c, 1) + n * 2, &zero, 2)) {
+        done_value(c, 0);
+        return;
+    }
+    done_value(c, n);
 }
 
 /* NtUserGetControlColor(parent, hwnd, hdc, WM_CTLCOLOR*): the parent asked (its answer, else the default), as

@@ -614,6 +614,7 @@ static uint32_t new_handle(struct call *c, struct rkey *k, uint64_t out_p)
     char p[4096];
     path_of(k, p, sizeof p);
     h->name = strdup(p);
+    h->access = (uint32_t)arg(c, 1) & 0x02000000 ? 0xF003F : (uint32_t)arg(c, 1);  /* (MAXIMUM_ALLOWED: KEY_ALL_ACCESS) */
     return poke(c->q.pid, out_p, &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
 }
 
