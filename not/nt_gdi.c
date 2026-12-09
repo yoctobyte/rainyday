@@ -921,7 +921,8 @@ struct text {
 #define ETO_CLIPPED 4u
 #define ETO_PDY 0x2000u
 
-static void blend(struct target *t, int32_t sx, int32_t sy, const uint8_t *bits, int w, int h, uint32_t px)
+/* (hard: no blending, half covered or more drawn: a monochrome bitmap's text, whose pixels are 0 or 0xFFFFFF) */
+static void blend(struct target *t, int32_t sx, int32_t sy, const uint8_t *bits, int w, int h, uint32_t px, int hard)
 {
     uint32_t fr = px >> 16 & 0xFF, fg = px >> 8 & 0xFF, fb = px & 0xFF;
     for (int yy = 0; yy < h; yy++) {
@@ -931,10 +932,10 @@ static void blend(struct target *t, int32_t sx, int32_t sy, const uint8_t *bits,
         for (int xx = 0; xx < w; xx++) {
             int32_t x = sx + xx;
             uint32_t a = bits[yy * w + xx];
-            if (!a || x < t->clip[0] || x >= t->clip[2])
+            if (!a || x < t->clip[0] || x >= t->clip[2] || (hard && a < 128))
                 continue;
             uint32_t *d = &t->s->px[(size_t)y * (size_t)t->s->width + (size_t)x];
-            if (a == 255) {
+            if (a == 255 || hard) {
                 *d = px;
                 continue;
             }
@@ -1006,13 +1007,17 @@ static int text_out_in(struct gobj *dc, struct text *tx)
     if (tx->bk_opaque)
         fill(&t, x, base - tm->ascent, width, tm->height, to_px(tx->bg));
     uint32_t px = to_px(tx->fg);
+    struct gobj *tbm = dc->memory ? dc_bitmap(dc) : 0;
+    int hard = tbm && tbm->bpp == 1;    /* (a monochrome bitmap: the text colour 1 if it is the background's, else 0) */
+    if (hard)
+        px = mono_of(px, to_px(tx->bg));
     int32_t pen = x;
     for (int i = 0, k = 0; i < tx->n; k++) {
         uint32_t ch = next_ch(tx->s, tx->n, &i, idx);
         int w, h, gx, gy;
         const uint8_t *bits = font_glyph(f, ch, &w, &h, &gx, &gy);
         if (bits)
-            blend(&t, t.ox + pen + gx, t.oy + base + gy, bits, w, h, px);
+            blend(&t, t.ox + pen + gx, t.oy + base + gy, bits, w, h, px, hard);
         pen += tx->dx ? tx->dx[k * ((tx->options & ETO_PDY) ? 2 : 1)] : font_advance(f, ch) + tx->extra;
     }
     if (tm->underlined || tm->struck_out) {
@@ -1273,6 +1278,26 @@ void nt_gdi_get_font_family_info(struct call *c)
         return;
     }
     done_value(c, (uint64_t)(int64_t)got);
+}
+
+/* NtGdiSetLayout(hdc, wox, layout): the old one (GDI_ERROR: no DC). Kept in DC_ATTR (GetLayout reads it there);
+   right-to-left mirroring is not drawn yet */
+void nt_gdi_set_layout(struct call *c)
+{
+    struct gobj *dc;
+    uint8_t *a = dc_attr(c, arg(c, 0), &dc);
+    if (!a) {
+        done_value(c, 0xFFFFFFFFu);
+        return;
+    }
+    uint32_t old = *(uint32_t *)(a + W32K_DC_ATTR_dwLayout);
+    *(uint32_t *)(a + W32K_DC_ATTR_dwLayout) = (uint32_t)arg(c, 2);
+    if ((uint32_t)arg(c, 2) & 1) {      /* LAYOUT_RTL */
+        static int said;
+        if (!said++)
+            fprintf(stderr, "not: SetLayout: right-to-left kept, not drawn mirrored\n");
+    }
+    done_value(c, old);
 }
 
 /* NtGdiGetTextMetricsW(hdc, TMW_INTERNAL *, size) */
@@ -2158,7 +2183,7 @@ int32_t gdi_frame_text(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, 
         int gw, gh, gx, gy;
         const uint8_t *bits = font_glyph(f, ch, &gw, &gh, &gx, &gy);
         if (bits)
-            blend(&t, t.ox + pen + gx, t.oy + base + gy, bits, gw, gh, px);
+            blend(&t, t.ox + pen + gx, t.oy + base + gy, bits, gw, gh, px, 0);
         pen += font_advance(f, ch);
     }
     int32_t d[4] = { t.clip[0], t.clip[1], t.clip[2], t.clip[3] };

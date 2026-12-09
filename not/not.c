@@ -621,6 +621,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiSelectFont", nt_gdi_select_font },
     { "NtGdiGetTextMetricsW", nt_gdi_get_text_metrics_w },
     { "NtGdiGetFontFamilyInfo", nt_gdi_get_font_family_info },
+    { "NtGdiSetLayout", nt_gdi_set_layout },
     { "NtGdiGetOutlineTextMetricsInternalW", nt_gdi_get_outline_text_metrics_internal_w },
     { "NtGdiGetTransform", nt_gdi_get_transform },
     { "NtGdiGetTextExtent", nt_gdi_get_text_extent },

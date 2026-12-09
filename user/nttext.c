@@ -109,6 +109,30 @@ int main(int argc, char **argv)
             if (GetPixel(dc, x, y) == RGB(0, 0, 0))
                 dark++;
     printf("nttext: big text: %s\n", dark > 40 ? "drawn" : "missing");
+    /* DrawState's disabled text (a monochrome bitmap's text, then blitted twice: highlight, shadow) */
+    HDC md = CreateCompatibleDC(dc);
+    HBITMAP mb = CreateCompatibleBitmap(dc, 120, 30), ob = (HBITMAP)SelectObject(md, mb);
+    RECT mr = { 0, 0, 120, 30 };
+    FillRect(md, &mr, GetSysColorBrush(COLOR_BTNFACE));
+    SelectObject(md, GetStockObject(DEFAULT_GUI_FONT));
+    BOOL ds = DrawStateW(md, 0, 0, (LPARAM)L"HHHH", 4, 4, 4, 0, 0, DST_TEXT | DSS_DISABLED);
+    int shadow = 0, light = 0, other = 0;
+    for (int y = 0; y < 30; y++)
+        for (int x = 0; x < 120; x++) {
+            COLORREF p = GetPixel(md, x, y);
+            if (p == GetSysColor(COLOR_3DSHADOW))
+                shadow++;
+            else if (p == GetSysColor(COLOR_3DHILIGHT))
+                light++;
+            else if (p != GetSysColor(COLOR_BTNFACE))
+                other++;
+        }
+    SelectObject(md, ob);
+    DeleteObject(mb);
+    DeleteDC(md);
+    printf("nttext: disabled %d shadow %d light %d other %d\n", ds, shadow, light, other);
+    if (ds && shadow > 40 && light > 20 && !other)
+        printf("nttext: disabled text right\n");
     LOGFONTW q = { .lfCharSet = DEFAULT_CHARSET };
     EnumFontFamiliesExW(dc, &q, fam_cb, 0, 0);
     lstrcpyW(q.lfFaceName, L"Courier New");

@@ -243,7 +243,7 @@ handler nt_user_show_window, nt_user_defer_window_pos, nt_user_end_defer_window_
         nt_user_get_window_dc, nt_user_get_dc_ex, nt_user_dispatch_message;
 handler nt_gdi_pat_blt, nt_gdi_flush, nt_gdi_get_pixel, nt_gdi_set_pixel, nt_gdi_transform_points, nt_gdi_get_dibits_internal, nt_gdi_get_app_clip_box, nt_gdi_create_solid_brush,
         nt_gdi_get_stock_object, nt_gdi_delete_object_app;
-handler nt_gdi_ext_text_out_w, nt_gdi_hfont_create, nt_gdi_select_font, nt_gdi_get_font_family_info, nt_gdi_get_text_metrics_w, nt_gdi_get_outline_text_metrics_internal_w, nt_gdi_get_transform,
+handler nt_gdi_ext_text_out_w, nt_gdi_hfont_create, nt_gdi_select_font, nt_gdi_get_font_family_info, nt_gdi_set_layout, nt_gdi_get_text_metrics_w, nt_gdi_get_outline_text_metrics_internal_w, nt_gdi_get_transform,
         nt_gdi_get_text_extent, nt_gdi_get_text_extent_ex_w, nt_gdi_get_char_width_w, nt_gdi_get_char_abc_widths_w,
         nt_gdi_get_text_face_w, nt_gdi_create_rect_rgn, nt_gdi_ext_select_clip_rgn,
         nt_gdi_intersect_clip_rect, nt_gdi_get_random_rgn;
