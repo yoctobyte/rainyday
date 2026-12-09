@@ -352,6 +352,35 @@ int main(void)
         if (r1 && !r2 && e2 == 1409 && r3 && r4 && u1 && u0 && !u2 && e3 == 1419)
             printf("ntwin: hot keys registered\n");
     }
+    {   /* SetClassLongPtr's menu name (a name, then a resource id) and atom; UnregisterClass: not while its window
+           is there, then yes, then no such class */
+        WNDCLASSEXW wc = { sizeof wc };
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(0);
+        wc.lpszClassName = L"NtMenuCls";
+        wc.lpszMenuName = L"FirstMenu";
+        ATOM at = RegisterClassExW(&wc);
+        HWND h = CreateWindowExW(0, L"NtMenuCls", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        SetClassLongPtrW(h, GCLP_MENUNAME, (LONG_PTR)L"SecondMenu");
+        const WCHAR *mn = (const WCHAR *)GetClassLongPtrW(h, GCLP_MENUNAME);
+        int named = mn && !IsBadReadPtr(mn, 2) && !lstrcmpW(mn, L"SecondMenu");
+        SetClassLongPtrW(h, GCLP_MENUNAME, (LONG_PTR)MAKEINTRESOURCEW(5));
+        int res = GetClassLongPtrW(h, GCLP_MENUNAME) == 5;
+        ULONG_PTR was = SetClassLongPtrW(h, GCW_ATOM, (LONG_PTR)L"NtOtherName");
+        ULONG_PTR now = GetClassLongPtrW(h, GCW_ATOM);
+        SetLastError(0);
+        BOOL u1 = UnregisterClassW(L"NtMenuCls", GetModuleHandleW(0));
+        DWORD e1 = GetLastError();
+        DestroyWindow(h);
+        BOOL u2 = UnregisterClassW(L"NtMenuCls", GetModuleHandleW(0));
+        SetLastError(0);
+        BOOL u3 = UnregisterClassW(L"NtMenuCls", GetModuleHandleW(0));
+        DWORD e3 = GetLastError();
+        printf("ntwin: class menu %d %d; atom %d %d; unregister %d %lu %d %d %lu\n", named, res, was == at, now && now != at,
+               u1, e1, u2, u3, e3);
+        if (named && res && was == at && now && now != at && !u1 && e1 == 1412 && u2 && !u3 && e3 == 1411)
+            printf("ntwin: class menu name and atom set, unregistered\n");
+    }
     printf("ntwin: done\n");
     return 0;
 }

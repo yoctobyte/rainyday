@@ -660,6 +660,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserCallHwndOpt", nt_user_call_hwnd_opt },
     { "NtUserRegisterHotKey", nt_user_register_hot_key },
     { "NtUserWindowFromPoint", nt_user_window_from_point },
+    { "NtUserUnregisterClass", nt_user_unregister_class },
     { "NtUserChildWindowFromPointEx", nt_user_child_window_from_point_ex },
     { "NtUserUnregisterHotKey", nt_user_unregister_hot_key },
     { "NtUserSetShellWindowEx", nt_user_set_shell_window_ex },

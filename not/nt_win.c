@@ -600,6 +600,31 @@ void nt_user_register_class_ex_wow(struct call *c)
     done_value(c, atom);
 }
 
+/* NtUserUnregisterClass(name or atom (UNICODE_STRING), hInstance, CLSMENUNAME * (user32: 0)): the process's class
+   of the module (a local one first, as found); its windows still there: ERROR_CLASS_HAS_WINDOWS */
+void nt_user_unregister_class(struct call *c)
+{
+    uint16_t atom = class_atom(c, arg(c, 0), 0, 0, 0);
+    struct cls *k = atom ? class_find(c->q.pid, atom, arg(c, 1)) : 0;
+    if (!k || k->pid != c->q.pid || (arg(c, 1) && k->hmod != arg(c, 1)) || k->hmod == user32_hmod) {
+        set_last_error(c, ERROR_CLASS_DOES_NOT_EXIST);
+        done_value(c, 0);
+        return;
+    }
+    for (uint32_t e = 0; e < N_HE; e++)
+        if (*AREA(HE(e) + W32K_USER_HANDLE_ENTRY_type) == TYPE_WINDOW &&
+            A64(OFF(A64(HE(e) + W32K_USER_HANDLE_ENTRY_ptr)) + W32K_WND_pcls) == SP(k->off)) {
+            set_last_error(c, 1412);    /* ERROR_CLASS_HAS_WINDOWS */
+            done_value(c, 0);
+            return;
+        }
+    heap_free(k->off);
+    if (k->menu_name)
+        heap_free(k->menu_name);
+    memset(k, 0, sizeof *k);
+    done_value(c, 1);
+}
+
 /* NtUserGetClassInfo(hInstance, ClassName, WNDCLASSEXW *, LPWSTR *menu name, ansi) */
 void nt_user_get_class_info(struct call *c)
 {
@@ -4491,6 +4516,8 @@ void win_gone(int pid)
     for (int i = 0; i < NCLASS; i++)
         if (classes[i].pid == pid) {
             heap_free(classes[i].off);
+            if (classes[i].menu_name)
+                heap_free(classes[i].menu_name);
             memset(&classes[i], 0, sizeof classes[i]);
         }
     for (int i = 0; i < 64; i++)
@@ -9576,7 +9603,7 @@ void nt_user_call_hwnd_param(struct call *c)
 
 /* NtUserSetClassLong(Ptr)(hwnd, index, value, ansi): its window's class's field (user32 reads them from the CLS
    itself); the old value. Its extra bytes (index 0 up), GCL_CBWNDEXTRA, GCLP_HBRBACKGROUND, GCLP_HCURSOR,
-   GCLP_HICON, GCLP_HICONSM, GCL_STYLE, GCLP_WNDPROC, GCLP_HMODULE; GCLP_MENUNAME and GCW_ATOM: not yet */
+   GCLP_HICON, GCLP_HICONSM, GCL_STYLE, GCLP_WNDPROC, GCLP_HMODULE, GCLP_MENUNAME, GCW_ATOM */
 static uint64_t curobj_handle(uint64_t p) { return p ? A64(OFF(p)) : 0; }
 
 static void set_class_long(struct call *c, uint32_t size)
@@ -9602,6 +9629,78 @@ static void set_class_long(struct call *c, uint32_t size)
         memcpy(&old, x, size);
         memcpy(x, &v, size);
         done_value(c, old);
+        return;
+    }
+    if (idx == -8 || idx == -32) {      /* GCLP_MENUNAME, GCW_ATOM: a resource id or atom itself; else
+                                           SetClassLongW's a UNICODE_STRING (user32 makes one), SetClassLongPtrW's
+                                           the string (x64's user32 passes it as it is) */
+        struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u = { 0 };
+        if (v < 0x10000)
+            u.buf = v;
+        else if (size == 8) {
+            uint16_t ch = 1;
+            u.buf = v;
+            while (u.len < 510 && !peek(c->q.pid, v + u.len, &ch, 2) && ch)
+                u.len += 2;
+            if (ch)
+                u.len = 0, u.buf = 0;
+        } else if (peek(c->q.pid, v, &u, sizeof u))
+            u.buf = 0, u.len = 0;
+        if (!u.len && !u.buf) {
+            set_last_error(c, 87);
+            done_value(c, 0);
+            return;
+        }
+        struct cls *k = 0;
+        for (int i = 0; i < NCLASS && !k; i++)
+            if (classes[i].pid && classes[i].off == o)
+                k = &classes[i];
+        if (idx == -32) {
+            char an[256];
+            uint16_t a = !u.len ? (uint16_t)u.buf : read_wstr(c, u.buf, u.len, an, sizeof an) ? 0 : atom_find(an, 1);
+            if (!a) {
+                set_last_error(c, 87);
+                done_value(c, 0);
+                return;
+            }
+            old = *(uint16_t *)AREA(o + W32K_CLS_atomNVClassName);
+            *(uint16_t *)AREA(o + W32K_CLS_atomNVClassName) = a;
+            done_value(c, old);
+            return;
+        }
+        uint64_t uni = u.buf, ansi = u.buf, base = w32k_view(c->q.pid);
+        uint32_t copy = 0;
+        if (u.len) {                    /* (a name: copied to the desktop's heap, both forms, as win32k does) */
+            char name[256];
+            if (u.len / 2 >= sizeof name || read_wstr(c, u.buf, u.len, name, sizeof name) || !base) {
+                set_last_error(c, 87);
+                done_value(c, 0);
+                return;
+            }
+            uint32_t nw = u.len / 2, need = (nw + 1) * 2 + (uint32_t)strlen(name) + 1;
+            copy = heap_alloc(need);
+            if (!copy) {
+                set_last_error(c, 8);
+                done_value(c, 0);
+                return;
+            }
+            if (peek(c->q.pid, u.buf, AREA(copy), u.len)) {
+                heap_free(copy);
+                set_last_error(c, 87);
+                done_value(c, 0);
+                return;
+            }
+            ((uint16_t *)AREA(copy))[nw] = 0;
+            strcpy((char *)AREA(copy + (nw + 1) * 2), name);
+            uni = base + copy, ansi = base + copy + (nw + 1) * 2;
+        }
+        if (k && k->menu_name)
+            heap_free(k->menu_name);
+        if (k)
+            k->menu_name = copy;
+        A64(o + W32K_CLS_lpszClientUnicodeMenuName) = uni;
+        A64(o + W32K_CLS_lpszClientAnsiMenuName) = ansi;
+        done_value(c, 0);               /* (win32k's: 0, as Wine) */
         return;
     }
     uint32_t f = 0, f4 = 0, cur = 0;
