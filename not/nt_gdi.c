@@ -73,7 +73,27 @@ struct gobj {
     struct dib *dib;                    /* DIB sections: their bits in the client (bm: NOT's copy, synced) */
     struct rset *rs;                    /* complex regions: their rectangles (RGN_ATTR has the bounding box);
                                            DCs: a complex clip region (device coordinates; cliprect its box) */
+    struct dcsave *saves;               /* DCs: SaveDC's, the latest first */
+    int nsaves;
 };
+
+/* a DC's state kept by SaveDC: its DC_ATTR (colours, modes, objects, origins), its clip, its bitmap */
+struct dcsave {
+    struct dcsave *next;
+    uint8_t attr[W32K_DC_ATTR_SIZE];
+    int clipped;
+    int32_t cliprect[4];
+    struct rset *rs;
+    uint64_t hbm;
+};
+
+static void dcsave_free(struct dcsave *d)
+{
+    if (d) {
+        rs_free(d->rs);
+        free(d);
+    }
+}
 
 struct dib;
 static void dib_pull(struct gobj *o);
@@ -204,6 +224,11 @@ static void gobj_free(uint64_t h)
     bm_free(o->bm);
     dib_free(o);
     rs_free(o->rs);
+    while (o->saves) {
+        struct dcsave *d = o->saves;
+        o->saves = d->next;
+        dcsave_free(d);
+    }
     free(o);
     gobjs[i] = 0;
 }
@@ -2306,6 +2331,58 @@ void nt_gdi_open_dcw(struct call *c)
 void nt_gdi_create_compatible_dc(struct call *c)
 {
     done_value(c, dc_plain(c, 1));
+}
+
+/* NtGdiSaveDC(hdc): its state kept; the level (1 the first) */
+void nt_gdi_save_dc(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    struct dcsave *d = a && dc->nsaves < 1024 ? calloc(1, sizeof *d) : 0;
+    if (!d) {
+        done_value(c, 0);
+        return;
+    }
+    memcpy(d->attr, a, sizeof d->attr);
+    d->clipped = dc->clipped;
+    memcpy(d->cliprect, dc->cliprect, 16);
+    d->rs = dc->rs ? rs_copy(dc->rs) : 0;
+    d->hbm = dc->hbm;
+    d->next = dc->saves;
+    dc->saves = d;
+    done_value(c, (uint64_t)++dc->nsaves);
+}
+
+/* NtGdiRestoreDC(hdc, level): back to the state kept at that level (negative: that many back), those after it
+   dropped */
+void nt_gdi_restore_dc(struct call *c)
+{
+    struct gobj *dc = gobj_get(arg(c, 0), LO_DC);
+    uint8_t *a = dc ? attr_ptr(dc->pid, dc->attr) : 0;
+    int32_t level = (int32_t)arg(c, 1);
+    if (a && level < 0)
+        level = dc->nsaves + 1 + level;
+    if (!a || level < 1 || level > dc->nsaves) {
+        done_value(c, 0);
+        return;
+    }
+    while (dc->nsaves > level) {
+        struct dcsave *d = dc->saves;
+        dc->saves = d->next, dc->nsaves--;
+        dcsave_free(d);
+    }
+    struct dcsave *d = dc->saves;
+    dc->saves = d->next, dc->nsaves--;
+    memcpy(a, d->attr, sizeof d->attr);
+    uint32_t *dirty = (uint32_t *)(a + W32K_DC_ATTR_ulDirty_);     /* (new to gdi32's caches: all dirty, its
+                                                                       text metrics no longer known) */
+    *dirty = (*dirty | 0x1F | 0x700 | 0x3000 | 0x600000) & ~0x40u;
+    clip_set(dc, d->clipped ? d->cliprect : 0);
+    dc->rs = d->rs, d->rs = 0;
+    if (dc->memory && (!d->hbm || gobj_get(d->hbm, LO_BITMAP)))
+        dc->hbm = d->hbm;
+    dcsave_free(d);
+    done_value(c, 1);
 }
 
 /* NtGdiSelectBitmap(hdc, hbm): the one it had */

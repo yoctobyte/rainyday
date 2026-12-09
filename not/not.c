@@ -506,6 +506,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtGdiFrameRgn", nt_gdi_frame_rgn },
     { "NtGdiExcludeClipRect", nt_gdi_exclude_clip_rect },
     { "NtGdiOffsetClipRgn", nt_gdi_offset_clip_rgn },
+    { "NtGdiSaveDC", nt_gdi_save_dc },
+    { "NtGdiRestoreDC", nt_gdi_restore_dc },
     { "NtUserUnhookWindowsHookEx", nt_user_unhook_windows_hook_ex },
     { "NtUserCreateAcceleratorTable", nt_user_create_accelerator_table },
     { "NtUserCopyAcceleratorTable", nt_user_copy_accelerator_table },

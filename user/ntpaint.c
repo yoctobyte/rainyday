@@ -520,6 +520,37 @@ int main(int argc, char **argv)
         DeleteObject(both);
         DeleteObject(tri);
     }
+    {                                   /* SaveDC, RestoreDC: colours, clip, the bitmap back */
+        HDC sd = CreateCompatibleDC(0);
+        HBITMAP b1 = CreateBitmap(10, 10, 1, 32, 0), b2 = CreateBitmap(10, 10, 1, 32, 0);
+        HGDIOBJ so = SelectObject(sd, b1);
+        SetTextColor(sd, RGB(1, 2, 3));
+        int l1 = SaveDC(sd);
+        SetTextColor(sd, RGB(4, 5, 6));
+        IntersectClipRect(sd, 0, 0, 5, 5);
+        SelectObject(sd, b2);
+        int l2 = SaveDC(sd);
+        SetTextColor(sd, RGB(7, 8, 9));
+        BOOL r2 = RestoreDC(sd, -1);
+        COLORREF t2 = GetTextColor(sd);
+        RECT cb2;
+        GetClipBox(sd, &cb2);
+        BOOL r1 = RestoreDC(sd, l1);
+        COLORREF t1 = GetTextColor(sd);
+        RECT cb1;
+        GetClipBox(sd, &cb1);
+        HGDIOBJ cur = GetCurrentObject(sd, OBJ_BITMAP);
+        BOOL bad = RestoreDC(sd, 1);            /* (nothing left kept) */
+        printf("ntpaint: savedc %d %d; %d %06lx clip %ld; %d %06lx clip %ld bitmap %d; again %d\n", l1, l2, r2,
+               (unsigned long)t2, cb2.right, r1, (unsigned long)t1, cb1.right, cur == b1, bad);
+        if (l1 == 1 && l2 == 2 && r2 && t2 == RGB(4, 5, 6) && cb2.right == 5 && r1 && t1 == RGB(1, 2, 3) && cb1.right == 10 &&
+            cur == b1 && !bad)
+            printf("ntpaint: savedc right\n");
+        SelectObject(sd, so);
+        DeleteDC(sd);
+        DeleteObject(b1);
+        DeleteObject(b2);
+    }
     if (v4c == RGB(0x33, 0x66, 0x99))
         printf("ntpaint: V4 headers' masks right\n");
     DeleteObject(cb);

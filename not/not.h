@@ -209,7 +209,8 @@ handler nt_user_monitor_from_window, nt_user_monitor_from_rect, nt_user_monitor_
         nt_gdi_create_elliptic_rgn, nt_gdi_create_round_rect_rgn, nt_gdi_ext_create_region, nt_gdi_get_region_data,
         nt_gdi_combine_rgn, nt_gdi_get_rgn_box, nt_gdi_offset_rgn, nt_gdi_pt_in_region, nt_gdi_rect_in_region,
         nt_gdi_set_rect_rgn, nt_gdi_equal_rgn, nt_gdi_fill_rgn, nt_gdi_invert_rgn, nt_gdi_frame_rgn,
-        nt_gdi_exclude_clip_rect, nt_gdi_offset_clip_rgn;
+        nt_gdi_exclude_clip_rect, nt_gdi_offset_clip_rgn,
+        nt_gdi_save_dc, nt_gdi_restore_dc;
 handler nt_user_create_accelerator_table, nt_user_copy_accelerator_table, nt_user_destroy_accelerator_table,
         nt_user_translate_accelerator;
 handler nt_user_get_window_placement, nt_user_set_window_placement;
