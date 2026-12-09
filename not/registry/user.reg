@@ -10,115 +10,115 @@ WINE REGISTRY Version 2
 [.DEFAULT\\AppEvents\\EventLabels] 0
 
 [.DEFAULT\\AppEvents\\EventLabels\\.Default] 0
-@="%EVENT_LABEL_0%"
+@="Default Beep"
 "DispFileName"="@mmsys.cpl,-5824"
 
 [.DEFAULT\\AppEvents\\EventLabels\\AppGPFault] 0
-@="%EVENT_LABEL_1%"
+@="Program error"
 "DispFileName"="@mmsys.cpl,-5825"
 
 [.DEFAULT\\AppEvents\\EventLabels\\Close] 0
-@="%EVENT_LABEL_2%"
+@="Close program"
 "DispFileName"="@mmsys.cpl,-5826"
 
 [.DEFAULT\\AppEvents\\EventLabels\\CriticalBatteryAlarm] 0
-@="%EVENT_LABEL_3%"
+@="Critical Battery Alarm"
 "DispFileName"="@mmsys.cpl,-5827"
 
 [.DEFAULT\\AppEvents\\EventLabels\\DeviceConnect] 0
-@="%EVENT_LABEL_4%"
+@="Device Connect"
 "DispFileName"="@mmsys.cpl,-5828"
 
 [.DEFAULT\\AppEvents\\EventLabels\\DeviceDisconnect] 0
-@="%EVENT_LABEL_5%"
+@="Device Disconnect"
 "DispFileName"="@mmsys.cpl,-5829"
 
 [.DEFAULT\\AppEvents\\EventLabels\\DeviceFail] 0
-@="%EVENT_LABEL_6%"
+@="Device Failed to Connect"
 "DispFileName"="@mmsys.cpl,-5830"
 
 [.DEFAULT\\AppEvents\\EventLabels\\EmptyRecycleBin] 0
-@="%EVENT_LABEL_7%"
+@="Empty Recycle Bin"
 "DispFileName"="@mmsys.cpl,-5831"
 
 [.DEFAULT\\AppEvents\\EventLabels\\LowBatteryAlarm] 0
-@="%EVENT_LABEL_8%"
+@="Low Battery Alarm"
 "DispFileName"="@mmsys.cpl,-5832"
 
 [.DEFAULT\\AppEvents\\EventLabels\\MailBeep] 0
-@="%EVENT_LABEL_13%"
+@="New Mail Notification"
 "DispFileName"="@mmsys.cpl,-5837"
 
 [.DEFAULT\\AppEvents\\EventLabels\\Maximize] 0
-@="%EVENT_LABEL_9%"
+@="Maximize"
 "DispFileName"="@mmsys.cpl,-5833"
 
 [.DEFAULT\\AppEvents\\EventLabels\\MenuCommand] 0
-@="%EVENT_LABEL_10%"
+@="Menu command"
 "DispFileName"="@mmsys.cpl,-5834"
 
 [.DEFAULT\\AppEvents\\EventLabels\\MenuPopup] 0
-@="%EVENT_LABEL_11%"
+@="Menu popup"
 "DispFileName"="@mmsys.cpl,-5835"
 
 [.DEFAULT\\AppEvents\\EventLabels\\Minimize] 0
-@="%EVENT_LABEL_12%"
+@="Minimize"
 "DispFileName"="@mmsys.cpl,-5836"
 
 [.DEFAULT\\AppEvents\\EventLabels\\Navigating] 0
-@="%EVENT_LABEL_14%"
+@="Start Navigation"
 "DispFileName"="@mmsys.cpl,-5838"
 
 [.DEFAULT\\AppEvents\\EventLabels\\Open] 0
-@="%EVENT_LABEL_15%"
+@="Open program"
 "DispFileName"="@mmsys.cpl,-5839"
 
 [.DEFAULT\\AppEvents\\EventLabels\\PrintComplete] 0
-@="%EVENT_LABEL_16%"
+@="Print Complete"
 "DispFileName"="@mmsys.cpl,-5840"
 
 [.DEFAULT\\AppEvents\\EventLabels\\RestoreDown] 0
-@="%EVENT_LABEL_17%"
+@="Restore Down"
 "DispFileName"="@mmsys.cpl,-5841"
 
 [.DEFAULT\\AppEvents\\EventLabels\\RestoreUp] 0
-@="%EVENT_LABEL_18%"
+@="Restore Up"
 "DispFileName"="@mmsys.cpl,-5842"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemAsterisk] 0
-@="%EVENT_LABEL_19%"
+@="Asterisk"
 "DispFileName"="@mmsys.cpl,-5843"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemExclamation] 0
-@="%EVENT_LABEL_20%"
+@="Exclamation"
 "DispFileName"="@mmsys.cpl,-5845"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemExit] 0
-@="%EVENT_LABEL_21%"
+@="Exit ReactOS"
 "DispFileName"="@mmsys.cpl,-5846"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemHand] 0
-@="%EVENT_LABEL_22%"
+@="Critical Stop"
 "DispFileName"="@mmsys.cpl,-5847"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemNotification] 0
-@="%EVENT_LABEL_23%"
+@="System Notification"
 "DispFileName"="@mmsys.cpl,-5848"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemQuestion] 0
-@="%EVENT_LABEL_24%"
+@="Question"
 "DispFileName"="@mmsys.cpl,-5849"
 
 [.DEFAULT\\AppEvents\\EventLabels\\SystemStart] 0
-@="%EVENT_LABEL_25%"
+@="Start ReactOS"
 "DispFileName"="@mmsys.cpl,-5850"
 
 [.DEFAULT\\AppEvents\\EventLabels\\WindowsLogoff] 0
-@="%EVENT_LABEL_26%"
+@="ReactOS Logoff"
 "DispFileName"="@mmsys.cpl,-5852"
 
 [.DEFAULT\\AppEvents\\EventLabels\\WindowsLogon] 0
-@="%EVENT_LABEL_27%"
+@="ReactOS Logon"
 "DispFileName"="@mmsys.cpl,-5853"
 
 [.DEFAULT\\AppEvents\\Schemes] 0
@@ -411,8 +411,8 @@ WINE REGISTRY Version 2
 "Flags"="62"
 
 [.DEFAULT\\Control Panel\\Appearance] 0
-"Current"=str(2):"%DESKTOP_SCHEME_0%"
-"NewCurrent"=str(2):"%DESKTOP_SCHEME_0%"
+"Current"=str(2):"ReactOS Standard"
+"NewCurrent"=str(2):"ReactOS Standard"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes] 0
 "SelectedSize"=str(2):"0"
@@ -420,13 +420,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-883"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_0%"
+"LegacyName"=str(2):"ReactOS Standard"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\0\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\0\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_0%"
+"LegacyName"=str(2):"ReactOS Standard"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -478,17 +478,17 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\1] 0
 "DisplayName"=str(2):"@themeui.dll,-850"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_1%"
+"LegacyName"=str(2):"Brick"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\10] 0
 "DisplayName"=str(2):"@themeui.dll,-868"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_10%"
+"LegacyName"=str(2):"Marine"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\10\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\10\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_10%"
+"LegacyName"=str(2):"Marine"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -540,13 +540,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\11] 0
 "DisplayName"=str(2):"@themeui.dll,-869"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_11%"
+"LegacyName"=str(2):"Plum"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\11\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\11\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_11%"
+"LegacyName"=str(2):"Plum"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -598,13 +598,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\12] 0
 "DisplayName"=str(2):"@themeui.dll,-870"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_12%"
+"LegacyName"=str(2):"Pumpkin"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\12\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\12\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_12%"
+"LegacyName"=str(2):"Pumpkin"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -656,13 +656,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\13] 0
 "DisplayName"=str(2):"@themeui.dll,-872"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_13%"
+"LegacyName"=str(2):"Rainy Day"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\13\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\13\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_13%"
+"LegacyName"=str(2):"Rainy Day"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -714,13 +714,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\14] 0
 "DisplayName"=str(2):"@themeui.dll,-880"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_14%"
+"LegacyName"=str(2):"ReactOS Classic"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\14\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\14\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_14%"
+"LegacyName"=str(2):"ReactOS Classic"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -772,13 +772,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\15] 0
 "DisplayName"=str(2):"@themeui.dll,-874"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_15%"
+"LegacyName"=str(2):"Rose"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\15\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\15\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_15%"
+"LegacyName"=str(2):"Rose"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -830,13 +830,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\16] 0
 "DisplayName"=str(2):"@themeui.dll,-851"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_16%"
+"LegacyName"=str(2):"Sand"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\16\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\16\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_16%"
+"LegacyName"=str(2):"Sand"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -888,13 +888,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\17] 0
 "DisplayName"=str(2):"@themeui.dll,-884"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_17%"
+"LegacyName"=str(2):"Sky"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\17\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\17\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_17%"
+"LegacyName"=str(2):"Sky"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -946,13 +946,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\18] 0
 "DisplayName"=str(2):"@themeui.dll,-876"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_18%"
+"LegacyName"=str(2):"Slate"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\18\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\18\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_18%"
+"LegacyName"=str(2):"Slate"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1004,13 +1004,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\19] 0
 "DisplayName"=str(2):"@themeui.dll,-878"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_19%"
+"LegacyName"=str(2):"Storm"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\19\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\19\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_19%"
+"LegacyName"=str(2):"Storm"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1064,7 +1064,7 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\1\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_1%"
+"LegacyName"=str(2):"Brick"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1116,17 +1116,17 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\2] 0
 "DisplayName"=str(2):"@themeui.dll,-852"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_2%"
+"LegacyName"=str(2):"Eggplant"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\20] 0
 "DisplayName"=str(2):"@themeui.dll,-879"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_20%"
+"LegacyName"=str(2):"Teal"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\20\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\20\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_20%"
+"LegacyName"=str(2):"Teal"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1178,13 +1178,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\21] 0
 "DisplayName"=str(2):"@themeui.dll,-871"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_21%"
+"LegacyName"=str(2):"Wheat"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\21\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\21\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_21%"
+"LegacyName"=str(2):"Wheat"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1236,13 +1236,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\22] 0
 "DisplayName"=str(2):"@themeui.dll,-873"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_22%"
+"LegacyName"=str(2):"Red, White, and Blue"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\22\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\22\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_22%"
+"LegacyName"=str(2):"Red, White, and Blue"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1296,7 +1296,7 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\2\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_2%"
+"LegacyName"=str(2):"Eggplant"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1348,13 +1348,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\3] 0
 "DisplayName"=str(2):"@themeui.dll,-877"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_3%"
+"LegacyName"=str(2):"Green Olive"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\3\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\3\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_3%"
+"LegacyName"=str(2):"Green Olive"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1406,13 +1406,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\4] 0
 "DisplayName"=str(2):"@themeui.dll,-853"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_4%"
+"LegacyName"=str(2):"High Contrast 1"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\4\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\4\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_4%"
+"LegacyName"=str(2):"High Contrast 1"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1464,13 +1464,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\5] 0
 "DisplayName"=str(2):"@themeui.dll,-856"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_5%"
+"LegacyName"=str(2):"High Contrast 2"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\5\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\5\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_5%"
+"LegacyName"=str(2):"High Contrast 2"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1522,13 +1522,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\6] 0
 "DisplayName"=str(2):"@themeui.dll,-859"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_6%"
+"LegacyName"=str(2):"High Contrast Black"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\6\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\6\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_6%"
+"LegacyName"=str(2):"High Contrast Black"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1580,13 +1580,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\7] 0
 "DisplayName"=str(2):"@themeui.dll,-862"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_7%"
+"LegacyName"=str(2):"High Contrast White"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\7\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\7\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_7%"
+"LegacyName"=str(2):"High Contrast White"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1638,13 +1638,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\8] 0
 "DisplayName"=str(2):"@themeui.dll,-865"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_8%"
+"LegacyName"=str(2):"Lilac"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\8\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\8\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_8%"
+"LegacyName"=str(2):"Lilac"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1696,13 +1696,13 @@ WINE REGISTRY Version 2
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\9] 0
 "DisplayName"=str(2):"@themeui.dll,-867"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_9%"
+"LegacyName"=str(2):"Maple"
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\9\\Sizes] 0
 
 [.DEFAULT\\Control Panel\\Appearance\\New Schemes\\9\\Sizes\\0] 0
 "DisplayName"=str(2):"@themeui.dll,-2019"
-"LegacyName"=str(2):"%DESKTOP_SCHEME_9%"
+"LegacyName"=str(2):"Maple"
 "Flat Menus"=dword:00000000
 "Font #0"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Font #1"=hex:f5,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,bc,02,00,00,00,00,00,00,00,00,00,00,54,00,61,00,68,00,6f,00,6d,00,61,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
@@ -1753,7 +1753,7 @@ WINE REGISTRY Version 2
 "Size #8"=hex(b):12,00,00,00,00,00,00,00
 
 [.DEFAULT\\Control Panel\\Current] 0
-"Color Schemes"=str(2):"%DESKTOP_SCHEME_0%"
+"Color Schemes"=str(2):"ReactOS Standard"
 
 [.DEFAULT\\Control Panel\\Cursors] 0
 @="ReactOS Default"
@@ -1900,33 +1900,33 @@ WINE REGISTRY Version 2
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies] 0
 
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\0] 0
-"Name"="%POWERCFG_NAME_0%"
-"Description"="%POWERCFG_DESC_0%"
+"Name"="Home/Office Desk"
+"Description"="This scheme is suited to most home or desktop computers that are left plugged in all the time."
 "Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,2c,01,00,00,32,32,00,03,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,b0,04,00,00,2c,01,00,00,00,00,00,00,58,02,00,00,01,01,64,50,64,64,00,00
 
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\1] 0
-"Name"="%POWERCFG_NAME_1%"
-"Description"="%POWERCFG_DESC_1%"
+"Name"="Portable/Laptop"
+"Description"="This scheme is designed for extended battery life for portable computers on the road."
 "Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,b0,04,00,00,2c,01,00,00,32,32,03,03,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,2c,01,00,00,08,07,00,00,2c,01,00,00,01,01,64,50,64,64,00,00
 
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\2] 0
-"Name"="%POWERCFG_NAME_2%"
-"Description"="%POWERCFG_DESC_2%"
+"Name"="Presentation"
+"Description"="This scheme keeps the monitor on for doing presentations."
 "Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,32,32,03,02,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,2c,01,00,00,01,01,50,50,64,64,00,00
 
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\3] 0
-"Name"="%POWERCFG_NAME_3%"
-"Description"="%POWERCFG_DESC_3%"
+"Name"="Always On"
+"Description"="This scheme keeps the computer running so that it can be accessed from the network. Use this scheme if you do not have network wakeup hardware."
 "Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,32,32,00,00,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,b0,04,00,00,84,03,00,00,00,00,00,00,08,07,00,00,00,01,64,64,64,64,00,00
 
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\4] 0
-"Name"="%POWERCFG_NAME_4%"
-"Description"="%POWERCFG_DESC_4%"
+"Name"="Minimal Power Management"
+"Description"="This scheme keeps the computer on and optimizes it for high performance."
 "Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,2c,01,00,00,32,32,03,03,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,2c,01,00,00,00,00,00,00,84,03,00,00,00,01,64,64,64,64,00,00
 
 [.DEFAULT\\Control Panel\\PowerCfg\\PowerPolicies\\5] 0
-"Name"="%POWERCFG_NAME_5%"
-"Description"="%POWERCFG_DESC_5%"
+"Name"="Max Battery"
+"Description"="This scheme is extremely aggressive for saving power."
 "Policies"=hex:01,00,00,00,02,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,05,00,00,00,00,00,00,00,b0,04,00,00,78,00,00,00,32,32,03,02,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,84,03,00,00,3c,00,00,00,00,00,00,00,b4,00,00,00,01,01,64,32,64,64,00,00
 
 [.DEFAULT\\Control Panel\\Sound] 0
@@ -1934,8 +1934,8 @@ WINE REGISTRY Version 2
 "ExtendedSounds"="yes"
 
 [.DEFAULT\\Environment] 0
-"TEMP"=str(2):"%TEMP_DIR%"
-"TMP"=str(2):"%TEMP_DIR%"
+"TEMP"=str(2):"%USERPROFILE%\\AppData\\Local\\Temp"
+"TMP"=str(2):"%USERPROFILE%\\AppData\\Local\\Temp"
 
 [.DEFAULT\\SOFTWARE] 0
 

@@ -112,7 +112,7 @@ WINE REGISTRY Version 2
 "PerceivedType"="text"
 
 [SOFTWARE\\Classes\\.css] 0
-@="%CSSFILE%"
+@="Cascading Style Sheet"
 "PerceivedType"="text"
 
 [SOFTWARE\\Classes\\.cur] 0
@@ -413,7 +413,7 @@ WINE REGISTRY Version 2
 "PerceivedType"="image"
 
 [SOFTWARE\\Classes\\.wmz] 0
-@="%WMZFILE%"
+@="Compressed Enhanced Metafile"
 "PerceivedType"="compressed"
 
 [SOFTWARE\\Classes\\.wsf] 0
@@ -756,7 +756,7 @@ WINE REGISTRY Version 2
 "NoOpenWith"=""
 
 [SOFTWARE\\Classes\\AVIFile] 0
-@="%AVIFILE%"
+@="Video Clip"
 
 [SOFTWARE\\Classes\\AVIFile\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\shell32.dll,-224"
@@ -839,7 +839,7 @@ WINE REGISTRY Version 2
 @="\"explorer.exe\" \"%L\""
 
 [SOFTWARE\\Classes\\CDAFile] 0
-@="%CDAFILE%"
+@="CD Audio Track"
 
 [SOFTWARE\\Classes\\CDAFile\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\shell32.dll,-225"
@@ -866,7 +866,7 @@ WINE REGISTRY Version 2
 @=str(2):"%SystemRoot%\\system32\\rundll32.exe cryptext.dll,CryptExtOpenCER %1"
 
 [SOFTWARE\\Classes\\chm.file] 0
-@="%CHMFILE%"
+@="Compiled HTML Help File"
 
 [SOFTWARE\\Classes\\chm.file\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\hh.exe,0"
@@ -2051,7 +2051,7 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\cplfile\\shell] 0
 
 [SOFTWARE\\Classes\\cplfile\\shell\\cplopen] 0
-@="%CPLFILE_OPENWITH%"
+@="Open with Control Panel"
 
 [SOFTWARE\\Classes\\cplfile\\shell\\cplopen\\command] 0
 @=str(2):"%SystemRoot%\\system32\\rundll32.exe shell32.dll,Control_RunDLL \"%1\",%*"
@@ -2388,7 +2388,7 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\inffile\\shell] 0
 
 [SOFTWARE\\Classes\\inffile\\shell\\Install] 0
-@="%INSTALL%"
+@="Install"
 
 [SOFTWARE\\Classes\\inffile\\shell\\Install\\command] 0
 @=str(2):"%SystemRoot%\\system32\\rundll32.exe setupapi,InstallHinfSection DefaultInstall 132 %1"
@@ -2519,7 +2519,7 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\lnkfile\\shellex\\PropertySheetHandlers\\ShimLayer] 0
 
 [SOFTWARE\\Classes\\MIDFile] 0
-@="%MIDFILE%"
+@="MIDI Sequence"
 
 [SOFTWARE\\Classes\\MIDFile\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\shell32.dll,-225"
@@ -2666,7 +2666,7 @@ WINE REGISTRY Version 2
 "0435"="zu;Zulu"
 
 [SOFTWARE\\Classes\\mscfile] 0
-@="%MSCFILE%"
+@="Management Console Document"
 
 [SOFTWARE\\Classes\\mscfile\\DefaultIcon] 0
 @="%1"
@@ -2741,7 +2741,7 @@ WINE REGISTRY Version 2
 @=str(2):"%SystemRoot%\\system32\\msiexec.exe /p \"%1\""
 
 [SOFTWARE\\Classes\\msstylesfile] 0
-@="%MSSTYLESFILE%"
+@="Visual Style File"
 
 [SOFTWARE\\Classes\\msstylesfile\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\themeui.dll,-1"
@@ -2916,7 +2916,7 @@ WINE REGISTRY Version 2
 @=str(2):"%SystemRoot%\\system32\\notepad.exe \"%1\""
 
 [SOFTWARE\\Classes\\regfile\\shell\\open] 0
-@="%MERGE%"
+@="Merge"
 
 [SOFTWARE\\Classes\\regfile\\shell\\open\\command] 0
 @="regedit.exe \"%1\""
@@ -2951,25 +2951,25 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\scrfile\\shell] 0
 
 [SOFTWARE\\Classes\\scrfile\\shell\\config] 0
-@="%CONFIGURE%"
+@="Configure"
 
 [SOFTWARE\\Classes\\scrfile\\shell\\config\\command] 0
 @="\"%1\""
 
 [SOFTWARE\\Classes\\scrfile\\shell\\install] 0
-@="%INSTALL%"
+@="Install"
 
 [SOFTWARE\\Classes\\scrfile\\shell\\install\\command] 0
 @="rundll32.exe desk.cpl,InstallScreenSaver %l"
 
 [SOFTWARE\\Classes\\scrfile\\shell\\open] 0
-@="%TEST%"
+@="Test"
 
 [SOFTWARE\\Classes\\scrfile\\shell\\open\\command] 0
 @="\"%1\" /S"
 
 [SOFTWARE\\Classes\\SHCmdFile] 0
-@="%SCFFILE%"
+@="ReactOS Explorer Command"
 "NeverShowExt"=""
 "InfoTip"="prop:DocComments"
 
@@ -3016,7 +3016,7 @@ WINE REGISTRY Version 2
 @="Shell.Application.1"
 
 [SOFTWARE\\Classes\\SoundRec] 0
-@="%WAVFILE%"
+@="Wave Sound"
 
 [SOFTWARE\\Classes\\SoundRec\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\shell32.dll,-225"
@@ -3120,7 +3120,7 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\SystemFileAssociations\\video\\OpenWithList\\mplay32.exe] 0
 
 [SOFTWARE\\Classes\\themefile] 0
-@="%THEMEFILE%"
+@="Theme File"
 
 [SOFTWARE\\Classes\\themefile\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\themeui.dll,-1"
@@ -3259,7 +3259,7 @@ WINE REGISTRY Version 2
 @=str(2):"rundll32.exe %SystemRoot%\\system32\\shimgvw.dll,ImageView_Fullscreen %1"
 
 [SOFTWARE\\Classes\\WSFFile] 0
-@="%WSFFILE%"
+@="Windows Script File"
 
 [SOFTWARE\\Classes\\WSFFile\\DefaultIcon] 0
 @=str(2):"%SystemRoot%\\system32\\shell32.dll,-153"
@@ -3278,7 +3278,7 @@ WINE REGISTRY Version 2
 @=str(2):"\"%SystemRoot%\\system32\\WScript.exe\" \"%1\" %*"
 
 [SOFTWARE\\Classes\\xmlfile] 0
-@="%XMLFILE%"
+@="XML Document"
 "FriendlyTypeName"=str(2):"@%SystemRoot%\\system32\\msxml3r.dll,-1"
 
 [SOFTWARE\\Classes\\xmlfile\\DefaultIcon] 0
@@ -3292,7 +3292,7 @@ WINE REGISTRY Version 2
 @=str(2):"%SystemRoot%\\system32\\notepad.exe \"%1\""
 
 [SOFTWARE\\Classes\\xslfile] 0
-@="%XSLFILE%"
+@="XSL Stylesheet"
 "FriendlyTypeName"=str(2):"@%SystemRoot%\\system32\\msxml3r.dll,-2"
 
 [SOFTWARE\\Classes\\xslfile\\DefaultIcon] 0
@@ -3635,590 +3635,590 @@ WINE REGISTRY Version 2
 "IndexMapping"=str(7):"409\04\01009\04\02809\020\080a\030\0440a\030\0480a\030\04c0a\030\0140a\030\0100a\033\0c0c\035\02009\035\0240a\045\0280a\045\0300a\045\0180a\045\0500a\050\02409\050\01c0a\050\02c09\050\0200a\055\03c0a\055\0400a\055\0340a\056\0416\065\02c0a\070\0380a\070\0438\085\048f\085\0809\085\0816\085\01809\085\040f\090\01801\090\041c\095\0405\095\040e\095\0424\095\041b\095\081a\095\0c1a\095\0415\0100\01401\0100\041a\0100\042f\0100\0140c\0100\0180c\0100\01c01\0100\0403\0105\0406\0105\0813\0105\0827\0105\040a\0105\040c\0105\042d\0105\080c\0105\0c0a\0105\0490\0105\0407\0110\0410\0110\0413\0110\0414\0110\0417\0110\0807\0110\0810\0110\0814\0110\01007\0110\01407\0110\041d\0110\0c07\0110\0100c\0110\01001\0115\02801\0115\03001\0115\043e\0115\02c01\0115\0423\0115\0c01\0120\0425\0125\0426\0125\040b\0125\081d\0125\0422\0125\0402\0125\0427\0125\0408\0130\041f\0157\0418\0130\040d\0135\0436\0140\03009\0140\01c09\0140\0419\0145\0401\0150\04001\0150\03c01\0150\03401\0150\0441\0155\0801\0158\02401\0158\0429\0160\02001\0165\03801\0165\042b\0170\0420\0185\0439\0190\0445\0190\0421\0205\041e\0205\042a\0205\0804\0210\0c04\0210\01404\0210\083e\0210\01004\0215\0404\0220\03409\0220\0412\0230\0812\0230\0411\0235\0c09\0255\01409\0290\0"
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Afghanistan Standard Time] 0
-"Display"="%GMT_PLUS_0430_A_DESC%"
-"Dlt"="%GMT_PLUS_0430_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_0430_A_STANDARD%"
+"Display"="(GMT+04:30) Kabul"
+"Dlt"="Afghanistan Daylight Time"
+"Std"="Afghanistan Standard Time"
 "Index"=dword:000000af
 "TZI"=hex:f2,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Alaskan Standard Time] 0
-"Display"="%GMT_MINUS_09_A_DESC%"
-"Dlt"="%GMT_MINUS_09_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_09_A_STANDARD%"
+"Display"="(GMT-09:00) Alaska"
+"Dlt"="Alaskan Daylight Time"
+"Std"="Alaskan Standard Time"
 "Index"=dword:00000003
 "TZI"=hex:1c,02,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,02,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Arab Standard Time] 0
-"Display"="%GMT_PLUS_03_C_DESC%"
-"Dlt"="%GMT_PLUS_03_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_03_C_STANDARD%"
+"Display"="(GMT+03:00) Kuwait, Riyadh"
+"Dlt"="Arab Daylight Time"
+"Std"="Arab Standard Time"
 "Index"=dword:00000096
 "TZI"=hex:4c,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Arabian Standard Time] 0
-"Display"="%GMT_PLUS_04_A_DESC%"
-"Dlt"="%GMT_PLUS_04_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_04_A_STANDARD%"
+"Display"="(GMT+04:00) Abu Dhabi, Muscat"
+"Dlt"="Arabian Daylight Time"
+"Std"="Arabian Standard Time"
 "Index"=dword:000000a5
 "TZI"=hex:10,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Arabic Standard Time] 0
-"Display"="%GMT_PLUS_03_E_DESC%"
-"Dlt"="%GMT_PLUS_03_E_DAYLIGHT%"
-"Std"="%GMT_PLUS_03_E_STANDARD%"
+"Display"="(GMT+03:00) Baghdad"
+"Dlt"="Arabic Daylight Time"
+"Std"="Arabic Standard Time"
 "Index"=dword:0000009e
 "TZI"=hex:4c,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,01,00,04,00,00,00,00,00,00,00,00,00,04,00,00,00,01,00,03,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Atlantic Standard Time] 0
-"Display"="%GMT_MINUS_04_A_DESC%"
-"Dlt"="%GMT_MINUS_04_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_04_A_STANDARD%"
+"Display"="(GMT-04:00) Atlantic Time (Canada)"
+"Dlt"="Atlantic Daylight Time"
+"Std"="Atlantic Standard Time"
 "Index"=dword:00000032
 "TZI"=hex:f0,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,02,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\AUS Central Standard Time] 0
-"Display"="%GMT_PLUS_0930_A_DESC%"
-"Dlt"="%GMT_PLUS_0903_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_0930_A_STANDARD%"
+"Display"="(GMT+09:30) Darwin"
+"Dlt"="AUS Central Daylight Time"
+"Std"="AUS Central Standard Time"
 "Index"=dword:000000f5
 "TZI"=hex:c6,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\AUS Eastern Standard Time] 0
-"Display"="%GMT_PLUS_10_A_DESC%"
-"Dlt"="%GMT_PLUS_10_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_10_A_STANDARD%"
+"Display"="(GMT+10:00) Canberra, Melbourne, Sydney"
+"Dlt"="AUS Eastern Daylight Time"
+"Std"="AUS Eastern Standard Time"
 "Index"=dword:000000ff
 "TZI"=hex:a8,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,03,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Azores Standard Time] 0
-"Display"="%GMT_MINUS_01_A_DESC%"
-"Dlt"="%GMT_MINUS_01_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_01_A_STANDARD%"
+"Display"="(GMT-01:00) Azores"
+"Dlt"="Azores Daylight Time"
+"Std"="Azores Standard Time"
 "Index"=dword:00000050
 "TZI"=hex:3c,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Belarus Standard Time] 0
-"Display"="%GMT_PLUS_03_A_DESC%"
-"Dlt"="%GMT_PLUS_03_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_03_A_STANDARD%"
+"Display"="(GMT+03:00) Minsk"
+"Dlt"="Belarus Daylight Time"
+"Std"="Belarus Standard Time"
 "Index"=dword:0000008e
 "TZI"=hex:4c,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Canada Central Standard Time] 0
-"Display"="%GMT_MINUS_06_B_DESC%"
-"Dlt"="%GMT_MINUS_06_B_DAYLIGHT%"
-"Std"="%GMT_MINUS_06_B_STANDARD%"
+"Display"="(GMT-06:00) Saskatchewan"
+"Dlt"="Canada Central Daylight Time"
+"Std"="Canada Central Standard Time"
 "Index"=dword:00000019
 "TZI"=hex:68,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Cape Verde Standard Time] 0
-"Display"="%GMT_MINUS_01_B_DESC%"
-"Dlt"="%GMT_MINUS_01_B_DAYLIGHT%"
-"Std"="%GMT_MINUS_01_B_STANDARD%"
+"Display"="(GMT-01:00) Cape Verde Is."
+"Dlt"="Cape Verde Daylight Time"
+"Std"="Cape Verde Standard Time"
 "Index"=dword:00000053
 "TZI"=hex:3c,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Caucasus Standard Time] 0
-"Display"="%GMT_PLUS_04_B_DESC%"
-"Dlt"="%GMT_PLUS_04_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_04_B_STANDARD%"
+"Display"="(GMT+04:00) Yerevan"
+"Dlt"="Caucasus Daylight Time"
+"Std"="Caucasus Standard Time"
 "Index"=dword:000000aa
 "TZI"=hex:10,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Cen. Australia Standard Time] 0
-"Display"="%GMT_PLUS_0930_B_DESC%"
-"Dlt"="%GMT_PLUS_0930_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_0930_B_STANDARD%"
+"Display"="(GMT+09:30) Adelaide"
+"Dlt"="Cen. Australia Daylight Time"
+"Std"="Cen. Australia Standard Time"
 "Index"=dword:000000fa
 "TZI"=hex:c6,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,03,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central America Standard Time] 0
-"Display"="%GMT_MINUS_06_D_DESC%"
-"Dlt"="%GMT_MINUS_06_D_DAYLIGHT%"
-"Std"="%GMT_MINUS_06_D_STANDARD%"
+"Display"="(GMT-06:00) Central America"
+"Dlt"="Central America Daylight Time"
+"Std"="Central America Standard Time"
 "Index"=dword:00000021
 "TZI"=hex:68,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central Asia Standard Time] 0
-"Display"="%GMT_PLUS_06_A_DESC%"
-"Dlt"="%GMT_PLUS_06_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_06_A_STANDARD%"
+"Display"="(GMT+06:00) Astana, Dhaka"
+"Dlt"="Central Asia Daylight Time"
+"Std"="Central Asia Standard Time"
 "Index"=dword:000000c3
 "TZI"=hex:98,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central Europe Standard Time] 0
-"Display"="%GMT_PLUS_01_A_DESC%"
-"Dlt"="%GMT_PLUS_01_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_01_A_STANDARD%"
+"Display"="(GMT+01:00) Belgrade, Bratislava, Budapest, Ljubljana, Prague"
+"Dlt"="Central Europe Daylight Time"
+"Std"="Central Europe Standard Time"
 "Index"=dword:0000005f
 "TZI"=hex:c4,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central European Standard Time] 0
-"Display"="%GMT_PLUS_01_B_DESC%"
-"Dlt"="%GMT_PLUS_01_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_01_B_STANDARD%"
+"Display"="(GMT+01:00) Sarajevo, Skopje, Warsaw, Zagreb"
+"Dlt"="Central European Daylight Time"
+"Std"="Central European Standard Time"
 "Index"=dword:00000064
 "TZI"=hex:c4,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central Pacific Standard Time] 0
-"Display"="%GMT_PLUS_11_A_DESC%"
-"Dlt"="%GMT_PLUS_11_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_11_A_STANDARD%"
+"Display"="(GMT+11:00) Solomon Is., New Caledonia"
+"Dlt"="Central Pacific Daylight Time"
+"Std"="Central Pacific Standard Time"
 "Index"=dword:00000118
 "TZI"=hex:6c,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central Standard Time] 0
-"Display"="%GMT_MINUS_06_A_DESC%"
-"Dlt"="%GMT_MINUS_06_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_06_A_STANDARD%"
+"Display"="(GMT-06:00) Central Time (US & Canada)"
+"Dlt"="Central Daylight Time"
+"Std"="Central Standard Time"
 "Index"=dword:00000014
 "TZI"=hex:68,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,02,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Central Standard Time (Mexico)] 0
-"Display"="%GMT_MINUS_06_C_DESC%"
-"Dlt"="%GMT_MINUS_06_C_DAYLIGHT%"
-"Std"="%GMT_MINUS_06_C_STANDARD%"
+"Display"="(GMT-06:00) Guadalajara, Mexico City, Monterrey"
+"Dlt"="Central Daylight Time (Mexico)"
+"Std"="Central Standard Time (Mexico)"
 "Index"=dword:0000001e
 "TZI"=hex:68,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00,00,00,04,00,00,00,01,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\China Standard Time] 0
-"Display"="%GMT_PLUS_08_A_DESC%"
-"Dlt"="%GMT_PLUS_08_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_08_A_STANDARD%"
+"Display"="(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"
+"Dlt"="China Daylight Time"
+"Std"="China Standard Time"
 "Index"=dword:000000d2
 "TZI"=hex:20,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Dateline Standard Time] 0
-"Display"="%GMT_MINUS_12_A_DESC%"
-"Dlt"="%GMT_MINUS_12_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_12_A_STANDARD%"
+"Display"="(GMT-12:00) International Date Line West"
+"Dlt"="Dateline Daylight Time"
+"Std"="Dateline Standard Time"
 "Index"=dword:00000000
 "TZI"=hex:d0,02,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\E. Africa Standard Time] 0
-"Display"="%GMT_PLUS_03_D_DESC%"
-"Dlt"="%GMT_PLUS_03_D_DAYLIGHT%"
-"Std"="%GMT_PLUS_03_D_STANDARD%"
+"Display"="(GMT+03:00) Nairobi"
+"Dlt"="E. Africa Daylight Time"
+"Std"="E. Africa Standard Time"
 "Index"=dword:0000009b
 "TZI"=hex:4c,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\E. Australia Standard Time] 0
-"Display"="%GMT_PLUS_10_B_DESC%"
-"Dlt"="%GMT_PLUS_10_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_10_B_STANDARD%"
+"Display"="(GMT+10:00) Brisbane"
+"Dlt"="E. Australia Daylight Time"
+"Std"="E. Australia Standard Time"
 "Index"=dword:00000104
 "TZI"=hex:a8,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\E. Europe Standard Time] 0
-"Display"="%GMT_PLUS_02_A_DESC%"
-"Dlt"="%GMT_PLUS_02_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_A_STANDARD%"
+"Display"="(GMT+02:00) Chisinau"
+"Dlt"="E. Europe Daylight Time"
+"Std"="E. Europe Standard Time"
 "Index"=dword:00000073
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\E. South America Standard Time] 0
-"Display"="%GMT_MINUS_03_B_DESC%"
-"Dlt"="%GMT_MINUS_03_B_DAYLIGHT%"
-"Std"="%GMT_MINUS_03_B_STANDARD%"
+"Display"="(GMT-03:00) Brasilia"
+"Dlt"="E. South America Daylight Time"
+"Std"="E. South America Standard Time"
 "Index"=dword:00000041
 "TZI"=hex:b4,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,02,00,00,00,05,00,00,00,00,00,00,00,00,00,00,00,0b,00,00,00,01,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Eastern Standard Time] 0
-"Display"="%GMT_MINUS_05_A_DESC%"
-"Dlt"="%GMT_MINUS_05_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_05_A_STANDARD%"
+"Display"="(GMT-05:00) Eastern Time (US & Canada)"
+"Dlt"="Eastern Daylight Time"
+"Std"="Eastern Standard Time"
 "Index"=dword:00000023
 "TZI"=hex:2c,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,02,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Egypt Standard Time] 0
-"Display"="%GMT_PLUS_02_B_DESC%"
-"Dlt"="%GMT_PLUS_02_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_B_STANDARD%"
+"Display"="(GMT+02:00) Cairo"
+"Dlt"="Egypt Daylight Time"
+"Std"="Egypt Standard Time"
 "Index"=dword:00000078
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,09,00,04,00,05,00,17,00,3b,00,3b,00,00,00,00,00,04,00,04,00,05,00,17,00,3b,00,3b,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Ekaterinburg Standard Time] 0
-"Display"="%GMT_PLUS_05_A_DESC%"
-"Dlt"="%GMT_PLUS_05_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_05_A_STANDARD%"
+"Display"="(GMT+05:00) Ekaterinburg"
+"Dlt"="RTZ 4 Daylight Time"
+"Std"="RTZ 4 Standard Time"
 "Index"=dword:000000b4
 "TZI"=hex:d4,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Fiji Standard Time] 0
-"Display"="%GMT_PLUS_12_A_DESC%"
-"Dlt"="%GMT_PLUS_12_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_12_A_STANDARD%"
+"Display"="(GMT+12:00) Fiji, Kamchatka, Marshall Is."
+"Dlt"="Fiji Daylight Time"
+"Std"="Fiji Standard Time"
 "Index"=dword:0000011d
 "TZI"=hex:30,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\FLE Standard Time] 0
-"Display"="%GMT_PLUS_02_C_DESC%"
-"Dlt"="%GMT_PLUS_02_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_C_STANDARD%"
+"Display"="(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"
+"Dlt"="FLE Daylight Time"
+"Std"="FLE Standard Time"
 "Index"=dword:0000007d
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,04,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,03,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\GMT Standard Time] 0
-"Display"="%GMT_PLUS_00_A_DESC%"
-"Dlt"="%GMT_PLUS_00_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_00_A_STANDARD%"
+"Display"="(GMT+00:00) Greenwich Mean Time: Dublin, Edinburgh, Lisbon, London"
+"Dlt"="GMT Daylight Time"
+"Std"="GMT Standard Time"
 "Index"=dword:00000055
 "TZI"=hex:00,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,01,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Greenland Standard Time] 0
-"Display"="%GMT_MINUS_03_D_DESC%"
-"Dlt"="%GMT_MINUS_03_D_DAYLIGHT%"
-"Std"="%GMT_MINUS_03_D_STANDARD%"
+"Display"="(GMT-03:00) Greenland"
+"Dlt"="Greenland Daylight Time"
+"Std"="Greenland Standard Time"
 "Index"=dword:00000049
 "TZI"=hex:b4,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00,00,00,04,00,00,00,01,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Greenwich Standard Time] 0
-"Display"="%GMT_PLUS_00_B_DESC%"
-"Dlt"="%GMT_PLUS_00_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_00_B_STANDARD%"
+"Display"="(GMT+00:00) Casablanca, Monrovia, Reykjavik"
+"Dlt"="Greenwich Daylight Time"
+"Std"="Greenwich Standard Time"
 "Index"=dword:0000005a
 "TZI"=hex:00,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\GTB Standard Time] 0
-"Display"="%GMT_PLUS_02_D_DESC%"
-"Dlt"="%GMT_PLUS_02_D_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_D_STANDARD%"
+"Display"="(GMT+02:00) Athens, Bucharest"
+"Dlt"="GTB Daylight Time"
+"Std"="GTB Standard Time"
 "Index"=dword:00000082
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,04,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,03,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Hawaiian Standard Time] 0
-"Display"="%GMT_MINUS_10_A_DESC%"
-"Dlt"="%GMT_MINUS_10_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_10_A_STANDARD%"
+"Display"="(GMT-10:00) Hawaii"
+"Dlt"="Hawaiian Daylight Time"
+"Std"="Hawaiian Standard Time"
 "Index"=dword:00000002
 "TZI"=hex:58,02,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\India Standard Time] 0
-"Display"="%GMT_PLUS_0530_A_DESC%"
-"Dlt"="%GMT_PLUS_0530_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_0530_A_STANDARD%"
+"Display"="(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"
+"Dlt"="India Daylight Time"
+"Std"="India Standard Time"
 "Index"=dword:000000be
 "TZI"=hex:b6,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Iran Standard Time] 0
-"Display"="%GMT_PLUS_0330_A_DESC%"
-"Dlt"="%GMT_PLUS_0330_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_0330_A_STANDARD%"
+"Display"="(GMT+03:30) Tehran"
+"Dlt"="Iran Daylight Time"
+"Std"="Iran Standard Time"
 "Index"=dword:000000a0
 "TZI"=hex:2e,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Israel Standard Time] 0
-"Display"="%GMT_PLUS_02_E_DESC%"
-"Dlt"="%GMT_PLUS_02_E_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_E_STANDARD%"
+"Display"="(GMT+02:00) Jerusalem"
+"Dlt"="Israel Daylight Time"
+"Std"="Israel Standard Time"
 "Index"=dword:00000087
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,05,00,05,00,01,00,00,00,00,00,00,00,00,00,03,00,05,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Kaliningrad Standard Time] 0
-"Display"="%GMT_PLUS_02_G_DESC%"
-"Dlt"="%GMT_PLUS_02_G_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_G_STANDARD%"
+"Display"="(GMT+02:00) Kaliningrad"
+"Dlt"="RTZ 1 Daylight Time"
+"Std"="RTZ 1 Standard Time"
 "Index"=dword:0000008f
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Korea Standard Time] 0
-"Display"="%GMT_PLUS_09_A_DESC%"
-"Dlt"="%GMT_PLUS_09_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_09_A_STANDARD%"
+"Display"="(GMT+09:00) Seoul"
+"Dlt"="Korea Daylight Time"
+"Std"="Korea Standard Time"
 "Index"=dword:000000e6
 "TZI"=hex:e4,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Magadan Standard Time] 0
-"Display"="%GMT_PLUS_11_C_DESC%"
-"Dlt"="%GMT_PLUS_11_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_11_C_STANDARD%"
+"Display"="(GMT+11:00) Magadan"
+"Dlt"="Magadan Daylight Time"
+"Std"="Magadan Standard Time"
 "Index"=dword:0000011b
 "TZI"=hex:6c,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Mid-Atlantic Standard Time] 0
-"Display"="%GMT_MINUS_02_A_DESC%"
-"Dlt"="%GMT_MINUS_02_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_02_A_STANDARD%"
+"Display"="(GMT-02:00) Mid-Atlantic"
+"Dlt"="Mid-Atlantic Daylight Time"
+"Std"="Mid-Atlantic Standard Time"
 "Index"=dword:0000004b
 "TZI"=hex:78,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,09,00,00,00,05,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Mountain Standard Time] 0
-"Display"="%GMT_MINUS_07_A_DESC%"
-"Dlt"="%GMT_MINUS_07_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_07_A_STANDARD%"
+"Display"="(GMT-07:00) Mountain Time (US & Canada)"
+"Dlt"="Mountain Daylight Time"
+"Std"="Mountain Standard Time"
 "Index"=dword:0000000a
 "TZI"=hex:a4,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,02,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Mountain Standard Time (Mexico)] 0
-"Display"="%GMT_MINUS_07_B_DESC%"
-"Dlt"="%GMT_MINUS_07_B_DAYLIGHT%"
-"Std"="%GMT_MINUS_07_B_STANDARD%"
+"Display"="(GMT-07:00) Chihuahua, La Paz, Mazatlan"
+"Dlt"="Mountain Daylight Time (Mexico)"
+"Std"="Mountain Standard Time (Mexico)"
 "Index"=dword:0000000d
 "TZI"=hex:a4,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00,00,00,04,00,00,00,01,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Myanmar Standard Time] 0
-"Display"="%GMT_PLUS_0630_A_DESC%"
-"Dlt"="%GMT_PLUS_0630_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_0630_A_STANDARD%"
+"Display"="(GMT+06:30) Yangon (Rangoon)"
+"Dlt"="Myanmar Daylight Time"
+"Std"="Myanmar Standard Time"
 "Index"=dword:000000cb
 "TZI"=hex:7a,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\N. Central Asia Standard Time] 0
-"Display"="%GMT_PLUS_07_A_DESC%"
-"Dlt"="%GMT_PLUS_07_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_07_A_STANDARD%"
+"Display"="(GMT+07:00) Novosibirsk"
+"Dlt"="Novosibirsk Daylight Time"
+"Std"="Novosibirsk Standard Time"
 "Index"=dword:000000cc
 "TZI"=hex:5c,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Nepal Standard Time] 0
-"Display"="%GMT_PLUS_0545_A_DESC%"
-"Dlt"="%GMT_PLUS_0545_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_0545_A_STANDARD%"
+"Display"="(GMT+05:45) Kathmandu"
+"Dlt"="Nepal Daylight Time"
+"Std"="Nepal Standard Time"
 "Index"=dword:000000c1
 "TZI"=hex:a7,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\New Zealand Standard Time] 0
-"Display"="%GMT_PLUS_12_C_DESC%"
-"Dlt"="%GMT_PLUS_12_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_12_C_STANDARD%"
+"Display"="(GMT+12:00) Auckland, Wellington"
+"Dlt"="New Zealand Daylight Time"
+"Std"="New Zealand Standard Time"
 "Index"=dword:00000122
 "TZI"=hex:30,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,04,00,00,00,01,00,03,00,00,00,00,00,00,00,00,00,09,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Newfoundland Standard Time] 0
-"Display"="%GMT_MINUS_0330_A_DESC%"
-"Dlt"="%GMT_MINUS_0330_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_0330_A_STANDARD%"
+"Display"="(GMT-03:30) Newfoundland"
+"Dlt"="Newfoundland Daylight Time"
+"Std"="Newfoundland Standard Time"
 "Index"=dword:0000003c
 "TZI"=hex:d2,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,00,00,01,00,00,00,00,00,00,00,03,00,00,00,02,00,00,00,01,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\North Asia East Standard Time] 0
-"Display"="%GMT_PLUS_08_F_DESC%"
-"Dlt"="%GMT_PLUS_08_F_DAYLIGHT%"
-"Std"="%GMT_PLUS_08_F_STANDARD%"
+"Display"="(GMT+08:00) Irkutsk"
+"Dlt"="RTZ 7 Daylight Time"
+"Std"="RTZ 7 Standard Time"
 "Index"=dword:000000e3
 "TZI"=hex:20,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\North Asia Standard Time] 0
-"Display"="%GMT_PLUS_07_C_DESC%"
-"Dlt"="%GMT_PLUS_07_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_07_C_STANDARD%"
+"Display"="(GMT+07:00) Krasnoyarsk"
+"Dlt"="RTZ 6 Daylight Time"
+"Std"="RTZ 6 Standard Time"
 "Index"=dword:000000cf
 "TZI"=hex:5c,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Omsk Standard Time] 0
-"Display"="%GMT_PLUS_06_B_DESC%"
-"Dlt"="%GMT_PLUS_06_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_06_B_STANDARD%"
+"Display"="(GMT+06:00) Omsk"
+"Dlt"="Omsk Daylight Time"
+"Std"="Omsk Standard Time"
 "Index"=dword:000000c9
 "TZI"=hex:98,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Pacific SA Standard Time] 0
-"Display"="%GMT_MINUS_03_A_DESC%"
-"Dlt"="%GMT_MINUS_03_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_03_A_STANDARD%"
+"Display"="(GMT-03:00) Santiago"
+"Dlt"="Pacific SA Daylight Time"
+"Std"="Pacific SA Standard Time"
 "Index"=dword:00000038
 "TZI"=hex:b4,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,03,00,06,00,02,00,17,00,3b,00,3b,00,e7,03,00,00,0a,00,06,00,02,00,17,00,3b,00,3b,00,e7,03
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Pacific Standard Time] 0
-"Display"="%GMT_MINUS_08_A_DESC%"
-"Dlt"="%GMT_MINUS_08_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_08_A_STANDARD%"
+"Display"="(GMT-08:00) Pacific Time (US & Canada)"
+"Dlt"="Pacific Daylight Time"
+"Std"="Pacific Standard Time"
 "Index"=dword:00000004
 "TZI"=hex:e0,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,0b,00,00,00,01,00,02,00,00,00,00,00,00,00,00,00,03,00,00,00,02,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Romance Standard Time] 0
-"Display"="%GMT_PLUS_01_C_DESC%"
-"Dlt"="%GMT_PLUS_01_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_01_C_STANDARD%"
+"Display"="(GMT+01:00) Brussels, Copenhagen, Madrid, Paris"
+"Dlt"="Romance Daylight Time"
+"Std"="Romance Standard Time"
 "Index"=dword:00000069
 "TZI"=hex:c4,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Russia Time Zone 10] 0
-"Display"="%GMT_PLUS_11_B_DESC%"
-"Dlt"="%GMT_PLUS_11_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_11_B_STANDARD%"
+"Display"="(GMT+11:00) Chokurdakh"
+"Dlt"="RTZ 10 Daylight Time"
+"Std"="RTZ 10 Standard Time"
 "Index"=dword:0000011a
 "TZI"=hex:6c,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Russia Time Zone 11] 0
-"Display"="%GMT_PLUS_12_B_DESC%"
-"Dlt"="%GMT_PLUS_12_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_12_B_STANDARD%"
+"Display"="(GMT+12:00) Anadyr, Petropavlovsk-Kamchatsky"
+"Dlt"="RTZ 11 Daylight Time"
+"Std"="RTZ 11 Standard Time"
 "Index"=dword:00000120
 "TZI"=hex:30,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Russia Time Zone 3] 0
-"Display"="%GMT_PLUS_04_C_DESC%"
-"Dlt"="%GMT_PLUS_04_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_04_C_STANDARD%"
+"Display"="(GMT+04:00) Izhevsk, Samara, Volgograd"
+"Dlt"="RTZ 3 Daylight Time"
+"Std"="RTZ 3 Standard Time"
 "Index"=dword:000000ac
 "TZI"=hex:10,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Russian Standard Time] 0
-"Display"="%GMT_PLUS_03_B_DESC%"
-"Dlt"="%GMT_PLUS_03_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_03_B_STANDARD%"
+"Display"="(GMT+03:00) Moscow, St. Petersburg"
+"Dlt"="RTZ 2 Daylight Time"
+"Std"="RTZ 2 Standard Time"
 "Index"=dword:00000091
 "TZI"=hex:4c,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\SA Eastern Standard Time] 0
-"Display"="%GMT_MINUS_03_C_DESC%"
-"Dlt"="%GMT_MINUS_03_C_DAYLIGHT%"
-"Std"="%GMT_MINUS_03_C_STANDARD%"
+"Display"="(GMT-03:00) Buenos Aires, Georgetown"
+"Dlt"="SA Eastern Daylight Time"
+"Std"="SA Eastern Standard Time"
 "Index"=dword:00000046
 "TZI"=hex:b4,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\SA Pacific Standard Time] 0
-"Display"="%GMT_MINUS_05_C_DESC%"
-"Dlt"="%GMT_MINUS_05_C_DAYLIGHT%"
-"Std"="%GMT_MINUS_05_C_STANDARD%"
+"Display"="(GMT-05:00) Bogota, Lima, Quito, Rio Branco"
+"Dlt"="SA Pacific Daylight Time"
+"Std"="SA Pacific Standard Time"
 "Index"=dword:0000002d
 "TZI"=hex:2c,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\SA Western Standard Time] 0
-"Display"="%GMT_MINUS_04_B_DESC%"
-"Dlt"="%GMT_MINUS_04_B_DAYLIGHT%"
-"Std"="%GMT_MINUS_04_B_STANDARD%"
+"Display"="(GMT-04:00) La Paz"
+"Dlt"="SA Western Daylight Time"
+"Std"="SA Western Standard Time"
 "Index"=dword:00000037
 "TZI"=hex:f0,00,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Samoa Standard Time] 0
-"Display"="%GMT_MINUS_11_A_DESC%"
-"Dlt"="%GMT_MINUS_11_A_DAYLIGHT%"
-"Std"="%GMT_MINUS_11_A_STANDARD%"
+"Display"="(GMT-11:00) Midway Island, Samoa"
+"Dlt"="Samoa Daylight Time"
+"Std"="Samoa Standard Time"
 "Index"=dword:00000001
 "TZI"=hex:94,02,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\SE Asia Standard Time] 0
-"Display"="%GMT_PLUS_07_B_DESC%"
-"Dlt"="%GMT_PLUS_07_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_07_B_STANDARD%"
+"Display"="(GMT+07:00) Bangkok, Hanoi, Jakarta"
+"Dlt"="SE Asia Daylight Time"
+"Std"="SE Asia Standard Time"
 "Index"=dword:000000cd
 "TZI"=hex:5c,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Singapore Standard Time] 0
-"Display"="%GMT_PLUS_08_B_DESC%"
-"Dlt"="%GMT_PLUS_08_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_08_B_STANDARD%"
+"Display"="(GMT+08:00) Kuala Lumpur, Singapore"
+"Dlt"="Singapore Daylight Time"
+"Std"="Singapore Standard Time"
 "Index"=dword:000000d7
 "TZI"=hex:20,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\South Africa Standard Time] 0
-"Display"="%GMT_PLUS_02_F_DESC%"
-"Dlt"="%GMT_PLUS_02_F_DAYLIGHT%"
-"Std"="%GMT_PLUS_02_F_STANDARD%"
+"Display"="(GMT+02:00) Harare, Pretoria"
+"Dlt"="South Africa Daylight Time"
+"Std"="South Africa Standard Time"
 "Index"=dword:0000008c
 "TZI"=hex:88,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Sri Lanka Standard Time] 0
-"Display"="%GMT_PLUS_0530_B_DESC%"
-"Dlt"="%GMT_PLUS_0530_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_0530_B_STANDARD%"
+"Display"="(GMT+05:30) Sri Jayawardenepura"
+"Dlt"="Sri Lanka Daylight Time"
+"Std"="Sri Lanka Standard Time"
 "Index"=dword:000000c2
 "TZI"=hex:b6,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Taipei Standard Time] 0
-"Display"="%GMT_PLUS_08_C_DESC%"
-"Dlt"="%GMT_PLUS_08_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_08_C_STANDARD%"
+"Display"="(GMT+08:00) Taipei"
+"Dlt"="Taipei Daylight Time"
+"Std"="Taipei Standard Time"
 "Index"=dword:000000dc
 "TZI"=hex:20,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Tasmania Standard Time] 0
-"Display"="%GMT_PLUS_10_C_DESC%"
-"Dlt"="%GMT_PLUS_10_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_10_C_STANDARD%"
+"Display"="(GMT+10:00) Hobart"
+"Dlt"="Tasmania Daylight Time"
+"Std"="Tasmania Standard Time"
 "Index"=dword:00000109
 "TZI"=hex:a8,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,03,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Tokyo Standard Time] 0
-"Display"="%GMT_PLUS_09_B_DESC%"
-"Dlt"="%GMT_PLUS_09_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_09_B_STANDARD%"
+"Display"="(GMT+09:00) Osaka, Sapporo, Tokyo"
+"Dlt"="Tokyo Daylight Time"
+"Std"="Tokyo Standard Time"
 "Index"=dword:000000eb
 "TZI"=hex:e4,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Tomsk Standard Time] 0
-"Display"="%GMT_PLUS_07_D_DESC%"
-"Dlt"="%GMT_PLUS_07_D_DAYLIGHT%"
-"Std"="%GMT_PLUS_07_D_STANDARD%"
+"Display"="(GMT+07:00) Tomsk"
+"Dlt"="Tomsk Daylight Time"
+"Std"="Tomsk Standard Time"
 "Index"=dword:000000d0
 "TZI"=hex:5c,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Tonga Standard Time] 0
-"Display"="%GMT_PLUS_13_A_DESC%"
-"Dlt"="%GMT_PLUS_13_A_DAYLIGHT%"
-"Std"="%GMT_PLUS_13_A_STANDARD%"
+"Display"="(GMT+13:00) Nuku'alofa"
+"Dlt"="Tonga Daylight Time"
+"Std"="Tonga Standard Time"
 "Index"=dword:0000012c
 "TZI"=hex:f4,fc,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Turkey Standard Time] 0
-"Display"="%GMT_PLUS_03_F_DESC%"
-"Dlt"="%GMT_PLUS_03_F_DAYLIGHT%"
-"Std"="%GMT_PLUS_03_F_STANDARD%"
+"Display"="(GMT+03:00) Istanbul"
+"Dlt"="Turkey Daylight Time"
+"Std"="Turkey Standard Time"
 "Index"=dword:0000009d
 "TZI"=hex:4c,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Ulaanbaatar Standard Time] 0
-"Display"="%GMT_PLUS_08_E_DESC%"
-"Dlt"="%GMT_PLUS_08_E_DAYLIGHT%"
-"Std"="%GMT_PLUS_08_E_STANDARD%"
+"Display"="(GMT+08:00) Ulaanbaatar"
+"Dlt"="Ulaanbaatar Daylight Time"
+"Std"="Ulaanbaatar Standard Time"
 "Index"=dword:000000e2
 "TZI"=hex:20,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\US Eastern Standard Time] 0
-"Display"="%GMT_MINUS_05_B_DESC%"
-"Dlt"="%GMT_MINUS_05_B_DAYLIGHT%"
-"Std"="%GMT_MINUS_05_B_STANDARD%"
+"Display"="(GMT-05:00) Indiana (East)"
+"Dlt"="US Eastern Daylight Time"
+"Std"="US Eastern Standard Time"
 "Index"=dword:00000028
 "TZI"=hex:2c,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\US Mountain Standard Time] 0
-"Display"="%GMT_MINUS_07_C_DESC%"
-"Dlt"="%GMT_MINUS_07_C_DAYLIGHT%"
-"Std"="%GMT_MINUS_07_C_STANDARD%"
+"Display"="(GMT-07:00) Arizona"
+"Dlt"="US Mountain Daylight Time"
+"Std"="US Mountain Standard Time"
 "Index"=dword:0000000f
 "TZI"=hex:a4,01,00,00,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Vladivostok Standard Time] 0
-"Display"="%GMT_PLUS_10_D_DESC%"
-"Dlt"="%GMT_PLUS_10_D_DAYLIGHT%"
-"Std"="%GMT_PLUS_10_D_STANDARD%"
+"Display"="(GMT+10:00) Vladivostok"
+"Dlt"="RTZ 9 Daylight Time"
+"Std"="RTZ 9 Standard Time"
 "Index"=dword:0000010e
 "TZI"=hex:a8,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\W. Australia Standard Time] 0
-"Display"="%GMT_PLUS_08_D_DESC%"
-"Dlt"="%GMT_PLUS_08_D_DAYLIGHT%"
-"Std"="%GMT_PLUS_08_D_STANDARD%"
+"Display"="(GMT+08:00) Perth"
+"Dlt"="W. Australia Daylight Time"
+"Std"="W. Australia Standard Time"
 "Index"=dword:000000e1
 "TZI"=hex:20,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,03,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,0a,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\W. Europe Standard Time] 0
-"Display"="%GMT_PLUS_01_D_DESC%"
-"Dlt"="%GMT_PLUS_01_D_DAYLIGHT%"
-"Std"="%GMT_PLUS_01_D_STANDARD%"
+"Display"="(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
+"Dlt"="W. Europe Daylight Time"
+"Std"="W. Europe Standard Time"
 "Index"=dword:0000006e
 "TZI"=hex:c4,ff,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,0a,00,00,00,05,00,03,00,00,00,00,00,00,00,00,00,03,00,00,00,05,00,02,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\West Asia Standard Time] 0
-"Display"="%GMT_PLUS_05_B_DESC%"
-"Dlt"="%GMT_PLUS_05_B_DAYLIGHT%"
-"Std"="%GMT_PLUS_05_B_STANDARD%"
+"Display"="(GMT+05:00) Islamabad, Karachi, Tashkent"
+"Dlt"="West Asia Daylight Time"
+"Std"="West Asia Standard Time"
 "Index"=dword:000000b9
 "TZI"=hex:d4,fe,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\West Pacific Standard Time] 0
-"Display"="%GMT_PLUS_10_E_DESC%"
-"Dlt"="%GMT_PLUS_10_E_DAYLIGHT%"
-"Std"="%GMT_PLUS_10_E_STANDARD%"
+"Display"="(GMT+10:00) Guam, Port Moresby"
+"Dlt"="West Pacific Daylight Time"
+"Std"="West Pacific Standard Time"
 "Index"=dword:00000113
 "TZI"=hex:a8,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\Yakutsk Standard Time] 0
-"Display"="%GMT_PLUS_09_C_DESC%"
-"Dlt"="%GMT_PLUS_09_C_DAYLIGHT%"
-"Std"="%GMT_PLUS_09_C_STANDARD%"
+"Display"="(GMT+09:00) Yakutsk"
+"Dlt"="RTZ 8 Daylight Time"
+"Std"="RTZ 8 Standard Time"
 "Index"=dword:000000f0
 "TZI"=hex:e4,fd,ff,ff,00,00,00,00,c4,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 
@@ -4867,327 +4867,327 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\1] 0
 "CountryCode"=dword:00000001
-"Name"="%COUNTRY_US%"
+"Name"="United States of America"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\106] 0
 "CountryCode"=dword:0000006a
-"Name"="%COUNTRY_VG%"
+"Name"="Virgin Islands, British"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\107] 0
 "CountryCode"=dword:0000006b
-"Name"="%COUNTRY_CA%"
+"Name"="Canada"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\109] 0
 "CountryCode"=dword:0000006d
-"Name"="%COUNTRY_DM%"
+"Name"="Dominica"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\110] 0
 "CountryCode"=dword:0000006e
-"Name"="%COUNTRY_DO%"
+"Name"="Dominican Republic"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\20] 0
 "CountryCode"=dword:00000014
-"Name"="%COUNTRY_EG%"
+"Name"="Egypt"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\268] 0
 "CountryCode"=dword:0000010c
-"Name"="%COUNTRY_SZ%"
+"Name"="Swaziland"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\27] 0
 "CountryCode"=dword:0000001b
-"Name"="%COUNTRY_ZA%"
+"Name"="South Africa"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\30] 0
 "CountryCode"=dword:0000001e
-"Name"="%COUNTRY_GR%"
+"Name"="Greece"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\31] 0
 "CountryCode"=dword:0000001f
-"Name"="%COUNTRY_NL%"
+"Name"="Netherlands"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\32] 0
 "CountryCode"=dword:00000020
-"Name"="%COUNTRY_BE%"
+"Name"="Belgium"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\33] 0
 "CountryCode"=dword:00000021
-"Name"="%COUNTRY_FR%"
+"Name"="France"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\34] 0
 "CountryCode"=dword:00000022
-"Name"="%COUNTRY_ES%"
+"Name"="Spain"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\351] 0
 "CountryCode"=dword:0000015f
-"Name"="%COUNTRY_PT%"
+"Name"="Portugal"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\352] 0
 "CountryCode"=dword:00000160
-"Name"="%COUNTRY_LU%"
+"Name"="Luxembourg"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\353] 0
 "CountryCode"=dword:00000161
-"Name"="%COUNTRY_IE%"
+"Name"="Ireland"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\354] 0
 "CountryCode"=dword:00000162
-"Name"="%COUNTRY_IS%"
+"Name"="Iceland"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\355] 0
 "CountryCode"=dword:00000163
-"Name"="%COUNTRY_AL%"
+"Name"="Albania"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\358] 0
 "CountryCode"=dword:00000166
-"Name"="%COUNTRY_FI%"
+"Name"="Finland"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\359] 0
 "CountryCode"=dword:00000167
-"Name"="%COUNTRY_BG%"
+"Name"="Bulgaria"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\36] 0
 "CountryCode"=dword:00000024
-"Name"="%COUNTRY_HU%"
+"Name"="Hungary"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\370] 0
 "CountryCode"=dword:00000172
-"Name"="%COUNTRY_LT%"
+"Name"="Lithuania"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\371] 0
 "CountryCode"=dword:00000173
-"Name"="%COUNTRY_LV%"
+"Name"="Latvia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\372] 0
 "CountryCode"=dword:00000174
-"Name"="%COUNTRY_EE%"
+"Name"="Estonia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\373] 0
 "CountryCode"=dword:00000175
-"Name"="%COUNTRY_MD%"
+"Name"="Moldova, Republic of"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\374] 0
 "CountryCode"=dword:00000176
-"Name"="%COUNTRY_AM%"
+"Name"="Armenia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\380] 0
 "CountryCode"=dword:0000017c
-"Name"="%COUNTRY_UA%"
+"Name"="Ukraine"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\381] 0
 "CountryCode"=dword:0000017d
-"Name"="%COUNTRY_RS%"
+"Name"="Serbia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\385] 0
 "CountryCode"=dword:00000181
-"Name"="%COUNTRY_HR%"
+"Name"="Croatia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\386] 0
 "CountryCode"=dword:00000182
-"Name"="%COUNTRY_SI%"
+"Name"="Slovenia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\387] 0
 "CountryCode"=dword:00000183
-"Name"="%COUNTRY_BA%"
+"Name"="Bosnia and Herzegovina"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\39] 0
 "CountryCode"=dword:00000027
-"Name"="%COUNTRY_IT%"
+"Name"="Italy"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\40] 0
 "CountryCode"=dword:00000028
-"Name"="%COUNTRY_RO%"
+"Name"="Romania"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\41] 0
 "CountryCode"=dword:00000029
-"Name"="%COUNTRY_CH%"
+"Name"="Switzerland"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\420] 0
 "CountryCode"=dword:000001a4
-"Name"="%COUNTRY_CZ%"
+"Name"="Czech Republic"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\421] 0
 "CountryCode"=dword:000001a5
-"Name"="%COUNTRY_SK%"
+"Name"="Slovakia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\423] 0
 "CountryCode"=dword:000001a7
-"Name"="%COUNTRY_LI%"
+"Name"="Liechtenstein"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\43] 0
 "CountryCode"=dword:0000002b
-"Name"="%COUNTRY_AT%"
+"Name"="Austria"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\44] 0
 "CountryCode"=dword:0000002c
-"Name"="%COUNTRY_UK%"
+"Name"="United Kingdom"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\45] 0
 "CountryCode"=dword:0000002d
-"Name"="%COUNTRY_DK%"
+"Name"="Denmark"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\46] 0
 "CountryCode"=dword:0000002e
-"Name"="%COUNTRY_SE%"
+"Name"="Sweden"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\47] 0
 "CountryCode"=dword:0000002f
-"Name"="%COUNTRY_NO%"
+"Name"="Norway"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\48] 0
 "CountryCode"=dword:00000030
-"Name"="%COUNTRY_PL%"
+"Name"="Poland"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\49] 0
 "CountryCode"=dword:00000031
-"Name"="%COUNTRY_DE%"
+"Name"="Germany"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\52] 0
 "CountryCode"=dword:00000034
-"Name"="%COUNTRY_MX%"
+"Name"="Mexico"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\54] 0
 "CountryCode"=dword:00000036
-"Name"="%COUNTRY_AR%"
+"Name"="Argentina"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\55] 0
 "CountryCode"=dword:00000037
-"Name"="%COUNTRY_BR%"
+"Name"="Brazil"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\56] 0
 "CountryCode"=dword:00000038
-"Name"="%COUNTRY_CL%"
+"Name"="Chile"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\57] 0
 "CountryCode"=dword:00000039
-"Name"="%COUNTRY_CO%"
+"Name"="Colombia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\58] 0
 "CountryCode"=dword:0000003a
-"Name"="%COUNTRY_VE%"
+"Name"="Venezuela, Bolivarian Republic of"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\60] 0
 "CountryCode"=dword:0000003c
-"Name"="%COUNTRY_MY%"
+"Name"="Malaysia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\61] 0
 "CountryCode"=dword:0000003d
-"Name"="%COUNTRY_AU%"
+"Name"="Australia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\62] 0
 "CountryCode"=dword:0000003e
-"Name"="%COUNTRY_ID%"
+"Name"="Indonesia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\63] 0
 "CountryCode"=dword:0000003f
-"Name"="%COUNTRY_PH%"
+"Name"="Philippines"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\64] 0
 "CountryCode"=dword:00000040
-"Name"="%COUNTRY_NZ%"
+"Name"="New Zealand"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\66] 0
 "CountryCode"=dword:00000042
-"Name"="%COUNTRY_TH%"
+"Name"="Thailand"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\7] 0
 "CountryCode"=dword:00000007
-"Name"="%COUNTRY_RU%"
+"Name"="Russian Federation"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\705] 0
 "CountryCode"=dword:000002c1
-"Name"="%COUNTRY_KZ%"
+"Name"="Kazakhstan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\708] 0
 "CountryCode"=dword:000002c4
-"Name"="%COUNTRY_TJ%"
+"Name"="Tajikistan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\81] 0
 "CountryCode"=dword:00000051
-"Name"="%COUNTRY_JP%"
+"Name"="Japan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\82] 0
 "CountryCode"=dword:00000052
-"Name"="%COUNTRY_KR%"
+"Name"="Korea, Republic of"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\850] 0
 "CountryCode"=dword:00000352
-"Name"="%COUNTRY_KP%"
+"Name"="Korea, Democratic People's Republic of"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\86] 0
 "CountryCode"=dword:00000056
-"Name"="%COUNTRY_CN%"
+"Name"="China"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\886] 0
 "CountryCode"=dword:00000376
-"Name"="%COUNTRY_TW%"
+"Name"="Taiwan, Province of China"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\90] 0
 "CountryCode"=dword:0000005a
-"Name"="%COUNTRY_TR%"
+"Name"="Turkey"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\91] 0
 "CountryCode"=dword:0000005b
-"Name"="%COUNTRY_IN%"
+"Name"="India"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\93] 0
 "CountryCode"=dword:0000005d
-"Name"="%COUNTRY_AF%"
+"Name"="Afghanistan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\960] 0
 "CountryCode"=dword:000003c0
-"Name"="%COUNTRY_MV%"
+"Name"="Maldives"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\964] 0
 "CountryCode"=dword:000003c4
-"Name"="%COUNTRY_IQ%"
+"Name"="Iraq"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\966] 0
 "CountryCode"=dword:000003c6
-"Name"="%COUNTRY_SA%"
+"Name"="Saudi Arabia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\971] 0
 "CountryCode"=dword:000003cb
-"Name"="%COUNTRY_AE%"
+"Name"="United Arab Emirates"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\972] 0
 "CountryCode"=dword:000003cc
-"Name"="%COUNTRY_IL%"
+"Name"="Israel"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\974] 0
 "CountryCode"=dword:000003ce
-"Name"="%COUNTRY_QA%"
+"Name"="Qatar"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\976] 0
 "CountryCode"=dword:000003d0
-"Name"="%COUNTRY_MN%"
+"Name"="Mongolia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\977] 0
 "CountryCode"=dword:000003d1
-"Name"="%COUNTRY_NP%"
+"Name"="Nepal"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\98] 0
 "CountryCode"=dword:00000062
-"Name"="%COUNTRY_IR%"
+"Name"="Iran, Islamic Republic of"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\993] 0
 "CountryCode"=dword:000003e1
-"Name"="%COUNTRY_TM%"
+"Name"="Turkmenistan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\994] 0
 "CountryCode"=dword:000003e2
-"Name"="%COUNTRY_AZ%"
+"Name"="Azerbaijan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\995] 0
 "CountryCode"=dword:000003e3
-"Name"="%COUNTRY_GE%"
+"Name"="Georgia"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\996] 0
 "CountryCode"=dword:000003e4
-"Name"="%COUNTRY_KG%"
+"Name"="Kyrgyzstan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Country List\\998] 0
 "CountryCode"=dword:000003e6
-"Name"="%COUNTRY_UZ%"
+"Name"="Uzbekistan"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Telephony\\Locations] 0
 "DisableCallWaiting"=dword:00000003
@@ -5685,247 +5685,247 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000401] 0
 "Layout File"="kbda1.dll"
-"Layout Text"="%ARABIC_101%"
+"Layout Text"="Arabic (101)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5084"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000402] 0
 "Layout File"="kbdbu.dll"
-"Layout Text"="%BULGARIAN_BDS%"
+"Layout Text"="Bulgarian BDS 5237-1978"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5136"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000405] 0
 "Layout File"="kbdcz.dll"
-"Layout Text"="%CZECH%"
+"Layout Text"="Czech"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5031"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000406] 0
 "Layout File"="kbdda.dll"
-"Layout Text"="%DANISH%"
+"Layout Text"="Danish"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5007"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000407] 0
 "Layout File"="kbdgr.dll"
-"Layout Text"="%GERMAN%"
+"Layout Text"="German"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5011"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000408] 0
 "Layout File"="kbdhe.dll"
-"Layout Text"="%GREEK%"
+"Layout Text"="Greek"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5046"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000409] 0
 "Layout File"="kbdus.dll"
-"Layout Text"="%US%"
+"Layout Text"="United States"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5000"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040a] 0
 "Layout File"="kbdsp.dll"
-"Layout Text"="%SPANISH%"
+"Layout Text"="Spanish"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5020"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040b] 0
 "Layout File"="kbdfi.dll"
-"Layout Text"="%FINNISH%"
+"Layout Text"="Finnish"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5009"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040c] 0
 "Layout File"="kbdfr.dll"
-"Layout Text"="%FRENCH%"
+"Layout Text"="French"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5010"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040d] 0
 "Layout File"="kbdheb.dll"
-"Layout Text"="%HEBREW%"
+"Layout Text"="Hebrew"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5083"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040e] 0
 "Layout File"="kbdhu.dll"
-"Layout Text"="%HUNGARIAN%"
+"Layout Text"="Hungarian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5033"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040f] 0
 "Layout File"="kbdic.dll"
-"Layout Text"="%ICELANDIC%"
+"Layout Text"="Icelandic"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5013"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000410] 0
 "Layout File"="kbdit.dll"
-"Layout Text"="%ITALIAN%"
+"Layout Text"="Italian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5015"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000411] 0
 "Layout File"="kbdjpn.dll"
-"Layout Text"="%JAPANESE%"
+"Layout Text"="Japanese"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5061"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000412] 0
 "Layout File"="kbdkor.dll"
-"Layout Text"="%KOREAN%"
+"Layout Text"="Korean"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5063"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000413] 0
 "Layout File"="kbdne.dll"
-"Layout Text"="%DUTCH%"
+"Layout Text"="Dutch"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5008"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000414] 0
 "Layout File"="kbdno.dll"
-"Layout Text"="%NORWEGIAN%"
+"Layout Text"="Norwegian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5018"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000415] 0
 "Layout File"="kbdpl1.dll"
-"Layout Text"="%POLISH_PROGRAMMERS%"
+"Layout Text"="Polish (Programmers)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5035"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000418] 0
 "Layout File"="kbdro.dll"
-"Layout Text"="%ROMANIAN_LEGACY%"
+"Layout Text"="Romanian (Legacy)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5037"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000419] 0
 "Layout File"="kbdru.dll"
-"Layout Text"="%RUSSIAN%"
+"Layout Text"="Russian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5055"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041a] 0
 "Layout File"="kbdcr.dll"
-"Layout Text"="%CROATIAN%"
+"Layout Text"="Croatian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5030"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041b] 0
 "Layout File"="kbdsl.dll"
-"Layout Text"="%SLOVAK%"
+"Layout Text"="Slovak"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5039"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041c] 0
 "Layout File"="kbdal.dll"
-"Layout Text"="%ALBANIAN%"
+"Layout Text"="Albanian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5029"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041d] 0
 "Layout File"="kbdsw.dll"
-"Layout Text"="%SWEDISH%"
+"Layout Text"="Swedish"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5022"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041e] 0
 "Layout File"="kbdth0.dll"
-"Layout Text"="%THAI_KEDMANEE%"
+"Layout Text"="Thai Kedmanee"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5079"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041f] 0
 "Layout File"="kbdtuq.dll"
-"Layout Text"="%TURKISH_Q%"
+"Layout Text"="Turkish Q"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5060"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000422] 0
 "Layout File"="kbdur.dll"
-"Layout Text"="%UKRAINIAN%"
+"Layout Text"="Ukrainian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5058"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000423] 0
 "Layout File"="kbdblr.dll"
-"Layout Text"="%BELARUSIAN%"
+"Layout Text"="Belarusian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5052"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000424] 0
 "Layout File"="kbdcr.dll"
-"Layout Text"="%SLOVENIAN%"
+"Layout Text"="Slovenian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5041"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000425] 0
 "Layout File"="kbdest.dll"
-"Layout Text"="%ESTONIAN%"
+"Layout Text"="Estonian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5042"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000426] 0
 "Layout File"="kbdlv.dll"
-"Layout Text"="%LATVIAN%"
+"Layout Text"="Latvian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5043"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000427] 0
 "Layout File"="kbdlt.dll"
-"Layout Text"="%LITHUANIAN_IBM%"
+"Layout Text"="Lithuanian IBM"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5045"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000429] 0
 "Layout File"="kbdfa.dll"
-"Layout Text"="%PERSIAN%"
+"Layout Text"="Persian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5124"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042a] 0
 "Layout File"="kbdvntc.dll"
-"Layout Text"="%VIETNAMESE%"
+"Layout Text"="Vietnamese"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5118"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042b] 0
 "Layout File"="kbdarme.dll"
-"Layout Text"="%ARMENIAN_EASTERN%"
+"Layout Text"="Armenian Eastern"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5120"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042c] 0
 "Layout File"="kbdazel.dll"
-"Layout Text"="%AZERI_LATIN%"
+"Layout Text"="Azeri Latin"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5117"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042f] 0
 "Layout File"="kbdmac.dll"
-"Layout Text"="%MACEDONIAN%"
+"Layout Text"="Macedonian (FYRO)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5109"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000437] 0
 "Layout File"="kbdgeo.dll"
-"Layout Text"="%GEORGIAN%"
+"Layout Text"="Georgian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5119"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000438] 0
 "Layout File"="kbdfo.dll"
-"Layout Text"="%FAEROESE%"
+"Layout Text"="Faeroese"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5108"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000439] 0
 "Layout File"="kbdindev.dll"
-"Layout Text"="%DEVANAGARI%"
+"Layout Text"="Devanagari - INSCRIPT"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5096"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000043f] 0
 "Layout File"="kbdkaz.dll"
-"Layout Text"="%KAZAKH%"
+"Layout Text"="Kazakh"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5113"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000440] 0
 "Layout File"="kbdkyr.dll"
-"Layout Text"="%KYRGYZ_CYRILLIC%"
+"Layout Text"="Kyrgyz Cyrillic"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5128"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000444] 0
 "Layout File"="kbdtat.dll"
-"Layout Text"="%TATAR%"
+"Layout Text"="Tatar"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5116"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000445] 0
 "Layout File"="kbdinben.dll"
-"Layout Text"="%BENGALI%"
+"Layout Text"="Bengali"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5135"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000447] 0
 "Layout File"="kbdinguj.dll"
-"Layout Text"="%GUJARATI%"
+"Layout Text"="Gujarati"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5097"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000044c] 0
 "Layout File"="kbdinmal.dll"
-"Layout Text"="%MALAYALAM%"
+"Layout Text"="Malayalam"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5099"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000044d] 0
 "Layout File"="kbdinasa.dll"
-"Layout Text"="%ASSAMESE%"
+"Layout Text"="ASSAMESE - INSCRIPT"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5177"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000455] 0
 "Layout File"="kbdbur.dll"
-"Layout Text"="%BURMESE%"
+"Layout Text"="Burmese"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5140"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000481] 0
@@ -5935,275 +5935,275 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000048f] 0
 "Layout File"="kbdeo.dll"
-"Layout Text"="%ESPERANTO%"
+"Layout Text"="Esperanto"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5142"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000807] 0
 "Layout File"="kbdsg.dll"
-"Layout Text"="%SWISS_GERMAN%"
+"Layout Text"="Swiss (German)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5024"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000809] 0
 "Layout File"="kbduk.dll"
-"Layout Text"="%UK%"
+"Layout Text"="United Kingdom"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5025"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000080a] 0
 "Layout File"="kbdla.dll"
-"Layout Text"="%LATIN_AMERICAN%"
+"Layout Text"="Latin American"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5017"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000080c] 0
 "Layout File"="kbdbe.dll"
-"Layout Text"="%BELGIAN_FRENCH%"
+"Layout Text"="Belgian (French)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5002"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000813] 0
 "Layout File"="kbdbe.dll"
-"Layout Text"="%BELGIAN_DUTCH%"
+"Layout Text"="Belgian (Dutch)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5001"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000816] 0
 "Layout File"="kbdpo.dll"
-"Layout Text"="%PORTUGESE%"
+"Layout Text"="Portuguese (Portugal)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5019"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000081a] 0
 "Layout File"="kbdycl.dll"
-"Layout Text"="%SERBIAN_LATIN%"
+"Layout Text"="Serbian (Latin)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5038"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000082c] 0
 "Layout File"="kbdaze.dll"
-"Layout Text"="%AZERI_CYRILLIC%"
+"Layout Text"="Azeri Cyrillic"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5115"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000843] 0
 "Layout File"="kbduzb.dll"
-"Layout Text"="%UZBEK_CYRILLIC%"
+"Layout Text"="Uzbek (Cyrillic)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5114"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000c0c] 0
 "Layout File"="kbdfc.dll"
-"Layout Text"="%CANADIAN_FRENCH%"
+"Layout Text"="Canadian French (Legacy)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5005"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000c1a] 0
 "Layout File"="kbdycc.dll"
-"Layout Text"="%SERBIAN_CYRILLIC%"
+"Layout Text"="Serbian (Cyrillic)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5057"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000100c] 0
 "Layout File"="kbdsf.dll"
-"Layout Text"="%SWISS_FRENCH%"
+"Layout Text"="Swiss (French)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5023"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00001809] 0
 "Layout File"="kbdir.dll"
-"Layout Text"="%IRISH%"
+"Layout Text"="Irish"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5014"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010401] 0
 "Layout File"="kbda2.dll"
-"Layout Text"="%ARABIC_102%"
+"Layout Text"="Arabic (102)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5085"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010405] 0
 "Layout File"="kbdcz1.dll"
 "Layout Id"="0005"
-"Layout Text"="%CZECH_QWERTY%"
+"Layout Text"="Czech (QWERTY)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5032"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010407] 0
 "Layout File"="kbdgr1.dll"
-"Layout Text"="%GERMAN_IBM%"
+"Layout Text"="German (IBM)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5012"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010408] 0
 "Layout File"="kbdhe220.dll"
 "Layout Id"="0016"
-"Layout Text"="%GREEK_220%"
+"Layout Text"="Greek (220)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5048"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010409] 0
 "Layout File"="kbddv.dll"
 "Layout Id"="0002"
-"Layout Text"="%US_DVORAK%"
+"Layout Text"="US-Dvorak"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5092"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010410] 0
 "Layout File"="kbdit142.dll"
 "Layout Id"="0003"
-"Layout Text"="%ITALIAN_142%"
+"Layout Text"="Italian (142)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5016"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010415] 0
 "Layout File"="kbdpl.dll"
 "Layout Id"="0007"
-"Layout Text"="%POLISH_214%"
+"Layout Text"="Polish (214)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5036"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010416] 0
 "Layout File"="kbdbr.dll"
 "Layout Id"="001D"
-"Layout Text"="%PORTUGESE_BRAZILIAN%"
+"Layout Text"="Portuguese (Brazilian ABNT2)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5126"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010418] 0
 "Layout File"="kbdrost.dll"
-"Layout Text"="%ROMANIAN_STANDARD%"
+"Layout Text"="Romanian (Standard)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5175"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010419] 0
 "Layout File"="kbdru1.dll"
 "Layout Id"="0008"
-"Layout Text"="%RUSSIAN_TYPEWRITER%"
+"Layout Text"="Russian (Typewriter)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5056"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001041b] 0
 "Layout File"="kbdsl1.dll"
 "Layout Id"="0013"
-"Layout Text"="%SLOVAK_QWERTY%"
+"Layout Text"="Slovak (QWERTY)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5040"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001041e] 0
 "Layout File"="kbdth1.dll"
-"Layout Text"="%THAI_PATTACHOTE%"
+"Layout Text"="Thai Pattachote"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5080"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001041f] 0
 "Layout File"="kbdtuf.dll"
-"Layout Text"="%TURKISH_F%"
+"Layout Text"="Turkish F"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5059"
 "Layout Id"="0014"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010422] 0
 "Layout File"="kbdurs.dll"
-"Layout Text"="%UKRAINIAN_STUDENT%"
+"Layout Text"="Ukrainian (Student)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5141"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010427] 0
 "Layout File"="kbdlt1.dll"
 "Layout Id"="0027"
-"Layout Text"="%LITHUANIAN%"
+"Layout Text"="Lithuanian"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5088"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001042b] 0
 "Layout File"="kbdarmw.dll"
-"Layout Text"="%ARMENIAN_WESTERN%"
+"Layout Text"="Armenian Western"
 "Layout Id"="0025"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5121"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001043b] 0
 "Layout File"="kbdsmsno.dll"
 "Layout Id"="002c"
-"Layout Text"="%SAMI_EXTENDED_NORWAY%"
+"Layout Text"="Sami Extended Norway"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5143"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00011009] 0
 "Layout File"="kbdcan.dll"
 "Layout Id"="0020"
-"Layout Text"="%CANADIAN_MULTILINGUAL%"
+"Layout Text"="Canadian Multilingual Standard"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5110"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020401] 0
 "Layout File"="kbda3.dll"
-"Layout Text"="%ARABIC_102_AZERTY%"
+"Layout Text"="Arabic (102) AZERTY"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5086"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020402] 0
 "Layout File"="kbdbgt.dll"
-"Layout Text"="%BULGARIAN_PHONETIC%"
+"Layout Text"="Bulgarian phonetic classic"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5134"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020407] 0
 "Layout File"="kbdgre1.dll"
-"Layout Text"="%GERMAN_EXTENDED1%"
+"Layout Text"="German Extended (E1)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5143"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020409] 0
 "Layout File"="kbdusx.dll"
 "Layout Id"="0001"
-"Layout Text"="%US_INTERNATIONAL%"
+"Layout Text"="US International"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5026"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0002041e] 0
 "Layout File"="kbdth2.dll"
-"Layout Text"="%THAI_KEDMANEE_NON_SHIFTLOCK%"
+"Layout Text"="Thai Kedmanee (non-ShiftLock)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5081"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00030402] 0
 "Layout File"="kbdbga.dll"
-"Layout Text"="%BULGARIAN_PHONETIC_BDS%"
+"Layout Text"="Bulgarian phonetic BDS 5237-2006"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5135"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00030408] 0
 "Layout File"="kbdhela2.dll"
 "Layout Id"="0017"
-"Layout Text"="%GREEK_220_LATIN%"
+"Layout Text"="Greek (220) Latin"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5050"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00030409] 0
 "Layout File"="kbdusl.dll"
 "Layout Id"="001A"
-"Layout Text"="%US_DVORAK_LEFT%"
+"Layout Text"="US Dvorak for left hand"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5027"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0003041e] 0
 "Layout File"="kbdth3.dll"
-"Layout Text"="%THAI_PATTACHOTE_NON_SHIFTLOCK%"
+"Layout Text"="Thai Pattachote (non-ShiftLock)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5082"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00040407] 0
 "Layout File"="kbdgrist.dll"
 "Layout Id"="0012"
-"Layout Text"="%GERMAN_RISTOME%"
+"Layout Text"="German (RISTOME)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5137"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00040408] 0
 "Layout File"="kbdhela3.dll"
 "Layout Id"="0011"
-"Layout Text"="%GREEK_319_LATIN%"
+"Layout Text"="Greek (319) Latin"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5051"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00040409] 0
 "Layout File"="kbdusr.dll"
 "Layout Id"="001B"
-"Layout Text"="%US_DVORAK_RIGHT%"
+"Layout Text"="US Dvorak for right hand"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5028"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050407] 0
 "Layout File"="kbdgneo.dll"
-"Layout Text"="%GERMAN_NEO%"
+"Layout Text"="German (NEO-1.1)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5138"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050408] 0
 "Layout File"="kbdgkl.dll"
 "Layout Id"="0019"
-"Layout Text"="%GREEK_LATIN%"
+"Layout Text"="Greek Latin"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5047"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050409] 0
 "Layout File"="kbdusa.dll"
 "Layout Id"="000B"
-"Layout Text"="%US_ARABIC%"
+"Layout Text"="US English (IBM Arabic 238_L)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5123"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050429] 0
 "Layout File"="kbdfar.dll"
 "Layout Id"="003a"
-"Layout Text"="%PERSIAN_STANDARD%"
+"Layout Text"="Persian (Standard)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5213"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00060407] 0
 "Layout File"="kbdgerg.dll"
-"Layout Text"="%GERMAN_ERGO%"
+"Layout Text"="German (de_ergo)"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5139"
 
 [SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00060409] 0
 "Layout File"="kbdcmk.dll"
 "Layout Id"="00D3"
-"Layout Text"="%COLEMAK%"
+"Layout Text"="Colemak"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5145"
 
 [SYSTEM\\ControlSet001\\Control\\Lsa] 0
@@ -7352,8 +7352,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000001
 
 [SYSTEM\\ControlSet001\\Services\\AudioSrv] 0
-"DisplayName"="%AUDIO_SERVICE%"
-"Description"="%AUDIO_SERVICE_DESCRIPTION%"
+"DisplayName"="Audio Service"
+"Description"="Provides audio facilities to applications"
 "ErrorControl"=dword:00000000
 "Group"="AudioGroup"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\audiosrv.exe"
@@ -7362,8 +7362,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000010
 
 [SYSTEM\\ControlSet001\\Services\\BITS] 0
-"DisplayName"="%BITS_SERVICE%"
-"Description"="%BITS_SERVICE_DESCRIPTION%"
+"DisplayName"="Background Intelligent Transfer Service"
+"Description"="Transfers files in the background using idle network bandwidth."
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
 "ObjectName"="LocalSystem"
@@ -7381,8 +7381,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000001
 
 [SYSTEM\\ControlSet001\\Services\\Browser] 0
-"DisplayName"="%BROWSER_SERVICE%"
-"Description"="%BROWSER_SERVICE_DESCRIPTION%"
+"DisplayName"="Computer Browser"
+"Description"="Maintains an updated list of computers on the network and supplies this list to computers designated as browsers."
 "DependOnService"=str(7):"LanmanWorkstation\0LanmanServer\0"
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
@@ -7394,8 +7394,8 @@ WINE REGISTRY Version 2
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\browser.dll"
 
 [SYSTEM\\ControlSet001\\Services\\DcomLaunch] 0
-"DisplayName"="%DCOMLAUNCH_SERVICE%"
-"Description"="%DCOMLAUNCH_SERVICE_DESCRIPTION%"
+"DisplayName"="DcomLaunch service"
+"Description"="DcomLaunch service stub."
 "ErrorControl"=dword:00000001
 "Group"="Event log"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k DcomLaunch"
@@ -7407,8 +7407,8 @@ WINE REGISTRY Version 2
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\dcomlaunch.dll"
 
 [SYSTEM\\ControlSet001\\Services\\EventLog] 0
-"DisplayName"="%EVENTLOG_SERVICE%"
-"Description"="%EVENTLOG_SERVICE_DESCRIPTION%"
+"DisplayName"="Event Logger"
+"Description"="Logs events or messages sent by the operating system in a database accessible via the event log viewer."
 "ErrorControl"=dword:00000000
 "Group"="Event Log"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\eventlog.exe"
@@ -7479,8 +7479,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000001
 
 [SYSTEM\\ControlSet001\\Services\\lanmanserver] 0
-"DisplayName"="%SERVER_SERVICE%"
-"Description"="%SERVER_SERVICE_DESCRIPTION%"
+"DisplayName"="Server"
+"Description"="Supports sharing for file, printers and resources on the network."
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
 "ObjectName"="LocalSystem"
@@ -7491,8 +7491,8 @@ WINE REGISTRY Version 2
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\srvsvc.dll"
 
 [SYSTEM\\ControlSet001\\Services\\lanmanworkstation] 0
-"DisplayName"="%WORKSTATION_SERVICE%"
-"Description"="%WORKSTATION_SERVICE_DESCRIPTION%"
+"DisplayName"="Workstation"
+"Description"="Responsible for creating and maintaining network connections to servers."
 "ErrorControl"=dword:00000001
 "Group"="NetworkProvider"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
@@ -7520,8 +7520,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\MSIServer] 0
 "DependOnService"=str(7):"RPCSS\0"
-"DisplayName"="%MSISERVER_SERVICE%"
-"Description"="%MSISERVER_SERVICE_DESCRIPTION%"
+"DisplayName"="ReactOS Installer"
+"Description"="Controls installation, maintenance, and removal of software packaged as an MSI (Windows Installer)."
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"%SystemRoot%\\system32\\msiexec.exe /V"
 "ObjectName"="LocalSystem"
@@ -7552,8 +7552,8 @@ WINE REGISTRY Version 2
 "DisplayName"="NDIS Usermode I/O Protocol"
 
 [SYSTEM\\ControlSet001\\Services\\NetLogon] 0
-"DisplayName"="%NETLOGON_SERVICE%"
-"Description"="%NETLOGON_SERVICE_DESCRIPTION%"
+"DisplayName"="Net Logon"
+"Description"="Sets up a secure channel to a domain controller for domain authentication."
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"%SystemRoot%\\system32\\lsass.exe"
 "Start"=dword:00000003
@@ -7779,8 +7779,8 @@ WINE REGISTRY Version 2
 "101300D6101880D6"=hex:00,00,00,00,00,00,00,00
 
 [SYSTEM\\ControlSet001\\Services\\PlugPlay] 0
-"DisplayName"="%PLUGPLAY_SERVICE%"
-"Description"="%PLUGPLAY_SERVICE_DESCRIPTION%"
+"DisplayName"="Plug and Play"
+"Description"="Detects hardware changes and installs needed software if possible."
 "ErrorControl"=dword:00000001
 "Group"="PlugPlay"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k DcomLaunch"
@@ -7798,8 +7798,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000001
 
 [SYSTEM\\ControlSet001\\Services\\Rpcss] 0
-"DisplayName"="%RPCSS_SERVICE%"
-"Description"="%RPCSS_SERVICE_DESCRIPTION%"
+"DisplayName"="Remote Procedure Call"
+"Description"="RPC subsystem which is responsible for Remote Procedure Calls on the local machine."
 "ErrorControl"=dword:00000001
 "FailureActions"=hex:00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,00,00,00,00,02,00,00,00,60,ea,00,00
 "Group"="COM Infrastructure"
@@ -7817,8 +7817,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\SamSs] 0
 "DependOnService"=str(7):"RPCSS\0"
-"Description"="%SAMSS_SERVICE_DESCRIPTION%"
-"DisplayName"="%SAMSS_SERVICE%"
+"Description"="The startup of this service signals other services that the Security Accounts Manager (SAM) is ready to accept requests.  Disabling this service will prevent other services in the system from being notified when the SAM is ready, which may in turn cause those services to fail to start correctly.  This service should not be disabled."
+"DisplayName"="Security Accounts Manager"
 "ErrorControl"=dword:00000001
 "Group"="LocalValidation"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\lsass.exe"
@@ -7828,8 +7828,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\Schedule] 0
 "DependOnService"=str(7):"RPCSS\0"
-"Description"="%SCHEDULE_SERVICE_DESCRIPTION%"
-"DisplayName"="%SCHEDULE_SERVICE%"
+"Description"="Allows starting of programs at specific times."
+"DisplayName"="Scheduler service"
 "ErrorControl"=dword:00000001
 "Group"="SchedulerGroup"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
@@ -7843,8 +7843,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\Seclogon] 0
 "DependOnService"=str(7):"RPCSS\0"
-"Description"="%SECLOGON_SERVICE_DESCRIPTION%"
-"DisplayName"="%SECLOGON_SERVICE%"
+"Description"="Allows to start processes under alternative credentials."
+"DisplayName"="Secondary Logon"
 "ErrorControl"=dword:00000001
 "Group"="SchedulerGroup"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
@@ -7858,8 +7858,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\Spooler] 0
 "DependOnService"=str(7):"RPCSS\0"
-"Description"="%SPOOLER_SERVICE_DESCRIPTION%"
-"DisplayName"="%SPOOLER_SERVICE%"
+"Description"="Loads files to memory for later printing."
+"DisplayName"="Printer Spooler"
 "ErrorControl"=dword:00000001
 "FailureActions"=hex:60,54,00,00,00,00,00,00,00,00,00,00,03,00,00,00,00,00,00,00,01,00,00,00,60,ea,00,00,01,00,00,00,60,ea,00,00,00,00,00,00,00,00,00,00
 "Group"="SpoolerGroup"
@@ -7875,8 +7875,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000001
 
 [SYSTEM\\ControlSet001\\Services\\tcpsvcs] 0
-"Description"="%TCPSVCS_SERVICE_DECRIPTION%"
-"DisplayName"="%TCPSVCS_SERVICE%"
+"Description"="Supports the following TCP/IP services: Chargen, Daytime, Discard, Echo, QOTD."
+"DisplayName"="Simple TCP/IP Services"
 "ErrorControl"=dword:00000001
 "Group"="Network"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\tcpsvcs.exe"
@@ -7885,8 +7885,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000020
 
 [SYSTEM\\ControlSet001\\Services\\telnetd] 0
-"Description"="%TELNETD_SERVICE_DESCRIPTION%"
-"DisplayName"="%TELNETD_SERVICE%"
+"Description"="ReactOS Telnet Service"
+"DisplayName"="ReactOS Telnet Service"
 "ErrorControl"=dword:00000001
 "Group"="Network"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\telnetd.exe"
@@ -7895,8 +7895,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000020
 
 [SYSTEM\\ControlSet001\\Services\\Themes] 0
-"DisplayName"="%THEMES_SERVICE%"
-"Description"="%THEMES_SERVICE_DESCRIPTION%"
+"DisplayName"="Themes"
+"Description"="Themes support"
 "ErrorControl"=dword:00000001
 "FailureActions"=hex:80,51,01,00,00,00,00,00,00,00,00,00,03,00,00,00,00,00,00,00,01,00,00,00,60,ea,00,00,01,00,00,00,60,ea,00,00,00,00,00,00,00,00,00,00
 "Group"="UIGroup"
@@ -7953,8 +7953,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\winmgmt] 0
 "DependOnService"=str(7):"RPCSS\0"
-"DisplayName"="%WINMGMT_SERVICE%"
-"Description"="%WINMGMT_SERVICE_DESCRIPTION%"
+"DisplayName"="ReactOS Management Infrastructure"
+"Description"="Provides interface to system management information."
 "ErrorControl"=dword:00000001
 "Group"="WMI"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
@@ -7967,8 +7967,8 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\ControlSet001\\Services\\WlanSvc] 0
 "DependOnService"=str(7):"RPCSS\0"
-"DisplayName"="%WLANSVC_SERVICE%"
-"Description"="%WLANSVC_SERVICE_DESCRIPTION%"
+"DisplayName"="WLAN Service"
+"Description"="WLAN Service"
 "ErrorControl"=dword:00000001
 "Group"="TDI"
 "ImagePath"=str(2):"%SystemRoot%\\system32\\wlansvc.exe"
@@ -7977,8 +7977,8 @@ WINE REGISTRY Version 2
 "Type"=dword:00000110
 
 [SYSTEM\\ControlSet001\\Services\\wuauserv] 0
-"DisplayName"="%WUAUSERV_SERVICE%"
-"Description"="%WUAUSERV_SERVICE_DESCRIPTION%"
+"DisplayName"="Automatic Updates"
+"Description"="AutoUpdate Service stub."
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"%SystemRoot%\\system32\\svchost.exe -k netsvcs"
 "ObjectName"="LocalSystem"

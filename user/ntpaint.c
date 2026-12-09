@@ -186,6 +186,39 @@ static LRESULT CALLBACK upproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+/* a parent without WS_CLIPCHILDREN that updates its child in its WM_PAINT before painting itself white over
+   it all (as comctl32's list view its header); the child red */
+static HWND oc_child;
+static LRESULT CALLBACK oc_parent(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_PAINT) {
+        UpdateWindow(oc_child);
+        PAINTSTRUCT ps;
+        RECT r;
+        HDC d = BeginPaint(h, &ps);
+        GetClientRect(h, &r);
+        FillRect(d, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static LRESULT CALLBACK oc_kid(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        RECT r;
+        HDC d = BeginPaint(h, &ps);
+        GetClientRect(h, &r);
+        HBRUSH red = CreateSolidBrush(RGB(200, 0, 0));
+        FillRect(d, &r, red);
+        DeleteObject(red);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -877,6 +910,36 @@ int main(int argc, char **argv)
         if (s1 && s2 && kind == COMPLEXREGION && b.left == 0 && b.top == 0 && b.right == 100 && b.bottom == 80 && in &&
             !corner && at_mid == k && at_corner == h && at_cmid == k && s3 && after == ERROR)
             printf("ntpaint: window region kept, hit tests keep to it\n");
+    }
+    {   /* children over a parent without WS_CLIPCHILDREN: painted after it (UpdateWindow of the child from the
+           parent's WM_PAINT waits for it), and again when only the parent is invalidated */
+        WNDCLASSW pc = { 0, oc_parent, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NotOverParent" },
+                  kc = { 0, oc_kid, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NotOverKid" };
+        RegisterClassW(&pc);
+        RegisterClassW(&kc);
+        HWND p = CreateWindowExW(0, L"NotOverParent", L"over", WS_POPUP, 300, 300, 120, 80, 0, 0, GetModuleHandleW(0), 0);
+        oc_child = CreateWindowExW(0, L"NotOverKid", L"", WS_CHILD | WS_VISIBLE, 10, 10, 50, 20, p, 0, GetModuleHandleW(0), 0);
+        ShowWindow(p, SW_SHOWNOACTIVATE);
+        MSG pm;
+        for (int i = 0; i < 5; i++) {
+            while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+                DispatchMessageW(&pm);
+            Sleep(10);
+        }
+        HDC d = GetDC(p);
+        COLORREF k1 = GetPixel(d, 20, 15), o1 = GetPixel(d, 100, 60);
+        InvalidateRect(p, 0, TRUE);
+        for (int i = 0; i < 5; i++) {
+            while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+                DispatchMessageW(&pm);
+            Sleep(10);
+        }
+        COLORREF k2 = GetPixel(d, 20, 15);
+        ReleaseDC(p, d);
+        DestroyWindow(p);
+        printf("ntpaint: over children %06lx %06lx; again %06lx\n", k1, o1, k2);
+        if (k1 == RGB(200, 0, 0) && o1 == RGB(255, 255, 255) && k2 == RGB(200, 0, 0))
+            printf("ntpaint: children painted after a parent that covers them\n");
     }
     printf("ntpaint: done\n");
     return 0;

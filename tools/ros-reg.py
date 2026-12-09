@@ -76,8 +76,16 @@ def fields(line):
 
 
 def parse(path, strings):
-    """(root, key, name, type, data) of each AddReg line"""
+    """(root, key, name, type, data) of each AddReg line ([Strings], the English ones, wherever they stand)"""
     out, section = [], None
+    for line in inf_lines(path):                # (the strings first: the file uses them before it lists them)
+        m = re.match(r"^\[(.*)\]$", line)
+        if m:
+            section = m.group(1).lower()
+        elif section == "strings":
+            k, _, v = line.partition("=")
+            strings[k.strip().lower()] = fields(v)[0] or ""
+    section = None
     for line in inf_lines(path):
         m = re.match(r"^\[(.*)\]$", line)
         if m:

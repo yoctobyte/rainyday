@@ -1654,9 +1654,13 @@ static void wake(struct gthr *t)
     }
 }
 
-/* part of a window's client area (r: client coordinates; 0: all of it) to be painted */
+static void frame_dirty(uint32_t w);
+
+/* part of a window's client area (r: client coordinates; 0: all of it) to be painted; a window without
+   WS_CLIPCHILDREN: the children it covers too (its painting covers theirs: as win32k's IntInvalidateWindows) */
 static void invalidate(uint32_t w, const int32_t *r, int erase)
 {
+    static int depth;
     int32_t *rc = (int32_t *)AREA(WND(w, rcClient));
     int32_t a[4] = { 0, 0, rc[2] - rc[0], rc[3] - rc[1] };
     if (r) {
@@ -1687,6 +1691,23 @@ static void invalidate(uint32_t w, const int32_t *r, int erase)
     struct gthr *t = thread_of(w);
     if (t)
         wake(t);
+    if ((A32(WND(w, style)) & 0x02000000u /* WS_CLIPCHILDREN */) || depth > 32)
+        return;
+    int32_t s[4] = { a[0] + rc[0], a[1] + rc[1], a[2] + rc[0], a[3] + rc[1] };       /* (screen) */
+    depth++;
+    for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t k = OFF(ch);
+        if (!(A32(WND(k, style)) & WS_VISIBLE))
+            continue;
+        const int32_t *kw = (const int32_t *)AREA(WND(k, rcWindow)), *kc = (const int32_t *)AREA(WND(k, rcClient));
+        if (s[0] >= kw[2] || s[2] <= kw[0] || s[1] >= kw[3] || s[3] <= kw[1])
+            continue;
+        if (s[0] < kc[0] || s[1] < kc[1] || s[2] > kc[2] || s[3] > kc[3])
+            frame_dirty(k);             /* (its frame covered too) */
+        int32_t kr[4] = { s[0] - kc[0], s[1] - kc[1], s[2] - kc[0], s[3] - kc[1] };
+        invalidate(k, kr, erase);
+    }
+    depth--;
 }
 
 /* painted (or no longer to be): all of it (partial validation: later, with regions) */
@@ -1939,9 +1960,32 @@ static void painted_now(struct call *c, void *state, const void *res, uint32_t l
     callback_finish(c, s->value);
 }
 
+/* a parent without WS_CLIPCHILDREN still owes a paint over w (that paint will cover it: w waits, painted after
+   it; win32k instead takes w's area out of the parent's update region, IntValidateParents) */
+static int parent_owes(uint32_t w)
+{
+    const int32_t *ww = (const int32_t *)AREA(WND(w, rcWindow));
+    uint32_t p = w;
+    for (int n = 0; n < 32; n++) {
+        uint64_t pp = A64(WND(p, spwndParent));
+        if (!pp || OFF(pp) == desk_wnd)
+            return 0;
+        p = OFF(pp);
+        if (A32(WND(p, style)) & 0x02000000u /* WS_CLIPCHILDREN */)
+            return 0;
+        struct upd *u = upd_find(p);
+        if (u && u->r[0] < u->r[2] && u->r[1] < u->r[3]) {
+            const int32_t *pc = (const int32_t *)AREA(WND(p, rcClient));
+            if (u->r[0] + pc[0] < ww[2] && u->r[2] + pc[0] > ww[0] && u->r[1] + pc[1] < ww[3] && u->r[3] + pc[1] > ww[1])
+                return 1;
+        }
+    }
+    return 0;
+}
+
 static void paint_now(struct call *c, uint32_t w, uint64_t value)
 {
-    struct paint_now *s = upd_find(w) && visible(w) ? calloc(1, sizeof *s) : 0;
+    struct paint_now *s = upd_find(w) && visible(w) && !parent_owes(w) ? calloc(1, sizeof *s) : 0;
     if (!s) {
         done_value(c, value);
         return;
