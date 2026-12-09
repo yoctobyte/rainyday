@@ -2152,8 +2152,18 @@ void nt_user_begin_paint(struct call *c)
     s->hdc = hdc;
     s->w = w;
     s->erase = erase;
-    if (u)
+    if (u) {
         memcpy(s->r, u->r, 16);
+        /* (its DC clipped to the update area, as win32k: WM_ERASEBKGND, whole-window fills leave the rest
+           alone. A toolbar re-enabling some buttons erases those, not the others.) */
+        uint64_t cls = A64(WND(w, pcls));
+        uint32_t fl = 0x10000u /* DCX_USESTYLE */ | 0x200u /* DCX_INTERSECTUPDATE */;
+        if (cls && (A32(OFF(cls) + W32K_CLS_style) & 0x80u /* CS_PARENTDC */))
+            fl |= 0x20u;                /* DCX_PARENTCLIP */
+        int32_t *cr = (int32_t *)AREA(WND(w, rcClient)), us[4];
+        us[0] = u->r[0] + cr[0], us[1] = u->r[1] + cr[1], us[2] = u->r[2] + cr[0], us[3] = u->r[3] + cr[1];
+        gdi_dc_flags(hdc, fl, 0, us);
+    }
     validate(w);
     if (frame) {                        /* (the frame first, as Windows: WM_NCPAINT, the whole of it) */
         wnd_call(c, w, WM_NCPAINT, 1, 0, 0, -1, nc_painted, s);

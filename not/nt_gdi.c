@@ -79,6 +79,7 @@ struct gobj {
     uint32_t *pe;                       /* palettes: their entries (PALETTEENTRY: R, G, B, flags) */
     int npe;
     uint64_t hpal;                      /* DCs: the palette selected (0: the default) */
+    int doomed;                         /* bitmaps: deleted while selected (freed when let go, as Windows) */
     int32_t brush_org[2];               /* DCs: the brush origin, as the batch has it (DC_ATTR's is ahead of it) */
     struct rset *vis;                   /* (GetDCEx's region or update, device coordinates: SelectClipRgn's
                                            NULL does not take it away) */
@@ -2425,11 +2426,39 @@ void nt_gdi_get_stock_object(struct call *c)
     done_value(c, i < 21 ? stock[i] : 0);
 }
 
-/* NtGdiDeleteObjectApp(h): the caller's own (stock objects stay) */
+/* NtGdiDeleteObjectApp(h): the caller's own (stock objects stay). A bitmap still selected into a DC lives on
+   till it is let go (selected out, its DC deleted): comctl32's image lists delete theirs and then blit from the
+   DC. */
 static void deleted_unmapped(struct call *c, int64_t r)
 {
     (void)r;
-    done_value(c, 1);
+    done_value(c, c->v[0]);
+}
+
+static int bitmap_selected(uint64_t h)
+{
+    for (uint32_t i = 0; i < NGOBJ; i++)
+        if (gobjs[i] && gobjs[i]->type == LO_DC && gobjs[i]->hbm == h)
+            return 1;
+    return 0;
+}
+
+/* a bitmap let go: freed if it was deleted meanwhile; replies v (unmapping a DIB section's memory first) */
+static void bitmap_let_go(struct call *c, uint64_t h, uint64_t v)
+{
+    struct gobj *o = h ? gobjs[h & 0xFFFF] : 0;
+    if (!o || o->type != LO_BITMAP || !o->doomed || bitmap_selected(h)) {
+        done_value(c, v);
+        return;
+    }
+    uint64_t size, bits = dib_memory(o, &size);
+    gobj_free(h);
+    if (bits) {
+        c->v[0] = v;
+        delegate(c, deleted_unmapped, L_munmap, bits, size, 0, 0, 0, 0);
+        return;
+    }
+    done_value(c, v);
 }
 
 void nt_gdi_delete_object_app(struct call *c)
@@ -2439,6 +2468,17 @@ void nt_gdi_delete_object_app(struct call *c)
     if (!o || o->pid != c->q.pid || (h & GDI_HANDLE_STOCK) ||
         (uint16_t)(h >> 16) != *(uint16_t *)AREA(GE(h & 0xFFFF) + W32K_GDI_TABLE_ENTRY_FullUnique)) {
         done_value(c, (h & GDI_HANDLE_STOCK) ? 1 : 0);
+        return;
+    }
+    if (o->type == LO_BITMAP && bitmap_selected(h)) {
+        o->doomed = 1;
+        done_value(c, 1);
+        return;
+    }
+    if (o->type == LO_DC && o->hbm) {
+        uint64_t hbm = o->hbm;
+        gobj_free(h);
+        bitmap_let_go(c, hbm, 1);
         return;
     }
     uint64_t size, bits = dib_memory(o, &size);
@@ -2613,7 +2653,7 @@ void nt_gdi_select_bitmap(struct call *c)
     uint64_t old = dc->hbm ? dc->hbm : stock[20];
     dc->hbm = arg(c, 1) == stock[20] ? 0 : arg(c, 1);
     dc_vis(dc, b->bm->width, b->bm->height);
-    done_value(c, old);
+    bitmap_let_go(c, old, old);
 }
 
 /* NtGdiGetDCObject-like: a DC's colours and origin */
@@ -2664,6 +2704,14 @@ struct img {
     uint32_t pal[256], masks[3], ncolors;
 };
 
+/* a 32-bit DIB's fourth bytes are its alpha: BI_RGB, or BI_BITFIELDS with the standard masks (the top byte left
+   free: comctl32's toolbar strips, V4 headers with an alpha mask) */
+static int img_alpha_bytes(const struct img *g)
+{
+    return g->bpp == 32 && (!g->bitfields || (g->masks[0] == 0xFF0000 && g->masks[1] == 0xFF00 && g->masks[2] == 0xFF));
+}
+
+
 static uint32_t mask_chan(uint32_t v, uint32_t m)
 {
     if (!m)
@@ -2706,7 +2754,7 @@ static int img_has_alpha(const struct img *g)
 {
     if (g->px)
         return g->a != 0;
-    if (!g->bits || g->bpp != 32 || g->bitfields)
+    if (!g->bits || !img_alpha_bytes(g))
         return 0;
     for (int y = 0; y < g->h; y++) {
         const uint8_t *row = g->bits + (size_t)y * g->stride;
@@ -2807,7 +2855,7 @@ static int dc_source(struct gobj *dc, struct img *g, int32_t *ox, int32_t *oy, s
    AC_SRC_ALPHA has them); else none: opaque */
 static void alpha_take(struct surf *s, const struct img *g)
 {
-    if (!g->bits || g->bpp != 32 || g->bitfields)
+    if (!g->bits || !img_alpha_bytes(g))
         return;
     int any = 0;
     for (int y = 0; y < g->h && !any; y++) {
@@ -3126,7 +3174,7 @@ void gdi_dibs_push(void)
                 uint32_t p = o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] & 0xFFFFFF;
                 if (img_px(&d->g, x, y) != p)
                     raw_put(&d->g, row, x, p), changed = 1;
-                if (o->bm->a && d->g.bpp == 32 && !d->g.bitfields) {   /* (its alpha: the fourth bytes, as the next
+                if (o->bm->a && img_alpha_bytes(&d->g)) {   /* (its alpha: the fourth bytes, as the next
                                                                           pull takes them back) */
                     uint8_t a = o->bm->a[(size_t)y * (size_t)d->g.w + (size_t)x];
                     if (row[4 * x + 3] != a)
@@ -3239,7 +3287,7 @@ void nt_gdi_get_dibits_internal(struct call *c)
         int y = g.topdown ? (int)(start + i) : H - 1 - (int)(start + i);
         for (int x = 0; x < W; x++)
             raw_put(&g, out + (size_t)i * g.stride, x, b->bm->px[(size_t)y * (size_t)W + (size_t)x] & 0xFFFFFF);
-        if (b->bm->a && g.bpp == 32 && !g.bitfields)    /* (its alpha in the fourth bytes) */
+        if (b->bm->a && img_alpha_bytes(&g))    /* (its alpha in the fourth bytes) */
             for (int x = 0; x < W; x++)
                 out[(size_t)i * g.stride + 4 * (size_t)x + 3] = b->bm->a[(size_t)y * (size_t)W + (size_t)x];
     }

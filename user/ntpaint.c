@@ -159,6 +159,22 @@ static LRESULT CALLBACK cbt_refuse(int code, WPARAM w, LPARAM l)
     return CallNextHookEx(0, code, w, l);
 }
 
+/* WM_PAINT filling its whole client area: BeginPaint's DC is clipped to the update area */
+static HBRUSH up_brush;
+static LRESULT CALLBACK upproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        RECT r;
+        HDC d = BeginPaint(h, &ps);
+        GetClientRect(h, &r);
+        FillRect(d, &r, up_brush);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -680,10 +696,67 @@ int main(int argc, char **argv)
         SelectObject(m, old);
         DeleteDC(m);
         DeleteObject(sec);
-        if (a1 == 0x80402010u && a2 == 0xFF00FF00u && b1 == 0x80402010u)
+        /* the same from a V4 header with BI_BITFIELDS, the standard masks (comctl32's toolbar strips) */
+        BITMAPV4HEADER v4 = { sizeof v4, 4, -4, 1, 32, BI_BITFIELDS };
+        v4.bV4RedMask = 0xFF0000, v4.bV4GreenMask = 0xFF00, v4.bV4BlueMask = 0xFF, v4.bV4AlphaMask = 0xFF000000u;
+        HBITMAP sec2 = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&dst, 0, 0);
+        HDC m2 = CreateCompatibleDC(0);
+        HGDIOBJ old2 = SelectObject(m2, sec2);
+        StretchDIBits(m2, 0, 0, 4, 4, 0, 0, 4, 4, src, (BITMAPINFO *)&v4, DIB_RGB_COLORS, SRCCOPY);
+        GdiFlush();
+        DWORD c1 = dst[1];
+        SelectObject(m2, old2);
+        DeleteDC(m2);
+        DeleteObject(sec2);
+        if (a1 == 0x80402010u && a2 == 0xFF00FF00u && b1 == 0x80402010u && c1 == 0x80402010u)
             printf("ntpaint: DIB section alpha kept\n");
         else
-            printf("ntpaint: DIB section alpha %08lx %08lx %08lx\n", a1, a2, b1);
+            printf("ntpaint: DIB section alpha %08lx %08lx %08lx v4 %08lx\n", a1, a2, b1, c1);
+    }
+    {
+        /* a bitmap deleted while selected lives on till it is let go (comctl32's image lists: saturate_image) */
+        BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), 4, -4, 1, 32, BI_RGB } };
+        DWORD *p, *q;
+        HDC m = CreateCompatibleDC(0), n = CreateCompatibleDC(0);
+        HBITMAP s1 = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&p, 0, 0);
+        HBITMAP s2 = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&q, 0, 0);
+        HGDIOBJ o1 = SelectObject(m, s1), o2 = SelectObject(n, s2);
+        for (int i = 0; i < 16; i++)
+            p[i] = 0x123456;
+        BOOL del = DeleteObject(s1);
+        BitBlt(n, 0, 0, 4, 4, m, 0, 0, SRCCOPY);
+        GdiFlush();
+        DWORD got = q[5];
+        HGDIOBJ back = SelectObject(m, o1);
+        BOOL gone = !GetObjectType(s1);
+        SelectObject(n, o2);
+        DeleteDC(m);
+        DeleteDC(n);
+        DeleteObject(s2);
+        if (del && got == 0x123456 && back == s1 && gone)
+            printf("ntpaint: a selected bitmap deleted lives till let go\n");
+        else
+            printf("ntpaint: selected bitmap deleted: %d %08lx %d %d\n", del, got, back == s1, gone);
+    }
+    {
+        WNDCLASSW uc = { 0, upproc, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"NtpUpd" };
+        RegisterClassW(&uc);
+        HBRUSH red = CreateSolidBrush(RGB(200, 0, 0)), blue = CreateSolidBrush(RGB(0, 0, 200));
+        up_brush = red;
+        HWND u = CreateWindowExW(0, L"NtpUpd", L"upd", WS_POPUP | WS_VISIBLE, 0, 0, 100, 80, 0, 0, GetModuleHandleW(0), 0);
+        UpdateWindow(u);
+        up_brush = blue;
+        RECT ir = { 10, 10, 30, 30 };
+        InvalidateRect(u, &ir, FALSE);
+        UpdateWindow(u);
+        HDC ud = GetDC(u);
+        COLORREF in = GetPixel(ud, 15, 15), out = GetPixel(ud, 50, 50);
+        ReleaseDC(u, ud);
+        DestroyWindow(u);
+        if (in == RGB(0, 0, 200) && out == RGB(200, 0, 0))
+            printf("ntpaint: BeginPaint clipped to the update area\n");
+        else
+            printf("ntpaint: update clip: %06lx %06lx\n", in, out);
     }
     printf("ntpaint: done\n");
     return 0;
