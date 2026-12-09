@@ -705,6 +705,86 @@ static void acpi_tables(void)
         }
 }
 
+/* /sys/firmware/dmi/tables: SMBIOS's entry point (arg 0) and its structures (1), as Linux's (root's only:
+   serial numbers); dmidecode reads them */
+static long dmi_table_file(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    const void *ep, *t;
+    uint32_t eplen, tlen;
+    if (write)
+        return -EACCES;
+    if (arch_smbios(&ep, &eplen, &t, &tlen) != 0)
+        return -ENOENT;
+    const void *p = ip->arg ? t : ep;
+    uint32_t len = ip->arg ? tlen : eplen;
+    if (off >= len)
+        return 0;
+    if (n > len - off)
+        n = len - off;
+    memcpy(buf, (const char *)p + off, n);
+    return (long)n;
+}
+
+/* SMBIOS structure type's (its first) string number at offset k of its formatted area: into out ("" none) */
+static void dmi_string(const uint8_t *t, uint32_t tlen, int type, uint32_t k, char *out, size_t room)
+{
+    out[0] = 0;
+    for (uint32_t at = 0; at + 4 <= tlen;) {
+        uint8_t ty = t[at], hl = t[at + 1];
+        if (hl < 4 || at + hl > tlen)
+            return;
+        uint32_t s = at + hl, end = s;  /* (its strings: each ending in 0, the set in two) */
+        while (end + 1 < tlen && (t[end] || t[end + 1]))
+            end++;
+        if (ty == type) {
+            uint8_t want = k < hl ? t[at + k] : 0;
+            for (uint32_t i = 1, p = s; want && p < end + 1; i++) {
+                size_t l = 0;
+                while (p + l < tlen && t[p + l])
+                    l++;
+                if (i == want) {
+                    size_t c = l < room - 1 ? l : room - 1;
+                    memcpy(out, t + p, c);
+                    out[c] = 0;
+                    while (c && out[c - 1] == ' ')      /* (firmware pads them) */
+                        out[--c] = 0;
+                    return;
+                }
+                p += l + 1;
+            }
+            return;
+        }
+        if (ty == 127)                  /* (end of table) */
+            return;
+        at = end + 2;
+    }
+}
+
+/* /sys/firmware/dmi/tables and /sys/class/dmi/id: the identity strings anyone may read (Linux's: the
+   serial numbers and the UUID root's only, left out here) */
+static void dmi_files(void)
+{
+    const void *ep, *tp;
+    uint32_t eplen, tlen;
+    if (arch_smbios(&ep, &eplen, &tp, &tlen) != 0)
+        return;
+    mkdirs("firmware/dmi/tables");
+    rw_file("firmware/dmi/tables/smbios_entry_point", 0400, dmi_table_file, 0);
+    rw_file("firmware/dmi/tables/DMI", 0400, dmi_table_file, 1);
+    static const struct { const char *name; int type; uint32_t k; } id[] = {
+        { "bios_vendor", 0, 4 }, { "bios_version", 0, 5 }, { "bios_date", 0, 8 },
+        { "sys_vendor", 1, 4 }, { "product_name", 1, 5 }, { "product_version", 1, 6 }, { "product_family", 1, 0x1A },
+        { "board_vendor", 2, 4 }, { "board_name", 2, 5 }, { "board_version", 2, 6 },
+        { "chassis_vendor", 3, 4 }, { "chassis_version", 3, 6 } };
+    mkdirs("class/dmi/id");
+    char v[128], path[48];
+    for (unsigned i = 0; i < sizeof id / sizeof id[0]; i++) {
+        dmi_string(tp, tlen, id[i].type, id[i].k, v, sizeof v);
+        ksnprintf(path, sizeof path, "class/dmi/id/%s", id[i].name);
+        text(path, "%s\n", v);
+    }
+}
+
 /* pm_freeze_timeout: how long the driver processes are waited for (ms) */
 static long power_timeout(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
@@ -1384,6 +1464,7 @@ void sysfs_init(void)
     rw_file("power/resume", 0644, power_resume, 0);
     rw_file("power/pm_freeze_timeout", 0644, power_timeout, 0);
     acpi_tables();
+    dmi_files();
 
     /* character devices, by class */
     device("mem", "null", 0, DEV_NULL, 0);

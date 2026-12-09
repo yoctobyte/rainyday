@@ -269,6 +269,34 @@ int main(int argc, char **argv)
         if (ok && pi.dwProcessId && pw == WAIT_OBJECT_0 && tw == WAIT_OBJECT_0 && code == 42 && tcode == 42)
             printf("ntpipe: process made, waited, its status\n");
     }
+    {   /* SMBIOS (GetSystemFirmwareTable 'RSMB': RawSMBIOSData): the BIOS vendor, type 0's first string */
+        UINT (WINAPI *gsft)(DWORD, DWORD, PVOID, DWORD) =
+            (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetSystemFirmwareTable");
+        UINT need = gsft ? gsft(0x52534D42, 0, 0, 0) : 0;
+        BYTE *raw = need ? HeapAlloc(GetProcessHeap(), 0, need) : 0;
+        UINT got = raw ? gsft(0x52534D42, 0, raw, need) : 0;
+        char vendor[64] = "";
+        if (got >= 8 + 4) {
+            DWORD tl = *(DWORD *)(raw + 4);
+            BYTE *t = raw + 8;
+            for (DWORD at = 0; at + 4 <= tl && !vendor[0];) {
+                BYTE ty = t[at], hl = t[at + 1];
+                DWORD e = at + hl;
+                if (ty == 0 && hl > 4 && t[at + 4]) {
+                    const char *p = (const char *)t + e;
+                    for (int i = 1; i < t[at + 4]; i++)
+                        p += strlen(p) + 1;
+                    lstrcpynA(vendor, p, sizeof vendor);
+                }
+                while (e + 1 < tl && (t[e] || t[e + 1]))
+                    e++;
+                at = e + 2;
+            }
+        }
+        printf("ntpipe: smbios %u bytes, version %u.%u, BIOS vendor \"%s\"\n", got, got ? raw[1] : 0, got ? raw[2] : 0, vendor);
+        if (got == need && got > 8 && vendor[0])
+            printf("ntpipe: SMBIOS read\n");
+    }
     {   /* bInheritHandles: an inheritable pipe's write end as the child's output (STARTF_USESTDHANDLES), its read
            end kept back (SetHandleInformation), an inheritable event at the same value in the child; EOF when
            the child is gone */

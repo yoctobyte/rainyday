@@ -28,7 +28,14 @@ void arch_hib_mark(void);       /* first thing at boot: the kernel's sum (an ima
 /* the firmware's ACPI tables as Linux's /sys/firmware/acpi/tables names
    them (a signature, numbered from 1 when there are several): the i-th; 1 none at i; -1 past the last */
 int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len);
+/* SMBIOS's entry point and structure table (/sys/firmware/dmi/tables); 0 found, -1 none */
+int arch_smbios(const void **ep, uint32_t *eplen, const void **table, uint32_t *tlen);
 #else
+static inline int arch_smbios(const void **ep, uint32_t *eplen, const void **table, uint32_t *tlen)
+{
+    (void)ep, (void)eplen, (void)table, (void)tlen;
+    return -1;
+}
 static inline int arch_can_suspend(void) { return 0; }
 static inline int arch_suspend(void) { return -19; }
 static inline int arch_suspend_cpu(void) { return 0; }

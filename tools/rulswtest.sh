@@ -141,12 +141,14 @@ cat > "$work/run.sh" <<'EOS'
 exec </dev/console >/dev/console 2>&1
 mkdir -p /proc /tmp
 mount -t proc proc /proc
+mkdir -p /sys; mount -t sysfs sysfs /sys       # (NOT reads the machine's identity there: SMBIOS, HARDWARE's BIOS key)
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 true # APP
 rulswtest; echo "rulsw: exit $?"
+echo "rulsw: dmi: $(cat /sys/class/dmi/id/bios_vendor) / $(cat /sys/class/dmi/id/sys_vendor) / $(head -c 5 /sys/firmware/dmi/tables/smbios_entry_point | tr -cd '_A-Z0-9') / $(wc -c < /sys/firmware/dmi/tables/DMI)"   # (SMBIOS: QEMU's SeaBIOS has it)
 ntraw.exe | sed "s/^/rulsw: /"
 ntraw.exe; echo "rulsw: ntraw.exe direct exit $?"
 /usr/lib/not/peload /bin/ntraw.exe > /tmp/pe.out; echo "rulsw: peload exit $?"; sed 's/^/rulsw: via peload: /' /tmp/pe.out
@@ -385,6 +387,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: ntreg: $m\$"
   done
   need '^rulsw: ntreg status 0$'
+  need '^rulsw: dmi: SeaBIOS / QEMU / _SM[3_]* / [1-9][0-9]*$'
   need '^rulsw: ntcb status 0$'
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
@@ -432,6 +435,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntpipe: process made, waited, its status'
   need '^rulsw: ntpipe: disk space, unique ids'
   need '^rulsw: ntpipe: handles inherited, the pipe.s end at the child.s exit'
+  need '^rulsw: ntpipe: SMBIOS read'
   need '^rulsw: ntxproc: server done, its text from the client$'
   need '^rulsw: ntinput: char b$'
   need '^rulsw: ntinput: mouse hook saw a click at 50 [0-9]*, hit 1$'

@@ -20,6 +20,8 @@ struct efi_info {
     uint8_t fb_bpp, fb_rpos, fb_rsize, fb_gpos, fb_gsize, fb_bpos, fb_bsize;
     int rsdp_len;
     uint8_t rsdp[36];
+    int smbios_len;                     /* the SMBIOS entry point (3.0's, else 2.x's), copied; 0: none */
+    uint8_t smbios[32];
     uint64_t map_size, desc_size;       /* the firmware's memory map, as read last */
     int nmmap, map_truncated;
     struct boot_region mmap[BOOT_MMAP];

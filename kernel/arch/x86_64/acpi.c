@@ -15,6 +15,7 @@
 #include "asm/io.h"
 #include "asm/clock.h"
 #include "../../acpi/acpi.h"
+#include "efi.h"
 
 struct acpi_info acpi;
 
@@ -463,5 +464,48 @@ int arch_acpi_table(int i, char name[8], const void **p, uint32_t *len)
         ksnprintf(name + 4, 4, "%d", nth);
     *p = t;
     *len = t->length;
+    return 0;
+}
+
+/* SMBIOS: the entry point (UEFI's configuration table's, else found in the BIOS's F segment: "_SM3_", then
+   "_SM_" with its checksum) and the structure table it names (in the direct map); Linux's
+   /sys/firmware/dmi/tables. 0: found; -1: none */
+int arch_smbios(const void **ep, uint32_t *eplen, const void **table, uint32_t *tlen)
+{
+    static uint8_t e[32];
+    static uint32_t elen;
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        if (efi_info.smbios_len) {
+            memcpy(e, efi_info.smbios, (size_t)efi_info.smbios_len);
+            elen = (uint32_t)efi_info.smbios_len;
+        }
+        for (int pass = 0; !elen && pass < 2; pass++)
+            for (uint64_t a = 0xF0000; a + 32 <= 0x100000; a += 16) {
+                const uint8_t *p = P2V(a);
+                uint32_t l = pass ? p[5] : p[6];
+                if (memcmp(p, pass ? "_SM_" : "_SM3_", pass ? 4 : 5) != 0 || l < (pass ? 31u : 24u) || l > 32 ||
+                    !sum_ok(p, l))
+                    continue;
+                memcpy(e, p, l);
+                elen = l;
+                break;
+            }
+    }
+    if (!elen)
+        return -1;
+    uint64_t at, len;
+    if (e[0] == '_' && e[3] == '3') {   /* (_SM3_: the table's maximum size, its 64-bit address) */
+        len = *(const uint32_t *)(e + 12);
+        at = *(const uint64_t *)(e + 16);
+    } else {
+        len = *(const uint16_t *)(e + 22);
+        at = *(const uint32_t *)(e + 24);
+    }
+    if (!at || !len || at + len > DIRECT_MAP_SIZE)
+        return -1;
+    *ep = e, *eplen = elen;
+    *table = P2V(at), *tlen = (uint32_t)len;
     return 0;
 }

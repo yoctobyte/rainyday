@@ -56,6 +56,8 @@ static const struct guid edid_discovered_guid = { 0x1c0c34f6, 0xd380, 0x41fa, { 
 static const struct guid conout_guid = { 0xd3b36f2c, 0xd551, 0x11d4, { 0x9a, 0x46, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
 static const struct guid acpi20_guid = { 0x8868e871, 0xe4f1, 0x11d3, { 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81 } };
 static const struct guid acpi10_guid = { 0xeb9d2d30, 0x2d88, 0x11d3, { 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
+static const struct guid smbios3_guid = { 0xf2fd1544, 0x9794, 0x4a2c, { 0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94 } };
+static const struct guid smbios_guid = { 0xeb9d2d31, 0x2d88, 0x11d3, { 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
 
 static uint64_t bs;                     /* the boot services table */
 
@@ -258,6 +260,27 @@ static void acpi_root(uint64_t st)
         }
 }
 
+/* the SMBIOS entry point (3.0's first): its bytes, for /sys/firmware/dmi (acpi.c's arch_smbios) */
+static void smbios_root(uint64_t st)
+{
+    uint64_t n = fn(st, ST_NUM_TABLES), t = fn(st, ST_CONFIG_TABLE);
+    for (int pass = 0; pass < 2; pass++)
+        for (uint64_t i = 0; i < n; i++) {
+            const uint8_t *e = (const uint8_t *)(t + i * 24);
+            if (!same_guid(e, pass ? &smbios_guid : &smbios3_guid))
+                continue;
+            const uint8_t *r = (const uint8_t *)*(const uint64_t *)(e + 16);
+            if (!r || memcmp(r, pass ? "_SM_" : "_SM3_", pass ? 4 : 5) != 0)
+                continue;
+            uint32_t len = r[pass ? 5 : 6];
+            if (len < (pass ? 31u : 24u) || len > sizeof efi_info.smbios)
+                continue;
+            memcpy(efi_info.smbios, r, len);
+            efi_info.smbios_len = (int)len;
+            return;
+        }
+}
+
 /* the firmware's memory types, as E820's (multiboot.h's boot_region) */
 static uint32_t e820_type(uint32_t t)
 {
@@ -351,6 +374,7 @@ void efi_stub(uint64_t mbi_phys)
     bs = fn(st, ST_BOOT_SERVICES);
     screen(cmd ? cmd + 8 : "");
     acpi_root(st);
+    smbios_root(st);
     if (exit_boot_services(image) < 0) {
         note("efi: ExitBootServices failed");
         return;

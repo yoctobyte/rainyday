@@ -362,6 +362,98 @@ static void sys_processes(struct call *c, uint64_t info, uint64_t len, uint64_t 
 }
 
 /* NtQuerySystemInformation(class, info, length, retlen) */
+/* SMBIOS as Windows' RawSMBIOSData (Used20CallingMethod, major, minor, DMI revision, length, the structures): the
+   firmware's table (/sys/firmware/dmi/tables, root's), else one made of what /sys/class/dmi/id tells anyone
+   (BIOS, system, board: their strings; no serials). The length, 0 none; *out malloc'd */
+static size_t dmi_id(const char *name, char *v, size_t room)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/sys/class/dmi/id/%s", name);
+    FILE *f = fopen(p, "r");
+    v[0] = 0;
+    if (f) {
+        if (!fgets(v, (int)room, f))
+            v[0] = 0;
+        fclose(f);
+    }
+    size_t l = strlen(v);
+    while (l && (v[l - 1] == '\n' || v[l - 1] == ' '))
+        v[--l] = 0;
+    return l;
+}
+
+static uint32_t raw_smbios(uint8_t **out)
+{
+    uint8_t ep[32];
+    *out = 0;
+    FILE *e = fopen("/sys/firmware/dmi/tables/smbios_entry_point", "rb"), *t = fopen("/sys/firmware/dmi/tables/DMI", "rb");
+    size_t en = e ? fread(ep, 1, sizeof ep, e) : 0;
+    if (e && t && en >= 24) {
+        uint8_t *b = malloc(8 + 65536);
+        size_t tn = b ? fread(b + 8, 1, 65536, t) : 0;
+        int v3 = !memcmp(ep, "_SM3_", 5);
+        if (b && tn) {
+            b[0] = 0, b[1] = ep[v3 ? 7 : 6], b[2] = ep[v3 ? 8 : 7], b[3] = v3 ? ep[9] : 0;
+            uint32_t l = (uint32_t)tn;
+            memcpy(b + 4, &l, 4);
+            fclose(e), fclose(t);
+            *out = b;
+            return l + 8;
+        }
+        free(b);
+    }
+    if (e) fclose(e);
+    if (t) fclose(t);
+    /* (made: type 0 BIOS, 1 system, 2 board, 127 the end; as SMBIOS 2.4 has them) */
+    static const struct { int type, len; const char *s[3]; } st[] = {
+        { 0, 0x12, { "bios_vendor", "bios_version", "bios_date" } },
+        { 1, 0x08, { "sys_vendor", "product_name", "product_version" } },
+        { 2, 0x08, { "board_vendor", "board_name", "board_version" } } };
+    uint8_t *b = calloc(1, 8 + 3 * (0x12 + 3 * 130 + 1) + 6);
+    char v[3][128];
+    size_t at = 8;
+    int any = 0;
+    if (!b)
+        return 0;
+    for (int i = 0; i < 3; i++) {
+        size_t l[3];
+        for (int k = 0; k < 3; k++)
+            any |= (l[k] = dmi_id(st[i].s[k], v[k], sizeof v[k])) != 0;
+        uint8_t *h = b + at;
+        h[0] = (uint8_t)st[i].type, h[1] = (uint8_t)st[i].len, h[2] = (uint8_t)i, h[3] = 0;
+        int n = 0;
+        uint8_t num[3] = { 0, 0, 0 };
+        size_t sa = at + (size_t)st[i].len;
+        for (int k = 0; k < 3; k++)
+            if (l[k]) {
+                num[k] = (uint8_t)++n;
+                memcpy(b + sa, v[k], l[k] + 1);
+                sa += l[k] + 1;
+            }
+        if (st[i].type == 0) {          /* vendor 4, version 5, start segment 6, date 8, ROM size 9, characteristics */
+            h[4] = num[0], h[5] = num[1], h[6] = 0x00, h[7] = 0xE8, h[8] = num[2], h[9] = 0;
+            h[10] = 0x08;               /* (characteristics: "not supported", none told) */
+        } else
+            h[4] = num[0], h[5] = num[1], h[6] = num[2];
+        if (!n)
+            b[sa++] = 0;                /* (no strings: the double 0 still) */
+        b[sa++] = 0;
+        at = sa;
+    }
+    uint8_t end[6] = { 127, 4, 0xFF, 0xFF, 0, 0 };
+    memcpy(b + at, end, 6);
+    at += 6;
+    if (!any) {
+        free(b);
+        return 0;
+    }
+    b[0] = 0, b[1] = 2, b[2] = 4, b[3] = 0;
+    uint32_t l = (uint32_t)(at - 8);
+    memcpy(b + 4, &l, 4);
+    *out = b;
+    return (uint32_t)at;
+}
+
 void nt_query_system_information(struct call *c)
 {
     uint64_t info = arg(c, 1), len = (uint32_t)arg(c, 2), retlen = arg(c, 3);
@@ -467,6 +559,43 @@ void nt_query_system_information(struct call *c)
     case 5:                             /* SystemProcessInformation */
         sys_processes(c, info, len, retlen);
         return;
+    case 76: {                          /* SystemFirmwareTableInformation: { provider, action (0 enumerate, 1 get),
+                                           table id, its length, then the table }; 'RSMB' (SMBIOS) only */
+        uint32_t h[4];
+        if (len < 16 || peek(c->q.pid, info, h, 16)) {
+            done(c, len < 16 ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        if (h[0] != 0x52534D42u /* 'RSMB' */ || h[1] > 1) {
+            done(c, STATUS_NOT_IMPLEMENTED);
+            return;
+        }
+        uint8_t *tab = 0;
+        uint32_t n = 0;
+        uint32_t zero = 0;
+        if (h[1] == 0)                  /* (enumerate: its one table, id 0) */
+            n = 4, tab = malloc(4), tab && memcpy(tab, &zero, 4);
+        else
+            n = raw_smbios(&tab);
+        if (!n || !tab) {
+            free(tab);
+            done(c, 0xC0000034u);       /* STATUS_OBJECT_NAME_NOT_FOUND: (no SMBIOS) */
+            return;
+        }
+        h[3] = n;
+        uint32_t total = 16 + n, st = STATUS_SUCCESS;
+        if (poke(c->q.pid, info, h, 16))
+            st = STATUS_ACCESS_VIOLATION;
+        else if (len < total)
+            st = 0xC0000023u;           /* STATUS_BUFFER_TOO_SMALL: (the length it needs told) */
+        else if (poke(c->q.pid, info + 16, tab, n))
+            st = STATUS_ACCESS_VIOLATION;
+        if (retlen)
+            poke(c->q.pid, retlen, &total, 4);
+        free(tab);
+        done(c, st);
+        return;
+    }
     case 0x32: {                        /* SystemRangeStartInformation */
         uint64_t v = 0xFFFF080000000000ull;
         done(c, out(c, info, len, &v, 8, retlen));
