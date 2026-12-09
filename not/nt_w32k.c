@@ -25,6 +25,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "nt_font.h"
 #include "w32k.h"
 #include "w32k_backend.h"
 
@@ -84,6 +85,19 @@ static void serverinfo_fill(void)
     };
     for (size_t i = 0; i < sizeof met / sizeof met[0]; i++)
         SET32(si + W32K_SERVERINFO_aiSysMet + 4 * met[i].i, met[i].v);
+    {   /* icon spacing for the UI face's line (75 for Tahoma -11's 13 pixels, as Windows; NOT's own face is
+           taller and wider: two lines of an icon's title fit, as Windows') */
+        struct logfont lf = { .height = -11, .weight = 400 };
+        static const char t[] = "Tahoma";
+        for (int i = 0; t[i]; i++)
+            lf.face[i] = (uint16_t)t[i];
+        struct font *f = font_realize(&lf);
+        int32_t line = f ? font_metrics(f)->height : 13, sp = 75 * line / 13;
+        if (sp > 75) {
+            SET32(si + W32K_SERVERINFO_aiSysMet + 4 * 38, (uint32_t)sp);
+            SET32(si + W32K_SERVERINFO_aiSysMet + 4 * 39, (uint32_t)sp);
+        }
+    }
     static const uint32_t rgb[31] = {           /* COLOR_SCROLLBAR.. : the classic scheme, 0x00BBGGRR */
         0xC8D0D4, 0x985A3A, 0x6A240A, 0x808080, 0xC8D0D4, 0xFFFFFF, 0x000000, 0x000000,
         0x000000, 0xFFFFFF, 0xC8D0D4, 0xC8D0D4, 0x808080, 0x6A240A, 0xFFFFFF, 0xC8D0D4,

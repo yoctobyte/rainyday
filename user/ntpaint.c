@@ -806,6 +806,25 @@ int main(int argc, char **argv)
         if (s1 && !s2 && got == sh && !after && pd && px == GetSysColor(COLOR_BACKGROUND) && rg && sp && mm.iWidth == 160)
             printf("ntpaint: shell window, desktop paint, window region, minimized metrics right\n");
     }
+    {   /* icon spacing: an icon and two lines of its title (the UI face's) fit; SPI's spacing the same */
+        LOGFONTW lf;
+        SystemParametersInfoW(SPI_GETICONTITLELOGFONT, sizeof lf, &lf, 0);
+        HFONT f = CreateFontIndirectW(&lf);
+        HDC d = GetDC(0);
+        HGDIOBJ of = SelectObject(d, f);
+        TEXTMETRICW tm;
+        GetTextMetricsW(d, &tm);
+        SelectObject(d, of);
+        ReleaseDC(0, d);
+        DeleteObject(f);
+        int vs = 0, hs = 0;
+        SystemParametersInfoW(SPI_ICONVERTICALSPACING, 0, &vs, 0);
+        SystemParametersInfoW(SPI_ICONHORIZONTALSPACING, 0, &hs, 0);
+        int cy = GetSystemMetrics(SM_CYICONSPACING), cx = GetSystemMetrics(SM_CXICONSPACING);
+        printf("ntpaint: icon spacing %d x %d (spi %d x %d), title line %ld\n", cx, cy, hs, vs, tm.tmHeight);
+        if (cy >= 4 + GetSystemMetrics(SM_CYICON) + 4 + 2 * tm.tmHeight && cx >= 75 && vs == cy && hs == cx)
+            printf("ntpaint: icon spacing fits two title lines\n");
+    }
     printf("ntpaint: done\n");
     return 0;
 }

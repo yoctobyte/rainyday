@@ -6718,6 +6718,12 @@ void nt_user_system_parameters_info(struct call *c)
         done_value(c, pv && !poke(c->q.pid, pv, r, 16));
         return;
     }
+    case 0x000D: case 0x0018: {         /* SPI_ICONHORIZONTALSPACING, SPI_ICONVERTICALSPACING: with a buffer, the
+                                           spacing (SM_CX/CYICONSPACING); without, setting it: taken, unchanged */
+        uint32_t v = A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4 * (act == 0x000D ? 38u : 39u));
+        done_value(c, !pv || !poke(c->q.pid, pv, &v, 4));
+        return;
+    }
     case 0x002B: {                      /* SPI_GETMINIMIZEDMETRICS: Windows' defaults (160 wide, no gaps, ARW_HIDE) */
         uint32_t mm[5] = { 20, 160, 0, 0, 8 };
         done_value(c, pv && !poke(c->q.pid, pv, mm, sizeof mm));
