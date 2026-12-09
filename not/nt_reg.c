@@ -560,6 +560,98 @@ static void identity(void)
     set_sz(tcp, "Domain", domain);
 }
 
+/* HKLM\HARDWARE, as NT's kernel builds it at each boot (volatile): the processors from /proc/cpuinfo, the
+   BIOS's and the machine's names from DMI (/sys/class/dmi/id), DEVICEMAP and RESOURCEMAP empty */
+static void dmi(const char *file, char *out, size_t n)
+{
+    char p[96];
+    out[0] = 0;
+    snprintf(p, sizeof p, "/sys/class/dmi/id/%s", file);
+    FILE *f = fopen(p, "r");
+    if (!f)
+        return;
+    if (!fgets(out, (int)n, f))
+        out[0] = 0;
+    fclose(f);
+    out[strcspn(out, "\n")] = 0;
+}
+
+static void hardware(void)
+{
+    const char *hw = "\\Registry\\Machine\\HARDWARE", *sys = "\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System";
+    walk(hw, 2, 1, 0);
+    walk("\\Registry\\Machine\\HARDWARE\\DEVICEMAP", 2, 1, 0);
+    walk("\\Registry\\Machine\\HARDWARE\\RESOURCEMAP", 2, 1, 0);
+    walk(sys, 2, 1, 0);
+    set_sz(sys, "Identifier", "AT/AT COMPATIBLE");
+    char p[160], v[128];
+    static const char *const bios[][2] = {
+        { "sys_vendor", "SystemManufacturer" }, { "product_name", "SystemProductName" },
+        { "product_version", "SystemVersion" }, { "bios_vendor", "BIOSVendor" }, { "bios_version", "BIOSVersion" },
+        { "bios_date", "BIOSReleaseDate" }, { "board_vendor", "BaseBoardManufacturer" }, { "board_name", "BaseBoardProduct" },
+    };
+    snprintf(p, sizeof p, "%s\\BIOS", sys);
+    walk(p, 2, 1, 0);
+    for (size_t i = 0; i < sizeof bios / sizeof bios[0]; i++) {
+        dmi(bios[i][0], v, sizeof v);
+        if (v[0])
+            set_sz(p, bios[i][1], v);
+    }
+    dmi("bios_version", v, sizeof v);
+    if (v[0])
+        set_sz(sys, "SystemBiosVersion", v);
+    dmi("bios_date", v, sizeof v);
+    if (v[0])
+        set_sz(sys, "SystemBiosDate", v);
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    char line[256], vendor[64] = "", name[128] = "";
+    int cpu = -1;
+    unsigned family = 0, model = 0, stepping = 0, mhz = 0;
+    for (int more = 1; more;) {
+        more = f && fgets(line, sizeof line, f);
+        char *c = more ? strchr(line, ':') : 0;
+        const char *val = c ? c + 1 + strspn(c + 1, " \t") : "";
+        if (c)
+            line[strcspn(line, "\n")] = 0;     /* (val within line: its end trimmed too) */
+        if (!more || !strncmp(line, "processor", 9)) {
+            if (cpu >= 0) {             /* (the one before: its key) */
+                snprintf(p, sizeof p, "%s\\CentralProcessor\\%d", sys, cpu);
+                walk(p, 2, 1, 0);
+                char id[96];
+                snprintf(id, sizeof id, "%s Family %u Model %u Stepping %u",
+                         !strcmp(vendor, "AuthenticAMD") ? "AMD64" : "Intel64", family, model, stepping);
+                set_sz(p, "Identifier", id);
+                set_sz(p, "VendorIdentifier", vendor);
+                if (name[0])
+                    set_sz(p, "ProcessorNameString", name);
+                struct rkey *k = walk(p, 0, 0, 0);
+                uint32_t d = mhz;
+                if (k)
+                    set_value(k, "~MHz", REG_DWORD, &d, 4);
+            }
+            if (more && c)
+                cpu = atoi(val);
+            continue;
+        }
+        if (!c)
+            continue;
+        if (!strncmp(line, "vendor_id", 9))
+            snprintf(vendor, sizeof vendor, "%s", val);
+        else if (!strncmp(line, "model name", 10))
+            snprintf(name, sizeof name, "%s", val);
+        else if (!strncmp(line, "cpu family", 10))
+            family = (unsigned)atoi(val);
+        else if (!strncmp(line, "model", 5))
+            model = (unsigned)atoi(val);
+        else if (!strncmp(line, "stepping", 8))
+            stepping = (unsigned)atoi(val);
+        else if (!strncmp(line, "cpu MHz", 7))
+            mhz = (unsigned)atoi(val);
+    }
+    if (f)
+        fclose(f);
+}
+
 void reg_init(void)
 {
     walk("\\Registry\\Machine", 2, 0, 0);
@@ -567,6 +659,7 @@ void reg_init(void)
     load_file("machine.reg", "Machine");
     load_file("user.reg", "User");
     identity();
+    hardware();
 }
 
 /* from NOT's loop: changes written about a second after the first */

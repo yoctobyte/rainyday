@@ -371,7 +371,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntm3: system time in ticks$'      # (ReactOS's own kernel32: the page's ticks)
   for m in 'key made' 'made again: opened, any case' 'values read back (sz, dword, binary, multi, default)' \
            'short buffer: overflow, size told' 'missing value: not found' 'five values enumerated' \
-           'key information counts' "found among SOFTWARE's subkeys" "ReactOS's hive: code page 437 in c_437.nls" \
+           'key information counts' "found among SOFTWARE's subkeys" "ReactOS's hive: code page 437 in c_437.nls" 'HARDWARE: the system, processor 0' \
            'value deleted' 'key with a subkey: cannot delete' 'key deleted' 'kept key flushed' 'done'; do
     need "^rulsw: ntreg: $m\$"
   done

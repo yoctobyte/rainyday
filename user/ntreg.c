@@ -174,6 +174,27 @@ void start(void)
         CloseHandle(cp);
     }
 
+    /* HKLM\HARDWARE, NOT's from Linux: the machine's identifier, processor 0's vendor and clock */
+    HANDLE hs, hc;
+    if (!key(&hs, L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System", 0, 0, 0)) {
+        int ok = 0;
+        ustr(&n, L"Identifier");
+        if (!NtQueryValueKey(hs, &n, KeyValuePartialInformation, &v, sizeof v, &len) && v.p.Type == REG_SZ &&
+            same(v.p.Data, L"AT/AT COMPATIBLE", 34) &&
+            !key(&hc, L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", 0, 0, 0)) {
+            ustr(&n, L"VendorIdentifier");
+            int vend = !NtQueryValueKey(hc, &n, KeyValuePartialInformation, &v, sizeof v, &len) && v.p.Type == REG_SZ &&
+                       v.p.DataLength > 2;
+            ustr(&n, L"~MHz");
+            ok = vend && !NtQueryValueKey(hc, &n, KeyValuePartialInformation, &v, sizeof v, &len) && v.p.Type == REG_DWORD &&
+                 *(ULONG *)v.p.Data > 0;
+            CloseHandle(hc);
+        }
+        if (ok)
+            say("ntreg: HARDWARE: the system, processor 0\n");
+        CloseHandle(hs);
+    }
+
     /* deleting: a value, the key (the handle then finds it deleted) */
     ustr(&n, L"Bytes");
     if (!NtDeleteValueKey(k, &n) && NtQueryValueKey(k, &n, KeyValuePartialInformation, &v, sizeof v, &len) ==
