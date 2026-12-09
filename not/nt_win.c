@@ -778,6 +778,7 @@ static void paint_forget(uint32_t w);
 /* the active top-level window (its frame drawn so): the one shown last (activation proper,
    WM_ACTIVATE and the focus: later) */
 static uint32_t active_wnd;
+static uint32_t focus_wnd, capture_wnd;
 static void input_forget(uint32_t w);
 #define WS_MINIMIZE 0x20000000u
 #define SW_STATE_MIN 1
@@ -2292,6 +2293,67 @@ void nt_user_find_window_ex(struct call *c)
         return;
     }
     done_value(c, 0);
+}
+
+/* NtUserQueryWindow(hwnd, what): its process's and thread's ids (0, 1; REAL_ID 5 the process's), the active and
+   focus windows (2, 3; NOT has one of each), hung (4: no), the foreground (6: the active one); IME ones (7-9): none */
+void nt_user_query_window(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    struct gthr *t = w ? gthr_of(A64(WND(w, head) + W32K_THRDESKHEAD_pti)) : 0;
+    uint64_t r = 0;
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    switch ((uint32_t)arg(c, 1)) {
+    case 0:
+    case 5:
+        r = t ? NT_ID(t->pid) : 0;
+        break;
+    case 1:
+        r = t ? NT_ID(t->tid) : 0;
+        break;
+    case 2:
+    case 6:
+        r = hwnd_of(active_wnd);
+        break;
+    case 3:
+        r = hwnd_of(focus_wnd);
+        break;
+    }
+    done_value(c, r);
+}
+
+/* NtUserEnumDisplaySettings(device, mode, DEVMODEW *, flags): one mode, the screen as it is (32 bits, 60 Hz, at
+   0,0): mode 0, ENUM_CURRENT_SETTINGS (-1), ENUM_REGISTRY_SETTINGS (-2); copied as far as the caller's dmSize */
+void nt_user_enum_display_settings(struct call *c)
+{
+    int32_t mode = (int32_t)arg(c, 1);
+    uint16_t size = 0;
+    if (!arg(c, 2) || peek(c->q.pid, arg(c, 2) + 68, &size, 2)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (mode != 0 && mode != -1 && mode != -2) {
+        done(c, 0xC0000001u);           /* STATUS_UNSUCCESSFUL: no more modes */
+        return;
+    }
+    uint8_t dm[220] = { 0 };
+    static const char name[] = "NOT";
+    for (int i = 0; name[i]; i++)
+        *(uint16_t *)(dm + 2 * i) = (uint8_t)name[i];
+    *(uint16_t *)(dm + 64) = 0x401;     /* dmSpecVersion: DM_SPECVERSION */
+    *(uint16_t *)(dm + 68) = sizeof dm;
+    *(uint32_t *)(dm + 72) = 0x20 | 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x400000;  /* POSITION, BITSPERPEL,
+                                           PELSWIDTH, PELSHEIGHT, DISPLAYFLAGS, DISPLAYFREQUENCY */
+    *(uint32_t *)(dm + 168) = 32;
+    *(uint32_t *)(dm + 172) = A32(OFF_SI + W32K_SERVERINFO_aiSysMet);
+    *(uint32_t *)(dm + 176) = A32(OFF_SI + W32K_SERVERINFO_aiSysMet + 4);
+    *(uint32_t *)(dm + 184) = 60;
+    uint32_t n = size < sizeof dm ? size : sizeof dm;
+    done(c, poke(c->q.pid, arg(c, 2), dm, n) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 
 /* NtUserPostThreadMessage(thread id, msg, wParam, lParam): onto that thread's queue, no window */
@@ -4186,7 +4248,6 @@ void nt_user_dispatch_message(struct call *c)
 
 /* NtUserGetThreadState(routine) */
 static uint64_t thread_wnd(struct gthr *t, uint32_t w);
-static uint32_t focus_wnd, capture_wnd;
 static int capture_set;
 
 void nt_user_get_thread_state(struct call *c)

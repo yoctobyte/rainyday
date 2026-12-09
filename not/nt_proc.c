@@ -61,6 +61,27 @@ void nt_query_information_process(struct call *c)
     done(c, STATUS_INVALID_INFO_CLASS);
 }
 
+/* NtOpenProcess(HANDLE *, access, OBJECT_ATTRIBUTES *, CLIENT_ID *): the caller's own process (as the current
+   process's handle, -1, which every call takes); others' not yet: no process handles in NOT (access denied) */
+void nt_open_process(struct call *c)
+{
+    uint64_t cid[2] = { 0, 0 };
+    if (!arg(c, 0) || !arg(c, 3) || peek(c->q.pid, arg(c, 3), cid, sizeof cid)) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    if (cid[0] == NT_ID(c->q.pid)) {
+        uint64_t h = (uint64_t)-1;
+        done(c, poke(c->q.pid, arg(c, 0), &h, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+        return;
+    }
+    static int said;
+    if (!said++)
+        fprintf(stderr, "not: NtOpenProcess: another process (%#llx): no process handles yet, access denied\n",
+                (unsigned long long)cid[0]);
+    done(c, STATUS_ACCESS_DENIED);
+}
+
 /* NtIsProcessInJob(process, job): no jobs here */
 void nt_is_process_in_job(struct call *c)
 {
@@ -100,6 +121,21 @@ void nt_query_system_information(struct call *c)
         uint8_t b[0x40];
         sys_basic_info(b);
         done(c, out(c, info, len, b, sizeof b, retlen));
+        return;
+    }
+    case 3: {                           /* SystemTimeOfDayInformation: BootTime, CurrentTime, TimeZoneBias (UTC
+                                           here, as the shared page), TimeZoneId, ...; as much as asked for (48) */
+        struct timespec rt, bt;
+        clock_gettime(CLOCK_REALTIME, &rt);
+        clock_gettime(CLOCK_BOOTTIME, &bt);
+        uint64_t now = (uint64_t)rt.tv_sec * 10000000 + (uint64_t)rt.tv_nsec / 100 + 116444736000000000ull;
+        uint64_t up = (uint64_t)bt.tv_sec * 10000000 + (uint64_t)bt.tv_nsec / 100;
+        uint64_t b[6] = { now - up, now, 0, 0, 0, 0 };
+        if (len > sizeof b) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        done(c, out(c, info, len, b, len, retlen));
         return;
     }
     case 0x32: {                        /* SystemRangeStartInformation */

@@ -109,6 +109,19 @@ int main(void)
     else
         printf("ntwin: find %d %p %p (k %p %p) %p %d post %d %d got %d %p\n", f1 == h, (void *)f2, (void *)f3, (void *)k1,
                (void *)k2, (void *)f4, f5 == 0, pt, ptbad, got, (void *)tm.hwnd);
+    /* a window's process and thread (QueryWindow), the display's mode, the process opened by its own id */
+    DWORD wpid = 0, wtid = GetWindowThreadProcessId(h, &wpid);
+    DEVMODEW dm = { .dmSize = sizeof dm };
+    BOOL eds = EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &dm);
+    DEVMODEW dm1 = { .dmSize = sizeof dm1 };
+    BOOL eds1 = EnumDisplaySettingsW(0, 1, &dm1);
+    HANDLE me = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, GetCurrentProcessId());
+    if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
+        dm.dmBitsPerPel == 32 && !eds1 && me)
+        printf("ntwin: window's ids, display mode, own process opened\n");
+    else
+        printf("ntwin: ids %lu/%lu %lu/%lu mode %d %lux%lu %lu; %d; open %p\n", wpid, GetCurrentProcessId(), wtid,
+               GetCurrentThreadId(), eds, dm.dmPelsWidth, dm.dmPelsHeight, dm.dmBitsPerPel, eds1, me);
     /* win32k's own classes: ScrollBar (a control: SB_CTL) */
     WNDCLASSEXW sc = { sizeof sc };
     BOOL gci = GetClassInfoExW(0, L"ScrollBar", &sc);
