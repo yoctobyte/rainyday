@@ -216,7 +216,9 @@ uint64_t w32k_handle_of(uint32_t obj) { return A64(obj); }     /* (every object'
 
 /* ---- GUI threads ---- */
 
-struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time; };
+struct qmsg { struct qmsg *next; uint64_t hwnd, wp, lp; uint32_t msg, time;
+              int hittest; int32_t sx, sy, hx, hy; };   /* (hx hy: the host's point then) */    /* (a mouse message NOT aimed by the point: its window's WM_NCHITTEST
+                                                    decides, in its thread, when taken; sx sy the screen point) */
 
 #define NGTHR 256
 static struct gthr {
@@ -706,7 +708,7 @@ static void activate_how(uint32_t top, int how);
 static void activate_other(uint32_t w);
 static void focus_begin(struct call *c, uint32_t w, int dwp, uint64_t result_at);
 static void work_area(int32_t r[4]);
-static int32_t last_sx, last_sy;
+static int32_t last_sx, last_sy, last_hx, last_hy;     /* (h: the host's point, the drags' unit) */
 static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
@@ -3237,12 +3239,12 @@ static void input_forget(uint32_t w)
 }
 
 /* a message posted to a window's thread (input's: as PostMessage) */
-static void post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
+static struct qmsg *post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
 {
     struct gthr *t = thread_of(w);
     struct qmsg *m = t ? calloc(1, sizeof *m) : 0;
     if (!m)
-        return;
+        return 0;
     m->hwnd = hwnd_of(w);
     m->msg = msg;
     m->wp = wp;
@@ -3251,6 +3253,15 @@ static void post(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
     *t->posted_end = m;
     t->posted_end = &m->next;
     wake(t);
+    return m;
+}
+
+/* a mouse message aimed by the point (not captured): its WM_NCHITTEST asked when it is taken */
+static void post_hit(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp, int32_t sx, int32_t sy)
+{
+    struct qmsg *m = post(w, msg, wp, lp);
+    if (m)
+        m->hittest = 1, m->sx = sx, m->sy = sy, m->hx = last_hx, m->hy = last_hy;
 }
 
 static uint32_t live_wnd(uint64_t hwnd)
@@ -4453,6 +4464,7 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     int32_t *tr = (int32_t *)AREA(WND(top, rcWindow));
     int32_t sx = tr[0] + a[0], sy = tr[1] + a[1];      /* (the screen point, as NOT places the window) */
     last_sx = sx, last_sy = sy;
+    last_hx = a[2], last_hy = a[3];
     display_pointer_in(top);            /* (the cursor shown there) */
     int bit = button == 1 ? 1 : button == 2 ? 2 : button == 3 ? 0x10 : 0;
     if (kind == BK_PTR_DOWN)
@@ -4479,6 +4491,8 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
         return;
     }
     if (press.w) {                      /* a button went down on a frame: dragging, or a caption button's */
+        if (kind == BK_PTR_UP && !buttons && !capture_set)
+            capture_wnd = 0;            /* (a client press the program called its frame's: NOT's hold dropped) */
         if (!live_wnd(hwnd_of(press.w)))
             press.w = 0;
         else if (press.hit == HTCAPTION || (press.hit >= HTLEFT && press.hit <= HTBOTTOMRIGHT)) {
@@ -4508,7 +4522,8 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
         }
         return;
     }
-    uint32_t w = capture_wnd && live_wnd(hwnd_of(capture_wnd)) ? capture_wnd : window_at(top, sx, sy);
+    int aimed = !(capture_wnd && live_wnd(hwnd_of(capture_wnd)));
+    uint32_t w = aimed ? window_at(top, sx, sy) : capture_wnd;
     int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rcl = (int32_t *)AREA(WND(w, rcClient));
     int hit = capture_wnd ? HTCLIENT : nc_hit(w, sx - rw[0], sy - rw[1]);
     if (hit == HTNOWHERE)
@@ -4533,7 +4548,10 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
     if (hit == HTCLIENT) {
         uint32_t msg = kind == BK_PTR_MOVE ? WM_MOUSEMOVE : WM_LBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP) + 2u * dbl;
         uint64_t lp = (uint64_t)(uint16_t)(sx - rcl[0]) | (uint64_t)(uint16_t)(sy - rcl[1]) << 16;
-        post(w, msg, (uint64_t)mk_state(), lp);
+        if (aimed)
+            post_hit(w, msg, (uint64_t)mk_state(), lp, sx, sy);
+        else
+            post(w, msg, (uint64_t)mk_state(), lp);
         if (kind == BK_PTR_DOWN && !capture_wnd)
             capture_wnd = w;            /* (a button held: its moves and its release are this window's) */
         if (!buttons && !capture_set)
@@ -4541,7 +4559,7 @@ void win_pointer(uint64_t hwnd, int kind, int button, const int32_t a[4])
         return;
     }
     uint32_t msg = kind == BK_PTR_MOVE ? WM_NCMOUSEMOVE : WM_NCLBUTTONDOWN + (uint32_t)which + (kind == BK_PTR_UP) + 2u * dbl;
-    post(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16);
+    post_hit(w, msg, (uint64_t)hit, (uint64_t)(uint16_t)sx | (uint64_t)(uint16_t)sy << 16, sx, sy);
     if (kind == BK_PTR_DOWN && bit == 1 && hit != HTMENU && hit != 6 && hit != 7 && !dbl) {   /* (bars: user32's loop) */
         press.w = w;
         press.hit = hit;
@@ -5111,7 +5129,7 @@ static int host_pos(struct call *c, struct qmsg *m, uint64_t msg_at)
    takes it; DefWindowProc's: a child's parent first, then the class's cursor in the client, the sizes on the
    borders, the arrow elsewhere ---- */
 
-struct setcur { struct qmsg *m; uint64_t msg_at; };
+struct setcur { struct qmsg *m; uint64_t msg_at; int moved; };   /* (moved: passed on by an HTTRANSPARENT) */
 
 static void setcursor_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
@@ -5127,6 +5145,114 @@ static void setcursor_sent(struct call *c, void *state, const void *res, uint32_
     callback_finish(c, bad ? (uint64_t)-1 : 1);   /* (frees s) */
 }
 
+static void setcursor_send(struct call *c, struct setcur *s)
+{
+    struct qmsg *m = s->m;
+    int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209;
+    uint32_t w = live_wnd(m->hwnd);
+    uint64_t hit = client ? HTCLIENT : (uint16_t)m->wp;
+    wnd_call(c, w, 0x0020, m->hwnd, hit | (uint64_t)(m->msg & 0xFFFF) << 16, 0, -1, setcursor_sent, s);
+}
+
+/* the window under w at a screen point, w itself left out (its siblings below it, else its parent): an
+   HTTRANSPARENT's next (0: none) */
+static uint32_t window_beneath(uint32_t w, int32_t sx, int32_t sy)
+{
+    uint64_t p = A64(WND(w, spwndParent));
+    for (uint64_t ch = A64(WND(w, spwndNext)); ch; ch = A64(WND(OFF(ch), spwndNext))) {
+        uint32_t o = OFF(ch);
+        if ((A32(WND(o, style)) & WS_VISIBLE) && in_rect((int32_t *)AREA(WND(o, rcWindow)), sx, sy))
+            return window_at(o, sx, sy);
+    }
+    return p && OFF(p) != desk_wnd ? OFF(p) : 0;
+}
+
+/* a mouse message's form for a hit code: the client's (client coordinates) or the frame's (the code, the
+   screen point); the button and kind kept */
+static void mouse_retarget(struct qmsg *m, uint32_t w, int hit)
+{
+    int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209;
+    uint32_t base = client ? m->msg - WM_MOUSEMOVE : m->msg - WM_NCMOUSEMOVE;   /* (the two ranges line up) */
+    int32_t *rcl = (int32_t *)AREA(WND(w, rcClient));
+    m->hwnd = hwnd_of(w);
+    if (hit == HTCLIENT) {
+        if (!client)
+            m->wp = (uint64_t)mk_state();
+        m->msg = WM_MOUSEMOVE + base;
+        m->lp = (uint64_t)(uint16_t)(m->sx - rcl[0]) | (uint64_t)(uint16_t)(m->sy - rcl[1]) << 16;
+    } else {
+        m->msg = WM_NCMOUSEMOVE + base;
+        m->wp = (uint64_t)(uint16_t)hit;
+        m->lp = (uint64_t)(uint16_t)m->sx | (uint64_t)(uint16_t)m->sy << 16;
+    }
+}
+
+static void hittest_sent(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct setcur *s = state;
+    struct qmsg *m = s->m;
+    int hit = status ? HTCLIENT : (int)(int16_t)cb_result(res, len);
+    cbwnd_clear(c);
+    uint32_t w = live_wnd(m->hwnd);
+    for (int n = 0; w && hit == -1 /* HTTRANSPARENT */ && n < 32; n++) {
+        uint32_t b = window_beneath(w, m->sx, m->sy);
+        if (b && thread_of(b) != gui_thread(c)) {   /* (another thread's: it asks there) */
+            struct qmsg *f = post(b, m->msg, m->wp, m->lp);
+            if (f)
+                f->hittest = 1, f->sx = m->sx, f->sy = m->sy, f->hx = m->hx, f->hy = m->hy;
+            b = 0;
+        }
+        if (!b) {                       /* (nothing of this thread's beneath: a WM_NULL taken instead) */
+            struct qmsg null = { 0, 0, 0, 0, 0 /* WM_NULL */, now_ms() };
+            int bad = msg_out(c, s->msg_at, &null);
+            free(m);
+            s->m = 0;
+            struct gthr *t = gui_thread(c);
+            if (t)
+                queue_bits(t);
+            callback_finish(c, bad ? (uint64_t)-1 : 1);
+            return;
+        }
+        m->hwnd = hwnd_of(b);           /* (this thread's: asked in turn) */
+        s->moved = 1;
+        wnd_call(c, b, 0x0084 /* WM_NCHITTEST */, 0, (uint64_t)(uint16_t)m->sx | (uint64_t)(uint16_t)m->sy << 16, 0, -1,
+                 hittest_sent, s);
+        return;
+    }
+    if (w && hit != HTNOWHERE) {
+        int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209;
+        if (s->moved || (hit == HTCLIENT) != client || (!client && (int)(int16_t)m->wp != hit)) {
+            if (hit == HTCLIENT && press.w == w)    /* (a frame press that the program calls its client's) */
+                press.w = 0, drag.w = 0;
+            mouse_retarget(m, w, hit);
+            /* a frame's button pressed where NOT took it otherwise (a program's own HTCAPTION, say): what the
+               move/size loop and the caption buttons look for; the button let go already: the drag's end */
+            if (m->msg == WM_NCLBUTTONDOWN) {
+                int32_t *rw = (int32_t *)AREA(WND(w, rcWindow));
+                int held = (buttons & 1) != 0;
+                press.w = held ? w : 0, press.hit = hit, press.wx = rw[0], press.wy = rw[1];
+                press.sx = m->hx, press.sy = m->hy;
+                if (hit == HTCAPTION || (hit >= HTLEFT && hit <= HTBOTTOMRIGHT)) {
+                    drag.w = w, drag.hit = hit, drag.up = !held;
+                    drag.sx = m->hx, drag.sy = m->hy;
+                    drag.px = last_hx, drag.py = last_hy;
+                }
+            }
+        }
+    }
+    if (!w || capture_set) {            /* (gone, or captured meanwhile: as it is) */
+        int bad = msg_out(c, s->msg_at, m);
+        free(m);
+        s->m = 0;
+        struct gthr *t = gui_thread(c);
+        if (t)
+            queue_bits(t);
+        callback_finish(c, bad ? (uint64_t)-1 : 1);
+        return;
+    }
+    setcursor_send(c, s);
+}
+
 static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at)
 {
     int client = m->msg >= WM_MOUSEMOVE && m->msg <= 0x0209, nc = m->msg >= WM_NCMOUSEMOVE && m->msg <= 0x00A9;
@@ -5136,8 +5262,13 @@ static int setcursor_first(struct call *c, struct qmsg *m, uint64_t msg_at)
         return 0;
     s->m = m;
     s->msg_at = msg_at;
-    uint64_t hit = client ? HTCLIENT : (uint16_t)m->wp;
-    wnd_call(c, w, 0x0020, m->hwnd, hit | (uint64_t)(m->msg & 0xFFFF) << 16, 0, -1, setcursor_sent, s);
+    if (m->hittest) {                   /* (the window's own answer first, in its thread: Windows' order) */
+        m->hittest = 0;
+        wnd_call(c, w, 0x0084 /* WM_NCHITTEST */, 0, (uint64_t)(uint16_t)m->sx | (uint64_t)(uint16_t)m->sy << 16, 0, -1,
+                 hittest_sent, s);
+        return 1;
+    }
+    setcursor_send(c, s);
     return 1;
 }
 

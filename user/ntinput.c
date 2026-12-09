@@ -6,19 +6,44 @@
    sizes (WM_SIZE: maximized by its button, restored by the host's window
    manager, sized by its corner, minimized by its button, restored) and its
    end (the close button: WM_SYSCOMMAND SC_CLOSE, WM_CLOSE, WM_DESTROY).
+   Its own hit testing: a child that answers HTTRANSPARENT (the click is
+   its parent's) and a band of its client area it calls its caption
+   (HTCAPTION: dragged there, it moves).
    The input comes from the display helper (rulswtest: not-ppm's input file).
      x86_64-w64-mingw32-gcc -O2 -o ntinput.exe ntinput.c -luser32 -lgdi32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
 
+/* the glass: at 120,60 in the client, 60x40; transparent to the pointer */
+static LRESULT CALLBACK glass_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_NCHITTEST)
+        return HTTRANSPARENT;
+    if (m == WM_LBUTTONDOWN)
+        printf("ntinput: the glass clicked\n");
+    return DefWindowProcW(h, m, w, l);
+}
+
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
-    case WM_LBUTTONDOWN:
+    case WM_NCHITTEST: {                /* (the client's top right band, y < 20 and x > 200: a caption too) */
+        LRESULT r = DefWindowProcW(h, m, w, l);
+        POINT p = { (short)LOWORD(l), (short)HIWORD(l) };
+        ScreenToClient(h, &p);
+        return r == HTCLIENT && p.y < 20 && p.x > 200 ? HTCAPTION : r;
+    }
+    case WM_LBUTTONDOWN: {
+        int x = (short)LOWORD(l), y = (short)HIWORD(l);
+        if (x >= 120 && x < 180 && y >= 60 && y < 100) {
+            printf("ntinput: down through the glass\n");
+            return 0;
+        }
         SetCapture(h);
-        printf("ntinput: down %d %d focus %s capture %s\n", (short)LOWORD(l), (short)HIWORD(l),
+        printf("ntinput: down %d %d focus %s capture %s\n", x, y,
                GetFocus() == h ? "yes" : "no", GetCapture() == h ? "yes" : "no");
         return 0;
+    }
     case WM_LBUTTONUP:
         ReleaseCapture();
         printf("ntinput: up %d %d capture %s\n", (short)LOWORD(l), (short)HIWORD(l), GetCapture() ? "kept" : "released");
@@ -106,6 +131,14 @@ int main(void)
     HWND h = CreateWindowExW(0, L"NotInput", L"Input in NOT", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, 0, 0,
                              wc.hInstance, 0);
     if (!h)
+        return 1;
+    WNDCLASSEXW gc = { sizeof gc };
+    gc.lpfnWndProc = glass_proc;
+    gc.hInstance = wc.hInstance;
+    gc.lpszClassName = L"NotGlass";
+    gc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    if (!RegisterClassExW(&gc) || !CreateWindowExW(0, L"NotGlass", L"", WS_CHILD | WS_VISIBLE, 120, 60, 60, 40, h, 0,
+                                                   wc.hInstance, 0))
         return 1;
     UpdateWindow(h);
     RECT wa;

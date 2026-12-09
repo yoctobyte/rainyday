@@ -184,6 +184,10 @@ if [ -e /bin/nthello.exe ]; then
   waitfor 'ntinput: char'
   printf 'down 1 100 10 %s\nmove 150 40 %s\nup 1 150 40 %s\n' "$W" "$W" "$W" >> /tmp/disp/input
   waitfor 'ntinput: moved 54 52'
+  # its own hit testing: a click on its HTTRANSPARENT child is its own; a drag on the band it calls HTCAPTION
+  printf 'click 1 150 100 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: down through the glass'
+  printf 'down 1 240 30 %s\nmove 260 40 %s\nup 1 260 40 %s\n' "$W" "$W" "$W" >> /tmp/disp/input
+  waitfor 'ntinput: moved 74 62'
   # maximized by its button, restored by the host, sized by its corner, minimized by its button, restored by the host
   printf 'click 1 271 12 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 2 '
   printf 'state 0 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: size 0 292 174' 2
@@ -378,11 +382,13 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: nttext status 0$'
   need '^rulsw: ntinput status 0$'
   for m in 'down 46 38 focus yes capture yes' 'up 46 38 capture released' 'keydown 41' 'char a' 'moved 54 52' \
+           'down through the glass' 'moved 74 62' \
            'size 0 292 174' 'size 0 312 194' 'size 0 292 154' 'moved 104 142' 'workarea 0 0 1024 728' 'menu font Tahoma -11' \
            'cursor 33 44' 'maximized within the work area yes' 'wheel 120' 'dblclk 46 38' 'timers set, the thread.s has an ID' 'timer 7 three times, killed' 'timer procedure called' 'activateapp 1' 'activate 1' 'setfocus' 'activate 0' 'activateapp 0' \
            'killfocus' 'close' 'destroy' 'done'; do
     need "^rulsw: ntinput: $m\$"
   done
+  grep -aq '^rulsw: ntinput: the glass clicked' "$c" && { echo "rulswtest: the HTTRANSPARENT child took a click"; ok=0; }
   need '^rulsw: log: not-ppm: warp 33 44$'
   need '^rulsw: ntinput: cursor loaded, the class.s it, shared yes$'
   need '^rulsw: log: not-ppm: cursor Input in NOT xterm$'
