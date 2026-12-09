@@ -43,6 +43,7 @@ uint64_t gdi_ctlcolor_default(uint64_t hdc, uint32_t msg);   /* (DefWindowProc's
 uint64_t gdi_dc_make(struct call *c, uint32_t w, int client);
 int gdi_dc_free(struct call *c, uint64_t hdc);
 void gdi_dc_flags(uint64_t hdc, uint32_t flags, uint64_t hrgn, const int32_t *upd);   /* (GetDCEx's) */
+int gdi_paint_desktop(uint64_t hdc);   /* (PaintDesktop: COLOR_BACKGROUND over what the DC shows) */
 uint32_t gdi_dc_window(uint64_t hdc);
 void gdi_window_gone(uint32_t w);
 struct font;

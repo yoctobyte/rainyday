@@ -159,6 +159,8 @@ static LRESULT CALLBACK cbt_refuse(int code, WPARAM w, LPARAM l)
     return CallNextHookEx(0, code, w, l);
 }
 
+BOOL WINAPI SetShellWindow(HWND);     /* (user32's, undocumented: not in the headers) */
+
 /* WM_PAINT filling its whole client area: BeginPaint's DC is clipped to the update area */
 static HBRUSH up_brush;
 static LRESULT CALLBACK upproc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -783,6 +785,26 @@ int main(int argc, char **argv)
             printf("ntpaint: the screen read composed\n");
         else
             printf("ntpaint: screen read %06lx %06lx %06lx\n", lo, hi, hi2);
+    }
+    {   /* the shell window, PaintDesktop, a window region taken, the minimized metrics */
+        HWND sh = CreateWindowExW(0, L"Static", L"", WS_POPUP | WS_VISIBLE, 600, 300, 30, 30, 0, 0, GetModuleHandleW(0), 0);
+        HWND other = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        BOOL s1 = SetShellWindow(sh), s2 = SetShellWindow(other);
+        HWND got = GetShellWindow();
+        HDC sd = GetDC(sh);
+        BOOL pd = PaintDesktop(sd);
+        COLORREF px = GetPixel(sd, 10, 10);
+        ReleaseDC(sh, sd);
+        int rg = SetWindowRgn(other, CreateRectRgn(0, 0, 5, 5), FALSE);
+        MINIMIZEDMETRICS mm = { sizeof mm };
+        BOOL sp = SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, sizeof mm, &mm, 0);
+        DestroyWindow(sh);
+        HWND after = GetShellWindow();
+        DestroyWindow(other);
+        printf("ntpaint: shell %d %d %d %p; desktop %d %06lx/%06lx; rgn %d; minimized %d %d\n", s1, s2, got == sh, after, pd, px,
+               GetSysColor(COLOR_BACKGROUND), rg, sp, mm.iWidth);
+        if (s1 && !s2 && got == sh && !after && pd && px == GetSysColor(COLOR_BACKGROUND) && rg && sp && mm.iWidth == 160)
+            printf("ntpaint: shell window, desktop paint, window region, minimized metrics right\n");
     }
     printf("ntpaint: done\n");
     return 0;

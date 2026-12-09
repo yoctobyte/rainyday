@@ -269,6 +269,26 @@ int process_alive(int pid)
     return 0;
 }
 
+static void duplicated_fd(struct call *c, int64_t r)
+{
+    int pid = c->q.pid;
+    struct handle *h = handle_get(pid, c->v[5], -1);
+    if (r < 0 && r > -4096) {
+        if (h)
+            handle_free(pid, c->v[5]);
+        done(c, from_errno(r));
+        return;
+    }
+    if (h) {
+        h->fd = (int)r;
+        if (h->kind == H_SECTION && h->x[3] == c->v[6])
+            h->x[3] = (uint64_t)r;      /* (a data section's views map its own fd) */
+    }
+    if (((uint32_t)arg(c, 6) & 1) && arg(c, 1) != (uint64_t)-2)
+        handle_free(pid, arg(c, 1));
+    done(c, poke(pid, arg(c, 3), &c->v[5], 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
 /* NtDuplicateObject(source process, source, target process, target*, access, attributes, options):
    within this process; objects, threads (this one too: -2), directories, keyed events */
 void nt_duplicate_object(struct call *c)
@@ -286,7 +306,9 @@ void nt_duplicate_object(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    if (s->fd >= 0 || (s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE && !s->o)) {
+    int fdk = s->kind == H_FILE || s->kind == H_SECTION;   /* (files, sections: an fd of the client's, if any) */
+    if ((s->fd >= 0 && !fdk) ||
+        (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE && !s->o)) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -306,8 +328,15 @@ void nt_duplicate_object(struct call *c)
     h->name = s->name ? strdup(s->name) : 0;
     h->o = obj_get(s->o);
     h->access = s->access;
+    h->path = s->path ? strdup(s->path) : 0;
+    h->fd = -1;
     if (h->kind == H_PIPE)
         pipe_handle_dup(h);
+    if (s->fd >= 0) {                   /* (the fd duplicated in the process: the same open file, as NT's object) */
+        c->v[5] = hv, c->v[6] = (uint64_t)s->fd;
+        delegate(c, duplicated_fd, L_dup, (uint64_t)s->fd, 0, 0, 0, 0, 0);
+        return;
+    }
     if ((opts & 1) && src != (uint64_t)-2)      /* DUPLICATE_CLOSE_SOURCE */
         handle_free(pid, src);
     done(c, poke(pid, arg(c, 3), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
@@ -624,6 +653,9 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserGetCursorInfo", nt_user_get_cursor_info },
     { "NtUserGetDoubleClickTime", nt_user_get_double_click_time },
     { "NtUserGetKeyNameText", nt_user_get_key_name_text },
+    { "NtUserPaintDesktop", nt_user_paint_desktop },
+    { "NtUserSetShellWindowEx", nt_user_set_shell_window_ex },
+    { "NtUserSetWindowRgn", nt_user_set_window_rgn },
     { "NtUserEnumDisplayDevices", nt_user_enum_display_devices },
     { "NtUserSetCursor", nt_user_set_cursor },
     { "NtUserSetActiveWindow", nt_user_set_active_window },

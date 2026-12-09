@@ -297,7 +297,7 @@ wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
 sed 's/^/rulsw: log: /' /tmp/not.log
-for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; base64 "\$f"; echo "rulsw-app-shot-end"; done
+for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; gzip -c "\$f" | base64; echo "rulsw-app-shot-end"; done
 echo RULSW-DONE
 poweroff -f
 EOA
@@ -316,7 +316,7 @@ if [[ -n ${APP:-} ]]; then
   if [[ -n ${APPSHOT:-} ]]; then
     mkdir -p "$APPSHOT"
     awk -v d="$APPSHOT" '/^rulsw-app-shot /{f=d "/" substr($0, 16) ".b64"; next} /^rulsw-app-shot-end/{f=""} f{print > f}' "$c"
-    for f in "$APPSHOT"/*.b64; do [[ -f $f ]] && base64 -d < "$f" > "${f%.b64}" && rm -f -- "$f"; done
+    for f in "$APPSHOT"/*.b64; do [[ -f $f ]] && base64 -d < "$f" | gunzip > "${f%.b64}" && rm -f -- "$f"; done   # (gzipped in the VM: a whole desktop's picture fits the time)
   fi
   grep -a '^rulsw: app' "$c"
   grep -a '^rulsw: log: ' "$c" | grep -aiE 'ros:|exception|hard error|fail|denied' | tail -n 30
@@ -364,7 +364,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'pulse released the waiter, left it reset' 'duplicated handle, same event' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
-           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'temp file names unique' 'byte-range locks right' 'done'; do
+           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'temp file names unique' 'byte-range locks right' 'files and sections duplicated' 'done'; do
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
@@ -387,7 +387,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \
-           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'a selected bitmap deleted lives till let go' 'BeginPaint clipped to the update area' 'the screen read composed' 'done'; do
+           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'a selected bitmap deleted lives till let go' 'BeginPaint clipped to the update area' 'the screen read composed' 'shell window, desktop paint, window region, minimized metrics right' 'done'; do
     need "^rulsw: ntpaint: $m\$"
   done
   need '^rulsw: ppm P6 200 150 255 $'

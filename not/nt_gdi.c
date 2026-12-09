@@ -821,6 +821,16 @@ void nt_gdi_pat_blt(struct call *c)
                                     *(uint32_t *)(a + W32K_DC_ATTR_crBrushClr), vo[0] - wo[0], vo[1] - wo[1]));
 }
 
+/* PaintDesktop: the desktop's background colour (COLOR_BACKGROUND's brush) over all the DC shows; no wallpaper */
+int gdi_paint_desktop(uint64_t hdc)
+{
+    struct gobj *dc = gobj_get(hdc, LO_DC);
+    if (!dc)
+        return 0;
+    uint64_t hbr = A64(OFF_SI + W32K_SERVERINFO_ahbrSystem + 8 * 1);
+    return pat_blt(dc, -(1 << 20), -(1 << 20), 1 << 21, 1 << 21, PATCOPY, hbr, 0, 0, 0);
+}
+
 /* ---- fonts and text ---- */
 
 static const struct logfont *lf_of(uint64_t hfont)

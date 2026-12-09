@@ -841,6 +841,9 @@ static void wnd_free(uint32_t w)
     paint_forget(w);
     if (active_wnd == w)
         active_wnd = 0;
+    if (A64(desk_info + W32K_DESKTOPINFO_hShellWindow) == hwnd_of(w))   /* (the shell gone: GetShellWindow 0) */
+        A64(desk_info + W32K_DESKTOPINFO_hShellWindow) = A64(desk_info + W32K_DESKTOPINFO_spwndShell) =
+            A64(desk_info + W32K_DESKTOPINFO_hProgmanWindow) = 0;
     input_forget(w);
     gdi_window_gone(w);
     uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
@@ -6061,6 +6064,35 @@ void nt_user_map_virtual_key_ex(struct call *c)
     done_value(c, r);
 }
 
+/* NtUserPaintDesktop(hdc) */
+void nt_user_paint_desktop(struct call *c)
+{
+    done_value(c, gdi_paint_desktop(arg(c, 0)));
+}
+
+/* NtUserSetShellWindowEx(shell window, its list view): the desktop's shell (GetShellWindow, as user32 reads it
+   from DESKTOPINFO); refused while another lives */
+void nt_user_set_shell_window_ex(struct call *c)
+{
+    uint64_t h = arg(c, 0), old = A64(desk_info + W32K_DESKTOPINFO_hShellWindow);
+    uint32_t w = h ? wnd_of(h) : 0;
+    if (!w || (old && old != h && live_wnd(old))) {
+        done_value(c, 0);
+        return;
+    }
+    A64(desk_info + W32K_DESKTOPINFO_hShellWindow) = h;
+    A64(desk_info + W32K_DESKTOPINFO_spwndShell) = SP(w);
+    A64(desk_info + W32K_DESKTOPINFO_hProgmanWindow) = h;
+    done_value(c, 1);
+}
+
+/* NtUserSetWindowRgn(hwnd, hrgn, redraw): taken (the system owns the region after), the window drawn and hit
+   rectangular still: shaped windows not yet */
+void nt_user_set_window_rgn(struct call *c)
+{
+    done_value(c, arg(c, 0) && wnd_of(arg(c, 0)) ? 1 : 0);
+}
+
 /* NtUserGetKeyNameText(lParam (scan code bits 16-23, extended 24, "don't care" 25), buffer, chars): the US
    layout's key names (kbdus's), else the key's character, capital; its length */
 static const struct { uint16_t sc; const char *name; } key_names[] = {
@@ -6684,6 +6716,11 @@ void nt_user_system_parameters_info(struct call *c)
         int32_t r[4];
         work_area(r);
         done_value(c, pv && !poke(c->q.pid, pv, r, 16));
+        return;
+    }
+    case 0x002B: {                      /* SPI_GETMINIMIZEDMETRICS: Windows' defaults (160 wide, no gaps, ARW_HIDE) */
+        uint32_t mm[5] = { 20, 160, 0, 0, 8 };
+        done_value(c, pv && !poke(c->q.pid, pv, mm, sizeof mm));
         return;
     }
     case 0x0029: {                      /* SPI_GETNONCLIENTMETRICS (cbSize: the program's, Vista's 504 or 500) */

@@ -440,6 +440,41 @@ void start(void)
             say("ntm3: byte-range locks right\n");
         else
             say_num("ntm3: locks", (unsigned long long)l1 << 6 | l2 << 5 | l3 << 4 | k1 << 3 | l4 << 2 | k2 << 1 | l5);
+        {   /* DuplicateHandle: a file's (the original closed, the copy writes on), a file section's, a pagefile one's */
+            HANDLE p = GetCurrentProcess(), f = CreateFileW(t2, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0), f2 = 0;
+            DWORD wr = 0, rd = 0;
+            char buf[8] = "";
+            BOOL d1 = DuplicateHandle(p, f, p, &f2, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            CloseHandle(f);
+            BOOL w1 = WriteFile(f2, "dupe", 4, &wr, 0);
+            SetFilePointer(f2, 0, 0, FILE_BEGIN);
+            BOOL r1 = ReadFile(f2, buf, 4, &rd, 0);
+            HANDLE m = CreateFileMappingW(f2, 0, PAGE_READONLY, 0, 0, 0), m2 = 0;
+            BOOL d2 = m && DuplicateHandle(p, m, p, &m2, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+            char *v = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 4) : 0;
+            int mv = v && !memcmp(v, "dupe", 4);
+            if (v)
+                UnmapViewOfFile(v);
+            HANDLE pg = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, 0), pg2 = 0;
+            BOOL d3 = pg && DuplicateHandle(p, pg, p, &pg2, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            char *pv = pg2 ? MapViewOfFile(pg2, FILE_MAP_WRITE, 0, 0, 0) : 0;
+            int pw = pv != 0;
+            if (pv) {
+                pv[0] = 1;
+                UnmapViewOfFile(pv);
+            }
+            if (pg2)
+                CloseHandle(pg2);
+            if (pg)
+                CloseHandle(pg);
+            if (m2)
+                CloseHandle(m2);
+            CloseHandle(f2);
+            if (d1 && w1 && wr == 4 && r1 && rd == 4 && !memcmp(buf, "dupe", 4) && d2 && mv && d3 && pw)
+                say("ntm3: files and sections duplicated\n");
+            else
+                say_num("ntm3: dup", (unsigned long long)d1 << 7 | w1 << 6 | r1 << 5 | (rd == 4) << 4 | d2 << 3 | mv << 2 | d3 << 1 | pw);
+        }
         DeleteFileW(t1);
         DeleteFileW(t2);
     }
