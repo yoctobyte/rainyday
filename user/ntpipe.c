@@ -220,6 +220,21 @@ int main(void)
             ge == ERROR_OPERATION_ABORTED && fl)
             printf("ntpipe: cancel and flush right\n");
     }
+    {   /* an overlapped listen with no event: the pipe handle itself waited on (services.exe's control pipes) */
+        HANDLE ps = CreateNamedPipeW(L"\\\\.\\pipe\\notpipe-fobj", PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                     PIPE_TYPE_BYTE, 1, 512, 512, 0, 0);
+        OVERLAPPED o = { 0 };
+        BOOL lc = ConnectNamedPipe(ps, &o);
+        DWORD le = GetLastError(), w0 = WaitForSingleObject(ps, 0);
+        HANDLE pc = CreateFileW(L"\\\\.\\pipe\\notpipe-fobj", GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        DWORD w1 = WaitForSingleObject(ps, 2000), n = 0;
+        BOOL gr = GetOverlappedResult(ps, &o, &n, FALSE);
+        CloseHandle(pc);
+        CloseHandle(ps);
+        printf("ntpipe: handle waited: listen %d %lu; before %lu after %lu result %d\n", lc, le, w0, w1, gr);
+        if (!lc && le == ERROR_IO_PENDING && w0 == WAIT_TIMEOUT && w1 == WAIT_OBJECT_0 && gr)
+            printf("ntpipe: pipe handle waited on\n");
+    }
     {   /* I/O completion ports: a packet posted and taken; none: a timeout; a thread waiting woken by one; the
            thread pool's work item run */
         iocp_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);

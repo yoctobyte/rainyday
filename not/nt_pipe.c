@@ -83,6 +83,7 @@ struct pop {
     uint64_t buf, iosb;
     uint32_t len;
     struct obj *event;
+    struct obj *fev;                    /* (overlapped: the handle's own, its file object's: set when done) */
 };
 
 static struct pipe *pipes;
@@ -197,6 +198,10 @@ static void op_answer(struct pop *o, uint32_t st, uint64_t info)
     }
     if (o->event)
         obj_put(o->event);
+    if (o->fev) {
+        event_obj_set(o->fev, 1);
+        obj_put(o->fev);
+    }
 }
 
 static void op_unlink(struct pop *o)
@@ -334,6 +339,9 @@ static void op_keep(struct call *c, struct pop *o, int sync, uint64_t event, uin
         if (o->event)                   /* (cleared as the operation starts, as NT's I/O manager does: a reused
                                            event set by an earlier one would say this one is over) */
             event_obj_set(o->event, 0);
+        struct handle *h = handle_get(c->q.pid, arg(c, 0), H_PIPE);
+        if (h && h->o && (o->fev = obj_get(h->o)))
+            event_obj_set(o->fev, 0);   /* (the handle itself waited on: not signaled till this one is done) */
     }
     o->next = 0;
     struct pop **pp = &ops;
@@ -350,6 +358,9 @@ static void op_keep(struct call *c, struct pop *o, int sync, uint64_t event, uin
 static void done_now(struct call *c, int sync, uint64_t event, uint64_t iosb, uint32_t st, uint64_t info)
 {
     write_iosb(c->q.pid, iosb, st, info);
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_PIPE);
+    if (h && h->o)
+        event_obj_set(h->o, 1);
     if (!sync && event) {
         struct obj *o = event_ref(c->q.pid, event);
         if (o) {
@@ -408,6 +419,8 @@ void nt_create_named_pipe_file(struct call *c)
     struct pinst *in = calloc(1, sizeof *in);
     struct handle *h;
     uint64_t hv = in ? handle_new(c->q.pid, H_PIPE, &h) : 0;
+    if (hv)
+        h->o = event_obj_new(1, 1);     /* (its file object's event: signaled, but while an operation runs) */
     if (!hv) {
         free(in);
         if (created) {
@@ -459,6 +472,8 @@ int pipe_open(struct call *c, const char *nt, uint32_t options)
     }
     struct handle *h;
     uint64_t hv = st ? 0 : handle_new(c->q.pid, H_PIPE, &h);
+    if (hv)
+        h->o = event_obj_new(1, 1);
     if (!st && !hv)
         st = STATUS_INSUFFICIENT_RESOURCES;
     if (st) {
@@ -893,6 +908,8 @@ void pipes_process_gone(int pid)
             op_unlink(o);
             if (o->event)
                 obj_put(o->event);
+            if (o->fev)
+                obj_put(o->fev);
             free(o);
             if (in)
                 inst_maybe_free(in);

@@ -253,6 +253,21 @@ struct obj *event_named_new(const char *name, int set, int manual)
     return o;
 }
 
+/* an unnamed event of NOT's own (a pipe's file object's: waits on the handle), referenced once */
+struct obj *event_obj_new(int set, int manual)
+{
+    struct obj *o = calloc(1, sizeof *o);
+    if (!o)
+        return 0;
+    o->kind = H_EVENT;
+    o->refs = 1;
+    o->s0 = set;
+    o->s1 = manual;
+    o->next = objs;
+    objs = o;
+    return o;
+}
+
 uint64_t event_new(int pid, int set, int manual)
 {
     struct handle *h;

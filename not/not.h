@@ -129,6 +129,7 @@ void iocp_handle_dup(struct handle *h);
 struct obj *event_named_new(const char *name, int set, int manual);   /* NOT's own, kept (nt_sync.c) */
 struct obj *event_ref(int pid, uint64_t h);     /* an event's object, referenced (0: not an event) */
 void event_obj_set(struct obj *o, int set);
+struct obj *event_obj_new(int set, int manual);
 void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */

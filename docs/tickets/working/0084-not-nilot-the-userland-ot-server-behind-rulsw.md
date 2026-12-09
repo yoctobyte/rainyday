@@ -149,3 +149,4 @@ only processes, files and the console from NOT, no GUI.
 - 12-09: kernel: kill() of a process whose main thread ended (lsass's) reaches its other threads. NOT: overlapped pipe operations clear their event as they start (rpcrt4's reused events); NtCancelIoFile(Ex), NtFlushBuffersFile; HKLM\SAM, HKLM\SECURITY roots. lsass stays up.
 - 12-09: NOT: I/O completion ports (create/open/set/remove/query; the thread pool's work items run); an LPC client port closed while its server waits: no longer freed twice. lsass runs on.
 - 12-09: NOT: SYSTEM\CurrentControlSet a link to ControlSet001 (ros-reg writes ControlSet001; an old tree moved); setup over in the hive (SetupType, SystemSetupInProgress 0); CSR UserpRegisterServicesProcess. rulswtest APPBG (lsass before services).
+- 12-09: NOT: a pipe handle is waitable (its file object's event: cleared while an overlapped operation runs). services.exe registers and starts its services.
