@@ -364,7 +364,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'pulse released the waiter, left it reset' 'duplicated handle, same event' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
-           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'done'; do
+           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'temp file names unique' 'done'; do
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
@@ -380,7 +380,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
-           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'ScrollBar control' 'destroyed' 'done'; do
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'FindWindowEx, PostThreadMessage' "window's ids, display mode, own process opened" 'GetGuiResources' 'WM_SIZE at first showing, parents painted first' 'clipboard right' 'context help id kept' 'keyboard state read and set' 'ScrollBar control' 'destroyed' 'done'; do
     need "^rulsw: ntwin: $m\$"
   done
   need '^rulsw: ntpaint status 0$'

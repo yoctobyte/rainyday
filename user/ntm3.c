@@ -420,6 +420,17 @@ void start(void)
         if (v)
             UnmapViewOfFile(v);
     }
+    {   /* GetTempFileName with no number given: basesrv's unique ids (CSR), each a new file */
+        WCHAR d[MAX_PATH], t1[MAX_PATH], t2[MAX_PATH];
+        GetTempPathW(MAX_PATH, d);
+        UINT u1 = GetTempFileNameW(d, L"nt", 0, t1), u2 = GetTempFileNameW(d, L"nt", 0, t2);
+        if (u1 && u2 && u1 != u2 && GetFileAttributesW(t1) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(t2) != INVALID_FILE_ATTRIBUTES)
+            say("ntm3: temp file names unique\n");
+        else
+            say_num("ntm3: temp file ids", (unsigned long long)u1 << 16 | u2);
+        DeleteFileW(t1);
+        DeleteFileW(t2);
+    }
     DWORD sl = 0, sf = 0;
     BOOL sps = SetProcessShutdownParameters(0x3FF, SHUTDOWN_NORETRY), gps = GetProcessShutdownParameters(&sl, &sf);
     if (sps && gps && sl == 0x3FF && sf == SHUTDOWN_NORETRY)

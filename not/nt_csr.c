@@ -212,6 +212,12 @@ void nt_request_wait_reply_port(struct call *c)
         st = STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 3)) {    /* BasepExitProcess: noted (the exit is the process's own) */
         st = STATUS_SUCCESS;
+    } else if (api == (BASESRV << 16 | 2)) {    /* BasepGetTempFile: UniqueID (Data + 0), 1..65535 round, never 0 (the
+                                                   caller retries 0), as basesrv's counter */
+        static uint32_t temp_id;
+        uint32_t id = (++temp_id & 0xFFFF) ? temp_id & 0xFFFF : (++temp_id & 0xFFFF);
+        uint64_t reply = arg(c, 2) ? arg(c, 2) : arg(c, 1);
+        st = poke(c->q.pid, reply + MSG_DATA, &id, 4) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 12) || api == (BASESRV << 16 | 13)) {
         /* BasepSetProcessShutdownParam / BasepGetProcessShutdownParam: ShutdownLevel, ShutdownFlags (Data + 0, + 4),
            kept per process (Windows' default 0x280, 0); nothing shuts processes down in this order here yet */

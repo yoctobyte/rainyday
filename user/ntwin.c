@@ -163,6 +163,55 @@ int main(void)
             printf("ntwin: WM_SIZE at first showing, parents painted first\n");
         DestroyWindow(p);
     }
+    {
+        BYTE ks[256], k2[256];
+        BOOL g1 = GetKeyboardState(ks);
+        memcpy(k2, ks, 256);
+        k2[VK_SCROLL] ^= 1;
+        BOOL s1 = SetKeyboardState(k2);
+        int tog = (GetKeyState(VK_SCROLL) & 1) != (ks[VK_SCROLL] & 1);
+        SetKeyboardState(ks);
+        if (g1 && s1 && tog && (GetKeyState(VK_SCROLL) & 1) == (ks[VK_SCROLL] & 1))
+            printf("ntwin: keyboard state read and set\n");
+    }
+    if (SetWindowContextHelpId(h, 4242) && GetWindowContextHelpId(h) == 4242 && !GetPropW(h, L"SysCH"))
+        printf("ntwin: context help id kept\n");
+    {   /* the clipboard: text in as Unicode, out as ANSI too (synthesized); a registered format's bytes, its name */
+        DWORD seq0 = GetClipboardSequenceNumber();
+        UINT mine = RegisterClipboardFormatW(L"NtwinPrivate");
+        BOOL op = OpenClipboard(h), em = EmptyClipboard();
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof L"clip ");
+        memcpy(GlobalLock(g), L"clip ", sizeof L"clip ");
+        GlobalUnlock(g);
+        HANDLE sd = SetClipboardData(CF_UNICODETEXT, g);
+        HGLOBAL g2 = GlobalAlloc(GMEM_MOVEABLE, 4);
+        *(DWORD *)GlobalLock(g2) = 0xC1C1B0A7;
+        GlobalUnlock(g2);
+        HANDLE sd2 = SetClipboardData(mine, g2);
+        BOOL cl = CloseClipboard();
+        BOOL avail = IsClipboardFormatAvailable(CF_TEXT) && IsClipboardFormatAvailable(mine);
+        int nf = CountClipboardFormats();
+        char ansi[16] = "";
+        WCHAR uni[16] = L"";
+        DWORD priv = 0;
+        UINT first = 0;
+        WCHAR fname[32] = L"";
+        if (OpenClipboard(0)) {
+            HANDLE a = GetClipboardData(CF_TEXT), u = GetClipboardData(CF_UNICODETEXT), p = GetClipboardData(mine);
+            if (a) lstrcpynA(ansi, GlobalLock(a), sizeof ansi), GlobalUnlock(a);
+            if (u) lstrcpynW(uni, GlobalLock(u), 16), GlobalUnlock(u);
+            if (p) priv = *(DWORD *)GlobalLock(p), GlobalUnlock(p);
+            first = EnumClipboardFormats(0);
+            CloseClipboard();
+        }
+        GetClipboardFormatNameW(mine, fname, 32);
+        printf("ntwin: clipboard %d%d%d%d%d nf %d ansi '%s' priv %lx first %u seq %lu owner %d\n", op, em, sd != 0, sd2 != 0, cl,
+               nf, ansi, priv, first, GetClipboardSequenceNumber() - seq0, GetClipboardOwner() == h);
+        if (op && em && sd && sd2 && cl && avail && nf >= 4 && !strcmp(ansi, "clip ") && !lstrcmpW(uni, L"clip ") &&
+            priv == 0xC1C1B0A7 && first && GetClipboardSequenceNumber() != seq0 && GetClipboardOwner() == h &&
+            !lstrcmpW(fname, L"NtwinPrivate"))
+            printf("ntwin: clipboard right\n");
+    }
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)
         printf("ntwin: window's ids, display mode, own process opened\n");

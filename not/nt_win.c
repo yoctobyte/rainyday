@@ -799,6 +799,9 @@ static void frame_changed_v(struct call *c, uint32_t w, uint64_t value);
 static void scrollbars_paint(uint32_t w);
 static void sbstate_gone(uint32_t w);
 static void sysmenu_gone(uint32_t w);
+static void clip_window_gone(uint32_t w);
+static void clip_process_gone(int pid);
+static uint32_t clip_enum(struct call *c, uint32_t fmt);
 static int sb_rect(uint32_t w, int bar, int32_t r[4], int32_t *arrow);
 static void ml_gone(int pid);
 static void dwp_paint(struct call *c, uint32_t w, uint64_t result_at);
@@ -832,6 +835,7 @@ static void wnd_free(uint32_t w)
         heap_free(OFF(A64(WND(w, pSBInfo))));
     sbstate_gone(w);
     sysmenu_gone(w);
+    clip_window_gone(w);
     props_free(w);
     timers_forget(0, w);
     paint_forget(w);
@@ -2213,6 +2217,10 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
 {
     if (routine == 0x35) {              /* ONEPARAM_ROUTINE_REALIZEPALETTE (after POSTQUITMESSAGE 51, PREPAREFORLOGOFF) */
         done_value(c, gdi_realize_palette(param));
+        return 1;
+    }
+    if (routine == 37) {                /* ONEPARAM_ROUTINE_ENUMCLIPBOARDFORMATS (CREATEEMPTYCUROBJECT 33 + 4) */
+        done_value(c, clip_enum(c, (uint32_t)param));
         return 1;
     }
     if (routine == 0x1e) {              /* ONEPARAM_ROUTINE_BEGINDEFERWNDPOS (just before WINDOWFROMDC, 31) */
@@ -4405,6 +4413,7 @@ void win_gone(int pid)
             dwp_free(dwps[i]);
     ml_gone(pid);
     menu_gone(pid);
+    clip_process_gone(pid);
     hooks_process_gone(pid);
     cursor_process_gone(pid);
     accel_process_gone(pid);
@@ -5957,6 +5966,24 @@ void nt_user_get_key_state(struct call *c)
 {
     uint8_t k = keys[(uint32_t)arg(c, 0) & 0xFF];
     done_value(c, (uint64_t)(int64_t)(int16_t)(((k & 0x80) ? 0xFF80 : 0) | (k & 1)));
+}
+
+/* NtUserGetKeyboardState(BYTE[256]), NtUserSetKeyboardState(BYTE[256]): all of them (one state for NOT's input, not
+   yet the thread's own as messages are taken) */
+void nt_user_get_keyboard_state(struct call *c)
+{
+    done_value(c, arg(c, 0) && !poke(c->q.pid, arg(c, 0), keys, 256));
+}
+
+void nt_user_set_keyboard_state(struct call *c)
+{
+    uint8_t k[256];
+    if (!arg(c, 0) || peek(c->q.pid, arg(c, 0), k, 256)) {
+        done_value(c, 0);
+        return;
+    }
+    memcpy(keys, k, 256);
+    done_value(c, 1);
 }
 
 void nt_user_get_async_key_state(struct call *c)
@@ -7809,6 +7836,417 @@ static void atom_reply(struct call *c, uint16_t a, uint64_t ustr)
     done_value(c, n);
 }
 
+/* ---- the clipboard (win32k's, one for all NOT's processes): formats and their data (a clipboard data object's
+   handle, NtUserConvertMemHandle's, for global memory; a GDI handle or a number otherwise); synthesized text
+   formats (user32 converts them) and CF_LOCALE added at closing when it changed; WM_DESTROYCLIPBOARD to the old
+   owner at emptying, WM_DRAWCLIPBOARD to the viewer at a change (notifications, as for 32-bit programs);
+   delayed rendering (WM_RENDERFORMAT) by the owner when it is the asking thread. (The host desktop's clipboard:
+   through the display backend, later) ---- */
+
+#define ERROR_CLIPBOARD_NOT_OPEN 1418
+#define WM_DESTROYCLIPBOARD 0x0307
+#define WM_DRAWCLIPBOARD 0x0308
+#define WM_CHANGECBCHAIN 0x030D
+#define WM_RENDERFORMAT 0x0305
+#define CF_TEXT 1
+#define CF_BITMAP 2
+#define CF_OEMTEXT 7
+#define CF_UNICODETEXT 13
+#define CF_LOCALE 16
+#define CLIP_DELAYED 0                  /* (an element's data: rendered later, by the owner) */
+#define CLIP_SYNTH 1                    /* (made from another format, in user32) */
+
+static struct clipel { uint32_t fmt; uint64_t data; int global; } clip[64];
+static int nclip;
+static uint32_t clip_open_w, clip_owner_w, clip_viewer_w;
+static struct gthr *clip_open_t;
+static int clip_changed;
+static uint32_t clip_seq;
+
+/* clipboard data objects: handle 0x3C000000 | generation << 10 | index */
+#define NCDATA 1024
+static struct cdata { uint8_t *bytes; uint32_t size; uint16_t gen; int used; } cdata[NCDATA];
+
+static uint64_t cdata_new(const void *bytes, uint32_t size)
+{
+    for (int i = 1; i < NCDATA; i++)
+        if (!cdata[i].used) {
+            uint8_t *b = malloc(size ? size : 1);
+            if (!b)
+                return 0;
+            if (bytes)
+                memcpy(b, bytes, size);
+            cdata[i].bytes = b, cdata[i].size = size, cdata[i].used = 1;
+            cdata[i].gen = (uint16_t)((cdata[i].gen + 1) & 0x3FFF);
+            return 0x3C000000u | (uint32_t)cdata[i].gen << 10 | (uint32_t)i;
+        }
+    return 0;
+}
+
+static struct cdata *cdata_get(uint64_t h)
+{
+    uint32_t i = (uint32_t)h & 0x3FF;
+    if ((h & ~0x00FFFFFFull) != 0x3C000000u || !i || !cdata[i].used || ((h >> 10) & 0x3FFF) != cdata[i].gen)
+        return 0;
+    return &cdata[i];
+}
+
+static void cdata_free(uint64_t h)
+{
+    struct cdata *d = cdata_get(h);
+    if (d) {
+        free(d->bytes);
+        d->bytes = 0, d->used = 0;
+    }
+}
+
+static struct clipel *clip_find(uint32_t fmt)
+{
+    for (int i = 0; i < nclip; i++)
+        if (clip[i].fmt == fmt)
+            return &clip[i];
+    return 0;
+}
+
+static int clip_mine(struct call *c)
+{
+    return clip_open_t && clip_open_t == gui_thread(c);
+}
+
+static void clip_put(uint32_t fmt, uint64_t data, int global)
+{
+    struct clipel *e = clip_find(fmt);
+    if (e) {
+        if (e->global && e->data != data)
+            cdata_free(e->data);
+    } else if (nclip < 64)
+        e = &clip[nclip++];
+    else
+        return;
+    e->fmt = fmt, e->data = data, e->global = global;
+}
+
+static void clip_empty_data(void)
+{
+    for (int i = 0; i < nclip; i++)
+        if (clip[i].global)
+            cdata_free(clip[i].data);
+    nclip = 0;
+}
+
+static void clip_notify(uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp)
+{
+    if (w)
+        post(w, msg, wp, lp);
+}
+
+/* (a window gone: the clipboard's references to it dropped) */
+static void clip_window_gone(uint32_t w)
+{
+    if (clip_owner_w == w)
+        clip_owner_w = 0;
+    if (clip_open_w == w)
+        clip_open_w = 0, clip_open_t = 0;
+    if (clip_viewer_w == w)
+        clip_viewer_w = 0;
+}
+
+/* (a process gone: the clipboard open by one of its threads closed) */
+static void clip_process_gone(int pid)
+{
+    if (clip_open_t && clip_open_t->pid == pid)
+        clip_open_t = 0, clip_open_w = 0;
+}
+
+/* NtUserOpenClipboard(hwnd, unused) */
+void nt_user_open_clipboard(struct call *c)
+{
+    uint32_t w = arg(c, 0) ? live_wnd(arg(c, 0)) : 0;
+    struct gthr *t = gui_thread(c);
+    if ((arg(c, 0) && !w) || !t) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    if (clip_open_t && !(clip_open_t == t && clip_open_w == w)) {
+        if (clip_open_w != w || clip_open_t != t) {
+            set_last_error(c, 5);       /* ERROR_ACCESS_DENIED: another has it open */
+            done_value(c, 0);
+            return;
+        }
+    }
+    clip_open_w = w, clip_open_t = t;
+    done_value(c, 1);
+}
+
+/* NtUserCloseClipboard(): the synthesized formats added, the viewer told, if it changed */
+void nt_user_close_clipboard(struct call *c)
+{
+    if (!clip_mine(c)) {
+        set_last_error(c, ERROR_CLIPBOARD_NOT_OPEN);
+        done_value(c, 0);
+        return;
+    }
+    clip_open_w = 0, clip_open_t = 0;
+    if (clip_changed) {
+        clip_changed = 0;
+        int text = clip_find(CF_TEXT) != 0, oem = clip_find(CF_OEMTEXT) != 0, uni = clip_find(CF_UNICODETEXT) != 0;
+        if ((text || oem || uni) && !clip_find(CF_LOCALE)) {
+            uint32_t lcid = 0x409;
+            uint64_t h = cdata_new(&lcid, 4);
+            if (h)
+                clip_put(CF_LOCALE, h, 1);
+        }
+        if (!text && (uni || oem))
+            clip_put(CF_TEXT, CLIP_SYNTH, 0);
+        if (!oem && (uni || text))
+            clip_put(CF_OEMTEXT, CLIP_SYNTH, 0);
+        if (!uni && (text || oem))
+            clip_put(CF_UNICODETEXT, CLIP_SYNTH, 0);
+        clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
+    }
+    done_value(c, 1);
+}
+
+/* NtUserEmptyClipboard(): its data freed, the opener the owner now */
+void nt_user_empty_clipboard(struct call *c)
+{
+    if (!clip_mine(c)) {
+        set_last_error(c, ERROR_CLIPBOARD_NOT_OPEN);
+        done_value(c, 0);
+        return;
+    }
+    clip_empty_data();
+    if (clip_owner_w)
+        clip_notify(clip_owner_w, WM_DESTROYCLIPBOARD, 0, 0);
+    clip_owner_w = clip_open_w;
+    clip_seq++;
+    clip_changed = 1;
+    done_value(c, 1);
+}
+
+/* NtUserSetClipboardData(fmt, data, SETCLIPBDATA *{ fGlobalHandle, fIncSerialNumber }): data 0: delayed */
+void nt_user_set_clipboard_data(struct call *c)
+{
+    uint32_t fmt = (uint32_t)arg(c, 0), scd[2] = { 0, 0 };
+    if (peek(c->q.pid, arg(c, 2), scd, 8)) {
+        done_value(c, 0);
+        return;
+    }
+    if (!fmt || !clip_open_t) {
+        set_last_error(c, ERROR_CLIPBOARD_NOT_OPEN);
+        done_value(c, 0);
+        return;
+    }
+    uint64_t h = arg(c, 1);
+    if (h) {
+        clip_put(fmt, h, scd[0] != 0);
+        if (scd[1])
+            clip_seq++;
+        clip_changed = 1;
+    } else
+        clip_put(fmt, CLIP_DELAYED, 0);
+    done_value(c, h);
+}
+
+/* NtUserGetClipboardData(fmt, GETCLIPBDATA *{ uFmtRet, fGlobalHandle, hLocale/hPalette }) */
+struct clipget { uint32_t fmt, src; uint64_t gcd; };
+
+static void clip_get_reply(struct call *c, uint32_t fmt, uint32_t src, uint64_t gcd)
+{
+    struct clipel *e = clip_find(src);
+    if (!e || e->data == CLIP_DELAYED || e->data == CLIP_SYNTH) {
+        callback_finish(c, 0);
+        return;
+    }
+    uint8_t g[16] = { 0 };
+    *(uint32_t *)g = e->fmt;
+    *(uint32_t *)(g + 4) = (uint32_t)e->global;
+    struct clipel *l = fmt == CF_TEXT ? clip_find(CF_LOCALE) : 0;
+    if (l && l->data != CLIP_DELAYED)
+        *(uint64_t *)(g + 8) = l->data;
+    callback_finish(c, poke(c->q.pid, gcd, g, 16) ? 0 : e->data);
+}
+
+static void clip_rendered(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    struct clipget *s = state;
+    cbwnd_clear(c);
+    clip_get_reply(c, s->fmt, s->src, s->gcd);
+}
+
+void nt_user_get_clipboard_data(struct call *c)
+{
+    uint32_t fmt = (uint32_t)arg(c, 0), src = fmt;
+    if (!clip_mine(c)) {
+        set_last_error(c, ERROR_CLIPBOARD_NOT_OPEN);
+        done_value(c, 0);
+        return;
+    }
+    struct clipel *e = clip_find(fmt);
+    if (!e) {
+        done_value(c, 0);
+        return;
+    }
+    if (e->data == CLIP_SYNTH && (fmt == CF_TEXT || fmt == CF_OEMTEXT || fmt == CF_UNICODETEXT)) {
+        static const uint32_t order[3] = { CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT };
+        for (int i = 0; i < 3; i++) {
+            struct clipel *x = clip_find(order[i]);
+            if (x && x->data != CLIP_SYNTH) {
+                src = order[i];
+                break;
+            }
+        }
+    }
+    e = clip_find(src);
+    if (e && e->data == CLIP_DELAYED && clip_owner_w) {        /* (the owner renders it: WM_RENDERFORMAT) */
+        if (thread_of(clip_owner_w) == gui_thread(c)) {
+            struct clipget *s = calloc(1, sizeof *s);
+            if (s) {
+                s->fmt = fmt, s->src = src, s->gcd = arg(c, 1);
+                wnd_call(c, clip_owner_w, WM_RENDERFORMAT, src, 0, 0, -1, clip_rendered, s);
+                return;
+            }
+        } else {
+            static int told;
+            if (!told++)
+                fprintf(stderr, "not: clipboard: delayed rendering by another thread's owner not yet\n");
+        }
+    }
+    clip_get_reply(c, fmt, src, arg(c, 1));
+}
+
+/* NtUserCountClipboardFormats(), NtUserIsClipboardFormatAvailable(fmt), NtUserGetClipboardSequenceNumber() */
+void nt_user_count_clipboard_formats(struct call *c) { done_value(c, (uint64_t)nclip); }
+void nt_user_is_clipboard_format_available(struct call *c) { done_value(c, clip_find((uint32_t)arg(c, 0)) != 0); }
+void nt_user_get_clipboard_sequence_number(struct call *c) { done_value(c, clip_seq); }
+
+/* NtUserGetClipboardOwner(), NtUserGetOpenClipboardWindow(), NtUserGetClipboardViewer() */
+void nt_user_get_clipboard_owner(struct call *c) { done_value(c, clip_owner_w ? hwnd_of(clip_owner_w) : 0); }
+void nt_user_get_open_clipboard_window(struct call *c) { done_value(c, clip_open_w ? hwnd_of(clip_open_w) : 0); }
+void nt_user_get_clipboard_viewer(struct call *c) { done_value(c, clip_viewer_w ? hwnd_of(clip_viewer_w) : 0); }
+
+/* NtUserGetPriorityClipboardFormat(UINT *list, n): the first there; -1 none of them; 0 the clipboard empty */
+void nt_user_get_priority_clipboard_format(struct call *c)
+{
+    int n = (int)arg(c, 1);
+    if (!nclip) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t f[64];
+    if (n < 0 || n > 64 || (n && peek(c->q.pid, arg(c, 0), f, (size_t)n * 4))) {
+        done_value(c, (uint64_t)-1);
+        return;
+    }
+    for (int i = 0; i < n; i++)
+        if (clip_find(f[i])) {
+            done_value(c, f[i]);
+            return;
+        }
+    done_value(c, (uint64_t)(int64_t)-1);
+}
+
+/* NtUserSetClipboardViewer(hwnd): the one before returned (the new one passes messages on to it) */
+void nt_user_set_clipboard_viewer(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0));
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    uint64_t prev = clip_viewer_w ? hwnd_of(clip_viewer_w) : 0;
+    clip_viewer_w = w;
+    clip_notify(w, WM_DRAWCLIPBOARD, 0, 0);
+    done_value(c, prev);
+}
+
+/* NtUserChangeClipboardChain(remove, next) */
+void nt_user_change_clipboard_chain(struct call *c)
+{
+    uint32_t rm = live_wnd(arg(c, 0));
+    if (!rm || !clip_viewer_w) {
+        done_value(c, 0);
+        return;
+    }
+    if (rm == clip_viewer_w)
+        clip_viewer_w = arg(c, 1) ? live_wnd(arg(c, 1)) : 0;
+    clip_notify(clip_viewer_w, WM_CHANGECBCHAIN, arg(c, 0), arg(c, 1));
+    done_value(c, clip_viewer_w != 0);
+}
+
+/* NtUserConvertMemHandle(data, size): a clipboard data object of those bytes */
+void nt_user_convert_mem_handle(struct call *c)
+{
+    uint32_t n = (uint32_t)arg(c, 1);
+    uint8_t *b = n <= (64u << 20) ? malloc(n ? n : 1) : 0;
+    if (!b || (n && peek(c->q.pid, arg(c, 0), b, n))) {
+        free(b);
+        done_value(c, 0);
+        return;
+    }
+    uint64_t h = cdata_new(b, n);
+    free(b);
+    done_value(c, h);
+}
+
+/* NtUserCreateLocalMemHandle(handle, buffer, size, *size): its bytes (as many as fit), its size */
+void nt_user_create_local_mem_handle(struct call *c)
+{
+    struct cdata *d = cdata_get(arg(c, 0));
+    if (!d) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    uint32_t n = (uint32_t)arg(c, 2);
+    if (n > d->size)
+        n = d->size;
+    if ((arg(c, 3) && poke(c->q.pid, arg(c, 3), &d->size, 4)) || (n && poke(c->q.pid, arg(c, 1), d->bytes, n))) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
+}
+
+/* NtUserGetClipboardFormatName(fmt, buffer, max chars): a registered format's name (0xC000 up) */
+void nt_user_get_clipboard_format_name(struct call *c)
+{
+    uint32_t fmt = (uint32_t)arg(c, 0);
+    int max = (int)arg(c, 2);
+    const char *name = fmt >= 0xC000 && fmt <= 0xFFFF && fmt - 0xC000 < NATOM ? atoms[fmt - 0xC000] : 0;
+    if (!name || max < 1 || !arg(c, 1)) {
+        if (name)
+            set_last_error(c, 87);
+        done_value(c, 0);
+        return;
+    }
+    uint16_t wb[256];
+    int n = (int)strlen(name);
+    if (n > max - 1)
+        n = max - 1;
+    if (n > 255)
+        n = 255;
+    for (int i = 0; i < n; i++)
+        wb[i] = (uint8_t)name[i];
+    wb[n] = 0;
+    done_value(c, poke(c->q.pid, arg(c, 1), wb, 2 * ((size_t)n + 1)) ? 0 : (uint64_t)n);
+}
+
+/* EnumClipboardFormats (NtUserCallOneParam 37): the first (0) or the one after fmt */
+static uint32_t clip_enum(struct call *c, uint32_t fmt)
+{
+    if (!clip_mine(c)) {
+        set_last_error(c, ERROR_CLIPBOARD_NOT_OPEN);
+        return 0;
+    }
+    if (!fmt)
+        return nclip ? clip[0].fmt : 0;
+    struct clipel *e = clip_find(fmt);
+    return e && e + 1 < clip + nclip ? e[1].fmt : 0;
+}
+
 /* ---- scroll bars: the window's (SB_HORZ, SB_VERT: its SBINFO in the desktop heap, user32 reads it; drawn in
    the frame) and the controls' (SB_CTL: SBWND's SBCALC, in the window's extra bytes; they draw themselves) ---- */
 
@@ -8382,7 +8820,9 @@ void nt_user_call_hwnd_param(struct call *c)
             A32(WND(w, state)) &= ~0x00010000u;
         done_value(c, 1);
         return;
-    case W32K_HWNDPARAM_ROUTINE_SETWNDCONTEXTHLPID:   /* (help ids: none kept) */
+    case W32K_HWNDPARAM_ROUTINE_SETWNDCONTEXTHLPID:   /* (a system property, as win32k: GetWindowContextHelpId's) */
+        done_value(c, (uint64_t)prop_set(w, *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomContextHelpIdProp), p, 1));
+        return;
     case W32K_HWNDPARAM_ROUTINE_KILLSYSTEMTIMER:
         done_value(c, 1);
         return;
@@ -8403,6 +8843,37 @@ void nt_user_call_hwnd_param(struct call *c)
         return;
     }
     fprintf(stderr, "not: NtUserCallHwndParam: routine %u not implemented\n", routine);
+    done_value(c, 0);
+}
+
+/* NtUserCallHwnd(hwnd, routine): DEREGISTERSHELLHOOKWINDOW 69, DWP_GETENABLEDPOPUP 70, GETWNDCONTEXTHLPID 71,
+   REGISTERSHELLHOOKWINDOW 72, SETMSGBOX 73 (counted back from HWNDPARAM's CLEARWINDOWSTATE, 77) */
+void nt_user_call_hwnd(struct call *c)
+{
+    uint32_t w = live_wnd(arg(c, 0)), routine = (uint32_t)arg(c, 1);
+    if (!w) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    switch (routine) {
+    case 71: {
+        uint32_t p = prop_find_as(w, *(uint16_t *)AREA(OFF_SI + W32K_SERVERINFO_atomContextHelpIdProp), 1);
+        done_value(c, p ? (uint32_t)A64(p + 16) : 0);
+        return;
+    }
+    case 69: case 72:                   /* (shell hook windows: no shell events from NOT yet; taken) */
+        done_value(c, 1);
+        return;
+    case 73:
+        A32(WND(w, state)) |= 0x20u;    /* WNDS_MSGBOX */
+        done_value(c, 0);
+        return;
+    case 70:                            /* (its enabled owned popup, for DefWindowProc's activation: none kept) */
+        done_value(c, 0);
+        return;
+    }
+    fprintf(stderr, "not: NtUserCallHwnd: routine %u not implemented\n", routine);
     done_value(c, 0);
 }
 
