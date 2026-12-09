@@ -7,10 +7,37 @@
      x86_64-w64-mingw32-gcc -O2 -o ntwin.exe ntwin.c -luser32 -lkernel32 */
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 
 static int seen_nccreate, seen_create, seen_destroy, seen_user;
 static HWND created_hwnd;
 static LPARAM create_param;
+
+/* an overlapped window's WM_SIZE: owed till shown (its children visible then); paints: parent before child */
+static int sz_early, sz_late, sz_child_vis;
+static HWND sz_child;
+static char paint_order[8];
+static int npaint;
+static LRESULT CALLBACK szproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_SIZE) {
+        if (!IsWindowVisible(h))
+            sz_early++;
+        else {
+            sz_late++;
+            sz_child_vis = sz_child && IsWindowVisible(sz_child);
+        }
+    }
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        EndPaint(h, &ps);
+        if (npaint < 7)
+            paint_order[npaint++] = GetParent(h) ? 'c' : 'p';
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -120,6 +147,22 @@ int main(void)
     printf("ntwin: gui resources %lu gdi, %lu user\n", gdi_n, user_n);
     if (gdi_n >= 1 && user_n >= 3)      /* (h, k1, k2 at least) */
         printf("ntwin: GetGuiResources\n");
+    {
+        WNDCLASSEXW sc = { sizeof sc, 0, szproc, 0, 0, GetModuleHandleW(0), 0, 0, 0, 0, L"ntwinsz", 0 };
+        RegisterClassExW(&sc);
+        HWND p = CreateWindowExW(0, L"ntwinsz", L"sz", WS_OVERLAPPEDWINDOW, 10, 10, 200, 150, 0, 0, 0, 0);
+        sz_child = CreateWindowExW(0, L"ntwinsz", 0, WS_CHILD | WS_VISIBLE, 0, 0, 50, 50, p, 0, 0, 0);
+        int early = sz_early;           /* (the child's own WM_SIZE at its creation: its parent hidden) */
+        ShowWindow(p, SW_SHOWNORMAL);
+        MSG pm;
+        while (PeekMessageW(&pm, 0, 0, 0, PM_REMOVE))
+            DispatchMessageW(&pm);
+        paint_order[npaint] = 0;
+        printf("ntwin: size owed: early %d late %d child visible %d paints %s\n", early, sz_late, sz_child_vis, paint_order);
+        if (early == 1 && sz_late == 1 && sz_child_vis && !strncmp(paint_order, "pc", 2))
+            printf("ntwin: WM_SIZE at first showing, parents painted first\n");
+        DestroyWindow(p);
+    }
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)
         printf("ntwin: window's ids, display mode, own process opened\n");

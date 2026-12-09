@@ -76,6 +76,7 @@
 #define WS_EX_TOOLWINDOW 0x00000080u
 #define WS_EX_CLIENTEDGE 0x00000200u
 #define WNDS_ACTIVEFRAME 0x00000040u    /* (WND.state: the frame drawn active) */
+#define WNDS_SENDSIZEMOVEMSGS 0x10u     /* (WND.state: WM_SIZE, WM_MOVE owed: an overlapped window's, at its first showing) */
 #define WM_PAINT 0x000F
 #define WM_ERASEBKGND 0x0014
 #define WM_SHOWWINDOW 0x0018
@@ -1026,6 +1027,7 @@ struct create {
 };
 
 static void show(uint32_t w, int shown);
+static int size_move_owed(struct call *c, uint32_t w, uint64_t value);
 
 static void create_fail(struct call *c, struct create *s)
 {
@@ -1079,6 +1081,8 @@ static void create_step(struct call *c, struct create *s)
 {
     uint32_t w = s->w;
     int32_t *rw = (int32_t *)AREA(WND(w, rcWindow)), *rc = (int32_t *)AREA(WND(w, rcClient));
+    if (!s->step && !(A32(WND(w, style)) & (WS_CHILD | WS_POPUP)))
+        A32(WND(w, state)) |= WNDS_SENDSIZEMOVEMSGS;
     if (!s->step && !s->cbt) {          /* WH_CBT, HCBT_CREATEWND: CBT_CREATEWND (its CREATESTRUCT, hwndInsertAfter) */
         uint8_t e[CS_SIZE + 8];
         s->cbt = 1;
@@ -1103,6 +1107,12 @@ static void create_step(struct call *c, struct create *s)
         wnd_call(c, w, WM_CREATE, 0, 0, s->cs, s->cs_size, create_next, s);
         return;
     case 3:
+        if (A32(WND(w, state)) & WNDS_SENDSIZEMOVEMSGS) {      /* (owed till shown, as win32k: the children it
+                                                                   lays out on WM_SIZE are visible by then) */
+            s->step = 5;
+            create_step(c, s);
+            return;
+        }
         wnd_call(c, w, WM_SIZE, 0 /* SIZE_RESTORED */,
                  (uint64_t)(uint16_t)(rc[2] - rc[0]) | (uint64_t)(uint16_t)(rc[3] - rc[1]) << 16, 0, -1, create_next, s);
         return;
@@ -1116,11 +1126,14 @@ static void create_step(struct call *c, struct create *s)
         }
         /* fall through */
     default: {
-        if (s->show)
-            show(w, 1);
         uint64_t h = hwnd_of(w);
         if (verbose)
             fprintf(stderr, "not:   window %#llx made\n", (unsigned long long)h);
+        if (s->show) {
+            show(w, 1);
+            if (size_move_owed(c, w, h))
+                return;
+        }
         callback_finish(c, h);
         return;
     }
@@ -1662,8 +1675,19 @@ static uint32_t paint_window(struct gthr *t, uint64_t hwnd)
 {
     for (int i = 0; i < NUPD; i++) {
         uint32_t w = upd[i].w;
-        if (w && thread_of(w) == t && (!hwnd || hwnd_of(w) == hwnd) && visible(w))
+        if (w && thread_of(w) == t && (!hwnd || hwnd_of(w) == hwnd) && visible(w)) {
+            if (!hwnd)                  /* (parents before their children, as win32k: a parent without WS_CLIPCHILDREN
+                                           painted later would cover them; mspaint's tool box was so) */
+                for (uint32_t p = w, n = 0; n < 64; n++) {
+                    uint64_t pp = A64(WND(p, spwndParent));
+                    if (!pp || OFF(pp) == desk_wnd)
+                        break;
+                    p = OFF(pp);
+                    if (upd_find(p) && thread_of(p) == t)
+                        w = p;
+                }
             return w;
+        }
     }
     return 0;
 }
@@ -1725,6 +1749,39 @@ static void invalidate_tree(uint32_t w, int depth)
         invalidate_tree(OFF(ch), depth + 1);
 }
 
+/* WM_SIZE and WM_MOVE owed to w (WNDS_SENDSIZEMOVEMSGS: an overlapped window first shown), sent; then the call
+   returns value. 0: none owed */
+struct sizemove { uint32_t w; int step; uint64_t value; };
+
+static void size_move_next(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len;
+    struct sizemove *s = state;
+    cbwnd_clear(c);
+    if (status || s->step++ || !live_wnd(hwnd_of(s->w))) {
+        callback_finish(c, s->value);   /* (s freed with the callback) */
+        return;
+    }
+    const int32_t *rc = (const int32_t *)AREA(WND(s->w, rcClient));
+    wnd_call(c, s->w, WM_MOVE, 0, (uint64_t)(uint16_t)rc[0] | (uint64_t)(uint16_t)rc[1] << 16, 0, -1, size_move_next, s);
+}
+
+static int size_move_owed(struct call *c, uint32_t w, uint64_t value)
+{
+    if (!(A32(WND(w, state)) & WNDS_SENDSIZEMOVEMSGS))
+        return 0;
+    A32(WND(w, state)) &= ~WNDS_SENDSIZEMOVEMSGS;
+    struct sizemove *s = calloc(1, sizeof *s);
+    if (!s)
+        return 0;
+    s->w = w, s->value = value;
+    uint32_t st = A32(WND(w, style));
+    const int32_t *rc = (const int32_t *)AREA(WND(w, rcClient));
+    wnd_call(c, w, WM_SIZE, (st & WS_MINIMIZE) ? 1 : (st & WS_MAXIMIZE) ? 2 : 0,
+             (uint64_t)(uint16_t)(rc[2] - rc[0]) | (uint64_t)(uint16_t)(rc[3] - rc[1]) << 16, 0, -1, size_move_next, s);
+    return 1;
+}
+
 /* shown or hidden (its style, what needs painting, the backend) */
 static void show(uint32_t w, int shown)
 {
@@ -1752,7 +1809,12 @@ static void show_sent(struct call *c, void *state, const void *res, uint32_t len
     struct showing *s = state;
     cbwnd_clear(c);
     show(s->w, s->shown);
-    callback_finish(c, s->value);
+    uint32_t w = s->w;
+    uint64_t v = s->value;
+    int shown = s->shown;               /* (s: the callback's state, freed with it) */
+    if (shown && size_move_owed(c, w, v))
+        return;
+    callback_finish(c, v);
 }
 
 /* ShowWindow's command on w; the call then returns value (~0: was it visible). (Ends by callback_finish: also
@@ -3056,9 +3118,10 @@ static void winpos_apply(struct winpos *p)
         display_moved(w);
     if (!(p->flags & SWP_NOREDRAW) && visible(w)) {
         if (sized || (!top && moved) || (p->flags & SWP_FRAMECHANGED)) {     /* (a child moved: its old bits not
-                                                                                  carried along; drawn again) */
-            invalidate(w, 0, 1);
-            frame_dirty(w);
+                                                                                  carried along; drawn again,
+                                                                                  its children too: RDW_ALLCHILDREN) */
+            invalidate_tree(w, 0);
+            frames_dirty(w, 0);
         }
         if (!top && (moved || sized)) {  /* (where it was: its parent's to paint) */
             uint32_t parent = OFF(A64(WND(w, spwndParent)));
