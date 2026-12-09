@@ -190,6 +190,17 @@ static uint32_t iosb(struct call *c, uint64_t addr, uint32_t status, uint64_t in
 
 /* ---- NtReadFile, NtWriteFile (handle, event, apc, apcctx, iosb, buffer, length, offset*, key) ---- */
 
+/* /proc/<pid>/fd/<fd>, by one of its threads still running when its first one is gone (its file table went
+   with it: Linux's way too) */
+static void fd_proc_path(char *p, size_t n, int pid, int fd)
+{
+    struct stat st;
+    snprintf(p, n, "/proc/%d/fd/%d", pid, fd);
+    int t;
+    if (lstat(p, &st) < 0 && (t = thread_live_tid(pid)))
+        snprintf(p, n, "/proc/%d/fd/%d", t, fd);
+}
+
 /* code page 437's upper half, as Unicode */
 static const uint16_t cp437[128] = {
     0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
@@ -667,7 +678,7 @@ static uint32_t fd_device_type(int pid, int fd)
 {
     char p[64];
     struct stat st;
-    snprintf(p, sizeof p, "/proc/%d/fd/%d", pid, fd);
+    fd_proc_path(p, sizeof p, pid, fd);
     if (fd < 0 || stat(p, &st) < 0)
         return 0x28;                    /* (FILE_DEVICE_SCREEN: a character device) */
     if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode))
@@ -704,7 +715,7 @@ void nt_query_volume_information_file(struct call *c)
         struct stat st;
         uint8_t b[0x18] = { 0 };
         char p[64];
-        snprintf(p, sizeof p, "/proc/%d/fd/%d", c->q.pid, h->fd);
+        fd_proc_path(p, sizeof p, c->q.pid, h->fd);
         if (stat(h->path ? h->path : p, &st) == 0)
             *(uint32_t *)(b + 8) = (uint32_t)(st.st_dev * 2654435761u) ^ 0x52594E44u;
         if ((uint32_t)arg(c, 3) < 0x12) {
@@ -736,7 +747,7 @@ void nt_query_volume_information_file(struct call *c)
            BytesPerSector; FileFsFullSizeInformation: the available twice (the caller's, the volume's) */
         struct statvfs vs;
         char p[64];
-        snprintf(p, sizeof p, "/proc/%d/fd/%d", c->q.pid, h->fd);
+        fd_proc_path(p, sizeof p, c->q.pid, h->fd);
         if (statvfs(h->path ? h->path : p, &vs) < 0)
             memset(&vs, 0, sizeof vs);
         uint64_t unit = vs.f_frsize ? vs.f_frsize : 4096, b[4];

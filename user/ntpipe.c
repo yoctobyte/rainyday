@@ -97,6 +97,29 @@ static DWORD WINAPI iocp_taker(void *p)
     BOOL ok = GetQueuedCompletionStatus(iocp_port, &n, &key, &ov, 5000);
     return ok && n == 9 && key == 11 ? 0 : 1;
 }
+/* "leaderless": the process's first thread ends (ExitThread, as lsass's main does) and this one goes on: a file
+   opened, its type, size and first bytes, the volume's name and free space, memory allocated and written */
+static DWORD WINAPI leaderless(void *p)
+{
+    (void)p;
+    Sleep(400);
+    char me[MAX_PATH], mz[2] = { 0 }, vol[64] = "";
+    DWORD n = 0, serial = 0;
+    ULARGE_INTEGER fr;
+    GetModuleFileNameA(0, me, MAX_PATH);
+    HANDLE f = CreateFileA(me, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    DWORD type = GetFileType(f), size = GetFileSize(f, 0);
+    BOOL rd = ReadFile(f, mz, 2, &n, 0);
+    BOOL vi = GetVolumeInformationA("C:\\", vol, sizeof vol, &serial, 0, 0, 0, 0);
+    BOOL df = GetDiskFreeSpaceExA("C:\\", &fr, 0, 0);
+    char *m = VirtualAlloc(0, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (m)
+        strcpy(m, "kept");
+    printf("ntpipe: leaderless: file %d type %lu size %d read %d %.2s volume %d serial %d free %d memory %s\n",
+           f != INVALID_HANDLE_VALUE, type, size > 1000, rd && n == 2, mz, vi, serial != 0, df, m ? m : "-");
+    ExitProcess(f != INVALID_HANDLE_VALUE && type == FILE_TYPE_DISK && rd && mz[0] == 'M' && vi && serial && df && m ? 9 : 8);
+}
+
 static DWORD WINAPI work_item(void *p)
 {
     SetEvent((HANDLE)p);
@@ -110,6 +133,10 @@ int main(int argc, char **argv)
         HANDLE ev = (HANDLE)(ULONG_PTR)strtoull(argv[2], 0, 0);
         printf("ntpipe: piped child: event %lu\n", WaitForSingleObject(ev, 0));
         ExitProcess(7);
+    }
+    if (argc > 1 && !strcmp(argv[1], "leaderless")) {
+        CloseHandle(CreateThread(0, 0, leaderless, 0, 0, 0));
+        ExitThread(0);
     }
     if (argc > 2 && !strcmp(argv[1], "child")) {        /* (CreateProcess's: see below) */
         const char *v = getenv("NOTSPAWN");
@@ -268,6 +295,19 @@ int main(int argc, char **argv)
                tw, code, tcode);
         if (ok && pi.dwProcessId && pw == WAIT_OBJECT_0 && tw == WAIT_OBJECT_0 && code == 42 && tcode == 42)
             printf("ntpipe: process made, waited, its status\n");
+        /* a process whose first thread ends before its other one: that one's files and memory still served */
+        wsprintfW(cmd, L"\"%s\" leaderless", me);
+        PROCESS_INFORMATION li = { 0 };
+        DWORD lc = 0;
+        if (CreateProcessW(0, cmd, 0, 0, FALSE, 0, 0, 0, &si, &li)) {
+            WaitForSingleObject(li.hProcess, 10000);
+            GetExitCodeProcess(li.hProcess, &lc);
+            CloseHandle(li.hThread);
+            CloseHandle(li.hProcess);
+        }
+        printf("ntpipe: leaderless child exit %lu\n", lc);
+        if (lc == 9)
+            printf("ntpipe: first thread gone, the other one served\n");
     }
     {   /* SMBIOS (GetSystemFirmwareTable 'RSMB': RawSMBIOSData): the BIOS vendor, type 0's first string */
         UINT (WINAPI *gsft)(DWORD, DWORD, PVOID, DWORD) =
