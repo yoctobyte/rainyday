@@ -116,6 +116,95 @@ def parse(path, strings):
     return out
 
 
+def rgs_tokens(text):
+    toks, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif c == "{" and re.match(r"\{[0-9A-Fa-f-]{36}\}", text[i:i + 38]):   # (a GUID: a key's name)
+            toks.append(("w", text[i:i + 38]))
+            i += 38
+        elif c in "{}=":
+            toks.append(c)
+            i += 1
+        elif c == "'":                  # ('' inside: one ')
+            j, v = i + 1, []
+            while j < len(text):
+                if text[j] == "'" and text[j + 1:j + 2] == "'":
+                    v.append("'")
+                    j += 2
+                elif text[j] == "'":
+                    break
+                else:
+                    v.append(text[j])
+                    j += 1
+            toks.append(("q", "".join(v)))
+            i = j + 1
+        else:
+            j = i
+            while j < len(text) and not text[j].isspace() and text[j] not in "{}='":
+                j += 1
+            toks.append(("w", text[i:j]))
+            i = j
+    return toks
+
+
+def parse_rgs(path, module):
+    """(root, key, name, type, data) of what ATL's registrar makes of an .rgs script (DllRegisterServer's):
+    %MODULE% the DLL's path, %% a %"""
+    toks = rgs_tokens(open(path, encoding="utf-8-sig", errors="replace").read())
+    out, pos = [], [0]
+
+    def sub(v):
+        return v.replace("%MODULE%", module).replace("%%", "%")
+
+    def nxt():
+        t = toks[pos[0]]
+        pos[0] += 1
+        return t
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def value():
+        typ = nxt()[1].lower()
+        v = sub(nxt()[1])
+        if typ == "d":
+            n = int(v[2:], 16) if v.lower().startswith("&h") else int(v, 0)
+            return REG_DWORD, (n & 0xFFFFFFFF).to_bytes(4, "little")
+        if typ == "b":
+            return REG_BINARY, bytes.fromhex(v)
+        if typ == "m":
+            return REG_MULTI_SZ, (v + "\0").encode("utf-16-le") + b"\0\0"
+        return (REG_EXPAND_SZ if typ == "e" else REG_SZ), v.encode("utf-16-le") + b"\0\0"
+
+    def block(root, key):
+        assert nxt() == "{"
+        while peek() != "}":
+            t = nxt()
+            if t[1].lower() in ("noremove", "forceremove", "delete"):
+                t = nxt()
+            if t[1].lower() == "val":
+                name = sub(nxt()[1])
+                assert nxt() == "="
+                out.append((root, key, name) + value())
+                continue
+            k = key + "\\" + sub(t[1]) if key else sub(t[1])
+            out.append((root, k, None, None, None))
+            if peek() == "=":
+                nxt()
+                out.append((root, k, "") + value())
+            if peek() == "{":
+                block(root, k)
+        nxt()
+
+    while peek():
+        root = nxt()[1].upper()
+        block(root, "")
+    return out
+
+
 def esc(s):
     o = []
     for ch in s:
@@ -171,8 +260,19 @@ def main():
     hives = {"m": {}, "u": {}}
     index = {"m": {}, "u": {}}          # (lower case: the key as first spelled)
     strings = {}
+    lines = []
     for inf in ("hivesys.inf", "hivesft.inf", "hivecls.inf", "hivedef.inf"):
-        for root, key, name, typ, b in parse(os.path.join(bd, inf), strings):
+        lines += parse(os.path.join(bd, inf), strings)
+    # shell32's DllRegisterServer (setup runs it): its .rgs scripts, the shell's namespace (My Computer, ...)
+    rgs = os.path.join(src, "dll", "win32", "shell32", "res", "rgs")
+    for r in sorted(os.listdir(rgs)):
+        if r.endswith(".rgs"):
+            lines += parse_rgs(os.path.join(rgs, r), "C:\\ReactOS\\system32\\shell32.dll")
+    # NOT's own: the profiles' folder names (userenv's, as setup writes them)
+    pl = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
+    lines += [("HKLM", pl, "AllUsersProfile", REG_SZ, "All Users\0".encode("utf-16-le")),
+              ("HKLM", pl, "DefaultUserProfile", REG_SZ, "Default\0".encode("utf-16-le"))]
+    for root, key, name, typ, b in lines:
             if root not in roots:
                 continue
             h, pre = roots[root]

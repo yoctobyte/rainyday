@@ -30,6 +30,13 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\*\\OpenWithList\\wordpad.exe] 0
 @=""
 
+[SOFTWARE\\Classes\\*\\shellex] 0
+
+[SOFTWARE\\Classes\\*\\shellex\\ContextMenuHandlers] 0
+
+[SOFTWARE\\Classes\\*\\shellex\\ContextMenuHandlers\\Open With] 0
+@="{09799AFB-AD67-11d1-ABCD-00C04FC30936}"
+
 [SOFTWARE\\Classes\\.386] 0
 @="vxdfile"
 "PerceivedType"="system"
@@ -417,12 +424,40 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\.z] 0
 "PerceivedType"="compressed"
 
+[SOFTWARE\\Classes\\AllFilesystemObjects] 0
+
+[SOFTWARE\\Classes\\AllFilesystemObjects\\shellex] 0
+
+[SOFTWARE\\Classes\\AllFilesystemObjects\\shellex\\ContextMenuHandlers] 0
+
+[SOFTWARE\\Classes\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\CopyAsPathMenu] 0
+@="{F3D06E7C-1E45-4A26-847E-F9FCDEE59BE0}"
+
+[SOFTWARE\\Classes\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\CopyTo] 0
+@="{C2FBB630-2971-11D1-A18C-00C04FD75D13}"
+
+[SOFTWARE\\Classes\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\MoveTo] 0
+@="{C2FBB631-2971-11D1-A18C-00C04FD75D13}"
+
+[SOFTWARE\\Classes\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\SendTo] 0
+@="{7BA4C740-9E81-11CF-99D3-00AA004AE837}"
+
 [SOFTWARE\\Classes\\anifile] 0
 @="Animated Cursor"
 "FriendlyTypeName"=str(2):"@%SystemRoot%\\system32\\main.cpl,-1039"
 
 [SOFTWARE\\Classes\\anifile\\DefaultIcon] 0
 @="%1"
+
+[SOFTWARE\\Classes\\AppID] 0
+
+[SOFTWARE\\Classes\\AppID\\{0010890E-8789-413C-ADBC-48F5B511B3AF}] 0
+"DllSurrogate"=""
+"RunAs"="Interactive User"
+
+[SOFTWARE\\Classes\\AppID\\{06622D85-6856-4460-8DE1-A81921B41C4B}] 0
+@="COpenControlPanel"
+"DllSurrogate"=""
 
 [SOFTWARE\\Classes\\Applications] 0
 
@@ -801,6 +836,133 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Classes\\CLSID] 0
 
+[SOFTWARE\\Classes\\CLSID\\Applications] 0
+
+[SOFTWARE\\Classes\\CLSID\\{00021400-0000-0000-C000-000000000046}] 0
+@="Desktop"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-20"
+
+[SOFTWARE\\Classes\\CLSID\\{00021400-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{00021400-0000-0000-C000-000000000046}\\shellex] 0
+
+[SOFTWARE\\Classes\\CLSID\\{00021400-0000-0000-C000-000000000046}\\shellex\\ExtShellFolderViews] 0
+"PersistMoniker"="file://%userappdata%\\Microsoft\\Internet Explorer\\Desktop.htt"
+
+[SOFTWARE\\Classes\\CLSID\\{00021400-0000-0000-C000-000000000046}\\shellex\\ExtShellFolderViews\\{5984FFE0-28D4-11CF-AE66-08002B2E1262}] 0
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}] 0
+@="Shortcut"
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\PersistentAddinsRegistered] 0
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\PersistentAddinsRegistered\\{89BCB740-6119-101A-BCB7-00DD010655AF}] 0
+@="{00021401-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\PersistentHandler] 0
+@="{00021401-0000-0000-C000-000000000046}"
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\ProgID] 0
+@="lnkfile"
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\shellex] 0
+
+[SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}\\shellex\\MayChangeDefaultMenu] 0
+@=""
+
+[SOFTWARE\\Classes\\CLSID\\{0010890E-8789-413C-ADBC-48F5B511B3AF}] 0
+@="User Notification"
+"AppID"="{0010890E-8789-413C-ADBC-48F5B511B3AF}"
+
+[SOFTWARE\\Classes\\CLSID\\{0010890E-8789-413C-ADBC-48F5B511B3AF}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{06622D85-6856-4460-8DE1-A81921B41C4B}] 0
+@="COpenControlPanel"
+"AppID"="{06622D85-6856-4460-8DE1-A81921B41C4B}"
+
+[SOFTWARE\\Classes\\CLSID\\{06622D85-6856-4460-8DE1-A81921B41C4B}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{09799AFB-AD67-11d1-ABCD-00C04FC30936}] 0
+@="Open With Context Menu Handler"
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22924"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22985"
+
+[SOFTWARE\\Classes\\CLSID\\{09799AFB-AD67-11d1-ABCD-00C04FC30936}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\SHELL32.dll,-210"
+
+[SOFTWARE\\Classes\\CLSID\\{09799AFB-AD67-11d1-ABCD-00C04FC30936}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{09799AFB-AD67-11d1-ABCD-00C04FC30936}\\shellex] 0
+
+[SOFTWARE\\Classes\\CLSID\\{09799AFB-AD67-11d1-ABCD-00C04FC30936}\\shellex\\MayChangeDefaultMenu] 0
+
+[SOFTWARE\\Classes\\CLSID\\{0AFACED1-E828-11D1-9187-B532F1E9575D}] 0
+@="Folder Shortcut"
+"Details"="prop:Name;LinkTarget"
+
+[SOFTWARE\\Classes\\CLSID\\{0AFACED1-E828-11D1-9187-B532F1E9575D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{0AFACED1-E828-11D1-9187-B532F1E9575D}\\shellex] 0
+
+[SOFTWARE\\Classes\\CLSID\\{0AFACED1-E828-11D1-9187-B532F1E9575D}\\shellex\\IconHandler] 0
+@="{0AFACED1-E828-11D1-9187-B532F1E9575D}"
+
+[SOFTWARE\\Classes\\CLSID\\{0AFACED1-E828-11D1-9187-B532F1E9575D}\\ShellFolder] 0
+"Attributes"=dword:60410137
+"CallForAttributes"=dword:f0000000
+
+[SOFTWARE\\Classes\\CLSID\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}] 0
+@="Taskbar and Start Menu"
+"{305CA226-D286-468e-B848-2B2E8E697B74} 2"=dword:00000001
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-30348"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-32517"
+
+[SOFTWARE\\Classes\\CLSID\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\SHELL32.dll,-40"
+
+[SOFTWARE\\Classes\\CLSID\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}\\Shell] 0
+
+[SOFTWARE\\Classes\\CLSID\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}\\Shell\\Open] 0
+
+[SOFTWARE\\Classes\\CLSID\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}\\Shell\\Open\\Command] 0
+@="rundll32.exe shell32.dll,Options_RunDLL 1"
+
+[SOFTWARE\\Classes\\CLSID\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}\\ShellFolder] 0
+"Attributes"=dword:00000000
+
+[SOFTWARE\\Classes\\CLSID\\{13709620-C279-11CE-A49E-444553540000}] 0
+@="Shell Automation Service"
+
+[SOFTWARE\\Classes\\CLSID\\{13709620-C279-11CE-A49E-444553540000}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{13709620-C279-11CE-A49E-444553540000}\\ProgID] 0
+@="Shell.Application.1"
+
+[SOFTWARE\\Classes\\CLSID\\{13709620-C279-11CE-A49E-444553540000}\\TypeLib] 0
+@="{50a7e9b0-70ef-11d1-b75a-00a0c90564fe}"
+
+[SOFTWARE\\Classes\\CLSID\\{13709620-C279-11CE-A49E-444553540000}\\Version] 0
+@="1.1"
+
+[SOFTWARE\\Classes\\CLSID\\{13709620-C279-11CE-A49E-444553540000}\\VersionIndependentProgID] 0
+@="Shell.Application"
+
 [SOFTWARE\\Classes\\CLSID\\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}] 0
 @="Computer Search Results Folder"
 "LocalizedString"=str(2):"@%SystemRoot%\\system32\\shell32.dll,-30521"
@@ -814,6 +976,129 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Classes\\CLSID\\{1F4DE370-D627-11D1-BA4F-00A0C91EEDBA}\\ShellFolder] 0
 "Attributes"=dword:20180000
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}] 0
+@="My Network Places"
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22912"
+"IntroText"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-31749"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-9217"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\SHELL32.dll,17"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\shell] 0
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\shell\\find] 0
+@=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-29188"
+"SuppressionPolicy"=dword:00000080
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\shell\\find\\command] 0
+@=str(2):"%SystemRoot%\\Explorer.exe"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\shell\\find\\ddeexec] 0
+@="[FindFolder(\"%l\", %I)]"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\shell\\find\\ddeexec\\application] 0
+@="Folders"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\shell\\find\\ddeexec\\topic] 0
+@="AppProperties"
+
+[SOFTWARE\\Classes\\CLSID\\{208D2C60-3AEA-1069-A2D7-08002B30309D}\\ShellFolder] 0
+"HideOnDesktopPerUser"=""
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}] 0
+@="My Computer"
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22913"
+"IntroText"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-31751"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-9216"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\SHELL32.dll,-16"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell] 0
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\find] 0
+@=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-8503"
+"SuppressionPolicy"=dword:00000080
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\find\\command] 0
+@=str(2):"%SystemRoot%\\Explorer.exe"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\find\\ddeexec] 0
+@="[FindFolder(\"%l\", %I)]"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\find\\ddeexec\\application] 0
+@="Folders"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\find\\ddeexec\\topic] 0
+@="AppProperties"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\Manage] 0
+@=str(2):"@%SystemRoot%\\system32\\mycomput.dll,-400"
+"SuppressionPolicy"=dword:4000003c
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\Manage\\command] 0
+@=str(2):"explorer.exe /n,::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{21EC2020-3AEA-1069-A2DD-08002B30309D}\\::{D20EA4E1-3957-11d2-A40B-0C5020524153}"
+
+[SOFTWARE\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\ShellFolder] 0
+"HideOnDesktopPerUser"=""
+
+[SOFTWARE\\Classes\\CLSID\\{21B22460-3AEA-1069-A2DC-08002B30309D}] 0
+@="File Default Extension"
+
+[SOFTWARE\\Classes\\CLSID\\{21B22460-3AEA-1069-A2DC-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}] 0
+@="Control Panel"
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-31361"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-148"
+
+[SOFTWARE\\Classes\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\System32\\shell32.dll,-137"
+
+[SOFTWARE\\Classes\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\ShellFolder] 0
+"Attributes"=dword:00000000
+"HideAsDeletePerUser"=""
+"WantsFORDISPLAY"=""
+
+[SOFTWARE\\Classes\\CLSID\\{2227A280-3AEA-1069-A2DE-08002B30309D}] 0
+@="Printers and Faxes"
+"{305CA226-D286-468e-B848-2B2E8E697B74} 2"=dword:00000002
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-12696"
+"IntroText"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-31757"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-9319"
+
+[SOFTWARE\\Classes\\CLSID\\{2227A280-3AEA-1069-A2DE-08002B30309D}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\System32\\shell32.dll,-138"
+
+[SOFTWARE\\Classes\\CLSID\\{2227A280-3AEA-1069-A2DE-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{2227A280-3AEA-1069-A2DE-08002B30309D}\\ShellFolder] 0
+"Attributes"=dword:20000004
+
+[SOFTWARE\\Classes\\CLSID\\{26FDC864-BE88-46E7-9235-032D8EA5162E}] 0
+@="Merged Shell Folder"
+
+[SOFTWARE\\Classes\\CLSID\\{26FDC864-BE88-46E7-9235-032D8EA5162E}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
 
 [SOFTWARE\\Classes\\CLSID\\{42071712-76d4-11d1-8b24-00a0c9068ff3}] 0
 @="Display Adapter CPL Extension"
@@ -836,6 +1121,179 @@ WINE REGISTRY Version 2
 @=str(2):"%SystemRoot%\\system32\\devenum.dll"
 "ThreadingModel"="Both"
 
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}] 0
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22914"
+"SortOrderIndex"=dword:00000048
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-9227"
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\SHELL32.dll,-235"
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+"LoadWithoutCOM"=""
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\shell] 0
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\shell\\find] 0
+@=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-29188"
+"SuppressionPolicy"=dword:00000080
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\shell\\find\\command] 0
+@=str(2):"%SystemRoot%\\Explorer.exe"
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\shell\\find\\ddeexec] 0
+@="[FindFolder(\"%l\", %I)]"
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\shell\\find\\ddeexec\\application] 0
+@="Folders"
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\shell\\find\\ddeexec\\topic] 0
+@="AppProperties"
+
+[SOFTWARE\\Classes\\CLSID\\{450D8FBA-AD25-11D0-98A8-0800361B1103}\\ShellFolder] 0
+"Attributes"=dword:f080013d
+"CallForAttributes"=dword:00020040
+"HideOnDesktopPerUser"=""
+"QueryForOverlay"=""
+"WantsFORPARSING"=""
+
+[SOFTWARE\\Classes\\CLSID\\{4622AD11-FF23-11d0-8D34-00A0C90F2719}] 0
+@="Start Menu"
+
+[SOFTWARE\\Classes\\CLSID\\{4622AD11-FF23-11d0-8D34-00A0C90F2719}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{4657278A-411B-11d2-839A-00C04FD918D0}] 0
+@="Shell Drag and Drop helper"
+
+[SOFTWARE\\Classes\\CLSID\\{4657278A-411B-11d2-839A-00C04FD918D0}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{5B4DAE26-B807-11D0-9815-00C04FD91972}] 0
+@="Menu Band"
+
+[SOFTWARE\\Classes\\CLSID\\{5B4DAE26-B807-11D0-9815-00C04FD91972}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{5ef4af3a-f726-11d0-b8a2-00c04fc309a4}] 0
+@="Recycle bin cleaner"
+
+[SOFTWARE\\Classes\\CLSID\\{5ef4af3a-f726-11d0-b8a2-00c04fc309a4}\\DefaultIcon] 0
+@="C:\\ReactOS\\system32\\shell32.dll,-33"
+
+[SOFTWARE\\Classes\\CLSID\\{5ef4af3a-f726-11d0-b8a2-00c04fc309a4}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{5F5295E0-429F-1069-A2E2-08002B30309D}] 0
+@="Drive Default Extension"
+
+[SOFTWARE\\Classes\\CLSID\\{5F5295E0-429F-1069-A2E2-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}] 0
+@="Trash"
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22915"
+"IntroText"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-31748"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-8964"
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\System32\\shell32.dll,31"
+"Empty"=str(2):"%SystemRoot%\\System32\\shell32.dll,31"
+"Full"=str(2):"%SystemRoot%\\System32\\shell32.dll,32"
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shellex] 0
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shellex\\ContextMenuHandlers] 0
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shellex\\ContextMenuHandlers\\{645FF040-5081-101B-9F08-00AA002F954E}] 0
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shellex\\PropertySheetHandlers] 0
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shellex\\PropertySheetHandlers\\{645FF040-5081-101B-9F08-00AA002F954E}] 0
+
+[SOFTWARE\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\ShellFolder] 0
+"Attributes"=hex:40,01,00,20
+"CallForAttributes"=dword:00000040
+
+[SOFTWARE\\Classes\\CLSID\\{6D5313C0-8C62-11D1-B2CD-006097DF8C11}] 0
+@="Folder Options Property Page Extension"
+
+[SOFTWARE\\Classes\\CLSID\\{6D5313C0-8C62-11D1-B2CD-006097DF8C11}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}] 0
+@="Folder Options"
+"{305CA226-D286-468e-B848-2B2E8E697B74} 2"=dword:00000001
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22924"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22985"
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\SHELL32.dll,-210"
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\Shell] 0
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\Shell\\Open] 0
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\Shell\\Open\\Command] 0
+@="rundll32.exe shell32.dll,Options_RunDLL 0"
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\Shell\\RunAs] 0
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\Shell\\RunAs\\Command] 0
+@="rundll32.exe shell32.dll,Options_RunDLL 0"
+"Extended"=""
+
+[SOFTWARE\\Classes\\CLSID\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}\\ShellFolder] 0
+"Attributes"=dword:00000000
+
+[SOFTWARE\\Classes\\CLSID\\{75048700-EF1F-11D0-9888-006097DEACF9}] 0
+@="ActiveDesktop"
+
+[SOFTWARE\\Classes\\CLSID\\{75048700-EF1F-11D0-9888-006097DEACF9}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{7BA4C740-9E81-11CF-99D3-00AA004AE837}] 0
+@="ReactOS SendTo Object Service"
+"flags"=dword:00000001
+
+[SOFTWARE\\Classes\\CLSID\\{7BA4C740-9E81-11CF-99D3-00AA004AE837}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{864A1288-354C-4D19-9D68-C2742BB14997}] 0
+@="User Event Timer"
+
+[SOFTWARE\\Classes\\CLSID\\{864A1288-354C-4D19-9D68-C2742BB14997}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{86C86720-42A0-1069-A2E8-08002B30309D}] 0
+@="Executable Drag and Drop target"
+
+[SOFTWARE\\Classes\\CLSID\\{86C86720-42A0-1069-A2E8-08002B30309D}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{a07034fd-6caa-4954-ac3f-97a27216f98a}] 0
+@="Query file associations"
+
+[SOFTWARE\\Classes\\CLSID\\{a07034fd-6caa-4954-ac3f-97a27216f98a}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
 [SOFTWARE\\Classes\\CLSID\\{A65B8071-3BFE-4213-9A5B-491DA4461CA7}] 0
 @="DxDiagProvider Class"
 
@@ -854,6 +1312,85 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Classes\\CLSID\\{A907657F-6FDF-11D0-8EFB-00C04FD912B2}\\InProcServer32] 0
 @="netcfgx.dll"
+"ThreadingModel"="Both"
+
+[SOFTWARE\\Classes\\CLSID\\{C2FBB630-2971-11D1-A18C-00C04FD75D13}] 0
+@="ReactOS CopyTo Object Service"
+"flags"=dword:00000001
+
+[SOFTWARE\\Classes\\CLSID\\{C2FBB630-2971-11D1-A18C-00C04FD75D13}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{C2FBB631-2971-11D1-A18C-00C04FD75D13}] 0
+@="ReactOS MoveTo Object Service"
+"flags"=dword:00000001
+
+[SOFTWARE\\Classes\\CLSID\\{C2FBB631-2971-11D1-A18C-00C04FD75D13}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524152}] 0
+@="Fonts"
+"{305CA226-D286-468e-B848-2B2E8E697B74} 2"=dword:ffffffff
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22920"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22981"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524152}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\main.cpl,-400"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524152}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524152}\\Instance] 0
+"CLSID"="{0AFACED1-E828-11D1-9187-B532F1E9575D}"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524152}\\Instance\\InitPropertyBag] 0
+"Attributes"="0x00000015"
+"TargetSpecialFolder"="0x0014"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524152}\\ShellFolder] 0
+"Attributes"=dword:60000000
+"WantsFORPARSING"=""
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524153}] 0
+@="Administrative Tools"
+"{305CA226-D286-468e-B848-2B2E8E697B74} 2"=dword:00000005
+"InfoTip"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22921"
+"LocalizedString"=str(2):"@%SystemRoot%\\system32\\SHELL32.dll,-22982"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524153}\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\main.cpl,-500"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524153}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524153}\\Instance] 0
+"CLSID"="{0AFACED1-E828-11D1-9187-B532F1E9575D}"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524153}\\Instance\\InitPropertyBag] 0
+"Attributes"="0x00000011"
+"TargetSpecialFolder"="0x002f"
+
+[SOFTWARE\\Classes\\CLSID\\{D20EA4E1-3957-11d2-A40B-0C5020524153}\\ShellFolder] 0
+"Attributes"=dword:60000100
+"WantsFORPARSING"=""
+
+[SOFTWARE\\Classes\\CLSID\\{D969A300-E7FF-11d0-A93B-00A0C90F2719}] 0
+@="ReactOS New Object Service"
+"flags"=dword:00000000
+
+[SOFTWARE\\Classes\\CLSID\\{D969A300-E7FF-11d0-A93B-00A0C90F2719}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{D9B3211D-E57F-4426-AAEF-30A806ADD397}] 0
+@="Shell Library API"
+
+[SOFTWARE\\Classes\\CLSID\\{D9B3211D-E57F-4426-AAEF-30A806ADD397}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
 "ThreadingModel"="Both"
 
 [SOFTWARE\\Classes\\CLSID\\{da4e3da0-d07d-11d0-bd50-00a0c911ce86}] 0
@@ -909,6 +1446,41 @@ WINE REGISTRY Version 2
 "FriendlyName"="Audio Renderers"
 "CLSID"="{E0F158E1-CB04-11D0-BD4E-00A0C911CE86}"
 "Merit"=dword:00600000
+
+[SOFTWARE\\Classes\\CLSID\\{E13EF4E4-D2F2-11d0-9816-00C04FD91972}] 0
+@="Menu Site"
+
+[SOFTWARE\\Classes\\CLSID\\{E13EF4E4-D2F2-11d0-9816-00C04FD91972}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{ECD4FC4D-521C-11D0-B792-00A0C90312E1}] 0
+@="Shell Rebar Band Site"
+
+[SOFTWARE\\Classes\\CLSID\\{ECD4FC4D-521C-11D0-B792-00A0C90312E1}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{ECD4FC4F-521C-11D0-B792-00A0C90312E1}] 0
+@="Menu Desk Bar"
+
+[SOFTWARE\\Classes\\CLSID\\{ECD4FC4F-521C-11D0-B792-00A0C90312E1}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{F3364BA0-65B9-11CE-A9BA-00AA004AE837}] 0
+@="Shell File System Folder"
+
+[SOFTWARE\\Classes\\CLSID\\{F3364BA0-65B9-11CE-A9BA-00AA004AE837}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
+
+[SOFTWARE\\Classes\\CLSID\\{F3D06E7C-1E45-4A26-847E-F9FCDEE59BE0}] 0
+@="Copy as Path Menu"
+
+[SOFTWARE\\Classes\\CLSID\\{F3D06E7C-1E45-4A26-847E-F9FCDEE59BE0}\\InprocServer32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+"ThreadingModel"="Apartment"
 
 [SOFTWARE\\Classes\\cmdfile] 0
 @="ReactOS Command Script"
@@ -989,6 +1561,15 @@ WINE REGISTRY Version 2
 @="File Folder"
 "AlwaysShowExt"=""
 "NoRecentDocs"=""
+
+[SOFTWARE\\Classes\\Directory\\Background] 0
+
+[SOFTWARE\\Classes\\Directory\\Background\\shellex] 0
+
+[SOFTWARE\\Classes\\Directory\\Background\\shellex\\ContextMenuHandlers] 0
+
+[SOFTWARE\\Classes\\Directory\\Background\\shellex\\ContextMenuHandlers\\New] 0
+@="{D969A300-E7FF-11d0-A93B-00A0C90F2719}"
 
 [SOFTWARE\\Classes\\Directory\\shell] 0
 
@@ -1307,6 +1888,53 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Classes\\inifile\\shell\\print\\command] 0
 @="notepad.exe /p \"%1\""
+
+[SOFTWARE\\Classes\\Interface] 0
+
+[SOFTWARE\\Classes\\Interface\\{000214E6-0000-0000-C000-000000000046}] 0
+@="IShellFolder"
+
+[SOFTWARE\\Classes\\Interface\\{000214E6-0000-0000-C000-000000000046}\\NumMethods] 0
+@="13"
+
+[SOFTWARE\\Classes\\Interface\\{000214E6-0000-0000-C000-000000000046}\\ProxyStubClsid32] 0
+@="{bf50b68e-29b8-4386-ae9c-9734d5117cd5}"
+
+[SOFTWARE\\Classes\\Interface\\{000214EE-0000-0000-C000-000000000046}] 0
+@="IShellLinkA"
+
+[SOFTWARE\\Classes\\Interface\\{000214EE-0000-0000-C000-000000000046}\\NumMethods] 0
+@="21"
+
+[SOFTWARE\\Classes\\Interface\\{000214EE-0000-0000-C000-000000000046}\\ProxyStubClsid32] 0
+@="{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
+
+[SOFTWARE\\Classes\\Interface\\{000214F9-0000-0000-C000-000000000046}] 0
+@="IShellLinkW"
+
+[SOFTWARE\\Classes\\Interface\\{000214F9-0000-0000-C000-000000000046}\\NumMethods] 0
+@="21"
+
+[SOFTWARE\\Classes\\Interface\\{000214F9-0000-0000-C000-000000000046}\\ProxyStubClsid32] 0
+@="{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
+
+[SOFTWARE\\Classes\\Interface\\{7307055C-B24A-486B-9F25-163E597A28A9}] 0
+@="IQueryContinue"
+
+[SOFTWARE\\Classes\\Interface\\{7307055C-B24A-486B-9F25-163E597A28A9}\\NumMethods] 0
+@="4"
+
+[SOFTWARE\\Classes\\Interface\\{7307055C-B24A-486B-9F25-163E597A28A9}\\ProxyStubClsid32] 0
+@="{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
+
+[SOFTWARE\\Classes\\Interface\\{BA9711BA-5893-4787-A7E1-41277151550B}] 0
+@="IUserNotification"
+
+[SOFTWARE\\Classes\\Interface\\{BA9711BA-5893-4787-A7E1-41277151550B}\\NumMethods] 0
+@="8"
+
+[SOFTWARE\\Classes\\Interface\\{BA9711BA-5893-4787-A7E1-41277151550B}\\ProxyStubClsid32] 0
+@="{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
 
 [SOFTWARE\\Classes\\jpegfile] 0
 @="JPEG Image"
@@ -1780,6 +2408,21 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\SHCmdFile\\shellex\\IconHandler] 0
 @="{57651662-CE3E-11D0-8D77-00C04FC99D61}"
 
+[SOFTWARE\\Classes\\Shell.Application] 0
+@="Shell Automation Service"
+
+[SOFTWARE\\Classes\\Shell.Application.1] 0
+@="Shell Automation Service"
+
+[SOFTWARE\\Classes\\Shell.Application.1\\CLSID] 0
+@="{13709620-C279-11CE-A49E-444553540000}"
+
+[SOFTWARE\\Classes\\Shell.Application\\CLSID] 0
+@="{13709620-C279-11CE-A49E-444553540000}"
+
+[SOFTWARE\\Classes\\Shell.Application\\CurVer] 0
+@="Shell.Application.1"
+
 [SOFTWARE\\Classes\\SoundRec] 0
 @="%WAVFILE%"
 
@@ -1806,6 +2449,45 @@ WINE REGISTRY Version 2
 [SOFTWARE\\Classes\\SystemFileAssociations\\.txt] 0
 "PerceivedType"="text"
 
+[SOFTWARE\\Classes\\SystemFileAssociations\\audio] 0
+"Details"="prop:Name;Size;Type;Artist;Album;Year;Track;Duration"
+"InfoTip"="prop:Artist;Album;Year;Track;Duration;Type;Bitrate;Protected;Size"
+"TileInfo"="prop:Artist;Album;Duration"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\audio\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\mplay32.exe,-10"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\audio\\OpenWithList] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\audio\\OpenWithList\\mplay32.exe] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image] 0
+"Details"="prop:Name;Type;Dimensions;Size;Write"
+"InfoTip"="prop:Dimensions;WhenTaken;DocTitle;DocComments;CameraModel;Type;Size"
+"TileInfo"="prop:Dimensions;Type;Size"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\shell32.dll,-152"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image\\OpenWithList] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image\\OpenWithList\\mspaint.exe] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image\\shell] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image\\shell\\edit] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\image\\shell\\edit\\command] 0
+@=str(2):"%SystemRoot%\\system32\\mspaint.exe %1"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\system] 0
+"EditFlags"=dword:00100001
+"AlwaysShowExt"=""
+"NoOpen"=""
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\system\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\shell32.dll,-154"
+
 [SOFTWARE\\Classes\\SystemFileAssociations\\text] 0
 
 [SOFTWARE\\Classes\\SystemFileAssociations\\text\\DefaultIcon] 0
@@ -1830,6 +2512,15 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Classes\\SystemFileAssociations\\text\\shell\\open\\command] 0
 @=str(2):"%SystemRoot%\\system32\\notepad.exe %1"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\video] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\video\\DefaultIcon] 0
+@=str(2):"%SystemRoot%\\system32\\mplay32.exe,-10"
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\video\\OpenWithList] 0
+
+[SOFTWARE\\Classes\\SystemFileAssociations\\video\\OpenWithList\\mplay32.exe] 0
 
 [SOFTWARE\\Classes\\themefile] 0
 @="%THEMEFILE%"
@@ -1918,6 +2609,21 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Classes\\txtfile\\shell\\print\\command] 0
 @="notepad.exe /p \"%1\""
+
+[SOFTWARE\\Classes\\TypeLib] 0
+
+[SOFTWARE\\Classes\\TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}] 0
+
+[SOFTWARE\\Classes\\TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.1] 0
+@="Shell Controls And Automation"
+
+[SOFTWARE\\Classes\\TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.1\\0] 0
+
+[SOFTWARE\\Classes\\TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.1\\0\\win32] 0
+@="C:\\ReactOS\\system32\\shell32.dll"
+
+[SOFTWARE\\Classes\\TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.1\\FLAGS] 0
+@="0"
 
 [SOFTWARE\\Classes\\Unknown] 0
 "AlwaysShowExt"=""
@@ -2317,11 +3023,11 @@ WINE REGISTRY Version 2
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList] 0
 "Default"="%SystemDrive%\\Users\\Default"
-"AllUsersProfile"="All Users"
-"DefaultUserProfile"="Default"
 "ProfilesDirectory"=str(2):"%SystemDrive%\\Users"
 "ProgramData"=str(2):"%SystemDrive%\\ProgramData"
 "Public"=str(2):"%SystemDrive%\\Users\\Public"
+"AllUsersProfile"="All Users"
+"DefaultUserProfile"="Default"
 
 [SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SvcHost] 0
 "DcomLaunch"=str(7):"DcomLaunch\0PlugPlay\0"
@@ -3313,13 +4019,71 @@ WINE REGISTRY Version 2
 "DefaultValue"=dword:00000000
 "Grayed"=dword:00000006
 
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AppKey] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AppKey\\15] 0
+"Association"="mailto"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AppKey\\16] 0
+"Association"=".mp3"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AppKey\\17] 0
+"ShellExecute"="::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AppKey\\18] 0
+"ShellExecute"="calc.exe"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AppKey\\7] 0
+"Association"="http"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace\\{0DF44EAA-FF21-4412-828E-260A8728E7F1}] 0
+@="Taskbar and Start Menu"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace\\{2227A280-3AEA-1069-A2DE-08002B30309D}] 0
+@="Printers"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace\\{6DFD7C5C-2451-11d3-A299-00C04F8EF6AF}] 0
+@="Folder Options"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace\\{D20EA4E1-3957-11d2-A40B-0C5020524152}] 0
+@="Fonts"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace\\{D20EA4E1-3957-11d2-A40B-0C5020524153}] 0
+@="Administrative Tools"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{450D8FBA-AD25-11D0-98A8-0800361B1103}] 0
+"Removal Message"="@mydocs.dll,-900"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{645FF040-5081-101B-9F08-00AA002F954E}] 0
+@="Recycle Bin"
+
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer] 0
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\BackupPath] 0
 @=str(2):"%SystemRoot%\\system32\\ntbackup.exe"
 
+[SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\cleanuppath] 0
+@=str(2):"%SystemRoot%\\System32\\cleanmgr.exe /D %c"
+
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\DefragPath] 0
 @=str(2):"%SystemRoot%\\system32\\dfrg.msc %c:"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\NameSpace] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\NameSpace\\Controls] 0
+@="{21EC2020-3AEA-1069-A2DD-08002B30309D}"
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\NetworkNeighborhood] 0
+
+[Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\NetworkNeighborhood\\NameSpace] 0
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders] 0
 
@@ -3353,6 +4117,11 @@ WINE REGISTRY Version 2
 "DefaultValue"=dword:00000001
 "CheckedValue"=dword:00000001
 "UncheckedValue"=dword:00000000
+
+[SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches] 0
+
+[SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches\\Recycle Bin] 0
+@="{5ef4af3a-f726-11d0-b8a2-00c04fc309a4}"
 
 [SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies] 0
 

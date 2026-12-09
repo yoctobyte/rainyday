@@ -5,5 +5,8 @@ the live CD the tests use (0db2415), by
 
     tools/ros-reg.py REACTOS_SRC not/registry
 
+(with shell32's DllRegisterServer: its res/rgs scripts, the shell's
+namespace; and the ProfileList folder names setup writes)
+
 NOT reads them from $NOT_REG (default /var/lib/not) and writes its
 changes back there; these are the starting copies.
