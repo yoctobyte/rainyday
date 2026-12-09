@@ -164,6 +164,30 @@ void start(void)
         CloseHandle(soft);
     }
 
+    /* SYSTEM\CurrentControlSet: the current control set (ControlSet001) by another name; both listed */
+    HANDLE cs1, ccs, sys;
+    if (!key(&ccs, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\RainydayLink", 1, REG_OPTION_VOLATILE, 0)) {
+        ustr(&n, L"Via");
+        dw = 0x4c4e4b;
+        NtSetValueKey(ccs, &n, 0, REG_DWORD, &dw, 4);
+        int seen = 0, names = 0;
+        if (!key(&cs1, L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\Control\\RainydayLink", 0, 0, 0)) {
+            seen = !NtQueryValueKey(cs1, &n, KeyValuePartialInformation, &v, sizeof v, &len) &&
+                   *(DWORD *)v.p.Data == 0x4c4e4b;
+            CloseHandle(cs1);
+        }
+        if (!key(&sys, L"\\Registry\\Machine\\SYSTEM", 0, 0, 0)) {
+            for (i = 0; !NtEnumerateKey(sys, i, KeyBasicInformation, &kb, sizeof kb, &len); i++)
+                names |= (kb.b.NameLength == 34 && same(kb.b.Name, L"CurrentControlSet", 34)) |
+                         (kb.b.NameLength == 26 && same(kb.b.Name, L"ControlSet001", 26)) << 1;
+            CloseHandle(sys);
+        }
+        NtDeleteKey(ccs);
+        CloseHandle(ccs);
+        if (seen && names == 3)
+            say("ntreg: CurrentControlSet is ControlSet001\n");
+    }
+
     /* ReactOS's hive: the code page table's file */
     HANDLE cp;
     if (!key(&cp, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage", 0, 0, 0)) {

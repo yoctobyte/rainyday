@@ -30,6 +30,7 @@
 
 #define BASESRV 1
 #define CONSRV  2
+#define USERSRV 3                       /* (winsrv: the user server, its calls from 1024) */
 
 /* the static server data block, per process: [0] the array
    ReadOnlyStaticServerData points at (one pointer per server DLL), 0x100
@@ -274,6 +275,14 @@ void nt_request_wait_reply_port(struct call *c)
         if (verbose)
             fprintf(stderr, "not:   csr: console call %u declined (no console object yet)\n", api & 0xFFFF);
         st = STATUS_INVALID_HANDLE;
+    } else if (api == (USERSRV << 16 | 1027)) {        /* UserpRegisterServicesProcess: ProcessId (Data + 0); once */
+        static uint32_t services_pid;
+        uint32_t pid = *(uint32_t *)(m + MSG_DATA);
+        st = services_pid ? STATUS_INVALID_PARAMETER : STATUS_SUCCESS;
+        if (!services_pid)
+            services_pid = pid;
+        if (verbose)
+            fprintf(stderr, "not:   csr: services process %u\n", pid);
     } else {
         fprintf(stderr, "not: csr: server %u call %u not implemented\n", api >> 16, api & 0xFFFF);
         st = STATUS_NOT_IMPLEMENTED;

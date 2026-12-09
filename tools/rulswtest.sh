@@ -25,6 +25,7 @@
 #     APPIN=FILE: not-ppm input lines given it after 3 seconds (a line
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
+#   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
 set -uo pipefail
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -71,7 +72,7 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
   [[ -n $appdir ]] || { echo "rulswtest: APP needs ROS_SYSTEM32"; exit 1; }
-  todo=("${APP%% *}" lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
+  todo=("${APP%% *}" ${APPBG:-} lpk.dll comctl32.dll riched20.dll ${APPDLLS:-}) seen=" "   # (loaded by name, not imported: lpk by user32
                                         #  and gdi32, comctl32 by user32's versioned classes, riched20 by rich edits; APPDLLS more)
   peimports() {                         # (its imports, delay-loaded ones, and its exports' forwarders' DLLs)
     x86_64-w64-mingw32-objdump -p "$1" | sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p'
@@ -289,12 +290,14 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   [[ -n ${APPIN:-} ]] && m2+=("tmp/appin=$APPIN")
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
+for b in ${APPBG:-}; do timeout -s KILL \$((${APPSECS:-8} + 4)) ./\$b > /tmp/bg-\$b.out 2>&1 & sleep 2; done
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
 ap=\$!
 sleep 3
 if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) echo "\$l" >> /tmp/disp/input; usleep ${APPINDELAY:-300000};; esac; done < /tmp/appin; fi
 wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
+for f in /tmp/bg-*.out; do [ -f "\$f" ] && sed "s|^|rulsw: \${f#/tmp/}> |" "\$f"; done
 ls -la /tmp/disp | sed 's/^/rulsw: app disp: /'
 sed 's/^/rulsw: log: /' /tmp/not.log
 for f in /tmp/disp/*.ppm; do [ -f "\$f" ] || continue; echo "rulsw-app-shot \${f##*/}"; gzip -c "\$f" | base64; echo "rulsw-app-shot-end"; done
@@ -371,7 +374,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntm3: system time in ticks$'      # (ReactOS's own kernel32: the page's ticks)
   for m in 'key made' 'made again: opened, any case' 'values read back (sz, dword, binary, multi, default)' \
            'short buffer: overflow, size told' 'missing value: not found' 'five values enumerated' \
-           'key information counts' "found among SOFTWARE's subkeys" "ReactOS's hive: code page 437 in c_437.nls" 'HARDWARE: the system, processor 0' \
+           'key information counts' "found among SOFTWARE's subkeys" 'CurrentControlSet is ControlSet001' "ReactOS's hive: code page 437 in c_437.nls" 'HARDWARE: the system, processor 0' \
            'value deleted' 'key with a subkey: cannot delete' 'key deleted' 'kept key flushed' 'done'; do
     need "^rulsw: ntreg: $m\$"
   done

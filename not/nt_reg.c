@@ -12,7 +12,7 @@
    data is kept as NT has it (strings: UTF-16, as written). A handle
    holds its key's full path; a key deleted under a handle: the handle
    finds nothing (STATUS_KEY_DELETED). Not here (yet): security,
-   symbolic links (CurrentControlSet is a plain key), change
+   symbolic links but NOT's own CurrentControlSet (to ControlSet00N, as Select's Current says), change
    notifications (accepted, never signaled), transactions. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -47,6 +47,7 @@ struct rkey {
     struct rval *vals;                  /* in the order set */
     uint64_t mtime;                     /* NT time */
     int vol;                            /* volatile: not written out */
+    struct rkey *link;                  /* a link (volatile, NOT's own): its target, walked to instead */
 };
 
 static struct rkey root = { .name = "REGISTRY" };
@@ -129,6 +130,8 @@ static struct rkey *walk(const char *path, int create, int vol, int *made)
         const char *e = strchr(p, '\\');
         size_t n = e ? (size_t)(e - p) : strlen(p);
         struct rkey *s = child(k, p, n);
+        if (s && s->link)
+            s = s->link;
         if (!s) {
             int last = !e || !e[strspn(e, "\\")];
             if (!create || (create == 1 && !last))
@@ -652,12 +655,53 @@ static void hardware(void)
         fclose(f);
 }
 
+/* SYSTEM\CurrentControlSet: a link to ControlSet00N (Select's Current); a tree loaded as CurrentControlSet
+   (ReactOS's hive sources have it so) moved there first */
+static void control_sets(void)
+{
+    struct rkey *sys = walk("\\Registry\\Machine\\SYSTEM", 0, 0, 0), *sel = walk("\\Registry\\Machine\\SYSTEM\\Select", 0, 0, 0);
+    if (!sys)
+        return;
+    struct rval *cv = sel ? value(sel, "Current") : 0;
+    uint32_t cur = cv && cv->type == REG_DWORD && cv->len == 4 ? *(uint32_t *)cv->data : 1;
+    char name[16];
+    snprintf(name, sizeof name, "ControlSet%03u", cur % 1000);
+    struct rkey *ccs = child(sys, "CurrentControlSet", 17), *target = child(sys, name, strlen(name));
+    if (ccs && !ccs->link && !target) {         /* (renamed: out of the list, back in at its place) */
+        for (struct rkey **pp = &sys->sub; *pp; pp = &(*pp)->next)
+            if (*pp == ccs) {
+                *pp = ccs->next;
+                break;
+            }
+        char *nm = strdup(name);
+        if (!nm)
+            return;
+        free(ccs->name);
+        ccs->name = nm;
+        struct rkey **p = &sys->sub;
+        while (*p && strcasecmp((*p)->name, nm) < 0)
+            p = &(*p)->next;
+        ccs->next = *p;
+        *p = ccs;
+        target = ccs;
+        ccs = 0;
+        dirty |= 1, dirty_since = nt_now();
+    }
+    if (!target)
+        target = add_child(sys, name, strlen(name), 0);
+    if (!ccs)
+        ccs = add_child(sys, "CurrentControlSet", 17, 1);
+    if (ccs && target && ccs != target)
+        ccs->link = target;
+}
+
 void reg_init(void)
 {
     walk("\\Registry\\Machine", 2, 0, 0);
     walk("\\Registry\\User", 2, 0, 0);
     load_file("machine.reg", "Machine");
     load_file("user.reg", "User");
+    control_sets();
     identity();
     hardware();
 }

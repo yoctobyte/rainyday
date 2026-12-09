@@ -5216,32 +5216,32 @@ WINE REGISTRY Version 2
 
 [SYSTEM] 0
 
-[SYSTEM\\CurrentControlSet] 0
+[SYSTEM\\ControlSet001] 0
 
-[SYSTEM\\CurrentControlSet\\Control] 0
+[SYSTEM\\ControlSet001\\Control] 0
 "CurrentUser"="USERNAME"
 "WaitToKillServiceTimeout"="20000"
 
-[SYSTEM\\CurrentControlSet\\Control\\Arbiters] 0
+[SYSTEM\\ControlSet001\\Control\\Arbiters] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Arbiters\\AllocationOrder] 0
+[SYSTEM\\ControlSet001\\Control\\Arbiters\\AllocationOrder] 0
 "Root"=hex(a):a8,04,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,01,00,01,00,24,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,05,00,00,00,00,00,00,ff,ff,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,40,01,00,00,00,00,00,00,7f,01,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,02,00,00,00,00,00,00,ff,02,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,03,00,00,00,00,00,00,6f,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,78,03,00,00,00,00,00,00,7a,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,e8,02,00,00,00,00,00,00,ff,02,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,f0,01,00,00,00,00,00,00,f8,01,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,b0,03,00,00,00,00,00,00,cf,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,e8,03,00,00,00,00,00,00,ff,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,ce,01,00,00,00,00,00,00,cf,01,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,00,00,00,ff,03,00,00,00,00,00,00,08,02,00,00,00,00,00,00,09,00,00,00,09,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,08,00,00,00,08,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,07,00,00,00,07,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,0b,00,00,00,0b,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,0a,00,00,00,0a,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,02,00,00,00,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,02,00,00,00,00,00,00,03,00,00,00,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,05,00,00,00,05,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,04,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,0f,00,00,00,0f,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,0d,00,00,00,0d,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,0e,00,00,00,0e,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,06,00,00,00,06,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,0c,00,00,00,0c,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,01,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,00,00,ff,ff,fe,ff,ff,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,02,00,00,00,00,00,00,10,00,00,00,ff,ff,fe,ff,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,10,00,00,00,00,00,ff,ff,ff,ff,ff,ff,ff,ff,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,0f,00,00,00,00,00,ff,ff,0f,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,00,00,00,00,00,ff,ff,0b,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,00,00,00,00,00,ff,ff,0f,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,00,00,00,00,00,ff,ff,bf,ff,00,00,00,00,00,04,00,00,00,00,00,00,06,00,00,00,0f,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,04,00,00,00,00,00,00,03,00,00,00,04,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,04,00,00,00,00,00,00,00,00,00,00,0f,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00
 "Pci"=hex(a):48,02,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,01,00,01,00,11,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,00,00,ff,ff,ff,ff,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,05,00,00,00,00,00,00,ff,ff,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,40,01,00,00,00,00,00,00,7f,01,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,02,00,00,00,00,00,00,ff,02,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,03,00,00,00,00,00,00,6f,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,78,03,00,00,00,00,00,00,7a,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,e8,02,00,00,00,00,00,00,ff,02,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,f0,01,00,00,00,00,00,00,f8,01,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,b0,03,00,00,00,00,00,00,cf,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,e8,03,00,00,00,00,00,00,ff,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,ce,01,00,00,00,00,00,00,cf,01,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,00,00,00,ff,03,00,00,00,00,00,00,00,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,10,00,00,00,00,00,ff,ff,ff,ff,ff,ff,ff,ff,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,0f,00,00,00,00,00,ff,ff,0f,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,00,00,00,00,00,ff,ff,0b,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,00,00,00,00,00,ff,ff,0f,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,08,00,00,00,00,00,ff,ff,bf,ff,00,00,00,00
 
-[SYSTEM\\CurrentControlSet\\Control\\Arbiters\\ReservedResources] 0
+[SYSTEM\\ControlSet001\\Control\\Arbiters\\ReservedResources] 0
 "Pci"="PCStandard"
 "Root"="PCStandard"
 "PCStandard"=hex(a):08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,01,00,01,00,07,00,00,00,00,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,f8,02,00,00,00,00,00,00,ff,02,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,b0,03,00,00,00,00,00,00,bb,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,bc,03,00,00,00,00,00,00,be,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,c0,03,00,00,00,00,00,00,df,03,00,00,00,00,00,00,08,01,00,00,00,00,00,00,00,00,00,00,00,00,00,00,f8,03,00,00,00,00,00,00,ff,03,00,00,00,00,00,00,00,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,0a,00,00,00,00,00,ff,ff,0b,00,00,00,00,00,08,03,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,f0,ff,00,00,00,00,ff,ff,ff,ff,00,00,00,00
 
-[SYSTEM\\CurrentControlSet\\Control\\Class] 0
+[SYSTEM\\ControlSet001\\Control\\Class] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{36FC9E60-C465-11CF-8056-444553540000}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{36FC9E60-C465-11CF-8056-444553540000}] 0
 @="Universal Serial Bus controllers"
 "Class"="USB"
 "Icon"="-20"
 "NoInstallClass"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E965-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E965-E325-11CE-BFC1-08002BE10318}] 0
 @="DVD/CD-ROM drives"
 "Class"="CDROM"
 "Icon"="-51"
@@ -5249,7 +5249,7 @@ WINE REGISTRY Version 2
 "NoInstallClass"="1"
 "SilentInstall"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E967-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E967-E325-11CE-BFC1-08002BE10318}] 0
 @="Disk drives"
 "Class"="DiskDrive"
 "Icon"="-53"
@@ -5258,13 +5258,13 @@ WINE REGISTRY Version 2
 "SilentInstall"="1"
 "UpperFilters"=str(7):"partmgr\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E968-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E968-E325-11CE-BFC1-08002BE10318}] 0
 @="Display adapters"
 "Class"="Display"
 "Icon"="-1"
 "Installer32"="desk.cpl,DisplayClassInstaller"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E96B-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E96B-E325-11CE-BFC1-08002BE10318}] 0
 @="Keyboard"
 "Class"="Keyboard"
 "Icon"="-3"
@@ -5272,7 +5272,7 @@ WINE REGISTRY Version 2
 "NoInstallClass"="1"
 "UpperFilters"=str(7):"kbdclass\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E96F-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E96F-E325-11CE-BFC1-08002BE10318}] 0
 @="Mouse"
 "Class"="Mouse"
 "Icon"="-2"
@@ -5280,7 +5280,7 @@ WINE REGISTRY Version 2
 "NoInstallClass"="1"
 "UpperFilters"=str(7):"mouclass\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E973-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E973-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Client"
 "Class"="NetClient"
 "Icon"="-7"
@@ -5288,7 +5288,7 @@ WINE REGISTRY Version 2
 "NoDisplayClass"="1"
 "NoInstallClass"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E974-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E974-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Service"
 "Class"="NetService"
 "Icon"="-7"
@@ -5296,7 +5296,7 @@ WINE REGISTRY Version 2
 "NoDisplayClass"="1"
 "NoInstallClass"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E975-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E975-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Protocol"
 "Class"="NetTrans"
 "Icon"="-6"
@@ -5304,23 +5304,23 @@ WINE REGISTRY Version 2
 "NoDisplayClass"="1"
 "NoInstallClass"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E97D-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{4D36E97D-E325-11CE-BFC1-08002BE10318}] 0
 @="System Devices"
 "Class"="System"
 "Icon"="-27"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}] 0
 @="Human Interface Devices"
 "Class"="HIDClass"
 "Icon"="-24"
 "NoInstallClass"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Class\\{9D6D66A6-0B0C-4563-9077-A0E9A7955AE4}] 0
+[SYSTEM\\ControlSet001\\Control\\Class\\{9D6D66A6-0B0C-4563-9077-A0E9A7955AE4}] 0
 @="Ramdisk"
 "Class"="Ramdisk"
 "Icon"="-5"
 
-[SYSTEM\\CurrentControlSet\\Control\\CoDeviceInstallers] 0
+[SYSTEM\\ControlSet001\\Control\\CoDeviceInstallers] 0
 "{4D36E965-E325-11CE-BFC1-08002BE10318}"=str(7):"syssetup.dll,StorageCoInstaller\0syssetup.dll,CriticalDeviceCoInstaller\0"
 "{4D36E967-E325-11CE-BFC1-08002BE10318}"=str(7):"syssetup.dll,StorageCoInstaller\0syssetup.dll,CriticalDeviceCoInstaller\0"
 "{4D36E96A-E325-11CE-BFC1-08002BE10318}"=str(7):"syssetup.dll,CriticalDeviceCoInstaller\0"
@@ -5329,12 +5329,12 @@ WINE REGISTRY Version 2
 "{4D36E97B-E325-11CE-BFC1-08002BE10318}"=str(7):"syssetup.dll,CriticalDeviceCoInstaller\0"
 "{4D36E97D-E325-11CE-BFC1-08002BE10318}"=str(7):"syssetup.dll,CriticalDeviceCoInstaller\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\ComputerName] 0
+[SYSTEM\\ControlSet001\\Control\\ComputerName] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName] 0
+[SYSTEM\\ControlSet001\\Control\\ComputerName\\ComputerName] 0
 "ComputerName"="COMPUTERNAME"
 
-[SYSTEM\\CurrentControlSet\\Control\\CrashControl] 0
+[SYSTEM\\ControlSet001\\Control\\CrashControl] 0
 "AutoReboot"=dword:00000000
 "CrashDumpEnabled"=dword:00000003
 "DumpFile"=str(2):"%SystemRoot%\\MEMORY.DMP"
@@ -5343,241 +5343,241 @@ WINE REGISTRY Version 2
 "Overwrite"=dword:00000001
 "SendAlert"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*IBM3780] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*IBM3780] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0303] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0303] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96B-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP030B] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP030B] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96B-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0600] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0600] 0
 "Service"="atapi"
 "ClassGUID"="{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0A03] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0A03] 0
 "Service"="pci"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0A08] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0A08] 0
 "Service"="pci"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0C08] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0C08] 0
 "Service"="acpi"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0F03] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0F03] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0F0E] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0F0E] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0F12] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0F12] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0F13] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0F13] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\*PNP0F19] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\*PNP0F19] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\GenCdRom] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\GenCdRom] 0
 "Service"="cdrom"
 "ClassGUID"="{4D36E965-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\GenDisk] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\GenDisk] 0
 "Service"="disk"
 "ClassGUID"="{4D36E967-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\GENERIC_HID_DEVICE] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\GENERIC_HID_DEVICE] 0
 "Service"="hidusb"
 "ClassGUID"="{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\HID_DEVICE_SYSTEM_KEYBOARD] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\HID_DEVICE_SYSTEM_KEYBOARD] 0
 "Service"="kbdhid"
 "ClassGUID"="{4D36E96B-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\HID_DEVICE_SYSTEM_MOUSE] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\HID_DEVICE_SYSTEM_MOUSE] 0
 "Service"="mouhid"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0000] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0000] 0
 "Service"="vga"
 "ClassGUID"="{4D36E968-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0001] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0001] 0
 "Service"="vga"
 "ClassGUID"="{4D36E968-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0101] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0101] 0
 "Service"="pciide"
 "ClassGUID"="{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0104] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0104] 0
 "Service"="pciide"
 "ClassGUID"="{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0106] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0106] 0
 "Service"="pciide"
 "ClassGUID"="{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0300] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0300] 0
 "Service"="vga"
 "ClassGUID"="{4D36E968-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0301] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0301] 0
 "Service"="vga"
 "ClassGUID"="{4D36E968-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0601] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0601] 0
 "Service"="isapnp"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0604] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0604] 0
 "Service"="pci"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0300] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0300] 0
 "Service"="usbuhci"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0310] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0310] 0
 "Service"="usbohci"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0320] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0320] 0
 "Service"="usbehci"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330] 0
 "Service"="usbxhci"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330\\Device Parameters] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330\\Device Parameters] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330\\Device Parameters\\Interrupt Management] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330\\Device Parameters\\Interrupt Management] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330\\Device Parameters\\Interrupt Management\\MessageSignaledInterruptProperties] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#CC_0C0330\\Device Parameters\\Interrupt Management\\MessageSignaledInterruptProperties] 0
 "MSISupported"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_0001] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_0001] 0
 "Service"="isapnp"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_002C] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_002C] 0
 "Service"="isapnp"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_002D] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_002D] 0
 "Service"="isapnp"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_003B] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#VEN_1033&DEV_003B] 0
 "Service"="isapnp"
 "ClassGUID"="{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#VEN_1103&DEV_0004] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#VEN_1103&DEV_0004] 0
 "Service"="pciide"
 "ClassGUID"="{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PCI#VEN_1103&DEV_0005] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PCI#VEN_1103&DEV_0005] 0
 "Service"="pciide"
 "ClassGUID"="{4D36E96A-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\PS2_MOUSE] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\PS2_MOUSE] 0
 "Service"="i8042prt"
 "ClassGUID"="{4D36E96F-E325-11CE-BFC1-08002BE10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\ROOT#SWENUM] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\ROOT#SWENUM] 0
 "Service"="swenum"
 "ClassGUID"="{4d36e97d-e325-11ce-bfc1-08002be10318}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#Class_03] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#Class_03] 0
 "Service"="hidusb"
 "ClassGUID"="{745a17a0-74d3-11d0-b6fe-00a0c90f57da}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#Class_08&SubClass_02&Prot_50] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#Class_08&SubClass_02&Prot_50] 0
 "Service"="usbstor"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#Class_08&SubClass_05&Prot_50] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#Class_08&SubClass_05&Prot_50] 0
 "Service"="usbstor"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#Class_08&SubClass_06&Prot_50] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#Class_08&SubClass_06&Prot_50] 0
 "Service"="usbstor"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#CLASS_09] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#CLASS_09] 0
 "Service"="usbhub"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#COMPOSITE] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#COMPOSITE] 0
 "Service"="usbccgp"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#ROOT_HUB] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#ROOT_HUB] 0
 "Service"="usbhub"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#ROOT_HUB20] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#ROOT_HUB20] 0
 "Service"="usbhub"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#ROOT_HUB30] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#ROOT_HUB30] 0
 "Service"="usbhub3"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#USB20_HUB] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#USB20_HUB] 0
 "Service"="usbhub3"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\CriticalDeviceDatabase\\USB#USB30_HUB] 0
+[SYSTEM\\ControlSet001\\Control\\CriticalDeviceDatabase\\USB#USB30_HUB] 0
 "Service"="usbhub3"
 "ClassGUID"="{36FC9E60-C465-11CF-8056-444553540000}"
 
-[SYSTEM\\CurrentControlSet\\Control\\DeviceClasses] 0
+[SYSTEM\\ControlSet001\\Control\\DeviceClasses] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\FileSystem] 0
+[SYSTEM\\ControlSet001\\Control\\FileSystem] 0
 "NtfsDisable8dot3NameCreation"=dword:00000000
 "NtfsMftZoneReservation"=dword:00000001
 "Win31FileSystem"=dword:00000000
 "Win95TruncatedExtensions"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Control\\FontAssoc] 0
+[SYSTEM\\ControlSet001\\Control\\FontAssoc] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\FontAssoc\\Associated Charset] 0
+[SYSTEM\\ControlSet001\\Control\\FontAssoc\\Associated Charset] 0
 "ANSI(00)"="NO"
 "OEM(FF)"="NO"
 "SYMBOL(02)"="NO"
 
-[SYSTEM\\CurrentControlSet\\Control\\FontAssoc\\Associated DefaultFonts] 0
+[SYSTEM\\ControlSet001\\Control\\FontAssoc\\Associated DefaultFonts] 0
 "AssocSystemFont"="DroidSansFallback.ttf"
 "FontPackage"="Droid Sans Fallback"
 
-[SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers] 0
+[SYSTEM\\ControlSet001\\Control\\GraphicsDrivers] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\DCI] 0
+[SYSTEM\\ControlSet001\\Control\\GraphicsDrivers\\DCI] 0
 "Timeout"=dword:00000007
 
-[SYSTEM\\CurrentControlSet\\Control\\GroupOrderList] 0
+[SYSTEM\\ControlSet001\\Control\\GroupOrderList] 0
 "Base"=hex:02,00,00,00,01,00,00,00,02,00,00,00
 "Video Save"=hex:02,00,00,00,01,00,00,00,02,00,00,00
 "SCSI Miniport"=hex:02,00,00,00,10,00,00,00,20,00,00,00
 
-[SYSTEM\\CurrentControlSet\\Control\\HAL] 0
+[SYSTEM\\ControlSet001\\Control\\HAL] 0
 "10390530"=dword:00000001
 "10390620"=dword:00000001
 "10B90533"=dword:00000001
@@ -5595,17 +5595,17 @@ WINE REGISTRY Version 2
 "8086248C"=dword:00000008
 "80867110"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Control\\IDConfigDB] 0
+[SYSTEM\\ControlSet001\\Control\\IDConfigDB] 0
 "CurrentConfig"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles] 0
+[SYSTEM\\ControlSet001\\Control\\IDConfigDB\\Hardware Profiles] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0000] 0
+[SYSTEM\\ControlSet001\\Control\\IDConfigDB\\Hardware Profiles\\0000] 0
 "FriendlyName"="New Hardware Profile"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layout] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layout] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layout\\DosKeybCodes] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layout\\DosKeybCodes] 0
 "00000402"="bg"
 "00000404"="ch"
 "00000405"="cz"
@@ -5672,7 +5672,7 @@ WINE REGISTRY Version 2
 "00040409"="usr"
 "00050408"="gk"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layout\\DosKeybIDs] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layout\\DosKeybIDs] 0
 "00000410"="141"
 "0000041F"="179"
 "00010408"="220"
@@ -5681,576 +5681,576 @@ WINE REGISTRY Version 2
 "0001041F"="440"
 "00020408"="319"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000401] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000401] 0
 "Layout File"="kbda1.dll"
 "Layout Text"="%ARABIC_101%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5084"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000402] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000402] 0
 "Layout File"="kbdbu.dll"
 "Layout Text"="%BULGARIAN_BDS%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5136"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000405] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000405] 0
 "Layout File"="kbdcz.dll"
 "Layout Text"="%CZECH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5031"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000406] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000406] 0
 "Layout File"="kbdda.dll"
 "Layout Text"="%DANISH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5007"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000407] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000407] 0
 "Layout File"="kbdgr.dll"
 "Layout Text"="%GERMAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5011"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000408] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000408] 0
 "Layout File"="kbdhe.dll"
 "Layout Text"="%GREEK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5046"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000409] 0
 "Layout File"="kbdus.dll"
 "Layout Text"="%US%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5000"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000040a] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040a] 0
 "Layout File"="kbdsp.dll"
 "Layout Text"="%SPANISH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5020"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000040b] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040b] 0
 "Layout File"="kbdfi.dll"
 "Layout Text"="%FINNISH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5009"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000040c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040c] 0
 "Layout File"="kbdfr.dll"
 "Layout Text"="%FRENCH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5010"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000040d] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040d] 0
 "Layout File"="kbdheb.dll"
 "Layout Text"="%HEBREW%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5083"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000040e] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040e] 0
 "Layout File"="kbdhu.dll"
 "Layout Text"="%HUNGARIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5033"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000040f] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000040f] 0
 "Layout File"="kbdic.dll"
 "Layout Text"="%ICELANDIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5013"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000410] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000410] 0
 "Layout File"="kbdit.dll"
 "Layout Text"="%ITALIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5015"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000411] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000411] 0
 "Layout File"="kbdjpn.dll"
 "Layout Text"="%JAPANESE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5061"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000412] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000412] 0
 "Layout File"="kbdkor.dll"
 "Layout Text"="%KOREAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5063"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000413] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000413] 0
 "Layout File"="kbdne.dll"
 "Layout Text"="%DUTCH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5008"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000414] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000414] 0
 "Layout File"="kbdno.dll"
 "Layout Text"="%NORWEGIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5018"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000415] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000415] 0
 "Layout File"="kbdpl1.dll"
 "Layout Text"="%POLISH_PROGRAMMERS%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5035"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000418] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000418] 0
 "Layout File"="kbdro.dll"
 "Layout Text"="%ROMANIAN_LEGACY%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5037"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000419] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000419] 0
 "Layout File"="kbdru.dll"
 "Layout Text"="%RUSSIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5055"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000041a] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041a] 0
 "Layout File"="kbdcr.dll"
 "Layout Text"="%CROATIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5030"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000041b] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041b] 0
 "Layout File"="kbdsl.dll"
 "Layout Text"="%SLOVAK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5039"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000041c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041c] 0
 "Layout File"="kbdal.dll"
 "Layout Text"="%ALBANIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5029"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000041d] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041d] 0
 "Layout File"="kbdsw.dll"
 "Layout Text"="%SWEDISH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5022"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000041e] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041e] 0
 "Layout File"="kbdth0.dll"
 "Layout Text"="%THAI_KEDMANEE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5079"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000041f] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000041f] 0
 "Layout File"="kbdtuq.dll"
 "Layout Text"="%TURKISH_Q%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5060"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000422] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000422] 0
 "Layout File"="kbdur.dll"
 "Layout Text"="%UKRAINIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5058"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000423] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000423] 0
 "Layout File"="kbdblr.dll"
 "Layout Text"="%BELARUSIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5052"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000424] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000424] 0
 "Layout File"="kbdcr.dll"
 "Layout Text"="%SLOVENIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5041"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000425] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000425] 0
 "Layout File"="kbdest.dll"
 "Layout Text"="%ESTONIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5042"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000426] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000426] 0
 "Layout File"="kbdlv.dll"
 "Layout Text"="%LATVIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5043"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000427] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000427] 0
 "Layout File"="kbdlt.dll"
 "Layout Text"="%LITHUANIAN_IBM%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5045"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000429] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000429] 0
 "Layout File"="kbdfa.dll"
 "Layout Text"="%PERSIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5124"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000042a] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042a] 0
 "Layout File"="kbdvntc.dll"
 "Layout Text"="%VIETNAMESE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5118"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000042b] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042b] 0
 "Layout File"="kbdarme.dll"
 "Layout Text"="%ARMENIAN_EASTERN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5120"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000042c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042c] 0
 "Layout File"="kbdazel.dll"
 "Layout Text"="%AZERI_LATIN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5117"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000042f] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000042f] 0
 "Layout File"="kbdmac.dll"
 "Layout Text"="%MACEDONIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5109"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000437] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000437] 0
 "Layout File"="kbdgeo.dll"
 "Layout Text"="%GEORGIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5119"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000438] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000438] 0
 "Layout File"="kbdfo.dll"
 "Layout Text"="%FAEROESE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5108"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000439] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000439] 0
 "Layout File"="kbdindev.dll"
 "Layout Text"="%DEVANAGARI%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5096"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000043f] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000043f] 0
 "Layout File"="kbdkaz.dll"
 "Layout Text"="%KAZAKH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5113"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000440] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000440] 0
 "Layout File"="kbdkyr.dll"
 "Layout Text"="%KYRGYZ_CYRILLIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5128"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000444] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000444] 0
 "Layout File"="kbdtat.dll"
 "Layout Text"="%TATAR%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5116"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000445] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000445] 0
 "Layout File"="kbdinben.dll"
 "Layout Text"="%BENGALI%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5135"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000447] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000447] 0
 "Layout File"="kbdinguj.dll"
 "Layout Text"="%GUJARATI%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5097"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000044c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000044c] 0
 "Layout File"="kbdinmal.dll"
 "Layout Text"="%MALAYALAM%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5099"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000044d] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000044d] 0
 "Layout File"="kbdinasa.dll"
 "Layout Text"="%ASSAMESE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5177"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000455] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000455] 0
 "Layout File"="kbdbur.dll"
 "Layout Text"="%BURMESE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5140"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000481] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000481] 0
 "Layout File"="kbdmaori.dll"
 "Layout Text"="%MAORI%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5146"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000048f] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000048f] 0
 "Layout File"="kbdeo.dll"
 "Layout Text"="%ESPERANTO%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5142"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000807] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000807] 0
 "Layout File"="kbdsg.dll"
 "Layout Text"="%SWISS_GERMAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5024"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000809] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000809] 0
 "Layout File"="kbduk.dll"
 "Layout Text"="%UK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5025"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000080a] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000080a] 0
 "Layout File"="kbdla.dll"
 "Layout Text"="%LATIN_AMERICAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5017"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000080c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000080c] 0
 "Layout File"="kbdbe.dll"
 "Layout Text"="%BELGIAN_FRENCH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5002"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000813] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000813] 0
 "Layout File"="kbdbe.dll"
 "Layout Text"="%BELGIAN_DUTCH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5001"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000816] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000816] 0
 "Layout File"="kbdpo.dll"
 "Layout Text"="%PORTUGESE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5019"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000081a] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000081a] 0
 "Layout File"="kbdycl.dll"
 "Layout Text"="%SERBIAN_LATIN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5038"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000082c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000082c] 0
 "Layout File"="kbdaze.dll"
 "Layout Text"="%AZERI_CYRILLIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5115"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000843] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000843] 0
 "Layout File"="kbduzb.dll"
 "Layout Text"="%UZBEK_CYRILLIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5114"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000c0c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000c0c] 0
 "Layout File"="kbdfc.dll"
 "Layout Text"="%CANADIAN_FRENCH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5005"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00000c1a] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00000c1a] 0
 "Layout File"="kbdycc.dll"
 "Layout Text"="%SERBIAN_CYRILLIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5057"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0000100c] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0000100c] 0
 "Layout File"="kbdsf.dll"
 "Layout Text"="%SWISS_FRENCH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5023"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00001809] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00001809] 0
 "Layout File"="kbdir.dll"
 "Layout Text"="%IRISH%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5014"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010401] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010401] 0
 "Layout File"="kbda2.dll"
 "Layout Text"="%ARABIC_102%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5085"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010405] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010405] 0
 "Layout File"="kbdcz1.dll"
 "Layout Id"="0005"
 "Layout Text"="%CZECH_QWERTY%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5032"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010407] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010407] 0
 "Layout File"="kbdgr1.dll"
 "Layout Text"="%GERMAN_IBM%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5012"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010408] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010408] 0
 "Layout File"="kbdhe220.dll"
 "Layout Id"="0016"
 "Layout Text"="%GREEK_220%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5048"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010409] 0
 "Layout File"="kbddv.dll"
 "Layout Id"="0002"
 "Layout Text"="%US_DVORAK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5092"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010410] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010410] 0
 "Layout File"="kbdit142.dll"
 "Layout Id"="0003"
 "Layout Text"="%ITALIAN_142%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5016"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010415] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010415] 0
 "Layout File"="kbdpl.dll"
 "Layout Id"="0007"
 "Layout Text"="%POLISH_214%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5036"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010416] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010416] 0
 "Layout File"="kbdbr.dll"
 "Layout Id"="001D"
 "Layout Text"="%PORTUGESE_BRAZILIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5126"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010418] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010418] 0
 "Layout File"="kbdrost.dll"
 "Layout Text"="%ROMANIAN_STANDARD%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5175"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010419] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010419] 0
 "Layout File"="kbdru1.dll"
 "Layout Id"="0008"
 "Layout Text"="%RUSSIAN_TYPEWRITER%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5056"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0001041b] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001041b] 0
 "Layout File"="kbdsl1.dll"
 "Layout Id"="0013"
 "Layout Text"="%SLOVAK_QWERTY%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5040"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0001041e] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001041e] 0
 "Layout File"="kbdth1.dll"
 "Layout Text"="%THAI_PATTACHOTE%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5080"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0001041f] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001041f] 0
 "Layout File"="kbdtuf.dll"
 "Layout Text"="%TURKISH_F%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5059"
 "Layout Id"="0014"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010422] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010422] 0
 "Layout File"="kbdurs.dll"
 "Layout Text"="%UKRAINIAN_STUDENT%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5141"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00010427] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00010427] 0
 "Layout File"="kbdlt1.dll"
 "Layout Id"="0027"
 "Layout Text"="%LITHUANIAN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5088"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0001042b] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001042b] 0
 "Layout File"="kbdarmw.dll"
 "Layout Text"="%ARMENIAN_WESTERN%"
 "Layout Id"="0025"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5121"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0001043b] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0001043b] 0
 "Layout File"="kbdsmsno.dll"
 "Layout Id"="002c"
 "Layout Text"="%SAMI_EXTENDED_NORWAY%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5143"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00011009] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00011009] 0
 "Layout File"="kbdcan.dll"
 "Layout Id"="0020"
 "Layout Text"="%CANADIAN_MULTILINGUAL%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5110"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00020401] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020401] 0
 "Layout File"="kbda3.dll"
 "Layout Text"="%ARABIC_102_AZERTY%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5086"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00020402] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020402] 0
 "Layout File"="kbdbgt.dll"
 "Layout Text"="%BULGARIAN_PHONETIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5134"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00020407] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020407] 0
 "Layout File"="kbdgre1.dll"
 "Layout Text"="%GERMAN_EXTENDED1%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5143"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00020409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00020409] 0
 "Layout File"="kbdusx.dll"
 "Layout Id"="0001"
 "Layout Text"="%US_INTERNATIONAL%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5026"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0002041e] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0002041e] 0
 "Layout File"="kbdth2.dll"
 "Layout Text"="%THAI_KEDMANEE_NON_SHIFTLOCK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5081"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00030402] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00030402] 0
 "Layout File"="kbdbga.dll"
 "Layout Text"="%BULGARIAN_PHONETIC_BDS%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5135"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00030408] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00030408] 0
 "Layout File"="kbdhela2.dll"
 "Layout Id"="0017"
 "Layout Text"="%GREEK_220_LATIN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5050"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00030409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00030409] 0
 "Layout File"="kbdusl.dll"
 "Layout Id"="001A"
 "Layout Text"="%US_DVORAK_LEFT%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5027"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0003041e] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\0003041e] 0
 "Layout File"="kbdth3.dll"
 "Layout Text"="%THAI_PATTACHOTE_NON_SHIFTLOCK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5082"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00040407] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00040407] 0
 "Layout File"="kbdgrist.dll"
 "Layout Id"="0012"
 "Layout Text"="%GERMAN_RISTOME%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5137"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00040408] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00040408] 0
 "Layout File"="kbdhela3.dll"
 "Layout Id"="0011"
 "Layout Text"="%GREEK_319_LATIN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5051"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00040409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00040409] 0
 "Layout File"="kbdusr.dll"
 "Layout Id"="001B"
 "Layout Text"="%US_DVORAK_RIGHT%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5028"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00050407] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050407] 0
 "Layout File"="kbdgneo.dll"
 "Layout Text"="%GERMAN_NEO%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5138"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00050408] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050408] 0
 "Layout File"="kbdgkl.dll"
 "Layout Id"="0019"
 "Layout Text"="%GREEK_LATIN%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5047"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00050409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050409] 0
 "Layout File"="kbdusa.dll"
 "Layout Id"="000B"
 "Layout Text"="%US_ARABIC%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5123"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00050429] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00050429] 0
 "Layout File"="kbdfar.dll"
 "Layout Id"="003a"
 "Layout Text"="%PERSIAN_STANDARD%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5213"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00060407] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00060407] 0
 "Layout File"="kbdgerg.dll"
 "Layout Text"="%GERMAN_ERGO%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5139"
 
-[SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\00060409] 0
+[SYSTEM\\ControlSet001\\Control\\Keyboard Layouts\\00060409] 0
 "Layout File"="kbdcmk.dll"
 "Layout Id"="00D3"
 "Layout Text"="%COLEMAK%"
 "Layout Display Name"="@%SystemRoot%\\system32\\input.dll,-5145"
 
-[SYSTEM\\CurrentControlSet\\Control\\Lsa] 0
+[SYSTEM\\ControlSet001\\Control\\Lsa] 0
 "Authentication Packages"=str(7):"msv1_0\0"
 "EveryoneIncludesAnonymous"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\Lsa\\FipsAlgorithmPolicy] 0
+[SYSTEM\\ControlSet001\\Control\\Lsa\\FipsAlgorithmPolicy] 0
 "Enabled"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\Network] 0
+[SYSTEM\\ControlSet001\\Control\\Network] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Adapters"
 "Class"="Net"
 
-[SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E973-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Network\\{4D36E973-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Client"
 "Class"="NetClient"
 
-[SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E974-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Network\\{4D36E974-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Service"
 "Class"="NetService"
 
-[SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E975-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\Network\\{4D36E975-E325-11CE-BFC1-08002BE10318}] 0
 @="Network Protocol"
 "Class"="NetTrans"
 
-[SYSTEM\\CurrentControlSet\\Control\\NetworkProvider] 0
+[SYSTEM\\ControlSet001\\Control\\NetworkProvider] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\NetworkProvider\\Order] 0
+[SYSTEM\\ControlSet001\\Control\\NetworkProvider\\Order] 0
 "ProviderOrder"="nfs41_driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls] 0
+[SYSTEM\\ControlSet001\\Control\\Nls] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Calendars] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Calendars] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Calendars\\Japanese] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Calendars\\Japanese] 0
 "InitialEraYear"="\x5143\x5e74"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Calendars\\Japanese\\Eras] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Calendars\\Japanese\\Eras] 0
 "1868 01 01"="\x660e\x6cbb_\x660e_Meiji_M"
 "1912 07 30"="\x5927\x6b63_\x5927_Taisho_T"
 "1926 12 25"="\x662d\x548c_\x662d_Showa_S"
 "1989 01 08"="\x5e73\x6210_\x5e73_Heisei_H"
 "2019 05 01"="\x4ee4\x548c_\x4ee4_Reiwa_R"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\CodePage] 0
 "37"="c_037.nls"
 "424"="c_424.nls"
 "437"="c_437.nls"
@@ -6375,14 +6375,14 @@ WINE REGISTRY Version 2
 "OEMCP"="437"
 "MACCP"="10000"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage\\EUDCCodeRange] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\CodePage\\EUDCCodeRange] 0
 "932"="F040-F9FC"
 "936"="AAA1-AFFE,F8A1-FEFE,A140-A7A0"
 "949"="C9A1-C9FE,FEA1-FEFE"
 "950"="FA40-FEFE,8E40-A0FE,8140-8DFE,C6A1-C8FE"
 "Unicode"="E000-F8FF"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Language] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Language] 0
 "0401"="l_intl.nls"
 "0801"="l_intl.nls"
 "0c01"="l_intl.nls"
@@ -6512,7 +6512,7 @@ WINE REGISTRY Version 2
 "Default"="0409"
 "InstallLanguage"="0409"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Language Groups] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Language Groups] 0
 "1"="1"
 "2"="1"
 "3"="1"
@@ -6531,7 +6531,7 @@ WINE REGISTRY Version 2
 "e"="1"
 "f"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Locale] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Locale] 0
 "00000401"="d"
 "00000801"="d"
 "00000c01"="d"
@@ -6656,7 +6656,7 @@ WINE REGISTRY Version 2
 "00000455"="1"
 "00000456"="1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Nls\\Locale\\Alternate Sorts] 0
+[SYSTEM\\ControlSet001\\Control\\Nls\\Locale\\Alternate Sorts] 0
 "00010407"="1"
 "0001040e"="2"
 "00010437"=""
@@ -6665,12 +6665,12 @@ WINE REGISTRY Version 2
 "00021404"=""
 "00030404"=""
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP] 0
+[SYSTEM\\ControlSet001\\Control\\PnP] 0
 "PollBootPartitionTimeout"=dword:00007530
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\Pci] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\Pci] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\Pci\\CardList] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\Pci\\CardList] 0
 "Intel 82441FX"=hex:01,00,00,00,86,80,37,12,00,00,00,00,00,00,00,00
 "Intel 82439HX"=hex:01,00,00,00,86,80,50,12,00,00,00,00,00,00,00,00
 "Intel 82439TX"=hex:01,00,00,00,86,80,00,71,00,00,00,00,00,00,00,00
@@ -6683,147 +6683,147 @@ WINE REGISTRY Version 2
 "Toshiba"=hex:01,00,00,00,79,11,01,06,00,00,00,00,00,00,00,00
 "Ali"=hex:01,00,00,00,b9,10,21,15,00,00,00,00,00,00,00,00
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting] 0
 "Options"=dword:0000000f
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00001078] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00001078] 0
 "Name"="Cyrix 5520 Rev 0"
 "Instance"=dword:0000000e
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00020E11] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00020E11] 0
 "Name"="Compaq CMC-2"
 "Instance"=dword:0000000d
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00021066] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00021066] 0
 "Name"="Vesuvius"
 "Instance"=dword:00000011
 "Parameters"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00021078] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00021078] 0
 "Name"="Cyrix 5520 Rev 1"
 "Instance"=dword:0000000e
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00061004] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00061004] 0
 "Name"="VLSI"
 "Instance"=dword:00000002
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00081039] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\00081039] 0
 "Name"="SiS5503"
 "Instance"=dword:00000004
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\0011100B] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\0011100B] 0
 "Name"="NS 87560"
 "Instance"=dword:00000007
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\01021004] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\01021004] 0
 "Name"="VLSI Eagle"
 "Instance"=dword:00000005
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\04828086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\04828086] 0
 "Name"="Intel 82375EB/SB"
 "Instance"=dword:00000000
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\04848086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\04848086] 0
 "Name"="Intel 82378"
 "Instance"=dword:00000001
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\05861106] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\05861106] 0
 "Name"="VT82C586B"
 "Instance"=dword:0000000b
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\05961106] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\05961106] 0
 "Name"="VT82C596B"
 "Instance"=dword:0000000b
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\06021179] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\06021179] 0
 "Name"="Toshiba"
 "Instance"=dword:0000000f
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\06861106] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\06861106] 0
 "Name"="VT82C686B"
 "Instance"=dword:0000000b
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\122E8086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\122E8086] 0
 "Name"="Intel 82371FB"
 "Instance"=dword:00000001
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\12348086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\12348086] 0
 "Name"="Intel 82371MX"
 "Instance"=dword:00000001
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\152310B9] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\152310B9] 0
 "Name"="ALi 1523"
 "Instance"=dword:00000006
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\153310B9] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\153310B9] 0
 "Name"="ALi 1533"
 "Instance"=dword:00000009
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\70008086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\70008086] 0
 "Name"="Intel 82371SB"
 "Instance"=dword:00000001
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\71108086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\71108086] 0
 "Name"="Intel 82371AB/EB"
 "Instance"=dword:00000001
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\76008086] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\76008086] 0
 "Name"="Intel 82372FB"
 "Instance"=dword:00000001
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\80021066] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\80021066] 0
 "Name"="Vesuvius"
 "Instance"=dword:00000011
 "Parameters"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\A0F30E11] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\A0F30E11] 0
 "Name"="Compaq OSB"
 "Instance"=dword:0000000c
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\AE290E11] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\AE290E11] 0
 "Name"="Compaq MISC-3"
 "Instance"=dword:00000008
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\C5581045] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\C5581045] 0
 "Name"="Opti Viper"
 "Instance"=dword:00000003
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\C5681045] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\C5681045] 0
 "Name"="Opti Viper Max"
 "Instance"=dword:00000003
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\C7001045] 0
+[SYSTEM\\ControlSet001\\Control\\PnP\\PciIrqRouting\\IrqMiniports\\C7001045] 0
 "Name"="Opti Fire Star"
 "Instance"=dword:0000000a
 "Parameters"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\Print] 0
+[SYSTEM\\ControlSet001\\Control\\Print] 0
 "BeepEnabled"=dword:00000000
 "MajorVersion"=dword:00000002
 "MinorVersion"=dword:00000000
@@ -6831,441 +6831,441 @@ WINE REGISTRY Version 2
 "PriorityClass"=dword:00000000
 "SchedulerThreadPriority"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Environments] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Environments\\Windows NT x86] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows NT x86] 0
 "Directory"="W32X86"
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Environments\\Windows NT x86\\Print Processors] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows NT x86\\Print Processors] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Environments\\Windows NT x86\\Print Processors\\winprint] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Environments\\Windows NT x86\\Print Processors\\winprint] 0
 "Driver"="winprint.dll"
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Monitors] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Monitors] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Monitors\\Local Port] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Monitors\\Local Port] 0
 "Driver"="localmon.dll"
 
-[SYSTEM\\CurrentControlSet\\Control\\Print\\Providers] 0
+[SYSTEM\\ControlSet001\\Control\\Print\\Providers] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\PriorityControl] 0
+[SYSTEM\\ControlSet001\\Control\\PriorityControl] 0
 "Win32PrioritySeparation"=dword:00000002
 
-[SYSTEM\\CurrentControlSet\\Control\\ProductOptions] 0
+[SYSTEM\\ControlSet001\\Control\\ProductOptions] 0
 "ProductType"="ServerNT"
 "ProductSuite"=str(7):"Terminal Server\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\ReactOS] 0
+[SYSTEM\\ControlSet001\\Control\\ReactOS] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\ReactOS\\Settings] 0
+[SYSTEM\\ControlSet001\\Control\\ReactOS\\Settings] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\ReactOS\\Settings\\Version] 0
+[SYSTEM\\ControlSet001\\Control\\ReactOS\\Settings\\Version] 0
 "ReportAsWorkstation"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot] 0
 "AlternateShell"="cmd.exe"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\AppMgmt] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\AppMgmt] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Base] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Base] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Boot Bus Extender] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Boot Bus Extender] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Boot File System] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Boot File System] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\CryptSvc] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\CryptSvc] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\DcomLaunch] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\DcomLaunch] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Debug] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Debug] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\dmadmin] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\dmadmin] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\dmboot.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\dmboot.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\dmio.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\dmio.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\dmload.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\dmload.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\dmserver] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\dmserver] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\EventLog] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\EventLog] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\File system] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\File system] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Filter] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Filter] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\HelpSvc] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\HelpSvc] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Netlogon] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Netlogon] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\PCI Configuration] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\PCI Configuration] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\PlugPlay] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\PlugPlay] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\PNP Filter] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\PNP Filter] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\Primary Disk] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\Primary Disk] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\RpcSs] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\RpcSs] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\SCSI Class] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\SCSI Class] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\sermouse.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\sermouse.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\sr.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\sr.sys] 0
 @="FSFilter System Recovery"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\SRService] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\SRService] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\System Bus Extender] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\System Bus Extender] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\vga.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\vga.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\vgasave.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\vgasave.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\WinMgmt] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\WinMgmt] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{36FC9E60-C465-11CF-8056-444553540000}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{36FC9E60-C465-11CF-8056-444553540000}] 0
 @="Universal Serial Bus controllers"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E965-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E965-E325-11CE-BFC1-08002BE10318}] 0
 @="CD-ROM Drive"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E967-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E967-E325-11CE-BFC1-08002BE10318}] 0
 @="DiskDrive"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E969-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E969-E325-11CE-BFC1-08002BE10318}] 0
 @="Standard floppy disk controller"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E96A-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E96A-E325-11CE-BFC1-08002BE10318}] 0
 @="Hdc"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E96B-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E96B-E325-11CE-BFC1-08002BE10318}] 0
 @="Keyboard"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E96F-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E96F-E325-11CE-BFC1-08002BE10318}] 0
 @="Mouse"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E977-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E977-E325-11CE-BFC1-08002BE10318}] 0
 @="PCMCIA Adapters"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E97B-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E97B-E325-11CE-BFC1-08002BE10318}] 0
 @="SCSIAdapter"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E97D-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E97D-E325-11CE-BFC1-08002BE10318}] 0
 @="System"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{4D36E980-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{4D36E980-E325-11CE-BFC1-08002BE10318}] 0
 @="Floppy disk drive"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{71A27CDD-812A-11D0-BEC7-08002BE2092F}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{71A27CDD-812A-11D0-BEC7-08002BE2092F}] 0
 @="Volume"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal\\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Minimal\\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}] 0
 @="Human Interface Devices"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\AFD] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\AFD] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\AppMgmt] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\AppMgmt] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Base] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Base] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Boot Bus Extender] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Boot Bus Extender] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Boot File System] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Boot File System] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Browser] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Browser] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\CryptSvc] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\CryptSvc] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\DcomLaunch] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\DcomLaunch] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Debug] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Debug] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Dhcp] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Dhcp] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\dmadmin] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\dmadmin] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\dmboot.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\dmboot.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\dmio.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\dmio.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\dmload.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\dmload.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\dmserver] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\dmserver] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\DnsCache] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\DnsCache] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\EventLog] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\EventLog] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\File system] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\File system] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Filter] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Filter] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\HelpSvc] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\HelpSvc] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\ip6fw.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\ip6fw.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\ipnat.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\ipnat.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\LanmanServer] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\LanmanServer] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\LanmanWorkstation] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\LanmanWorkstation] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\LmHosts] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\LmHosts] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Messenger] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Messenger] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NDIS] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NDIS] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NDIS Wrapper] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NDIS Wrapper] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Ndisuio] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Ndisuio] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NetBIOS] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NetBIOS] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NetBIOSGroup] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NetBIOSGroup] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NetBT] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NetBT] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NetDDEGroup] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NetDDEGroup] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Netlogon] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Netlogon] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NetMan] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NetMan] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Network] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Network] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NetworkProvider] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NetworkProvider] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\NtLmSsp] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\NtLmSsp] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\PCI Configuration] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\PCI Configuration] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\PlugPlay] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\PlugPlay] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\PNP Filter] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\PNP Filter] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\PNP_TDI] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\PNP_TDI] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Primary Disk] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Primary Disk] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\rdpcdd.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\rdpcdd.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\rdpdd.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\rdpdd.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\rdpwd.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\rdpwd.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\rdsessmgr] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\rdsessmgr] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\RpcSs] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\RpcSs] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\SCSI Class] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\SCSI Class] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\sermouse.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\sermouse.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\SharedAccess] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\SharedAccess] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\sr.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\sr.sys] 0
 @="FSFilter System Recovery"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\SRService] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\SRService] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Streams Drivers] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Streams Drivers] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\System Bus Extender] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\System Bus Extender] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Tcpip] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\Tcpip] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\TDI] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\TDI] 0
 @="Driver Group"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\tdpipe.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\tdpipe.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\tdtcp.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\tdtcp.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\termservice] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\termservice] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\vga.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\vga.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\vgasave.sys] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\vgasave.sys] 0
 @="Driver"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\WinMgmt] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\WinMgmt] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\WZCSVC] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\WZCSVC] 0
 @="Service"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{36FC9E60-C465-11CF-8056-444553540000}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{36FC9E60-C465-11CF-8056-444553540000}] 0
 @="Universal Serial Bus controllers"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E965-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E965-E325-11CE-BFC1-08002BE10318}] 0
 @="CD-ROM Drive"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E967-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E967-E325-11CE-BFC1-08002BE10318}] 0
 @="DiskDrive"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E969-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E969-E325-11CE-BFC1-08002BE10318}] 0
 @="Standard floppy disk controller"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E96A-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E96A-E325-11CE-BFC1-08002BE10318}] 0
 @="Hdc"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E96B-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E96B-E325-11CE-BFC1-08002BE10318}] 0
 @="Keyboard"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E96F-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E96F-E325-11CE-BFC1-08002BE10318}] 0
 @="Mouse"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}] 0
 @="Net"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E973-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E973-E325-11CE-BFC1-08002BE10318}] 0
 @="NetClient"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E974-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E974-E325-11CE-BFC1-08002BE10318}] 0
 @="NetService"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E975-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E975-E325-11CE-BFC1-08002BE10318}] 0
 @="NetTrans"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E977-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E977-E325-11CE-BFC1-08002BE10318}] 0
 @="PCMCIA Adapters"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E97B-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E97B-E325-11CE-BFC1-08002BE10318}] 0
 @="SCSIAdapter"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E97D-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E97D-E325-11CE-BFC1-08002BE10318}] 0
 @="System"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{4D36E980-E325-11CE-BFC1-08002BE10318}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{4D36E980-E325-11CE-BFC1-08002BE10318}] 0
 @="Floppy disk drive"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{71A27CDD-812A-11D0-BEC7-08002BE2092F}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{71A27CDD-812A-11D0-BEC7-08002BE2092F}] 0
 @="Volume"
 
-[SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}] 0
+[SYSTEM\\ControlSet001\\Control\\SafeBoot\\Network\\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}] 0
 @="Human Interface Devices"
 
-[SYSTEM\\CurrentControlSet\\Control\\SecurityProviders] 0
+[SYSTEM\\ControlSet001\\Control\\SecurityProviders] 0
 "SecurityProviders"="schannel.dll"
 
-[SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SaslProfiles] 0
+[SYSTEM\\ControlSet001\\Control\\SecurityProviders\\SaslProfiles] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\ServiceGroupOrder] 0
+[SYSTEM\\ControlSet001\\Control\\ServiceGroupOrder] 0
 "List"=str(7):"System Reserved\0EMS\0WdfLoadGroup\0Boot Bus Extender\0System Bus Extender\0SCSI Miniport\0Port\0Primary Disk\0SCSI Class\0SCSI CDROM Class\0FSFilter Infrastructure\0FSFilter System\0FSFilter Bottom\0FSFilter Copy Protection\0FSFilter Security Enhancer\0FSFilter Open File\0FSFilter Physical Quota Management\0FSFilter Encryption\0FSFilter Compression\0FSFilter HSM\0FSFilter Cluster File System\0FSFilter System Recovery\0FSFilter Quota Management\0FSFilter Content Screener\0FSFilter Continuous Backup\0FSFilter Replication\0FSFilter Anti-Virus\0FSFilter Undelete\0FSFilter Activity Monitor\0FSFilter Top\0Filter\0Boot File System\0Base\0Pointer Port\0Keyboard Port\0Pointer Class\0Keyboard Class\0Debug\0Video Init\0Video\0Video Save\0File System\0Event Log\0Streams Drivers\0NDIS Wrapper\0COM Infrastructure\0UIGroup\0LocalValidation\0PlugPlay\0PNP_TDI\0NDIS\0TDI\0NetBIOSGroup\0ShellSvcGroup\0SchedulerGroup\0SpoolerGroup\0AudioGroup\0SmartCardGroup\0NetworkProvider\0RemoteValidation\0NetDDEGroup\0Parallel arbitrator\0Extended Base\0PCI Configuration\0MS Transactions\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager] 0
 "BootExecute"=str(7):"autocheck autochk\0"
 "GlobalFlag"=dword:00000000
 "ObjectDirectories"=str(7):"\\Windows\0\\RPC Control\0"
 "ProtectionMode"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\AppCompatCache] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\AppCompatCache] 0
 "AppCompatCache"=hex:fe,0f,dc,ba,00,00,00,00
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\DOS Devices] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\DOS Devices] 0
 "AUX"="\\DosDevices\\COM1"
 "MAILSLOT"="\\Device\\MailSlot"
 "NUL"="\\Device\\Null"
 "PIPE"="\\Device\\NamedPipe"
 "PRN"="\\DosDevices\\LPT1"
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\Environment] 0
 "ComSpec"=str(2):"%SystemRoot%\\system32\\cmd.exe"
 "Path"=str(2):"%SystemRoot%\\bin;%SystemRoot%\\System32;%SystemRoot%;%SystemRoot%\\System32\\Wbem"
 "PATHEXT"=".COM;.EXE;.BAT;.CMD"
@@ -7273,10 +7273,10 @@ WINE REGISTRY Version 2
 "TMP"=str(2):"%SystemRoot%\\TEMP"
 "windir"=str(2):"%SystemRoot%"
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\kernel] 0
 "ObUnsecureGlobalNames"=str(7):"netfxcustomerfcounters.1.0\0SharedPerfIPCBlock\0Cor_Private_IPCBlock\0Cor_Public_IPCBlock_\0"
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\KnownDlls] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\KnownDlls] 0
 "DllDirectory"=str(2):"%SystemRoot%\\system32"
 "advapi32"="advapi32.dll"
 "comdlg32"="comdlg32.dll"
@@ -7300,9 +7300,9 @@ WINE REGISTRY Version 2
 "wininet"="wininet.dll"
 "wldap32"="wldap32.dll"
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\Memory Management] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Session Manager\\SubSystems] 0
+[SYSTEM\\ControlSet001\\Control\\Session Manager\\SubSystems] 0
 "Debug"=str(2):""
 "Kmode"=str(2):"%SystemRoot%\\system32\\win32k.sys"
 "Optional"=str(7):"Posix\0"
@@ -7310,9 +7310,9 @@ WINE REGISTRY Version 2
 "Required"=str(7):"Debug\0Windows\0"
 "Windows"=str(2):"%SystemRoot%\\system32\\csrss.exe ObjectDirectory=\\Windows SharedSection=1024,12288,512 Windows=On SubSystemType=Windows ServerDll=basesrv,1 ServerDll=winsrv:UserServerDllInitialization,3 ServerDll=winsrv:ConServerDllInitialization,2 ProfileControl=Off MaxRequestThreads=16"
 
-[SYSTEM\\CurrentControlSet\\Control\\Video] 0
+[SYSTEM\\ControlSet001\\Control\\Video] 0
 
-[SYSTEM\\CurrentControlSet\\Control\\Windows] 0
+[SYSTEM\\ControlSet001\\Control\\Windows] 0
 "CSDReleaseType"=dword:00000000
 "CSDVersion"=dword:00000200
 "Directory"=str(2):"%SystemRoot%"
@@ -7321,29 +7321,29 @@ WINE REGISTRY Version 2
 "ShellErrorMode"=dword:00000001
 "SystemDirectory"=str(2):"%SystemRoot%\\system32"
 
-[SYSTEM\\CurrentControlSet\\Control\\WOW] 0
+[SYSTEM\\ControlSet001\\Control\\WOW] 0
 
-[SYSTEM\\CurrentControlSet\\Enum] 0
+[SYSTEM\\ControlSet001\\Enum] 0
 
-[SYSTEM\\CurrentControlSet\\Enum\\HTREE] 0
+[SYSTEM\\ControlSet001\\Enum\\HTREE] 0
 
-[SYSTEM\\CurrentControlSet\\Enum\\HTREE\\ROOT] 0
+[SYSTEM\\ControlSet001\\Enum\\HTREE\\ROOT] 0
 
-[SYSTEM\\CurrentControlSet\\Enum\\HTREE\\ROOT\\0] 0
+[SYSTEM\\ControlSet001\\Enum\\HTREE\\ROOT\\0] 0
 @=""
 
-[SYSTEM\\CurrentControlSet\\Hardware Profiles] 0
+[SYSTEM\\ControlSet001\\Hardware Profiles] 0
 
-[SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current] 0
+[SYSTEM\\ControlSet001\\Hardware Profiles\\Current] 0
 
-[SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current\\Software] 0
+[SYSTEM\\ControlSet001\\Hardware Profiles\\Current\\Software] 0
 
-[SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current\\Software\\Fonts] 0
+[SYSTEM\\ControlSet001\\Hardware Profiles\\Current\\Software\\Fonts] 0
 "LogPixels"=dword:00000060
 
-[SYSTEM\\CurrentControlSet\\Services] 0
+[SYSTEM\\ControlSet001\\Services] 0
 
-[SYSTEM\\CurrentControlSet\\Services\\acpi] 0
+[SYSTEM\\ControlSet001\\Services\\acpi] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\acpi.sys"
@@ -7351,7 +7351,7 @@ WINE REGISTRY Version 2
 "Tag"=dword:00000001
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\AudioSrv] 0
+[SYSTEM\\ControlSet001\\Services\\AudioSrv] 0
 "DisplayName"="%AUDIO_SERVICE%"
 "Description"="%AUDIO_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000000
@@ -7361,7 +7361,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000010
 
-[SYSTEM\\CurrentControlSet\\Services\\BITS] 0
+[SYSTEM\\ControlSet001\\Services\\BITS] 0
 "DisplayName"="%BITS_SERVICE%"
 "Description"="%BITS_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7370,17 +7370,17 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\BITS\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\BITS\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\qmgr.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\Blue] 0
+[SYSTEM\\ControlSet001\\Services\\Blue] 0
 "ErrorControl"=dword:00000000
 "Group"="Video Init"
 "ImagePath"=str(2):"system32\\drivers\\blue.sys"
 "Start"=dword:00000001
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Browser] 0
+[SYSTEM\\ControlSet001\\Services\\Browser] 0
 "DisplayName"="%BROWSER_SERVICE%"
 "Description"="%BROWSER_SERVICE_DESCRIPTION%"
 "DependOnService"=str(7):"LanmanWorkstation\0LanmanServer\0"
@@ -7390,10 +7390,10 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Browser\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\Browser\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\browser.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\DcomLaunch] 0
+[SYSTEM\\ControlSet001\\Services\\DcomLaunch] 0
 "DisplayName"="%DCOMLAUNCH_SERVICE%"
 "Description"="%DCOMLAUNCH_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7403,10 +7403,10 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\DcomLaunch\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\DcomLaunch\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\dcomlaunch.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog] 0
 "DisplayName"="%EVENTLOG_SERVICE%"
 "Description"="%EVENTLOG_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000000
@@ -7416,69 +7416,69 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000010
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog\\Application] 0
 "File"=str(2):"%SystemRoot%\\system32\\config\\AppEvent.Evt"
 "MaxSize"=dword:00500000
 "Retention"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog\\Security] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog\\Security] 0
 "File"=str(2):"%SystemRoot%\\system32\\config\\SecEvent.Evt"
 "MaxSize"=dword:00500000
 "Retention"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog\\System] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog\\System] 0
 "File"=str(2):"%SystemRoot%\\system32\\config\\SysEvent.Evt"
 "MaxSize"=dword:00500000
 "Retention"=dword:00000000
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog\\System\\Application Popup] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog\\System\\Application Popup] 0
 "EventMessageFile"=str(2):"%SystemRoot%\\system32\\ntdll.dll"
 "TypesSupported"=dword:00000007
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog\\System\\EventLog] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog\\System\\EventLog] 0
 "EventMessageFile"=str(2):"%SystemRoot%\\system32\\netevent.dll"
 "TypesSupported"=dword:00000007
 
-[SYSTEM\\CurrentControlSet\\Services\\EventLog\\System\\Service Control Manager] 0
+[SYSTEM\\ControlSet001\\Services\\EventLog\\System\\Service Control Manager] 0
 "EventMessageFile"=str(2):"%SystemRoot%\\system32\\netevent.dll"
 "TypesSupported"=dword:00000007
 
-[SYSTEM\\CurrentControlSet\\Services\\fastfat] 0
+[SYSTEM\\ControlSet001\\Services\\fastfat] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot File System"
 "ImagePath"=str(2):"system32\\drivers\\fastfat.sys"
 "Start"=dword:00000003
 "Type"=dword:00000002
 
-[SYSTEM\\CurrentControlSet\\Services\\fltmgr] 0
+[SYSTEM\\ControlSet001\\Services\\fltmgr] 0
 "ErrorControl"=dword:00000003
 "Group"="FSFilter Infrastructure"
 "ImagePath"=str(2):"system32\\drivers\\fltmgr.sys"
 "Start"=dword:00000003
 "Type"=dword:00000002
 
-[SYSTEM\\CurrentControlSet\\Services\\Fs_Rec] 0
+[SYSTEM\\ControlSet001\\Services\\Fs_Rec] 0
 "ErrorControl"=dword:00000000
 "Group"="Boot File System"
 "ImagePath"=str(2):"system32\\drivers\\fs_rec.sys"
 "Start"=dword:00000001
 "Type"=dword:00000008
 
-[SYSTEM\\CurrentControlSet\\Services\\hidusb] 0
+[SYSTEM\\ControlSet001\\Services\\hidusb] 0
 "ErrorControl"=dword:00000001
 "Group"="Extended Base"
 "ImagePath"=str(2):"system32\\drivers\\hidusb.sys"
 "Start"=dword:00000003
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\kbdhid] 0
+[SYSTEM\\ControlSet001\\Services\\kbdhid] 0
 "ErrorControl"=dword:00000001
 "Group"="Keyboard Port"
 "ImagePath"=str(2):"system32\\drivers\\kbdhid.sys"
 "Start"=dword:00000003
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\lanmanserver] 0
+[SYSTEM\\ControlSet001\\Services\\lanmanserver] 0
 "DisplayName"="%SERVER_SERVICE%"
 "Description"="%SERVER_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7487,10 +7487,10 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\lanmanserver\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\lanmanserver\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\srvsvc.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\lanmanworkstation] 0
+[SYSTEM\\ControlSet001\\Services\\lanmanworkstation] 0
 "DisplayName"="%WORKSTATION_SERVICE%"
 "Description"="%WORKSTATION_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7500,17 +7500,17 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\lanmanworkstation\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\lanmanworkstation\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\wkssvc.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\mouhid] 0
+[SYSTEM\\ControlSet001\\Services\\mouhid] 0
 "ErrorControl"=dword:00000001
 "Group"="Pointer Port"
 "ImagePath"=str(2):"system32\\drivers\\mouhid.sys"
 "Start"=dword:00000003
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\MountMgr] 0
+[SYSTEM\\ControlSet001\\Services\\MountMgr] 0
 "ErrorControl"=dword:00000001
 "Group"="System Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\mountmgr.sys"
@@ -7518,7 +7518,7 @@ WINE REGISTRY Version 2
 "Tag"=dword:00000008
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\MSIServer] 0
+[SYSTEM\\ControlSet001\\Services\\MSIServer] 0
 "DependOnService"=str(7):"RPCSS\0"
 "DisplayName"="%MSISERVER_SERVICE%"
 "Description"="%MSISERVER_SERVICE_DESCRIPTION%"
@@ -7528,7 +7528,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Mup] 0
+[SYSTEM\\ControlSet001\\Services\\Mup] 0
 "Description"="Multiple UNC Provider (MUP)"
 "ErrorControl"=dword:00000001
 "Group"="Network"
@@ -7536,14 +7536,14 @@ WINE REGISTRY Version 2
 "Start"=dword:00000000
 "Type"=dword:00000002
 
-[SYSTEM\\CurrentControlSet\\Services\\Ndis] 0
+[SYSTEM\\ControlSet001\\Services\\Ndis] 0
 "ErrorControl"=dword:00000001
 "Group"="NDIS Wrapper"
 "ImagePath"=str(2):"system32\\drivers\\ndis.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Ndisuio] 0
+[SYSTEM\\ControlSet001\\Services\\Ndisuio] 0
 "ErrorControl"=dword:00000001
 "Group"="NDIS"
 "ImagePath"=str(2):"system32\\drivers\\ndisuio.sys"
@@ -7551,7 +7551,7 @@ WINE REGISTRY Version 2
 "Type"=dword:00000001
 "DisplayName"="NDIS Usermode I/O Protocol"
 
-[SYSTEM\\CurrentControlSet\\Services\\NetLogon] 0
+[SYSTEM\\ControlSet001\\Services\\NetLogon] 0
 "DisplayName"="%NETLOGON_SERVICE%"
 "Description"="%NETLOGON_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7559,14 +7559,14 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\NMIDebug] 0
+[SYSTEM\\ControlSet001\\Services\\NMIDebug] 0
 "ErrorControl"=dword:00000000
 "Group"="Base"
 "ImagePath"=str(2):"system32\\drivers\\nmidebug.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Ntfs] 0
+[SYSTEM\\ControlSet001\\Services\\Ntfs] 0
 "ErrorControl"=dword:00000001
 "Group"="File System"
 "ImagePath"=str(2):"system32\\drivers\\ntfs.sys"
@@ -7574,7 +7574,7 @@ WINE REGISTRY Version 2
 "Type"=dword:00000002
 "MyDataDoesNotMatterSoEnableExperimentalWriteSupportForEveryNTFSVolume"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Null] 0
+[SYSTEM\\ControlSet001\\Services\\Null] 0
 "ErrorControl"=dword:00000000
 "Group"="Base"
 "ImagePath"=str(2):"system32\\drivers\\null.sys"
@@ -7582,14 +7582,14 @@ WINE REGISTRY Version 2
 "Tag"=dword:00000001
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Packet] 0
+[SYSTEM\\ControlSet001\\Services\\Packet] 0
 "ErrorControl"=dword:00000001
 "Group"="PNP_TDI"
 "ImagePath"=str(2):"system32\\drivers\\packet.sys"
 "Start"=dword:00000004
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Pci] 0
+[SYSTEM\\ControlSet001\\Services\\Pci] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\pci.sys"
@@ -7597,7 +7597,7 @@ WINE REGISTRY Version 2
 "Tag"=dword:00000002
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Pci\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\Pci\\Parameters] 0
 "1045C621"=hex:04,00,00,00,00,00,00,00
 "10950640"=hex:04,00,00,00,00,00,00,00
 "80861230"=hex:04,00,00,00,00,00,00,00
@@ -7778,7 +7778,7 @@ WINE REGISTRY Version 2
 "10DE002F"=hex:00,00,00,a0,00,00,00,00
 "101300D6101880D6"=hex:00,00,00,00,00,00,00,00
 
-[SYSTEM\\CurrentControlSet\\Services\\PlugPlay] 0
+[SYSTEM\\ControlSet001\\Services\\PlugPlay] 0
 "DisplayName"="%PLUGPLAY_SERVICE%"
 "Description"="%PLUGPLAY_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7788,16 +7788,16 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\PlugPlay\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\PlugPlay\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\umpnpmgr.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\RamDisk] 0
+[SYSTEM\\ControlSet001\\Services\\RamDisk] 0
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"system32\\drivers\\ramdisk.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\Rpcss] 0
+[SYSTEM\\ControlSet001\\Services\\Rpcss] 0
 "DisplayName"="%RPCSS_SERVICE%"
 "Description"="%RPCSS_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7808,14 +7808,14 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000010
 
-[SYSTEM\\CurrentControlSet\\Services\\sacdrv] 0
+[SYSTEM\\ControlSet001\\Services\\sacdrv] 0
 "ErrorControl"=dword:00000000
 "Group"="EMS"
 "ImagePath"=str(2):"system32\\drivers\\sacdrv.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\SamSs] 0
+[SYSTEM\\ControlSet001\\Services\\SamSs] 0
 "DependOnService"=str(7):"RPCSS\0"
 "Description"="%SAMSS_SERVICE_DESCRIPTION%"
 "DisplayName"="%SAMSS_SERVICE%"
@@ -7826,7 +7826,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Schedule] 0
+[SYSTEM\\ControlSet001\\Services\\Schedule] 0
 "DependOnService"=str(7):"RPCSS\0"
 "Description"="%SCHEDULE_SERVICE_DESCRIPTION%"
 "DisplayName"="%SCHEDULE_SERVICE%"
@@ -7837,11 +7837,11 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Schedule\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\Schedule\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\schedsvc.dll"
 "ServiceMain"="SchedServiceMain"
 
-[SYSTEM\\CurrentControlSet\\Services\\Seclogon] 0
+[SYSTEM\\ControlSet001\\Services\\Seclogon] 0
 "DependOnService"=str(7):"RPCSS\0"
 "Description"="%SECLOGON_SERVICE_DESCRIPTION%"
 "DisplayName"="%SECLOGON_SERVICE%"
@@ -7852,11 +7852,11 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Seclogon\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\Seclogon\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\seclogon.dll"
 "ServiceMain"="SvcEntry_Seclogon"
 
-[SYSTEM\\CurrentControlSet\\Services\\Spooler] 0
+[SYSTEM\\ControlSet001\\Services\\Spooler] 0
 "DependOnService"=str(7):"RPCSS\0"
 "Description"="%SPOOLER_SERVICE_DESCRIPTION%"
 "DisplayName"="%SPOOLER_SERVICE%"
@@ -7868,13 +7868,13 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000110
 
-[SYSTEM\\CurrentControlSet\\Services\\swenum] 0
+[SYSTEM\\ControlSet001\\Services\\swenum] 0
 "ErrorControl"=dword:00000001
 "ImagePath"=str(2):"system32\\drivers\\swenum.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\tcpsvcs] 0
+[SYSTEM\\ControlSet001\\Services\\tcpsvcs] 0
 "Description"="%TCPSVCS_SERVICE_DECRIPTION%"
 "DisplayName"="%TCPSVCS_SERVICE%"
 "ErrorControl"=dword:00000001
@@ -7884,7 +7884,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\telnetd] 0
+[SYSTEM\\ControlSet001\\Services\\telnetd] 0
 "Description"="%TELNETD_SERVICE_DESCRIPTION%"
 "DisplayName"="%TELNETD_SERVICE%"
 "ErrorControl"=dword:00000001
@@ -7894,7 +7894,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000003
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Themes] 0
+[SYSTEM\\ControlSet001\\Services\\Themes] 0
 "DisplayName"="%THEMES_SERVICE%"
 "Description"="%THEMES_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7905,53 +7905,53 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\Themes\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\Themes\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\shsvcs.dll"
 "ServiceMain"="ThemeServiceMain"
 
-[SYSTEM\\CurrentControlSet\\Services\\usbccgp] 0
+[SYSTEM\\ControlSet001\\Services\\usbccgp] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\usbccgp.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\usbehci] 0
+[SYSTEM\\ControlSet001\\Services\\usbehci] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\usbehci.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\usbhub] 0
+[SYSTEM\\ControlSet001\\Services\\usbhub] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\usbhub.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\usbohci] 0
+[SYSTEM\\ControlSet001\\Services\\usbohci] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\usbohci.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\usbstor] 0
+[SYSTEM\\ControlSet001\\Services\\usbstor] 0
 "ErrorControl"=dword:00000001
 "Group"="Primary Disk"
 "ImagePath"=str(2):"system32\\drivers\\usbstor.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\usbuhci] 0
+[SYSTEM\\ControlSet001\\Services\\usbuhci] 0
 "ErrorControl"=dword:00000001
 "Group"="Boot Bus Extender"
 "ImagePath"=str(2):"system32\\drivers\\usbuhci.sys"
 "Start"=dword:00000000
 "Type"=dword:00000001
 
-[SYSTEM\\CurrentControlSet\\Services\\winmgmt] 0
+[SYSTEM\\ControlSet001\\Services\\winmgmt] 0
 "DependOnService"=str(7):"RPCSS\0"
 "DisplayName"="%WINMGMT_SERVICE%"
 "Description"="%WINMGMT_SERVICE_DESCRIPTION%"
@@ -7962,10 +7962,10 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\winmgmt\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\winmgmt\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\wbem\\wmisvc.dll"
 
-[SYSTEM\\CurrentControlSet\\Services\\WlanSvc] 0
+[SYSTEM\\ControlSet001\\Services\\WlanSvc] 0
 "DependOnService"=str(7):"RPCSS\0"
 "DisplayName"="%WLANSVC_SERVICE%"
 "Description"="%WLANSVC_SERVICE_DESCRIPTION%"
@@ -7976,7 +7976,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000110
 
-[SYSTEM\\CurrentControlSet\\Services\\wuauserv] 0
+[SYSTEM\\ControlSet001\\Services\\wuauserv] 0
 "DisplayName"="%WUAUSERV_SERVICE%"
 "Description"="%WUAUSERV_SERVICE_DESCRIPTION%"
 "ErrorControl"=dword:00000001
@@ -7985,7 +7985,7 @@ WINE REGISTRY Version 2
 "Start"=dword:00000002
 "Type"=dword:00000020
 
-[SYSTEM\\CurrentControlSet\\Services\\wuauserv\\Parameters] 0
+[SYSTEM\\ControlSet001\\Services\\wuauserv\\Parameters] 0
 "ServiceDll"=str(2):"%SystemRoot%\\system32\\wuauserv.dll"
 
 [SYSTEM\\Select] 0
@@ -7996,6 +7996,6 @@ WINE REGISTRY Version 2
 
 [SYSTEM\\Setup] 0
 "CmdLine"="setup -newsetup"
-"SetupType"=dword:00000001
+"SetupType"=dword:00000000
 "SystemPrefix"=hex:
-"SystemSetupInProgress"=dword:00000001
+"SystemSetupInProgress"=dword:00000000

@@ -324,6 +324,9 @@ def main():
     lines += [("HKCR", "CLSID\\" + ie, "", REG_SZ, "Internet Browser\0".encode("utf-16-le")),
               ("HKLM", hdi + "ClassicStartMenu", ie, REG_DWORD, (1).to_bytes(4, "little")),
               ("HKLM", hdi + "NewStartPanel", ie, REG_DWORD, (1).to_bytes(4, "little"))]
+    # setup over (as syssetup leaves it: services.exe then starts the services, not setup's own way)
+    lines += [("HKLM", "SYSTEM\\Setup", "SetupType", REG_DWORD, (0).to_bytes(4, "little")),
+              ("HKLM", "SYSTEM\\Setup", "SystemSetupInProgress", REG_DWORD, (0).to_bytes(4, "little"))]
     # NOT's own: the profiles' folder names (userenv's, as setup writes them)
     pl = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
     lines += [("HKLM", pl, "AllUsersProfile", REG_SZ, "All Users\0".encode("utf-16-le")),
@@ -333,6 +336,8 @@ def main():
                 continue
             h, pre = roots[root]
             full = "\\".join(x for x in (pre, key.strip("\\")) if x)
+            if root == "HKLM" and (full.lower() + "\\").startswith("system\\currentcontrolset\\"):
+                full = "SYSTEM\\ControlSet001" + full[len("SYSTEM\\CurrentControlSet"):]   # (NOT links CurrentControlSet there)
             if not full:
                 continue
             # (each parent a key too)
