@@ -188,6 +188,22 @@ int main(void)
         if (ok && GetClassLongPtrW(h, GCLP_HBRBACKGROUND) == ob && GetClassLongPtrW(h, GCL_STYLE) == os)
             printf("ntwin: class longs set\n");
     }
+    {   /* the keyboard layout (US English): scan codes, characters, VkKeyScan */
+        BYTE ks[256] = { 0 };
+        WCHAR out[4];
+        int t1 = ToUnicodeEx('A', 0x1E, ks, out, 4, 0, 0) == 1 && out[0] == 'a';
+        ks[VK_SHIFT] = 0x80;
+        int t2 = ToUnicodeEx('2', 0x03, ks, out, 4, 0, 0) == 1 && out[0] == '@';
+        ks[VK_SHIFT] = 0, ks[VK_CONTROL] = 0x80;
+        int t3 = ToUnicodeEx('C', 0x2E, ks, out, 4, 0, 0) == 1 && out[0] == 3;
+        int m = MapVirtualKeyW('A', MAPVK_VK_TO_VSC) == 0x1E && MapVirtualKeyW(0x1E, MAPVK_VSC_TO_VK) == 'A' &&
+                MapVirtualKeyW('A', MAPVK_VK_TO_CHAR) == 'A' && MapVirtualKeyW(0x36, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT &&
+                MapVirtualKeyW(VK_NUMLOCK, MAPVK_VK_TO_VSC) == 0x45;
+        int v = VkKeyScanW(L'?') == (0x100 | VK_OEM_2) && VkKeyScanW(L'q') == 'Q';
+        printf("ntwin: layout %d%d%d %d %d\n", t1, t2, t3, m, v);
+        if (t1 && t2 && t3 && m && v)
+            printf("ntwin: keyboard layout right\n");
+    }
     if (SetWindowContextHelpId(h, 4242) && GetWindowContextHelpId(h) == 4242 && !GetPropW(h, L"SysCH"))
         printf("ntwin: context help id kept\n");
     {   /* the clipboard: text in as Unicode, out as ANSI too (synthesized); a registered format's bytes, its name */

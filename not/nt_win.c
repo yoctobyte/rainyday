@@ -5961,6 +5961,167 @@ void nt_user_translate_message(struct call *c)
     done_value(c, ch != 0);
 }
 
+/* ---- the keyboard layout: US English (0x04090409), the one the backends' keys come in (the host's own layout
+   types the characters; this answers programs that ask the layout itself: MapVirtualKey, ToUnicode, VkKeyScan) ---- */
+
+/* vk, scan code (set 1; 0x100: extended), the character unshifted and shifted (0: none) */
+static const struct uskey { uint8_t vk; uint16_t sc; uint16_t ch, sh; } uskeys[] = {
+    { 0x41, 0x1E, 'a', 'A' }, { 0x42, 0x30, 'b', 'B' }, { 0x43, 0x2E, 'c', 'C' }, { 0x44, 0x20, 'd', 'D' },
+    { 0x45, 0x12, 'e', 'E' }, { 0x46, 0x21, 'f', 'F' }, { 0x47, 0x22, 'g', 'G' }, { 0x48, 0x23, 'h', 'H' },
+    { 0x49, 0x17, 'i', 'I' }, { 0x4A, 0x24, 'j', 'J' }, { 0x4B, 0x25, 'k', 'K' }, { 0x4C, 0x26, 'l', 'L' },
+    { 0x4D, 0x32, 'm', 'M' }, { 0x4E, 0x31, 'n', 'N' }, { 0x4F, 0x18, 'o', 'O' }, { 0x50, 0x19, 'p', 'P' },
+    { 0x51, 0x10, 'q', 'Q' }, { 0x52, 0x13, 'r', 'R' }, { 0x53, 0x1F, 's', 'S' }, { 0x54, 0x14, 't', 'T' },
+    { 0x55, 0x16, 'u', 'U' }, { 0x56, 0x2F, 'v', 'V' }, { 0x57, 0x11, 'w', 'W' }, { 0x58, 0x2D, 'x', 'X' },
+    { 0x59, 0x15, 'y', 'Y' }, { 0x5A, 0x2C, 'z', 'Z' },
+    { 0x31, 0x02, '1', '!' }, { 0x32, 0x03, '2', '@' }, { 0x33, 0x04, '3', '#' }, { 0x34, 0x05, '4', '$' },
+    { 0x35, 0x06, '5', '%' }, { 0x36, 0x07, '6', '^' }, { 0x37, 0x08, '7', '&' }, { 0x38, 0x09, '8', '*' },
+    { 0x39, 0x0A, '9', '(' }, { 0x30, 0x0B, '0', ')' },
+    { 0xBA, 0x27, ';', ':' }, { 0xBB, 0x0D, '=', '+' }, { 0xBC, 0x33, ',', '<' }, { 0xBD, 0x0C, '-', '_' },
+    { 0xBE, 0x34, '.', '>' }, { 0xBF, 0x35, '/', '?' }, { 0xC0, 0x29, '`', '~' }, { 0xDB, 0x1A, '[', '{' },
+    { 0xDC, 0x2B, '\\', '|' }, { 0xDD, 0x1B, ']', '}' }, { 0xDE, 0x28, '\'', '"' },
+    { 0x20, 0x39, ' ', ' ' }, { 0x0D, 0x1C, '\r', '\r' }, { 0x08, 0x0E, '\b', '\b' }, { 0x09, 0x0F, '\t', '\t' },
+    { 0x1B, 0x01, 0x1B, 0x1B },
+    { 0x60, 0x52, '0', 0 }, { 0x61, 0x4F, '1', 0 }, { 0x62, 0x50, '2', 0 }, { 0x63, 0x51, '3', 0 },
+    { 0x64, 0x4B, '4', 0 }, { 0x65, 0x4C, '5', 0 }, { 0x66, 0x4D, '6', 0 }, { 0x67, 0x47, '7', 0 },
+    { 0x68, 0x48, '8', 0 }, { 0x69, 0x49, '9', 0 }, { 0x6A, 0x37, '*', '*' }, { 0x6B, 0x4E, '+', '+' },
+    { 0x6D, 0x4A, '-', '-' }, { 0x6E, 0x53, '.', 0 }, { 0x6F, 0x135, '/', '/' },
+    { 0x10, 0x2A, 0, 0 }, { 0xA0, 0x2A, 0, 0 }, { 0xA1, 0x36, 0, 0 }, { 0x11, 0x1D, 0, 0 }, { 0xA2, 0x1D, 0, 0 },
+    { 0xA3, 0x11D, 0, 0 }, { 0x12, 0x38, 0, 0 }, { 0xA4, 0x38, 0, 0 }, { 0xA5, 0x138, 0, 0 }, { 0x14, 0x3A, 0, 0 },
+    { 0x90, 0x45, 0, 0 }, { 0x91, 0x46, 0, 0 }, { 0x13, 0x45, 0, 0 },    /* (Num Lock found first by 0x45) */ { 0x2C, 0x137, 0, 0 },
+    { 0x70, 0x3B, 0, 0 }, { 0x71, 0x3C, 0, 0 }, { 0x72, 0x3D, 0, 0 }, { 0x73, 0x3E, 0, 0 }, { 0x74, 0x3F, 0, 0 },
+    { 0x75, 0x40, 0, 0 }, { 0x76, 0x41, 0, 0 }, { 0x77, 0x42, 0, 0 }, { 0x78, 0x43, 0, 0 }, { 0x79, 0x44, 0, 0 },
+    { 0x7A, 0x57, 0, 0 }, { 0x7B, 0x58, 0, 0 },
+    { 0x25, 0x14B, 0, 0 }, { 0x26, 0x148, 0, 0 }, { 0x27, 0x14D, 0, 0 }, { 0x28, 0x150, 0, 0 }, { 0x24, 0x147, 0, 0 },
+    { 0x23, 0x14F, 0, 0 }, { 0x21, 0x149, 0, 0 }, { 0x22, 0x151, 0, 0 }, { 0x2D, 0x152, 0, 0 }, { 0x2E, 0x153, 0, 0 },
+    { 0x5B, 0x15B, 0, 0 }, { 0x5C, 0x15C, 0, 0 }, { 0x5D, 0x15D, 0, 0 },
+};
+#define NUSKEYS (sizeof uskeys / sizeof uskeys[0])
+
+static const struct uskey *uskey_vk(uint32_t vk)
+{
+    for (size_t i = 0; i < NUSKEYS; i++)
+        if (uskeys[i].vk == vk)
+            return &uskeys[i];
+    return 0;
+}
+
+/* (by scan code: the first in the table, the generic VK_SHIFT/CONTROL/MENU before the sided ones; ext: whether
+   the scan code's extended form is meant) */
+static const struct uskey *uskey_sc(uint32_t sc, int sided)
+{
+    for (size_t i = 0; i < NUSKEYS; i++) {
+        if ((uskeys[i].sc & 0xFF) != (sc & 0xFF) || ((uskeys[i].sc >> 8) != 0) != ((sc & 0xE000) != 0 || (sc & 0x100) != 0))
+            continue;
+        uint8_t v = uskeys[i].vk;
+        if (sided && (v == 0x10 || v == 0x11 || v == 0x12))
+            continue;
+        if (!sided && v >= 0xA0 && v <= 0xA5)
+            continue;
+        return &uskeys[i];
+    }
+    return 0;
+}
+
+/* NtUserMapVirtualKeyEx(code, type, keyboard id, hkl): MAPVK_VK_TO_VSC 0, VSC_TO_VK 1, VK_TO_CHAR 2, VSC_TO_VK_EX 3 */
+void nt_user_map_virtual_key_ex(struct call *c)
+{
+    uint32_t code = (uint32_t)arg(c, 0), type = (uint32_t)arg(c, 1);
+    const struct uskey *k;
+    uint64_t r = 0;
+    switch (type) {
+    case 0: case 4:                     /* (4: MAPVK_VK_TO_VSC_EX, the extended prefix kept) */
+        if ((k = uskey_vk(code)))
+            r = type == 4 && (k->sc & 0x100) ? 0xE000u | (k->sc & 0xFF) : k->sc & 0xFF;
+        break;
+    case 1: case 3:
+        if ((k = uskey_sc(code, type == 3)))
+            r = k->vk;
+        break;
+    case 2:                             /* (letters as capitals, as Windows) */
+        if ((k = uskey_vk(code)) && k->ch)
+            r = k->ch >= 'a' && k->ch <= 'z' ? k->ch - 32 : k->ch;
+        break;
+    }
+    done_value(c, r);
+}
+
+/* the character vk types with this key state (0: none) */
+static uint32_t us_char(uint32_t vk, const uint8_t *ks)
+{
+    const struct uskey *k = uskey_vk(vk);
+    if (!k || !k->ch)
+        return 0;
+    int shift = (ks[0x10] & 0x80) != 0, caps = ks[0x14] & 1, ctrl = (ks[0x11] & 0x80) != 0, alt = (ks[0x12] & 0x80) != 0;
+    if (ctrl && alt)                    /* (AltGr: nothing on this layout) */
+        return 0;
+    if (vk >= 0x60 && vk <= 0x69 && !(ks[0x90] & 1))
+        return 0;                       /* (the keypad's digits only with Num Lock) */
+    if (ctrl) {
+        if (k->ch >= 'a' && k->ch <= 'z')
+            return k->ch - 'a' + 1;
+        switch (k->ch) {
+        case '[': return 0x1B;
+        case '\\': return 0x1C;
+        case ']': return 0x1D;
+        case ' ': return ' ';
+        case '\r': return '\n';
+        case '\b': return 0x7F;
+        case 0x1B: return 0x1B;
+        }
+        return 0;
+    }
+    int up = shift;
+    if (k->ch >= 'a' && k->ch <= 'z' && caps)
+        up = !up;
+    return up && k->sh ? k->sh : k->ch;
+}
+
+/* NtUserToUnicodeEx(vk, scan, BYTE state[256], buffer, chars, flags, hkl): the characters typed (1), 0 none;
+   a key going up (scan's 0x8000) types none */
+void nt_user_to_unicode_ex(struct call *c)
+{
+    uint8_t ks[256];
+    if (!arg(c, 2) || peek(c->q.pid, arg(c, 2), ks, 256)) {
+        done_value(c, 0);
+        return;
+    }
+    uint32_t ch = ((uint32_t)arg(c, 1) & 0x8000) ? 0 : us_char((uint32_t)arg(c, 0) & 0xFF, ks);
+    int n = (int)arg(c, 4);
+    if (!ch || n < 1) {
+        done_value(c, 0);
+        return;
+    }
+    uint16_t out[2] = { (uint16_t)ch, 0 };
+    done_value(c, poke(c->q.pid, arg(c, 3), out, n >= 2 ? 4 : 2) ? 0 : 1);
+}
+
+/* NtUserVkKeyScanEx(char, hkl, use hkl): vk and the shift state (1 shift, 2 ctrl) that type it; -1 none */
+void nt_user_vk_key_scan_ex(struct call *c)
+{
+    uint32_t ch = (uint32_t)arg(c, 0) & 0xFFFF;
+    for (size_t i = 0; i < NUSKEYS; i++) {
+        if (uskeys[i].ch == ch) {
+            done_value(c, uskeys[i].vk);
+            return;
+        }
+        if (uskeys[i].sh == ch && uskeys[i].sh != uskeys[i].ch) {
+            done_value(c, 0x100u | uskeys[i].vk);
+            return;
+        }
+    }
+    if (ch >= 1 && ch <= 26) {          /* (control characters: ctrl and the letter) */
+        done_value(c, 0x200u | (0x40 + ch));
+        return;
+    }
+    done_value(c, (uint64_t)(int64_t)(int16_t)-1);
+}
+
+/* NtUserActivateKeyboardLayout(hkl, flags): the one before (US English: the only one) */
+void nt_user_activate_keyboard_layout(struct call *c)
+{
+    done_value(c, 0x04090409);
+}
+
 /* NtUserGetKeyState(vk), NtUserGetAsyncKeyState(vk): SHORT, the top bit down (and the low, toggled) */
 void nt_user_get_key_state(struct call *c)
 {
