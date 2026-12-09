@@ -234,6 +234,7 @@ static struct gthr {
     struct call *getting;               /* in NtUserGetMessage, waiting */
     struct sentmsg *sent, **sent_end;   /* messages other threads sent it, waiting for it */
     struct waiter *waiting;             /* its own sends to other threads, waiting for their answers (the last on top) */
+    struct waiter *asyncs, **asyncs_end;    /* its SendMessageCallback's answers: its callbacks to call */
     int quit;
     uint32_t quit_code;
     struct caret {                      /* its caret (hwnd 0: none): where, shown (hidden 0), drawn now (on) */
@@ -351,7 +352,7 @@ static void queue_bits(struct gthr *t)
         *change |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
     } else
         *wake &= (uint16_t)~(QS_POSTMESSAGE | QS_ALLPOSTMESSAGE);
-    if (t->sent) {                      /* QS_SENDMESSAGE: other threads' sends waiting for it */
+    if (t->sent || t->asyncs) {         /* QS_SENDMESSAGE: other threads' sends waiting for it */
         *wake |= 0x0040;
         *change |= 0x0040;
     } else
@@ -3055,10 +3056,14 @@ static void def_window_proc(struct call *c, uint32_t w)
 
 struct waiter {
     struct call *c;                     /* the call to answer (the SendMessage, or the callback return standing in for it) */
-    struct waiter *prev;                /* (the thread's earlier sends, beneath it) */
+    struct waiter *prev;                /* (the thread's earlier sends, beneath it; asyncs: the next) */
     struct gthr *t;
-    int pid, kind, replied, busy, dead; /* kind: the result at ResultInfo (0) or a DOSENDMESSAGE's Result (1) */
+    int pid, kind, replied, busy, dead; /* kind: the result at ResultInfo (0), a DOSENDMESSAGE's Result (1),
+                                           SendMessageCallback's (2: its callback called in t, nobody waits) */
     uint64_t result, result_at;
+    uint64_t deadline;                  /* (SendMessageTimeout's: now_ms; 0 none) */
+    uint64_t cb, ctx, hwnd;             /* (kind 2: CALL_BACK_INFO, the message) */
+    uint32_t msg;
 };
 
 struct sentmsg { struct sentmsg *next; uint64_t hwnd, wp, lp; uint32_t msg; struct waiter *wt; };
@@ -3066,6 +3071,12 @@ struct sentmsg { struct sentmsg *next; uint64_t hwnd, wp, lp; uint32_t msg; stru
 struct sentctx { struct sentmsg *sm; struct gthr *t; int mode; uint64_t msg_at; struct waiter *self; };
 
 static void sent_run(struct call *c, struct sentctx *x);
+
+static void async_ran(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)res, (void)len, (void)status;
+    sent_run(c, state);
+}
 
 /* a send answered: its sender's call goes on, if it's on top of its thread's sends and not running one itself */
 static void waiter_finish(struct waiter *wt)
@@ -3088,6 +3099,17 @@ static void waiter_reply(struct waiter *wt, uint64_t r)
         return;
     }
     wt->result = r;
+    if (wt->kind == 2) {                /* (its callback, in the sender's thread, when it takes messages) */
+        struct gthr *t = wt->t;
+        wt->prev = 0;
+        if (!t->asyncs)
+            t->asyncs_end = &t->asyncs;
+        *t->asyncs_end = wt;
+        t->asyncs_end = &wt->prev;
+        queue_bits(t);
+        sent_deliver(t);
+        return;
+    }
     wt->replied = 1;
     if (!wt->busy && wt->t->waiting == wt)
         waiter_finish(wt);
@@ -3130,6 +3152,16 @@ static void sent_run(struct call *c, struct sentctx *x)
         wnd_call(c, w, sm->msg, sm->wp, sm->lp, 0, -1, sent_ran, x);
         return;
     }
+    struct waiter *as = x->t->asyncs;
+    if (as) {                           /* SendMessageCallback's callbacks (USER32_CALLBACK_SENDASYNCPROC) */
+        x->t->asyncs = as->prev;
+        uint64_t a[5] = { as->cb, as->hwnd, as->msg, as->ctx, as->result };
+        free(as);
+        if (x->self)
+            x->self->busy = 1;
+        user_callback(c, 1, a, sizeof a, async_ran, x);
+        return;
+    }
     int in_cb = callback_running(c);    /* (a callback ran: the call is its return now) */
     if (x->mode == 0) {
         struct qmsg null = { 0, 0, 0, 0, 0 /* WM_NULL */, now_ms() };
@@ -3158,7 +3190,7 @@ static void sent_run(struct call *c, struct sentctx *x)
 static void sent_deliver(struct gthr *t)
 {
     struct sentctx *x;
-    if (!t->sent)
+    if (!t->sent && !t->asyncs)
         return;
     if (t->getting) {
         struct call *g = t->getting;
@@ -3178,7 +3210,7 @@ static void sent_deliver(struct gthr *t)
 /* GetMessage/PeekMessage: the messages sent to the thread first (1: they run, the call answered after) */
 static int sent_first(struct call *c, struct gthr *t)
 {
-    struct sentctx *x = t->sent ? calloc(1, sizeof *x) : 0;
+    struct sentctx *x = t->sent || t->asyncs ? calloc(1, sizeof *x) : 0;
     if (!x)
         return 0;
     x->t = t, x->mode = 0, x->msg_at = arg(c, 0);
@@ -3215,6 +3247,15 @@ static void sent_gone(struct gthr *t)
         wt->dead = 1, wt->c = 0;        /* (freed when answered: their messages are queued elsewhere) */
     }
     t->waiting = 0;
+    for (struct waiter *wt = t->asyncs, *p; wt; wt = p) {
+        p = wt->prev;
+        free(wt);
+    }
+    t->asyncs = 0;
+    for (int i = 0; i < NGTHR; i++)     /* (its SendMessageCallbacks not answered yet: their callbacks dropped) */
+        for (struct sentmsg *o = gthr[i].sent; o; o = o->next)
+            if (o->wt && o->wt->kind == 2 && o->wt->t == t)
+                o->wt->dead = 1;
 }
 
 /* a message sent to another thread's window: queued there; the sender waits (not for a notification) */
@@ -3222,25 +3263,38 @@ static void send_other(struct call *c, struct gthr *t, uint32_t w, uint32_t type
 {
     struct gthr *tt = thread_of(w);
     struct sentmsg *sm = tt ? calloc(1, sizeof *sm) : 0;
-    struct waiter *wt = sm && type != FNID_SENDNOTIFYMESSAGE && type != FNID_SENDMESSAGECALLBACK && t ? calloc(1, sizeof *wt) : 0;
-    if (!sm || (!wt && type != FNID_SENDNOTIFYMESSAGE && type != FNID_SENDMESSAGECALLBACK)) {
+    struct waiter *wt = sm && type != FNID_SENDNOTIFYMESSAGE && t ? calloc(1, sizeof *wt) : 0;
+    if (!sm || (!wt && type != FNID_SENDNOTIFYMESSAGE)) {
         free(sm);
         done_value(c, 0);
         return;
     }
     sm->hwnd = hwnd_of(w), sm->msg = (uint32_t)arg(c, 1), sm->wp = arg(c, 2), sm->lp = arg(c, 3), sm->wt = wt;
+    if (wt && type == FNID_SENDMESSAGECALLBACK) {   /* (CALL_BACK_INFO: CallBack, Context) */
+        uint64_t cbi[2] = { 0, 0 };
+        if (arg(c, 4))
+            peek(c->q.pid, arg(c, 4), cbi, sizeof cbi);
+        if (!cbi[0]) {                  /* (no callback: a notification) */
+            free(wt);
+            wt = sm->wt = 0;
+        } else
+            wt->kind = 2, wt->t = t, wt->pid = c->q.pid, wt->cb = cbi[0], wt->ctx = cbi[1], wt->hwnd = sm->hwnd, wt->msg = sm->msg;
+    }
     if (!tt->sent)
         tt->sent_end = &tt->sent;
     *tt->sent_end = sm;
     tt->sent_end = &sm->next;
     queue_bits(tt);
-    if (!wt) {                          /* (a notification: on at once) */
+    if (!wt || wt->kind == 2) {         /* (a notification, a callback's: on at once) */
         done_value(c, 1);
         sent_deliver(tt);
         return;
     }
     wt->c = c, wt->t = t, wt->pid = c->q.pid, wt->result_at = arg(c, 4);
     wt->kind = type == FNID_SENDMESSAGEWTOOPTION;
+    uint32_t dsm[2];                    /* (DOSENDMESSAGE: uFlags, uTimeout) */
+    if (wt->kind && wt->result_at && !peek(c->q.pid, wt->result_at, dsm, 8) && dsm[1])
+        wt->deadline = now_ms() + dsm[1];
     wt->prev = t->waiting;
     t->waiting = wt;
     sent_deliver(tt);
@@ -3249,7 +3303,13 @@ static void send_other(struct call *c, struct gthr *t, uint32_t w, uint32_t type
 
 /* NtUserMessageCall(hwnd, msg, wParam, lParam, ResultInfo, type, ansi): SendMessage and kin
    that user32 hands win32k. Within the calling thread: the procedure, through the callback */
-struct send { uint64_t result_at; };
+struct send { uint64_t result_at; uint64_t cb[2], hwnd; uint32_t msg; };
+
+static void send_async_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    (void)state, (void)res, (void)len, (void)status;
+    callback_finish(c, 1);
+}
 
 static void send_done(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
 {
@@ -3258,6 +3318,11 @@ static void send_done(struct call *c, void *state, const void *res, uint32_t len
     cbwnd_clear(c);
     if (s->result_at)
         poke(c->q.pid, s->result_at, &r, 8);
+    if (s->cb[0] && !status) {          /* (SendMessageCallback within the thread: its callback at once, as win32k) */
+        uint64_t a[5] = { s->cb[0], s->hwnd, s->msg, s->cb[1], r };
+        user_callback(c, 1, a, sizeof a, send_async_done, s);
+        return;
+    }
     callback_finish(c, status ? 0 : 1);
 }
 
@@ -3276,6 +3341,9 @@ void nt_user_message_call(struct call *c)
         }
         s->result_at = type == FNID_SENDMESSAGE ? arg(c, 4)
                      : type == FNID_SENDMESSAGEWTOOPTION && arg(c, 4) ? arg(c, 4) + 8 : 0;
+        if (type == FNID_SENDMESSAGECALLBACK && arg(c, 4))
+            peek(c->q.pid, arg(c, 4), s->cb, sizeof s->cb);
+        s->hwnd = hwnd_of(w), s->msg = (uint32_t)arg(c, 1);
         wnd_call(c, w, (uint32_t)arg(c, 1), arg(c, 2), arg(c, 3), 0, -1, send_done, s);
         return;
     }
@@ -5689,6 +5757,16 @@ void win_timers(void)
 {
     uint64_t now = now_ms();
     caret_tick(now);
+    for (int i = 0; i < NGTHR; i++) {   /* SendMessageTimeout's out of time: 0, ERROR_TIMEOUT (answered later: dropped) */
+        struct waiter *wt = gthr[i].pid ? gthr[i].waiting : 0;
+        if (!wt || !wt->deadline || wt->deadline > now || wt->busy || wt->replied || !wt->c)
+            continue;
+        gthr[i].waiting = wt->prev;
+        set_last_error(wt->c, 1460);
+        callback_finish(wt->c, 0);
+        wt->c = 0, wt->dead = 1;
+        sent_deliver(&gthr[i]);         /* (the send beneath it may be answered already) */
+    }
     for (int i = 0; i < NTIMER; i++) {
         struct utimer *u = &timers[i];
         if (u->used && u->due <= now && u->t && u->t->getting)

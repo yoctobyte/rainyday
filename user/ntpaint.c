@@ -13,6 +13,16 @@
 static int paints, erases;
 
 static int xt_back;
+static LRESULT xt_cb_res[2];
+static ULONG_PTR xt_cb_ctx[2];
+
+static void CALLBACK xt_cb(HWND h, UINT m, ULONG_PTR ctx, LRESULT r)
+{
+    (void)h, (void)m;
+    int i = ctx == 77 ? 0 : 1;
+    xt_cb_ctx[i] = ctx;
+    xt_cb_res[i] = r;
+}
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -47,6 +57,10 @@ static LRESULT CALLBACK xt_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return (LRESULT)(w * 3);
     if (m == WM_USER + 2)            /* (back to the main thread, while it waits in its send) */
         return SendMessageW(xt_main, WM_USER + 3, w, 0) + 1;
+    if (m == WM_USER + 5) {             /* (slow: SendMessageTimeout gives up) */
+        Sleep(1500);
+        return 9;
+    }
     if (m == WM_USER + 4) {
         PostQuitMessage(0);
         return 0;
@@ -227,11 +241,29 @@ int main(int argc, char **argv)
         LRESULT r2 = SendMessageW(xt_win, WM_USER + 2, 5, 0);   /* (105, plus 1) */
         DWORD_PTR r3 = 0;
         LRESULT ok3 = SendMessageTimeoutW(xt_win, WM_USER + 1, 4, 0, SMTO_NORMAL, 2000, &r3);
+        BOOL cb1 = SendMessageCallbackW(xt_win, WM_USER + 1, 6, 0, xt_cb, 77);   /* (18, called at our next PeekMessage) */
+        BOOL cb2 = SendMessageCallbackW(h, WM_USER + 3, 1, 0, xt_cb, 88);         /* (ours: 101, at once) */
+        MSG pm;
+        for (int i = 0; i < 100 && !xt_cb_ctx[0]; i++) {
+            Sleep(20);
+            PeekMessageW(&pm, 0, 0, 0, PM_NOREMOVE);
+        }
+        printf("ntpaint: send callbacks %d %d: %lu %ld, %lu %ld\n", cb1, cb2, (unsigned long)xt_cb_ctx[0], (long)xt_cb_res[0],
+               (unsigned long)xt_cb_ctx[1], (long)xt_cb_res[1]);
+        if (cb1 && cb2 && xt_cb_ctx[0] == 77 && xt_cb_res[0] == 18 && xt_cb_ctx[1] == 88 && xt_cb_res[1] == 101)
+            printf("ntpaint: send callbacks right\n");
+        DWORD_PTR r5 = 0;
+        SetLastError(0);
+        LRESULT ok5 = SendMessageTimeoutW(xt_win, WM_USER + 5, 0, 0, SMTO_NORMAL, 200, &r5);
+        DWORD e5 = GetLastError();
+        printf("ntpaint: timeout %ld %lu\n", (long)ok5, (unsigned long)e5);
+        if (!ok5 && e5 == ERROR_TIMEOUT)
+            printf("ntpaint: send timeout right\n");
         BOOL n4 = SendNotifyMessageW(xt_win, WM_USER + 4, 0, 0);
         DWORD wt = WaitForSingleObject(xth, 5000);
         printf("ntpaint: cross-thread %ld %ld %ld %lu %d back %d end %lu\n", (long)r1, (long)r2, (long)ok3,
                (unsigned long)r3, n4, xt_back, (unsigned long)wt);
-        if (r1 == 21 && r2 == 106 && ok3 && r3 == 12 && n4 && xt_back == 1 && wt == WAIT_OBJECT_0)
+        if (r1 == 21 && r2 == 106 && ok3 && r3 == 12 && n4 && xt_back == 2 && wt == WAIT_OBJECT_0)
             printf("ntpaint: cross-thread sends right\n");
     } else
         printf("ntpaint: cross-thread: no worker window\n");
