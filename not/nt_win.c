@@ -847,8 +847,11 @@ static int32_t last_sx, last_sy, last_hx, last_hy;     /* (h: the host's point, 
 static uint32_t live_wnd(uint64_t hwnd);
 static void activate(uint32_t top);
 
+static void hotkeys_drop(struct gthr *t, uint64_t hwnd);
+
 static void wnd_free(uint32_t w)
 {
+    hotkeys_drop(0, hwnd_of(w));
     if (A64(WND(w, pSBInfo)))           /* (its scroll bars' SBINFO) */
         heap_free(OFF(A64(WND(w, pSBInfo))));
     sbstate_gone(w);
@@ -4476,6 +4479,7 @@ void win_gone(int pid)
         }
         sent_gone(t);
         timers_forget(t, 0);
+        hotkeys_drop(t, 0);
         heap_free(t->ti);
         heap_free(t->cti);
         memset(t, 0, sizeof *t);
@@ -5933,6 +5937,115 @@ static int track_key(uint32_t vk)
     return 1;
 }
 
+/* ---- hot keys: the process's own (the host's desktop keeps its own keys: a hot key works while NOT's windows
+   have the keyboard) ---- */
+
+#define NHOTKEY 64
+#define WM_HOTKEY 0x0312
+static struct hotkey {
+    struct gthr *t;                     /* (0: free) */
+    uint64_t hwnd;
+    int32_t id;
+    uint32_t mods, vk;
+} hotkeys[NHOTKEY];
+
+static uint32_t mods_down(void)
+{
+    return ((keys[VK_MENU] & 0x80) ? 1u : 0) | ((keys[VK_CONTROL] & 0x80) ? 2u : 0) |
+           ((keys[VK_SHIFT] & 0x80) ? 4u : 0) | (((keys[0x5B] | keys[0x5C]) & 0x80) ? 8u : 0);
+}
+
+/* NtUserRegisterHotKey(hwnd, id, MOD_ flags, vk): the window the caller's (or 0: the thread's queue); the
+   keystroke anyone's already: ERROR_HOTKEY_ALREADY_REGISTERED */
+void nt_user_register_hot_key(struct call *c)
+{
+    struct gthr *me = gui_thread(c);
+    uint64_t h = arg(c, 0);
+    uint32_t w = h ? live_wnd(h) : 0, mods = (uint32_t)arg(c, 2) & 0xF, vk = (uint32_t)arg(c, 3) & 0xFF;
+    if (!me || (h && !w)) {
+        set_last_error(c, ERROR_INVALID_WINDOW_HANDLE);
+        done_value(c, 0);
+        return;
+    }
+    if (w && thread_of(w) != me) {
+        set_last_error(c, 1408);        /* ERROR_WINDOW_OF_OTHER_THREAD */
+        done_value(c, 0);
+        return;
+    }
+    struct hotkey *f = 0;
+    for (int i = 0; i < NHOTKEY; i++) {
+        struct hotkey *k = &hotkeys[i];
+        if (k->t && k->mods == mods && k->vk == vk) {
+            set_last_error(c, 1409);    /* ERROR_HOTKEY_ALREADY_REGISTERED */
+            done_value(c, 0);
+            return;
+        }
+        if (k->t && k->t == me && k->hwnd == h && k->id == (int32_t)arg(c, 1))
+            f = k;                      /* (the window's id again: its keystroke changed) */
+    }
+    for (int i = 0; i < NHOTKEY && !f; i++)
+        if (!hotkeys[i].t)
+            f = &hotkeys[i];
+    if (!f) {
+        set_last_error(c, 8);           /* ERROR_NOT_ENOUGH_MEMORY */
+        done_value(c, 0);
+        return;
+    }
+    *f = (struct hotkey){ me, h, (int32_t)arg(c, 1), mods, vk };
+    done_value(c, 1);
+}
+
+/* NtUserUnregisterHotKey(hwnd, id): the caller's; none: ERROR_HOTKEY_NOT_REGISTERED */
+void nt_user_unregister_hot_key(struct call *c)
+{
+    struct gthr *me = gui_thread(c);
+    for (int i = 0; i < NHOTKEY; i++) {
+        struct hotkey *k = &hotkeys[i];
+        if (me && k->t == me && k->hwnd == arg(c, 0) && k->id == (int32_t)arg(c, 1)) {
+            k->t = 0;
+            done_value(c, 1);
+            return;
+        }
+    }
+    set_last_error(c, 1419);            /* ERROR_HOTKEY_NOT_REGISTERED */
+    done_value(c, 0);
+}
+
+/* a window or thread going: its hot keys */
+static void hotkeys_drop(struct gthr *t, uint64_t hwnd)
+{
+    for (int i = 0; i < NHOTKEY; i++)
+        if (hotkeys[i].t && (hwnd ? hotkeys[i].hwnd == hwnd : hotkeys[i].t == t))
+            hotkeys[i].t = 0;
+}
+
+/* a key down that is a hot key: WM_HOTKEY (id, MAKELPARAM(mods, vk)) to its window or thread, the key no one's */
+static int hotkey_take(uint32_t vk)
+{
+    uint32_t mods = mods_down();
+    for (int i = 0; i < NHOTKEY; i++) {
+        struct hotkey *k = &hotkeys[i];
+        if (!k->t || k->vk != vk || k->mods != mods)
+            continue;
+        uint32_t w = k->hwnd ? live_wnd(k->hwnd) : 0;
+        uint64_t lp = (uint64_t)mods | (uint64_t)vk << 16;
+        if (w)
+            post(w, WM_HOTKEY, (uint64_t)(int64_t)k->id, lp);
+        else if (!k->hwnd) {
+            struct qmsg *m = calloc(1, sizeof *m);
+            if (!m)
+                return 0;
+            m->msg = WM_HOTKEY, m->wp = (uint64_t)(int64_t)k->id, m->lp = lp, m->time = now_ms();
+            *k->t->posted_end = m;
+            k->t->posted_end = &m->next;
+            wake(k->t);
+        } else
+            continue;
+        return 1;
+    }
+    return 0;
+}
+
 void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
 {
     if (ll_take_key(hwnd, down, vk, scan, ch))
@@ -5948,6 +6061,8 @@ void win_key(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t ch)
         key_char[scan & 0x1FF] = ch;
     } else
         keys[vk] &= (uint8_t)~0x80;
+    if (down && !ml && !(tracking && tracking->kbd) && hotkey_take(vk))
+        return;
     if (ml) {
         if (down)
             ml_event(EV_KEY, 0, 0, 0, 0, vk, ch);

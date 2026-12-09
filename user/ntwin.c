@@ -335,6 +335,23 @@ int main(void)
             q.cbWndExtra == 24)
             printf("ntwin: local class beside a global one\n");
     }
+    {   /* hot keys: registered, a keystroke once, the window's id again changes it, unregistered once */
+        HWND h = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, GetModuleHandleW(0), 0);
+        BOOL r1 = RegisterHotKey(h, 7, MOD_CONTROL | MOD_ALT, 'K');
+        SetLastError(0);
+        BOOL r2 = RegisterHotKey(0, 8, MOD_CONTROL | MOD_ALT, 'K');
+        DWORD e2 = GetLastError();
+        BOOL r3 = RegisterHotKey(h, 7, MOD_CONTROL | MOD_ALT, 'J');
+        BOOL r4 = RegisterHotKey(0, 8, MOD_CONTROL | MOD_ALT, 'K');
+        BOOL u1 = UnregisterHotKey(h, 7), u0 = UnregisterHotKey(0, 8);
+        SetLastError(0);
+        BOOL u2 = UnregisterHotKey(h, 7);
+        DWORD e3 = GetLastError();
+        DestroyWindow(h);
+        printf("ntwin: hot keys %d %d %lu %d %d %d %d %d %lu\n", r1, r2, e2, r3, r4, u1, u0, u2, e3);
+        if (r1 && !r2 && e2 == 1409 && r3 && r4 && u1 && u0 && !u2 && e3 == 1419)
+            printf("ntwin: hot keys registered\n");
+    }
     printf("ntwin: done\n");
     return 0;
 }

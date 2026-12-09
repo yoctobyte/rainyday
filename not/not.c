@@ -656,6 +656,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserPaintDesktop", nt_user_paint_desktop },
     { "NtUserEnumDisplayMonitors", nt_user_enum_display_monitors },
     { "NtUserCallHwndOpt", nt_user_call_hwnd_opt },
+    { "NtUserRegisterHotKey", nt_user_register_hot_key },
+    { "NtUserUnregisterHotKey", nt_user_unregister_hot_key },
     { "NtUserSetShellWindowEx", nt_user_set_shell_window_ex },
     { "NtUserSetWindowRgn", nt_user_set_window_rgn },
     { "NtUserEnumDisplayDevices", nt_user_enum_display_devices },
