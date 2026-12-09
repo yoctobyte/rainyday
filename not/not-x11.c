@@ -377,7 +377,9 @@ static int wm_present(void)
    turn: $NOT_FILE_CHOOSER, zenity, kdialog (one missing, or refusing its options: the next; none: kind 2,
    comdlg32's own dialog). $NOT_FILE_CHOOSER's contract: argv[1] open, open-multiple or save, then the title,
    the directory, the name proposed, then the filters, each "Name|*.txt *.log", the one first shown first;
-   the paths chosen on stdout, one a line; exit 0 chosen, 1 cancelled, anything else: no chooser here ---- */
+   the paths chosen on stdout, one a line; exit 0 chosen, 1 cancelled, anything else: no chooser here;
+   $NOT_PARENT_WINDOW the owner's X window (0x...), when it has one. Whichever runs, its window is made the
+   owner's transient (WM_TRANSIENT_FOR, found by _NET_WM_PID) so the host's window manager keeps it over it ---- */
 
 static struct {
     uint64_t cookie;                    /* 0: none asked */
@@ -385,10 +387,63 @@ static struct {
     char req[BKM_MAX];                  /* the request's body (title, directory, name, filters) */
     uint32_t reqlen;
     pid_t pid;
+    xcb_window_t parent;                /* the owner's X window (0: none): the chooser's window made its transient */
     int fd;                             /* its stdout */
     char out[BKM_MAX - sizeof(struct bkmsg)];
     uint32_t outlen;
 } ch = { .fd = -1 };
+
+static xcb_atom_t a_net_pid;
+static struct win *win_of_xw(xcb_window_t xw);
+
+/* the root's events: its properties always, its children made while a chooser runs (to find its window) */
+static void root_watch(int children)
+{
+    uint32_t rm = XCB_EVENT_MASK_PROPERTY_CHANGE | (children ? XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY : 0);
+    xcb_change_window_attributes(x, scr->root, XCB_CW_EVENT_MASK, &rm);
+}
+
+/* pid the chooser's, or one of its children's (a custom one runs through sh) */
+static int chooser_pid(pid_t pid)
+{
+    for (int n = 0; pid > 1 && n < 6; n++) {
+        if (pid == ch.pid)
+            return 1;
+        char path[64], buf[512];
+        snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        ssize_t k = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0)
+            close(fd);
+        if (k <= 0)
+            return 0;
+        buf[k] = 0;
+        char *p = strrchr(buf, ')');    /* (after the name: state, then the parent) */
+        if (!p || sscanf(p + 1, " %*c %d", &pid) != 1)
+            return 0;
+    }
+    return 0;
+}
+
+/* a window made on the root while the chooser runs: the chooser's (by _NET_WM_PID) made the owner's transient,
+   as the host's window manager then keeps it over its owner; others left alone */
+static void chooser_window(xcb_window_t w, int watch)
+{
+    if (!ch.pid || !ch.parent || win_of_xw(w))
+        return;
+    xcb_get_property_reply_t *r = xcb_get_property_reply(x, xcb_get_property(x, 0, w, a_net_pid, XCB_ATOM_CARDINAL, 0, 1), 0);
+    int have = r && xcb_get_property_value_length(r) == 4;
+    pid_t pid = have ? (pid_t)*(uint32_t *)xcb_get_property_value(r) : 0;
+    free(r);
+    if (have && chooser_pid(pid)) {
+        xcb_change_property(x, XCB_PROP_MODE_REPLACE, w, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &ch.parent);
+        xcb_flush(x);
+        fprintf(stderr, "not-x11: file chooser: window %#x over %#x\n", (unsigned)w, (unsigned)ch.parent);
+    } else if (!have && watch) {        /* (its pid not said yet: its properties watched) */
+        uint32_t m = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_change_window_attributes(x, w, XCB_CW_EVENT_MASK, &m);
+    }
+}
 
 static void chooser_answer(int kind)
 {
@@ -413,6 +468,8 @@ static void chooser_answer(int kind)
     if (sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
         exit(0);
     ch.cookie = 0;
+    ch.pid = 0;
+    root_watch(0);
 }
 
 /* a Windows pattern list ("*.txt;*.log", "*.*") as the host's ("*.txt *.log", "*") */
@@ -470,6 +527,7 @@ static int chooser_run(void)
                 av[na++] = "--multiple", av[na++] = "--separator=\n";
             snprintf(args[1], sizeof args[1], "--filename=%s/%s", dir, name);
             av[na++] = args[1];
+            /* (no --attach: zenity 4 ignores it and means to drop it; NOT's own WM_TRANSIENT_FOR does it) */
         } else {
             av[na++] = "kdialog", av[na++] = "--title", av[na++] = (char *)title;
             av[na++] = ch.kind ? "--getsavefilename" : "--getopenfilename";
@@ -487,6 +545,10 @@ static int chooser_run(void)
                 av[na++] = args[1];
             if (multi)
                 av[na++] = "--multiple", av[na++] = "--separate-output";
+            if (ch.parent) {
+                snprintf(args[62], sizeof args[62], "%u", (unsigned)ch.parent);
+                av[na++] = "--attach", av[na++] = args[62];
+            }
         }
         for (int i = 0; i < pairs && ch.tried != 2 && na < 76; i++) {     /* (the filters, the one shown first first) */
             int j = (first + i) % pairs;
@@ -513,6 +575,12 @@ static int chooser_run(void)
             setenv("GTK_USE_PORTAL", "0", 1);
             setenv("GDK_BACKEND", "x11", 1);
             setenv("QT_QPA_PLATFORM", "xcb", 1);
+            if (ch.parent) {            /* (a custom chooser's: the X window to keep over) */
+                char pw[24];
+                snprintf(pw, sizeof pw, "0x%x", (unsigned)ch.parent);
+                setenv("NOT_PARENT_WINDOW", pw, 1);
+            } else
+                unsetenv("NOT_PARENT_WINDOW");
             dup2(p[1], 1);
             int null = open("/dev/null", O_RDONLY);
             if (null >= 0)
@@ -523,6 +591,7 @@ static int chooser_run(void)
         close(p[1]);
         ch.pid = pid;
         ch.fd = p[0];
+        root_watch(ch.parent != 0);
         ch.outlen = 0;
         fprintf(stderr, "not-x11: file chooser: %s\n", prog);
         return 0;
@@ -564,6 +633,8 @@ static void chooser_ask(const struct bkmsg *m, const char *data)
         return;
     }
     ch.cookie = m->id;
+    struct win *o = m->owner ? win_of(m->owner) : 0;
+    ch.parent = o ? o->xw : 0;
     ch.kind = m->kind;
     ch.flags = m->a[0];
     ch.index = m->a[1];
@@ -871,8 +942,18 @@ static void event(xcb_generic_event_t *e)
             w->settle = 1;
         break;
     }
+    case XCB_CREATE_NOTIFY: {           /* (the root's children: while a chooser runs) */
+        xcb_create_notify_event_t *ce = (xcb_create_notify_event_t *)e;
+        if (ce->parent == scr->root)
+            chooser_window(ce->window, 1);
+        break;
+    }
     case XCB_PROPERTY_NOTIFY: {
         xcb_property_notify_event_t *pe = (xcb_property_notify_event_t *)e;
+        if (pe->atom == a_net_pid && pe->window != scr->root && !win_of_xw(pe->window)) {
+            chooser_window(pe->window, 0);
+            break;
+        }
         if (pe->window == scr->root) {
             if (pe->atom == a_workarea || pe->atom == a_cur_desk)
                 workarea();
@@ -943,8 +1024,8 @@ int main(int argc, char **argv)
     a_workarea = atom("_NET_WORKAREA");
     a_cur_desk = atom("_NET_CURRENT_DESKTOP");
     keymap_load();
-    uint32_t rm = XCB_EVENT_MASK_PROPERTY_CHANGE;      /* (the root's: _NET_WORKAREA) */
-    xcb_change_window_attributes(x, scr->root, XCB_CW_EVENT_MASK, &rm);
+    a_net_pid = atom("_NET_WM_PID");
+    root_watch(0);                      /* (the root's: _NET_WORKAREA) */
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
     say(&hello);
     workarea();

@@ -18,11 +18,12 @@ xvfb=$!
 for i in $(seq 50); do DISPLAY=$d xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
 cat > "$work/chooser" <<'EOC'
 #!/bin/sh
-printf '%s\n' "$@" > "$CHOOSER_ARGS"
+{ printf '%s\n' "$@"; [ -n "${NOT_PARENT_WINDOW-}" ] && echo "parent $NOT_PARENT_WINDOW"; } > "$CHOOSER_ARGS"
 case $(head -1 "$CHOOSER_MODE") in cancel) exit 1;; pass) exit 9;; *) cat "$CHOOSER_MODE"; exit 0;; esac
 EOC
 chmod 755 "$work/chooser"
 export NOT_FILE_CHOOSER="$work/chooser" CHOOSER_MODE=$work/mode CHOOSER_ARGS=$work/args   # (the file chooser's test)
+export CHOOSER_TRANSIENT=$work/transient
 ok=1
 echo "== MIT-SHM"; DISPLAY=$d "$work/test" "$work/not-x11" || ok=0
 echo "== PutImage"; DISPLAY=$d NOT_X11_NOSHM=1 "$work/test" "$work/not-x11" || ok=0

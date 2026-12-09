@@ -74,13 +74,13 @@ static void sync_(void)
 
 /* a file chooser asked for (BKM_FILEDIALOG: title, directory, name, filters) and its answer: kind, the paths
    (each ending in 0, as one string with "|" between) */
-static int choose(int save, const char *title, const char *dir, const char *drive, char *paths, size_t n)
+static int choose(int save, uint64_t owner, const char *title, const char *dir, const char *drive, char *paths, size_t n)
 {
     static uint64_t cookie = 100;
     char body[512];
     int k = snprintf(body, sizeof body, "%s%c%s%c%c%s%c%s%c", title, 0, dir, 0, 0, "Text files (*.txt)", 0,
                      "*.txt;*.log", 0);
-    struct bkmsg m = { BKM_FILEDIALOG, (uint32_t)k, ++cookie, 0, { 0, 1, 0, 0 }, save, 0 };
+    struct bkmsg m = { BKM_FILEDIALOG, (uint32_t)k, ++cookie, owner, { 0, 1, 0, 0 }, save, 0 };
     struct iovec v[2] = { { &m, sizeof m }, { body, (size_t)k } };
     struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
     if (drive)
@@ -204,30 +204,41 @@ int main(int argc, char **argv)
         FILE *f = fopen(mode, "w");
         fputs("/etc/hostname\n/etc/passwd\n", f);
         fclose(f);
-        int k = choose(0, "Pick", "/etc", 0, paths, sizeof paths);
+        int k = choose(0, 0x10022, "Pick", "/etc", 0, paths, sizeof paths);
         check("file chooser: its answer, the paths", k == 0 && !strcmp(paths, "/etc/hostname|/etc/passwd"));
         f = fopen(argsf, "r");
         size_t got = f ? fread(args, 1, sizeof args - 1, f) : 0;
         args[got] = 0;
         if (f)
             fclose(f);
-        check("file chooser: asked as its contract says (open, title, directory, name, the filter)",
-              !strcmp(args, "open\nPick\n/etc\n\nText files (*.txt)|*.txt *.log\n"));
+        check("file chooser: asked as its contract says (open, title, directory, name, the filter; the owner's X window)",
+              !strncmp(args, "open\nPick\n/etc\n\nText files (*.txt)|*.txt *.log\nparent 0x", 56));
         f = fopen(mode, "w");
         fputs("cancel\n", f);
         fclose(f);
-        k = choose(1, "Save it", "/tmp", 0, paths, sizeof paths);
+        k = choose(1, 0, "Save it", "/tmp", 0, paths, sizeof paths);
         check("file chooser: cancelled", k == 1 && !paths[0]);
         f = fopen(mode, "w");
         fputs("pass\n", f);
         fclose(f);
         if (!system("command -v zenity >/dev/null && command -v xdotool >/dev/null")) {
             /* (zenity: the next one tried; its user types a path into GTK's location bar) */
-            k = choose(0, "Zenity pick", "/etc", "(w=$(xdotool search --sync --onlyvisible --name '^Zenity pick$' | head -1); "
+            /* (and the window it is kept over: its WM_TRANSIENT_FOR, NOT's owner window, WM_CLASS "not") */
+            const char *tf = getenv("CHOOSER_TRANSIENT");
+            k = choose(0, 0x10022, "Zenity pick", "/etc", "(w=$(xdotool search --sync --onlyvisible --name '^Zenity pick$' | head -1); "
+                       "t=$(xprop -id $w WM_TRANSIENT_FOR | sed -n 's/.*# //p'); "
+                       "{ [ -n \"$t\" ] && xprop -id $t WM_CLASS; } > \"$CHOOSER_TRANSIENT\" 2>&1; "
                        "sleep 1; xdotool windowfocus --sync $w; xdotool key --window $w ctrl+l; "
                        "xdotool type --window $w --delay 30 /etc/hostname; sleep 0.5; xdotool key --window $w Return) "
                        ">/dev/null 2>&1 &", paths, sizeof paths);
             check("file chooser: zenity, when the first declines", k == 0 && !strcmp(paths, "/etc/hostname"));
+            char tc[256] = "";
+            FILE *t = tf ? fopen(tf, "r") : 0;
+            size_t tn = t ? fread(tc, 1, sizeof tc - 1, t) : 0;
+            tc[tn] = 0;
+            if (t)
+                fclose(t);
+            check("file chooser: kept over its owner (WM_TRANSIENT_FOR: NOT's window)", strstr(tc, "\"not\"") != 0);
         } else
             printf("not-x11-test: (no zenity or xdotool: that part skipped)\n");
     }
