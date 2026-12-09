@@ -372,6 +372,19 @@ void nt_query_system_information(struct call *c)
         done(c, out(c, info, len, b, sizeof b, retlen));
         return;
     }
+    case 0x2c: {                        /* SystemCurrentTimeZoneInformation (RTL_TIME_ZONE_INFORMATION, 172): UTC, as
+                                           the shared page's bias */
+        uint8_t z[172] = { 0 };
+        static const char nm[] = "Coordinated Universal Time";
+        for (int i = 0; nm[i]; i++)
+            z[4 + 2 * i] = (uint8_t)nm[i], z[88 + 2 * i] = (uint8_t)nm[i];     /* StandardName, DaylightName */
+        if (len < sizeof z) {
+            done(c, STATUS_INFO_LENGTH_MISMATCH);
+            return;
+        }
+        done(c, out(c, info, len, z, sizeof z, retlen));
+        return;
+    }
     case 3: {                           /* SystemTimeOfDayInformation: BootTime, CurrentTime, TimeZoneBias (UTC
                                            here, as the shared page), TimeZoneId, ...; as much as asked for (48) */
         struct timespec rt, bt;
@@ -493,6 +506,11 @@ void nt_query_information_thread(struct call *c)
     case 0: {                           /* ThreadBasicInformation: ExitStatus, TebBaseAddress, ClientId, Affinity, Priority */
         uint64_t b[6] = { thread_exit_status(c->q.pid, tid), teb, NT_ID(c->q.pid), NT_ID(tid), 0xFF, 8 };
         done(c, out(c, info, len, b, 0x30, retlen));
+        return;
+    }
+    case 16: {                          /* ThreadIsIoPending: none (NOT's operations answer the call, not the thread) */
+        uint32_t v = 0;
+        done(c, out(c, info, len, &v, 4, retlen));
         return;
     }
     case 12: {                          /* ThreadAmILastThread */

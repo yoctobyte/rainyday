@@ -24,7 +24,7 @@ $CC -I"$here/../include/uapi" -I"$here/../not" -o "$b/not-ppm" "$here/../not/not
 install -D -m 755 "$b/not" "$root/bin/not"
 for f in peload not-ppm not-x11; do [[ -f $b/$f ]] && install -D -m 755 "$b/$f" "$root/usr/lib/not/$f"; done
 d=$root/usr/lib/not/c/ReactOS
-mkdir -p "$d/system32" "$d/Fonts" "$d/winsxs/manifests" "$root/var/lib/not"
+mkdir -p "$d/system32/config" "$d/Fonts" "$d/winsxs/manifests" "$root/var/lib/not"
 peimports() {                           # (imports, delay-loaded ones, export forwarders' DLLs)
   x86_64-w64-mingw32-objdump -p "$1" | sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p'
   "$here/pe-delay-imports.py" "$1"

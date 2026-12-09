@@ -83,8 +83,12 @@ uint64_t peb_of(struct call *c)
     return peb;
 }
 
+/* a place in the client for what a delegated call reads: the thread's pages after its TEB (slots 0, 1), else
+   below its stack pointer (where its stack may not be committed yet) */
 uint64_t scratch(struct call *c, int slot, const void *data, size_t n)
 {
+    if (c->q.teb && slot < 2 && n <= 0x1000 && !poke(c->q.pid, c->q.teb + 0x2000 + 0x1000 * (uint64_t)slot, data, n))
+        return c->q.teb + 0x2000 + 0x1000 * (uint64_t)slot;
     uint64_t at = (c->q.rsp - 0x800 - 0x1000 * (uint64_t)(slot + 1)) & ~0xFull;
     return n > 0x1000 || poke(c->q.pid, at, data, n) ? 0 : at;
 }

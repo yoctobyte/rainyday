@@ -142,7 +142,7 @@ exec </dev/console >/dev/console 2>&1
 mkdir -p /proc /tmp
 mount -t proc proc /proc
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
-mkdir -p /tmp/disp
+mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 true # APP

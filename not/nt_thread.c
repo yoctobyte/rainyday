@@ -561,7 +561,7 @@ void nt_create_thread(struct call *c)
     thread(c->q.pid, c->q.tid, 1);                 /* (the caller has a record too: counts) */
     c->p = ctx;
     c->v[3] = (uint8_t)arg(c, 7) != 0;
-    delegate(c, teb_mapped, L_mmap, 0, 0x2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+    delegate(c, teb_mapped, L_mmap, 0, 0x4000 /* (the TEB, NOT's scratch pages) */, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
 }
 
 /* the parked first call: on to KiUserApcDispatcher with the start frame */

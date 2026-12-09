@@ -336,7 +336,7 @@ int main(int argc, char **argv)
 
     /* the stack (its reserve, at least 1 MiB), TEB, PEB */
     uint64_t ssize = exe.stack_reserve > (1u << 20) ? (exe.stack_reserve + 0xFFFF) & ~0xFFFFull : 1u << 20;
-    uint8_t *stk = page(ssize), *teb = page(0x2000), *peb = page(0x1000);
+    uint8_t *stk = page(ssize), *teb = page(0x4000) /* (and NOT's scratch pages after it) */, *peb = page(0x1000);
     uint64_t top = (uint64_t)stk + ssize;
     W64(teb, 0x08, top);                        /* NtTib.StackBase */
     W64(teb, 0x10, stk);                        /* NtTib.StackLimit */
