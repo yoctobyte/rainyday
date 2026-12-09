@@ -35,12 +35,24 @@ static void uart_init(uint16_t port)
    must not lose anything, and always waits. */
 static int stuck[NSERIAL];
 
+/* a BREAK seen by any read of the line status (reading it clears the bit, the transmit wait's too): kept until
+   the NUL it came with is taken. (The bit is set at once, while bytes before that NUL may still wait in the
+   FIFO: a key typed just before the BREAK is not it; QEMU's is so, while output stalls the console) */
+static uint8_t brk_seen[NSERIAL];
+
+static uint8_t port_lsr(int k)
+{
+    uint8_t l = inb(ports[k] + 5);
+    brk_seen[k] |= l & 0x10;
+    return l;
+}
+
 static void port_putc(int k, uint8_t c)
 {
     uint16_t port = ports[k];
     int ready = 0;
     for (int i = 0; i < (stuck[k] ? 1 : 100000) && !ready; i++)
-        ready = (inb(port + 5) & 0x20) != 0;
+        ready = (port_lsr(k) & 0x20) != 0;
     stuck[k] = !ready;
     if (ready)
         outb(port, c);
@@ -48,7 +60,7 @@ static void port_putc(int k, uint8_t c)
 
 static void export_putc(uint8_t c)
 {
-    while ((inb(COM2 + 5) & 0x20) == 0)
+    while ((port_lsr(1) & 0x20) == 0)   /* (COM2: ports[1]) */
         ;
     outb(COM2, c);
 }
@@ -119,10 +131,12 @@ static void port_input(int k)
 {
     if (!console_serial_present(k))
         return;
-    uint8_t lsr;
-    while ((lsr = inb(ports[k] + 5)) & 0x01) {
+    while (port_lsr(k) & 0x01) {
         char c = (char)inb(ports[k]);
-        if (!sysrq_serial(k, lsr & 0x10, c))    /* (bit 4: a BREAK; then SysRq's key) */
+        int brk = !c && brk_seen[k];    /* (a BREAK's NUL: port_lsr kept the bit, 4) */
+        if (!c)
+            brk_seen[k] = 0;
+        if (!sysrq_serial(k, brk, c))   /* (a BREAK; then SysRq's key) */
             tty_serial_input(k, c);
     }
 }
