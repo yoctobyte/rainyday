@@ -85,7 +85,7 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -101,6 +101,18 @@ int process_alive(int pid);                     /* NOT knows it (not gone) */
 struct handle *handle_get(int pid, uint64_t h, int kind);   /* 0: none of that kind */
 uint64_t handle_new(int pid, int kind, struct handle **out);/* 0: no room */
 void handle_free(int pid, uint64_t h);
+/* named pipes (nt_pipe.c) */
+int pipe_open(struct call *c, const char *nt, uint32_t options);    /* 0: not a pipe's name */
+void pipe_rw(struct call *c, struct handle *h, int write);
+int pipe_query_info(struct call *c, struct handle *h);              /* 0: not a class it answers */
+int pipe_set_info(struct call *c, struct handle *h);
+void pipe_handle_dup(struct handle *h);
+void pipe_handle_close(struct handle *h);
+int pipes_gone(uint64_t tag);
+void pipes_process_gone(int pid);
+void pipes_tick(void);
+struct obj *event_ref(int pid, uint64_t h);     /* an event's object, referenced (0: not an event) */
+void event_obj_set(struct obj *o, int set);
 void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */
@@ -111,6 +123,7 @@ handler nt_query_information_process, nt_set_information_process, nt_query_syste
         nt_query_install_ui_language;
 handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_memory,
         nt_query_virtual_memory, nt_flush_instruction_cache;
+handler nt_create_named_pipe_file, nt_fs_control_file;
 handler nt_read_file, nt_write_file, nt_close, nt_query_object, nt_open_file, nt_create_file,
         nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
         nt_unmap_view_of_section, nt_query_volume_information_file, nt_query_section,

@@ -230,7 +230,11 @@ static void rw_done(struct call *c, int64_t r)
 
 static void rw(struct call *c, int write)
 {
-    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE), *p;
+    if (!h && (p = handle_get(c->q.pid, arg(c, 0), H_PIPE))) {
+        pipe_rw(c, p, write);
+        return;
+    }
     if (!h) {
         done(c, STATUS_INVALID_HANDLE);
         return;
@@ -401,6 +405,10 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options)
         return;
     }
     uint32_t st = read_oa_name(c, arg(c, 2), nm->nt, sizeof nm->nt);
+    if (!st && pipe_open(c, nm->nt, options)) {        /* (a pipe's name: nt_pipe.c's) */
+        free(nm);
+        return;
+    }
     if (!st && (!strcasecmp(nm->nt, "\\??\\NotHost") || !strcasecmp(nm->nt, "\\Device\\NotHost"))) {
         free(nm);                       /* (NOT's host device: the host desktop's dialogs, nt_host.c) */
         host_device_open(c);
@@ -518,8 +526,15 @@ static void position_done(struct call *c, int64_t r)
 
 void nt_query_information_file(struct call *c)
 {
-    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE), *p;
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3);
+    if (!h && (p = handle_get(c->q.pid, arg(c, 0), H_PIPE))) {
+        if (!pipe_query_info(c, p)) {
+            fprintf(stderr, "not: NtQueryInformationFile: class %#x of a pipe: not implemented\n", (uint32_t)arg(c, 4));
+            done(c, STATUS_INVALID_INFO_CLASS);
+        }
+        return;
+    }
     if (!h) {
         done(c, STATUS_INVALID_HANDLE);
         return;
@@ -629,6 +644,12 @@ static uint32_t fd_device_type(int pid, int fd)
 void nt_query_volume_information_file(struct call *c)
 {
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    if (!h && handle_get(c->q.pid, arg(c, 0), H_PIPE) && (uint32_t)arg(c, 4) == 4) {
+        uint32_t b[2] = { 0x11 /* FILE_DEVICE_NAMED_PIPE */, 0 };
+        done(c, (uint32_t)arg(c, 3) < 8 ? STATUS_INFO_LENGTH_MISMATCH : poke(c->q.pid, arg(c, 2), b, 8)
+                ? STATUS_ACCESS_VIOLATION : iosb(c, arg(c, 1), STATUS_SUCCESS, 8));
+        return;
+    }
     if (!h) {
         done(c, STATUS_INVALID_HANDLE);
         return;
@@ -1211,10 +1232,17 @@ static void renamed(struct call *c, int64_t r)
 
 void nt_set_information_file(struct call *c)
 {
-    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE);
+    struct handle *h = handle_get(c->q.pid, arg(c, 0), H_FILE), *p;
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3);
     uint32_t cls = (uint32_t)arg(c, 4);
     uint8_t b[0x30] = { 0 };
+    if (!h && (p = handle_get(c->q.pid, arg(c, 0), H_PIPE))) {
+        if (!pipe_set_info(c, p)) {
+            fprintf(stderr, "not: NtSetInformationFile: class %#x of a pipe: not implemented\n", cls);
+            done(c, STATUS_INVALID_INFO_CLASS);
+        }
+        return;
+    }
     if (!h) {
         done(c, STATUS_INVALID_HANDLE);
         return;

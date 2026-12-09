@@ -218,6 +218,8 @@ void handle_free(int pid, uint64_t h)
 {
     struct handle *x = handle_get(pid, h, -1);
     if (x) {
+        if (x->kind == H_PIPE)
+            pipe_handle_close(x);
         free(x->name);
         free(x->path);
         obj_put(x->o);
@@ -262,7 +264,7 @@ void nt_duplicate_object(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    if (s->fd >= 0 || (s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && !s->o)) {
+    if (s->fd >= 0 || (s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE && !s->o)) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);
         return;
@@ -281,6 +283,9 @@ void nt_duplicate_object(struct call *c)
     memcpy(h->x, s->x, sizeof h->x);
     h->name = s->name ? strdup(s->name) : 0;
     h->o = obj_get(s->o);
+    h->access = s->access;
+    if (h->kind == H_PIPE)
+        pipe_handle_dup(h);
     if ((opts & 1) && src != (uint64_t)-2)      /* DUPLICATE_CLOSE_SOURCE */
         handle_free(pid, src);
     done(c, poke(pid, arg(c, 3), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
@@ -289,10 +294,13 @@ void nt_duplicate_object(struct call *c)
 void process_gone(int pid)
 {
     threads_gone(pid);
+    pipes_process_gone(pid);
     struct client *cl = client(pid);
     if (!cl)
         return;
     for (int i = 0; i < NHANDLE; i++) {
+        if (cl->h[i].kind == H_PIPE)
+            pipe_handle_close(&cl->h[i]);
         free(cl->h[i].name);
         free(cl->h[i].path);
         obj_put(cl->h[i].o);
@@ -581,6 +589,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserDrawCaption", nt_user_draw_caption },
     { "NtUserCallHwndParam", nt_user_call_hwnd_param },
     { "NtDeviceIoControlFile", nt_device_io_control_file },
+    { "NtCreateNamedPipeFile", nt_create_named_pipe_file },
+    { "NtFsControlFile", nt_fs_control_file },
     { "NtUserBuildHwndList", nt_user_build_hwnd_list },
     { "NtUserSetScrollBarInfo", nt_user_set_scroll_bar_info },
     { "NtUserScrollWindowEx", nt_user_scroll_window_ex },
@@ -922,6 +932,7 @@ int main(int argc, char **argv)
         int ms = waits_expire();
         reg_tick();
         win_timers();
+        pipes_tick();
         if (kusd) {
             static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NOT serves) */
             uint64_t now = mono_ns(CLOCK_MONOTONIC);
@@ -971,7 +982,7 @@ int main(int argc, char **argv)
             c->k(c, q.result);
         } else if (q.kind == RULSW_GONE) {
             w32k_call_gone(q.tag);
-            if (waits_gone(q.tag) || host_gone(q.tag))
+            if (waits_gone(q.tag) || host_gone(q.tag) || pipes_gone(q.tag))
                 continue;
             struct call *c = call_of(q.tag);
             if (c) {

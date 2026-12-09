@@ -298,6 +298,19 @@ static void event_state(struct call *c, int set, int pulse)
         o->s0 = 0;                      /* (those waiting now were released: then reset) */
 }
 
+struct obj *event_ref(int pid, uint64_t h)
+{
+    struct handle *x = handle_get(pid, h, H_EVENT);
+    return x ? obj_get(x->o) : 0;
+}
+
+void event_obj_set(struct obj *o, int set)
+{
+    o->s0 = set;
+    if (set)
+        waits_wake(0);
+}
+
 /* NtSetEvent(handle, prev*), NtResetEvent(handle, prev*), NtClearEvent(handle), NtPulseEvent(handle, prev*) */
 void nt_set_event(struct call *c) { event_state(c, 1, 0); }
 void nt_reset_event(struct call *c) { event_state(c, 0, 0); }
