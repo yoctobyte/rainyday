@@ -406,6 +406,20 @@ void start(void)
         if (!*(ULONG *)p)
             break;
     }
+    /* a file's mapping outlives the file's handle (user32 reads icons out of DLLs so) */
+    {
+        WCHAR self[MAX_PATH];
+        GetModuleFileNameW(0, self, MAX_PATH);
+        HANDLE fh = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        HANDLE mh = fh != INVALID_HANDLE_VALUE ? CreateFileMappingW(fh, 0, PAGE_READONLY, 0, 0, 0) : 0;
+        CloseHandle(fh);
+        const BYTE *v = mh ? MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0) : 0;
+        CloseHandle(mh);
+        if (v && v[0] == 'M' && v[1] == 'Z')
+            say("ntm3: a file's view after its handles closed\n");
+        if (v)
+            UnmapViewOfFile(v);
+    }
     DWORD sl = 0, sf = 0;
     BOOL sps = SetProcessShutdownParameters(0x3FF, SHUTDOWN_NORETRY), gps = GetProcessShutdownParameters(&sl, &sf);
     if (sps && gps && sl == 0x3FF && sf == SHUTDOWN_NORETRY)

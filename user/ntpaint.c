@@ -661,6 +661,30 @@ int main(int argc, char **argv)
         Sleep(1000 * (DWORD)atoi(argv[1]));
     }
     DestroyWindow(h);
+    /* a 32-bit DIB section keeps the alpha bytes drawn into it: StretchDIBits' SRCCOPY puts them, the client reads
+       them in its own bits (comctl32's image lists so: icons were black squares) */
+    {
+        BITMAPINFO bi = { { sizeof bi.bmiHeader, 4, -4, 1, 32, BI_RGB } };
+        DWORD src[16], *dst;
+        for (int i = 0; i < 16; i++)
+            src[i] = (i & 1) ? 0x80402010u : 0xFF00FF00u;
+        HBITMAP sec = CreateDIBSection(0, &bi, DIB_RGB_COLORS, (void **)&dst, 0, 0);
+        HDC m = CreateCompatibleDC(0);
+        HGDIOBJ old = SelectObject(m, sec);
+        StretchDIBits(m, 0, 0, 4, 4, 0, 0, 4, 4, src, &bi, DIB_RGB_COLORS, SRCCOPY);
+        GdiFlush();
+        DWORD a1 = dst[1], a2 = dst[2];
+        PatBlt(m, 0, 0, 1, 1, BLACKNESS);           /* (another call: the alpha stays across the round trips) */
+        GdiFlush();
+        DWORD b1 = dst[1];
+        SelectObject(m, old);
+        DeleteDC(m);
+        DeleteObject(sec);
+        if (a1 == 0x80402010u && a2 == 0xFF00FF00u && b1 == 0x80402010u)
+            printf("ntpaint: DIB section alpha kept\n");
+        else
+            printf("ntpaint: DIB section alpha %08lx %08lx %08lx\n", a1, a2, b1);
+    }
     printf("ntpaint: done\n");
     return 0;
 }

@@ -364,7 +364,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'pulse released the waiter, left it reset' 'duplicated handle, same event' \
            'named event opened by name' 'tick count and system time move' \
            'counter mapping agrees with the clock, finer than 1 ms' 'counter mapping moves with the clock' \
-           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' 'done'; do
+           'drives C: and Z:, an NTFS volume, no job' 'memory status, system times, the process list' 'shutdown parameters kept' "a file's view after its handles closed" 'done'; do
     need "^rulsw: ntm3: $m\$"
     [[ -n $patched && -f $patched/kernel32.dll ]] && need "^rulsw: patched ntm3: $m\$"
   done
@@ -387,7 +387,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   for m in 'window visible' 'WM_PAINT and WM_ERASEBKGND once each' 'painted, so no second WM_PAINT' \
            'the background white, the rectangle red, its edges exact' 'invalidated: WM_PAINT again through the message loop' \
            'memory DCs, BitBlt, StretchDIBits, monochrome bitmaps right' 'lines, rectangles, ellipses, polygons, DSTINVERT right' \
-           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'done'; do
+           'DIB sections shared both ways' 'GetDIBits right' "V4 headers' masks right" 'GetClassName, hooks right' 'cross-thread sends right' 'send callbacks right' 'send timeout right' 'children clipped right' 'hooks called right' 'alpha right' 'cbt refusing right' 'regions right' 'savedc right' 'dcx right' 'cbt moved right' 'palette right' 'pattern colours right' 'DIB section alpha kept' 'done'; do
     need "^rulsw: ntpaint: $m\$"
   done
   need '^rulsw: ppm P6 200 150 255 $'

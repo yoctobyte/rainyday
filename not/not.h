@@ -46,7 +46,7 @@
 /* Linux x86-64 system call numbers NOT delegates */
 enum { L_read = 0, L_write = 1, L_open = 2, L_close = 3, L_fstat = 5, L_lseek = 8, L_mmap = 9,
        L_mprotect = 10, L_munmap = 11, L_pread64 = 17, L_pwrite64 = 18, L_exit_group = 231,
-       L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
+       L_dup = 32, L_openat = 257, L_mkdirat = 258, L_newfstatat = 262, L_ftruncate = 77, L_rename = 82, L_unlinkat = 263, L_utimensat = 280 };
 
 /* a call in progress: NOT's state for it until its answer */
 struct call {

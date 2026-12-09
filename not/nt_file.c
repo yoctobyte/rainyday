@@ -704,6 +704,20 @@ void nt_query_volume_information_file(struct call *c)
 #define SEC_IMAGE 0x1000000
 
 /* NtCreateSection(handle*, access, oa, maxsize*, protect, attributes, file) */
+static void section_fd(struct call *c, int64_t r)
+{
+    struct handle *h = handle_get(c->q.pid, c->v[5], H_SECTION);
+    if (r < 0 && r > -4096) {
+        if (h)
+            handle_free(c->q.pid, c->v[5]);
+        done(c, from_errno(r));
+        return;
+    }
+    if (h)
+        h->fd = (int)r, h->x[3] = (uint64_t)r;
+    done(c, poke(c->q.pid, arg(c, 0), &c->v[5], 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
 void nt_create_section(struct call *c)
 {
     uint32_t attrs = (uint32_t)arg(c, 5), prot = (uint32_t)arg(c, 4);
@@ -752,12 +766,18 @@ void nt_create_section(struct call *c)
         done(c, STATUS_INSUFFICIENT_RESOURCES);
         return;
     }
-    h->fd = -1;                         /* (a data view maps the file's fd, which the section borrows: x[3]) */
+    h->fd = -1;
     h->x[0] = (attrs & SEC_IMAGE) != 0;
     h->x[1] = size;
     h->x[2] = prot;
-    h->x[3] = f ? (uint64_t)f->fd : (uint64_t)-1;
+    h->x[3] = (uint64_t)-1;             /* (a data view maps this fd: the section's own, x[3] and fd) */
     h->path = f ? strdup(f->path) : 0;
+    if (f && !(attrs & SEC_IMAGE) && f->fd >= 0) {     /* (the section keeps the file: its fd duplicated in the
+                                                           process, so closing the file's handle leaves it) */
+        c->v[5] = hv;
+        delegate(c, section_fd, L_dup, (uint64_t)f->fd, 0, 0, 0, 0, 0);
+        return;
+    }
     done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
 

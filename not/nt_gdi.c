@@ -3126,6 +3126,12 @@ void gdi_dibs_push(void)
                 uint32_t p = o->bm->px[(size_t)y * (size_t)d->g.w + (size_t)x] & 0xFFFFFF;
                 if (img_px(&d->g, x, y) != p)
                     raw_put(&d->g, row, x, p), changed = 1;
+                if (o->bm->a && d->g.bpp == 32 && !d->g.bitfields) {   /* (its alpha: the fourth bytes, as the next
+                                                                          pull takes them back) */
+                    uint8_t a = o->bm->a[(size_t)y * (size_t)d->g.w + (size_t)x];
+                    if (row[4 * x + 3] != a)
+                        row[4 * x + 3] = a, changed = 1;
+                }
             }
         }
         if (changed)
