@@ -48,6 +48,7 @@ void gdi_window_gone(uint32_t w);
 struct font;
 struct font *gdi_font(uint64_t hfont);             /* a font object realised (0: none) */
 struct logfont;
+extern uint64_t user32_hmod;              /* (user32's module: win32k's system classes are its) */
 int gdi_has_family(const char *name);                  /* (nt_font.c's faces: that family there) */
 void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref);     /* (window coordinates) */
 void gdi_frame_dither(uint32_t w, const int32_t r[4], uint32_t c0, uint32_t c1);

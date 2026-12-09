@@ -98,6 +98,18 @@ int main(void)
     else
         printf("ntwin: defer %d %ld,%ld %ld,%ld; %ld,%ld %ld,%ld\n", ed, r1.left, r1.top, r1.right, r1.bottom, r2.left,
                r2.top, r2.right, r2.bottom);
+    /* win32k's own classes: ScrollBar (a control: SB_CTL) */
+    WNDCLASSEXW sc = { sizeof sc };
+    BOOL gci = GetClassInfoExW(0, L"ScrollBar", &sc);
+    HWND sb = CreateWindowExW(0, L"ScrollBar", 0, WS_CHILD | WS_VISIBLE | SBS_HORZ, 0, 100, 120, 16, h, 0, 0, 0);
+    SCROLLINFO si = { sizeof si, SIF_RANGE | SIF_POS | SIF_PAGE, 0, 50, 10, 20 };
+    if (sb)
+        SetScrollInfo(sb, SB_CTL, &si, TRUE);
+    int sbpos = sb ? GetScrollPos(sb, SB_CTL) : -1;
+    if (gci && sb && sbpos == 20 && sc.cbWndExtra > 0)
+        printf("ntwin: ScrollBar control\n");
+    else
+        printf("ntwin: scrollbar %d %p %d %d\n", gci, (void *)sb, sbpos, sc.cbWndExtra);
     if (DestroyWindow(h) && seen_destroy == 1 && !IsWindow(h))
         printf("ntwin: destroyed\n");
     printf("ntwin: done\n");

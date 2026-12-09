@@ -316,6 +316,8 @@ void nt_user_process_connect(struct call *c)
 /* NtUserInitializeClientPfnArrays(pfnClientA, pfnClientW, pfnClientWorker,
    hmodUser): user32's window procedures, into the SERVERINFO (which
    user32 reads them back from); the first process's, as Windows */
+uint64_t user32_hmod;
+
 void nt_user_initialize_client_pfn_arrays(struct call *c)
 {
     static int set;
@@ -329,6 +331,7 @@ void nt_user_initialize_client_pfn_arrays(struct call *c)
         memcpy(area + OFF_SI + W32K_SERVERINFO_apfnClientA, a, sizeof a);
         memcpy(area + OFF_SI + W32K_SERVERINFO_apfnClientW, w, sizeof w);
         memcpy(area + OFF_SI + W32K_SERVERINFO_apfnClientWorker, k, sizeof k);
+        user32_hmod = arg(c, 3);
         set = 1;
     }
     done(c, STATUS_SUCCESS);

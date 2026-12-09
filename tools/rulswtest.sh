@@ -379,7 +379,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntwin status 0$'
   for m in 'class registered' 'window made' 'WM_NCCREATE and WM_CREATE, with its parameter' 'IsWindow' 'its text' \
            'its rectangle' 'its client area, inside the frame and caption' 'its extra bytes and style' 'its procedure' \
-           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'destroyed' 'done'; do
+           'SendMessage' 'PostMessage, PeekMessage, DispatchMessage' 'DeferWindowPos' 'ScrollBar control' 'destroyed' 'done'; do
     need "^rulsw: ntwin: $m\$"
   done
   need '^rulsw: ntpaint status 0$'

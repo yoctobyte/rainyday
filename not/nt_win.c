@@ -443,8 +443,11 @@ static struct cls {
     uint32_t menu_name;                 /* its menu name's copy (0: none) */
 } classes[NCLASS];
 
+static void sys_classes(int pid);
+
 static struct cls *class_find(int pid, uint16_t atom, uint64_t hmod)
 {
+    sys_classes(pid);
     struct cls *g = 0;
     for (int i = 0; i < NCLASS; i++) {
         struct cls *k = &classes[i];
@@ -456,6 +459,53 @@ static struct cls *class_find(int pid, uint16_t atom, uint64_t hmod)
             g = k;
     }
     return g;
+}
+
+/* win32k's own classes, each process's (ReactOS's DefaultServerClasses that NOT does not keep itself): their
+   procedures user32's (SERVERINFO's apfnClientW: PFNCLIENT's), as user32 sees them anyway */
+#define FNID_SCROLLBAR 0x029A
+#define FNID_MESSAGEWND 0x029F
+static void sys_classes(int pid)
+{
+    static const struct { const char *name; uint32_t style, extra, fnid, pfn; } sc[] = {
+        { "ScrollBar", 0x0008 | 0x0001 | 0x0002 | 0x0080, 8 + 64, FNID_SCROLLBAR, 0 },   /* (DBLCLKS, V/HREDRAW,
+                                                       PARENTDC; SBWND's fVert, wDisableFlags, SBCALC) */
+        { "Message", CS_GLOBALCLASS, 0, FNID_MESSAGEWND, 5 },
+    };
+    uint64_t pfn0 = A64(OFF_SI + W32K_SERVERINFO_apfnClientW);
+    if (!pfn0)                          /* (user32 not started yet) */
+        return;
+    for (int i = 0; i < NCLASS; i++)
+        if (classes[i].pid == pid && A32(classes[i].off + W32K_CLS_fnid) == FNID_SCROLLBAR)
+            return;
+    for (size_t j = 0; j < sizeof sc / sizeof sc[0]; j++) {
+        struct cls *k = 0;
+        for (int i = 0; i < NCLASS && !k; i++)
+            if (!classes[i].pid)
+                k = &classes[i];
+        uint16_t atom = atom_find(sc[j].name, 1);
+        uint32_t o = k && atom ? heap_alloc(W32K_CLS_SIZE) : 0;
+        if (!o)
+            return;
+        k->pid = pid;
+        k->atom = atom;
+        k->hmod = user32_hmod;
+        k->global = 1;                  /* (found whatever module is asked: system classes) */
+        k->off = o;
+        k->menu_name = 0;
+        *(uint16_t *)AREA(o + W32K_CLS_atomClassName) = atom;
+        *(uint16_t *)AREA(o + W32K_CLS_atomNVClassName) = atom;
+        A32(o + W32K_CLS_fnid) = sc[j].fnid;
+        A64(o + W32K_CLS_rpdeskParent) = SP(desk_info);
+        A64(o + W32K_CLS_pclsBase) = SP(o);
+        A32(o + W32K_CLS_style) = sc[j].style;
+        A64(o + W32K_CLS_lpfnWndProc) = A64(OFF_SI + W32K_SERVERINFO_apfnClientW + 8 * sc[j].pfn);
+        A32(o + W32K_CLS_cbwndExtra) = sc[j].extra;
+        A64(o + W32K_CLS_hModule) = user32_hmod;
+        A64(o + W32K_CLS_spcur) = cursor_obj(cursor_system(32512));
+        AREA(o + W32K_CLS_Unicode_BIT / 8)[0] |= (uint8_t)(1 << (W32K_CLS_Unicode_BIT % 8));
+        AREA(o + W32K_CLS_Global_BIT / 8)[0] |= (uint8_t)(1 << (W32K_CLS_Global_BIT % 8));
+    }
 }
 
 /* NtUserRegisterClassExWOW(WNDCLASSEXW *, ClassName, ClsVersion, CLSMENUNAME *, fnid, flags, wow *) */
