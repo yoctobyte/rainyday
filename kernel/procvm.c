@@ -60,7 +60,10 @@ static long process_vm_iov(int pid, const uint64_t *l, uint64_t lcnt, const uint
     struct proc *q = proc_find_user(pid);
     if (!q || q->state == P_UNUSED || q->state == P_ZOMBIE || !q->mm)
         return -ESRCH;
-    q = proc_leader(q);
+    struct proc *ld = proc_leader(q);   /* (the leader, while it has the memory; gone before its threads, as a
+                                           Windows main thread may: the thread named, as Linux does) */
+    if (ld->state != P_ZOMBIE && ld->mm == q->mm)
+        q = ld;
     if (!ptrace_may_access(q))
         return -EPERM;
     uint64_t li = 0, loff = 0, ri = 0, roff = 0;

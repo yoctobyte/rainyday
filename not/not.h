@@ -62,6 +62,7 @@ extern int verbose;
 
 uint64_t arg(struct call *c, int i);            /* the i-th argument (0..), 0 if unreadable */
 int peek(int pid, uint64_t addr, void *buf, size_t n);
+int thread_live_tid(int pid);                   /* nt_thread.c: a running thread's tid, not pid's (0: none) */
 int poke(int pid, uint64_t addr, const void *buf, size_t n);
 void done(struct call *c, uint32_t status);     /* the answer; c is freed */
 void done_value(struct call *c, uint64_t value);/* (win32k's calls: a value, 64 bits, not a status) */
@@ -86,7 +87,7 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS, H_TOKEN };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -243,6 +244,11 @@ uint32_t *console_cp(int pid, int output);      /* its console's input or output
 handler nt_query_system_time, nt_open_symbolic_link_object, nt_query_symbolic_link_object;
 /* nt_w32k.c: win32k's (M4) */
 handler nt_set_information_file, nt_open_thread_token, nt_open_process_token;
+/* access tokens (nt_token.c) */
+handler nt_open_process_token_ex, nt_duplicate_token, nt_query_information_token, nt_set_information_token,
+    nt_adjust_privileges_token, nt_privilege_check, nt_access_check;
+const char *token_user_sid(void);               /* S-1-5-21-...: the one user's SID */
+void token_process_gone(int pid);
 handler nt_gdi_open_dcw;
 handler nt_gdi_init, nt_user_process_connect, nt_user_initialize_client_pfn_arrays, nt_user_call_one_param;
 /* nt_win.c: windows, classes, messages */

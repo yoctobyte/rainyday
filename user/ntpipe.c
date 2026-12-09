@@ -297,6 +297,61 @@ int main(int argc, char **argv)
         if (got == need && got > 8 && vendor[0])
             printf("ntpipe: SMBIOS read\n");
     }
+    {   /* the access token: the user's SID (S-1-5-21-...), an administrator (CheckTokenMembership: NtDuplicateToken,
+           NtAccessCheck), a privilege enabled and checked, then disabled; HKCU the user's key under HKEY_USERS
+           (and .DEFAULT's), its ProfileList entry */
+        HANDLE t = 0;
+        BYTE b[512];
+        DWORD rl = 0;
+        char sid[96] = "";
+        BOOL op = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &t);
+        if (op && GetTokenInformation(t, TokenUser, b, sizeof b, &rl)) {
+            PSID s = ((TOKEN_USER *)b)->User.Sid;
+            SID_IDENTIFIER_AUTHORITY *ia = GetSidIdentifierAuthority(s);
+            int n = snprintf(sid, sizeof sid, "S-1-%u", ia->Value[5]);
+            for (int i = 0; i < *GetSidSubAuthorityCount(s); i++)
+                n += snprintf(sid + n, sizeof sid - (size_t)n, "-%lu", *GetSidSubAuthority(s, (DWORD)i));
+        }
+        SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+        PSID adm = 0;
+        BOOL is = FALSE, ck = AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                                       0, 0, 0, 0, 0, 0, &adm) && CheckTokenMembership(0, adm, &is);
+        TOKEN_PRIVILEGES tp = { 1, { { { 19 /* SeShutdownPrivilege */, 0 }, SE_PRIVILEGE_ENABLED } } };
+        PRIVILEGE_SET ps = { 1, PRIVILEGE_SET_ALL_NECESSARY, { { { 19, 0 }, 0 } } };
+        BOOL on = FALSE, off = TRUE;
+        BOOL adj = AdjustTokenPrivileges(t, FALSE, &tp, 0, 0, 0) && GetLastError() == 0 && PrivilegeCheck(t, &ps, &on);
+        tp.Privileges[0].Attributes = 0;
+        ps.Privilege[0].Attributes = 0;
+        adj = adj && AdjustTokenPrivileges(t, FALSE, &tp, 0, 0, 0) && PrivilegeCheck(t, &ps, &off);
+        HKEY k = 0, u = 0, p = 0;
+        DWORD v = 7, got = 0, gl = 4;
+        char path[200];
+        LONG cr = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\NtpipeToken", 0, 0, 0, KEY_ALL_ACCESS, 0, &k, 0);
+        if (!cr) {
+            RegSetValueExA(k, "v", 0, REG_DWORD, (BYTE *)&v, 4);
+            RegCloseKey(k);
+        }
+        snprintf(path, sizeof path, "%s\\Software\\NtpipeToken", sid);
+        LONG ur = RegOpenKeyExA(HKEY_USERS, path, 0, KEY_READ, &u);
+        if (!ur)
+            RegQueryValueExA(u, "v", 0, 0, (BYTE *)&got, &gl);
+        snprintf(path, sizeof path, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\%s", sid);
+        char img[MAX_PATH] = "";
+        DWORD il = sizeof img;
+        LONG pr = RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &p);
+        if (!pr)
+            RegQueryValueExA(p, "ProfileImagePath", 0, 0, (BYTE *)img, &il);
+        printf("ntpipe: token open %d sid %.9s admin %d %d privilege %d %d %d hkcu %ld %ld %lu profile %s\n", op, sid,
+               ck, is, adj, on, off, cr, ur, got, img);
+        if (op && !strncmp(sid, "S-1-5-21-", 9) && ck && is && adj && on && !off && !cr && !ur && got == 7 &&
+            !strcmp(img, "%SystemDrive%\\Users\\Default"))
+            printf("ntpipe: token right\n");
+        if (adm)
+            FreeSid(adm);
+        RegCloseKey(u);
+        RegCloseKey(p);
+        CloseHandle(t);
+    }
     {   /* bInheritHandles: an inheritable pipe's write end as the child's output (STARTF_USESTDHANDLES), its read
            end kept back (SetHandleInformation), an inheritable event at the same value in the child; EOF when
            the child is gone */

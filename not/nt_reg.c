@@ -695,6 +695,51 @@ static void control_sets(void)
         ccs->link = target;
 }
 
+/* the token's user (nt_token.c): \Registry\User\<SID> a link to .DEFAULT (HKCU stays where it was),
+   <SID>_Classes to its Software\Classes; ProfileList\<SID> naming the Default profile (USERPROFILE's) */
+static void user_keys(void)
+{
+    const char *sid = token_user_sid();
+    struct rkey *users = walk("\\Registry\\User", 0, 0, 0);
+    struct rkey *def = walk("\\Registry\\User\\.DEFAULT", 2, 0, 0);
+    struct rkey *cls = walk("\\Registry\\User\\.DEFAULT\\Software\\Classes", 2, 0, 0);
+    char name[128], path[256];
+    if (users && def && !child(users, sid, strlen(sid))) {
+        struct rkey *l = add_child(users, sid, strlen(sid), 1);
+        if (l)
+            l->link = def;
+    }
+    snprintf(name, sizeof name, "%s_Classes", sid);
+    if (users && cls && !child(users, name, strlen(name))) {
+        struct rkey *l = add_child(users, name, strlen(name), 1);
+        if (l)
+            l->link = cls;
+    }
+    snprintf(path, sizeof path, "\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\%s", sid);
+    struct rkey *p = walk(path, 2, 1, 0);
+    if (p) {
+        uint16_t v[64];
+        const char *img = "%SystemDrive%\\Users\\Default";
+        size_t n = 0;
+        for (; img[n] && n < 63; n++)
+            v[n] = (uint16_t)img[n];
+        v[n++] = 0;
+        set_value(p, "ProfileImagePath", 2 /* REG_EXPAND_SZ */, v, (uint32_t)(2 * n));
+        uint32_t flags = 0, state = 0;
+        set_value(p, "Flags", REG_DWORD, &flags, 4);
+        set_value(p, "State", REG_DWORD, &state, 4);
+        uint8_t bin[28];
+        size_t sl = 8 + 4 * 5;
+        uint32_t sub[5] = { 21, 0, 0, 0, 0 };
+        sscanf(sid, "S-1-5-21-%u-%u-%u-%u", &sub[1], &sub[2], &sub[3], &sub[4]);
+        bin[0] = 1, bin[1] = 5;
+        memset(bin + 2, 0, 5);
+        bin[7] = 5;
+        memcpy(bin + 8, sub, 20);
+        set_value(p, "Sid", 3 /* REG_BINARY */, bin, (uint32_t)sl);
+    }
+}
+
 void reg_init(void)
 {
     walk("\\Registry\\Machine", 2, 0, 0);
@@ -702,6 +747,7 @@ void reg_init(void)
     load_file("machine.reg", "Machine");
     load_file("user.reg", "User");
     control_sets();
+    user_keys();
     identity();
     hardware();
 }

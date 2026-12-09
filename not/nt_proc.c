@@ -845,13 +845,6 @@ void nt_open_thread_token(struct call *c)
     done(c, 0xC000007Cu);               /* STATUS_NO_TOKEN */
 }
 
-/* NtOpenProcessToken(Ex): declined until NOT has tokens (0084): callers
-   then do without one (RtlOpenCurrentUser: HKCU is \Registry\User\.DEFAULT) */
-void nt_open_process_token(struct call *c)
-{
-    done(c, STATUS_ACCESS_DENIED);
-}
-
 /* NtApphelpCacheControl(service, data): the shim cache, empty (a lookup: not found; the rest: done) */
 void nt_apphelp_cache_control(struct call *c)
 {

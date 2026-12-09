@@ -397,6 +397,15 @@ uint64_t thread_teb(int pid, uint64_t tid)
     return t ? t->teb : 0;
 }
 
+/* one of the process's threads still running, other than its first (pid's: 0 none) */
+int thread_live_tid(int pid)
+{
+    for (int i = 0; i < NTHREAD; i++)
+        if (thr[i].pid == pid && !thr[i].gone && thr[i].tid != pid)
+            return thr[i].tid;
+    return 0;
+}
+
 int thread_count(int pid)
 {
     int n = 0;

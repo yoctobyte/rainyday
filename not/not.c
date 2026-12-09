@@ -36,12 +36,18 @@ static int dev;
 
 /* ---- the client's memory ---- */
 
+/* a process's memory, by its pid; its first thread gone (a Windows main thread may end before the others:
+   lsass's), by one of its threads still running, as Linux and Rainyday take only a live thread's id then */
 int peek(int pid, uint64_t addr, void *buf, size_t n)
 {
     if (!n)
         return 0;
     struct iovec l = { buf, n }, r = { (void *)addr, n };
-    return process_vm_readv(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+    ssize_t k = process_vm_readv(pid, &l, 1, &r, 1, 0);
+    int t;
+    if (k < 0 && errno == ESRCH && (t = thread_live_tid(pid)))
+        k = process_vm_readv(t, &l, 1, &r, 1, 0);
+    return k == (ssize_t)n ? 0 : -1;
 }
 
 int poke(int pid, uint64_t addr, const void *buf, size_t n)
@@ -49,7 +55,11 @@ int poke(int pid, uint64_t addr, const void *buf, size_t n)
     if (!n)
         return 0;
     struct iovec l = { (void *)buf, n }, r = { (void *)addr, n };
-    return process_vm_writev(pid, &l, 1, &r, 1, 0) == (ssize_t)n ? 0 : -1;
+    ssize_t k = process_vm_writev(pid, &l, 1, &r, 1, 0);
+    int t;
+    if (k < 0 && errno == ESRCH && (t = thread_live_tid(pid)))
+        k = process_vm_writev(t, &l, 1, &r, 1, 0);
+    return k == (ssize_t)n ? 0 : -1;
 }
 
 /* the i-th argument: four in registers, the rest on the stack above the
@@ -406,7 +416,7 @@ void nt_duplicate_object(struct call *c)
     int fdk = s->kind == H_FILE || s->kind == H_SECTION;   /* (files, sections: an fd of the client's, if any) */
     if ((s->fd >= 0 && !fdk) ||
         (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE &&
-         s->kind != H_PROCESS && s->kind != H_IOCP && !s->o) ||
+         s->kind != H_PROCESS && s->kind != H_IOCP && s->kind != H_TOKEN && !s->o) ||
         (tpid != pid && ((s->kind == H_THREAD && !s->x[2]) || (s->fd >= 0 && !proc_is_pending(tpid))))) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);
@@ -454,6 +464,7 @@ void process_gone(int pid)
 {
     threads_gone(pid);
     pipes_process_gone(pid);
+    token_process_gone(pid);
     struct client *cl = client(pid);
     if (!cl)
         return;
@@ -859,7 +870,13 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtQueryObject", nt_query_object },
     { "NtOpenProcess", nt_open_process },
     { "NtOpenProcessToken", nt_open_process_token },
-    { "NtOpenProcessTokenEx", nt_open_process_token },
+    { "NtOpenProcessTokenEx", nt_open_process_token_ex },
+    { "NtDuplicateToken", nt_duplicate_token },
+    { "NtQueryInformationToken", nt_query_information_token },
+    { "NtSetInformationToken", nt_set_information_token },
+    { "NtAdjustPrivilegesToken", nt_adjust_privileges_token },
+    { "NtPrivilegeCheck", nt_privilege_check },
+    { "NtAccessCheck", nt_access_check },
     { "NtUserProcessConnect", nt_user_process_connect },
     { "NtUserInitializeClientPfnArrays", nt_user_initialize_client_pfn_arrays },
     { "NtQuerySymbolicLinkObject", nt_query_symbolic_link_object },
