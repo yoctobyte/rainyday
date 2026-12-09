@@ -465,6 +465,7 @@ void process_gone(int pid)
     threads_gone(pid);
     pipes_process_gone(pid);
     token_process_gone(pid);
+    file_locks_process_gone(pid);
     struct client *cl = client(pid);
     if (!cl)
         return;

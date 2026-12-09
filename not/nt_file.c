@@ -1449,12 +1449,101 @@ static int lock_key(struct handle *f, dev_t *dev, ino_t *ino)
     return 0;
 }
 
-/* (a handle closed: its locks dropped) */
+/* locks asked for that wait for a range (no FailImmediately): a call kept, or (an event given: overlapped)
+   STATUS_PENDING answered and its IOSB and event set when granted */
+static struct lwait {
+    struct lwait *next;
+    struct call *c;                     /* (synchronous) */
+    int pid;
+    uint64_t h, iosb, off, len;
+    dev_t dev;
+    ino_t ino;
+    int excl;
+    struct obj *event;
+} *lwaits;
+
+/* the range free for it (0), held against it (1), the table full (-1); granted: recorded */
+static int lock_take(int pid, uint64_t h, dev_t dev, ino_t ino, uint64_t off, uint64_t len, int excl)
+{
+    int fr = -1;
+    for (int i = 0; i < NLOCK; i++) {
+        struct flock_nt *l = &flocks[i];
+        if (!l->pid || !process_alive(l->pid)) {
+            l->pid = 0;
+            if (fr < 0)
+                fr = i;
+            continue;
+        }
+        if (l->dev != dev || l->ino != ino || !len || !l->len || off >= l->off + l->len || l->off >= off + len)
+            continue;
+        if (l->excl || excl)
+            return 1;
+    }
+    if (fr < 0)
+        return -1;
+    flocks[fr] = (struct flock_nt){ pid, h, dev, ino, off, len, excl };
+    return 0;
+}
+
+/* a range let go: the waiting asked again, in their order */
+static void locks_retry(void)
+{
+    for (struct lwait **p = &lwaits; *p;) {
+        struct lwait *w = *p;
+        int r = process_alive(w->pid) && handle_get(w->pid, w->h, H_FILE)
+                ? lock_take(w->pid, w->h, w->dev, w->ino, w->off, w->len, w->excl) : 2;
+        if (r == 1) {
+            p = &w->next;
+            continue;
+        }
+        *p = w->next;
+        uint32_t st = r == 0 ? STATUS_SUCCESS : r < 0 ? STATUS_INSUFFICIENT_RESOURCES : 0xC0000120 /* CANCELLED */;
+        if (w->c) {
+            done(w->c, r == 2 && !process_alive(w->pid) ? st : iosb(w->c, w->iosb, st, 0));
+        } else if (r != 2 || process_alive(w->pid)) {
+            uint64_t b[2] = { st, 0 };
+            if (w->iosb)
+                poke(w->pid, w->iosb, b, sizeof b);
+            if (w->event)
+                event_obj_set(w->event, 1);
+        }
+        obj_put(w->event);
+        free(w);
+        waits_wake(0);
+    }
+}
+
+/* (a handle closed: its locks dropped, its waiting ones cancelled) */
 void file_locks_drop(int pid, uint64_t h)
 {
     for (int i = 0; i < NLOCK; i++)
         if (flocks[i].pid == pid && flocks[i].h == h)
             flocks[i].pid = 0;
+    for (struct lwait *w = lwaits; w; w = w->next)
+        if (w->pid == pid && w->h == h)
+            w->h = ~0ull;               /* (no such handle: cancelled below) */
+    locks_retry();
+}
+
+/* (a process gone: its locks and waiting ones go) */
+void file_locks_process_gone(int pid)
+{
+    for (int i = 0; i < NLOCK; i++)
+        if (flocks[i].pid == pid)
+            flocks[i].pid = 0;
+    for (struct lwait **p = &lwaits; *p;) {
+        struct lwait *w = *p;
+        if (w->pid != pid) {
+            p = &w->next;
+            continue;
+        }
+        *p = w->next;
+        if (w->c)
+            unask(w->c), free(w->c);
+        obj_put(w->event);
+        free(w);
+    }
+    locks_retry();
 }
 
 /* NtLockFile(file, event, apc, apc context, IOSB, offset *, length *, key, fail immediately, exclusive) */
@@ -1476,28 +1565,34 @@ void nt_lock_file(struct call *c)
         done(c, STATUS_INVALID_PARAMETER);
         return;
     }
-    int excl = (uint8_t)arg(c, 9) != 0, fr = -1;
-    for (int i = 0; i < NLOCK; i++) {
-        struct flock_nt *l = &flocks[i];
-        if (!l->pid || !process_alive(l->pid)) {
-            l->pid = 0;
-            if (fr < 0)
-                fr = i;
-            continue;
-        }
-        if (l->dev != dev || l->ino != ino || !len || !l->len || off >= l->off + l->len || l->off >= off + len)
-            continue;
-        if (l->excl || excl) {          /* (a wait for it: not yet; refused now, as FailImmediately would be) */
-            done(c, iosb(c, arg(c, 4), 0xC0000055 /* STATUS_LOCK_NOT_GRANTED */, 0));
-            return;
-        }
-    }
-    if (fr < 0) {
+    int excl = (uint8_t)arg(c, 9) != 0;
+    int r = lock_take(c->q.pid, arg(c, 0), dev, ino, off, len, excl);
+    if (r < 0) {
         done(c, STATUS_INSUFFICIENT_RESOURCES);
         return;
     }
-    flocks[fr] = (struct flock_nt){ c->q.pid, arg(c, 0), dev, ino, off, len, excl };
-    done(c, iosb(c, arg(c, 4), STATUS_SUCCESS, 0));
+    if (!r) {
+        done(c, iosb(c, arg(c, 4), STATUS_SUCCESS, 0));
+        return;
+    }
+    struct lwait *w = (uint8_t)arg(c, 8) ? 0 : calloc(1, sizeof *w);
+    if (!w) {                           /* (FailImmediately) */
+        done(c, iosb(c, arg(c, 4), 0xC0000055 /* STATUS_LOCK_NOT_GRANTED */, 0));
+        return;
+    }
+    *w = (struct lwait){ 0, 0, c->q.pid, arg(c, 0), arg(c, 4), off, len, dev, ino, excl, 0 };
+    if (arg(c, 1))
+        w->event = event_ref(c->q.pid, arg(c, 1));
+    struct lwait **p = &lwaits;
+    while (*p)
+        p = &(*p)->next;
+    *p = w;
+    if (w->event) {                     /* (overlapped: answered now, done later) */
+        event_obj_set(w->event, 0);
+        done(c, iosb(c, arg(c, 4), STATUS_PENDING, 0));
+    } else {
+        w->c = c;
+    }
 }
 
 /* NtUnlockFile(file, IOSB, offset *, length *, key): that very range */
@@ -1516,6 +1611,7 @@ void nt_unlock_file(struct call *c)
         if (flocks[i].pid == c->q.pid && flocks[i].h == arg(c, 0) && flocks[i].off == off && flocks[i].len == len) {
             flocks[i].pid = 0;
             done(c, iosb(c, arg(c, 1), STATUS_SUCCESS, 0));
+            locks_retry();
             return;
         }
     done(c, iosb(c, arg(c, 1), 0xC000007E /* STATUS_RANGE_NOT_LOCKED */, 0));

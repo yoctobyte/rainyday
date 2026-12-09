@@ -110,6 +110,7 @@ void obj_put(struct obj *o);                    /* a handle's reference dropped 
 struct obj *obj_get(struct obj *o);             /* another one (0: 0) */
 int process_alive(int pid);                     /* NOT knows it (not gone) */
 struct handle *handle_get(int pid, uint64_t h, int kind);
+void file_locks_process_gone(int pid);
 void file_locks_drop(int pid, uint64_t h);              /* nt_file.c: a closed handle's byte-range locks */   /* 0: none of that kind */
 uint64_t handle_new(int pid, int kind, struct handle **out);/* 0: no room */
 void handle_free(int pid, uint64_t h);

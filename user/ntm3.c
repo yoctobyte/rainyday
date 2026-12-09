@@ -64,6 +64,14 @@ static LONG CALLBACK handler(EXCEPTION_POINTERS *e)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* LockFileEx that waits (exclusive, no FAIL_IMMEDIATELY) on the handle given: 1 when granted */
+static DWORD WINAPI lock_waiter(void *p)
+{
+    OVERLAPPED o = { 0 };
+    o.Offset = 10;
+    return LockFileEx((HANDLE)p, LOCKFILE_EXCLUSIVE_LOCK, 0, 5, 0, &o);
+}
+
 static DWORD WINAPI worker(void *p)
 {
     say("ntm3: thread runs\n");
@@ -442,6 +450,30 @@ void start(void)
         HANDLE b = CreateFileW(t1, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
         BOOL l1 = LockFile(a, 0, 0, 100, 0), l2 = LockFile(b, 50, 0, 10, 0), l3 = LockFile(b, 200, 0, 10, 0);
         BOOL k1 = UnlockFile(a, 0, 0, 100, 0), l4 = LockFile(b, 50, 0, 10, 0), k2 = UnlockFile(a, 0, 0, 100, 0);
+        /* a lock that waits: granted once the range is let go (a thread's, then an overlapped one's event) */
+        BOOL m1 = LockFile(a, 0, 0, 40, 0);       /* (b holds 50..59 still) */
+        HANDLE lt = CreateThread(0, 0, lock_waiter, b, 0, 0);
+        DWORD early = WaitForSingleObject(lt, 300), got = 0;
+        BOOL m2 = UnlockFile(a, 0, 0, 40, 0);
+        DWORD late = WaitForSingleObject(lt, 5000);
+        GetExitCodeThread(lt, &got);
+        CloseHandle(lt);
+        OVERLAPPED ov = { 0 };
+        ov.hEvent = CreateEventW(0, TRUE, FALSE, 0);
+        ov.Offset = 10;
+        BOOL m3 = LockFileEx(a, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov);      /* (b holds 10..14: waits) */
+        DWORD pend = GetLastError(), e1 = WaitForSingleObject(ov.hEvent, 200);
+        BOOL m4 = UnlockFile(b, 10, 0, 5, 0);
+        DWORD e2 = WaitForSingleObject(ov.hEvent, 5000), ovn = 0;
+        BOOL m5 = GetOverlappedResult(a, &ov, &ovn, FALSE), m6 = UnlockFile(a, 10, 0, 1, 0);
+        CloseHandle(ov.hEvent);
+        if (m1 && early == WAIT_TIMEOUT && m2 && late == WAIT_OBJECT_0 && got == 1 && !m3 && pend == ERROR_IO_PENDING &&
+            e1 == WAIT_TIMEOUT && m4 && e2 == WAIT_OBJECT_0 && m5 && m6)
+            say("ntm3: a lock waits till the range is let go\n");
+        else
+            say_num("ntm3: waiting locks", (unsigned long long)m1 << 40 | (unsigned long long)early << 28 | m2 << 27 |
+                    late << 20 | got << 19 | m3 << 18 | (pend & 0x3FF) << 8 | (e1 != 0) << 7 | m4 << 6 | (e2 != 0) << 5 |
+                    m5 << 4 | m6 << 3);
         CloseHandle(b);                 /* (its locks go with it) */
         BOOL l5 = LockFile(a, 55, 0, 1, 0);
         CloseHandle(a);
