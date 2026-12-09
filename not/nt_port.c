@@ -57,8 +57,8 @@ struct lport {
 };
 static struct lport *ports;
 
-/* a call waiting: a client for its reply, a server for a message */
-enum { W_REPLY, W_RECV };
+/* a call waiting: a client for its reply, a server for a message, a thread for a completion packet */
+enum { W_REPLY, W_RECV, W_IOCP };
 struct lwait {
     struct lwait *next;
     int kind;
@@ -68,6 +68,8 @@ struct lwait {
     uint64_t buf, ctxp;                 /* the reply's or the message's buffer; W_RECV: where its context goes */
     uint64_t deadline;                  /* (W_RECV: CLOCK_MONOTONIC ns; 0 none) */
     int listen;                         /* (W_RECV: NtListenPort's, connection requests only) */
+    struct iocp *q;                     /* (W_IOCP: the port; buf the key's, ctxp the context's, iosbp the status') */
+    uint64_t iosbp;
 };
 static struct lwait *lwaits;
 static uint32_t next_id = 1;
@@ -208,9 +210,13 @@ static void unlink_wait(struct lwait *w)
         }
 }
 
+static void iocp_put(struct iocp *q);
+
 static void wait_free(struct lwait *w)
 {
     unlink_wait(w);
+    if (w->q)
+        iocp_put(w->q);
     struct lport *p = w->p;
     free(w);
     if (p) {
@@ -606,7 +612,7 @@ void ports_tick(void)
     uint64_t now = 0;
     for (struct lwait *w = lwaits, *nx; w; w = nx) {
         nx = w->next;
-        if (w->kind != W_RECV || !w->deadline)
+        if ((w->kind != W_RECV && w->kind != W_IOCP) || !w->deadline)
             continue;
         if (!now)
             now = mono();
@@ -676,8 +682,11 @@ void port_handle_close(struct handle *h)
     if (!p)
         return;
     h->x[0] = 0;
+    p->held++;                          /* (kept through port_closed: its PORT_CLOSED message, delivered at once to
+                                           a waiting server, lets go of it) */
     if (--p->handles == 0)
         port_closed(p);
+    p->held--;
     lp_put(p);
 }
 
@@ -710,6 +719,220 @@ int ports_gone(uint64_t tag)
             return 1;
         }
     return 0;
+}
+
+/* ---- I/O completion ports: NtCreateIoCompletion(handle*, access, oa, threads), NtOpenIoCompletion,
+   NtSetIoCompletion(port, key, context, status, information): a packet queued; NtRemoveIoCompletion(port, key*,
+   context*, iosb*, timeout*): the first packet, or the call waits for one (first come, first served);
+   NtQueryIoCompletion: the packets queued. (Files bound to a port: not yet) ---- */
+
+struct ipkt {
+    struct ipkt *next;
+    uint64_t key, ctx, status, info;
+};
+struct iocp {
+    struct iocp *next;
+    int refs;                           /* handles and waits */
+    char name[256];
+    struct ipkt *q, **qend;
+    uint32_t n;
+};
+static struct iocp *iocps;
+
+static void iocp_put(struct iocp *q)
+{
+    if (--q->refs > 0)
+        return;
+    while (q->q) {
+        struct ipkt *k = q->q;
+        q->q = k->next;
+        free(k);
+    }
+    for (struct iocp **pp = &iocps; *pp; pp = &(*pp)->next)
+        if (*pp == q) {
+            *pp = q->next;
+            break;
+        }
+    free(q);
+}
+
+static struct iocp *iocp_of(struct call *c, uint64_t h)
+{
+    struct handle *x = handle_get(c->q.pid, h, H_IOCP);
+    return x ? (struct iocp *)(uintptr_t)x->x[0] : 0;
+}
+
+static void iocp_open(struct call *c, int create)
+{
+    char name[256] = "";
+    uint32_t st = arg(c, 2) ? read_oa_name(c, arg(c, 2), name, sizeof name) : 0;
+    if (st) {
+        done(c, st);
+        return;
+    }
+    struct iocp *q = 0;
+    if (name[0])
+        for (q = iocps; q && strcasecmp(q->name, name); q = q->next)
+            ;
+    if (!q && !create) {
+        done(c, STATUS_OBJECT_NAME_NOT_FOUND);
+        return;
+    }
+    if (q && create) {
+        done(c, STATUS_OBJECT_NAME_COLLISION_);
+        return;
+    }
+    if (!q) {
+        q = calloc(1, sizeof *q);
+        if (!q) {
+            done(c, STATUS_NO_MEMORY);
+            return;
+        }
+        snprintf(q->name, sizeof q->name, "%s", name);
+        q->qend = &q->q;
+        q->next = iocps;
+        iocps = q;
+    }
+    struct handle *h;
+    uint64_t hv = handle_new(c->q.pid, H_IOCP, &h);
+    if (!hv) {
+        if (!q->refs)
+            q->refs = 1, iocp_put(q);
+        done(c, STATUS_INSUFFICIENT_RESOURCES);
+        return;
+    }
+    h->x[0] = (uint64_t)(uintptr_t)q;
+    q->refs++;
+    done(c, poke(c->q.pid, arg(c, 0), &hv, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+}
+
+void nt_create_io_completion(struct call *c) { iocp_open(c, 1); }
+void nt_open_io_completion(struct call *c) { iocp_open(c, 0); }
+
+void iocp_handle_close(struct handle *h)
+{
+    struct iocp *q = (struct iocp *)(uintptr_t)h->x[0];
+    h->x[0] = 0;
+    if (q)
+        iocp_put(q);
+}
+
+void iocp_handle_dup(struct handle *h)
+{
+    struct iocp *q = (struct iocp *)(uintptr_t)h->x[0];
+    if (q)
+        q->refs++;
+}
+
+/* a packet to a waiter: its key, context, status; 0 if its memory is gone (the packet then queued) */
+static int iocp_give(struct lwait *w, const struct ipkt *k)
+{
+    struct call *c = w->c;
+    uint64_t sb[2] = { k->status, k->info };
+    if ((w->buf && poke(c->q.pid, w->buf, &k->key, 8)) || (w->ctxp && poke(c->q.pid, w->ctxp, &k->ctx, 8)) ||
+        (w->iosbp && poke(c->q.pid, w->iosbp, sb, 16))) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return 0;
+    }
+    done(c, STATUS_SUCCESS);
+    return 1;
+}
+
+void nt_set_io_completion(struct call *c)
+{
+    struct iocp *q = iocp_of(c, arg(c, 0));
+    if (!q) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    struct ipkt k = { 0, arg(c, 1), arg(c, 2), (uint32_t)arg(c, 3), arg(c, 4 /* (5th: on the stack) */) };
+    for (struct lwait *w = lwaits; w; w = w->next)
+        if (w->kind == W_IOCP && w->q == q) {
+            int ok = iocp_give(w, &k);
+            wait_free(w);
+            if (ok) {
+                done(c, STATUS_SUCCESS);
+                return;
+            }
+            break;
+        }
+    struct ipkt *p = malloc(sizeof *p);
+    if (!p) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    *p = k;
+    *q->qend = p;
+    q->qend = &p->next;
+    q->n++;
+    done(c, STATUS_SUCCESS);
+}
+
+void nt_remove_io_completion(struct call *c)
+{
+    struct iocp *q = iocp_of(c, arg(c, 0));
+    if (!q) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    struct lwait tmp = { 0 };
+    tmp.c = c, tmp.buf = arg(c, 1), tmp.ctxp = arg(c, 2), tmp.iosbp = arg(c, 3);
+    if (q->q) {
+        struct ipkt *k = q->q;
+        q->q = k->next;
+        if (!q->q)
+            q->qend = &q->q;
+        q->n--;
+        iocp_give(&tmp, k);
+        free(k);
+        return;
+    }
+    uint64_t deadline = 0;
+    if (arg(c, 4)) {
+        int64_t t;
+        if (peek(c->q.pid, arg(c, 4), &t, 8)) {
+            done(c, STATUS_ACCESS_VIOLATION);
+            return;
+        }
+        if (t >= 0) {                   /* (absolute times: as now; 0: a poll) */
+            done(c, STATUS_TIMEOUT_);
+            return;
+        }
+        deadline = mono() + (uint64_t)(-t) * 100;
+    }
+    struct lwait *w = calloc(1, sizeof *w);
+    if (!w) {
+        done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    *w = tmp;
+    w->kind = W_IOCP, w->q = q, w->deadline = deadline;
+    q->refs++;
+    struct lwait **pp = &lwaits;        /* (at the end: first come, first served) */
+    while (*pp)
+        pp = &(*pp)->next;
+    *pp = w;
+}
+
+/* NtQueryIoCompletion(port, IoCompletionBasicInformation 0, out, length, *length): Depth, the packets queued */
+void nt_query_io_completion(struct call *c)
+{
+    struct iocp *q = iocp_of(c, arg(c, 0));
+    if (!q) {
+        done(c, STATUS_INVALID_HANDLE);
+        return;
+    }
+    int32_t depth = (int32_t)q->n;
+    if (arg(c, 1) != 0 || arg(c, 3) < 4) {
+        done(c, arg(c, 1) ? STATUS_INVALID_PARAMETER : 0xC0000004u /* STATUS_INFO_LENGTH_MISMATCH */);
+        return;
+    }
+    uint32_t len = 4;
+    if (poke(c->q.pid, arg(c, 2), &depth, 4) || (arg(c, 4) && poke(c->q.pid, arg(c, 4), &len, 4))) {
+        done(c, STATUS_ACCESS_VIOLATION);
+        return;
+    }
+    done(c, STATUS_SUCCESS);
 }
 
 /* ---- NOT's own: the reference monitor's command port ---- */

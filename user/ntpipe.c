@@ -86,6 +86,22 @@ static DWORD WINAPI lpc_server(void *p)
     return 0;
 }
 
+static HANDLE iocp_port, work_done;
+static DWORD WINAPI iocp_taker(void *p)
+{
+    (void)p;
+    DWORD n = 0;
+    ULONG_PTR key = 0;
+    OVERLAPPED *ov = 0;
+    BOOL ok = GetQueuedCompletionStatus(iocp_port, &n, &key, &ov, 5000);
+    return ok && n == 9 && key == 11 ? 0 : 1;
+}
+static DWORD WINAPI work_item(void *p)
+{
+    SetEvent((HANDLE)p);
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -203,6 +219,32 @@ int main(void)
         if (!lc && le == ERROR_IO_PENDING && lw == WAIT_TIMEOUT && !rr && re == ERROR_IO_PENDING && cx && !gr &&
             ge == ERROR_OPERATION_ABORTED && fl)
             printf("ntpipe: cancel and flush right\n");
+    }
+    {   /* I/O completion ports: a packet posted and taken; none: a timeout; a thread waiting woken by one; the
+           thread pool's work item run */
+        iocp_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
+        BOOL p1 = PostQueuedCompletionStatus(iocp_port, 5, 7, (OVERLAPPED *)0x1000);
+        DWORD n = 0;
+        ULONG_PTR key = 0;
+        OVERLAPPED *ov = 0;
+        BOOL g1 = GetQueuedCompletionStatus(iocp_port, &n, &key, &ov, 1000);
+        int right1 = g1 && n == 5 && key == 7 && ov == (OVERLAPPED *)0x1000;
+        BOOL g2 = GetQueuedCompletionStatus(iocp_port, &n, &key, &ov, 50);
+        DWORD e2 = GetLastError();
+        HANDLE t = CreateThread(0, 0, iocp_taker, 0, 0, 0);
+        Sleep(100);
+        PostQueuedCompletionStatus(iocp_port, 9, 11, 0);
+        DWORD tw = WaitForSingleObject(t, 3000), tx = 99;
+        GetExitCodeThread(t, &tx);
+        CloseHandle(t);
+        CloseHandle(iocp_port);
+        work_done = CreateEventW(0, TRUE, FALSE, 0);
+        BOOL q = QueueUserWorkItem(work_item, work_done, WT_EXECUTEDEFAULT);
+        DWORD ww = WaitForSingleObject(work_done, 3000);
+        printf("ntpipe: completion port %d %d; %d %lu %s; waiter %lu %lu; work item %d %lu\n", p1, right1, g2, e2,
+               ov ? "packet" : "none", tw, tx, q, ww);
+        if (p1 && right1 && !g2 && e2 == WAIT_TIMEOUT && !ov && tw == WAIT_OBJECT_0 && tx == 0 && q && ww == WAIT_OBJECT_0)
+            printf("ntpipe: completion port right\n");
     }
     {   /* LPC: a port served by a thread: the connection's information changed by the server, a request answered
            (the server's context with it), the client's close told; an unknown port's name not found */

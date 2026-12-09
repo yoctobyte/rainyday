@@ -85,7 +85,7 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -124,6 +124,8 @@ void port_handle_dup(struct handle *h);
 int ports_gone(uint64_t tag);
 void ports_tick(void);
 void ports_init(void);
+void iocp_handle_close(struct handle *h);
+void iocp_handle_dup(struct handle *h);
 struct obj *event_named_new(const char *name, int set, int manual);   /* NOT's own, kept (nt_sync.c) */
 struct obj *event_ref(int pid, uint64_t h);     /* an event's object, referenced (0: not an event) */
 void event_obj_set(struct obj *o, int set);
@@ -131,6 +133,8 @@ void process_gone(int pid);
 
 /* the handlers (by name, in not.c's table) */
 typedef void handler(struct call *c);
+handler nt_create_io_completion, nt_open_io_completion, nt_set_io_completion, nt_remove_io_completion,
+        nt_query_io_completion;
 handler nt_flush_buffers_file, nt_cancel_io_file, nt_cancel_io_file_ex;
 handler nt_create_port, nt_listen_port, nt_accept_connect_port, nt_complete_connect_port, nt_request_port,
         nt_reply_port, nt_reply_wait_receive_port, nt_reply_wait_receive_port_ex;

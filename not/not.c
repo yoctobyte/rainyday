@@ -244,6 +244,8 @@ void handle_free(int pid, uint64_t h)
             pipe_handle_close(x);
         if (x->kind == H_PORT)
             port_handle_close(x);
+        if (x->kind == H_IOCP)
+            iocp_handle_close(x);
         if (x->kind == H_FILE)
             file_locks_drop(pid, h);
         free(x->name);
@@ -338,6 +340,8 @@ void nt_duplicate_object(struct call *c)
         pipe_handle_dup(h);
     if (h->kind == H_PORT)
         port_handle_dup(h);
+    if (h->kind == H_IOCP)
+        iocp_handle_dup(h);
     if (s->fd >= 0) {                   /* (the fd duplicated in the process: the same open file, as NT's object) */
         c->v[5] = hv, c->v[6] = (uint64_t)s->fd;
         delegate(c, duplicated_fd, L_dup, (uint64_t)s->fd, 0, 0, 0, 0, 0);
@@ -360,6 +364,8 @@ void process_gone(int pid)
             pipe_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_PORT)
             port_handle_close(&cl->h[i]);
+        if (cl->h[i].kind == H_IOCP)
+            iocp_handle_close(&cl->h[i]);
         free(cl->h[i].name);
         free(cl->h[i].path);
         obj_put(cl->h[i].o);
@@ -837,6 +843,11 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtSecureConnectPort", nt_secure_connect_port },
     { "NtRequestWaitReplyPort", nt_request_wait_reply_port },
     { "NtCreatePort", nt_create_port },
+    { "NtCreateIoCompletion", nt_create_io_completion },
+    { "NtOpenIoCompletion", nt_open_io_completion },
+    { "NtSetIoCompletion", nt_set_io_completion },
+    { "NtRemoveIoCompletion", nt_remove_io_completion },
+    { "NtQueryIoCompletion", nt_query_io_completion },
     { "NtFlushBuffersFile", nt_flush_buffers_file },
     { "NtCancelIoFile", nt_cancel_io_file },
     { "NtCancelIoFileEx", nt_cancel_io_file_ex },
