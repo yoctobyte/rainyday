@@ -1,0 +1,44 @@
+---
+id: 0096
+type: feature
+area: proc
+prio: 30
+parent: 
+blocked-by:
+owner:
+created: 2026-12-10
+summary: clock reads are plain system calls (about 4 us in the VM; getppid about 1.1 us); a vDSO with a vvar page makes clock_gettime/gettimeofday/time user-space reads, time namespaces included
+---
+
+# 0096 vDSO: clock_gettime, gettimeofday and time without a system call
+
+rainyday-userspace measured (0085, in the KVM test VM): clock_gettime
+costs about 4 us and getppid about 1.1 us. Rainyday has no vDSO, so every
+clock read is a full system call. NOT and Wine read the clock often (NT
+calls, timeouts), and so do most event loops.
+
+Linux's shape: AT_SYSINFO_EHDR points at a small ELF (vdso) mapped into
+every process, plus a read-only vvar page the kernel updates on each tick:
+a sequence counter, the base time per clock, and the TSC values to
+interpolate from (invariant TSC only; fall back to the system call
+otherwise). Exported: __vdso_clock_gettime, __vdso_gettimeofday,
+__vdso_time, __vdso_clock_getres, __vdso_getcpu. musl and glibc pick them
+up from the auxv.
+
+Time namespaces (0095): a process inside a namespace with nonzero offsets
+needs a vvar page of its own (Linux swaps in a timens page), or its vDSO
+falls back to the system call. The latter is fine to start with.
+
+Also worth a look while measuring: 1.1 us for getppid is slow for KVM
+(Linux is under 0.1 us); see where the syscall entry and exit spend it
+(0060 did pipes).
+
+Done when: a process's auxv has AT_SYSINFO_EHDR; clock_gettime for
+REALTIME/MONOTONIC/BOOTTIME (and the COARSE ones) makes no system call
+(checked by a test that counts them, or by timing); results match the
+system call's, never go backwards, and follow settimeofday/adjtime and
+time-namespace offsets.
+
+## Log
+
+- 2026-12-10: opened.
