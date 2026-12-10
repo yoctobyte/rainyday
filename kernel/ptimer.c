@@ -232,10 +232,11 @@ long ptimer_settime(int id, int flags, const int64_t *its, int64_t *old)
         return 0;
     uint64_t now = clock_now(t);
     if (flags & TIMER_ABSTIME) {
-        int64_t sec = its[2];
+        int64_t sec = its[2], nsec = its[3];
+        timens_apply(t->clock, &sec, &nsec, -1);        /* (a time in the caller's time namespace: the host's) */
         if (t->clock == CLOCK_REALTIME)
             sec -= (int64_t)boot_epoch;
-        uint64_t at = to_ticks(sec, its[3]);
+        uint64_t at = to_ticks(sec, nsec);
         if (!t->cpu)
             at++;                       /* the clock reads finer than the tick */
         t->next = at > now ? at : now;

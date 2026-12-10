@@ -310,10 +310,11 @@ long sys_timerfd_settime(int fd, int flags, const int64_t *its, int64_t *old)
         if (flags & TFD_TIMER_ABSTIME) {
             /* the tick at or after the time: the clock reads the
                counter, so one more */
-            int64_t sec = its[2];
+            int64_t sec = its[2], nsec = its[3];
+            timens_apply(t->clock, &sec, &nsec, -1);    /* (the caller's time namespace's: the host's) */
             if (t->clock == 0)
                 sec -= (int64_t)boot_epoch;
-            uint64_t at = to_ticks(sec, its[3]) + 1;
+            uint64_t at = to_ticks(sec, nsec) + 1;
             t->next = at > ticks ? at : ticks;
         } else {
             t->next = ticks + to_ticks(its[2], its[3]) + 1;     /* never early */

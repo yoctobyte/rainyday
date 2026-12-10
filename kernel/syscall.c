@@ -2349,7 +2349,7 @@ struct timespec_k {
 
 /* the clocks: since boot (MONOTONIC, BOOTTIME, RAW), since 1970 (REALTIME,
    TAI, the alarm variants), or the CPU time used (in ticks) */
-static long now(int clock, struct timespec_k *ts)
+static long now_host(int clock, struct timespec_k *ts)
 {
     uint64_t ns;
     struct proc *who;
@@ -2373,6 +2373,24 @@ static long now(int clock, struct timespec_k *ts)
     if (clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE || clock == 8 || clock == 11)
         ts->sec += (int64_t)boot_epoch;
     return 0;
+}
+
+/* the clock as the caller sees it: its time namespace's offsets on MONOTONIC and BOOTTIME (0095) */
+static long now(int clock, struct timespec_k *ts)
+{
+    long r = now_host(clock, ts);
+    if (r == 0)
+        timens_apply(clock, &ts->sec, &ts->nsec, 1);
+    return r;
+}
+
+int clock_read_host(int clock, int64_t *sec, int64_t *nsec)
+{
+    struct timespec_k ts;
+    long r = now_host(clock, &ts);
+    *sec = ts.sec;
+    *nsec = ts.nsec;
+    return (int)r;
 }
 
 /* the realtime clock moves by ns (adjtimex): the boot time it counts from */

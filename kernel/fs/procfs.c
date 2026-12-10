@@ -79,7 +79,10 @@ static long gen_uptime(struct inode *ip, char *buf, size_t n)
     uint64_t u, sy, id;
     cpu_times(-1, &u, &sy, &id);
     uint64_t t = ticks, i = id / (1000000000 / HZ);
-    APPEND("%llu.%02llu %llu.%02llu\n", t / HZ, t % HZ * 100 / HZ, i / HZ, i % HZ * 100 / HZ);
+    int64_t s = (int64_t)(t / HZ), cs = (int64_t)(t % HZ * (1000000000 / HZ));
+    timens_apply(7, &s, &cs, 1);        /* (the reader's time namespace's boot time) */
+    APPEND("%llu.%02llu %llu.%02llu\n", (unsigned long long)s, (unsigned long long)(cs / 10000000),
+           i / HZ, i % HZ * 100 / HZ);
     return len;
 }
 
@@ -903,6 +906,8 @@ static struct ns *nslink_ns(struct inode *ip)
         return 0;                       /* (read or followed: for those who may trace it) */
     if (p && strcmp(ns_entries[ip->arg & 15].name, "pid_for_children") == 0)
         return pidns_children(p);
+    if (p && strcmp(ns_entries[ip->arg & 15].name, "time_for_children") == 0)
+        return timens_children(p);
     return p ? ns_of(p, ns_entries[ip->arg & 15].kind) : 0;
 }
 
@@ -1499,7 +1504,7 @@ void procfs_init(void)
 static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "comm", "maps",
                                          "limits", "exe", "cwd", "mem", "auxv", "mounts", "mountinfo",
                                          "pagemap", "environ", "cgroup", "oom_score_adj",
-                                         "uid_map", "gid_map", "setgroups", "root" };
+                                         "uid_map", "gid_map", "setgroups", "root", "timens_offsets" };
 #define MEM_FILE 9
 #define AUXV_FILE 10
 #define MOUNTS_FILE 11
@@ -1509,6 +1514,7 @@ static const char *const pid_files[] = { "stat", "statm", "status", "cmdline", "
 #define OOM_ADJ_FILE 16
 #define UID_MAP_FILE 17                 /* uid_map, gid_map, setgroups */
 #define ROOT_FILE 20
+#define TIMENS_FILE 21
 
 /* /proc/<pid>/cgroup: its place in the cgroup v2 hierarchy */
 static long gen_pid_cgroup(struct inode *ip, char *buf, size_t n)
@@ -1651,6 +1657,13 @@ static long pid_gid_map(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     return p ? userns_map_rw(p, 1, off, buf, n, write) : -ESRCH;
 }
 
+/* /proc/<pid>/timens_offsets: the time namespace its children go in (ns.c) */
+static long pid_timens_offsets(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct proc *p = proc_find(ip->arg);
+    return p ? timens_offsets_rw(p, off, buf, n, write) : -ESRCH;
+}
+
 static long pid_setgroups(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
 {
     struct proc *p = proc_find(ip->arg);
@@ -1787,6 +1800,13 @@ static void add_entries(struct proc *p)
         }
         if (i == ROOT_FILE) {
             mkgen(path, S_IFLNK | 0777, gen_pid_root, p->pid);
+            continue;
+        }
+        if (i == TIMENS_FILE) {
+            if (fs_create(fs_ipath(mount_procroot()), path, S_IFREG | 0644, &ip) == 0) {
+                ip->rw = pid_timens_offsets;
+                ip->arg = p->pid;
+            }
             continue;
         }
         if (i >= UID_MAP_FILE) {

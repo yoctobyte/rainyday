@@ -51,6 +51,10 @@ struct ns {
             int init;                   /* (the global pid of) its process 1; 0: none yet */
             int dead;                   /* its init is gone: nothing new may join */
         } pid;
+        struct {
+            int64_t off[2][2];          /* CLOCK_MONOTONIC's, CLOCK_BOOTTIME's offset: {sec, nsec 0..1e9) */
+            int entered;                /* a process is in it: the offsets are fixed (the first's always) */
+        } time;
     };
 };
 
@@ -78,6 +82,12 @@ const char *ns_kind_name(int kind);
 uint64_t ns_flag(int kind);                         /* its CLONE_NEW* */
 int ns_clone_check(uint64_t flags);                 /* 0, -EINVAL, -EPERM */
 int ns_fork(struct proc *c, struct proc *p, uint64_t flags);
+/* time namespaces (ticket 0095): the one p's children go in (unshare's, setns'); the clock as current's
+   namespace shows it (dir 1) or the host's for a time given in it (dir -1): MONOTONIC (RAW, COARSE) and
+   BOOTTIME (ALARM) only; /proc/<pid>/timens_offsets */
+struct ns *timens_children(struct proc *p);
+void timens_apply(int clock, int64_t *sec, int64_t *nsec, int dir);
+long timens_offsets_rw(struct proc *p, uint64_t off, void *buf, uint64_t n, int write);
 void ns_exit(struct proc *p);
 int ns_unshare(uint64_t flags);
 long sys_setns(long fd, uint64_t nstype);

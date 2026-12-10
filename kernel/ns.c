@@ -111,6 +111,7 @@ static void first_setup(void)
     done = 1;
     for (int k = 0; k < NS_KINDS; k++)
         ns_setup(&first[k], k, kinds[k].inum);
+    first[NS_TIME].time.entered = 1;    /* (the first's offsets: zero, for good) */
     memcpy(first[NS_UTS].uts.host, "rainyday", 9);
     memcpy(first[NS_UTS].uts.domain, "(none)", 7);
 }
@@ -323,6 +324,8 @@ static void enter(struct proc *p, int kind, struct ns *ns)
     struct ns *old = p->ns[kind];
     hold(ns);
     p->ns[kind] = ns;
+    if (kind == NS_TIME)
+        ns->time.entered = 1;           /* (its offsets fixed from now on) */
     drop(old);
 }
 
@@ -337,6 +340,8 @@ static struct ns *copy(struct proc *p, int kind)
     struct ns *from = ns_of(p, kind);
     if (kind == NS_UTS)
         ns->uts = from->uts;
+    if (kind == NS_TIME)                /* (the offsets of the one p's children go in: Linux's copy_time_ns) */
+        memcpy(ns->time.off, timens_children(p)->time.off, sizeof ns->time.off);
     if (kind == NS_CGROUP)              /* its root: where p is now (Linux's copy_cgroup_ns) */
         ns->cgroup.root = cgroup_ns_take(p);
     if (kind == NS_IPC) {               /* empty */
@@ -370,7 +375,7 @@ static int check(uint64_t flags)
 {
     uint64_t asked = 0, can = kinds[NS_UTS].flag | kinds[NS_IPC].flag | kinds[NS_MNT].flag |
                               kinds[NS_PID].flag | kinds[NS_NET].flag | kinds[NS_USER].flag |
-                              kinds[NS_CGROUP].flag;
+                              kinds[NS_CGROUP].flag | kinds[NS_TIME].flag;
     for (int k = 0; k < NS_KINDS; k++)
         asked |= flags & kinds[k].flag;
     if (!asked)
@@ -400,8 +405,20 @@ int ns_clone_check(uint64_t flags)
 int ns_fork(struct proc *c, struct proc *p, uint64_t flags)
 {
     c->pidns_child = 0;
+    c->timens_child = 0;
     for (int k = 0; k < NS_KINDS; k++) {
         c->ns[k] = 0;
+        if (k == NS_TIME) {
+            /* a thread: its process's; a process: the one p's children go in, or a new one */
+            struct ns *ns = (flags & CLONE_THREAD) ? ns_of(p, k) : timens_children(p);
+            if ((flags & kinds[k].flag) && !(ns = copy(p, k))) {
+                ns_exit(c);
+                return -ENOMEM;
+            }
+            if (ns != &first[NS_TIME])
+                enter(c, k, ns);
+            continue;
+        }
         if (k == NS_PID) {
             /* the namespace p's children go in, or a new one below it */
             struct ns *ns = pidns_children(p);
@@ -437,9 +454,13 @@ void ns_exit(struct proc *p)
     struct ns *ch = p->pidns_child;
     p->pidns_child = 0;
     drop(ch);
+    ch = p->timens_child;
+    p->timens_child = 0;
+    drop(ch);
 }
 
 static void set_children(struct proc *p, struct ns *ns);
+static void set_time_children(struct proc *p, struct ns *ns);
 
 /* unshare's part: 0, -EINVAL, -EPERM, -ENOMEM */
 int ns_unshare(uint64_t flags)
@@ -463,6 +484,8 @@ int ns_unshare(uint64_t flags)
     for (int k = 0; k < NS_KINDS; k++)
         if (made[k] && k == NS_PID)
             set_children(p, made[k]);   /* for its children; it stays where it is */
+        else if (made[k] && k == NS_TIME)
+            set_time_children(p, made[k]);      /* (the same) */
         else if (made[k])
             enter(p, k, made[k]);
     if (made[NS_MNT]) {                 /* the root and working directory, in the copy */
@@ -483,6 +506,31 @@ static void set_children(struct proc *p, struct ns *ns)
         p->pidns_child = ns;
     }
     drop(old);
+}
+
+/* the time namespace p's children go in */
+static void set_time_children(struct proc *p, struct ns *ns)
+{
+    struct ns *old = p->timens_child;
+    if (ns == ns_of(p, NS_TIME)) {
+        p->timens_child = 0;
+    } else {
+        hold(ns);
+        p->timens_child = ns;
+    }
+    drop(old);
+}
+
+struct ns *timens_children(struct proc *p)
+{
+    return p && p->timens_child ? p->timens_child : ns_of(p, NS_TIME);
+}
+
+/* into a time namespace (setns): p and its children (Linux's timens_install) */
+static void enter_time(struct proc *p, struct ns *ns)
+{
+    enter(p, NS_TIME, ns);
+    set_time_children(p, ns);
 }
 
 /* into a pid namespace (setns): for the children, and only one at or
@@ -531,6 +579,8 @@ long sys_setns(long fd, uint64_t nstype)
         for (int k = 0; k < NS_KINDS; k++)
             if ((nstype & kinds[k].flag) && k == NS_PID)
                 enter_pid(p, ns_of(t, k));
+            else if ((nstype & kinds[k].flag) && k == NS_TIME)
+                enter_time(p, ns_of(t, k));
             else if ((nstype & kinds[k].flag) && ns_of(t, k) != ns_of(p, k)) {
                 if (k == NS_MNT)
                     enter_mnt(p, ns_of(t, k));
@@ -551,6 +601,10 @@ long sys_setns(long fd, uint64_t nstype)
         return -EPERM;
     if (ns->kind == NS_PID)
         return enter_pid(p, ns);
+    if (ns->kind == NS_TIME) {
+        enter_time(p, ns);
+        return 0;
+    }
     if (ns != ns_of(p, ns->kind)) {
         if (ns->kind == NS_MNT)
             enter_mnt(p, ns);
@@ -794,4 +848,110 @@ int pidns_levels(int gpid, struct ns *from, int *nrs, int max)
     for (int l = top; l <= deepest && n < max; l++)
         nrs[n++] = l == 0 ? gpid : r->nr[l];
     return n;
+}
+
+/* ---- time namespaces (ticket 0095): offsets to CLOCK_MONOTONIC and CLOCK_BOOTTIME, as Linux's.
+   Rainyday has no vDSO: every clock read is a system call, which adds them (syscall.c's now()); a
+   time given in a namespace (an absolute timer, deadline) is taken back to the host's here ---- */
+
+static int timens_which(int clock)
+{
+    if (clock == 1 || clock == 4 || clock == 6)     /* MONOTONIC, MONOTONIC_RAW, MONOTONIC_COARSE */
+        return 0;
+    if (clock == 7 || clock == 9)                   /* BOOTTIME, BOOTTIME_ALARM */
+        return 1;
+    return -1;
+}
+
+void timens_apply(int clock, int64_t *sec, int64_t *nsec, int dir)
+{
+    int w = timens_which(clock);
+    struct ns *ns = current ? ns_of(current, NS_TIME) : &first[NS_TIME];
+    if (w < 0 || ns == &first[NS_TIME])
+        return;
+    int64_t s = *sec + dir * ns->time.off[w][0], n = *nsec + dir * ns->time.off[w][1];
+    while (n < 0)
+        n += 1000000000, s--;
+    while (n >= 1000000000)
+        n -= 1000000000, s++;
+    if (s < 0)                          /* (before the host's clock began: its start) */
+        s = n = 0;
+    *sec = s, *nsec = n;
+}
+
+/* /proc/<pid>/timens_offsets: the namespace its children go in; "monotonic SEC NSEC", "boottime ...".
+   Written (lines "CLOCK SEC NSEC", CLOCK 1 or 7 or the name) before a process is in it, with CAP_SYS_TIME */
+long timens_offsets_rw(struct proc *p, uint64_t off, void *buf, uint64_t n, int write)
+{
+    struct ns *ns = timens_children(p);
+    if (!write) {
+        char t[96];
+        long len = ksnprintf(t, sizeof t, "monotonic %lld %lld\nboottime %lld %lld\n",
+                             (long long)ns->time.off[0][0], (long long)ns->time.off[0][1],
+                             (long long)ns->time.off[1][0], (long long)ns->time.off[1][1]);
+        if (off >= (uint64_t)len)
+            return 0;
+        if (n > (uint64_t)len - off)
+            n = (uint64_t)len - off;
+        memcpy(buf, t + off, n);
+        return (long)n;
+    }
+    if (!capable(CAP_SYS_TIME))
+        return -EPERM;
+    if (ns->time.entered)
+        return -EACCES;                 /* (fixed once a process is in it; the first's always) */
+    if (off != 0 || n == 0 || n > 256)
+        return -EINVAL;
+    char t[257];
+    memcpy(t, buf, n);
+    t[n] = 0;
+    int64_t want[2][2];
+    memcpy(want, ns->time.off, sizeof want);
+    for (char *l = t; *l;) {
+        while (*l == ' ' || *l == '\n')
+            l++;
+        if (!*l)
+            break;
+        int w = -1;
+        if (!strncmp(l, "monotonic", 9))
+            w = 0, l += 9;
+        else if (!strncmp(l, "boottime", 8))
+            w = 1, l += 8;
+        else {
+            long c = 0;
+            while (*l >= '0' && *l <= '9')
+                c = c * 10 + (*l++ - '0');
+            w = c == 1 ? 0 : c == 7 ? 1 : -1;
+        }
+        int64_t v[2];
+        for (int i = 0; i < 2; i++) {
+            while (*l == ' ' || *l == '\t')
+                l++;
+            int neg = *l == '-';
+            if (neg)
+                l++;
+            if (*l < '0' || *l > '9')
+                return -EINVAL;
+            int64_t x = 0;
+            while (*l >= '0' && *l <= '9') {
+                if (x > 1000000000000LL)
+                    return -ERANGE;
+                x = x * 10 + (*l++ - '0');
+            }
+            v[i] = neg ? -x : x;
+        }
+        while (*l == ' ' || *l == '\t')
+            l++;
+        if (w < 0 || (*l && *l != '\n') || v[1] < 0 || v[1] >= 1000000000)
+            return -EINVAL;
+        /* (the clock it gives must not go below 0 now: Linux's ERANGE) */
+        int64_t s, ns_;
+        if (clock_read_host(w ? 7 : 1, &s, &ns_) < 0)
+            return -EINVAL;
+        if (s + v[0] + (ns_ + v[1] >= 1000000000 ? 1 : 0) < 0)
+            return -ERANGE;
+        want[w][0] = v[0], want[w][1] = v[1];
+    }
+    memcpy(ns->time.off, want, sizeof want);
+    return (long)n;
 }

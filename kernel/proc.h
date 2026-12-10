@@ -248,6 +248,7 @@ struct proc {
     uint32_t walk_resolve;      /* openat2's RESOLVE_ flags, for the path walk (fs/ramfs.c) while it opens */
     int exec_gains;             /* in an exec that gains privilege, until its ids are the new ones */
     struct ns *net_use;         /* during a socket's syscall: its network namespace (net_now) */
+    struct ns *timens_child;    /* the time namespace its children go in (unshare, setns); 0: its own */
     struct ns *pidns_child;     /* the pid namespace its children go in (unshare, setns); 0: its own */
     struct { uint64_t cur, max; } rlim[NRLIMIT];    /* getrlimit/setrlimit */
     int nice;                   /* -20 (favoured) .. 19 */
@@ -457,7 +458,8 @@ long sys_futex2_wait(uint64_t uaddr, uint64_t val, uint64_t mask, unsigned flags
                      int clock);
 long sys_futex2_requeue(unsigned long uw, unsigned flags, int n, int n2);
 /* syscall.c: a clock's time; the tick a relative time from now comes at */
-int clock_read(int clock, int64_t *sec, int64_t *nsec);
+int clock_read(int clock, int64_t *sec, int64_t *nsec);          /* as current's time namespace shows it */
+int clock_read_host(int clock, int64_t *sec, int64_t *nsec);     /* the host's */
 uint64_t ticks_after(int64_t sec, int64_t nsec);
 struct proc *proc_leader(struct proc *p);       /* the first thread of p's process */
 int signal_send_process(struct proc *p, int sig);   /* to some thread of p's process */

@@ -32,6 +32,12 @@ int main(int argc, char **argv)
         no_timens = 1;
         printf("ntsynctest: no time namespaces: wait_any_monotonic_timens left out\n");
     }
+    /* its timens test moves CLOCK_MONOTONIC 10 s back, which Linux (and Rainyday) refuse (ERANGE) while
+       the clock is under 10 s: a test VM is often that young */
+    struct timespec up;
+    clock_gettime(CLOCK_MONOTONIC, &up);
+    if (!no_timens && up.tv_sec < 12)
+        sleep((unsigned)(12 - up.tv_sec));
     (void)argc;
     fflush(stdout);
     pid_t p = fork();
