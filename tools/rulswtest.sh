@@ -136,6 +136,7 @@ if [[ -n $ros ]]; then
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
   m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun")
+  [[ -n ${BBTELNETD:-} ]] && m2+=("usr/lib/bbtel/busybox=$BBTELNETD")    # (BBTELNETD=a busybox with devpts' telnetd: ReactOS's telnet to it)
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
   else
@@ -209,6 +210,14 @@ if [ -e /bin/nthello.exe ]; then
    printf 'sleep 3000\nsend \\r\nsleep 500\nsend echo hi-$((6*7))\\r\nwait hi-42\nsleep 300\nkill\n' > tel.in
    timeout 40 ptyrun /tmp/tel.raw tel.in 30 $S/telnet.exe 127.0.0.1 2323; echo "rulsw: app telnet: status $?"
    tr -d '\033\000' < /tmp/tel.raw | sed "s|^|rulsw: app telnet> |" | tail -30; echo; kill $tp; sed "s|^|rulsw: app telnetd: |" /tmp/td.err
+   if [ -x /usr/lib/bbtel/busybox ]; then          # (a real telnet server: options negotiated, a shell on a pty)
+     /usr/lib/bbtel/busybox telnetd -F -p 2324 -l /bin/sh 2> /tmp/td2.err & tp=$!; sleep 1
+     printf 'sleep 3000\nsend \\r\nsleep 500\nsend echo td-$((6*7))\\r\nwait td-42\nsleep 300\nkill\n' > tel2.in
+                                        # (the first Enter: busybox telnetd lets a NAWS sent in pieces, as this
+                                        #  telnet does, through to the shell (its own 'BUG: incomplete'): a junk line)
+     timeout 40 ptyrun /tmp/tel2.raw tel2.in 30 $S/telnet.exe 127.0.0.1 2324; echo "rulsw: app telnetd: status $?"
+     tr -d '\033\000' < /tmp/tel2.raw | sed "s|^|rulsw: app telnetd> |" | tail -12; echo; kill $tp; sed "s|^|rulsw: app telnetd err: |" /tmp/td2.err
+   fi
    )
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
@@ -576,6 +585,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need "^rulsw: app ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right"
   need '^rulsw: app ntcon: status 58$'                                   # (no handler: ExitProcess(CONTROL_C_EXIT))
   need '^rulsw: app telnet> .*hi-42'                                     # (ReactOS's telnet in NOT's console)
+  [[ -n ${BBTELNETD:-} ]] && need '^rulsw: app telnetd> .*td-42'          # (and against busybox's telnetd)
   if [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ftp.exe ]]; then   # (ftp patched, 0005: its buffers)
     need '^rulsw: app ftp> -rw-r--r-- .* hello.txt'
     need '^rulsw: app ftp got> hello-from-ftpd'
