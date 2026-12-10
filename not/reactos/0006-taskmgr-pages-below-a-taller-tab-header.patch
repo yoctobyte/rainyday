@@ -1,0 +1,43 @@
+diff --git a/base/applications/taskmgr/taskmgr.c b/base/applications/taskmgr/taskmgr.c
+index 6ae907df36..a3b74d0a02 100644
+--- a/base/applications/taskmgr/taskmgr.c
++++ b/base/applications/taskmgr/taskmgr.c
+@@ -510,6 +510,28 @@ static void SetUpdateSpeed(HWND hWnd)
+     }
+ }
+ 
++/* Rainyday: the pages sit at fixed pixels (15,30 / 10,32) made for Tahoma's
++   tab height; with a taller UI face (Rainyday's NOT draws the system's faces
++   in OpenDyslexic) the tabs reach over them. Each page is moved down to the
++   tab control's display area (TabCtrl_AdjustRect) where that starts lower;
++   otherwise it stays where it was. */
++static void PlacePageBelowTabs(HWND hTab, HWND hPage)
++{
++    RECT rcTab, rcPage;
++    HWND hParent = GetParent(hPage);
++
++    if (!hTab || !hPage || !TabCtrl_GetItemCount(hTab))
++        return;
++    GetWindowRect(hTab, &rcTab);
++    MapWindowPoints(NULL, hParent, (LPPOINT)&rcTab, 2);
++    TabCtrl_AdjustRect(hTab, FALSE, &rcTab);
++    GetWindowRect(hPage, &rcPage);
++    MapWindowPoints(NULL, hParent, (LPPOINT)&rcPage, 2);
++    if (rcTab.top > rcPage.top)
++        SetWindowPos(hPage, NULL, rcPage.left, rcTab.top, 0, 0,
++                     SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOZORDER);
++}
++
+ BOOL OnCreate(HWND hWnd)
+ {
+     HMENU   hMenu;
+@@ -576,6 +598,9 @@ BOOL OnCreate(HWND hWnd)
+     item.mask = TCIF_TEXT;
+     item.pszText = szTemp;
+     (void)TabCtrl_InsertItem(hTabWnd, 2, &item);
++    PlacePageBelowTabs(hTabWnd, hApplicationPage);
++    PlacePageBelowTabs(hTabWnd, hProcessPage);
++    PlacePageBelowTabs(hTabWnd, hPerformancePage);
+ 
+     /* Size everything correctly */
+     GetClientRect(hWnd, &rc);

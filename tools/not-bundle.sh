@@ -8,7 +8,7 @@
 #   ROS_SYSTEM32=dir  ReactOS's system32 (its ../winsxs, ../Fonts beside it)
 #   NOTCC="gcc ..."   how NOT is built (default static gcc); X11=0: no not-x11
 #   ROS_PATCHED=dir   Rainyday's patched DLLs (tools/ros-build.sh; default /scratch/rainyday/ros-patched):
-#                     each replaces the ISO's (comdlg32: the host desktop's file chooser)
+#                     each replaces the ISO's (comdlg32: the host desktop's file chooser), and patched programs
 set -euo pipefail
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -60,7 +60,7 @@ else
 fi
 cp "$here/../not/registry/machine.reg" "$here/../not/registry/user.reg" "$root/var/lib/not/"
 patched=${ROS_PATCHED-/scratch/rainyday/ros-patched}
-for f in "$patched"/*.dll; do        # (only those the closure took)
+for f in "$patched"/*.dll "$patched"/*.exe; do        # (only those the closure took; patched programs too: taskmgr's, msconfig's pages)
   [[ -f $f ]] || continue
   lf=$(ls "$d/system32" | grep -ix -- "${f##*/}" | head -1) || true
   [[ -n $lf ]] && cp "$f" "$d/system32/$lf"

@@ -1,0 +1,46 @@
+diff --git a/base/applications/msconfig/msconfig.c b/base/applications/msconfig/msconfig.c
+index f5067fe6f8..64f5b7ec1c 100644
+--- a/base/applications/msconfig/msconfig.c
++++ b/base/applications/msconfig/msconfig.c
+@@ -94,6 +94,28 @@ VOID DisableAllExcept(HWND hTabDlg, UINT idExcept)
+     }
+ }
+ 
++/* Rainyday: the pages sit at fixed pixels (15,30 / 10,32) made for Tahoma's
++   tab height; with a taller UI face (Rainyday's NOT draws the system's faces
++   in OpenDyslexic) the tabs reach over them. Each page is moved down to the
++   tab control's display area (TabCtrl_AdjustRect) where that starts lower;
++   otherwise it stays where it was. */
++static void PlacePageBelowTabs(HWND hTab, HWND hPage)
++{
++    RECT rcTab, rcPage;
++    HWND hParent = GetParent(hPage);
++
++    if (!hTab || !hPage || !TabCtrl_GetItemCount(hTab))
++        return;
++    GetWindowRect(hTab, &rcTab);
++    MapWindowPoints(NULL, hParent, (LPPOINT)&rcTab, 2);
++    TabCtrl_AdjustRect(hTab, FALSE, &rcTab);
++    GetWindowRect(hPage, &rcPage);
++    MapWindowPoints(NULL, hParent, (LPPOINT)&rcPage, 2);
++    if (rcTab.top > rcPage.top)
++        SetWindowPos(hPage, NULL, rcPage.left, rcTab.top, 0, 0,
++                     SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOZORDER);
++}
++
+ BOOL OnCreate(HWND hWnd)
+ {
+     TCHAR   szTemp[256];
+@@ -146,6 +168,12 @@ BOOL OnCreate(HWND hWnd)
+     item.mask = TCIF_TEXT;
+     item.pszText = szTemp;
+     (void)TabCtrl_InsertItem(hTabWnd, 5, &item);
++    PlacePageBelowTabs(hTabWnd, hGeneralPage);
++    PlacePageBelowTabs(hTabWnd, hSystemPage);
++    PlacePageBelowTabs(hTabWnd, hFreeLdrPage);
++    PlacePageBelowTabs(hTabWnd, hServicesPage);
++    PlacePageBelowTabs(hTabWnd, hStartupPage);
++    PlacePageBelowTabs(hTabWnd, hToolsPage);
+ 
+     MsConfig_OnTabWndSelChange();
+ 
