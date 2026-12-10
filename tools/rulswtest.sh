@@ -29,6 +29,7 @@
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
 #     APPFILES="NAME=HOSTFILE ...": files put in /tmp for it to open
 #   APPBG="A.EXE B.EXE": started first, in the background, 2 s apart (services.exe's lsass.exe)
+#     (programs that open the service manager, msconfig say, need APPBG="services.exe lsass.exe": it waits for both)
 set -uo pipefail
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
