@@ -349,3 +349,27 @@ void w32k_gone(int pid);
 /* nt_png.c: the clipboard's images (pixels 0x00RRGGBB) */
 uint8_t *png_encode(const uint32_t *px, int w, int h, size_t *n);
 uint32_t *png_decode(const uint8_t *p, size_t n, int *w, int *h);
+
+/* nt_ipinfo.c: the host's IPv4 network (netlink, /proc/net), for \Device\Tcp's queries; addresses in network order */
+#define IPINFO_MAXIF 32
+#define IPINFO_MAXADDR 64
+#define IPINFO_MAXROUTE 128
+#define IPINFO_MAXNEIGH 128
+#define IPINFO_MAXCONN 256
+struct ipif { int index, maclen; uint32_t flags, mtu; uint16_t arptype; char name[16]; uint8_t mac[8];
+              uint64_t rx_bytes, rx_packets, rx_errs, rx_drop, rx_mcast, tx_bytes, tx_packets, tx_errs, tx_drop; };
+struct ipaddr { int index; uint32_t addr, mask, bcast; };
+struct iproute { int index, type, proto, local; uint32_t dest, mask, gw, metric; };
+struct ipneigh { int index, maclen; uint16_t state; uint32_t addr; uint8_t mac[8]; };
+struct ipconn { int udp, state; uint32_t laddr, raddr; uint16_t lport, rport; };
+struct ipinfo {
+    int nif, naddr, nroute, nneigh, nconn;
+    struct ipif ifs[IPINFO_MAXIF];
+    struct ipaddr addrs[IPINFO_MAXADDR];
+    struct iproute routes[IPINFO_MAXROUTE];
+    struct ipneigh neighs[IPINFO_MAXNEIGH];
+    struct ipconn conns[IPINFO_MAXCONN];
+};
+const struct ipinfo *ipinfo_get(void);
+int ipinfo_shown(const struct ipinfo *s, int out[IPINFO_MAXIF]);
+void ipinfo_adapter(const struct ipif *f, char out[40]);

@@ -77,7 +77,7 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
            msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll                     # (Winsock's provider, ws2_32 loads it by name)
-           ping.exe ftp.exe telnet.exe)                                      # (and programs over it)
+           ping.exe ftp.exe telnet.exe ipconfig.exe route.exe netstat.exe arp.exe)                                      # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -195,6 +195,14 @@ if [ -e /bin/nthello.exe ]; then
    timeout -s KILL 15 $S/lsass.exe > /tmp/lsass.out 2>&1 & sleep 4   # (its SAM set up, the account domain the machine's; gone by itself)
    timeout 20 $S/whoami.exe /user > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app whoami.exe: status $?"; sed "s|^|rulsw: app whoami> |" /tmp/app.out
    timeout 20 $S/ping.exe -n 1 127.0.0.1 > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app ping.exe: status $?"; sed "s|^|rulsw: app ping> |" /tmp/app.out
+   ping -c 1 -W 2 10.0.2.2 > /dev/null 2>&1          # (QEMU's restricted net: its gateway in the ARP table)
+   tcpsvd 0 7777 true > /dev/null 2>&1 & ncl=$!       # (a listener for netstat)
+   for a in "ipconfig.exe /all" "route.exe print" "netstat.exe -an" "arp.exe -a"; do   # (iphlpapi's TDI queries: \\Device\\Tcp)
+     sh -c "timeout 20 $S/$a" > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app $a: status $?"; sed "s|^|rulsw: app ${a%% *}> |" /tmp/app.out; done
+   kill $ncl 2>/dev/null
+   { cat /proc/net/arp; ip neigh; } 2>&1 | sed "s|^|rulsw: neigh> |"   # (the kernel's ARP cache, as arp.exe saw it)
+   timeout 20 $S/ping.exe -n 1 10.0.2.77 > /tmp/app.out 2>&1 < /dev/null; sed "s|^|rulsw: app ping no-arp> |" /tmp/app.out   # (nobody: no ARP answer, 0093)
+   ip route del default 2>/dev/null
    timeout 20 $S/ping.exe -n 1 10.9.9.9 > /tmp/app.out 2>&1 < /dev/null; sed "s|^|rulsw: app ping unreachable> |" /tmp/app.out   # (no route)
    mkdir -p /tmp/ftproot; echo hello-from-ftpd > /tmp/ftproot/hello.txt   # (ReactOS's ftp: busybox's ftpd, a listing and a file)
    busybox tcpsvd 127.0.0.1 21 busybox ftpd /tmp/ftproot > /dev/null 2>&1 & fp=$!; sleep 1
@@ -383,7 +391,7 @@ sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser an
 chmod 755 "$work/run.sh"
 "$here/mkroot-busybox.sh" "$work/root.cpio" "$bb" "$work/run.sh" "bin/not=$work/not" "bin/rulswtest=$work/rulswtest" "bin/ntraw.exe=$work/ntraw.exe" "usr/lib/not/peload=$work/peload" "usr/lib/not/not-ppm=$work/not-ppm" "${m2[@]}" >/dev/null
 timeout $((180 + ${APPSECS:-0})) qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -smp 2 -m 512M -kernel "$kernel" \
-  -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic none \
+  -initrd "$work/root.cpio" -serial "file:$work/console" -display none -no-reboot -nic user,model=virtio-net-pci,restrict=on \
   </dev/null >/dev/null 2>&1
 tr -d '\r' < "$work/console" > "$work/out"
 c=$work/out
@@ -574,6 +582,15 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: app find.exe> banana'
   need '^rulsw: app ping> Reply from 127.0.0.1: bytes=32 time.*TTL=64'     # (ICMP: \\Device\\Ip, iphlpapi patched: 0004)
   need '^rulsw: app ping unreachable> Reply from 10.9.9.9: Destination network unreachable'       # (an error told as a reply's status)
+  need '^rulsw: app ping no-arp> Reply from 10.0.2.15: Destination host unreachable'      # (the kernel's ARP failure, 0093)
+  need '^rulsw: app ipconfig.exe> Ethernet Adapter: eth0$'           # (iphlpapi's TDI queries, the adapters' keys: 0091)
+  need '^rulsw: app ipconfig.exe> .IPv4 Address[. ]*: 10.0.2.15$'
+  need '^rulsw: app ipconfig.exe> .Default Gateway[. ]*: 10.0.2.2$'
+  need '^rulsw: app route.exe print: status 0$'
+  need '^rulsw: app route.exe> 0x2 .*52 54 00 12 34 56 .*eth0 (Linux'
+  need '^rulsw: app route.exe> *0.0.0.0 *0.0.0.0 *10.0.2.2 *10.0.2.15 '
+  need '^rulsw: app netstat.exe> *TCP *0.0.0.0:7777 *0.0.0.0:0 *LISTENING'
+  need '^rulsw: app arp.exe> *10.0.2.2 *52-55-0a-00-02-02 *dynamic'
   for w in "a console, the terminal's size and cursor right" "written, read back with its attribute right" \
            "filled, a block written and read right" "scrolled right" "title right" \
            "keys right (a letter, an arrow, F1), the input waited on" "a line read right (echoed, backspace taken)"; do

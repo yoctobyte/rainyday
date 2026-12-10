@@ -204,6 +204,12 @@ static long gen_net_route(struct inode *ip, char *buf, size_t n)
     return net_proc_route(buf, n);
 }
 
+static long gen_net_arp(struct inode *ip, char *buf, size_t n)
+{
+    (void)ip;
+    return net_proc_arp(buf, n);
+}
+
 static long gen_net_tcp(struct inode *ip, char *buf, size_t n)
 {
     (void)ip;
@@ -1401,6 +1407,7 @@ void procfs_init(void)
     fs_create(fs_ipath(mount_procroot()), "net", S_IFDIR | 0555, &ip);
     mkgen("net/dev", S_IFREG | 0444, gen_net_dev, 0);
     mkgen("net/route", S_IFREG | 0444, gen_net_route, 0);
+    mkgen("net/arp", S_IFREG | 0444, gen_net_arp, 0);
     mkgen("net/tcp", S_IFREG | 0444, gen_net_tcp, 0);
     mkgen("net/udp", S_IFREG | 0444, gen_net_udp, 0);
     mkgen("net/unix", S_IFREG | 0444, gen_net_unix, 0);

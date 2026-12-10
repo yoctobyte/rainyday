@@ -1042,6 +1042,212 @@ static const char *const opname[] = {
 /* TDI's IOCTL_TCP_QUERY_INFORMATION_EX (TCP_REQUEST_QUERY_INFORMATION_EX {TDIObjectID {{tei_entity,
    tei_instance}, toi_class, toi_type, toi_id}; ULONG_PTR Context[2]}): the entity list (what wshtcpip's bind
    asks); IOCTL_TCP_SET_INFORMATION_EX: taken (the options wshtcpip sends name no socket) */
+/* ---- \Device\Tcp's queries (IOCTL_TCP_QUERY_INFORMATION_EX), as ReactOS's tcpip answers them, from the host's
+   network (nt_ipinfo.c): what iphlpapi asks for ipconfig, route, netstat and arp (ticket 0091) ---- */
+#define E_GENERIC 0
+#define E_IF 0x200
+#define E_AT 0x280
+#define E_CL_NL 0x301
+#define E_ER 0x380
+#define E_CO_TL 0x400
+#define E_CL_TL 0x401
+
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+/* the routes NT is shown on an interface: the main table's, and the local table's subnets (lo's 127/8);
+   a route on the link has the interface's own address as its gateway, as tcpip's */
+static int if_routes(const struct ipinfo *s, const struct ipif *f, uint8_t *out)
+{
+    uint32_t own = 0;
+    for (int j = 0; j < s->naddr; j++)
+        if (s->addrs[j].index == f->index) {
+            own = s->addrs[j].addr;
+            break;
+        }
+    int n = 0;
+    for (int i = 0; i < s->nroute; i++) {
+        const struct iproute *r = &s->routes[i];
+        int main_ = !r->local && r->type == 1;                          /* RTN_UNICAST */
+        int subnet = r->local && r->type == 2 && r->mask != 0xFFFFFFFFu;  /* RTN_LOCAL, not one address */
+        if (r->index != f->index || !(main_ || subnet))
+            continue;
+        if (out) {
+            uint8_t *e = out + 52 * n;
+            memset(e, 0, 52);
+            put32(e, r->dest), put32(e + 4, (uint32_t)f->index), put32(e + 8, r->metric);
+            put32(e + 24, r->gw ? r->gw : own), put32(e + 28, r->gw ? 4 : 3), put32(e + 32, 2), put32(e + 40, r->mask);
+        }
+        n++;
+    }
+    return n;
+}
+
+/* Linux's TCP states (/proc/net/tcp) as MIB_TCP_STATE's */
+static uint32_t tcp_mib_state(int st)
+{
+    static const uint8_t m[12] = { 0, 5, 3, 4, 6, 7, 12, 1, 8, 10, 2, 9 };
+    return st > 0 && st < 12 ? m[st] : 1;
+}
+
+/* the rows a process last counted (0x101), so that the table it fills next (0x102) never holds more: iphlpapi
+   sizes its buffer by the count (a snapshot taken again between the two overflowed it) */
+static struct { int pid; int n[2]; } counted[16];
+
+static int *counted_for(int pid)
+{
+    for (int i = 0; i < 16; i++)
+        if (counted[i].pid == pid)
+            return counted[i].n;
+    static int next;
+    int i = next++ % 16;
+    counted[i].pid = pid, counted[i].n[0] = counted[i].n[1] = -1;
+    return counted[i].n;
+}
+
+/* the answer to a query id[] (entity, instance, class, type, id): malloc'd, its size to *n; 0: not known */
+static uint8_t *tdi_query(int pid, const uint32_t *id, uint32_t *n)
+{
+    const struct ipinfo *s = ipinfo_get();
+    int shown[IPINFO_MAXIF], ns = ipinfo_shown(s, shown);
+    uint32_t ent = id[0], inst = id[1], cls = id[2], type = id[3], what = id[4];
+    const struct ipif *f = (ent == E_IF || ent == E_AT || ent == E_CL_NL) && inst < (uint32_t)ns ? &s->ifs[shown[inst]] : 0;
+    uint8_t *b;
+    *n = 0;
+    if (type != 0x100)                  /* INFO_TYPE_PROVIDER */
+        return 0;
+    if (ent == E_GENERIC && cls == 0x100 && what == 0) {   /* ENTITY_LIST_ID: per interface IF, AT, CL_NL; then the rest */
+        b = malloc(8 * (3 * (size_t)ns + 3) + 1);
+        if (!b)
+            return 0;
+        for (int i = 0; i < ns; i++) {
+            put32(b + *n, E_IF), put32(b + *n + 4, (uint32_t)i), *n += 8;
+            put32(b + *n, E_AT), put32(b + *n + 4, (uint32_t)i), *n += 8;
+            put32(b + *n, E_CL_NL), put32(b + *n + 4, (uint32_t)i), *n += 8;
+        }
+        static const uint32_t rest[3] = { E_CO_TL, E_CL_TL, E_ER };
+        for (int i = 0; i < 3; i++)
+            put32(b + *n, rest[i]), put32(b + *n + 4, 0), *n += 8;
+        return b;
+    }
+    if (cls == 0x100 && what == 1) {    /* ENTITY_TYPE_ID: what kind it is (AT: always ARP; iphlpapi asks it
+                                           of TCP's and UDP's instance numbers too, and lists them only so) */
+        uint32_t t = ent == E_AT ? 0x280 : ent == E_IF ? 0x202 : ent == E_CL_NL ? 0x303 : ent == E_CO_TL ? 0x404
+                   : ent == E_CL_TL ? 0x403 : ent == E_ER ? 0x380 : 0;
+        if (!t || ((ent == E_IF || ent == E_CL_NL) && !f))
+            return 0;
+        b = malloc(4);
+        if (b)
+            put32(b, t), *n = 4;
+        return b;
+    }
+    if (cls != 0x200)                   /* INFO_CLASS_PROTOCOL */
+        return 0;
+    if (ent == E_IF && f && what == 1) {   /* IF_MIB_STATS_ID: the IFEntry */
+        char d[40];
+        ipinfo_adapter(f, d);
+        uint32_t dl = (uint32_t)strlen(d);
+        b = calloc(1, 92 + dl + 1);
+        if (!b)
+            return 0;
+        int lo = f->arptype == 772;
+        put32(b, (uint32_t)f->index);
+        put32(b + 4, lo ? 24 : f->arptype == 1 ? 6 : f->arptype == 801 ? 71 : 1);
+        put32(b + 8, f->mtu);
+        put32(b + 12, lo ? 10000000u : 1000000000u);
+        put32(b + 16, lo ? 0 : (uint32_t)(f->maclen > 8 ? 8 : f->maclen));
+        if (!lo)
+            memcpy(b + 20, f->mac, f->maclen > 8 ? 8 : (size_t)f->maclen);
+        put32(b + 28, f->flags & 1 ? 1 : 2);                  /* IFF_UP: admin up */
+        put32(b + 32, f->flags & 0x40 ? 5 : 1);               /* IFF_RUNNING: operational, else non-operational */
+        put32(b + 40, (uint32_t)f->rx_bytes), put32(b + 44, (uint32_t)(f->rx_packets - f->rx_mcast));
+        put32(b + 48, (uint32_t)f->rx_mcast), put32(b + 52, (uint32_t)f->rx_drop), put32(b + 56, (uint32_t)f->rx_errs);
+        put32(b + 64, (uint32_t)f->tx_bytes), put32(b + 68, (uint32_t)f->tx_packets);
+        put32(b + 76, (uint32_t)f->tx_drop), put32(b + 80, (uint32_t)f->tx_errs);
+        put32(b + 88, dl);                  /* (the NUL after it not counted, as tcpip's) */
+        memcpy(b + 92, d, dl + 1);
+        *n = 92 + dl + 1;
+        return b;
+    }
+    if (ent == E_CL_NL && f && what == 1) {     /* IP_MIB_STATS_ID: IPSNMPInfo (92 bytes) */
+        b = calloc(1, 92);
+        if (!b)
+            return 0;
+        uint32_t na = 0;
+        for (int j = 0; j < s->naddr; j++)
+            na += s->addrs[j].index == f->index;
+        put32(b, 2), put32(b + 4, 64);  /* not forwarding; TTL 64 */
+        put32(b + 80, (uint32_t)ns), put32(b + 84, na), put32(b + 88, (uint32_t)if_routes(s, f, 0));
+        *n = 92;
+        return b;
+    }
+    if (ent == E_CL_NL && f && what == 0x102) {     /* IP_MIB_ADDRTABLE_ENTRY_ID: its IPAddrEntry rows (24 bytes) */
+        b = calloc(1, 24 * (size_t)s->naddr + 1);
+        if (!b)
+            return 0;
+        for (int j = 0; j < s->naddr; j++)
+            if (s->addrs[j].index == f->index) {
+                uint8_t *e = b + *n;
+                put32(e, s->addrs[j].addr), put32(e + 4, (uint32_t)f->index), put32(e + 8, s->addrs[j].mask);
+                put32(e + 12, s->addrs[j].bcast), put32(e + 16, 65535);
+                *n += 24;
+            }
+        return b;
+    }
+    if (ent == E_CL_NL && f && what == 0x101) {     /* IP_MIB_ROUTETABLE_ENTRY_ID: IPRouteEntry rows (52 bytes) */
+        int nr = if_routes(s, f, 0);
+        b = calloc(1, 52 * (size_t)nr + 1);
+        if (b)
+            *n = 52u * (uint32_t)if_routes(s, f, b);
+        return b;
+    }
+    if (ent == E_AT && f && what == 0x101) {        /* the ARP table: MIB_IPNETROW (24 bytes) */
+        b = calloc(1, 24 * (size_t)s->nneigh + 1);
+        if (!b)
+            return 0;
+        for (int j = 0; j < s->nneigh; j++) {
+            const struct ipneigh *g = &s->neighs[j];
+            if (g->index != f->index || f->arptype == 772 || (g->state & 0x40 /* NUD_NOARP */))
+                continue;
+            uint8_t *e = b + *n;
+            int ml = g->maclen > 8 ? 8 : g->maclen;
+            put32(e, (uint32_t)f->index), put32(e + 4, (uint32_t)ml);
+            memcpy(e + 8, g->mac, (size_t)ml);
+            put32(e + 16, g->addr);
+            put32(e + 20, g->state & 0x80 ? 4 : g->state & 0x21 ? 2 : 3);   /* PERMANENT: static; INCOMPLETE, FAILED: invalid */
+            *n += 24;
+        }
+        return b;
+    }
+    if ((ent == E_CO_TL || ent == E_CL_TL) && inst == 0 && (what == 0x101 || what == 0x102)) {
+        /* the endpoints: MIB_TCPROW (20) or with the owner's pid (24); MIB_UDPROW (8) or with it (12). Ports in
+           network order. The owner: not known (0) */
+        int udp = ent == E_CL_TL, full = what == 0x102;
+        uint32_t sz = (udp ? 8 : 20) + (full ? 4 : 0);
+        int *cnt = counted_for(pid), max = full ? cnt[udp] : -1;
+        b = calloc(1, sz * (size_t)s->nconn + 1);
+        if (!b)
+            return 0;
+        int rows = 0;
+        for (int j = 0; j < s->nconn && (max < 0 || rows < max); j++) {
+            const struct ipconn *k = &s->conns[j];
+            if (k->udp != udp)
+                continue;
+            uint8_t *e = b + *n;
+            if (udp) {
+                put32(e, k->laddr), put32(e + 4, htons(k->lport));
+            } else {
+                put32(e, tcp_mib_state(k->state)), put32(e + 4, k->laddr), put32(e + 8, htons(k->lport));
+                put32(e + 12, k->state == 10 ? 0 : k->raddr), put32(e + 16, k->state == 10 ? 0 : htons(k->rport));
+            }
+            *n += sz, rows++;
+        }
+        if (!full)
+            cnt[udp] = rows;
+        return b;
+    }
+    return 0;
+}
+
 static void tdi_ioctl(struct call *c, struct afd *a)
 {
     uint32_t code = (uint32_t)arg(c, 5), inlen = (uint32_t)arg(c, 7), outlen = (uint32_t)arg(c, 9);
@@ -1062,22 +1268,17 @@ static void tdi_ioctl(struct call *c, struct afd *a)
     if (verbose)
         fprintf(stderr, "not:   TDI query entity %#x/%u class %#x type %#x id %#x (in %u, out %u)\n", id[0], id[1], id[2],
                 id[3], id[4], inlen, outlen);
-    if (id[0] == 0 && id[2] == 0x100 && id[3] == 0x100 && id[4] == 0) {   /* GENERIC_ENTITY's ENTITY_LIST_ID */
-        static const uint32_t ents[][2] = { { 0x400, 0 } /* CO_TL */, { 0x401, 0 } /* CL_TL */,
-                                            { 0x301, 0 } /* CL_NL */, { 0x380, 0 } /* ER */ };
-        uint32_t n = sizeof ents;
-        if (!outlen) {                  /* (tdilib asks the size first: success, the bytes needed) */
-            answer(c, op_new(c, a, -1), STATUS_SUCCESS, n);
-            return;
-        }
-        if (outlen < n) {
-            answer(c, 0, STATUS_BUFFER_TOO_SMALL, 0);
-            return;
-        }
-        if (poke(c->q.pid, arg(c, 8), ents, n)) {
+    uint32_t n = 0;
+    uint8_t *b = tdi_query(c->q.pid, id, &n);
+    if (b) {
+        /* as tcpip's InfoCopyOut: a buffer too small gets nothing, success and the size it needs (tdilib asks
+           with none first) */
+        if (outlen >= n && n && poke(c->q.pid, arg(c, 8), b, n)) {
+            free(b);
             answer(c, 0, STATUS_ACCESS_VIOLATION, 0);
             return;
         }
+        free(b);
         answer(c, op_new(c, a, -1), STATUS_SUCCESS, n);
         return;
     }

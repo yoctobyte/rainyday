@@ -214,6 +214,7 @@ long sock_ioctl(struct socket *s, uint64_t req, unsigned long arg);   /* FIONREA
 long tcp_queued(struct socket *s, int out);
 long net_proc_dev(char *buf, size_t n);
 long net_proc_route(char *buf, size_t n);
+long net_proc_arp(char *buf, size_t n);
 long net_proc_sockets(char *buf, size_t n, int proto);  /* /proc/net/tcp, udp */
 long unix_proc(char *buf, size_t n);                    /* /proc/net/unix */
 

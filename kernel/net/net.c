@@ -392,6 +392,19 @@ static const uint8_t *arp_lookup(struct netdev *d, uint32_t ip)
     return 0;
 }
 
+/* the ARP cache's entry i, for netlink's neighbours and /proc/net/arp: -1 past the end, 0 unused */
+int arp_entry(int i, int *index, uint32_t *ip, uint8_t *mac)
+{
+    if (i < 0 || i >= ARP_ENTRIES)
+        return -1;
+    if (!arp_cache[i].when)
+        return 0;
+    *index = arp_cache[i].index;
+    *ip = arp_cache[i].ip;
+    memcpy(mac, arp_cache[i].mac, 6);
+    return 1;
+}
+
 /* create: a new entry may be made (else only one there is updated) */
 static void arp_learn(struct netdev *d, uint32_t ip, const uint8_t *mac, int create)
 {

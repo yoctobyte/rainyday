@@ -53,6 +53,7 @@ static int nl_used(int i)
 #define RTM_NEWROUTE 24
 #define RTM_DELROUTE 25
 #define RTM_GETROUTE 26
+#define RTM_NEWNEIGH 28
 #define RTM_GETNEIGH 30
 #define RTM_GETRULE 34
 #define RTM_GETQDISC 38
@@ -326,6 +327,27 @@ static void dump(struct out *o, uint16_t type, uint8_t family)
                 continue;
             if (d->used && d->up && d->ip)
                 route_msg(o, d, d->ip & d->mask, prefix_len(d->mask), 0, NLM_F_MULTI);
+        }
+        break;
+    }
+    case RTM_GETNEIGH: {                /* the ARP cache (the devices: the first namespace's) */
+        if ((family && family != AF_INET) || !net_in_first())
+            break;
+        int index;
+        uint32_t ip;
+        uint8_t mac[6];
+        for (int i = 0, r; (r = arp_entry(i, &index, &ip, mac)) >= 0; i++) {
+            if (!r || !nl_dev(index))
+                continue;
+            uint8_t *m = begin(o, RTM_NEWNEIGH, NLM_F_MULTI, 12);   /* struct ndmsg */
+            m[0] = AF_INET;
+            memcpy(m + 4, &index, 4);
+            uint16_t state = 0x02;      /* NUD_REACHABLE */
+            memcpy(m + 8, &state, 2);
+            m[11] = 1;                  /* RTN_UNICAST */
+            attr_ip(o, 1, ip);          /* NDA_DST */
+            attr(o, 2, mac, 6);         /* NDA_LLADDR */
+            end(o);
         }
         break;
     }
@@ -831,6 +853,7 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
             case RTM_GETLINK:
             case RTM_GETADDR:
             case RTM_GETROUTE:
+            case RTM_GETNEIGH:
                 if (h->flags & NLM_F_DUMP) {
                     dump(o, h->type, family);
                 } else if (h->type == RTM_GETLINK && h->len >= sizeof *h + sizeof(struct ifinfomsg)) {
@@ -851,7 +874,6 @@ long nl_send(struct socket *s, const char *buf, uint64_t n)
                     reply_error(o, h, -EOPNOTSUPP);
                 }
                 break;
-            case RTM_GETNEIGH:
             case RTM_GETRULE:
             case RTM_GETQDISC:
             case 42:                    /* RTM_GETTCLASS */
@@ -1140,6 +1162,25 @@ long net_proc_dev(char *buf, size_t n)
                              "%8llu %7llu    0 %4llu    0     0       0          0\n",
                              d->name, d->rx_bytes, d->rx_packets, d->rx_dropped,
                              d->tx_bytes, d->tx_packets, d->tx_dropped);
+    }
+    return len < (long)n ? len : (long)n;
+}
+
+/* /proc/net/arp: the ARP cache, as Linux prints it (busybox's arp reads it) */
+long net_proc_arp(char *buf, size_t n)
+{
+    long len = ksnprintf(buf, n, "IP address       HW type     Flags       HW address            Mask     Device\n");
+    int index;
+    uint32_t ip;
+    uint8_t m[6];
+    for (int i = 0, r; net_in_first() && (r = arp_entry(i, &index, &ip, m)) >= 0 && len < (long)n; i++) {
+        struct netdev *d = r ? nl_dev(index) : 0;
+        if (!d)
+            continue;
+        char a[16];
+        ksnprintf(a, sizeof a, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+        len += ksnprintf(buf + len, n - (size_t)len, "%-16s 0x1         0x2         %02x:%02x:%02x:%02x:%02x:%02x     *        %s\n",
+                         a, m[0], m[1], m[2], m[3], m[4], m[5], d->name);
     }
     return len < (long)n ? len : (long)n;
 }

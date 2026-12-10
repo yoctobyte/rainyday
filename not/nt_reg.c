@@ -563,6 +563,61 @@ static void identity(void)
     set_sz(tcp, "Domain", domain);
 }
 
+/* the network adapters, as NT's setup leaves them for iphlpapi (ipconfig /all), from the host's (nt_ipinfo.c),
+   volatile: Tcpip's Interfaces\<adapter> (no DHCP known; the name servers from resolv.conf), the connection's
+   name (Linux's: eth0), the class key's description (the driver Linux uses) */
+static void adapters(void)
+{
+    const struct ipinfo *s = ipinfo_get();
+    int shown[IPINFO_MAXIF], ns = ipinfo_shown(s, shown), cls = 0;
+    char dns[256] = "", l[256], p[320], d[40], v[160];
+    FILE *rf = fopen("/etc/resolv.conf", "r");
+    while (rf && fgets(l, sizeof l, rf)) {
+        char a[64];
+        if (sscanf(l, "nameserver %63s", a) == 1 && strchr(a, '.') && strlen(dns) + strlen(a) + 2 < sizeof dns)
+            snprintf(dns + strlen(dns), sizeof dns - strlen(dns), "%s%s", dns[0] ? "," : "", a);
+    }
+    if (rf)
+        fclose(rf);
+    const char *ifs = "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces";
+    walk(ifs, 2, 1, 0);
+    /* (kept: route -p's; route print fails without it, as setup makes it) */
+    walk("\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\PersistentRoutes", 2, 0, 0);
+    for (int i = 0; i < ns; i++) {
+        const struct ipif *f = &s->ifs[shown[i]];
+        ipinfo_adapter(f, d);
+        snprintf(p, sizeof p, "%s\\%s", ifs, d);
+        struct rkey *k = walk(p, 2, 1, 0);
+        uint32_t zero = 0;
+        if (k)
+            set_value(k, "EnableDHCP", REG_DWORD, &zero, 4);
+        set_sz(p, "NameServer", dns);
+        if (f->arptype == 772)
+            continue;
+        snprintf(p, sizeof p, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Network\\"
+                              "{4D36E972-E325-11CE-BFC1-08002BE10318}\\%s\\Connection", d);
+        walk(p, 2, 1, 0);
+        set_sz(p, "Name", f->name);
+        char pnp[64];
+        snprintf(pnp, sizeof pnp, "ROOT\\LINUXNET\\%s", f->name);    /* (its device: Enum's, the description) */
+        set_sz(p, "PnpInstanceID", pnp);
+        snprintf(p, sizeof p, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\"
+                              "{4D36E972-E325-11CE-BFC1-08002bE10318}\\%04d", cls++);
+        walk(p, 2, 1, 0);
+        set_sz(p, "NetCfgInstanceId", d);
+        char link[192], target[160] = "";
+        snprintf(link, sizeof link, "/sys/class/net/%s/device/driver", f->name);
+        ssize_t tn = readlink(link, target, sizeof target - 1);
+        target[tn > 0 ? tn : 0] = 0;
+        const char *drv = strrchr(target, '/');
+        snprintf(v, sizeof v, "%s (Linux %s)", f->name, drv ? drv + 1 : f->arptype == 1 ? "Ethernet" : "network");
+        set_sz(p, "DriverDesc", v);
+        snprintf(p, sizeof p, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\%s", pnp);
+        walk(p, 2, 1, 0);
+        set_sz(p, "DeviceDesc", v);
+    }
+}
+
 /* HKLM\HARDWARE, as NT's kernel builds it at each boot (volatile): the processors from /proc/cpuinfo, the
    BIOS's and the machine's names from DMI (/sys/class/dmi/id), DEVICEMAP and RESOURCEMAP empty */
 static void dmi(const char *file, char *out, size_t n)
@@ -776,6 +831,7 @@ void reg_init(void)
     sam_setup_start();
     user_keys();
     identity();
+    adapters();
     hardware();
 }
 
