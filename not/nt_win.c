@@ -95,6 +95,7 @@
 
 /* CREATESTRUCTW, x64 */
 #define CS_SIZE 80
+#define WNAME_MAX 32768                 /* (a window's name as created: at most this many characters, its NUL included) */
 #define NHOOK 64
 #define TYPE_HOOK 5
 #define WH_MSGFILTER (-1)
@@ -1087,11 +1088,11 @@ static uint64_t cb_result(const void *r, uint32_t len)
 /* NtUserCreateWindowEx's state through its callbacks */
 struct create {
     uint32_t w, step;
-    uint8_t cs[CS_SIZE + 1024];         /* the packed CREATESTRUCTW */
     int32_t cs_size;
     int show;                           /* WS_VISIBLE asked for: shown at the end */
     int cbt;                            /* (WH_CBT's HCBT_CREATEWND asked) */
     uint64_t name_p, class_p;           /* (the caller's strings, for the hook's CREATESTRUCT) */
+    uint8_t cs[];                       /* the packed CREATESTRUCTW, its strings after it (sized to them) */
 };
 
 static void show(uint32_t w, int shown);
@@ -1265,12 +1266,13 @@ static int read_large_string(struct call *c, uint64_t ls, uint16_t *w, int n, ui
     if (!ansi)
         return chars && peek(c->q.pid, l.buf, w, chars * 2) ? -1 : (int)chars;
     uint8_t b[1024];
-    if (chars > sizeof b)
-        chars = sizeof b;
-    if (chars && peek(c->q.pid, l.buf, b, chars))
-        return -1;
-    for (uint32_t i = 0; i < chars; i++)
-        w[i] = b[i];                    /* (Latin-1: the ANSI code page's lower half, later the table) */
+    for (uint32_t at = 0; at < chars; at += sizeof b) {
+        uint32_t k = chars - at < sizeof b ? chars - at : (uint32_t)sizeof b;
+        if (peek(c->q.pid, l.buf + at, b, k))
+            return -1;
+        for (uint32_t i = 0; i < k; i++)
+            w[at + i] = b[i];           /* (Latin-1: the ANSI code page's lower half, later the table) */
+    }
     return (int)chars;
 }
 
@@ -1284,11 +1286,12 @@ void nt_user_create_window_ex(struct call *c)
     ex &= ~WS_EX_SETANSICREATOR;
     int32_t x = (int32_t)arg(c, 5), y = (int32_t)arg(c, 6), cx = (int32_t)arg(c, 7), cy = (int32_t)arg(c, 8);
     uint64_t parent_h = arg(c, 9), menu = arg(c, 10), hinst = arg(c, 11), param = arg(c, 12);
-    uint16_t cname[256], wname[512], catom, natom;
+    static uint16_t wname[WNAME_MAX];   /* (a static text's can be long: msiexec's usage. Needed until packed) */
+    uint16_t cname[256], catom, natom;
     int cn = read_large_string(c, arg(c, 1), cname, 255 | LS_UTF16, &catom);
     /* (the window name UTF-16 too: user32's CreateWindowExA converts it but leaves bAnsi set, and win32k's
        NtUserCreateWindowEx takes it as Unicode; NtUserDefSetText's is honoured) */
-    int wn = arg(c, 3) ? read_large_string(c, arg(c, 3), wname, 511 | LS_UTF16, &natom) : 0;
+    int wn = arg(c, 3) ? read_large_string(c, arg(c, 3), wname, (WNAME_MAX - 1) | LS_UTF16, &natom) : 0;
     if (!t || cn < 0 || wn < 0) {
         done_value(c, 0);
         return;
@@ -1359,7 +1362,7 @@ void nt_user_create_window_ex(struct call *c)
     }
     uint32_t extra = A32(k->off + W32K_CLS_cbwndExtra);
     uint32_t w = heap_alloc(W32K_WND_SIZE + extra);
-    struct create *s = calloc(1, sizeof *s);
+    struct create *s = calloc(1, sizeof *s + CS_SIZE + (size_t)wn * 2 + 2 + 2 + (size_t)cn * 2 + 2 + 4);
     uint64_t h = w ? handle_make(TYPE_WINDOW, w, SP(t->ti)) : 0;
     if (!h || !s) {
         if (h)
@@ -1523,8 +1526,9 @@ static void frame_dirty(uint32_t w);
 void nt_user_def_set_text(struct call *c)
 {
     uint32_t w = wnd_of(arg(c, 0));
-    uint16_t s[1024], atom;
-    int n = arg(c, 1) ? read_large_string(c, arg(c, 1), s, 1024, &atom) : 0;
+    static uint16_t s[WNAME_MAX];       /* (as long as at creation: a static's text can be long) */
+    uint16_t atom;
+    int n = arg(c, 1) ? read_large_string(c, arg(c, 1), s, WNAME_MAX - 1, &atom) : 0;
     if (verbose && n >= 0) {
         fprintf(stderr, "not:   text \"");
         for (int i = 0; i < n && i < 80; i++)

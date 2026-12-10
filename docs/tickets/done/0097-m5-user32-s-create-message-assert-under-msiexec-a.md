@@ -22,3 +22,6 @@ Done when: msiexec /? shows its usage box in rulswtest's APP mode with no assert
 ## Log
 
 - 2026-12-10: opened.
+- 2026-12-10: open -> working. started
+- 2026-12-10: Found: NtUserCreateWindowEx packed the CREATESTRUCT into a fixed 1104-byte buffer. A window name can be up to 511 characters and the class 255, so msiexec's long usage text overflowed it: the class went past the buffer, which was both memory corruption in NOT and the reason user32's 'A'/'S' check failed. The window text was also cut to 511 characters at creation and to 1024 by NtUserDefSetText. Now the packed CREATESTRUCT is a flexible array sized to its strings, names are read up to 32767 characters at creation and in DefSetText, and the ANSI string reader is no longer cut at 1 KiB. msiexec /? shows its whole usage box with no assert. ntwin checks a 3000-character static's text and class (rulswtest PASS).
+- 2026-12-10: working -> done. fixed; ntwin covers it

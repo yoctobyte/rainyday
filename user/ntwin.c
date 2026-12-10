@@ -624,6 +624,19 @@ int main(void)
             printf("ntwin: GetComboBoxInfo\n");
         DestroyWindow(cp);
     }
+    {   /* a long text at creation (msiexec's usage, 0097): all of it kept, the class still right */
+        static WCHAR big[3001];
+        for (int i = 0; i < 3000; i++)
+            big[i] = (WCHAR)('a' + i % 26);
+        HWND st = CreateWindowExW(0, L"Static", big, WS_POPUP, 10, 10, 200, 50, 0, 0, GetModuleHandleW(0), 0);
+        WCHAR cls[32] = { 0 };
+        if (st && GetWindowTextLengthW(st) == 3000 && GetClassNameW(st, cls, 32) && !lstrcmpiW(cls, L"Static"))
+            printf("ntwin: a long text at creation kept whole\n");
+        else
+            printf("ntwin: long text: window %p, length %d, class %ls\n", (void *)st, st ? GetWindowTextLengthW(st) : -1, cls);
+        if (st)
+            DestroyWindow(st);
+    }
     printf("ntwin: done\n");
     return 0;
 }
