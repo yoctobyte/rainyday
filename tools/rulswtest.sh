@@ -306,6 +306,9 @@ for b in ${APPBG:-}; do timeout -s KILL \$((${APPSECS:-8} + 4)) ./\$b > /tmp/bg-
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
 ap=\$!
 sleep 3
+if [ -f /tmp/appin ]; then   # (its input once a window is there: a loaded host starts programs slowly)
+  i=0; while [ \$i -lt 200 ] && ! ls /tmp/disp/*.ppm > /dev/null 2>&1; do usleep 100000; i=\$((i+1)); done; sleep 1
+fi
 if [ -f /tmp/appin ]; then while read -r l; do case "\$l" in sleep*) \$l;; *) echo "\$l" >> /tmp/disp/input; usleep ${APPINDELAY:-300000};; esac; done < /tmp/appin; fi
 wait \$ap; echo "rulsw: app status \$?"
 sed 's/^/rulsw: app> /' /tmp/app.out
