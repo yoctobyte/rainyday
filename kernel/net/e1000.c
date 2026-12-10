@@ -138,8 +138,8 @@ static int is_igb(uint16_t id)
 #define TX_RS       0x08                /* report when sent */
 #define DD          0x01                /* (both rings) the card is done with it */
 
-#define NRX   64
-#define NTX   64
+#define NRX   256                         /* as Linux's e1000e: a 256 KiB TCP window arrives in one burst (0081) */
+#define NTX   256
 #define BUFSZ 2048
 
 struct rx_desc {
