@@ -845,27 +845,46 @@ void nt_set_io_completion(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    struct ipkt k = { 0, arg(c, 1), arg(c, 2), (uint32_t)arg(c, 3), arg(c, 4 /* (5th: on the stack) */) };
+    done(c, iocp_post(q, arg(c, 1), arg(c, 2), (uint32_t)arg(c, 3), arg(c, 4 /* (5th: on the stack) */)) ? STATUS_NO_MEMORY
+                                                                                              : STATUS_SUCCESS);
+}
+
+/* a packet to port q (a waiter's, or queued); -1: no memory */
+int iocp_post(struct iocp *q, uint64_t key, uint64_t ctx, uint32_t status, uint64_t info)
+{
+    struct ipkt k = { 0, key, ctx, status, info };
     for (struct lwait *w = lwaits; w; w = w->next)
         if (w->kind == W_IOCP && w->q == q) {
             int ok = iocp_give(w, &k);
             wait_free(w);
-            if (ok) {
-                done(c, STATUS_SUCCESS);
-                return;
-            }
+            if (ok)
+                return 0;
             break;
         }
     struct ipkt *p = malloc(sizeof *p);
-    if (!p) {
-        done(c, STATUS_NO_MEMORY);
-        return;
-    }
+    if (!p)
+        return -1;
     *p = k;
     *q->qend = p;
     q->qend = &p->next;
     q->n++;
-    done(c, STATUS_SUCCESS);
+    return 0;
+}
+
+/* a port's object from pid's handle, referenced (0: not a port); iocp_unref lets it go */
+struct iocp *iocp_ref(int pid, uint64_t h)
+{
+    struct handle *x = handle_get(pid, h, H_IOCP);
+    struct iocp *q = x ? (struct iocp *)(uintptr_t)x->x[0] : 0;
+    if (q)
+        q->refs++;
+    return q;
+}
+
+void iocp_unref(struct iocp *q)
+{
+    if (q)
+        iocp_put(q);
 }
 
 void nt_remove_io_completion(struct call *c)

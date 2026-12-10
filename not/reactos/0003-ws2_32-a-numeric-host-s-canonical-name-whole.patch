@@ -1,0 +1,27 @@
+diff --git a/dll/win32/ws2_32/src/addrinfo.c b/dll/win32/ws2_32/src/addrinfo.c
+index e49d2ac64b..63ddb77633 100644
+--- a/dll/win32/ws2_32/src/addrinfo.c
++++ b/dll/win32/ws2_32/src/addrinfo.c
+@@ -694,10 +694,11 @@ GetAddrInfoW(IN PCWSTR pszNodeName,
+                              0,
+                              2);
+ 
+-                /* Allocate memory for a copy */
++                /* Allocate memory for a copy (Rainyday: the whole string, in
++                   bytes, and its terminator; was wcslen() bytes, half of it) */
+                 (*pptResult)->ai_canonname = HeapAlloc(WsSockHeap,
+                                                        0,
+-                                                       wcslen(CanonicalName));
++                                                       (wcslen(CanonicalName) + 1) * sizeof(WCHAR));
+ 
+                 if (!(*pptResult)->ai_canonname)
+                 {
+@@ -709,7 +710,7 @@ GetAddrInfoW(IN PCWSTR pszNodeName,
+                     /* Duplicate the string */
+                     RtlMoveMemory((*pptResult)->ai_canonname,
+                                   CanonicalName,
+-                                  wcslen(CanonicalName));
++                                  (wcslen(CanonicalName) + 1) * sizeof(WCHAR));
+                 }
+             }
+         }

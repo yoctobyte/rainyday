@@ -117,6 +117,11 @@ void nt_device_io_control_file(struct call *c)
 {
     struct handle *h = handle_get(c->q.pid, arg(c, 0), H_DEVICE);
     uint32_t code = (uint32_t)arg(c, 5), inlen = (uint32_t)arg(c, 7);
+    struct handle *s = h ? 0 : handle_get(c->q.pid, arg(c, 0), H_AFD);
+    if (s) {
+        afd_ioctl(c, s);                /* (Winsock's: nt_afd.c) */
+        return;
+    }
     if (!h) {
         done(c, STATUS_INVALID_HANDLE);
         return;

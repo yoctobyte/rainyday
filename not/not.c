@@ -255,6 +255,8 @@ static void handle_copy(struct handle *d, const struct handle *s, int from, int 
         port_handle_dup(d);
     if (d->kind == H_IOCP)
         iocp_handle_dup(d);
+    if (d->kind == H_AFD)
+        afd_handle_dup(d);
     if (d->kind == H_PROCESS || d->kind == H_THREAD)
         proc_handle_dup(d);
 }
@@ -340,6 +342,8 @@ void handle_free(int pid, uint64_t h)
             port_handle_close(x);
         if (x->kind == H_IOCP)
             iocp_handle_close(x);
+        if (x->kind == H_AFD)
+            afd_handle_close(x);
         if (x->kind == H_PROCESS || x->kind == H_THREAD)
             proc_handle_close(x);
         if (x->kind == H_FILE)
@@ -416,7 +420,7 @@ void nt_duplicate_object(struct call *c)
     int fdk = s->kind == H_FILE || s->kind == H_SECTION;   /* (files, sections: an fd of the client's, if any) */
     if ((s->fd >= 0 && !fdk) ||
         (!fdk && s->kind != H_THREAD && s->kind != H_DIR && s->kind != H_KEYED && s->kind != H_PIPE &&
-         s->kind != H_PROCESS && s->kind != H_IOCP && s->kind != H_TOKEN && !s->o) ||
+         s->kind != H_PROCESS && s->kind != H_IOCP && s->kind != H_TOKEN && s->kind != H_AFD && !s->o) ||
         (tpid != pid && ((s->kind == H_THREAD && !s->x[2]) || (s->fd >= 0 && !proc_is_pending(tpid))))) {
         fprintf(stderr, "not: NtDuplicateObject of a handle of kind %d: not implemented\n", s->kind);
         done(c, STATUS_NOT_IMPLEMENTED);
@@ -446,6 +450,8 @@ void nt_duplicate_object(struct call *c)
         port_handle_dup(h);
     if (h->kind == H_IOCP)
         iocp_handle_dup(h);
+    if (h->kind == H_AFD)
+        afd_handle_dup(h);
     if (h->kind == H_PROCESS || h->kind == H_THREAD)
         proc_handle_dup(h);
     if (s->fd >= 0 && tpid != pid) {    /* (into a process not started: its fd taken as it starts) */
@@ -464,6 +470,7 @@ void process_gone(int pid)
 {
     threads_gone(pid);
     pipes_process_gone(pid);
+    afds_process_gone(pid);
     token_process_gone(pid);
     file_locks_process_gone(pid);
     struct client *cl = client(pid);
@@ -476,6 +483,8 @@ void process_gone(int pid)
             port_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_IOCP)
             iocp_handle_close(&cl->h[i]);
+        if (cl->h[i].kind == H_AFD)
+            afd_handle_close(&cl->h[i]);
         if (cl->h[i].kind == H_PROCESS || cl->h[i].kind == H_THREAD)
             proc_handle_close(&cl->h[i]);
         free(cl->h[i].name);
@@ -1248,8 +1257,11 @@ int main(int argc, char **argv)
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
         struct rulsw_req q;
-        struct pollfd pf[2] = { { dev, POLLIN, 0 }, { display_fd(), POLLIN, 0 } };
-        int ms = waits_expire();
+        static struct pollfd pf[2 + 256];
+        pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };
+        int ms = waits_expire(), am = afd_tick();
+        if (am >= 0 && (ms < 0 || am < ms))
+            ms = am;
         reg_tick();
         win_timers();
         pipes_tick();
@@ -1266,7 +1278,8 @@ int main(int argc, char **argv)
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */
         }
-        int r = poll(pf, pf[1].fd >= 0 ? 2 : 1, ms);
+        int ns = afd_pollfds(pf + 2, 256);     /* (Winsock's sockets: nt_afd.c) */
+        int r = poll(pf, 2 + (nfds_t)ns, ms);     /* (a display fd of -1: not polled) */
         if (r <= 0) {
             if (r < 0 && errno != EINTR) {
                 perror("not: poll");
@@ -1274,6 +1287,8 @@ int main(int argc, char **argv)
             }
             continue;
         }
+        if (ns)
+            afd_polled(pf + 2, ns);
         if (pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)))
             display_input();            /* (the display helper's input: messages queued for the windows) */
         if (!(pf[0].revents & POLLIN))

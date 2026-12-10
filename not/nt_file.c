@@ -334,7 +334,7 @@ void nt_query_object(struct call *c)
 {
     static const char *const types[] = { "", "File", "Key", "Section", "Event", "ALPC Port", "Directory",
                                          "KeyedEvent", "Thread", "Mutant", "Semaphore", "Timer", "SymbolicLink",
-                                         "File", "File", "IoCompletion", "Process", "Token" };
+                                         "File", "File", "IoCompletion", "Process", "Token", "File" };
     uint64_t hv = arg(c, 0), buf = arg(c, 2);
     uint32_t cls = (uint32_t)arg(c, 1), len = (uint32_t)arg(c, 3);
     int pseudo = hv >= (uint64_t)-6;
@@ -444,7 +444,7 @@ static void mkdir_done(struct call *c, int64_t r)
     delegate(c, open_done, L_openat, (uint64_t)-100, c->v[2], (uint64_t)(O_RDONLY | O_DIRECTORY | O_CLOEXEC), 0, 0, 0);
 }
 
-static void open_file(struct call *c, uint32_t disposition, uint32_t options)
+static void open_file(struct call *c, uint32_t disposition, uint32_t options, int create)
 {
     struct names *nm = malloc(sizeof *nm);
     if (!nm) {
@@ -459,6 +459,10 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options)
     if (!st && (!strcasecmp(nm->nt, "\\??\\NotHost") || !strcasecmp(nm->nt, "\\Device\\NotHost"))) {
         free(nm);                       /* (NOT's host device: the host desktop's dialogs, nt_host.c) */
         host_device_open(c);
+        return;
+    }
+    if (!st && afd_open(c, nm->nt, create ? arg(c, 9) : 0, create ? (uint32_t)arg(c, 10) : 0)) {
+        free(nm);                       /* (Winsock's \Device\Afd: nt_afd.c) */
         return;
     }
     if (!st)
@@ -535,9 +539,9 @@ static void open_file(struct call *c, uint32_t disposition, uint32_t options)
 }
 
 /* NtCreateFile(handle*, access, oa, iosb, allocsize, attrs, share, disposition, options, ea, ealen) */
-void nt_create_file(struct call *c) { open_file(c, (uint32_t)arg(c, 7), (uint32_t)arg(c, 8)); }
+void nt_create_file(struct call *c) { open_file(c, (uint32_t)arg(c, 7), (uint32_t)arg(c, 8), 1); }
 /* NtOpenFile(handle*, access, oa, iosb, share, options) */
-void nt_open_file(struct call *c) { open_file(c, 1, (uint32_t)arg(c, 5)); }
+void nt_open_file(struct call *c) { open_file(c, 1, (uint32_t)arg(c, 5), 0); }
 
 /* NtQueryAttributesFile(oa, FILE_BASIC_INFORMATION*) */
 void nt_query_attributes_file(struct call *c)
@@ -1368,6 +1372,13 @@ void nt_set_information_file(struct call *c)
     uint64_t info = arg(c, 2), len = (uint32_t)arg(c, 3);
     uint32_t cls = (uint32_t)arg(c, 4);
     uint8_t b[0x30] = { 0 };
+    if (!h && (p = handle_get(c->q.pid, arg(c, 0), H_AFD))) {
+        if (!afd_set_info(c, p)) {
+            fprintf(stderr, "not: NtSetInformationFile: class %#x of a socket: not implemented\n", cls);
+            done(c, STATUS_INVALID_INFO_CLASS);
+        }
+        return;
+    }
     if (!h && (p = handle_get(c->q.pid, arg(c, 0), H_PIPE))) {
         if (!pipe_set_info(c, p)) {
             fprintf(stderr, "not: NtSetInformationFile: class %#x of a pipe: not implemented\n", cls);
@@ -1675,7 +1686,7 @@ static void cancel(struct call *c, uint64_t out)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    int n = h->kind == H_PIPE ? pipe_cancel(c->q.pid, h) : 0;
+    int n = h->kind == H_PIPE ? pipe_cancel(c->q.pid, h) : h->kind == H_AFD ? afd_cancel(c->q.pid, h) : 0;
     uint32_t st = n || out == arg(c, 1) ? STATUS_SUCCESS : 0xC0000225u;    /* (Ex, nothing: STATUS_NOT_FOUND) */
     done(c, iosb(c, out, st, 0));
 }

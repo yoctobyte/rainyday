@@ -75,8 +75,9 @@ def fields(line):
     return res
 
 
-def parse(path, strings):
-    """(root, key, name, type, data) of each AddReg line ([Strings], the English ones, wherever they stand)"""
+def parse(path, strings, sections=("addreg",)):
+    """(root, key, name, type, data) of each AddReg line ([Strings], the English ones, wherever they stand);
+    sections: the AddReg sections read (lower case)"""
     out, section = [], None
     for line in inf_lines(path):                # (the strings first: the file uses them before it lists them)
         m = re.match(r"^\[(.*)\]$", line)
@@ -95,7 +96,7 @@ def parse(path, strings):
             k, _, v = line.partition("=")
             strings[k.strip().lower()] = fields(v)[0] or ""
             continue
-        if section != "addreg":
+        if section not in sections:
             continue
         f = fields(line)
         f = [re.sub(r"%([^%]+)%", lambda mm: strings.get(mm.group(1).lower(), mm.group(0)), x)
@@ -307,6 +308,9 @@ def main():
     lines = []
     for inf in ("hivesys.inf", "hivesft.inf", "hivecls.inf", "hivedef.inf"):
         lines += parse(os.path.join(bd, inf), strings)
+    # TCP/IP's Winsock (what ReactOS's network setup installs: nettcpip.inf's HKLM lines; HKR's, the adapter's
+    # class key, left): the Winsock 2 catalogs (msafd's providers, mswsock's name space) and the Tcpip helper
+    lines += parse(os.path.join(src, "media", "inf", "nettcpip.inf"), strings, ("tcpip_addreg_global.nt",))
     # what setup's DllRegisterServer calls make (syssetup.inf's OLE control list): each listed module's .rgs
     # scripts in the source (shell32's namespace, browseui's band site and start menu bits, ...). %MODULE% its path.
     mods = []

@@ -93,7 +93,7 @@ uint32_t read_wstr(struct call *c, uint64_t addr, uint32_t bytes, char *buf, siz
 uint32_t read_oa_name(struct call *c, uint64_t oa, char *buf, size_t n);
 
 /* handles: per process, each a kind and its data */
-enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS, H_TOKEN };
+enum { H_FREE, H_FILE, H_KEY, H_SECTION, H_EVENT, H_PORT, H_DIR, H_KEYED, H_THREAD, H_MUTANT, H_SEMAPHORE, H_TIMER, H_LINK, H_DEVICE, H_PIPE, H_IOCP, H_PROCESS, H_TOKEN, H_AFD };
 struct handle {
     int kind;
     int fd;                                     /* H_FILE, H_SECTION: the client's fd */
@@ -138,6 +138,22 @@ void ports_tick(void);
 void ports_init(void);
 void iocp_handle_close(struct handle *h);
 void iocp_handle_dup(struct handle *h);
+struct iocp;
+int iocp_post(struct iocp *q, uint64_t key, uint64_t ctx, uint32_t status, uint64_t info);
+struct iocp *iocp_ref(int pid, uint64_t h);     /* a port's, referenced (0: not a port) */
+void iocp_unref(struct iocp *q);
+struct pollfd;
+/* Winsock's AFD over Linux sockets (nt_afd.c) */
+int afd_open(struct call *c, const char *nt, uint64_t ea, uint32_t ealen);  /* 0: not AFD's name */
+void afd_ioctl(struct call *c, struct handle *h);
+int afd_set_info(struct call *c, struct handle *h);     /* 0: not a class it sets */
+void afd_handle_dup(struct handle *h);
+void afd_handle_close(struct handle *h);
+void afds_process_gone(int pid);
+int afd_cancel(int pid, struct handle *h);
+int afd_pollfds(struct pollfd *pf, int max);    /* the sockets to watch, into pf; how many */
+void afd_polled(const struct pollfd *pf, int n);
+int afd_tick(void);                             /* the ms till a select's timeout (-1: none) */
 struct obj *event_named_new(const char *name, int set, int manual);   /* NOT's own, kept (nt_sync.c) */
 struct obj *event_ref(int pid, uint64_t h);     /* an event's object, referenced (0: not an event) */
 void event_obj_set(struct obj *o, int set);

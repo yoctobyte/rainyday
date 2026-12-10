@@ -22,6 +22,8 @@
 #   SHOT=FILE.ppm: nttext's window (its frame and text) as a picture
 #   APP="PROG.EXE [ARGS]": instead of the tests, ReactOS's PROG.EXE (from its
 #     system32, with the DLLs it needs) for APPSECS (default 8) seconds;
+#     APPPRE="shell commands": run in the VM first (a server for the
+#     program, say: "busybox telnetd -p 2323 -l /bin/sh");
 #     APPIN=FILE: not-ppm input lines given it after 3 seconds (a line
 #     "sleep N" waits; APPINDELAY=µs between lines, default 300000); its
 #     windows' pictures to APPSHOT=DIR, the calls NOT lacks and NOT's log said
@@ -61,6 +63,7 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwin.exe" "$here/../user/nt
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/ntpaint.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntsock.exe" "$here/../user/ntsock.c" -lws2_32 -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
@@ -70,7 +73,8 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
-           lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe)
+           lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
+           msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll)                    # (Winsock's provider, ws2_32 loads it by name)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -120,7 +124,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe")
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
   else
@@ -151,6 +155,7 @@ mount -t proc proc /proc
 mkdir -p /sys; mount -t sysfs sysfs /sys       # (NOT reads the machine's identity there: SMBIOS, HARDWARE's BIOS key)
 rulswtest 2>&1 | sed 's/^/rulsw: without not: /'
 mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the event logs')
+ifconfig lo 127.0.0.1 up 2>/dev/null || echo "rulsw: no loopback"   # (Winsock's test, ntsock, talks over it)
 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
 true # APP
@@ -189,6 +194,7 @@ if [ -e /bin/nthello.exe ]; then
   i=0; while kill -0 $xps 2>/dev/null && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
   sed "s/^/rulsw: /" /tmp/xps.out /tmp/xpc.out
   timeout 30 ntpipe.exe > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
+  timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
   echo "rulsw: ppm white $(od -An -tx1 -j $((15 + 3 * (27 * 200 + 9))) -N 3 /tmp/disp/paint.ppm | tr -d ' ')"
@@ -309,6 +315,7 @@ if [[ -n ${APP:-} ]]; then              # (APP: the program alone, then its pict
   for af in ${APPFILES:-}; do m2+=("tmp/${af%%=*}=${af#*=}"); done   # (APPFILES="NAME=HOSTFILE ...": in /tmp)
   cat > "$work/app.sh" <<EOA
 cd /usr/lib/not/c/ReactOS/system32
+${APPPRE:-}
 for b in ${APPBG:-}; do timeout -s KILL \$((${APPSECS:-8} + 4)) ./\$b > /tmp/bg-\$b.out 2>&1 & sleep 2; done
 timeout -s KILL ${APPSECS:-8} ./$APP > /tmp/app.out 2>&1 &
 ap=\$!
@@ -457,6 +464,13 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntpipe: disk space, unique ids'
   need '^rulsw: ntpipe: handles inherited, the pipe.s end at the child.s exit'
   need '^rulsw: ntpipe: SMBIOS read'
+  need '^rulsw: ntsock: tcp right'
+  need '^rulsw: ntsock: select and non-blocking right'
+  need '^rulsw: ntsock: refused right'
+  need '^rulsw: ntsock: udp right'
+  need '^rulsw: ntsock: event select right'
+  need '^rulsw: ntsock: async select right'
+  need '^rulsw: ntsock: names right'
   need '^rulsw: ntxproc: server done, its text from the client$'
   need '^rulsw: ntinput: char b$'
   need '^rulsw: ntinput: mouse hook saw a click at 50 [0-9]*, hit 1$'
