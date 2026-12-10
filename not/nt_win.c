@@ -6631,6 +6631,27 @@ static const struct uskey *uskey_sc(uint32_t sc, int sided)
     return 0;
 }
 
+/* the US English key typing ch (its virtual key, scan code; *shift 1: with shift); 0: none (the console's input,
+   nt_con.c: a terminal's characters as key events) */
+int w32k_char_key(uint32_t ch, uint16_t *vk, uint16_t *sc, int *shift)
+{
+    for (size_t i = 0; i < NUSKEYS; i++)
+        if (uskeys[i].ch == ch || uskeys[i].sh == ch) {
+            if (uskeys[i].vk >= 0x60 && uskeys[i].vk <= 0x6F)
+                continue;               /* (the keypad's: the main keys' first) */
+            *vk = uskeys[i].vk, *sc = uskeys[i].sc & 0xFF, *shift = uskeys[i].ch != ch;
+            return 1;
+        }
+    return 0;
+}
+
+/* a virtual key's scan code (US English's; 0: none) */
+uint16_t w32k_vk_scan(uint32_t vk)
+{
+    const struct uskey *k = uskey_vk(vk);
+    return k ? k->sc & 0xFF : 0;
+}
+
 /* NtUserMapVirtualKeyEx(code, type, keyboard id, hkl): MAPVK_VK_TO_VSC 0, VSC_TO_VK 1, VK_TO_CHAR 2, VSC_TO_VK_EX 3 */
 void nt_user_map_virtual_key_ex(struct call *c)
 {

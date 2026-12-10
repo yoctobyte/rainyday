@@ -154,6 +154,14 @@ int afd_cancel(int pid, struct handle *h);
 int afd_pollfds(struct pollfd *pf, int max);    /* the sockets to watch, into pf; how many */
 void afd_polled(const struct pollfd *pf, int n);
 int afd_tick(void);                             /* the ms till a select's timeout (-1: none) */
+int con_connect(int pid, uint64_t had, int console_app, uint64_t h[5]);    /* nt_con.c: consoles on terminals */
+int con_call(struct call *c, uint32_t api);
+void con_process_gone(int pid);
+int con_pollfds(struct pollfd *pf, int max);
+void con_polled(const struct pollfd *pf, int n);
+int con_tick(void);
+int w32k_char_key(uint32_t ch, uint16_t *vk, uint16_t *sc, int *shift);
+uint16_t w32k_vk_scan(uint32_t vk);
 struct obj *event_named_new(const char *name, int set, int manual);   /* NOT's own, kept (nt_sync.c) */
 struct obj *event_ref(int pid, uint64_t h);     /* an event's object, referenced (0: not an event) */
 void event_obj_set(struct obj *o, int set);
@@ -197,7 +205,7 @@ handler nt_allocate_virtual_memory, nt_free_virtual_memory, nt_protect_virtual_m
         nt_query_virtual_memory, nt_flush_instruction_cache;
 handler nt_create_named_pipe_file, nt_fs_control_file;
 handler nt_read_file, nt_write_file, nt_close, nt_query_object, nt_open_file, nt_create_file,
-        nt_query_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
+        nt_query_attributes_file, nt_query_full_attributes_file, nt_query_information_file, nt_create_section, nt_map_view_of_section,
         nt_unmap_view_of_section, nt_are_mapped_files_the_same, nt_query_volume_information_file, nt_query_section,
         nt_query_directory_file, nt_open_section;
 handler nt_open_key, nt_create_key, nt_query_value_key, nt_enumerate_value_key, nt_set_value_key,

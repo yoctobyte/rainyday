@@ -202,7 +202,7 @@ static void fd_proc_path(char *p, size_t n, int pid, int fd)
 }
 
 /* code page 437's upper half, as Unicode */
-static const uint16_t cp437[128] = {
+const uint16_t cp437[128] = {     /* (the console too: nt_con.c) */
     0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
     0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
     0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
@@ -543,8 +543,9 @@ void nt_create_file(struct call *c) { open_file(c, (uint32_t)arg(c, 7), (uint32_
 /* NtOpenFile(handle*, access, oa, iosb, share, options) */
 void nt_open_file(struct call *c) { open_file(c, 1, (uint32_t)arg(c, 5), 0); }
 
-/* NtQueryAttributesFile(oa, FILE_BASIC_INFORMATION*) */
-void nt_query_attributes_file(struct call *c)
+/* NtQueryAttributesFile(oa, FILE_BASIC_INFORMATION*); full (1): NtQueryFullAttributesFile(oa,
+   FILE_NETWORK_OPEN_INFORMATION*): the four times, allocation size, end of file, attributes */
+static void query_attributes(struct call *c, int full)
 {
     char nt[1024], lin[PATH_MAX];
     struct stat st;
@@ -559,10 +560,20 @@ void nt_query_attributes_file(struct call *c)
         done(c, s);
         return;
     }
-    uint8_t b[0x28];
+    uint8_t b[0x38];
     basic_info(&st, b);
-    done(c, poke(c->q.pid, arg(c, 1), b, sizeof b) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
+    if (full) {
+        uint32_t a = *(uint32_t *)(b + 0x20);
+        int64_t sz[2] = { S_ISDIR(st.st_mode) ? 0 : (int64_t)st.st_blocks * 512, S_ISDIR(st.st_mode) ? 0 : (int64_t)st.st_size };
+        memcpy(b + 0x20, sz, 16);
+        memcpy(b + 0x30, &a, 4);
+        memset(b + 0x34, 0, 4);
+    }
+    done(c, poke(c->q.pid, arg(c, 1), b, full ? 0x38 : 0x28) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS);
 }
+
+void nt_query_attributes_file(struct call *c) { query_attributes(c, 0); }
+void nt_query_full_attributes_file(struct call *c) { query_attributes(c, 1); }
 
 /* NtQueryInformationFile(handle, iosb, info, length, class) */
 /* (FilePositionInformation: where the fd is) */

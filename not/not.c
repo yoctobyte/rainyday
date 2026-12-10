@@ -471,6 +471,7 @@ void process_gone(int pid)
     threads_gone(pid);
     pipes_process_gone(pid);
     afds_process_gone(pid);
+    con_process_gone(pid);
     token_process_gone(pid);
     file_locks_process_gone(pid);
     struct client *cl = client(pid);
@@ -907,6 +908,7 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtOpenFile", nt_open_file },
     { "NtCreateFile", nt_create_file },
     { "NtQueryAttributesFile", nt_query_attributes_file },
+    { "NtQueryFullAttributesFile", nt_query_full_attributes_file },
     { "NtQueryInformationFile", nt_query_information_file },
     { "NtQueryVolumeInformationFile", nt_query_volume_information_file },
     { "NtCreateSection", nt_create_section },
@@ -1261,9 +1263,11 @@ int main(int argc, char **argv)
         struct rulsw_req q;
         static struct pollfd pf[2 + 256];
         pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };
-        int ms = waits_expire(), am = afd_tick();
+        int ms = waits_expire(), am = afd_tick(), cm = con_tick();
         if (am >= 0 && (ms < 0 || am < ms))
             ms = am;
+        if (cm >= 0 && (ms < 0 || cm < ms))
+            ms = cm;
         reg_tick();
         win_timers();
         pipes_tick();
@@ -1280,8 +1284,9 @@ int main(int argc, char **argv)
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */
         }
-        int ns = afd_pollfds(pf + 2, 256);     /* (Winsock's sockets: nt_afd.c) */
-        int r = poll(pf, 2 + (nfds_t)ns, ms);     /* (a display fd of -1: not polled) */
+        int ns = afd_pollfds(pf + 2, 248);     /* (Winsock's sockets: nt_afd.c) */
+        int nc = con_pollfds(pf + 2 + ns, 8);  /* (consoles' terminals: nt_con.c) */
+        int r = poll(pf, 2 + (nfds_t)ns + (nfds_t)nc, ms);     /* (a display fd of -1: not polled) */
         if (r <= 0) {
             if (r < 0 && errno != EINTR) {
                 perror("not: poll");
@@ -1291,6 +1296,8 @@ int main(int argc, char **argv)
         }
         if (ns)
             afd_polled(pf + 2, ns);
+        if (nc)
+            con_polled(pf + 2 + ns, nc);
         if (pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)))
             display_input();            /* (the display helper's input: messages queued for the windows) */
         if (!(pf[0].revents & POLLIN))

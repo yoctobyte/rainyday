@@ -189,10 +189,15 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
         /* ConsoleHandle: the parent's (inherited: kernel32 then keeps the standard handles it was given), else a
            new one (a handle of its own: kernel32 then takes 4, 8, 12 as its standard handles) */
         uint64_t had = 0;
+        uint8_t app = 0;
         if (size < 7 * 8 || peek(c->q.pid, info, &had, 8))
             return STATUS_INVALID_PARAMETER;
-        uint64_t h[7] = { had ? had : event_new(c->q.pid, 0, 1), 0, 4, 8, 12, event_new(c->q.pid, 1, 1),
-                          event_new(c->q.pid, 0, 1) };      /* InitEvents: success set */
+        if (size > 296)                 /* (CONSRV_API_CONNECTINFO's IsConsoleApp) */
+            peek(c->q.pid, info + 296, &app, 1);
+        uint64_t h[7] = { 0, 0, 4, 8, 12, 0, 0 };
+        if (!con_connect(c->q.pid, had, app, h))    /* (a terminal's console, nt_con.c; else none: Linux's fds) */
+            h[0] = had ? had : event_new(c->q.pid, 0, 1);
+        h[5] = event_new(c->q.pid, 1, 1), h[6] = event_new(c->q.pid, 0, 1);    /* InitEvents: success set */
         if (poke(c->q.pid, info, h, sizeof h))
             return STATUS_INVALID_PARAMETER;
         return STATUS_SUCCESS;
@@ -253,6 +258,8 @@ void nt_request_wait_reply_port(struct call *c)
             }
         } else
             st = poke(c->q.pid, reply + MSG_DATA, v, 8) ? STATUS_ACCESS_VIOLATION : STATUS_SUCCESS;
+    } else if ((api >> 16) == CONSRV && con_call(c, api) > 0) {
+        return;                         /* (one of NOT's consoles: answered there, now or later) */
     } else if (api == (CONSRV << 16 | 575) || api == (CONSRV << 16 | 576)) {
         /* ConsolepGetCP (575) / ConsolepSetCP (576): ConsoleHandle, CodePage (Data + 8), OutputCP (Data + 12).
            Kept per process (its console's, later); OEM's 437 at first, as Windows (UTF-8 would be truer to a Linux terminal, but programs pass

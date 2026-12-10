@@ -152,6 +152,10 @@ static void make(struct call *c, int kind, int open, int64_t s0, int64_t s1)
         done(c, st);
         return;
     }
+    size_t nl = strlen(name);
+    if (nl && name[nl - 1] == '\\')     /* (a name of length 0 under a directory: unnamed, as NT's; telnet's
+                                            CreateEvent(.., "") three times: three events, not one) */
+        name[0] = 0;
     struct obj *o = 0;
     if (name[0])
         for (o = objs; o; o = o->next)

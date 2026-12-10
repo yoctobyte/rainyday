@@ -64,6 +64,8 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpaint.exe" "$here/../user/
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntxproc.exe" "$here/../user/ntxproc.c" -luser32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntpipe.exe" "$here/../user/ntpipe.c" -ladvapi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntsock.exe" "$here/../user/ntsock.c" -lws2_32 -luser32 -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntcon.exe" "$here/../user/ntcon.c" -lkernel32 || exit 1
+$CC -o "$work/ptyrun" "$here/ptyrun.c" || exit 1          # (a terminal for the console's tests)
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/nttext.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
@@ -75,7 +77,7 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
            msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll                     # (Winsock's provider, ws2_32 loads it by name)
-           ping.exe ftp.exe)                                                 # (and programs over it)
+           ping.exe ftp.exe telnet.exe)                                      # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -133,7 +135,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun")
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
   else
@@ -197,6 +199,15 @@ if [ -e /bin/nthello.exe ]; then
    printf 'user anonymous x\nls\nget hello.txt got.txt\nquit\n' > ftp.in
    timeout 20 $S/ftp.exe -n 127.0.0.1 < ftp.in > /tmp/app.out 2>&1; echo "rulsw: app ftp.exe: status $?"; sed "s|^|rulsw: app ftp> |" /tmp/app.out
    sed "s|^|rulsw: app ftp got> |" got.txt; kill $fp
+   # NOT's console on a terminal (ptyrun's): the screen buffer, keys, a line read; then ReactOS's telnet in it
+   printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait done\n' > con.in
+   timeout 40 ptyrun /tmp/con.raw con.in 30 ntcon.exe ntcon.out; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
+   tr -d '\033' < /tmp/con.raw | sed "s|^|rulsw: app ntcon screen> |" | tail -8; echo
+   busybox tcpsvd 127.0.0.1 2323 sh -c 'tr -d "\\000" | tr "\\r" "\\n" | sh -i 2>&1' 2> /tmp/td.err & tp=$!; sleep 1
+                                        # (a shell over the socket; telnet's Enter, CR NUL, as a newline)
+   printf 'sleep 3000\nsend \\r\nsleep 500\nsend echo hi-$((6*7))\\r\nwait hi-42\nsleep 300\nkill\n' > tel.in
+   timeout 40 ptyrun /tmp/tel.raw tel.in 30 $S/telnet.exe 127.0.0.1 2323; echo "rulsw: app telnet: status $?"
+   tr -d '\033\000' < /tmp/tel.raw | sed "s|^|rulsw: app telnet> |" | tail -30; echo; kill $tp; sed "s|^|rulsw: app telnetd: |" /tmp/td.err
    )
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
@@ -547,6 +558,12 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
   need '^rulsw: app find.exe> banana'
   need '^rulsw: app ping> Reply from 127.0.0.1: bytes=32 time.*TTL=64'     # (ICMP: \\Device\\Ip, iphlpapi patched: 0004)
+  for w in "a console, the terminal's size and cursor right" "written, read back with its attribute right" \
+           "filled, a block written and read right" "scrolled right" "title right" \
+           "keys right (a letter, an arrow, F1), the input waited on" "a line read right (echoed, backspace taken)"; do
+    need "^rulsw: app ntcon: $w"
+  done
+  need '^rulsw: app telnet> .*hi-42'                                     # (ReactOS's telnet in NOT's console)
   if [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ftp.exe ]]; then   # (ftp patched, 0005: its buffers)
     need '^rulsw: app ftp> -rw-r--r-- .* hello.txt'
     need '^rulsw: app ftp got> hello-from-ftpd'
