@@ -119,6 +119,32 @@ int main(int argc, char **argv)
     if (sbok && !wcscmp(in2, L"second-buf") && wcscmp(in1, L"second-buf") && act && again && CloseHandle(sb))
         say("ntcon: a second screen buffer right\n");
 
+    /* a buffer taller than the terminal: lines kept that scrolled off it, the window following the cursor, moved
+       back by SetConsoleWindowInfo; then the terminal's size again */
+    COORD big = { 80, 100 }, c24 = { 0, 24 };
+    BOOL sz = SetConsoleScreenBufferSize(o, big);
+    SetConsoleCursorPosition(o, c24);
+    for (int i = 0; i < 40; i++) {
+        char l[16];
+        int ln = sprintf(l, "row-%d\r\n", i);
+        WriteConsoleA(o, l, (DWORD)ln, &n, 0);
+    }
+    CONSOLE_SCREEN_BUFFER_INFO tb, tb2;
+    GetConsoleScreenBufferInfo(o, &tb);
+    WCHAR r0[8] = L"";
+    ReadConsoleOutputCharacterW(o, r0, 5, c24, &n);
+    SMALL_RECT top = { 0, 0, 79, 24 };
+    BOOL wi = SetConsoleWindowInfo(o, TRUE, &top);
+    GetConsoleScreenBufferInfo(o, &tb2);
+    say("ntcon: tall buffer %d: %dx%d cursor %d window %d-%d, row 24 \"%ls\"; window set %d: %d-%d\n", sz, tb.dwSize.X,
+        tb.dwSize.Y, tb.dwCursorPosition.Y, tb.srWindow.Top, tb.srWindow.Bottom, r0, wi, tb2.srWindow.Top, tb2.srWindow.Bottom);
+    if (sz && tb.dwSize.Y == 100 && tb.dwCursorPosition.Y == 64 && tb.srWindow.Top == 40 && tb.srWindow.Bottom == 64 &&
+        !wcscmp(r0, L"row-0") && wi && tb2.srWindow.Top == 0 && tb2.srWindow.Bottom == 24)
+        say("ntcon: a buffer taller than the window right\n");
+    COORD normal = { 80, 25 };
+    if (!SetConsoleScreenBufferSize(o, normal))
+        say("ntcon: buffer size back: failed\n");
+
     /* keys: raw input */
     SetConsoleMode(in, 0);
     COORD c0 = { 0, 20 };

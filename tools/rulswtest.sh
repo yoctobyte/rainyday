@@ -213,6 +213,7 @@ if [ -e /bin/nthello.exe ]; then
    printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nsend \\x03\nwait done\nsleep 300\nsend \\x03\n' > con.in
    timeout 40 ptyrun /tmp/con.raw con.in 30 ntcon.exe ntcon.out; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
    tr -d '\033' < /tmp/con.raw | sed "s|^|rulsw: app ntcon screen> |" | tail -8; echo
+   grep -aq second-buf /tmp/con.raw && echo "rulsw: app ntcon screen> second-buf drawn"   # (the second buffer shown)
    busybox tcpsvd 127.0.0.1 2323 sh -c 'tr -d "\\000" | tr "\\r" "\\n" | sh -i 2>&1' 2> /tmp/td.err & tp=$!; sleep 1
                                         # (a shell over the socket; telnet's Enter, CR NUL, as a newline)
    printf 'sleep 3000\nsend \\r\nsleep 500\nsend echo hi-$((6*7))\\r\nwait hi-42\nsleep 300\nkill\n' > tel.in
@@ -597,6 +598,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
     need "^rulsw: app ntcon: $w"
   done
   need '^rulsw: app ntcon: a second screen buffer right'                 # (CreateConsoleScreenBuffer, shown, back)
+  need '^rulsw: app ntcon: a buffer taller than the window right'       # (SetConsoleScreenBufferSize, SetConsoleWindowInfo: 0091)
   need '^rulsw: app ntcon screen> .*second-buf'
   need '^rulsw: app ntcon: Ctrl+C handler ran right'                    # (kernel32's control routine on a new thread)
   need "^rulsw: app ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right"

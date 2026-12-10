@@ -76,6 +76,9 @@ struct pend {                           /* a call answered later (or now) */
 
 struct sbuf {                           /* a screen buffer (CreateConsoleScreenBuffer's: more than one a console) */
     int used, w, h, cx, cy, curvis, cursize;
+    int fit;                            /* its size the terminal's (until SetConsoleScreenBufferSize gives one) */
+    int wx, wy;                         /* the window (the terminal, tw x th) on it: its top left cell */
+    int lcx, lcy;                       /* the cursor when last drawn (moved since: the window follows it) */
     struct cell *cells;
     uint16_t attr;
     uint32_t out_mode;
@@ -87,8 +90,9 @@ static struct con {
     int saved_ok;
     struct sbuf sb[NSB], *b;            /* b: the one a call works on (else the shown one) */
     int shown;                          /* the active one, on the terminal */
-    uint8_t *dirty;                     /* (the terminal's cells to draw again: the shown buffer's) */
+    uint8_t *dirty;                     /* (the terminal's cells to draw again: the shown buffer's window) */
     int ndirty;
+    int tw, th;                         /* the terminal's size: the window's */
     int sgr;                            /* the attributes the terminal draws with now (-1 not known) */
     int shown_vis, px, py;              /* the terminal's cursor: shown, where (px -1: not known) */
     uint32_t in_mode;
@@ -214,37 +218,74 @@ static uint32_t glyph(uint16_t c)
     return c < 32 ? low[c] : c == 0x7F ? 0x2302 : c;
 }
 
-static void resize(struct con *k, int w, int h)
+/* a buffer's size: what fits kept (top left), the cursor and the window kept within it; 0: no memory */
+static int buf_resize(struct sbuf *b, int w, int h)
 {
     struct cell *c = calloc((size_t)w * (size_t)h, sizeof *c);
-    uint8_t *d = calloc((size_t)w * (size_t)h, 1);  /* (k->b: the shown buffer; the terminal's map with it) */
-    if (!c || !d) {
-        free(c);
-        free(d);
-        return;
-    }
+    if (!c)
+        return 0;
     for (int i = 0; i < w * h; i++)
-        c[i].ch = ' ', c[i].attr = k->b->attr ? k->b->attr : 7;
-    for (int y = 0; k->b->cells && y < h && y < k->b->h; y++)
-        for (int x = 0; x < w && x < k->b->w; x++)
-            c[y * w + x] = k->b->cells[y * k->b->w + x];
-    free(k->b->cells);
-    free(k->dirty);
-    k->b->cells = c, k->dirty = d, k->b->w = w, k->b->h = h, k->ndirty = 0;
-    if (k->b->cx >= w)
-        k->b->cx = w - 1;
-    if (k->b->cy >= h)
-        k->b->cy = h - 1;
+        c[i].ch = ' ', c[i].attr = b->attr ? b->attr : 7;
+    for (int y = 0; b->cells && y < h && y < b->h; y++)
+        for (int x = 0; x < w && x < b->w; x++)
+            c[y * w + x] = b->cells[y * b->w + x];
+    free(b->cells);
+    b->cells = c, b->w = w, b->h = h;
+    if (b->cx >= w)
+        b->cx = w - 1;
+    if (b->cy >= h)
+        b->cy = h - 1;
+    return 1;
 }
 
 static int shown(struct con *k) { return k->b == &k->sb[k->shown]; }
 
+/* the window kept on the buffer (a buffer smaller than the terminal: at its top left, the rest blank) */
+static void win_clamp(struct con *k, struct sbuf *b)
+{
+    if (b->wx > b->w - k->tw)
+        b->wx = b->w - k->tw;
+    if (b->wy > b->h - k->th)
+        b->wy = b->h - k->th;
+    if (b->wx < 0)
+        b->wx = 0;
+    if (b->wy < 0)
+        b->wy = 0;
+}
+
 static void dirty(struct con *k, int x, int y)
 {
-    if (shown(k) && !k->dirty[y * k->b->w + x]) {
-        k->dirty[y * k->b->w + x] = 1;
+    x -= k->b->wx, y -= k->b->wy;       /* (the buffer's cell to the terminal's) */
+    if (shown(k) && x >= 0 && y >= 0 && x < k->tw && y < k->th && !k->dirty[y * k->tw + x]) {
+        k->dirty[y * k->tw + x] = 1;
         k->ndirty++;
     }
+}
+
+/* all of the window drawn again (the shown buffer: k->b) */
+static void dirty_all(struct con *k)
+{
+    for (int y = 0; y < k->th; y++)
+        for (int x = 0; x < k->tw; x++)
+            dirty(k, k->b->wx + x, k->b->wy + y);
+}
+
+/* the terminal's size: the window's; the buffers that follow it resized; 0: no memory */
+static int term_size(struct con *k, int tw, int th)
+{
+    uint8_t *d = calloc((size_t)tw * (size_t)th, 1);
+    if (!d)
+        return 0;
+    free(k->dirty);
+    k->dirty = d, k->ndirty = 0, k->tw = tw, k->th = th;
+    for (int i = 0; i < NSB; i++) {
+        struct sbuf *b = &k->sb[i];
+        if (b->used && b->fit && (b->w != tw || b->h != th))
+            buf_resize(b, tw, th);
+        if (b->used)
+            win_clamp(k, b);
+    }
+    return 1;
 }
 
 /* the changed cells drawn, the cursor put */
@@ -260,59 +301,98 @@ static void render(struct con *k)
 static void render_shown(struct con *k)
 {
     struct winsize ws;
-    if (!ioctl(k->fd, TIOCGWINSZ, &ws) && ws.ws_col && ws.ws_row && (ws.ws_col != k->b->w || ws.ws_row != k->b->h)) {
-        resize(k, ws.ws_col, ws.ws_row);
-        for (int y = 0; y < k->b->h; y++)  /* (the terminal resized: all of it again) */
-            for (int x = 0; x < k->b->w; x++)
-                dirty(k, x, y);
+    struct sbuf *b = k->b;
+    if (!ioctl(k->fd, TIOCGWINSZ, &ws) && ws.ws_col && ws.ws_row && (ws.ws_col != k->tw || ws.ws_row != k->th) &&
+        term_size(k, ws.ws_col, ws.ws_row)) {
+        dirty_all(k);                   /* (the terminal resized: all of it again) */
+        k->px = -1;
     }
-    for (int i = 0; k->ndirty && i < k->b->w * k->b->h; i++) {
+    if (b->cx != b->lcx || b->cy != b->lcy) {   /* (the cursor moved: the window follows it, as Windows' does) */
+        int wx = b->wx, wy = b->wy;
+        if (b->cx < b->wx)
+            b->wx = b->cx;
+        else if (b->cx >= b->wx + k->tw)
+            b->wx = b->cx - k->tw + 1;
+        if (b->cy < b->wy)
+            b->wy = b->cy;
+        else if (b->cy >= b->wy + k->th)
+            b->wy = b->cy - k->th + 1;
+        win_clamp(k, b);
+        if (wx != b->wx || wy != b->wy)
+            dirty_all(k);
+        b->lcx = b->cx, b->lcy = b->cy;
+    }
+    for (int i = 0; k->ndirty && i < k->tw * k->th; i++) {
         if (!k->dirty[i])
             continue;
         k->dirty[i] = 0;
         k->ndirty--;
-        int x = i % k->b->w, y = i / k->b->w;
+        int x = i % k->tw, y = i / k->tw, bx = b->wx + x, by = b->wy + y;
+        struct cell c = bx < b->w && by < b->h ? b->cells[by * b->w + bx] : (struct cell){ ' ', 7 };
         if (x != k->px || y != k->py)
             emitf(k, "\033[%d;%dH", y + 1, x + 1);
-        emit_sgr(k, k->b->cells[i].attr);
-        emit_utf8(k, glyph(k->b->cells[i].ch));
-        k->px = x + 1 < k->b->w ? x + 1 : -1, k->py = y;
+        emit_sgr(k, c.attr);
+        emit_utf8(k, glyph(c.ch));
+        k->px = x + 1 < k->tw ? x + 1 : -1, k->py = y;
     }
-    if (k->b->cx != k->px || k->b->cy != k->py) {
-        emitf(k, "\033[%d;%dH", k->b->cy + 1, k->b->cx + 1);
-        k->px = k->b->cx, k->py = k->b->cy;
+    int tx = b->cx - b->wx, ty = b->cy - b->wy, vis = b->curvis && tx >= 0 && ty >= 0 && tx < k->tw && ty < k->th;
+    if (vis && (tx != k->px || ty != k->py)) {
+        emitf(k, "\033[%d;%dH", ty + 1, tx + 1);
+        k->px = tx, k->py = ty;
     }
-    if (k->b->curvis != k->shown_vis) {
-        emit(k, k->b->curvis ? "\033[?25h" : "\033[?25l", 6);
-        k->shown_vis = k->b->curvis;
+    if (vis != k->shown_vis) {
+        emit(k, vis ? "\033[?25h" : "\033[?25l", 6);
+        k->shown_vis = vis;
     }
     out_flush(k);
 }
 
-/* the buffer up a line (the terminal scrolled too: a line feed on its last line) */
+/* the terminal's lines up one (a line feed on its last line), what was to draw drawn first */
+static void term_scroll(struct con *k)
+{
+    render(k);
+    emit_sgr(k, 7);
+    emitf(k, "\033[%d;%dH\n", k->th, 1);
+    k->px = -1;
+}
+
+/* the buffer up a line. Its window at its bottom: the terminal scrolled too; else the window drawn again */
 static void scroll_up(struct con *k)
 {
-    if (shown(k)) {                     /* (another buffer: its cells only) */
-        render(k);
-        emit_sgr(k, 7);
-        emitf(k, "\033[%d;%dH\n", k->b->h, 1);
-        k->px = -1;
+    struct sbuf *b = k->b;
+    int same = shown(k) && b->wy + k->th == b->h;   /* (another buffer: its cells only) */
+    if (same)
+        term_scroll(k);
+    memmove(b->cells, b->cells + b->w, (size_t)b->w * (size_t)(b->h - 1) * sizeof *b->cells);
+    for (int x = 0; x < b->w; x++) {
+        b->cells[(b->h - 1) * b->w + x] = (struct cell){ ' ', b->attr };
+        if (b->attr != 7 || b->wx)
+            dirty(k, x, b->h - 1);
     }
-    memmove(k->b->cells, k->b->cells + k->b->w, (size_t)k->b->w * (size_t)(k->b->h - 1) * sizeof *k->b->cells);
-    for (int x = 0; x < k->b->w; x++) {
-        k->b->cells[(k->b->h - 1) * k->b->w + x] = (struct cell){ ' ', k->b->attr };
-        if (k->b->attr != 7)
-            dirty(k, x, k->b->h - 1);
-    }
+    if (!same)
+        dirty_all(k);
 }
 
 static void newline(struct con *k)
 {
-    k->b->cx = 0;
-    if (k->b->cy + 1 >= k->b->h)              /* (scrolled first: its drawing puts the cursor, which stays on the screen) */
+    struct sbuf *b = k->b;
+    b->cx = 0;
+    if (b->cy + 1 >= b->h) {            /* (scrolled first: its drawing puts the cursor, which stays on the screen) */
         scroll_up(k);
-    else
-        k->b->cy++;
+        return;
+    }
+    if (shown(k) && b->cy == b->wy + k->th - 1) {
+        /* the cursor leaves the window's last line: the window follows it down, the terminal scrolled with it */
+        term_scroll(k);
+        b->wy++;
+        int y = b->wy + k->th - 1;      /* (its new last line: what is not blank drawn; the terminal's is blank) */
+        for (int x = 0; x < k->tw; x++) {
+            struct cell *c = b->wx + x < b->w ? &b->cells[y * b->w + b->wx + x] : 0;
+            if (c && (c->ch != ' ' || c->attr != 7))
+                dirty(k, b->wx + x, y);
+        }
+    }
+    b->cy++;
 }
 
 static void put(struct con *k, uint16_t ch)
@@ -831,8 +911,8 @@ static void cursor_ask(struct con *k)
     k->nib = n < (int)sizeof k->ib ? n : (int)sizeof k->ib;
     memcpy(k->ib, b, (size_t)k->nib);
     decode(k, 0);
-    k->b->cy = k->b->h - 1;                   /* (no answer: at the bottom, scrolling up as a terminal does) */
-    emitf(k, "\033[%d;%dH", k->b->h, 1);
+    k->b->cy = k->th - 1;                     /* (no answer: at the bottom, scrolling up as a terminal does) */
+    emitf(k, "\033[%d;%dH", k->th, 1);
 }
 
 /* CSR's connect for a console program: had its inherited ConsoleHandle (0: none). h: CONSOLE_START_INFO's first
@@ -880,8 +960,8 @@ int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t 
     struct winsize ws;
     if (ioctl(k->fd, TIOCGWINSZ, &ws) || !ws.ws_col || !ws.ws_row)
         ws.ws_col = 80, ws.ws_row = 25;
-    resize(k, ws.ws_col, ws.ws_row);
-    if (!k->b->cells) {
+    k->b->fit = 1;
+    if (!term_size(k, ws.ws_col, ws.ws_row) || !k->b->cells) {
         close(k->fd);
         k->used = 0;
         return 0;
@@ -895,10 +975,11 @@ int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t 
         tcsetattr(k->fd, TCSANOW, &r);
         cursor_ask(k);
     } else {
-        k->b->cy = k->b->h - 1;
-        emitf(k, "\033[%d;%dH", k->b->h, 1);
+        k->b->cy = k->th - 1;
+        emitf(k, "\033[%d;%dH", k->th, 1);
     }
     k->px = k->b->cx, k->py = k->b->cy;
+    k->b->lcx = k->b->cx, k->b->lcy = k->b->cy;
     out_flush(k);
     uint64_t ev = 0;
     attach(k, pid, ctrl, &ev);
@@ -1164,12 +1245,15 @@ static int con_call_(struct call *c, uint32_t api)
         break;
     case 523:                           /* GetScreenBufferInfo */
         HANDLE_(8, 1);
+    {   /* the size, the cursor, the window (where on the buffer, its size: the terminal's), the largest window */
+        int ww = k->tw < k->b->w ? k->tw : k->b->w, wh = k->th < k->b->h ? k->th : k->b->h;
         DS16(16) = (int16_t)k->b->w, DS16(18) = (int16_t)k->b->h;
         DS16(20) = (int16_t)k->b->cx, DS16(22) = (int16_t)k->b->cy;
-        DS16(24) = 0, DS16(26) = 0;
+        DS16(24) = (int16_t)k->b->wx, DS16(26) = (int16_t)k->b->wy;
         D16(28) = k->b->attr;
-        DS16(30) = (int16_t)k->b->w, DS16(32) = (int16_t)k->b->h;
-        DS16(34) = (int16_t)k->b->w, DS16(36) = (int16_t)k->b->h;
+        DS16(30) = (int16_t)ww, DS16(32) = (int16_t)wh;
+        DS16(34) = (int16_t)ww, DS16(36) = (int16_t)wh;
+    }
         break;
     case 524:                           /* GetCursorInfo */
         HANDLE_(8, 1);
@@ -1199,17 +1283,12 @@ static int con_call_(struct call *c, uint32_t api)
         int was = k->shown;
         k->shown = hbuf;
         if (was != hbuf) {
-            struct winsize ws;
-            int tw = k->sb[was].w, th = k->sb[was].h;
-            if (!ioctl(k->fd, TIOCGWINSZ, &ws) && ws.ws_col && ws.ws_row)
-                tw = ws.ws_col, th = ws.ws_row;
-            if (k->b->w != tw || k->b->h != th)
-                resize(k, tw, th);
-            memset(k->dirty, 0, (size_t)k->b->w * (size_t)k->b->h);
+            if (k->b->fit && (k->b->w != k->tw || k->b->h != k->th))
+                buf_resize(k->b, k->tw, k->th);
+            win_clamp(k, k->b);
+            memset(k->dirty, 0, (size_t)k->tw * (size_t)k->th);
             k->ndirty = 0;
-            for (int y = 0; y < k->b->h; y++)
-                for (int x = 0; x < k->b->w; x++)
-                    dirty(k, x, y);
+            dirty_all(k);
             k->px = -1, k->sgr = -1;
         }
         break;
@@ -1231,6 +1310,7 @@ static int con_call_(struct call *c, uint32_t api)
         for (int j = 0; j < s0->w * s0->h; j++)
             nb->cells[j] = (struct cell){ ' ', 7 };
         nb->used = 1, nb->w = s0->w, nb->h = s0->h, nb->cx = nb->cy = 0, nb->curvis = 1, nb->cursize = 25;
+        nb->fit = s0->fit, nb->wx = nb->wy = nb->lcx = nb->lcy = 0;
         nb->attr = 7, nb->out_mode = EN_PROCESSED_OUTPUT | EN_WRAP;
         D64(80) = H_OUTB(i, b);          /* (OutputHandle: after GraphicsBufferInfo (40: hMutex, lpBitMap in it), hMutex, lpBitMap) */
         break;
@@ -1240,13 +1320,23 @@ static int con_call_(struct call *c, uint32_t api)
         k->nrec = 0;
         events_set(k);
         break;
-    case 532:                           /* GetLargestWindowSize */
-        DS16(16) = (int16_t)k->b->w, DS16(18) = (int16_t)k->b->h;
+    case 532:                           /* GetLargestWindowSize: the terminal's */
+        DS16(16) = (int16_t)k->tw, DS16(18) = (int16_t)k->th;
         break;
-    case 533:                           /* SetScreenBufferSize: the terminal's size stays (not smaller than it) */
+    case 533:                           /* SetScreenBufferSize: any (as conhost's, up to 32766 lines); the window, the
+                                           terminal, on it (a buffer smaller than the terminal: the rest blank) */
         HANDLE_(8, 1);
-        if (DS16(16) < k->b->w || DS16(18) < k->b->h)
+        if (DS16(16) < 1 || DS16(18) < 1 || (int)DS16(16) * (int)DS16(18) > 32766 * 256) {
             st = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        if (!buf_resize(k->b, DS16(16), DS16(18))) {
+            st = STATUS_NO_MEMORY;
+            break;
+        }
+        k->b->fit = 0;
+        win_clamp(k, k->b);
+        dirty_all(k);
         break;
     case 534:                           /* SetCursorPosition */
         HANDLE_(8, 1);
@@ -1255,9 +1345,24 @@ static int con_call_(struct call *c, uint32_t api)
         else
             k->b->cx = DS16(16), k->b->cy = DS16(18);
         break;
-    case 536:                           /* SetWindowInfo: the window is the buffer */
+    case 536: {                         /* SetWindowInfo: Absolute, the rectangle (relative: added to the window's
+                                           corners); where it starts taken (its size is the terminal's) */
         HANDLE_(8, 1);
+        int16_t r[4];
+        memcpy(r, p->m + MSG_DATA + 18, 8);
+        if (!D8(16))
+            r[0] = (int16_t)(r[0] + k->b->wx), r[1] = (int16_t)(r[1] + k->b->wy),
+            r[2] = (int16_t)(r[2] + k->b->wx + k->tw - 1), r[3] = (int16_t)(r[3] + k->b->wy + k->th - 1);
+        if (r[0] < 0 || r[1] < 0 || r[2] < r[0] || r[3] < r[1] || r[2] >= k->b->w || r[3] >= k->b->h) {
+            st = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        k->b->wx = r[0], k->b->wy = r[1];
+        win_clamp(k, k->b);
+        k->b->lcx = k->b->cx, k->b->lcy = k->b->cy;     /* (the cursor not followed until it moves) */
+        dirty_all(k);
         break;
+    }
     case 537: {                         /* ScrollScreenBuffer: the source filled, then pasted at the origin (clipped) */
         HANDLE_(8, 1);
         int16_t s[4], cl[4];
