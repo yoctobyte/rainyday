@@ -104,6 +104,21 @@ int main(int argc, char **argv)
     if (!wcscmp(t, L"ntcon title"))
         say("ntcon: title right\n");
 
+    /* a second screen buffer: written apart, shown, the first shown again (as full-screen programs do) */
+    HANDLE sb = CreateConsoleScreenBuffer(GENERIC_READ | GENERIC_WRITE, 0, 0, CONSOLE_TEXTMODE_BUFFER, 0);
+    COORD s0 = { 0, 0 };
+    WCHAR in2[12] = L"", in1[12] = L"";
+    DWORD sbw = 0;
+    BOOL sbok = sb != INVALID_HANDLE_VALUE && WriteConsoleW(sb, L"second-buf", 10, &sbw, 0);
+    ReadConsoleOutputCharacterW(sb, in2, 10, s0, &n);
+    ReadConsoleOutputCharacterW(o, in1, 10, s0, &n);
+    BOOL act = SetConsoleActiveScreenBuffer(sb);
+    Sleep(300);
+    BOOL again = SetConsoleActiveScreenBuffer(o);
+    say("ntcon: buffer %p %d: \"%ls\", first's \"%ls\", shown %d, back %d\n", sb, sbok, in2, in1, act, again);
+    if (sbok && !wcscmp(in2, L"second-buf") && wcscmp(in1, L"second-buf") && act && again && CloseHandle(sb))
+        say("ntcon: a second screen buffer right\n");
+
     /* keys: raw input */
     SetConsoleMode(in, 0);
     COORD c0 = { 0, 20 };

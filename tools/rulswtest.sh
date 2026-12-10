@@ -565,6 +565,8 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            "keys right (a letter, an arrow, F1), the input waited on" "a line read right (echoed, backspace taken)"; do
     need "^rulsw: app ntcon: $w"
   done
+  need '^rulsw: app ntcon: a second screen buffer right'                 # (CreateConsoleScreenBuffer, shown, back)
+  need '^rulsw: app ntcon screen> .*second-buf'
   need '^rulsw: app ntcon: Ctrl+C handler ran right'                    # (kernel32's control routine on a new thread)
   need "^rulsw: app ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right"
   need '^rulsw: app ntcon: status 58$'                                   # (no handler: ExitProcess(CONTROL_C_EXIT))
