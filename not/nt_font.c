@@ -49,23 +49,44 @@ struct face {
 };
 
 /* a family: its four files (regular, bold, italic, bold italic; 0: none) */
+#define FF_ROMAN 0x10
+#define FF_SWISS 0x20
+#define FF_MODERN 0x30
+#define FF_SCRIPT 0x40
+#define FF_DECORATIVE 0x50
 static const struct family {
     const char *names;                  /* '|'-separated, what programs ask for */
     const char *file[4];
     int fixed;
+    int ff;                             /* (TEXTMETRIC's family: FF_*) */
+    int symbol;                         /* (SYMBOL_CHARSET's) */
+    int like;                           /* the family drawing it when its files are not there (-1: the system's) */
 } families[] = {
     { "Tahoma|MS Shell Dlg|MS Shell Dlg 2|MS Sans Serif|System|Microsoft Sans Serif|Segoe UI",
-      { "tahoma.ttf", "tahomabd.ttf", 0, 0 }, 0 },
-    { "Arial|Helvetica|Arial Black", { "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf" }, 0 },
-    { "Courier New|Courier|Fixedsys|Terminal|Lucida Console|Consolas",
-      { "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf" }, 1 },
-    { "Times New Roman|Times|MS Serif|Georgia", { "times.ttf", "timesbd.ttf", 0, 0 }, 0 },
-    { "Marlett", { "Marlett.ttf", 0, 0, 0 }, 0 },
-    { "Symbol", { "symbol.ttf", 0, 0, 0 }, 0 },
+      { "tahoma.ttf", "tahomabd.ttf", 0, 0 }, 0, FF_SWISS, 0, -1 },
+    { "Arial|Helvetica", { "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf" }, 0, FF_SWISS, 0, -1 },
+    { "Courier New|Courier|Fixedsys|Terminal|Consolas",
+      { "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf" }, 1, FF_MODERN, 0, -1 },
+    { "Times New Roman|Times|MS Serif", { "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf" }, 0, FF_ROMAN, 0, -1 },
+    { "Marlett", { "Marlett.ttf", 0, 0, 0 }, 0, FF_DECORATIVE, 1, -1 },
+    { "Symbol", { "symbol.ttf", 0, 0, 0 }, 0, FF_DECORATIVE, 1, -1 },
     /* NOT's own face (owner, 12-08: a dyslexia-friendly one by default): what the system's faces (the first
        family's names, and unknown ones) are drawn with when it is there. NOT_UI_FONT=none: ReactOS's Tahoma */
     { "OpenDyslexic", { "OpenDyslexic-Regular.otf", "OpenDyslexic-Bold.otf", "OpenDyslexic-Italic.otf",
-                        "OpenDyslexic-Bold-Italic.otf" }, 0 },
+                        "OpenDyslexic-Bold-Italic.otf" }, 0, FF_SWISS, 0, -1 },
+    /* ReactOS's other faces (each drawn by a like one when not there) */
+    { "Georgia", { "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf" }, 0, FF_ROMAN, 0, 3 },
+    { "Palatino Linotype|Book Antiqua|Palatino", { "pala.ttf", "palab.ttf", "palai.ttf", "palabi.ttf" }, 0,
+      FF_ROMAN, 0, 3 },
+    { "Verdana", { "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf" }, 0, FF_SWISS, 0, 1 },
+    { "Trebuchet MS", { "trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf" }, 0, FF_SWISS, 0, 1 },
+    { "Arial Black", { "ariblk.ttf", 0, 0, 0 }, 0, FF_SWISS, 0, 1 },
+    { "Franklin Gothic Medium", { "framd.ttf", 0, "framdit.ttf", 0 }, 0, FF_SWISS, 0, 1 },
+    { "Comic Sans MS", { "comic.ttf", "comicbd.ttf", 0, 0 }, 0, FF_SCRIPT, 0, 1 },
+    { "Lucida Console", { "lucon.ttf", 0, 0, 0 }, 1, FF_MODERN, 0, 2 },
+    { "Wingdings", { "wingding.ttf", 0, 0, 0 }, 0, FF_DECORATIVE, 1, -1 },
+    { "FreeSans", { "FreeSans.ttf", "FreeSansBold.ttf", "FreeSansOblique.ttf", "FreeSansBoldOblique.ttf" }, 0,
+      FF_SWISS, 0, 1 },
 };
 #define UI_FAM 6
 #define NFAM (sizeof families / sizeof families[0])
@@ -223,6 +244,8 @@ struct font *font_realize(const struct logfont *lf)
         if (!memcmp(&f->lf, lf, sizeof *lf))
             return f;
     int fam = family_of(lf->face, (lf->pitch_family & 3) == 1 /* FIXED_PITCH */);
+    if (families[fam].like >= 0 && !face_load(fam, 0))
+        fam = families[fam].like;       /* (Georgia without its file: Times New Roman) */
     int bold = lf->weight >= 600, italic = lf->italic != 0;
     int style = bold | italic << 1;
     struct face *fc = 0;
@@ -280,10 +303,8 @@ struct font *font_realize(const struct logfont *lf)
     t->default_char = 0x1F;
     t->break_char = 0x20;
     /* TMPF_FIXED_PITCH (1) set means variable pitch; TMPF_VECTOR 2, TMPF_TRUETYPE 4; the family */
-    t->pitch_and_family = (uint8_t)((families[fam].fixed ? 0 : 1) | 2 | 4 |
-                                    (families[fam].fixed ? 0x30 /* FF_MODERN */ : fam == 3 ? 0x10 /* FF_ROMAN */ :
-                                     fam >= 4 ? 0x50 /* FF_DECORATIVE */ : 0x20 /* FF_SWISS */));
-    t->char_set = fam == 4 || fam == 5 ? 2 /* SYMBOL_CHARSET */ : 0;
+    t->pitch_and_family = (uint8_t)((families[fam].fixed ? 0 : 1) | 2 | 4 | families[fam].ff);
+    t->char_set = families[fam].symbol ? 2 /* SYMBOL_CHARSET */ : 0;
     t->digitized_aspect = 96;
     f->underline_size = iround((float)fc->em * f->scale / 14.0f);
     if (f->underline_size < 1)

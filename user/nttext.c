@@ -142,6 +142,23 @@ int main(int argc, char **argv)
     printf("nttext: families %d tahoma %d courier %d bad %d none %d\n", fam_all, fam_tahoma, fam_courier, fam_bad, none);
     if (fam_all >= 4 && fam_tahoma == 1 && fam_courier == 1 && !fam_bad)
         printf("nttext: font families right\n");
+    {   /* a face whose file is not there (Verdana: the test's fonts lack it): drawn by a like one, Arial */
+        TEXTMETRICW vt[2] = { 0 };
+        SIZE vs[2] = { 0 };
+        static const WCHAR *const vface[2] = { L"Verdana", L"Arial" };
+        for (int i = 0; i < 2; i++) {
+            HFONT vf = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, vface[i]);
+            HGDIOBJ of = SelectObject(dc, vf);
+            GetTextMetricsW(dc, &vt[i]);
+            GetTextExtentPoint32W(dc, L"Hello, NOT", 10, &vs[i]);
+            SelectObject(dc, of);
+            DeleteObject(vf);
+        }
+        printf("nttext: Verdana %ld/%ld wide (Arial %ld/%ld), family %02x\n", vt[0].tmAveCharWidth, vs[0].cx,
+               vt[1].tmAveCharWidth, vs[1].cx, vt[0].tmPitchAndFamily & 0xF0);
+        if (vt[0].tmAveCharWidth == vt[1].tmAveCharWidth && vs[0].cx == vs[1].cx && vt[0].tmHeight == vt[1].tmHeight)
+            printf("nttext: Verdana drawn by Arial\n");
+    }
     ReleaseDC(h, dc);
     if (argc > 1) {
         printf("nttext: holding the window %d s\n", atoi(argv[1]));
