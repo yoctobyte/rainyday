@@ -8309,6 +8309,7 @@ static struct utimer {
     uint64_t due;                       /* ms */
     int sys, used;
 } timers[NTIMER];
+static int timers_hi;                   /* (no timer at or past this index: win_timers looks no further) */
 
 static struct utimer *timer_find(struct gthr *t, uint64_t hwnd, uint64_t id, int sys)
 {
@@ -8350,6 +8351,8 @@ static void timer_set(struct call *c, int sys)
         return;
     }
     u->used = 1, u->t = t, u->w = w, u->hwnd = hwnd, u->id = id, u->proc = proc, u->elapse = elapse, u->sys = sys;
+    if (u - timers >= timers_hi)
+        timers_hi = (int)(u - timers) + 1;
     u->due = now_ms() + elapse;
     done_value(c, id ? id : 1);
 }
@@ -8427,7 +8430,9 @@ void win_timers(void)
         wt->c = 0, wt->dead = 1;
         sent_deliver(&gthr[i]);         /* (the send beneath it may be answered already) */
     }
-    for (int i = 0; i < NTIMER; i++) {
+    while (timers_hi > 0 && !timers[timers_hi - 1].used)
+        timers_hi--;                    /* (the last ones killed: not looked at again) */
+    for (int i = 0; i < timers_hi; i++) {
         struct utimer *u = &timers[i];
         if (u->used && u->due <= now && u->t && u->t->getting)
             wake(u->t);

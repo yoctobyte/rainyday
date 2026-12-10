@@ -812,7 +812,11 @@ static void sam_setup_start(void)
 static void sam_setup_check(void)
 {
     struct rkey *s;
-    if (!sam_setup || !walk("\\Registry\\Machine\\SAM\\SAM\\Domains\\Account\\Users\\Names", 0, 0, 0) ||
+    static uint64_t last;
+    if (!sam_setup || not_mono() - last < 100000000ull)    /* (each 100 ms: two walks of the tree) */
+        return;
+    last = not_mono();
+    if (!walk("\\Registry\\Machine\\SAM\\SAM\\Domains\\Account\\Users\\Names", 0, 0, 0) ||
         !(s = walk("\\Registry\\Machine\\SYSTEM\\Setup", 0, 0, 0)))
         return;
     uint32_t zero = 0;

@@ -69,6 +69,13 @@ struct obj {
     uint64_t routine, ctx;
 };
 static struct obj *objs;
+static int armed;                       /* (timers with a deadline: none, and NOT's loop skips looking for them) */
+
+static void arm(struct obj *o, uint64_t deadline)
+{
+    armed += (deadline != 0) - (o->deadline != 0);
+    o->deadline = deadline;
+}
 
 struct obj *obj_get(struct obj *o)
 {
@@ -86,6 +93,7 @@ void obj_put(struct obj *o)
             *p = o->next;
             break;
         }
+    arm(o, 0);
     free(o->name);
     free(o);
 }
@@ -397,7 +405,7 @@ void nt_set_timer(struct call *c)
         poke(c->q.pid, arg(c, 6), &prev, 1);
     }
     o->s0 = 0;
-    o->deadline = now_ns(CLOCK_MONOTONIC) + rel_ns(t);
+    arm(o, (now_ns(CLOCK_MONOTONIC) + rel_ns(t)) | 1);   /* (never 0: that is "not set") */
     o->period = (uint64_t)(uint32_t)arg(c, 5) * 1000000ull;
     o->routine = arg(c, 2);
     o->ctx = arg(c, 3);
@@ -414,7 +422,7 @@ void nt_cancel_timer(struct call *c)
         done(c, STATUS_INVALID_HANDLE);
         return;
     }
-    o->deadline = 0;
+    arm(o, 0);
     if (arg(c, 1)) {
         uint8_t st = o->s0 != 0;
         poke(c->q.pid, arg(c, 1), &st, 1);
@@ -465,7 +473,7 @@ void nt_query_timer(struct call *c) { query(c, H_TIMER); }
 static int timers_fire(uint64_t now)
 {
     int any = 0;
-    for (struct obj *o = objs; o; o = o->next) {
+    for (struct obj *o = armed > 0 ? objs : 0; o; o = o->next) {
         if (o->kind != H_TIMER || !o->deadline || o->deadline > now)
             continue;
         o->s0 = 1;
@@ -479,7 +487,7 @@ static int timers_fire(uint64_t now)
             if (o->deadline <= now)                     /* (late: no catching up) */
                 o->deadline = now + o->period;
         } else {
-            o->deadline = 0;
+            arm(o, 0);
         }
     }
     return any;
@@ -760,7 +768,7 @@ int waits_expire(void)
     uint64_t now = now_ns(CLOCK_MONOTONIC), next = 0;
     if (timers_fire(now))
         waits_wake(0);
-    for (struct obj *o = objs; o; o = o->next)
+    for (struct obj *o = armed > 0 ? objs : 0; o; o = o->next)
         if (o->kind == H_TIMER && o->deadline && (!next || o->deadline < next))
             next = o->deadline;
     for (struct waiter **p = &waiters; *p;) {
