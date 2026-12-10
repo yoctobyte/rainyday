@@ -43,3 +43,4 @@ measurement shows the gain (a wait-heavy program, with and without).
 ## Log
 
 - 2026-12-06: opened.
+- 2026-12-10: Owner 2026-12-10: postponed. NOT's waits in userland are fine as long as they work; taken up only if they prove a performance problem.
