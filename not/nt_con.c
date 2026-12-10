@@ -145,9 +145,7 @@ void con_new_process(int pid, int parent, int newgroup)
 
 static uint64_t now_ms_(void)
 {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+    return not_mono() / 1000000;
 }
 
 static int hbuf;                        /* the screen buffer of the handle con_of_handle last took */

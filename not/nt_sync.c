@@ -34,6 +34,8 @@
 
 static uint64_t now_ns(int clock)
 {
+    if (clock == CLOCK_MONOTONIC)
+        return not_mono();              /* (NOT's loop's reading) */
     struct timespec ts;
     clock_gettime(clock, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;

@@ -48,7 +48,9 @@ if [[ -n ${NOTPXX:-} ]]; then           # (NOT and its helpers built by pxx: NOT
   "$NOTPXX" --threadsafe "$here/../not/not-ppm.c" "$work/not-ppm" > "$work/o/ppm.log" 2>&1 || exit 1
   echo "rulswtest: NOT, peload and not-ppm built by pxx"
 else
-  $CC -I"$here/../include/uapi" -o "$work/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
+  if [[ -n ${NOTBIN:-} ]]; then cp "$NOTBIN" "$work/not"; else   # (NOTBIN=a NOT built elsewhere: one version against another)
+    $CC -I"$here/../include/uapi" -o "$work/not" "$here"/../not/not.c "$here"/../not/nt_*.c -lm || exit 1
+  fi
   $CC -I"$here/../include/uapi" -o "$work/peload" "$here/../not/peload.c" || exit 1
   $CC -o "$work/not-ppm" "$here/../not/not-ppm.c" || exit 1   # (a display backend helper: windows as PPM files)
 fi
@@ -71,6 +73,8 @@ ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/nttext.exe" "$here/../user/n
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntinput.exe" "$here/../user/ntinput.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntmenu.exe" "$here/../user/ntmenu.c" -luser32 -lgdi32 -lkernel32 || exit 1
 ${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntdlg.exe" "$here/../user/ntdlg.c" -lkernel32 || exit 1
+${PECC:-x86_64-w64-mingw32-gcc} -O2 -Wall -o "$work/ntwaitbench.exe" "$here/../user/ntwaitbench.c" -lkernel32 || exit 1   # (0085: waits timed)
+$CC -I"$here/../include/uapi" -o "$work/ntsyncbench" "$here/../user/ntsyncbench.c" -lpthread || exit 1      # (and /dev/ntsync's alone)
 ros_fonts=(tahoma.ttf tahomabd.ttf arial.ttf arialbd.ttf cour.ttf Marlett.ttf)       # (ReactOS's: what the text test draws with)
 ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls msvcrt.dll ntdll_vista.dll kernel32_vista.dll
            hostname.exe sort.exe find.exe tree.com attrib.exe where.exe     # (ReactOS's own console programs)
@@ -136,7 +140,7 @@ if [[ -n $ros ]]; then
     case $f in *.exe|*.com) mkdir -p "$work/x"; cp "$src" "$work/x/$f"; chmod 755 "$work/x/$f"; src=$work/x/$f;; esac   # (runnable)
     m2+=("usr/lib/not/c/ReactOS/system32/$f=$src")
   done
-  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun")
+  m2+=("bin/nthello.exe=$work/nthello.exe" "bin/ntm3.exe=$work/ntm3.exe" "bin/ntreg.exe=$work/ntreg.exe" "bin/ntcb.exe=$work/ntcb.exe" "bin/ntwin.exe=$work/ntwin.exe" "bin/ntpaint.exe=$work/ntpaint.exe" "bin/nttext.exe=$work/nttext.exe" "bin/ntinput.exe=$work/ntinput.exe" "bin/ntmenu.exe=$work/ntmenu.exe" "bin/ntdlg.exe=$work/ntdlg.exe" "bin/ntxproc.exe=$work/ntxproc.exe" "bin/ntpipe.exe=$work/ntpipe.exe" "bin/ntsock.exe=$work/ntsock.exe" "bin/ntcon.exe=$work/ntcon.exe" "bin/ptyrun=$work/ptyrun" "bin/ntwaitbench.exe=$work/ntwaitbench.exe" "bin/ntsyncbench=$work/ntsyncbench")
   [[ -n ${BBTELNETD:-} ]] && m2+=("usr/lib/bbtel/busybox=$BBTELNETD")    # (BBTELNETD=a busybox with devpts' telnetd: ReactOS's telnet to it)
   if [[ -n ${APP:-} && -d ${fonts:-} ]]; then   # (a program alone: all of ReactOS's faces, as not-bundle.sh gives)
     for f in "$fonts"/*.ttf; do [[ -f $f ]] && m2+=("usr/lib/not/c/ReactOS/Fonts/${f##*/}=$f"); done
@@ -243,6 +247,7 @@ if [ -e /bin/nthello.exe ]; then
   i=0; while kill -0 $xps 2>/dev/null && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
   sed "s/^/rulsw: /" /tmp/xps.out /tmp/xpc.out
   timeout 30 ntpipe.exe > /tmp/pipe.out 2>&1; echo "rulsw: ntpipe status $?"; sed "s/^/rulsw: /" /tmp/pipe.out
+  timeout 60 ntwaitbench.exe > /tmp/wb.out 2>&1; sed "s/^/rulsw: /" /tmp/wb.out; timeout 30 ntsyncbench 2>&1 | sed "s/^/rulsw: /"   # (0085: waits timed)
   timeout 60 ntsock.exe > /tmp/sock.out 2>&1; echo "rulsw: ntsock status $?"; sed "s/^/rulsw: /" /tmp/sock.out
   # (the ppm backend's picture, through NOT's helper path: socket, memfd, fd passing: 200x150, the client area at 4,22: white at client 5,5, red at 20,20)
   echo "rulsw: ppm $(sed -n 1,3p /tmp/disp/paint.ppm | tr '\n' ' ')"
@@ -316,6 +321,7 @@ if [ -e /bin/nthello.exe ]; then
   set -- $(sed -n 's/^ntmenu: items //p' /tmp/menu.out); FX=${1:-30} FY=${2:-40} EX=${3:-70} DX=${4:-110}
   W="Menu in NOT"; I=/tmp/disp/input
   printf 'click 1 %s %s %s\n' $FX $FY "$W" >> $I; mw 'ntmenu: initpopup 4'
+  grep -q 'ntmenu: initpopup 4' /tmp/menu.out || { printf 'click 1 %s %s %s\n' $FX $FY "$W" >> $I; mw 'ntmenu: initpopup 4'; }   # (a loaded host: the first click can come before the display has the window)
   if [ -n "$SHOT" ]; then for f in "/tmp/disp/$W.ppm" "/tmp/disp/#32768.ppm"; do echo "rulsw-mshot-begin"; base64 "$f"; echo "rulsw-mshot-end"; done; fi
   printf 'click 1 20 8 #32768\n' >> $I; mw 'ntmenu: command 101'
   printf 'click 1 %s %s %s\n' $EX $FY "$W" >> $I; mw 'ntmenu: initpopup 2'
@@ -417,6 +423,7 @@ EOA
   sed -i "/^true # APP\$/r $work/app.sh" "$work/run.sh"
 fi
 [[ -n ${NOT_VERBOSE_AT:-} ]] && sed -i "s| not > /tmp/not.log| NOT_VERBOSE_AT=$NOT_VERBOSE_AT not > /tmp/not.log|" "$work/run.sh"   # (verbose from the Nth button press on)
+[[ -n ${NOT_STATS:-} ]] && sed -i "s| not > /tmp/not.log| NOT_STATS=1 not > /tmp/not.log|" "$work/run.sh"   # (NOT_STATS=1: where its time goes, in its log)
 [[ ${NOT_VERBOSE:-} == [12] ]] && sed -i "s| not > /tmp/not.log| not -$( ((NOT_VERBOSE == 2)) && echo vv || echo v) > /tmp/not.log|" "$work/run.sh"   # (debugging: every call logged; 2: NOT's own drawing too)
 sed -i "s|@CHOOSER@|${APPCHOOSER-wait}|" "$work/run.sh"   # (the file chooser answered by "choose" lines; APPCHOOSER= : none, at once)
 chmod 755 "$work/run.sh"
@@ -533,6 +540,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: keymap: z 5a, @ 132, u-umlaut ffff, scan 15 vk 59, vk Z scan 2c, vk Z char 5a, oem1 1 3b, shifted 1 3a, AltGr+Q 0 0$'   # (US English's again)
   need '^rulsw: ntxproc: server copydata 42 5 hello$'
   need '^rulsw: ntxproc: cross-process sends right$'
+  need '^rulsw: ntwaitbench: round trip [0-9.]* us, wait [0-9.]* us$'; need '^rulsw: ntwaitbench: call [0-9.]* us$'     # (0085: the waits work; their times said)
   need '^rulsw: ntpipe: anonymous pipe right'
   need '^rulsw: ntpipe: message pipe right'
   need '^rulsw: ntpipe: overlapped right'

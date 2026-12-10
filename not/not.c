@@ -1137,6 +1137,13 @@ static uint64_t mono_ns(int clock)
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+static uint64_t mono_cache;
+
+uint64_t not_mono(void)
+{
+    return mono_cache ? mono_cache : (mono_cache = mono_ns(CLOCK_MONOTONIC));
+}
+
 static void pair(uint64_t *tsc, uint64_t *ns)
 {
     uint64_t best = ~0ull;
@@ -1156,6 +1163,8 @@ static void clock_publish(volatile uint8_t *k)
     static uint64_t t1, n1, last;
     volatile struct kusd_clock *c = (volatile struct kusd_clock *)(k + KUSD_CLOCK);
     uint64_t t = 0, n = 0;
+    if (t1 && not_mono() >= last && not_mono() - last < 1000000000ull)
+        return;                         /* (measured once a second: pair() reads the clock five times) */
     pair(&t, &n);
     if (!t1 || n < n1) {                /* (start, or measure again) */
         t1 = t;
@@ -1275,7 +1284,36 @@ int main(int argc, char **argv)
         sigaction(SIGTERM, &sa, 0);
     }
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
+    int stats = getenv("NOT_STATS") != 0;     /* (NOT_STATS: where its time goes, said every second) */
+    uint64_t st_t[4] = { 0 }, st_n = 0, st_last = mono_ns(CLOCK_MONOTONIC), st_a = 0, st_k[8] = { 0 };
+    static uint64_t st_nr[NT_NCALLS + 1], st_nrn[NT_NCALLS + 1];
     for (;;) {
+        if (stats) {
+            uint64_t t = mono_ns(CLOCK_MONOTONIC);
+            if (t - st_last >= 1000000000ull && st_n) {
+                fprintf(stderr, "not: stats: %llu requests; per request: ticks %llu ns, poll %llu ns, serving %llu ns\n",
+                        (unsigned long long)st_n, (unsigned long long)(st_t[0] / st_n),
+                        (unsigned long long)(st_t[1] / st_n), (unsigned long long)(st_t[2] / st_n));
+                fprintf(stderr, "not: stats: ticks: waits %llu reg %llu timers %llu pipes %llu ports %llu procs %llu kusd %llu fds %llu ns\n",
+                        (unsigned long long)(st_k[0] / st_n), (unsigned long long)(st_k[1] / st_n), (unsigned long long)(st_k[2] / st_n),
+                        (unsigned long long)(st_k[3] / st_n), (unsigned long long)(st_k[4] / st_n), (unsigned long long)(st_k[5] / st_n),
+                        (unsigned long long)(st_k[6] / st_n), (unsigned long long)(st_k[7] / st_n));
+                for (int top = 0; top < 6; top++) {     /* (the calls most of the serving went to) */
+                    int b = -1;
+                    for (int i = 0; i <= NT_NCALLS; i++)
+                        if (st_nr[i] && (b < 0 || st_nr[i] > st_nr[b]))
+                            b = i;
+                    if (b < 0)
+                        break;
+                    fprintf(stderr, "not: stats:   %s: %llu calls, %llu ns each\n", call_name((uint64_t)b),
+                            (unsigned long long)st_nrn[b], (unsigned long long)(st_nr[b] / st_nrn[b]));
+                    st_nr[b] = 0;
+                }
+                memset(st_nr, 0, sizeof st_nr), memset(st_nrn, 0, sizeof st_nrn), memset(st_k, 0, sizeof st_k);
+                memset(st_t, 0, sizeof st_t), st_n = 0, st_last = t;
+            }
+            st_a = t;
+        }
         if (end_sig) {
             int left = con_session_end(end_sig == SIGHUP ? 5 /* CTRL_LOGOFF_EVENT */ : 6 /* CTRL_SHUTDOWN_EVENT */);
             if (!ending)
@@ -1284,22 +1322,31 @@ int main(int argc, char **argv)
             if (!left || mono_ns(CLOCK_MONOTONIC) > ending)
                 return 0;
         }
+        mono_cache = mono_ns(CLOCK_MONOTONIC);
         struct rulsw_req q;
         static struct pollfd pf[2 + 256];
         pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };
+#define ST_LAP(i) do { if (stats) { uint64_t t_ = mono_ns(CLOCK_MONOTONIC); st_k[i] += t_ - st_l; st_l = t_; } } while (0)
+        uint64_t st_l = st_a;
         int ms = waits_expire(), am = afd_tick(), cm = con_tick();
+        ST_LAP(0);
         if (am >= 0 && (ms < 0 || am < ms))
             ms = am;
         if (cm >= 0 && (ms < 0 || cm < ms))
             ms = cm;
         reg_tick();
+        ST_LAP(1);
         win_timers();
+        ST_LAP(2);
         pipes_tick();
+        ST_LAP(3);
         ports_tick();
+        ST_LAP(4);
         procs_tick();
+        ST_LAP(5);
         if (kusd) {
             static uint64_t last_tick;  /* (once a tick, as NT's: not on every call NOT serves) */
-            uint64_t now = mono_ns(CLOCK_MONOTONIC);
+            uint64_t now = not_mono();
             if (now - last_tick >= 15625000) {
                 kusd_update(kusd);
                 last_tick = now;
@@ -1308,9 +1355,14 @@ int main(int argc, char **argv)
             if (ms < 0 || ms > 16)
                 ms = 16;                /* (a tick: the time page stays current) */
         }
+        ST_LAP(6);
         int ns = afd_pollfds(pf + 2, 248);     /* (Winsock's sockets: nt_afd.c) */
         int nc = con_pollfds(pf + 2 + ns, 8);  /* (consoles' terminals: nt_con.c) */
+        ST_LAP(7);
+        uint64_t st_b = stats ? mono_ns(CLOCK_MONOTONIC) : 0;
         int r = poll(pf, 2 + (nfds_t)ns + (nfds_t)nc, ms);     /* (a display fd of -1: not polled) */
+        mono_cache = mono_ns(CLOCK_MONOTONIC);
+        uint64_t st_c = stats ? mono_cache : 0;
         if (r <= 0) {
             if (r < 0 && errno != EINTR) {
                 perror("not: poll");
@@ -1329,6 +1381,8 @@ int main(int argc, char **argv)
         ssize_t n = read(dev, &q, sizeof q);
         if (n < 0 && errno == EINTR)
             continue;
+        if (stats)
+            st_t[0] += st_b - st_a, st_t[1] += st_c - st_b, st_n++;
         if (n != sizeof q || q.magic != RULSW_MAGIC) {
             perror("not: read");
             return 1;
@@ -1361,6 +1415,14 @@ int main(int argc, char **argv)
                 unask(c);
                 thread_forget(c);
                 free(c);
+            }
+        }
+        if (stats) {
+            uint64_t d = mono_ns(CLOCK_MONOTONIC) - st_c;
+            st_t[2] += d;
+            if (q.kind == RULSW_CALL || q.kind == RULSW_RESULT) {
+                uint64_t nr = q.nr < NT_NCALLS ? q.nr : NT_NCALLS;
+                st_nr[nr] += d, st_nrn[nr]++;
             }
         }
     }

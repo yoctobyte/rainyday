@@ -76,9 +76,7 @@ static uint32_t next_id = 1;
 
 static uint64_t mono(void)
 {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+    return not_mono();
 }
 
 static void lp_put(struct lport *p);

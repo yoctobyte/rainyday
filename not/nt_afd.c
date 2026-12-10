@@ -113,9 +113,7 @@ static struct aop *ops;
 
 static uint64_t mono(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    return not_mono();
 }
 
 static uint32_t from_errno_net(int e)

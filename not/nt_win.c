@@ -318,9 +318,7 @@ static uint32_t ppi_of(int pid)
 
 static uint32_t now_ms(void)
 {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+    return (uint32_t)(not_mono() / 1000000);
 }
 
 static void set_last_error(struct call *c, uint32_t e)

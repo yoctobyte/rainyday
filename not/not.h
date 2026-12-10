@@ -346,6 +346,10 @@ void w32k_init(void);
 void win_timers(void);                          /* the main loop's tick: SetTimer's timers due */
 void w32k_gone(int pid);
 
+/* CLOCK_MONOTONIC in ns as NOT's loop last read it (before its ticks, after each poll): a clock read costs
+   microseconds in a VM, and NOT's timers, deadlines and ticks need no more than this */
+uint64_t not_mono(void);
+
 #endif
 
 /* nt_png.c: the clipboard's images (pixels 0x00RRGGBB) */
