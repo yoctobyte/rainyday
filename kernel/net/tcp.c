@@ -7,8 +7,12 @@
    sender's side of silly window avoidance (RFC 1122: no segment smaller
    than an MSS because the window is, while data is in flight), and a frame
    the card had no room for sent again at the next tick (ticket 0081: on a
-   gigabit link each loss cost a second before). No congestion control, no
-   window scaling, no SACK.
+   gigabit link each loss cost a second before). Window scaling (RFC 7323)
+   with 256 KiB buffers each way, and Reno's congestion control (RFC 5681:
+   slow start from ten segments, halved on a fast retransmit, one segment
+   after a timeout): a 64 KiB window held a gigabit sender back as soon as
+   the round trip grew past half a millisecond (ticket 0081). No SACK, no
+   timestamps.
 
    Against a peer that is not one (ticket 0025): initial sequence numbers
    are RFC 6528's (a keyed hash of the address pair plus a clock); a RST
@@ -41,8 +45,10 @@ enum {
 #define F_PSH 0x08
 #define F_ACK 0x10
 
-#define SBUF (64 * 1024)
-#define RBUF (64 * 1024)
+#define SBUF (256 * 1024)               /* a ring: sent-unacked, then unsent */
+#define RBUF (256 * 1024)               /* a ring: received, not yet read */
+#define RCV_WSCALE 3                    /* RBUF >> 3 fits the 16-bit window field */
+_Static_assert((RBUF >> RCV_WSCALE) <= 65535, "the window field");
 #define MSS_DEFAULT 536
 #define MSS_OURS 1460
 #define RTO_INIT (HZ)                   /* one second */
@@ -50,7 +56,7 @@ enum {
 #define RTO_MIN (HZ / 5)                /* 200 ms (Linux's TCP_RTO_MIN) */
 #define MAX_RETRIES 10
 #define MSS_MIN 88                      /* a peer's smaller MSS is raised to it (Linux's TCP_MIN_MSS) */
-#define MAX_WINDOW 65535                /* the largest window either end can offer (no scaling) */
+#define MAX_WINDOW 65535                /* the largest window field */
 
 struct tcb {
     int state;
@@ -64,9 +70,12 @@ struct tcb {
     int nsyn;                           /* LISTEN: half-open connections (SYN_RCVD) */
     uint64_t orphan_until;              /* closed by its program and still finishing: aborted then */
     uint64_t cookie_step;               /* LISTEN: cookie_count() + 1 when it last sent a cookie (0: never) */
-    uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent;
-                                           with rbuf, 0 while half-open */
-    uint32_t slen;
+    uint8_t *sbuf;                      /* bytes from snd_una on: sent-unacked, then unsent,
+                                           a ring from shead; with rbuf, 0 while half-open */
+    uint32_t shead, slen;
+    uint8_t ws_offer;                   /* our SYN or SYN-ACK carries the window scale option */
+    uint8_t snd_wscale, rcv_wscale;     /* the peer's windows << snd_wscale; ours >> rcv_wscale */
+    uint32_t cwnd, ssthresh;            /* Reno's congestion window (0: not started) and threshold */
     uint8_t *rbuf;                      /* received, not yet read: a ring */
     uint32_t rhead, rlen;
     int fin_wanted, fin_sent, fin_rcvd;
@@ -117,22 +126,50 @@ static uint32_t rbuf_free(struct tcb *t)
     return RBUF - t->rlen;
 }
 
+/* n bytes of the send ring from off (bytes past snd_una) into dst */
+static void sbuf_get(struct tcb *t, uint32_t off, uint8_t *dst, uint32_t n)
+{
+    uint32_t at = (t->shead + off) % SBUF, k = SBUF - at < n ? SBUF - at : n;
+    memcpy(dst, t->sbuf + at, k);
+    memcpy(dst + k, t->sbuf, n - k);
+}
+
+/* the window output may fill: the peer's, and Reno's */
+static uint32_t send_window(struct tcb *t)
+{
+    if (!t->cwnd) {                     /* (from the first data on: RFC 6928's ten segments) */
+        t->cwnd = 10u * t->mss;
+        t->ssthresh = 0xFFFFFFFFu;
+    }
+    return t->snd_wnd < t->cwnd ? t->snd_wnd : t->cwnd;
+}
+
+/* a loss: half what is in flight, at least two segments (RFC 5681) */
+static void cwnd_loss(struct tcb *t, int timeout)
+{
+    uint32_t flight = t->snd_max - t->snd_una, half = flight / 2;
+    t->ssthresh = half > 2u * t->mss ? half : 2u * t->mss;
+    t->cwnd = timeout ? t->mss : t->ssthresh;
+}
+
 static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *data, size_t len)
 {
-    uint8_t seg[sizeof(struct tcp_hdr) + 4 + MSS_OURS];
+    uint8_t seg[sizeof(struct tcp_hdr) + 8 + MSS_OURS];
     struct tcp_hdr *h = (struct tcp_hdr *)seg;
-    size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0);
+    int ws = (flags & F_SYN) && t->ws_offer;
+    size_t hl = sizeof *h + ((flags & F_SYN) ? 4 : 0) + (ws ? 4 : 0);
     h->sport = htons(t->lport);
     h->dport = htons(t->rport);
     h->seq = htonl(seq);
     h->ack = htonl((flags & F_ACK) ? t->rcv_nxt : 0);
     h->off = (uint8_t)((hl / 4) << 4);
     h->flags = flags;
-    uint32_t w = rbuf_free(t);
-    if (w > 65535)
-        w = 65535;
-    t->adv_wnd = w;
-    h->wnd = htons((uint16_t)w);
+    /* the window: a SYN's never scaled (RFC 7323), any other's >> rcv_wscale */
+    uint32_t w = rbuf_free(t), shift = (flags & F_SYN) ? 0 : t->rcv_wscale;
+    if ((w >> shift) > MAX_WINDOW)
+        w = (uint32_t)MAX_WINDOW << shift;
+    t->adv_wnd = w >> shift << shift;
+    h->wnd = htons((uint16_t)(w >> shift));
     h->sum = 0;
     h->urg = 0;
     if (flags & F_SYN) {                /* MSS option */
@@ -140,6 +177,12 @@ static int send_seg(struct tcb *t, uint32_t seq, uint8_t flags, const uint8_t *d
         seg[sizeof *h + 1] = 4;
         seg[sizeof *h + 2] = MSS_OURS >> 8;
         seg[sizeof *h + 3] = MSS_OURS & 0xFF;
+        if (ws) {                       /* NOP, window scale */
+            seg[sizeof *h + 4] = 1;
+            seg[sizeof *h + 5] = 3;
+            seg[sizeof *h + 6] = 3;
+            seg[sizeof *h + 7] = RCV_WSCALE;
+        }
     }
     if (len)
         memcpy(seg + hl, data, len);
@@ -343,7 +386,8 @@ static void output(struct tcb *t)
         uint32_t unsent = t->slen - inflight;
         if (!unsent)
             break;
-        uint32_t room = t->snd_wnd > inflight ? t->snd_wnd - inflight : 0;
+        uint32_t wnd = send_window(t);
+        uint32_t room = wnd > inflight ? wnd - inflight : 0;
         uint32_t n = unsent < room ? unsent : room;
         if (n > t->mss)
             n = t->mss;
@@ -356,7 +400,9 @@ static void output(struct tcb *t)
         if (seq_lt(t->snd_max, t->snd_nxt))
             t->snd_max = t->snd_nxt;
         arm(t);
-        int r = send_seg(t, seq, F_ACK | F_PSH, t->sbuf + inflight, n);
+        uint8_t d[MSS_OURS];
+        sbuf_get(t, inflight, d, n);
+        int r = send_seg(t, seq, F_ACK | F_PSH, d, n);
         if (r < 0 && r != IP_FILTERED) {        /* (the card's ring full): not sent; again next tick */
             t->snd_nxt = seq;
             t->snd_max = max_was;
@@ -421,9 +467,11 @@ static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dpo
     return listen;
 }
 
-static void parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
+/* a SYN's options: the MSS into t; the window scale it offers, or -1 */
+static int parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
 {
     size_t i = 0;
+    int ws = -1;
     while (i < len) {
         uint8_t kind = opt[i];
         if (kind == 0)
@@ -439,8 +487,22 @@ static void parse_mss(struct tcb *t, const uint8_t *opt, size_t len)
             /* (0 stalled the connection: output sent nothing, for ever) */
             t->mss = m < MSS_MIN ? MSS_MIN : m < MSS_OURS ? m : MSS_OURS;
         }
+        if (kind == 3 && opt[i + 1] == 3 && i + 2 < len)
+            ws = opt[i + 2] > 14 ? 14 : opt[i + 2];     /* (RFC 7323: 14 at most) */
         i += opt[i + 1];
     }
+    return ws;
+}
+
+/* the handshake's scale options: both sent one, or neither end scales */
+static void set_wscale(struct tcb *t, int peer)
+{
+    if (peer < 0 || !t->ws_offer) {
+        t->snd_wscale = t->rcv_wscale = 0;
+        return;
+    }
+    t->snd_wscale = (uint8_t)peer;
+    t->rcv_wscale = RCV_WSCALE;
 }
 
 /* a round trip measured (ticks): RFC 6298's smoothed estimate, the timer
@@ -474,13 +536,16 @@ static void fast_retransmit(struct tcb *t)
     if (!n)
         return;
     t->rtt_on = 0;                      /* (Karn: no sample from a resent segment) */
-    send_seg(t, t->snd_una, F_ACK | F_PSH, t->sbuf, n);
+    cwnd_loss(t, 0);
+    uint8_t d[MSS_OURS];
+    sbuf_get(t, 0, d, n);
+    send_seg(t, t->snd_una, F_ACK | F_PSH, d, n);
     t->rto_at = ticks + t->rto;
 }
 
 /* our sent data acknowledged up to ack; pure: the segment had no data,
    SYN or FIN (a duplicate ACK if it acknowledges nothing new) */
-static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd, int pure)
+static void take_ack(struct tcb *t, uint32_t ack, uint32_t wnd, int pure)
 {
     if (pure && ack == t->snd_una && t->snd_nxt != t->snd_una && wnd == t->snd_wnd) {
         if (++t->dupacks == 3)
@@ -494,8 +559,16 @@ static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd, int pure)
         if (data > t->slen)
             data = t->slen;
         if (data) {
-            memmove(t->sbuf, t->sbuf + data, t->slen - data);
+            t->shead = (t->shead + data) % SBUF;
             t->slen -= data;
+        }
+        if (t->cwnd) {                  /* Reno: slow start, then a segment a round trip */
+            if (t->cwnd < t->ssthresh)
+                t->cwnd += acked < t->mss ? acked : t->mss;
+            else
+                t->cwnd += t->mss * t->mss / t->cwnd ? t->mss * t->mss / t->cwnd : 1;
+            if (t->cwnd > 4u * SBUF)
+                t->cwnd = 4u * SBUF;
         }
         t->snd_una = ack;
         t->retries = 0, t->soft_err = 0;
@@ -565,6 +638,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
     const uint8_t *data = seg + hl;
     size_t dlen = len - hl;
 
+    uint32_t swnd;                      /* the peer's window, scaled (synchronized states) */
     struct tcb *t = find(src, sport, dst, dport);
     if (!t || t->state == CLOSED) {
         if (!(flags & F_RST))
@@ -629,7 +703,9 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         c->snd_wnd = wnd;
         c->listener = l;
         t->nsyn++;
-        parse_mss(c, seg + sizeof *h, hl - sizeof *h);
+        int pws = parse_mss(c, seg + sizeof *h, hl - sizeof *h);
+        c->ws_offer = pws >= 0;         /* (our SYN-ACK offers one only if the SYN did) */
+        set_wscale(c, pws);
         set_iss(c);
         arm(c);
         send_seg(c, c->iss, F_SYN | F_ACK, 0, 0);
@@ -653,7 +729,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             return;
         t->irs = seq;
         t->rcv_nxt = seq + 1;
-        parse_mss(t, seg + sizeof *h, hl - sizeof *h);
+        set_wscale(t, parse_mss(t, seg + sizeof *h, hl - sizeof *h));
         if (flags & F_ACK) {
             t->snd_una = ack;
             t->snd_wnd = wnd;
@@ -672,8 +748,10 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
        anywhere, gets a challenge ACK (a real peer that lost the
        connection answers it with a RST we take). A RST anywhere in the
        window did before: a blind attacker needed a few guesses. */
+    swnd = (uint32_t)wnd << t->snd_wscale;     /* (no SYN from here on) */
     if (flags & F_RST) {
-        uint32_t rwnd = rbuf_free(t) > MAX_WINDOW ? MAX_WINDOW : rbuf_free(t);
+        uint32_t rmax = (uint32_t)MAX_WINDOW << t->rcv_wscale;
+        uint32_t rwnd = rbuf_free(t) > rmax ? rmax : rbuf_free(t);
         if (seq != t->rcv_nxt) {
             if (seq_lt(t->rcv_nxt, seq) && seq_lt(seq, t->rcv_nxt + rwnd))
                 oow_ack(t);
@@ -701,6 +779,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
         return;
 
 synchronized:
+    swnd = (uint32_t)wnd << t->snd_wscale;     /* (a cookie's connection comes in here: unscaled) */
     /* in the window? Trim what we have */
     if (seq_lt(seq, t->rcv_nxt)) {
         uint32_t dup = t->rcv_nxt - seq;
@@ -732,7 +811,7 @@ synchronized:
             return;                     /* the accept queue full: the peer will send it again */
         half_open_uncount(t);
         t->snd_una = ack;
-        t->snd_wnd = wnd;
+        t->snd_wnd = swnd;
         t->rto_at = 0;
         t->retries = 0, t->soft_err = 0;
         t->state = ESTABLISHED;
@@ -741,12 +820,12 @@ synchronized:
     /* RFC 5961's ACK check: of nothing we sent, or older than any window
        could have been: an ACK back, and the segment dropped (before, its
        data was taken whatever the ACK said) */
-    if (seq_lt(t->snd_max, ack) || seq_lt(ack, t->snd_una - MAX_WINDOW)) {
+    if (seq_lt(t->snd_max, ack) || seq_lt(ack, t->snd_una - ((uint32_t)MAX_WINDOW << t->snd_wscale))) {
         oow_ack(t);
         return;
     }
 
-    take_ack(t, ack, wnd, dlen == 0 && !(h->flags & (F_SYN | F_FIN)));
+    take_ack(t, ack, swnd, dlen == 0 && !(h->flags & (F_SYN | F_FIN)));
     int fin_acked = t->fin_sent && t->snd_una == t->snd_nxt;
     switch (t->state) {
     case FIN_WAIT_1:
@@ -783,8 +862,9 @@ synchronized:
         uint32_t n = rbuf_free(t);
         if (n > dlen)
             n = (uint32_t)dlen;
-        for (uint32_t i = 0; i < n; i++)
-            t->rbuf[(t->rhead + t->rlen + i) % RBUF] = data[i];
+        uint32_t at = (t->rhead + t->rlen) % RBUF, k = RBUF - at < n ? RBUF - at : n;
+        memcpy(t->rbuf + at, data, k);
+        memcpy(t->rbuf, data + k, n - k);
         t->rlen += n;
         t->rcv_nxt += n;
         if (n < dlen)
@@ -860,6 +940,8 @@ static void tcp_timer_held(void)
                     arm(t);
                 } else {
                     /* go back to the oldest unacknowledged byte */
+                    if (t->cwnd)
+                        cwnd_loss(t, 1);
                     t->snd_nxt = t->snd_una;
                     t->rtt_on = 0;              /* (Karn) */
                     t->dupacks = 0;
@@ -948,6 +1030,7 @@ int tcp_connect(struct socket *s, uint32_t ip, uint16_t port, int nonblock)
     t->rport = port;
     t->sock = s;
     t->state = SYN_SENT;
+    t->ws_offer = 1;                    /* (scaled only if the SYN-ACK has one too) */
     s->tcb = t;
     s->lip = t->lip;
     s->rip = ip;
@@ -1098,7 +1181,9 @@ long tcp_send(struct socket *s, const char *buf, uint64_t n, int nonblock)
         memcpy(tmp, buf + done, k);
         if (SBUF - t->slen < k || (t->state != ESTABLISHED && t->state != CLOSE_WAIT) || t->err)
             continue;
-        memcpy(t->sbuf + t->slen, tmp, k);
+        uint32_t at = (t->shead + t->slen) % SBUF, k1 = SBUF - at < k ? SBUF - at : k;
+        memcpy(t->sbuf + at, tmp, k1);
+        memcpy(t->sbuf, tmp + k1, k - k1);
         t->slen += k;
         done += k;
     }
@@ -1127,8 +1212,9 @@ long tcp_recv(struct socket *s, char *buf, uint64_t n, int nonblock, int peek)
             return -EINTR;
     }
     uint32_t k = n < t->rlen ? (uint32_t)n : t->rlen;
-    for (uint32_t i = 0; i < k; i++)
-        buf[i] = (char)t->rbuf[(t->rhead + i) % RBUF];
+    uint32_t k1 = RBUF - t->rhead < k ? RBUF - t->rhead : k;
+    memcpy(buf, t->rbuf + t->rhead, k1);
+    memcpy(buf + k1, t->rbuf, k - k1);
     if (!peek) {
         uint32_t before = t->adv_wnd;
         t->rhead = (t->rhead + k) % RBUF;
