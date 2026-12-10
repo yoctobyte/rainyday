@@ -91,7 +91,7 @@ struct afd {
 };
 static struct afd *afds;
 
-enum { O_CONNECT, O_RECV, O_SEND, O_SELECT, O_LISTEN };
+enum { O_CONNECT, O_RECV, O_SEND, O_SELECT, O_LISTEN, O_ICMP };
 struct aop {
     struct aop *next;
     int kind;
@@ -751,6 +751,120 @@ static void select_try_all(void)
     }
 }
 
+/* ---- ICMP echo (IcmpSendEcho: \Device\Ip's IOCTL_ICMP_ECHO_REQUEST): a ping socket of an endpoint of
+   NOT's own (no handle: freed once its operation is over); the reply as ReactOS's tcpip gives it:
+   ICMP_ECHO_REPLY {IPAddr Address; ULONG Status, RoundTripTime; USHORT DataSize, Reserved (the replies'
+   count); PVOID Data (the data at the buffer's end); IP_OPTION_INFORMATION {Ttl, Tos, Flags, OptionsSize;
+   OptionsData}} ---- */
+
+#define IP_SUCCESS_ 0
+#define IP_REQ_TIMED_OUT_ 11010
+#define ECHO_REPLY_SIZE 40
+
+static void icmp_reply(struct aop *o, uint32_t from, uint32_t status, int ttl, const uint8_t *data, uint32_t n)
+{
+    uint8_t r[ECHO_REPLY_SIZE] = { 0 };
+    uint32_t rtt = (uint32_t)((mono() - (uint64_t)o->sent) / 1000000);
+    uint16_t dn = 0, count = status == IP_REQ_TIMED_OUT_ ? 0 : 1;
+    uint64_t at = 0;
+    if (data && o->outlen > ECHO_REPLY_SIZE) {
+        dn = (uint16_t)(n < o->outlen - ECHO_REPLY_SIZE ? n : o->outlen - ECHO_REPLY_SIZE);
+        at = o->out + o->outlen - dn;
+        poke(o->pid, at, data, dn);
+    }
+    memcpy(r, &from, 4), memcpy(r + 4, &status, 4), memcpy(r + 8, &rtt, 4);
+    memcpy(r + 12, &dn, 2), memcpy(r + 14, &count, 2), memcpy(r + 16, &at, 8);
+    r[24] = (uint8_t)ttl;
+    poke(o->pid, o->out, r, o->outlen < ECHO_REPLY_SIZE ? o->outlen : ECHO_REPLY_SIZE);
+}
+
+static int try_icmp(struct aop *o, uint32_t *st, uint64_t *info)
+{
+    uint8_t buf[65536], cb[64];
+    struct sockaddr_in sa;
+    struct iovec iov = { buf, sizeof buf };
+    struct msghdr m;
+    for (;;) {
+        memset(&m, 0, sizeof m);
+        m.msg_name = &sa, m.msg_namelen = sizeof sa, m.msg_iov = &iov, m.msg_iovlen = 1;
+        m.msg_control = cb, m.msg_controllen = sizeof cb;
+        ssize_t r = recvmsg(o->a->fd, &m, MSG_DONTWAIT);
+        if (r < 0)
+            return 1;                   /* (nothing yet: its timeout ends it) */
+        if (r < 8 || buf[0] != 0 /* echo reply */)
+            continue;
+        int ttl = 64;                   /* (the kernel's own replies': if the TTL does not come with it) */
+        for (struct cmsghdr *h = CMSG_FIRSTHDR(&m); h; h = CMSG_NXTHDR(&m, h))
+            if (h->cmsg_level == IPPROTO_IP && h->cmsg_type == IP_TTL)
+                memcpy(&ttl, CMSG_DATA(h), sizeof ttl);
+        icmp_reply(o, sa.sin_addr.s_addr, IP_SUCCESS_, ttl, buf + 8, (uint32_t)r - 8);
+        *st = STATUS_SUCCESS, *info = o->outlen;
+        return 0;
+    }
+}
+
+/* ICMP_ECHO_REQUEST {IPAddr Address; ULONG Timeout; USHORT DataOffset, DataSize; UCHAR HasOptions, Ttl, Tos,
+   Flags; USHORT OptionsOffset; UCHAR OptionsSize} */
+static void icmp_echo(struct call *c, struct afd *dev)
+{
+    uint32_t inlen = (uint32_t)arg(c, 7);
+    uint8_t q[20];
+    if (inlen < 20 || peek(c->q.pid, arg(c, 6), q, 20) || (uint32_t)arg(c, 9) < ECHO_REPLY_SIZE) {
+        answer(c, 0, STATUS_INVALID_PARAMETER, 0);
+        return;
+    }
+    uint32_t addr, timeout;
+    uint16_t doff, dsize;
+    memcpy(&addr, q, 4), memcpy(&timeout, q + 4, 4), memcpy(&doff, q + 8, 2), memcpy(&dsize, q + 10, 2);
+    if ((uint32_t)doff + dsize > inlen) {
+        answer(c, 0, STATUS_INVALID_PARAMETER, 0);
+        return;
+    }
+    uint8_t *pkt = malloc(8 + (size_t)dsize);
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+    struct afd *e = calloc(1, sizeof *e);
+    struct aop *o = op_new(c, dev, O_ICMP);
+    if (!pkt || fd < 0 || !e || !o || (dsize && peek(c->q.pid, arg(c, 6) + doff, pkt + 8, dsize))) {
+        uint32_t st = fd < 0 ? from_errno_net(errno) : !pkt || !e || !o ? STATUS_NO_MEMORY : STATUS_ACCESS_VIOLATION;
+        free(pkt);
+        free(e);
+        if (fd >= 0)
+            close(fd);
+        answer(c, o, st, 0);
+        return;
+    }
+    int one = 1;
+    setsockopt(fd, IPPROTO_IP, IP_RECVTTL, &one, sizeof one);
+    if (q[12] && q[13]) {
+        int ttl = q[13];
+        setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, sizeof ttl);
+    }
+    static uint16_t seq;
+    pkt[0] = 8, pkt[1] = 0, pkt[2] = pkt[3] = 0, pkt[4] = pkt[5] = 0;   /* (the id: the ping socket's) */
+    seq++;
+    pkt[6] = (uint8_t)(seq >> 8), pkt[7] = (uint8_t)seq;
+    struct sockaddr_in to = { 0 };
+    to.sin_family = AF_INET, to.sin_addr.s_addr = addr;
+    e->fd = fd, e->family = AF_INET, e->type = SOCK_DGRAM, e->proto = IPPROTO_ICMP;
+    e->next = afds, afds = e;
+    o->a = e, o->sent = (size_t)mono();
+    o->deadline = mono() + (uint64_t)(timeout ? timeout : 1000) * 1000000;
+    if (sendto(fd, pkt, 8 + (size_t)dsize, 0, (struct sockaddr *)&to, sizeof to) < 0) {
+        uint32_t st = from_errno_net(errno);
+        free(pkt);
+        answer(c, o, st, 0);            /* (the endpoint: freed as the sockets are next watched) */
+        return;
+    }
+    free(pkt);
+    uint32_t st;
+    uint64_t info;
+    if (!try_icmp(o, &st, &info)) {
+        answer(c, o, st, info);
+        return;
+    }
+    keep(c, o);
+}
+
 /* the endpoint's kept operations tried again (its socket ready), then the selects */
 static void run(struct afd *a)
 {
@@ -761,7 +875,7 @@ static void run(struct afd *a)
         uint32_t st = 0;
         uint64_t info = 0;
         int more = o->kind == O_RECV ? try_recv(o, &st, &info) : o->kind == O_SEND ? try_send(o, &st, &info)
-                 : o->kind == O_LISTEN ? try_listen(o, &st, &info) : 1;
+                 : o->kind == O_LISTEN ? try_listen(o, &st, &info) : o->kind == O_ICMP ? try_icmp(o, &st, &info) : 1;
         if (!more) {
             op_finish(o, st, info);
             n = ops;                    /* (the list changed: from the start; those done are gone) */
@@ -775,6 +889,14 @@ static void run(struct afd *a)
 int afd_pollfds(struct pollfd *pf, int max)
 {
     int n = 0;
+    for (struct afd *a = afds, *nx; a; a = nx) {    /* (NOT's own endpoints, their operation over: freed) */
+        nx = a->next;
+        int busy = a->refs > 0;
+        for (struct aop *o = ops; o && !busy; o = o->next)
+            busy = o->a == a;
+        if (!busy)
+            afd_free(a);
+    }
     for (struct afd *a = afds; a && n < max; a = a->next) {
         short ev = 0;
         if (a->fd < 0 || (a->state & (EV_DISCONNECT | EV_ABORT | EV_CLOSE)))
@@ -816,12 +938,15 @@ int afd_tick(void)
     int ms = -1;
     for (struct aop *o = ops, *n; o; o = n) {
         n = o->next;
-        if (o->kind != O_SELECT || !o->deadline)
+        if ((o->kind != O_SELECT && o->kind != O_ICMP) || !o->deadline)
             continue;
         if (o->deadline <= now) {
-            uint32_t st;
-            uint64_t info;
-            try_select(o, 1, &st, &info);
+            uint32_t st = ST_TIMEOUT;
+            uint64_t info = ECHO_REPLY_SIZE;
+            if (o->kind == O_SELECT)
+                try_select(o, 1, &st, &info);
+            else
+                icmp_reply(o, 0, IP_REQ_TIMED_OUT_, 0, 0, 0);
             op_finish(o, st, info);
             continue;
         }
@@ -874,6 +999,10 @@ static void tdi_ioctl(struct call *c, struct afd *a)
 {
     uint32_t code = (uint32_t)arg(c, 5), inlen = (uint32_t)arg(c, 7), outlen = (uint32_t)arg(c, 9);
     uint32_t id[5] = { 0 };
+    if (code == 0x00120000u) {          /* IOCTL_ICMP_ECHO_REQUEST (\Device\Ip's) */
+        icmp_echo(c, a);
+        return;
+    }
     if (code == 0x00128004u) {          /* SET_INFORMATION_EX */
         answer(c, op_new(c, a, -1), STATUS_SUCCESS, 0);
         return;

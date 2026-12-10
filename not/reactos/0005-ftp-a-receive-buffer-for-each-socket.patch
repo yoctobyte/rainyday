@@ -1,0 +1,58 @@
+diff --git a/base/applications/network/ftp/fake.c b/base/applications/network/ftp/fake.c
+index c647ca39f2..d9112cb8ec 100644
+--- a/base/applications/network/ftp/fake.c
++++ b/base/applications/network/ftp/fake.c
+@@ -86,27 +86,43 @@ int fgetcSocket(int s)
+ 
+ #else
+ 
++/* Rainyday: a buffer for each socket. One for all of them gave the
++   control connection's next reply (read with the one before it) to the
++   data connection: a listing ended in "226 ..." and the reply awaited
++   never came. A socket without one takes an empty buffer. */
+ int fgetcSocket(int s)
+ {
+-   static int index = 0;
+-   static int total = 0;
+-   static char buffer[4096];
++   static struct { int s, index, total; char buffer[4096]; } in[4];
++   static int next;
++   int i;
+ 
+-   if (index == total)
++   for (i = 0; i < 4 && in[i].s != s; i++)
++     ;
++   if (i == 4)
+      {
+-       index = 0;
+-       total = recv(s, buffer, sizeof(buffer), 0);
++       for (i = 0; i < 4 && in[i].index != in[i].total; i++)
++         ;
++       if (i == 4)
++         i = next++ % 4;
++       in[i].s = s;
++       in[i].index = in[i].total = 0;
++     }
++
++   if (in[i].index == in[i].total)
++     {
++       in[i].index = 0;
++       in[i].total = recv(s, in[i].buffer, sizeof(in[i].buffer), 0);
+ 
+-       if (total == SOCKET_ERROR)
++       if (in[i].total == SOCKET_ERROR)
+      {
+-       total = 0;
++       in[i].total = 0;
+        return ERROR;
+      }
+ 
+-       if (total == 0)
++       if (in[i].total == 0)
+      return EOF;
+      }
+-   return buffer[index++];
++   return in[i].buffer[in[i].index++];
+ }
+ 
+ #endif

@@ -1,0 +1,121 @@
+diff --git a/dll/win32/iphlpapi/icmp.c b/dll/win32/iphlpapi/icmp.c
+index b32aeca887..a029c6cf53 100644
+--- a/dll/win32/iphlpapi/icmp.c
++++ b/dll/win32/iphlpapi/icmp.c
+@@ -280,6 +280,22 @@ IcmpParseReplies(
+     return nReplies;
+ }
+ 
++#ifdef _WIN64
++/* Rainyday: ICMP_ECHO_REPLY32 as Windows lays it out (28 bytes) */
++typedef struct
++{
++    IPAddr Address;
++    ULONG Status;
++    ULONG RoundTripTime;
++    USHORT DataSize;
++    USHORT Reserved;
++    ULONG Data;
++    UCHAR Ttl, Tos, Flags, OptionsSize;
++    ULONG OptionsData;
++} RAINYDAY_ECHO_REPLY32;
++C_ASSERT(sizeof(RAINYDAY_ECHO_REPLY32) == 28);
++#endif
++
+ DWORD
+ WINAPI
+ IcmpSendEcho2(
+@@ -301,6 +317,8 @@ IcmpSendEcho2(
+     PICMP_ECHO_REQUEST Request;
+     DWORD nReplies;
+     NTSTATUS Status;
++    PVOID OutBuffer;
++    DWORD OutSize;
+ 
+     if (ReplySize < sizeof(ICMP_ECHO_REPLY) + sizeof(IO_STATUS_BLOCK))
+     {
+@@ -318,6 +336,8 @@ IcmpSendEcho2(
+     // that's because the function may return before device request ends
+     IoStatusBlock = (PIO_STATUS_BLOCK)((PUCHAR)ReplyBuffer + ReplySize - sizeof(IO_STATUS_BLOCK));
+     ReplySize -= sizeof(IO_STATUS_BLOCK);
++    OutBuffer = ReplyBuffer;
++    OutSize = ReplySize;
+ 
+     InputBuffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ReplySize);
+     if (InputBuffer == NULL)
+@@ -366,6 +386,27 @@ IcmpSendEcho2(
+         hEvent = Event;
+     }
+ 
++#ifdef _WIN64
++    /* Rainyday: a synchronous call's reply as ICMP_ECHO_REPLY32, then its
++       data (MSDN: on a 64-bit platform the buffer holds ICMP_ECHO_REPLY32
++       structures; ping reads them so). The driver writes ICMP_ECHO_REPLY:
++       into a buffer bigger by the difference, copied over below, so all
++       the data fits. Asynchronous calls: the driver's, as before. (The
++       32-bit layout spelled out: gcc has no __ptr32, POINTER_32 is empty.) */
++    if (Event == NULL && ApcRoutine == NULL)
++    {
++        OutSize = ReplySize + sizeof(ICMP_ECHO_REPLY) - sizeof(RAINYDAY_ECHO_REPLY32);
++        OutBuffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, OutSize);
++        if (OutBuffer == NULL)
++        {
++            CloseHandle(hEvent);
++            HeapFree(GetProcessHeap(), 0, InputBuffer);
++            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++            return 0;
++        }
++    }
++#endif
++
+     Status = NtDeviceIoControlFile(
+         IcmpHandle,
+         hEvent,
+@@ -375,8 +416,8 @@ IcmpSendEcho2(
+         IOCTL_ICMP_ECHO_REQUEST,
+         InputBuffer,
+         ReplySize,
+-        ReplyBuffer,
+-        ReplySize);         // TODO: Determine how Windows calculates OutputBufferLength.
++        OutBuffer,
++        OutSize);           // TODO: Determine how Windows calculates OutputBufferLength.
+ 
+     // If called asynchronously, return for the caller to handle.
+     if (Event != NULL || ApcRoutine != NULL)
+@@ -400,6 +441,36 @@ IcmpSendEcho2(
+     CloseHandle(hEvent);
+     HeapFree(GetProcessHeap(), 0, InputBuffer);
+ 
++#ifdef _WIN64
++    if (OutBuffer != ReplyBuffer)
++    {
++        if (NT_SUCCESS(Status))
++        {
++            PICMP_ECHO_REPLY Reply = OutBuffer;
++            RAINYDAY_ECHO_REPLY32 *Reply32 = ReplyBuffer;
++            PUCHAR Data = (PUCHAR)(Reply32 + 1);
++            USHORT DataSize = Reply->DataSize;
++
++            if (DataSize > ReplySize - sizeof(*Reply32))
++                DataSize = (USHORT)(ReplySize - sizeof(*Reply32));
++            if (DataSize && Reply->Data)
++                RtlMoveMemory(Data, Reply->Data, DataSize);
++            Reply32->Address = Reply->Address;
++            Reply32->Status = Reply->Status;
++            Reply32->RoundTripTime = Reply->RoundTripTime;
++            Reply32->DataSize = DataSize;
++            Reply32->Reserved = Reply->Reserved;
++            Reply32->Data = (ULONG)(ULONG_PTR)Data;
++            Reply32->Ttl = Reply->Options.Ttl;
++            Reply32->Tos = Reply->Options.Tos;
++            Reply32->Flags = Reply->Options.Flags;
++            Reply32->OptionsSize = 0;
++            Reply32->OptionsData = 0;
++        }
++        HeapFree(GetProcessHeap(), 0, OutBuffer);
++    }
++#endif
++
+     if (!NT_SUCCESS(Status))
+     {
+         SetLastError(RtlNtStatusToDosError(Status));

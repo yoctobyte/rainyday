@@ -7877,6 +7877,7 @@ WINE REGISTRY Version 2
 [SYSTEM\\ControlSet001\\Services\\Tcpip] 0
 
 [SYSTEM\\ControlSet001\\Services\\Tcpip\\Parameters] 0
+"DatabasePath"=str(2):"%SystemRoot%\\System32\\drivers\\etc"
 
 [SYSTEM\\ControlSet001\\Services\\Tcpip\\Parameters\\WinSock] 0
 "UseDelayedAcceptance"=dword:00000000

@@ -29,7 +29,8 @@ peimports() {                           # (imports, delay-loaded ones, export fo
   x86_64-w64-mingw32-objdump -p "$1" | sed -n 's/.*DLL Name: //p; s/.*Forwarder RVA -- \([^.]*\)\..*/\1.dll/p'
   "$here/pe-delay-imports.py" "$1"
 }
-todo=("$@" lpk.dll ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls)
+todo=("$@" lpk.dll ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls
+      msafd.dll mswsock.dll wshtcpip.dll)  # (Winsock's provider and helper: ws2_32 loads them by name)
 for f in "$s32"/../winsxs/*_*/*.dll; do
   [[ -f $f ]] && for i in $(peimports "$f" | sort -u); do todo+=("$i"); done
 done
@@ -44,6 +45,9 @@ while ((${#todo[@]})); do
   for i in $(peimports "$s32/$lf" | sort -u); do todo+=("$i"); done
 done
 chmod 755 "$d"/system32/*.exe "$d"/system32/*.EXE 2>/dev/null || true    # (run as programs: binfmt_misc)
+for f in hosts networks protocol services; do     # (Winsock's: getservbyname and the like read them)
+  [[ -f $s32/drivers/etc/$f ]] && install -D -m 644 "$s32/drivers/etc/$f" "$d/system32/drivers/etc/$f"
+done
 for a in "$s32"/../winsxs/*_*; do [[ -d $a ]] && cp -r "$a" "$d/winsxs/"; done
 cp "$s32"/../winsxs/manifests/*.manifest "$d/winsxs/manifests/" 2>/dev/null || true
 cp "$s32"/../Fonts/*.ttf "$d/Fonts/" 2>/dev/null || true

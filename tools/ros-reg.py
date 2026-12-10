@@ -343,6 +343,10 @@ def main():
     pl = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"
     lines += [("HKLM", pl, "AllUsersProfile", REG_SZ, "All Users\0".encode("utf-16-le")),
               ("HKLM", pl, "DefaultUserProfile", REG_SZ, "Default\0".encode("utf-16-le"))]
+    # Windows' too: Winsock's database folder (hosts, services, protocol, networks); mswsock reads it, and
+    # without the value (the key there) reads a path of nothing
+    lines += [("HKLM", "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", "DatabasePath", REG_EXPAND_SZ,
+               "%SystemRoot%\\System32\\drivers\\etc\0".encode("utf-16-le"))]
     for root, key, name, typ, b in lines:
             if root not in roots:
                 continue

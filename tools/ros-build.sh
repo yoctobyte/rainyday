@@ -2,7 +2,7 @@
 # Rainyday's patched ReactOS DLLs (ticket 0084): ReactOS at the commit of
 # the live CD the tests take their DLLs from, Rainyday's patches
 # (not/reactos/*.patch) on top, built with gcc (mingw-w64); the DLLs that
-# change are copied to OUT. The other DLLs stay the ISO's: the patched
+# change are copied to OUT (and patched programs, ftp). The other DLLs stay the ISO's: the patched
 # ones replace them file for file (the same exports, the same ABI).
 #   tools/ros-build.sh [OUT]    (default /scratch/rainyday/ros-patched)
 # Needs: git, cmake, ninja, bison, flex, x86_64-w64-mingw32-gcc and -g++.
@@ -24,8 +24,10 @@ git -C "$src" clean -qfd dll
 for p in "$here"/../not/reactos/*.patch; do git -C "$src" apply "$p"; done
 cp "$here/../not/kusd_clock.h" "$src/dll/win32/kernel32/client/kusd_clock.h"
 [[ -f $src/output-MinGW-amd64/build.ninja ]] || (cd "$src" && ROS_ARCH=amd64 ./configure.sh -DCMAKE_BUILD_TYPE=Release >/dev/null)
-dlls="kernel32 comdlg32 ws2_32"        # (the patched ones, each dll/win32/NAME)
-nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls
+dlls="kernel32 comdlg32 ws2_32 iphlpapi" # (the patched ones, each dll/win32/NAME)
+progs="base/applications/network/ftp"  # (patched programs: each DIR/NAME, NAME.exe)
+nice -n19 ninja -C "$src/output-MinGW-amd64" -j2 $dlls $(for p in $progs; do echo "${p##*/}"; done)
 mkdir -p "$out"
 for d in $dlls; do cp "$src/output-MinGW-amd64/dll/win32/$d/$d.dll" "$out/"; done
+for p in $progs; do cp "$src/output-MinGW-amd64/$p/${p##*/}.exe" "$out/"; done
 echo "ros-build: $out: $(cd "$out" && echo *)"

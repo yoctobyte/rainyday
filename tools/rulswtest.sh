@@ -74,7 +74,8 @@ ros_files=(ntdll.dll kernel32.dll c_1252.nls c_437.nls l_intl.nls c_20127.nls ms
            user32.dll gdi32.dll advapi32.dll advapi32_vista.dll rpcrt4.dll ws2_32.dll ws2help.dll shlwapi.dll usp10.dll
            fc.exe xcopy.exe reg.exe cmd.exe                                  # (and those that need user32: its start in NOT's win32k)
            lsass.exe lsasrv.dll samsrv.dll msv1_0.dll netapi32.dll iphlpapi.dll secur32.dll dhcpcsvc.dll psapi.dll whoami.exe
-           msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll)                    # (Winsock's provider, ws2_32 loads it by name)
+           msafd.dll mswsock.dll wshtcpip.dll dnsapi.dll                     # (Winsock's provider, ws2_32 loads it by name)
+           ping.exe ftp.exe)                                                 # (and programs over it)
                                                                           # (lsass: its SAM made on first start, whoami's user found there)
 if [[ -n ${APP:-} ]]; then              # (APP: the program and every DLL it imports, as ReactOS's system32 has them)
   appdir=${ROS_SYSTEM32:-}
@@ -115,6 +116,14 @@ fi
 fonts=${ROS_FONTS:-$work/fonts}
 [[ -z ${ROS_FONTS:-} && -n ${ROS_SYSTEM32:-} && -d $ROS_SYSTEM32/../Fonts ]] && fonts=$ROS_SYSTEM32/../Fonts   # (beside it, as not-bundle.sh)
 m2=()
+etc=                                    # (Winsock's hosts, services, protocol, networks: system32\drivers\etc)
+if [[ -n ${ROS_SYSTEM32:-} && -d $ROS_SYSTEM32/drivers/etc ]]; then etc=$ROS_SYSTEM32/drivers/etc
+elif [[ -n $iso && -f $iso ]] && command -v 7z >/dev/null; then
+  7z e -y -o"$work/etc" "$iso" reactos/system32/drivers/etc/{hosts,networks,protocol,services} >/dev/null && etc=$work/etc
+fi
+for f in hosts networks protocol services; do
+  [[ -n $etc && -f $etc/$f ]] && m2+=("usr/lib/not/c/ReactOS/system32/drivers/etc/$f=$etc/$f")
+done
 if [[ -n $ros ]]; then
   for f in "${ros_files[@]}"; do
     [[ -f $ros/$f ]] || { echo "rulswtest: $ros/$f missing"; exit 1; }
@@ -182,6 +191,12 @@ if [ -e /bin/nthello.exe ]; then
    timeout 20 $S/tree.com < /dev/null   # (to the terminal: drawn as UTF-8)
    timeout -s KILL 15 $S/lsass.exe > /tmp/lsass.out 2>&1 & sleep 4   # (its SAM set up, the account domain the machine's; gone by itself)
    timeout 20 $S/whoami.exe /user > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app whoami.exe: status $?"; sed "s|^|rulsw: app whoami> |" /tmp/app.out
+   timeout 20 $S/ping.exe -n 1 127.0.0.1 > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app ping.exe: status $?"; sed "s|^|rulsw: app ping> |" /tmp/app.out
+   mkdir -p /tmp/ftproot; echo hello-from-ftpd > /tmp/ftproot/hello.txt   # (ReactOS's ftp: busybox's ftpd, a listing and a file)
+   busybox tcpsvd 127.0.0.1 21 busybox ftpd /tmp/ftproot > /dev/null 2>&1 & fp=$!; sleep 1
+   printf 'user anonymous x\nls\nget hello.txt got.txt\nquit\n' > ftp.in
+   timeout 20 $S/ftp.exe -n 127.0.0.1 < ftp.in > /tmp/app.out 2>&1; echo "rulsw: app ftp.exe: status $?"; sed "s|^|rulsw: app ftp> |" /tmp/app.out
+   sed "s|^|rulsw: app ftp got> |" got.txt; kill $fp
    )
   timeout 30 ntcb.exe > /tmp/cb.out; echo "rulsw: ntcb status $?"; sed "s/^/rulsw: /" /tmp/cb.out
   timeout 30 ntwin.exe > /tmp/win.out 2>&1; echo "rulsw: ntwin status $?"; sed "s/^/rulsw: /" /tmp/win.out
@@ -527,6 +542,11 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: app whoami> rainyday.administrator *S-1-5-21-[0-9]*-[0-9]*-[0-9]*-500'   # (GetUserName: lsass's SAM, the token's SID)
   [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
   need '^rulsw: app find.exe> banana'
+  need '^rulsw: app ping> Reply from 127.0.0.1: bytes=32 time.*TTL=64'     # (ICMP: \\Device\\Ip, iphlpapi patched: 0004)
+  if [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ftp.exe ]]; then   # (ftp patched, 0005: its buffers)
+    need '^rulsw: app ftp> -rw-r--r-- .* hello.txt'
+    need '^rulsw: app ftp got> hello-from-ftpd'
+  fi
   need '^rulsw: app tree.com> Folder PATH Listing'
   LC_ALL=C grep -aq '^rulsw: app tree.com> ....sub' "$c" || { echo "rulswtest: tree's OEM bytes"; ok=0; }   # (to a file: OEM's 4 bytes, as Windows)
   need '^└───sub'                                    # (to the terminal: drawn)
