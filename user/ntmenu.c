@@ -23,6 +23,18 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         else
             printf("ntmenu: initpopup %d\n", GetMenuItemCount((HMENU)w));
         return 0;
+    case WM_ENTERMENULOOP:
+        printf("ntmenu: enterloop %d\n", (int)w);
+        return 0;
+    case WM_EXITMENULOOP:
+        printf("ntmenu: exitloop %d\n", (int)w);
+        return 0;
+    case WM_MENUSELECT:
+        if (HIWORD(w) == 0xFFFF && !l)
+            printf("ntmenu: menuselect closed\n");
+        else
+            printf("ntmenu: menuselect %u flags %x\n", LOWORD(w), HIWORD(w));
+        return 0;
     case WM_SYSCOMMAND:
         printf("ntmenu: syscommand %x\n", (unsigned)(w & 0xFFF0));
         moving = (w & 0xFFF0) == SC_MOVE;

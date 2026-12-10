@@ -326,6 +326,12 @@ if [ -e /bin/nthello.exe ]; then
   printf 'key 27 0 %s\nkey 27 0 %s\n' "$W" "$W" >> $I; usleep 500000
   printf 'click 2 150 120 %s\n' "$W" >> $I; mw 'ntmenu: initpopup 2' 3
   printf 'key 40 0 %s\nkey 13 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: tracked'
+  # Alt alone: the bar's first item (File), down opens it, escape twice; F10: the same, escape (0091)
+  printf 'keydown 18 0 %s\nkeyup 18 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: enterloop 0' 5
+  printf 'key 40 0 %s\n' "$W" >> $I; mw 'ntmenu: initpopup 4' 3
+  printf 'key 27 0 %s\nkey 27 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: exitloop 0' 5
+  printf 'key 121 0 %s\n' "$W" >> $I; mw 'ntmenu: enterloop 0' 6
+  printf 'key 27 0 %s\n' "$W" >> $I; mw 'ntmenu: exitloop 0' 6
   # the system menu: Alt+Space, Move (m) and a step right, Enter; a right click on the caption, Escape
   printf 'keydown 18 0 %s\nkey 32 32 %s\nkeyup 18 0 %s\n' "$W" "$W" "$W" >> $I; mw 'ntmenu: sysinitpopup'
   printf 'key 77 109 #32768\n' >> $I; mw 'ntmenu: syscommand f010'
@@ -554,6 +560,10 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            'command 301' 'command 102' 'tracked 501' 'sysinitpopup 7, restore grayed' 'syscommand f010' 'moved' 'destroy' 'done'; do
     need "^rulsw: ntmenu: $m\$"
   done
+  for m in 'enterloop 1' 'exitloop 1' 'menuselect 0 flags 8090' 'menuselect 0 flags 90' 'menuselect closed' 'initpopup 4'; do
+    need "^rulsw: ntmenu: $m\$"                                         # (0091: the loop's messages, Alt alone, F10)
+  done
+  [ "$(grep -ac '^rulsw: ntmenu: syscommand f100$' "$c")" -ge 3 ] || { echo "rulswtest: Alt alone and F10 did not open the bar"; ok=0; }   # (and Alt+Space's)
   need '^rulsw: ntdlg status 0$'
   for m in 'device open' 'other code refused 1' '1 result 0 bytes [0-9]* Z:\\var\\lib\\not\\machine.reg' '2 result 1 bytes 0' \
            '3 result 0 bytes [0-9]* Z:\\var\\lib\\not\\machine.reg C:\\ReactOS\\system32\\ntdll.dll' '4 result 2 bytes 0' 'done'; do

@@ -4017,6 +4017,24 @@ static void def_window_proc(struct call *c, uint32_t w)
             return;
         }
     }
+    {   /* Alt pressed and let go alone, or F10: the bar's first item (SC_KEYMENU 0), as ReactOS's DefWindowProc */
+        static uint32_t key_w;
+        static int key_menu;
+        if (msg == 0x0104)
+            key_w = w, key_menu = (wp == 0x12 && !(lp >> 30 & 1)) || wp == 0x79 ? 1 : (wp == 0x12 ? key_menu : 0);
+        else if (msg == 0x0100 /* WM_KEYDOWN */)
+            key_menu = 0;
+        else if ((msg == 0x0105 || msg == 0x0101) && (wp == 0x12 || wp == 0x79) && key_menu && key_w == w) {
+            key_menu = 0;
+            struct sysclose *s = calloc(1, sizeof *s);
+            if (s && A64(WND(w, IDMenu)) && !(A32(WND(w, style)) & WS_CHILD)) {
+                s->result_at = arg(c, 4);
+                wnd_call(c, w, 0x0112, 0xF100 /* SC_KEYMENU */, 0, 0, -1, sys_closed, s);
+                return;
+            }
+            free(s);
+        }
+    }
     if (msg == 0x0106 /* WM_SYSCHAR */ && (lp >> 29 & 1) && wp && wp != 9 && wp != 27) {   /* (Alt and a key) */
         struct sysclose *s = calloc(1, sizeof *s);
         uint32_t p = OFF(A64(WND(w, spwndParent)));
@@ -5320,6 +5338,8 @@ struct mloop {
     struct { uint32_t m, p; int sel; int32_t x, y; } lv[ML_DEPTH];     /* level 0: the bar (p 0), or the popup tracked */
     struct mlev ev[ML_EVENTS];
     int nev, paints;                    /* (paints: WM_PAINTs sent since the last event, at most a few) */
+    int entered, ms_pending, ms_lvl, ms_k, ms_mouse, exit_sel, exit_loop;    /* WM_ENTERMENULOOP sent; a WM_MENUSELECT to send
+                                           (the newest selection); at the end: the closing WM_MENUSELECT, WM_EXITMENULOOP */
 };
 
 static int ml_bar_sel(uint32_t w)
@@ -5402,6 +5422,8 @@ static void ml_close_from(int i)
 static void ml_select(int i, int k, int open)
 {
     ml_close_from(i + 1);
+    if (k >= 0 && k != ml->lv[i].sel)
+        ml->ms_pending = 1, ml->ms_lvl = i, ml->ms_k = k, ml->ms_mouse = !ml->kbd;  /* (WM_MENUSELECT: ml_go's) */
     ml->lv[i].sel = k;
     ml_redraw(i);
     uint32_t it = k >= 0 ? menu_item(ml->lv[i].m, k) : 0;
@@ -5598,8 +5620,46 @@ static void ml_finish(void)
 static void ml_go(void)
 {
     while (ml && !ml->busy) {
-        if (!live_wnd(hwnd_of(ml->owner)))
+        int alive = live_wnd(hwnd_of(ml->owner)) != 0, notify = alive && !(ml->flags & TPM_NONOTIFY);
+        if (!alive)
             ml->ending = 1;
+        if (!ml->entered) {             /* WM_ENTERMENULOOP first (wParam: TrackPopupMenu's), as Windows' */
+            ml->entered = 1;
+            if (notify) {
+                ml->busy = 1;
+                wnd_call(ml->c, ml->owner, 0x0211, !ml->from_dwp, 0, 0, -1, ml_next, ml);
+                return;
+            }
+            continue;
+        }
+        if (ml->ending && notify && !ml->exit_sel) {    /* the end: WM_MENUSELECT (0xFFFF, none), WM_EXITMENULOOP */
+            ml->exit_sel = 1;
+            ml->busy = 1;
+            wnd_call(ml->c, ml->owner, 0x011F, 0xFFFF0000u, 0, 0, -1, ml_next, ml);
+            return;
+        }
+        if (ml->ending && notify && !ml->exit_loop) {
+            ml->exit_loop = 1;
+            ml->busy = 1;
+            wnd_call(ml->c, ml->owner, 0x0212, !ml->from_dwp, 0, 0, -1, ml_next, ml);
+            return;
+        }
+        if (ml->ms_pending && !ml->ending && ml->started) {     /* WM_MENUSELECT: the item (a popup's: its place),
+                                                                  its state's flags, the menu */
+            ml->ms_pending = 0;
+            uint32_t m = ml->lv[ml->ms_lvl].m, it = menu_item(m, ml->ms_k);
+            if (notify && it) {
+                uint32_t f = (IT32(it, fState) & (0x3u | 0x8u | 0x1000u)) | 0x80u /* MF_HILITE */ |
+                             (IT32(it, fType) & (0x4u /* MF_BITMAP */ | 0x100u /* MF_OWNERDRAW */)) |
+                             (menu_sub(it) ? 0x10u /* MF_POPUP */ : 0) | (ml->sys ? 0x2000u /* MF_SYSMENU */ : 0) |
+                             (ml->ms_mouse ? 0x8000u /* MF_MOUSESELECT */ : 0);
+                uint32_t id = menu_sub(it) ? (uint32_t)ml->ms_k : IT32(it, wID) & 0xFFFF;
+                ml->busy = 1;
+                wnd_call(ml->c, ml->owner, 0x011F, (uint64_t)(id | f << 16), menu_handle(m), 0, -1, ml_next, ml);
+                return;
+            }
+            continue;
+        }
         if (!ml->started) {             /* WM_INITMENU (not for TPM_NONOTIFY) */
             ml->started = 1;
             if (!(ml->flags & TPM_NONOTIFY)) {
@@ -5731,7 +5791,7 @@ static void ml_start_key(struct call *c, uint32_t w, uint32_t ch, uint64_t resul
         return;
     }
     ml = l;
-    l->bar = 1, l->from_dwp = 1, l->n = 1;
+    l->bar = 1, l->from_dwp = 1, l->n = 1, l->kbd = 1;
     bar_layout(w);
     if (ch)
         ml_key(0, ch);
@@ -6472,7 +6532,8 @@ static void key_in(uint64_t hwnd, int down, uint32_t vk, uint32_t scan, uint32_t
     if (!w)
         return;
     int alt = (keys[VK_MENU] & 0x80) && !(keys[VK_CONTROL] & 0x80);
-    uint32_t msg = alt || vk == VK_MENU ? (down ? WM_SYSKEYDOWN : WM_SYSKEYUP) : (down ? WM_KEYDOWN : WM_KEYUP);
+    uint32_t msg = alt || vk == VK_MENU || vk == 0x79 /* VK_F10: a system key, as Windows' */ ? (down ? WM_SYSKEYDOWN : WM_SYSKEYUP)
+                                                                                         : (down ? WM_KEYDOWN : WM_KEYUP);
     uint64_t lp = 1 | (uint64_t)(scan & 0xFF) << 16 | ((scan & 0x100) ? 1ull << 24 : 0) | (alt ? 1ull << 29 : 0) |
                   (was ? 1ull << 30 : 0) | (down ? 0 : 1ull << 31);
     post(w, msg, vk, lp);
@@ -9042,7 +9103,8 @@ static void ll_next(struct llev *ev)
             int alt = (keys[VK_MENU] & 0x80) && !(keys[VK_CONTROL] & 0x80);
             uint32_t ll[4] = { ev->vk & 0xFF, ev->scan & 0xFF,
                                ((ev->scan & 0x100) ? 1u : 0) | (alt ? 0x20u : 0) | (ev->down ? 0 : 0x80u), now };
-            sm->wp = alt || (ev->vk & 0xFF) == VK_MENU ? (ev->down ? WM_SYSKEYDOWN : WM_SYSKEYUP) : (ev->down ? WM_KEYDOWN : WM_KEYUP);
+            sm->wp = alt || (ev->vk & 0xFF) == VK_MENU || (ev->vk & 0xFF) == 0x79 ? (ev->down ? WM_SYSKEYDOWN : WM_SYSKEYUP)
+                                                                                 : (ev->down ? WM_KEYDOWN : WM_KEYUP);
             memcpy(sm->ext, ll, sizeof ll);             /* KBDLLHOOKSTRUCT (dwExtraInfo 0) */
         } else {
             uint32_t top = live_wnd(ev->hwnd);
