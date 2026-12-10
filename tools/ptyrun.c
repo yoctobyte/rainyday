@@ -5,6 +5,7 @@
      send TEXT      the bytes typed (C escapes: \r \n \t \e \\ \xHH)
      sleep MS
      kill           the program ended (SIGKILL; its status then 137)
+     hangup         the terminal closed (its master: the program's side hangs up); then its end waited for
    A terminal's answer to the cursor's question (ESC [6n) is given: row 3, column 1. The terminal is 80x25.
    It ends when the program does (its status), or after TIMEOUT seconds (killed: 124).
      ptyrun LOG SCRIPT TIMEOUT PROGRAM [ARGS...]      cc -O2 -static -o ptyrun tools/ptyrun.c */
@@ -117,6 +118,10 @@ int main(int argc, char **argv)
                 sleep_end = t + atoi(line + 6);
             else if (!strncmp(line, "kill", 4))
                 kill(pid, SIGKILL);
+            else if (!strncmp(line, "hangup", 6) && m >= 0) {
+                close(m);
+                m = -1;
+            }
         }
         if (waitfor[0] && seen && memmem(seen, nseen, waitfor, strlen(waitfor)))
             waitfor[0] = 0;
@@ -131,7 +136,9 @@ int main(int argc, char **argv)
             break;
         }
         struct pollfd p = { m, POLLIN, 0 };
-        if (poll(&p, 1, 20) > 0) {
+        if (m < 0)
+            usleep(20000);              /* (hung up: only its end to wait for) */
+        else if (poll(&p, 1, 20) > 0) {
             char b[4096];
             ssize_t n = read(m, b, sizeof b);
             if (n > 0) {
@@ -157,9 +164,11 @@ int main(int argc, char **argv)
     }
     char b[4096];                       /* (what is left) */
     ssize_t n;
-    fcntl(m, F_SETFL, O_NONBLOCK);
-    while ((n = read(m, b, sizeof b)) > 0)
-        fwrite(b, 1, (size_t)n, log);
+    if (m >= 0) {
+        fcntl(m, F_SETFL, O_NONBLOCK);
+        while ((n = read(m, b, sizeof b)) > 0)
+            fwrite(b, 1, (size_t)n, log);
+    }
     fclose(log);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }

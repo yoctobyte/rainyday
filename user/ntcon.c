@@ -47,6 +47,23 @@ int main(int argc, char **argv)
     out = fopen(argc > 1 ? argv[1] : "ntcon.log", "w");
     if (!out)
         return 1;
+    if (argc > 2 && !strcmp(argv[2], "close")) {    /* the terminal closed under it: CTRL_CLOSE_EVENT */
+        ctrl_seen = CreateEventW(0, TRUE, FALSE, 0);
+        SetConsoleCtrlHandler(on_ctrl, TRUE);
+        DWORD w;
+        WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"waiting for close\r\n", 19, &w, 0);
+        DWORD cw = WaitForSingleObject(ctrl_seen, 15000);
+        say("ntcon: close wait %lu, event %lu\n", cw, ctrl_event);
+        if (cw == WAIT_OBJECT_0 && ctrl_event == CTRL_CLOSE_EVENT)
+            say("ntcon: close event right\n");
+        if (cw == WAIT_OBJECT_0 && ctrl_event == CTRL_SHUTDOWN_EVENT) {
+            say("ntcon: shutdown event right\n");
+            return 0;                   /* (as a program does: it goes) */
+        }
+        Sleep(15000);                   /* (ended by its handler's return or by the console, not by itself) */
+        say("ntcon: still here after close\n");
+        return 0;
+    }
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), o = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD mi = 0, mo = 0, n;
     CONSOLE_SCREEN_BUFFER_INFO bi;
@@ -188,6 +205,16 @@ int main(int argc, char **argv)
     cw = WaitForSingleObject(ctrl_seen, 10000);
     if (cw == WAIT_OBJECT_0 && ctrl_event == CTRL_BREAK_EVENT)
         say("ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right\n");
+    /* process groups: ours (the console's first: its own id) gets it, another's not */
+    ResetEvent(ctrl_seen);
+    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, GetCurrentProcessId());
+    DWORD own = WaitForSingleObject(ctrl_seen, 5000);
+    ResetEvent(ctrl_seen);
+    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, GetCurrentProcessId() + 4);
+    DWORD other = WaitForSingleObject(ctrl_seen, 1000);
+    say("ntcon: group event: own %lu, another's %lu\n", own, other);
+    if (own == WAIT_OBJECT_0 && other == WAIT_TIMEOUT)
+        say("ntcon: process groups right\n");
     SetConsoleCtrlHandler(on_ctrl, FALSE);
     say("ntcon: done\n");
     WriteConsoleW(o, L"done\r\n", 6, &n, 0);

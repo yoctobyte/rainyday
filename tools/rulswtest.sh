@@ -170,6 +170,7 @@ mkdir -p /tmp/disp /usr/lib/not/c/ReactOS/system32/config     # (config: the eve
 ifconfig lo 127.0.0.1 up 2>/dev/null || echo "rulsw: no loopback"   # (Winsock's test, ntsock, talks over it)
 NOT_TEST=1 NOT_DISPLAY=ppm:/tmp/disp NOT_PPM_WORKAREA="0 0 1024 728" NOT_PPM_CHOOSER=@CHOOSER@ not > /tmp/not.log 2>&1 &    # (NOT_TEST: its test routines, for ntcb; windows' pixels to /tmp/disp)
 i=0; while ! grep -q ready /tmp/not.log && [ $i -lt 50 ]; do usleep 100000; i=$((i+1)); done
+notpid=$!
 true # APP
 rulswtest; echo "rulsw: exit $?"
 echo "rulsw: dmi: $(cat /sys/class/dmi/id/bios_vendor) / $(cat /sys/class/dmi/id/sys_vendor) / $(head -c 5 /sys/firmware/dmi/tables/smbios_entry_point | tr -cd '_A-Z0-9') / $(wc -c < /sys/firmware/dmi/tables/DMI)"   # (SMBIOS: QEMU's SeaBIOS has it)
@@ -214,6 +215,8 @@ if [ -e /bin/nthello.exe ]; then
    timeout 40 ptyrun /tmp/con.raw con.in 30 ntcon.exe ntcon.out; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
    tr -d '\033' < /tmp/con.raw | sed "s|^|rulsw: app ntcon screen> |" | tail -8; echo
    grep -aq second-buf /tmp/con.raw && echo "rulsw: app ntcon screen> second-buf drawn"   # (the second buffer shown)
+   printf 'wait waiting for close\nsleep 300\nhangup\n' > close.in   # (the terminal closed: CTRL_CLOSE_EVENT, 0091)
+   timeout 40 ptyrun /tmp/close.raw close.in 30 ntcon.exe ntclose.out close; echo "rulsw: app ntcon close: status $?"; sed "s|^|rulsw: app |" ntclose.out
    busybox tcpsvd 127.0.0.1 2323 sh -c 'tr -d "\\000" | tr "\\r" "\\n" | sh -i 2>&1' 2> /tmp/td.err & tp=$!; sleep 1
                                         # (a shell over the socket; telnet's Enter, CR NUL, as a newline)
    printf 'sleep 3000\nsend \\r\nsleep 500\nsend echo hi-$((6*7))\\r\nwait hi-42\nsleep 300\nkill\n' > tel.in
@@ -355,6 +358,16 @@ if [ -e /bin/nthello.exe ]; then
   if [ -f /bin/p/kernel32.dll ]; then
     timeout 60 /bin/p/ntm3.exe > /tmp/m3p.out; echo "rulsw: patched ntm3 status $?"; sed "s/^/rulsw: patched /" /tmp/m3p.out
   fi
+  # last: the system's shutdown (NOT's SIGTERM): a console program told (CTRL_SHUTDOWN_EVENT), NOT gone after it (0091)
+  printf 'wait waiting for close\nsleep 20000\n' > /tmp/shut.in
+  ptyrun /tmp/shut.raw /tmp/shut.in 40 ntcon.exe /tmp/shut.out close > /dev/null 2>&1 &
+  sp=$!
+  i=0; while [ $i -lt 100 ] && ! grep -q 'waiting for close' /tmp/shut.raw 2>/dev/null; do usleep 100000; i=$((i+1)); done
+  usleep 300000
+  kill -TERM $notpid
+  i=0; while [ $i -lt 300 ] && kill -0 $notpid 2>/dev/null; do usleep 100000; i=$((i+1)); done
+  if kill -0 $notpid 2>/dev/null; then echo "rulsw: not still running after TERM"; else echo "rulsw: not gone after TERM ($((i / 10)) s)"; fi
+  wait $sp; echo "rulsw: shutdown's ntcon status $?"; sed "s/^/rulsw: shut /" /tmp/shut.out
 fi
 sed 's/^/rulsw: log: /' /tmp/not.log
 echo RULSW-DONE
@@ -599,6 +612,11 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   done
   need '^rulsw: app ntcon: a second screen buffer right'                 # (CreateConsoleScreenBuffer, shown, back)
   need '^rulsw: app ntcon: a buffer taller than the window right'       # (SetConsoleScreenBufferSize, SetConsoleWindowInfo: 0091)
+  need '^rulsw: app ntcon: process groups right'                         # (GenerateConsoleCtrlEvent's group)
+  need '^rulsw: app ntcon: close event right'                            # (the terminal hung up: CTRL_CLOSE_EVENT)
+  need '^rulsw: app ntcon close: status [0-9]'
+  need '^rulsw: shut ntcon: shutdown event right'                        # (NOT's SIGTERM: CTRL_SHUTDOWN_EVENT)
+  need '^rulsw: not gone after TERM'
   need '^rulsw: app ntcon screen> .*second-buf'
   need '^rulsw: app ntcon: Ctrl+C handler ran right'                    # (kernel32's control routine on a new thread)
   need "^rulsw: app ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right"

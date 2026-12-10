@@ -158,6 +158,8 @@ int afd_tick(void);                             /* the ms till a select's timeou
 int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5]);    /* nt_con.c: consoles on terminals */
 int con_call(struct call *c, uint32_t api);
 void con_process_gone(int pid);
+void con_new_process(int pid, int parent, int newgroup);    /* (its process group) */
+int con_session_end(uint32_t event);    /* logoff 5, shutdown 6 to every console; the consoles left */
 int con_pollfds(struct pollfd *pf, int max);
 void con_polled(const struct pollfd *pf, int n);
 int con_tick(void);

@@ -32,6 +32,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #include <asm/prctl.h>
@@ -327,6 +328,10 @@ int main(int argc, char **argv)
     }
     if (argc < 2)
         die("usage: peload FILE.exe [ARGS...]", 0);
+    /* a terminal's hangup is the console's: NOT tells the process (CTRL_CLOSE_EVENT) and ends it if it stays, as
+       conhost; Linux's SIGHUP would end it untold. Ignored, not handled: a handler on an NT thread (GS its TEB)
+       crashed it. (What it starts NOT spawns, signals reset: nt_spawn.c) */
+    signal(SIGHUP, SIG_IGN);
     me = argv[1];
     if (getenv("NOT_ROOT"))
         root = getenv("NOT_ROOT");

@@ -1126,6 +1126,10 @@ static volatile uint8_t *kusd_open(void)
    over 1 ms (a suspend, a counter not steady) drops it until measured
    again. */
 
+static volatile sig_atomic_t end_sig;   /* SIGHUP or SIGTERM had (the session's or the system's end) */
+static uint64_t ending;                 /* then: NOT goes by this time at the latest */
+static void on_end(int s) { end_sig = s; }
+
 static uint64_t mono_ns(int clock)
 {
     struct timespec ts;
@@ -1262,8 +1266,24 @@ int main(int argc, char **argv)
     profiles_init();
     ports_init();
     w32k_init();
+    {   /* SIGHUP: the session's end (logoff), SIGTERM: the system's (shutdown): the consoles' processes told, NOT
+           goes when they are gone (ended after Windows' time if they stay) */
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_end;
+        sigaction(SIGHUP, &sa, 0);
+        sigaction(SIGTERM, &sa, 0);
+    }
     fprintf(stderr, "not: ready (%d NT calls known)\n", NT_NCALLS);
     for (;;) {
+        if (end_sig) {
+            int left = con_session_end(end_sig == SIGHUP ? 5 /* CTRL_LOGOFF_EVENT */ : 6 /* CTRL_SHUTDOWN_EVENT */);
+            if (!ending)
+                ending = mono_ns(CLOCK_MONOTONIC) + 25000000000ull, fprintf(stderr, "not: %s: ending\n",
+                                                                         end_sig == SIGHUP ? "hangup" : "terminate");
+            if (!left || mono_ns(CLOCK_MONOTONIC) > ending)
+                return 0;
+        }
         struct rulsw_req q;
         static struct pollfd pf[2 + 256];
         pf[0] = (struct pollfd){ dev, POLLIN, 0 }, pf[1] = (struct pollfd){ display_fd(), POLLIN, 0 };

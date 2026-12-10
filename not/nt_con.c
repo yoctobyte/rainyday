@@ -111,7 +111,37 @@ static struct con {
     uint64_t ib_at;
     char out[16384];
     size_t nout;
+    int hung;                           /* the terminal hung up: reads answered empty */
+    uint64_t kill_at;                   /* a close, logoff or shutdown event sent: who is left then is ended */
 } cons[NCON];
+
+/* the processes' groups (CreateProcess's CREATE_NEW_PROCESS_GROUP: its own, else its parent's), by Linux pid; one
+   not here: its own (a console's first) */
+static struct { int pid, group; } groups[128];
+
+static int group_of(int pid)
+{
+    for (int i = 0; i < 128; i++)
+        if (groups[i].pid == pid)
+            return groups[i].group;
+    return pid;
+}
+
+/* basesrv's CreateProcess (nt_csr.c): a new process (pid), made by parent; newgroup: CREATE_NEW_PROCESS_GROUP */
+void con_new_process(int pid, int parent, int newgroup)
+{
+    int g = newgroup ? pid : group_of(parent), free_ = -1;
+    for (int i = 0; i < 128; i++) {
+        if (groups[i].pid == pid) {
+            groups[i].group = g;
+            return;
+        }
+        if (free_ < 0 && !groups[i].pid)
+            free_ = i;
+    }
+    if (free_ >= 0)
+        groups[free_].pid = pid, groups[free_].group = g;
+}
 
 static uint64_t now_ms_(void)
 {
@@ -517,11 +547,38 @@ static void char_key(struct con *k, uint32_t ch, uint32_t state)
 
 /* Ctrl+C: as CONSRV, kernel32's control routine (ConsoleControlDispatcher(CTRL_C_EVENT)) run on a new thread
    of each process (its handlers, else ExitProcess); a process without one: SIGINT */
-static void ctrl_c(struct con *k, uint32_t event)
+/* a control event to the console's processes (group: those of that process group only; 0: all), on a thread of
+   their own (kernel32's dispatcher); one without it: the Linux signal for it */
+static void ctrl_event(struct con *k, uint32_t event, int group)
 {
     for (int i = 0; i < NATT; i++)
-        if (k->att[i].pid && !(k->att[i].ctrl && thread_inject(k->att[i].pid, k->att[i].ctrl, event)))
-            kill(k->att[i].pid, SIGINT);
+        if (k->att[i].pid && (!group || group_of(k->att[i].pid) == group) &&
+            !(k->att[i].ctrl && thread_inject(k->att[i].pid, k->att[i].ctrl, event)))
+            kill(k->att[i].pid, event <= 1 ? SIGINT : event == 2 ? SIGHUP : SIGTERM);
+}
+
+static void ctrl_c(struct con *k, uint32_t event) { ctrl_event(k, event, 0); }
+
+/* close (2: the terminal gone), logoff (5) or shutdown (6): told, then who is left after conhost's time (5 s; 20
+   for the others, as Windows' WaitToKillAppTimeout) ended, as Windows ends them */
+static void con_closing(struct con *k, uint32_t event)
+{
+    if (k->kill_at)
+        return;
+    ctrl_event(k, event, 0);
+    k->kill_at = now_ms_() + (event == 2 ? 5000 : 20000);
+}
+
+/* logoff (NOT's SIGHUP) or shutdown (its SIGTERM): to every console; the consoles left (0: NOT may go) */
+int con_session_end(uint32_t event)
+{
+    int n = 0;
+    for (int i = 0; i < NCON; i++)
+        if (cons[i].used) {
+            con_closing(&cons[i], event);
+            n++;
+        }
+    return n;
 }
 
 /* an xterm sequence (CSI or SS3: its parameters, its final byte) as a key */
@@ -776,6 +833,11 @@ static int get_input(struct con *k, struct pend *p)
 
 static int try_pend(struct con *k, struct pend *p)
 {
+    if (k->hung && !k->nrec && !k->nready) {    /* (the terminal gone: nothing more comes; ReadFile's end) */
+        D32(p->api == 541 ? 112 : 128) = 0;
+        reply(p, STATUS_SUCCESS);
+        return 1;
+    }
     return p->api == 541 ? read_console(k, p) : get_input(k, p);
 }
 
@@ -1017,19 +1079,57 @@ void con_polled(const struct pollfd *pf, int n)
                 k->nib += (int)r;
                 decode(k, k->nib == (int)sizeof k->ib);
                 serve(k);
-            } else if (r == 0 || (errno != EAGAIN && errno != EINTR))
-                k->has_in = 0;          /* (the terminal gone: no more input) */
+            } else if (r == 0 || (errno != EAGAIN && errno != EINTR)) {
+                k->has_in = 0, k->hung = 1;     /* (the terminal gone: no more input; its window closed) */
+                con_closing(k, 2 /* CTRL_CLOSE_EVENT */);
+                serve(k);
+            }
         }
     }
 }
 
 /* the ms till a lone ESC is taken as one (-1: none waiting) */
+/* a process gone that never said so (killed; not NOT's child): Linux's word for it (a zombie counts as gone) */
+static int pid_gone(int pid)
+{
+    char p[40], st[256];
+    if (kill(pid, 0) && errno == ESRCH)
+        return 1;
+    snprintf(p, sizeof p, "/proc/%d/stat", pid);
+    FILE *f = fopen(p, "r");
+    if (!f)
+        return 0;
+    size_t n = fread(st, 1, sizeof st - 1, f);
+    fclose(f);
+    st[n] = 0;
+    char *r = strrchr(st, ')');
+    return r && r[1] == ' ' && r[2] == 'Z';
+}
+
 int con_tick(void)
 {
     int best = -1;
     uint64_t now = now_ms_();
+    static uint64_t checked;
+    if (now - checked >= 1000) {        /* (once a second: the consoles' processes still there) */
+        checked = now;
+        for (int i = 0; i < NCON; i++)
+            for (int j = 0; cons[i].used && j < NATT; j++)
+                if (cons[i].att[j].pid && pid_gone(cons[i].att[j].pid))
+                    process_gone(cons[i].att[j].pid);   /* (all NOT holds for it; its console freed if the last) */
+    }
     for (int i = 0; i < NCON; i++) {
         struct con *k = &cons[i];
+        if (k->used && k->kill_at) {    /* (told to close: who is left now is ended) */
+            if (now >= k->kill_at) {
+                for (int j = 0; j < NATT; j++)
+                    if (k->att[j].pid)
+                        kill(k->att[j].pid, SIGKILL);
+                k->kill_at = now + 1000;    /* (again, till they are gone) */
+            }
+            if (best < 0 || (int)(k->kill_at - now) < best)
+                best = (int)(k->kill_at - now);
+        }
         if (!k->used || !k->nib || !k->ib_at)
             continue;
         if (now >= k->ib_at + 50) {
@@ -1522,9 +1622,13 @@ static int con_call_(struct call *c, uint32_t api)
         break;
     case 564: case 570: case 571: case 574:     /* AddAlias, ExpungeCommandHistory, SetNumberOfCommands, Mode */
         break;
-    case 580:                           /* GenerateCtrlEvent: CtrlEvent (C 0, Break 1) to all its processes (the
-                                           process group not told apart) */
-        ctrl_c(k, D32(8) <= 1 ? D32(8) : 0);
+    case 580:                           /* GenerateCtrlEvent: CtrlEvent (C 0, Break 1) to the process group
+                                           ProcessGroupId (0: all the console's processes) */
+        if (D32(8) > 1) {
+            st = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        ctrl_event(k, D32(8), D32(12) ? (int)(D32(12) >> 2) : 0);
         break;
     case 582:                           /* GetConsoleWindow: none (a terminal's) */
         D64(8) = 0;

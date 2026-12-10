@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/syscall.h>
+#include <asm/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <ucontext.h>
@@ -108,6 +110,15 @@ static void install(int sig, void (*f)(int, siginfo_t *, void *), int flags)
     sa.sa_sigaction = f;
     sa.sa_flags = SA_SIGINFO | flags;
     sigaction(sig, &sa, 0);
+}
+
+static volatile unsigned long gs_in_handler;
+static void gs_handler(int s)
+{
+    unsigned long g = 0;
+    (void)s;
+    syscall(SYS_arch_prctl, ARCH_GET_GS, &g);
+    gs_in_handler = g;
 }
 
 int main(int argc, char **argv)
@@ -234,6 +245,23 @@ int main(int argc, char **argv)
         check("setuid secure", strcmp(line, "1 1000 0 1000\n") == 0);
         if (strcmp(line, "1 1000 0 1000\n") != 0)
             printf("altstacktest: got \"%s\"\n", line);
+    }
+
+    {   /* a thread's GS base (NT's TEB under NOT, set by arch_prctl) kept across a handler, as Linux keeps it */
+        static char gsarea[64];
+        unsigned long before = (unsigned long)gsarea, in = 0, after = 0;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = gs_handler;
+        sigaction(SIGUSR2, &sa, 0);
+        syscall(SYS_arch_prctl, ARCH_SET_GS, before);
+        raise(SIGUSR2);
+        syscall(SYS_arch_prctl, ARCH_GET_GS, &after);
+        in = gs_in_handler;
+        syscall(SYS_arch_prctl, ARCH_SET_GS, 0UL);
+        check("GS base kept across a signal", in == before && after == before);
+        if (in != before || after != before)
+            printf("altstacktest: GS %#lx: in the handler %#lx, after %#lx\n", before, in, after);
     }
 
     if (!bad)

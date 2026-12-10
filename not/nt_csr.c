@@ -226,7 +226,12 @@ void nt_request_wait_reply_port(struct call *c)
     uint32_t api = *(uint32_t *)(m + MSG_API), st;
     if (api == 0)                       /* CSRSRV's CsrpClientConnect */
         st = client_connect(c, m);
-    else if (api == (BASESRV << 16 | 0)) {      /* BasepCreateProcess: NOT made it already (nt_spawn.c) */
+    else if (api == (BASESRV << 16 | 0)) {      /* BasepCreateProcess: NOT made it already (nt_spawn.c); its
+                                                   process group noted (ClientId's process, CreationFlags) */
+        uint64_t child = *(uint64_t *)(m + MSG_DATA + 16);
+        uint32_t flags = *(uint32_t *)(m + MSG_DATA + 32);
+        if (child)
+            con_new_process((int)(child >> 2), c->q.pid, (flags & 0x200 /* CREATE_NEW_PROCESS_GROUP */) != 0);
         st = STATUS_SUCCESS;
     } else if (api == (BASESRV << 16 | 1)) {      /* BasepCreateThread: NOT made it already */
         st = STATUS_SUCCESS;

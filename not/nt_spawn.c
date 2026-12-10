@@ -220,6 +220,8 @@ static void child_wait(int rfd, const char *image)
     sigprocmask(SIG_SETMASK, &none, 0);
     signal(SIGPIPE, SIG_DFL);
     signal(SIGCHLD, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
     setenv("PELOAD_PARAMS", g.params, 1);
     char *argv[] = { (char *)image, 0 };
     execv(image, argv);
