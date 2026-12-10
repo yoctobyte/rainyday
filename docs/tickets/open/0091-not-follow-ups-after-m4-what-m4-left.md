@@ -48,3 +48,4 @@ own.
 
 - 2026-12-10: opened.
 - 2026-12-10: Owner: split Rainyday / NOT. telnetd (a kernel pty matter) to 0092; Administrator stays (fine); graphics console buffers dropped.
+- 2026-12-10: Router ICMP errors: the kernel drops them (ICMP echo only): kernel ticket 0093. NOT's side (IP_RECVERR, the reply's status) is ready for it.
