@@ -194,6 +194,7 @@ if [ -e /bin/nthello.exe ]; then
    timeout -s KILL 15 $S/lsass.exe > /tmp/lsass.out 2>&1 & sleep 4   # (its SAM set up, the account domain the machine's; gone by itself)
    timeout 20 $S/whoami.exe /user > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app whoami.exe: status $?"; sed "s|^|rulsw: app whoami> |" /tmp/app.out
    timeout 20 $S/ping.exe -n 1 127.0.0.1 > /tmp/app.out 2>&1 < /dev/null; echo "rulsw: app ping.exe: status $?"; sed "s|^|rulsw: app ping> |" /tmp/app.out
+   timeout 20 $S/ping.exe -n 1 10.9.9.9 > /tmp/app.out 2>&1 < /dev/null; sed "s|^|rulsw: app ping unreachable> |" /tmp/app.out   # (no route)
    mkdir -p /tmp/ftproot; echo hello-from-ftpd > /tmp/ftproot/hello.txt   # (ReactOS's ftp: busybox's ftpd, a listing and a file)
    busybox tcpsvd 127.0.0.1 21 busybox ftpd /tmp/ftproot > /dev/null 2>&1 & fp=$!; sleep 1
    printf 'user anonymous x\nls\nget hello.txt got.txt\nquit\n' > ftp.in
@@ -558,6 +559,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   [[ $(grep -a '^rulsw: app sort.exe> ' "$c" | tr -d '\r' | sed 's/.*> //' | tr '\n' ' ') == 'apple banana pear ' ]] || { echo "rulswtest: sort's order"; ok=0; }
   need '^rulsw: app find.exe> banana'
   need '^rulsw: app ping> Reply from 127.0.0.1: bytes=32 time.*TTL=64'     # (ICMP: \\Device\\Ip, iphlpapi patched: 0004)
+  need '^rulsw: app ping unreachable> Reply from 10.9.9.9: Destination network unreachable'       # (an error told as a reply's status)
   for w in "a console, the terminal's size and cursor right" "written, read back with its attribute right" \
            "filled, a block written and read right" "scrolled right" "title right" \
            "keys right (a letter, an arrow, F1), the input waited on" "a line read right (echoed, backspace taken)"; do

@@ -760,6 +760,28 @@ static void select_try_all(void)
 #define IP_SUCCESS_ 0
 #define IP_REQ_TIMED_OUT_ 11010
 #define ECHO_REPLY_SIZE 40
+#ifndef IP_RECVERR
+#define IP_RECVERR 11
+#endif
+#ifndef MSG_ERRQUEUE
+#define MSG_ERRQUEUE 0x2000
+#endif
+
+/* an ICMP error (its type and code, Linux's sock_extended_err's) as IcmpSendEcho's status: IP_DEST_*_UNREACHABLE
+   11002-11005, IP_PACKET_TOO_BIG 11009, IP_TTL_EXPIRED_TRANSIT/REASSEM 11013/11014, IP_PARAM_PROB 11015,
+   IP_SOURCE_QUENCH 11016; a local error by its errno (no route: the net's; else the host's) */
+static uint32_t icmp_status(int origin, int type, int code, int err)
+{
+    if (origin == 2 /* SO_EE_ORIGIN_ICMP */)
+        switch (type) {
+        case 3: return code == 0 || code == 6 || code == 11 ? 11002 : code == 2 ? 11004 : code == 3 ? 11005
+                     : code == 4 ? 11009 : 11003;
+        case 11: return code ? 11014 : 11013;
+        case 12: return 11015;
+        case 4: return 11016;
+        }
+    return err == ENETUNREACH ? 11002 : 11003;
+}
 
 static void icmp_reply(struct aop *o, uint32_t from, uint32_t status, int ttl, const uint8_t *data, uint32_t n)
 {
@@ -789,8 +811,28 @@ static int try_icmp(struct aop *o, uint32_t *st, uint64_t *info)
         m.msg_name = &sa, m.msg_namelen = sizeof sa, m.msg_iov = &iov, m.msg_iovlen = 1;
         m.msg_control = cb, m.msg_controllen = sizeof cb;
         ssize_t r = recvmsg(o->a->fd, &m, MSG_DONTWAIT);
-        if (r < 0)
+        if (r < 0 && errno == EAGAIN) { /* (an ICMP error about ours: IP_RECVERR's queue) */
+            memset(&m, 0, sizeof m);
+            m.msg_name = &sa, m.msg_namelen = sizeof sa, m.msg_iov = &iov, m.msg_iovlen = 1;
+            m.msg_control = cb, m.msg_controllen = sizeof cb;
+            if (recvmsg(o->a->fd, &m, MSG_DONTWAIT | MSG_ERRQUEUE) >= 0)
+                for (struct cmsghdr *h = CMSG_FIRSTHDR(&m); h; h = CMSG_NXTHDR(&m, h)) {
+                    if (h->cmsg_level != IPPROTO_IP || h->cmsg_type != IP_RECVERR || h->cmsg_len < CMSG_LEN(16))
+                        continue;
+                    const uint8_t *ee = CMSG_DATA(h);   /* {u32 errno; u8 origin, type, code, pad; u32 info, data},
+                                                           then the sender's sockaddr_in */
+                    uint32_t eno, from = 0;
+                    memcpy(&eno, ee, 4);
+                    if (h->cmsg_len >= CMSG_LEN(16 + sizeof(struct sockaddr_in)))
+                        memcpy(&from, ee + 16 + 4, 4);
+                    icmp_reply(o, from, icmp_status(ee[4], ee[5], ee[6], (int)eno), 0, 0, 0);
+                    *st = STATUS_SUCCESS, *info = o->outlen;
+                    return 0;
+                }
             return 1;                   /* (nothing yet: its timeout ends it) */
+        }
+        if (r < 0)
+            return 1;
         if (r < 8 || buf[0] != 0 /* echo reply */)
             continue;
         int ttl = 64;                   /* (the kernel's own replies': if the TTL does not come with it) */
@@ -835,6 +877,7 @@ static void icmp_echo(struct call *c, struct afd *dev)
     }
     int one = 1;
     setsockopt(fd, IPPROTO_IP, IP_RECVTTL, &one, sizeof one);
+    setsockopt(fd, IPPROTO_IP, IP_RECVERR, &one, sizeof one);   /* (routers' errors: unreachable, TTL expired) */
     if (q[12] && q[13]) {
         int ttl = q[13];
         setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, sizeof ttl);
@@ -850,9 +893,13 @@ static void icmp_echo(struct call *c, struct afd *dev)
     o->a = e, o->sent = (size_t)mono();
     o->deadline = mono() + (uint64_t)(timeout ? timeout : 1000) * 1000000;
     if (sendto(fd, pkt, 8 + (size_t)dsize, 0, (struct sockaddr *)&to, sizeof to) < 0) {
-        uint32_t st = from_errno_net(errno);
+        int err = errno;
         free(pkt);
-        answer(c, o, st, 0);            /* (the endpoint: freed as the sockets are next watched) */
+        if (err == ENETUNREACH || err == EHOSTUNREACH || err == EHOSTDOWN) {   /* (no route: told as a reply) */
+            icmp_reply(o, addr, icmp_status(0, 0, 0, err), 0, 0, 0);   /* (from: the target, not 0.0.0.0) */
+            answer(c, o, STATUS_SUCCESS, ECHO_REPLY_SIZE);
+        } else
+            answer(c, o, from_errno_net(err), 0);   /* (the endpoint: freed as the sockets are next watched) */
         return;
     }
     free(pkt);
