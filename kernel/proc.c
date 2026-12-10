@@ -36,6 +36,7 @@ extern const char *trace_name;     /* syscall.c */
 
 struct proc procs[NPROC];
 volatile uint64_t ticks;
+int idle_deep_us = 200;               /* (/proc/sys/kernel/idle_deep_us) */
 static struct proc *initproc;
 static int next_pid = 1;
 /* a kernel stack, with the arch's thread state (the FPU's) below it */

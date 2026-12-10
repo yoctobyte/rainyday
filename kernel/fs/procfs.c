@@ -1237,6 +1237,18 @@ static long sysctl_aslr(struct inode *ip, uint64_t off, void *buf, uint64_t n, i
     return sysctl_int(&randomize_va_space, off, buf, n, write);
 }
 
+/* /proc/sys/kernel/idle_deep_us (Rainyday's): an idle CPU goes into a deep
+   C-state when its idle spells last longer than this on average (proc.c;
+   x86: MWAIT C3, where the CPU allows it); huge: never */
+static long sysctl_idle_deep(struct inode *ip, uint64_t off, void *buf, uint64_t n, int write)
+{
+    (void)ip;
+    long r = sysctl_int(&idle_deep_us, off, buf, n, write);
+    if (idle_deep_us < 0)
+        idle_deep_us = 0;
+    return r;
+}
+
 /* /proc/sys/debug/probe (selftest.probe=1 only; uaccess.h): "smap ADDR",
    "smep ADDR", ADDR in hex; "smash": a kernel stack buffer overflows (the
    stack protector's panic), "doublefault": one, on a stack of its own
@@ -1466,6 +1478,8 @@ void procfs_init(void)
     }
     if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/randomize_va_space", S_IFREG | 0644, &ip) == 0)
         ip->rw = sysctl_aslr;
+    if (fs_create(fs_ipath(mount_procroot()), "sys/kernel/idle_deep_us", S_IFREG | 0644, &ip) == 0)
+        ip->rw = sysctl_idle_deep;
     mkgen("sys/kernel/ostype", S_IFREG | 0444, gen_ostype, 0);
     if (selftest_probe && fs_create(fs_ipath(mount_procroot()), "sys/debug", S_IFDIR | 0555, &ip) == 0 &&
         fs_create(fs_ipath(mount_procroot()), "sys/debug/probe", S_IFREG | 0200, &ip) == 0)

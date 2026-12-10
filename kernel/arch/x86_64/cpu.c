@@ -247,7 +247,7 @@ static void cpu_perf(void)
    would. idle=halt on the command line: hlt only. */
 #define IDLE_DEEP_HINT 0x10
 static int idle_deep;                   /* MWAIT C3 allowed */
-static uint64_t idle_deep_after;        /* TSC cycles: idle spells longer than this on average */
+static uint64_t idle_per_us;            /* TSC cycles a microsecond */
 static uint64_t idle_avg[MAXCPU];       /* each CPU's recent idle spell, TSC cycles (an average) */
 static uint8_t idle_line[MAXCPU][64] __attribute__((aligned(64)));  /* what MONITOR watches */
 
@@ -275,15 +275,16 @@ static void idle_setup(void)
     uint64_t hz = tsc_rate();
     if (!hz)
         return;
-    idle_deep_after = hz / 5000;        /* 200 us: five times C3's exit */
+    idle_per_us = hz / 1000000;
     idle_deep = 1;
-    kprintf("rainyday: idle: MWAIT C3 (hint %#x) for spells over 200 us, else hlt\n", IDLE_DEEP_HINT);
+    kprintf("rainyday: idle: MWAIT C3 (hint %#x) for spells over %d us (five times its exit), else hlt\n",
+            IDLE_DEEP_HINT, idle_deep_us);
 }
 
 void cpu_idle_wait(void)
 {
     int i = cpu_index();
-    if (!idle_deep || idle_avg[i] < idle_deep_after) {
+    if (!idle_deep || idle_avg[i] < (uint64_t)idle_deep_us * idle_per_us) {
         uint64_t t0 = idle_deep ? cycles() : 0;
         __asm__ volatile ("sti\n\thlt\n\tcli" : : : "memory");
         if (idle_deep)

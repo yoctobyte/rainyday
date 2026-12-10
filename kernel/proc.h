@@ -365,6 +365,7 @@ extern volatile uint64_t ticks;   /* timer ticks since boot, HZ per second */
    and idle, in ns */
 void cpu_times(int cpu, uint64_t *user, uint64_t *sys, uint64_t *idle);
 #define HZ 100
+extern int idle_deep_us;          /* proc.c: an idle CPU's spells longer than this (average): a deep C-state */
 
 /* user memory (mm/uvm.c) */
 struct vma *uvm_new(struct proc *p, uint64_t start, uint64_t end, int prot);  /* may be empty */
