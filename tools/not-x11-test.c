@@ -61,6 +61,9 @@ static uint32_t wait_for(uint32_t type, struct bkmsg *r, char *body, size_t n)
 }
 
 /* the helper's next BKM_CLIP: its text (from the fd) into t; its length (-1: none, or no fd) */
+static char *clip_all;                  /* (the last text whole, however long) */
+static size_t clip_all_n;
+
 static int wait_clip(char *t, size_t n)
 {
     for (;;) {
@@ -83,11 +86,16 @@ static int wait_clip(char *t, size_t n)
                 close(fd);
             continue;
         }
-        int len = fd >= 0 && r.a[0] >= 0 && (size_t)r.a[0] < n ? (int)pread(fd, t, (size_t)r.a[0], 0) : -1;
+        free(clip_all);
+        clip_all = fd >= 0 && r.a[0] >= 0 ? malloc((size_t)r.a[0] + 1) : 0;
+        clip_all_n = clip_all && pread(fd, clip_all, (size_t)r.a[0], 0) == r.a[0] ? (size_t)r.a[0] : 0;
+        if (clip_all)
+            clip_all[clip_all_n] = 0;
+        int len = clip_all && clip_all_n < n ? (int)clip_all_n : -1;
         if (fd >= 0)
             close(fd);
         if (len >= 0)
-            t[len] = 0;
+            memcpy(t, clip_all, (size_t)len + 1);
         return len;
     }
 }
@@ -321,6 +329,14 @@ int main(int argc, char **argv)
             fails++;
         n = wait_clip(got, sizeof got);
         check("clipboard: ours taken by the host: its text came", n >= 0 && !strcmp(got, "second"));
+        snprintf(cmd, sizeof cmd, "%s setbig 300000 &", xc);   /* (a large one: INCR's pieces) */
+        if (system(cmd) != 0)
+            fails++;
+        wait_clip(got, sizeof got);
+        check("clipboard: the host's large text came in INCR's pieces",
+              clip_all_n == 300000 && !strncmp(clip_all, "line 1\nline 2\n", 14) && strstr(clip_all, "\nline 20000\n"));
+        if (clip_all_n != 300000)
+            printf("not-x11-test: (large: %zu bytes)\n", clip_all_n);
         clip_offer("again");
         sync_();
         clip_offer(0);

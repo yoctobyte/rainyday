@@ -19,10 +19,10 @@
    Window regions (SetWindowRgn, BKM_SHAPE) as the SHAPE extension's
    bounding shape, where the server has it.
    The clipboard's text both ways (BKM_CLIP): NOT's offered as the
-   CLIPBOARD selection's owner (UTF8_STRING, STRING, TEXT; no INCR: up to
+   CLIPBOARD selection's owner (UTF8_STRING, STRING, TEXT; served whole: up to
    the server's request size); the host's fetched as UTF8_STRING (else
    STRING) when its owner changes, which XFIXES tells (without it: when
-   ours is taken).
+   ours is taken); an owner's INCR answer taken in its pieces.
      cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm xcb-shape xcb-xfixes) */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -682,6 +682,10 @@ static char *clip_text;                 /* NOT's, while we own CLIPBOARD */
 static uint32_t clip_len;
 static int clip_fixes;                  /* XFIXES tells the owner's changes */
 static int clip_asking;                 /* 1: UTF8_STRING asked of the host's owner, 2: STRING */
+static int clip_incr;                   /* (its answer coming in pieces (INCR): 1 UTF-8, 2 Latin-1) */
+static unsigned char *incr_buf;
+static uint32_t incr_len;
+#define INCR_MAX (64u << 20)
 
 static void clip_fetch(xcb_window_t owner, xcb_timestamp_t t);
 
@@ -781,6 +785,8 @@ static void clip_fetch(xcb_window_t owner, xcb_timestamp_t t)
     xcb_convert_selection(x, clipw, a_clipboard, a_utf8, a_not_clip, t);
 }
 
+static void clip_deliver(const unsigned char *v, uint32_t len, int latin1);
+
 /* its answer: the text to NOT */
 static void clip_got(const xcb_selection_notify_event_t *n)
 {
@@ -800,15 +806,56 @@ static void clip_got(const xcb_selection_notify_event_t *n)
                                                                            0, 16u << 20 >> 2), 0);
     if (!p)
         return;
-    if (p->type == a_incr || p->format != 8) {
-        if (p->type == a_incr)
-            fprintf(stderr, "not-x11: the host's clipboard: too big (INCR: not yet)\n");
+    if (p->type == a_incr) {            /* (in pieces: the property deleted (above) asks for the first) */
+        clip_incr = latin1 ? 2 : 1;
+        free(incr_buf);
+        incr_buf = 0, incr_len = 0;
+        free(p);
+        xcb_flush(x);
+        return;
+    }
+    if (p->format != 8) {
         free(p);
         return;
     }
-    uint32_t len = (uint32_t)xcb_get_property_value_length(p);
-    const unsigned char *v = xcb_get_property_value(p);
-    char *u = malloc(len * 2 + 1);
+    clip_deliver(xcb_get_property_value(p), (uint32_t)xcb_get_property_value_length(p), latin1);
+    free(p);
+}
+
+/* an INCR transfer's piece (the property's new value on our window): kept; an empty one: the end, to NOT */
+static void clip_incr_piece(void)
+{
+    xcb_get_property_reply_t *p = xcb_get_property_reply(x, xcb_get_property(x, 1, clipw, a_not_clip, XCB_GET_PROPERTY_TYPE_ANY,
+                                                                           0, 16u << 20 >> 2), 0);
+    xcb_flush(x);                       /* (deleted: the owner's next piece) */
+    if (!p)
+        return;
+    uint32_t n = p->format == 8 ? (uint32_t)xcb_get_property_value_length(p) : 0;
+    if (!n || p->format != 8) {
+        int latin1 = clip_incr == 2;
+        clip_incr = 0;
+        if (incr_buf)
+            clip_deliver(incr_buf, incr_len, latin1);
+        free(incr_buf);
+        incr_buf = 0, incr_len = 0;
+    } else if (incr_len + n <= INCR_MAX) {
+        unsigned char *b = realloc(incr_buf, incr_len + n);
+        if (b) {
+            memcpy(b + incr_len, xcb_get_property_value(p), n);
+            incr_buf = b, incr_len += n;
+        }
+    } else if (incr_buf) {              /* (too much: dropped, the rest taken and thrown away) */
+        free(incr_buf);
+        incr_buf = 0, incr_len = 0;
+        fprintf(stderr, "not-x11: the host's clipboard: over %u MB, not taken\n", INCR_MAX >> 20);
+    }
+    free(p);
+}
+
+/* the host's text (len bytes; latin1: STRING's) to NOT as UTF-8 */
+static void clip_deliver(const unsigned char *v, uint32_t len, int latin1)
+{
+    char *u = malloc((size_t)len * 2 + 1);
     uint32_t k = 0;
     for (uint32_t i = 0; u && i < len; i++) {
         if (latin1 && v[i] >= 0x80)
@@ -816,7 +863,6 @@ static void clip_got(const xcb_selection_notify_event_t *n)
         else
             u[k++] = (char)v[i];
     }
-    free(p);
     int fd = u ? memfd_create("not-x11-clip", MFD_CLOEXEC) : -1;
     if (fd >= 0 && write(fd, u, k) == (ssize_t)k) {
         struct bkmsg m = { BKM_CLIP, 0, 0, 0, { (int32_t)k, 0, 0, 0 }, 1, 0 };
@@ -1184,6 +1230,10 @@ static void event(xcb_generic_event_t *e)
     }
     case XCB_PROPERTY_NOTIFY: {
         xcb_property_notify_event_t *pe = (xcb_property_notify_event_t *)e;
+        if (pe->window == clipw && pe->atom == a_not_clip && pe->state == XCB_PROPERTY_NEW_VALUE && clip_incr) {
+            clip_incr_piece();
+            break;
+        }
         if (pe->atom == a_net_pid && pe->window != scr->root && !win_of_xw(pe->window)) {
             chooser_window(pe->window, 0);
             break;
