@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "backend_proto.h"
+#include "keysyms.h"
 
 enum { BK_TOPLEVEL, BK_POPUP };
 
@@ -366,14 +367,75 @@ static const char us_hi[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~
 static uint32_t mods;                   /* depressed | latched; locked apart */
 static uint32_t locked;
 
-/* ---- the compositor's keymap (XKB's text form): each key's first group, levels 1-4, as characters ----
-   Read: xkb_keycodes' <NAME> = code (and aliases), xkb_symbols' key <NAME> { ... [ sym, sym, ... ] }. The
-   symbols by name: letters, digits, ASCII's and Latin-1's names, Unnnn, 0xNNNN; others (dead keys, functions)
-   none. Levels: 1, 2 shift, 3 AltGr (Mod5), 4 both. */
+/* ---- the compositor's keymap (XKB's text form): each key's groups (4 at most), levels 1-4, as characters ----
+   Read: xkb_keycodes' <NAME> = code (and aliases), xkb_symbols' key <NAME> { ... [ sym, sym, ... ] } (several
+   lists: the groups; symbols[GroupN]= [ ... ]: group N). The symbols by name: letters, digits, ASCII's and
+   Latin-1's names, X's legacy ones (keysyms.h: Cyrillic_shorti...), Unnnn, 0xNNNN; others (dead keys,
+   functions) none. Levels: 1, 2 shift, 3 AltGr (Mod5), 4 both. The group: wl_keyboard.modifiers'. The layouts'
+   names: xkb_symbols' own ("pc+us+de(nodeadkeys):2+inet(evdev)"), told NOT (BKM_LAYOUT) with the group. */
 
-static uint32_t kmap[256][4];           /* by evdev code: the levels' characters (0 none) */
-static uint8_t kmap_known[256];         /* the keymap has the key (its characters, or none: dead keys) */
-static int kmap_have;
+static uint32_t kmap[4][256][4];        /* by group, evdev code: the levels' characters (0 none) */
+static uint8_t kmap_known[4][256];      /* the keymap has the key (its characters, or none: dead keys) */
+static int kmap_have, kgroup;
+static char kl_text[256] = "us\n";      /* (BKM_LAYOUT's body) */
+
+static void layout_tell(void)
+{
+    size_t n = strlen(kl_text);
+    struct bkmsg m = { BKM_LAYOUT, (uint32_t)n, 0, 0, { 0, 0, 0, 0 }, kgroup, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { kl_text, n } };
+    struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
+    if (greeted && sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
+        exit(0);
+}
+
+/* the layouts in xkb_symbols' name (s, n bytes): each part "name(variant):group", the options' files skipped */
+static void layouts_named(const char *s, size_t n)
+{
+    static const char *const opt[] = { "pc", "inet", "group", "level3", "level5", "compose", "ctrl", "altwin",
+        "terminate", "keypad", "kpdl", "capslock", "shift", "eurosign", "rupeesign", "nbsp", "japan", "korean",
+        "srvr_ctrl", "caps", "numpad", "mod_led", "parens", "lv3", "lv5", "typo", "apl", "grp", "evdev", "macintosh_vndr" };
+    char lay[4][24] = { "" }, var[4][32] = { "" };
+    int any = 0;
+    for (size_t i = 0; i < n;) {
+        size_t j = i, nm, vs = 0, ve = 0;
+        while (j < n && s[j] != '+')
+            j++;
+        for (nm = i; nm < j && s[nm] != '(' && s[nm] != ':'; nm++)
+            ;
+        if (nm < j && s[nm] == '(') {
+            vs = nm + 1;
+            for (ve = vs; ve < j && s[ve] != ')'; ve++)
+                ;
+        }
+        int g = 1;
+        for (size_t k = i; k < j; k++)
+            if (s[k] == ':')
+                g = atoi(s + k + 1);
+        int skip = nm == i || nm - i >= sizeof lay[0] || g < 1 || g > 4;
+        for (unsigned k = 0; !skip && k < sizeof opt / sizeof opt[0]; k++)
+            skip = strlen(opt[k]) == nm - i && !memcmp(opt[k], s + i, nm - i);
+        if (!skip && !lay[g - 1][0]) {
+            memcpy(lay[g - 1], s + i, nm - i);
+            if (ve > vs && ve - vs < sizeof var[0])
+                memcpy(var[g - 1], s + vs, ve - vs);
+            any = 1;
+        }
+        i = j + 1;
+    }
+    if (!any)
+        return;
+    int last = 0;
+    for (int g = 0; g < 4; g++)
+        if (lay[g][0])
+            last = g;
+    char l[128] = "", v[160] = "";     /* (4 names of 23 at most, 4 variants of 31: room for all) */
+    for (int g = 0; g <= last; g++) {
+        strcat(strcat(l, g ? "," : ""), lay[g][0] ? lay[g] : "us");
+        strcat(strcat(v, g ? "," : ""), var[g]);
+    }
+    snprintf(kl_text, sizeof kl_text, "%s\n%s", l, v);
+}
 
 static const char *const latin1[] = {   /* 0xA0.. 0xFF */
     "nobreakspace", "exclamdown", "cent", "sterling", "currency", "yen", "brokenbar", "section", "diaeresis",
@@ -418,6 +480,9 @@ static uint32_t sym_char(const char *s, size_t n)
             return 0xA0 + i;
     if (b[0] == 'U' && n >= 5 && n <= 7)
         return (uint32_t)strtoul(b + 1, 0, 16);
+    for (size_t i = 0; i < sizeof keysym_ucs / sizeof keysym_ucs[0]; i++)
+        if (!strcmp(b, keysym_ucs[i].name))
+            return keysym_ucs[i].uc;
     if (b[0] == '0' && b[1] == 'x') {   /* (a keysym by number: Unicode's 0x100XXXX, Latin-1's as is) */
         uint32_t k = (uint32_t)strtoul(b, 0, 16);
         return k >= 0x1000000 ? k - 0x1000000 : k >= 0x20 && k <= 0xFF ? k : 0;
@@ -467,6 +532,12 @@ static void kmap_read(const char *t, size_t len)
     }
     memset(kmap, 0, sizeof kmap);
     memset(kmap_known, 0, sizeof kmap_known);
+    const char *nq = sy + strlen("xkb_symbols");               /* (its name: the layouts) */
+    while (nq < end && (*nq == ' ' || *nq == '\t'))
+        nq++;
+    const char *ne = nq < end && *nq == '"' ? memchr(nq + 1, '"', (size_t)(end - nq - 1)) : 0;
+    if (ne)
+        layouts_named(nq + 1, (size_t)(ne - nq - 1));
     for (p = sy; (p = strstr(p, "key <")) && p < end;) {
         const char *gt = strchr(p + 5, '>');
         if (!gt)
@@ -475,42 +546,56 @@ static void kmap_read(const char *t, size_t len)
         for (int i = 0; i < nkc; i++)
             if ((size_t)(gt - p - 5) == strlen(kc[i].name) && !memcmp(p + 5, kc[i].name, (size_t)(gt - p - 5)))
                 code = kc[i].code;
-        const char *br = strchr(gt, '['), *close = strchr(gt, '}');
+        const char *close = strchr(gt, '}');
         p = gt + 1;
-        if (code < 0 || code >= 256 || !br || !close || br > close)
+        if (code < 0 || code >= 256 || !close)
             continue;
-        const char *sg = strstr(gt, "symbols[");    /* (symbols[Group1]= [ ... ]: past the group's brackets) */
-        if (sg && sg < close) {
-            const char *eq = strchr(sg, '=');
-            br = eq && eq < close ? strchr(eq, '[') : 0;
-            if (!br || br > close)
+        int seq = 0;                    /* (the lists: "[ " starts one; type[group1]= is no list) */
+        for (const char *br = gt; (br = memchr(br, '[', (size_t)(close - br))) && br < close; br++) {
+            if (br[1] != ' ' && br[1] != '\t')
                 continue;
-        }
-        const char *q = br + 1;
-        kmap_known[code] = 1;
-        const char *rb = q ? strchr(q, ']') : 0;
-        for (int lv = 0; rb && lv < 4 && q < rb; lv++) {
-            while (q < rb && (*q == ' ' || *q == ','))
-                q++;
-            const char *s = q;
-            while (q < rb && *q != ',' && *q != ' ')
-                q++;
-            kmap[code][lv] = sym_char(s, (size_t)(q - s));
+            int g = seq++;
+            const char *bk = br;        /* (symbols[GroupN]= [: group N) */
+            while (bk > gt && (bk[-1] == ' ' || bk[-1] == '\t'))
+                bk--;
+            if (bk > gt && bk[-1] == '=' && bk - 1 > gt && bk[-2] == ']') {
+                const char *d = bk - 2;
+                while (d > gt && d[-1] >= '0' && d[-1] <= '9')
+                    d--;
+                if (d < bk - 2)
+                    g = atoi(d) - 1;
+            }
+            if (g < 0 || g > 3)
+                continue;
+            const char *q = br + 1, *rb = memchr(q, ']', (size_t)(close - q));
+            kmap_known[g][code] = 1;
+            for (int lv = 0; rb && lv < 4 && q < rb; lv++) {
+                while (q < rb && (*q == ' ' || *q == ',' || *q == '\t'))
+                    q++;
+                const char *s = q;
+                while (q < rb && *q != ',' && *q != ' ')
+                    q++;
+                kmap[g][code][lv] = sym_char(s, (size_t)(q - s));
+            }
         }
     }
     kmap_have = 1;
+    layout_tell();
 }
 
 static uint32_t char_of(uint32_t key)
 {
     int shift = (mods & 1) != 0, caps = (locked & 2) != 0, ctrl = (mods & 4) != 0;
-    if (kmap_have && key < 256 && kmap_known[key] && !(key >= 71 && key <= 83) && key != 96 && key != 98) {
+    int g = key < 256 && kmap_known[kgroup][key] ? kgroup : 0;     /* (a key the group has not: group 1's) */
+    if (kmap_have && key < 256 && kmap_known[g][key] && !(key >= 71 && key <= 83) && key != 96 && key != 98) {
         int altgr = (mods & 0x80) != 0;
         int lv = (altgr ? 2 : 0) + shift;
-        uint32_t c = kmap[key][lv] ? kmap[key][lv] : lv == 3 ? kmap[key][2] : altgr ? 0 : kmap[key][0];
-        uint32_t lo = kmap[key][0], hi = kmap[key][1];
+        const uint32_t *k = kmap[g][key];
+        uint32_t c = k[lv] ? k[lv] : lv == 3 ? k[2] : altgr ? 0 : k[0];
+        uint32_t lo = k[0], hi = k[1];
         if (caps && !altgr && lo != hi && (c == lo || c == hi))     /* (Caps Lock: a letter's other case) */
-            if ((lo >= 'a' && lo <= 'z') || (lo >= 0xE0 && lo <= 0xFE && lo != 0xF7))
+            if ((lo >= 'a' && lo <= 'z') || (lo >= 0xDF && lo <= 0x24F && lo != 0xF7) || (lo >= 0x3AC && lo <= 0x3CE) ||
+                (lo >= 0x430 && lo <= 0x45F) || (lo >= 0x491 && lo <= 0x4FF))
                 c = c == lo ? hi : lo;
         if (ctrl && !altgr && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
             c &= 0x1F;
@@ -939,7 +1024,7 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
             uint32_t key = uval(a + 8), down = uval(a + 12) != 0;
             uint32_t vk = key < 128 ? vk_tab[key] : 0;
             if (kmap_have && key >= 2 && key <= 53) {   /* (a letter's key by what it types: AZERTY's A, M) */
-                uint32_t l = kmap[key][0];
+                uint32_t l = kmap[kmap_known[kgroup][key] ? kgroup : 0][key][0];
                 if (l >= 'a' && l <= 'z')
                     vk = l - 32;
             }
@@ -953,6 +1038,10 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
         case 4:                                         /* modifiers: shift 1, lock 2, control 4, mod1 8, mod2 0x10 */
             mods = uval(a + 4) | uval(a + 8);
             locked = uval(a + 12);
+            if ((int)(uval(a + 16) & 3) != kgroup) {    /* (the group: the host's layout switched) */
+                kgroup = (int)(uval(a + 16) & 3);
+                layout_tell();
+            }
             break;
         }
     }
@@ -1452,6 +1541,7 @@ int main(int argc, char **argv)
         return 1;
     }
     tell(BKM_HELLO, 0, 0, 0, 0, 0, 0, 0);       /* (no capabilities: positions are the compositor's) */
+    layout_tell();                              /* (the keymap's, if it came first; else US English's, then its) */
     if (out_w > 0)
         tell(BKM_WORKAREA, 0, 0, 0, 0, out_w, out_h, 0);
     for (;;) {

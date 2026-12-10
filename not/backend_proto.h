@@ -61,6 +61,10 @@ enum {
                                a PNG of a[0] bytes in the memfd (image/png), a[1] 1: offered with the text just sent
                                (else instead of any); kind 0 (NOT -> helper): nothing there any more (the host's
                                clipboard not offered by us) */
+    BKM_LAYOUT,             /* helper -> NOT: the host's keyboard layouts, at start and when they change: kind the
+                               active one (XKB's group, 0..3); body: XKB's layout names, ","-separated, a "\n",
+                               their variants likewise ("us,de\n,nodeadkeys"). NOT answers GetKeyboardLayout with
+                               the HKL of it and tells the windows (WM_INPUTLANGCHANGE): the host switches */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2, BK_PTR_WHEEL = 3, BK_PTR_HWHEEL = 4 };

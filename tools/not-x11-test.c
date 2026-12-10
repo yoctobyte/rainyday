@@ -17,6 +17,13 @@
 #include "backend_proto.h"
 
 static int sock, fails;
+static void key_with(int held, int keycode, uint32_t *vk, uint32_t *ch);
+
+static void sh(const char *cmd)
+{
+    if (system(cmd))
+        printf("not-x11-test: (%s failed)\n", cmd);
+}
 
 static void sendm(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t kind,
                   const char *data, int fd)
@@ -178,6 +185,47 @@ static int choose(int save, uint64_t owner, const char *title, const char *dir, 
     return r.id == cookie ? r.kind : -1;
 }
 
+/* the helper's next BKM_LAYOUT told that (body, active group), others skipped; 5 s at most */
+static int wait_layout(const char *want, int group)
+{
+    struct bkmsg r;
+    char b[256];
+    alarm(5);
+    for (;;) {
+        memset(b, 0, sizeof b);
+        wait_for(BKM_LAYOUT, &r, b, sizeof b - 1);
+        if (!strcmp(b, want) && r.kind == group) {
+            alarm(0);
+            return 1;
+        }
+        printf("not-x11-test: (layout told: \"%s\" group %d)\n", b, r.kind);
+    }
+}
+
+/* a key pressed by its keycode (its place; held: a modifier's first, 0 none): the helper's BKM_KEY (its down):
+   virtual key, character */
+static void key_by_place(int keycode, uint32_t *vk, uint32_t *ch)
+{
+    key_with(0, keycode, vk, ch);
+}
+
+static void key_with(int held, int keycode, uint32_t *vk, uint32_t *ch)
+{
+    char cmd[512];
+    if (held)
+        snprintf(cmd, sizeof cmd, "%s key %d %d", getenv("XKEYMINI"), held, keycode);
+    else
+        snprintf(cmd, sizeof cmd, "%s key %d", getenv("XKEYMINI"), keycode);
+    struct bkmsg r;
+    sh(cmd);
+    alarm(5);
+    do
+        wait_for(BKM_KEY, &r, 0, 0);
+    while (r.kind != 1 || r.a[1] != keycode - 8);
+    alarm(0);
+    *vk = (uint32_t)r.a[0], *ch = (uint32_t)r.a[2];
+}
+
 static void check(const char *what, int ok)
 {
     printf("not-x11-test: %s%s\n", ok ? "" : "FAIL ", what);
@@ -247,6 +295,8 @@ int main(int argc, char **argv)
         return 1;
     }
     printf("not-x11-test: hello, capabilities %d\n", hello.a[0]);
+    if (getenv("XKEYMINI"))
+        check("keyboard layout told at the start", wait_layout("us\n", 0));
 
     int fd, pfd;
     uint32_t *px = buffer(200, 150, &fd);
@@ -388,6 +438,40 @@ int main(int argc, char **argv)
         snprintf(cmd, sizeof cmd, "%s get", xc);
         run_line(cmd, line, sizeof line);
         check("clipboard: no text any more: no owner", !strcmp(line, "none"));
+    }
+    if (getenv("XKEYMINI")) {           /* the host's keyboard layouts: names, the group switched, keys by place */
+        char cmd[512];
+        uint32_t vk, ch;
+        snprintf(cmd, sizeof cmd, "%s at 120 100", getenv("XKEYMINI"));     /* (the pointer in it: its keys) */
+        sh(cmd);
+        sh("setxkbmap -layout us,de -variant ,nodeadkeys");
+        check("keyboard: layouts told (us,de; de's variant)", wait_layout("us,de\n,nodeadkeys", 0));
+        snprintf(cmd, sizeof cmd, "%s group 1", getenv("XKEYMINI"));
+        sh(cmd);
+        check("keyboard: the host's switch told (group 1)", wait_layout("us,de\n,nodeadkeys", 1));
+        key_by_place(29, &vk, &ch);         /* (US English's Y: German's Z) */
+        printf("not-x11-test: German's key 29: vk %#x char %#x\n", vk, ch);
+        check("keyboard: the second layout's key (German z)", vk == 'Z' && ch == 'z');
+        key_by_place(34, &vk, &ch);         /* (US English's [: German's u diaeresis, a virtual key by its place) */
+        printf("not-x11-test: German's key 34: vk %#x char %#x\n", vk, ch);
+        check("keyboard: German's u diaeresis", vk && ch == 0xFC);
+        /* (AltGr's levels not checked: Xvfb's keymaps here keep neither level 3 nor RALT's ISO_Level3_Shift) */
+        key_with(50, 34, &vk, &ch);         /* (shift: capital u diaeresis) */
+        check("keyboard: shifted (German U diaeresis)", ch == 0xDC);
+        snprintf(cmd, sizeof cmd, "%s group 0", getenv("XKEYMINI"));
+        sh(cmd);
+        check("keyboard: switched back (group 0)", wait_layout("us,de\n,nodeadkeys", 0));
+        key_by_place(29, &vk, &ch);
+        check("keyboard: the first layout's key (US y)", vk == 'Y' && ch == 'y');
+        sh("setxkbmap -layout ru");
+        check("keyboard: Russian told", wait_layout("ru\n", 0));
+        key_by_place(24, &vk, &ch);         /* (US English's Q: Russian's short i) */
+        printf("not-x11-test: Russian's key 24: vk %#x char %#x\n", vk, ch);
+        check("keyboard: a Cyrillic letter, its virtual key by place (VK_Q)", vk == 'Q' && ch == 0x439);
+        key_with(50, 24, &vk, &ch);
+        check("keyboard: its capital", vk == 'Q' && ch == 0x419);
+        sh("setxkbmap -layout us");
+        check("keyboard: back to US English", wait_layout("us\n", 0));
     }
     sendm(BKM_DESTROY, 0x10022, 0, 0, 0, 0, 0, 0, 0, -1);
     sendm(BKM_DESTROY, 0x10024, 0, 0, 0, 0, 0, 0, 0, -1);

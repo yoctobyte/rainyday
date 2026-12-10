@@ -3,7 +3,8 @@
 # built against libxcb, run under Xvfb by tools/not-x11-test.c (NOT's side
 # of backend_proto.h), with MIT-SHM and without (PutImage). Needs Xvfb, xwd,
 # ImageMagick's convert, libxcb and xcb-shm headers; zenity and xdotool for
-# the file chooser's last part (skipped without them).
+# the file chooser's last part (skipped without them); setxkbmap and
+# libXtst for the keyboard layouts' part (skipped without them).
 set -uo pipefail
 for v in $(compgen -e | grep '^NNT'); do n=NOT${v#NNT}; [[ -n ${!n+x} ]] || export "$n=${!v}"; done   # (the names before 2026-12-08)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,6 +14,9 @@ cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/not-x11" "$here/../not/not-x11.c
 cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/test" "$here/not-x11-test.c" || exit 1
 cc -O2 -Wall -Wextra -o "$work/xclipmini" "$here/xclipmini.c" $(pkg-config --cflags --libs xcb) || exit 1
 export XCLIPMINI=$work/xclipmini         # (the clipboard's part: a host program's side)
+if cc -O2 -Wall -o "$work/xkeymini" "$here/xkeymini.c" -lXtst -lX11 2>/dev/null && command -v setxkbmap >/dev/null; then
+  export XKEYMINI=$work/xkeymini        # (the keyboard's part: layouts, groups, keys by place)
+fi
 python3 - "$work/img.png" <<'EOP'            # (an image for it: 400x300, zlib's level 1: some 300 KB, INCR's pieces)
 import sys, zlib, struct
 w, h = 400, 300

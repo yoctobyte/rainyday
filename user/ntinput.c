@@ -68,6 +68,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_KEYDOWN:
         printf("ntinput: keydown %x\n", (unsigned)w);
         return 0;
+    case 0x0051: {                      /* WM_INPUTLANGCHANGE: the host's layout switched (charset, HKL) */
+        HKL list[8];
+        WCHAR name[KL_NAMELENGTH] = L"";
+        int n = GetKeyboardLayoutList(8, list);
+        GetKeyboardLayoutNameW(name);
+        printf("ntinput: input language %lx charset %u, now %lx, %d layouts (%lx %lx), name %ls\n", (unsigned long)(ULONG_PTR)l,
+               (unsigned)w, (unsigned long)(ULONG_PTR)GetKeyboardLayout(0), n, (unsigned long)(ULONG_PTR)list[0],
+               n > 1 ? (unsigned long)(ULONG_PTR)list[1] : 0ul, name);
+        break;
+    }
     case WM_CHAR:
         printf("ntinput: char %c\n", (char)w);
         return 0;

@@ -662,6 +662,8 @@ static const struct { const char *name; handler *h; } table[] = {
     { "NtUserToUnicodeEx", nt_user_to_unicode_ex },
     { "NtUserVkKeyScanEx", nt_user_vk_key_scan_ex },
     { "NtUserActivateKeyboardLayout", nt_user_activate_keyboard_layout },
+    { "NtUserGetKeyboardLayoutList", nt_user_get_keyboard_layout_list },
+    { "NtUserGetKeyboardLayoutName", nt_user_get_keyboard_layout_name },
     { "NtUserSetClassLong", nt_user_set_class_long },
     { "NtUserSetClassLongPtr", nt_user_set_class_long_ptr },
     { "NtUserSetWindowFNID", nt_user_set_window_fnid },

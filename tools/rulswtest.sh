@@ -257,6 +257,9 @@ if [ -e /bin/nthello.exe ]; then
   # a popup answering MA_NOACTIVATE clicked: not activated; what it posted on the move before the press; its TME_LEAVE
   printf 'click 1 20 20 NoAct\n' >> /tmp/disp/input; waitfor 'ntinput: noact down'
   printf 'move 60 60 %s\n' "$W" >> /tmp/disp/input; waitfor 'ntinput: noact left'
+  # the host's keyboard layouts (as not-x11 tells XKB's): switched to the second, German: the language told
+  printf 'layout 1 us,de;,nodeadkeys\n' >> /tmp/disp/input; waitfor 'ntinput: input language'
+  printf 'layout 0 us\n' >> /tmp/disp/input; waitfor 'ntinput: input language 4090409'   # (back: the tests after expect US English)
   printf 'click 1 287 12 %s\n' "$W" >> /tmp/disp/input   # (its close button, 300 wide now)
   i=0; while [ $i -lt 100 ] && kill -0 $ip 2>/dev/null; do usleep 100000; i=$((i+1)); done
   if kill -0 $ip 2>/dev/null; then
@@ -462,6 +465,7 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   need '^rulsw: ntinput: noact asked, top itself$'
   need '^rulsw: ntinput: noact down, posted first, active main$'
   need '^rulsw: ntinput: noact left$'
+  need '^rulsw: ntinput: input language 4070407 charset 0, now 4070407, 2 layouts (4090409 4070407), name 00000407$'   # (the host's layouts: BKM_LAYOUT)
   need '^rulsw: ntxproc: server copydata 42 5 hello$'
   need '^rulsw: ntxproc: cross-process sends right$'
   need '^rulsw: ntpipe: anonymous pipe right'

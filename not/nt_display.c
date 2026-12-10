@@ -567,6 +567,15 @@ void display_input(void)
     }
     if (fd >= 0)
         close(fd);
+    if (m.type == BKM_LAYOUT && m.len < sizeof body) {         /* (the host's keyboard layouts) */
+        if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
+            remote_lost("a short message");
+            return;
+        }
+        win_layout(m.kind, (const char *)body, m.len);
+        display_flush();
+        return;
+    }
     if (m.type == BKM_FILEDIALOG && m.len <= sizeof body) {    /* (the chooser's answer: its paths) */
         if (m.len && recv(rfd, body, m.len, MSG_WAITALL) != (ssize_t)m.len) {
             remote_lost("a short message");

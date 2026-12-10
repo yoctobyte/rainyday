@@ -12,6 +12,7 @@
      place X Y W H TITLE (the host's window manager moved and sized it, on the screen)
      wheel D X Y TITLE (D: the turn, 120 a notch up)
      focus N TITLE (the host's focus came to it: 1, went elsewhere: 0)
+     layout G NAMES[;VARIANTS] (the host's keyboard layouts, XKB's names "us,de", G the active: BKM_LAYOUT)
    NOT_PPM_WORKAREA="L T R B": the work area told (as a window manager's panels leave it)
      cc -O2 -static -o not-ppm not-ppm.c */
 #define _GNU_SOURCE
@@ -139,7 +140,7 @@ static void choose(int kind, const char *paths)
 static void input_line(char *l)
 {
     char cmd[16];
-    int b = 0, x = 0, y = 0, n = 0, h = 0;
+    int b = 0, x = 0, y = 0, n = 0, h = 0, k0 = 0;
     if (sscanf(l, "%15s %n", cmd, &n) != 1)
         return;
     char *rest = l + n;
@@ -147,6 +148,22 @@ static void input_line(char *l)
         fprintf(stderr, "not-ppm: input: %s%s\n", l, chooser ? "" : " (no chooser open)");
         if (chooser)
             choose(cmd[6] ? (cmd[7] == 'c' ? 1 : 2) : 0, rest);
+        return;
+    }
+    if (!strcmp(cmd, "layout") && sscanf(rest, "%d %n", &x, &k0) == 1) {  /* (no window: the host's) */
+        char body[256];
+        int m = snprintf(body, sizeof body, "%s", rest + k0);
+        char *semi = strchr(body, ';');
+        if (semi)
+            *semi = '\n';
+        else if (m + 1 < (int)sizeof body)
+            body[m++] = '\n', body[m] = 0;
+        fprintf(stderr, "not-ppm: input: %s\n", l);
+        struct bkmsg lm = { BKM_LAYOUT, (uint32_t)strlen(body), 0, 0, { 0, 0, 0, 0 }, x, 0 };
+        struct iovec v[2] = { { &lm, sizeof lm }, { body, lm.len } };
+        struct msghdr hm = { 0, 0, v, 2, 0, 0, 0 };
+        if (sendmsg(3, &hm, MSG_NOSIGNAL) != (ssize_t)(sizeof lm + lm.len))
+            exit(0);
         return;
     }
     int k = 0;

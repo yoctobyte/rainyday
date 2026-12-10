@@ -253,6 +253,7 @@ struct waiter;
 #define NGTHR 256
 static struct gthr {
     int pid, tid;
+    uint64_t teb;                       /* (its CLIENTINFO's there: hKL kept the host's) */
     uint32_t ti, cti;                   /* THREADINFO (a name), CLIENTTHREADINFO: offsets */
     struct qmsg *posted, **posted_end;
     struct call *getting;               /* in NtUserGetMessage, waiting */
@@ -293,6 +294,9 @@ static void caret_tick(uint64_t now);
 static int caret_pos(struct call *c, int32_t x, int32_t y);
 static int caret_destroy(struct call *c);
 
+static uint64_t kl_hkl[4] = { 0x04090409 };     /* the host's keyboard layouts' HKLs (win_layout), the active */
+static uint8_t kl_cs[4];                        /* (their charsets: WM_INPUTLANGCHANGE's wParam) */
+static int kl_n = 1, kl_cur;
 static uint32_t desk_info, desk_wnd;    /* DESKTOPINFO, the desktop window: offsets */
 uint32_t w32k_desk_info(void) { return desk_info; }
 static uint64_t desk_hwnd;
@@ -346,10 +350,11 @@ static struct gthr *gui_thread(struct call *c)
     }
     f->pid = c->q.pid;
     f->tid = c->q.tid;
+    f->teb = c->q.teb;
     f->posted_end = &f->posted;
     uint64_t teb = c->q.teb, ci = teb + W32K_TEB_Win32ClientInfo;
     uint64_t ti = SP(f->ti), deskinfo = base + desk_info, delta = W32K_SERVER - base, cti = base + f->cti;
-    uint64_t pp = SP(ppi), hkl = 0x04090409;
+    uint64_t pp = SP(ppi), hkl = kl_hkl[kl_cur];
     uint32_t ver = 0x0600;
     uint16_t cp = 1252;
     poke(c->q.pid, teb + W32K_TEB_Win32ThreadInfo, &ti, 8);
@@ -2465,8 +2470,8 @@ int win_call_one_param(struct call *c, uint64_t param, uint32_t routine)
         done_value(c, 1);
         return 1;
     }
-    if (routine == W32K_ONEPARAM_ROUTINE_GETKEYBOARDLAYOUT) {  /* (US English: the layout the helpers' keys are) */
-        done_value(c, 0x04090409);
+    if (routine == W32K_ONEPARAM_ROUTINE_GETKEYBOARDLAYOUT) {  /* (the host's: every thread's the same) */
+        done_value(c, kl_hkl[kl_cur]);
         return 1;
     }
     if (routine == W32K_ONEPARAM_ROUTINE_CREATEEMPTYCUROBJECT) {
@@ -6508,6 +6513,63 @@ void nt_user_translate_message(struct call *c)
     done_value(c, ch != 0);
 }
 
+/* ---- the host's keyboard layouts (BKM_LAYOUT, XKB's names): each a Windows HKL (its language twice: the
+   language's own layout; variants not told apart), the active one (XKB's group). The host switches them (no
+   kbswitch, the owner's choice 2026-12-07); a switch: each thread's CLIENTINFO hKL, WM_INPUTLANGCHANGE to the
+   top-level windows (charset, HKL: DefWindowProc hands it to children) ---- */
+
+static const struct xkbl { char n[6]; uint16_t lang; uint8_t charset; } xkbls[] = {
+    { "us", 0x0409, 0 }, { "gb", 0x0809, 0 }, { "ie", 0x1809, 0 }, { "de", 0x0407, 0 }, { "at", 0x0C07, 0 },
+    { "ch", 0x0807, 0 }, { "fr", 0x040C, 0 }, { "be", 0x080C, 0 }, { "ca", 0x0C0C, 0 }, { "nl", 0x0413, 0 },
+    { "es", 0x0C0A, 0 }, { "latam", 0x080A, 0 }, { "it", 0x0410, 0 }, { "pt", 0x0816, 0 }, { "br", 0x0416, 0 },
+    { "se", 0x041D, 0 }, { "no", 0x0414, 0 }, { "dk", 0x0406, 0 }, { "fi", 0x040B, 0 }, { "is", 0x040F, 0 },
+    { "ee", 0x0425, 186 }, { "lv", 0x0426, 186 }, { "lt", 0x0427, 186 }, { "pl", 0x0415, 238 },
+    { "cz", 0x0405, 238 }, { "sk", 0x041B, 238 }, { "hu", 0x040E, 238 }, { "si", 0x0424, 238 },
+    { "hr", 0x041A, 238 }, { "ro", 0x0418, 238 }, { "ru", 0x0419, 204 }, { "ua", 0x0422, 204 },
+    { "by", 0x0423, 204 }, { "bg", 0x0402, 204 }, { "rs", 0x281A, 204 }, { "mk", 0x042F, 204 },
+    { "kz", 0x043F, 204 }, { "gr", 0x0408, 161 }, { "tr", 0x041F, 162 }, { "il", 0x040D, 177 },
+    { "ara", 0x0401, 178 }, { "ir", 0x0429, 178 }, { "jp", 0x0411, 128 }, { "kr", 0x0412, 129 },
+    { "cn", 0x0804, 134 }, { "tw", 0x0404, 136 }, { "th", 0x041E, 222 }, { "vn", 0x042A, 163 },
+    { "in", 0x0439, 0 },
+};
+
+void win_layout(int group, const char *b, uint32_t len)
+{
+    uint64_t was = kl_hkl[kl_cur];
+    const char *e = memchr(b, '\n', len);
+    size_t ln = e ? (size_t)(e - b) : len;
+    int n = 0;
+    for (size_t i = 0; i < ln && n < 4; i++) {
+        size_t j = i;
+        while (j < ln && b[j] != ',')
+            j++;
+        uint16_t lang = 0x0409;         /* (one not known: US English's) */
+        uint8_t cs = 0;
+        for (size_t k = 0; k < sizeof xkbls / sizeof xkbls[0]; k++)
+            if (strlen(xkbls[k].n) == j - i && !memcmp(xkbls[k].n, b + i, j - i))
+                lang = xkbls[k].lang, cs = xkbls[k].charset;
+        kl_hkl[n] = (uint64_t)lang << 16 | lang;
+        kl_cs[n++] = cs;
+        i = j;
+    }
+    if (!n)
+        kl_hkl[0] = 0x04090409, kl_cs[0] = 0, n = 1;
+    kl_n = n;
+    kl_cur = group >= 0 && group < n ? group : 0;
+    uint64_t now = kl_hkl[kl_cur];
+    if (verbose)
+        fprintf(stderr, "not: keyboard layouts %.*s: %d of them, active %d, HKL %#llx\n", (int)ln, b, n, kl_cur,
+                (unsigned long long)now);
+    if (now == was)
+        return;
+    for (int i = 0; i < NGTHR; i++)
+        if (gthr[i].pid && gthr[i].teb)
+            poke(gthr[i].pid, gthr[i].teb + W32K_TEB_Win32ClientInfo + W32K_CLIENTINFO_hKL, &now, 8);
+    for (uint64_t ch = desk_wnd ? A64(WND(desk_wnd, spwndChild)) : 0; ch; ch = A64(WND(OFF(ch), spwndNext)))
+        if (A32(WND(OFF(ch), style)) & WS_VISIBLE)
+            post(OFF(ch), 0x0051 /* WM_INPUTLANGCHANGE */, kl_cs[kl_cur], now);
+}
+
 /* ---- the keyboard layout: US English (0x04090409), the one the backends' keys come in (the host's own layout
    types the characters; this answers programs that ask the layout itself: MapVirtualKey, ToUnicode, VkKeyScan) ---- */
 
@@ -6951,10 +7013,45 @@ void nt_user_vk_key_scan_ex(struct call *c)
     done_value(c, (uint64_t)(int64_t)(int16_t)-1);
 }
 
-/* NtUserActivateKeyboardLayout(hkl, flags): the one before (US English: the only one) */
+/* NtUserActivateKeyboardLayout(hkl, flags): the one before; not switched (the host switches: its own way, the
+   owner's choice, 2026-12-07), so the one now; 0 for a layout the host has not */
 void nt_user_activate_keyboard_layout(struct call *c)
 {
-    done_value(c, 0x04090409);
+    uint64_t h = arg(c, 0);
+    int known = h == 0 || h == 1;       /* (HKL_PREV, HKL_NEXT) */
+    for (int i = 0; i < kl_n; i++)
+        known |= (kl_hkl[i] & 0xFFFFFFFF) == (h & 0xFFFFFFFF) || (h <= 0xFFFF && (kl_hkl[i] & 0xFFFF) == h);
+    done_value(c, known ? kl_hkl[kl_cur] : 0);
+}
+
+/* NtUserGetKeyboardLayoutList(count, HKL *): the host's layouts (count 0: how many) */
+void nt_user_get_keyboard_layout_list(struct call *c)
+{
+    uint32_t n = (uint32_t)arg(c, 0);
+    if (!n || !arg(c, 1)) {
+        done_value(c, (uint64_t)kl_n);
+        return;
+    }
+    if (n > (uint32_t)kl_n)
+        n = (uint32_t)kl_n;
+    done_value(c, poke(c->q.pid, arg(c, 1), kl_hkl, n * 8) ? 0 : n);
+}
+
+/* NtUserGetKeyboardLayoutName(UNICODE_STRING *): the active one's KLID ("00000407"), 8 hex digits and a 0 */
+void nt_user_get_keyboard_layout_name(struct call *c)
+{
+    struct { uint16_t len, max; uint32_t pad; uint64_t buf; } u;
+    if (peek(c->q.pid, arg(c, 0), &u, sizeof u) || u.max < 18 || !u.buf) {
+        done_value(c, 0);
+        return;
+    }
+    char a[16];
+    uint16_t w[9];
+    snprintf(a, sizeof a, "%08X", (unsigned)(kl_hkl[kl_cur] & 0xFFFF));
+    for (int i = 0; i < 9; i++)
+        w[i] = (uint8_t)a[i];
+    u.len = 16;
+    done_value(c, !poke(c->q.pid, u.buf, w, sizeof w) && !poke(c->q.pid, arg(c, 0), &u, 4));
 }
 
 /* NtUserGetKeyState(vk), NtUserGetAsyncKeyState(vk): SHORT, the top bit down (and the low, toggled) */

@@ -43,8 +43,11 @@
 #include <xcb/shm.h>
 #include <xcb/xcb.h>
 #include <xcb/xfixes.h>
+#include <xcb/xcbext.h>
+#include <sys/uio.h>
 
 #include "backend_proto.h"
+#include "keysyms.h"
 
 enum { BK_TOPLEVEL, BK_POPUP };
 #define BK_CAN_POSITION 1u
@@ -1086,12 +1089,15 @@ static int receive(void)
     return 1;
 }
 
-/* the keyboard's map: keycode -> keysyms (the first two levels: plain, shifted) */
+/* the keyboard's map: keycode -> keysyms (XKB's core form: group 1 levels 1 2, group 2 levels 1 2, then the
+   further levels and groups); the group active (XKB's, key events' state bits 13-14) */
 static xcb_keysym_t *keysyms;
-static int min_keycode, keysyms_per;
+static int min_keycode, keysyms_per, kb_group;
 
 static void keymap_load(void)
 {
+    free(keysyms);
+    keysyms = 0;
     const xcb_setup_t *su = xcb_get_setup(x);
     min_keycode = su->min_keycode;
     xcb_get_keyboard_mapping_reply_t *r = xcb_get_keyboard_mapping_reply(
@@ -1106,12 +1112,132 @@ static void keymap_load(void)
     free(r);
 }
 
-static xcb_keysym_t keysym_of(xcb_keycode_t k, int level)
+static xcb_keysym_t keysym_at(xcb_keycode_t k, int group, int level)
 {
     if (!keysyms || k < min_keycode || keysyms_per < 1)
         return 0;
     xcb_keysym_t *e = keysyms + (size_t)(k - min_keycode) * (size_t)keysyms_per;
-    return level && keysyms_per > 1 && e[1] ? e[1] : e[0];
+    int at = group < 2 ? group * 2 : 8 + (group - 2) * 4;
+    if (group && (at >= keysyms_per || !e[at]))
+        group = 0, at = 0;              /* (a key the group has not: group 1's, as XKB wraps) */
+    if (level >= 2) {                   /* (AltGr's levels: groups 1 2 at 4 5, 6 7) */
+        int a3 = group < 2 ? 4 + group * 2 : at + 2;
+        if (a3 < keysyms_per && e[a3])
+            return level == 3 && a3 + 1 < keysyms_per && e[a3 + 1] ? e[a3 + 1] : e[a3];
+        level -= 2;                     /* (a key without them: its own, as a two-level key) */
+    }
+    return level && at + 1 < keysyms_per && e[at + 1] ? e[at + 1] : e[at];
+}
+
+static xcb_keysym_t keysym_of(xcb_keycode_t k, int level)
+{
+    return keysym_at(k, kb_group, level);
+}
+
+/* a key's virtual-key code by its place (the PC scan code: evdev's keycode less 8), US English's: for a key
+   whose symbol has none (Cyrillic's, Greek's letters: Windows' layouts give them the US places' codes too) */
+static uint32_t vk_by_scan(uint32_t sc)
+{
+    static const char row[] = "QWERTYUIOP\0\0\0\0ASDFGHJKL\0\0\0\0\0ZXCVBNM";
+    if (sc >= 0x02 && sc <= 0x0B)
+        return sc == 0x0B ? '0' : '1' + (sc - 0x02);
+    if (sc >= 0x10 && sc <= 0x32 && row[sc - 0x10])
+        return (uint8_t)row[sc - 0x10];
+    static const struct { uint8_t sc, vk; } p[] = { { 0x0C, 0xBD }, { 0x0D, 0xBB }, { 0x1A, 0xDB }, { 0x1B, 0xDD },
+        { 0x27, 0xBA }, { 0x28, 0xDE }, { 0x29, 0xC0 }, { 0x2B, 0xDC }, { 0x33, 0xBC }, { 0x34, 0xBE }, { 0x35, 0xBF },
+        { 0x56, 0xE2 } };
+    for (unsigned i = 0; i < sizeof p / sizeof p[0]; i++)
+        if (p[i].sc == sc)
+            return p[i].vk;
+    return 0;
+}
+
+/* ---- XKB, spoken by hand (no xcb-xkb where NOT's helper is built): UseExtension (key events' state then
+   carries the group), StateNotify (the group switched: the host's layout switch), NewKeyboardNotify and
+   MapNotify (the keymap changed: setxkbmap's, xmodmap's); _XKB_RULES_NAMES, the root's: the layouts' and variants' names, told NOT (BKM_LAYOUT) ---- */
+static xcb_extension_t xkb_id = { "XKEYBOARD", 0 };
+static int xkb_event = -1;
+static xcb_atom_t a_xkb_names;
+
+static unsigned xkb_request(uint8_t minor, void *req, size_t n, int isvoid)
+{
+    struct iovec v[3];
+    v[2].iov_base = req;
+    v[2].iov_len = n;
+    xcb_protocol_request_t pr = { 1, &xkb_id, minor, (uint8_t)isvoid };
+    return xcb_send_request(x, isvoid ? 0 : XCB_REQUEST_CHECKED, v + 2, &pr);
+}
+
+/* the layouts' names to NOT: "us,de\n,nodeadkeys" (the property's third and fourth strings), the group */
+static void layout_tell(void)
+{
+    char body[512];
+    size_t n = 0;
+    xcb_get_property_reply_t *r = a_xkb_names ? xcb_get_property_reply(x, xcb_get_property(x, 0, scr->root,
+        a_xkb_names, XCB_ATOM_STRING, 0, 256), 0) : 0;
+    if (r && r->format == 8) {
+        const char *v = xcb_get_property_value(r), *e = v + xcb_get_property_value_length(r);
+        for (int field = 0; v < e && field < 4; field++) {      /* rules, model, layout, variant */
+            size_t l = strnlen(v, (size_t)(e - v));
+            if (field >= 2 && n + l + 1 < sizeof body) {
+                memcpy(body + n, v, l);
+                n += l;
+                if (field == 2)
+                    body[n++] = '\n';
+            }
+            v += l + 1;
+        }
+    }
+    free(r);
+    if (!n)                             /* (none told: XKB's default) */
+        n = (size_t)snprintf(body, sizeof body, "us\n");
+    struct bkmsg m = { BKM_LAYOUT, (uint32_t)n, 0, 0, { 0, 0, 0, 0 }, kb_group, 0 };
+    struct iovec v[2] = { { &m, sizeof m }, { body, n } };
+    struct msghdr h = { 0, 0, v, 2, 0, 0, 0 };
+    if (sendmsg(sock, &h, MSG_NOSIGNAL) != (ssize_t)(sizeof m + n))
+        exit(0);
+}
+
+static void xkb_init(void)
+{
+    const xcb_query_extension_reply_t *q = xcb_get_extension_data(x, &xkb_id);
+    a_xkb_names = atom("_XKB_RULES_NAMES");
+    if (!q || !q->present)
+        return;
+    uint8_t use[8] = { 0, 0, 0, 0, 1, 0, 0, 0 };                /* UseExtension 1.0 */
+    void *r = xcb_wait_for_reply(x, xkb_request(0, use, sizeof use, 0), 0);
+    int ok = r && ((uint8_t *)r)[1];
+    free(r);
+    if (!ok)
+        return;
+    xkb_event = q->first_event;
+    uint16_t sel[6] = { 0x100, 7, 0, 7, 0xFF, 0xFF };           /* SelectEvents: the core keyboard's
+                                                                   NewKeyboardNotify, MapNotify, StateNotify */
+    uint8_t req[16] = { 0 };
+    memcpy(req + 4, sel, sizeof sel);
+    xkb_request(1, req, sizeof req, 1);
+    uint8_t gs[8] = { 0, 0, 0, 0, 0, 1, 0, 0 };                 /* GetState: its group */
+    r = xcb_wait_for_reply(x, xkb_request(4, gs, sizeof gs, 0), 0);
+    if (r)
+        kb_group = ((uint8_t *)r)[12] & 3;
+    free(r);
+}
+
+/* an XKB event: 0 not one */
+static int xkb_event_take(xcb_generic_event_t *e)
+{
+    if (xkb_event < 0 || (e->response_type & 0x7F) != xkb_event)
+        return 0;
+    uint8_t t = ((uint8_t *)e)[1];
+    if (t == 2) {                       /* StateNotify: the group */
+        int g = ((uint8_t *)e)[13] & 3;
+        if (g != kb_group) {
+            kb_group = g;
+            layout_tell();
+        }
+    } else if (t == 0 || t == 1)        /* NewKeyboardNotify (setxkbmap's), MapNotify */
+        keymap_load();
+    return 1;
 }
 
 /* an X keysym (the unshifted one) -> Windows' virtual-key code; 0: none */
@@ -1157,13 +1283,27 @@ static uint32_t vk_of(xcb_keysym_t ks)
     return 0;
 }
 
-/* the character a keysym types (Latin-1 and the few control keys; Unicode keysyms 0x01xxxxxx) */
+/* the character a keysym types (Latin-1, the legacy ones (keysyms.h: Cyrillic's, Greek's...), Unicode's
+   0x01xxxxxx, the few control keys) */
 static uint32_t char_of(xcb_keysym_t ks)
 {
     if ((ks >= 0x20 && ks <= 0x7e) || (ks >= 0xa0 && ks <= 0xff))
         return ks;
     if ((ks & 0xff000000u) == 0x01000000u)
         return ks & 0xffffff;
+    if ((ks >= 0x100 && ks <= 0xfff) || (ks >= 0x20a0 && ks <= 0x20ac)) {
+        size_t lo = 0, hi = sizeof keysym_ucs / sizeof keysym_ucs[0];
+        while (lo < hi) {
+            size_t m = (lo + hi) / 2;
+            if (keysym_ucs[m].ks == ks)
+                return keysym_ucs[m].uc;
+            if (keysym_ucs[m].ks < ks)
+                lo = m + 1;
+            else
+                hi = m;
+        }
+        return 0;
+    }
     switch (ks) {
     case 0xff08: return 8;
     case 0xff09: return 9;
@@ -1189,6 +1329,12 @@ static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t
 
 static void event(xcb_generic_event_t *e)
 {
+    if (xkb_event_take(e))
+        return;
+    if ((e->response_type & 0x7F) == XCB_MAPPING_NOTIFY) {     /* (the keymap changed, XKB not there) */
+        keymap_load();
+        return;
+    }
     const xcb_query_extension_reply_t *fx = clip_fixes ? xcb_get_extension_data(x, &xcb_xfixes_id) : 0;
     if (fx && (e->response_type & 0x7F) == fx->first_event + XCB_XFIXES_SELECTION_NOTIFY) {
         xcb_xfixes_selection_notify_event_t *s = (xcb_xfixes_selection_notify_event_t *)e;
@@ -1249,15 +1395,23 @@ static void event(xcb_generic_event_t *e)
     case XCB_KEY_RELEASE: {
         xcb_key_press_event_t *k = (xcb_key_press_event_t *)e;
         struct win *w = win_of_xw(k->event);
+        if (xkb_event >= 0 && ((k->state >> 13) & 3) != kb_group) {  /* (a switch StateNotify has not told yet) */
+            kb_group = (k->state >> 13) & 3;
+            layout_tell();
+        }
         uint32_t vk = vk_of(keysym_of(k->detail, 0));
+        if (!vk)
+            vk = vk_by_scan(k->detail >= 8 ? k->detail - 8u : 0);
         if (!w || !vk)
             break;
         int shift = (k->state & XCB_MOD_MASK_SHIFT) != 0, caps = (k->state & XCB_MOD_MASK_LOCK) != 0;
-        uint32_t ch = char_of(keysym_of(k->detail, shift));
-        if (caps && ch >= 'a' && ch <= 'z')
-            ch -= 32;
-        else if (caps && ch >= 'A' && ch <= 'Z' && shift)
-            ch += 32;
+        int altgr = (k->state & XCB_MOD_MASK_5) ? 2 : 0;    /* (ISO_Level3_Shift's: Mod5) */
+        uint32_t c0 = char_of(keysym_of(k->detail, altgr)), c1 = char_of(keysym_of(k->detail, altgr + 1));
+        int lower = c1 && c0 != c1 && ((c0 >= 'a' && c0 <= 'z') || (c0 >= 0xDF && c0 <= 0x24F && c0 != 0xF7) ||
+                    (c0 >= 0x3AC && c0 <= 0x3CE) || (c0 >= 0x430 && c0 <= 0x45F) || (c0 >= 0x491 && c0 <= 0x4FF));
+        uint32_t ch = (caps && lower) ? (shift ? c0 : c1) : shift ? c1 : c0;   /* (Caps Lock: a letter's other case) */
+        if (shift && !c1)
+            ch = c0;
         int down = (e->response_type & 0x7F) == XCB_KEY_PRESS;
         /* (evdev's keycode less 8: the PC scan code, for the keys that matter here) */
         tell(BKM_KEY, w->id, 0, (int32_t)vk, k->detail >= 8 ? k->detail - 8 : 0, down ? (int32_t)ch : 0, 0, down);
@@ -1296,6 +1450,8 @@ static void event(xcb_generic_event_t *e)
         if (pe->window == scr->root) {
             if (pe->atom == a_workarea || pe->atom == a_cur_desk)
                 workarea();
+            if (pe->atom == a_xkb_names && a_xkb_names)
+                layout_tell();
             break;
         }
         struct win *w = win_of_xw(pe->window);
@@ -1363,12 +1519,14 @@ int main(int argc, char **argv)
     a_workarea = atom("_NET_WORKAREA");
     a_cur_desk = atom("_NET_CURRENT_DESKTOP");
     keymap_load();
+    xkb_init();
     a_net_pid = atom("_NET_WM_PID");
     root_watch(0);                      /* (the root's: _NET_WORKAREA) */
     clip_init();
     struct bkmsg hello = { BKM_HELLO, 0, 0, 0, { BK_CAN_POSITION, 0, 0, 0 }, 0, 0 };
     say(&hello);
     workarea();
+    layout_tell();
     struct pollfd p[3] = { { sock, POLLIN, 0 }, { xcb_get_file_descriptor(x), POLLIN, 0 }, { -1, POLLIN, 0 } };
     if (argc > 1 && argv[1][0])
         setenv("DISPLAY", argv[1], 1);  /* (the file chooser's display: ours) */
