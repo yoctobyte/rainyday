@@ -287,6 +287,31 @@ int main(void)
             GetCaretBlinkTime() == 530)
             printf("ntwin: gui thread info, cursor info right\n");
     }
+    {   /* a caret's look: none given, the rectangle inverted; PuTTY's, an all-black bitmap: XORs nothing (not seen,
+           as on Windows: a caret drawn over its terminal's cells left them inverted) */
+        HDC dc = GetDC(h);
+        RECT r = { 20, 20, 30, 30 };
+        FillRect(dc, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        COLORREF before = GetPixel(dc, 21, 21);
+        CreateCaret(h, 0, 4, 4);
+        SetCaretPos(20, 20);
+        ShowCaret(h);
+        COLORREF solid = GetPixel(dc, 21, 21);
+        DestroyCaret();
+        COLORREF gone = GetPixel(dc, 21, 21);
+        static const BYTE zero[16];
+        HBITMAP bm = CreateBitmap(4, 4, 1, 1, zero);
+        CreateCaret(h, bm, 0, 0);
+        SetCaretPos(20, 20);
+        ShowCaret(h);
+        COLORREF blank = GetPixel(dc, 21, 21);
+        DestroyCaret();
+        DeleteObject(bm);
+        ReleaseDC(h, dc);
+        printf("ntwin: caret pixels %06lx, solid %06lx, gone %06lx, black bitmap's %06lx\n", before, solid, gone, blank);
+        if (before == 0xFFFFFF && solid == 0 && gone == 0xFFFFFF && blank == 0xFFFFFF)
+            printf("ntwin: caret drawn as its bitmap\n");
+    }
     {   /* CreateWindowExA's title (user32 hands it converted, bAnsi still set) */
         HWND an = CreateWindowExA(0, "Static", "Ansi title", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
         WCHAR wt[32] = L"";

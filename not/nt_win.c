@@ -266,6 +266,7 @@ static struct gthr {
         uint64_t hwnd, next;
         int32_t r[4];
         int hidden, on;
+        uint32_t *mask;                 /* (what it XORs, r's size: a bitmap's pixels, or gray; 0: all white) */
     } caret;
 } gthr[NGTHR];
 
@@ -274,6 +275,7 @@ static int sent_first(struct call *c, struct gthr *t, const struct rq *r);
 static void sent_deliver(struct gthr *t);
 
 static void caret_off_in(uint32_t w);
+static void caret_clear(struct caret *k);
 static void show_cmd_go(struct call *c, uint32_t w, uint32_t cmd, uint64_t value);
 enum { CBT_FOCUS = 1, CBT_ACTIVE, CBT_FOREGROUND, CBT_MINMAX };
 struct cbtgo;
@@ -899,7 +901,7 @@ static void wnd_free(uint32_t w)
     gdi_window_gone(w);
     for (int i = 0; i < NGTHR; i++)     /* (a caret in it: gone with it) */
         if (gthr[i].pid && gthr[i].caret.hwnd == hwnd_of(w))
-            memset(&gthr[i].caret, 0, sizeof gthr[i].caret);
+            caret_clear(&gthr[i].caret);
     for (uint64_t ch = A64(WND(w, spwndChild)); ch; ch = A64(WND(OFF(ch), spwndNext)))
         A64(WND(OFF(ch), spwndParent)) = 0;     /* (children outliving it, on their way out: no parent to walk to) */
     uint32_t parent = A64(WND(w, spwndParent)) ? OFF(A64(WND(w, spwndParent))) : 0;
@@ -4715,6 +4717,7 @@ void win_gone(int pid)
         hotkeys_drop(t, 0);
         heap_free(t->ti);
         heap_free(t->cti);
+        caret_clear(&t->caret);
         memset(t, 0, sizeof *t);
     }
     for (int i = 0; i < NCLASS; i++)
@@ -8028,8 +8031,14 @@ static void caret_flip(struct caret *k)
 {
     uint32_t w = wnd_of(k->hwnd);
     if (w)
-        gdi_invert(w, k->r);
+        gdi_xor(w, k->r, k->mask);
     k->on = !k->on;
+}
+
+static void caret_clear(struct caret *k)
+{
+    free(k->mask);
+    memset(k, 0, sizeof *k);
 }
 
 static void caret_show_now(struct caret *k)
@@ -8077,7 +8086,7 @@ static void caret_tick(uint64_t now)
         if (!gthr[i].pid || !k->hwnd || k->hidden || k->next > now)
             continue;
         if (!wnd_of(k->hwnd)) {         /* (its window gone) */
-            memset(k, 0, sizeof *k);
+            caret_clear(k);
             continue;
         }
         caret_flip(k);
@@ -8088,7 +8097,8 @@ static void caret_tick(uint64_t now)
         display_flush();
 }
 
-/* NtUserCreateCaret(hwnd, bitmap, width, height): hidden until ShowCaret (a bitmap's shape: its size) */
+/* NtUserCreateCaret(hwnd, bitmap, width, height): hidden until ShowCaret. A bitmap: the caret its size, XORing
+   its pixels (PuTTY's, all black: a caret not seen, as on Windows); bitmap 1: gray; none: inverting */
 void nt_user_create_caret(struct call *c)
 {
     struct gthr *t = gui_thread(c);
@@ -8099,10 +8109,25 @@ void nt_user_create_caret(struct call *c)
     }
     caret_hide_now(&t->caret);
     int32_t cx = (int32_t)arg(c, 2), cy = (int32_t)arg(c, 3);
-    memset(&t->caret, 0, sizeof t->caret);
+    uint64_t bm = arg(c, 1);
+    uint32_t *mask = 0;
+    if (bm > 1) {                       /* (a bitmap: its pixels, its size) */
+        uint32_t n = 0;
+        uint8_t *dib = gdi_bitmap_dib(bm, &n);
+        int32_t bw = 0, bh = 0;
+        mask = dib ? gdi_dib_pixels(dib, n, &bw, &bh) : 0;
+        free(dib);
+        if (mask)
+            cx = bw, cy = bh;
+    }
+    caret_clear(&t->caret);
     t->caret.hwnd = hwnd_of(w);
     t->caret.r[2] = cx > 0 ? cx : 1;    /* (0: the border's width, height) */
     t->caret.r[3] = cy > 0 ? cy : 1;
+    if (bm == 1 && (mask = malloc((size_t)t->caret.r[2] * (size_t)t->caret.r[3] * 4)))
+        for (size_t i = 0; i < (size_t)t->caret.r[2] * (size_t)t->caret.r[3]; i++)
+            mask[i] = 0x808080;         /* (gray: half the bits) */
+    t->caret.mask = mask;
     t->caret.hidden = 1;
     done_value(c, 1);
 }
@@ -8161,7 +8186,7 @@ static int caret_destroy(struct call *c)
     if (!k)
         return 0;
     caret_hide_now(k);
-    memset(k, 0, sizeof *k);
+    caret_clear(k);
     return 1;
 }
 

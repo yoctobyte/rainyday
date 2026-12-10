@@ -36,6 +36,7 @@ void gdi_file_mapped(int pid, uint64_t base);   /* the client's view of it */
 void gdi_gone(int pid);
 void gdi_batch_flush(struct call *c);           /* the thread's batched GDI commands run (each win32k call) */
 void gdi_invert(uint32_t w, const int32_t *r);
+void gdi_xor(uint32_t w, const int32_t *r, const uint32_t *mask);   /* (a caret: its bitmap's pixels XORed; 0: inverted) */
 int gdi_region_rect(uint64_t hrgn, int32_t r[4]);  /* (its bounding box; 1 null 2 simple 3 complex, 0 none) */
 int gdi_region_set_rect(uint64_t hrgn, const int32_t r[4]);
 struct rset;

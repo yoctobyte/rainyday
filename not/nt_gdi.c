@@ -4135,6 +4135,39 @@ void nt_gdi_poly_poly_draw(struct call *c)
 }
 
 /* a window's client rectangle (l t r b, client coordinates) inverted, where it shows: the caret */
+/* r of window w XORed with mask (r's size, 0x00RRGGBB, top row first): a caret's; mask 0: inverted */
+void gdi_xor(uint32_t w, const int32_t *r, const uint32_t *mask)
+{
+    uint32_t top = top_of(w);
+    struct surf *s = surf_of(top, 1);
+    if (!s)
+        return;
+    int32_t *tr = rc(top, 0), *cr = rc(w, 1), ox = cr[0] - tr[0], oy = cr[1] - tr[1];
+    int32_t x0 = ox + r[0], y0 = oy + r[1], x1 = ox + r[2], y1 = oy + r[3], mw = r[2] - r[0];
+    int32_t bx = x0, by = y0;           /* (the mask's origin) */
+    if (x0 < ox) x0 = ox;
+    if (y0 < oy) y0 = oy;
+    if (x1 > ox + cr[2] - cr[0]) x1 = ox + cr[2] - cr[0];
+    if (y1 > oy + cr[3] - cr[1]) y1 = oy + cr[3] - cr[1];
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int32_t)s->width) x1 = (int32_t)s->width;
+    if (y1 > (int32_t)s->height) y1 = (int32_t)s->height;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    int any = 0;
+    for (int32_t y = y0; y < y1; y++)
+        for (int32_t x = x0; x < x1; x++) {
+            uint32_t m = mask ? mask[(size_t)(y - by) * (size_t)mw + (size_t)(x - bx)] & 0xFFFFFF : 0xFFFFFF;
+            s->px[(size_t)y * s->width + (size_t)x] ^= m;
+            any |= m != 0;
+        }
+    if (any) {
+        int32_t d[4] = { x0, y0, x1, y1 };
+        display_damage(top, d);
+    }
+}
+
 void gdi_invert(uint32_t w, const int32_t *r)
 {
     if (verbose > 1)
