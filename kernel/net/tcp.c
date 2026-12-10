@@ -80,6 +80,7 @@ struct tcb {
     int dupacks;
     int out_blocked;                    /* the card had no room: output again at the next tick */
     int retries;
+    int soft_err;                       /* an ICMP error not fatal by itself: told if the retries end (0093) */
     uint64_t dead_at;                   /* TIME-WAIT or orphan timeout */
     int err;
     struct socket *sock;                /* NULL once the program closed it */
@@ -383,6 +384,26 @@ static void output(struct tcb *t)
     }
 }
 
+/* an ICMP error about a segment of ours (ticket 0093), as Linux's tcp_v4_err: a connection being made fails
+   at once on a hard one (port or protocol unreachable...); otherwise kept, told if the retries run out */
+void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, int err, int fatal)
+{
+    for (struct tcb *t = tcbs; t; t = t->next) {
+        if (t->state == LISTEN || t->lport != lport || t->rip != rip || t->rport != rport ||
+            (t->lip && t->lip != lip) || t->net != net_now())
+            continue;
+        if (fatal && (t->state == SYN_SENT || t->state == SYN_RCVD)) {
+            t->err = err;
+            if (t->state == SYN_RCVD)
+                half_open_gone(t);
+            to_closed(t);
+        } else {
+            t->soft_err = err;
+        }
+        return;
+    }
+}
+
 static struct tcb *find(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport)
 {
     struct tcb *listen = 0;
@@ -477,7 +498,7 @@ static void take_ack(struct tcb *t, uint32_t ack, uint16_t wnd, int pure)
             t->slen -= data;
         }
         t->snd_una = ack;
-        t->retries = 0;
+        t->retries = 0, t->soft_err = 0;
         t->dupacks = 0;
         if (t->rtt_on && seq_le(t->rtt_seq, ack)) {
             rtt_sample(t, (uint32_t)(ticks - t->rtt_at));
@@ -637,7 +658,7 @@ static void tcp_rx_held(uint32_t src, uint32_t dst, const uint8_t *seg, size_t l
             t->snd_una = ack;
             t->snd_wnd = wnd;
             t->rto_at = 0;
-            t->retries = 0;
+            t->retries = 0, t->soft_err = 0;
             t->state = ESTABLISHED;
             send_seg(t, t->snd_nxt, F_ACK, 0, 0);
             wake(t);
@@ -713,7 +734,7 @@ synchronized:
         t->snd_una = ack;
         t->snd_wnd = wnd;
         t->rto_at = 0;
-        t->retries = 0;
+        t->retries = 0, t->soft_err = 0;
         t->state = ESTABLISHED;
         enqueue_accept(t);
     }
@@ -825,7 +846,7 @@ static void tcp_timer_held(void)
         } else if (t->rto_at && ticks >= t->rto_at) {
             t->rto_at = 0;
             if (++t->retries > MAX_RETRIES) {
-                t->err = ETIMEDOUT;
+                t->err = t->soft_err ? t->soft_err : ETIMEDOUT;
                 if (t->state == SYN_RCVD)
                     half_open_gone(t);
                 to_closed(t);

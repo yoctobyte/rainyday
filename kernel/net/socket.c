@@ -57,6 +57,11 @@ void sock_close(struct socket *s)
         s->rq_head = d->next;
         kfree(d);
     }
+    while (s->eq_head) {
+        struct errq *e = s->eq_head;
+        s->eq_head = e->next;
+        kfree(e);
+    }
     kfree(s->filter);
     for (struct socket **pp = &sockets; *pp; pp = &(*pp)->next)
         if (*pp == s) {
@@ -158,16 +163,16 @@ struct udp_hdr {
     uint16_t sport, dport, len, sum;
 } __attribute__((packed));
 
-void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
+int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
 {
     if (len < sizeof(struct udp_hdr))
-        return;
+        return 1;                       /* (bad ones: taken, no error sent about them) */
     const struct udp_hdr *h = (const struct udp_hdr *)seg;
     size_t ulen = ntohs(h->len);
     if (ulen < sizeof *h || ulen > len)
-        return;
+        return 1;
     if (h->sum && inet_checksum(seg, ulen, pseudo_sum(src, dst, IPPROTO_UDP, (uint16_t)ulen)) != 0)
-        return;
+        return 1;
     uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
     /* to the most specific socket: connected to the sender, then bound
        to the address, then any (the newest took it before, whatever it
@@ -190,6 +195,89 @@ void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
     }
     if (best)
         udp_deliver(best, src, sport, seg + sizeof *h, ulen - sizeof *h);
+    return best != 0;
+}
+
+/* ---- ICMP errors (ticket 0093), as Linux: the errno each unreachable code means, and whether it is hard
+   (a connected socket fails by it even without IP_RECVERR; a connecting TCP one at once) ---- */
+static const struct { uint8_t err, fatal; } unreach[16] = {
+    { ENETUNREACH, 0 }, { EHOSTUNREACH, 0 }, { ENOPROTOOPT, 1 }, { ECONNREFUSED, 1 }, { EMSGSIZE, 0 },
+    { EOPNOTSUPP, 0 }, { ENETUNREACH, 1 }, { EHOSTDOWN, 1 }, { ENONET, 1 }, { ENETUNREACH, 1 },
+    { EHOSTUNREACH, 1 }, { ENETUNREACH, 0 }, { EHOSTUNREACH, 0 }, { EHOSTUNREACH, 1 }, { EHOSTUNREACH, 1 },
+    { EHOSTUNREACH, 1 },
+};
+
+/* the socket told: its error queue (IP_RECVERR), its pending error (IP_RECVERR, or a hard one when connected) */
+static void err_to_socket(struct socket *s, int err, int fatal, uint32_t from, const uint8_t *msg, uint32_t dst,
+                          uint16_t dport, const uint8_t *payload, size_t plen)
+{
+    if (s->recverr && s->eq_count < 16) {
+        struct errq *e = kmalloc(sizeof *e + plen);
+        if (e) {
+            memset(e, 0, sizeof *e);
+            e->ee_errno = (uint32_t)err;
+            e->origin = 2;              /* SO_EE_ORIGIN_ICMP */
+            e->type = msg[0], e->code = msg[1];
+            e->info = msg[0] == 3 && msg[1] == 4 ? (uint32_t)(msg[6] << 8 | msg[7]) : 0;   /* (frag needed: the MTU) */
+            e->offender = from, e->dst = dst, e->dport = dport;
+            e->len = (uint16_t)plen;
+            memcpy(e->data, payload, plen);
+            if (s->eq_tail)
+                s->eq_tail->next = e;
+            else
+                s->eq_head = e;
+            s->eq_tail = e;
+            s->eq_count++;
+        }
+    }
+    if (s->recverr || (fatal && s->connected))
+        s->err = err;
+    wakeup(s);
+    wakeup(&poll_chan);
+}
+
+void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len)
+{
+    if (len < 8 + 20 + 8)
+        return;
+    const uint8_t *ip = msg + 8;
+    size_t hl = (size_t)(ip[0] & 15) * 4;
+    if ((ip[0] >> 4) != 4 || hl < 20 || len < 8 + hl + 8)
+        return;
+    int err, fatal;
+    if (msg[0] == 3)
+        err = unreach[msg[1] & 15].err, fatal = msg[1] < 16 ? unreach[msg[1]].fatal : 1;
+    else if (msg[0] == 11)
+        err = EHOSTUNREACH, fatal = 0;  /* (time exceeded) */
+    else if (msg[0] == 12)
+        err = EPROTO, fatal = 1;        /* (parameter problem) */
+    else
+        return;
+    uint32_t isrc = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
+    uint32_t idst = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 | (uint32_t)ip[18] << 8 | ip[19];
+    const uint8_t *l4 = ip + hl;
+    size_t l4len = len - 8 - hl;
+    if (ip[9] == IPPROTO_TCP) {
+        tcp_icmp_err(isrc, (uint16_t)(l4[0] << 8 | l4[1]), idst, (uint16_t)(l4[2] << 8 | l4[3]), err, fatal);
+        return;
+    }
+    for (struct socket *s = sockets; s; s = s->next) {
+        if (s->domain != AF_INET || s->type != SOCK_DGRAM || s->net != net_now())
+            continue;
+        if (ip[9] == IPPROTO_UDP && s->proto == IPPROTO_UDP) {
+            uint16_t sport = (uint16_t)(l4[0] << 8 | l4[1]), dport = (uint16_t)(l4[2] << 8 | l4[3]);
+            if (s->lport != sport || (s->lip && s->lip != isrc) ||
+                (s->connected && (s->rip != idst || s->rport != dport)))
+                continue;
+            err_to_socket(s, err, fatal, from, msg, idst, dport, l4 + 8, l4len - 8);
+            return;
+        }
+        if (ip[9] == IPPROTO_ICMP && s->proto == IPPROTO_ICMP && l4[0] == 8 &&
+            s->lport == (uint16_t)(l4[4] << 8 | l4[5])) {
+            err_to_socket(s, err, fatal, from, msg, idst, 0, l4, l4len);    /* (ping: the echo request back) */
+            return;
+        }
+    }
 }
 
 static long udp_send(struct socket *s, uint32_t dst, uint16_t dport, const char *buf, uint64_t n)
@@ -267,6 +355,11 @@ static long dgram_recv(struct socket *s, char *buf, uint64_t n, int nonblock, in
     while (!s->rq_head) {
         if (s->shut_rd)
             return 0;
+        if (s->err && s->domain == AF_INET) {   /* (an ICMP error for it: once, as Linux's sock_error) */
+            int e = s->err;
+            s->err = 0;
+            return -e;
+        }
         if (nonblock)
             return -EAGAIN;
         if (sleep_on(s) < 0)
@@ -343,7 +436,7 @@ int sock_poll(struct socket *s)
         return unix_poll(s);
     if (s->type == SOCK_STREAM)
         return tcp_poll(s);
-    return (s->rq_head ? POLLIN : 0) | POLLOUT;
+    return (s->rq_head ? POLLIN : 0) | POLLOUT | (s->err || s->eq_head ? POLLERR : 0);
 }
 
 /* ---- /proc/net/tcp and /proc/net/udp ---- */
@@ -1054,6 +1147,65 @@ long sys_msg(long fd, unsigned long msg, int flags, int recv)
     return r;
 }
 
+/* recvmsg(MSG_ERRQUEUE): the oldest error: the datagram it was about (its quoted start) into the buffers, where
+   it went as the name, IP_RECVERR's control message (sock_extended_err, then the offender's sockaddr_in) */
+static long errq_recv(struct socket *s, struct msghdr_k *m, unsigned long msg, const uint64_t *iov, char *tmp,
+                      uint64_t total)
+{
+    struct errq *e = s->eq_head;
+    if (!e)
+        return -EAGAIN;
+    s->eq_head = e->next;
+    if (!s->eq_head)
+        s->eq_tail = 0;
+    s->eq_count--;
+    s->err = s->eq_head ? (int)s->eq_head->ee_errno : 0;    /* (as Linux: the next one's, else none) */
+    uint64_t got = e->len < total ? e->len : total, off = 0;
+    memcpy(tmp, e->data, got);
+    long r = (long)got;
+    for (uint64_t i = 0; i < m->iovlen && off < got; i++) {
+        uint64_t k = iov[i * 2 + 1] < got - off ? iov[i * 2 + 1] : got - off;
+        if (copy_to_user(iov[i * 2], tmp + off, k)) {
+            r = -EFAULT;
+            break;
+        }
+        off += k;
+    }
+    uint32_t flags = 0x2000 | (e->len > total ? MSG_TRUNC : 0);     /* MSG_ERRQUEUE */
+    if (r >= 0 && m->name) {
+        struct sockaddr_in_k sa;
+        memset(&sa, 0, sizeof sa);
+        sa.family = AF_INET;
+        sa.port = htons(e->dport);
+        sa.addr = htonl(e->dst);
+        copy_to_user(m->name, &sa, m->namelen < sizeof sa ? m->namelen : (uint32_t)sizeof sa);
+        m->namelen = sizeof sa;
+        put_user(m->namelen, msg + MSGHDR_NAMELEN);
+    }
+    uint8_t c[48];                      /* cmsghdr 16, sock_extended_err 16, sockaddr_in 16 */
+    memset(c, 0, sizeof c);
+    uint64_t clen = 16 + 32;
+    int32_t level = 0, type = 11;               /* IPPROTO_IP, IP_RECVERR */
+    memcpy(c, &clen, 8), memcpy(c + 8, &level, 4), memcpy(c + 12, &type, 4);
+    memcpy(c + 16, &e->ee_errno, 4);
+    c[20] = e->origin, c[21] = e->type, c[22] = e->code;
+    memcpy(c + 24, &e->info, 4);
+    struct sockaddr_in_k off_sa;
+    memset(&off_sa, 0, sizeof off_sa);
+    off_sa.family = AF_INET;
+    off_sa.addr = htonl(e->offender);
+    memcpy(c + 32, &off_sa, 16);
+    uint64_t controllen = 0;
+    if (r >= 0 && m->control && m->controllen >= sizeof c && copy_to_user(m->control, c, sizeof c) == 0)
+        controllen = sizeof c;
+    else if (r >= 0)
+        flags |= 0x08;                  /* MSG_CTRUNC */
+    put_user(controllen, msg + MSGHDR_CONTROLLEN);
+    put_user(flags, msg + MSGHDR_FLAGS);
+    kfree(e);
+    return r;
+}
+
 static long msg_one(long fd, unsigned long msg, int flags, int recv)
 {
     struct msghdr_k mh, *m = &mh;
@@ -1084,6 +1236,10 @@ static long msg_one(long fd, unsigned long msg, int flags, int recv)
         struct socket *s = fd_sock(fd, &err);
         if (!s) {
             r = err;
+            goto out;
+        }
+        if ((flags & 0x2000) && s->domain == AF_INET) {    /* MSG_ERRQUEUE: an ICMP error kept (IP_RECVERR) */
+            r = errq_recv(s, m, msg, iov, tmp, total);
             goto out;
         }
         int nb = nonblocking(fd) || (flags & MSG_DONTWAIT);
@@ -1340,6 +1496,21 @@ long sys_setsockopt(long fd, int level, int opt, unsigned long val, uint64_t len
         s->filter_len = 0;
         return 0;
     }
+    if (level == IPPROTO_IP && opt == 11) {     /* IP_RECVERR: ICMP errors queued (recvmsg MSG_ERRQUEUE) */
+        if (s->domain != AF_INET)
+            return -ENOPROTOOPT;
+        if (len < 4)
+            return -EINVAL;
+        s->recverr = v != 0;
+        while (!s->recverr && s->eq_head) {
+            struct errq *e = s->eq_head;
+            s->eq_head = e->next;
+            kfree(e);
+        }
+        if (!s->recverr)
+            s->eq_tail = 0, s->eq_count = 0;
+        return 0;
+    }
     if (level == IPPROTO_IP && opt == IP_HDRINCL) {
         if (s->domain != AF_INET || s->type != SOCK_RAW)
             return -ENOPROTOOPT;
@@ -1488,6 +1659,8 @@ long sys_getsockopt(long fd, int level, int opt, unsigned long val, unsigned lon
         v = (s->rip >> 24) == 127 ? 65536 : 1500;
     } else if (level == IPPROTO_IP && opt == IP_HDRINCL) {
         v = s->hdrincl || (s->type == SOCK_RAW && s->proto == 255);
+    } else if (level == IPPROTO_IP && opt == 11 && s->domain == AF_INET) {
+        v = s->recverr;
     } else if (level == SOL_PACKET && opt == PACKET_AUXDATA) {
         v = s->auxdata;
     }

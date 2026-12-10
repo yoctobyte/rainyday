@@ -702,7 +702,33 @@ static void icmp_rx(uint32_t src, uint32_t dst, const uint8_t *msg, size_t len)
         ip_send(0, src, IPPROTO_ICMP, reply, len);
     } else if (msg[0] == 0) {
         icmp_rx_reply(src, msg, len);
+    } else if (msg[0] == 3 || msg[0] == 11 || msg[0] == 12) {
+        icmp_err_rx(src, msg, len);     /* (unreachable, time exceeded, parameter problem: 0093) */
     }
+}
+
+/* an ICMP error about a packet that came to us (pkt: its IP header on), as Linux's icmp_send: as much of it
+   quoted as keeps the answer within 576 bytes (Linux's; RFC 792 asks for the header and 8 bytes); never about a broadcast, a multicast, a fragment or another ICMP error;
+   rate limited as the echo replies */
+static void icmp_error(const uint8_t *pkt, size_t total, uint8_t type, uint8_t code)
+{
+    const struct ip_hdr *h = (const struct ip_hdr *)pkt;
+    size_t hl = (size_t)(h->vhl & 15) * 4;
+    uint32_t src = get32(h->src), dst = get32(h->dst);
+    if (dst == 0xFFFFFFFF || (dst >> 28) == 14 || bcast_dev(dst) || !src || (src >> 28) == 14 || bcast_dev(src))
+        return;
+    if (h->proto == IPPROTO_ICMP && total > hl && pkt[hl] != 0 && pkt[hl] != 8)
+        return;                         /* (not about an error: no storms) */
+    if (!net_is_ours(src) && !net_rate_ok(&icmp_rate, 1000, 50))
+        return;
+    size_t q = total < 576 - 20 - 8 ? total : 576 - 20 - 8;
+    uint8_t msg[576];
+    memset(msg, 0, 8);
+    msg[0] = type, msg[1] = code;
+    memcpy(msg + 8, pkt, q);
+    uint16_t sum = inet_checksum(msg, 8 + q, 0);
+    memcpy(msg + 2, &sum, 2);
+    ip_send(dst, src, IPPROTO_ICMP, msg, 8 + q);
 }
 
 void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
@@ -730,7 +756,10 @@ void net_rx_ip_local(const uint8_t *p, size_t len, int iif)
     size_t plen = total - hl;
     switch (h->proto) {
     case IPPROTO_ICMP: icmp_rx(src, dst, payload, plen); break;
-    case IPPROTO_UDP:  udp_rx(src, dst, payload, plen); break;
+    case IPPROTO_UDP:
+        if (!udp_rx(src, dst, payload, plen))
+            icmp_error(p, total, 3, 3); /* (no socket: port unreachable, as Linux) */
+        break;
     case IPPROTO_TCP:  tcp_rx(src, dst, payload, plen); break;
     }
 }
@@ -799,6 +828,25 @@ void net_rx(struct netdev *d, const uint8_t *frame, size_t len)
     net_ctx = was;
 }
 
+/* a parked packet whose next hop never answered: its sender told host unreachable, as Linux's neighbour
+   failure does (the offender: our own address; ticket 0093) */
+static void arp_failed(const uint8_t *pkt, size_t total)
+{
+    const struct ip_hdr *h = (const struct ip_hdr *)pkt;
+    size_t hl = (size_t)(h->vhl & 15) * 4;
+    if (total < hl + 8)
+        return;
+    size_t q = total < 576 - 20 - 8 ? total : 576 - 20 - 8;
+    uint8_t msg[576];
+    memset(msg, 0, 8);
+    msg[0] = 3, msg[1] = 1;
+    memcpy(msg + 8, pkt, q);
+    struct ns *was = net_ctx;
+    net_ctx = net_first();              /* (the devices are the first namespace's) */
+    icmp_err_rx(get32(h->src), msg, 8 + q);
+    net_ctx = was;
+}
+
 void net_timer(void)
 {
     loop_run();                         /* (what answers to ourselves left for later) */
@@ -806,8 +854,10 @@ void net_timer(void)
         return;
     /* parked packets older than three seconds: give up */
     for (int i = 0; i < ARP_PENDING; i++)
-        if (pending_used[i] && ticks - pending[i].when > 3 * HZ)
+        if (pending_used[i] && ticks - pending[i].when > 3 * HZ) {
             pending_used[i] = 0;
+            arp_failed(pending[i].data, pending[i].len);
+        }
     tcp_timer();
 }
 

@@ -142,7 +142,11 @@ long tun_ioctl(struct file *f, uint64_t req, unsigned long arg);
 int tun_poll(struct file *f);
 
 /* UDP and TCP (udp.c, tcp.c), called by the stack */
-void udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
+int udp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);     /* 1: a socket took it */
+/* an ICMP error (unreachable, time exceeded, parameter problem) about a datagram of ours: to its socket;
+   from: its sender (host order), msg: the ICMP message (its header, then the quoted IP packet) */
+void icmp_err_rx(uint32_t from, const uint8_t *msg, size_t len);
+void tcp_icmp_err(uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport, int err, int fatal);
 void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
 void icmp_rx_reply(uint32_t src, const uint8_t *msg, size_t len);
 void tcp_timer(void);

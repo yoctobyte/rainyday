@@ -13,6 +13,8 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <errno.h>
+#include <poll.h>
+#include <time.h>
 
 static int dial(const char *ip, int port)
 {
@@ -185,6 +187,99 @@ static int unix_check(void)
     return fails != 0;
 }
 
+/* ICMP errors (ticket 0093): port unreachable to a connected UDP socket (ECONNREFUSED); the same on
+   IP_RECVERR's queue; an ARP no one answers as host unreachable to a ping socket */
+static int one_err(int s, int want_errno, int want_type, int want_code, const char *what)
+{
+    struct pollfd p = { s, 0, 0 };
+    for (int i = 0; i < 50 && !(p.revents & POLLERR); i++)
+        poll(&p, 1, 100);
+    char data[64], ctl[128];
+    struct sockaddr_in to;
+    struct iovec v = { data, sizeof data };
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_name = &to, m.msg_namelen = sizeof to, m.msg_iov = &v, m.msg_iovlen = 1;
+    m.msg_control = ctl, m.msg_controllen = sizeof ctl;
+    ssize_t n = recvmsg(s, &m, MSG_ERRQUEUE | MSG_DONTWAIT);
+    if (n < 0) {
+        printf("icmperr: %s: no error queued (%s)\n", what, strerror(errno));
+        return 1;
+    }
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    if (!c || c->cmsg_level != IPPROTO_IP || c->cmsg_type != IP_RECVERR) {
+        printf("icmperr: %s: no IP_RECVERR message\n", what);
+        return 1;
+    }
+    unsigned char *e = CMSG_DATA(c);
+    unsigned ee_errno;
+    memcpy(&ee_errno, e, 4);
+    struct sockaddr_in off;
+    memcpy(&off, e + 16, sizeof off);
+    char from[20];
+    snprintf(from, sizeof from, "%s", inet_ntoa(off.sin_addr));
+    printf("icmperr: %s: errno %u origin %u type %u code %u from %s, %zd bytes back, to %s\n", what, ee_errno, e[4],
+           e[5], e[6], from, n, inet_ntoa(to.sin_addr));
+    int bad = (int)ee_errno != want_errno || e[4] != 2 || e[5] != want_type || e[6] != want_code;
+    int soe = 0;
+    socklen_t sl = sizeof soe;
+    getsockopt(s, SOL_SOCKET, SO_ERROR, &soe, &sl);
+    if (soe != 0) {                     /* (read from the queue: cleared, as Linux) */
+        printf("icmperr: %s: SO_ERROR %d\n", what, soe);
+        bad = 1;
+    }
+    return bad;
+}
+
+static int icmperr(void)
+{
+    int bad = 0;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(9);              /* (discard: nobody there) */
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    connect(u, (struct sockaddr *)&a, sizeof a);
+    send(u, "x", 1, 0);
+    char b[16];
+    struct pollfd p = { u, POLLIN, 0 };
+    poll(&p, 1, 2000);
+    ssize_t n = recv(u, b, sizeof b, MSG_DONTWAIT);
+    printf("icmperr: connected UDP to a closed port: %zd %s\n", n, n < 0 ? strerror(errno) : "");
+    if (n >= 0 || errno != ECONNREFUSED)
+        bad = 1;
+    close(u);
+    u = socket(AF_INET, SOCK_DGRAM, 0);
+    int on = 1;
+    if (setsockopt(u, IPPROTO_IP, IP_RECVERR, &on, sizeof on) < 0) {
+        perror("icmperr: IP_RECVERR");
+        return 1;
+    }
+    sendto(u, "hello", 5, 0, (struct sockaddr *)&a, sizeof a);
+    bad |= one_err(u, ECONNREFUSED, 3, 3, "IP_RECVERR, port unreachable");
+    close(u);
+    int pg = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+    if (pg < 0) {
+        perror("icmperr: ping socket");
+        return 1;
+    }
+    setsockopt(pg, IPPROTO_IP, IP_RECVERR, &on, sizeof on);
+    unsigned char echo[16] = { 8, 0 };
+    a.sin_addr.s_addr = inet_addr("10.0.2.77");     /* (on QEMU's net, nobody: no ARP answer) */
+    a.sin_port = 0;
+    time_t t0 = time(0);
+    if (sendto(pg, echo, sizeof echo, 0, (struct sockaddr *)&a, sizeof a) < 0)
+        perror("icmperr: ping sendto");
+    struct pollfd q = { pg, 0, 0 };
+    poll(&q, 1, 8000);
+    bad |= one_err(pg, EHOSTUNREACH, 3, 1, "ping, no ARP answer");
+    printf("icmperr: after %ld s\n", (long)(time(0) - t0));
+    close(pg);
+    printf("icmperr: %s\n", bad ? "FAIL" : "ok");
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 5 && !strcmp(argv[1], "get"))
@@ -195,6 +290,8 @@ int main(int argc, char **argv)
         return loop();
     if (argc >= 2 && !strcmp(argv[1], "unix"))
         return unix_check();
+    if (argc >= 2 && !strcmp(argv[1], "icmperr"))
+        return icmperr();
     fprintf(stderr, "usage: nettest get IP PORT PATH | serve PORT | loop\n");
     return 2;
 }

@@ -71,6 +71,9 @@
 #define ETOOMANYREFS  109
 #define ETIMEDOUT     110
 #define ECONNREFUSED  111
+#define EHOSTDOWN     112
+#define EHOSTUNREACH  113
+#define ENONET        64
 #define ENOLCK        37
 #define EALREADY      114
 #define EINPROGRESS   115

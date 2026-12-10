@@ -122,6 +122,23 @@ struct socket {
     int auxdata;                /* PACKET_AUXDATA: a control message with each frame */
     struct sock_filter_k *filter;   /* SO_ATTACH_FILTER: classic BPF */
     int filter_len;
+    /* ICMP errors (ticket 0093): IP_RECVERR's queue, read by recvmsg(MSG_ERRQUEUE) */
+    int recverr;
+    struct errq *eq_head, *eq_tail;
+    int eq_count;
+};
+
+/* an ICMP error kept for IP_RECVERR: Linux's sock_extended_err's fields, the offender (the error's sender),
+   where the datagram it was about went, and that datagram's start (its payload: the quoted part) */
+struct errq {
+    struct errq *next;
+    uint32_t ee_errno;
+    uint8_t origin, type, code;
+    uint32_t info;
+    uint32_t offender, dst;     /* host order */
+    uint16_t dport;
+    uint16_t len;
+    uint8_t data[];
 };
 
 /* sockets (socket.c) */
