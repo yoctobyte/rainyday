@@ -479,7 +479,9 @@ int main(int argc, char **argv)
         key_by_place(34, &vk, &ch);         /* (US English's [: German's u diaeresis, a virtual key by its place) */
         printf("not-x11-test: German's key 34: vk %#x char %#x\n", vk, ch);
         check("keyboard: German's u diaeresis", vk && ch == 0xFC);
-        /* (AltGr's levels not checked: Xvfb's keymaps here keep neither level 3 nor RALT's ISO_Level3_Shift) */
+        key_with(108, 26, &vk, &ch);        /* (AltGr in the second group: the core mapping loses its level) */
+        printf("not-x11-test: us,de group 1 AltGr+e: vk %#x char %#x\n", vk, ch);
+        check("keyboard: the second group's AltGr level (German euro sign)", ch == 0x20AC);
         key_with(50, 34, &vk, &ch);         /* (shift: capital u diaeresis) */
         check("keyboard: shifted (German U diaeresis)", ch == 0xDC);
         snprintf(cmd, sizeof cmd, "%s group 0", getenv("XKEYMINI"));
@@ -487,6 +489,15 @@ int main(int argc, char **argv)
         check("keyboard: switched back (group 0)", wait_layout("us,de\n,nodeadkeys", 0));
         key_by_place(29, &vk, &ch);
         check("keyboard: the first layout's key (US y)", vk == 'Y' && ch == 'y');
+        sh("setxkbmap -layout de -option lv3:ralt_switch");     /* (AltGr: right Alt, level 3) */
+        check("keyboard: German alone told", wait_layout("de\n", 0));
+        key_with(108, 26, &vk, &ch);        /* (AltGr, German's e: the euro sign) */
+        printf("not-x11-test: German's AltGr+e: vk %#x char %#x\n", vk, ch);
+        check("keyboard: AltGr's level (German euro sign)", vk == 'E' && ch == 0x20AC);
+        key_with(108, 24, &vk, &ch);        /* (AltGr, German's q: @) */
+        printf("not-x11-test: German's AltGr+q: vk %#x char %#x\n", vk, ch);
+        check("keyboard: AltGr's level (German at sign)", vk == 'Q' && ch == '@');
+        sh("setxkbmap -option");
         sh("setxkbmap -layout ru");
         check("keyboard: Russian told", wait_layout("ru\n", 0));
         check("keyboard: Russian's keymap told (short i at 0x10, VK_Q)",

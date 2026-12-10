@@ -1093,9 +1093,17 @@ static int receive(void)
    further levels and groups); the group active (XKB's, key events' state bits 13-14) */
 static xcb_keysym_t *keysyms;
 static int min_keycode, keysyms_per, kb_group;
+static int xkb_event = -1;
+/* XKB's symbols, per key and group (GetMap's KeySyms: the core mapping keeps only four of a key's, so a second
+   group's AltGr level is lost there): xk_at[keycode] the key's first in xk_syms, its width and groups */
+static xcb_keysym_t *xk_syms;
+static uint32_t xk_at[256];
+static uint8_t xk_width[256], xk_groups[256];
+static void xkb_syms_load(void);
 
 static void keymap_load(void)
 {
+    xkb_syms_load();
     free(keysyms);
     keysyms = 0;
     const xcb_setup_t *su = xcb_get_setup(x);
@@ -1114,6 +1122,17 @@ static void keymap_load(void)
 
 static xcb_keysym_t keysym_at(xcb_keycode_t k, int group, int level)
 {
+    if (xk_syms) {                      /* (XKB's: a level the key has not: the one below, as a two-level key's) */
+        int ng = xk_groups[k], wd = xk_width[k];
+        if (!ng || !wd)
+            return 0;
+        xcb_keysym_t *e = xk_syms + xk_at[k] + (size_t)(group % ng) * (size_t)wd;
+        if (level >= 2 && (level >= wd || !e[level]))
+            level -= 2;
+        if (level >= wd || !e[level])
+            level = 0;
+        return e[level];
+    }
     if (!keysyms || k < min_keycode || keysyms_per < 1)
         return 0;
     xcb_keysym_t *e = keysyms + (size_t)(k - min_keycode) * (size_t)keysyms_per;
@@ -1156,7 +1175,6 @@ static uint32_t vk_by_scan(uint32_t sc)
    carries the group), StateNotify (the group switched: the host's layout switch), NewKeyboardNotify and
    MapNotify (the keymap changed: setxkbmap's, xmodmap's); _XKB_RULES_NAMES, the root's: the layouts' and variants' names, told NOT (BKM_LAYOUT) ---- */
 static xcb_extension_t xkb_id = { "XKEYBOARD", 0 };
-static int xkb_event = -1;
 static xcb_atom_t a_xkb_names;
 
 static unsigned xkb_request(uint8_t minor, void *req, size_t n, int isvoid)
@@ -1256,6 +1274,48 @@ static void xkb_init(void)
     if (r)
         kb_group = ((uint8_t *)r)[12] & 3;
     free(r);
+    keymap_load();                      /* (XKB's symbols now) */
+}
+
+/* GetMap, the KeySyms part: each key's groups and levels (KeySymMap: ktIndex[4], groupInfo, width, nSyms, the
+   symbols group by group) */
+static void xkb_syms_load(void)
+{
+    free(xk_syms);
+    xk_syms = 0;
+    if (xkb_event < 0)
+        return;
+    uint8_t req[28] = { 0 };
+    uint16_t dev = 0x100, full = 2;     /* (the core keyboard; XkbKeySymsMask) */
+    memcpy(req + 4, &dev, 2);
+    memcpy(req + 6, &full, 2);
+    uint8_t *r = xcb_wait_for_reply(x, xkb_request(8, req, sizeof req, 0), 0);
+    if (!r)
+        return;
+    uint32_t len = 32 + 4 * *(uint32_t *)(r + 4);
+    uint16_t total;
+    memcpy(&total, r + 18, 2);
+    int first = r[17], n = r[20];
+    xcb_keysym_t *syms = calloc(total ? total : 1, sizeof *syms);
+    uint32_t at = 40, k = 0;
+    memset(xk_groups, 0, sizeof xk_groups);
+    for (int i = 0; syms && i < n && at + 8 <= len; i++) {
+        int kc = first + i;
+        uint16_t ns;
+        memcpy(&ns, r + at + 6, 2);
+        if (at + 8 + 4u * ns > len || k + ns > total)
+            break;
+        if (kc < 256) {
+            xk_at[kc] = k, xk_width[kc] = r[at + 5], xk_groups[kc] = r[at + 4] & 0xF;
+            if (xk_width[kc] * xk_groups[kc] > ns)
+                xk_groups[kc] = 0;
+        }
+        memcpy(syms + k, r + at + 8, 4u * ns);
+        k += ns;
+        at += 8 + 4u * ns;
+    }
+    free(r);
+    xk_syms = syms;
 }
 
 /* an XKB event: 0 not one */
