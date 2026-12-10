@@ -73,6 +73,46 @@ static LRESULT CALLBACK sfproc(HWND h, UINT m, WPARAM w, LPARAM l)  /* (WM_SETFO
     return DefWindowProcW(h, m, w, l);
 }
 
+/* the clipboard's owner in a thread of its own, rendering later (WM_RENDERFORMAT from another thread's
+   GetClipboardData) */
+static HANDLE late_ready;
+static LRESULT CALLBACK late_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_RENDERFORMAT && w == CF_UNICODETEXT) {
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof L"rendered late");
+        memcpy(GlobalLock(g), L"rendered late", sizeof L"rendered late");
+        GlobalUnlock(g);
+        SetClipboardData(CF_UNICODETEXT, g);
+        return 0;
+    }
+    if (m == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static DWORD WINAPI late_owner(void *p)
+{
+    WNDCLASSW wc = { 0 };
+    wc.lpfnWndProc = late_proc;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.lpszClassName = L"NtwinLate";
+    RegisterClassW(&wc);
+    HWND h = CreateWindowExW(0, L"NtwinLate", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, wc.hInstance, 0);
+    *(HWND *)p = h;
+    if (h && OpenClipboard(h)) {
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT, 0);
+        CloseClipboard();
+    }
+    SetEvent(late_ready);
+    MSG m;
+    while (GetMessageW(&m, 0, 0, 0) > 0)
+        DispatchMessageW(&m);
+    return 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -360,6 +400,25 @@ int main(void)
         if (put1 && av1 && dw == 4 && dh == 3 && dpx == RGB(10, 20, 30) && dwh == RGB(255, 255, 255) && put2 && av2 &&
             bo.bmWidth == 3 && bo.bmHeight == 2 && bpx == RGB(200, 100, 50) && bblk == 0)
             printf("ntwin: clipboard bitmaps right\n");
+    }
+    {   /* delayed rendering by another thread's window: this thread's GetClipboardData waits for it */
+        HWND lw = 0;
+        late_ready = CreateEventW(0, TRUE, FALSE, 0);
+        HANDLE th = CreateThread(0, 0, late_owner, &lw, 0, 0);
+        WaitForSingleObject(late_ready, 10000);
+        WCHAR got[32] = L"";
+        if (OpenClipboard(h)) {
+            HANDLE u = GetClipboardData(CF_UNICODETEXT);
+            if (u)
+                lstrcpynW(got, GlobalLock(u), 32), GlobalUnlock(u);
+            CloseClipboard();
+        }
+        if (lw)
+            PostMessageW(lw, WM_CLOSE, 0, 0);
+        DWORD tw = WaitForSingleObject(th, 10000);
+        printf("ntwin: clipboard late [%ls] owner %s, thread %s\n", got, lw ? "made" : "none", tw == WAIT_OBJECT_0 ? "ended" : "still there");
+        if (!lstrcmpW(got, L"rendered late") && tw == WAIT_OBJECT_0)
+            printf("ntwin: clipboard rendered by another thread\n");
     }
     if (wpid == GetCurrentProcessId() && wtid == GetCurrentThreadId() && eds && dm.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
         dm.dmBitsPerPel == 32 && !eds1 && me)

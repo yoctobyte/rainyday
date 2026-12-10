@@ -4079,6 +4079,8 @@ struct waiter {
     uint64_t deadline;                  /* (SendMessageTimeout's: now_ms; 0 none) */
     uint64_t cb, ctx, hwnd;             /* (kind 2: CALL_BACK_INFO, the message) */
     uint32_t msg;
+    void (*then)(struct call *c, void *state, uint64_t r);  /* (NOT's own send: this instead of an answer) */
+    void *then_state;
 };
 
 struct sentmsg {
@@ -4201,6 +4203,11 @@ static void waiter_finish(struct waiter *wt)
     struct gthr *t = wt->t;
     if (t->waiting == wt)
         t->waiting = wt->prev;
+    if (wt->then) {
+        wt->then(wt->c, wt->then_state, wt->result);
+        free(wt);
+        return;
+    }
     if (wt->result_at)
         poke(wt->pid, wt->result_at + (wt->kind ? 8 : 0), &wt->result, 8);
     callback_finish(wt->c, 1);
@@ -4212,6 +4219,7 @@ static void waiter_reply(struct waiter *wt, uint64_t r)
     if (!wt)
         return;
     if (wt->dead) {
+        free(wt->then_state);
         free(wt);
         return;
     }
@@ -4446,6 +4454,32 @@ static void send_other(struct call *c, struct gthr *t, uint32_t w, uint32_t type
     t->waiting = wt;
     sent_deliver(tt);
     sent_deliver(t);                    /* (what was sent to the sender meanwhile: run while it waits) */
+}
+
+/* NOT's own message to another thread's window (w), the calling thread waiting as in SendMessage (what is sent
+   to it meanwhile runs); then(c, state, result) after (state freed by it; by NOT if the call goes). -1: not sent */
+static int send_other_then(struct call *c, uint32_t w, uint32_t msg, uint64_t wp, uint64_t lp,
+                           void (*then)(struct call *, void *, uint64_t), void *state)
+{
+    struct gthr *t = gui_thread(c), *tt = thread_of(w);
+    struct sentmsg *sm = t && tt && tt != t ? calloc(1, sizeof *sm) : 0;
+    struct waiter *wt = sm ? calloc(1, sizeof *wt) : 0;
+    if (!wt) {
+        free(sm);
+        return -1;
+    }
+    sm->hwnd = hwnd_of(w), sm->msg = msg, sm->wp = wp, sm->lp = lp, sm->wt = wt;
+    wt->c = c, wt->t = t, wt->pid = c->q.pid, wt->then = then, wt->then_state = state;
+    if (!tt->sent)
+        tt->sent_end = &tt->sent;
+    *tt->sent_end = sm;
+    tt->sent_end = &sm->next;
+    queue_bits(tt);
+    wt->prev = t->waiting;
+    t->waiting = wt;
+    sent_deliver(tt);
+    sent_deliver(t);
+    return 0;
 }
 
 /* NtUserMessageCall(hwnd, msg, wParam, lParam, ResultInfo, type, ansi): SendMessage and kin
@@ -9297,6 +9331,15 @@ static void clip_rendered(struct call *c, void *state, const void *res, uint32_t
     struct clipget *s = state;
     cbwnd_clear(c);
     clip_get_reply(c, s->fmt, s->src, s->gcd);
+    free(s);
+}
+
+static void clip_rendered_other(struct call *c, void *state, uint64_t r)
+{
+    (void)r;
+    struct clipget *s = state;
+    clip_get_reply(c, s->fmt, s->src, s->gcd);
+    free(s);
 }
 
 void nt_user_get_clipboard_data(struct call *c)
@@ -9332,10 +9375,14 @@ void nt_user_get_clipboard_data(struct call *c)
                 wnd_call(c, clip_owner_w, WM_RENDERFORMAT, src, 0, 0, -1, clip_rendered, s);
                 return;
             }
-        } else {
-            static int told;
-            if (!told++)
-                fprintf(stderr, "not: clipboard: delayed rendering by another thread's owner not yet\n");
+        } else {                        /* (another thread's: sent it, this one waiting) */
+            struct clipget *s = calloc(1, sizeof *s);
+            if (s) {
+                s->fmt = fmt, s->src = src, s->gcd = arg(c, 1);
+                if (!send_other_then(c, clip_owner_w, WM_RENDERFORMAT, src, 0, clip_rendered_other, s))
+                    return;
+                free(s);
+            }
         }
     }
     clip_get_reply(c, fmt, src, arg(c, 1));
