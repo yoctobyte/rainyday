@@ -8,6 +8,15 @@
 #include <string.h>
 
 static FILE *out;
+static HANDLE ctrl_seen;
+static DWORD ctrl_tid, ctrl_event = 99;
+
+static BOOL WINAPI on_ctrl(DWORD ev)
+{
+    ctrl_event = ev, ctrl_tid = GetCurrentThreadId();
+    SetEvent(ctrl_seen);
+    return TRUE;
+}
 
 static void say(const char *f, ...)
 {
@@ -123,7 +132,25 @@ int main(int argc, char **argv)
     say("ntcon: line read %lu \"%.*s\", echoed \"%ls\"\n", r, (int)strcspn(buf, "\r\n"), buf, echoed);
     if (!strcmp(buf, "abc\r\n") && !wcscmp(echoed, L"abc "))
         say("ntcon: a line read right (echoed, backspace taken)\n");
-    WriteConsoleW(o, L"done\r\n", 6, &n, 0);
+
+    /* Ctrl+C: a handler of its own runs (on a thread of its own), then the default: the process ends */
+    ctrl_seen = CreateEventW(0, TRUE, FALSE, 0);
+    SetConsoleCtrlHandler(on_ctrl, TRUE);
+    SetConsoleMode(in, ENABLE_PROCESSED_INPUT);
+    WriteConsoleW(o, L"ctrl-c now\r\n", 12, &n, 0);
+    DWORD cw = WaitForSingleObject(ctrl_seen, 10000);
+    say("ntcon: ctrl wait %lu, event %lu, thread %lu (main %lu)\n", cw, ctrl_event, ctrl_tid, GetCurrentThreadId());
+    if (cw == WAIT_OBJECT_0 && ctrl_event == CTRL_C_EVENT && ctrl_tid && ctrl_tid != GetCurrentThreadId())
+        say("ntcon: Ctrl+C handler ran right\n");
+    ResetEvent(ctrl_seen);
+    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+    cw = WaitForSingleObject(ctrl_seen, 10000);
+    if (cw == WAIT_OBJECT_0 && ctrl_event == CTRL_BREAK_EVENT)
+        say("ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right\n");
+    SetConsoleCtrlHandler(on_ctrl, FALSE);
     say("ntcon: done\n");
+    WriteConsoleW(o, L"done\r\n", 6, &n, 0);
+    Sleep(10000);                       /* (the next Ctrl+C: the default handler ends it, CONTROL_C_EXIT) */
+    say("ntcon: still here\n");
     return 0;
 }

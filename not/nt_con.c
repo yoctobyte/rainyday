@@ -12,8 +12,8 @@
    Handles: the console's own values (IsConsoleHandle's: low bits 3): input (i << 8) | 3, output (i << 8) | 7,
    error (i << 8) | 0xB; all of a console's processes share them (opening, duplicating, closing: nothing to do).
    A call waiting for input (ReadConsole, ReadConsoleInput) is answered when it comes.
-   Ctrl+C with processed input: SIGINT to the console's processes (Windows' default handler ends them; handlers
-   (SetConsoleCtrlHandler) are not called yet). One screen buffer a console (CreateConsoleScreenBuffer: refused
+   Ctrl+C with processed input: kernel32's control routine on a new thread of each of the console's processes
+   (its SetConsoleCtrlHandler handlers, else the default's ExitProcess), as CONSRV does. One screen buffer a console (CreateConsoleScreenBuffer: refused
    yet); the buffer is the window (SetConsoleScreenBufferSize: accepted, not done). NOT_CONSOLE=0: none made. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -91,7 +91,7 @@ static struct con {
     uint16_t ready[1024];               /* lines typed, not read yet */
     int nready;
     struct pend *pends;
-    struct { int pid; struct obj *ev; } att[NATT];
+    struct { int pid; struct obj *ev; uint64_t ctrl; } att[NATT];  /* (ctrl: kernel32's control routine) */
     uint16_t title[256];
     int ntitle;
     uint8_t ib[64];                     /* the terminal's bytes not made keys yet (a sequence's start) */
@@ -410,10 +410,12 @@ static void char_key(struct con *k, uint32_t ch, uint32_t state)
         key(k, 0, ch < 0x10000 ? (uint16_t)ch : '?', state);
 }
 
-static void ctrl_c(struct con *k)
+/* Ctrl+C: as CONSRV, kernel32's control routine (ConsoleControlDispatcher(CTRL_C_EVENT)) run on a new thread
+   of each process (its handlers, else ExitProcess); a process without one: SIGINT */
+static void ctrl_c(struct con *k, uint32_t event)
 {
     for (int i = 0; i < NATT; i++)
-        if (k->att[i].pid)
+        if (k->att[i].pid && !(k->att[i].ctrl && thread_inject(k->att[i].pid, k->att[i].ctrl, event)))
             kill(k->att[i].pid, SIGINT);
 }
 
@@ -503,7 +505,7 @@ static void decode(struct con *k, int force)
         else if (b[0] == '\t')
             key(k, 0x09, 9, 0);
         else if (b[0] == 3 && (k->in_mode & EN_PROCESSED_INPUT))
-            ctrl_c(k);
+            ctrl_c(k, 0 /* CTRL_C_EVENT */);
         else if (b[0] >= 1 && b[0] <= 26)
             key(k, (uint16_t)('A' + b[0] - 1), b[0], K_LCTRL);
         else if (b[0] < 0x20)
@@ -711,12 +713,12 @@ static void con_free(struct con *k)
     memset(k, 0, sizeof *k);
 }
 
-static int attach(struct con *k, int pid, uint64_t *ev)
+static int attach(struct con *k, int pid, uint64_t ctrl, uint64_t *ev)
 {
     for (int i = 0; i < NATT; i++)
         if (!k->att[i].pid) {
             *ev = event_new(pid, k->nrec > 0 || k->nready > 0, 1);
-            k->att[i].pid = pid;
+            k->att[i].pid = pid, k->att[i].ctrl = ctrl;
             k->att[i].ev = *ev ? event_ref(pid, *ev) : 0;
             return 1;
         }
@@ -809,14 +811,14 @@ static void cursor_ask(struct con *k)
 
 /* CSR's connect for a console program: had its inherited ConsoleHandle (0: none). h: CONSOLE_START_INFO's first
    handles (ConsoleHandle, InputWaitHandle, input, output, error) filled; 0: no console of NOT's (the old way) */
-int con_connect(int pid, uint64_t had, int console_app, uint64_t h[5])
+int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5])
 {
     struct con *k = con_of_console(had);
     if (had && !k)
         return 0;
     if (k) {                            /* (inherited: its handles are its parent's) */
         uint64_t ev = 0;
-        if (!attach(k, pid, &ev))
+        if (!attach(k, pid, ctrl, &ev))
             return 0;
         int i = (int)(k - cons);
         h[0] = had, h[1] = ev, h[2] = k->has_in ? H_IN(i) : 4, h[3] = H_OUT(i), h[4] = H_ERR(i);
@@ -872,7 +874,7 @@ int con_connect(int pid, uint64_t had, int console_app, uint64_t h[5])
     k->px = k->cx, k->py = k->cy;
     out_flush(k);
     uint64_t ev = 0;
-    attach(k, pid, &ev);
+    attach(k, pid, ctrl, &ev);
     h[0] = CON_MAGIC + (uint64_t)i, h[1] = ev;
     h[2] = k->has_in ? H_IN(i) : 4;
     h[3] = t[1] >= 0 && d[1] == d[o] ? H_OUT(i) : 8;
@@ -1335,8 +1337,9 @@ int con_call(struct call *c, uint32_t api)
         break;
     case 564: case 570: case 571: case 574:     /* AddAlias, ExpungeCommandHistory, SetNumberOfCommands, Mode */
         break;
-    case 580:                           /* GenerateCtrlEvent: Ctrl+C, Ctrl+Break: the processes ended (as default) */
-        ctrl_c(k);
+    case 580:                           /* GenerateCtrlEvent: CtrlEvent (C 0, Break 1) to all its processes (the
+                                           process group not told apart) */
+        ctrl_c(k, D32(8) <= 1 ? D32(8) : 0);
         break;
     case 582:                           /* GetConsoleWindow: none (a terminal's) */
         D64(8) = 0;

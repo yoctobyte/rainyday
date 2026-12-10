@@ -517,6 +517,10 @@ void done(struct call *c, uint32_t status)
 void done_value(struct call *c, uint64_t value)
 {
     struct rulsw_rep r = { .magic = RULSW_MAGIC, .kind = RULSW_DONE, .tag = c->q.tag, .status = value };
+    if (!c->q.tag && !c->q.pid) {       /* (a request of NOT's own, thread_inject's: no client to answer) */
+        free(c);
+        return;
+    }
     if (verbose && value)
         fprintf(stderr, "not:   -> %#llx\n", (unsigned long long)value);
     gdi_dibs_push();                    /* (DIB sections drawn into: the client sees them before it goes on) */

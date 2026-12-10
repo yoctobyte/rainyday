@@ -192,10 +192,13 @@ static uint32_t client_connect(struct call *c, const uint8_t *m)
         uint8_t app = 0;
         if (size < 7 * 8 || peek(c->q.pid, info, &had, 8))
             return STATUS_INVALID_PARAMETER;
+        uint64_t ctrl = 0;
         if (size > 296)                 /* (CONSRV_API_CONNECTINFO's IsConsoleApp) */
             peek(c->q.pid, info + 296, &app, 1);
+        if (size >= 312)                /* (its CtrlRoutine: run on Ctrl+C) */
+            peek(c->q.pid, info + 304, &ctrl, 8);
         uint64_t h[7] = { 0, 0, 4, 8, 12, 0, 0 };
-        if (!con_connect(c->q.pid, had, app, h))    /* (a terminal's console, nt_con.c; else none: Linux's fds) */
+        if (!con_connect(c->q.pid, had, app, ctrl, h))    /* (a terminal's console, nt_con.c; else none: Linux's fds) */
             h[0] = had ? had : event_new(c->q.pid, 0, 1);
         h[5] = event_new(c->q.pid, 1, 1), h[6] = event_new(c->q.pid, 0, 1);    /* InitEvents: success set */
         if (poke(c->q.pid, info, h, sizeof h))

@@ -201,7 +201,7 @@ if [ -e /bin/nthello.exe ]; then
    timeout 20 $S/ftp.exe -n 127.0.0.1 < ftp.in > /tmp/app.out 2>&1; echo "rulsw: app ftp.exe: status $?"; sed "s|^|rulsw: app ftp> |" /tmp/app.out
    sed "s|^|rulsw: app ftp got> |" got.txt; kill $fp
    # NOT's console on a terminal (ptyrun's): the screen buffer, keys, a line read; then ReactOS's telnet in it
-   printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait done\n' > con.in
+   printf 'wait ready for keys\nsend x\nsend \\e[A\nsend \\eOP\nwait line: \nsend abd\\x7fc\\r\nwait ctrl-c now\nsleep 200\nsend \\x03\nwait done\nsleep 300\nsend \\x03\n' > con.in
    timeout 40 ptyrun /tmp/con.raw con.in 30 ntcon.exe ntcon.out; echo "rulsw: app ntcon: status $?"; sed "s|^|rulsw: app |" ntcon.out
    tr -d '\033' < /tmp/con.raw | sed "s|^|rulsw: app ntcon screen> |" | tail -8; echo
    busybox tcpsvd 127.0.0.1 2323 sh -c 'tr -d "\\000" | tr "\\r" "\\n" | sh -i 2>&1' 2> /tmp/td.err & tp=$!; sleep 1
@@ -565,6 +565,9 @@ if [[ ${#m2[@]} -gt 0 ]]; then
            "keys right (a letter, an arrow, F1), the input waited on" "a line read right (echoed, backspace taken)"; do
     need "^rulsw: app ntcon: $w"
   done
+  need '^rulsw: app ntcon: Ctrl+C handler ran right'                    # (kernel32's control routine on a new thread)
+  need "^rulsw: app ntcon: GenerateConsoleCtrlEvent's Ctrl+Break handled right"
+  need '^rulsw: app ntcon: status 58$'                                   # (no handler: ExitProcess(CONTROL_C_EXIT))
   need '^rulsw: app telnet> .*hi-42'                                     # (ReactOS's telnet in NOT's console)
   if [[ -f ${ROS_PATCHED-/scratch/rainyday/ros-patched}/ftp.exe ]]; then   # (ftp patched, 0005: its buffers)
     need '^rulsw: app ftp> -rw-r--r-- .* hello.txt'

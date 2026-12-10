@@ -68,6 +68,7 @@ int thread_live_tid(int pid);
 typedef void remote_fn(struct call *req, struct call *held);
 void remote_run(int pid, struct call *req, remote_fn *go);
 struct call *remote_req(struct call *held);
+int thread_inject(int pid, uint64_t entry, uint64_t param);    /* NOT's own thread in pid: entry(param) */
 void remote_end(struct call *held);                   /* nt_thread.c: a running thread's tid, not pid's (0: none) */
 int poke(int pid, uint64_t addr, const void *buf, size_t n);
 void done(struct call *c, uint32_t status);     /* the answer; c is freed */
@@ -154,7 +155,7 @@ int afd_cancel(int pid, struct handle *h);
 int afd_pollfds(struct pollfd *pf, int max);    /* the sockets to watch, into pf; how many */
 void afd_polled(const struct pollfd *pf, int n);
 int afd_tick(void);                             /* the ms till a select's timeout (-1: none) */
-int con_connect(int pid, uint64_t had, int console_app, uint64_t h[5]);    /* nt_con.c: consoles on terminals */
+int con_connect(int pid, uint64_t had, int console_app, uint64_t ctrl, uint64_t h[5]);    /* nt_con.c: consoles on terminals */
 int con_call(struct call *c, uint32_t api);
 void con_process_gone(int pid);
 int con_pollfds(struct pollfd *pf, int max);

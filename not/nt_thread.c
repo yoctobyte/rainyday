@@ -466,8 +466,14 @@ static void ct_done(struct call *c, uint32_t st)
         return;
     }
     struct call *rq = remote_req(c);
+    int internal = c->v[6] == 2;
     remote_end(c);
-    done(rq, st);
+    if (internal) {                     /* (NOT's own: thread_inject's; nobody to answer) */
+        if (st && verbose)
+            fprintf(stderr, "not: a thread of NOT's in %d not made: %#x\n", c->q.pid, st);
+        free(rq);
+    } else
+        done(rq, st);
 }
 
 static void created(struct call *c, int64_t r)
@@ -480,10 +486,22 @@ static void created(struct call *c, int64_t r)
     int tid = (int)r;
     struct thr *t = thread(c->q.pid, tid, 1);
     struct call *rq = c->v[6] ? remote_req(c) : c;  /* (the requester: another process's thread made) */
-    struct handle *h;
-    uint64_t hv = handle_new(rq->q.pid, H_THREAD, &h);
+    struct handle *h = 0;
     free(c->p);
     c->p = 0;
+    if (t && c->v[6] == 2) {            /* (NOT's own: no handle, nobody's client id to fill) */
+        t->suspend = 0;
+        t->frame = c->v[1];
+        t->teb = c->v[0];
+        uint64_t id[2] = { NT_ID(c->q.pid), NT_ID(tid) };
+        poke(c->q.pid, c->v[0] + 0x40, id, 16);
+        poke(c->q.pid, c->v[0] + 0x7D8, id, 16);
+        if (verbose)
+            fprintf(stderr, "not:   thread %d made by NOT\n", tid);
+        ct_done(c, STATUS_SUCCESS);
+        return;
+    }
+    uint64_t hv = handle_new(rq->q.pid, H_THREAD, &h);
     if (!t || !hv) {
         ct_done(c, STATUS_INSUFFICIENT_RESOURCES);    /* (the thread is parked for good: rare) */
         return;
@@ -580,6 +598,55 @@ static void remote_thread_go(struct call *c, struct call *held)
     held->v[3] = (uint8_t)arg(c, 7) != 0;
     held->v[6] = 1;
     delegate(held, teb_mapped, L_mmap, 0, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+}
+
+/* thread_inject: NOT starts a thread in a process (CONSRV's way: kernel32's console control routine on
+   Ctrl+C): on one of its threads, a stack mapped, then as NtCreateThread with entry(param) as its CONTEXT;
+   the routine ends with ExitThread (it must: its return address is 0) */
+#define INJ_STACK (256 * 1024)
+static void inj_stack(struct call *c, int64_t r)
+{
+    if (r < 0 && r > -4096) {
+        ct_done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    struct call *rq = remote_req(c);
+    uint8_t *ctx = calloc(1, CTX_SIZE + 40);
+    if (!ctx) {
+        ct_done(c, STATUS_NO_MEMORY);
+        return;
+    }
+    uint64_t base = (uint64_t)r, top = base + INJ_STACK;
+    *(uint32_t *)(ctx + CTX_FLAGS) = 0x100003;      /* CONTEXT_AMD64 | CONTROL | INTEGER */
+    *(uint16_t *)(ctx + CTX_SEGCS) = 0x33;
+    *(uint16_t *)(ctx + CTX_SEGSS) = 0x2B;
+    *(uint32_t *)(ctx + CTX_EFLAGS) = 0x202;
+    *(uint64_t *)(ctx + CTX_RCX) = rq->v[1];
+    *(uint64_t *)(ctx + CTX_RSP) = top - 0x1000 - 8;    /* (as after a call: its home space above) */
+    *(uint64_t *)(ctx + CTX_RIP) = rq->v[0];
+    uint64_t it[5] = { 0, 0, top, base, base };     /* INITIAL_TEB */
+    memcpy(ctx + CTX_SIZE, it, sizeof it);
+    c->p = ctx;
+    delegate(c, teb_mapped, L_mmap, 0, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+}
+
+static void inj_go(struct call *req, struct call *held)
+{
+    (void)req;
+    held->p = 0;
+    held->v[3] = 0;
+    held->v[6] = 2;
+    delegate(held, inj_stack, L_mmap, 0, INJ_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, (uint64_t)-1, 0);
+}
+
+int thread_inject(int pid, uint64_t entry, uint64_t param)
+{
+    struct call *rq = calloc(1, sizeof *rq);    /* (a requester of NOT's own: tag 0, answered by nobody) */
+    if (!rq || !entry)
+        return free(rq), 0;
+    rq->v[0] = entry, rq->v[1] = param;
+    remote_run(pid, rq, inj_go);
+    return 1;
 }
 
 void nt_create_thread(struct call *c)
