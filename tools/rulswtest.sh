@@ -313,7 +313,7 @@ if [ -e /bin/nthello.exe ]; then
   mp=$!
   mw() { i=0; while [ $i -lt 100 ] && [ "$(grep -c "$1" /tmp/menu.out)" -lt "${2:-1}" ]; do usleep 100000; i=$((i+1)); done; usleep 300000; }
   mw 'ntmenu: ready'
-  set -- $(sed -n 's/^ntmenu: items //p' /tmp/menu.out); FX=${1:-30} FY=${2:-40} EX=${3:-70}
+  set -- $(sed -n 's/^ntmenu: items //p' /tmp/menu.out); FX=${1:-30} FY=${2:-40} EX=${3:-70} DX=${4:-110}
   W="Menu in NOT"; I=/tmp/disp/input
   printf 'click 1 %s %s %s\n' $FX $FY "$W" >> $I; mw 'ntmenu: initpopup 4'
   if [ -n "$SHOT" ]; then for f in "/tmp/disp/$W.ppm" "/tmp/disp/#32768.ppm"; do echo "rulsw-mshot-begin"; base64 "$f"; echo "rulsw-mshot-end"; done; fi
@@ -327,6 +327,16 @@ if [ -e /bin/nthello.exe ]; then
   printf 'key 27 0 %s\nkey 27 0 %s\n' "$W" "$W" >> $I; usleep 500000
   printf 'click 2 150 120 %s\n' "$W" >> $I; mw 'ntmenu: initpopup 2' 3
   printf 'key 40 0 %s\nkey 13 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: tracked'
+  # Draw (0094): owner-drawn (green), hbmpItem (red), MFT_BITMAP (blue), HBMMENU_CALLBACK (magenta): in the popup's
+  # picture; down selects the owner-drawn item (drawn again, selected); escape twice
+  printf 'click 1 %s %s %s\n' $DX $FY "$W" >> $I; mw 'ntmenu: drawitem 604'; mw 'ntmenu: enteridle'
+  if [ -n "$SHOT" ]; then echo "rulsw-mshot-begin"; base64 "/tmp/disp/#32768.ppm"; echo "rulsw-mshot-end"; fi
+  hx=$(od -An -tx1 -v "/tmp/disp/#32768.ppm" 2>/dev/null | tr -d ' \n')
+  for cl in green:00ff00 red:ff0000 blue:0000ff magenta:ff00ff; do
+    case "$hx" in *${cl#*:}${cl#*:}${cl#*:}${cl#*:}*) echo "rulsw: menu picture ${cl%:*} seen";; *) echo "rulsw: menu picture ${cl%:*} missing";; esac
+  done
+  printf 'key 40 0 %s\n' "$W" >> $I; mw 'ntmenu: drawitem 601 state 1 '
+  printf 'key 27 0 %s\nkey 27 0 %s\n' "$W" "$W" >> $I; usleep 500000
   # Alt alone: the bar's first item (File), down opens it, escape twice; F10: the same, escape (0091)
   printf 'keydown 18 0 %s\nkeyup 18 0 %s\n' "$W" "$W" >> $I; mw 'ntmenu: enterloop 0' 5
   printf 'key 40 0 %s\n' "$W" >> $I; mw 'ntmenu: initpopup 4' 3
@@ -429,9 +439,9 @@ if [[ -n ${APP:-} ]]; then
   exit 0
 fi
 [[ -n ${SHOT:-} ]] && sed -n '/^rulsw-shot-begin$/,/^rulsw-shot-end$/p' "$c" | sed '1d;$d' | base64 -d > "$SHOT"
-if [[ -n ${SHOT:-} ]]; then   # (the menu: its window, its File popup open)
-  awk -v o="${SHOT%.ppm}" '/^rulsw-mshot-begin/{n++; f=o (n==1 ? ".menu" : ".popup") ".b64"; next} /^rulsw-mshot-end/{f=""} f{print > f}' "$c"
-  for k in menu popup; do [[ -f ${SHOT%.ppm}.$k.b64 ]] && base64 -d < "${SHOT%.ppm}.$k.b64" > "${SHOT%.ppm}.$k.ppm"; rm -f -- "${SHOT%.ppm}.$k.b64"; done
+if [[ -n ${SHOT:-} ]]; then   # (the menu: its window, its File popup open, its Draw popup)
+  awk -v o="${SHOT%.ppm}" '/^rulsw-mshot-begin/{n++; f=o (n==1 ? ".menu" : n==2 ? ".popup" : ".draw") ".b64"; next} /^rulsw-mshot-end/{f=""} f{print > f}' "$c"
+  for k in menu popup draw; do [[ -f ${SHOT%.ppm}.$k.b64 ]] && base64 -d < "${SHOT%.ppm}.$k.b64" > "${SHOT%.ppm}.$k.ppm"; rm -f -- "${SHOT%.ppm}.$k.b64"; done
 fi
 grep -a '^rulsw:' "$c"
 ok=1
@@ -564,6 +574,11 @@ if [[ ${#m2[@]} -gt 0 ]]; then
   for m in 'enterloop 1' 'exitloop 1' 'menuselect 0 flags 8090' 'menuselect 0 flags 90' 'menuselect closed' 'initpopup 4'; do
     need "^rulsw: ntmenu: $m\$"                                         # (0091: the loop's messages, Alt alone, F10)
   done
+  for m in 'measure 601 data 1234' 'measure 604 data 0' 'drawitem 601 state 0 size [0-9]* 24, its menu' 'drawitem 601 state 1 size [0-9]* 24, its menu' \
+           'drawitem 604 state 0 size 14 14, its menu' 'enteridle 2 a popup'; do
+    need "^rulsw: ntmenu: $m\$"                                         # (0094: owner-drawn and bitmap items, WM_ENTERIDLE)
+  done
+  for m in green red blue magenta; do need "^rulsw: menu picture $m seen\$"; done
   [ "$(grep -ac '^rulsw: ntmenu: syscommand f100$' "$c")" -ge 3 ] || { echo "rulswtest: Alt alone and F10 did not open the bar"; ok=0; }   # (and Alt+Space's)
   need '^rulsw: ntdlg status 0$'
   for m in 'device open' 'other code refused 1' '1 result 0 bytes [0-9]* Z:\\var\\lib\\not\\machine.reg' '2 result 1 bytes 0' \

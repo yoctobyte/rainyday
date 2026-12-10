@@ -5085,6 +5085,78 @@ static int item_enabled(uint32_t it)
 
 #define IT32(it, f) A32((it) + W32K_ITEM_##f)
 
+/* owner-drawn items (MFT_OWNERDRAW: WM_MEASUREITEM's size kept in ulX, ulWidth) and item bitmaps (hbmp:
+   MIIM_BITMAP's hbmpItem beside the text, or MFT_BITMAP's the item itself): a bitmap, one of the
+   HBMMENU_* glyphs, or HBMMENU_CALLBACK's (measured and drawn by the owner, as an owner-drawn item;
+   its size in cxBmp, cyBmp) */
+#define MFT_OWNERDRAW 0x100u
+#define HBMMENU_CALLBACK ((uint64_t)-1)
+#define OD_CX(it) IT32(it, ulX)
+#define OD_CY(it) IT32(it, ulWidth)
+enum { BMP_NONE, BMP_BITMAP, BMP_GLYPH, BMP_CALLBACK };
+
+static int item_owner_drawn(uint32_t it)
+{
+    return item_selectable(it) && (IT32(it, fType) & MFT_OWNERDRAW);
+}
+
+/* the owner's part of an item: 1 owner-drawn, 2 its bitmap HBMMENU_CALLBACK's, 0 neither */
+static int item_owner_part(uint32_t it)
+{
+    if (item_owner_drawn(it))
+        return 1;
+    return item_selectable(it) && A64(it + W32K_ITEM_hbmp) == HBMMENU_CALLBACK ? 2 : 0;
+}
+
+/* HBMMENU_*'s Marlett glyph (0: none drawn: HBMMENU_SYSTEM's, the window's icon) */
+static uint16_t hbmmenu_glyph(uint64_t h)
+{
+    switch (h) {
+    case 2: case 9: return '2';         /* MBAR_RESTORE, POPUP_RESTORE */
+    case 3: case 7: case 11: return '0';    /* MBAR_MINIMIZE(_D), POPUP_MINIMIZE */
+    case 5: case 6: case 8: return 'r';     /* MBAR_CLOSE(_D), POPUP_CLOSE */
+    case 10: return '1';                /* POPUP_MAXIMIZE */
+    default: return 0;
+    }
+}
+
+/* an item's bitmap: what it is, its size */
+static int item_bmp(uint32_t it, int32_t *cx, int32_t *cy)
+{
+    uint64_t h = item_selectable(it) ? A64(it + W32K_ITEM_hbmp) : 0;
+    *cx = *cy = 0;
+    if (!h)
+        return BMP_NONE;
+    if (h == HBMMENU_CALLBACK) {
+        *cx = (int32_t)IT32(it, cxBmp), *cy = (int32_t)IT32(it, cyBmp);
+        return BMP_CALLBACK;
+    }
+    if (h <= 11) {
+        *cx = *cy = menu_text_height() + 2;
+        return BMP_GLYPH;
+    }
+    return gdi_bitmap_size(h, cx, cy) ? BMP_BITMAP : BMP_NONE;
+}
+
+/* an item's bitmap drawn (its top left at x, y; a callback's is the owner's) */
+static void item_bmp_draw(uint32_t w, const int32_t clip[4], uint32_t it, int32_t x, int32_t y, uint32_t col)
+{
+    int32_t cx, cy;
+    int k = item_bmp(it, &cx, &cy);
+    uint64_t h = A64(it + W32K_ITEM_hbmp);
+    if (k == BMP_BITMAP)
+        gdi_frame_bitmap(w, clip, x, y, h, col);
+    else if (k == BMP_GLYPH && hbmmenu_glyph(h)) {
+        struct logfont mf;
+        uint16_t g = hbmmenu_glyph(h);
+        int32_t gh = 0;
+        lf_face(&mf, "Marlett", -(cy - 2), 400);
+        int32_t gw = gdi_frame_text_width(&mf, &g, 1, &gh);
+        gdi_frame_text(w, clip, x + (cx - gw) / 2, y + (cy - gh) / 2, &g, 1, &mf,
+                       h == 6 || h == 7 ? syscolor(C_BTNSHADOW) : col);     /* (_D: disabled) */
+    }
+}
+
 /* the bar's place in the window (window coordinates); 0: none */
 static int bar_rect(uint32_t w, int32_t r[4])
 {
@@ -5118,7 +5190,12 @@ static void bar_layout(uint32_t w)
         uint32_t it = menu_item(m, i);
         uint16_t t[256], acc[64];
         int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
-        int32_t th = 0, tw = gdi_frame_text_width(&lf, t, n, &th);
+        int32_t th = 0, tw = gdi_frame_text_width(&lf, t, n, &th), bw, bh;
+        int bk = item_bmp(it, &bw, &bh);
+        if (bk && (IT32(it, fType) & MFT_BITMAP))
+            tw = bw;                    /* (the bitmap is the item) */
+        else if (bk)
+            tw += bw + (n ? 4 : 0);
         int32_t cw = item_selectable(it) ? tw + 12 : 6;
         IT32(it, xItem) = (uint32_t)x, IT32(it, yItem) = (uint32_t)b[1];
         IT32(it, cxItem) = (uint32_t)cw, IT32(it, cyItem) = (uint32_t)(b[3] - b[1]);
@@ -5173,9 +5250,15 @@ static void bar_paint(uint32_t w)
             int32_t e[4] = { r[0], r[1] + 1, r[2], r[3] - 1 };
             ring(w, e, syscolor(C_BTNSHADOW), syscolor(C_BTNHIGHLIGHT));
         }
-        int32_t th = 0;
+        int32_t th = 0, bw, bh, tx = r[0] + 6 + on;
         gdi_frame_text_width(&lf, t, n, &th);
-        label_draw(w, r, r[0] + 6 + on, r[1] + (r[3] - r[1] - th) / 2 + on, t, n, ul, &lf, syscolor(C_MENUTEXT),
+        if (item_bmp(it, &bw, &bh)) {
+            item_bmp_draw(w, r, it, tx, r[1] + (r[3] - r[1] - bh) / 2 + on, syscolor(C_MENUTEXT));
+            if (IT32(it, fType) & MFT_BITMAP)
+                continue;
+            tx += bw + 4;
+        }
+        label_draw(w, r, tx, r[1] + (r[3] - r[1] - th) / 2 + on, t, n, ul, &lf, syscolor(C_MENUTEXT),
                    (IT32(it, fState) & MFS_GRAYED) != 0);
     }
 }
@@ -5186,26 +5269,47 @@ static void popup_layout(uint32_t m, int32_t *pw, int32_t *ph)
 {
     struct logfont lf;
     menu_font(&lf, 0);
-    int32_t ih = menu_text_height() + 6, y = POPUP_EDGE, lw = 0, aw = 0;
+    int32_t ih = menu_text_height() + 6, y = POPUP_EDGE, lw = 0, aw = 0, ow = 0, col = 20;
+    for (int i = 0; i < menu_count(m); i++) {     /* (the check column: as wide as the widest item bitmap) */
+        int32_t bw, bh;
+        uint32_t it = menu_item(m, i);
+        if (item_bmp(it, &bw, &bh) && !(IT32(it, fType) & MFT_BITMAP) && bw + 4 > col)
+            col = bw + 4;
+    }
     for (int i = 0; i < menu_count(m); i++) {
         uint32_t it = menu_item(m, i);
         uint16_t t[256], acc[64];
         int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
         int32_t th = 0, tw = gdi_frame_text_width(&lf, t, n, &th), at = na ? gdi_frame_text_width(&lf, acc, na, &th) : 0;
+        int32_t bw, bh, h = item_selectable(it) ? ih : 8;
+        int bk = item_bmp(it, &bw, &bh);
+        if (item_owner_drawn(it)) {     /* (as the owner measured it, beside the check column) */
+            tw = 0;
+            if ((int32_t)OD_CX(it) > ow)
+                ow = (int32_t)OD_CX(it);
+            h = OD_CY(it) ? (int32_t)OD_CY(it) : ih;
+        } else if (bk && (IT32(it, fType) & MFT_BITMAP)) {
+            tw = bw;                    /* (the bitmap is the item) */
+            if (bh + 4 > h)
+                h = bh + 4;
+        } else if (bk && bh + 4 > h)
+            h = bh + 4;
         if (tw > lw)
             lw = tw;
         if (at > aw)
             aw = at;
-        int32_t h = item_selectable(it) ? ih : 8;
         IT32(it, xItem) = POPUP_EDGE, IT32(it, yItem) = (uint32_t)y, IT32(it, cyItem) = (uint32_t)h;
         y += h;
     }
-    int32_t cw = 20 + lw + (aw ? 20 + aw : 0) + 20;
+    int32_t cw = col + lw + (aw ? 20 + aw : 0) + 20;
+    if (col + ow > cw)
+        cw = col + ow;
     for (int i = 0; i < menu_count(m); i++) {
         uint32_t it = menu_item(m, i);
         IT32(it, cxItem) = (uint32_t)cw;
-        IT32(it, dxTab) = (uint32_t)(20 + lw + 20);
+        IT32(it, dxTab) = (uint32_t)(col + lw + 20);
     }
+    A32(m + W32K_MENU_cxTextAlign) = (uint32_t)col;
     A32(m + W32K_MENU_cxMenu) = (uint32_t)(cw + 2 * POPUP_EDGE);
     A32(m + W32K_MENU_cyMenu) = (uint32_t)(y + POPUP_EDGE);
     *pw = cw + 2 * POPUP_EDGE;
@@ -5235,9 +5339,21 @@ static void popup_paint(uint32_t p, uint32_t m, int sel)
         }
         uint32_t fs = IT32(it, fState);
         int on = i == sel, grayed = (fs & MFS_GRAYED) != 0;
+        if (item_owner_drawn(it))       /* (the owner's: WM_DRAWITEM, ml_go's) */
+            continue;
         if (on)
             gdi_frame_fill(p, ir, syscolor(C_HIGHLIGHT));
         uint32_t col = syscolor(on ? C_HIGHLIGHTTEXT : C_MENUTEXT);
+        int32_t bcol = (int32_t)A32(m + W32K_MENU_cxTextAlign), bw, bh;
+        if (bcol < 20)
+            bcol = 20;
+        if (item_bmp(it, &bw, &bh)) {   /* (MFT_BITMAP's: the item; else in the check column, unless checked) */
+            int whole = (IT32(it, fType) & MFT_BITMAP) != 0;
+            if (whole || !(fs & MFS_CHECKED))
+                item_bmp_draw(p, ir, it, ir[0] + (whole ? bcol : (bcol - bw) / 2), ir[1] + (ir[3] - ir[1] - bh) / 2, col);
+            if (whole)
+                continue;
+        }
         uint16_t t[256], acc[64];
         int ul, na, n = item_label(it, t, 256, &ul, acc, &na);
         int32_t th = 0;
@@ -5246,14 +5362,14 @@ static void popup_paint(uint32_t p, uint32_t m, int sel)
         struct logfont bf = lf;
         if (fs & MFS_DEFAULT)
             bf.weight = 700;
-        label_draw(p, ir, ir[0] + 20, ty, t, n, ul, &bf, col, grayed && !on);
+        label_draw(p, ir, ir[0] + bcol, ty, t, n, ul, &bf, col, grayed && !on);
         if (na)
             label_draw(p, ir, ir[0] + (int32_t)IT32(it, dxTab), ty, acc, na, -1, &lf, col, grayed && !on);
         int32_t mh = 0;
         if (fs & MFS_CHECKED) {         /* (Marlett: a check, or a bullet for radio items) */
             uint16_t g = (IT32(it, fType) & MFT_RADIOCHECK) ? 'h' : 'a';
             int32_t gw = gdi_frame_text_width(&mf, &g, 1, &mh);
-            gdi_frame_text(p, ir, ir[0] + (20 - gw) / 2, ir[1] + (ir[3] - ir[1] - mh) / 2, &g, 1, &mf, col);
+            gdi_frame_text(p, ir, ir[0] + (bcol - gw) / 2, ir[1] + (ir[3] - ir[1] - mh) / 2, &g, 1, &mf, col);
         }
         if (menu_sub(it)) {
             uint16_t g = '8';
@@ -5340,6 +5456,11 @@ struct mloop {
     int nev, paints;                    /* (paints: WM_PAINTs sent since the last event, at most a few) */
     int entered, ms_pending, ms_lvl, ms_k, ms_mouse, exit_sel, exit_loop;    /* WM_ENTERMENULOOP sent; a WM_MENUSELECT to send
                                            (the newest selection); at the end: the closing WM_MENUSELECT, WM_EXITMENULOOP */
+    int meas_k;                         /* (a popup about to open: its next item to measure, WM_MEASUREITEM) */
+    uint32_t meas_it;
+    int od_k[ML_DEPTH];                 /* (each level painted: its next owner's part to draw, WM_DRAWITEM; 0 none) */
+    uint64_t od_hdc;
+    int idle;                           /* (WM_ENTERIDLE sent since the last event) */
 };
 
 static int ml_bar_sel(uint32_t w)
@@ -5401,8 +5522,10 @@ static void ml_redraw(int i)
 {
     if (i == 0 && ml->bar)
         nc_paint(ml->owner);
-    else if (ml->lv[i].p)
+    else if (ml->lv[i].p) {
         popup_paint(ml->lv[i].p, ml->lv[i].m, ml->lv[i].sel);
+        ml->od_k[i] = 1;                /* (its owner-drawn parts: ml_go's) */
+    }
 }
 
 /* levels from i on closed */
@@ -5578,6 +5701,7 @@ static void ml_show(int i)
     if (ml->lv[i].p) {
         ml->n = i + 1;
         popup_paint(ml->lv[i].p, ml->lv[i].m, -1);
+        ml->od_k[i] = 1;
     }
 }
 
@@ -5615,6 +5739,79 @@ static void ml_finish(void)
         free(l);
         done_value(c, value);
     }
+}
+
+/* WM_MEASUREITEM's answer: the item's size */
+static void ml_measured(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct mloop *l = state;
+    if (!status && len >= W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE + 32 && l->meas_it) {
+        const uint32_t *mis = (const uint32_t *)((const uint8_t *)res + W32K_WINDOWPROC_CALLBACK_ARGUMENTS_SIZE);
+        uint32_t cx = mis[3] > 4096 ? 4096 : mis[3], cy = mis[4] > 4096 ? 4096 : mis[4];   /* (itemWidth, itemHeight) */
+        if (item_owner_drawn(l->meas_it))
+            OD_CX(l->meas_it) = cx, OD_CY(l->meas_it) = cy;
+        else
+            IT32(l->meas_it, cxBmp) = cx, IT32(l->meas_it, cyBmp) = cy;
+    }
+    ml_next(c, state, res, len, status);
+}
+
+/* WM_DRAWITEM's done: its DC gone, what it drew shown */
+static void ml_drawn(struct call *c, void *state, const void *res, uint32_t len, uint32_t status)
+{
+    struct mloop *l = state;
+    gdi_batch_flush(c);
+    if (l->od_hdc)
+        gdi_dc_free(c, l->od_hdc);
+    l->od_hdc = 0;
+    display_flush();
+    ml_next(c, state, res, len, status);
+}
+
+/* the next owner's part of level i to draw, WM_DRAWITEM (ODT_MENU, a DC on the popup); 0: none left */
+static int ml_draw_owners(int i, int notify)
+{
+    uint32_t m = ml->lv[i].m, p = ml->lv[i].p;
+    for (int k = ml->od_k[i] - 1; p && notify && k < menu_count(m); k++) {
+        uint32_t it = menu_item(m, k);
+        int part = item_owner_part(it);
+        if (!part)
+            continue;
+        ml->od_k[i] = k + 2;
+        int32_t r[4] = { (int32_t)IT32(it, xItem), (int32_t)IT32(it, yItem), 0, 0 };
+        r[2] = r[0] + (int32_t)IT32(it, cxItem), r[3] = r[1] + (int32_t)IT32(it, cyItem);
+        if (part == 2) {                /* (HBMMENU_CALLBACK's: its bitmap's place) */
+            int32_t bw, bh, col = (int32_t)A32(m + W32K_MENU_cxTextAlign);
+            item_bmp(it, &bw, &bh);
+            if (col < 20)
+                col = 20;
+            if (IT32(it, fType) & MFT_BITMAP)
+                r[0] += col;
+            else
+                r[0] += (col - bw) / 2;
+            r[1] += (r[3] - r[1] - bh) / 2, r[2] = r[0] + bw, r[3] = r[1] + bh;
+        }
+        uint64_t hdc = gdi_dc_make(ml->c, p, 1);
+        if (!hdc)
+            return 0;
+        uint32_t fs = IT32(it, fState);
+        uint32_t st = (k == ml->lv[i].sel ? 0x1u : 0) | (fs & 0x1u ? 0x2u : 0) | (fs & 0x2u ? 0x4u : 0) |
+                      (fs & MFS_CHECKED ? 0x8u : 0) | (fs & MFS_DEFAULT ? 0x20u : 0);  /* ODS_SELECTED GRAYED DISABLED CHECKED DEFAULT */
+        uint8_t dis[64] = { 0 };        /* DRAWITEMSTRUCT */
+        uint32_t h32[5] = { 1 /* ODT_MENU */, 0, IT32(it, wID), 1 /* ODA_DRAWENTIRE */, st };
+        uint64_t hm = menu_handle(m), di = A64(it + W32K_ITEM_dwItemData);
+        memcpy(dis, h32, sizeof h32);
+        memcpy(dis + 24, &hm, 8);
+        memcpy(dis + 32, &hdc, 8);
+        memcpy(dis + 40, r, 16);
+        memcpy(dis + 56, &di, 8);
+        ml->od_hdc = hdc;
+        ml->busy = 1;
+        wnd_call(ml->c, ml->owner, 0x002B /* WM_DRAWITEM */, 0, 0, dis, 64, ml_drawn, ml);
+        return 1;
+    }
+    ml->od_k[i] = 0;
+    return 0;
 }
 
 static void ml_go(void)
@@ -5698,7 +5895,23 @@ static void ml_go(void)
             }
             continue;
         }
-        if (ml->open_pending == 2) {
+        if (ml->open_pending == 2) {    /* (its owner's parts measured first: WM_MEASUREITEM, ODT_MENU) */
+            uint32_t m = ml->lv[ml->n].m;
+            int k = ml->meas_k;
+            while (k < menu_count(m) && !item_owner_part(menu_item(m, k)))
+                k++;
+            if (k < menu_count(m) && alive) {
+                uint32_t it = menu_item(m, k);
+                ml->meas_k = k + 1;
+                ml->meas_it = it;
+                uint32_t mis[8] = { 1 /* ODT_MENU */, 0, IT32(it, wID), 0, (uint32_t)(menu_text_height() + 6), 0, 0, 0 };
+                uint64_t di = A64(it + W32K_ITEM_dwItemData);
+                memcpy(mis + 6, &di, 8);
+                ml->busy = 1;
+                wnd_call(ml->c, ml->owner, 0x002C /* WM_MEASUREITEM */, 0, 0, mis, 32, ml_measured, ml);
+                return;
+            }
+            ml->meas_k = 0, ml->meas_it = 0;
             ml->open_pending = 0;
             ml_show(ml->n);
             if (ml->kbd && ml->n)       /* (opened by a key: its first item selected) */
@@ -5706,6 +5919,12 @@ static void ml_go(void)
             ml->kbd = 0;
             continue;
         }
+        int drawing = 0;
+        for (int i = 0; i < ml->n && !drawing; i++)
+            if (ml->od_k[i])
+                drawing = ml_draw_owners(i, alive);
+        if (drawing)
+            return;
         struct gthr *t = thread_of(ml->owner);
         uint32_t pw = t && ml->paints < 16 ? paint_window(t, 0) : 0;
         if (pw) {                       /* (the owner's thread's windows painted meanwhile, as Windows' loop does) */
@@ -5714,9 +5933,17 @@ static void ml_go(void)
             wnd_call(ml->c, pw, WM_PAINT, 0, 0, 0, -1, ml_next, ml);
             return;
         }
+        if (!ml->nev && !ml->idle && notify) {     /* WM_ENTERIDLE (MSGF_MENU, the newest popup) once it waits */
+            ml->idle = 1;
+            uint32_t top = ml->n ? ml->lv[ml->n - 1].p : 0;
+            ml->busy = 1;
+            wnd_call(ml->c, ml->owner, 0x0121 /* WM_ENTERIDLE */, 2, top ? hwnd_of(top) : 0, 0, -1, ml_next, ml);
+            return;
+        }
         if (!ml->nev)
             return;
         ml->paints = 0;
+        ml->idle = 0;
         struct mlev e = ml->ev[0];
         memmove(ml->ev, ml->ev + 1, (size_t)--ml->nev * sizeof ml->ev[0]);
         if (e.type == EV_PTR)

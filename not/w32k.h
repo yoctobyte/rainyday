@@ -60,6 +60,8 @@ uint32_t gdi_realize_palette(uint64_t hdc);
 int gdi_count(int pid);
 int gdi_has_family(const char *name);                  /* (nt_font.c's faces: that family there) */
 void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref);     /* (window coordinates) */
+int gdi_bitmap_size(uint64_t hbm, int32_t *cx, int32_t *cy);
+void gdi_frame_bitmap(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, uint64_t hbm, uint32_t fg);   /* (window coordinates) */
 void gdi_frame_dither(uint32_t w, const int32_t r[4], uint32_t c0, uint32_t c1);
 int32_t gdi_frame_text(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, const uint16_t *s, int n,
                        const struct logfont *lf, uint32_t colorref);

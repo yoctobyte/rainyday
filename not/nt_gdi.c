@@ -2181,6 +2181,55 @@ void gdi_frame_fill(uint32_t w, const int32_t r[4], uint32_t colorref)
     }
 }
 
+/* a bitmap's size; 0: no such bitmap */
+int gdi_bitmap_size(uint64_t hbm, int32_t *cx, int32_t *cy)
+{
+    struct gobj *o = gobj_get(hbm, LO_BITMAP);
+    if (!o || !o->bm)
+        return 0;
+    *cx = o->bm->width, *cy = o->bm->height;
+    return 1;
+}
+
+/* a bitmap drawn at x, y in window w (window coordinates), within clip (0: the window): its alpha
+   (premultiplied) blended where it has one; a monochrome one's black in fg (COLORREF), its white left (menus' check
+   bitmaps, HBMMENU_* glyphs) */
+void gdi_frame_bitmap(uint32_t w, const int32_t clip[4], int32_t x, int32_t y, uint64_t hbm, uint32_t fg)
+{
+    struct gobj *o = gobj_get(hbm, LO_BITMAP);
+    struct target t;
+    if (!o || !o->bm || !o->bm->px || frame_target(w, clip, &t))
+        return;
+    struct surf *b = o->bm;
+    int32_t x0 = t.ox + x, y0 = t.oy + y, x1 = x0 + b->width, y1 = y0 + b->height;
+    if (x0 < t.clip[0]) x0 = t.clip[0];
+    if (y0 < t.clip[1]) y0 = t.clip[1];
+    if (x1 > t.clip[2]) x1 = t.clip[2];
+    if (y1 > t.clip[3]) y1 = t.clip[3];
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    uint32_t f = to_px(fg);
+    for (int32_t yy = y0; yy < y1; yy++)
+        for (int32_t xx = x0; xx < x1; xx++) {
+            size_t si = (size_t)(yy - t.oy - y) * (size_t)b->width + (size_t)(xx - t.ox - x);
+            uint32_t sp = b->px[si] & 0xFFFFFF, *dp = &t.s->px[(size_t)yy * (size_t)t.s->width + (size_t)xx];
+            if (o->bpp == 1) {
+                if (!sp)
+                    *dp = f;
+            } else if (b->a) {
+                uint32_t a = b->a[si], d = *dp, r = 0;
+                for (int sh = 0; sh < 24; sh += 8) {    /* (premultiplied, as AlphaBlend's AC_SRC_ALPHA) */
+                    uint32_t v = ((sp >> sh) & 0xFF) + ((d >> sh) & 0xFF) * (255 - a) / 255;
+                    r |= (v > 255 ? 255 : v) << sh;
+                }
+                *dp = r;
+            } else
+                *dp = sp;
+        }
+    int32_t d[4] = { x0, y0, x1, y1 };
+    display_damage(t.top, d);
+}
+
 /* every other pixel one colour, the rest the other (as the 0x55AA brush): window coordinates */
 void gdi_frame_dither(uint32_t w, const int32_t r[4], uint32_t c0, uint32_t c1)
 {

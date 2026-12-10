@@ -34,3 +34,6 @@ pixels seen in the popup's image) and a bitmap item passes in rulswtest.
 ## Log
 
 - 2026-12-10: opened.
+- 2026-12-10: open -> working. started (NOT session)
+- 2026-12-10: Popups: MFT_OWNERDRAW items measured (WM_MEASUREITEM, ODT_MENU, before the popup shows; size kept in the item's ulX/ulWidth) and drawn (WM_DRAWITEM, a DC on the popup, ODS_* state; after NOT paints the popup, again on each selection), as steps of the menu loop. Item bitmaps: hbmpItem in the check column (it widens to the widest), MFT_BITMAP items, HBMMENU_* glyphs (Marlett; HBMMENU_SYSTEM's icon not drawn), HBMMENU_CALLBACK measured and drawn by the owner; bar items show bitmaps too (gdi_frame_bitmap: 32-bit with premultiplied alpha, monochrome in the text colour). WM_ENTERIDLE (MSGF_MENU, the newest popup) when the loop waits. ntmenu's Draw popup checked in rulswtest: messages, sizes, and the four colours in the popup's picture (SHOT keeps it as .draw.ppm). Not done: owner-drawn items on the bar itself (laid out outside the loop: text only).
+- 2026-12-10: working -> done. ntmenu's owner-drawn and bitmap items pass
