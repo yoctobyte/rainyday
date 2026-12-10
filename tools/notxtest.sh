@@ -45,6 +45,14 @@ install -D -m 755 "$b/peload" "$tree/usr/lib/not/peload"
 install -D -m 755 "$b/not-x11" "$tree/usr/lib/not/not-x11"
 install -D -m 755 "$b/ntpaint.exe" "$tree/bin/ntpaint.exe"
 install -D -m 755 "$b/xclipmini" "$tree/bin/xclipmini"
+mkdir -p "$tree/share"; python3 - "$tree/share/clip.png" <<'EOP' || exit 1   # (the host's image: 40x30, x*6 y*8 100; zlib's own coding)
+import sys, zlib, struct
+w, h = 40, 30
+raw = b''.join(b'\0' + b''.join(bytes((x * 6, y * 8, 100)) for x in range(w)) for y in range(h))
+c = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+open(sys.argv[1], 'wb').write(b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) +
+                              c(b'IDAT', zlib.compress(raw, 9)) + c(b'IEND', b''))
+EOP
 s32=$tree/usr/lib/not/c/ReactOS/system32; mkdir -p "$s32" "$tree/var/lib/not"
 for f in "${ros_files[@]}"; do cp "$ros/$f" "$s32/" || exit 1; done
 [[ -n ${sxs:-} && -d $sxs ]] && { mkdir -p "$tree/usr/lib/not/c/ReactOS/winsxs/manifests"; cp "$sxs"/*.manifest "$tree/usr/lib/not/c/ReactOS/winsxs/manifests/"; }
@@ -93,6 +101,12 @@ sleep 1
 timeout 30 ntpaint.exe clip > /tmp/clip.out 2>&1; sed 's/^/notx: /' /tmp/clip.out
 sleep 1
 echo "notx: host clip [$(xclipmini get | tr '\n' '|')]"
+xclipmini setimg /share/clip.png > /dev/null &   # (an image both ways: a host program's PNG; ours stored, its bytes plain)
+sleep 1
+timeout 30 ntpaint.exe clipimg > /tmp/clipimg.out 2>&1; sed 's/^/notx: /' /tmp/clipimg.out
+sleep 1
+xclipmini get image/png > /tmp/o.png
+echo "notx: host image $(od -An -tx1 -j 16 -N 8 /tmp/o.png | tr -d ' \n') $(od -An -tx1 -j 48 -N 4 /tmp/o.png | tr -d ' \n')"
 grep -v 'ros: ' /tmp/not.log | sed 's/^/notx: log: /' | tail -30   # (NOT's own lines; ReactOS's debug output left out)
 grep -E '\(EE\)' /tmp/Xorg.log | head -5 | sed 's/^/xorg: /'
 echo NOTX-DONE
@@ -136,6 +150,9 @@ need '^notx: ntpaint: the background white, the rectangle red, its edges exact'
 need '^notx: ntpaint status 0'
 need '^notx: ntpaint: clip got \[from the host\\r\\nline 2 ä\]'   # (the host's text in a Windows program, CR LF lines)
 need '^notx: host clip \[from windows|zwei ü|\]'                  # (and its text in the host's clipboard)
+need '^notx: ntpaint: clipimg dib 40x30 top left 000064 bottom right eae864$'   # (the host's PNG as CF_DIB)
+need '^notx: ntpaint: clipimg bitmap 40x30$'                       # (and as CF_BITMAP, made from it)
+need '^notx: host image 0000000300000002 00010203$'                # (a Windows bitmap as image/png: 3x2, 1,2,3 first)
 # the screen: client area at 4,22 (the window at 0,0); white at client 5,5, red at 20,20 and 49,29, white at 50,30
 if [[ -f $shot ]]; then
   r=$(python3 -I - "$shot" <<'EOP'

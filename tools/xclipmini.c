@@ -2,7 +2,9 @@
    (tools/not-x11-test.sh): "set TEXT" owns it and serves TEXT as
    UTF8_STRING until another takes it (then ends); "setbig N" the same with
    N bytes (lines "line K" numbered from 1, cut at N) in INCR's pieces of
-   4096 (as GTK's and Qt's owners do with large ones); "get [TARGET]" prints
+   4096 (as GTK's and Qt's owners do with large ones); "setimg FILE" the
+   file as image/png (TARGETS answered: TARGETS, image/png), in INCR's
+   pieces too; "get [TARGET]" prints
    what its owner gives as TARGET (UTF8_STRING; or STRING), "none" when
    there is no owner or it refuses.
      cc -O2 -o xclipmini tools/xclipmini.c $(pkg-config --cflags --libs xcb) */
@@ -23,9 +25,10 @@ static xcb_atom_t atom(const char *n)
 
 int main(int argc, char **argv)
 {
-    int big = argc > 1 && !strcmp(argv[1], "setbig");
+    int img = argc > 1 && !strcmp(argv[1], "setimg");
+    int big = (argc > 1 && !strcmp(argv[1], "setbig")) || img;
     if (argc < 2 || (strcmp(argv[1], "set") && strcmp(argv[1], "get") && !big) || ((!strcmp(argv[1], "set") || big) && argc < 3)) {
-        fprintf(stderr, "usage: xclipmini set TEXT | setbig N | get [TARGET]\n");
+        fprintf(stderr, "usage: xclipmini set TEXT | setbig N | setimg FILE | get [TARGET]\n");
         return 2;
     }
     x = xcb_connect(0, 0);
@@ -41,8 +44,16 @@ int main(int argc, char **argv)
         size_t tn = strlen(t), sent = 0;
         char *bt = 0;
         xcb_window_t to = 0;            /* (an INCR transfer going on: its requestor, property) */
-        xcb_atom_t to_prop = 0, incr = atom("INCR");
-        if (big) {
+        xcb_atom_t to_prop = 0, incr = atom("INCR"), png = atom("image/png"), targets = atom("TARGETS"),
+                   dtype = img ? png : utf8;
+        if (img) {
+            FILE *f = fopen(argv[2], "rb");
+            bt = malloc(64 << 20);
+            tn = f && bt ? fread(bt, 1, 64 << 20, f) : 0;
+            if (f)
+                fclose(f);
+            t = bt;
+        } else if (big) {
             tn = (size_t)strtoul(argv[2], 0, 10);
             bt = malloc(tn + 32);
             size_t k = 0;
@@ -63,7 +74,7 @@ int main(int argc, char **argv)
                 xcb_property_notify_event_t *pe = (xcb_property_notify_event_t *)e;
                 if (pe->window == to && pe->atom == to_prop && pe->state == XCB_PROPERTY_DELETE) {
                     uint32_t n = tn - sent > 4096 ? 4096 : (uint32_t)(tn - sent);
-                    xcb_change_property(x, XCB_PROP_MODE_REPLACE, to, to_prop, utf8, 8, n, t + sent);
+                    xcb_change_property(x, XCB_PROP_MODE_REPLACE, to, to_prop, dtype, 8, n, t + sent);
                     sent += n;
                     if (!n)
                         to = 0;
@@ -74,7 +85,10 @@ int main(int argc, char **argv)
                 xcb_selection_request_event_t *r = (xcb_selection_request_event_t *)e;
                 xcb_selection_notify_event_t n = { XCB_SELECTION_NOTIFY, 0, 0, r->time, r->requestor, r->selection,
                                                    r->target, r->property };
-                if (r->target == utf8 && big) {
+                if (r->target == targets && img) {
+                    xcb_atom_t tl[2] = { targets, png };
+                    xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, r->property, XCB_ATOM_ATOM, 32, 2, tl);
+                } else if (r->target == dtype && big) {
                     uint32_t ev2 = XCB_EVENT_MASK_PROPERTY_CHANGE, size = (uint32_t)tn;
                     xcb_change_window_attributes(x, r->requestor, XCB_CW_EVENT_MASK, &ev2);
                     xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, r->property, incr, 32, 1, &size);

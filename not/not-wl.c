@@ -60,9 +60,9 @@ static void tell(uint32_t type, uint64_t id, uint64_t owner, int32_t a0, int32_t
 }
 
 /* a message to NOT with an fd attached (BKM_CLIP's text) */
-static void tell_fd(uint32_t type, int32_t a0, int32_t kind, int fd)
+static void tell_fd(uint32_t type, int32_t a0, int32_t a1, int32_t kind, int fd)
 {
-    struct bkmsg m = { type, 0, 0, 0, { a0, 0, 0, 0 }, kind, 0 };
+    struct bkmsg m = { type, 0, 0, 0, { a0, a1, 0, 0 }, kind, 0 };
     if (!greeted)
         return;
     union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(int))]; } cm;
@@ -594,15 +594,19 @@ static void focus_update(void)
     }
 }
 
-/* ---- the clipboard (BKM_CLIP): NOT's text as our wl_data_source, the selection; the host's selection read
-   through a pipe (its text/plain;charset=utf-8, else UTF8_STRING or text/plain) ---- */
+/* ---- the clipboard (BKM_CLIP): NOT's text and image (PNG) as our wl_data_source, the selection; the host's
+   selection read through a pipe (its text/plain;charset=utf-8, else UTF8_STRING or text/plain), then its
+   image/png through another ---- */
 
 static uint32_t src;                    /* ours, while it is the selection */
-static char *clip_text;
-static uint32_t clip_len;
-static struct offer { uint32_t id; int kinds; } offers[8];     /* kinds: 1 utf-8 text/plain, 2 UTF8_STRING, 4 text/plain */
+static char *clip_text, *clip_png;
+static uint32_t clip_len, clip_png_len;
+static struct offer { uint32_t id; int kinds; } offers[8];     /* kinds: 1 utf-8 text/plain, 2 UTF8_STRING, 4 text/plain,
+                                                                   8 image/png */
 static uint32_t sel_offer;              /* the selection's offer (kept till the next) */
-static int sel_fd = -1;                 /* its text coming */
+static int sel_fd = -1;                 /* its text or image coming */
+static int sel_png, sel_text_sent;      /* (the image's coming; the text went before it) */
+static int clip_dirty;                  /* (NOT's changed: the selection to set) */
 static char *sel_buf;
 static size_t sel_len, sel_cap;
 
@@ -623,40 +627,67 @@ static void offer_drop(uint32_t id)
         req(id, 2, "");                 /* wl_data_offer.destroy */
 }
 
+/* NOT's: its text (kind 1), its image (kind 2, a PNG; a[1]: with the text, not instead), nothing (kind 0) */
 static void clip_offer(const struct bkmsg *m, int fd)
 {
-    free(clip_text);
-    clip_text = 0;
-    clip_len = 0;
-    if (m->kind == 1 && fd >= 0 && m->a[0] >= 0 && (clip_text = malloc((size_t)m->a[0] + 1))) {
-        clip_len = (uint32_t)m->a[0];
-        if (pread(fd, clip_text, clip_len, 0) != (ssize_t)clip_len) {
-            free(clip_text);
-            clip_text = 0;
-            clip_len = 0;
+    char **to = m->kind == 2 ? &clip_png : &clip_text;
+    uint32_t *to_len = m->kind == 2 ? &clip_png_len : &clip_len;
+    if (m->kind != 2 || !m->a[1]) {     /* (a new offer: the old one gone) */
+        free(clip_text), free(clip_png);
+        clip_text = clip_png = 0, clip_len = clip_png_len = 0;
+    }
+    if ((m->kind == 1 || m->kind == 2) && fd >= 0 && m->a[0] >= 0 && (*to = malloc((size_t)m->a[0] + 1))) {
+        *to_len = (uint32_t)m->a[0];
+        if (pread(fd, *to, *to_len, 0) != (ssize_t)*to_len) {
+            free(*to);
+            *to = 0, *to_len = 0;
         }
     }
+    clip_dirty = 1;                     /* (set when NOT's messages pause: its image follows its text, and the
+                                           compositor takes one selection a serial) */
+}
+
+static void clip_publish(void)
+{
+    clip_dirty = 0;
     if (!data_dev)
         return;
     if (src)
         req(src, 1, "");                /* (the old one: destroyed) */
     src = 0;
-    if (!clip_text) {
+    if (!clip_text && !clip_png) {
         req(data_dev, 1, "ou", 0, last_serial);        /* set_selection: none */
         return;
     }
     src = new_id();
     req(data_mgr, 0, "n", src);         /* create_data_source */
     static const char *const mimes[] = { "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING" };
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; clip_text && i < 5; i++)
         req(src, 0, "s", mimes[i]);
+    if (clip_png)
+        req(src, 0, "s", "image/png");
     req(data_dev, 1, "ou", src, last_serial);
 }
 
-/* the selection's text read (as it comes): at its end, NOT's */
+/* the offer's data as mime asked for, through a pipe (png: its image) */
+static void sel_receive(uint32_t id, const char *mime, int png)
+{
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0)
+        return;
+    if (sel_fd >= 0)
+        close(sel_fd);
+    sel_fd = p[0], sel_png = png;
+    sel_len = 0;
+    req(id, 1, "sh", mime, p[1]);       /* receive */
+    flush_out();
+    close(p[1]);
+}
+
+/* the selection's text or image read (as it comes): at its end, NOT's */
 static void sel_read(void)
 {
-    if (sel_len + 65536 > sel_cap && sel_cap < (16u << 20)) {
+    if (sel_len + 65536 > sel_cap && sel_cap < (64u << 20)) {
         char *b = realloc(sel_buf, sel_cap ? sel_cap * 2 : 65536);
         if (b)
             sel_buf = b, sel_cap = sel_cap ? sel_cap * 2 : 65536;
@@ -671,11 +702,16 @@ static void sel_read(void)
     close(sel_fd);
     sel_fd = -1;
     int fd = memfd_create("not-wl-clip", MFD_CLOEXEC);
-    if (fd >= 0 && write(fd, sel_buf, sel_len) == (ssize_t)sel_len)
-        tell_fd(BKM_CLIP, (int32_t)sel_len, 1, fd);
+    if (fd >= 0 && write(fd, sel_buf, sel_len) == (ssize_t)sel_len) {
+        tell_fd(BKM_CLIP, (int32_t)sel_len, sel_png ? sel_text_sent : 0, sel_png ? 2 : 1, fd);
+        sel_text_sent |= !sel_png;
+    }
     if (fd >= 0)
         close(fd);
     sel_len = 0;
+    struct offer *o = offer_of(sel_offer);
+    if (!sel_png && o && (o->kinds & 8))
+        sel_receive(sel_offer, "image/png", 1);     /* (then its image) */
 }
 
 /* the host's selection changed (offer 0: none) */
@@ -688,16 +724,11 @@ static void selection(uint32_t id)
     if (!o || src)                      /* (none, or ours: nothing new) */
         return;
     const char *mime = o->kinds & 1 ? "text/plain;charset=utf-8" : o->kinds & 2 ? "UTF8_STRING" : o->kinds & 4 ? "text/plain" : 0;
-    int p[2];
-    if (!mime || pipe2(p, O_CLOEXEC) < 0)
-        return;
-    if (sel_fd >= 0)
-        close(sel_fd);
-    sel_fd = p[0];
-    sel_len = 0;
-    req(id, 1, "sh", mime, p[1]);       /* receive */
-    flush_out();
-    close(p[1]);
+    sel_text_sent = 0;
+    if (mime)
+        sel_receive(id, mime, 0);
+    else if (o->kinds & 8)
+        sel_receive(id, "image/png", 1);
 }
 
 static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
@@ -763,14 +794,18 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
     if ((of = offer_of(obj))) {
         if (op == 0) {                  /* offer: a MIME type */
             const char *t = (const char *)a + 4;
-            of->kinds |= !strcmp(t, "text/plain;charset=utf-8") ? 1 : !strcmp(t, "UTF8_STRING") ? 2 : !strcmp(t, "text/plain") ? 4 : 0;
+            of->kinds |= !strcmp(t, "text/plain;charset=utf-8") ? 1 : !strcmp(t, "UTF8_STRING") ? 2 : !strcmp(t, "text/plain") ? 4
+                       : !strcmp(t, "image/png") ? 8 : 0;
         }
         return;
     }
     if (src && obj == src) {
-        if (op == 1 && fd >= 0) {       /* send: our text into the fd */
-            for (uint32_t at = 0; clip_text && at < clip_len;) {
-                ssize_t k = write(fd, clip_text + at, clip_len - at);
+        if (op == 1 && fd >= 0) {       /* send: our text, or image, into the fd */
+            int png = !strcmp((const char *)a + 4, "image/png");
+            const char *d = png ? clip_png : clip_text;
+            uint32_t dn = png ? clip_png_len : clip_len;
+            for (uint32_t at = 0; d && at < dn;) {
+                ssize_t k = write(fd, d + at, dn - at);
                 if (k < 0 && errno == EINTR)
                     continue;
                 if (k <= 0)
@@ -780,9 +815,9 @@ static void event(uint32_t obj, uint32_t op, const uint8_t *a, size_t n, int fd)
         } else if (op == 2) {           /* cancelled: another's selection now */
             req(src, 1, "");
             src = 0;
-            free(clip_text);
-            clip_text = 0;
-            clip_len = 0;
+            free(clip_text), free(clip_png);
+            clip_text = clip_png = 0;
+            clip_len = clip_png_len = 0;
         }
         if (fd >= 0)
             close(fd);
@@ -1314,6 +1349,8 @@ static void handle(const struct bkmsg *m, const char *data, int fd)
         clip_offer(m, fd);
         break;
     case BKM_SYNC: {
+        if (clip_dirty)
+            clip_publish();
         int i = 0;
         while (i < 64 && sync_cb[i])
             i++;
@@ -1420,10 +1457,15 @@ int main(int argc, char **argv)
     for (;;) {
         flush_out();
         struct pollfd p[4] = { { sock, POLLIN, 0 }, { wl, POLLIN, 0 }, { ch.fd, POLLIN, 0 }, { sel_fd, POLLIN, 0 } };
-        if (poll(p, 4, -1) < 0) {
+        int r = poll(p, 4, clip_dirty ? 30 : -1);
+        if (r < 0) {
             if (errno == EINTR)
                 continue;
             return 1;
+        }
+        if (!r && clip_dirty) {
+            clip_publish();
+            continue;
         }
         if (p[0].revents & (POLLIN | POLLHUP | POLLERR))
             read_not();

@@ -70,6 +70,8 @@ int gdi_draw_icon(uint64_t hdc, int32_t x, int32_t y, int32_t cx, int32_t cy, ui
 uint64_t gdi_bitmap_copy(int pid, uint64_t h);      /* a new bitmap, pid's, with h's pixels (0: none) */
 uint8_t *gdi_bitmap_dib(uint64_t h, uint32_t *n);   /* the clipboard's: a bitmap as a packed 32-bit DIB (malloc'd) */
 uint64_t gdi_dib_bitmap(const uint8_t *p, size_t n);    /* a packed DIB as a bitmap of the system's (0: not read) */
+uint8_t *gdi_pixels_dib(const uint32_t *px, int32_t w, int32_t h, uint32_t *n);    /* 0x00RRGGBB as a packed DIB */
+uint32_t *gdi_dib_pixels(const uint8_t *p, size_t n, int32_t *w, int32_t *h);      /* and back (0: not read) */
 void gdi_bitmap_drop(uint64_t h);                   /* (one of those let go) */
 void gdi_system_font_info(uint8_t *tm60, int32_t *cx, int32_t *cy);    /* gpsi's: TEXTMETRICW, cxSysFontChar, cySysFontChar */
 int win_call_one_param(struct call *c, uint64_t param, uint32_t routine);    /* nt_win.c's routines (1: answered) */

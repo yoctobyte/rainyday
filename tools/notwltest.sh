@@ -141,7 +141,7 @@ need '^notwl: ntpaint: the background white, the rectangle red, its edges exact'
 need '^notwl: ntpaint status 0'
 for l in 'hello, positions the compositor.s' 'window shown, synced' 'shape, warp, cursor taken' \
          'file chooser: a path chosen' 'file chooser: cancelled' 'clipboard: offered' 'clipboard: ours read by another program (its focus)' \
-         'clipboard: the other.s read back (focus ours again)' 'window gone, the helper answers' 'the helper ends with NOT'; do
+         'clipboard: the other.s read back (focus ours again)' 'clipboard: its image with the text (image/png, after it)' 'window gone, the helper answers' 'the helper ends with NOT'; do
   need "^notwl: helper: $l\$"
 done
 need '^notwl: helper test status 0'

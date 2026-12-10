@@ -54,6 +54,8 @@ static int get(uint32_t type, struct bkmsg *m, char *body, int ms)
 }
 
 /* the next BKM_CLIP's text (its fd's) into t; its length (-1: none in ms) */
+static int clip_kind, clip_add;        /* (the last BKM_CLIP's kind, its a[1]) */
+
 static int get_clip(char *t, size_t n, int ms)
 {
     for (;;) {
@@ -78,6 +80,7 @@ static int get_clip(char *t, size_t n, int ms)
                 close(fd);
             continue;
         }
+        clip_kind = m.kind, clip_add = m.a[1];
         int len = m.a[0] >= 0 && (size_t)m.a[0] < n ? (int)pread(fd, t, (size_t)m.a[0], 0) : -1;
         close(fd);
         if (len >= 0)
@@ -201,6 +204,14 @@ int main(int argc, char **argv)
     if (n2 < 0 || strcmp(got, "from NOT\nline two"))
         printf("notwl: helper: (second helper's hello %d; got %d [%s])\n", ok2, n2, got);
     put_clip("from the other");
+    static char img[200000], img2[sizeof img + 1];      /* (and an image with it: bytes the helpers pass as they are) */
+    for (size_t i = 0; i < sizeof img; i++)
+        img[i] = (char)(i * 7 + i / 251);
+    int ifd = memfd_create("clipimg", 0);
+    if (ifd < 0 || write(ifd, img, sizeof img) != (ssize_t)sizeof img)
+        exit(2);
+    put(BKM_CLIP, 0, 0, (int32_t)sizeof img, 1, 0, 0, 2, 0, 0, ifd);
+    close(ifd);
     sync_ok(11);
     s = s1;                             /* (the other still there: a selection goes with its owner, on Wayland) */
     put(BKM_SHOW, 0x1234, 0, 0, 0, 0, 0, 0, 0, 0, -1);  /* (shown again: the compositor's focus ours, its selection with it) */
@@ -210,6 +221,11 @@ int main(int argc, char **argv)
     check(n1 >= 0 && !strcmp(got, "from the other"), "clipboard: the other's read back (focus ours again)");
     if (n1 < 0 || strcmp(got, "from the other"))
         printf("notwl: helper: (got %d [%s])\n", n1, got);
+    int k1 = clip_kind, ni = get_clip(img2, sizeof img2, 8000);
+    check(k1 == 1 && ni == (int)sizeof img && clip_kind == 2 && clip_add == 1 && !memcmp(img, img2, sizeof img),
+          "clipboard: its image with the text (image/png, after it)");
+    if (ni != (int)sizeof img || clip_kind != 2)
+        printf("notwl: helper: (image: %d bytes, kind %d add %d)\n", ni, clip_kind, clip_add);
     s = s2;
     put(BKM_DESTROY, 0x5678, 0, 0, 0, 0, 0, 0, 0, 0, -1);
     sync_ok(12);

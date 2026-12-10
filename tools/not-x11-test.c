@@ -61,8 +61,9 @@ static uint32_t wait_for(uint32_t type, struct bkmsg *r, char *body, size_t n)
 }
 
 /* the helper's next BKM_CLIP: its text (from the fd) into t; its length (-1: none, or no fd) */
-static char *clip_all;                  /* (the last text whole, however long) */
+static char *clip_all;                  /* (the last text or image whole, however long; its kind) */
 static size_t clip_all_n;
+static int clip_kind, clip_add;
 
 static int wait_clip(char *t, size_t n)
 {
@@ -86,6 +87,7 @@ static int wait_clip(char *t, size_t n)
                 close(fd);
             continue;
         }
+        clip_kind = r.kind, clip_add = r.a[1];
         free(clip_all);
         clip_all = fd >= 0 && r.a[0] >= 0 ? malloc((size_t)r.a[0] + 1) : 0;
         clip_all_n = clip_all && pread(fd, clip_all, (size_t)r.a[0], 0) == r.a[0] ? (size_t)r.a[0] : 0;
@@ -111,6 +113,18 @@ static void clip_offer(const char *t)
     sendm(BKM_CLIP, 0, 0, t ? (int32_t)strlen(t) : 0, 0, 0, 0, t ? 1 : 0, 0, fd);
     if (fd >= 0)
         close(fd);
+}
+
+/* NOT's clipboard image (a PNG's bytes) offered; add: with the text just offered */
+static void clip_offer_img(const char *p, size_t n, int add)
+{
+    int fd = memfd_create("clipimg", 0);
+    if (fd < 0 || write(fd, p, n) != (ssize_t)n) {
+        perror("memfd");
+        exit(1);
+    }
+    sendm(BKM_CLIP, 0, 0, (int32_t)n, add, 0, 0, 2, 0, fd);
+    close(fd);
 }
 
 /* a command's output's first line (its \n cut) */
@@ -337,6 +351,36 @@ int main(int argc, char **argv)
               clip_all_n == 300000 && !strncmp(clip_all, "line 1\nline 2\n", 14) && strstr(clip_all, "\nline 20000\n"));
         if (clip_all_n != 300000)
             printf("not-x11-test: (large: %zu bytes)\n", clip_all_n);
+        const char *im = getenv("CLIPIMG");     /* images: image/png both ways */
+        FILE *imf = im ? fopen(im, "rb") : 0;
+        static char img[1 << 20];
+        size_t imn = imf ? fread(img, 1, sizeof img, imf) : 0;
+        if (imf)
+            fclose(imf);
+        if (imn) {
+            snprintf(cmd, sizeof cmd, "%s setimg %s &", xc, im);
+            if (system(cmd) != 0)
+                fails++;
+            wait_clip(got, sizeof got);
+            check("clipboard: the host's image came (TARGETS, then image/png in INCR's pieces)",
+                  clip_kind == 2 && !clip_add && clip_all_n == imn && !memcmp(clip_all, img, imn));
+            if (clip_kind != 2 || clip_all_n != imn)
+                printf("not-x11-test: (image: kind %d, %zu of %zu bytes)\n", clip_kind, clip_all_n, imn);
+            clip_offer("with a picture");
+            clip_offer_img(img, imn, 1);
+            sync_();
+            snprintf(cmd, sizeof cmd, "%s get image/png | head -c %zu | cmp -s - %s && echo same; %s get", xc, imn, im, xc);
+            FILE *pp = popen(cmd, "r");
+            char l1[64] = "", l2[64] = "";
+            if (pp) {
+                if (!fgets(l1, sizeof l1, pp) || !fgets(l2, sizeof l2, pp))
+                    l2[0] = 0;
+                pclose(pp);
+            }
+            check("clipboard: NOT's image and text given to host programs (image/png, UTF8_STRING)",
+                  !strcmp(l1, "same\n") && !strcmp(l2, "with a picture\n"));
+        } else
+            printf("not-x11-test: (no image: that part skipped)\n");
         clip_offer("again");
         sync_();
         clip_offer(0);

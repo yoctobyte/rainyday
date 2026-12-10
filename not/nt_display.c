@@ -468,6 +468,33 @@ void display_flush(void)
     }
 }
 
+static int clip_memfd(const void *p, size_t n)
+{
+    int fd = memfd_create("not-clip", MFD_CLOEXEC);
+    for (size_t at = 0; fd >= 0 && at < n;) {
+        ssize_t k = write(fd, (const char *)p + at, n - at);
+        if (k <= 0) {
+            close(fd);
+            return -1;
+        }
+        at += (size_t)k;
+    }
+    return fd;
+}
+
+/* the clipboard's image (PNG) to the host's clipboard; add: offered with the text just sent */
+void display_clip_image(const uint8_t *png, size_t n, int add)
+{
+    if (!bk || rfd < 0)
+        return;
+    int32_t a[4] = { (int32_t)n, add, 0, 0 };
+    int fd = clip_memfd(png, n);
+    if (fd < 0)
+        return;
+    remote_send(BKM_CLIP, 0, 0, a, 2, 0, 0, fd);
+    close(fd);
+}
+
 void display_clip_offer(const char *utf8, size_t n)
 {
     if (!bk || rfd < 0)
@@ -477,17 +504,9 @@ void display_clip_offer(const char *utf8, size_t n)
         remote_send(BKM_CLIP, 0, 0, a, 0, 0, 0, -1);
         return;
     }
-    int fd = memfd_create("not-clip", MFD_CLOEXEC);
+    int fd = clip_memfd(utf8, n);
     if (fd < 0)
         return;
-    for (size_t at = 0; at < n;) {
-        ssize_t k = write(fd, utf8 + at, n - at);
-        if (k <= 0) {
-            close(fd);
-            return;
-        }
-        at += (size_t)k;
-    }
     remote_send(BKM_CLIP, 0, 0, a, 1, 0, 0, fd);
     close(fd);
 }
@@ -531,11 +550,15 @@ void display_input(void)
         remote_lost(n == 0 ? "it ended" : "a short message");
         return;
     }
-    if (m.type == BKM_CLIP && !m.len) {     /* (the host's clipboard's text: in the fd) */
+    if (m.type == BKM_CLIP && !m.len) {     /* (the host's clipboard's text or image: in the fd) */
         uint32_t len = (uint32_t)m.a[0];
-        char *t = fd >= 0 && m.kind == 1 && len <= (16u << 20) ? malloc(len + 1) : 0;
-        if (t && pread(fd, t, len, 0) == (ssize_t)len)
-            win_clip_host(t, len);
+        char *t = fd >= 0 && (m.kind == 1 || m.kind == 2) && len <= (64u << 20) ? malloc(len + 1) : 0;
+        if (t && pread(fd, t, len, 0) == (ssize_t)len) {
+            if (m.kind == 1)
+                win_clip_host(t, len);
+            else
+                win_clip_host_image((const uint8_t *)t, len, m.a[1] != 0);
+        }
         free(t);
         if (fd >= 0)
             close(fd);

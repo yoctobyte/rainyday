@@ -9103,6 +9103,9 @@ static void clip_process_gone(int pid)
 
 static char *clip_host_pending;         /* (the host's text, come while a program had the clipboard open) */
 static size_t clip_host_pending_n;
+static uint8_t *clip_img_pending;       /* (its image (PNG), likewise; add: with that text, not instead) */
+static size_t clip_img_pending_n;
+static int clip_img_pending_add;
 
 /* the clipboard's text as UTF-8 with \n lines (a Windows program's: CF_UNICODETEXT, else CF_TEXT as Latin-1);
    0: none, or not rendered yet (delayed) */
@@ -9184,10 +9187,70 @@ static void clip_host_apply(const char *u8, size_t n)
     clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
 }
 
+/* the host's image (PNG) as CF_DIB (CF_BITMAP made from it when asked); add: beside the text it just gave */
+static void clip_image_apply(const uint8_t *png, size_t n, int add)
+{
+    int w, h;
+    uint32_t *px = png_decode(png, n, &w, &h), dn = 0;
+    uint8_t *d = px ? gdi_pixels_dib(px, w, h, &dn) : 0;
+    free(px);
+    uint64_t hd = d ? cdata_new(d, dn) : 0;
+    free(d);
+    if (!hd)
+        return;
+    if (!add) {
+        if (clip_owner_w)
+            clip_notify(clip_owner_w, WM_DESTROYCLIPBOARD, 0, 0);
+        clip_empty_data();
+        clip_owner_w = 0;
+    }
+    clip_put(CF_DIB, hd, 1);
+    clip_put(CF_BITMAP, CLIP_SYNTH, 0);
+    clip_seq++;
+    clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
+}
+
+/* NOT's clipboard's image as PNG (a CF_DIB, else a CF_BITMAP, not delayed); 0: none */
+static uint8_t *clip_png(size_t *n)
+{
+    struct clipel *e = clip_find(CF_DIB), *b = clip_find(CF_BITMAP);
+    struct cdata *d = e && e->global && e->data != CLIP_DELAYED && e->data != CLIP_SYNTH ? cdata_get(e->data) : 0;
+    uint8_t *own = 0;
+    uint32_t on = 0;
+    if (!d && b && b->data != CLIP_DELAYED && b->data != CLIP_SYNTH)
+        own = gdi_bitmap_dib(b->data, &on);
+    int32_t w, h;
+    uint32_t *px = d ? gdi_dib_pixels(d->bytes, d->size, &w, &h) : own ? gdi_dib_pixels(own, on, &w, &h) : 0;
+    free(own);
+    uint8_t *png = px ? png_encode(px, w, h, n) : 0;
+    free(px);
+    return png;
+}
+
+/* the host's clipboard changed to this image (PNG): NOT's now, or once nobody has it open */
+void win_clip_host_image(const uint8_t *png, size_t n, int add)
+{
+    if (clip_open_t) {
+        if (!add) {
+            free(clip_host_pending);
+            clip_host_pending = 0;
+        }
+        free(clip_img_pending);
+        clip_img_pending = malloc(n ? n : 1);
+        clip_img_pending_n = clip_img_pending ? n : 0, clip_img_pending_add = add;
+        if (clip_img_pending)
+            memcpy(clip_img_pending, png, n);
+        return;
+    }
+    clip_image_apply(png, n, add);
+}
+
 /* the host's clipboard changed to this text: NOT's now (once nobody has it open) */
 void win_clip_host(const char *u8, size_t n)
 {
     if (clip_open_t) {
+        free(clip_img_pending);         /* (a new offer: an image before it gone) */
+        clip_img_pending = 0;
         free(clip_host_pending);
         clip_host_pending = malloc(n ? n : 1);
         clip_host_pending_n = clip_host_pending ? n : 0;
@@ -9249,16 +9312,28 @@ void nt_user_close_clipboard(struct call *c)
         if (dib && !bmp)
             clip_put(CF_BITMAP, CLIP_SYNTH, 0);
         clip_notify(clip_viewer_w, WM_DRAWCLIPBOARD, 0, 0);
-        size_t n = 0;
-        char *t = clip_text_utf8(&n);   /* (the host's clipboard offers it; no text: not ours there any more) */
-        display_clip_offer(t, n);
+        size_t n = 0, pn = 0;
+        char *t = clip_text_utf8(&n);   /* (the host's clipboard offers it, and the image; neither: not ours there) */
+        uint8_t *png = clip_png(&pn);
+        if (t || !png)
+            display_clip_offer(t, n);
+        if (png)
+            display_clip_image(png, pn, t != 0);
         free(t);
+        free(png);
         free(clip_host_pending);        /* (the program's change came after the host's) */
         clip_host_pending = 0;
-    } else if (clip_host_pending) {
-        clip_host_apply(clip_host_pending, clip_host_pending_n);
+        free(clip_img_pending);
+        clip_img_pending = 0;
+    } else {
+        if (clip_host_pending)
+            clip_host_apply(clip_host_pending, clip_host_pending_n);
+        if (clip_img_pending)
+            clip_image_apply(clip_img_pending, clip_img_pending_n, clip_host_pending && clip_img_pending_add);
         free(clip_host_pending);
         clip_host_pending = 0;
+        free(clip_img_pending);
+        clip_img_pending = 0;
     }
     done_value(c, 1);
 }

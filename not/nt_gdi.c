@@ -3144,26 +3144,48 @@ static int dib_header(struct call *c, uint64_t info, struct img *g)
 
 /* ---- the clipboard's bitmaps (nt_win.c): CF_DIB made from a CF_BITMAP, and the other way ---- */
 
-/* a bitmap as a packed DIB (BITMAPINFOHEADER, 32 bits a pixel, bottom-up), malloc'd: *n its bytes; 0: no bitmap */
-uint8_t *gdi_bitmap_dib(uint64_t h, uint32_t *n)
+/* pixels (0x00RRGGBB, top row first) as a packed DIB (BITMAPINFOHEADER, 32 bits a pixel, bottom-up), malloc'd:
+   *n its bytes */
+uint8_t *gdi_pixels_dib(const uint32_t *px, int32_t w, int32_t ht, uint32_t *n)
 {
-    struct gobj *o = h ? gobj_get(h, LO_BITMAP) : 0;
-    if (!o || !o->bm)
-        return 0;
-    int32_t w = o->bm->width, ht = o->bm->height;
     size_t bytes = 40 + (size_t)w * (size_t)ht * 4;
-    uint8_t *d = calloc(1, bytes);
+    uint8_t *d = w > 0 && ht > 0 ? calloc(1, bytes) : 0;
     if (!d)
         return 0;
     uint32_t hd[10] = { 40, (uint32_t)w, (uint32_t)ht, 1 | 32 << 16, 0, (uint32_t)(bytes - 40), 0, 0, 0, 0 };
     memcpy(d, hd, 40);
     for (int32_t y = 0; y < ht; y++)
         for (int32_t x = 0; x < w; x++) {
-            uint32_t v = o->bm->px[(size_t)y * (size_t)w + (size_t)x] & 0xFFFFFF;
+            uint32_t v = px[(size_t)y * (size_t)w + (size_t)x] & 0xFFFFFF;
             memcpy(d + 40 + ((size_t)(ht - 1 - y) * (size_t)w + (size_t)x) * 4, &v, 4);
         }
     *n = (uint32_t)bytes;
     return d;
+}
+
+/* a bitmap as such a packed DIB; 0: no bitmap */
+uint8_t *gdi_bitmap_dib(uint64_t h, uint32_t *n)
+{
+    struct gobj *o = h ? gobj_get(h, LO_BITMAP) : 0;
+    if (!o || !o->bm)
+        return 0;
+    return gdi_pixels_dib(o->bm->px, o->bm->width, o->bm->height, n);
+}
+
+/* a packed DIB's pixels (0x00RRGGBB, top row first), malloc'd; 0: not one NOT reads */
+uint32_t *gdi_dib_pixels(const uint8_t *p, size_t n, int32_t *w, int32_t *h)
+{
+    struct img g;
+    size_t at;
+    if (dib_parse(p, n, &g, &at) || at > n || g.stride * (size_t)g.h > n - at)
+        return 0;
+    g.bits = p + at;
+    uint32_t *px = malloc((size_t)g.w * (size_t)g.h * 4);
+    for (int y = 0; px && y < g.h; y++)
+        for (int x = 0; x < g.w; x++)
+            px[(size_t)y * (size_t)g.w + (size_t)x] = img_px(&g, x, y);
+    *w = g.w, *h = g.h;
+    return px;
 }
 
 /* a packed DIB (n bytes) as a bitmap of the system's; 0: not one NOT reads */

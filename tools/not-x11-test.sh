@@ -13,6 +13,15 @@ cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/not-x11" "$here/../not/not-x11.c
 cc -O2 -Wall -Wextra -I"$here/../not" -o "$work/test" "$here/not-x11-test.c" || exit 1
 cc -O2 -Wall -Wextra -o "$work/xclipmini" "$here/xclipmini.c" $(pkg-config --cflags --libs xcb) || exit 1
 export XCLIPMINI=$work/xclipmini         # (the clipboard's part: a host program's side)
+python3 - "$work/img.png" <<'EOP'            # (an image for it: 400x300, zlib's level 1: some 300 KB, INCR's pieces)
+import sys, zlib, struct
+w, h = 400, 300
+raw = b''.join(b'\0' + bytes(((x * 7 + y * 13) ^ (x * y)) & 255 for x in range(w * 3)) for y in range(h))
+c = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+open(sys.argv[1], 'wb').write(b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) +
+                              c(b'IDAT', zlib.compress(raw, 1)) + c(b'IEND', b''))
+EOP
+export CLIPIMG=$work/img.png
 d=${NOT_X11_DISPLAY:-:93}
 unset WAYLAND_DISPLAY                   # (all of it on Xvfb, the file chooser too, never the session's desktop)
 Xvfb "$d" -screen 0 640x480x24 -br -nolisten tcp > "$work/xvfb.log" 2>&1 &

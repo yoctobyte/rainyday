@@ -280,11 +280,51 @@ static int clip_mode(void)
     return 0;
 }
 
+/* "clipimg": the host's image read as CF_DIB (its corners) and CF_BITMAP (its size); then a 3x2 bitmap of its
+   own put there (its top left 1,2,3; the rest white) */
+static int clipimg_mode(void)
+{
+    if (!OpenClipboard(0))
+        return 1;
+    HANDLE h = GetClipboardData(CF_DIB);
+    BITMAPINFOHEADER *bi = h ? GlobalLock(h) : 0;
+    if (bi && bi->biBitCount == 32 && bi->biCompression == BI_RGB && bi->biHeight > 0) {
+        DWORD *px = (DWORD *)((BYTE *)bi + bi->biSize);
+        long w = bi->biWidth, ht = bi->biHeight;
+        printf("ntpaint: clipimg dib %ldx%ld top left %06lx bottom right %06lx\n", w, ht,
+               (unsigned long)(px[(ht - 1) * w] & 0xFFFFFF), (unsigned long)(px[w - 1] & 0xFFFFFF));
+    } else
+        printf("ntpaint: clipimg dib none\n");
+    if (bi)
+        GlobalUnlock(h);
+    BITMAP bo = { 0 };
+    HBITMAP hb = GetClipboardData(CF_BITMAP);
+    if (hb)
+        GetObjectW(hb, sizeof bo, &bo);
+    printf("ntpaint: clipimg bitmap %ldx%ld\n", bo.bmWidth, bo.bmHeight);
+    HDC sdc = GetDC(0), m = CreateCompatibleDC(sdc);
+    HBITMAP b = CreateCompatibleBitmap(sdc, 3, 2);
+    HGDIOBJ old = SelectObject(m, b);
+    RECT r = { 0, 0, 3, 2 };
+    FillRect(m, &r, GetStockObject(WHITE_BRUSH));
+    SetPixel(m, 0, 0, RGB(1, 2, 3));
+    SelectObject(m, old);
+    DeleteDC(m);
+    ReleaseDC(0, sdc);
+    EmptyClipboard();
+    BOOL set = SetClipboardData(CF_BITMAP, b) != 0;
+    CloseClipboard();
+    printf("ntpaint: clipimg set %d\n", set);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IONBF, 0);
     if (argc > 1 && !strcmp(argv[1], "clip"))
         return clip_mode();
+    if (argc > 1 && !strcmp(argv[1], "clipimg"))
+        return clipimg_mode();
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(0);

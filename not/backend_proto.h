@@ -57,8 +57,10 @@ enum {
                                pressed: the host's interactive move or resize, from the press it last told */
     BKM_CLIP,               /* both ways, the clipboard's text: kind 1, a memfd attached holding a[0] bytes of UTF-8
                                (lines ending in \n; NOT -> helper: a Windows program set it, the host's clipboard
-                               offers it now; helper -> NOT: the host's clipboard changed to it); kind 0 (NOT ->
-                               helper): no text there any more (the host's clipboard not offered by us) */
+                               offers it now; helper -> NOT: the host's clipboard changed to it); kind 2: its image,
+                               a PNG of a[0] bytes in the memfd (image/png), a[1] 1: offered with the text just sent
+                               (else instead of any); kind 0 (NOT -> helper): nothing there any more (the host's
+                               clipboard not offered by us) */
 };
 enum { BK_STATE_NORMAL = 0, BK_STATE_MINIMIZED = 1, BK_STATE_MAXIMIZED = 2 };
 enum { BK_PTR_MOVE = 0, BK_PTR_DOWN = 1, BK_PTR_UP = 2, BK_PTR_WHEEL = 3, BK_PTR_HWHEEL = 4 };

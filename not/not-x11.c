@@ -22,7 +22,8 @@
    CLIPBOARD selection's owner (UTF8_STRING, STRING, TEXT; served whole: up to
    the server's request size); the host's fetched as UTF8_STRING (else
    STRING) when its owner changes, which XFIXES tells (without it: when
-   ours is taken); an owner's INCR answer taken in its pieces.
+   ours is taken); an owner's INCR answer taken in its pieces. Images both
+   ways as image/png (NOT makes and reads the PNGs).
      cc -O2 -o not-x11 not-x11.c $(pkg-config --cflags --libs xcb xcb-shm xcb-shape xcb-xfixes) */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -677,12 +678,12 @@ static void chooser_ask(const struct bkmsg *m, const char *data)
 /* ---- the clipboard (BKM_CLIP) ---- */
 
 static xcb_window_t clipw;              /* ours: owns CLIPBOARD for NOT, gets the host's into a property */
-static xcb_atom_t a_clipboard, a_targets, a_text, a_incr, a_not_clip;
-static char *clip_text;                 /* NOT's, while we own CLIPBOARD */
-static uint32_t clip_len;
+static xcb_atom_t a_clipboard, a_targets, a_text, a_incr, a_not_clip, a_png;
+static char *clip_text, *clip_png;      /* NOT's, while we own CLIPBOARD (its image: a PNG) */
+static uint32_t clip_len, clip_png_len;
 static int clip_fixes;                  /* XFIXES tells the owner's changes */
-static int clip_asking;                 /* 1: UTF8_STRING asked of the host's owner, 2: STRING */
-static int clip_incr;                   /* (its answer coming in pieces (INCR): 1 UTF-8, 2 Latin-1) */
+static int clip_asking;                 /* what was asked of the host's owner (ASK_*) */
+static int clip_incr;                   /* (its answer coming in pieces (INCR): what was asked) */
 static unsigned char *incr_buf;
 static uint32_t incr_len;
 #define INCR_MAX (64u << 20)
@@ -696,6 +697,7 @@ static void clip_init(void)
     a_text = atom("TEXT");
     a_incr = atom("INCR");
     a_not_clip = atom("NOT_CLIPBOARD");
+    a_png = atom("image/png");
     clipw = xcb_generate_id(x);
     uint32_t ev = XCB_EVENT_MASK_PROPERTY_CHANGE;
     xcb_create_window(x, 0, clipw, scr->root, -10, -10, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, 0, XCB_CW_EVENT_MASK, &ev);
@@ -715,21 +717,24 @@ static void clip_init(void)
     free(o);
 }
 
-/* NOT's text: ours to offer (kind 1, the fd's), or not any more (kind 0) */
+/* NOT's clipboard: its text (kind 1, the fd's), its image (kind 2: a PNG; a[1]: with the text, not instead), or
+   nothing any more (kind 0) */
 static void clip_offer(const struct bkmsg *m, int fd)
 {
-    free(clip_text);
-    clip_text = 0;
-    clip_len = 0;
-    if (m->kind == 1 && fd >= 0 && m->a[0] >= 0 && (clip_text = malloc((size_t)m->a[0] + 1))) {
-        clip_len = (uint32_t)m->a[0];
-        if (pread(fd, clip_text, clip_len, 0) != (ssize_t)clip_len) {
-            free(clip_text);
-            clip_text = 0;
-            clip_len = 0;
+    char **to = m->kind == 2 ? &clip_png : &clip_text;
+    uint32_t *to_len = m->kind == 2 ? &clip_png_len : &clip_len;
+    if (m->kind != 2 || !m->a[1]) {     /* (a new offer: the old one gone) */
+        free(clip_text), free(clip_png);
+        clip_text = clip_png = 0, clip_len = clip_png_len = 0;
+    }
+    if ((m->kind == 1 || m->kind == 2) && fd >= 0 && m->a[0] >= 0 && (*to = malloc((size_t)m->a[0] + 1))) {
+        *to_len = (uint32_t)m->a[0];
+        if (pread(fd, *to, *to_len, 0) != (ssize_t)*to_len) {
+            free(*to);
+            *to = 0, *to_len = 0;
         }
     }
-    if (clip_text)
+    if (clip_text || clip_png)
         xcb_set_selection_owner(x, clipw, a_clipboard, XCB_CURRENT_TIME);
     else {
         xcb_get_selection_owner_reply_t *o = xcb_get_selection_owner_reply(x, xcb_get_selection_owner(x, a_clipboard), 0);
@@ -745,12 +750,22 @@ static void clip_request(const xcb_selection_request_event_t *r)
     xcb_selection_notify_event_t n = { XCB_SELECTION_NOTIFY, 0, 0, r->time, r->requestor, r->selection, r->target,
                                        r->property ? r->property : r->target };
     uint32_t max = xcb_get_maximum_request_length(x) * 4u - 64;
-    if (r->selection != a_clipboard || !clip_text || r->owner != clipw)
+    if (r->selection != a_clipboard || (!clip_text && !clip_png) || r->owner != clipw)
         n.property = XCB_NONE;
     else if (r->target == a_targets) {
-        xcb_atom_t t[4] = { a_targets, a_utf8, XCB_ATOM_STRING, a_text };
-        xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, XCB_ATOM_ATOM, 32, 4, t);
-    } else if ((r->target == a_utf8 || r->target == a_text) && clip_len <= max)
+        xcb_atom_t t[5];
+        int k = 0;
+        t[k++] = a_targets;
+        if (clip_text)
+            t[k++] = a_utf8, t[k++] = XCB_ATOM_STRING, t[k++] = a_text;
+        if (clip_png)
+            t[k++] = a_png;
+        xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, XCB_ATOM_ATOM, 32, (uint32_t)k, t);
+    } else if (r->target == a_png && clip_png && clip_png_len <= max)
+        xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, a_png, 8, clip_png_len, clip_png);
+    else if (!clip_text)
+        n.property = XCB_NONE;
+    else if ((r->target == a_utf8 || r->target == a_text) && clip_len <= max)
         xcb_change_property(x, XCB_PROP_MODE_REPLACE, r->requestor, n.property, a_utf8, 8, clip_len, clip_text);
     else if (r->target == XCB_ATOM_STRING && clip_len <= max) {
         char *l = malloc(clip_len + 1);         /* (Latin-1: what it can't hold, '?') */
@@ -776,66 +791,127 @@ static void clip_request(const xcb_selection_request_event_t *r)
     xcb_send_event(x, 0, r->requestor, 0, (const char *)&n);
 }
 
-/* the host's owner changed: its text asked for (UTF8_STRING first) */
+/* ---- the host's clipboard to NOT: its owner's TARGETS asked first, then its text (UTF8_STRING, else STRING),
+   then its image (image/png), each answer whole or in INCR's pieces ---- */
+
+enum { ASK_NONE, ASK_UTF8, ASK_STRING, ASK_TARGETS, ASK_PNG };
+static int host_png;                    /* (its TARGETS have image/png) */
+static int text_sent;                   /* (its text went to NOT: the image with it) */
+static xcb_timestamp_t ask_time;
+
+static void ask(int what)
+{
+    clip_asking = what;
+    if (what)
+        xcb_convert_selection(x, clipw, a_clipboard, what == ASK_UTF8 ? a_utf8 : what == ASK_STRING ? XCB_ATOM_STRING
+                              : what == ASK_TARGETS ? a_targets : a_png, a_not_clip, ask_time);
+}
+
+/* the host's owner changed: what it has asked for */
 static void clip_fetch(xcb_window_t owner, xcb_timestamp_t t)
 {
     if (owner == clipw || owner == XCB_NONE)
         return;
-    clip_asking = 1;
-    xcb_convert_selection(x, clipw, a_clipboard, a_utf8, a_not_clip, t);
+    clip_incr = 0, host_png = 0, text_sent = 0, ask_time = t;
+    free(incr_buf);
+    incr_buf = 0, incr_len = 0;
+    ask(ASK_TARGETS);
 }
 
-static void clip_deliver(const unsigned char *v, uint32_t len, int latin1);
+/* an answer (what: ASK_*) whole: to NOT, and the next asked */
+static void clip_received(int what, const unsigned char *v, uint32_t len)
+{
+    if (what == ASK_PNG) {
+        int fd = memfd_create("not-x11-clip", MFD_CLOEXEC);
+        if (fd >= 0 && write(fd, v, len) == (ssize_t)len) {
+            struct bkmsg m = { BKM_CLIP, 0, 0, 0, { (int32_t)len, text_sent, 0, 0 }, 2, 0 };
+            say_fd(&m, fd);
+        }
+        if (fd >= 0)
+            close(fd);
+        ask(ASK_NONE);
+        return;
+    }
+    int latin1 = what == ASK_STRING;
+    char *u = malloc((size_t)len * 2 + 1);
+    uint32_t k = 0;
+    for (uint32_t i = 0; u && i < len; i++) {
+        if (latin1 && v[i] >= 0x80)
+            u[k++] = (char)(0xC0 | v[i] >> 6), u[k++] = (char)(0x80 | (v[i] & 0x3F));
+        else
+            u[k++] = (char)v[i];
+    }
+    int fd = u ? memfd_create("not-x11-clip", MFD_CLOEXEC) : -1;
+    if (fd >= 0 && write(fd, u, k) == (ssize_t)k) {
+        struct bkmsg m = { BKM_CLIP, 0, 0, 0, { (int32_t)k, 0, 0, 0 }, 1, 0 };
+        say_fd(&m, fd);
+        text_sent = 1;
+    }
+    if (fd >= 0)
+        close(fd);
+    free(u);
+    ask(host_png ? ASK_PNG : ASK_NONE);
+}
 
-/* its answer: the text to NOT */
+/* its answer (SelectionNotify) */
 static void clip_got(const xcb_selection_notify_event_t *n)
 {
     if (n->requestor != clipw || n->selection != a_clipboard || !clip_asking)
         return;
-    if (n->property == XCB_NONE) {
-        if (clip_asking == 1) {         /* (no UTF8_STRING: STRING) */
-            clip_asking = 2;
-            xcb_convert_selection(x, clipw, a_clipboard, XCB_ATOM_STRING, a_not_clip, n->time);
-        } else
-            clip_asking = 0;
+    int what = clip_asking;
+    if (n->property == XCB_NONE) {      /* (refused: the next way) */
+        ask(what == ASK_TARGETS || what == ASK_UTF8 ? what == ASK_TARGETS ? ASK_UTF8 : ASK_STRING
+            : what == ASK_STRING && host_png ? ASK_PNG : ASK_NONE);
         return;
     }
-    int latin1 = clip_asking == 2;
-    clip_asking = 0;
     xcb_get_property_reply_t *p = xcb_get_property_reply(x, xcb_get_property(x, 1, clipw, a_not_clip, XCB_GET_PROPERTY_TYPE_ANY,
-                                                                           0, 16u << 20 >> 2), 0);
-    if (!p)
+                                                                           0, INCR_MAX >> 2), 0);
+    xcb_flush(x);
+    if (!p) {
+        ask(ASK_NONE);
         return;
+    }
+    if (what == ASK_TARGETS) {
+        const xcb_atom_t *t = p->format == 32 ? xcb_get_property_value(p) : 0;
+        int nt = t ? xcb_get_property_value_length(p) / 4 : 0, text = 0;
+        for (int i = 0; i < nt; i++) {
+            text |= t[i] == a_utf8 || t[i] == XCB_ATOM_STRING || t[i] == a_text;
+            host_png |= t[i] == a_png;
+        }
+        free(p);
+        ask(text || !nt ? ASK_UTF8 : host_png ? ASK_PNG : ASK_NONE);
+        return;
+    }
     if (p->type == a_incr) {            /* (in pieces: the property deleted (above) asks for the first) */
-        clip_incr = latin1 ? 2 : 1;
+        clip_incr = what;
         free(incr_buf);
         incr_buf = 0, incr_len = 0;
         free(p);
-        xcb_flush(x);
         return;
     }
-    if (p->format != 8) {
-        free(p);
-        return;
-    }
-    clip_deliver(xcb_get_property_value(p), (uint32_t)xcb_get_property_value_length(p), latin1);
+    if (p->format == 8)
+        clip_received(what, xcb_get_property_value(p), (uint32_t)xcb_get_property_value_length(p));
+    else
+        ask(ASK_NONE);
     free(p);
 }
 
-/* an INCR transfer's piece (the property's new value on our window): kept; an empty one: the end, to NOT */
+/* an INCR transfer's piece (the property's new value on our window): kept; an empty one: the end */
 static void clip_incr_piece(void)
 {
     xcb_get_property_reply_t *p = xcb_get_property_reply(x, xcb_get_property(x, 1, clipw, a_not_clip, XCB_GET_PROPERTY_TYPE_ANY,
-                                                                           0, 16u << 20 >> 2), 0);
+                                                                           0, INCR_MAX >> 2), 0);
     xcb_flush(x);                       /* (deleted: the owner's next piece) */
     if (!p)
         return;
     uint32_t n = p->format == 8 ? (uint32_t)xcb_get_property_value_length(p) : 0;
-    if (!n || p->format != 8) {
-        int latin1 = clip_incr == 2;
+    if (!n) {
+        int what = clip_incr;
         clip_incr = 0;
         if (incr_buf)
-            clip_deliver(incr_buf, incr_len, latin1);
+            clip_received(what, incr_buf, incr_len);
+        else
+            ask(ASK_NONE);
         free(incr_buf);
         incr_buf = 0, incr_len = 0;
     } else if (incr_len + n <= INCR_MAX) {
@@ -850,27 +926,6 @@ static void clip_incr_piece(void)
         fprintf(stderr, "not-x11: the host's clipboard: over %u MB, not taken\n", INCR_MAX >> 20);
     }
     free(p);
-}
-
-/* the host's text (len bytes; latin1: STRING's) to NOT as UTF-8 */
-static void clip_deliver(const unsigned char *v, uint32_t len, int latin1)
-{
-    char *u = malloc((size_t)len * 2 + 1);
-    uint32_t k = 0;
-    for (uint32_t i = 0; u && i < len; i++) {
-        if (latin1 && v[i] >= 0x80)
-            u[k++] = (char)(0xC0 | v[i] >> 6), u[k++] = (char)(0x80 | (v[i] & 0x3F));
-        else
-            u[k++] = (char)v[i];
-    }
-    int fd = u ? memfd_create("not-x11-clip", MFD_CLOEXEC) : -1;
-    if (fd >= 0 && write(fd, u, k) == (ssize_t)k) {
-        struct bkmsg m = { BKM_CLIP, 0, 0, 0, { (int32_t)k, 0, 0, 0 }, 1, 0 };
-        say_fd(&m, fd);
-    }
-    if (fd >= 0)
-        close(fd);
-    free(u);
 }
 
 static void handle(const struct bkmsg *m, const char *data, int fd)
@@ -1151,9 +1206,9 @@ static void event(xcb_generic_event_t *e)
     case XCB_SELECTION_CLEAR: {         /* (ours taken: the new owner's text, if XFIXES won't tell) */
         xcb_selection_clear_event_t *c = (xcb_selection_clear_event_t *)e;
         if (c->selection == a_clipboard && c->owner == clipw) {
-            free(clip_text);
-            clip_text = 0;
-            clip_len = 0;
+            free(clip_text), free(clip_png);
+            clip_text = clip_png = 0;
+            clip_len = clip_png_len = 0;
             if (!clip_fixes) {
                 xcb_get_selection_owner_reply_t *o = xcb_get_selection_owner_reply(x, xcb_get_selection_owner(x, a_clipboard), 0);
                 if (o)

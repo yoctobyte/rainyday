@@ -320,3 +320,7 @@ void win_timers(void);                          /* the main loop's tick: SetTime
 void w32k_gone(int pid);
 
 #endif
+
+/* nt_png.c: the clipboard's images (pixels 0x00RRGGBB) */
+uint8_t *png_encode(const uint32_t *px, int w, int h, size_t *n);
+uint32_t *png_decode(const uint8_t *p, size_t n, int *w, int *h);
